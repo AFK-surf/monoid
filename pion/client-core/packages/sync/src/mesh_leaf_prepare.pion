@@ -485,8 +485,8 @@ fn leaf_race_post(
 }
 
 /// A target's attachment asked of the ingress and taken up by the endpoint (`#postAndCommit`); what it came to told to
-/// those joined on it. A POST stalled past `ATTACH_TIMEOUT_MS` marks its ingress stalled, aborted at once where another
-/// link waits to take over, else kept until one does or its link goes.
+/// those joined on it. A POST stalled past `POST_FAILOVER_TIMEOUT_MS` marks its ingress stalled, aborted at once where
+/// another link waits to take over, else kept until one does or its link goes.
 fn LeafLinks::post_and_commit_k(
   self : LeafLinks,
   slot : LeafSlot,
@@ -528,9 +528,12 @@ fn LeafLinks::post_and_commit_k(
   }
   let started = self.sh.rt.now()
   // (an owner from before a wake has FOLLOW_INIT_TIMEOUT_MS to answer, as a first config: a half-open link would
-  // otherwise hold every dial of the workspace for the whole attach budget)
+  // otherwise hold every dial of the workspace for the whole attach budget; one with a link waiting to take over has
+  // POST_FAILOVER_TIMEOUT_MS, leaving the successor room for its first config and the POST within the same budget)
   let bound = if state.net_gen < self.net_gen && remaining > FOLLOW_INIT_TIMEOUT_MS.to_int64() {
     FOLLOW_INIT_TIMEOUT_MS.to_int64()
+  } else if slot.waiters > 0 && remaining > POST_FAILOVER_TIMEOUT_MS.to_int64() {
+    POST_FAILOVER_TIMEOUT_MS.to_int64()
   } else {
     remaining
   }
@@ -580,7 +583,9 @@ fn LeafLinks::post_and_commit_k(
             }
             abort_state(state)
             notify_slot(slot)
-          } else if elapsed >= ATTACH_TIMEOUT_MS.to_int64() {
+          } else if elapsed >= POST_FAILOVER_TIMEOUT_MS.to_int64() {
+            // (silent past POST_FAILOVER_TIMEOUT_MS, measured from the POST's start: the lock and the configure before
+            // it shorten the bound, so the whole ATTACH_TIMEOUT_MS is never waited out on the POST alone)
             state.stalled = true
             // (aborted at once only where a link waits to take over; else the scope kept until one does or it goes)
             if slot.waiters > 0 {

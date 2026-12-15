@@ -111,7 +111,7 @@ fn window_inbox_view(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
         if !attention_in_tab(wide.attention_tab.untracked(), it) {
           wide.attention_tab.set("all")
         }
-        attention_open_beside(it)
+        attention_open_beside(it, src=src)
       }
       None => sfbase::go_place("attention", kept=true) |> ignore
     }

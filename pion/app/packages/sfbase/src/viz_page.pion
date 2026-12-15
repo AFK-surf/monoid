@@ -583,7 +583,7 @@ pub fn viz_open_side(station : String, key : String, path : String, name : Strin
   side.origin = origin
   side.target.set(Some((key, path)))
   let page = PreviewFile(station, key, path, name)
-  if full { open_page_full(page) } else { open_page(page) }
+  if full { open_page_full(page) } else { open_page_beside(page) }
 }
 
 ///|

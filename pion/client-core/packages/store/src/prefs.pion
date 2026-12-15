@@ -1215,17 +1215,25 @@ pub fn apply_prefs_patch(
   Ok(map_to_sorted_obj(prefs))
 }
 
-/// Read persisted device preferences from `account_doc("prefs")`.
+/// Read persisted device preferences from `account_doc("prefs")`, parsed once as long as nothing writes the row
+/// (`row_cache_get_account_doc_json`): the value is shared by every caller, so none changes it in place.
 pub fn get_device_prefs(db : sql::Sql) -> sql::SqlResult[base_codec::Json] {
-  match get_account_doc(db, PREFS_DOC_NAME) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(base_codec::json_obj([]))
+  match row_cache_get_account_doc_json(db, PREFS_DOC_NAME) {
+    Some(j) => return sql::SqlResult::Ok(j)
+    None => ()
+  }
+  let read_gen = db.table_generation("account_doc")
+  let parsed = match get_account_doc(db, PREFS_DOC_NAME) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(None) => base_codec::json_obj([])
     sql::SqlResult::Ok(Some(raw)) =>
     match base_codec::json_parse(raw) {
-      base_codec::JsonParseResult::Ok(j) => sql::SqlResult::Ok(j)
-      base_codec::JsonParseResult::Err(_) => sql::SqlResult::Ok(base_codec::json_obj([]))
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
     }
   }
+  row_cache_put_account_doc_json(db, read_gen, PREFS_DOC_NAME, parsed)
+  sql::SqlResult::Ok(parsed)
 }
 
 /// `prefs.ts archiveHintOf`: a missing or old value uses the default behavior.
@@ -1260,7 +1268,10 @@ pub fn set_device_prefs(
   }
   match put_account_doc(db, PREFS_DOC_NAME, base_codec::json_stringify(next)) {
     sql::SqlResult::Err(e) => Err("sql_error:" + e.to_string())
-    sql::SqlResult::Ok(_) => Ok(next)
+    sql::SqlResult::Ok(_) => {
+      row_cache_put_account_doc_json(db, db.table_generation("account_doc"), PREFS_DOC_NAME, next)
+      Ok(next)
+    }
   }
 }
 
@@ -1325,7 +1336,10 @@ pub fn dismiss_station_update(db : sql::Sql, station : String, version : String)
   let next = dismiss_station_update_in(cur, station, version)
   match put_account_doc(db, PREFS_DOC_NAME, base_codec::json_stringify(next)) {
     sql::SqlResult::Err(e) => Err("sql_error:" + e.to_string())
-    sql::SqlResult::Ok(_) => Ok(next)
+    sql::SqlResult::Ok(_) => {
+      row_cache_put_account_doc_json(db, db.table_generation("account_doc"), PREFS_DOC_NAME, next)
+      Ok(next)
+    }
   }
 }
 

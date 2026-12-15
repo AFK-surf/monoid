@@ -10,7 +10,7 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
   order; local overlays (pending edits, unsent messages) are read apart by key, and a link's status stays out of the
   rows, so a link catching up remakes no row, window or count.
 - Bounds hold for SQLite's work, not just the rows returned: `one` reads by an index key, `first` walks index order so
-  `LIMIT` stops it, `count` uses covering indexes alone (`pion/client-core/test/core-perf-gate.test.mjs` asks every
+  `LIMIT` stops it, `count` uses covering indexes alone (`pion/client-core/packages/core_gate` `perf` asks every
   plan). A read runs again only when invalidated, and says which row properties it depends on, so an agent's state
   changing wakes no list window.
 - An index an open needs is made at once where its table is empty, else after the first views as a task of the register
@@ -35,6 +35,14 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
   log's numbers, span or count by the primary key reads every leaf page of it: read them of the covering indexes
   (`LOG_NUMBERS`, made on open for empty tables, a register task for ones holding rows), and say what a channel lacks
   from its span where it has no hole, its every number only where it has one.
+- A thread's held count and bounds are read of `entry_span` once it is whole (`ENTRY_SPAN_READY`), never counted: its
+  triggers cost one key a row, so a bound deleted is let go of (`NULL`, unknown) and looked up by the log's key when
+  read, never guessed from what is inserted after. Whatever writes `entry` with them dropped empties both
+  (`cache.clearAll`).
+- A chat's pictures (`imageNear`) are read of `entry_media` once whole (`ENTRY_MEDIA_READY`: messages with attachments
+  and every edit), never of `entry_thing`, whose rows are mostly messages with a link alone; an edit's target is read
+  too only where the edit gives attachments. Its triggers stand beside `entry_thing`'s, which stay as the TypeScript
+  core made them.
 
 ## What is made of a record is kept beside it
 

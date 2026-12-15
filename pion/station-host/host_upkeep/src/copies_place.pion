@@ -268,19 +268,130 @@ fn file_map_union(h : station_replica::Head, more : Option[Map[String,Int64]]) -
   out
 }
 
-// A head's manifest as it is kept here, every part of it read (places.ts `#resolveHeadManifest`): its chunks, and
+// A manifest leaf read and checked here: its bucket, its file as `lstat` said it as it was read (kind, length, time,
+// device and inode), and its chunks (`kept_manifest`).
+struct KeptLeaf {
+  bucket : String
+  size : Int64
+  stat : String
+  chunks : Map[String,Int64]
+}
+
+struct KeptLeaves {
+  leaves : Map[String,KeptLeaf]
+  mut chunks : Int
+  // Leaves read from their files by `kept_manifest`, in all (a count tests read).
+  mut reads : Int
+}
+
+// The leaves read and checked here, by copy and hash (`root\0base\0hash`, places.ts `#leaves`): taken again only from
+// that copy's file while `lstat` says the same of it; at most `KEPT_LEAF_CHUNKS_MOST` chunks in all, every one let go
+// past that.
+let KEPT_LEAVES : Mutex[KeptLeaves] = Mutex::new(KeptLeaves::{leaves:Map::new(),chunks:0,reads:0})
+let KEPT_LEAF_CHUNKS_MOST : Int = 500000
+
+fn kept_leaf(lh : String) -> Option[KeptLeaf] {
+  let c = KEPT_LEAVES.lock()
+  let got = c.leaves.get(lh)
+  KEPT_LEAVES.unlock()
+  got
+}
+
+fn keep_leaf(lh : String, leaf : KeptLeaf) -> Unit {
+  let c = KEPT_LEAVES.lock()
+  c.reads += 1
+  match c.leaves.get(lh) { Some(old) => c.chunks -= old.chunks.length(); None => () }
+  if c.chunks + leaf.chunks.length() > KEPT_LEAF_CHUNKS_MOST {
+    c.leaves.clear()
+    c.chunks = 0
+  }
+  c.leaves.set(lh, leaf)
+  c.chunks += leaf.chunks.length()
+  KEPT_LEAVES.unlock()
+}
+
+fn kept_leaf_reads() -> Int {
+  let c = KEPT_LEAVES.lock()
+  let n = c.reads
+  KEPT_LEAVES.unlock()
+  n
+}
+
+// What is read of manifests here let go (places.ts `forget`).
+pub fn kept_leaves_forget() -> Unit {
+  let c = KEPT_LEAVES.lock()
+  c.leaves.clear()
+  c.chunks = 0
+  KEPT_LEAVES.unlock()
+}
+
+// What `lstat` says of a regular file kept under `root`; None where it is not one.
+fn kept_stat(root : String, rel : String) -> Option[String] {
+  match station_sys::lstat_raw(root + "/" + rel) {
+    Some(raw) => match station_jobs::parse_lstat_str(raw) { Some(st) if st.kind == "file" => Some(raw); _ => None }
+    None => None
+  }
+}
+
+// The manifest `m` of `origin`'s copy, checked whole as `load_transcript_manifest` checks it (places.ts
+// `#resolveManifest`): its root and every leaf there, each hashing to its name, canonical, of its bucket, within the
+// bounds; a leaf read before (`KEPT_LEAVES`) looked at, there and as long, and taken again, so a head put each pass reads
+// only the buckets that changed. Its leaves by bucket, and the objects it is made of (its root, then its leaves).
+fn kept_manifest(root : String, base : String, m : String) -> Result[(Array[KeptLeaf], Array[String]), String] {
+  if !station_replica::is_hash(m) { return Err("not a hash") }
+  let most = station_replica::manifest_max_bytes
+  let budget = station_replica::ManifestBudget::new()
+  let root_bytes = match read_under(root, base + "/files/" + m, most)? {
+    Some(b) => b
+    None => return Err("transcript manifest root " + m + " is missing")
+  }
+  let parsed = station_replica::parse_root_manifest(root_bytes, m, budget)?
+  let leaves : Array[KeptLeaf] = []
+  let parts = [m]
+  for bucket in station_replica::sort_strings(parsed.buckets.keys()) {
+    let lh = match parsed.buckets.get(bucket) { Some(x) => x; None => continue }
+    parts.push(lh)
+    let remaining = most - budget.bytes
+    if remaining <= 0 { return Err("transcript manifest exceeds max bytes (" + most.to_string() + ")") }
+    let rel = base + "/files/" + lh
+    let key = root + "\u{0}" + base + "\u{0}" + lh
+    let st = kept_stat(root, rel)
+    match (kept_leaf(key), st) {
+      (Some(known), Some(now)) if known.bucket == bucket && now == known.stat => {
+        budget.bytes += known.size.to_int()
+        budget.entries += known.chunks.length()
+        if budget.bytes > most { return Err("transcript manifest exceeds max bytes (" + most.to_string() + ")") }
+        if budget.entries > station_replica::manifest_max_entries {
+          return Err("transcript manifest exceeds max entries (" + station_replica::manifest_max_entries.to_string() + ")")
+        }
+        leaves.push(known)
+        continue
+      }
+      _ => ()
+    }
+    let leaf_bytes = match read_under(root, rel, remaining)? {
+      Some(b) => b
+      None => return Err("transcript manifest leaf " + lh + " (bucket " + bucket + ") is missing")
+    }
+    let leaf = station_replica::parse_leaf_manifest(leaf_bytes, lh, bucket, budget)?
+    // (kept as the file was looked at before it was read: one changed between them is read again next time)
+    let read = KeptLeaf::{bucket:bucket,size:leaf_bytes.length().to_int64(),stat:st.unwrap_or(""),chunks:leaf.files}
+    keep_leaf(key, read)
+    leaves.push(read)
+  }
+  Ok((leaves, parts))
+}
+
+// A head's manifest as it is kept here, every part of it checked (places.ts `#resolveHeadManifest`): its chunks, and
 // every object it is made of (its root and leaves, manifest.ts `manifestAllRefs` less the chunks).
 fn manifest_of(root : String, base : String, h : station_replica::Head) -> Result[Option[(Map[String,Int64], Array[String])], String] {
   match h.transcript_manifest {
     None => Ok(None)
     Some(m) => {
-      let loaded = station_replica::load_transcript_manifest(m, fn(hash : String, most : Int) -> Result[Option[Bytes], String] {
-        if !station_replica::is_hash(hash) { return Err("not a hash") }
-        read_under(root, base + "/files/" + hash, most)
-      })?
-      let parts = [loaded.root_hash]
-      for l in loaded.leaf_hashes { parts.push(l) }
-      Ok(Some((loaded.files, parts)))
+      let (leaves, parts) = kept_manifest(root, base, m)?
+      let files : Map[String,Int64] = Map::new()
+      for l in leaves { for c in l.chunks.keys() { files.set(c, l.chunks[c]) } }
+      Ok(Some((files, parts)))
     }
   }
 }
@@ -318,16 +429,18 @@ pub fn kept_put(root : String, ws : String, origin : String, gen : String, kind 
   for b in head.batches {
     if !station_replica::is_batch(b) || !is_file_under(root, base + "/" + gen + "/log/" + b) { return Err("batch " + b + " is not here yet") }
   }
-  let incoming = match manifest_of(root, base, head) {
-    Ok(m) => chunks_of(m)
-    Err(_) => return Err("transcript manifest could not be resolved")
-  }
-  match incoming {
-    Some(m) => { for c in m.keys() { if !is_file_under(root, base + "/files/" + c) { return Err("transcript chunk " + c + " is not here yet") } } }
+  // (a manifest is taken only whole here, its root and every leaf checked; the chunks it names need not be: a keeper
+  // skips transcripts, as a head naming them inline names chunks it does not hold)
+  match head.transcript_manifest {
+    Some(m) => match kept_manifest(root, base, m) { Ok(_) => (); Err(_) => return Err("transcript manifest could not be resolved") }
     None => ()
   }
   match was {
     Some(prev) if prev.to == head.to => {
+      let incoming = match manifest_of(root, base, head) {
+        Ok(m) => chunks_of(m)
+        Err(_) => return Err("transcript manifest could not be resolved")
+      }
       let existing = match manifest_of(root, base, prev) {
         Ok(m) => file_map_union(prev, chunks_of(m))
         Err(_) => return Err("head conflict: existing same-to head manifest unreadable")
@@ -455,6 +568,7 @@ pub fn kept_read(root : String, ws : String, origin : String, gen : String, name
 
 // What is kept of a workspace this station left, gone (copies.ts `placesChanged`).
 pub fn kept_forget_workspaces(data : String, workspaces : Array[String]) -> Unit {
+  kept_leaves_forget()
   for root in [kept_root(data), data + "/replica/own"] {
     for ws in station_sys::read_dir(root).unwrap_or([]) {
       if station_replica::is_workspace(ws) && !station_common::str_array_contains(workspaces, ws) {

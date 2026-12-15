@@ -33,7 +33,7 @@
 //    ways to every station's overview, the workspace's accounts whole or one account's members whole
 //    (`BOUNDED_VIEW_REFUSED`), so a read that grows with the workspace cannot be written there.
 //
-// 6. What a bounded read the scale gate holds is (`test/pc-scale-gate.test.mjs`: an account's page `profileDetail`, where
+// 6. What a bounded read the scale gate holds is (`core_gate pc-scale`: an account's page `profileDetail`, where
 //    it may be used `profilePlaces`, the accounts' list `profiles`) is what the app reads: each is asked in code of a
 //    production source of a package the app ships (`pion/app/packages/stillfail`'s `[dependencies]`, by path, and
 //    theirs: never a `*_test.pion` file, a fixture or a test driver), and the list's topic (`evaluate_profiles_topic`)
@@ -103,6 +103,10 @@
 //
 // 15. No `.pion`, `.c` or `.h` file under `pion/client-core/` (`node_modules`, `.git` and `target` aside) writes a route
 //    or parameter no station serves (`NEVER_SERVED`: a message's edit route, a card's answer route, `/events?after=`).
+//
+// 16. No production source under `packages/` but `packages/views/src/titles_view.pion` (generated catalogs aside) names
+//    `"core-views.new_chat"` outside a `//` comment: what a chat no one named is called is said there alone
+//    (`chat_untitled`, `chat_row_title`, `chat_view_title`, …), so no page works out a title of its own again.
 //
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
@@ -192,6 +196,9 @@ const SESSION_TOPICS = ["chat", "chatFeedback", "chatGpus", "chatJobs", "chatPee
 const PROTOCOL_SRC = "packages/protocol/src/protocol.pion";
 // Rule 15: routes and parameters no station serves, each with the word its finding is told by.
 const NEVER_SERVED = [[/\/messages\/.*\/edit/, "edit-route"], [/\/cards\/.*\/answer/, "card-answer-route"], [/\/events\?after=/, "events-after-param"]];
+// Rule 16: the one source that may say what a chat no one named is called.
+const TITLES_SRC = "packages/views/src/titles_view.pion";
+const NEW_CHAT_KEY = '"core-views.new_chat"';
 // The app's packages (rule 6): what it ships is read of them.
 const appRoot = path.resolve(root, "..", "app", "packages");
 // `pion/rules`, whose tests CI runs with `--release` alone (`pion-ui.yml`), so held to the same `debug_assert` rule.
@@ -831,7 +838,8 @@ const NAME_READ_OTHERWISE = {
   coalesce_key: { forms: ["words"], why: "keys an in-flight ask by its call name, station and profile id, answering nothing by it" },
 };
 // Test drivers, answering no app (`pion/client-core/AGENTS.md`).
-const DRIVERS = ["packages/parity_cli/", "packages/live_shell_smoke/", "packages/alloc_gate/"];
+const GATE_DRIVERS = ["packages/parity_cli/", "packages/core_gate/", "packages/gate_frame/"];
+const DRIVERS = [...GATE_DRIVERS, "packages/live_shell_smoke/", "packages/alloc_gate/"];
 const CALL_NAME = /^[a-z][A-Za-z0-9]*(\.[A-Za-z0-9]+)*$/;
 
 /// The top-level functions of `.pion` sources `files` (read by `read`): by bare name, each its file, the names of its
@@ -1124,7 +1132,7 @@ function uncachedPersonCrypto(text, allowedFn = null) {
 function checkPersonCrypto(files, read) {
   const errors = [];
   for (const rel of files) {
-    if (rel.startsWith("packages/parity_cli/")) continue;
+    if (GATE_DRIVERS.some((d) => rel.startsWith(d))) continue;
     const allowedFn = PERSON_CRYPTO_HOME.get(rel) ?? null;
     for (const [line, name] of uncachedPersonCrypto(read(rel), allowedFn)) {
       errors.push(`rule 12: ${rel}:${line}: \`${name}\` verifies a person's lock without the core's cache; use \`self.verified_person_crypto()\` or take the crypto as a parameter`);
@@ -1282,6 +1290,18 @@ function checkNeverServed(files, read) {
     for (const [re, what] of NEVER_SERVED) {
       if (re.test(text)) errors.push(`${rel}: ${what}: a route or parameter no station serves (${re})`);
     }
+  }
+  return errors;
+}
+
+/// Rule 16: each production source but `TITLES_SRC` and the generated catalogs naming `NEW_CHAT_KEY`.
+function checkChatTitles(files, read) {
+  const errors = [];
+  for (const rel of files) {
+    if (rel === TITLES_SRC || /^packages\/i18n\/src\/catalog_gen[^/]*\.pion$/.test(rel)) continue;
+    // (what is said of it in a `//` comment is no title)
+    const code = read(rel).split("\n").map((l) => l.replace(/\/\/.*$/, "")).join("\n");
+    if (code.includes(NEW_CHAT_KEY)) errors.push(`${rel}: names ${NEW_CHAT_KEY}: a chat's title comes of ${TITLES_SRC} alone (chat_untitled, chat_title_or_new, chat_row_title, chat_view_title)`);
   }
   return errors;
 }
@@ -1638,6 +1658,21 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(checkNeverServed(["d.pion"], r).length === 1, "rule 15: /events?after= fails");
     assert(checkNeverServed(Object.keys(src), r).length === 3, "rule 15: each finding told");
   }
+  // Rule 16: only titles_view.pion names what an unnamed chat is called.
+  {
+    const src = {
+      [TITLES_SRC]: 'pub fn chat_untitled(lang : String) -> String {\n  i18n::tr(lang, "core-views.new_chat")\n}\n',
+      "packages/i18n/src/catalog_gen_zh.pion": '"core-views.new_chat" => Some("新对话")\n',
+      "packages/views/src/chat_view.pion": '// (a title nothing says: titles_view\'s "core-views.new_chat")\nlet t = chat_view_title(doc, None, None, lang)\n',
+      "packages/views/src/chats_view.pion": 'let t = views::chat_row_title(raw, lang)\n',
+      "packages/sync/src/cc_x.pion": 'let t = i18n::tr(lang, "core-views.new_chat")\n',
+    };
+    const r = (rel) => src[rel];
+    assert(checkChatTitles([TITLES_SRC, "packages/i18n/src/catalog_gen_zh.pion", "packages/views/src/chats_view.pion"], r).length === 0, "rule 16: titles_view.pion, the catalogs and its callers pass");
+    assert(checkChatTitles(["packages/sync/src/cc_x.pion"], r).length === 1, "rule 16: another source naming the new chat's key fails");
+    assert(checkChatTitles(["packages/views/src/chat_view.pion"], r).length === 0, "rule 16: a comment naming it passes");
+    assert(checkChatTitles(["packages/views/src/other.pion"], () => src["packages/i18n/src/catalog_gen_zh.pion"]).length === 1, "rule 16: what a catalog says fails anywhere but a catalog");
+  }
   console.log("check-structure self-test: ok");
 }
 
@@ -1685,11 +1720,12 @@ if (process.argv.includes("--self-test")) {
     ...checkStationRowWriters(files, read),
     ...checkSessionTopics(read(PROTOCOL_SRC)),
     ...checkNeverServed(routed, read),
+    ...checkChatTitles(files, read),
   ];
   if (errors.length > 0) {
     console.error(errors.join("\n"));
     process.exit(1);
   }
   const listed = Object.keys(OVER).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone`);
 }

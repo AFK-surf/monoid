@@ -848,6 +848,17 @@ pub fn read_slack_said(b : sql::Burst, st : String, session : String, items : Ar
     }
     sorted[j] = it
   }
+  // Two or more results read the session's sent rows once (`slack_said_out_index.pion`), not a scan each.
+  let mut results = 0
+  for item in sorted {
+    match item.1 { SlackRead::CallResult(_, _, _, _) => results += 1; _ => () }
+  }
+  let idx : Option[SlackOutIndex] = if results < 2 { None } else {
+    match slack_out_index_read(b, st, session) {
+      sql::SqlResult::Ok(x) => Some(x)
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
   for item in sorted {
     let (n, read) = item
     match read {
@@ -892,7 +903,7 @@ pub fn read_slack_said(b : sql::Burst, st : String, session : String, items : Ar
             ss_bool_t(s.bot),
           ]) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(_) => ()
+            sql::SqlResult::Ok(_) => match idx { Some(x) => x.said(n, s.k, s.out, s.call, s.to); None => () }
           }
           if keep_who && !s.out {
             match (s.user, s.who) {
@@ -915,9 +926,13 @@ pub fn read_slack_said(b : sql::Burst, st : String, session : String, items : Ar
           Some(c) => ("call = ?", ss_t(c))
           None => ("i = ?", sql::SqlParam::Int(n - 1))
         }
-        let found = match row_typed(b.db, "SELECT i, dest, failed, refused FROM slack_said WHERE station = ? AND session = ? AND out = 1 AND " + where_ + " ORDER BY i, k", [ss_t(st), ss_t(session), p], fn(r : sql::SqlRow) -> (Int, String, Bool, Bool) {
-          (r.col_int(0), r.col_text(1), ss_is_one_r(r, 2), ss_is_one_r(r, 3))
-        }) {
+        let looked = match idx {
+          Some(x) if x.valid => sql::SqlResult::Ok(x.find(call, n - 1))
+          _ => row_typed(b.db, "SELECT i, dest, failed, refused FROM slack_said WHERE station = ? AND session = ? AND out = 1 AND " + where_ + " ORDER BY i, k", [ss_t(st), ss_t(session), p], fn(r : sql::SqlRow) -> (Int, String, Bool, Bool) {
+            (r.col_int(0), r.col_text(1), ss_is_one_r(r, 2), ss_is_one_r(r, 3))
+          })
+        }
+        let found = match looked {
           sql::SqlResult::Ok(found) => found
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         }
@@ -942,7 +957,7 @@ pub fn read_slack_said(b : sql::Burst, st : String, session : String, items : Ar
           sql::SqlParam::Int(row_i),
         ]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Ok(_) => match idx { Some(x) => x.updated(row_i, to, failed, refused); None => () }
         }
         changed = true
       }

@@ -1,5 +1,7 @@
+import "view"
 import "collections"
 import "sf"
+import "sfbase"
 import "ui"
 
 /// Check the painted control in its real fixture. Its size and creator distinguish it
@@ -80,6 +82,110 @@ test "Comma toolbars, cards and controls keep their corners in the app" {
     }
   }
   if floating != 3 || model != 1 { panic("missing floating composer controls") }
+  sf::set_comma_look(false)
+}
+
+///|
+test "Comma workspace switcher keeps both text anchors aligned across the moving outline" {
+  let kept : Array[sfbase::Source] = []
+  let made = fn() {
+    if kept.is_empty() { kept.push(fixture_app("home")) }
+    kept[0]
+  }
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=390.0, h=844.0, platform=2, corners_held=false, words_over_held=true, env=[("MBUI_LOOK", "comma"), ("MBUI_LOCALE", "zh")])
+  t.run_for(squeeze_opening)
+  t.frame()
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let (tx, ty) = collections::opt_unwrap(t.find("星火工作室"))
+  let labels = ["切换 workspace", "星火工作室", "个人", "新建 workspace", "登录其他账号"]
+  let source = collections::arr_filter(tree.drawn(), fn(d) { d.words == labels[1] })[0]
+  let outline = fn(d : view::Drawn) {
+    let shape = tree.ground_drawn_of(d.id)
+    (d.x + shape.dx, d.y + shape.dy, d.w + shape.dw, d.h + shape.dh)
+  }
+  let mut mark_gap : Option[Double] = None
+  for opening in [true, false] {
+    if opening { t.press_at(tx, ty); t.release(tx, ty) } else { t.key(ui::key_escape) }
+    t.draw()
+    let duration = if opening { 160 } else { 130 }
+    let mut heading_frames = 0
+    let mut dual_frames = 0
+    let mut prev_p = if opening { 0.0 } else { 1.0 }
+    let mut prev_cy : Option[Double] = None
+    for tick in 0..=((duration + 7) / 8) {
+      if tick > 0 { t.run_for_exact(if tick * 8 > duration { (duration % 8).to_double() } else { 8.0 }) }
+      let nodes = tree.drawn()
+      let a = collections::arr_filter(nodes, fn(d) { d.id == source.id })[0]
+      let mut p = 0.0
+      for shell in nodes {
+        if !shell.clips || shell.h < 100.0 || shell.w >= 390.0 || shell.y > 90.0 { continue }
+        let rows = collections::arr_filter(nodes, fn(d) { d.words == labels[1] && tree.stack_of(d.id) == tree.stack_of(shell.id) && d.id != a.id })
+        if rows.is_empty() { continue }
+        let b = rows[0]
+        let mut host = tree.view_of(b.id)
+        let mut opacity = 1.0
+        while host is Some(k) && k.id() != shell.id {
+          opacity *= tree.group_alpha_of(k.id())
+          host = k.parent()
+        }
+        if host is None { continue }
+        p = opacity * tree.group_alpha_of(shell.id)
+        if p <= 0.001 { continue }
+        let mut last_y : Option[Double] = None
+        for label in labels {
+          let found = collections::arr_filter(nodes, fn(d) { d.words == label && d.id != a.id && tree.stack_of(d.id) == tree.stack_of(shell.id) })
+          if found.length() != 1 || (last_y is Some(y) && found[0].y <= y) { panic("workspace menu order: " + label) }
+          if label == labels[0] && found[0].alpha > 0.0 {
+            heading_frames += 1
+            if found[0].y < outline(shell).1 { panic("visible workspace heading crosses the moving top edge") }
+          }
+          last_y = Some(found[0].y)
+        }
+        let marks = collections::arr_filter(nodes, fn(d) { d.words == "星" && tree.stack_of(d.id) == tree.stack_of(b.id) })
+        if marks.length() != 1 { panic("missing workspace mark") }
+        let gap = b.x - (marks[0].x + marks[0].w)
+        if mark_gap is Some(rest) && (gap - rest).abs() > 0.01 { panic("workspace mark separated from its label") }
+        mark_gap = Some(gap)
+        let cy = b.y + b.h * 0.5
+        if prev_cy is Some(y) && (if opening { cy < y - 0.01 } else { cy > y + 0.01 }) { panic("workspace anchor reversed") }
+        prev_cy = Some(cy)
+        if p < 0.999 {
+          if (a.x - b.x).abs() > 1.0 ||
+          (a.y + a.h * 0.5 - cy).abs() > 1.0 || (a.h - b.h).abs() > 1.5 { panic("workspace anchors diverged") }
+          let box = outline(shell)
+          let mut ancestor = tree.view_of(a.id)
+          let mut matched = false
+          while ancestor is Some(k) {
+            let shape = tree.ground_drawn_of(k.id())
+            if shape.corners is Some(_) {
+              for d in nodes {
+                if d.id != k.id() { continue }
+                let under = outline(d)
+                matched = (box.0 - under.0).abs() <= 0.5 && (box.1 - under.1).abs() <= 0.5 &&
+                (box.2 - under.2).abs() <= 0.5 && (box.3 - under.3).abs() <= 0.5
+              }
+              if matched { break }
+            }
+            ancestor = k.parent()
+          }
+          if !matched { panic("workspace layer outlines diverged") }
+          dual_frames += 1
+        }
+      }
+      if (opening && p < prev_p - 0.001) || (!opening && p > prev_p + 0.001) { panic("workspace crossfade reversed") }
+      if a.alpha != 0.0 && a.alpha != 1.0 { panic("workspace title faded") }
+      for pair in t.words_over_now() {
+        panic("workspace text overlap: " + pair)
+      }
+      prev_p = p
+    }
+    if heading_frames == 0 { panic("workspace heading never appeared") }
+    if dual_frames < 1 { panic("workspace crossfade was not exercised") }
+  }
+  t.run_for(32.0)
+  let restored = collections::arr_filter(tree.drawn(), fn(d) { d.id == source.id })[0]
+  if restored.alpha != 1.0 || restored.x != source.x || restored.y != source.y ||
+  restored.w != source.w || restored.h != source.h { panic("workspace trigger was not restored") }
   sf::set_comma_look(false)
 }
 

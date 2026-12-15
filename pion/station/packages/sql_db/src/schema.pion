@@ -200,6 +200,7 @@ fn Db::schema_after_exec(self : Db, sql : String, was_auto : Bool) -> Unit {
     self.schema.dirty = false
   }
   if !is_tx_control_sql(sql) {
+    self.note_table_write(sql, false)
     self.schema.checked = false
     if !auto {
       self.schema.dirty = true
@@ -211,6 +212,7 @@ fn Db::schema_after_exec(self : Db, sql : String, was_auto : Bool) -> Unit {
 /// changes `main`'s schema (`ATTACH`/`DETACH` leave its `sqlite_master` as it is); transaction control, which is
 /// read-only, runs here through `exec`, and where it is prepared it has the cookie read again.
 fn Db::schema_note(self : Db, sql : String, reads_only : Bool) -> Unit {
+  self.note_table_write(sql, reads_only)
   if !reads_only {
     self.schema.checked = false
     if !self.raw.autocommit() {
@@ -250,6 +252,43 @@ fn Db::schema_cookie(self : Db) -> Result[Int64, SqlError] {
     match got {
       Some(cookie) => Ok(cookie)
       None => Err(sql_error(rc, "PRAGMA schema_version gave no row"))
+    }
+  }
+  reset_stmt(kept.stmt)
+  match out {
+    Ok(_) => self.timing_finish("get", sql, t0, -1, None)
+    Err(e) => self.timing_finish("get", sql, t0, -1, Some(e.message))
+  }
+  out
+}
+
+/// `PRAGMA data_version`: moves as another connection commits a change to the file (never for this connection's own:
+/// `table_generation` tells those), read as `schema_cookie` is, the query observer not told.
+pub fn Db::data_version(self : Db) -> Result[Int64, SqlError] {
+  let sql = "PRAGMA data_version"
+  let ms0 = self.meter_start()
+  let t0 = self.timing_t0(ms0)
+  let kept = match self.prepared(sql, []) {
+    Ok(k) => k
+    Err(e) => {
+      self.meter_abort(ms0)
+      self.timing_finish("get", sql, t0, -1, Some(e.message))
+      return Err(e)
+    }
+  }
+  let mut rc = kept.stmt.step()
+  let mut got : Option[Int64] = None
+  if rc == sqlite_ffi::SQLITE_ROW {
+    got = Some(kept.stmt.column_int64(0))
+    rc = kept.stmt.step()
+  }
+  let _ = self.meter_done(kept, ms0, rc)
+  let out = if rc != sqlite_ffi::SQLITE_DONE {
+    Err(self.stmt_error(rc))
+  } else {
+    match got {
+      Some(v) => Ok(v)
+      None => Err(sql_error(rc, "PRAGMA data_version gave no row"))
     }
   }
   reset_stmt(kept.stmt)

@@ -158,6 +158,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let grants = WaitPool::new(8,8)
     // Bounded pool for outbound Slack/Feishu API & chat_post calls (never raw per-call spawn).
     let connect_pool = WaitPool::new(8,32)
+    // Dedicated pool for inbound Comma RPC work (Capabilities, RouterTitle): must never share
+    // `connect_pool`, whose workers block waiting on `comma_worker` (AB-BA deadlock).
+    let comma_rpc_pool = WaitPool::new(2,32)
     let hooks_pool = WaitPool::new(host_plugins::HOOK_THREADS,host_plugins::HOOK_QUEUE_MOST)
     owner.tiers.pool = Some(waits)
     owner.failover.waits = Some(waits)
@@ -226,7 +229,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       seed_cut_off_kept(db,owner,owner.wall_ms(w))
       // (a restart no update made: what it cut off taken up by itself where the station is set to, once: hub.ts `recover`)
       let crash_resume = !auto_resume_cut_off && prop(config_now(w,data),"resumeAfterCrash") is Bool(true)
-      adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=auto_resume_cut_off,crash_resume=crash_resume,stop_requested=handed.stop_requested,has_snapshot=handed.has_snapshot,switching=handed.switching,interrupt_pending=handed.interrupt_pending,afresh=handed.afresh,mid_waiting=handed.mid_waiting)
+      adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=auto_resume_cut_off,crash_resume=crash_resume,stop_requested=handed.stop_requested,has_snapshot=handed.has_snapshot,switching=handed.switching,interrupt_pending=handed.interrupt_pending,afresh=handed.afresh,mid_waiting=handed.mid_waiting,compacting=handed.compacting)
       settle_and_restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms())
       if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_dirty) }
       let _ = start_runner_copies(w,s,data,assets,station_sys::os_name() == "win32")
@@ -241,6 +244,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       remote_meta_bind_runtime(data,waits,plane)
       grants.start(w,s,runs)
       connect_pool.start(w,s,runs)
+      comma_rpc_pool.start(w,s,None)
       // (the machine's logins read again: told the actor through a thread of its own, MachineLogins never waiting on it)
       match machine_logins {
         Some(ml) => { ml.on_read(machine_read); spawn(s,fn() -> Unit { while machine_read.wait() { if box.try_send(MachineLoginsRead) { wake() } } }) }
@@ -454,7 +458,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let active_ids : Map[String, Array[String]] = Map::new()
       // (what it keeps, told once a round for `stillfail heap`: actor_live.pion)
       let live = ActorLive::new()
-      let live_pools = [waits, grants, connect_pool, hooks_pool]
+      let live_pools = [waits, grants, connect_pool, comma_rpc_pool, hooks_pool]
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
         live.tell(actor_sizes(remoting, owner, live_pools))
@@ -936,7 +940,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 )
               }
               Some(ConnectRouteChosen(route_key, cid, ch, tts, station, attempt)) => connect_route_chosen_in_actor(w, db, connect_pool, waits, route_key, cid, ch, tts, station, attempt, clock_now_ms(w))
-              Some(CommaRpc(rpc)) => handle_comma_rpc(w, s, engine, db, data, owner, remoting, rpc)
+              Some(CommaRpc(rpc)) => handle_comma_rpc(w, s, engine, db, data, owner, remoting, rpc, rpc_pool=Some(comma_rpc_pool))
               Some(GroupRpc(rpc)) => handle_group_rpc(w, s, engine, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, rpc)
               Some(MessagePrepared(req_id, res)) => finish_message_prep(req_id, res)
               Some(SubagentsCarried(done)) => handle_subagents_carried(Some(w), Some(s), engine, db, owner, done)
@@ -1444,6 +1448,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       machine_read.close()
       grants.stop()
       connect_pool.stop()
+      comma_rpc_pool.stop()
       for key in owner.warm.keys() { host_runtime::cancel(owner.warm[key].leave); host_runtime::cancel(owner.warm[key].stop) }
       card_worker.close(db=Some(db))
       legacy_edits.stop()
@@ -1563,10 +1568,8 @@ fn actor_handle_ended_with(
   cancel_mid_turn_wait(owner, key)
   match owner.warm.get(key) { Some(r) => r.idle_at = now_mono_ms; None => () }
   let run = owner.active[key]
-  let is_compact = match db.first("SELECT kind FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {
-    Ok(Some(r)) => text_column(r, "kind") == "compact"
-    _ => false
-  }
+  // (a compaction keeps no turn: what it is its run says, never the store)
+  let is_compact = run.compact
   match w_opt { Some(w) => run.input.release(w); None => () }
   let _ = owner.active.remove(key)
   wake_turn_waiters(owner, key)
@@ -1690,6 +1693,16 @@ fn actor_handle_ended_with(
   } else if !is_compact && handle_undeclared_end(w_opt, s_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start) {
     if has_suspended_turn(owner, key) { on_suspended() }
     return true
+  }
+  // (a compaction's end ends no turn: its session idle, its chat told, nothing asked, waited on or named after it,
+  // actor_run_lifecycle.pion `compacted_k`)
+  if is_compact {
+    match finish_compaction(w_opt, engine, db, key, error, now_ms, fail_kind=fail_kind, owner=Some(owner), data=data) {
+      Err(e) => match w_opt { Some(w) => io_eprintln(w, e); None => () }
+      _ => ()
+    }
+    on_finished()
+    return false
   }
   match finish_with(w_opt, engine, db, key, turn, error, now_ms, ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener=owner.opener, remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner)) {
     Err(e) => match w_opt { Some(w) => io_eprintln(w, e); None => () }

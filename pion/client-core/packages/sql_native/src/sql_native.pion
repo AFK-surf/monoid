@@ -31,7 +31,9 @@ let DB_WAIT_MS : Int = 5000
 /// The PRAGMAs an account's database is opened with: one process at a time, another finds it busy.
 /// `auto_vacuum` INCREMENTAL comes before the journal: a new file is made keeping its free pages at its end
 /// (`room_rewritten`), never needing `room.vacuum`'s first rewrite; one made before keeps what it was made with.
-let OPEN_PRAGMAS : String = "PRAGMA locking_mode = EXCLUSIVE; PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA wal_autocheckpoint = 4000; PRAGMA journal_size_limit = 33554432; PRAGMA temp_store = MEMORY;"
+/// `recursive_triggers` OFF is said outright: a REPLACE's delete then runs no DELETE trigger, which the counts kept of a
+/// log (`log_bytes_entry_was`, `entry_span_was`) take off in their own BEFORE INSERT trigger instead.
+let OPEN_PRAGMAS : String = "PRAGMA locking_mode = EXCLUSIVE; PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16384; PRAGMA wal_autocheckpoint = 4000; PRAGMA journal_size_limit = 33554432; PRAGMA temp_store = MEMORY; PRAGMA recursive_triggers = OFF;"
 
 struct Print {
   print : sqlite_ffi::Print

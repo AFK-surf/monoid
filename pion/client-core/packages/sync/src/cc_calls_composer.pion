@@ -333,7 +333,7 @@ fn ClientCore::call_composer_text(self : ClientCore, req : protocol::CoreRequest
     _ => false
   }
   if encoding.is_some() || if_draft_id.is_some() || if_content_rev.is_some() || if_legacy {
-    return match self.composers.text_checked(key, txt, encoding=encoding, if_draft_id=if_draft_id, if_content_rev=if_content_rev, if_legacy=if_legacy) {
+    return match self.composers.text_checked(key, txt, encoding=encoding, if_draft_id=if_draft_id, if_content_rev=if_content_rev, if_legacy=if_legacy, soon=Some(self.rt)) {
       Ok((ver, did, crev, enc)) =>
       Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
         ("version", base_codec::json_int(ver)),
@@ -344,7 +344,7 @@ fn ClientCore::call_composer_text(self : ClientCore, req : protocol::CoreRequest
       Err(e) => Some(protocol::CoreEvent::Err(id, e))
     }
   }
-  let v = self.composers.text(key, txt)
+  let v = self.composers.text(key, txt, soon=Some(self.rt))
   return self.composer_version_reply(id, v)
   self.router.handle(req)
 }
@@ -397,7 +397,7 @@ fn ClientCore::call_composer_take(self : ClientCore, req : protocol::CoreRequest
     Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
     _ => None
   }
-  return match self.composers.take_checked(key, station=st_opt, lang=self.lang, station_down=down, words=words, expected_draft_id=exp_draft_id, expected_content_rev=exp_content_rev) {
+  return match self.composers.take_checked(key, station=st_opt, lang=self.lang, station_down=down, words=words, expected_draft_id=exp_draft_id, expected_content_rev=exp_content_rev, soon=Some(self.rt)) {
     Ok(res) => Some(protocol::CoreEvent::Ok(id, res, None))
     Err(e) => Some(protocol::CoreEvent::Err(id, e))
   }

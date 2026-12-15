@@ -1294,6 +1294,7 @@ test "PR2 regressions: serial collapse persistence rollback, UTF-8 16KiB trim, a
     alert_count: 0,
     asking_count: 0,
     unread_count: 0,
+    collapsed: false,
     day_breaks: [(0, "今天"), (1, "昨天")],
     items: [a, b, c],
   }]
@@ -1620,6 +1621,143 @@ test "archiving the active chat inside a collapsed project group keeps its undo 
   let undo_lbl = sf::t("android-chat.archived.undo")
   if !(t.find(undo_lbl) is Some(_)) { panic("archive undo row vanished in collapsed group") }
   archived_here.set(Option::None)
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+}
+
+///|
+/// A project group as the core says it under `core_def`/`core_x` (its collapsed set): a collapsed group has no rows and
+/// says `collapsed`; an open one shows `n` of its `count`.
+fn hg_group(proj : String, title : String, count : Int, n : Int, collapsed : Bool) -> codec::Json {
+  match m3_group(proj, title, proj, count, if collapsed { 0 } else { n }) {
+    codec::Json::Object(o) => {
+      if collapsed { o.set("collapsed", codec::Json::True) }
+      codec::Json::Object(o)
+    }
+    other => other
+  }
+}
+
+///|
+/// A grouped sidebar over a core that answers only as `core_def`/`core_x` change, with the pointer on it through `hovered`.
+fn hg_tester(ws : String, core_def : signals::Signal[Bool], core_x : signals::Signal[Array[String]], hovered : signals::Signal[Bool], mid_count : Int) -> (ui::Tester, sfbase::Source) {
+  let is_closed = fn(k : String) -> Bool { core_def.get() != core_x.get().contains(k) }
+  let base_src = proj_test_source(fn(name, params) {
+    if name == "prefs" {
+      let xs = collections::arr_map(core_x.get(), fn(k) { "\"" + k + "\"" }).join(",")
+      let raw = "{\"d\":" + (if core_def.get() { "true" } else { "false" }) + ",\"x\":[" + xs + "]}"
+      Some(codec::Json::Object(collections::ordered_map_from_array([("listGroups", codec::Json::Object(collections::ordered_map_from_array([(ws, codec::Json::String("project"))]))), ("groupCollapsed", codec::Json::Object(collections::ordered_map_from_array([(ws, codec::Json::String(raw))])))])))
+    } else if name == "chats" {
+      if collections::ordered_map_get_mapkey(params, "groupBy") == Some(codec::Json::String("project")) {
+        let groups = [hg_group("top", "T", 2, 2, is_closed("project:top")), hg_group("mid", "M", mid_count, 2, is_closed("project:mid")), hg_group("low", "L", 2, 2, is_closed("project:low"))]
+        Some(codec::Json::Object(collections::ordered_map_from_array([("stations", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/s1")), ("state", codec::Json::String("online"))]))])), ("leading", codec::Json::String("agents")), ("projects", codec::Json::True), ("projectsWritable", codec::Json::True), ("days", codec::Json::Array([])), ("groups", codec::Json::Array(groups))])))
+      } else {
+        Some(codec::Json::Object(collections::ordered_map_from_array([("projects", codec::Json::True), ("projectsWritable", codec::Json::True), ("days", codec::Json::Array([]))])))
+      }
+    } else {
+      Option::None
+    }
+  })
+  let ws_obj : sfbase::Workspace = sfbase::Workspace::{ id: ws, name: "Hover WS", emoji: "", icon: "", email: "" }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Option::None })
+    let frame : ListsNodeFrame = ListsNodeFrame::{
+      top: fn() { 0.0 },
+      under: fn() { 0.0 },
+      foot: fn() { 0.0 },
+      ground: fn() { sf::theme().p.bg },
+      before: fn(_, _) { [] },
+      after: fn(_, _) { [] },
+      others: [],
+      shown: fn() { 0 },
+      at: .Side,
+      watched: fn() { true },
+      section_rows: fn() { (2, 2) },
+      section_chrome_bottom: fn() { 0.0 },
+      section_chrome_suppress: fn() { false },
+    }
+    root.box(fn(o) {
+      o.grow(.Is(1.0), loc="src/sfpages/projects_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/projects_wbtest_test.pion@stillfail") |> ignore
+      chats_lists_node(o, base_src, fn() { Some(ws_obj) }, frame, tips, fn() { 0 }, hovered=fn() { hovered.get() })
+    }, loc="src/sfpages/projects_wbtest_test.pion@stillfail")
+    |> ignore
+  }, w=320.0, h=900.0, platform=0, scale=2.0, loc="src/sfpages/projects_wbtest_test.pion@stillfail")
+  (t, base_src)
+}
+
+///|
+test "grouped hover: expanding a collapsed middle group shows its rows while hovered, keeps the groups below, and never shows 还有 N" {
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let ws = "ws-hover-expand"
+  let core_def = signals::signal(false)
+  let core_x = signals::signal(["project:mid"])
+  let hovered = signals::signal(false)
+  let (t, _) = hg_tester(ws, core_def, core_x, hovered, 3)
+  t.run_for(ui::move_most_ms)
+  if !(t.find("M Chat 0") is Option::None) { panic("mid collapsed") }
+  if !(t.find("L Chat 1") is Some(_)) { panic("the group below shows") }
+  let more = sf::t("web-main.projects.group_more", args=[("n", "1")])
+  hovered.set(true)
+  t.run_for(ui::move_most_ms)
+  let h = collections::opt_unwrap(t.find("mid"))
+  t.tap(h.0, h.1)
+  // the press is alone: the core has not answered, so nothing of mid shows and no link flashes in its place
+  for _ in 0..<12 {
+    t.run_for(ui::frame_period_default)
+    if t.find("还有") is Some(_) { panic("a 还有 line flashed between the press and the core's answer") }
+    if !(t.find("low") is Some(_)) || !(t.find("top") is Some(_)) { panic("a header went between the press and the answer") }
+  }
+  core_x.set([])
+  t.run_for(ui::move_most_ms)
+  if !(t.find("M Chat 0") is Some(_)) || !(t.find("M Chat 1") is Some(_)) { panic("the rows of the group opened under the pointer did not show while hovered") }
+  if !(t.find("low") is Some(_)) || !(t.find("L Chat 1") is Some(_)) { panic("the groups below lost their header or rows") }
+  if !(t.find(more) is Some(_)) { panic("the opened group's 还有 1 个对话 link did not show while hovered") }
+  sffixture::fx_projects_reset()
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+}
+
+///|
+test "grouped hover: collapse-all then expand-all under hover" {
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let ws = "ws-hover-all"
+  let core_def = signals::signal(true)
+  let core_x : signals::Signal[Array[String]] = signals::signal([])
+  let hovered = signals::signal(false)
+  let (t, src) = hg_tester(ws, core_def, core_x, hovered, 2)
+  t.run_for(ui::move_most_ms)
+  if !(t.find("M Chat 0") is Option::None) { panic("collapsed at the start") }
+  hovered.set(true)
+  t.run_for(ui::move_most_ms)
+  for round in 0..<2 {
+    sfbase::trigger_all_groups_collapse(src, ws, false)
+    core_def.set(false)
+    for _ in 0..<12 {
+      t.run_for(ui::frame_period_default)
+      if t.find("还有") is Some(_) { panic("a 还有 line flashed on expand-all, round \{round}") }
+    }
+    t.run_for(ui::move_most_ms)
+    if !(t.find("top") is Some(_)) || !(t.find("mid") is Some(_)) || !(t.find("low") is Some(_)) { panic("a header went on expand-all, round \{round}") }
+    if !(t.find("T Chat 1") is Some(_)) || !(t.find("M Chat 1") is Some(_)) || !(t.find("L Chat 1") is Some(_)) { panic("the rows did not come back while hovered, round \{round}") }
+    sfbase::trigger_all_groups_collapse(src, ws, true)
+    core_def.set(true)
+    t.run_for(ui::move_most_ms)
+    if !(t.find("top") is Some(_)) || !(t.find("mid") is Some(_)) || !(t.find("low") is Some(_)) { panic("a header went on collapse-all, round \{round}") }
+    if !(t.find("M Chat 0") is Option::None) || !(t.find("L Chat 0") is Option::None) || !(t.find("T Chat 0") is Option::None) { panic("a collapsed group kept rows under the pointer, round \{round}") }
+  }
+  sffixture::fx_projects_reset()
   sfbase::projects_reset()
   sfbase::reset()
   reset()

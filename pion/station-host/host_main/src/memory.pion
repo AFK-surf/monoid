@@ -147,6 +147,9 @@ fn record_memory_trend(w : World, log : MemoryTrendLog, boot_ms : Int64, version
     ts_ms: clock_now_ms(w), pid: getpid(), boot_ms, version, commit, rss: host_rss_bytes(), vm_data, rss_anon,
     phys_footprint: host_phys_footprint_bytes(), threads, open_fds: host_open_fds(), alloc: os::allocator_stats(w), pressure, sqlite_used: sq.used,
     sqlite_highwater: sq.highwater, sqlite_conns: sq.conns, c_heap: host_shim::malloc_stats(),
+    turns_active: host_runtime::live_count(host_runtime::Live::TurnsActive),
+    runners_warm: host_runtime::live_count(host_runtime::Live::RunnersWarm),
+    jobs_in_memory: host_runtime::live_count(host_runtime::Live::JobsInMemory),
   }
   match log.append(trend_line(sample), fn(path : String, text : String) -> Bool { fs_append(w, path, text).is_ok() }) {
     Err(e) => io_eprintln(w, e)

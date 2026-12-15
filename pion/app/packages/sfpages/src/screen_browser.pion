@@ -97,6 +97,30 @@ fn tab_do(s : ScreenSess, u : ScreenUi, act : TabAct, close : () -> Unit) -> Uni
 }
 
 ///|
+/// Whether a tab the station lists (`item`, of its `screens`) is closed by its ×: one the station says may be closed
+/// and has made.
+fn listed_tab_closable(item : codec::Json) -> Bool {
+  !settings::flag(Some(item), "opening") && settings::flag(Some(item), "closable")
+}
+
+///|
+/// Whether tab `id`, which the station's list (`sc`) does not have (yet, or no more), is closed by its ×: only the one
+/// shown, where it is this viewer's own tab or one it opens addresses in, on a station that allows control.
+fn unlisted_tab_closable(s : ScreenSess, sc : Option[codec::Json], id : String) -> Bool {
+  id == s.screen && (s.user_tab() || s.opens_url()) && settings::flag(sc, "control")
+}
+
+///|
+/// Whether tab `id` is closed by its ×, by the station's `screens` value `sc` and its browser tabs `listed`: the one rule
+/// view_tabs draws the × by and close_tab closes by, so a × shown always closes.
+fn tab_closable(s : ScreenSess, sc : Option[codec::Json], listed : Array[codec::Json], id : String) -> Bool {
+  match collections::arr_iter(listed).find_first(fn(t) { settings::text(Some(t), "id") == id }) {
+    Some(item) => listed_tab_closable(item)
+    None => unlisted_tab_closable(s, sc, id)
+  }
+}
+
+///|
 /// Browser tabs remain in the browser bar. Desktop sources have their own picker.
 fn view_tabs(s : ScreenSess) -> (Array[ViewTab], Bool) {
   if browser_shown(s) {
@@ -123,12 +147,12 @@ fn view_tabs(s : ScreenSess) -> (Array[ViewTab], Bool) {
         note: settings::text(Some(item), "site"),
         current: current,
         press: .Show(id, title),
-        close: if confirmed && !settings::flag(Some(item), "opening") && settings::flag(Some(item), "closable") { Some(.Close(id)) } else { Option::None },
+        close: if confirmed && listed_tab_closable(item) { Some(.Close(id)) } else { Option::None },
       }
     })
     if !collections::arr_iter(tabs).any(fn(t) { t.current }) {
       let title = settings::opt_text(s.state, "title").unwrap_or("")
-      let closable = confirmed && (s.user_tab() || s.opens_url()) && settings::flag(sc, "control")
+      let closable = confirmed && unlisted_tab_closable(s, sc, s.screen)
       tabs.push(ViewTab::{
         key: s.screen,
         words: tab_words(title),
@@ -734,11 +758,7 @@ fn close_tab(s : ScreenSess, u : ScreenUi, id : String, tabs : Array[codec::Json
     return
   }
   let fresh_tabs = collections::arr_filter(settings::items(sr.value, "screens"), fn(item) { is_browser_screen(Some(item)) })
-  let can_close = match collections::arr_iter(fresh_tabs).find_first(fn(t) { settings::text(Some(t), "id") == id }) {
-    Some(item) => !settings::flag(Some(item), "opening") && settings::flag(Some(item), "closable")
-    None => false
-  }
-  if !can_close {
+  if !tab_closable(s, sr.value, fresh_tabs, id) {
     return
   }
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(s.station)), ("screen", codec::Json::String(id))])

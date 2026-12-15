@@ -266,7 +266,7 @@ fn screen_peek_node(v : view::View, src : Source, key : String, station : String
     sf::style_node(f, fn() { peek_frame_node() }, loc="src/sfbase/screen_links_node.pion@stillfail")
     match corners {
       Some(k) => f.corners(.Is(Some(k)), loc="src/sfbase/screen_links_node.pion@stillfail") |> ignore
-      Option::None => f.radius(.Is(sf::dmax(0.0, sf::message_file_corner - sf::peek_card_in_px)), loc="src/sfbase/screen_links_node.pion@stillfail") |> ignore
+      Option::None => f.radius(.Is(sf::dmax(0.0, sf::look_corner(sf::message_file_corner) - sf::peek_card_in_px)), loc="src/sfbase/screen_links_node.pion@stillfail") |> ignore
     }
     // (where among its pictures the newest decoded is, -1 none: followed as the host says a decode is ready)
     let newest = fn() {

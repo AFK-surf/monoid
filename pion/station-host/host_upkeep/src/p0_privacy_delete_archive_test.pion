@@ -14,7 +14,7 @@ import "station_sys"
 test "P0-3: level_s3 retires old gen head, drops obsolete batches, and prunes orphan files" {
   let target = test_s3_target()
   let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
-  let root = "/tmp/host-upkeep-p0-s3-" + station_sys::random_hex(8).unwrap_or(clock_monotonic_us().to_string())
+  let root = station_sys::tmpdir() + "/host-upkeep-p0-s3-" + station_sys::random_hex(8).unwrap_or(clock_monotonic_us().to_string())
   let gen1 = "1700000000000-aaaaaaaa"
   let gen2 = "1700000010000-bbbbbbbb"
   let old_batch = "0000000001-0000000001-11111111.ndjson.zst"
@@ -89,13 +89,13 @@ test "P0-3: level_s3 retires old gen head, drops obsolete batches, and prunes or
   let ctx = station_replica::Sfb1Context::{ ws: "w1", origin: ORIGIN, logical_path: "cas/" + meta.stored_sha256 }
   let stored = match station_replica::sfb1_open(key, ctx, cipher) { Ok(b) => b; Err(e) => panic(e) }
   debug_assert(stored == live_bytes, "live attachment bytes match")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
 test "P0-3b: switching include_transcripts=false preserves 2-level transcript_manifest root, leaf, and chunks" {
   let target = station_replica::NormalizedS3Target::{ ..test_s3_target(), include_transcripts: false }
   let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
-  let root = "/tmp/monoid-p0-s3-tx-manifest-" + station_sys::random_hex(8).unwrap_or(clock_monotonic_us().to_string())
+  let root = station_sys::tmpdir() + "/monoid-p0-s3-tx-manifest-" + station_sys::random_hex(8).unwrap_or(clock_monotonic_us().to_string())
   let gen = "1700000000000-aaaaaaaa"
   let batch = "0000000001-0000000001-11111111.ndjson.zst"
   let batch_dir = root + "/replica/own/w1/" + gen + "/log"
@@ -166,7 +166,7 @@ test "P0-3b: switching include_transcripts=false preserves 2-level transcript_ma
   debug_assert(held.contains(leaf_key), "transcript manifest leaf preserved when include_transcripts=false")
   debug_assert(held.contains(chunk_key), "transcript chunk preserved when include_transcripts=false")
   debug_assert(held.contains(live_key), "live file preserved")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
 test "P0: an unreadable archive root protects data and a retry reclaims the deleted chat" {

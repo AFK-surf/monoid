@@ -29,7 +29,7 @@ pub fn ClientCore::own_topic_host(self : ClientCore) -> TopicHost {
 
 /// The `chats` topic.
 fn ClientCore::evaluate_chats_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  self.answer_chats_topic(id, topic, self.own_topic_host())
+  self.answer_chats_topic(id, topic, self.own_topic_host(), for_sub=true)
 }
 
 /// A link changed. Read the header through the same topic gates and keep the subscriber's keyed delta.
@@ -71,7 +71,7 @@ fn ClientCore::refresh_chats_subs(self : ClientCore, ws : Option[String], change
       None => ()
     }
     let read = fn() -> protocol::CoreEvent {
-      self.answer_chats_topic(id, topic, self.own_topic_host(), changed_keys=Some(changed), header_only=header_only, work=work).unwrap_or(protocol::CoreEvent::Waiting(id))
+      self.answer_chats_topic(id, topic, self.own_topic_host(), changed_keys=Some(changed), header_only=header_only, work=work, for_sub=true).unwrap_or(protocol::CoreEvent::Waiting(id))
     }
     match self.router.refresh_sub(id, read_value=Some(read)) { Some(ev) => out.push((topic, ev)); None => () }
   }
@@ -162,6 +162,7 @@ pub fn ClientCore::answer_chats_topic(
   changed_keys : Option[Array[(String, String)]] = None,
   header_only : Bool = false,
   work : Option[ChatListWork] = None,
+  for_sub : Bool = false,
 ) -> Option[protocol::CoreEvent] {
   let ws_scope = match topic.param("scope") {
     Some(base_codec::Json::Str(s)) => s
@@ -215,6 +216,7 @@ pub fn ClientCore::answer_chats_topic(
   let unknown : Array[String] = []
   let move_parts = base_codec::json_obj(moves)
   let rows_began = match work { Some(w) => (w.now)(); None => 0L }
+  let paging = self.chats_paging_of(ws_scope, filter, topic)
   match views::project_chats(
     self.db,
     ws_scope,
@@ -249,9 +251,10 @@ pub fn ClientCore::answer_chats_topic(
     }),
     out_unknown_runtimes=unknown,
     fails_gone_by_station=self.current_fails_gone_by_station(ws_scope, briefs),
-    paging=self.chats_paging_of(ws_scope, filter, topic),
+    paging~,
   ) {
     sql::SqlResult::Ok(j) => {
+      self.chats_window_fold(topic, ws_scope, paging, for_sub)
       let filtered = mine_only || watching_only || hidden_mode == 1 || filter.unread || filter.project.is_some() || filter.unclassified || filter.tag.is_some()
       let value = self.with_chats_station(j, ws_scope, briefs, parts, host, unknown, working, filtered=filtered)
       match work {
@@ -432,14 +435,17 @@ fn ClientCore::answer_chat_view(
     }
     _ => ()
   }
+  // (what the page shows of its station, `station_link_shown`, apart from whether it is read of now, `station_link_usable`: a
+  // first dial, or a miss within its grace, shows no station down yet reads nothing of it, its kept messages at once)
   let online = self.chat_online(host, final_st)
+  let usable = self.station_link_usable(final_st, host_link_up(host, final_st))
   let window = self.chat_sub_window(id, final_st, eff_th, final_sess)
   self.spent_end("chat.gate", gate_from)
   let sync_from = self.spent_begin()
   // (what its steps read once and hand on: its thread's record and chat row, `cc_chat_open_held.pion`)
   let held = ChatOpenHeld::new()
   let waits = match eff_th {
-    Some(th) => self.prepare_chat_open_sync(id, final_st, th, online, window.weighted, projection.for_sub, read_parent=read_parent, held=Some(held))
+    Some(th) => self.prepare_chat_open_sync(id, final_st, th, usable, window.weighted, projection.for_sub, read_parent=read_parent, held=Some(held))
     None => None
   }
   self.spent_end("chat.sync", sync_from)
@@ -459,7 +465,7 @@ fn ClientCore::answer_chat_view(
   self.spent_end("chat.entries", entries_from)
   // (a gap its window now shows, at its end: asked for, `cc_chat_gap.pion`)
   match (eff_th, read) {
-    (Some(th), Some(sql::SqlResult::Ok(_))) if projection.for_sub => self.chat_gap_mend(final_st, th, page, online, held=Some(held))
+    (Some(th), Some(sql::SqlResult::Ok(_))) if projection.for_sub => self.chat_gap_mend(final_st, th, page, usable, held=Some(held))
     _ => ()
   }
   let entries = match read {
@@ -526,7 +532,7 @@ fn ClientCore::answer_chat_view(
     sql::SqlResult::Ok(j0) => {
       // (a tail its view names past what it shows, mended: `cc_chat_gap.pion`)
       let row = if shown_row.length() > 0 { Some(shown_row[0]) } else { None }
-      if projection.for_sub && eff_th is Some(th) { self.chat_tail_mend(final_st, th, page, chat_view_frontier(th, j0, row), online, held=Some(held)) }
+      if projection.for_sub && eff_th is Some(th) { self.chat_tail_mend(final_st, th, page, chat_view_frontier(th, j0, row), usable, held=Some(held)) }
       // (what its agents said elsewhere put under the messages they followed, the viewer's close together: `drawn`)
       let listed = if listed_rows.length() == 1 { Some(listed_rows[0]) } else { None }
       let first_items : Array[base_codec::Json] = []
@@ -836,33 +842,6 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost,
   }
 }
 
-/// Whether a chat's station is taken for up (`views.ts` `stationOnline`: its link not `down`) as its stream said it
-/// last; where it said nothing yet, whether the host's link to it is up (online where the host knows no links).
-fn ClientCore::chat_online(self : ClientCore, host : TopicHost, station : String) -> Bool {
-  if self.station_link_told(station).is_some() {
-    return !self.station_down(station)
-  }
-  match host.is_online {
-    Some(f) => f(station)
-    None => true
-  }
-}
-
-/// The name a station readable here goes by in its workspace (its address where none is listed).
-fn ClientCore::station_name_of(self : ClientCore, station : String, host : TopicHost) -> String {
-  let ws = match station.index_of("/") {
-    idx if idx > 0 => station.slice(0, idx)
-    _ => self.workspace
-  }
-  let briefs = self.confirmed_station_briefs(ws, is_online=host.is_online, lang=Some(host.lang))
-  for i in 0..<briefs.length() {
-    if briefs[i].address == station {
-      return briefs[i].name
-    }
-  }
-  station
-}
-
 /// The `chat` topic of a chat asked for here (`views/views.ts` `#pendingChat`): what was sent to it waits in its
 /// outbox till its station makes it; once made, its station's chat under the key its station gave it, what waited
 /// already moved to that chat's outbox (`flush_pending_queue`) and so shown once. None asked for here by that key is
@@ -955,7 +934,7 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
           ("state", base_codec::json_str(seen.state)), ("cause", present::cj_opt_str(seen.cause)),
         ])
         let online = !self.station_down(brief.address)
-        let words = views::row_words(online, brief.name, link, self.lang)
+        let words = views::row_words(!self.station_link_shown(brief.address, online).down, brief.name, link, self.lang)
         briefs.push(views::StationBrief::{ ..brief, online, updating: words.updating, offline_text: words.offline, reconnecting_text: words.reconnecting })
       }
       _ => briefs.push(brief)
@@ -1408,14 +1387,14 @@ fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : p
               let row_j = views::project_chat_peek_raw(
                 final_st,
                 final_sess,
-                raw_row,
+                archived_row_in_words(raw_row, self.lang),
                 briefs,
                 self.viewer_marks,
                 self.rt.now(),
                 lang=self.lang,
                 fails_gone=self.current_fails_gone_for_station(final_st),
               )
-              return Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatItem", self.chat_row_opener(row_j), tolerant=true), None))
+              return Some(protocol::CoreEvent::Value(id, self.chat_peek_archived_shown(row_j), None))
             }
           }
           ChatPeekState::Loaded(None, ag) => {
@@ -1440,7 +1419,7 @@ fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : p
       }
       return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
     }
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatItem", self.chat_row_opener(j), tolerant=true), None))
+    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, self.chat_peek_archived_shown(j), None))
   }
 }
 

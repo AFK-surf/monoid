@@ -726,15 +726,36 @@ fn composer_foot_scrim_node(foot : view::View, roomy : () -> Bool, made : Option
       .fades(.Is((0.0, composer_backdrop_fade, 0.0, 0.0)), smooth=true, loc="src/sfpages/composer_node.pion@stillfail")
       .points(.Is(false))
       |> ignore
+      // As the last line leaves, its remaining height uncovers the same
+      // 64 pt of page color that the edge uses for its spatial fade.
+      let shown = fn(u : view::View) -> Double {
+        let sending = sf::dmin(1.0, sent_over(u) / composer_backdrop_fade)
+        sf::dmax(sending, sf::dmax(opened(u), if soft { typing.shown(u) } else { 0.0 }))
+      }
+      // (with a soft keyboard, a progressive blur in the page's ground instead (sf::scroll_edge_fill_decorate), as the
+      // phone's bars have: coming and going with the band as the ground would, none behind the resting capsule)
+      if soft {
+        band.alpha(.By(fn() { shown(band) }), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+      }
       band.box(fn(fill) {
-        fill.ground(.By(fn() {
-          if made is Some(m) && (m.away)() { return 0L }
-          // As the last line leaves, its remaining height uncovers the same
-          // 64 pt of page color that the edge uses for its spatial fade.
-          let sending = sf::dmin(1.0, sent_over(fill) / composer_backdrop_fade)
-          let alpha = sf::dmax(sending, sf::dmax(opened(fill), if soft { typing.shown(fill) } else { 0.0 }))
-          if alpha <= 0.0 { 0L } else { sf::alpha(fill_ground(), alpha) }
-        }), loc="src/sfpages/composer_node.pion@stillfail")
+        if soft {
+          sf::scroll_edge_fill_decorate(fill, fill_ground, active=fn() {
+            let away = match made {
+              Some(m) => (m.away)()
+              Option::None => false
+            }
+            !away && fill_ground() != 0L && shown(fill) > 0.0
+          })
+          |> ignore
+        } else {
+          fill.ground(.By(fn() {
+            if made is Some(m) && (m.away)() { return 0L }
+            let alpha = shown(fill)
+            if alpha <= 0.0 { 0L } else { sf::alpha(fill_ground(), alpha) }
+          }), loc="src/sfpages/composer_node.pion@stillfail")
+          |> ignore
+        }
+        fill
         .width_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
         .height_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
         .points(.Is(false))
@@ -1542,7 +1563,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
         .radius(.By(box_radius), loc="src/sfpages/composer_node.pion@stillfail")
         .alpha(.By(fn() { if sfbase::speech_holds(w.key) { 0.0 } else { 1.0 } }), loc="src/sfpages/composer_node.pion@stillfail")
         .ground_drawn(.By(fn() { ground_now(box) }), loc="src/sfpages/composer_node.pion@stillfail")
-        .edge(.By(fn() { if box.glass_solid() { (sf::control_edge_w, sf::panel_edge()) } else { (0.0, 0L) } }), loc="src/sfpages/composer_node.pion@stillfail")
+        .edge(.By(fn() { if box.glass_solid() { (sf::comma_control_edge_w, sf::panel_edge()) } else { (0.0, 0L) } }), loc="src/sfpages/composer_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/composer_node.pion@stillfail")
       |> ignore
@@ -1553,7 +1574,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       fn(v) { if spec.chat { grow.shown(v) } else { 0.0 } }, morph_dy, pad_room, quotes_room, files_room)
     // (`@` and a few letters: the chats they find, over it: a chat's)
     if spec.chat {
-      ref_menu_node(box, src, r, w, stand.composer_w)
+      ref_menu_node(box, src, r, w, stand.composer_w, tips)
     }
     // (`/` and a few letters: lazily mount the skill popover on the first `/` edit so cold chat open adds zero nodes
     // and zero bindings; `around=foot` so its Escape handler never overwrites ref_menu_node's on `box`)
@@ -3583,8 +3604,9 @@ fn remember_sent_pictures_now(src : sfbase::Source, w : sfbase::Writing, station
 
 ///|
 /// The composer searches chats with @ and workspace stations with #.
+/// Hovering over a truncated chat title shows the full title in a tip.
 /// Enter, Tab and a row press insert a reference. Only the move button can transfer a chat.
-fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w : sfbase::Writing, composer_w : () -> Double) -> Unit {
+fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w : sfbase::Writing, composer_w : () -> Double, tips : sf::TipLayer) -> Unit {
   let stacked = fn() { found_stacked(composer_w()) }
   let into = settings::workspace_of(r.station)
   let at = fn() { if w.field.focused() { sfbase::refs_at(w.key) } else { None } }
@@ -3685,7 +3707,28 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
       // where the title starts)
       sf::style_node(cell, fn() { if stacked() { ref_title_stacked() } else { ref_title_cell() } }, loc="src/sfpages/composer_node.pion@stillfail")
       cell.grow(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
-      sf::words_node(cell, fn() { collections::opt_map(ci(), fn(c) { c.title }).unwrap_or("") }, fn() { ref_title }, loc="src/sfpages/composer_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+      let title = fn() { collections::opt_map(ci(), fn(c) { c.title }).unwrap_or("") }
+      let words = sf::words_node(cell, title, fn() { ref_title }, loc="src/sfpages/composer_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail")
+      // (cut short, all of it in a tip as a mouse rests on it, gone as its row is pressed; the pointer over it the
+      // row's, as what it presses is the row's: chat_row_node's title)
+      if signals::untracked(sf::pointer_rests) {
+        sf::tip_node(tips, words, title, within=true, repeats=true, pressed=fn() { row.pressed() }) |> ignore
+        words.cursor(.By(fn() { Some(words.tree.pressed_shape()) }), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+        // (pointed at for its tip, the pointer moving over it is told it alone, not its row: the one chosen as the
+        // row's own way does, offers_node's)
+        words.on_pointer_moved(fn() {
+          let items = signals::untracked(offers)
+          for i in 0..<items.length() {
+            if ref_offer_key(items[i]) == k {
+              if current.untracked() != i {
+                current.set(i)
+              }
+              break
+            }
+          }
+        })
+        |> ignore
+      }
       cell.box(fn(meta) {
         sf::style_node(meta, fn() { if stacked() { ref_meta_stacked() } else { ref_meta() } }, loc="src/sfpages/composer_node.pion@stillfail")
         // (beside the title: as wide as its chip and time at least, all the row leaves after the title, which is cut

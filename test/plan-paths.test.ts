@@ -53,7 +53,7 @@ test("the app's and the core's sources cold start them together on a branch", ()
   assert.equal(plan("pion/client-core/packages/sync/src/client.pion").cold_start, "true");
   assert.equal(plan("pion/client-core/pion.toml").cold_start, "true");
   assert.equal(plan("pion/client-core/pion.lock").cold_start, "true");
-  assert.equal(plan("pion/client-core/test/pc-scale-gate.test.mjs").cold_start, "false");
+  assert.equal(plan("pion/client-core/test/fixtures/pc-scale.json.gz").cold_start, "false");
   assert.equal(plan("docs/development.md").cold_start, "false");
 });
 
@@ -175,6 +175,13 @@ test("shared client helpers cold start the app only on branches and do not selec
 });
 
 const parts = (p: Record<string, string>) => (p.parts ?? "").split(" ").filter(Boolean);
+
+test("the shared gate driver runs the scale gate without shipping an app or the TUI", () => {
+  const p = plan("pion/client-core/packages/gate_frame/src/frame_told.pion");
+  assert.equal(p.pion_scale, "true");
+  assert.ok(!parts(p).includes("web-beta"));
+  for (const flag of ["android_beta", "mac_beta", "win_beta", "tui", "cold_start"]) assert.equal(p[flag], "false", flag);
+});
 
 test("the shared modules only the deleted TypeScript core bundled deploy no web, console or app", () => {
   for (const f of ["shared/pq-sig.ts", "shared/hub-stream-frame.ts", "shared/tofu-form.ts", "shared/moved-from.ts", "shared/rig-form.ts", "shared/inbox-state.ts"]) {

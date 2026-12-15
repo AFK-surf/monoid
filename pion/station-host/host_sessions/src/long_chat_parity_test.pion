@@ -130,6 +130,7 @@ test "parity(long-chat): compacted mid-turn in long chat steers once; unsteerabl
     input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "t1", thread_id: 5L, trigger_ts: "", opening: false,
     direct_ack: 0,
+    compact: false,
   })
   debug_assert(handle_compacted(db, owner, "chat:lc", "t1"), "compacted returns true on long chat")
   let got = steer.try_recv()
@@ -158,6 +159,7 @@ test "parity(long-chat): compacted mid-turn in long chat steers once; unsteerabl
     input: steer2, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "t2", thread_id: 5L, trigger_ts: "", opening: false,
     direct_ack: 0,
+    compact: false,
   })
   debug_assert(handle_compacted(db, owner, "chat:lc", "t2"), "compacted queues one-shot note when unsteerable")
   debug_assert(!(steer2.try_recv() is Ok(Some(_))), "unsteerable turn must not receive steer")
@@ -182,6 +184,7 @@ test "parity(long-chat): compacted mid-turn in long chat steers once; unsteerabl
     input: ssteer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "t3", thread_id: 5L, trigger_ts: "", opening: false,
     direct_ack: 0,
+    compact: false,
   })
   debug_assert(!handle_compacted(sdb, sowner, "chat:lc", "t3"), "short chat does not trigger long-chat read-back")
   debug_assert(!(ssteer.try_recv() is Ok(Some(_))), "short chat sends no steer")

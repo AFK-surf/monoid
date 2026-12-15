@@ -3976,6 +3976,11 @@ let login_step_none : LoginStep = LoginStep::{
 pub let login_card_body : ui::Style = ui::style(w=.Cut, p=sf::inset_room, gap=.S0_5, radius=sf::login_card_corner, bg=.A(.Fg, .O5), align=.AStart)
 
 // origin: login_step_card_node.mbt:425:1:41:41
+pub fn login_card_body_now() -> ui::Style {
+  login_card_body_glass().then(sf::quiet_card_ground())
+}
+
+///|
 fn login_card_body_glass() -> ui::Style {
   style_kept("login_card_body_glass", fn() { ui::style(w=.Cut, p=sf::inset_room, gap=.S0_5, radius=sf::look_radius(sf::login_card_corner), align=.AStart) })
 }
@@ -6648,6 +6653,7 @@ let words_keys : String =
 "web-main.chat.archivedPlaceholder\u{1e}" +
 "web-main.chat.asks.dismiss\u{1e}" +
 "web-main.chat.asks.go\u{1e}" +
+"web-main.chat.away.network\u{1e}" +
 "web-main.chat.away.text\u{1e}" +
 "web-main.chat.copyFailed\u{1e}" +
 "web-main.chat.copyLink\u{1e}" +
@@ -6805,6 +6811,7 @@ let words_keys : String =
 "web-main.decisions.replyCount\u{1e}" +
 "web-main.decisions.replyPlaceholder\u{1e}" +
 "web-main.decisions.shutArchived\u{1e}" +
+"web-main.decisions.shutNetwork\u{1e}" +
 "web-main.decisions.shutOffline\u{1e}" +
 "web-main.decisions.shutUpdating\u{1e}" +
 "web-main.doing.failed\u{1e}" +
@@ -12041,6 +12048,7 @@ let en_packed : String =
 "Restore to send\u{1e}" +
 "Dismiss\u{1e}" +
 "Go to the message awaiting a decision\u{1e}" +
+"No network connection on this device. Messages you send are delivered once it is back online\u{1e}" +
 "Station offline. Messages you send are delivered once it reconnects\u{1e}" +
 "Couldn't copy: {error}\u{1e}" +
 "Copy link\u{1e}" +
@@ -12198,6 +12206,7 @@ let en_packed : String =
 "Reply with {n}\u{1e}" +
 "Write your reply\u{1e}" +
 "Archived. Restore the chat to answer\u{1e}" +
+"No network connection on this device. You can answer once it is back online\u{1e}" +
 "Station offline. You can answer once it reconnects\u{1e}" +
 "Station updating. You can answer once it is back\u{1e}" +
 "Failed\u{1e}" +
@@ -17422,6 +17431,7 @@ let ja_packed : String =
 "送信するにはチャットを復元してください\u{1e}" +
 "非表示\u{1e}" +
 "判断待ちのメッセージへ移動\u{1e}" +
+"このデバイスはネットワークに接続されていません。送信したメッセージは接続が戻ると届きます\u{1e}" +
 "Station がオフラインです。送信したメッセージは再接続後に届きます\u{1e}" +
 "コピーできませんでした：{error}\u{1e}" +
 "リンクをコピー\u{1e}" +
@@ -17579,6 +17589,7 @@ let ja_packed : String =
 "{n} 件で返信\u{1e}" +
 "返信を入力\u{1e}" +
 "アーカイブ済みです。チャットを復元すると回答できます\u{1e}" +
+"このデバイスはネットワークに接続されていません。接続が戻ると回答できます\u{1e}" +
 "Station がオフラインです。再接続後に回答できます\u{1e}" +
 "Station を更新中です。復帰後に回答できます\u{1e}" +
 "失敗\u{1e}" +
@@ -22803,6 +22814,7 @@ let ko_packed : String =
 "메시지를 보내려면 대화를 복원하세요\u{1e}" +
 "무시\u{1e}" +
 "결정이 필요한 메시지로 이동\u{1e}" +
+"이 기기가 네트워크에 연결되어 있지 않습니다. 보낸 메시지는 연결되면 전달됩니다\u{1e}" +
 "Station이 오프라인입니다. 보낸 메시지는 다시 연결되면 전달됩니다\u{1e}" +
 "복사할 수 없습니다: {error}\u{1e}" +
 "링크 복사\u{1e}" +
@@ -22960,6 +22972,7 @@ let ko_packed : String =
 "{n}개로 답장\u{1e}" +
 "답장 입력\u{1e}" +
 "보관됨. 대화를 복원하면 답할 수 있습니다\u{1e}" +
+"이 기기가 네트워크에 연결되어 있지 않습니다. 연결되면 답할 수 있습니다\u{1e}" +
 "Station이 오프라인입니다. 다시 연결되면 답할 수 있습니다\u{1e}" +
 "Station 업데이트 중입니다. 돌아오면 답할 수 있습니다\u{1e}" +
 "실패\u{1e}" +
@@ -28184,6 +28197,7 @@ let zh_packed : String =
 "还原对话后才能发送\u{1e}" +
 "忽略\u{1e}" +
 "跳转到待决策的消息\u{1e}" +
+"本机网络不可用，发出的消息会在联网后送达\u{1e}" +
 "Station 离线，发出的消息会在它恢复连接后送达\u{1e}" +
 "无法复制：{error}\u{1e}" +
 "复制链接\u{1e}" +
@@ -28341,6 +28355,7 @@ let zh_packed : String =
 "回复 {n} 项\u{1e}" +
 "写下你的回复\u{1e}" +
 "已归档，还原对话后可回复\u{1e}" +
+"本机网络不可用，联网后可回复\u{1e}" +
 "Station 离线，恢复连接后可回复\u{1e}" +
 "Station 更新中，恢复后可回复\u{1e}" +
 "失败\u{1e}" +
@@ -33565,6 +33580,7 @@ let zh_tw_packed : String =
 "還原對話後才能傳送\u{1e}" +
 "忽略\u{1e}" +
 "前往待決策的訊息\u{1e}" +
+"本機網路無法使用，送出的訊息會在連上網路後送達\u{1e}" +
 "Station 離線，送出的訊息會在它恢復連線後送達\u{1e}" +
 "無法複製：{error}\u{1e}" +
 "複製連結\u{1e}" +
@@ -33722,6 +33738,7 @@ let zh_tw_packed : String =
 "回覆 {n} 項\u{1e}" +
 "寫下你的回覆\u{1e}" +
 "已封存，還原對話後可回覆\u{1e}" +
+"本機網路無法使用，連上網路後可回覆\u{1e}" +
 "Station 離線，恢復連線後可回覆\u{1e}" +
 "Station 更新中，恢復後可回覆\u{1e}" +
 "失敗\u{1e}" +

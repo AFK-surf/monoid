@@ -92,6 +92,7 @@ fn BrowserManager::stop_session(self : BrowserManager, session : String) -> Resu
 
 fn BrowserManager::stop_all_for(self : BrowserManager, handover : Bool, _os_name : String) -> Unit {
   self.chrome.release_process(handover)
+  self.chrome.end_accounts_now()
   for k in self.tabs.keys() {
     match self.tabs.get(k) {
       Some(list) => {

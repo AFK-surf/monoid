@@ -1,3 +1,4 @@
+import "comma_ui"
 import "collections"
 import "motion"
 import "signals"
@@ -67,7 +68,7 @@ pub fn quiet_card_node(parent : view::View, rows : (view::View) -> Unit, last? :
       style_node(k, fn() { ui::css("w=Full") }, loc="src/controls/agent_stats_node.pion@ui")
     } else {
       style_node(k, fn() {
-        let card = quiet_card_style.then(panel_card_out_node(k))
+        let card = quiet_card_style_now().then(panel_card_out_node(k))
         if last() {
           card.then(panel_card_last_node(k))
         } else {
@@ -181,7 +182,7 @@ pub fn row_chevron_node(parent : view::View, loc~ : String = "") -> Unit {
 pub fn stats_card_node(parent : view::View, says : () -> Bool, parts : Array[(() -> Bool, (view::View) -> Unit)], loc~ : String = "") -> Unit {
   reveal_part_node(loc=loc, parent, says, look=fn(b) { panel_card_out_node(b) }, fn(c) {
     c.box(fn(k) {
-      style_node(k, fn() { quiet_card_style }, loc="src/controls/agent_stats_node.pion@ui")
+      style_node(k, quiet_card_style_now, loc="src/controls/agent_stats_node.pion@ui")
       k.radius(.Is(look_corner(quiet_card_corner)), loc="src/controls/agent_stats_node.pion@ui") |> ignore
       for part in parts {
         let (shown, make) = part
@@ -253,3 +254,13 @@ pub fn reveal_part_node(parent : view::View, shown : () -> Bool, make : (view::V
 ///|
 /// How far a revealed part's way goes at least, where it has not been laid out yet as it comes: a row's.
 // moved to 00_init_order.pion: reveal_least
+
+///|
+pub fn quiet_card_ground() -> ui::Style {
+  if comma_look_now() { comma_ui::quiet_card_ground_style() } else { ui::css("bg=A(Fg,O5)") }
+}
+
+///|
+pub fn quiet_card_style_now() -> ui::Style {
+  ui::css("w=Full clip").then(quiet_card_ground()).then(ui::style(p=room_of(corner_inset)))
+}

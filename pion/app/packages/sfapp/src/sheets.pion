@@ -826,8 +826,9 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
     // once, one that comes later from none to all of its height, the sheet going with it, never a step, 2026-11-09 the
     // user: 「好像还存在高度突变的元素」)
     sf::reveal_part_node(col, fn() { settings::items(card(), "latest").length() > 0 }, fn(l) { agent_lines_node(l, card) }, loc="src/sfapp/sheets.pion@stillfail")
-    sf::reveal_part_node(col, fn() { settings::items(card(), "attention").length() > 0 }, fn(n) {
-      agent_notes_node(n, card, 0.0, px=agent_words_in, pb=agent_notes_under, on_compaction=fn() {
+    // (its notes out to the panel's cards' sides, as its figures' tiles under them are)
+    sf::reveal_part_node(col, fn() { settings::items(card(), "attention").length() > 0 }, look=fn(b) { sf::panel_card_out_node(b) }, fn(n) {
+      agent_notes_node(n, card, 0.0, px=0.0, pb=agent_notes_under, on_compaction=fn() {
         if !sfbase::chat_moving(src, r) && settings::flag(s(), "canAfresh") {
           Some(fn() {
             close()
@@ -2475,7 +2476,7 @@ fn subchat_sheet_item_node(k : view::View, item : () -> Option[sfbase::OpenedCha
       Option::None => ()
     }
   }, fn(row) {
-    row.box(fn(inner) { sfpages::subchat_row_body_node(inner, item, .Side, found=found_text, here?=here) }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
+    row.box(fn(inner) { sfpages::subchat_row_body_node(inner, item, .Side, found=found_text, here?=here, pressed=fn() { row.pressed() }) }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
   }, loc="src/sfapp/sheets.pion@stillfail")
   |> ignore
 }

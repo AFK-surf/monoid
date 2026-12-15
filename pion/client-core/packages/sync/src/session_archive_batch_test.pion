@@ -174,7 +174,7 @@ test "session archive batch: a pending count told reads the session's row once" 
   sabt_must(events.length() == 1, "the session told changed")
   let row = sabt_rows(core.db, "SELECT listed, ord, json_extract(summary, '$.pending'), json_extract(summary, '$.startFailed') FROM session WHERE station = ? AND key = 'h2'")
   sabt_must(row == "[[1,-2,3,0]]", "kept in its place, its count written: " + row)
-  // (told again as it is: read once, nothing written)
+  // (told again as it is: read of what the live bursts hold, nothing written)
   let again = sh.ran.length()
   match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) {
     core.events.apply_sse_session_pending(b, base_codec::json_obj([("key", base_codec::json_str("h2")), ("pending", base_codec::json_int(3))]), events)
@@ -182,7 +182,7 @@ test "session archive batch: a pending count told reads the session's row once" 
     sql::SqlResult::Err(e) => panic("session archive batch: pending again: " + e.message)
     sql::SqlResult::Ok(_) => ()
   }
-  sabt_must(sabt_count(sh.ran, again, sabt_session_read) == 1 && events.length() == 1, "the same count read once, told nothing")
+  sabt_must(sabt_count(sh.ran, again, sabt_session_read) == 0 && events.length() == 1, "the same count read of what is held, told nothing")
   sh.dispose()
 }
 

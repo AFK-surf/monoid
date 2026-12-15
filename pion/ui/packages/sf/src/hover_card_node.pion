@@ -387,8 +387,11 @@ pub fn hover_card_node(layer : TipLayer, anchor : view::View, body : (view::View
           s.padding(.Is((panel_pad, 0.0, panel_pad, 0.0)), loc="src/controls/hover_card_node.pion@ui") |> ignore
           s.box(fn(inner) {
             inner.fills_across(.Is(true), loc="src/controls/hover_card_node.pion@ui") |> ignore
+            let p = ui::Space::px(.S2_5)
+            if comma_look_set.untracked() {
+              panel_in_lend(inner, look_node(s), p, sides=panel_pad, small=true)
+            }
             if padded {
-              let p = ui::Space::px(.S2_5)
               inner.padding(.Is((p, p, p, p)), loc="src/controls/hover_card_node.pion@ui").gap(.Is(ui::Space::px(.S2)), loc="src/controls/hover_card_node.pion@ui") |> ignore
             }
             body(inner)

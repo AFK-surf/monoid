@@ -837,6 +837,22 @@ fn pane_aside_at(src : sfbase::Source, n : view::View) -> Double {
 }
 
 ///|
+/// Whether nav entry `serial` is using `side_narrower` at timestamp `at` (either `NewChat`, or a `Chat` whose right
+/// side panel is actively sliding/setting off alongside a pane `pane` wide), rather than holding width via
+/// `pane_fold_held` during a sidebar fold.
+fn pane_chat_side_active_at(src : sfbase::Source, serial : Int, pane : Double, at : Double) -> Bool {
+  match sfbase::app.nav.page_of(serial) {
+    Some((.Chat(r), _)) if pane >= side_both_least => {
+      let key = sfpages::chat_key(r)
+      let way = side_way(key)
+      (at != dmath::inf() && way.goes_at(at)) || side_setting_off(key, side_drawn_open(src, r))
+    }
+    Some((.NewChat, _)) => true
+    _ => false
+  }
+}
+
+///|
 /// How chat page `serial`'s node column in the pane off the tape is laid out as node `n` is drawn (chat_page_made's
 /// `narrower`): while its right side panel slides, follows side_narrower; otherwise while the left sidebar block moves
 /// on a Chat page (never NewChat), holds the column at the move's target width via pane_fold_held; at rest, as wide as
@@ -845,14 +861,12 @@ fn pane_chat_narrower(src : sfbase::Source, n : view::View, serial : Int) -> sfb
   let pane = pane_w_at(src, n)
   let side_active = match sfbase::app.nav.page_of(serial) {
     Some((.Chat(r), _)) if pane >= side_both_least => {
-      let key = sfpages::chat_key(r)
-      let way = side_way(key)
+      let way = side_way(sfpages::chat_key(r))
       way.said()
       let t = n.drawn_while(fn(at) { way.goes_at(at) })
-      (t != dmath::inf() && way.goes_at(t)) || side_setting_off(key, side_drawn_open(src, r))
+      pane_chat_side_active_at(src, serial, pane, t)
     }
-    Some((.NewChat, _)) => true
-    _ => false
+    _ => pane_chat_side_active_at(src, serial, pane, dmath::inf())
   }
   if side_active {
     return side_narrower(src, n, serial, pane)

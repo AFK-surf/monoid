@@ -10,8 +10,9 @@ pub fn mar_programs(env : Array[(String, String)], assets : String, sep : String
     }
   }
   let names = ["agent-runtime", "mar"]
+  let suffix = if sep == "\\" { ".exe" } else { "" }
   for name in names {
-    let bundled = nodepath::join(sep, [assets, name])
+    let bundled = nodepath::join(sep, [assets, name + suffix])
     if has(bundled) { return [bundled] }
   }
   names

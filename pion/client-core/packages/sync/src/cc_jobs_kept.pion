@@ -135,13 +135,108 @@ fn ClientCore::jobs_listed_in_db(self : ClientCore, st : String) -> Bool {
   }
 }
 
+/// Whether any active subscription to a job surface (`longJobs`, `chatJobs`, `fleet`, or `job`)
+/// currently covers station `st`.
+fn ClientCore::jobs_surface_shown_for(self : ClientCore, st : String) -> Bool {
+  let ws = choose_scope_of(st)
+  for t in self.all_active_topics() {
+    if t.name == "longJobs" || t.name == "fleet" {
+      let sc = topic_text(t, "scope")
+      let eff = if sc.length() > 0 { sc } else { self.workspace }
+      if eff.length() == 0 || eff == ws {
+        return true
+      }
+    } else if t.name == "chatJobs" {
+      let s = topic_text(t, "station")
+      let eff = if s.length() > 0 { s } else { self.station }
+      if eff.length() > 0 && self.job_station_is(eff, st) {
+        return true
+      }
+    } else if t.name == "job" {
+      let s = topic_text(t, "station")
+      if s.length() > 0 && self.job_station_is(s, st) {
+        return true
+      }
+    }
+  }
+  false
+}
+
+/// Schedule `GET /jobs?chats=0` for `st` when a job surface is shown and `st` has no
+/// authoritative open-jobs snapshot in memory yet.
+fn ClientCore::ensure_jobs_fetched_for_surface(self : ClientCore, st : String) -> Unit {
+  let online_now = match self.station_links.get(st) {
+    Some(seen) => seen.state == "online"
+    None => self.station_transport_of(st).is_some()
+  }
+  if !online_now || !self.station_read_open(st) || !self.can_read_station_key(st, "jobs:" + st) {
+    return
+  }
+  if self.jobs_kept.resumed_jobs_read.get(st) == Some(true) {
+    return
+  }
+  let need_fetch = match self.station_events(st) {
+    Some(ev) => !ev.has_authoritative_jobs()
+    None => false
+  }
+  if !need_fetch {
+    return
+  }
+  match self.station_sync(st) {
+    Some(sy) => {
+      let _ = self.rt.fork_quiet_named("jobs-list:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+        sy.fetch_jobs_k(effect::priority_shown(), fn(_ : effect::Exit[Int]) -> Unit {
+          done(effect::Exit::Succeeded(()))
+        })
+      })
+    }
+    None => ()
+  }
+}
+
+/// A job-surface topic (`longJobs`, `chatJobs`, `fleet`) shown: fetch open jobs for covered
+/// readable stations that do not yet hold an authoritative jobs snapshot.
+fn ClientCore::jobs_surface_topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
+  if topic.name == "chatJobs" {
+    let s = topic_text(topic, "station")
+    let raw = if s.length() > 0 { s } else { self.station }
+    if raw.length() == 0 {
+      return
+    }
+    let st = self.membership.canonicalize(raw, fallback_ws=self.workspace)
+    self.ensure_jobs_fetched_for_surface(if st.length() > 0 { st } else { raw })
+  } else if topic.name == "longJobs" || topic.name == "fleet" {
+    let sc = topic_text(topic, "scope")
+    let ws = if sc.length() > 0 { sc } else { self.workspace }
+    for st in self.station_event_keys() {
+      if ws.length() == 0 || choose_scope_of(st) == ws {
+        self.ensure_jobs_fetched_for_surface(st)
+      }
+    }
+  }
+}
+
 pub fn ClientCore::jobs_stream_opened(self : ClientCore, st : String, resumed : Bool) -> Unit {
   if resumed && self.jobs_listed_in_db(st) {
     self.jobs_kept.resumed_jobs_read.set(st, true)
+    match self.station_events(st) {
+      Some(ev) => {
+        if ev.hydrate_authoritative_jobs_from_db() > 0 {
+          self.outbox.tell(CoreEvent::JobChanged(st, "", true))
+          self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+            t.name == "longJobs" || t.name == "chatJobs" || t.name == "fleet"
+          })
+        }
+      }
+      None => ()
+    }
     self.job_unheld(st, None)
     self.jobs_link_moved(st)
   } else {
     self.jobs_kept.resumed_jobs_read.remove(st)
+    if self.jobs_surface_shown_for(st) {
+      self.ensure_jobs_fetched_for_surface(st)
+    }
   }
 }
 

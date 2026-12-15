@@ -355,7 +355,27 @@ pub fn settings_row_of(r : settings::Route) -> settings::Route {
 // moved to 00_init_order.pion: settings_search_active
 
 ///|
+pub fn settings_search_shown() -> Bool {
+  settings_search_open.get() || settings_search_field.text() != ""
+}
+
+///|
+pub fn settings_search_toggle() -> Unit {
+  if signals::untracked(settings_search_shown) {
+    settings_search_reset()
+  } else {
+    settings_search_open.set(true)
+  }
+}
+
+///|
+pub fn settings_search_button_node(a : view::View) -> Unit {
+  sf::icon_button_node(a, "search", fn() { sf::t(if settings_search_shown() { "common.close" } else { "web-pages.settings.search" }) }, settings_search_toggle, icon_now=fn() { if settings_search_shown() { "close" } else { "search" } }, loc="src/sfpages/settings_list.pion@stillfail") |> ignore
+}
+
+///|
 pub fn settings_search_reset() -> Unit {
+  if settings_search_open.untracked() { settings_search_open.set(false) }
   settings_search_field.set("")
   settings_search_picked.set("")
   settings_search_active.set("")
@@ -407,7 +427,7 @@ fn settings_search_words(query : String) -> Array[String] {
 /// Enter opens by `choose` the one ↑ and ↓ came to, else the first, and Escape empties the field while it holds
 /// words. `steps`: ↑ and ↓ go along the results while it holds words and finds some (where the list lights the one they
 /// are at: the sidebar's); with no words they are left to what they were.
-pub fn settings_search_node(parent : view::View, at? : sf::ListAt, page? : Bool, results? : () -> Array[SettingsRow], choose? : (SettingsRow) -> Unit, steps? : Bool) -> Unit {
+pub fn settings_search_node(parent : view::View, at? : sf::ListAt, page? : Bool, results? : () -> Array[SettingsRow], choose? : (SettingsRow) -> Unit, steps? : Bool, focus_on_open? : Bool) -> Unit {
   let at = match at { Some(v) => v, None => .Whole }
   let page = match page { Some(v) => v, None => true }
   let steps = match steps { Some(v) => v, None => false }
@@ -471,12 +491,15 @@ pub fn settings_search_node(parent : view::View, at? : sf::ListAt, page? : Bool,
       })
       Option::None => None
     }
-    sf::search_input_node(page, own, fn() { sf::t("web-pages.settings.search") }, at=at, edited=fn(_) {
+    let input = sf::search_input_node(page, own, fn() { sf::t("web-pages.settings.search") }, at=at, edited=fn(_) {
       settings_search_picked.set("")
       settings_search_active.set("")
     }, submitted?=submitted, step?=if steps { Some(step) } else { Option::None }, step_can=fn() { !found().is_empty() }, escape=fn() {
       if own.text() == "" {
-        false
+        if focus_on_open == Some(true) && settings_search_open.untracked() {
+          settings_search_open.set(false)
+          true
+        } else { false }
       } else {
         own.set("")
         settings_search_reset()
@@ -486,7 +509,7 @@ pub fn settings_search_node(parent : view::View, at? : sf::ListAt, page? : Bool,
       settings_search_picked.set("")
       settings_search_active.set("")
     }, loc="src/sfpages/settings_list.pion@stillfail")
-    |> ignore
+    if focus_on_open == Some(true) { page.focus_opens(input) |> ignore }
   }, loc="src/sfpages/settings_list.pion@stillfail")
   |> ignore
 }
@@ -1137,8 +1160,9 @@ pub fn settings_home_node(v : view::View, core : settings::Core, here : () -> se
     }
     Option::None
   }
+  let comma = signals::untracked(sf::comma_look_now)
   let blocks = fn() -> Array[String] {
-    let all = ["settings-search"]
+    let all = if !comma || settings_search_shown() { ["settings-search"] } else { [] }
     let found = cards()
     if found.is_empty() && query() != "" {
       all.push("settings-search-empty")
@@ -1148,10 +1172,10 @@ pub fn settings_home_node(v : view::View, core : settings::Core, here : () -> se
     }
     all
   }
-  sf::page_node(v, fn() { sf::t("android-settings.title") }, on_back=fn() { settings_search_reset(); on_back() }, frame=frame, blocks, fn(block, id) {
+  sf::page_node(v, fn() { sf::t("android-settings.title") }, on_back=fn() { settings_search_reset(); on_back() }, actions?=if comma { Some(settings_search_button_node) } else { Option::None }, frame=frame, blocks, fn(block, id) {
     if id == "settings-search" {
       // (what it finds, as a key is pressed in it: Enter opens the first)
-      settings_search_node(block, results=fn() {
+      settings_search_node(block, focus_on_open=comma, results=fn() {
         let out : Array[SettingsRow] = []
         for p in parts.untracked() {
           out.extend(p.rows)

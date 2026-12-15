@@ -17,6 +17,8 @@ import { ControlPlane, Events, Parts, Paths, Peers, Readers, ScreenRegistry, Sto
 import { act, againNotice, endedNotice, loginTools, promptNotice, type Where } from "./tool.ts";
 import { Logins, slackPage, type Starter } from "./index.ts";
 import { LoginPages } from "./pages.ts";
+import { AccountBrowsers } from "../browser/account-browsers.ts";
+import { join } from "node:path";
 import { wireLoginCards } from "./card-sync.ts";
 import { Fibers } from "../ops/fibers.ts";
 
@@ -33,7 +35,20 @@ export const LoginsLive = Layer.effectDiscard(
     const { hub, place, pages: pageBase, accounts } = yield* Agents;
     const browser = yield* Browser;
     const screens = yield* ScreenRegistry;
-    const pages = new LoginPages(browser.station, (changed) => screens.watch(() => changed()));
+    // (each local account's sign-ins in its own Chrome, on a profile in its home: browser/account-browsers.ts)
+    const accountBrowsers = yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const made = new AccountBrowsers({ dir: join(data, "browser", "accounts"), screens });
+        screens.setAccountBrowsers(made);
+        return made;
+      }),
+      (made) =>
+        Effect.promise(async () => {
+          screens.setAccountBrowsers(null);
+          await made.closeAll();
+        }),
+    );
+    const pages = new LoginPages(browser.station, (changed) => screens.watch(() => changed()), accountBrowsers);
     const logins = yield* Effect.acquireRelease(
       // (its history read before the station serves)
       Effect.promise(async () => {

@@ -765,9 +765,15 @@ pub fn parse_leaf_manifest(
 }
 
 fn read_manifest_file_checked(files : Files, path : String, remaining_bytes : Int) -> Result[Bytes, String] {
+  // (only one not there is missing: one that cannot be looked at is an error of its own, never taken for gone)
   let size = match files.meta(path) {
     Some((sz, _)) => sz
-    None => return Err("ENOENT: manifest object missing at " + path)
+    None => {
+      if c_missing(path, true) {
+        return Err("ENOENT: manifest object missing at " + path)
+      }
+      return Err("cannot look at manifest object at " + path)
+    }
   }
   if size < 0.0 || size > remaining_bytes.to_double() {
     return Err("transcript manifest exceeds max bytes (" + MANIFEST_MAX_BYTES.to_string() + ")")

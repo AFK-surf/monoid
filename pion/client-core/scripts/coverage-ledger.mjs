@@ -30,7 +30,7 @@ function fits(value, kind) {
 }
 
 /// The name of a topic a subscribe asks, or null where it is none the cores know (what `protocol.parseTopic` accepts,
-/// by `shared/topics.ts`; `sfreplay-audit.test.mjs` holds the counts this makes to Pion's `parity_cli` parse).
+/// by `shared/topics.ts`; `sfreplay-audit.test.mjs` holds the counts this makes to Pion's `core_gate sfreplay-rpc` parse).
 function topicNameOf(raw) {
   if (!isObject(raw) || typeof raw.topic !== "string" || !Object.hasOwn(TOPICS, raw.topic)) return null;
   for (const [name, [kind, how]] of Object.entries(TOPICS[raw.topic])) {

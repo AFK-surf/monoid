@@ -109,12 +109,30 @@ test "runtime: the chat list summarizes three station streams while each retains
     link(st).opened()
     sess.core.outbox.tell(sync::CoreEvent::ConnectionChanged(st, sync::ConnectionState::Connected))
   }
+  let _ = drain_and_emit(sess)
+  let mut seen = emitted_view(88L, previous=before)
+  // (never reached: within its grace its misses say it is being connected, never up, no station down, no trouble; down
+  // past it, LINK_MISSES misses in a row)
+  for miss in 1..<3 {
+    pion_rt_test_emitted_clear()
+    link(stations[2]).ended(false, true, false, None)
+    sess.core.outbox.tell(sync::CoreEvent::ConnectionChanged(stations[2], sync::ConnectionState::Reconnecting(2000)))
+    let _ = drain_and_emit(sess)
+    if emitted("\"id\":88,") > 0 {
+      seen = emitted_view(88L, previous=seen)
+    }
+    let g = present::cj_at(seen, "glyph")
+    rlk_must(present::cj_num(g, "online") == Some(2.0) && present::cj_num(g, "connecting") == Some(1.0) && present::cj_num(g, "dim") == Some(1.0) &&
+      !present::cj_is_obj(present::cj_at(seen, "trouble")) && !base_codec::json_stringify(seen).contains("\"offline\":"),
+      "miss " + miss.to_string() + " within the grace: no station down: " + base_codec::json_stringify(seen))
+  }
+  pion_rt_test_emitted_clear()
   link(stations[2]).ended(false, true, false, None)
   sess.core.outbox.tell(sync::CoreEvent::ConnectionChanged(stations[2], sync::ConnectionState::Disconnected("offline")))
   let _ = drain_and_emit(sess)
-  let up = emitted_view(88L, previous=before)
+  let up = emitted_view(88L, previous=seen)
   let glyph = present::cj_at(up, "glyph")
-  rlk_must(present::cj_num(glyph, "online") == Some(2.0) && present::cj_num(glyph, "dim") == Some(1.0) &&
+  rlk_must(present::cj_num(glyph, "online") == Some(2.0) && present::cj_num(glyph, "connecting") == Some(0.0) && present::cj_num(glyph, "dim") == Some(1.0) &&
     present::cj_string(present::cj_at(up, "trouble"), "station") == Some(stations[2]), "two online and one offline are counted and named: " + emitted_text())
   pion_rt_test_emitted_clear()
   link(stations[2]).opened()

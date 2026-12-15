@@ -17,6 +17,7 @@ fn mr_running(prof : String, key : String) -> Running {
     stop: host_runtime::CancelToken::new(), turn: "t-" + key, thread_id: 1L, trigger_ts: "",
     opening: false,
     direct_ack: 0,
+    compact: false,
   }
 }
 

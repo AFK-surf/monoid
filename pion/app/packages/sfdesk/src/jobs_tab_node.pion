@@ -109,7 +109,7 @@ fn jobs_tab_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips
         // (a row's block taken by the next of its kind (a group's head, a service, a job) to show as it no more does,
         // its key that one's)
         room.scrolls_reused(view::Scroll::list(), keys, shape=jobs_tab_row_shape, fn(row, k) {
-          // (its sides the list's, 8 in (jobs_tab_list); 4 under what is over it in its group, its head 6 under the
+          // (its sides the list's, 8 in (jobs_tab_list); 2 under what is over it in its group (lit_apart), its head 6 under the
           // group over it (jobs_group, jobs_group_after))
           let over = fn() {
             match k() {

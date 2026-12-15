@@ -653,7 +653,7 @@ let pair_body : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, dark=ui
 
 // origin: lock_prompts.mbt:249:1:33:33
 fn pair_meta_box() -> ui::Style {
-  css_kept("w=Full p=S4 gap=S1_5 bg=A(Fg,O5) clip")
+  style_kept("pair_meta_box", fn() { ui::css("w=Full p=S4 gap=S1_5 clip").then(sf::quiet_card_ground()) })
 }
 
 // origin: lock_prompts.mbt:254:1:40:40
@@ -17031,7 +17031,7 @@ fn key_ask_column() -> ui::Style {
 
 // origin: vault_prompts.mbt:248:1:32:32
 fn key_ask_info() -> ui::Style {
-  css_kept("w=Full p=S4 gap=S2_5 bg=A(Fg,O5) clip")
+  style_kept("key_ask_info", fn() { ui::css("w=Full p=S4 gap=S2_5 clip").then(sf::quiet_card_ground()) })
 }
 
 // origin: vault_prompts.mbt:253:1:33:33

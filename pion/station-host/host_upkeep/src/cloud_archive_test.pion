@@ -297,7 +297,7 @@ struct CaRig {
 }
 
 fn CaRig::new() -> CaRig {
-  let root = "/tmp/host-upkeep-ca-" + station_sys::random_hex(8).unwrap_or("x")
+  let root = station_sys::tmpdir() + "/host-upkeep-ca-" + station_sys::random_hex(8).unwrap_or("x")
   let home_dir = root + "/homes/cc"
   if !station_sys::mkdir_p(home_dir + "/projects/x") { panic("mkdir home") }
   let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -498,7 +498,7 @@ test "parity(cloud-archive): shared transcript, continuing thread, derived cache
   let (tr_a, _, _) = rig.add_archived("s1", 1L, 1000L, shared_id)
   cb_run(rig.db, "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, runtime_session_id, created_at, last_active_at) VALUES ('s-live', 'cl', 'thread', 'claude', 'cc', '/w', 'tok-live', '" + shared_id + "', 1, 1)")
   cb_run(rig.db, "UPDATE threads SET default_hidden = 1 WHERE id = 1")
-  let own_repo = "/tmp/host-upkeep-own-" + station_sys::random_hex(6).unwrap_or("x")
+  let own_repo = station_sys::tmpdir() + "/host-upkeep-own-" + station_sys::random_hex(6).unwrap_or("x")
   debug_assert(station_sys::mkdir_p(own_repo + "/uploads"), "own repo")
   debug_assert(station_sys::write_file_atomic(own_repo + "/uploads/theirs.txt", "own".to_bytes()), "write own")
   cb_run(rig.db, "UPDATE sessions SET workspace = '" + own_repo + "' WHERE key = 's1'")

@@ -120,6 +120,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["id", "String"],
     ["name", "String", { said: true }],
     ["email", opt("String"), { said: true, doc: "The signed-in subscription identity; independent of the editable display name." }],
+    ["account", opt("String"), { doc: "Which account of its address a subscription is signed in to (a Codex login's ChatGPT workspace and user), as a\ndigest the same on every station signed in to it: two plans or workspaces of one address are two accounts. Absent\nwhere not known (another runtime, not read yet, a station from before), its address alone telling its account." }],
     ["runtime", opt("RuntimeKind")],
     ["service", opt("String")],
     ["runtimes", vec("RuntimeKind")],

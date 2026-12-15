@@ -658,7 +658,7 @@ fn rfolder_row_node(line : view::View, src : sfbase::Source, ws : () -> String, 
   let first = signals::untracked(f)
   let finger = !signals::untracked(sf::pointer_rests)
   line.box(fn(slot) {
-    sf::style_node(slot, fn() { sf::list_row_slot(at) }, loc="src/sfpages/remote_folders_node.pion@stillfail")
+    sf::style_node(slot, fn() { sf::list_row_slot(at, one_line=true) }, loc="src/sfpages/remote_folders_node.pion@stillfail")
     let over = rdrop_node(slot, RTarget::{ node: slot, key: "f/" + first.realm + "/" + first.id, kind: "folder", realm: first.realm, folder: first.id, before: "", src: src, ws: ws, win: ui::current_window_id() })
     let keys_show = fn() { finger || sf::lit_in_node(slot) || slot.focus_within() }
     let count = fn() { sfbase::remote_folder_items(src, ws(), f().realm, f().id).length() }
@@ -719,7 +719,7 @@ fn ritem_row_node(line : view::View, src : sfbase::Source, ws : () -> String, at
   let first = signals::untracked(item)
   let finger = !signals::untracked(sf::pointer_rests)
   line.box(fn(slot) {
-    sf::style_node(slot, fn() { sf::list_row_slot(at) }, loc="src/sfpages/remote_folders_node.pion@stillfail")
+    sf::style_node(slot, fn() { sf::list_row_slot(at, one_line=true) }, loc="src/sfpages/remote_folders_node.pion@stillfail")
     slot.padding(.Is((ritem_in, 0.0, 0.0, 0.0)), loc="src/sfpages/remote_folders_node.pion@stillfail") |> ignore
     let over = rdrop_node(slot, RTarget::{ node: slot, key: "i/" + first.realm + "/" + first.id, kind: "item", realm: first.realm, folder: first.folder, before: first.id, src: src, ws: ws, win: ui::current_window_id() })
     let tab = fn() { sfbase::remote_item_tab(ws(), item()) }
@@ -1151,7 +1151,7 @@ fn rplan_dest_node(line : view::View, src : sfbase::Source, ws : () -> String, a
     }
   }
   line.box(fn(slot) {
-    sf::style_node(slot, fn() { sf::list_row_slot(at) }, loc="src/sfpages/remote_folders_node.pion@stillfail")
+    sf::style_node(slot, fn() { sf::list_row_slot(at, one_line=true) }, loc="src/sfpages/remote_folders_node.pion@stillfail")
     let row = arc_line_row_node(slot, at, if signals::untracked(realm) == "team" { "users" } else { "folder" }, name, fn() { "" }, fn() { false }, fn() { temp != "" }, fn() {
       match signals::untracked(folder) {
         Some(f) => rplan_rename(f)
@@ -1246,7 +1246,7 @@ fn rplan_item_node(line : view::View, src : sfbase::Source, ws : () -> String, a
     }
   }
   line.box(fn(slot) {
-    sf::style_node(slot, fn() { sf::list_row_slot(at) }, loc="src/sfpages/remote_folders_node.pion@stillfail")
+    sf::style_node(slot, fn() { sf::list_row_slot(at, one_line=true) }, loc="src/sfpages/remote_folders_node.pion@stillfail")
     slot.padding(.Is((ritem_in, 0.0, 0.0, 0.0)), loc="src/sfpages/remote_folders_node.pion@stillfail") |> ignore
     let row = arc_line_row_node(slot, at, sfbase::remote_page_icon(first.page), fn() { sfbase::remote_page_title(tab().unwrap_or(first).page) }, fn() {
       let tn = team_name()

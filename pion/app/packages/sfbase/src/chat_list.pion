@@ -1755,8 +1755,17 @@ pub fn ask_clears(v : ChatView) -> Bool {
 }
 
 ///|
-/// Whether chat view `v`'s station is away for good as far as this device knows: not reached and not updating, the
-/// chat one of a thread and not archived (an archived one says its own line). What its list's foot says so for.
+/// Whether chat view `v`'s station is away for good as far as this device knows: not reached past the core's grace
+/// (a link still being opened, or coming back, is not offline) and not updating, the chat one of a thread and not
+/// archived (an archived one says its own line). What its list's foot says so for: that what is sent waits, and where
+/// the station is the one not reached (chat_away_network: not this device off the network), the way on to another.
 pub fn chat_away(v : ChatView) -> Bool {
   v.offline && !v.updating && !v.archived && v.moving is Option::None && v.thread is Some(_)
+}
+
+///|
+/// Whether chat view `v`'s station is taken for down because this device is off the network (the core's
+/// `link.cause` `network`): every station is then, so its list's foot says so quietly and offers no other station.
+pub fn chat_away_network(v : ChatView) -> Bool {
+  v.link_cause == Some("network")
 }

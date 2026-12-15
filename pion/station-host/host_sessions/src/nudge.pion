@@ -41,8 +41,9 @@ fn max_nudges(w : World, data : String) -> Int {
   }
 }
 
-// Whether a turn that ended as it should (not failed, not a compaction) still owes its state: none declared, or one
-// that ended it before a progress post that must be said again (as the Claude CLI's turn is held to it).
+// Whether a turn that ended as it should (not failed) still owes its state: none declared, or one that ended it before a
+// progress post that must be said again (as the Claude CLI's turn is held to it). A compaction keeps no turn
+// (`Running::compact`); a `compact` one is a host from before this one's, taken up as it was handed over, and owes none.
 fn owes_state(row : Map[String,base_codec::Json], progress : Bool) -> Bool {
   if text_column(row,"kind") == "compact" { return false }
   match text_column(row,"declared") { "" => true; "all_done" | "need_help" | "final" | "block" => progress; _ => false }

@@ -40,6 +40,65 @@ export type Running = {
 };
 
 /// What browser.ts asks of the machine: separate so its tests can be given a Chrome of their own making.
+/// A start that failed after its process was spawned, and whose process's end could not be confirmed: the process (so
+/// whoever started it ends it again, and holds what it uses until then).
+export class ChromeLeftRunning extends Error {
+  readonly running: Running;
+  constructor(message: string, running: Running) {
+    super(message);
+    this.running = running;
+  }
+}
+
+/// What ending a spawned start's group asks of the machine (a test's own).
+export type GroupOps = {
+  groupOutlivesLeader: boolean;
+  groupAlive(pid: number): boolean;
+  pidAlive(pid: number): boolean;
+  signalGroup(pid: number): void;
+  sleep(ms: number): Promise<void>;
+};
+
+const machineGroupOps: GroupOps = {
+  get groupOutlivesLeader() {
+    return platform.groupOutlivesLeader;
+  },
+  groupAlive,
+  pidAlive,
+  signalGroup: (pid) => platform.signalGroup(pid, "SIGKILL"),
+  sleep: (ms) => wall.sleep(ms),
+};
+
+/// Ends what one spawn of Chrome started: its group, not only the process spawned (a launcher that ended may leave
+/// Chrome running in it). One end a spawn, shared by every way out of its start: once its group was found empty it is
+/// never looked at or signalled again (its id may be another's since). Signalled only while its id is surely its own:
+/// its leader not yet ended, or ended with members of its group still there (an id is not given to another while any
+/// of its group is). A leader ended whose pid runs again is of unknown standing: never signalled, its end not confirmed
+/// (`unknown`: told on by no pid, so nothing later signals it either). Where a group does not outlive its leader
+/// (Windows), a leader ended is the end. `running`: its own group, still there.
+export type SpawnEnd = "ended" | "running" | "unknown";
+export function spawnedEnder(pid: number | null, leaderEnded: () => boolean, ops: GroupOps = machineGroupOps): () => Promise<SpawnEnd> {
+  let end: Promise<SpawnEnd> | null = null;
+  return () =>
+    (end ??= (async (): Promise<SpawnEnd> => {
+      if (pid === null) return "ended";
+      if (leaderEnded() && !ops.groupOutlivesLeader) return "ended";
+      if (leaderEnded() && ops.pidAlive(pid)) return "unknown";
+      if (!ops.groupAlive(pid)) return "ended";
+      ops.signalGroup(pid);
+      for (let waited = 0; waited < KILL_WAIT_MS && ops.groupAlive(pid); waited += LOOK_MS) await ops.sleep(LOOK_MS); // timer: waiting for OS reaping after SIGKILL
+      return ops.groupAlive(pid) ? "running" : "ended";
+    })());
+}
+
+/// A start's failure whose spawn did not end (`end`): its own group, with its pid, ended again by whoever holds it; one
+/// of unknown standing with none, so it is never signalled, its end confirmed only by none holding its profile (as one
+/// found without a record is: browser.ts `quit`).
+export function spawnLeft(why: string, end: Exclude<SpawnEnd, "ended">, running: Running): ChromeLeftRunning {
+  const own = end === "running";
+  return new ChromeLeftRunning(`${why}; and the Chrome it started (pid ${running.pid}) ${own ? "did not end" : "could not be told ended"}`, own ? running : { ...running, pid: null, started: null });
+}
+
 export interface ChromeHost {
   /// The station's Chrome when it runs already (started by an earlier station process), else null.
   find(): Promise<Running | null>;
@@ -53,6 +112,9 @@ export interface ChromeHost {
   /// Its state.json, shared with the browser that uses it (one writer of the file in this process); none: the
   /// browser keeps its own.
   state?: BrowserState;
+  /// The processes holding its profile now (empty: none), or null where the machine cannot say: how an end is
+  /// confirmed (account-browsers.ts).
+  holders?(): Promise<number[] | null>;
 }
 
 /// `DevToolsActivePort` (written by Chrome into its profile): the port on the first line, the browser's path on the
@@ -66,7 +128,7 @@ export function parseActivePort(text: string): { port: number; path: string } | 
 }
 
 /// Chrome's command line. `port` 0: any free one (said in DevToolsActivePort).
-export function chromeArgs(o: { profile: string; port: number; headless: boolean; userAgent?: string }): string[] {
+export function chromeArgs(o: { profile: string; port: number; headless: boolean; userAgent?: string; extra?: readonly string[] }): string[] {
   return [
     `--user-data-dir=${o.profile}`,
     `--remote-debugging-port=${o.port}`,
@@ -90,8 +152,14 @@ export function chromeArgs(o: { profile: string; port: number; headless: boolean
     // divides by DPR 2 to 400x300 CSS pixels (smaller than the 1280x900 window); {2880x1800} yields a 1440x900 @2x screen.
     ...(o.headless ? ["--headless=new", "--window-size=1280,900", "--force-device-scale-factor=2", "--screen-info={2880x1800}"] : ["--no-startup-window"]),
     ...(o.userAgent ? [`--user-agent=${o.userAgent}`] : []),
+    ...(o.extra ?? []),
   ];
 }
+
+/// What an account's own Chrome (account-browsers.ts) is started with beside `chromeArgs`: its disk cache held to
+/// 64 MiB (a profile kept for ever in an account's home grows its cache without end otherwise), and names looked up by
+/// the system's resolver (getaddrinfo, which follows /etc/gai.conf) rather than Chrome's own.
+export const ACCOUNT_CHROME_ARGS = ["--disk-cache-size=67108864", "--disable-features=AsyncDns"] as const;
 
 /// The user agent a headless Chrome is given: its own, as the headful one says it.
 export const headfulAgent = (agent: string): string => agent.replace(/HeadlessChrome\//g, "Chrome/");
@@ -212,10 +280,16 @@ export type ChromeOptions = {
   binary?: string;
   /// Headless (the default: no window on the machine), or headful.
   headless?: boolean;
+  /// Its profile (else <dir>/profile): an account's own (account-browsers.ts).
+  profile?: string;
+  /// Given to Chrome beside `chromeArgs`.
+  extraArgs?: readonly string[];
+  /// How long a start is given to open its DevTools port (tests' shorter; else START_MS).
+  startMs?: number;
 };
 
 export function chromeHost(o: ChromeOptions): ChromeHost {
-  const profile = join(o.dir, "profile");
+  const profile = o.profile ?? join(o.dir, "profile");
   const activePort = join(profile, "DevToolsActivePort");
   const state = new BrowserState(o.dir);
   // Which Chrome is here: looked for once as the station starts, before it serves; looked for again off the main
@@ -378,28 +452,38 @@ export function chromeHost(o: ChromeOptions): ChromeHost {
     const agent = headless && known && known.binary === binary && known.mtimeMs === mtimeMs ? known.agent : undefined;
     // As low as what the agents run (ops/nice.ts): a page drawn in software (a headless Chrome's GPU process, SwiftShader)
     // took six of a machine's 16 cores for 25 minutes and held the station's thread from its CPU for seconds at a time.
-    const [program, given] = niced(binary, chromeArgs({ profile, port, headless, userAgent: agent }));
+    const [program, given] = niced(binary, chromeArgs({ profile, port, headless, userAgent: agent, extra: o.extraArgs }));
     // (in the agents' cgroup scope where there is one: jobs/agent-scope.ts)
     const scoped = agentScopes.start(o.dir, "chrome", program, given, process.env);
     // (one started again as before is spawned only within its first start's time: asked here, nothing awaited between)
-    if (due !== undefined && wall.mono() >= due) throw new Error(`Chrome (${binary}) did not open its DevTools port within ${START_MS / 1000} s`);
+    if (due !== undefined && wall.mono() >= due) throw new Error(`Chrome (${binary}) did not open its DevTools port within ${(o.startMs ?? START_MS) / 1000} s`);
     const child = startLasting(scoped.command, scoped.args, { cwd: o.dir, stdio: "ignore", env: scoped.env });
     // (one deadline on the monotonic clock from its start, kept by a start again as before; the port it had is given
     // its own time from this spawn)
     const spawned = wall.mono();
-    const by = due ?? spawned + START_MS;
+    const by = due ?? spawned + (o.startMs ?? START_MS);
+    let ended: number | null | undefined;
+    child.once("exit", (code) => (ended = code));
+    child.once("error", () => (ended = -1));
+    const pid = child.pid ?? null;
+    let started: number | null = null;
+    // (from its spawn on, every way out but its start's success ends what it spawned, confirmed: one whose end is not
+    // is told with its process, `ChromeLeftRunning`, never let go of unseen)
+    const endSpawned = spawnedEnder(pid, () => ended !== undefined);
+    const ends = async (why: string): Promise<void> => {
+      const end = await endSpawned();
+      if (end !== "ended") throw spawnLeft(why, end, { pid, started, port: 0, ws: "", binary, headless, userAgent: "" });
+    };
     try {
-      let ended: number | null | undefined;
-      child.once("exit", (code) => (ended = code));
-      child.once("error", () => (ended = -1));
-      const pid = child.pid ?? null;
-      const started = pid === null ? null : await startTimeOf(pid);
+      started = pid === null ? null : await startTimeOf(pid);
       // Chrome's own time: looked at until it answers at its port (given; or chosen, and said in DevToolsActivePort,
       // which Chrome writes only then), or ends.
       let at = port === 0 ? null : port;
       let v: { ws: string; agent: string } | null = null;
       while (v === null) {
         if (ended !== undefined) {
+          // (what it left in its group ended first, confirmed, before it is started again or refused)
+          await ends(`Chrome (${binary}) ended as it started (exit ${ended})`);
           // Its scope's shell never ran: started again as before (its own restarts below are for a Chrome that ran),
           // within this start's time, which the new one keeps and checks again right before it spawns.
           if ((await markerMissing(scoped.marker)) && wall.mono() < by) {
@@ -416,15 +500,11 @@ export function chromeHost(o: ChromeOptions): ChromeHost {
         }
         // The port it had is not answered on (taken meanwhile): any other, then.
         if (port !== 0 && wall.mono() - spawned >= GIVEN_PORT_MS) {
-          if (pid !== null) platform.signalGroup(pid, "SIGKILL");
           log.warn("browser", "Chrome did not answer on the port it had; starting it on another", { port });
-          await wall.sleep(END_MS);
+          await ends(`Chrome (${binary}) did not answer on the port it had`);
           return launch(retried, true, recovered);
         }
-        if (wall.mono() >= by) {
-          if (pid !== null) platform.signalGroup(pid, "SIGKILL");
-          throw new Error(`Chrome (${binary}) did not open its DevTools port within ${START_MS / 1000} s`);
-        }
+        if (wall.mono() >= by) throw new Error(`Chrome (${binary}) did not open its DevTools port within ${(o.startMs ?? START_MS) / 1000} s`);
         await wall.sleep(LOOK_MS);
         at ??= (await readActive())?.port ?? null;
         if (at !== null) v = await version(at);
@@ -435,11 +515,17 @@ export function chromeHost(o: ChromeOptions): ChromeHost {
       if (headless && agent === undefined && /HeadlessChrome/.test(said.agent) && !retried) {
         await state.change((s) => ({ ...s, headlessAgent: { binary, mtimeMs, agent: headfulAgent(said.agent) } }));
         await closeAndKill(running);
+        await ends("Chrome was started again for its user agent");
         return launch(true, anyPort, recovered);
       }
       await state.change((s) => ({ ...s, running, port: running.port }));
       log.info("browser", "Chrome started", { binary, port: running.port, pid, headless });
       return running;
+    } catch (e) {
+      // (a start under it that failed told its own; this one's process ended first, confirmed)
+      if (e instanceof ChromeLeftRunning) throw e;
+      await ends((e as Error).message);
+      throw e;
     } finally {
       await dropMarker(scoped.marker);
     }
@@ -483,5 +569,6 @@ export function chromeHost(o: ChromeOptions): ChromeHost {
     kill,
     connect: connectCdp,
     state,
+    holders: () => platform.chromeProfilePids(profile),
   };
 }

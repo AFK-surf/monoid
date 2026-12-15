@@ -30,7 +30,6 @@ let MAX_INBOUND_CONNS : Int = 24
 let MAX_INBOUND_CONNS_PER_PEER : Int = 8
 let PEER_GONE_ERR : String = "the other station's connection was gone: the request got no answer from it (asked again, it is dialed anew)"
 let PEER_STOPPING_ERR : String = "the other station is stopping: the request got no answer from it"
-
 struct WaitingClose {
   exchange : Exchange
   err : String
@@ -91,6 +90,9 @@ struct PeerPool {
   busy_finishes : Map[Int64, Int64]
   draining_reads : Map[Int64, DrainRead]
   mux_capable : Map[String, (Bool, Int64)]
+  // Each station whose dial timed out: until when a background sync is not dialed to it (`SYNC_OFFLINE_COOLDOWN_MS`),
+  // by station whatever the workspace; gone as anything connects to it, either way.
+  sync_offline_until : Map[String, Int64]
   mut mux_gen : Int64
   mut next_dial_id : Int64
 }
@@ -109,6 +111,7 @@ fn PeerPool::new() -> PeerPool {
     busy_finishes: Map::new(),
     draining_reads: Map::new(),
     mux_capable: Map::new(),
+    sync_offline_until: Map::new(),
     mux_gen: 0L,
     next_dial_id: 1L,
   }
@@ -205,6 +208,7 @@ fn Plane::pool_ask_closing(self : Plane, q : Exchange, now : Int64) -> Result[Un
 }
 
 fn Plane::pool_ask(self : Plane, q : Exchange, relays : Array[String], ips : Array[String], now : Int64, secs : Int64) -> Unit {
+  if self.sync_cooled(q, now) { return }
   if !self.net.pool.can_mux(q.peer) {
     q.pooled = false
     self.dial_peer_exchange(q, relays, ips, secs)
@@ -325,6 +329,7 @@ fn Plane::pool_register_conn(self : Plane, dial : DialState, handle : Int64, now
   }
   self.net.pool.conns.set(dial.key, pc)
   self.net.pool.by_conn.set(handle, pc)
+  let _ = self.net.pool.sync_offline_until.remove(dial.peer)
   self.net.pool.by_call.set(closed_cid, handle)
   pc
 }
@@ -355,7 +360,8 @@ fn Plane::pool_dial_completed(self : Plane, d : host_shim::ShellDone, handle : I
       let why = if w.cancel_reason != "" { w.cancel_reason } else { "stream cancelled" }
       self.end_exchange(w, Err(why), now)
     } else if w.deadline <= now {
-      self.end_unreached(w, "the other station did not answer: its connection timed out", now, stopped=false)
+      self.sync_offline_note(dial.peer, now)
+      self.end_unreached(w, NOT_CONNECTED_ERR, now, stopped=false)
     } else {
       live.push(w)
     }
@@ -747,6 +753,7 @@ fn Plane::pool_handle_stream_error(self : Plane, q : Exchange, err : String, now
 }
 
 fn Plane::pool_peer_arrived(self : Plane, peer : String, inbound_conn : Int64) -> Unit {
+  let _ = self.net.pool.sync_offline_until.remove(peer)
   for k in self.net.pool.conns.keys() {
     match self.net.pool.conns.get(k) {
       Some(pc) if pc.peer == peer && pc.conn != inbound_conn && !pc.gone && !pc.closed_heard => self.pool_start_probe(pc)
@@ -764,7 +771,8 @@ fn Plane::pool_tick_dials(self : Plane, now : Int64) -> Unit {
         let why = if w.cancel_reason != "" { w.cancel_reason } else { "stream cancelled" }
         self.end_exchange(w, Err(why), now)
       } else if w.deadline <= now {
-        self.end_unreached(w, "the other station did not answer: its connection timed out", now, stopped=false)
+        self.sync_offline_note(dial.peer, now)
+        self.end_unreached(w, NOT_CONNECTED_ERR, now, stopped=false)
       } else {
         kept.push(w)
       }

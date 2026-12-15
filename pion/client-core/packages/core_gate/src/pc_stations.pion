@@ -1,0 +1,215 @@
+// A station event through two open pages. Reconstruct both keyed streams and check the exact changed row.
+import "base_codec"
+
+struct StationProbe {
+  s : ViewWorkSession
+  mut chat : base_codec::Json
+  mut stations : base_codec::Json
+  picked : String
+  other : String
+  overview : Map[String, base_codec::Json]
+  out : Array[base_codec::Json]
+}
+
+fn host_reading(t : Int, busy : Double, jitter : Double, os : String) -> base_codec::Json {
+  let memory = jobj([("totalBytes", ji64(68719476736L)), ("usedBytes", ji64(34359738368L)), ("swapUsedBytes", ji(0))])
+  let disk = jobj([("path", js("/")), ("totalBytes", ji64(1000000000000L)), ("freeBytes", ji64(400000000000L))])
+  return jobj([("hostname", js("studio")), ("os", js(os)), ("arch", js("arm64")), ("cpus", ji(16)), ("cpuModel", js("Apple M4 Max")),
+    ("load", base_codec::json_num(0.2 + jitter)), ("cpuBusy", base_codec::json_num(busy + jitter)), ("uptimeSec", ji(90000 + t * 10)),
+    ("memory", memory), ("disk", disk), ("stationRssBytes", ji(222298112 + t)), ("checkedAt", ji(1000 + t * 10000))])
+}
+
+fn host_step(st : String, t : Int, busy : Double) -> (String, base_codec::Json) {
+  ("memoryTold", event(st, "host", host_reading(t, busy, 0.0, "macOS 26.1")))
+}
+
+fn station_tick(o : base_codec::Json, n : Int) -> base_codec::Json { patch(o, [("interrupted", ji(j_i(o, "interrupted") + n))]) }
+
+fn station_running(o : base_codec::Json, n : Int) -> base_codec::Json {
+  patch(o, [("counts", patch(j_get(o, "counts"), [("running", ji(n))]))])
+}
+
+fn StationProbe::get(self : StationProbe, st : String) -> base_codec::Json { self.overview.get(st).unwrap_or(jobj([])) }
+
+fn station_payload(row : base_codec::Json, expected : String) -> Bool {
+  let host = j_get(row, "host")
+  if expected == "linux" { return j_s(row, "icon") == "glyph:linux" && j_s(host, "os") == "Linux 6.8" }
+  if expected.ends_with("%") {
+    let meters = get_arr(host, "meters")
+    return meters.length() > 0 && j_s(meters[0], "value") == expected
+  }
+  encoded(j_get(j_get(j_get(row, "overview"), "counts"), "running")) == expected
+}
+
+fn StationProbe::measure(self : StationProbe, label : String, st : String, no_writes : Bool, expected : String,
+  steps : Array[(String, base_codec::Json)]) -> Result[Unit, String] {
+  let s = self.s
+  let gs = s.gs
+  let frames : Array[base_codec::Json] = []
+  gs.log = Some([])
+  gs.measure(label)
+  for step in steps {
+    if step.0 == "stationEvent" && j_s(step.1, "event") == "overview" { self.overview.set(st, j_get(step.1, "body")) }
+    append_frames(frames, s.send(step.0, step.1)?)
+  }
+  append_frames(frames, s.advance(0)?)
+  let count = gs.measured()
+  let mut writes = 0
+  for sql in gs.log.unwrap_or([]) {
+    if in_list(["INSERT", "UPDATE", "DELETE", "REPLACE"], gs_first_word(sql)) { writes += 1 }
+  }
+  gs.log = None
+  let c = s.call("viewwork.counters", jobj([]))?
+  ensure(j_get(c, "stationRowsUnaccounted") is base_codec::Json::Num(_, _), "missing stationRowsUnaccounted")?
+  let nc = frames_of(frames, 900)
+  let rows = frames_of(frames, 901)
+  self.chat = held_after(self.chat, nc)
+  self.stations = held_after(self.stations, rows)
+  let moves = expected != ""
+  let mut valid = true
+  if moves {
+    let picked = j_get(self.chat, "station")
+    valid = station_payload(by_field(as_arr(self.stations), "station", js(st)),
+      expected) && station_payload(by_field(get_arr(self.chat, "stations"), "station", js(st)),
+      expected) && (j_s(picked, "station") != st || station_payload(picked, expected))
+  }
+  self.out.push(jobj([("event", js(label)), ("moves", jb(moves)), ("noWrites", jb(no_writes)), ("newChatRuns", j_get(c, "newChatRuns")),
+    ("stationsRuns", j_get(c, "stationsRuns")), ("rowsMade", j_get(c, "stationRowsMade")), ("unaccounted", j_get(c, "stationRowsUnaccounted")),
+    ("statements", ji(count.statements)), ("writes", ji(writes)), ("vm", ji(count.vm)), ("overviewBytes", j_get(c, "overviewBytesRead")),
+    ("saidNewChat", ji(nc.length())), ("saidStations", ji(rows.length())), ("payloadOk", jb(valid))]))
+  Ok(())
+}
+
+fn overview_step(st : String, o : base_codec::Json) -> (String, base_codec::Json) { ("stationEvent", event(st, "overview", o)) }
+
+fn events_at(f : PcFixture, n : Int, mode : String, out : Array[base_codec::Json]) -> Result[Unit, String] {
+  let xs = workspace_of(f, "events", n)?
+  if mode == "offline" { for i in 2..<n { put_field(xs[i], "online", jb(false)) } }
+  let gs = pc_db(f, xs, f.dir + "/events-" + mode + n.to_string())?
+  if mode == "missing-overview" {
+    for i in 2..<n { if i % 2 == 0 { let _ = gs.run("DELETE FROM station WHERE address=? AND kind='overview'", [js(address(xs[i]))])? } }
+  }
+  let s = pc_open(gs, xs, f.now)?
+  let _ = s.send("settled", jobj([("workspace", js("ws"))]))?
+  let overview : Map[String, base_codec::Json] = Map::new()
+  for i in 0..<n {
+    if i >= 2 && (mode == "offline" || (mode == "missing-overview" && i % 2 == 0)) { continue }
+    let st = address(xs[i])
+    let o = station_tick(j_get(xs[i], "overview"), 1000)
+    overview.set(st, o)
+    let _ = s.send("memoryTold", host_step(st, 0, 0.1).1)?
+    let _ = s.send("stationEvent", event(st, "overview", o))?
+  }
+  let msgs = [subscribe(900, pc_topic("newChat")), subscribe(901, pc_topic("stations"))]
+  let fs = s.send("wireBatch", jobj([("msgs", jarr(msgs))]))?
+  let _ = s.call("viewwork.counters", jobj([]))?
+  let chat = first_value(fs, 900)
+  let picked = j_os(j_get(chat, "station"), "station").unwrap_or(address(xs[0]))
+  let other = if address(xs[0]) == picked { address(xs[1]) } else { address(xs[0]) }
+  let p = StationProbe::{ s, chat, stations: first_value(fs, 901), picked, other, overview, out }
+  if mode == "full" {
+    station_events(p, xs)?
+  } else {
+    p.measure(mode + " host", other, true, "53%", [host_step(other, 1, 0.53)])?
+    if mode == "offline" {
+      p.measure("offline overview", other, false, "9", [overview_step(other, station_running(p.get(other), 9))])?
+      p.measure("offline contact and host", other, false, "67%", [("stationContact", jobj([("station", js(other))])), host_step(other, 2, 0.67)])?
+    }
+  }
+  s.close()
+  Ok(())
+}
+
+fn station_events(p : StationProbe, xs : Array[base_codec::Json]) -> Result[Unit, String] {
+  let st = p.other
+  let picked = p.picked
+  p.measure("same host row", st, true, "", [("memoryTold", event(st, "host", host_reading(1, 0.1, 0.0001, "macOS 26.1")))])?
+  let o = p.get(st)
+  let machine = patch(j_get(o, "machine"), [("uptimeSec", ji(90020))])
+  let values = jobj([("processes", jarr([jobj([("pid", ji(902)), ("name", js("node"))])])), ("machine", machine)])
+  let disk = j_get(o, "disk")
+  if j_get(disk, "freeBytes") is base_codec::Json::Num(_, _) {
+    let free = j_i64(disk, "freeBytes") - 1024L
+    put_field(values, "disk", patch(disk, [("freeBytes", ji64(if free < 0L { 0L } else { free }))]))
+  }
+  let body = jobj([("set", values), ("del", jarr([]))])
+  p.measure("overview patch readings", st, true, "", [("stationEvent", event(st, "overview-patch", body))])?
+  p.measure("unread tick other", st, false, "", [overview_step(st, station_tick(o, 1))])?
+  let quota = decoded(encoded(p.get(st)))?
+  for profile in get_arr(quota, "profiles") {
+    let windows = get_arr(j_get(profile, "quota"), "windows")
+    if windows.length() > 0 {
+      let row = windows[0]
+      let used = if has(row, "usedPercent") { number(row, "usedPercent") } else { 0.0 }
+      put_field(row, "usedPercent", base_codec::json_num(used + 1.0))
+      break
+    }
+  }
+  p.measure("profile quota", st, false, "", [overview_step(st, quota)])?
+  p.measure("unread tick picked", picked, false, "", [overview_step(picked, station_tick(p.get(picked), 2))])?
+  p.measure("host meters", st, true, "47%", [host_step(st, 6, 0.47)])?
+  p.measure("agents other", st, false, "7", [overview_step(st, station_running(p.get(st), 7))])?
+  p.measure("agents picked", picked, false, "5", [overview_step(picked, station_running(p.get(picked), 5))])?
+  let usage = jobj([("station", js(st)), ("kind", js("usage")), ("body", jobj([("updatedAt", ji(9))]))])
+  p.measure("usage doc and meters", st, false, "61%", [("stationDocPut", usage), host_step(st, 9, 0.61)])?
+  for item in xs {
+    let a = address(item)
+    if a == picked { continue }
+    let next = station_tick(p.get(a), 1)
+    p.overview.set(a, next)
+    let _ = p.s.send("stationEvent", event(a, "overview", next))?
+  }
+  let _ = p.s.advance(0)?
+  let _ = p.s.call("viewwork.counters", jobj([]))?
+  p.measure("meters after all other ticks", st, true, "73%", [host_step(st, 10, 0.73)])?
+  p.measure("changed OS family", st, false, "linux", [("memoryTold", event(st, "host", host_reading(11, 0.73, 0.0, "Linux 6.8")))])?
+  Ok(())
+}
+
+fn stations_faults(a : Array[base_codec::Json], b : Array[base_codec::Json]) -> Array[String] {
+  let errors : Array[String] = []
+  if a.length() != b.length() { return ["event count"] }
+  for i in 0..<a.length() {
+    let name = j_s(a[i], "event")
+    for k in ["statements", "writes", "vm", "overviewBytes", "rowsMade"] {
+      if number(a[i], k) < 0.0 || number(b[i], k) < 0.0 || number(b[i], k) > number(a[i], k) * 1.05 { errors.push(name + " " + k) }
+    }
+    for r in [a[i], b[i]] {
+      let moves = j_b(r, "moves")
+      let want = if moves { 1.0 } else { 0.0 }
+      if number(r, "unaccounted") != 0.0 { errors.push(name + " unaccounted") }
+      if j_b(r, "noWrites") && j_i(r, "writes") != 0 { errors.push(name + " wrote") }
+      for k in ["newChatRuns", "stationsRuns", "saidNewChat", "saidStations"] { if number(r, k) != want { errors.push(name + " " + k) } }
+      let rows = j_i(r, "rowsMade")
+      if moves && (!j_b(r, "payloadOk") || rows < 1 || rows > 2) { errors.push(name + " changed row") }
+      if !moves && rows != 0 { errors.push(name + " unchanged row") }
+    }
+  }
+  errors
+}
+
+fn pc_stations(w : World, f : PcFixture, print : Bool) -> Result[Unit, String] {
+  let a : Array[base_codec::Json] = []
+  let b : Array[base_codec::Json] = []
+  for mode in ["full", "offline", "missing-overview"] {
+    events_at(f, 12, mode, a)?
+    events_at(f, 120, mode, b)?
+  }
+  let faults = stations_faults(a, b)
+  if print || faults.length() > 0 { io_println(w, "stations " + encoded(jarr(a)) + " -> " + encoded(jarr(b))) }
+  ensure(a.length() == 15 && faults.length() == 0, "station events " + strs_json(faults))?
+  let statements = j_i(a[0], "statements")
+  let ten = (statements.to_double() * 1.1).ceil().to_int()
+  let grown = if ten > statements + 2 { ten } else { statements + 2 }
+  let changes = [(0, patch(b[0], [("statements", ji(grown))])), (0, patch(b[0], [("newChatRuns", ji(1))])),
+    (1, patch(b[1], [("writes", ji(1))])), (0, patch(b[0], [("unaccounted", ji(1))])), (0, omit(b[0], "unaccounted")),
+    (5, patch(b[5], [("saidNewChat", ji(0)), ("newChatRuns", ji(0))])), (5, patch(b[5], [("saidNewChat", ji(2))])),
+    (5, omit(b[5], "saidNewChat")), (5, patch(b[5], [("payloadOk", jb(false))]))]
+  for change in changes {
+    let old = b[change.0]
+    b[change.0] = change.1
+    ensure(stations_faults(a, b).length() > 0, "station judge missed " + encoded(change.1))?
+    b[change.0] = old
+  }
+  Ok(())
+}

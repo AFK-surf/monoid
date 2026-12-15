@@ -22,7 +22,7 @@ struct OpenedKeptEntry {
   mut dirty : Bool
   dep_stations : Map[String, Bool]
   dep_station_auth : Array[(String, Bool, Bool, Bool)]
-  dep_targets : Map[String, Option[store::ChatNamed]]
+  dep_targets : NamedFacts
   asked : Array[(base_codec::Json, String, String)]
   places : Map[String, Option[present::OpenedPlace]]
   items_by_idx : Array[base_codec::Json]
@@ -128,17 +128,6 @@ fn opened_can_incremental_update(prev : Array[(String, Option[String], String, B
   true
 }
 
-fn opened_copy_targets(src : Map[String, Option[store::ChatNamed]]) -> Map[String, Option[store::ChatNamed]] {
-  let out : Map[String, Option[store::ChatNamed]] = Map::new()
-  for k in src.keys() {
-    match src.get(k) {
-      Some(v) => out.set(k, v)
-      None => ()
-    }
-  }
-  out
-}
-
 fn opened_sig(raw : Array[base_codec::Json]) -> String {
   let sb = StringBuilder::new()
   sb.write_string(raw.length().to_string())
@@ -227,29 +216,6 @@ fn ClientCore::opened_kept_forget_workspace(self : ClientCore, ws : String, stat
   }
 }
 
-fn opened_touched_target_keys(
-  targets : Map[String, Option[store::ChatNamed]],
-  prefix : String,
-  touched_keys : Map[String, Bool],
-) -> Array[String] {
-  let hits : Array[String] = []
-  for key in targets.keys() {
-    if !key.starts_with(prefix) {
-      continue
-    }
-    let asked = key.slice(prefix.length(), key.length())
-    if touched_keys.contains(asked) {
-      hits.push(key)
-      continue
-    }
-    match targets.get(key).unwrap_or(None) {
-      Some(hit) if touched_keys.contains(hit.id) => hits.push(key)
-      _ => ()
-    }
-  }
-  hits
-}
-
 /// What told rows name of a station's chats: each row's id and its session before and after.
 fn opened_touched_keys(rows : Array[RowTold]) -> Map[String, Bool] {
   let touched_keys : Map[String, Bool] = Map::new()
@@ -327,7 +293,7 @@ fn ClientCore::opened_chats_committed(
       if archived_all {
         continue
       }
-      for hit in opened_touched_target_keys(entry.dep_targets, prefix, touched_keys) {
+      for hit in entry.dep_targets.named_by(prefix, touched_keys) {
         entry.dirty_targets.set(hit, true)
       }
     }
@@ -351,7 +317,7 @@ fn ClientCore::opened_chats_committed(
         continue
       }
     } else {
-      let hits = opened_touched_target_keys(page.draw.opened, prefix, touched_keys)
+      let hits = page.draw.opened.named_by(prefix, touched_keys)
       if hits.length() > 0 {
         for hit in hits {
           page.draw.opened.remove(hit)
@@ -406,7 +372,7 @@ fn ClientCore::chat_opened_ws_stations(self : ClientCore, ws : String, failed : 
 struct OpenedEntriesDeps {
   dep_stations : Map[String, Bool]
   dep_station_auth : Array[(String, Bool, Bool, Bool)]
-  dep_targets : Map[String, Option[store::ChatNamed]]
+  dep_targets : NamedFacts
   asked : Array[(base_codec::Json, String, String)]
   places : Map[String, Option[present::OpenedPlace]]
   failed : Array[Bool]
@@ -500,7 +466,7 @@ fn ClientCore::chat_opened_cached(
           match draw {
             Some(d) => {
               if d.opened_cache_id != entry.id {
-                d.opened = opened_copy_targets(entry.dep_targets)
+                d.opened = NamedFacts::copy_of(entry.dep_targets, self.drawn_named_seq)
                 d.opened_cache_id = entry.id
               }
               d.opened_chat_gen = cur_chat_gen
@@ -547,7 +513,7 @@ fn ClientCore::chat_opened_cached(
           patched_map[0] = Some(fresh)
           for pair in dirty_pairs {
             let tk = pair.0 + "\u{1}" + pair.1
-            entry.dep_targets.set(tk, fresh.get(tk))
+            entry.dep_targets.set(self.drawn_named_seq, tk, fresh.get(tk))
           }
           for idx in dirty_indices {
             let (o, at, session) = entry.asked[idx]
@@ -583,14 +549,14 @@ fn ClientCore::chat_opened_cached(
                   Some(fresh) => {
                     for pair in dirty_pairs {
                       let tk = pair.0 + "\u{1}" + pair.1
-                      d.opened.set(tk, fresh.get(tk))
+                      d.opened.set(self.drawn_named_seq, tk, fresh.get(tk))
                     }
                   }
                   None => ()
                 }
                 d.opened_cache_id = entry.id
               } else {
-                d.opened = opened_copy_targets(entry.dep_targets)
+                d.opened = NamedFacts::copy_of(entry.dep_targets, self.drawn_named_seq)
                 d.opened_cache_id = entry.id
                 d.opened_chat_gen = cur_chat_gen
               }
@@ -765,7 +731,7 @@ fn ClientCore::chat_opened_cached(
               }
               for pair in query_pairs {
                 let tk = pair.0 + "\u{1}" + pair.1
-                entry.dep_targets.set(tk, fresh.get(tk))
+                entry.dep_targets.set(self.drawn_named_seq, tk, fresh.get(tk))
               }
               for idx in dirty_indices {
                 let (o, at, session) = entry.asked[idx]
@@ -834,14 +800,14 @@ fn ClientCore::chat_opened_cached(
                       Some(fresh) => {
                         for pair in query_pairs {
                           let tk = pair.0 + "\u{1}" + pair.1
-                          d.opened.set(tk, fresh.get(tk))
+                          d.opened.set(self.drawn_named_seq, tk, fresh.get(tk))
                         }
                       }
                       None => ()
                     }
                     d.opened_cache_id = entry.id
                   } else {
-                    d.opened = opened_copy_targets(entry.dep_targets)
+                    d.opened = NamedFacts::copy_of(entry.dep_targets, self.drawn_named_seq)
                     d.opened_cache_id = entry.id
                     d.opened_chat_gen = cur_chat_gen
                   }
@@ -872,7 +838,7 @@ fn ClientCore::chat_opened_cached(
   let deps = OpenedEntriesDeps::{
     dep_stations: Map::new(),
     dep_station_auth: [],
-    dep_targets: Map::new(),
+    dep_targets: NamedFacts::new(),
     asked: [],
     places: Map::new(),
     failed: [false],
@@ -1036,7 +1002,7 @@ pub fn ClientCore::chat_opened_entries(
     }
   }
   let found = match draw {
-    Some(d) => d.named(self.db, targets, false, failed=failed_opt, opened_meta=Some(self.opened_meta), chat_gen=self.chat_gen_now())
+    Some(d) => d.named(self.drawn_named_seq, self.db, targets, false, failed=failed_opt, opened_meta=Some(self.opened_meta), chat_gen=self.chat_gen_now())
     None => match store::chat_named_many(self.db, targets, archived_records, opened_meta=Some(self.opened_meta)) {
       sql::SqlResult::Ok(m) => m
       sql::SqlResult::Err(_) => {
@@ -1052,7 +1018,7 @@ pub fn ClientCore::chat_opened_entries(
     Some(d) => {
       for pair in targets {
         let k = pair.0 + "\u{1}" + pair.1
-        d.dep_targets.set(k, found.get(k))
+        d.dep_targets.set(self.drawn_named_seq, k, found.get(k))
       }
     }
     None => ()

@@ -37,6 +37,16 @@ pub let CHUNK_CACHE_MAX_BYTES : Double = 67108864.0
 /// How long a connection to `export.db` waits for its lock. Longer than the process before can hold it at a handover:
 /// its last pass gets `copies.ts` `#close`'s 10 s budget and the runner's 2 s close grace (`runner.ts` `closeGraceMs`).
 pub let EXPORT_STATE_WAIT_MS : Int = 15000
+/// A whole fold of a generation for what only takes room or is said twice (a chat evicted to its archive, a chat back
+/// from it, a transcript gone from the disk: `Out::deferred`) waits, counted in `meta` (`compact_pending:<ws>`, and
+/// `compact_since:<ws>` the first of them), until a pass with nothing more finds the first this long ago or this many
+/// waiting; any whole fold takes them. A deletion, another workspace's files and transcripts no longer wanted fold at
+/// once (replica-export.ts COMPACT_AFTER_MS).
+pub let COMPACT_AFTER_MS : Double = 72000000.0
+pub let COMPACT_PENDING_MAX : Int = 500
+/// How long the last whole transcript sweep (`meta("full_transcripts_at")`) spares a run's first pass another
+/// (copies.ts FULL_TRANSCRIPT_SWEEP_MS).
+pub let FULL_TRANSCRIPT_SWEEP_MS : Double = 1800000.0
 
 let STATE_SCHEMA : String = "CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS digests (ws TEXT NOT NULL, k TEXT NOT NULL, d TEXT NOT NULL, PRIMARY KEY (ws, k)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS threads (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS threads_by_thread ON threads (thread); CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, hash TEXT NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS files_hash ON files (hash); CREATE TABLE IF NOT EXISTS sent (ws TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS replaying (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS entering (ws TEXT NOT NULL, thread INTEGER NOT NULL, tbl TEXT NOT NULL, after INTEGER NOT NULL, upto INTEGER NOT NULL, PRIMARY KEY (ws, thread, tbl)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS transcript_files (ws TEXT NOT NULL, path TEXT NOT NULL, room TEXT, size INTEGER NOT NULL, mtime INTEGER NOT NULL, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS transcript_chunks (plain_hash TEXT PRIMARY KEY, chunk_hash TEXT NOT NULL, comp_size INTEGER NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS transcript_chunks_hash ON transcript_chunks (chunk_hash); CREATE TABLE IF NOT EXISTS transcript_chunk_gc (chunk_hash TEXT PRIMARY KEY, gone_at INTEGER NOT NULL) WITHOUT ROWID;"
 
@@ -120,6 +130,9 @@ struct Out {
   files : Array[(String, Double)]
   file_at : Map[String, Int]
   mut gone : Bool
+  // What this pass said that a whole fold would let go of but need not at once (`COMPACT_AFTER_MS`): a chat evicted to
+  // its archive, one back from it (its replay ended), a transcript gone from the disk.
+  mut deferred : Int
   mut messages : Double
 }
 
@@ -299,8 +312,14 @@ pub struct Exporter {
   transcript_pass_deletes : Int
   chunk_gc_grace_ms : Double
   chunk_cache_bytes : Double
+  compact_after_ms : Double
+  compact_pending_max : Int
+  full_transcript_sweep_ms : Double
   fold : Bool
   compact_heads : Bool
+  // `--compact-disk-heads`: `head.json` names the manifest too (`Exporter::disk_head`), not only what IPC says. Off
+  // until every station a copy may be rolled back to reads such a head and keeps its manifest; read either way.
+  compact_disk_heads : Bool
   // `--ipc-reuse-files`: a head whose `files` are the very value the last pass answered for its workspace says
   // `"filesSame": true` in their place (`Exporter::reuse_ipc_files`); its runner puts back the ones it kept.
   ipc_reuse_files : Bool
@@ -363,6 +382,11 @@ pub struct Exporter {
   mut manifest_live_keys : Array[String]
   mut manifest_superseded_at : Map[String, Double]
   mut manifest_superseded_keys : Array[String]
+  // The manifest files each `head.json` in `own/` names (its root, then its leaves), by its path,
+  // with the stamp it was read at (`Exporter::older_heads_manifests`): kept by `gc_manifests` as the head names them.
+  mut manifest_older : Map[String, (String, Array[String])]
+  // How many `head.json` files `older_heads_manifests` read (a count tests read).
+  mut manifest_heads_read : Int
   mut test_faults : Option[TestFaults]
   // Tests only: told a transcript's path once it was found, before it is opened to pack (`set_before_open`).
   mut before_open : Option[(String) -> Unit]
@@ -387,8 +411,12 @@ pub fn Exporter::new(
   transcript_pass_deletes : Int = TRANSCRIPT_PASS_DELETES,
   chunk_gc_grace_ms : Double = CHUNK_GC_GRACE_MS,
   chunk_cache_bytes : Double = CHUNK_CACHE_MAX_BYTES,
+  compact_after_ms : Double = COMPACT_AFTER_MS,
+  compact_pending_max : Int = COMPACT_PENDING_MAX,
+  full_transcript_sweep_ms : Double = FULL_TRANSCRIPT_SWEEP_MS,
   fold : Bool = true,
   compact_heads : Bool = false,
+  compact_disk_heads : Bool = false,
   ipc_reuse_files : Bool = false,
   test_faults : Option[TestFaults] = None,
 ) -> Result[Exporter, String] {
@@ -456,8 +484,12 @@ pub fn Exporter::new(
     transcript_pass_deletes: if transcript_pass_deletes > 0 { transcript_pass_deletes } else { TRANSCRIPT_PASS_DELETES },
     chunk_gc_grace_ms: if chunk_gc_grace_ms >= 0.0 { chunk_gc_grace_ms } else { CHUNK_GC_GRACE_MS },
     chunk_cache_bytes: if chunk_cache_bytes >= 0.0 { chunk_cache_bytes } else { CHUNK_CACHE_MAX_BYTES },
+    compact_after_ms: if compact_after_ms >= 0.0 { compact_after_ms } else { COMPACT_AFTER_MS },
+    compact_pending_max: if compact_pending_max > 0 { compact_pending_max } else { COMPACT_PENDING_MAX },
+    full_transcript_sweep_ms: if full_transcript_sweep_ms >= 0.0 { full_transcript_sweep_ms } else { FULL_TRANSCRIPT_SWEEP_MS },
     fold: fold,
     compact_heads: compact_heads,
+    compact_disk_heads: compact_heads && compact_disk_heads,
     ipc_reuse_files: ipc_reuse_files,
     ipc_files_sent: Map::new(),
     now: now,
@@ -496,6 +528,8 @@ pub fn Exporter::new(
     manifest_live_keys: [],
     manifest_superseded_at: Map::new(),
     manifest_superseded_keys: [],
+    manifest_older: Map::new(),
+    manifest_heads_read: 0,
     test_faults: test_faults,
     before_open: None,
     run: run_id,
@@ -557,6 +591,16 @@ pub fn Exporter::looks(self : Exporter) -> Int {
   self.looks
 }
 
+/// How many `head.json` files were read for the manifests they name (`Exporter::older_heads_manifests`).
+pub fn Exporter::manifest_heads_read(self : Exporter) -> Int {
+  self.manifest_heads_read
+}
+
+/// When `manifests/` was last listed for its GC (`Exporter::gc_manifests`), -1 before.
+pub fn Exporter::manifests_listed_at(self : Exporter) -> Double {
+  if self.manifest_gc_listed { self.manifest_gc_at } else { -1.0 }
+}
+
 pub fn Exporter::state_busy_timeout_ms(self : Exporter) -> Result[Int, String] {
   match self.state.all("PRAGMA busy_timeout", []) {
     Ok(rows) => if rows.length() > 0 { Ok(field_num(rows[0], "timeout").to_int()) } else { Err("no busy_timeout") }
@@ -614,6 +658,7 @@ fn Exporter::forget(self : Exporter) -> Result[Unit, String] {
   self.manifest_superseded_at = Map::new()
   self.manifest_superseded_keys = []
   self.manifest_gc_listed = false
+  self.manifest_older = Map::new()
   self.ipc_files_sent = Map::new()
   Ok(())
 }
@@ -636,6 +681,7 @@ fn Exporter::note_data_version(self : Exporter) -> Result[Unit, String] {
       self.manifest_live_keys = []
       self.manifest_superseded_at = Map::new()
       self.manifest_superseded_keys = []
+      self.manifest_older = Map::new()
     }
     None => ()
   }
@@ -872,7 +918,33 @@ fn Exporter::read_head_checked(
         Ok(Some(t)) => {
           match js_json::parse(t) {
             Ok(js_json::JValue::Obj(es)) => {
-              let parsed = js_json::JValue::Obj(es)
+              // (whose head it is, and what it names, before anything it names is read)
+              let raw = js_json::JValue::Obj(es)
+              if !opt_str_is(text_of(jval_get(raw, "gen")), gen) ||
+              !opt_str_is(text_of(jval_get(raw, "workspace")), ws) ||
+              !opt_str_is(text_of(jval_get(raw, "origin")), self.origin) {
+                return Err("corrupted " + path + ": head identity mismatch")
+              }
+              match jval_get(raw, "transcriptManifest") {
+                None => ()
+                Some(js_json::JValue::Str(_)) => {
+                  match text_of(jval_get(raw, "transcriptManifest")) {
+                    Some(r) if hash_ok(r) => ()
+                    _ => return Err("corrupted " + path + ": invalid transcriptManifest")
+                  }
+                }
+                Some(_) => return Err("corrupted " + path + ": invalid transcriptManifest")
+              }
+              let parsed = match self.expand_head(raw) {
+                Ok(v) => v
+                Err(e) => {
+                  // (the manifest it names is gone: its generation is made again, as one missing its batches)
+                  if str_has_prefix(e, "ENOENT") {
+                    return Ok(HeadCheck::RebuildLegacy)
+                  }
+                  return Err("corrupted " + path + ": " + e)
+                }
+              }
               if st_rc == 1 || st_rc == 2 {
                 self.head_cache.set(dir, (stamp, fnv64_utf8(t), st_rc == 2, parsed, None))
               }
@@ -1052,6 +1124,50 @@ fn Exporter::read_head_checked(
   }
 }
 
+/// `h` as kept in memory: a `head.json` naming its transcripts by `transcriptManifest` (as `compact_heads` writes it,
+/// `Exporter::write_head`) with the `transcriptFiles` that manifest in `manifests/` holds in its place, else as it is.
+fn Exporter::expand_head(self : Exporter, h : js_json::JValue) -> Result[js_json::JValue, String] {
+  let rh = match text_of(jval_get(h, "transcriptManifest")) {
+    Some(r) => r
+    None => return Ok(h)
+  }
+  let bare = jval_without(h, "transcriptManifest")
+  let entries = verify_manifest_dir(self.files, self.files.join([self.replica, "manifests"]), rh)?
+  // (a head carrying both: the union, in their order, as a head carrying them inline would)
+  let inline = match jval_get(bare, "transcriptFiles") {
+    Some(js_json::JValue::Obj(ies)) => ies
+    Some(_) => return Err("invalid transcriptFiles beside transcriptManifest")
+    None => []
+  }
+  if inline.length() == 0 {
+    let es : Array[(String, js_json::JValue)] = []
+    for i in 0..<entries.length() {
+      es.push((entries[i].0, jval_num(entries[i].1)))
+    }
+    return Ok(jval_set(bare, "transcriptFiles", jval_obj(es)))
+  }
+  let size_of : Map[String, js_json::JValue] = Map::new()
+  for i in 0..<entries.length() {
+    size_of.set(entries[i].0, jval_num(entries[i].1))
+  }
+  for i in 0..<inline.length() {
+    size_of.set(units_text(inline[i].0), inline[i].1)
+  }
+  let keys : Array[String] = []
+  for k in size_of.keys() {
+    keys.push(k)
+  }
+  sort_strings_utf16(keys)
+  let es : Array[(String, js_json::JValue)] = []
+  for i in 0..<keys.length() {
+    match size_of.get(keys[i]) {
+      Some(v) => es.push((keys[i], v))
+      None => ()
+    }
+  }
+  Ok(jval_set(bare, "transcriptFiles", jval_obj(es)))
+}
+
 fn Exporter::gen_of(self : Exporter, ws : String) -> Result[String, String] {
   let known = match self.meta("gen:" + ws) {
     Ok(v) => v
@@ -1091,7 +1207,16 @@ fn Exporter::gen_of(self : Exporter, ws : String) -> Result[String, String] {
     Ok(()) => ()
     Err(e) => return Err(e)
   }
-  match self.state.run("DELETE FROM meta WHERE k = ?", [base_codec::json_str("head_state:" + ws)]) {
+  // (what waited for a whole fold was of the generation before)
+  match self.state.run(
+    "DELETE FROM meta WHERE k IN (?, ?, ?, ?)",
+    [
+      base_codec::json_str("head_state:" + ws),
+      base_codec::json_str("compact_pending:" + ws),
+      base_codec::json_str("compact_since:" + ws),
+      base_codec::json_str("replay_defer:" + ws),
+    ],
+  ) {
     Ok(_) => ()
     Err(e) => return Err(e.message)
   }
@@ -1310,7 +1435,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
           Some(_) => ()
           None => out_keys.push(ws)
         }
-        outs.set(ws, Out::{ head: head, tf: head_tf, lines: [], bytes: 0, buf_bytes: 0, line_count: 0, spool_path: None, spool_err: None, ws_idx: i, files: [], file_at: Map::new(), gone: false, messages: 0.0 })
+        outs.set(ws, Out::{ head: head, tf: head_tf, lines: [], bytes: 0, buf_bytes: 0, line_count: 0, spool_path: None, spool_err: None, ws_idx: i, files: [], file_at: Map::new(), gone: false, deferred: 0, messages: 0.0 })
       }
       Ok(HeadCheck::Fresh) => {
         match self.seen_head.get(ws) {
@@ -1328,7 +1453,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
           Some(_) => ()
           None => out_keys.push(ws)
         }
-        outs.set(ws, Out::{ head: head, tf: None, lines: [], bytes: 0, buf_bytes: 0, line_count: 0, spool_path: None, spool_err: None, ws_idx: i, files: [], file_at: Map::new(), gone: false, messages: 0.0 })
+        outs.set(ws, Out::{ head: head, tf: None, lines: [], bytes: 0, buf_bytes: 0, line_count: 0, spool_path: None, spool_err: None, ws_idx: i, files: [], file_at: Map::new(), gone: false, deferred: 0, messages: 0.0 })
       }
     }
   }
@@ -1375,7 +1500,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         Some(_) => ()
         None => out_keys.push(ws)
       }
-      outs.set(ws, Out::{ head: head, tf: None, lines: [], bytes: 0, buf_bytes: 0, line_count: 0, spool_path: None, spool_err: None, ws_idx: i, files: [], file_at: Map::new(), gone: false, messages: 0.0 })
+      outs.set(ws, Out::{ head: head, tf: None, lines: [], bytes: 0, buf_bytes: 0, line_count: 0, spool_path: None, spool_err: None, ws_idx: i, files: [], file_at: Map::new(), gone: false, deferred: 0, messages: 0.0 })
     }
   }
   let entries_meta = match self.meta("entries") {
@@ -1405,15 +1530,51 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       None => ()
     }
   }
-  // `whole`: a `gone` or `tr_del` said folds the generation whole (the history let go of what it held).
+  // A session deleted this pass (`gone`), or before and its sweep not yet over (`meta("session_gone_sweep")`): the
+  // transcripts are swept whole, each `tr_del` of that sweep folding at once (its transcripts go from the copy then).
+  let gone_flags : Map[String, Bool] = Map::new()
+  match self.meta("session_gone_sweep") {
+    Ok(Some(_)) => gone_flags.set("kept", true)
+    Ok(None) => ()
+    Err(e) => return Err(e)
+  }
+  // An export.db from before transcript deletions were kept across passes (`session_gone_sweep`): a session deleted
+  // then may have left its transcripts unswept, so its first sweep here is swept as a deletion's (fail-closed); a
+  // fresh one (no transcripts indexed) has nothing to sweep.
+  match self.meta("transcript_deletes_tracked") {
+    Ok(Some(_)) => ()
+    Ok(None) => {
+      match self.state.all("SELECT 1 AS one FROM transcript_files LIMIT 1", []) {
+        Ok(rs) => if rs.length() > 0 { gone_flags.set("kept", true) }
+        Err(e) => return Err(e.message)
+      }
+      match self.set_meta("transcript_deletes_tracked", "1") {
+        Ok(()) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    Err(e) => return Err(e)
+  }
+  // `whole`: a `gone` said folds the generation whole at once (the history let go of what it held), as does a `tr_del`
+  // while no place wants the transcripts or a deleted session's sweep goes on; another `tr_del` waits for its whole fold
+  // (`Out::deferred`).
   let say_as = fn(ws : String, rec : js_json::JValue, whole : Bool) -> Unit {
     let out = match outs.get(ws) {
       Some(o) => o
       None => return
     }
     out_push_line(self.files, self.replica, self.run, out.ws_idx, out, js_json::stringify(rec))
-    if whole && (jval_get(rec, "gone").is_some() || jval_get(rec, "tr_del").is_some()) {
+    if whole && jval_get(rec, "gone").is_some() {
       out.gone = true
+      if text_of(jval_get(rec, "gone")) == Some("session") {
+        gone_flags.set("now", true)
+      }
+    } else if whole && jval_get(rec, "tr_del").is_some() {
+      if self.no_transcripts || gone_flags.length() > 0 {
+        out.gone = true
+      } else {
+        out.deferred = out.deferred + 1
+      }
     }
     match text_of(jval_get(rec, "file")) {
       Some(h) => {
@@ -1639,9 +1800,25 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     replaying.set(export_thread_key(field_text(pending[i], "ws"), field_num(pending[i], "thread")), true)
     replaying_ws.set(field_text(pending[i], "ws"), true)
   }
-  let replay = fn(ws : String, thread : Double) -> Result[Unit, String] {
+  // `fold`: a member gone from the thread (its previews of another workspace go only by a fold whole, at the replay's
+  // end); else a chat back from its archive, whose fold waits only where all the workspace replays is such (kept in
+  // `meta` across restarts as `replay_defer:<ws>`, written only as its replay begins: one left by an exporter from
+  // before, or a member gone, folds whole).
+  let replay = fn(ws : String, thread : Double, fold : Bool) -> Result[Unit, String] {
     let w = base_codec::json_str(ws)
     let t = sql_db::double_to_json(thread)
+    let had = replaying_ws.contains(ws)
+    if fold {
+      match self.state.run("DELETE FROM meta WHERE k = ?", [base_codec::json_str("replay_defer:" + ws)]) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+    } else if !had {
+      match self.set_meta("replay_defer:" + ws, "1") {
+        Ok(()) => ()
+        Err(e) => return Err(e)
+      }
+    }
     replaying.set(export_thread_key(ws, thread), true)
     replaying_ws.set(ws, true)
     flush_entering()?
@@ -1708,11 +1885,12 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         return Ok(())
       }
       if cold && !str_has_prefix(old, "cold:") {
-        match outs.get(ws) { Some(o) => o.gone = true; None => () }
+        // (its rows and files still in the batches before: let go of by the whole fold it waits for)
+        match outs.get(ws) { Some(o) => o.deferred = o.deferred + 1; None => () }
       } else if !cold && !str_has_prefix(old, "live:") {
         // The thread brings back the rows. Its sessions can bring back their files in a later pass.
         if table == "threads" {
-          match replay(ws, num_of(jval_get(clean, "id"))) {
+          match replay(ws, num_of(jval_get(clean, "id")), false) {
             Ok(()) => ()
             Err(e) => return Err(e)
           }
@@ -1723,7 +1901,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
             Err(e) => return Err(e)
           }
           for i in 0..<links.length() {
-            match replay(ws, num_of(jval_get(links[i], "thread"))) {
+            match replay(ws, num_of(jval_get(links[i], "thread")), false) {
               Ok(()) => ()
               Err(e) => return Err(e)
             }
@@ -1933,7 +2111,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
           left = true
         }
       }
-      if left { replay(ws,thread)? }
+      if left { replay(ws,thread,true)? }
     }
     for i in 0..<tss.length() {
       match emit("thread_sessions", tss[i]) {
@@ -2203,7 +2381,18 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     }
     _ => ()
   }
-  let scan_transcripts = !self.known || want_transcripts || self.transcripts_pending
+  // A run's first pass sweeps the transcripts whole unless the last whole sweep ended `full_transcript_sweep_ms` ago at
+  // most (a restart soon after: what changed since is told by its session, and copies.ts sweeps once that is over).
+  let fresh = if !self.known && !self.no_transcripts {
+    match self.meta("full_transcripts_at") {
+      Ok(Some(t)) => sweep_fresh(Some(parse_double_or(t, -1.0)), floor_double((self.now)()), self.full_transcript_sweep_ms)
+      Ok(None) => false
+      Err(e) => return Err(e)
+    }
+  } else {
+    false
+  }
+  let scan_transcripts = (!self.known && !fresh) || want_transcripts || self.transcripts_pending
   let sess_rows : Array[TrSession] = []
   let run_rows : Map[String, Array[TrRun]] = Map::new()
   let mut loaded_transcript_sessions = false
@@ -2510,7 +2699,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
             } else {
               if table == "thread_sessions" && key_items.length() > 0 {
                 let thread = num_of(Some(key_items[0]))
-                if map_has(sset, "threads|[" + js_json::num_text(thread) + "]") { replay(ws,thread)? }
+                if map_has(sset, "threads|[" + js_json::num_text(thread) + "]") { replay(ws,thread,true)? }
               }
               let cols = match key_columns(table) {
                 Ok(c) => c
@@ -2792,11 +2981,20 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         }
       }
       if !more && replaying.length() > 0 {
-        // Its rows are all said: each workspace it was of is folded whole this pass, and `replaying` emptied once the
-        // heads are written (in this pass's transaction: a pass stopped before leaves it, and the next one folds).
+        // Its rows are all said: each workspace a member left is folded whole this pass (another workspace's previews
+        // go), each a chat came back to waits for a whole fold (what it said again); `replaying` emptied once the heads
+        // are written (in this pass's transaction: a pass stopped before leaves it).
         replay_done = true
         for ws in replaying_ws.keys() {
-          match outs.get(ws) { Some(o) => o.gone = true; None => () }
+          let member_left = match self.meta("replay_defer:" + ws) {
+            Ok(Some(v)) => v != "1"
+            Ok(None) => true
+            Err(e) => return Err(e)
+          }
+          match outs.get(ws) {
+            Some(o) => if member_left { o.gone = true } else { o.deferred = o.deferred + 1 }
+            None => ()
+          }
         }
       }
       // Turns & ended turns, a page's digests written a chunk a statement (read through `digest_cache`).
@@ -3116,6 +3314,12 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
   let mut sweep_completed = false
   // (a sweep under way before this pass, or one waiting on the logs: what the sessions told wrote may lie behind it)
   let swept_before = self.in_transcript_sweep() || more
+  // A session deleted: a whole sweep, another after one under way (its cursor may be past the session's files).
+  let gone_sweep = gone_flags.length() > 0
+  if gone_flags.contains("now") && self.in_transcript_sweep() {
+    self.transcript_resweep = true
+  }
+  let scan_transcripts = scan_transcripts || gone_sweep
   if scan_transcripts {
     if want_transcripts && self.in_transcript_sweep() {
       self.transcript_resweep = true
@@ -3185,6 +3389,45 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     }
   }
 
+  // When the last whole sweep ended: gone with a sweep owed (cut short, wanted again, a generation begun) or none wanted.
+  // (whole milliseconds, read once: what is kept, the age said and the folds waiting by one time)
+  let now_ms = floor_double((self.now)())
+  // (a deleted session's sweep over once one ends with none owed after it)
+  let gone_owed = gone_sweep && !(sweep_completed && !self.transcripts_pending)
+  if gone_sweep {
+    let kept = if gone_owed {
+      self.set_meta("session_gone_sweep", "1")
+    } else {
+      match self.state.run("DELETE FROM meta WHERE k = 'session_gone_sweep'", []) {
+        Ok(_) => Ok(())
+        Err(e) => Err(e.message)
+      }
+    }
+    match kept {
+      Ok(()) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  if self.no_transcripts || self.transcripts_pending || gone_owed {
+    match self.state.run("DELETE FROM meta WHERE k = 'full_transcripts_at'", []) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+  } else if sweep_completed {
+    match self.set_meta("full_transcripts_at", js_json::stringify(jval_num(now_ms))) {
+      Ok(()) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  let full_transcripts_age = match self.meta("full_transcripts_at") {
+    Ok(Some(v)) => {
+      let last = parse_double_or(v, -1.0)
+      if last >= 0.0 && now_ms >= last { Some(now_ms - last) } else { None }
+    }
+    Ok(None) => None
+    Err(e) => return Err(e)
+  }
+
   let mut wrote = 0
   let heads : Array[(String, js_json::JValue)] = []
   for i in 0..<names.length() {
@@ -3193,6 +3436,10 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       Some(o) => o
       None => continue
     }
+    match self.compact_due(ws, out, more, now_ms) {
+      Ok(()) => ()
+      Err(e) => return Err(e)
+    }
     if out.line_count > 0 {
       match self.write(ws, out, foreign_paths.get(ws), thread_roots) {
         Ok(()) => ()
@@ -3200,9 +3447,11 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       }
       wrote = wrote + 1
     } else if out.gone && strings_of(jval_get(out.head, "batches")).length() > 0 {
-      // (a replay ended by a pass with nothing to say: its fold whole all the same)
+      // (a replay ended or folds waiting due in a pass with nothing to say: its fold whole all the same, as a head one
+      // further on, so no place holds another head of the same `to`)
       let dir = self.gen_dir(ws, text_or(jval_get(out.head, "gen"), ""))
-      match self.fold_gen(dir, out.head, true, ws, foreign_paths.get(ws), thread_roots, out.tf) {
+      let next = if self.fold { self.head_further(out.head) } else { out.head }
+      match self.fold_gen(dir, next, true, ws, foreign_paths.get(ws), thread_roots, out.tf) {
         Ok(h) => out.head = h
         Err(e) => return Err(e)
       }
@@ -3223,8 +3472,8 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     heads.push((ws, ipc_head))
   }
   if replay_done {
-    match self.state.run("DELETE FROM replaying", []) {
-      Ok(_) => ()
+    match self.state.exec("DELETE FROM replaying; DELETE FROM meta WHERE k LIKE 'replay_defer:%';") {
+      Ok(()) => ()
       Err(e) => return Err(e.message)
     }
   }
@@ -3243,14 +3492,130 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     }
   }
 
-  Ok(
-    jval_obj([
-      ("heads", jval_obj(heads)),
-      ("more", jval_bool(more)),
-      ("wrote", jval_num(wrote.to_double())),
-      ("read", jval_num(self.read.to_double())),
-    ]),
+  let answer : Array[(String, js_json::JValue)] = [
+    ("heads", jval_obj(heads)),
+    ("more", jval_bool(more)),
+    ("wrote", jval_num(wrote.to_double())),
+    ("read", jval_num(self.read.to_double())),
+  ]
+  match full_transcripts_age {
+    Some(age) => answer.push(("fullTranscriptsAgeMs", jval_num(age)))
+    None => ()
+  }
+  if sweep_completed {
+    answer.push(("sweptTranscripts", jval_bool(true)))
+  }
+  Ok(jval_obj(answer))
+}
+
+/// The whole folds waiting of a workspace once a pass said `deferred` more (`COMPACT_AFTER_MS`): how many, since when
+/// (0 for none), and whether one is due now: only in a pass with nothing more (never midway through a replay or a sweep
+/// cut short) of a generation with batches, the first this long ago or this many waiting. The first waiting is now; a
+/// clock gone back before it counts from now, never early (replica-export.ts `compactNext`).
+pub fn compact_next(
+  old_pending : Double,
+  old_since : Double,
+  deferred : Int,
+  more : Bool,
+  has_batches : Bool,
+  now : Double,
+  after_ms : Double,
+  pending_max : Int,
+) -> (Double, Double, Bool) {
+  let pending = old_pending + deferred.to_double()
+  if pending <= 0.0 {
+    return (0.0, 0.0, false)
+  }
+  let since = if old_since <= 0.0 || now < old_since { now } else { old_since }
+  let due = !more && has_batches && (now - since >= after_ms || pending >= pending_max.to_double())
+  (pending, since, due)
+}
+
+/// Whether the last whole transcript sweep, ended at `last` (`meta("full_transcripts_at")`), spares a run's first pass
+/// another at `now`: less than `sweep_ms` before, the clock not gone back (replica-export.ts `sweepFresh`).
+pub fn sweep_fresh(last : Option[Double], now : Double, sweep_ms : Double) -> Bool {
+  match last {
+    Some(l) => l >= 0.0 && now >= l && now - l < sweep_ms
+    None => false
+  }
+}
+
+/// `head` one further on (`to` + 1, made now, this run's), as `write` makes a head of the batches it adds: a whole fold
+/// of a pass with nothing to say is a head no place holds already.
+fn Exporter::head_further(self : Exporter, head : js_json::JValue) -> js_json::JValue {
+  let n = num_of(jval_get(head, "to")) + 1.0
+  let orig_runs = list_of(jval_get(head, "runs"))
+  let last_run = if orig_runs.length() > 0 { text_of(jval_get(orig_runs[orig_runs.length() - 1], "run")) } else { None }
+  let runs_list : Array[js_json::JValue] = []
+  for i in 0..<orig_runs.length() {
+    runs_list.push(orig_runs[i])
+  }
+  if runs_list.length() == 0 || !opt_str_is(last_run, self.run) {
+    runs_list.push(jval_obj([("run", jval_str(self.run)), ("from", jval_num(n))]))
+  }
+  let kept : Array[js_json::JValue] = []
+  let start_idx = if runs_list.length() > RUNS_KEPT { runs_list.length() - RUNS_KEPT } else { 0 }
+  for i in start_idx..<runs_list.length() {
+    kept.push(runs_list[i])
+  }
+  let mut next = head
+  next = jval_set(next, "made", jval_num((self.now)()))
+  next = jval_set(next, "to", jval_num(n))
+  next = jval_set(next, "runs", jval_arr(kept))
+  next
+}
+
+/// `out`'s whole folds waiting (`COMPACT_AFTER_MS`): those it said this pass counted in, a whole fold of its generation
+/// asked for (`out.gone`) where they are due, and none left waiting once a whole fold takes them. Within the pass's
+/// transaction: a pass failed counts nothing.
+fn Exporter::compact_due(self : Exporter, ws : String, out : Out, more : Bool, now : Double) -> Result[Unit, String] {
+  let pk = "compact_pending:" + ws
+  let sk = "compact_since:" + ws
+  let old_pending = match self.meta(pk) {
+    Ok(Some(v)) => parse_double_or(v, 0.0)
+    Ok(None) => 0.0
+    Err(e) => return Err(e)
+  }
+  let old_since = match self.meta(sk) {
+    Ok(Some(v)) => parse_double_or(v, 0.0)
+    Ok(None) => 0.0
+    Err(e) => return Err(e)
+  }
+  let (pending, since, due) = compact_next(
+    old_pending,
+    old_since,
+    out.deferred,
+    more,
+    strings_of(jval_get(out.head, "batches")).length() > 0,
+    now,
+    self.compact_after_ms,
+    self.compact_pending_max,
   )
+  if due {
+    out.gone = true
+  }
+  if out.gone || pending <= 0.0 {
+    if old_pending != 0.0 || old_since != 0.0 {
+      match self.state.run("DELETE FROM meta WHERE k IN (?, ?)", [base_codec::json_str(pk), base_codec::json_str(sk)]) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+    }
+    return Ok(())
+  }
+  if pending != old_pending {
+    match self.set_meta(pk, js_json::stringify(jval_num(pending))) {
+      Ok(()) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  if since != old_since {
+    match self.set_meta(sk, js_json::stringify(jval_num(since))) {
+      Ok(()) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  Ok(())
 }
 
 /// `passed` with its heads as said to the runner (`ipc_reuse_files`): `ipc_files_said` of them, their files kept.
@@ -3537,8 +3902,8 @@ fn Exporter::write(self : Exporter, ws : String, out : Out, foreign : Option[Map
   next = jval_set(next, "runs", jval_arr(kept))
   next = jval_set(next, "files", files_obj)
   // With `compact_heads` a head does not carry its `transcriptFiles` in memory: a `null` holds their place and the
-  // snapshot (`Out::tf`) what they are, written out in `head.json` (`head_text`) and made a manifest (`compact_head`);
-  // chunks that do not sort by their buckets (`TfSnap::odd`) are carried.
+  // snapshot (`Out::tf`) what they are, made a manifest that `head.json` names (`compact_head`, `disk_head`); chunks
+  // that do not sort by their buckets (`TfSnap::odd`) are carried, and written out.
   let mut tf : Option[TfSnap] = None
   match self.chunk_snap(ws) {
     Ok(Some(snap)) => {
@@ -3858,11 +4223,21 @@ fn format_head(
   sb.to_string()
 }
 
-/// Writes `head` to `dir`'s `head.json` (`head_text`) and keeps it, with `tf` (`Out::tf`), as the head there.
+/// Writes `head` to `dir`'s `head.json` (`head_text`, of `disk_head` where it names a manifest) and keeps it, with `tf`
+/// (`Out::tf`), as the head there.
 fn Exporter::write_head(self : Exporter, ws : String, dir : String, head : js_json::JValue, tf : Option[TfSnap]) -> Result[Unit, String] {
   let path = self.files.join([dir, "head.json"])
   let _ = self.head_cache.remove(dir)
-  let text = self.head_text(ws, head, tf)
+  // (written inline: it names no manifest, which `older_heads_manifests` then knows without reading it back)
+  let mut inline = false
+  let text = match self.disk_head(ws, head, tf) {
+    Ok(Some(d)) => self.head_text(ws, d, None)
+    Ok(None) => {
+      inline = jval_get(head, "transcriptManifest").is_none()
+      self.head_text(ws, head, tf)
+    }
+    Err(e) => return Err(e)
+  }
   // (its UTF-8, made once: written and hashed as they are)
   let bytes = text.to_bytes()
   // The bytes straight to the shell, as `fs.write` writes them (synced, renamed into place, the directory synced; its
@@ -3885,9 +4260,57 @@ fn Exporter::write_head(self : Exporter, ws : String, dir : String, head : js_js
       if st_rc == 1 || st_rc == 2 {
         self.head_cache.set(dir, (stamp, fnv64_bytes(bytes), st_rc == 2, head, tf))
       }
+      // (renamed into place, a new file: its stamp is its alone, the racy one too)
+      if (st_rc == 1 || st_rc == 2) && inline {
+        self.manifest_older.set(path, (stamp, []))
+      } else {
+        let _ = self.manifest_older.remove(path)
+      }
       Ok(())
     }
     Err(e) => Err(e)
+  }
+}
+
+/// `head` as `head.json` says it with `compact_heads`: its transcripts named by their manifest, written to `manifests/`
+/// first (`compact_head`), in place of `transcriptFiles` (a head of 150k chunks written and synced each pass was 11 MB of
+/// them). None where it carries them as they are: no `compact_heads`, no chunk, or chunks no manifest holds (`odd`).
+fn Exporter::disk_head(self : Exporter, ws : String, head : js_json::JValue, tf : Option[TfSnap]) -> Result[Option[js_json::JValue], String] {
+  if !self.compact_disk_heads {
+    return Ok(None)
+  }
+  let fit = match tf {
+    Some(snap) => snap_manifest_ok(snap)
+    None => inline_manifest_ok(head)
+  }
+  if !fit {
+    return Ok(None)
+  }
+  match self.compact_head(ws, head, tf) {
+    Ok(h) => Ok(Some(h))
+    Err(e) => Err(e)
+  }
+}
+
+/// Whether the `transcriptFiles` `head` carries can be a manifest: some, each a chunk's hash and size.
+fn inline_manifest_ok(head : js_json::JValue) -> Bool {
+  match jval_get(head, "transcriptFiles") {
+    Some(js_json::JValue::Obj(entries)) => {
+      if entries.length() == 0 {
+        return false
+      }
+      for i in 0..<entries.length() {
+        if !hash_ok(units_text(entries[i].0)) {
+          return false
+        }
+        match entries[i].1 {
+          js_json::JValue::Num(d) => if !non_neg_safe_int(d) { return false }
+          _ => return false
+        }
+      }
+      true
+    }
+    _ => false
   }
 }
 
@@ -3976,10 +4399,13 @@ fn Exporter::fold_gen(self : Exporter, dir : String, head : js_json::JValue, eve
         Some(p) => p
         None => return Err("invalid batch name: " + take[0])
       }
-      let (_, to) = match batch_span(take[take.length() - 1]) {
+      let (_, last_to) = match batch_span(take[take.length() - 1]) {
         Some(p) => p
         None => return Err("invalid batch name: " + take[take.length() - 1])
       }
+      // (a whole fold of a head gone further than its batches, `head_further`: up to it)
+      let head_to = num_of(jval_get(cur_h, "to")).to_int64()
+      let to = if everything && head_to > last_to { head_to } else { last_to }
       let whole = take.length() == bs.length()
       let names : Array[String] = []
       let gen = text_or(jval_get(cur_h, "gen"), "")
@@ -5827,8 +6253,6 @@ struct TfBucket {
   mut json : Option[String]
   // Its manifest leaf's hash and size.
   mut leaf : Option[(String, Int)]
-  // Its leaf file was found or written in `manifests/`.
-  mut leaf_there : Bool
   // 0 not known, 1 every chunk and size of it may go in a manifest, 2 not.
   mut leaf_ok : Int
   // Its entries of a head's `transcriptFiles` value.
@@ -5849,7 +6273,6 @@ fn TfBucket::make(keys : Array[String], sizes : Array[Double]) -> TfBucket {
     total: total,
     json: None,
     leaf: None,
-    leaf_there: false,
     leaf_ok: 0,
     entries: None,
     overlap_of: None,
@@ -6628,14 +7051,13 @@ fn encode_snap_manifest(
   Ok((root_hash, root_bytes, leaves, made))
 }
 
-/// `encode_snap_manifest` of `snap`: its root hash and leaf hashes. With `write`, the leaves not known to be in
-/// `manifests_dir` (all with `again`) and the root are written there where missing.
+/// `encode_snap_manifest` of `snap`: its root hash and leaf hashes. With `write`, each leaf and the root not in
+/// `manifests_dir` are written there (each looked at, one made before too).
 fn Exporter::snap_manifest(
   self : Exporter,
   snap : TfSnap,
   manifests_dir : String,
   write : Bool,
-  again : Bool,
 ) -> Result[(String, Array[String]), String] {
   let (root_hash, root_bytes, leaves, made) = match encode_snap_manifest(snap, sha256=host_shim::sha256_hex) {
     Ok(v) => v
@@ -6651,13 +7073,12 @@ fn Exporter::snap_manifest(
       let lh = leaves[at]
       let lb = made[at]
       at = at + 1
-      if bk.leaf_there && !again {
-        continue
-      }
+      // (every leaf looked at each time, a known one too: one gone from `manifests/` is written again before a head
+      // names it)
       let lp = self.files.join([manifests_dir, lh])
-      match self.files.kind(lp) {
-        Some("file") => ()
-        _ => {
+      match self.manifest_there(lp) {
+        true => ()
+        false => {
           let bytes = match lb {
             Some(x) => x
             None => manifest_leaf_bytes(bk.keys, bk.sizes)
@@ -6668,28 +7089,48 @@ fn Exporter::snap_manifest(
           }
         }
       }
-      bk.leaf_there = true
     }
     let rp = self.files.join([manifests_dir, root_hash])
-    match self.files.kind(rp) {
-      Some("file") => ()
-      _ => {
-        match self.files.client.write_atomic(rp, root_bytes, mode=420, sync=true, mkdir=true, sep=self.files.sep) {
-          Ok(()) => ()
-          Err(e) => return Err(e.message)
-        }
+    if !self.manifest_there(rp) {
+      match self.files.client.write_atomic(rp, root_bytes, mode=420, sync=true, mkdir=true, sep=self.files.sep) {
+        Ok(()) => ()
+        Err(e) => return Err(e.message)
       }
     }
   }
   Ok((root_hash, leaves))
 }
 
+/// Whether the manifest file at `path` is there, a file (looked at straight on a local shell).
+fn Exporter::manifest_there(self : Exporter, path : String) -> Bool {
+  if self.files.looked.is_none() && self.files.client.is_local() {
+    return c_is_file(path) == 1
+  }
+  match self.files.kind(path) {
+    Some("file") => true
+    _ => false
+  }
+}
+
+/// Whether the root `rh` and every leaf of a manifest made before are in `manifests_dir` still.
+fn Exporter::manifest_whole_there(self : Exporter, manifests_dir : String, rh : String, leaves : Array[String]) -> Bool {
+  if !self.manifest_there(self.files.join([manifests_dir, rh])) {
+    return false
+  }
+  for i in 0..<leaves.length() {
+    if !self.manifest_there(self.files.join([manifests_dir, leaves[i]])) {
+      return false
+    }
+  }
+  true
+}
+
 /// Writes the canonical 2-level transcript manifest for `head` under `<replica>/manifests/<hash>`
-/// (atomic tmp + fsync + rename, skipping existing files) and returns the compact IPC head carrying
-/// `transcriptManifest` instead of inline `transcriptFiles`. Disk `own/<ws>/<gen>/head.json` keeps
-/// inline `transcriptFiles` unchanged (D72a invariant). A head that does not carry its `transcriptFiles` (`tf`, `Out::tf`)
-/// has its manifest made of the buckets: only those changed since make their leaves again; the root of a snapshot known
-/// is made again only when its file is gone (and then every leaf looked at).
+/// (atomic tmp + fsync + rename, skipping existing files) and returns the compact head carrying
+/// `transcriptManifest` instead of inline `transcriptFiles`, as IPC says it and `own/<ws>/<gen>/head.json` keeps it
+/// (`disk_head`). A head that does not carry its `transcriptFiles` (`tf`, `Out::tf`)
+/// has its manifest made of the buckets: only those changed since make their leaves again, every leaf and the root
+/// looked at in `manifests/` and written again where gone.
 fn Exporter::compact_head(self : Exporter, ws : String, head : js_json::JValue, tf : Option[TfSnap]) -> Result[js_json::JValue, String] {
   let snap = match tf {
     Some(s) => s
@@ -6700,24 +7141,16 @@ fn Exporter::compact_head(self : Exporter, ws : String, head : js_json::JValue, 
     return self.compact_head_inline(ws, jval_set(head, "transcriptFiles", snap.value()))
   }
   let manifests_dir = self.files.join([self.replica, "manifests"])
-  // Leaves of buckets left as they were are taken to be in `manifests/` only while the root last made of them is: with
-  // none known, or its file gone (`manifests/` emptied, or swept while the workspace was away), every leaf is looked at.
-  let mut again = true
+  // (the same snapshot again: its manifest stands while its root and every leaf are there still; else made again)
   match self.manifest_cache.get(ws) {
-    Some((ManifestOf::Snap(s), rh, _)) => {
-      match self.files.kind(self.files.join([manifests_dir, rh])) {
-        Some("file") => {
-          if physical_equal(s, snap) {
-            return Ok(jval_set(jval_without(head, "transcriptFiles"), "transcriptManifest", jval_str(rh)))
-          }
-          again = false
-        }
-        _ => ()
+    Some((ManifestOf::Snap(s), rh, leaves)) => {
+      if physical_equal(s, snap) && self.manifest_whole_there(manifests_dir, rh, leaves) {
+        return Ok(jval_set(jval_without(head, "transcriptFiles"), "transcriptManifest", jval_str(rh)))
       }
     }
     _ => ()
   }
-  let (root_hash, leaves) = match self.snap_manifest(snap, manifests_dir, true, again) {
+  let (root_hash, leaves) = match self.snap_manifest(snap, manifests_dir, true) {
     Ok(v) => v
     Err(e) => return Err(e)
   }
@@ -6736,12 +7169,9 @@ fn Exporter::compact_head_inline(self : Exporter, ws : String, head : js_json::J
       let manifests_dir = self.files.join([self.replica, "manifests"])
       // Known for this very `transcriptFiles` (the same value while the chunks the rows name stay).
       let cached_rh : Option[String] = match self.manifest_cache.get(ws) {
-        Some((ManifestOf::Inline(cached_tf), rh, _)) => {
-          if physical_equal(cached_tf, entries) {
-            match self.files.kind(self.files.join([manifests_dir, rh])) {
-              Some("file") => Some(rh)
-              _ => None
-            }
+        Some((ManifestOf::Inline(cached_tf), rh, leaves)) => {
+          if physical_equal(cached_tf, entries) && self.manifest_whole_there(manifests_dir, rh, leaves) {
+            Some(rh)
           } else {
             None
           }
@@ -6826,7 +7256,7 @@ fn Exporter::gc_manifests(self : Exporter, outs : Map[String, Out], out_keys : A
           let (rh, leaves) = match self.manifest_cache.get(ws) {
             Some((ManifestOf::Snap(s), rh, leaves)) if physical_equal(s, snap) => (rh, leaves)
             _ => {
-              match self.snap_manifest(snap, manifests_dir, false, false) {
+              match self.snap_manifest(snap, manifests_dir, false) {
                 Ok(v) => v
                 Err(e) => return Err(e)
               }
@@ -6927,15 +7357,22 @@ fn Exporter::gc_manifests(self : Exporter, outs : Map[String, Out], out_keys : A
     Some(ns) => ns
     None => return Ok(())
   }
+  // (an older head or its root not read whole: nothing goes this time, and `manifests/` is listed again next pass)
+  let (older, whole) = self.older_heads_manifests(manifests_dir)
+  if !whole {
+    self.manifest_gc_listed = false
+  }
   for i in 0..<names.length() {
     let name = names[i]
     on_disk.set(name, true)
-    if map_has(live, name) {
+    if map_has(live, name) || map_has(older, name) {
+      // (named by a head on disk: its grace starts only once none names it)
+      let _ = self.manifest_superseded_at.remove(name)
       continue
     }
     match self.manifest_superseded_at.get(name) {
       Some(superseded_at) => {
-        if now - superseded_at >= MANIFEST_GC_GRACE_MS {
+        if whole && now - superseded_at >= MANIFEST_GC_GRACE_MS {
           let p = self.files.join([manifests_dir, name])
           let _ = self.files.remove(p)
           let _ = self.manifest_superseded_at.remove(name)
@@ -6966,4 +7403,116 @@ fn Exporter::gc_manifests(self : Exporter, outs : Map[String, Out], out_keys : A
   }
   self.manifest_superseded_keys = next_sup_keys
   Ok(())
+}
+
+/// The manifest files every `head.json` in `own/` names, each generation's (the one `outs` holds too: what is on disk
+/// may name another manifest than the head kept in memory, one read back carrying both forms): its `transcriptManifest`
+/// and the leaves that root names. Such a head carries no `transcriptFiles` of its own (`Exporter::disk_head`), so its
+/// manifest stays while the head is there. Each head is read again only once its stamp changed, and only one whose root
+/// was read is kept so (`manifest_older`); one this exporter wrote inline is known as it is written (`write_head`). With whether every one was read whole: a directory, head or root that could
+/// not be read (but for one not there) makes it not, and nothing of such a head is kept.
+fn Exporter::older_heads_manifests(self : Exporter, manifests_dir : String) -> (Map[String, Bool], Bool) {
+  let kept : Map[String, Bool] = Map::new()
+  let next : Map[String, (String, Array[String])] = Map::new()
+  let mut whole = true
+  let root = self.root()
+  let wss = match self.files.names(root) {
+    Some(ns) => ns
+    None => {
+      if !c_missing(root, false) {
+        whole = false
+      }
+      []
+    }
+  }
+  for wi in 0..<wss.length() {
+    let ws = wss[wi]
+    let ws_dir = self.files.join([root, ws])
+    let gens = match self.files.names(ws_dir) {
+      Some(ns) => ns
+      None => {
+        if !c_missing(ws_dir, false) {
+          whole = false
+        }
+        []
+      }
+    }
+    for gi in 0..<gens.length() {
+      let path = self.files.join([ws_dir, gens[gi], "head.json"])
+      let (rc, stamp) = c_file_stamp(path)
+      if rc == 0 {
+        continue
+      }
+      if rc != 1 && rc != 2 {
+        whole = false
+        continue
+      }
+      let refs = match self.manifest_older.get(path) {
+        Some((st, r)) if st == stamp => Some((r, true))
+        _ => {
+          self.manifest_heads_read += 1
+          older_head_refs(self.files, path, manifests_dir)
+        }
+      }
+      match refs {
+        Some((r, keep)) => {
+          if keep {
+            next.set(path, (stamp, r))
+          }
+          for ri in 0..<r.length() {
+            kept.set(r[ri], true)
+          }
+        }
+        None => whole = false
+      }
+    }
+  }
+  self.manifest_older = next
+  (kept, whole)
+}
+
+/// The manifest files the `head.json` at `path` names: its `transcriptManifest`, then the leaves its root in
+/// `manifests_dir` names (only the root where it is not there: not to be kept, its leaves read once it is back); none for
+/// a head carrying its transcripts. With whether it may be kept by the head's stamp. None where the head or the root
+/// cannot be read or does not read as one.
+fn older_head_refs(files : Files, path : String, manifests_dir : String) -> Option[(Array[String], Bool)] {
+  let text = match files.read(path) {
+    Ok(Some(t)) => t
+    _ => return None
+  }
+  let rh = match js_json::parse(text) {
+    Ok(js_json::JValue::Obj(es)) => {
+      match jval_get(js_json::JValue::Obj(es), "transcriptManifest") {
+        None => return Some(([], true))
+        Some(js_json::JValue::Str(_)) => {
+          match text_of(jval_get(js_json::JValue::Obj(es), "transcriptManifest")) {
+            Some(r) if hash_ok(r) => r
+            _ => return None
+          }
+        }
+        Some(_) => return None
+      }
+    }
+    _ => return None
+  }
+  let refs = [rh]
+  match read_manifest_file_checked(files, files.join([manifests_dir, rh]), MANIFEST_MAX_BYTES) {
+    Ok(bytes) => {
+      match parse_root_manifest(bytes, rh, IntRef::new(0)) {
+        Ok(buckets) => {
+          for i in 0..<buckets.length() {
+            refs.push(buckets[i].1)
+          }
+        }
+        Err(_) => return None
+      }
+    }
+    Err(e) => {
+      if !str_has_prefix(e, "ENOENT") {
+        return None
+      }
+      return Some((refs, false))
+    }
+  }
+  Some((refs, true))
 }

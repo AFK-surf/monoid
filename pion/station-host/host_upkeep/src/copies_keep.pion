@@ -90,6 +90,8 @@ fn Copies::level_newest_on(
       on_zstd=fn(z : Bool) -> Unit { self.peer_zstd.set(peer, z) },
       peer_patch=self.peer_patch.get(peer).unwrap_or(false),
       on_patch=fn(p : Bool) -> Unit { self.peer_patch.set(peer, p) },
+      peer_manifest=self.peer_manifest.get(peer).unwrap_or(false),
+      on_manifest=fn(m : Bool) -> Unit { self.peer_manifest.set(peer, m) },
       // (a keeper station holds the chats alone, copies.ts `#level`)
       include_transcripts=false,
     ) {

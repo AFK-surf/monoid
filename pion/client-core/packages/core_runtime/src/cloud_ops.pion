@@ -612,8 +612,69 @@ fn runtime_reread_me_k(sess : RuntimeSession, done : () -> Unit) -> Unit {
   cs.reconcile_me_k(fn(_ : sync::MeOutcome) -> Unit { done() }, full=true, user_asked=true)
 }
 
-/// `/v1/workspaces/<ws>` read again and committed as `cloud.sync` commits it; `done` once it ended.
-fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> Unit, seq : Int64 = 0L) -> Unit {
+/// Workspace `ws`'s view committed in the background (`read_workspace_view`): its pages told and the stations dialled
+/// once a wave of such reads ended, in one task after it, as one: a page of many workspaces read again once and the
+/// stations reconciled once however many views came (8 workspaces' views in one wake were 8 reconciles of every
+/// station and 8 of `workspaceMarks`). A session ended or let go of meanwhile tells nothing.
+fn cloud_commit_told_soon(sess : RuntimeSession, ws : String) -> Unit {
+  sess.cloud_told_soon.set(ws, true)
+  let gen = sess.session_gen
+  if sess.cloud_told_soon_gen == gen {
+    return
+  }
+  sess.cloud_told_soon_gen = gen
+  let _ = sess.core.rt.fork_quiet_named("cloud-workspace-told", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if sess.session_gen != gen {
+      fk(effect::Exit::Succeeded(()))
+      return
+    }
+    let wss = sess.cloud_told_soon.keys()
+    sess.cloud_told_soon.clear()
+    sess.cloud_told_soon_gen = -1L
+    if sess.stopped || wss.length() == 0 || sess.core.membership.is_session_invalidated() {
+      fk(effect::Exit::Succeeded(()))
+      return
+    }
+    cloud_committed_told(sess, wss)
+    let _ = reconcile_station_autodial(sess)
+    fk(effect::Exit::Succeeded(()))
+  })
+}
+
+/// The pages the views of `wss` committed change told, each once: what each workspace's alone would tell
+/// (`emit_refresh_for` of `CloudCommit`), a page of all of them or of none read again once, not once a workspace.
+fn cloud_committed_told(sess : RuntimeSession, wss : Array[String]) -> Unit {
+  if wss.length() == 1 {
+    emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(wss[0]))
+    return
+  }
+  let of : Map[String, Bool] = Map::new()
+  for ws in wss { of.set(ws, true) }
+  for name in sync::topics_for_refresh(sync::RefreshCause::CloudCommit) {
+    if name == "workspace" {
+      emit_topic_refresh(sess, name, only=fn(topic : protocol::Topic) -> Bool {
+        match topic.param("workspace") {
+          Some(base_codec::Json::Str(ws)) => of.contains(ws)
+          _ => true
+        }
+      })
+    } else if name == "chats" {
+      emit_topic_refresh(sess, name, only=fn(topic : protocol::Topic) -> Bool {
+        match topic.param("scope") {
+          Some(base_codec::Json::Str(asked)) if asked != "" && asked != "all" => of.contains(asked)
+          _ => true
+        }
+      })
+    } else {
+      emit_topic_refresh(sess, name)
+    }
+  }
+}
+
+/// `/v1/workspaces/<ws>` read again and committed as `cloud.sync` commits it; `done` once it ended. `told_soon`: a
+/// read in the background, whose pages are told and stations dialled with the others of its wave
+/// (`cloud_commit_told_soon`); one a person's write waits on tells them before it is answered.
+fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> Unit, seq : Int64 = 0L, told_soon : Bool = false) -> Unit {
   let req_gen = sess.session_gen
   // (`seq`: asked as already, `read_workspace_view`; else asked now, held out until it ends)
   let ws_seq = if seq > 0L { seq } else {
@@ -671,8 +732,12 @@ fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> U
               clear_ws_confirm_401_state(sess, w.id, committed_req_seq=ws_seq)
               // (an event's read held back by the account's gate left its hint: this read is the one it asked for)
               sess.core.memberships_workspace_committed(w.id, same_rev_hint=cs.take_memberships_hint(w.id))
-              emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(w.id))
-              let _ = reconcile_station_autodial(sess)
+              if told_soon {
+                cloud_commit_told_soon(sess, w.id)
+              } else {
+                emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(w.id))
+                let _ = reconcile_station_autodial(sess)
+              }
             }
             Ok(false) => if needs_workspace_cloud_confirm(sess, w.id) || sess.pending_live_ws_replay_seq.get(w.id).is_some() {
               trigger_workspace_confirm_fetch(sess, w.id)

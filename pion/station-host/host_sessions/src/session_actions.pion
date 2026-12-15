@@ -269,11 +269,7 @@ fn can_switch_now_run(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool 
   if run.turn == "" || owner.failover.login_holds.contains(key) { return false }
   if owner.stopping.get(key) == Some(run.turn) || owner.suspending.contains(key) { return false }
   // (a compaction under way is left to finish, as the Node station's actor leaves one: `compacting`)
-  match db.first("SELECT kind FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
-    Ok(Some(r)) if text_column(r, "kind") == "compact" => false
-    Ok(_) => true
-    Err(_) => false
-  }
+  !run.compact
 }
 
 fn stop_for_switch_now(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {

@@ -145,7 +145,7 @@ test "what a pool login says is never a credential: its runtime's own sign-in pa
 }
 
 test "the share actor says whether it is a pool, hands each config's login on, and says the sign-in the sessions actor told it" {
-  let root = "/tmp/stillfail-pool-login-" + clock_monotonic_us().to_string()
+  let root = station_sys::tmpdir() + "/stillfail-pool-login-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share"), "mkdir root")
   debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}".to_bytes()), "write config")
   let sharing = sp_sharing(root)

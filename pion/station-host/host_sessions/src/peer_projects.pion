@@ -74,12 +74,12 @@ let OWNED_LIVE_PROJECT_THREADS_SQL : String = "SELECT DISTINCT t.id AS id, t.pro
 fn owned_live_project_and_tag_counts(db : sql_db::Db, home : String, ws : String) -> Result[(Array[(String,Int)],Array[(String,Int)]),sql_db::SqlError] {
   let proj_map : Map[String,Int] = Map::new()
   let tag_map : Map[String,Int] = Map::new()
-  for row in db.all(OWNED_LIVE_PROJECT_THREADS_SQL,[base_codec::json_str(home),base_codec::json_str(ws)])? {
-    match sql_db::row_val(row,"project") {
-      Str(p) if p != "" => proj_map.set(p,proj_map.get(p).unwrap_or(0) + 1)
+  db.each_row(OWNED_LIVE_PROJECT_THREADS_SQL,[base_codec::json_str(home),base_codec::json_str(ws)],fn(cur : sql_db::RowCursor) -> Unit {
+    match cur.opt_str(1) {
+      Some(p) if p != "" => proj_map.set(p,proj_map.get(p).unwrap_or(0) + 1)
       _ => ()
     }
-    let raw = match sql_db::row_val(row,"tags") { Str(s) => s; _ => continue }
+    let raw = match cur.opt_str(2) { Some(s) => s; None => return }
     let values : Array[base_codec::Json] = match base_codec::json_parse(raw) {
       Ok(Arr(items)) => items
       Ok(Obj(fields)) => {
@@ -88,7 +88,7 @@ fn owned_live_project_and_tag_counts(db : sql_db::Db, home : String, ws : String
         vs
       }
       Ok(Str(v)) => [base_codec::json_str(v)]
-      _ => continue
+      _ => return
     }
     let seen_in_thread : Map[String,Bool] = Map::new()
     for v in values {
@@ -100,7 +100,7 @@ fn owned_live_project_and_tag_counts(db : sql_db::Db, home : String, ws : String
         _ => ()
       }
     }
-  }
+  })?
   Ok((counts_by_name(proj_map),counts_by_name(tag_map)))
 }
 

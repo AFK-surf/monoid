@@ -8,7 +8,9 @@ import "store"
 let PC_VIEW_PART : String = "\u{1}part"
 
 /// A turn's making of the workspace's kept accounts: where its roster changed (or it was never whole and no making is
-/// under way), all let go of and every station marked; then at most `PC_SETTLE_STATIONS` marked stations read again
+/// under way), what is kept of the roster let go of (`pc_forget_ws_roster`) and every station marked, those of the
+/// roster and those something is kept of that are of it no more (each a station's own kept against what its overview
+/// says now, what moved alone written); then at most `PC_SETTLE_STATIONS` marked stations read again
 /// and their accounts made again, in one savepoint of the account's deferred transaction (`in_soon_tx`, committed with
 /// its other kept writes, never in this turn), the view written whole once none is left marked. Only once that is
 /// written are the pages that read it told (they read it on the same connection); more left, another turn after.
@@ -53,6 +55,9 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
   // (the stations read again in this turn; one not read since all was let go of has nothing kept to read)
   let read_now : Array[String] = []
   let unread = if whole_again { None } else { self.pc.unread.get(ws) }
+  // (the stations a station's own tables keep anything of, read as its roster's are let go of: one of none is read as
+  // having nothing kept, `nothing_kept`)
+  let kept_at : Map[String, Bool] = Map::new()
   // (written in the account's deferred transaction, its own savepoint: one that fails rolls back its own writes alone,
   // and the commit, shared with the account's other kept writes, never waits on the disk in this turn)
   let b = sql::Burst::new(self.db)
@@ -60,14 +65,29 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
   let made = b.in_soon_tx(history_commit_timer(self.rt), fn(b : sql::Burst) -> sql::SqlResult[(Bool, Bool, Option[PcRegroupLeft])] {
     if whole_again {
       self.pc.forget_parsed(ws)
-      match store::pc_forget_ws(b, ws) {
+      match store::pc_forget_ws_roster(b, ws) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
+      }
+      match store::pc_kept_station_addresses(self.db, ws) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(xs) => {
+          for a in xs { kept_at.set(a, true) }
+        }
       }
       for s in roster.list {
         match store::pc_mark_dirty(b, s.address) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => ()
+        }
+      }
+      // (a station kept of that is of the roster no more: read as not of it, all it keeps let go of)
+      for a in kept_at.keys() {
+        if roster.by_address.get(a).is_none() {
+          match store::pc_mark_dirty(b, a) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            _ => ()
+          }
         }
       }
     }
@@ -76,9 +96,17 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
     for a in dirty {
-      let none_kept = whole_again || (match unread { Some(m) => m.contains(a); None => false })
+      // (of a roster let go of and not read since; and of those, one whose own tables keep nothing of it)
+      let (roster_rebuild, nothing_kept) = if whole_again {
+        (true, !kept_at.contains(a))
+      } else {
+        match unread {
+          Some(m) => match m.get(a) { Some(none) => (true, none); None => (false, false) }
+          None => (false, false)
+        }
+      }
       read_now.push(a)
-      match self.pc_materialize(b, ws, roster, a, none_kept, t, settled) {
+      match self.pc_materialize(b, ws, roster, a, roster_rebuild, nothing_kept, t, settled) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
@@ -178,8 +206,9 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
     self.pc.built.remove(ws)
     let m : Map[String, Bool] = Map::new()
     for x in roster.list {
-      // (of the workspace's range alone, which `pc_forget_ws` let go of)
-      if x.address.starts_with(ws + "/") { m.set(x.address, true) }
+      // (of the workspace's range alone, which `pc_forget_ws_roster` let go of: each whether its own tables keep
+      // nothing of it)
+      if x.address.starts_with(ws + "/") { m.set(x.address, !kept_at.contains(x.address)) }
     }
     self.pc.unread.set(ws, m)
   }

@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from . import mcp, node_routes, part_b, pion_routes, rpcs, selftest_evidence, selftest_gaps, selftest_goldens, selftest_rpcs, stubs
+from . import common, mcp, node_routes, part_b, pion_routes, rpcs, selftest_evidence, selftest_gaps, selftest_goldens, selftest_rpcs, stubs
 from .regex_paths import expand
 
 
@@ -728,6 +728,37 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
     _check(got == {"POST /browser/sign-ins/:p/fill", "POST /browser/sign-ins/:p/self"},
            f"mount names only handled actions, got {got}", failures)
     n += 1
+
+    # match_close & _find_declared_test_names lexical edge cases (comments, strings, regexes, escapes, skip/todo).
+    mc_pion = '{ let s = "a}b\\"c}"; { x } } tail'
+    _check(common.match_close(mc_pion, 0) == len(mc_pion) - len(" tail"), "match_close Pion skips escaped quotes and inner braces", failures)
+    _check(common.match_close('{ "unterminated\\', 0) == len('{ "unterminated\\'), "match_close handles trailing backslash at EOF", failures)
+    mc_ts = "{ const r = /}/; const s = '}'; const t = `}`; } tail"
+    _check(common.match_close(mc_ts, 0, ts=True) == len(mc_ts) - len(" tail"), "match_close TS skips regex and all quote kinds", failures)
+    ts_sample = (
+        '// test("in line comment", () => {})\n'
+        '/* it("in block comment", () => {}) */\n'
+        'const a = \'test("in single", () => {})\';\n'
+        'const b = "it(\'in double\', () => {})";\n'
+        'const c = `test("in template", () => {})`;\n'
+        'const re = /test("in regex")/;\n'
+        'foo.test("member", () => {});\n'
+        'test.skip("skipped_mod", () => {});\n'
+        'test("skipped_opt", { skip: true }, () => {});\n'
+        'test("real_outer", () => { it("real_nested", () => {}); });\n'
+        'test.only("real_only", () => {});\n'
+    )
+    got_ts = part_b._find_declared_test_names(ts_sample, is_ts=True)
+    _check(got_ts == {"real_outer", "real_nested", "real_only"}, f"TS test scan ignores fake tests, got {got_ts}", failures)
+    pion_sample = (
+        '// test "in comment"\n'
+        'let r = #| test "in raw"\n'
+        'let s = "test \\"in str\\""\n'
+        'test "real_pion" { () }\n'
+    )
+    got_pion = part_b._find_declared_test_names(pion_sample, is_ts=False)
+    _check(got_pion == {"real_pion"}, f"Pion test scan ignores comments/strings/raw, got {got_pion}", failures)
+    n += 5
     return n
 
 

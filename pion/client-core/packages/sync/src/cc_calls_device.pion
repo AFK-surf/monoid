@@ -163,9 +163,10 @@ fn ClientCore::commit_prefs_doc(
   }
 }
 
-/// The prefs' row written: at once, or (`defer_commit`, where the page only says where it is: the chat it shows, its
-/// way back) in a savepoint of the account's deferred transaction, committed with it (`flush_soon` as the app hides,
-/// stops or `HISTORY_FLUSH_MS` passes). One refused rolls back its own savepoint alone.
+/// The prefs' row written: at once, or (`defer_commit`: what a person sets, `prefs.set`, `keys.set` and the patches of
+/// where a page is, its tabs and drafts, the device's own record already written first by `on_prefs_saved`) in a
+/// savepoint of the account's deferred transaction, committed with it (`flush_soon` as the app hides, stops or
+/// `HISTORY_FLUSH_MS` passes). One refused rolls back its own savepoint alone.
 fn ClientCore::prefs_doc_put(self : ClientCore, raw : String, defer_commit : Bool) -> sql::SqlResult[Unit] {
   if !defer_commit {
     return store::put_account_doc(self.db, "prefs", raw)
@@ -191,7 +192,7 @@ fn ClientCore::patch_prefs_doc(
       return Err((code, msg))
     }
   }
-  match self.commit_prefs_doc(next, ws_explicit=base_codec::json_get(patch, "workspace").is_some()) {
+  match self.commit_prefs_doc(next, ws_explicit=base_codec::json_get(patch, "workspace").is_some(), defer_commit=true) {
     Ok(committed) => Ok(committed)
     Err(msg) => Err(("storage_error", msg))
   }
@@ -238,7 +239,7 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
       return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: err_code, message: msg }))
     }
     Ok(next_prefs) => {
-      let committed = match self.commit_prefs_doc(next_prefs, ws_explicit=base_codec::json_get(params, "workspace").is_some()) {
+      let committed = match self.commit_prefs_doc(next_prefs, ws_explicit=base_codec::json_get(params, "workspace").is_some(), defer_commit=true) {
         Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: msg }))
         Ok(doc) => doc
       }
@@ -345,7 +346,7 @@ fn ClientCore::call_keys_set(self : ClientCore, id : Int64, params : base_codec:
   let (patch, moved, words) = views::keymap_change(prefs, action, keys, self.lang)
   match store::apply_prefs_patch(prefs, base_codec::json_obj([("keys", patch)]), false, self.rt.now()) {
     Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: msg }))
-    Ok(next_prefs) => match self.commit_prefs_doc(next_prefs) {
+    Ok(next_prefs) => match self.commit_prefs_doc(next_prefs, defer_commit=true) {
       Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: msg }))
       Ok(_) => ()
     }

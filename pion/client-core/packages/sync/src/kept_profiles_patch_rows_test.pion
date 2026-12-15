@@ -37,7 +37,7 @@ test "kept profiles: rows made with what was prepared are written as those made 
   let db = core.db
   let rev = kpr_rev(db)
   for lang in ["en", "zh"] {
-    let key = "pion/1/" + lang + "/accounts-v5"
+    let key = "pion/1/" + lang + "/accounts-v6"
     let mut profs : Array[base_codec::Json] = []
     for p in ow_profiles() { profs.push(p) }
     let base_n = profs.length()

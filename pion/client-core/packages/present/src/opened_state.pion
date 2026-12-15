@@ -549,24 +549,7 @@ pub fn opened_item(
     Some(f) => f.row
     None => None
   }
-  let non_empty = fn(v : Option[String]) -> Option[String] {
-    match v {
-      Some(s) if s.length() > 0 => Some(s)
-      _ => None
-    }
-  }
-  let title = match non_empty(match row { Some(r) => hw_str(r, "title"); None => None }) {
-    Some(t) => t
-    None =>
-    match non_empty(match found { Some(f) => f.title; None => None }) {
-      Some(t) => t
-      None =>
-      match non_empty(hw_str(o, "title")) {
-        Some(t) => t
-        None => i18n::tr(lang, "core-views.new_chat")
-      }
-    }
-  }
+  let title = views::chat_title_first([match row { Some(r) => hw_str(r, "title"); None => None }, match found { Some(f) => f.title; None => None }, hw_str(o, "title")], lang)
   let out : Array[(String, base_codec::Json)] = [
     ("station", base_codec::json_str(at)),
     ("session", base_codec::json_str(session)),

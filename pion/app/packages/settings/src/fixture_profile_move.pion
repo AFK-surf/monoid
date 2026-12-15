@@ -180,8 +180,9 @@ fn profile_move_fixture_maple() -> Array[codec::Json] {
 
 ///|
 /// The key of profile `p`'s row on `station` (`key` of the `profiles` topic's rows) where a move is followed, as the
-/// core makes it (views/profiles.ts `account`, workspaceProfiles): its account (a subscription by the email signed in,
-/// a key by the key as its station shows it), a share's account or its id (`share:<id>`), else its station's and id.
+/// core makes it (views/profiles.ts `account`, workspaceProfiles): its account (a subscription by the email signed in
+/// and the account its station marks, `account`; a key by the key as its station shows it), a share's account or its
+/// id (`share:<id>`), else its station's and id.
 fn profile_move_fixture_key(station : String, p : Option[codec::Json]) -> String {
   if !fx_pm_on.v {
     return station + "/" + text(p, "id")
@@ -190,7 +191,7 @@ fn profile_move_fixture_key(station : String, p : Option[codec::Json]) -> String
   let kind = text(access, "kind")
   let email = utf16::to_lower(text(p, "email"))
   let account = if kind == "subscription" && email != "" {
-    "sub:" + text(p, "runtime") + ":" + email
+    "sub:" + text(p, "runtime") + ":" + email + (if text(p, "account") == "" { "" } else { ":" + text(p, "account") })
   } else if ["opencode-go", "anthropic-api", "api-provider"].contains(kind) && text(access, "key") != "" {
     "key:" + (if text(access, "provider") == "" { kind } else { text(access, "provider") }) + ":" + text(access, "endpoint") + ":" + text(access, "key")
   } else {

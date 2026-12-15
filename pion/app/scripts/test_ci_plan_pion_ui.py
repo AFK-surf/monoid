@@ -124,7 +124,9 @@ class PlanPionUiTest(unittest.TestCase):
             "pion/plugin_sdk/pion.lock",
         ):
             res = plan_paths([p])
-            self.assertEqual(res, {k: k == "rules_sched" for k in ALL_KEYS}, msg=p)
+            # (the plugin_sdk workspace's manifests are plugin_proto's too, which the web bundle links)
+            web = p.endswith(("/pion.toml", "/pion.lock"))
+            self.assertEqual(res, {k: k == "rules_sched" or (web and k == "web_build") for k in ALL_KEYS}, msg=p)
 
     def test_client_core_skips_ui_suites(self) -> None:
         for p, want_rules_sched in (
@@ -145,6 +147,7 @@ class PlanPionUiTest(unittest.TestCase):
                     "rules_sched": want_rules_sched,
                     "client_core_contract": True,
                     "fullstack": True,
+                    "web_build": True,
                 },
                 msg=p,
             )
@@ -162,7 +165,7 @@ class PlanPionUiTest(unittest.TestCase):
             self.assertFalse(plan_paths([p], main=True)["rules_sched"], msg=f"main {p}")
 
     def test_client_core_test_only_skips_host_fullstack_and_ui_check(self) -> None:
-        res = plan_paths(["pion/client-core/test/pc-scale-gate.test.mjs"])
+        res = plan_paths(["pion/client-core/test/fixtures/pc-scale.json.gz"])
         self.assertEqual(
             res,
             {k: k in ("client_core_test", "client_core_contract") for k in ALL_KEYS},
@@ -172,6 +175,15 @@ class PlanPionUiTest(unittest.TestCase):
             res_shell,
             {k: k in ("client_core_test", "client_core_contract", "ui_check") for k in ALL_KEYS},
         )
+
+    def test_core_gate_runs_the_client_core_jobs_alone(self) -> None:
+        # (the gates' driver: no app, host or UI suite links it, and its `sfreplay-rpc` is the contract job's, on a PR too)
+        for event in ("pull_request", "merge_group", None):
+            for source in ("core_gate/src/perf_gate.pion", "gate_frame/src/frame_told.pion"):
+                res = plan_paths(["pion/client-core/packages/" + source], event=event)
+                self.assertEqual(res, {k: k in ("client_core_test", "client_core_contract") for k in ALL_KEYS}, msg=event)
+            parity = plan_paths(["pion/client-core/packages/parity_cli/src/main.pion"], event=event)
+            self.assertEqual(parity, {k: k == "client_core_test" for k in ALL_KEYS}, msg=event)
 
     def test_sqlite_ffi_runs_the_hosts_client_core_and_fullstack(self) -> None:
         # (every app host links it through `sql_native`)
@@ -211,6 +223,7 @@ class PlanPionUiTest(unittest.TestCase):
                     "rules_sched": False,
                     "client_core_contract": False,
                     "fullstack": True,
+                    "web_build": True,
                 },
                 msg=p,
             )
@@ -316,6 +329,7 @@ class PlanPionUiTest(unittest.TestCase):
                 "rules_sched": False,
                 "client_core_contract": True,
                 "fullstack": True,
+                "web_build": True,
             },
         )
 
@@ -375,6 +389,7 @@ class PlanPionUiTest(unittest.TestCase):
                 "rules_sched": False,
                 "client_core_contract": False,
                 "fullstack": False,
+                "web_build": False,
             },
         )
 
@@ -586,7 +601,7 @@ class PlanPionUiTest(unittest.TestCase):
             ("pion/app/packages/sfreplay_flows/src/flow.pion", {"ui_suites", "client_core_contract"}, set()),
             ("pion/app/packages/sfreplay_flows/pion.toml", {"ui_suites"}, set()),
             ("pion/app/packages/sfstorybook/src/a.pion", {"ui_smoke"}, {"ui_smoke"}),
-            ("pion/app/packages/stillfail_web/src/main.pion", {"ui_suites", "fullstack"}, set()),
+            ("pion/app/packages/stillfail_web/src/main.pion", {"web_build", "fullstack"}, {"web_build"}),
             ("pion/app/packages/sffilm/src/main.pion", {"host"}, {"host"}),
             ("pion/app/packages/stillfail_host/src/main.pion", {"ui_check", "host", "host_win"}, {"ui_check", "host"}),
             ("pion/app/packages/stillfail_host/native/stillfail_station_win.c", {"ui_check", "host", "host_win"}, {"ui_check", "host", "host_win"}),
@@ -618,17 +633,17 @@ class PlanPionUiTest(unittest.TestCase):
 
         # 4. pion/app/scripts/* exact consumer mapping and ignored non-shell scripts.
         script_cases = (
-            ("pion/app/scripts/test-stillfail-web.mjs", {"ui_suites"}, set()),
+            ("pion/app/scripts/test-stillfail-web.mjs", {"web_build"}, {"web_build"}),
             ("pion/app/scripts/rerecord.sh", {"ui_check", "ui_suites"}, {"ui_check"}),
             ("pion/app/scripts/sfstorybook_known_upstream_red.json", {"ui_smoke"}, {"ui_smoke"}),
             ("pion/app/scripts/linux.sh", {"ui_check", "host"}, {"ui_check", "host"}),
             ("pion/app/scripts/win.sh", {"ui_check", "host_win"}, {"ui_check", "host_win"}),
             ("pion/app/scripts/win-compiler.sh", {"ui_check", "host_win"}, {"ui_check", "host_win"}),
             ("pion/app/scripts/pion_git_checkouts.sh", {"ui_check", "host_win"}, {"ui_check"}),
-            ("pion/app/scripts/env.sh", {"ui_check", "ui_suites", "host", "host_win"}, {"ui_check", "host"}),
-            ("pion/app/scripts/link-stillfail.sh", {"ui_check", "ui_suites", "host", "host_win"}, {"ui_check", "host"}),
-            ("pion/app/scripts/build-stillfail.sh", {"ui_check", "ui_suites", "host", "host_win"}, {"ui_check", "host"}),
-            ("pion/app/scripts/core-init-sym.sh", {"ui_check", "ui_suites", "host", "host_win"}, {"ui_check", "host"}),
+            ("pion/app/scripts/env.sh", {"ui_check", "web_build", "host", "host_win"}, {"ui_check", "host"}),
+            ("pion/app/scripts/link-stillfail.sh", {"ui_check", "web_build", "host", "host_win"}, {"ui_check", "host"}),
+            ("pion/app/scripts/build-stillfail.sh", {"ui_check", "web_build", "host", "host_win"}, {"ui_check", "host", "web_build"}),
+            ("pion/app/scripts/core-init-sym.sh", {"ui_check", "web_build", "host", "host_win"}, {"ui_check", "host"}),
             ("pion/app/scripts/prune_pion_git_cache.py", {"ui_check", "host_win", "client_core_test"}, {"ui_check", "client_core_test"}),
             ("pion/app/scripts/ios.sh", {"ui_check"}, {"ui_check"}),
             ("pion/app/scripts/mac-app.sh", {"ui_check"}, {"ui_check"}),
@@ -892,10 +907,11 @@ def _workspace_of(d: str):
     return None, None
 
 
-def _package_closure(start: str) -> set[str]:
-    """The packages a build or test of `start` compiles (its dev-dependencies too), with the workspaces' manifests."""
+def _package_closure(start: str, dev: bool = True) -> set[str]:
+    """The packages a build or test of `start` compiles (its dev-dependencies too, unless `dev` is False: a build
+    alone), with the workspaces' manifests."""
     seen: set[str] = set()
-    todo = [(start, True)]
+    todo = [(start, dev)]
     while todo:
         p, dev = todo.pop()
         if p in seen:
@@ -1017,28 +1033,30 @@ class JobInputsTest(unittest.TestCase):
         self.assertEqual(sorted(bad), [])
         self.assertGreater(checked, 0)
 
-    def test_the_moved_parity_files_plan_the_contract_on_every_input(self) -> None:
+    def test_the_native_scale_gates_plan_the_contract_on_every_input(self) -> None:
         with open(WORKFLOW_PATH, encoding="utf-8") as fh:
             text = fh.read()
         blocks = _job_blocks(text)
-        moved = ("parity-view-work-3scale.test.mjs", "pc-scale-gate.test.mjs")
-        for f in moved:
-            self.assertIn(f, _code_of(blocks["pion-client-core-contract"]), f)
-            self.assertNotIn(f, blocks["pion-client-core-test"], f)
-            self.assertEqual(text.count(f"pion/client-core/test/{f}"), 1, f"{f} runs once")
+        contract = _code_of(blocks["pion-client-core-contract"])
+        self.assertNotIn("parity_cli", contract)
+        self.assertEqual(contract.count('build --release -o "$RUNNER_TEMP/core_gate"'), 1)
+        self.assertEqual(contract.count('build --release --profile=alloc -o "$RUNNER_TEMP/core_gate_alloc"'), 1)
+        for cmd in ("view-work", "pc-scale"):
+            invocation = f'"$RUNNER_TEMP/core_gate" {cmd} "$PWD"'
+            self.assertEqual(contract.count(invocation), 1)
+            self.assertNotIn(invocation, blocks["pion-client-core-test"])
         # Some workspace manifests only trigger on main. A PR must keep every input the old job covered.
-        for p in sorted(_package_closure("pion/client-core/packages/parity_cli")):
+        for p in sorted(_package_closure("pion/client-core/packages/core_gate")):
             self.assertTrue(plan_paths([p], main=True)["client_core_contract"], p)
             pr = plan_paths([p])
             self.assertTrue(pr["client_core_contract"] or not pr["client_core_test"], p)
         for p in [
-            *(f"pion/client-core/test/{f}" for f in moved),
             "pion/client-core/test/real-size/corpus.json.br",
-            "pion/client-core/test/fixtures/view-work/corpus.json.br",
-            "pion/client-core/test/fixtures/pc-scale.json.br",
-            "pion/client-core/test/pc-scale-gate-support.mjs",
-            "pion/client-core/test/stations-scale-gate-support.mjs",
-            "pion/client-core/test/parity-b6d2-budgets-support.mjs",
+            "pion/client-core/test/fixtures/view-work/corpus.json.gz",
+            "pion/client-core/test/fixtures/view-work/held1.sqlite.gz",
+            "pion/client-core/test/fixtures/view-work/held3.sqlite.gz",
+            "pion/client-core/test/fixtures/pc-scale.json.gz",
+            "pion/client-core/test/fixtures/ts-core-made.json",
             "pion/client-core/test/ci-node-tmp.sh",
             ".node-version",
             ".github/actions/node/action.yml",
@@ -1062,7 +1080,7 @@ class JobInputsTest(unittest.TestCase):
         # (a branch's plan of the catalog as it was: the core's jobs and the hosts')
         self.assertEqual(
             {k for k, v in plan_paths(["pion/client-core/packages/i18n/src/catalog_gen_3.pion"]).items() if v},
-            {"ui_check", "host", "host_win", "client_core_test", "client_core_contract", "fullstack"},
+            {"ui_check", "host", "host_win", "client_core_test", "client_core_contract", "fullstack", "web_build"},
         )
         res = plan_paths(["pion/client-core/packages/sync/src/cc_calls.pion"], main=True)
         self.assertFalse(res["ui_suites"])
@@ -1079,7 +1097,7 @@ class JobInputsTest(unittest.TestCase):
     def test_main_inputs_of_node_and_windows(self) -> None:
         for p in (".node-version", ".github/actions/node/action.yml", "scripts/native.ts"):
             res = plan_paths([p], main=True)
-            for k in ("ui_suites", "host", "client_core_test", "client_core_contract"):
+            for k in ("web_build", "host", "client_core_test", "client_core_contract"):
                 self.assertTrue(res[k], msg=f"{p} {k}")
             # (neither Windows host job sets Node up or reads native.ts)
             self.assertFalse(res["host_win"], msg=p)
@@ -1094,6 +1112,230 @@ class JobInputsTest(unittest.TestCase):
             pr, main = plan_paths([sample]), plan_paths([sample], main=True)
             self.assertTrue(all(main[k] for k in ALL_KEYS if pr[k]), sample)
             self.assertNotEqual(pr, main, sample)
+
+
+class WebBuildGroupTest(unittest.TestCase):
+    """`web_build` (pion-app-web-build) is its own group: every input of what `build-stillfail.sh web` builds plans it,
+    and nothing that only tests or serves elsewhere does, so `ci_mq_artifact.py`'s `web` reuse is not missed for it."""
+
+    def setUp(self) -> None:
+        with open(WORKFLOW_PATH, encoding="utf-8") as fh:
+            self.text = fh.read()
+        self.sparse = checkouts(self.text)
+
+    def test_every_input_of_the_web_bundle_plans_web_build(self) -> None:
+        # (build-stillfail.sh web: stillfail_web.wasm, core.wasm over core_runtime, and pion/app/web's JS and page)
+        with open(os.path.join(REPO_ROOT, "pion/app/scripts/build-stillfail.sh"), encoding="utf-8") as fh:
+            script = fh.read()
+        for pkg in ('"$APP_DIR/packages/stillfail_web"', '"$REPO_ROOT/pion/client-core/packages/core_runtime"'):
+            self.assertIn(pkg, script)
+        # (what each wasm32 build links: its [dependencies], never the [dev-dependencies] only its tests compile)
+        inputs = (_package_closure("pion/app/packages/stillfail_web", dev=False)
+                  | _package_closure("pion/client-core/packages/core_runtime", dev=False))
+        # (core_runtime's tests run the core on sqlite_shell over sqlite_ffi; the page's core.wasm reads the page's SQLite)
+        self.assertIn("pion/client-core/packages/sqlite_shell/src/x.pion",
+                      _package_closure("pion/client-core/packages/core_runtime"))
+        for p in ("pion/client-core/packages/sqlite_shell/src/x.pion", "pion/station/packages/sqlite_ffi/src/x.pion"):
+            self.assertNotIn(p, inputs)
+        inputs |= {"pion/app/web/" + f for f in os.listdir(os.path.join(REPO_ROOT, "pion/app/web"))}
+        inputs |= {"pion/app/scripts/build-stillfail.sh", "pion/app/scripts/test-stillfail-web.mjs",
+                   "pion/app/scripts/ci_mq_artifact.py", "scripts/native.ts", ".node-version",
+                   ".github/actions/node/action.yml", "pion/app/pion.lock"}
+        self.assertIn("pion/client-core/packages/sync/src/x.pion", inputs)
+        import ci_plan_pion_ui as m
+        for ex in m.WEB_BUILD_CORE_EXCLUDED:
+            self.assertTrue(os.path.isdir(os.path.join(REPO_ROOT, ex)), ex)
+            self.assertFalse(any(p.startswith(ex) for p in inputs), ex)
+            self.assertFalse(plan_paths([ex + "src/x.pion"], event="merge_group")["web_build"], ex)
+            self.assertTrue(plan_paths([ex + "src/x.pion"], event="merge_group")["host"], ex)
+        bad = []
+        for p in sorted(inputs):
+            if p in ALL_TRIGGER_EXACT:
+                continue
+            if not plan_paths([p], main=True)["web_build"]:
+                bad.append((p, "main"))
+            if not plan_paths([p], event="merge_group")["web_build"]:
+                bad.append((p, "merge_group"))
+        self.assertEqual(bad, [])
+
+    def test_production_client_core_runs_web_build_in_the_queue_not_on_a_pr(self) -> None:
+        for p in (
+            "pion/client-core/packages/sync/src/foo.pion",
+            "pion/client-core/packages/views/src/chat_view.pion",
+            "pion/base/packages/wire/src/lib.pion",
+            "pion/rules/packages/lock/src/lib.pion",
+            "scripts/native.ts",
+            ".node-version",
+            ".github/actions/node/action.yml",
+        ):
+            mg = plan_paths([p], event="merge_group")
+            self.assertTrue(mg["web_build"], p)
+            self.assertFalse(mg["ui_suites"], p)
+            self.assertTrue(plan_paths([p], main=True)["web_build"], p)
+            self.assertFalse(plan_paths([p], event="pull_request")["web_build"], p)
+
+    def test_a_path_the_web_never_links_never_clears_one_it_does(self) -> None:
+        # (a group only ever turns on inside the loop, whatever order git lists the paths in: an excluded package of the
+        # core after one the bundle links must leave web_build on)
+        import ci_plan_pion_ui as m
+        for ex in m.WEB_BUILD_CORE_EXCLUDED:
+            for linked in ("pion/client-core/packages/core_runtime/src/lib.pion", "pion/app/web/app.js",
+                           "pion/client-core/packages/sync/src/foo.pion"):
+                for paths in ([linked, ex + "src/lib.pion"], [ex + "src/lib.pion", linked]):
+                    self.assertTrue(plan_paths(paths, event="merge_group")["web_build"], paths)
+                    self.assertTrue(plan_paths(paths, main=True)["web_build"], paths)
+                    self.assertTrue(plan_main(paths, self.sparse, {k: None for k in ALL_KEYS})[0]["web_build"], paths)
+                    if linked.startswith("pion/app/web/"):
+                        self.assertTrue(plan_paths(paths, event="pull_request")["web_build"], paths)
+        # (and every group stays on once on: each path after one that sets it sets nothing off)
+        for first in ("pion/client-core/packages/core_runtime/src/lib.pion", "pion/app/web/app.js",
+                      "pion/ui/packages/sf/src/button.pion", "pion/station/packages/sqlite_ffi/native/station_sqlite.c"):
+            want = plan_paths([first], event="merge_group")
+            for second in [ex + "src/lib.pion" for ex in m.WEB_BUILD_CORE_EXCLUDED] + [
+                "pion/client-core/packages/sync/src/foo_test.pion", "cloud/src/x.ts", "pion/app/scripts/gen-carried.mjs",
+            ]:
+                got = plan_paths([first, second], event="merge_group")
+                self.assertTrue(all(got[k] for k in ALL_KEYS if want[k]), (first, second))
+
+    def test_the_plan_step_refuses_a_repeated_or_extra_line(self) -> None:
+        # (validate_plan as the plan step runs it, under bash: what it refuses runs every job)
+        plan = _job_blocks(self.text)["plan"]
+        body = re.search(r"^          (validate_plan\(\) \{\n[\s\S]*?^          \})$", plan, re.M).group(1)
+        fn = "\n".join(line[10:] if line.startswith("          ") else line for line in body.split("\n"))
+        keys = list(ALL_KEYS)
+        def ok(lines: list[str]) -> bool:
+            script = fn + '\nvalidate_plan "$1"\n'
+            return subprocess.run(["bash", "-c", script, "x", "\n".join(lines)]).returncode == 0
+        whole = [f"{k}=false" for k in keys]
+        self.assertTrue(ok(whole))
+        self.assertTrue(ok([f"{k}=true" for k in keys]))
+        self.assertTrue(ok([x for x in whole if not x.startswith("web_build=")]))
+        self.assertTrue(ok([x for x in whole if not x.startswith(("web_build=", "rules_sched="))]))
+        for bad in (
+            whole + ["web_build=garbage"],
+            whole + ["web_build=true"],
+            whole + ["junk"],
+            whole + [""] + ["web_build=true"],
+            whole[:-1] + ["fullstack=true"],
+            whole[:-1] + ["web_build=maybe"],
+            [x for x in whole if not x.startswith("web_build=")] + ["fullstack=false"],
+            [],
+        ):
+            self.assertFalse(ok(bad), bad)
+
+    def test_the_queues_plan_fails_open_on_a_repeated_or_extra_line(self) -> None:
+        # (the plan step's own script, run as a merge_group's under bash over a planner that says too much or fails:
+        # every job runs; one that says its outputs once each is written as it said them)
+        plan = _job_blocks(self.text)["plan"]
+        script = re.search(r"^        run: \|\n((?:          .*\n|\n)+)", plan.split(f"name: {PLAN_STEP}", 1)[1], re.M).group(1)
+        script = "\n".join(line[10:] for line in script.split("\n"))
+        whole = [f"{k}={'true' if k == 'ui_check' else 'false'}" for k in ALL_KEYS]
+        cases = (
+            ("\n".join(whole), 0, whole),
+            ("\n".join(whole + ["web_build=garbage"]), 0, None),
+            ("\n".join(whole + ["web_build=true"]), 0, None),
+            ("\n".join(whole[:-1] + ["fullstack=true"]), 0, None),
+            ("\n".join(whole), 3, None),
+        )
+        with tempfile.TemporaryDirectory(prefix="pion-ui-plan-step-") as tmp:
+            def git(*a: str) -> str:
+                return subprocess.check_output(["git", *a], cwd=tmp).decode().strip()
+            git("init", "-q")
+            git("config", "user.email", "test@example.com")
+            git("config", "user.name", "Test")
+            os.makedirs(os.path.join(tmp, "pion/app/scripts"))
+            with open(os.path.join(tmp, "a.txt"), "w") as f:
+                f.write("a\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", "base")
+            base = git("rev-parse", "HEAD")
+            git("remote", "add", "origin", "file://" + tmp)
+            for said, rc, want in cases:
+                with open(os.path.join(tmp, "pion/app/scripts/ci_plan_pion_ui.py"), "w") as f:
+                    f.write(f"import sys\nsys.stdin.buffer.read()\nprint({said!r})\nsys.exit({rc})\n")
+                out = os.path.join(tmp, "out.txt")
+                open(out, "w").close()
+                env = dict(os.environ, GITHUB_EVENT_NAME="merge_group", MERGE_GROUP_BASE_SHA=base,
+                           GITHUB_OUTPUT=out, RUNNER_TEMP=tmp)
+                proc = subprocess.run(["bash", "-c", script], cwd=tmp, env=env, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, (said, proc.stderr))
+                with open(out, encoding="utf-8") as f:
+                    lines = [x for x in f.read().split("\n") if x]
+                self.assertEqual(lines, want or [f"{k}=true" for k in ALL_KEYS], (said, rc, proc.stdout))
+
+    def test_what_the_bundle_never_reads_never_runs_web_build(self) -> None:
+        for p in (
+            "pion/client-core/packages/sync/src/foo_test.pion",
+            "pion/client-core/packages/store/src/x_wbtest_test.pion",
+            "pion/base/packages/wire/src/wire_test.pion",
+            "pion/client-core/test/sfreplay-audit.test.mjs",
+            "pion/client-core/packages/core_gate/src/main.pion",
+            "pion/client-core/packages/parity_cli/src/main.pion",
+            "cloud/src/x.ts",
+            "station/src/api/x.ts",
+            "client/i18n/present.ts",
+            "pion/app/packages/sfapp_pages_test/src/a.pion",
+            "pion/app/packages/sfreplay_flows/src/flow.pion",
+            "pion/app/packages/sfrealsize/src/a.pion",
+            "pion/app/packages/sfapp_realsize/src/a.pion",
+            "pion/app/packages/sfapptest/src/a.pion",
+            "pion/app/packages/sfstorybook/src/a.pion",
+            "pion/app/packages/sffilm/src/main.pion",
+            "pion/app/packages/stillfail_host/src/main.pion",
+            "pion/app/packages/sfpages/src/chat_test.pion",
+            "pion/ui/packages/sf/src/button_wbtest_test.pion",
+            "pion/app/android/app/src/Main.java",
+            "pion/app/scripts/rerecord.sh",
+            "pion/app/scripts/ui-motion-weights.json",
+            "pion/sched/packages/sched_core/src/x.pion",
+            "pion/fullstack/packages/sffullstack/src/x.pion",
+            "pion/station/packages/sqlite_ffi/native/station_sqlite.c",
+            "pion/station/packages/sqlite_ffi/src/x.pion",
+            "pion/station/pion.lock",
+            "pion/client-core/packages/sqlite_shell/src/x.pion",
+        ):
+            for kw in ({"event": "merge_group"}, {"event": "pull_request"}, {"main": True}):
+                self.assertFalse(plan_paths([p], **kw)["web_build"], (p, kw))
+            # (nor as a file no rule maps that the web build's checkout holds)
+            self.assertFalse(plan_main([p], self.sparse, {k: None for k in ALL_KEYS})[0]["web_build"], p)
+
+    def test_the_web_hosts_own_inputs_run_web_build_alone_of_the_ui_suites_even_on_a_pr(self) -> None:
+        for p in (
+            "pion/app/packages/stillfail_web/src/main.pion",
+            "pion/app/web/app.js",
+            "pion/app/scripts/test-stillfail-web.mjs",
+            "pion/app/scripts/build-stillfail.sh",
+            "pion/app/scripts/ci_mq_artifact.py",
+        ):
+            for ev in ("merge_group", "pull_request"):
+                res = plan_paths([p], event=ev)
+                self.assertTrue(res["web_build"], (p, ev))
+            if not p.startswith("pion/app/web/"):
+                self.assertFalse(plan_paths([p], event="merge_group")["ui_suites"], p)
+        # (and the ui_suites' own inputs leave the web build to the queue)
+        self.assertFalse(plan_paths(["pion/app/e2e/flows/x.txt"], event="pull_request")["web_build"])
+        self.assertTrue(plan_paths(["pion/app/e2e/flows/x.txt"], event="pull_request")["ui_suites"])
+
+    def test_the_workflow_gates_the_web_build_on_its_own_output(self) -> None:
+        blocks = _job_blocks(self.text)
+        plan = blocks["plan"]
+        self.assertIn("web_build: ${{ steps.plan.outputs.web_build }}", plan)
+        self.assertIn("web_build", plan.split("emit_all()", 1)[1].split("validate_plan()", 1)[0])
+        self.assertIn('[ "$n10" = 10 ] && [ "$uniq" = 10 ]', plan)
+        cond = re.search(r"^    if: (.+)$", blocks["pion-app-web-build"], re.M).group(1)
+        self.assertIn(
+            "(needs.plan.result == 'success' && (needs.plan.outputs.web_build == 'true' "
+            "|| (needs.plan.outputs.web_build == '' && needs.plan.outputs.ui_suites == 'true')))",
+            cond,
+        )
+        self.assertEqual(_plan_gates(cond), {"web_build"})
+        for name, block in blocks.items():
+            if name not in ("plan", "pion-ui-gate", "pion-app-web-build"):
+                self.assertNotIn("outputs.web_build", block, name)
+        # (the CLI emits every group, web_build too, so a plan of ten lines passes the workflow's check)
+        out = subprocess.run([sys.executable, PLANNER_SCRIPT, "--all"], capture_output=True, text=True, check=True).stdout
+        self.assertIn("web_build=true", out.split())
+        self.assertEqual(len(out.split()), 10)
 
 
 # --- A push to main --------------------------------------------------------------------------------------------------
@@ -1273,7 +1515,7 @@ class MainPlanTest(unittest.TestCase):
         # (scripts/ is whole in the web, Linux host and contract jobs' checkouts, its files beside with-timeout.sh in the
         # core's and beside native.ts in pion-ui-check's; neither Windows host job checks it out)
         out, _ = plan_main(["scripts/unmapped-sentinel.sh"], self.sparse, ok)
-        self.assertEqual({k for k, v in out.items() if v}, {"ui_check", "ui_suites", "host", "client_core_test", "client_core_contract"})
+        self.assertEqual({k for k, v in out.items() if v}, {"ui_check", "web_build", "host", "client_core_test", "client_core_contract"})
         out, _ = plan_main(["docs/development.md", "station/src/sessions/hub.ts", "station/src/main.ts"], self.sparse, ok)
         self.assertEqual(out, {k: False for k in ALL_KEYS})
         # (a file beside a directory a sparse checkout names on the way down is in it: e.g. client/*)
@@ -1349,7 +1591,7 @@ class MainPlanTest(unittest.TestCase):
         out, _ = plan_main(["scripts/brand-new-helper.sh"], self.sparse, ok)
         self.assertEqual(
             {k for k, v in out.items() if v},
-            {"ui_check", "ui_suites", "host", "client_core_test", "client_core_contract"},
+            {"ui_check", "web_build", "host", "client_core_test", "client_core_contract"},
         )
 
     def test_plan_main_github_actions_ignored_and_fail_open_anti_drift(self) -> None:
@@ -2016,7 +2258,7 @@ class MainPushTest(unittest.TestCase):
 
     def test_main_cache_seed_inputs_bypass_merge_group_skip(self) -> None:
         # 1. pion/app/pion.lock changed since baseline + full-green same-tree merge_group:
-        #    ui_check and host_win must run to refresh main-scoped caches; the other 7 groups still skip.
+        #    ui_check, host_win and web_build must run to refresh main-scoped caches; the other groups still skip.
         base_sha = self.git("rev-parse", "HEAD")
         lock_sha = self.commit("pion/app/pion.lock")
         lock_tree = self.git("rev-parse", "HEAD^{tree}")
@@ -2028,7 +2270,7 @@ class MainPushTest(unittest.TestCase):
             mg_runs=[mg_run],
             mg_trees={mg_sha: lock_tree},
         )
-        self.assertEqual(got, {"ui_check", "host_win"}, logs)
+        self.assertEqual(got, {"ui_check", "host_win", "web_build"}, logs)
         joined = "\n".join(logs)
         self.assertIn(
             "ui_check: run (refresh main cache after 'pion/app/pion.lock' changed; merge_group does not save main caches)",
@@ -2052,7 +2294,7 @@ class MainPushTest(unittest.TestCase):
             mg_runs=[mg_tc],
             mg_trees={mg_tc_sha: tc_tree},
         )
-        self.assertEqual(got, {"ui_check", "host_win", "ui_suites", "client_core_test"}, logs)
+        self.assertEqual(got, {"ui_check", "host_win", "ui_suites", "client_core_test", "web_build"}, logs)
         self.assertIn(
             "host_win: run (refresh main cache after 'pion/app/TOOLCHAIN' changed; merge_group does not save main caches)",
             "\n".join(logs),
@@ -2064,7 +2306,7 @@ class MainPushTest(unittest.TestCase):
 
         # 3. Multi-commit wave: commit A changes pion/app/pion.lock (its push: main cancelled before any job began),
         #    commit B touches docs/only.md (ancestor MG at commit A passed all groups, MG at B skipped all):
-        #    baseline..HEAD includes commit A's lockfile change, so ui_check + host_win still run while others skip!
+        #    baseline..HEAD includes commit A's lockfile change, so ui_check, host_win and web_build still run while others skip!
         base3_sha = self.git("rev-parse", "HEAD")
         commit_a = self.commit("pion/app/pion.lock")
         tree_a = self.git("rev-parse", f"{commit_a}^{{tree}}")
@@ -2080,11 +2322,11 @@ class MainPushTest(unittest.TestCase):
             mg_runs=[mg_b, mg_a],
             mg_trees={mg_a_sha: tree_a, mg_b_sha: tree_b},
         )
-        self.assertEqual(got, {"ui_check", "host_win"}, logs)
+        self.assertEqual(got, {"ui_check", "host_win", "web_build"}, logs)
         self.assertIn("refresh main cache after 'pion/app/pion.lock' changed", "\n".join(logs))
 
         # 4. Next push after commit B ran ui_check + host_win on main: baseline..HEAD has no seed input change ->
-        #    normal merge_group skip resumes for all 9 groups!
+        #    normal merge_group skip resumes for every group!
         self.commit("docs/after-seed.md")
         tree_c = self.git("rev-parse", "HEAD^{tree}")
         mg_c_sha = "3" * 40
@@ -2135,6 +2377,57 @@ class MainPushTest(unittest.TestCase):
             mg_trees={mg_sha: tree},
         )
         self.assertEqual(got, set(), logs)
+
+    def test_web_build_cas_lockfiles_refresh_main_cache(self) -> None:
+        # A lockfile pion-app-web-build's CAS slot is keyed by, with a same-tree merge_group green for every group:
+        # push: main runs web_build to save main's slot (merge_group saves none), beside the other groups it seeds.
+        import ci_plan_pion_ui as m
+        self.assertEqual(m.MAIN_CACHE_SEED_INPUTS["web_build"], frozenset({
+            "pion/ui/pion.lock", "pion/app/pion.lock", "pion/client-core/pion.lock",
+            "pion/app/TOOLCHAIN", "pion/app/TOOLCHAIN_SEED",
+        }))
+        with open(WORKFLOW_PATH, encoding="utf-8") as fh:
+            web = _job_blocks(fh.read())["pion-app-web-build"]
+        self.assertIn("pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', "
+                      "'pion/app/pion.lock', 'pion/client-core/pion.lock') }}", web)
+        base = self.git("rev-parse", "HEAD")
+        for n, (path, also) in enumerate((
+            ("pion/client-core/pion.lock", {"client_core_test"}),
+            ("pion/ui/pion.lock", {"ui_check", "host_win"}),
+        )):
+            self.commit(path)
+            tree = self.git("rev-parse", "HEAD^{tree}")
+            mg_sha = str(n + 4) * 40
+            mg = self.base(mg_sha, id=96 + n, run_number=96 + n, event="merge_group", head_branch=f"gh-readonly-queue/main/pr-w{n}")
+            got, logs = self.run_main(
+                [self.base(base, id=60 + n, run_number=60 + n)],
+                jobs={60 + n: _history_jobs(), 96 + n: _history_jobs()},
+                mg_runs=[mg],
+                mg_trees={mg_sha: tree},
+            )
+            self.assertEqual(got, {"web_build"} | also, logs)
+            self.assertIn(
+                f"web_build: run (refresh main cache after {path!r} changed; merge_group does not save main caches)",
+                "\n".join(logs),
+            )
+            base = self.git("rev-parse", "HEAD")
+        # (the next push changes none of them, its baseline having run web_build: every group skips as merge_group passed;
+        # one whose baseline's web build was cut may not have saved the slot, and runs it again)
+        self.commit("docs/after.md")
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        mg = self.base("8" * 40, id=98, run_number=98, event="merge_group", head_branch="gh-readonly-queue/main/pr-w2")
+        cut = _history_jobs()
+        for j in cut:
+            if j["name"] == "pion-app-web-build":
+                j["conclusion"] = "cancelled"
+        for jobs, want in ((_history_jobs(), set()), (cut, {"web_build"})):
+            got, logs = self.run_main(
+                [self.base(base, id=62, run_number=62, conclusion="success")],
+                jobs={62: jobs, 98: _history_jobs()},
+                mg_runs=[mg],
+                mg_trees={"8" * 40: tree},
+            )
+            self.assertEqual(got, want, logs)
 
     def test_client_core_soft_cas_drift_throttle(self) -> None:
         now_epoch = 1800000000.0  # 2027-01-15T08:00:00Z
@@ -2446,7 +2739,7 @@ class MainPushTest(unittest.TestCase):
             [self.base(self.shas[1], id=150, run_number=150, updated_at=fresh_ts)],
             {150: _history_jobs()},
         )
-        self.assertEqual(got, {"ui_check", "ui_smoke", "ui_suites", "host", "host_win", "fullstack"}, logs)
+        self.assertEqual(got, {"ui_check", "ui_smoke", "ui_suites", "host", "host_win", "fullstack", "web_build"}, logs)
 
         # 5. Stale run (> 5 days old) -> warm all cache-writing groups.
         got, logs = run_sched(

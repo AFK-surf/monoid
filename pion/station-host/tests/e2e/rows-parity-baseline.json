@@ -2,7 +2,6 @@
   "about": "The differences rows-parity.test.ts and rows-parity-handover.test.ts find between a Node station (the judge) and a station of either engine given the same events, once both stopped. Each form of the test (`forms`: side by side, or handed over between the engines on the way) holds each difference with why, which change mends it, and its tier: 1 seen on the first station or as it rolls back, 2 only on a station that takes a platform's threads, 3 read by nothing that shows (`differences`, held both ways: one not here fails the test, and so does one here that no longer differs). Tables a background step fills on its own schedule are listed by name (`derived`: which step, why what they hold at a stop is a matter of when it ran, and what says it is done, 'none' where nothing does), never by a pattern, and only fall: a table not listed is held as any other. What differs in them is said and never held: as following from a held difference (`derivedExplained`) or from none (`derivedUnexplained`, a record of what was seen, with the step and why it comes and goes), what is new to the record and what of it did not come this run printed. A background step's timing decides them, more on a loaded machine, so a difference only a derived table shows is not caught by these tests; the tables that say when their step is done (`derivedSignalled`) are the ones to bring back under the tests by waiting on that signal. What differs between the engines and is known but not compared here is said with where in `known`. Differences a person sees but left for a design after these changes are kept apart in each form (`visibleDeferred`), held as any other and counted on their own.",
   "known": {
     "a message waiting as a turn of an untitled chat ends": "Node asks the agent to name the chat first and hands it the waiting message after (sessions_actors actor_run_turn.pion:7341-7378, the title turn started in the ended turn's continuation), Pion hands the message first and asks after (host_sessions actor.pion:1406-1410, name_untitled_after after on_finished). Not compared: both steer a message that comes during a Claude Code turn into that turn, so one waits at a turn's end only in a narrow window (a passive title or nudge turn, a process opening); to cover it, have the message come during a title turn.",
-    "sessions.last_active_at as a message comes during a turn (seen by people, deferred)": "Node touches the session as the message arrives (hub.ts deliver → give, retryPending, deliverLetter), Pion only where a thread's command is taken (touch_session): a message given into a turn under way moves Node's last_active_at to just after it was sent and leaves Pion's where it was, so the chat list's order differs. Pion has no one place a delivery is added (seven or more); mended with the store's one entry for it after these three changes. Not compared: read once by a probe (a message given into a held turn), as the fake agent takes no message into a turn under way.",
     "a whole station moved, the chat going on at the station taking it": "Neither form moves a station between stations (move.*, the account map a handover's import applies to runtime_sessions.profile: station/src/store/handover.ts), so a taker not going on with the runtime's session is not seen here; fault-replica-retire-move.test.ts is what shows it.",
     "the Slack people a Node taking over from Pion reads first": "Pion keeps no names-book of Slack people (g6 people_names.pion learns them in memory alone, no email), so a Node taking over knows none: its first read of the chats gives a Slack chat's creator and people as the bare id (U1, no email) and looks each up in the background (surface.ts knownPerson), naming them from the next read. Not compared: the read-back waits until Node names them, as when it does is a race of the lookup; tier 2, mended with a names-book kept as Node's.",
     "a thread's -clear or -compact behind messages not yet given, during a compaction": "During a compaction (the turn cannot be steered), a -clear or -compact said after messages not yet given waits in Pion's queue in the order they came, while Node does it at once and says the context is busy. A -stop after it makes both drop the messages that were waiting; Pion drops the queued command with them and says nothing of busy. The end is the same (the context not cleared, the messages dropped); what differs is one busy notice. Not mended in this change; no form's events hold it."
@@ -267,8 +266,8 @@
           "rows": 1
         },
         "read chats [].agents[].lastTurn.detail: differs": {
-          "why": "as turns.detail: a stopped turn's 'other: stopped', the Slack thread's last turn now the one its <@BOT> -STOP stopped (tier 3, no change mends it)",
-          "rows": 1
+          "why": "as turns.detail: a stopped turn's 'other: stopped', the Slack thread's last turn and the app chat's now the ones their -stop stopped, a compaction keeping no turn of its own (tier 3, no change mends it)",
+          "rows": 2
         },
         "read chats [].agents[].process: differs": {
           "why": "a turn a person stopped: Node ends the agent's process with it (the reader says the chat 'cold'), Pion ends the turn and keeps the process (host_sessions session_actions.pion finish_stopped: 'warm', the app's 保温中); tier 1, left for the leader to decide after these three changes",
@@ -288,6 +287,10 @@
         },
         "read session slack session.lastTurn.detail: differs": {
           "why": "as turns.detail: a stopped turn's 'other: stopped', the Slack thread's last turn now the one its <@BOT> -STOP stopped (tier 3, no change mends it)",
+          "rows": 1
+        },
+        "read session app session.lastTurn.detail: differs": {
+          "why": "as turns.detail: a stopped turn's 'other: stopped', the app chat's last turn now the one its -stop stopped, a compaction keeping no turn of its own (tier 3, no change mends it)",
           "rows": 1
         },
         "read session slack session.lastTurn.kind: differs": {
@@ -489,6 +492,18 @@
         "read entries slack entries[].agentIdentity: only in node": {
           "why": "the Slack thread's title turn and its post, Node's only: Pion takes the thread's title 'C1' for a name (PR-4, tier 2); with a turn's about and kind as the reader says them (tier 3). The reader's lists are compared by place: after Node's one more element each is compared with its neighbour, so noticeCode, declared 'final', agentIdentity (an object against none, its model and effort; one null against none, as entries.agent_identity's notices) and the like follow from the misplacement",
           "rows": 1
+        },
+        "read chats [].agents[].lastTurn.kind: differs": {
+          "why": "as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
+          "rows": 2
+        },
+        "read session app session.lastTurn.kind: differs": {
+          "why": "as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
+          "rows": 1
+        },
+        "read session app turns[].kind: differs": {
+          "why": "as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
+          "rows": 4
         }
       },
       "derivedExplained": {
@@ -531,100 +546,7 @@
         "usage_counter.through: differs": "the usage counter's cursor: how far it read by the stop",
         "vault_use_backfill_all.done: differs": "the vault uses' backfill: whether it was done by the stop"
       },
-      "visibleDeferred": {
-        "read chats [].agents[].lastTurn.endedAt: differs": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes; and as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
-          "rows": 1
-        },
-        "read chats [].agents[].lastTurn.kind: differs": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes; and as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
-          "rows": 2
-        },
-        "read chats [].agents[].lastTurn.outcome: differs": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes; and as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
-          "rows": 1
-        },
-        "read chats [].agents[].lastTurn.startedAt: differs": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes; and as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
-          "rows": 1
-        },
-        "read session app session.lastTurn.endedAt: differs": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes; and as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
-          "rows": 1
-        },
-        "read session app session.lastTurn.kind: differs": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes; and as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
-          "rows": 1
-        },
-        "read session app session.lastTurn.outcome: differs": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes; and as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
-          "rows": 1
-        },
-        "read session app session.lastTurn.startedAt: differs": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes; and as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
-          "rows": 1
-        },
-        "read session app session.turns: differs": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes; and as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
-          "rows": 1
-        },
-        "read session app turns[].kind: differs": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes; and as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
-          "rows": 4
-        },
-        "turns [app]: row only in pion": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes",
-          "rows": 1
-        },
-        "read chats [].agents[].lastTurn.id: differs": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes. Held whole, it shows too as: the compaction's turn only in Pion (turns[]: only in pion, with its fields), turns of another length, lastTurn.id naming the compaction's turn, session_turns.n; and, where the turns after it are read, each one place on (the reader's lists are compared by place), so turns[].id and their other fields differ pair by pair",
-          "rows": 1
-        },
-        "read session app session.lastTurn.id: differs": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes. Held whole, it shows too as: the compaction's turn only in Pion (turns[]: only in pion, with its fields), turns of another length, lastTurn.id naming the compaction's turn, session_turns.n; and, where the turns after it are read, each one place on (the reader's lists are compared by place), so turns[].id and their other fields differ pair by pair",
-          "rows": 1
-        },
-        "read session app turns: differs": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes. Held whole, it shows too as: the compaction's turn only in Pion (turns[]: only in pion, with its fields), turns of another length, lastTurn.id naming the compaction's turn, session_turns.n; and, where the turns after it are read, each one place on (the reader's lists are compared by place), so turns[].id and their other fields differ pair by pair",
-          "rows": 1
-        },
-        "read session app turns[].declared: only in pion": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes. Held whole, it shows too as: the compaction's turn only in Pion (turns[]: only in pion, with its fields), turns of another length, lastTurn.id naming the compaction's turn, session_turns.n; and, where the turns after it are read, each one place on (the reader's lists are compared by place), so turns[].id and their other fields differ pair by pair",
-          "rows": 1
-        },
-        "read session app turns[].detail: only in pion": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes. Held whole, it shows too as: the compaction's turn only in Pion (turns[]: only in pion, with its fields), turns of another length, lastTurn.id naming the compaction's turn, session_turns.n; and, where the turns after it are read, each one place on (the reader's lists are compared by place), so turns[].id and their other fields differ pair by pair",
-          "rows": 1
-        },
-        "read session app turns[].endedAt: only in pion": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes; and as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
-          "rows": 1
-        },
-        "read session app turns[].id: only in pion": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes; and as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
-          "rows": 1
-        },
-        "read session app turns[].kind: only in pion": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes. Held whole, it shows too as: the compaction's turn only in Pion (turns[]: only in pion, with its fields), turns of another length, lastTurn.id naming the compaction's turn, session_turns.n; and, where the turns after it are read, each one place on (the reader's lists are compared by place), so turns[].id and their other fields differ pair by pair",
-          "rows": 1
-        },
-        "read session app turns[].outcome: only in pion": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes; and as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
-          "rows": 1
-        },
-        "read session app turns[].startedAt: only in pion": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes; and as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
-          "rows": 1
-        },
-        "read session app turns[]: only in pion": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes. Held whole, it shows too as: the compaction's turn only in Pion (turns[]: only in pion, with its fields), turns of another length, lastTurn.id naming the compaction's turn, session_turns.n; and, where the turns after it are read, each one place on (the reader's lists are compared by place), so turns[].id and their other fields differ pair by pair",
-          "rows": 1
-        },
-        "session_turns.n [app]: differs": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes. Held whole, it shows too as: the compaction's turn only in Pion (turns[]: only in pion, with its fields), turns of another length, lastTurn.id naming the compaction's turn, session_turns.n; and, where the turns after it are read, each one place on (the reader's lists are compared by place), so turns[].id and their other fields differ pair by pair",
-          "rows": 1
-        }
-      }
+      "visibleDeferred": {}
     },
     "pion-node-pion-node": {
       "differences": {
@@ -683,6 +605,10 @@
         "read entries app entries[].agentIdentity: only in node": {
           "why": "the station's notices of a thread's commands (stopped, compacted, cleared): Node keeps entries.agent_identity the JSON text 'null', Pion SQL NULL; the reader writes \"agentIdentity\": null for the one and leaves the field out for the other (readops_views entries.pion:323-327), and both cores read a missing field as null (client/core-ts entries.ts:99 field(), pion/client-core present chat_pages.pion:45 cp_field); tier 3, no change mends it",
           "rows": 1
+        },
+        "read session app turns[].kind: differs": {
+          "why": "as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
+          "rows": 2
         }
       },
       "derivedExplained": {},
@@ -719,128 +645,7 @@
         "usage_totals.input [app]: differs": "the usage counter: as usage",
         "usage_totals.output [app]: differs": "the usage counter: as usage"
       },
-      "visibleDeferred": {
-        "read session app session.turns: differs": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes; and as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
-          "rows": 1
-        },
-        "read session app turns[].declared: differs": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes; and as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
-          "rows": 1
-        },
-        "read session app turns[].endedAt: differs": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes; and as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
-          "rows": 2
-        },
-        "read session app turns[].id: differs": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes; and as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
-          "rows": 2
-        },
-        "read session app turns[].kind: differs": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes; and as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
-          "rows": 3
-        },
-        "read session app turns[].need: differs": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes; and as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
-          "rows": 1
-        },
-        "read session app turns[].startedAt: differs": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes; and as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
-          "rows": 2
-        },
-        "session_turns.n [app]: differs": {
-          "why": "a session's turns counted, the compaction's one with them: Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes",
-          "rows": 1
-        },
-        "turns [app]: row only in pion": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes",
-          "rows": 1
-        },
-        "read session app turns: differs": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes. Held whole, it shows too as: the compaction's turn only in Pion (turns[]: only in pion, with its fields), turns of another length, lastTurn.id naming the compaction's turn, session_turns.n; and, where the turns after it are read, each one place on (the reader's lists are compared by place), so turns[].id and their other fields differ pair by pair",
-          "rows": 1
-        },
-        "read session app turns[].about.seq: only in node": {
-          "why": "a turn's about as the reader says it (turns[].about), shifted: in the app chat the compaction's turn (turns [app]: row only in pion) moves the turns read after it one place on, so the about one engine's turn said (the card's need_human, at its card) stands against the other's turn with none at the same place, once each way. Seen by people as the app opens a chat at its turn's about (client/core-ts present.ts:576 stateAbout). Goes with the compaction's turn; all_done and waiting with no about leave it empty on both engines (post.pion, connects_post_state.pion)",
-          "rows": 1
-        },
-        "read session app turns[].about.seq: only in pion": {
-          "why": "a turn's about as the reader says it (turns[].about), shifted: in the app chat the compaction's turn (turns [app]: row only in pion) moves the turns read after it one place on, so the about one engine's turn said (the card's need_human, at its card) stands against the other's turn with none at the same place, once each way. Seen by people as the app opens a chat at its turn's about (client/core-ts present.ts:576 stateAbout). Goes with the compaction's turn; all_done and waiting with no about leave it empty on both engines (post.pion, connects_post_state.pion)",
-          "rows": 1
-        },
-        "read session app turns[].about.thread: only in node": {
-          "why": "a turn's about as the reader says it (turns[].about), shifted: in the app chat the compaction's turn (turns [app]: row only in pion) moves the turns read after it one place on, so the about one engine's turn said (the card's need_human, at its card) stands against the other's turn with none at the same place, once each way. Seen by people as the app opens a chat at its turn's about (client/core-ts present.ts:576 stateAbout). Goes with the compaction's turn; all_done and waiting with no about leave it empty on both engines (post.pion, connects_post_state.pion)",
-          "rows": 1
-        },
-        "read session app turns[].about.thread: only in pion": {
-          "why": "a turn's about as the reader says it (turns[].about), shifted: in the app chat the compaction's turn (turns [app]: row only in pion) moves the turns read after it one place on, so the about one engine's turn said (the card's need_human, at its card) stands against the other's turn with none at the same place, once each way. Seen by people as the app opens a chat at its turn's about (client/core-ts present.ts:576 stateAbout). Goes with the compaction's turn; all_done and waiting with no about leave it empty on both engines (post.pion, connects_post_state.pion)",
-          "rows": 1
-        },
-        "read session app turns[].about.ts: only in node": {
-          "why": "a turn's about as the reader says it (turns[].about), shifted: in the app chat the compaction's turn (turns [app]: row only in pion) moves the turns read after it one place on, so the about one engine's turn said (the card's need_human, at its card) stands against the other's turn with none at the same place, once each way. Seen by people as the app opens a chat at its turn's about (client/core-ts present.ts:576 stateAbout). Goes with the compaction's turn; all_done and waiting with no about leave it empty on both engines (post.pion, connects_post_state.pion)",
-          "rows": 1
-        },
-        "read session app turns[].about.ts: only in pion": {
-          "why": "a turn's about as the reader says it (turns[].about), shifted: in the app chat the compaction's turn (turns [app]: row only in pion) moves the turns read after it one place on, so the about one engine's turn said (the card's need_human, at its card) stands against the other's turn with none at the same place, once each way. Seen by people as the app opens a chat at its turn's about (client/core-ts present.ts:576 stateAbout). Goes with the compaction's turn; all_done and waiting with no about leave it empty on both engines (post.pion, connects_post_state.pion)",
-          "rows": 1
-        },
-        "read session app turns[].about: only in node": {
-          "why": "a turn's about as the reader says it (turns[].about), shifted: in the app chat the compaction's turn (turns [app]: row only in pion) moves the turns read after it one place on, so the about one engine's turn said (the card's need_human, at its card) stands against the other's turn with none at the same place, once each way. Seen by people as the app opens a chat at its turn's about (client/core-ts present.ts:576 stateAbout). Goes with the compaction's turn; all_done and waiting with no about leave it empty on both engines (post.pion, connects_post_state.pion)",
-          "rows": 1
-        },
-        "read session app turns[].about: only in pion": {
-          "why": "a turn's about as the reader says it (turns[].about), shifted: in the app chat the compaction's turn (turns [app]: row only in pion) moves the turns read after it one place on, so the about one engine's turn said (the card's need_human, at its card) stands against the other's turn with none at the same place, once each way. Seen by people as the app opens a chat at its turn's about (client/core-ts present.ts:576 stateAbout). Goes with the compaction's turn; all_done and waiting with no about leave it empty on both engines (post.pion, connects_post_state.pion)",
-          "rows": 1
-        },
-        "read session app turns[].declared: only in pion": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes. Held whole, it shows too as: the compaction's turn only in Pion (turns[]: only in pion, with its fields), turns of another length, lastTurn.id naming the compaction's turn, session_turns.n; and, where the turns after it are read, each one place on (the reader's lists are compared by place), so turns[].id and their other fields differ pair by pair",
-          "rows": 1
-        },
-        "read session app turns[].detail: only in pion": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes. Held whole, it shows too as: the compaction's turn only in Pion (turns[]: only in pion, with its fields), turns of another length, lastTurn.id naming the compaction's turn, session_turns.n; and, where the turns after it are read, each one place on (the reader's lists are compared by place), so turns[].id and their other fields differ pair by pair",
-          "rows": 1
-        },
-        "read session app turns[].endedAt: only in pion": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes. Held whole, it shows too as: the compaction's turn only in Pion (turns[]: only in pion, with its fields), turns of another length, lastTurn.id naming the compaction's turn, session_turns.n; and, where the turns after it are read, each one place on (the reader's lists are compared by place), so turns[].id and their other fields differ pair by pair",
-          "rows": 1
-        },
-        "read session app turns[].ending: only in node": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes; and as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
-          "rows": 1
-        },
-        "read session app turns[].ending: only in pion": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes; and as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
-          "rows": 1
-        },
-        "read session app turns[].id: only in pion": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes. Held whole, it shows too as: the compaction's turn only in Pion (turns[]: only in pion, with its fields), turns of another length, lastTurn.id naming the compaction's turn, session_turns.n; and, where the turns after it are read, each one place on (the reader's lists are compared by place), so turns[].id and their other fields differ pair by pair",
-          "rows": 1
-        },
-        "read session app turns[].kind: only in pion": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes. Held whole, it shows too as: the compaction's turn only in Pion (turns[]: only in pion, with its fields), turns of another length, lastTurn.id naming the compaction's turn, session_turns.n; and, where the turns after it are read, each one place on (the reader's lists are compared by place), so turns[].id and their other fields differ pair by pair",
-          "rows": 1
-        },
-        "read session app turns[].need: only in node": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes. Held whole, it shows too as: the compaction's turn only in Pion (turns[]: only in pion, with its fields), turns of another length, lastTurn.id naming the compaction's turn, session_turns.n; and, where the turns after it are read, each one place on (the reader's lists are compared by place), so turns[].id and their other fields differ pair by pair",
-          "rows": 1
-        },
-        "read session app turns[].need: only in pion": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes. Held whole, it shows too as: the compaction's turn only in Pion (turns[]: only in pion, with its fields), turns of another length, lastTurn.id naming the compaction's turn, session_turns.n; and, where the turns after it are read, each one place on (the reader's lists are compared by place), so turns[].id and their other fields differ pair by pair",
-          "rows": 1
-        },
-        "read session app turns[].outcome: only in pion": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes; and as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
-          "rows": 1
-        },
-        "read session app turns[].startedAt: only in pion": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes. Held whole, it shows too as: the compaction's turn only in Pion (turns[]: only in pion, with its fields), turns of another length, lastTurn.id naming the compaction's turn, session_turns.n; and, where the turns after it are read, each one place on (the reader's lists are compared by place), so turns[].id and their other fields differ pair by pair",
-          "rows": 1
-        },
-        "read session app turns[]: only in pion": {
-          "why": "Pion keeps a compaction as a turn of its own (kind 'compact'; as ever, the app's compact too: host_sessions turns.pion compact_chat), Node none (sessions_actors actor_run_lifecycle.pion begin_compacting_k): after a compaction the reader's lastTurn and turns[] have that one more turn, the chat's state line Pion's 'compact completed', Node's the turn before; a hand-over after it goes on as it should (rows-parity-handover); left for the leader's design after these three changes. Held whole, it shows too as: the compaction's turn only in Pion (turns[]: only in pion, with its fields), turns of another length, lastTurn.id naming the compaction's turn, session_turns.n; and, where the turns after it are read, each one place on (the reader's lists are compared by place), so turns[].id and their other fields differ pair by pair",
-          "rows": 1
-        }
-      }
+      "visibleDeferred": {}
     },
     "node-pion-node-pion": {
       "differences": {

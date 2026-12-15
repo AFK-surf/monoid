@@ -1,7 +1,7 @@
-// In-process SQLite shell for `parity_cli` (`budget.open` and `viewwork.open` when given `dbPath`).
+// In-process SQLite shell for `parity_cli` (`budget.open` when given `dbPath`).
 // Runs SQLite directly via `sqlite_ffi` with a prepared statement cache, avoiding per-statement JSON
 // stdio round trips to Node while keeping the exact same statement/row/byte/write/ranked-search/chat-json
-// counters that `parity-b6d2-budgets-support.mjs` and `view-work-3scale.mjs` assert.
+// counters that `parity-b6d2-budgets-support.mjs` asserts.
 
 import "base_codec"
 import "effect"

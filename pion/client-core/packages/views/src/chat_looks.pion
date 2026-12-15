@@ -83,7 +83,8 @@ fn cl_without(j : base_codec::Json, keys : Array[String]) -> base_codec::Json {
 
 // ── a link down ──
 
-/// `linkShown`: a chat's link while it is down or coming back, in words; `None` while it is up. What is not the
+/// `linkShown`: a chat's link while it is down or coming back (still being opened after a miss within its grace too,
+/// unlike `looks.ts`), in words; `None` while it is up. What is not the
 /// station being out of reach is said as what it is: its update under way (`cause: "updating"`, busy), one side too
 /// old for the other (`old`, a 426), the workspace's safe mode not letting this device in (`cause: "lock"`, with the
 /// station's own words of it).
@@ -154,7 +155,9 @@ pub fn link_shown(link : base_codec::Json, name : String, lang : String) -> Opti
     }
     return Some(base_codec::json_obj(fs))
   }
-  if state == Some("reconnecting") || cl_is_true(link, "retrying") {
+  // (one being opened that missed within its grace (its miss said, not found down): coming back, quietly)
+  let missed = state == Some("connecting") && cl_str(link, "message") is Some(_) && cl_str(link, "last") != Some("offline")
+  if state == Some("reconnecting") || cl_is_true(link, "retrying") || missed {
     return Some(base_codec::json_obj([
       ("tone", base_codec::json_str("busy")),
       ("text", base_codec::json_str(said("core-logic.looks.link.reconnecting", "core-logic.looks.link.reconnecting.named"))),

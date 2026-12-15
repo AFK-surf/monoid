@@ -3,7 +3,7 @@ import "sql"
 // Check names together. Data-derived tables still check the stored trigger definitions
 // and their backfill markers when all objects are present.
 fn schema_objects_sql() -> String {
-  "SELECT name, CASE WHEN (type = 'trigger' AND tbl_name = 'station') OR name IN ('md_kept','md_kept_used','md_kept_of','entry_thing','entry_thing_put','entry_thing_set','entry_thing_drop','entry_edit','entry_person','said_drop','chat_row','chat_row_key','station_fit','profile_row','profile_row_key','usage_rollup','usage_rollup_30','chat_row_put','chat_row_set','chat_row_drop','profile_row_put','profile_row_set','profile_row_drop','usage_rollup_put','usage_rollup_set','usage_rollup_drop','usage_rollup_30_put','usage_rollup_30_set','usage_rollup_30_drop','chat_find','chat_find_recent','chat_find_gram','chat_find_put','chat_find_set','chat_find_drop') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') UNION ALL SELECT key, value FROM meta WHERE key IN ('entry_thing_fill','kept chat_row','kept station_fit','kept profile_row','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made')"
+  "SELECT name, CASE WHEN (type = 'trigger' AND tbl_name = 'station') OR name IN ('md_kept','md_kept_used','md_kept_of','entry_thing','entry_thing_put','entry_thing_set','entry_thing_drop','entry_span','entry_span_was','entry_span_put','entry_span_set','entry_span_drop','entry_span_fill','entry_span_fill_was','entry_span_fill_put','entry_span_fill_set','entry_span_fill_drop','entry_media','entry_media_put','entry_media_set','entry_media_drop','entry_edit','entry_person','said_drop','chat_row','chat_row_key','station_fit','profile_row','profile_row_key','usage_rollup','usage_rollup_30','chat_row_put','chat_row_set','chat_row_drop','profile_row_put','profile_row_set','profile_row_drop','usage_rollup_put','usage_rollup_set','usage_rollup_drop','usage_rollup_30_put','usage_rollup_30_set','usage_rollup_30_drop','chat_find','chat_find_recent','chat_find_gram','chat_find_put','chat_find_set','chat_find_drop') THEN sql END FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') UNION ALL SELECT key, value FROM meta WHERE key IN ('entry_thing_fill','entry_media_fill','kept chat_row','kept station_fit','kept profile_row','kept usage_rollup','kept usage_rollup_30','kept pc_accounts','kept chat_find','chat_made')"
 }
 
 fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResult[Unit] {
@@ -43,6 +43,8 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   }
   // An optional table that could not be installed this open is retried on the next.
   let _ = entry_thing_open(db, station_triggers, names.contains(ENTRY_THING_FILL_KEY), true)
+  let _ = entry_span_open(db, station_triggers, true)
+  let _ = entry_media_open(db, station_triggers, names.contains(ENTRY_MEDIA_FILL_KEY), true)
   let entry_person_ok = match station_triggers.get("entry_person") {
     Some(s) => sql_entry_person_current(s)
     None => false
@@ -209,6 +211,11 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       _ => ()
     }
   }
+  // (`station_kind_addr_confirmed`: made now of an empty `station`, else after the first views (`log.index`), since
+  // making it reads every overview whole, past its JSON to `confirmed`; reads go by `station_kind_address` till then)
+  if !names.contains(STATION_CONFIRMED_NAME) && table_is_empty(db, "SELECT 1 FROM station WHERE kind >= '' LIMIT 1") {
+    let _ = db.exec(STATION_CONFIRMED)
+  }
   // (`chat_session_order` as an earlier open made it, beside `chat_session` of the same keys: retired synchronously
   // only when `chat_session` is already current and not deferred in `indexes_later`, so no zero-index gap occurs)
   if names.contains("chat_session_order") && !db.indexes_later.contains("chat_session") {
@@ -255,6 +262,12 @@ fn sql_budget_small_indexes() -> String {
   "CREATE INDEX IF NOT EXISTS station_kind_address ON station(kind, address);" +
   "CREATE INDEX IF NOT EXISTS station_memory_kind_address ON station (kind, address) WHERE kind >= 'memory' AND kind < 'memorz';"
 }
+
+/// What the stations' pages read of `station` beside its key: its kind, address and `confirmed`, so a read of a row's
+/// `confirmed` and its parts kept apart (`station_part`) reads none of its JSON, which `confirmed` follows in the row
+/// (an overview's runs to megabytes of overflow pages). Of `station_kind_address`'s columns first, it serves its reads.
+pub let STATION_CONFIRMED_NAME : String = "station_kind_addr_confirmed"
+pub let STATION_CONFIRMED : String = "CREATE INDEX IF NOT EXISTS station_kind_addr_confirmed ON station (kind, address, confirmed)"
 
 pub fn sql_drop_chat_session_order() -> String {
   "DROP INDEX IF EXISTS chat_session_order"

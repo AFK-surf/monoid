@@ -35,7 +35,7 @@ fn wsr_ranged_plan(core : ClientCore, stmt : String, n : Int) -> String {
   let details : Array[String] = []
   for r in rows { details.push(sql::col_text(r, 3)) }
   let joined = details.join(" | ")
-  wsr_must(joined.contains("SEARCH s USING INDEX station_kind_address (kind=? AND address>? AND address<?)"), "ranged: " + joined)
+  wsr_must(joined.contains("SEARCH s USING INDEX station_kind_addr_confirmed (kind=? AND address>? AND address<?)"), "ranged: " + joined)
   wsr_must(!joined.contains("SCAN s ") && !joined.ends_with("SCAN s") && !joined.contains("TEMP B-TREE"), "no scan, no temporary B-tree: " + joined)
   joined
 }

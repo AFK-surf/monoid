@@ -572,8 +572,9 @@ fn wide_bar_title(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, v
     // letters)
     sf::style_node(t, fn() { chat_title_room().then(ui::style(max_w=.Fixed(sf::dmax(chat_title_least, across() * chat_title_part)))) }, in_row=true, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     t.shrink(.Is(1.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
-    sf::words_node(t, title, fn() { chat_title_words }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-    |> ignore
+    let words = sf::words_node(t, title, fn() { chat_title_words }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    // (cut short by the room it has: all of it in a tip as a mouse's pointer rests on it)
+    sf::tip_node(tips, words, title, within=true, repeats=true) |> ignore
     // (read out as its words, where they are)
     t.says(.By(fn() { Some(view::said(.Text, label=title())) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
   }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")

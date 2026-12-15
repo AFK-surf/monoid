@@ -399,10 +399,7 @@ fn handle_connect_inbound_in_db(
       Some((existing_n, _)) => {
         let mut extra_files = ""
         if !record_only {
-          let _ = t.run(
-            "INSERT OR IGNORE INTO deliveries(thread,n,session) VALUES(?1,?2,?3)",
-            [sql_db::int64_to_json(tid), sql_db::int64_to_json(existing_n), base_codec::json_str(target_key)],
-          )?
+          let _ = station_store::deliver_in_tx(t, tid, existing_n, target_key, now)?
           extra_files = complete_existing_entry_in_tx(t, tid, existing_n, quoted, quoted_text, quoted_files_json, now)?
         }
         (existing_n, extra_files)
@@ -1195,7 +1192,7 @@ fn run_connect_fetch_job(w : World, job : ConnectFetchJob) -> Unit {
         } else if job.surface.starts_with("weixin:") {
           weixin_download_inbound_files(w, job.data, job.session, job.to_thread, job.file_ids.to_array())
         } else if job.surface.starts_with("comma:") {
-          comma_download_inbound_files(w, job.comma_bridge, job.data, job.session, job.to_thread, job.file_ids.to_array())
+          comma_download_inbound_files(w, job.comma_bridge, job.data, job.session, job.to_thread, job.file_ids.to_array(), stop=job.stop)
         } else {
           remote_or_local_download_inbound_files(w, job.stop, job.plane, job.data, job.session, job.to_thread, job.file_ids.to_array())
         }

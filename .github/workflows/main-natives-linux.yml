@@ -384,6 +384,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+      actions: read
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.readers_matrix) }}
@@ -392,19 +393,39 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
       - uses: ./.github/actions/node
-      - uses: ./.github/actions/setup-native-linux
+      - name: Try reuse merge_group station-pion artifact
+        id: mq-station-pion
+        if: (matrix.target == 'linux-x64' || matrix.target == 'linux-arm64') && contains(matrix.parts, format('station-pion:{0}', matrix.target))
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          key="$(node scripts/native.ts key station-pion "${{ matrix.target }}")"
+          python3 scripts/ci_mq_native_artifact.py fetch \
+            --part station-pion \
+            --target "${{ matrix.target }}" \
+            --native-key "$key" \
+            --inbox-dir "$RUNNER_TEMP/mq-native-inbox" \
+            --timeout 30 \
+            --github-output "$GITHUB_OUTPUT"
+      - if: ${{ !(steps.mq-station-pion.outputs.hit == 'true' && matrix.parts == format('station-pion:{0}', matrix.target)) }}
+        uses: ./.github/actions/setup-native-linux
         with:
           parts: ${{ matrix.parts }}
       - name: Restore Pion toolchain cache
+        if: ${{ !(steps.mq-station-pion.outputs.hit == 'true' && matrix.parts == format('station-pion:{0}', matrix.target)) }}
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
           restore-keys: pion-station-toolchain-linux-x64-v1-
       - id: pion-cas
+        if: ${{ !(steps.mq-station-pion.outputs.hit == 'true' && matrix.parts == format('station-pion:{0}', matrix.target)) }}
         uses: ./.github/actions/pion-cas
         with: { slot: "${{ matrix.cas_slot }}" }
       - name: Restore Zig cache (reader)
+        if: ${{ !(steps.mq-station-pion.outputs.hit == 'true' && matrix.parts == format('station-pion:{0}', matrix.target)) }}
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/zig
@@ -415,6 +436,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           PARTS: ${{ matrix.parts }}
+          STILLFAIL_NATIVE_INBOX: ${{ steps.mq-station-pion.outputs.hit == 'true' && format('{0}/mq-native-inbox', runner.temp) || '' }}
         run: |
           read -ra parts <<< "$PARTS"
           bash scripts/with-timeout.sh @$((JOB_END - 20)) node scripts/native.ts ensure --publish "${parts[@]}"
@@ -561,10 +583,55 @@ jobs:
             bash scripts/with-timeout.sh @$((JOB_END - 25)) node scripts/native.ts ensure --publish "${parts[@]}"
           fi
 
+  publish-mac-station-pion-mq:
+    name: publish (mac · station-pion · mq reuse)
+    needs: [plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.missing_mac_station_pion_list != '' }}
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 2
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      published: ${{ steps.reuse.outputs.published }}
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/node
+      - name: Reuse and publish merge_group macOS station-pion artifact
+        id: reuse
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          published=false
+          if key="$(node scripts/native.ts key station-pion darwin-arm64)"; then
+            fetch_out="$(python3 scripts/ci_mq_native_artifact.py fetch \
+              --part station-pion \
+              --target darwin-arm64 \
+              --native-key "$key" \
+              --inbox-dir "$RUNNER_TEMP/mq-native-inbox" \
+              --timeout 30 || true)"
+            printf '%s\n' "$fetch_out"
+            if printf '%s\n' "$fetch_out" | grep -qx 'hit=true'; then
+              if STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/mq-native-inbox" \
+                node scripts/native.ts ensure --publish station-pion:darwin-arm64; then
+                published=true
+              else
+                echo "mq-native-reuse: publish failed for station-pion:darwin-arm64; falling back to macOS build" >&2
+              fi
+            fi
+          fi
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+
   publish-mac-station-pion:
     name: publish (mac · station-pion)
-    needs: [plan, publish-mac-shell-station]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.publish-mac-shell-station.result) && needs.plan.outputs.missing_mac_station_pion_list != '' }}
+    needs: [plan, publish-mac-station-pion-mq, publish-mac-shell-station]
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.publish-mac-shell-station.result) && contains(fromJSON('["success","skipped","failure"]'), needs.publish-mac-station-pion-mq.result) && needs.publish-mac-station-pion-mq.outputs.published != 'true' && needs.plan.outputs.missing_mac_station_pion_list != '' }}
     runs-on: ${{ fromJSON(needs.plan.outputs.mac_runner) }}
     environment: production
     timeout-minutes: 5

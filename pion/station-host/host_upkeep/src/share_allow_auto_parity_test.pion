@@ -46,7 +46,7 @@ fn ShareMesh::new() -> ShareMesh {
 }
 
 fn ShareMesh::add_station(self : ShareMesh, id : String, home : String, profiles_json : String, accept_auto : Bool, dir_tag : String) -> ShareNode {
-  let root = "/tmp/sf-share-auto-" + dir_tag + "-" + id.slice(0, 4) + "-" + clock_monotonic_us().to_string()
+  let root = station_sys::tmpdir() + "/sf-share-auto-" + dir_tag + "-" + id.slice(0, 4) + "-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::mkdir_p(root + "/agent/skills"), "mkdir station")
   let cfg = "{\"acceptAutoChats\":" + (if accept_auto { "true" } else { "false" }) + ",\"profiles\":" + profiles_json + "}"
   debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes()), "write config")
@@ -282,7 +282,7 @@ fn ShareMesh::direct_ask(self : ShareMesh, from_id : String, to_id : String, ws 
 
 fn ShareMesh::cleanup(self : ShareMesh) -> Unit {
   for id in self.nodes.keys() {
-    let _ = remove_tree_under_root("/tmp", self.nodes[id].data)
+    let _ = remove_tree_under_root(station_sys::tmpdir(), self.nodes[id].data)
   }
 }
 

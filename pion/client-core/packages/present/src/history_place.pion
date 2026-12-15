@@ -255,27 +255,6 @@ pub fn place_kind(surface : String, channel : String) -> String {
   es_place_kind(surface, channel)
 }
 
-fn hp_text(t : base_codec::Json, k : String) -> String {
-  match hw_str(t, k) {
-    Some(v) => ws_trim(v)
-    None => ""
-  }
-}
-
-/// `titles.ts` `chatTitle` of an own chat (`format.ts` `threadName`'s `{ ...thread, surface: "chat" }`): the name
-/// people or its agent gave it, else a new chat.
-fn hp_own_title(thread : base_codec::Json, lang : String) -> String {
-  let title = hp_text(thread, "title")
-  if title.length() > 0 {
-    return title
-  }
-  let auto = hp_text(thread, "autoTitle")
-  if auto.length() > 0 {
-    return auto
-  }
-  i18n::tr(lang, "core-views.new_chat")
-}
-
 // The outline skips empty channel names (cj_text). A chat page keeps them (hw_str).
 // History reads only complete addresses.
 enum PlaceNames {
@@ -364,7 +343,8 @@ fn history_places(cx : HistoryContext, workspaces : Option[PlaceWorkspaces], ite
 /// `format.ts` `threadName`'s where: a still.fail chat by its title, a Slack or Feishu thread by its place.
 fn hp_thread_where(thread : base_codec::Json, channel : String, lang : String) -> String {
   if is_own_channel(channel) {
-    return hp_own_title(thread, lang)
+    // (`titles.ts` `chatTitle` of an own chat, `format.ts` `threadName`'s `{ ...thread, surface: "chat" }`)
+    return views::chat_own_title(thread, lang)
   }
   let surface = match hw_str(thread, "surface") {
     Some(s) => if s.length() > 0 { s } else { "slack" }

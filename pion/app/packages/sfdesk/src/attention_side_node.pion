@@ -187,7 +187,7 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
     let items_c = signals::computed(fn(_) { collections::arr_map(flat_c.get().0, fn(x) { (x.0, x.2) }) }, loc="src/sfdesk/attention_side_node.pion@stillfail")
     let unread = fn() { attention_unread_in(flat_c.get().0) }
     let read = fn() { attention_read_in(flat_c.get().0) }
-    attention_head_node(q, src, w, tips, unread, read)
+    attention_head_node(q, src, w, tips, at, unread, read)
     // the list: one stream, newest first, straight to the bottom with 12pt breathing room
     let lines = fn() -> Array[PlaceLine] {
       let out : Array[PlaceLine] = []
@@ -232,9 +232,9 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
     q.box(fn(from) {
       from.grow(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail").margin(.Is((side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
       from.box(fn(l) {
-        sf::style_node(l, fn() { sf::side_list().then(ui::style(px=.Exact(4.0), pb=.S3)) }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+        sf::style_node(l, fn() { sf::side_list().then(ui::style(px=.S0, pb=.S3)) }, loc="src/sfdesk/attention_side_node.pion@stillfail")
         l.grow(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
-        place_list_node(l, list_at, lines, attention_line_shape, fn(_) { false }, est=58.0, inset_rows=false, fn(b, key, line, _more) {
+        place_list_node(l, list_at, lines, attention_line_shape, fn(_) { false }, est=58.0, fn(b, key, line, more) {
           match attention_line_shape(signals::untracked(key)) {
             0 => {
               let last_ws_id : signals::Ref[String] = signals::ref_new("")
@@ -262,7 +262,7 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
                 let (id, name, _) = triple()
                 if id != w.id { name } else { "" }
               }
-              attention_item_node(b, src, item, ws_name=ws_label, now_at=minute, lit=fn() {
+              attention_item_node(b, src, item, ws_name=ws_label, now_at=minute, at=list_at, more=more, lit=fn() {
                 let sel = selected_key_c.get()
                 sel != "" && attention_key(item()) == sel
               }, done=fn(it) {
@@ -286,7 +286,7 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
                 }
               }
               let label = fn() { sf::t("web-main.attention.snoozedHeader", args=[("n", sn_count())]) }
-              attention_snoozed_header(b, label, 12.0)
+              attention_snoozed_header(b, label, signals::untracked(fn() { sf::band_pad_in(list_at) }))
             }
             2 => {
               let last_ws_id : signals::Ref[String] = signals::ref_new("")
@@ -306,7 +306,7 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
               attention_item_node(b, src, fn() { triple().2 }, ws_name=fn() {
                 let (id, name, _) = triple()
                 if id != w.id { name } else { "" }
-              }, now_at=minute, snoozed=true, tips=tips, fn() {
+              }, now_at=minute, snoozed=true, tips=tips, at=list_at, more=more, fn() {
                 let (ws_id, _, it) = signals::untracked(triple)
                 attention_snooze_item(src, ws_id, it, 0.0)
               })
@@ -332,13 +332,13 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
                   ("at", match settings::field(nv, "at") { Some(a) => a, Option::None => codec::Json::Number(0.0, Option::None) }),
                 ]))
               }
-              attention_item_node(b, src, mapped, now_at=minute, history=true, tips=tips, fn() {
+              attention_item_node(b, src, mapped, now_at=minute, history=true, tips=tips, at=list_at, more=more, fn() {
                 attention_open_history(src, w, signals::untracked(notice_now))
               })
             }
             _ =>
             b.box(fn(e) {
-              sf::style_node(e, fn() { att_empty().then(ui::style(px=.S3)) }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+              sf::style_node(e, fn() { att_empty().then(ui::style(px=sf::room_of(sf::band_pad_in(list_at)))) }, loc="src/sfdesk/attention_side_node.pion@stillfail")
               sf::words_node(e, fn() { attention_empty_words() }, fn() { att_empty_words }, loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
             }, loc="src/sfdesk/attention_side_node.pion@stillfail")
             |> ignore
@@ -383,9 +383,27 @@ fn attention_empty_words() -> String {
 ///|
 /// Compact single-row desktop header: `收件箱` title + right icons (filter, read-all, clear-read, settings), the filters
 /// in effect as pills under it (0px while unfiltered).
-fn attention_head_node(q : view::View, src : sfbase::Source, w : sfbase::Workspace, tips : sf::TipLayer, unread : () -> Array[codec::Json], read : () -> Array[codec::Json]) -> Unit {
+fn attention_head_node(q : view::View, src : sfbase::Source, w : sfbase::Workspace, tips : sf::TipLayer, at : () -> SideAt, unread : () -> Array[codec::Json], read : () -> Array[codec::Json]) -> Unit {
+  let band_at = fn() { side_band_at(at(), false) }
   q.box(fn(head) {
-    sf::style_node(head, fn() { att_side_head() }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+    sf::style_node(head, fn() {
+      let a = band_at()
+      // (its keys' last, 通知设置, in the floating drawer's top right corner: as far in from its top and side as makes
+      // it concentric with that corner (round 14, att_head_key_side's half), never nearer than the bar's filter_bar_in)
+      let key_in = if a.tape && !a.in_bar {
+        sf::dmax(filter_bar_in, sf::tape_side_corners()[1].radius(a.roots) - att_head_key_side / 2.0)
+      } else {
+        filter_bar_in
+      }
+      let pt = band_between(8.0, key_in, at=a)
+      let pb = band_between(4.0, sf::dmax(0.0, 4.0 + (8.0 - key_in)), at=a)
+      let pr = band_between(9.0, key_in, at=a)
+      // (its words over the list's rows' words: as far in as theirs from the sidebar's edge, less the rail's 8 its margin
+      // takes: sf::list_line_in, sf::band_pad_in)
+      let la = side_list_at(at())
+      let pl = sf::list_line_in(la) + sf::band_pad_in(la) - side_into_rail
+      att_side_head().then(ui::style(pl=sf::room_of(pl), pr=sf::room_of(pr), pt=sf::room_of(pt), pb=sf::room_of(pb)))
+    }, loc="src/sfdesk/attention_side_node.pion@stillfail")
     head.margin(.Is((side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
     head.box(fn(top) {
       sf::style_node(top, fn() { att_side_top() }, loc="src/sfdesk/attention_side_node.pion@stillfail")
@@ -396,8 +414,8 @@ fn attention_head_node(q : view::View, src : sfbase::Source, w : sfbase::Workspa
       |> ignore
       top.box(fn(keys) {
         keys.row(.Is(true), loc="src/sfdesk/attention_side_node.pion@stillfail").gap(.Is(2.0), loc="src/sfdesk/attention_side_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
-        attention_filter_key_node(keys, src, w, tips=tips, size=28.0, icon_size=15.0)
-        attention_rest_key_node(keys, src, tips=tips, size=28.0, icon_size=15.0)
+        attention_filter_key_node(keys, src, w, tips=tips, size=att_head_key_side, icon_size=15.0)
+        attention_rest_key_node(keys, src, tips=tips, size=att_head_key_side, icon_size=15.0)
         keys.show(at_once=true, fn() { unread().length() > 0 }, fn(rb) {
           sf::icon_button_node(rb, "check-circle", fn() { sf::t("web-main.attention.readAllN", args=[("n", unread().length().to_string())]) }, fn() {
             let list = signals::untracked(unread)
@@ -409,17 +427,23 @@ fn attention_head_node(q : view::View, src : sfbase::Source, w : sfbase::Workspa
               }
               _ => attention_read_all(src, list)
             }
-          }, tips=tips, size=28.0, icon_size=15.0, loc="src/sfdesk/attention_side_node.pion@stillfail")
+          }, tips=tips, size=att_head_key_side, icon_size=15.0, loc="src/sfdesk/attention_side_node.pion@stillfail")
           |> ignore
         }, loc="src/sfdesk/attention_side_node.pion@stillfail")
         // 清除已读: there while the list shows any row read and kept
         keys.show(at_once=true, fn() { read().length() > 0 }, fn(cb) {
           sf::icon_button_node(cb, "trash", fn() { sf::t("web-main.attention.clearReadN", args=[("n", read().length().to_string())]) }, fn() {
             attention_clear_read(src, w, signals::untracked(read))
-          }, tips=tips, size=28.0, icon_size=15.0, loc="src/sfdesk/attention_side_node.pion@stillfail")
+          }, tips=tips, size=att_head_key_side, icon_size=15.0, loc="src/sfdesk/attention_side_node.pion@stillfail")
           |> ignore
         }, loc="src/sfdesk/attention_side_node.pion@stillfail")
-        sf::icon_button_node(keys, "settings", fn() { sf::t("web-main.attention.settings") }, fn() { open_settings_at(settings::Route::Notifications) }, tips=tips, size=28.0, icon_size=15.0, loc="src/sfdesk/attention_side_node.pion@stillfail")
+        sf::icon_button_node(keys, "settings", fn() { sf::t("web-main.attention.settings") }, fn() { open_settings_at(settings::Route::Notifications) }, tips=tips, size=att_head_key_side, icon_size=15.0, linked=fn() {
+          if band_at().in_bar {
+            Some(filter_bar_link())
+          } else {
+            Option::None
+          }
+        }, loc="src/sfdesk/attention_side_node.pion@stillfail")
         |> ignore
       }, loc="src/sfdesk/attention_side_node.pion@stillfail")
       |> ignore

@@ -13,13 +13,6 @@ fn get_str(j : base_codec::Json, key : String) -> String {
   }
 }
 
-fn get_opt_str(j : base_codec::Json, key : String) -> Option[String] {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-}
-
 fn get_json(j : base_codec::Json, key : String) -> base_codec::Json {
   match base_codec::json_get(j, key) {
     Some(v) => v
@@ -46,59 +39,6 @@ fn get_str_arr(j : base_codec::Json, key : String) -> Array[String] {
   out
 }
 
-fn spec_to_json(sp : protocol::KeyedSpec) -> base_codec::Json {
-  let out : Array[(String, base_codec::Json)] = []
-  if sp.key.length() > 0 {
-    let ks : Array[base_codec::Json] = []
-    for i in 0..<sp.key.length() {
-      ks.push(base_codec::json_str(sp.key[i]))
-    }
-    out.push(("key", base_codec::json_arr(ks)))
-  }
-  match sp.item {
-    Some(it) => out.push(("item", spec_to_json(it)))
-    None => ()
-  }
-  if sp.fields.length() > 0 {
-    let fs : Array[(String, base_codec::Json)] = []
-    for i in 0..<sp.fields.length() {
-      fs.push((sp.fields[i].0, spec_to_json(sp.fields[i].1)))
-    }
-    out.push(("fields", base_codec::json_obj(fs)))
-  }
-  base_codec::json_obj(out)
-}
-
-/// A call's `auth` as `protocol.ts` `parseCallAuth` gives it: only the fields it says.
-fn call_auth_json(a : protocol::CallAuth) -> base_codec::Json {
-  let fs : Array[(String, base_codec::Json)] = []
-  match a.conn {
-    Some(v) => fs.push(("conn", base_codec::json_int64(v)))
-    None => ()
-  }
-  match a.account {
-    Some(v) => fs.push(("account", base_codec::json_str(v)))
-    None => ()
-  }
-  match a.workspace {
-    Some(v) => fs.push(("workspace", base_codec::json_str(v)))
-    None => ()
-  }
-  match a.auth_gen {
-    Some(v) => fs.push(("authGen", base_codec::json_int(v)))
-    None => ()
-  }
-  match a.vault {
-    Some(v) => fs.push(("vault", base_codec::json_str(v)))
-    None => ()
-  }
-  match a.vault_gen {
-    Some(v) => fs.push(("vaultGen", base_codec::json_int(v)))
-    None => ()
-  }
-  base_codec::json_obj(fs)
-}
-
 fn ok_resp(v : base_codec::Json) -> String {
   base_codec::json_stringify(base_codec::json_obj([("ok", v)]))
 }
@@ -107,19 +47,8 @@ fn err_resp(msg : String) -> String {
   base_codec::json_stringify(base_codec::json_obj([("err", base_codec::json_str(msg))]))
 }
 
-fn opt_str_json(o : Option[String]) -> base_codec::Json {
-  match o {
-    Some(s) => base_codec::json_str(s)
-    None => base_codec::json_null()
-  }
-}
-
-fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, vw : ViewWorkState, world : World) -> String {
+fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, world : World) -> String {
   match handle_l3_op(op, args, sess) {
-    Some(r) => return r
-    None => ()
-  }
-  match handle_l3_station_op(op, args) {
     Some(r) => return r
     None => ()
   }
@@ -128,27 +57,7 @@ fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, vw 
     if !sess.db.is_closed() { let _ = sess.db.flush_soon() }
     return resp
   }
-  if op.starts_with("viewwork.") {
-    match vw.direct_sql {
-      Some(ds) => ds.reset_counts()
-      None => ()
-    }
-    let resp = viewwork_call(op, args, sess, vw, world)
-    let out = match vw.direct_sql {
-      Some(ds) if ds.count_enabled && resp.starts_with("{\"ok\":") && resp.ends_with("}") =>
-      resp.slice(0, resp.length() - 1) + ",\"sqlCount\":" + base_codec::json_stringify(ds.counts_json()) + "}"
-      _ => resp
-    }
-    // (what the call left in the account's deferred transaction committed before its host's next step, as `budget.*`;
-    // after its count, which says the call's own statements alone)
-    if !sess.db.is_closed() { let _ = sess.db.flush_soon() }
-    return out
-  }
   match handle_l5_real_op(op, args, world) {
-    Some(r) => return r
-    None => ()
-  }
-  match handle_l3_overview_op(op, args) {
     Some(r) => return r
     None => ()
   }
@@ -156,144 +65,17 @@ fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, vw 
     Some(r) => return r
     None => ()
   }
-  match handle_l5_slack_op(op, args, world) {
-    Some(r) => return r
-    None => ()
-  }
-  match handle_chats_filter_op(op, args, world) {
-    Some(r) => return r
-    None => ()
-  }
-  match handle_perf_op(op, args, world) {
-    Some(r) => return r
-    None => ()
-  }
 
-  // ── Module B: collections.ts ──
-  if op == "collections.specOf" {
-    match protocol::spec_for_topic(get_str(args, "topic")) {
-      Some(sp) => return ok_resp(spec_to_json(sp))
-      None => return ok_resp(base_codec::json_null())
-    }
-  }
-  if op == "collections.diffKeyed" {
-    let spec = match get_opt_str(args, "topic") {
-      Some(t) => protocol::spec_for_topic(t)
-      None => None
-    }
-    let ops = protocol::diff_keyed(get_json(args, "old"), get_json(args, "next"), spec)
-    return ok_resp(base_codec::json_arr(ops))
-  }
+  // (`client/delta-apply.ts`'s keyed ops applied, as the budget gates rebuild a topic's value)
   if op == "collections.applyKeyed" {
     let out = protocol::apply_keyed(get_json(args, "value"), get_arr(args, "ops"))
     return ok_resp(out)
-  }
-
-  // ── Module C: protocol.ts + digest.ts ──
-  if op == "protocol.parseTopic" {
-    match protocol::parse_topic(get_json(args, "raw")) {
-      Some(t) => return ok_resp(t.to_json())
-      None => return ok_resp(base_codec::json_null())
-    }
-  }
-  if op == "protocol.parseClientMessage" {
-    match protocol::parse_client_message(get_json(args, "raw")) {
-      protocol::ParseRequestResult::Invalid(msg) =>
-      return ok_resp(base_codec::json_obj([("invalid", base_codec::json_str(msg))]))
-      protocol::ParseRequestResult::Ok(req) =>
-      match req {
-        protocol::CoreRequest::Call(id, call_name, params, _) => {
-          let fs : Array[(String, base_codec::Json)] = [
-            ("kind", base_codec::json_str("call")),
-            ("id", base_codec::json_int64(id)),
-            ("call", base_codec::json_str(call_name)),
-            ("params", params),
-          ]
-          // (what it says it was asked under, as `ClientCore::note_call_auth` reads it of the same message)
-          match protocol::call_auth_of(get_json(args, "raw")) {
-            Some(a) => fs.push(("auth", call_auth_json(a)))
-            None => ()
-          }
-          return ok_resp(base_codec::json_obj(fs))
-        }
-        protocol::CoreRequest::Subscribe(id, topic, keyed, from_id, have, gen) => {
-          let fs : Array[(String, base_codec::Json)] = [
-            ("kind", base_codec::json_str("subscribe")),
-            ("id", base_codec::json_int64(id)),
-            ("subscribe", topic.to_json()),
-          ]
-          if keyed {
-            fs.push(("keyed", base_codec::json_bool(true)))
-          }
-          match from_id {
-            Some(f) => fs.push(("from", base_codec::json_int64(f)))
-            None => ()
-          }
-          match have {
-            Some(h) => fs.push(("have", base_codec::json_str(h)))
-            None => ()
-          }
-          match gen.conn {
-            Some(g) => fs.push(("conn", protocol::gen_said_json(g)))
-            None => ()
-          }
-          match gen.auth_gen {
-            Some(g) => fs.push(("authGen", protocol::gen_said_json(g)))
-            None => ()
-          }
-          match gen.vault_gen {
-            Some(g) => fs.push(("vaultGen", protocol::gen_said_json(g)))
-            None => ()
-          }
-          return ok_resp(base_codec::json_obj(fs))
-        }
-        protocol::CoreRequest::Unsubscribe(id, unsub, keep) => {
-          let fs : Array[(String, base_codec::Json)] = [
-            ("kind", base_codec::json_str("unsubscribe")),
-            ("id", base_codec::json_int64(id)),
-            ("unsubscribe", base_codec::json_bool(unsub)),
-          ]
-          if keep {
-            fs.push(("keep", base_codec::json_bool(true)))
-          }
-          return ok_resp(base_codec::json_obj(fs))
-        }
-        protocol::CoreRequest::Cancel(id, c) =>
-        return ok_resp(base_codec::json_obj([
-          ("kind", base_codec::json_str("cancel")),
-          ("id", base_codec::json_int64(id)),
-          ("cancel", base_codec::json_bool(c)),
-        ]))
-      }
-    }
-  }
-  if op == "protocol.topicKey" {
-    match protocol::parse_topic(get_json(args, "raw")) {
-      Some(t) => return ok_resp(base_codec::json_str(protocol::topic_key(t)))
-      None => return err_resp("invalid topic")
-    }
-  }
-  if op == "protocol.topicStation" {
-    match protocol::parse_topic(get_json(args, "raw")) {
-      Some(t) => return ok_resp(opt_str_json(protocol::topic_station(t)))
-      None => return err_resp("invalid topic")
-    }
-  }
-  if op == "protocol.isView" {
-    match protocol::parse_topic(get_json(args, "raw")) {
-      Some(t) => return ok_resp(base_codec::json_bool(protocol::is_view(t)))
-      None => return err_resp("invalid topic")
-    }
-  }
-  if op == "digest.version" {
-    return ok_resp(base_codec::json_str(protocol::value_version(get_json(args, "value"))))
   }
   err_resp("unknown op: " + op)
 }
 
 fn main(world : World) -> Unit {
   let sess = ParityCoreSession::new("ws1", "ws1/s1")
-  let vw = ViewWorkState::new()
   while true {
     match io_read_line(world) {
       None => {
@@ -301,13 +83,6 @@ fn main(world : World) -> Unit {
           Some(ds) => {
             ds.close()
             sess.direct_sql = None
-          }
-          None => ()
-        }
-        match vw.direct_sql {
-          Some(ds) => {
-            ds.close()
-            vw.direct_sql = None
           }
           None => ()
         }
@@ -319,7 +94,7 @@ fn main(world : World) -> Unit {
         }
         let resp = match base_codec::json_parse(line) {
           base_codec::JsonParseResult::Err(e) => err_resp("json parse error: " + e)
-          base_codec::JsonParseResult::Ok(req) => handle_op(get_str(req, "op"), get_json(req, "args"), sess, vw, world)
+          base_codec::JsonParseResult::Ok(req) => handle_op(get_str(req, "op"), get_json(req, "args"), sess, world)
         }
         io_println(world, resp)
       }

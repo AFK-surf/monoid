@@ -883,8 +883,7 @@ pub fn usage_csv_result(
           } else if chat_key == USAGE_CMFT_MANAGED {
             CsvRowItem::{ key: chat_key, title: cmft_managed_name, billing: "", deleted: false, bucket: ucsv_new_bucket() }
           } else {
-            let kt = cj_string(known, "title").unwrap_or("")
-            let ctitle = if kt != "" { kt } else { i18n::tr(lang, "core-views.new_chat") }
+            let ctitle = views::chat_title_or_new(cj_string(known, "title"), lang)
             CsvRowItem::{ key: chat_key, title: ctitle, billing: "", deleted: false, bucket: ucsv_new_bucket() }
           }
           chats_map.set(chat_key, fresh_c)

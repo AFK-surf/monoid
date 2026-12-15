@@ -175,14 +175,22 @@ fn kept_stations_for_profiles(
   }
   // A source without projected profiles can get its profiles from the cloud roster or
   // a nested legacy overview. Preserve that merge on its normal path.
-  let stmt_head = "SELECT s.address,s.confirmed,CASE WHEN r.rows IS NULL AND coalesce(json_array_length(p.profiled,'$.profiles'),0)=0 THEN s.json ELSE " +
-  "json_object('id',s.json->'$.id','name',s.json->'$.name','online',s.json->'$.online','sharing',p.profiled->'$.sharing'," +
-  "'shareAllowAuto',p.profiled->'$.shareAllowAuto','autoChats',p.profiled->'$.autoChats','mesh',p.profiled->'$.mesh'," +
-  "'machineLogins',p.profiled->'$.machineLogins') END,"
-  // (a workspace's rows by the key's range, `sqlite_autoindex_station_1`, `?2` and `?3`: none of another's read; what
+  // (its name, id and whether online of the brief kept beside the overview (`station_part.brief`, made of the same
+  // `->` reads), the overview read only where none is kept: with `station_kind_addr_confirmed` a station whose rows and
+  // brief are kept reads none of its JSON)
+  let briefed = db.verified_tables.contains("station_part")
+  let part_of = fn(j : String) -> String {
+    "json_object('id'," + j + "->'$.id','name'," + j + "->'$.name','online'," + j + "->'$.online','sharing',p.profiled->'$.sharing'," +
+    "'shareAllowAuto',p.profiled->'$.shareAllowAuto','autoChats',p.profiled->'$.autoChats','mesh',p.profiled->'$.mesh'," +
+    "'machineLogins',p.profiled->'$.machineLogins')"
+  }
+  let stmt_head = "SELECT s.address,s.confirmed,CASE WHEN r.rows IS NULL AND coalesce(json_array_length(p.profiled,'$.profiles'),0)=0 THEN s.json " +
+  (if briefed { "WHEN b.brief_rev IS NOT NULL THEN " + part_of("b.brief") + " " } else { "" }) + "ELSE " + part_of("s.json") + " END,"
+  // (a workspace's rows by the key's range, `station_kind_addr_confirmed`, `?2` and `?3`: none of another's read; what
   // the memo holds follows them)
   let ranged = ws.length() > 0
   let stmt_tail = " FROM station AS s LEFT JOIN station_part_profiles p ON p.address=s.address " +
+  (if briefed { "LEFT JOIN station_part b ON b.address=s.address " } else { "" }) +
   "LEFT JOIN profile_row r ON r.address=s.address AND r.key=?1 WHERE " + (if ranged { "s.address >= ?2 AND s.address < ?3 AND " } else { "" }) +
   "s.kind='overview' ORDER BY s.address"
   let params : Array[base_codec::Json] = [base_codec::json_str(key)]
@@ -356,9 +364,9 @@ fn kept_stations_for_profiles(
 }
 
 /// The list and its consumers use the same station row, with the internal window fields kept beside the list's.
-/// Rebuild v4 rows from the station part, since v5 keeps the `machine` flag needed to derive `machineProfileBindings`.
+/// Rebuild v5 rows from the station part, since v6 keys a subscription by the account its station marks (`account`) too.
 fn profile_rows_key(lang : String) -> String {
-  "pion/1/" + lang + "/accounts-v5"
+  "pion/1/" + lang + "/accounts-v6"
 }
 
 fn machine_profile_bindings_of(items : Array[base_codec::Json]) -> Array[base_codec::Json] {

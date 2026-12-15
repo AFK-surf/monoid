@@ -134,18 +134,33 @@ pub fn closed_past(db : sql::Sql, after : Int64, most : Int) -> sql::SqlResult[O
 }
 
 /// `pruneClosed`: those `closed_past` found let go of, sparing those `spared` (shown), in a step of the caller's own
-/// (`maint_prune`): the `rowid` it reached.
+/// (`maint_prune`): the `rowid` it reached. One statement lets go of them all (a step's 200 rows by one `DELETE` each
+/// took 199 statements on a phone), one row by its key, none none.
 pub fn prune_found(db : sql::Sql, found : Array[ClosedFound], spared : (String, String) -> Bool) -> sql::SqlResult[Int64] {
+  let gone : Array[Int64] = []
   for r in found {
-    if spared(r.station, r.id) {
-      continue
-    }
-    match db.run_typed("DELETE FROM job WHERE rowid = ?", params=[sql::SqlParam::Int64(r.rowid)]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+    if !spared(r.station, r.id) {
+      gone.push(r.rowid)
     }
   }
-  sql::SqlResult::Ok(found[found.length() - 1].rowid)
+  let res = if gone.length() == 1 {
+    db.run_typed("DELETE FROM job WHERE rowid = ?", params=[sql::SqlParam::Int64(gone[0])])
+  } else if gone.length() > 1 {
+    let sb = StringBuilder::new()
+    sb.write_string("[")
+    for i in 0..<gone.length() {
+      if i > 0 { sb.write_string(",") }
+      sb.write_string(gone[i].to_string())
+    }
+    sb.write_string("]")
+    db.run_typed("DELETE FROM job WHERE rowid IN (SELECT value FROM json_each(?))", params=[sql::SqlParam::Text(sb.to_string())])
+  } else {
+    sql::SqlResult::Ok(0)
+  }
+  match res {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(found[found.length() - 1].rowid)
+  }
 }
 
 /// One step of letting go of the jobs over (`closed_past`, `prune_found`) in a transaction of its own (what a test or

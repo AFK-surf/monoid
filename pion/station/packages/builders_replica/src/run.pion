@@ -358,8 +358,12 @@ pub fn run_replica_export(argv : Array[String], db : String) -> Int {
   let transcript_pass_deletes = parse_int_flag(flag_first(argv, "--transcript-pass-deletes"), TRANSCRIPT_PASS_DELETES)
   let chunk_gc_grace_ms = parse_double_flag(flag_first(argv, "--chunk-gc-grace-ms"), CHUNK_GC_GRACE_MS)
   let chunk_cache_bytes = parse_double_flag(flag_first(argv, "--chunk-cache-bytes"), CHUNK_CACHE_MAX_BYTES)
+  let compact_after_ms = parse_double_flag(flag_first(argv, "--compact-after-ms"), COMPACT_AFTER_MS)
+  let compact_pending_max = parse_int_flag(flag_first(argv, "--compact-pending-max"), COMPACT_PENDING_MAX)
+  let full_transcript_sweep_ms = parse_double_flag(flag_first(argv, "--full-transcript-sweep-ms"), FULL_TRANSCRIPT_SWEEP_MS)
   let fold = !has_flag(argv, "--no-fold")
   let compact_heads = has_flag(argv, "--compact-heads")
+  let compact_disk_heads = has_flag(argv, "--compact-disk-heads")
   let ipc_reuse_files = has_flag(argv, "--ipc-reuse-files")
   let test_faults = match flag_first(argv, "--test-faults") {
     Some(raw) => TestFaults::from_json(raw)
@@ -386,8 +390,12 @@ pub fn run_replica_export(argv : Array[String], db : String) -> Int {
     transcript_pass_deletes=transcript_pass_deletes,
     chunk_gc_grace_ms=chunk_gc_grace_ms,
     chunk_cache_bytes=chunk_cache_bytes,
+    compact_after_ms=compact_after_ms,
+    compact_pending_max=compact_pending_max,
+    full_transcript_sweep_ms=full_transcript_sweep_ms,
     fold=fold,
     compact_heads=compact_heads,
+    compact_disk_heads=compact_disk_heads,
     ipc_reuse_files=ipc_reuse_files,
     test_faults=test_faults,
   ) {

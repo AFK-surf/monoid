@@ -439,6 +439,7 @@ def _is_host_portable_pr_direct(path: str) -> bool:
         path in REAL_E2E_EXACT
         or path in SIDE_CORE_EXACT
         or path == "scripts/acquire-pipeline-natives.sh"
+        or path == "scripts/ci_mq_native_artifact.py"
         or path == "pion/station-host/scripts/build.sh"
         or path.startswith((
             "station/native/launcher/",
@@ -496,6 +497,10 @@ def _is_host_engines_pr_direct(path: str) -> bool:
     return path in HOST_ENGINES_TESTS_EXACT or path.startswith(HOST_ENGINES_DIRECT_PREFIXES)
 
 
+# The tmpfs TMPDIR the host's unit tests run in (station-host, station-host-sessions, station-host-upkeep).
+CI_NODE_TMP = "pion/client-core/test/ci-node-tmp.sh"
+
+
 def _is_host_upkeep_pr_direct(path: str) -> bool:
     return (
         path.startswith((
@@ -514,7 +519,7 @@ def _is_host_upkeep_pr_direct(path: str) -> bool:
             "pion/sched/",
             "pion/base/packages/wire/",
         ))
-        or path in ("pion/station-host/pion.toml", "pion/station-host/pion.lock")
+        or path in ("pion/station-host/pion.toml", "pion/station-host/pion.lock", CI_NODE_TMP)
     )
 
 
@@ -565,6 +570,16 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
             continue
 
         if p.startswith("pion/station-main/scripts/test_ci_plan_pion_station_main.py"):
+            out["main_unit"] = True
+            continue
+
+        if p == "scripts/ci_mq_native_artifact.py":
+            out["main_unit"] = True
+            out["host_portable_x64"] = True
+            out["host_portable_arm64"] = True
+            continue
+
+        if p == "scripts/test_ci_mq_native_artifact.py":
             out["main_unit"] = True
             continue
 
@@ -620,6 +635,11 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
             if not is_test_source(p):
                 out["host_unit"] = True
                 out["host_upkeep"] = True
+            continue
+
+        if p == CI_NODE_TMP:
+            out["host_unit"] = True
+            out["host_upkeep"] = True
             continue
 
         if p == "scripts/acquire-pipeline-natives.sh":
@@ -1133,6 +1153,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/station-words.allow",
     "scripts/station-words.ts",
     "scripts/test-mq-cancel-stale.py",
+    "scripts/test_undone.py",
     "scripts/testflight-distribute-test.sh",
     "scripts/testflight-distribute.sh",
     "scripts/testflight-products-test.sh",
@@ -1141,6 +1162,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/testflight-tests.sh",
     "scripts/tokens.ts",
     "scripts/tui-release.ts",
+    "scripts/undone.py",
     "scripts/undone.sh",
     "scripts/undone_test.sh",
     "scripts/web-words.allow",

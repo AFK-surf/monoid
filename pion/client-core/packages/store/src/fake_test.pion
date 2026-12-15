@@ -241,6 +241,24 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
         return shell::AskResult::Ok(base_codec::json_null())
       }
     }
+    for def in entry_span_defs() {
+      if stmt == def.1 {
+        self.entry_thing_schema.set(def.0, stmt.replace(" IF NOT EXISTS", ""))
+        return shell::AskResult::Ok(base_codec::json_null())
+      }
+    }
+    for def in entry_media_defs() {
+      if stmt == def.1 {
+        self.entry_thing_schema.set(def.0, stmt.replace(" IF NOT EXISTS", ""))
+        return shell::AskResult::Ok(base_codec::json_null())
+      }
+    }
+    for def in entry_span_fill_defs() {
+      if stmt == def.1 {
+        self.entry_thing_schema.set(def.0, stmt.replace(" IF NOT EXISTS", ""))
+        return shell::AskResult::Ok(base_codec::json_null())
+      }
+    }
     if stmt == sql_ensure_pending_unlisted() {
       self.pending_unlisted_index = true
       return shell::AskResult::Ok(base_codec::json_null())

@@ -100,7 +100,7 @@ test "share parity: cross-station concurrency slots claim, cap, force, release, 
 
 test "share parity: dual-station host local active + slotRenew account-key consistency + cap enforcement (P0-1 & new-account-cap)" {
   let now = 1700000000000L
-  let root = "/tmp/stillfail-share-slots-e2e-" + clock_monotonic_us().to_string()
+  let root = station_sys::tmpdir() + "/stillfail-share-slots-e2e-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::mkdir_p(root + "/homes/sub-1"), "mkdir root")
   // No `share.email` in config.json: account key MUST be resolved from subscription login file (`.claude.json`)
   // identically across `handle_slot_claim`, `handle_slot_renew`, and `local_active_for`.
@@ -141,11 +141,11 @@ test "share parity: dual-station host local active + slotRenew account-key consi
   // peer-a releases its slot -> wake_slot_freed flips slot_freed flag
   let rel = sharing.handle_slot_release(now + SLOT_RENEW_MS + 3000L, "st-a", "sh-0123456789", share_json("{\"session\":\"s1\"}"))
   debug_assert(jtrue(rel, "released") && h.take_slot_freed(), "slot released and wake_slot_freed triggered")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
 test "share parity: quotaReset deduplication and host local refresh trigger" {
-  let root = "/tmp/stillfail-share-put-e2e-" + clock_monotonic_us().to_string()
+  let root = station_sys::tmpdir() + "/stillfail-share-put-e2e-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share") && station_sys::mkdir_p(root + "/agent/skills"), "mkdir root")
   let st = empty_state()
   st.hosted.set("sh-0123456789", [
@@ -164,11 +164,11 @@ test "share parity: quotaReset deduplication and host local refresh trigger" {
   debug_assert(statuses.try_recv() == Ok(Some("sub-1")), "host quota refresh triggered on first key")
   debug_assert(!sharing.apply_hosted_quota_reset("sh-0123456789", "sub-1", "rk-1"), "duplicate quotaReset deduplicated")
   debug_assert(statuses.try_recv().is_err(), "duplicate key did not re-trigger refresh")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
 test "a shared skill's files: read, hashed and written as the memory's program does, never leaving the skill" {
-  let root = "/tmp/stillfail-share-skill-files-" + clock_monotonic_us().to_string()
+  let root = station_sys::tmpdir() + "/stillfail-share-skill-files-" + clock_monotonic_us().to_string()
   let dir = root + "/skills/demo"
   debug_assert(station_sys::mkdir_p(dir + "/refs"), "mkdir")
   debug_assert(station_sys::write_file_atomic(dir + "/SKILL.md", "# Hello".to_bytes()) && station_sys::write_file_atomic(dir + "/refs/b.md", "two".to_bytes()), "write")
@@ -212,7 +212,7 @@ test "a shared skill's files: read, hashed and written as the memory's program d
   debug_assert(station_sys::symlink(root + "/skills/many", dir + "/linked"), "link")
   let dirs = skill_watch_dirs(dir)
   debug_assert(dirs.length() == 2 && dirs[0] == dir && dirs[1] == dir + "/refs", "watched: " + dirs.join(","))
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
 test "a borrowed login is asked in the session's workspace, else the first both are in, the home one first" {
@@ -225,7 +225,7 @@ test "a borrowed login is asked in the session's workspace, else the first both 
 
 test "share parity (PR #10298 & adopt): slow host slotClaim falls back after 3s, releases late orphan lease, and adopt_borrowed_slot re-registers lease" {
   let t0 = 1700000000000L
-  let root = "/tmp/stillfail-share-slot-slow-" + clock_monotonic_us().to_string()
+  let root = station_sys::tmpdir() + "/stillfail-share-slot-slow-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share"), "mkdir root")
   let cfg = "{\"profiles\":[{\"id\":\"sub-b\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/sub-b\",\"share\":{\"id\":\"sh-slow-1\",\"borrowed\":true,\"host\":\"st-host\",\"workspaces\":[\"w1\"]}}]}"
   debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes()), "write config")
@@ -270,5 +270,5 @@ test "share parity (PR #10298 & adopt): slow host slotClaim falls back after 3s,
   let calls = sharing.next
   sharing.claim_borrowed_slot(t0 + 6100L, "sub-b", "legacy-again", false, reply)
   debug_assert(sharing.next == calls && reply.try_recv() == Ok(Some(Ok(SLOT_LEGACY))), "cached legacy host, no second RPC")
-  let _ = remove_tree_under_root("/tmp", root)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }

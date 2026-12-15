@@ -285,7 +285,7 @@ export function clientCoreSources(root = ROOT) {
   const made = (p) => isClientCoreCatalog(basename(p)) || relative(root, p).split(/[\\/]/).join("/") === CLIENT_CORE_STATION_CODES_OUT;
   return walk(base)
     .filter((p) => p.endsWith(".pion") && relative(base, p).split(/[\\/]/).includes("src") && !made(p))
-    .filter((p) => !relative(base, p).split(/[\\/]/).includes("parity_cli"))
+    .filter((p) => { const parts = relative(base, p).split(/[\\/]/); return !parts.includes("parity_cli") && !parts.includes("core_gate") && !parts.includes("gate_frame"); })
     .map((p) => ({ path: relative(root, p), src: readFileSync(p, "utf8"), test: p.endsWith("_test.pion") }));
 }
 

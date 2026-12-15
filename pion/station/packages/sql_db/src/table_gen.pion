@@ -1,0 +1,126 @@
+// Each table's write generation on this connection (`Db::table_generation`), as pion/base's `Sql::table_generation`
+// keeps it (`pion/base/packages/sql/src/sql.pion`): what a caller keeps of a table in memory stands while it stays.
+// It moves on every write this connection makes that names the table alone, and for every table at once (fail-open)
+// on a write whose table is not known (several statements, DDL, `WITH`, a qualified or quoted name), a rollback, a
+// backup or a close. Only the table a write names is known: one a trigger changes is not told. Another connection's
+// commits are not seen here: `Db::data_version` (schema.pion) tells them.
+
+/// The write generation of `table` (as a single-table write names it, in lower case) on this connection.
+pub fn Db::table_generation(self : Db, table : String) -> Int64 {
+  self.any_table_gen + self.table_gens.get(table).unwrap_or(0L)
+}
+
+/// Before `sql` runs here (`schema_note`, or `schema_after_exec` after `exec` ran it, as a write), whether SQLite
+/// calls it read-only or not: a read moves nothing but a rollback; a write moves its table's generation, or every
+/// table's where its table is not known. Beginning, committing, a savepoint and its release move nothing.
+fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
+  if reads_only {
+    if is_tx_word(sql) && !is_tx_control_sql(sql) {
+      self.any_table_gen = self.any_table_gen + 1L
+    }
+    return
+  }
+  if is_tx_control_sql(sql) {
+    return
+  }
+  match sql_write_target_table(sql) {
+    Some(tbl) => self.table_gens.set(tbl, self.table_gens.get(tbl).unwrap_or(0L) + 1L)
+    None => self.any_table_gen = self.any_table_gen + 1L
+  }
+}
+
+fn tg_is_space(u : Int) -> Bool {
+  u == 32 || u == 9 || u == 10 || u == 13
+}
+
+fn tg_is_ident(u : Int) -> Bool {
+  (u >= 65 && u <= 90) || (u >= 97 && u <= 122) || (u >= 48 && u <= 57) || u == 95
+}
+
+fn tg_ascii_lower(s : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<s.length() {
+    let u = s.code_unit_at(i)
+    if u >= 65 && u <= 90 {
+      sb.write_byte((u + 32).to_byte())
+    } else {
+      sb.write_byte(u.to_byte())
+    }
+  }
+  sb.to_string()
+}
+
+fn tg_next_word(s : String, start : Int) -> (String, Int) {
+  let n = s.length()
+  let mut i = start
+  while i < n && tg_is_space(s.code_unit_at(i)) {
+    i += 1
+  }
+  let word_start = i
+  while i < n && tg_is_ident(s.code_unit_at(i)) {
+    i += 1
+  }
+  (tg_ascii_lower(s.slice(word_start, i)), i)
+}
+
+/// The one table a single-statement `INSERT [OR x] INTO`, `REPLACE INTO`, `UPDATE [OR x]` or `DELETE FROM` writes, in
+/// lower case; none (fail-open) for several statements, any other statement, or a qualified or quoted name. 1:1 with
+/// pion/base's `sql_write_target_table`.
+fn sql_write_target_table(sql : String) -> Option[String] {
+  let n = sql.length()
+  let mut end = n
+  while end > 0 && tg_is_space(sql.code_unit_at(end - 1)) {
+    end -= 1
+  }
+  if end > 0 && sql.code_unit_at(end - 1) == 59 {
+    end -= 1
+  }
+  for i in 0..<end {
+    if sql.code_unit_at(i) == 59 {
+      return None
+    }
+  }
+  let (w0, p0) = tg_next_word(sql, 0)
+  let (tbl, pt) = match w0 {
+    "insert" => {
+      let (w1, p1) = tg_next_word(sql, p0)
+      if w1 == "into" {
+        tg_next_word(sql, p1)
+      } else if w1 == "or" {
+        let (_, p2) = tg_next_word(sql, p1)
+        let (w3, p3) = tg_next_word(sql, p2)
+        if w3 == "into" { tg_next_word(sql, p3) } else { ("", p3) }
+      } else {
+        ("", p1)
+      }
+    }
+    "replace" => {
+      let (w1, p1) = tg_next_word(sql, p0)
+      if w1 == "into" { tg_next_word(sql, p1) } else { ("", p1) }
+    }
+    "update" => {
+      let (w1, p1) = tg_next_word(sql, p0)
+      if w1 == "or" {
+        let (_, p2) = tg_next_word(sql, p1)
+        tg_next_word(sql, p2)
+      } else {
+        (w1, p1)
+      }
+    }
+    "delete" => {
+      let (w1, p1) = tg_next_word(sql, p0)
+      if w1 == "from" { tg_next_word(sql, p1) } else { ("", p1) }
+    }
+    _ => ("", p0)
+  }
+  if tbl.length() == 0 {
+    return None
+  }
+  if pt < end {
+    let next = sql.code_unit_at(pt)
+    if !tg_is_space(next) && next != 40 {
+      return None
+    }
+  }
+  Some(tbl)
+}

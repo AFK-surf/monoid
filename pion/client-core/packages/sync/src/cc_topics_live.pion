@@ -290,10 +290,7 @@ fn ClientCore::evaluate_sessions_topic(self : ClientCore, id : Int64, topic : pr
 /// link alone, as `history.tool` asks), as the device's lists have it (where it is now).
 pub fn ClientCore::chat_title_of_link(self : ClientCore, link : String, here : String) -> Option[String] {
   match self.chat_find_by_links([link], here=here, columns_only=true, check_chats_key=true).get(link) {
-    Some(row) => match row.title {
-      Some(title) if title.length() > 0 => Some(title)
-      _ => Some(i18n::tr(self.lang, "core-views.new_chat"))
-    }
+    Some(row) => Some(views::chat_title_or_new(row.title, self.lang))
     None => None
   }
 }
@@ -302,10 +299,7 @@ pub fn ClientCore::chat_title_of_link(self : ClientCore, link : String, here : S
 /// for one no list has, 新对话 for one never titled.
 pub fn ClientCore::chat_title_at(self : ClientCore, station : String, id : String) -> Option[String] {
   match self.chat_find_by_ids([(station, id)], columns_only=true, check_chats_key=true).get(station + "\u{1}" + id) {
-    Some(row) => match row.title {
-      Some(title) if title.length() > 0 => Some(title)
-      _ => Some(i18n::tr(self.lang, "core-views.new_chat"))
-    }
+    Some(row) => Some(views::chat_title_or_new(row.title, self.lang))
     None => None
   }
 }

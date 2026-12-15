@@ -519,7 +519,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(ConnectsAsked(job)) => job.run(w)
           Some(ProjectRenameAsked(job)) => job.run(w)
           Some(PeerRename(job)) => job.run(w)
-          Some(ProjectManage(job)) => job.run(w)
+          Some(ProjectManage(job)) => job.run(w, stop_tok)
           Some(LoginCallback(job)) => job.run(w)
           Some(OpsAsked(job)) => job.run(w, assets=assets_dir)
           Some(OpsSweep(job)) => job.run(w)

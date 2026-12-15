@@ -120,6 +120,24 @@ fn cc_span_cause(spans : Array[CoSpan]) -> String {
   out
 }
 
+/// What a failed dial handed back to whoever waited on it: still the mesh's `no_answer` words under code `mesh`, the
+/// stage it timed out in kept as its cause (`connect_cause_of`), so a caller's own span can say it too.
+fn cc_handed(box : Array[Option[effect::Exit[Link]]], want : String) -> Unit {
+  match box[0] {
+    Some(effect::Exit::Failed(e)) => {
+      match mesh_error_of(e) {
+        Some(me) => {
+          cc_must(me.code == "mesh", "handed code mesh: " + me.code)
+          cc_must(me.message == say("no_answer"), "handed the no_answer words: " + me.message)
+        }
+        None => cc_must(false, "handed a MeshError")
+      }
+      cc_must(cc_is(connect_cause_of(e), want), "handed " + want + ": " + cc_show(connect_cause_of(e)))
+    }
+    _ => cc_must(false, "handed a failure")
+  }
+}
+
 // A traced client on `relays` whose wall clock is the runtime's plus `wall`.
 fn cc_client(net : SimNet, relays : Array[String], wall : Array[Int64], trace : Trace) -> Mesh {
   let (store, _) = make_mem_store()
@@ -147,6 +165,7 @@ test "connect_cause: a dial never come onto its relay says timeout_onto, one fro
   let took = dro_wait(net, box, started, dro_watchdog_ms)
   cc_must(dro_failed(box), "the dial failed: " + took.to_string() + " ms")
   cc_must(cc_span_cause(spans) == "timeout_onto", "onto: " + cc_span_cause(spans))
+  cc_handed(box, "timeout_onto")
   dro_close(net, client)
   // (the device slept a minute while it waited onto the relay)
   let net2 = SimNet::new()
@@ -162,6 +181,7 @@ test "connect_cause: a dial never come onto its relay says timeout_onto, one fro
   let took2 = dro_wait(net2, box2, started2, dro_watchdog_ms)
   cc_must(dro_failed(box2), "the frozen dial failed: " + took2.to_string() + " ms")
   cc_must(cc_span_cause(spans2) == "timeout_frozen", "frozen: " + cc_span_cause(spans2))
+  cc_handed(box2, "timeout_frozen")
   dro_close(net2, client2)
 }
 
@@ -176,6 +196,7 @@ test "connect_cause: a dial on its relay to a station that never answers says ti
   let took = dro_wait(net, box, started, dro_watchdog_ms)
   cc_must(dro_failed(box), "the dial failed: " + took.to_string() + " ms")
   cc_must(cc_span_cause(spans) == "timeout_dial", "dial: " + cc_span_cause(spans))
+  cc_handed(box, "timeout_dial")
   dro_close(net, client)
 }
 
@@ -204,6 +225,7 @@ test "connect_cause: a connection up whose handshake never goes says timeout_hel
   let took = dro_wait(net, box, net.rt.now(), dro_watchdog_ms)
   cc_must(dro_failed(box), "the dial failed: " + took.to_string() + " ms")
   cc_must(cc_span_cause(spans) == "timeout_hello", "hello: " + cc_span_cause(spans))
+  cc_handed(box, "timeout_hello")
   co_close(net, client, server)
 }
 

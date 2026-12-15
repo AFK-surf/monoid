@@ -134,10 +134,14 @@ struct Copies {
   transcript_sessions : Array[String]
   transcript_session_set : Map[String,Bool]
   mut transcript_sessions_due : Bool
-  // When the last whole sweep of the transcripts ended (-1: none yet this run, so the first is whole), and whether one
-  // told is still going on over passes.
+  // When the last whole sweep of the transcripts ended (`has_full_transcripts_at` false: none yet this run, so the first
+  // is whole; any time, the clock's from 0 too), and whether one told is still going on over passes.
   mut full_transcripts_at : Int64
+  mut has_full_transcripts_at : Bool
   mut sweeping : Bool
+  // Whether a pass of this run has answered (copies.ts `#passed`): before, the sessions changed are told alone, whether
+  // the run's first pass sweeps whole being the export's (its last whole sweep kept across restarts).
+  mut exported : Bool
   mut gather_at : Int64
   // When the last whole pass ended (-1: none yet this run), what a burst of changes waits from (copies.ts `#lastPassAt`).
   mut last_pass_at : Int64
@@ -176,6 +180,8 @@ struct Copies {
   peer_zstd : Map[String, Bool]
   // Which stations said they take heads as patches (`heads`, copies.ts `#peerPatch`).
   peer_patch : Map[String, Bool]
+  // Which stations said they take heads naming their transcripts by manifest (`heads`, copies.ts `#peerManifest`).
+  peer_manifest : Map[String, Bool]
   clock_ms : Option[AtomicInt]
   // What each keeper was sent and answered, said a minute at a time (copies_sent.pion).
   sent : SentMinutes
@@ -206,7 +212,7 @@ pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mes
   let traces : host_runtime::BoundedChan[String] = host_runtime::BoundedChan::new(COPIES_TRACES_MOST)
   let s3 = S3Backup::start(w,s,data,exports,history,refresh,plane=Some(plane),traces=Some(traces))
   let h = CopiesHandle::{s3:s3,wake:wake,woken:woken,said:said,replies:Mutex::new([]),stop:AtomicInt::new(0),deleting:Mutex::new([0]),deletion_until_us:Mutex::new(0L),deletion_stamps:Mutex::new(""),deletion_drained:Channel::new(1),stop_token:host_runtime::CancelToken::new(),disk_low: AtomicInt::new(copies_initial_disk_low(data)),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_dirty:AtomicInt::new(0),chats:ChatReads::new(),history:history,restarts:Channel::new(1),writes:kept_write_gate_new(),traces:traces}
-  let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],removal_more:false,removal_bases:Map::new(),peer_deletions:Map::new(),marks:[],want_transcripts:false,transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,sweeping:false,gather_at:-1L,last_pass_at:-1L,last_transcript_pass_at:-1L,transcript_passing:false,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),refused_at:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),hand_backoff_sets:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new(),not_lan:Map::new(),not_lan_tries:Map::new()}
+  let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],removal_more:false,removal_bases:Map::new(),peer_deletions:Map::new(),marks:[],want_transcripts:false,transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,exported:false,has_full_transcripts_at:false,sweeping:false,gather_at:-1L,last_pass_at:-1L,last_transcript_pass_at:-1L,transcript_passing:false,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),refused_at:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),hand_backoff_sets:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),peer_manifest:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new(),not_lan:Map::new(),not_lan_tries:Map::new()}
   let kept = kept_root(real_data(data))
   spawn(s,fn() -> Unit {
     let mut trimmed_idle = true
@@ -306,10 +312,11 @@ pub fn CopiesHandle::config_changed(self : CopiesHandle) -> Unit {
 }
 
 // A station said it is up (`replica.hello`), or this station's taking copies changed (`peer` empty).
-fn CopiesHandle::heard(self : CopiesHandle, peer : String, ws : String, accept : Bool, zstd~ : Option[Bool] = None, patch~ : Option[Bool] = None) -> Unit {
+fn CopiesHandle::heard(self : CopiesHandle, peer : String, ws : String, accept : Bool, zstd~ : Option[Bool] = None, patch~ : Option[Bool] = None, manifest~ : Option[Bool] = None) -> Unit {
   let fields = [("peer",base_codec::json_str(peer)),("ws",base_codec::json_str(ws)),("accept",base_codec::json_bool(accept))]
   match zstd { Some(z) => fields.push(("zstd",base_codec::json_bool(z))); None => () }
   match patch { Some(p) => fields.push(("patch",base_codec::json_bool(p))); None => () }
+  match manifest { Some(m) => fields.push(("manifest",base_codec::json_bool(m))); None => () }
   self.tell("h" + base_codec::json_stringify(base_codec::json_obj(fields)))
 }
 
@@ -444,7 +451,8 @@ fn Copies::said(self : Copies, w : World, item : String, now : Int64) -> Unit {
       Ok(j) => if jstr(j,"peer") == "" { if !jtrue(j,"accept") { self.disk_at = now + DISK_LOW_EVERY_MS }; self.hello(w) } else {
         let zstd = match base_codec::json_get(j,"zstd") { Some(Bool(z)) => Some(z); _ => None }
         let patch = match base_codec::json_get(j,"patch") { Some(Bool(p)) => Some(p); _ => None }
-        self.heard(w,jstr(j,"peer"),jstr(j,"ws"),jtrue(j,"accept"),zstd=zstd,patch=patch)
+        let manifest = match base_codec::json_get(j,"manifest") { Some(Bool(m)) => Some(m); _ => None }
+        self.heard(w,jstr(j,"peer"),jstr(j,"ws"),jtrue(j,"accept"),zstd=zstd,patch=patch,manifest=manifest)
       }
       Err(_) => ()
     }
@@ -601,6 +609,7 @@ fn Copies::hello_answered(self : Copies, w : World, ws : String, peer : String, 
       let accepts = match base_codec::json_get(a.json(),"acceptCopies") { Some(Bool(false)) => false; _ => true }
       self.peer_zstd.set(peer, station_common::str_array_contains(json_strings(jget(a.json(),"encodings")), "zstd"))
       self.peer_patch.set(peer, station_common::str_array_contains(json_strings(jget(a.json(),"heads")), "patch"))
+      self.peer_manifest.set(peer, station_common::str_array_contains(json_strings(jget(a.json(),"heads")), "manifest"))
       let before = self.accepts.get(peer)
       self.hello_heard_accepts(peer, r.token, accepts)
       if self.accepts.get(peer) == Some(false) && before != Some(false) && self.backup.mode == "auto" { self.level_all(w,ws) }
@@ -626,7 +635,7 @@ fn Copies::hello_heard_accepts(self : Copies, peer : String, token : Int64, acce
 
 // Another station is up (`replica.hello`): what it holds asked of it again, and brought level where it keeps this
 // station's copies (copies.ts `heard`), then any displaced copies handed over.
-fn Copies::heard(self : Copies, w : World, peer : String, ws : String, accept : Bool, zstd~ : Option[Bool] = None, patch~ : Option[Bool] = None) -> Unit {
+fn Copies::heard(self : Copies, w : World, peer : String, ws : String, accept : Bool, zstd~ : Option[Bool] = None, patch~ : Option[Bool] = None, manifest~ : Option[Bool] = None) -> Unit {
   self.heard_on(
     peer,
     ws,
@@ -642,6 +651,7 @@ fn Copies::heard(self : Copies, w : World, peer : String, ws : String, accept : 
     fn(p2 : String, w2 : String, f : Failed, was_away : Bool) -> (String, Bool) { self.failed_why(w, w2, p2, f, was_away) },
     zstd=zstd,
     patch=patch,
+    manifest=manifest,
     on_trace=Some(copies_trace_to(self.handle.traces)),
   )
 }
@@ -660,6 +670,7 @@ fn Copies::heard_on(
   probe_peer : (String, String, Failed, Bool) -> (String, Bool),
   zstd~ : Option[Bool] = None,
   patch~ : Option[Bool] = None,
+  manifest~ : Option[Bool] = None,
   on_trace~ : Option[(base_codec::Json) -> Unit] = None,
 ) -> Unit {
   let _ = self.old.remove(peer)
@@ -667,6 +678,7 @@ fn Copies::heard_on(
   self.online.set(peer, true)
   match zstd { Some(z) => self.peer_zstd.set(peer, z); None => () }
   match patch { Some(p) => self.peer_patch.set(peer, p); None => () }
+  match manifest { Some(m) => self.peer_manifest.set(peer, m); None => () }
   let prev_accept = self.accepts.get(peer)
   self.accepts.set(peer, accept)
   self.refused_at.set(peer, self.next)

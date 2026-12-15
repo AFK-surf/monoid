@@ -418,7 +418,8 @@ test "comma-models: default-model profile registers runtime with empty list, hon
   }))
   let m_before = comma_task_models_for_actor(root, "ws-1", "ws-1", db)
   db.set_query_observer(None)
-  debug_assert(status_selects == 1, "comma_read_profile_statuses_db must execute exactly 1 SELECT, got " + status_selects.to_string())
+  // (at most one: the table as this connection kept it, read again only where it may have changed)
+  debug_assert(status_selects <= 1, "comma_read_profile_statuses_db must execute at most 1 SELECT, got " + status_selects.to_string())
   let before_list = match m_before.get("claude") { Some(xs) => xs; None => [] }
   debug_assert(!before_list.contains("claude-haiku-4-5"), "haiku not present before refresh")
   let _ = db.run(

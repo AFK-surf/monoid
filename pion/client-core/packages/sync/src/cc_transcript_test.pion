@@ -123,19 +123,24 @@ fn SimAccountDb::tr_answer(self : SimAccountDb, op : String, stmt : String, p : 
         rows.push(base_codec::json_arr([base_codec::json_int(r.0), base_codec::json_str(r.1)]))
       }
     }
-  } else if stmt == "INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES (?, ?, ?, ?)" {
-    let kept : Array[(String, String, Int, String)] = []
-    for r in self.transcripts {
-      if !(r.0 == p_str(p, 0) && r.1 == p_str(p, 1) && r.2 == p_int(p, 2)) {
-        kept.push(r)
+  } else if stmt.starts_with("INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES ") {
+    // One row or many (`transcript_put` writes up to 64 a statement), four parameters a row, left to right.
+    let mut at = 0
+    while at + 3 < p.length() {
+      let kept : Array[(String, String, Int, String)] = []
+      for r in self.transcripts {
+        if !(r.0 == p_str(p, at) && r.1 == p_str(p, at + 1) && r.2 == p_int(p, at + 2)) {
+          kept.push(r)
+        }
       }
+      kept.push((p_str(p, at), p_str(p, at + 1), p_int(p, at + 2), p_str(p, at + 3)))
+      self.transcripts.clear()
+      for r in kept {
+        self.transcripts.push(r)
+      }
+      changed += 1
+      at += 4
     }
-    kept.push((p_str(p, 0), p_str(p, 1), p_int(p, 2), p_str(p, 3)))
-    self.transcripts.clear()
-    for r in kept {
-      self.transcripts.push(r)
-    }
-    changed = 1
   } else if stmt == "DELETE FROM transcript WHERE station = ? AND session = ? AND i > ?" || stmt == "DELETE FROM transcript WHERE station = ? AND session = ?" {
     let cut = stmt.ends_with("i > ?")
     let kept : Array[(String, String, Int, String)] = []

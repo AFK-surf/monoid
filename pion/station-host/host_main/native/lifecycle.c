@@ -17,6 +17,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <libproc.h>
@@ -375,6 +376,85 @@ int32_t host_tune_allocator(int32_t arena_max) {
   return mallopt(M_ARENA_MAX, (int)arena_max) == 1 ? 1 : 0;
 #else
   return 0;
+#endif
+}
+
+// Pin glibc's mmap and trim thresholds before worker threads spawn on Linux, again without mutating the environment.
+// Left alone, glibc raises the mmap threshold to the size of each freed mmap'd block (up to 32 MiB) and the trim
+// threshold to twice that: after one large buffer is let go, every block up to its size is carved from an arena,
+// whose freed pages `malloc_trim` cannot give back while a live block sits above them. Setting either threshold
+// turns that raising off for good (glibc's `no_dyn_threshold`). Respects an explicit non-empty
+// MALLOC_MMAP_THRESHOLD_ / MALLOC_TRIM_THRESHOLD_; returns bit 1 for the mmap threshold set, bit 2 for the trim one.
+int32_t host_pin_malloc_thresholds(int32_t mmap_threshold, int32_t trim_threshold) {
+  int32_t set = 0;
+#if defined(__linux__) && defined(__GLIBC__)
+  const char *env;
+#ifdef M_MMAP_THRESHOLD
+  env = getenv("MALLOC_MMAP_THRESHOLD_");
+  if (mmap_threshold > 0 && !(env && env[0] != '\0') && mallopt(M_MMAP_THRESHOLD, (int)mmap_threshold) == 1) set |= 1;
+#endif
+#ifdef M_TRIM_THRESHOLD
+  env = getenv("MALLOC_TRIM_THRESHOLD_");
+  if (trim_threshold > 0 && !(env && env[0] != '\0') && mallopt(M_TRIM_THRESHOLD, (int)trim_threshold) == 1) set |= 2;
+#endif
+  (void)env;
+#else
+  (void)mmap_threshold;
+  (void)trim_threshold;
+#endif
+  return set;
+}
+
+#if defined(__linux__) && defined(__GLIBC__)
+// glibc's `struct mallinfo2` (2.33 on), bound weakly and under no symbol version as host_shim's `sth_malloc_stats`
+// does: a release links against glibc 2.28, which lacks it.
+struct host_mallinfo2 {
+  size_t arena, ordblks, smblks, hblks, hblkhd, usmblks, fsmblks, uordblks, fordblks, keepcost;
+};
+extern struct host_mallinfo2 host_glibc_mallinfo2(void) __asm__("mallinfo2") __attribute__((weak));
+#endif
+
+// For tests: in a forked child (so the caller's allocator keeps its thresholds), pins the thresholds when `pin` is
+// set, frees a 2 MiB block once written (what raises glibc's thresholds when not pinned), then holds a 512 KiB one.
+// Answers -1 where it cannot tell (no glibc with `mallinfo2`, no fork), else what the child saw: bit 1 the held block
+// was mmap'd, bit 2 the mmap'd bytes fell back once it was freed, bits 4 and 8 `host_pin_malloc_thresholds`' answer.
+int32_t host_malloc_threshold_probe(int32_t mmap_threshold, int32_t trim_threshold, int32_t pin) {
+#if defined(__linux__) && defined(__GLIBC__)
+  if (host_glibc_mallinfo2 == NULL) return -1;
+  pid_t pid = fork();
+  if (pid < 0) return -1;
+  if (pid == 0) {
+    int code = 0;
+    if (pin) code |= host_pin_malloc_thresholds(mmap_threshold, trim_threshold) << 2;
+    size_t big = (size_t)2 << 20, held = (size_t)512 << 10;
+    char *b = (char *)malloc(big);
+    if (b == NULL) _exit(64);
+    memset(b, 1, big);
+    __asm__ volatile("" : : "r"(b) : "memory");
+    free(b);
+    size_t before = host_glibc_mallinfo2().hblkhd;
+    char *h = (char *)malloc(held);
+    if (h == NULL) _exit(64);
+    memset(h, 1, held);
+    __asm__ volatile("" : : "r"(h) : "memory");
+    size_t during = host_glibc_mallinfo2().hblkhd;
+    free(h);
+    size_t after = host_glibc_mallinfo2().hblkhd;
+    if (during >= before + held) code |= 1;
+    if (during >= before + held && after + held <= during) code |= 2;
+    _exit(code);
+  }
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0) {
+    if (errno != EINTR) return -1;
+  }
+  if (!WIFEXITED(status) || WEXITSTATUS(status) >= 64) return -1;
+  return (int32_t)WEXITSTATUS(status);
+#else
+  (void)mmap_threshold;
+  (void)trim_threshold;
+  (void)pin;
+  return -1;
 #endif
 }
 
@@ -1013,6 +1093,19 @@ int host_proc_exe_basename(int pid, char *buf, int cap) {
 int32_t host_tune_allocator(int32_t arena_max) {
   (void)arena_max;
   return 0;
+}
+
+int32_t host_pin_malloc_thresholds(int32_t mmap_threshold, int32_t trim_threshold) {
+  (void)mmap_threshold;
+  (void)trim_threshold;
+  return 0;
+}
+
+int32_t host_malloc_threshold_probe(int32_t mmap_threshold, int32_t trim_threshold, int32_t pin) {
+  (void)mmap_threshold;
+  (void)trim_threshold;
+  (void)pin;
+  return -1;
 }
 
 int32_t host_set_env(const char *name, const char *value, int32_t set) {

@@ -2,7 +2,7 @@ import "base_codec"
 import "station_sys"
 
 fn elev_test_dir(tag : String) -> String {
-  let d = "/tmp/stillfail-elev-test-" + tag + "-" + station_sys::random_hex(4).unwrap_or("0000")
+  let d = station_sys::tmpdir() + "/stillfail-elev-test-" + tag + "-" + station_sys::random_hex(4).unwrap_or("0000")
   let _ = station_sys::mkdir_p(d + "/run")
   d
 }

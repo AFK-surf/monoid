@@ -747,6 +747,15 @@ fn held_day_rank(days : Array[ChatDay]) -> collections::OrderedMap[String, Int] 
 }
 
 ///|
+/// Whether every group in `out` comes before the day at `di` among `days`: only then can a deferred group be put at the end.
+fn all_out_before(out : Array[(ChatDay, Array[ChatItem])], rank : collections::OrderedMap[String, Int], di : Int) -> Bool {
+  for o in out {
+    if collections::ordered_map_get_mapkey(rank, o.0.key).unwrap_or(-1) >= di { return false }
+  }
+  true
+}
+
+///|
 /// `out_at` made again the first place of each group's key in `out`, as a group came into it: rows are put in their
 /// group by it, never by a walk of the groups (a group comes far less often than a row).
 fn held_groups_at(out : Array[(ChatDay, Array[ChatItem])], out_at : collections::OrderedMap[String, Int]) -> Unit {
@@ -810,7 +819,33 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
   for name in here {
     here_set.set(name, true)
   }
+  // A group that was, is, or flipped to collapsed is a person's act on the list's shape: the core's rows for it are
+  // taken as they come, never held back nor kept (its heading breaks stay the core's too).
+  let fresh_keys : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let mut kept_absent = 0
+  // A row a collapsed (or just collapsed or opened) group takes from the core is shown there alone, whichever group
+  // came first or still holds it: no other group keeps it by `fresh`.
+  let fresh_claimed : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   for d in shown {
+    if d.group_kind != "" && collections::ordered_map_get_mapkey(meta, d.key) is Some(m) && (d.collapsed || m.collapsed) {
+      for mi in m.items {
+        fresh_claimed.set(row_name(mi), true)
+      }
+    }
+  }
+  for d in shown {
+    if d.group_kind != "" && collections::ordered_map_get_mapkey(meta, d.key) is Some(m) && (d.collapsed || m.collapsed) {
+      fresh_keys.set(d.key, true)
+      let items : Array[ChatItem] = []
+      for mi in m.items {
+        let mk = row_name(mi)
+        if collections::ordered_map_contains_mapkey(held, mk) { continue }
+        items.push(mi)
+        held.set(mk, true)
+      }
+      out.push((m, items))
+      continue
+    }
     let shown_names : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
     for item in d.items {
       shown_names.set(row_name(item), true)
@@ -830,7 +865,9 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
     let items : Array[ChatItem] = []
     for item in d.items {
       let rk = row_name(item)
-      if collections::ordered_map_contains_mapkey(here_set, rk) {
+      if collections::ordered_map_contains_mapkey(here_set, rk) ||
+      collections::ordered_map_contains_mapkey(fresh_claimed, rk) ||
+      collections::ordered_map_contains_mapkey(held, rk) {
         continue
       }
       match collections::ordered_map_get_mapkey(fresh, rk) {
@@ -845,6 +882,7 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
             Some(m) if m.chat_count - added_in_group >= d.chat_count => {
               items.push(item)
               held.set(rk, true)
+              kept_absent += 1
             }
             _ => ()
           }
@@ -897,7 +935,8 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
       }
     }
   }
-  let mut left = held.length()
+  // (a kept row that `days` no more has is never met below, so it cannot be waited for)
+  let mut left = held.length() - kept_absent
   for di, d in days {
     if d.items.is_empty() {
       if d.group_kind != "" && d.chat_count > 0 && !collections::ordered_map_contains_mapkey(out_at, d.key) {
@@ -912,14 +951,7 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
           collections::arr_insert(out, at, (d, []))
           held_groups_at(out, out_at)
         } else if left == 0 {
-          let mut all_before = true
-          for o in out {
-            if collections::ordered_map_get_mapkey(rank, o.0.key).unwrap_or(-1) >= di {
-              all_before = false
-              break
-            }
-          }
-          if all_before {
+          if all_out_before(out, rank, di) {
             out.push((d, []))
             out_at.set(d.key, out.length() - 1)
           }
@@ -938,6 +970,8 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
       let into = match collections::ordered_map_get_mapkey(out_at, d.key) {
         Some(k) => k
         Option::None if hover => {
+          // A group that does not come after every group shown stays deferred, as an empty one does.
+          if !all_out_before(out, rank, di) { continue }
           out.push((d, []))
           out_at.set(d.key, out.length() - 1)
           out.length() - 1
@@ -971,7 +1005,7 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
     }),
     fn(o : (ChatDay, Array[ChatItem])) {
       let head : ChatDay = o.0
-      if head.group_kind == "" || row_day.is_empty() {
+      if head.group_kind == "" || row_day.is_empty() || collections::ordered_map_contains_mapkey(fresh_keys, head.key) {
         ChatDay::{ ..head, items: o.1 }
       } else {
         let breaks : Array[(Int, String)] = []

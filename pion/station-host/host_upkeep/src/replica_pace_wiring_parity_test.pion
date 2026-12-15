@@ -8,7 +8,8 @@ import "station_replica"
 import "host_runtime"
 
 test "parity(replica-pace): S3Backup peer RTT samples isolate conn vs hello keys and drive real Pace LEDBAT backoff" {
-  let history = CopyHistory::load("/tmp/rp-pace-test")
+  let dir = station_sys::tmpdir() + "/rp-pace-test-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let history = CopyHistory::load(dir)
   let plane = host_mesh::PlaneInbox::new()
   let s3 = S3Backup::{
     drained: Channel::new(1),
@@ -21,7 +22,7 @@ test "parity(replica-pace): S3Backup peer RTT samples isolate conn vs hello keys
     woken: AtomicInt::new(0),
     closed: AtomicInt::new(0),
     history: history,
-    retry_gate: RetryGate::load("/tmp/rp-pace-test", 0L),
+    retry_gate: RetryGate::load(dir, 0L),
   }
   debug_assert(s3.sample_rtts().length() == 0, "initially no peer RTTs")
 

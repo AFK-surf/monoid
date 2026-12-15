@@ -401,6 +401,11 @@ pub fn ClientCore::rebind_default_station(
   }
   self.workspace = eff_ws
   self.station = eff_st
+  // (a default station outside the roster its workspace's rows were found of may write rows of its own: found again)
+  match self.ws_inventory_clean.get(eff_ws) {
+    Some(c) if eff_st.starts_with(eff_ws + "/") && !c.wanted.contains(eff_st) => self.ws_inventory_clean.remove(eff_ws)
+    _ => ()
+  }
   self.md_stores.set_default_station(eff_st)
   self.local_outbox.set_station(eff_st)
   self.router.workspace = eff_ws

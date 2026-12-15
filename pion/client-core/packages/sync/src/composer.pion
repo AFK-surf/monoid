@@ -549,7 +549,8 @@ fn ComposerManager::save(self : ComposerManager, key : String, s : ComposerState
         store::put_draft(self.db, st, ch, base_codec::json_stringify(d))
       }
       match written {
-        sql::SqlResult::Ok(_) => ()
+        // (what the deferred batch held of it is written over: a batch lost puts back nothing older)
+        sql::SqlResult::Ok(_) => { let _ = self.draft_soon.remove(key) }
         sql::SqlResult::Err(_) => if self.draft_saves.get(key).is_none() { self.draft_saves.set(key, s) }
       }
     }
@@ -581,7 +582,7 @@ pub fn ComposerManager::persist_draft(self : ComposerManager, key : String) -> R
         store::put_draft(self.db, st, ch, base_codec::json_stringify(d))
       }
       match written {
-        sql::SqlResult::Ok(_) => Ok(())
+        sql::SqlResult::Ok(_) => { let _ = self.draft_soon.remove(k); Ok(()) }
         sql::SqlResult::Err(e) => {
           if self.draft_saves.get(k).is_none() { self.draft_saves.set(k, s) }
           Err(protocol::CoreError::{ code: "storage", message: e.to_string() })
@@ -599,6 +600,7 @@ fn ComposerManager::changed(
   edited : Bool = true,
   content : Bool = true,
   defer : Option[effect::Runtime] = None,
+  soon : Option[effect::Runtime] = None,
 ) -> Int {
   if edited {
     self.edits += 1
@@ -611,9 +613,10 @@ fn ComposerManager::changed(
     s.version += 1
   }
   let keys = self.alias_keys(key)
-  match defer {
-    Some(rt) => self.schedule_draft_save(keys[0], s, rt)
-    None => self.save(keys[0], s)
+  match (defer, soon) {
+    (Some(rt), _) => self.schedule_draft_save(keys[0], s, rt)
+    (None, Some(rt)) => self.save_soon(keys[0], s, rt)
+    (None, None) => self.save(keys[0], s)
   }
   if !self.telling {
     self.telling = true
@@ -808,8 +811,8 @@ pub fn ComposerManager::put_draft(
   Some(base_codec::json_obj([("id", base_codec::json_str(s.id))]))
 }
 
-/// `composer.text`
-pub fn ComposerManager::text(self : ComposerManager, key : String, text : String) -> Option[Int] {
+/// `composer.text`: with `soon`, saved in the account's deferred batch (`save_soon`).
+pub fn ComposerManager::text(self : ComposerManager, key : String, text : String, soon : Option[effect::Runtime] = None) -> Option[Int] {
   let keys = self.alias_keys(key)
   let canon = keys[0]
   let s = match self.try_state_for(key) {
@@ -832,7 +835,7 @@ pub fn ComposerManager::text(self : ComposerManager, key : String, text : String
     return Some(s.version)
   }
   s.text = text
-  Some(self.changed(key, s, count=false))
+  Some(self.changed(key, s, count=false, soon=soon))
 }
 
 /// `composer.append`
@@ -1354,6 +1357,7 @@ pub fn ComposerManager::take(
   lang : String = "zh",
   station_down : Bool = false,
   words : Option[String] = None,
+  soon : Option[effect::Runtime] = None,
 ) -> Option[base_codec::Json] {
   let keys = self.alias_keys(key)
   let canon = keys[0]
@@ -1418,8 +1422,7 @@ pub fn ComposerManager::take(
   s.files = []
   s.error = None
   s.focus = None
-  let version = self.changed(key, s, count=true)
-
+  let version = self.changed(key, s, count=true, soon=soon)
   let words : Array[String] = []
   let trimmed = trim_ws_cm(taken.text)
   if trimmed.length() > 0 {

@@ -393,9 +393,9 @@ export class Copies {
   /// anyway (what places want changed).
   readonly #transcriptSessions = new Set<string>();
   #wholeTranscripts = false;
-  /// When the last whole sweep of the transcripts ended (-1: none yet this run, so the first is whole), and whether one
+  /// When the last whole sweep of the transcripts ended (null: none yet this run, so the first is whole), and whether one
   /// told is still going on over passes.
-  #fullTranscriptsAt = -1;
+  #fullTranscriptsAt: number | null = null;
   #sweeping = false;
   /// What the last `configChanged` found of `#wantsTranscripts`.
   #transcriptsWanted = false;
@@ -428,6 +428,8 @@ export class Copies {
   readonly #peerZstd = new Map<string, boolean>();
   /// Which stations said they take heads as patches (`heads` in `replica.hello`/`replica.held`, peers.ts `REPLICA_HEADS`).
   readonly #peerPatch = new Map<string, boolean>();
+  /// Which stations said they take heads naming their transcripts by manifest (`heads`: `manifest`, peers.ts `REPLICA_HEADS`).
+  readonly #peerManifest = new Map<string, boolean>();
   /// Per `(ws, origin)` incoming write tracking and atomic rename gate for safe handover removal.
   readonly #activeWrites = new Map<string, number>();
   readonly #writeSeq = new Map<string, number>();
@@ -970,7 +972,10 @@ export class Copies {
     const now = this.#d.fibers.now();
     if (this.#sweeping && !this.#wholeTranscripts) {
       if (this.#transcriptSessions.size > 0) (this.#told.transcriptSessions ??= []).push(...this.#transcriptSessions);
-    } else if (this.#wholeTranscripts || this.#transcriptSessions.size === 0 || this.#fullTranscriptsAt < 0 || now - this.#fullTranscriptsAt >= FULL_TRANSCRIPT_SWEEP_MS) {
+    } else if (this.#passed === null && this.#transcriptSessions.size > 0 && !this.#wholeTranscripts) {
+      // (before the run's first pass: whether it sweeps whole is the export's, by when its last whole sweep ended)
+      (this.#told.transcriptSessions ??= []).push(...this.#transcriptSessions);
+    } else if (this.#wholeTranscripts || this.#transcriptSessions.size === 0 || this.#fullTranscriptsAt === null || now - this.#fullTranscriptsAt >= FULL_TRANSCRIPT_SWEEP_MS) {
       this.#told.transcripts = true;
     } else {
       (this.#told.transcriptSessions ??= []).push(...this.#transcriptSessions);
@@ -1005,7 +1010,7 @@ export class Copies {
     // (a pass telling the transcripts, or the run's first sweeping them whole unasked: its end, over passes with
     // `more`, is what the next transcript burst waits from; a pass failing leaves it as it was before it)
     const wasTranscriptPassing = this.#transcriptPassing;
-    if (told.transcripts === true || (told.transcriptSessions?.length ?? 0) > 0 || (this.#fullTranscriptsAt < 0 && told.noTranscripts !== true)) {
+    if (told.transcripts === true || (told.transcriptSessions?.length ?? 0) > 0 || (this.#fullTranscriptsAt === null && told.noTranscripts !== true)) {
       this.#transcriptPassing = true;
     }
     this.#again = false;
@@ -1052,8 +1057,15 @@ export class Copies {
         }
         if (span && traces) traces.endInternal(span, "replica.export", [["stillfail.reason", reason], ["stillfail.changed", passed.wrote]], false, { alwaysKeep: true });
         this.#passed = passed;
+        // (a whole sweep the export ended before, in a run before this one, as old as it says: the run's first pass swept
+        // none, nor passed the transcripts, unless told to; one it swept itself is this run's sweep, as ever)
+        const age = passed.fullTranscriptsAgeMs;
+        if (this.#fullTranscriptsAt === null && told.transcripts !== true && passed.sweptTranscripts !== true && typeof age === "number" && Number.isFinite(age) && age >= 0) {
+          this.#fullTranscriptsAt = this.#d.fibers.now() - age;
+          if ((told.transcriptSessions?.length ?? 0) === 0) this.#transcriptPassing = wasTranscriptPassing;
+        }
         // (the run's first pass sweeps whole unasked where the transcripts are wanted: a sweep too)
-        if (told.transcripts === true || (this.#fullTranscriptsAt < 0 && told.noTranscripts !== true)) this.#sweeping = true;
+        if (told.transcripts === true || (this.#fullTranscriptsAt === null && told.noTranscripts !== true)) this.#sweeping = true;
         if (!passed.more && this.#sweeping) {
           this.#sweeping = false;
           this.#fullTranscriptsAt = this.#d.fibers.now();
@@ -1365,6 +1377,8 @@ export class Copies {
       onZstd: (v) => { this.#peerZstd.set(peer, v); },
       patch: this.#peerPatch.get(peer) === true,
       onPatch: (v) => { this.#peerPatch.set(peer, v); },
+      manifest: this.#peerManifest.get(peer) === true,
+      onManifest: (v) => { this.#peerManifest.set(peer, v); },
       retryStopping: { sleep: (ms) => this.#d.fibers.sleep(ms), stopped: () => this.#closed },
     });
   }
@@ -1386,6 +1400,7 @@ export class Copies {
         this.#online.add(peer);
         this.#peerZstd.set(peer, Array.isArray(answer?.encodings) && answer.encodings.includes("zstd"));
         this.#peerPatch.set(peer, Array.isArray(answer?.heads) && answer.heads.includes("patch"));
+        this.#peerManifest.set(peer, Array.isArray(answer?.heads) && answer.heads.includes("manifest"));
         const prev = this.#peerAccepts.get(peer);
         this.#heardAccepts(peer, asked, answer?.acceptCopies !== false);
         const accepts = this.#peerAccepts.get(peer);
@@ -1432,7 +1447,10 @@ export class Copies {
     const wasOnline = this.#online.has(peer);
     this.#online.add(peer);
     if (encodings !== undefined) this.#peerZstd.set(peer, encodings.includes("zstd"));
-    if (heads !== undefined) this.#peerPatch.set(peer, heads.includes("patch"));
+    if (heads !== undefined) {
+      this.#peerPatch.set(peer, heads.includes("patch"));
+      this.#peerManifest.set(peer, heads.includes("manifest"));
+    }
     const prev = this.#peerAccepts.get(peer);
     this.#peerAccepts.set(peer, acceptCopies);
     this.#refusedAt.set(peer, this.#hellosAsked);
@@ -1500,6 +1518,7 @@ export class Copies {
       this.#online.add(station);
       this.#peerZstd.set(station, Array.isArray(answer?.encodings) && answer.encodings.includes("zstd"));
       this.#peerPatch.set(station, Array.isArray(answer?.heads) && answer.heads.includes("patch"));
+      this.#peerManifest.set(station, Array.isArray(answer?.heads) && answer.heads.includes("manifest"));
       this.#heardAccepts(station, asked, answer?.acceptCopies !== false);
       this.#heardFormerly(ws, station, Array.isArray(answer?.formerly) ? answer.formerly : []);
       return true;
@@ -2218,6 +2237,7 @@ export class Copies {
       batch: (name: string) => readFile(join(dir, "log", name)),
       sources: async (hashes: string[]) => new Map(Object.entries(await this.#d.runner.sources(hashes))),
       loadTranscriptFiles: () => this.#loadLocalTranscriptFilesMemo(replicaDir, head),
+      manifestPath: (hash: string) => join(replicaDir, "manifests", hash),
     };
   }
 

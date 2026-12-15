@@ -219,6 +219,7 @@ pub fn chats_view_from_typed(snap : core_bus::TypedChatsView, prev : Array[(core
       alert_count: d.alert_count,
       asking_count: d.asking_count,
       unread_count: d.unread_count,
+      collapsed: d.collapsed,
       day_breaks: breaks,
       items,
     })

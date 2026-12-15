@@ -162,6 +162,12 @@ pub struct ClientCore {
   mut on_me_reconcile_needed : Option[() -> Unit]
   // links' cards of screens and terminals, jobs' logs, connections' figures, previews (cc_station_cards.pion)
   station_cards : StationCardsState
+  /// A workspace whose kept rows were last found of its roster alone (`cloud_stations_gone`'s inventory, committed):
+  /// the database it was found in (`Sql.id`), that roster's stations, and the write generations then of the tables
+  /// this device writes of a station of its own (`LOCAL_STATION_TABLES`). Its next commit lets go of what left that
+  /// roster without reading every table again; a write to one of those tables since, a station linked or made default
+  /// outside it, or the workspace dropped, lets it go.
+  ws_inventory_clean : Map[String, InventoryClean]
   // the faces' files, where a drive's files were left, and the topics they tell (cc_fonts.pion, cc_files_place.pion)
   device_pages : DevicePages
   // a station's files as they are browsed: places, trees, widths (cc_drive_browse.pion)
@@ -521,7 +527,9 @@ pub struct ClientCore {
   overview_readings : OverviewReadings
   /// Memoized `chat #opened` sub-chat lists (`cc_chat_opened.pion`, LRU max 16).
   opened_kept : OpenedKeptState
-  /// Where each moved chat is now, of `moved` read whole while it stands as read (`cc_moved_cached.pion`).
+  // (the chats its pages and opened lists were told they name, counted: `NamedSeq`)
+  drawn_named_seq : NamedSeq
+  /// Where each moved chat asked is now, held by chat while `moved` stands as read (`cc_moved_cached.pion`).
   moved_cache : MovedStationsCache
   /// The opened lists' and links' targets read of `chat` that `chat_opened_named` did not keep, written after the view.
   opened_meta : store::OpenedMetaPending
@@ -570,6 +578,9 @@ pub fn ClientCore::new(
   // (the generations of the core of the account in view, where this one runs beside it for another account signed in
   // here: one `authGen` / `vaultGen` space for the connection, `core_runtime`'s `account_slots.pion`)
   shared_auth : Option[AuthGenTracker] = None,
+  // (the language to begin in where the caller knows it already, in place of what the database's prefs say: an account's
+  // slot takes the device's, so its rows are never worded in the account's copy's first)
+  lang : Option[String] = None,
 ) -> ClientCore {
   let frame_outbox : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(on_frame_wake)
   // (the first station's transport says this core's build & capabilities as every one attached after it does: `station_build.pion`)
@@ -692,6 +703,7 @@ pub fn ClientCore::new(
     on_limited_me: None,
     on_me_reconcile_needed: None,
     station_cards: StationCardsState::new(),
+    ws_inventory_clean: Map::new(),
     device_pages: DevicePages::new(),
     browse_held: present::BrowseHeld::new(),
     browse_collate: fn(_names : Array[String]) -> Option[Array[Int]] { None },
@@ -933,6 +945,7 @@ pub fn ClientCore::new(
     overview_cache: OverviewCache::new(),
     overview_readings: OverviewReadings::new(),
     opened_kept: OpenedKeptState::new(),
+    drawn_named_seq: NamedSeq::new(),
     moved_cache: MovedStationsCache::new(),
     opened_meta: store::OpenedMetaPending::new(),
     job_chats_memo: JobChatsMemo::new(),
@@ -947,13 +960,17 @@ pub fn ClientCore::new(
     stream_parts: None,
   }
   // The language its person's prefs say (`prefs.ts` `withLang`), any of the five, from the first view on.
-  match store::get_device_prefs(db) {
-    sql::SqlResult::Ok(p) =>
-    match base_codec::json_get(p, "lang") {
-      Some(base_codec::Json::Str(l)) => if l.length() > 0 { core.set_row_language(i18n::normalize_lang(l)) }
-      _ => ()
+  match lang {
+    Some(l) => core.set_row_language(i18n::normalize_lang(l))
+    None =>
+    match store::get_device_prefs(db) {
+      sql::SqlResult::Ok(p) =>
+      match base_codec::json_get(p, "lang") {
+        Some(base_codec::Json::Str(l)) => if l.length() > 0 { core.set_row_language(i18n::normalize_lang(l)) }
+        _ => ()
+      }
+      sql::SqlResult::Err(_) => ()
     }
-    sql::SqlResult::Err(_) => ()
   }
   router.set_topic_evaluator(fn(id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
     core.minute_clock_made(topic.name)

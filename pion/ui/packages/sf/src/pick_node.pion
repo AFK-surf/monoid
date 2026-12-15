@@ -38,21 +38,21 @@ pub fn pick_node(parent : view::View, open : () -> Bool, anchor : (view::View) -
     }
     layer.reacts(fn() { layer.leaving() }, fn(going) {
       if going {
-        way.go_ms(layer, 0.0, pop_out_ms_for(), ease=signals::untracked(fn() { pop_out_ease_for(layer) }), loc="src/controls/pick_node.pion@ui")
+        way.go_ms(layer, 0.0, pop_out_ms_for(anchored=true), ease=signals::untracked(fn() { pop_out_ease_for(layer) }), loc="src/controls/pick_node.pion@ui")
       } else {
-        way.go_ms(layer, 1.0, motion::pop_ms, loc="src/controls/pick_node.pion@ui")
+        way.go_ms(layer, 1.0, pop_in_ms_for(anchored=true), loc="src/controls/pick_node.pion@ui")
       }
     })
     let look = fn() {
       let p = way.shown(layer)
       if layer.leaving() {
-        pop_out_for(layer).at(p, p)
+        pop_out_for(layer, anchored=true).at(p, p)
       } else {
-        pop_in_for(layer).at(p, p)
+        pop_in_for(layer, anchored=true).at(p, p)
       }
     }
     let live = fn() { !layer.leaving() }
-    let words_in = fn() { look().words }
+    let words_in = fn() { if comma_look_now() { 1.0 } else { look().words } }
     // (what is found by the words typed, as they are now: pre-lowercased haystack once on open, cached by computed)
     let index = pick_index(choices)
     let found_c = signals::computed_by(fn(_) { pick_found_indexed(choices, index, line.text()) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/controls/pick_node.pion@ui")
@@ -216,7 +216,7 @@ pub fn pick_node(parent : view::View, open : () -> Bool, anchor : (view::View) -
       |> ignore
     }, loc="src/controls/pick_node.pion@ui")
     |> ignore
-  }, leave=pop_out_ms_for(), loc="src/controls/pick_node.pion@ui")
+  }, leave=pop_out_ms_for(anchored=true), loc="src/controls/pick_node.pion@ui")
 }
 
 ///|

@@ -44,13 +44,21 @@
 #   ANDROID_NDK_HOME   android: the NDK (else ANDROID_NDK_LATEST_HOME, ANDROID_NDK_ROOT, or the newest under the SDK);
 #   ANDROID_API        android: the API level linked against (default 30, the app's minSdk)
 #   STILLFAIL_GHOSTTY_VT_DIR  libghostty-vt for this target already at hand (default: `scripts/native.ts path ghostty-vt`)
+#   STILLFAIL_PREBUILT_LIB / STILLFAIL_PREBUILT_RT  windows/linux: verified prebuilt staticlib and pion_rt object (skips rebuild)
+#   STILLFAIL_PREBUILT_DIR    windows/linux: prebuilt metadata dir (compat/moonbit.h, objects/, sys-args.txt; skips pionc fetch)
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
 APP_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(CDPATH= cd -- "$APP_DIR/../.." && pwd)"
 
-[ "$#" -ge 2 ] || { echo "usage: $0 <macos|ios-sim|ios|linux|windows|android> <out_program> [core link args...]" >&2; exit 2; }
+EXPORT_PREBUILT_META=0
+if [ "${1:-}" = "--export-prebuilt-meta" ]; then
+  EXPORT_PREBUILT_META=1
+  shift
+fi
+
+[ "$#" -ge 2 ] || { echo "usage: $0 [--export-prebuilt-meta] <macos|ios-sim|ios|linux|windows|android> <out_program> [core link args...]" >&2; exit 2; }
 PLATFORM="$1"
 OUT="$2"
 shift 2
@@ -70,8 +78,13 @@ case "$STILLFAIL_CORE" in
     ;;
 esac
 
-mkdir -p "$(dirname "$OUT")" "${STILLFAIL_UI_WORK:-$(dirname "$OUT")}"
-WORK="$(CDPATH= cd -- "${STILLFAIL_UI_WORK:-$(dirname "$OUT")}" && pwd)"
+if [ "$EXPORT_PREBUILT_META" = 1 ]; then
+  mkdir -p "$OUT"
+  WORK="$(CDPATH= cd -- "${STILLFAIL_UI_WORK:-$OUT}" && pwd)"
+else
+  mkdir -p "$(dirname "$OUT")" "${STILLFAIL_UI_WORK:-$(dirname "$OUT")}"
+  WORK="$(CDPATH= cd -- "${STILLFAIL_UI_WORK:-$(dirname "$OUT")}" && pwd)"
+fi
 
 PIONC_BIN="${PIONC:-$(command -v pionc || echo "$HOME/.pion/bin/pionc")}"
 export PIONC="$PIONC_BIN"
@@ -146,27 +159,42 @@ case "$PLATFORM" in
   *) echo "link-stillfail.sh: no platform $PLATFORM" >&2; exit 2 ;;
 esac
 
+USE_PREBUILT_BIN=0
+USE_PREBUILT_META=0
+if [ "$EXPORT_PREBUILT_META" != 1 ] && { [ "$PLATFORM" = windows ] || [ "$PLATFORM" = linux ]; } &&
+  [ -n "${STILLFAIL_PREBUILT_LIB:-}" ] && [ -s "${STILLFAIL_PREBUILT_LIB}" ] &&
+  [ -n "${STILLFAIL_PREBUILT_RT:-}" ] && [ -s "${STILLFAIL_PREBUILT_RT}" ]; then
+  USE_PREBUILT_BIN=1
+  if [ -n "${STILLFAIL_PREBUILT_DIR:-}" ] &&
+    [ -f "${STILLFAIL_PREBUILT_DIR}/compat/moonbit.h" ] &&
+    [ -f "${STILLFAIL_PREBUILT_DIR}/sys-args.txt" ]; then
+    USE_PREBUILT_META=1
+  fi
+fi
+
 # libghostty-vt for the target (the app's terminals), before anything is built: a link without it fails at once.
-case "$PLATFORM" in
-  macos) GVT_TARGET=darwin-arm64 ;;
-  ios) GVT_TARGET=ios-arm64 ;;
-  ios-sim) GVT_TARGET=ios-sim-arm64 ;;
-  linux) case "$TARGET" in arm64) GVT_TARGET=linux-arm64 ;; *) GVT_TARGET=linux-x64 ;; esac ;;
-  windows) GVT_TARGET=win32-$WIN_ARCH ;;
-  android) GVT_TARGET=android-arm64 ;;
-esac
-GVT="${STILLFAIL_GHOSTTY_VT_DIR:-}"
-[ -n "$GVT" ] || GVT="$(cd "$REPO_ROOT" && node scripts/native.ts path ghostty-vt "$GVT_TARGET" | tr -d '\r')" ||
-  { echo "link-stillfail.sh: no libghostty-vt for $GVT_TARGET (scripts/native.ts path ghostty-vt $GVT_TARGET)" >&2; exit 1; }
-# (on Windows a path clang and lld-link take whatever form native.ts said it in)
-[ "$PLATFORM" != windows ] || ! command -v cygpath > /dev/null 2>&1 || GVT="$(cygpath -m "$GVT")"
-case "$PLATFORM" in
-  windows) GVT_LIB="$GVT/lib/ghostty-vt.lib" TERM_OBJ="$WORK/terminal_ghostty.obj" ;;
-  *) GVT_LIB="$GVT/lib/libghostty-vt.a" TERM_OBJ="$WORK/terminal_ghostty.o" ;;
-esac
-for f in "$GVT/include/ghostty/vt.h" "$GVT_LIB"; do
-  [ -f "$f" ] || { echo "link-stillfail.sh: libghostty-vt for $GVT_TARGET has no $f" >&2; exit 1; }
-done
+if [ "$EXPORT_PREBUILT_META" != 1 ]; then
+  case "$PLATFORM" in
+    macos) GVT_TARGET=darwin-arm64 ;;
+    ios) GVT_TARGET=ios-arm64 ;;
+    ios-sim) GVT_TARGET=ios-sim-arm64 ;;
+    linux) case "$TARGET" in arm64) GVT_TARGET=linux-arm64 ;; *) GVT_TARGET=linux-x64 ;; esac ;;
+    windows) GVT_TARGET=win32-$WIN_ARCH ;;
+    android) GVT_TARGET=android-arm64 ;;
+  esac
+  GVT="${STILLFAIL_GHOSTTY_VT_DIR:-}"
+  [ -n "$GVT" ] || GVT="$(cd "$REPO_ROOT" && node scripts/native.ts path ghostty-vt "$GVT_TARGET" | tr -d '\r')" ||
+    { echo "link-stillfail.sh: no libghostty-vt for $GVT_TARGET (scripts/native.ts path ghostty-vt $GVT_TARGET)" >&2; exit 1; }
+  # (on Windows a path clang and lld-link take whatever form native.ts said it in)
+  [ "$PLATFORM" != windows ] || ! command -v cygpath > /dev/null 2>&1 || GVT="$(cygpath -m "$GVT")"
+  case "$PLATFORM" in
+    windows) GVT_LIB="$GVT/lib/ghostty-vt.lib" TERM_OBJ="$WORK/terminal_ghostty.obj" ;;
+    *) GVT_LIB="$GVT/lib/libghostty-vt.a" TERM_OBJ="$WORK/terminal_ghostty.o" ;;
+  esac
+  for f in "$GVT/include/ghostty/vt.h" "$GVT_LIB"; do
+    [ -f "$f" ] || { echo "link-stillfail.sh: libghostty-vt for $GVT_TARGET has no $f" >&2; exit 1; }
+  done
+fi
 
 # Pion's runtime, built for this target (and this macOS) from its source when there is one.
 # Start compiling it in the background beside build-stillfail.sh and `pionc fetch`
@@ -175,7 +203,10 @@ RT="${PION_RT_LIB:-}"
 PID_RT=""
 PID_FETCH=""
 trap 'kill ${PID_RT:+"$PID_RT"} ${PID_FETCH:+"$PID_FETCH"} 2>/dev/null || true' INT TERM
-if [ -z "$RT" ]; then
+if [ "$USE_PREBUILT_BIN" = 1 ]; then
+  RT="$STILLFAIL_PREBUILT_RT"
+  [ "$PLATFORM" != windows ] || ! command -v cygpath > /dev/null 2>&1 || RT="$(cygpath -m "$RT")"
+elif [ "$EXPORT_PREBUILT_META" != 1 ] && [ -z "$RT" ]; then
   PIONC_DIR="$(CDPATH= cd -- "$(dirname "$PIONC_BIN")" && pwd)"
   # (a bootstrapped pionc keeps its libpionrt.a beside it, where a link such as ~/.pion/bin/pionc points)
   PIONC_REAL_DIR="$PIONC_DIR"
@@ -207,7 +238,15 @@ fi
 # The static library.
 LIB="${STILLFAIL_UI_LIB:-}"
 RC_BUILD=0
-if [ -z "$LIB" ]; then
+if [ "$USE_PREBUILT_BIN" = 1 ]; then
+  LIB="$STILLFAIL_PREBUILT_LIB"
+  [ "$PLATFORM" != windows ] || ! command -v cygpath > /dev/null 2>&1 || LIB="$(cygpath -m "$LIB")"
+  if [ "$PLATFORM" = windows ]; then
+    echo "link-stillfail.sh: using prebuilt Windows $WIN_ARCH staticlib ($LIB) and runtime ($RT)"
+  else
+    echo "link-stillfail.sh: using prebuilt $PLATFORM ($TARGET) staticlib ($LIB) and runtime ($RT)"
+  fi
+elif [ "$EXPORT_PREBUILT_META" != 1 ] && [ -z "$LIB" ]; then
   case "$PLATFORM" in
     windows) LIB="$WORK/libstillfail${LIB_TAG}_win_$WIN_ARCH.a" ;;
     *) LIB="$WORK/libstillfail${LIB_TAG}_$(echo "$PLATFORM" | tr - _).a" ;;
@@ -222,41 +261,78 @@ if [ "$RC_BUILD" -ne 0 ]; then
   exit "$RC_BUILD"
 fi
 
-# `pionc fetch pion/app` (overlapped with pion_rt.c above).
-FETCH="$WORK/link-fetch.json"
-(cd "$REPO_ROOT" && "$PIONC_BIN" fetch pion/app) > "$FETCH" 2> "$WORK/link-fetch.err" &
-PID_FETCH=$!
-RC_RT=0
-if [ -n "$PID_RT" ]; then
-  wait "$PID_RT" || RC_RT=$?
-  cat "$WORK/pion_rt.log" >&2
-fi
-RC_FETCH=0
-wait "$PID_FETCH" || RC_FETCH=$?
-trap - INT TERM
-if [ -s "$WORK/link-fetch.err" ]; then
-  cat "$WORK/link-fetch.err" >&2
-fi
-[ "$RC_RT" -eq 0 ] || exit "$RC_RT"
-[ "$RC_FETCH" -eq 0 ] || exit "$RC_FETCH"
+if [ "$USE_PREBUILT_META" = 1 ]; then
+  trap - INT TERM
+  PREBUILT_DIR_WIN="$STILLFAIL_PREBUILT_DIR"
+  [ "$PLATFORM" != windows ] || ! command -v cygpath > /dev/null 2>&1 || PREBUILT_DIR_WIN="$(cygpath -m "$PREBUILT_DIR_WIN")"
+  HOST_COMPAT_DIR="$PREBUILT_DIR_WIN/compat"
+  # shellcheck disable=SC2086 # CC_CMD is a command and its flags
+  $CC_CMD -O2 -c "$APP_DIR/native/terminal_ghostty.c" -I"$GVT/include" -I"$HOST_COMPAT_DIR" -o "$TERM_OBJ"
+  set -- "$@" "$TERM_OBJ" "$GVT_LIB"
+  SYS_ARGS="$("$PY" -c '
+import os, sys
+sys_args_file, prebuilt_dir = sys.argv[1], sys.argv[2]
+out = []
+with open(sys_args_file, encoding="utf-8") as f:
+    for raw in f:
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("-L") and "@PREBUILT_DIR@" in line:
+            p = line.replace("@PREBUILT_DIR@", prebuilt_dir)
+            if not os.path.isdir(p[2:]):
+                sys.exit("link-stillfail.sh: prebuilt search_path missing: " + p[2:])
+            out.append(p)
+        elif "@PREBUILT_DIR@" in line:
+            p = line.replace("@PREBUILT_DIR@", prebuilt_dir)
+            if not os.path.isfile(p):
+                sys.exit("link-stillfail.sh: prebuilt object missing: " + p)
+            out.append(p)
+        else:
+            out.append(line)
+for a in out:
+    print(a)
+' "$STILLFAIL_PREBUILT_DIR/sys-args.txt" "$PREBUILT_DIR_WIN" | tr -d '\r')"
+  [ -n "$SYS_ARGS" ] || { echo "link-stillfail.sh: empty prebuilt sys-args.txt in $STILLFAIL_PREBUILT_DIR" >&2; exit 1; }
+else
+  # `pionc fetch pion/app` (overlapped with pion_rt.c above).
+  FETCH="$WORK/link-fetch.json"
+  (cd "$REPO_ROOT" && "$PIONC_BIN" fetch pion/app) > "$FETCH" 2> "$WORK/link-fetch.err" &
+  PID_FETCH=$!
+  RC_RT=0
+  if [ -n "$PID_RT" ]; then
+    wait "$PID_RT" || RC_RT=$?
+    cat "$WORK/pion_rt.log" >&2
+  fi
+  RC_FETCH=0
+  wait "$PID_FETCH" || RC_FETCH=$?
+  trap - INT TERM
+  if [ -s "$WORK/link-fetch.err" ]; then
+    cat "$WORK/link-fetch.err" >&2
+  fi
+  [ "$RC_RT" -eq 0 ] || exit "$RC_RT"
+  [ "$RC_FETCH" -eq 0 ] || exit "$RC_FETCH"
 
-# The app's terminals: terminal_ghostty.c over term.h's ABI (invar's compat/moonbit.h, at the rev `pionc fetch`
-# resolved) and libghostty-vt's headers, given to the link as an object with the library.
-HOST_DIR="$("$PY" -c 'import json, sys; print(next(p["dir"] for p in json.load(open(sys.argv[1]))["packages"] if p["name"] == "host"))' "$FETCH" | tr -d '\r')"
-[ -f "$HOST_DIR/compat/moonbit.h" ] || { echo "link-stillfail.sh: no compat/moonbit.h in invar's host as pionc fetch resolves it (${HOST_DIR:-none})" >&2; exit 1; }
-# shellcheck disable=SC2086 # CC_CMD is a command and its flags
-$CC_CMD -O2 -c "$APP_DIR/native/terminal_ghostty.c" -I"$GVT/include" -I"$HOST_DIR/compat" -o "$TERM_OBJ"
-set -- "$@" "$TERM_OBJ" "$GVT_LIB"
-# (Android: libghostty-vt's names stay the library's own, never exported beside the JNI natives)
-[ "$PLATFORM" != android ] || set -- "$@" -Wl,--exclude-libs,libghostty-vt.a
+  # The app's terminals: terminal_ghostty.c over term.h's ABI (invar's compat/moonbit.h, at the rev `pionc fetch`
+  # resolved) and libghostty-vt's headers, given to the link as an object with the library.
+  HOST_DIR="$("$PY" -c 'import json, sys; print(next(p["dir"] for p in json.load(open(sys.argv[1]))["packages"] if p["name"] == "host"))' "$FETCH" | tr -d '\r')"
+  [ -f "$HOST_DIR/compat/moonbit.h" ] || { echo "link-stillfail.sh: no compat/moonbit.h in invar's host as pionc fetch resolves it (${HOST_DIR:-none})" >&2; exit 1; }
+  if [ "$EXPORT_PREBUILT_META" != 1 ]; then
+    # shellcheck disable=SC2086 # CC_CMD is a command and its flags
+    $CC_CMD -O2 -c "$APP_DIR/native/terminal_ghostty.c" -I"$GVT/include" -I"$HOST_DIR/compat" -o "$TERM_OBJ"
+    set -- "$@" "$TERM_OBJ" "$GVT_LIB"
+    # (Android: libghostty-vt's names stay the library's own, never exported beside the JNI natives)
+    [ "$PLATFORM" != android ] || set -- "$@" -Wl,--exclude-libs,libghostty-vt.a
+  fi
 
-# What the native code takes of the system, one linker argument a line: the `[link]`, `[link.$OS]` and
-# `[link.$TARGET]` (pionc's target: `amd64_win` or `arm64_win` for Windows' objects of one machine) of the host package
-# and of every package it depends on, in that order, each once (relative objects and search paths are their package's).
-cat << 'PY' > "$WORK/link-sys-args.py"
-import json, os, re, sys
+  # What the native code takes of the system, one linker argument a line: the `[link]`, `[link.$OS]` and
+  # `[link.$TARGET]` (pionc's target: `amd64_win` or `arm64_win` for Windows' objects of one machine) of the host package
+  # and of every package it depends on, in that order, each once (relative objects and search paths are their package's).
+  cat << 'PY' > "$WORK/link-sys-args.py"
+import json, os, re, shutil, sys
 
 fetch, root, os_name, target, weak = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5].split()
+export_dir = sys.argv[6] if len(sys.argv) > 6 and sys.argv[6] else ""
 
 
 def strings(v):
@@ -343,14 +419,45 @@ def add(*args):
         out.extend(args)
 
 
+def _is_lib_file(name):
+    low = name.lower()
+    return low.endswith(('.lib', '.a', '.so', '.dylib', '.dll', '.o', '.obj')) or '.so.' in low
+
+
+def _is_system_search_path(p):
+    norm = p.replace('\\', '/')
+    return norm.startswith(('/usr/', '/lib/', '/lib64/')) or norm in ('/usr', '/lib', '/lib64')
+
+
 visit(root)
 # (as pionc merges them: `[link]`, then `[link.<os>]`, then `[link.<target>]`)
 links = [(d, sec, toml(os.path.join(d, 'pion.toml')).get(sec, {}))
          for d in order for sec in ('link', 'link.' + os_name, 'link.' + target)]
+obj_idx = 0
+sp_idx = 0
 for d, sec, link in links:
     for k in ('search_paths', 'search_path'):
         for p in strings(link.get(k, '')):
-            add('-L' + os.path.normpath(os.path.join(d, p)))
+            path = os.path.normpath(os.path.join(d, p))
+            if export_dir and not _is_system_search_path(path):
+                if not os.path.isdir(path):
+                    sys.exit('link-stillfail.sh: %s/pion.toml [%s] search_path %s does not exist' % (d, sec, path))
+                sp_rel = 'search_paths/%02d' % sp_idx
+                sp_idx += 1
+                sp_dst = os.path.join(export_dir, sp_rel)
+                os.makedirs(sp_dst, exist_ok=True)
+                copied = 0
+                for entry in sorted(os.listdir(path)):
+                    src_f = os.path.join(path, entry)
+                    if os.path.isfile(src_f) and not os.path.islink(src_f) and _is_lib_file(entry):
+                        shutil.copy2(src_f, os.path.join(sp_dst, entry))
+                        copied += 1
+                if copied == 0:
+                    sys.exit('link-stillfail.sh: %s/pion.toml [%s] search_path %s has no library files to export'
+                             % (d, sec, path))
+                add('-L@PREBUILT_DIR@/' + sp_rel)
+            else:
+                add('-L' + path)
     for k in ('objects', 'object'):
         for p in strings(link.get(k, '')):
             path = os.path.normpath(os.path.join(d, p))
@@ -358,7 +465,18 @@ for d, sec, link in links:
                 hint = ' (fetch-webview2.sh in that checkout fetches it)' if 'webview2' in p.lower() else ''
                 sys.exit('link-stillfail.sh: %s/pion.toml [%s] names %s, which is not there%s'
                          % (d, sec, path, hint))
-            add(path)
+            if export_dir:
+                obj_sub = 'objects/%02d' % obj_idx
+                obj_idx += 1
+                obj_dir = os.path.join(export_dir, obj_sub)
+                os.makedirs(obj_dir, exist_ok=True)
+                base = os.path.basename(path)
+                shutil.copy2(path, os.path.join(obj_dir, base))
+                if base.lower().endswith(('.lib', '.a')):
+                    add('-L@PREBUILT_DIR@/' + obj_sub)
+                add('@PREBUILT_DIR@/' + obj_sub + '/' + base)
+            else:
+                add(path)
     for k in ('frameworks', 'framework'):
         for fw in strings(link.get(k, '')):
             add('-weak_framework' if fw in weak else '-framework', fw)
@@ -370,14 +488,31 @@ for d, sec, link in links:
             add('-Wl,-rpath,' + p)
     # (the flags of a package go in whole, never one word at a time: `-Xlinker a -Xlinker b` keeps its pairs)
     add(*strings(link.get('flags', '')))
+if export_dir:
+    for a in out:
+        if a.startswith('-L') and '@PREBUILT_DIR@' not in a and not _is_system_search_path(a[2:]):
+            sys.exit('link-stillfail.sh: refusing to export unrewritten search path %r' % (a,))
 for a in out:
     print(a)
 PY
-SYS_ARGS="$("$PY" "$WORK/link-sys-args.py" "$FETCH" "$HOST_PKG" "$OS" "$TARGET" "$WEAK" | tr -d '\r')"
-[ -n "$SYS_ARGS" ] || {
-  echo "link-stillfail.sh: no system libraries for $PLATFORM: none of [link], [link.$OS] or [link.$TARGET] of $HOST_PKG or the packages it depends on names any (pionc fetch pion/app said: $FETCH)" >&2
-  exit 1
-}
+  if [ "$EXPORT_PREBUILT_META" = 1 ]; then
+    SYS_ARGS="$("$PY" "$WORK/link-sys-args.py" "$FETCH" "$HOST_PKG" "$OS" "$TARGET" "$WEAK" "$OUT" | tr -d '\r')"
+    [ -n "$SYS_ARGS" ] || {
+      echo "link-stillfail.sh: no system libraries for $PLATFORM while exporting prebuilt metadata" >&2
+      exit 1
+    }
+    mkdir -p "$OUT/compat"
+    cp -f "$HOST_DIR/compat/moonbit.h" "$OUT/compat/moonbit.h"
+    printf '%s\n' "$SYS_ARGS" > "$OUT/sys-args.txt"
+    rm -f "$WORK/link-fetch.json" "$WORK/link-fetch.err" "$WORK/link-sys-args.py"
+    exit 0
+  fi
+  SYS_ARGS="$("$PY" "$WORK/link-sys-args.py" "$FETCH" "$HOST_PKG" "$OS" "$TARGET" "$WEAK" | tr -d '\r')"
+  [ -n "$SYS_ARGS" ] || {
+    echo "link-stillfail.sh: no system libraries for $PLATFORM: none of [link], [link.$OS] or [link.$TARGET] of $HOST_PKG or the packages it depends on names any (pionc fetch pion/app said: $FETCH)" >&2
+    exit 1
+  }
+fi
 # (appended to the core's arguments, one word each, as the linker takes them after the core's)
 while IFS= read -r a; do
   set -- "$@" "$a"

@@ -691,8 +691,13 @@ pub fn ClientCore::commit_cloud_workspace(
   let kept_goes = full_read || !(merged_role_opt == Some("owner") || merged_role_opt == Some("admin"))
   let burst = sql::Burst::new(self.db)
   let gone_stations : Array[String] = []
+  let clean : Array[Map[String, Bool]] = []
+  // (what was found clean is let go of until this commits: one rolled back is found again)
+  let was_clean = self.ws_inventory_clean.get(ws.id)
+  self.ws_inventory_clean.remove(ws.id)
   let tx_res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    match self.cloud_stations_gone(b, ws, prev_roster) {
+    clean.clear()
+    match self.cloud_stations_gone(b, ws, prev_roster, was_clean=was_clean, clean=clean) {
       sql::SqlResult::Ok(stations) => { for st in stations { gone_stations.push(st) } }
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
@@ -739,7 +744,9 @@ pub fn ClientCore::commit_cloud_workspace(
       self.membership.leave_commit_guard()
       return Err(e.to_string())
     }
-    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Ok(_) => if clean.length() == 1 {
+      self.ws_inventory_clean.set(ws.id, InventoryClean::{ db_id: self.db.id, wanted: clean[0], local_gens: local_station_gens(self.db) })
+    }
   }
   // (a write's answer is ordered by its fence and `rev`, never by a seq: it moves none, so a read sent before it and
   // answered after it is still taken where it is newer)

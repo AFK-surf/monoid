@@ -728,12 +728,14 @@ let confirm_top : Double = 24.0
 
 // origin: confirm_node.mbt:515:1:37:37
 fn dialog_facts_card() -> ui::Style {
-  css_kept(29, "w=Full px=S4 py=S3 gap=S1_5 bg=A(Fg,O5) clip justify=JCenter")
+  style_kept(29, fn() {
+    ui::css("w=Full px=S4 py=S3 gap=S1_5 clip justify=JCenter").then(quiet_card_ground())
+  })
 }
 
 // origin: confirm_node.mbt:519:1:45:45
 fn dialog_facts_popover_card() -> ui::Style {
-  style_kept(30, fn() { ui::css("w=Full py=S2_5 gap=S1_5 bg=A(Fg,O5) clip").then(ui::style(px=room(text_in - panel_pad))) })
+  style_kept(30, fn() { ui::css("w=Full py=S2_5 gap=S1_5 clip").then(quiet_card_ground()).then(ui::style(px=room(text_in - panel_pad))) })
 }
 
 // origin: confirm_node.mbt:523:1:40:40
@@ -2715,6 +2717,12 @@ let in_card : signals::Ref[Int] = signals::ref_new(0)
 // origin: page.mbt:182:1:33:33
 let cut_words : ui::TextStyle = ui::text_style(w=.Cut, wrap=false)
 
+///|
+/// How much what follows a row's title gives way where it is cut first (link_row's `title_after_cuts`): a million
+/// times the title's, so it is cut down to nothing before the title loses a letter, the title giving way as any cut
+/// words do (its own 1: a share of under 1 would hold it past its line, CSS flexbox's 9.7).
+let title_after_gives_first : Double = 1000000.0
+
 // origin: page.mbt:186:1:40:40
 let row_title_weight : ui::TextStyle = ui::text_style(weight=ui::Weight::Medium)
 
@@ -2905,7 +2913,9 @@ pub let desk_mark : Double = 14.0
 
 // origin: page.mbt:540:1:37:37
 fn panel_card_ground() -> ui::Style {
-  css_kept(150, "w=Full bg=A(Fg,O5) clip")
+  style_kept(150, fn() {
+    ui::css("w=Full clip").then(quiet_card_ground())
+  })
 }
 
 // origin: page.mbt:550:5:34:34
@@ -3518,6 +3528,14 @@ fn panel_row_icon() -> ui::Style {
 
 // origin: parts.mbt:135:1:33:33
 let panel_row_icon_w : Double = ui::Space::px(.S5)
+
+/// A panel's row's cut note's room (panel_row_node's `note_cut`): what its label leaves, its words at its end.
+fn panel_row_note_room() -> ui::Style {
+  css_kept(456, "row w=Grow(1.0) min_w=S0 justify=JEnd align=AFirstLine")
+}
+
+/// A panel's row's cut note's words: quiet, on one line, cut short where they have not the room.
+let panel_row_note_cut : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, w=.Cut)
 
 // origin: parts.mbt:139:1:34:34
 fn panel_row_face() -> ui::Style {
@@ -7994,7 +8012,7 @@ let option_row_corner : Double = row_corner
 
 // origin: parts.mbt:1081:1:35:35
 fn ask_line_ground() -> ui::Style {
-  style_kept(415, fn() { ui::css("bg=A(Fg,O5)").then(ui::style(radius=rounded(option_row_corner))) })
+  style_kept(415, fn() { quiet_card_ground().then(ui::style(radius=rounded(option_row_corner))) })
 }
 
 // origin: tokens.mbt:237:5:33:33
@@ -8332,18 +8350,20 @@ pub let mouse_chat_list : ChatList = ChatList::{
   reorder: motion::move_damped,
 }
 
-/// The Comma look's chat list under a finger: its rows' ground round as Comma's controls.
+/// The Comma look's chat list under a finger: its rows of one line round as Comma's sidebar's lists' (rounded-lg:
+/// side_compact_corner).
 let comma_touch_chat_list : ChatList = ChatList::{
   ..touch_chat_list,
-  side_row: ui::css("row w=Full py=S2_5 gap=S2 align=ACenter").then(ui::style(px=room(touch_band_pad), radius=.Exact(comma_control_corner))),
-  side_drop: ui::css("w=Full").then(ui::style(radius=.Exact(comma_control_corner))),
+  side_row: ui::css("row w=Full py=S2_5 gap=S2 align=ACenter").then(ui::style(px=room(touch_band_pad), radius=.Exact(comma_group_corner))),
+  side_drop: ui::css("w=Full").then(ui::style(radius=.Exact(comma_group_corner))),
 }
 
-/// The Comma look's chat list with a mouse: its rows' ground round as Comma's controls, not a sidebar capsule's.
+/// The Comma look's chat list with a mouse: its rows of one line round as Comma's sidebar's lists' (rounded-lg:
+/// side_compact_corner), not a sidebar capsule's.
 let comma_mouse_chat_list : ChatList = ChatList::{
   ..mouse_chat_list,
-  side_row: ui::css("row w=Full min_h=S8 py=S1_5 gap=S2 align=ACenter").then(ui::style(px=room(mouse_band_pad), radius=rounded(comma_control_corner))),
-  side_drop: ui::css("w=Full").then(ui::style(radius=rounded(comma_control_corner))),
+  side_row: ui::css("row w=Full min_h=S8 py=S1_5 gap=S2 align=ACenter").then(ui::style(px=room(mouse_band_pad), radius=.Exact(comma_group_corner))),
+  side_drop: ui::css("w=Full").then(ui::style(radius=.Exact(comma_group_corner))),
 }
 
 // origin: tokens.mbt:1102:1:28:40

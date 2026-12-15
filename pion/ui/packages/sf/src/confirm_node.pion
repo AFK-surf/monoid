@@ -230,7 +230,7 @@ fn confirm_panel(parent : view::View, layer : view::View, look : () -> ui::Look,
       h.alpha(.By(words_in), loc="src/controls/confirm_node.pion@ui") |> ignore
       h.box(fn(t) {
         style_node(t, fn() {
-          let inset = paint::capsule_in(dialog_r, dialog_corner_key_side)
+          let inset = dialog_corner_key_inset()
           dialog_title_line().then(ui::style(mt=room(inset - confirm_top + head_line_drop(t, .Xl2, leading=.L7, row=dialog_corner_key_side))))
         }, in_row=true, loc="src/controls/confirm_node.pion@ui")
         t.shrink(.Is(1.0), loc="src/controls/confirm_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/confirm_node.pion@ui") |> ignore
@@ -294,7 +294,7 @@ fn confirm_panel(parent : view::View, layer : view::View, look : () -> ui::Look,
     // (its foot: its buttons at its end, 8 apart, 8 over them; as far from its foot and sides as its corner has them:
     // dialog_corner_foot; wraps when narrow or at large font size so the primary action stays on the bottom row)
     d.box(fn(f) {
-      let at = paint::capsule_in(dialog_r, button_height())
+      let at = dialog_foot_inset()
       f
       .row(.Is(true), loc="src/controls/confirm_node.pion@ui")
       .lies_along(.Is(view::Lies::End), loc="src/controls/confirm_node.pion@ui")
@@ -398,9 +398,10 @@ fn confirm_facts_card_node(parent : view::View, facts : Array[(String, String)],
         with_top
       }
     }, loc="src/controls/confirm_node.pion@ui")
-    card.radius(.Is(radius), loc="src/controls/confirm_node.pion@ui").alpha(.By(alpha), loc="src/controls/confirm_node.pion@ui") |> ignore
+    let card_corner = look_corner(radius)
+    card.radius(.Is(card_corner), loc="src/controls/confirm_node.pion@ui").alpha(.By(alpha), loc="src/controls/confirm_node.pion@ui") |> ignore
     if !compact {
-      card.min_height(.Is(Some(dialog_card_corner * 2.0)), loc="src/controls/confirm_node.pion@ui") |> ignore
+      card.min_height(.Is(Some(card_corner * 2.0)), loc="src/controls/confirm_node.pion@ui") |> ignore
     }
     dialog_facts_rows_node(loc=loc, card, shown)
   }, loc="src/controls/confirm_node.pion@ui")
@@ -430,9 +431,10 @@ pub fn dialog_facts_card_node(parent : view::View, facts : Array[(String, String
         dialog_facts_card()
       }
     }, loc="src/controls/confirm_node.pion@ui")
-    card.radius(.Is(if small { row_corner } else { dialog_card_corner }), loc="src/controls/confirm_node.pion@ui") |> ignore
+    let card_corner = look_corner(if small { row_corner } else { dialog_card_corner })
+    card.radius(.Is(card_corner), loc="src/controls/confirm_node.pion@ui") |> ignore
     if !small {
-      card.min_height(.Is(Some(dialog_card_corner * 2.0)), loc="src/controls/confirm_node.pion@ui") |> ignore
+      card.min_height(.Is(Some(card_corner * 2.0)), loc="src/controls/confirm_node.pion@ui") |> ignore
     }
     dialog_facts_rows_node(loc=loc, card, shown)
   }, loc="src/controls/confirm_node.pion@ui")
@@ -463,6 +465,7 @@ pub fn dialog_group_node(parent : view::View, rows : (view::View) -> Unit, inset
     .lends(panel_in_lent, PanelIn::{ ..panel_in_of(k), small: false, sides: panel_card_in, words: 0.0 })
     |> ignore
     corner_card_node(k, fn() { look_corner(dialog_card_corner) }, inset=fn() { corner_inset })
+    settings_rows_rule_node(k, corner_inset)
     rows(k)
   }, loc="src/controls/confirm_node.pion@ui")
   |> ignore

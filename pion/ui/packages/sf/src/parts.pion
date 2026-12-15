@@ -540,7 +540,7 @@ fn head_line_drop(v : view::View, size : ui::TextSize, leading? : ui::Leading, h
 /// An untitled dialog's close button (dialog): in its top right corner as far in as makes it concentric with it
 /// (capsule_in), from its outer edges (a layer is laid over the whole of the box, its padding too).
 fn dialog_close_corner() -> ui::Style {
-  let d = paint::capsule_in(dialog_r, dialog_corner_key_side)
+  let d = dialog_corner_key_inset()
   ui::style(mt=room(d), mr=room(d))
 }
 
@@ -553,14 +553,14 @@ fn dialog_close_corner() -> ui::Style {
 /// How far from its padding's end the first row of an untitled or stepped dialog keeps clear of its 36pt close button
 /// (and 8pt gap).
 fn dialog_close_clear() -> Double {
-  paint::capsule_in(dialog_r, dialog_corner_key_side) - dialog_pad + dialog_corner_key_side + 8.0
+  dialog_corner_key_inset() - dialog_pad + dialog_corner_key_side + 8.0
 }
 
 ///|
 /// An untitled dialog's body from under its 36pt close button (no title over it to stand 18 under): what it holds
 /// clear of the button in its corner, pressed where it is drawn (the user, 2026-11-04: 内容让开关闭按钮).
 fn dialog_untitled_top() -> ui::Style {
-  ui::style(pt=room(paint::capsule_in(dialog_r, dialog_corner_key_side) + dialog_corner_key_side - dialog_pad))
+  ui::style(pt=room(dialog_corner_key_inset() + dialog_corner_key_side - dialog_pad))
 }
 
 ///|
@@ -570,7 +570,7 @@ fn dialog_untitled_top() -> ui::Style {
 fn dialog_close_at(drop? : Double) -> ui::Style {
   let drop = match drop { Some(v) => v, None => 0.0 }
 
-  let d = paint::capsule_in(dialog_r, dialog_corner_key_side)
+  let d = dialog_corner_key_inset()
   ui::style(mt=room(d - dialog_pad + drop), mr=room(d - dialog_pad))
 }
 
@@ -580,7 +580,7 @@ fn dialog_close_at(drop? : Double) -> ui::Style {
 fn dialog_back_at(drop? : Double) -> ui::Style {
   let drop = match drop { Some(v) => v, None => 0.0 }
 
-  let d = paint::capsule_in(dialog_r, dialog_corner_key_side)
+  let d = dialog_corner_key_inset()
   ui::style(ml=room(d - panel_words), mt=room(d - dialog_pad + drop))
 }
 
@@ -1314,3 +1314,18 @@ fn coming_mark_box(size : Double) -> ui::Style {
 /// A menu's row at a dialog's foot: a capsule (row_line's there).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: menu_row_capsule
+
+///|
+fn dialog_corner_key_inset() -> Double {
+  if comma_look_now() { 12.0 } else { paint::capsule_in(dialog_r, dialog_corner_key_side) }
+}
+
+///|
+fn dialog_foot_inset() -> Double {
+  if comma_look_now() { dialog_pad } else { paint::capsule_in(dialog_r, button_height()) }
+}
+
+///|
+fn panel_foot_inset() -> Double {
+  if comma_look_now() { panel_pad } else { paint::capsule_in(r_menu, button_height()) }
+}

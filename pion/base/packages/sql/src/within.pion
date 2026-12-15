@@ -55,6 +55,7 @@ fn Sql::rolled_back(self : Sql, preempted_step : Bool = false) -> Unit {
   self.occupied = None
   self.row_caches.clear()
   self.list_caches.clear()
+  self.json_caches.clear()
   if preempted_step { self.end_preempted_step() } else { self.watches.clear() }
 }
 

@@ -40,8 +40,10 @@ fn valid_chrome_target(id : String) -> Bool {
   true
 }
 
+/// A browser screen's id as members name it: a Chrome tab, a Farview tab, or an account's own Chrome's sign-in tab
+/// (`acct-<n>-<target>`, a member's alone: agents' screens are `valid_browser_agent_screen_id`).
 pub fn agent_browser_screen_id(raw : String) -> Option[String] {
-  match browser_screen_segment(raw) { Some(id) if valid_chrome_target(id) || valid_farview_target(id) => Some("browser:"+id); _ => None }
+  match browser_screen_segment(raw) { Some(id) if valid_chrome_target(id) || valid_farview_target(id) || account_screen_parts(id).is_some() => Some("browser:"+id); _ => None }
 }
 
 pub fn ConnectsHandle::agent_browser_screens(self : ConnectsHandle) -> Result[ImmArray[BrowserScreenInfo],String] {

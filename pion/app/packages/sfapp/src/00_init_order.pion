@@ -560,12 +560,6 @@ let history_placed : collections::OrderedMap[String, Bool] = collections::ordere
 // origin: history.mbt:64:1:41:60
 let history_short : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
-// origin: history.mbt:223:1:32:32
-let note_red : ui::TextStyle = ui::text_style(size=.Meta, color=.Danger)
-
-// origin: history.mbt:227:1:34:34
-let note_amber : ui::TextStyle = ui::text_style(size=.Meta, color=.WarnInk)
-
 // origin: history.mbt:232:1:32:32
 let details_label_w : Double = 76.0
 
@@ -1447,7 +1441,7 @@ let init_app : Unit = {
     if sf::layout(w) is sf::Layout::Small {
       open_chat_jobs(src, r)
     } else {
-      sfdesk::open_jobs_pop()
+      sfdesk::side_tab_open(src, r, "jobs")
     }
   }
   // the library's run begun by the app's own reset where one was said by hand since a Tester last began (new_run): that

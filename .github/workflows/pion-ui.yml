@@ -44,6 +44,14 @@ on:
       # what the client core's sync links: a workspace's plugins' registry
       - "pion/plugin_registry/packages/plugin_registry/**"
       - "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json"
+      # (their workspaces' manifests, and what the web build fetches ghostty-vt.wasm with: native.ts and its Node)
+      - "pion/plugin_registry/pion.toml"
+      - "pion/plugin_registry/pion.lock"
+      - "pion/plugin_sdk/pion.toml"
+      - "pion/plugin_sdk/pion.lock"
+      - "scripts/native.ts"
+      - ".node-version"
+      - ".github/actions/node/**"
       # (what the shell reads of each op, held against what both cores send: pion-ui-check's shell-contract-parity)
       - "client/shell/src/**"
       - "bin/stillfail.ps1"
@@ -109,6 +117,7 @@ jobs:
       rules_sched: ${{ steps.plan.outputs.rules_sched }}
       client_core_contract: ${{ steps.plan.outputs.client_core_contract }}
       fullstack: ${{ steps.plan.outputs.fullstack }}
+      web_build: ${{ steps.plan.outputs.web_build }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -131,17 +140,22 @@ jobs:
         run: |
           set -euo pipefail
           emit_all() {
-            for k in ui_check ui_smoke ui_suites host host_win client_core_test rules_sched client_core_contract fullstack; do
+            for k in ui_check ui_smoke ui_suites host host_win client_core_test rules_sched client_core_contract fullstack web_build; do
               echo "$k=true"
             done
           }
           validate_plan() {
             local out="$1"
-            local n9 n8 uniq
+            local n10 n9 n8 uniq total
+            n10="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|rules_sched|client_core_contract|fullstack|web_build)=(true|false)' || true)"
             n9="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|rules_sched|client_core_contract|fullstack)=(true|false)' || true)"
             n8="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|client_core_contract|fullstack)=(true|false)' || true)"
-            uniq="$(printf '%s\n' "$out" | cut -d= -f1 | sort -u | wc -l)"
-            { [ "$n9" = 9 ] && [ "$uniq" = 9 ]; } || { [ "$n8" = 8 ] && [ "$uniq" = 8 ]; }
+            uniq="$(printf '%s\n' "$out" | cut -d= -f1 | sort -u | wc -l | tr -d ' ')"
+            total="$(printf '%s\n' "$out" | wc -l | tr -d ' ')"
+            # (every line one of the outputs, each named once: a repeated or extra line fails, whatever it says)
+            { [ "$total" = 10 ] && [ "$n10" = 10 ] && [ "$uniq" = 10 ]; } ||
+              { [ "$total" = 9 ] && [ "$n9" = 9 ] && [ "$uniq" = 9 ]; } ||
+              { [ "$total" = 8 ] && [ "$n8" = 8 ] && [ "$uniq" = 8 ]; }
           }
           if [ "${GITHUB_EVENT_NAME:-}" = "schedule" ]; then
             plan_out=""
@@ -172,7 +186,11 @@ jobs:
               exit 0
             fi
             count="$(python3 -c 'import sys; data = sys.stdin.buffer.read(); print(sum(1 for x in data.split(b"\0") if x))' < "$changed_file")"
-            plan_out="$(python3 pion/app/scripts/ci_plan_pion_ui.py --event merge_group --nul < "$changed_file")"
+            if ! plan_out="$(python3 pion/app/scripts/ci_plan_pion_ui.py --event merge_group --nul < "$changed_file")" ||
+              ! validate_plan "$plan_out"; then
+              echo "::warning::merge_group plan failed or said other than its outputs once each; failing open to full pion-ui run"
+              plan_out="$(emit_all)"
+            fi
             printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
             echo "Plan mode: merge_group ($base..HEAD, $count files): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
             exit 0
@@ -195,7 +213,7 @@ jobs:
               echo "::warning::main plan failed; failing open to full pion-ui run"
               plan_out=""
             fi
-            # (exactly the nine outputs — or eight from a legacy planner — each true or false, or all run)
+            # (exactly the ten outputs — or nine or eight from a legacy planner — each true or false, or all run)
             if ! validate_plan "$plan_out"; then
               plan_out="$(emit_all)"
             fi
@@ -220,7 +238,11 @@ jobs:
             exit 0
           fi
           count="$(python3 -c 'import sys; data = sys.stdin.buffer.read(); print(sum(1 for x in data.split(b"\0") if x))' < "$changed_file")"
-          plan_out="$(python3 pion/app/scripts/ci_plan_pion_ui.py --event "$GITHUB_EVENT_NAME" --nul < "$changed_file")"
+          if ! plan_out="$(python3 pion/app/scripts/ci_plan_pion_ui.py --event "$GITHUB_EVENT_NAME" --nul < "$changed_file")" ||
+            ! validate_plan "$plan_out"; then
+            echo "::warning::branch plan failed or said other than its outputs once each; failing open to full pion-ui run"
+            plan_out="$(emit_all)"
+          fi
           printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
           echo "Plan mode: ${GITHUB_EVENT_NAME:-branch} ($base..HEAD, $count files): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
 
@@ -560,7 +582,7 @@ jobs:
           PID_PY_PLAN=$!
           python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_android_java.log" 2>&1 &
           PID_PY_JAVA=$!
-          ( set -e; python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py; python3 pion/app/scripts/test_check_shell_syntax.py ) > "$RUNNER_TEMP/py_git.log" 2>&1 &
+          ( set -e; python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py; python3 pion/app/scripts/test_check_shell_syntax.py; python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py ) > "$RUNNER_TEMP/py_git.log" 2>&1 &
           PID_PY_GIT=$!
           RC_CHECK=0
           { "$PIONC" check --json pion/ui > "$RUNNER_TEMP/check_ui.json" && "$PIONC" check --json pion/app > "$RUNNER_TEMP/check_app.json"; } || RC_CHECK=$?
@@ -848,7 +870,7 @@ jobs:
 
   pion-app-web-build:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && (needs.plan.outputs.web_build == 'true' || (needs.plan.outputs.web_build == '' && needs.plan.outputs.ui_suites == 'true')))) }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
@@ -1001,6 +1023,7 @@ jobs:
             pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
 
       - name: Build the stillfail_web wasm32 bundle and run test-stillfail-web.mjs
+        id: build
         run: |
           set -euo pipefail
           "$PIONC" fetch pion/app >/dev/null
@@ -1024,6 +1047,33 @@ jobs:
               printf '%-24s raw %10d  gz9 %10d  br11 %10s\n' "$f" "$(wc -c < "$f")" "$(gzip -9 -c "$f" | wc -c)" "$br"
             done )
           echo "Phase build-stillfail.sh web: $((T1 - T0))s, test-stillfail-web.mjs: $((T2 - T1))s"
+          if [ "${{ github.event_name }}" = "merge_group" ]; then
+            left=$(( JOB_END - $(date +%s) ))
+            if [ "$left" -ge 20 ]; then
+              tree_id="$(git rev-parse 'HEAD^{tree}')"
+              python3 pion/app/scripts/ci_mq_artifact.py pack \
+                --kind web \
+                --tree-id "$tree_id" \
+                --pion-sha "${{ steps.pin.outputs.pion_sha }}" \
+                --src-dir "$RUNNER_TEMP/web" \
+                --out-dir "$RUNNER_TEMP/mq-web-pack" \
+                --github-output "$GITHUB_OUTPUT"
+              echo "mq_upload=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "Skipping merge_group web artifact upload (${left}s left, 20s reserve required)"
+            fi
+          fi
+
+      - name: Upload merge_group Web build artifact
+        if: github.event_name == 'merge_group' && steps.build.outputs.mq_upload == 'true'
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: ${{ steps.build.outputs.artifact_name }}
+          path: ${{ runner.temp }}/mq-web-pack
+          retention-days: 1
+          compression-level: 1
 
       - name: Check web cache save budget (main / workflow_dispatch)
         id: save-budget
@@ -1837,6 +1887,7 @@ jobs:
             --include-file open_whole_wbtest_test.pion \
             --include-file press_waits_wbtest_test.pion \
             --include-file preview_tree_wbtest_test.pion \
+            --include-file viewer_flight_wbtest_test.pion \
             --include-file panel_node_wbtest_test.pion \
             --include-file row_swipe_refused_wbtest_test.pion \
             --include-file reader_layout_wbtest_test.pion \
@@ -1945,8 +1996,8 @@ jobs:
           restore-keys: |
             pion-ui-git-v8-
 
-      # (sfapp_pages_test's motion gates, then sfreplay_flows': one VM, so the second builds only what the first did not;
-      # neither saves a CAS, the pages tests' slot is the closer of the two)
+      # (sfapp_pages_test's motion gates alone, saving no CAS: the pages tests' slot is the closest; sfreplay_flows' motion
+      # gates run in pion-app-realsize, whose sfapp_realsize builds the same app packages they link)
       - name: Restore Pion CAS
         uses: actions/cache/restore@v6
         with:
@@ -1986,46 +2037,6 @@ jobs:
             --include-file-substr viewer_outer_test \
             --chunk-size 4 --jobs 4
           echo "Phase sfapp_pages_test motion (60+120fps, 1/1): $(( $(date +%s) - T0 ))s"
-
-      - name: Run sfreplay_flows graduated motion judge at 60 & 120 fps (1/1)
-        env:
-          MBUI_TEST_MOTION: "judge"
-        run: |
-          set -euo pipefail
-          export MBUI_APP_MOD="$PWD/pion/app"
-          "$PIONC" fetch pion/app >/dev/null
-          T0="$(date +%s)"
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
-            --shard 1/1 \
-            --fps 60,120 \
-            --weights-file pion/app/scripts/replay-motion-weights.json \
-            --include-file bar_going_down_test.pion \
-            --include-file drive_lend_test.pion \
-            --include-file glass_test.pion \
-            --include-file new_chat_test.pion \
-            --include-file open_link_test.pion \
-            --include-file paste_long_test.pion \
-            --include-file places_test.pion \
-            --include-file quote_test.pion \
-            --include-file wide_switcher_test.pion \
-            --include-file settings_vault_item_test.pion \
-            --include-file send_card_paced_test.pion \
-            --include-file send_text_test.pion \
-            --include-file service_page_test.pion \
-            --include-file settings_run_settings_test.pion \
-            --include-file settings_station_mark_test.pion \
-            --include-file share_new_chat_test.pion \
-            --include-file sheet_drag_test.pion \
-            --include-file sheets_sinking_test.pion \
-            --include-file station_rename_test.pion \
-            --include-file tapes_test.pion \
-            --include-file video_frames_test.pion \
-            --include-file viewer_test.pion \
-            --include-file wide_new_chat_test.pion \
-            --include-file wide_places_test.pion \
-            --chunk-size 1 --jobs 4
-          echo "Phase sfreplay_flows motion 60+120fps (1/1): $(( $(date +%s) - T0 ))s"
-
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -2178,8 +2189,13 @@ jobs:
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
           rem=$(( ${JOB_END:-0} - $(date +%s) ))
-          echo "Remaining budget before CAS save: ${rem}s"
-          if [ "$rem" -ge 25 ]; then
+          # (the sfreplay_flows motion gates still run after the save, except on the cache-warm schedule: keep their ~60 s too)
+          min_rem=85
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            min_rem=25
+          fi
+          echo "Remaining budget before CAS save: ${rem}s (need >= ${min_rem}s)"
+          if [ "$rem" -ge "$min_rem" ]; then
             # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
             # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
             rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
@@ -2202,6 +2218,47 @@ jobs:
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-realsize-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+
+      # (after the save: its tests' objects stay out of the realsize slot; pack-ci drops SSA, test binaries and links,
+      # keeping the native objects this job used within PION_CACHE_MAX_MB, so the app packages sfapp_realsize built are reused here)
+      - name: Run sfreplay_flows graduated motion judge at 60 & 120 fps (1/1)
+        if: github.event_name != 'schedule'
+        env:
+          MBUI_TEST_MOTION: "judge"
+        run: |
+          set -euo pipefail
+          export MBUI_APP_MOD="$PWD/pion/app"
+          T0="$(date +%s)"
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
+            --shard 1/1 \
+            --fps 60,120 \
+            --weights-file pion/app/scripts/replay-motion-weights.json \
+            --include-file bar_going_down_test.pion \
+            --include-file drive_lend_test.pion \
+            --include-file glass_test.pion \
+            --include-file new_chat_test.pion \
+            --include-file open_link_test.pion \
+            --include-file paste_long_test.pion \
+            --include-file places_test.pion \
+            --include-file quote_test.pion \
+            --include-file wide_switcher_test.pion \
+            --include-file settings_vault_item_test.pion \
+            --include-file send_card_paced_test.pion \
+            --include-file send_text_test.pion \
+            --include-file service_page_test.pion \
+            --include-file settings_run_settings_test.pion \
+            --include-file settings_station_mark_test.pion \
+            --include-file share_new_chat_test.pion \
+            --include-file sheet_drag_test.pion \
+            --include-file sheets_sinking_test.pion \
+            --include-file station_rename_test.pion \
+            --include-file tapes_test.pion \
+            --include-file video_frames_test.pion \
+            --include-file viewer_test.pion \
+            --include-file wide_new_chat_test.pion \
+            --include-file wide_places_test.pion \
+            --chunk-size 1 --jobs 4
+          echo "Phase sfreplay_flows motion 60+120fps (1/1): $(( $(date +%s) - T0 ))s"
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -2635,15 +2692,6 @@ jobs:
             fi
           done
 
-      # Share preview.yml's warm mbui-linux-x64 .deb cache so GTK4/libsoup/epoxy install offline
-      # in ~9s (with force-unsafe-io/nodoc and mirror failover on cold runs) instead of hitting
-      # Ubuntu mirrors on the 3-minute critical path (46925703015, 46946216974, 46947930386).
-      - name: Install Linux host headers (GTK4/libsoup/epoxy)
-        uses: ./.github/actions/apt
-        with:
-          name: mbui-linux-x64
-          packages: libgtk-4-dev libepoxy-dev libsoup-3.0-dev libsecret-1-dev clang
-
       - name: Configure toolchain & start Android arm64 gate
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
@@ -2673,7 +2721,7 @@ jobs:
             rm -rf "$PION_SRC"
             echo "pionc toolchain built in $(( $(date +%s) - T_B0 ))s"
           fi
-          # The two independent Android gates run in parallel in the background beside the Linux builds:
+          # The two independent Android gates run in parallel in the background beside the apt install and Linux builds:
           # (1) Native arm64 staticlib + JNI link gate (`scripts/check-native-host.sh android`), and
           # (2) Android Java + manifest + resource + apk.lock compile gate (`scripts/check-android-java.py`,
           #     staging via `ANDROID_PION_STAGE_ONLY=1 android-pion.sh` for the Pion core on variant=beta).
@@ -2695,7 +2743,17 @@ jobs:
           echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
           "$PREFIX/bin/pionc" --version
 
+      # Share preview.yml's warm mbui-linux-x64 .deb cache so GTK4/libsoup/epoxy install offline
+      # in ~9s (with force-unsafe-io/nodoc and mirror failover on cold runs) instead of hitting
+      # Ubuntu mirrors on the 3-minute critical path (46925703015, 46946216974, 46947930386).
+      - name: Install Linux host headers (GTK4/libsoup/epoxy)
+        uses: ./.github/actions/apt
+        with:
+          name: mbui-linux-x64
+          packages: libgtk-4-dev libepoxy-dev libsoup-3.0-dev libsecret-1-dev clang
+
       - name: Build Linux sffilm executable & stillfail_host staticlib, and the Android arm64 host (Pion + C host codegen gate)
+        id: build
         run: |
           set -euo pipefail
           TF0="$(date +%s)"
@@ -2728,26 +2786,86 @@ jobs:
           LIBRARY_PATH="$RUNNER_TEMP" MBUI_READONLY=1 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
           LIBRARY_PATH="$RUNNER_TEMP" MBUI_READONLY=0 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
           echo "OK: verified sffilm_linux link, libstillfail_host_linux.a symbols, and Linux stillfail_host MBUI_READONLY=1/0 tests"
-          # The Linux app's link (pion/app/scripts/linux.sh): the Pion core's library made a program by the app's own
-          # link, scripts/link-stillfail.sh (its system libraries read from the packages' [link.linux]), over the
-          # shell's stub: no symbol left unresolved, and nothing of Hermes in it.
-          TL0="$(date +%s)"
+          # The Linux app's link (pion/app/scripts/linux.sh) and the app's terminals end to end (check-terminal.sh)
+          # use disjoint work dirs; resolve libghostty-vt once and run both in parallel.
+          GVT_DIR="$(node scripts/native.ts path ghostty-vt linux-x64 | tr -d '\r')"
           mkdir -p "$RUNNER_TEMP/ui-link"
-          STILLFAIL_CORE=pion STILLFAIL_UI_WORK="$RUNNER_TEMP/ui-link" \
-            sh pion/app/scripts/link-stillfail.sh linux "$RUNNER_TEMP/ui-link/stillfail" -L"$RUNNER_TEMP" -lstillfail_shell
-          sh pion/app/scripts/check-zero-hermes.sh linux "$RUNNER_TEMP/ui-link" "$RUNNER_TEMP/ui-link/stillfail"
-          echo "Phase STILLFAIL_CORE=pion Linux link: $(( $(date +%s) - TL0 ))s"
-          # The app's terminals end to end: terminal_ghostty.c over libghostty-vt, reached through invar's compat
-          # bridges as Pion's calls reach it (the links above hold each program to its terminal_ghostty.c).
-          TG0="$(date +%s)"
-          sh pion/app/scripts/check-terminal.sh
-          echo "Phase terminals (libghostty-vt): $(( $(date +%s) - TG0 ))s"
+          (
+            set -euo pipefail
+            TL0="$(date +%s)"
+            STILLFAIL_CORE=pion STILLFAIL_UI_WORK="$RUNNER_TEMP/ui-link" STILLFAIL_GHOSTTY_VT_DIR="$GVT_DIR" \
+              sh pion/app/scripts/link-stillfail.sh linux "$RUNNER_TEMP/ui-link/stillfail" -L"$RUNNER_TEMP" -lstillfail_shell
+            sh pion/app/scripts/check-zero-hermes.sh linux "$RUNNER_TEMP/ui-link" "$RUNNER_TEMP/ui-link/stillfail"
+            echo "Phase STILLFAIL_CORE=pion Linux link: $(( $(date +%s) - TL0 ))s"
+          ) &
+          PID_LINK=$!
+          (
+            set -euo pipefail
+            TG0="$(date +%s)"
+            STILLFAIL_GHOSTTY_VT_DIR="$GVT_DIR" sh pion/app/scripts/check-terminal.sh
+            echo "Phase terminals (libghostty-vt): $(( $(date +%s) - TG0 ))s"
+          ) &
+          PID_TERM=$!
+          RC_LINK=0; RC_TERM=0
+          wait "$PID_LINK" || RC_LINK=$?
+          wait "$PID_TERM" || RC_TERM=$?
+          test "$RC_LINK" -eq 0
+          test "$RC_TERM" -eq 0
           # The two Android gates started in parallel with the toolchain step.
           while [ ! -f "$RUNNER_TEMP/android-native.rc" ] || [ ! -f "$RUNNER_TEMP/android-java.rc" ]; do sleep 1; done
           cat "$RUNNER_TEMP/android-native.log"
           cat "$RUNNER_TEMP/android-java.log"
           test "$(cat "$RUNNER_TEMP/android-native.rc" 2>/dev/null || echo 1)" -eq 0
           test "$(cat "$RUNNER_TEMP/android-java.rc" 2>/dev/null || echo 1)" -eq 0
+          if { [ "${{ github.event_name }}" = "merge_group" ] || [ "${{ github.event_name }}" = "pull_request" ]; } && [ -s "$RUNNER_TEMP/ui-link/libstillfail_linux.a" ] && [ -s "$RUNNER_TEMP/ui-link/pion_rt.o" ]; then
+            rm -rf "$RUNNER_TEMP/mq-linux-x64-src" "$RUNNER_TEMP/mq-linux-x64-pack" "$RUNNER_TEMP/ui-prebuilt-verify"
+            mkdir -p "$RUNNER_TEMP/mq-linux-x64-src" "$RUNNER_TEMP/ui-prebuilt-verify"
+            cp "$RUNNER_TEMP/ui-link/libstillfail_linux.a" "$RUNNER_TEMP/mq-linux-x64-src/libstillfail_linux.a"
+            cp "$RUNNER_TEMP/ui-link/pion_rt.o" "$RUNNER_TEMP/mq-linux-x64-src/pion_rt.o"
+            STILLFAIL_CORE=pion STILLFAIL_UI_WORK="$RUNNER_TEMP/ui-link" \
+              sh pion/app/scripts/link-stillfail.sh --export-prebuilt-meta linux "$RUNNER_TEMP/mq-linux-x64-src"
+            # End-to-end self-verify: link strictly from exported prebuilt dir with PIONC disabled
+            # so any missing header, object, or search path fails in PR CI before touching main.
+            STILLFAIL_CORE=pion \
+              STILLFAIL_UI_WORK="$RUNNER_TEMP/ui-prebuilt-verify" \
+              STILLFAIL_PREBUILT_LIB="$RUNNER_TEMP/mq-linux-x64-src/libstillfail_linux.a" \
+              STILLFAIL_PREBUILT_RT="$RUNNER_TEMP/mq-linux-x64-src/pion_rt.o" \
+              STILLFAIL_PREBUILT_DIR="$RUNNER_TEMP/mq-linux-x64-src" \
+              PIONC=/nonexistent-pionc \
+              sh pion/app/scripts/link-stillfail.sh linux "$RUNNER_TEMP/ui-prebuilt-verify/stillfail" -L"$RUNNER_TEMP" -lstillfail_shell
+            test -s "$RUNNER_TEMP/ui-prebuilt-verify/stillfail"
+            file "$RUNNER_TEMP/ui-prebuilt-verify/stillfail" | grep -E 'ELF 64-bit.*x86-64'
+            sh pion/app/scripts/check-zero-hermes.sh linux "$RUNNER_TEMP/ui-prebuilt-verify" "$RUNNER_TEMP/ui-prebuilt-verify/stillfail"
+            rm -rf "$RUNNER_TEMP/ui-prebuilt-verify"
+            echo "OK: exported and verified Linux x64 prebuilt host link (zero pionc invocations)"
+            if [ "${{ github.event_name }}" = "merge_group" ]; then
+              left=$(( JOB_END - $(date +%s) ))
+              if [ "$left" -ge 20 ]; then
+                tree_id="$(git rev-parse 'HEAD^{tree}')"
+                python3 pion/app/scripts/ci_mq_artifact.py pack \
+                  --kind linux-x64 \
+                  --tree-id "$tree_id" \
+                  --pion-sha "${{ steps.pin.outputs.pion_sha }}" \
+                  --src-dir "$RUNNER_TEMP/mq-linux-x64-src" \
+                  --out-dir "$RUNNER_TEMP/mq-linux-x64-pack" \
+                  --github-output "$GITHUB_OUTPUT"
+                echo "mq_upload=true" >> "$GITHUB_OUTPUT"
+              else
+                echo "Skipping merge_group linux-x64 artifact upload (${left}s left, 20s reserve required)"
+              fi
+            fi
+          fi
+
+      - name: Upload merge_group Linux x64 prebuilt host artifact
+        if: github.event_name == 'merge_group' && steps.build.outputs.mq_upload == 'true'
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: ${{ steps.build.outputs.artifact_name }}
+          path: ${{ runner.temp }}/mq-linux-x64-pack
+          retention-days: 1
+          compression-level: 1
 
       - name: Check host-build cache save budget (main / workflow_dispatch)
         id: save-budget
@@ -3055,6 +3173,9 @@ jobs:
           # (the Windows x64 native C tests run beside pion-app-host-windows-arm64's build, which has the time to spare:
           # this job's x64 build takes the runner's 4 cores alone)
           export CC=clang CXX=clang++ AR=llvm-ar PIONC_JOBS=4
+          if [ "${{ github.event_name }}" = "merge_group" ] || [ "${{ github.event_name }}" = "pull_request" ]; then
+            export STILLFAIL_EXPORT_PREBUILT_DIR="$RUNNER_TEMP/mq-win-x64-src"
+          fi
           RC_HOST=0
           timeout "$(LEFT)" sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows" || RC_HOST=$?
           # (check-native-host.sh windows links the Pion core's library whole, as win.sh's link-stillfail.sh does, over the
@@ -3064,6 +3185,33 @@ jobs:
             exit 1
           fi
           echo "Phase Windows x64 gate: $(( $(date +%s) - T0 ))s"
+          if [ "${{ github.event_name }}" = "merge_group" ] && [ -d "$RUNNER_TEMP/mq-win-x64-src" ]; then
+            left=$(( JOB_START_EPOCH + 174 - $(date +%s) ))
+            if [ "$left" -ge 20 ]; then
+              tree_id="$(git rev-parse 'HEAD^{tree}')"
+              python3 pion/app/scripts/ci_mq_artifact.py pack \
+                --kind win-x64 \
+                --tree-id "$tree_id" \
+                --pion-sha "${{ steps.pin.outputs.pion_sha }}" \
+                --src-dir "$RUNNER_TEMP/mq-win-x64-src" \
+                --out-dir "$RUNNER_TEMP/mq-win-x64-pack" \
+                --github-output "$GITHUB_OUTPUT"
+              echo "mq_upload=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "Skipping merge_group win-x64 artifact upload (${left}s left, 20s reserve required)"
+            fi
+          fi
+
+      - name: Upload merge_group Windows x64 prebuilt host artifact
+        if: github.event_name == 'merge_group' && steps.build.outputs.mq_upload == 'true'
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: ${{ steps.build.outputs.artifact_name }}
+          path: ${{ runner.temp }}/mq-win-x64-pack
+          retention-days: 1
+          compression-level: 1
 
       - name: Check time budget and prune CAS before saving
         id: save-budget
@@ -3392,6 +3540,9 @@ jobs:
           fi
           echo "CAS deadline: ${DEADLINE}s (warm=${CAS_WARM}, matched=${CAS_MATCHED:-none})"
           LEFT() { l=$(( JOB_START_EPOCH + DEADLINE - $(date +%s) )); [ "$l" -gt 0 ] || { echo "out of the job's time" >&2; l=1; }; echo "$l"; }
+          if [ "${{ github.event_name }}" = "merge_group" ] || [ "${{ github.event_name }}" = "pull_request" ]; then
+            export STILLFAIL_EXPORT_PREBUILT_DIR="$RUNNER_TEMP/mq-win-arm64-src"
+          fi
           RC_HOST=0
           timeout "$(LEFT)" sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows-arm64" || RC_HOST=$?
           RC_NATIVE_TESTS=0
@@ -3407,6 +3558,33 @@ jobs:
             exit 1
           fi
           echo "Phase Windows ARM64 gate: $(( $(date +%s) - T0 ))s"
+          if [ "${{ github.event_name }}" = "merge_group" ] && [ -d "$RUNNER_TEMP/mq-win-arm64-src" ]; then
+            left=$(( JOB_START_EPOCH + 174 - $(date +%s) ))
+            if [ "$left" -ge 20 ]; then
+              tree_id="$(git rev-parse 'HEAD^{tree}')"
+              python3 pion/app/scripts/ci_mq_artifact.py pack \
+                --kind win-arm64 \
+                --tree-id "$tree_id" \
+                --pion-sha "${{ steps.pin.outputs.pion_sha }}" \
+                --src-dir "$RUNNER_TEMP/mq-win-arm64-src" \
+                --out-dir "$RUNNER_TEMP/mq-win-arm64-pack" \
+                --github-output "$GITHUB_OUTPUT"
+              echo "mq_upload=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "Skipping merge_group win-arm64 artifact upload (${left}s left, 20s reserve required)"
+            fi
+          fi
+
+      - name: Upload merge_group Windows ARM64 prebuilt host artifact
+        if: github.event_name == 'merge_group' && steps.build.outputs.mq_upload == 'true'
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: ${{ steps.build.outputs.artifact_name }}
+          path: ${{ runner.temp }}/mq-win-arm64-pack
+          retention-days: 1
+          compression-level: 1
 
       - name: Check time budget and prune CAS before saving
         id: save-budget
@@ -3515,7 +3693,7 @@ jobs:
             pion/base
             pion/rules
             pion/plugin_sdk/packages/plugin_proto
-            # (the app's packages: check-structure.mjs's rule 6 holds what it ships to ask what pc-scale-gate holds)
+            # (the app's packages: check-structure.mjs's rule 6 holds what it ships to ask what core_gate pc-scale holds)
             pion/app/packages
             pion/app/scripts
             client/i18n
@@ -3745,10 +3923,6 @@ jobs:
             /^members = \[$/ { print "  \"packages/core_runtime\","; members++ }
             END { if (members != 1) exit 1 }
           ' pion/client-core/pion.toml > "$test_root/pion/client-core/pion.toml"
-          # (a copy of that workspace for the budget suite's cold runtime, which adds a test entry to its core_runtime:
-          # built from the same places as parity_cli, it takes the same `--release` objects from the CAS)
-          mkdir "$test_root/cold-runtime-fixture"
-          cp -a "$test_root/pion" "$test_root/cold-runtime-fixture/"
           (
             set -euo pipefail
             lane_begin native
@@ -3776,6 +3950,8 @@ jobs:
               cd "$test_root"
               TIMEFORMAT="parity_cli release build: %3R s"
               time "$PIONC" build --release -o "$PION_PARITY_BIN" pion/client-core/packages/parity_cli
+              TIMEFORMAT="core_gate release build: %3R s"
+              time "$PIONC" build --release -o "$RUNNER_TEMP/core_gate" pion/client-core/packages/core_gate
             )
             # Older suite helpers ask pionc to build parity_cli into their own temp directories.
             # Give each helper a copy of the release binary. Forward the runtime fixture build as usual.
@@ -3791,20 +3967,34 @@ jobs:
           fi
           SH
             chmod +x "$RUNNER_TEMP/pionc-parity"
-            # (the store's plans and its reads at 1× and 3× the workspace, counted: KNOWN_* and GROWS only fall;
-            # split into separate files so the wire budgets run in parallel; what the hot steps allocate over the
-            # real-size pages, counted by the profiling runtime: ALLOC_BUDGET only falls. The live contract job runs
-            # the 3-scale view work and the account and station scale gate off these four CPUs)
+            # (what the hot steps allocate over the real-size pages, counted by the profiling runtime: ALLOC_BUDGET only
+            # falls; the wire budgets in their own file so they run in parallel. The live contract job runs the 3-scale
+            # view work and the account and station scale gate off these four CPUs)
             [ -z "${CORE_TEST_NODE_TMP:-}" ] || export TMPDIR="$CORE_TEST_NODE_TMP"
             echo "node tests' TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp} ($(df -Pk "${TMPDIR:-/tmp}" 2>/dev/null | awk 'NR == 2 { print $4 }') KB free)"
+            # (the store's plans and its reads at 1× and 3× the workspace, counted on the system's SQLite: KNOWN_* and
+            # GROWS only fall. Beside the Node suites, its own log, waited for after them)
+            (
+              TIMEFORMAT="core_gate perf: %3R s"
+              time "$RUNNER_TEMP/core_gate" perf "$PWD"
+            ) > "$RUNNER_TEMP/core_gate_perf.log" 2>&1 &
+            PID_PERF=$!
+            (
+              TIMEFORMAT="core_gate budgets-a: %3R s"
+              time "$RUNNER_TEMP/core_gate" budgets-a "$PWD"
+            ) > "$RUNNER_TEMP/core_gate_budgets_a.log" 2>&1 &
+            PID_BUDGETS_A=$!
+            RC_NATIVE_SUITES=0
             PIONC="$RUNNER_TEMP/pionc-parity" \
-              PION_COLD_RUNTIME_WORKSPACE="$test_root/cold-runtime-fixture" \
               node --test --test-concurrency=3 \
               --test-reporter=spec --test-reporter-destination=stdout \
               --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/native.tap" \
-              pion/client-core/test/core-perf-gate.test.mjs \
               pion/client-core/test/core-alloc-gate.test.mjs \
-              pion/client-core/test/parity-b6d2-budgets.test.mjs
+              pion/client-core/test/parity-b6d2-budgets.test.mjs || RC_NATIVE_SUITES=$?
+            wait "$PID_PERF" || { RC_NATIVE_SUITES=$?; echo "core_gate perf failed"; }
+            wait "$PID_BUDGETS_A" || { RC_NATIVE_SUITES=$?; echo "core_gate budgets-a failed"; }
+            cat "$RUNNER_TEMP/core_gate_perf.log" "$RUNNER_TEMP/core_gate_budgets_a.log"
+            exit "$RC_NATIVE_SUITES"
           ) > "$RUNNER_TEMP/native.log" 2>&1 &
           PID_NATIVE=$!
           # (each part is a subshell of its own in the background, waited on below: one tested by `||` would run with
@@ -3846,7 +4036,7 @@ jobs:
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -ge 7 ]; then
             # `pionc cache pack-ci`: keeps test binaries and their metadata, and ssa/'s .syms sidecars (about 5 MB, which
-            # alloc_gate here and parity_cli in the contract job need to reuse cached objects with --profile); drops the
+            # alloc_gate here and core_gate in the contract job need to reuse cached objects with --profile); drops the
             # rest of ssa/ and killed runs' temporaries (pins/, ssa_tmp/, ws_stage/, `*.tmp.*`: about 190 MB a cut run),
             # adopting finished unindexed objects; never ~/.cache/pion/git (--git-dir names no directory). A run that
             # passed keeps only the rows it used, so older commits' objects stop piling up; a failed or cut one keeps
@@ -4084,20 +4274,20 @@ jobs:
         run: |
           set -euo pipefail
           T0="$(date +%s)"
-          # Build one parity_cli for both lanes beside the live contract (no packages installed: none of it needs any).
+          # Build one core_gate for both lanes beside the live contract (no packages installed: none of it needs any).
           # One lane runs the 3-scale view work, then the account and station scale gate; the other the app's
           # recordings replayed (sfreplay-audit) and the vectors.
           (
             set -euo pipefail
             T1="$(date +%s)"
-            "$PIONC" build --release -o "$RUNNER_TEMP/parity_cli" pion/client-core/packages/parity_cli
-            export PION_PARITY_BIN="$RUNNER_TEMP/parity_cli"
-            echo "parity_cli: $(( $(date +%s) - T1 ))s"
+            "$PIONC" build --release -o "$RUNNER_TEMP/core_gate" pion/client-core/packages/core_gate
+            export PION_CORE_GATE_BIN="$RUNNER_TEMP/core_gate"
+            echo "core_gate: $(( $(date +%s) - T1 ))s"
             (
               set -euo pipefail
               # (the client core's own packages the web runs, each alone to wasm32, as `pion/client-core/AGENTS.md` asks:
               # here, where every change to them runs on a pull request, and pion-ui-check keeps the app's core and pion/ui.
-              # Beside the Node tests below, which need no pionc, and waited for before the scale gate's own build)
+              # Beside view-work, and waited for before the scale gate's own build)
               (
                 set -euo pipefail
                 TW="$(date +%s)"
@@ -4111,9 +4301,9 @@ jobs:
               # (a test that fails first still lets the wasm32 builds end, so wasm.log below says all of theirs)
               trap 'wait "$PID_WASM" 2>/dev/null || true' EXIT
               # (the 3-scale view-work, moved here from pion-client-core-test's native lane, whose four CPUs its builds
-              # and other gates fill: on this release parity_cli)
+              # and other gates fill: on this release core_gate)
               T5="$(date +%s)"
-              node --test pion/client-core/test/parity-view-work-3scale.test.mjs
+              "$RUNNER_TEMP/core_gate" view-work "$PWD"
               echo "3-scale view work: $(( $(date +%s) - T5 ))s"
               # (the scale gate's --profile=alloc build starts only once the wasm32 builds ended; a failed one still
               # lets the gate run and say how it ended, and fails this lane after it)
@@ -4121,8 +4311,8 @@ jobs:
               wait "$PID_WASM" || RC_WASM=$?
               trap - EXIT
               echo "client-core wasm32 ended: $RC_WASM"
-              # The scale gate starts its own workers. Run it last, with the same parity_cli and the pinned
-              # pionc for --profile=alloc. Only this gate uses a private TMPDIR here.
+              env -u PION_RT_LIB "$PIONC" build --release --profile=alloc -o "$RUNNER_TEMP/core_gate_alloc" pion/client-core/packages/core_gate
+              export PION_CORE_GATE_ALLOC_BIN="$RUNNER_TEMP/core_gate_alloc"
               scale_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
               if [ -n "$scale_tmp" ]; then
                 trap 'rm -rf "$scale_tmp" 2>/dev/null || true' EXIT
@@ -4130,7 +4320,7 @@ jobs:
               fi
               echo "Scale gate TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp}"
               TIMEFORMAT="Account and station scale gate: %3R s"
-              time node --test pion/client-core/test/pc-scale-gate.test.mjs
+              time "$RUNNER_TEMP/core_gate" pc-scale "$PWD"
               [ "$RC_WASM" -eq 0 ] || { echo "client-core wasm32 failed ($RC_WASM): wasm.log"; exit "$RC_WASM"; }
             ) > "$RUNNER_TEMP/stateful.log" 2>&1 &
             PID_STATEFUL=$!

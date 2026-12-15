@@ -2,7 +2,7 @@
 // (`sqlite_shell`): shown, a chat opened (its return place, `openChat`) and a draft pending commit nothing, read at once
 // on the core's own handle and durable once the batch commits; hidden, the app's one commit (`core_runtime`'s
 // `dispatch.pion`) takes them all; a batch lost puts the prefs and the draft back as the disk has them and saves the
-// draft again; `prefs.set`, `persist_draft` and the core stopping commit at once.
+// draft again; `persist_draft` and the core stopping commit at once (`prefs.set`: `prefs_and_take_soon_test.pion`).
 
 import "base_codec"
 import "effect"
@@ -223,13 +223,9 @@ test "a batch lost puts the return place and the draft back as the disk has them
   r.s.dispose()
 }
 
-test "prefs.set, persist_draft and the core stopping commit at once" {
+test "persist_draft and the core stopping commit at once" {
   let r = fst_rig("fst-now")
   let core = r.core
-  fst_pending(core, "heard:fsn")
-  let from = r.s.ran.length()
-  let _ = core.handle_wire("{\"id\":20,\"call\":\"prefs.set\",\"params\":{\"archiveHint\":\"off\"}}")
-  fst_must(fst_commits(r.s, from, true) >= 1 && !core.db.has_soon_open(), "prefs.set: committed")
   // persist_draft
   fst_pending(core, "heard:fsn2")
   let _ = core.handle_wire("{\"id\":21,\"call\":\"draft.put\",\"params\":{\"station\":\"" + DL_ST + "\",\"chat\":\"k7\",\"value\":{\"text\":\"kept-now\"}}}")

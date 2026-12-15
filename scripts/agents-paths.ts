@@ -27,7 +27,7 @@ const OVER: Record<string, number> = {
   "pion/station-main/AGENTS.md": 18_899,
   "station/src/agents/AGENTS.md": 19_278,
   "station/src/move/AGENTS.md": 17_033,
-  "station/src/replica/AGENTS.md": 18_947,
+  "station/src/replica/AGENTS.md": 18_941,
   "station/src/sessions/AGENTS.md": 18_861,
 };
 

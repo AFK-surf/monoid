@@ -75,6 +75,26 @@ pub fn ComposerManager::flush_draft_saves_soon(self : ComposerManager, rt : effe
   self.draft_soon_settle()
 }
 
+/// A draft's edit (`composer.text`) saved at once in the account's deferred batch (`in_soon_tx`, `HISTORY_FLUSH_MS`):
+/// read at once on the core's own handle, at its current place (`resolve_at`), with no commit of its own. One not
+/// written rolls the batch back, as a bare write that fails does, and stays pending; what the batch held is saved again.
+fn ComposerManager::save_soon(self : ComposerManager, key : String, s : ComposerState, rt : effect::Runtime) -> Unit {
+  self.draft_soon_settle()
+  if self.db.is_read_only() || self.db.is_closed() { return self.save(key, s) }
+  self.draft_soon_losses = self.db.soon_rollback_count()
+  self.draft_soon_commits = self.db.soon_commit_count()
+  let deadline = Some(rt.now() + HISTORY_FLUSH_MS.to_int64())
+  let _ = self.db.in_soon_tx(history_commit_timer(rt), fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    self.save(key, s)
+    if self.draft_saves.get(key).is_some() {
+      return sql::SqlResult::Err(shell::ShellError::{ message: "draft not written" })
+    }
+    self.draft_soon.set(key, s)
+    sql::SqlResult::Ok(())
+  }, deadline_ms=deadline)
+  self.draft_soon_settle()
+}
+
 // The drafts the deferred batch holds let go of as it commits, or pending again (unless a newer edit took their place)
 // as it is lost; where it closed neither way they are written again, which writes the same.
 fn ComposerManager::draft_soon_settle(self : ComposerManager) -> Unit {

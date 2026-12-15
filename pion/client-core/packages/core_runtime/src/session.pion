@@ -107,6 +107,13 @@ struct RuntimeSession {
   ws_detail_inflight : Map[String, Array[Int64]]
   /// The workspaces whose `/v1/workspaces/<ws>` committed fresh in this session, as `<session_gen>|<ws>` (`station_autodial.pion`).
   ws_detail_fetched : Map[String, Bool]
+  /// The workspaces whose views committed in the background since their pages were last told and their stations last
+  /// dialled (`cloud_ops.pion` `cloud_commit_told_soon`): a wave of reads told once, after it, in one task.
+  cloud_told_soon : Map[String, Bool]
+  /// The session generation the task telling `cloud_told_soon` was forked under, where one is out.
+  mut cloud_told_soon_gen : Int64
+  /// How many times the stations the cloud lists were reconciled (`reconcile_station_autodial`), for tests to count.
+  mut autodial_runs : Int
   /// The workspaces read again of the cloud (`trigger_workspace_confirm_fetch`), each with who waits for its end.
   inflight_ws_confirm : Map[String, Array[() -> Unit]]
   pending_live_ws_replay_seq : Map[String, Int64]
@@ -449,6 +456,9 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
 
 fn bump_runtime_session_gen(sess : RuntimeSession) -> Int64 {
   sess.session_gen += 1L
+  // (what an earlier session's reads left to tell is let go of with it)
+  sess.cloud_told_soon.clear()
+  sess.cloud_told_soon_gen = -1L
   sess.core.clear_client_spans()
   sess.telemetry.clear(sess.core.client_trace_generation())
   // Retire every old socket. A same-account sign-in can reuse the pool and its attached station wrappers, which stay
@@ -632,6 +642,9 @@ fn new_runtime_session(
     autodial_wait_turn: 0,
     ws_detail_inflight: Map::new(),
     ws_detail_fetched: Map::new(),
+    cloud_told_soon: Map::new(),
+    cloud_told_soon_gen: -1L,
+    autodial_runs: 0,
     inflight_ws_confirm: Map::new(),
     pending_live_ws_replay_seq: Map::new(),
     ws_confirm_401_rotated_count: Map::new(),

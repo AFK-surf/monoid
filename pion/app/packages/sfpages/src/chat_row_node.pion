@@ -274,9 +274,10 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
           rename_node(n, src, item, at)
           return
         }
-        sf::styled_words(n, fn() {
+        let said = fn() {
           if item().hidden == Some(true) { item().title + " · " + sf::t("web-main.filter.hidden") } else { item().title }
-        }, fn() {
+        }
+        let words = sf::styled_words(n, said, fn() {
           let look = t().chat_list
           let title = if item().unread { look.title_unread } else { look.title }
           if offline() || item().settled {
@@ -285,7 +286,13 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
             title
           }
         })
-        |> ignore
+        // (a mouse's pointer resting on it while it shows cut short: all of it in a tip, gone as the row is pressed;
+        // none for a finger's row, which has no pointer to rest. Pointed at for its tip, it shows the pointer the row's
+        // shape, as what it presses is the row's: one only pointed at shows the arrow, Tree::cursor_of)
+        if !finger {
+          sf::tip_node(tips, words, said, within=true, repeats=true, pressed=fn() { row.pressed() }) |> ignore
+          words.cursor(.By(fn() { Some(words.tree.pressed_shape()) }), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+        }
       }, loc="src/sfpages/chat_row_node.pion@stillfail")
       // All marks after the title share one list slot. Only marks that show have
       // nodes. Each key denotes a fixed drawing, with its label and ink bound live.
@@ -1056,7 +1063,11 @@ fn swipe_node(sw : view::View, src : sfbase::Source, item : () -> sfbase::ChatIt
             back(vx)
           } else {
             then_whole(fn(i) {
-              if i.swipe_ask is Some(_) {
+              let release = swipe_release_of(i)
+              if release == SwipeRelease::Back {
+                // (its whole row takes the swipe away: back where it rests, nothing archived)
+                back(vx)
+              } else if release == SwipeRelease::Ask {
                 // (one keeping watch, or at work: springs back and asks first, in the core's words: swipeAsk)
                 back(vx)
                 archive_row(src, i, ask=i.swipe_ask, here=here)
@@ -1214,3 +1225,25 @@ fn rename_node(n : view::View, src : sfbase::Source, item : () -> sfbase::ChatIt
 /// The row last gone back from by a finger (its name: row_name), the one whose ground stays a while.
 // kept across runs: put back by chat_rows_reset
 // moved to 00_init_order.pion: row_left_said
+
+///|
+/// What a row let go of past its line does, as its whole row says: back where it rests where that takes the swipe away
+/// (its station not reached, or within a first dial's grace), back and asked first where it asks (`swipeAsk`), else
+/// off and archived.
+#derive(Eq)
+pub enum SwipeRelease {
+  Back
+  Ask
+  Away
+}
+
+///|
+pub fn swipe_release_of(i : sfbase::ChatItem) -> SwipeRelease {
+  if !i.swipe_archive {
+    SwipeRelease::Back
+  } else if i.swipe_ask is Some(_) {
+    SwipeRelease::Ask
+  } else {
+    SwipeRelease::Away
+  }
+}

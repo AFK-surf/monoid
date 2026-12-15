@@ -220,6 +220,7 @@ test "keep_usage attributes quota to active turn profile even after sessions.pro
     thread_id: 1L,
     trigger_ts: "", opening: false,
     direct_ack: 0,
+    compact: false,
   })
 
   let tokens = TokenQuotas::new()

@@ -172,7 +172,9 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
       id: id,
       icon: if kind == "simulator" { "phone" } else { "monitor" },
       title: title,
-      under: if agent { agent_said } else if sfbase::window_has_screen(address, id) { sf::t("web-pages.remote.live.window") } else { remote_screen_line(sv) },
+      // (a simulator's what it is, never its size and that no one watches it: its title names the device, and a card's
+      // line after its machine's name has room for little more; a display's its size, as the core says it)
+      under: if agent { agent_said } else if sfbase::window_has_screen(address, id) { sf::t("web-pages.remote.live.window") } else if kind == "simulator" { sf::t("core-views.screen.kind.simulator") } else { remote_screen_line(sv) },
       agent: agent,
       lit: false,
       mine: settings::flag(sv, "mine") || viewed_by_me(sv),
@@ -208,8 +210,11 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
     } else if site != "" {
       site
     } else {
+      // (a page with no site (a new tab, about:blank, the browser's own): what it is, never its size and that no one
+      // watches it, which a card's line after its machine's name cuts to 12…; a web address said whole where a station
+      // said no site of it)
       let u = settings::text(sv, "url")
-      if u != "" { u } else { settings::text(sv, "line") }
+      if u.starts_with("http://") || u.starts_with("https://") { u } else { sf::t("core-views.screen.kind.browser") }
     }
     rows.push(RemoteRow::{
       key: "s/" + address + "/" + id,

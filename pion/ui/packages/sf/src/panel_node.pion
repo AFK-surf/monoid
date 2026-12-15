@@ -41,7 +41,7 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
       presented_sheet_rest(layer, fn(_) { way.end() })
     }
     let leave_from = signals::ref_new(0.0)
-    let leave_look = signals::ref_new(signals::untracked(fn() { pop_in_for(layer) }).at(0.0, 0.0))
+    let leave_look = signals::ref_new(signals::untracked(fn() { pop_in_for(layer, anchored=true) }).at(0.0, 0.0))
     // (what it holds made first, what it reads then waited for before it comes in: OpenGate)
     let gate = OpenGate::new()
     let morph_open : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
@@ -54,12 +54,12 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
           // Keep the appearance reached if it is closed before its entrance finishes.
           let p = way.value_at(layer.cause_at())
           leave_from.v = p
-          leave_look.v = signals::untracked(fn() { pop_in_for(layer) }).at(p, p)
+          leave_look.v = signals::untracked(fn() { pop_in_for(layer, anchored=true) }).at(p, p)
         }
-        way.go_ms(layer, 0.0, pop_out_ms_for(), ease=signals::untracked(fn() { pop_out_ease_for(layer) }), loc="src/controls/panel_node.pion@ui")
+        way.go_ms(layer, 0.0, pop_out_ms_for(anchored=true), ease=signals::untracked(fn() { pop_out_ease_for(layer) }), loc="src/controls/panel_node.pion@ui")
       } else {
         gate.go(layer, fn() {
-          way.go_ms(layer, 1.0, motion::pop_ms, loc="src/controls/panel_node.pion@ui")
+          way.go_ms(layer, 1.0, pop_in_ms_for(anchored=true), loc="src/controls/panel_node.pion@ui")
           gate_fired.v = true
           match morph_open.v {
             Some(f) => {
@@ -76,11 +76,11 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
       if layer.leaving() && x.fade_out_together {
         // Fade the whole panel from that appearance, retaining the popover's scale and curve.
         let fade = if leave_from.v > 0.0 { dmin(1.0, dmax(0.0, p / leave_from.v)) } else { 0.0 }
-        ui::Look::{ ..pop_out_for(layer).at(p, p), alpha: leave_look.v.alpha * fade, words: leave_look.v.words }
+        ui::Look::{ ..pop_out_for(layer, anchored=true).at(p, p), alpha: leave_look.v.alpha * fade, words: leave_look.v.words }
       } else if layer.leaving() {
-        pop_out_for(layer).at(p, p)
+        pop_out_for(layer, anchored=true).at(p, p)
       } else {
-        pop_in_for(layer).at(p, p)
+        pop_in_for(layer, anchored=true).at(p, p)
       }
     }
     // (a submenu row's menu in what it holds made in it: submenu_layer_lent)
@@ -315,7 +315,7 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
                 fv.box(fn(r) { style_node(r, fn() { foot_rule().then(ui::style(mx=room(-panel_pad))) }, loc="src/controls/panel_node.pion@ui") }, loc="src/controls/panel_node.pion@ui") |> ignore
               }
               fv.box(fn(row) {
-                let at = if x.ruled { panel_corner_foot().then(ui::style(pt=room(paint::capsule_in(r_menu, button_height())))) } else { panel_corner_foot() }
+                let at = if x.ruled { panel_corner_foot().then(ui::style(pt=room(panel_foot_inset()))) } else { panel_corner_foot() }
                 style_node(row, fn() { panel_foot_at().then(at) }, in_row=false, loc="src/controls/panel_node.pion@ui")
                 row.wraps(.By(fn() { Some(ask_foot_lines()) }), loc="src/controls/panel_node.pion@ui") |> ignore
                 f(row, close)
@@ -370,7 +370,7 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
       }
     })
     |> ignore
-  }, leave=pop_out_ms_for(), loc="src/controls/panel_node.pion@ui")
+  }, leave=pop_out_ms_for(anchored=true), loc="src/controls/panel_node.pion@ui")
 }
 
 ///|

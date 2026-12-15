@@ -95,7 +95,7 @@ struct PoolChrome {
   browser : PoolBrowserHandle
   life : LoginPageLife
   port : Option[Int]
-  keys : Mutex[Map[String,String]]
+  mut keys : Mutex[Map[String,String]]
   tabs : Map[String,PoolTab]
   mut order : Array[String]
   sessions : Map[String,String]
@@ -104,6 +104,8 @@ struct PoolChrome {
   mut overflow : Bool
   mut next : Int
   mut context : String
+  /// In an account's own Chrome (chrome_account.pion): its default context, its passkeys the account's.
+  mut own : Bool
   mut active : String
   mut primary : String
   mut pending : String
@@ -133,7 +135,7 @@ fn pool_default_fit() -> BrowserViewFit { BrowserViewFit::{width:1280,height:900
 
 fn PoolChrome::new(socket : Int64, wake : Int, browser : PoolBrowserHandle, life : LoginPageLife, port : Option[Int]) -> PoolChrome {
   PoolChrome::{socket,wake,browser,life,port,keys:Mutex::new(Map::new()),
-    tabs:Map::new(),order:[],sessions:Map::new(),policies:PoolPolicies::new(),events:[],overflow:false,next:0,context:"",active:"",primary:"",pending:"",
+    tabs:Map::new(),order:[],sessions:Map::new(),policies:PoolPolicies::new(),events:[],overflow:false,next:0,context:"",own:false,active:"",primary:"",pending:"",
     viewer:None,pointers:None,buttons:0,click:None,held_keys:Map::new(),fit:pool_default_fit(),sent:0,picture:"",width:0,height:0,quality:55,
     last_tabs:"",last_state:"",last_cursor:"",cursor_request:None,cursor_after:0L,clip_watching:false,clip_script:"",clip_gesture:0L,dirty:true}
 }
@@ -383,7 +385,13 @@ fn PoolChrome::refresh(self : PoolChrome) -> Unit {
   }
 }
 
-fn run_pool_chrome(w : World, ws : String, ask : LoginPageAsk, browser : PoolBrowserHandle, ready : Channel[Result[String,String]]) -> Unit {
+/// `account`: an account's own Chrome's (chrome_account.pion): its one passkeys map, and where to say this stopped.
+fn run_pool_chrome(w : World, ws : String, ask : LoginPageAsk, browser : PoolBrowserHandle, ready : Channel[Result[String,String]], account~ : Option[(Mutex[Map[String,String]],Channel[Bool])] = None) -> Unit {
+  run_pool_chrome_in(w,ws,ask,browser,ready,account)
+  if let Some((_,done)) = account { let _ = done.send(true) }
+}
+
+fn run_pool_chrome_in(w : World, ws : String, ask : LoginPageAsk, browser : PoolBrowserHandle, ready : Channel[Result[String,String]], account : Option[(Mutex[Map[String,String]],Channel[Bool])]) -> Unit {
   let socket = hc_ws_connect(ws.as_cstr(),3000)
   let _ = ws.length()
   if socket == 0L {
@@ -401,6 +409,8 @@ fn run_pool_chrome(w : World, ws : String, ask : LoginPageAsk, browser : PoolBro
     return
   }
   let self = PoolChrome::new(socket,wake,browser,ask.life,ask.pool_port)
+  self.own = ask.own
+  if let Some((keys,_)) = account { self.keys = keys }
   let opened = self.start(ask.home,ask.url)
   let _ = ready.send(opened)
   if opened.is_ok() { self.run() }
@@ -416,10 +426,16 @@ fn run_pool_chrome(w : World, ws : String, ask : LoginPageAsk, browser : PoolBro
 
 fn PoolChrome::start(self : PoolChrome, home : String, url : String) -> Result[String,String] {
   if !pool_request_allowed(url,self.port) { return Err("the sign-in did not give an allowed browser URL") }
-  let created = self.ask("","Target.createBrowserContext",[("disposeOnDetach",base_codec::json_bool(true))])?
-  self.context = tab_string(created,"browserContextId")
-  if self.context == "" { return Err("Chrome did not create the sign-in context") }
-  let kept = if home == "" { ChromeLoginState::{cookies:[],passkeys:[]} } else { read_chrome_login_state(home) }
+  if self.own {
+    let contexts = self.ask("","Target.getBrowserContexts",[])?
+    self.context = tab_string(contexts,"defaultBrowserContextId")
+    if self.context == "" { return Err("Chrome said no default browser context") }
+  } else {
+    let created = self.ask("","Target.createBrowserContext",[("disposeOnDetach",base_codec::json_bool(true))])?
+    self.context = tab_string(created,"browserContextId")
+    if self.context == "" { return Err("Chrome did not create the sign-in context") }
+  }
+  let kept = if home == "" || self.own { ChromeLoginState::{cookies:[],passkeys:[]} } else { read_chrome_login_state(home) }
   if kept.cookies.length() > 0 {
     let _ = self.ask("","Storage.setCookies",[input_word("browserContextId",self.context),("cookies",base_codec::json_arr(kept.cookies))])
   }
@@ -439,6 +455,9 @@ fn PoolChrome::start(self : PoolChrome, home : String, url : String) -> Result[S
 
 fn PoolChrome::cleanup(self : PoolChrome, w : World, ws : String, home : String) -> Unit {
   if self.context == "" || home == "" { return }
+  // (an account's own: its cookies are its profile's, Chrome's own, and its passkeys the account's one map, written by
+  // the account's end alone)
+  if self.own { return }
   let token = host_runtime::CancelToken::new()
   let args = base_codec::json_obj([input_word("browserContextId",self.context)])
   if let Ok(got) = chrome_cdp_call_on(w,ws,token,"Storage.getCookies",args) {

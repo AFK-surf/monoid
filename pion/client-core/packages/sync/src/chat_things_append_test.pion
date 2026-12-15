@@ -145,7 +145,7 @@ test "chat things append: image only, revocation, restoration and six slots" {
   page_test_frame(core)
   let before = page_test_full(core, 71L)
   let key = st + "\u{1}7"
-  let c = match core.chat_page_reads.things_kept.get(key) { Some(v) => v; None => panic("not kept") }
+  let c = match core.chat_page_reads.media_kept.get(key) { Some(v) => v; None => panic("not kept") }
   let drawn = match c.drawn { Some(v) => v; None => panic("not drawn") }
   tcc_must(drawn.things.is_none() && drawn.indexed == 1, "images only")
   let _ = core.membership.latch_purge(CH_WS, [st])
@@ -156,8 +156,8 @@ test "chat things append: image only, revocation, restoration and six slots" {
   core.memberships_workspace_committed(CH_WS)
   page_test_frame(core)
   tcc_must(protocol::json_equal(before, page_test_full(core, 71L)), "restored")
-  for th in 8..<14 { let _ = core.page_things_merged(st, th, base_codec::json_obj([]), 1) }
-  tcc_must(core.chat_page_reads.things_kept.length() == 6 && !core.chat_page_reads.things_kept.contains(key), "order evicted with its slot")
+  for th in 8..<14 { let _ = core.page_things_read(st, th, base_codec::json_obj([]), 1, images=true) }
+  tcc_must(core.chat_page_reads.media_kept.length() == 6 && !core.chat_page_reads.media_kept.contains(key), "order evicted with its slot")
   core.stop()
 }
 
@@ -252,9 +252,13 @@ test "chat things append: summary arrives first, including before several rows" 
     mt_run(core.db, "INSERT INTO entry (station,thread,n,json) VALUES (?,7,?,?)", params=[st, base_codec::json_int(n), base_codec::json_str(pic(n))])
   }
   let read = fn(size : Int, expected : Bool) -> Unit {
-    let _ = core.page_things(10L, TCC_ST, 7, true)
-    match core.page_things(11L, TCC_ST, 7, false) {
+    // (`imageNear` keeps its own read, `media_kept`: its pictures indexed of it)
+    match core.page_things(10L, TCC_ST, 7, true) {
       Some((_, drawn, whole, _)) => tcc_must(drawn.indexed == size && whole == expected, "held images at " + size.to_string() + " got " + drawn.indexed.to_string())
+      None => panic("no image page")
+    }
+    match core.page_things(11L, TCC_ST, 7, false) {
+      Some((_, drawn, whole, _)) => tcc_must(drawn.parsed == size && whole == expected, "held things at " + size.to_string() + " got " + drawn.parsed.to_string())
       None => panic("no page")
     }
   }

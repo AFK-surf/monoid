@@ -289,6 +289,25 @@ export function lateWords(method: unknown): string {
 /// What a request fails with when no connection to its station came within its answer time (NoLink: nothing was sent;
 /// Pion host_mesh peer_pool.pion says the same of a Connect timeout).
 export const NOT_CONNECTED = "the other station did not answer: its connection timed out";
+/// How long a station whose dial timed out is not dialed again for a background sync (`isBackgroundSyncMethod`): each
+/// sync (ways, marks, records, memory, the lock, the mesh directory) on its own timer, each workspace on its own, dialed
+/// it anew the moment the last dial gave up, 78 dials of 30 s in 4.5 minutes to one station that was off (2026-12-15).
+/// Pion host_mesh `SYNC_OFFLINE_COOLDOWN_MS` says the same.
+export const SYNC_OFFLINE_COOLDOWN_MS = 30_000;
+/// The requests stations send each other only to keep what they hold level, asked again on their own timers: what alone
+/// waits out `SYNC_OFFLINE_COOLDOWN_MS` after a dial to its station timed out. Never a request a person or a task waits on,
+/// nor one with a retry gate of its own (Pion host_mesh `is_background_sync_method`, the same list).
+const BACKGROUND_SYNC_METHODS: ReadonlySet<string> = new Set([
+  "wsRecords.digest", "wsRecords.get", "wsRecords.put",
+  "stationMarks.get", "stationMarks.put",
+  "ways.get", "ways.put",
+  "meshRelays.exchange", "meshScopes.exchange",
+  "memory.get", "memory.blobs", "memory.put",
+  "lock.kept", "lock.offer", "lock.get", "lock.head", "lock.put",
+  "lock.bodies.kept", "lock.bodies.offer", "lock.bodies.get",
+  "lock.person.kept", "lock.person.offer", "lock.person.get", "lock.person.heads", "lock.person.put",
+]);
+export const isBackgroundSyncMethod = (method: unknown): boolean => typeof method === "string" && BACKGROUND_SYNC_METHODS.has(method);
 /// How long the receiving station waits to read a request's head line (aligned with ANSWER_MS so weak links carrying
 /// large JSON heads do not fail earlier than the caller's own deadline).
 const HEAD_READ_MS = ANSWER_MS;
@@ -392,6 +411,9 @@ export function peerCall(
   const idleMs = timing.idleMs ?? IDLE_MS;
   const lanWaitMs = timing.lanWaitMs ?? LAN_WAIT_MS;
   const connections = new Map<string, Connection>();
+  /// Each station whose dial timed out: until when a background sync is not dialed to it (`SYNC_OFFLINE_COOLDOWN_MS`).
+  /// Gone as anything connects to it, either way.
+  const syncOfflineUntil = new Map<string, number>();
   /// The workspace each station was last asked in: what a connection kept to it is held to as the ways change.
   const askedIn = new Map<string, string | null>();
   // A relay turned off: the connections kept through it let go at once, not as the next request comes (idle, they kept
@@ -476,6 +498,7 @@ export function peerCall(
             throw new NoLink("peer unavailable: its dial was given up");
           }
           connections.set(target, conn);
+          syncOfflineUntil.delete(target);
           return conn;
         },
         (error) => {
@@ -552,6 +575,15 @@ export function peerCall(
       && (cloud.state?.joined ?? []).some((j) => j.workspace === workspace && j.peers.some((p) => p?.id === target));
     const ws = proof || offered ? workspace : workspaceFor(cloud, target, workspace, outside);
     askedIn.set(target, ws);
+    // (a background sync to a station whose dial timed out a moment ago: not dialed again until its cooldown is over,
+    // nothing sent; one open or being dialed is taken as any request takes it)
+    if (!offered && request?.[REUSE_ONLY] !== true && isBackgroundSyncMethod(request?.method) && syncOfflineUntil.has(target)) {
+      const open = connections.get(target);
+      if ((open === undefined || open.isClosed()) && dialing.get(target) === undefined) {
+        if (wall.now() < syncOfflineUntil.get(target)!) throw new NoLink(NOT_CONNECTED);
+        syncOfflineUntil.delete(target);
+      }
+    }
     let conn: Connection | null = null;
     let dial: Dial | null = null;
     let leave = () => {};
@@ -764,7 +796,10 @@ export function peerCall(
       if (failed === null && dialed !== null && dialing.get(target) === dialed) dialing.delete(target);
       // (no connection came in time: nothing was written, and the station was not reached, as Pion's host_mesh says a
       // Connect timeout: `unreached`, never "execution may have happened")
-      if (dialTimedOut) throw new NoLink(NOT_CONNECTED);
+      if (dialTimedOut) {
+        syncOfflineUntil.set(target, wall.now() + SYNC_OFFLINE_COOLDOWN_MS);
+        throw new NoLink(NOT_CONNECTED);
+      }
       throw mark(error);
     }
   };
@@ -772,6 +807,7 @@ export function peerCall(
   /// again: another endpoint, the one kept leading nowhere), is found gone and dropped, what waits on it failed at once.
   const arrived = (conn: Connection) => {
     const target = conn.remoteId();
+    syncOfflineUntil.delete(target);
     // (a station that came to this one: held to its disabled relays as one dialed is, its connection's paths too)
     void held?.hold(target).catch((error) => {
       log.warn("mesh", "incoming station relay policy failed", { peer: target.slice(0, 12), error: (error as Error).message });
@@ -798,7 +834,11 @@ export function peerCall(
     const conn = connections.get(key);
     return conn !== undefined && !conn.isClosed();
   };
-  return Object.assign(ask, { arrived, close: stopSweeping, rtts, connected: isOpen });
+  const close = () => {
+    syncOfflineUntil.clear();
+    stopSweeping();
+  };
+  return Object.assign(ask, { arrived, close, rtts, connected: isOpen });
 }
 
 /// What `peer` is to this station now: `inside`, whether it is one of its workspaces' stations (throws why not when it

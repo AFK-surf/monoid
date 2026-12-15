@@ -129,6 +129,17 @@ fn repr_glass(g : (Double, Double, Double, Double, Int, Int)) -> String {
 }
 
 ///|
+fn comma_sheet_surface_instance(d : Array[Double]) -> Bool {
+  let ground = panel_ground()
+  if d[5] != 0.0 || d[11] < 0.99 { return false }
+  for i in 0..<3 {
+    let component = ((ground >> (24 - 8 * i)) & 0xFFL).to_double()
+    if (d[8 + i] * 255.0 - component).abs() > 0.5 { return false }
+  }
+  true
+}
+
+///|
 test "in Comma's look, a docked tall sheet under another: its veil as round as its glass; the floating one over it the look's corner at its top and foot when the host gives no screen corner" {
   let said : Array[String] = []
   // (no button at the foot of the one over it: Comma's controls in a phone's foot corner are not this test's)
@@ -143,20 +154,21 @@ test "in Comma's look, a docked tall sheet under another: its veil as round as i
       [d[36], d[37], d[38], d[39]]
     }
   }
-  let mut glass = 0
+  if !t.drawn_glass().is_empty() { panic("a Comma sheet drew glass") }
+  let mut surfaces = 0
   let mut veil = 0
   for d in t.drawn_instances() {
     guard d[2] > 300.0 && d[3] > 100.0 && d[1] > 0.0 else { continue }
-    let is_glass = d[5] == 6.0
+    let is_surface = comma_sheet_surface_instance(d)
     let is_veil = d[5] == 0.0 && d[11] > 0.05 && d[11] < 0.95
-    guard is_glass || is_veil else { continue }
+    guard is_surface || is_veil else { continue }
     for c in corners(d) {
       if (c - want).abs() > 0.5 {
         set_comma_look(false)
-        panic("a sheet's \{if is_glass { "glass" } else { "veil" }} at y=\{d[1]} cornered \{c}, not the look's \{want}")
+        panic("a sheet's \{if is_surface { "surface" } else { "veil" }} at y=\{d[1]} cornered \{c}, not the look's \{want}")
       }
     }
-    if is_glass && d[0] > 0.0 {
+    if is_surface && d[0] > 0.0 {
       for c in [d[38], d[39]] {
         if (c - want).abs() > 0.5 {
           set_comma_look(false)
@@ -164,10 +176,10 @@ test "in Comma's look, a docked tall sheet under another: its veil as round as i
         }
       }
     }
-    if is_glass { glass += 1 } else { veil += 1 }
+    if is_surface { surfaces += 1 } else { veil += 1 }
   }
   set_comma_look(false)
-  if !(glass >= 2 && veil >= 1) { panic("expected both sheets' glass and the veil over the one under: glass \{glass}, veil \{veil}") }
+  if !(surfaces >= 2 && veil >= 1) { panic("expected both sheets’ surfaces and the veil over the one under: surfaces \{surfaces}, veil \{veil}") }
 }
 
 ///|
@@ -226,7 +238,12 @@ test "on a phone with round screen corners, a floating sheet's foot drawn concen
     let want_top = sheet_top_corner(want_foot)
     if comma && want_foot >= 42.0 && (want_top - 28.0).abs() > 0.001 { panic("screen \{screen}: Comma's top \{want_top} over a foot \{want_foot}, want 28") }
     if !comma && (want_top - look_corner(dialog_r)).abs() > 0.001 { panic("screen \{screen}: its top \{want_top}, the look's") }
-    let floating = collections::arr_filter(t.drawn_instances(), fn(d) { d[5] == 6.0 && d[0] > 0.0 && d[2] > 300.0 && d[3] > 100.0 })
+    let floating = if comma {
+      if !t.drawn_glass().is_empty() { panic("a Comma sheet drew glass") }
+      collections::arr_filter(t.drawn_instances(), fn(d) { comma_sheet_surface_instance(d) && d[0] > 0.0 && d[2] > 300.0 && d[3] > 100.0 })
+    } else {
+      collections::arr_filter(t.drawn_instances(), fn(d) { d[5] == 6.0 && d[0] > 0.0 && d[2] > 300.0 && d[3] > 100.0 })
+    }
     set_comma_look(false)
     if floating.is_empty() { panic("screen \{screen} comma \{comma}: no floating sheet drawn") }
     for d in floating {

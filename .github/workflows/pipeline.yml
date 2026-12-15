@@ -2679,6 +2679,36 @@ jobs:
           p_up=
           echo "station-host-macos-build: phase2 tests in $(( $(date +%s) - t_p2 ))s"
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+      - name: Pack merge_group station-pion artifact (darwin-arm64)
+        id: mq-pack
+        if: github.event_name == 'merge_group'
+        run: |
+          set -euo pipefail
+          binary="$RUNNER_TEMP/stillfail-station-host-darwin-arm64"
+          left=$(( ${JOB_END:-0} - $(date +%s) ))
+          if [ "$left" -ge 20 ] && [ -s "$binary" ]; then
+            key="$(node scripts/native.ts key station-pion darwin-arm64)"
+            python3 scripts/ci_mq_native_artifact.py pack \
+              --part station-pion \
+              --target darwin-arm64 \
+              --native-key "$key" \
+              --bin "$binary" \
+              --out-dir "$RUNNER_TEMP/mq-station-pion-pack" \
+              --github-output "$GITHUB_OUTPUT"
+            echo "mq_upload=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping merge_group station-pion (darwin-arm64) artifact upload (${left}s left, 20s reserve required)"
+          fi
+      - name: Upload merge_group station-pion artifact (darwin-arm64)
+        if: github.event_name == 'merge_group' && steps.mq-pack.outputs.mq_upload == 'true'
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: ${{ steps.mq-pack.outputs.artifact_name }}
+          path: ${{ runner.temp }}/mq-station-pion-pack
+          retention-days: 1
+          compression-level: 1
       - id: cas-save-budget
         if: always() && !cancelled() && runner.environment != 'self-hosted'
         run: |
@@ -2794,9 +2824,11 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 20
           sparse-checkout: |
             .github/actions/node
             .github/actions/natives
+            .github/workflows
             scripts/native.ts
             scripts/download-artifact.sh
             pion/ui
@@ -2820,19 +2852,24 @@ jobs:
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$seed_sha" ]; then echo "use_seed=true" >> "$GITHUB_OUTPUT"; else echo "use_seed=false" >> "$GITHUB_OUTPUT"; fi
-      - id: toolchain
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+      - name: Try reuse merge_group Web build artifact
+        id: mq-web
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 pion/app/scripts/ci_mq_artifact.py fetch \
+            --kind web \
+            --dest "$RUNNER_TEMP/mq-web" \
+            --max-depth 16 \
+            --timeout 30 \
+            --github-output "$GITHUB_OUTPUT"
       - id: web-tools
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-web-tools
           key: pion-web-tools-linux-x64-binaryen125-esbuild0.24.2
-      - name: The pure-Pion UI's pionc, wasm-opt and esbuild
-        env:
-          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+      - name: Ensure wasm-opt and esbuild
         run: |
           set -eu
           T="$HOME/.cache/pion-web-tools"
@@ -2854,6 +2891,41 @@ jobs:
           "$T/wasm-opt" --version
           "$T/esbuild" --version
           { echo "PION_WASM_OPT=$T/wasm-opt"; echo "ESBUILD=$T/esbuild"; echo "STILLFAIL_WEB_JS_MINIFY=1"; } >> "$GITHUB_ENV"
+      - if: github.ref == 'refs/heads/main' && steps.web-tools.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion-web-tools
+          key: pion-web-tools-linux-x64-binaryen125-esbuild0.24.2
+      # (pdf-worker.wasm is folio's worker at the revision pion.lock pins, as build-stillfail.sh looks it up, built by
+      # this pionc and this wasm-opt alone: a new pin, pionc or wasm-opt is a new key, never an old module)
+      - id: pdf-key
+        run: |
+          set -eu
+          folio=$(awk '/^name = "folio_worker"$/ {f=1} f && /^rev = / {gsub(/"/, "", $3); print $3; exit}' pion/app/pion.lock)
+          [ -n "$folio" ] || folio=$(awk '/^name = "folio_text"$/ {f=1} f && /^rev = / {gsub(/"/, "", $3); print $3; exit}' pion/app/pion.lock)
+          [ -n "$folio" ] || { echo "::error::no folio_worker revision in pion/app/pion.lock"; exit 1; }
+          wopt=$("$PION_WASM_OPT" --version)
+          printf 'pdf-worker: pionc %s, folio %s, %s\n' "${{ steps.pin.outputs.pion_sha }}" "$folio" "$wopt"
+          echo "hash=$(printf '%s\n%s\n%s' "${{ steps.pin.outputs.pion_sha }}" "$folio" "$wopt" | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
+      - id: pdf-worker
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-pdf-worker/${{ steps.pdf-key.outputs.hash }}
+          key: pion-pdf-worker-linux-x64-v1-${{ steps.pdf-key.outputs.hash }}
+      - id: toolchain
+        if: steps.mq-web.outputs.hit != 'true' || steps.pdf-worker.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+      - name: The pure-Pion UI's pionc (cache miss / fallback only)
+        if: steps.mq-web.outputs.hit != 'true' || steps.pdf-worker.outputs.cache-hit != 'true'
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -eu
           # (AFK-surf's repositories: pion's sources below, and the packages `pionc fetch` checks out)
           if [ -n "${PION_TOKEN:-}" ]; then
             auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
@@ -2876,51 +2948,49 @@ jobs:
           "$PREFIX/bin/pionc" --version
           echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
       # (main only, and only what was missed: a pin's first push runs this beside pion-ui.yml, whichever saves first kept)
-      - if: github.ref == 'refs/heads/main' && steps.toolchain.outputs.cache-hit != 'true'
+      - if: github.ref == 'refs/heads/main' && (steps.mq-web.outputs.hit != 'true' || steps.pdf-worker.outputs.cache-hit != 'true') && steps.toolchain.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
           key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
-      - if: github.ref == 'refs/heads/main' && steps.web-tools.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        timeout-minutes: 1
-        continue-on-error: true
-        with:
-          path: ~/.cache/pion-web-tools
-          key: pion-web-tools-linux-x64-binaryen125-esbuild0.24.2
-      - uses: actions/cache/restore@v6
+      - if: steps.mq-web.outputs.hit != 'true' || steps.pdf-worker.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
           key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
             pion-ui-git-v8-
-      - uses: actions/cache/restore@v6
+      - if: steps.mq-web.outputs.hit != 'true' || steps.pdf-worker.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/client-core/pion.lock') }}
           restore-keys: |
             pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
-      # (pdf-worker.wasm is folio's worker at the revision pion.lock pins, as build-stillfail.sh looks it up, built by
-      # this pionc and this wasm-opt alone: a new pin, pionc or wasm-opt is a new key, never an old module)
-      - id: pdf-key
+      - name: Assemble web bundle from merge_group artifact and cached pdf-worker.wasm
+        if: steps.mq-web.outputs.hit == 'true' && steps.pdf-worker.outputs.cache-hit == 'true'
         run: |
           set -eu
-          folio=$(awk '/^name = "folio_worker"$/ {f=1} f && /^rev = / {gsub(/"/, "", $3); print $3; exit}' pion/app/pion.lock)
-          [ -n "$folio" ] || folio=$(awk '/^name = "folio_text"$/ {f=1} f && /^rev = / {gsub(/"/, "", $3); print $3; exit}' pion/app/pion.lock)
-          [ -n "$folio" ] || { echo "::error::no folio_worker revision in pion/app/pion.lock"; exit 1; }
-          wopt=$("$PION_WASM_OPT" --version)
-          printf 'pdf-worker: pionc %s, folio %s, %s\n' "${{ steps.pin.outputs.pion_sha }}" "$folio" "$wopt"
-          echo "hash=$(printf '%s\n%s\n%s' "${{ steps.pin.outputs.pion_sha }}" "$folio" "$wopt" | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
-      - id: pdf-worker
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/pion-pdf-worker/${{ steps.pdf-key.outputs.hash }}
-          key: pion-pdf-worker-linux-x64-v1-${{ steps.pdf-key.outputs.hash }}
+          out=web/public/mbui
+          mkdir -p "$out"
+          find "$out" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          bash pion/app/scripts/assets "$out/assets" > /dev/null
+          for f in "$RUNNER_TEMP/mq-web"/*; do
+            [ "$(basename "$f")" = "manifest.json" ] && continue
+            cp -a "$f" "$out/"
+          done
+          cp -f "$HOME/.cache/pion-pdf-worker/${{ steps.pdf-key.outputs.hash }}/pdf-worker.wasm" "$out/pdf-worker.wasm"
+          rm -f "$out/index.html"
+          big=$(find "$out" -type f -size +25600k)
+          [ -z "$big" ] || { echo "mbui-web: over Cloudflare's 25 MiB a file: $big" >&2; exit 1; }
+          echo "mbui-web: reused merge_group run ${{ steps.mq-web.outputs.run_id }} (tree ${{ steps.mq-web.outputs.tree_id }}) + cached pdf-worker.wasm"
       # (the web's core, core.wasm, is pion/client-core's core_runtime: its packages checked out too, a cold cache's;
       # pdf-worker.wasm the one its key names when restored, else built and kept there for main to save)
-      - run: |
+      - name: Build web bundle locally (fallback)
+        if: steps.mq-web.outputs.hit != 'true' || steps.pdf-worker.outputs.cache-hit != 'true'
+        run: |
           "$PIONC" fetch pion/app > /dev/null
           "$PIONC" fetch pion/client-core > /dev/null
           PDF_DIR="$HOME/.cache/pion-pdf-worker/${{ steps.pdf-key.outputs.hash }}"
@@ -3952,6 +4022,8 @@ jobs:
           }
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 20
       # Node alone, the image's (or the Actions cache's) as preview.yml's windows job takes it
       - id: node-keep
         run: |
@@ -3999,12 +4071,34 @@ jobs:
         run: |
           node scripts/native.ts fetch shell win32-x64
           node scripts/native.ts fetch ghostty-vt win32-x64
+      - name: Try reuse merge_group Windows x64 stillfail_host artifact
+        id: mq-prebuilt
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          PY="$(command -v python3 || command -v python)"
+          DEST="$RUNNER_TEMP/mq-win-x64"
+          "$PY" pion/app/scripts/ci_mq_artifact.py fetch \
+            --kind win-x64 \
+            --dest "$DEST" \
+            --max-depth 16 \
+            --timeout 30 \
+            --github-output "$GITHUB_OUTPUT"
+          if [ -s "$DEST/libstillfail_win_x64.a" ] && [ -s "$DEST/pion_rt.obj" ] && [ -f "$DEST/compat/moonbit.h" ] && [ -f "$DEST/sys-args.txt" ]; then
+            {
+              echo "STILLFAIL_PREBUILT_LIB=$DEST/libstillfail_win_x64.a"
+              echo "STILLFAIL_PREBUILT_RT=$DEST/pion_rt.obj"
+              echo "STILLFAIL_PREBUILT_DIR=$DEST"
+            } >> "$GITHUB_ENV"
+          fi
       # The beta app built in the background from here on, as the
       # release builds it (MBUI_VARIANT, MBUI_BUILD: release.sh takes it as built, MBUI_WIN_BUILT); "Build, pack and sign"
       # waits for it. The pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui; main's falls
       # back to pion-ui.yml's pion-app-host-windows', which builds the same library), and Visual Studio's own clang, whose
       # MSVC STL alone it takes, for the UI's C and C++ and lld-link (win.sh's link, pion/app/scripts/win.sh)
       - id: pion-ui
+        if: steps.mq-prebuilt.outputs.hit != 'true'
         uses: ./.github/actions/pion-ui
         with: { slot: desktop-win-x64, seed: pion-ui-cas-host-win-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
       - name: Visual Studio's clang for the pure-Pion UI
@@ -4137,7 +4231,7 @@ jobs:
             sleep 1
           fi
       # (its CAS, main's, where it changed: after the step above stopped what a cut build left running)
-      - if: always() && !cancelled() && github.ref == 'refs/heads/main' && steps.started.outcome == 'success' && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
+      - if: always() && !cancelled() && github.ref == 'refs/heads/main' && steps.mq-prebuilt.outputs.hit != 'true' && steps.started.outcome == 'success' && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true
@@ -4201,6 +4295,8 @@ jobs:
           }
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 20
       - uses: ./.github/actions/node
       - uses: ./.github/actions/msvc
       - name: The Windows natives' keys
@@ -4214,10 +4310,32 @@ jobs:
         run: |
           node scripts/native.ts fetch shell win32-arm64
           node scripts/native.ts fetch ghostty-vt win32-arm64
+      - name: Try reuse merge_group Windows ARM64 stillfail_host artifact
+        id: mq-prebuilt
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          PY="$(command -v python3 || command -v python)"
+          DEST="$RUNNER_TEMP/mq-win-arm64"
+          "$PY" pion/app/scripts/ci_mq_artifact.py fetch \
+            --kind win-arm64 \
+            --dest "$DEST" \
+            --max-depth 16 \
+            --timeout 30 \
+            --github-output "$GITHUB_OUTPUT"
+          if [ -s "$DEST/libstillfail_win_arm64.a" ] && [ -s "$DEST/pion_rt.obj" ] && [ -f "$DEST/compat/moonbit.h" ] && [ -f "$DEST/sys-args.txt" ]; then
+            {
+              echo "STILLFAIL_PREBUILT_LIB=$DEST/libstillfail_win_arm64.a"
+              echo "STILLFAIL_PREBUILT_RT=$DEST/pion_rt.obj"
+              echo "STILLFAIL_PREBUILT_DIR=$DEST"
+            } >> "$GITHUB_ENV"
+          fi
       # As desktop-win's, for aarch64-pc-windows-msvc (pionc's arm64_win), cross-built here: Visual Studio's
       # x64 clang named aarch64-pc-windows-msvc-clang(++) beside itself, which takes its target from that prefix (win.sh
       # picks it up); main's CAS falls back to pion-ui.yml's pion-app-host-windows-arm64', which builds the same library
       - id: pion-ui
+        if: steps.mq-prebuilt.outputs.hit != 'true'
         uses: ./.github/actions/pion-ui
         with: { slot: desktop-win-arm64, seed: pion-ui-cas-host-win-arm64-v2-, token: "${{ secrets.PION_TOKEN }}" }
       - name: Visual Studio's clang for the pure-Pion UI, for ARM64
@@ -4331,7 +4449,7 @@ jobs:
           [ ! -s "$B/winpid" ] || taskkill //F //T //PID "$(cat "$B/winpid")" > /dev/null 2>&1 || true
           taskkill //F //IM pionc.exe //IM qbe.exe //IM clang.exe //IM clang++.exe //IM lld-link.exe > /dev/null 2>&1 || true
           sleep 1
-      - if: always() && !cancelled() && github.ref == 'refs/heads/main' && steps.started.outcome == 'success' && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
+      - if: always() && !cancelled() && github.ref == 'refs/heads/main' && steps.mq-prebuilt.outputs.hit != 'true' && steps.started.outcome == 'success' && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true

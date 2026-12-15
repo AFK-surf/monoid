@@ -20,7 +20,7 @@ import "sql"
 
 /// What is kept here is made thus: a change to what is kept, or how, is a new making, and every database of an older
 /// one has all of it made again.
-pub let PC_MAKING : String = "8"
+pub let PC_MAKING : String = "9"
 
 /// Most rows a page of an account's members (or anything else read here by page) has.
 pub let PC_PAGE_MOST : Int = 200
@@ -753,8 +753,13 @@ pub fn pc_allowed_of(db : sql::Sql, address : String, pid : String) -> sql::SqlR
   pc_text_rows(db, "SELECT station FROM pc_share_allow WHERE address = ? AND pid = ? ORDER BY address, pid, station", [sql::SqlParam::Text(address), sql::SqlParam::Text(pid)])
 }
 
-/// All the workspace keeps of its accounts let go of (its roster changed): made again from its stations, each marked.
-pub fn pc_forget_ws(b : sql::Burst, ws : String) -> sql::SqlResult[Unit] {
+/// What the workspace keeps of its roster let go of (its roster changed: a station come, gone or joined otherwise, or
+/// the roster's making): its view, its accounts and their members, and what is kept at a station's place in the roster
+/// (the logins it offers, whether it is read). What each station keeps of its own overview alone (its profiles, whom
+/// their shares allow, its head, its connects) is of no roster and stays: each station marked is read again against it,
+/// so what it says as before is written again by none (`sync`'s `pc_materialize`), and a station of the roster no more
+/// lets go of all of it as it is read (`pc_kept_station_addresses`).
+pub fn pc_forget_ws_roster(b : sql::Burst, ws : String) -> sql::SqlResult[Unit] {
   let range = pc_ws_range(ws)
   for q in [
     "DELETE FROM pc_view_gen WHERE ws = ?",
@@ -767,10 +772,6 @@ pub fn pc_forget_ws(b : sql::Burst, ws : String) -> sql::SqlResult[Unit] {
   }
   for q in [
     "DELETE FROM pc_account_member WHERE address > ? AND address < ?",
-    "DELETE FROM pc_profile WHERE address > ? AND address < ?",
-    "DELETE FROM pc_share_allow WHERE address > ? AND address < ?",
-    "DELETE FROM pc_station_head WHERE address > ? AND address < ?",
-    "DELETE FROM pc_connect WHERE address > ? AND address < ?",
     "DELETE FROM pc_machine_login WHERE address > ? AND address < ?",
     "DELETE FROM pc_unread WHERE address > ? AND address < ?",
   ] {
@@ -780,6 +781,37 @@ pub fn pc_forget_ws(b : sql::Burst, ws : String) -> sql::SqlResult[Unit] {
     }
   }
   sql::SqlResult::Ok(())
+}
+
+/// The tables a station keeps of its own overview alone, by its address first (`pc_forget_ws_roster` leaves them).
+let PC_STATION_TABLES : Array[String] = ["pc_station_head", "pc_profile", "pc_share_allow", "pc_connect"]
+
+/// Every station of workspace `ws` (its address) any of the tables kept of a station's own overview has a row of: a
+/// seek past each distinct address in the workspace's range, by each table's key, so it costs a lookup a station and
+/// table however many profiles, shares or connects each has.
+pub fn pc_kept_station_addresses(db : sql::Sql, ws : String) -> sql::SqlResult[Array[String]] {
+  let walks : Array[String] = []
+  let reads : Array[String] = []
+  for table in PC_STATION_TABLES {
+    let name = "pc_kept_" + table
+    let seek = "SELECT address FROM " + table + " WHERE address"
+    let end = " AND address < ?2 ORDER BY address LIMIT 1)"
+    walks.push(name + "(address) AS (SELECT (" + seek + " > ?1" + end +
+      " UNION ALL SELECT (" + seek + " > " + name + ".address" + end +
+      " FROM " + name + " WHERE address IS NOT NULL)")
+    reads.push("SELECT address FROM " + name + " WHERE address IS NOT NULL")
+  }
+  pc_text_rows(db, "WITH RECURSIVE " + walks.join(", ") + " " + reads.join(" UNION "), pc_ws_range(ws))
+}
+
+/// Every profile station `address` keeps let go of, with whom their shares allow (any such row of a profile not kept
+/// too): two statements however many it has.
+pub fn pc_drop_station_profiles(b : sql::Burst, address : String) -> sql::SqlResult[Int] {
+  match b.run_typed("DELETE FROM pc_share_allow WHERE address = ?", params=[sql::SqlParam::Text(address)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  b.run_typed("DELETE FROM pc_profile WHERE address = ?", params=[sql::SqlParam::Text(address)])
 }
 
 /// Keep the patch guard and the SQL slice on the same set of fields.

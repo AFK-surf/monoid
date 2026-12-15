@@ -10,7 +10,7 @@ fn entry_count_scans(shell : sqlite_shell::SqliteShell, start : Int) -> Int {
   let mut scans = 0
   for i in start..<shell.ran.length() {
     let q = shell.ran[i]
-    if q.contains("count(*), coalesce(max(n), 0) FROM entry") || q.contains("SELECT count(*), (SELECT min(n) FROM entry") { scans += 1 }
+    if q.contains("count(*), coalesce(max(n), 0) FROM entry") || q.contains("SELECT count(*), (SELECT min(n) FROM entry") || q == store::ENTRY_SPAN_COVERAGE { scans += 1 }
   }
   scans
 }

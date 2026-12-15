@@ -166,7 +166,7 @@ case "$PLATFORM" in
       Java_dev_mbui_CoreHost_startAlone Java_dev_mbui_CoreHost_stopAlone Java_dev_mbui_CoreHost_acquireAlone Java_dev_mbui_CoreHost_releaseAlone Java_dev_mbui_CoreHost_running \
       Java_dev_mbui_AdbCore_send stillfail_host_android_core_start stillfail_host_android_core_stop \
       pion_stillfail_host_attach stillfail_host_android_init stillfail_host_android_data_dir \
-      pion_sf_android_tell pion_core_runtime_start pion_core_secure_get pion_core_secure_take pion_core_secure_android_use \
+      pion_sf_android_tell pion_sf_android_detail pion_core_runtime_start pion_core_secure_get pion_core_secure_take pion_core_secure_android_use \
       mb_core_start mb_core_send mb_core_stop mb_core_screen_ack mb_core_screen_ack_wait mb_core_route_media \
       mb_post mb_host_run mb_host_web_auth mb_host_web_auth_take_pending mb_host_app_scheme mb_stream_route_take mb_stream_route_acks mb_stream_route_acks_wait \
       bsh_start bsh_random
@@ -255,10 +255,16 @@ print(next(p["dir"] for p in json.load(sys.stdin)["packages"] if p["name"] == "h
 
     # Link-only symbol gate (never executed): skip -O2 optimization on the runtime and no-op stub and compile
     # both beside build-stillfail.sh so slow Windows runners do not spend ~15-20 s serially before lld-link.
+    # When exporting prebuilt outputs for release reuse (STILLFAIL_EXPORT_PREBUILT_DIR), compile pion_rt.c with
+    # -O3 so the exported pion_rt.obj matches link-stillfail.sh's release runtime optimization.
+    RT_FLAGS="${PION_RT_CFLAGS:--O0}"
+    if [ -n "${STILLFAIL_EXPORT_PREBUILT_DIR:-}" ]; then
+      RT_FLAGS="${PION_RT_CFLAGS:-} -O3"
+    fi
     write_shell_stub "$OUT_DIR/sf_shell_stub.c"
     (
-      # shellcheck disable=SC2086 # PION_RT_CFLAGS may hold multiple compiler flags
-      "$CC" ${PION_RT_CFLAGS:--O0} -c "$RT_SRC" -o "$OUT_DIR/pion_rt.obj"
+      # shellcheck disable=SC2086 # RT_FLAGS may hold multiple compiler flags
+      "$CC" $RT_FLAGS -c "$RT_SRC" -o "$OUT_DIR/pion_rt.obj"
       "$CC" -O0 -c "$OUT_DIR/sf_shell_stub.c" -o "$OUT_DIR/sf_shell_stub.obj"
     ) > "$OUT_DIR/rt_compile.log" 2>&1 &
     PID_RT=$!
@@ -294,6 +300,49 @@ print(next(p["dir"] for p in json.load(sys.stdin)["packages"] if p["name"] == "h
     grep -qi "IMAGE_FILE_MACHINE_$(echo "$WIN_ARCH" | sed 's/x64/AMD64/' | tr a-z A-Z)" "$OUT_DIR/machine.txt" ||
       { echo "check-native-host.sh: stillfail.exe is not $WIN_ARCH" >&2; exit 1; }
     echo "OK: Windows $WIN_ARCH staticlib $(size_of "$LIB") B; stillfail.exe linked with no unresolved symbols: $(size_of "$OUT_DIR/stillfail.exe") B"
+    if [ -n "${STILLFAIL_EXPORT_PREBUILT_DIR:-}" ]; then
+      mkdir -p "$STILLFAIL_EXPORT_PREBUILT_DIR"
+      cp -f "$LIB" "$STILLFAIL_EXPORT_PREBUILT_DIR/libstillfail_win_$WIN_ARCH.a"
+      cp -f "$OUT_DIR/pion_rt.obj" "$STILLFAIL_EXPORT_PREBUILT_DIR/pion_rt.obj"
+      sh "$SCRIPT_DIR/link-stillfail.sh" --export-prebuilt-meta windows "$STILLFAIL_EXPORT_PREBUILT_DIR"
+      # End-to-end self-verify: link strictly from the exported prebuilt directory and sys-args.txt
+      # (never passing $WV2_LIB or ~/.cache/pion/git) so any missing /DEFAULTLIB: basename or -L path
+      # fails in PR CI instead of on main release jobs.
+      PREBUILT_DIR_WIN="$STILLFAIL_EXPORT_PREBUILT_DIR"
+      ! command -v cygpath > /dev/null 2>&1 || PREBUILT_DIR_WIN="$(cygpath -m "$PREBUILT_DIR_WIN")"
+      PY_BIN="$(command -v python3 || command -v python)"
+      "$PY_BIN" -c '
+import os, subprocess, sys
+cxx, out_exe, prebuilt_dir, lib_name, stub_obj = sys.argv[1:6]
+args = [cxx, "-fuse-ld=lld", "-o", out_exe,
+        prebuilt_dir + "/pion_rt.obj",
+        prebuilt_dir + "/" + lib_name,
+        stub_obj]
+with open(os.path.join(prebuilt_dir, "sys-args.txt"), encoding="utf-8") as f:
+    for raw in f:
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("-L") and "@PREBUILT_DIR@" in line:
+            p = line.replace("@PREBUILT_DIR@", prebuilt_dir)
+            if not os.path.isdir(p[2:]):
+                sys.exit("check-native-host.sh: prebuilt search_path missing: " + p[2:])
+            args.append(p)
+        elif "@PREBUILT_DIR@" in line:
+            p = line.replace("@PREBUILT_DIR@", prebuilt_dir)
+            if not os.path.isfile(p):
+                sys.exit("check-native-host.sh: prebuilt object missing: " + p)
+            args.append(p)
+        else:
+            args.append(line)
+args.extend(["-Wl,/STACK:16777216", "-Wl,/OPT:NOICF"])
+rc = subprocess.call(args)
+if rc != 0:
+    sys.exit(rc)
+' "$CXX" "$OUT_DIR/stillfail_prebuilt_check.exe" "$PREBUILT_DIR_WIN" "libstillfail_win_$WIN_ARCH.a" "$OUT_DIR/sf_shell_stub.obj"
+      rm -f "$OUT_DIR/stillfail_prebuilt_check.exe"
+      echo "OK: exported and lld-link verified Windows $WIN_ARCH prebuilt host artifacts in $STILLFAIL_EXPORT_PREBUILT_DIR"
+    fi
     ;;
 
   *)

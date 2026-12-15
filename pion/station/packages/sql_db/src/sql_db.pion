@@ -231,6 +231,11 @@ pub struct Db {
   /// The word this connection was stopped on (`stop_on`): once said, no new statement starts here (only what closes a
   /// transaction), and SQLite gives up the one running at its next look.
   mut stop_word : Option[Ptr]
+  /// What every table's write generation counts beside its own (table_gen.pion): a write whose table is not known, a
+  /// rollback, a backup or a close.
+  mut any_table_gen : Int64
+  /// Each table's own write generation, by the table a single-table write names (table_gen.pion).
+  table_gens : Map[String, Int64]
 }
 
 pub fn Db::set_query_observer(
@@ -667,6 +672,8 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     sticky: false,
     kept_most: KEPT_MOST,
     stop_word: None,
+    any_table_gen: 0L,
+    table_gens: Map::new(),
   }
   match db.exec("PRAGMA synchronous = NORMAL;") {
     Ok(_) => Ok(db)
@@ -724,6 +731,8 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     sticky: false,
     kept_most: KEPT_MOST,
     stop_word: None,
+    any_table_gen: 0L,
+    table_gens: Map::new(),
   }
 }
 
@@ -736,6 +745,7 @@ pub fn Db::close(self : Db) -> Unit {
     return
   }
   self.closed = true
+  self.any_table_gen = self.any_table_gen + 1L
   self.kept.drop_all()
   self.schema.forget()
   self.forget_cols()
@@ -859,6 +869,7 @@ pub fn Db::backup_from(self : Db, src : Db) -> Result[Unit, SqlError] {
     return Err(sql_error(21, "backup while a cursor is stepping on this connection"))
   }
   self.changed = self.changed + 1
+  self.any_table_gen = self.any_table_gen + 1L
   let done = self.raw.backup_from(src.raw)
   self.schema.forget()
   self.forget_cols()

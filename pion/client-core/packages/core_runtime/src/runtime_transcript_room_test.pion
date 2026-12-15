@@ -221,8 +221,13 @@ fn rr_db(h : Harness) -> RrDb {
       }
       return Some(rows)
     }
-    if stmt == "INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES (?, ?, ?, ?)" {
-      d.held.set(sk + "\n" + sql::col_int(p, 2).to_string(), param_text(p, 3))
+    if stmt.starts_with("INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES ") {
+      // One row or many, four parameters a row.
+      let mut at = 0
+      while at + 3 < p.length() {
+        d.held.set(param_text(p, at) + "\n" + param_text(p, at + 1) + "\n" + sql::col_int(p, at + 2).to_string(), param_text(p, at + 3))
+        at += 4
+      }
       return Some([base_codec::Json::Null])
     }
     None

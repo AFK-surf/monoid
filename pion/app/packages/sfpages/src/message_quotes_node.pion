@@ -68,6 +68,21 @@ fn message_quotes_node(v : view::View, src : sfbase::Source, here : MessageNodeH
         }
       }
       let own = fn() { quote_file(q(), files()) }
+      let picture_width = fn() -> Option[Double] {
+        match own() {
+          Some(file) => {
+            let a = sfbase::sent_attachment_with_size((place.station)(), file)
+            let available = (here.width)()
+            let room = sf::comma_quote_picture_room(if mine { mine_most_of(available) } else { available })
+            match file_kind(a.name) {
+              "image" => Some(media_size(image_attachment_known(src, place, a), image_least, image_min_side, room).0)
+              "video" => Some(media_size(a, video_least, 0.0, room).0)
+              _ => Option::None
+            }
+          }
+          None => Option::None
+        }
+      }
       let jumps = fn() { here.jump is Some(_) && q().ts != "" }
       // (Comma's look, sent from here a moment ago: where its card stood in the composer, taken once as it is made; the
       // card flies from there whole, its picture in it, on the J the rest of the send goes (sent_file_fly), a box going
@@ -87,7 +102,7 @@ fn message_quotes_node(v : view::View, src : sfbase::Source, here : MessageNodeH
           }
           Option::None => ()
         }
-      }, pictured=fn() { own() is Some(_) }, picture=fn(b) {
+      }, picture_width?=if sf::comma_look_now() { Some(picture_width) } else { Option::None }, pictured=fn() { own() is Some(_) }, picture=fn(b) {
         let n = signals::untracked(i)
         if comma_from is Some(_) {
           // (flown in its card, never on its own)

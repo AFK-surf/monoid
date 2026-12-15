@@ -4046,14 +4046,15 @@ fn chat_glass(t : ui::Tester) -> Int {
 }
 
 ///|
-test "viewer on the tree: its picture flying in, as it grows: over the viewer's ground coming in, under the viewer's own bar; the chat's bar under that ground" {
+test "viewer on the tree: its picture flying in, as it grows: over the viewer's ground coming in, its own bar not drawn over the flight till its ground is nearly whole, then over it; the chat's bar under that ground" {
   let t = (match opening() { Ok(x) => x, Err(err) => panic((err).to_string()) })
   let v = collections::opt_unwrap(sfbase::viewer.get())
   let main = "mem:preview/" + v.id()
   let src = preview_src.v.unwrap_or(sffixture::fixture("chat-preview-named"))
   let start = t.time()
   let end = pic_flight_end(t, v)
-  for share in [0.4, 0.6] {
+  let mut barred = false
+  for share in [0.4, 0.6, 0.99] {
     t.frame_at(start + (end - start) * share)
     if !(pic_flies(t, v)) { panic("assertion failed at preview_tree_wbtest.mbt:4059: \{dmath::format_double_shortest(share)}: growing") }
     let thumb = v.stand_in(src)
@@ -4071,6 +4072,17 @@ test "viewer on the tree: its picture flying in, as it grows: over the viewer's 
     }
     let head = viewer_glass(t)
     let chat = chat_glass(t)
+    // (its bars as its ground is whole, as the player's: none of their glass over the flight before, sfbase::bars_share)
+    let bars = v.fade.value_at(t.time()) >= sfbase::bars_from
+    if !bars {
+      // (the chat's own way back, under the ground, may be what is found of a chevron's glass: none over the ground)
+      if !(pic >= 0 && ground >= 0 && chat >= 0) { panic("\{dmath::format_double_shortest(share)}: found: picture \{pic}, ground \{ground}, the chat's \{chat}") }
+      if !(head < ground) { panic("\{dmath::format_double_shortest(share)}: its bar's glass drawn over the flight at \{head} (ground \{ground}) before its ground is nearly whole") }
+      if !(ground < pic) { panic("\{dmath::format_double_shortest(share)}: over the ground: \{ground} \{pic}") }
+      if !(chat < ground) { panic("\{dmath::format_double_shortest(share)}: the chat's bar under the ground: \{chat} \{ground}") }
+      continue
+    }
+    barred = true
     if !(pic >= 0 && ground >= 0 && head >= 0 && chat >= 0) { panic("assertion failed at preview_tree_wbtest.mbt:4075: \{dmath::format_double_shortest(share)}: found: picture \{pic}, ground \{ground}, its bar \{head}, the chat's \{chat}") }
     if !(ground < pic) { panic("assertion failed at preview_tree_wbtest.mbt:4076: \{dmath::format_double_shortest(share)}: over the ground: \{ground} \{pic}") }
     let titles = collections::arr_filter(t.words(), fn(w) { w.0 == "compare.png" })
@@ -4078,6 +4090,7 @@ test "viewer on the tree: its picture flying in, as it grows: over the viewer's 
     if !(pic < head) { panic("assertion failed at preview_tree_wbtest.mbt:4079: \{dmath::format_double_shortest(share)}: under its bar: \{pic} \{head}; titles \{repr_array(collections::arr_map(titles, fn(x) { repr_tuple([utf16::debug_quote(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), dmath::format_double_shortest(x.4), dmath::format_double_shortest(x.5)]) }))}; glass \{""}") }
     if !(chat < ground) { panic("assertion failed at preview_tree_wbtest.mbt:4080: \{dmath::format_double_shortest(share)}: the chat's bar under the ground: \{chat} \{ground}") }
   }
+  if !barred { panic("its bar never over the flight") }
 }
 
 ///|
