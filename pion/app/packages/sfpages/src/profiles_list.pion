@@ -750,7 +750,7 @@ fn pl_state_tag_node(parent : view::View, words : () -> String, tone : () -> Int
     // last line (a state and no quota under it): the corner rule has nothing with a corner of its own lie nearer both
     // edges of the row's corner at its foot; the row's own end room (pl_row_multi's px) is the rest of that; a half point
     // more, as what is laid out at a larger size of words can sum a hair short of it)
-    st.margin(.Is((0.0, 0.0, sf::look_corner(sf::row_corner) - ui::Space::S3.px() + 0.5, 0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+    st.margin(.Is((0.0, 0.0, sf::corner_clear(sf::look_corner(sf::row_corner), ui::Space::S3.px(), extra=0.5), 0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
     // (the shown node the tag itself, in its tone as the state has it now: its colours set again as that changes)
     sf::state_tag_node(st, words, fn() {
       match tone() {

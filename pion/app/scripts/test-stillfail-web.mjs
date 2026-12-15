@@ -450,6 +450,143 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
   }
 }
 
+// ---- 10. Comma look: opening rail places (Profile with quota windows, Stations, Remote, Connects, Usage, Files,
+// Vault, Jobs, Archive, Board, Attention) and Settings in the real Wasm bundle without stopping the instance ----
+{
+  const places = [
+    { id: "chats", label: "对话", kind: "chats" },
+    { id: "attention", label: "待处理", kind: "chats" },
+    { id: "board", label: "看板", kind: "workspace" },
+    { id: "profiles", label: "Profile", kind: "workspace" },
+    { id: "stations", label: "Station", kind: "workspace" },
+    { id: "remote", label: "远程", kind: "workspace" },
+    { id: "connects", label: "连接", kind: "workspace" },
+    { id: "usage", label: "用量", kind: "workspace" },
+    { id: "files", label: "文件", kind: "workspace" },
+    { id: "vault", label: "密钥", kind: "workspace" },
+    { id: "jobs", label: "任务", kind: "workspace" },
+    { id: "archive", label: "归档", kind: "chats" },
+  ];
+  const account = { sub: "u1", email: "lin@example.com", name: "Lin" };
+  const profileItems = [
+    {
+      key: "claude:acct-1",
+      usable: true,
+      several: false,
+      usedCount: 2,
+      profile: {
+        id: "p1", name: "Claude Main", runtime: "claude", plan: "Max 20x", status: "ok", email: "lin@example.com",
+        quota: { state: "ok", windows: [{ label: "5h", pct: 42, resetsAt: 1_796_010_000_000 }, { label: "7d", pct: 68, resetsAt: 1_796_400_000_000 }] },
+      },
+      members: [{ station: "ws-1/st-1", stationName: "Willow", profileId: "p1", role: "owner", usable: true }],
+    },
+    {
+      key: "codex:acct-2",
+      usable: true,
+      several: true,
+      usedCount: 1,
+      profile: {
+        id: "p2", name: "Codex Pro", runtime: "codex", plan: "Plus", status: "expired", email: "alice@example.com",
+        quota: { state: "ok", windows: [{ label: "5h", pct: 92, resetsAt: 1_796_010_000_000 }] },
+      },
+      members: [{ station: "ws-1/st-1", stationName: "Willow", profileId: "p2", role: "shared", usable: false, status: "expired" }],
+    },
+  ];
+  const fixtureByTopic = (topic) => {
+    switch (topic) {
+      case "accounts": return [account];
+      case "workspaces": return [{ account, workspaces: [{ id: "ws-1", name: "Acme", stations: 2, members: 2, role: "owner" }], invitations: [], loaded: true }];
+      case "prefs": return { workspace: "ws-1", language: "zh", features: { commaLook: true }, railView: { places, all: { items: places.map((p) => p.id) }, by: {} } };
+      case "stations": return { state: "fresh", items: [{ id: "ws-1/st-1", name: "Willow", online: true, os: "macos", arch: "arm64", version: "0.1.15298" }] };
+      case "profiles": return { state: "fresh", complete: true, items: profileItems, offers: [] };
+      case "profile": return profileItems[0];
+      case "profilesOverview": return { state: "fresh", complete: true, pools: [], stations: [{ id: "ws-1/st-1", name: "Willow", online: true }], items: profileItems };
+      case "chats": return { state: "fresh", rows: [{ station: "ws-1/st-1", session: "c-1", title: "Alpha Chat", updatedAt: 1_796_000_000_000, status: "idle" }] };
+      case "connects": return { state: "fresh", items: [{ id: "conn-1", kind: "slack", name: "Team Slack", status: "connected", station: "ws-1/st-1" }] };
+      case "usage": return { state: "fresh", days: 7, total: { cost: 12.34 }, byDay: [], byRuntime: [], byModel: [] };
+      case "vault": return { state: "fresh", stateKind: "unlocked", items: [{ id: "v1", name: "API_KEY", kind: "secret", updatedAt: 1_796_000_000_000 }] };
+      case "longJobs": return { state: "fresh", items: [{ id: "j1", station: "ws-1/st-1", name: "Build web", status: "running", startedAt: 1_796_000_000_000 }] };
+      case "remoteTabs": return { state: "fresh", items: [{ id: "rt-1", station: "ws-1/st-1", kind: "terminal", title: "bash — Willow" }] };
+      case "remoteFolders": return { state: "fresh", folders: [{ id: "f1", name: "Work", items: [{ id: "ri-1", folder: "f1", realm: "ws-1", station: "ws-1/st-1", kind: "terminal", title: "Willow shell" }] }], items: [] };
+      case "driveRoots": return { state: "fresh", items: [{ id: "ws-1/st-1", name: "Willow", kind: "station" }] };
+      case "drive": return { state: "fresh", path: "/", entries: [{ name: "README.md", kind: "file", size: 1024, mtime: 1_796_000_000_000 }] };
+      case "board": return { state: "fresh", columns: [{ id: "todo", title: "Todo", items: [] }] };
+      default: return { state: "fresh", items: [] };
+    }
+  };
+  const a11yNodes = new Map();
+  const prevA11yOn = H.a11yOn;
+  const prevA11yTree = H.a11yTree;
+  const prevCore = globalThis.__mbcore;
+  const prevConsoleError = console.error;
+  const commaErrors = [];
+  console.error = (...args) => {
+    commaErrors.push(args.map((a) => (a instanceof Error ? (a.stack || a.message) : String(a))).join(" "));
+  };
+  H.a11yOn = () => 1;
+  H.a11yTree = (raw) => {
+    for (const line of String(raw).split("\n")) {
+      if (!line) continue;
+      const p = line.split("\x1f");
+      if (p[0] === "T" && p[1] === "1") a11yNodes.clear();
+      else if (p[0] === "N") a11yNodes.set(p[1], { id: p[1], role: p[2], label: p[8] || "" });
+      else if (p[0] === "R" || p[0] === "D") for (const id of p.slice(1)) a11yNodes.delete(id);
+    }
+  };
+  globalThis.__mbcore = {
+    start: () => true,
+    stop() {},
+    signIn: () => true,
+    send(json) {
+      const m = JSON.parse(json);
+      if (m.subscribe) coreSays({ id: m.id, value: fixtureByTopic(m.subscribe.topic) });
+      else if (m.call) coreSays({ id: m.id, ok: m.call === "chats.window" ? fixtureByTopic("chats") : {} });
+    },
+  };
+  try {
+    for (const [tag, w, h] of [["wide", 1440, 900], ["medium", 900, 700]]) {
+      resetHost();
+      a11yNodes.clear();
+      tabStore.clear();
+      setAddress("/", "");
+      await boot();
+      const tick = async (n) => {
+        for (let i = 0; i < n; i++) {
+          host.clock += 16;
+          if (host.frame && host.stops === 0) host.frame(w, h, 2, host.clock);
+          await settle();
+        }
+      };
+      await tick(6);
+      let clicked = 0;
+      let clickedProfile = false;
+      let renderedClaudeMain = false;
+      for (const want of ["Profile", "Station", "远程", "连接", "用量", "文件", "密钥", "任务", "归档", "看板", "待处理", "设置"]) {
+        const node = [...a11yNodes.values()].find((n) => (n.role === "Button" || n.role === "Link" || n.role === "Tab") && n.label === want);
+        if (!node) continue;
+        H.post("a11y", JSON.stringify({ op: "press", action: "activate", id: Number(node.id) }));
+        await tick(5);
+        clicked++;
+        if (want === "Profile") {
+          clickedProfile = true;
+          renderedClaudeMain = [...a11yNodes.values()].some((n) => n.label.includes("Claude Main"));
+        }
+        if (host.stops > 0) break;
+      }
+      const uiFaults = host.logs.filter((l) => l.startsWith("ui fault:"));
+      check(clickedProfile && renderedClaudeMain, `comma Wasm smoke (${tag}): clicked Profile and rendered Claude Main quota row`);
+      check(clicked >= 10, `comma Wasm smoke (${tag}): visited ${clicked} rail places & settings`);
+      check(uiFaults.length === 0, `comma Wasm smoke (${tag}): 0 ui faults in host.logs${uiFaults.length ? " (got " + uiFaults.join("; ") + ")" : ""}`);
+      check(host.stops === 0 && commaErrors.length === 0, `comma Wasm smoke (${tag}): 0 stops and 0 errors (stops=${host.stops}${commaErrors.length ? ", err=" + commaErrors[0].split("\n")[0] : ""})`);
+    }
+  } finally {
+    H.a11yOn = prevA11yOn;
+    H.a11yTree = prevA11yTree;
+    globalThis.__mbcore = prevCore;
+    console.error = prevConsoleError;
+  }
+}
+
 console.log("app -> core:\n  " + core.sends.map((s) => JSON.stringify(s.msg) + (s.bytes ? ` +${s.bytes.length} B` : "")).join("\n  "));
 if (unknownCalls.size) console.log("host calls the in-memory host answers 0:", [...unknownCalls].sort().join(" "));
 if (printed.length) console.log("printed:\n  " + printed.slice(0, 20).join("\n  "));

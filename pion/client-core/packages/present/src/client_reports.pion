@@ -18,7 +18,7 @@ pub fn ui_fault_category(message : String) -> Bool {
   message == "scene layer conflict" || message == "panel cannot be presented" || message == "first page read undeclared" ||
   message == "parked source raw read" || message == "effect in watch" || message == "effect in computed" || message == "native view reused" ||
   message == "stream reused" || message == "native grab in progress" || message == "recursive room layout" || message == "raised node nested" ||
-  message == "binding left without frame" || message == "shared key conflict" || message == "chat sent unseen" {
+  message == "binding left without frame" || message == "shared key conflict" || message == "style token invalid" || message == "chat sent unseen" {
     return true
   }
   // (`chatSentUnseen`: each set of the flags `chat_sent_unseen_said` gives, words of its own alone)

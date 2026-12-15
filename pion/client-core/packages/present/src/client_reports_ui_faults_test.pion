@@ -21,6 +21,7 @@ test "each category the app sorts its own and invar's faults into is taken as it
   for c in [
     "first page read undeclared", "parked source raw read", "effect in watch", "effect in computed", "native view reused", "stream reused",
     "native grab in progress", "recursive room layout", "raised node nested", "binding left without frame", "shared key conflict",
+    "style token invalid",
   ] {
     uft_must(ui_fault_category(c), c + " is a category")
     uft_must(uft_fault(c) == c, c + " leaves as it is")

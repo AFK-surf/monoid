@@ -82,3 +82,42 @@ test "Comma toolbars, cards and controls keep their corners in the app" {
   if floating != 3 || model != 1 { panic("missing floating composer controls") }
   sf::set_comma_look(false)
 }
+
+///|
+test "Comma look key places and dialogs render without style or strict-read faults across viewports and font scales" {
+  let modes : Array[String] = [
+    "place-profiles",
+    "place-remote",
+    "place-remote-tabs",
+    "place-stations",
+    "place-stations-devices",
+    "settings-profiles",
+    "settings-profiles-several",
+    "settings-profile",
+    "profiles-manage",
+    "settings-home",
+    "settings-appearance",
+    "chat",
+    "chat-cards",
+    "chat-handoff",
+    "chat-info",
+    "chat-jobs",
+    "files",
+    "drive",
+    "reader",
+  ]
+  let wins : Array[(String, Double, Double, Int, String)] = [
+    ("wide", 1280.0, 800.0, 0, ""),
+    ("desk", 600.0, 760.0, 0, ""),
+    ("phone", 360.0, 740.0, 2, ""),
+  ]
+  for mode in modes {
+    for win in wins {
+      let t = screen_in(mode, win, "zh", comma=true, moves_held=false)
+      t.dispose()
+    }
+    let t_lg = screen_in(mode, ("wide", 1280.0, 800.0, 0, ""), "zh", comma=true, font_scale=1.25, moves_held=false)
+    t_lg.dispose()
+  }
+  sf::set_comma_look(false)
+}
