@@ -257,14 +257,14 @@ static void test_pion_panic(void) {
   sf_android_pion_panic_hook("index 7 out of bounds (len 3) in /home/lin/notes for lin@example.com",
                              "/home/lin/.pion/cas/ab/sfbase/src/a.pion", 9);
   check("the hook keeps its words made safe",
-        read_file(kept, got, sizeof got) != (size_t)-1 && !strcmp(got, "sfbase/src/a.pion:9:index_7_out_of_bounds_len_3_in_for\n"));
+        read_file(kept, got, sizeof got) != (size_t)-1 && !strcmp(got, "sfbase/src/a.pion:9:index_7_out_of_bounds_len_3_in\n"));
   check("no detail before crash_pending", is_detail(NULL));
 
   // the next start: Java's ANR, and the panic counted as a native crash
   J.answer = 2;
   check("crash_pending: Java's bits and a native crash", tell("crash_pending", 13, "", 0, "", 0, 0, 0) == (2 | 1 | 32));
   check("crash_pending: the panic's file kept until its detail is taken", read_file(kept, got, sizeof got) != (size_t)-1);
-  check("native_crash detail: the panic", is_detail("panic=sfbase/src/a.pion:9:index_7_out_of_bounds_len_3_in_for"));
+  check("native_crash detail: the panic", is_detail("panic=sfbase/src/a.pion:9:index_7_out_of_bounds_len_3_in"));
   check("native_crash detail taken: the panic's file gone", read_file(kept, got, sizeof got) == (size_t)-1);
   check("native_crash detail: once", is_detail(NULL));
   char *hang = pion_sf_android_detail("watchdog_hang", 13);
@@ -296,6 +296,11 @@ static void test_pion_panic(void) {
     int64_t mask = tell("crash_pending", 13, "", 0, "", 0, 0, 0);
     check(changed[i][0], is_detail(changed[i][1]) && mask == (changed[i][1] ? (2 | 1 | 32) : 2));
   }
+  // a path whose names hold spaces, kept by the hook: none of it said
+  sf_android_pion_panic_hook("open C:\\Users\\Alex Example\\My PrivateNotes.txt", "sfbase/src/a.pion", 9);
+  atomic_store(&panic_read, 0);
+  check("a path with spaces: counted", tell("crash_pending", 13, "", 0, "", 0, 0, 0) == (2 | 1 | 32));
+  check("a path with spaces: left out whole", is_detail("panic=sfbase/src/a.pion:9:open"));
   // a file that says nothing goes at once, with no crash counted
   f = fopen(kept, "wb");
   fclose(f);

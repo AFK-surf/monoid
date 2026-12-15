@@ -13,7 +13,8 @@
 //   (`.pion`, `.c`, `.h`, `.m`, `.mm`);
 // - the line, only when positive;
 // - the message's words joined by `_`, of `[A-Za-z0-9._:+-]` alone. A word with `/`, `\`, `@` or `~` (a path, an
-//   address, a mail) or with 7 digits or more (a phone number, an account's or a time's number) is said as `_`. Runs
+//   address, a mail) or with 7 digits or more (a phone number, an account's or a time's number) is said as `_`; a
+//   path's words after it too, up to a bracket, a quote, `,`, `;` or the line's end (a name may hold spaces). Runs
 //   of `_` are made one.
 // At most SF_PANIC_MAX bytes in all, with no space, `=` or `,`, so it stays one word. A value read back from where a
 // host kept it is made again by the same rules (`sf_panic_clean`). Only static and stack memory: the hook runs as the
@@ -148,20 +149,45 @@ SF_PANIC_FN int sf_panic_word_private(const char *w, size_t n) {
   return 0;
 }
 
+/// Whether `c` ends a path a message says (a bracket, a quote, a list's mark, the line's end): the words after a
+/// path's first are its own until one.
+SF_PANIC_FN int sf_panic_path_end(char c) {
+  return c == ')' || c == ']' || c == '"' || c == '\'' || c == ',' || c == ';' || c == '\n' || c == '\r';
+}
+
 /// The message's words (split by space and control bytes, and by `_` too with `underscores`) into `out` from `*o`,
-/// up to `lim`.
+/// up to `lim`. A path (a word with `/` or `\`) is said as `_` with the words after it to a path's end
+/// (`sf_panic_path_end`): a folder's or file's name may hold spaces.
 SF_PANIC_FN void sf_panic_words(const char *msg, int underscores, char *out, size_t lim, size_t *o) {
   size_t at = *o;
   const char *p = msg;
   size_t seen = 0;
+  int in_path = 0;
   while (*p && seen < 4096 && *o < lim) {
-    while (*p && seen < 4096 && ((unsigned char)*p <= 0x20 || (underscores && *p == '_'))) p++, seen++;
+    while (*p && seen < 4096 && ((unsigned char)*p <= 0x20 || (underscores && *p == '_'))) {
+      if (sf_panic_path_end(*p)) in_path = 0;
+      p++, seen++;
+    }
     const char *w = p;
     while (*p && seen < 4096 && (unsigned char)*p > 0x20 && (unsigned char)*p != 0x7f && !(underscores && *p == '_'))
       p++, seen++;
     size_t wn = (size_t)(p - w);
     if (wn == 0) {
       if (*p) p++, seen++;
+      continue;
+    }
+    int path = 0, ends = 0;
+    for (size_t i = 0; i < wn; i++) {
+      if (w[i] == '/' || w[i] == '\\') path = 1;
+      if (sf_panic_path_end(w[i])) ends = 1;
+    }
+    if (in_path || path) {
+      // (still a path's, or one begins: said once as `_`, until a word that ends it)
+      if (!in_path) {
+        if (*o > at) sf_panic_put(out, lim, o, '_');
+        sf_panic_put(out, lim, o, '_');
+      }
+      in_path = !ends;
       continue;
     }
     if (*o > at) sf_panic_put(out, lim, o, '_');

@@ -522,7 +522,7 @@ static void test_pion_panic(void) {
   sf_win_pion_panic_hook("index 7 out of bounds (len 3) reading C:\\Users\\alice\\notes.txt for bob@example.com",
                          "C:\\Users\\alice\\.pion\\cas\\ab12\\sfbase\\src\\chat_view.pion", 120);
   size_t n = sf_win_take_last_panic(got, sizeof got);
-  check_eq("hook: the panic's words made safe", got, "sfbase/src/chat_view.pion:120:index_7_out_of_bounds_len_3_reading_for");
+  check_eq("hook: the panic's words made safe", got, "sfbase/src/chat_view.pion:120:index_7_out_of_bounds_len_3_reading");
   check("hook: its length", n == strlen(got));
   check("hook: taken once", sf_win_take_last_panic(got, sizeof got) == 0);
   sf_win_pion_panic_hook("index 5 out of bounds (len 2)", "pion_rt.c", 0);
@@ -535,7 +535,14 @@ static void test_pion_panic(void) {
   // a home's name beside `src/`, a relative path, a phone number, an address: none said
   sf_win_pion_panic_hook("open Documents/notes.txt for +12025550123 at https://example.com/alex ~/x id 123456", "/Users/alex/src/a.pion", 7);
   sf_win_take_last_panic(got, sizeof got);
-  check_eq("hook: a home's name, a relative path, a phone number and an address left out", got, "src/a.pion:7:open_for_at_id_123456");
+  check_eq("hook: a home's name, a relative path, a phone number and an address left out", got, "src/a.pion:7:open");
+  // a path whose names hold spaces: none of it said, to its end (the bracket)
+  sf_win_pion_panic_hook("open C:\\Users\\Alex Example\\My PrivateNotes.txt", "sfbase/src/a.pion", 9);
+  sf_win_take_last_panic(got, sizeof got);
+  check_eq("hook: a path with spaces left out whole", got, "sfbase/src/a.pion:9:open");
+  sf_win_pion_panic_hook("open (C:\\Users\\Alex Example\\My Notes.txt) then style: Space Exact(-2) is below 0", "sfbase/src/a.pion", 9);
+  sf_win_take_last_panic(got, sizeof got);
+  check_eq("hook: words after a path's end said", got, "sfbase/src/a.pion:9:open_then_style:_Space_Exact_-2_is_below_0");
   sf_win_pion_panic_hook("x", "C:\\Users\\alex\\src\\a.pion", 1);
   sf_win_take_last_panic(got, sizeof got);
   check_eq("hook: a Windows home's name beside src", got, "src/a.pion:1:x");

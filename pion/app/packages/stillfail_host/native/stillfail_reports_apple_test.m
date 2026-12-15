@@ -388,13 +388,13 @@ static void test_pion_panic(void) {
   char value[SF_PANIC_MAX + 1];
   sf_panic_format("index 7 out of bounds (len 3) in /Users/lin/notes.txt for lin@example.com",
                   "/Users/lin/.pion/cas/ab/sfbase/src/chat.pion", 120, value, sizeof value);
-  check_eq(@(value), @"sfbase/src/chat.pion:120:index_7_out_of_bounds_len_3_in_for", "panic words made safe");
+  check_eq(@(value), @"sfbase/src/chat.pion:120:index_7_out_of_bounds_len_3_in", "panic words made safe");
   sf_apple_panic_frame frames[2] = {{"stillfail", 0x12ab0}, {"libsystem_c.dylib", 0x45f0}};
   NSDictionary *k = panic_kept(value, frames, 2);
   check_eq(k[@"kind"], @"crash", "panic kept as a crash");
   check([k[@"at"] isEqual:@1797330000123ULL], "panic kept with its time");
   check_eq(sf_crash_trace_detail(k),
-           @"sig=SIGABRT panic=sfbase/src/chat.pion:120:index_7_out_of_bounds_len_3_in_for app=0.1.163(163) "
+           @"sig=SIGABRT panic=sfbase/src/chat.pion:120:index_7_out_of_bounds_len_3_in app=0.1.163(163) "
            @"at=stillfail+0x12ab0 frames=stillfail+0x12ab0,libsystem_c.dylib+0x45f0",
            "panic detail");
   // no frames
@@ -435,7 +435,12 @@ static void test_pion_panic(void) {
   // the hook's own words: a home's name beside `src/`, a relative path, a phone number, an address, none said
   sf_panic_format("open Documents/notes.txt for +12025550123 at https://example.com/alex", "/Users/alex/src/a.pion", 7, value,
                   sizeof value);
-  check_eq(@(value), @"src/a.pion:7:open_for_at", "panic words: a home, a relative path, a phone number, an address");
+  check_eq(@(value), @"src/a.pion:7:open", "panic words: a home, a relative path, a phone number, an address");
+  sf_panic_format("open C:\\Users\\Alex Example\\My PrivateNotes.txt", "sfbase/src/a.pion", 9, value, sizeof value);
+  check_eq(@(value), @"sfbase/src/a.pion:9:open", "panic words: a path with spaces left out whole");
+  char again[SF_PANIC_MAX + 1];
+  sf_panic_clean(value, again, sizeof again);
+  check_eq(@(again), @"sfbase/src/a.pion:9:open", "panic words: read back the same");
   check_eq(sf_crash_trace_detail(@{@"kind" : @"crash", @"pionPanic" : @""}), nil, "an empty panic says nothing");
   check_eq(sf_crash_trace_detail(@{@"kind" : @"crash", @"pionPanic" : @[]}), nil, "an odd panic says nothing");
   // MetricKit's report beside a panic's words: both said, the panic before the frames

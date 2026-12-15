@@ -90,22 +90,34 @@ test("an end before the core's worker runs is kept, the latest alone, and sent o
   assert.equal(sent.length, 1);
 });
 
-test("a mail and a home directory's name leave no entry: the page's errors, the app's end and a failed boot alike", () => {
+test("a mail and a person's paths leave no entry, a source file under them said from its package", () => {
   assert.equal(
-    errorSummary("Error: no access for lin@example.com to /Users/lin/Documents/a.txt or C:\\Users\\lin\\b.txt or /home/lin/c"),
-    "Error: no access for <email> to <home>/Documents/a.txt or <home>\\b.txt or <home>/c",
+    errorSummary("Error: no access for lin@example.com to /Users/lin/Documents/a.txt or C:\\Users\\lin\\b.txt"),
+    "Error: no access for <email> to <path>",
   );
+  assert.equal(errorSummary("Error: cannot open C:\\Users\\Alex Example\\Documents\\PrivateNotes.txt"), "Error: cannot open <path>");
+  assert.equal(errorSummary("Error: cannot open /Users/alex/Documents/PrivateNotes.txt"), "Error: cannot open <path>");
+  assert.equal(errorSummary("Error: cannot open D:/work/My Notes.txt (gone)"), "Error: cannot open <path>(gone)");
+  assert.equal(errorSummary("Error: cannot open ~/Private Notes.txt"), "Error: cannot open <path>");
+  assert.equal(errorSummary("Error: cannot open /home/alex"), "Error: cannot open <path>");
+  assert.equal(
+    errorSummary("Error: pion panic at /Users/alex/.pion/cas/ab/halt/src/halt.pion:18: style: Space Exact(-2) is below 0"),
+    "Error: pion panic at halt/src/halt.pion:18: style: Space Exact(-2) is below 0",
+  );
+  assert.equal(errorSummary("Error: pion panic at C:\\Users\\Alex Example\\work\\sfbase\\src\\a.pion:3: x"), "Error: pion panic at sfbase/src/a.pion:3: x");
+  assert.equal(errorSummary("Error: pion panic at /home/alex/src/a.pion:3: x"), "Error: pion panic at src/a.pion:3: x");
+  assert.equal(errorSummary("Error: pion panic at sfbase/src/a.pion:3: x"), "Error: pion panic at sfbase/src/a.pion:3: x");
+  // (an address is not a path: its query and fragment go, its path stays)
+  assert.equal(errorSummary("Error: at https://app.example/home/src/a.js?x=lin@example.com"), "Error: at https://app.example/home/src/a.js");
   const sent: [string, string][] = [];
   const errors = new ClientErrors(new ErrorGate(), () => 0);
   const post = (source: string, summary: string) => { sent.push([source, summary]); };
   // (invar:fatal)
-  errors.report(post, WEB_FATAL, fatalText(fatal(new Error("pion panic at /Users/lin/.pion/cas/x.pion:1: lin@example.com")))!);
+  errors.report(post, WEB_FATAL, fatalText(fatal(new Error("pion panic at /Users/alex/.pion/cas/ab/halt/src/halt.pion:18: lin@example.com")))!);
   // (the boot's catch: what was thrown, as core.ts says it)
-  errors.report(post, WEB_FATAL, thrownText(new TypeError("cannot read /home/lin/app for lin@example.com")));
+  errors.report(post, WEB_FATAL, thrownText(new TypeError("cannot read C:\\Users\\Alex Example\\My PrivateNotes.txt")));
   assert.deepEqual(sent, [
-    ["web_fatal", "Error: pion panic at <home>/.pion/cas/x.pion:1: <email>"],
-    ["web_fatal", "TypeError: cannot read <home>/app for <email>"],
+    ["web_fatal", "Error: pion panic at halt/src/halt.pion:18: <email>"],
+    ["web_fatal", "TypeError: cannot read <path>"],
   ]);
-  // (an address keeps its host: no mail in it)
-  assert.equal(errorSummary("Error: at https://app.example/o/1?x=lin@example.com"), "Error: at https://app.example/o/1");
 });
