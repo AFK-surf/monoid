@@ -5,6 +5,7 @@ import "readops_core"
 import "sql_db"
 import "station_jobs"
 import "station_sessions_host"
+import "station_store"
 import "station_sys"
 
 // Off-actor `store.jobsEnds` reader for `#remote` (`jobs/remote.ts` `readJobsEnds`).
@@ -19,14 +20,48 @@ struct RemoteJobsEndsJob {
   box : host_runtime::Mailbox[Request]
 }
 
+// An ended job's end, and with it its newest notices, is kept in memory once read: `#remote` asks for the same
+// thousands of ended tasks again and again, and only a row deleted or a notice added later changes what it reads
+// (`station_store` `job_cache_gens.pion`), each dropping what was kept. Bounded: cleared whole once full.
+let TERMINAL_ENDS_MOST : Int = 16384
+let TERMINAL_NOTICES_MOST : Int = 8192
+// (the notices' text kept, in UTF-16 units: a notice holds up to 4000)
+let TERMINAL_NOTICE_UNITS_MOST : Int = 8388608
+
+struct JobsEndsWaiter {
+  ids : Array[String]
+  // (what memory answered: the read on the lane was for the other ids alone)
+  hits : Map[String, base_codec::Json]
+  with_notices : Bool
+  del_gen : Int
+  notices_gen : Int
+  reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit
+}
+
 struct RemoteJobsEndsDesk {
   mut waits : Option[WaitPool]
-  waiters : Map[Int64, (Array[String], Bool, (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit)]
+  waiters : Map[Int64, JobsEndsWaiter]
   mut next : Int64
+  // id -> `{state, endedAt}` as the store read it, of an ended job alone
+  terminal_ends : Map[String, base_codec::Json]
+  // id -> `{state, endedAt, notices}` as the store read it, of an ended job alone
+  terminal_notices : Map[String, base_codec::Json]
+  mut notice_units : Int
+  mut del_gen : Int
+  mut notices_gen : Int
 }
 
 fn RemoteJobsEndsDesk::new() -> RemoteJobsEndsDesk {
-  RemoteJobsEndsDesk::{ waits: None, waiters: Map::new(), next: 0L }
+  RemoteJobsEndsDesk::{
+    waits: None,
+    waiters: Map::new(),
+    next: 0L,
+    terminal_ends: Map::new(),
+    terminal_notices: Map::new(),
+    notice_units: 0,
+    del_gen: station_store::jobs_deleted_gen(),
+    notices_gen: station_store::job_notices_gen(),
+  }
 }
 
 fn extract_jobs_ends_ids(ids_json : base_codec::Json) -> Array[String] {
@@ -183,6 +218,187 @@ fn RemoteJobsEndsJob::refuse(self : RemoteJobsEndsJob) -> Unit {
   if self.box.try_send(Request::RemoteJobsEndsDone(self.id, Err("station is stopping"))) { wake() }
 }
 
+fn job_state_ended(s : station_jobs::JobState) -> Bool {
+  match s {
+    Exited | Stopped | Failed => true
+    _ => false
+  }
+}
+
+// An entry as the store read it of a job that ended: `exited`, `stopped` or `failed`, with its end.
+fn jobs_ends_entry_ended(entry : base_codec::Json) -> Bool {
+  let ended_state = match base_codec::json_get(entry, "state") {
+    Some(base_codec::Json::Str(s)) => s == "exited" || s == "stopped" || s == "failed"
+    _ => false
+  }
+  ended_state && (base_codec::json_get(entry, "endedAt") is Some(base_codec::Json::Num(_, _)))
+}
+
+fn jobs_ends_entry_at(entry : base_codec::Json, ended_at : Int64) -> Bool {
+  match base_codec::json_get(entry, "endedAt") {
+    Some(base_codec::Json::Num(n, _)) => n == ended_at.to_double()
+    _ => false
+  }
+}
+
+fn jobs_ends_notice_units(entry : base_codec::Json) -> Int {
+  let mut units = 32
+  match base_codec::json_get(entry, "notices") {
+    Some(base_codec::Json::Arr(ns)) => {
+      for n in ns {
+        units += 16
+        match base_codec::json_get(n, "text") {
+          Some(base_codec::Json::Str(t)) => units += t.length()
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  units
+}
+
+// Drops what was kept once a job row was deleted or a notice added since (`station_store` `job_cache_gens.pion`).
+fn RemoteJobsEndsDesk::settle_gens(self : RemoteJobsEndsDesk) -> Unit {
+  let del = station_store::jobs_deleted_gen()
+  if del != self.del_gen {
+    self.terminal_ends.clear()
+    self.terminal_notices.clear()
+    self.notice_units = 0
+    self.del_gen = del
+  }
+  let noticed = station_store::job_notices_gen()
+  if noticed != self.notices_gen {
+    self.terminal_notices.clear()
+    self.notice_units = 0
+    self.notices_gen = noticed
+  }
+}
+
+fn RemoteJobsEndsDesk::forget_kept(self : RemoteJobsEndsDesk, id : String) -> Unit {
+  self.terminal_ends.remove(id)
+  self.terminal_notices.remove(id)
+}
+
+// What memory answers for `id` without the store: a job `JobManager` holds (its state and end, the truth there; with
+// notices only once it ended, and only what was kept of its notices), or the kept end of one that ended. `None`: the
+// store is asked. A job running again, or ended again at another time, is no longer kept.
+fn RemoteJobsEndsDesk::kept(
+  self : RemoteJobsEndsDesk,
+  jobs : station_jobs::JobManager,
+  id : String,
+  with_notices : Bool,
+) -> Option[base_codec::Json] {
+  match jobs.get(id) {
+    Some(j) => {
+      let ended_at = match j.ended_at {
+        Some(at) if job_state_ended(j.state) => Some(at)
+        _ => None
+      }
+      match ended_at {
+        Some(at) => {
+          match self.terminal_ends.get(id) {
+            Some(e) if !jobs_ends_entry_at(e, at) => self.forget_kept(id)
+            _ => ()
+          }
+          match self.terminal_notices.get(id) {
+            Some(e) if !jobs_ends_entry_at(e, at) => self.forget_kept(id)
+            _ => ()
+          }
+        }
+        None => self.forget_kept(id)
+      }
+      if !with_notices {
+        return Some(base_codec::json_obj([
+          ("state", base_codec::json_str(state_name(j.state))),
+          ("endedAt", opt_i64(j.ended_at)),
+        ]))
+      }
+      if ended_at.is_none() { return None }
+      self.terminal_notices.get(id)
+    }
+    None => if with_notices { self.terminal_notices.get(id) } else { self.terminal_ends.get(id) }
+  }
+}
+
+// Keeps the ends of jobs that ended from a read of the store, unless a job row was deleted (or, for notices, a notice
+// added) since the read began: what it read may already be gone.
+fn RemoteJobsEndsDesk::keep_ended(
+  self : RemoteJobsEndsDesk,
+  jobs : station_jobs::JobManager,
+  w : JobsEndsWaiter,
+  db_json : base_codec::Json,
+) -> Unit {
+  self.settle_gens()
+  if self.del_gen != w.del_gen { return }
+  let notices_fresh = w.with_notices && self.notices_gen == w.notices_gen
+  let pairs = match db_json {
+    base_codec::Json::Obj(ps) => ps
+    _ => return
+  }
+  for pair in pairs {
+    let (id, entry) = pair
+    let live_ended = match jobs.get(id) {
+      Some(j) => job_state_ended(j.state) && j.ended_at.is_some()
+      None => true
+    }
+    if !live_ended || !jobs_ends_entry_ended(entry) {
+      self.forget_kept(id)
+      continue
+    }
+    let end = if w.with_notices {
+      base_codec::json_obj([
+        ("state", base_codec::json_get(entry, "state").unwrap_or(base_codec::json_null())),
+        ("endedAt", base_codec::json_get(entry, "endedAt").unwrap_or(base_codec::json_null())),
+      ])
+    } else {
+      entry
+    }
+    if self.terminal_ends.length() >= TERMINAL_ENDS_MOST && !self.terminal_ends.contains(id) {
+      self.terminal_ends.clear()
+    }
+    self.terminal_ends.set(id, end)
+    if notices_fresh {
+      let units = jobs_ends_notice_units(entry)
+      if units > TERMINAL_NOTICE_UNITS_MOST { continue }
+      if self.terminal_notices.length() >= TERMINAL_NOTICES_MOST || self.notice_units + units > TERMINAL_NOTICE_UNITS_MOST {
+        self.terminal_notices.clear()
+        self.notice_units = 0
+      }
+      self.terminal_notices.set(id, entry)
+      self.notice_units += units
+    }
+  }
+}
+
+// The answer of `ids` from what memory answered and the store read of the rest, in `ids`' order, live jobs over both.
+fn merge_jobs_ends(
+  ids : Array[String],
+  hits : Map[String, base_codec::Json],
+  db_json : base_codec::Json,
+  jobs : station_jobs::JobManager,
+  with_notices : Bool,
+) -> base_codec::Json {
+  let read : Map[String, base_codec::Json] = Map::new()
+  match db_json {
+    base_codec::Json::Obj(ps) => {
+      for p in ps { read.set(p.0, p.1) }
+    }
+    _ => ()
+  }
+  let pairs : Array[(String, base_codec::Json)] = []
+  for id in ids {
+    match hits.get(id) {
+      Some(e) => pairs.push((id, e))
+      None => match read.get(id) {
+        Some(e) => pairs.push((id, e))
+        None => ()
+      }
+    }
+  }
+  overlay_jobs_ends(base_codec::json_obj(pairs), jobs, ids, with_notices=with_notices)
+}
+
 fn RemoteJobsEndsDesk::start(
   self : RemoteJobsEndsDesk,
   data : String,
@@ -203,10 +419,31 @@ fn RemoteJobsEndsDesk::start(
   }
   match self.waits {
     Some(waits) => {
+      self.settle_gens()
+      let hits : Map[String, base_codec::Json] = Map::new()
+      let missing : Array[String] = []
+      for id in ids {
+        match self.kept(jobs, id, with_notices) {
+          Some(e) => hits.set(id, e)
+          None => missing.push(id)
+        }
+      }
+      // (all answered from memory: no read, no lane)
+      if missing.length() == 0 {
+        reply(Ok(merge_jobs_ends(ids, hits, base_codec::json_obj([]), jobs, with_notices)))
+        return
+      }
       self.next += 1L
       let req_id = self.next
-      self.waiters.set(req_id, (ids, with_notices, reply))
-      let job = RemoteJobsEndsJob::{ id: req_id, db_path: data + "/stillfail.db", ids: ids.to_imm(), with_notices: with_notices, box: box }
+      self.waiters.set(req_id, JobsEndsWaiter::{
+        ids: ids,
+        hits: hits,
+        with_notices: with_notices,
+        del_gen: self.del_gen,
+        notices_gen: self.notices_gen,
+        reply: reply,
+      })
+      let job = RemoteJobsEndsJob::{ id: req_id, db_path: data + "/stillfail.db", ids: missing.to_imm(), with_notices: with_notices, box: box }
       // (a full station's on its members' read lane, a rig's on its wait pool)
       let taken = match member_read_lane_for(data) { Some(l) => l.submit(LaneJob::JobsEnds(job), quiet=true); None => waits.submit(Job::RemoteJobsEnds(job)) }
       if !taken {
@@ -228,14 +465,22 @@ fn RemoteJobsEndsDesk::finish(
   res : Result[String, String],
 ) -> Unit {
   match self.waiters.get(req_id) {
-    Some((ids, with_notices, done)) => {
+    Some(w) => {
       self.waiters.remove(req_id)
       match res {
         Ok(raw) => match base_codec::json_parse(raw) {
-          Ok(db_json) => done(Ok(overlay_jobs_ends(db_json, jobs, ids, with_notices=with_notices)))
-          Err(e) => done(Err(rpc_err("invalid jobsEnds payload: " + e)))
+          Ok(db_json) => {
+            self.keep_ended(jobs, w, db_json)
+            let out = if w.hits.length() == 0 {
+              overlay_jobs_ends(db_json, jobs, w.ids, with_notices=w.with_notices)
+            } else {
+              merge_jobs_ends(w.ids, w.hits, db_json, jobs, w.with_notices)
+            }
+            (w.reply)(Ok(out))
+          }
+          Err(e) => (w.reply)(Err(rpc_err("invalid jobsEnds payload: " + e)))
         }
-        Err(msg) => done(Err(rpc_err(msg)))
+        Err(msg) => (w.reply)(Err(rpc_err(msg)))
       }
     }
     None => ()
@@ -245,9 +490,9 @@ fn RemoteJobsEndsDesk::finish(
 fn RemoteJobsEndsDesk::close(self : RemoteJobsEndsDesk) -> Unit {
   for req_id in self.waiters.keys() {
     match self.waiters.get(req_id) {
-      Some((_, _, done)) => {
+      Some(w) => {
         self.waiters.remove(req_id)
-        done(Err(rpc_err("station stopping")))
+        (w.reply)(Err(rpc_err("station stopping")))
       }
       None => ()
     }

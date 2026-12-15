@@ -316,18 +316,15 @@ fn delete_if_table(
   table : String,
   sql : String,
   params : Array[base_codec::Json],
-) -> Result[Unit, sql_db::SqlError] {
+) -> Result[Int, sql_db::SqlError] {
   let exists = match t.has_schema("table", table) {
     Ok(v) => v
     Err(e) => return Err(e)
   }
   if !exists {
-    return Ok(())
+    return Ok(0)
   }
-  match t.run(sql, params) {
-    Ok(_) => Ok(())
-    Err(e) => Err(e)
-  }
+  t.run(sql, params)
 }
 
 /// store.ts `insertSession` in a write of its own.
@@ -473,7 +470,7 @@ fn delete_tables_for_arg(
   for i in 0..<stmts.length() {
     let (tbl, sql) = stmts[i]
     match delete_if_table(t, tbl, sql, [arg]) {
-      Ok(_) => ()
+      Ok(n) => if tbl == "jobs" && n > 0 { note_jobs_deleted() }
       Err(e) => return Err(e)
     }
   }

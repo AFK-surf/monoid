@@ -269,14 +269,15 @@ test "parity(remote-jobs-ends): Remoting start_jobs_ends offloads SQLite read to
     None => panic("finish_jobs_ends must invoke reply")
   }
 
-  // 5. Saturated WaitPool refuses fail-closed instead of blocking the actor synchronously.
+  // 5. Saturated WaitPool refuses fail-closed instead of blocking the actor synchronously (an id the store lacks, so
+  // never kept in memory: `j-db-1` ended and is answered from memory now).
   let full_pool = WaitPool::new(1, 1)
   desk.waits = Some(full_pool)
   let mut first_replied = false
-  desk.start(dir, db, jobs, box, [base_codec::json_arr([base_codec::json_str("j-db-1")])], fn(_res) { first_replied = true })
+  desk.start(dir, db, jobs, box, [base_codec::json_arr([base_codec::json_str("j-cold")])], fn(_res) { first_replied = true })
   debug_assert(!first_replied, "first job fills capacity-1 WaitPool without replying synchronously")
   let mut busy_err : Option[String] = None
-  desk.start(dir, db, jobs, box, [base_codec::json_arr([base_codec::json_str("j-db-1")])], fn(res) {
+  desk.start(dir, db, jobs, box, [base_codec::json_arr([base_codec::json_str("j-cold")])], fn(res) {
     match res {
       Err(e) => busy_err = Some(e.message)
       Ok(_) => panic("saturated WaitPool must refuse, not fall back to actor DB read")
