@@ -720,7 +720,7 @@ fn cd_telegram_pair(core : settings::Core, station : String, id : String, users 
   let fallback : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
   let caught_up : signals::Signal[Bool] = signals::signal(true)
   let open_ids : signals::Signal[Array[String]] = signals::signal([])
-  // (the code the page held when the answer was asked for: a code other than it, and not the answer's, is one the station
+  // (the code the page held when the answer arrived, recorded as `live`: a code other than it, and not the answer's, is one the station
   // made since, on another device, which the page shows from then on)
   let prior_code : signals::Signal[String] = signals::signal("")
   // (the last code the page held, drawn while its station is away: no code there is not a code let go of)
@@ -736,9 +736,13 @@ fn cd_telegram_pair(core : settings::Core, station : String, id : String, users 
           let live = live_code()
           // (the page already shows it, or a later one: nothing is waited for)
           let here = live != "" && (live == want || live != before)
-          prior_code.set(before)
+          prior_code.set(live)
           open_ids.set(telegram_user_ids(signals::untracked(users)))
           fallback.set(if here { Option::None } else { Some(answer) })
+          if !here {
+            held.set(Option::None)
+            held_qr.set(Option::None)
+          }
           caught_up.set(here)
           opened()
         }
@@ -759,26 +763,28 @@ fn cd_telegram_pair(core : settings::Core, station : String, id : String, users 
       v.reacts(at_start=true, fn() { settings::text(pairing(), "code") + "|" + telegram_user_ids(users()).join(",") + "|" + (if offline() { "away" } else { "here" }) }, fn(_) {
         let live = live_code()
         let away = signals::untracked(offline)
-        if live != "" {
-          if !away {
-            held.set(signals::untracked(pairing))
-            held_qr.set(signals::untracked(qr))
-          }
-        } else if !away && signals::untracked(fn() { caught_up.get() }) {
-          // (a code let go of is not one to bring back as the station goes away)
-          held.set(Option::None)
-          held_qr.set(Option::None)
-        }
         if !signals::untracked(fn() { caught_up.get() }) {
           let want = signals::untracked(fn() { settings::text(fallback.get(), "code") })
-          let ids = signals::untracked(fn() { telegram_user_ids(users()) })
           let prior = signals::untracked(fn() { prior_code.get() })
           // (a page that held a code when the answer came and holds none now, its station there, says it let go of: the
           // answer's code too, which is not waited for; a page that held none is still waiting for it)
+          // (an account paired since the code was drawn, its station there: an away station's page lists no users)
+          let paired = !away && telegram_paired_name(signals::untracked(users), signals::untracked(fn() { open_ids.get() })) != ""
           let let_go = live == "" && !away && prior != ""
-          if (live != "" && (live == want || live != prior)) || ids != signals::untracked(fn() { open_ids.get() }) || let_go {
+          if (live != "" && (live == want || live != prior)) || paired || let_go {
             caught_up.set(true)
             fallback.set(Option::None)
+          }
+        }
+        // (the code the page holds as the station goes away; a code let go of is not one to bring back, also as the page
+        // has just caught up with that, its station there; nothing is held while the page waits for the answer's code)
+        if !away && signals::untracked(fn() { caught_up.get() }) {
+          if live != "" {
+            held.set(signals::untracked(pairing))
+            held_qr.set(signals::untracked(qr))
+          } else {
+            held.set(Option::None)
+            held_qr.set(Option::None)
           }
         }
       })

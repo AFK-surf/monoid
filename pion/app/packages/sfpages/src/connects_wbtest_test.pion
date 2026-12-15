@@ -1000,6 +1000,32 @@ test "A pairing dialog whose page has not caught up with the answer's code and g
   if t.find("AAAA").is_some() { panic("the older code is not brought back") }
 }
 
+test "A pairing dialog whose answer's code is let go of before the page shows it never brings back the older code when it goes away" {
+  let calls : Array[String] = []
+  let t = tg_ahead_tester(calls)
+  if t.find("BBBB").is_none() { panic("the answer's code is drawn") }
+  settings::fixture_telegram_pairing_gone(false)
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.connect.telegram.expired")).is_none() { panic("it says expired: " + cw_words(t)) }
+  settings::fixture_telegram_offline()
+  t.run_for(ui::move_most_ms)
+  if t.find("AAAA").is_some() { panic("the code held before the answer is not brought back: " + cw_words(t)) }
+  if t.find("BBBB").is_some() { panic("nor the answer's code, let go of too: " + cw_words(t)) }
+  if t.find(sf::t("web-pages.connect.telegram.expired")).is_none() { panic("it still says expired: " + cw_words(t)) }
+  if t.query(.Image, label=sf::t("web-pages.connect.telegram.qr")).is_some() { panic("no QR code is drawn") }
+}
+
+test "A pairing dialog not caught up with the answer's code keeps it when the station goes away with a catalog that lists no users" {
+  let calls : Array[String] = []
+  let t = tg_ahead_tester(calls)
+  if t.find("BBBB").is_none() { panic("the answer's code is drawn: " + cw_words(t)) }
+  settings::fixture_telegram_offline_bare()
+  t.run_for(ui::move_most_ms)
+  if t.find("BBBB").is_none() { panic("the answer's code stays: " + cw_words(t)) }
+  if t.find("AAAA").is_some() { panic("the older code is not brought back: " + cw_words(t)) }
+  if t.find(sf::t("web-pages.connect.telegram.expired")).is_some() { panic("it does not say expired: " + cw_words(t)) }
+}
+
 test "A pairing dialog whose answer's code is let go of before the page shows it says it expired, not waits" {
   let calls : Array[String] = []
   let t = tg_ahead_tester(calls)

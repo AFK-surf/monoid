@@ -582,6 +582,7 @@ fn fixture_reset() -> Unit {
   fx_telegram_paired.v = false
   fx_telegram_pairing.v = Option::None
   fx_telegram_offline.v = false
+  fx_telegram_bare.v = false
   fx_mcp_changes.v = []
   fx_group_typed.clear()
   fx_group_made.v = false
@@ -695,6 +696,16 @@ pub fn fixture_telegram_pairing_gone(paired : Bool) -> Unit {
 /// Connect k1's station gone away (settings-connect-telegram): its page says it is offline and holds no code.
 pub fn fixture_telegram_offline() -> Unit {
   fx_telegram_offline.v = true
+  fx_telegram_bare.v = false
+  fx_changed()
+}
+
+///|
+/// Connect k1's station gone away as the core's offline catalog tells it: no code, and no `telegram` (users included) in
+/// its `connect`.
+pub fn fixture_telegram_offline_bare() -> Unit {
+  fx_telegram_offline.v = true
+  fx_telegram_bare.v = true
   fx_changed()
 }
 
@@ -703,6 +714,7 @@ pub fn fixture_telegram_offline() -> Unit {
 /// while it was away (`fixture_telegram_pairing_gone`) included.
 pub fn fixture_telegram_online() -> Unit {
   fx_telegram_offline.v = false
+  fx_telegram_bare.v = false
   fx_changed()
 }
 
@@ -740,6 +752,16 @@ fn fx_with_telegram_pairing(v : codec::Json) -> codec::Json {
                     }
                     _ => ()
                   }
+                  n.set("connect", codec::Json::Object(cm))
+                }
+                _ => ()
+              }
+            }
+            if fx_telegram_bare.v {
+              match field(Some(x), "connect") {
+                Some(codec::Json::Object(c)) => {
+                  let cm = c.copy()
+                  cm.remove("telegram")
                   n.set("connect", codec::Json::Object(cm))
                 }
                 _ => ()

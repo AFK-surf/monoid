@@ -266,6 +266,7 @@ let fx_telegram_paired : signals::Ref[Bool] = signals::ref_new(false)
 // (the code the station holds for the viewer of connect k1's page, as its `connect` view says it: none while it holds none)
 let fx_telegram_pairing : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
 let fx_telegram_offline : signals::Ref[Bool] = signals::ref_new(false)
+let fx_telegram_bare : signals::Ref[Bool] = signals::ref_new(false)
 
 // how MCP 服务's made-up stations changed since they were read (fixture_mcp; "": as fx_mcp_stations has them)
 let fx_mcp_changes : signals::Ref[Array[String]] = signals::ref_new([])
