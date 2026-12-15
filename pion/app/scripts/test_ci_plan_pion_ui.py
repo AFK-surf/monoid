@@ -338,8 +338,11 @@ class PlanPionUiTest(unittest.TestCase):
         self.assertEqual(res_test, {k: (k == "ui_check") for k in ALL_KEYS})
 
     def test_git_pruner_and_motion_weights_scoping(self) -> None:
+        self.assertEqual(
+            plan_paths(["pion/app/scripts/prune_pion_git_cache.py"]),
+            {k: (k in ("ui_check", "host_win", "client_core_test")) for k in ALL_KEYS},
+        )
         for p in (
-            "pion/app/scripts/prune_pion_git_cache.py",
             "pion/app/scripts/test_prune_pion_git_cache.py",
             "pion/app/scripts/check-shell-syntax.py",
             "pion/app/scripts/test_check_shell_syntax.py",
@@ -421,10 +424,14 @@ class PlanPionUiTest(unittest.TestCase):
             "pion/ui/packages/sf_assets_data/src/math_glyphs.pion",
             "pion/app/scripts/check-android-java.py",
             "pion/app/scripts/check-native-host.sh",
+            "pion/app/scripts/check-terminal.sh",
+            "pion/app/scripts/check-zero-hermes.sh",
+            "pion/app/scripts/linux.sh",
+            "pion/app/scripts/env.sh",
             "pion/app/scripts/link-stillfail.sh",
+            "pion/app/scripts/build-stillfail.sh",
+            "pion/app/scripts/core-init-sym.sh",
             "pion/app/scripts/android-pion.sh",
-            "pion/app/scripts/mac-app.sh",
-            "pion/app/scripts/win.sh",
             "pion/client-core/packages/core_abi/native/core_api.h",
             "pion/client-core/packages/sql_native/src/db.pion",
             "pion/station/packages/sqlite_ffi/native/station_sqlite.c",
@@ -504,19 +511,25 @@ class PlanPionUiTest(unittest.TestCase):
             r_mg = plan_paths([p], event="merge_group")
             self.assertTrue(r_mg["fullstack"], msg=f"merge_group must run fullstack: {p}")
 
-        # Cross-platform window* / win_text_polish* paths must never trigger host_win on pull_request,
-        # while still triggering host_win on merge_group.
+        # Cross-platform window* / win_text_polish* production paths must never trigger host_win on pull_request,
+        # while still triggering host_win on merge_group; test-only and ui_check-only files skip host_win on both.
         for p in (
-            "pion/app/packages/sfapp/src/window_chat_wbtest_test.pion",
+            "pion/app/packages/sfapp/src/window_chat.pion",
             "pion/app/packages/sfdesk/src/window_inbox.pion",
             "pion/ui/packages/sf/src/presented_windows.pion",
-            "pion/app/scripts/check-window-globals.py",
-            "pion/app/packages/sfapp/src/win_text_polish_wbtest_test.pion",
+            "pion/app/packages/sfapp/src/win_text_polish.pion",
         ):
             r_pr = plan_paths([p], event="pull_request")
             self.assertFalse(r_pr["host_win"], msg=f"pull_request false positive host_win for {p}")
             r_mg = plan_paths([p], event="merge_group")
             self.assertTrue(r_mg["host_win"], msg=f"merge_group missing host_win for {p}")
+        for p in (
+            "pion/app/packages/sfapp/src/window_chat_wbtest_test.pion",
+            "pion/app/packages/sfapp/src/win_text_polish_wbtest_test.pion",
+            "pion/app/scripts/check-window-globals.py",
+        ):
+            for ev in ("pull_request", "merge_group"):
+                self.assertFalse(plan_paths([p], event=ev)["host_win"], msg=f"{ev} false positive host_win for {p}")
 
         # Direct Windows paths run host_win on pull_request too.
         for p in (
@@ -547,6 +560,146 @@ class PlanPionUiTest(unittest.TestCase):
             "pion/app/scripts/ci_plan_pion_ui.py",
         ):
             self.assertEqual(plan_paths([p]), {k: True for k in ALL_KEYS}, msg=p)
+
+    def test_leaf_packages_unit_tests_and_app_scripts_precision(self) -> None:
+        with open(WORKFLOW_PATH, encoding="utf-8") as fh:
+            sparse = checkouts(fh.read())
+        ok = {k: None for k in ALL_KEYS}
+
+        # 1. pion/client-core and pion/base *_test.pion stay scoped to client_core_test (+ rules_sched for base).
+        for p, expected in (
+            ("pion/client-core/packages/sync/src/client_test.pion", {"client_core_test"}),
+            ("pion/client-core/packages/i18n/src/catalog_wbtest_test.pion", {"client_core_test"}),
+            ("pion/base/packages/wire/src/wire_test.pion", {"client_core_test", "rules_sched"}),
+            ("pion/base/packages/base_codec/src/json_wbtest_test.pion", {"client_core_test", "rules_sched"}),
+        ):
+            for ev in ("pull_request", "merge_group"):
+                got = {k for k, v in plan_paths([p], event=ev).items() if v}
+                self.assertEqual(got, expected, msg=(p, ev))
+            got_main = {k for k, v in plan_main([p], sparse, ok)[0].items() if v}
+            self.assertEqual(got_main, expected, msg=(p, "main"))
+
+        # 2. Leaf/specialized pion/app/packages/* exact groups on merge_group, main, and pull_request.
+        leaf_cases = (
+            ("pion/app/packages/sfapp_realsize/src/a.pion", {"ui_suites"}, set()),
+            ("pion/app/packages/sfrealsize/src/a.pion", {"ui_suites"}, set()),
+            ("pion/app/packages/sfapp_pages_test/src/a.pion", {"ui_suites"}, set()),
+            ("pion/app/packages/sfapptest/src/a.pion", {"ui_check", "ui_suites"}, {"ui_check"}),
+            ("pion/app/packages/sfreplay_flows/src/flow.pion", {"ui_suites", "client_core_contract"}, set()),
+            ("pion/app/packages/sfreplay_flows/pion.toml", {"ui_suites"}, set()),
+            ("pion/app/packages/sfstorybook/src/a.pion", {"ui_smoke"}, {"ui_smoke"}),
+            ("pion/app/packages/stillfail_web/src/main.pion", {"ui_suites", "fullstack"}, set()),
+            ("pion/app/packages/sffilm/src/main.pion", {"host"}, {"host"}),
+            ("pion/app/packages/stillfail_host/src/main.pion", {"ui_check", "host", "host_win"}, {"ui_check", "host"}),
+            ("pion/app/packages/stillfail_host/native/stillfail_station_win.c", {"ui_check", "host", "host_win"}, {"ui_check", "host", "host_win"}),
+            ("pion/app/packages/stillfail_host/src/foo_test.pion", {"host"}, {"host"}),
+        )
+        import ci_plan_pion_ui as m
+        for p, mg_expected, pr_expected in leaf_cases:
+            main_expected = mg_expected | ({"client_core_contract"} if m._is_coverage_ledger_app_input(p) else set())
+            self.assertEqual({k for k, v in plan_paths([p], event="merge_group").items() if v}, mg_expected, msg=(p, "mg"))
+            self.assertEqual({k for k, v in plan_paths([p], event="pull_request").items() if v}, pr_expected, msg=(p, "pr"))
+            self.assertEqual({k for k, v in plan_main([p], sparse, ok)[0].items() if v}, main_expected, msg=(p, "main"))
+
+        # 3. *_test.pion under pion/ui/packages and non-leaf pion/app/packages.
+        test_cases = (
+            ("pion/ui/packages/sf/src/button_wbtest_test.pion", {"ui_check"}, {"ui_check"}),
+            ("pion/app/packages/core/src/core_test.pion", {"ui_check"}, {"ui_check"}),
+            ("pion/app/packages/sfbase/src/foo_wbtest_test.pion", {"ui_check"}, {"ui_check"}),
+            ("pion/app/packages/sfdesk/src/inbox_test.pion", {"ui_check"}, {"ui_check"}),
+            ("pion/app/packages/sfapp/src/home_test.pion", {"ui_smoke", "ui_suites"}, {"ui_smoke"}),
+            ("pion/app/packages/sfapp/src/kept_styles_wbtest_test.pion", {"ui_check", "ui_smoke", "ui_suites"}, {"ui_check", "ui_smoke"}),
+            ("pion/app/packages/stillfail/src/boot_test.pion", {"ui_smoke"}, {"ui_smoke"}),
+            ("pion/app/packages/sfpages/src/chat_test.pion", {"ui_suites"}, set()),
+            ("pion/app/packages/sfpages/src/kept_styles_wbtest_test.pion", {"ui_check", "ui_suites"}, {"ui_check"}),
+        )
+        for p, mg_expected, pr_expected in test_cases:
+            self.assertEqual({k for k, v in plan_paths([p], event="merge_group").items() if v}, mg_expected, msg=(p, "mg"))
+            self.assertEqual({k for k, v in plan_paths([p], event="pull_request").items() if v}, pr_expected, msg=(p, "pr"))
+            self.assertEqual({k for k, v in plan_main([p], sparse, ok)[0].items() if v}, mg_expected, msg=(p, "main"))
+
+        # 4. pion/app/scripts/* exact consumer mapping and ignored non-shell scripts.
+        script_cases = (
+            ("pion/app/scripts/test-stillfail-web.mjs", {"ui_suites"}, set()),
+            ("pion/app/scripts/rerecord.sh", {"ui_check", "ui_suites"}, {"ui_check"}),
+            ("pion/app/scripts/sfstorybook_known_upstream_red.json", {"ui_smoke"}, {"ui_smoke"}),
+            ("pion/app/scripts/linux.sh", {"ui_check", "host"}, {"ui_check", "host"}),
+            ("pion/app/scripts/win.sh", {"ui_check", "host_win"}, {"ui_check", "host_win"}),
+            ("pion/app/scripts/win-compiler.sh", {"ui_check", "host_win"}, {"ui_check", "host_win"}),
+            ("pion/app/scripts/pion_git_checkouts.sh", {"ui_check", "host_win"}, {"ui_check"}),
+            ("pion/app/scripts/env.sh", {"ui_check", "ui_suites", "host", "host_win"}, {"ui_check", "host"}),
+            ("pion/app/scripts/link-stillfail.sh", {"ui_check", "ui_suites", "host", "host_win"}, {"ui_check", "host"}),
+            ("pion/app/scripts/build-stillfail.sh", {"ui_check", "ui_suites", "host", "host_win"}, {"ui_check", "host"}),
+            ("pion/app/scripts/core-init-sym.sh", {"ui_check", "ui_suites", "host", "host_win"}, {"ui_check", "host"}),
+            ("pion/app/scripts/prune_pion_git_cache.py", {"ui_check", "host_win", "client_core_test"}, {"ui_check", "client_core_test"}),
+            ("pion/app/scripts/ios.sh", {"ui_check"}, {"ui_check"}),
+            ("pion/app/scripts/mac-app.sh", {"ui_check"}, {"ui_check"}),
+            ("pion/app/scripts/web-app.sh", {"ui_check"}, {"ui_check"}),
+            ("pion/app/scripts/beta.sh", {"ui_check"}, {"ui_check"}),
+            ("pion/app/scripts/window-globals-baseline.json", {"ui_check"}, {"ui_check"}),
+            ("pion/app/scripts/gen-carried.mjs", set(), set()),
+            ("pion/app/scripts/mac-dmg-layout.py", set(), set()),
+            ("pion/app/scripts/trace.mjs", set(), set()),
+            ("pion/app/scripts/waitfor.mjs", set(), set()),
+        )
+        for p, mg_expected, pr_expected in script_cases:
+            self.assertEqual({k for k, v in plan_paths([p], event="merge_group").items() if v}, mg_expected, msg=(p, "mg"))
+            self.assertEqual({k for k, v in plan_paths([p], event="pull_request").items() if v}, pr_expected, msg=(p, "pr"))
+            self.assertEqual({k for k, v in plan_main([p], sparse, ok)[0].items() if v}, mg_expected, msg=(p, "main"))
+
+        # 5. Unknown new packages and scripts continue to fail open.
+        unknown_pkg = plan_paths(["pion/app/packages/brand_new_pkg/src/a.pion"], event="merge_group")
+        for k in ("ui_check", "ui_smoke", "ui_suites", "host", "host_win", "fullstack"):
+            self.assertTrue(unknown_pkg[k], msg=f"unknown app pkg must fail open for {k}")
+        unknown_pkg_test = plan_paths(["pion/app/packages/brand_new_pkg/src/a_test.pion"], event="merge_group")
+        for k in ("ui_check", "ui_smoke", "ui_suites", "host", "host_win", "fullstack"):
+            self.assertTrue(unknown_pkg_test[k], msg=f"unknown app pkg test must fail open for {k}")
+        unknown_script = plan_paths(["pion/app/scripts/brand_new_helper.py"], event="merge_group")
+        for k in ("ui_check", "ui_smoke", "ui_suites", "host", "host_win"):
+            self.assertTrue(unknown_script[k], msg=f"unknown app script must fail open for {k}")
+
+    def test_leaf_package_and_app_script_anti_drift_guards(self) -> None:
+        import ci_plan_pion_ui as m
+
+        # 1. Verify every leaf package excluded from host/host_win/fullstack is absent from their pion.toml closures.
+        host_closure = _package_closure("pion/app/packages/stillfail_host") | _package_closure("pion/app/packages/sffilm")
+        host_win_closure = _package_closure("pion/app/packages/stillfail_host")
+        fullstack_closure = _package_closure("pion/fullstack/packages/sffullstack")
+
+        for pkg, groups in m._APP_LEAF_PACKAGE_GROUPS.items():
+            sample = f"pion/app/packages/{pkg}/src/x.pion"
+            if "host" not in groups:
+                self.assertNotIn(sample, host_closure, f"leaf pkg {pkg} entered host closure")
+            if "host_win" not in groups:
+                self.assertNotIn(sample, host_win_closure, f"leaf pkg {pkg} entered host_win closure")
+            if "fullstack" not in groups:
+                self.assertNotIn(sample, fullstack_closure, f"leaf pkg {pkg} entered fullstack closure")
+
+        # 2. Verify no mapped or ignored pion/app/scripts/* file is referenced by an undeclared job in pion-ui.yml.
+        with open(WORKFLOW_PATH, encoding="utf-8") as fh:
+            wf_text = fh.read()
+        blocks = _job_blocks(wf_text)
+        job_groups = {
+            name: _plan_gates(re.search(r"^    if: (.+)$", block, re.M).group(1))
+            for name, block in blocks.items()
+            if name not in ("plan", "pion-ui-gate")
+        }
+        job_codes = {name: _code_of(block) for name, block in blocks.items() if name in job_groups}
+
+        all_classified = {**m._APP_SCRIPT_GROUPS, **{p: () for p in m._APP_SCRIPT_IGNORED}}
+        self.assertEqual(set(m._APP_SCRIPT_GROUPS) & m._APP_SCRIPT_IGNORED, set())
+        self.assertEqual(set(all_classified) & m.ALL_TRIGGER_EXACT, set())
+
+        for script_path, declared_groups in sorted(all_classified.items()):
+            declared = set(declared_groups)
+            for job_name, code in job_codes.items():
+                if script_path in code:
+                    # For multi-group jobs (pion-app-realsize), at least one of its groups must be declared;
+                    # for single-group jobs, that exact group must be declared.
+                    self.assertTrue(
+                        bool(job_groups[job_name] & declared),
+                        f"{script_path} referenced by {job_name} ({job_groups[job_name]}), but mapped to {declared}",
+                    )
 
     def test_mixed_app_and_core_input(self) -> None:
         res = plan_paths(["pion/app/packages/sfapp/src/home.pion", "client/i18n/brand.ts"])
