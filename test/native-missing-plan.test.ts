@@ -109,7 +109,6 @@ test("plan splits one missing by what its lists name, as each list asked alone d
   assert.deepEqual(missingWanted(["--linux", "--mac"]).map(String).sort(), [...mac, ...linux].map(String).sort());
   // The BRANCH_ lists say each part:target as missing answers it.
   assert.deepEqual(Object.keys(BRANCH).sort(), [
-    "BRANCH_HARNESS",
     "BRANCH_MAC_NATIVES",
     "BRANCH_MAC_READER",
     "BRANCH_MAC_SHELL_STATION",
@@ -220,7 +219,6 @@ test("one missing for every list plan asks checks R2 first, uses GraphQL for mis
   const want = [
     ...BRANCH.BRANCH_NATIVES!,
     ...BRANCH.BRANCH_WIN_READER!,
-    ...BRANCH.BRANCH_HARNESS!,
     ...BRANCH.BRANCH_MAC_NATIVES!,
     ...BRANCH.BRANCH_MAC_READER!,
     ...BRANCH.BRANCH_MAC_SHELL_STATION!,
@@ -1365,7 +1363,7 @@ test("main-natives-linux.yml push paths are exactly the published --linux --mac 
   const patterns = pathsBlock[1]!.trim().split("\n").filter((l) => !/^\s*#/.test(l)).map((l) => l.replace(/^\s*-\s*"?([^"]+)"?\s*$/, "$1"));
   const matches = actionsPaths(patterns);
   const watchedParts = [...new Set(missingWanted(["--linux", "--mac"]).map(([part]) => part))];
-  for (const part of ["shell-station", "mesh", "launcher", "runner", "pion-reader", "station-pion", "cli", "pion-harness"]) {
+  for (const part of ["shell-station", "mesh", "launcher", "runner", "pion-reader", "station-pion", "cli"]) {
     assert.ok(watchedParts.includes(part), `${part} is published by main-natives-linux.yml`);
   }
   const inputs = new Set(watchedParts.flatMap((part) => inputsByGit(inputsOf(part)).map(([file]) => file)));
@@ -1685,7 +1683,7 @@ test("main-natives-linux.yml plan partitions every --linux and --mac part withou
     assert.ok(labels1.has(req), `stage-1 missing wait-shell label ${req}`);
   }
   const labels2 = new Set(s2.map((e) => e.label));
-  for (const req of ["linux-x64 · readers", "linux-arm64 · readers", "win32-x64 · readers", "win32-arm64 · readers", "linux-x64 · harness"]) {
+  for (const req of ["linux-x64 · readers", "linux-arm64 · readers", "win32-x64 · readers", "win32-arm64 · readers"]) {
     assert.ok(labels2.has(req), `stage-2 missing reader label ${req}`);
   }
   const planned = [
@@ -1934,7 +1932,6 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
     ...cross1.flatMap((e) => e.parts.split(/\s+/)),
     ...cross2.flatMap((e) => e.parts.split(/\s+/)),
     ...(mainOut.missing_win_list ? mainOut.missing_win_list.split(/\s+/) : []),
-    ...(mainOut.missing_harness_list ? mainOut.missing_harness_list.split(/\s+/) : []),
     ...(mainOut.missing_mac_list ? mainOut.missing_mac_list.split(/\s+/) : []),
     ...(mainOut.missing_mac_reader_list ? mainOut.missing_mac_reader_list.split(/\s+/) : []),
     ...(mainOut.missing_mac_shell_station_list ? mainOut.missing_mac_shell_station_list.split(/\s+/) : []),
@@ -1949,7 +1946,6 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
     assert.equal(pr[`missing_${key}_list`], "", key);
   }
   assert.doesNotMatch(pr.branch_manifests!, /win32|mac|ios|android/);
-  assert.equal(pr.missing_harness_list, "");
   assert.match(pr.linux_host_matrix!, /screen-linux:linux-x64/);
   assert.match(pr.linux_host_matrix!, /iroh-wasm:wasm32/);
   assert.match(pr.linux_host_readers_matrix!, /station-pion:linux-x64/);
@@ -1958,7 +1954,6 @@ for (const [p, t] of missingWanted(process.argv.slice(1))) console.log(p + ":" +
   assert.equal(pr.linux_readers_matrix, '{"include":[]}');
   assert.equal(runNativesPlan("refs/pull/42/merge", {}, "pull_request").linux_matrix, '{"include":[]}');
   const queue = runNativesPlan("refs/heads/gh-readonly-queue/main/pr-42", stationFlags, "merge_group");
-  assert.equal(queue.missing_harness_list, "");
   assert.match(queue.linux_matrix!, /win32-arm64/);
   assert.match(queue.linux_matrix!, /win32-x64/);
   assert.match(queue.linux_readers_matrix!, /station-pion:linux-arm64/);
@@ -2362,10 +2357,9 @@ test("pionGitAuthEnv: given to the Pion builders' build scripts alone, never to 
   const src = readFileSync(join(root, "scripts/native.ts"), "utf8");
   const calls = [...src.matchAll(/run\("bash", \[join\(ROOT, "([^"]+)"\)[^\n]*\{ env: pionGitAuthEnv\(env\) \}\);/g)].map((m) => m[1]);
   assert.deepEqual(calls.sort(), [
-    "pion/cli/scripts/build.sh", "pion/station-host/scripts/build.sh", "pion/station-test-harness/build.sh",
-    "pion/station/scripts/build.sh",
+    "pion/cli/scripts/build.sh", "pion/station-host/scripts/build.sh", "pion/station/scripts/build.sh",
   ]);
-  assert.equal(src.match(/pionGitAuthEnv\(/g)!.length, 5, "the definition and the four Pion builders' calls");
+  assert.equal(src.match(/pionGitAuthEnv\(/g)!.length, 4, "the definition and the three Pion builders' calls");
 });
 
 test("rustEnv: Cargo and its build.rs never get PION_TOKEN, whatever else the process has", () => {
@@ -2473,7 +2467,6 @@ test("pipeline.yml plan natives step scopes Linux want to actual consumers and s
     });
     assert.deepEqual(r.missingCalls, [], `${ev} pure pion/app must not call native.ts missing`);
     assert.equal(r.out.linux_host_matrix, '{"include":[]}', `${ev} pure pion/app linux_host_matrix empty`);
-    assert.equal(r.out.natives_harness, "ready", `${ev} pure pion/app natives_harness ready`);
   }
 
   // Only bundle=true: wants only iroh-wasm:wasm32.

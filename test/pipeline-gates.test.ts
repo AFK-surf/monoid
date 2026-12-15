@@ -468,7 +468,7 @@ test("beta-station: wait-natives gates station when missing_natives is non-empty
   }
   for (const spec of [
     "shell:android-arm64", "shell:ios-arm64", "shell:ios-sim-arm64", "ghostty-vt:ios-arm64",
-    "iroh-wasm:wasm32", "archive-rs:linux-x64", "pion-harness:linux-x64", "shell-apple:darwin-arm64",
+    "iroh-wasm:wasm32", "archive-rs:linux-x64", "shell-apple:darwin-arm64",
   ]) {
     assert.ok(!allow.test(spec), `station allowlist must exclude ${spec}`);
   }
@@ -640,7 +640,7 @@ const PION_TOKEN_ENV = "PION_TOKEN: ${{ secrets.PION_TOKEN }}";
 const ensureSteps = (block: string) => block.split(/^(?=      - )/m).filter((s) => /node scripts\/native\.ts ensure/.test(s));
 const jobNames = (text: string) => [...text.matchAll(/^  ([\w-]+):\n/gm)].map((m) => m[1]!);
 
-test("natives: every job that may build pion-reader, station-pion, cli or pion-harness gives its ensure PION_TOKEN", () => {
+test("natives: every job that may build pion-reader, station-pion or cli gives its ensure PION_TOKEN", () => {
   // (a cold pion.lock checkout of the private darkskygit/precomp2 is refused anonymously with HTTP 403: run 49125458235)
   const builders: Record<string, [string, string[]]> = {
     "pipeline.yml": [pipeline, [
@@ -663,7 +663,6 @@ test("natives: every job that may build pion-reader, station-pion, cli or pion-h
   const aliases: Record<string, string> = {
     "natives-build": "hosted-build-steps", "natives-linux-readers": "hosted-reader-steps",
     "natives-win-reader": "hosted-reader-steps", "natives-win-reader-main": "hosted-reader-steps",
-    "natives-harness": "hosted-reader-steps",
     "station-natives-linux-arm64": "station-natives-linux-steps", "station-natives-win": "station-natives-linux-steps",
     "station-natives-win-arm64": "station-natives-linux-steps",
   };
