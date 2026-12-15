@@ -364,9 +364,9 @@ fn kept_stations_for_profiles(
 }
 
 /// The list and its consumers use the same station row, with the internal window fields kept beside the list's.
-/// Rebuild v4 rows from the station part, since v5 keeps the `machine` flag needed to derive `machineProfileBindings`.
+/// Rebuild v5 rows from the station part, since v6 keys a subscription by the account its station marks (`account`) too.
 fn profile_rows_key(lang : String) -> String {
-  "pion/1/" + lang + "/accounts-v5"
+  "pion/1/" + lang + "/accounts-v6"
 }
 
 fn machine_profile_bindings_of(items : Array[base_codec::Json]) -> Array[base_codec::Json] {

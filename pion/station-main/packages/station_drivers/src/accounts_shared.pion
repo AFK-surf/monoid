@@ -2,6 +2,7 @@
 // (`station/src/accounts/machine.ts` `codexAccountIdentity` and `station/src/sessions/accounts.ts` `accountKey`).
 
 import "base_codec"
+import "crypto"
 import "station_common"
 
 fn base64url_decode(s : String) -> Option[Bytes] {
@@ -17,7 +18,8 @@ fn base64url_decode(s : String) -> Option[Bytes] {
   base_codec::base64_decode(std)
 }
 
-fn codex_jwt_sub(id_token : String) -> Option[String] {
+// What a Codex login's id token says of it (its payload, unverified: the login's own file).
+fn codex_jwt_claims(id_token : String) -> Option[base_codec::Json] {
   let parts = id_token.split(".")
   if parts.length() < 2 {
     return None
@@ -26,9 +28,16 @@ fn codex_jwt_sub(id_token : String) -> Option[String] {
     Some(b) => b
     None => return None
   }
-  let doc = match base_codec::json_parse(payload_bytes.to_string()) {
-    Ok(v) => v
-    Err(_) => return None
+  match base_codec::json_parse(payload_bytes.to_string()) {
+    Ok(v) => Some(v)
+    Err(_) => None
+  }
+}
+
+fn codex_jwt_sub(id_token : String) -> Option[String] {
+  let doc = match codex_jwt_claims(id_token) {
+    Some(v) => v
+    None => return None
   }
   match station_common::json_str_field(doc, "sub") {
     Some(sub) if sub.trim().length() > 0 => Some(sub)
@@ -39,10 +48,14 @@ fn codex_jwt_sub(id_token : String) -> Option[String] {
 /// Canonical Codex subscription account identity from `auth.json` text (`tokens.account_id` + JWT `id_token.sub`),
 /// matching `station/src/accounts/machine.ts` `codexAccountIdentity`. Returns `None` for unreadable/incomplete JSON.
 fn codex_account_identity_from_json(raw : String) -> Option[String] {
-  let doc = match base_codec::json_parse(raw) {
-    Ok(v) => v
-    Err(_) => return None
+  match base_codec::json_parse(raw) {
+    Ok(doc) => codex_account_identity_of(doc)
+    Err(_) => None
   }
+}
+
+/// `codex_account_identity_from_json` of an `auth.json` already parsed.
+pub fn codex_account_identity_of(doc : base_codec::Json) -> Option[String] {
   let tokens = match base_codec::json_get(doc, "tokens") {
     Some(t) => t
     None => return None
@@ -63,6 +76,37 @@ fn codex_account_identity_from_json(raw : String) -> Option[String] {
     base_codec::json_str(account_id),
     base_codec::json_str(sub),
   ])))
+}
+
+/// The address a Codex login's `auth.json` is signed in as (accounts/index.ts `accountEmailSoon` of `codex`,
+/// host_upkeep `codex_auth_email_plan`): its id token's `email`, else its OpenAI profile's.
+pub fn codex_auth_email_of(doc : base_codec::Json) -> Option[String] {
+  let token = match base_codec::json_get(doc, "tokens") {
+    Some(t) => station_common::json_str_field(t, "id_token").unwrap_or("")
+    None => return None
+  }
+  let claims = match codex_jwt_claims(token) {
+    Some(c) => c
+    None => return None
+  }
+  match station_common::json_str_field(claims, "email") {
+    Some(e) if e != "" => return Some(e)
+    _ => ()
+  }
+  match base_codec::json_get(claims, "https://api.openai.com/profile") {
+    Some(prof) => match station_common::json_str_field(prof, "email") {
+      Some(e) if e != "" => Some(e)
+      _ => None
+    }
+    None => None
+  }
+}
+
+/// What the overview says of the account a Codex login is signed in to (`profileAccountMark`, accounts/index.ts): a
+/// digest of its identity, the same on every station signed in to it, telling apart two ChatGPT workspaces or plans of
+/// one address without saying either's id.
+pub fn codex_account_mark(identity : String) -> String {
+  crypto::sha256_hex(("codex:" + identity).to_bytes()).slice(0, 16)
 }
 
 /// Canonical account identity for a profile given its `auth.json` reader: Codex subscription profiles derive it

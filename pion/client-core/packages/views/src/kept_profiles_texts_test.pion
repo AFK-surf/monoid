@@ -58,7 +58,7 @@ fn kpt_same_as_whole(p : PreparedProfiles, lang : String, what : String) -> Unit
 }
 
 test "kept profiles: rows of texts kept are the bytes of the rows made whole" {
-  let key = "pion/1/en/accounts-v5"
+  let key = "pion/1/en/accounts-v6"
   let addr = "ws/st1"
   let base = kpt_profiles(50, "")
   let (first, made0) = kpt_make(1, addr, base, "en", key, None)
@@ -98,18 +98,18 @@ test "kept profiles: rows of texts kept are the bytes of the rows made whole" {
   kpt_must(made_m == 2, "moved")
   kpt_same_as_whole(pm, "en", "moved")
   // (another language, key, station or database: made whole)
-  let (pl, made_l) = kpt_make(1, addr, pm.profiles, "zh", "pion/1/zh/accounts-v5", Some(pm))
+  let (pl, made_l) = kpt_make(1, addr, pm.profiles, "zh", "pion/1/zh/accounts-v6", Some(pm))
   kpt_must(made_l == 30, "another key")
   kpt_same_as_whole(pl, "zh", "another key")
-  let (pa, made_a) = kpt_make(1, "ws/st2", pl.profiles, "zh", "pion/1/zh/accounts-v5", Some(pl))
+  let (pa, made_a) = kpt_make(1, "ws/st2", pl.profiles, "zh", "pion/1/zh/accounts-v6", Some(pl))
   kpt_must(made_a == 30, "another station")
   kpt_same_as_whole(pa, "zh", "another station")
-  let (pd, made_d) = kpt_make(2, "ws/st2", pa.profiles, "zh", "pion/1/zh/accounts-v5", Some(pa))
+  let (pd, made_d) = kpt_make(2, "ws/st2", pa.profiles, "zh", "pion/1/zh/accounts-v6", Some(pa))
   kpt_must(made_d == 30, "another database")
   kpt_same_as_whole(pd, "zh", "another database")
   // (texts shorter than the items, as nothing makes: never read past them)
-  let short = PreparedProfiles::{ db_id: 2, address: "ws/st2", key: "pion/1/zh/accounts-v5", profiles: pd.profiles, items: pd.items, item_texts: [] }
-  let (pt, made_t) = kpt_make(2, "ws/st2", pd.profiles, "zh", "pion/1/zh/accounts-v5", Some(short))
+  let short = PreparedProfiles::{ db_id: 2, address: "ws/st2", key: "pion/1/zh/accounts-v6", profiles: pd.profiles, items: pd.items, item_texts: [] }
+  let (pt, made_t) = kpt_make(2, "ws/st2", pd.profiles, "zh", "pion/1/zh/accounts-v6", Some(short))
   kpt_must(made_t == 30, "no texts kept")
   kpt_same_as_whole(pt, "zh", "no texts kept")
 }
