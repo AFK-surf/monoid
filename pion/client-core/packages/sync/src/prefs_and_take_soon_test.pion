@@ -183,6 +183,10 @@ fn pts_run(take : Bool, soon : Bool, sync : String) -> (Int, Int64, Int64, Int64
   let core = fsb_core(rt, s, "acct-pts-" + (if take { "take" } else { "prefs" }) + "-" + (if soon { "soon" } else { "bare" }) + "-" + sync)
   let _ = core.db.exec("PRAGMA synchronous = " + sync)
   let _ = core.db.flush_soon()
+  // (as it was: a draft taken a bare write, its edits before it in the batch)
+  if !soon {
+    core.composers.soon = None
+  }
   let key = core.composers.alias_keys(cts_key("k8"))[0]
   let hints = ["off", "done", "reviewed"]
   let took : Array[Int64] = []
