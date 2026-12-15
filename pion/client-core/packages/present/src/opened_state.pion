@@ -151,7 +151,10 @@ fn op_let_go(row : base_codec::Json) -> Bool {
 
 /// `tone(row)` for no viewer in particular: a card waiting waits for whoever looks.
 fn op_tone(row : base_codec::Json) -> Option[String] {
-  let state = hw_str(row, "state")
+  op_row_tone(row, hw_str(row, "state"), hw_is(row, "unread", true))
+}
+
+fn op_row_tone(row : base_codec::Json, state : Option[String], unread : Bool) -> Option[String] {
   if state == Some("failed") {
     return Some("alert")
   }
@@ -161,7 +164,7 @@ fn op_tone(row : base_codec::Json) -> Option[String] {
   if state == Some("run") {
     return Some("busy")
   }
-  if hw_is(row, "unread", true) { Some("done") } else { None }
+  if unread { Some("done") } else { None }
 }
 
 /// `presentRow(row)` for no viewer, as `rowStateLine` and `tone` read it: its card shown as a list shows it (`shown`:
@@ -246,9 +249,8 @@ fn op_lead_of(a : base_codec::Json) -> Option[OpLead] {
 }
 
 /// `ended(row) && unread !== true`: each of its agents ended all_done, no card waits, and it is read.
-fn op_settled(row : base_codec::Json) -> Bool {
-  let agents = hw_arr(row, "agents")
-  if agents.length() == 0 || op_pending(row).is_some() || hw_is(row, "unread", true) {
+fn op_settled(row : base_codec::Json, agents : Array[base_codec::Json], opened : Bool) -> Bool {
+  if agents.length() == 0 || op_pending(row).is_some() || (!opened && hw_is(row, "unread", true)) {
     return false
   }
   for i in 0..<agents.length() {
@@ -264,6 +266,7 @@ fn op_row_state_line(
   row : base_codec::Json,
   lang : String,
   keep_card : Bool = true,
+  opened : Bool = false,
   hide_failure : (base_codec::Json) -> Bool = fn(_) { false },
 ) -> Option[(String, Option[OpLead])] {
   let p = if keep_card { op_pending(row) } else { None }
@@ -285,6 +288,13 @@ fn op_row_state_line(
   }
   let agents = hw_arr(row, "agents")
   let said = fn(a : base_codec::Json) -> Option[(String, Option[OpLead])] {
+    if opened && op_obj(a) {
+      let (text, lead, rest) = views::agent_status(a, lang)
+      return Some((text, match lead {
+        Some(k) => Some(OpLead::{ kind: k, text: None, rest })
+        None => op_lead_of(a)
+      }))
+    }
     match hw_str(a, "statusText") {
       Some(t) => Some((t, op_lead_of(a)))
       None => None
@@ -329,7 +339,7 @@ fn op_row_state_line(
       return said(agents[i])
     }
   }
-  if !op_settled(row) {
+  if !op_settled(row, agents, opened) {
     return None
   }
   let mut done : Option[base_codec::Json] = None
@@ -339,22 +349,14 @@ fn op_row_state_line(
       break
     }
   }
-  let text = match done {
-    Some(d) =>
-    match hw_str(d, "statusText") {
-      Some(t) => t
-      None => i18n::tr(lang, "core-views.present.done")
+  let (text, detail) = match done {
+    Some(d) => match said(d) {
+      Some(line) => line
+      None => (i18n::tr(lang, "core-views.present.done"), None)
     }
-    None => i18n::tr(lang, "core-views.present.done")
+    None => (i18n::tr(lang, "core-views.present.done"), None)
   }
-  let lead = match done {
-    Some(d) =>
-    match op_lead_of(d) {
-      Some(l) => l
-      None => OpLead::{ kind: "done", text: None, rest: "" }
-    }
-    None => OpLead::{ kind: "done", text: None, rest: "" }
-  }
+  let lead = detail.unwrap_or(OpLead::{ kind: "done", text: None, rest: "" })
   Some((text, Some(lead)))
 }
 
@@ -448,19 +450,20 @@ pub fn chat_end_state(view : base_codec::Json, row : base_codec::Json, lang : St
 /// its mark, its tone (for no viewer in particular), its row's second line and what leads it, its last line cut to
 /// `OPENED_LAST_MOST` characters and its agents (`listedAgent`). Read as its leader reads it: not unread.
 pub fn opened_state(row : base_codec::Json, lang : String) -> OpenedState {
+  op_state(row, lang, false)
+}
+
+fn op_state(row : base_codec::Json, lang : String, shaped : Bool) -> OpenedState {
   let agents = hw_arr(row, "agents")
   let state = views::row_state(agents)
-  let stated_agents : Array[base_codec::Json] = []
-  for i in 0..<agents.length() {
-    stated_agents.push(agent_stated(agents[i], lang))
-  }
-  let mut stated = op_with(row, "unread", base_codec::json_bool(false))
-  stated = op_with(stated, "state", match state { Some(s) => base_codec::json_str(s); None => base_codec::Json::Null })
-  stated = op_with(stated, "agents", base_codec::json_arr(stated_agents))
   let carded = base_codec::json_get(row, "card").is_some() || base_codec::json_get(row, "decision").is_some()
-  let shown = if carded { op_present_row(stated, lang) } else { stated }
-  let line = op_row_state_line(shown, lang)
-  let tone = if carded { hw_str(shown, "tone") } else { op_tone(shown) }
+  let (line, tone) = if carded {
+    let read = op_with(row, "unread", base_codec::json_bool(false))
+    let shown = op_present_row(op_with(read, "state", match state { Some(s) => base_codec::json_str(s); None => base_codec::Json::Null }), lang)
+    (op_row_state_line(shown, lang, opened=true), hw_str(shown, "tone"))
+  } else {
+    (op_row_state_line(row, lang, opened=true), op_row_tone(row, state, false))
+  }
   let last = match base_codec::json_get(row, "last") {
     Some(raw) if op_obj(raw) => {
       let text = views::plain_text_preview(hw_s(raw, "text"), lang=lang)
@@ -477,7 +480,7 @@ pub fn opened_state(row : base_codec::Json, lang : String) -> OpenedState {
   }
   let listed : Array[base_codec::Json] = []
   for i in 0..<agents.length() {
-    listed.push(listed_agent(agents[i], lang))
+    listed.push(if shaped { op_shaped_agent(agents[i], lang) } else { listed_agent(agents[i], lang) })
   }
   let (text, lead) = match line {
     Some((t, l)) => (Some(t), l)
@@ -535,6 +538,34 @@ pub struct OpenedPlace {
   pub several : Bool
 }
 
+// Check the generated words directly. Null signals that the full shape walk must handle this agent.
+fn op_word(shape : Shape, word : String) -> Bool {
+  match shape {
+    Shape::Words(words, _, _) => words.contains(word)
+    _ => false
+  }
+}
+
+fn op_shaped_agent(a : base_codec::Json, lang : String) -> base_codec::Json {
+  let runtime = match hw_str(a, "runtime") {
+    Some(r) if op_word(SH_RuntimeKind, r) => r
+    _ => return base_codec::Json::Null
+  }
+  let model = hw_str(a, "model")
+  let fields : Array[(String, base_codec::Json)] = [
+    ("runtime", base_codec::json_str(runtime)),
+    ("agentText", base_codec::json_str(agent_label(model, hw_str(a, "effort"), lang))),
+  ]
+  match model {
+    Some(id) if id.length() > 0 => match views::maker_of_model(id, lang=lang) {
+      Some((mid, _)) => fields.push(("maker", base_codec::json_obj([("id", base_codec::json_str(mid))])))
+      None => ()
+    }
+    _ => ()
+  }
+  base_codec::json_obj(fields)
+}
+
 /// One entry of a row's `opened` (`#openedEntries`' item): where it is now (`at`), its session, its entry as the
 /// row gives it (`o`), what was found of it and its station's place; with its thread for the caller.
 pub fn opened_item(
@@ -545,6 +576,29 @@ pub fn opened_item(
   place : Option[OpenedPlace],
   lang : String,
 ) -> base_codec::Json {
+  op_item(o, at, session, found, place, lang, false).0
+}
+
+pub fn opened_item_shaped(
+  o : base_codec::Json,
+  at : String,
+  session : String,
+  found : Option[OpenedFound],
+  place : Option[OpenedPlace],
+  lang : String,
+) -> (base_codec::Json, Int) {
+  op_item(o, at, session, found, place, lang, true)
+}
+
+fn op_item(
+  o : base_codec::Json,
+  at : String,
+  session : String,
+  found : Option[OpenedFound],
+  place : Option[OpenedPlace],
+  lang : String,
+  shaped : Bool,
+) -> (base_codec::Json, Int) {
   let row = match found {
     Some(f) => f.row
     None => None
@@ -569,9 +623,26 @@ pub fn opened_item(
     }
     None => ()
   }
+  let mut since : Option[Double] = None
+  let mut rank = 3
   match row {
     Some(r) if op_obj(r) => {
-      let state = opened_state(r, lang)
+      let state = op_state(r, lang, shaped)
+      since = opened_since(r)
+      if shaped {
+        let mut valid = match state.mark { Some(m) => op_word(SH_Badge, m); None => true }
+        match state.lead { Some(l) => if !op_word(SH_StateLead, l) { valid = false }; None => () }
+        match state.last { Some(l) => if !sh_kind_fits(hw_at(l, "seq"), sh_kind_of("i64")) { valid = false }; None => () }
+        match since { Some(t) => if !sh_kind_fits(base_codec::json_num(t), sh_kind_of("i64")) { valid = false }; None => () }
+        for a in state.agents {
+          if !op_obj(a) { valid = false }
+        }
+        if !valid { return opened_shaped(opened_item(o, at, session, found, place, lang)) }
+        rank = op_rank(state.mark, state.lead)
+        if state.agents.length() > 0 {
+          out.push(("agents", base_codec::json_arr(state.agents)))
+        }
+      }
       match state.mark {
         Some(m) => out.push(("mark", base_codec::json_str(m)))
         None => ()
@@ -604,19 +675,20 @@ pub fn opened_item(
         Some(l) => out.push(("last", l))
         None => ()
       }
-      if state.agents.length() > 0 {
+      if !shaped && state.agents.length() > 0 {
         out.push(("agents", base_codec::json_arr(state.agents)))
       }
       // (for its leader to oversee it: since when its turn under way runs)
-      match opened_since(r) {
-        Some(t) => out.push(("since", base_codec::json_num(t)))
-        None => ()
+      match since {
+        Some(t) if !shaped => out.push(("since", base_codec::json_num(t)))
+        _ => ()
       }
     }
     _ => ()
   }
   match found {
     Some(f) if f.archived => {
+      rank = 4
       out.push(("archived", base_codec::json_bool(true)))
       out.push(("note", base_codec::json_str(i18n::tr(lang, "core-views.search.archived"))))
     }
@@ -625,7 +697,11 @@ pub fn opened_item(
   if hw_is(o, "led", true) {
     out.push(("led", base_codec::json_bool(true)))
   }
-  base_codec::json_obj(out)
+  match since {
+    Some(t) if shaped => out.push(("since", base_codec::json_num(t)))
+    _ => ()
+  }
+  (base_codec::json_obj(out), rank)
 }
 
 /// `#openedRank`: failed, then need/decision/block, then at work or waiting on its own work, then ended, then archived.
@@ -633,8 +709,10 @@ pub fn opened_rank(item : base_codec::Json) -> Int {
   if hw_is(item, "archived", true) {
     return 4
   }
-  let mark = hw_str(item, "mark")
-  let lead = hw_str(item, "stateLead")
+  op_rank(hw_str(item, "mark"), hw_str(item, "stateLead"))
+}
+
+fn op_rank(mark : Option[String], lead : Option[String]) -> Int {
   if mark == Some("failed") {
     return 0
   }
