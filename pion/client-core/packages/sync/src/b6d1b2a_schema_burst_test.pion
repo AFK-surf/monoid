@@ -71,7 +71,7 @@ test "an old Pion database migrates once: columns added, rows derived, chat_tag 
   for r in sql.all("PRAGMA table_info(chat)") {
     cols.push(b6a_text(b6a_ix(r, 1)))
   }
-  for col in ["state", "watched", "waiting", "made", "hidden", "led", "title", "archived_mark", "archived_at", "project", "origin_thread", "tags_json", "agents_json"] {
+  for col in ["state", "watched", "waiting", "made", "hidden", "led", "title", "archived_mark", "archived_at", "project", "origin_thread", "tags_json", "agents_json", "creator"] {
     b6a_must(cols.contains(col), "chat." + col)
   }
   let mut hidden = 0
@@ -82,7 +82,7 @@ test "an old Pion database migrates once: columns added, rows derived, chat_tag 
   }
   b6a_must(hidden == 1, "hidden kept, not added twice")
   let rows = b6a_json(base_codec::json_arr(sql.all("SELECT id, project, hidden, title, archived_mark, archived_at, made FROM chat ORDER BY id")))
-  b6a_must(rows == "[[\"c1\",\"Alpha\",1,null,0,null,6],[\"c2\",null,0,null,0,null,6],[\"c3\",null,0,\"T\",1,9,6]]", "derived and marked current: " + rows)
+  b6a_must(rows == "[[\"c1\",\"Alpha\",1,null,0,null,7],[\"c2\",null,0,null,0,null,7],[\"c3\",null,0,\"T\",1,9,7]]", "derived and marked current: " + rows)
   let tags = b6a_json(base_codec::json_arr(sql.all("SELECT tag, station, id, project, hidden FROM chat_tag ORDER BY tag, id")))
   b6a_must(tags == "[[\"blue\",\"ws/st\",\"c1\",\"Alpha\",1],[\"red\",\"ws/st\",\"c1\",\"Alpha\",1]]", "chat_tag of every text tag, once: " + tags)
   // (the next open: no write at all)
@@ -178,14 +178,14 @@ test "zero-gap deferred index upgrade: a populated database keeps its old indexe
   let _ = udb.open()
   b6a_must(!b6s_indexes(udb).contains("chat_unmade"), "legacy chat_unmade dropped once on first cold open")
   // (a cursor mid-derive right after c1, which is left at made = 4; opened again before chat_unmade is made)
-  let cursor = "[\"ws/st\",0,\"c1\"]"
+  let cursor = "7:[\"ws/st\",0,\"c1\"]"
   let _ = udb.raw.run("UPDATE chat SET made = 4 WHERE id = 'c1'")
   let _ = udb.raw.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('chat_made', ?)", params=[b6a_s(cursor)])
   let _ = udb.open()
   b6a_must(udb.raw.col("SELECT made FROM chat WHERE id = 'c1'") == "[4]", "second cold open must not reset chat_made cursor and re-scan c1")
   let after = udb.raw.all("SELECT value FROM meta WHERE key = 'chat_made'")
   let value = if after.length() == 0 { "" } else { b6a_text(b6a_ix(after[0], 0)) }
-  b6a_must(value == cursor || value == "6", "second cold open must preserve or advance chat_made cursor (got " + value + ")")
+  b6a_must(value == cursor || value == "7", "second cold open must preserve or advance chat_made cursor (got " + value + ")")
   udb.dispose()
 }
 

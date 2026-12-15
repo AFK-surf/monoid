@@ -264,13 +264,13 @@ fn chat_row_written(
   if count_reads_tags(counted) || kept_key.is_none() {
     return None
   }
-  // (`CASE made WHEN 6 THEN -6 ELSE 6 END`; a row put anew is made 6: `store::CHAT_MADE`)
+  // (`CASE made WHEN 7 THEN -7 ELSE 7 END`; a row put anew is made 7: `store::CHAT_MADE`)
   let made : Int64 = match existing {
-    None => 6L
+    None => 7L
     Some(r) => match r.target {
       Some(t) => match t.made {
-        Some(Some(m)) => if m == 6L { -6L } else { 6L }
-        Some(None) => 6L
+        Some(Some(m)) => if m == 7L { -7L } else { 7L }
+        Some(None) => 7L
         None => return None
       }
       None => return None

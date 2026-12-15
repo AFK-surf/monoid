@@ -35,6 +35,7 @@ const PUBLISHED_CHAT_COLUMNS = [
     "agents_json",
     "(CASE json_type(j, '$.agents') WHEN 'array' THEN (SELECT CASE WHEN count(*) > 0 THEN json_group_array(json_extract(ja.value, '$.key')) END FROM json_each(j, '$.agents') AS ja WHERE ja.type = 'object' AND json_type(ja.value, '$.key') = 'text') END)",
   ],
+  ["creator", "(json_extract(j, '$.creator'))"],
 ];
 
 const norm = (s) => s.replace(/\s+/g, " ").trim();

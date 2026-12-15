@@ -893,8 +893,8 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       ]))
       None => ()
     }
-  } else if stmt == store::sql_chat_named_many() || stmt == store::sql_chat_job_many() {
-    let jobs = stmt == store::sql_chat_job_many()
+  } else if stmt == store::sql_chat_named_many() || sim_job_stmt(stmt, store::sql_chat_job_many()) {
+    let jobs = sim_job_stmt(stmt, store::sql_chat_job_many())
     match base_codec::json_parse(p_str(p, 0)) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Arr(pairs)) => {
         for pair in pairs {
@@ -949,7 +949,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       }
       _ => ()
     }
-  } else if stmt == store::sql_chat_agent_many() {
+  } else if sim_job_stmt(stmt, store::sql_chat_agent_many()) {
     match base_codec::json_parse(p_str(p, 0)) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Arr(pairs)) => {
         for pair in pairs {
@@ -3256,7 +3256,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       if self.chats.get(key) is Some(chat) && chat.station == p_str(p, 0) && chat.archived == 0 {
         rows.push(base_codec::json_arr([
           base_codec::json_str(chat.id), base_codec::json_str(self.shared_sidecar_digests.get(key).unwrap_or("")),
-          base_codec::json_num(chat.ord), base_codec::json_int(6),
+          base_codec::json_num(chat.ord), base_codec::json_int(7),
           match chat.thread { Some(th) => base_codec::json_int(th); None => base_codec::json_null() },
           opt_str_json(chat.session),
         ]))
@@ -7043,6 +7043,13 @@ fn sim_told_delete(stmt : String) -> Bool {
     }
   }
   false
+}
+
+fn sim_job_stmt(stmt : String, ready : String) -> Bool {
+  if stmt == ready { return true }
+  if !stmt.starts_with("SELECT c.station, c.archived, c.id, c.id AS req_id") && !stmt.starts_with("SELECT a.station, a.session, c.id, c.ord") { return false }
+  stmt.replace("json_extract(c.json, '$.creator')", "c.creator").replace("c.mine, NULL", "c.mine, c.creator") ==
+  ready.replace(" INDEXED BY chat_named_id", "").replace(" INDEXED BY chat_session", "")
 }
 
 /// `json_extract(c.json, '$.creator')` as SQLite gives it: an object or array as its JSON text, text as it is, none

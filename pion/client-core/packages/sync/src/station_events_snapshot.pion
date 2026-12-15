@@ -656,7 +656,7 @@ fn StationEvents::dirty_listing(self : StationEvents, b : sql::Burst, chats : Ar
   let held : Map[String, SharedListingRow] = Map::new()
   match b.query_each(listing_meta_sql, params, fn(r : sql::SqlRow) -> Bool {
     let made = r.col_int64(3)
-    if made == 6L || made == -6L {
+    if made == 7L || made == -7L {
       held.set(r.col_text(0), SharedListingRow::{ digest: r.col_text(1), ord: r.col_double(2), thread: r.col_opt_int64(4), session: r.col_opt_text(5) })
     }
     true
