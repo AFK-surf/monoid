@@ -811,7 +811,21 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
   let done = match done { Some(v2) => v2, None => fn(_) { } }
 
   let v = fn() { Some(i()) }
-  let now = sf::countdown_now_node(row, src.now, fn() { settings::number(v(), "loginEnds") })
+  // (how long a login has left, a minute at a time counted from its own end: armed as its end comes and again as that
+  // changes (said anew, or the block given another row), never where there is none)
+  let now_said = signals::signal((src.now)(), same=fn(a, b) { a == b })
+  let ends_armed = signals::ref_new(0.0)
+  let tick_stop : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  row.reacts(fn() { settings::number(v(), "loginEnds") }, fn(ends) {
+    (tick_stop.v)()
+    tick_stop.v = fn() { }
+    ends_armed.v = ends
+    if ends > 0.0 {
+      now_said.set((src.now)())
+      attention_login_tick(row, src, ends, now_said, ends_armed, tick_stop)
+    }
+  })
+  let now = fn() { now_said.get() }
   let title = fn() {
     match settings::text(v(), "title") {
       "" => sf::t("web-main.attention.untitled")
@@ -823,6 +837,39 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
     Option::None => sf::panel_tips_of(row)
   }
   let snooze_open = signals::signal(false, same=fn(a, b) { a == b })
+  let menu_open = signals::signal(false, same=fn(a, b) { a == b })
+  // (its two menus, each put over all of the window only as it is first opened on the row, never before: a row of a
+  // list of hundreds is opened on hardly ever; the snooze presets' only where a pointer's hover offers them, and
+  // the context menu nowhere in 记录, which offers nothing; each holder let go with the row)
+  let card_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let snooze_made = signals::ref_new(false)
+  let menu_made = signals::ref_new(false)
+  let snooze_in = signals::signal(false, same=fn(a, b) { a == b })
+  let menu_in = signals::signal(false, same=fn(a, b) { a == b })
+  let snooze_mount = fn() {
+    guard !mobile && !is_history && !is_snoozed && card_at.v is Some(card) && card.alive() else { return }
+    if !snooze_made.v {
+      snooze_made.v = true
+      attention_snooze_menu_node(row, card, src, i, snooze_in, snooze_open, done)
+    }
+    snooze_in.set(true)
+  }
+  let menu_mount = fn() {
+    guard !is_history && card_at.v is Some(card) && card.alive() else { return }
+    if !menu_made.v {
+      menu_made.v = true
+      attention_row_menu_node(row, card, src, i, menu_in, menu_open, is_snoozed, done, go)
+    }
+    menu_in.set(true)
+  }
+  // (a row's block given another row (a list's reused block): a menu open on the one before let go at once, nothing
+  // of it left going out over the row the block shows now nor taking a press there; made again as it is next opened)
+  row.on_reused(fn() {
+    snooze_open.set(false)
+    menu_open.set(false)
+    snooze_in.set(false)
+    menu_in.set(false)
+  })
   // Hover quick actions on desktop (at most 3 icons): Snooze (`wait`) + `done`/`alert` primary + `archive`.
   let hover_acts = fn(it : codec::Json) -> Array[(String, String, String, () -> Unit)] {
     if is_history {
@@ -837,6 +884,7 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
     let out : Array[(String, String, String, () -> Unit)] = []
     if sfbase::inbox_on(src) {
       out.push((sf::t("web-main.attention.snooze"), "wait", sf::t("web-main.attention.snooze"), fn() {
+        snooze_mount()
         snooze_open.set(!snooze_open.untracked())
       }))
     }
@@ -866,7 +914,6 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
     }
     out
   }
-  let menu_open = signals::signal(false, same=fn(a, b) { a == b })
   let card = sf::action_box_node(row, title, fn(_) { go() }, fn(r) {
     sf::style_node(r, fn() {
       let base = if sf::lit_in_node(r) || lit() { att_item_on() } else { att_item() }
@@ -875,7 +922,14 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
         Option::None => base
       }
     }, loc="src/sfdesk/attention.pion@stillfail")
-    r.on_menu(fn(_) { menu_open.set(true) }) |> ignore
+    // (held or right clicked, a notice of 记录 offers nothing, but the press is still taken as that, never a tap)
+    r.on_menu(fn(_) {
+      if !is_history {
+        menu_mount()
+        menu_open.set(true)
+      }
+    })
+    |> ignore
     // Left pure geometric status dot (7.5pt, zero colored background circle, strictly aligned to Line 1 center).
     r.box(fn(slot) {
       slot
@@ -1030,9 +1084,35 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
     }, loc="src/sfdesk/attention.pion@stillfail")
     |> ignore
   }, loc="src/sfdesk/attention.pion@stillfail")
-  // Snooze preset menu anchored to the row (opened by desktop hover `wait` clock icon).
-  let snooze_holder = row.tree.root().box(fn(h) { h.over(.Is(true), loc="src/sfdesk/attention.pion@stillfail") |> ignore }, loc="src/sfdesk/attention.pion@stillfail").lives_with(card)
-  sf::menu_node(snooze_holder, fn() { snooze_open.get() }, fn(_) { card }, fn() {
+  card_at.v = Some(card)
+}
+
+///|
+/// A login's minute come (attention_item_node's, as sf::countdown_now_node counts): `said` told the time as each whole
+/// minute left of `ends` goes, until none is left, while `armed` still says `ends` (`stop` calls the next off).
+fn attention_login_tick(row : view::View, src : sfbase::Source, ends : Double, said : signals::Signal[Double], armed : signals::Ref[Double], stop : signals::Ref[() -> Unit]) -> Unit {
+  let left = ends - (src.now)()
+  guard left > 0.0 else { return }
+  // (what is left over a whole count of minutes: the count steps once that much has gone)
+  let into = left - (left / 60000.0).floor() * 60000.0
+  stop.v = row.at_moment(row.logic_at() + (if into <= 0.0 { 60000.0 } else { into }), fn() {
+    guard armed.v == ends else { return }
+    said.set((src.now)())
+    attention_login_tick(row, src, ends, said, armed, stop)
+  }, later=true, loc="src/sfdesk/attention.pion@stillfail")
+}
+
+///|
+/// A row's snooze presets (opened by a pointer's hover `wait` clock icon), anchored to its `card`, put over all of the
+/// window `row` is in and let go with the card, made while `made` holds; `open` says whether it shows.
+fn attention_snooze_menu_node(row : view::View, card : view::View, src : sfbase::Source, i : () -> codec::Json, made : signals::Signal[Bool], open : signals::Signal[Bool], done : (codec::Json) -> Unit) -> Unit {
+  let holder = row.tree.root().box(fn(h) { h.over(.Is(true), loc="src/sfdesk/attention.pion@stillfail") |> ignore }, loc="src/sfdesk/attention.pion@stillfail").lives_with(card)
+  holder.show(contents=true, fn() { made.get() }, fn(m) { attention_snooze_menu_in(m, card, src, i, open, done) }, loc="src/sfdesk/attention.pion@stillfail")
+}
+
+///|
+fn attention_snooze_menu_in(holder : view::View, card : view::View, src : sfbase::Source, i : () -> codec::Json, open : signals::Signal[Bool], done : (codec::Json) -> Unit) -> Unit {
+  sf::menu_node(holder, fn() { open.get() }, fn(_) { card }, fn() {
     let it = i()
     let ws = settings::text(Some(it), "workspace")
     let out : Array[Option[sf::MenuItem]] = []
@@ -1046,15 +1126,23 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
     out
   }, "", .End, 4.0, false, false, fn(item) {
     (item.select)()
-    snooze_open.set(false)
-  }, fn() { snooze_open.set(false) })
-  // Context menu (desktop right-click & mobile long-press)
-  let menu_holder = row.tree.root().box(fn(h) { h.over(.Is(true), loc="src/sfdesk/attention.pion@stillfail") |> ignore }, loc="src/sfdesk/attention.pion@stillfail").lives_with(card)
-  sf::menu_node(menu_holder, fn() { menu_open.get() }, fn(_) { card }, fn() {
+    open.set(false)
+  }, fn() { open.set(false) })
+}
+
+///|
+/// A row's context menu (a pointer's right click, a finger's long press), anchored to its `card`, put over all of the
+/// window `row` is in and let go with the card, made while `made` holds; `open` says whether it shows. A snoozed row's:
+/// woken alone.
+fn attention_row_menu_node(row : view::View, card : view::View, src : sfbase::Source, i : () -> codec::Json, made : signals::Signal[Bool], open : signals::Signal[Bool], is_snoozed : Bool, done : (codec::Json) -> Unit, go : () -> Unit) -> Unit {
+  let holder = row.tree.root().box(fn(h) { h.over(.Is(true), loc="src/sfdesk/attention.pion@stillfail") |> ignore }, loc="src/sfdesk/attention.pion@stillfail").lives_with(card)
+  holder.show(contents=true, fn() { made.get() }, fn(m) { attention_row_menu_in(m, card, src, i, open, is_snoozed, done, go) }, loc="src/sfdesk/attention.pion@stillfail")
+}
+
+///|
+fn attention_row_menu_in(holder : view::View, card : view::View, src : sfbase::Source, i : () -> codec::Json, open : signals::Signal[Bool], is_snoozed : Bool, done : (codec::Json) -> Unit, go : () -> Unit) -> Unit {
+  sf::menu_node(holder, fn() { open.get() }, fn(_) { card }, fn() {
     let it = i()
-    if is_history {
-      return []
-    }
     if is_snoozed {
       return [Some(sf::menu_item_of(sf::t("web-main.attention.unsnooze"), icon="refresh", fn() {
         attention_snooze_item(src, settings::text(Some(it), "workspace"), it, 0.0)
@@ -1106,8 +1194,8 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
     out
   }, "", .End, 6.0, false, false, fn(item) {
     (item.select)()
-    menu_open.set(false)
-  }, fn() { menu_open.set(false) })
+    open.set(false)
+  }, fn() { open.set(false) })
 }
 
 ///|
@@ -1338,72 +1426,26 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
     }, fn(_) { 40.0 })
     Option::None => ()
   }
+  // (the page's list a block a row: what it lists worked out once a change (its rows, each with whether a row comes
+  // under it in its section: attention_page_plan), its keys told the page only as one comes, goes or moves, each row
+  // told only as it comes out otherwise; a row's block made only as it comes into view and given to the next row of its
+  // kind as one goes and another comes, so 待处理 of hundreds opens, scrolls and takes a change as one of ten does)
   let plan = signals::computed(fn(_) {
-    let (flat, multi_ws) = flat_c.get()
+    let (flat, _) = flat_c.get()
     let tab = wide.attention_tab.get()
-    let keys : Array[String] = ["filter"]
-    let by_key : collections::OrderedMap[String, (String, String, codec::Json)] = collections::ordered_map_new()
     if tab == "history" {
-      for n in attention_history_items(src, w) {
-        let k = "hist/" + settings::text(Some(n), "id")
-        keys.push(k)
-        by_key.set(k, (settings::text(Some(n), "workspace"), "", n))
-      }
-      if keys.length() == 1 {
-        keys.push("empty")
-      }
-      keys.push("spacer")
-      return (keys, by_key, "", multi_ws)
+      attention_page_plan(tab, [], attention_history_items(src, w), [], false, false)
+    } else {
+      attention_page_plan(tab, flat, [], attention_snoozed_items(src, w), wide.attention_snoozed_open.get(), open_jobs_any(src, w))
     }
-    let mut has_action = false
-    let mut has_done = false
-    for x in flat {
-      if settings::text(Some(x.2), "kind") == "done" {
-        has_done = true
-      } else {
-        has_action = true
-      }
-    }
-    let show_sections = tab == "all" && has_action && has_done
-    let mut emitted_action = false
-    let mut emitted_done = false
-    for x in flat {
-      let (ws_id, ws_name, it) = x
-      let is_done = settings::text(Some(it), "kind") == "done"
-      if show_sections && !is_done && !emitted_action {
-        emitted_action = true
-        keys.push("sec/action")
-      }
-      if show_sections && is_done && !emitted_done {
-        emitted_done = true
-        keys.push("sec/done")
-      }
-      let k = "item/" + ws_id + "\u{1}" + attention_key(it)
-      keys.push(k)
-      by_key.set(k, (ws_id, ws_name, it))
-    }
-    let snoozed = attention_snoozed_items(src, w)
-    if snoozed.length() > 0 {
-      keys.push("sn/head")
-      if wide.attention_snoozed_open.get() {
-        for sx in snoozed {
-          let (ws_id, ws_name, sit) = sx
-          let k = "sn/item/" + ws_id + "\u{1}" + attention_key(sit)
-          keys.push(k)
-          by_key.set(k, (ws_id, ws_name, sit))
-        }
-      }
-    }
-    if open_jobs_any(src, w) {
-      keys.push("jobs")
-    }
-    if keys.length() == 1 {
-      keys.push("empty")
-    }
-    keys.push("spacer")
-    (keys, by_key, snoozed.length().to_string(), multi_ws)
   }, loc="src/sfdesk/attention.pion@stillfail")
-  sf::page_node(v, fn() { sf::t("android-misc.bar.place.attention") }, fn() { plan.get().0 }, actions?=match bar_actions {
+  let keys_c = signals::computed(fn(_) { plan.get().keys }, same=fn(a, b) { a == b }, loc="src/sfdesk/attention.pion@stillfail")
+  let snoozed_c = signals::computed(fn(_) { plan.get().snoozed }, same=fn(a, b) { a == b }, loc="src/sfdesk/attention.pion@stillfail")
+  let rows_by = v.keyed_by(fn() { plan.get().rows }, fn(r) { r.key }, same=attention_page_row_same)
+  let row_block = fn(b : view::View, kind : Int, key : () -> String) {
+    attention_page_row_node(b, src, w, rows_by, kind, key, minute)
+  }
+  sf::page_node(v, fn() { sf::t("android-misc.bar.place.attention") }, fn() { keys_c.get() }, reused=attention_page_row_kind, make_reused=row_block, actions?=match bar_actions {
     Some(_) => Option::None
     Option::None =>
     Some(fn(a) {
@@ -1432,7 +1474,7 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
   }, fn(b, key) {
     match key {
       "sn/head" => {
-        let label = fn() { sf::t("web-main.attention.snoozedHeader", args=[("n", plan.get().2)]) }
+        let label = fn() { sf::t("web-main.attention.snoozedHeader", args=[("n", snoozed_c.get())]) }
         sf::action_box_node(b, label, fn(_) { wide.attention_snoozed_open.set(!wide.attention_snoozed_open.untracked()) }, fn(hdr) {
           hdr
           .row(.Is(true), loc="src/sfdesk/attention.pion@stillfail")
@@ -1465,79 +1507,208 @@ fn attention_page_node_v3(v : view::View, src : sfbase::Source, w : sfbase::Work
         sf::words_node(sec, fn() { sf::t(if key == "sec/done" { "web-main.attention.section.done" } else { "web-main.attention.section.action" }) }, fn() { att_sec_words }, loc="src/sfdesk/attention.pion@stillfail") |> ignore
       }, loc="src/sfdesk/attention.pion@stillfail")
       |> ignore
-      _ => {
-        let is_hist = key.starts_with("hist/")
-        let is_sn = key.starts_with("sn/item/")
-        let last : signals::Ref[(String, String, codec::Json)] = signals::ref_new(("", "", codec::Json::Object(collections::ordered_map_new())))
-        let item = signals::computed(fn(_) {
-          match collections::ordered_map_get_mapkey(plan.get().1, key) {
-            Some(it) => last.v = it
-            Option::None => ()
-          }
-          last.v
-        }, loc="src/sfdesk/attention.pion@stillfail")
-        let has_next_item = fn() {
-          let ks = plan.get().0
-          let mut found = -1
-          for idx, k in ks {
-            if k == key {
-              found = idx
-              break
-            }
-          }
-          found >= 0 && found + 1 < ks.length() && (ks[found + 1].starts_with("item/") || ks[found + 1].starts_with("hist/") || ks[found + 1].starts_with("sn/item/"))
-        }
-        b.box(fn(wrap) {
-          wrap.padding(.Is((8.0, 0.0, 8.0, 0.0)), loc="src/sfdesk/attention.pion@stillfail") |> ignore
-          if is_hist {
-            let mapped = fn() {
-              let n = item.get().2
-              let nv = Some(n)
-              let nk = settings::text(nv, "kind")
-              let mk = if nk == "alert" || nk == "failed" { "alert" } else if nk == "wait" || nk == "block" { "wait" } else { "done" }
-              codec::Json::Object(collections::ordered_map_from_array([
-                ("kind", codec::Json::String(mk)),
-                ("title", codec::Json::String(settings::text(nv, "title"))),
-                ("what", codec::Json::String(settings::text(nv, "body"))),
-                ("at", match settings::field(nv, "at") { Some(a) => a, Option::None => codec::Json::Number(0.0, Option::None) }),
-              ]))
-            }
-            attention_item_node(wrap, src, mapped, mobile=true, now_at=minute, history=true, fn() {
-              attention_open_history(src, w, signals::untracked(fn() { item.get().2 }))
-            })
-          } else if is_sn {
-            attention_item_node(wrap, src, fn() { item.get().2 }, ws_name=fn() { if item.get().0 != w.id { item.get().1 } else { "" } }, mobile=true, now_at=minute, snoozed=true, fn() {
-              let (ws_id, _, it) = signals::untracked(fn() { item.get() })
-              attention_snooze_item(src, ws_id, it, 0.0)
-            })
-          } else {
-            attention_item_node(wrap, src, fn() { item.get().2 }, ws_name=fn() { if item.get().0 != w.id { item.get().1 } else { "" } }, mobile=true, now_at=minute, fn() {
-              let (ws_id, _, it) = signals::untracked(fn() { item.get() })
-              if attention_is_system(it) {
-                attention_open_system(src, w, ws_id, it)
-                return
-              }
-              let tab = wide.attention_tab.untracked()
-              let tab_items = collections::arr_filter(signals::untracked(fn() { attention_items_of(src, w, ws_id) }), fn(x) {
-                attention_in_tab(tab, settings::text(Some(x), "kind"))
-              })
-              // (an unread chat opened from the inbox, which reads it: kept there read first, where it is)
-              if sfbase::inbox_on(src) && settings::text(Some(it), "kind") == "done" && !attention_read_kept(it) {
-                attention_keep(src, it, false)
-              }
-              attention_go(src, w, ws_id, it, fn() { }, stops=attention_stops(tab_items), over=true)
-            })
-          }
-          wrap.show(at_once=true, has_next_item, fn(sep) {
-            sep
-            .height(.Is(Some(0.5)), loc="src/sfdesk/attention.pion@stillfail")
-            .margin(.Is((36.0, 0.0, 10.0, 0.0)), loc="src/sfdesk/attention.pion@stillfail")
-            .ground(.By(fn() { ui::tree_theme().color(.A(.Fg, .O10)) }), loc="src/sfdesk/attention.pion@stillfail")
-            |> ignore
-          }, loc="src/sfdesk/attention.pion@stillfail")
-        }, loc="src/sfdesk/attention.pion@stillfail")
-        |> ignore
+      k =>
+      match attention_page_row_kind(k) {
+        Some(kind) => row_block(b, kind, fn() { k })
+        Option::None => ()
       }
     }
   }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips)
+}
+
+///|
+/// A row of 待处理's page (attention_page_node_v3's): its key, its workspace and that one's name, the core's item (a
+/// notice of 记录's as it is), and whether a row comes under it in its section (its line under it).
+#derive(Eq)
+struct AttentionPageRow {
+  key : String
+  ws_id : String
+  ws_name : String
+  item : codec::Json
+  has_next : Bool
+}
+
+///|
+/// Whether two of a row's values say the same (View::keyed_by's `same`): its item the very one, else equal.
+fn attention_page_row_same(a : AttentionPageRow, b : AttentionPageRow) -> Bool {
+  a.has_next == b.has_next && a.ws_id == b.ws_id && a.ws_name == b.ws_name && a.key == b.key && (physical_equal(a.item, b.item) || a.item == b.item)
+}
+
+///|
+/// What 待处理's page lists as blocks (attention_page_node_v3's): their keys in order, the rows among them, and how many
+/// wait snoozed (已延后's count).
+#derive(Eq)
+struct AttentionPagePlan {
+  keys : Array[String]
+  rows : Array[AttentionPageRow]
+  snoozed : String
+}
+
+///|
+/// The kind of block a key of 待处理's page is, where a row (its block given to another row of its kind): 0 a row of
+/// the inbox, 1 a snoozed row, 2 a notice of 记录; None the page's other blocks.
+fn attention_page_row_kind(k : String) -> Option[Int] {
+  if k.starts_with("item/") {
+    Some(0)
+  } else if k.starts_with("sn/item/") {
+    Some(1)
+  } else if k.starts_with("hist/") {
+    Some(2)
+  } else {
+    Option::None
+  }
+}
+
+///|
+/// 待处理's page as blocks in tab `tab`: its filter first; in 记录, each of `history` (or that none is) and the room at
+/// its foot; else `flat` (in 全部, under 需要处理 and 已完成 where it has both), then 已延后 where any of `snoozed` is,
+/// them under it where `snoozed_open`, 长时间运行 where `jobs`, that none is where nothing is, and the room at its
+/// foot. Each row with whether a row comes next (its line under it), worked out once for all of them.
+fn attention_page_plan(tab : String, flat : Array[(String, String, codec::Json)], history : Array[codec::Json], snoozed : Array[(String, String, codec::Json)], snoozed_open : Bool, jobs : Bool) -> AttentionPagePlan {
+  let keys : Array[String] = ["filter"]
+  let made : Array[(String, String, String, codec::Json)] = []
+  if tab == "history" {
+    for n in history {
+      let k = "hist/" + settings::text(Some(n), "id")
+      keys.push(k)
+      made.push((k, settings::text(Some(n), "workspace"), "", n))
+    }
+  } else {
+    let mut has_action = false
+    let mut has_done = false
+    for x in flat {
+      if settings::text(Some(x.2), "kind") == "done" {
+        has_done = true
+      } else {
+        has_action = true
+      }
+    }
+    let show_sections = tab == "all" && has_action && has_done
+    let mut emitted_action = false
+    let mut emitted_done = false
+    for x in flat {
+      let (ws_id, ws_name, it) = x
+      let is_done = settings::text(Some(it), "kind") == "done"
+      if show_sections && !is_done && !emitted_action {
+        emitted_action = true
+        keys.push("sec/action")
+      }
+      if show_sections && is_done && !emitted_done {
+        emitted_done = true
+        keys.push("sec/done")
+      }
+      let k = "item/" + ws_id + "\u{1}" + attention_key(it)
+      keys.push(k)
+      made.push((k, ws_id, ws_name, it))
+    }
+    if snoozed.length() > 0 {
+      keys.push("sn/head")
+      if snoozed_open {
+        for sx in snoozed {
+          let (ws_id, ws_name, sit) = sx
+          let k = "sn/item/" + ws_id + "\u{1}" + attention_key(sit)
+          keys.push(k)
+          made.push((k, ws_id, ws_name, sit))
+        }
+      }
+    }
+    if jobs {
+      keys.push("jobs")
+    }
+  }
+  if keys.length() == 1 {
+    keys.push("empty")
+  }
+  keys.push("spacer")
+  // (whether a row comes next, of every key at once: the key after each row's one of a row)
+  let next : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  for idx, k in keys {
+    if idx + 1 < keys.length() && attention_page_row_kind(k) is Some(_) {
+      next.set(k, attention_page_row_kind(keys[idx + 1]) is Some(_))
+    }
+  }
+  let rows = collections::arr_map(made, fn(m) {
+    let (key, ws_id, ws_name, item) = m
+    AttentionPageRow::{ key, ws_id, ws_name, item, has_next: next.get(key).unwrap_or(false) }
+  })
+  AttentionPagePlan::{ keys, rows, snoozed: snoozed.length().to_string() }
+}
+
+///|
+/// A row of 待处理's page in block `b` of kind `kind` (attention_page_row_kind's), of the row `key()` says now (its
+/// block given another row as one goes and another comes: everything of it reads the key it shows now, never the one it
+/// was made for): woken only as its own row comes out otherwise (`rows_by`), its line under it only where a row comes
+/// next in its section. A row of the inbox pressed opens its chat over the page (an unread kept there read first), the
+/// workspace's others gone through after it; a snoozed row woken; a notice of 记录 opens its chat at its post.
+fn attention_page_row_node(b : view::View, src : sfbase::Source, w : sfbase::Workspace, rows_by : signals::KeyedList[String, AttentionPageRow], kind : Int, key : () -> String, minute : () -> Double) -> Unit {
+  let last : signals::Ref[AttentionPageRow] = signals::ref_new(AttentionPageRow::{ key: "", ws_id: "", ws_name: "", item: codec::Json::Object(collections::ordered_map_new()), has_next: false })
+  let row_c = signals::computed(fn(_) {
+    match rows_by.get(key()) {
+      Some(r) => last.v = r
+      Option::None => ()
+    }
+    last.v
+  }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfdesk/attention.pion@stillfail")
+  // (what of it each part reads, each told only as that comes out otherwise: its line under it never wakes its row)
+  let item_c = signals::computed(fn(_) {
+    let r = row_c.get()
+    (r.ws_id, r.ws_name, r.item)
+  }, same=fn(a, b) { a.0 == b.0 && a.1 == b.1 && (physical_equal(a.2, b.2) || a.2 == b.2) }, loc="src/sfdesk/attention.pion@stillfail")
+  let has_next_c = signals::computed(fn(_) { row_c.get().has_next }, same=fn(a, b) { a == b }, loc="src/sfdesk/attention.pion@stillfail")
+  let item = fn() { item_c.get().2 }
+  let ws_name = fn() {
+    let (ws_id, name, _) = item_c.get()
+    if ws_id != w.id { name } else { "" }
+  }
+  b.box(fn(wrap) {
+    wrap.padding(.Is((8.0, 0.0, 8.0, 0.0)), loc="src/sfdesk/attention.pion@stillfail") |> ignore
+    match kind {
+      2 => {
+        let mapped = fn() {
+          let nv = Some(item())
+          let nk = settings::text(nv, "kind")
+          let mk = if nk == "alert" || nk == "failed" { "alert" } else if nk == "wait" || nk == "block" { "wait" } else { "done" }
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("kind", codec::Json::String(mk)),
+            ("title", codec::Json::String(settings::text(nv, "title"))),
+            ("what", codec::Json::String(settings::text(nv, "body"))),
+            ("at", match settings::field(nv, "at") { Some(a) => a, Option::None => codec::Json::Number(0.0, Option::None) }),
+          ]))
+        }
+        attention_item_node(wrap, src, mapped, mobile=true, now_at=minute, history=true, fn() {
+          attention_open_history(src, w, signals::untracked(item))
+        })
+      }
+      1 =>
+      attention_item_node(wrap, src, item, ws_name=ws_name, mobile=true, now_at=minute, snoozed=true, fn() {
+        let (ws_id, _, it) = signals::untracked(fn() { item_c.get() })
+        attention_snooze_item(src, ws_id, it, 0.0)
+      })
+      _ =>
+      attention_item_node(wrap, src, item, ws_name=ws_name, mobile=true, now_at=minute, fn() {
+        let (ws_id, _, it) = signals::untracked(fn() { item_c.get() })
+        if attention_is_system(it) {
+          attention_open_system(src, w, ws_id, it)
+          return
+        }
+        let tab = wide.attention_tab.untracked()
+        let tab_items = collections::arr_filter(signals::untracked(fn() { attention_items_of(src, w, ws_id) }), fn(x) {
+          attention_in_tab(tab, settings::text(Some(x), "kind"))
+        })
+        // (an unread chat opened from the inbox, which reads it: kept there read first, where it is)
+        if sfbase::inbox_on(src) && settings::text(Some(it), "kind") == "done" && !attention_read_kept(it) {
+          attention_keep(src, it, false)
+        }
+        attention_go(src, w, ws_id, it, fn() { }, stops=attention_stops(tab_items), over=true)
+      })
+    }
+    wrap.show(at_once=true, fn() { has_next_c.get() }, fn(sep) {
+      sep
+      .height(.Is(Some(0.5)), loc="src/sfdesk/attention.pion@stillfail")
+      .margin(.Is((36.0, 0.0, 10.0, 0.0)), loc="src/sfdesk/attention.pion@stillfail")
+      .ground(.By(fn() { ui::tree_theme().color(.A(.Fg, .O10)) }), loc="src/sfdesk/attention.pion@stillfail")
+      |> ignore
+    }, loc="src/sfdesk/attention.pion@stillfail")
+  }, loc="src/sfdesk/attention.pion@stillfail")
+  |> ignore
 }
