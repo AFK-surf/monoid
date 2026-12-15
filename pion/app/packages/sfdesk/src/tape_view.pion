@@ -874,7 +874,7 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
     }
   }
   let panel_c = signals::computed(fn(_) { panel_raw() }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
-  let panel_of = fn() { if signals::active_sub() is Option::None { panel_raw() } else { panel_c.get() } }
+  let panel_of = fn() { memo_get(panel_c, panel_raw) }
   let shown_raw = fn() {
     match panel_of() {
       Some(s) => Some(s)
@@ -886,13 +886,13 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
     }
   }
   let shown_c = signals::computed(fn(_) { shown_raw() }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
-  let shown_of = fn() { if signals::active_sub() is Option::None { shown_raw() } else { shown_c.get() } }
+  let shown_of = fn() { memo_get(shown_c, shown_raw) }
   let room_raw = fn() {
     let (w, h) = v.window()
     tape_room(w, h, v.keyboard_inset(), panel_of() is Some(_), shown_of() is Some(_))
   }
   let room_c = signals::computed(fn(_) { room_raw() }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
-  let room_of = fn() { if signals::active_sub() is Option::None { room_raw() } else { room_c.get() } }
+  let room_of = fn() { memo_get(room_c, room_raw) }
   tape_goes.panel_of = panel_of
   tape_goes.shown_side_of = Some(shown_of)
   tape_goes.room_of = Some(room_of)
@@ -1060,9 +1060,9 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
         rail_geom_c.dispose()
       })
       |> ignore
-      let side_geom = fn() { if signals::active_sub() is Option::None { tape_side_geom(side) } else { side_geom_c.get() } }
-      let side_ground = fn() { if signals::active_sub() is Option::None { tape_side_ground(side) } else { side_ground_c.get() } }
-      let rail_geom = fn() { if signals::active_sub() is Option::None { rail_at_tape(apart_ground()) } else { rail_geom_c.get() } }
+      let side_geom = fn() { memo_get(side_geom_c, fn() { tape_side_geom(side) }) }
+      let side_ground = fn() { memo_get(side_ground_c, fn() { tape_side_ground(side) }) }
+      let rail_geom = fn() { memo_get(rail_geom_c, fn() { rail_at_tape(apart_ground()) }) }
       // (the block, the tree's: its ground, the rail and a place's sidebar not made once in it, dock_node)
       side.box(fn(b) {
         b.over(.Is(true), loc="src/sfdesk/tape_view.pion@stillfail") |> ignore
