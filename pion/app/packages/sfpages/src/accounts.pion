@@ -415,6 +415,13 @@ fn profile_pausable(p : Option[codec::Json]) -> Bool {
 }
 
 ///|
+/// Whether a copy was turned off where it is lent from (its host station or its pool), not paused here: its station
+/// says `hostOff`, or (one from before) says it is off and not that it pauses it.
+fn profile_host_off(p : Option[codec::Json]) -> Bool {
+  profile_copy(p) && settings::has(p, "enabled") && !settings::flag(p, "enabled") && (settings::flag(settings::field(p, "share"), "hostOff") || !settings::flag(settings::field(p, "share"), "pausable"))
+}
+
+///|
 /// Whether a subscription's sign-in is under way (its `login`'s state).
 fn signing_in(p : Option[codec::Json]) -> Bool {
   let ls = settings::text(settings::field(p, "login"), "state")
@@ -2146,7 +2153,20 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
       sf::t("web-pages.profiles.share.hostAway", args=[("station", name_of(settings::text(share(), "host")))])
     }
   }
+  // (turned off where it is lent from, its host station or its pool: said so, and where it is turned on again)
+  let host_off = fn() { user() && profile_host_off(p()) }
+  let host_off_note = fn() -> String {
+    if pooled() {
+      let pool = settings::text(share(), "poolName")
+      sf::t("web-pages.profiles.share.poolDisabledNote", args=[("pool", if pool == "" { "AFK Pool" } else { pool })])
+    } else {
+      sf::t("web-pages.profiles.share.hostDisabledNote", args=[("station", name_of(settings::text(share(), "host")))])
+    }
+  }
   let copy_note = fn() -> String {
+    if host_off() {
+      return host_off_note()
+    }
     if pooled() {
       if subscription() && settings::field(share(), "reachable") is Some(codec::Json::False) {
         profile_pool_label() + " · " + copy_away()
@@ -2176,7 +2196,9 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
           Option::None => ()
         }
       }, note=fn() {
-        if subscription() && settings::field(share(), "reachable") is Some(codec::Json::False) {
+        if host_off() {
+          host_off_note()
+        } else if subscription() && settings::field(share(), "reachable") is Some(codec::Json::False) {
           copy_away()
         } else {
           ""

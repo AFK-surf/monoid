@@ -11,6 +11,33 @@ import "views"
 /// `profiles.ts` `GROUPS`: the kinds of account a station's list has a section each for, in their order.
 let PP_GROUPS : Array[String] = ["claude", "chatgpt", "grok", "kimi", "opencode", "cursor", "devin", "copilot", "kiro", "agy", "colab", "key", "local", "service"]
 
+/// A copy its host station (or account pool) turned off, rather than one paused here or turned off by its own
+/// station's people: a station saying `hostOff`, or one from before saying no `pausable` of a turned-off copy.
+pub fn profile_host_disabled(p : base_codec::Json) -> Bool {
+  let share = cj_at(p, "share")
+  cj_false(p, "enabled") && cj_is_obj(share) && cj_string(share, "role") == Some("user") && (cj_true(share, "hostOff") || !cj_true(share, "pausable"))
+}
+
+/// What a copy its host turned off says: its pool by name, its host station by `host` (its name, "" when not
+/// known), else its host in a word.
+pub fn profile_host_disabled_text(p : base_codec::Json, host : String, lang : String) -> String {
+  let share = cj_at(p, "share")
+  host_disabled_words(if cj_string(share, "origin") == Some("pool") { Some(ps_pool_name(share)) } else { None }, host, lang)
+}
+
+/// What a copy turned off where it is lent from says: its pool by name (`pool`), else its host station (`host`, its
+/// name; "" when not known), else its host in a word.
+pub fn host_disabled_words(pool : Option[String], host : String, lang : String) -> String {
+  match pool {
+    Some(name) => return i18n::tr(lang, "core-views.present.profile.disabledByPool", [("pool", name)])
+    None => ()
+  }
+  if host != "" {
+    return i18n::tr(lang, "core-views.present.profile.disabledByHost", [("station", host)])
+  }
+  i18n::tr(lang, "core-views.present.profile.disabledByHostGeneric")
+}
+
 /// `profiles.ts` `group`: the kind of account a profile is listed under.
 pub fn profile_group(p : base_codec::Json) -> String {
   let access = cj_at(p, "access")
@@ -456,7 +483,9 @@ fn present_profile_core(p : base_codec::Json, lang : String, include_models : Bo
   let check = cj_at(o, "check")
   let disabled_profile = cj_false(o, "enabled")
   let blocked = cj_string(cj_at(o, "quota"), "state") == Some("blocked")
-  let (text, tone) = if disabled_profile {
+  let (text, tone) = if profile_host_disabled(o) {
+    (profile_host_disabled_text(o, "", lang), "amber")
+  } else if disabled_profile {
     (i18n::tr(lang, "core-views.present.profile.disabled"), "neutral")
   } else if blocked {
     (i18n::tr(lang, "core-views.present.profile.blocked"), "red")

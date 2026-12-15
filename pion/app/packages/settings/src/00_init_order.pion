@@ -324,6 +324,9 @@ let fx_colab_chat : signals::Ref[Bool] = signals::ref_new(false)
 // origin: fixture.mbt:637:1:32:44
 let fx_long_name : signals::Ref[Bool] = signals::ref_new(false)
 
+/// Accounts turned off in each way, beside those in use (settings-profiles-states).
+let fx_profile_states : signals::Ref[Bool] = signals::ref_new(false)
+
 // origin: fixture.mbt:642:1:39:51
 let fx_connects_waiting : signals::Ref[Bool] = signals::ref_new(false)
 

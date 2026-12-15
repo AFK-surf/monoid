@@ -395,7 +395,7 @@ fn share_view(p : base_codec::Json, state : base_codec::Json, seen : host_upkeep
       }
     } else if prop(had,"allowAuto") is Bool(true) { out.push(("allowAuto",base_codec::json_bool(true))) }
     out.push(("reachable",base_codec::json_bool(true)))
-    if !off { out.push(("pausable",base_codec::json_bool(true))) }
+    if off { out.push(("hostOff",base_codec::json_bool(true))) } else { out.push(("pausable",base_codec::json_bool(true))) }
     return base_codec::json_obj(out)
   }
   let users : Array[base_codec::Json] = []

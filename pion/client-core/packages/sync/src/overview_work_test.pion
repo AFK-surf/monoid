@@ -41,12 +41,12 @@ test "overview work: preserve profile details, listed fields and prepared rows" 
   or_patch(core,[("profiles",base_codec::json_arr(ps))])
   // Digests of the original full, listed and prepared JSON in each language.
   let expected = [
-    "6e5ca083ed9a9c25a782113e4e9c99d35f2fa8d9ae6ee8417a5cf932d594cc08",
-    "c75b8b4cbfb7bb5339b07fe115e52f8bfd2c8c3bbeb4b7b896adeb4088648e14",
-    "1c20705acdcbbc0410127896f0156de36fc50a477102a8d668af53fd1579df68",
-    "960835f439b9d5cdf4b5952ccdf9c755ad985950a07cf85024b2a73745128ee5",
-    "07efc7b02e8e69a1b75679d54b856dfb4d3f73b2b0ad53ccb1cb8bf193344369",
-    "0293457c1dbbb948f8a94af92db358beb26930a545133981ce57d3e1d0f55e1f",
+    "cd75b5d8c8af7d32914e01f9e186c2d29be44b199ec46a6e680682636e23c566",
+    "f5414054e86183108dbda3d7c5bca8af36714df675e746e442b0e44743e5dc34",
+    "a3e155f7b769cbbde9578483089efd07d8139a4a048558798f8755e3eb0d6a50",
+    "0793362be80e5caf0031206c2e9a29f3b357dbebc5029ede1b20de78421519f0",
+    "7172bf76fad8b050ac755ac6735ffdf2551e3fbfb70fe33b15ab6723a0032f94",
+    "e695e6ad1ace8581d70f1b5304491bf154dbc4567cd4d9ee424f655060a76635",
   ]
   let mut index = 0
   for lang in ["en","zh"] {
