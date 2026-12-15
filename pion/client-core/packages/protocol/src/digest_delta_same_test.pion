@@ -598,14 +598,14 @@ fn ref_diff_keyed_list(
   }
   keys.rows = next_arr
   if had_duplicates || keys.duplicates > 0 {
-    node.children.clear()
+    node.clear_children()
     return false
   }
   let kj = fields_json(fields)
   let out : Array[base_codec::Json] = []
   for i in start..<old_end {
     if now_set.get(old_keys[i - start]).is_none() {
-      node.children.remove(old_keys[i - start])
+      node.remove_child(old_keys[i - start])
       out.push(base_codec::json_obj([
         ("path", base_codec::json_arr(copy_path(path))),
         ("key", kj),
@@ -625,7 +625,7 @@ fn ref_diff_keyed_list(
     }
   }
   if fresh > 256 && fresh * 2 > next_arr.length() {
-    node.children.clear()
+    node.clear_children()
     ops.push(base_codec::json_obj([
       ("path", base_codec::json_arr(copy_path(path))),
       ("set", base_codec::json_arr(next_arr)),
@@ -791,7 +791,7 @@ fn ref_diff_at(
       if oa.length() < na.length() && ref_diff_grown(path, oa, na, spec, ops, work, node) {
         return
       }
-      if spec.is_some() { node.children.clear(); node.list = None }
+      if spec.is_some() { node.clear_children(); node.list = None }
       ops.push(base_codec::json_obj([
         ("path", base_codec::json_arr(copy_path(path))),
         ("set", next),
@@ -897,7 +897,7 @@ fn ref_diff_at(
       }
       for i in 0..<gone.length() {
         let k = gone[i]
-        if spec.is_some() { node.children.remove(k) }
+        if spec.is_some() { node.remove_child(k) }
         path.push(base_codec::json_str(k))
         ops.push(base_codec::json_obj([
           ("path", base_codec::json_arr(copy_path(path))),
@@ -915,14 +915,14 @@ fn ref_diff_at(
         ]))
         return
       }
-      if spec.is_some() { node.children.clear(); node.list = None }
+      if spec.is_some() { node.clear_children(); node.list = None }
       ops.push(base_codec::json_obj([
         ("path", base_codec::json_arr(copy_path(path))),
         ("set", next),
       ]))
     }
     _ => {
-      if spec.is_some() { node.children.clear(); node.list = None }
+      if spec.is_some() { node.clear_children(); node.list = None }
       ops.push(base_codec::json_obj([
         ("path", base_codec::json_arr(copy_path(path))),
         ("set", next),
