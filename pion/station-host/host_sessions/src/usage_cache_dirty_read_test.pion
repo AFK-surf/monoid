@@ -1,0 +1,233 @@
+// A read of the noted sessions (`usage_cache_dirty`) makes a session only added to since it was noted from its note's
+// quarter on alone, its quarters before read as kept: the same rows, and the same statistic read, as a whole make from
+// the read's first quarter, at a fraction of its calls read; whole where nothing says (`since_at` NULL), the fill is
+// under way or a quarter with calls is no longer kept. And a store whose older `usage_cache_dirty` the Pion station
+// opens is upgraded in place by the store's own install (`station_store::install_usage_cache`), once.
+
+import "base_codec"
+import "builders_usage"
+import "sql_db"
+import "station_store"
+
+/// Every row a read made of the noted sessions, one line each in order.
+fn ucr_noted(db : sql_db::Db, from_q : Int64) -> (String, Array[String]) {
+  let (rows, made) = match builders_usage::usage_cache_dirty(db, from_q) {
+    Ok(d) => d
+    Err(e) => panic("dirty: " + e.message)
+  }
+  let lines : Array[String] = []
+  for r in rows {
+    lines.push(r.session + "|" + ucd_line(r.ws, r.quarter, r.profile, r.runtime, r.model, r.fast, r.m))
+  }
+  (ucd_joined(lines), made)
+}
+
+/// The statistic read by hour and by quarter, every column.
+fn ucr_read(db : sql_db::Db, from_q : Int64) -> String {
+  let out = StringBuilder::new()
+  for hours in [true, false] {
+    let rows = match builders_usage::usage_cache_read(db, hours, from_q) {
+      Ok(r) => r
+      Err(e) => panic("read: " + e.message)
+    }
+    for r in rows {
+      for name in ["at", "scope", "profile", "runtime", "model", "fast", "calls", "total_in", "cache_read", "cont", "drop_count", "drop_hot", "drop_ttl", "drop_switch", "expected_tok", "lost_tok", "lost_1h", "lost_5m", "lost_in"] {
+        out.write_string(base_codec::json_stringify(r.get(name).unwrap_or(base_codec::json_null())) + ",")
+      }
+      out.write_string("\n")
+    }
+    out.write_string("--\n")
+  }
+  out.to_string()
+}
+
+/// What `f` read of usage by `USAGE_CACHE_CALLS_READ`: (rows, VM steps).
+fn ucr_cost(db : sql_db::Db, f : () -> Unit) -> (Int, Int) {
+  let mut rows = 0
+  let mut steps = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], r : Int, vm : Int) -> Unit {
+    if sql == builders_usage::USAGE_CACHE_CALLS_READ {
+      rows = rows + r
+      steps = steps + vm
+    }
+  }))
+  f()
+  db.set_query_observer(None)
+  (rows, steps)
+}
+
+/// What the read and the statistic say of the noted sessions from `from_q` on, the cost of the read, and the same with
+/// every note made whole (`since_at` NULL, put back after).
+fn ucr_against_whole(db : sql_db::Db, s : String, from_q : Int64, label : String) -> ((Int, Int), (Int, Int)) {
+  let mut part_noted = ("", [])
+  let part = ucr_cost(db, fn() { part_noted = ucr_noted(db, from_q) })
+  let part_read = ucr_read(db, from_q)
+  let since = match db.first("SELECT since_at FROM usage_cache_dirty WHERE session = ?1", [base_codec::json_str(s)]) {
+    Ok(Some(r)) => sql_db::row_val(r, "since_at")
+    _ => panic(label + ": noted")
+  }
+  br_run(db, "UPDATE usage_cache_dirty SET since_at = NULL WHERE session = ?1", [base_codec::json_str(s)])
+  let mut whole_noted = ("", [])
+  let whole = ucr_cost(db, fn() { whole_noted = ucr_noted(db, from_q) })
+  let whole_read = ucr_read(db, from_q)
+  br_run(db, "UPDATE usage_cache_dirty SET since_at = ?2 WHERE session = ?1", [base_codec::json_str(s), since])
+  debug_assert(part_noted.0 == whole_noted.0, label + ": the rows of a whole make\n part=" + part_noted.0 + "\n whole=" + whole_noted.0)
+  debug_assert(part_noted.1 == whole_noted.1, label + ": the same sessions noted")
+  debug_assert(part_noted.1.contains(s), label + ": the session noted")
+  debug_assert(part_read == whole_read, label + ": the statistic read of a whole make")
+  (part, whole)
+}
+
+fn ucr_schema_version(db : sql_db::Db) -> Int {
+  br_count(db, "SELECT schema_version AS n FROM pragma_schema_version", [])
+}
+
+test "usage-cache dirty read: its reads seek by index, no table scanned or sorted" {
+  let db = w15c_usage_db()
+  let s = base_codec::json_str("s")
+  let q = sql_db::int64_to_json(5L)
+  let q2 = sql_db::int64_to_json(9L)
+  for pair in [
+    (builders_usage::USAGE_CACHE_DIRTY_PLAN_READ, [q], "SEARCH u USING INDEX usage_session (session=? AND at>? AND at<?)"),
+    (builders_usage::USAGE_CACHE_DIRTY_PLAN_READ, [q], "SEARCH k USING COVERING INDEX usage_cache_15m_session (session=?)"),
+    (builders_usage::USAGE_CACHE_KEPT_RANGE_READ, [s, q, q2], "SEARCH usage_cache_15m USING INDEX usage_cache_15m_session (session=?)"),
+    (builders_usage::USAGE_CACHE_CALL_IN_RANGE, [s, q, q2], "SEARCH usage USING INDEX usage_session (session=? AND at>? AND at<?)"),
+  ] {
+    let (sql, params, want) = pair
+    let plan = ucd_plan(db, sql, params)
+    debug_assert(plan.contains(want), sql + ": " + plan)
+    debug_assert(!plan.contains("TEMP B-TREE"), sql + " sorts nothing: " + plan)
+  }
+  db.close()
+}
+
+test "usage-cache dirty read: a long session's new call reads its last quarter's calls, the rows and statistic a whole make's" {
+  let db = w15c_usage_db()
+  let s = "ucr-long"
+  uci_long_session(db, s, 200)
+  ucd_session(db, "ucr-other", 6)
+  ucd_call(db, s + "-more", s, UCD_NOW - UCD_Q + 290000L, 39500L, 41000L)
+  debug_assert(uci_has_since(db, s), "a call added notes its time")
+  let now_q = UCD_NOW / UCD_Q
+  // From before the session's first quarter (Profile overview's 7 days), and from the middle of it.
+  for from_q in [now_q - 7L * 96L, now_q - 100L] {
+    let label = "from " + (now_q - from_q).to_string() + " quarters back"
+    let (part, whole) = ucr_against_whole(db, s, from_q, label)
+    debug_assert(whole.0 >= 501, label + ": a whole make reads every call from it on: " + whole.0.to_string())
+    debug_assert(part.0 <= 6, label + ": the last quarter's calls alone: " + part.0.to_string())
+    debug_assert(part.1 * 10 < whole.1, label + ": a cut over 90% of the steps: " + part.1.to_string() + " of " + whole.1.to_string())
+  }
+  // A call in a quarter of its own, the note still from the last quarter's: those two quarters alone.
+  ucd_call(db, s + "-new", s, UCD_NOW + 1000L, 39500L, 41000L)
+  let (part2, whole2) = ucr_against_whole(db, s, now_q - 7L * 96L, "a new quarter")
+  debug_assert(part2.0 == 7 && part2.1 * 10 < whole2.1, "a new quarter: " + part2.0.to_string())
+  // Written late into a quarter long kept: from it on, the continuation of the next call after it too.
+  ucd_call(db, s + "-late", s, UCD_NOW - 20L * UCD_Q + 30000L, 20000L, 60000L)
+  let (late, _) = ucr_against_whole(db, s, now_q - 7L * 96L, "written late")
+  debug_assert(late.0 > 90 && late.0 < 120, "from the late call's quarter on: " + late.0.to_string())
+  // Stepped: nothing noted, the read the kept quarters'.
+  let _ = ucd_step(db, UCD_NOW + 2000L)
+  ucd_whole(db, s, UCD_NOW + 2000L, "stepped")
+  let (none, made) = ucr_noted(db, now_q - 7L * 96L)
+  debug_assert(none == "" && made.length() == 0, "nothing noted after a step")
+  db.close()
+}
+
+test "usage-cache dirty read: whole where nothing says, the fill is under way or a quarter with calls is let go of" {
+  let db = w15c_usage_db()
+  let s = "ucr-whole"
+  uci_long_session(db, s, 60)
+  let now_q = UCD_NOW / UCD_Q
+  let from_q = now_q - 7L * 96L
+  let all_calls = br_count(db, "SELECT COUNT(*) AS n FROM usage WHERE session = ?1", [base_codec::json_str(s)])
+  // Changed: noted whole, every call read.
+  br_run(db, "UPDATE usage SET cache_read = 100 WHERE id = ?1", [base_codec::json_str(s + "-12-1")])
+  debug_assert(uci_since(db, s) == -1L, "changed: whole")
+  let changed = ucr_cost(db, fn() { let _ = ucr_noted(db, from_q) })
+  debug_assert(changed.0 == all_calls, "changed: every call, " + changed.0.to_string())
+  let _ = ucd_step(db, UCD_NOW)
+  // The fill under way: whole, the rows a whole make's.
+  ucd_call(db, s + "-f", s, UCD_NOW - UCD_Q + 250000L, 39500L, 41000L)
+  br_run(db, "UPDATE usage_cache_fill SET done = 0 WHERE id = 1", [])
+  let (filling, _) = ucr_against_whole(db, s, from_q, "the fill under way")
+  debug_assert(filling.0 == all_calls + 1, "the fill under way: every call, " + filling.0.to_string())
+  br_run(db, "UPDATE usage_cache_fill SET done = 1 WHERE id = 1", [])
+  let (filled, _) = ucr_against_whole(db, s, from_q, "the fill done")
+  debug_assert(filled.0 <= 6, "the fill done: the last quarter alone, " + filled.0.to_string())
+  // Quarters with calls let go of (as past the window) before the read's first: whole, the rows a whole make's.
+  br_run(db, "DELETE FROM usage_cache_15m WHERE session = ?1 AND quarter < ?2", [base_codec::json_str(s), sql_db::int64_to_json(now_q - 30L)])
+  let (slid, _) = ucr_against_whole(db, s, from_q, "let go of")
+  debug_assert(slid.0 == all_calls + 1, "let go of: every call, " + slid.0.to_string())
+  // From after what was let go of: the kept quarters read again.
+  let (after, _) = ucr_against_whole(db, s, now_q - 20L, "from after what was let go of")
+  debug_assert(after.0 <= 6, "from after what was let go of: the last quarter alone, " + after.0.to_string())
+  db.close()
+}
+
+test "usage-cache dirty read: an older usage_cache_dirty reads every note whole" {
+  let db = w15c_usage_db()
+  let s = "ucr-old"
+  ucd_session(db, s, 12)
+  for t in ["usage_cache_dirty_replace", "usage_cache_dirty_add", "usage_cache_dirty_chg", "usage_cache_dirty_del"] {
+    br_run(db, "DROP TRIGGER " + t, [])
+  }
+  br_run(db, "DROP TABLE usage_cache_dirty", [])
+  match db.exec("CREATE TABLE usage_cache_dirty (session TEXT PRIMARY KEY) WITHOUT ROWID") {
+    Ok(_) => ()
+    Err(e) => panic("old make: " + e.message)
+  }
+  br_run(db, "INSERT INTO usage_cache_dirty (session) VALUES (?1)", [base_codec::json_str(s)])
+  let all_calls = br_count(db, "SELECT COUNT(*) AS n FROM usage WHERE session = ?1", [base_codec::json_str(s)])
+  let mut noted = ("", [])
+  let cost = ucr_cost(db, fn() { noted = ucr_noted(db, 0L) })
+  debug_assert(noted.1 == [s] && cost.0 == all_calls, "the old make's note: whole, " + cost.0.to_string())
+  db.close()
+}
+
+test "usage-cache dirty read: the store's install upgrades an older usage_cache_dirty in place, once" {
+  let db = w15c_usage_db()
+  let s = "ucr-store-old"
+  ucd_session(db, s, 8)
+  for t in ["usage_cache_dirty_replace", "usage_cache_dirty_add", "usage_cache_dirty_chg", "usage_cache_dirty_del"] {
+    br_run(db, "DROP TRIGGER " + t, [])
+  }
+  br_run(db, "DROP TABLE usage_cache_dirty", [])
+  match db.exec(
+    "CREATE TABLE usage_cache_dirty (session TEXT PRIMARY KEY) WITHOUT ROWID;" +
+    "CREATE TRIGGER usage_cache_dirty_add AFTER INSERT ON usage WHEN NEW.subagent = 0 BEGIN INSERT OR IGNORE INTO usage_cache_dirty (session) VALUES (NEW.session); END;",
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("old make: " + e.message)
+  }
+  ucd_call(db, s + "-before", s, UCD_NOW - UCD_Q + 100000L, 39500L, 41000L)
+  debug_assert(builders_usage::has_usage_cache_dirty_meta(db) is Ok(false), "the old make has no since_at")
+  match station_store::install_usage_cache(db, UCD_NOW) {
+    Ok(_) => ()
+    Err(e) => panic("install: " + e.message)
+  }
+  for col in ["since_at", "rev"] {
+    debug_assert(br_count(db, "SELECT COUNT(*) AS n FROM pragma_table_info('usage_cache_dirty') WHERE name = ?1", [base_codec::json_str(col)]) == 1, col + " added")
+  }
+  debug_assert(br_count(db, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'usage_cache_dirty_%'", []) == 4, "four triggers")
+  debug_assert(br_count(db, "SELECT COUNT(*) AS n FROM usage_cache_dirty WHERE session = ?1 AND since_at IS NULL", [base_codec::json_str(s)]) == 1, "the old note made again whole")
+  debug_assert(builders_usage::has_usage_cache_dirty_meta(db) is Ok(true), "upgraded")
+  // Again: nothing written, the schema as it was.
+  let version = ucr_schema_version(db)
+  let mut writes = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql.contains("ALTER") || sql.contains("DROP TRIGGER") || sql.contains("CREATE") {
+      writes = writes + 1
+    }
+  }))
+  match station_store::install_usage_cache(db, UCD_NOW) {
+    Ok(_) => ()
+    Err(e) => panic("install again: " + e.message)
+  }
+  db.set_query_observer(None)
+  debug_assert(writes == 0 && ucr_schema_version(db) == version, "installed again: nothing written")
+  // A call added after notes its time.
+  let _ = ucd_step(db, UCD_NOW)
+  ucd_call(db, s + "-after", s, UCD_NOW - UCD_Q + 120000L, 39500L, 41000L)
+  debug_assert(uci_since(db, s) == UCD_NOW - UCD_Q + 120000L, "a call after notes its time")
+  db.close()
+}

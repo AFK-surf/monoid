@@ -6,9 +6,10 @@ import "builders_usage"
 import "sql_db"
 
 /// `usage-cache.ts` `installUsageCache`: in one short write, an older make let go of and the sessions of the calls
-/// before `now_ms` left for the steps' fill to note.
+/// before `now_ms` left for the steps' fill to note, or an older `usage_cache_dirty` upgraded in place (nothing written
+/// where this make is here whole).
 pub fn install_usage_cache(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
-  if builders_usage::has_usage_cache(db)? {
+  if builders_usage::has_usage_cache(db)? && builders_usage::has_usage_cache_dirty_meta(db)? {
     return Ok(())
   }
   with_write_tx(db, "st_install_usage_cache", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
