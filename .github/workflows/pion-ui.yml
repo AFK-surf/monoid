@@ -3083,7 +3083,7 @@ jobs:
           # (the Windows x64 native C tests run beside pion-app-host-windows-arm64's build, which has the time to spare:
           # this job's x64 build takes the runner's 4 cores alone)
           export CC=clang CXX=clang++ AR=llvm-ar PIONC_JOBS=4
-          if [ "${{ github.event_name }}" = "merge_group" ]; then
+          if [ "${{ github.event_name }}" = "merge_group" ] || [ "${{ github.event_name }}" = "pull_request" ]; then
             export STILLFAIL_EXPORT_PREBUILT_DIR="$RUNNER_TEMP/mq-win-x64-src"
           fi
           RC_HOST=0
@@ -3450,7 +3450,7 @@ jobs:
           fi
           echo "CAS deadline: ${DEADLINE}s (warm=${CAS_WARM}, matched=${CAS_MATCHED:-none})"
           LEFT() { l=$(( JOB_START_EPOCH + DEADLINE - $(date +%s) )); [ "$l" -gt 0 ] || { echo "out of the job's time" >&2; l=1; }; echo "$l"; }
-          if [ "${{ github.event_name }}" = "merge_group" ]; then
+          if [ "${{ github.event_name }}" = "merge_group" ] || [ "${{ github.event_name }}" = "pull_request" ]; then
             export STILLFAIL_EXPORT_PREBUILT_DIR="$RUNNER_TEMP/mq-win-arm64-src"
           fi
           RC_HOST=0
