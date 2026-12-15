@@ -156,13 +156,17 @@ pub fn jobs_text(list : base_codec::Json, lang : String) -> base_codec::Json {
       running += 1
     }
   }
-  let sep = i18n::tr(lang, "core-views.list_separator")
   let parts : Array[String] = []
-  if services.length() > 0 {
-    parts.push(i18n::tr(lang, "core-views.agent.services", args=[("names", br_join(services, sep))]))
+  // One service or watch is named; more are counted, so a card reads as one line whatever their names.
+  if services.length() == 1 {
+    parts.push(i18n::tr(lang, "core-views.agent.services", args=[("names", services[0])]))
+  } else if services.length() > 1 {
+    parts.push(i18n::tr(lang, "core-views.agent.servicesCount", args=[("n", services.length().to_string())]))
   }
-  if watching.length() > 0 {
-    parts.push(i18n::tr(lang, "core-views.agent.watching", args=[("names", br_join(watching, sep))]))
+  if watching.length() == 1 {
+    parts.push(i18n::tr(lang, "core-views.agent.watching", args=[("names", watching[0])]))
+  } else if watching.length() > 1 {
+    parts.push(i18n::tr(lang, "core-views.agent.watchingCount", args=[("n", watching.length().to_string())]))
   }
   if running > 0 {
     parts.push(i18n::tr(lang, "core-views.agent.running", args=[("n", running.to_string())]))

@@ -1,0 +1,84 @@
+// `jobs_text`: one service or watch named, more counted, so an agent's card says its jobs in one short line.
+
+import "base_codec"
+
+fn jt_job(name : String, state : String, watch : Bool, port : Bool) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(name)), ("state", base_codec::json_str(state))]
+  if watch {
+    fields.push(("watch", base_codec::json_bool(true)))
+  }
+  if port {
+    fields.push(("port", base_codec::json_int(8080)))
+  }
+  base_codec::json_obj(fields)
+}
+
+fn jt_text(jobs : Array[base_codec::Json], lang : String) -> String {
+  match jobs_text(base_codec::json_arr(jobs), lang) {
+    base_codec::Json::Str(s) => s
+    base_codec::Json::Null => ""
+    _ => panic("jobs_text answers a string or null")
+  }
+}
+
+test "jobs_text: one watch keeps its name" {
+  let got = jt_text([jt_job("pion-ci-watch", "running", true, false)], "zh")
+  if got != "正在监控：pion-ci-watch" {
+    panic("one watch: " + got)
+  }
+}
+
+test "jobs_text: six watches are counted, never listed" {
+  let names = [
+    "beta-latency-watch", "定时 · 每天 10:00 测试版耗时与全量 Pion 仓库 CI 速度日报", "pion-ci-watch", "invar-merge-gate-watch",
+    "定时 · 每日 10:15 第一性原理架构反思", "monoid-ci-watch",
+  ]
+  let jobs : Array[base_codec::Json] = []
+  for n in names {
+    jobs.push(jt_job(n, "running", true, false))
+  }
+  let zh = jt_text(jobs, "zh")
+  if zh != "6 个监控中" {
+    panic("six watches zh: " + zh)
+  }
+  let en = jt_text(jobs, "en")
+  if en != "6 watching" {
+    panic("six watches en: " + en)
+  }
+  if zh.contains("pion-ci-watch") || en.contains("pion-ci-watch") {
+    panic("counted watches name none")
+  }
+}
+
+test "jobs_text: services are named alone and counted together" {
+  if jt_text([jt_job("web-preview", "running", false, true)], "zh") != "服务在线：web-preview" {
+    panic("one service keeps its name")
+  }
+  let two = jt_text([jt_job("web-preview", "running", false, true), jt_job("api", "running", false, true)], "en")
+  if two != "2 services up" {
+    panic("two services en: " + two)
+  }
+}
+
+test "jobs_text: services, watches and running jobs together" {
+  let jobs = [
+    jt_job("web-preview", "running", false, true),
+    jt_job("api", "running", false, true),
+    jt_job("ci-watch", "running", true, false),
+    jt_job("nightly", "running", true, false),
+    jt_job("nightly-2", "running", true, false),
+    jt_job("build", "running", false, false),
+    jt_job("old", "stopped", true, false),
+  ]
+  let zh = jt_text(jobs, "zh")
+  if zh != "2 个服务在线 · 3 个监控中 · 1 个任务运行中" {
+    panic("mixed zh: " + zh)
+  }
+  let mixed_one = jt_text([jt_job("web-preview", "running", false, true), jt_job("ci-watch", "running", true, false)], "en")
+  if mixed_one != "Services up: web-preview · Watching: ci-watch" {
+    panic("mixed one en: " + mixed_one)
+  }
+  if jt_text([jt_job("old", "stopped", true, false)], "zh") != "" {
+    panic("no job at work says nothing")
+  }
+}
