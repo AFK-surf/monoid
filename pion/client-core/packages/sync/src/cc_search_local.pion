@@ -174,6 +174,9 @@ fn ClientCore::ensure_search_chat_observer(self : ClientCore) -> Unit {
   self.overview_parts_order.clear()
   self.transcripts.timelines.clear()
   self.transcripts.spans.clear()
+  self.transcripts.ends.clear()
+  self.transcripts.unbroken.clear()
+  self.transcripts.probing.clear()
   searches.observed_db = Some(self.db)
   let chat_cell = searches.chat_table_gen
   let session_cell = searches.session_table_gen

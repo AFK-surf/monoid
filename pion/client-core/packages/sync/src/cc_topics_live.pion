@@ -112,7 +112,7 @@ fn ClientCore::live_timeline_of(self : ClientCore, st : String, key : String) ->
     _ => ()
   }
   self.transcripts.timeline_reads += 1
-  let span = store::transcript_ends(self.db, st, key)
+  let span = self.transcript_ends_cached(st, key)
   let end = match span { Some((_, max)) => max + 1; None => 0 }
   let first = match self.transcripts.firsts.get(k) {
     Some(f) => f
