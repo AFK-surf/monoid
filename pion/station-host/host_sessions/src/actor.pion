@@ -226,7 +226,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       seed_cut_off_kept(db,owner,owner.wall_ms(w))
       // (a restart no update made: what it cut off taken up by itself where the station is set to, once: hub.ts `recover`)
       let crash_resume = !auto_resume_cut_off && prop(config_now(w,data),"resumeAfterCrash") is Bool(true)
-      adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=auto_resume_cut_off,crash_resume=crash_resume,stop_requested=handed.stop_requested,has_snapshot=handed.has_snapshot,switching=handed.switching,interrupt_pending=handed.interrupt_pending,afresh=handed.afresh,mid_waiting=handed.mid_waiting)
+      adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=auto_resume_cut_off,crash_resume=crash_resume,stop_requested=handed.stop_requested,has_snapshot=handed.has_snapshot,switching=handed.switching,interrupt_pending=handed.interrupt_pending,afresh=handed.afresh,mid_waiting=handed.mid_waiting,compacting=handed.compacting)
       settle_and_restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms())
       if let Some(h) = connects { h.follow_permissions(w,s,remoting.desktop_helper,stop,overview_dirty) }
       let _ = start_runner_copies(w,s,data,assets,station_sys::os_name() == "win32")
@@ -1563,10 +1563,8 @@ fn actor_handle_ended_with(
   cancel_mid_turn_wait(owner, key)
   match owner.warm.get(key) { Some(r) => r.idle_at = now_mono_ms; None => () }
   let run = owner.active[key]
-  let is_compact = match db.first("SELECT kind FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {
-    Ok(Some(r)) => text_column(r, "kind") == "compact"
-    _ => false
-  }
+  // (a compaction keeps no turn: what it is its run says, never the store)
+  let is_compact = run.compact
   match w_opt { Some(w) => run.input.release(w); None => () }
   let _ = owner.active.remove(key)
   wake_turn_waiters(owner, key)
@@ -1690,6 +1688,16 @@ fn actor_handle_ended_with(
   } else if !is_compact && handle_undeclared_end(w_opt, s_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start) {
     if has_suspended_turn(owner, key) { on_suspended() }
     return true
+  }
+  // (a compaction's end ends no turn: its session idle, its chat told, nothing asked, waited on or named after it,
+  // actor_run_lifecycle.pion `compacted_k`)
+  if is_compact {
+    match finish_compaction(w_opt, engine, db, key, error, now_ms, fail_kind=fail_kind, owner=Some(owner), data=data) {
+      Err(e) => match w_opt { Some(w) => io_eprintln(w, e); None => () }
+      _ => ()
+    }
+    on_finished()
+    return false
   }
   match finish_with(w_opt, engine, db, key, turn, error, now_ms, ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener=owner.opener, remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner)) {
     Err(e) => match w_opt { Some(w) => io_eprintln(w, e); None => () }

@@ -68,7 +68,9 @@ fn login_of(w : World, data : String, profile : String) -> (String, Option[Strin
 // session's, or a Codex app-server its profile's sessions share) is followed; every other turn left under way (one
 // `handed` names, or a running session's) is ended as cut off. `crash_resume`: a restart no update made, the station
 // set to take up what it cut off (config.json `resumeAfterCrash`, hub.ts `recover`).
-fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], auto_resume_cut_off~ : Bool = false, crash_resume~ : Bool = false, stop_requested~ : Map[String, String] = Map::new(), has_snapshot~ : Bool = false, switching~ : Map[String, String] = Map::new(), interrupt_pending~ : Map[String, String] = Map::new(), afresh~ : Map[String, String] = Map::new(), mid_waiting~ : Map[String, (String, Int64, Int64, Int64)] = Map::new()) -> Unit {
+// `compacting`: the sessions handed over with their runner compacting their context (a snapshot's `compacting`, its
+// `turn` none), each followed as a compaction (actor_run_lifecycle.pion's snapshot `compacting`, `compacted_k`).
+fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], auto_resume_cut_off~ : Bool = false, crash_resume~ : Bool = false, stop_requested~ : Map[String, String] = Map::new(), has_snapshot~ : Bool = false, switching~ : Map[String, String] = Map::new(), interrupt_pending~ : Map[String, String] = Map::new(), afresh~ : Map[String, String] = Map::new(), mid_waiting~ : Map[String, (String, Int64, Int64, Int64)] = Map::new(), compacting~ : Map[String, Bool] = Map::new()) -> Unit {
   register_adopted_served_sessions(w, db, owner)
   // (a turn a person's afresh is stopping is followed as a switching one is: stopped quietly, gone on with after)
   let quiet : Map[String, String] = Map::new()
@@ -92,6 +94,14 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
               left_not_taken_up(crash_resume, key, turn, fn(k : String, t : String) -> Unit { end_cut_off(w, e, db, owner, k, t) }, switching=quiet)
             }
           }
+        }
+      }
+      // (a compaction left under way: followed to its end as one, never a turn; one not followed is let go of below as
+      // a session marked running with nothing under way, `adopt_cut_off_turns_with`)
+      None if compacting.get(key) == Some(true) && !owner.active.contains(key) => {
+        match follow_left_turn(w, s, db, owner, runners, id, key, new_id(w), compact=true) {
+          Ok(_) => ()
+          Err(why) => io_eprintln(w, "handover: a compaction left under way not taken up (" + why + ")")
         }
       }
       None => ()
@@ -386,7 +396,9 @@ fn left_turn_tools_lost(runners : String, id : String, said : String, port : Int
 }
 
 // followed as their session's launch now says them (`plan`), on the session open on their process.
-fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, runners : String, id : String, key : String, turn : String, stop_requested~ : Bool = false) -> Result[Unit, String] {
+// `compact`: its runner left compacting its context (Node's snapshot `compacting`, no turn named): followed as the
+// compaction it is, `turn` its id in memory alone, ended as one (`finish_compaction`).
+fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, runners : String, id : String, key : String, turn : String, stop_requested~ : Bool = false, compact~ : Bool = false) -> Result[Unit, String] {
   let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return Err("its session is gone")
@@ -442,13 +454,13 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     host_runtime::cancel(if turn_cancels(kind) { turn_stop } else { slot.stop })
   }
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
-  let input = RunnerInput::{ compact: false, data: owner.data, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, on), effort: text_column(on, "effort"), instructions: "", skills_dir: skills_dir, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
+  let input = RunnerInput::{ compact: compact, data: owner.data, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, on), effort: text_column(on, "effort"), instructions: "", skills_dir: skills_dir, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
   let _ = owner.left.remove(id)
   if lost { owner.nudging.set(key, Nudging::{ count: 0, answer: "", since: base_codec::json_null(), lost: true }) }
   owner.warm.set(key, slot)
   // (Claude Code and ACP runtimes cancel a turn via their dedicated turn token, keeping the warm process alive)
   owner.failover.tools.note_warm_process_opened(key, text_column(on, "runtime"), true)
-  owner.active.set(key, Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [profile], profile: profile, prompt: "", steerable: is_steerable_runtime(kind, text_column(on, "runtime"), false), stop: if turn_cancels(kind) { turn_stop } else { slot.stop }, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false, direct_ack: 0 })
+  owner.active.set(key, Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [profile], profile: profile, prompt: "", steerable: is_steerable_runtime(kind, text_column(on, "runtime"), compact), stop: if turn_cancels(kind) { turn_stop } else { slot.stop }, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false, direct_ack: 0, compact: compact })
   owner.borrow.adopt_slot(w, owner.data, key, profile, ws=text_column(row, "ws"))
   owner.borrow.sync_local_active(owner)
   let stop = slot.stop

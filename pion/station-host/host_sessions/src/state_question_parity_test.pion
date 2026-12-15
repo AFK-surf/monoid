@@ -586,6 +586,7 @@ test "parity(state-question-reader): PostProgress turn_id guard preserves newer 
     input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "turn-2", thread_id: 1L, trigger_ts: "", opening: false,
     direct_ack: 0,
+    compact: false,
   }
   owner.active.set("s-prog", run_t2)
   // Stale PostProgress from turn-1 must NOT clear turn-2's progress_post.
@@ -683,6 +684,7 @@ test "parity(state-question-reader): expired waiting timer does not clobber comm
     input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "turn-race", thread_id: 1L, trigger_ts: "", opening: false,
     direct_ack: 0,
+    compact: false,
   })
 
   // 1. Consecutive waiting(5s) -> waiting(600s) on the same turn across two WAL connections:
@@ -837,6 +839,7 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
     input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "turn-legacy-wait", thread_id: 1L, trigger_ts: "", opening: false,
     direct_ack: 0,
+    compact: false,
   })
 
   // 1. restore_mid_turn_waits on legacy turns (missing state_seq) must NOT silently drop the timer.
@@ -1004,6 +1007,7 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
       input: ext_steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
       stop: host_runtime::CancelToken::new(), turn: "turn-ext-wait", thread_id: 2L, trigger_ts: "", opening: false,
       direct_ack: 0,
+      compact: false,
     })
     let ext_wait_ch : Channel[host_http::Reply] = Channel::new(1)
     let ext_wait_job = ConnectPostJob::{
