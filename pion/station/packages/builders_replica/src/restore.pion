@@ -204,6 +204,19 @@ fn obj_key_set(obj : js_json::JValue, field : String) -> Map[String, Bool] {
   out
 }
 
+/// The chunks the manifest `root_hash` holds, read from `from_files`; for a generation of `own/` itself
+/// (`<replica>/own/<ws>/<gen>`) whose root is not among `from_files`, the whole manifest from `<replica>/manifests`
+/// (written there, export.pion `disk_head`). Nothing else is read from anywhere but `from_files`.
+pub fn restore_manifest(files : Files, dir : String, from_files : String, root_hash : String) -> Result[Array[(String, Double)], String] {
+  let ws_dir = files.dir_of(dir)
+  let own = files.dir_of(ws_dir)
+  let root_missing = files.meta(files.join([from_files, root_hash])).is_none() && c_missing(files.join([from_files, root_hash]), true)
+  if root_missing && files.base_of(own) == "own" {
+    return verify_manifest_dir(files, files.join([files.dir_of(own), "manifests"]), root_hash)
+  }
+  verify_manifest_dir(files, from_files, root_hash)
+}
+
 fn restore_build(
   files : Files,
   db_path : String,
@@ -226,7 +239,7 @@ fn restore_build(
   }
   let head_tr_files = obj_key_set(head, "transcriptFiles")
   match text_of(jval_get(head, "transcriptManifest")) {
-    Some(root_hash) => match verify_manifest_dir(files, from_files, root_hash) {
+    Some(root_hash) => match restore_manifest(files, dir, from_files, root_hash) {
       Ok(entries) => {
         for i in 0..<entries.length() { head_tr_files.set(entries[i].0, true) }
       }

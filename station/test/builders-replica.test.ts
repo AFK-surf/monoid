@@ -26,7 +26,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { MbProcess, pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
@@ -36,7 +36,8 @@ import { takeBackSoon } from "../src/replica/restore.ts";
 import { ProgramRunner } from "../src/replica/runner.ts";
 import { Store } from "../src/store/store.ts";
 import { genMade } from "../src/replica/format.ts";
-import { Exporter, nothingTold } from "./reference/replica-export.ts";
+import { encodeTranscriptManifest } from "../src/replica/manifest.ts";
+import { Exporter, nothingTold, readManifestSync } from "./reference/replica-export.ts";
 import { HOME, ORIGIN, OTHER, attach, chat, emptyStoreDb, rowsOf, station } from "./replica-fakes.ts";
 import { golden } from "./pion-golden.ts";
 import { pinnedPion } from "./pion-pinned.ts";
@@ -1517,7 +1518,7 @@ test("manifest restore rejects missing root, corrupted root, and missing leaf be
 
   const made = makeTranscriptSeedStation();
   const rep = join(made.data, "replica-manifest-restore-src");
-  const exp = new ExportClient(bins.pion, made.db, rep, made.data, ["--compact-heads", "--chunk-bytes", "1024"]);
+  const exp = new ExportClient(bins.pion, made.db, rep, made.data, ["--compact-heads", "--compact-disk-heads", "--chunk-bytes", "1024"]);
   await exp.ask({ type: "places", places: PLACES });
   let p = await exp.ask({ type: "pass", told: nothingTold() });
   while (p.more) p = await exp.ask({ type: "pass", told: nothingTold() });
@@ -1526,7 +1527,8 @@ test("manifest restore rejects missing root, corrupted root, and missing leaf be
   const rootHash = String(ipcHead.transcriptManifest);
   assert.match(rootHash, /^[0-9a-f]{64}$/, "compact-heads must emit 64-hex transcriptManifest");
   const diskHead = JSON.parse(readFileSync(join(rep, "own", HOME, gen, "head.json"), "utf8")) as Record<string, any>;
-  const hashes = [...Object.keys(diskHead.files ?? {}), ...Object.keys(diskHead.transcriptFiles ?? {})];
+  assert.equal(diskHead.transcriptManifest, rootHash, "disk head.json names the manifest");
+  const hashes = [...Object.keys(diskHead.files ?? {}), ...Object.keys(readManifestSync(join(rep, "manifests"), rootHash))];
   const sources = (await exp.ask({ type: "sources", hashes })) as Record<string, string>;
   await exp.close();
 
@@ -1601,7 +1603,7 @@ test("manifest restore rejects missing root, corrupted root, and missing leaf be
   }
 });
 
-test("--compact-heads: identical root hash, compact IPC head, inline disk head.json, and non-compact omission", async (t) => {
+test("--compact-heads: identical root hash, compact IPC and disk head.json naming the same manifest, and non-compact omission", async (t) => {
   const bins = resolveDualBinaries(t);
   if (!bins) return;
 
@@ -1610,14 +1612,16 @@ test("--compact-heads: identical root hash, compact IPC head, inline disk head.j
   // 1. With --compact-heads: the twin vs Pion must produce identical transcriptManifest root hash.
   const runCompact = async (label: string, bin: string) => {
     const rep = join(made.data, `replica-compact-${label}`);
-    const exp = new ExportClient(bin, made.db, rep, made.data, ["--compact-heads", "--chunk-bytes", "1024"]);
+    const exp = new ExportClient(bin, made.db, rep, made.data, ["--compact-heads", "--compact-disk-heads", "--chunk-bytes", "1024"]);
     await exp.ask({ type: "places", places: PLACES });
     let p = await exp.ask({ type: "pass", told: nothingTold() });
     while (p.more) p = await exp.ask({ type: "pass", told: nothingTold() });
     const ipcHead = p.heads[HOME] as Record<string, any>;
     const diskHead = JSON.parse(readFileSync(join(rep, "own", HOME, String(ipcHead.gen), "head.json"), "utf8")) as Record<string, any>;
     await exp.close();
-    return { rep, ipcHead, diskHead };
+    // (what the disk head names, read back as an exporter starting reads it: its manifest's chunks)
+    const diskTranscripts = readManifestSync(join(rep, "manifests"), String(diskHead.transcriptManifest));
+    return { rep, ipcHead, diskHead, diskTranscripts };
   };
 
   const twinC = await runCompact("twin", bins.pion);
@@ -1634,11 +1638,9 @@ test("--compact-heads: identical root hash, compact IPC head, inline disk head.j
     ["twin", twinC],
     ["pion", pionC],
   ] as const) {
-    assert.equal(res.diskHead.transcriptManifest, undefined, `${label}: disk head.json must NOT carry transcriptManifest`);
-    assert.ok(
-      res.diskHead.transcriptFiles !== undefined && Object.keys(res.diskHead.transcriptFiles).length > 0,
-      `${label}: disk head.json must retain inline transcriptFiles`,
-    );
+    assert.equal(res.diskHead.transcriptManifest, res.ipcHead.transcriptManifest, `${label}: disk head.json names the IPC head's manifest`);
+    assert.equal(res.diskHead.transcriptFiles, undefined, `${label}: disk head.json carries no inline transcriptFiles`);
+    assert.ok(Object.keys(res.diskTranscripts).length > 0, `${label}: its manifest names the transcripts' chunks`);
     const rootPath = join(res.rep, "manifests", String(res.ipcHead.transcriptManifest));
     assert.ok(existsSync(rootPath), `${label}: manifest root file must exist under <replica>/manifests/`);
     const rootParsed = JSON.parse(readFileSync(rootPath, "utf8")) as { v: number; buckets: Record<string, string> };
@@ -1652,9 +1654,9 @@ test("--compact-heads: identical root hash, compact IPC head, inline disk head.j
       assert.equal(leafParsed.v, 1);
     }
   }
-  GOLDEN.check("disk head.json transcriptFiles must match between the twin and Pion", pionC.diskHead.transcriptFiles, "disk head.json transcriptFiles must match between the twin and Pion");
-  GOLDEN.check("compact heads: disk transcriptFiles", pionC.diskHead.transcriptFiles, "disk head.json transcriptFiles as MoonBit's");
-  assert.deepEqual(pionC.diskHead.transcriptFiles, twinC.diskHead.transcriptFiles, "disk head.json transcriptFiles must match between the twin and Pion");
+  GOLDEN.check("disk head.json transcriptFiles must match between the twin and Pion", pionC.diskTranscripts, "disk head.json transcriptFiles must match between the twin and Pion");
+  GOLDEN.check("compact heads: disk transcriptFiles", pionC.diskTranscripts, "disk head.json transcriptFiles as MoonBit's");
+  assert.deepEqual(pionC.diskTranscripts, twinC.diskTranscripts, "disk head.json transcriptFiles must match between the twin and Pion");
 
   // 2. Without --compact-heads: neither the twin nor Pion emits transcriptManifest.
   for (const [label, bin] of [
@@ -1734,7 +1736,7 @@ test("dual-exporter A -> B -> A --compact-heads handover refreshes manifest_cach
     const rep = join(made.data, `replica-aba-${labelA}-${labelB}`);
 
     // Exporter A stays alive after pass 1 (to=1) with warm head_cache + manifest_cache.
-    const expA = new ExportClient(binA, made.db, rep, made.data, ["--compact-heads", "--chunk-bytes", "1024"]);
+    const expA = new ExportClient(binA, made.db, rep, made.data, ["--compact-heads", "--compact-disk-heads", "--chunk-bytes", "1024"]);
     await expA.ask({ type: "places", places: PLACES });
     let pA1 = await expA.ask({ type: "pass", told: nothingTold() });
     while (pA1.more) pA1 = await expA.ask({ type: "pass", told: nothingTold() });
@@ -1749,7 +1751,7 @@ test("dual-exporter A -> B -> A --compact-heads handover refreshes manifest_cach
     const future = new Date(NOW + 10_000);
     utimesSync(trFile, future, future);
 
-    const expB = new ExportClient(binB, made.db, rep, made.data, ["--compact-heads", "--chunk-bytes", "1024"]);
+    const expB = new ExportClient(binB, made.db, rep, made.data, ["--compact-heads", "--compact-disk-heads", "--chunk-bytes", "1024"]);
     expB.now = NOW + 10_000;
     await expB.ask({ type: "places", places: PLACES });
     // (within 30 minutes of A's whole sweep: the changed session told, as the station tells it)
@@ -1794,11 +1796,13 @@ test("dual-exporter A -> B -> A --compact-heads handover refreshes manifest_cach
       `${labelA}->${labelB}->${labelA}: headA3.transcriptManifest must still equal B's latest root ${rootB}`,
     );
     const diskHeadA3 = JSON.parse(readFileSync(join(rep, "own", HOME, String(headA3.gen), "head.json"), "utf8")) as Record<string, any>;
-    assert.deepEqual(
-      diskHeadA3.transcriptFiles,
-      diskHeadB.transcriptFiles,
-      `${labelA}->${labelB}->${labelA}: disk head.json after to3 must retain B's transcriptFiles chunks`,
+    assert.equal(diskHeadB.transcriptManifest, rootB, `${labelA}->${labelB}: B's disk head.json names its manifest`);
+    assert.equal(
+      diskHeadA3.transcriptManifest,
+      rootB,
+      `${labelA}->${labelB}->${labelA}: disk head.json after to3 must name B's manifest (its transcripts' chunks)`,
     );
+    assert.equal(diskHeadA3.transcriptFiles, undefined, `${labelA}->${labelB}->${labelA}: disk head.json carries no inline transcriptFiles`);
 
     // Receiver copies ONLY the objects advertised by headA3 + manifest and restores.
     const manifestsDir = join(rep, "manifests");
@@ -2624,5 +2628,410 @@ test("committed head_state with missing referenced batch file rebuilds into a ne
     }
     assert.notEqual(gen3, gen2, `${kind}: missing gen dir rotates to fresh generation`);
     assert.ok(genMade(gen3) > genMade(gen2), `${kind}: missing gen dir (${gen3}) still sorts strictly newer than ${gen2} under clock rollback`);
+  }
+});
+
+test("W32 restore parity: a legacy inline own head.json goes on as a compact one; restored from own and from a keeper (level + handOver), by Pion and the reference, byte-identical", async (t) => {
+  const bins = resolveDualBinaries(t);
+  if (!bins) return;
+  const { FolderPlace, handOver, level } = await import("../src/replica/places.ts");
+  const { takeBack } = await import("./reference/replica-restore.ts");
+  const made = makeTranscriptSeedStation();
+  const rep = join(made.data, "replica-w32-parity");
+
+  // 1. Before W32: an exporter writing head.json inline.
+  const legacy = new ExportClient(bins.pion, made.db, rep, made.data, ["--chunk-bytes", "1024"]);
+  await legacy.ask({ type: "places", places: PLACES });
+  let p = await legacy.ask({ type: "pass", told: nothingTold() });
+  while (p.more) p = await legacy.ask({ type: "pass", told: nothingTold() });
+  const gen = String(p.heads[HOME].gen);
+  await legacy.close();
+  const headPath = join(rep, "own", HOME, gen, "head.json");
+  const legacyDisk = JSON.parse(readFileSync(headPath, "utf8")) as Record<string, any>;
+  assert.equal(legacyDisk.transcriptManifest, undefined);
+  assert.ok(Object.keys(legacyDisk.transcriptFiles ?? {}).length > 0, "the legacy head.json carries its transcripts inline");
+
+  // 2. W32 goes on from it: the inline head read back, then a pass writing head.json naming the manifest.
+  const exp = new ExportClient(bins.pion, made.db, rep, made.data, ["--compact-heads", "--compact-disk-heads", "--chunk-bytes", "1024"]);
+  await exp.ask({ type: "places", places: PLACES });
+  let q = await exp.ask({ type: "pass", told: nothingTold() });
+  while (q.more) q = await exp.ask({ type: "pass", told: nothingTold() });
+  assert.equal(q.heads[HOME].transcriptManifest, encodeRoot(legacyDisk.transcriptFiles), "the IPC head names the legacy head's transcripts");
+  const notes = NOTES_PATH(made.data);
+  const payload = "w32-parity-updated-".repeat(150);
+  writeFileSync(notes, payload);
+  utimesSync(notes, new Date(NOW + 10_000), new Date(NOW + 10_000));
+  const toldTitle = nothingTold();
+  const unsub = made.store.subscribe((c) => void tell(toldTitle, c));
+  made.store.setTitle("chat:a", "w32 parity");
+  unsub();
+  exp.now = NOW + 10_000;
+  q = await exp.ask({ type: "pass", told: { ...toldTitle, transcripts: true } });
+  while (q.more) q = await exp.ask({ type: "pass", told: nothingTold() });
+  const ipc = q.heads[HOME] as Record<string, any>;
+  assert.equal(String(ipc.gen), gen, "the same generation goes on");
+  const disk = JSON.parse(readFileSync(headPath, "utf8")) as Record<string, any>;
+  assert.equal(disk.transcriptManifest, ipc.transcriptManifest, "head.json names the manifest now");
+  assert.equal(disk.transcriptFiles, undefined);
+  const tf = readManifestSync(join(rep, "manifests"), String(ipc.transcriptManifest));
+  const hashes = [...Object.keys(ipc.files ?? {}), ...Object.keys(tf)];
+  const sources = (await exp.ask({ type: "sources", hashes })) as Record<string, string>;
+
+  // 3. A keeper levelled with it (its transcripts too), then handed over to another.
+  const own = {
+    head: { ...ipc, files: ipc.files } as any,
+    batch: async (name: string) => readFileSync(join(rep, "own", HOME, gen, "log", name)),
+    sources: async (hs: string[]) => new Map(Object.entries((await exp.ask({ type: "sources", hashes: hs })) as Record<string, string>)),
+    loadTranscriptFiles: async () => tf,
+    manifestPath: (h: string) => join(rep, "manifests", h),
+  };
+  const keeperA = new FolderPlace(tempDir("w32-parity-keeper-a-"));
+  const lev = await level(keeperA, HOME, own, null, { includeTranscripts: true });
+  assert.equal(lev.behind, false);
+  assert.equal((lev as { missing: number }).missing, 0);
+  await exp.close();
+  const keeperB = new FolderPlace(tempDir("w32-parity-keeper-b-"));
+  assert.equal(await handOver(keeperA, keeperB, HOME, ORIGIN), true);
+  const keptHead = (await keeperB.held(HOME, ORIGIN)).gens.find((g) => g.gen === gen)!.head!;
+  assert.equal(keptHead.transcriptManifest, ipc.transcriptManifest, "the keeper handed over to holds the compact head");
+
+  // 4. Each source restored by each engine.
+  const stageOwn = (dest: string) => {
+    stageRestoreCopy(rep, made.data, HOME, gen, dest, sources);
+    const files = join(dest, "restore", "copy", "files");
+    for (const h of [String(ipc.transcriptManifest), ...Object.values(JSON.parse(readFileSync(join(rep, "manifests", String(ipc.transcriptManifest)), "utf8")).buckets as Record<string, string>)]) {
+      cpSync(join(rep, "manifests", h), join(files, h));
+    }
+  };
+  const stageKept = (dest: string) => {
+    const copy = join(dest, "restore", "copy");
+    mkdirSync(copy, { recursive: true });
+    cpSync(join(keeperB.dir(HOME, ORIGIN), gen), join(copy, gen), { recursive: true });
+    cpSync(join(keeperB.dir(HOME, ORIGIN), "files"), join(copy, "files"), { recursive: true });
+    writeFileSync(join(dest, "restore", "ready.json"), JSON.stringify({ origin: ORIGIN, name: "laptop", from: "peer-1", gen }));
+  };
+  const digests: Record<string, string> = {};
+  for (const [source, stage] of [["own", stageOwn], ["kept", stageKept]] as const) {
+    for (const engine of ["pion", "reference"] as const) {
+      const dest = tempDir(`w32-parity-${source}-${engine}-`);
+      const db = join(dest, "stillfail.db");
+      emptyStoreDb(db);
+      stage(dest);
+      if (engine === "pion") assert.ok((await takeBackSoon(dest, db, NOW + 20_000, bins.pion)) !== null);
+      else assert.ok(takeBack(dest, db, NOW + 20_000) !== null);
+      const outcome = JSON.parse(readFileSync(join(dest, "replica", "restored.json"), "utf8")) as { error: string | null; missing: number };
+      assert.equal(outcome.error, null, `${source}/${engine}: restored`);
+      assert.equal(outcome.missing, 0, `${source}/${engine}: nothing missing`);
+      const restoredNotes = readFileSync(NOTES_PATH(dest), "utf8");
+      assert.equal(restoredNotes, payload, `${source}/${engine}: the transcript as changed`);
+      const conn = new DatabaseSync(db, { readOnly: true });
+      const rows = rowsOf(conn, null, dest, "<dest>");
+      conn.close();
+      const h = createHash("sha256");
+      for (const table of Object.keys(rows).sort()) {
+        h.update(table);
+        for (const k of [...rows[table]!.keys()].sort()) h.update(`${k}=${JSON.stringify(rows[table]!.get(k))}`);
+      }
+      h.update(restoredNotes);
+      h.update(readFileSync(join(dirname(NOTES_PATH(dest)), "extra.json")));
+      digests[`${source}/${engine}`] = h.digest("hex");
+    }
+  }
+  const all = new Set(Object.values(digests));
+  assert.equal(all.size, 1, `every source and engine restores the same: ${JSON.stringify(digests)}`);
+  console.log(`[w32-parity] ${JSON.stringify(digests)}`);
+});
+
+function encodeRoot(tf: Record<string, number>): string {
+  return encodeTranscriptManifest(tf).rootHash;
+}
+
+test("W32: the manifest an older generation's head.json in own/ names stays past the grace; one no head names goes", async (t) => {
+  const bins = resolveDualBinaries(t);
+  if (!bins) return;
+  const made = makeTranscriptSeedStation();
+  const rep = join(made.data, "replica-w32-older");
+  const exp = new ExportClient(bins.pion, made.db, rep, made.data, ["--compact-heads", "--compact-disk-heads", "--chunk-bytes", "1024"]);
+  await exp.ask({ type: "places", places: PLACES });
+  const rootOld = await settledRoot(exp, nothingTold());
+  const leavesOld = manifestWhole(join(rep, "manifests"), rootOld, "older generation");
+  const genOld = readdirSync(join(rep, "own", HOME))[0]!;
+  // (a new generation: the old one's head.json stays in own/, naming rootOld alone)
+  await exp.ask({ type: "newGenerations", after: NOW + 10_000 });
+  writeFileSync(NOTES_PATH(made.data), "w32-older-generation-".repeat(120));
+  utimesSync(NOTES_PATH(made.data), new Date(NOW + 20_000), new Date(NOW + 20_000));
+  exp.now = NOW + 20_000;
+  const rootNew = await settledRoot(exp, { ...nothingTold(), transcripts: true });
+  assert.notEqual(rootNew, rootOld);
+  assert.equal(readdirSync(join(rep, "own", HOME)).length, 2, "two generations in own/");
+  // (a stray manifest file no head names, to see the grace end for it)
+  const stray = createHash("sha256").update("stray").digest("hex");
+  writeFileSync(join(rep, "manifests", stray), "stray");
+  for (const at of [NOW + 30_000, NOW + 30_000 + 11 * 60_000, NOW + 30_000 + 22 * 60_000]) {
+    exp.now = at;
+    await settledRoot(exp, nothingTold());
+  }
+  await exp.close();
+  assert.ok(existsSync(join(rep, "manifests", rootOld)), "the older generation's root stays while its head.json names it");
+  for (const lh of leavesOld) assert.ok(existsSync(join(rep, "manifests", lh)), "the older generation's leaves stay");
+  assert.equal(JSON.parse(readFileSync(join(rep, "own", HOME, genOld, "head.json"), "utf8")).transcriptManifest, rootOld);
+  assert.equal(existsSync(join(rep, "manifests", stray)), false, "a manifest file no head names goes after the grace");
+  manifestWhole(join(rep, "manifests"), rootNew, "current generation");
+});
+
+/// One exporter as these W32 cases drive it: Pion's (`stillfail-pion --builder replica-export`) or the reference's.
+type W32Exp = { pass(at: number, told?: Json): Promise<Json>; newGenerations(after: number): Promise<void>; close(): Promise<void> };
+async function w32Exporter(which: "pion" | "reference", bin: string, made: { db: string; data: string }, rep: string, disk = true): Promise<W32Exp> {
+  if (which === "pion") {
+    const e = new ExportClient(bin, made.db, rep, made.data, ["--compact-heads", ...(disk ? ["--compact-disk-heads"] : []), "--chunk-bytes", "1024"]);
+    await e.ask({ type: "places", places: PLACES });
+    return {
+      pass: async (at, told = nothingTold()) => {
+        e.now = at;
+        let p = await e.ask({ type: "pass", told });
+        while (p.more) p = await e.ask({ type: "pass", told: nothingTold() });
+        return p;
+      },
+      newGenerations: async (after) => void (await e.ask({ type: "newGenerations", after })),
+      close: () => e.close(),
+    };
+  }
+  let now = NOW;
+  const e = new Exporter({ db: made.db, replica: rep, dataDir: made.data, origin: ORIGIN, now: () => now, chunkBytes: 1024, compactHeads: true, compactDiskHeads: disk });
+  e.setPlaces(PLACES);
+  return {
+    pass: async (at, told = nothingTold()) => {
+      now = at;
+      let p = e.pass(told);
+      while (p.more) p = e.pass(nothingTold());
+      return p;
+    },
+    newGenerations: async (after) => e.newGenerations(after),
+    close: async () => e.close(),
+  };
+}
+
+test("W32: an older generation's head.json or its root not readable keeps every manifest (no GC), and once readable the older tree stays past the grace", async (t) => {
+  const bins = resolveDualBinaries(t);
+  if (!bins) return;
+  if (process.getuid?.() === 0) return t.skip("root reads files a mode refuses");
+  for (const which of ["pion", "reference"] as const) {
+    const made = makeTranscriptSeedStation();
+    const rep = join(made.data, `replica-w32-unreadable-${which}`);
+    const exp = await w32Exporter(which, bins.pion, made, rep);
+    const rootOld = String((await exp.pass(NOW)).heads[HOME].transcriptManifest);
+    const leavesOld = manifestWhole(join(rep, "manifests"), rootOld, `${which} older`);
+    const genOld = readdirSync(join(rep, "own", HOME))[0]!;
+    await exp.newGenerations(NOW + 10_000);
+    writeFileSync(NOTES_PATH(made.data), `w32-unreadable-${which}-`.repeat(100));
+    utimesSync(NOTES_PATH(made.data), new Date(NOW + 20_000), new Date(NOW + 20_000));
+    await exp.pass(NOW + 20_000, { ...nothingTold(), transcripts: true });
+    const stray = createHash("sha256").update(`stray-${which}`).digest("hex");
+    writeFileSync(join(rep, "manifests", stray), "stray");
+    // (the older head not to be read: nothing in manifests/ goes, the stray past its grace too)
+    const oldHead = join(rep, "own", HOME, genOld, "head.json");
+    chmodSync(oldHead, 0o000);
+    for (const at of [NOW + 30_000, NOW + 30_000 + 11 * 60_000, NOW + 30_000 + 22 * 60_000]) await exp.pass(at);
+    assert.ok(existsSync(join(rep, "manifests", stray)), `${which}: nothing goes while an older head cannot be read`);
+    assert.ok(existsSync(join(rep, "manifests", rootOld)), `${which}: the older root stays`);
+    // (readable again: the stray goes after its grace, the older tree stays)
+    chmodSync(oldHead, 0o644);
+    for (const at of [NOW + 30_000 + 23 * 60_000, NOW + 30_000 + 34 * 60_000, NOW + 30_000 + 45 * 60_000]) await exp.pass(at);
+    await exp.close();
+    assert.equal(existsSync(join(rep, "manifests", stray)), false, `${which}: the stray goes once every head is read`);
+    assert.ok(existsSync(join(rep, "manifests", rootOld)), `${which}: the older root stays past the grace`);
+    for (const lh of leavesOld) assert.ok(existsSync(join(rep, "manifests", lh)), `${which}: the older leaves stay past the grace`);
+  }
+});
+
+test("W32: a head.json naming its manifest is checked before what it names is read: unreadable manifests/ fails the pass, a bad name is corrupted, a manifest gone begins a new generation", async (t) => {
+  const bins = resolveDualBinaries(t);
+  if (!bins) return;
+  if (process.getuid?.() === 0) return t.skip("root reads files a mode refuses");
+  for (const which of ["pion", "reference"] as const) {
+    const made = makeTranscriptSeedStation();
+    const rep = join(made.data, `replica-w32-check-${which}`);
+    let exp = await w32Exporter(which, bins.pion, made, rep);
+    const gen = String((await exp.pass(NOW)).heads[HOME].gen);
+    await exp.close();
+    const headPath = join(rep, "own", HOME, gen, "head.json");
+    const good = readFileSync(headPath, "utf8");
+    // 1. manifests/ not to be read: the pass fails, no new generation.
+    chmodSync(join(rep, "manifests"), 0o000);
+    exp = await w32Exporter(which, bins.pion, made, rep);
+    await assert.rejects(() => exp.pass(NOW + 1000), /corrupted|cannot|EACCES|permission/i, `${which}: unreadable manifests/ fails the pass`);
+    await exp.close().catch(() => {});
+    chmodSync(join(rep, "manifests"), 0o755);
+    assert.deepEqual(readdirSync(join(rep, "own", HOME)), [gen], `${which}: no new generation for an unreadable manifests/`);
+    // 2. A transcriptManifest that is no hash: corrupted.
+    writeFileSync(headPath, good.replace(/"transcriptManifest": "[0-9a-f]{64}"/, '"transcriptManifest": "../bad"'));
+    exp = await w32Exporter(which, bins.pion, made, rep);
+    await assert.rejects(() => exp.pass(NOW + 2000), /corrupted/, `${which}: a bad manifest name is corrupted`);
+    await exp.close().catch(() => {});
+    assert.deepEqual(readdirSync(join(rep, "own", HOME)), [gen], `${which}: no new generation for a bad name`);
+    // 3. The manifest gone: a new generation, made again whole.
+    writeFileSync(headPath, good);
+    rmSync(join(rep, "manifests"), { recursive: true, force: true });
+    exp = await w32Exporter(which, bins.pion, made, rep);
+    const p = await exp.pass(NOW + 3000);
+    await exp.close();
+    assert.notEqual(String(p.heads[HOME].gen), gen, `${which}: a manifest gone begins a new generation`);
+    manifestWhole(join(rep, "manifests"), String(p.heads[HOME].transcriptManifest), `${which}: new generation`);
+  }
+});
+
+test("W32: a leaf gone from manifests/ under a running exporter is written again before a head names it, on a pass with nothing new and one changing another bucket", async (t) => {
+  const bins = resolveDualBinaries(t);
+  if (!bins) return;
+  for (const which of ["pion", "reference"] as const) {
+    const made = makeTranscriptSeedStation();
+    const rep = join(made.data, `replica-w32-heal-${which}`);
+    const exp = await w32Exporter(which, bins.pion, made, rep);
+    const root = String((await exp.pass(NOW)).heads[HOME].transcriptManifest);
+    const leaves = manifestWhole(join(rep, "manifests"), root, `${which} first`);
+    rmSync(join(rep, "manifests", leaves[0]!));
+    const same = String((await exp.pass(NOW + 1000)).heads[HOME].transcriptManifest);
+    assert.equal(same, root);
+    manifestWhole(join(rep, "manifests"), same, `${which}: a pass with nothing new writes the leaf again`);
+    const leaves2 = manifestWhole(join(rep, "manifests"), same, `${which} again`);
+    rmSync(join(rep, "manifests", leaves2[leaves2.length - 1]!));
+    writeFileSync(NOTES_PATH(made.data), `w32-heal-${which}-`.repeat(90));
+    utimesSync(NOTES_PATH(made.data), new Date(NOW + 5000), new Date(NOW + 5000));
+    const next = String((await exp.pass(NOW + 5000, { ...nothingTold(), transcripts: true })).heads[HOME].transcriptManifest);
+    await exp.close();
+    manifestWhole(join(rep, "manifests"), next, `${which}: a pass changing a bucket writes a gone leaf again`);
+    const disk = JSON.parse(readFileSync(join(rep, "own", HOME, readdirSync(join(rep, "own", HOME))[0]!, "head.json"), "utf8"));
+    manifestWhole(join(rep, "manifests"), String(disk.transcriptManifest), `${which}: head.json names a whole manifest`);
+  }
+});
+
+test("W32: the manifest the current generation's head.json names on disk stays while it does, though the head kept in memory names another (a head read back carrying both forms)", async (t) => {
+  const bins = resolveDualBinaries(t);
+  if (!bins) return;
+  for (const which of ["pion", "reference"] as const) {
+    const made = makeTranscriptSeedStation();
+    const rep = join(made.data, `replica-w32-dual-${which}`);
+    let exp = await w32Exporter(which, bins.pion, made, rep);
+    const p0 = await exp.pass(NOW);
+    await exp.close();
+    const gen = String(p0.heads[HOME].gen);
+    const root = String(p0.heads[HOME].transcriptManifest);
+    const leaves = manifestWhole(join(rep, "manifests"), root, `${which} first`);
+    // (head.json carrying both: its manifest R, and an inline chunk B beside it)
+    const headPath = join(rep, "own", HOME, gen, "head.json");
+    const disk = JSON.parse(readFileSync(headPath, "utf8"));
+    disk.transcriptFiles = { [createHash("sha256").update(`b-${which}`).digest("hex")]: 7 };
+    writeFileSync(headPath, JSON.stringify(disk, null, 1));
+    exp = await w32Exporter(which, bins.pion, made, rep);
+    const p1 = await exp.pass(NOW + 1000);
+    assert.notEqual(String(p1.heads[HOME].transcriptManifest), root, `${which}: the head in memory names the union's manifest`);
+    for (const at of [NOW + 2000 + 11 * 60_000, NOW + 2000 + 22 * 60_000, NOW + 2000 + 33 * 60_000]) await exp.pass(at);
+    await exp.close();
+    assert.equal(JSON.parse(readFileSync(headPath, "utf8")).transcriptManifest, root, `${which}: head.json still names R`);
+    manifestWhole(join(rep, "manifests"), root, `${which}: R and its leaves stay while head.json names it`);
+    for (const lh of leaves) assert.ok(existsSync(join(rep, "manifests", lh)));
+    exp = await w32Exporter(which, bins.pion, made, rep);
+    const p2 = await exp.pass(NOW + 40 * 60_000);
+    await exp.close();
+    assert.equal(String(p2.heads[HOME].gen), gen, `${which}: read back again, the same generation goes on`);
+  }
+});
+
+test("W32: an older generation's root gone for a listing and back is read again: its leaves stay past the grace", async (t) => {
+  const bins = resolveDualBinaries(t);
+  if (!bins) return;
+  for (const which of ["pion", "reference"] as const) {
+    const made = makeTranscriptSeedStation();
+    const rep = join(made.data, `replica-w32-root-back-${which}`);
+    const exp = await w32Exporter(which, bins.pion, made, rep);
+    const rootOld = String((await exp.pass(NOW)).heads[HOME].transcriptManifest);
+    const leavesOld = manifestWhole(join(rep, "manifests"), rootOld, `${which} older`);
+    await exp.newGenerations(NOW + 10_000);
+    writeFileSync(NOTES_PATH(made.data), `w32-root-back-${which}-`.repeat(100));
+    utimesSync(NOTES_PATH(made.data), new Date(NOW + 20_000), new Date(NOW + 20_000));
+    const rootNew = String((await exp.pass(NOW + 20_000, { ...nothingTold(), transcripts: true })).heads[HOME].transcriptManifest);
+    const live = new Set([rootNew, ...manifestWhole(join(rep, "manifests"), rootNew, `${which} new`)]);
+    const own = leavesOld.filter((lh) => !live.has(lh));
+    assert.ok(own.length > 0, `${which}: the older generation has leaves of its own`);
+    // (its root away for a listing, then back)
+    const away = join(made.data, `root-away-${which}`);
+    renameSync(join(rep, "manifests", rootOld), away);
+    await exp.pass(NOW + 20_000 + 61_000);
+    renameSync(away, join(rep, "manifests", rootOld));
+    for (const at of [NOW + 20_000 + 2 * 61_000, NOW + 20_000 + 15 * 60_000, NOW + 20_000 + 30 * 60_000]) await exp.pass(at);
+    await exp.close();
+    manifestWhole(join(rep, "manifests"), rootOld, `${which}: the older tree is whole past the grace`);
+    for (const lh of own) assert.ok(existsSync(join(rep, "manifests", lh)), `${which}: its own leaves stay`);
+  }
+});
+
+test("W32 Stage B -> Stage A: head.json naming manifests, then an exporter writing them inline again (the default) keeps every manifest an own/ head names past the grace, goes on in the same generation, and restores the station as it was", async (t) => {
+  const bins = resolveDualBinaries(t);
+  if (!bins) return;
+  const { takeBack } = await import("./reference/replica-restore.ts");
+  for (const which of ["pion", "reference"] as const) {
+    const made = makeTranscriptSeedStation();
+    const rep = join(made.data, `replica-w32-stage-${which}`);
+    // 1. Stage B: an older generation and the current one, each head.json naming its manifest.
+    let exp = await w32Exporter(which, bins.pion, made, rep, true);
+    const rootOld = String((await exp.pass(NOW)).heads[HOME].transcriptManifest);
+    const genOld = readdirSync(join(rep, "own", HOME))[0]!;
+    await exp.newGenerations(NOW + 10_000);
+    const payload = `w32-stage-${which}-`.repeat(100);
+    writeFileSync(NOTES_PATH(made.data), payload);
+    utimesSync(NOTES_PATH(made.data), new Date(NOW + 20_000), new Date(NOW + 20_000));
+    const cur = (await exp.pass(NOW + 20_000, { ...nothingTold(), transcripts: true })).heads[HOME];
+    const gen = String(cur.gen);
+    const rootCur = String(cur.transcriptManifest);
+    await exp.close();
+    assert.notEqual(gen, genOld);
+    for (const g of [genOld, gen]) {
+      assert.ok(typeof JSON.parse(readFileSync(join(rep, "own", HOME, g, "head.json"), "utf8")).transcriptManifest === "string", `${which}: Stage B head.json names its manifest`);
+    }
+    const treeOld = [rootOld, ...manifestWhole(join(rep, "manifests"), rootOld, `${which} old`)];
+    const treeCur = [rootCur, ...manifestWhole(join(rep, "manifests"), rootCur, `${which} current`)];
+    // 2. Stage A (the default): three passes past the grace, one writing a batch.
+    exp = await w32Exporter(which, bins.pion, made, rep, false);
+    await exp.pass(NOW + 30_000);
+    const toldTitle = nothingTold();
+    const unsub = made.store.subscribe((c) => void tell(toldTitle, c));
+    made.store.setTitle("chat:a", `w32 stage ${which}`);
+    unsub();
+    await exp.pass(NOW + 30_000 + 11 * 60_000, toldTitle);
+    const after = (await exp.pass(NOW + 30_000 + 22 * 60_000)).heads[HOME];
+    const hashes = [...Object.keys(after.files ?? {}), ...Object.keys(readManifestSync(join(rep, "manifests"), String(after.transcriptManifest)))];
+    await exp.close();
+    assert.equal(String(after.gen), gen, `${which}: the same generation goes on`);
+    for (const h of [...treeOld, ...treeCur]) assert.ok(existsSync(join(rep, "manifests", h)), `${which}: ${h.slice(0, 8)} of a Stage B head stays past the grace`);
+    const disk = JSON.parse(readFileSync(join(rep, "own", HOME, gen, "head.json"), "utf8"));
+    assert.equal(disk.transcriptManifest, undefined, `${which}: Stage A writes head.json inline again`);
+    assert.equal(JSON.parse(readFileSync(join(rep, "own", HOME, genOld, "head.json"), "utf8")).transcriptManifest, rootOld);
+    // 3. Restored into an empty station: the chats and the transcript as they are.
+    const sourceExp = new ExportClient(bins.pion, made.db, rep, made.data, ["--compact-heads", "--chunk-bytes", "1024"]);
+    await sourceExp.ask({ type: "places", places: PLACES });
+    const sources = (await sourceExp.ask({ type: "sources", hashes })) as Record<string, string>;
+    await sourceExp.close();
+    for (const engine of ["pion", "reference"] as const) {
+      const dest = tempDir(`w32-stage-${which}-${engine}-`);
+      const db = join(dest, "stillfail.db");
+      emptyStoreDb(db);
+      stageRestoreCopy(rep, made.data, HOME, gen, dest, sources);
+      if (engine === "pion") assert.ok((await takeBackSoon(dest, db, NOW + 50 * 60_000, bins.pion)) !== null);
+      else assert.ok(takeBack(dest, db, NOW + 50 * 60_000) !== null);
+      const outcome = JSON.parse(readFileSync(join(dest, "replica", "restored.json"), "utf8")) as { error: string | null; missing: number };
+      assert.equal(outcome.error, null, `${which}/${engine}: restored`);
+      assert.equal(outcome.missing, 0, `${which}/${engine}: nothing missing`);
+      assert.equal(readFileSync(NOTES_PATH(dest), "utf8"), payload, `${which}/${engine}: the transcript byte for byte`);
+      const src = new DatabaseSync(made.db, { readOnly: true });
+      const got = new DatabaseSync(db, { readOnly: true });
+      try {
+        const expected = rowsOf(src, null, made.data, dest);
+        const actual = rowsOf(got, null);
+        for (const table of Object.keys(expected)) assert.deepEqual(actual[table], expected[table], `${which}/${engine}: ${table} as it was`);
+      } finally {
+        src.close();
+        got.close();
+      }
+    }
   }
 });

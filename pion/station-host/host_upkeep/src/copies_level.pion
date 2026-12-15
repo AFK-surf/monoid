@@ -152,8 +152,9 @@ fn strs_json(xs : Array[String]) -> base_codec::Json {
   base_codec::json_arr(out)
 }
 
-// What this station takes of heads beside whole ones (peers.ts `REPLICA_HEADS`): a head as a patch of the one it holds.
-fn replica_heads() -> Array[String] { ["patch"] }
+// What this station takes of heads beside whole ones (peers.ts `REPLICA_HEADS`): a head as a patch of the one it holds;
+// a head naming its transcripts by manifest, its root and leaves held, the chunks skipped (copies_place.pion `kept_put`).
+fn replica_heads() -> Array[String] { ["patch", "manifest"] }
 
 let REPLICA_COMPRESS_MIN_BYTES : Int = 1024
 let REPLICA_ZSTD_PIECE : Int = 65536
@@ -269,9 +270,11 @@ fn place_held_with(
   origin : String,
   on_zstd~ : (Bool) -> Unit = fn(_) { () },
   on_patch~ : (Bool) -> Unit = fn(_) { () },
+  on_manifest~ : (Bool) -> Unit = fn(_) { () },
 ) -> Result[station_replica::Held, Failed] {
   let got = ask(req("replica.held", ws, origin, [("whole",base_codec::json_bool(true)),("acceptEncoding",base_codec::json_str("zstd"))]), None)?
   on_patch(station_common::str_array_contains(json_strings(jget(got.json(), "heads")), "patch"))
+  on_manifest(station_common::str_array_contains(json_strings(jget(got.json(), "heads")), "manifest"))
   let raw_bytes = match got.bytes() { Some(b) => b; None => return Ok(station_replica::nothing_held()) }
   let enc = jstr(got.json(), "encoding")
   let advertised_zstd = station_common::str_array_contains(json_strings(jget(got.json(), "encodings")), "zstd")
@@ -356,7 +359,8 @@ fn behind(own : station_replica::Head, held : station_replica::Held) -> Bool {
 fn add_all(m : Map[String,Bool], files : Map[String,Int64]) -> Unit { for k in files.keys() { m.set(k,true) } }
 
 // The transcripts a compact head names (manifest.ts `loadLocalTranscriptFiles`): from `<replica>/manifests`, else from
-// the own copy's `head.json` where it encodes to that very manifest.
+// the own copy's `head.json` where it carries them inline and they encode to that very manifest (one naming them by the
+// manifest alone has nothing else).
 fn own_transcripts(data : String, head : station_replica::Head) -> Result[Option[Map[String,Int64]], String] {
   let root = match head.transcript_manifest { Some(m) => m; None => return Ok(head.transcript_files) }
   let mut missing = false
@@ -374,13 +378,36 @@ fn own_transcripts(data : String, head : station_replica::Head) -> Result[Option
   }
   match disk {
     Some(d) if d.gen == head.gen && d.workspace == head.workspace && d.origin == head.origin => {
-      let tf = d.transcript_files.unwrap_or(Map::new())
+      let tf = match d.transcript_files {
+        Some(t) => t
+        None => return Err("local transcript manifest " + root + " missing and own head.json names it alone")
+      }
       match station_replica::encode_transcript_manifest(tf) {
         Ok(e) if e.root_hash == root => Ok(Some(tf))
         _ => Err("local transcript manifest " + root + " missing and own head.json does not match")
       }
     }
     _ => Err("local transcript manifest " + root + " missing and own head.json unreadable")
+  }
+}
+
+// The leaves (in their buckets' order) then the root of the manifest `root` in `<replica>/manifests`, as that root names
+// them (places.ts `ownManifestParts`); None where it cannot be read or checked here.
+fn own_manifest_parts(data : String, root : String) -> Option[Array[String]] {
+  let bytes = match read_own(data + "/replica/manifests/" + root, station_replica::manifest_max_bytes) {
+    Ok(Some(b)) => b
+    _ => return None
+  }
+  match station_replica::parse_root_manifest(bytes, root, station_replica::ManifestBudget::new()) {
+    Ok(parsed) => {
+      let out : Array[String] = []
+      for b in station_replica::sort_strings(parsed.buckets.keys()) {
+        match parsed.buckets.get(b) { Some(lh) => out.push(lh); None => () }
+      }
+      out.push(root)
+      Some(out)
+    }
+    Err(_) => None
   }
 }
 
@@ -559,6 +586,8 @@ fn level_place_with(
   on_zstd~ : (Bool) -> Unit = fn(_) { () },
   peer_patch~ : Bool = false,
   on_patch~ : (Bool) -> Unit = fn(_) { () },
+  peer_manifest~ : Bool = false,
+  on_manifest~ : (Bool) -> Unit = fn(_) { () },
   include_transcripts~ : Bool = true,
   allow_encoding_fallback~ : Bool = true,
 ) -> Result[Levelled, Failed] {
@@ -567,11 +596,13 @@ fn level_place_with(
   let set_zstd = fn(z : Bool) -> Unit { use_zstd = z && allow_encoding_fallback; on_zstd(z) }
   let mut use_patch = peer_patch
   let set_patch = fn(p : Bool) -> Unit { use_patch = p; on_patch(p) }
+  let mut use_manifest = peer_manifest
+  let set_manifest = fn(m : Bool) -> Unit { use_manifest = m; on_manifest(m) }
   let mut initial : Option[station_replica::Head] = None
   let k = match known {
     Some(k) if k.gen == own.gen => k
     _ => {
-      let held = place_held_with(ask, ws, origin, on_zstd=set_zstd, on_patch=set_patch)?
+      let held = place_held_with(ask, ws, origin, on_zstd=set_zstd, on_patch=set_patch, on_manifest=set_manifest)?
       if behind(own, held) { return Ok(Behind) }
       let (k, h) = known_from(own, held, fn(m : String) -> Result[(Map[String,Int64], Array[String]), String] { place_manifest_with(ask, ws, origin, m) })
       initial = h
@@ -593,23 +624,44 @@ fn level_place_with(
     uploaded += 1
     progress(k, uploaded)
   }
-  let tf = match own.transcript_manifest {
-    Some(root) => match k.manifest {
-      Some(km) if km.gen == own.gen && km.root_hash == root => Some(km.transcript_files)
-      _ => match load_transcripts(own) {
-        Ok(Some(m)) => {
-          k.manifest = Some(KnownManifest::{ gen: own.gen, root_hash: root, transcript_files: m })
-          Some(m)
+  // (a keeper taking a head that names the manifest, holding the chats alone, needs none of its chunks' names: they are
+  // read only where something asks for them, places.ts `needTf`)
+  let by_manifest = !include_transcripts && use_manifest && own.transcript_manifest is Some(_)
+  let mut tf : Option[Map[String,Int64]] = None
+  let mut tf_read = false
+  let need_tf = fn() -> Result[Unit, Failed] {
+    if tf_read { return Ok(()) }
+    tf_read = true
+    tf = match own.transcript_manifest {
+      Some(root) => match k.manifest {
+        Some(km) if km.gen == own.gen && km.root_hash == root => Some(km.transcript_files)
+        _ => match load_transcripts(own) {
+          Ok(Some(m)) => {
+            k.manifest = Some(KnownManifest::{ gen: own.gen, root_hash: root, transcript_files: m })
+            Some(m)
+          }
+          Ok(None) => None
+          Err(e) => return Err(fail(e))
         }
-        Ok(None) => None
-        Err(e) => return Err(fail(e))
+      }
+      None => {
+        k.manifest = None
+        match load_transcripts(own) { Ok(m) => m; Err(e) => return Err(fail(e)) }
       }
     }
-    None => {
-      k.manifest = None
-      match load_transcripts(own) { Ok(m) => m; Err(e) => return Err(fail(e)) }
+    // (a head carrying both: the union, made here; what is kept by the root, `Known.manifest`, its manifest's alone)
+    match (own.transcript_manifest, own.transcript_files, tf) {
+      (Some(_), Some(inline), Some(m)) => {
+        let union : Map[String,Int64] = Map::new()
+        for x in m.keys() { union.set(x, m[x]) }
+        for x in inline.keys() { union.set(x, inline[x]) }
+        tf = Some(union)
+      }
+      _ => ()
     }
+    Ok(())
   }
+  if !by_manifest { need_tf()? }
   let all_tf = tf.unwrap_or(Map::new())
   // (the transcripts this place is to hold: none for a keeper station, which holds the chats alone, places.ts `ownTf`;
   // the head it is put still names them all, so a copy at the same head never conflicts)
@@ -625,7 +677,9 @@ fn level_place_with(
   let local_chat : Array[String] = []
   let shared_chat : Array[String] = []
   // (an attachment a transcript also names comes from the chunk cache too, kept or not: asked for as the chunks)
-  for h in lacking_chat { if all_tf.contains(h) { shared_chat.push(h) } else { local_chat.push(h) } }
+  if lacking_chat.length() > 0 { need_tf()? }
+  let chunk_of = tf.unwrap_or(Map::new())
+  for h in lacking_chat { if chunk_of.contains(h) { shared_chat.push(h) } else { local_chat.push(h) } }
   let slice = fn(all : Array[String], from : Int) -> Array[String] {
     let out : Array[String] = []
     for j in from..<(if from + CHUNK_SOURCE_BATCH < all.length() { from + CHUNK_SOURCE_BATCH } else { all.length() }) { out.push(all[j]) }
@@ -691,10 +745,38 @@ fn level_place_with(
     for h in batch { send(h, true, true, found.get(h))? }
     i += CHUNK_SOURCE_BATCH
   }
+  // A keeper taking heads that name their transcripts by manifest is put the manifest's leaves and root it lacks, then
+  // the head naming it (places.ts `level`): a pass's changed buckets' leaves and a root, not every chunk's name again.
+  // One saying nothing of it, or a part not to be read here, is put the head with them inline.
+  let mut parts : Option[Array[String]] = None
+  match own.transcript_manifest {
+    Some(root) if use_manifest => {
+      parts = own_manifest_parts(data, root)
+      let mut whole = true
+      for h in parts.unwrap_or([]) {
+        if k.files.contains(h) { continue }
+        match read_own(data + "/replica/manifests/" + h, PLACE_MOST) {
+          Ok(Some(bytes)) => {
+            let _ = ask(req("replica.put", ws, origin, [("kind",base_codec::json_str("file")),("name",base_codec::json_str(h))]), Some(bytes))?
+            k.files.set(h,true)
+            uploaded += 1
+            progress(k, uploaded)
+          }
+          _ => { whole = false; break }
+        }
+      }
+      if !whole { parts = None }
+    }
+    _ => ()
+  }
+  let named : Map[String,Bool] = Map::new()
+  for h in parts.unwrap_or([]) { named.set(h,true); if !own.files.contains(h) { wanted += 1 } }
   let mut preserve = false
   let self_unverified = k.unverified_gens.contains(own.gen)
   match initial {
     Some(t) if t.to == own.to && !self_unverified => {
+      need_tf()?
+      let all_tf = tf.unwrap_or(Map::new())
       let same_core = station_replica::same_batches(own.batches, t.batches) && station_replica::same_file_map(own.files, t.files)
       // (a compact head there compared by what its manifest names, read from the place; one not read covers nothing)
       let target_tf = match t.transcript_manifest {
@@ -732,7 +814,14 @@ fn level_place_with(
     _ => ()
   }
   if !preserve && (k.to != own.to || k.made != own.made || self_unverified) {
-    put_head_known(ask, ws, wire_head(own, tf, None), k, use_patch, set_patch, peer_zstd=use_zstd, on_zstd=set_zstd)?
+    let h = match parts {
+      Some(_) => own
+      None => {
+        need_tf()?
+        wire_head(own, tf, None)
+      }
+    }
+    put_head_known(ask, ws, h, k, use_patch, set_patch, peer_zstd=use_zstd, on_zstd=set_zstd)?
     k.to = own.to
     k.made = own.made
     k.kept = Map::new()
@@ -746,7 +835,7 @@ fn level_place_with(
   let old_files : Array[String] = []
   if !k.unverified && k.files.length() > wanted - missing {
     for f in k.files.keys() {
-      if !own.files.contains(f) && !own_tf.contains(f) && !k.others.contains(f) && !k.kept.contains(f) { old_files.push(f) }
+      if !own.files.contains(f) && !own_tf.contains(f) && !named.contains(f) && !k.others.contains(f) && !k.kept.contains(f) { old_files.push(f) }
     }
   }
   let mut at = 0
