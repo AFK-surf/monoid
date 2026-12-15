@@ -3,27 +3,27 @@
 /// Every task of the register, in the order they run where none is ahead of another (`maintenance.ts` `TASKS`).
 pub fn maint_specs() -> Array[MaintSpec] {
   [
-    MaintSpec::{ name: "jobs.prune", whole: false, never: true, recurring: true, after: [], n: 512, least: 8 },
+    MaintSpec::{ name: "jobs.prune", whole: false, never: true, recurring: true, after: [], n: 512, least: 1 },
     MaintSpec::{ name: "index", whole: true, never: false, recurring: false, after: [], n: 1, least: 1 },
     MaintSpec::{ name: "log.index", whole: true, never: true, recurring: false, after: [], n: 1, least: 1 },
-    MaintSpec::{ name: "chat.derive", whole: false, never: true, recurring: false, after: ["index"], n: 256, least: 8 },
+    MaintSpec::{ name: "chat.derive", whole: false, never: true, recurring: false, after: ["index"], n: 256, least: 1 },
     MaintSpec::{ name: "chat.counts", whole: false, never: false, recurring: false, after: ["index", "chat.derive"], n: 1, least: 1 },
-    MaintSpec::{ name: "chat.remake", whole: false, never: true, recurring: false, after: ["index", "chat.derive"], n: 256, least: 8 },
-    MaintSpec::{ name: "entry.things", whole: false, never: true, recurring: false, after: [], n: 256, least: 8 },
-    MaintSpec::{ name: "said.fill", whole: false, never: true, recurring: false, after: [], n: 256, least: 8 },
-    MaintSpec::{ name: "slack.fill", whole: false, never: true, recurring: false, after: [], n: 64, least: 4 },
-    MaintSpec::{ name: "slack.who", whole: false, never: true, recurring: false, after: ["slack.fill"], n: 256, least: 8 },
-    MaintSpec::{ name: "slack.identity", whole: false, never: true, recurring: false, after: ["slack.fill"], n: 256, least: 8 },
+    MaintSpec::{ name: "chat.remake", whole: false, never: true, recurring: false, after: ["index", "chat.derive"], n: 256, least: 1 },
+    MaintSpec::{ name: "entry.things", whole: false, never: true, recurring: false, after: [], n: 256, least: 1 },
+    MaintSpec::{ name: "said.fill", whole: false, never: true, recurring: false, after: [], n: 256, least: 1 },
+    MaintSpec::{ name: "slack.fill", whole: false, never: true, recurring: false, after: [], n: 64, least: 1 },
+    MaintSpec::{ name: "slack.who", whole: false, never: true, recurring: false, after: ["slack.fill"], n: 256, least: 1 },
+    MaintSpec::{ name: "slack.identity", whole: false, never: true, recurring: false, after: ["slack.fill"], n: 256, least: 1 },
     MaintSpec::{ name: "slack.bot", whole: false, never: true, recurring: false, after: ["index", "chat.remake", "slack.fill"], n: 1, least: 1 },
     MaintSpec::{ name: "md.copy", whole: false, never: true, recurring: false, after: [], n: 64, least: 1 },
     MaintSpec::{ name: "md.swap", whole: true, never: true, recurring: false, after: ["md.copy"], n: 1, least: 1 },
-    MaintSpec::{ name: "log.bytes", whole: false, never: true, recurring: false, after: [], n: 256, least: 8 },
+    MaintSpec::{ name: "log.bytes", whole: false, never: true, recurring: false, after: [], n: 256, least: 1 },
     MaintSpec::{ name: "room.keep", whole: false, never: true, recurring: true, after: ["log.bytes"], n: 1, least: 1 },
     MaintSpec::{ name: "md.upgrade", whole: false, never: true, recurring: false, after: [], n: 1, least: 1 },
-    MaintSpec::{ name: "chat.find", whole: false, never: true, recurring: true, after: [], n: 64, least: 8 },
+    MaintSpec::{ name: "chat.find", whole: false, never: true, recurring: true, after: [], n: 64, least: 1 },
     MaintSpec::{ name: "usage.rollup", whole: false, never: true, recurring: true, after: [], n: 1, least: 1 },
     MaintSpec::{ name: "room.vacuum", whole: true, never: true, recurring: false, after: ["jobs.prune", "room.keep"], n: 1, least: 1 },
-    MaintSpec::{ name: "room.trim", whole: false, never: true, recurring: true, after: ["jobs.prune", "room.keep", "room.vacuum"], n: 256, least: 8 },
+    MaintSpec::{ name: "room.trim", whole: false, never: true, recurring: true, after: ["jobs.prune", "room.keep", "room.vacuum"], n: 256, least: 1 },
   ]
 }
 

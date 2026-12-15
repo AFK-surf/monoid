@@ -222,29 +222,47 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
       }
     }
     if !archive_places_fit(places, page.prev_ord, tail) {
-      // The remaining gap cannot represent all places. Move the untouched tail once, then leave integer spacing.
-      if tail.is_none() {
-        let last_anchor = match ords[end] { Some(_) => ords[end]; None => page.prev_ord }
-        match archive_first_ord(b, station, last_anchor, ids, items.length()) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(next) => tail = next
+      // The anchors are too crowded to keep. Every row of the page is written anew, so place them all between
+      // `prev_ord` and the first row after it the page does not touch (none untouched lies between): below it on a first
+      // page, evenly within the gap on a later one. Only a gap too narrow for a double moves the untouched rows.
+      let first = match archive_first_ord(b, station, page.prev_ord, ids, items.length()) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(next) => next
+      }
+      let size = items.length()
+      let cand : Array[Double] = []
+      match (page.prev_ord, first) {
+        (None, _) => {
+          let start = match first { Some(hi) => hi.floor() - size.to_double(); None => 0.0 }
+          for i in 0..<size { cand.push(start + i.to_double()) }
+        }
+        (Some(lo), None) => {
+          for i in 0..<size { cand.push(lo.floor() + 1.0 + i.to_double()) }
+        }
+        (Some(lo), Some(hi)) => {
+          for i in 0..<size { cand.push(lo + (hi - lo) * (i + 1).to_double() / (size + 1).to_double()) }
         }
       }
-      places = []
-      let start = match page.prev_ord { Some(ord) => ord.floor() + 1.0; None => 0.0 }
-      for i in 0..<items.length() { places.push(start + i.to_double()) }
-      match tail {
-        Some(next) if next <= places[end] => {
-          let shift = places[end] - next + 1.0
-          match b.run_typed(
-            "UPDATE chat SET ord = ord + ? WHERE station = ? AND archived = 1 AND ord >= ? AND id NOT IN (SELECT value FROM json_each(?))",
-            params=[sql::SqlParam::Double(shift), st, sql::SqlParam::Double(next), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))],
-          ) {
-            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-            sql::SqlResult::Ok(n) => if n > 0 { changed = true }
+      if archive_places_fit(cand, page.prev_ord, first) {
+        places = cand
+      } else {
+        // (the gap holds no more doubles: integer places after `prev_ord`, the untouched rows after it moved past them)
+        places = []
+        let start = match page.prev_ord { Some(ord) => ord.floor() + 1.0; None => 0.0 }
+        for i in 0..<size { places.push(start + i.to_double()) }
+        match first {
+          Some(next) if next <= places[end] => {
+            let shift = places[end] - next + 1.0
+            match b.run_typed(
+              "UPDATE chat SET ord = ord + ? WHERE station = ? AND archived = 1 AND ord >= ? AND id NOT IN (SELECT value FROM json_each(?))",
+              params=[sql::SqlParam::Double(shift), st, sql::SqlParam::Double(next), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))],
+            ) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(n) => if n > 0 { changed = true }
+            }
           }
+          _ => ()
         }
-        _ => ()
       }
     }
     let written : Array[base_codec::Json] = []
