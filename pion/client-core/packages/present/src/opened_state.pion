@@ -537,6 +537,15 @@ pub struct OpenedPlace {
 
 /// One entry of a row's `opened` (`#openedEntries`' item): where it is now (`at`), its session, its entry as the
 /// row gives it (`o`), what was found of it and its station's place; with its thread for the caller.
+/// What an opened chat is named, of its row, its kept record and what its opener said; none where no one named it.
+pub fn opened_item_title_opt(o : base_codec::Json, found : Option[OpenedFound]) -> Option[String] {
+  let row = match found {
+    Some(f) => f.row
+    None => None
+  }
+  views::chat_title_first_opt([match row { Some(r) => hw_str(r, "title"); None => None }, match found { Some(f) => f.title; None => None }, hw_str(o, "title")])
+}
+
 pub fn opened_item(
   o : base_codec::Json,
   at : String,
@@ -549,7 +558,7 @@ pub fn opened_item(
     Some(f) => f.row
     None => None
   }
-  let title = views::chat_title_first([match row { Some(r) => hw_str(r, "title"); None => None }, match found { Some(f) => f.title; None => None }, hw_str(o, "title")], lang)
+  let title = opened_item_title_opt(o, found).unwrap_or(views::chat_untitled(lang))
   let out : Array[(String, base_codec::Json)] = [
     ("station", base_codec::json_str(at)),
     ("session", base_codec::json_str(session)),

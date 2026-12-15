@@ -956,8 +956,8 @@ pub fn ClientCore::chat_opened_entries(
   draw : Option[DrawReads] = None,
   found_ids : Option[Array[(String, String)]] = None,
   deps : Option[OpenedEntriesDeps] = None,
-) -> Array[(base_codec::Json, String, Option[base_codec::Json], Option[Int], Int)] {
-  let entries : Array[(base_codec::Json, String, Option[base_codec::Json], Option[Int], Int)] = []
+) -> Array[(base_codec::Json, String, Option[base_codec::Json], Option[Int], Int, Bool)] {
+  let entries : Array[(base_codec::Json, String, Option[base_codec::Json], Option[Int], Int, Bool)] = []
   let raw = present::hw_arr(row, "opened")
   if raw.length() == 0 {
     return entries
@@ -1102,7 +1102,9 @@ pub fn ClientCore::chat_opened_entries(
       Some(x) => (x.row, match x.row { Some(r) => match base_codec::json_get(r, "thread") { Some(base_codec::Json::Num(n, _)) => Some(n.to_int()); _ => x.thread }; None => x.thread })
       None => (None, None)
     }
-    entries.push((present::opened_item(o, at, session, f, if places { place_of(at) } else { None }, lang), at, row_of, thread_of, idx))
+    // (whether anyone named it: a new chat's words are no title a search finds it by)
+    let titled = present::opened_item_title_opt(o, f).is_some()
+    entries.push((present::opened_item(o, at, session, f, if places { place_of(at) } else { None }, lang), at, row_of, thread_of, idx, titled))
   }
   entries
 }

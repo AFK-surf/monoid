@@ -1,0 +1,35 @@
+// A chat asked for here with a title alone (`new:…`, no ask) is named the same on its page (`chat`), its row
+// (`chatRow`) and its watch (`chatWatch`): what it was asked with, a blank one a new chat in the viewer's words.
+
+import "base_codec"
+import "effect"
+
+fn pto_title(core : ClientCore, station : String, id : Int, topic : String, key : String) -> String {
+  let txt = match core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"" + topic + "\",\"station\":\"" + station + "\",\"session\":\"" + key + "\"}}") {
+    Some((t, _)) => t
+    None => ""
+  }
+  let frame = search_decode(txt)
+  let value = present::cj_at(frame, "value")
+  match present::cj_text(value, "title") {
+    Some(t) => t
+    None => panic(topic + " names no title: " + txt)
+  }
+}
+
+test "a title-only pending chat is named as asked on its page, row and watch; a blank one a new chat" {
+  for case in [("Deploy", "en", "Deploy"), ("  ", "en", "New chat"), ("", "zh", "新对话")] { // non-ui: the new chat's words in Chinese
+    let (title, lang, want) = case
+    let rt = effect::Runtime::new()
+    let (core, station, _, _) = cw_rig(rt, [0L])
+    core.lang = lang
+    scd_must(core.local_outbox.create_pending_chat(rt, "new:k1", title, 1L, station=Some(station)) is sql::SqlResult::Ok(_), "pending chat created")
+    let mut id = 1
+    for topic in ["chat", "chatRow", "chatWatch"] {
+      let got = pto_title(core, station, id, topic, "new:k1")
+      scd_must(got == want, topic + " of " + title + ": " + got)
+      id += 1
+    }
+    core.stop()
+  }
+}

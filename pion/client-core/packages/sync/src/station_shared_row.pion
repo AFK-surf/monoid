@@ -1166,6 +1166,12 @@ fn shared_reword_page(d : sql::Sql, n : Int, lang : String, updated : Map[String
     }
   }
   let (st, id, _, _, _, _) = rows[rows.length() - 1]
+  // (rows before the cursor are in `lang` now, so no language is said of them all till the last page: one said before
+  // would let a switch back to it skip the rows this page worded)
+  match d.run_typed("DELETE FROM meta WHERE key = ?", params=[sql::SqlParam::Text(SHARED_ROWS_LANG_META_KEY)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
   let at = base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(lang), base_codec::json_str(st), base_codec::json_str(id)]))
   match d.run_typed(store::sql_meta_put(), params=[sql::SqlParam::Text(store::SHARED_REWORD_KEY), sql::SqlParam::Text(at)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)

@@ -252,6 +252,51 @@ test "shared.reword: a cursor of one language never carries another's on: a step
   core.stop()
 }
 
+fn srw_dm_pair(core : ClientCore, st : String) -> Unit {
+  for id in ["a", "b"] {
+    srw_put(core, st, id, if id == "a" { 1 } else { 2 }, "{\"id\":\"" + id + "\",\"title\":\"\"}")
+    srw_sidecar(core, st, id, "{\"thread\":{\"surface\":\"slack:T\",\"channel\":\"D1\"}}")
+  }
+}
+
+fn srw_run_out(core : ClientCore, n : Int) -> Unit {
+  let mut steps = 0
+  while !(core.shared_reword_step(None, n) is store::MaintStepped::More(false)) {
+    steps += 1
+    srw_must(steps < 8, "ends")
+  }
+}
+
+test "shared.reword: a page in another language lets go of the language said of every row, so a switch back words them again" {
+  for back_at_once in [false, true] {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let core = cf_core(rt, s, "acct-shared-reword-back")
+    let st = CF_WS + "/maple"
+    srw_dm_pair(core, st)
+    core.set_row_language("zh", reword=false)
+    srw_run_out(core, 64)
+    srw_must(srw_meta(core, store::SHARED_REWORD_V_KEY) == "1" && srw_meta(core, store::SHARED_ROWS_LANG_META_KEY) == "zh" && !store::maint_shared_reword_pending(core.db, "zh"), "done in Chinese")
+    srw_must(srw_title(core, st, "a") == "私信" && srw_title(core, st, "b") == "私信", "both in Chinese") // non-ui: the station's words in Chinese
+    // (one page in English: a in English, b still in Chinese)
+    core.set_row_language("en", reword=false)
+    srw_must(core.shared_reword_step(None, 1) is store::MaintStepped::More(true), "one row in English")
+    srw_must(srw_title(core, st, "a") == "DM" && srw_title(core, st, "b") == "私信", "a alone: " + srw_title(core, st, "a") + " " + srw_title(core, st, "b")) // non-ui: the station's words in Chinese
+    srw_must(srw_meta(core, store::SHARED_ROWS_LANG_META_KEY) == "<none>", "no language said of every row mid-way")
+    // (back to Chinese: still to do, never skipped as done)
+    srw_must(store::maint_shared_reword_pending(core.db, "zh"), "pending in Chinese again")
+    if back_at_once {
+      core.set_row_language("zh")
+    } else {
+      core.set_row_language("zh", reword=false)
+      srw_run_out(core, 1)
+    }
+    srw_must(srw_title(core, st, "a") == "私信" && srw_title(core, st, "b") == "私信", "both in Chinese again: " + srw_title(core, st, "a")) // non-ui: the station's words in Chinese
+    srw_must(!store::maint_shared_reword_pending(core.db, "zh"), "done in Chinese again")
+    core.stop()
+  }
+}
+
 test "shared.reword: a row naming nothing that only quotes has its last line put in words again, its title as it is" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
