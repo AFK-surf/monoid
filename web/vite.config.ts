@@ -72,7 +72,7 @@ export default defineConfig(({ command, mode }) => {
       // When this build was made: the core's worker of a newer build takes over from an older one (src/core/worker.ts).
       __BUILT_AT__: JSON.stringify(builtAt),
       __MBUI_VERSION__: JSON.stringify(app?.version ?? String(builtAt)),
-      // Which build it is, as the app a message was sent from (src/api.ts).
+      // Which build it is, as the app a message was sent from (src/mbui/core.ts, src/core/worker.ts).
       __BUILD__: JSON.stringify(build),
       // Where a station's web services are shown (cloud/src/preview.ts); the dev rig gives its own.
       __PREVIEW_ORIGIN__: JSON.stringify(process.env.STILLFAIL_PREVIEW_ORIGIN ?? "https://preview.still.fail"),

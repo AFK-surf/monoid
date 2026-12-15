@@ -686,7 +686,6 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/native-handoff.mjs",
     "scripts/node-dist.sh",
     "scripts/node-here.sh",
-    "scripts/operations.ts",
     "scripts/option-digits.py",
     "scripts/pion-base-sse.ts",
     "scripts/pion-base-words.ts",

@@ -355,11 +355,10 @@ if part ts; then
     step "tests: admin" after root node --test --test-concurrency=1 test/admin-*.test.ts
   fi
 
-  # The clients' types and the UIs' operation bindings are made from the shared contracts (shared/shapes/schema.ts,
-  # shared/ops.ts): checked in, and never other than what those make.
-  if touches '^shared/(shapes/|ops\.ts$)|^scripts/(shapes|operations)\.ts$|^web/src/core/(shapes|operations)\.ts$'; then
+  # The clients' types are made from the shared contract (shared/shapes/schema.ts): checked in, and never other than
+  # what it makes.
+  if touches '^shared/shapes/|^scripts/shapes\.ts$|^web/src/core/shapes\.ts$'; then
     step "clients' types" node scripts/shapes.ts --check
-    step "operation bindings" node scripts/operations.ts --check
   fi
   # The share card's looks' files as the core fetches them, each its size and hash (scripts/share-looks.ts).
   if touches '^web/public/share-looks/|^scripts/share-looks\.ts$|^pion/client-core/packages/present/src/fonts_files\.pion$'; then
@@ -468,7 +467,7 @@ if part ts; then
     step "natives: a download asked again after a 5xx" node scripts/native-download-test.mjs
   fi
   # (a Pion part's key, and what plans its checks, against what its binary builds from: the manifests and build scripts)
-  if [ $tests_ran = 0 ] && touches '^scripts/(native\.ts|plan\.sh)$|^test/native-pion-closure\.test\.ts$|(^|/)pion\.toml$|^pion/(station|station-host|cli)/scripts/build\.sh$|^pion/station-main/scripts/ci_plan_pion_station_main\.py$'; then
+  if [ $tests_ran = 0 ] && touches '^scripts/(native\.ts|plan\.sh)$|^test/native-pion-closure\.test\.ts$|(^|/)pion\.toml$|^pion/(station|station-host|cli)/scripts/build\.sh$|^pion/station-test-harness/build\.sh$|^pion/station-main/scripts/ci_plan_pion_station_main\.py$'; then
     step "natives: every Pion part's key holds what its binary builds from" node --test test/native-pion-closure.test.ts
   fi
   # (each station part's key held to the change's merge base with main: the root's tests run it too, when they run)
