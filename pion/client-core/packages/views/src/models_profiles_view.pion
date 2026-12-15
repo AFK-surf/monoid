@@ -367,6 +367,14 @@ fn profile_group_of_mpv(p : base_codec::Json, served : (String) -> Bool) -> Stri
   }
 }
 
+/// Which account of its address a subscription is signed in to, as its station marks it (`account`: two ChatGPT plans
+/// or workspaces of one address are two accounts), put after the address in its key; none where its station says none
+/// (another runtime, a station from before), its address alone telling its account. `present`'s `wp_account` keys alike.
+fn profile_account_mark_mpv(p : base_codec::Json) -> String {
+  let mark = j_str(p, "account")
+  if mark != "" { ":" + mark } else { "" }
+}
+
 fn profile_account_key_mpv(station_addr : String, p : base_codec::Json) -> String {
   let access = match base_codec::json_get(p, "access") {
     Some(a) => a
@@ -381,7 +389,7 @@ fn profile_account_key_mpv(station_addr : String, p : base_codec::Json) -> Strin
     return if email != "" && svc != "" { "service:" + svc + ":" + email } else { local }
   }
   if akind == "subscription" {
-    return if email != "" { "sub:" + j_str(p, "runtime") + ":" + email } else { local }
+    return if email != "" { "sub:" + j_str(p, "runtime") + ":" + email + profile_account_mark_mpv(p) } else { local }
   }
   if j_bool(access, "login") && email.length() > 0 {
     let prov = match j_opt_str(access, "provider") {

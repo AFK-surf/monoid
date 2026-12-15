@@ -40,7 +40,7 @@ fn wp_account(p : base_codec::Json) -> Option[String] {
   }
   if kind == Some("subscription") {
     return match email {
-      Some(e) => Some("sub:" + wp_js(cj_at(p, "runtime")) + ":" + e)
+      Some(e) => Some("sub:" + wp_js(cj_at(p, "runtime")) + ":" + e + wp_account_mark(p))
       None => None
     }
   }
@@ -60,6 +60,16 @@ fn wp_account(p : base_codec::Json) -> Option[String] {
     None => ()
   }
   None
+}
+
+/// Which account of its address a subscription is signed in to, as its station marks it (`account`: two ChatGPT plans
+/// or workspaces of one address are two accounts), put after the address; none where its station says none (another
+/// runtime, a station from before), its address alone telling its account. `views`' `profile_account_key_mpv` keys alike.
+fn wp_account_mark(p : base_codec::Json) -> String {
+  match cj_string(p, "account") {
+    Some(m) => if m != "" { ":" + m } else { "" }
+    None => ""
+  }
 }
 
 /// A value as a JavaScript template literal says it (`${x}`), for the strings an account's key is made of.
@@ -414,9 +424,10 @@ pub fn workspace_profile_items(
   items
 }
 
-/// `views.ts` `PROFILE_ROW_FIELDS`: what the list's merge and an account's row read of a station's decorated profile.
+/// `views.ts` `PROFILE_ROW_FIELDS`: what the list's merge and an account's row read of a station's decorated profile
+/// (`account` too: which account of its address it is, `wp_account`).
 let WP_ROW_FIELDS : Array[String] = [
-  "id", "name", "email", "runtime", "access", "enabled", "share", "trouble", "checkText", "checkTone", "usedBy", "serves",
+  "id", "name", "email", "account", "runtime", "access", "enabled", "share", "trouble", "checkText", "checkTone", "usedBy", "serves",
   "workspaces", "machine", "providerMark", "usesText", "kindText", "planText", "priority", "reauthAt", "quota", "shareable",
 ]
 

@@ -2363,7 +2363,11 @@ fn move_dialog(core : settings::Core, s : Option[codec::Json], p : Option[codec:
               Some(m) => settings::text(Some(m), "profileId")
               None => ""
             }
-            let seq = sfbase::profile_move_start(ws, address, id, to_station, account_key=settings::text(entry, "key"), target_id=known)
+            // (what the station it goes to has in the list as it begins, where the list is read: none of it is taken for the account)
+            let seq = match (core.topic)("profiles", collections::ordered_map_from_array([("scope", codec::Json::String(ws))])).get().value {
+              Some(listed) => sfbase::profile_move_start(ws, address, id, to_station, account_key=settings::text(entry, "key"), target_id=known, was_there=sfbase::profile_move_ids_there(settings::items(Some(listed), "items"), to_station))
+              None => sfbase::profile_move_start(ws, address, id, to_station, account_key=settings::text(entry, "key"), target_id=known)
+            }
             settings::act(core, sf::t("web-pages.profiles.share.move"), "profile.move", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("to", settings::str(to))]), done=sf::t("web-pages.profiles.share.moved", args=[("station", settings::text(xv, "name"))]), then=fn(v) {
               profile_moved(ws, address, id, to_station, seq, settings::text(Some(v), "movedId"), known)
             }, failed=fn() { sfbase::profile_move_clear(seq) })

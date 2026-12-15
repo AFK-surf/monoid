@@ -457,7 +457,15 @@ async function lentLoginVersion(home: string): Promise<string | null> {
 
 /// What a profile's home says, as the overview shows it: whether it is there, and whose account its files say (a
 /// subscription's, or a console sign-in's).
+/// What the overview says of the account a Codex login is signed in to (`account`): a digest of its identity
+/// (`codexAccountIdentity`), the same on every station signed in to it, telling apart two ChatGPT workspaces or plans of
+/// one address without saying either's id. The Pion station's `codex_account_mark` makes the same.
+export const profileAccountMark = (identity: string): string => createHash("sha256").update(`codex:${identity}`).digest("hex").slice(0, 16);
+
 type HomeSays = { exists: boolean; email: string | null };
+
+/// A Codex subscription: one whose account a ChatGPT login says (`codexAccountIdentity`).
+const isCodexSubscription = (p: Profile): boolean => p.runtime === "codex" && accessKind(p) === "subscription";
 
 /// What a profile's home is read for: the home, and what in it says whose account it is.
 function homeAsked(p: Json): { home: string; runtime?: Runtime; service?: string; files: "account" | "console" | "service" | null } {
@@ -825,6 +833,12 @@ export class Accounts {
   /// changed under it), the pool's picks never waiting on its file. Not read yet: none said (`codexAccountsRead`).
   private codexAccount(profile: Profile): string | null {
     void this.codexAccountRead(profile);
+    return this.codexAccountKept(profile);
+  }
+
+  /// Which Codex account `profile` is signed in to, as last read, reading nothing (the overview's `account`: read before
+  /// it is first made, `homesReadSoon`; again with the homes, `readHomesSoon`, and as a sign-in ends).
+  private codexAccountKept(profile: Profile): string | null {
     const kept = this.codexAccounts.get(profile.id);
     return kept?.home === profile.home ? kept.account : null;
   }
@@ -836,7 +850,12 @@ export class Accounts {
     const read: Promise<void> = (under?.read ?? Promise.resolve())
       .catch(() => {})
       .then(() => codexAccountIdentity(profile.home))
-      .then((account) => void this.codexAccounts.set(profile.id, { home: profile.home, account }))
+      .then((account) => {
+        const before = this.codexAccountKept(profile);
+        this.codexAccounts.set(profile.id, { home: profile.home, account });
+        // (the overview says the account: made again where it moved)
+        if (account !== before && !this.closed) this.changed();
+      })
       .finally(() => {
         if (this.codexAccountReads.get(profile.id)?.read === read) this.codexAccountReads.delete(profile.id);
       });
@@ -846,8 +865,7 @@ export class Accounts {
 
   /// Every Codex subscription profile's account read again (the station starting; a test after it changed one).
   async codexAccountsRead(): Promise<void> {
-    const codex = this.profiles().filter((p) => p.runtime === "codex" && accessKind(p) === "subscription");
-    await Promise.all(codex.map((p) => this.codexAccountRead(p, true)));
+    await Promise.all(this.profiles().filter(isCodexSubscription).map((p) => this.codexAccountRead(p, true)));
   }
 
   /// Puts back any Kiro sign-in left set aside by a station that ended mid-sign-in, skipping any profile whose
@@ -3770,6 +3788,10 @@ export class Accounts {
         id: p.id, name, runtime: p.runtime ?? null, service: p.service ?? null, runtimes: p.runtimes,
         ...(p.runtime === "acp" && p.acp !== undefined ? { acp: p.acp } : {}),
         email,
+        ...(() => {
+          const account = isCodexSubscription(p) ? this.codexAccountKept(p) : null;
+          return account === null ? {} : { account: profileAccountMark(account) };
+        })(),
         // A provider's key says `env` where an older core reads it; the provider next to it tells a newer core it is not.
         access: {
           kind: kind === "api-provider" ? "env" : kind, key: mask(String(a.key ?? "").trim()),
@@ -4389,8 +4411,11 @@ export class Accounts {
   /// The homes of the profiles not read yet (or since what they are read for changed), read off the thread: what the
   /// overview waits for before it is made.
   async homesReadSoon(): Promise<void> {
-    const profiles = this.profiles().filter((p) => this.homes.get(p.id)?.asked !== JSON.stringify(homeAsked(p)));
-    await Promise.all(profiles.map((p) => this.homeRead(p, false)));
+    const all = this.profiles();
+    const profiles = all.filter((p) => this.homes.get(p.id)?.asked !== JSON.stringify(homeAsked(p)));
+    // (and the Codex accounts not read yet, or of another home: the overview says each)
+    const codex = all.filter((p) => isCodexSubscription(p) && this.codexAccounts.get(p.id)?.home !== p.home);
+    await Promise.all([...profiles.map((p) => this.homeRead(p, false)), ...codex.map((p) => this.codexAccountRead(p))]);
   }
 
   private homeVersion(id: string): number {
@@ -4440,6 +4465,8 @@ export class Accounts {
     void (async () => {
       let changed = false;
       for (const p of profiles) {
+        // (its Codex account read again too, told where it moved: `codexAccountRead`)
+        if (isCodexSubscription(p)) void this.codexAccountRead(p).catch(() => {});
         const asked = JSON.stringify(homeAsked(p));
         const since = this.homeVersion(p.id);
         const says = await homeSaysSoon(p, this.services).catch(() => null);

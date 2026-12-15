@@ -361,7 +361,7 @@ test "kept accounts refresh their refill words without rebuilding station profil
     b6a_must(b6a_num(b6a_at(w, "resetsAt")) == 300000.0, lang + ": resetsAt")
     let stored = b6p_kept(d, address=Some(station))
     let keys = d.raw.all("SELECT key, rows FROM profile_row WHERE address=?", params=[b6a_s(station)])
-    b6a_must(keys.length() == 1 && b6a_text(b6a_ix(keys[0], 0)) == "pion/1/" + lang + "/accounts-v5", lang + ": the row's key: " + stored)
+    b6a_must(keys.length() == 1 && b6a_text(b6a_ix(keys[0], 0)) == "pion/1/" + lang + "/accounts-v6", lang + ": the row's key: " + stored)
     let raw = b6a_ix(b6a_at(b6a_at(b6a_at(b6a_ix(b6a_parse(b6a_text(b6a_ix(keys[0], 1))), 0), "row"), "quota"), "windows"), 0)
     b6a_must(b6a_json(base_codec::json_arr([b6a_at(raw, "kind"), b6a_at(raw, "minutes"), b6a_at(raw, "resetsAt")])) == "[\"rolling\",300,300000]", lang + ": kept whole: " + b6a_json(raw))
     d.ran.clear()
@@ -430,7 +430,7 @@ test "kept quota window kinds and lengths give the same pools in each language" 
       b6a_must(rows.length() == 1, language + "/" + mode + ": one row")
       let key = b6a_text(b6a_ix(rows[0], 0))
       let text = b6a_text(b6a_ix(rows[0], 1))
-      b6a_must(key == "pion/1/" + language + "/accounts-v5", "the row's key: " + key)
+      b6a_must(key == "pion/1/" + language + "/accounts-v6", "the row's key: " + key)
       made.write_string(b6a_json(base_codec::json_arr([b6a_s(key), b6a_s(mode), b6a_s(text)])) + "\n")
       let kept = b6a_items(b6a_at(b6a_at(b6a_at(b6a_ix(b6a_parse(text), 0), "row"), "quota"), "windows"))
       b6a_must(kept.length() == windows.length(), language + "/" + mode + ": windows kept")
@@ -460,7 +460,7 @@ test "kept quota window kinds and lengths give the same pools in each language" 
     b6a_must(!b6a_eq(of("kind"), of("neither")), language + ": neither gives another")
   }
   let digest = crypto::sha256_hex(made.to_string().to_bytes())
-  b6a_must(digest == "6d5563faaf29074d5c9cc8b96f362bf5896fbbd1a7f0efa79d07b185bbf4b17f", "when prepared profile rows change, bump their making version and update this digest: " + digest)
+  b6a_must(digest == "8008476d853690ebf947a8faf4e432a5b557726b5bc232d637e680812db01429", "when prepared profile rows change, bump their making version and update this digest: " + digest)
 }
 
 test "an unchanged accounts page without a refill has no minute reads" {
