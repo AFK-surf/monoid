@@ -322,7 +322,21 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     Some(("prefs", _)) if call_ok && !reread_tried && !prefs_moves_view_after_drain(req) => Some([])
     _ => None
   }
-  let _ = drain_and_emit(sess, whole=whole)
+  // (`client.focus`: what it set going, a shown station's resources watch, a history's sweep, the Hub's samples, is no
+  // work of the message's own, left to the wake after it as `client.wake`'s is, `drain_wake_call`; its answer, frame
+  // and own refreshes said now)
+  match req {
+    protocol::CoreRequest::Call(_, "client.focus", _, _) => {
+      let steps = sess.telemetry.steps
+      let own = steps.own_mark
+      steps.own_mark = sess.sh.rt.ready_mark()
+      let _ = drain_and_emit(sess, whole=whole)
+      steps.own_mark = own
+    }
+    _ => {
+      let _ = drain_and_emit(sess, whole=whole)
+    }
+  }
   // (the workspaces followed or the one in view changed: their stations linked as they now say,
   // `core/execute.ts` `prefsSet` -> `stations.reconcile`)
   match req {

@@ -127,13 +127,23 @@ static int64_t g_mono_us = 0;
 // core_runtime tests run on Linux and macOS, and a Windows build of them would read `GetThreadTimes` here.
 static int g_mono_real = 0;
 
+// How far each read of the clock moves it (`pion_rt_test_set_mono_step`): work that reads it as it goes is timed as
+// taking that long a read, so a test holds a slice to what it made, never to the machine's speed.
+static int64_t g_mono_step = 0;
+
 int64_t pion_core_mono_us(void) {
     if (g_mono_real) {
         struct timespec ts;
         clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
         return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
     }
-    return g_mono_us;
+    int64_t now = g_mono_us;
+    g_mono_us += g_mono_step;
+    return now;
+}
+
+void pion_rt_test_set_mono_step(int64_t us) {
+    g_mono_step = us;
 }
 
 void pion_rt_test_set_mono_real(int32_t on) {

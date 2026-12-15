@@ -40,10 +40,13 @@ struct FrameRefreshes {
   /// While an app's message is taken: where what it said again begins in `waiting` (what waited before it is a wake's
   /// to make, never the message's, `pion_core_runtime_send`); -1 between messages.
   mut own_from : Int
+  /// While an app's message is taken: how many of what it said again it has made, across each drain of it, so a later
+  /// drain of the same message whose frame slice is spent makes none at once (`run_own_refreshes`).
+  mut own_ran : Int
 }
 
 fn FrameRefreshes::new() -> FrameRefreshes {
-  FrameRefreshes::{ waiting: [], head: 0, epoch: 0L, own_from: -1 }
+  FrameRefreshes::{ waiting: [], head: 0, epoch: 0L, own_from: -1, own_ran: 0 }
 }
 
 /// None waits (what a message said again, if one is taken, begins at the start).
@@ -53,6 +56,7 @@ fn FrameRefreshes::let_go(self : FrameRefreshes) -> Unit {
   if self.own_from > 0 {
     self.own_from = 0
   }
+  self.own_ran = 0
 }
 
 /// How many wait.
@@ -183,20 +187,31 @@ fn run_frame_refreshes(
   true
 }
 
-/// Inside an app's message: what it said again made (the first at once, the rest while the app sends nothing, as a
-/// wake makes them), what waited before it left in its place for the wake the host runs after the message; whether any
-/// is left.
+/// A message's own refreshes' slice (one 60 Hz frame, `core.fg`'s slow mark), counted from when the message was taken:
+/// what it said again past it is left to the wake the host runs after the message.
+let OWN_REFRESH_SLICE_US : Int64 = 16000L
+
+/// Inside an app's message: what it said again made (the first at once, the rest while the app sends nothing and the
+/// message is inside `OWN_REFRESH_SLICE_US`, or while more than `FRAME_REFRESHES_MOST` wait), what waited before it
+/// left in its place for the wake the host runs after the message; whether any is left. The first is made at once only
+/// if none of the message's was made yet: a second drain of it past its slice (`client.focus`'s unseen pages after its
+/// own drain) leaves all it adds to the wake.
 fn run_own_refreshes(sess : RuntimeSession, whole : Option[Array[String]]) -> Bool {
   let q = sess.refreshes
   let start = if q.own_from > q.head { q.own_from } else { q.head }
+  let taken_at = sess.telemetry.steps.taken_at
+  let slice_from = if taken_at > 0L { taken_at } else { pion_core_mono_us() }
   let mut at = start
   while at < q.waiting.length() {
-    if at > start && app_waits() {
+    let rem = start - q.head + (q.waiting.length() - at)
+    if (at > start || q.own_ran > 0) && (app_waits() || pion_core_mono_us() - slice_from >= OWN_REFRESH_SLICE_US) &&
+    rem <= FRAME_REFRESHES_MOST {
       break
     }
     let r = q.waiting[at]
     at += 1
     run_frame_refresh(sess, r, whole)
+    q.own_ran += 1
     if q.epoch != sess.core.account_epoch {
       q.let_go()
       return false
