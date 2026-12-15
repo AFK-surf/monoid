@@ -205,18 +205,29 @@ fn chat_parts_gen(db : sql::Sql) -> (Int, Int64, Int64) {
 }
 
 /// Share only the raw, stored part. Recheck access and show pending changes on each read.
+/// `read`: what `store::station_part_batch` read of the stations a list shows, where it did (a station it is told none of
+/// answers none, as `station_part_source` would).
 fn ClientCore::chat_station_part(
   self : ClientCore,
   st : String,
   reuse : Bool,
   keep : Map[String, base_codec::Json],
+  read : Option[Map[String, (String, Bool)]] = None,
 ) -> Option[base_codec::Json] {
   if !self.can_read_station_key(st, "chats:" + st) { return None }
   let memo = self.overview_cache.station_rows
   let hit = if reuse { memo.chat_parts.get(st) } else { None }
+  let source = match (hit, read) {
+    (None, Some(m)) => match m.get(st) {
+      Some((text, kept)) => sql::SqlResult::Ok((Some(text), kept))
+      None => sql::SqlResult::Ok((None, false))
+    }
+    (None, None) => store::station_part_source(self.db, st, "part")
+    _ => sql::SqlResult::Ok((None, false))
+  }
   let (part, cache) = match hit {
     Some(raw) => (raw, true)
-    None => match store::station_part_source(self.db, st, "part") {
+    None => match source {
       sql::SqlResult::Ok((Some(text), kept)) => {
         self.overview_parses += 1L
         (store::station_part_parsed(text), kept)
@@ -257,9 +268,24 @@ fn ClientCore::chat_station_parts(self : ClientCore, stations : Array[views::Sta
   let reuse = !db.is_closed() && workspace_db_trusted(db) && memo.chat_parts_gen == gen
   let keep : Map[String, base_codec::Json] = Map::new()
   let shown : Map[String, base_codec::Json] = Map::new()
+  // (the parts no list made before holds, read in one statement: each station's alone where that fails)
+  let missing : Array[String] = []
   for brief in stations {
     let st = brief.address
-    match self.chat_station_part(st, reuse, keep) {
+    if reuse && memo.chat_parts.contains(st) { continue }
+    if self.can_read_station_key(st, "chats:" + st) { missing.push(st) }
+  }
+  let read = if missing.length() > 1 {
+    match store::station_part_batch(db, missing, "part") {
+      sql::SqlResult::Ok(m) => Some(m)
+      sql::SqlResult::Err(_) => None
+    }
+  } else {
+    None
+  }
+  for brief in stations {
+    let st = brief.address
+    match self.chat_station_part(st, reuse, keep, read~) {
       Some(part) => shown.set(st, part)
       None => ()
     }

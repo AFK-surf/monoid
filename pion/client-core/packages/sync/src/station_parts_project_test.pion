@@ -9,7 +9,7 @@ import "wire"
 fn parts_match(db : sql::Sql, step : String, invalid : Bool = false) -> Unit {
   for cold in [false, true] {
     let table = if cold { "station_part_profiles" } else { "station_part" }
-    let cols = if cold { ["profiles", "profiled"] } else { ["part", "row", "chat", "formerly", "software", "connects", "settings", "origin", "alerts"] }
+    let cols = if cold { ["profiles", "profiled"] } else { ["part", "row", "chat", "formerly", "software", "connects", "settings", "origin", "alerts", "brief"] }
     let fields : Array[String] = []
     for col in cols { fields.push(col + ", " + col + "_rev") }
     let q = "SELECT " + fields.join(", ") + " FROM " + table + " WHERE address IN ('ws/a', 'ws/ref') ORDER BY address"
@@ -66,6 +66,11 @@ test "station parts: every column and revision matches SQLite across old and new
     "{\"weixin\":true,\"feishuRegistrations\":null,\"comma\":1,\"group\":\"true\"}",
     "{\"profiles\":null,\"autoChats\":{},\"settings\":1,\"weixin\":1}",
     "{\"drive\":false,\"counts\":{},\"viewer\":null,\"disk\":2,\"updates\":[],\"slackUsers\":[]}",
+    "{\"id\":\"st1\",\"name\":\"Mapl\\u00e9 \\\"q\\\" \\n\",\"online\":true,\"running\":3,\"updating\":false,\"emoji\":\"\u{1F600}\",\"icon\":{\"k\":[1,2.50,-0]},\"offlineText\":null,\"reconnectingText\":\"r\",\"schedulingEnforced\":true}",
+    "{\"name\":\"n\",\"running\":1.0e3,\"schedulingEnforced\":false,\"overview\":{\"name\":\"inner\"}}",
+    "{\"id\":7,\"online\":\"yes\",\"schedulingEnforced\":1}",
+    "{\"id\":null,\"name\":[],\"schedulingEnforced\":\"true\",\"emoji\":12345678901234567890}",
+    "{\"schedulingEnforced\":null,\"counts\":{\"running\":2}}",
     "[]", "123", "null", "{}", "{}",
   ]
   for i in 0..<docs.length() {
@@ -147,7 +152,7 @@ test "station parts: patches, held readings, partial rows and rollback" {
   mt_run(db, "DELETE FROM station_part_profiles WHERE address='ws/a'")
   or_patch(core, [("icon", base_codec::json_str("desk"))])
   let (restored, _) = store::station_part_revisions(sql::Burst::new(db), OR_ST)
-  ch_must(restored.keys().length() == 11, "all revisions restored")
+  ch_must(restored.keys().length() == 12, "all revisions restored")
   ch_must(pcs_int(core, "SELECT count(*) FROM station_part WHERE json_extract(row,'$.drive')=1") == 2, "hot row restored")
   ch_must(pcs_int(core, "SELECT count(*) FROM station_part_profiles WHERE json_extract(profiles,'$.p.name')='New'") == 2, "cold row restored")
   s.dispose()

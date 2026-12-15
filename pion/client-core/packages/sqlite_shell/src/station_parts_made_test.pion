@@ -57,11 +57,11 @@ test "station_part made whole at once reads as one made before and given its col
   let from = s.ran.length()
   let upgraded = spm_open(s, "old")
   let added = spm_asked(s, from, "ALTER TABLE station_part ADD COLUMN ")
-  must(added.length() == 14, "one from before given each column it lacks: " + added.length().to_string())
+  must(added.length() == 16, "one from before given each column it lacks: " + added.length().to_string())
   let info = "PRAGMA table_info(station_part)"
   let cols = spm_rows(fresh, info)
   must(cols == spm_rows(upgraded, info), "the same columns, in order, of the same types and constraints:\n" + cols + "\n" + spm_rows(upgraded, info))
-  must(cols.contains("[19,\"alerts_rev\",\"INTEGER\",0,null,0]") && cols.contains("[1,\"part\",\"TEXT\",1,null,0]"), "every field and its revision: " + cols)
+  must(cols.contains("[19,\"alerts_rev\",\"INTEGER\",0,null,0]") && cols.contains("[21,\"brief_rev\",\"INTEGER\",0,null,0]") && cols.contains("[1,\"part\",\"TEXT\",1,null,0]"), "every field and its revision: " + cols)
   must(spm_rows(fresh, "PRAGMA table_info(station_part_profiles)") == spm_rows(upgraded, "PRAGMA table_info(station_part_profiles)"), "the profiles' table alike")
   // (an overview written, changed and let go of: each database's triggers keep the same rows)
   let both = [fresh, upgraded]

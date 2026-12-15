@@ -206,12 +206,12 @@ test "real SQLite: a station's part revisions are not read again for another sta
   let (core, a, b) = rpg_setup(rt, sh, "rpg-revs")
   let db = core.db
   let steps = RpgSteps::new()
-  rpg_patch(a, [("name", base_codec::json_str("A0"))])
+  rpg_patch(a, [("stateText", base_codec::json_str("A0"))])
   // B's projection written by its patch: A's next plain patch reads nothing again.
   rpg_patch(b, [("automaticDecisions", base_codec::json_bool(true))])
   let other_at = sh.ran.length()
-  rpg_patch(a, [("name", base_codec::json_str("A1"))])
-  rpg_patch(a, [("name", base_codec::json_str("A2"))])
+  rpg_patch(a, [("stateText", base_codec::json_str("A1"))])
+  rpg_patch(a, [("stateText", base_codec::json_str("A2"))])
   steps.expect("A's part revisions after B's projection write", rpg_asked(sh, other_at, "SELECT h.part_rev"), 0)
   // A patch of a projection's input (`builtAt`, of `software`) that leaves every projection as it was: its write
   // changes no row and keeps A's revisions; a kept part is asked again only for A's overview row written.
@@ -220,16 +220,16 @@ test "real SQLite: a station's part revisions are not read again for another sta
   rpg_patch(a, [("builtAt", base_codec::json_int(1700000000))])
   steps.expect("A's part revisions after a projection write of no row", rpg_asked(sh, same_at, "SELECT h.part_rev"), 0)
   steps.expect("A's projection statements that changed no row", rpg_asked(sh, same_at, "UPDATE station_part SET software"), 1)
-  rpg_patch(a, [("name", base_codec::json_str("A3"))])
+  rpg_patch(a, [("stateText", base_codec::json_str("A3"))])
   steps.expect("A's part revisions after the next plain patch", rpg_asked(sh, same_at, "SELECT h.part_rev"), 0)
   steps.expect("B read after A's patches", rpg_read_all(sh, db, RPG_B), rpg_columns().length())
   steps.expect("B read again", rpg_read_all(sh, db, RPG_B), 0)
-  rpg_patch(a, [("name", base_codec::json_str("A4"))])
+  rpg_patch(a, [("stateText", base_codec::json_str("A4"))])
   steps.expect("B read after A's plain patch", rpg_read_all(sh, db, RPG_B), 0)
   // A's own projection written: its revisions read again once.
   let own_at = sh.ran.length()
   rpg_patch(a, [("automaticDecisions", base_codec::json_bool(true))])
-  rpg_patch(a, [("name", base_codec::json_str("A5"))])
+  rpg_patch(a, [("stateText", base_codec::json_str("A5"))])
   steps.expect("A's part revisions after its own projection write", rpg_asked(sh, own_at, "SELECT h.part_rev"), 1)
   steps.done("part revisions")
   sh.dispose()
