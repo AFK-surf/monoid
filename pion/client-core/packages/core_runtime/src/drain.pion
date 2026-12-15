@@ -27,6 +27,10 @@ struct FrameRefresh {
   /// Only the subscriptions a hidden app left behind (`flush_unseen_runtime_topics`).
   deferred_only : Bool
   dirty_pages : Bool
+  /// What is left of a refresh that gave way between its subscriptions (`emit_topic_refresh_sliced`): only these of
+  /// its readers are made, and what `sess.core` says of the topic itself was said already.
+  only_sub_ids : Option[Map[Int64, Bool]]
+  skip_core_deltas : Bool
 }
 
 /// The topics the frames drained said again, in the order they were said, under the account they were said of: each
@@ -103,6 +107,8 @@ fn refresh_later(
     focus_targets,
     deferred_only,
     dirty_pages,
+    only_sub_ids: None,
+    skip_core_deltas: false,
   })
 }
 
@@ -114,10 +120,17 @@ fn refresh_later_for(sess : RuntimeSession, cause : sync::RefreshCause) -> Unit 
   }
 }
 
+/// One topic said again: the readers it reaches made one at a time, and where `may_yield` says the turn is spent once
+/// one of them was made, the rest left as what this answers (its place in the queue kept: the caller puts it back).
 /// Only a completed refresh with no filter can stand in for the call's own refresh of that topic.
-fn run_frame_refresh(sess : RuntimeSession, r : FrameRefresh, whole : Option[Array[String]]) -> Unit {
+fn run_frame_refresh(
+  sess : RuntimeSession,
+  r : FrameRefresh,
+  whole : Option[Array[String]],
+  may_yield : Option[() -> Bool] = None,
+) -> Option[FrameRefresh] {
   let from = pion_core_mono_us()
-  emit_topic_refresh(
+  let left = emit_topic_refresh_sliced(
     sess,
     r.name,
     changed_keys=r.changed_keys,
@@ -128,13 +141,24 @@ fn run_frame_refresh(sess : RuntimeSession, r : FrameRefresh, whole : Option[Arr
     only=r.only.unwrap_or(fn(_topic) { true }),
     deferred_only=r.deferred_only,
     dirty_pages=r.dirty_pages,
+    only_sub_ids=r.only_sub_ids,
+    skip_core_deltas=r.skip_core_deltas,
+    should_yield=may_yield,
   )
   sess.telemetry.steps.note_part("refresh", r.name, from, pion_core_mono_us())
-  if whole is Some(names) && !sess.stopped && sess.refreshes.epoch == sess.core.account_epoch &&
+  let rest = match left {
+    RefreshLeft::Done => None
+    // (its pages' dirty marks not all cleared: the same refresh again, its readers after them)
+    RefreshLeft::DirtyPages => Some(r)
+    RefreshLeft::Readers(ids) => Some(FrameRefresh::{ ..r, dirty_pages: false, skip_core_deltas: true, only_sub_ids: Some(ids) })
+  }
+  if whole is Some(names) && rest.is_none() && !sess.stopped && sess.refreshes.epoch == sess.core.account_epoch &&
   r.only.is_none() && r.changed_keys.is_none() && !r.header_only && r.touched_threads.is_none() &&
-  r.unresolved_chat_ids.is_none() && r.focus_targets.is_none() && !r.deferred_only && !r.dirty_pages {
+  r.unresolved_chat_ids.is_none() && r.focus_targets.is_none() && !r.deferred_only && !r.dirty_pages &&
+  r.only_sub_ids.is_none() && !r.skip_core_deltas {
     names.push(r.name)
   }
+  rest
 }
 
 /// The topics waiting made, the first at once, then each while the app sends nothing and any background wake slice
@@ -152,6 +176,11 @@ fn run_frame_refreshes(
   if q.own_from >= 0 {
     return run_own_refreshes(sess, whole)
   }
+  // (between a topic's readers too: the app's messages, or a wake's slice spent, once one of them is made; the one in
+  // hand counted among what waits)
+  let may_yield = fn() -> Bool {
+    q.left() < FRAME_REFRESHES_MOST && (app_waits() || (wake_from >= 0L && pion_core_mono_us() - wake_from >= WAKE_SLICE_US))
+  }
   let mut first = true
   while q.head < q.waiting.length() {
     if !first && (app_waits() || (wake_from >= 0L && pion_core_mono_us() - wake_from >= WAKE_SLICE_US)) && q.left() <= FRAME_REFRESHES_MOST {
@@ -160,11 +189,17 @@ fn run_frame_refreshes(
     first = false
     let r = q.waiting[q.head]
     q.head += 1
-    run_frame_refresh(sess, r, whole)
+    let rest = run_frame_refresh(sess, r, whole, may_yield=Some(may_yield))
     // (its account moved on while it was made: what waits is of the one before)
-    if q.epoch != sess.core.account_epoch {
+    if q.epoch != sess.core.account_epoch || sess.stopped {
       q.let_go()
       return false
+    }
+    if rest is Some(more) {
+      // (what it left goes first in a later turn, before what was said after it)
+      q.head -= 1
+      q.waiting[q.head] = more
+      break
     }
   }
   if q.head >= q.waiting.length() {
@@ -210,11 +245,21 @@ fn run_own_refreshes(sess : RuntimeSession, whole : Option[Array[String]]) -> Bo
     }
     let r = q.waiting[at]
     at += 1
-    run_frame_refresh(sess, r, whole)
+    let may_yield = fn() -> Bool {
+      start - q.head + (q.waiting.length() - at) < FRAME_REFRESHES_MOST &&
+      (app_waits() || pion_core_mono_us() - slice_from >= OWN_REFRESH_SLICE_US)
+    }
+    let rest = run_frame_refresh(sess, r, whole, may_yield=Some(may_yield))
     q.own_ran += 1
-    if q.epoch != sess.core.account_epoch {
+    if q.epoch != sess.core.account_epoch || sess.stopped {
       q.let_go()
       return false
+    }
+    if rest is Some(more) {
+      // (what it left stays the message's, first of what is left of it, for the wake after it)
+      at -= 1
+      q.waiting[at] = more
+      break
     }
   }
   // (those made taken out: what waited before them, then what of the message's is left, from the start again)
