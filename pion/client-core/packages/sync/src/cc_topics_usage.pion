@@ -481,7 +481,7 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
       running: running_ids,
       chat_of: fn(sess : String) -> Option[String] {
         match job_chats.of(st, sess) {
-          Some((cid, _, _, _)) => Some(cid)
+          Some((cid, _, _, _, _)) => Some(cid)
           None => None
         }
       },
@@ -898,7 +898,7 @@ fn ClientCore::evaluate_agent_rates_topic(self : ClientCore, id : Int64, topic :
       value: rate_doc,
       named: fn(key : String) -> (Option[String], Option[String], Option[String]) {
         match job_chats.of(addr, key) {
-          Some((cid, title, _, _)) => (title, None, Some(cid))
+          Some((cid, title, _, _, _)) => (title, None, Some(cid))
           None => (None, None, None)
         }
       },
@@ -1115,7 +1115,8 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
   let several = briefs.length() > 1
   let ws_doc = self.workspace_doc_json(ws_scope)
   let members = present::cj_arr(ws_doc, "members")
-  let multi = members.length() > 1
+  // (`/v1/me`'s summary says `members` as a count till the workspace's own record lists them)
+  let multi = members.length() > 1 || present::cj_num(ws_doc, "members").unwrap_or(0.0) > 1.0
   let viewer_em = present::mn_lower(self.viewer_marks.me)
   // (every chat the view names, of every station up: its jobs' chats or sessions, its terminals' chats, the chats the
   // jobs ran from elsewhere; read together before the view is made, two statements however many: `job_chats`)
@@ -1149,6 +1150,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
     held.push((b, raw_jobs, held_tm))
   }
   job_chats.read()
+  let slack_at = self.viewer_slack_users_at(briefs)
 
   let named_job = fn(addr : String, j : base_codec::Json) -> base_codec::Json {
     match base_codec::json_get(j, "chat") {
@@ -1158,19 +1160,16 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
           return j
         }
         let cid = present::cj_string(present::cj_at(j, "chat"), "id").unwrap_or("")
-        let mine = match job_chats.of(addr, cid) {
-          Some((_, _, _, m)) => m
-          None => false
-        }
+        let mine = self.long_job_found_mine(addr, job_chats.of(addr, cid), slack_at)
         return present::cj_with(j, "mine", base_codec::json_bool(mine))
       }
       _ => ()
     }
     let sess = present::cj_string(j, "session").unwrap_or("")
     let found = job_chats.of(addr, sess)
-    let mine = !multi || (match found { Some((_, _, _, m)) => m; None => false })
+    let mine = !multi || self.long_job_found_mine(addr, found, slack_at)
     let mut out = match found {
-      Some((cid, ctitle, arch, _)) =>
+      Some((cid, ctitle, arch, _, _)) =>
       present::cj_with(
         j,
         "chat",
@@ -1236,10 +1235,10 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
           None => None
         }
       }
-      let mine_tm = members.length() <= 1 || (viewer_em.length() > 0 && match opener { Some(op_em) => present::mn_lower(op_em) == viewer_em; None => false })
+      let mine_tm = !multi || (viewer_em.length() > 0 && match opener { Some(op_em) => present::mn_lower(op_em) == viewer_em; None => false })
       let mut t_out = present::cj_with(item, "mine", base_codec::json_bool(mine_tm))
       match found_c {
-        Some((fc_id, fc_title, fc_arch, _)) => {
+        Some((fc_id, fc_title, fc_arch, _, _)) => {
           t_out = present::cj_with(
             t_out,
             "chatObj",
@@ -1328,7 +1327,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
     }
     let row = job_chats.of(owner_st, owner_sess)
     let chat_j = match row {
-      Some((cid, ctitle, arch, _)) =>
+      Some((cid, ctitle, arch, _, _)) =>
       Some(base_codec::json_obj([
         ("id", base_codec::json_str(cid)),
         ("title", match ctitle { Some(t) => base_codec::json_str(t); None => base_codec::Json::Null }),
@@ -1337,7 +1336,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
       ]))
       None => None
     }
-    let mine = !multi || (match row { Some((_, _, _, m)) => m; None => false })
+    let mine = !multi || self.long_job_found_mine(owner_st, row, slack_at)
     Some(present::JobFrom::{ name: sname, chat: chat_j, mine: Some(mine) })
   }
   let ran_from = fn(sess : String) -> Option[present::JobFrom] {

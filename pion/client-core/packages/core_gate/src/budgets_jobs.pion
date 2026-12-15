@@ -67,14 +67,14 @@ fn ba_job_reads(d : BudgetDb) -> Result[base_codec::Json,String] {
   let missing : Array[base_codec::Json] = []
   for item in d.log {
     if ba_whole_chat(item.sql) { whole += 1 }
-    if item.sql.contains("AS req_id, c.ord, c.title, c.mine FROM json_each(?1)") {
+    if item.sql.contains("AS req_id, c.ord, c.title, c.mine, json_extract(c.json, '$.creator') FROM json_each(?1)") {
       named += 1
       ensure(missing.length() == 0,"unresolved keys before named lookup")?
       let hits : Map[String,Bool] = Map::new()
       let seen : Map[String,Bool] = Map::new()
       // Replay with the actual bindings. Matching both lookup arms returns one row.
       for row in d.gs.all(item.sql,item.params)? {
-        ensure_eq_int(ba_len(row),7,"named row columns")?
+        ensure_eq_int(ba_len(row),8,"named row columns")?
         let key = encoded(ba_range(row,0,stop=4))
         ensure(!seen.get(key).is_some(),"duplicate named row "+key)?
         seen.set(key,true)
@@ -83,7 +83,7 @@ fn ba_job_reads(d : BudgetDb) -> Result[base_codec::Json,String] {
       for pair in ba_array(ba_json(ba_text(item.params[0]))) {
         if !hits.get(encoded(pair)).is_some() { missing.push(pair) }
       }
-    } else if item.sql.starts_with("SELECT a.station, a.session, c.id, c.ord, c.title, c.mine FROM json_each(?1)") {
+    } else if item.sql.starts_with("SELECT a.station, a.session, c.id, c.ord, c.title, c.mine, json_extract(c.json, '$.creator') FROM json_each(?1)") {
       agent += 1
       ensure(missing.length() > 0,"unexpected agent lookup")?
       ba_eq(ba_json(ba_text(item.params[0])),jarr(missing),"only missing keys reach agent lookup")?

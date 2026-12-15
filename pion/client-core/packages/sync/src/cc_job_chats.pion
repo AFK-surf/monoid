@@ -7,8 +7,10 @@
 // no statement the router saw read `chat`, so a station's chats committed make it again by name (`served_topics`,
 // `chat_tally_refresh`), as a read of them would have.
 
+import "base_codec"
 import "sql"
 import "store"
+import "views"
 
 /// The topics that ask for jobs' chats (`job_chats`), each made again as a station's chats commit once an answer kept was
 /// found for it.
@@ -23,7 +25,7 @@ struct JobChatsMemo {
   mut db_id : Int
   mut chat_gen : Int64
   mut agent_gen : Int64
-  found : Map[String, Option[(String, Option[String], Bool, Bool)]]
+  found : Map[String, Option[(String, Option[String], Bool, Bool, Option[String])]]
   /// The topics some answer kept was found for: made again as a station's chats commit, by name (`chat_tally_refresh`).
   served_topics : Map[String, Bool]
 }
@@ -61,7 +63,7 @@ fn JobChatsMemo::sync(self : JobChatsMemo, db : sql::Sql) -> Unit {
 /// since (a write made while it read, or one rolled back).
 fn JobChatsMemo::keep(
   self : JobChatsMemo, db : sql::Sql, chat_gen : Int64, agent_gen : Int64, k : String,
-  found : Option[(String, Option[String], Bool, Bool)],
+  found : Option[(String, Option[String], Bool, Bool, Option[String])],
 ) -> Unit {
   if db.is_read_only() || db.table_generation("chat") != chat_gen || db.table_generation("chat_agent") != agent_gen {
     return
@@ -74,7 +76,7 @@ fn JobChatsMemo::keep(
 }
 
 /// The chats one view's jobs name (each its id, its title where the column holds one, whether it is archived, the
-/// viewer's own): each `(station, key)` asked (`want`) and read together (`read`), each found or not.
+/// viewer's own (`mine`: who took part, as the station said), its record's `creator` as kept): each `(station, key)` asked (`want`) and read together (`read`), each found or not.
 struct JobChats {
   db : sql::Sql
   memo : JobChatsMemo
@@ -82,7 +84,7 @@ struct JobChats {
   topic : String
   wanted : Array[(String, String)]
   asked : Map[String, Bool]
-  found : Map[String, Option[(String, Option[String], Bool, Bool)]]
+  found : Map[String, Option[(String, Option[String], Bool, Bool, Option[String])]]
 }
 
 fn job_chat_key(station : String, key : String) -> String {
@@ -148,7 +150,7 @@ fn JobChats::read(self : JobChats) -> Unit {
     let k = job_chat_key(a.0, a.1)
     match named.get(k) {
       Some(c) => {
-        let f = Some((c.id, c.title, c.archived, c.mine))
+        let f = Some((c.id, c.title, c.archived, c.mine, c.creator))
         self.found.set(k, f)
         self.memo.keep(self.db, chat_gen, agent_gen, k, f)
       }
@@ -162,7 +164,7 @@ fn JobChats::read(self : JobChats) -> Unit {
   for a in rest {
     let k = job_chat_key(a.0, a.1)
     let f = match agents.get(k) {
-      Some(c) => Some((c.id, c.title, c.archived, c.mine))
+      Some(c) => Some((c.id, c.title, c.archived, c.mine, c.creator))
       None => None
     }
     self.found.set(k, f)
@@ -173,7 +175,7 @@ fn JobChats::read(self : JobChats) -> Unit {
 }
 
 /// The chat `key` names on `station`; one not asked for before is read now, alone (or found kept).
-fn JobChats::of(self : JobChats, station : String, key : String) -> Option[(String, Option[String], Bool, Bool)] {
+fn JobChats::of(self : JobChats, station : String, key : String) -> Option[(String, Option[String], Bool, Bool, Option[String])] {
   if key.length() == 0 {
     return None
   }
@@ -187,5 +189,52 @@ fn JobChats::of(self : JobChats, station : String, key : String) -> Option[(Stri
   match self.found.get(k) {
     Some(f) => f
     None => None
+  }
+}
+
+/// Whether a job's chat is the viewer's own to keep running (`longJobs`): its record's `creator` where it names a
+/// person (`viewer_matches_person`), so a chat others began where the viewer only spoke (a shared Slack channel) is
+/// another's; `mine` (who took part) where no creator is kept (a record from before, or one naming none).
+fn long_job_chat_is_mine(viewer_email : String, viewer_selves : Array[String], fallback_mine : Bool, creator_json : Option[String]) -> Bool {
+  match creator_json {
+    Some(text) => match base_codec::json_parse(text) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fields)) if fields.length() > 0 =>
+      viewer_matches_person(viewer_email, viewer_selves, base_codec::Json::Obj(fields))
+      _ => fallback_mine
+    }
+    None => fallback_mine
+  }
+}
+
+/// The viewer's Slack identities as each of `stations` knows them: its overview's `slackUsers` (`chat_station_parts`,
+/// as the chat list reads them), read once for a view, whole where it says them (none: `[]`, the last one taken off),
+/// those told by any station (`viewer_marks.selves`) only where its overview says none yet.
+fn ClientCore::viewer_slack_users_at(self : ClientCore, stations : Array[views::StationBrief]) -> Map[String, Array[String]] {
+  let parts = self.chat_station_parts(stations)
+  let out : Map[String, Array[String]] = Map::new()
+  for b in stations {
+    match base_codec::json_get(parts.get(b.address).unwrap_or(base_codec::Json::Null), "slackUsers") {
+      Some(base_codec::Json::Arr(users)) => {
+        let ids : Array[String] = []
+        for u in users {
+          match u { base_codec::Json::Str(id) => if id.length() > 0 && !ids.contains(id) { ids.push(id) }; _ => () }
+        }
+        out.set(b.address, ids)
+      }
+      _ => out.set(b.address, self.viewer_marks.selves)
+    }
+  }
+  out
+}
+
+/// Whether the chat found for a job on `station` is the viewer's own (`long_job_chat_is_mine`), by the Slack
+/// identities `station` knows (`viewer_slack_users_at`); none found is not.
+fn ClientCore::long_job_found_mine(
+  self : ClientCore, station : String, found : Option[(String, Option[String], Bool, Bool, Option[String])],
+  slack_at : Map[String, Array[String]],
+) -> Bool {
+  match found {
+    Some((_, _, _, m, creator)) => long_job_chat_is_mine(self.viewer_marks.me, slack_at.get(station).unwrap_or(self.viewer_marks.selves), m, creator)
+    None => false
   }
 }

@@ -930,6 +930,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
                         cols.push(base_codec::json_int(0))
                       }
                       cols.push(mine_j)
+                      if jobs { cols.push(sim_creator_col(j)) }
                       if id_hit { rows.push(base_codec::json_arr(cols)) }
                       if sess_hit && (!jobs || c.id != req_id) { rows.push(base_codec::json_arr(cols)) }
                     }
@@ -983,6 +984,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
                         base_codec::json_num(c.ord),
                         title_j,
                         mine_j,
+                        sim_creator_col(j),
                       ]))
                     }
                   }
@@ -6995,4 +6997,17 @@ fn sim_told_delete(stmt : String) -> Bool {
     }
   }
   false
+}
+
+/// `json_extract(c.json, '$.creator')` as SQLite gives it: an object or array as its JSON text, text as it is, none
+/// where absent or null.
+fn sim_creator_col(j : base_codec::Json) -> base_codec::Json {
+  match base_codec::json_get(j, "creator") {
+    Some(base_codec::Json::Null) => base_codec::json_null()
+    None => base_codec::json_null()
+    Some(base_codec::Json::Str(t)) => base_codec::json_str(t)
+    Some(base_codec::Json::Obj(fs)) => base_codec::json_str(base_codec::json_stringify(base_codec::Json::Obj(fs)))
+    Some(base_codec::Json::Arr(xs)) => base_codec::json_str(base_codec::json_stringify(base_codec::Json::Arr(xs)))
+    Some(other) => other
+  }
 }

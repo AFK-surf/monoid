@@ -66,7 +66,7 @@ fn jcm_round(core : ClientCore, keys : Array[String]) -> Map[String, String] {
   let out : Map[String, String] = Map::new()
   for k in keys {
     out.set(k, match jc.of(OR_ST, k) {
-      Some((id, title, archived, mine)) =>
+      Some((id, title, archived, mine, _)) =>
       id + "|" + title.unwrap_or("-") + "|" + (if archived { "a" } else { "l" }) + "|" + (if mine { "m" } else { "o" })
       None => "none"
     })
@@ -109,7 +109,7 @@ test "job chats memo: 55 keys read once, then 20 views made again read nothing" 
   jcm_must(jcm_agent_reads(sh, steady) == 0, "no agent read across 20 views, got " + jcm_agent_reads(sh, steady).to_string())
   // (one not asked before the view's `read`, asked alone by `of`, found kept too)
   let lone = sh.ran.length()
-  jcm_must(core.job_chats("longJobs").of(OR_ST, "s9") == Some(("c9", Some("T9"), false, true)), "of finds one kept")
+  jcm_must(core.job_chats("longJobs").of(OR_ST, "s9") == Some(("c9", Some("T9"), false, true, None)), "of finds one kept")
   jcm_must(sh.ran.length() == lone, "of reads nothing for one kept")
   sh.dispose()
 }
