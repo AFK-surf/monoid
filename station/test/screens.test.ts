@@ -27,7 +27,7 @@ import { HelperGrants } from "../src/helper/grants.ts";
 import { Desktop, HelperView, MAX_HELPER_FRAME, OPEN_GRANTS_TTL_MS, TO_HELPER, helperClip, helperMessage } from "../src/screens/desktop.ts";
 import { dropFolder } from "../src/drive/drive.ts";
 import { ScreenHub, ScreenRefused } from "../src/screens/hub.ts";
-import { described, letGo } from "../src/tools/screen.ts";
+import { described, letGo, screenTools } from "../src/tools/screen.ts";
 import { CLICK_MS, FLAGS, KEYCODES, MacInput } from "../src/screens/mac-input.ts";
 import { USAGES, SimInput } from "../src/screens/sim-input.ts";
 import type { SimDebug } from "../src/screens/sim-debug.ts";
@@ -2033,6 +2033,62 @@ test("the agents' screen tool says each view's device, and lets go of a view onl
   assert.throws(() => letGo(hub, "agent: 部署", undefined, "disconnect_all", undefined), /needs id/);
   assert.throws(() => letGo(hub, "agent: 部署", "fake", "click", undefined), /no action/);
   leave();
+});
+
+test("the agents' screen tool links each session's own workspace and hides other workspaces' browser tabs", async () => {
+  const hub = new ScreenHub();
+  const desktop = Object.assign(new FakeSource("desktop"), { kind: "desktop" as const, name: "Host" });
+  const tabHome = Object.assign(new FakeSource("browser:tabHome"), { openedBy: () => "chat:home" });
+  const tabJoined = Object.assign(new FakeSource("browser:tabJoined"), { openedBy: () => "chat:joined" });
+  const loginHome = Object.assign(new FakeSource("browser:loginHome"), { workspace: () => null });
+  const loginJoined = Object.assign(new FakeSource("browser:loginJoined"), { workspace: () => "w2" });
+  for (const s of [desktop, tabHome, tabJoined, loginHome, loginJoined]) hub.add(s);
+
+  const wsBySession: Record<string, string | null> = { "chat:home": null, "chat:joined": "w2", "chat:outsider": "w99" };
+  const fakeStore = { sessionWs: (k: string) => wsBySession[k] } as any;
+  const visible = (session: string, source: ScreenSource) => {
+    const at = wsBySession[session];
+    const viewer: InWorkspace = at === null || at === undefined || at === "w1"
+      ? { workspace: "w1", home: true }
+      : { workspace: at, home: false };
+    return screenSeen(fakeStore, viewer, source);
+  };
+  const base = (session: string) => {
+    const at = wsBySession[session];
+    if (at === null || at === undefined) return "https://app.still.fail/w/w1/s/s1";
+    if (at === "w2") return "https://app.monoid.build/w/w2/s/s1";
+    return null;
+  };
+  const [tool] = screenTools(hub, base, (s) => `agent: ${s}`, visible);
+
+  const homeList = await tool!.run("chat:home", {});
+  assert.match(homeList, /https:\/\/app\.still\.fail\/w\/w1\/s\/s1\/screen\/desktop/);
+  assert.match(homeList, /https:\/\/app\.still\.fail\/w\/w1\/s\/s1\/screen\/browser%3AtabHome/);
+  assert.match(homeList, /browser:loginHome/);
+  assert.doesNotMatch(homeList, /browser:tabJoined/);
+  assert.doesNotMatch(homeList, /browser:loginJoined/);
+
+  const joinedList = await tool!.run("chat:joined", {});
+  assert.match(joinedList, /https:\/\/app\.monoid\.build\/w\/w2\/s\/s1\/screen\/desktop/);
+  assert.match(joinedList, /https:\/\/app\.monoid\.build\/w\/w2\/s\/s1\/screen\/browser%3AtabJoined/);
+  assert.match(joinedList, /browser:loginJoined/);
+  assert.doesNotMatch(joinedList, /browser:tabHome/);
+  assert.doesNotMatch(joinedList, /browser:loginHome/);
+
+  // Non-member session gets null links (no broken home-workspace link).
+  const outsiderList = await tool!.run("chat:outsider", {});
+  assert.match(outsiderList, /"link": null/);
+  assert.doesNotMatch(outsiderList, /\/w\/w1\//);
+
+  // Querying or acting on another workspace's tab is refused without leaking its existence.
+  await assert.rejects(() => tool!.run("chat:joined", { id: "browser:tabHome" }), /no screen browser:tabHome/);
+  const leaveHome = hub.join("browser:tabHome", { name: "Pat", control: true, device: "d1", tell: () => {}, watchOnly: () => {} });
+  try {
+    await assert.rejects(() => tool!.run("chat:joined", { id: "browser:tabHome", action: "take_control" }), /no longer on this station/);
+    assert.deepEqual(hub.people("browser:tabHome").controlledBy, ["Pat"]);
+  } finally {
+    leaveHome();
+  }
 });
 
 test("an app killed with a view open: connecting again, its dead connection is closed and its view lets the screen go; a live one's stays", async () => {
