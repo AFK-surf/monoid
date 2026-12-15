@@ -144,7 +144,7 @@ type Run = { ref?: string; cancelled?: boolean; results?: Record<string, string>
 function planned(run: Run) {
   const results: Record<string, string> = Object.fromEntries(PLANNED_NEEDS.map((n) => [n, "success"]));
   Object.assign(results, run.results);
-  const outputs: Record<string, string> = { api: "false", static: "false", android_beta: "false", mac_beta: "false", win_beta: "false", ...run.outputs };
+  const outputs: Record<string, string> = { api: "false", static: "false", web_beta: "false", android_beta: "false", mac_beta: "false", win_beta: "false", ...run.outputs };
   const lookup = (path: string) => {
     if (path === "github.ref") return run.ref ?? "refs/heads/main";
     const m = path.match(/^needs\.([\w-]+)\.(result|outputs\.([\w-]+))$/);
@@ -182,6 +182,12 @@ test("planned-out: a branch or a failed plan never runs it; a cancelled run stil
   assert.equal(planned({ ref: "refs/heads/feature" }), "skipped");
   assert.equal(planned({ results: { plan: "failure" } }), "skipped");
   assert.equal(planned({ cancelled: true, outputs: { api: "true" }, results: { api: "skipped" } }), "failure");
+});
+
+test("planned-out: the web app planned (web_beta) and mbui-web skipped fails main's run; not planned, it passes", () => {
+  assert.equal(planned({ outputs: { static: "true", web_beta: "true" }, results: { "mbui-web": "skipped" } }), "failure");
+  assert.equal(planned({ outputs: { static: "true", web_beta: "true" }, results: { "mbui-web": "skipped", static: "skipped" } }), "failure");
+  assert.equal(planned({ outputs: { static: "true", web_beta: "false" }, results: { "mbui-web": "skipped" } }), "success");
 });
 
 // --- each part's put ----------------------------------------------------------------------------------------------
@@ -833,4 +839,90 @@ test("pion-station-main: every Linux station-host job and pipeline's host compil
     assert.ok(step, `${job}: Cache pinned Pion toolchain step`);
     assert.ok(step.includes(`key: ${one}\n`) && step.includes(`restore-keys: ${two}\n`), `${job}: restore-keys ${two}`);
   }
+});
+
+// --- the static sites without the web app -------------------------------------------------------------------------
+// The app's page (mbui-web) and the browser's iroh are the web app's alone: an admin, preview, site-beta or status
+// deploy goes without them, but a planned web app never goes without its page (fail-closed).
+const stepsOf = (block: string) => block.split(/^(?=      - )/m).slice(1);
+const stepIfOf = (step: string) => step.match(/^ {6}- if: (.+)$|^ {8}if: (.+)$/m)?.slice(1).find(Boolean);
+function stepRuns(cond: string | undefined, outputs: Record<string, string>, steps: Record<string, string> = {}) {
+  if (!cond) return true;
+  const lookup = (path: string) => {
+    if (path === "github.ref") return "refs/heads/main";
+    const plan = path.match(/^needs\.plan\.outputs\.([\w-]+)$/);
+    if (plan) return outputs[plan[1]!] ?? "false";
+    const step = path.match(/^steps\.([\w-]+)\.(outputs\.[\w-]+|outcome)$/);
+    assert.ok(step, `unmodelled ${path}`);
+    return steps[`${step[1]}.${step[2]}`] ?? "";
+  };
+  return truthy(evaluate(cond, { lookup, cancelled: false, needs: [] }).value);
+}
+const nativesSteps = (block: string) => stepsOf(block).filter((s) => s.includes("uses: ./.github/actions/natives"));
+const pageSteps = (block: string) => stepsOf(block).filter((s) => s.includes("name: \"mbui-web-${{ github.sha }}\""));
+
+test("mbui-web runs on main only when the web app goes out (web_beta), not for any static part", () => {
+  assert.equal(evalJob("mbui-web", {}, { outputs: { static: "true", web_beta: "false" } }), false);
+  assert.equal(evalJob("mbui-web", {}, { outputs: { static: "true", web_beta: "true" } }), true);
+  assert.equal(evalJob("mbui-web", {}, { ...pr, outputs: { release_smoke: "true" } }), true, "a branch's release smoke");
+});
+
+test("static: without the web app it goes with mbui-web skipped; with it, only after mbui-web succeeded", () => {
+  const admin = { outputs: { static: "true", web_beta: "false" } };
+  const web = { outputs: { static: "true", web_beta: "true" } };
+  assert.equal(evalJob("static", { "mbui-web": "skipped" }, admin), true);
+  assert.equal(evalJob("static", {}, web), true);
+  for (const r of ["skipped", "failure", "cancelled"]) assert.equal(evalJob("static", { "mbui-web": r }, web), false, `web_beta, mbui-web ${r}`);
+  for (const r of ["failure", "cancelled"]) assert.equal(evalJob("static", { "mbui-web": r }, admin), false, `admin, mbui-web ${r}`);
+  // a branch's release smoke builds the web app too: never without its page
+  assert.equal(evalJob("static", { "mbui-web": "skipped" }, { ...pr, outputs: { release_smoke: "true" } }), false);
+  assert.equal(evalJob("static", {}, { ...pr, outputs: { release_smoke: "true" } }), true);
+});
+
+test("static: the browser's iroh and the app's page only for the web app or the release smoke", () => {
+  const block = jobBlock(pipeline, "static");
+  const gated = [...nativesSteps(block), ...pageSteps(block)];
+  assert.equal(gated.length, 3, "natives, the page and its retry");
+  for (const step of gated) {
+    assert.equal(stepRuns(stepIfOf(step), { web_beta: "false", release_smoke: "false" }, { "page.outcome": "failure" }), false, step);
+    for (const outputs of [{ web_beta: "true" }, { release_smoke: "true" }]) {
+      assert.equal(stepRuns(stepIfOf(step), outputs, { "page.outcome": "failure" }), true, step);
+    }
+  }
+  assert.match(nativesSteps(block)[0]!, /targets: wasm32/);
+  const upload = stepsOf(block).find((s) => s.includes("cloud-web-pion-"))!;
+  assert.equal(stepRuns(stepIfOf(upload), { web_beta: "false", parts: "admin" }), false);
+  assert.equal(stepRuns(stepIfOf(upload), { web_beta: "true", parts: "web-beta" }), true);
+});
+
+test("monoid-static: wasm32 natives and the app's page only when the web app goes out", () => {
+  const block = jobBlock(pipeline, "monoid-static");
+  const natives = nativesSteps(block);
+  assert.equal(natives.length, 1);
+  assert.match(natives[0]!, /targets: wasm32, manifests: "\$\{\{ needs\.plan\.outputs\.branch_manifests \}\}"/);
+  const gated = [...natives, ...pageSteps(block)];
+  assert.equal(gated.length, 3, "natives, the page and its retry");
+  for (const step of gated) {
+    const steps = { "parts.outputs.parts": "admin ", "page.outcome": "failure" };
+    assert.equal(stepRuns(stepIfOf(step), { web_beta: "false" }, steps), false, step);
+    assert.equal(stepRuns(stepIfOf(step), { web_beta: "true" }, steps), true, step);
+    assert.equal(stepRuns(stepIfOf(step), { web_beta: "true" }, { "page.outcome": "failure" }), false, `no parts: ${step}`);
+  }
+});
+
+test("bundle: the browser's iroh (wasm32) for the web app, or for deploy.py's default parts when none is named", () => {
+  const block = jobBlock(pipeline, "bundle");
+  const natives = nativesSteps(block);
+  assert.equal(natives.length, 1);
+  assert.match(natives[0]!, /targets: wasm32/);
+  const gated = [natives[0]!, ...stepsOf(block).filter((s) => /The browser's iroh's key|path: ~\/\.cache\/stillfail-native/.test(s))];
+  assert.equal(gated.length, 3, "natives, the key and its cache");
+  for (const step of gated) {
+    assert.equal(stepRuns(stepIfOf(step), { api: "true", static: "false", web_beta: "false" }), false, `api alone: ${step}`);
+    assert.equal(stepRuns(stepIfOf(step), { api: "false", static: "true", web_beta: "false" }), false, `admin alone: ${step}`);
+    assert.equal(stepRuns(stepIfOf(step), { api: "true", static: "true", web_beta: "true" }), true, `web-beta: ${step}`);
+    // .github/deploy.sh alone: no part named, deploy.py's default parts (the web app's among them) bundled
+    assert.equal(stepRuns(stepIfOf(step), { api: "false", static: "false", web_beta: "false" }), true, `no part: ${step}`);
+  }
+  assert.ok(jobBlock(pipeline, "plan").includes("web_beta: ${{ steps.plan.outputs.web_beta }}"), "plan says web_beta");
 });

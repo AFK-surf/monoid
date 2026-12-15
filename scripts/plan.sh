@@ -57,6 +57,9 @@ decide() {
   # (the official site, website/, with the legal pages it serves from web/public)
   if has '^website/' || has '^(web/public/((en/)?(terms|privacy|trademark|support)\.html|legal\.css|favicon-beta\.svg|favicon-beta-32\.png|apple-touch-icon-beta\.png)$|cloud/wrangler\.site-beta\.jsonc$)'; then static+=(site-beta); fi
   if has '^cloud/(status/|wrangler\.status\.jsonc$)'; then static+=(status); fi
+  # (whether the web app goes out: only then do the static jobs need the app's page (mbui-web) and the browser's iroh)
+  web_beta=false
+  case " ${static[*]-} " in *" web-beta "*) web_beta=true ;; esac
   api=false
   if has_but '^cloud/(src/|wrangler\.jsonc$|package\.json$|deploy\.py$)' '^cloud/src/(relay|relay-worker|preview|admin-web)\.ts$'; then api=true; fi
   # (and what cloud/src takes from outside cloud/: the lock's rules through shared/lock.ts, how the station keeps
@@ -296,6 +299,7 @@ print() {
     echo "range=$range"
     echo "parts=${static[*]-}"
     echo "static=$([ ${#static[@]} -gt 0 ] && echo true || echo false)"
+    echo "web_beta=${web_beta:-false}"
     echo "api=$api"
     echo "bundle=$bundle"
     echo "relay=$relay"
