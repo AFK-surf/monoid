@@ -516,13 +516,26 @@ fn ClientCore::apply_inbox_phase2_marks(
     any_changed = true
     let held = self.inbox_memo.marks.get(ws + mode)
     match held {
-      Some(h) if physical_equal(h.in_mark, mark) && physical_equal(h.state, state) && h.lang == self.lang &&
+      Some(h) if physical_equal(h.state, state) && h.lang == self.lang &&
       now >= h.made_at && (match h.next_until { Some(u) => now < u; None => true }) &&
       inbox_opt_json_eq(h.bk, bk) && inbox_jsons_eq(h.sys, sys_items) && inbox_jsons_eq(h.kept_items, kept_items) &&
       inbox_jsons_eq(h.handled, handled) => {
-        next_ws.push((ws, h.out))
-        if !h.muted { total_badge += h.badge }
-        continue
+        if physical_equal(h.in_mark, mark) {
+          next_ws.push((ws, h.out))
+          if !h.muted { total_badge += h.badge }
+          continue
+        }
+        if !summary {
+          match inbox_update_others(h.in_mark, mark, h.out) {
+            Some(out) => {
+              self.inbox_memo.marks.set(ws + mode, InboxMarkHeld::{ ..h, in_mark: mark, out })
+              next_ws.push((ws, out))
+              if !h.muted { total_badge += h.badge }
+              continue
+            }
+            None => ()
+          }
+        }
       }
       _ => ()
     }
@@ -815,7 +828,7 @@ fn ClientCore::inbox_overlay_mark(
     base_codec::Json::Obj(fs) => {
       for f in fs {
         let k = f.0
-        if k == "alert" || k == "wait" || k == "unread" || k == "items" || k == "badge" || k == "tone" || k == "label" || k == "itemCount" || k == "itemTone" || k == "actionCount" || k == "snoozedCount" || k == "snoozedItems" {
+        if inbox_overlay_field(k) {
           continue
         }
         fields.push(f)

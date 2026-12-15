@@ -1394,9 +1394,8 @@ fn marks_same_rows(a : Array[Array[MarkedRow]], b : Array[Array[MarkedRow]]) -> 
   true
 }
 
-/// What was made of `it` before, where the items it was made among (`was_in`, in order, each made into `was_out`'s at
-/// its place) hold it as the same object at `at` or the next place: the place after it, and what was made. A list that
-/// moved by an item or two keeps every other item's in one walk, no key made or looked up.
+/// Look ahead at most five places so a batch of removed or moved rows does not break reuse of the tail.
+/// Only the same input object can give us its previous output. A miss leaves the cursor in place.
 pub fn marks_reuse_at(
   was_in : Array[base_codec::Json],
   was_out : Array[base_codec::Json],
@@ -1406,8 +1405,10 @@ pub fn marks_reuse_at(
   if at < was_in.length() && physical_equal(was_in[at], it) {
     return Some((at + 1, was_out[at]))
   }
-  if at + 1 < was_in.length() && physical_equal(was_in[at + 1], it) {
-    return Some((at + 2, was_out[at + 1]))
+  let mut j = at + 1
+  while j < was_in.length() && j < at + 6 {
+    if physical_equal(was_in[j], it) { return Some((j + 1, was_out[j])) }
+    j += 1
   }
   None
 }
