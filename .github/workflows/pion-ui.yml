@@ -803,7 +803,10 @@ jobs:
           export MBUI_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
-          "$PIONC" test --release --json pion/app/packages/sfpages
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfpages \
+            --shard 1/1 \
+            --chunk-size 16 --jobs 4 \
+            --save-testbin "$RUNNER_TEMP/sfpages.testbin"
           T1="$(date +%s)"
           echo "Phase sfpages: $((T1 - T0))s"
 
@@ -814,6 +817,7 @@ jobs:
           T0="$(date +%s)"
           MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfpages \
             --shard 1/1 \
+            --reuse-testbin "$RUNNER_TEMP/sfpages.testbin" \
             --fps 60,120 \
             --include-file chat_body_keyed_wbtest_test.pion \
             --include-file chat_body_node_wbtest_test.pion \

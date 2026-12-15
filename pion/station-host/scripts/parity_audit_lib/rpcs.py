@@ -26,8 +26,9 @@ from .common import blank_comments, pion_prod_files, read_text, rel, ts_prod_fil
 
 _NAME = r"[a-z][A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*[A-Za-z0-9_]"
 _TS_SERVED = re.compile(r'(?:\bcase\s+"(' + _NAME + r')"\s*:|\b(?:\w+\.)?(?:method|type|kind|op)\s*[!=]==\s*"(' + _NAME + r')")')
-_PION_ARM = re.compile(r'(?:Str\(\s*)?"(' + _NAME + r')"\s*\)*\s*(?:=>|\|(?!\|))|(?<!\|)\|\s*(?:Str\(\s*)?"(' + _NAME + r')"\s*\)*\s*(?:=>|\|(?!\|))')
-_PION_EQ = re.compile(r'\b(?:\w+\.)*(?:\w*(?:method|kind|op|type|name)|m|k)\s*==\s*"(' + _NAME + r')"')
+_PION_ARM = re.compile(r'"(' + _NAME + r')"\s*\)*\s*(?:=>|\|(?!\|))')
+_PION_EQ_RHS = re.compile(r'==\s*"(' + _NAME + r')"')
+_PION_EQ_LHS = re.compile(r'\b(?:\w+\.)*(?:\w*(?:method|kind|op|type|name)|m|k)\s*$')
 # A hub frame's type, dotted or not, dispatched on in a hub file.
 _HUB_ARM = re.compile(r'"([a-z][a-z.]*)"\s*(?:=>|\|(?!\|))|(?<!\|)\|\s*"([a-z][a-z.]*)"\s*(?:=>|\|(?!\|))|==\s*"([a-z][a-z.]*)"')
 # A hub frame's type matched in a Pion `match` arm (`"x.y" =>` or `| "x.y"`), excluding codec/field `==` checks.
@@ -87,6 +88,8 @@ def _kind_of(source: str, name: str) -> str:
 @functools.lru_cache(maxsize=2048)
 def _scan_node_served_file(source: str, raw: str) -> tuple[str, ...]:
     if PLATFORM_FILES.search(source):
+        return ()
+    if 'case "' not in raw and '=== "' not in raw and '!== "' not in raw:
         return ()
     text = blank_comments(raw, ts=True)
     names: list[str] = []
@@ -158,19 +161,24 @@ def _scan_pion_served_file(
     clean = blank_comments(raw, ts=False)
     exact_d: dict[str, list[str]] = collections.defaultdict(list)
     parsed_l: list[tuple[str, str, str]] = []
-    for m in _PION_ARM.finditer(clean):
-        _taken(exact_d, parsed_l, m.group(1) or m.group(2), f, clean, m.end())
-    for m in _PION_EQ.finditer(clean):
-        _taken(exact_d, parsed_l, m.group(1), f, clean, m.end())
+    if "=>" in clean or "|" in clean:
+        for m in _PION_ARM.finditer(clean):
+            _taken(exact_d, parsed_l, m.group(1), f, clean, m.end())
+    if "==" in clean:
+        for m in _PION_EQ_RHS.finditer(clean):
+            s = m.start()
+            if _PION_EQ_LHS.search(clean[max(0, s - 80):s]):
+                _taken(exact_d, parsed_l, m.group(1), f, clean, m.end())
     serve_local: list[str] = []
     serve_unresolved: list[str] = []
-    for m in _SERVE.finditer(clean):
-        ref = m.group(1)
-        names = _array_names(clean, ref)
-        if names:
-            serve_local.extend(names)
-        else:
-            serve_unresolved.append(ref)
+    if ".serve(" in clean:
+        for m in _SERVE.finditer(clean):
+            ref = m.group(1)
+            names = _array_names(clean, ref)
+            if names:
+                serve_local.extend(names)
+            else:
+                serve_unresolved.append(ref)
     hl: list[str] = []
     hd: list[str] = []
     hhd: list[str] = []
@@ -197,13 +205,19 @@ def _scan_pion_served_file(
 
 @functools.lru_cache(maxsize=2048)
 def _scan_pkg_arrays(raw: str) -> tuple[tuple[tuple[str, tuple[str, ...]], ...], tuple[tuple[str, tuple[str, ...]], ...]]:
+    has_let = "let " in raw and "[" in raw
+    has_fn = "-> Array[String]" in raw
+    if not (has_let or has_fn):
+        return ((), ())
     clean = blank_comments(raw, ts=False)
     lets: dict[str, tuple[str, ...]] = {}
-    for m in _LET_ARR.finditer(clean):
-        lets.setdefault(m.group(1), tuple(re.findall(r'"([^"]+)"', m.group(2))))
+    if has_let:
+        for m in _LET_ARR.finditer(clean):
+            lets.setdefault(m.group(1), tuple(re.findall(r'"([^"]+)"', m.group(2))))
     fns: dict[str, tuple[str, ...]] = {}
-    for m in _FN_ARR.finditer(clean):
-        fns.setdefault(m.group(1), tuple(re.findall(r'"([^"]+)"', m.group(2))))
+    if has_fn:
+        for m in _FN_ARR.finditer(clean):
+            fns.setdefault(m.group(1), tuple(re.findall(r'"([^"]+)"', m.group(2))))
     return (tuple(lets.items()), tuple(fns.items()))
 
 
@@ -216,18 +230,31 @@ def pion_served(files: Iterable[tuple[str, str]]) -> dict[str, Any]:
     hub_host_dispatch: dict[str, list[str]] = collections.defaultdict(list)
     parsed: list[tuple[str, str, str]] = []  # (method, file, enum variant it is only turned into)
     texts = list(files)
-    by_pkg_let: dict[str, dict[str, tuple[str, ...]]] = collections.defaultdict(dict)
-    by_pkg_fn: dict[str, dict[str, tuple[str, ...]]] = collections.defaultdict(dict)
-    for f, raw in texts:
-        if ": Array[String]" in raw:
-            pkg = f.split("/src/")[0]
-            f_lets, f_fns = _scan_pkg_arrays(raw)
-            pkg_let = by_pkg_let[pkg]
+    by_pkg_let: dict[str, dict[str, tuple[str, ...]]] = {}
+    by_pkg_fn: dict[str, dict[str, tuple[str, ...]]] = {}
+    pkg_files_map: dict[str, list[str]] | None = None
+
+    def ensure_pkg_arrays(pkg: str) -> None:
+        nonlocal pkg_files_map
+        if pkg in by_pkg_let:
+            return
+        if pkg_files_map is None:
+            pm: dict[str, list[str]] = collections.defaultdict(list)
+            for pf, praw in texts:
+                if ": Array[String]" in praw:
+                    pm[pf.split("/src/")[0]].append(praw)
+            pkg_files_map = pm
+        pkg_let: dict[str, tuple[str, ...]] = {}
+        pkg_fn: dict[str, tuple[str, ...]] = {}
+        for praw in pkg_files_map.get(pkg, ()):
+            f_lets, f_fns = _scan_pkg_arrays(praw)
             for name, vals in f_lets:
                 pkg_let.setdefault(name, vals)
-            pkg_fn = by_pkg_fn[pkg]
             for name, vals in f_fns:
                 pkg_fn.setdefault(name, vals)
+        by_pkg_let[pkg] = pkg_let
+        by_pkg_fn[pkg] = pkg_fn
+
     for f, raw in texts:
         f_exact, f_parsed, serve_local, serve_unresolved, f_hl, f_hd, f_hhd = _scan_pion_served_file(f, raw)
         for method in f_exact:
@@ -244,10 +271,11 @@ def pion_served(files: Iterable[tuple[str, str]]) -> dict[str, Any]:
                 names: tuple[str, ...] | list[str] | None = re.findall(r'"([^"]+)"', ref)
             else:
                 pkg = f.split("/src/")[0]
+                ensure_pkg_arrays(pkg)
                 key = ref.rstrip("()")
-                names = by_pkg_let.get(pkg, {}).get(key)
+                names = by_pkg_let[pkg].get(key)
                 if names is None:
-                    names = by_pkg_fn.get(pkg, {}).get(key)
+                    names = by_pkg_fn[pkg].get(key)
             if names is None:
                 continue
             for n in names:
