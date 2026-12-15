@@ -504,6 +504,7 @@ spawn	host_main/src/lifecycle.pion	supervise	run_peer_probe_worker	resident	1
 spawn	host_main/src/lifecycle.pion	supervise	run_health_writer	resident	2
 spawn	host_main/src/main.pion	serve_doors	WaitingTracker::new,local_status_report	resident	1
 spawn	host_main/src/main.pion	serve_doors	host_http::Routes::new,host_sessions::register_mcp	resident	1
+spawn	host_main/src/main.pion	serve_doors	tracker.enter,copies.next_trace	resident	1
 spawn	host_main/src/main.pion	serve_doors	tracker.enter,el.probe_start	startup	1
 spawn	host_main/src/main.pion	serve_doors	tracker.enter,exports.recv	resident	1
 spawn	host_main/src/main.pion	serve_doors	tracker.enter,host_connects::follow_shared_skills	resident	1

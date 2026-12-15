@@ -133,6 +133,9 @@ pub enum Request {
   RemoteJobNotice(String,String)
   // Stop a job immediately under critical memory pressure (`host_upkeep` -> sessions actor `admin_stop_job`).
   StopJobNow(String)
+  // A span another thread timed (the copies' `replica.level`) as JSON text, recorded through
+  // `host_mesh::record_trace_payload`'s allow list on the actor's one `Traces`.
+  TracePayload(String)
   // Effective memory pressure update from `host_upkeep` (`Some("high")` while commands are paused, `Some("normal")` once resumed).
   MemoryPressure(Option[String])
   // Live in-memory running session keys on the actor (\n-joined, used by workspace disk-limit sweep).

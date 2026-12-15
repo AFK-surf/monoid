@@ -1,0 +1,197 @@
+// Parity tests for `station/test/replica-stations.test.ts`'s `replica.level` spans (copies.ts `#level`, `#levelS3`):
+// what each way a place is brought level or not tells, and that no peer, workspace, bucket or error's words go.
+
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+let CT_PEER : String = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+fn ct_attrs(payload : base_codec::Json) -> Array[(String, base_codec::Json)] {
+  match base_codec::json_get(payload, "attributes") { Some(Obj(kvs)) => kvs; _ => panic("no attributes") }
+}
+
+fn ct_keys(payload : base_codec::Json) -> String {
+  let out : Array[String] = []
+  for kv in ct_attrs(payload) { out.push(kv.0) }
+  out.join(",")
+}
+
+fn ct_str(payload : base_codec::Json, key : String) -> String {
+  match base_codec::json_get(base_codec::json_get(payload, "attributes").unwrap_or(base_codec::json_null()), key) { Some(Str(s)) => s; _ => "" }
+}
+
+fn ct_flag(payload : base_codec::Json, key : String) -> Option[Bool] {
+  match base_codec::json_get(base_codec::json_get(payload, "attributes").unwrap_or(base_codec::json_null()), key) { Some(Bool(b)) => Some(b); _ => None }
+}
+
+// Nothing said names the peer, the workspace, the bucket or the error's words.
+fn ct_no_leak(payload : base_codec::Json, words : Array[String]) -> Unit {
+  let text = base_codec::json_stringify(payload)
+  for w in words { debug_assert(!text.contains(w), "replica.level leaks " + w + ": " + text) }
+}
+
+fn ct_level_failed(why : String, unreached : Bool, probe : (String, Bool)) -> Array[base_codec::Json] {
+  let (_, data) = rw3_tmp("copies-trace")
+  let ws = "w1"
+  let c = rsc_make_copies(data, ORIGIN, ws, [ORIGIN, CT_PEER])
+  c.backup = station_replica::read_backup_config(json_of("{\"backup\":{\"stations\":[\"" + CT_PEER + "\"]}}"))
+  c.heads.set(ws, test_head(5L, [], Map::new()))
+  let told : Array[base_codec::Json] = []
+  c.level_on(
+    ws, CT_PEER, true, true,
+    fn(_w : String, _p : String, _r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+      Err(Failed::{ why: why, unreached: unreached })
+    },
+    fn(_hs : Array[String]) -> Result[Map[String, String], String] { Ok(Map::new()) },
+    fn() -> Int64 { 1700000000000L },
+    fn(_m : String) -> Unit { () },
+    fn(_w : String, p : String) -> String { p },
+    fn() -> Option[Array[String]] { None },
+    // (as `failed_why`: one found from before copies is kept as such, so it is not levelled again at once)
+    fn(p : String, _w : String, _f : Failed, _away : Bool) -> (String, Bool) {
+      if probe.0 == "old" { c.old.set(p, true) }
+      probe
+    },
+    on_trace=Some(fn(p : base_codec::Json) -> Unit { told.push(p) }),
+  )
+  told
+}
+
+test "parity(replica-stations): a station not brought level says its reason, answers, refusal and error type" {
+  let leak = [CT_PEER, "w1", "peer unavailable", "not accepting copies", "socket hang"]
+  // offline: not reached
+  let off = ct_level_failed("peer unavailable: offline", true, ("offline", false))
+  debug_assert(off.length() == 1, "one span for one level")
+  debug_assert(ct_keys(off[0]) == "stillfail.target_kind,stillfail.reason,stillfail.answers,error.type", "Node's order: " + ct_keys(off[0]))
+  debug_assert(ct_str(off[0], "stillfail.target_kind") == "station" && ct_str(off[0], "stillfail.reason") == "offline", "offline")
+  debug_assert(ct_flag(off[0], "stillfail.answers") == Some(false) && ct_str(off[0], "error.type") == "network", "offline is network")
+  debug_assert(base_codec::json_get(off[0], "failed") is Some(Bool(true)), "failed")
+  debug_assert(base_codec::json_get(off[0], "alwaysKeep") is Some(Bool(false)), "not always kept")
+  debug_assert(base_codec::json_get(off[0], "slowMs") is Some(Num(n, _)) && n == 500.0, "slowMs 500")
+  debug_assert(base_codec::json_get(off[0], "name") is Some(Str("replica.level")), "name")
+  ct_no_leak(off[0], leak)
+  // answers but failed (slow uplink): network by `answers`
+  let slow = ct_level_failed("socket hang up", false, ("error", true))
+  debug_assert(slow.length() == 1 && ct_str(slow[0], "stillfail.reason") == "error" && ct_flag(slow[0], "stillfail.answers") == Some(true), "answers")
+  debug_assert(ct_str(slow[0], "error.type") == "network" && ct_flag(slow[0], "stillfail.refused_copies").is_none(), "answers is network, not refused")
+  ct_no_leak(slow[0], leak)
+  // refusing copies
+  let refused = ct_level_failed("this station is not accepting copies", false, ("error", true))
+  debug_assert(refused.length() == 1 && ct_flag(refused[0], "stillfail.refused_copies") == Some(true), "refused_copies")
+  debug_assert(ct_keys(refused[0]) == "stillfail.target_kind,stillfail.reason,stillfail.answers,stillfail.refused_copies,error.type", "refused order")
+  ct_no_leak(refused[0], leak)
+  // from before copies
+  let old = ct_level_failed("unknown method replica.held", false, ("old", false))
+  debug_assert(old.length() == 1 && ct_str(old[0], "stillfail.reason") == "old" && ct_str(old[0], "error.type") == "old", "old")
+  // enoent wins over reason
+  let gone = ct_level_failed("ENOENT: no such file", false, ("offline", false))
+  debug_assert(gone.length() == 1 && ct_str(gone[0], "error.type") == "enoent", "enoent")
+  // neither: other
+  let other = ct_level_failed("head digest mismatch", false, ("error", false))
+  debug_assert(other.length() == 1 && ct_str(other[0], "error.type") == "other", "other")
+  // off the local network: not failed, only not_lan
+  let lan = ct_level_failed(host_mesh::NOT_LAN_WHY, true, ("offline", false))
+  debug_assert(lan.length() == 1 && ct_keys(lan[0]) == "stillfail.target_kind,stillfail.not_lan", "not_lan: " + ct_keys(lan[0]))
+  debug_assert(ct_flag(lan[0], "stillfail.not_lan") == Some(true) && base_codec::json_get(lan[0], "failed") is Some(Bool(false)), "not_lan not failed")
+}
+
+test "parity(replica-stations): a station brought level says how many files it lacks, and a stopped one says nothing" {
+  let (_, data) = rw3_tmp("copies-trace-ok")
+  let ws = "w1"
+  let c = rsc_make_copies(data, ORIGIN, ws, [ORIGIN, CT_PEER])
+  c.backup = station_replica::read_backup_config(json_of("{\"backup\":{\"stations\":[\"" + CT_PEER + "\"]}}"))
+  c.heads.set(ws, test_head(5L, [], Map::new()))
+  let roots : Map[String, String] = Map::new()
+  debug_assert(station_sys::mkdir_p(data + "/keeper"), "keeper dir")
+  roots.set(CT_PEER, kept_root(data + "/keeper"))
+  let online : Map[String, Bool] = Map::new()
+  online.set(CT_PEER, true)
+  let told : Array[base_codec::Json] = []
+  let trace = Some(fn(p : base_codec::Json) -> Unit { told.push(p) })
+  let level = fn() -> Unit {
+    c.level_on(
+      ws, CT_PEER, true, true, rsc_mesh_ask(roots, online, [0]),
+      fn(_hs : Array[String]) -> Result[Map[String, String], String] { Ok(Map::new()) },
+      fn() -> Int64 { 1700000000000L },
+      fn(_m : String) -> Unit { () },
+      fn(_w : String, p : String) -> String { p },
+      fn() -> Option[Array[String]] { None },
+      rsc_probe_peer(c),
+      on_trace=trace,
+    )
+  }
+  level()
+  debug_assert(told.length() == 1, "one span: " + told.length().to_string())
+  debug_assert(ct_keys(told[0]) == "stillfail.target_kind,stillfail.missing", "ok keys: " + ct_keys(told[0]))
+  debug_assert(base_codec::json_get(base_codec::json_get(told[0], "attributes").unwrap_or(base_codec::json_null()), "stillfail.missing") is Some(Num(n, _)) && n == 0.0, "missing 0")
+  debug_assert(base_codec::json_get(told[0], "failed") is Some(Bool(false)), "ok not failed")
+  ct_no_leak(told[0], [CT_PEER, "w1"])
+  // a level asked once the station stops tells nothing
+  c.stop.store(1)
+  online.set(CT_PEER, false)
+  level()
+  debug_assert(told.length() == 1, "nothing told after stop")
+}
+
+fn ct_s3_sync(id : String, send : (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]) -> Array[base_codec::Json] {
+  let (_, dir) = rw3_tmp("copies-trace-s3")
+  let s3 = rw3_make_handle(dir).s3
+  let head = station_replica::Head::{ ..test_head(0L, [], Map::new()), workspace: "ws-secret", data_dir: dir }
+  let target = station_replica::NormalizedS3Target::{
+    id: id, name: "name-secret", endpoint: "http://127.0.0.1:9", bucket: "bucket-secret", region: "us-east-1", prefix: "pfx",
+    access_key_id: "ak", secret_access_key: "sk",
+    encryption_key: "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20", force_path_style: true, include_transcripts: false,
+  }
+  let state = S3Keeping::{ live: None, identity: "id1", known: None, done: "", tries: 0, again: -1L, to: 0L, at: None, reason: "" }
+  let told : Array[base_codec::Json] = []
+  s3.sync(None, dir, host_runtime::BoundedChan::new(1), host_runtime::CancelToken::new(), head, target, state, "slot", 8.0, station_replica::Pace::new(),
+    send=Some(send), on_trace=Some(fn(p : base_codec::Json) -> Unit { told.push(p) }))
+  told
+}
+
+fn ct_reply(status : Int, body : String) -> Result[station_replica::S3HttpResponse, String] {
+  Ok(station_replica::S3HttpResponse::{ status: status, headers: Map::new(), body: body.to_bytes() })
+}
+
+test "parity(replica-stations): an S3 place brought level, failing or unreached says its reason and error type alone" {
+  let leak = ["ws-secret", "bucket-secret", "name-secret", "127.0.0.1", "S3 request"]
+  let ok = ct_s3_sync("ct-ok", fn(method : String, url : String, _h : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    if method == "GET" && url.contains("list-type=2") { ct_reply(200, "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>") }
+    else if method == "GET" { ct_reply(404, "") } else { ct_reply(200, "") }
+  })
+  debug_assert(ok.length() == 1 && ct_keys(ok[0]) == "stillfail.target_kind,stillfail.missing", "s3 ok keys")
+  debug_assert(ct_str(ok[0], "stillfail.target_kind") == "s3" && base_codec::json_get(ok[0], "failed") is Some(Bool(false)), "s3 ok")
+  ct_no_leak(ok[0], leak)
+  let off = ct_s3_sync("ct-off", fn(_m : String, _u : String, _h : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    Err("connect ECONNREFUSED")
+  })
+  debug_assert(off.length() == 1 && ct_keys(off[0]) == "stillfail.target_kind,stillfail.reason,error.type", "s3 failed keys")
+  debug_assert(ct_str(off[0], "stillfail.reason") == "offline" && ct_str(off[0], "error.type") == "network", "s3 offline is network")
+  debug_assert(base_codec::json_get(off[0], "slowMs") is Some(Num(n, _)) && n == 500.0 && base_codec::json_get(off[0], "alwaysKeep") is Some(Bool(false)), "s3 tail")
+  ct_no_leak(off[0], leak)
+  let err = ct_s3_sync("ct-err", fn(_m : String, _u : String, _h : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    ct_reply(403, "<Error><Code>AccessDenied</Code></Error>")
+  })
+  debug_assert(err.length() == 1 && ct_str(err[0], "stillfail.reason") == "error" && ct_str(err[0], "error.type") == "other", "s3 error is other: " + base_codec::json_stringify(err[0]))
+  ct_no_leak(err[0], leak)
+}
+
+test "parity(replica-stations): a stale S3 export is always kept, and the host takes only the allowed values" {
+  let told : Array[base_codec::Json] = []
+  let trace = Some(fn(p : base_codec::Json) -> Unit { told.push(p) })
+  replica_level_s3_stale(trace, 10L, 20L)
+  debug_assert(ct_keys(told[0]) == "stillfail.target_kind,stillfail.reason" && ct_str(told[0], "stillfail.reason") == "stale_export", "stale_export")
+  debug_assert(base_codec::json_get(told[0], "alwaysKeep") is Some(Bool(true)) && base_codec::json_get(told[0], "failed") is Some(Bool(true)), "always kept, failed")
+  debug_assert(base_codec::json_get(told[0], "slowMs").is_none(), "no slowMs when always kept")
+  replica_level_s3_failed(trace, 10L, 20L, "ENOENT: no such file or directory", "error")
+  debug_assert(ct_str(told[1], "error.type") == "enoent", "s3 no such is enoent")
+  replica_level_s3_failed(trace, 10L, 20L, "request timeout", "error")
+  debug_assert(ct_str(told[2], "stillfail.reason") == "error" && ct_str(told[2], "error.type") == "network", "s3 timeout is network")
+  replica_level_s3_failed(trace, 10L, 20L, "old?", "old")
+  debug_assert(ct_str(told[3], "stillfail.reason") == "error" && ct_str(told[3], "error.type") == "other", "s3 never says old")
+  replica_level_station_ok(None, 0L, 1L, 3)
+  debug_assert(told.length() == 4, "no sink: nothing")
+}
