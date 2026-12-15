@@ -3,6 +3,7 @@
 // `client/core-ts/src/composer.ts`.
 
 import "base_codec"
+import "effect"
 import "protocol"
 
 /// Encoding version for serialized-form drafts (`[title](chat_link)` inline, never expanded via legacy title->link table).
@@ -77,6 +78,7 @@ pub fn ComposerManager::text_checked(
   if_draft_id : Option[String] = None,
   if_content_rev : Option[Int] = None,
   if_legacy : Bool = false,
+  soon : Option[effect::Runtime] = None,
 ) -> Result[(Int, String, Int, Int), protocol::CoreError] {
   let keys = self.alias_keys(key)
   let canon = keys[0]
@@ -125,7 +127,7 @@ pub fn ComposerManager::text_checked(
   }
   s.text = text
   s.encoding = next_enc
-  let ver = self.changed(key, s, count=false)
+  let ver = self.changed(key, s, count=false, soon=soon)
   Ok((ver, self.ensure_id(s), s.content_rev, s.encoding))
 }
 
