@@ -172,7 +172,7 @@ fn ClientCore::lock_live_shown(self : ClientCore, ws : String) -> Unit {
     }
     self.read_seen_k(ws, fn(_ : Option[Array[base_codec::Json]]) -> Unit { () })
     // (and, of an owner or admin, the newcomers waiting to be let in: `cc_lock_newcomers.pion`)
-    self.newcomers_read(ws)
+    self.newcomers_read(ws, again_if_busy=false)
   })
 }
 

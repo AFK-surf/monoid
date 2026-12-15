@@ -211,6 +211,35 @@ fn ClientCore::pair_read_lock_k(self : ClientCore, sub : String, ws : String, k 
     self.read_lock_k(ws, fn(_ : LockReadOut) -> Unit { done() })
     return
   }
+  // (the cloud's chain pulled as it told of it, out now: read again only where what it brought is still behind the view)
+  if self.lock_writes.ws_pull_waiters.get(ws).is_some() {
+    let f = self.lock_read_fence(ws)
+    self.after_ws_pull(ws, fn(brought : Bool) -> Unit {
+      // (the account, its access or the workspace gone meanwhile: nothing read for it)
+      if !self.lock_read_stands(f) || sub != self.membership.effective_sub() {
+        done()
+        return
+      }
+      // (a moved chain the pull held: read as the stations hold it, as after a read of the cloud)
+      if self.moved_held(ws).is_some() {
+        self.pair_after(LOCK_ASKED_MS, "pair lock read", done)
+        self.read_lock_k(ws, fn(_ : LockReadOut) -> Unit { done() })
+        return
+      }
+      // (a pull that brought nothing is no read of the cloud: read it here)
+      if !brought || self.lock_cloud_ahead(ws) {
+        self.pair_read_lock_cloud_k(sub, ws, epoch, done)
+      } else {
+        done()
+      }
+    })
+    return
+  }
+  self.pair_read_lock_cloud_k(sub, ws, epoch, done)
+}
+
+/// `pair_read_lock_k`'s read of the cloud.
+fn ClientCore::pair_read_lock_cloud_k(self : ClientCore, sub : String, ws : String, epoch : Int64, done : () -> Unit) -> Unit {
   self.cloud_lock_req_k(sub, "GET", workspace_lock_path(ws), None, LOCK_ASKED_MS, fn() -> Bool { self.account_epoch == epoch }, fn(step : CloudLockStep) -> Unit {
     if self.account_epoch != epoch || sub != self.membership.effective_sub() || !self.can_read_workspace(ws) {
       done()
