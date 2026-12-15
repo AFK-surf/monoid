@@ -415,13 +415,25 @@ fn dock_side_at(bar : Bool, peek : Bool, s : Double, col : Double, top : Double,
 /// The block's line as a node in `n` (as large as what holds the block, over it), where `at` says the block is: drawn
 /// after all the block holds, its rail and its sidebar (side_node), as an old view's
 /// box's border is drawn over what it holds; the block's own box draws none (dock).
+/// In `glass_solid` / Comma look while the folded drawer peeks (`at().glass > 0.001`), this overlay also draws the
+/// drawer's solid hairline border so `side_node`'s opaque top/foot bands never paint over it.
 fn dock_edge_node(n : view::View, at : () -> SideAt) -> Unit {
   n.box(fn(e) {
     e
     .width(.By(fn() { Some(at().block.2) }), loc="src/sfdesk/frame.pion@stillfail")
     .height(.By(fn() { Some(at().block.3) }), loc="src/sfdesk/frame.pion@stillfail")
     .offset(.By(fn() { (at().block.0, at().block.1) }), loc="src/sfdesk/frame.pion@stillfail")
-    .edge(.By(fn() { at().edge }), loc="src/sfdesk/frame.pion@stillfail")
+    .edge(.By(fn() {
+      let a = at()
+      let (w, c) = a.edge
+      if (w > 0.0 && (c & 0xFFL) != 0L) || a.glass <= 0.001 || !e.glass_solid() {
+        (w, c)
+      } else {
+        let k = a.glass
+        let ec = sf::panel_edge()
+        (sf::surface_edge_w(), if k >= 0.999 { ec } else { sf::alpha(ec, k) })
+      }
+    }), loc="src/sfdesk/frame.pion@stillfail")
     |> ignore
     dock_round_node(e, at)
   }, loc="src/sfdesk/frame.pion@stillfail")
@@ -466,7 +478,7 @@ fn dock_node(n : view::View, at : () -> SideAt, rail : (view::View) -> Unit, gro
             }
           }), loc="src/sfdesk/frame.pion@stillfail")
           |> ignore
-          sf::drawer_surface_decorate(g, strength=peek_glass, solid=closed_ground, clips=false) |> ignore
+          sf::drawer_surface_decorate(g, strength=peek_glass, solid=closed_ground, clips=false, with_edge=false) |> ignore
         }
       }
       dock_round_node(g, at)

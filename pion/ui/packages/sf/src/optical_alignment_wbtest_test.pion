@@ -80,7 +80,7 @@ test "optical: a count's figures in the middle of its mark both ways, every tone
   for i, v in nodes {
     let (ex, ey) = ink_off(t, v)
     let (_, _, _, h) = v.rect()
-    if !(h == 16.0) { panic("mark \{i}: \{h} high") }
+    if !(h == 12.0) { panic("mark \{i}: \{h} high") }
     if !(ex.abs() <= half_px && ey.abs() <= half_px) { panic("mark \{i} (\{counts[i % 3]}): ink off its middle by \{ex}, \{ey}") }
   }
   t.dispose()
@@ -143,7 +143,7 @@ test "optical: one line in a button, a filter, a chip, a tag and a count in a li
 }
 
 ///|
-test "optical: a mark's words held by their 16 high mark at any size of words, trimmed to their cap height or not" {
+test "optical: a mark's words held by their 12 high mark at any size of words, trimmed to their cap height or not" {
   for font in [1.0, 1.3] {
     let trimmed : Array[view::View] = []
     let (t, nodes) = optical_case(fn(r, nodes) {
@@ -167,15 +167,15 @@ test "optical: a mark's words held by their 16 high mark at any size of words, t
     for i, v in nodes {
       let (_, _, _, h) = v.rect()
       let (ex, ey) = ink_off(t, v)
-      if !(h == 16.0) { panic("font \{font}: mark \{i}: \{h} high") }
+      if !(h == 12.0) { panic("font \{font}: mark \{i}: \{h} high") }
       if !(ex.abs() <= half_px && ey.abs() <= half_px) { panic("font \{font}: mark \{i}: ink off its middle by \{ex}, \{ey}") }
     }
     for k in 0..<(trimmed.length() / 2) {
       let (_, _, _, mh) = trimmed[2 * k].rect()
       let w = trimmed[2 * k + 1]
       let (_, _, _, h) = w.rect()
-      // (trimmed: as tall as its cap height, well under its line, its mark still 16 high)
-      if !(mh == 16.0 && w.words_trim_now() && h < 11.0) { panic("font \{font}: trimmed \{k}: words \{h} high in a mark \{mh} high") }
+      // (trimmed: as tall as its cap height, well under its line, its mark still 12 high)
+      if !(mh == 12.0 && w.words_trim_now() && h < 9.0) { panic("font \{font}: trimmed \{k}: words \{h} high in a mark \{mh} high") }
     }
     t.dispose()
   }

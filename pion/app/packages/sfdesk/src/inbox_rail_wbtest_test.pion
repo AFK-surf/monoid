@@ -129,10 +129,10 @@ test "inbox rail: count badge outward offset stays within rail clearance and clo
         }
         if bar {
           let bar_r = sf::closed_bar_of(rail_closed_ground_in).radius(roots)
-          // Badge center is (16 - out) inward from the closed bar's top-right corner along each axis.
-          let d = bar_r - (rail_closed_ground_in + 10.0 - out)
+          // Badge center is (14 - out) inward from the closed bar's top-right corner along each axis (12pt badge + 2pt ring).
+          let d = bar_r - (rail_closed_ground_in + 8.0 - out)
           if d > 0.0 {
-            let outer = d * 1.4142135623730951 + 8.0
+            let outer = d * 1.4142135623730951 + 6.0
             if outer > bar_r - 0.99 {
               panic("comma=\{comma} corner=\{dmath::format_double_shortest(corner)}: closed bar badge outer=\{dmath::format_double_shortest(outer)} encroaches bar_r=\{dmath::format_double_shortest(bar_r)}")
             }
@@ -141,5 +141,92 @@ test "inbox rail: count badge outward offset stays within rail clearance and clo
       }
       sf::set_comma_look(false)
     }
+  }
+}
+
+///|
+test "inbox rail: count badge renders 99+ untruncated inside 30pt rail square" {
+  let t = ui::Tester::tree(fn(root) {
+    sf::set_comma_look(true)
+    root.box(fn(sq) {
+      sf::style_node(sq, fn() { rail_sq() }, loc="src/sfdesk/inbox_rail_wbtest_test.pion@stillfail")
+      let at = fn() { RailAt::{ bar: false, w: rail_closed_w, pl: rail_closed_pad, pt: rail_closed_pad, pb: rail_closed_pad, top: 0.0, under: sf::theme().p.sidebar, mark: 1.0 } }
+      rail_count_hung_node(sq, at, fn() { "wait" }, fn() { 120 })
+    }, loc="src/sfdesk/inbox_rail_wbtest_test.pion@stillfail")
+    |> ignore
+  }, w=400.0, h=200.0, platform=0)
+  t.draw()
+  let said = collections::arr_map(t.words(), fn(w) { w.0 })
+  sf::set_comma_look(false)
+  if !said.contains("99+") { panic("expected untruncated 99+ in rail_count_hung_node, got: " + said.join(", ")) }
+  if !(t.fixed_outgrown() == []) { panic("outgrown: " + t.fixed_outgrown().join(" | ")) }
+}
+
+///|
+test "dock_edge_node draws peeking solid border above side_node band in glass_solid mode" {
+  let peek_at = fn() {
+    SideAt::{
+      box: (48.0, 48.0, 240.0, 746.0),
+      laid_w: 240.0,
+      rail_w: 42.0,
+      block: (6.0, 48.0, 282.0, 746.0),
+      ground: 0xFFFFFFFFL,
+      shadow: (0.0, 0.0, 0L),
+      links: None,
+      round: 14.0,
+      edge: (dock_line, 0L),
+      shown: true,
+      brand: 0.0,
+      band: 1.0,
+      list_brand: 0.0,
+      list_band: 1.0,
+      bar: true,
+      tape: false,
+      glass: 1.0,
+      seen: 1.0,
+    }
+  }
+  ui::set_glass_solid(Some(true))
+  let t = ui::Tester::tree(fn(root) {
+    root.box(fn(b) {
+      b.over(.Is(true), loc="src/sfdesk/inbox_rail_wbtest_test.pion@stillfail") |> ignore
+      dock_node(b, peek_at, fn(_) { () })
+    }, loc="src/sfdesk/inbox_rail_wbtest_test.pion@stillfail")
+    |> ignore
+    // Simulated opaque side_node top band at (48, 48, 240, 44) painted between dock_node and dock_edge_node.
+    root.box(fn(side_band) {
+      side_band
+      .over(.Is(true), loc="src/sfdesk/inbox_rail_wbtest_test.pion@stillfail")
+      .width(.Is(Some(240.0)), loc="src/sfdesk/inbox_rail_wbtest_test.pion@stillfail")
+      .height(.Is(Some(44.0)), loc="src/sfdesk/inbox_rail_wbtest_test.pion@stillfail")
+      .offset(.Is((48.0, 48.0)), loc="src/sfdesk/inbox_rail_wbtest_test.pion@stillfail")
+      .ground(.Is(0xFFFFFFFFL), loc="src/sfdesk/inbox_rail_wbtest_test.pion@stillfail")
+      |> ignore
+    }, loc="src/sfdesk/inbox_rail_wbtest_test.pion@stillfail")
+    |> ignore
+    root.box(fn(line) {
+      line.over(.Is(true), loc="src/sfdesk/inbox_rail_wbtest_test.pion@stillfail") |> ignore
+      dock_edge_node(line, peek_at)
+    }, loc="src/sfdesk/inbox_rail_wbtest_test.pion@stillfail")
+    |> ignore
+  }, w=1280.0, h=800.0, platform=0)
+  t.draw()
+  let insts = t.drawn_instances()
+  let mut band_idx = -1
+  let edge_indices : Array[Int] = []
+  for i, a in insts {
+    if a.length() > 15 && a[5] == 0.0 {
+      if (a[0] - 48.0).abs() < 0.5 && (a[1] - 48.0).abs() < 0.5 && (a[2] - 240.0).abs() < 0.5 && (a[3] - 44.0).abs() < 0.5 {
+        band_idx = i
+      }
+      if a[6] > 0.0 && a[15] > 0.05 && (a[0] - 6.0).abs() < 0.5 && (a[1] - 48.0).abs() < 0.5 && (a[2] - 282.0).abs() < 0.5 {
+        edge_indices.push(i)
+      }
+    }
+  }
+  ui::set_glass_solid(Option::None)
+  if !(band_idx >= 0) { panic("missing opaque side_band fill instance") }
+  if !(edge_indices.length() == 1 && edge_indices[0] > band_idx) {
+    panic("expected single dock solid border drawn after side_band (band_idx=\{band_idx}, edges=\{edge_indices.length()})")
   }
 }
