@@ -1132,3 +1132,32 @@ test "in Comma's look on Windows' tape the window's buttons keep their room at t
   }
   if fails.length() > 0 { panic("comma tape window keys: " + fails.join("; ")) }
 }
+
+///|
+test "in Comma's look the side panel's first tab stands as far in from the panel's line as from the bar's top" {
+  let fails : Array[String] = []
+  for pf in [0, 3] {
+    new_run()
+    let kept : Array[sfbase::Source] = []
+    let made = fn() -> sfbase::Source {
+      if kept.length() == 0 { kept.push(fixture_app("chat-jobs-side")) }
+      kept[0]
+    }
+    let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=800.0, platform=pf, window_corner=if pf == 0 { 16.0 } else { 8.0 }, window_inset=true, corners_held=false, env=[("MBUI_LOOK", "comma")], loc="src/sfapp/window_keys_wbtest_test.pion:1100@stillfail")
+    t.run_for(3000.0)
+    if !sf::comma_look_now() { fails.push("pf \{pf}: not in Comma's look") }
+    let boxes = t.boxes_held()
+    let tabs = collections::arr_filter(boxes, fn(b) { b.kind != "text" && b.y < sf::wide_bar_h() && b.h == sf::side_tab_side && b.radius == sf::comma_tab_corner && b.x > 600.0 })
+    let lines = collections::arr_filter(boxes, fn(b) { b.kind != "text" && b.w == sf::hairline_h && b.h >= 700.0 && b.y <= 0.5 && b.x > 600.0 })
+    if tabs.length() == 0 || lines.length() == 0 {
+      fails.push("pf \{pf}: tab \{tabs.length()}, panel line \{lines.length()}")
+    } else {
+      let tab = tabs[0]
+      let line = lines[0]
+      let side = tab.x - (line.x + line.w)
+      if (side - tab.y).abs() > 0.01 { fails.push("pf \{pf}: in from the line \{side}, from the top \{tab.y}") }
+    }
+    sf::set_comma_look(false)
+  }
+  if fails.length() > 0 { panic("comma panel tab: " + fails.join("; ")) }
+}
