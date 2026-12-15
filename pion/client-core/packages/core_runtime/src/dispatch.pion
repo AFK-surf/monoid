@@ -181,7 +181,7 @@ fn prefs_follower_needed(
       match follower {
         // Keep both inputs of the TypeScript list selector (archiveHintIn and goneIn).
         "chats" => json_has_any_key(patch, ["archiveHint", "failsGone"])
-        "workspaceMarks" => json_has_any_key(patch, ["badge", "badgeKinds", "failsGone", "openChat", "lastChat"])
+        "workspaceMarks" => json_has_any_key(patch, ["badge", "badgeKinds", "experimental", "failsGone", "openChat", "lastChat"])
         "longJobs" => json_has_any_key(patch, ["jobsSeen", "badgeKinds", "badge"])
         "filesTabs" => json_has_any_key(patch, ["filesTabs"])
         "driveBrowse" => json_has_any_key(patch, ["driveViews"])

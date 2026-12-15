@@ -467,7 +467,12 @@ fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : Strin
     self.local_outbox.discard_message(self.rt, station, thread, entry)
   }
   match res {
-    Ok(_) => Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+    Ok(_) => {
+      if retry {
+        self.inbox_auto_keep_chat(station, thread, only_if_marked=true)
+      }
+      Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+    }
     Err(code) =>
     if code.starts_with(OUTBOX_STORAGE) {
       // (what it changes could not be kept: said as it is, nothing changed)
@@ -569,14 +574,16 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
     restore=self.local_outbox.restore_target(station, Some(th), None),
     on_kept=fn() -> Unit { self.start_send_trace(station, ck, Some(th), None) },
   ) {
-    sql::SqlResult::Ok(_) =>
-    Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
-      ("station", base_codec::json_str(station)),
-      ("queued", base_codec::json_bool(true)),
-      ("thread", base_codec::json_int(th)),
-      ("seq", base_codec::json_int(seq)),
-      ("clientKey", base_codec::json_str(ck)),
-    ]), None))
+    sql::SqlResult::Ok(_) => {
+      self.inbox_auto_keep_chat(station, th, seq=Some(seq.to_int64()))
+      Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
+        ("station", base_codec::json_str(station)),
+        ("queued", base_codec::json_bool(true)),
+        ("thread", base_codec::json_int(th)),
+        ("seq", base_codec::json_int(seq)),
+        ("clientKey", base_codec::json_str(ck)),
+      ]), None))
+    }
     sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }

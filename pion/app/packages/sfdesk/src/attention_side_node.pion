@@ -187,7 +187,7 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
     let items_c = signals::computed(fn(_) { collections::arr_map(flat_c.get().0, fn(x) { (x.0, x.2) }) }, loc="src/sfdesk/attention_side_node.pion@stillfail")
     let unread = fn() { attention_unread_in(flat_c.get().0) }
     let read = fn() { attention_read_in(flat_c.get().0) }
-    attention_head_node(q, src, w, tips, unread, read)
+    attention_head_node(q, src, w, tips, at, unread, read)
     // the list: one stream, newest first, straight to the bottom with 12pt breathing room
     let lines = fn() -> Array[PlaceLine] {
       let out : Array[PlaceLine] = []
@@ -383,9 +383,16 @@ fn attention_empty_words() -> String {
 ///|
 /// Compact single-row desktop header: `收件箱` title + right icons (filter, read-all, clear-read, settings), the filters
 /// in effect as pills under it (0px while unfiltered).
-fn attention_head_node(q : view::View, src : sfbase::Source, w : sfbase::Workspace, tips : sf::TipLayer, unread : () -> Array[codec::Json], read : () -> Array[codec::Json]) -> Unit {
+fn attention_head_node(q : view::View, src : sfbase::Source, w : sfbase::Workspace, tips : sf::TipLayer, at : () -> SideAt, unread : () -> Array[codec::Json], read : () -> Array[codec::Json]) -> Unit {
+  let band_at = fn() { side_band_at(at(), false) }
   q.box(fn(head) {
-    sf::style_node(head, fn() { att_side_head() }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+    sf::style_node(head, fn() {
+      let a = band_at()
+      let pt = band_between(8.0, filter_bar_in, at=a)
+      let pb = band_between(4.0, 4.0 + (8.0 - filter_bar_in), at=a)
+      let pr = band_between(9.0, filter_bar_in, at=a)
+      att_side_head().then(ui::style(pr=sf::room_of(pr), pt=sf::room_of(pt), pb=sf::room_of(pb)))
+    }, loc="src/sfdesk/attention_side_node.pion@stillfail")
     head.margin(.Is((side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
     head.box(fn(top) {
       sf::style_node(top, fn() { att_side_top() }, loc="src/sfdesk/attention_side_node.pion@stillfail")
@@ -419,7 +426,13 @@ fn attention_head_node(q : view::View, src : sfbase::Source, w : sfbase::Workspa
           }, tips=tips, size=28.0, icon_size=15.0, loc="src/sfdesk/attention_side_node.pion@stillfail")
           |> ignore
         }, loc="src/sfdesk/attention_side_node.pion@stillfail")
-        sf::icon_button_node(keys, "settings", fn() { sf::t("web-main.attention.settings") }, fn() { open_settings_at(settings::Route::Notifications) }, tips=tips, size=28.0, icon_size=15.0, loc="src/sfdesk/attention_side_node.pion@stillfail")
+        sf::icon_button_node(keys, "settings", fn() { sf::t("web-main.attention.settings") }, fn() { open_settings_at(settings::Route::Notifications) }, tips=tips, size=28.0, icon_size=15.0, linked=fn() {
+          if band_at().in_bar {
+            Some(filter_bar_link())
+          } else {
+            Option::None
+          }
+        }, loc="src/sfdesk/attention_side_node.pion@stillfail")
         |> ignore
       }, loc="src/sfdesk/attention_side_node.pion@stillfail")
       |> ignore

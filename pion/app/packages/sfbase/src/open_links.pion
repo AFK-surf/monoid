@@ -232,6 +232,20 @@ pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
   let notice = match notice { Some(x) => x, None => false }
 
   let at = match at { Some(_) => at; Option::None => t.message }
+  // Opening a chat from a notification keeps it in the Notification Center when `inbox` is ON,
+  // even if another device already marked it read before this click.
+  if notice && t.workspace != "" && t.station != "" && t.service == "" && target_chat(t) is Some(r) &&
+  signals::untracked(fn() { inbox_on(src) }) {
+    let pairs : Array[(String, codec::Json)] = [
+      ("workspace", codec::Json::String(t.workspace)),
+      ("key", codec::Json::String("chat:" + r.station + "/" + r.session)),
+    ]
+    match at {
+      Some(seq) if seq >= 0.0 => pairs.push(("seq", codec::Json::Number(seq.floor(), Option::None)))
+      _ => ()
+    }
+    (src.call)("inbox.keep", codec::Json::Object(collections::ordered_map_from_array(pairs)), answer_unread)
+  }
   // Open before any shell records history, changes workspace or brings its window forward.
   if notice && outside && t.workspace != "" && t.station != "" && t.service == "" &&
   notice_windows_here() && target_chat(t) is Some(r) {

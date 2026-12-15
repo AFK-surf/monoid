@@ -714,9 +714,12 @@ fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : co
       let items = signals::untracked(fn() { attention_items_of(src, w, ws) })
       for it in items {
         let c = attention_chat(it)
-        if c.station == stop.chat.station && c.session == stop.chat.session && settings::text(Some(it), "kind") == "done" && !attention_read_kept(it) {
-          attention_keep(src, it, false)
-          return
+        if c.station == stop.chat.station && c.session == stop.chat.session && !attention_read_kept(it) {
+          let k = settings::text(Some(it), "kind")
+          if k == "done" || k == "wait" || k == "alert" {
+            attention_keep(src, it, false)
+            return
+          }
         }
       }
     })
@@ -1691,8 +1694,11 @@ fn attention_page_row_node(b : view::View, src : sfbase::Source, w : sfbase::Wor
           x.0 == ws_id && !attention_is_system(x.2)
         }), fn(x) { x.2 })
         // (an unread chat opened from the inbox, which reads it: kept there read first, where it is)
-        if sfbase::inbox_on(src) && settings::text(Some(it), "kind") == "done" && !attention_read_kept(it) {
-          attention_keep(src, it, false)
+        if sfbase::inbox_on(src) && !attention_read_kept(it) {
+          let k = settings::text(Some(it), "kind")
+          if k == "done" || k == "wait" || k == "alert" {
+            attention_keep(src, it, false)
+          }
         }
         attention_go(src, w, ws_id, it, fn() { }, stops=attention_stops(tab_items), over=true)
       })
