@@ -1099,6 +1099,9 @@ pub struct ChatView {
   pub offline : Bool
   pub offline_note : Option[String]
   pub updating : Bool
+  /// Why its station is taken for down, as the device can tell (the core's `link.cause`): `network` (this device off
+  /// the network), `unreached`, `station`, `lock`, `updating`; none while it is not down, or from a core before it.
+  pub link_cause : Option[String]
   pub moving : Option[ChatMoving]
   pub move_failed : Option[(String, String, String, Double)]
   pub cache_cold : Option[(String, String, String, Bool)]
@@ -1258,6 +1261,7 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
     offline: settings::flag(s, "offline"),
     offline_note: settings::opt_text(s, "offlineNote"),
     updating: settings::flag(s, "updating"),
+    link_cause: settings::opt_text(settings::field(s, "link"), "cause"),
     moving: chat_moving_of(settings::field(s, "moving")),
     move_failed: match settings::field(s, "moveFailed") {
       mf if (match mf { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::text(mf, "to"), settings::text(mf, "toName"), settings::text(mf, "error"), settings::number(mf, "at")))

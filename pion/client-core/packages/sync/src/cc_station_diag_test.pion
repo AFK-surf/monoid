@@ -106,7 +106,7 @@ test "stationDiag: nothing of a station once its workspace or the account goes, 
   sdg_must(base_codec::json_stringify(gated).contains("unauthenticated"), "refused: " + base_codec::json_stringify(gated))
 }
 
-test "stationDiag: opening again after it was down stays down; opening first, or after it was up, is not down" {
+test "stationDiag: opening again after it was down stays down; opening first, or after it was up or stopped while up, is not down" {
   let rt = effect::Runtime::new()
   let st = HeldStation::new()
   let core = sdg_core(rt, st)
@@ -124,6 +124,11 @@ test "stationDiag: opening again after it was down stays down; opening first, or
   core.note_station_link(at, ConnectionState::Connected)
   core.note_station_link(at, ConnectionState::Connecting)
   sdg_must(sdg_text(sdg_value(core, 5), "cause") == "silent", "opening after it was up: not down")
+  // (stopped while up, a workspace switched from: opened again as it is switched back to, not down)
+  core.note_station_link(at, ConnectionState::Connected)
+  core.note_station_link(at, ConnectionState::Disconnected("stopped"))
+  core.note_station_link(at, ConnectionState::Connecting)
+  sdg_must(sdg_text(sdg_value(core, 7), "cause") == "silent", "opening after it was stopped while up: not down")
 }
 
 test "stationDiag: what is kept of a workspace's stations let go of with it, listed or not" {

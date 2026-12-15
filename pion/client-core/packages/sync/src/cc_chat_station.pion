@@ -325,7 +325,8 @@ fn ClientCore::with_chat_station(
   out
 }
 
-/// A link as `Link`'s shape sends it (`conform.ts`): `state`, `message` where said, `retrying` where so.
+/// A link as `Link`'s shape sends it (`conform.ts`): `state`, `message` where said, `retrying` where so, `old` and why it
+/// is down (`cause`, the page's way to tell this device off the network from the station not reached) where said.
 fn link_shaped(link : base_codec::Json) -> base_codec::Json {
   let fs : Array[(String, base_codec::Json)] = [("state", base_codec::json_str(cj_string(link, "state").unwrap_or("connecting")))]
   match cj_string(link, "message") {
@@ -337,6 +338,10 @@ fn link_shaped(link : base_codec::Json) -> base_codec::Json {
   }
   match cj_string(link, "old") {
     Some(o) => fs.push(("old", base_codec::json_str(o)))
+    None => ()
+  }
+  match cj_string(link, "cause") {
+    Some(c) => fs.push(("cause", base_codec::json_str(c)))
     None => ()
   }
   base_codec::json_obj(fs)

@@ -253,9 +253,10 @@ pub fn ClientCore::set_viewer(
 /// `workspace.json` (`list_workspace_stations`) and merging live `station(addr, "overview")`
 /// fields without leaking `self.station` across workspace boundaries.
 /// Enforces the single unified `MembershipAuthority` O(1) read gate.
-/// A station whose stream said its link (`note_station_link`) is as `views.ts` `rowWords` makes it of that: taken for
-/// up while not `down`, down in words as it says why, coming back or tried again. Else `is_online`, where the host
-/// knows its links to the stations, says which are online: a station's `online`, its offline words
+/// A station whose link this core keeps (`note_station_link`: as its stream said it, else as its states made it) is as
+/// `views.ts` `rowWords` makes it of that: taken for up while not `down` (one being opened too), down in words as it
+/// says why, coming back or tried again. Else `is_online`, where the host knows its links to the stations, says which
+/// are online: a station's `online`, its offline words
 /// (`core-views.station.offline`) and `reconnecting_text` (none) are then the link's, never what an overview document
 /// kept of them. `lang`, where given, is the language those words are said in (the asking
 /// `TopicHost`'s), else the core's.
@@ -271,11 +272,12 @@ pub fn ClientCore::station_briefs_for_scope(
     Some(l) => l
     None => self.lang
   }
-  // A brief's link state: as the host's link says where it knows it, else as kept.
-  // (where the station's stream said its link, as `views.ts` `rowWords` makes it of it: taken for up while not
-  // `down`, down in words as it says why, coming back or tried again)
+  // A brief's link state: as kept where this core keeps its link, else as the host's link says.
+  // (as `views.ts` `rowWords` makes it of it: taken for up while not `down`, down in words as it says why, coming back
+  // or tried again)
   let link_state = fn(addr : String, name : String) -> (Bool, Option[String], Option[String]) {
-    match self.station_link_json(addr) {
+    // (before its stream said anything, as its states made it, where it has any: one being opened is not down)
+    match self.station_link_json(addr, untold=true) {
       Some(link) => {
         let on = !self.station_down(addr)
         let w = views::row_words(on, name, link, said_in)
@@ -287,16 +289,8 @@ pub fn ClientCore::station_briefs_for_scope(
           let on = f(addr)
           (on, if on { None } else { Some(i18n::tr(said_in, "core-views.station.offline", [("name", name)])) }, None)
         }
-        // (as the host's link says it where the stream said nothing yet; none known: `connecting`, taken for up as
-        // `views.ts` `stationOnline` takes it)
-        None => match self.station_link_json(addr, untold=true) {
-          Some(link) => {
-            let on = !self.station_down(addr)
-            let w = views::row_words(on, name, link, said_in)
-            (on, w.offline, w.reconnecting)
-          }
-          None => (true, None, None)
-        }
+        // (none known: `connecting`, taken for up as `views.ts` `stationOnline` takes it)
+        None => (true, None, None)
       }
     }
   }

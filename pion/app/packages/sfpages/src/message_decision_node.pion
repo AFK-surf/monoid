@@ -144,6 +144,9 @@ fn decision_shut(here : MessageNodeHere) -> String {
     sf::t("web-main.decisions.shutArchived")
   } else if view.updating {
     sf::t("web-main.decisions.shutUpdating")
+  } else if view.offline && sfbase::chat_away_network(view) {
+    // (this device off the network, not the station: said as the chat's foot says it)
+    sf::t("web-main.decisions.shutNetwork")
   } else if view.offline {
     sf::t("web-main.decisions.shutOffline")
   } else {

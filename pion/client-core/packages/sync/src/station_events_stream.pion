@@ -1354,7 +1354,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         if self.woke.sql_failed_in_stream {
           self.woke.sql_failed_in_stream = false
           self.clear_handover()
-          self.link.ended(opened_box[0], false, false, ended_err[0])
+          self.link.ended(opened_box[0], false, false, ended_err[0], cloud_offline=self.woke.cloud_offline)
           self.schedule_sql_replay_k(rt, k)
           return
         }
@@ -1409,7 +1409,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           // where it is opened again at once after a wake, `{ again: true }` before `misses++` and `setLink`;
           // a fast `authGen` rotation reopens immediately without flickering `reconnecting`)
           if (opened_box[0] && !auth_fast) || (!opened_box[0] && !again) {
-            self.link.ended(opened_box[0], ended[0] == ENDED_IDLE || post_freeze_idle, replaced, ended_err[0])
+            self.link.ended(opened_box[0], ended[0] == ENDED_IDLE || post_freeze_idle, replaced, ended_err[0], cloud_offline=self.woke.cloud_offline)
             if !opened_box[0] && self.is_recording() {
               let misses = self.attempts
               let cloud = if self.cloud_is_down() { "down" } else { "up" }
@@ -1452,7 +1452,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         if !opened_box[0] {
           self.attempts += 1
         }
-        self.link.ended(opened_box[0], false, false, ended_err[0])
+        self.link.ended(opened_box[0], false, false, ended_err[0], cloud_offline=self.woke.cloud_offline)
         self.schedule_reconnect_k(rt, began, k)
       }
     }

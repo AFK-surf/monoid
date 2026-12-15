@@ -32,6 +32,8 @@ fn mrt_shown(now : Array[Int64]) -> (effect::Runtime, ClientCore) {
     misses: 3,
     retry_at: None,
     down_at: Some(rt.now()),
+    let_go: false,
+    net_only: false,
   })
   core.keep_time()
   for id in [1, 2] {

@@ -126,6 +126,22 @@ pub fn StationEvents::is_cloud_offline(self : StationEvents) -> Bool {
   self.woke.cloud_offline
 }
 
+/// The device on the network again, for a link found down only while it was off it (`ClientCore`'s `net_only`): no
+/// word of the station's own that it is down, so its tries are a grace of their own, as a link never found down has
+/// (`LINK_MISSES`), at the short backoff from its first (`attempts` from none, not `OFFLINE_RETRY_MS` the misses while
+/// off it came to) and at once (its wait woken). None where its stream is let go of or held for admission, refused for
+/// a lock, answered no, up, has said nothing, is said offline by the cloud or is costly to open again: `false`, and
+/// nothing changed.
+pub fn StationEvents::note_network_back(self : StationEvents) -> Bool {
+  if self.stopped || self.paused_for_admission || self.link.lock || self.link.state == "error" || self.link.state == "online" || !self.link.said || self.woke.cloud_offline || self.woke.costly_streak > 1 {
+    return false
+  }
+  self.link.network_back()
+  self.attempts = 0
+  self.wake_back_wait()
+  true
+}
+
 /// Notify that the cloud `/v1/events` socket reconnected (`link.ts` `noteCloudBack`).
 pub fn StationEvents::note_cloud_reconnected(self : StationEvents) -> Unit {
   self.wake_back_wait()
