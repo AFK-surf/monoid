@@ -457,6 +457,8 @@ struct ProfileRowsKept {
   shaped_rows : Map[String, (Array[String], base_codec::Json)]
   /// The workspace's `authGen` it was made under: what it shaped is carried to the next made only under the same.
   auth : Int
+  /// The stations its accounts' members name, each once in the order they name them (`listed_stations`), made once.
+  mut named : Option[Array[String]]
 }
 
 fn ClientCore::profile_rows_db_gen(self : ClientCore) -> (Int64, Int64, Int64, Int64) {
@@ -748,6 +750,7 @@ fn ClientCore::profile_rows_cached(
       None => Map::new()
     },
     auth,
+    named: None,
   }
   if edits_empty {
     if cache.length() >= 8 && cache.get(ws).is_none() {
@@ -1119,37 +1122,58 @@ fn ClientCore::evaluate_profiles_overview_topic(self : ClientCore, id : Int64, t
   }
   // (the accounts as the list makes them of the rows each station's part keeps, `workspaceProfiles`, of the stations
   // the workspace says and whether each is up: none while they are not read; every workspace's, where none is named)
-  let items = if ws_scope.length() == 0 {
+  // (and the stations their members name: made once of the list kept, as long as it stands)
+  let (items, stations) = if ws_scope.length() == 0 {
     let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated()
     match self.profile_items(ws_scope, scope_ok) {
-      sql::SqlResult::Ok(xs) => xs
+      sql::SqlResult::Ok(xs) => (xs, listed_stations(xs))
       sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
     }
   } else {
     match self.page_stations(id, ws_scope) {
       Ok(infos) =>
       match self.profile_rows_cached(self.profiles_overview_rows_memo, ws_scope, infos, true) {
-        Ok(kept) => present::cj_arr(kept.listed, "items")
+        Ok(kept) => {
+          let xs = present::cj_arr(kept.listed, "items")
+          let named = match kept.named {
+            Some(st) => st
+            None => {
+              let st = listed_stations(xs)
+              kept.named = Some(st)
+              st
+            }
+          }
+          (xs, named)
+        }
         Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e }))
       }
-      Err(_) => []
+      Err(_) => ([], [])
     }
   }
   // (made again as the workspace's stations are said again, `views.ts` `profilesOverview`'s `#stationsOr`)
   let said = base_codec::json_stringify(self.workspace_doc_json(ws_scope))
   // (what is kept of every station's pace that none is held of yet, read at once: `pace_preload`)
-  let stations : Array[String] = []
+  self.pace_preload(ws_scope, stations)
+  let pools = self.profiles_overview.project(ws_scope, items, fn(st : String) -> base_codec::Json { self.profile_pace_for_read(st) }, self.choose_now(), self.utc_offset_min, said=said)
+  Some(protocol::CoreEvent::Value(id, present::as_shaped("ProfilesOverviewView", pools), None))
+}
+
+/// The stations the accounts' members name, each once, in the order they name them.
+fn listed_stations(items : Array[base_codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  let named : Map[String, Bool] = Map::new()
   for item in items {
     for m in present::cj_arr(item, "members") {
       match present::cj_string(m, "station") {
-        Some(st) if !stations.contains(st) => stations.push(st)
+        Some(st) if !named.contains(st) => {
+          named.set(st, true)
+          out.push(st)
+        }
         _ => ()
       }
     }
   }
-  self.pace_preload(ws_scope, stations)
-  let pools = self.profiles_overview.project(ws_scope, items, fn(st : String) -> base_codec::Json { self.profile_pace_for_read(st) }, self.choose_now(), self.utc_offset_min, said=said)
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("ProfilesOverviewView", pools), None))
+  out
 }
 
 /// The `modelCache` topic (`views.ts`' `modelCache`, `present`'s `model_caches`): of the last hours each station of the

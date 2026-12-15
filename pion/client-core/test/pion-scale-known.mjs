@@ -18,8 +18,8 @@ export const KNOWN_RUN = {
   "fleet | stations | 27b20984e9467050 | calls": 15,
   "fleet | stations | 483854e5a678ceb7 | calls": 12,
   "fleet | stations | 7a00ead359814dd8 | calls": 15,
-  "fleet | stations | 15e4371d4f6fad3a | steps": 866,
-  "fleet | stations | 15e4371d4f6fad3a | stepsMax": 866,
+  "fleet | stations | 6249c7111fcf4c8b | steps": 603,
+  "fleet | stations | 6249c7111fcf4c8b | stepsMax": 603,
   "search | messages | 20b17f23098d5937 | calls": 8,
   "search | stations | 20b17f23098d5937 | calls": 15,
   "search | stations | bbab11d12e271074 | calls": 27,
@@ -42,17 +42,6 @@ export const KNOWN_RUN = {
 /// The daily run checks each violation against its own 10x upper limit. Keys use the same format as KNOWN_RUN.
 /// Remove entries that no longer fail. Each fingerprint needs an explanation and a mender in WHY.
 export const KNOWN_TEN = {
-  "chats grouped | stations | 67fabeb8c86340ff | stepsPerG": 418,
-  "chats grouped | stations | c27b1b70758d45ad | stepsPerG": 417,
-  "chats grouped | stations | c8b32b2cb609ee07 | stepsPerG": 418,
-  "chats mine | stations | * | perOutSteps": 50624,
-  "chats mine | stations | 67fabeb8c86340ff | stepsPerG": 418,
-  "chats mine | stations | c27b1b70758d45ad | stepsPerG": 417,
-  "chats mine | stations | c8b32b2cb609ee07 | stepsPerG": 418,
-  "chats | stations | * | perOutSteps": 86693,
-  "chats | stations | 67fabeb8c86340ff | stepsPerG": 418,
-  "chats | stations | c27b1b70758d45ad | stepsPerG": 417,
-  "chats | stations | c8b32b2cb609ee07 | stepsPerG": 418,
   "connect | chats | f8a1423f2dbf18c0 | steps": 5022,
   "connect | chats | f8a1423f2dbf18c0 | stepsMax": 5022,
   "fleet | chats | 27b20984e9467050 | steps": 1782,
@@ -63,15 +52,14 @@ export const KNOWN_TEN = {
   "fleet | stations | 27b20984e9467050 | stepsMax": 416,
   "fleet | stations | 483854e5a678ceb7 | calls": 40,
   "fleet | stations | 7a00ead359814dd8 | calls": 50,
-  "fleet | stations | 15e4371d4f6fad3a | steps": 2756,
-  "fleet | stations | 15e4371d4f6fad3a | stepsMax": 2756,
+  "fleet | stations | 6249c7111fcf4c8b | steps": 1898,
+  "fleet | stations | 6249c7111fcf4c8b | stepsMax": 1898,
   "otherPresets | stations | 183936e5fd467a1b | new": 13,
   "profile | stations | * | perOutSteps": 417,
   "profile | stations | 41bdb986ac5e58ef | stepsPerG": 417,
   "search | messages | 20b17f23098d5937 | calls": 8,
   "search | stations | 20b17f23098d5937 | calls": 43,
   "search | stations | bbab11d12e271074 | calls": 55,
-  "search | stations | c98d03fcc610badc | calls": 80,
   "settings | stations | 42302604cbbbd0eb | steps": 1531,
   "settings | stations | 42302604cbbbd0eb | stepsMax": 1531,
   "stationMove chats most | stations | * | perOutCalls": 49,
@@ -120,26 +108,18 @@ export const WHY = {
     "Its steps a run grow with the data (station). Mender: the database performance line, ordering it by what core.held shows in use.",
   "483854e5a678ceb7":
     "The chats of a station in a state (chat_listed, `state IS ?`), read again for each station: its range grows with the station's chats and its runs with the stations. Measured since the gate writes the chat list's rows before each way is first asked (as a restart whose events rewrite them does), which the fleet's kept states hid before. Mender: the database performance line.",
-  "67fabeb8c86340ff":
-    "Its steps a run grow with the data (draft, json_each). Ten times (chats, chats mine, chats grouped; stations): its steps a run (57 → 418) at an output grown by more than G_EDGE, judged by `stepsPerG` where three times judged `steps`. Mender: the database performance line.",
   "7a00ead359814dd8":
     "Run once a station or a row more as the data grows (chat). Mender: the database performance line, ordering it by what core.held shows in use.",
   "9a60ec23cfb52af3":
     "Grouped chat list counts aggregated from chat_counts per (station, project) bucket across all stations in the workspace: scales with workspace stations (3440 -> 10164 at 3x stations) and sparse bucket fill (3440 -> 4027 at 3x chats), previously masked when chats grouped output grew above G_EDGE at 3x. Mender: the database performance line.",
-  "15e4371d4f6fad3a":
-    "Per-station overview and kept profile row read for fleet (`kept_stations_for_profiles`, the workspace's key range by `station_kind_addr_confirmed`, the brief kept beside each overview), linear in station count only (no per-profile json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
+  "6249c7111fcf4c8b":
+    "Per-station brief and kept profile row read for fleet (`kept_stations_for_profiles`, the workspace's key range by `station_kind_addr_confirmed`, the brief kept beside each overview, the meta and revision kept before each row's text, the profiles' part asked only where none is kept), linear in station count only (no per-profile json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "bbab11d12e271074":
     "Run once a station or a row more as the data grows (draft). Mender: the database performance line, ordering it by what core.held shows in use.",
   "c14fb781a9157e72":
     "Which of the stations named are kept (station by kind, address IN json_each): a run's steps grow with the workspace's stations (27 → 117 at ten times), under STEP_FREE at three. Mender: the database performance line.",
-  "c27b1b70758d45ad":
-    "Its steps a run grow with the data (moved, json_each). Ten times (chats, chats mine, chats grouped; stations): its steps a run (57 → 418) at an output grown by more than G_EDGE, judged by `stepsPerG` where three times judged `steps`. Mender: the database performance line.",
   "c43da52527c35775":
     "Run once a station: the tags' counts of a station (chat_tag_station), read again for each of the workspace's stations, so its runs grow with them. Counted as read: a count or group over every chat of the station, by a covering index, so linear in that station's chats; to become a count kept as rows are written. Ten times (tags, chats): a run's steps (87 → 344) are the count over every chat of the station, under STEP_FREE at three times. Mender: the database performance line.",
-  "c8b32b2cb609ee07":
-    "Its steps a run grow with the data (changing, json_each). Ten times (chats, chats mine, chats grouped; stations): its steps a run (57 → 418) at an output grown by more than G_EDGE, judged by `stepsPerG` where three times judged `steps`. Mender: the database performance line.",
-  "c98d03fcc610badc":
-    "Run once a station or a row more as the data grows (moved). Mender: the database performance line, ordering it by what core.held shows in use.",
   "f8a1423f2dbf18c0":
     "Its steps a run grow with the data (session). Mender: the database performance line, ordering it by what core.held shows in use.",
 };

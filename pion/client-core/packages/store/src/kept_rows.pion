@@ -20,7 +20,10 @@ fn kept_declarations() -> Array[KeptDecl] {
   [
     KeptDecl::{table: "chat_row", columns: "(station TEXT NOT NULL, id TEXT NOT NULL, key TEXT NOT NULL, state TEXT, whole TEXT NOT NULL, sent TEXT NOT NULL, PRIMARY KEY (station, id))", source: "chat", source_kind: "", owner: "station", changed: "", version: "6"},
     KeptDecl::{table: "station_fit", columns: "(address TEXT NOT NULL, shapes TEXT NOT NULL, readable INTEGER NOT NULL, PRIMARY KEY (address, shapes)) WITHOUT ROWID", source: "station", source_kind: "overview", owner: "address", changed: "json", version: "1"},
-    KeptDecl::{table: "profile_row", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, rows TEXT NOT NULL, profiled TEXT, PRIMARY KEY (address))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled", version: "9"},
+    // (the rows' text last, after what a read of them asks first: the content digest of the rows (`profiled`), the
+    // revision of the profiles' part they were made of and what the accounts' list reads of that part beside them
+    // (`meta`), so a read that holds the rows asks none of their pages)
+    KeptDecl::{table: "profile_row", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, profiled TEXT, profiled_rev INTEGER, meta TEXT, rows TEXT NOT NULL, PRIMARY KEY (address))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled", version: "10"},
     KeptDecl::{table: "usage_rollup", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (address))", source: "station", source_kind: "usage", owner: "address", changed: "json", version: "6"},
     // (the 30 days' beside the 7 days' in a table of its own: a database from before keeps its 7 days' as it was)
     KeptDecl::{table: "usage_rollup_30", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (address))", source: "station", source_kind: "usage", owner: "address", changed: "json", version: "6"},

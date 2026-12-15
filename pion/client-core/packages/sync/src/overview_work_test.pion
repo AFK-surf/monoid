@@ -290,7 +290,7 @@ test "overview work: derive machineProfileBindings from kept rows without json_e
   pcs_must(base_codec::json_stringify(base_codec::json_arr(present::logins_offered(logins, warm_bindings))) == expected_offered, "warm logins_offered matches raw profiles")
   let mut warm_steps = 0L
   for i in warm_from..<s.ran.length() {
-    if s.ran[i].contains("LEFT JOIN station_part_profiles") {
+    if s.ran[i].contains("LEFT JOIN profile_row r") {
       warm_steps += s.ran_steps[i]
     }
   }
