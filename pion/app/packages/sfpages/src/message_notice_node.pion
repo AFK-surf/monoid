@@ -464,7 +464,7 @@ fn notice_words_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
       // agent's words have theirs: a chat's its row and where it is)
       let th = ui::tree_theme()
       let meta = th.text_size(notice_size).0
-      sf::markdown_node(v, fn() { m().notice_words }, tree=fn() { m().notice_md }, size=fn() { meta }, line=fn() { th.leading(notice_leading).unwrap_or(0.0) / meta }, one_line_by=fn() { !open() }, ink=fn() { if m().notice_failed { sf::theme().p.red } else if sf::comma_look() { sf::theme().p.muted } else { 0L } }, on_link=fn(h) { sfbase::open_link(h) }, link_cards=(here.tips, message_link_card(src, here.station, fn() { "" }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, loc="src/sfpages/message_notice_node.pion@stillfail")
+      sf::markdown_node(v, fn() { m().notice_words }, tree=fn() { m().notice_md }, size=fn() { meta }, line=fn() { th.leading(notice_leading).unwrap_or(0.0) / meta }, one_line_by=fn() { !open() }, ink=fn() { if m().notice_failed { sf::theme().p.red } else if sf::comma_look() { sf::theme().p.muted } else { 0L } }, on_link=fn(h) { sfbase::open_link(h) }, link_cards=(here.tips, message_link_card(src, here.station, fn() { "" }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, chat_agents=fn(h) { linked_agents_of(m())(h) }, loc="src/sfpages/message_notice_node.pion@stillfail")
       |> ignore
     }
   }

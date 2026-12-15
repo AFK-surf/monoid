@@ -347,6 +347,10 @@ let board_drafts_here : collections::OrderedMap[String, BoardHere] = collections
 // origin: board.mbt:108:1:47:66
 let board_titles_here : collections::OrderedMap[String, String] = collections::ordered_map_new()
 
+// (board.pion: a started draft's words as written, where they refer to chats (board_rich_title_of); by its chat's name)
+// monoid-process-global: keyed by the chat's own station and key, as board_titles_here beside it
+let board_raw_titles_here : collections::OrderedMap[String, String] = collections::ordered_map_new()
+
 // origin: board.mbt:114:1:43:62
 let board_seen_here : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
@@ -4225,9 +4229,6 @@ pub let absolute_times : signals::Signal[Bool] = signals::signal(false, same=fn(
 // origin: message_words.mbt:12:1:29:29
 let ref_at_alpha : Double = 0.7
 
-// (message_words.pion: how many makers' marks a mention leads with before `+N`)
-let ref_marks_most : Int = 3
-
 // origin: model.mbt:685:1:70:104
 let workspaces_made : signals::Ref[Option[(codec::Json, (Array[Workspace], Bool, Bool))]] = signals::ref_new(Option::None)
 
@@ -4992,6 +4993,20 @@ let paste_bound : signals::Signal[Int] = signals::signal(0)
 
 // origin: refs.mbt:47:1:37:49
 let paste_bound_asked : signals::Ref[Bool] = signals::ref_new(false)
+
+// (refs.pion: the agents (maker, runtime) of chats referenced from here, by station and chat, and for each read a
+// count moved as it is told, which reads of it follow; kept across drafts and the account's pages, let go of by refs_reset)
+// monoid-process-global: what a chat's row says of its agents, the same whichever window reads it
+let ref_agents_known : collections::OrderedMap[String, Array[(String, String)]] = collections::ordered_map_new()
+
+// monoid-process-global: by chat, told as what is known of it changes, while something reads it (ref_agents_read)
+let ref_agents_sigs : collections::OrderedMap[String, (Int, signals::Signal[Int])] = collections::ordered_map_new()
+
+// monoid-process-global: the last of ref_agents_sigs' own numbers given, each count found by it (never by itself)
+let ref_agents_sig_seq : signals::Ref[Int] = signals::ref_new(0)
+
+// (refs.pion: how many chats' agents ref_agents_known keeps at most)
+let ref_agents_most : Int = 256
 
 // origin: refs.mbt:396:1:31:31
 let mark_ink_share : Double = 0.55

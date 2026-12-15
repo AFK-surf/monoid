@@ -961,11 +961,17 @@ fn md_node(v : view::View, words : String, md : Option[codec::Json], small? : Bo
 }
 
 ///|
-fn md_live_node(v : view::View, words : () -> String, md : () -> Option[codec::Json], small? : Bool, on_link? : (String) -> Unit) -> Unit {
+fn md_live_node(v : view::View, words : () -> String, md : () -> Option[codec::Json], small? : Bool, on_link? : (String) -> Unit, src? : sfbase::Source) -> Unit {
   let small = match small { Some(x) => x, None => false }
   let on_link = match on_link { Some(x) => x, None => fn(_) { } }
+  // (a chat's link led by its chat's agents' marks: as its row says them, read through `src` while it shows, else as
+  // known here)
+  let chat_agents = match src {
+    Some(src) => fn(h : String) { sfbase::refs_live_agents(src, h) }
+    Option::None => fn(h : String) { sfbase::refs_known_agents(h) }
+  }
 
-  sf::markdown_node(v, words, tree=md, on_link=on_link, size=fn() { if small { 12.0 } else { 13.0 } }, ink=fn() {
+  sf::markdown_node(v, words, tree=md, on_link=on_link, chat_agents=chat_agents, size=fn() { if small { 12.0 } else { 13.0 } }, ink=fn() {
     if small {
       sf::theme().p.muted
     } else {
@@ -2578,7 +2584,7 @@ fn steps_reused_row_node(slot : view::View, src : sfbase::Source, station : Stri
                   |> ignore
                 }, fn(f) {
                   if msg_kind == 2 {
-                    md_live_node(f, words, md_fn, on_link=on_link)
+                    md_live_node(f, words, md_fn, on_link=on_link, src=src)
                   } else {
                     steps_words(f, words, h_words)
                   }
@@ -2604,7 +2610,7 @@ fn steps_reused_row_node(slot : view::View, src : sfbase::Source, station : Stri
                 }, loc="src/sfpages/history_steps_node.mbt:2990:23-2997:25@stillfail")
                 |> ignore
               }, fn(f) {
-                md_live_node(f, fn() { post_words_sig.get() }, fn() { post_md_sig.get() }, on_link=on_link)
+                md_live_node(f, fn() { post_words_sig.get() }, fn() { post_md_sig.get() }, on_link=on_link, src=src)
               })
             }
             21 => {

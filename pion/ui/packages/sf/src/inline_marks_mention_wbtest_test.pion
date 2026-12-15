@@ -136,3 +136,126 @@ test "mention_maker_drawing: a mark drawn as a stroke filled as its outline, clo
   mm_must(mention_maker_key("", "mar") == "stillfail_mark" && mention_maker_key("", "hermes") == "maker_hermes", "mar's and hermes's keys")
   register_drawables(prev)
 }
+
+/// How many runs of `runs` are drawings, and the words of the rest joined.
+fn mm_lead_shape(runs : Array[text::Run]) -> (Int, String) {
+  let mut drawn = 0
+  let sb = StringBuilder()
+  for r in runs {
+    if r.drawing is Some(_) {
+      drawn += 1
+    } else {
+      sb.write_string(r.text)
+    }
+  }
+  (drawn, sb.to_string())
+}
+
+test "mention_lead_runs: one mark a maker, the first three then +N, agents drawn alike once, the still.fail mark for none" {
+  let prev = drawables.v
+  mm_register()
+  let link = "https://app.example.com/o/ws1/st1/c-1"
+  let lead = fn(agents : Array[(String, String)]) {
+    let out : Array[text::Run] = []
+    mm_must(mention_lead_runs(out, link, 0x2563EBFFL, agents), "drawn")
+    mm_must(collections::arr_iter(out).all(fn(r) { r.link == link && r.color != 0L }), "every run its link, in the accent")
+    (out, mm_lead_shape(out))
+  }
+  // (none known: the still.fail mark, 0.24 em after it)
+  let (none, none_shape) = lead([])
+  mm_must(none_shape == (1, "") && none[0].drawing == mention_monoid_drawing(), "none: the still.fail mark")
+  // (one: its maker's mark; two alike by maker and runtime: one mark)
+  let (one, one_shape) = lead([("anthropic", "claude"), ("", "claude")])
+  mm_must(one_shape == (1, "") && one[0].drawing == mention_maker_drawing("anthropic", "claude"), "one maker once")
+  let (_, two_shape) = lead([("anthropic", "claude"), ("gemini", "agy")])
+  mm_must(two_shape == (2, ""), "two makers two marks")
+  // (three: the last 0.24 em after it, those before 0.14)
+  let (three, three_shape) = lead([("anthropic", "claude"), ("gemini", "agy"), ("", "hermes")])
+  mm_must(three_shape == (3, ""), "three marks")
+  mm_must(three[0].drawing == mention_maker_drawing("anthropic", "claude", gap_em=0.14) && three[2].drawing == mention_maker_drawing("", "hermes"), "rooms between and after")
+  // (four: three marks then +1, the last mark's room 0.14 before it)
+  let (four, four_shape) = lead([("anthropic", "claude"), ("gemini", "agy"), ("", "hermes"), ("", "future-rt")])
+  mm_must(four_shape == (3, "+1 "), "+1 after three: " + four_shape.1)
+  mm_must(four[2].drawing == mention_maker_drawing("", "hermes", gap_em=0.14) && four[3].scale == 0.80 && four[3].weight == 500, "+N smaller, room before it")
+  // (on a primary bubble's capsule: the +N smaller and lighter, every run on the capsule given)
+  let g = Some(text::Ground::{ room: 0.3, height: 1.4, corner: 0.4, after: 0.1 })
+  let on : Array[text::Run] = []
+  mm_must(mention_lead_runs(on, link, 0xFFFFFFFFL, [("anthropic", "claude"), ("gemini", "agy"), ("", "hermes"), ("", "future-rt"), ("", "mar")], scale=0.9, bg=0x11223344L, ground=g, on_primary=true), "drawn")
+  // (future-rt and mar both the still.fail mark: one, so +1)
+  mm_must(mm_lead_shape(on) == (3, "+1 ") && on[3].scale == 11.0 / 15.0 && on[3].color == alpha(0xFFFFFFFFL, 0.85), "on primary +N")
+  mm_must(collections::arr_iter(on).all(fn(r) { r.bg == 0x11223344L && r.ground == g }), "every run on the capsule")
+  mm_must(on[0].scale == 0.9, "the marks at the title's scale")
+  register_drawables(prev)
+}
+
+test "mention_lead_runs: nothing pushed and false where the host drew no mark, so the caller writes its @" {
+  let prev = drawables.v
+  register_drawables(collections::ordered_map_new())
+  let out : Array[text::Run] = []
+  mm_must(!mention_lead_runs(out, "https://app.example.com/o/ws1/st1/c-1", 0x2563EBFFL, [("anthropic", "claude")]) && out.is_empty(), "no mark: false, nothing")
+  mm_must(!mention_lead_runs(out, "https://app.example.com/o/ws1/st1/c-1", 0x2563EBFFL, []) && out.is_empty(), "none known and no mark: false")
+  register_drawables(prev)
+}
+
+test "a chat link in Markdown, bare or with its own words, leads with its agents' marks; the still.fail mark where none is known" {
+  let prev = drawables.v
+  mm_register()
+  let a = "https://app.example.com/o/ws1/st1/c-a"
+  let b = "https://app.example.com/o/ws1/st1/c-b"
+  let c = "https://app.example.com/o/ws1/st1/c-c"
+  let agents : collections::OrderedMap[String, Array[(String, String)]] = collections::ordered_map_from_array([
+    (a, [("anthropic", "claude")]),
+    (b, [("anthropic", "claude"), ("gemini", "agy"), ("", "hermes"), ("", "future-rt")]),
+  ])
+  let titles : collections::OrderedMap[String, String] = collections::ordered_map_from_array([(c, "巡检")])
+  let xs = [
+    MdInline::Link(a, [MdInline::Text("排查 @ 引用胶囊未居中")], LinkTo::{ ..no_link_to, chat: true }),
+    MdInline::Text(" "),
+    MdInline::Strong([MdInline::Link(b, [MdInline::Text("发布")], LinkTo::{ ..no_link_to, chat: true })]),
+    MdInline::Text(" "),
+    MdInline::Link(c, [MdInline::Text(c)], LinkTo::{ ..no_link_to, chat: true, bare: true }),
+  ]
+  let out : Array[text::Run] = []
+  runs_of(xs, out, false, false, false, "", 0x2563EBFFL, 0L, titles, collections::ordered_map_new(), false, agents=agents)
+  let of = fn(link : String) { mm_lead_shape(collections::arr_filter(out, fn(r) { r.link == link })) }
+  mm_must(of(a) == (1, "排查 @ 引用胶囊未居中"), "labeled: its maker's mark, its words, no @: " + of(a).1)
+  mm_must(of(b) == (3, "+1 发布"), "three marks, +1, its words: " + of(b).1)
+  mm_must(of(c) == (1, "巡检"), "bare, none known: the still.fail mark and its title")
+  let bold_mark = collections::arr_filter(out, fn(r) { r.link == b && r.drawing is Some(_) })
+  mm_must(collections::arr_iter(bold_mark).all(fn(r) { r.weight >= 600 }), "within strong: bold carried")
+  // (the links collected for their agents: bare and labeled, each once, within emphasis too)
+  let links : Array[String] = []
+  chat_links(xs, links)
+  chat_links([MdInline::Link(a, [], LinkTo::{ ..no_link_to, chat: true })], links)
+  mm_must(links == [a, b, c], "chat_links: " + links.join(","))
+  // (a paragraph with a chat link is not laid out ahead with nothing told of it)
+  mm_must(!md_prewarm_words_alone([MdInline::Text("见 "), xs[0]]) && md_prewarm_words_alone([MdInline::Text("见 "), MdInline::Text("它")]), "prewarm skips a chat link")
+  register_drawables(prev)
+}
+
+test "markdown_node's chat_agents: each chat link of a paragraph, labeled or bare, asked of it for its marks" {
+  let prev = drawables.v
+  mm_register()
+  let a = "https://app.example.com/o/ws1/st1/c-a"
+  let c = "https://app.example.com/o/ws1/st1/c-c"
+  let asked : Array[String] = []
+  let md = MdNode::{
+    ..md_prewarm_node(13.0, md_typography_default, false),
+    chat_agents: fn(h) {
+      asked.push(h)
+      if h == a { [("anthropic", "claude"), ("gemini", "agy")] } else { [] }
+    },
+  }
+  let xs = [
+    MdInline::Text("已创建对话："),
+    MdInline::Link(a, [MdInline::Text("排查")], LinkTo::{ ..no_link_to, chat: true }),
+    MdInline::Text(" "),
+    MdInline::Link(c, [MdInline::Text(c)], LinkTo::{ ..no_link_to, chat: true, bare: true }),
+  ]
+  let runs = md_inlines_runs(md, xs, 400)
+  mm_must(asked == [a, c], "asked: " + asked.join(","))
+  let of = fn(link : String) { mm_lead_shape(collections::arr_filter(runs, fn(r) { r.link == link })) }
+  mm_must(of(a) == (2, "排查"), "labeled: two marks, its words: " + of(a).1)
+  mm_must(of(c).0 == 1 && !of(c).1.contains("@"), "bare, none known: the still.fail mark")
+  register_drawables(prev)
+}

@@ -848,6 +848,8 @@ test "/btw with question restores base side draft after isolated send and disarm
   let fields3 = collections::arr_filter(t3.semantics(), fn(n) { n.value.contains("用户会改它") })
   if !(fields3.length() == 1) { panic("expected 1 isolated -btw-* field, got " + fields3.length().to_string()) }
   t3.tap(fields3[0].rect.0 + fields3[0].rect.2 / 2.0, fields3[0].rect.1 + fields3[0].rect.3 / 2.0)
+  // (its words' end: its middle falls within them now its reference leads with its chat's marks, wider than an `@`)
+  t3.key(ui::key_code_text_end)
   t3.type_text("已编辑")
   t3.draw()
   t3.run_for(ui::move_most_ms)

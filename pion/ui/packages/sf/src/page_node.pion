@@ -2336,6 +2336,13 @@ pub fn words_node(parent : view::View, words : () -> String, style : () -> ui::T
 }
 
 ///|
+/// words_node's, its words in pieces (`runs`, as they are now: links, marks drawn inline) set in `style` as
+/// styled_words sets them. The node.
+pub fn runs_node(parent : view::View, runs : () -> Array[text::Run], style : () -> ui::TextStyle, loc~ : String = "") -> view::View {
+  parent.box(made_for=loc, fn(w) { styled_look(w.words_runs(.By(runs), loc="src/controls/page_node.pion@ui"), style) |> ignore }, loc="src/controls/page_node.pion@ui")
+}
+
+///|
 /// words_node's, its words picked with the pointer where what holds it has its words picked (@ui.words_picked): what is
 /// read rather than pressed. The node.
 

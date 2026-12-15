@@ -562,3 +562,43 @@ test "a linked chat says its agents' makers for its mention, read with its recor
   let _ = co_chat(core, 7)
   co_must(co_ran(s, again, "FROM json_each(?1) AS k CROSS JOIN chat AS c") == 0, "drawn again, nothing read of chat")
 }
+
+test "a station's coded notice that names a chat only in its own words says that chat's agents for its mention too" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-notice-agents", 0)
+  co_thread(core, 9, "parent-1", 2)
+  // (one notice whose station text names no chat, its code's words the chat it opened; one plain with no link at all)
+  let coded = base_codec::json_obj([
+    ("n", base_codec::json_int(1)),
+    ("thread", base_codec::json_int(9)),
+    ("ts", base_codec::json_str("9.1")),
+    ("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str("ember")),
+    ("author", base_codec::json_str("station")),
+    ("text", base_codec::json_str("Opened a chat")),
+    ("noticeCode", base_codec::json_obj([("key", base_codec::json_str("station.session.opened")), ("args", base_codec::json_obj([("chat", base_codec::json_str("[子会话 4](/chats/sub-4)"))]))])),
+    ("at", base_codec::json_int64(1_790_000_001_000L)),
+  ])
+  let plain = base_codec::json_obj([
+    ("n", base_codec::json_int(2)),
+    ("thread", base_codec::json_int(9)),
+    ("ts", base_codec::json_str("9.2")),
+    ("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str("ember")),
+    ("author", base_codec::json_str("station")),
+    ("text", base_codec::json_str("Working")),
+    ("at", base_codec::json_int64(1_790_000_002_000L)),
+  ])
+  let _ = core.events.apply_thread_entries(9, base_codec::json_obj([("last", base_codec::json_int(2)), ("entries", base_codec::json_arr([coded, plain]))]))
+  let _ = core.db.flush_soon()
+  let ms = co_messages(co_chat(core, 9))
+  co_must(ms.length() == 2, "two messages: " + ms.length().to_string())
+  let words = match base_codec::json_get(present::hw_at(ms[0], "notice"), "words") { Some(base_codec::Json::Str(w)) => w; _ => "" }
+  co_must(words.contains("(/chats/sub-4)") && !present::hw_str(ms[0], "text").unwrap_or("").contains("/chats/"), "the chat named in the notice's words alone: " + words)
+  let chats = present::hw_arr(ms[0], "chats")
+  co_must(chats.length() == 1, "the notice's chat linked: " + base_codec::json_stringify(ms[0]))
+  let agents = match base_codec::json_get(chats[0], "agents") { Some(a) => base_codec::json_stringify(a); None => "-" }
+  co_must(agents == "[{\"runtime\":\"claude\",\"maker\":\"anthropic\"}]", "its agents by maker: " + base_codec::json_stringify(chats[0]))
+  co_must(base_codec::json_get(ms[1], "chats").is_none(), "a notice naming no chat links none")
+}

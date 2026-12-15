@@ -3759,7 +3759,7 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
     let item = sfbase::chat_item(x)
     sfbase::refs_pick_now(src, w.key, w.field, start, into, item.station, item.id, item.title, fn(why) {
       sfbase::toast_later(sf::t("web-main.composer.refFailed", args=[("title", item.title), ("error", why)]))
-    })
+    }, agents=collections::arr_map(item.agents, fn(a) { (a.maker, a.runtime) }))
   }, fn() { sfbase::refs_close(w.key) }, sf::t("web-main.chatRef.title"), head=fn() { (sf::t("web-main.chatRef.title"), collections::opt_map(shown_found(), fn(f) { f.0 }).unwrap_or("")) }, side=view::Side::Top, offset=ref_menu_off, first_line=stacked, none=fn(n) {
     sf::style_node(n, fn() { ref_empty() }, loc="src/sfpages/composer_node.pion@stillfail")
     n.pick(fn() {

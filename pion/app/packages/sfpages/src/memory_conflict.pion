@@ -171,7 +171,7 @@ fn memory_conflicts_node(v : view::View, core : settings::Core, address : String
             sf::markdown_node(t, fn() {
               let b = field("body")
               if b == "" { sf::t("web-main.memory.empty") } else { b }
-            }, size=fn() { sf::text_scale.base.0 }, loc="src/sfpages/memory_conflict.pion@stillfail")
+            }, chat_agents=fn(h) { sfbase::refs_known_agents(h) }, size=fn() { sf::text_scale.base.0 }, loc="src/sfpages/memory_conflict.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/memory_conflict.pion@stillfail")
           // where the viewer may not settle it, why not
