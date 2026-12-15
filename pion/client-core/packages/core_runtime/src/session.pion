@@ -82,6 +82,9 @@ struct RuntimeSession {
   prefs_reread_gen : Array[Int]
   station_online : Map[String, Bool]
   runtime_subs : protocol::Subscriptions[RuntimeSub]
+  /// What this session's chats were read typed as lately, whichever chat (`core_bus::ChatEmitCache`, `emit_typed`): a
+  /// chat opened again reads none of it again. Let go of as the account mounted changes and as the session stops.
+  chat_emit_cache : core_bus::ChatEmitCache
   md_stores : Map[String, store::MdStore]
   mesh_transports : Map[String, sync::MeshStationTransport]
   sign_out_routes : Map[Int64, SignOutRoutes]
@@ -514,6 +517,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   // (the other accounts' slots first: the device's own is let go of last, by the primary)
   stop_other_slots(sess)
   sess.stopped = true
+  sess.chat_emit_cache.clear()
   wal_hidden_let_go(sess)
   sess.core.clear_call_wire_gens()
   sess.startup_trace = None
@@ -616,6 +620,7 @@ fn new_runtime_session(
     prefs_reread_gen: [0],
     station_online: Map::new(),
     runtime_subs: protocol::Subscriptions::new(),
+    chat_emit_cache: core_bus::ChatEmitCache::new(),
     md_stores: Map::new(),
     mesh_transports: Map::new(),
     sign_out_routes: Map::new(),
@@ -687,6 +692,8 @@ fn persist_accounts_doc(db : sql::Sql, core : sync::ClientCore) -> Unit {
 /// vaults, which are read of the database mounted, so a sign-out the cloud forced (a `401`, the session gone) that
 /// leaves the signed-out database in its place says them again as a mount does.
 fn emit_account_switch_refresh(sess : RuntimeSession) -> Unit {
+  // (nothing another account's chats were read as kept past it)
+  sess.chat_emit_cache.clear()
   emit_refresh_for(sess, sync::RefreshCause::AccountSwitch)
   emit_topic_refresh(sess, "prefs")
   emit_topic_refresh(sess, "vaults")

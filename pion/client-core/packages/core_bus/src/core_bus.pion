@@ -82,6 +82,43 @@ pub fn from_base(j : base_codec::Json) -> BusJson {
   }
 }
 
+/// `j` as it crosses (`from_base`) and how long the core's JSON text of it would be (`bus_json_len` of that), both of
+/// one walk.
+pub fn from_base_sized(j : base_codec::Json) -> (BusJson, Int) {
+  match j {
+    base_codec::Json::Null => (BUS_NULL, 4)
+    base_codec::Json::Bool(b) => if b { (BUS_TRUE, 4) } else { (BUS_FALSE, 5) }
+    base_codec::Json::Num(d, repr) => (BusJson::Num(d, repr), if repr.length() > 0 { repr.length() } else { bus_num_len(d) })
+    base_codec::Json::Str(s) => (if s.length() == 0 { BUS_EMPTY_STR } else { BusJson::Str(s) }, s.length() + 2)
+    base_codec::Json::Arr(items) => {
+      if items.length() == 0 {
+        return (BUS_EMPTY_ARR, 2)
+      }
+      let out : Array[BusJson] = Array::with_capacity(items.length())
+      let mut n = items.length() + 1
+      for x in items {
+        let (b, len) = from_base_sized(x)
+        out.push(b)
+        n = n + len
+      }
+      (BusJson::Arr(out.take_imm()), n)
+    }
+    base_codec::Json::Obj(fields) => {
+      if fields.length() == 0 {
+        return (BUS_EMPTY_OBJ, 2)
+      }
+      let out : Array[(String, BusJson)] = Array::with_capacity(fields.length())
+      let mut n = fields.length() + 1
+      for f in fields {
+        let (b, len) = from_base_sized(f.1)
+        out.push((f.0, b))
+        n = n + f.0.length() + 3 + len
+      }
+      (BusJson::Obj(out.take_imm()), n)
+    }
+  }
+}
+
 /// `ops` as they cross (`from_base` of each).
 pub fn from_base_all(ops : Array[base_codec::Json]) -> ImmArray[BusJson] {
   let out : Array[BusJson] = Array::with_capacity(ops.length())
@@ -222,9 +259,17 @@ pub fn frame_id(frame : CoreBusFrame) -> Int64 {
 
 /// `frame` put on the bus under generation `gen` (the core's worker): the marker to post the app in its place.
 pub fn send(gen : Int, frame : CoreBusFrame) -> String {
+  let (mark, done) = send_defer_trash(gen, frame)
+  // (what the UI thread was done with, let go of here, on the core's thread, once out of the lock)
+  done.clear()
+  mark
+}
+
+/// `send`, what the UI thread was done with handed back rather than let go of: the caller lets go of it (on the core's
+/// thread) once it posted the marker, so the app is told of the frame before the trees it read go node by node.
+pub fn send_defer_trash(gen : Int, frame : CoreBusFrame) -> (String, Array[CoreBusFrame]) {
   let id = frame_id(frame)
   let tag = tag_of(frame.kind)
-  // (what the UI thread was done with, let go of here, on the core's thread, once out of the lock)
   let done : Array[CoreBusFrame] = []
   let seq = G_QUEUE.with_lock(fn(q : BusQueue) -> Int64 {
     q.next_seq = q.next_seq + 1L
@@ -238,9 +283,8 @@ pub fn send(gen : Int, frame : CoreBusFrame) -> String {
     }
     q.next_seq
   })
-  done.clear()
   // (one string made of the parts, the numbers written into it in place)
-  "\u{1}" + gen.to_string() + ":" + seq.to_string() + ":" + id.to_string() + ":" + tag
+  ("\u{1}" + gen.to_string() + ":" + seq.to_string() + ":" + id.to_string() + ":" + tag, done)
 }
 
 /// A run of decimal digits of `text` from `at` up to the byte `stop`: its value and where `stop` is. At most 18 digits
