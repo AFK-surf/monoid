@@ -783,7 +783,10 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   p.front_start()
   p.gate_start()
   let mut stopping : Option[Channel[Bool]] = None
+  // (what it keeps, told once a round for `stillfail heap`: plane_live.pion)
+  let live = PlaneLive::new()
   while true {
+    live.tell(p)
     match inbox.stop_ch.try_recv() { Ok(Some(done)) => { stopping = Some(done); break }; _ => () }
     p.dispatch_probe_ask(w, inbox)
     let now=clock_monotonic_us()/1000L
@@ -940,6 +943,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       }
     }
   }
+  live.forget()
   p.hub_disconnect(clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,"station stopping")
   p.members.builds.flush_on_stop(store,clock_now_ms(w)/1000L)
   for id in p.net.active.keys() {

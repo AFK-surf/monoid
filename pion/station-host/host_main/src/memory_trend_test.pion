@@ -179,7 +179,7 @@ test "memory trend: stillfail heap carries memoryTrend beside every field it had
   let snap = match station_sys::read_file_strict(path) { Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => j; Err(e) => panic(e) }; Err(_) => panic("snapshot") }
   let keys : Array[String] = []
   match snap { Obj(fs) => { for f in fs { keys.push(f.0) } }; _ => () }
-  debug_assert(keys.join(",") == "format,runtime,pid,rssBytes,openFds,uptimeMs,allocator,sqlite,cHeap,memoryTrend", "fields: " + keys.join(","))
+  debug_assert(keys.join(",") == "format,runtime,pid,rssBytes,openFds,uptimeMs,allocator,sqlite,cHeap,memoryTrend,containers", "fields: " + keys.join(","))
   debug_assert(mt_get(snap, ["format"]) is Str(f) && f == "pion-diag-v1" && mt_num(snap, ["rssBytes"]) == 2097152.0, "the fields it had")
   debug_assert(mt_num(snap, ["memoryTrend", "samePid", "sampleCount"]) == 3.0, "the trend summed up")
 }

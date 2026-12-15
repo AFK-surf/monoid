@@ -1,3 +1,4 @@
+import "host_runtime"
 import "host_shim"
 import "json"
 import "os"
@@ -58,6 +59,8 @@ fn heap_request_at(
   memory_trend : () -> String = fn() -> String { "null" },
   sample_sqlite : () -> SqliteMemory = zero_sqlite_memory,
   sample_c_heap : () -> host_shim::MallocStats = zero_malloc_stats,
+  // What the long-lived containers hold (host_runtime live_counts.pion): atomics their owners told, read with no lock.
+  sample_containers : () -> String = host_runtime::live_counts_json,
 ) -> Bool {
   let pid_str = pid.to_string()
   let req = dir + "/heap.request"
@@ -68,6 +71,7 @@ fn heap_request_at(
   let alloc = sample_allocator()
   let sq = sample_sqlite()
   let ch = sample_c_heap()
+  let containers = sample_containers()
   let started = now_ms()
   let file_name = "heap-" + started.to_string() + ".pion-heap.json"
   let path = dir + "/" + file_name
@@ -124,6 +128,8 @@ fn heap_request_at(
   + "}"
   + ",\"memoryTrend\":"
   + memory_trend()
+  + ",\"containers\":"
+  + containers
   + "}"
   let snap_bytes = snapshot.to_bytes()
   let answer = match write_snapshot(path, snap_bytes) {

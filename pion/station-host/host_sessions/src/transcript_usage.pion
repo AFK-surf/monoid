@@ -483,6 +483,8 @@ fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : 
   }))
   let counter = builders_usage::Counter::new(client, db, "/")
   let state = readops_core::ReaderState::new(client, "/")
+  // (the positions it keeps between passes, told for `stillfail heap` after each)
+  let kept_files = host_runtime::Told::new(host_runtime::Live::UsageCounterFiles)
   let mut first_sweep = true
   while self.wake.recv().is_some() && !host_runtime::cancelled(stop) {
     let pending = self.pending.lock()
@@ -501,7 +503,9 @@ fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : 
     let use_first = first_sweep
     if keys.contains("") && first_sweep { first_sweep = false }
     let _ = self.sweep_once(db, counter, state, data, started, clock_now_ms(w), homes, keys, use_first, batch, fn(msg : String) -> Unit { io_eprintln(w, msg) })
+    kept_files.set(counter.kept_files())
   }
+  kept_files.forget()
   self.dead.store(1)
   wake()
   db.close()

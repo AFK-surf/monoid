@@ -4,6 +4,7 @@
 import "builders_core"
 import "builders_usage"
 import "host_native"
+import "host_runtime"
 import "host_shim"
 import "sql_db"
 import "station_store"
@@ -72,6 +73,19 @@ test "usage counter: positions let go after a pass are read again, and what is c
     for i in 0..<files.length() { ucr_write(files[i], "p" + i.to_string(), 30 + round * 7, 7) }
   }
   debug_assert(bc_i64(freed_db, "SELECT COUNT(*) AS n FROM usage") == (3L * 30L + 3L * 2L * 7L), "every call once")
+  // (as the counter's thread tells `stillfail heap` after each pass: transcript_usage.pion)
+  let base = host_runtime::live_count(host_runtime::Live::UsageCounterFiles)
+  let kept_told = host_runtime::Told::new(host_runtime::Live::UsageCounterFiles)
+  let freed_told = host_runtime::Told::new(host_runtime::Live::UsageCounterFiles)
+  kept_told.set(kept.kept_files())
+  freed_told.set(freed.kept_files())
+  debug_assert(host_runtime::live_count(host_runtime::Live::UsageCounterFiles) == base + files.length(), "kept positions told")
+  kept.files_kept_most = 0
+  kept.release_files()
+  kept_told.set(kept.kept_files())
+  debug_assert(host_runtime::live_count(host_runtime::Live::UsageCounterFiles) == base, "let go, told back")
+  kept_told.forget()
+  freed_told.forget()
   kept_db.close()
   freed_db.close()
 }

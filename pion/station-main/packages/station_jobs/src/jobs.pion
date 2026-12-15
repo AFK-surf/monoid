@@ -401,6 +401,11 @@ pub fn install_job_command(jobs_dir : String, fs : FsPort, cli : String, windows
   install_bytes(fs, bytes, path + ".exe", tag) && install_bytes(fs, JOB_TRAMPOLINE.to_bytes(), path, tag)
 }
 
+/// What it holds now, for `stillfail heap`: the jobs it keeps in memory, and those whose processes it runs.
+pub fn JobManager::live_sizes(self : JobManager) -> (Int, Int) {
+  (self.jobs.length(), self.active_by_job.length())
+}
+
 pub fn JobManager::install_command(self : JobManager, cli : String, windows : Bool) -> Bool {
   install_job_command(self.jobs_dir, self.fs, cli, windows)
 }
