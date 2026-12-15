@@ -42,6 +42,12 @@ if [ "${STILLFAIL_STATION_BUILT:-}" = 1 ] && [ ! -s "$root/station/dist/pion-rul
   echo "Missing station/dist/pion-rules/rules.wasm. Run pnpm --dir station run build:node before bundling." >&2
   exit 1
 fi
+if [ -n "${STILLFAIL_BUILD:-}" ]; then
+  case "$STILLFAIL_BUILD" in ''|*[!0-9]*|0*) echo "station-bundle.sh: invalid STILLFAIL_BUILD: $STILLFAIL_BUILD" >&2; exit 1 ;; esac
+  build=$STILLFAIL_BUILD
+else
+  build=$(git -C "$root" rev-list --count HEAD)
+fi
 native() { node "$root/scripts/native.ts" file "$1" "$platform"; }
 win=; case "$platform" in win32-*) win=1 ;; esac
 x=; [ -z "$win" ] || x=.exe
@@ -116,6 +122,6 @@ printf '{"type":"module"}\n' > "$app/station/package.json"
 # The Node it runs on, every release and CI alike (.node-version): what the tests ran on.
 cp "$root/.node-version" "$app/NODE_VERSION"
 git -C "$root" rev-parse HEAD > "$app/VERSION"
-git -C "$root" rev-list --count HEAD > "$app/BUILD"
+printf '%s\n' "$build" > "$app/BUILD"
 printf '%s000\n' "$(git -C "$root" show -s --format=%ct HEAD)" > "$app/BUILT_AT"
 [ -z "$win" ] || node "$root/scripts/native.ts" check-win "$app" "$platform" --redist agent-desktop.exe >&2

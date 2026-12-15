@@ -87,11 +87,38 @@ case "$1" in
 esac
 `,
   );
-  file("mock-bin/git", `#!/bin/sh\nprintf '123\\n'\n`);
+  file("mock-bin/git", `#!/bin/sh
+if [ "$3" = rev-list ] && [ -n "\${STILLFAIL_BUILD:-}" ]; then exit 1; fi
+printf '123\\n'\n`);
   chmodSync(join(root, "mock-bin/node"), 0o755);
   chmodSync(join(root, "mock-bin/git"), 0o755);
   return { root, file, fakeStationPionUnix, fakeStationPionWin };
 }
+
+test("station-bundle.sh uses the planned build without counting commits and rejects invalid numbers", { skip: process.platform === "win32" }, (t) => {
+  const { root, fakeStationPionUnix } = makeBundleSandbox(t);
+  const bundle = (build?: string) => spawnSync("/bin/sh", [join(root, "scripts/station-bundle.sh"), join(root, "out"), "linux-x64"], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      BUNDLE_TEST_ROOT: root,
+      STILLFAIL_STATION_BUILT: "1",
+      STILLFAIL_STATION_PION: fakeStationPionUnix,
+      STILLFAIL_BUILD: build,
+      PATH: `${join(root, "mock-bin")}:${process.env.PATH ?? ""}`,
+    },
+  });
+  for (const build of [undefined, "", "456"]) {
+    const result = bundle(build);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(join(root, "out/stillfail/BUILD"), "utf8"), `${build || "123"}\n`);
+  }
+  for (const build of ["0", "01", "-1", "12a"]) {
+    const result = bundle(build);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /invalid STILLFAIL_BUILD/);
+  }
+});
 
 test("station-bundle.sh bundles stillfail-station-pion for every platform including Windows' .exe", { skip: process.platform === "win32" }, (t) => {
   const { root, fakeStationPionUnix, fakeStationPionWin } = makeBundleSandbox(t);

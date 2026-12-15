@@ -17,7 +17,7 @@ inputs:
     description: Save pnpm store cache on miss (false on tight-budget release builds that must not spend 15-30 s in Post Run saving 140 MB)
     default: 'true'
   pnpm-cache-scope:
-    description: On GitHub-hosted Linux, cache station's alone (station) when pnpm-save is true
+    description: On GitHub-hosted Linux and macOS, cache station's store alone (station) when pnpm-save is true
     default: ''
 runs:
   using: composite
@@ -40,7 +40,7 @@ runs:
       if: inputs.pnpm == 'true'
       shell: bash
       env:
-        CACHE_SCOPE: ${{ runner.os == 'Linux' && runner.environment == 'github-hosted' && inputs.pnpm-save == 'true' && inputs.pnpm-cache-scope || '' }}
+        CACHE_SCOPE: ${{ (runner.os == 'Linux' || runner.os == 'macOS') && runner.environment == 'github-hosted' && inputs.pnpm-save == 'true' && inputs.pnpm-cache-scope || '' }}
       run: |
         # The pnpm every package.json names (packageManager, one version for all: a mix had each install switch
         # versions, and installs side by side raced to fetch the other one, 2026-10-04).
