@@ -32,6 +32,7 @@ enum Asks {
   Options
   Text
   Login
+  PluginOff
 }
 
 ///|
@@ -47,7 +48,15 @@ fn decision_asks(m : sfbase::Message) -> Asks {
     Option::Some(at2) if (match at2.signin { Some(_) => true, _ => false }) => card_asks(m)
     Option::Some(at3) if (match at3.rig { Some(_) => true, _ => false }) => card_asks(m)
     Option::Some(at4) if (match at4.password { Some(_) => true, _ => false }) => card_asks(m)
-    Option::Some(at6) if (match at6.plugin { Some(_) => true, _ => false }) && sfbase::plugins_feature.get() => card_asks(m)
+    Option::Some(at6) if (match at6.plugin { Some(_) => true, _ => false }) =>
+    if sfbase::plugins_feature.get() {
+      card_asks(m)
+    } else {
+      match at6.plugin {
+        Some(pa) if pa.status == "" && !decision_settled(m) => .PluginOff
+        _ => card_asks(m)
+      }
+    }
     Option::Some(at5) if at5.kind == "text" && at5.vault == "" => Asks::Text
     _ => .Options
   }
@@ -189,9 +198,28 @@ fn message_decision_node(v : view::View, src : sfbase::Source, here : MessageNod
       |> ignore
       (Options, _) | (.Text, _) | (Login, None) => decision_rooms_node(p, src, here, m, actions)
       (Login, Some(core)) => decision_login_node(p, src, here, core, m, locked)
+      (PluginOff, _) => decision_plugin_off_node(p, src, here, m, core)
       _ => ()
     }
   }, loc="src/sfpages/message_decision_node.pion@stillfail")
+}
+
+///|
+/// Under a post whose plugin ask waits while 实验性功能 › 工作区插件 is off on this device: a quiet step card telling
+/// the viewer why no approval card is shown and opening 设置 › 实验性功能, with 忽略 under it while asked.
+fn decision_plugin_off_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, core : Option[settings::Core]) -> Unit {
+  v.box(fn(b) {
+    sf::style_node(b, fn() { decision_box() }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    sfbase::step_card_node(b, fn() { sf::t("web-pages.plugins.ask.featureOffTitle") }, fn() { sf::t("web-pages.plugins.ask.featureOffNote") }, fn() {
+      if here.picture is Option::None && core is Some(_) {
+        Some(fn() { sfbase::open_page(.Setting(.Experimental)) })
+      } else {
+        Option::None
+      }
+    }, loc="src/sfpages/message_decision_node.pion@stillfail")
+    ask_dismiss_node(b, src, here, fn() { m().seq }, fn() { m().asked }, fn() { false }, fn() { true }, false)
+  }, loc="src/sfpages/message_decision_node.pion@stillfail")
+  |> ignore
 }
 
 ///|
