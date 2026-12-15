@@ -1056,7 +1056,11 @@ fn swipe_node(sw : view::View, src : sfbase::Source, item : () -> sfbase::ChatIt
             back(vx)
           } else {
             then_whole(fn(i) {
-              if i.swipe_ask is Some(_) {
+              let release = swipe_release_of(i)
+              if release == SwipeRelease::Back {
+                // (its whole row takes the swipe away: back where it rests, nothing archived)
+                back(vx)
+              } else if release == SwipeRelease::Ask {
                 // (one keeping watch, or at work: springs back and asks first, in the core's words: swipeAsk)
                 back(vx)
                 archive_row(src, i, ask=i.swipe_ask, here=here)
@@ -1214,3 +1218,25 @@ fn rename_node(n : view::View, src : sfbase::Source, item : () -> sfbase::ChatIt
 /// The row last gone back from by a finger (its name: row_name), the one whose ground stays a while.
 // kept across runs: put back by chat_rows_reset
 // moved to 00_init_order.pion: row_left_said
+
+///|
+/// What a row let go of past its line does, as its whole row says: back where it rests where that takes the swipe away
+/// (its station not reached, or within a first dial's grace), back and asked first where it asks (`swipeAsk`), else
+/// off and archived.
+#derive(Eq)
+pub enum SwipeRelease {
+  Back
+  Ask
+  Away
+}
+
+///|
+pub fn swipe_release_of(i : sfbase::ChatItem) -> SwipeRelease {
+  if !i.swipe_archive {
+    SwipeRelease::Back
+  } else if i.swipe_ask is Some(_) {
+    SwipeRelease::Ask
+  } else {
+    SwipeRelease::Away
+  }
+}

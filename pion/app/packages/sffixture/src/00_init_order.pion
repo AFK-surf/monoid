@@ -160,6 +160,10 @@ pub let fix_working_status : signals::Ref[String] = signals::ref_new("running")
 // origin: chat_fixture.mbt:1283:5:43:55
 pub let fix_handoff_refused : signals::Ref[Bool] = signals::ref_new(false)
 
+/// Why a chat-handoff… mode's station is down where a test sets it (the core's `link.cause`), else as its mode says
+/// (chat-handoff-network: `network`, the rest `unreached`); told by `settings::fixture_changed`.
+pub let fix_away_cause : signals::Ref[String] = signals::ref_new("")
+
 // origin: chat_fixture.mbt:1439:5:44:63
 pub let fix_put_up : collections::OrderedMap[String, String] = collections::ordered_map_new()
 

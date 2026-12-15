@@ -118,3 +118,18 @@ test "chats looks: filtered empty list with a read station stays empty even when
   let cl = base_codec::json_stringify(cold_load)
   clt_must(cl.contains("\"reading\":true") && cl.contains("\"empty\":false"), "cold filtered load: " + cl)
 }
+
+test "chats looks: a read station's first dial is connecting, never counted up, and no reconnecting trouble" {
+  let brief = fn(address : String, name : String, online : Bool) -> StationBrief {
+    StationBrief::{ address, id: name, name, online, emoji: None, icon: None, offline_text: None, updating: false, reconnecting_text: None, running: 0 }
+  }
+  let first = cst_in("w/c", "C", true, "{\"state\":\"connecting\"}", true)
+  clt_must(first.list_state() == "connecting", "first dial, rows read: connecting: " + first.list_state())
+  let sts = [cst_in("w/a", "A", true, "{\"state\":\"online\"}", true), cst_in("w/b", "B", true, "{\"state\":\"online\"}", true), first]
+  let (glyph, _) = chats_header_status(sts, [brief("w/a", "A", true), brief("w/b", "B", true), brief("w/c", "C", true)], [], true, "zh")
+  let g = base_codec::json_stringify(glyph)
+  clt_must(g.contains("\"online\":2,") && g.contains("\"connecting\":1,") && g.contains("\"dim\":1,"), "two up, one being opened: " + g)
+  clt_must(chats_trouble(sts, "zh").is_none(), "a first dial says no trouble: " + cst_text(chats_trouble(sts, "zh")))
+  let back = cst_in("w/c", "C", true, "{\"state\":\"reconnecting\"}", true)
+  clt_must(cst_text(chats_trouble([back], "zh")).contains("正在重新连接 C"), "one coming back still says so: " + cst_text(chats_trouble([back], "zh")))
+}

@@ -186,12 +186,14 @@ pub fn open_chat_handoff_step(src : sfbase::Source, r : sfbase::ChatRef, step : 
 ///|
 /// A chat whose station is not reached, as an inline card at the foot of its list (as chat_archived_node's): what is
 /// sent waits and goes once it is back, and, where its workspace has another station, 在其他 station 接着做 pressed
-/// here (open_chat_handoff).
+/// here (open_chat_handoff). Where it is this device that is off the network (sfbase::chat_away_network), the card
+/// says that alone: every station is out of reach then, so none is offered in its place.
 fn chat_away_node(v : view::View, src : sfbase::Source, here : MessageNodeHere) -> Unit {
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: here.station, session: here.session, title: "", station_name: "" }
+  let network = fn() { sfbase::chat_away_network((here.view)()) }
   // (another station of its workspace to go on with it on: the way on offered here, where the wait is said, not only
   // in its "…")
-  let others = fn() { !src.read_only && !here_moving(here) && (here.view)().thread is Some(_) && !handoff_stations(src, r).is_empty() }
+  let others = fn() { !src.read_only && !here_moving(here) && !network() && (here.view)().thread is Some(_) && !handoff_stations(src, r).is_empty() }
   let pressed : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let meta_line = fn(b : view::View) { ui::sp_at(b.words_scale(), sf::theme().t.meta_line) }
   let line_h = fn(b : view::View) { sf::dmax(meta_line(b), sf::theme().items.mark) }
@@ -232,7 +234,7 @@ fn chat_away_node(v : view::View, src : sfbase::Source, here : MessageNodeHere) 
           .lies_along(.Is(.Middle), loc="src/sfpages/chat_handoff.pion@stillfail")
           .shrink(.Is(0.0), loc="src/sfpages/chat_handoff.pion@stillfail")
           |> ignore
-          sf::icon_node(m, "unplug", 16.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/chat_handoff.pion@stillfail") |> ignore
+          sf::icon_node(m, "unplug", 16.0, .By(fn() { sf::theme().p.muted }), name_now=fn() { if network() { "signal" } else { "unplug" } }, loc="src/sfpages/chat_handoff.pion@stillfail") |> ignore
         }, loc="src/sfpages/chat_handoff.pion@stillfail")
         |> ignore
         title.box(fn(words) {
@@ -245,7 +247,7 @@ fn chat_away_node(v : view::View, src : sfbase::Source, here : MessageNodeHere) 
             (0.0, v_pad, 0.0, v_pad)
           }), loc="src/sfpages/chat_handoff.pion@stillfail")
           |> ignore
-          sf::words_node(words, fn() { sf::t("web-main.chat.away.text") }, fn() { cache_cold_detail }, loc="src/sfpages/chat_handoff.pion@stillfail") |> ignore
+          sf::words_node(words, fn() { if network() { sf::t("web-main.chat.away.network") } else { sf::t("web-main.chat.away.text") } }, fn() { cache_cold_detail }, loc="src/sfpages/chat_handoff.pion@stillfail") |> ignore
         }, loc="src/sfpages/chat_handoff.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/chat_handoff.pion@stillfail")

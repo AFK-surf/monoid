@@ -253,8 +253,9 @@ pub fn ClientCore::set_viewer(
 /// `workspace.json` (`list_workspace_stations`) and merging live `station(addr, "overview")`
 /// fields without leaking `self.station` across workspace boundaries.
 /// Enforces the single unified `MembershipAuthority` O(1) read gate.
-/// A station whose stream said its link (`note_station_link`) is as `views.ts` `rowWords` makes it of that: taken for
-/// up while not `down`, down in words as it says why, coming back or tried again. Else `is_online`, where the host
+/// A station whose stream said its link (`note_station_link`) is as `views.ts` `rowWords` makes it of that: up for
+/// what is done over it as `station_link_usable` says, down in words as `station_link_shown` says it (one missing within its
+/// grace, or being opened, not), why, coming back or tried again. Else `is_online`, where the host
 /// knows its links to the stations, says which are online: a station's `online`, its offline words
 /// (`core-views.station.offline`) and `reconnecting_text` (none) are then the link's, never what an overview document
 /// kept of them. `lang`, where given, is the language those words are said in (the asking
@@ -275,17 +276,20 @@ pub fn ClientCore::station_briefs_for_scope(
   // (where the station's stream said its link, as `views.ts` `rowWords` makes it of it: taken for up while not
   // `down`, down in words as it says why, coming back or tried again)
   let link_state = fn(addr : String, name : String) -> (Bool, Option[String], Option[String]) {
+    // (`online` what is done over it goes by, `station_link_usable`; its words what a row shows, `station_link_shown`: a first
+    // dial, or a miss within its grace, says no station down)
     match self.station_link_json(addr) {
       Some(link) => {
         let on = !self.station_down(addr)
-        let w = views::row_words(on, name, link, said_in)
+        let w = views::row_words(!self.station_link_shown(addr, on).down, name, link, said_in)
         (on, w.offline, w.reconnecting)
       }
       None =>
       match is_online {
         Some(f) => {
           let on = f(addr)
-          (on, if on { None } else { Some(i18n::tr(said_in, "core-views.station.offline", [("name", name)])) }, None)
+          let shown = !self.station_link_shown(addr, on).down
+          (on, if shown { None } else { Some(i18n::tr(said_in, "core-views.station.offline", [("name", name)])) }, None)
         }
         // (as the host's link says it where the stream said nothing yet; none known: `connecting`, taken for up as
         // `views.ts` `stationOnline` takes it)

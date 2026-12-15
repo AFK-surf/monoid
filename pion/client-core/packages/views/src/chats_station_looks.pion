@@ -88,7 +88,8 @@ pub fn StationTroubleIn::list_state(s : StationTroubleIn) -> String {
   } else if link_state == "error" {
     "error"
   } else if s.read {
-    if link_state == "reconnecting" { "connecting" } else { "online" }
+    // (rows read, its link coming back or still being opened: connecting, never counted up)
+    if link_state == "reconnecting" || link_state == "connecting" { "connecting" } else { "online" }
   } else {
     "connecting"
   }
@@ -216,7 +217,7 @@ pub fn chats_trouble(stations : Array[StationTroubleIn], lang : String, app_keys
         Some("station") => troubles.push(("incompatible", i18n::tr(lang, "core-views.station.incompatible_named", [("name", s.name)]), None, s.address))
         _ => troubles.push(("error", i18n::tr(lang, "core-views.station.unreachable", [("name", s.name)]), None, s.address))
       }
-    } else if state == "connecting" && s.read {
+    } else if state == "connecting" && s.read && cl_str(s.link, "state") == Some("reconnecting") {
       troubles.push(("reconnecting", i18n::tr(lang, "core-views.station.reconnecting", [("name", s.name)]), None, s.address))
     } else if state == "online" && s.unprotected {
       troubles.push(("unprotected", i18n::tr(lang, "core-views.station.unprotected", [("name", s.name)]), None, s.address))
