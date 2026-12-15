@@ -70,6 +70,27 @@ fn chrome_login_state(raw : String) -> ChromeLoginState {
   ChromeLoginState::{cookies:chrome_login_cookies(rows),passkeys}
 }
 
+/// `raw` read for a move that removes it after: all of it or nothing (a row of it not understood is not dropped).
+fn chrome_login_state_strict(raw : String) -> Result[ChromeLoginState,String] {
+  let json = match base_codec::json_parse(raw) { Ok(value) => value; Err(_) => return Err("does not parse") }
+  let rows = match json {
+    Arr(rows) => rows
+    Obj(_) => match base_codec::json_get(json,"cookies") { None => []; Some(Arr(rows)) => rows; Some(_) => return Err("its cookies are not a list") }
+    _ => return Err("is neither a list nor an object")
+  }
+  let cookies = chrome_login_cookies(rows)
+  if cookies.length() != rows.length() { return Err("a cookie of it is not understood") }
+  let items = match json {
+    Obj(_) => match base_codec::json_get(json,"passkeys") { None => []; Some(Arr(items)) => items; Some(_) => return Err("its passkeys are not a list") }
+    _ => []
+  }
+  let passkeys : Array[base_codec::Json] = []
+  for item in items {
+    match chrome_login_passkey(item) { Some(key) => passkeys.push(key); None => return Err("a passkey of it is not understood") }
+  }
+  Ok(ChromeLoginState::{cookies,passkeys})
+}
+
 fn read_chrome_login_state(home : String) -> ChromeLoginState {
   let state = station_sys::read_file_under_nofollow_capped(home,LOGIN_BROWSER_STATE,16777216L).unwrap_or(Bytes::new(0))
   chrome_login_state(state.to_string())

@@ -413,6 +413,11 @@ const named = (runtime: Runtime) => runtimeLabel(runtime);
 /// A copy of a profile another station shares (share/index.ts): edited, checked and signed in only there.
 export const borrowed = (p: Json): boolean => isObject(p?.share) && p.share.borrowed === true;
 
+/// Whether an account's sign-ins open in its own Chrome on a profile in its home (browser/account-browsers.ts, Pion
+/// `login_page_own`): every local account with a home of its own, a subscription or a service alike (Colab, OpenCode Go
+/// and Kimi too); never this machine's own login (no home of its own) nor a borrowed copy, which sign in as before.
+export const ownsBrowserProfile = (p: Json): boolean => typeof p?.home === "string" && p.home !== "" && p.machine !== true && !borrowed(p);
+
 const SUBSCRIPTION_NAME_KEYS: Partial<Record<Runtime, string>> = {
   claude: "station.profile.claudeSubscription",
   codex: "station.profile.chatgptSubscription",
@@ -596,6 +601,7 @@ export class Accounts {
     // A Cursor sign-in's key is named for this machine in the person's Cursor dashboard (accounts/cursor.ts).
     this.logins = new LoginManager(deps.data, deps.loginCommands, undefined, deps.clock, this.urls.console, this.urls.cursor ?? CURSOR, () => `still.fail · ${hostname()}`, this.urls.kimi ?? KIMI_AUTH);
     this.logins.setStateFile((id) => this.loginStateFile(id));
+    this.logins.setHome((id) => this.loginHome(id));
     this.machine =
       deps.machine !== undefined ? deps.machine : new MachineLogins(this.env, (runtime, env) => machineUsage(runtime, env, this.urls, undefined, deps.claudeVersion?.() ?? null), undefined, deps.clock);
     this.checkFn =
@@ -1680,6 +1686,35 @@ export class Accounts {
     return join(pending.home, LOGIN_BROWSER_FILE);
   }
 
+  /// Where `id`'s sign-in's own Chrome keeps its profile (browser/account-browsers.ts): the local account's home, or the
+  /// pending login's (following its rename once `pendingChanged` creates the profile); null for a machine login or a
+  /// borrowed copy (an isolated context of the station's browser, as before), and once a pending one is dropped or failed.
+  private loginHome(id: string): string | null {
+    const profile = this.profile(id);
+    if (profile) return ownsBrowserProfile(profile) ? profile.home : null;
+    const pending = this.pending.get(id);
+    if (!pending) return null;
+    if (pending.created !== null) {
+      const made = this.profile(pending.created);
+      return made && ownsBrowserProfile(made) ? made.home : null;
+    }
+    const state = this.logins.get(id)?.state;
+    if (state === "failed" || state === "cancelled") return null;
+    return pending.home;
+  }
+
+  /// Once `id`'s sign-in page has ended, its own Chrome's process confirmed gone: what moves or removes the home it
+  /// keeps its profile in waits for this. Refused (said why) where that end is not confirmed: the home then stays.
+  private async loginBrowserGone(id: string): Promise<string | null> {
+    try {
+      await this.logins.pageClosed(id);
+      return null;
+    } catch (e) {
+      log.warn("accounts", "a sign-in's own browser did not end; its home is kept", { login: id, error: (e as Error).message });
+      return (e as Error).message;
+    }
+  }
+
   /// POST /profiles/:id/login: a subscription profile signed in (again).
   async startLogin(id: string, viewer: Viewer, lang: Lang = stationLang(), pool = false): Promise<LoginJob> {
     const profile = this.profile(id);
@@ -1812,7 +1847,8 @@ export class Accounts {
     if (pending.committing === true || !this.logins.cancel(id)) return false;
     this.pending.delete(id);
     this.changed();
-    if (pending.created === null) await rm(pending.home, { recursive: true, force: true });
+    // (its own browser's process ended first: never a home taken away from under a Chrome still writing its profile)
+    if (pending.created === null && (await this.loginBrowserGone(id)) === null) await rm(pending.home, { recursive: true, force: true });
     return true;
   }
 
@@ -1921,7 +1957,7 @@ export class Accounts {
     if (!p) return;
     const state = this.logins.get(id)?.state;
     if (state === "failed" || state === "cancelled") {
-      await rm(p.home, { recursive: true, force: true });
+      if ((await this.loginBrowserGone(id)) === null) await rm(p.home, { recursive: true, force: true });
       return;
     }
     if (state !== "done" || p.created !== null || p.error !== null) return;
@@ -1995,6 +2031,14 @@ export class Accounts {
   }
 
   private async makeOfLogin(id: string, p: Pending, profileId: string, target: string, signedIn: ConsoleLogin | null, kimi: boolean, email: string | null, lang: Lang, gone: () => boolean) {
+    // Its own browser's process ended first (its profile moves with the home): one not ended keeps the home where it is.
+    const running = await this.loginBrowserGone(id);
+    if (gone()) return;
+    if (running !== null) {
+      p.error = tr(lang, "station.login.homeFailed", { error: running });
+      this.changed();
+      return;
+    }
     try {
       await rename(p.home, target);
     } catch (e) {
@@ -2063,7 +2107,9 @@ export class Accounts {
     const p = this.pending.get(id);
     if (p) {
       p.error = error;
-      void rm(p.home, { recursive: true, force: true }).catch((e) => log.warn("accounts", "a new profile's home that made none was not removed", { login: id, home: p.home, error: (e as Error).message }));
+      void this.loginBrowserGone(id)
+        .then((running) => (running === null ? rm(p.home, { recursive: true, force: true }) : undefined))
+        .catch((e) => log.warn("accounts", "a new profile's home that made none was not removed", { login: id, home: p.home, error: (e as Error).message }));
     }
     this.changed();
   }

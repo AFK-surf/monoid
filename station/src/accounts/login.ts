@@ -291,6 +291,8 @@ export class LoginManager {
   private pages: LoginPages | null = null;
   /// Where each profile's isolated sign-in browser context keeps its cookies and passkeys across re-logins.
   private stateFile: (profile: string) => string | null;
+  /// The home of each profile's own Chrome's profile (browser/account-browsers.ts).
+  private homeOf: (profile: string) => string | null;
 
   constructor(data: string, commands: LoginCommands = { claude: "claude", codex: "codex" }, env: () => Record<string, string> = () => cleanEnv([]), clock?: Clock.Clock, console = CONSOLE, cursor: CursorUrls = CURSOR, keyName: () => string = () => "still.fail", kimi = KIMI_AUTH) {
     this.console = console;
@@ -306,6 +308,19 @@ export class LoginManager {
       const home = this.jobs.get(profile)?.home;
       return home ? join(home, LOGIN_BROWSER_FILE) : null;
     };
+    this.homeOf = (profile) => this.jobs.get(profile)?.home ?? null;
+  }
+
+  /// Overrides where a profile's own Chrome keeps its profile (accounts/index.ts: a local account's home, following a
+  /// new profile's once `newLogin` renames it; null for a machine login or a borrowed copy, which sign in as before).
+  setHome(resolve: (profile: string) => string | null) {
+    this.homeOf = resolve;
+  }
+
+  /// Once `profile`'s sign-in page has ended: its account's own Chrome's process confirmed gone (refused where it is
+  /// not). What moves or removes its home waits for this first.
+  pageClosed(profile: string): Promise<void> {
+    return this.pages?.closed(pageKey(profile)) ?? Promise.resolve();
   }
 
   /// Overrides how a profile's sign-in browser state file is located (accounts/index.ts: follows a new profile's home
@@ -338,7 +353,7 @@ export class LoginManager {
               ? agyCallbackCode(pages.urlOf(key), running.job.url)
               : null;
         if (code !== null) {
-          if (!running.job.pool) pages.close(key);
+          if (!running.job.pool) void pages.close(key, undefined, String(running.run));
           void this.submitCode(profile, code, running.lang).catch((error) => log.warn("login", "a code read off the station's browser was not taken", { profile, error: (error as Error).message }));
           return;
         }
@@ -412,13 +427,19 @@ export class LoginManager {
     if (url === null && this.pages.screenOf(pageKey(profile)) === null) throw new Error(tr(lang, "station.loginPage.nothing"));
     let screen: string;
     try {
-      screen = await this.pages.open(pageKey(profile), url ?? "about:blank", { stateFile: () => this.stateFile(profile), workspace, ...(pool ? { pool: true } : {}) });
+      screen = await this.pages.open(pageKey(profile), url ?? "about:blank", {
+        stateFile: () => this.stateFile(profile),
+        home: () => this.homeOf(profile),
+        generation: String(running.run),
+        workspace,
+        ...(pool ? { pool: true } : {}),
+      });
     } catch (error) {
       throw new Error(tr(lang, "station.loginPage.failed", { error: (error as Error).message }));
     }
     // Ended (or started again) meanwhile: its tab goes too.
     if (this.jobs.get(profile) !== running) {
-      this.pages.close(pageKey(profile));
+      void this.pages.close(pageKey(profile), undefined, String(running.run));
       throw new Error(tr(lang, "station.loginPage.nothing"));
     }
     return screen;
@@ -1298,7 +1319,7 @@ export class LoginManager {
         }
       });
     }
-    this.pages?.close(pageKey(profile), browserEnd ?? (state === "done" ? "done" : state === "cancelled" ? "cancelled" : "error"));
+    void this.pages?.close(pageKey(profile), browserEnd ?? (state === "done" ? "done" : state === "cancelled" ? "cancelled" : "error"), String(running.run));
     this.finished.set(profile, { ...running.job, state, error });
     log.info("login", "login ended", { profile, state, error });
     this.emit(profile);

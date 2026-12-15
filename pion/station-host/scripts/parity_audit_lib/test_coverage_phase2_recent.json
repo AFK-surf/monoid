@@ -648,6 +648,63 @@
       "bugs_fixed": [],
       "missing_assertions": [],
       "notes": "Isolated login BrowserContext sibling tab creation (`open_login_sibling`), login tab actions (`open-url`, `reload`, `back`, `forward`), `screen_state` userTab/openUrl flags, `BrowserScreenInfo::shape` openUrl, workspace isolation, fail-closed 404 on non-login/unknown/cross-workspace targets, and child-close vs primary-close lifecycle are verified by `chrome_login_sibling_test.pion` and live loopback CDP E2E `host_connects/tests -- --login-sibling` (`login_sibling_e2e.pion`)."
+    },
+    {
+      "ts_file": "station/test/account-browser-profile.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_connects/src/chrome_account_test.pion",
+          "test": "account screens: acct-<n>-<target> names one account's Chrome's tab; any other shape is none"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/chrome_account_test.pion",
+          "test": "account profile: made 0700 in the home, never through a link to another account's"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/chrome_account_test.pion",
+          "test": "account passkeys: none kept is none; an unreadable file is never taken for none; the move is marked by version"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/chrome_account_test.pion",
+          "test": "account end: none started is nothing to wait for; one started is waited for, read by every waiter, refused when not confirmed"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/chrome_account_test.pion",
+          "test": "account screens: a login page's screen carries its account's prefix"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/account_browser_settle_test.pion",
+          "test": "account browser: a new profile is made only once its sign-in's own Chrome ended; one not ended keeps the home"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/account_browser_settle_test.pion",
+          "test": "account browser: a new sign-in's home that made no profile is removed only once its own Chrome ended"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/account_browser_settle_test.pion",
+          "test": "account browser: an interactive sign-in's commit moves a new home only once its page's own Chrome ended"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/chrome_account_test.pion",
+          "test": "account end: a page is claimed before the browser is asked; while an ask is out nothing is read as ended, an earlier Chrome's end least of all"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/chrome_account_test.pion",
+          "test": "account migration: never marked nor the old state removed unless all of it was moved"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/chrome_account_test.pion",
+          "test": "account passkeys: never written where they were not read; refused where new ones were not kept or the pool's worker had not stopped"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/account_browser_settle_test.pion",
+          "test": "account browser: every local account with a home of its own signs in in its own Chrome; a machine login or a borrowed copy as before"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Each local account's own Chrome on `<home>/.stillfail-browser-profile` (screen ids `acct-<n>-<target>`, a linked profile refused, passkeys kept and never written over when unreadable, the state kept before moved in once by version), the awaited end latch, and profile_logins / accounts_interactive_login moving or removing a new home only once that Chrome ended are verified by `chrome_account_test.pion`, `account_browser_settle_test.pion` and live loopback CDP E2E `host_connects/tests -- --account-profile` (`account_profile_e2e.pion`: own Chrome per account, start-up tab never a screen, siblings and open-url/reload/back/forward there, two accounts' alike target ids apart, `close_login_page_and_wait`, a newer sign-in waiting for the older's end, a pool's sign-in no member screen, Browser.close confirmed for every Chrome)."
     }
   ]
 }

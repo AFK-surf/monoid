@@ -88,6 +88,8 @@ struct ProfileLogins {
   mut pool_on_write : Option[() -> Unit]
   // Auto-update hold kept while any profile or pool sign-in is under way.
   mut update_hold : Option[host_runtime::UpdateHold]
+  /// New sign-ins' homes to remove once their account's own Chrome ended (never one under a Chrome still there).
+  homes_after_browser : Array[(host_connects::LoginPageLife,String)]
 }
 
 fn open_profile_logins(
@@ -121,6 +123,7 @@ fn open_profile_logins(
     pool_write_fails: 0L,
     pool_on_write: None,
     update_hold: None,
+    homes_after_browser: [],
   }
 }
 
@@ -591,7 +594,7 @@ fn ProfileLogins::drop_login(self : ProfileLogins, id : String, workspace : Opti
   p.state = "cancelled"
   self.close_page(p,if p.fresh { "" } else { p.home })
   self.kill_and_finalize_pty(p, station_sys::SIG_KILL, false)
-  if p.fresh && p.created.is_none() { self.cleanup_home_async(p.home) }
+  if p.fresh && p.created.is_none() { self.drop_login_home(p) }
   self.sync_update_hold()
   reply(200, "{\"ok\":true}")
 }
@@ -643,11 +646,14 @@ fn ProfileLogins::submit_code(self : ProfileLogins, id : String, body : String, 
       p.state = "verifying"
       p.expires_at = host_shim::wall_ms() + 90000L
       st.in_flight = true
+      st.gate.hold_page(p.page)
       if !self.submit_interactive(LoginFinish(id, st.run_id, COLAB_SERVICE_ID, "", p.home, p.fresh, st.cursor_verifier, "", code, "", 0L, None, st.cancel, st.gate)) {
         p.state = "needs_code"
         st.in_flight = false
         return (said(503, "the station is busy; try again shortly"), false)
       }
+      // (its page's work is done: closed now, its account's own Chrome ending while the commit is prepared)
+      self.close_page(p, p.home)
       return (reply(200, base_codec::json_stringify(base_codec::json_obj([("job", self.job_json_of(id))]))), true)
     }
     _ => ()
@@ -769,21 +775,31 @@ fn ProfileLogins::tick_with(self : ProfileLogins, settle : (ProfileLogin) -> Uni
   let mut changed = self.dirty
   self.dirty = false
   let signed_in : Array[String] = []
+  if self.homes_after_browser_ended() { changed = true }
   for id in self.pending.keys() {
     let p = self.pending[id]
+    // (one made once its account's own Chrome ended: settle_done)
+    if p.page.waiting() == 1 && p.page.browser_gone_now().is_some() {
+      p.page.waited()
+      settle(p)
+      if p.created.is_some() { signed_in.push(p.created.unwrap_or("")) }
+      else if p.fresh && p.page.waiting() == 0 { self.drop_login_home(p) }
+      changed = true
+      continue
+    }
     if !is_active_login_state(p.state) { continue }
     let (agy_changed, agy_done) = profile_login_tick_agy(p, now)
     if agy_changed {
       let _ = self.events.remove(p.event_id)
       if agy_done {
+        // (its page closed first: its account's own Chrome ends before the home it keeps its profile in moves)
+        self.close_page(p, p.home)
         settle(p)
         match (if p.fresh { p.created } else { Some(p.id) }) { Some(pid) => signed_in.push(pid); None => () }
-        let home = if p.fresh { match p.created { Some(cid) => self.data + "/homes/" + cid; None => "" } } else { p.home }
-        self.close_page(p, home)
-        if p.fresh && p.created.is_none() { self.cleanup_home_async(p.home) }
+        if p.fresh && p.created.is_none() && p.page.waiting() == 0 { self.drop_login_home(p) }
       } else {
         self.close_page(p, if p.fresh { "" } else { p.home })
-        if p.fresh && p.created.is_none() { self.cleanup_home_async(p.home) }
+        if p.fresh && p.created.is_none() { self.drop_login_home(p) }
       }
       changed = true
       continue
@@ -807,7 +823,7 @@ fn ProfileLogins::tick_with(self : ProfileLogins, settle : (ProfileLogin) -> Uni
     p.error = Some(timeout_msg)
     self.close_page(p,if p.fresh { "" } else { p.home })
     if p.fresh && p.created.is_none() && can_cleanup {
-      self.cleanup_home_async(p.home)
+      self.drop_login_home(p)
     }
     changed = true
   }
@@ -829,8 +845,19 @@ fn login_plan_of(p : ProfileLogin) -> (String, Array[(String, base_codec::Json)]
   }
 }
 
+// Whether a new sign-in's home may move now: its account's own Chrome ended first (its profile moves with the home).
+// Still ending: made once it did (`tick_with`, woken by its end). Not confirmed: the home stays where it is, said.
+fn login_home_may_move(p : ProfileLogin) -> Bool {
+  match p.page.browser_gone_now() {
+    Some(Ok(_)) => true
+    Some(Err(e)) => { p.create_error = Some("the sign-in browser did not end: "+e); false }
+    None => { p.page.wait_then(1,1); false }
+  }
+}
+
 fn ProfileLogins::settle_done(self : ProfileLogins, w : World, p : ProfileLogin) -> Unit {
   if !p.fresh || p.created.is_some() || p.create_error.is_some() { return }
+  if !login_home_may_move(p) { return }
   let email : Option[String] = if p.runtime == "codex" {
     let (e, _, _) = host_upkeep::codex_auth_email_plan(w, p.home)
     e
@@ -938,7 +965,7 @@ fn ProfileLogins::on_sys_with(
           p.state = "failed"
           p.error = Some(err_msg)
           self.close_page(p, if p.fresh { "" } else { p.home })
-          if p.fresh && p.created.is_none() { let _ = (station_jobs::sys_fs().remove_dir_all)(p.home) }
+          if p.fresh && p.created.is_none() { self.drop_login_home(p) }
           self.sync_update_hold()
           return (true, true, None)
         }
@@ -960,18 +987,16 @@ fn ProfileLogins::on_sys_with(
       if p.exit_code == Some(0) {
         profile_login_finalize_pty(p, true)
         p.state = "done"
+        // (its page closed first: its account's own Chrome ends before the home it keeps its profile in moves)
+        self.close_page(p,p.home)
         settle(p)
         signed_in = if p.fresh { p.created } else { Some(p.id) }
-        let home = if p.fresh {
-          match p.created { Some(id) => self.data+"/homes/"+id; None => "" }
-        } else { p.home }
-        self.close_page(p,home)
       } else {
         profile_login_finalize_pty(p, false)
         p.state = "failed"
         p.error = Some(profile_login_exit_error(p))
         self.close_page(p,if p.fresh { "" } else { p.home })
-        if p.fresh && p.created.is_none() { let _ = (station_jobs::sys_fs().remove_dir_all)(p.home) }
+        if p.fresh && p.created.is_none() { self.drop_login_home(p) }
       }
       changed = true
     }

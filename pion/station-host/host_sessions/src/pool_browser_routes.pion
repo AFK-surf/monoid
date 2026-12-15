@@ -35,7 +35,9 @@ fn ProfileLogins::pool_browser_access(self : ProfileLogins, q : host_upkeep::Sha
   if opening && url == "" && browser.is_none() { return Err(pool_refused(409,"could not open the sign-in browser",None)) }
   let port = match station_devices::loopback_of(url) { Some(o) => Some(o.port); None => host_connects::pool_direct_callback_port(url) }
   p.page.arm_url_wake(1)
-  let page = host_connects::LoginPageAsk::{id:"pool:"+p.id,generation:p.event_id,workspace:"",home:p.home,url,life:p.page,pool:true,pool_port:port}
+  // (a pool's sign-in is of this station's own lendable subscription alone, pool_logins.pion: never this machine's
+  // login nor a borrowed copy, so its home is all that says it signs in in its own Chrome)
+  let page = host_connects::LoginPageAsk::{id:"pool:"+p.id,generation:p.event_id,workspace:"",home:p.home,url,life:p.page,pool:true,pool_port:port,own:login_page_own(p.home,base_codec::json_null())}
   Ok(PoolBrowserAccess::{page,open:browser})
 }
 

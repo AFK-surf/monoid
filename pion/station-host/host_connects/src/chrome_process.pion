@@ -31,10 +31,13 @@ struct ChromeHost {
   mut user_idle : Map[String,Int64]
   users : UserBrowserScreens
   stopping : host_runtime::CancelToken
+  /// Each local account's own Chrome for its sign-in, by its home (chrome_account.pion).
+  accounts : Map[String,AccountChrome]
+  mut account_seq : Int
 }
 
 fn ChromeHost::new(data : String, users : UserBrowserScreens, stopping : host_runtime::CancelToken) -> ChromeHost {
-  ChromeHost::{data,process:None,contexts:Map::new(),login_tabs:Map::new(),pool_browser:None,site_auth:None,site_passkeys:Mutex::new(Map::new()),target_watch:None,known_targets:Map::new(),popup_seq:0,last_use_kept:0L,user_idle:Map::new(),users,stopping}
+  ChromeHost::{data,process:None,contexts:Map::new(),login_tabs:Map::new(),pool_browser:None,site_auth:None,site_passkeys:Mutex::new(Map::new()),target_watch:None,known_targets:Map::new(),popup_seq:0,last_use_kept:0L,user_idle:Map::new(),users,stopping,accounts:Map::new(),account_seq:0}
 }
 
 fn ChromeHost::running(self : ChromeHost) -> Option[ChromeProcess] {
@@ -204,17 +207,29 @@ fn ChromeHost::ensure(self : ChromeHost, w : World, _s : Scope) -> Result[Chrome
   let headless = station_common::json_bool_field(config,"headless").unwrap_or(true)
   let relative = "browser/profile"
   if station_sys::ensure_dir_mode_under_nofollow(self.data,relative).is_err() { return Err("cannot create the station's browser profile") }
-  let active_file = relative+"/DevToolsActivePort"
-  let before = station_sys::read_file_under_nofollow_capped(self.data,active_file,4096L).unwrap_or(Bytes::new(0)).to_string()
   let profile = chrome_profile_path(self.data,station_sys::os_name())
-  let args = chrome_arguments(profile,headless)
+  let data = self.data
+  let p = chrome_launch(w,data,self.data,relative,profile,binary,chrome_arguments(profile,headless),headless,stopping,fn(p : ChromeProcess, port : Int) -> Result[Unit,String] {
+    p.remember(w,data,port,hc_wall_ms())
+  })?
+  self.process = Some(p)
+  self.last_use_kept = hc_wall_ms()
+  Ok(p)
+}
+
+/// Chrome started on profile `base`/`relative` (`profile`, absolute) with `args`, waited for until it says its DevTools
+/// port there; `accept` is asked of it before it is given (refused: ended). The station's own (`ensure`) and each
+/// account's (chrome_account.pion).
+fn chrome_launch(w : World, data : String, base : String, relative : String, profile : String, binary : String, args : Array[String], headless : Bool, stopping : host_runtime::CancelToken, accept : (ChromeProcess,Int) -> Result[Unit,String], left~ : Option[AtomicInt] = None) -> Result[ChromeProcess,String] {
+  let active_file = relative+"/DevToolsActivePort"
+  let before = station_sys::read_file_under_nofollow_capped(base,active_file,4096L).unwrap_or(Bytes::new(0)).to_string()
   if host_runtime::cancelled(stopping) { return Err("connects actor stopped") }
-  let plain = station_sys::SpawnOptions::{program:binary,args,cwd:self.data,env:None,
+  let plain = station_sys::SpawnOptions::{program:binary,args,cwd:data,env:None,
     new_pgid:true,strip_malloc_space_efficient:false,pipe_stdin:false,pipe_stdout:false,pipe_stderr:false}
   // (in the agents' cgroup scope where there is one, its marker in the browser's directory: host_upkeep
   // agent_scope.pion; started again as before, once, where its scope's shell never ran)
   let tries : Array[(station_sys::SpawnOptions,String)] = []
-  match host_upkeep::agent_scoped_sys(w,self.data,self.data+"/browser","chrome",plain) { Some(sc) => tries.push(sc); None => () }
+  match host_upkeep::agent_scoped_sys(w,data,data+"/browser","chrome",plain) { Some(sc) => tries.push(sc); None => () }
   tries.push((plain,""))
   let mut failure = "Chrome did not publish a usable DevTools port in time"
   // (one deadline on the monotonic clock from the first spawn, kept by a start again as before: none spawned past it)
@@ -241,15 +256,14 @@ fn ChromeHost::ensure(self : ChromeHost, w : World, _s : Scope) -> Result[Chrome
     let started = station_sys::proc_start_time_ms(pid).unwrap_or(0L)
     if until < 0L { until = clock_monotonic_us()+10000000L }
     while host_proc_is_live(pid) == 1 && clock_monotonic_us() < until && !host_runtime::cancelled(stopping) {
-      if let Ok(raw) = station_sys::read_file_under_nofollow_capped(self.data,active_file,4096L) {
+      if let Ok(raw) = station_sys::read_file_under_nofollow_capped(base,active_file,4096L) {
         if raw.to_string() != before && (chrome_port_file(raw.to_string()) is Some((port,path))) {
           let host = "127.0.0.1:"+port.to_string()
           let p = ChromeProcess::{ws:"ws://"+host+path,http:"http://"+host,binary,headless,stop,pid,started,profile,child:Some(child)}
-          let now = hc_wall_ms()
-          match p.remember(w,self.data,port,now) {
+          match accept(p,port) {
             Ok(_) => {
               if marker != "" { host_upkeep::agent_scope_marker_drop(marker) }
-              self.process = Some(p); self.last_use_kept = now; return Ok(p)
+              return Ok(p)
             }
             Err(e) => { failure = e; break }
           }
@@ -261,6 +275,13 @@ fn ChromeHost::ensure(self : ChromeHost, w : World, _s : Scope) -> Result[Chrome
     let ended = host_proc_is_live(pid) != 1
     if ended { failure = "Chrome exited before publishing DevToolsActivePort" }
     let _ = child.kill(9,true)
+    if let Some(still) = left {
+      // (an account's: its end waited for a while, one still there said, so its home is kept)
+      let reaped = clock_monotonic_us()+2000000L
+      // timer: the kernel reaping what was ended, until its deadline.
+      while host_proc_is_live(pid) == 1 && clock_monotonic_us() < reaped { let _ = sleep_ms(w,25) }
+      still.store(if host_proc_is_live(pid) == 1 { pid } else { 0 })
+    }
     let _ = child.close()
     host_runtime::cancel(stop)
     // (not once its time is up)

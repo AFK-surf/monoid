@@ -421,6 +421,9 @@ spawn	host_connects/src/actor.pion	with_connects_with_sink	run_terminals_hub_pum
 spawn	host_connects/src/actor.pion	with_connects_with_sink	screen_tools.run	resident	1
 spawn	host_connects/src/actor.pion	with_connects_with_sink	screens.run	resident	1
 spawn	host_connects/src/actor.pion	with_connects_with_sink	service.run	resident	1
+spawn	host_connects/src/chrome_account.pion	ChromeHost::account_pool	run_pool_chrome,Some	resource	1
+spawn	host_connects/src/chrome_account.pion	ChromeHost::end_account	account_worker_stopped,account_keep_end	resource	1
+spawn	host_connects/src/chrome_account.pion	ChromeHost::account_tab	run_login_passkeys	resource	1
 spawn	host_connects/src/chrome_login_page.pion	ChromeHost::login_page	run_login_passkeys	resource	1
 spawn	host_connects/src/chrome_login_page.pion	ChromeHost::login_page	run_pool_chrome	resource	1
 spawn	host_connects/src/chrome_site_passkeys.pion	ChromeHost::ensure_site_authenticator	run_site_keys	resource	1
