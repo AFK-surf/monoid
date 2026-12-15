@@ -1,12 +1,58 @@
-// A draft's edits saved a little after they stop (`DRAFT_SAVE_MS`), and with `client.focus`, in the account's deferred
-// batch (`in_soon_tx`, committed by its deadline, the app hidden or the core stopping): a bare write would commit that
-// batch and then itself, two syncs of the device's storage for each. What a lost batch held is saved again
-// (`draft_soon`); a switch of database and the core stopping write what is pending at once.
+// A draft's edits saved in the account's deferred batch (`in_soon_tx`, committed by its deadline, the app hidden or the
+// core stopping), each as it is made or, put by the composer's debounce (`draft.put` without `value`), a little after
+// they stop (`DRAFT_SAVE_MS`) and with `client.focus`: a bare write would commit that batch and then itself, two syncs
+// of the device's storage for each. What no draft keeps (where the composer's focus is, its error, a message starting, a
+// file's bytes sent so far) writes nothing. What a lost batch held is saved again (`draft_soon`); a switch of database
+// and the core stopping write what is pending at once.
 import "effect"
 import "shell"
 import "sql"
 
 let DRAFT_SAVE_MS : Int = 300
+
+/// A composer's state changed: counted, its pages told, and saved (`defer`: by the debounce; else in the deferred batch,
+/// `soon` or the manager's own; with neither, a bare write). `persist: false` for what `draft_json` keeps none of: no
+/// statement, nothing opened or committed of the batch.
+fn ComposerManager::changed(
+  self : ComposerManager,
+  key : String,
+  s : ComposerState,
+  count : Bool = true,
+  edited : Bool = true,
+  content : Bool = true,
+  defer : Option[effect::Runtime] = None,
+  soon : Option[effect::Runtime] = None,
+  persist : Bool = true,
+) -> Int {
+  if edited {
+    self.edits += 1
+    s.edited = self.edits
+    if content {
+      s.content_rev += 1
+    }
+  }
+  if count {
+    s.version += 1
+  }
+  let keys = self.alias_keys(key)
+  if persist {
+    let batch = match soon {
+      Some(rt) => Some(rt)
+      None => self.soon
+    }
+    match (defer, batch) {
+      (Some(rt), _) => self.schedule_draft_save(keys[0], s, rt)
+      (None, Some(rt)) => self.save_soon(keys[0], s, rt)
+      (None, None) => self.save(keys[0], s)
+    }
+  }
+  if !self.telling {
+    self.telling = true
+    (self.on_tell)(keys)
+    self.telling = false
+  }
+  s.version
+}
 
 fn ComposerManager::schedule_draft_save(self : ComposerManager, key : String, state : ComposerState, rt : effect::Runtime) -> Unit {
   self.draft_saves.set(key, state)
@@ -75,7 +121,7 @@ pub fn ComposerManager::flush_draft_saves_soon(self : ComposerManager, rt : effe
   self.draft_soon_settle()
 }
 
-/// A draft's edit (`composer.text`) saved at once in the account's deferred batch (`in_soon_tx`, `HISTORY_FLUSH_MS`):
+/// A draft's edit (`composer.*`, `draft.put` with its `value`) saved at once in the account's deferred batch (`in_soon_tx`, `HISTORY_FLUSH_MS`):
 /// read at once on the core's own handle, at its current place (`resolve_at`), with no commit of its own. One not
 /// written rolls the batch back, as a bare write that fails does, and stays pending; what the batch held is saved again.
 fn ComposerManager::save_soon(self : ComposerManager, key : String, s : ComposerState, rt : effect::Runtime) -> Unit {
