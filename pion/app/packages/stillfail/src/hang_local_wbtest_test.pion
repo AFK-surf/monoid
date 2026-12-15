@@ -509,6 +509,28 @@ fn attr_is(attrs : collections::OrderedMap[String, codec::Json], k : String, wan
 }
 
 ///|
+test "hang_summary_moved_laid_dominant_params reports each nonzero count under its own name" {
+  let names = ["mlo8_dom_tree", "mlo8_dom_glyph", "mlo8_dom_paint", "mlo8_dom_msgs", "mlo8_dom_other"]
+  let all : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_moved_laid_dominant_params(all, (1, 2, 3, 4, 5))
+  for i in 0..<names.length() {
+    attr_is(all, names[i], (i + 1).to_double())
+  }
+  let some : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_moved_laid_dominant_params(some, (0, 0, 3, 0, 0))
+  attr_is(some, "mlo8_dom_paint", 3.0)
+  if some.length() != 1 {
+    panic("zero dominant-work counts must be omitted")
+  }
+  let quiet = attrs_of(hang_summary_metric_params(sealed_summary(0, 0.0, []), 10.0))
+  for name in names {
+    if collections::ordered_map_get_mapkey(quiet, name) is Some(_) {
+      panic(name + " must be omitted in a quiet summary")
+    }
+  }
+}
+
+///|
 test "hang_summary_metric_params carries the screen's present stats, late vsyncs and moved totals of a real invar window" {
   let s = sealed_summary(3, 41.256, [
     present_sample_of(2, 3, 12.345, 25.004),
