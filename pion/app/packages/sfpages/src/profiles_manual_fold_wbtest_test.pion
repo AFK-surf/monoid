@@ -289,3 +289,28 @@ test "manual_fold: a workspace's list from a core saying no kind folds nothing a
   if !t.all(.Button, label="手动停用，3 个账号").is_empty() { panic("no kind: no heading wanted") }
   pmf_clean(t, "no kind")
 }
+
+///|
+test "manual_fold: a pool's copy its pool turned off stays in its group, its origin and state on one line" {
+  let pooled = pmf_row(pl_test_quota_account("pool:sh-pool1", "claude", "Claude 订阅", "pam@example.com", "Max", 50.0, 50.0), false, ("已被 AFK Pool 停用", "amber", "host"))
+  let items = [pl_test_quota_account("c1", "claude", "Claude 订阅", "ann@example.com", "Max", 82.0, 65.0), pooled]
+  for size in [(320.0, 568.0), (390.0, 844.0)] {
+    let (w, h) = size
+    let label = "pool off " + w.to_string()
+    let t = pl_open_tester(items, w=w, h=h, platform=2)
+    t.scroll_all_to_end() |> ignore
+    t.run_for(ui::move_most_ms)
+    pmf_shown(t, ["pam@example.com", "Monoid 下发", "已被 AFK Pool 停用"], label)
+    if !t.all(.Button, label="手动停用，1 个账号").is_empty() { panic(label + ": folded with those turned off by hand") }
+    match (t.rect_of("Monoid 下发"), t.rect_of("已被 AFK Pool 停用")) {
+      (Some(a), Some(b)) => {
+        if (a.1 + a.3 / 2.0 - (b.1 + b.3 / 2.0)).abs() > 2.0 { panic(label + ": its origin and state on two lines") }
+        if b.0 + b.2 > w { panic(label + ": its state past the row") }
+      }
+      _ => panic(label + ": its origin and state wanted")
+    }
+    pmf_clean(t, label)
+    let over = t.words_over_faults()
+    if !(over == []) { panic(label + ": words over " + over.join("; ")) }
+  }
+}
