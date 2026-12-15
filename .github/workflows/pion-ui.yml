@@ -996,16 +996,15 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/client-core/pion.lock') }}
           restore-keys: |
-            pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
 
       - name: Build the stillfail_web wasm32 bundle and run test-stillfail-web.mjs
         run: |
           set -euo pipefail
           "$PIONC" fetch pion/app >/dev/null
+          "$PIONC" fetch pion/client-core >/dev/null
           T0="$(date +%s)"
           # (peak RSS of the cold wasm32 build: pion#273's streamed per-function compile keeps it far under the runner's 7 GB)
           if [ -x /usr/bin/time ]; then
@@ -1032,10 +1031,12 @@ jobs:
         run: |
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -ge 25 ]; then
-            # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
+            # (`pionc cache pack-ci`: this run's rows alone, failing closed. A wasm32 build makes no obj/: its packages'
+            # CAS rows are ssa/ (wasm_package_ssa), and bin/ its wasm-opt'd modules, a module whose packages did not
+            # change taken as it is: both kept here, where the native slots drop them)
             # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
             rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
-            if "$PIONC" cache pack-ci --drop-ssa --drop-testbin --drop-bin --used-since "$JOB_START_EPOCH" \
+            if "$PIONC" cache pack-ci --drop-testbin --used-since "$JOB_START_EPOCH" \
               --max-mb "$PION_CACHE_MAX_MB" --git-dir "$RUNNER_TEMP/pion-pack-ci-no-git"; then
               echo "ok=true" >> "$GITHUB_OUTPUT"
             else
@@ -1053,7 +1054,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/client-core/pion.lock') }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -2726,16 +2727,18 @@ jobs:
             # (ok: the time to save either cache, the Android Java one too; cas_ok: the CAS packed to save, an exact hit
             # saving none. pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
             echo "ok=true" >> "$GITHUB_OUTPUT"
-            # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
-            rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
             if [ "$CAS_HIT" = true ]; then
               echo "cas_ok=false" >> "$GITHUB_OUTPUT"
-            elif "$PIONC" cache pack-ci --drop-ssa --drop-testbin --drop-bin --used-since "$JOB_START_EPOCH" \
-              --max-mb "$PION_CACHE_MAX_MB" --git-dir "$RUNNER_TEMP/pion-pack-ci-no-git"; then
-              echo "cas_ok=true" >> "$GITHUB_OUTPUT"
             else
-              echo "::warning title=pionc cache pack-ci failed::skipping the CAS save"
-              echo "cas_ok=false" >> "$GITHUB_OUTPUT"
+              # (staging dirs first, only for a CAS that is packed: pack-ci keeps a cut run's fresh ones; no build runs now)
+              rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
+              if "$PIONC" cache pack-ci --drop-ssa --drop-testbin --drop-bin --used-since "$JOB_START_EPOCH" \
+                --max-mb "$PION_CACHE_MAX_MB" --git-dir "$RUNNER_TEMP/pion-pack-ci-no-git"; then
+                echo "cas_ok=true" >> "$GITHUB_OUTPUT"
+              else
+                echo "::warning title=pionc cache pack-ci failed::skipping the CAS save"
+                echo "cas_ok=false" >> "$GITHUB_OUTPUT"
+              fi
             fi
           else
             echo "ok=false" >> "$GITHUB_OUTPUT"
