@@ -110,6 +110,7 @@ fn clb_run(tag : String, attached_n : Int, include : Bool, evict_at : Int) -> Cl
     Err(e) => panic(e.why)
   }
   exp.close()
+  host_native::release_shell()
   ClbRun::{ asks: asks, peak: peak, budget: budget.to_int(), evicted: evicted, seen: seen, chunks: chunks, keeper: kept_root(keeper), missing: missing }
 }
 
