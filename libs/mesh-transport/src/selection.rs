@@ -92,7 +92,11 @@ enum GateOutcome {
     Rejected,
     Armed,
     Observing,
-    Stalled,
+    /// At least one side has no new RTT sample since the last compared snapshot.
+    Stalled {
+        current_stalled: bool,
+        next_stalled: bool,
+    },
     Ready,
 }
 
@@ -103,6 +107,10 @@ struct Gate<T, S> {
     since: u64,
     cooldown: u64,
     touched: u64,
+    /// Probes actually sent on the stalled current path during this observation window. Two
+    /// unanswered probes bound the current RTT from below (`choose_observed` escape valve).
+    current_probe_first_at: Option<u64>,
+    current_probe_second_at: Option<u64>,
 }
 impl<T: Eq + Clone, S: Eq + Clone> Gate<T, S> {
     fn new(now: u64) -> Self {
@@ -112,11 +120,25 @@ impl<T: Eq + Clone, S: Eq + Clone> Gate<T, S> {
             since: now,
             cooldown: 0,
             touched: now,
+            current_probe_first_at: None,
+            current_probe_second_at: None,
         }
     }
     fn reset(&mut self) {
         self.candidate = None;
         self.compared = None;
+        self.clear_current_probes();
+    }
+    fn clear_current_probes(&mut self) {
+        self.current_probe_first_at = None;
+        self.current_probe_second_at = None;
+    }
+    fn note_current_probe(&mut self, now: u64) {
+        if self.current_probe_first_at.is_none() {
+            self.current_probe_first_at = Some(now);
+        } else if self.current_probe_second_at.is_none() {
+            self.current_probe_second_at = Some(now);
+        }
     }
     #[cfg(test)]
     fn consider(
@@ -184,14 +206,21 @@ impl<T: Eq + Clone, S: Eq + Clone> Gate<T, S> {
             self.candidate = Some(candidate);
             self.compared = Some((current, next));
             self.since = now;
+            self.clear_current_probes();
             return GateOutcome::Armed;
         }
         let (old_current, old_next) = self.compared.as_ref().unwrap();
         // Repeated snapshots and PATH_RESPONSE estimates cannot advance evidence.
-        if current.sequence == old_current.sequence || next.sequence == old_next.sequence {
-            return GateOutcome::Stalled;
+        let current_stalled = current.sequence == old_current.sequence;
+        let next_stalled = next.sequence == old_next.sequence;
+        if current_stalled || next_stalled {
+            return GateOutcome::Stalled {
+                current_stalled,
+                next_stalled,
+            };
         }
         self.compared = Some((current, next));
+        self.clear_current_probes();
         if now.saturating_sub(self.since) >= observation_ms {
             GateOutcome::Ready
         } else {
@@ -993,21 +1022,24 @@ impl<T: Eq + Hash + Clone, S: Eq + Clone> Policy<T, S> {
         sample: &Sample<S>,
         connections: &[S],
         now: u64,
-    ) {
+    ) -> bool {
         let target = ProbeTarget {
             connection: sample.connection.clone(),
             path: path.clone(),
             generation: sample.generation,
         };
+        // Already queued this round: an earlier `try_send` sent it (for example a recovery probe).
         if probes.contains(&target) {
-            return;
+            return true;
         }
         let Some(idx) = self.ensure_probe_state(path, sample, connections, now) else {
-            return;
+            return false;
         };
         if self.probes[idx].try_send(now) {
             probes.push(target);
+            return true;
         }
+        false
     }
     fn collect_recovery_probes(
         &mut self,
@@ -1017,7 +1049,7 @@ impl<T: Eq + Hash + Clone, S: Eq + Clone> Policy<T, S> {
     ) -> Vec<ProbeTarget<T, S>> {
         let mut probes = Vec::new();
         for (path, sample) in pending {
-            self.maybe_request_probe(&mut probes, path, sample, connections, now);
+            let _ = self.maybe_request_probe(&mut probes, path, sample, connections, now);
         }
         probes
     }
@@ -1202,17 +1234,37 @@ impl<T: Eq + Hash + Clone, S: Eq + Clone> Policy<T, S> {
                         .checked_add(current_kind.margin(p.kind, current_eff_us))
                         .is_some_and(|required| required <= current_eff_us)
             })
-            .min_by_key(|(_, p)| (self.effective_us(p, now), p.sample.rtt_us));
-        let Some((i, next)) = eligible else {
+            .collect::<Vec<_>>();
+        let best = eligible
+            .iter()
+            .min_by_key(|(_, p)| (self.effective_us(p, now), p.sample.rtt_us))
+            .copied();
+        let Some((i, next)) = best else {
             self.reset(current);
             let probes = self.collect_recovery_probes(&recovery_pending, connections, now);
             return (None, probes);
         };
-        // Still rank different network paths. A genuinely faster eligible path starts
-        // its own observation, while another sample of this candidate keeps its sources.
+        // Still rank different network paths, but with hysteresis: another eligible path
+        // replaces the pinned candidate (restarting its observation) only when it beats the
+        // pinned candidate by the full directional margin. Backup relays a few milliseconds
+        // apart must not keep restarting each other's observation window.
         let (i, next) = match pinned {
-            Some((_, index, pinned_next)) if pinned_next.path == next.path => (index, pinned_next),
-            _ => (i, next),
+            Some((_, index, pinned_next)) => {
+                let pinned_eff = self.effective_us(pinned_next, now);
+                eligible
+                    .iter()
+                    .filter(|(_, p)| {
+                        p.path != pinned_next.path
+                            && self
+                                .effective_us(p, now)
+                                .checked_add(pinned_next.kind.margin(p.kind, pinned_eff))
+                                .is_some_and(|required| required <= pinned_eff)
+                    })
+                    .min_by_key(|(_, p)| (self.effective_us(p, now), p.sample.rtt_us))
+                    .copied()
+                    .unwrap_or((index, pinned_next))
+            }
+            None => (i, next),
         };
         // Capacity exhaustion keeps a working path, but never blocks the failure branch above.
         if !self.gates.contains_key(current_path) && self.gates.len() >= MAX_TRACKED {
@@ -1247,6 +1299,7 @@ impl<T: Eq + Hash + Clone, S: Eq + Clone> Policy<T, S> {
             observation_ms,
         );
         let gate_since = gate.since;
+        let current_probe_second_at = gate.current_probe_second_at;
         match outcome {
             GateOutcome::Rejected => {
                 let probes = self.collect_recovery_probes(&recovery_pending, connections, now);
@@ -1262,27 +1315,59 @@ impl<T: Eq + Hash + Clone, S: Eq + Clone> Policy<T, S> {
                 let probes = self.collect_recovery_probes(&recovery_pending, connections, now);
                 (None, probes)
             }
-            GateOutcome::Stalled => {
+            GateOutcome::Stalled {
+                current_stalled,
+                next_stalled,
+            } => {
+                // Escape valve: two probes actually sent on the stalled current path, the second
+                // unanswered for at least `PROBE_MIN_INTERVAL_MS`, prove the current RTT is at
+                // least that elapsed time. Sporadic late frames keep such a path from going stale,
+                // so without this bound a slow current path would hold the gate stalled forever
+                // while a freshly advancing candidate waits.
+                if current_stalled
+                    && !next_stalled
+                    && now.saturating_sub(gate_since) >= observation_ms
+                    && let Some(second_at) = current_probe_second_at
+                    && let Some(elapsed_ms) = now.checked_sub(second_at)
+                    && elapsed_ms >= PROBE_MIN_INTERVAL_MS
+                {
+                    let proven_floor_us = elapsed_ms.saturating_mul(1_000);
+                    if next_eff_us
+                        .checked_add(current_kind.margin(next_kind, proven_floor_us))
+                        .is_some_and(|required| required <= proven_floor_us)
+                    {
+                        self.switched(current, &paths[i], paths, connections, now);
+                        return (Some(i), Vec::new());
+                    }
+                }
                 let mut probes = self.collect_recovery_probes(&recovery_pending, connections, now);
                 if now
                     .saturating_sub(gate_since)
                     .saturating_add(PROBE_MIN_INTERVAL_MS)
                     >= observation_ms
                 {
-                    self.maybe_request_probe(
-                        &mut probes,
-                        current_path,
-                        &current_sample,
-                        connections,
-                        now,
-                    );
-                    self.maybe_request_probe(
-                        &mut probes,
-                        &next_path,
-                        &next_sample,
-                        connections,
-                        now,
-                    );
+                    // Probe only the side whose evidence stalled: an advancing side needs none.
+                    if current_stalled
+                        && self.maybe_request_probe(
+                            &mut probes,
+                            current_path,
+                            &current_sample,
+                            connections,
+                            now,
+                        )
+                        && let Some(gate) = self.gates.get_mut(current_path)
+                    {
+                        gate.note_current_probe(now);
+                    }
+                    if next_stalled {
+                        let _ = self.maybe_request_probe(
+                            &mut probes,
+                            &next_path,
+                            &next_sample,
+                            connections,
+                            now,
+                        );
+                    }
                 }
                 (None, probes)
             }
@@ -4411,5 +4496,215 @@ mod probe_tests {
             13_000,
         );
         assert_eq!(p.quality_penalty_us(&1, &1, 13_000), 0);
+    }
+
+    /// One tick where every listed path still receives frames (never stale). Each entry is
+    /// `(path, kind, rtt_us, sequence)` on connection 1 with generation == path.
+    fn tick(
+        policy: &mut Policy<u64, u64>,
+        current: (u64, Kind),
+        entries: &[(u64, Kind, u64, u64)],
+        now: u64,
+    ) -> (Option<u64>, Vec<ProbeTarget<u64, u64>>) {
+        let frames = 10 + now / 100;
+        let items: Vec<_> = entries
+            .iter()
+            .map(|&(id, kind, us, seq)| observed(id, 1, id, kind, us, seq, frames, frames))
+            .collect();
+        step_probes(policy, Some(current), &items, &[1], now)
+    }
+
+    #[test]
+    fn backup_relay_jitter_keeps_observation_and_switches_on_time() {
+        for (low, high) in [(274_000, 276_000), (297_000, 300_000)] {
+            let mut policy = Policy::new();
+            for sec in 0..=3u64 {
+                let now = sec * 1_000;
+                // Two backup relays swap places by a few milliseconds every tick.
+                let (a, b) = if sec % 2 == 0 { (low, high) } else { (high, low) };
+                let (chosen, _) = tick(
+                    &mut policy,
+                    (1, Transit),
+                    &[
+                        (1, Transit, 4_524_000, 1 + sec),
+                        (2, Transit, a, 1 + sec),
+                        (3, Transit, b, 1 + sec),
+                    ],
+                    now,
+                );
+                assert_eq!(policy.gates.get(&1).map_or(0, |g| g.since), 0, "since reset at {now}");
+                assert_eq!(chosen, (now == OBSERVE_MS).then_some(2), "{low}/{high} at {now}");
+                if chosen.is_some() {
+                    break;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_full_margin_challenger_preempts_the_pinned_candidate() {
+        // (challenger kind, challenger rtt, preempts, observation after preemption)
+        for (kind, rtt, preempts, observation) in [
+            (Transit, 240_000, true, OBSERVE_MS),
+            (Transit, 241_000, false, OBSERVE_MS),
+            (Direct, 285_000, true, DIRECT_OBSERVE_MS),
+            (Direct, 286_000, false, DIRECT_OBSERVE_MS),
+        ] {
+            let mut policy = Policy::new();
+            let (chosen, _) = tick(
+                &mut policy,
+                (1, Transit),
+                &[(1, Transit, 4_524_000, 1), (2, Transit, 300_000, 1)],
+                0,
+            );
+            assert_eq!(chosen, None);
+            let expected_at = if preempts { 1_000 + observation } else { OBSERVE_MS };
+            let expected_path = if preempts { 3 } else { 2 };
+            let mut switched = None;
+            for sec in 1..=10u64 {
+                let now = sec * 1_000;
+                let (chosen, _) = tick(
+                    &mut policy,
+                    (1, Transit),
+                    &[
+                        (1, Transit, 4_524_000, 1 + sec),
+                        (2, Transit, 300_000, 1 + sec),
+                        (3, kind, rtt, sec),
+                    ],
+                    now,
+                );
+                if sec == 1 {
+                    let since = policy.gates.get(&1).unwrap().since;
+                    assert_eq!(since, if preempts { 1_000 } else { 0 }, "{kind:?} {rtt}");
+                }
+                if let Some(path) = chosen {
+                    switched = Some((path, now));
+                    break;
+                }
+            }
+            assert_eq!(switched, Some((expected_path, expected_at)), "{kind:?} {rtt}");
+        }
+    }
+
+    #[test]
+    fn stalled_current_does_not_spend_the_advanced_candidates_probe_budget() {
+        let mut policy = Policy::new();
+        for sec in 0..=4u64 {
+            // The candidate advanced once after arming (t=1s), then waits; the current never advances.
+            let next_seq = if sec == 0 { 1 } else { 2 };
+            let (chosen, probes) = tick(
+                &mut policy,
+                (1, Transit),
+                &[(1, Transit, 4_524_000, 1), (2, Transit, 274_000, next_seq)],
+                sec * 1_000,
+            );
+            assert_eq!(chosen, None);
+            assert!(!probes.iter().any(|p| p.path == 2), "sec {sec} probed the candidate: {probes:?}");
+            let expected = match sec {
+                2 | 4 => vec![target(1, 1, 1)],
+                _ => vec![],
+            };
+            assert_eq!(probes, expected, "sec {sec}");
+        }
+        assert!(
+            policy
+                .probes
+                .iter()
+                .find(|e| e.path == 2)
+                .is_none_or(|e| e.remaining == PROBE_BUDGET_MAX)
+        );
+    }
+
+    /// Runs a slow current path (sporadic frames keep it live, RTT samples frozen) against an
+    /// advancing candidate and returns the switch time. `reply` may answer a current probe.
+    fn escape_run(
+        policy: &mut Policy<u64, u64>,
+        current_us: u64,
+        next_us: u64,
+        next_advances: bool,
+        until: u64,
+        mut reply: impl FnMut(u64) -> Option<u64>,
+    ) -> (Option<u64>, Vec<u64>) {
+        let mut current = (1u64, current_us);
+        let mut current_probes = Vec::new();
+        for sec in 0..=until {
+            let now = sec * 1_000;
+            if let Some(us) = reply(now) {
+                current = (current.0 + 1, us);
+            }
+            let next_seq = if next_advances { 1 + sec } else { 1 };
+            let (chosen, probes) = tick(
+                policy,
+                (1, Transit),
+                &[(1, Transit, current.1, current.0), (2, Transit, next_us, next_seq)],
+                now,
+            );
+            if probes.contains(&target(1, 1, 1)) {
+                current_probes.push(now);
+            }
+            if let Some(path) = chosen {
+                assert_eq!(path, 2);
+                assert!(probes.is_empty());
+                return (Some(now), current_probes);
+            }
+        }
+        (None, current_probes)
+    }
+
+    #[test]
+    fn two_unanswered_current_probes_escape_a_slow_live_current() {
+        // One probe (t=2s) never switches; the second (t=4s) unanswered for 1s proves >= 1s.
+        let mut policy = Policy::new();
+        let (at, sent) = escape_run(&mut policy, 4_524_000, 274_000, true, 20, |_| None);
+        assert_eq!(sent, vec![2_000, 4_000]);
+        assert_eq!(at, Some(5_000));
+
+        // 14.3 s vs 2.9 s needs a proven floor of 2.931 s / 0.8 = 3.664 s after the second probe.
+        let mut policy = Policy::new();
+        let (at, sent) = escape_run(&mut policy, 14_271_000, 2_931_000, true, 20, |_| None);
+        assert_eq!(sent, vec![2_000, 4_000, 6_000]);
+        assert_eq!(at, Some(8_000));
+    }
+
+    #[test]
+    fn answered_second_probe_with_a_low_rtt_never_escapes() {
+        let mut policy = Policy::new();
+        let (at, sent) = escape_run(&mut policy, 4_524_000, 274_000, true, 20, |now| {
+            (now == 5_000).then_some(20_000)
+        });
+        assert_eq!(at, None);
+        assert_eq!(sent, vec![2_000, 4_000]);
+        assert!(policy.gates.get(&1).is_none_or(|g| g.candidate.is_none()));
+    }
+
+    #[test]
+    fn escape_needs_two_probes_actually_sent() {
+        let mut policy = Policy::new();
+        let (at, _) = tick(
+            &mut policy,
+            (1, Transit),
+            &[(1, Transit, 4_524_000, 1), (2, Transit, 274_000, 1)],
+            0,
+        );
+        assert_eq!(at, None);
+        // The current path's budget is in backoff: no probe goes out, so nothing proves a floor.
+        let entry = policy.probes.iter_mut().find(|e| e.path == 1).unwrap();
+        entry.remaining = 0;
+        entry.backoff_until = 60_000;
+        let (at, sent) = escape_run(&mut policy, 4_524_000, 274_000, true, 30, |_| None);
+        assert_eq!(at, None);
+        assert!(sent.is_empty());
+        let gate = policy.gates.get(&1).unwrap();
+        assert_eq!(gate.current_probe_first_at, None);
+        assert_eq!(gate.since, 0);
+    }
+
+    #[test]
+    fn stalled_candidate_blocks_the_escape() {
+        let mut policy = Policy::new();
+        let (at, sent) = escape_run(&mut policy, 4_524_000, 274_000, false, 30, |_| None);
+        assert_eq!(at, None);
+        assert_eq!(sent.first(), Some(&2_000));
+        assert!(sent.len() >= 2);
     }
 }

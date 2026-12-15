@@ -98,7 +98,9 @@ pub const STREAMS: u64 = 8;
 /// 21: the Pion runtime supports cross-thread idle memory trimming and allocator diagnostics.
 /// 22: the Pion runtime bounds the slab remote-free pop and trims the most-full buckets first (slab3).
 /// 23: the Pion runtime releases free 8 KiB/OS subpages of pinned slab pages back to the kernel (slab4.1).
-pub const GENERATION: u64 = 23;
+/// 24: path selection keeps a pinned candidate against backups within its margin, probes only the stalled side, and
+/// leaves a slow live current path after two unanswered probes prove it loses.
+pub const GENERATION: u64 = 24;
 
 /// Metadata stamp of the program, so a timed-out `--version` probe is not run again for the same file within
 /// `PROBE_TIMEOUT_COOLDOWN` (a replaced file gets a new stamp and is probed at once).
