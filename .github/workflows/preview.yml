@@ -274,6 +274,8 @@ jobs:
           # (a SYN lost to github.com waits 135 s on Linux's 6 retries, most of a job's 5 minutes; 3 retries give up in 15 s and connect again: 44991143294)
           sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 20
       # (GTK 4 and what the host and the core link beside it: libsoup, libsecret)
       - uses: ./.github/actions/apt
         with:
@@ -295,9 +297,31 @@ jobs:
         run: |
           node scripts/native.ts fetch shell linux-${{ matrix.arch }}
           node scripts/native.ts fetch ghostty-vt linux-${{ matrix.arch }}
+      - name: Try reuse merge_group Linux x64 stillfail_host artifact
+        id: mq-prebuilt
+        if: matrix.arch == 'x64'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          DEST="$RUNNER_TEMP/mq-linux-x64"
+          python3 pion/app/scripts/ci_mq_artifact.py fetch \
+            --kind linux-x64 \
+            --dest "$DEST" \
+            --max-depth 16 \
+            --timeout 30 \
+            --github-output "$GITHUB_OUTPUT"
+          if [ -s "$DEST/libstillfail_linux.a" ] && [ -s "$DEST/pion_rt.o" ] && [ -f "$DEST/compat/moonbit.h" ] && [ -f "$DEST/sys-args.txt" ]; then
+            {
+              echo "STILLFAIL_PREBUILT_LIB=$DEST/libstillfail_linux.a"
+              echo "STILLFAIL_PREBUILT_RT=$DEST/pion_rt.o"
+              echo "STILLFAIL_PREBUILT_DIR=$DEST"
+            } >> "$GITHUB_ENV"
+          fi
       # The pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui; x64's main
       # falls back to pion-ui.yml's pion-app-host-build's), for linux.sh's link (link-stillfail.sh linux)
       - id: pion-ui
+        if: steps.mq-prebuilt.outputs.hit != 'true'
         uses: ./.github/actions/pion-ui
         with: { slot: "preview-linux-${{ matrix.arch }}", seed: "${{ matrix.arch == 'x64' && 'pion-ui-cas-host-linux-x64-v2-' || '' }}", token: "${{ secrets.PION_TOKEN }}" }
       # The app built in the background from here on, cut before the job is (a branch's 35 s, main's 42 s, for what follows it: the put, beta.sh
@@ -353,7 +377,7 @@ jobs:
             sleep 1
           done
       # (its CAS, main's, where it changed)
-      - if: always() && !cancelled() && github.ref == 'refs/heads/main'
+      - if: always() && !cancelled() && github.ref == 'refs/heads/main' && steps.mq-prebuilt.outputs.hit != 'true'
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true

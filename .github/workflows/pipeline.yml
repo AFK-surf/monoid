@@ -2679,6 +2679,36 @@ jobs:
           p_up=
           echo "station-host-macos-build: phase2 tests in $(( $(date +%s) - t_p2 ))s"
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+      - name: Pack merge_group station-pion artifact (darwin-arm64)
+        id: mq-pack
+        if: github.event_name == 'merge_group'
+        run: |
+          set -euo pipefail
+          binary="$RUNNER_TEMP/stillfail-station-host-darwin-arm64"
+          left=$(( ${JOB_END:-0} - $(date +%s) ))
+          if [ "$left" -ge 20 ] && [ -s "$binary" ]; then
+            key="$(node scripts/native.ts key station-pion darwin-arm64)"
+            python3 scripts/ci_mq_native_artifact.py pack \
+              --part station-pion \
+              --target darwin-arm64 \
+              --native-key "$key" \
+              --bin "$binary" \
+              --out-dir "$RUNNER_TEMP/mq-station-pion-pack" \
+              --github-output "$GITHUB_OUTPUT"
+            echo "mq_upload=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping merge_group station-pion (darwin-arm64) artifact upload (${left}s left, 20s reserve required)"
+          fi
+      - name: Upload merge_group station-pion artifact (darwin-arm64)
+        if: github.event_name == 'merge_group' && steps.mq-pack.outputs.mq_upload == 'true'
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: ${{ steps.mq-pack.outputs.artifact_name }}
+          path: ${{ runner.temp }}/mq-station-pion-pack
+          retention-days: 1
+          compression-level: 1
       - id: cas-save-budget
         if: always() && !cancelled() && runner.environment != 'self-hosted'
         run: |

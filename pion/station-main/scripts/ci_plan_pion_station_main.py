@@ -439,6 +439,7 @@ def _is_host_portable_pr_direct(path: str) -> bool:
         path in REAL_E2E_EXACT
         or path in SIDE_CORE_EXACT
         or path == "scripts/acquire-pipeline-natives.sh"
+        or path == "scripts/ci_mq_native_artifact.py"
         or path == "pion/station-host/scripts/build.sh"
         or path.startswith((
             "station/native/launcher/",
@@ -569,6 +570,16 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
             continue
 
         if p.startswith("pion/station-main/scripts/test_ci_plan_pion_station_main.py"):
+            out["main_unit"] = True
+            continue
+
+        if p == "scripts/ci_mq_native_artifact.py":
+            out["main_unit"] = True
+            out["host_portable_x64"] = True
+            out["host_portable_arm64"] = True
+            continue
+
+        if p == "scripts/test_ci_mq_native_artifact.py":
             out["main_unit"] = True
             continue
 
