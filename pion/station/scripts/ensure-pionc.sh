@@ -17,7 +17,8 @@
 #   PION_DEPLOY_KEY    Optional SSH private key for private AFK-surf/pion.
 #   PION_TOKEN         Optional GitHub token for private AFK-surf/pion.
 #   PION_BUILD_FROM_SOURCE=1 Skip the release's prebuilt archive (a `v*` tag of the pinned commit on GitHub,
-#                      checked against its SHA256SUMS) and always bootstrap from source.
+#                      checked against its SHA256SUMS, else the `ci-toolchains-<first hex digit>` archive of the
+#                      commit, checked against its .sha256) and always bootstrap from source.
 #
 # Usage:
 #   sh pion/station/scripts/ensure-pionc.sh [--print-path | --print-env | --env]
@@ -279,9 +280,9 @@ SRC_DIR="$WORK_DIR/pion-src"
 STAGE_DIR="$(mktemp -d "$(dirname "$TOOLCHAIN_DIR")/.stage-$PINNED_SHA.XXXXXX")"
 mkdir -p "$SRC_DIR"
 
-# The release's prebuilt archive for this machine, when a `v*` tag names the pinned commit: downloaded, checked
-# against the release's SHA256SUMS and unpacked into $STAGE_DIR. Any failure says so and leaves $STAGE_DIR empty for
-# the source bootstrap below.
+# The release's prebuilt archive for this machine, when a `v*` tag names the pinned commit (else the CI archive pion
+# publishes for each main commit under ci-toolchains-<first hex digit>): downloaded, checked against its sums and
+# unpacked into $STAGE_DIR. Any failure says so and leaves $STAGE_DIR empty for the source bootstrap below.
 prebuilt_plat() {
   case "$(uname -s):$(uname -m)" in
     Darwin:arm64) echo darwin-arm64 ;;
@@ -322,22 +323,33 @@ try_prebuilt() {
     */*/*|*/|/*) return 1 ;;
   esac
   plat="$(prebuilt_plat)" || return 1
-  refs="$(prebuilt_ls_remote)" || return 1
+  pb_dir="$WORK_DIR/prebuilt"
+  mkdir -p "$pb_dir" || return 1
+  refs="$(prebuilt_ls_remote)" || refs=""
   tag="$(printf '%s\n' "$refs" | awk -v sha="$PINNED_SHA" '
     $1 == sha && $2 ~ /^refs\/tags\/v.*\^\{\}$/ { t = $2; sub(/^refs\/tags\//, "", t); sub(/\^\{\}$/, "", t); print t; found = 1; exit }
     $1 == sha && $2 ~ /^refs\/tags\/v/ && $2 !~ /\^\{\}$/ && light == "" { light = $2; sub(/^refs\/tags\//, "", light) }
     END { if (!found && light != "") print light }
   ')"
-  [ -n "$tag" ] || return 1
-  ver="${tag#v}"
-  asset="pion-${ver}-${plat}.tar.gz"
-  base="https://github.com/${gh_slug}/releases/download/${tag}"
-  pb_dir="$WORK_DIR/prebuilt"
-  mkdir -p "$pb_dir" || return 1
-  echo "ensure-pionc.sh: fetching prebuilt $asset ($tag)" >&2
-  prebuilt_get "$base/SHA256SUMS" "$pb_dir/SHA256SUMS" || return 1
-  prebuilt_get "$base/$asset" "$pb_dir/$asset" || return 1
-  want="$(awk -v target="$asset" '{ f = $2; sub(/^\*/, "", f) } f == target { print $1; exit }' "$pb_dir/SHA256SUMS")"
+  if [ -n "$tag" ]; then
+    ver="${tag#v}"
+    asset="pion-${ver}-${plat}.tar.gz"
+    base="https://github.com/${gh_slug}/releases/download/${tag}"
+    echo "ensure-pionc.sh: fetching prebuilt $asset ($tag)" >&2
+    prebuilt_get "$base/SHA256SUMS" "$pb_dir/SHA256SUMS" || return 1
+    prebuilt_get "$base/$asset" "$pb_dir/$asset" || return 1
+    want="$(awk -v target="$asset" '{ f = $2; sub(/^\*/, "", f) } f == target { print $1; exit }' "$pb_dir/SHA256SUMS")"
+  else
+    # A commit on main with no release tag: pion's CI publishes its archive under ci-toolchains-<first hex digit>,
+    # each with its own .sha256.
+    tag="ci-toolchains-$(printf '%s' "$PINNED_SHA" | cut -c1)"
+    asset="pion-${PINNED_SHA}-${plat}.tar.gz"
+    base="https://github.com/${gh_slug}/releases/download/${tag}"
+    echo "ensure-pionc.sh: fetching prebuilt $asset ($tag)" >&2
+    prebuilt_get "$base/$asset.sha256" "$pb_dir/$asset.sha256" || return 1
+    prebuilt_get "$base/$asset" "$pb_dir/$asset" || return 1
+    want="$(awk -v target="$asset" '{ f = $2; sub(/^\*/, "", f) } f == target { print $1; exit }' "$pb_dir/$asset.sha256")"
+  fi
   [ "${#want}" -eq 64 ] || return 1
   [ "$(sha256_file "$pb_dir/$asset")" = "$want" ] || return 1
   tar -xzf "$pb_dir/$asset" -C "$STAGE_DIR" --strip-components=1 || return 1

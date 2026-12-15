@@ -141,8 +141,8 @@ test "pinned thresholds keep a 512 KiB block mmap'd after a 2 MiB one is freed, 
 extern "C" fn test_pion_rt_allocator_stats(out : Ptr, count : Int) -> Unit = "pion_rt_allocator_stats"
 
 fn test_read_allocator_stats() -> os::AllocatorStats {
-  let buf = ptr_alloc(80L)
-  test_pion_rt_allocator_stats(buf, 10)
+  let buf = ptr_alloc(104L)
+  test_pion_rt_allocator_stats(buf, 13)
   let st = os::AllocatorStats::{
     slab_mapped_pages: ptr_read_i64(buf, 0L),
     slab_chunk_bytes: ptr_read_i64(buf, 8L),
@@ -154,6 +154,9 @@ fn test_read_allocator_stats() -> os::AllocatorStats {
     slab_advised_bytes: ptr_read_i64(buf, 56L),
     slab_live_bytes: ptr_read_i64(buf, 64L),
     slab_live_objects: ptr_read_i64(buf, 72L),
+    med_live_bytes: ptr_read_i64(buf, 80L),
+    large_live_bytes: ptr_read_i64(buf, 88L),
+    large_cached_bytes: ptr_read_i64(buf, 96L),
   }
   ptr_free(buf)
   st
@@ -171,9 +174,41 @@ test "allocator stats are valid and trim_process_idle advances trim_epoch" {
   debug_assert(before.slab_advised_bytes >= 0L, "slab_advised_bytes non-negative")
   debug_assert(before.slab_live_bytes >= 0L, "slab_live_bytes non-negative")
   debug_assert(before.slab_live_objects >= 0L, "slab_live_objects non-negative")
+  debug_assert(before.med_live_bytes >= 0L, "med_live_bytes non-negative")
+  debug_assert(before.large_live_bytes >= 0L, "large_live_bytes non-negative")
+  debug_assert(before.large_cached_bytes >= 0L, "large_cached_bytes non-negative")
   trim_process_idle()
   let after = test_read_allocator_stats()
   debug_assert(after.trim_epoch == before.trim_epoch + 1L, "trim_process_idle increments trim_epoch by 1")
+}
+
+// Holds an array of over 1 MiB (a large block) while it reads the allocator, then lets it go.
+fn test_stats_holding_large() -> (os::AllocatorStats, Int) {
+  let xs : Array[Int64] = []
+  for k in 0..<140000 { xs.push(k.to_int64()) }
+  (test_read_allocator_stats(), xs.length())
+}
+
+test "a block over 256 KiB counts as large while held, then as cached, and a trim unmaps the cache" {
+  trim_process_idle()
+  let before = test_read_allocator_stats()
+  let (held, n) = test_stats_holding_large()
+  let freed = test_read_allocator_stats()
+  trim_process_idle()
+  let trimmed = test_read_allocator_stats()
+  debug_assert(n == 140000, "held")
+  let os_name = station_sys::os_name()
+  if os_name == "linux" || os_name == "darwin" {
+    // Over 1 MiB of array mapped on its own, counted at its mapped size while it is held.
+    debug_assert(held.large_live_bytes >= before.large_live_bytes + 1120000L, "held large: " + held.large_live_bytes.to_string())
+    debug_assert(freed.large_live_bytes <= held.large_live_bytes - 1120000L, "freed, no longer live: " + freed.large_live_bytes.to_string())
+    debug_assert(freed.large_cached_bytes >= 1120000L, "freed, kept for reuse: " + freed.large_cached_bytes.to_string())
+    debug_assert(trimmed.large_cached_bytes == 0L, "a trim unmaps the cache: " + trimmed.large_cached_bytes.to_string())
+    debug_assert(before.med_live_bytes > 0L, "medium blocks live in a running test: " + before.med_live_bytes.to_string())
+  } else {
+    // (large blocks from the C allocator: none counted)
+    debug_assert(held.large_live_bytes == 0L && freed.large_cached_bytes == 0L, "none counted")
+  }
 }
 
 extern "C" fn test_pion_rt_allocator_slab_classes(out : Ptr, max_classes : Int) -> Int = "pion_rt_allocator_slab_classes"
@@ -226,7 +261,7 @@ test "after a trim the slab classes line up 32..1024 and sum to the allocator's 
   }
 }
 
-test "heap_request_at writes all 10 allocator fields and the slab classes in pion-heap.json" {
+test "heap_request_at writes all 13 allocator fields and the slab classes in pion-heap.json" {
   let dir = "/tmp/stillfail-mem-alloc-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_p(dir)
   for f in ["heap.request", "heap.answer"] {
@@ -254,6 +289,9 @@ test "heap_request_at writes all 10 allocator fields and the slab classes in pio
     slab_advised_bytes: 1048576L,
     slab_live_bytes: 524288L,
     slab_live_objects: 4096L,
+    med_live_bytes: 196608L,
+    large_live_bytes: 2113536L,
+    large_cached_bytes: 1064960L,
   }
   let ok = heap_request_at(
     dir,
@@ -300,6 +338,9 @@ test "heap_request_at writes all 10 allocator fields and the slab classes in pio
   debug_assert(station_common::json_int64_field(alloc_obj, "slabAdvisedBytes") == Some(1048576L), "slabAdvisedBytes")
   debug_assert(station_common::json_int64_field(alloc_obj, "slabLiveBytes") == Some(524288L), "slabLiveBytes")
   debug_assert(station_common::json_int64_field(alloc_obj, "slabLiveObjects") == Some(4096L), "slabLiveObjects")
+  debug_assert(station_common::json_int64_field(alloc_obj, "medLiveBytes") == Some(196608L), "medLiveBytes")
+  debug_assert(station_common::json_int64_field(alloc_obj, "largeLiveBytes") == Some(2113536L), "largeLiveBytes")
+  debug_assert(station_common::json_int64_field(alloc_obj, "largeCachedBytes") == Some(1064960L), "largeCachedBytes")
   let classes = match base_codec::json_get(body, "slabClasses") {
     Some(Arr(xs)) => xs
     _ => panic("missing slabClasses array")
