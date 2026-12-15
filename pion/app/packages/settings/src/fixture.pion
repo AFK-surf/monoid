@@ -696,6 +696,7 @@ pub fn fixture_telegram_pairing_gone(paired : Bool) -> Unit {
 /// Connect k1's station gone away (settings-connect-telegram): its page says it is offline and holds no code.
 pub fn fixture_telegram_offline() -> Unit {
   fx_telegram_offline.v = true
+  fx_telegram_bare.v = false
   fx_changed()
 }
 
@@ -713,6 +714,7 @@ pub fn fixture_telegram_offline_bare() -> Unit {
 /// while it was away (`fixture_telegram_pairing_gone`) included.
 pub fn fixture_telegram_online() -> Unit {
   fx_telegram_offline.v = false
+  fx_telegram_bare.v = false
   fx_changed()
 }
 
@@ -730,16 +732,6 @@ fn fx_with_telegram_pairing(v : codec::Json) -> codec::Json {
             let n = o.copy()
             if fx_telegram_offline.v {
               n.set("offline", codec::Json::True)
-            }
-            if fx_telegram_bare.v {
-              match field(Some(x), "connect") {
-                Some(codec::Json::Object(c)) => {
-                  let cm = c.copy()
-                  cm.remove("telegram")
-                  n.set("connect", codec::Json::Object(cm))
-                }
-                _ => ()
-              }
             }
             match fx_telegram_pairing.v {
               Some(p) if !fx_telegram_offline.v => {
@@ -760,6 +752,16 @@ fn fx_with_telegram_pairing(v : codec::Json) -> codec::Json {
                     }
                     _ => ()
                   }
+                  n.set("connect", codec::Json::Object(cm))
+                }
+                _ => ()
+              }
+            }
+            if fx_telegram_bare.v {
+              match field(Some(x), "connect") {
+                Some(codec::Json::Object(c)) => {
+                  let cm = c.copy()
+                  cm.remove("telegram")
                   n.set("connect", codec::Json::Object(cm))
                 }
                 _ => ()

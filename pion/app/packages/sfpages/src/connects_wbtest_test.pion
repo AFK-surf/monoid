@@ -1017,7 +1017,6 @@ test "A pairing dialog whose answer's code is let go of before the page shows it
 
 test "A pairing dialog not caught up with the answer's code keeps it when the station goes away with a catalog that lists no users" {
   let calls : Array[String] = []
-  settings::fixture_telegram_paired()
   let t = tg_ahead_tester(calls)
   if t.find("BBBB").is_none() { panic("the answer's code is drawn: " + cw_words(t)) }
   settings::fixture_telegram_offline_bare()

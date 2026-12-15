@@ -708,7 +708,7 @@ fn cd_telegram_pair(core : settings::Core, station : String, id : String, users 
   let fallback : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
   let caught_up : signals::Signal[Bool] = signals::signal(true)
   let open_ids : signals::Signal[Array[String]] = signals::signal([])
-  // (the code the page held when the answer was asked for: a code other than it, and not the answer's, is one the station
+  // (the code the page held when the answer arrived, recorded as `live`: a code other than it, and not the answer's, is one the station
   // made since, on another device, which the page shows from then on)
   let prior_code : signals::Signal[String] = signals::signal("")
   // (the last code the page held, drawn while its station is away: no code there is not a code let go of)
