@@ -205,6 +205,7 @@ fn fold_goes_new() -> FoldGoes {
     most: 0.0,
     press_laid_w: Option::None,
     shown_look: Option::None,
+    measuring: Option::None,
   }
 }
 
@@ -235,7 +236,7 @@ fn tape_goes_new() -> TapeGoes {
 ///|
 fn fold_goes_put(from : FoldGoes) -> Unit {
   // (every field: the literal names them all, so a field added to FoldGoes fails to build here till it is put too)
-  let all = FoldGoes::{ way: from.way, glass: from.glass, from: from.from, to: from.to, was: from.was, shift: from.shift, said: from.said, left_tape: from.left_tape, node: from.node, parts: from.parts, page_id: from.page_id, made: from.made, shown: from.shown, ready: from.ready, most: from.most, press_laid_w: from.press_laid_w, shown_look: from.shown_look }
+  let all = FoldGoes::{ way: from.way, glass: from.glass, from: from.from, to: from.to, was: from.was, shift: from.shift, said: from.said, left_tape: from.left_tape, node: from.node, parts: from.parts, page_id: from.page_id, made: from.made, shown: from.shown, ready: from.ready, most: from.most, press_laid_w: from.press_laid_w, shown_look: from.shown_look, measuring: from.measuring }
   fold_goes.way = all.way
   fold_goes.glass = all.glass
   fold_goes.from = all.from
@@ -253,6 +254,7 @@ fn fold_goes_put(from : FoldGoes) -> Unit {
   fold_goes.most = all.most
   fold_goes.press_laid_w = all.press_laid_w
   fold_goes.shown_look = all.shown_look
+  fold_goes.measuring = all.measuring
 }
 
 ///|
