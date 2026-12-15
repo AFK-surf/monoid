@@ -59,23 +59,71 @@ fn ClientCore::hand_over_topic_changed(self : ClientCore, ws : String) -> Unit {
   self.moved_return_again(ws)
 }
 
-fn ClientCore::upgrade_station_line(self : ClientCore, ws : String, id : String, text : String) -> base_codec::Json {
-  let station = ws + "/" + id
-  let mut u_opt : Option[base_codec::Json] = None
+/// What station `ws`/`id`'s overview as last held says of its own software (its `updates`' `station`), if anything.
+fn ClientCore::upgrade_station_software(self : ClientCore, station : String) -> Option[base_codec::Json] {
   match store::get_station_doc(self.db, station, kind="overview") {
     sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
       base_codec::JsonParseResult::Ok(o) => {
         for x in mv_arr(base_codec::json_get(o, "updates")) {
           if proto_str(x, "id") == Some("station") {
-            u_opt = Some(x)
-            break
+            return Some(x)
           }
         }
+        None
       }
-      base_codec::JsonParseResult::Err(_) => ()
+      base_codec::JsonParseResult::Err(_) => None
     }
-    _ => ()
+    _ => None
   }
+}
+
+/// Whether this person manages workspace `ws` (an owner or admin of it) and whether its station `id` is up, as the
+/// workspace's view says.
+fn ClientCore::upgrade_station_standing(self : ClientCore, ws : String, id : String) -> (Bool, Bool) {
+  let v_opt = self.lock_workspace_view(ws)
+  let fallback_role = if ws == self.workspace { self.viewer_role } else { self.membership.role_of(ws).unwrap_or("member") }
+  let role = match v_opt {
+    Some(v) => proto_str(v, "role").unwrap_or(fallback_role)
+    None => fallback_role
+  }
+  let mut online = true
+  match v_opt {
+    Some(v) => {
+      for s in mv_arr(base_codec::json_get(v, "stations")) {
+        if proto_str(s, "id") == Some(id) {
+          online = !(base_codec::json_get(s, "online") is Some(base_codec::Json::Bool(false)))
+          break
+        }
+      }
+    }
+    None => ()
+  }
+  (role == "owner" || role == "admin", online)
+}
+
+fn ClientCore::upgrade_station_line(self : ClientCore, ws : String, id : String, text : String) -> base_codec::Json {
+  let station = ws + "/" + id
+  let u_opt = self.upgrade_station_software(station)
+  // (under way: nothing else read, as before)
+  if upgrade_updating(u_opt) {
+    return upgrade_station_line_of(station, text, u_opt, false, true)
+  }
+  let (manages, online) = self.upgrade_station_standing(ws, id)
+  upgrade_station_line_of(station, text, u_opt, manages, online)
+}
+
+/// Whether a station's software `u_opt` says its update is under way.
+fn upgrade_updating(u_opt : Option[base_codec::Json]) -> Bool {
+  match u_opt {
+    Some(u) => proto_str(u, "state") == Some("updating")
+    None => false
+  }
+}
+
+/// The line of `station` saying `text`, of its software as last held (`u_opt`), by whether this person manages its
+/// workspace and whether it is up: its update under way (how much of it is in, where said), else whether this person
+/// may update it from here (`canUpdate`).
+fn upgrade_station_line_of(station : String, text : String, u_opt : Option[base_codec::Json], manages : Bool, online : Bool) -> base_codec::Json {
   match u_opt {
     Some(u) => if proto_str(u, "state") == Some("updating") {
       let fs : Array[(String, base_codec::Json)] = [
@@ -97,25 +145,6 @@ fn ClientCore::upgrade_station_line(self : ClientCore, ws : String, id : String,
         None => ()
       }
       return base_codec::json_obj(fs)
-    }
-    None => ()
-  }
-  let v_opt = self.lock_workspace_view(ws)
-  let fallback_role = if ws == self.workspace { self.viewer_role } else { self.membership.role_of(ws).unwrap_or("member") }
-  let role = match v_opt {
-    Some(v) => proto_str(v, "role").unwrap_or(fallback_role)
-    None => fallback_role
-  }
-  let manages = role == "owner" || role == "admin"
-  let mut online = true
-  match v_opt {
-    Some(v) => {
-      for s in mv_arr(base_codec::json_get(v, "stations")) {
-        if proto_str(s, "id") == Some(id) {
-          online = !(base_codec::json_get(s, "online") is Some(base_codec::Json::Bool(false)))
-          break
-        }
-      }
     }
     None => ()
   }
@@ -155,9 +184,185 @@ fn ClientCore::hand_over_waited_lines(self : ClientCore, ws : String, ids : Arra
   shown
 }
 
-/// `upgradeOf`: the `lock` topic's `upgrade` field where this owner's device waits on stations before handing over.
+/// `RETURN_WAITED_MOST`: the stations a return to a chain of its own waits for that its page lists at most.
+let RETURN_WAITED_MOST : Int = 64
+
+/// What a return's lines read once for all its stations (`return_waited_lines`): whether this person manages the
+/// workspace, each station's name as its list says it, and whether each is up as its view says.
+struct ReturnStanding {
+  manages : Bool
+  names : Map[String, String]
+  online : Map[String, Bool]
+}
+
+fn ClientCore::return_standing(self : ClientCore, ws : String) -> ReturnStanding {
+  let v_opt = self.lock_workspace_view(ws)
+  let fallback_role = if ws == self.workspace { self.viewer_role } else { self.membership.role_of(ws).unwrap_or("member") }
+  let role = match v_opt {
+    Some(v) => proto_str(v, "role").unwrap_or(fallback_role)
+    None => fallback_role
+  }
+  let online : Map[String, Bool] = Map::new()
+  match v_opt {
+    Some(v) => {
+      for s in mv_arr(base_codec::json_get(v, "stations")) {
+        match proto_str(s, "id") {
+          Some(id) => if online.get(id) is None {
+            online.set(id, !(base_codec::json_get(s, "online") is Some(base_codec::Json::Bool(false))))
+          }
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
+  let names : Map[String, String] = Map::new()
+  for st in list_workspace_stations(self.db, ws) {
+    if st.name.length() > 0 && names.get(st.id) is None {
+      names.set(st.id, st.name)
+    }
+  }
+  ReturnStanding::{ manages: role == "owner" || role == "admin", names, online }
+}
+
+/// `returnStationLine`: the line of station `ws`/`id` a return waits for, its handover line (`upgrade_station_line_of`)
+/// with what the return's dialog shows of it: its name, whether it is up, its version (and the newer one out), whether
+/// its 自动更新 can be turned on from here, whether it is on, and its update failed with what it said. Its overview read
+/// once; the workspace's view and list read once for all its stations (`st`).
+fn ClientCore::return_station_line(self : ClientCore, ws : String, id : String, st : ReturnStanding) -> base_codec::Json {
+  let name = match st.names.get(id) {
+    Some(n) => n
+    None => if id.length() > 8 { id.slice(0, 8) } else { id }
+  }
+  let online = st.online.get(id).unwrap_or(true)
+  let u = self.upgrade_station_software(ws + "/" + id)
+  let base = upgrade_station_line_of(ws + "/" + id, i18n::tr(self.lang, "core-misc.lock.upgrade.station", [("name", name)]), u, st.manages, online)
+  let fs = match base { base_codec::Json::Obj(xs) => xs.copy(); _ => [] }
+  fs.push(("name", base_codec::json_str(name)))
+  fs.push(("online", base_codec::json_bool(online)))
+  let text_of = fn(k : String) -> Option[String] {
+    match u {
+      Some(x) => match proto_str(x, k) { Some(v) => if v.length() > 0 { Some(v) } else { None }; None => None }
+      None => None
+    }
+  }
+  let is_true = fn(k : String) -> Bool {
+    match u { Some(x) => base_codec::json_get(x, k) is Some(base_codec::Json::Bool(true)); None => false }
+  }
+  match text_of("version") {
+    Some(from) => {
+      let shown = match text_of("latest") {
+        Some(to) => if is_true("newer") && to != from { i18n::tr(self.lang, "core-views.stationUpdates.version", [("from", from), ("to", to)]) } else { from }
+        None => from
+      }
+      fs.push(("versionText", base_codec::json_str(shown)))
+    }
+    None => ()
+  }
+  let can_auto = match u {
+    Some(x) => st.manages && online && views::can_update_station(x) && (base_codec::json_get(x, "auto") is Some(base_codec::Json::Bool(false))) && !views::has_auto_when(x)
+    None => false
+  }
+  if can_auto {
+    fs.push(("canAuto", base_codec::json_bool(true)))
+  }
+  if is_true("auto") {
+    fs.push(("auto", base_codec::json_bool(true)))
+  }
+  let failed = match u { Some(x) => proto_str(x, "state") == Some("failed"); None => false }
+  if failed {
+    fs.push(("failed", base_codec::json_bool(true)))
+    match text_of("message") {
+      Some(m) => fs.push(("detail", base_codec::json_str(m)))
+      None => ()
+    }
+  }
+  base_codec::json_obj(fs)
+}
+
+/// The lines of the stations `ids` a return waits for (`returnUpgradeOf`): those with something to press or under way
+/// first, then the others up, then those away, each in its order; `RETURN_WAITED_MOST` at most.
+fn ClientCore::return_waited_lines(self : ClientCore, ws : String, ids : Array[String]) -> Array[base_codec::Json] {
+  let st = self.return_standing(ws)
+  let acts : Array[base_codec::Json] = []
+  let up : Array[base_codec::Json] = []
+  let away : Array[base_codec::Json] = []
+  let flag = fn(l : base_codec::Json, k : String) -> Bool { base_codec::json_get(l, k) is Some(base_codec::Json::Bool(true)) }
+  for id in ids {
+    let l = self.return_station_line(ws, id, st)
+    if flag(l, "updating") || flag(l, "canUpdate") || flag(l, "canAuto") {
+      acts.push(l)
+    } else if flag(l, "online") {
+      up.push(l)
+    } else {
+      away.push(l)
+    }
+  }
+  let lines : Array[base_codec::Json] = []
+  for group in [acts, up, away] {
+    for l in group {
+      if lines.length() >= RETURN_WAITED_MOST {
+        return lines
+      }
+      lines.push(l)
+    }
+  }
+  lines
+}
+
+/// `upgradeOf`: the `lock` topic's `upgrade` field where this owner's device waits on stations before handing over, or
+/// where it takes a moved workspace back to a chain of its own (`return_upgrade_of`).
 fn ClientCore::upgrade_in_lock_view(self : ClientCore, ws : String, v : base_codec::Json) -> base_codec::Json {
   let ws_now = if ws.length() == 0 { self.workspace } else { ws }
+  let out = self.upgrade_in_lock_view_of(ws_now, v)
+  // (whether what it says reads its stations' updates: one told reads it again, `upgrade_waits`)
+  let waits = match base_codec::json_get(out, "upgrade") {
+    Some(u) => {
+      let mut any = false
+      for l in mv_arr(base_codec::json_get(u, "lines")) {
+        if proto_str(l, "of") == Some("station") {
+          any = true
+          break
+        }
+      }
+      any
+    }
+    None => false
+  }
+  if waits {
+    self.lock_read_part(ws_now).upgrade_waits = true
+  } else {
+    match self.lock_writes.reads.get(ws_now) {
+      Some(part) => part.upgrade_waits = false
+      None => ()
+    }
+  }
+  out
+}
+
+/// Whether station `station`'s updates told read workspace `ws`'s `lock` again: its page's upgrade lists its stations
+/// with their updates (`upgrade_waits`), and the station is of it.
+fn ClientCore::upgrade_reads_updates(self : ClientCore, ws : String, station : String) -> Bool {
+  match self.lock_writes.reads.get(ws) {
+    Some(part) => part.upgrade_waits && station.starts_with(ws + "/")
+    None => false
+  }
+}
+
+fn ClientCore::upgrade_in_lock_view_of(self : ClientCore, ws_now : String, v : base_codec::Json) -> base_codec::Json {
+  // (moved, on this owner's device: its return to a chain of its own, `returnUpgradeOf`)
+  match self.return_upgrade_of(ws_now) {
+    Some(Some(upgrade)) => return match v {
+      base_codec::Json::Obj(fs) => {
+        let out = fs.copy()
+        out.push(("upgrade", upgrade))
+        base_codec::json_obj(out)
+      }
+      _ => v
+    }
+    Some(None) => return v
+    None => ()
+  }
   let state = match self.hand_over_state(ws_now) {
     Some(s) => s
     None => return v

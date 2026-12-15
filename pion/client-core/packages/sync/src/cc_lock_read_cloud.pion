@@ -520,6 +520,7 @@ fn ClientCore::try_moved_return(self : ClientCore, ws : String, waiting : Waitin
   match self.apply_lock_chain_for_workspace(ws, waiting.entries, waiting.head.genesis, emit_rejected=false, from_station=true, swap_from=Some((waiting.held.genesis, waiting.held.hash))) {
     Ok(_) => {
       let_go()
+      self.lock_writes.returned_to.set(ws, waiting.head.genesis)
       let p = self.lock_read_part(ws)
       for i in 0..<waiting.entries.length() {
         p.shown.set(lock_entry_hash(waiting.entries[i], c), true)

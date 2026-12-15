@@ -184,6 +184,11 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
       "rebound" => rebound_node(b, core, ws, lock)
       "replaced" => replaced_node(b, core, ws, lock)
       "upgrade" => sf::section_heading_node(b, fn() { settings::text(settings::field(lock(), "upgrade"), "titleText") }, loc="src/sfpages/security.pion@stillfail")
+      "upgrade-ask" => upgrade_ask_node(b, core, ws, here, lock)
+      // (a return waiting for stations: one row, how many are left; pressed, their dialog: security_upgrade_wait.pion)
+      "upgrade-wait" => upgrade_wait_node(b, core, lock)
+      // (why the upgrade is offered and what it brings, under what it waits for: the core's `noteText`)
+      "upgrade-note" => sf::page_section_note_node(b, fn() { settings::text(settings::field(lock(), "upgrade"), "noteText") }, loc="src/sfpages/security.pion@stillfail")
       k if k.starts_with(upgrade_key) =>
       upgrade_line_node(b, core, lock, match utf16::parse_int(({ let xs = k; utf16::slice(xs, utf16::len(upgrade_key), utf16::len(xs)) })) { Ok(x) => x, Err(_) => 0 })
       "pending" => sf::section_heading_node(b, fn() { settings::text(lock(), "pendingText") }, loc="src/sfpages/security.pion@stillfail")
@@ -471,15 +476,72 @@ fn replaced_node(parent : view::View, core : settings::Core, ws : () -> String, 
 ///|
 /// 安全模式有一项升级尚未完成 (the core's `upgrade`, on the owner's device that is to finish it), as the page's list's
 /// blocks (`out`, after what is there): its title a heading, then each line it waits for a block of its own by where it
-/// stands (the core's lines have no ids: six at most and how many more), a row a piece of the section's card; none while
-/// there is none. (It finishes by itself, asking nobody: client/core-ts AGENTS.md, so no button of the person's ask.)
+/// stands (the core's lines have no ids: six at most and how many more), a row a piece of the section's card, and under
+/// them why it is offered and what it brings where the core says it (`noteText`: `upgrade-note`); none while there is
+/// none. (The handover finishes by itself, asking nobody: client/core-ts AGENTS.md, so no button of the
+/// person's ask.) Where nothing is waited for and the core offers its ask (`askText`: a moved workspace back on a chain
+/// of its own, `lock.returnToLinear`), its card (`upgrade-ask`); while such a return waits for stations (`waitedCount`),
+/// one row alone saying how many (`upgrade-wait`).
 fn upgrade_keys(l : Option[codec::Json], out : Array[String]) -> Unit {
   let u = settings::field(l, "upgrade")
   guard u is Some(codec::Json::Object(_)) else { return }
+  // (a return waiting for stations to update: one row saying how many, its dialog listing them, `upgrade-wait`)
+  if settings::number(u, "waitedCount") > 0.0 {
+    out.push("upgrade-wait")
+    return
+  }
   out.push("upgrade")
   for i, _ in settings::items(u, "lines") {
     out.push(upgrade_key + i.to_string())
   }
+  if settings::items(u, "lines").length() > 0 && settings::text(u, "noteText") != "" {
+    out.push("upgrade-note")
+  }
+  if settings::items(u, "lines").length() == 0 && settings::text(u, "askText") != "" {
+    out.push("upgrade-ask")
+  }
+}
+
+///|
+/// The upgrade's ask (`upgrade-ask`): what it upgrades, in a sentence; what it brings and what it keeps, a line each with
+/// its mark (as the card of safe mode off says what changes); and its button (the core's `askText`), which
+/// asks once more before it goes (`return_linear_dialog`), as switching to monoid does (workspace_page's
+/// `switch_monoid_node`).
+fn upgrade_ask_node(parent : view::View, core : settings::Core, ws : () -> String, here : () -> settings::Here, lock : () -> Option[codec::Json]) -> Unit {
+  let busy = fn() { settings::is_doing(core, ["lock.returnToLinear"], [("workspace", ws())]) }
+  let label = fn() { settings::text(settings::field(lock(), "upgrade"), "askText") }
+  sf::page_card_node(parent, fn(k) {
+    sf::words_node(k, fn() { sf::t("web-pages.security.returnLinearLead") }, fn() { sec_said }, loc="src/sfpages/security.pion@stillfail") |> ignore
+    sf::icon_points_node(k, fn(p) {
+      sf::icon_point_row_node(p, "shield-check", fn() { sf::t("web-pages.security.returnLinearBenefitNoForkTitle") }, rest=fn() {
+        sf::t("web-pages.security.returnLinearBenefitNoForkBody")
+      }, loc="src/sfpages/security.pion@stillfail")
+      sf::icon_point_row_node(p, "server", fn() { sf::t("web-pages.security.returnLinearBenefitSyncTitle") }, rest=fn() {
+        sf::t("web-pages.security.returnLinearBenefitSyncBody")
+      }, loc="src/sfpages/security.pion@stillfail")
+      sf::icon_point_row_node(p, "devices", fn() { sf::t("web-pages.security.returnLinearBenefitKeepTitle") }, rest=fn() {
+        sf::t("web-pages.security.returnLinearBenefitKeepBody")
+      }, loc="src/sfpages/security.pion@stillfail")
+    }, loc="src/sfpages/security.pion@stillfail")
+    k.box(fn(a) {
+      sf::style_node(a, fn() { sec_actions().then(sf::foot_reach(sf::button_height())) }, loc="src/sfpages/security.pion@stillfail")
+      sf::button_node(a, label, fn() {
+        let ws_id = signals::untracked(ws)
+        return_linear_dialog(core, ws_id, signals::untracked(here).name)
+      }, tone=.Primary, busy=busy, card_words=true, loc="src/sfpages/security.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/security.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/security.pion@stillfail")
+}
+
+///|
+/// Confirmation of the upgrade's ask (iOS 27: a fixed short title, what it does, the workspace in its facts card), then
+/// `lock.returnToLinear`.
+pub fn return_linear_dialog(core : settings::Core, ws : String, ws_name : String) -> Unit {
+  sf::confirm(sf::t("web-pages.security.returnLinearTitle"), sf::t("web-pages.security.returnLinearConfirmBody"), sf::t("web-pages.security.returnLinearAction"), facts=[(sf::t("common.confirmFact.workspace"), ws_name)], fn() {
+    settings::lock_call(core, ws, "returnToLinear", sf::t("web-pages.security.returnLinearAction"), [], done=sf::t("web-pages.security.returnLinearDone"))
+  })
 }
 
 ///|
