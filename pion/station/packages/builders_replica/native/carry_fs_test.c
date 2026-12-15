@@ -143,6 +143,35 @@ int main(void) {
     snprintf(p_noaccess_file, sizeof(p_noaccess_file), "%s/secret.txt", root);
     snprintf(p_noaccess_dir, sizeof(p_noaccess_dir), "%s/secret_dir", root);
 
+    // Set an old mtime before each entry change, even on a coarse clock.
+    int64_t a[8] = {0}, b[8] = {0};
+    REQUIRE(sfc_dir_stamp(NULL, a) == 0);
+    REQUIRE(sfc_dir_stamp(root, NULL) == 0);
+    REQUIRE(sfc_dir_stamp(p_missing, a) == 0 && memcmp(a, b, sizeof(a)) == 0);
+    REQUIRE(sfc_utimes(root, 1000000000.0) == 0);
+    REQUIRE(sfc_dir_stamp(root, a) == 1 && a[3] == 1000000000 && a[7] > a[3]);
+    REQUIRE(sfc_close(sfc_open(p_file, 0)) == 0);
+    REQUIRE(sfc_dir_stamp(p_file, b) == 0);
+    REQUIRE(sfc_dir_stamp(root, b) == 1 && memcmp(a, b, 7 * sizeof(*a)) != 0);
+    REQUIRE(sfc_utimes(root, 1000000000.0) == 0);
+    REQUIRE(sfc_dir_stamp(root, a) == 1);
+    REQUIRE(rename(p_file, p_link) == 0);
+    REQUIRE(sfc_dir_stamp(root, b) == 1 && memcmp(a, b, 7 * sizeof(*a)) != 0);
+    REQUIRE(sfc_utimes(root, 1000000000.0) == 0);
+    REQUIRE(sfc_dir_stamp(root, a) == 1);
+    REQUIRE(unlink(p_link) == 0);
+    REQUIRE(sfc_dir_stamp(root, b) == 1 && memcmp(a, b, 7 * sizeof(*a)) != 0);
+    REQUIRE(mkdir(p_sub, 0700) == 0 && symlink(p_sub, p_link) == 0);
+    REQUIRE(sfc_dir_stamp(p_link, a) == 0 && unlink(p_link) == 0);
+    REQUIRE(sfc_dir_stamp(p_sub, a) == 1);
+    REQUIRE(chmod(p_sub, 0755) == 0);
+    REQUIRE(sfc_dir_stamp(p_sub, b) == 1 && a[2] != b[2]);
+    REQUIRE(sfc_utimes(p_sub, 1000000000.0) == 0);
+    REQUIRE(sfc_dir_stamp(p_sub, a) == 1 && a[3] != b[3]);
+    REQUIRE(mkdir(p_link, 0700) == 0 && rename(p_link, p_sub) == 0);
+    REQUIRE(sfc_dir_stamp(p_sub, b) == 1 && a[1] != b[1]);
+    REQUIRE(rmdir(p_sub) == 0);
+
     // 1. sfc_open / sfc_write / sfc_close: binary NUL, append, truncate, empty write.
     const uint8_t part1[] = {'A', 0x00, 'B', '\n'};
     const uint8_t part2[] = {'C', 'D'};
