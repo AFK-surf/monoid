@@ -491,7 +491,7 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
     if self.has_said {
       rows.push(base_codec::json_arr([base_codec::json_int(1)]))
     }
-  } else if stmt == "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?" || stmt == "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (?, ?)" {
+  } else if stmt == CONNECT_SCHEMA || stmt == "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?" || stmt == "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (?, ?)" {
     let mut i = 0
     while i < p.length() {
       let name = param_str(p, i)

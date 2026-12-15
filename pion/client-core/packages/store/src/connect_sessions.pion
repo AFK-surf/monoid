@@ -1,0 +1,84 @@
+// A connect page shows twelve sessions, one bound session and a count. Order by the summary:
+// former_records imported it without the scalar columns. Read the same types as present::connect_sessions.
+import "base_codec"
+import "sql"
+
+pub let SESSION_CONNECT_ACTIVE : String = "session_connect_active"
+let CONNECT_LISTED : String = "listed = 1 AND json_valid(summary) AND json_type(summary, '$.connect') = 'text'"
+let CONNECT_OWNER : String = "json_extract(summary, '$.connect')"
+let CONNECT_ORDER : String = "CASE WHEN json_type(summary, '$.lastActiveAt') IN ('integer','real') THEN CAST(json_extract(summary, '$.lastActiveAt') AS REAL) ELSE 0 END DESC, ord"
+pub let CONNECT_LATEST : String = "SELECT summary FROM session INDEXED BY session_connect_active WHERE station = ? AND " + CONNECT_LISTED + " AND " + CONNECT_OWNER + " = ? ORDER BY " + CONNECT_ORDER + " LIMIT 12"
+let CONNECT_INDEX : String = "CREATE INDEX IF NOT EXISTS session_connect_active ON session(station, " + CONNECT_OWNER + ", " + CONNECT_ORDER + ", key) WHERE " + CONNECT_LISTED
+
+let CONNECT_SCHEMA : String = "SELECT name FROM sqlite_master WHERE (type = 'index' AND name IN (?, ?, ?)) OR (type = 'table' AND name = 'session_connect_running') OR (type = 'trigger' AND name IN ('session_connect_put','session_connect_drop','session_connect_set'))"
+
+fn connect_ready(names : Map[String, Bool]) -> Bool {
+  names.contains(SESSION_CONNECT_ACTIVE) && names.contains("session_connect_running") && names.contains("session_connect_put") &&
+  names.contains("session_connect_drop") && names.contains("session_connect_set")
+}
+
+fn connect_running(row : String) -> String {
+  // Both session writers store process beside the summary. Only older rows need the JSON fallback.
+  row + ".listed = 1 AND COALESCE(" + row + ".process, CASE WHEN json_valid(" + row + ".summary) THEN json_extract(" + row + ".summary, '$.process') END) = 'running'"
+}
+
+/// Append the owner to the bound ids. DISTINCT counts a session only once for each connect.
+fn connect_ids(row : String) -> String {
+  // An update can replace a damaged summary. Guard both sides independently of the trigger condition.
+  let s = "CASE WHEN json_valid(" + row + ".summary) THEN " + row + ".summary END"
+  "json_each(json_insert(CASE WHEN json_type(" + s + ", '$.boundTo') = 'array' THEN json_extract(" + s + ", '$.boundTo') ELSE '[]' END, '$[#]', json_extract(" + s + ", '$.connect'))) AS j"
+}
+
+fn connect_install(fill : Bool) -> String {
+  let was = connect_running("old")
+  let now = connect_running("new")
+  let ids = "j.type = 'text' AND j.value <> ''"
+  let remove = " WHERE " + was + " AND station = old.station AND connect_id IN (SELECT j.value FROM " + connect_ids("old") + " WHERE " + ids + ")"
+  let drop = "UPDATE session_connect_running SET n = n - 1" + remove + "; DELETE FROM session_connect_running" + remove + " AND n <= 0;"
+  let add = "INSERT INTO session_connect_running SELECT DISTINCT new.station, j.value, 1 FROM " + connect_ids("new") + " WHERE " + now + " AND " + ids + " ON CONFLICT(station, connect_id) DO UPDATE SET n = n + 1;"
+  let refill = if fill {
+    "INSERT INTO session_connect_running SELECT station, cid, count(*) FROM (SELECT DISTINCT s.station, s.key, j.value AS cid FROM session AS s CROSS JOIN " + connect_ids("s") + " WHERE " + connect_running("s") + " AND " + ids + ") GROUP BY station, cid;"
+  } else { "" }
+  CONNECT_INDEX + ";" +
+  "CREATE TABLE IF NOT EXISTS session_connect_running (station TEXT NOT NULL, connect_id TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY(station, connect_id)) WITHOUT ROWID;" +
+  "DELETE FROM session_connect_running;" + refill +
+  "CREATE TRIGGER IF NOT EXISTS session_connect_put AFTER INSERT ON session WHEN " + now + " BEGIN " + add + " END;" +
+  "CREATE TRIGGER IF NOT EXISTS session_connect_drop AFTER DELETE ON session WHEN " + was + " BEGIN " + drop + " END;" +
+  "CREATE TRIGGER IF NOT EXISTS session_connect_set AFTER UPDATE OF station, listed, process, connect, summary ON session WHEN (" + was + ") OR (" + now + ") BEGIN " +
+  drop + add + " END;"
+}
+
+fn connect_open(db : sql::Sql) -> Unit {
+  let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { b.exec(connect_install(false)) })
+  if res is sql::SqlResult::Ok(_) { db.verified_tables.set(SESSION_CONNECT_ACTIVE, true) }
+}
+
+/// None keeps the old full-list read available until the index and counts commit together.
+pub fn connect_page_rows(db : sql::Sql, st : String, id : String, current : Option[String]) -> Option[(Array[base_codec::Json], Option[base_codec::Json], Int)] {
+  if id == "" || !db.verified_tables.contains(SESSION_CONNECT_ACTIVE) { return None }
+  let own : Array[base_codec::Json] = []
+  let params = tr_params_typed(st, id)
+  match db.query_each(CONNECT_LATEST, params, fn(r : sql::SqlRow) -> Bool {
+    match parsed_opt(r.col_opt_text(0)) { Some(v) => own.push(v); None => () }
+    true
+  }) {
+    sql::SqlResult::Err(_) => return None
+    _ => ()
+  }
+  let running = match row_typed(db, "SELECT n FROM session_connect_running WHERE station = ? AND connect_id = ?", params, fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
+    sql::SqlResult::Err(_) => return None
+    sql::SqlResult::Ok(n) => n.unwrap_or(0)
+  }
+  match current {
+    Some(k) => {
+      for session in own {
+        match base_codec::json_get(session, "key") {
+          Some(base_codec::Json::Str(key)) if key == k => return Some((own, Some(session), running))
+          _ => ()
+        }
+      }
+      Some((own, session_listed_summary(db, st, k), running))
+    }
+    None => Some((own, None, running))
+  }
+}

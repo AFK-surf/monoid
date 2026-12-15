@@ -123,9 +123,16 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       sql::SqlResult::Err(_) => ()
     }
   }
+  let ready = connect_ready(names)
+  let session_empty = (!ready || !names.contains(SESSION_LISTED_KEY_NAME)) && table_is_empty(db, "SELECT 1 FROM session WHERE station >= '' LIMIT 1")
+  if ready {
+    db.verified_tables.set(SESSION_CONNECT_ACTIVE, true)
+  } else if session_empty {
+    connect_open(db)
+  }
   if names.contains(SESSION_LISTED_KEY_NAME) {
     session_listed_key_seen(db)
-  } else if table_is_empty(db, "SELECT 1 FROM session WHERE station >= '' LIMIT 1") {
+  } else if session_empty {
     match db.exec(SESSION_LISTED_KEY) {
       sql::SqlResult::Ok(_) => session_listed_key_seen(db)
       sql::SqlResult::Err(_) => ()
