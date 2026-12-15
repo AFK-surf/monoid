@@ -286,6 +286,8 @@ test "a workspace switch reuses account rows and the account, usage and fleet pa
     b6a_must(d.reads_saying(B6P_ROWS_READ) == expected, topic + " reads the kept rows " + d.reads_saying(B6P_ROWS_READ).to_string())
   }
   b6a_must(b6p_kept(d) == rows, "the rows as they were")
+  // (the prefs' deferred batch committed first, as the app hiding commits it)
+  b6a_ok(c.core.db.flush_soon(), "the prefs' batch")
   d.raw.exec("DELETE FROM profile_row; PRAGMA user_version = 1000; PRAGMA query_only = ON")
   d.ran.clear()
   c.open("ws", station)

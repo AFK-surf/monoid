@@ -1,7 +1,7 @@
 // Where a page is (`client.focus`'s chat opened and way back, `chat.place`) written in the account's deferred
 // transaction on real SQLite: no commit of its own however often it moves, read back at once on the same connection,
-// committed once with the batch it joined and kept across a reopen; a setting the person changes (`prefs.set`) still
-// commits at once, and a write refused rolls back its own savepoint alone.
+// committed once with the batch it joined and kept across a reopen; a setting the person changes (`prefs.set`) joins
+// the same batch, and a write refused rolls back its own savepoint alone.
 
 import "base_codec"
 import "effect"
@@ -170,7 +170,7 @@ test "focus place soon: with no batch open the page's moves open one and commit 
   other.close()
 }
 
-test "focus place soon: prefs.set commits at once, the batch with it" {
+test "focus place soon: prefs.set joins the batch, committed once with it" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = fps_core(rt, sh, "fps-c")
@@ -180,8 +180,13 @@ test "focus place soon: prefs.set commits at once, the batch with it" {
   let start = sh.ran.length()
   let said = fps_call(core, 2, "prefs.set", "{\"cpuDial\":\"busy\"}")
   fps_must(!said.contains("\"error\""), "prefs.set: " + said)
-  fps_must(fps_count(sh, start, "COMMIT") == 1, "prefs.set commits at once: " + fps_count(sh, start, "COMMIT").to_string())
-  fps_must(!db.has_soon_open(), "nothing left waiting")
+  fps_must(fps_count(sh, start, "COMMIT") == 0, "prefs.set commits nothing: " + fps_count(sh, start, "COMMIT").to_string())
+  fps_must(db.has_soon_open(), "the setting waits in the batch")
+  match db.flush_soon() {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  fps_must(fps_count(sh, start, "COMMIT") == 1 && !db.has_soon_open(), "one commit for both")
   let other = match sql::Sql::open(sh.sh, "fps-c") {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(e) => panic(e.message)

@@ -175,6 +175,8 @@ struct R7wStep {
 }
 
 fn r7w_step(h : Harness, sess : RuntimeSession, reads : Array[(String, Int)], stmts : Array[String], call_id : Int, msg : String) -> R7wStep {
+  // (each call from a settled database: a prefs write joins the account's deferred batch, so one opening it asks more)
+  let _ = sess.core.db.flush_soon()
   reads.clear()
   stmts.clear()
   pion_rt_test_emitted_clear()
