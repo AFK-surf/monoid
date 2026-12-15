@@ -74,6 +74,11 @@ struct ChooseState {
   usual_cache : Map[String, Option[base_codec::Json]]
   /// How many times a station's models were made (`choose_models_of` / `choose_lent_models` cache misses).
   mut models_runs : Int
+  /// Whether each station runs a preset's model (`choose_runs_bound`), by `<station>\u{1}<model bound>`, while one
+  /// `newChat` is made (`choose_new_chat`): decided once a station, however often the page asks.
+  mut runs_bound : Option[Map[String, Bool]]
+  /// How many times that was decided (`choose_runs_bound` made, not taken of `runs_bound`).
+  mut runs_bound_runs : Int
   mut touched : Bool
   mut record_reads : Option[Map[String, Bool]]
   records_by_topic : Map[String, Map[String, Bool]]
@@ -168,6 +173,8 @@ fn ChooseState::new() -> ChooseState {
     usual_cache: Map::new(),
     presets_held: None,
     models_runs: 0,
+    runs_bound: None,
+    runs_bound_runs: 0,
     touched: false,
     record_reads: None,
     records_by_topic: Map::new(),
