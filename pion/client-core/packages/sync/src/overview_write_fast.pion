@@ -530,6 +530,10 @@ pub struct BorrowMemo {
   projected : Array[base_codec::Json]
 }
 
+/// Whole looks over what a memo holds a call before it is indexed by `id`: a look is a pointer's compare a profile
+/// held, an index's entry the `id` read of each and hashed, so below this it costs more than it saves (`borrow_memo`).
+let BORROW_MEMO_SCANS : Int = 64
+
 /// `project_borrow_overview(raw)`, each profile projected again only where `memo` holds none of it (looked for at its
 /// place first); and what it holds of these profiles now.
 fn project_borrow_overview_memo(raw : base_codec::Json, memo : Option[BorrowMemo]) -> (base_codec::Json, Option[BorrowMemo]) {
@@ -541,16 +545,58 @@ fn project_borrow_overview_memo(raw : base_codec::Json, memo : Option[BorrowMemo
         None => BorrowMemo::{ raws: [], projected: [] }
       }
       let out : Array[base_codec::Json] = []
+      // (where one is not at its place: a few places either side of where the last found was moved to (one added or
+      // gone moves all after it alike), else among all; past `BORROW_MEMO_SCANS` such, among those held of its `id`
+      // alone, indexed once a call, as the very same profile carries the same `id`: O(n) however many moved)
+      let n = olds.raws.length()
+      let by_id : Map[String, Array[Int]] = Map::new()
+      let mut moved = 0
+      let mut scans = 0
       for i in 0..<sorted.length() {
         let p = sorted[i]
         let mut found : Option[base_codec::Json] = None
-        if i < olds.raws.length() && physical_equal(olds.raws[i], p) {
+        if i < n && physical_equal(olds.raws[i], p) {
           found = Some(olds.projected[i])
-        } else {
-          for j in 0..<olds.raws.length() {
+        } else if n > 0 {
+          let g = i + moved
+          let mut j = if g >= 2 { g - 2 } else { 0 }
+          while found.is_none() && j < g + 3 && j < n {
             if physical_equal(olds.raws[j], p) {
               found = Some(olds.projected[j])
-              break
+              moved = j - i
+            }
+            j += 1
+          }
+          if found.is_none() && by_id.length() == 0 && scans < BORROW_MEMO_SCANS {
+            scans += 1
+            for k in 0..<n {
+              if physical_equal(olds.raws[k], p) {
+                found = Some(olds.projected[k])
+                moved = k - i
+                break
+              }
+            }
+          } else if found.is_none() {
+            if by_id.length() == 0 {
+              for k in 0..<n {
+                let key = present::cj_string(olds.raws[k], "id").unwrap_or("")
+                match by_id.get(key) {
+                  Some(at) => at.push(k)
+                  None => by_id.set(key, [k])
+                }
+              }
+            }
+            match by_id.get(present::cj_string(p, "id").unwrap_or("")) {
+              Some(at) => {
+                for k in at {
+                  if physical_equal(olds.raws[k], p) {
+                    found = Some(olds.projected[k])
+                    moved = k - i
+                    break
+                  }
+                }
+              }
+              None => ()
             }
           }
         }
