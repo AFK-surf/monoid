@@ -168,7 +168,11 @@ let sql_chat_update_json_active : String = "UPDATE chat SET json = ?1, last_acti
 
 let sql_chat_update_json_status : String = "UPDATE chat SET json = ?1, state = ?2, running = ?3, waiting = ?4, tone = ?5, asks = ?6, made = CASE made WHEN 6 THEN -6 ELSE 6 END WHERE station = ?7 AND archived = ?8 AND id = ?9 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?7 AND session = ?10)"
 
+let sql_chat_update_json_status_unread : String = "UPDATE chat SET json = ?1, state = ?2, running = ?3, waiting = ?4, tone = ?5, asks = ?6, unread = ?7, made = CASE made WHEN 6 THEN -6 ELSE 6 END WHERE station = ?8 AND archived = ?9 AND id = ?10 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?8 AND session = ?11)"
+
 let sql_chat_update_json_active_status : String = "UPDATE chat SET json = ?1, last_active = ?2, state = ?3, running = ?4, waiting = ?5, tone = ?6, asks = ?7, made = CASE made WHEN 6 THEN -6 ELSE 6 END WHERE station = ?8 AND archived = ?9 AND id = ?10 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?8 AND session = ?11)"
+
+let sql_chat_update_json_active_status_unread : String = "UPDATE chat SET json = ?1, last_active = ?2, state = ?3, running = ?4, waiting = ?5, tone = ?6, asks = ?7, unread = ?8, made = CASE made WHEN 6 THEN -6 ELSE 6 END WHERE station = ?9 AND archived = ?10 AND id = ?11 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?9 AND session = ?12)"
 
 let sql_chat_update_json_unread : String = "UPDATE chat SET json = ?1, unread = ?2, made = CASE made WHEN 6 THEN -6 ELSE 6 END WHERE station = ?3 AND archived = ?4 AND id = ?5 AND NOT EXISTS (SELECT 1 FROM moved WHERE station = ?3 AND session = ?6)"
 
@@ -251,9 +255,6 @@ fn pick_targeted_chat_update(
   prev_tone != tone ||
   prev_asks != Some(asks.to_int64())
 
-  if status_changed && unread_changed {
-    return None
-  }
   // (bound as typed, as `run` binds the same JSON: text, integers, null)
   let p_raw = sql::SqlParam::Text(raw)
   let p_st = sql::SqlParam::Text(station)
@@ -268,6 +269,10 @@ fn pick_targeted_chat_update(
     Some((sql_chat_update_json_status, [p_raw, opt_str_p(state), sql::SqlParam::Int(running), sql::SqlParam::Int(waiting_int), opt_str_p(tone), sql::SqlParam::Int(asks), p_st, p_arch, p_cid, p_sess]))
   } else if active_changed && status_changed && !unread_changed {
     Some((sql_chat_update_json_active_status, [p_raw, sql::SqlParam::Int64(last_active), opt_str_p(state), sql::SqlParam::Int(running), sql::SqlParam::Int(waiting_int), opt_str_p(tone), sql::SqlParam::Int(asks), p_st, p_arch, p_cid, p_sess]))
+  } else if !active_changed && status_changed {
+    Some((sql_chat_update_json_status_unread, [p_raw, opt_str_p(state), sql::SqlParam::Int(running), sql::SqlParam::Int(waiting_int), opt_str_p(tone), sql::SqlParam::Int(asks), opt_i64_p(unread), p_st, p_arch, p_cid, p_sess]))
+  } else if active_changed && status_changed {
+    Some((sql_chat_update_json_active_status_unread, [p_raw, sql::SqlParam::Int64(last_active), opt_str_p(state), sql::SqlParam::Int(running), sql::SqlParam::Int(waiting_int), opt_str_p(tone), sql::SqlParam::Int(asks), opt_i64_p(unread), p_st, p_arch, p_cid, p_sess]))
   } else if !active_changed && !status_changed && unread_changed {
     Some((sql_chat_update_json_unread, [p_raw, opt_i64_p(unread), p_st, p_arch, p_cid, p_sess]))
   } else {
@@ -1281,9 +1286,10 @@ fn StationEvents::set_read_in_burst(
   station : String,
   thread : Int,
   n : Int,
+  prior : Option[ReadPositions] = None,
   record_absent : Bool = false,
 ) -> sql::SqlResult[Option[(Int, Int)]] {
-  match set_read_counted(b, station, thread, n, record_absent) {
+  match set_read_counted(b, station, thread, n, record_absent, prior~) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok((pos, c)) => {
       self.note_unread_cleared(c)
@@ -1313,11 +1319,16 @@ fn set_read_counted(
   thread : Int,
   n : Int,
   record_absent : Bool,
+  prior : Option[ReadPositions] = None,
 ) -> sql::SqlResult[(Option[(Int, Int)], store::ChatUnreadCleared)] {
   let mut result_pos : Option[(Int, Int)] = None
-  match store::row_typed(b.db, "SELECT read, last FROM thread WHERE station = ? AND id = ?", [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], fn(r : sql::SqlRow) -> (Option[Int64], Option[Int64]) {
-    (r.col_opt_int64(0), r.col_opt_int64(1))
-  }) {
+  let current = match prior {
+    Some(rows) => sql::SqlResult::Ok(rows.values.get(thread))
+    None => store::row_typed(b.db, "SELECT read, last FROM thread WHERE station = ? AND id = ?", [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], fn(r : sql::SqlRow) -> (Option[Int64], Option[Int64]) {
+      (r.col_opt_int64(0), r.col_opt_int64(1))
+    })
+  }
+  match current {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => {
       if found is Some((cur_read, cur_last)) {
