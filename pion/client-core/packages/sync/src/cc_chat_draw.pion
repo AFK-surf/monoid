@@ -604,6 +604,15 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
   let refs : Array[Array[String]] = []
   for m in messages {
     let urls = hrefs_in(present::hw_str(m, "text").unwrap_or(""), origin=self.cloud_origin)
+    // (a station's notice says its chats in its own words (`已创建对话：[title](href)`): theirs too, each once)
+    match base_codec::json_get(present::hw_at(m, "notice"), "words") {
+      Some(base_codec::Json::Str(w)) => if w.length() > 0 {
+        for href in hrefs_in(w, origin=self.cloud_origin) {
+          if !urls.contains(href) { urls.push(href) }
+        }
+      }
+      _ => ()
+    }
     refs.push(urls)
     for href in urls {
       if linked.contains(href) { continue }

@@ -1536,10 +1536,13 @@ test "mention_s11: board card and panel preserve the atomic link through deletio
   let shown = "查看 @标题"
   let _ = sfbase::board_draft_add(src, "ws1", ser, "ws1/st1", "Willow")
   t.run_for(ui::move_most_ms)
+  // (its card draws the reference led by its chat's marks in place of the `@`: its words without it, never its link)
   let card = fn(label : String) {
-    if board_words_at(t, label).is_none() || collections::arr_iter(t.words()).any(fn(x) { x.0.contains("https://") }) {
-      panic("board card did not render " + label + ": " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|"))
+    let drawn = label.replace("@", "")
+    if board_words_at(t, drawn).is_none() || collections::arr_iter(t.words()).any(fn(x) { x.0.contains("https://") }) {
+      panic("board card did not render " + drawn + ": " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|"))
     }
+    if collections::arr_filter(t.drawn_instances(), fn(i) { i[5] == 11.0 }).is_empty() { panic("board card drew no mark for its reference") }
   }
   card(shown)
   t.click(.Button, label=shown)
@@ -1875,7 +1878,7 @@ test "mention_s11: board saves during composer.text, then asks on card, direct o
         if !board_kept_drafts().contains(title) || !named(calls, "chat.outsideRefs").is_empty() || t.find("分享对话").is_some() {
           panic("saving a card should not ask to share")
         }
-        guard board_words_at(t, "查看 @清单") is Some((x, y, _, _)) else { panic("missing board card") }
+        guard board_words_at(t, "查看 清单") is Some((x, y, _, _)) else { panic("missing board card") }
         guard collections::arr_iter(t.all(.Button, label="开始")).find_first(fn(n) { n.rect.0 > x && (n.rect.1 - y).abs() < 40.0 }) is Some(go) else { panic("missing play button") }
         t.tap(go.rect.0 + go.rect.2 / 2.0, go.rect.1 + go.rect.3 / 2.0)
       }
@@ -2245,4 +2248,44 @@ test "mention_s11: click to first local frame with composer replies held" {
     if at(99) <= 0L { panic("missing monotonic click timing") }
     ui::log("MENTION_CLICK_SEND mention=\{slot == 1} samples=\{count} p50=\{at(50)} p90=\{at(90)} p99=\{at(99)} max=\{at(100)} us")
   }
+}
+
+///|
+test "mention marks: a draft's references follow their chats' rows for their agents while they stand, let go of as they go" {
+  let rev = signals::signal(0)
+  let reads = signals::ref_new(0)
+  let calls : Array[Made] = []
+  let (t, src) = desk_composer_tester(calls, over=fn(name, topic) {
+    if name == "chatRow" {
+      reads.v += 1
+      let n = rev.get()
+      let agent = fn(runtime : String, maker : String) { mention_obj([("key", codec::Json::String(runtime)), ("runtime", codec::Json::String(runtime)), ("maker", mention_obj([("id", codec::Json::String(maker))]))]) }
+      let agents = if n == 0 { [agent("codex", "openai")] } else { [agent("codex", "openai"), agent("claude", "anthropic")] }
+      return sfbase::Topic::{ value: Some(mention_obj([("id", codec::Json::String("s-c2")), ("session", codec::Json::String("s-c2")), ("title", codec::Json::String("发布清单")), ("station", codec::Json::String("ws1/st1")), ("agents", codec::Json::Array(agents))])), error: Option::None, version: n + 1 }
+    }
+    topic
+  })
+  desk_focus(t)
+  let key = "ws1/st1:s-c1"
+  let f = sfbase::writing(src, key).field
+  t.type_text("@")
+  // (picked with what the menu's row said: known at once, its row (kept, here) read as it is followed)
+  sfbase::refs_pick_now(src, key, f, 0, "ws1/st1", "ws1/st1", "s-c2", "发布清单", fn(e) { panic(e) }, agents=[("anthropic", "claude")])
+  if sfbase::refs_known_agents_at("ws1/st1", "s-c2").is_empty() { panic("picked: not known at once") }
+  t.frame()
+  // (its row followed: what it says now)
+  if reads.v == 0 || sfbase::refs_known_agents_at("ws1/st1", "s-c2") != [("openai", "codex")] { panic("its row not followed: \{reads.v}") }
+  rev.set(1)
+  t.frame()
+  if sfbase::refs_known_agents_at("ws1/st1", "s-c2") != [("openai", "codex"), ("anthropic", "claude")] { panic("its row's change not followed") }
+  if sfbase::refs_inlines_by(key)(f.text()).length() != 1 { panic("its @'s lead") }
+  // (the reference gone: its row let go of, read no more)
+  f.set("")
+  t.frame()
+  let after = reads.v
+  rev.set(2)
+  t.frame()
+  if reads.v != after { panic("a reference gone still followed its row") }
+  if !sfbase::refs_inlines_by(key)(f.text()).is_empty() { panic("no reference, no lead") }
+  sfbase::refs_reset()
 }

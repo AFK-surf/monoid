@@ -365,7 +365,7 @@ test "a notice that a chat was opened: its line is its Markdown drawn, the chat'
       }
       t.wheel(195.0, 400.0, -300.0)
     }
-    if !(t.find("已创建对话：@共享调试：配对后连不上") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:381: the chat's chip in its line") }
+    if !(t.find("已创建对话：共享调试：配对后连不上") is Some(_) && t.find("@共享调试：配对后连不上") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:381: the chat's chip in its line, led by its marks, not an @") }
     if !(t.find("](") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:382: none of its Markdown") }
     t.tap_run("共享调试：配对后连不上")
     if !(named(calls, "link.parse").length() == 1) { panic("assert_eq failed at chat_parity_wbtest.mbt:384") }
@@ -390,7 +390,7 @@ test "an agent's link to an archived chat written bare: its title as the core sa
         v
       }
     }, platform=0)
-    if !(t.find("看 @旧的对话") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:416: its title, not its link") }
+    if !(t.find("看 旧的对话") is Some(_) && t.find("@旧的对话") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:416: its title, not its link, led by its marks") }
     if !(t.find(link) is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:417: expected true") }
     if !(t.find("已归档") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:418: expected true") }
     let (x, y, w, h) = t.run_rects("旧的对话")[0]
@@ -413,7 +413,7 @@ test "a link to one message of a chat written bare: the chat's title, not its ad
         v
       }
     })
-    if !(t.find("看 @旧的对话") is Some(_)) { panic("assertion failed at chat_parity_wbtest.mbt:443: its title, not its link") }
+    if !(t.find("看 旧的对话") is Some(_) && t.find("@旧的对话") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:443: its title, not its link, led by its marks") }
     if !(t.find(link) is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:444: expected true") }
   })
 }

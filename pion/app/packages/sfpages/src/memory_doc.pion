@@ -287,7 +287,7 @@ fn doc_body_node(v : view::View, address : String, skill : String, at : Int, m :
           }
         }
         let text_in = fn(t : view::View) {
-          sf::markdown_node(t, words, size=fn() { sf::text_scale.base.0 }, loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
+          sf::markdown_node(t, words, chat_agents=fn(h) { sfbase::refs_known_agents(h) }, size=fn() { sf::text_scale.base.0 }, loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
         }
         sf::page_narrow_card_node(d, text_in, loc="src/sfpages/memory_doc.pion@stillfail")
       }, loc="src/sfpages/memory_doc.pion@stillfail")

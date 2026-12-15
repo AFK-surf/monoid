@@ -435,3 +435,56 @@ pub fn mention_maker_drawing(maker : String, runtime : String, icon_em? : Double
     Option::None => mention_monoid_drawing(gap_em=gap_em)
   }
 }
+
+///|
+/// The marks a reference to a chat (`link`: a chat's link, never a station's or another thing's) leads with before its
+/// title, all in `accent`: the marks of who made its agents' models (`agents`, (maker, runtime) as a chat list's row
+/// has them), agents drawn alike one mark (mention_maker_key), the first three then `+N` for the rest; the still.fail
+/// mark where none is known. `scale`, `bg` and `ground` as its title's (a primary bubble's capsule: `on_primary`, whose
+/// `+N` is a little smaller and lighter). False, nothing pushed, where the host registered no such drawable: the caller
+/// writes the `@` instead.
+pub fn mention_lead_runs(out : Array[text::Run], link : String, accent : Int64, agents : Array[(String, String)], bold? : Bool, emph? : Bool, strike? : Bool, scale? : Double, bg? : Int64, ground? : Option[text::Ground], on_primary? : Bool) -> Bool {
+  let bold = bold.unwrap_or(false)
+  let emph = emph.unwrap_or(false)
+  let strike = strike.unwrap_or(false)
+  let scale = scale.unwrap_or(1.0)
+  let bg = bg.unwrap_or(0L)
+  let ground = ground.unwrap_or(Option::None)
+  let on_primary = on_primary.unwrap_or(false)
+  let kept : Array[(String, String)] = []
+  let keys : Array[String] = []
+  for a in agents {
+    let key = mention_maker_key(a.0, a.1)
+    if !keys.contains(key) {
+      keys.push(key)
+      kept.push(a)
+    }
+  }
+  let shown = if kept.length() > mention_marks_most { mention_marks_most } else { kept.length() }
+  let extra = kept.length() - shown
+  let marks : Array[text::InlineDrawing] = []
+  if shown == 0 {
+    match mention_monoid_drawing() {
+      Some(d) => marks.push(d)
+      Option::None => ()
+    }
+  } else {
+    for i in 0..<shown {
+      let (maker, runtime) = kept[i]
+      match mention_maker_drawing(maker, runtime, gap_em=if i + 1 < shown || extra > 0 { 0.14 } else { 0.24 }) {
+        Some(d) => marks.push(d)
+        Option::None => ()
+      }
+    }
+  }
+  if marks.is_empty() {
+    return false
+  }
+  for d in marks {
+    out.push(text::span("", drawing=Some(d), link=link, bold=bold, emph=emph, scale=scale, color=accent, bg=bg, ground=ground))
+  }
+  if extra > 0 {
+    out.push(text::span("+" + extra.to_string() + " ", link=link, weight=500, emph=emph, strike=strike, scale=if on_primary { 11.0 / 15.0 } else { 0.80 }, color=if on_primary { alpha(accent, 0.85) } else { accent }, bg=bg, ground=ground))
+  }
+  true
+}
