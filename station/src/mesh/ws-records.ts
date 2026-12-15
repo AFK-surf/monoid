@@ -20,6 +20,7 @@ import {
   WS_RECORDS_READ_MOST, type WsRecordRow, type WsRecordWire, isObj, recordFromWire, recordKey, recordOps, recordSeen, recordWins,
 } from "../../../shared/ws-records.ts";
 import type { PeerCall } from "./bus.ts";
+import { peerSyncUnavailable } from "./peer.ts";
 
 /// The statements that make the file, the same text on both stations.
 export const WS_RECORDS_SCHEMA = [
@@ -329,8 +330,8 @@ export async function levelRecords(records: WsRecords, call: PeerCall, peer: str
 
 const RETRY_MS = 5_000;
 const RETRY_MOST_MS = 10 * 60_000;
-/// A station from before the records: nothing to bring level with it.
-const before = (e: unknown) => /unknown (wsRecords )?method|no such method|not found/i.test((e as Error)?.message ?? "");
+/// A station from before the records, or one refusing them: nothing to bring level with it.
+const before = (e: unknown) => peerSyncUnavailable(e, true);
 
 /// Whenever rows change here, or a roster comes, each full station of the workspace is brought level with this one;
 /// one that could not be is tried again with a backoff (as station-marks.ts `followMarks`). `skipWorkspace`: where the

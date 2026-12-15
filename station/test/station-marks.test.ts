@@ -135,18 +135,24 @@ test("two stations brought level: each one's own reaches the other, which gives 
   stopA();
   stopB();
 
-  // One from before knows no `stationMarks.*`: asked once, not again until a record here changes.
-  const c = station(A);
-  let asked = 0;
-  const old = async () => { asked += 1; throw new Error("unknown method"); };
-  const stop = followMarks(c.marks, old, after);
-  stationMarksRoute(c.cloud, "PUT", body({ name: "x" }), viewer(), true);
-  await settle();
-  const was = asked;
-  c.cloud.lapsed();
-  await settle();
-  assert.equal(asked, was, "not asked again for nothing");
-  stop();
+  // One from before knows no `stationMarks.*`, or one of another workspace refuses it: asked once, not again until a
+  // record here changes, and nothing waits to try it again.
+  for (const refusal of ["unknown method", "unknown stationMarks method", "session and task key are required (at most 256 / 128 bytes)", "unsupported peer method stationMarks.get", "stationMarks.get is not open to other workspaces: only reading and writing in the chats shared with them"]) {
+    later.length = 0;
+    const c = station(A);
+    let asked = 0;
+    const old = async () => { asked += 1; throw new Error(refusal); };
+    const stop = followMarks(c.marks, old, after);
+    stationMarksRoute(c.cloud, "PUT", body({ name: "x" }), viewer(), true);
+    await settle();
+    const was = asked;
+    assert.ok(was > 0, refusal);
+    c.cloud.lapsed();
+    await settle();
+    assert.equal(asked, was, `not asked again for nothing: ${refusal}`);
+    assert.equal(later.length, 0, `nothing waits to try it again: ${refusal}`);
+    stop();
+  }
 });
 
 test("followMarks syncs a local mutation that arrives while an earlier stationMarks.put is in flight", async () => {

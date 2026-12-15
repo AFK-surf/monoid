@@ -250,11 +250,6 @@ fn Plane::records_mine(self : Plane, ws : String) -> Array[(String, Array[base_c
 
 fn records_key(ws : String, peer : String) -> String { ws + "|" + peer }
 
-fn records_unknown(why : String) -> Bool {
-  let w = station_common::ascii_lower(why)
-  w.contains("unknown method") || w.contains("unknown wsrecords method") || w.contains("no such method") || w.contains("not found")
-}
-
 fn Plane::records_fail(self : Plane, k : String, now : Int64) -> Unit {
   let st = self.hub.records
   let _ = st.inflight.remove(k)
@@ -288,7 +283,7 @@ fn Plane::records_ask(self : Plane, ws : String, peer : String, req : base_codec
     Ok(_) => ()
     Err(why) => {
       let _ = st.pending.remove(token)
-      if records_unknown(why) { self.records_done(k, item.at) } else { self.records_fail(k, now) }
+      if peer_sync_unavailable(why, include_not_found=true) { self.records_done(k, item.at) } else { self.records_fail(k, now) }
     }
   }
 }
@@ -304,7 +299,7 @@ fn Plane::records_reply(self : Plane, token : Int64, outcome : Result[base_codec
   }
   let body = match outcome {
     Ok(b) => b
-    Err(why) => { if records_unknown(why) { self.records_done(k, item.at) } else { self.records_fail(k, now) }; return }
+    Err(why) => { if peer_sync_unavailable(why, include_not_found=true) { self.records_done(k, item.at) } else { self.records_fail(k, now) }; return }
   }
   match item.phase {
     Digest => {

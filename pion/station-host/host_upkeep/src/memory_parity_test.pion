@@ -155,3 +155,18 @@ test "memory-edit parity: editable_path, memory_path, private_mode, is_empty_mem
   debug_assert(is_link_or_not_dir(dir + "/workspaces/ws2"), "symlinked joined workspace dir refused")
   debug_assert(sha_hex("hello".to_bytes()) == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", "sha_hex matches NIST SHA-256 vector")
 }
+
+test "memory-sync parity: before() takes a station from before or of another workspace as level, never a missing blob" {
+  for why in [
+    "unsupported peer method",
+    "unsupported peer request",
+    "unknown memory method",
+    "session and task key are required (at most 256 / 128 bytes)",
+    "memory.get is not open to other workspaces: only reading and writing in the chats shared with them",
+  ] {
+    debug_assert(before(why), "level with: " + why)
+  }
+  for why in ["blob not found", "not found", "peer request timed out", "cas_mismatch"] {
+    debug_assert(!before(why), "tried again: " + why)
+  }
+}

@@ -73,11 +73,6 @@ fn MarksSyncState::wakes(self : MarksSyncState, now : Int64) -> Bool {
 
 fn marks_sync_key(ws : String, peer : String) -> String { ws + "|" + peer }
 
-fn marks_unknown_method(why : String) -> Bool {
-  let w = station_common::ascii_lower(why)
-  w.contains("unknown method") || w.contains("no such method") || w.contains("not found")
-}
-
 fn Plane::mark_marks_sync_dirty(self : Plane) -> Unit {
   let st = self.hub.marks_sync
   st.dirty = true
@@ -199,7 +194,7 @@ fn Plane::marks_sync_handle_reply(
   }
   match outcome {
     Err(why) => {
-      if marks_unknown_method(why) {
+      if peer_sync_unavailable(why, include_not_found=true) {
         // Older station does not speak `stationMarks.*`: suppress until local marks change.
         st.pulled.set(k, true)
         self.marks_sync_done(item.ws, item.peer, item.fp)
@@ -329,7 +324,7 @@ fn Plane::marks_sync_step_with(
       match dispatch(ws, pid, req, token) {
         Ok(_) => st.pending.set(token, MarksSyncPending::{ ws: ws, peer: pid, fp: fp, generation: st.generation, phase: phase, sent_ats: sent_ats })
         Err(why) => {
-          if marks_unknown_method(why) {
+          if peer_sync_unavailable(why, include_not_found=true) {
             st.pulled.set(k, true)
             self.marks_sync_done(ws, pid, fp)
           } else {

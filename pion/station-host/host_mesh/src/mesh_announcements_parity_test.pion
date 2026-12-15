@@ -326,7 +326,7 @@ test "parity(mesh-announcements): old front one-shot without retry, peer backoff
   debug_assert(st.dir.said.length() == 1, "second old-front refusal does not log again")
 
   // 2) Old peer from before directory exchange: no retry timer, marked done, no warning.
-  for refusal in ["session and task key are required (at most 256 / 128 bytes)", "unsupported peer method meshRelays.exchange"] {
+  for refusal in ["session and task key are required (at most 256 / 128 bytes)", "unsupported peer method meshRelays.exchange", "meshRelays.exchange is not open to other workspaces: only reading and writing in the chats shared with them"] {
     let j = DirJob::{ key: "old:" + refusal, workspace: MD_WS, sid, peer, word: "w", done: None, running: true, run: 1, phase: 0, stage: 0, theirs: base_codec::json_null(), pages: station_common::FifoQueue::new(), asked: [], gives: station_common::FifoQueue::new(), due: 0L, wait: 0L, hub_gen: 0, run_hub_gen: 0, busy_streak: 0 }
     st.dir.active = 1
     let before_said = st.dir.said.length()
@@ -334,6 +334,12 @@ test "parity(mesh-announcements): old front one-shot without retry, peer backoff
     debug_assert(j.done == Some("w") && j.wait == 0L, "old peer marked done without retry: " + refusal)
     debug_assert(st.dir.said.length() == before_said, "old peer logs no warning")
   }
+
+  // 2b) A missing blob or record is no station from before: tried again with the backoff.
+  let jn = DirJob::{ key: "notfound", workspace: MD_WS, sid, peer, word: "w", done: None, running: true, run: 1, phase: 0, stage: 0, theirs: base_codec::json_null(), pages: station_common::FifoQueue::new(), asked: [], gives: station_common::FifoQueue::new(), due: 0L, wait: 0L, hub_gen: 0, run_hub_gen: 0, busy_streak: 0 }
+  st.dir.active = 1
+  st.dir.exchange_failed(jn, "blob not found", true, 1000L)
+  debug_assert(jn.done.is_none() && jn.wait == 5000L, "not found tried again")
 
   // 3) Unreachable peer: INFO message, backoff 5s -> 10s -> 20s -> 40s -> 80s -> 160s -> 320s -> 600s -> 600s.
   let expected_peer : Array[Int64] = [5000L, 10000L, 20000L, 40000L, 80000L, 160000L, 320000L, 600000L, 600000L]
