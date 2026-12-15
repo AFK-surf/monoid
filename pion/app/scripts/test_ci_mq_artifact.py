@@ -405,7 +405,7 @@ class TestFetchArtifact(unittest.TestCase):
         )
         self.assertEqual(cands_linux, [(COMMIT_0, TREE_A)])
 
-        # Changing a web/ui_suites input must stop ancestor scan for web.
+        # Changing a web_build input must stop ancestor scan for web.
         cands_web = ci_mq_artifact.eligible_ancestors(
             kind="web",
             max_depth=4,
@@ -426,6 +426,56 @@ class TestFetchArtifact(unittest.TestCase):
             diff_fn=lambda base, head: ["pion/client-core/packages/core_runtime/src/foo.pion"],
         )
         self.assertEqual(cands_web_core, [(COMMIT_0, TREE_A)])
+
+        # The web bundle reuses past what its build never reads (tests, the contract's and the UI suites' own inputs)
+        # and stops at what it does (the core's production sources, the web host, the UI, the bundle's scripts).
+        self.assertEqual(ci_mq_artifact.KIND_SPEC["web"]["groups"], ("web_build",))
+        three = [(COMMIT_0, TREE_A), (COMMIT_1, TREE_B), (COMMIT_2, TREE_C)]
+        for p in (
+            "pion/client-core/packages/sync/src/foo_test.pion",
+            "pion/client-core/test/sfreplay-audit.test.mjs",
+            "cloud/src/x.ts",
+            "station/src/api/x.ts",
+            "pion/app/packages/sfapp_pages_test/src/a.pion",
+            "pion/app/packages/sfreplay_flows/src/flow.pion",
+            "pion/app/packages/sfrealsize/src/a.pion",
+            "pion/app/packages/sfapp_realsize/src/a.pion",
+            "pion/app/scripts/ui-motion-weights.json",
+            "pion/station/packages/sqlite_ffi/native/station_sqlite.c",
+            "pion/client-core/packages/sqlite_shell/src/x.pion",
+        ):
+            got = ci_mq_artifact.eligible_ancestors(
+                kind="web", max_depth=4, workflow_path=WORKFLOW_FILE, log=logs.append,
+                commits_fn=lambda n: three, diff_fn=lambda base, head, p=p: [p],
+            )
+            self.assertEqual(got, three, p)
+        for p in (
+            "pion/client-core/packages/sync/src/foo.pion",
+            "pion/ui/packages/sf/src/button.pion",
+            "pion/app/web/app.js",
+            "pion/app/scripts/test-stillfail-web.mjs",
+            "scripts/native.ts",
+            ".node-version",
+            "pion/client-core/pion.lock",
+        ):
+            got = ci_mq_artifact.eligible_ancestors(
+                kind="web", max_depth=4, workflow_path=WORKFLOW_FILE, log=logs.append,
+                commits_fn=lambda n: three, diff_fn=lambda base, head, p=p: [p],
+            )
+            self.assertEqual(got, [(COMMIT_0, TREE_A)], p)
+
+        # A commit changing both a linked source of the core and one the web never links stops the scan, in either order.
+        for paths in (
+            ["pion/client-core/packages/core_runtime/src/lib.pion", "pion/client-core/packages/sql_native/src/lib.pion"],
+            ["pion/client-core/packages/sync/src/foo.pion", "pion/client-core/packages/core_runtime_direct/src/lib.pion"],
+            ["pion/app/web/app.js", "pion/client-core/packages/sql_native/src/lib.pion"],
+        ):
+            for ordered in (paths, paths[::-1]):
+                got = ci_mq_artifact.eligible_ancestors(
+                    kind="web", max_depth=4, workflow_path=WORKFLOW_FILE, log=logs.append,
+                    commits_fn=lambda n: three, diff_fn=lambda base, head, o=ordered: list(o),
+                )
+                self.assertEqual(got, [(COMMIT_0, TREE_A)], ordered)
 
         # Unmapped path inside pion-ui.yml's sparse checkout must stop ancestor scan immediately.
         cands_unmapped = ci_mq_artifact.eligible_ancestors(

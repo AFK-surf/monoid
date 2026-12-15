@@ -44,6 +44,14 @@ on:
       # what the client core's sync links: a workspace's plugins' registry
       - "pion/plugin_registry/packages/plugin_registry/**"
       - "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json"
+      # (their workspaces' manifests, and what the web build fetches ghostty-vt.wasm with: native.ts and its Node)
+      - "pion/plugin_registry/pion.toml"
+      - "pion/plugin_registry/pion.lock"
+      - "pion/plugin_sdk/pion.toml"
+      - "pion/plugin_sdk/pion.lock"
+      - "scripts/native.ts"
+      - ".node-version"
+      - ".github/actions/node/**"
       # (what the shell reads of each op, held against what both cores send: pion-ui-check's shell-contract-parity)
       - "client/shell/src/**"
       - "bin/stillfail.ps1"
@@ -109,6 +117,7 @@ jobs:
       rules_sched: ${{ steps.plan.outputs.rules_sched }}
       client_core_contract: ${{ steps.plan.outputs.client_core_contract }}
       fullstack: ${{ steps.plan.outputs.fullstack }}
+      web_build: ${{ steps.plan.outputs.web_build }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -131,17 +140,22 @@ jobs:
         run: |
           set -euo pipefail
           emit_all() {
-            for k in ui_check ui_smoke ui_suites host host_win client_core_test rules_sched client_core_contract fullstack; do
+            for k in ui_check ui_smoke ui_suites host host_win client_core_test rules_sched client_core_contract fullstack web_build; do
               echo "$k=true"
             done
           }
           validate_plan() {
             local out="$1"
-            local n9 n8 uniq
+            local n10 n9 n8 uniq total
+            n10="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|rules_sched|client_core_contract|fullstack|web_build)=(true|false)' || true)"
             n9="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|rules_sched|client_core_contract|fullstack)=(true|false)' || true)"
             n8="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|client_core_contract|fullstack)=(true|false)' || true)"
-            uniq="$(printf '%s\n' "$out" | cut -d= -f1 | sort -u | wc -l)"
-            { [ "$n9" = 9 ] && [ "$uniq" = 9 ]; } || { [ "$n8" = 8 ] && [ "$uniq" = 8 ]; }
+            uniq="$(printf '%s\n' "$out" | cut -d= -f1 | sort -u | wc -l | tr -d ' ')"
+            total="$(printf '%s\n' "$out" | wc -l | tr -d ' ')"
+            # (every line one of the outputs, each named once: a repeated or extra line fails, whatever it says)
+            { [ "$total" = 10 ] && [ "$n10" = 10 ] && [ "$uniq" = 10 ]; } ||
+              { [ "$total" = 9 ] && [ "$n9" = 9 ] && [ "$uniq" = 9 ]; } ||
+              { [ "$total" = 8 ] && [ "$n8" = 8 ] && [ "$uniq" = 8 ]; }
           }
           if [ "${GITHUB_EVENT_NAME:-}" = "schedule" ]; then
             plan_out=""
@@ -172,7 +186,11 @@ jobs:
               exit 0
             fi
             count="$(python3 -c 'import sys; data = sys.stdin.buffer.read(); print(sum(1 for x in data.split(b"\0") if x))' < "$changed_file")"
-            plan_out="$(python3 pion/app/scripts/ci_plan_pion_ui.py --event merge_group --nul < "$changed_file")"
+            if ! plan_out="$(python3 pion/app/scripts/ci_plan_pion_ui.py --event merge_group --nul < "$changed_file")" ||
+              ! validate_plan "$plan_out"; then
+              echo "::warning::merge_group plan failed or said other than its outputs once each; failing open to full pion-ui run"
+              plan_out="$(emit_all)"
+            fi
             printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
             echo "Plan mode: merge_group ($base..HEAD, $count files): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
             exit 0
@@ -195,7 +213,7 @@ jobs:
               echo "::warning::main plan failed; failing open to full pion-ui run"
               plan_out=""
             fi
-            # (exactly the nine outputs — or eight from a legacy planner — each true or false, or all run)
+            # (exactly the ten outputs — or nine or eight from a legacy planner — each true or false, or all run)
             if ! validate_plan "$plan_out"; then
               plan_out="$(emit_all)"
             fi
@@ -220,7 +238,11 @@ jobs:
             exit 0
           fi
           count="$(python3 -c 'import sys; data = sys.stdin.buffer.read(); print(sum(1 for x in data.split(b"\0") if x))' < "$changed_file")"
-          plan_out="$(python3 pion/app/scripts/ci_plan_pion_ui.py --event "$GITHUB_EVENT_NAME" --nul < "$changed_file")"
+          if ! plan_out="$(python3 pion/app/scripts/ci_plan_pion_ui.py --event "$GITHUB_EVENT_NAME" --nul < "$changed_file")" ||
+            ! validate_plan "$plan_out"; then
+            echo "::warning::branch plan failed or said other than its outputs once each; failing open to full pion-ui run"
+            plan_out="$(emit_all)"
+          fi
           printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
           echo "Plan mode: ${GITHUB_EVENT_NAME:-branch} ($base..HEAD, $count files): $(printf '%s\n' "$plan_out" | tr '\n' ' ')"
 
@@ -848,7 +870,7 @@ jobs:
 
   pion-app-web-build:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && (needs.plan.outputs.web_build == 'true' || (needs.plan.outputs.web_build == '' && needs.plan.outputs.ui_suites == 'true')))) }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
