@@ -28,6 +28,9 @@ pub fn Mesh::wake(
   if self.closed {
     return
   }
+  if network {
+    self.rtt_hint_ms = 0
+  }
   let matches = fn(place : Place) -> Bool { target.length() == 0 || place.key() == target }
   let target_peer = if target.length() > 0 {
     let slash = target.index_of("/")

@@ -799,6 +799,34 @@ fn Mesh::dial_all_retry(self : Mesh, run : DialAllRun, entry : DialEntry, e : ef
   }
 }
 
+/// Record a higher-layer RTT hint so cold dials on a high-RTT network relax their connect timeout
+/// before any link has completed a ping (`<= 0` clears it).
+pub fn Mesh::note_rtt_hint(self : Mesh, rtt_ms : Int) -> Unit {
+  self.rtt_hint_ms = if rtt_ms > 0 { rtt_ms } else { 0 }
+}
+
+/// Highest observed reply RTT (ms) across healthy open links in `self.live` (0 when none exceeds 500 ms).
+/// Skips links with missed pings and ignores `srtt` so timeout penalties never inflate hedge/dial timers.
+fn Mesh::observed_high_rtt_ms(self : Mesh) -> Int {
+  let mut best = 0
+  for i in 0..<self.live.length() {
+    let l = self.live[i]
+    if l.ended_as_told().is_some() || l.missed > 0 { continue }
+    match l.answered_ms {
+      Some(ms) if ms > best => best = ms
+      _ => ()
+    }
+  }
+  if best > 500 { best } else { 0 }
+}
+
+/// RTT-adaptive dial timeout: fast networks strictly keep `connect_timeout_ms` (10 s); high-RTT networks
+/// (> 500 ms from healthy links or a higher-layer RTT hint) relax to the 20 s upper bound.
+fn Mesh::effective_connect_timeout_ms(self : Mesh) -> Int {
+  let obs = self.observed_high_rtt_ms()
+  if obs > 0 || self.rtt_hint_ms > 500 { 20000 } else { connect_timeout_ms }
+}
+
 fn Mesh::dial_all_k(
   self : Mesh,
   place : Place,
@@ -852,7 +880,15 @@ fn Mesh::dial_all_k(
       if self.since(ws.lan_at) >= lan_recall_ms.to_int64() {
         let hedges = self.pick_hedge_relays(place, 2, suspect)
         if hedges.length() > 0 {
-          let grace = if self.wake_dial(wake) { wake_hedge_dial_ms } else { hedge_dial_ms }
+          let base = if self.wake_dial(wake) { wake_hedge_dial_ms } else { hedge_dial_ms }
+          let rtt = self.observed_high_rtt_ms()
+          let grace = if rtt > 0 {
+            let scaled = rtt * 3
+            let capped = if scaled > 12000 { 12000 } else { scaled }
+            if capped > base { capped } else { base }
+          } else {
+            base
+          }
           self.dial_hedged_k(place, credentials, fresh, hedges, grace, k, traceparent=traceparent, round=round)
           return
         }
@@ -915,7 +951,7 @@ fn Mesh::dial_all_k(
     is_unanswered,
     started,
     network_gen: self.network_generation,
-    deadline: started + (onto_max_ms + connect_timeout_ms).to_int64(),
+    deadline: started + (onto_max_ms + self.effective_connect_timeout_ms()).to_int64(),
     extra_abort: effect::Deferred::new(),
     extra_retries: 0,
   }

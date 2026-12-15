@@ -876,7 +876,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let ended : Array[Int] = [ENDED_PLAIN]
   let ended_err : Array[Option[effect::EffectError]] = [None]
   let began = rt.now()
-  let began_wall = self.wall(rt)
+  let idle_anchor = IdleAnchor::new(began, self.wall(rt))
   let stream_fn = self.transport.stream_k
   let ev_stream = self.event_stream
   let hub_watched : Array[Bool] = [false]
@@ -1257,7 +1257,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       }
       None => match ev_stream {
         Some(es) => match es.open_live_k {
-          Some(open) => open(path, headers, on_headers, on_chunk, on_hub, on_done)
+          Some(open) => open(path, headers, on_headers, on_chunk, on_hub, fn() { if !opened_box[0] && !aborted[0] && self.stream_epoch == my_epoch { idle_anchor.on_fallback(rt.now(), self.wall(rt)) } }, on_done)
           None => (es.open_k)(path, headers, on_headers, on_chunk, on_done)
         }
         None => stream_fn(path, headers, on_chunk, on_done)
@@ -1274,7 +1274,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     if !hub_watched[0] || !established[0] {
       self.woke.idle = Some(
         rt.fork_quiet_named("sse-idle:" + self.station, fn(ik : (effect::Exit[Unit]) -> Unit) -> Unit {
-          self.idle_wait_k(rt, began, began_wall, fn(iex : effect::Exit[Bool]) -> Unit {
+          self.idle_wait_k(rt, idle_anchor, fn(iex : effect::Exit[Bool]) -> Unit {
             match iex {
               effect::Exit::Succeeded(frozen) =>
               if !aborted[0] && !self.stopped && self.stream_epoch == my_epoch {

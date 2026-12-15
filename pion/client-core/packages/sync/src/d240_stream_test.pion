@@ -238,14 +238,14 @@ fn ds_rig(name : String) -> DsRig {
   let resets : Array[Int] = []
   let watches : Array[effect::Deferred[Unit]] = []
   let live = fn(_p : String, _h : Array[(String, String)], on_headers : (Array[(String, String)]) -> Unit, on_chunk : (Bytes) -> Unit,
-    on_live : () -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    on_live : () -> Unit, _on_fallback : () -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
     opens.push(DsHubOpen::{ on_headers, on_chunk, on_live, k })
   }
   let stream = StationEventStream::{
     open_live_k: Some(live),
     open_k: fn(p : String, h : Array[(String, String)], on_headers : (Array[(String, String)]) -> Unit, on_chunk : (Bytes) -> Unit,
       k : (effect::Exit[Unit]) -> Unit) -> Unit {
-      live(p, h, on_headers, on_chunk, fn() -> Unit {}, k)
+      live(p, h, on_headers, on_chunk, fn() -> Unit {}, fn() -> Unit {}, k)
     },
   }
   core.attach_station_transport(

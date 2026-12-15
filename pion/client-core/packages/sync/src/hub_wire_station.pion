@@ -305,6 +305,7 @@ fn HubWrappedStation::fallback_events_k(
   on_headers : (Array[(String, String)]) -> Unit,
   on_piece : (Bytes) -> Unit,
   on_live : () -> Unit,
+  on_fallback : () -> Unit,
   regained : Int,
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
@@ -364,7 +365,7 @@ fn HubWrappedStation::fallback_events_k(
           k(effect::Exit::Succeeded(()))
         }
         // (its dial let go of before its head: asked of the Hub again, `regained` counting it)
-        effect::Exit::Succeeded(None) => self.events_again_k(path, headers, on_headers, on_piece, on_live, regained + 1, k)
+        effect::Exit::Succeeded(None) => self.events_again_k(path, headers, on_headers, on_piece, on_live, on_fallback, regained + 1, k)
         effect::Exit::Failed(e) => {
           self.note_mesh_path(sent)
           k(effect::Exit::Failed(e))
@@ -1358,12 +1359,16 @@ fn HubWrappedStation::events_again_k(
   on_headers : (Array[(String, String)]) -> Unit,
   on_piece : (Bytes) -> Unit,
   on_live : () -> Unit,
+  on_fallback : () -> Unit,
   regained : Int,
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   self.events_k(path, headers, on_headers, on_piece, fn(sent) {
     self.note_mesh_path(sent)
-    self.fallback_events_k(path, headers, sent, on_headers, on_piece, on_live, regained, k)
+    if header_said(sent, HUB_FALLBACK_HEADER).is_some() {
+      on_fallback()
+    }
+    self.fallback_events_k(path, headers, sent, on_headers, on_piece, on_live, on_fallback, regained, k)
   }, on_live, k)
 }
 
@@ -1371,11 +1376,11 @@ pub fn HubWrappedStation::event_stream(self : HubWrappedStation) -> StationEvent
   StationEventStream::{
     open_k: fn(path : String, headers : Array[(String, String)], on_headers : (Array[(String, String)]) -> Unit,
       on_piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-      self.events_again_k(path, headers, on_headers, on_piece, fn() -> Unit {}, 0, k)
+      self.events_again_k(path, headers, on_headers, on_piece, fn() -> Unit {}, fn() -> Unit {}, 0, k)
     },
     open_live_k: Some(fn(path : String, headers : Array[(String, String)], on_headers : (Array[(String, String)]) -> Unit,
-      on_piece : (Bytes) -> Unit, on_live : () -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-      self.events_again_k(path, headers, on_headers, on_piece, on_live, 0, k)
+      on_piece : (Bytes) -> Unit, on_live : () -> Unit, on_fallback : () -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      self.events_again_k(path, headers, on_headers, on_piece, on_live, on_fallback, 0, k)
     }),
   }
 }

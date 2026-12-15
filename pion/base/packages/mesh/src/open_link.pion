@@ -367,14 +367,15 @@ fn Mesh::open_in_k(
             }
             let sleep_started_wall = (self.clock.now_ms)()
             let sleep_started_mono = self.sh.rt.now()
-            effect::sleep_k(connect_timeout_ms, fn(sex : effect::Exit[Unit]) -> Unit {
+            let dial_timeout_ms = self.effective_connect_timeout_ms()
+            effect::sleep_k(dial_timeout_ms, fn(sex : effect::Exit[Unit]) -> Unit {
               match sex {
                 effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
                 effect::Exit::Failed(e) => rk(effect::Exit::Failed(e))
                 effect::Exit::Succeeded(_) => {
                   // A wait that overshot by more than 3 s was frozen with the process (an OS sleep): the timeout says
                   // nothing of the way (`mesh.ts` `open`'s `frozen`).
-                  let overshoot = (connect_timeout_ms + 3000).to_int64()
+                  let overshoot = (dial_timeout_ms + 3000).to_int64()
                   let frozen = stages.onto > onto_max_ms + 3000 ||
                   (self.clock.now_ms)() - sleep_started_wall > overshoot ||
                   self.sh.rt.now() - sleep_started_mono > overshoot

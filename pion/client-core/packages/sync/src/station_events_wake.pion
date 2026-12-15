@@ -717,20 +717,37 @@ fn StationEvents::again_at_once(
   true
 }
 
-/// Waits for the stream (begun on the runtime's clock at `began`, the wall clock's at `began_wall`) to go silent
-/// `STREAM_IDLE_MS` (`idle`): answered `true` where it was let go after a freeze's grace, `false` where after its plain
-/// silence. On a racing wire a wait that overshot by `STREAM_FREEZE_SLACK_MS` (the process frozen) waits
-/// `POST_FREEZE_IDLE_MS` more, and one a wake came in waits what is left of `POST_FREEZE_IDLE_MS` since it; anything heard
-/// meanwhile starts the wait over.
+/// Pre-head idle anchor for one `/events` open attempt: advanced when a pre-head Hub attempt falls
+/// back to P2P (bounded by `HUB_REGAIN_MOST`), so P2P always receives a full `STREAM_IDLE_MS`
+/// budget without touching `heard_at` or `opened_box`.
+struct IdleAnchor {
+  mut mono : Int64
+  mut wall : Int64
+}
+
+fn IdleAnchor::new(mono : Int64, wall : Int64) -> IdleAnchor {
+  IdleAnchor::{ mono, wall }
+}
+
+fn IdleAnchor::on_fallback(self : IdleAnchor, now : Int64, wall : Int64) -> Unit {
+  if now > self.mono {
+    self.mono = now
+    self.wall = wall
+  }
+}
+
+/// Waits for the stream (anchored at `anchor`) to go silent `STREAM_IDLE_MS` (`idle`): answered `true` where it was let
+/// go after a freeze's grace, `false` where after its plain silence. On a racing wire a wait that overshot by
+/// `STREAM_FREEZE_SLACK_MS` (the process frozen) waits `POST_FREEZE_IDLE_MS` more, and one a wake came in waits what is
+/// left of `POST_FREEZE_IDLE_MS` since it; anything heard meanwhile starts the wait over.
 fn StationEvents::idle_wait_k(
   self : StationEvents,
   rt : effect::Runtime,
-  began : Int64,
-  began_wall : Int64,
+  anchor : IdleAnchor,
   k : (effect::Exit[Bool]) -> Unit,
 ) -> Unit {
-  let last = if self.heard_at > began { self.heard_at } else { began }
-  let last_wall = if self.heard_wall_at > began_wall { self.heard_wall_at } else { began_wall }
+  let last = if self.heard_at > anchor.mono { self.heard_at } else { anchor.mono }
+  let last_wall = if self.heard_wall_at > anchor.wall { self.heard_wall_at } else { anchor.wall }
   let due = last + STREAM_IDLE_MS.to_int64()
   let now = rt.now()
   if now < due {
@@ -738,7 +755,7 @@ fn StationEvents::idle_wait_k(
     effect::sleep_k((due - now).to_int(), fn(ex : effect::Exit[Unit]) -> Unit {
       match ex {
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-        _ => self.idle_wait_k(rt, began, began_wall, k)
+        _ => self.idle_wait_k(rt, anchor, k)
       }
     })
     return
@@ -777,9 +794,9 @@ fn StationEvents::idle_wait_k(
     match ex {
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
       _ =>
-      if self.heard_at > last {
-        // (it spoke in the grace: the connection under it lives, its silence counted anew)
-        self.idle_wait_k(rt, began, began_wall, k)
+      if self.heard_at > last || anchor.mono > last {
+        // (it spoke or fell back to P2P in the grace: the connection under it lives, its silence counted anew)
+        self.idle_wait_k(rt, anchor, k)
       } else {
         k(effect::Exit::Succeeded(true))
       }

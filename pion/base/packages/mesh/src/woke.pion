@@ -250,7 +250,10 @@ fn Mesh::check_woken(self : Mesh, place : Place, opening : Opening, link : Link,
   self.woke.checking.set(key, true)
   let wait = match link.answered_ms {
     None => woken_answer_max_ms
-    Some(ms) => {
+    Some(ms) => if ms > woken_answer_max_ms / 2 {
+      let scaled = 3 * ms
+      if scaled > 8000 { 8000 } else { scaled }
+    } else {
       let twice = 2 * ms
       if twice < woken_answer_min_ms {
         woken_answer_min_ms

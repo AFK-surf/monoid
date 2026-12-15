@@ -837,7 +837,7 @@ fn r2_run_hub_and_direct_426(body_json : String) -> (StreamLink, StreamLink) {
       Some(f) => f
       None => panic("missing Hub open_live_k")
     }
-    open("/events", [], fn(_hs) -> Unit {}, fn(_piece) -> Unit {}, fn() -> Unit { hub_live_called[0] = true }, fn(ex : effect::Exit[Unit]) -> Unit {
+    open("/events", [], fn(_hs) -> Unit {}, fn(_piece) -> Unit {}, fn() -> Unit { hub_live_called[0] = true }, fn() -> Unit {}, fn(ex : effect::Exit[Unit]) -> Unit {
       hub_ex.push(ex)
       k(effect::Exit::Succeeded(()))
     })
