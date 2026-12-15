@@ -1146,6 +1146,14 @@ MAIN_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
         "pion/plugin_sdk/pion.lock",
         "pion/plugin_registry/pion.lock",
         "pion/station/pion.lock",
+        # High-fanout foundational packages whose non-test source edits invalidate most
+        # client-core CAS entries; refresh main's CAS immediately rather than waiting 30m.
+        "pion/base/",
+        "pion/rules/",
+        "pion/station/packages/sqlite_ffi/",
+        "pion/client-core/packages/store/",
+        "pion/client-core/packages/protocol/",
+        "pion/client-core/packages/views/",
     }),
 }
 
@@ -1173,9 +1181,13 @@ _ALL_CACHE_SEED_PATHS = tuple(sorted({
 }))
 
 
-def _cache_seed_matches(path: str, seed: str) -> bool:
+def _cache_seed_matches(path: str, seed: str, *, exclude_tests: bool = False) -> bool:
     if seed.endswith("/"):
-        return path.startswith(seed) and not path.endswith(".md")
+        if not path.startswith(seed) or path.endswith(".md"):
+            return False
+        if exclude_tests and path.endswith("_test.pion"):
+            return False
+        return True
     return path == seed
 
 SCHEDULE_WARM_GROUPS = (
@@ -1438,13 +1450,18 @@ def _first_parent_ancestors(limit: int) -> list[tuple[str, str]]:
 
 
 def _cache_seed_dirty(paths: list[str],
-                      seed_map: dict[str, frozenset[str]] = MAIN_CACHE_SEED_INPUTS) -> dict[str, str]:
+                      seed_map: dict[str, frozenset[str]] = MAIN_CACHE_SEED_INPUTS,
+                      *, exclude_tests: bool | None = None) -> dict[str, str]:
+    if exclude_tests is None:
+        exclude_tests = seed_map is MAIN_CACHE_SEED_INPUTS
     dirty: dict[str, str] = {}
     for p in paths:
         if not p:
             continue
         for g, seed_paths in seed_map.items():
-            if g not in dirty and any(_cache_seed_matches(p, seed) for seed in seed_paths):
+            if g not in dirty and any(
+                _cache_seed_matches(p, seed, exclude_tests=exclude_tests) for seed in seed_paths
+            ):
                 dirty[g] = p
     return dirty
 

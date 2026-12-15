@@ -2852,19 +2852,30 @@ jobs:
           # Phase 1: build release host_main and all 6 debug contract/integration binaries BEFORE
           # starting any timing-sensitive test suite, so unbounded 7-way compilation never starves
           # live actor/WebSocket tests (copies-live, hub_rig, comma_ws_e2e_w7) of CPU or SSD I/O.
-          # Debug binaries build sequentially so shared debug CAS crates compile once without
-          # 6-way CAS lock contention while build.sh compiles the separate --release CAS stream.
+          # Build host_connects/tests first to warm shared debug CAS crates without lock contention,
+          # then finish the remaining 5 debug binaries across 2 parallel lanes while build.sh
+          # compiles the separate --release CAS stream.
           t_p1=$(date +%s)
           # (the release build, which refuses a binary linking anything but Apple's own: otool -L)
           bash pion/station-host/scripts/build.sh darwin-arm64 "$binary" & p_bin=$!
           (
             set -euo pipefail
             pionc build pion/station-host/host_connects/tests -o "$hc_bin"
-            pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin"
-            pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin"
-            pionc build pion/station-host/host_mesh/integration -o "$pt_bin"
-            pionc build pion/station-host/tests/runtime -o "$rt_bin"
-            pionc build pion/station-host/tests/streams -o "$st_bin"
+            (
+              set -euo pipefail
+              pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin"
+              pionc build pion/station-host/tests/runtime -o "$rt_bin"
+              pionc build pion/station-host/tests/streams -o "$st_bin"
+            ) & pa=$!
+            (
+              set -euo pipefail
+              pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin"
+              pionc build pion/station-host/host_mesh/integration -o "$pt_bin"
+            ) & pb=$!
+            drc=0
+            wait "$pa" || drc=1
+            wait "$pb" || drc=1
+            exit "$drc"
           ) & p_dbg=$!
           brc=0
           wait "$p_bin" || { echo "FAILED: build host_main"; brc=1; }
