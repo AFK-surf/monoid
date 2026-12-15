@@ -1033,7 +1033,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
 
     def test_pr_tiering_defers_heavy_suites_and_passes_direct_edits(self) -> None:
         # Regular station-host / station-main edits defer upkeep/e2e/portable/token/engines/rows-parity/c-shims on PR,
-        # while merge_group (pr=False) runs the full set.
+        # while merge_group (pr=False) runs the full set (excluding host_upkeep for top-level host_main).
         for path in (
             "pion/station-host/host_sessions/src/app.pion",
             "pion/station-host/host_main/src/main.pion",
@@ -1042,8 +1042,15 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         ):
             full = planner.plan_paths([path], pr=False)
             pr_res = planner.plan_paths([path], pr=True)
-            for k in planner.HOST_RUNTIME_KEYS:
+            expected_full = (
+                planner.HOST_MAIN_RUNTIME_KEYS
+                if path.startswith("pion/station-host/host_main/")
+                else planner.HOST_RUNTIME_KEYS
+            )
+            for k in expected_full:
                 self.assertTrue(full[k], f"merge_group must enable {k} for {path}")
+            if path.startswith("pion/station-host/host_main/"):
+                self.assertFalse(full["host_upkeep"], f"merge_group must not enable host_upkeep for {path}")
             self.assertTrue(pr_res["host_unit"], f"PR must keep host_unit for {path}")
             for deferred in (
                 "host_upkeep",
@@ -1216,6 +1223,134 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             text=True,
         )
         self.assertIn("--pr", help_out)
+
+    def test_host_main_excludes_host_upkeep_and_closure_anti_drift(self) -> None:
+        expected_keys = set(planner.HOST_MAIN_RUNTIME_KEYS)
+        self.assertNotIn("host_upkeep", expected_keys)
+        self.assertEqual(expected_keys, set(planner.HOST_RUNTIME_KEYS) - {"host_upkeep"})
+        for p in (
+            "pion/station-host/host_main/src/main.pion",
+            "pion/station-host/host_main/native/lifecycle.c",
+        ):
+            mg = planner.plan_paths([p], pr=False)
+            self.assertEqual({k for k, v in mg.items() if v}, expected_keys, p)
+            self.assertFalse(mg["host_upkeep"], p)
+            main_changed = planner._input_changes([p])
+            self.assertEqual(set(main_changed), expected_keys, p)
+            self.assertNotIn("host_upkeep", main_changed, p)
+
+        # Anti-drift: parse pion/station-host/**/pion.toml and prove host_main is outside the transitive
+        # dependency closure of every root package built/tested by station-host-upkeep and station-host-sessions.
+        wf = WORKFLOW_PATH.read_text(encoding="utf-8")
+        roots: set[str] = set()
+        for job_name in ("station-host-upkeep", "station-host-sessions"):
+            m = re.search(rf"^  {job_name}:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf, re.M)
+            self.assertIsNotNone(m, f"missing job {job_name}")
+            code = "\n".join(ln.split("#", 1)[0] for ln in m.group(1).splitlines())
+            for rel in re.findall(r"pionc\s+(?:build|run)\s+(pion/station-host/[A-Za-z0-9_./-]+)", code):
+                roots.add(rel.rstrip("/"))
+            for pkg in re.findall(r"pionc\s+test[^\n]*--package\s+([A-Za-z0-9_-]+)\s+pion/station-host\b", code):
+                roots.add(f"pion/station-host/{pkg}")
+        self.assertGreaterEqual(len(roots), 10, f"unexpectedly few upkeep/sessions roots: {sorted(roots)}")
+        self.assertNotIn("pion/station-host/host_main", roots)
+
+        host_root = REPO_ROOT / "pion/station-host"
+        ws_deps: dict[str, str] = {}
+        in_ws_deps = False
+        for raw_line in (host_root / "pion.toml").read_text(encoding="utf-8").splitlines():
+            line = raw_line.split("#", 1)[0].strip()
+            if line.startswith("["):
+                in_ws_deps = line == "[workspace.dependencies]"
+                continue
+            if in_ws_deps:
+                m_dep = re.match(r'^([A-Za-z0-9_-]+)\s*=\s*\{[^}]*path\s*=\s*"([^"]+)"', line)
+                if m_dep:
+                    target = (host_root / m_dep.group(2)).resolve()
+                    ws_deps[m_dep.group(1)] = str(target.relative_to(REPO_ROOT.resolve()))
+
+        pkg_deps: dict[str, set[str]] = {}
+        for manifest in sorted(host_root.rglob("pion.toml")):
+            rel_dir = str(manifest.parent.relative_to(REPO_ROOT))
+            if rel_dir == "pion/station-host":
+                continue
+            deps: set[str] = set()
+            in_deps = False
+            for raw_line in manifest.read_text(encoding="utf-8").splitlines():
+                line = raw_line.split("#", 1)[0].strip()
+                if line.startswith("["):
+                    in_deps = line in ("[dependencies]", "[dev-dependencies]")
+                    continue
+                if not in_deps:
+                    continue
+                m_path = re.match(r'^([A-Za-z0-9_-]+)\s*=\s*\{[^}]*path\s*=\s*"([^"]+)"', line)
+                if m_path:
+                    target = (manifest.parent / m_path.group(2)).resolve()
+                    deps.add(str(target.relative_to(REPO_ROOT.resolve())))
+                    continue
+                m_ws = re.match(r'^([A-Za-z0-9_-]+)\s*=\s*\{[^}]*workspace\s*=\s*true', line)
+                if m_ws and m_ws.group(1) in ws_deps:
+                    deps.add(ws_deps[m_ws.group(1)])
+            pkg_deps[rel_dir] = deps
+
+        closure: set[str] = set()
+        stack = list(roots)
+        while stack:
+            cur = stack.pop()
+            if cur in closure:
+                continue
+            closure.add(cur)
+            for dep in pkg_deps.get(cur, ()):
+                stack.append(dep)
+        self.assertIn("pion/station-host/host_upkeep", closure)
+        self.assertIn("pion/station-host/host_connects", closure)
+        self.assertIn("pion/station-host/host_mesh", closure)
+        self.assertNotIn(
+            "pion/station-host/host_main",
+            closure,
+            "host_main entered upkeep/sessions transitive closure; re-enable host_upkeep for host_main",
+        )
+
+    def test_e2e_suite_exact_isolation_and_anti_drift(self) -> None:
+        suites = json.loads((REPO_ROOT / "pion/station-host/tests/ci-tap-suites.json").read_text(encoding="utf-8"))
+        prefix_to_key = {
+            "station-host": "host_unit",
+            "e2e": "host_e2e",
+            "token": "host_token",
+            "engines": "host_engines",
+            "rows-parity": "host_rows_parity",
+        }
+        for name, cfg in suites.items():
+            prefix = name.split(":", 1)[0]
+            expected = {prefix_to_key[prefix]}
+            for f in cfg["files"]:
+                want = set(expected)
+                if f in planner.REAL_E2E_EXACT:
+                    want.add("host_portable_x64")
+                got = {k for k, v in planner.plan_paths([f], pr=False).items() if v}
+                self.assertEqual(got, want, f"suite {name} file {f} mapped to {got}, expected {want}")
+                got_main = set(planner._input_changes([f]))
+                self.assertEqual(got_main, want, f"push:main suite {name} file {f} mapped to {got_main}, expected {want}")
+
+        # Blackbox HTTP tests run exclusively in station-host-e2e.
+        bb = "pion/station-host/tests/e2e/blackbox-http-core.test.ts"
+        self.assertEqual({k for k, v in planner.plan_paths([bb], pr=False).items() if v}, {"host_e2e"})
+        self.assertEqual({k for k, v in planner.plan_paths([bb], pr=True).items() if v}, {"host_e2e"})
+        self.assertEqual(set(planner._input_changes([bb])), {"host_e2e"})
+
+        # Newly isolated engines tests only wake host_engines (not host_e2e/token/rows_parity).
+        for eng in (
+            "pion/station-host/tests/e2e/all-runtimes-handover.test.ts",
+            "pion/station-host/tests/e2e/inbound-taken-engines.test.ts",
+        ):
+            self.assertEqual({k for k, v in planner.plan_paths([eng], pr=False).items() if v}, {"host_engines"}, eng)
+            self.assertEqual({k for k, v in planner.plan_paths([eng], pr=True).items() if v}, {"host_engines"}, eng)
+
+        # Unknown future e2e *.test.ts still fails open across all 4 e2e/token/engines/rows-parity groups.
+        unk = "pion/station-host/tests/e2e/unknown-future-suite.test.ts"
+        self.assertEqual(
+            {k for k, v in planner.plan_paths([unk], pr=False).items() if v},
+            {"host_e2e", "host_token", "host_engines", "host_rows_parity"},
+        )
 
 
 def _station_api_jobs(*skipped: str) -> list[dict]:

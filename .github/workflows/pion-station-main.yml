@@ -1331,15 +1331,16 @@ jobs:
           at "shell ready"
           export PATH="$(dirname "$compiler"):$PATH"
           deadline="@$((JOB_END - 15))"
-          # Two lanes, at most two pionc builds at once: the host_upkeep unit tests; the host_connects tests built, then
-          # their four runs beside the host_connects unit tests, on the CAS the host_connects tests just filled. The
+          # Two lanes, at most two pionc builds at once: the host_upkeep unit tests (normal priority, critical path);
+          # the host_connects tests built, then their four runs beside the host_connects unit tests, on the CAS the
+          # host_connects tests just filled, all at nice 10 so Linux CFS never starves host_upkeep on 4 vCPUs. The
           # host_upkeep contract, the vault, runtime, streams, plugins, devices and mesh contracts and the host_mesh unit
           # tests run in station-host-sessions (same plan key).
           hc_bin="$RUNNER_TEMP/host-connects-tests-linux-x64"
           rm -f "$hc_bin"
           (
             set -o pipefail
-            bash scripts/with-timeout.sh "$deadline" env ${git_auth[@]+"${git_auth[@]}"} pionc build pion/station-host/host_connects/tests -o "$hc_bin" 2>&1 | sed -u 's/^/[connects] /'
+            bash scripts/with-timeout.sh "$deadline" nice -n 10 env ${git_auth[@]+"${git_auth[@]}"} pionc build pion/station-host/host_connects/tests -o "$hc_bin" 2>&1 | sed -u 's/^/[connects] /'
             at "host_connects tests built"
           ) & p_bhc=$!
           wait "$p_other" || { p_other=""; cat "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" 2>/dev/null; exit 1; }
@@ -1374,6 +1375,7 @@ jobs:
                   if not line.startswith('{"ok":'):
                       print(f"[unit] {line}")
           PY
+            at "host_upkeep unit tests ended"
             exit "$rc_u"
           ) & p_unit=$!
           rc=0
@@ -1382,19 +1384,19 @@ jobs:
             (
               set -euo pipefail
               rc_hc=0
-              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" "$hc_bin" --core-only --without-comma-ws 2>&1 | sed -u 's/^/[connects-core] /' ) & p_hc1=$!
+              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" nice -n 10 "$hc_bin" --core-only --without-comma-ws 2>&1 | sed -u 's/^/[connects-core] /' ) & p_hc1=$!
               (
                 set -euo pipefail
-                bash scripts/with-timeout.sh "$deadline" "$hc_bin" --linux-desktop-media 2>&1 | sed -u 's/^/[connects-ldm] /'
-                bash scripts/with-timeout.sh "$deadline" "$hc_bin" --comma-ws 2>&1 | sed -u 's/^/[connects-comma-ws] /'
+                bash scripts/with-timeout.sh "$deadline" nice -n 10 "$hc_bin" --linux-desktop-media 2>&1 | sed -u 's/^/[connects-ldm] /'
+                bash scripts/with-timeout.sh "$deadline" nice -n 10 "$hc_bin" --comma-ws 2>&1 | sed -u 's/^/[connects-comma-ws] /'
               ) & p_hc2=$!
-              ( set -o pipefail; STILLFAIL_REQUIRE_X11_E2E=1 bash scripts/with-timeout.sh "$deadline" "$hc_bin" --tail-only 2>&1 | sed -u 's/^/[connects-tail] /' ) & p_hc3=$!
-              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" "$hc_bin" --read-lane-only 2>&1 | sed -u 's/^/[connects-read-lane] /' ) & p_hc4=$!
+              ( set -o pipefail; STILLFAIL_REQUIRE_X11_E2E=1 bash scripts/with-timeout.sh "$deadline" nice -n 10 "$hc_bin" --tail-only 2>&1 | sed -u 's/^/[connects-tail] /' ) & p_hc3=$!
+              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" nice -n 10 "$hc_bin" --read-lane-only 2>&1 | sed -u 's/^/[connects-read-lane] /' ) & p_hc4=$!
               (
                 set -o pipefail
                 rc_u2=0
                 bash scripts/with-timeout.sh "$deadline" \
-                  env ${git_auth[@]+"${git_auth[@]}"} pionc test --json --package host_connects pion/station-host \
+                  nice -n 10 env ${git_auth[@]+"${git_auth[@]}"} pionc test --json --package host_connects pion/station-host \
                   > "$RUNNER_TEMP/upkeep-connects-unit.out" 2>&1 || rc_u2=$?
                 python3 - "$RUNNER_TEMP/upkeep-connects-unit.out" "$rc_u2" <<'PY'
           import json, sys
