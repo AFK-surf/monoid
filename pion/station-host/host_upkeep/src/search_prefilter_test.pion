@@ -115,3 +115,172 @@ test "search prefilter: an edit during P1 supersedes a later thread's prefetched
   db.close()
   host_native::release_shell()
 }
+
+// Threads `(id, hits, misses, edited)`: `hits` messages saying needle, then `misses` plain ones; an edited thread's last
+// message is edited to say needle too (read through `merged`).
+fn spo_seed(threads : Array[(Int, Int, Int, Bool)]) -> sql_db::Db {
+  let db = spd_open_mem()
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for th in threads {
+      let (id, hits, misses, edited) = th
+      let tid = base_codec::json_int(id)
+      let _ = t.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(?1,'ember','CHAT',?2,'t',1)", [tid, base_codec::json_str("ts" + id.to_string())])?
+      for n in 1..<(hits + misses + 1) {
+        let text = if n <= hits { "needle " + id.to_string() + "." + n.to_string() } else { "plain " + n.to_string() }
+        let _ = t.run("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(?1,?2,'message','person','p',?3,?2)", [tid, base_codec::json_int(n), base_codec::json_str(text)])?
+      }
+      if edited {
+        let last = hits + misses
+        let _ = t.run("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(?1,?2,'edit',?3,'person','p',?4,?2)", [tid, base_codec::json_int(last + 1), base_codec::json_int(last), base_codec::json_str("needle edited " + id.to_string())])?
+      }
+    }
+    Ok(())
+  }).is_ok(), "seed threads")
+  db
+}
+
+// One message search: its result, the threads read again on their own (the P1 scan) and how many statements it ran.
+fn spo_run(db : sql_db::Db, dir : String, prefilter : Bool) -> (String, Array[String], Int) {
+  let rescanned : Array[String] = []
+  let count = [0]
+  db.set_query_observer(Some(fn(sql : String, p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    count[0] = count[0] + 1
+    if sql.contains("WHERE thread = ?1 AND n IN") && p.length() > 0 {
+      let id = sql_db::stringify_json(p[0])
+      if !rescanned.contains(id) { rescanned.push(id) }
+    }
+  }))
+  let asker = builders_search::Asker::{ workspace: "W", home: true, scopes: [] }
+  let st = builders_search::ReadingStepper::new(dir, "/", Some(["message"]), asker, false, builders_search::terms("needle"), 2000, 0, prefilter~)
+  let client = builders_core::ShellClient::new()
+  let mut done = false
+  for _ in 0..<5000 {
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Finished => { done = true; break }
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Failed(e) => panic(e)
+    }
+  }
+  db.set_query_observer(None)
+  debug_assert(done, "search did not finish")
+  rescanned.sort()
+  (st.pages.result_raw().join(","), rescanned, count[0])
+}
+
+test "search prefilter: a window past 256 candidate rows keeps the threads read whole before the first row left over" {
+  let dir = spd_tmp("prefilter-overflow")
+  debug_assert(host_native::acquire_shell(dir), "shell")
+  // (threads, threads read again on their own with batching): the scan is in thread order and stops on row 257.
+  let cases : Array[(String, Array[(Int, Int, Int, Bool)], Array[String])] = [
+    // Row 257 inside thread 6: threads 1..5 (0..40 hits each) keep theirs, 6..10 are read again.
+    ("mid-thread", [(1, 0, 5, false), (2, 10, 5, false), (3, 20, 5, false), (4, 30, 5, false), (5, 40, 5, false), (6, 200, 5, false), (7, 30, 5, false), (8, 30, 5, false), (9, 30, 5, false), (10, 30, 5, false)], ["10", "6", "7", "8", "9"]),
+    // Row 256 ends thread 2: row 257 is thread 3's first.
+    ("thread boundary", [(1, 100, 3, false), (2, 156, 3, false), (3, 10, 3, false), (4, 10, 3, false)], ["3", "4"]),
+    // Exactly 256 rows: nothing left over, nothing read again.
+    ("exactly 256", [(1, 100, 3, false), (2, 156, 3, false)], []),
+    // A batched thread holds at most 255 rows (n spans under 256), so the first thread is always whole: 255 hits, then
+    // row 257 is the second's.
+    ("first thread full", [(1, 255, 0, false), (2, 10, 0, false)], ["2"]),
+    // Through `merged`: every thread edited.
+    ("edited", [(1, 0, 5, true), (2, 10, 5, true), (3, 60, 5, true), (4, 200, 5, true), (5, 30, 5, true)], ["4", "5"]),
+    // Negative ids sort before positive ones.
+    ("negative ids", [(-3, 100, 2, false), (-2, 100, 2, false), (-1, 100, 2, false), (1, 10, 2, false), (2, 10, 2, false)], ["-1", "1", "2"]),
+  ]
+  // 120 threads of 2 hits (240 rows), row 257 inside thread 121: 120 threads kept, 8 read again.
+  let many : Array[(Int, Int, Int, Bool)] = []
+  for i in 1..<121 { many.push((i, 2, 1, false)) }
+  many.push((121, 100, 1, false))
+  let again : Array[String] = []
+  for i in 121..<129 {
+    if i > 121 { many.push((i, 5, 1, false)) }
+    again.push(i.to_string())
+  }
+  cases.push(("many kept", many, again))
+  for c in cases {
+    let (name, threads, want) = c
+    let db = spo_seed(threads)
+    let (fast, rescanned, fast_n) = spo_run(db, dir, true)
+    let (slow, all, slow_n) = spo_run(db, dir, false)
+    debug_assert(fast == slow, name + ": bytes differ\n" + fast + "\n" + slow)
+    debug_assert(fast.contains("needle"), name + ": found nothing")
+    debug_assert(rescanned.join(" ") == want.join(" "), name + ": read again " + rescanned.join(" ") + ", want " + want.join(" "))
+    debug_assert(all.length() == threads.length(), name + ": every thread read on its own without batching")
+    // Each thread kept saves its own scan: far fewer statements once they outnumber the window's few extra reads.
+    if name == "many kept" { debug_assert(fast_n * 2 < slow_n, name + ": statements " + slow_n.to_string() + " -> " + fast_n.to_string()) }
+    db.close()
+  }
+  host_native::release_shell()
+}
+
+test "search prefilter: an edit index dropped mid-search fails the search rather than skip a window" {
+  let dir = spd_tmp("prefilter-dropped")
+  debug_assert(host_native::acquire_shell(dir), "shell")
+  let threads : Array[(Int, Int, Int, Bool)] = []
+  for i in 1..<301 { threads.push((i, 1, 1, false)) }
+  let db = spo_seed(threads)
+  let asker = builders_search::Asker::{ workspace: "W", home: true, scopes: [] }
+  let st = builders_search::ReadingStepper::new(dir, "/", Some(["message"]), asker, false, builders_search::terms("needle"), 2000, 0)
+  let client = builders_core::ShellClient::new()
+  match st.step(db, client) {
+    builders_search::ReadStepResult::Yielded => ()
+    _ => panic("the first window must pause at P2")
+  }
+  debug_assert(db.exec("DROP INDEX entries_edits").is_ok(), "drop the edit index")
+  let mut failed = ""
+  for _ in 0..<5000 {
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Failed(e) => { failed = e; break }
+    }
+  }
+  debug_assert(failed.contains("no such index"), "want the missing index told, got: " + failed + " / " + st.pages.result_raw().length().to_string())
+  db.close()
+  host_native::release_shell()
+}
+
+test "search prefilter: batched thread ends use indexes alone, and jobs of every port type read as unfiltered" {
+  let dir = spd_tmp("prefilter-jobs")
+  debug_assert(host_native::acquire_shell(dir), "shell")
+  let db = spd_open_mem()
+  let ids = [base_codec::json_int(1), base_codec::json_int(2), base_codec::json_int(3), base_codec::json_int(4)]
+  let plan = spd_plan(db, builders_search::thread_ends_sql("?, ?, ?, ?", batch=true), ids)
+  debug_assert(plan.contains("entries_edits") && !plan.contains("SCAN") && !plan.contains("TEMP B-TREE"), "thread ends plan: " + plan)
+  spd_add_session(db, "s", Some("W"))
+  debug_assert(db.exec(
+    "INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES" +
+    "('int','s','web','serve needle','/w',8080,'t1','exited',1,'')," +
+    "('neg','s','neg','run','/w',-1,'t2','exited',2,'')," +
+    "('big','s','big','run','/w',9007199254740993,'t3','exited',3,'')," +
+    "('real','s','real','run','/w',3000.5,'t4','exited',4,'')," +
+    "('whole','s','whole','run','/w',3000.0,'t5','exited',5,'')," +
+    "('text','s','text','run needle','/w','8080/tcp','t6','exited',6,'')," +
+    "('none','s','none','run','/w',NULL,'t7','exited',7,'')",
+  ).is_ok(), "jobs")
+  let types = [""]
+  debug_assert(db.each_row("SELECT group_concat(id || '=' || typeof(port), ' ') FROM (SELECT id, port FROM jobs ORDER BY started_at)", [], fn(c : sql_db::RowCursor) -> Unit { types[0] = c.str(0) }).is_ok(), "port types")
+  debug_assert(types[0] == "int=integer neg=integer big=integer real=real whole=integer text=text none=null", types[0])
+  let asker = builders_search::Asker::{ workspace: "W", home: true, scopes: ["write"] }
+  let run = fn(query : String, prefilter : Bool) -> String {
+    let st = builders_search::ReadingStepper::new(dir, "/", Some(["job"]), asker, false, builders_search::terms(query), 100, 0, prefilter~)
+    let client = builders_core::ShellClient::new()
+    for _ in 0..<200 {
+      match st.step(db, client) {
+        builders_search::ReadStepResult::Finished => return st.pages.result_raw().join(",")
+        builders_search::ReadStepResult::Yielded => ()
+        builders_search::ReadStepResult::Failed(e) => panic(e)
+      }
+    }
+    panic("search did not finish")
+  }
+  let queries = [":8080", "8080", "8080/tcp", ":8080/tcp", "needle", ":-1", "-1", "9007199254740993", ":9007199254740992", "3000.5", ":3000", "3000", "null", "absent", "run :8080"]
+  for q in queries {
+    debug_assert(run(q, true) == run(q, false), "bytes differ for " + q)
+  }
+  let port = run(":8080", true)
+  debug_assert(port.contains("j:int") && port.contains("j:text") && !port.contains("j:real"), port)
+  debug_assert(run("3000.5", true).contains("j:real"), "real port")
+  debug_assert(run(":-1", true).contains("j:neg"), "negative port")
+  db.close()
+  host_native::release_shell()
+}

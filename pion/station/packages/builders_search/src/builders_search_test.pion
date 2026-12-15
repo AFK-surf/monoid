@@ -785,3 +785,23 @@ test "cpu_ms_field says a query's own thread CPU in ms to 0.1 ms" {
   expect_bs(cpu_ms_field(300000L) == ",\"cpuMs\":0.3", "0.3 ms is kept: " + cpu_ms_field(300000L))
   expect_bs(cpu_ms_field(-1L) == ",\"cpuMs\":0", "a negative span is 0")
 }
+
+test "is_swallowed_thread_err skips a missing table, archive or file, never a missing index" {
+  expect_bs(!is_swallowed_thread_err("no such index: entries_edits"), "a dropped edit index must fail the search")
+  expect_bs(!is_swallowed_thread_err("SQLITE_ERROR: no such index: entries_said"), "any missing index must fail the search")
+  expect_bs(is_swallowed_thread_err("no such table: entries"), "a missing table is the thread's own")
+  expect_bs(is_swallowed_thread_err("no such column: letter"), "a missing column is the thread's own")
+  expect_bs(is_swallowed_thread_err("archive moved"), "an archived store")
+  expect_bs(is_swallowed_thread_err("ENOENT: no file"), "a missing file")
+  expect_bs(!is_swallowed_thread_err("database is locked"), "other errors fail")
+}
+
+test "sqlite_thread_lt is strict numeric order and unknown for anything else" {
+  expect_bs(sqlite_thread_lt(base_codec::json_int(1), base_codec::json_int(2)), "1 < 2")
+  expect_bs(sqlite_thread_lt(base_codec::json_int(-3), base_codec::json_int(-1)), "-3 < -1")
+  expect_bs(!sqlite_thread_lt(base_codec::json_int(2), base_codec::json_int(2)), "not strict on equal")
+  expect_bs(!sqlite_thread_lt(base_codec::json_int(3), base_codec::json_int(2)), "3 > 2")
+  expect_bs(!sqlite_thread_lt(base_codec::json_str("1"), base_codec::json_int(2)), "text is not known")
+  expect_bs(!sqlite_thread_lt(base_codec::json_int(1), base_codec::json_str("2")), "text is not known")
+  expect_bs(!sqlite_thread_lt(base_codec::json_null(), base_codec::json_int(2)), "null is not known")
+}

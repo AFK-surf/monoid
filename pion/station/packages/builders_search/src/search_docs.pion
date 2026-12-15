@@ -90,6 +90,7 @@ pub struct ReadingStepper {
   archived : Bool
   words : Array[String]
   pub pages : Pages
+  prefilter : Bool
   first_jobs : SearchFilter
   next_jobs : SearchFilter
   mut window_revision : Option[(Int64, Int64)]
@@ -124,7 +125,11 @@ pub fn ReadingStepper::new(
   words : Array[String],
   limit : Int,
   offset : Int,
+  prefilter~ : Bool = true,
 ) -> ReadingStepper {
+  // `prefilter: false` reads every job and each thread's messages on its own, as before SQLite filtered candidates:
+  // tests compare the two byte for byte.
+  let job_words = if prefilter { words } else { [] }
   ReadingStepper::{
     data: data,
     sep: sep,
@@ -134,8 +139,9 @@ pub fn ReadingStepper::new(
     words: words,
     pages: Pages::new(words, asker, limit, offset),
     legacy: false,
-    first_jobs: job_scan(words, true),
-    next_jobs: job_scan(words, false),
+    prefilter: prefilter,
+    first_jobs: job_scan(job_words, true),
+    next_jobs: job_scan(job_words, false),
     window_revision: None,
     batch_messages: false,
     has_runtime_sessions_ordered: None,
@@ -673,7 +679,7 @@ pub fn ReadingStepper::step(
           Ok(leg) => self.legacy = leg
           Err(e) => return ReadStepResult::Failed(e)
         }
-        if self.wants("message") && !self.legacy && search_filter(self.words, false, 0).sql != "" {
+        if self.prefilter && self.wants("message") && !self.legacy && search_filter(self.words, false, 0).sql != "" {
           self.batch_messages = match db.has_schema("index", "entries_edits") {
             Ok(v) => v
             Err(e) => return ReadStepResult::Failed(e.message)
