@@ -51,12 +51,15 @@ fn ClientCore::vault_fan_end(self : ClientCore, f : VaultFan) -> Unit {
 }
 
 /// `one` asked of each of `stations` at once; `k` once with what came: as soon as one took it, `LOCK_OTHERS_MS` after
-/// the first refusal, as all came, or `LOCK_TAKEN_MS` at most.
+/// the first refusal, as all came, or `LOCK_TAKEN_MS` at most. With `refusal_deadline` false a refusal starts no
+/// `LOCK_OTHERS_MS`: for a lookup only one station can answer, where every other refuses at once (one without what is
+/// looked for), so a slower one holding it is still heard within `LOCK_TAKEN_MS`.
 fn ClientCore::vault_fan_k(
   self : ClientCore,
   stations : Array[String],
   one : (String, (VaultSaid) -> Unit) -> Unit,
   k : (Array[VaultSaid]) -> Unit,
+  refusal_deadline : Bool = true,
 ) -> Unit {
   let f = VaultFan::{ said: [], left: stations.length(), over: false, later: false, k: k }
   if stations.length() == 0 {
@@ -79,7 +82,7 @@ fn ClientCore::vault_fan_k(
         VaultSaid::Refused(_, _, _) =>
         if f.left == 0 {
           self.vault_fan_end(f)
-        } else if !f.later {
+        } else if refusal_deadline && !f.later {
           f.later = true
           // timer: a deadline (`OTHERS_MS` after a refusal, as `tookOrRefused` waits for the others)
           self.rt.after_with(LOCK_OTHERS_MS, fn() -> Unit { self.vault_fan_end(f) }, true, "vault:fan-others")

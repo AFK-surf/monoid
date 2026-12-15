@@ -279,9 +279,21 @@ static HWND own_window(void) {
   if (w) GetWindowThreadProcessId(w, &pid);
   return w && pid == GetCurrentProcessId() ? w : NULL;
 }
-// NULL once the person said yes (or no Hello is set up: DPAPI alone), else why not.
+// (what a test stands in for: the window in front and whether Hello is set up)
+#ifndef CORE_SECURE_FRONT_WINDOW
+#define CORE_SECURE_FRONT_WINDOW() own_window()
+#endif
+#ifndef CORE_SECURE_HELLO_ABSENT
+#define CORE_SECURE_HELLO_ABSENT() win_hello_definitely_no_lock()
+#endif
+// NULL once the person said yes (or no Hello is set up: DPAPI alone), else why not. With none of this process's
+// windows in front (the person went to another while it waited) nothing can be asked over, but where Windows says
+// Hello is surely not set up there is nothing to ask: DPAPI alone keeps the key, so it is not refused as not_in_front.
+// Anything less sure (set up, busy, Windows not asked) stays not_in_front.
 static const char *person_ask(const char *reason) {
-  const char *no = win_hello_ask(own_window(), reason);
+  HWND w = CORE_SECURE_FRONT_WINDOW();
+  if (!w) return CORE_SECURE_HELLO_ABSENT() ? NULL : "not_in_front";
+  const char *no = win_hello_ask(w, reason);
   return no && strcmp(no, "no_device_lock") == 0 ? NULL : no;
 }
 static const char *person_cannot(void) {

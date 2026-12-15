@@ -204,6 +204,7 @@ fn VaultDoor::ask_with(
     let asked_hosts = if hosts.length() > 0 { hosts } else if mode == "proxy" { found.hosts } else { [] }
     match self.actor.reuse_mine(caller.workspace, MineAsk::{ session: resolved_session, vault: vault, item: item, hosts: asked_hosts, sub: mine_sub, q: q, lock: lock_fn() }, now / 1000L) {
       Some(source) => {
+        self.actor.publish_vault_request_kept(caller.workspace, id)
         let granted = match self.foreground_db() {
           Ok(rdb) => {
             let d = self.decided_in(rdb, caller.workspace, id)
@@ -236,6 +237,7 @@ fn VaultDoor::ask_with(
     match self.actor.request_locked(caller, home, vault, q, now / 1000L, fn(_ : String, v : String, i : String) -> Bool { v == vault && i == item }, run_on=run_on, mine=mine, mine_ask=mine_ask) { Ok(_) => Ok(()); Err(e) => Err(e) }
   }
   match done { Ok(_) => (); Err(e) => return Err(grant_error(e)) }
+  self.actor.publish_vault_request_kept(caller.workspace, id)
   let owner = if found.cross.is_some() {
     resolved_owner
   } else if vault == "plain" {
@@ -278,6 +280,7 @@ pub fn VaultDoor::cancel_request(
     Err(_) => return Err("vault storage unavailable")
   }
   let res = cancel_request_in_db(db, caller, home, request_id)
+  if res.is_ok() { self.actor.publish_vault_request_from_db(db, caller.workspace, request_id.trim()) }
   db.close()
   if res.is_ok() {
     let rid = request_id.trim()
