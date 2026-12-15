@@ -418,7 +418,7 @@ pub fn shell_ops_fs() -> OpsFs {
       }
     },
     truncate: fn(_path : String, _size : Int64) -> Result[Unit, FsErr] {
-      Err(FsErr::Other("fs.truncate is not supported by client/shell; use rotate_in_place (fs.rotate)"))
+      Err(FsErr::Other("fs.truncate is not supported by client/shell"))
     },
     readdir: fn(path : String) -> Result[Array[String], FsErr] {
       let req = base_codec::json_stringify(base_codec::json_obj([
@@ -457,10 +457,6 @@ pub fn shell_ops_fs() -> OpsFs {
         Err(e) => Err(e)
       }
     },
-    // Production `shell_ops_fs()` intentionally leaves `rotate_in_place_native: None`:
-    // `client/shell`'s `fs.rotate` is async and MUST be driven by the main event loop via
-    // `shell_rotate_request` + `parse_rotate_reply` (never via `shell_rotate_cli_blocking`,
-    // which would drain and drop unrelated `host_shim::wait` events).
     rotate_in_place_native: None,
   }
 }

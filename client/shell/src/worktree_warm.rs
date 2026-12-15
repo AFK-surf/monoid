@@ -296,7 +296,8 @@ fn eval_path_with_ancestors(rules: &[WarmRule], rel: &str, is_dir: bool) -> Matc
     state
 }
 
-pub(crate) fn is_rel_included(rules: &[WarmRule], rel: &str, is_dir: bool) -> bool {
+#[cfg(test)]
+fn is_rel_included(rules: &[WarmRule], rel: &str, is_dir: bool) -> bool {
     eval_rel_state(rules, rel, is_dir) == MatchState::Included
 }
 
@@ -1362,36 +1363,6 @@ pub unsafe extern "C" fn sts_worktree_warm_apply_json(
         eprint!("{stderr}");
     }
     unsafe { alloc_json_out(&json!({ "applied": applied, "stderr": stderr }), out_len) }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sts_find_room_donors_json(
-    req_json: *const std::ffi::c_char,
-    out_len: *mut i64,
-) -> *mut std::ffi::c_void {
-    if !out_len.is_null() {
-        unsafe { *out_len = 0 };
-    }
-    let Some(val) = (unsafe { parse_req_json(req_json) }) else {
-        return std::ptr::null_mut();
-    };
-    let room = val.get("room").and_then(Value::as_str).unwrap_or("");
-    let self_mirror = val.get("selfMirror").and_then(Value::as_str).unwrap_or("");
-    let mut wanted = Vec::new();
-    if let Some(items) = val.get("wanted").and_then(Value::as_array) {
-        for it in items {
-            if let Some(pair) = it.as_array() {
-                if pair.len() >= 2 {
-                    if let (Some(h), Some(sz)) = (pair[0].as_str(), pair[1].as_i64()) {
-                        wanted.push((h.to_string(), sz));
-                    }
-                }
-            }
-        }
-    }
-    let max_wall_ms = val.get("maxWallMs").and_then(Value::as_u64);
-    let out = find_room_donors_rs(Path::new(room), self_mirror, &wanted, max_wall_ms);
-    unsafe { alloc_json_out(&out, out_len) }
 }
 
 #[cfg(test)]
