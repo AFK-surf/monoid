@@ -370,7 +370,7 @@ pub fn parse_cloud_workspace_strict(
         stations.push(CloudStation::{
           id: sid,
           name: j_str(s, "name"),
-          online: j_bool(s, "online"),
+          online: cloud_station_online(s),
           url: j_opt_str(s, "url"),
           endpoint_id: endpoint_id,
           relay: relay,
@@ -395,6 +395,13 @@ pub fn parse_cloud_workspace_strict(
   })
 }
 
+/// Whether the cloud does not say `s` is offline: only an explicit `"online": false` does (`link.ts`
+/// `#cloudSaysOffline`). The cloud's `StationView` no longer carries `online` (`cloud/src/types.ts`), so a station
+/// listed without it is never taken for offline.
+pub fn cloud_station_online(s : base_codec::Json) -> Bool {
+  !(base_codec::json_get(s, "online") is Some(base_codec::Json::Bool(false)))
+}
+
 fn parse_cloud_workspace(ws_id : String, j : base_codec::Json) -> CloudWorkspace {
   match parse_cloud_workspace_strict(j, ws_id) {
     Ok(ws) => ws
@@ -413,7 +420,7 @@ fn parse_cloud_workspace(ws_id : String, j : base_codec::Json) -> CloudWorkspace
               stations.push(CloudStation::{
                 id: sid,
                 name: j_str(s, "name"),
-                online: j_bool(s, "online"),
+                online: cloud_station_online(s),
                 url: j_opt_str(s, "url"),
                 endpoint_id: match j_opt_str(s, "endpoint_id") { Some(v) => Some(v); None => j_opt_str(s, "endpointId") },
                 relay: match j_opt_str(s, "relay") { Some(v) => Some(v); None => match j_opt_str(s, "relay_url") { Some(v) => Some(v); None => j_opt_str(s, "relayUrl") } },

@@ -37,7 +37,8 @@ fn link_seen(state : String, last : Option[String], cause : Option[String], miss
   StationLinkSeen::{ state, last, cause, message: None, old: None, retrying: false, told: false, misses, retry_at, down_at }
 }
 
-/// Whether still.fail cloud lists `st` as `online: false` (`link.ts` `#cloudSaysOffline`).
+/// Whether still.fail cloud lists `st` as `online: false` (`link.ts` `#cloudSaysOffline`): a station listed without
+/// `online`, as the cloud lists every one now, is not said offline.
 fn ClientCore::station_cloud_says_offline(self : ClientCore, st : String) -> Bool {
   match self.station_events(st) {
     Some(ev) => if ev.is_cloud_offline() { return true }
@@ -58,10 +59,7 @@ fn ClientCore::station_cloud_says_offline(self : ClientCore, st : String) -> Boo
         Some(base_codec::Json::Arr(xs)) => {
           for i in 0..<xs.length() {
             if cj_string(xs[i], "id") == Some(sid) {
-              return match base_codec::json_get(xs[i], "online") {
-                Some(base_codec::Json::Bool(true)) => false
-                _ => true
-              }
+              return base_codec::json_get(xs[i], "online") is Some(base_codec::Json::Bool(false))
             }
           }
           false
