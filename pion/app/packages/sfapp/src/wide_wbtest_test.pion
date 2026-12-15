@@ -592,7 +592,7 @@ test "wide: next and previous move the stroke between occurrences in one message
   t.frame()
   // (ts8's words, where they are drawn: "深色模式我一起看。要不要把旧的截图也一起换掉？")
   let (rl, wx, wy) = collections::opt_unwrap(t.rich_of("深色模式我一起看"))
-  let ranges = sf::find_words(rl.text, ["一起"])
+  let ranges = sf::find_words(rl.words(), ["一起"])
   if !(ranges.length() == 2) { panic("assert_eq failed at wide_wbtest.mbt:580") }
   let at = fn(r : (Double, Double, Double, Double)) { (r.0 + wx, r.1 + wy, r.2, r.3) }
   let first = at(rl.rects(ranges[0].0, ranges[0].1)[0])
