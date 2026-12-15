@@ -4,6 +4,7 @@
 pub fn maint_specs() -> Array[MaintSpec] {
   [
     MaintSpec::{ name: "jobs.prune", whole: false, never: true, recurring: true, after: [], n: 512, least: 1 },
+    MaintSpec::{ name: "files.trim", whole: false, never: true, recurring: true, after: [], n: 16, least: 1 },
     MaintSpec::{ name: "index", whole: true, never: false, recurring: false, after: [], n: 1, least: 1 },
     MaintSpec::{ name: "log.index", whole: true, never: true, recurring: false, after: [], n: 1, least: 1 },
     MaintSpec::{ name: "chat.derive", whole: false, never: true, recurring: false, after: ["index"], n: 256, least: 1 },
