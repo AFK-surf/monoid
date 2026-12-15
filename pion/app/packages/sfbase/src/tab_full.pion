@@ -145,6 +145,13 @@ pub fn open_page_full(p : Page) -> Unit {
 }
 
 ///|
+/// Page `p` opened beside its chat in the side panel where the layout puts it as a tab (never promoted to full-window
+/// by `full_page_noted`), else where the layout has it.
+pub fn open_page_beside(p : Page) -> Unit {
+  open_page_inner(p, false)
+}
+
+///|
 /// Whether page `p`, put beside a chat as a tab now, was asked over the whole window (open_page_full, or opened without
 /// the command key held): taken, once.
 pub fn page_full_taken(p : Page) -> Bool {

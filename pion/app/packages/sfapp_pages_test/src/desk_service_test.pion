@@ -207,6 +207,32 @@ test "desk: a web service or a visualization asked opens over the whole window a
 }
 
 ///|
+test "desk: viz_open_side and viz_open(full=false) open HTML visualization in side panel without full-window" {
+  sfapp::new_run()
+  let src = sffixture::fixture("chat-viz")
+  let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  sfbase::open_chat(r)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/desk_service_test.pion:214@stillfail")
+  t.run_for(ui::move_most_ms)
+  let tab = sfdesk::file_tab("s-c1", "work/s-c1/release.html", "release.html")
+  // Without Cmd/Ctrl held, viz_open_side(..., false) (used by panel-open) opens in the side panel rather than full-window.
+  sfbase::viz_open_side("ws1/st1", "s-c1", "work/s-c1/release.html", "release.html", "", false)
+  t.frame()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() == sfbase::Page::Chat(r)) { panic("assertion failed: chat stays on top") }
+  if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed: viz_open_side(full=false) must not open full-window") }
+  if !(sfapptest::side_now(r) == ([tab], tab)) { panic("assert_eq failed: viz_open_side(full=false) opens tab in side panel") }
+  // viz_open(..., full=false) also stays in the side panel without full-window.
+  sfbase::viz_open("release.html", "ws1/st1", "s-c1", "work/s-c1/release.html", "s-c1", full=false)
+  t.frame()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::tab_full.get() is Option::None) { panic("assertion failed: viz_open(full=false) must not open full-window") }
+  if !(sfapptest::side_now(r) == ([tab], tab)) { panic("assert_eq failed: viz_open(full=false) keeps tab in side panel") }
+}
+
+///|
 test "desk: a service up pressed in 任务 beside the chat opens over the whole window alone, the panel left as it was; with ⌘ held, its own tab in front (JobsTab)" {
   sfapp::new_run()
   let said : Array[String] = []
