@@ -138,12 +138,16 @@ jobs:
           }
           validate_plan() {
             local out="$1"
-            local n10 n9 n8 uniq
+            local n10 n9 n8 uniq total
             n10="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|rules_sched|client_core_contract|fullstack|web_build)=(true|false)' || true)"
             n9="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|rules_sched|client_core_contract|fullstack)=(true|false)' || true)"
             n8="$(printf '%s\n' "$out" | grep -cxE '(ui_check|ui_smoke|ui_suites|host|host_win|client_core_test|client_core_contract|fullstack)=(true|false)' || true)"
-            uniq="$(printf '%s\n' "$out" | cut -d= -f1 | sort -u | wc -l)"
-            { [ "$n10" = 10 ] && [ "$uniq" = 10 ]; } || { [ "$n9" = 9 ] && [ "$uniq" = 9 ]; } || { [ "$n8" = 8 ] && [ "$uniq" = 8 ]; }
+            uniq="$(printf '%s\n' "$out" | cut -d= -f1 | sort -u | wc -l | tr -d ' ')"
+            total="$(printf '%s\n' "$out" | wc -l | tr -d ' ')"
+            # (every line one of the outputs, each named once: a repeated or extra line fails, whatever it says)
+            { [ "$total" = 10 ] && [ "$n10" = 10 ] && [ "$uniq" = 10 ]; } ||
+              { [ "$total" = 9 ] && [ "$n9" = 9 ] && [ "$uniq" = 9 ]; } ||
+              { [ "$total" = 8 ] && [ "$n8" = 8 ] && [ "$uniq" = 8 ]; }
           }
           if [ "${GITHUB_EVENT_NAME:-}" = "schedule" ]; then
             plan_out=""

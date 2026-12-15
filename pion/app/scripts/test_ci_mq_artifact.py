@@ -441,6 +441,8 @@ class TestFetchArtifact(unittest.TestCase):
             "pion/app/packages/sfrealsize/src/a.pion",
             "pion/app/packages/sfapp_realsize/src/a.pion",
             "pion/app/scripts/ui-motion-weights.json",
+            "pion/station/packages/sqlite_ffi/native/station_sqlite.c",
+            "pion/client-core/packages/sqlite_shell/src/x.pion",
         ):
             got = ci_mq_artifact.eligible_ancestors(
                 kind="web", max_depth=4, workflow_path=WORKFLOW_FILE, log=logs.append,
@@ -449,11 +451,12 @@ class TestFetchArtifact(unittest.TestCase):
             self.assertEqual(got, three, p)
         for p in (
             "pion/client-core/packages/sync/src/foo.pion",
-            "pion/station/packages/sqlite_ffi/native/station_sqlite.c",
             "pion/ui/packages/sf/src/button.pion",
             "pion/app/web/app.js",
             "pion/app/scripts/test-stillfail-web.mjs",
             "scripts/native.ts",
+            ".node-version",
+            "pion/client-core/pion.lock",
         ):
             got = ci_mq_artifact.eligible_ancestors(
                 kind="web", max_depth=4, workflow_path=WORKFLOW_FILE, log=logs.append,

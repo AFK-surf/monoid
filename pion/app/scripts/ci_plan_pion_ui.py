@@ -178,10 +178,9 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
       "web_build")),
     # (the full-stack journeys: run by the sharded runner, over the UI's workspace)
     (("pion/app/scripts/ci_run_sharded_tests.py", "pion/ui/pion.toml", "pion/ui/pion.lock"), ("fullstack",)),
-    # (the workspace `sqlite_ffi` takes its dependencies from: every host links it through `sql_native`, the web's
-    # core.wasm through `sqlite_shell`)
+    # (the workspace `sqlite_ffi` takes its dependencies from: every host links it through `sql_native`)
     (("pion/station/pion.toml", "pion/station/pion.lock"),
-     ("ui_check", "host", "host_win", "client_core_test", "client_core_contract", "fullstack", "web_build")),
+     ("ui_check", "host", "host_win", "client_core_test", "client_core_contract", "fullstack")),
     (("pion/station-main/pion.toml", "pion/station-main/pion.lock"), ("fullstack",)),
     # (the Node of every job that builds the app or runs the cores' node tests, and scripts/native.ts, which
     # link-stillfail.sh fetches libghostty-vt with and the web build ghostty-vt.wasm)
@@ -309,10 +308,12 @@ _CONTRACT_PR_DIRECT_EXACT = frozenset({
 
 CORE_TEST_INPUTS = ("pion/client-core/test/", "pion/client-core/packages/core_gate/", "pion/client-core/packages/gate_frame/")
 
-# Packages of the core the web's core.wasm (core_runtime over sqlite_shell) never links: the native hosts' SQLite driver
-# and the engine that links it, and test drivers (test_ci_plan_pion_ui.py holds them out of core_runtime's closure).
+# Packages of the core the web's core.wasm (core_runtime's [dependencies]) never links: the native hosts' SQLite driver
+# and the engine that links it, the real SQLite its tests run on, and test drivers (test_ci_plan_pion_ui.py holds them
+# out of core_runtime's production closure).
 WEB_BUILD_CORE_EXCLUDED = (
     "pion/client-core/packages/sql_native/",
+    "pion/client-core/packages/sqlite_shell/",
     "pion/client-core/packages/core_runtime_direct/",
     "pion/client-core/packages/live_shell_smoke/",
     "pion/client-core/packages/alloc_gate/",
@@ -605,11 +606,11 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
                 out["ui_check"] = True
         elif p.startswith("pion/station/packages/sqlite_ffi/"):
             # (linked by every app host through `sql_native` (the core's SQLite in the process), by core_gate, parity_cli and
-            # sqlite_shell in client_core_test/client_core_contract and the web's core.wasm, and by pion/fullstack)
+            # sqlite_shell in client_core_test/client_core_contract, and by pion/fullstack; the web's core.wasm reads
+            # the page's SQLite, sqlite_shell being core_runtime's dev-dependency alone)
             out["ui_check"] = True
             out["host"] = True
             out["host_win"] = True
-            out["web_build"] = True
             out["client_core_test"] = True
             out["client_core_contract"] = True
         elif p.startswith(CLIENT_CORE_PREFIXES):
@@ -639,14 +640,18 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
         elif p.startswith(".github/actions/apt/"):
             out["host"] = True
         elif p.startswith(".github/actions/node/"):
+            # (and the web build's Node, which runs native.ts for ghostty-vt.wasm)
             out["client_core_test"] = True
             out["client_core_contract"] = True
+            out["web_build"] = True
         elif p.startswith("client/shell/src/"):
             # (the shell's ops: pion-ui-check's shell contract, `pion/client-core/test/shell-contract-parity.test.mjs`,
             # beside net_ops.pion's own core changes above)
             out["ui_check"] = True
         elif p == "scripts/native.ts":
+            # (the contract's shell, and the web bundle's ghostty-vt.wasm, which build-stillfail.sh web fetches with it)
             out["client_core_contract"] = True
+            out["web_build"] = True
         elif p == "shared/ops.ts" or p.startswith("shared/shapes/"):
             # (pion-ui-check's check-structure.mjs reads the operations' contracts and the clients' runtimes there)
             out["ui_check"] = True
@@ -665,6 +670,7 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
         if p == ".node-version":
             out["client_core_test"] = True
             out["client_core_contract"] = True
+            out["web_build"] = True
         elif p.startswith(CONTRACT_PREFIXES) or p in CONTRACT_EXACT or p in CORE_SHARED:
             out["client_core_contract"] = True
 
@@ -1106,6 +1112,14 @@ MAIN_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
     "host_win": frozenset({
         "pion/ui/pion.lock",
         "pion/app/pion.lock",
+        "pion/app/TOOLCHAIN",
+        "pion/app/TOOLCHAIN_SEED",
+    }),
+    # (pion-app-web-build's CAS slot, keyed by the toolchain and these three lockfiles)
+    "web_build": frozenset({
+        "pion/ui/pion.lock",
+        "pion/app/pion.lock",
+        "pion/client-core/pion.lock",
         "pion/app/TOOLCHAIN",
         "pion/app/TOOLCHAIN_SEED",
     }),
