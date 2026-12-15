@@ -61,15 +61,11 @@ fn system_frame_at(width : Double) -> sf::PageFrame {
 /// The status bar's height for a node of the window's tree in a window `width` wide, followed: where the window's
 /// buttons are in the app's top row and it is laid out Small, their band.
 fn status_top_now(width : Double) -> Double {
-  // (the strip of 远程's tabs over the pages takes the status bar's room: active_strip.pion)
-  if sfbase::active_strip_up() {
-    return 0.0
-  }
   status_top_bare(width)
 }
 
 ///|
-/// status_top_now's whatever is over the pages: the status bar's, or where the window's buttons are in the app's top
+/// status_top_now's (what floats over the pages takes none of it): the status bar's, or where the window's buttons are in the app's top
 /// row and it is laid out Small, their band.
 fn status_top_bare(width : Double) -> Double {
   let top = ui::system_bars().top

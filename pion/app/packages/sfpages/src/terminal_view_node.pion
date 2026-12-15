@@ -1234,7 +1234,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             keys_open.set(!keys_open.untracked())
           }, tips?=tips, size=sf::bar_key_side(), linked?=linked, loc="src/sfpages/terminal_view_node.pion@stillfail")
           |> ignore
-          sf::icon_button_node(ks, "clipboard", fn() { sf::t("web-pages.screen.paste") }, paste_clipboard, tips?=tips, size=sf::bar_key_side(), linked?=linked, loc="src/sfpages/terminal_view_node.pion@stillfail")
+          sf::icon_button_node(ks, "paste", fn() { sf::t("web-pages.screen.paste") }, paste_clipboard, tips?=tips, size=sf::bar_key_side(), linked?=linked, loc="src/sfpages/terminal_view_node.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         // (a window of its own, where one takes it: beside 控制中心, as a chat's bar has it)
@@ -1538,7 +1538,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         menu_items.push(Some(sf::menu_item_of(sf::t("web-pages.screen.paste"), fn() {
           paste_clipboard()
           keep_catcher_focus()
-        }, icon="clipboard"),))
+        }, icon="paste"),))
       }
       menu_items.push(Some(sf::menu_item_of(sf::t("web-pages.terminal.copyScreen"), fn() {
         match kept.v {

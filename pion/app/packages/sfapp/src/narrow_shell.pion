@@ -123,9 +123,6 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
   })
   |> ignore
   sfbase::configure_narrow_kept_left()
-  // 远程's tabs not on top (sfbase's remote_space): a strip over the pages, in the flow, never over them
-  // (active_strip.pion)
-  active_strip_node(v, src)
   ui::nav_view(v, sfbase::app.nav, fn(_c, _page) { }, bg=fn() { sf::theme().p.bg }, ready=fn(page) {
     match sfbase::workspace_in_view(src).0 {
       Some(w) => page_ready(src, w, page)
@@ -191,6 +188,9 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
       None => ()
     }
   })
+  // 远程's tabs not on top (sfbase's remote_space): a small tag floating over the pages at the window's side, never a
+  // bar pushing them down (active_strip.pion)
+  active_float_node(v, src)
   // ⌘K's search over a page other than the lists (sfdesk's keys.mbt, sfpages' search.mbt), under the bars: on the
   // page's ground, nothing of the page under it seen
   v.show(at_once=true, sfpages::search_over_on, fn(k) {
@@ -848,7 +848,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
       p.pick(at_once=true, fn() { sfbase::remote_workspace_on(src) }, fn(b, on) {
         b.grow(.Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
         if on {
-          sfpages::remote_hub_node(b, src, fn() { here().workspace }, on_back=core.pop, frame=frame)
+          sfpages::remote_hub_node(b, src, fn() { here().workspace }, on_back=core.pop, frame=frame, shown=fn() { sfbase::app.nav.top() == .Place("remote") })
         } else {
           sfpages::remote_page_node(b, src, fn() { here().workspace }, frame=frame, stint=stint)
         }

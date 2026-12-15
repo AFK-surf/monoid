@@ -1109,8 +1109,8 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
             // sheet_bottom_corner) so they slide smoothly into view from `sheet_under = dialog_r` below the viewport
             // instead of passing through intermediate [22, 34] radii that violate corner concentricity against 36pt
             // footer controls during interactive drag.
-            let top_r = look_corner(dialog_r) + bleed
             let (bottom_br, bottom_bl) = sheet_foot_corners()
+            let top_r = sheet_top_corner(dmax(bottom_br, bottom_bl)) + bleed
             let dh = if is_ground {
               -(reach.get() - sheet_under * (1.0 - float_t) + foot_clear) - fb
             } else {
@@ -2260,8 +2260,9 @@ pub fn sheet_solid_ground_of(v : view::View) -> () -> Option[Int64] {
 ///|
 /// How round a floating sheet's foot corner is, standing in a display's corner `screen_r` round (the system's,
 /// ui's display_corner_at; 0 where it says none), `inset` in from its side and `foot_clear` up from its foot: concentric with it, the screen's less
-/// the more of the two, where the corner rule lets a corner be so round (corner_fit's least to most) and the sheet stands in it
-/// (not `lifted` off the window's foot, by the keyboard); else the look's corner (Comma's card corner). None said:
+/// the more of the two, where the corner rule lets a corner be so round (corner_fit's least to most) and the sheet stands
+/// in it (not `lifted` off the window's foot, by the keyboard); rounder than that, Comma's the rule's most, still.fail's
+/// own its own; else the look's corner (Comma's card corner). None said:
 /// `dialog_r`, as before the system said any.
 fn sheet_bottom_corner(screen_r : Double, inset : Double, foot_clear : Double, lifted : Bool) -> Double {
   // (lifted first: a host says the display's foot corners none while the keyboard is up, Android's)
@@ -2272,12 +2273,36 @@ fn sheet_bottom_corner(screen_r : Double, inset : Double, foot_clear : Double, l
     return look_corner(dialog_r)
   }
   let r = screen_r - dmax(inset, foot_clear)
-  if r < corner_fit.least || r > corner_fit.most {
+  // (a screen rounder than the sheet may follow from so far in, Android's 60 to 68 past corner_fit's far: in Comma's
+  // look the roundest the rule lets a corner be, never down to its own 16 under a 68 screen's foot; still.fail's own
+  // its 38, as round; where it stands off the screen's corner, three-button navigation's bar under it, the look's)
+  if r < corner_fit.least {
     look_corner(dialog_r)
+  } else if r > corner_fit.most {
+    if comma_look_set.untracked() { corner_fit.most } else { look_corner(dialog_r) }
   } else {
     r
   }
 }
+
+///|
+/// How round a floating sheet's top corners are under a foot `foot` round (sheet_bottom_corner's): the look's; in Comma's,
+/// where the foot follows a screen's round corner further than the look's (a phone's 42), rounder with it, 10 less, up to
+/// 28 (a card 16 in concentric with it: Comma's 12), so a small top over a round foot never reads as a tub.
+fn sheet_top_corner(foot : Double) -> Double {
+  let own = look_corner(dialog_r)
+  if comma_look_set.untracked() && foot > own {
+    dmax(own, dmin(foot - sheet_top_under_foot, sheet_top_most))
+  } else {
+    own
+  }
+}
+
+///|
+let sheet_top_under_foot : Double = 10.0
+
+///|
+let sheet_top_most : Double = 28.0
 
 ///|
 /// How far in from the window's sides and foot a floating sheet stands in a screen whose foot corners are `screen_r`

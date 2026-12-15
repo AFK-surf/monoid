@@ -244,28 +244,54 @@ fn desktop_preview_box() -> ui::Style {
 }
 
 fn desktop_preview_row_style() -> ui::Style {
-  css_kept("row w=Full px=S2 py=S2 gap=S2_5 align=ACenter")
+  css_kept("row w=Full px=S1_5 py=S1_5 gap=S2_5 align=ACenter")
 }
 
+///|
+/// A desktop's picture's size in its row of 窗口 (16:10, a display's), and how far in it stands from the row's edges
+/// (the row's px=S1_5, py=S1_5).
+let desktop_preview_w : Double = 72.0
+
+///|
+let desktop_preview_h : Double = 45.0
+
+///|
+let desktop_preview_in : Double = 6.0
+
+///|
+/// Its picture's corners, all four alike: concentric in its row's, a small block's least.
+let desktop_preview_least : Double = 4.0
+
+///|
+/// A display or a window to show in 窗口 (`label`, its picture `source` from `batch`; a window's where `window`), ticked
+/// where `current`: a panel's row a page lays out itself (sf::panel_row_in_node: on the sheet's words' line, as far from
+/// its sides as the last is from its foot, so its corners stand concentric there), its picture a corner's inset in
+/// from its edges all round, its corners all alike as its picture's are (concentric in them), its words up to two
+/// lines (an installer's long title said whole, not cut at a phone's width).
 fn desktop_preview_row(parent : view::View, batch : DesktopPreviews, source : () -> String, window : Bool, label : () -> String, current : () -> Bool, press : () -> Unit) -> Unit {
   let picture = fn() {
     batch.changed.get() |> ignore
     collections::ordered_map_get_mapkey(batch.pictures, source())
   }
+  let pw = desktop_preview_w
+  let ph = desktop_preview_h
   sf::panel_content_row_node(parent, label, fn(_) { press() }, fn(row) {
-    sf::style_node(row, desktop_preview_row_style, loc="src/sfpages/screen_browser.pion:row")
-    let corner = if sf::in_small_panel_node(row) { 18.0 } else { 14.0 }
-    row.radius(.Is(corner), loc="src/sfpages/screen_browser.pion:radius") |> ignore
+    sf::style_node(row, fn() { sf::panel_row_in_node(row).then(desktop_preview_row_style()) }, loc="src/sfpages/screen_browser.pion:row")
+    // (a panel's row's corner, all four alike; its picture's all four alike, a small block's)
+    // (in a small panel beside what opened it, its row's corner concentric with the panel's, a menu's row's)
+    let row_r = fn() { if sf::in_small_panel_node(row) { sf::menu_item_corner() } else { sf::look_corner(sf::quiet_row_corner) } }
+    row.radius(.By(row_r), loc="src/sfpages/screen_browser.pion:radius") |> ignore
+    let corner = fn() { sf::dmax(paint::concentric(row_r(), desktop_preview_in), desktop_preview_least) }
     sf::focus_ring_node(row)
     row.box(fn(pic) {
       sf::style_node(pic, desktop_preview_box, in_row=true, loc="src/sfpages/screen_browser.pion:preview")
-      pic.width(.Is(Some(80.0))).height(.Is(Some(50.0))).shrink(.Is(0.0)).radius(.Is(corner - 8.0))
+      pic.width(.Is(Some(pw))).height(.Is(Some(ph))).shrink(.Is(0.0)).radius(.By(corner))
       .image(.By(fn() { collections::opt_map(picture(), fn(k) { (k, "", 320) }) }), loc="src/sfpages/screen_browser.pion:image")
       .image_in(.By(fn() {
         guard picture() is Some(key) else { return Option::None }
         guard ui::image_natural(key) is Some((w, h)) && w > 0.0 && h > 0.0 else { return Option::None }
-        let fit = sf::dmin(80.0 / w, 50.0 / h)
-        Some((((80.0 - w * fit) / 2.0, (50.0 - h * fit) / 2.0, w * fit, h * fit), sf::theme().p.neutral_bg))
+        let fit = sf::dmin(pw / w, ph / h)
+        Some((((pw - w * fit) / 2.0, (ph - h * fit) / 2.0, w * fit, h * fit), sf::theme().p.neutral_bg))
       }), loc="src/sfpages/screen_browser.pion:fit")
       |> ignore
       pic.show(at_once=true, fn() { picture() is Option::None }, fn(icon) {
@@ -274,10 +300,11 @@ fn desktop_preview_row(parent : view::View, batch : DesktopPreviews, source : ()
     }, loc="src/sfpages/screen_browser.pion:thumbnail") |> ignore
     row.box(fn(words) {
       words.grow(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
-      sf::words_node(words, label, fn() { ui::text_style(size=.Ui, color=.Fg, wrap=false, w=.Cut) }, loc="src/sfpages/screen_browser.pion:title")
+      sf::words_node(words, label, fn() { ui::text_style(size=.Ui, color=.Fg, wrap=true, max_lines=2, w=.Cut) }, loc="src/sfpages/screen_browser.pion:title")
       .allow_ellipsis(.Is(true)).min_width(.Is(Some(0.0))) |> ignore
     }, loc="src/sfpages/screen_browser.pion:label") |> ignore
     row.show(at_once=true, current, fn(icon) {
+      icon.shrink(.Is(0.0)) |> ignore
       sf::icon_node(icon, "check", 16.0, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/screen_browser.pion:check") |> ignore
     }, loc="src/sfpages/screen_browser.pion:active")
   }, loc="src/sfpages/screen_browser.pion:source")

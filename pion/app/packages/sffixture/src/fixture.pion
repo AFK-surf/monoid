@@ -2478,9 +2478,10 @@ fn fixture_experimental_of(mode : String) -> collections::OrderedMap[String, Boo
 ///|
 /// Whether the fixture's `mode` shows the new 远程 (实验性功能's remoteWorkspace on): its workspace of tabs, its
 /// folders, its machines' lists (place-remote-ws: place-remote's, the switch on), what is open now kept going (its
-/// foot's line, a phone's strip); place-remote and place-remote-tabs are 远程 as it was.
+/// foot's line, a phone's strip; a desktop's windows picked from over another tab kept going: screen-windows-kept);
+/// place-remote and place-remote-tabs are 远程 as it was.
 fn remote_workspace_mode(mode : String) -> Bool {
-  mode.starts_with("place-remote-ws") || mode.starts_with("place-remote-arc") || mode.starts_with("place-remote-folded") || mode.starts_with("place-remote-folders") || mode.starts_with("place-remote-organize") || mode.starts_with("place-remote-20") || mode.starts_with("place-remote-kept") || mode.starts_with("place-remote-pill") || mode.starts_with("place-remote-live") || mode.starts_with("place-remote-home")
+  mode.starts_with("place-remote-ws") || mode.starts_with("place-remote-arc") || mode.starts_with("place-remote-folded") || mode.starts_with("place-remote-folders") || mode.starts_with("place-remote-organize") || mode.starts_with("place-remote-20") || mode.starts_with("place-remote-kept") || mode.starts_with("place-remote-pill") || mode.starts_with("place-remote-live") || mode.starts_with("place-remote-home") || mode.starts_with("screen-windows-kept")
 }
 
 ///|

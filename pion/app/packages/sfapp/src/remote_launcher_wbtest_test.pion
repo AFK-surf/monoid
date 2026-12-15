@@ -4,7 +4,7 @@ import "sfbase"
 import "sfpages"
 import "ui"
 
-// 远程's machines, two of them or twenty: 正在运行 (what runs on them to take over) and 在线机器, a line each, on the
+// 远程's machines, two of them or twenty: 已打开 (what runs on them to take over, cards with a look at each) and 在线机器, a line each, on the
 // launchpad (its keys with their words on a wide page, their marks alone on a phone) and in the panel 新建 (⌘T) opens
 // over the tab shown, which it leaves as it was.
 
@@ -98,9 +98,9 @@ test "大屏 远程's 新建: the machines' panel over the tab shown, nothing sw
 }
 
 ///|
-test "大屏 远程 with two machines: 正在运行 over 在线机器 (2), a line each with its keys' words, no words' field; in the panel in the middle too; no fault of its own" {
+test "大屏 远程 with two machines: 已打开 over 在线机器 (2), a line each with its keys' words, no words' field; in the panel in the middle too; no fault of its own" {
   let t = launcher_desk("place-remote-ws")
-  for w in ["正在运行", "收件箱 - Proton Mail", "在线机器 (2)", "Willow", "Maple"] {
+  for w in ["已打开", "收件箱 - Proton Mail", "在线机器 (2)", "Willow", "Maple"] {
     if t.find(w) is Option::None { panic("says " + w) }
   }
   if t.find("筛选机器或会话") is Some(_) || t.find("屏幕") is Some(_) { panic("no form over two machines") }
@@ -119,10 +119,16 @@ test "大屏 远程 with two machines: 正在运行 over 在线机器 (2), a lin
 }
 
 ///|
-test "大屏 远程 with twenty machines: a line each no taller than 52, ten and more seen at once, a quiet field over them; office finds its two; no fault of its own" {
+test "大屏 远程 with twenty machines: a line each no taller than 52, as many seen at once under 已打开's cards as that many fit, a quiet field over them; office finds its two; no fault of its own" {
   let t = launcher_desk("place-remote-20")
   let seen = launcher_seen(t, launcher_twenty, 800.0)
-  if seen.length() < 10 { panic("ten and more seen at once: \{seen.length()}") }
+  // (from 在线机器's heading to the window's foot, a line each 52 at most: no room lost between them)
+  let head = match t.rect_of("在线机器 (20)") {
+    Some(r) => r.1
+    Option::None => panic("在线机器 (20)'s heading")
+  }
+  let fit = ((800.0 - head - 52.0) / 52.0).to_int()
+  if seen.length() < fit || seen.length() < 5 { panic("as many seen as fit: \{seen.length()} of \{fit}") }
   match (t.rect_of("office-north-1"), t.rect_of("office-north-2")) {
     (Some(a), Some(b)) => if b.1 - a.1 > 52.0 || b.1 <= a.1 { panic("a line each, 52 at most: \{a.1} \{b.1}") }
     _ => panic("office-north's two listed")

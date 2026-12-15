@@ -44,6 +44,8 @@ import "utf16"
 //   screen-user-tabs                    a person's own, the tabs' panel open (where the page is narrow)
 //   screen-windows, -window             a Mac's desktop with three windows as its tabs: the whole screen shown; one shown
 //                                       alone
+//   screen-windows-kept (-dark)         the new 远程's (实验性功能's remoteWorkspace): the same desktop with a fourth window
+//                                       of a long title, its 窗口 open, a terminal kept going behind it
 //   screen-login-fill, -pick (-dark)    driving a tab whose focus is in github.com's password field: 用 1Password
 //                                       填入 offered; pressed, its two logins there to pick from
 //   screen-mic-active (-dark)           a Mac's desktop driven, an app there recording its virtual microphone: 麦克风
@@ -149,7 +151,7 @@ pub fn open_screen_fixture(mode : String) -> Unit {
     mode
   }
   screen_fix_mode.v = m
-  let at = if m == "screen-windows" || m == "screen-window" || m == "screen-mic-active" || m.starts_with("screen-mac") || m.starts_with("screen-deck") {
+  let at = if m == "screen-windows" || m == "screen-window" || m == "screen-windows-kept" || m == "screen-mic-active" || m.starts_with("screen-mac") || m.starts_with("screen-deck") {
     sfbase::ScreenAt::{ ..screen_fix_at, screen: "desktop", title: "Willow 的屏幕" }
   } else if m == "screen-user-pages" || m == "screen-user-tabs" {
     sfbase::ScreenAt::{ ..screen_fix_at, screen: "browser:u_mail", title: "收件箱 - Proton Mail" }
@@ -180,7 +182,7 @@ pub fn open_screen_fixture(mode : String) -> Unit {
     }
     "screen-center" | "screen-center-mic" | "screen-mac-center" | "screen-mac-curtain-center" => u.asked_panel.set("center")
     "screen-mac-display" => u.asked_panel.set("display")
-    "screen-user-tabs" => u.asked_panel.set("tabs")
+    "screen-user-tabs" | "screen-windows-kept" => u.asked_panel.set("tabs")
     "screen-keys" => u.asked_panel.set("keys")
     "screen-deck" | "screen-deck-mac" => u.asked_panel.set("deck")
     "screen-deck-shift" => u.asked_panel.set("deck-shift")
@@ -410,7 +412,7 @@ pub fn screen_fixture_stream(params : codec::Json, on_value : (codec::Json, Opti
       live(true, true, [], Option::None, Option::None, Option::None, Option::None, Some(["text", "png"]), Some(drop))
       screen_fix_drops(m == "screen-files-done")
     }
-    "screen-windows" | "screen-window" | "screen-mic-active" => {
+    "screen-windows" | "screen-window" | "screen-mic-active" | "screen-windows-kept" => {
       live(true, true, [], Option::None, Option::None, Option::None, Option::None, Some(["text", "png"]), Some(drop))
       let st = match screen_fix_state("live", true, true, [], "", Option::None, Option::None, Option::None, Option::None, Some(["text", "png"]), Some(drop)) {
         codec::Json::Object(o) => o.copy()
@@ -421,6 +423,14 @@ pub fn screen_fixture_stream(params : codec::Json, on_value : (codec::Json, Opti
       st.set("windows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x4059400000000000UL.reinterpret_as_int64()), Option::None)), ("app", codec::Json::String("访达")), ("title", codec::Json::String("下载"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x406AC00000000000UL.reinterpret_as_int64()), Option::None)), ("app", codec::Json::String("Google Chrome")), ("title", codec::Json::String("still.fail — 发布清单"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x4073100000000000UL.reinterpret_as_int64()), Option::None)), ("app", codec::Json::String("终端")), ("title", codec::Json::String("~/still.fail — zsh"))]))]))
       if m == "screen-window" {
         st.set("window", codec::Json::Number(214.0, Option::None))
+      }
+      // (a fourth window whose title is long: the system's installer's)
+      if m == "screen-windows-kept" {
+        match st.get("windows") {
+          Some(codec::Json::Array(ws)) =>
+          ws.push(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(402.0, Option::None)), ("app", codec::Json::String("")), ("title", codec::Json::String("Install Command Line Developer Tools"))])))
+          _ => ()
+        }
       }
       if m == "screen-mic-active" {
         st.set("mic", screen_fix_mic)

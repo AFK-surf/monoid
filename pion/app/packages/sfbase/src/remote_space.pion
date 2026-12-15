@@ -7,7 +7,7 @@ import "signals"
 // them: those pinned (已固定) stay as 清理 closes the rest (今日打开), one is shown (`active`; none: its launchpad,
 // remote_hub_node's page). On a phone the page of the one opened is
 // on the stack over what it was opened from, kept going as it is gone back from, its strip over the pages
-// (sfapp's active_strip_node) bringing it back. Each shell's own, the account each tab was opened under's: another
+// (sfapp's active_float_node) bringing it back. Each shell's own, the account each tab was opened under's: another
 // account's never listed, and let go of as that one leaves. A tab closed lets go of what it held (Shell's `release`)
 // unless another holds it still (the stack, a window of its own); one handed to a window of its own
 // (remote_space_detach) lets go of nothing, its window taking it as it was.
@@ -415,14 +415,14 @@ pub fn remote_page_icon(p : Page) -> String {
 }
 
 ///|
-/// Whether the strip of 远程's tabs stands over a phone's pages now (sfapp's active_strip_node), taking the status
-/// bar's room from them. Followed.
+/// Whether the tag of 远程's tabs floats over a phone's pages now (sfapp's active_float_node), taking no room from
+/// them. Followed.
 pub fn active_strip_up() -> Bool {
   active_strip_on.get()
 }
 
 ///|
-/// The strip put up or taken down (sfapp's active_strip_node, as it is made and let go of).
+/// The tag put up or taken down (sfapp's active_float_node, as it is made and let go of).
 pub fn active_strip_said(up : Bool) -> Unit {
   if active_strip_on.untracked() != up {
     active_strip_on.set(up)
