@@ -1,6 +1,11 @@
 import "codec"
 import "collections"
+import "dmath"
+import "paint"
+import "sf"
 import "sfbase"
+import "signals"
+import "ui"
 
 // 待处理 every workspace's while 实验性功能's 收件箱 is on: its bell over the rail's places (rail_node's
 // rail_global_attention_node), never one of a workspace's own places, never offered by the rail's adder, and where it
@@ -104,4 +109,37 @@ test "inbox rail: 收件箱 on says a station down at the list's foot and never 
   // (no bell among the places, a chat waiting: the old 待处理 under 新建对话 with 收件箱 off alone)
   if todo_shown(ir_src(["chats"], true), ir_w) { panic("on: the old 待处理 under 新建对话") }
   if !todo_shown(ir_src(["chats"], false), ir_w) { panic("off: no 待处理 under 新建对话") }
+}
+
+///|
+test "inbox rail: count badge outward offset stays within rail clearance and closed bar corner across looks" {
+  for comma in [false, true] {
+    for corner in [0.0, 22.0, 26.0] {
+      let roots_box : signals::Ref[Option[paint::CornerRoots]] = signals::ref_new(Option::None)
+      let t = ui::Tester::tree(fn(_root) {
+        sf::set_comma_look(comma)
+        roots_box.v = Some(ui::tree_corner_roots_now())
+      }, w=1280.0, h=800.0, platform=0, window_corner=corner)
+      t.draw()
+      let roots = collections::opt_unwrap(roots_box.v)
+      for bar in [false, true] {
+        let out = rail_count_hung_out(bar, roots)
+        if out > rail_closed_ground_in + 0.001 {
+          panic("comma=\{comma} corner=\{dmath::format_double_shortest(corner)} bar=\{bar}: out=\{dmath::format_double_shortest(out)} exceeds rail clearance \{dmath::format_double_shortest(rail_closed_ground_in)}")
+        }
+        if bar {
+          let bar_r = sf::closed_bar_of(rail_closed_ground_in).radius(roots)
+          // Badge center is (16 - out) inward from the closed bar's top-right corner along each axis.
+          let d = bar_r - (rail_closed_ground_in + 10.0 - out)
+          if d > 0.0 {
+            let outer = d * 1.4142135623730951 + 8.0
+            if outer > bar_r - 0.99 {
+              panic("comma=\{comma} corner=\{dmath::format_double_shortest(corner)}: closed bar badge outer=\{dmath::format_double_shortest(outer)} encroaches bar_r=\{dmath::format_double_shortest(bar_r)}")
+            }
+          }
+        }
+      }
+      sf::set_comma_look(false)
+    }
+  }
 }

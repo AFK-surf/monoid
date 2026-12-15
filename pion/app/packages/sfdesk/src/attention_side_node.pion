@@ -348,23 +348,11 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
       |> ignore
     }, loc="src/sfdesk/attention_side_node.pion@stillfail")
     |> ignore
-    // where the chat open beside it is in the list, as each changes; its card answered there (its wait row gone from
-    // raw unfiltered workspaceMarks, never from switching tab/space or a transient empty frame), on to the next, never
-    // while the person writes in a field
-    // (the card picked too: another card of the chat open is another place, its chat the same)
-    q.reacts(fn() { (items_c.get(), sfbase::app.nav.top(), src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value, wide.attention_pick.get()) }, fn(now) {
-      let (items, _, _, _) = now
-      let was = attention_beside.v
+    // Track where the chat open beside the inbox sits in the list for explicit navigation (⌥↑/⌥↓, ⌘⇧M, dismiss/archive).
+    // Answering a decision card keeps the chat open rather than auto-advancing to the next item.
+    q.reacts(fn() { (items_c.get(), sfbase::app.nav.top(), wide.attention_pick.get()) }, fn(now) {
+      let (items, _, _) = now
       attention_beside_seen(items)
-      match (was, attention_open_chat()) {
-        (Some((st, se, "wait", _, _)), Some(r)) if st == r.station && se == r.session && !ui::field_has_focus() => {
-          if signals::untracked(fn() { attention_has_raw_wait(src, r) }) == Some(false) {
-            attention_beside.v = was
-            attention_advance(src, w, r)
-          }
-        }
-        _ => ()
-      }
     })
     // come to with none open beside it: its first actionable (alert/wait) row, never auto-landing unread done rows
     q.reacts(fn() {

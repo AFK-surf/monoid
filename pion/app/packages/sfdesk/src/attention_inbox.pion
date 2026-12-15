@@ -719,37 +719,6 @@ fn attention_row_of(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::Cha
 }
 
 ///|
-/// Whether the raw, unfiltered `workspaceMarks` topic still lists any un-dismissed `wait` item for chat `r`
-/// (across all workspaces, including muted). Returns `None` while the topic is waiting or empty (reconnect placeholder),
-/// so switching tabs/workspaces or a transient empty frame never falsely triggers auto-advance.
-fn attention_has_raw_wait(src : sfbase::Source, r : sfbase::ChatRef) -> Option[Bool] {
-  let topic = src.topic("workspaceMarks", sfbase::marks_items_asked()).get()
-  if topic.waiting {
-    return Option::None
-  }
-  guard topic.error is Option::None && settings::field(topic.value, "workspaces") is Some(codec::Json::Object(by)) else {
-    return Option::None
-  }
-  if by.length() == 0 {
-    return Option::None
-  }
-  let it = collections::ordered_map_iter_lazy(by)
-  while true {
-    match (it.next)() {
-      Some((_, mark)) => {
-        for item in settings::items(Some(mark), "items") {
-          if settings::text(Some(item), "kind") == "wait" && attention_is(item, r) && !attention.gone.contains(attention_key(item)) {
-            return Some(true)
-          }
-        }
-      }
-      Option::None => break
-    }
-  }
-  Some(false)
-}
-
-///|
 /// ⌘⇧M beside 待处理: the chat open read (its unread), or its failure let go, and on to the next; a pending decision
 /// card (`wait`) is never dismissed by ⌘⇧M: on to the row after it as ⌥↓ goes (its chat's other cards counted, left
 /// open where it is the last). Whether it took the key.
