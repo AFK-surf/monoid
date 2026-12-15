@@ -421,8 +421,9 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
               home_sheet_at_start.v = false
               sfpages::open_workspaces(src, sf::Anchor::Node(s), along=.End)
             }
-            sf::icon_node(s, "chevron-down", 16.0, .By(fn() { sf::theme().p.muted }), loc="src/sfapp/home_node.pion@stillfail") |> ignore
+            sf::icon_node(s, "chevron-down", 16.0, .By(fn() { sf::theme().p.muted }), loc="src/sfapp/home_node.pion@stillfail") |> sf::popover_morph_chrome_node
             s.show(fn() { collections::opt_map(workspace(), fn(w) { sf::has_station_mark(w.emoji, w.icon) }).unwrap_or(false) }, fn(m) {
+              sf::popover_morph_chrome_node(m)
               sf::station_mark_node(m, fn() { collections::opt_map(workspace(), fn(w) { w.emoji }).unwrap_or("") }, fn() { collections::opt_map(workspace(), fn(w) { w.icon }).unwrap_or("") }, home_ws_mark, fn() { sf::theme().p.muted }, fn() { 0 }, loc="src/sfapp/home_node.pion@stillfail")
             }, loc="src/sfapp/home_node.pion@stillfail")
             // (a row, its name cut short along it: what the bar keeps of it, four of its size, above)
@@ -430,7 +431,7 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
             sf::top_bar_title_node(s, name, look=sf::home_workspace_title_look, loc="src/sfapp/home_node.pion@stillfail")
             .shrink(.Is(1.0), loc="src/sfapp/home_node.pion@stillfail")
             .min_width(.Is(Some(0.0)), loc="src/sfapp/home_node.pion@stillfail")
-            |> ignore
+            |> sf::popover_morph_anchor_node
           }, loc="src/sfapp/home_node.pion@stillfail")
           |> ignore
           // (what the others have waiting, overlaid vertically centered inside the right semicircle of the outer r=20
@@ -451,6 +452,7 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
             |> ignore
             m.box(fn(at) {
               at.offset(.Is((-home_ws_dot_x, 0.0)), loc="src/sfapp/home_node.pion@stillfail") |> ignore
+              sf::popover_morph_chrome_node(m)
               sfpages::chat_mark_node(at, fn() { settings::text(marks(), "others") })
             }, loc="src/sfapp/home_node.pion@stillfail")
             |> ignore

@@ -809,7 +809,7 @@ pub fn panel_head_node(parent : view::View, title : () -> String, end? : (view::
           let r = menu_row_reach(theme().rows.pick)
           panel_head_line().then(ui::style(mt=room(-r), mr=room(-r)))
         }, loc="src/controls/panel_parts_node.pion@ui")
-        words_node(h, title, fn() { panel_title }, loc="src/controls/panel_parts_node.pion@ui") |> ignore
+        words_node(h, title, fn() { panel_title }, loc="src/controls/panel_parts_node.pion@ui") |> popover_morph_heading
         h.box(fn(e) {
           style_node(e, fn() { panel_head_end() }, in_row=true, loc="src/controls/panel_parts_node.pion@ui")
           f(e)
@@ -818,7 +818,7 @@ pub fn panel_head_node(parent : view::View, title : () -> String, end? : (view::
       }
       Option::None => {
         style_node(h, fn() { panel_head_box() }, loc="src/controls/panel_parts_node.pion@ui")
-        words_node(h, title, fn() { panel_title }, loc="src/controls/panel_parts_node.pion@ui") |> ignore
+        words_node(h, title, fn() { panel_title }, loc="src/controls/panel_parts_node.pion@ui") |> popover_morph_heading
       }
     }
   }, loc="src/controls/panel_parts_node.pion@ui")

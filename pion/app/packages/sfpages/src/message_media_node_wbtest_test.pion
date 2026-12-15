@@ -827,10 +827,9 @@ test "waiting image and video share one neutral layer and matching outlines and 
     let badges = collections::arr_filter(t.drawn_rect_corners(), fn(r) { r.4 == shade })
     for size in [(media_test_w, media_test_h), (vw, vh)] {
       let face = collections::arr_filter(nodes, fn(d) { (d.w - size.0).abs() < 1.0 && (d.h - size.1).abs() < 1.0 && d.ground == ui::tree_theme().color(.Neutral) })[0]
-      if (!comma || size.1 == vh) && !collections::arr_iter(badges).any(fn(r) { (r.0 - face.x - inset).abs() < 1.0 && (face.y + face.h - r.1 - r.3 - inset).abs() < 1.0 }) {
+      if !collections::arr_iter(badges).any(fn(r) { (r.0 - face.x - inset).abs() < 1.0 && (face.y + face.h - r.1 - r.3 - inset).abs() < 1.0 }) {
         panic("missing bottom badge at \{inset}pt on \{size.0}x\{size.1}")
       }
-      if comma && size.1 != vh && !collections::arr_iter(rings()).any(fn(r) { (r.0 + r.2 / 2.0 - face.x - face.w / 2.0).abs() < 1.0 && (r.1 + r.3 / 2.0 - face.y - face.h / 2.0).abs() < 1.0 }) { panic("waiting badge off center") }
       if size.1 == vh {
         let mark = t.get(.ProgressBar, label=sf::t("web-main.projects.loading")).rect
         let video_badges = collections::arr_filter(badges, fn(r) { r.1 >= face.y && r.1 < face.y + face.h })
@@ -840,6 +839,8 @@ test "waiting image and video share one neutral layer and matching outlines and 
         (mark.1 + mark.3 / 2.0 - badge.1 - badge.3 / 2.0).abs() > 0.5 { panic("video spinner outside the leading icon slot") }
       }
     }
+    if t.audit() != [] { panic(t.audit().join("; ")) }
+    if media_coming_room_style(sf::quote_picture_corner, coming_pill_h) != ui::style(w=.Full, h=.Full, justify=.JCenter, align=.ACenter) { panic("quoted picture badge must stay centered") }
     sf::set_comma_look(false)
   }
 }
