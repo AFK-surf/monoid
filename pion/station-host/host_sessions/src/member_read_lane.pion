@@ -184,8 +184,10 @@ enum LaneAfter {
   Probe(String, String)
   // a session's timeline: its end told back to the actor's transcript lengths (`TimelineEnd`)
   Timeline(String, host_runtime::Mailbox[Request])
-  // GET /usage: the dirty chats' upkeep asked for, answered as one event where the device follows (`get_usage`), or with exact ETag / 304
-  Usage(Bool, String)
+  // GET /usage: the dirty chats' upkeep asked for, answered as one event where the device follows (`get_usage`), or with
+  // exact ETag / 304, its tag kept by its key as of the store's counter and what else it reads (`usage_etag_kept.pion`;
+  // "": none taken)
+  Usage(Bool, String, String, String, String)
   // GET /usage/workload: answered with its window's ETag (`workload_tag`, the window's `extra`), 304 where the asker holds
   // it (its `asOf` said beside), kept by its key as of the store's counter (`workload_kept.pion`; "": none read)
   Workload(String, String, String, Int64)
@@ -664,27 +666,9 @@ fn LaneRead::run(self : LaneRead, w : World, conn : ReadConn, now_ms : Int64) ->
         }
         answer_member_s1a_or_projected(ask, raw, None)
       }
-      Usage(sse, extra) => {
+      Usage(sse, extra, key, db_sig, aux_sig) => {
         if has_usage_chat_dirty(conn.db) { enqueue_usage_maintenance() }
-        if sse {
-          answer_sse_once(ask, "usage", raw)
-        } else if raw.status == 200 {
-          let heads = match base_codec::json_parse(ask.headers) { Ok(h) => h; Err(_) => base_codec::json_obj([]) }
-          let inm = header_ci_opt(heads, "if-none-match")
-          // The reader puts the logical index digest first, even when it elides rows.
-          let start = "{\"indexSha\":\""
-          let content = if raw.body.starts_with(start) && raw.body.length() >= start.length() + 64 {
-            raw.body.slice(start.length(), start.length() + 64) // cap: the 64 hex digits of the index digest
-          } else { raw.body }
-          let tag = readops_core::s1a_etag("usage", viewer_json(ask.viewer), extra, content)
-          if readops_core::if_none_match_hit(inm, tag) {
-            ask.answer_headers(304, [("etag", tag)], "")
-          } else {
-            ask.answer_headers(200, [("content-type", "application/json"), ("etag", tag)], raw.body)
-          }
-        } else {
-          answer_member_s1a_or_projected(ask, raw, None)
-        }
+        answer_usage_read(ask, raw, sse, extra, key, db_sig, aux_sig)
       }
       Workload(extra, key, sig, as_of) => {
         if raw.status == 200 {
