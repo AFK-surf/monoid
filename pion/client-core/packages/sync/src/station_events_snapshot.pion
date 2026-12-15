@@ -390,6 +390,60 @@ pub fn StationEvents::apply_jobs(
   self.apply_jobs_at_cut(payload, self.jobs_reset_gen, self.jobs_sse_seq)
 }
 
+/// Hydrate in-memory authoritative open jobs from the persisted SQLite `job` table
+/// (`WHERE station = ? AND open = 1 ORDER BY ord ASC, rowid ASC`) when a restarted core
+/// resumes a station's SSE stream without re-fetching `GET /jobs?chats=0`.
+/// Returns `true` when hydration ran (was not already loaded in memory).
+pub fn StationEvents::hydrate_authoritative_jobs_from_db(self : StationEvents) -> Bool {
+  if self.authoritative_jobs_loaded {
+    return false
+  }
+  let rows : Array[(String, Option[String], Option[String], String)] = []
+  match self.db.query_each(
+    "SELECT id, session, chat, json FROM job WHERE station = ? AND open = 1 ORDER BY ord ASC, rowid ASC",
+    [sql::SqlParam::Text(self.station)],
+    fn(r : sql::SqlRow) -> Bool {
+      rows.push((r.col_text(0), r.col_opt_text(1), r.col_opt_text(2), r.col_text(3)))
+      true
+    },
+  ) {
+    sql::SqlResult::Err(_) => return false
+    sql::SqlResult::Ok(_) => ()
+  }
+  self.authoritative_jobs_by_id.clear()
+  self.authoritative_jobs_order.clear()
+  for i in 0..<rows.length() {
+    let (jid, sess, chat, raw) = rows[i]
+    if jid.length() == 0 {
+      continue
+    }
+    match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(parsed) => {
+        let view_json = match chat {
+          Some(c) if c.length() > 0 && base_codec::json_get(parsed, "chat").is_none() => {
+            let chat_val = if c.starts_with("{") || c.starts_with("[") {
+              match base_codec::json_parse(c) {
+                base_codec::JsonParseResult::Ok(cv) => cv
+                _ => base_codec::json_str(c)
+              }
+            } else {
+              base_codec::json_str(c)
+            }
+            j_set_field(parsed, "chat", chat_val)
+          }
+          _ => parsed
+        }
+        self.authoritative_jobs_by_id.set(jid, view_json)
+        self.authoritative_jobs_order.push(jid)
+        self.track_job(JobStatus::{ id: jid, session: sess, open: true, chat: chat })
+      }
+      _ => ()
+    }
+  }
+  self.authoritative_jobs_loaded = true
+  true
+}
+
 /// Insert validated thread entries inside an existing `sql::Burst` transaction.
 /// Caller must run `commit_thread_entries_side_effects` (and `burst_committed`) after the burst commits.
 pub fn StationEvents::apply_thread_entries_in_burst(

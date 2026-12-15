@@ -138,10 +138,33 @@ fn ClientCore::jobs_listed_in_db(self : ClientCore, st : String) -> Bool {
 pub fn ClientCore::jobs_stream_opened(self : ClientCore, st : String, resumed : Bool) -> Unit {
   if resumed && self.jobs_listed_in_db(st) {
     self.jobs_kept.resumed_jobs_read.set(st, true)
+    match self.station_events(st) {
+      Some(ev) => {
+        if ev.hydrate_authoritative_jobs_from_db() {
+          self.outbox.tell(CoreEvent::JobChanged(st, "", true))
+          self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+            t.name == "longJobs" || t.name == "chatJobs" || t.name == "fleet"
+          })
+        }
+      }
+      None => ()
+    }
     self.job_unheld(st, None)
     self.jobs_link_moved(st)
   } else {
     self.jobs_kept.resumed_jobs_read.remove(st)
+    if self.station_read_open(st) {
+      match self.station_sync(st) {
+        Some(sy) => {
+          let _ = self.rt.fork_quiet_named("jobs-list:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+            sy.fetch_jobs_k(effect::priority_background(), fn(_ : effect::Exit[Int]) -> Unit {
+              done(effect::Exit::Succeeded(()))
+            })
+          })
+        }
+        None => ()
+      }
+    }
   }
 }
 
