@@ -279,6 +279,12 @@ fn StationEvents::probe_open(self : StationEvents, rt : effect::Runtime) -> Unit
       }
     }
   }
+  let anchor = IdleAnchor::new(rt.now(), self.wall(rt))
+  let on_fallback = fn() -> Unit {
+    if !p.opened && !p.cancelled {
+      anchor.on_fallback(rt.now(), self.wall(rt))
+    }
+  }
   p.fiber = Some(rt.fork_quiet_named("sse-handoff:" + self.station, fn(pk : (effect::Exit[Unit]) -> Unit) -> Unit {
     let done = fn(ex : effect::Exit[Unit]) -> Unit {
       on_done(ex)
@@ -286,25 +292,42 @@ fn StationEvents::probe_open(self : StationEvents, rt : effect::Runtime) -> Unit
     }
     match ev_stream {
       Some(es) => match es.open_live_k {
-        Some(open) => open(path, headers, on_headers, on_chunk, on_hub, done)
+        Some(open) => open(path, headers, on_headers, on_chunk, on_hub, on_fallback, done)
         None => (es.open_k)(path, headers, on_headers, on_chunk, done)
       }
       None => stream_fn(path, headers, on_chunk, done)
     }
   }))
-  // timer: a timeout (`link.ts` races an opening with `STREAM_IDLE_MS`)
+  // timer: a timeout (`link.ts` races an opening with `STREAM_IDLE_MS`, reset on pre-head Hub->P2P fallback)
   p.deadline = Some(rt.fork_quiet_named("sse-handoff-deadline:" + self.station, fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    effect::sleep_k(STREAM_IDLE_MS, fn(sex : effect::Exit[Unit]) -> Unit {
-      p.deadline = None
+    self.probe_deadline_k(rt, p, anchor, dk)
+  }))
+}
+
+fn StationEvents::probe_deadline_k(
+  self : StationEvents,
+  rt : effect::Runtime,
+  p : StreamProbe,
+  anchor : IdleAnchor,
+  dk : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  let due = anchor.mono + STREAM_IDLE_MS.to_int64()
+  let now = rt.now()
+  if now < due {
+    effect::sleep_k((due - now).to_int(), fn(sex : effect::Exit[Unit]) -> Unit {
       match sex {
-        effect::Exit::Interrupted => dk(effect::Exit::Interrupted)
-        _ => {
-          if !p.opened && !p.cancelled { self.probe_failed(rt, p, OpenFailure::Timeout) }
-          dk(effect::Exit::Succeeded(()))
+        effect::Exit::Interrupted => {
+          p.deadline = None
+          dk(effect::Exit::Interrupted)
         }
+        _ => self.probe_deadline_k(rt, p, anchor, dk)
       }
     })
-  }))
+    return
+  }
+  p.deadline = None
+  if !p.opened && !p.cancelled { self.probe_failed(rt, p, OpenFailure::Timeout) }
+  dk(effect::Exit::Succeeded(()))
 }
 
 /// The new one opened: the one open goes, and the stream loop goes on on the new one (`wants_moved`'s handover).

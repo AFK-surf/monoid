@@ -86,15 +86,8 @@ pub struct StationTransport {
 /// Station `/events` stream opener that delivers response headers (`stillfail-resumed`, `stillfail-head`, …)
 /// to `StationEvents` before the first SSE chunk (`link.ts` `RESUMED`).
 pub struct StationEventStream {
-  // Calls on_live once this stream is watched by the Hub socket instead of station SSE pings.
-  pub open_live_k : Option[(
-    String,
-    Array[(String, String)],
-    (Array[(String, String)]) -> Unit,
-    (Bytes) -> Unit,
-    () -> Unit,
-    (effect::Exit[Unit]) -> Unit,
-  ) -> Unit]
+  // Calls on_live on Hub watch and on_fallback on pre-head Hub->P2P fallback.
+  pub open_live_k : Option[(String, Array[(String, String)], (Array[(String, String)]) -> Unit, (Bytes) -> Unit, () -> Unit, () -> Unit, (effect::Exit[Unit]) -> Unit) -> Unit]
   pub open_k : (
     String,
     Array[(String, String)],

@@ -48,6 +48,7 @@ pub struct StationMesh {
   dht : Option[() -> Bool]
   dscp : Option[() -> Option[Int]]
   mut relook_pending : Bool
+  mut rtt_hint_ms : Int
 }
 
 /// This device's identity on the mesh without its endpoint (`identity_k`): its id and what signs as it, its base key
@@ -99,6 +100,7 @@ pub fn StationMesh::new(sh : shell::Shell, store : mesh::Store, takes : Array[St
     dht: dht,
     dscp: dscp,
     relook_pending: false,
+    rtt_hint_ms: 0,
   }
 }
 
@@ -427,6 +429,9 @@ fn StationMesh::came(self : StationMesh, gen : Int, d : effect::Deferred[mesh::M
         m.relook()
       }
       m.set_background(self.background)
+      if self.rtt_hint_ms > 0 {
+        m.note_rtt_hint(self.rtt_hint_ms)
+      }
       match self.token {
         Some((key, token, ends)) => m.relay_token(key, token, ends)
         None => ()
@@ -448,6 +453,15 @@ fn StationMesh::came(self : StationMesh, gen : Int, d : effect::Deferred[mesh::M
 
 /// Told its DHT or DSCP preference changed (`execute.ts` `prefsSet` -> `meshNow()?.relook()`): rebinds the main
 /// endpoint if up, or queues a relook if the initial bind is still in flight.
+/// Record an external RTT hint (from Hub welcome/pong) and forward it to the active mesh if up.
+pub fn StationMesh::note_rtt_hint(self : StationMesh, rtt_ms : Int) -> Unit {
+  self.rtt_hint_ms = if rtt_ms > 0 { rtt_ms } else { 0 }
+  match self.mesh_inst {
+    Some(m) => m.note_rtt_hint(self.rtt_hint_ms)
+    None => ()
+  }
+}
+
 pub fn StationMesh::relook(self : StationMesh) -> Unit {
   if self.closed {
     return
@@ -490,6 +504,9 @@ pub fn StationMesh::wake(
 ) -> Bool {
   if self.closed {
     return false
+  }
+  if network {
+    self.rtt_hint_ms = 0
   }
   match self.mesh_inst {
     Some(m) => {

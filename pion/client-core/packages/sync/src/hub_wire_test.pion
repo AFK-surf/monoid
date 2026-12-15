@@ -1612,19 +1612,26 @@ test "hub wire token fetch slowness does not consume post-open handshake deadlin
   routes.set("a", "wss://hub.example.com/v1/hub/ws")
   pool.configure(routes)
 
-  // Start probing; hold token response for 12s (> HUB_HANDSHAKE_MS=10s, < HUB_TOKEN_MS=20s).
+  // Start probing; hold token response for 18s (HUB_TOKEN_MS - 2000), then verify post-grant
+  // handshake still gets its own full HUB_HANDSHAKE_MS (25s) budget (total 42s > 25s).
   pool.probe_connectors("a")
   let _ = rt.run_ready()
   hub_must(token_cbs.length() == 1 && calls.length() == 0, "waiting on slow /v1/hub/token")
-  clock[0] = (HUB_HANDSHAKE_MS + 2000).to_int64()
+  clock[0] = (HUB_TOKEN_MS - 2000).to_int64()
   rt.tick()
   let _ = rt.run_ready()
-  hub_must(pool.active_link("a").is_some() && aborted[0] == 0, "12s slow token fetch must NOT be killed by 10s HUB_HANDSHAKE_MS")
+  hub_must(pool.active_link("a").is_some() && aborted[0] == 0, "18s slow token fetch must NOT be killed before HUB_TOKEN_MS")
   // Grant arrives normalized from https:// -> wss://.../v1/hub/ws.
   (token_cbs[0])(effect::Exit::Succeeded(hub_test_json("{\"hub_url\":\"https://hub.example.com\",\"client_id\":\"c\",\"token\":\"tok\",\"workspaces\":[\"a\"]}")))
   let _ = rt.run_ready()
   hub_must(calls.length() == 1 && calls[0].op == "ws.open", "ws.open starts after slow token resolves")
   hub_must(j_int(calls[0].args, "timeoutMs") == HUB_OPEN_MS, "ws.open uses HUB_OPEN_MS")
+  sh.answer(calls[0].id, base_codec::json_obj([("id", base_codec::json_int(1))]))
+  let _ = rt.run_ready()
+  clock[0] = clock[0] + (HUB_HANDSHAKE_MS - 1000).to_int64()
+  rt.tick()
+  let _ = rt.run_ready()
+  hub_must(pool.active_link("a").is_some(), "post-grant handshake still alive at HUB_HANDSHAKE_MS - 1000 (total 42s > 25s)")
   pool.close()
   let _ = rt.run_ready()
 
