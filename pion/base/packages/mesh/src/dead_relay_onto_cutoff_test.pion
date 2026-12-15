@@ -97,6 +97,7 @@ test "dead_relay_onto_cutoff: a relay never come onto fails at onto_max_ms, pass
   dro_must(took <= (onto_max_ms + 1000).to_int64(), "ended about onto_max_ms in: " + took.to_string() + " ms")
   let deads = dro_attempts(client, "relay:" + relay_host(dro_dead))
   dro_must(deads.length() == 1, "the dead relay dialled once: " + deads.length().to_string())
+  dro_must(deads[0].stage == "onto" && deads[0].outcome == "no_answer", "the device could not reach the relay")
   dro_must(
     deads[0].total_ms >= onto_max_ms.to_int64() && deads[0].total_ms <= (onto_max_ms + 1000).to_int64(),
     "its wait cut at onto_max_ms, not connect_timeout_ms after: " + deads[0].total_ms.to_string() + " ms",
@@ -153,6 +154,9 @@ test "dead_relay_onto_cutoff: a way come onto its relay, or dialling addresses, 
     took >= (1000 + connect_timeout_ms).to_int64() && took <= (1000 + connect_timeout_ms + 1000).to_int64(),
     "waited connect_timeout_ms once on its relay: " + took.to_string() + " ms",
   )
+  let attempts = dro_attempts(client, "relay:" + relay_host(dro_dead))
+  dro_must(attempts.length() == 1, "the client dialed once through the recovered relay")
+  dro_must(attempts[0].stage == "dial" && attempts[0].outcome == "no_answer", "the peer did not answer through the relay")
   dro_must(!client.dead_relays.contains(relay_key(dro_dead)), "a relay it came onto is not passed over at once")
   dro_close(net, client)
   // Addresses dialled beside a relay never come onto: the addresses' way waits connect_timeout_ms, not cut short.
