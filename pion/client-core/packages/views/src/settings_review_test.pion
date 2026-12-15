@@ -1,0 +1,113 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn review_ok[T](res : sql::SqlResult[T]) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+fn review_must(ok : Bool, why : String) -> Unit {
+  if !ok { panic(why) }
+}
+
+fn review_doc(enabled : String) -> String {
+  "{\"automaticDecisions\":{\"settings\":{\"completion\":{\"enabled\":" + enabled + "}}}}"
+}
+
+fn review_count(db : sql::Sql) -> Int {
+  j_opt_int(review_ok(project_settings(db, "ws")), "decisionsOn").unwrap_or(-1)
+}
+
+test "settings reads the same completion flag from the trigger, the Pion writer and an older brief" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = review_ok(store::open_account_db(s.sh, "review")).db
+  let on = review_doc("true")
+  let off = review_doc("false")
+  let nested = "{\"overview\":" + on + "}"
+  let both = "{\"overview\":" + on + "," + off.slice(1, off.length())
+  let cases = [
+    ("{}", 0), (nested, 1), ("{\"overview\":" + off + "}", 0), (on, 1), (both, 0),
+    (review_doc("1"), 0), (review_doc("\"true\""), 0), (review_doc("null"), 0),
+    ("{\"automaticDecisions\":null,\"overview\":" + on + "}", 0),
+  ]
+  for pair in cases {
+    let (raw, count) = pair
+    review_ok(store::upsert_station_doc(db, "ws/a", "overview", raw, confirmed=Some(17L)))
+    review_must(review_count(db) == count, raw)
+    let rows = review_ok(store::station_page_documents(db, "ws", "brief"))
+    review_must(rows.length() == 1 && rows[0].confirmed == Some(17L) && !rows[0].json.contains("completionReview") && !rows[0].json.contains("schedulingEnforced"), "private brief fields")
+    let value = parse_json_or_null(raw)
+    let _ = review_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      let before = store::station_part_revisions(b, "other/b").0
+      store::upsert_overview_with_parts(b, "other/b", value, raw, before, None, None, "")
+    }))
+    let parts = review_ok(db.all("SELECT brief FROM station_part ORDER BY address"))
+    review_must(parts.length() == 2 && sql::col_text(parts[0], 0) == sql::col_text(parts[1], 0), "writer mismatch " + raw)
+    db.set_read_only(true)
+    review_must(review_count(db) == count, "read only " + raw)
+    db.set_read_only(false)
+  }
+  review_ok(store::upsert_station_doc(db, "ws/a", "overview", nested))
+  let _ = review_ok(db.run("UPDATE station_part SET brief = json_remove(brief, '$.completionReview')"))
+  review_must(review_count(db) == 1, "old brief")
+  let _ = review_ok(db.run("UPDATE station SET json='{', made=1 WHERE address='ws/a'"))
+  review_must(review_count(db) == 0 && review_ok(store::station_page_documents(db, "ws", "brief"))[0].json.contains("\"online\":null"), "old brief with malformed overview")
+  let _ = review_ok(db.run("UPDATE station SET json=?, made=NULL WHERE address='ws/a'", params=[base_codec::json_str(nested)]))
+  let _ = review_ok(db.run("UPDATE station_part SET brief_rev = NULL, brief = '{}'"))
+  db.row_caches.clear()
+  review_must(review_count(db) == 1, "unfinished brief")
+  db.verified_tables.remove("station_part")
+  review_must(review_count(db) == 1, "unverified table")
+  review_ok(db.exec("DROP TRIGGER station_part_put"))
+  review_ok(db.exec("DROP INDEX station_kind_addr_confirmed"))
+  db.close()
+  let upgraded = review_ok(store::open_account_db(s.sh, "review")).db
+  let made = review_ok(upgraded.all("SELECT json_type(brief, '$.completionReview') FROM station_part WHERE address='ws/a'"))
+  review_must(made.length() == 1 && sql::col_text(made[0], 0) == "true" && review_count(upgraded) == 1, "backfill")
+  review_must(store::maint_log_indexes_left(upgraded).contains(store::STATION_CONFIRMED_NAME), "deferred index")
+  let _ = store::maint_log_index(upgraded, None, store::STATION_CONFIRMED_NAME)
+  review_must(!store::maint_log_indexes_left(upgraded).contains(store::STATION_CONFIRMED_NAME), "index now available")
+  upgraded.row_caches.clear()
+  review_must(review_count(upgraded) == 1, "after the deferred index")
+  upgraded.close()
+  s.dispose()
+}
+
+test "settings reuses warm briefs, respects roster names and filters stations before counting" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = review_ok(store::open_account_db(s.sh, "review-roster")).db
+  let _ = review_ok(db.run("INSERT INTO workspace(id,json) VALUES ('ws','{\"stations\":[{\"id\":\"a\",\"name\":\"Alpha\"},{\"id\":\"b\",\"name\":\"Beta\"},{\"id\":\"c\",\"online\":false}]}')"))
+  review_ok(store::upsert_station_doc(db, "ws/a", "overview", review_doc("true")))
+  review_ok(store::upsert_station_doc(db, "ws/c", "overview", review_doc("true")))
+  review_ok(store::upsert_station_doc(db, "ws/d", "overview", review_doc("true")))
+  let _ = review_ok(store::station_page_documents(db, "ws", "brief"))
+  let from = s.ran.length()
+  let mixed = review_ok(project_settings(db, "ws"))
+  let hint = j_str(mixed, "hintReviewText")
+  review_must(j_opt_int(mixed, "decisionsOn") == Some(2) && hint.contains("Alpha") && hint.contains("Beta") && !hint.contains("ws/c"), "mixed roster " + hint)
+  let only_b = review_ok(project_settings(db, "ws", allow_station=Some(fn(addr : String) -> Bool { addr == "ws/b" })))
+  review_must(j_bool(only_b, "hintNoReview") && j_opt_int(only_b, "decisionsOn") == Some(0), "allowed roster only")
+  let only_a = review_ok(project_settings(db, "ws", online_station=Some(fn(addr : String) -> Bool { addr == "ws/a" })))
+  review_must(j_str(only_a, "hintReviewText") == "" && !j_bool(only_a, "hintNoReview"), "all online review")
+  for i in from..<s.ran.length() {
+    review_must(!s.ran[i].contains("FROM station"), s.ran[i])
+  }
+  let gen = db.table_generation("station")
+  let off = review_doc("false")
+  let _ = review_ok(db.run("UPDATE station SET json=? WHERE address='ws/a'", params=[base_codec::json_str(off)]))
+  store::station_brief_committed(db, "ws/a", parse_json_or_null(off), gen)
+  review_must(review_count(db) == 1, "committed overview")
+  let _ = review_ok(db.run("UPDATE station SET json='{}' WHERE address='ws/c'"))
+  review_must(review_count(db) == 0, "raw write invalidates")
+  let _ = review_ok(db.run("UPDATE workspace SET json=json_set(json,'$.stations[0].automaticDecisions',json_extract(?,'$.automaticDecisions'))", params=[base_codec::json_str(review_doc("true"))]))
+  review_must(review_count(db) == 0, "explicit false overrides the roster")
+  let _ = review_ok(db.run("UPDATE station SET json='{}' WHERE address='ws/a'"))
+  review_must(review_count(db) == 1, "missing decisions inherit the roster")
+  db.close()
+  s.dispose()
+}
