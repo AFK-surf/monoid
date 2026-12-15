@@ -330,12 +330,13 @@ fn check_record_workspace(
   eff_ws : String,
   bridge : CommaBridge,
   rec : CommaTaskRecord,
+  stop : host_runtime::CancelToken = host_runtime::CancelToken::new(),
 ) -> TaskWsCheck {
   if eff_ws == "" { return TaskWsCheck::Failed("missing effective workspace") }
   if rec.workspace != "" {
     return if rec.workspace == eff_ws { TaskWsCheck::Verified } else { TaskWsCheck::NotOwned }
   }
-  match bridge.call_rpc(cfg.id, CommaRpcKind::VerifyTaskWorkspace(rec.thread_ts, eff_ws)) {
+  match bridge.call_rpc_cancel(stop, cfg.id, CommaRpcKind::VerifyTaskWorkspace(rec.thread_ts, eff_ws)) {
     Err(e) => TaskWsCheck::Failed(e)
     Ok("1") => match comma_tasks_bind_workspace(store_path, cfg.id, rec.task, eff_ws) {
       Ok(_) => TaskWsCheck::Verified
@@ -388,6 +389,7 @@ fn handle_comma_request(
   req_id : String,
   method : String,
   params : base_codec::Json,
+  stop : host_runtime::CancelToken = host_runtime::CancelToken::new(),
 ) -> Unit {
   if !check_live_in_scope(data, cfg, eff_ws) {
     ws_send_error(ws, req_id, "the workspace is handing over; retry")
@@ -416,7 +418,7 @@ fn handle_comma_request(
     match CommaTasksStore::load_strict(w, store_path) {
       Err(e) => { ws_send_error(ws, req_id, e); return }
       Ok(st) => match st.get(cfg.id, task) {
-        Some(old) => match check_record_workspace(store_path, cfg, eff_ws, bridge, old) {
+        Some(old) => match check_record_workspace(store_path, cfg, eff_ws, bridge, old, stop=stop) {
           TaskWsCheck::Verified => ()
           TaskWsCheck::NotOwned => { ws_send_error(ws, req_id, "task belongs to a different workspace"); return }
           TaskWsCheck::Failed(e) => { ws_send_error(ws, req_id, e); return }
@@ -425,7 +427,7 @@ fn handle_comma_request(
       }
     }
     let tts = comma_thread_ts_of(task)
-    match bridge.call_rpc(cfg.id, CommaRpcKind::Invite(task, tts, eff_ws, requester, title, runtime, model, cfg.bind_runtime, cfg.bind_profile, links_json)) {
+    match bridge.call_rpc_cancel(stop, cfg.id, CommaRpcKind::Invite(task, tts, eff_ws, requester, title, runtime, model, cfg.bind_runtime, cfg.bind_profile, links_json)) {
       Err(e) => { ws_send_error(ws, req_id, e); return }
       Ok(_) => ()
     }
@@ -446,7 +448,7 @@ fn handle_comma_request(
     let rec = match CommaTasksStore::load_strict(w, store_path) {
       Err(e) => { ws_send_error(ws, req_id, e); return }
       Ok(st) => match st.get(cfg.id, task) {
-        Some(r) => match check_record_workspace(store_path, cfg, eff_ws, bridge, r) {
+        Some(r) => match check_record_workspace(store_path, cfg, eff_ws, bridge, r, stop=stop) {
           TaskWsCheck::Verified => r
           TaskWsCheck::Failed(e) => { ws_send_error(ws, req_id, e); return }
           TaskWsCheck::NotOwned => {
@@ -487,7 +489,7 @@ fn handle_comma_request(
     match rec.start.runtime { Some(v) => sfields.push(("runtime", base_codec::json_str(v))); None => () }
     match rec.start.model { Some(v) => sfields.push(("model", base_codec::json_str(v))); None => () }
     let start_json = base_codec::json_stringify(base_codec::json_obj(sfields))
-    match bridge.call_rpc(cfg.id, CommaRpcKind::Put(task, rec.thread_ts, eff_ws, start_json, msgs_json, links_json, cfg.bind_runtime, cfg.bind_profile, eff_answered)) {
+    match bridge.call_rpc_cancel(stop, cfg.id, CommaRpcKind::Put(task, rec.thread_ts, eff_ws, start_json, msgs_json, links_json, cfg.bind_runtime, cfg.bind_profile, eff_answered)) {
       Err(e) => ws_send_error(ws, req_id, e)
       Ok(_) => match comma_tasks_given(store_path, cfg.id, task, param_through, param_answered, links_opt) {
         Err(e) => ws_send_error(ws, req_id, e)
@@ -504,7 +506,7 @@ fn handle_comma_request(
     let rec = match CommaTasksStore::load_strict(w, store_path) {
       Err(e) => { ws_send_error(ws, req_id, e); return }
       Ok(st) => match st.get(cfg.id, task) {
-        Some(r) if !r.left => match check_record_workspace(store_path, cfg, eff_ws, bridge, r) {
+        Some(r) if !r.left => match check_record_workspace(store_path, cfg, eff_ws, bridge, r, stop=stop) {
           TaskWsCheck::Verified => r
           TaskWsCheck::Failed(e) => { ws_send_error(ws, req_id, e); return }
           TaskWsCheck::NotOwned => {
@@ -528,7 +530,7 @@ fn handle_comma_request(
         }
       }
     }
-    match bridge.call_rpc(cfg.id, CommaRpcKind::Status(task, rec.thread_ts, eff_ws)) {
+    match bridge.call_rpc_cancel(stop, cfg.id, CommaRpcKind::Status(task, rec.thread_ts, eff_ws)) {
       Ok(raw) => match base_codec::json_parse(raw) {
         Ok(j) => ws_send_response(ws, req_id, j)
         Err(e) => ws_send_error(ws, req_id, e)
@@ -543,7 +545,7 @@ fn handle_comma_request(
     let belongs = match CommaTasksStore::load_strict(w, store_path) {
       Err(e) => { ws_send_error(ws, req_id, e); return }
       Ok(st) => match st.get(cfg.id, task) {
-        Some(r) => match check_record_workspace(store_path, cfg, eff_ws, bridge, r) {
+        Some(r) => match check_record_workspace(store_path, cfg, eff_ws, bridge, r, stop=stop) {
           TaskWsCheck::Verified => true
           TaskWsCheck::NotOwned => false
           TaskWsCheck::Failed(e) => { ws_send_error(ws, req_id, e); return }
@@ -554,7 +556,7 @@ fn handle_comma_request(
     if belongs {
       match comma_tasks_mark_left(store_path, cfg.id, task) {
         Err(e) => { ws_send_error(ws, req_id, e); return }
-        Ok(Some(rec)) => match bridge.call_rpc(cfg.id, CommaRpcKind::Leave(task, rec.thread_ts, eff_ws)) {
+        Ok(Some(rec)) => match bridge.call_rpc_cancel(stop, cfg.id, CommaRpcKind::Leave(task, rec.thread_ts, eff_ws)) {
           Err(e) => { ws_send_error(ws, req_id, e); return }
           Ok(_) => ()
         }

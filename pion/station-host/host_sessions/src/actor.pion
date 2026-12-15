@@ -158,6 +158,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let grants = WaitPool::new(8,8)
     // Bounded pool for outbound Slack/Feishu API & chat_post calls (never raw per-call spawn).
     let connect_pool = WaitPool::new(8,32)
+    // Dedicated pool for inbound Comma RPC work (Capabilities, RouterTitle): must never share
+    // `connect_pool`, whose workers block waiting on `comma_worker` (AB-BA deadlock).
+    let comma_rpc_pool = WaitPool::new(2,32)
     let hooks_pool = WaitPool::new(host_plugins::HOOK_THREADS,host_plugins::HOOK_QUEUE_MOST)
     owner.tiers.pool = Some(waits)
     owner.failover.waits = Some(waits)
@@ -241,6 +244,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       remote_meta_bind_runtime(data,waits,plane)
       grants.start(w,s,runs)
       connect_pool.start(w,s,runs)
+      comma_rpc_pool.start(w,s,None)
       // (the machine's logins read again: told the actor through a thread of its own, MachineLogins never waiting on it)
       match machine_logins {
         Some(ml) => { ml.on_read(machine_read); spawn(s,fn() -> Unit { while machine_read.wait() { if box.try_send(MachineLoginsRead) { wake() } } }) }
@@ -454,7 +458,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let active_ids : Map[String, Array[String]] = Map::new()
       // (what it keeps, told once a round for `stillfail heap`: actor_live.pion)
       let live = ActorLive::new()
-      let live_pools = [waits, grants, connect_pool, hooks_pool]
+      let live_pools = [waits, grants, connect_pool, comma_rpc_pool, hooks_pool]
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
         live.tell(actor_sizes(remoting, owner, live_pools))
@@ -936,7 +940,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 )
               }
               Some(ConnectRouteChosen(route_key, cid, ch, tts, station, attempt)) => connect_route_chosen_in_actor(w, db, connect_pool, waits, route_key, cid, ch, tts, station, attempt, clock_now_ms(w))
-              Some(CommaRpc(rpc)) => handle_comma_rpc(w, s, engine, db, data, owner, remoting, rpc)
+              Some(CommaRpc(rpc)) => handle_comma_rpc(w, s, engine, db, data, owner, remoting, rpc, rpc_pool=Some(comma_rpc_pool))
               Some(GroupRpc(rpc)) => handle_group_rpc(w, s, engine, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, rpc)
               Some(MessagePrepared(req_id, res)) => finish_message_prep(req_id, res)
               Some(SubagentsCarried(done)) => handle_subagents_carried(Some(w), Some(s), engine, db, owner, done)
@@ -1444,6 +1448,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       machine_read.close()
       grants.stop()
       connect_pool.stop()
+      comma_rpc_pool.stop()
       for key in owner.warm.keys() { host_runtime::cancel(owner.warm[key].leave); host_runtime::cancel(owner.warm[key].stop) }
       card_worker.close(db=Some(db))
       legacy_edits.stop()

@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_runtime"
 import "js_json"
 
 // CommaBridge sends requests to workers and keeps changes for the index keeper.
@@ -252,6 +253,32 @@ pub fn CommaBridge::call_rpc(self : CommaBridge, connect_id : String, kind : Com
     Some(r) => r
     None => Err("sessions actor closed")
   }
+}
+
+// Bounded, stop-cancellable RPC from a connect worker to the sessions actor: never blocks
+// station shutdown or stalls the worker loop indefinitely if the sessions actor is busy.
+pub fn CommaBridge::call_rpc_cancel(
+  self : CommaBridge,
+  stop : host_runtime::CancelToken,
+  connect_id : String,
+  kind : CommaRpcKind,
+  timeout_ms : Int64 = 10000L,
+) -> Result[String, String] {
+  if host_runtime::cancelled(stop) { return Err("station stopping") }
+  let reply = self.start_rpc(connect_id, move kind)?
+  let deadline = clock_monotonic_us() / 1000L + timeout_ms
+  while true {
+    if host_runtime::cancelled(stop) { return Err("station stopping") }
+    let left = deadline - clock_monotonic_us() / 1000L
+    if left <= 0L { return Err("sessions actor rpc timed out") }
+    let step = if left < 100L { left } else { 100L }
+    match reply.recv_timeout(step) {
+      Ok(Some(r)) => return r
+      Ok(None) => return Err("sessions actor closed")
+      Err(_) => ()
+    }
+  }
+  Err("sessions actor rpc timed out")
 }
 
 // Non-blocking fire-and-forget RPC: never blocks a connect worker during station shutdown

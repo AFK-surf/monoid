@@ -605,6 +605,7 @@ fn comma_download_inbound_files(
   session : String,
   to_thread : String,
   file_ids : Array[String],
+  stop : host_runtime::CancelToken = host_runtime::CancelToken::new(),
 ) -> Result[Array[String], String] {
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
@@ -677,11 +678,8 @@ fn comma_download_inbound_files(
     let reply_ch : Channel[Result[Unit, String]] = Channel::new(1)
     let cmd = host_connects::CommaOutboundCmd::DownloadFile(eff_ws, task, sess, seq, msg_id_opt, index, fsize, dest, reply_ch)
     bridge.send_outbound(connect_id, move cmd)?
-    match reply_ch.recv() {
-      Some(Ok(_)) => out_paths.push(dest)
-      Some(Err(e)) => return Err(e)
-      None => return Err("comma worker stopped while downloading file")
-    }
+    let _ = comma_recv_reply(reply_ch, stop, 305000L, "comma worker stopped while downloading file", "comma download timed out")?
+    out_paths.push(dest)
   }
   Ok(out_paths)
 }
