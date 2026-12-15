@@ -95,6 +95,11 @@ struct TrendSample {
   // The C heap as glibc counts it (`host_shim::malloc_stats`): its arenas, in use, free in them, mmap'd; zeros where
   // it says none. What of `vm_data` is C's rather than Pion's slabs, and how much of it is freed but kept.
   c_heap : host_shim::MallocStats
+  // What the station holds at once as it is sampled (host_runtime `Live`): turns under way, runners kept warm, jobs
+  // kept in memory, so a slope can be read against the load it came with.
+  turns_active : Int
+  runners_warm : Int
+  jobs_in_memory : Int
 }
 
 fn trend_line(s : TrendSample) -> String {
@@ -114,6 +119,8 @@ fn trend_line(s : TrendSample) -> String {
     ("sqliteBytes", i(s.sqlite_used)), ("sqliteHighwaterBytes", i(s.sqlite_highwater)), ("sqliteConns", i(s.sqlite_conns)),
     ("cHeapArenaBytes", i(s.c_heap.arena)), ("cHeapUsedBytes", i(s.c_heap.used)), ("cHeapFreeBytes", i(s.c_heap.free)),
     ("cHeapMmapBytes", i(s.c_heap.mmap)),
+    ("turnsActive", i(s.turns_active.to_int64())), ("runnersWarm", i(s.runners_warm.to_int64())),
+    ("jobsInMemory", i(s.jobs_in_memory.to_int64())),
   ]))
 }
 
@@ -294,6 +301,11 @@ fn trend_same_pid(all : Array[TrendPoint], pid : Int64, warmup_ms : Int64) -> ba
     ("physFootprintMiBPerHour", trend_slope(warm, fn(p : TrendPoint) -> Int64 { p.phys_footprint })),
     ("rssMiBPerHour", trend_slope(warm, fn(p : TrendPoint) -> Int64 { p.rss })),
     ("slabMappedMiBPerHour", trend_slope(warm, fn(p : TrendPoint) -> Int64 { p.slab_pages * p.slab_chunk })),
+    // (mapped less what was handed back to the kernel; a line saying more advised than mapped holds none)
+    ("slabResidentMiBPerHour", trend_slope(warm, fn(p : TrendPoint) -> Int64 {
+      let mapped = p.slab_pages * p.slab_chunk
+      if p.slab_advised >= mapped { 0L } else { mapped - p.slab_advised }
+    })),
     ("slabLiveMiBPerHour", trend_slope(warm, fn(p : TrendPoint) -> Int64 { p.slab_live })),
   ]
   if mine.length() > 0 {

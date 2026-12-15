@@ -22,7 +22,7 @@ fn mt_alloc(pages : Int64, chunk : Int64 = 65536L) -> os::AllocatorStats {
 }
 
 fn mt_sample(pid : Int, boot : Int64, ts : Int64, version : String, vm : Int64, anon : Int64, phys : Int64 = 0L) -> TrendSample {
-  TrendSample::{ ts_ms: ts, pid, boot_ms: boot, version, commit: "c-" + version, rss: anon + 1048576L, vm_data: vm, rss_anon: anon, phys_footprint: phys, threads: 12, open_fds: 40, alloc: mt_alloc(anon / 4096L), pressure: "normal", sqlite_used: 3145728L, sqlite_highwater: 4194304L, sqlite_conns: 7L, c_heap: host_shim::MallocStats::{ ok: true, arena: 268435456L, used: 201326592L, free: 67108864L, mmap: 8388608L } }
+  TrendSample::{ ts_ms: ts, pid, boot_ms: boot, version, commit: "c-" + version, rss: anon + 1048576L, vm_data: vm, rss_anon: anon, phys_footprint: phys, threads: 12, open_fds: 40, alloc: mt_alloc(anon / 4096L), pressure: "normal", sqlite_used: 3145728L, sqlite_highwater: 4194304L, sqlite_conns: 7L, c_heap: host_shim::MallocStats::{ ok: true, arena: 268435456L, used: 201326592L, free: 67108864L, mmap: 8388608L }, turns_active: 3, runners_warm: 5, jobs_in_memory: 2 }
 }
 
 fn mt_get(j : base_codec::Json, path : Array[String]) -> base_codec::Json {
@@ -51,16 +51,17 @@ test "memory trend: a line says each field, appends across processes, and is cut
     Ok(j) => {
       let keys : Array[String] = []
       match j { Obj(fs) => { for f in fs { keys.push(f.0) } }; _ => () }
-      debug_assert(keys.join(",") == "tsMs,pid,bootMs,uptimeMs,version,commit,rssBytes,vmDataBytes,rssAnonBytes,physFootprintBytes,threads,openFds,slabMappedPages,slabChunkBytes,slabSharedPartialPages,slabSharedRemoteLists,medCachedBytes,tlsThreadCount,trimEpoch,slabAdvisedBytes,slabLiveBytes,slabLiveObjects,pressure,sqliteBytes,sqliteHighwaterBytes,sqliteConns,cHeapArenaBytes,cHeapUsedBytes,cHeapFreeBytes,cHeapMmapBytes", "fields: " + keys.join(","))
+      debug_assert(keys.join(",") == "tsMs,pid,bootMs,uptimeMs,version,commit,rssBytes,vmDataBytes,rssAnonBytes,physFootprintBytes,threads,openFds,slabMappedPages,slabChunkBytes,slabSharedPartialPages,slabSharedRemoteLists,medCachedBytes,tlsThreadCount,trimEpoch,slabAdvisedBytes,slabLiveBytes,slabLiveObjects,pressure,sqliteBytes,sqliteHighwaterBytes,sqliteConns,cHeapArenaBytes,cHeapUsedBytes,cHeapFreeBytes,cHeapMmapBytes,turnsActive,runnersWarm,jobsInMemory", "fields: " + keys.join(","))
       debug_assert(mt_num(j, ["uptimeMs"]) == 60000.0 && mt_num(j, ["slabMappedPages"]) == 256.0 && mt_num(j, ["trimEpoch"]) == 9.0 && mt_num(j, ["physFootprintBytes"]) == 3145728.0, "values")
       debug_assert(mt_num(j, ["slabAdvisedBytes"]) == 262144.0 && mt_num(j, ["slabLiveBytes"]) == 8388608.0 && mt_num(j, ["slabLiveObjects"]) == 131072.0, "the slabs' advised and live part")
       debug_assert(mt_num(j, ["sqliteBytes"]) == 3145728.0 && mt_num(j, ["sqliteHighwaterBytes"]) == 4194304.0 && mt_num(j, ["sqliteConns"]) == 7.0, "SQLite's part")
       debug_assert(mt_num(j, ["cHeapArenaBytes"]) == 268435456.0 && mt_num(j, ["cHeapUsedBytes"]) == 201326592.0 && mt_num(j, ["cHeapFreeBytes"]) == 67108864.0 && mt_num(j, ["cHeapMmapBytes"]) == 8388608.0, "the C heap's part")
+      debug_assert(mt_num(j, ["turnsActive"]) == 3.0 && mt_num(j, ["runnersWarm"]) == 5.0 && mt_num(j, ["jobsInMemory"]) == 2.0, "the load it came with")
     }
     Err(e) => panic("line json: " + e)
   }
 
-  debug_assert(line.length() < 640, "a line stays small: " + line.length().to_string())
+  debug_assert(line.length() < 728, "a line stays small: " + line.length().to_string())
   // (12 h of a production station's lines, their numbers and release longer than these, fit what a cut keeps)
   debug_assert(910L * TREND_KEEP_LINES.to_int64() <= TREND_KEEP_BYTES, "12 h kept in bytes")
   // (and 24 h of them, the line bound, come before the byte bound)
@@ -73,6 +74,7 @@ test "memory trend: a line says each field, appends across processes, and is cut
     alloc: os::AllocatorStats::{ slab_mapped_pages: 10000000L, slab_chunk_bytes: 262144L, slab_shared_partial_pages: 1000000L, slab_shared_remote_lists: 10000L, med_cached_bytes: 1000000000L, tls_thread_count: 999L, trim_epoch: 1000000L, slab_advised_bytes: 2621440000000L, slab_live_bytes: 2621440000000L, slab_live_objects: 81920000000L },
     pressure: "critical", sqlite_used: 1000000000L, sqlite_highwater: 1000000000L, sqlite_conns: 256L,
     c_heap: host_shim::MallocStats::{ ok: true, arena: big_n, used: big_n, free: big_n, mmap: big_n },
+    turns_active: 99999, runners_warm: 99999, jobs_in_memory: 99999,
   })
   debug_assert(wide.length() < 910, "a production line within 910 bytes: " + wide.length().to_string())
   // A line from before SQLite's part was said still reads, its fields as they were.
@@ -159,7 +161,7 @@ test "memory trend: slopes after warm-up tell a leak from a sawtooth, and releas
     let slab_lines : Array[String] = []
     for k in 0..<13 {
       let t = 900000L + k.to_int64() * 300000L
-      slab_lines.push(trend_line(TrendSample::{ ts_ms: t, pid: 9, boot_ms: 0L, version: "0.1.7", commit: "c", rss: mib, vm_data: mib, rss_anon: mib, phys_footprint: 0L, threads: 1, open_fds: 1, alloc: mt_alloc(100L + 4L * k.to_int64(), chunk=chunk), pressure: "normal", sqlite_used: 0L, sqlite_highwater: 0L, sqlite_conns: 0L, c_heap: zero_malloc_stats() }))
+      slab_lines.push(trend_line(TrendSample::{ ts_ms: t, pid: 9, boot_ms: 0L, version: "0.1.7", commit: "c", rss: mib, vm_data: mib, rss_anon: mib, phys_footprint: 0L, threads: 1, open_fds: 1, alloc: mt_alloc(100L + 4L * k.to_int64(), chunk=chunk), pressure: "normal", sqlite_used: 0L, sqlite_highwater: 0L, sqlite_conns: 0L, c_heap: zero_malloc_stats(), turns_active: 0, runners_warm: 0, jobs_in_memory: 0 }))
     }
     let slab_sum = summarize_memory_trend(slab_lines, 9)
     let slab = mt_num(slab_sum, ["samePid", "slabMappedMiBPerHour"])
@@ -168,6 +170,10 @@ test "memory trend: slopes after warm-up tell a leak from a sawtooth, and releas
     // Live slab bytes are bytes, whatever the chunk: +48 pages of 32 KiB live an hour is 1.5 MiB/h.
     let live = mt_num(slab_sum, ["samePid", "slabLiveMiBPerHour"])
     debug_assert(live == 1.5, "slab live MiB/h at " + chunk.to_string() + ": " + live.to_string())
+    // Resident is mapped less advised: +48 pages an hour, each 1 KiB of it advised.
+    let resident = mt_num(slab_sum, ["samePid", "slabResidentMiBPerHour"])
+    let want_res = if chunk == 65536L { 2.953 } else { 11.953 }
+    debug_assert(resident == want_res && resident < slab, "slab resident MiB/h at " + chunk.to_string() + ": " + resident.to_string())
     debug_assert(mt_num(slab_sum, ["samePid", "latestSlabAdvisedBytes"]) == (148L * 1024L).to_double(), "latest advised")
     debug_assert(mt_num(slab_sum, ["samePid", "latestSlabLiveBytes"]) == (148L * 32768L).to_double(), "latest live bytes")
     debug_assert(mt_num(slab_sum, ["samePid", "latestSlabLiveObjects"]) == (148L * 512L).to_double(), "latest live objects")
@@ -176,6 +182,31 @@ test "memory trend: slopes after warm-up tell a leak from a sawtooth, and releas
   let none = summarize_memory_trend([], 1)
   debug_assert(mt_num(none, ["samePid", "sampleCount"]) == 0.0 && mt_get(none, ["samePid", "vmDataMiBPerHour"]) is Null && mt_get(none, ["samePid", "slabLiveMiBPerHour"]) is Null, "nothing kept: null slopes")
   debug_assert(mt_get(none, ["samePid", "latestSlabLiveBytes"]) is Null, "nothing kept: no latest")
+}
+
+test "memory trend: slab resident is held at none where more is advised than mapped, and older lines still read" {
+  let mib = 1048576L
+  let over : Array[String] = []
+  for k in 0..<13 {
+    let pages = 100L + 4L * k.to_int64()
+    let alloc = os::AllocatorStats::{ ..mt_alloc(pages), slab_advised_bytes: pages * 65536L + 4096L }
+    over.push(trend_line(TrendSample::{ ..mt_sample(9, 0L, 900000L + k.to_int64() * 300000L, "0.1.7", mib, mib), alloc }))
+  }
+  let sum = summarize_memory_trend(over, 9)
+  debug_assert(mt_num(sum, ["samePid", "slabMappedMiBPerHour"]) == 3.0, "mapped still rises")
+  debug_assert(mt_num(sum, ["samePid", "slabResidentMiBPerHour"]) == 0.0, "none resident, never below: " + mt_num(sum, ["samePid", "slabResidentMiBPerHour"]).to_string())
+
+  // Lines from before the load or the advised bytes were said: read, resident is all of mapped.
+  let old : Array[String] = []
+  for k in 0..<13 {
+    let t = 900000L + k.to_int64() * 300000L
+    old.push("{\"tsMs\":" + t.to_string() + ",\"pid\":9,\"bootMs\":0,\"uptimeMs\":" + t.to_string() + ",\"slabMappedPages\":" + (100L + 4L * k.to_int64()).to_string() + ",\"slabChunkBytes\":65536}")
+  }
+  let old_sum = summarize_memory_trend(old, 9)
+  debug_assert(mt_num(old_sum, ["samePid", "sampleCount"]) == 13.0, "older lines read")
+  debug_assert(mt_num(old_sum, ["samePid", "slabResidentMiBPerHour"]) == 3.0 && mt_num(old_sum, ["samePid", "slabMappedMiBPerHour"]) == 3.0, "resident is mapped with none advised")
+  let few = summarize_memory_trend([old[0]], 9)
+  debug_assert(mt_get(few, ["samePid", "slabResidentMiBPerHour"]) is Null, "one point: null")
 }
 
 test "memory trend: stillfail heap carries memoryTrend beside every field it had" {
