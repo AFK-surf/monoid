@@ -926,7 +926,7 @@ pub fn open_mode(mode : String) -> Unit {
     ()
   } else if mode == "place-remote-tabs" {
     sfbase::app.nav.replace(.Place("remote"))
-  } else if mode == "place-remote-ws" || mode == "place-remote-20" || mode == "place-remote-20-many" || mode == "place-remote-20-folders" || mode == "place-remote-live" || mode == "place-remote-arc" || mode == "place-remote-folded" || mode == "place-remote-folders" || mode == "place-remote-organize" {
+  } else if mode == "place-remote-ws" || mode == "place-remote-20" || mode == "place-remote-20-many" || mode == "place-remote-20-peek" || mode == "place-remote-20-folders" || mode == "place-remote-live" || mode == "place-remote-arc" || mode == "place-remote-folded" || mode == "place-remote-folders" || mode == "place-remote-organize" {
     sfbase::app.nav.replace(.Place("remote"))
   } else if mode.starts_with("place-") {
     // a place of the rail's in the wide frame: place-stations, place-profiles, place-connects,

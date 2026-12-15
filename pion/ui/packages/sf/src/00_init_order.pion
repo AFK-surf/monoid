@@ -2717,6 +2717,12 @@ let in_card : signals::Ref[Int] = signals::ref_new(0)
 // origin: page.mbt:182:1:33:33
 let cut_words : ui::TextStyle = ui::text_style(w=.Cut, wrap=false)
 
+///|
+/// How much what follows a row's title gives way where it is cut first (link_row's `title_after_cuts`): a million
+/// times the title's, so it is cut down to nothing before the title loses a letter, the title giving way as any cut
+/// words do (its own 1: a share of under 1 would hold it past its line, CSS flexbox's 9.7).
+let title_after_gives_first : Double = 1000000.0
+
 // origin: page.mbt:186:1:40:40
 let row_title_weight : ui::TextStyle = ui::text_style(weight=ui::Weight::Medium)
 

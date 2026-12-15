@@ -272,11 +272,13 @@ fn arc_find_node(line : view::View, src : sfbase::Source, ws : () -> String) -> 
 ///|
 /// A one-line row of the sidebar in `slot` (a chat's row's makings: sf's list_row_node): its mark `icon` (in the accent
 /// while `lit`, or `lit_ink`'s), its words, what it says beside them (`note`; `shares`: both cut in proportion where
-/// they do not fit, a long note never squeezing out the words), its ground the selected one's while `on`; pressed,
+/// they do not fit, a long note never squeezing out the words; `note_first` too: the note cut down to nothing before
+/// the words lose a letter), its ground the selected one's while `on`; pressed,
 /// `press`. Not `goes`: it holds what is laid over it alone (its keys), pressed nowhere, said no link, no ground under
 /// the hand. Its row, for what is laid over it.
-fn arc_line_row_node(slot : view::View, at : sf::ListAt, icon : String, title : () -> String, note : () -> String, on : () -> Bool, lit : () -> Bool, press : () -> Unit, icon_now? : () -> String, end_room? : () -> Double, lit_ink? : () -> Int64, shares? : Bool, goes? : Bool, mark_made? : (view::View, () -> Int64) -> Unit) -> view::View {
+fn arc_line_row_node(slot : view::View, at : sf::ListAt, icon : String, title : () -> String, note : () -> String, on : () -> Bool, lit : () -> Bool, press : () -> Unit, icon_now? : () -> String, end_room? : () -> Double, lit_ink? : () -> Int64, shares? : Bool, note_first? : Bool, goes? : Bool, mark_made? : (view::View, () -> Int64) -> Unit) -> view::View {
   let shares = shares.unwrap_or(false)
+  let note_first = note_first.unwrap_or(false)
   let goes = goes.unwrap_or(true)
   let t = fn() { sf::theme() }
   let lit_ink = match lit_ink { Some(f) => f, None => fn() { t().p.primary } }
@@ -308,13 +310,13 @@ fn arc_line_row_node(slot : view::View, at : sf::ListAt, icon : String, title : 
     }
   }, fn(h) {
     h.box(fn(n) {
-      n.grow(.Is(1.0), loc="src/sfpages/remote_arc_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/remote_arc_node.pion@stillfail").basis(.Is(if shares { Option::None } else { Some(0.0) }), loc="src/sfpages/remote_arc_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+      n.grow(.Is(if note_first { 0.0 } else { 1.0 }), loc="src/sfpages/remote_arc_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/remote_arc_node.pion@stillfail").basis(.Is(if shares { Option::None } else { Some(0.0) }), loc="src/sfpages/remote_arc_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
       sf::words_node(n, title, fn() { if on() { t().chat_list.title_unread } else { t().chat_list.title } }, loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/remote_arc_node.pion@stillfail")
     |> ignore
     h.show(fn() { note() != "" }, fn(s) {
       // (`shares`: a long note gives way as its words do, each cut in proportion, neither squeezed out nor past the end)
-      s.shrink(.Is(if shares { 1.0 } else { 0.0 }), loc="src/sfpages/remote_arc_node.pion@stillfail").min_width(.Is(if shares { Some(0.0) } else { Option::None }), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+      s.shrink(.Is(if note_first { arc_note_gives_first } else if shares { 1.0 } else { 0.0 }), loc="src/sfpages/remote_arc_node.pion@stillfail").min_width(.Is(if shares || note_first { Some(0.0) } else { Option::None }), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
       sf::words_node(s, note, fn() { t().chat_list.last }, loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/remote_arc_node.pion@stillfail")
   }, fn(_) { }, loc="src/sfpages/remote_arc_node.pion@stillfail")
