@@ -455,16 +455,22 @@ fn ClientCore::wire_station_hooks(
     }
     self.opened_chats_committed(st, rows, before_gen, after_gen, archived, span)
   }
-  events.on_rows_untracked = fn(st : String, span : Option[(Int64, Int64)], named : Option[Array[RowTold]]) -> Unit {
+  events.on_rows_untracked = fn(st : String, span : Option[(Int64, Int64)], named : Option[Array[RowTold]], observed : Option[(Int64, Int64)]) -> Unit {
     told.unsure = true
     self.rows_memo.count_commit(span)
     self.rows_memo.invalidate_station(st)
     // (only this station's rows written: those held of the others' stand, and of its own those no row told names
     // where the rest changed only their `unread` and `tone`)
-    match (span, named) {
-      (Some((db_before, db_after)), Some(rows)) => self.opened_meta.advance_over_chat_writes(self.db, st, opened_touched_keys(rows), db_before, db_after)
-      (Some((db_before, db_after)), None) => self.opened_meta.advance_over_chat_writes(self.db, st, Map::new(), db_before, db_after, drop_station_all=true)
-      _ => ()
+    match span {
+      Some(db_span) => {
+        let keys = match named { Some(rows) => opened_touched_keys(rows); None => Map::new() }
+        self.opened_meta.advance_over_chat_writes(self.db, st, keys, db_span.0, db_span.1, drop_station_all=named.is_none())
+        match observed {
+          Some(gens) => self.advance_opened_lists(st, keys, named.is_none(), db_span, gens, db_span.1 - db_span.0)
+          None => ()
+        }
+      }
+      None => ()
     }
   }
   events.on_rows_archived = fn(st : String, projects_changed : Bool, tags_changed : Bool) -> Unit {

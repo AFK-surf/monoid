@@ -85,7 +85,7 @@ fn StationEvents::mirror_sync_soon_losses(self : StationEvents) -> Unit {
     self.rd.kept = None
     self.rd.kept_profiles_part = None
     self.replay_reset_from_sqlite()
-    (self.on_rows_untracked)(self.station, None, None)
+    (self.on_rows_untracked)(self.station, None, None, None)
   }
 }
 

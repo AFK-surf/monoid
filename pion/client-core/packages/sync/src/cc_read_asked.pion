@@ -91,6 +91,8 @@ fn read_taken_in(b : sql::Burst, st : String, thread : Int) -> Int {
 /// made as the station's rows come meanwhile (`StationEvents::shown_read_mark`). Answers whether any row of the thread
 /// is shown so (cleared now or before): none where it has no row here yet, its rows then made as the station says.
 fn ClientCore::show_read_asked(self : ClientCore, st : String, thread : Int, n : Int) -> sql::SqlResult[Bool] {
+  self.ensure_search_chat_observer()
+  let observed = self.chat_gen_now()
   let cleared_now = [0]
   let cleared_cols : Array[Option[store::ChatUnreadCleared]] = [None]
   let burst = sql::Burst::new(self.db)
@@ -142,7 +144,7 @@ fn ClientCore::show_read_asked(self : ClientCore, st : String, thread : Int, n :
     sql::SqlResult::Ok(true) => {
       // (its rows' `unread` and `tone` alone: the opened lists' fills held stand)
       match cleared_cols[0] {
-        Some(c) => self.opened_meta_over_unread(st, c)
+        Some(c) => self.opened_over_unread(st, c, observed)
         None => ()
       }
       self.note_read_asked(st, thread, n)
@@ -246,6 +248,8 @@ pub fn ClientCore::undo_read_asked_of(self : ClientCore, st : String = "", ws : 
 fn ClientCore::undo_read_asked_if(self : ClientCore, mine : (String, Int) -> Bool) -> Array[(String, Int)] {
   let undone : Array[(String, Int)] = []
   // (`chat` as the first row is put back, and how many statements wrote it)
+  self.ensure_search_chat_observer()
+  let observed = self.chat_gen_now()
   let again = [-1L, 0L]
   let burst = sql::Burst::new(self.db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -279,7 +283,7 @@ fn ClientCore::undo_read_asked_if(self : ClientCore, mine : (String, Int) -> Boo
     sql::SqlResult::Err(_) => []
     sql::SqlResult::Ok(_) => {
       if again[1] > 0L {
-        self.opened_meta_over_unread("", store::ChatUnreadCleared::{ changed: 0, legacy: 0, writes: again[1], gen_before: again[0], gen_after: again[0] + again[1] })
+        self.opened_over_unread("", store::ChatUnreadCleared::{ changed: 0, legacy: 0, writes: again[1], gen_before: again[0], gen_after: self.db.table_generation("chat") }, observed)
       }
       for u in undone {
         self.read_recovery.asked.remove(rr_thread_key(u.0, u.1))
