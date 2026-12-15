@@ -1,0 +1,131 @@
+import "settings"
+import "sf"
+import "sfbase"
+import "sfpages"
+import "signals"
+import "ui"
+import "view"
+
+// 远程's tabs on a phone (sfbase's remote_space: a station's screen, a terminal, kept going as its page is gone back
+// from) but the one on top of the stack: a strip across the top of the window, as a call under way is said there, in
+// the flow over the pages, never laid over them: it takes the status bar's room (the pages under it say none:
+// status_top_now) and pushes them down its own height. Its mark (a sign-in's in the accent) and its words (its name, a
+// sign-in's 登录中, or how many); pressed, the one back on top, or their list from it; the one's × closing its tab.
+// Made only while one is, not on 远程's page (which lists them first), nor while ⌘K's search or the safe mode's wait is
+// over all.
+
+///|
+/// The strip in `v` (narrow_shell's, before its pages).
+fn active_strip_node(v : view::View, src : sfbase::Source) -> Unit {
+  let up = fn() {
+    match sfbase::workspace_in_view(src).0 {
+      // (the new 远程's alone: 实验性功能's remoteWorkspace)
+      Some(w) =>
+      sfbase::remote_workspace_on(src) &&
+      !sfpages::remote_strip_rows(src).is_empty() &&
+      !sfpages::search_over_on() &&
+      !(sfbase::app.nav.top() == .Home && settings::lock_waiting(sfbase::settings_core(src, w), w.id)) &&
+      sfbase::app.nav.top() != .Place("remote")
+      Option::None => false
+    }
+  }
+  v.reacts(up, fn(on) { sfbase::active_strip_said(on) })
+  v.owns(fn() { sfbase::active_strip_said(false) }) |> ignore
+  let rows = fn() { sfpages::remote_strip_rows(src) }
+  v.show(up, fn(s) {
+    let shown : signals::Ref[Int] = signals::ref_new(0)
+    let t = fn() { sf::theme() }
+    s
+    .shrink(.Is(0.0), loc="src/sfapp/active_strip.pion@stillfail")
+    .padding(.By(fn() { (active_strip_in, status_top_bare(s.window_w()), active_strip_end, 0.0) }), loc="src/sfapp/active_strip.pion@stillfail")
+    .ground(.By(fn() { sf::over(t().p.bg, sf::alpha(t().p.primary, active_strip_tint)) }), loc="src/sfapp/active_strip.pion@stillfail")
+    |> ignore
+    s.box(fn(line) {
+      line
+      .row(.Is(true), loc="src/sfapp/active_strip.pion@stillfail")
+      .height(.Is(Some(active_strip_h)), loc="src/sfapp/active_strip.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfapp/active_strip.pion@stillfail")
+      |> ignore
+      // (pressed: the one back on top, or the list of them all from the strip)
+      let opener : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+      opener.v = Some(sf::action_box_node(line, fn() { sfpages::remote_live_words(rows) }, fn(_) {
+        if signals::untracked(fn() { rows().length() }) == 1 {
+          sfpages::remote_live_open_one(src, rows)
+          return
+        }
+        let from : sf::Anchor = match opener.v {
+          Some(k) if k.alive() => .Node(k)
+          _ => .Unanchored
+        }
+        sf::panel_nodes(sf::t("web-pages.remote.live.heading"), fn(body, close) {
+          let tips = match sf::panel_tips_of(body) {
+            Some(x) => x
+            Option::None => sf::TipLayer::new(fn() { Option::None })
+          }
+          sfpages::remote_live_list_node(body, src, rows, tips, close)
+          body.reacts(fn() { rows().is_empty() }, at_start=false, fn(none) {
+            if none && shown.v > 0 {
+              sf::close_presented_of(shown.v)
+            }
+          })
+        }, from=from, w=active_strip_list_w, side=.Bottom, hugs=true, gone=fn() { shown.v = 0 })
+        shown.v = sf::last_presented()
+      }, fn(k) {
+        k
+        .row(.Is(true), loc="src/sfapp/active_strip.pion@stillfail")
+        .grow(.Is(1.0), loc="src/sfapp/active_strip.pion@stillfail")
+        .shrink(.Is(1.0), loc="src/sfapp/active_strip.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfapp/active_strip.pion@stillfail")
+        .height(.Is(Some(active_strip_h)), loc="src/sfapp/active_strip.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfapp/active_strip.pion@stillfail")
+        .gap(.Is(active_strip_gap), loc="src/sfapp/active_strip.pion@stillfail")
+        |> ignore
+        sf::icon_node(k, "monitor", active_strip_icon, .By(fn() { if sfpages::remote_live_lit(rows) { t().p.primary } else { t().p.text } }), name_now=fn() { sfpages::remote_live_icon(rows) }, loc="src/sfapp/active_strip.pion@stillfail") |> ignore
+        k.box(fn(n) {
+          n.shrink(.Is(1.0), loc="src/sfapp/active_strip.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/active_strip.pion@stillfail") |> ignore
+          sf::words_node(n, fn() { sfpages::remote_live_words(rows) }, fn() { ui::text_style(size=.Ui, weight=.Medium, color=.Fg, w=.Cut, wrap=false) }, loc="src/sfapp/active_strip.pion@stillfail") |> ignore
+        }, loc="src/sfapp/active_strip.pion@stillfail")
+        |> ignore
+      }, loc="src/sfapp/active_strip.pion@stillfail"),)
+      // (the one's ×, always there: nothing else closes it here)
+      line.show(fn() { rows().length() == 1 }, fn(x) {
+        sf::icon_button_node(x, "close", fn() { sfpages::remote_live_end_label(rows) }, fn() { sfpages::remote_live_end_one(src, rows) }, size=active_strip_h, icon_size=active_strip_icon, loc="src/sfapp/active_strip.pion@stillfail") |> ignore
+      }, loc="src/sfapp/active_strip.pion@stillfail")
+    }, loc="src/sfapp/active_strip.pion@stillfail")
+    |> ignore
+    // (its foot: a hairline over the pages under it)
+    s.box(fn(rule) {
+      rule.height(.Is(Some(1.0)), loc="src/sfapp/active_strip.pion@stillfail").margin(.Is((-active_strip_in, 0.0, -active_strip_end, 0.0)), loc="src/sfapp/active_strip.pion@stillfail").ground(.By(fn() { t().p.line }), loc="src/sfapp/active_strip.pion@stillfail") |> ignore
+    }, loc="src/sfapp/active_strip.pion@stillfail")
+    |> ignore
+    s.owns(fn() {
+      if shown.v > 0 {
+        sf::close_presented_of(shown.v)
+      }
+    })
+    |> ignore
+  }, loc="src/sfapp/active_strip.pion@stillfail")
+}
+
+///|
+/// The strip's line's height (under the status bar's room), its ends' room, its mark's size and the room after it, how
+/// much of the accent tints its ground, and its list's width (a sheet on a phone).
+let active_strip_h : Double = 34.0
+
+///|
+let active_strip_in : Double = 16.0
+
+///|
+let active_strip_end : Double = 8.0
+
+///|
+let active_strip_icon : Double = 16.0
+
+///|
+let active_strip_gap : Double = 8.0
+
+///|
+let active_strip_tint : Double = 0.08
+
+///|
+let active_strip_list_w : Double = 352.0

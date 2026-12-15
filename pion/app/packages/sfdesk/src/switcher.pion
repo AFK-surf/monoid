@@ -225,7 +225,7 @@ fn action_offered(id : String, icon : String, version? : String, station? : Stri
 /// relayed, its station updated: as its keys and its bar's offer them now), the app's newer build or looking for one, the app's (a new
 /// chat, the sidebar, settings, the shortcuts), settings' pages (only found by typing). The core names the keys'
 /// actions and finds what was typed among them (sfdesk/switcher.mbt).
-fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame : Bool) -> Array[sfpages::Offered] {
+pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame : Bool) -> Array[sfpages::Offered] {
   // an action's first keys as shown (as kept on this device: settings' 快捷键)
   let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
   let keys = fn(action : String) { settings::key_label(prefs, action) }
@@ -380,6 +380,11 @@ fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame : Bo
     station: "",
     run: fn() { sfbase::go_place("remote", kept=true) |> ignore },
   })
+  // what is open now (远程's 正在打开), each by its name: remote_live_offered
+  // (the new 远程's alone: 实验性功能's remoteWorkspace)
+  for o in if sfbase::remote_workspace_on(src) { remote_live_offered() } else { [] } {
+    all.push(o)
+  }
   // every workspace of the person's but the one in view, by its name: switched to (the rail's and the list's switch)
   let (_, spaces, _, _) = sfbase::workspace_in_view(src)
   for x in spaces {
@@ -438,4 +443,47 @@ fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame : Bo
     })
   }
   all
+}
+
+///|
+/// What ⌘K offers of what is open now (远程's tabs, its windows of their own showing a station's screen or a
+/// terminal), each by its name, there before anything is typed (after the latest chats) and found by 远程, 正在打开 or
+/// how it stands: its window to the front, its tab shown, the page in view left as it is otherwise; none while nothing
+/// is.
+pub fn remote_live_offered() -> Array[sfpages::Offered] {
+  let out : Array[sfpages::Offered] = []
+  let live_words = sf::t("web-main.rail.remote") + " " + sf::t("web-pages.remote.live.heading")
+  for x in sfbase::open_remote_windows() {
+    let (wid, page) = x
+    let state = if page is sfbase::Page::Screen(at) && at.until_gone { sf::t("web-pages.remote.live.signIn") } else { sf::t("web-pages.remote.live.window") }
+    out.push(sfpages::Offered::{
+      id: "remote.window.\{wid}",
+      group: "global",
+      label: sfbase::remote_page_title(page),
+      words: live_words + " " + state,
+      icon: sfbase::remote_page_icon(page),
+      keys: "",
+      typed: false,
+      version: "",
+      station: "",
+      run: fn() { sfbase::focus_standalone_window(wid) |> ignore },
+    })
+  }
+  // (远程's tabs: shown where 远程 shows them, sfbase's open_page)
+  for i, x in sfbase::remote_space_all() {
+    let page = x.1.page
+    out.push(sfpages::Offered::{
+      id: "remote.tab.\{i}",
+      group: "global",
+      label: sfbase::remote_page_title(page),
+      words: live_words + " " + sf::t("web-pages.remote.arc.tab"),
+      icon: sfbase::remote_page_icon(page),
+      keys: "",
+      typed: false,
+      version: "",
+      station: "",
+      run: fn() { sfbase::open_page(page) },
+    })
+  }
+  out
 }

@@ -170,11 +170,12 @@ pub fn place_bare(place : String) -> Bool {
 }
 
 ///|
-/// Whether the place is drawn with no sidebar of its own now: place_bare's, and 看板 off the tape (大屏: the sidebar
+/// Whether the place is drawn with no sidebar of its own now: place_bare's, 看板 off the tape (大屏: the sidebar
 /// closed to its bar, the board the pane's whole; on the tape the board is the page's panel's, the chats' list beside
-/// it as ever).
+/// it as ever), and 远程 with nothing open (no tab nor window of its own: its launchpad the pane's whole,
+/// sfpages' remote_sidebar_shown).
 pub fn place_bare_now(place : String) -> Bool {
-  place_bare(place) || (place == "board" && !wide.tape.get())
+  place_bare(place) || (place == "board" && !wide.tape.get()) || (place == "remote" && sfbase::remote_workspace_on_now() && !sfpages::remote_sidebar_shown())
 }
 
 ///|

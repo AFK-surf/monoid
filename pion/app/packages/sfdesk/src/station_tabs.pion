@@ -67,25 +67,6 @@ fn station_files_scope(r : sfbase::ChatRef, station : String) -> String {
 }
 
 ///|
-/// Route `Screen` or `Terminal` into the `Place("remote")` multi-tab workbench when `Place("remote")` is active.
-pub fn remote_page_in_workbench(src : sfbase::Source, p : sfbase::Page) -> Bool {
-  guard sfbase::workspace_in_view(src).0 is Some(w) else { return false }
-  match p {
-    sfbase::Page::Screen(at) => {
-      sfbase::remote_tab_open(src, w.id, .Screen(at)) |> ignore
-      show_page()
-      true
-    }
-    sfbase::Page::Terminal(at) => {
-      sfbase::remote_tab_open(src, w.id, .Terminal(at)) |> ignore
-      show_page()
-      true
-    }
-    _ => false
-  }
-}
-
-///|
 pub fn station_page_beside(src : sfbase::Source, r : sfbase::ChatRef, p : sfbase::Page) -> Bool {
   let tab = match p {
     sfbase::Page::Screen(at) => {
@@ -220,3 +201,23 @@ fn station_tab_page(r : sfbase::ChatRef, tab : String) -> Option[sfbase::Page] {
 
 ///|
 // moved to 00_init_order.pion: panel_terminal_pages
+
+///|
+/// Route `Screen` or `Terminal` into the `Place("remote")` multi-tab workbench when `Place("remote")` is active (实验性功能's
+/// remoteWorkspace off: its workbench as it was).
+pub fn remote_page_in_workbench(src : sfbase::Source, p : sfbase::Page) -> Bool {
+  guard sfbase::workspace_in_view(src).0 is Some(w) else { return false }
+  match p {
+    sfbase::Page::Screen(at) => {
+      sfbase::remote_tab_open(src, w.id, .Screen(at)) |> ignore
+      show_page()
+      true
+    }
+    sfbase::Page::Terminal(at) => {
+      sfbase::remote_tab_open(src, w.id, .Terminal(at)) |> ignore
+      show_page()
+      true
+    }
+    _ => false
+  }
+}

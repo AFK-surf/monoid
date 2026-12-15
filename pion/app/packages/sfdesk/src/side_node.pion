@@ -106,8 +106,7 @@ fn side_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
           "files" => files_side_node(s, src, tips, at)
           "stations" => stations_side_node(s, src, tips, at)
           "profiles" => profiles_side_node(s, src, tips, at)
-          // (远程's: its band over the remote list, made as the chats' sidebar is)
-          // (远程's: its band over the remote list, made as the chats' sidebar is)
+          // (远程's: its workspace's tabs, as a browser's sidebar holds them)
           "remote" => remote_side_node(s, src, tips, at, ground?=ground)
           // (待处理's list: attention_side_node.pion)
           "attention" => attention_side_node(s, src, tips, at)
@@ -737,10 +736,9 @@ fn filter_glass_rows(shown : String) -> Array[(String, String, Bool, String, Boo
 }
 
 ///|
-/// 远程's sidebar (lists_side_node's makings) in node `s` as wide as the sidebar, where `at` says the block has it: the
-/// remote list (sfpages' remote_list_node: each station under its heading, its ＋ there making a new view on it, its rows
-/// opening tabs of the workbench beside it) under the sidebar's top row (remote_band_node). No row of its own over the
-/// list: a new terminal or browser tab is its station's heading's ＋ (左子健, 2026-11-16).
+/// 远程's sidebar (lists_side_node's makings) in node `s` as wide as the sidebar, where `at` says the block has it: its
+/// workspace's tabs as a browser's sidebar holds them (sfpages' remote_arc_list_node: 新建或搜索, 已固定, 今日打开 and
+/// 清理, the windows of their own, 所有机器与会话 at its foot) under the sidebar's top row (remote_band_node).
 fn remote_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () -> SideAt, ground? : () -> Int64) -> Unit {
   let list_at = side_list_at(signals::untracked(at))
   let ws = fn() { collections::opt_map_or(sfbase::workspace_in_view(src).0, "", fn(w) { w.id }) }
@@ -782,7 +780,22 @@ fn remote_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, a
       }
     }), loc="src/sfdesk/side_node.pion@stillfail")
     |> ignore
-    sfpages::remote_list_node(list, src, ws, list_at, tips, top=remote_top, foot=fn() { side_foot_inset(at().bar) }, on_pick=show_page)
+    // (新建或搜索 where 新建对话 stands over the chats' lists: on the window's buttons' line, as a band's row is high)
+    let find_top = fn() {
+      let b = side_band_at(at(), true)
+      b.brand + band_new_top + (if b.tape { band_new_tape_over(at=b) } else { 0.0 })
+    }
+    // (the new 远程's tabs where 实验性功能's remoteWorkspace is on, else each station under its heading, its rows opening
+    // tabs of the workbench beside it, as it was)
+    list.pick(at_once=true, fn() { sfbase::remote_workspace_on(src) }, fn(b, on) {
+      // (over all of the list's room as the list is, so what changes in it is laid out within it alone)
+      b.over(.Is(true), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+      if on {
+        sfpages::remote_arc_list_node(b, src, ws, list_at, tips, top=find_top, foot=fn() { side_foot_inset(at().bar) }, on_pick=show_page)
+      } else {
+        sfpages::remote_list_node(b, src, ws, list_at, tips, top=remote_top, foot=fn() { side_foot_inset(at().bar) }, on_pick=show_page)
+      }
+    }, loc="src/sfdesk/side_node.pion@stillfail")
   }, loc="src/sfdesk/side_node.pion@stillfail")
   |> ignore
   s.box(fn(o) {

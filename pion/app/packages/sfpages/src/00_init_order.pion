@@ -7391,6 +7391,8 @@ let init_remote_node : Unit = {
     remote_agent_station.clear()
     remote_agent_last.clear()
   })
+  // (the new 远程 turned off: its panel closed, 一键整理's plan and a carry put away)
+  sfbase::remote_workspace_off_hook.v = remote_workspace_transient_reset
 }
 
 // origin: remote_node.mbt:1343:1:32:32
@@ -19189,3 +19191,12 @@ let ws_pin_icon : Double = 14.0
 let init_untracked_read_known : Unit = {
   view::untracked_read_known([("", 1), ("stillfail/src/sfapp/bar_node.pion", 1), ("stillfail/src/sfapp/settings/devices.pion", 1), ("stillfail/src/sfapp/settings/run_more.pion", 1), ("stillfail/src/sfapp/settings/station_add.pion", 1), ("stillfail/src/sfapp/settings/station_mark.pion", 1), ("stillfail/src/sfapp/settings/vault_ask_node.pion", 1), ("stillfail/src/sfapp/share.pion", 1), ("stillfail/src/sfbase/viewer_tree.pion", 1), ("stillfail/src/sfbase/viz_chart_node.pion", 1), ("stillfail/src/sfbase/viz_page.pion", 1), ("stillfail/src/sfbase/workspace_row_node.pion", 1), ("stillfail/src/sfdesk/history.mbt", 1), ("stillfail/src/sfdesk/settings_frame.pion", 1), ("stillfail/src/sfdesk/switcher.pion", 1), ("stillfail/src/sfpages/accounts.pion", 1), ("stillfail/src/sfpages/drive_dialogs.pion", 1), ("stillfail/src/sfpages/drive_pane_node.pion", 1), ("stillfail/src/sfpages/drive_row_node.pion", 1), ("stillfail/src/sfpages/files_go_node.pion", 1), ("stillfail/src/sfpages/files_places_node.pion", 1), ("stillfail/src/sfpages/folder_node.pion", 1), ("stillfail/src/sfpages/font_setting.pion", 1), ("stillfail/src/sfpages/history_steps_node.mbt", 1), ("stillfail/src/sfpages/landing_node.pion", 1), ("stillfail/src/sfpages/lock_wait_node.pion", 1), ("stillfail/src/sfpages/memory_edit.pion", 1), ("stillfail/src/sfpages/message_cards_node.pion", 1), ("stillfail/src/sfpages/message_decision_node.pion", 1), ("stillfail/src/sfpages/message_notice_node.pion", 1), ("stillfail/src/sfpages/message_signin_node.pion", 1), ("stillfail/src/sfpages/message_viz_node.pion", 1), ("stillfail/src/sfpages/model_triple.pion", 1), ("stillfail/src/sfpages/relay.pion", 1), ("stillfail/src/sfpages/screen_debug.pion", 1), ("stillfail/src/sfpages/screen_debug_node.pion", 1), ("stillfail/src/sfpages/screen_fill.pion", 1), ("stillfail/src/sfpages/screen_view.pion", 1), ("stillfail/src/sfpages/search.pion", 1), ("stillfail/src/sfpages/service_marks_node.pion", 1), ("stillfail/src/sfpages/share_looks.pion", 1), ("stillfail/src/sfpages/share_pen.pion", 1), ("stillfail/src/sfpages/sidebar.pion", 1), ("stillfail/src/sfpages/sidebar_node.mbt", 2), ("stillfail/src/sfpages/slack_app.pion", 1), ("stillfail/src/sfpages/station_mcp_node.pion", 1), ("stillfail/src/sfpages/station_retire_node.pion", 1), ("stillfail/src/sfpages/terminal_view_node.pion", 1), ("stillfail/src/sfpages/things.pion", 1), ("stillfail/src/sfpages/usage_node.pion", 1), ("stillfail/src/sfpages/workspace.pion", 1), ("stillfail/src/sfpages/workspace_page.pion", 1)])
 }
+
+// monoid-process-global: what one hand carries in 远程's sidebar (remote_folders_node.pion), there being one pointer, and the window it carries it in; the places it can go and what scrolls each sidebar, keyed by the window each is in, each its own node's while it lives
+let rdrag : RDrag = RDrag::{ what: signals::signal(Option::None), win: signals::signal(0, same=fn(a, b) { a == b }), at: signals::signal((0.0, 0.0)), over: signals::signal("", same=fn(a, b) { a == b }), targets: collections::ordered_map_new(), scrolls: collections::ordered_map_new() }
+
+// monoid-process-global: where the rows 一键整理 moves stood as it was applied, by the window and the key of the row each becomes (remote_folders_node.pion rflip_from), taken as that row is made
+let rflip : collections::OrderedMap[String, (Double, Double)] = collections::ordered_map_new()
+
+// monoid-process-global: 远程's sidebar's rows that glide as 一键整理 moves them, by the window each is in and key, each its own node's while it lives (remote_folders_node.pion rflip_node)
+let rrows : collections::OrderedMap[String, view::View] = collections::ordered_map_new()

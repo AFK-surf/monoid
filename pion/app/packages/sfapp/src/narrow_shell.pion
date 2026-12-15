@@ -123,6 +123,9 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
   })
   |> ignore
   sfbase::configure_narrow_kept_left()
+  // 远程's tabs not on top (sfbase's remote_space): a strip over the pages, in the flow, never over them
+  // (active_strip.pion)
+  active_strip_node(v, src)
   ui::nav_view(v, sfbase::app.nav, fn(_c, _page) { }, bg=fn() { sf::theme().p.bg }, ready=fn(page) {
     match sfbase::workspace_in_view(src).0 {
       Some(w) => page_ready(src, w, page)
@@ -825,7 +828,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     // a station's terminal: the whole window, its bar under the status bar (terminal_node)
     sfbase::Page::Terminal(at) =>
     made("terminal/" + at.station + "/" + at.terminal, fn(p, core, _here, frame, _stint, _acts) {
-      sfpages::terminal_pane_node(p, src, at, back=fn() { frame().back.unwrap_or(sf::t("common.back")) }, on_back=core.pop, top=fn() { frame().top }, on_switch_page=fn(next) { sfbase::app.nav.replace(next) })
+      sfpages::terminal_pane_node(p, src, at, back=fn() { frame().back.unwrap_or(sf::t("common.back")) }, on_back=core.pop, top=fn() { frame().top }, on_resolved=fn(real_id, real_cwd) { terminal_named(at, real_id, real_cwd) }, on_switch_page=fn(next) { sfbase::app.nav.replace(next) })
     })
     // a page of the open web: the whole window, its one bar at the foot (sfpages' web_page_node)
     .WebPage(at) =>
@@ -840,8 +843,16 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
       }
     })
     sfbase::Page::Place("remote") =>
-    made("place/remote", fn(p, _core, here, frame, stint, _acts) {
-      sfpages::remote_page_node(p, src, fn() { here().workspace }, frame=frame, stint=stint)
+    made("place/remote", fn(p, core, here, frame, stint, _acts) {
+      // (实验性功能's remoteWorkspace off: its page as it was, each station's views under it)
+      p.pick(at_once=true, fn() { sfbase::remote_workspace_on(src) }, fn(b, on) {
+        b.grow(.Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
+        if on {
+          sfpages::remote_hub_node(b, src, fn() { here().workspace }, on_back=core.pop, frame=frame)
+        } else {
+          sfpages::remote_page_node(b, src, fn() { here().workspace }, frame=frame, stint=stint)
+        }
+      }, loc="src/sfapp/narrow_shell.pion@stillfail")
     })
     // (by its station: another station's another page, not this one become it)
     // (by its station: another station's another page, not this one become it)

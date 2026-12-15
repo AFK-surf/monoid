@@ -1373,6 +1373,7 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
     }
     "station" => settings::station_said(wholes(), settings::text(Some(codec::Json::Object(params)), "station"), "")
     "terminals" => Some(fixture_terminals(settings::text(Some(codec::Json::Object(params)), "station"), f.mode))
+    "wsRecords" => Some(fix_records_topic(params))
     "stationUpdates" => Some(fixture_station_updates(f, wholes()))
     "stationPart" => {
       let p = Some(codec::Json::Object(params))
@@ -2466,9 +2467,20 @@ fn fixture_experimental_of(mode : String) -> collections::OrderedMap[String, Boo
   } else if mode == "triage-place" || mode == "triage-phase2" || mode == "triage-linear" || mode == "home-foot-inbox" {
     // (home-foot-inbox: home-foot's list and its foot's station down, with 收件箱 on)
     ({ let pairs : Array[(String, Bool)] = [("inbox", true)]; collections::ordered_map_from_array(pairs) })
+  } else if remote_workspace_mode(mode) {
+    // (the new 远程's modes: its switch on)
+    ({ let pairs : Array[(String, Bool)] = [("remoteWorkspace", true)]; collections::ordered_map_from_array(pairs) })
   } else {
     collections::ordered_map_new()
   }
+}
+
+///|
+/// Whether the fixture's `mode` shows the new 远程 (实验性功能's remoteWorkspace on): its workspace of tabs, its
+/// folders, its machines' lists (place-remote-ws: place-remote's, the switch on), what is open now kept going (its
+/// foot's line, a phone's strip); place-remote and place-remote-tabs are 远程 as it was.
+fn remote_workspace_mode(mode : String) -> Bool {
+  mode.starts_with("place-remote-ws") || mode.starts_with("place-remote-arc") || mode.starts_with("place-remote-folded") || mode.starts_with("place-remote-folders") || mode.starts_with("place-remote-organize") || mode.starts_with("place-remote-20") || mode.starts_with("place-remote-kept") || mode.starts_with("place-remote-pill") || mode.starts_with("place-remote-live") || mode.starts_with("place-remote-home")
 }
 
 ///|
@@ -2674,6 +2686,7 @@ fn made_fixture(mode : String) -> Fixture {
 /// A source of made-up chats (see the top of this file for `mode`).
 pub fn fixture(mode : String) -> sfbase::Source {
   fixture_answers.clear()
+  fix_records_seed(mode)
   paged_days.v = Option::None
   board_started_rows.clear()
   // the board shown and its drafts, as the prefs keep them (but board-list: the same chats as Home's list)
@@ -2878,6 +2891,13 @@ pub fn fixture(mode : String) -> sfbase::Source {
         }
         done(Ok(codec::Json::Null))
         return
+      }
+      match fix_records_call(f, name, params) {
+        Some(r) => {
+          done(r)
+          return
+        }
+        Option::None => ()
       }
       match fixture_board_call(f, name, params) {
         Some(r) => {

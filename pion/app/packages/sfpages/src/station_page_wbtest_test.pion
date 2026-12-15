@@ -2393,6 +2393,8 @@ test "remote_node guards close and browser open while screens/terminals are reta
     title: "proj",
     under: "/work/proj",
     agent: false,
+    lit: false,
+    mine: false,
     closable: true,
     cwd: "/work/proj",
     watch: false,
@@ -2407,6 +2409,8 @@ test "remote_node guards close and browser open while screens/terminals are reta
     title: "Docs",
     under: "",
     agent: false,
+    lit: false,
+    mine: false,
     closable: true,
     cwd: "",
     watch: false,
@@ -2451,7 +2455,7 @@ test "remote_node and station_peek reject unconfirmed empty (0/None), retained (
   if remote_can_term(src, "ws1/st1") { panic("assertion failed at station_page_wbtest.mbt:2155: expected false") }
   if remote_can_browse(src, "ws1/st1") { panic("assertion failed at station_page_wbtest.mbt:2156: expected false") }
   remote_open_station_browser_tab(src, "ws1", "ws1/st1")
-  remote_new_browser_view(src, "ws1", .Side, "ws1/st1")
+  remote_new_browser_view_workbench(src, "ws1", .Side, "ws1/st1")
   settings::open_station_browser(core, "ws1/st1")
   if !(calls.length() == 0) { panic("assert_eq failed at station_page_wbtest.mbt:2160") }
 
@@ -2463,7 +2467,7 @@ test "remote_node and station_peek reject unconfirmed empty (0/None), retained (
   if remote_can_term(src, "ws1/st1") { panic("assertion failed at station_page_wbtest.mbt:2167: expected false") }
   if remote_can_browse(src, "ws1/st1") { panic("assertion failed at station_page_wbtest.mbt:2168: expected false") }
   remote_open_station_browser_tab(src, "ws1", "ws1/st1")
-  remote_new_browser_view(src, "ws1", .Side, "ws1/st1")
+  remote_new_browser_view_workbench(src, "ws1", .Side, "ws1/st1")
   settings::open_station_browser(core, "ws1/st1")
   if !(calls.length() == 0) { panic("assert_eq failed at station_page_wbtest.mbt:2172") }
 
@@ -2543,6 +2547,8 @@ test "remote_row_close re-verifies live target existence and capability at invoc
     title: "proj",
     under: "/work/proj",
     agent: false,
+    lit: false,
+    mine: false,
     closable: true,
     cwd: "/work/proj",
     watch: false,
@@ -2557,6 +2563,8 @@ test "remote_row_close re-verifies live target existence and capability at invoc
     title: "Docs",
     under: "",
     agent: false,
+    lit: false,
+    mine: false,
     closable: true,
     cwd: "",
     watch: false,

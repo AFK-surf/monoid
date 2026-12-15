@@ -60,7 +60,7 @@ fn tape_page_pane(v : view::View, src : sfbase::Source) -> Unit {
     })
     sfbase::configure_wide_kept_left_limits(src)
     ui::nav_flat_view(panel, sfbase::app.nav, fn(_c, _p) { }, fn(p) { (tape_goes.ready)(p) }, tape_goes.most, bg=fn() { if shown_keys.get().length() > 1 { page_ground() } else { 0L } }, head=fn(b, k, made) {
-      // (and Home / Remote workbench, which draw their own top bar)
+      // (and Home and 远程, which draw their own top bar: 远程's tabs theirs, its launchpad its title)
       let own_bar = signals::untracked(fn() {
         sfbase::app.nav.page_of(k) is Some((p, _)) && (sfbase::chat_page_is(p) || p is sfbase::Page::Home || p == .Place("remote"))
       })
@@ -82,7 +82,8 @@ fn tape_page_pane(v : view::View, src : sfbase::Source) -> Unit {
       let page_right = tape_x_at(r, t) + tape_col_at(t) + tape_page_at(t)
       page_right > r.tw - sf::window_in + 0.5
     }, fn(veil) {
-      let is_remote = fn() { sfbase::app.nav.top() == .Place("remote") }
+      // (远程's workbench (实验性功能's remoteWorkspace off) on its own ground, a point short of its bar's line)
+      let is_remote = fn() { sfbase::app.nav.top() == .Place("remote") && !sfbase::remote_workspace_on(src) }
       veil
       .over(.Is(true), loc="src/sfdesk/tape_page.pion@stillfail")
       .ground(.By(fn() { if is_remote() { sf::theme().p.bg } else { page_ground() } }), loc="src/sfdesk/tape_page.pion@stillfail")
@@ -378,6 +379,8 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       context_node(p)
       stations_place_node(p, src, core, here, stint, fn() { tape_made_frame }, width, said=told, tips=tips)
     })
+    // (远程: its canvas beside its sidebar of tabs, the launchpad (remote_hub_node, named by the tape's bar) while none
+    // is shown, its tabs' bars their panel's top row, as main's workbench's were: tape_remote_radii)
     sfbase::Page::Place("remote") =>
     Some(("place/remote", fn(v, _page, _under, _stint, k) {
       v.switch_by(fn() {
@@ -388,7 +391,9 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
         sfbase::record_entry_identity(k, wid)
         context_node(p)
         p.lends(sf::pane_lent, true) |> ignore
-        sfpages::remote_workbench_node(p, src, fn() { collections::opt_map_or(sfbase::workspace_in_view(src).0, wid, fn(w) { w.id }) }, tips, bar_ends=sf::BarEnds::{
+        let ws = fn() { collections::opt_map_or(sfbase::workspace_in_view(src).0, wid, fn(w) { w.id }) }
+        let told = fn(s : sf::PageSaid) { tape_bar_of(k).page_said.set(Some(s)) }
+        let bar_ends = sf::BarEnds::{
           start: fn() { sf::dmax(12.0, tape_remote_radii()[0]) },
           end: fn() {
             let base_end = tape_files_ends().1
@@ -398,17 +403,29 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
             sf::dmax(base_end, sf::window_keys_room_tape(roots=ui::tree_corner_roots_now()) - sf::window_in + bar_in)
           },
           over: sf::tape_bar_over,
-        }, foot_pad=fn() {
+        }
+        let foot_pad = fn() {
           if sf::soft_keyboard() {
             let r = tape_remote_radii()
             sf::dmax(0.0, sf::dmax(r[2], r[3]) - tape_remote_foot_in)
           } else {
             0.0
           }
-        }, width=width, shown=pane_shows(k), keep_screen=fn(st, sc) {
-          side_screen_shown(src, st, sc) ||
-          (sfbase::app.nav.top() is sfbase::Page::Screen(top) && top.station == st && top.screen == sc)
-        })
+        }
+        // (实验性功能's remoteWorkspace off: its workbench beside the stations' list, as it was)
+        p.pick(at_once=true, fn() { sfbase::remote_workspace_on(src) }, fn(b, on) {
+          b.grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
+          if on {
+            sfpages::remote_arc_canvas_node(b, src, ws, tips, fn(c) {
+              sfpages::remote_hub_node(c, src, ws, on_back=fn() { sfbase::go_back() |> ignore }, frame=fn() { tape_remote_frame() }, said=told, width=width, tips=tips, live_listed=false)
+            }, bar_ends=bar_ends, foot_pad=foot_pad, width=width, shown=pane_shows(k))
+          } else {
+            sfpages::remote_workbench_node(b, src, ws, tips, bar_ends=bar_ends, foot_pad=foot_pad, width=width, shown=pane_shows(k), keep_screen=fn(st, sc) {
+              side_screen_shown(src, st, sc) ||
+              (sfbase::app.nav.top() is sfbase::Page::Screen(top) && top.station == st && top.screen == sc)
+            })
+          }
+        }, loc="src/sfdesk/tape_page.pion@stillfail")
       }, loc="src/sfdesk/tape_page.pion@stillfail")
     }),)
     // (a place of the rail's whose page is one of those: that page as the settings open it, at the stack's root, made
@@ -895,15 +912,23 @@ fn tape_files_ends() -> (Double, Double, Double) {
 }
 
 ///|
-/// What a screen's row of actions at its foot keeps under them (sfpages' screen_foot, pb=S2).
-// kept across runs: a value (no field of it changes)
+/// What a tab's screen's row of actions at its foot keeps under them in 远程 on the tape (sfpages' screen_foot, pb=S2).
 // moved to 00_init_order.pion: tape_remote_foot_in
 
 ///|
-/// The radii of the page's panel on the tape as 远程's workbench stands in it (as tape_chat_bar_ends tells a chat's bar
+/// The radii of the page's panel on the tape as 远程's canvas stands in it (as tape_chat_bar_ends tells a chat's bar
 /// them): top left, top right, bottom right, bottom left.
 fn tape_remote_radii() -> FixedArray[Double] {
   let side = tape_shown_side()
   let under = if side is Option::None { tape_room_now().under } else { 0.0 }
   sf::corner_radii(beside_column(tape_pane_corners(TapePane::Page, side is Some(_)), under))
+}
+
+///|
+/// 远程's launchpad's frame on the tape: its own title at its top (the tape's bar is not over it: own_bar's), under the
+/// row the panel's top keeps.
+fn tape_remote_frame() -> sf::PageFrame {
+  // (clear of the window's own buttons where they are the app's, as a rail place's own title is on the pane)
+  let keys = if ui::window_keys_own_now() { sf::window_keys_band } else { 0.0 }
+  sf::PageFrame::{ back: Option::None, top: sf::tape_bar_over() + keys, foot: 0.0, named: false }
 }
