@@ -513,6 +513,13 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
           vw.bytes.get() |> ignore
           vw.picture_flat()
         }
+        let waits = fn() {
+          guard flat() && vw.marks_rect_on(p) is Some(_) else { return false }
+          match vw.picture_shown(src) {
+            Some((k, stand, _)) => !p.image_ready(k, 0.0) && (stand == "" || !p.image_ready(stand, 0.0))
+            Option::None => true
+          }
+        }
         p
         .over(.Is(true), loc="src/sfbase/viewer_tree.pion@stillfail")
         .offset(.By(fn() {
@@ -530,12 +537,25 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
             _ => Option::None
           }
         }), loc="src/sfbase/viewer_tree.pion@stillfail")
+        // (nothing of it decoded yet, neither it nor what stands in for it: what its thumbnail shows in the chat meanwhile,
+        // the neutral ground laid over the chat's page (message_image_node's), one whole colour, so what flies and lands
+        // is what left the chat, never a hole, cut to the corners it flies with; gone the moment anything of it can be
+        // drawn, so no picture with clear parts shows it)
+        .ground(.By(fn() {
+          if waits() {
+            let th = ui::tree_theme()
+            sf::over(th.color(.Bg), th.color(.Neutral))
+          } else {
+            0L
+          }
+        }), loc="src/sfbase/viewer_tree.pion@stillfail")
         // (the end of its flight that moves, by the id of the thumbnail it shows (Viewer::thumb_id, the one it is on as
         // it steps): flown from that thumbnail where the chat shows it as a node that stays, back to it as it closes,
         // out from under the chat's bar or composer first where they cover it, that thumbnail drawn nowhere meanwhile
         // (View::shared's `stays`); none such, it comes and goes as it would; made again for another tier of the
-        // window, there at once (`with_stays`))
-        .shared(.By(fn() { vw.thumb_id() }), motion::flight_by(sf::comma_preview_flight()), with_stays=true, route=route, told=fn(start, end, along) {
+        // window, there at once (`with_stays`)); where it is not yet known, none: nothing flown from or to a point, the
+        // thumbnail left as it is
+        .shared(.By(fn() { if vw.marks_rect_on(p) is Some(_) { vw.thumb_id() } else { "" } }), motion::flight_by(sf::comma_preview_flight()), with_stays=true, route=route, told=fn(start, end, along) {
           vw.tree_way_told(start, end, grown_of(vw.tree_back.untracked(), along))
         }, loc="src/sfbase/viewer_tree.pion@stillfail")
         |> ignore

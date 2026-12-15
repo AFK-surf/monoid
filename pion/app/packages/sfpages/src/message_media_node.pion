@@ -62,6 +62,16 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
   let thumb = fn() {
     sfbase::thumb_place(station() + "/" + owner() + "/" + a().path, station(), (place.session)(), at())
   }
+  // (its picture the one the preview shows, or flies back here)
+  let previewed = fn() {
+    let of = fn(v : Option[sfbase::Viewer]) {
+      match v {
+        Some(v) => v.thumb_id() == thumb()
+        Option::None => false
+      }
+    }
+    of(sfbase::viewer.get()) || of(sfbase::pv_leaving.get())
+  }
   // (the picture's share of the box: all of it, or a letterboxed one's own proportions in its middle; and the box at
   // its largest, as its data says it, what it is decoded for and its likeness made of whatever width it is given)
   let share = fn() { picture_share(resolved_a(), image_least, min_side=image_min_side) }
@@ -131,6 +141,11 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
       } else {
         base
       }
+      // (asked of its station, or here and not decoded yet, while the preview shows it or flies it back: the chat's page
+      // under what stands in for it, its own, the ground that flight sets out from and comes back to (the preview's as
+      // it waits, viewer_tree's), what it passes over on its way never seen through it)
+      let waits = asked() || (key() != "" && key() != "!" && !ui::image_any_ready(key()))
+      let base = if waits && previewed() { base.then(ui::css("bg=Bg")) } else { base }
       base
       .then(ui::style(w=.Fixed(w()), h=.Fixed(h())))
       .then(frame_corner_node(corner))
@@ -285,6 +300,9 @@ fn image_coming_node(parent : view::View, src : sfbase::Source, place : MessageF
       media_coming_room_style(corner, h)
     }, loc="src/sfpages/message_media_node.pion@stillfail")
     room.show(at_once=true, fn() { shown.get() && which() != 0 }, fn(pill) {
+      // (a mark over the picture, as a film's capsule is: where the picture flies (View::shared), carried at its own
+      // size by its corner, gone halfway: View::flight_mark)
+      pill.flight_mark(loc="src/sfpages/message_media_node.pion@stillfail") |> ignore
       let mode = fn() {
         match how_far() {
           Some((_, Some(_))) => 2

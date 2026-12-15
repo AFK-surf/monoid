@@ -5,6 +5,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "sfpages"
 import "ui"
 
 // What comes and goes as a chat's film opens out of its thumbnail and closes back into it: nothing on the
@@ -270,4 +271,139 @@ test "a picture at rest over the chat taken down by a finger: the chat under it 
   if !(n1 >= chat_n && g1 >= chat_glass) { panic("pulled down: \{n1} instances, \{g1} glass; the chat's \{chat_n}, \{chat_glass}") }
   t.touch(3, cx, cy + 60.0)
   t.run_for(ui::move_most_ms + sf::dur_ms)
+}
+
+///|
+/// A chat's picture alone on a phone's page (`w` by `h` as its message says it, 0: not said; no ThumbHash), asked of
+/// its station and never come: neither its thumbnail nor its whole picture is ever answered, its pill out by then.
+fn coming_picture_in_chat(w : Double, h : Double) -> ui::Tester {
+  new_run()
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{ ..base, file: fn(_, _, _) { "" }, read_going: fn(call, params, heard, done) {
+    if call != "station.file" {
+      (base.read_going)(call, params, heard, done)
+    }
+  } }
+  let a : sfbase::Attachment = sfbase::Attachment::{ name: "界面草图.png", path: "uploads/fx/界面草图.png", size: 18000.0, width: w, height: h, thumbhash: "", owner: "s-c1", upload: "", duration: 0.0, frames: 0, held: false }
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(v) {
+      v.grow(.Is(1.0), loc="src/sfapp/viewer_flight_wbtest_test.pion:1@stillfail") |> ignore
+      v.box(fn(col) {
+        col.over(.Is(true), loc="src/sfapp/viewer_flight_wbtest_test.pion:2@stillfail").width(.Is(Some(300.0)), loc="src/sfapp/viewer_flight_wbtest_test.pion:3@stillfail").offset(.Is((40.0, 300.0)), loc="src/sfapp/viewer_flight_wbtest_test.pion:4@stillfail") |> ignore
+        sfpages::message_files_of_node(col, src, tips, "ws1/st1", "s-c1", sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_new())), fn() { [a] }, false)
+      }, loc="src/sfapp/viewer_flight_wbtest_test.pion:5@stillfail")
+      |> ignore
+      sfbase::viewer_node(v, src, fn() { v.window() })
+    }, loc="src/sfapp/viewer_flight_wbtest_test.pion:6@stillfail")
+    |> ignore
+  }, w=390.0, h=844.0, platform=2, loc="src/sfapp/viewer_flight_wbtest_test.pion:7@stillfail")
+  t.draw()
+  t.run_for(1000.0)
+  t
+}
+
+///|
+fn rect_said(r : (Double, Double, Double, Double)) -> String {
+  "(\{r.0}, \{r.1}, \{r.2}, \{r.3})"
+}
+
+///|
+/// A plain rectangle drawn in the last frame where `r` is (within a point), not wholly see-through: its colour.
+fn ground_at(t : ui::Tester, r : (Double, Double, Double, Double)) -> Option[Int64] {
+  for d in t.drawn_rects() {
+    if (d.0 - r.0).abs() < 1.0 && (d.1 - r.1).abs() < 1.0 && (d.2 - r.2).abs() < 1.0 && (d.3 - r.3).abs() < 1.0 && (d.4 & 0xFFL) > 0L {
+      return Some(d.4)
+    }
+  }
+  Option::None
+}
+
+///|
+/// The widest capsule of the coming pill's shade (black, its corner half its height) drawn in the last frame; 0 none.
+fn pill_drawn_w(t : ui::Tester) -> Double {
+  let mut most = 0.0
+  for d in t.drawn_rect_corners() {
+    if (d.4 >> 8) == 0L && (d.4 & 0xFFL) > 0L && d.5.0 >= d.3 / 2.0 - 0.5 && d.3 > 10.0 {
+      most = if d.2 > most { d.2 } else { most }
+    }
+  }
+  most
+}
+
+///|
+test "a picture not come yet, no likeness of it, opened and closed: what stands in for it flies out and back whole, its pill at its own size" {
+  let t = coming_picture_in_chat(1200.0, 800.0)
+  let name = "界面草图.png"
+  let pill_w = pill_drawn_w(t)
+  if !(pill_w > 0.0 && pill_w < 40.0) { panic("its pill over its box before it opens: \{pill_w}") }
+  t.click(.Button, label=sf::t("web-main.file.view", args=[("name", name)]))
+  t.draw()
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  let id = v.thumb_id()
+  // flying out: what stands in for it drawn where it flies, every frame
+  let mut frames = 0
+  while t.flight_of(id) is Some((r, _)) {
+    match ground_at(t, r) {
+      Some(c) => if (c & 0xFFL) != 0xFFL { panic("frame \{frames} out: see-through \{c} at \{rect_said(r)}") }
+      Option::None => panic("frame \{frames} out: nothing drawn where it flies \{rect_said(r)}")
+    }
+    t.frame()
+    frames += 1
+  }
+  if !(frames > 2) { panic("it flew out in \{frames} frames") }
+  // in: still there, where the picture lies (none of it to show yet)
+  t.run_for(ui::move_most_ms)
+  let landed = collections::opt_unwrap(v.marks_rect(t.time()))
+  if !(ground_at(t, landed) is Some(_)) { panic("landed: nothing drawn where its picture is \{rect_said(landed)}") }
+  // closed: from where it lay back to its box, whole (none of the chat under it through it), its pill as it was
+  t.back()
+  t.draw()
+  match t.flight_of(id) {
+    Some((r, _)) => if !((r.2 - landed.2).abs() < 2.0 && (r.3 - landed.3).abs() < 2.0) { panic("it flies back from \{rect_said(r)}, not from where it lay \{rect_said(landed)}") }
+    Option::None => panic("no flight back")
+  }
+  frames = 0
+  while t.flight_of(id) is Some((r, _)) {
+    match ground_at(t, r) {
+      Some(c) => if (c & 0xFFL) != 0xFFL { panic("frame \{frames} back: see-through \{c} at \{rect_said(r)}") }
+      Option::None => panic("frame \{frames} back: nothing drawn where it flies \{rect_said(r)}")
+    }
+    let pw = pill_drawn_w(t)
+    if !(pw < pill_w + 1.0) { panic("frame \{frames} back: its pill drawn \{pw} wide, at rest \{pill_w}") }
+    t.frame()
+    frames += 1
+  }
+  if !(frames > 2) { panic("it flew back in \{frames} frames") }
+}
+
+///|
+test "a picture not come yet whose size its message does not say, opened and closed: nothing flies, from or to the whole window" {
+  let t = coming_picture_in_chat(0.0, 0.0)
+  let name = "界面草图.png"
+  t.click(.Button, label=sf::t("web-main.file.view", args=[("name", name)]))
+  t.draw()
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  let id = v.thumb_id()
+  // (where its picture lies is not known: no place for it to fly to or back from)
+  let none_flies = fn(at : String) {
+    match t.flight_of(id) {
+      Some((r, _)) => panic("\{at}: it flies at \{rect_said(r)}")
+      Option::None => ()
+    }
+  }
+  let end = t.time() + ui::move_most_ms
+  while t.time() < end {
+    none_flies("out at \{t.time()}")
+    t.frame()
+  }
+  t.run_for(ui::move_most_ms)
+  t.back()
+  t.draw()
+  let end = t.time() + ui::move_most_ms
+  while t.time() < end {
+    none_flies("back at \{t.time()}")
+    t.frame()
+  }
 }
