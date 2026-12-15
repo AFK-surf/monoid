@@ -1669,6 +1669,11 @@ test "Comma pill hands one opaque outline to the menu at every frame" {
               owners += 1
               width = d.edge.0
             }
+            if !anchored && ga > 0.0 && progress > 0.001 && progress < 0.999 {
+              for word in pill.tree.drawn() {
+                if word.words == "Copy Link" && pill.tree.drawn_scale(word.id) < 0.999 { intermediate += 1 }
+              }
+            }
             if anchored && ga > 0.0 && progress > 0.001 && progress < 0.999 {
               intermediate += 1
               let target = collections::opt_unwrap(pm.target_label)
@@ -1693,10 +1698,51 @@ test "Comma pill hands one opaque outline to the menu at every frame" {
           break
         }
       }
-      if anchored && intermediate == 0 { panic("dual anchor was never live") }
+      if intermediate == 0 { panic("missing intermediate content motion") }
     }
     set_comma_look(false)
+    t.draw()
+    if anchored && look_drawn(pill).1 != (control_edge_w, panel_edge()) { panic("trigger did not restore the Apple solid edge") }
     set_dark(None)
     ui::set_glass_solid(None)
   }
+}
+
+///|
+test "Comma pill preserves a custom trigger edge without shared anchors" {
+  let open = signals::signal(false)
+  let trigger : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let ink = signals::signal(0x223344FFL)
+  let t = bridge_pill_menu_tester(open, true, comma_pill=fn(k) {
+    trigger.v = Some(k)
+    k.edge(.By(fn() { (0.5, ink.get()) })) |> ignore
+  })
+  let pill = collections::opt_unwrap(trigger.v)
+  for opened in [true, false] {
+    open.set(opened)
+    t.run_for(bridge_test_settle_ms)
+  }
+  ink.set(0x667788FFL)
+  t.draw()
+  if look_drawn(pill).1 != (0.5, ink.untracked()) { panic("the custom trigger edge binding was replaced") }
+  set_comma_look(false)
+  ui::set_glass_solid(None)
+  set_dark(None)
+}
+
+///|
+test "Comma plain menu keeps its ground-first transition" {
+  let open = signals::signal(true)
+  let t = bridge_plain_menu_tester(open, true, comma=true)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let v = collections::opt_unwrap(tree.view_of(tree.drawn()[0].id))
+  if pop_in_ms_for() != 90.0 || pop_out_ms_for() != 70.0 { panic("plain menu duration changed") }
+  for tr in [pop_in_for(v), pop_out_for(v)] {
+    if !tr.ground_first || tr.at(0.0, 0.0).sx != 0.97 { panic("plain menu lost its ground-first scale") }
+  }
+  open.set(false)
+  t.run_for(bridge_test_settle_ms)
+  set_comma_look(false)
+  set_dark(None)
+  ui::set_glass_solid(None)
 }

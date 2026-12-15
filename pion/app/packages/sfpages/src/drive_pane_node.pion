@@ -285,7 +285,7 @@ fn fpane_body_node(parent : view::View, e : sfbase::DvEntry, way : String, open 
             sf::capped_node(x, room, fn(m) {
               m.box(fn(prose) {
                 sf::style_node(prose, fn() { fpane_prose() }, loc="src/sfpages/drive_pane_node.pion@stillfail")
-                sf::markdown_node(prose, fn() { words }, size=fn() { 12.0 }, ink=fn() { sf::theme().p.text }, document=true, loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
+                sf::markdown_node(prose, fn() { words }, chat_agents=fn(h) { sfbase::refs_known_agents(h) }, size=fn() { 12.0 }, ink=fn() { sf::theme().p.text }, document=true, loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
                 if cut {
                   sf::words_node(prose, fn() { sf::t("web-pages.files.previewMore") }, fn() { fpane_more }, loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
                 }

@@ -601,7 +601,7 @@ pub fn ClientCore::new(
   })
   local_outbox.send_reports = Some(reports)
   let chat_move_reads : Map[String, ChatMoveRead] = Map::new()
-  let composers = ComposerManager::new(db)
+  let composers = ComposerManager::new(db, soon=Some(rt))
   local_outbox.on_moved_reply = fn(st : String, session : String) -> Unit { note_chat_move_read(chat_move_reads, st, session) }
   local_outbox.move_draft = fn(origin : String, dest : String, session : String) -> Bool {
     composers.move_draft(origin, dest, session)

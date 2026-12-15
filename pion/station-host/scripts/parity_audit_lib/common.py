@@ -6,7 +6,7 @@ import os
 import re
 from pathlib import Path
 
-_TEXT_CACHE: dict[Path, str] = {}
+_TEXT_CACHE: dict[Path, tuple[int, int, str]] = {}
 
 
 def find_repo_root(explicit: str | None, here: Path) -> Path:
@@ -19,25 +19,41 @@ def find_repo_root(explicit: str | None, here: Path) -> Path:
 
 
 def read_text(path: Path) -> str:
-    t = _TEXT_CACHE.get(path)
-    if t is None:
-        t = path.read_text(encoding="utf-8", errors="replace")
-        _TEXT_CACHE[path] = t
+    p = os.fspath(path)
+    st = os.stat(p)
+    mtime_ns, size = st.st_mtime_ns, st.st_size
+    got = _TEXT_CACHE.get(path)
+    if got is not None and got[0] == mtime_ns and got[1] == size:
+        return got[2]
+    with open(p, "rb") as f:
+        t = f.read().decode("utf-8", "replace")
+    _TEXT_CACHE[path] = (mtime_ns, size, t)
     return t
 
 
 def walk_files(base: Path, exts: tuple[str, ...], skip_dirs: tuple[str, ...] = ()) -> list[Path]:
     """Every file under `base` ending in one of `exts`, directories and files both sorted (byte order), so the result is
     the same on every file system whatever order it lists a directory in."""
-    out: list[Path] = []
     if not base.is_dir():
-        return out
-    for root, dirs, files in os.walk(base):
-        dirs[:] = sorted(d for d in dirs if d not in skip_dirs and not d.startswith("."))
-        for f in sorted(files):
-            if f.endswith(exts):
-                out.append(Path(root) / f)
-    return sorted(out, key=lambda p: p.as_posix())
+        return []
+    skip = frozenset(skip_dirs) if skip_dirs else None
+    out: list[str] = []
+    stack = [os.fspath(base)]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    name = entry.name
+                    if entry.is_dir(follow_symlinks=False):
+                        if not name.startswith(".") and (skip is None or name not in skip):
+                            stack.append(entry.path)
+                    elif name.endswith(exts):
+                        out.append(entry.path)
+        except OSError:
+            continue
+    out.sort()
+    return [Path(p) for p in out]
 
 
 def rel(repo: Path, p: Path) -> str:
@@ -82,12 +98,12 @@ def ts_prod_files(repo: Path, base: str) -> list[Path]:
 # Comment and string aware scanning
 # ---------------------------------------------------------------------------------------------------------------------
 
-_TS_TOKENS = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|`(?:\\.|[^`\\])*`|//[^\n]*|/\*[\s\S]*?\*/|/')
-_PION_TOKENS = re.compile(r'"(?:\\.|[^"\\\n])*"|#\|[^\n]*|//[^\n]*')
+_TS_TOKENS = re.compile(r'"[^"\\\n]*(?:\\.[^"\\\n]*)*"|\'[^\'\\\n]*(?:\\.[^\'\\\n]*)*\'|`[^`\\]*(?:\\.[^`\\]*)*`|//[^\n]*|/\*[\s\S]*?\*/|/')
+_PION_TOKENS = re.compile(r'"[^"\\\n]*(?:\\.[^"\\\n]*)*"|#\|[^\n]*|//[^\n]*')
 _BLANK_CACHE: dict[tuple[str, bool], str] = {}
 
 
-_PION_STR_OR_RAW = re.compile(r'"(?:\\.|[^"\\\n])*"|#\|[^\n]*')
+_PION_STR_OR_RAW = re.compile(r'"[^"\\\n]*(?:\\.[^"\\\n]*)*"|#\|[^\n]*')
 
 
 def blank_pion_multiline_strings(text: str) -> str:
@@ -97,13 +113,17 @@ def blank_pion_multiline_strings(text: str) -> str:
     return _PION_STR_OR_RAW.sub(lambda m: m.group(0) if m.group(0)[0] == '"' else (" " * len(m.group(0))), text)
 
 
+def _blank_str_sub(m: re.Match[str]) -> str:
+    s = m.group(0)
+    return ('"' + " " * (len(s) - 2) + '"') if s[0] == '"' else (" " * len(s))
+
+
 def blank_strings(text: str) -> str:
     """Replace Pion string literals (double-quoted and `#|...` raw strings at any column) with spaces, preserving
     offsets and newlines."""
-    return _PION_STR_OR_RAW.sub(
-        lambda m: ('"' + " " * (len(m.group(0)) - 2) + '"') if m.group(0)[0] == '"' else (" " * len(m.group(0))),
-        text,
-    )
+    if '"' not in text and "#|" not in text:
+        return text
+    return _PION_STR_OR_RAW.sub(_blank_str_sub, text)
 
 
 def _pion_blank(m: re.Match[str]) -> str:
@@ -114,14 +134,14 @@ def _pion_blank(m: re.Match[str]) -> str:
 _BLOCK_COMMENT_NL = re.compile(r"[^\n]")
 _REGEX_CTX_WORD = re.compile(r"([A-Za-z_]+)$")
 _MC_PION = {
-    "{": re.compile(r'[{}]|"(?:\\.|[^"\\])*(?:"|\\?$)', re.S),
-    "(": re.compile(r'[()]|"(?:\\.|[^"\\])*(?:"|\\?$)', re.S),
-    "[": re.compile(r'[\[\]]|"(?:\\.|[^"\\])*(?:"|\\?$)', re.S),
+    "{": re.compile(r'[{}]|"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?$)', re.S),
+    "(": re.compile(r'[()]|"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?$)', re.S),
+    "[": re.compile(r'[\[\]]|"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?$)', re.S),
 }
 _MC_TS = {
-    "{": re.compile(r'''[{}]|/|"(?:\\.|[^"\\])*(?:"|\\?$)|'(?:\\.|[^'\\])*(?:'|\\?$)|`(?:\\.|[^`\\])*(?:`|\\?$)''', re.S),
-    "(": re.compile(r'''[()]|/|"(?:\\.|[^"\\])*(?:"|\\?$)|'(?:\\.|[^'\\])*(?:'|\\?$)|`(?:\\.|[^`\\])*(?:`|\\?$)''', re.S),
-    "[": re.compile(r'''[\[\]]|/|"(?:\\.|[^"\\])*(?:"|\\?$)|'(?:\\.|[^'\\])*(?:'|\\?$)|`(?:\\.|[^`\\])*(?:`|\\?$)''', re.S),
+    "{": re.compile(r'''[{}]|/|"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?$)|'[^'\\]*(?:\\.[^'\\]*)*(?:'|\\?$)|`[^`\\]*(?:\\.[^`\\]*)*(?:`|\\?$)''', re.S),
+    "(": re.compile(r'''[()]|/|"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?$)|'[^'\\]*(?:\\.[^'\\]*)*(?:'|\\?$)|`[^`\\]*(?:\\.[^`\\]*)*(?:`|\\?$)''', re.S),
+    "[": re.compile(r'''[\[\]]|/|"[^"\\]*(?:\\.[^"\\]*)*(?:"|\\?$)|'[^'\\]*(?:\\.[^'\\]*)*(?:'|\\?$)|`[^`\\]*(?:\\.[^`\\]*)*(?:`|\\?$)''', re.S),
 }
 _MC_PAIRS = {"{": "}", "(": ")", "[": "]"}
 

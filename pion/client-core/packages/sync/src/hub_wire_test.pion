@@ -1415,14 +1415,22 @@ test "hub wire refreshes a sleeping roster after reconnect without waking the st
   h.receive = 0L
   h.sh.answer(gone, base_codec::json_obj([("end", base_codec::json_bool(true))]))
   h.drain()
+  // (in the Hub's backoff a passive request dials neither transport: the station as last heard, asleep)
   h.get("/overview", out)
-  hub_must(out.length() == 2 && h.sent.length() == 0 && h.fallback.length() == 0, "the passive request waits for the new roster")
+  hub_must(out.length() == 3 && out[2] is effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")) &&
+    h.opened == 1 && h.sent.length() == 0 && h.fallback.length() == 0, "the passive request in the backoff stays asleep, nothing dialled")
+  h.rt.advance(2000)
+  h.drain()
   h.welcome()
-  hub_must(h.opened == 2 && h.text.length() == 6 && j_str(h.text[4], "type") == "client.stations", "the second socket requests a fresh roster")
+  hub_must(h.opened == 2 && h.text.length() == 6 && j_str(h.text[4], "type") == "client.stations", "the probe's socket requests a fresh roster")
+  for text in h.text {
+    hub_must(j_str(text, "type") != "client.wake", "the station is never woken")
+  }
+  h.get("/overview", out)
   hub_must(h.sent.length() == 1 && h.fallback.length() == 0, "the online roster opens only a Hub stream")
   h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, #|{"status":200,"headers":[]}
     , Bytes::new(0)))
-  hub_must(hub_test_status(out, 2) == 200, "the passive request succeeds after a wake elsewhere")
+  hub_must(hub_test_status(out, 3) == 200, "the passive request succeeds after a wake elsewhere")
   h.stop()
 }
 

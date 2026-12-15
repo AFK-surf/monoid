@@ -525,9 +525,9 @@ test "hub return R7: the socket lost and back hands the stream back once, its ba
   r.h.drain()
   hub_must(!r.station.hub_alive() && r.station.hub_return.is_none(), "the Hub gone: no backoff left, only its coming back hands the stream back")
   hub_must(r.ended.length() == 1, "the stream stays on the P2P link meanwhile")
-  // It comes back (a request dials it).
-  let out : Array[effect::Exit[HttpReply]] = []
-  r.h.get("/again", out)
+  // It comes back (its probe dials it as its backoff runs out: a request never dials a Hub that failed).
+  r.h.rt.advance(2000)
+  r.h.drain()
   r.h.welcome()
   hub_must(r.ended.length() == 2, "the edge hands the stream back")
   hub_must(r.station.hub_return.is_none() && r.station.hub_return_attempt == 0, "nothing armed, the backoff begun anew")

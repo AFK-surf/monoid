@@ -4,6 +4,7 @@ import "hostapi"
 import "settings"
 import "sf"
 import "signals"
+import "text"
 import "ui"
 import "utf16"
 import "view"
@@ -31,6 +32,8 @@ struct RefField {
   paste_watchers : collections::OrderedMap[Int, () -> Unit]
   mut stop_follow : () -> Unit
   mut paste_seq : Int
+  /// what its field follows its references' chats' rows through (refs_follow), none before or once let go of
+  mut src : Option[Source]
 }
 
 ///|
@@ -52,7 +55,22 @@ fn refs_release(f : RefField) -> Unit {
   for stop in collections::ordered_map_values_iter(f.paste_watchers).collect() {
     stop()
   }
+  f.src = Option::None
   f.span_links.clear()
+}
+
+///|
+/// Lets go of the titles draft `key`'s pasted bare links are still looked up for (refs_lookup_bare_links): what is in
+/// its field stays as it is, so the words a send took are not made into `@title` under it.
+pub fn refs_cancel_paste_lookups(key : String) -> Unit {
+  match collections::ordered_map_get_mapkey(ref_fields, key) {
+    Some(f) => {
+      for stop in collections::ordered_map_values_iter(f.paste_watchers).collect() {
+        stop()
+      }
+    }
+    Option::None => ()
+  }
 }
 
 ///|
@@ -72,6 +90,13 @@ pub fn refs_reset() -> Unit {
     refs_release(f)
   }
   ref_fields.clear()
+  ref_agents_known.clear()
+  let read = collections::ordered_map_values_iter(ref_agents_sigs).collect()
+  ref_agents_sigs.clear()
+  for r in read {
+    let (_, sig) = r
+    sig.set(sig.untracked() + 1)
+  }
   paste_bound.set(0)
   paste_bound_asked.v = false
 }
@@ -95,6 +120,7 @@ fn ref_field(key : String) -> RefField {
         paste_watchers: collections::ordered_map_new(),
         stop_follow: fn() { },
         paste_seq: 0,
+        src: Option::None,
       }
       ref_fields.set(key, f)
       f
@@ -322,17 +348,21 @@ fn refs_styles_mapped(f : RefField, text : String, spans : Array[ui::AtomicSpan]
 }
 
 ///|
-/// Attaches mention styling (`Field::sets`), copy serialization (`Field::on_copy`), and closed-menu cleanup to
-/// draft `key`'s field. Zero core RPCs.
-pub fn refs_follow(_src : Source, key : String, input : ui::Field, station_icons~ : Bool = false) -> Unit {
+/// Attaches mention styling (`Field::sets`), each reference's leading marks in place of its `@` (`Field::inlines`,
+/// refs_inlines_by), copy serialization (`Field::on_copy`), and closed-menu cleanup to draft `key`'s field. Its marks
+/// read the rows of the chats its references name through `src` (refs_live_agents): followed only while the field
+/// draws them, let go of with it as it leaves the screen (its draft kept) or the reference goes. Zero parser RPCs.
+pub fn refs_follow(src : Source, key : String, input : ui::Field, station_icons~ : Bool = false) -> Unit {
   let f = ref_field(key)
   f.input = Some(input)
+  f.src = Some(src)
   input.sets(refs_sets_by(key, fn() { sf::alpha(sf::theme().p.subtle, mark_ink_share) }, station_icons~))
+  input.inlines(refs_inlines_by(key))
   input.on_copy(fn(selected, rel_spans) {
     words::serialize_mentions(refs_shown_of(f, selected, rel_spans))
   })
   (f.stop_follow)()
-  f.stop_follow = signals::effect(fn() {
+  let stop_closed = signals::effect(fn() {
     let now = input.text()
     signals::untracked(fn() {
       let closed = f.closed.get()
@@ -341,6 +371,178 @@ pub fn refs_follow(_src : Source, key : String, input : ui::Field, station_icons
       }
     })
   }, loc="src/sfbase/refs.pion@stillfail")
+  f.stop_follow = stop_closed
+}
+
+///|
+/// The key of chat `id` of `station` among what is known of referenced chats' agents.
+fn ref_agents_key(station : String, id : String) -> String {
+  station + "\u{1}" + id
+}
+
+///|
+/// The station and chat `link` names, as the key of what is known of its agents; None for a link to no chat.
+fn ref_agents_key_of(link : String) -> Option[String] {
+  collections::opt_map(words::chat_link_id(link, origin=cloud_origin()), fn(cid) { ref_agents_key(cid.station, cid.id) })
+}
+
+///|
+/// What is known of the agents of chat `k` (ref_agents_key) now: `agents` (maker, runtime), told to what reads it
+/// where it differs.
+fn ref_agents_keep(k : String, agents : Array[(String, String)]) -> Unit {
+  if ref_agents_known_set(k, agents) {
+    ref_agents_notify(k)
+  }
+}
+
+///|
+/// What chat `k`'s row (`chatRow`'s value) says of its agents, taken as what is known of it here: its agents where it
+/// says them, kept; none where it says there is no such row (`null`: gone, or no longer the viewer's), what was known
+/// let go of; nothing (`None`) while it has said nothing yet, what is known kept as it is. What reads chat `k`'s told
+/// only where it changed.
+fn ref_agents_adopt(k : String, value : Option[codec::Json]) -> Option[Array[(String, String)]] {
+  match value {
+    Some(codec::Json::Object(m)) => {
+      let agents = ref_row_agents(codec::Json::Object(m))
+      if ref_agents_known_set(k, agents) {
+        ref_agents_notify(k)
+      }
+      Some(agents)
+    }
+    Some(codec::Json::Null) => {
+      if collections::ordered_map_contains_mapkey(ref_agents_known, k) {
+        ref_agents_known.remove(k)
+        ref_agents_notify(k)
+      }
+      Some([])
+    }
+    _ => Option::None
+  }
+}
+
+///|
+/// Follows what is known of chat `k` where read within what reads as it changes (ref_agents_notify): its count, made
+/// as it is first read so and let go of as nothing reads it any more.
+fn ref_agents_read(k : String) -> Unit {
+  guard signals::active_sub() is Some(_) else { return }
+  let sig = match collections::ordered_map_get_mapkey(ref_agents_sigs, k) {
+    Some((_, sig)) => sig
+    Option::None => {
+      ref_agents_sig_seq.v += 1
+      let tok = ref_agents_sig_seq.v
+      let sig = signals::signal(0)
+      // (found again by its number alone, never holding itself: what it is kept by, its own)
+      sig.on_unwatched(fn() {
+        match collections::ordered_map_get_mapkey(ref_agents_sigs, k) {
+          Some((now, _)) if now == tok => ref_agents_sigs.remove(k)
+          _ => ()
+        }
+      })
+      ref_agents_sigs.set(k, (tok, sig))
+      sig
+    }
+  }
+  sig.get() |> ignore
+}
+
+///|
+/// Tells what reads what is known of chat `k` that it changed, once what is being worked out (a computed, a flush) is
+/// over (never a write within a read); nothing where nothing reads it, or what read it then reads it no more.
+fn ref_agents_notify(k : String) -> Unit {
+  guard collections::ordered_map_get_mapkey(ref_agents_sigs, k) is Some((tok, _)) else { return }
+  signals::after_computing(fn() {
+    signals::after_flush(fn() {
+      match collections::ordered_map_get_mapkey(ref_agents_sigs, k) {
+        Some((now, sig)) if now == tok => sig.set(sig.untracked() + 1)
+        _ => ()
+      }
+    })
+  })
+}
+
+///|
+/// Keeps `agents` as what is known of chat `k` (at most ref_agents_most chats: the earliest let go of first), telling
+/// nothing; whether it differs from what was.
+fn ref_agents_known_set(k : String, agents : Array[(String, String)]) -> Bool {
+  match collections::ordered_map_get_mapkey(ref_agents_known, k) {
+    Some(was) if was == agents => false
+    _ => {
+      if !collections::ordered_map_contains_mapkey(ref_agents_known, k) && ref_agents_known.length() >= ref_agents_most {
+        match collections::arr_get(collections::ordered_map_keys_iter(ref_agents_known).collect(), 0) {
+          Some(first) => {
+            ref_agents_known.remove(first)
+            ref_agents_notify(first)
+          }
+          Option::None => ()
+        }
+      }
+      ref_agents_known.set(k, agents)
+      true
+    }
+  }
+}
+
+///|
+/// A chat's row's agents (maker, runtime), as a chat list's row has them (`chatRow`'s, `chatSearch`'s items).
+fn ref_row_agents(v : codec::Json) -> Array[(String, String)] {
+  collections::arr_map(chat_item(v).agents, fn(a) { (a.maker, a.runtime) })
+}
+
+///|
+/// The agents (maker, runtime) of the chat `link` names as known here (picked from the `@` menu, a bare link's row
+/// looked up, a draft's references' rows followed: refs_follow); none where nothing is known of it, or it names no
+/// chat. Read as it is: what reads it is told again as they are told.
+pub fn refs_known_agents(link : String) -> Array[(String, String)] {
+  match ref_agents_key_of(link) {
+    Some(k) => {
+      ref_agents_read(k)
+      collections::ordered_map_get_mapkey(ref_agents_known, k).unwrap_or([])
+    }
+    Option::None => []
+  }
+}
+
+///|
+/// refs_known_agents of chat `id` of `station` (as a chat's row names them).
+pub fn refs_known_agents_at(station : String, id : String) -> Array[(String, String)] {
+  let k = ref_agents_key(station, id)
+  ref_agents_read(k)
+  collections::ordered_map_get_mapkey(ref_agents_known, k).unwrap_or([])
+}
+
+///|
+/// The agents (maker, runtime) of chat `id` of `station` as its row says them now (`chatRow`, read through `src`:
+/// followed while what reads it stands, let go of with it), kept as what is known of it here; none where the core says
+/// there is no such row (`null`: gone, or no longer the viewer's), what was known of it let go of; what is known of it
+/// here (refs_known_agents_at) while its row is not said yet (ref_agents_adopt: what reads what is known of it told).
+pub fn refs_live_agents_at(src : Source, station : String, id : String) -> Array[(String, String)] {
+  if station != "" && id != "" {
+    match ref_agents_adopt(ref_agents_key(station, id), src.topic("chatRow", whole_params(station, id)).get().value) {
+      Some(agents) => return agents
+      Option::None => ()
+    }
+  }
+  refs_known_agents_at(station, id)
+}
+
+///|
+/// refs_live_agents_at of the chat `link` names; none for a link to no chat.
+pub fn refs_live_agents(src : Source, link : String) -> Array[(String, String)] {
+  match words::chat_link_id(link, origin=cloud_origin()) {
+    Some(cid) => refs_live_agents_at(src, cid.station, cid.id)
+    Option::None => []
+  }
+}
+
+///|
+/// The agents (maker, runtime) of the chat draft `key`'s reference to `link` names: what its row says, read through
+/// what its field follows them through (refs_follow, refs_live_agents), else what is known of it (refs_known_agents).
+/// Read as it is.
+pub fn refs_agents_of(key : String, link : String) -> Array[(String, String)] {
+  match collections::opt_bind(collections::ordered_map_get_mapkey(ref_fields, key), fn(f) { f.src }) {
+    Some(src) => refs_live_agents(src, link)
+    Option::None => refs_known_agents(link)
+  }
 }
 
 ///|
@@ -572,9 +774,14 @@ fn refs_lookup_bare_links(src : Source, f : RefField, key : String, input : ui::
       }
       match read.value {
         Option::None => ()
-        Some(codec::Json::Null) => stop()
+        Some(codec::Json::Null) => {
+          // (no such chat for the viewer: what was known of it let go of, its link left as it was pasted)
+          ref_agents_adopt(ref_agents_key(cid.station, cid.id), read.value) |> ignore
+          stop()
+        }
         v => {
           let title = settings::text(v, "title")
+          ref_agents_adopt(ref_agents_key(cid.station, cid.id), v) |> ignore
           stop()
           if title == "" {
             return
@@ -750,6 +957,44 @@ pub fn refs_station_spans(key : String, input : ui::Field) -> Array[(Int, Int, S
 }
 
 ///|
+/// What draft `key`'s field draws in place of each reference's `@` (its first unit) in the words it shows (`s`), as
+/// ui::Field::inlines asks: the marks of who made its chat's agents' models in `accent` (sf::mention_lead_runs,
+/// refs_agents_of: one a maker, the first three then `+N`, the still.fail mark where none is known), held to its title
+/// as a message's mention leads with them; none for a reference where the host drew no mark (its `@` kept, as
+/// ref_mention_sets colours it), nor for an `@` being typed (no reference yet). Read as it is (its spans, what is known
+/// of their agents), so the field lays itself out again as either changes.
+pub fn refs_inlines_by(key : String, accent? : () -> Int64) -> (String) -> Array[ui::WordsInline] {
+  let accent = match accent { Some(a) => a, Option::None => fn() { sf::theme().p.accent } }
+  fn(s) {
+    // (read as it is laid out: never makes draft `key`'s references' state, one let go of staying so)
+    guard collections::ordered_map_get_mapkey(ref_fields, key) is Some(f) else { return [] }
+    let spans = match f.input {
+      Some(inp) => inp.spans()
+      Option::None => []
+    }
+    if spans.is_empty() {
+      return []
+    }
+    let acc = accent()
+    let out : Array[ui::WordsInline] = []
+    let len = utf16::len(s)
+    for sp in spans {
+      guard sp.start >= 0 && sp.end > sp.start && sp.end <= len && utf16::code_unit_at(s, sp.start).to_int() == 64 else { continue }
+      match collections::ordered_map_get_mapkey(f.span_links, sp.id) {
+        Some(link) => {
+          let runs : Array[text::Run] = []
+          if sf::mention_lead_runs(runs, "", acc, refs_agents_of(key, link)) {
+            out.push(ui::WordsInline::{ from: sp.start, to: sp.start + 1, runs, hold_after: true })
+          }
+        }
+        Option::None => ()
+      }
+    }
+    out
+  }
+}
+
+///|
 /// List-item bullet visual rewrite only (`-` / `*` -> `•`). No bracket hiding or zero-width characters.
 pub fn refs_look(key : String, accent : Int64) -> (String) -> (String, Array[(Int, Int, Int64)]) {
   refs_look_by(key, fn() { accent })
@@ -845,9 +1090,10 @@ pub fn refs_closed(key : String, start : Int) -> Bool {
 }
 
 ///|
-/// Inserts a picked chat from the `@` menu immediately as an atomic span using local `words::ref_link` (0 `chat.ref` RPCs).
-pub fn refs_pick_now(_src : Source, key : String, input : ui::Field, start : Int, _into : String, station : String, id : String, title : String, _failed : (String) -> Unit) -> Unit {
-  refs_insert(key, input, start, "@", title, words::ref_link(link_origin(), station, id))
+/// Inserts a picked chat from the `@` menu immediately as an atomic span using local `words::ref_link` (0 `chat.ref` RPCs);
+/// `agents`, its agents (maker, runtime) as the menu's row says them, known from then on (refs_known_agents).
+pub fn refs_pick_now(_src : Source, key : String, input : ui::Field, start : Int, _into : String, station : String, id : String, title : String, _failed : (String) -> Unit, agents? : Array[(String, String)]) -> Unit {
+  refs_insert(key, input, start, "@", title, words::ref_link(link_origin(), station, id), agents?=agents)
 }
 
 ///|
@@ -856,7 +1102,7 @@ pub fn refs_pick_station(key : String, input : ui::Field, start : Int, station :
   refs_insert(key, input, start, "#", station.name, words::station_ref_link(link_origin(), station.address))
 }
 
-fn refs_insert(key : String, input : ui::Field, start : Int, prefix : String, title : String, link : String) -> Unit {
+fn refs_insert(key : String, input : ui::Field, start : Int, prefix : String, title : String, link : String, agents? : Array[(String, String)]) -> Unit {
   let f = ref_field(key)
   f.input = Some(input)
   let caret = input.selection().1
@@ -867,6 +1113,10 @@ fn refs_insert(key : String, input : ui::Field, start : Int, prefix : String, ti
   f.closed.set(start)
   f.at.set(Option::None)
   let shown_title = words::ref_title(sf::language(), title)
+  // Use the picked chat's agents immediately, before its row has loaded.
+  if agents is Some(xs) && ref_agents_key_of(link) is Some(k) {
+    ref_agents_keep(k, xs)
+  }
   let display = prefix + shown_title
   let insert = display + " "
   let span = refs_alloc_span(f, 0, utf16::len(display), link)

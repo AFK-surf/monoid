@@ -1482,6 +1482,8 @@ fn board_add(a : view::View, own : BoardOwn, wide : Bool, tips : sf::TipLayer) -
       return
     }
     w.field.commit_composing() |> ignore
+    // (taken: a pasted bare link's title come late no longer turns it into a mention under the words taken)
+    sfbase::refs_cancel_paste_lookups(w.key)
     let words = sfbase::refs_serialized(w.key, w.field)
     let name = collections::opt_map(own.stations_by.peek(st), fn(s) { s.name }).unwrap_or("")
     let from = match card_at.v {
@@ -1997,6 +1999,15 @@ fn CardHand::up(self : CardHand) -> Unit {
 }
 
 ///|
+/// Whether draft `d`'s title (serialized, `encoding` 1 on) refers to chats: its card draws them as a message does.
+fn draft_title_mentions(d : Option[sfbase::BoardDraft]) -> Bool {
+  match d {
+    Some(x) => x.encoding >= 1 && !words::mention_links_in(x.title, origin=sfbase::cloud_origin()).is_empty()
+    Option::None => false
+  }
+}
+
+///|
 /// A draft's card (待派发's): its words, where it is to run, 开始 at its top end; pressed, its panel beside it
 /// (draft_panel: its words, where and on what it runs, 派发); held long (or right clicked), its menu (立即派发, 删除). Never dragged, wide or narrow: a finger on it scrolls
 /// its column.
@@ -2088,7 +2099,19 @@ fn draft_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, own :
         head.row(.Is(true), loc="src/sfpages/board_node.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/board_node.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfpages/board_node.pion@stillfail") |> ignore
         head.box(fn(t) {
           t.grow(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail") |> ignore
-          sf::words_node(t, title, fn() { card_title_look }, loc="src/sfpages/board_node.pion@stillfail") |> ignore
+          // (one whose words refer to chats: each reference led by its chat's agents' makers' marks, as a message's;
+          // the rest as they are)
+          let marked = fn() { draft_title_mentions(d()) }
+          t.show(fn() { !marked() }, at_once=true, fn(w) {
+            sf::words_node(w, title, fn() { card_title_look }, loc="src/sfpages/board_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/board_node.pion@stillfail")
+          t.show(fn() { marked() }, at_once=true, fn(w) {
+            sf::runs_node(w, fn() {
+              collections::opt_map(d(), fn(d) {
+                sfbase::person_runs(d.title, Some(sfbase::serialized_words_runs(d.title)), sf::theme().p.accent, chat_agents=fn(h) { sfbase::refs_live_agents(src, h) })
+              }).unwrap_or([])
+            }, fn() { card_title_look }, loc="src/sfpages/board_node.pion@stillfail") |> ignore
+          }, loc="src/sfpages/board_node.pion@stillfail")
         }, loc="src/sfpages/board_node.pion@stillfail")
         |> ignore
         head.padding(.Is((0.0, 0.0, card_title_end(), 0.0)), loc="src/sfpages/board_node.pion@stillfail") |> ignore
@@ -2199,6 +2222,8 @@ fn draft_panel(src : sfbase::Source, own : BoardOwn, id : String, from : view::V
     guard !saving.v && !saved_ok.v else { return }
     let st = station.untracked()
     field.commit_composing()
+    // (taken: a pasted bare link's title come late no longer reads as an edit made while it saved)
+    sfbase::refs_cancel_paste_lookups(edit_key)
     let title = sfbase::refs_serialized(edit_key, field)
     if gone.v && sfbase::board_unsaved_edit(ws, id) == Some((title, st)) { return }
     saving.v = true
@@ -2507,18 +2532,41 @@ fn board_chat_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, 
         // (ended: bolder while not read, quieter once read, whatever the board is grouped by; else bolder while something
         // in it is unread: a card of another state's column is never one ended)
         let ended = lane == "done" || !sfbase::board_lanes.contains(lane)
-        sf::words_node(h, title, fn() {
+        let look = fn() {
           match (ended && head.get().done, unread()) {
             (true, true) | (false, true) => card_title_fresh_look
             (true, false) => card_title_read_look
             (false, false) => card_title_look
           }
-        }, loc="src/sfpages/board_node.pion@stillfail")
-        .grow(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail")
-        .shrink(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail")
-        .basis(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail")
-        .min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail")
-        |> ignore
+        }
+        // (while its chat is being made from a draft whose words refer to chats: drawn as the draft's card drew them,
+        // each reference led by its chat's agents' marks; its own words once its station names it. Only a card made
+        // while its chat is being made can be one: every other card its one node of words, as ever)
+        let rich = fn() { collections::opt_bind(item(), fn(i) { sfbase::board_rich_title_of(i) }) }
+        if signals::untracked(rich) is Option::None {
+          sf::words_node(h, title, look, loc="src/sfpages/board_node.pion@stillfail")
+          .grow(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail")
+          .shrink(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail")
+          .basis(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail")
+          .min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail")
+          |> ignore
+        } else {
+          h.box(fn(t) {
+            t.grow(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail") |> ignore
+            t.show(fn() { rich() is Option::None }, at_once=true, fn(w) {
+              sf::words_node(w, title, look, loc="src/sfpages/board_node.pion@stillfail") |> ignore
+            }, loc="src/sfpages/board_node.pion@stillfail")
+            t.show(fn() { rich() is Some(_) }, at_once=true, fn(w) {
+              sf::runs_node(w, fn() {
+                match rich() {
+                  Some(raw) => sfbase::person_runs(raw, Some(sfbase::serialized_words_runs(raw)), sf::theme().p.accent, chat_agents=fn(href) { sfbase::refs_live_agents(src, href) })
+                  Option::None => []
+                }
+              }, look, loc="src/sfpages/board_node.pion@stillfail") |> ignore
+            }, loc="src/sfpages/board_node.pion@stillfail")
+          }, loc="src/sfpages/board_node.pion@stillfail")
+          |> ignore
+        }
         card_title_marks(h, tips, fn() { head.get() })
         h.padding(.By(fn() { (0.0, 0.0, if stands() == "done" { card_title_end() } else { 0.0 }, 0.0) }), loc="src/sfpages/board_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/board_node.pion@stillfail")

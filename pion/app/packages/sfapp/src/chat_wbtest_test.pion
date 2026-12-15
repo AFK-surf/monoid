@@ -215,7 +215,7 @@ test "a chat whose latest page is all letters to other chats: the page before co
 test "a reference to another chat is its chip, and opens that chat" {
   let t = chat_tester("chat")
   let scrolled = scroll_run_clear(t, "首页的列表改成按天分组")
-  if !(t.find("@首页的列表改成按天分组") is Some(_)) { panic("assertion failed at chat_wbtest.mbt:207: expected true") }
+  if !(t.find("首页的列表改成按天分组") is Some(_) && t.find("@首页的列表改成按天分组") is Option::None) { panic("assertion failed at chat_wbtest.mbt:207: its chip, led by its chat's marks") }
   t.tap_run("首页的列表改成按天分组")
   if !(sfbase::app.nav.depth() == 3) { panic("assert_eq failed at chat_wbtest.mbt:209") }
   match sfbase::app.nav.top() {

@@ -1,0 +1,117 @@
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "host_native"
+import "sql_db"
+
+test "search prefilter: SQLite NUL, escaped names, case folding, letters, edits and job fields" {
+  let dir = spd_tmp("prefilter")
+  debug_assert(host_native::acquire_shell(dir), "shell")
+  let db = spd_open_mem()
+  let nul = "a\u{0}Needle"
+  let checked = [false]
+  debug_assert(db.each_row("SELECT ?1, ?1 LIKE '%needle%', instr(?1,'Needle'), instr(?1,char(0))", [base_codec::json_str(nul)], fn(c : sql_db::RowCursor) -> Unit {
+    checked[0] = c.str(0) == nul && !c.is_one(1) && c.raw_i64(2) == 3L && c.raw_i64(3) == 2L
+  }).is_ok() && checked[0], "LIKE stops at NUL, instr and sql_db preserve it")
+  spd_add_session(db, "s", Some("W"))
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(1,'ember','CHAT','one','needle',1),(2,'ember','CHAT','two','two',2),(3,'ember','CHAT','three','empty',3)").is_ok(), "threads")
+  debug_assert(db.run(
+    "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,attachments,letter,at) VALUES" +
+    "(1,-1,'message',NULL,'person','p',?1,NULL,NULL,30)," +
+    "(1,1,'message',NULL,'person','p','Café K İ 中文 A%_\\B',?2,'{}',1)," +
+    "(1,2,'message',NULL,'person','p','',NULL,NULL,2)," +
+    "(2,1,'message',NULL,'person','p','removed',NULL,NULL,3)," +
+    "(2,2,'edit',1,'person','p','Added',NULL,NULL,4)," +
+    "(2,3,'message',NULL,'person','p','erase',NULL,NULL,5)," +
+    "(2,4,'edit',3,'person','p','',NULL,NULL,6)",
+    [base_codec::json_str(nul), base_codec::json_str("[{\"name\":\"\\u006eeedle\\\"file\"}]")],
+  ).is_ok(), "messages")
+  debug_assert(db.run("INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES('job','s','BUILD',?1,'/中文',8080,'tok','exited',8,'')", [base_codec::json_str(nul)]).is_ok(), "job")
+  let asker = builders_search::Asker::{workspace:"W",home:true,scopes:["write"]}
+  let run = fn(query : String) -> String {
+    let st = builders_search::ReadingStepper::new(dir, "/", Some(["chat","message","job"]), asker, false, builders_search::terms(query), 30, 0)
+    let client = builders_core::ShellClient::new()
+    for _ in 0..<50 {
+      match st.step(db, client) {
+        builders_search::ReadStepResult::Finished => return st.pages.result_raw().join(",")
+        builders_search::ReadStepResult::Yielded => ()
+        builders_search::ReadStepResult::Failed(e) => panic(e)
+      }
+    }
+    panic("search did not finish")
+  }
+  let queries = ["needle","中文 needle","needle\"file","k","i","CAFÉ","a%_\\b","added","removed","erase","builD needle 中文 :8080","a\u{0}n","absent"]
+  let plans : Array[(String,Array[base_codec::Json])] = []
+  db.set_query_observer(Some(fn(sql : String, p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+    if sql.contains(" LIKE ") { plans.push((sql,p)) }
+  }))
+  let first = run("needle")
+  db.set_query_observer(None)
+  debug_assert(plans.length() == 3, "plain, merged and jobs: " + plans.length().to_string())
+  for pair in plans {
+    let (sql, params) = pair
+    let plan = spd_plan(db, sql, params)
+    let index = if sql.contains("FROM jobs") { "jobs_by_session" } else { "sqlite_autoindex_entries_1" }
+    debug_assert(plan.contains(index) && !plan.contains("SCAN "), "indexed search: " + plan)
+  }
+  debug_assert(first.contains("m:1:-1") && first.contains("m:1:1") && first.contains("j:job"), first)
+  let got : Array[String] = []
+  for q in queries { got.push(run(q)) }
+  for i in 1..<7 { debug_assert(got[i].contains("m:1:1"), queries[i] + ": " + got[i]) }
+  debug_assert(got[7].contains("m:2:1") && got[8] == "" && got[9] == "", "edited terms")
+  debug_assert(got[10].contains("j:job"), "job fields")
+  // Without the partial edit index messages take the original per-thread merged path.
+  debug_assert(db.exec("DROP INDEX entries_edits").is_ok(), "disable message batching")
+  for i in 0..<queries.length() { debug_assert(run(queries[i]) == got[i], "bytes differ for " + queries[i]) }
+  db.close()
+  host_native::release_shell()
+}
+
+test "search prefilter: P2 windows reduce total statements and preserve bytes across 311 threads" {
+  let dir = spd_tmp("prefilter-windows")
+  debug_assert(host_native::acquire_shell(dir), "shell")
+  let db = bsw_seed()
+  let asker = builders_search::Asker::{ workspace: "W", home: false, scopes: ["write"] }
+  let measure = fn() -> (Int, String) {
+    let count = [0]
+    db.set_query_observer(Some(fn(_sql : String, _params : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+      count[0] = count[0] + 1
+    }))
+    let groups = spd_run_reading(db, dir, Some(["message"]), asker, false, builders_search::terms("needle"), 30, 0)
+    db.set_query_observer(None)
+    (count[0], spd_groups_json(groups))
+  }
+  let (fast, actual) = measure()
+  debug_assert(db.exec("DROP INDEX entries_edits").is_ok(), "original message scan")
+  let (slow, expected) = measure()
+  debug_assert(actual == expected && fast * 3 < slow, "total SQL statements " + slow.to_string() + " -> " + fast.to_string())
+  db.close()
+  host_native::release_shell()
+}
+
+test "search prefilter: an edit during P1 supersedes a later thread's prefetched body" {
+  let dir = spd_tmp("prefilter-resume")
+  debug_assert(host_native::acquire_shell(dir), "shell")
+  let db = spd_open_mem()
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(1,'ember','CHAT','one','needle',1),(2,'ember','CHAT','two','two',2)").is_ok(), "threads")
+  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,1,'message','person','p','first',1),(2,1,'message','person','p','needle old',2)").is_ok(), "seed")
+  let asker = builders_search::Asker::{ workspace: "W", home: true, scopes: [] }
+  let st = builders_search::ReadingStepper::new(dir, "/", Some(["chat","message"]), asker, false, builders_search::terms("needle"), 30, 0)
+  let client = builders_core::ShellClient::new()
+  match st.step(db, client) {
+    builders_search::ReadStepResult::Yielded => ()
+    _ => panic("first thread must pause")
+  }
+  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(2,2,'edit',1,'person','p','needle new',3)").is_ok(), "edit")
+  for _ in 0..<20 {
+    match st.step(db, client) {
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Failed(e) => panic(e)
+    }
+  }
+  let hits = st.pages.result_raw().join(",")
+  debug_assert(hits.contains("needle new") && !hits.contains("needle old"), hits)
+  db.close()
+  host_native::release_shell()
+}

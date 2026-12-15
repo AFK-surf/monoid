@@ -100,6 +100,8 @@ pub struct ComposerManager {
   draft_soon : Map[String, ComposerState]
   mut draft_soon_losses : Int64
   mut draft_soon_commits : Int64
+  // (the core's runtime: every edit saved in the account's deferred batch, `changed`; none, each a bare write)
+  mut soon : Option[effect::Runtime]
   state_order : Array[String]
   mut seq : Int
   mut edits : Int
@@ -114,9 +116,10 @@ pub struct ComposerManager {
   pub mut expand_legacy : (String, String) -> String
 }
 
-pub fn ComposerManager::new(db : sql::Sql) -> ComposerManager {
+pub fn ComposerManager::new(db : sql::Sql, soon : Option[effect::Runtime] = None) -> ComposerManager {
   ComposerManager::{
     db: db,
+    soon: soon,
     states: Map::new(),
     unseen_read_err: Map::new(),
     draft_saves: Map::new(),
@@ -592,40 +595,6 @@ pub fn ComposerManager::persist_draft(self : ComposerManager, key : String) -> R
   }
 }
 
-fn ComposerManager::changed(
-  self : ComposerManager,
-  key : String,
-  s : ComposerState,
-  count : Bool = true,
-  edited : Bool = true,
-  content : Bool = true,
-  defer : Option[effect::Runtime] = None,
-  soon : Option[effect::Runtime] = None,
-) -> Int {
-  if edited {
-    self.edits += 1
-    s.edited = self.edits
-    if content {
-      s.content_rev += 1
-    }
-  }
-  if count {
-    s.version += 1
-  }
-  let keys = self.alias_keys(key)
-  match (defer, soon) {
-    (Some(rt), _) => self.schedule_draft_save(keys[0], s, rt)
-    (None, Some(rt)) => self.save_soon(keys[0], s, rt)
-    (None, None) => self.save(keys[0], s)
-  }
-  if !self.telling {
-    self.telling = true
-    (self.on_tell)(keys)
-    self.telling = false
-  }
-  s.version
-}
-
 /// Project `ComposerView` for the `composer` topic (`shapes/composer.ts`).
 fn ComposerManager::project_value(self : ComposerManager, key : String, s : ComposerState) -> base_codec::Json {
   let shown_text = self.shown_text_of(key, s)
@@ -811,7 +780,7 @@ pub fn ComposerManager::put_draft(
   Some(base_codec::json_obj([("id", base_codec::json_str(s.id))]))
 }
 
-/// `composer.text`: with `soon`, saved in the account's deferred batch (`save_soon`).
+/// `composer.text`: saved in the account's deferred batch (`save_soon`; `soon`, else the manager's).
 pub fn ComposerManager::text(self : ComposerManager, key : String, text : String, soon : Option[effect::Runtime] = None) -> Option[Int] {
   let keys = self.alias_keys(key)
   let canon = keys[0]
@@ -1001,7 +970,7 @@ pub fn ComposerManager::focused(self : ComposerManager, key : String) -> Option[
     return Some(s.version)
   }
   s.focus = None
-  Some(self.changed(key, s, count=true, edited=false))
+  Some(self.changed(key, s, count=true, edited=false, persist=false))
 }
 
 /// `composer.error`
@@ -1019,7 +988,7 @@ pub fn ComposerManager::error(self : ComposerManager, key : String, err : Option
     return Some(s.version)
   }
   s.error = err
-  Some(self.changed(key, s, count=true, edited=false))
+  Some(self.changed(key, s, count=true, edited=false, persist=false))
 }
 
 /// `composer.starting`
@@ -1032,7 +1001,7 @@ pub fn ComposerManager::starting(self : ComposerManager, key : String, starting 
     return Some(s.version)
   }
   s.starting = starting
-  Some(self.changed(key, s, count=true, edited=false))
+  Some(self.changed(key, s, count=true, edited=false, persist=false))
 }
 
 /// `composer.add` (`ref` path references, `link` attachments, already-uploaded `done` attachments, and files whose

@@ -2555,7 +2555,7 @@ test "wide: a reference to a chat in a message has the chat's card while the poi
   let word = fn(s : String) { collections::arr_filter(t.words(), fn(w) { w.0 == s && w.5 > 0.5 }) }
   let said = "待处理 · 分组的标题用相对日期还是具体日期？"
   // (its @ and its title one link: from either, the same card)
-  let (x, y) = peek_words_at(t, "@首页的列表改成按天分组")
+  let (x, y) = peek_words_at(t, "首页的列表改成按天分组")
   if !(word(said).length() == 0) { panic("assert_eq failed at wide_wbtest.mbt:2575") }
   t.move_to(x, y)
   t.run_for(sfpages::hover_open_ms * 2.0)
@@ -2594,8 +2594,9 @@ test "wide: a notice that a chat was opened has the chat's card while the pointe
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_wbtest.mbt:2590:11-2590:80@stillfail")
   let word = fn(s : String) { collections::arr_filter(t.words(), fn(w) { w.0 == s && w.5 > 0.5 }) }
   let said = "待处理 · 分组的标题用相对日期还是具体日期？"
-  if !(t.find("已创建对话：@首页的列表改成按天分组") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2593: the notice's line, the chat's chip in it") }
-  let (x, y) = peek_words_at(t, "@首页的列表改成按天分组")
+  // (its chip led by its chat's agents' marks, not an @)
+  if !(t.find("已创建对话：首页的列表改成按天分组") is Some(_) && t.find("@首页的列表改成按天分组") is Option::None) { panic("assertion failed at wide_wbtest.mbt:2593: the notice's line, the chat's chip in it") }
+  let (x, y) = peek_words_at(t, "首页的列表改成按天分组")
   if !(word(said).length() == 0) { panic("assert_eq failed at wide_wbtest.mbt:2595") }
   t.move_to(x, y)
   t.run_for(sfpages::hover_open_ms * 2.0)
@@ -3108,7 +3109,7 @@ test "wide: 通知's 服务开着很久, the bell's alone: 点亮铃铛 on every
 fn ref_rested() -> (Int, Bool) {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat-peeks")
-  let (x, y) = peek_words_at(t, "@首页的列表改成按天分组")
+  let (x, y) = peek_words_at(t, "首页的列表改成按天分组")
   t.move_to(x, y)
   t.run_for(sfpages::hover_open_ms * 2.0)
   let shown = collections::arr_filter(t.words(), fn(w) { w.0 == "待处理 · 分组的标题用相对日期还是具体日期？" && w.5 > 0.5 }).length() == 1

@@ -1183,6 +1183,10 @@ pub fn ClientCore::xshare_outside_refs(self : ClientCore, station : String, text
     for pair in words::mention_links_in(text, origin=self.cloud_origin) {
       add_target(pair.0, pair.1.station, pair.1.id)
     }
+    // (a bare link pasted and sent before its chat was read into a mention)
+    for item in words::bare_chat_links_in(text, origin=self.cloud_origin) {
+      add_target(item.2, item.3.station, item.3.id)
+    }
   } else {
     let links = self.refs_marked(station, text)
     for i in 0..<links.length() {

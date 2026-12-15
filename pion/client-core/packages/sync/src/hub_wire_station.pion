@@ -858,8 +858,16 @@ fn HubWrappedStation::route_k(
     fallback(bypass_reason)
     return
   }
-  let link = match self.pool.link(req.workspace) {
+  // (a station known asleep asked to wake dials the Hub whatever its backoff: only the Hub wakes it; all else waits
+  // on no failing Hub, `route_link`)
+  let woken = known && header_said(req.headers, WAKE_HEADER).is_some()
+  let link = match if woken { self.pool.link(req.workspace) } else { self.pool.route_link(req.workspace) } {
     Some(l) => l
+    None if known && !woken && self.pool.backing_off(req.workspace) => {
+      // (passive traffic to a station known asleep dials neither transport, as with the Hub up)
+      k(effect::Exit::Failed(hub_error("station_sleeping")))
+      return
+    }
     None => {
       fallback(HUB_FALLBACK_DOWN)
       return

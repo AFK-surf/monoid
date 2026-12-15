@@ -2140,6 +2140,22 @@ jobs:
         shell: bash
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
+      - name: Disable Defender real-time scan (or exclude workspace and temp paths)
+        shell: pwsh
+        run: |
+          $t = Get-Date
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA)
+          # (a runner whose Defender service is stopped refuses it, 0x800106ba: it scans nothing then, so go on)
+          $rt = "exclusions-only"
+          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $rt = "unavailable" }
+          if ($rt -ne "unavailable") {
+            try {
+              Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+              if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+            } catch {}
+          }
+          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}

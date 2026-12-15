@@ -36,7 +36,7 @@ fn tape_page_pane(v : view::View, src : sfbase::Source) -> Unit {
   v.box(fn(panel) {
     let page_ground_c = signals::computed(fn(_) { tape_page_ground(panel) }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_page.pion@stillfail")
     panel.owns(fn() { page_ground_c.dispose() }) |> ignore
-    let page_ground = fn() { if signals::active_sub() is Option::None { tape_page_ground(panel) } else { page_ground_c.get() } }
+    let page_ground = fn() { memo_get(page_ground_c, fn() { tape_page_ground(panel) }) }
     panel
     .grow(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail")
     .shrink(.Is(1.0), loc="src/sfdesk/tape_page.pion@stillfail")

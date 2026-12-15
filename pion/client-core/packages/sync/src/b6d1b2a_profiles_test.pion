@@ -222,14 +222,14 @@ test "profiles and profilesOverview share the same kept station rows" {
   b6a_must(b6p_pools(cold) == "[[\"Claude\",60]]", "cold pools: " + b6p_pools(cold))
   let cold_reads = b6p_profiled_reads(d)
   b6a_must(cold_reads.length() == 1, "one read of the kept rows: " + cold_reads.length().to_string())
-  b6a_must(cold_reads[0].contains("CASE WHEN r.rows IS NULL THEN p.profiled END"), "the kept rows read: " + cold_reads[0])
+  b6a_must(cold_reads[0].contains("CASE WHEN r.meta IS NULL THEN (SELECT profiled FROM station_part_profiles"), "the kept rows read: " + cold_reads[0])
   b6a_must(b6a_writes(d.texts()).length() == 0, "a cold overview reads the kept rows without replacing them")
   b6a_must(b6p_kept(d, address=Some(station)) == kept, "kept as it was, cold")
   c.stop()
   d.dispose()
 }
 
-let B6P_ROWS_READ : String = "CASE WHEN r.rows IS NULL THEN p.profiled END"
+let B6P_ROWS_READ : String = "CASE WHEN r.meta IS NULL THEN (SELECT profiled FROM station_part_profiles"
 
 test "a workspace switch reuses account rows and the account, usage and fleet pages still answer" {
   let d = B6aDb::new("profiles-workspace-switch")

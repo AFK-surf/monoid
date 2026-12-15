@@ -103,11 +103,19 @@ fn outside_abort(s : OutsideAsk) -> Unit {
 }
 
 ///|
-/// Checks locally whether serialized `words` contains any mention link pointing to a workspace other than `station`'s.
+/// Checks locally whether serialized `words` contains any mention link, or bare chat link, pointing to a workspace other
+/// than `station`'s.
 fn has_outside_mention(station : String, words : String) -> Bool {
   let here_ws = settings::workspace_of(station)
   for pair in words::mention_links_in(words, origin=cloud_origin()) {
     let cid = pair.1
+    if cid.workspace != "" && cid.workspace != here_ws {
+      return true
+    }
+  }
+  // (a bare link pasted and sent before its chat was read into a mention)
+  for item in words::bare_chat_links_in(words, origin=cloud_origin()) {
+    let cid = item.3
     if cid.workspace != "" && cid.workspace != here_ws {
       return true
     }
@@ -121,6 +129,8 @@ fn has_outside_mention(station : String, words : String) -> Bool {
 pub fn send_sharing(src : Source, key : String, station : String, words : String, send : (String) -> Unit, arm_take? : Bool, stale? : () -> Bool, recheck~ : Bool = false) -> Unit {
   let arm_take = match arm_take { Some(v) => v, None => true }
   let stale = match stale { Some(check) => check, None => fn() { false } }
+  // (a send taken: a pasted bare link's title come late no longer turns it into a mention under the words it took)
+  refs_cancel_paste_lookups(key)
   let has_outside = !src.read_only && station.contains("/") && has_outside_mention(station, words)
   if has_outside {
     match collections::ordered_map_get_mapkey(writings, key) {

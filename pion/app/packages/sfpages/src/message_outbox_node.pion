@@ -42,9 +42,10 @@ fn outgoing_said(o : sfbase::Outgoing) -> sfbase::Message {
 
 ///|
 /// What the viewer sent, not yet the chat's (`o`), as its row draws it (mine_said_node's `m` while it is on its way):
-/// its words, what it quotes and its files.
+/// its words, what it quotes and its files; marked as sent from here (`outgoing`), so its chat references lead with
+/// what is known here of their agents before the core names its chats (linked_agents_of).
 fn outgoing_row(o : sfbase::Outgoing) -> sfbase::Message {
-  sfbase::Message::{ ..outgoing_said(o), quotes: o.quotes, attachments: o.attachments }
+  sfbase::Message::{ ..outgoing_said(o), quotes: o.quotes, attachments: o.attachments, outgoing: o.id }
 }
 
 ///|

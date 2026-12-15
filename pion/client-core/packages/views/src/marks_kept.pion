@@ -184,9 +184,15 @@ fn marks_kept_build_item(
     Some(s) if s >= 0L => Some(s)
     _ => entry_seq
   }
-  let at = match j_opt_int64(raw, "lastActiveAt") {
-    Some(a) if a > 0L => a
-    _ => entry_at
+  // (when it was last noticed or handled, as kept: never the chat's later quiet activity (a run watched, a wait told
+  // again), which would put a chat read over what is still unread; an entry of before that says none, its row's)
+  let at = if entry_at > 0L {
+    entry_at
+  } else {
+    match j_opt_int64(raw, "lastActiveAt") {
+      Some(a) if a > 0L => a
+      _ => entry_at
+    }
   }
   let fields : Array[(String, base_codec::Json)] = [
     ("kind", base_codec::json_str("done")),

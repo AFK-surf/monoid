@@ -121,7 +121,11 @@ test "composer.take after an edit in the batch: a later batch lost never brings 
     None => panic("composer text soon: take refused")
   }
   fst_must(cts_draft_text(core.db, "k8") == "", "taken: cleared")
-  fst_must(core.composers.draft_soon.length() == 0, "the batch's draft let go of")
+  // (the clear is in the batch too: what it holds of the draft is the cleared one, never the words taken)
+  match core.composers.draft_soon.get(core.composers.alias_keys(cts_key("k8"))[0]) {
+    Some(s) => fst_must(s.text == "" && core.composers.draft_soon.length() == 1, "the batch holds the clear alone")
+    None => panic("composer text soon: the clear not in the batch")
+  }
   // (another batch, lost)
   fst_pending(core, "heard:ctt2")
   let noop = fn(_due : () -> Unit) -> (() -> Unit) { fn() -> Unit { () } }
@@ -146,6 +150,10 @@ fn cts_run(soon : Bool) -> (Int64, Int64, Int) {
   let core = fsb_core(rt, s, if soon { "acct-cts-soon" } else { "acct-cts-bare" })
   if fsb_on("COMPOSER_TEXT_SOON_SYNC") {
     let _ = core.db.exec("PRAGMA synchronous = FULL")
+  }
+  // (as it was: each edit a bare write)
+  if !soon {
+    core.composers.soon = None
   }
   let key = core.composers.alias_keys(cts_key("k8"))[0]
   let noop = fn(_due : () -> Unit) -> (() -> Unit) { fn() -> Unit { () } }

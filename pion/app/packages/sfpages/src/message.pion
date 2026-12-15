@@ -4,7 +4,9 @@ import "settings"
 import "sf"
 import "sfbase"
 import "signals"
+import "utf16"
 import "view"
+import "words"
 
 // A chat's message on the desktop (still.fail web/src/Chat.tsx MessageRow, MineMessage, OthersMessage, SystemNotice,
 // BlockedLine, AgentAvatar, MessageAvatar, Quotes, PersonWords, MineBubble, ProseWithFiles, SentElsewhere; Chat.css.ts,
@@ -81,12 +83,37 @@ fn chat_title_of(m : sfbase::Message) -> (String) -> Option[String] {
 }
 
 ///|
-/// The agents of the chat `href` names, one of each maker (maker, runtime), as `m` says them.
+/// The title a chat link `href` is shown with in `text`: its `[title](href)` mention's words; "" where it is not one.
+fn chat_link_title_in(text : String, href : String) -> String {
+  let shown = words::parse_mentions(text, origin=sfbase::cloud_origin())
+  for sp in shown.mentions {
+    if sp.link == href {
+      let title = utf16::exact_view(shown.text, start=sp.start, end=sp.end)
+      return if title.starts_with("@") { utf16::exact_view(title, start=1) } else { title }
+    }
+  }
+  ""
+}
+
+///|
+/// The title a chat link `href` of message `m` is copied with: the core's for a bare one, else its mention's words.
+fn chat_link_title_of(m : sfbase::Message, href : String) -> String {
+  match chat_title_of(m)(href) {
+    Some(title) => title
+    Option::None => chat_link_title_in(m.text, href)
+  }
+}
+
+///|
+/// The agents of the chat `href` names, one of each maker (maker, runtime), as `m` says them; one sent from here the
+/// core says no chats of yet (`outgoing`), as they are known here (picked from the `@` menu, a draft's references'
+/// rows: sfbase::refs_known_agents), so its mention leads with their marks from its first frame, never the still.fail
+/// mark first.
 fn linked_agents_of(m : sfbase::Message) -> (String) -> Array[(String, String)] {
   fn(href) {
     match m.linked(href) {
       Some(l) => l.agents
-      Option::None => []
+      Option::None => if m.outgoing != "" { sfbase::refs_known_agents(href) } else { [] }
     }
   }
 }

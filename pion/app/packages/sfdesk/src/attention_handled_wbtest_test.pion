@@ -1,0 +1,81 @@
+import "codec"
+import "collections"
+import "settings"
+import "sfbase"
+import "sf"
+
+// 收件箱's system items handled (a pairing approved, an approval let in, a key given): listed read as the core keeps them,
+// taken out by × and 清除已读 like a chat read, counted nowhere, opening nothing now that nothing waits.
+
+///|
+/// A system item of ws1 as the core lists it: waiting, or handled (`read`).
+fn ahd_sys(source : String, id : String, read : Bool) -> codec::Json {
+  let fields : Array[(String, codec::Json)] = [
+    ("kind", apv_s(if read { "done" } else { "wait" })), ("source", apv_s(source)), ("workspace", apv_s("ws1")),
+    ("station", apv_s("")), ("stationName", apv_s("")), ("title", apv_s("MacBook Pro")), ("what", apv_s("Code 123456")),
+    ("dismissKey", apv_s(source + ":ws1:" + id)), ("target", apv_obj([("route", apv_s("security")), ("id", apv_s(id))])),
+    ("at", apv_n(-60000.0)),
+  ]
+  if read {
+    fields.push(("read", codec::Json::True))
+  }
+  apv_obj(fields)
+}
+
+///|
+test "收件箱: a system item handled is taken out by × and 清除已读 like a chat read; one still waiting is not" {
+  sf::set_words(sfbase::fill)
+  attention_reset()
+  let handled = ahd_sys("lock_pair", "dev-1", true)
+  let waiting = ahd_sys("lock_pending", "p-1", false)
+  let s = apv_source([waiting, handled])
+  if attention_remove(s.src, waiting) is Some(_) {
+    panic("a system item still waiting has no ×")
+  }
+  match attention_remove(s.src, handled) {
+    Some(f) => f()
+    Option::None => panic("a system item handled has its ×")
+  }
+  let removed = collections::arr_filter(s.calls, fn(c) {
+    c.0 == "inbox.keep" && settings::flag(Some(c.1), "remove") && settings::text(Some(c.1), "key") == "lock_pair:ws1:dev-1" && settings::text(Some(c.1), "workspace") == "ws1"
+  })
+  if removed.length() != 1 || collections::arr_iter(s.calls).any(fn(c) { c.0 == "chat.read" }) {
+    panic("× takes it out by its key, reading no chat: " + s.calls.length().to_string())
+  }
+  let read = attention_read_in([("ws1", "a", waiting), ("ws1", "b", handled)])
+  if read.length() != 1 || settings::text(Some(read[0]), "dismissKey") != "lock_pair:ws1:dev-1" {
+    panic("清除已读 takes the handled one alone: " + read.length().to_string())
+  }
+  s.calls.clear()
+  attention_clear_read(s.src, apv_ws(), read)
+  let cleared = collections::arr_filter(s.calls, fn(c) { c.0 == "inbox.clearRead" && collections::opt_unwrap(settings::field(Some(c.1), "keys")).stringify() == "[\"lock_pair:ws1:dev-1\"]" })
+  if cleared.length() != 1 {
+    panic("清除已读 says its key: " + s.calls.length().to_string())
+  }
+  // (pressed, it opens nothing: nothing of it waits in the prompts)
+  if attention_system_sheet(s.src, handled) is Some(_) {
+    panic("a handled item opens no sheet")
+  }
+}
+
+///|
+test "收件箱: 清除已读 says 256 chats and the system items handled beside them, each to its own most, hiding only what it said" {
+  sf::set_words(sfbase::fill)
+  attention_reset()
+  let list : Array[codec::Json] = []
+  for i in 0..<257 {
+    list.push(aft_read(10 + i, "读过的"))
+  }
+  list.push(ahd_sys("lock_pair", "dev-1", true))
+  let s = apv_source(list)
+  attention_clear_read(s.src, apv_ws(), list)
+  let said = collections::arr_filter(s.calls, fn(c) { c.0 == "inbox.clearRead" })
+  if said.length() != 1 {
+    panic("one write a workspace: " + said.length().to_string())
+  }
+  let keys = settings::items(Some(said[0].1), "keys")
+  let sys = collections::arr_filter(keys, fn(k) { k.stringify().contains("lock_pair:ws1:dev-1") })
+  if keys.length() != 257 || sys.length() != 1 {
+    panic("256 chats and the system item: " + keys.length().to_string())
+  }
+}

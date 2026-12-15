@@ -317,7 +317,11 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
         Some(th) if self.local_outbox.first_sends.get(first_sends_key(station, session)).is_none() => th
         _ => {
           match self.local_outbox.queue_first_send(self.rt, station, session, idem, queued(), fn() -> Unit { self.start_send_trace(station, idem, None, Some(session)) }) {
-            sql::SqlResult::Ok(_) => return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(idem))]), None))
+            sql::SqlResult::Ok(_) => {
+              // (a chat answered by session alone, a notice's window: kept in 待处理 as handled)
+              self.inbox_auto_keep_chat_by_session(station, session, only_if_marked=true)
+              return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(idem))]), None))
+            }
             sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
           }
         }
@@ -344,6 +348,8 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
     on_kept=fn() -> Unit { self.start_send_trace(station, idem, Some(thread), Some(session)) },
   ) {
     sql::SqlResult::Ok(_) => {
+      // (a chat answered by session, a notice's window or a new chat's: kept in 待处理 as handled)
+      self.inbox_auto_keep_chat(station, thread, only_if_marked=true)
       Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
         ("id", base_codec::json_str(idem)),
         ("station", base_codec::json_str(station)),

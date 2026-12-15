@@ -282,23 +282,26 @@ def _parse_handler_file(
     tuple[tuple[str, str, str, str], ...],
 ]:
     sf: list[tuple[str, str, str]] = []
-    for sm in _STRUCT_DEF_RE.finditer(raw):
-        sname = sm.group(1)
-        sb = sm.end() - 1
-        sbody = raw[sb + 1:match_close(raw, sb) - 1]
-        for fm in _STRUCT_FIELD_RE.finditer(sbody):
-            sf.append((sname, fm.group(1), fm.group(2)))
+    if "struct " in raw:
+        for sm in _STRUCT_DEF_RE.finditer(raw):
+            sname = sm.group(1)
+            sb = sm.end() - 1
+            sbody = raw[sb + 1:match_close(raw, sb) - 1]
+            for fm in _STRUCT_FIELD_RE.finditer(sbody):
+                sf.append((sname, fm.group(1), fm.group(2)))
     ev: list[tuple[str, tuple[str, ...]]] = []
-    for em in _ENUM_DEF_RE.finditer(raw):
-        eb = em.end() - 1
-        ebody = raw[eb + 1:match_close(raw, eb) - 1]
-        for vm in _ENUM_VAR_RE.finditer(ebody):
-            vtypes = tuple(part.strip().split("::")[-1].split("[", 1)[0] for part in vm.group(2).split(","))
-            ev.append((vm.group(1), vtypes))
+    if "enum " in raw:
+        for em in _ENUM_DEF_RE.finditer(raw):
+            eb = em.end() - 1
+            ebody = raw[eb + 1:match_close(raw, eb) - 1]
+            for vm in _ENUM_VAR_RE.finditer(ebody):
+                vtypes = tuple(part.strip().split("::")[-1].split("[", 1)[0] for part in vm.group(2).split(","))
+                ev.append((vm.group(1), vtypes))
     ca: list[tuple[str, str]] = []
-    for cm in _CONST_ARR_RE.finditer(raw):
-        cb = cm.end() - 1
-        ca.append((cm.group(1), raw[cb:match_close(raw, cb)]))
+    if "[" in raw:
+        for cm in _CONST_ARR_RE.finditer(raw):
+            cb = cm.end() - 1
+            ca.append((cm.group(1), raw[cb:match_close(raw, cb)]))
     fns: list[tuple[str, str, str, str, tuple[tuple[str, str], ...]]] = []
     for fn in pion_functions(relp, raw):
         owner = fn.name.split("::", 1)[0] if "::" in fn.name else ""
@@ -309,15 +312,16 @@ def _parse_handler_file(
         for m in _POOL_ARM_RE.finditer(raw):
             pa.append((m.group(1), m.group(2).strip(), m.group(3)))
     aa: list[tuple[str, str, str, str]] = []
-    for m in _MATCH_RE.finditer(raw):
-        b = m.end() - 1
-        end = match_close(raw, b)
-        for pat, _guard, body, _off in _arms(raw[b + 1:end - 1]):
-            for vm in _MATCH_VAR_RE.finditer(pat):
-                enum_n, var_n = vm.group(1) or "", vm.group(2)
-                if var_n in ("Some", "Ok", "Err"):
-                    continue
-                aa.append((enum_n, var_n, pat, body))
+    if "match " in raw:
+        for m in _MATCH_RE.finditer(raw):
+            b = m.end() - 1
+            end = match_close(raw, b)
+            for pat, _guard, body, _off in _arms(raw[b + 1:end - 1]):
+                for vm in _MATCH_VAR_RE.finditer(pat):
+                    enum_n, var_n = vm.group(1) or "", vm.group(2)
+                    if var_n in ("Some", "Ok", "Err"):
+                        continue
+                    aa.append((enum_n, var_n, pat, body))
     return (tuple(sf), tuple(ev), tuple(ca), tuple(fns), tuple(pa), tuple(aa))
 
 
@@ -342,14 +346,14 @@ _CODEC_DIRS = (
     "pion/station-host/host_devices/proto",
     "pion/station-host/host_sessions/src",
 )
-_BASE_HANDLER_CACHE: dict[Path, tuple[list[tuple[str, str, tuple[Any, ...]]], dict[str, set[str]], dict[str, Any]]] = {}
+_BASE_HANDLER_CACHE: dict[Path, tuple[list[tuple[str, str, tuple[Any, ...]]], dict[str, set[str]], dict[str, Any], list[str], dict[str, int]]] = {}
 
 
 def _build_handler_index(
     file_records: list[tuple[str, str, tuple[Any, ...]]],
     codec_fields: dict[str, set[str]],
     overrides: dict[str, str] | None = None,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], list[str]]:
     free_by_pkg: dict[tuple[str, str], list[tuple[str, str, str, str, list[tuple[str, str]]]]] = {}
     meth_by_pkg: dict[tuple[str, str], list[tuple[str, str, str, str, list[tuple[str, str]]]]] = {}
     meth_global: dict[str, list[tuple[str, str, str, str, list[tuple[str, str]]]]] = {}
@@ -359,7 +363,7 @@ def _build_handler_index(
     const_arrays: dict[str, str] = {}
     pool_arms: dict[str, tuple[str, str]] = {}
     actor_arms: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
-    all_bodies: list[str] = []
+    file_bodies: list[str] = []
     ov = overrides or {}
     for relp, pkg, parsed in file_records:
         if relp in ov:
@@ -371,28 +375,162 @@ def _build_handler_index(
             enum_variants[vname] = list(vtypes)
         for cname, cbody in ca:
             const_arrays[cname] = cbody
+        fb: list[str] = []
         for owner, fname, fshort, fbody, tparams_t in fns:
             tparams = list(tparams_t)
             entry = (pkg, owner, fname, fbody, tparams)
             qidx[fname] = (pkg, owner, fbody, tparams)
-            all_bodies.append(fbody)
+            fb.append(fbody)
             if fshort not in _NOISE_CALLS:
                 if owner:
                     meth_by_pkg.setdefault((pkg, fshort), []).append(entry)
                     meth_global.setdefault(fshort, []).append(entry)
                 else:
                     free_by_pkg.setdefault((pkg, fshort), []).append(entry)
+        file_bodies.append("\n".join(fb))
         for arm_name, bind, rhs in pa:
             pool_arms[arm_name] = (bind, rhs)
         for enum_n, var_n, pat, body in aa:
             actor_arms.setdefault((enum_n, var_n), []).append((pkg, pat, body))
             if enum_n:
                 actor_arms.setdefault(("", var_n), []).append((pkg, pat, body))
+    hidx = {
+        "free_by_pkg": free_by_pkg, "meth_by_pkg": meth_by_pkg, "meth_global": meth_global,
+        "qidx": qidx, "struct_fields": struct_fields, "enum_variants": enum_variants,
+        "const_arrays": const_arrays, "pool_arms": pool_arms, "actor_arms": actor_arms,
+        "codec_fields": codec_fields, "everywhere": "\n".join(b for b in file_bodies if b),
+    }
+    return hidx, file_bodies
+
+
+def _patch_handler_index(
+    file_records: list[tuple[str, str, tuple[Any, ...]]],
+    base_hidx: dict[str, Any],
+    base_file_bodies: list[str],
+    relp_to_idx: dict[str, int],
+    overrides: dict[str, str],
+) -> dict[str, Any]:
+    ov_idxs = {relp_to_idx[r]: _parse_handler_file(r, txt) for r, txt in overrides.items() if r in relp_to_idx}
+    if not ov_idxs:
+        return base_hidx
+
+    dirty_sf: set[tuple[str, str]] = set()
+    dirty_ev: set[str] = set()
+    dirty_ca: set[str] = set()
+    dirty_qidx: set[str] = set()
+    dirty_free: set[tuple[str, str]] = set()
+    dirty_meth_pkg: set[tuple[str, str]] = set()
+    dirty_meth_glob: set[str] = set()
+    dirty_pa: set[str] = set()
+    dirty_aa: set[tuple[str, str]] = set()
+
+    for idx, new_parsed in ov_idxs.items():
+        _, pkg, old_parsed = file_records[idx]
+        for parsed in (old_parsed, new_parsed):
+            sf, ev, ca, fns, pa, aa = parsed
+            for sname, fname, _ in sf:
+                dirty_sf.add((sname, fname))
+            for vname, _ in ev:
+                dirty_ev.add(vname)
+            for cname, _ in ca:
+                dirty_ca.add(cname)
+            for owner, fname, fshort, _, _ in fns:
+                dirty_qidx.add(fname)
+                if fshort not in _NOISE_CALLS:
+                    if owner:
+                        dirty_meth_pkg.add((pkg, fshort))
+                        dirty_meth_glob.add(fshort)
+                    else:
+                        dirty_free.add((pkg, fshort))
+            for arm_name, _, _ in pa:
+                dirty_pa.add(arm_name)
+            for enum_n, var_n, _, _ in aa:
+                dirty_aa.add((enum_n, var_n))
+                if enum_n:
+                    dirty_aa.add(("", var_n))
+
+    free_by_pkg = dict(base_hidx["free_by_pkg"])
+    meth_by_pkg = dict(base_hidx["meth_by_pkg"])
+    meth_global = dict(base_hidx["meth_global"])
+    qidx = dict(base_hidx["qidx"])
+    struct_fields = dict(base_hidx["struct_fields"])
+    enum_variants = dict(base_hidx["enum_variants"])
+    const_arrays = dict(base_hidx["const_arrays"])
+    pool_arms = dict(base_hidx["pool_arms"])
+    actor_arms = dict(base_hidx["actor_arms"])
+
+    for k in dirty_sf:
+        struct_fields.pop(k, None)
+    for k in dirty_ev:
+        enum_variants.pop(k, None)
+    for k in dirty_ca:
+        const_arrays.pop(k, None)
+    for k in dirty_qidx:
+        qidx.pop(k, None)
+    for k in dirty_free:
+        free_by_pkg.pop(k, None)
+    for k in dirty_meth_pkg:
+        meth_by_pkg.pop(k, None)
+    for k in dirty_meth_glob:
+        meth_global.pop(k, None)
+    for k in dirty_pa:
+        pool_arms.pop(k, None)
+    for k in dirty_aa:
+        actor_arms.pop(k, None)
+
+    for idx, (_relp, pkg, base_parsed) in enumerate(file_records):
+        parsed = ov_idxs.get(idx, base_parsed)
+        sf, ev, ca, fns, pa, aa = parsed
+        if dirty_sf:
+            for sname, fname, ftype in sf:
+                if (sname, fname) in dirty_sf:
+                    struct_fields[(sname, fname)] = ftype
+        if dirty_ev:
+            for vname, vtypes in ev:
+                if vname in dirty_ev:
+                    enum_variants[vname] = list(vtypes)
+        if dirty_ca:
+            for cname, cbody in ca:
+                if cname in dirty_ca:
+                    const_arrays[cname] = cbody
+        if dirty_qidx or dirty_free or dirty_meth_pkg or dirty_meth_glob:
+            for owner, fname, fshort, fbody, tparams_t in fns:
+                need_q = fname in dirty_qidx
+                need_m = bool(owner) and fshort not in _NOISE_CALLS and ((pkg, fshort) in dirty_meth_pkg or fshort in dirty_meth_glob)
+                need_f = (not owner) and fshort not in _NOISE_CALLS and ((pkg, fshort) in dirty_free)
+                if not (need_q or need_m or need_f):
+                    continue
+                tparams = list(tparams_t)
+                if need_q:
+                    qidx[fname] = (pkg, owner, fbody, tparams)
+                if need_m:
+                    entry = (pkg, owner, fname, fbody, tparams)
+                    if (pkg, fshort) in dirty_meth_pkg:
+                        meth_by_pkg.setdefault((pkg, fshort), []).append(entry)
+                    if fshort in dirty_meth_glob:
+                        meth_global.setdefault(fshort, []).append(entry)
+                if need_f:
+                    free_by_pkg.setdefault((pkg, fshort), []).append((pkg, owner, fname, fbody, tparams))
+        if dirty_pa:
+            for arm_name, bind, rhs in pa:
+                if arm_name in dirty_pa:
+                    pool_arms[arm_name] = (bind, rhs)
+        if dirty_aa:
+            for enum_n, var_n, pat, body in aa:
+                if (enum_n, var_n) in dirty_aa:
+                    actor_arms.setdefault((enum_n, var_n), []).append((pkg, pat, body))
+                if enum_n and ("", var_n) in dirty_aa:
+                    actor_arms.setdefault(("", var_n), []).append((pkg, pat, body))
+
+    file_bodies = list(base_file_bodies)
+    for idx, new_parsed in ov_idxs.items():
+        file_bodies[idx] = "\n".join(fbody for _, _, _, fbody, _ in new_parsed[3])
+
     return {
         "free_by_pkg": free_by_pkg, "meth_by_pkg": meth_by_pkg, "meth_global": meth_global,
         "qidx": qidx, "struct_fields": struct_fields, "enum_variants": enum_variants,
         "const_arrays": const_arrays, "pool_arms": pool_arms, "actor_arms": actor_arms,
-        "codec_fields": codec_fields, "everywhere": "\n".join(all_bodies),
+        "codec_fields": base_hidx["codec_fields"], "everywhere": "\n".join(b for b in file_bodies if b),
     }
 
 
@@ -416,12 +554,13 @@ def _handler_index(repo: Path, overrides: dict[str, str] | None = None) -> dict[
                     continue
                 for tname, fset in _parse_codec_fields_file(rel(repo, p), read_text(p)):
                     codec_fields[tname] = set(fset)
-        base_hidx = _build_handler_index(file_records, codec_fields)
-        cached = (file_records, codec_fields, base_hidx)
+        base_hidx, file_bodies = _build_handler_index(file_records, codec_fields)
+        relp_to_idx = {relp: i for i, (relp, _, _) in enumerate(file_records)}
+        cached = (file_records, codec_fields, base_hidx, file_bodies, relp_to_idx)
         _BASE_HANDLER_CACHE[repo] = cached
     if not overrides:
         return cached[2]
-    return _build_handler_index(cached[0], cached[1], overrides)
+    return _patch_handler_index(cached[0], cached[2], cached[3], cached[4], overrides)
 
 
 @functools.lru_cache(maxsize=1024)
@@ -1069,31 +1208,49 @@ def _bind_variant_taints(
 
 @functools.lru_cache(maxsize=4096)
 def _scan_body_calls(t: str) -> tuple[Any, ...]:
-    field_accesses = frozenset(_FIELD_ACCESS_RE.findall(t))
-    pkg_calls = tuple(
-        (cm.group(1), cm.group(2), tuple(_split_args(t[cm.end():match_close(t, cm.end() - 1) - 1])))
-        for cm in _PKG_CALL_RE.finditer(t)
-        if cm.group(2) not in _NOISE_CALLS
-    )
-    let_types = tuple((lm.group(1), lm.group(2)) for lm in _LET_TYPED_RE.finditer(t))
-    arm_pats = tuple(
-        (pm.group(1), tuple(x.strip() for x in pm.group(2).split(",")))
-        for pm in _ARM_PAT_RE.finditer(t)
-    )
-    meth_calls = tuple(
-        (
-            cm.group(1) == "self",
-            cm.group(2) if cm.group(1) == "self" else cm.group(3),
-            cm.group(4),
-            tuple(_split_args(t[cm.end():match_close(t, cm.end() - 1) - 1])),
+    has_dot = "." in t
+    has_paren = "(" in t
+    field_accesses = frozenset(_FIELD_ACCESS_RE.findall(t)) if has_dot else frozenset()
+    pkg_calls = (
+        tuple(
+            (cm.group(1), cm.group(2), tuple(_split_args(t[cm.end():match_close(t, cm.end() - 1) - 1])))
+            for cm in _PKG_CALL_RE.finditer(t)
+            if cm.group(2) not in _NOISE_CALLS
         )
-        for cm in _METH_CALL_RE.finditer(t)
-        if cm.group(4) not in _NOISE_CALLS
+        if has_paren and "::" in t
+        else ()
     )
-    free_calls = tuple(
-        (cm.group(1), tuple(_split_args(t[cm.end():match_close(t, cm.end() - 1) - 1])))
-        for cm in _FREE_CALL_RE.finditer(t)
-        if cm.group(1) not in _NOISE_CALLS
+    let_types = tuple((lm.group(1), lm.group(2)) for lm in _LET_TYPED_RE.finditer(t)) if "let " in t else ()
+    arm_pats = (
+        tuple(
+            (pm.group(1), tuple(x.strip() for x in pm.group(2).split(",")))
+            for pm in _ARM_PAT_RE.finditer(t)
+        )
+        if "=>" in t
+        else ()
+    )
+    meth_calls = (
+        tuple(
+            (
+                cm.group(1) == "self",
+                cm.group(2) if cm.group(1) == "self" else cm.group(3),
+                cm.group(4),
+                tuple(_split_args(t[cm.end():match_close(t, cm.end() - 1) - 1])),
+            )
+            for cm in _METH_CALL_RE.finditer(t)
+            if cm.group(4) not in _NOISE_CALLS
+        )
+        if has_dot and has_paren
+        else ()
+    )
+    free_calls = (
+        tuple(
+            (cm.group(1), tuple(_split_args(t[cm.end():match_close(t, cm.end() - 1) - 1])))
+            for cm in _FREE_CALL_RE.finditer(t)
+            if cm.group(1) not in _NOISE_CALLS
+        )
+        if has_paren
+        else ()
     )
     submitted_list: list[tuple[str, tuple[str, ...]]] = []
     if ".submit(" in t:
@@ -1185,24 +1342,35 @@ def _reach(
     ) -> None:
         prev = seen_taints.get(key)
         if prev is not None:
+            if not seeds and not dec_seeds:
+                return
             prev_s, prev_d = prev
-            merged_s = dict(prev_s)
             s_changed = False
             for k, exc in seeds.items():
-                if _merge_taint(merged_s, k, exc):
+                old_exc = prev_s.get(k)
+                if old_exc is None or (old_exc & exc) != old_exc:
                     s_changed = True
-            merged_d = dict(prev_d)
+                    break
             d_changed = False
             for k, (ty, exc) in dec_seeds.items():
-                old = merged_d.get(k)
-                if old is None:
-                    merged_d[k] = (ty, exc)
+                old = prev_d.get(k)
+                if old is None or (old[0] == ty and (old[1] & exc) != old[1]):
                     d_changed = True
-                elif old[0] == ty and (old[1] & exc) != old[1]:
-                    merged_d[k] = (ty, old[1] & exc)
-                    d_changed = True
+                    break
             if not s_changed and not d_changed:
                 return
+            merged_s = dict(prev_s)
+            if s_changed:
+                for k, exc in seeds.items():
+                    _merge_taint(merged_s, k, exc)
+            merged_d = dict(prev_d)
+            if d_changed:
+                for k, (ty, exc) in dec_seeds.items():
+                    old = merged_d.get(k)
+                    if old is None:
+                        merged_d[k] = (ty, exc)
+                    elif old[0] == ty and (old[1] & exc) != old[1]:
+                        merged_d[k] = (ty, old[1] & exc)
             seen_taints[key] = (merged_s, merged_d)
             nxt.append((key, pkg, owner, body, tparams, merged_s, merged_d))
             return
@@ -1540,10 +1708,12 @@ def _reads_from_inputs(body: str, ivars: dict[str, frozenset[str]] | set[str], c
 
 def _headless_stub(handler: str) -> bool:
     """Recognize the legacy hard-coded replies in the reachable dispatcher."""
-    if _HEADLESS_STUB_1.search(handler):
+    if "unavailable on headless" in handler and _HEADLESS_STUB_1.search(handler):
         return True
     # The old permissions handler discarded its arguments and never checked the OS.
-    return bool(_HEADLESS_STUB_2.search(handler))
+    if "This station is not a Mac; macOS Helper permissions do not apply." in handler:
+        return bool(_HEADLESS_STUB_2.search(handler))
+    return False
 
 
 _NODE_TOOLS_CACHE: dict[Path, list[dict[str, Any]]] = {}

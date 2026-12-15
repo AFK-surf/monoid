@@ -229,8 +229,8 @@ test "persist_draft and the core stopping commit at once" {
   // persist_draft
   fst_pending(core, "heard:fsn2")
   let _ = core.handle_wire("{\"id\":21,\"call\":\"draft.put\",\"params\":{\"station\":\"" + DL_ST + "\",\"chat\":\"k7\",\"value\":{\"text\":\"kept-now\"}}}")
-  fst_must(!core.db.has_soon_open(), "draft.put with a value: committed")
-  fst_must(fst_disk(r, "kept-now").1 == 1, "durable")
+  // (`draft.put` with a value is an edit as any: in the batch, `composer_all_and_notify_soon_test.pion`)
+  fst_must(core.db.has_soon_open() && fst_drafts_here(core, "kept-now") == 1, "draft.put with a value: in the batch")
   fst_pending(core, "heard:fsn3")
   let key = core.composers.alias_keys(draft_key_for(DL_ST, "k7"))[0]
   match core.composers.persist_draft(key) {
@@ -238,6 +238,7 @@ test "persist_draft and the core stopping commit at once" {
     Err(e) => panic("focus soon: persist_draft: " + e.message)
   }
   fst_must(!core.db.has_soon_open(), "persist_draft: committed")
+  fst_must(fst_disk(r, "kept-now").1 == 1, "durable")
   // the core stopping, a draft both pending and in the batch
   fst_pending(core, "heard:fsn4")
   fst_draft(core, 22, "k8", "stop-in-batch")

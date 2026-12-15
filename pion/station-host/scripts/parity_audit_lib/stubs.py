@@ -160,110 +160,160 @@ def scan_stubs_of(files: list[tuple[str, str]]) -> dict[str, Any]:
 
     msg_needles = {
         "not_implemented": "implemented",
-        "not_supported_yet": "yet",
-        "not_lent": "lent",
+        "not_supported_yet": "support",
+        "not_lent": "not lent",
         "does_not_check": "does not check",
-        "headless_unavailable": "headless",
+        "headless_unavailable": "unavailable on headless",
     }
+    _HTTP_503_WORD = re.compile(r"\b503\b")
 
     for f, raw in files:
         if CATALOG.search(f):
             continue
+        raw_low = raw.lower()
+        has_501 = "501" in raw
+        has_ni_id = "not_implemented" in raw
+        has_503 = "503" in raw
+        has_msg = (
+            ("implemented" in raw_low and "not " in raw_low)
+            or ("support" in raw_low and "yet" in raw_low)
+            or "not lent" in raw_low
+            or "does not check" in raw_low
+            or "unavailable on headless" in raw_low
+        )
+        has_station = "station." in raw
+        has_support = "support" in raw_low
+        has_empties = "([])" in raw
+        has_not_shared = "not shared" in raw
+        has_empty_fn = has_empties or '"{}"' in raw or '"[]"' in raw
+        if not (has_501 or has_ni_id or has_503 or has_msg or has_station or has_support or has_empty_fn or has_not_shared):
+            continue
+
         clean = blank_comments(raw, ts=False)
-        code_only = blank_strings(clean)
-        lines = raw.splitlines()
-        code_lines = code_only.splitlines()
-        starts = [0]
-        for ln in lines:
-            starts.append(starts[-1] + len(ln) + 1)
+        low = clean.lower() if (has_msg or has_support) else ""
+
+        code_only: str | None = None
+        code_lines: list[str] | None = None
+        lines: list[str] | None = None
+        starts: list[int] | None = None
+
+        def get_lines() -> list[str]:
+            nonlocal lines
+            if lines is None:
+                lines = raw.splitlines()
+            return lines
+
+        def get_code_only() -> str:
+            nonlocal code_only
+            if code_only is None:
+                code_only = blank_strings(clean)
+            return code_only
+
+        def get_code_lines() -> list[str]:
+            nonlocal code_lines
+            if code_lines is None:
+                code_lines = get_code_only().splitlines()
+            return code_lines
 
         def line_at(off: int) -> int:
+            nonlocal starts
+            if starts is None:
+                s = [0]
+                for ln in get_lines():
+                    s.append(s[-1] + len(ln) + 1)
+                starts = s
             return bisect.bisect_right(starts, off)
 
         hits: set[tuple[int, str]] = set()
         # 1. Code-level patterns (comments AND string literals stripped).
-        for kind, pat in CODE_PATTERNS:
-            if (kind == "http_501" and "501" not in code_only) or (kind == "not_implemented" and "not_implemented" not in code_only):
-                continue
-            for m in pat.finditer(code_only):
-                if kind == "http_501" and _is_501_comparison(code_only, m.start(), m.end()):
+        if has_501 or has_ni_id:
+            co = get_code_only()
+            for kind, pat in CODE_PATTERNS:
+                if (kind == "http_501" and "501" not in co) or (kind == "not_implemented" and "not_implemented" not in co):
                     continue
-                hits.add((line_at(m.start()), kind))
+                for m in pat.finditer(co):
+                    if kind == "http_501" and _is_501_comparison(co, m.start(), m.end()):
+                        continue
+                    hits.add((line_at(m.start()), kind))
 
         # 2. Refusal/error-message patterns (multiline-aware: checks enclosing call window, excludes pure log calls).
-        low = clean.lower()
-        for kind, pat in MSG_PATTERNS:
-            if msg_needles[kind] not in low:
-                continue
-            for m in pat.finditer(clean):
-                idx = line_at(m.start())
-                cln = code_lines[idx - 1] if idx - 1 < len(code_lines) else ""
-                win = _enclosing_stmt(code_lines, idx)
-                if LOG_CALL.search(cln) and not ERROR_CONSTRUCTOR.search(win):
+        if has_msg:
+            for kind, pat in MSG_PATTERNS:
+                if msg_needles[kind] not in low:
                     continue
-                if ERROR_CONSTRUCTOR.search(win) or (kind in ("not_implemented", "headless_unavailable") and "return" in win):
-                    hits.add((idx, kind))
+                for m in pat.finditer(clean):
+                    idx = line_at(m.start())
+                    cl = get_code_lines()
+                    cln = cl[idx - 1] if idx - 1 < len(cl) else ""
+                    win = _enclosing_stmt(cl, idx)
+                    if LOG_CALL.search(cln) and not ERROR_CONSTRUCTOR.search(win):
+                        continue
+                    if ERROR_CONSTRUCTOR.search(win) or (kind in ("not_implemented", "headless_unavailable") and "return" in win):
+                        hits.add((idx, kind))
 
-        if "503" in code_only:
-            for m in re.finditer(r"\b503\b", code_only):
-                pos = m.start()
-                # Bound the message search to an enclosing HTTP error/reply call `(...)` or `Reply::{status:503,...}`.
-                open_p = -1
-                depth = 0
-                for k in range(pos - 1, -1, -1):
-                    ch = code_only[k]
-                    if ch == ")":
-                        depth += 1
-                    elif ch == "(":
-                        if depth == 0:
-                            open_p = k
+        if has_503:
+            co = get_code_only()
+            if "503" in co:
+                for m in _HTTP_503_WORD.finditer(co):
+                    pos = m.start()
+                    # Bound the message search to an enclosing HTTP error/reply call `(...)` or `Reply::{status:503,...}`.
+                    open_p = -1
+                    depth = 0
+                    for k in range(pos - 1, -1, -1):
+                        ch = co[k]
+                        if ch == ")":
+                            depth += 1
+                        elif ch == "(":
+                            if depth == 0:
+                                open_p = k
+                                break
+                            depth -= 1
+                        elif ch in "{};" and depth == 0:
                             break
-                        depth -= 1
-                    elif ch in "{};" and depth == 0:
-                        break
-                if open_p >= 0:
-                    prefix = code_only[max(0, open_p - 40):open_p + 1]
-                    if not _HTTP_503_CTOR.search(prefix):
-                        continue
-                    end_pos = match_close(code_only, open_p)
-                else:
-                    prefix = code_only[max(0, pos - 40):pos]
-                    if not _HTTP_503_CTOR.search(prefix):
-                        continue
-                    open_b = code_only.rfind("{", max(0, pos - 40), pos)
-                    if open_b >= 0:
-                        end_pos = match_close(code_only, open_b)
+                    if open_p >= 0:
+                        prefix = co[max(0, open_p - 40):open_p + 1]
+                        if not _HTTP_503_CTOR.search(prefix):
+                            continue
+                        end_pos = match_close(co, open_p)
                     else:
-                        nl = code_only.find("\n", pos)
-                        end_pos = nl if nl >= 0 else len(code_only)
-                if _HTTP_503_MSG.search(clean[pos:end_pos]):
-                    hits.add((line_at(pos), "http_503_stub"))
+                        prefix = co[max(0, pos - 40):pos]
+                        if not _HTTP_503_CTOR.search(prefix):
+                            continue
+                        open_b = co.rfind("{", max(0, pos - 40), pos)
+                        if open_b >= 0:
+                            end_pos = match_close(co, open_b)
+                        else:
+                            nl = co.find("\n", pos)
+                            end_pos = nl if nl >= 0 else len(co)
+                    if _HTTP_503_MSG.search(clean[pos:end_pos]):
+                        hits.add((line_at(pos), "http_503_stub"))
 
-        if "station." in clean:
+        if has_station and "station." in clean:
             for m in UNSUPPORTED_KEY.finditer(clean):
                 hits.add((line_at(m.start()), "unsupported_words"))
 
-        if "support" in low:
+        if has_support and "support" in low:
             for m in UNSUPPORTED_REPLY.finditer(clean):
                 idx = line_at(m.start())
-                cln = code_lines[idx - 1] if idx - 1 < len(code_lines) else ""
+                cl = get_code_lines()
+                cln = cl[idx - 1] if idx - 1 < len(cl) else ""
                 if REPLY_STATUS.search(cln):
                     hits.add((idx, "unsupported_reply"))
 
-        empties = "([])" in clean
+        empties = has_empties and "([])" in clean
         for m in EMPTY_FIELD.finditer(clean) if empties else ():
             hits.add((line_at(m.start()), "hardcoded_empty_stub"))
-        for m in EMPTY_LITERAL.finditer(clean) if (empties or "not shared" in clean) else ():
+        for m in EMPTY_LITERAL.finditer(clean) if (empties or (has_not_shared and "not shared" in clean)) else ():
             hits.add((line_at(m.start()), "hardcoded_empty_stub"))
 
         for idx, kind in sorted(hits):
-            st = lines[idx - 1].strip()
+            st = get_lines()[idx - 1].strip()
             if STATUS_TABLE.match(st):
                 continue
-            guarded = _has_503_guard_context(code_lines, idx) if kind == "http_503_stub" else True
+            guarded = _has_503_guard_context(get_code_lines(), idx) if kind == "http_503_stub" else True
             add(f, idx, kind, st, guarded=guarded)
 
-        for m in EMPTY_FN.finditer(clean) if (empties or '"{}"' in clean or '"[]"' in clean) else ():
+        for m in EMPTY_FN.finditer(clean) if (empties or (has_empty_fn and ('"{}"' in clean or '"[]"' in clean))) else ():
             add(f, line_at(m.start()), "hardcoded_empty_fn", f"fn {m.group(1)}: {m.group(2).strip()}")
 
     findings.sort(key=lambda x: (x["file"], x["line"], x["kind"]))

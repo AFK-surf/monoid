@@ -41,6 +41,8 @@ struct InboxMarkHeld {
   /// The chats kept read as they were listed (`inbox_kept_items`): one archived, silenced, renamed or let go of since
   /// makes the mark again.
   kept_items : Array[base_codec::Json]
+  /// The system items kept handled as they were listed (`inbox_handled_items`).
+  handled : Array[base_codec::Json]
   made_at : Int64
   next_until : Option[Int64]
   out : base_codec::Json
@@ -84,12 +86,34 @@ struct InboxMemo {
   marks : Map[String, InboxMarkHeld]
   roots : Map[String, InboxRootHeld]
   kept : Map[String, InboxKeptHeld]
+  /// Each workspace's system items as the overlay listed them last, by the account's handle (`inbox_sys_note`).
+  sys_seen : Map[String, (Int, Array[base_codec::Json])]
+  /// Each workspace's system items kept handled, as read (`inbox_handled_entries`).
+  handled : Map[String, InboxHandledHeld]
+  /// The handled system items taken out here, by workspace and key, for their 撤销 (`inbox_handled_restore`).
+  handled_gone : Map[String, base_codec::Json]
+  /// Each workspace's system items handled and not written yet, listed meanwhile (`inbox_handled_flush`).
+  handled_pending : Map[String, Array[base_codec::Json]]
+  /// When each system item listed runs out of its time, by its key (none where it says none): gone then, not handled.
+  sys_until : Map[String, Int64]
+  /// The workspaces the overlay listed last, and which of them took the items of none (`inbox_sys_prime`).
+  mut sys_joined : Array[String]
+  mut sys_primary : String
+  /// The system items a call is answering, by their identity, with their workspace (`inbox_sys_settle`).
+  sys_settling : Map[String, (String, base_codec::Json)]
+  /// The account's handle what is handled, taken out, seen and answering here is of (`inbox_handled_bind`).
+  mut handled_db : Int
   /// No item: shared, never written.
   no_items : Array[base_codec::Json]
 }
 
 fn InboxMemo::new() -> InboxMemo {
-  InboxMemo::{ shown: Map::new(), marks: Map::new(), roots: Map::new(), kept: Map::new(), no_items: [] }
+  InboxMemo::{
+    shown: Map::new(), marks: Map::new(), roots: Map::new(), kept: Map::new(), sys_seen: Map::new(), handled: Map::new(),
+    handled_gone: Map::new(), handled_pending: Map::new(), sys_until: Map::new(), sys_joined: [], sys_primary: "",
+    sys_settling: Map::new(), handled_db: -1,
+    no_items: [],
+  }
 }
 
 fn inbox_opt_json_eq(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> Bool {
