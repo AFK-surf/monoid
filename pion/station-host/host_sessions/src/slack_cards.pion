@@ -895,19 +895,34 @@ fn SlackCardsShown::look_with_limit(
     self.has_more = false
   }
   let mut all_ok = true
-  let gone : Array[Int64] = []
-  for id in self.open.keys() {
-    let (thread, n) = self.open[id]
-    match db.first("SELECT 1 FROM pending_cards WHERE thread=?1 AND n=?2", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n)]) {
-      Ok(Some(_)) => ()
-      Ok(None) => {
-        gone.push(id)
-        slack_card_ended_opt(w, db, data, pool, answered, thread, n)
+  if self.open.length() > 0 {
+    // (which of the open cards still wait, in one read of their threads, each thread named once)
+    let threads : Array[base_codec::Json] = []
+    let seen_threads : Map[Int64, Bool] = Map::new()
+    for id in self.open.keys() {
+      let thread = self.open[id].0
+      if !seen_threads.contains(thread) {
+        seen_threads.set(thread, true)
+        threads.push(sql_db::int64_to_json(thread))
       }
-      Err(_) => { all_ok = false }
+    }
+    let waiting : Map[String, Bool] = Map::new()
+    all_ok = match db.all("SELECT thread, n FROM pending_cards WHERE thread IN (SELECT value FROM json_each(?1))", [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(threads)))]) {
+      Ok(prows) => { for r in prows { waiting.set(slack_int(r, "thread").to_string() + ":" + slack_int(r, "n").to_string(), true) }; true }
+      Err(_) => false
+    }
+    if all_ok {
+      let gone : Array[Int64] = []
+      for id in self.open.keys() {
+        let (thread, n) = self.open[id]
+        if !waiting.contains(thread.to_string() + ":" + n.to_string()) {
+          gone.push(id)
+          slack_card_ended_opt(w, db, data, pool, answered, thread, n)
+        }
+      }
+      for id in gone { let _ = self.open.remove(id) }
     }
   }
-  for id in gone { let _ = self.open.remove(id) }
   if all_ok {
     self.seen_total_changes = tc
     self.seen_transport_seq = transport_seq

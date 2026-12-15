@@ -201,9 +201,16 @@ fn TelegramCardsShown::look_with_limit(
   self.has_more = rows.length() >= page_limit
   let mut pending_ok = true
   if self.open.length() > 0 {
-    // (which of the open cards still wait, in one read)
+    // (which of the open cards still wait, in one read of their threads, each thread named once)
     let threads : Array[base_codec::Json] = []
-    for id in self.open.keys() { threads.push(sql_db::int64_to_json(self.open[id].0)) }
+    let seen_threads : Map[Int64, Bool] = Map::new()
+    for id in self.open.keys() {
+      let thread = self.open[id].0
+      if !seen_threads.contains(thread) {
+        seen_threads.set(thread, true)
+        threads.push(sql_db::int64_to_json(thread))
+      }
+    }
     let waiting : Map[String, Bool] = Map::new()
     pending_ok = match db.all("SELECT thread, n FROM pending_cards WHERE thread IN (SELECT value FROM json_each(?1))", [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(threads)))]) {
       Ok(prows) => { for r in prows { waiting.set(slack_int(r, "thread").to_string() + ":" + slack_int(r, "n").to_string(), true) }; true }
