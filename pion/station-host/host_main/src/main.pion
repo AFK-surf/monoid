@@ -314,10 +314,9 @@ fn run(w : World, args : Array[String], data : String, dir : String, home : Stri
         // Start LogExportHandle AFTER host_signal_fd() so its worker thread inherits the blocked SIGTERM/SIGINT mask.
         let role = if should_run_rig(w, args, data) { "rig" } else { "station" }
         let mut served : Result[Unit, String] = Ok(())
-        let mut status = -1
-        let mut status_id = -1L
-        let mut mcp_unix = -1
-        let mut mcp_unix_id = -1L
+        let hold = RunHold::new(dir, fd)
+        let pid = getpid().to_int64()
+        let close = fn(fd : Int) -> Unit { tcp_close(w,fd) }
         scope(w, fn(log_scope : Scope) -> Unit {
           let log_export = host_upkeep::LogExportHandle::start(w, log_scope, data, ver, home, role)
           host_upkeep::set_station_log(Some(log_export))
@@ -336,8 +335,9 @@ fn run(w : World, args : Array[String], data : String, dir : String, home : Stri
             host_upkeep::station_log_error(w, "station", "previous process ended with fatal error", pairs)
           })
           let path = dir + "/status.sock"
-          status = host_status_listener(path.as_cstr())
-          status_id = if status >= 0 { file_id(path) } else { -1L }
+          let status = host_status_listener(path.as_cstr())
+          hold.status = status
+          hold.status_id = if status >= 0 { file_id(path) } else { -1L }
           // None had (a full disk refusing its file): the station runs on without its local status, as Node's
           // status.ts does, and never stops for it.
           if status < 0 { host_upkeep::station_log_warn(w, "status", "the local status's socket is not had", [("path", base_codec::json_str(path))]) }
@@ -348,10 +348,10 @@ fn run(w : World, args : Array[String], data : String, dir : String, home : Stri
           } else {
             if station_sys::os_name() != "win32" {
               let mcp_path = dir + "/mcp.sock"
-              mcp_unix = host_status_listener(mcp_path.as_cstr())
-              if mcp_unix >= 0 { mcp_unix_id = file_id(mcp_path) }
+              hold.mcp_unix = host_status_listener(mcp_path.as_cstr())
+              if hold.mcp_unix >= 0 { hold.mcp_unix_id = file_id(mcp_path) }
             }
-            serve_station(w,data,dir,ver,mcp,api,status,channel,signals,watch,reader,app_dir+"/station",app_dir,mcp_unix=mcp_unix)
+            serve_station(w,data,dir,ver,mcp,api,status,channel,signals,watch,reader,app_dir+"/station",app_dir,mcp_unix=hold.mcp_unix)
           }
           match served {
             Err(e) => {
@@ -362,14 +362,14 @@ fn run(w : World, args : Array[String], data : String, dir : String, home : Stri
             Ok(_) => ()
           }
           host_upkeep::station_log_info(w, "station", "stopping", [("exitCode", base_codec::json_int(match served { Ok(_) => channel.sleep_exit.load(); Err(_) => 1 }))])
-          // Cap final log flush at 1.5 s after serve_station teardown so SIGTERM still exits well under 5 s if cloud HTTP hangs.
-          log_export.shutdown(1500L)
-          host_upkeep::set_station_log(None)
+          // run/ let go first (run_stop.pion): the next station starts while the last logs go. The flush is capped at
+          // 1.5 s so SIGTERM still exits well under 5 s if cloud HTTP hangs.
+          stop_run(hold, pid, channel, close, fn() -> Unit {
+            log_export.shutdown(1500L)
+            host_upkeep::set_station_log(None)
+          })
         })
-        if mcp_unix >= 0 { tcp_close(w,mcp_unix) }
-        if status >= 0 { tcp_close(w,status) }
-        leave_run(dir,getpid().to_int64(),channel,status_id,mcp_unix_id=mcp_unix_id)
-        tcp_close(w,fd)
+        let_go_run(hold, pid, channel, close)
         match served { Ok(_) => Ok(channel.sleep_exit.load()); Err(e) => Err(e) }
       }
       Ok(-2) => { io_eprintln(w,"station data directory is in use"); Ok(3) }
