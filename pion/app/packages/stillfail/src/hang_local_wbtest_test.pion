@@ -860,6 +860,41 @@ test "hang_summary_metric_params says what the worst frame's glyphs came of, and
 }
 
 ///|
+test "hang_summary_metric_params says why the glyph atlas started over and the frames held down for heat, only where some" {
+  // every reason and some throttled frames: each said
+  let all : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_atlas_reasons_params(all, (1, 2, 3, 4))
+  hang_summary_thermal_throttled_params(all, 37)
+  attr_is(all, "atlas_resets_face", 1.0)
+  attr_is(all, "atlas_resets_host", 2.0)
+  attr_is(all, "atlas_resets_short", 3.0)
+  attr_is(all, "atlas_resets_key_wrap", 4.0)
+  attr_is(all, "thermal_throttled_frames", 37.0)
+  // none: left out, so a quiet window costs no bytes
+  let quiet : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_atlas_reasons_params(quiet, (0, 0, 0, 0))
+  hang_summary_thermal_throttled_params(quiet, 0)
+  if quiet.length() != 0 {
+    panic("no reason and no throttled frame: none said")
+  }
+  // one reason alone: the others left out
+  let one : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_atlas_reasons_params(one, (0, 0, 0, 2))
+  attr_is(one, "atlas_resets_key_wrap", 2.0)
+  for k in ["atlas_resets_face", "atlas_resets_host", "atlas_resets_short", "thermal_throttled_frames"] {
+    if collections::ordered_map_get_mapkey(one, k) is Some(_) {
+      panic(k + " 0: left out")
+    }
+  }
+  // a real invar window's summary that was never held down for heat: no throttled frames said
+  let s = sealed_summary(0, 0.0, [present_sample_of(1, 2, 12.0, 16.7)])
+  let sattrs = attrs_of(hang_summary_metric_params(s, 10.0))
+  if collections::ordered_map_get_mapkey(sattrs, "thermal_throttled_frames") is Some(_) {
+    panic("thermal_throttled_frames 0: left out")
+  }
+}
+
+///|
 test "hang_summary_metric_params says how the frames went at drawing a part of the surface alone, only where the host said it" {
   let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   hang_summary_surface_part_params(attrs, hostapi::SurfacePart::{

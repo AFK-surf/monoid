@@ -279,6 +279,8 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
     _ => ()
   }
   hang_summary_glyph_resets_params(attrs, s.glyph_resets())
+  hang_summary_atlas_reasons_params(attrs, s.atlas_reset_reasons())
+  hang_summary_thermal_throttled_params(attrs, s.thermal_throttled_frames())
   codec::Json::Object(collections::ordered_map_from_array([
     ("kind", codec::Json::String("ui_hang_summary")),
     ("duration_ms", codec::Json::Number(dmath::round_half_up(s.shown_ms), Option::None)),
@@ -503,6 +505,34 @@ fn hang_summary_glyph_resets_params(attrs : collections::OrderedMap[String, code
   }
   if scale_changes > 0 {
     attrs.set("scale_changes", codec::Json::Number(scale_changes.to_double(), Option::None))
+  }
+}
+
+///|
+/// Why the glyph atlas started over in the summary's window (`reasons`: invar's `HangSummary::atlas_reset_reasons`,
+/// `(face, host, short, key_wrap)`), each said only where some, as `atlas_resets` is.
+fn hang_summary_atlas_reasons_params(attrs : collections::OrderedMap[String, codec::Json], reasons : (Int, Int, Int, Int)) -> Unit {
+  let (face, host, short, key_wrap) = reasons
+  if face > 0 {
+    attrs.set("atlas_resets_face", codec::Json::Number(face.to_double(), Option::None))
+  }
+  if host > 0 {
+    attrs.set("atlas_resets_host", codec::Json::Number(host.to_double(), Option::None))
+  }
+  if short > 0 {
+    attrs.set("atlas_resets_short", codec::Json::Number(short.to_double(), Option::None))
+  }
+  if key_wrap > 0 {
+    attrs.set("atlas_resets_key_wrap", codec::Json::Number(key_wrap.to_double(), Option::None))
+  }
+}
+
+///|
+/// The frames in the summary's window drawn while the device held its clocks down for heat (`frames`: invar's
+/// `HangSummary::thermal_throttled_frames`), said only where some.
+fn hang_summary_thermal_throttled_params(attrs : collections::OrderedMap[String, codec::Json], frames : Int) -> Unit {
+  if frames > 0 {
+    attrs.set("thermal_throttled_frames", codec::Json::Number(frames.to_double(), Option::None))
   }
 }
 
