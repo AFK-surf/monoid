@@ -1227,15 +1227,50 @@ jobs:
             pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Run sfapp_pages_test (616 tests)
+      - name: Run sfapp_pages_test (sharded, save testbin)
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
-          "$PIONC" test --release --json pion/app/packages/sfapp_pages_test
+          TESTBIN="$RUNNER_TEMP/sfapp_pages_test.testbin"
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test \
+            --shard 1/1 \
+            --chunk-size 16 --jobs 4 \
+            --save-testbin "$TESTBIN"
           T1="$(date +%s)"
           echo "Phase sfapp_pages_test: $((T1 - T0))s"
+
+      - name: Run sfapp_pages_test graduated motion judge gates (60/120fps, 1/1)
+        run: |
+          set -euo pipefail
+          export MBUI_APP_MOD="$PWD/pion/app"
+          TESTBIN="$RUNNER_TEMP/sfapp_pages_test.testbin"
+          T0="$(date +%s)"
+          MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test \
+            --shard "1/1" \
+            --reuse-testbin "$TESTBIN" \
+            --fps 60,120 \
+            --weights-file pion/app/scripts/pages-motion-weights.json \
+            --include-file about_test.pion \
+            --include-file-substr agent_tile_test \
+            --include-file-substr desk_service_test \
+            --include-file-substr files_favorite_controls_test \
+            --include-file files_favorite_motion_test.pion \
+            --include-file-substr files_places_test \
+            --include-file history_fixes_test.pion \
+            --include-file-substr model_pop_test \
+            --include-file-substr service_link_test \
+            --include-file-substr service_panels_test \
+            --include-file service_test.pion \
+            --include-file-substr station_add_test \
+            --include-file-substr station_asks_test \
+            --include-file-substr station_peek_test \
+            --include-file-substr viewer_fade_words_test \
+            --include-file-substr viewer_outer_test \
+            --chunk-size 4 --jobs 4
+          rm -f "$TESTBIN"
+          echo "Phase sfapp_pages_test motion (60+120fps, 1/1): $(( $(date +%s) - T0 ))s"
 
       - name: Check pages-test cache save budget (main / workflow_dispatch)
         id: save-budget
@@ -1764,10 +1799,6 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) && github.event_name != 'schedule' }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ["1/2", "2/2"]
     env:
       PION_CACHE_MAX_MB: "1024"
     steps:
@@ -1866,14 +1897,14 @@ jobs:
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Run sfapp motion judge gates (60/120fps, shard ${{ matrix.shard }})
+      - name: Run sfapp motion judge gates (60/120fps, 1/1)
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
           MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
-            --shard "${{ matrix.shard }}" \
+            --shard "1/1" \
             --fps 60,120 \
             --weights-file pion/app/scripts/ui-motion-weights.json \
             --include-file-substr home_wbtest \
@@ -1897,7 +1928,7 @@ jobs:
             --include-file row_swipe_refused_wbtest_test.pion \
             --include-file reader_layout_wbtest_test.pion \
             --chunk-size 4 --jobs 4
-          echo "Phase sfapp ui-motion (60+120fps, ${{ matrix.shard }}): $(( $(date +%s) - T0 ))s"
+          echo "Phase sfapp ui-motion (60+120fps, 1/1): $(( $(date +%s) - T0 ))s"
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1905,151 +1936,7 @@ jobs:
           ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning title=CI duration > 60s::pion-app-ui-motion (${{ matrix.shard }}) took ${ELAPSED}s (> 60s budget)"
-          fi
-
-  pion-app-pages-motion:
-    needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true')) && github.event_name != 'schedule' }}
-    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
-    timeout-minutes: 3
-    env:
-      PION_CACHE_MAX_MB: "1024"
-    steps:
-      - name: Record job start time
-        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
-
-      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: |
-            .github
-            pion/ui
-            pion/app
-            pion/client-core
-            pion/station/packages/sqlite_ffi
-            pion/plugin_registry/packages/plugin_registry
-            pion/plugin_sdk/packages/plugin_proto
-            pion/base
-            pion/rules
-
-      - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
-        id: pin
-        run: |
-          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
-          seed_sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
-          test "${#sha}" -eq 40
-          echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
-          if [ "$sha" = "$seed_sha" ]; then
-            echo "use_seed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "use_seed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Restore pinned Pion toolchain
-        id: toolchain-cache
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
-
-      - name: Detect fast linker (lld/gold)
-        run: |
-          for ld_name in lld gold; do
-            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
-              rm -f "$RUNNER_TEMP/ld_probe"
-              printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
-              chmod +x "$RUNNER_TEMP/cc-fast"
-              echo "CC=$RUNNER_TEMP/cc-fast" >> "$GITHUB_ENV"
-              break
-            fi
-          done
-
-      - name: Configure git auth & build pinned pionc (cache miss only)
-        env:
-          PION_TOKEN: ${{ secrets.PION_TOKEN }}
-        run: |
-          set -eu
-          if [ -n "${PION_TOKEN:-}" ]; then
-            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
-            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
-          fi
-          PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
-          if [ "${{ steps.toolchain-cache.outputs.cache-hit }}" != "true" ] && [ ! -x "$PREFIX/bin/pionc" ]; then
-            PION_SRC="$RUNNER_TEMP/pion-src"
-            mkdir -p "$PION_SRC"
-            git -C "$PION_SRC" init -q
-            git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
-            git -C "$PION_SRC" fetch --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
-            git -C "$PION_SRC" checkout -q FETCH_HEAD
-            SEED_FLAG=""
-            if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
-              SEED_FLAG="--use-seed"
-            fi
-            sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
-            rm -rf "$PION_SRC"
-          fi
-          echo "$PREFIX/bin" >> "$GITHUB_PATH"
-          echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
-
-      - name: Restore Pion git checkouts
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/pion/git
-          key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-          restore-keys: |
-            pion-ui-git-v8-
-
-      # (sfapp_pages_test's motion gates alone, saving no CAS: the pages tests' slot is the closest; sfreplay_flows' motion
-      # gates split 1/2 in pion-app-replay-flows (reusing its compiled test binary) and 2/2 in pion-app-realsize)
-      - name: Restore Pion CAS
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/pion/cas
-          key: pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-          restore-keys: |
-            pion-ui-cas-pages-test-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-replay-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
-
-      - name: Run sfapp_pages_test graduated motion judge gates (60/120fps, 1/1)
-        run: |
-          set -euo pipefail
-          export MBUI_APP_MOD="$PWD/pion/app"
-          "$PIONC" fetch pion/app >/dev/null
-          T0="$(date +%s)"
-          MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test \
-            --shard "1/1" \
-            --fps 60,120 \
-            --weights-file pion/app/scripts/pages-motion-weights.json \
-            --include-file about_test.pion \
-            --include-file-substr agent_tile_test \
-            --include-file-substr desk_service_test \
-            --include-file-substr files_favorite_controls_test \
-            --include-file files_favorite_motion_test.pion \
-            --include-file-substr files_places_test \
-            --include-file history_fixes_test.pion \
-            --include-file-substr model_pop_test \
-            --include-file-substr service_link_test \
-            --include-file-substr service_panels_test \
-            --include-file service_test.pion \
-            --include-file-substr station_add_test \
-            --include-file-substr station_asks_test \
-            --include-file-substr station_peek_test \
-            --include-file-substr viewer_fade_words_test \
-            --include-file-substr viewer_outer_test \
-            --chunk-size 4 --jobs 4
-          echo "Phase sfapp_pages_test motion (60+120fps, 1/1): $(( $(date +%s) - T0 ))s"
-
-      - name: Warn if job exceeded 60s budget
-        if: always()
-        run: |
-          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
-          echo "Job elapsed: ${ELAPSED}s"
-          if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning title=CI duration > 60s::pion-app-pages-motion took ${ELAPSED}s (> 60s budget)"
+            echo "::warning title=CI duration > 60s::pion-app-ui-motion took ${ELAPSED}s (> 60s budget)"
           fi
 
   pion-app-realsize:
@@ -4341,7 +4228,6 @@ jobs:
       - pion-app-pages-test
       - pion-app-sfapp-smoke
       - pion-app-ui-motion
-      - pion-app-pages-motion
       - pion-app-realsize
       - pion-app-fullstack
       - pion-app-replay-flows
@@ -4367,7 +4253,6 @@ jobs:
           RES_PAGES_TEST: ${{ needs.pion-app-pages-test.result }}
           RES_SFAPP_SMOKE: ${{ needs.pion-app-sfapp-smoke.result }}
           RES_UI_MOTION: ${{ needs.pion-app-ui-motion.result }}
-          RES_PAGES_MOTION: ${{ needs.pion-app-pages-motion.result }}
           RES_REALSIZE: ${{ needs.pion-app-realsize.result }}
           RES_FULLSTACK: ${{ needs.pion-app-fullstack.result }}
           RES_REPLAY_FLOWS: ${{ needs.pion-app-replay-flows.result }}
@@ -4388,7 +4273,6 @@ jobs:
             "pion-app-pages-test:$RES_PAGES_TEST" \
             "pion-app-sfapp-smoke:$RES_SFAPP_SMOKE" \
             "pion-app-ui-motion:$RES_UI_MOTION" \
-            "pion-app-pages-motion:$RES_PAGES_MOTION" \
             "pion-app-realsize:$RES_REALSIZE" \
             "pion-app-fullstack:$RES_FULLSTACK" \
             "pion-app-replay-flows:$RES_REPLAY_FLOWS" \

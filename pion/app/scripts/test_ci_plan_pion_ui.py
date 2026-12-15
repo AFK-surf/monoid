@@ -820,7 +820,7 @@ class PlanPionUiTest(unittest.TestCase):
         )
         routed = {
             "plan", "pion-app-sfpages", "pion-app-web-build", "pion-app-pages-test",
-            "pion-app-sfapp-smoke", "pion-rules-sched", "pion-app-ui-motion", "pion-app-pages-motion",
+            "pion-app-sfapp-smoke", "pion-rules-sched", "pion-app-ui-motion",
             "pion-app-realsize", "pion-app-fullstack", "pion-app-replay-flows",
             "pion-client-core-contract",
         }
@@ -1445,14 +1445,15 @@ class MainPlanTest(unittest.TestCase):
         self.assertEqual(group_evidence(_api_jobs()), {k: None for k in ALL_KEYS})
 
     def test_evidence_needs_every_job_matrix_entry_and_gated_step(self) -> None:
-        ev = group_evidence(_api_jobs(lambda n: "failure" if n == "pion-app-ui-motion (2/2)" else "success"))
+        self.assertEqual(job_of("pion-app-ui-motion (2/2)"), "pion-app-ui-motion")
+        ev = group_evidence(_api_jobs(lambda n: "failure" if n == "pion-app-ui-motion" else "success"))
         self.assertIsNotNone(ev["ui_suites"])
         self.assertIsNone(ev["host"])
         for c in ("cancelled", "skipped", "timed_out", None):
             ev = group_evidence(_api_jobs(lambda n: c if n == "pion-app-host-windows-arm64" else "success"))
             self.assertIsNotNone(ev["host_win"], c)
-        # (a matrix entry missing, two jobs of one name, a job of no steps or no status)
-        self.assertIsNotNone(group_evidence([a for a in _api_jobs() if a["name"] != "pion-app-ui-motion (2/2)"])["ui_suites"])
+        # (a job missing, two jobs of one name, a job of no steps or no status)
+        self.assertIsNotNone(group_evidence([a for a in _api_jobs() if a["name"] != "pion-app-ui-motion"])["ui_suites"])
         api = _api_jobs()
         api.append(dict(next(a for a in api if a["name"] == "pion-client-core-test")))
         self.assertIsNotNone(group_evidence(api)["client_core_test"])
@@ -2788,7 +2789,7 @@ class MainPushTest(unittest.TestCase):
         # 3. Fresh schedule run at HEAD that warmed only cache-writing ui_suites jobs (motion jobs skipped) counts as warmed!
         sched_jobs = _history_jobs()
         for j in sched_jobs:
-            if j["name"].startswith(("pion-app-ui-motion", "pion-app-pages-motion", "pion-client-core-contract")):
+            if j["name"].startswith(("pion-app-ui-motion", "pion-client-core-contract")):
                 j["conclusion"] = "skipped"
                 j["steps"] = []
         got, logs = run_sched(
@@ -2918,7 +2919,7 @@ class MainPushTest(unittest.TestCase):
     def test_missing_or_mixed_matrix_evidence_is_local_to_the_group(self) -> None:
         a, b = self.pair()
         jobs = {40: _history_jobs(), 50: _history_jobs("ui_suites", "host")}
-        for rid, name in [(40, "pion-app-ui-motion (2/2)"), (50, "pion-app-ui-motion")]:
+        for rid, name in [(40, "pion-app-ui-motion"), (50, "pion-app-ui-motion")]:
             row = next(j for j in jobs[rid] if j["name"] == name)
             rest = [j for j in jobs[rid] if j is not row]
             for bad in ([], [row, row], [dict(row, steps=None)], [dict(row, steps=[{}])],
@@ -2928,8 +2929,11 @@ class MainPushTest(unittest.TestCase):
                 self.assertIn("ui_suites", got, logs)
                 if bad and bad[0].get("status") == "completed" and bad[0]["conclusion"] != "cancelled":
                     self.assertNotIn("host", got, logs)
-        for rid, other, name in [(50, 40, "pion-app-ui-motion (1/2)"), (40, 50, "pion-app-ui-motion")]:
-            mixed = jobs[rid] + [j for j in jobs[other] if j["name"] == name]
+        # Mixing a passed/skipped row or an unexpected matrix-suffixed row into the other run stays local to ui_suites.
+        ui_pass_row = next(j for j in jobs[40] if j["name"] == "pion-app-ui-motion")
+        ui_skip_row = next(j for j in jobs[50] if j["name"] == "pion-app-ui-motion")
+        for rid, extra in [(50, dict(ui_pass_row, name="pion-app-ui-motion (1/2)")), (40, ui_skip_row)]:
+            mixed = jobs[rid] + [extra]
             got, logs = self.run_main([b, a], {**jobs, rid: mixed})
             self.assertEqual(got, {"ui_suites"}, logs)
 

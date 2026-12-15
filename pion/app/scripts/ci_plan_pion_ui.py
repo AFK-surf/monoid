@@ -720,9 +720,7 @@ GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "ui_suites": {
         "pion-app-sfpages": (),
         "pion-app-pages-test": (),
-        "pion-app-ui-motion (1/2)": (),
-        "pion-app-ui-motion (2/2)": (),
-        "pion-app-pages-motion": (),
+        "pion-app-ui-motion": (),
         "pion-app-realsize": (),
         "pion-app-replay-flows": (),
     },
@@ -1202,7 +1200,7 @@ SCHEDULE_WARM_GROUPS = (
     "web_build",
 )
 
-# Cache-writing jobs per group for `schedule` freshness checks (excludes the 2 non-caching motion jobs
+# Cache-writing jobs per group for `schedule` freshness checks (excludes the 1 non-caching motion job
 # in ui_suites and non-caching client_core_contract).
 SCHEDULE_CACHE_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "ui_check": GROUP_RUNS["ui_check"],
