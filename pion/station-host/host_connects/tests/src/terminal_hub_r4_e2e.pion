@@ -2,6 +2,7 @@ import "host_connects"
 import "host_http"
 import "host_runtime"
 import "net"
+import "station_sys"
 import "terminals_proto"
 
 fn r4_decode_stream_frames(raw : String) -> Array[(Int, String)] {
@@ -656,6 +657,34 @@ fn test_terminal_hub_big_screen_and_taken_while_behind(w : World, base : String)
   match err_msg { Some(m) => Err(m); None => Ok(()) }
 }
 
+// The flood that puts the view behind, and no more: a view holds at most `TERM_VIEW_MAX_BYTES` (1 MiB) unsent and one
+// frame (a runner's chunk, at most 64 KiB), besides what its socketpair holds (8 KiB on macOS, about 208 KiB on Linux).
+// 1536 lines of 1031 bytes ("NNNN:", 1024 bytes, the terminal's "\r\n") are 1.51 MiB, past all of it with room. Where
+// the view falls behind is the hub's unit tests' to show (`terminal_hub_views_test.pion`); this case shows that it did
+// (its numbered lines stop short of the last, which awk wrote: the terminal ends `3` only after it, `&& exit 3`).
+let HUB_END_FLOOD_LINES : Int = 1536
+let HUB_END_FLOOD_BYTES : Int = HUB_END_FLOOD_LINES * 1031
+// The slowest the flood may pass the hub before the case fails however it moves: 16 KiB/s, a quarter of the slowest
+// seen (4 MiB in 61 s, 8 copies at background QoS on a CPU-starved Mac). With the stall bound, about 110 s in all.
+let HUB_END_MIN_BYTES_PER_S : Int = 16384
+
+// The flood's numbered lines a view was given, in order: the numbers of the lines it was given whole or in part.
+fn hub_end_line_numbers(out : String) -> Array[Int] {
+  let nums : Array[Int] = []
+  for line in out.split("\n") {
+    if line.length() >= 5 && line.code_unit_at(4) == 58 {
+      let mut n = 0
+      let mut digits = true
+      for i in 0..<4 {
+        let c = line.code_unit_at(i)
+        if c < 48 || c > 57 { digits = false } else { n = n * 10 + (c - 48) }
+      }
+      if digits { nums.push(n) }
+    }
+  }
+  nums
+}
+
 // A typing view behind when its terminal ends, the terminal then ended for good (`end_terminal`) before the view
 // caught up: its stream ends (`tell_over`, and a catching up answered false once the terminal is gone), never left
 // open waiting for an answer that cannot come. Its reader is held still by the test until the end has passed the hub.
@@ -675,7 +704,7 @@ fn test_terminal_hub_typist_behind_told_the_end(w : World, base : String) -> Res
     let view_h = h.clone()
     let view_tok = host_runtime::CancelToken::new()
     let view_done = AtomicInt::new(0)
-    let flood = "awk 'BEGIN{s=\"\"; for(j=0;j<16;j++) s=s \"0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF\"; for(i=0;i<4096;i++) printf \"%04d:%s\\n\", i, s}'; exit 3\n"
+    let flood = "awk 'BEGIN{s=\"\"; for(j=0;j<16;j++) s=s \"0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF\"; for(i=0;i<" + HUB_END_FLOOD_LINES.to_string() + ";i++) printf \"%04d:%s\\n\", i, s}' && exit 3\n"
     let _ = tcp_write(w, cli, head_rw + "\n" + host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, flood))
     scope(w, fn(s : Scope) -> Unit {
       spawn(s, fn() -> Unit {
@@ -683,29 +712,77 @@ fn test_terminal_hub_typist_behind_told_the_end(w : World, base : String) -> Res
         tcp_close(w, srv)
         view_done.store(1)
       })
-      // The end has passed the hub once the terminal is listed as no longer active (kept while its view is on it).
+      // The end has passed the hub once the terminal is listed as no longer active (kept while its view is on it). It is
+      // waited for while it is on its way, not for a time of its own: the flood is fixed work that a machine short of
+      // CPU takes many times longer over, so the wait fails once nothing has moved for `HUB_OPEN_MS` (neither the
+      // listed terminal nor the size of its runner's `<id>.out`, which the runner writes as it reads the shell), and
+      // in any case once the flood has had `HUB_END_MIN_BYTES_PER_S` to pass. The hub answers a list at once; one that
+      // never answered is the CI job's `timeout-minutes` to cut (station-host-macos-build's 5).
       let mut term_id = ""
-      let pass_by = clock_monotonic_us() + (HUB_OPEN_MS + 10000).to_int64() * 1000L
-      while term_id == "" && clock_monotonic_us() < pass_by {
-        let listed = h.list_terminals("ws-end").to_json()
+      let mut listed_end = ""
+      let runners = base + "/hub_behind_end/run/runners/"
+      let mut seen = ""
+      let mut last_listed = ""
+      let started = clock_monotonic_us()
+      let total_us = (HUB_OPEN_MS.to_int64() + HUB_END_FLOOD_BYTES.to_int64() * 1000L / HUB_END_MIN_BYTES_PER_S.to_int64()) * 1000L
+      let mut moved_at = started
+      let mut why = ""
+      while term_id == "" && why == "" {
+        let listed = h.list_terminals_json("ws-end")
         if listed.contains("\"active\":false") {
           term_id = hub_extract_term_id(listed)
+          listed_end = listed
         } else {
-          let _ = r4_wait_flag(w, view_done, 50)
+          let live = hub_extract_term_id(listed)
+          let out_size = if live == "" {
+            ""
+          } else {
+            match station_sys::stat_raw(runners + live + ".out") {
+              Some(raw) => { let parts = raw.split("|"); if parts.length() >= 2 { parts[1] } else { raw } }
+              None => ""
+            }
+          }
+          let now = listed + "|" + out_size
+          if now != seen {
+            seen = now
+            last_listed = listed
+            moved_at = clock_monotonic_us()
+          }
+          let t = clock_monotonic_us()
+          if t - moved_at >= HUB_OPEN_MS.to_int64() * 1000L {
+            why = "nothing moved for " + HUB_OPEN_MS.to_string() + " ms"
+          } else if t - started >= total_us {
+            why = "not over within " + (total_us / 1000L).to_string() + " ms, moving all the while"
+          } else {
+            let _ = r4_wait_flag(w, view_done, 50)
+          }
         }
       }
       if term_id == "" {
-        err_msg = Some("terminal never ended: " + h.list_terminals("ws-end").to_json())
+        err_msg = Some("terminal's end stopped coming (" + why + "): " + last_listed)
+      } else if !listed_end.contains("\"ended\":{\"code\":3,") {
+        // (the shell's own end, after the whole flood: not a runner gone without saying, `ended` null)
+        err_msg = Some("terminal did not end as its shell did (exit 3): " + listed_end)
       } else if !h.end_terminal(term_id, "ws-end") || h.list_terminals("ws-end").to_json().contains(term_id) {
         err_msg = Some("ended terminal was not dropped: " + h.list_terminals("ws-end").to_json())
       } else {
         let _ = tcp_set_nonblock(w, cli, true)
         let st = HubStream::new(cli)
-        let _ = st.pump_until(w, 10000, 512, fn() -> Bool { false })
+        let _ = st.pump_until(w, 10000, 0, fn() -> Bool { false })
         // (its stream ends: told the exit where the end fitted its mailbox, else let go once it caught up, the terminal
         // being gone by then; never left open, nor cut mid-frame by a view leaving with what it held unwritten)
+        let nums = hub_end_line_numbers(st.out_buf)
+        let mut in_order = nums.length() > 0 && nums[0] == 0
+        for i in 1..<nums.length() {
+          if nums[i] != nums[i - 1] + 1 { in_order = false }
+        }
+        let last = if nums.length() > 0 { nums[nums.length() - 1] } else { -1 }
         if !hub_stream_ended_whole(st) || !r4_wait_flag(w, view_done, 10000) {
           err_msg = Some("view behind was not told the end (done=" + view_done.load().to_string() + ", " + st.diag() + ")")
+        } else if !in_order {
+          err_msg = Some("view was not given the flood in order up to where it fell behind (" + nums.length().to_string() + " lines, last " + last.to_string() + ", " + st.diag() + ")")
+        } else if last >= HUB_END_FLOOD_LINES - 1 {
+          err_msg = Some("view was never behind: it was given the flood's last line (" + st.diag() + ")")
         }
       }
       host_runtime::cancel(view_tok)
