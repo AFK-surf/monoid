@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build the native Pion Core E2E stdio driver (`core_runtime_e2e_stdio`) linking:
-# - Pion `packages/core_runtime` (real `ClientCore` + `shell_native::open`)
+# - Pion `packages/core_runtime_direct` (real `ClientCore` + `shell_native::open`)
 # - `packages/core_abi/native/core_pion.c` (`pion/client-core/packages/core_abi/native/core_api.h` C ABI)
 # - `pion/base/packages/shell/native/shell_pion.c` + real Rust `libstillfail_shell`
 # - `packages/core_runtime/native/core_secure_e2e.c` (file-backed sealer + `asked.log`, no OS Keychain/libsecret)
@@ -92,7 +92,7 @@ trap 'rm -rf "$BUILD_DIR"' EXIT
 
 "$PIONC" build --no-main \
   --emit-staticlib "$BUILD_DIR/libpion_core_runtime.a" \
-  "$ROOT/pion/client-core/packages/core_runtime"
+  "$ROOT/pion/client-core/packages/core_runtime_direct"
 
 HOST_INC="-I$ROOT/pion/client-core/packages/core_abi/native -I$ROOT/pion/app/native"
 STRICT="-Wall -Wextra -Werror"

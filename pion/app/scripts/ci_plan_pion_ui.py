@@ -293,6 +293,8 @@ def _is_contract_pr_direct(p: str) -> bool:
             "pion/client-core/packages/sync/",
             "pion/client-core/packages/protocol/",
             "pion/client-core/packages/core_runtime/",
+            "pion/client-core/packages/core_runtime_direct/",
+            "pion/client-core/packages/sql_native/",
             "pion/client-core/packages/core_bus/",
             "pion/client-core/packages/vault/",
             "pion/base/packages/wire/",

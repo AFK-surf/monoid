@@ -1,6 +1,6 @@
 // Native C-ABI binding to `pion/base/packages/shell/native/shell_pion.c` and Rust `libstillfail_shell`.
 // Keeps `packages/shell` 100% pure and `wasm32`-compatible while giving native executables
-// real SQLite WAL persistence and Tokio async IO through `shell::Shell::with_hooks`.
+// Tokio async IO through `shell::Shell::with_hooks`.
 
 import "base_codec"
 import "effect"
@@ -164,10 +164,12 @@ fn native_pump(ms : Int64) -> Option[Bytes] {
 }
 
 /// Start the native Rust `stillfail-shell` on `data_dir` (stopping one already started) and return a `shell::Shell` wired
-/// to it. Where a host's own SQLite driver is beside it already (`register_stop_hook`), the shell keeps its databases
-/// in `data_dir` for that driver to answer (`shell::Shell::direct_sql_dir`) as long as it runs; one opened before a
-/// driver came asks the Rust shell for every statement as long as it runs, so no database is ever held by both.
+/// to it. Install the host SQLite driver before opening a shell that needs databases. Only then does it
+/// receive `data_dir` through `shell::Shell::direct_sql_dir`.
 pub fn open(rt : effect::Runtime, data_dir : String) -> Result[shell::Shell, String] {
+  if requires_sql_driver() && STOP_HOOK.length() == 0 {
+    return Err("sql_native driver not installed before shell_native::open")
+  }
   if bsh_start(data_dir.as_cstr()) == 0 {
     return Err("bsh_start failed for data_dir: " + data_dir)
   }
@@ -208,7 +210,7 @@ pub fn register_waiting_hook(f : Option[(Ptr) -> Unit]) -> Unit {
   }
 }
 
-/// What a host's own SQLite driver does as the shell stops (`stop`): its connections closed as the shell's are. A
+/// What a host's own SQLite driver does as the shell stops (`stop`): close its connections. A
 /// shell opened from now keeps its databases for that driver (`open`); `None` lets go of it.
 pub fn register_stop_hook(f : Option[() -> Unit]) -> Unit {
   STOP_HOOK.clear()

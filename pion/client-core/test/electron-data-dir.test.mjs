@@ -86,6 +86,8 @@ function rowsOf(file, skip = []) {
 }
 
 function findShellLib() {
+  const override = process.env.STILLFAIL_SHELL_LIB;
+  if (override) return { lib: path.resolve(override), extra: [] };
   const kind = "shell-apple";
   const target = `darwin-${process.arch === "arm64" ? "arm64" : "x64"}`;
   const dir = execFileSync(process.execPath, ["scripts/native.ts", "path", kind, target], { cwd: repoRoot, encoding: "utf8" }).trim();
@@ -102,7 +104,7 @@ before(() => {
   buildDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-electron-e2e-"));
   const { lib: shellLib, extra } = findShellLib();
   const staticLib = path.join(buildDir, "libpion_core_runtime.a");
-  execFileSync(pioncBin, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime"], { cwd: repoRoot, stdio: "pipe" });
+  execFileSync(pioncBin, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime_direct"], { cwd: repoRoot, stdio: "pipe" });
   const inc = [`-I${path.join(repoRoot, "pion/client-core/packages/core_abi/native")}`, `-I${path.join(repoRoot, "pion/app/native")}`];
   const cc = (src, out, flags = []) => execFileSync("cc", ["-O1", "-Wall", "-Wextra", "-Werror", ...flags, ...inc, "-c", path.join(repoRoot, src), "-o", out], { cwd: repoRoot, stdio: "pipe" });
   const objs = [
@@ -119,7 +121,7 @@ before(() => {
   driverBin = path.join(buildDir, "core_runtime_electron_e2e");
   execFileSync(
     "cc",
-    [...objs, staticLib, ...rt, shellLib, ...extra, "-framework", "Foundation", "-framework", "Security", "-framework", "LocalAuthentication", "-framework", "CoreFoundation", "-framework", "SystemConfiguration", "-liconv", "-lresolv", "-lpthread", "-lm", "-o", driverBin],
+    [...objs, staticLib, ...rt, shellLib, ...extra, "-framework", "Foundation", "-framework", "Security", "-framework", "LocalAuthentication", "-framework", "CoreFoundation", "-framework", "SystemConfiguration", "-liconv", "-lresolv", "-lpthread", "-lm", "-Wl,-U,_mb_perf_on", "-Wl,-U,_mb_perf_note", "-o", driverBin],
     { cwd: repoRoot, stdio: "pipe" },
   );
 });

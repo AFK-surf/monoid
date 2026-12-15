@@ -107,7 +107,7 @@ before(() => {
   }
 
   const staticLib = path.join(buildDir, "libpion_core_runtime.a");
-  execFileSync(pioncBin, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime"], {
+  execFileSync(pioncBin, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime_direct"], {
     cwd: repoRoot,
     stdio: "pipe",
   });
@@ -131,7 +131,7 @@ before(() => {
   ]);
   // secure.* (native/core_secure.h): the Keychain on macOS, files elsewhere
   const secureO = path.join(buildDir, "core_secure.o");
-  const secureLibs = process.platform === "darwin" ? ["-framework", "Foundation", "-framework", "Security", "-framework", "LocalAuthentication"] : [];
+  const secureLibs = process.platform === "darwin" ? ["-framework", "Foundation", "-framework", "Security", "-framework", "LocalAuthentication", "-Wl,-U,_mb_perf_on", "-Wl,-U,_mb_perf_note"] : [];
   if (process.platform === "darwin") {
     compileC(path.join(repoRoot, "pion/client-core/packages/core_runtime/native/core_secure_apple.m"), secureO, [
       "-Wall", "-Wextra", "-Werror", "-fobjc-arc", `-I${path.join(repoRoot, "pion/client-core/packages/core_abi/native")}`, `-I${path.join(repoRoot, "pion/app/native")}`,

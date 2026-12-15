@@ -2,6 +2,13 @@
 import "base_codec"
 import "wire"
 import "sql"
+import "shell_native"
+
+// This test host implements sql.* in Node so it can count every read and write.
+// The parent owns the files across runs. The child holds no connections to close.
+pub extern "C" fn budget_install_node_sql() -> Unit {
+  shell_native::register_stop_hook(Some(fn() -> Unit { () }))
+}
 
 pub extern "C" fn budget_station_event(data : Ptr, size : Int64) -> Int {
   let sess = match current_session() { Some(s) => s; None => panic("runtime stopped") }
