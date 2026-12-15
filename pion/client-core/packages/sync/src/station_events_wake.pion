@@ -197,18 +197,19 @@ fn StationEvents::apply_one_sse_event(
   staged_job_ops : Array[StagedJobOp],
   live_moves : Option[Array[Bool]] = None,
   replaced : Array[(Int, Int)] = [],
+  entry_writes : Array[Int] = [0],
   held_marks : Option[HeldMarksCache] = None,
   raw : String = "",
 ) -> sql::SqlResult[Int] {
   let (now, note) = match self.woke.parts {
     Some(p) => match p.note_apply_kind {
       Some(note) => (p.now, note)
-      None => return self.apply_one_sse_event_untimed(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves~, replaced~, held_marks~, raw~)
+      None => return self.apply_one_sse_event_untimed(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves~, replaced~, entry_writes~, held_marks~, raw~)
     }
-    None => return self.apply_one_sse_event_untimed(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves~, replaced~, held_marks~, raw~)
+    None => return self.apply_one_sse_event_untimed(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves~, replaced~, entry_writes~, held_marks~, raw~)
   }
   let from = now()
-  let applied = self.apply_one_sse_event_untimed(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves~, replaced~, held_marks~, raw~)
+  let applied = self.apply_one_sse_event_untimed(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves~, replaced~, entry_writes~, held_marks~, raw~)
   note(sse_apply_kind_label(ev_name), from, now())
   applied
 }

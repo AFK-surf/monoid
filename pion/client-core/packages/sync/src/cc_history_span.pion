@@ -362,6 +362,7 @@ fn ClientCore::entry_span_committed(
   before_gen : Int64,
   after_gen : Int64,
   committed : Array[(Int, Array[base_codec::Json])],
+  writes : Int = -1,
 ) -> Unit {
   if self.db.is_read_only() { return }
   self.entry_suffix_committed(st, before_gen, after_gen, committed)
@@ -370,7 +371,7 @@ fn ClientCore::entry_span_committed(
   for item in committed {
     for e in item.1 { pairs.push((item.0, j_int(e, "n"))) }
   }
-  self.history.entry_span_committed_pairs(self.db, st, before_gen, after_gen, pairs)
+  self.history.entry_span_committed_pairs(self.db, st, before_gen, after_gen, pairs, writes~)
 }
 
 /// Each INSERT OR REPLACE advances the generation once, as does each `DELETE FROM entry` of one thread whole
@@ -383,11 +384,13 @@ fn HistoryState::entry_span_committed_pairs(
   after_gen : Int64,
   pairs : Array[(Int, Int)],
   removed : Array[Int] = [],
+  writes : Int = -1,
 ) -> Unit {
+  let expected = if writes >= 0 { writes } else { pairs.length() }
   let kept = self.entry_spans
   if db.is_read_only() || kept.length() == 0 { return }
   if self.entry_span_db_id != db.id || self.entry_span_gen != before_gen ||
-  after_gen != db.table_generation("entry") || after_gen - before_gen != (pairs.length() + removed.length()).to_int64() {
+  after_gen != db.table_generation("entry") || after_gen - before_gen != (expected + removed.length()).to_int64() {
     kept.clear()
     return
   }

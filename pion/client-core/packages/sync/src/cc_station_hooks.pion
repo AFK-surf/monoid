@@ -60,7 +60,7 @@ fn ClientCore::wire_station_hooks(
     if db.is_read_only() { return }
     // A thread's entries deleted whole break the chain of upserts each suffix stands on (`suffix_valid`).
     if removed.length() == 0 { history.entry_suffix_committed(db.id, station, before, after, numbers) }
-    history.entry_span_committed_pairs(db, station, before, after, numbers, removed=removed)
+    history.entry_span_committed_pairs(db, station, before, after, numbers, removed=removed, writes=events.last_entry_write_stmts)
     if reads.entry_runs.length() == 0 || after <= before { return }
     // A thread deleted whole holds no run, whatever was put of it in the same burst.
     for th in removed { reads.entry_runs.remove(station + "\u{1}" + th.to_string()) }
@@ -83,7 +83,7 @@ fn ClientCore::wire_station_hooks(
     }
   }
   events.on_entries_committed = fn(before, after, threads) -> Unit {
-    if db.is_read_only() || reads.entry_runs.length() == 0 { return }
+    if after == before || db.is_read_only() || reads.entry_runs.length() == 0 { return }
     for th in threads {
       let key = station + "\u{1}" + th.to_string()
       match reads.entry_runs.get(key) {

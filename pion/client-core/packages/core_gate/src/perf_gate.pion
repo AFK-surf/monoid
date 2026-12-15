@@ -837,10 +837,18 @@ fn t_letters_and_thumbs(g : PerfGate, _world : World) -> Result[Unit, String] {
   let gs = g.dbs[0].gs
   let station = g.dbs[0].stations[0].address
   put_thread_99(gs, station)?
+  let statements : Array[String] = []
+  gs.log = Some(statements)
   let (_, count) = counted(gs, "perf.cacheWritesSoon", fn() -> Result[Unit, String] { op_cache_writes_soon(gs, WS, station, 99, 200, 10) })?
   let said = base_codec::json_stringify(count.to_json())
   ensure_eq_int(count.transactions, 1, "1 COMMIT for 200 letters + thread summary + 10 thumbs (" + said + ")")?
-  ensure(count.writes >= 211, "at least 211 writes (" + said + ")")?
+  gs.log = None
+  let mut puts = 0
+  for stmt in statements {
+    if stmt.starts_with("INSERT OR REPLACE INTO letter ") { puts += 1 }
+  }
+  ensure_eq_int(puts, 4, "200 letters in three chunks of 64 and one of 8")?
+  ensure_eq_int(count.writes, 17, "four letter inserts and thirteen other writes (" + said + ")")?
   ensure_eq_int(first_int(gs, "SELECT count(*) FROM letter WHERE station = ? AND thread = 99", [js(station)])?, 200, "letters kept")?
   ensure_eq_int(first_int(gs, "SELECT json_extract(json, '$.lettersLast') FROM thread WHERE station = ? AND id = 99", [js(station)])?, 200, "the thread's last letter")?
   ensure_eq_int(first_int(gs, "SELECT count(*) FROM file_kept WHERE station = ? AND session = 'c-0' AND name LIKE 'perf-thumb-%'", [js(station)])?, 10, "thumbnails kept")

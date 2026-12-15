@@ -15,6 +15,7 @@ fn StationEvents::apply_sse_thread(
   pending_events : Array[CoreEvent],
   newly_dirty : Array[Int],
   replaced : Array[(Int, Int)],
+  entry_writes : Array[Int],
 ) -> sql::SqlResult[Int] {
   let id = match j_opt_u64(payload, "id") {
     Some(v) => v.to_int()
@@ -36,62 +37,9 @@ fn StationEvents::apply_sse_thread(
     None => -1
   }
   let first = replaced.length()
-  let mut newest : Int = -1
-  for ei in 0..<entries.length() {
-    let original = entries[ei]
-    let n = match j_opt_u64(original, "n") {
-      Some(v) => v.to_int()
-      None => continue
-    }
-    if n > newest {
-      newest = n
-    }
-    let (item, sources) = split_entry(original, n)
-    let raw = base_codec::json_stringify(item)
-    let mut same_on_disk = false
-    let mut held = false
-    if existing_last < 0 || n <= existing_last {
-      match store::row_typed(b.db, "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n", [
-        sql::SqlParam::Text(self.station),
-        sql::SqlParam::Int(id),
-        sql::SqlParam::Int(n),
-        sql::SqlParam::Int(n),
-      ], fn(r : sql::SqlRow) -> Bool { r.col_text(1) == raw }) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(Some(same)) => {
-          held = true
-          same_on_disk = same
-        }
-        sql::SqlResult::Ok(None) => ()
-      }
-    }
-    if same_on_disk {
-      continue
-    }
-    match put_entry(b, self.station, id, n, raw, sources) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => {
-        if held {
-          replaced.push((id, n))
-          continue
-        }
-        let ck = match j_opt_str(item, "clientKey") {
-          Some(k) => Some(k)
-          None => j_opt_str(item, "idem")
-        }
-        match ck {
-          Some(key) => {
-            let cb = self.on_entry_client_key
-            match cb(b, id, n, key) {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(_) => ()
-            }
-          }
-          None => ()
-        }
-        pending_events.push(CoreEvent::EntryAdded(self.station, id, store::Entry::of_json(n, item), ck))
-      }
-    }
+  let newest = match self.apply_sse_entries(b, id, entries, existing_last, pending_events, replaced, entry_writes) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => n
   }
   match existing_thread {
     Some((listed, prior)) => {
@@ -569,12 +517,13 @@ fn StationEvents::apply_one_sse_event_untimed(
   staged_job_ops : Array[StagedJobOp],
   live_moves : Option[Array[Bool]] = None,
   replaced : Array[(Int, Int)] = [],
+  entry_writes : Array[Int] = [0],
   held_marks : Option[HeldMarksCache] = None,
   raw : String = "",
 ) -> sql::SqlResult[Int] {
   if ev_name == "thread" {
     let start = replaced.length()
-    let applied = self.apply_sse_thread(b, payload, pending_events, newly_dirty, replaced)
+    let applied = self.apply_sse_thread(b, payload, pending_events, newly_dirty, replaced, entry_writes)
     // (what was said, as the TypeScript core derives `said` of a `thread`: a card, a person's words or an edit may
     // change the viewer's marks of the thread, a card clearing its `default_hidden`; read again for it alone)
     match (applied, j_opt_u64(payload, "id")) {

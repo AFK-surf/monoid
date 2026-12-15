@@ -669,6 +669,7 @@ pub struct StationEvents {
   mut on_workload_changed : () -> Unit
   // what the station tells of what it holds in memory alone (`drive-transfers`, `screens`, `terminals`), by name
   mut on_memory_event : (String, base_codec::Json) -> Unit
+  mut last_entry_write_stmts : Int
   mut on_entry_numbers : (Int64, Int64, Array[(Int, Int)], Array[Int]) -> Unit
   mut on_entries_committed : (Int64, Int64, Array[Int]) -> Unit
   mut on_entry_written : (Int, Int) -> Unit
@@ -807,6 +808,7 @@ pub fn StationEvents::new(
 ) -> StationEvents {
   StationEvents::{
     kept_docs: StationSearches::new(fn() -> Unit { }),
+    last_entry_write_stmts: -1,
     on_entry_numbers: fn(_, _, _, _) -> Unit {},
     on_entries_committed: fn(_, _, _) -> Unit {},
     on_entry_written: fn(_ : Int, _ : Int) -> Unit { },
