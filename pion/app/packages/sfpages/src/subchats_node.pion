@@ -502,7 +502,7 @@ pub fn subchats_list_node(v : view::View, opened : () -> Array[sfbase::OpenedCha
       foot.box(fn(l) { sf::style_node(l, fn() { subchats_divider() }, loc="src/sfpages/subchats_node.pion@stillfail") }, loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
       let words = fn() { sf::t("web-main.jobs.inPanel") }
       sf::action_box_node(foot, words, fn(_) { open_panel() }, fn(b) {
-        sf::style_node(b, fn() { subchats_foot_btn().then(sf::list_row_in(.Side)) }, in_row=true, loc="src/sfpages/subchats_node.pion@stillfail")
+        sf::style_node(b, fn() { subchats_foot_btn().then(sf::list_row_in(.Side, one_line=true)) }, in_row=true, loc="src/sfpages/subchats_node.pion@stillfail")
         b.min_height(.By(fn() { Some(sf::row_least()) }), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
         sf::hover_ground_node(b)
         sf::focus_ring_node(b)
@@ -529,7 +529,7 @@ fn subchats_collapsible_group_node(list : view::View, label : () -> String, icon
       }
     }, loc="src/sfpages/subchats_node.pion@stillfail")
     sf::action_box_node(g, label, fn(_) { folded_open.set(!folded_open.untracked()) }, expanded=open, fn(h) {
-      sf::style_node(h, fn() { subchats_section_head().then(sf::list_row_in(.Side)) }, loc="src/sfpages/subchats_node.pion@stillfail")
+      sf::style_node(h, fn() { subchats_section_head().then(sf::list_row_in(.Side, one_line=true)) }, loc="src/sfpages/subchats_node.pion@stillfail")
       h.min_height(.By(fn() { Some(sf::row_least()) }), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
       sf::hover_ground_node(h)
       let hot = fn() { sf::lit_node(h) || open() }
@@ -598,7 +598,7 @@ fn subchats_more_node(m : view::View, past : () -> Int, open : () -> Bool, press
   m.pick(at_once=true, open, fn(slot, is_open) {
     let words = fn() { subchats_more_words(past(), is_open) }
     sf::action_box_node(slot, words, fn(_) { press() }, expanded=fn() { is_open }, fn(b) {
-      sf::style_node(b, fn() { subchats_more_row().then(sf::list_row_in(.Side)) }, loc="src/sfpages/subchats_node.pion@stillfail")
+      sf::style_node(b, fn() { subchats_more_row().then(sf::list_row_in(.Side, one_line=true)) }, loc="src/sfpages/subchats_node.pion@stillfail")
       b.min_height(.By(fn() { Some(sf::row_least()) }), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
       sf::hover_ground_node(b)
       let lit = fn() { sf::lit_node(b) }

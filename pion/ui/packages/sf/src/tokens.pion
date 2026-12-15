@@ -401,6 +401,14 @@ pub fn side_item_corner() -> Double {
 }
 
 ///|
+/// Drawn corner of a sidebar's row of one line (a settings, files or remote row, a found line of ⌘K's) in the active
+/// look: Comma's `rounded-lg` (`comma_group_corner`, its sidebar's file list and SettingsSidebar's), or still.fail's
+/// `row_corner`.
+pub fn side_compact_corner() -> Double {
+  if comma_look_set.untracked() { comma_group_corner } else { row_corner }
+}
+
+///|
 /// Bottom padding override for a sidebar/tape nav item showing `height`-tall foot capsules in a `meta_h` row.
 /// Returns `None` in Comma look (where chips are rounded rectangles inside a 12pt card, keeping the item's
 /// symmetric padding) and `Some(inset >= 0)` in still.fail look for concentric corner alignment.

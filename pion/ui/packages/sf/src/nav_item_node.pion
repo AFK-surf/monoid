@@ -122,16 +122,8 @@ fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label :
             l.item
           }
         }
-        // (in Comma's look a sidebar's item, card or not, rounds as Comma's sidebar items do: rounded-xl)
-        let side_item = match at {
-          Side | ListAt::Tape => comma_look_set.untracked()
-          _ => false
-        }
-        if side_item {
-          item.then(list_row_in(at)).then(ui::style(radius=.Exact(side_item_corner())))
-        } else {
-          item.then(list_row_in(at))
-        }
+        // (in Comma's look a sidebar's item, card or not, rounds as Comma's sidebar items do: rounded-xl, list_row_in)
+        item.then(list_row_in(at))
       }, loc="src/controls/nav_item_node.pion@ui")
       match card_tone {
         Some(ct) if comma_card => comma_card_ground_node(r, on, ct)

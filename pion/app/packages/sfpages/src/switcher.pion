@@ -477,14 +477,26 @@ fn finder_h(l : FindLine, f : sf::Found, stacked : Bool) -> Double {
 }
 
 ///|
-/// A line's height at the system's size of words (finder_h's, grown as its words are by `grown`: FoundGrown).
-fn finder_line_h(l : FindLine, f : sf::Found, grown : FoundGrown, stacked : Bool) -> Double {
+/// A line's height at the system's size of words (finder_h's, grown as its words are by `grown`: FoundGrown), a line
+/// to choose with the room under it its list keeps between its rows where it stands (`at`: finder_apart).
+fn finder_line_h(l : FindLine, f : sf::Found, grown : FoundGrown, stacked : Bool, at : sf::ListAt) -> Double {
   finder_h(l, f, stacked) +
   (match l {
     FindLine::Head(_) => grown.head
     _ if finder_two(l, stacked) => grown.two
     _ => 0.0
-  })
+  }) +
+  (if pickable(l) { finder_apart(at) } else { 0.0 })
+}
+
+///|
+/// The room under a line to choose (found_line_node's), where its list stands: a list's rows' (sf::list_more), so the
+/// one chosen and the one under the pointer never touch and read as one block.
+fn finder_apart(at : sf::ListAt) -> Double {
+  match sf::list_more(at).base.pb {
+    Some(s) => s.px()
+    Option::None => 0.0
+  }
 }
 
 ///|
@@ -762,9 +774,10 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
         let mut y = 0.0
         for line in ls {
           tops.push(y)
-          y = y + finder_line_h(line, f, grown, narrow)
+          y = y + finder_line_h(line, f, grown, narrow, at)
         }
-        let h = fn(j : Int) { finder_line_h(ls[j], f, grown, narrow) }
+        // (how far down a line shows: its own, not the room under it a line to choose keeps, finder_apart)
+        let h = fn(j : Int) { finder_line_h(ls[j], f, grown, narrow, at) - (if pickable(ls[j]) { finder_apart(at) } else { 0.0 }) }
         // (from its kind's heading where it is its first line; from the list's top where none is chosen over it)
         let from = if i > 0 && ls[i - 1] is FindLine::Head(_) { i - 1 } else { i }
         let mut over = false
@@ -819,7 +832,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
           let f = theme().found
           let grown = FoundGrown::at(f, l.words_scale())
           let narrow = stacked()
-          let est = collections::arr_fold(lines.get(), foot_in, fn(h, line) { h + finder_line_h(line, f, grown, narrow) })
+          let est = collections::arr_fold(lines.get(), foot_in, fn(h, line) { h + finder_line_h(line, f, grown, narrow, at) })
           Some(sf::dmin(m, est))
         }
         Option::None => Option::None
@@ -874,7 +887,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     // (a line's block taken by the next line of its make to show as it no more does, or as the words typed bring
     // others, its key that one's: finder_line_shape; the room under its last line the list's end_room, no block of it:
     // never what holds what shows, so lines told after it shows come in under the list's top)
-    l.scrolls_reused(view::Scroll::list(), fn() { keys.get() }, shape=fn(k) { finder_line_shape(collections::ordered_map_get_mapkey(of_key.untracked(), k)) }, reuses=fn(k) { collections::ordered_map_get_mapkey(of_key.untracked(), k) is Option::Some(_) }, est=signals::untracked(fn() { theme().found.row_h }), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), place=place, comes=fn(_) { false }, goes=fn(_) { false }, end_room=fn() { foot_in }, fn(b, k) {
+    l.scrolls_reused(view::Scroll::list(), fn() { keys.get() }, shape=fn(k) { finder_line_shape(collections::ordered_map_get_mapkey(of_key.untracked(), k)) }, reuses=fn(k) { collections::ordered_map_get_mapkey(of_key.untracked(), k) is Option::Some(_) }, est=signals::untracked(fn() { theme().found.row_h + finder_apart(at) }), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), place=place, comes=fn(_) { false }, goes=fn(_) { false }, end_room=fn() { foot_in }, fn(b, k) {
       let held = signals::computed_by(fn(_) { collections::ordered_map_get_mapkey(of_key.get(), k()) }, same=fn(a, b) {
         match (a, b) {
           (Some(x), Some(y)) => physical_equal(x.0, y.0) && x.1 == y.1
@@ -1052,21 +1065,22 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
     }
   }
   b.box(fn(row) {
-    // (in from its list's sides as found_row_in has it; in a side column round as a row of it is, @sf.row_corner)
+    // (in from its list's sides as found_row_in has it, the room of its list's rows under it (finder_apart); in a side
+    // column round as a sidebar's row of one line is, @sf.side_compact_corner)
     sf::style_node(row, fn() {
       (if two.get() { f().two } else { f().row }).then(match at {
         sf::ListAt::Whole => sf::found_row_in(.Whole)
         .Side | sf::ListAt::Tape => found_side_in_node()
-      })
+      }).then(ui::style(mb?=sf::list_more(at).base.pb))
     }, loc="src/sfpages/switcher.pion@stillfail")
     if !(at is sf::ListAt::Whole) {
-      row.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
+      row.radius(.Is(sf::side_compact_corner()), loc="src/sfpages/switcher.pion@stillfail") |> ignore
     }
     // (chosen by the keys: on the words' tint)
     row.ground(.By(fn() { if keys() && lit(k()) { ui::tree_theme().color(.Tint) } else { 0L } }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
     // (an option of the search's combobox: pressed, chosen and opened, finder_combobox_node; its key the line's now,
     // the block taken for another: View::scrolls_reused)
-    sf::ripple_option_node(row, combo, k, label, sf::row_corner, loc="src/sfpages/switcher.pion@stillfail")
+    sf::ripple_option_node(row, combo, k, label, if at is sf::ListAt::Whole { sf::row_corner } else { sf::side_compact_corner() }, loc="src/sfpages/switcher.pion@stillfail")
     // (the pointer moving onto it chooses it, as the keys do)
     row.on_pointer_moved(fn() {
       if signals::untracked(keys) {

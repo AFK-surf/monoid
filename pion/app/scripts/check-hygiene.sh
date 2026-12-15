@@ -309,7 +309,119 @@ if errors:
     sys.exit(1)
 PY
 
+# A sidebar's lists stand as sf has them: their sides in from the column by side_list (band_in) and their rows' words
+# by band_pad_in, rows 2 apart (list_more), round as side_item_corner (two lines) or side_compact_corner (one line). A
+# number written by hand for a sidebar list's sides or a row's corner there drifts from the other sidebars (收件箱's
+# 4 and 10 did, its rows 4 off every other tab's), so these files take them from sf alone. Patterns read whole files,
+# whitespace and line breaks anywhere inside a call; each run first proves each one bites on a regression put back.
+python3 - "$ROOT" <<'PY'
+import os
+import re
+import sys
+
+root = sys.argv[1]
+self_test = True
+app = os.path.join(root, "pion/app/packages")
+W = r"\s*"
+EXACT_PX = r"\bp[xlr]" + W + "=" + W + r"\.?Exact" + W + r"\("
+EXACT_CORNER = r"radius" + W + r"(?:=" + W + r"\.?Exact" + W + r"\(" + W + r"\d|\(" + W + r"\.?Is" + W + r"\(" + W + r"(?:\.?Exact" + W + r"\(" + W + r")?\d)"
+# side_list's sides taken back by hand: anything but none (.S0, the rail's reach) after it
+SIDE_LIST_STYLE = r"\bside_list(?:" + W + r"\(" + W + r"\))?" + W + r"\.then" + W + r"\(" + W + r"ui::style" + W + r"\(([^)]*)\)"
+SIDE_LIST_PX = "side_list_px"
+# (file, pattern, why)
+rules = [
+    ("sfdesk/src/attention_side_node.pion", EXACT_PX, "a sidebar list's or row's sides by hand (sf::side_list, sf::band_pad_in)"),
+    ("sfdesk/src/attention_side_node.pion", SIDE_LIST_PX, "side_list's sides taken back by hand"),
+    ("sfdesk/src/attention_side_node.pion", r"inset_rows", "a list out of place_list_node's sides"),
+    ("sfdesk/src/attention.pion", EXACT_PX, "an inbox row's sides by hand (sf::band_pad_in)"),
+    ("sfdesk/src/places_side_node.pion", SIDE_LIST_PX, "side_list's sides taken back by hand"),
+    ("sfdesk/src/places_side_node.pion", r"inset_rows", "a list out of place_list_node's sides"),
+    ("sfdesk/src/places_side_node.pion", EXACT_CORNER, "a sidebar row's corner by hand (sf::side_item_corner)"),
+    ("sfpages/src/remote_arc_node.pion", EXACT_CORNER, "a sidebar row's corner by hand (sf::side_compact_corner)"),
+    ("sfpages/src/remote_folders_node.pion", EXACT_CORNER, "a sidebar row's corner by hand (sf::side_compact_corner)"),
+    ("sfpages/src/switcher.pion", r"look_corner" + W + r"\(" + W + r"sf::row_corner" + W + r"\)", "a found line's corner not a sidebar row's of one line (sf::side_compact_corner)"),
+]
+# (a function whose body may not say its sides' room or its corner by number)
+styled = [
+    ("sfdesk/src/00_init_order.pion", "att_item", EXACT_PX + "|" + EXACT_CORNER),
+    ("sfdesk/src/00_init_order.pion", "att_side_head", r"\bpl" + W + "=" + W + r"\.(?:Exact|S)"),
+]
+SLOT = r"list_row_slot" + W + r"\(([^()]*)\)"
+one_line = ["sfpages/src/remote_arc_node.pion", "sfpages/src/remote_folders_node.pion", "sfpages/src/remote_launcher_node.pion"]
+
+def line_of(text, pos):
+    return text.count("\n", 0, pos) + 1
+
+def side_list_px(text):
+    """Where side_list's style (the function's or the theme's field) is given sides other than none (.S0)."""
+    for m in re.finditer(SIDE_LIST_STYLE, text):
+        for v in re.finditer(r"\bpx" + W + "=" + W + r"([^,\s)]+)", m.group(1)):
+            if v.group(1).strip() != ".S0":
+                yield m.start()
+
+def check(read):
+    errors = []
+    for rel, pat, why in rules:
+        text = read(rel)
+        hits = side_list_px(text) if pat == SIDE_LIST_PX else (m.start() for m in re.finditer(pat, text))
+        for at in hits:
+            errors.append(f"pion/app/packages/{rel}:{line_of(text, at)}: {why}")
+    for rel, fn, pat in styled:
+        text = read(rel)
+        m = re.search(r"\nfn " + re.escape(fn) + r"\(\)[^{]*\{(.*?)\n\}", text, re.S)
+        if not m:
+            errors.append(f"pion/app/packages/{rel}: fn {fn} not found")
+        elif re.search(pat, m.group(1)):
+            errors.append(f"pion/app/packages/{rel}: fn {fn} says its sidebar sides or corner by hand (sf::band_pad_in, sf::side_item_corner)")
+    for rel in one_line:
+        text = read(rel)
+        for m in re.finditer(SLOT, text):
+            if not re.search(r"one_line" + W + "=" + W + "true", m.group(1)):
+                errors.append(f"pion/app/packages/{rel}:{line_of(text, m.start())}: a remote row of one line slotted as one of two (list_row_slot(.., one_line=true))")
+    return errors
+
+def read_tree(rel):
+    with open(os.path.join(app, rel), "r", encoding="utf-8") as f:
+        return f.read()
+
+if self_test:
+    # made-up sources, never the tree's own wording: each good one passes, each regression is caught
+    def only(rel, text):
+        return lambda r: text if r == rel else ""
+    goods = [
+        ("sfdesk/src/places_side_node.pion", "sf::side_list().then(ui::style(px = .S0))"),
+        ("sfdesk/src/places_side_node.pion", "chat_list.side_list.then(ui::style(h=.Hug))"),
+        ("sfdesk/src/attention_side_node.pion", "sf::side_list().then(ui::style(px=.S0, pb=.S3))"),
+        ("sfpages/src/remote_arc_node.pion", "sf::list_row_slot(\n  at, one_line=true)"),
+    ]
+    bads = [
+        ("sfdesk/src/places_side_node.pion", "chat_list.side_list.then(ui::style(h=.Hug, px=.Exact(4.0)))"),
+        ("sfdesk/src/places_side_node.pion", "sf::side_list()\n  .then(ui::style(px=.S2))"),
+        ("sfdesk/src/attention_side_node.pion", "sf::side_list().then(ui::style(\n  px = .Exact(4.0), pb=.S3))"),
+        ("sfdesk/src/attention.pion", "ui::style(px=.Exact(12.0))"),
+        ("sfpages/src/remote_arc_node.pion", "sf::list_row_slot(\n  at)"),
+    ]
+    # (the styled functions are looked for in 00_init_order; give them a clean body so only the case under test speaks)
+    clean = "\nfn att_item() -> ui::Style {\n  x\n}\nfn att_side_head() -> ui::Style {\n  x\n}\n"
+    def errs(rel, text):
+        return [e for e in check(lambda r: text if r == rel else (clean if r.endswith("00_init_order.pion") else "")) if e.startswith(f"pion/app/packages/{rel}")]
+    for rel, text in goods:
+        if errs(rel, text):
+            print(f"::error::sidebar list hygiene self-test: {text!r} in {rel} refused: {errs(rel, text)}", file=sys.stderr)
+            sys.exit(1)
+    for rel, text in bads:
+        if not errs(rel, text):
+            print(f"::error::sidebar list hygiene self-test: {text!r} in {rel} not caught", file=sys.stderr)
+            sys.exit(1)
+    print("sidebar list hygiene self-test OK")
+
+errors = check(read_tree)
+if errors:
+    for e in errors:
+        print(f"::error::sidebar list hygiene: {e}", file=sys.stderr)
+    sys.exit(1)
+PY
 python3 "$ROOT/pion/app/scripts/check-window-globals.py" --self-test
 python3 "$ROOT/pion/app/scripts/check-window-globals.py" "$ROOT"
 
-echo "OK: check-hygiene.sh passed all 8 static hygiene gates"
+echo "OK: check-hygiene.sh passed all 9 static hygiene gates"

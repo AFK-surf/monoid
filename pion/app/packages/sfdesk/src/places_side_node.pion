@@ -1175,9 +1175,10 @@ fn place_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
 /// whether the room of another row is kept under it (place_rows', by `heads`: told on only as that comes out
 /// otherwise, so a line changed or one put in tells only the line above it), a block taken by the next line of its
 /// make (`shape`, by its key) to show as it no more does, its key that one's (View::scrolls_reused); the room under its
-/// last. It scrolls by `scroll` where one is given (a list's own where none is), for what reads where it is.
-/// With inset rows off, the list sets both margins and rows fill the space between them.
-fn place_list_node(l : view::View, list_at : sf::ListAt, lines : () -> Array[PlaceLine], shape : (String) -> Int, heads : (String) -> Bool, est? : Double, foot_extra? : () -> Double, scroll? : view::Scroll, inset_rows? : Bool, make : (view::View, () -> String, () -> Option[PlaceLine], () -> Bool) -> Unit) -> Unit {
+/// last. It scrolls by `scroll` where one is given (a list's own where none is), for what reads where it is. Every
+/// place's list (收件箱's too) stands so, in from the sidebar's edge by the theme's side_list: the room between its rows
+/// is each row's own (`more`: sf::list_more, nav_item_node's), never this list's, so it is given once.
+fn place_list_node(l : view::View, list_at : sf::ListAt, lines : () -> Array[PlaceLine], shape : (String) -> Int, heads : (String) -> Bool, est? : Double, foot_extra? : () -> Double, scroll? : view::Scroll, make : (view::View, () -> String, () -> Option[PlaceLine], () -> Bool) -> Unit) -> Unit {
   let est = collections::opt_unwrap_or_else(est, fn() { signals::untracked(fn() { sf::theme().chat_list.row_h }) })
   let foot_extra = match foot_extra { Some(f) => f, None => fn() { 0.0 } }
   let held = l.keyed_by(fn() { place_rows(lines(), heads) }, fn(p) { p.line.key })
@@ -1185,10 +1186,8 @@ fn place_list_node(l : view::View, list_at : sf::ListAt, lines : () -> Array[Pla
   let scroll = match scroll { Some(v) => v, None => view::Scroll::list() }
   l.scrolls_reused(scroll, fn() { keys.get() }, shape=shape, est=est, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), end_room=fn() { sf::list_foot_in(list_at) + foot_extra() }, fn(b, k) {
     b.box(fn(back) {
-      if inset_rows != Some(false) {
-        back.margin(.Is((-side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
-        sf::style_node(back, fn() { sf::theme().chat_list.side_list.then(ui::style(h=.Hug)) }, loc="src/sfdesk/places_side_node.pion@stillfail")
-      }
+      back.margin(.Is((-side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+      sf::style_node(back, fn() { sf::theme().chat_list.side_list.then(ui::style(h=.Hug)) }, loc="src/sfdesk/places_side_node.pion@stillfail")
       // (each told on only as it comes out otherwise: a row put in under it tells what reads its line nothing)
       let line_c = signals::computed(fn(_) { collections::opt_map(held.get(k()), fn(p) { p.line }) })
       let more_c = signals::computed(fn(_) { collections::opt_map(held.get(k()), fn(p) { p.more }).unwrap_or(false) })

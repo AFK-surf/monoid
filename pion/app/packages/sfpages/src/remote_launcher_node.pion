@@ -312,15 +312,27 @@ fn remote_station_driven(src : sfbase::Source, address : String) -> Bool {
 fn remote_panel_lists_node(col : view::View, src : sfbase::Source, m : RemoteMachines, tips : sf::TipLayer, close : () -> Unit) -> Unit {
   col.show(fn() { !m.running().is_empty() }, fn(b) {
     sf::list_heading_node(b, fn() { sf::t("web-pages.remote.running") }, .Side, loc="src/sfpages/remote_launcher_node.pion@stillfail")
-    b.each(fn() { m.running() }, fn(r) { r.key }, fn(line, item) { remote_line_row_node(line, src, m.ws, tips, fn() { item.get() }, close) }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    b.each(fn() { m.running() }, fn(r) { r.key }, fn(line, item) {
+      let key = signals::untracked(fn() { item.get().key })
+      remote_panel_more(line, fn() { collections::opt_map(collections::arr_last(m.running()), fn(r) { r.key }) != Some(key) })
+      remote_line_row_node(line, src, m.ws, tips, fn() { item.get() }, close)
+    }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
   }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
   col.show(fn() { !m.listed().is_empty() }, fn(b) {
     sf::list_heading_node(b, fn() { sf::t("web-pages.remote.machinesOnline", args=[("count", m.listed().length().to_string())]) }, .Side, loc="src/sfpages/remote_launcher_node.pion@stillfail")
     b.each(fn() { m.listed() }, fn(st) { st.0 }, fn(line, item) {
       let address = signals::untracked(fn() { item.get().0 })
+      remote_panel_more(line, fn() { collections::opt_map(collections::arr_last(m.listed()), fn(st) { st.0 }) != Some(address) })
       remote_machine_line_node(line, src, m, address, tips, close)
     }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
   }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+}
+
+///|
+/// A line of the machines' panel's lists (`line`) with another under it while `more` says so: the room of a sidebar's
+/// rows between them (sf::list_more), none under its last.
+fn remote_panel_more(line : view::View, more : () -> Bool) -> Unit {
+  sf::style_node(line, fn() { if more() { sf::list_more(.Side) } else { nav_flat() } }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
 }
 
 ///|
@@ -331,7 +343,7 @@ fn remote_machine_line_node(line : view::View, src : sfbase::Source, m : RemoteM
   let name = fn() { m.name_of(address) }
   let keys = fn() { 3.0 * (remote_row_key + remote_row_keys_gap) }
   line.box(fn(slot) {
-    sf::style_node(slot, fn() { sf::list_row_slot(.Side) }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    sf::style_node(slot, fn() { sf::list_row_slot(.Side, one_line=true) }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
     // (its mark in the accent while an agent drives it)
     arc_line_row_node(slot, .Side, "monitor", name, fn() { remote_station_said(src, (m.ws)(), address) }, fn() { false }, fn() { remote_station_driven(src, address) }, fn() { }, end_room=keys, lit_ink=fn() { sf::theme().p.accent }, shares=true, goes=false, mark_made=fn(k, ink) {
       // (the station's own mark, as everywhere it is shown)
@@ -363,7 +375,7 @@ fn remote_line_row_node(line : view::View, src : sfbase::Source, ws : () -> Stri
   let finger = !signals::untracked(sf::pointer_rests)
   let first = signals::untracked(item)
   line.box(fn(slot) {
-    sf::style_node(slot, fn() { sf::list_row_slot(.Side) }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+    sf::style_node(slot, fn() { sf::list_row_slot(.Side, one_line=true) }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
     let keys_show = fn() { item().closable && (finger || sf::lit_in_node(slot) || slot.focus_within()) }
     let row = arc_line_row_node(slot, .Side, first.icon, fn() { item().title }, fn() { item().under }, fn() { false }, fn() { item().agent || item().lit }, fn() {
       remote_row_open(src, signals::untracked(item))
