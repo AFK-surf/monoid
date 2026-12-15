@@ -238,7 +238,7 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
   let targets : Array[(String, Int)] = []
   let stations : Array[String] = []
   for e in entries {
-    let (_, at, _, thread, _) = e
+    let (_, at, _, thread, _, _) = e
     if !self.can_read_station(at) {
       continue
     }
@@ -340,8 +340,9 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
   // (each matched: its item, whether its title has the words, its place among them)
   let matched : Array[(base_codec::Json, Bool, Int)] = []
   for e in entries {
-    let (item, at, row, thread, idx) = e
-    let title_hit = has_all(match present::cj_text(item, "title") { Some(t) => t; None => "" })
+    let (item, at, row, thread, idx, titled) = e
+    // (a chat no one named is shown a new chat's words, which no search finds it by)
+    let title_hit = titled && has_all(match present::cj_text(item, "title") { Some(t) => t; None => "" })
     let state_text = present::cj_text(item, "stateText")
     let state_hit = match state_text { Some(s) => has_all(s); None => false }
     let last_text = match row { Some(r) => present::cj_text(present::cj_at(r, "last"), "text"); None => None }

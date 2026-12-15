@@ -161,3 +161,13 @@ test "titles_unify: a search's chat item is titled and says untitled as a list's
   let made = item("{\"title\":\"\",\"autoTitle\":\" Made \"}")
   tu_must(j_str(made, "title") == "Made" && base_codec::json_get(made, "untitled").is_none(), "its made title")
 }
+
+test "titles_unify: a station's search hit worded here: a title given as it is, a DM's none a DM, else a new chat" {
+  tu_must(search_hit_chat_title(" Deploy ", "stillfail", "", "en") == ("Deploy", false), "a title given, trimmed")
+  tu_must(search_hit_chat_title("新对话", "stillfail", "", "en") == ("新对话", false), "named 新对话 by hand, not untitled") // non-ui: a name given by hand
+  tu_must(search_hit_chat_title("", "stillfail", "", "en") == ("New chat", true), "no name: a new chat in English")
+  tu_must(search_hit_chat_title("", "slack", "C1", "zh") == ("新对话", true), "a channel thread with nothing said") // non-ui: the new chat's words in Chinese
+  tu_must(search_hit_chat_title("", "slack", "D99", "en") == ("DM", false), "an unnamed DM in English")
+  tu_must(search_hit_chat_title(" ", "slack", "D99", "zh") == ("私信", false), "an unnamed DM in Chinese") // non-ui: the DM's words in Chinese
+  tu_must(search_hit_chat_title("", "chat", "D99", "en") == ("New chat", true), "an own chat is never a DM")
+}

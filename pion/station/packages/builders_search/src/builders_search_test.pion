@@ -823,3 +823,27 @@ test "a full message bucket counts ties and skips their lookups but propagates e
   sort_by(list.heap, compare_ranked)
   expect_bs(list.heap[5].hit_json == "5" && list.heap[12].hit_json == "12", "offset page")
 }
+
+test "title_of leaves an untitled own chat or a Slack DM with no first line empty: the client words its placeholder" {
+  let row = fn(pairs : Array[(String, String)]) -> Map[String, base_codec::Json] {
+    let m : Map[String, base_codec::Json] = Map::new()
+    for i in 0..<pairs.length() {
+      m.set(pairs[i].0, base_codec::json_str(pairs[i].1))
+    }
+    m
+  }
+  expect_bs(title_of(row([("surface", "chat")]), None) == "", "an untitled own chat is empty")
+  expect_bs(title_of(row([("surface", "ember"), ("auto_title", " ")]), Some("hi")) == "", "a blank auto title is none")
+  expect_bs(title_of(row([("surface", "chat"), ("title", "新对话")]), None) == "新对话", "a chat named 新对话 by hand keeps it")
+  expect_bs(title_of(row([("surface", "stillfail"), ("auto_title", "Deploy")]), None) == "Deploy", "an agent's title")
+  expect_bs(title_of(row([("surface", "slack"), ("channel", "D123")]), Some("<@U1>")) == "", "a DM with no first line is empty")
+  expect_bs(title_of(row([("surface", "slack"), ("channel", "D123")]), Some("<@U1>\n  ship   it ")) == "ship it", "a DM's first line")
+  expect_bs(title_of(row([("surface", "slack"), ("channel", "C9")]), None) == "", "a channel thread with nothing said is empty")
+}
+
+test "an empty title is matched by its body alone and never ranks as titled" {
+  expect_bs(title_body_match("", "opus-x", terms("新对话")).is_none(), "the placeholder word finds no untitled chat")
+  expect_bs(title_body_match("", "opus-x", terms("opus")) == Some(false), "an untitled chat found by its model is not titled")
+  expect_bs(title_body_match("新对话", "opus-x", terms("新对话")) == Some(true), "a chat named 新对话 by hand is found by it, titled")
+  expect_bs(title_body_match("Deploy", "opus-x", terms("opus")) == Some(false), "found by its body alone, not titled")
+}

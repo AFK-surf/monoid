@@ -91,11 +91,13 @@ fn search_marked(text : String, words : Array[String]) -> Array[(String, base_co
 
 fn search_hit_chat(hit : base_codec::Json, brief : views::StationBrief, title : String, lang : String) -> base_codec::Json {
   let id = search_text(hit, "chat")
+  // (the station says "" where the client words it: a new chat, an unnamed Slack DM)
+  let (shown, untitled) = views::search_hit_chat_title(title, search_text(hit, "surface"), search_text(hit, "channel"), lang)
   let fields = [
     ("id", base_codec::json_str(id)),
     ("session", base_codec::json_str(id)),
     ("thread", present::cj_at(hit, "thread")),
-    ("title", base_codec::json_str(views::chat_title_or_new(Some(title), lang))),
+    ("title", base_codec::json_str(shown)),
     ("agents", base_codec::json_arr([])),
     ("unread", base_codec::json_bool(false)),
     ("mine", base_codec::json_bool(false)),
@@ -103,6 +105,9 @@ fn search_hit_chat(hit : base_codec::Json, brief : views::StationBrief, title : 
     ("station", base_codec::json_str(brief.address)),
     ("stationName", base_codec::json_str(brief.name)),
   ]
+  if untitled {
+    fields.push(("untitled", base_codec::json_bool(true)))
+  }
   if present::cj_true(hit, "archived") {
     fields.push(("archived", base_codec::json_bool(true)))
     fields.push(("stateText", base_codec::json_str(i18n::tr(lang, "core-views.search.archived"))))
@@ -180,20 +185,30 @@ fn search_title_has(title : String, words : Array[String]) -> Bool {
 }
 
 fn search_title_excerpt(row : base_codec::Json, source : String, words : Array[String]) -> base_codec::Json {
-  let title = search_text(row, "title")
-  let lower = vault_core::js_lower(title)
-  let mut visible = true
-  for word in words {
-    let at = lower.index_of(word)
-    if at < 0 || views::utf16_len(lower.slice(0, at)) > 12 {
-      visible = false
-      break
-    }
-  }
-  if visible {
+  if words.length() == 0 {
     return row
   }
-  let text = if source.length() > 0 { source } else { title }
+  let title = search_text(row, "title")
+  // (a new chat's words are no title it was found by: what it was found by is said beside them)
+  let untitled = present::cj_true(row, "untitled")
+  if !untitled {
+    let lower = vault_core::js_lower(title)
+    let mut visible = true
+    for word in words {
+      let at = lower.index_of(word)
+      if at < 0 || views::utf16_len(lower.slice(0, at)) > 12 {
+        visible = false
+        break
+      }
+    }
+    if visible {
+      return row
+    }
+  }
+  let text = if source.length() > 0 { source } else if !untitled { title } else { "" }
+  if text.length() == 0 {
+    return row
+  }
   let lower = vault_core::js_lower(text)
   for word in words {
     if !lower.contains(word) {

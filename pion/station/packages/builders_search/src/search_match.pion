@@ -735,6 +735,18 @@ fn kind_bucket_add(
   Ok(())
 }
 
+/// Whether a doc's title and body hold every word (None where not), and whether its title holds the first (match.ts
+/// `Pages.add`). An empty title is the client's placeholder word (新对话, 私信), never text to match.
+pub fn title_body_match(title : String, body : String, words : Array[String]) -> Option[Bool] {
+  if title == "" {
+    if has(body, words) { Some(false) } else { None }
+  } else if has(title + "\n" + body, words) {
+    Some(jscase::lower(title).contains(words[0]))
+  } else {
+    None
+  }
+}
+
 pub fn Pages::add(self : Pages, d : Doc) -> Unit {
   if !sees(d.ws, d.doc_scope, self.asker) {
     return
@@ -759,16 +771,9 @@ pub fn Pages::add(self : Pages, d : Doc) -> Unit {
       }
     }
   } else {
-    if d.title == "" {
-      if !has(d.body, self.words) {
-        return
-      }
-      titled = false
-    } else {
-      if !has(d.title + "\n" + d.body, self.words) {
-        return
-      }
-      titled = jscase::lower(d.title).contains(self.words[0])
+    match title_body_match(d.title, d.body, self.words) {
+      Some(t) => titled = t
+      None => return
     }
   }
   let (list, order) = self.next_hit(d.kind)

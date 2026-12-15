@@ -16,8 +16,8 @@ pub fn code_words(code : base_codec::Json, lang : String, origin : String) -> Op
   }
 }
 
-/// The `chat` topic of a chat asked for here (`new:…`) that its station has not made yet: no thread, named by no one
-/// yet (`core-views.new_chat`), its `queue` drawn as its outbox, and why its station could not make it (`failed`).
+/// The `chat` topic of a chat asked for here (`new:…`) that its station has not made yet: no thread, named as it was
+/// asked for (`title`, as its `chatRow` and `chatWatch` name it) or else a new chat (`core-views.new_chat`), its `queue` drawn as its outbox, and why its station could not make it (`failed`).
 pub fn project_pending_chat(
   queue : Array[base_codec::Json],
   failed : Option[String],
@@ -30,6 +30,7 @@ pub fn project_pending_chat(
   online : Bool = true,
   origin : String = "",
   made_key : Option[String] = None,
+  title : Option[String] = None,
 ) -> base_codec::Json {
   let outbox : Array[base_codec::Json] = []
   for i in 0..<queue.length() {
@@ -43,7 +44,7 @@ pub fn project_pending_chat(
   let out : Array[(String, base_codec::Json)] = [
     ("archived", base_codec::json_bool(false)),
     ("me", chat_viewer(viewer_email)),
-    ("title", base_codec::json_str(chat_untitled(lang))),
+    ("title", base_codec::json_str(chat_title_or_new(title, lang))),
     ("cc", base_codec::json_arr([])),
     ("people", base_codec::json_arr([])),
     ("agents", base_codec::json_arr([])),

@@ -216,20 +216,40 @@ pub fn chat_title_or_new(title : Option[String], lang : String) -> String {
   }
 }
 
+/// What a station's search hit calls its chat, and whether it is called a new chat (`untitled`): the station sends ""
+/// where its rule says a word (no name; an unnamed Slack DM, said by its `channel`), worded here in the viewer's
+/// language. A title given, even one reading 新对话, is shown as it is.
+pub fn search_hit_chat_title(title : String, surface : String, channel : String, lang : String) -> (String, Bool) {
+  let t = tv_trim(title)
+  if t.length() > 0 {
+    return (t, false)
+  }
+  let own = surface == "stillfail" || surface == "chat" || surface == "ember"
+  if !own && tv_trim(channel).starts_with("D") {
+    return (i18n::tr(lang, "core-views.direct_message"), false)
+  }
+  (chat_untitled(lang), true)
+}
+
 /// The first of `candidates` that says something, trimmed, or a new chat.
 pub fn chat_title_first(candidates : Array[Option[String]], lang : String) -> String {
+  chat_title_first_opt(candidates).unwrap_or(chat_untitled(lang))
+}
+
+/// The first of `candidates` that says something, trimmed; none where none does (a new chat, worded by the caller).
+pub fn chat_title_first_opt(candidates : Array[Option[String]]) -> Option[String] {
   for c in candidates {
     match c {
       Some(t) => {
         let s = tv_trim(t)
         if s.length() > 0 {
-          return s
+          return Some(s)
         }
       }
       None => ()
     }
   }
-  chat_untitled(lang)
+  None
 }
 
 /// A record's text field `k` trimmed, none where it says nothing.

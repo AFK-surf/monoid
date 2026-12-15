@@ -169,7 +169,7 @@ fn title_of(row : Map[String, base_codec::Json], first_text : Option[String]) ->
   }
   match row.get("surface") {
     Some(base_codec::Json::Str("chat")) | Some(base_codec::Json::Str("ember")) | Some(base_codec::Json::Str("stillfail")) => {
-      return "新对话"
+      return ""
     }
     _ => ()
   }
@@ -191,10 +191,9 @@ fn title_of(row : Map[String, base_codec::Json], first_text : Option[String]) ->
       return joined
     }
   }
-  if (given("channel")).starts_with("D") {
-    return "私信"
-  }
-  "新对话"
+  // An untitled chat or a Slack DM with no first line has no title of its own: the client shows its
+  // placeholder ("新对话"/"New chat", "私信"/"DM") in the viewer's language from `surface` and `channel`.
+  ""
 }
 
 fn parsed_jval(v : base_codec::Json) -> Option[js_json::JValue] {
@@ -937,7 +936,7 @@ fn ReadingStepper::read_thread_window(
     } else {
       ""
     }
-    let chat_hit = wants_chat && has(title + "\n" + body, self.words)
+    let chat_hit = wants_chat && title_body_match(title, body, self.words).is_some()
     if !wants_messages && !chat_hit {
       continue
     }
