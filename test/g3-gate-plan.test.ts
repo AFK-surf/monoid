@@ -1119,7 +1119,7 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     assert.equal(hostTest.check_linux, "false");
     const hostCTest = runPlan(["pion/station-host/host_upkeep/native/command_win_test.c"], { GITHUB_EVENT_NAME: "pull_request" });
     assert.equal(hostCTest.check_base, "false");
-    assert.equal(hostCTest.check_linux, "true");
+    assert.equal(hostCTest.check_linux, "false");
     const mainCTest = runPlan(["pion/station-main/packages/station_sys/native/station_sys_test.c"], { GITHUB_EVENT_NAME: "pull_request" });
     assert.equal(mainCTest.check_base, "false");
     assert.equal(mainCTest.check_linux, "true");
@@ -1194,6 +1194,46 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     const out = runPlan([p], { GITHUB_EVENT_NAME: "pull_request" });
     assert.equal(out.check_base, "true", `check_base must stay true for ${p}`);
     assert.equal(out.check_linux, "true", `check_linux must stay true for ${p}`);
+  }
+  // Empirically verified zero-prep pure_safe / base_safe / linux_safe additions and exclusions.
+  for (const p of [
+    "pion/base/README.md",
+    "pion/client-core/README.md",
+    "pion/station-host/tests/steady/README.md",
+    "pion/client-core/scripts/maint-sql.mjs",
+    "pion/client-core/scripts/core-perf-bench.mjs",
+    "pion/client-core/scripts/write-classes.json",
+    "pion/client-core/scripts/build-e2e-stdio.sh",
+  ]) {
+    for (const ev of ["pull_request", "merge_group"]) {
+      const out = runPlan([p], { GITHUB_EVENT_NAME: ev });
+      assert.equal(out.check_base, "false", `${ev} check_base false for ${p}`);
+      assert.equal(out.check_linux, "false", `${ev} check_linux false for ${p}`);
+    }
+  }
+  for (const p of [
+    "pion/station-host/host_main/native/lifecycle.c",
+    "pion/station-host/host_connects/native/connects_net.c",
+  ]) {
+    for (const ev of ["pull_request", "merge_group"]) {
+      const out = runPlan([p], { GITHUB_EVENT_NAME: ev });
+      assert.equal(out.check_base, "true", `${ev} check_base must stay true (G3) for ${p}`);
+      assert.equal(out.check_base_g3, "true", `${ev} check_base_g3 must stay true for ${p}`);
+      assert.equal(out.check_linux, "false", `${ev} check_linux false for ${p}`);
+    }
+  }
+  for (const p of [
+    "pion/tui/pion.toml",
+    "pion/tui/pion.lock",
+    "pion/tui/packages/monoid_app/pion.toml",
+    "pion/tui/README.md",
+    "pion/client-core/scripts/gen-pc-scale-fixture.mjs",
+  ]) {
+    for (const ev of ["pull_request", "merge_group"]) {
+      const out = runPlan([p], { GITHUB_EVENT_NAME: ev });
+      assert.equal(out.check_base, "false", `${ev} check_base false for ${p}`);
+      assert.equal(out.check_linux, "true", `${ev} check_linux must stay true (needs prep/node_modules) for ${p}`);
+    }
   }
   // Mixed safe + unsafe paths, main push, workflow_dispatch, and range=all stay conservative.
   {

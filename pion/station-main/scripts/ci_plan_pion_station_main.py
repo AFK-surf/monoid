@@ -297,8 +297,15 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
       "pion/plugin_sdk/examples/provider_stt_stream_demo/manifest.json",
       "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json"),
      ("host_unit", "host_upkeep", "host_e2e")),
-    (("scripts/check.sh", "scripts/mesh-base.ts"),
+    (("scripts/check.sh", "scripts/mesh-base.ts", "scripts/i18n-words.ts"),
      ("test_harness", "host_unit")),
+    (("scripts/gen-pion-i18n.mjs", "scripts/git-history.sh"),
+     ("main_unit",)),
+    (("scripts/station-bundle.sh",),
+     ("host_upkeep",)),
+    (("scripts/delta.ts", "scripts/delta-fast.c", "scripts/release-sign.ts",
+      "scripts/release-included.ts", "scripts/changelog.ts"),
+     ("host_e2e",)),
     (("station/test/w10-0-station-pion-guards.test.ts", "scripts/ci-timeouts.py"),
      ("test_harness",)),
     ((".github/workflows/",),
@@ -941,30 +948,93 @@ MAIN_IGNORED_PREFIXES: tuple[str, ...] = (
 )
 
 
-# Unrelated repository scripts ignored on `push: main` only after MAIN_INPUTS and plan_paths() miss
-# (unknown new scripts still fail open to ALL_WORK_KEYS).
-MAIN_IGNORED_EXACT: frozenset[str] = frozenset({
-    "scripts/plan.sh",
-    "scripts/plan-covers.ts",
-    "scripts/changelog.ts",
-    "scripts/undone.sh",
-    "scripts/scale-gate.ts",
-    "scripts/station-slice.sh",
-    "scripts/station-host-macos-cleanup.sh",
-    "scripts/release.sh",
-    "scripts/release-put.sh",
-    "scripts/release-deltas.ts",
-    "scripts/release-sign.ts",
-    "scripts/release-prune.ts",
-    "scripts/release-included.ts",
-    "scripts/tui-release.ts",
-    "scripts/delta-fast.c",
-    "scripts/mac-feeds.sh",
-    "scripts/win-feeds.sh",
-    "scripts/ci-time.ts",
-    "scripts/gate-rerun-check.mjs",
+# Existing root `scripts/*` files not read by any `pion-station-main.yml` job or test;
+# ignored on `push: main` only after MAIN_INPUTS and plan_paths() miss (unknown new scripts still fail open).
+MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/agents-paths.ts",
+    "scripts/beta-deadline-test.sh",
+    "scripts/changelog-put.sh",
+    "scripts/ci-needs.py",
+    "scripts/ci-time.ts",
+    "scripts/crash-symbols.ts",
+    "scripts/download-artifact-test.sh",
+    "scripts/download-artifact.sh",
+    "scripts/e2e-local.sh",
     "scripts/features-check.ts",
+    "scripts/fonts.py",
+    "scripts/front-generation.json",
+    "scripts/front-generation.ts",
+    "scripts/gate-rerun-check.hung.json",
+    "scripts/gate-rerun-check.mjs",
+    "scripts/gate-rerun-check.natives.json",
+    "scripts/gate-rerun-check.pion-cas.json",
+    "scripts/gate-rerun-check.test.mjs",
+    "scripts/gen-pion-i18n.d.mts",
+    "scripts/gen-usage-cache-pion.ts",
+    "scripts/github-ci-wait-test.sh",
+    "scripts/installers.ts",
+    "scripts/l4es-image-put.ts",
+    "scripts/l4es-image.sh",
+    "scripts/mac-feeds.sh",
+    "scripts/move-cloud.ts",
+    "scripts/mq-cancel-stale.py",
+    "scripts/native-download-test.mjs",
+    "scripts/node-dist.sh",
+    "scripts/node-here.sh",
+    "scripts/option-digits.py",
+    "scripts/pion-base-sse.ts",
+    "scripts/pion-base-words.json",
+    "scripts/pion-base-words.ts",
+    "scripts/pion-core-words.allow",
+    "scripts/pion-station-hygiene.mjs",
+    "scripts/pion-station-words.allow",
+    "scripts/plan-covers.ts",
+    "scripts/plan.sh",
+    "scripts/pq-identity-guard.ts",
+    "scripts/pq-release-guard.ts",
+    "scripts/pq-tls-guard.ts",
+    "scripts/pq-vault-guard.ts",
+    "scripts/promote-web.py",
+    "scripts/release-deltas.ts",
+    "scripts/release-drop.ts",
+    "scripts/release-included.test.ts",
+    "scripts/release-prune.ts",
+    "scripts/release-put.sh",
+    "scripts/release-told.sh",
+    "scripts/release.sh",
+    "scripts/scale-gate.ts",
+    "scripts/set-slack-tokens.py",
+    "scripts/shapes.ts",
+    "scripts/share-looks.ts",
+    "scripts/share-stripped-tests.mjs",
+    "scripts/shared-words.allow",
+    "scripts/side.sh",
+    "scripts/sqlite-table-lock.py",
+    "scripts/stable-published.ts",
+    "scripts/station-host-macos-cleanup.sh",
+    "scripts/station-pion-sync.ts",
+    "scripts/station-slice.sh",
+    "scripts/station-words.allow",
+    "scripts/station-words.ts",
+    "scripts/test-mq-cancel-stale.py",
+    "scripts/testflight-distribute-test.sh",
+    "scripts/testflight-distribute.sh",
+    "scripts/testflight-products-test.sh",
+    "scripts/testflight-products.sh",
+    "scripts/testflight-tests-test.sh",
+    "scripts/testflight-tests.sh",
+    "scripts/tokens.ts",
+    "scripts/tui-release.ts",
+    "scripts/undone.sh",
+    "scripts/undone_test.sh",
+    "scripts/web-words.allow",
+    "scripts/win-feeds.sh",
+    "scripts/with-timeout-test.sh",
+})
+
+# Other unrelated planner scripts outside root `scripts/` ignored on `push: main` only after MAIN_INPUTS and
+# plan_paths() miss.
+MAIN_IGNORED_EXACT: frozenset[str] = frozenset({
     "pion/station/scripts/ci_plan_pion_station.py",
     "pion/station/scripts/test_ci_plan_pion_station.py",
 })
@@ -1007,7 +1077,12 @@ def _input_changes(paths: list[str]) -> dict[str, str]:
                 matched = True
                 why.setdefault(k, f"changed {ascii(p)}")
         if not matched:
-            if _is_known_main_noop(p) or p in MAIN_IGNORED_EXACT or p.startswith(MAIN_IGNORED_PREFIXES):
+            if (
+                _is_known_main_noop(p)
+                or p in MAIN_IGNORED_EXACT
+                or p in MAIN_IGNORED_SCRIPT_FILES
+                or p.startswith(MAIN_IGNORED_PREFIXES)
+            ):
                 continue
             # Fail open on main for any non-doc path not explicitly mapped by branch rules or MAIN_INPUTS.
             for k in ALL_WORK_KEYS:
@@ -1273,10 +1348,8 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
         out = {k: True for k in ALL_BOOL_KEYS}
         why = {k: "no earlier run of main given its jobs" for k in ALL_BOOL_KEYS}
         valid_base = False
-        base_sha = ""
         if base is not None:
             sha = str(base.get("head_sha") or "")
-            base_sha = sha
             log(f"baseline: run {base['id']} (#{base['run_number']}, attempt {base.get('run_attempt')!r}, "
                 f"{base.get('conclusion')!r}) at {sha!r}")
             valid_base = True
@@ -1329,12 +1402,9 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
 
         remaining = {k for k in ALL_BOOL_KEYS if out[k] and k not in head_disqualified}
         if remaining and verified_cands and time.monotonic() < deadline:
-            stop_at_base = valid_base and base is not None and base.get("conclusion") == "success"
             anc_changed_cache: dict[str, dict[str, str]] = {}
             for anc_sha, anc_tree in _first_parent_ancestors(ANCESTOR_MG_DEPTH):
                 if not remaining or time.monotonic() >= deadline:
-                    break
-                if stop_at_base and anc_sha == base_sha:
                     break
                 anc_passed = verified_passed_for_tree(anc_tree, remaining)
                 if not anc_passed:

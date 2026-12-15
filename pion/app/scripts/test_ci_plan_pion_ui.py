@@ -1744,6 +1744,59 @@ class MainPushTest(unittest.TestCase):
         )
         self.assertEqual(got, set(ALL_KEYS), logs)
 
+    def test_main_ancestor_merge_group_scans_past_base_sha(self) -> None:
+        # Batch merge chain: prev (shas[1], push run 40 all passed) -> C1 (shas[2], touches UI,
+        # green MG 81, push cancelled/absent) -> B (docs-only, green push run 50 that planned-skipped all
+        # groups via C1 MG) -> HEAD (docs-only, MG 82 skipped all).
+        c1_sha = self.shas[2]
+        c1_tree = self.git("rev-parse", f"{c1_sha}^{{tree}}")
+        b_sha = self.commit("docs/mid-batch.md")
+        head_sha = self.commit("docs/tail-batch.md")
+        head_tree = self.git("rev-parse", f"{head_sha}^{{tree}}")
+        mg_c1_sha = "3" * 40
+        mg_head_sha = "4" * 40
+        mg_c1 = self.base(mg_c1_sha, id=81, run_number=81, event="merge_group", head_branch="gh-readonly-queue/main/pr-1")
+        mg_head = self.base(mg_head_sha, id=82, run_number=82, event="merge_group", head_branch="gh-readonly-queue/main/pr-2")
+        all_skipped = _history_jobs(*ALL_KEYS)
+        runs = [
+            self.base(b_sha, id=50, run_number=50),
+            self.base(self.shas[1], id=40, run_number=40),
+        ]
+
+        # 1. HEAD walks past B (base_sha) to C1's green MG 81 and skips all groups.
+        got, logs = self.run_main(
+            runs,
+            jobs={50: all_skipped, 40: _history_jobs(), 81: _history_jobs(), 82: all_skipped},
+            mg_runs=[mg_head, mg_c1],
+            mg_trees={mg_c1_sha: c1_tree, mg_head_sha: head_tree},
+        )
+        self.assertEqual(got, set(), logs)
+        self.assertIn(f"passed in merge_group run 81 at ancestor {c1_sha[:8]}", "\n".join(logs))
+
+        # 2. Counter-example: HEAD's own MG failed `host` -> ancestor C1 never overrides head_disqualified.
+        mg_head_failed = _history_jobs(*ALL_KEYS)
+        for j in mg_head_failed:
+            if j["name"] == "pion-app-host-build":
+                j["conclusion"] = "failure"
+        got, logs = self.run_main(
+            runs,
+            jobs={50: all_skipped, 40: _history_jobs(), 81: _history_jobs(), 82: mg_head_failed},
+            mg_runs=[mg_head, mg_c1],
+            mg_trees={mg_c1_sha: c1_tree, mg_head_sha: head_tree},
+        )
+        self.assertEqual(got, {"host"}, logs)
+
+        # 3. Counter-example: B..HEAD modifies UI input -> never skips UI groups.
+        head2_sha = self.commit("pion/ui/packages/sf/src/after_b.pion")
+        head2_tree = self.git("rev-parse", f"{head2_sha}^{{tree}}")
+        got, logs = self.run_main(
+            runs,
+            jobs={50: all_skipped, 40: _history_jobs(), 81: _history_jobs(), 82: all_skipped},
+            mg_runs=[mg_head, mg_c1],
+            mg_trees={mg_c1_sha: c1_tree, mg_head_sha: head2_tree},
+        )
+        self.assertEqual(got, self.planned("pion/ui/packages/sf/src/after_b.pion"), logs)
+
     def test_main_cache_seed_inputs_bypass_merge_group_skip(self) -> None:
         # 1. pion/app/pion.lock changed since baseline + full-green same-tree merge_group:
         #    ui_check and host_win must run to refresh main-scoped caches; the other 7 groups still skip.

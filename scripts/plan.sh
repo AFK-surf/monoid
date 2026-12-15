@@ -177,11 +177,11 @@ decide() {
       check_base=false
       check_linux=false
     else
-      local pure_safe='^(pion/app/packages/.*\.pion$|pion/ui/packages/.*\.pion$|pion/client-core/packages/.*\.pion$|pion/base/packages/.*\.pion$|pion/(app|ui|client-core|base)/packages/[^/]+/pion\.toml$|pion/(app|ui|fullstack|client-core)/pion\.(toml|lock)$|pion/base/pion\.lock$|pion/app/tests/replay/.*\.trace$|pion/(app|ui|client-core)/packages/.*/native/.*\.(c|h|m)$|pion/app/scripts/.*\.(sh|py)$|pion/station-main/scripts/(ci_plan_pion_station_main|test_ci_plan_pion_station_main)\.py$|pion/station/scripts/(ci_plan_pion_station|test_ci_plan_pion_station)\.py$|pion/station-host/scripts/parity_audit_lib/.*\.json$|pion/(station|rules|sched|plugin_sdk|plugin_registry)/packages/.*_test\.(pion|c)$|pion/client-core/test/.*\.(mjs|txt|json)$|\.github/workflows/(pion-ui|pion-station|pion-station-main|mq-cancel-stale|preview|beta-station)\.yml$|docs/|[^/]+\.md$|pion/(app|ui)/.*\.md$)'
+      local pure_safe='^(pion/app/packages/.*\.pion$|pion/ui/packages/.*\.pion$|pion/client-core/packages/.*\.pion$|pion/base/packages/.*\.pion$|pion/(app|ui|client-core|base)/packages/[^/]+/pion\.toml$|pion/(app|ui|fullstack|client-core)/pion\.(toml|lock)$|pion/base/pion\.lock$|pion/app/tests/replay/.*\.trace$|pion/(app|ui|client-core)/packages/.*/native/.*\.(c|h|m)$|pion/app/scripts/.*\.(sh|py)$|pion/client-core/scripts/.*\.(mjs|sh|json)$|pion/station-main/scripts/(ci_plan_pion_station_main|test_ci_plan_pion_station_main)\.py$|pion/station/scripts/(ci_plan_pion_station|test_ci_plan_pion_station)\.py$|pion/station-host/scripts/parity_audit_lib/.*\.json$|pion/(station|rules|sched|plugin_sdk|plugin_registry)/packages/.*_test\.(pion|c)$|pion/client-core/test/.*\.(mjs|txt|json)$|\.github/workflows/(pion-ui|pion-station|pion-station-main|mq-cancel-stale|preview|beta-station)\.yml$|docs/|[^/]+\.md$|pion/[^/]+/.*\.md$)'
       local pure_excl='^pion/base/packages/(base_codec|wire)/'
-      local base_safe="${pure_safe}|^pion/(station-main|station-host)/.*_test\.(pion|c)$"
-      local linux_safe="${pure_safe}|^pion/station-main/packages/.*\.pion$|^pion/station-host/host_[^/]+/.*\.pion$|^pion/(station|rules|sched|plugin_sdk|plugin_registry)/packages/.*\.pion$"
-      local linux_excl="${pure_excl}|^pion/station-main/packages/station_cli/src/release_keys"
+      local base_safe="${pure_safe}|^pion/(station-main|station-host)/.*_test\.(pion|c)$|^pion/tui/(packages/[^/]+/)?pion\.(toml|lock)$"
+      local linux_safe="${pure_safe}|^pion/station-main/packages/.*\.pion$|^pion/station-host/host_[^/]+/.*\.pion$|^pion/station-host/host_[^/]+/native/.*\.(c|h|m)$|^pion/(station|rules|sched|plugin_sdk|plugin_registry)/packages/.*\.pion$"
+      local linux_excl="${pure_excl}|^pion/station-main/packages/station_cli/src/release_keys|^pion/tui/|^pion/client-core/scripts/gen-pc-scale-fixture\.mjs$"
       if [ "$station_tests" = false ]; then
         if [[ $changed != *$'\n'* ]]; then
           if [[ $changed =~ $base_safe ]] && ! [[ $changed =~ $pure_excl ]]; then check_base=false; fi
