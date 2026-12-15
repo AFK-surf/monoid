@@ -540,6 +540,10 @@ for (const restart of [false, true]) {
       worker = await start();
       await worker.copies.settleExport();
       await worker.copies.levelsSettled();
+      // (the failed try's backoff is kept across the restart, the deletion waiting or not: retried once it ends)
+      assert.ok(watermark() > 0);
+      await clock.move(5_000);
+      await worker.copies.levelsSettled();
     }
     assert.equal(watermark(), 0);
     assert.deepEqual(chunks(), []);
