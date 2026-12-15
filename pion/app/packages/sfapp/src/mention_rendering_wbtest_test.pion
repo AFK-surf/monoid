@@ -131,6 +131,51 @@ fn mention_chat(calls : Array[Made], queue : Array[() -> Unit], delay : Bool) ->
   (t, src)
 }
 
+test "mention_s11: a core without a draft ID gets the original take while text is pending" {
+  new_run()
+  let key = "ws1/st1:legacy-send"
+  let base = sffixture::fixture("chat")
+  let calls : Array[Made] = []
+  let draft = mention_obj([
+    ("text", codec::Json::String("original")),
+    ("rev", codec::Json::Number(1.0, Option::None)),
+    ("version", codec::Json::Number(1.0, Option::None)),
+    ("encoding", codec::Json::Number(1.0, Option::None)),
+  ])
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "composer" {
+        sfbase::Topic::{ value: Some(draft), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+    call: fn(name, params, done) { calls.push(Made::{ name, params, bytes: Option::None, done }) },
+  }
+  let t = ui::Tester::tree(fn(root : view::View) {
+    let w = sfbase::writing(src, key)
+    let _ = ui::field(root, w.field, label="legacy-send")
+    root.reacts(fn() { w.text.get() }, fn(_) { })
+  }, w=400.0, h=200.0, loc="src/sfapp/mention_rendering_wbtest_test.pion:140:1-140:1@stillfail")
+  t.frame()
+  let w = sfbase::writing(src, key)
+  if w.field.text() != "original" || sfbase::writing_waiting(src, w) { panic("legacy draft was not adopted") }
+  sfbase::refs_put(key, w.field, "edit")
+  sfbase::writing_text(src, w, "edit")
+  if w.pending_text() != 1 || w.pending.untracked() != 1 { panic("expected only an unanswered text write") }
+  sfbase::send_sharing(src, key, "ws1/st1", "edit", fn(_) {
+    sfbase::writing_take(src, w, fn(_) { })
+  })
+  let takes = named(calls, "composer.take")
+  if takes.length() != 1 { panic("legacy send must take immediately") }
+  for field in ["draftId", "contentRev", "expectedText", "expectedFiles", "expectedQuotes"] {
+    if settings::field(Some(takes[0].params), field).is_some() { panic("legacy take included " + field) }
+  }
+  (named(calls, "composer.text")[0].done)(Ok(draft))
+  (takes[0].done)(Ok(mention_obj([])))
+}
+
 test "mention_s11: same workspace send clears immediately and keeps the next draft while text is pending" {
   let calls : Array[Made] = []
   let queue : Array[() -> Unit] = []
@@ -982,6 +1027,8 @@ test "mention_s11: recall recheck sends edited text B instead of stale A, and lo
   let take_ok : Array[Int] = [0]
   let held_fast_text : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let fast_ver : Array[Int] = [1]
+  let extra_files : Array[codec::Json] = []
+  let extra_quotes : Array[codec::Json] = []
   let make_composer_json = fn(ver : Int, did : String, rev : Int, text : String) -> codec::Json {
     codec::Json::Object(collections::ordered_map_from_array([
       ("text", codec::Json::String(text)),
@@ -990,8 +1037,8 @@ test "mention_s11: recall recheck sends edited text B instead of stale A, and lo
       ("draftId", codec::Json::String(did)),
       ("contentRev", codec::Json::Number(rev.to_double(), Option::None)),
       ("encoding", codec::Json::Number(1.0, Option::None)),
-      ("quotes", codec::Json::Array([])),
-      ("files", codec::Json::Array([])),
+      ("quotes", codec::Json::Array(collections::arr_map(extra_quotes, fn(q) { q }))),
+      ("files", codec::Json::Array(collections::arr_map(extra_files, fn(f) { f }))),
       ("ready", codec::Json::True),
     ]))
   }
@@ -1014,10 +1061,17 @@ test "mention_s11: recall recheck sends edited text B instead of stale A, and lo
         "composer.take" => {
           let got_id = settings::text(Some(params), "draftId")
           let got_rev = settings::number(Some(params), "contentRev").to_int()
-          if got_id != "" && (got_id != core_draft_id[0] || got_rev != core_rev[0]) {
+          let by_value = settings::field(Some(params), "expectedFiles").is_some()
+          let changed = if by_value {
+            (settings::field(Some(params), "text").is_none() && settings::text(Some(params), "expectedText") != core_text[0]) ||
+            settings::items(Some(params), "expectedFiles").length() != extra_files.length() ||
+            settings::items(Some(params), "expectedQuotes").length() != extra_quotes.length()
+          } else { got_rev != core_rev[0] }
+          if got_id != core_draft_id[0] || changed {
             // Core guarantees pushing latest composer topic on draft_changed
             fast_ver[0] += 1
-            fast_topic_val.set(Some(make_composer_json(fast_ver[0], core_draft_id[0], core_rev[0], core_text[0])))
+            let version = if by_value && extra_files.is_empty() { fast_ver[0] - 1 } else { fast_ver[0] }
+            fast_topic_val.set(Some(make_composer_json(version, core_draft_id[0], core_rev[0], core_text[0])))
             done(Err(codec::Json::Object(collections::ordered_map_from_array([
               ("code", codec::Json::String("draft_changed")),
               ("message", codec::Json::String("draft changed")),
@@ -1101,11 +1155,87 @@ test "mention_s11: recall recheck sends edited text B instead of stale A, and lo
   ]))))
   let takes_after = named(fast_calls, "composer.take")
   if !(takes_after.length() == 5 &&
-    settings::field(Some(takes_after[4].params), "draftId").is_none() &&
+    settings::text(Some(takes_after[4].params), "draftId") == "d-reborn" &&
+    settings::text(Some(takes_after[4].params), "expectedText") == "新输入" &&
+    settings::field(Some(takes_after[4].params), "expectedFiles") is Some(codec::Json::Array(fs)) && fs.is_empty() &&
+    settings::field(Some(takes_after[4].params), "expectedQuotes") is Some(codec::Json::Array(qs)) && qs.is_empty() &&
     settings::field(Some(takes_after[4].params), "contentRev").is_none() &&
     take_ok[0] == 3) {
-    panic("expected one unguarded take, got \{takes_after.length()} ok=\{take_ok[0]}")
+    panic("expected one take guarded by value, got \{takes_after.length()} ok=\{take_ok[0]}")
   }
+  // A failed text write leaves the same rev, draftId and contentRev. A later send races another window's files.
+  fast_ver[0] = 6
+  core_text[0] = "已保存"
+  fast_topic_val.set(Some(make_composer_json(6, "d-reborn", 3, core_text[0])))
+  t2.frame()
+  let notices : Array[String] = []
+  let delivered : Array[codec::Json] = []
+  let submit = fn() {
+    sfbase::send_sharing(fast_src, fast_key, "ws1/st1", w2.field.text(), fn(_) {
+      sfbase::writing_take(fast_src, w2, on_error=fn(msg) { notices.push(msg) }, fn(res) {
+        if res is Some(v) { delivered.push(v) }
+      })
+    })
+  }
+  for i in 0..<2 {
+    let edit = if i == 0 { "未保存" } else { "已写入" }
+    sfbase::refs_put(fast_key, w2.field, edit)
+    sfbase::writing_text(fast_src, w2, edit)
+    if i == 1 {
+      core_text[0] = edit
+      core_rev[0] = 5
+      extra_files.push(mention_obj([
+        ("id", codec::Json::String("added")),
+        ("name", codec::Json::String("new.txt")),
+        ("ref", mention_obj([("mode", codec::Json::String("path"))])),
+      ]))
+      extra_quotes.push(mention_obj([
+        ("id", codec::Json::String("q")),
+        ("comment", codec::Json::String("note")),
+        ("own", mention_obj([("id", codec::Json::String("pic"))])),
+      ]))
+    }
+    let probes = named(fast_calls, "draft.get").length()
+    submit()
+    if notices.length() != i + 1 || notices[i] != sf::t("web-main.outside.changed") ||
+    named(fast_calls, "draft.get").length() != probes + 1 || delivered.length() != i {
+      panic("the pending send must stop, explain the change and request the draft")
+    }
+    if i == 0 {
+      (held_fast_text[1])(Err(mention_obj([("code", codec::Json::String("sql_error"))])))
+    } else {
+      (held_fast_text[2])(Ok(make_composer_json(7, "d-reborn", 4, edit)))
+    }
+    t2.frame()
+    if w2.field.text() != core_text[0] || w2.text.untracked() != core_text[0] ||
+    w2.files.untracked().length() != i || w2.quotes.untracked().length() != i {
+      panic("the field, files and quotes must follow the core after refusal")
+    }
+    submit()
+    t2.frame()
+    if delivered.length() != i + 1 { panic("only an explicit retry can send the reviewed draft") }
+  }
+  // Recall uses its own words but still checks the visible files and quotes.
+  fast_ver[0] += 1
+  fast_topic_val.set(Some(make_composer_json(fast_ver[0], "d-reborn", 5, "draft")))
+  t2.frame()
+  sfbase::writing_text(fast_src, w2, "edit")
+  sfbase::send_sharing(fast_src, fast_key, "ws1/st1", "history", fn(confirmed) {
+    sfbase::writing_take(fast_src, w2, words=confirmed, fn(_) { })
+  })
+  let history_takes = named(fast_calls, "composer.take")
+  let history_params = Some(history_takes[history_takes.length() - 1].params)
+  let files = settings::items(history_params, "expectedFiles")
+  let quotes = settings::items(history_params, "expectedQuotes")
+  if settings::field(history_params, "expectedText").is_some() || settings::text(history_params, "text") != "history" ||
+  files.length() != 1 || settings::text(Some(files[0]), "id") != "added" || settings::text(Some(files[0]), "mode") != "path" ||
+  quotes.length() != 1 || settings::text(Some(quotes[0]), "id") != "q" || settings::text(Some(quotes[0]), "comment") != "note" ||
+  settings::text(Some(quotes[0]), "ownId") != "pic" {
+    panic("recall must guard the files and quotes alone")
+  }
+  (held_fast_text[3])(Ok(make_composer_json(10, "d-reborn", 6, "edit")))
+  extra_files.clear()
+  extra_quotes.clear()
   // Part D (R5): recall send of A when another window adds attachment new.txt to draft D (rev=2):
   // take(text=A, rev=1) fails draft_changed -> 0 chat.send (neither new.txt nor D is sent unreviewed),
   // and draft D + new.txt are preserved!
