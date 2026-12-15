@@ -317,6 +317,9 @@ pub struct Exporter {
   full_transcript_sweep_ms : Double
   fold : Bool
   compact_heads : Bool
+  // `--compact-disk-heads`: `head.json` names the manifest too (`Exporter::disk_head`), not only what IPC says. Off
+  // until every station a copy may be rolled back to reads such a head and keeps its manifest; read either way.
+  compact_disk_heads : Bool
   // `--ipc-reuse-files`: a head whose `files` are the very value the last pass answered for its workspace says
   // `"filesSame": true` in their place (`Exporter::reuse_ipc_files`); its runner puts back the ones it kept.
   ipc_reuse_files : Bool
@@ -379,6 +382,11 @@ pub struct Exporter {
   mut manifest_live_keys : Array[String]
   mut manifest_superseded_at : Map[String, Double]
   mut manifest_superseded_keys : Array[String]
+  // The manifest files each `head.json` in `own/` names (its root, then its leaves), by its path,
+  // with the stamp it was read at (`Exporter::older_heads_manifests`): kept by `gc_manifests` as the head names them.
+  mut manifest_older : Map[String, (String, Array[String])]
+  // How many `head.json` files `older_heads_manifests` read (a count tests read).
+  mut manifest_heads_read : Int
   mut test_faults : Option[TestFaults]
   // Tests only: told a transcript's path once it was found, before it is opened to pack (`set_before_open`).
   mut before_open : Option[(String) -> Unit]
@@ -408,6 +416,7 @@ pub fn Exporter::new(
   full_transcript_sweep_ms : Double = FULL_TRANSCRIPT_SWEEP_MS,
   fold : Bool = true,
   compact_heads : Bool = false,
+  compact_disk_heads : Bool = false,
   ipc_reuse_files : Bool = false,
   test_faults : Option[TestFaults] = None,
 ) -> Result[Exporter, String] {
@@ -480,6 +489,7 @@ pub fn Exporter::new(
     full_transcript_sweep_ms: if full_transcript_sweep_ms >= 0.0 { full_transcript_sweep_ms } else { FULL_TRANSCRIPT_SWEEP_MS },
     fold: fold,
     compact_heads: compact_heads,
+    compact_disk_heads: compact_heads && compact_disk_heads,
     ipc_reuse_files: ipc_reuse_files,
     ipc_files_sent: Map::new(),
     now: now,
@@ -518,6 +528,8 @@ pub fn Exporter::new(
     manifest_live_keys: [],
     manifest_superseded_at: Map::new(),
     manifest_superseded_keys: [],
+    manifest_older: Map::new(),
+    manifest_heads_read: 0,
     test_faults: test_faults,
     before_open: None,
     run: run_id,
@@ -579,6 +591,16 @@ pub fn Exporter::looks(self : Exporter) -> Int {
   self.looks
 }
 
+/// How many `head.json` files were read for the manifests they name (`Exporter::older_heads_manifests`).
+pub fn Exporter::manifest_heads_read(self : Exporter) -> Int {
+  self.manifest_heads_read
+}
+
+/// When `manifests/` was last listed for its GC (`Exporter::gc_manifests`), -1 before.
+pub fn Exporter::manifests_listed_at(self : Exporter) -> Double {
+  if self.manifest_gc_listed { self.manifest_gc_at } else { -1.0 }
+}
+
 pub fn Exporter::state_busy_timeout_ms(self : Exporter) -> Result[Int, String] {
   match self.state.all("PRAGMA busy_timeout", []) {
     Ok(rows) => if rows.length() > 0 { Ok(field_num(rows[0], "timeout").to_int()) } else { Err("no busy_timeout") }
@@ -636,6 +658,7 @@ fn Exporter::forget(self : Exporter) -> Result[Unit, String] {
   self.manifest_superseded_at = Map::new()
   self.manifest_superseded_keys = []
   self.manifest_gc_listed = false
+  self.manifest_older = Map::new()
   self.ipc_files_sent = Map::new()
   Ok(())
 }
@@ -658,6 +681,7 @@ fn Exporter::note_data_version(self : Exporter) -> Result[Unit, String] {
       self.manifest_live_keys = []
       self.manifest_superseded_at = Map::new()
       self.manifest_superseded_keys = []
+      self.manifest_older = Map::new()
     }
     None => ()
   }
@@ -894,7 +918,33 @@ fn Exporter::read_head_checked(
         Ok(Some(t)) => {
           match js_json::parse(t) {
             Ok(js_json::JValue::Obj(es)) => {
-              let parsed = js_json::JValue::Obj(es)
+              // (whose head it is, and what it names, before anything it names is read)
+              let raw = js_json::JValue::Obj(es)
+              if !opt_str_is(text_of(jval_get(raw, "gen")), gen) ||
+              !opt_str_is(text_of(jval_get(raw, "workspace")), ws) ||
+              !opt_str_is(text_of(jval_get(raw, "origin")), self.origin) {
+                return Err("corrupted " + path + ": head identity mismatch")
+              }
+              match jval_get(raw, "transcriptManifest") {
+                None => ()
+                Some(js_json::JValue::Str(_)) => {
+                  match text_of(jval_get(raw, "transcriptManifest")) {
+                    Some(r) if hash_ok(r) => ()
+                    _ => return Err("corrupted " + path + ": invalid transcriptManifest")
+                  }
+                }
+                Some(_) => return Err("corrupted " + path + ": invalid transcriptManifest")
+              }
+              let parsed = match self.expand_head(raw) {
+                Ok(v) => v
+                Err(e) => {
+                  // (the manifest it names is gone: its generation is made again, as one missing its batches)
+                  if str_has_prefix(e, "ENOENT") {
+                    return Ok(HeadCheck::RebuildLegacy)
+                  }
+                  return Err("corrupted " + path + ": " + e)
+                }
+              }
               if st_rc == 1 || st_rc == 2 {
                 self.head_cache.set(dir, (stamp, fnv64_utf8(t), st_rc == 2, parsed, None))
               }
@@ -1072,6 +1122,50 @@ fn Exporter::read_head_checked(
       }
     }
   }
+}
+
+/// `h` as kept in memory: a `head.json` naming its transcripts by `transcriptManifest` (as `compact_heads` writes it,
+/// `Exporter::write_head`) with the `transcriptFiles` that manifest in `manifests/` holds in its place, else as it is.
+fn Exporter::expand_head(self : Exporter, h : js_json::JValue) -> Result[js_json::JValue, String] {
+  let rh = match text_of(jval_get(h, "transcriptManifest")) {
+    Some(r) => r
+    None => return Ok(h)
+  }
+  let bare = jval_without(h, "transcriptManifest")
+  let entries = verify_manifest_dir(self.files, self.files.join([self.replica, "manifests"]), rh)?
+  // (a head carrying both: the union, in their order, as a head carrying them inline would)
+  let inline = match jval_get(bare, "transcriptFiles") {
+    Some(js_json::JValue::Obj(ies)) => ies
+    Some(_) => return Err("invalid transcriptFiles beside transcriptManifest")
+    None => []
+  }
+  if inline.length() == 0 {
+    let es : Array[(String, js_json::JValue)] = []
+    for i in 0..<entries.length() {
+      es.push((entries[i].0, jval_num(entries[i].1)))
+    }
+    return Ok(jval_set(bare, "transcriptFiles", jval_obj(es)))
+  }
+  let size_of : Map[String, js_json::JValue] = Map::new()
+  for i in 0..<entries.length() {
+    size_of.set(entries[i].0, jval_num(entries[i].1))
+  }
+  for i in 0..<inline.length() {
+    size_of.set(units_text(inline[i].0), inline[i].1)
+  }
+  let keys : Array[String] = []
+  for k in size_of.keys() {
+    keys.push(k)
+  }
+  sort_strings_utf16(keys)
+  let es : Array[(String, js_json::JValue)] = []
+  for i in 0..<keys.length() {
+    match size_of.get(keys[i]) {
+      Some(v) => es.push((keys[i], v))
+      None => ()
+    }
+  }
+  Ok(jval_set(bare, "transcriptFiles", jval_obj(es)))
 }
 
 fn Exporter::gen_of(self : Exporter, ws : String) -> Result[String, String] {
@@ -3808,8 +3902,8 @@ fn Exporter::write(self : Exporter, ws : String, out : Out, foreign : Option[Map
   next = jval_set(next, "runs", jval_arr(kept))
   next = jval_set(next, "files", files_obj)
   // With `compact_heads` a head does not carry its `transcriptFiles` in memory: a `null` holds their place and the
-  // snapshot (`Out::tf`) what they are, written out in `head.json` (`head_text`) and made a manifest (`compact_head`);
-  // chunks that do not sort by their buckets (`TfSnap::odd`) are carried.
+  // snapshot (`Out::tf`) what they are, made a manifest that `head.json` names (`compact_head`, `disk_head`); chunks
+  // that do not sort by their buckets (`TfSnap::odd`) are carried, and written out.
   let mut tf : Option[TfSnap] = None
   match self.chunk_snap(ws) {
     Ok(Some(snap)) => {
@@ -4129,11 +4223,21 @@ fn format_head(
   sb.to_string()
 }
 
-/// Writes `head` to `dir`'s `head.json` (`head_text`) and keeps it, with `tf` (`Out::tf`), as the head there.
+/// Writes `head` to `dir`'s `head.json` (`head_text`, of `disk_head` where it names a manifest) and keeps it, with `tf`
+/// (`Out::tf`), as the head there.
 fn Exporter::write_head(self : Exporter, ws : String, dir : String, head : js_json::JValue, tf : Option[TfSnap]) -> Result[Unit, String] {
   let path = self.files.join([dir, "head.json"])
   let _ = self.head_cache.remove(dir)
-  let text = self.head_text(ws, head, tf)
+  // (written inline: it names no manifest, which `older_heads_manifests` then knows without reading it back)
+  let mut inline = false
+  let text = match self.disk_head(ws, head, tf) {
+    Ok(Some(d)) => self.head_text(ws, d, None)
+    Ok(None) => {
+      inline = jval_get(head, "transcriptManifest").is_none()
+      self.head_text(ws, head, tf)
+    }
+    Err(e) => return Err(e)
+  }
   // (its UTF-8, made once: written and hashed as they are)
   let bytes = text.to_bytes()
   // The bytes straight to the shell, as `fs.write` writes them (synced, renamed into place, the directory synced; its
@@ -4156,9 +4260,57 @@ fn Exporter::write_head(self : Exporter, ws : String, dir : String, head : js_js
       if st_rc == 1 || st_rc == 2 {
         self.head_cache.set(dir, (stamp, fnv64_bytes(bytes), st_rc == 2, head, tf))
       }
+      // (renamed into place, a new file: its stamp is its alone, the racy one too)
+      if (st_rc == 1 || st_rc == 2) && inline {
+        self.manifest_older.set(path, (stamp, []))
+      } else {
+        let _ = self.manifest_older.remove(path)
+      }
       Ok(())
     }
     Err(e) => Err(e)
+  }
+}
+
+/// `head` as `head.json` says it with `compact_heads`: its transcripts named by their manifest, written to `manifests/`
+/// first (`compact_head`), in place of `transcriptFiles` (a head of 150k chunks written and synced each pass was 11 MB of
+/// them). None where it carries them as they are: no `compact_heads`, no chunk, or chunks no manifest holds (`odd`).
+fn Exporter::disk_head(self : Exporter, ws : String, head : js_json::JValue, tf : Option[TfSnap]) -> Result[Option[js_json::JValue], String] {
+  if !self.compact_disk_heads {
+    return Ok(None)
+  }
+  let fit = match tf {
+    Some(snap) => snap_manifest_ok(snap)
+    None => inline_manifest_ok(head)
+  }
+  if !fit {
+    return Ok(None)
+  }
+  match self.compact_head(ws, head, tf) {
+    Ok(h) => Ok(Some(h))
+    Err(e) => Err(e)
+  }
+}
+
+/// Whether the `transcriptFiles` `head` carries can be a manifest: some, each a chunk's hash and size.
+fn inline_manifest_ok(head : js_json::JValue) -> Bool {
+  match jval_get(head, "transcriptFiles") {
+    Some(js_json::JValue::Obj(entries)) => {
+      if entries.length() == 0 {
+        return false
+      }
+      for i in 0..<entries.length() {
+        if !hash_ok(units_text(entries[i].0)) {
+          return false
+        }
+        match entries[i].1 {
+          js_json::JValue::Num(d) => if !non_neg_safe_int(d) { return false }
+          _ => return false
+        }
+      }
+      true
+    }
+    _ => false
   }
 }
 
@@ -6101,8 +6253,6 @@ struct TfBucket {
   mut json : Option[String]
   // Its manifest leaf's hash and size.
   mut leaf : Option[(String, Int)]
-  // Its leaf file was found or written in `manifests/`.
-  mut leaf_there : Bool
   // 0 not known, 1 every chunk and size of it may go in a manifest, 2 not.
   mut leaf_ok : Int
   // Its entries of a head's `transcriptFiles` value.
@@ -6123,7 +6273,6 @@ fn TfBucket::make(keys : Array[String], sizes : Array[Double]) -> TfBucket {
     total: total,
     json: None,
     leaf: None,
-    leaf_there: false,
     leaf_ok: 0,
     entries: None,
     overlap_of: None,
@@ -6902,14 +7051,13 @@ fn encode_snap_manifest(
   Ok((root_hash, root_bytes, leaves, made))
 }
 
-/// `encode_snap_manifest` of `snap`: its root hash and leaf hashes. With `write`, the leaves not known to be in
-/// `manifests_dir` (all with `again`) and the root are written there where missing.
+/// `encode_snap_manifest` of `snap`: its root hash and leaf hashes. With `write`, each leaf and the root not in
+/// `manifests_dir` are written there (each looked at, one made before too).
 fn Exporter::snap_manifest(
   self : Exporter,
   snap : TfSnap,
   manifests_dir : String,
   write : Bool,
-  again : Bool,
 ) -> Result[(String, Array[String]), String] {
   let (root_hash, root_bytes, leaves, made) = match encode_snap_manifest(snap, sha256=host_shim::sha256_hex) {
     Ok(v) => v
@@ -6925,13 +7073,12 @@ fn Exporter::snap_manifest(
       let lh = leaves[at]
       let lb = made[at]
       at = at + 1
-      if bk.leaf_there && !again {
-        continue
-      }
+      // (every leaf looked at each time, a known one too: one gone from `manifests/` is written again before a head
+      // names it)
       let lp = self.files.join([manifests_dir, lh])
-      match self.files.kind(lp) {
-        Some("file") => ()
-        _ => {
+      match self.manifest_there(lp) {
+        true => ()
+        false => {
           let bytes = match lb {
             Some(x) => x
             None => manifest_leaf_bytes(bk.keys, bk.sizes)
@@ -6942,28 +7089,48 @@ fn Exporter::snap_manifest(
           }
         }
       }
-      bk.leaf_there = true
     }
     let rp = self.files.join([manifests_dir, root_hash])
-    match self.files.kind(rp) {
-      Some("file") => ()
-      _ => {
-        match self.files.client.write_atomic(rp, root_bytes, mode=420, sync=true, mkdir=true, sep=self.files.sep) {
-          Ok(()) => ()
-          Err(e) => return Err(e.message)
-        }
+    if !self.manifest_there(rp) {
+      match self.files.client.write_atomic(rp, root_bytes, mode=420, sync=true, mkdir=true, sep=self.files.sep) {
+        Ok(()) => ()
+        Err(e) => return Err(e.message)
       }
     }
   }
   Ok((root_hash, leaves))
 }
 
+/// Whether the manifest file at `path` is there, a file (looked at straight on a local shell).
+fn Exporter::manifest_there(self : Exporter, path : String) -> Bool {
+  if self.files.looked.is_none() && self.files.client.is_local() {
+    return c_is_file(path) == 1
+  }
+  match self.files.kind(path) {
+    Some("file") => true
+    _ => false
+  }
+}
+
+/// Whether the root `rh` and every leaf of a manifest made before are in `manifests_dir` still.
+fn Exporter::manifest_whole_there(self : Exporter, manifests_dir : String, rh : String, leaves : Array[String]) -> Bool {
+  if !self.manifest_there(self.files.join([manifests_dir, rh])) {
+    return false
+  }
+  for i in 0..<leaves.length() {
+    if !self.manifest_there(self.files.join([manifests_dir, leaves[i]])) {
+      return false
+    }
+  }
+  true
+}
+
 /// Writes the canonical 2-level transcript manifest for `head` under `<replica>/manifests/<hash>`
-/// (atomic tmp + fsync + rename, skipping existing files) and returns the compact IPC head carrying
-/// `transcriptManifest` instead of inline `transcriptFiles`. Disk `own/<ws>/<gen>/head.json` keeps
-/// inline `transcriptFiles` unchanged (D72a invariant). A head that does not carry its `transcriptFiles` (`tf`, `Out::tf`)
-/// has its manifest made of the buckets: only those changed since make their leaves again; the root of a snapshot known
-/// is made again only when its file is gone (and then every leaf looked at).
+/// (atomic tmp + fsync + rename, skipping existing files) and returns the compact head carrying
+/// `transcriptManifest` instead of inline `transcriptFiles`, as IPC says it and `own/<ws>/<gen>/head.json` keeps it
+/// (`disk_head`). A head that does not carry its `transcriptFiles` (`tf`, `Out::tf`)
+/// has its manifest made of the buckets: only those changed since make their leaves again, every leaf and the root
+/// looked at in `manifests/` and written again where gone.
 fn Exporter::compact_head(self : Exporter, ws : String, head : js_json::JValue, tf : Option[TfSnap]) -> Result[js_json::JValue, String] {
   let snap = match tf {
     Some(s) => s
@@ -6974,24 +7141,16 @@ fn Exporter::compact_head(self : Exporter, ws : String, head : js_json::JValue, 
     return self.compact_head_inline(ws, jval_set(head, "transcriptFiles", snap.value()))
   }
   let manifests_dir = self.files.join([self.replica, "manifests"])
-  // Leaves of buckets left as they were are taken to be in `manifests/` only while the root last made of them is: with
-  // none known, or its file gone (`manifests/` emptied, or swept while the workspace was away), every leaf is looked at.
-  let mut again = true
+  // (the same snapshot again: its manifest stands while its root and every leaf are there still; else made again)
   match self.manifest_cache.get(ws) {
-    Some((ManifestOf::Snap(s), rh, _)) => {
-      match self.files.kind(self.files.join([manifests_dir, rh])) {
-        Some("file") => {
-          if physical_equal(s, snap) {
-            return Ok(jval_set(jval_without(head, "transcriptFiles"), "transcriptManifest", jval_str(rh)))
-          }
-          again = false
-        }
-        _ => ()
+    Some((ManifestOf::Snap(s), rh, leaves)) => {
+      if physical_equal(s, snap) && self.manifest_whole_there(manifests_dir, rh, leaves) {
+        return Ok(jval_set(jval_without(head, "transcriptFiles"), "transcriptManifest", jval_str(rh)))
       }
     }
     _ => ()
   }
-  let (root_hash, leaves) = match self.snap_manifest(snap, manifests_dir, true, again) {
+  let (root_hash, leaves) = match self.snap_manifest(snap, manifests_dir, true) {
     Ok(v) => v
     Err(e) => return Err(e)
   }
@@ -7010,12 +7169,9 @@ fn Exporter::compact_head_inline(self : Exporter, ws : String, head : js_json::J
       let manifests_dir = self.files.join([self.replica, "manifests"])
       // Known for this very `transcriptFiles` (the same value while the chunks the rows name stay).
       let cached_rh : Option[String] = match self.manifest_cache.get(ws) {
-        Some((ManifestOf::Inline(cached_tf), rh, _)) => {
-          if physical_equal(cached_tf, entries) {
-            match self.files.kind(self.files.join([manifests_dir, rh])) {
-              Some("file") => Some(rh)
-              _ => None
-            }
+        Some((ManifestOf::Inline(cached_tf), rh, leaves)) => {
+          if physical_equal(cached_tf, entries) && self.manifest_whole_there(manifests_dir, rh, leaves) {
+            Some(rh)
           } else {
             None
           }
@@ -7100,7 +7256,7 @@ fn Exporter::gc_manifests(self : Exporter, outs : Map[String, Out], out_keys : A
           let (rh, leaves) = match self.manifest_cache.get(ws) {
             Some((ManifestOf::Snap(s), rh, leaves)) if physical_equal(s, snap) => (rh, leaves)
             _ => {
-              match self.snap_manifest(snap, manifests_dir, false, false) {
+              match self.snap_manifest(snap, manifests_dir, false) {
                 Ok(v) => v
                 Err(e) => return Err(e)
               }
@@ -7201,15 +7357,22 @@ fn Exporter::gc_manifests(self : Exporter, outs : Map[String, Out], out_keys : A
     Some(ns) => ns
     None => return Ok(())
   }
+  // (an older head or its root not read whole: nothing goes this time, and `manifests/` is listed again next pass)
+  let (older, whole) = self.older_heads_manifests(manifests_dir)
+  if !whole {
+    self.manifest_gc_listed = false
+  }
   for i in 0..<names.length() {
     let name = names[i]
     on_disk.set(name, true)
-    if map_has(live, name) {
+    if map_has(live, name) || map_has(older, name) {
+      // (named by a head on disk: its grace starts only once none names it)
+      let _ = self.manifest_superseded_at.remove(name)
       continue
     }
     match self.manifest_superseded_at.get(name) {
       Some(superseded_at) => {
-        if now - superseded_at >= MANIFEST_GC_GRACE_MS {
+        if whole && now - superseded_at >= MANIFEST_GC_GRACE_MS {
           let p = self.files.join([manifests_dir, name])
           let _ = self.files.remove(p)
           let _ = self.manifest_superseded_at.remove(name)
@@ -7240,4 +7403,116 @@ fn Exporter::gc_manifests(self : Exporter, outs : Map[String, Out], out_keys : A
   }
   self.manifest_superseded_keys = next_sup_keys
   Ok(())
+}
+
+/// The manifest files every `head.json` in `own/` names, each generation's (the one `outs` holds too: what is on disk
+/// may name another manifest than the head kept in memory, one read back carrying both forms): its `transcriptManifest`
+/// and the leaves that root names. Such a head carries no `transcriptFiles` of its own (`Exporter::disk_head`), so its
+/// manifest stays while the head is there. Each head is read again only once its stamp changed, and only one whose root
+/// was read is kept so (`manifest_older`); one this exporter wrote inline is known as it is written (`write_head`). With whether every one was read whole: a directory, head or root that could
+/// not be read (but for one not there) makes it not, and nothing of such a head is kept.
+fn Exporter::older_heads_manifests(self : Exporter, manifests_dir : String) -> (Map[String, Bool], Bool) {
+  let kept : Map[String, Bool] = Map::new()
+  let next : Map[String, (String, Array[String])] = Map::new()
+  let mut whole = true
+  let root = self.root()
+  let wss = match self.files.names(root) {
+    Some(ns) => ns
+    None => {
+      if !c_missing(root, false) {
+        whole = false
+      }
+      []
+    }
+  }
+  for wi in 0..<wss.length() {
+    let ws = wss[wi]
+    let ws_dir = self.files.join([root, ws])
+    let gens = match self.files.names(ws_dir) {
+      Some(ns) => ns
+      None => {
+        if !c_missing(ws_dir, false) {
+          whole = false
+        }
+        []
+      }
+    }
+    for gi in 0..<gens.length() {
+      let path = self.files.join([ws_dir, gens[gi], "head.json"])
+      let (rc, stamp) = c_file_stamp(path)
+      if rc == 0 {
+        continue
+      }
+      if rc != 1 && rc != 2 {
+        whole = false
+        continue
+      }
+      let refs = match self.manifest_older.get(path) {
+        Some((st, r)) if st == stamp => Some((r, true))
+        _ => {
+          self.manifest_heads_read += 1
+          older_head_refs(self.files, path, manifests_dir)
+        }
+      }
+      match refs {
+        Some((r, keep)) => {
+          if keep {
+            next.set(path, (stamp, r))
+          }
+          for ri in 0..<r.length() {
+            kept.set(r[ri], true)
+          }
+        }
+        None => whole = false
+      }
+    }
+  }
+  self.manifest_older = next
+  (kept, whole)
+}
+
+/// The manifest files the `head.json` at `path` names: its `transcriptManifest`, then the leaves its root in
+/// `manifests_dir` names (only the root where it is not there: not to be kept, its leaves read once it is back); none for
+/// a head carrying its transcripts. With whether it may be kept by the head's stamp. None where the head or the root
+/// cannot be read or does not read as one.
+fn older_head_refs(files : Files, path : String, manifests_dir : String) -> Option[(Array[String], Bool)] {
+  let text = match files.read(path) {
+    Ok(Some(t)) => t
+    _ => return None
+  }
+  let rh = match js_json::parse(text) {
+    Ok(js_json::JValue::Obj(es)) => {
+      match jval_get(js_json::JValue::Obj(es), "transcriptManifest") {
+        None => return Some(([], true))
+        Some(js_json::JValue::Str(_)) => {
+          match text_of(jval_get(js_json::JValue::Obj(es), "transcriptManifest")) {
+            Some(r) if hash_ok(r) => r
+            _ => return None
+          }
+        }
+        Some(_) => return None
+      }
+    }
+    _ => return None
+  }
+  let refs = [rh]
+  match read_manifest_file_checked(files, files.join([manifests_dir, rh]), MANIFEST_MAX_BYTES) {
+    Ok(bytes) => {
+      match parse_root_manifest(bytes, rh, IntRef::new(0)) {
+        Ok(buckets) => {
+          for i in 0..<buckets.length() {
+            refs.push(buckets[i].1)
+          }
+        }
+        Err(_) => return None
+      }
+    }
+    Err(e) => {
+      if !str_has_prefix(e, "ENOENT") {
+        return None
+      }
+      return Some((refs, false))
+    }
+  }
+  Some((refs, true))
 }

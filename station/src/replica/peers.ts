@@ -25,8 +25,10 @@ export const MOST = 256 * 1024 * 1024;
 /// Wire encodings understood for `replica.*` JSON payloads (`held`, `list`, `chat`, `put("head")`).
 export const REPLICA_ENCODINGS = ["zstd"] as const;
 /// What a keeper says it takes of heads beside whole ones (`heads` in `replica.hello`/`replica.held` answers): `patch`,
-/// a head as a patch of the one it holds (patch.ts), each head put answered with the digest of the head held after it.
-export const REPLICA_HEADS = ["patch"] as const;
+/// a head as a patch of the one it holds (patch.ts), each head put answered with the digest of the head held after it;
+/// `manifest`, a head naming its transcripts by `transcriptManifest` whose root and leaves it holds, the chunks it skips
+/// (places.ts `#putHeadLocked`).
+export const REPLICA_HEADS = ["patch", "manifest"] as const;
 const COMPRESS_MIN_BYTES = 1024;
 const ZSTD_OPTIONS = { params: { [zc.ZSTD_c_compressionLevel]: 3, [zc.ZSTD_c_windowLog]: 20 } };
 const ZSTD_DECODE_OPTIONS = { chunkSize: 64 * 1024, params: { [zc.ZSTD_d_windowLogMax]: 22 } };
@@ -166,12 +168,15 @@ export class PeerPlace implements Place {
   readonly #onZstd?: (supported: boolean) => void;
   #peerPatch: boolean;
   readonly #onPatch?: (supported: boolean) => void;
+  #peerManifest: boolean;
+  readonly #onManifest?: (supported: boolean) => void;
   readonly #retryStopping?: RetryStopping;
   constructor(
     station: string,
     ask: Ask,
     opts?: {
       zstd?: boolean; onZstd?: (supported: boolean) => void; patch?: boolean; onPatch?: (supported: boolean) => void;
+      manifest?: boolean; onManifest?: (supported: boolean) => void;
       retryStopping?: RetryStopping;
     },
   ) {
@@ -182,6 +187,13 @@ export class PeerPlace implements Place {
     this.#onZstd = opts?.onZstd;
     this.#peerPatch = opts?.patch === true;
     this.#onPatch = opts?.onPatch;
+    this.#peerManifest = opts?.manifest === true;
+    this.#onManifest = opts?.onManifest;
+  }
+
+  /// Whether the station said it takes heads naming their transcripts by `transcriptManifest` (`heads`: `manifest`).
+  takesManifest(): boolean {
+    return this.#peerManifest;
   }
 
   /// `makeRequest()` asked of the place; asked again, a request made anew (its bytes read again from the start), while
@@ -220,6 +232,8 @@ export class PeerPlace implements Place {
     const got = await this.#askRetry(() => ({ method: "replica.held", workspace: ws, origin, whole: true, acceptEncoding: "zstd" }));
     this.#noteEncodings(got, true);
     this.#setPatch(Array.isArray(got?.heads) && got.heads.includes("patch"));
+    this.#peerManifest = Array.isArray(got?.heads) && got.heads.includes("manifest");
+    this.#onManifest?.(this.#peerManifest);
     const bytes = bytesOf(got);
     if (bytes === null) return nothingHeld();
     const held = JSON.parse((await decodeReplicaBytes(got, bytes, MOST)).toString("utf8")) as Held;

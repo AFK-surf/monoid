@@ -428,6 +428,8 @@ export class Copies {
   readonly #peerZstd = new Map<string, boolean>();
   /// Which stations said they take heads as patches (`heads` in `replica.hello`/`replica.held`, peers.ts `REPLICA_HEADS`).
   readonly #peerPatch = new Map<string, boolean>();
+  /// Which stations said they take heads naming their transcripts by manifest (`heads`: `manifest`, peers.ts `REPLICA_HEADS`).
+  readonly #peerManifest = new Map<string, boolean>();
   /// Per `(ws, origin)` incoming write tracking and atomic rename gate for safe handover removal.
   readonly #activeWrites = new Map<string, number>();
   readonly #writeSeq = new Map<string, number>();
@@ -1375,6 +1377,8 @@ export class Copies {
       onZstd: (v) => { this.#peerZstd.set(peer, v); },
       patch: this.#peerPatch.get(peer) === true,
       onPatch: (v) => { this.#peerPatch.set(peer, v); },
+      manifest: this.#peerManifest.get(peer) === true,
+      onManifest: (v) => { this.#peerManifest.set(peer, v); },
       retryStopping: { sleep: (ms) => this.#d.fibers.sleep(ms), stopped: () => this.#closed },
     });
   }
@@ -1396,6 +1400,7 @@ export class Copies {
         this.#online.add(peer);
         this.#peerZstd.set(peer, Array.isArray(answer?.encodings) && answer.encodings.includes("zstd"));
         this.#peerPatch.set(peer, Array.isArray(answer?.heads) && answer.heads.includes("patch"));
+        this.#peerManifest.set(peer, Array.isArray(answer?.heads) && answer.heads.includes("manifest"));
         const prev = this.#peerAccepts.get(peer);
         this.#heardAccepts(peer, asked, answer?.acceptCopies !== false);
         const accepts = this.#peerAccepts.get(peer);
@@ -1442,7 +1447,10 @@ export class Copies {
     const wasOnline = this.#online.has(peer);
     this.#online.add(peer);
     if (encodings !== undefined) this.#peerZstd.set(peer, encodings.includes("zstd"));
-    if (heads !== undefined) this.#peerPatch.set(peer, heads.includes("patch"));
+    if (heads !== undefined) {
+      this.#peerPatch.set(peer, heads.includes("patch"));
+      this.#peerManifest.set(peer, heads.includes("manifest"));
+    }
     const prev = this.#peerAccepts.get(peer);
     this.#peerAccepts.set(peer, acceptCopies);
     this.#refusedAt.set(peer, this.#hellosAsked);
@@ -1510,6 +1518,7 @@ export class Copies {
       this.#online.add(station);
       this.#peerZstd.set(station, Array.isArray(answer?.encodings) && answer.encodings.includes("zstd"));
       this.#peerPatch.set(station, Array.isArray(answer?.heads) && answer.heads.includes("patch"));
+      this.#peerManifest.set(station, Array.isArray(answer?.heads) && answer.heads.includes("manifest"));
       this.#heardAccepts(station, asked, answer?.acceptCopies !== false);
       this.#heardFormerly(ws, station, Array.isArray(answer?.formerly) ? answer.formerly : []);
       return true;
@@ -2228,6 +2237,7 @@ export class Copies {
       batch: (name: string) => readFile(join(dir, "log", name)),
       sources: async (hashes: string[]) => new Map(Object.entries(await this.#d.runner.sources(hashes))),
       loadTranscriptFiles: () => this.#loadLocalTranscriptFilesMemo(replicaDir, head),
+      manifestPath: (hash: string) => join(replicaDir, "manifests", hash),
     };
   }
 

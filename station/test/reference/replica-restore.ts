@@ -3,7 +3,7 @@
 // and how the tests' own stations take a copy back.
 import { createHash } from "node:crypto";
 import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { zstdDecompressSync } from "node:zlib";
 import { HASH, type Head, type Rec, type Row, Folded, OWN_LOG, RESTORE_ORDER, THREAD_COLUMNS, asHead, attachedPaths, bumpedTs, decodeBatch } from "./replica-format.ts";
@@ -155,10 +155,14 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
   if (head === null) throw new Error("no copy here, or one of a newer station's");
   if (head.transcriptManifest !== undefined) {
     const budget: ManifestBudget = { bytes: 0, entries: 0 };
-    const rootBytes = readFileSync(join(files, head.transcriptManifest)); // sync: the tests' reference only
+    // (a generation of `own/` itself whose root is not among the copy's files: the whole manifest from its replica's
+    // `manifests/`, restore.pion `restore_manifest`; nothing else read from anywhere but the copy's files)
+    const ownLayout = basename(dirname(dirname(dir))) === "own";
+    const mfs = !existsSync(join(files, head.transcriptManifest)) && ownLayout ? join(dirname(dirname(dirname(dir))), "manifests") : files; // sync: the tests' reference only
+    const rootBytes = readFileSync(join(mfs, head.transcriptManifest)); // sync: the tests' reference only
     const root = parseRootManifest(rootBytes, head.transcriptManifest, budget);
     for (const [bucket, leafHash] of Object.entries(root.buckets)) {
-      const leafBytes = readFileSync(join(files, leafHash)); // sync: the tests' reference only
+      const leafBytes = readFileSync(join(mfs, leafHash)); // sync: the tests' reference only
       parseLeafManifest(leafBytes, leafHash, bucket, budget);
     }
   }

@@ -28,7 +28,7 @@ import { sessionRoomOfPath } from "../../src/replica/carry-paths.ts";
 import { sessionUploadsDir } from "../../src/sessions/uploads-dir.ts";
 import { runtimeKind } from "../../src/agents/runtime.ts";
 import { type Places, type Passed, type Told, nothingTold } from "../../src/replica/export.ts";
-import { MANIFEST_GC_GRACE_MS, encodeTranscriptManifest } from "../../src/replica/manifest.ts";
+import { MANIFEST_GC_GRACE_MS, MANIFEST_MAX_BYTES, type ManifestBudget, encodeTranscriptManifest, isHex2, parseLeafManifest, parseRootManifest } from "../../src/replica/manifest.ts";
 import { type Head, type Rec, type Row, BATCH, BATCH_BYTES, Folded, TABLES, VERSION, attachedPaths, batchName, batchSpan, decodeBatch, encodeBatch, genMade, genName, keyOf, runsOf } from "./replica-format.ts";
 import { type Look, type Looking, storage, transcriptSourcesLooking } from "./transcript-paths.ts";
 export * from "../../src/replica/export.ts";
@@ -194,10 +194,54 @@ export function writeWhole(path: string, bytes: Uint8Array | string, sync = true
 export function readHead(dir: string): Head | null {
   try {
     const parsed = JSON.parse(readFileSync(headFile(dir), "utf8")); // sync: in the export's own thread (worker.ts)
-    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Head) : null;
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? expandHead(dir, parsed as Head) : null;
   } catch {
     return null;
   }
+}
+
+/// Where the manifests a generation directory's head names are (`<replica>/own/<ws>/<gen>` -> `<replica>/manifests`).
+const manifestsOf = (dir: string) => join(dir, "..", "..", "..", "manifests");
+
+/// The chunks the manifest `rootHash` in `manifestsDir` holds (root and every leaf checked as the keepers check them),
+/// in their order; a file of it missing throws with `ENOENT`.
+export function readManifestSync(manifestsDir: string, rootHash: string): Record<string, number> {
+  const budget: ManifestBudget = { bytes: 0, entries: 0 };
+  const read = (hash: string, most: number): Buffer => {
+    const path = join(manifestsDir, hash);
+    let size: number;
+    try {
+      size = statSync(path).size; // sync: in the export's own thread (worker.ts)
+    } catch (e) {
+      if (isMissingError(e)) throw new Error(`ENOENT: manifest object missing at ${path}`);
+      throw e;
+    }
+    if (size > most) throw new Error(`transcript manifest exceeds max bytes (${MANIFEST_MAX_BYTES})`);
+    return readFileSync(path); // sync: in the export's own thread (worker.ts)
+  };
+  const root = parseRootManifest(read(rootHash, MANIFEST_MAX_BYTES), rootHash, budget);
+  const files: Record<string, number> = {};
+  for (const bucket of Object.keys(root.buckets).sort()) {
+    if (!isHex2(bucket)) throw new Error(`invalid manifest bucket key: ${bucket}`);
+    const lh = root.buckets[bucket]!;
+    const leaf = parseLeafManifest(read(lh, MANIFEST_MAX_BYTES - budget.bytes), lh, bucket, budget);
+    for (const h of Object.keys(leaf.files).sort()) files[h] = leaf.files[h]!;
+  }
+  return files;
+}
+
+/// `head` as kept in memory: one naming its transcripts by `transcriptManifest` (as `compactHeads` writes `head.json`,
+/// `#diskHead`) with the `transcriptFiles` that manifest holds in its place (export.pion `expand_head`).
+export function expandHead(dir: string, head: Head): Head {
+  if (typeof head.transcriptManifest !== "string") return head;
+  const { transcriptManifest, ...rest } = head;
+  const files = readManifestSync(manifestsOf(dir), transcriptManifest);
+  if (rest.transcriptFiles === undefined) return { ...rest, transcriptFiles: files } as Head;
+  // (a head carrying both: the union, in their order, as a head carrying them inline would)
+  const both: Record<string, number> = { ...files, ...rest.transcriptFiles };
+  const union: Record<string, number> = {};
+  for (const h of Object.keys(both).sort()) union[h] = both[h]!;
+  return { ...rest, transcriptFiles: union } as Head;
 }
 
 export type HeadCheck = { kind: "fresh" } | { kind: "use"; head: Head; needSaveState: boolean } | { kind: "rebuildLegacy" };
@@ -230,9 +274,24 @@ export function readHeadChecked(
     }
     throw e;
   }
-  const parsed = JSON.parse(text);
+  let parsed = JSON.parse(text);
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error(`corrupted ${path}: expected JSON object`);
+  }
+  // (whose head it is, and what it names, before anything it names is read)
+  const raw = parsed as Record<string, unknown>;
+  if ((gen !== undefined && raw.gen !== gen) || (ws !== undefined && raw.workspace !== ws) || (origin !== undefined && raw.origin !== origin)) {
+    throw new Error(`corrupted ${path}: head identity mismatch`);
+  }
+  if (raw.transcriptManifest !== undefined && (typeof raw.transcriptManifest !== "string" || !/^[0-9a-f]{64}$/.test(raw.transcriptManifest))) {
+    throw new Error(`corrupted ${path}: invalid transcriptManifest`);
+  }
+  try {
+    parsed = expandHead(dir, parsed as Head);
+  } catch (e) {
+    // (the manifest it names is gone: its generation is made again, as one missing its batches)
+    if ((e as Error).message.startsWith("ENOENT")) return { kind: "rebuildLegacy" };
+    throw new Error(`corrupted ${path}: ${(e as Error).message}`);
   }
   const h = parsed as Record<string, unknown>;
   if ((gen !== undefined && h.gen !== gen) || (ws !== undefined && h.workspace !== ws) || (origin !== undefined && h.origin !== origin)) {
@@ -464,6 +523,9 @@ export type ExporterOptions = {
   fold?: boolean;
   /// True: emit compact `transcriptManifest` heads in IPC `pass()` results (TS runner enables via `--compact-heads`; default false for MoonBit compatibility).
   compactHeads?: boolean;
+  /// True (with `compactHeads`): `head.json` names the manifest too (`#diskHead`, `--compact-disk-heads`); off until every
+  /// station a copy may be rolled back to reads such a head and keeps its manifest. Read either way.
+  compactDiskHeads?: boolean;
   /// Optional test-only hooks to inject deterministic filesystem faults (works even when running as root).
   testFaults?: {
     onReaddir?: (dir: string) => void;
@@ -1514,7 +1576,7 @@ export class Exporter {
         if (whole) for (const f of folded.namedFiles()) files[f.hash] = f.size;
         const counts = whole ? folded.counts() : { chats: h.chats, messages: h.messages };
         h = { ...h, batches: [...bs.slice(0, bs.length - take.length), ...names], files: whole ? files : h.files, ...counts };
-        writeWhole(headFile(dir), JSON.stringify(h, null, 1));
+        writeWhole(headFile(dir), JSON.stringify(this.#diskHead(h), null, 1));
         for (const b of take) if (!names.includes(b)) rmSync(join(dir, "log", b), { force: true }); // sync: in the export's own thread (worker.ts)
       } finally {
         folded.close();
@@ -1525,7 +1587,7 @@ export class Exporter {
       if (all || h.batches.length >= bs.length) break;
     }
     h = { ...h, bytes: this.#bytes(dir, h) };
-    writeWhole(headFile(dir), JSON.stringify(h, null, 1));
+    writeWhole(headFile(dir), JSON.stringify(this.#diskHead(h), null, 1));
     // (a batch written by a run that ended before its head was, or half of one: never named, let go)
     for (const b of readdirSync(join(dir, "log"))) if (!h.batches.includes(b)) rmSync(join(dir, "log", b), { force: true }); // sync: in the export's own thread (worker.ts)
     return h;
@@ -2407,6 +2469,23 @@ export class Exporter {
     }
   }
 
+  /// `head` as `head.json` says it with `compactHeads`: its transcripts named by their manifest, written to `manifests/`
+  /// first (`#compactHead`), in place of `transcriptFiles`; as it is without, with none, or with chunks no manifest holds
+  /// (export.pion `disk_head`).
+  #diskHead(head: Head): Head {
+    if (this.#o.compactHeads !== true || this.#o.compactDiskHeads !== true) return head;
+    const tf = head.transcriptFiles;
+    if (tf === undefined) return head;
+    let n = 0;
+    for (const h in tf) {
+      if (!Object.hasOwn(tf, h)) continue;
+      n++;
+      const size = tf[h];
+      if (!/^[0-9a-f]{64}$/.test(h) || typeof size !== "number" || !Number.isSafeInteger(size) || size < 0 || Object.is(size, -0)) return head;
+    }
+    return n === 0 ? head : this.#compactHead(head.workspace, head);
+  }
+
   #compactHead(ws: string, head: Head): Head {
     const tf = head.transcriptFiles;
     let hasTf = false;
@@ -2424,7 +2503,9 @@ export class Exporter {
     const manifestsDir = join(this.#o.replica, "manifests");
     const cached = this.#manifestCache.get(ws);
     let rootHash: string;
-    if (cached !== undefined && existsSync(join(manifestsDir, cached.rootHash))) { // sync: in the export's own thread (worker.ts)
+    // (made before: it stands while its root and every leaf are there still, else it is made again)
+    const there = (h: string) => existsSync(join(manifestsDir, h)); // sync: in the export's own thread (worker.ts)
+    if (cached !== undefined && there(cached.rootHash) && cached.leafHashes.every(there)) {
       rootHash = cached.rootHash;
     } else {
       const enc = encodeTranscriptManifest(tf);
@@ -2480,16 +2561,22 @@ export class Exporter {
     } catch {
       return;
     }
+    // (an older head or its root not read whole: nothing goes this time)
+    const { kept: older, whole } = this.#olderHeadsManifests(manifestsDir);
     const onDisk = new Set<string>();
     for (const name of names) {
       onDisk.add(name);
-      if (live.has(name)) continue;
+      if (live.has(name) || older.has(name)) {
+        // (named by a head on disk: its grace starts only once none names it)
+        this.#manifestSupersededAt.delete(name);
+        continue;
+      }
       const supersededAt = this.#manifestSupersededAt.get(name);
       if (supersededAt === undefined) {
         // First time this process observes an unreferenced file on disk (e.g. after restart):
         // record `now` and grant a full 10-minute grace period before reclaiming.
         this.#manifestSupersededAt.set(name, now);
-      } else if (now - supersededAt >= MANIFEST_GC_GRACE_MS) {
+      } else if (whole && now - supersededAt >= MANIFEST_GC_GRACE_MS) {
         const p = join(manifestsDir, name);
         try {
           rmSync(p, { force: true }); // sync: in the export's own thread (worker.ts)
@@ -2500,6 +2587,63 @@ export class Exporter {
     for (const k of [...this.#manifestSupersededAt.keys()]) {
       if (!onDisk.has(k)) this.#manifestSupersededAt.delete(k);
     }
+  }
+
+  /// The manifest files every `head.json` in `own/` names, each generation's (the current one's too: what is on disk may
+  /// name another manifest than the head kept in memory): its `transcriptManifest` and the leaves that root names, with
+  /// whether every one was read whole (a directory, head or root that could not be read, but for one not there, makes it
+  /// not: export.pion `older_heads_manifests`).
+  #olderHeadsManifests(manifestsDir: string): { kept: Set<string>; whole: boolean } {
+    const kept = new Set<string>();
+    let whole = true;
+    const list = (dir: string): string[] => {
+      try {
+        return readdirSync(dir); // sync: in the export's own thread (worker.ts)
+      } catch (e) {
+        if (!isMissingError(e)) whole = false;
+        return [];
+      }
+    };
+    const root = this.#root();
+    for (const ws of list(root)) {
+      for (const gen of list(join(root, ws))) {
+        let text: string;
+        try {
+          text = readFileSync(headFile(join(root, ws, gen)), "utf8"); // sync: in the export's own thread (worker.ts)
+        } catch (e) {
+          if (!isMissingError(e)) whole = false;
+          continue;
+        }
+        let rh: unknown;
+        try {
+          const parsed = JSON.parse(text) as unknown;
+          if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not a head");
+          rh = (parsed as { transcriptManifest?: unknown }).transcriptManifest;
+        } catch {
+          whole = false;
+          continue;
+        }
+        if (rh === undefined) continue;
+        if (typeof rh !== "string" || !/^[0-9a-f]{64}$/.test(rh)) {
+          whole = false;
+          continue;
+        }
+        kept.add(rh);
+        let bytes: Buffer;
+        try {
+          bytes = readFileSync(join(manifestsDir, rh)); // sync: in the export's own thread (worker.ts)
+        } catch (e) {
+          if (!isMissingError(e)) whole = false;
+          continue;
+        }
+        try {
+          for (const lh of Object.values(parseRootManifest(bytes, rh).buckets)) kept.add(lh);
+        } catch {
+          whole = false;
+        }
+      }
+    }
+    return { kept, whole };
   }
 
   /// The batches of a generation of this station's, by name (what is in its log directory).

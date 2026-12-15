@@ -2,7 +2,7 @@
 
 Keep each workspace separate. Back up chats, sessions, turns, letters, read marks and attachments. Leave usage, accounts, browser sign-ins and working directories on the machine.
 
-- Only S3/R2 targets with `includeTranscripts` take runtime transcripts. A keeper head can name the chunks even though the keeper skips them and can release old ones. If no target needs them, skip packing, release exported chunks after a complete sweep, and repack in full once needed.
+- Only S3/R2 targets with `includeTranscripts` take runtime transcripts. If no target needs them, skip packing, release exported chunks after a whole sweep, repack in full once needed.
 - Resume bounded transcript sweeps where they stopped. Use 4 MiB chunks with zstd and deduplicate the stored bytes. Include Antigravity conversations, annotations and brain files from profile homes. Skip generated steps, log chunks and scratch on export. Keep the restore whitelist for older copies and remap projects on restore with `carriedTo`.
 
 ## Export and restore
@@ -14,13 +14,13 @@ Keep each workspace separate. Back up chats, sessions, turns, letters, read mark
 
 ## Keepers
 
-- Keep batches and files opaque. Never extend an unrelated run's head. By default choose two other stations by rendezvous hash within the workspace. Skip peers refusing copies. A manual list can be empty. Setting `acceptOthers` to false refuses new puts and starts handover.
+- Keep batches and files opaque. Never extend an unrelated run's head. By default choose two other stations by rendezvous hash within the workspace. Skip peers refusing copies. A manual list can be empty. `acceptOthers: false` refuses new puts and starts handover.
 - On low disk, refuse puts and advertise `acceptCopies: false` until disk is normal, even through the soft tier. Keep existing copies. In automatic mode try the next keeper at once on refusal or lost contact. If a slow keeper answers, report the timeout and retry with backoff. Limit each workspace to one initial copy to a stand-in at once.
-- Require `LAN_ONLY` for keeper transfers and handovers. Choose a direct path to a local address, including for scoped routes. On `NotLan`, exclude that station and double the retry delay up to `NOT_LAN_MS`.
+- Require `LAN_ONLY` for keeper transfers and handovers. Choose a direct path to a local address, scoped routes too. On `NotLan`, exclude that station and double the retry delay up to `NOT_LAN_MS`.
 - Share one upload limit across keepers, handovers and S3. Stream 64 KiB slices with a known S3 body length. Treat `backup.uploadMbps` as a ceiling (default 8, zero: no pacing). Lower the rate toward its floor as peer queue delay rises; recover as it drops.
 - Refresh holdings at startup, hello, failure, handover. Send only changes. Send an SFP1 patch only to a keeper advertising it, against its last confirmed digest. Under the copy lock check both digests and use the whole-head commit. Require the resulting digest in the reply. On refusal or mismatch, refresh holdings before advancing or dropping anything.
-- Keep inline `transcriptFiles` on disk and on the wire. Local IPC can use a two-level, 256-bucket `transcriptManifest`. Verify canonical JSON, version, hashes, unique keys, bucket prefixes. Protect the union when both forms exist. Prefer the manifest for downloads. A corrupt manifest stops restore; a missing chunk need not block chats.
-- Under the copy lock, validate the entire manifest and its chunks before accepting a head. Any unreadable head or manifest blocks drops. Cache confirmation by generation, transcript policy and root hash. Still check old attachments and pending drops. Compare expanded heads on handover. A partial head never covers a full one.
+- Heads name transcripts by a two-level, 256-bucket `transcriptManifest` (IPC, keepers saying `manifest`; disk via `--compact-disk-heads` once stable reads it), parts first; else inline `transcriptFiles`, still read. An `own/` head keeps its manifest. Verify canonical JSON, version, hashes, unique keys, bucket prefixes. Protect both forms' union; download by manifest. A corrupt manifest stops restore; a missing chunk need not block chats.
+- Under the copy lock, take a manifest head only with its root and every leaf valid (each read once; chunks skipped, as inline). Unreadable heads or manifests block drops. Cache confirmation by generation, policy and root, still dropping old attachments and pages. Compare expanded heads on handover. A partial head never covers a full one.
 - When a station leaves a workspace, delete the copies it kept there. Otherwise, release a copy only after replacements hold as much. Wait for active writes and 15 quiet seconds (no quiet when `acceptOthers` is false). Recheck the write sequence and rename under the gate, then delete outside it. Cancel overflow retries once primaries recover.
 
 ## S3 and R2
