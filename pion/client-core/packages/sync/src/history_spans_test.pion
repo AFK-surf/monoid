@@ -258,22 +258,28 @@ test "covering listed indexes and deduplicated history_entries_batch EXPLAIN and
     }
     hrb_must(covering, "expected covering index for " + item.0)
   }
-  // Verify sql_history_entries_batch EXPLAIN QUERY PLAN: 0 temp B-tree, 3 correlated subqueries (not 5), uses thread PK + entry_n.
-  let eqp = match core.db.all("EXPLAIN QUERY PLAN " + store::sql_history_entries_batch(), params=[base_codec::json_str("[1,2]"), base_codec::json_str(DL_ST)]) {
-    sql::SqlResult::Ok(rs) => rs
-    sql::SqlResult::Err(e) => panic("batch explain: " + e.message)
+  // Verify both batch plans: 0 temp B-tree, 0 automatic index, thread PK; `entry_span` read by its key with 2 correlated
+  // lookups (a bound let go of) and no count where it is whole, `entry_n` with 3 (not 5) where the count is read.
+  for plan in [(store::sql_history_entries_batch(), 2), (store::sql_history_entries_batch_scan(), 3)] {
+    let eqp = match core.db.all("EXPLAIN QUERY PLAN " + plan.0, params=[base_codec::json_str("[1,2]"), base_codec::json_str(DL_ST)]) {
+      sql::SqlResult::Ok(rs) => rs
+      sql::SqlResult::Err(e) => panic("batch explain: " + e.message)
+    }
+    let mut correlated = 0
+    let mut has_thread_pk = false
+    let mut has_entry_n = false
+    let mut has_span_pk = false
+    for r in eqp {
+      let detail = sql::col_text(r, 3)
+      hrb_must(!detail.contains("USE TEMP B-TREE") && !detail.contains("AUTOMATIC"), "batch no temp b-tree: " + detail)
+      if detail.contains("CORRELATED SCALAR SUBQUERY") { correlated += 1 }
+      if detail.contains("sqlite_autoindex_thread_1") { has_thread_pk = true }
+      if detail.contains("COVERING INDEX entry_n") { has_entry_n = true }
+      if detail.contains("SEARCH ec USING PRIMARY KEY") { has_span_pk = true }
+    }
+    let spans = plan.1 == 2
+    hrb_must(correlated == plan.1 && has_thread_pk && (spans || has_entry_n) && has_span_pk == spans, "batch plan correlated=" + correlated.to_string())
   }
-  let mut correlated = 0
-  let mut has_thread_pk = false
-  let mut has_entry_n = false
-  for r in eqp {
-    let detail = sql::col_text(r, 3)
-    hrb_must(!detail.contains("USE TEMP B-TREE"), "batch no temp b-tree: " + detail)
-    if detail.contains("CORRELATED SCALAR SUBQUERY") { correlated += 1 }
-    if detail.contains("sqlite_autoindex_thread_1") { has_thread_pk = true }
-    if detail.contains("COVERING INDEX entry_n") { has_entry_n = true }
-  }
-  hrb_must(correlated == 3 && has_thread_pk && has_entry_n, "batch plan correlated=" + correlated.to_string())
   // Seed mixed listed/unlisted threads & sessions, verify covering fast path and fallback produce identical pages.
   for i in 1..=20 {
     let listed = if i % 2 == 0 { 1 } else { 0 }

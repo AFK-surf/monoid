@@ -35,6 +35,10 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
   log's numbers, span or count by the primary key reads every leaf page of it: read them of the covering indexes
   (`LOG_NUMBERS`, made on open for empty tables, a register task for ones holding rows), and say what a channel lacks
   from its span where it has no hole, its every number only where it has one.
+- A thread's held count and bounds are read of `entry_span` once it is whole (`ENTRY_SPAN_READY`), never counted: its
+  triggers cost one key a row, so a bound deleted is let go of (`NULL`, unknown) and looked up by the log's key when
+  read, never guessed from what is inserted after. Whatever writes `entry` with them dropped empties both
+  (`cache.clearAll`).
 
 ## What is made of a record is kept beside it
 

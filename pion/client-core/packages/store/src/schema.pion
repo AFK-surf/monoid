@@ -924,6 +924,14 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
       }
       _ => ()
     }
+    match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('entry_span','entry_span_was','entry_span_put','entry_span_set','entry_span_drop','entry_span_fill','entry_span_fill_was','entry_span_fill_put','entry_span_fill_set','entry_span_fill_drop')") {
+      sql::SqlResult::Ok(rows) => {
+        let defs : Map[String, String] = Map::new()
+        for row in rows { defs.set(sql::col_text(row, 0), sql::col_text(row, 1)) }
+        let _ = entry_span_open(db, defs, false)
+      }
+      _ => ()
+    }
     match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'chat_recent'") {
       sql::SqlResult::Ok(rows) if rows.length() == 0 => db.indexes_later.set("chat_recent", true)
       _ => ()

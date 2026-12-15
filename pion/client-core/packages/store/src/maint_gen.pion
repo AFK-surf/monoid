@@ -10,6 +10,7 @@ pub fn maint_specs() -> Array[MaintSpec] {
     MaintSpec::{ name: "chat.counts", whole: false, never: false, recurring: false, after: ["index", "chat.derive"], n: 1, least: 1 },
     MaintSpec::{ name: "chat.remake", whole: false, never: true, recurring: false, after: ["index", "chat.derive"], n: 256, least: 1 },
     MaintSpec::{ name: "entry.things", whole: false, never: true, recurring: false, after: [], n: 256, least: 1 },
+    MaintSpec::{ name: "entry.span", whole: false, never: true, recurring: false, after: ["log.index"], n: 2048, least: 1 },
     MaintSpec::{ name: "said.fill", whole: false, never: true, recurring: false, after: [], n: 256, least: 1 },
     MaintSpec::{ name: "slack.fill", whole: false, never: true, recurring: false, after: [], n: 64, least: 1 },
     MaintSpec::{ name: "slack.who", whole: false, never: true, recurring: false, after: ["slack.fill"], n: 256, least: 1 },
