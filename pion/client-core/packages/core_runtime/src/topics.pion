@@ -91,14 +91,14 @@ fn runtime_ticks_shown(sess : RuntimeSession) -> Bool {
   sess.runtime_subs.any(fn(sub : RuntimeSub) -> Bool { sync::topic_ticks(sub.topic.name) })
 }
 
-/// The minute moved on: each of this runtime's own subscriptions that says times in words made again, what changed of
-/// it going out, as the core does its router's (`minute_clock_remake`).
-fn runtime_ticks_remake(sess : RuntimeSession) -> Unit {
+/// The names of this runtime's own subscriptions that say times in words, each once: what the core's minute makes
+/// again of them, a name a step (`sync`'s `minute_step`), each said with `emit_topic_refresh` as the router's are.
+fn runtime_ticks_names(sess : RuntimeSession) -> Array[String] {
   let names : Array[String] = []
   for sub in sess.runtime_subs.all() {
     if sync::topic_ticks(sub.topic.name) && !names.contains(sub.topic.name) { names.push(sub.topic.name) }
   }
-  for name in names { emit_topic_refresh(sess, name) }
+  names
 }
 
 fn clear_runtime_kept_tokens(sess : RuntimeSession, topic : protocol::Topic) -> Unit {

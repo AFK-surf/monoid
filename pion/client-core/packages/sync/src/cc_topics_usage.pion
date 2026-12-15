@@ -386,26 +386,14 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
   self.rows_memo.begin_fleet(self.db, allowed, self.auth.auth_gen_of(topic))
   let raw_now = self.rt.now()
   let offset = self.utc_offset_min
-  let (sources, indexes, _, max_day_ms) = self.collect_usage_sources(ws_scope, briefs, scope_ok, scope_ok, online_only_values=true)
+  let (sources, indexes, sources_sig, max_day_ms) = self.collect_usage_sources(ws_scope, briefs, scope_ok, scope_ok, online_only_values=true)
   let now_ms = match max_day_ms {
     Some(dms) => if raw_now < 946684800000L { dms } else { raw_now }
     None => raw_now
   }
-  let (ws_doc, _) = if scope_ok { self.workspace_doc_json_cached(ws_scope) } else { (base_codec::Json::Null, 0L) }
+  let (ws_doc, members_rev) = if scope_ok { self.workspace_doc_json_cached(ws_scope) } else { (base_codec::Json::Null, 0L) }
   let members = present::cj_arr(ws_doc, "members")
-  let me = self.viewer_me_json()
-  let usage = present::usage_view(
-    sources,
-    7,
-    now_ms,
-    offset,
-    me,
-    members,
-    pick=present::UsagePick::{ split: None, only: None, day: None, all: true, prices: false, auto_to_owner: false },
-    accounts=[],
-    lang=self.lang,
-    indexes=indexes,
-  )
+  let usage = self.fleet_usage_view(ws_scope, topic, sources, indexes, sources_sig, now_ms, offset, members, members_rev)
   if present::cj_true(usage, "detailsPreparing") {
     return Some(protocol::CoreEvent::Waiting(id))
   }
@@ -509,6 +497,93 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
   Some(protocol::CoreEvent::Value(id, present::as_shaped("FleetView", res), None))
 }
 
+/// The week's usage a `fleet` value is made of (`present::usage_view` of every station's, `all`, no accounts), kept as
+/// the `usage` topic keeps its own (`usage_core_kept`), so the minute's making again (whose clock words are
+/// `fleet_view`'s own) reads no station's days again.
+fn ClientCore::fleet_usage_view(
+  self : ClientCore,
+  ws_scope : String,
+  topic : protocol::Topic,
+  sources : Array[present::UsageSource],
+  indexes : Array[Option[present::StationUsageIndex]],
+  sources_sig : String,
+  now_ms : Int64,
+  offset : Int,
+  members : Array[base_codec::Json],
+  members_rev : Int64,
+) -> base_codec::Json {
+  let today = present::usage_local_day(now_ms, offset)
+  let me_sig = self.viewer_sub + "\u{0}" + self.viewer_marks.me
+  let account_meta_sig = present::usage_account_meta_sig([])
+  let vkey = ws_scope + "\u{0}" + protocol::topic_key(topic)
+  let core = self.usage_core_kept(vkey, 7, today, offset, me_sig, members_rev, account_meta_sig, sources_sig, fn() {
+    present::usage_view_core(
+      sources,
+      7,
+      now_ms,
+      offset,
+      self.viewer_me_json(),
+      members,
+      pick=present::UsagePick::{ split: None, only: None, day: None, all: true, prices: false, auto_to_owner: false },
+      accounts=[],
+      lang=self.lang,
+      indexes=indexes,
+    )
+  })
+  present::cj_with(core.view, "accounts", base_codec::json_arr(present::usage_allowances([], core.spent_by, self.lang)))
+}
+
+/// A usage view's core as kept for `vkey` (`usage_memo.view_cache`, the last 8 made), made again by `make` only as what
+/// it is made of moves: the days asked, the local day, the offset, the language, the viewer, the members, the accounts
+/// and every source (`sources_sig`). Of the clock the view reads only its local day (`usage_view_core`'s `day_list`).
+fn ClientCore::usage_core_kept(
+  self : ClientCore,
+  vkey : String,
+  days : Int,
+  today : String,
+  offset : Int,
+  me_sig : String,
+  members_rev : Int64,
+  account_meta_sig : String,
+  sources_sig : String,
+  make : () -> present::UsageViewCore,
+) -> present::UsageViewCore {
+  match self.usage_memo.view_cache.get(vkey) {
+    Some(kept) if kept.days == days &&
+    kept.today == today &&
+    kept.offset == offset &&
+    kept.lang == self.lang &&
+    kept.me_sig == me_sig &&
+    kept.members_rev == members_rev &&
+    kept.account_meta_sig == account_meta_sig &&
+    kept.sources_sig == sources_sig => {
+      self.usage_memo.view_cache.remove(vkey)
+      self.usage_memo.view_cache.set(vkey, kept)
+      return kept.core
+    }
+    _ => ()
+  }
+  let built = make()
+  if self.usage_memo.view_cache.get(vkey).is_some() {
+    self.usage_memo.view_cache.remove(vkey)
+  } else if self.usage_memo.view_cache.length() >= 8 {
+    let ks = self.usage_memo.view_cache.keys()
+    if ks.length() > 0 { self.usage_memo.view_cache.remove(ks[0]) }
+  }
+  self.usage_memo.view_cache.set(vkey, UsageViewKept::{
+    days,
+    today,
+    offset,
+    lang: self.lang,
+    me_sig,
+    members_rev,
+    account_meta_sig,
+    sources_sig,
+    core: built,
+  })
+  built
+}
+
 /// The usage value includes the account allowances and scale inputs used inside the core.
 pub fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic, want_prices : Bool) -> base_codec::Json {
   let ws_scope = match topic.param("scope") {
@@ -572,52 +647,20 @@ pub fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic,
   let me_sig = self.viewer_sub + "\u{0}" + self.viewer_marks.me
   let account_meta_sig = present::usage_account_meta_sig(accounts)
   let vkey = ws_scope + "\u{0}" + protocol::topic_key(topic)
-  let core = match self.usage_memo.view_cache.get(vkey) {
-    Some(kept) if kept.days == days &&
-    kept.today == today &&
-    kept.offset == offset &&
-    kept.lang == self.lang &&
-    kept.me_sig == me_sig &&
-    kept.members_rev == members_rev &&
-    kept.account_meta_sig == account_meta_sig &&
-    kept.sources_sig == sources_sig => {
-      self.usage_memo.view_cache.remove(vkey)
-      self.usage_memo.view_cache.set(vkey, kept)
-      kept.core
-    }
-    _ => {
-      let built = present::usage_view_core(
-        sources,
-        days,
-        now_ms,
-        offset,
-        self.viewer_me_json(),
-        members,
-        pick=present::UsagePick::{ split, only, day, all: show_all, prices: false, auto_to_owner },
-        accounts=accounts,
-        lang=self.lang,
-        indexes=indexes,
-      )
-      if self.usage_memo.view_cache.get(vkey).is_some() {
-        self.usage_memo.view_cache.remove(vkey)
-      } else if self.usage_memo.view_cache.length() >= 8 {
-        let ks = self.usage_memo.view_cache.keys()
-        if ks.length() > 0 { self.usage_memo.view_cache.remove(ks[0]) }
-      }
-      self.usage_memo.view_cache.set(vkey, UsageViewKept::{
-        days,
-        today,
-        offset,
-        lang: self.lang,
-        me_sig,
-        members_rev,
-        account_meta_sig,
-        sources_sig,
-        core: built,
-      })
-      built
-    }
-  }
+  let core = self.usage_core_kept(vkey, days, today, offset, me_sig, members_rev, account_meta_sig, sources_sig, fn() {
+    present::usage_view_core(
+      sources,
+      days,
+      now_ms,
+      offset,
+      self.viewer_me_json(),
+      members,
+      pick=present::UsagePick::{ split, only, day, all: show_all, prices: false, auto_to_owner },
+      accounts=accounts,
+      lang=self.lang,
+      indexes=indexes,
+    )
+  })
   let base_view = present::cj_with(core.view, "accounts", base_codec::json_arr(present::usage_allowances(accounts, core.spent_by, self.lang)))
   let brand = self.brand_name_now()
   let summary_opt = match self.usage_memo.summary_cache.get(ws_scope) {
