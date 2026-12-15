@@ -15,6 +15,9 @@ struct OvKeptScope {
   said : String
   offset : Int
   mut items_refs : Array[base_codec::Json]
+  /// What each account's row read (`ov_row_read`) of the items it was made of, by key: read again only of an item that
+  /// is not the very one it was read of.
+  mut reads : Map[String, (base_codec::Json, base_codec::Json)]
   stations_list : Array[String]
   speed_refs : Array[base_codec::Json]
   speeds : Array[(String, OvTook, OvTook)]
@@ -28,7 +31,7 @@ pub struct ProfilesOverviewMemo {
   scopes : Map[String, OvKeptScope]
   pace_memo : OvPaceMemo
   /// How many times the pools were asked of it, and how many accounts' items it read whole again (`ov_row_read`'s
-  /// inputs, other items than those kept), since it was made.
+  /// inputs, of items other than those it read before), since it was made.
   mut asked : Int
   mut items_read : Int
 }
@@ -79,6 +82,58 @@ pub fn ProfilesOverviewMemo::project(self : ProfilesOverviewMemo, ws : String, i
 
 fn ov_optional_num(v : Option[Double]) -> base_codec::Json {
   match v { Some(n) => ov_json_num(n); None => base_codec::Json::Null }
+}
+
+/// The rows read of the items of one pass (`ov_row_read`): of the very item read last pass (`was`, by its key), what was
+/// read of it then; every row read kept for the next (`now`).
+struct OvReads {
+  was : Map[String, (base_codec::Json, base_codec::Json)]
+  now : Map[String, (base_codec::Json, base_codec::Json)]
+  /// Where each item read whole again is counted (`items_read`).
+  memo : Option[ProfilesOverviewMemo]
+}
+
+fn OvReads::new(was : Option[OvKeptScope], memo : Option[ProfilesOverviewMemo]) -> OvReads {
+  OvReads::{ was: match was { Some(v) => v.reads; None => Map::new() }, now: Map::new(), memo }
+}
+
+fn OvReads::read_whole(self : OvReads, item : base_codec::Json) -> base_codec::Json {
+  match self.memo {
+    Some(m) => m.items_read += 1
+    None => ()
+  }
+  ov_row_read(item)
+}
+
+fn OvReads::read(self : OvReads, item : base_codec::Json) -> base_codec::Json {
+  let key = match cj_get(item, "key") {
+    Some(base_codec::Json::Str(k)) => k
+    _ => return self.read_whole(item)
+  }
+  match self.now.get(key) {
+    Some((it, row)) if physical_equal(it, item) => return row
+    _ => ()
+  }
+  let row = match self.was.get(key) {
+    Some((it, row)) if physical_equal(it, item) => row
+    _ => self.read_whole(item)
+  }
+  self.now.set(key, (item, row))
+  row
+}
+
+/// `json_eq` of two pools' rows, a row the very one kept read as the same without walking it.
+fn ov_rows_eq(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  match (a, b) {
+    (base_codec::Json::Arr(xs), base_codec::Json::Arr(ys)) => {
+      if xs.length() != ys.length() { return false }
+      for i in 0..<xs.length() {
+        if !physical_equal(xs[i], ys[i]) && !base_codec::json_eq(xs[i], ys[i]) { return false }
+      }
+      true
+    }
+    _ => base_codec::json_eq(a, b)
+  }
 }
 
 /// The row inputs of `slot`. Quota checks, refill words and details do not change the calculation.
@@ -155,12 +210,6 @@ fn profiles_overview_of(items : Array[base_codec::Json], pace : (String) -> base
     Some(was) => ov_same_refs(was.items_refs, items)
     None => false
   }
-  if !same_items {
-    match memo {
-      Some((kept, _)) => kept.items_read += items.length()
-      None => ()
-    }
-  }
   let stations : Map[String, base_codec::Json] = Map::new()
   let stations_list : Array[String] = []
   let speed_refs : Array[base_codec::Json] = []
@@ -197,6 +246,10 @@ fn profiles_overview_of(items : Array[base_codec::Json], pace : (String) -> base
     Some(was) => ov_same_speed_refs(was.speed_refs, speed_refs)
     None => false
   }
+  // (the accounts' rows read once of each item not read before as it is: by both passes below)
+  let reads = OvReads::new(prev, match memo { Some((kept, _)) => Some(kept); None => None })
+  // (the pools' accounts, chosen once of items not the very ones kept: which accounts a pool has reads no clock)
+  let mut chosen : Option[Array[OvPoolRows]] = None
   // Exact-hit fast path: when offset, workspace stations, speeds, quarter and all pool inputs are unchanged,
   // return the kept output directly without running a second `ov_pool_rows` + `ov_row_read` pass.
   match prev {
@@ -205,11 +258,14 @@ fn profiles_overview_of(items : Array[base_codec::Json], pace : (String) -> base
       let unchanged = if same_items {
         ov_all_hours_same(v, station_pace)
       } else {
-        ov_inputs_same(v, items, station_pace)
+        let pools = ov_pool_rows(items, asked)
+        chosen = Some(pools)
+        ov_inputs_same(v, pools, station_pace, reads)
       }
       if unchanged {
         if !same_items {
           v.items_refs = items
+          v.reads = reads.now
         }
         return v.out
       }
@@ -250,7 +306,7 @@ fn profiles_overview_of(items : Array[base_codec::Json], pace : (String) -> base
           Some((kept, ws)) => if pools.length() == 0 {
             kept.scopes.remove(ws)
           } else {
-            kept.scopes.set(ws, OvKeptScope::{ now, said, offset: offset_min, items_refs: items, stations_list, speed_refs, speeds, pool_order: v.pool_order, pools: next, out })
+            kept.scopes.set(ws, OvKeptScope::{ now, said, offset: offset_min, items_refs: items, reads: v.reads, stations_list, speed_refs, speeds, pool_order: v.pool_order, pools: next, out })
           }
           None => ()
         }
@@ -263,7 +319,11 @@ fn profiles_overview_of(items : Array[base_codec::Json], pace : (String) -> base
   let next : Map[String, OvKeptPool] = Map::new()
   let pool_order : Array[String] = []
   let pools : Array[base_codec::Json] = []
-  for pool in ov_pool_rows(items, now) {
+  let pool_rows = match chosen {
+    Some(ps) => ps
+    None => ov_pool_rows(items, now)
+  }
+  for pool in pool_rows {
     let was = match prev { Some(v) => v.pools.get(pool.title); None => None }
     let member_locs : Array[(String, String)] = []
     let hours : Array[base_codec::Json] = []
@@ -280,13 +340,13 @@ fn profiles_overview_of(items : Array[base_codec::Json], pace : (String) -> base
       _ => {
         let rows : Array[base_codec::Json] = []
         for item in pool.items {
-          rows.push(ov_row_read(item))
+          rows.push(reads.read(item))
         }
         base_codec::json_arr(rows)
       }
     }
     let rows_match = match was {
-      Some(v) => same_items || base_codec::json_eq(v.rows, inputs)
+      Some(v) => same_items || ov_rows_eq(v.rows, inputs)
       None => false
     }
     let base = match was {
@@ -312,16 +372,18 @@ fn profiles_overview_of(items : Array[base_codec::Json], pace : (String) -> base
     } else {
       let keys = kept.scopes.keys()
       if keys.length() >= 8 && prev.is_none() { kept.scopes.remove(keys[0]) }
-      kept.scopes.set(ws, OvKeptScope::{ now, said, offset: offset_min, items_refs: items, stations_list, speed_refs, speeds, pool_order, pools: next, out })
+      // (of items kept as they were, the rows read of them before)
+      let held = if same_items { match prev { Some(v) => v.reads; None => reads.now } } else { reads.now }
+      kept.scopes.set(ws, OvKeptScope::{ now, said, offset: offset_min, items_refs: items, reads: held, stations_list, speed_refs, speeds, pool_order, pools: next, out })
     }
     None => ()
   }
   out
 }
 
-/// Whether every pool kept in `was` is made of the same rows and hours as `items` make now, and none more or fewer.
-fn ov_inputs_same(was : OvKeptScope, items : Array[base_codec::Json], station_pace : (String) -> base_codec::Json) -> Bool {
-  let pools = ov_pool_rows(items, was.now)
+/// Whether every pool kept in `was` is made of the same rows and hours as the pools chosen of the items now (`pools`),
+/// and none more or fewer.
+fn ov_inputs_same(was : OvKeptScope, pools : Array[OvPoolRows], station_pace : (String) -> base_codec::Json, reads : OvReads) -> Bool {
   if pools.length() != was.pools.length() {
     return false
   }
@@ -333,12 +395,12 @@ fn ov_inputs_same(was : OvKeptScope, items : Array[base_codec::Json], station_pa
     let rows : Array[base_codec::Json] = []
     let hours : Array[base_codec::Json] = []
     for item in pool.items {
-      rows.push(ov_row_read(item))
+      rows.push(reads.read(item))
       for member in cj_arr(item, "members") {
         hours.push(cj_at(cj_at(station_pace(ov_str(member, "station")), "profiles"), ov_str(member, "profileId")))
       }
     }
-    if !base_codec::json_eq(kept.rows, base_codec::json_arr(rows)) || !ov_same_refs(kept.hours, hours) {
+    if !ov_rows_eq(kept.rows, base_codec::json_arr(rows)) || !ov_same_refs(kept.hours, hours) {
       return false
     }
   }
