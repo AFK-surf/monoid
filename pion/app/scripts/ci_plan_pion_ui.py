@@ -1221,11 +1221,9 @@ def main_push(workflow_path: str, log) -> dict[str, bool]:
     out: dict[str, bool] = {k: True for k in ALL_KEYS}
     why: dict[str, str] = {k: "no earlier run of main given its jobs" for k in ALL_KEYS}
     valid_base = False
-    base_sha = ""
     cache_seed_dirty: dict[str, str] = {}
     if base is not None:
         sha = str(base.get("head_sha") or "")
-        base_sha = sha
         log(f"baseline: run {base['id']} (#{base['run_number']}, attempt {base.get('run_attempt')!r}, "
             f"{base.get('conclusion')!r}) at {sha!r}")
         valid_base = True
@@ -1305,12 +1303,9 @@ def main_push(workflow_path: str, log) -> dict[str, bool]:
 
     remaining = {k for k in ALL_KEYS if out[k] and k not in head_disqualified}
     if remaining and mg_cands and time.monotonic() < deadline:
-        stop_at_base = valid_base and base is not None and base.get("conclusion") == "success"
         anc_changed_cache: dict[str, dict[str, str]] = {}
         for anc_sha, anc_tree in _first_parent_ancestors(ANCESTOR_MG_DEPTH):
             if not remaining or time.monotonic() >= deadline:
-                break
-            if stop_at_base and anc_sha == base_sha:
                 break
             anc_passed = mg_passed_for_tree(anc_tree, remaining)
             if not anc_passed:

@@ -157,7 +157,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                 "pion/plugin_registry/scripts/check.sh",
                 "scripts/plan.sh",
                 "scripts/plan-covers.ts",
-                "scripts/changelog.ts",
+                "scripts/tokens.ts",
                 "scripts/release.sh",
                 "scripts/ci-time.ts",
                 "scripts/agents-paths.ts",
@@ -170,8 +170,16 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             ]),
             {},
         )
-        # scripts/delta.ts is imported by blackbox-http-signed.test.ts and must NOT be ignored on push: main.
-        self.assertEqual(set(planner._input_changes(["scripts/delta.ts"])), set(planner.ALL_WORK_KEYS))
+        # scripts/delta.ts (and release-sign.ts -> release-included.ts -> changelog.ts) are used by
+        # blackbox-http-signed.test.ts and stay mapped to host_e2e rather than ignored on push: main.
+        for p in (
+            "scripts/delta.ts",
+            "scripts/delta-fast.c",
+            "scripts/release-sign.ts",
+            "scripts/release-included.ts",
+            "scripts/changelog.ts",
+        ):
+            self.assertEqual(set(planner._input_changes([p])), {"host_e2e"}, p)
         # Station-host-referenced plugin_sdk example manifests and plugin_proto/plugin_registry stay mapped.
         self.assertEqual(
             set(planner._input_changes(["pion/plugin_sdk/examples/sched_vn_affinity/manifest.json"])),
@@ -265,6 +273,46 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertEqual(planner._input_changes([".github/actions/natives/action.yml"]), {})
         self.assertEqual(
             set(planner._input_changes([".github/actions/unknown-future-action/action.yml"])),
+            set(planner.ALL_WORK_KEYS),
+        )
+
+    def test_root_scripts_main_ignored_and_fail_open_anti_drift(self) -> None:
+        wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        wf_scripts = sorted(set(re.findall(r"(?<![A-Za-z0-9_/-])scripts/([A-Za-z0-9._-]+)", wf_text)))
+        self.assertTrue(wf_scripts, "workflow should reference at least one root script")
+        for name in wf_scripts:
+            rel = f"scripts/{name}"
+            self.assertNotIn(
+                rel,
+                planner.MAIN_IGNORED_SCRIPT_FILES,
+                f"workflow-referenced {rel} must not be in MAIN_IGNORED_SCRIPT_FILES",
+            )
+            changed = planner._input_changes([rel])
+            self.assertTrue(changed, f"workflow-referenced {rel} must trigger >=1 work key")
+            self.assertFalse(
+                all("fail-open" in reason for reason in changed.values()),
+                f"workflow-referenced {rel} must be explicitly mapped, not fail-open",
+            )
+
+        scripts_dir = REPO_ROOT / "scripts"
+        existing = sorted(p.name for p in scripts_dir.iterdir() if p.is_file())
+        self.assertGreaterEqual(len(existing), len(wf_scripts))
+        for name in existing:
+            rel = f"scripts/{name}"
+            changed = planner._input_changes([rel])
+            if rel in planner.MAIN_IGNORED_SCRIPT_FILES or rel in planner.MAIN_IGNORED_EXACT:
+                self.assertEqual(changed, {}, f"ignored script {rel} must map to no groups")
+            else:
+                self.assertTrue(changed, f"root script {rel} must be mapped or listed in MAIN_IGNORED_SCRIPT_FILES")
+                self.assertFalse(
+                    all("fail-open" in reason for reason in changed.values()),
+                    f"root script {rel} fell through to fail-open; map it or add to MAIN_IGNORED_SCRIPT_FILES",
+                )
+
+        self.assertEqual(planner._input_changes(["scripts/plan.sh"]), {})
+        self.assertEqual(planner._input_changes(["scripts/tokens.ts"]), {})
+        self.assertEqual(
+            set(planner._input_changes(["scripts/unknown-future-script.ts"])),
             set(planner.ALL_WORK_KEYS),
         )
 
@@ -1416,6 +1464,62 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
             now_epoch=1800000000.0,
         )
         self.assertEqual(got, set(planner.ALL_WORK_KEYS), logs)
+
+    def test_main_ancestor_merge_group_scans_past_base_sha(self) -> None:
+        # Batch merge chain: prev (shas[1], push run 40 all passed) -> C1 (shas[2], touches test_harness,
+        # green MG 91, push cancelled/absent) -> B (docs-only, green push run 50 that planned-skipped all
+        # groups via C1 MG) -> HEAD (docs-only, MG 92 skipped all).
+        c1_sha = self.shas[2]
+        c1_tree = self.git("rev-parse", f"{c1_sha}^{{tree}}")
+        b_sha = self.commit("docs/mid-batch.md")
+        head_sha = self.commit("docs/tail-batch.md")
+        head_tree = self.git("rev-parse", f"{head_sha}^{{tree}}")
+        mg_c1_sha = "3" * 40
+        mg_head_sha = "4" * 40
+        mg_c1 = self.base(mg_c1_sha, id=91, run_number=91, event="merge_group", head_branch="gh-readonly-queue/main/pr-1")
+        mg_head = self.base(mg_head_sha, id=92, run_number=92, event="merge_group", head_branch="gh-readonly-queue/main/pr-2")
+        all_skipped = _station_api_jobs(*planner.ALL_BOOL_KEYS)
+        runs = [
+            self.base(b_sha, id=50, run_number=50, updated_at="2027-01-15T07:30:00Z"),
+            self.base(self.shas[1], id=40, run_number=40, updated_at="2027-01-15T07:00:00Z"),
+        ]
+
+        # 1. HEAD walks past B (base_sha) to C1's green MG 91 and skips test_harness.
+        got, logs = self.run_main(
+            runs,
+            jobs={50: all_skipped, 40: _station_api_jobs(), 91: _station_api_jobs(), 92: all_skipped},
+            mg_runs=[mg_head, mg_c1],
+            pr_trees={mg_c1_sha: c1_tree, mg_head_sha: head_tree},
+            now_epoch=1800000000.0,
+        )
+        self.assertEqual(got, set(), logs)
+        self.assertTrue(any(f"at ancestor {c1_sha[:8]}" in line for line in logs), logs)
+
+        # 2. Counter-example: HEAD's own MG failed test_harness -> ancestor C1 never overrides head_disqualified.
+        mg_head_failed = _station_api_jobs(*planner.ALL_BOOL_KEYS)
+        for j in mg_head_failed:
+            if j["name"] == "launcher-guards-and-harness":
+                j["conclusion"] = "failure"
+        got, logs = self.run_main(
+            runs,
+            jobs={50: all_skipped, 40: _station_api_jobs(), 91: _station_api_jobs(), 92: mg_head_failed},
+            mg_runs=[mg_head, mg_c1],
+            pr_trees={mg_c1_sha: c1_tree, mg_head_sha: head_tree},
+            now_epoch=1800000000.0,
+        )
+        self.assertEqual(got, {"test_harness"}, logs)
+
+        # 3. Counter-example: B..HEAD modifies test_harness input -> never skips test_harness.
+        head2_sha = self.commit("pion/station-test-harness/packages/station_test_harness/src/after_b.pion")
+        head2_tree = self.git("rev-parse", f"{head2_sha}^{{tree}}")
+        got, logs = self.run_main(
+            runs,
+            jobs={50: all_skipped, 40: _station_api_jobs(), 91: _station_api_jobs(), 92: all_skipped},
+            mg_runs=[mg_head, mg_c1],
+            pr_trees={mg_c1_sha: c1_tree, mg_head_sha: head2_tree},
+            now_epoch=1800000000.0,
+        )
+        self.assertEqual(got, {"test_harness"}, logs)
 
     def test_main_baseline_diff_and_fail_open(self) -> None:
         # shas[1] -> shas[2] touched only station-test-harness: only test_harness runs.
