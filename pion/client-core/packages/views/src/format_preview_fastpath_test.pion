@@ -78,6 +78,23 @@ let FP_CASES : Array[String] = [
   "word\r\nwindows\r\n",
   "\r",
   "a\rb",
+  "[排查原因](https://app.example.test/o/01EXAMPLE/aaaa/bot%40hub",
+  "前 [](https://example.com/very/long",
+  "[](www.example.com/cut",
+  "[](a.png?x=1",
+  "![shot](https://example.com/a/very/long",
+  "![x](www.example.com/a.png",
+  "[说明](<https://example.com/long",
+  "[说明](https://example.com/long title",
+  "[a](https://x.y) 和 [b](https://cut",
+  "[备注](待补充",
+  "第一行 [a](https://unclosed\n第二行",
+  "<https://example.com/long|标题",
+  "<https://example.com/long",
+  "<https://example.com/long|",
+  "<mailto:a@b.c",
+  "<https://x.y|a> 和 <https://cut",
+  "<https://x.y|多\n行",
 ]
 
 test "plain_text_preview answers what it did before its guards, on hand-picked texts" {
@@ -91,8 +108,8 @@ test "plain_text_preview answers what it did before its guards, on hand-picked t
 let FP_TOKENS : Array[String] = [
   "a", "b", "word", "中", "文字", "，", "。", "😀", " ", "  ", "\t", "\n", "\r\n", "\n\n", "\u{A0}", "\u{3000}",
   "\u{2009}", "\u{85}", "*", "**", "_", "__", "~", "~~", "`", "``", "```", "~~~", "\\", "\\*", "\\[", "\\q", "[",
-  "]", "(", ")", "![", "](", "](https://x.y/z.png)", "](doc)", "<", ">", "<@U1>", "<@U2|ann>", "<#C9|dev>",
-  "<!here>", "<https://s.l|lab>", "<http://bare>", "https://ex.com/p?q=1", "HTTPS://X.Y", "http://", ":", "&",
+  "]", "(", ")", "![", "](", "](https://x.y/z.png)", "](doc)", "](https://cut", "](<www.cut", "<", ">", "<@U1>", "<@U2|ann>", "<#C9|dev>",
+  "<!here>", "<https://s.l|lab>", "<http://bare>", "<https://cut|", "<mailto:cut", "https://ex.com/p?q=1", "HTTPS://X.Y", "http://", ":", "&",
   "&lt;", "&gt;", "&amp;", "#", "# ", "## ", "> ", ">", "- ", "* ", "+ ", "• ", "1. ", "12) ", "１. ", "|", "| a |",
   "---", "|---|", " - - -", "   ", "    ", "\u{E000}", "\u{E5A5}", "\u{F8FF}", "x.png", "www.", "mailto:", "-", "0",
   "9", "@", "!",
@@ -315,8 +332,27 @@ fn old_fv_strip_inline_marks(part : String, w_link : String, w_image : String, w
       w_file
     }
   })
+  s = old_fv_re_replace_cb(g_re_img_trunc, s, fn(c : regex::Captures) -> String {
+    let url = match c.get(1) { Some(m) => m.as_str(); None => "" }
+    if old_fv_starts_with_http_or_mailto(url) || old_fv_is_image_url(url) { w_image } else { w_file }
+  })
+  s = old_fv_re_replace_cb(g_re_link_trunc, s, fn(c : regex::Captures) -> String {
+    let label = match c.get(1) { Some(m) => m.as_str(); None => "" }
+    let url = match c.get(2) { Some(m) => m.as_str(); None => "" }
+    if label.trim().length() > 0 {
+      label
+    } else if old_fv_starts_with_scheme(url) {
+      w_link
+    } else if old_fv_is_image_url(url) {
+      w_image
+    } else {
+      w_file
+    }
+  })
   s = g_re_slack_link_label.replace_all(s, "$1")
   s = g_re_slack_link_bare.replace_all(s, w_link)
+  s = g_re_slack_link_label_trunc.replace_all(s, "$1")
+  s = g_re_slack_link_bare_trunc.replace_all(s, w_link)
   s = g_re_slack_chan.replace_all(s, "#$1")
   s = g_re_slack_user.replace_all(s, "@$1")
   s = g_re_slack_special.replace_all(s, "@$1")
