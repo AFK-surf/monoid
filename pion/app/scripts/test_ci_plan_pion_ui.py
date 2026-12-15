@@ -465,7 +465,7 @@ class PlanPionUiTest(unittest.TestCase):
         for p in (
             "cloud/src/auth.ts",
             "client/format.ts",
-            "pion/client-core/test/b6d1b2a-core.test.mjs",
+            "pion/client-core/test/sfreplay-audit.test.mjs",
             "pion/app/e2e/traces/open-chat.trace",
             "pion/client-core/packages/sync/src/client.pion",
             "pion/client-core/packages/protocol/src/frame.pion",

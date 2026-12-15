@@ -108,6 +108,8 @@ pub struct SqliteShell {
   /// The next this many `COMMIT`s fail as a full disk fails them, the transaction left open for its `ROLLBACK`
   /// (a test of a burst whose commit failed: the device's own writes written again, the cursors held).
   pub mut fail_commits : Int
+  /// The SQLite result code of the last statement run (`sql.exec`, `sql.run`, `sql.all`): 0 where it went through.
+  pub mut last_err_code : Int
   // (where its shell's asks find it: itself, let go of as it is disposed, the one loop of it)
   holder : Array[SqliteShell]
   /// The test's own waiting word (`sql.meter {waiting}`), as a core's host keeps one.
@@ -156,7 +158,7 @@ pub fn SqliteShell::new(
   )
   let waiting = sqlite_ffi::alloc_len_buf()
   sqlite_ffi::set_waiting(waiting)
-  let s = SqliteShell::{ sh, conns: Map::new(), kept: Map::new(), next_id: 1, serial: SHELLS_MADE[0], ran: [], ran_steps: [], refuse: Map::new(), fail_commits: 0, holder, waiting, total_calls: 0L, total_us: 0L }
+  let s = SqliteShell::{ sh, conns: Map::new(), kept: Map::new(), next_id: 1, serial: SHELLS_MADE[0], ran: [], ran_steps: [], refuse: Map::new(), fail_commits: 0, last_err_code: 0, holder, waiting, total_calls: 0L, total_us: 0L }
   holder.push(s)
   s
 }
@@ -453,6 +455,7 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
   }
   let steps = if op == "sql.exec" && (armed || conn.step == 1) { db.budget_steps() } else { steps }
   self.ran_steps[ran_idx] = steps
+  self.last_err_code = match ran { Err((_, code, _)) => code; Ok(_) => 0 }
   let us = clock_monotonic_us() - t0
   self.total_calls += 1L
   self.total_us += us
