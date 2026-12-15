@@ -198,11 +198,23 @@ export async function codexClaimsSoon(home: string): Promise<Json | undefined> {
 export function codexClaimsIn(text: string): Json | undefined {
   try {
     const auth = JSON.parse(text);
-    const payload = String(auth?.tokens?.id_token ?? "").split(".")[1];
+    const token = auth?.tokens?.id_token;
+    const payload = typeof token === "string" ? token.split(".")[1] : undefined;
     if (!payload) return undefined;
     return JSON.parse(Buffer.from(payload.replace(/=+$/, ""), "base64url").toString("utf8"));
   } catch {
     return undefined;
+  }
+}
+
+/// The ChatGPT workspace and user an auth.json's text signs in as (`codexAccountIdentity`), none where it says not both.
+export function codexIdentityIn(text: string): string | null {
+  try {
+    const id = JSON.parse(text)?.tokens?.account_id;
+    const user = codexClaimsIn(text)?.sub;
+    return typeof id === "string" && id.trim() !== "" && typeof user === "string" && user.trim() !== "" ? JSON.stringify([id, user]) : null;
+  } catch {
+    return null;
   }
 }
 
@@ -216,10 +228,7 @@ export async function codexAccountIdentity(home: string): Promise<string | null>
     const stamp = `${st.size}:${st.mtimeMs}:${st.ino}`;
     const kept = codexIds.get(path);
     if (kept?.stamp === stamp) return kept.id;
-    const text = await readFile(path, "utf8");
-    const id = JSON.parse(text)?.tokens?.account_id;
-    const user = codexClaimsIn(text)?.sub;
-    const found = typeof id === "string" && id.trim() !== "" && typeof user === "string" && user.trim() !== "" ? JSON.stringify([id, user]) : null;
+    const found = codexIdentityIn(await readFile(path, "utf8"));
     codexIds.set(path, { stamp, id: found });
     return found;
   } catch {

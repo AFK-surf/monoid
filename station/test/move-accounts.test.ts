@@ -568,18 +568,25 @@ test("the other station not answering what logins it has as the plan asks: the c
 test("a login not shared handed to and fro three times: what each station keeps of a hand-over taken (share/state.json `taken`) goes once its profile is gone from there, never more than the one it holds", async () => {
   const { a, b, quiet } = world([KIMI]);
   signIn(a, "kimi", {});
-  const taken = (st: Station) => JSON.parse(readFileSync(join(st.rig.dir, "share", "state.json"), "utf8")).taken ?? {};
+  const taken = (st: Station): Record<string, string> => JSON.parse(readFileSync(join(st.rig.dir, "share", "state.json"), "utf8")).taken ?? {};
+  // (one entry, by the station and id it came from and what it brought: share/index.ts `handedPrint`)
+  const one = (st: Station, from: string) => {
+    const kept = Object.entries(taken(st));
+    assert.equal(kept.length, 1, JSON.stringify(kept));
+    assert.match(kept[0]![0], new RegExp(`^${from}/kimi#[0-9a-f]{16}$`));
+    assert.equal(kept[0]![1], "kimi");
+  };
   await a.sharing.moveProfile("kimi", B);
   await quiet();
-  assert.deepEqual(taken(b), { [`${A}/kimi`]: "kimi" }, "B took it");
+  one(b, A);
   await b.sharing.moveProfile("kimi", A);
   await quiet();
   assert.deepEqual(taken(b), {}, "B's goes with its profile");
-  assert.deepEqual(taken(a), { [`${B}/kimi`]: "kimi" }, "A took it");
+  one(a, B);
   await a.sharing.moveProfile("kimi", B);
   await quiet();
   assert.deepEqual(taken(a), {}, "A's goes with its profile");
-  assert.deepEqual(taken(b), { [`${A}/kimi`]: "kimi" }, "B took it again: one entry");
+  one(b, A);
   assert.equal(present(b, "kimi").id, "kimi");
 });
 

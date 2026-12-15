@@ -47,7 +47,7 @@ fn codex_jwt_sub(id_token : String) -> Option[String] {
 
 /// Canonical Codex subscription account identity from `auth.json` text (`tokens.account_id` + JWT `id_token.sub`),
 /// matching `station/src/accounts/machine.ts` `codexAccountIdentity`. Returns `None` for unreadable/incomplete JSON.
-fn codex_account_identity_from_json(raw : String) -> Option[String] {
+pub fn codex_account_identity_from_json(raw : String) -> Option[String] {
   match base_codec::json_parse(raw) {
     Ok(doc) => codex_account_identity_of(doc)
     Err(_) => None
