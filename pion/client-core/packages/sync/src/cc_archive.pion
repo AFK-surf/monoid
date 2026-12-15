@@ -225,11 +225,9 @@ fn ClientCore::archive_rows_confirmed(self : ClientCore, st : String) -> Bool {
 
 /// Whether a station's archive was read whole once (`data.listed(station, "archived")`: `list` of `archived`), what
 /// `views.ts` `listKnown` takes for known.
+/// Held of memory as `cc_list_marks.pion` keeps it.
 fn ClientCore::archive_listed(self : ClientCore, st : String) -> Bool {
-  match self.db.all("SELECT 1 FROM list WHERE station = ? AND list = 'archived'", params=[base_codec::json_str(st)]) {
-    sql::SqlResult::Ok(rows) => rows.length() > 0
-    sql::SqlResult::Err(_) => false
-  }
+  self.list_marked("archived", st)
 }
 
 fn ClientCore::archive_refresh(self : ClientCore, st : String, rows_changed : Bool) -> Unit {

@@ -5,13 +5,10 @@
 
 /// `<way> | <knob> | <fingerprint> | <kind>`: the most of its measure with the knob three times.
 export const KNOWN_RUN = {
-  "archive | stations | 3cf891224572cdc2 | calls": 15,
-  "archive | stations | cbf769503e95152e | calls": 15,
   "chats grouped | chats | 9a60ec23cfb52af3 | steps": 4027,
   "chats grouped | chats | 9a60ec23cfb52af3 | stepsMax": 4027,
   "chats grouped | stations | 9a60ec23cfb52af3 | steps": 10164,
   "chats grouped | stations | 9a60ec23cfb52af3 | stepsMax": 10164,
-  "chats | stations | cbf769503e95152e | calls": 15,
   "connect | chats | f8a1423f2dbf18c0 | steps": 1522,
   "connect | chats | f8a1423f2dbf18c0 | stepsMax": 1522,
   "fleet | chats | 27b20984e9467050 | steps": 529,
@@ -46,8 +43,6 @@ export const KNOWN_RUN = {
 /// The daily run checks each violation against its own 10x upper limit. Keys use the same format as KNOWN_RUN.
 /// Remove entries that no longer fail. Each fingerprint needs an explanation and a mender in WHY.
 export const KNOWN_TEN = {
-  "archive | stations | 3cf891224572cdc2 | calls": 50,
-  "archive | stations | cbf769503e95152e | calls": 50,
   "chats grouped | stations | 67fabeb8c86340ff | stepsPerG": 418,
   "chats grouped | stations | c27b1b70758d45ad | stepsPerG": 417,
   "chats grouped | stations | c8b32b2cb609ee07 | stepsPerG": 418,
@@ -55,7 +50,6 @@ export const KNOWN_TEN = {
   "chats mine | stations | 67fabeb8c86340ff | stepsPerG": 418,
   "chats mine | stations | c27b1b70758d45ad | stepsPerG": 417,
   "chats mine | stations | c8b32b2cb609ee07 | stepsPerG": 418,
-  "chats | stations | * | perOutCalls": 108,
   "chats | stations | * | perOutSteps": 86693,
   "chats | stations | 67fabeb8c86340ff | stepsPerG": 418,
   "chats | stations | c27b1b70758d45ad | stepsPerG": 417,
@@ -121,8 +115,6 @@ export const WHY = {
     "Run once a station or a row more as the data grows (chat). Mender: the database performance line, ordering it by what core.held shows in use.",
   "27b20984e9467050":
     "Its steps a run grow with the data (chat); run once a station or a row more as the data grows (chat). Ten times (fleet, stations): the most steps of one station's run (204 → 416), under SLACK and STEP_FREE at three times. Mender: the database performance line.",
-  "3cf891224572cdc2":
-    "Run once a station or a row more as the data grows (chat). Mender: the database performance line, ordering it by what core.held shows in use.",
   "41bdb986ac5e58ef":
     "Every station of the workspace read by its address range for a profile: a run's steps grow with the stations faster than the profile's output (57 → 417 for × 4.94), under the bar at three times. Mender: the database performance line.",
   "42302604cbbbd0eb":
@@ -149,8 +141,6 @@ export const WHY = {
     "Its steps a run grow with the data (changing, json_each). Ten times (chats, chats mine, chats grouped; stations): its steps a run (57 → 418) at an output grown by more than G_EDGE, judged by `stepsPerG` where three times judged `steps`. Mender: the database performance line.",
   "c98d03fcc610badc":
     "Run once a station or a row more as the data grows (moved). Mender: the database performance line, ordering it by what core.held shows in use.",
-  "cbf769503e95152e":
-    "Run once a station: whether a station's list is kept (list), read again for each of the workspace's stations, so its runs grow with them. Mender: the database performance line, ordering it by what core.held shows in use.",
   "f8a1423f2dbf18c0":
     "Its steps a run grow with the data (session). Mender: the database performance line, ordering it by what core.held shows in use.",
 };

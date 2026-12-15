@@ -581,13 +581,17 @@ fn StationEvents::write_chat_listing_in_burst(
     }
   }
   let changed = if self.rows_told.length() > 0 { 1 } else { 0 }
+  let marks = list_marks_before(b.db)
   match b.run_typed("INSERT INTO list (station, list, confirmed, rev) VALUES (?, 'chats', NULL, ?) ON CONFLICT (station, list) DO UPDATE SET rev = rev + ?", params=[
     sql::SqlParam::Text(self.station),
     sql::SqlParam::Int(changed),
     sql::SqlParam::Int(changed),
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(chats.length())
+    sql::SqlResult::Ok(_) => {
+      list_mark_written(b.db, "chats", self.station, marks)
+      sql::SqlResult::Ok(chats.length())
+    }
   }
 }
 

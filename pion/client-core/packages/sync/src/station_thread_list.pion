@@ -284,9 +284,13 @@ fn mark_thread_list(b : sql::Burst, station : base_codec::Json) -> sql::SqlResul
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => found.is_none()
   }
+  let marks = list_marks_before(b.db)
   match b.run_typed("INSERT OR IGNORE INTO list(station, list) VALUES (?1, 'threads'), (?1, 'attachmentRevisions')", params=[st]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(fresh)
+    sql::SqlResult::Ok(_) => {
+      list_marks_kept(b.db, marks)
+      sql::SqlResult::Ok(fresh)
+    }
   }
 }
 

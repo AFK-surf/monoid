@@ -1268,6 +1268,15 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
   } else if stmt.starts_with("INSERT INTO list (station, list, confirmed) VALUES (?, 'archived', ?)") {
     self.lists.set(p_str(p, 0) + "/archived", true)
     changed = 1
+  } else if stmt == "SELECT station FROM list WHERE station IN (SELECT value FROM json_each(?1)) AND list = ?2" {
+    // (`prefetch_list_marks`: the stations named whose list `?2` was read whole)
+    let kind = p_str(p, 1)
+    for st in sim_json_strs(p_str(p, 0)) {
+      let key = if kind == "chats" { st } else { st + "/" + kind }
+      if self.lists.get(key).is_some() {
+        rows.push(base_codec::json_arr([base_codec::json_str(st)]))
+      }
+    }
   } else if stmt == "SELECT 1 FROM list WHERE station = ? AND list = 'archived'" {
     if self.lists.get(p_str(p, 0) + "/archived").is_some() {
       rows.push(base_codec::json_arr([base_codec::json_int(1)]))
