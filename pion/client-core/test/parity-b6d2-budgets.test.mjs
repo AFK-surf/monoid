@@ -1641,9 +1641,9 @@ test("chat search changes only the offline station's results", async () => {
     const { ok: frames } = await call("budget.advance", { ms: 0 });
     const update = frames.filter(frame => frame.id === 456);
     const offline = await read(457);
-    assert.equal(offline.find(item => item.station === station).offline, "maple 离线", "a search result explains that its station is offline");
+    assert.equal(offline.find(item => item.station === station).offline, "无法连接 maple", "a search result explains that its station is offline");
     assert.equal(update.length, 1, "the held search emits once when a matching station goes offline");
-    assert.match(JSON.stringify(update[0]), /maple 离线/);
+    assert.match(JSON.stringify(update[0]), /无法连接 maple/);
     assert.deepEqual(offline.find(item => item.station === `${workspace}/cedar`), online[1], "the other station's result is unchanged");
   } finally { sql.close(); }
 });
