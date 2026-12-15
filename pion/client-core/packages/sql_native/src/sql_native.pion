@@ -60,13 +60,15 @@ struct State {
   // (every statement run and the µs it took, only ever growing: `sql.total`, sql.rs `TOTAL_CALLS`, `TOTAL_US`)
   mut calls : Int64
   mut us : Int64
+  // (the pages the connections closed so far read in from their files: `cache_misses` only ever grows)
+  mut closed_cache_misses : Int64
 }
 
 let STATE : Array[State] = []
 
 fn state() -> State {
   if STATE.length() == 0 {
-    STATE.push(State::{ conns: Map::new(), next: 1, calls: 0L, us: 0L })
+    STATE.push(State::{ conns: Map::new(), next: 1, calls: 0L, us: 0L, closed_cache_misses: 0L })
   }
   STATE[0]
 }
@@ -91,6 +93,8 @@ fn keep_conn(db : sqlite_ffi::Db, path : Option[String]) -> Int {
 }
 
 fn Conn::close(self : Conn) -> Unit {
+  let missed = self.db.cache_misses()
+  if missed > 0L { state().closed_cache_misses += missed }
   self.kept.drop_all()
   self.prints.clear()
   let _ = self.db.close()
@@ -642,6 +646,23 @@ fn total() -> (Int64, Int64) {
   (st.calls, st.us)
 }
 
+/// The pages every connection read in from its file so far (`SQLITE_DBSTATUS_CACHE_MISS`), those closed too: only ever
+/// growing (`sql.total`'s `cache_miss`).
+pub fn cache_misses() -> Int64 {
+  let st = state()
+  let mut n = st.closed_cache_misses
+  for id in st.conns.keys() {
+    match st.conns.get(id) {
+      Some(c) => {
+        let m = c.db.cache_misses()
+        if m > 0L { n += m }
+      }
+      None => ()
+    }
+  }
+  n
+}
+
 /// `sql.turn`: the 3 fingerprints of the most steps among the statements that ended in the last `ms`, every
 /// connection's merged (a core's turn reads several), each with its calls, steps and µs summed.
 fn turn_top(ms : Int64) -> base_codec::Json {
@@ -713,6 +734,7 @@ pub fn driver() -> sql::SqlDriver {
     end: end,
     meter: meter,
     total: total,
+    cache_misses: cache_misses,
     turn_top: turn_top,
   }
 }

@@ -200,6 +200,8 @@ fn runtime_chat_opening(sess : RuntimeSession, id : Int64, topic : protocol::Top
     cpu_known: true,
     sql_n: 0L,
     sql_us: 0L,
+    cache_miss: 0L,
+    cache_known: true,
     core: sess.core,
     spent_from: sess.core.spent_now(),
     sql_from: sess.core.spent_sql_now(),

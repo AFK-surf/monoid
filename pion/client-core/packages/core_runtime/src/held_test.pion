@@ -1,6 +1,7 @@
 import "base_codec"
 import "effect"
 import "shell"
+import "sql"
 
 fn held_must(cond : Bool, what : String) -> Unit {
   if !cond {
@@ -112,7 +113,7 @@ test "a held turn says where its time went: its steps by their own time, longest
   held_must(tally.calls - calls0 == 3L && tally.us - us0 == 30000L, "calls " + tally.calls.to_string() + " us " + tally.us.to_string())
   // (reads only: no write counted)
   held_must(tally.write_calls == 0L, "writes " + tally.write_calls.to_string())
-  held_must(held_sqlite_us(sh, tally) == Some(12000L), "sqlite")
+  held_must(held_sqlite_us(sh, tally) == (Some(12000L), None), "sqlite, no pages where the shell does not count them")
   // (the turn's steps: a frame of 30 ms with a topic said again inside it for 10 ms, then two answers of one route, 80
   // and 40 ms, all inside 185 ms)
   steps.note_part("refresh", "chat", 20000L, 30000L)
@@ -125,16 +126,17 @@ test "a held turn says where its time went: its steps by their own time, longest
     base_codec::json_stringify(said),
   )
   let h = HeldTurns::new()
-  let turn = HeldTurn::{ steps: said, asked: tally.calls - calls0, asked_us: tally.us - us0, sqlite_us: held_sqlite_us(sh, tally) }
+  let turn = HeldTurn::{ steps: said, asked: tally.calls - calls0, asked_us: tally.us - us0, sqlite_us: held_sqlite_us(sh, tally).0, cache_miss: held_sqlite_us(sh, tally).1 }
   let told = match held_count(h, sh, 185L, "wake", turn=Some(fn() -> HeldTurn { turn })) { Some(a) => a; None => panic("held: not told") }
   let out = base_codec::json_stringify(base_codec::json_obj(told))
   held_must(out.contains("\"stillfail.steps\":" + base_codec::json_stringify(base_codec::json_str(base_codec::json_stringify(said)))), out)
   held_must(out.contains("\"stillfail.sql.calls\":3"), out)
   held_must(out.contains("\"stillfail.sql.ms\":30"), out)
   held_must(out.contains("\"stillfail.sql.sqlite_ms\":12"), out)
+  held_must(!out.contains("cache_miss"), "no pages said where the shell does not count them: " + out)
   // (a turn that asked no statement asks the shell nothing, and says no SQLite time)
   tally.begin()
-  held_must(held_sqlite_us(sh, tally).is_none(), "a turn of no statement said SQLite time")
+  held_must(held_sqlite_us(sh, tally) == (None, None), "a turn of no statement said SQLite time")
   let told = match held_count(HeldTurns::new(), sh, 120L, "wake") { Some(a) => a; None => panic("held: not told") }
   held_must(!base_codec::json_stringify(base_codec::json_obj(told)).contains("sqlite_ms"), "sqlite said")
 }
@@ -273,4 +275,59 @@ test "core.fg counts every foreground subscription and call in its 8 bands, says
   held_must(said2.contains("\"stillfail.sub_n\":0") && said2.contains("\"stillfail.sub_worst\":\"\"") && said2.contains("\"stillfail.call_n\":2"), said2)
   held_must(said2.contains("\"stillfail.call_max_ms\":4") && said2.contains("\"stillfail.call_worst\":\"call:cache.usage\""), said2)
   held_must(said2.contains("\"stillfail.call_buckets\":\"[1,0,1,0,0,0,0,0]\""), said2)
+}
+
+/// A host's own SQLite stand-in (`sql::SqlDriver`) answering nothing but its totals: `calls`, `us` and `misses` as set.
+fn held_driver(us : Array[Int64], misses : Array[Int64]) -> sql::SqlDriver {
+  let no = fn() -> shell::ShellError { shell::ShellError::{ message: "held: no database" } }
+  sql::SqlDriver::{
+    open: fn(_d : String, _n : String) -> Result[Int, shell::ShellError] { Err(no()) },
+    attach: fn(_p : String, _c : Bool, _w : Int) -> Result[Int, shell::ShellError] { Err(no()) },
+    delete_db: fn(_d : String, _n : String) -> Result[Unit, shell::ShellError] { Ok(()) },
+    close: fn(_i : Int) -> Unit {},
+    exec: fn(_i : Int, _s : String) -> Result[Unit, shell::ShellError] { Err(no()) },
+    run: fn(_i : Int, _s : String, _p : Array[sql::SqlParam], _b : Option[sql::Budget]) -> Result[Int, shell::ShellError] { Err(no()) },
+    all: fn(_i : Int, _s : String, _p : Array[sql::SqlParam], _b : Option[sql::Budget]) -> Result[Array[Array[base_codec::Json]], shell::ShellError] { Err(no()) },
+    query_each: fn(_i : Int, _s : String, _p : Array[sql::SqlParam], _r : (sql::SqlRow) -> Bool) -> Result[Unit, shell::ShellError] { Err(no()) },
+    in_transaction: fn(_i : Int) -> Result[Bool, shell::ShellError] { Ok(false) },
+    begin: fn(_i : Int, _b : sql::Budget) -> Result[Unit, shell::ShellError] { Err(no()) },
+    end: fn(_i : Int, _c : Bool) -> Result[base_codec::Json, shell::ShellError] { Err(no()) },
+    meter: fn(_t : Bool) -> Result[base_codec::Json, shell::ShellError] { Ok(base_codec::json_obj([("entries", base_codec::json_arr([]))])) },
+    total: fn() -> (Int64, Int64) { (0L, us[0]) },
+    cache_misses: fn() -> Int64 { misses[0] },
+    turn_top: fn(_ms : Int64) -> base_codec::Json { base_codec::json_obj([("top", base_codec::json_arr([]))]) },
+  }
+}
+
+test "a held turn on the host's own SQLite says the pages it read in from the files, as core.held's cache_miss" {
+  let us : Array[Int64] = [1000L]
+  let misses : Array[Int64] = [40L]
+  sql::register_native_driver(Some(held_driver(us, misses)))
+  let sh = shell::Shell::with_hooks(
+    effect::Runtime::new(),
+    0L,
+    fn(_id : Int64, _op : String, _a : base_codec::Json, _b : Option[Bytes]) -> Unit {},
+    fn(op : String, _a : base_codec::Json) -> shell::AskResult { shell::AskResult::Err(shell::ShellError::{ message: "asked the shell " + op }) },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+    fn(_ms : Int64) -> Option[Bytes] { None },
+    direct_sql_dir=Some("/nonexistent-held"),
+  )
+  let tally = sql::statements(sh)
+  tally.mark = "sql.total"
+  tally.begin()
+  // (the turn's first statement marks the totals as it goes: `driver_mark`)
+  tally.marked = Some(shell::AskResult::Ok(base_codec::json_obj([("calls", base_codec::json_int(0)), ("us", base_codec::json_int64(us[0])), ("cache_miss", base_codec::json_int64(misses[0]))])))
+  us[0] = 9000L
+  misses[0] = 57L
+  let (sqlite_us, cache_miss) = held_sqlite_us(sh, tally)
+  held_must(sqlite_us == Some(8000L) && cache_miss == Some(17L), "the turn's own: " + cache_miss.unwrap_or(-1L).to_string())
+  held_must(sql::total_cache_misses(sh) == Some(57L), "the host's total said")
+  let turn = HeldTurn::{ steps: base_codec::json_arr([]), asked: 2L, asked_us: 9000L, sqlite_us, cache_miss }
+  let told = match held_count(HeldTurns::new(), sh, 150L, "wake", turn=Some(fn() -> HeldTurn { turn })) { Some(a) => a; None => panic("held: not told") }
+  let out = base_codec::json_stringify(base_codec::json_obj(told))
+  held_must(out.contains("\"stillfail.sql.cache_miss\":17"), out)
+  // (a mark that does not say them, as the Rust shell's: none said)
+  tally.marked = Some(shell::AskResult::Ok(base_codec::json_obj([("calls", base_codec::json_int(0)), ("us", base_codec::json_int64(us[0]))])))
+  held_must(held_sqlite_us(sh, tally).1.is_none(), "none from a mark without them")
+  sql::register_native_driver(None)
 }

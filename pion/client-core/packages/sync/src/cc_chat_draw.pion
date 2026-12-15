@@ -30,8 +30,8 @@ fn DrawReads::new() -> DrawReads {
 /// from it, never read again where it says the same: the opened list's every one for the links (its record let go
 /// of), and the links' none or archived one for the opened list (its columns are all that list reads of it), never a
 /// listed one, whose record the links never read.
-/// Both read `chat_opened_named` first (`opened_meta`): the links keep there only a none or an archived one, the
-/// opened list a listed one with its record too.
+/// Both read `chat_opened_named` first (`opened_meta`): the links keep there their columns alone, the opened list a
+/// listed one with its record too (over a links' row of it).
 fn DrawReads::named(
   self : DrawReads,
   db : sql::Sql,

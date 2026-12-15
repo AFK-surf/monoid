@@ -316,6 +316,9 @@ struct ChatOpeningTrace {
   mut cpu_known : Bool
   mut sql_n : Int64
   mut sql_us : Int64
+  /// The pages SQLite read in from the files in its turns (`sql::total_cache_misses`), while each turn's ends said them.
+  mut cache_miss : Int64
+  mut cache_known : Bool
   /// The core it is made by: where its time went is read of it as it ends (`spent`, `md_fresh_chars`).
   core : sync::ClientCore
   /// What the core had spent on each part (µs) and read afresh of Markdown as it began (`store.ts` `spentFrom`, `mdFrom`).
@@ -375,6 +378,7 @@ fn chat_open_trace_finish(trace : Option[ChatOpeningTrace], failed : Bool, cance
       if t.cpu_known && t.computes > 0L { (t.span.own_fn)("cpu_ms", mesh::SpanValue::Int((t.cpu_us + 500L) / 1000L)) }
       (t.span.own_fn)("n.sql", mesh::SpanValue::Int(t.sql_n))
       (t.span.own_fn)("ms.sql", mesh::SpanValue::Int((t.sql_us + 500L) / 1000L))
+      if t.cache_known && t.computes > 0L { (t.span.own_fn)("sql.cache_miss", mesh::SpanValue::Int(t.cache_miss)) }
       chat_open_trace_spent(t)
       if failed { (t.span.fail_fn)() }
       if cancelled { (t.span.own_fn)("cancelled", mesh::SpanValue::Flag(true)) }
@@ -384,16 +388,19 @@ fn chat_open_trace_finish(trace : Option[ChatOpeningTrace], failed : Bool, cance
   }
 }
 
-/// Where a turn of the core's thread began, beside its clock: the thread's CPU time and the statements asked so far.
+/// Where a turn of the core's thread began, beside its clock: the thread's CPU time, the statements asked so far and
+/// the pages SQLite read in from the files so far (none where unsaid, or the core reports nothing).
 struct TurnMark {
   cpu_us : Int64
   sql_n : Int64
   sql_us : Int64
+  cache_miss : Option[Int64]
 }
 
 fn turn_mark(sess : RuntimeSession) -> TurnMark {
   let t = sql::statements(sess.sh)
-  TurnMark::{ cpu_us: pion_core_thread_cpu_us(), sql_n: t.calls, sql_us: t.us }
+  let cache_miss = if sess.core.client_reporting() == Some(false) { None } else { sql::total_cache_misses(sess.sh) }
+  TurnMark::{ cpu_us: pion_core_thread_cpu_us(), sql_n: t.calls, sql_us: t.us, cache_miss }
 }
 
 /// A turn of a chat's opening, begun at `began` (`mark`), ended at `now`: counted in `t`.
@@ -406,6 +413,19 @@ fn ChatOpeningTrace::took(self : ChatOpeningTrace, sess : RuntimeSession, now : 
   let t = sql::statements(sess.sh)
   self.sql_n += ge0(t.calls - mark.sql_n)
   self.sql_us += ge0(t.us - mark.sql_us)
+  match turn_cache_miss(mark.cache_miss, sql::total_cache_misses(sess.sh)) {
+    Some(n) => self.cache_miss += n
+    None => self.cache_known = false
+  }
+}
+
+/// The pages SQLite read in from the files in a turn: what it had as the turn ended less as it began, none where
+/// either was unsaid (the shell does not count them, the core reports nothing).
+fn turn_cache_miss(from : Option[Int64], now : Option[Int64]) -> Option[Int64] {
+  match (from, now) {
+    (Some(a), Some(b)) => Some(if b > a { b - a } else { 0L })
+    _ => None
+  }
 }
 
 /// What `chat.project` holds beside the view's own making, none within another: the Markdown it read itself

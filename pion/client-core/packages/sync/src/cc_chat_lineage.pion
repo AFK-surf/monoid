@@ -60,7 +60,7 @@ fn ClientCore::lineage_find(
   let found = match prior.get(key) {
     Some(None) => None
     Some(Some(hit)) if !records || hit.json.is_some() => Some(hit)
-    _ => match store::chat_named_many(self.db, [(station, session)], records, columns_only=!records) {
+    _ => match store::chat_named_many(self.db, [(station, session)], records, columns_only=!records, opened_meta=if records { None } else { Some(self.opened_meta) }) {
       sql::SqlResult::Ok(hits) => hits.get(key)
       sql::SqlResult::Err(_) => return None
     }
