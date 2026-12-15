@@ -570,8 +570,8 @@ fn B6aCore::drained(self : B6aCore) -> Array[base_codec::Json] {
     core.refresh_topic_out("rigs", include=every)
     core.adb_lock_changed()
   }
-  for name in core.host_touched_refresh() {
-    core.refresh_topic_out(name, include=every)
+  for told in core.host_touched_scoped() {
+    core.refresh_topic_out(told.0, include=told.1)
   }
   for told in core.touched_refresh() {
     core.refresh_topic_out(told.0, include=told.1)

@@ -92,7 +92,8 @@ test "chat overview: first full event, chat part and legacy reads agree for six 
       let result = cow_read(core, kind)
       let end = sh.ran.length()
       let label = path + " " + kind
-      pcs_must(spki_count_station_doc_reads(sh.ran, start) == (if path == "legacy" { 1 } else { 0 }), label + " full reads")
+      // (legacy: the row read once, then kept at its generation: `overview_kept.pion`)
+      pcs_must(spki_count_station_doc_reads(sh.ran, start) == (if path == "legacy" && kind == kinds[0] { 1 } else { 0 }), label + " full reads")
       pcs_must(pcs_asked(sh, start, end, read) == (if path == "part" && kind == kinds[0] { 1 } else { 0 }), label + " part reads")
       for i in start..<end { pcs_must(!sh.ran[i].contains("FROM station AS st WHERE st.address = ?1 AND st.kind"), label + " no SQL projection from full document") }
       if path == "warm" {

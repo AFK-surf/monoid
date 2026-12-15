@@ -25,13 +25,6 @@ export const KNOWN_RUN = {
   "search | stations | bbab11d12e271074 | calls": 27,
   "settings | stations | 42302604cbbbd0eb | steps": 481,
   "settings | stations | 42302604cbbbd0eb | stepsMax": 481,
-  "stationMove chats most | stations | 0ef1b4a4a0feb376 | calls": 17,
-  "stationMove chats | stations | * | perOutCalls": 23,
-  "stationMove chats | stations | * | perOutSteps": 375,
-  "stationMove station | stations | * | perOutCalls": 22,
-  "stationMove station | stations | * | perOutSteps": 360,
-  "stationMove | stations | * | perOutCalls": 23,
-  "stationMove | stations | * | perOutSteps": 375,
   "tags | chats | c43da52527c35775 | stepsMax": 195,
   "tags | stations | c43da52527c35775 | calls": 15,
   "usageWorkload 30d | stations | * | perOutCalls": 8,
@@ -92,8 +85,6 @@ export const FULLSCAN = {};
 export const WHY = {
   "*":
     "The journey's steps for each byte it sends grow with the chats or stations: led by 50dada2a314aba94 (the chat list's counts read over every chat of each station), not a defect of its own. Ten times: chats, chats mine, chats grouped (the counts read once a station: perOutCalls 108, 108, 109), modelCache/h6, usage (its statements' steps grow with the stations named), usageWorkload and its 30d and station kinds (steps 24 → 240), profile, stationMove chats most, under the bars at three times or judged on the other side of G_EDGE. Mender: the database performance line.",
-  "0ef1b4a4a0feb376":
-    "Run once a station or a row more as the data grows (station). Mender: the database performance line, ordering it by what core.held shows in use.",
   "13fc0b7b76050789":
     "Each named station's usage rollup (usage_rollup, address IN json_each): a run's steps grow with the workspace's stations (26 → 98 at ten times), under STEP_FREE at three. Mender: the database performance line.",
   "183936e5fd467a1b":
