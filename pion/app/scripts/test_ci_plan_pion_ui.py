@@ -440,7 +440,6 @@ class PlanPionUiTest(unittest.TestCase):
         # Pure internal client-core packages keep client_core_test + ui_check on PR and defer client_core_contract to merge_group.
         for p in (
             "pion/client-core/packages/store/src/md_store.pion",
-            "pion/client-core/packages/sql_native/src/db.pion",
             "pion/client-core/packages/views/src/chat_list.pion",
             "pion/client-core/packages/present/src/format.pion",
             "pion/client-core/packages/words/src/words.pion",
@@ -464,6 +463,8 @@ class PlanPionUiTest(unittest.TestCase):
             "pion/client-core/packages/sync/src/client.pion",
             "pion/client-core/packages/protocol/src/frame.pion",
             "pion/client-core/packages/core_runtime/src/run.pion",
+            "pion/client-core/packages/core_runtime_direct/src/lib.pion",
+            "pion/client-core/packages/sql_native/src/sql_native.pion",
             "pion/client-core/packages/core_bus/src/bus.pion",
             "pion/client-core/packages/vault/src/vault.pion",
             "pion/base/packages/wire/src/lib.pion",

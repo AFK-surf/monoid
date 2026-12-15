@@ -277,7 +277,7 @@ before(() => {
   shellLibDir = path.dirname(lib);
   const host = [`-I${path.join(repoRoot, "pion/client-core/packages/core_abi/native")}`, `-I${path.join(repoRoot, "pion/app/native")}`];
   const staticLib = path.join(buildDir, "libpion_core_runtime.a");
-  execFileSync(pioncBin, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime"], { cwd: repoRoot, stdio: "pipe" });
+  execFileSync(pioncBin, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime_direct"], { cwd: repoRoot, stdio: "pipe" });
   const objs = [];
   const cc = (src, flags) => {
     const out = path.join(buildDir, `${path.basename(src)}.o`);

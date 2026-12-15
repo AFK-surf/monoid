@@ -17,6 +17,7 @@ Rules only: what each source does is in its head comment (one naming client/core
 - `present`: what `sync` shows, made only of what it is given: no state, database, station or clock of its own. It imports only `base_codec`, `crypto`, `i18n`, `mermaid`, `protocol`, `qrcode`, `regex`, `usage_summary` and `views`; `sync` and `parity_cli` import it, never the other way. Code that needs `ClientCore`, the database or a station stays in `sync`.
 - `sync`: `ClientCore`, the sync engine, the optimistic outbox, station transports and every call and topic (`cc_*.pion`); the accounts kept apart and the writes shown at once: `packages/sync/AGENTS.md`.
 - `core_runtime` (standalone, outside the workspace's tests): the real `core_api.h` engine, its natives and the device's storage.
+- Standalone native C hosts build `core_runtime_direct` so they link `sql_native`. Keep `core_runtime` independent of that driver for the WebAssembly worker and tests with `sqlite_shell`.
 - `core_abi`: Pion-side bridge types and `packages/core_abi/native/core_pion.c`.
 - `core_bus`: frames handed to a native app's UI as `Send` values (`core_runtime`'s `bus_out.pion`), never changed after.
 - `sql_native`: an app's own SQLite (`sql`'s driver on `sqlite_ffi`), installed by each host. Hot reads take columns where they stand (`Sql::query_each`).

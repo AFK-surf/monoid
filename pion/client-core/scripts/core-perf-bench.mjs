@@ -1,11 +1,11 @@
 // The Pion core measured, a real process of its own: built `--release` (`core_runtime_stdio`: `core_runtime` + the
-// real Rust `libstillfail_shell`, rusqlite WAL), against one loopback cloud and station (`core-perf-station.mjs`)
+// real Rust `libstillfail_shell`, SQLite WAL), against one loopback cloud and station (`core-perf-station.mjs`)
 // holding a workspace made of one seed. Wall clock and RSS are this machine's; the bytes the core sends its UI, what it
 // asks of the station and what it keeps on the disk are the core's own and hold anywhere. (A `--json` report from
 // before the TypeScript core was deleted may hold a `ts` side too; `--from` still reads it.)
 //
 //   node pion/client-core/scripts/core-perf-bench.mjs [--runs=5] [--json] [--big]
-//        [--out=<dir>] [--pion-bin=<core_runtime_stdio>] [--keep] [--small] [--st] [--sqlite=shell|direct]
+//        [--out=<dir>] [--pion-bin=<core_runtime_stdio>] [--keep] [--small] [--st] [--sqlite=direct]
 //   node pion/client-core/scripts/core-perf-bench.mjs --from=<report.json>   (a `--json` report as Markdown)
 //   node pion/client-core/scripts/core-perf-bench.mjs --self-test           (its own checks; no core is run)
 //
@@ -13,9 +13,7 @@
 // reference counts, the shared slab); `--st` runs it single-threaded instead, to set the two side by side. Every
 // report says which.
 //
-// The Pion core's SQLite is asked of the Rust shell (`--sqlite=shell`, the default, or `PION_DIRECT_SQLITE=0`), or
-// answered in the process as the apps answer it (`--sqlite=direct` or `PION_DIRECT_SQLITE=1`: `sql_native`, linked into
-// every build of the bench's). One build serves both, so two runs set the two side by side; every report says which.
+// Like the apps, the benchmark links sql_native. Check the driver mode even with a supplied --pion-bin.
 //
 // A figure that could not be measured is never left out quietly: a wait that ran out, an `error` where a value was
 // waited for, a line of the core's that is not JSON, a delta that does not apply, a value with no rows or messages
@@ -63,9 +61,8 @@ const JSON_OUT = arg("json", false) === true;
 const KEEP = arg("keep", false) === true;
 const OUT = arg("out", null);
 const PION_MT = arg("st", false) !== true;
-const SQLITE_ARG = arg("sqlite", null);
-const PION_SQLITE = typeof SQLITE_ARG === "string" ? SQLITE_ARG : process.env.PION_DIRECT_SQLITE === "1" ? "direct" : "shell";
-if (PION_SQLITE !== "shell" && PION_SQLITE !== "direct") throw new Error(`--sqlite=${PION_SQLITE}: shell or direct`);
+const PION_SQLITE = arg("sqlite", "direct");
+if (PION_SQLITE !== "direct") throw new Error("Only --sqlite=direct is supported");
 const SIZE = arg("small", false) === true ? { chats: 60, per: 10, big: 300, transcript: 300 } : BIG_SIZE ? { chats: 1200, per: 30, big: 6000, transcript: 6000 } : { chats: 400, per: 25, big: 3000, transcript: 3000 };
 const TOKEN = "acc-pion-bench";
 const log = (...a) => process.stderr.write(`${a.join(" ")}\n`);
@@ -88,8 +85,7 @@ function shellLib() {
   return lib;
 }
 
-/// `core_runtime_stdio` linked as `test/sfreplay-core-traces.test.mjs` links it, but `--release`, and with `sql_native`
-/// beside `core_runtime` (one program of the two, as an app's: a package of its own naming both, written here).
+/// The same standalone driver as test/sfreplay-core-traces.test.mjs, built in release mode.
 function buildPion(dir) {
   const bin = path.join(dir, "core_runtime_stdio");
   const pc = pionc();
@@ -97,21 +93,13 @@ function buildPion(dir) {
   const lib = shellLib();
   const H = [`-I${path.join(repoRoot, "pion/client-core/packages/core_abi/native")}`, `-I${path.join(repoRoot, "pion/app/native")}`];
   const cc = (src, out, flags = []) => execFileSync("cc", ["-O2", ...flags, "-c", path.join(repoRoot, src), "-o", path.join(dir, out)], { cwd: repoRoot, stdio: "pipe" });
-  const wrap = path.join(dir, "core_runtime_direct");
-  fs.mkdirSync(path.join(wrap, "src"), { recursive: true });
-  const pkg = (p) => JSON.stringify(path.join(repoRoot, p));
-  fs.writeFileSync(path.join(wrap, "pion.toml"), `[package]\nname = "core_runtime_direct"\nversion = "0.1.0"\n\n[dependencies]\ncore_runtime = { path = ${pkg("pion/client-core/packages/core_runtime")} }\nsql_native = { path = ${pkg("pion/client-core/packages/sql_native")} }\n`);
-  fs.writeFileSync(path.join(wrap, "src/lib.pion"), `import "core_runtime"\nimport "sql_native"\n\npub fn linked() -> Unit {\n  let _ = core_runtime::pion_core_runtime_on_wake\n  let _ = sql_native::pion_sql_native_install\n}\n`);
-  fs.copyFileSync(path.join(repoRoot, "pion/client-core/packages/core_runtime/pion.lock"), path.join(wrap, "pion.lock"));
-  // (the archive holds `sql_native`'s C too: `station_sqlite.c` over the shell's own `sf_sqlite3_*`)
-  execFileSync(pc, ["build", "--release", "--no-main", "--emit-staticlib", path.join(dir, "libcore_runtime.a"), wrap], { cwd: repoRoot, stdio: "pipe" });
+  execFileSync(pc, ["build", "--release", "--no-main", "--emit-staticlib", path.join(dir, "libcore_runtime.a"), "pion/client-core/packages/core_runtime_direct"], { cwd: repoRoot, stdio: "pipe" });
   execFileSync("cc", ["-O2", `-I${rt}`, "-c", path.join(rt, "pion_rt.c"), "-o", path.join(dir, "pion_rt.o")], { stdio: "pipe" });
   cc("pion/base/packages/shell/native/shell_pion.c", "shell_pion.o");
   cc("pion/client-core/packages/core_abi/native/core_pion.c", "core_pion.o", [...H, `-I${rt}`]);
-  // (the library's root package is the one written here: its constants, every dependency's first, set as the core starts)
-  cc("pion/client-core/packages/core_runtime/native/core_runtime_bridge.c", "bridge.o", [...H, "-DPION_CORE_RUNTIME_INIT_CONSTS=pion_pkg_0L21_core_uruntime_udirect_init_consts"]);
+  cc("pion/client-core/packages/core_runtime/native/core_runtime_bridge.c", "bridge.o", H);
   cc(`pion/client-core/packages/core_runtime/native/${process.platform === "darwin" ? "core_secure_apple.m" : "core_secure_posix.c"}`, "secure.o", process.platform === "darwin" ? [...H, "-fobjc-arc"] : []);
-  cc("pion/client-core/packages/core_runtime/native/core_runtime_stdio.c", "stdio.o", [...H, "-DPION_SQL_NATIVE_LINKED"]);
+  cc("pion/client-core/packages/core_runtime/native/core_runtime_stdio.c", "stdio.o", H);
   const apple = process.platform === "darwin" ? ["-framework", "Foundation", "-framework", "Security", "-framework", "LocalAuthentication", "-framework", "CoreFoundation", "-framework", "SystemConfiguration", "-liconv", "-lresolv", "-Wl,-U,_mb_perf_on", "-Wl,-U,_mb_perf_note"] : [];
   execFileSync("cc", ["-O2", ...["stdio.o", "bridge.o", "secure.o", "core_pion.o", "shell_pion.o", "libcore_runtime.a", "pion_rt.o"].map((f) => path.join(dir, f)), lib, ...apple, "-lpthread", "-lm", "-ldl", "-o", bin], { stdio: "pipe" });
   return { bin, libDir: path.dirname(lib) };
@@ -126,7 +114,7 @@ const now = () => performance.now();
 function spawnOf(kind, dir, origin, pion, base = process.env) {
   const env = { ...base, LD_LIBRARY_PATH: `${pion?.libDir ?? ""}:${base.LD_LIBRARY_PATH ?? ""}`, DYLD_LIBRARY_PATH: `${pion?.libDir ?? ""}:${base.DYLD_LIBRARY_PATH ?? ""}` };
   if (kind !== "pion") throw new Error(`core-perf-bench: no core ${kind}`);
-  return { cmd: pion.bin, args: [pion.mt ? "--mt" : "--st", dir, origin], env: { ...env, PION_CORE_MT: pion.mt ? "1" : "0", PION_DIRECT_SQLITE: pion.sqlite === "direct" ? "1" : "0" } };
+  return { cmd: pion.bin, args: [pion.mt ? "--mt" : "--st", dir, origin], env: { ...env, PION_CORE_MT: pion.mt ? "1" : "0", PION_DIRECT_SQLITE: "1" } };
 }
 
 class CoreProc {
@@ -733,7 +721,7 @@ function markdown(report) {
   const lines = [];
   lines.push(`### TS core vs Pion core (${report.runs} runs each, alternating; P50 / P90 / Max)`);
   lines.push("");
-  if (report.pion) lines.push(`Pion runtime: **${report.pionMode ?? "ST"}** (${report.pionMode === "MT" ? "multi-threaded, as the Android app runs it: `--mt`" : "single-threaded: `--st`"}). SQLite: **${report.pionSqlite ?? "shell"}** (${report.pionSqlite === "direct" ? "answered in the process, as the apps do: `--sqlite=direct`" : "asked of the Rust shell: `--sqlite=shell`"}).`);
+  if (report.pion) lines.push(`Pion runtime: **${report.pionMode ?? "ST"}** (${report.pionMode === "MT" ? "multi-threaded, as the Android app runs it: `--mt`" : "single-threaded: `--st`"}). SQLite: **${report.pionSqlite ?? "unknown"}**.`);
   if (report.pion) lines.push("");
   lines.push(`Workspace: ${report.size.chats} chats, ${report.entries} entries (big chat ${report.size.big}), transcript ${report.size.transcript} items. Machine: ${report.machine}.`);
   lines.push("");
@@ -859,7 +847,7 @@ async function selfTest() {
     run: 1, bootMs: 30, firstPageMs: 40, firstPageFromSubMs: 40, firstPageFromBootMs: 6, coldOpenMs: 6, coldOpenKb: 45, coldOpenMessages: 46,
     hotSwitchMs: [4, 4, 5], backToBigMs: 4, moreOpenMs: [4, 5], replyOpenMs: 4, burstOpenMs: 4, burstDigestMs: 4, historyMs: 10, historyKb: 64, liveMs: 0.3, replyMs: [3, 4],
     stormMs: NaN, stormWalKb: 0, chatsBytes: 22000, historyError: null, liveError: null, unreadable: [], timedOut: [],
-    runtimeAsked: "ST", runtimeMode: "ST", sqliteAsked: "shell", sqliteMode: "shell",
+    runtimeAsked: "ST", runtimeMode: "ST", sqliteAsked: "direct", sqliteMode: "direct",
     memFirst: { rssMb: 50, hwmMb: 50 }, memOpened: { rssMb: 55, hwmMb: 55 }, memAfter: { rssMb: 57, hwmMb: 57 }, memEnd: { rssMb: 57, hwmMb: 57 },
   };
   assert(failuresOf(good, "linux").length === 0, `a whole run fails: ${failuresOf(good, "linux")}`);
@@ -937,11 +925,10 @@ async function selfTest() {
   assert(mt.args[0] === "--mt" && mt.env.PION_CORE_MT === "1", "--mt not asked");
   assert(failuresOf({ ...good, runtimeMode: "MT" }, "linux").length === 1, "a runtime in another mode passes");
   assert(failuresOf({ ...good, runtimeMode: null }, "linux").length === 1, "a runtime that never said its mode passes");
-  // (its SQLite: asked both ways whatever the environment says, and one run another way than asked fails the run)
+  // Older external drivers need an explicit request for direct SQLite.
   const direct = spawnOf("pion", "d", "o", { bin: "b", mt: false, libDir: "l", sqlite: "direct" }, { PION_DIRECT_SQLITE: "0" });
   assert(direct.env.PION_DIRECT_SQLITE === "1", `--sqlite=direct under PION_DIRECT_SQLITE=0: ${direct.env.PION_DIRECT_SQLITE}`);
-  assert(spawnOf("pion", "d", "o", { bin: "b", mt: false, libDir: "l", sqlite: "shell" }, { PION_DIRECT_SQLITE: "1" }).env.PION_DIRECT_SQLITE === "0", "--sqlite=shell not asked");
-  assert(failuresOf({ ...good, sqliteMode: "direct" }, "linux").length === 1, "a core whose SQLite ran another way passes");
+  assert(failuresOf({ ...good, sqliteMode: "shell" }, "linux").length === 1, "a core whose SQLite ran another way passes");
   // (`--from` exits non-zero when the loaded report has failures and 0 when clean)
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "core-perf-bench-selftest-"));
   try {

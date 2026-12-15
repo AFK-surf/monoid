@@ -14,6 +14,7 @@
 #undef bsh_wait
 
 extern void budget_runtime_init(void);
+extern void budget_install_node_sql(void);
 extern void pion_rt_test_accounts_set(const char *, int64_t);
 extern const char *pion_rt_test_emitted_data(void);
 extern void pion_rt_test_emitted_clear(void);
@@ -154,6 +155,7 @@ int main(int argc, char **argv) {
     storage_dir = argv[1];
     if (getenv("BUDGET_SLOW_DEVICE")) device_read_ms = 200;
     budget_runtime_init();
+    budget_install_node_sql();
     pion_rt_test_accounts_set(argv[2], (int64_t)strlen(argv[2]));
     if (!pion_core_runtime_start(argv[1], (int64_t)strlen(argv[1]), "", 0, 0)) return 3;
     printf("{\"started\":true,\"startupMs\":%lld}\n", (long long)virtual_ms);

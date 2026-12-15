@@ -1,4 +1,4 @@
-// Live end-to-end smoke binary linking real Rust `libstillfail_shell` (`rusqlite` WAL on disk +
+// Live end-to-end smoke binary linking real Rust `libstillfail_shell` (`SQLite` WAL on disk +
 // Tokio multi-threaded async IO) via `shell_native` + `shell_pion.c`.
 //
 // Verifies:
@@ -13,9 +13,7 @@
 // 6. Typed statements and rows read where they stand (`run_typed`, `query_each`), budgets (`within_step`,
 //    `all_within`), and what is measured (`sql::meter`, `sql::turn_top`, `sql::total`, `sql::statements`).
 //
-// Every statement runs on the app's own SQLite as the apps run it (`sql_native`, over the `sqlite3_*` of the same
-// `libstillfail_shell`), the Rust shell asked none (its own `sql.total` stays 0); `--sqlite=shell` asks the shell for
-// every one instead.
+// The app links the same sf_sqlite3_* exports through sql_native.
 
 import "base_codec"
 import "crypto"
@@ -104,13 +102,13 @@ fn run_async_call(
 }
 
 fn main(world : World) -> Unit {
-  let mut direct = true
-  for a in world_args(world) {
-    if a == "--sqlite=shell" { direct = false }
-  }
-  if direct { sql_native::install() }
   let base_dir = "/tmp/pion_live_shell_smoke_" + shell_native::now_ms().to_string()
   let rt = effect::Runtime::new()
+  match shell_native::open(rt, base_dir) {
+    Err(e) => must(e == "sql_native driver not installed before shell_native::open", e)
+    Ok(_) => panic("native shell opened without the SQLite driver")
+  }
+  sql_native::install()
   let sh = match shell_native::open(rt, base_dir) {
     Ok(s) => s
     Err(e) => panic("shell_native::open failed: " + e)
@@ -118,9 +116,9 @@ fn main(world : World) -> Unit {
   if !shell_native::is_attached() {
     panic("expected shell_native::is_attached() == true")
   }
-  io_println(world, "[live_shell_smoke] started real Rust stillfail-shell at " + base_dir + (if direct { " (sqlite direct)" } else { " (sqlite shell)" }))
+  io_println(world, "[live_shell_smoke] started real Rust stillfail-shell at " + base_dir)
 
-  // ── Test 1: Real rusqlite WAL migration, sql.inTransaction, and Burst atomic writes ──
+  // ── Test 1: Real SQLite WAL migration, sql.inTransaction, and Burst atomic writes ──
   let acct = must_sql(store::open_account_db(sh, "acct-live"), "open_account_db #1")
   if acct.read_only {
     panic("expected writable account db")
@@ -131,9 +129,9 @@ fn main(world : World) -> Unit {
   }
 
   let st = "st-live-1"
-  let msg_text = "Hello from real rusqlite WAL + Pion!"
+  let msg_text = "Hello from real SQLite WAL + Pion!"
   let md_k = store::md_key(msg_text)
-  let md_tree = "[[\"p\",\"Hello from real rusqlite WAL + Pion!\"]]"
+  let md_tree = "[[\"p\",\"Hello from real SQLite WAL + Pion!\"]]"
   let mut saw_in_tx = false
 
   let burst = sql::Burst::new(acct.db)
@@ -222,7 +220,7 @@ fn main(world : World) -> Unit {
     panic("expected said_put trigger to populate said table")
   }
   acct.db.close()
-  io_println(world, "[live_shell_smoke] PASS 1: real rusqlite WAL migration + sql.inTransaction + Burst + said_put trigger")
+  io_println(world, "[live_shell_smoke] PASS 1: real SQLite WAL migration + sql.inTransaction + Burst + said_put trigger")
 
   // ── Test 2: Real SQLite zero-write cold open + close/reopen persistence + flush_turn ──
   let acct2 = must_sql(store::open_account_db(sh, "acct-live"), "open_account_db #2")
@@ -420,7 +418,7 @@ fn main(world : World) -> Unit {
     ") + storage.set/get + zstd.compress/unpack + crypto.random",
   )
 
-  direct_checks(world, sh, direct)
+  direct_checks(world, sh)
 
   // ── Test 5: 3 consecutive `stop -> start` shell restarts + SQLite EXCLUSIVE lock reopen ──
   // Proves zero `SQLITE_BUSY`, zero leaked DB connections, and clean shell lifecycle across restarts.
@@ -460,29 +458,7 @@ fn main(world : World) -> Unit {
   }
   shell_native::stop()
   io_println(world, "[live_shell_smoke] PASS 5: 3 consecutive stop->start shell restarts + SQLite EXCLUSIVE reopen (0 SQLITE_BUSY)")
-  if !direct {
-    // A driver installed while a shell runs leaves that shell's databases to the Rust shell; the next shell opened
-    // keeps them for the driver, the same files read on.
-    let sh_a = match shell_native::open(rt, base_dir) { Ok(s) => s; Err(e) => panic("shell_native::open: " + e) }
-    sql_native::install()
-    let a = must_sql(store::open_account_db(sh_a, "acct-live"), "open under a shell opened before the driver")
-    must(!a.db.use_native, "a shell opened before the driver came handed its database to the driver")
-    a.db.close()
-    shell_native::stop()
-    let sh_b = match shell_native::open(rt, base_dir) { Ok(s) => s; Err(e) => panic("shell_native::open: " + e) }
-    let b = must_sql(store::open_account_db(sh_b, "acct-live"), "open under a shell opened after the driver")
-    must(b.db.use_native, "a shell opened after the driver came asked the Rust shell")
-    match must_sql(store::get_workspace_pref(b.db, "ws-live", "restart-round-3"), "read the Rust shell's write on the driver") {
-      Some(v) => must(v == "{\"ok\":3}", "the Rust shell's write read back as " + v)
-      None => panic("the Rust shell's write is missing on the driver")
-    }
-    b.db.close()
-    shell_native::stop()
-    must(sql_native::open_count() == 0, "the driver's databases left open after stop")
-    sql_native::uninstall()
-    io_println(world, "[live_shell_smoke] PASS 5b: a driver installed mid-run leaves the running shell on Rust; the next shell is the driver's, its files read on")
-  }
-  if direct && sql_native::open_count() != 0 {
+  if sql_native::open_count() != 0 {
     panic("the shell stopped with " + sql_native::open_count().to_string() + " databases left open")
   }
   io_println(world, "[live_shell_smoke] ALL 6 LIVE RUST SHELL CHECKS PASSED")
@@ -505,11 +481,26 @@ fn shell_ran(sh : shell::Shell) -> Int64 {
 }
 
 // ── Test 6: typed statements, rows read where they stand, budgets and what is measured ──
-fn direct_checks(world : World, sh : shell::Shell, direct : Bool) -> Unit {
+fn direct_checks(world : World, sh : shell::Shell) -> Unit {
   let before = sql::statements(sh).calls
   let h = must_sql(store::open_account_db(sh, "acct-typed"), "open_account_db typed")
   let db = h.db
-  must(db.use_native == direct, "the account database opened " + (if db.use_native { "direct" } else { "on the shell" }))
+  must(db.use_native, "the account database did not open on the native driver")
+  let waiting = ptr_alloc(8L)
+  ptr_write_i64(waiting, 0L, 1L)
+  shell_native::set_waiting(waiting)
+  let work = "WITH RECURSIVE t(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM t WHERE n<10000) SELECT max(n) FROM t"
+  match db.all_within(sql::budget(give_way=true), work) {
+    sql::Within::Out(p) => must(base_codec::json_get(p, "by") is Some(base_codec::Json::Str("yield")), "waiting word did not cause yield")
+    _ => panic("a statement ran while the app was waiting")
+  }
+  ptr_write_i64(waiting, 0L, 0L)
+  match db.all_within(sql::budget(give_way=true), work) {
+    sql::Within::Done(rows) => must(sql::col_int(rows[0], 0) == 10000, "query after yield")
+    _ => panic("the statement still yielded after the queue drained")
+  }
+  shell_native::set_waiting(ptr_null())
+  ptr_free(waiting)
   let _ = must_sql(db.exec("CREATE TABLE IF NOT EXISTS typed6 (k TEXT PRIMARY KEY, n INTEGER, r REAL, b BLOB)"), "create typed6")
   let blob = Bytes::new(2)
   blob[1] = 200 as Byte
@@ -552,8 +543,8 @@ fn direct_checks(world : World, sh : shell::Shell, direct : Bool) -> Unit {
   }
   let m = base_codec::json_stringify(must_sql(sql::meter(sh, take=true), "sql::meter"))
   must(m.contains("INSERT INTO typed6 VALUES (?+)") || m.contains("INSERT INTO typed6 VALUES"), "the meter has the insert: " + m.slice(0, if m.length() < 400 { m.length() } else { 400 }))
-  if direct { must(shell_ran(sh) == 0L, "the Rust shell ran " + shell_ran(sh).to_string() + " statements") }
   db.close()
   let _ = must_sql(sql::delete_db(sh, "acct-typed"), "delete_db typed")
-  io_println(world, "[live_shell_smoke] PASS 6: run_typed / query_each / within_step / all_within / meter / turn_top / total (" + grew.to_string() + " statements" + (if direct { ", 0 asked of the Rust shell)" } else { ")" }))
+  must(shell_ran(sh) == 0L, "the Rust shell ran SQL statements")
+  io_println(world, "[live_shell_smoke] PASS 6: run_typed / query_each / within_step / all_within / meter / turn_top / total (" + grew.to_string() + " statements, 0 ran in the Rust shell)")
 }
