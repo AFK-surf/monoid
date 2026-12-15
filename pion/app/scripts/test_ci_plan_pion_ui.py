@@ -369,6 +369,7 @@ class PlanPionUiTest(unittest.TestCase):
             self.assertEqual(plan_paths([p]), {k: (k == "ui_check") for k in ALL_KEYS}, msg=p)
 
         for p in (
+            "pion/app/scripts/ci_run_replay_motion.sh",
             "pion/app/scripts/ui-motion-weights.json",
             "pion/app/scripts/pages-motion-weights.json",
             "pion/app/scripts/replay-motion-weights.json",

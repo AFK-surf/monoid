@@ -233,6 +233,7 @@ def _is_win_specific(p: str) -> bool:
 def _is_ui_suites_pr_direct(p: str) -> bool:
     return (
         p in (
+            "pion/app/scripts/ci_run_replay_motion.sh",
             "pion/app/scripts/ui-motion-weights.json",
             "pion/app/scripts/pages-motion-weights.json",
             "pion/app/scripts/replay-motion-weights.json",
@@ -438,6 +439,7 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/check-zero-hermes.sh": ("ui_check", "host"),
     "pion/app/scripts/ci-upgrade-preflight.sh": ("ui_check",),
     "pion/app/scripts/ci_mq_artifact.py": ("ui_check", "web_build", "host", "host_win"),
+    "pion/app/scripts/ci_run_replay_motion.sh": ("ui_check", "ui_suites"),
     "pion/app/scripts/core-init-sym.sh": ("ui_check", "web_build", "host", "host_win"),
     "pion/app/scripts/core.sh": ("ui_check",),
     "pion/app/scripts/env.sh": ("ui_check", "web_build", "host", "host_win"),
