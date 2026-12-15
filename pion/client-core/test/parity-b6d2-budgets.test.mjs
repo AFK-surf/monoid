@@ -731,7 +731,8 @@ test("cold chat and sub-chat pages batch moved links and read archived records o
         const rs = db.all(query, args);
         for (const r of rs) for (const v of r) if (archivedBodies.has(v)) archivedRead++;
         if (/\b(?:FROM|JOIN) moved\b/i.test(query)) moveReads++;
-        if (/^WITH RECURSIVE opened_path/i.test(query)) batches++;
+        // (where the opened chats are now: `moved` walked for them, or read whole once and held while it stands)
+        if (/^WITH RECURSIVE opened_path/i.test(query) || /^SELECT station, session, there_station FROM moved WHERE station >= ''/i.test(query)) batches++;
         if (/json_each\(\?1\) AS k CROSS JOIN chat/i.test(query)) childQueries++;
         return rs;
       },

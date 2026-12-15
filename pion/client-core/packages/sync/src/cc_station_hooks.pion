@@ -444,13 +444,13 @@ fn ClientCore::wire_station_hooks(
   events.count_read = Some(fn(st : String) -> views::CountRead { self.rows_memo.count_read(st, !self.db.indexes_later.contains("chat_tag_row")) })
   events.rd.held = self.overview_readings
   events.rd.on_changed = fn(st : String) -> Unit { self.overview_readings_changed(st) }
-  events.on_opened_rows_committed = fn(st : String, rows : Array[RowTold], before_gen : Int64, after_gen : Int64, archived_touched : Bool, span : (Int64, Int64)) -> Unit {
+  events.on_opened_rows_committed = fn(st : String, rows : Array[RowTold], before_gen : Int64, after_gen : Int64, archived : ArchivedTold, span : (Int64, Int64)) -> Unit {
     // Apply the whole batch before a move or outbox callback can read the list again.
     self.rows_memo.count_commit(Some(span))
     for row in rows {
       self.rows_memo.row_told(st, row.id, row.before, row.after, counts=row.counts)
     }
-    self.opened_chats_committed(st, rows, before_gen, after_gen, archived_touched, span)
+    self.opened_chats_committed(st, rows, before_gen, after_gen, archived, span)
   }
   events.on_rows_untracked = fn(st : String, span : Option[(Int64, Int64)], named : Option[Array[RowTold]]) -> Unit {
     self.rows_memo.count_commit(span)

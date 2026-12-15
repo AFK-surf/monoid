@@ -317,13 +317,33 @@ fn StationEvents::old_columns(self : StationEvents) -> views::CountRead {
 fn StationEvents::note_chat_put(self : StationEvents, put : ChatPut) -> Unit {
   self.rows_told_chat_writes += put.chat_writes.to_int64()
   if put.archived && (put.changed || put.chat_writes > 0) {
-    self.rows_told_archived_touched = true
+    self.rows_told_archived.touched = true
+    self.note_archived_key(put.id)
+    self.note_archived_session(put.before)
+    self.note_archived_session(Some(put.after))
     let (pc, tc) = views::archive_filter_delta(put.before, Some(put.after))
     if pc { self.rows_told_archived_projects = true }
     if tc { self.rows_told_archived_tags = true }
   }
   if put.changed && !put.archived {
     self.tell_row(put.id, put.before, Some(put.after), put.counts)
+  }
+}
+
+/// An archived row's key (its id or session) this burst wrote.
+fn StationEvents::note_archived_key(self : StationEvents, key : String) -> Unit {
+  if key.length() > 0 {
+    self.rows_told_archived.keys.push(key)
+  }
+}
+
+fn StationEvents::note_archived_session(self : StationEvents, doc : Option[base_codec::Json]) -> Unit {
+  match doc {
+    Some(d) => match base_codec::json_get(d, "session") {
+      Some(base_codec::Json::Str(s)) => self.note_archived_key(s)
+      _ => ()
+    }
+    None => ()
   }
 }
 
@@ -362,12 +382,12 @@ fn StationEvents::clear_row_callbacks(self : StationEvents) -> Unit {
   self.on_rows_changed = fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit { }
   self.on_rows_untracked = fn(_st : String, _span : Option[(Int64, Int64)], _named : Option[Array[RowTold]]) -> Unit { }
   self.on_rows_archived = fn(_st : String, _proj : Bool, _tags : Bool) -> Unit { }
-  self.on_opened_rows_committed = fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : Bool, _span : (Int64, Int64)) -> Unit { }
+  self.on_opened_rows_committed = fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : ArchivedTold, _span : (Int64, Int64)) -> Unit { }
   self.count_read = None
   self.rows_told_counts = None
   self.chat_gen_of = None
   self.rows_told_untracked = 0
-  self.rows_told_archived_touched = false
+  self.rows_told_archived.clear()
   self.rows_told_archived_projects = false
   self.rows_told_archived_tags = false
   self.rows_told_db_gen = -1L
@@ -381,7 +401,7 @@ fn StationEvents::rows_told_clear(self : StationEvents) -> Unit {
   self.rows_told.clear()
   self.rows_told_at.clear()
   self.rows_told_untracked = 0
-  self.rows_told_archived_touched = false
+  self.rows_told_archived.clear()
   self.rows_told_archived_projects = false
   self.rows_told_archived_tags = false
   self.rows_told_chat_writes = 0L
@@ -445,7 +465,8 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   let gen_before = self.rows_told_chat_gen
   let untracked_level = self.rows_told_untracked
   let untracked = untracked_level > 0
-  let archived_touched = self.rows_told_archived_touched
+  let archived = self.rows_told_archived.taken()
+  let archived_touched = archived.touched
   let archived_projects = self.rows_told_archived_projects
   let archived_tags = self.rows_told_archived_tags
   let tracked_writes = self.rows_told_chat_writes
@@ -466,7 +487,7 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
     let named = if known && untracked_level == 1 && !archived_touched { Some(rows) } else { None }
     (self.on_rows_untracked)(self.station, if known { Some(span) } else { None }, named)
   } else if known && observed_writes > 0L {
-    (self.on_opened_rows_committed)(self.station, rows, gen_before, gen_after, archived_touched, span)
+    (self.on_opened_rows_committed)(self.station, rows, gen_before, gen_after, archived, span)
   }
   if rows.length() > 0 {
     let cb = self.on_rows_changed
@@ -475,6 +496,27 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   if !bad_writes && archived_touched {
     (self.on_rows_archived)(self.station, archived_projects, archived_tags)
   }
+}
+
+/// What a burst wrote of its station's archived rows, as committed: whether any (`touched`), the ids and sessions
+/// of those it wrote (`keys`), and `all` where it wrote some it could not name (none held of the station stands).
+pub struct ArchivedTold {
+  mut touched : Bool
+  keys : Array[String]
+  mut all : Bool
+}
+
+/// What was told, handed on; none held here after.
+fn ArchivedTold::taken(self : ArchivedTold) -> ArchivedTold {
+  let out = ArchivedTold::{ touched: self.touched, keys: self.keys.copy(), all: self.all }
+  self.clear()
+  out
+}
+
+fn ArchivedTold::clear(self : ArchivedTold) -> Unit {
+  self.touched = false
+  self.keys.clear()
+  self.all = false
 }
 
 /// This commit travels with its frame (including through purge, partial drains and

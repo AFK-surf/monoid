@@ -1,11 +1,13 @@
-// A chat's `opened` (the chats its agent opened, for its bar's list of them), 1:1 with `client/core-ts/src/views/views.ts`
-// `#opened`, `#openedEntries` and `#openedAt` as `#chat` and `#agentChat` read them: of its row (else its archived
-// row), each one where it is now (`moved`, any number of hops), its chat found with the others' at once
-// (`store::chat_named_many`, archived ones by their columns alone), on a station this account may read; its station's
-// name and mark of its workspace's stations where that workspace may be read; shown as `present`'s `opened_item` says
-// and in `opened_ordered`'s order. Memoized by `(lang, brand, station, opened entries signature)` (LRU max 16) so
-// parent streaming updates and parent row edits leaving `opened` intact cost zero SQLite queries and preserve the exact
-// `opened` array reference.
+// A chat's `opened` (the chats its agent opened, for its bar's list of them), 1:1 with
+// `client/core-ts/src/views/views.ts` `#opened`, `#openedEntries` and `#openedAt` as `#chat` and `#agentChat` read
+// them: of its row (else its archived row), each one where it is now (`moved`, any number of hops, of what
+// `cc_moved_cached.pion` holds), its chat found with the others' at once (`store::chat_named_many`, archived ones by
+// their columns alone), on a station this account may read; its station's name and mark of its workspace's stations
+// where that workspace may be read; shown as `present`'s `opened_item` says and in `opened_ordered`'s order. Memoized
+// by `(lang, brand, station, opened entries signature)` (LRU max 16) so parent streaming updates and parent row edits
+// leaving `opened` intact cost zero SQLite queries and preserve the exact `opened` array reference; a sub-chat's title
+// or `led` changed in place in the parent's row costs none either, and chats appended or written (an archived one too)
+// read those alone.
 
 let OPENED_KEPT_MAX : Int = 16
 
@@ -110,14 +112,16 @@ fn opened_raw_prefix_of(raw : Array[base_codec::Json]) -> Array[(String, Option[
   out
 }
 
-fn opened_is_prefix(prev : Array[(String, Option[String], String, Bool)], raw : Array[base_codec::Json]) -> Bool {
-  if raw.length() <= prev.length() {
+/// Whether a parent's `opened` may be made of what is kept for `prev`: every chat it named still in its place (its
+/// station and session the same), its title and `led` changed in place or not, more appended after or not.
+fn opened_can_incremental_update(prev : Array[(String, Option[String], String, Bool)], raw : Array[base_codec::Json]) -> Bool {
+  if raw.length() < prev.length() {
     return false
   }
   for i in 0..<prev.length() {
     let cur = opened_raw_sig(raw[i])
     let old = prev[i]
-    if cur.0 != old.0 || cur.1 != old.1 || cur.2 != old.2 || cur.3 != old.3 {
+    if cur.0 != old.0 || cur.1 != old.1 {
       return false
     }
   }
@@ -285,27 +289,33 @@ fn ClientCore::opened_meta_over_unread(self : ClientCore, st : String, c : store
   }
 }
 
-/// Advance `opened_kept` entries and `page.draw.opened_chat_gen` across a tracked, unarchived `StationEvents`
-/// chat-row commit: unaffected entries stay a 0-SQL hit, and entries whose sub-chats were updated mark only the
-/// touched target keys dirty so the next read patches only those M sub-chats instead of rebuilding all N; the fills
-/// `opened_meta` holds to be written carried over it as these rows leave them standing.
+/// Advance `opened_kept` entries and `page.draw.opened_chat_gen` across a tracked `StationEvents` chat-row commit:
+/// entries of no target on `station` stay a 0-SQL hit, and those whose sub-chats were written (told rows, or archived
+/// rows by their ids and sessions) mark only those target keys dirty, so the next read patches only those M sub-chats
+/// instead of rebuilding all N; the fills `opened_meta` holds to be written carried over it as these rows leave them
+/// standing. Archived rows the burst could not name (`archived.all`) hold nothing of this station's.
 fn ClientCore::opened_chats_committed(
   self : ClientCore,
   station : String,
   rows : Array[RowTold],
   gen_before : Int64,
   gen_after : Int64,
-  archived_touched : Bool,
+  archived : ArchivedTold,
   span : (Int64, Int64),
 ) -> Unit {
-  if archived_touched {
-    // (an archived row's write is not told: none held of this station is carried over it)
-    self.opened_meta.advance_over_chat_writes(self.db, station, Map::new(), span.0, span.1, drop_station_all=true)
-    return
-  }
+  let archived_all = archived.touched && archived.all
   let touched_keys = opened_touched_keys(rows)
+  if archived.touched && !archived_all {
+    for k in archived.keys {
+      touched_keys.set(k, true)
+    }
+  }
   // (`chat_opened_named`'s fills held of `chat` as `span` began: carried where these rows name none of them)
-  self.opened_meta.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1)
+  if archived_all {
+    self.opened_meta.advance_over_chat_writes(self.db, station, Map::new(), span.0, span.1, drop_station_all=true)
+  } else {
+    self.opened_meta.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1)
+  }
   let prefix = station + "\u{1}"
   for okey in self.opened_kept.entries.keys() {
     let entry = match self.opened_kept.entries.get(okey) { Some(e) => e; None => continue }
@@ -313,6 +323,10 @@ fn ClientCore::opened_chats_committed(
       continue
     }
     if entry.dep_stations.contains(station) {
+      // (archived rows not named: made again as it is next read)
+      if archived_all {
+        continue
+      }
       for hit in opened_touched_target_keys(entry.dep_targets, prefix, touched_keys) {
         entry.dirty_targets.set(hit, true)
       }
@@ -325,12 +339,25 @@ fn ClientCore::opened_chats_committed(
     if page.draw.opened_chat_gen != gen_before {
       continue
     }
-    let hits = opened_touched_target_keys(page.draw.opened, prefix, touched_keys)
-    if hits.length() > 0 {
-      for hit in hits {
-        page.draw.opened.remove(hit)
+    if archived_all {
+      let mut of_station = false
+      for k in page.draw.opened.keys() {
+        if k.starts_with(prefix) {
+          of_station = true
+          break
+        }
       }
-      touched_pages.set(pkey, true)
+      if of_station {
+        continue
+      }
+    } else {
+      let hits = opened_touched_target_keys(page.draw.opened, prefix, touched_keys)
+      if hits.length() > 0 {
+        for hit in hits {
+          page.draw.opened.remove(hit)
+        }
+        touched_pages.set(pkey, true)
+      }
     }
     page.draw.opened_chat_gen = gen_after
   }
@@ -583,9 +610,24 @@ fn ClientCore::chat_opened_cached(
     None => if parent_key.length() > 0 {
       match self.opened_kept.by_parent.get(parent_key) {
         Some(prev_key) if prev_key != key => match self.opened_kept.entries.get(prev_key) {
-          Some(entry) if self.opened_entry_valid(entry, cur_chat_gen, cur_moved_gen, cur_ws_gen) && opened_is_prefix(entry.raw_prefix, raw) => {
-            // Append fast-path (e.g. 400 -> 401 sub-chats): query SQLite only for the newly appended tail (plus any
-            // dirty targets) and reuse all N prior shaped items + ranks in O(N) bucket reassembly.
+          Some(entry) if self.opened_entry_valid(entry, cur_chat_gen, cur_moved_gen, cur_ws_gen) && opened_can_incremental_update(entry.raw_prefix, raw) => {
+            // Incremental path (a title or `led` changed in place, 400 -> 401 sub-chats appended, or both): query
+            // SQLite only for the appended tail and dirty targets, re-project only the items whose entry changed, and
+            // reuse the other prior shaped items + ranks in O(N) bucket reassembly.
+            // (the chats whose title or `led` changed in place, by their place among those asked)
+            let meta_changed : Array[Int] = []
+            let mut asked_at = 0
+            for i in 0..<entry.raw_prefix.length() {
+              let old = entry.raw_prefix[i]
+              let cur = opened_raw_sig(raw[i])
+              if old.1.is_none() { continue }
+              if cur.2 != old.2 || cur.3 != old.3 {
+                meta_changed.push(asked_at)
+                let (_, at, session) = entry.asked[asked_at]
+                entry.asked[asked_at] = (raw[i], at, session)
+              }
+              asked_at += 1
+            }
             let query_pairs : Array[(String, String)] = []
             let query_seen : Map[String, Bool] = Map::new()
             let dirty_indices : Array[Int] = []
@@ -625,13 +667,7 @@ fn ClientCore::chat_opened_cached(
               let moved = if tail_origins.length() == 0 {
                 Map::new()
               } else {
-                match store::moved_stations_for(self.db, tail_origins) {
-                  sql::SqlResult::Ok(v) => v
-                  sql::SqlResult::Err(_) => {
-                    patch_failed[0] = true
-                    Map::new()
-                  }
-                }
+                self.moved_stations_cached(tail_origins, failed=Some(patch_failed))
               }
               if patch_failed[0] {
                 return (entry.items, entry.items_json)
@@ -742,6 +778,23 @@ fn ClientCore::chat_opened_cached(
                 entry.items_by_idx[idx] = shaped
                 entry.ranks_by_idx[idx] = rank
               }
+              // (an item whose title or `led` alone changed: made again of its target and place held, no statement)
+              let dirty_at : Map[Int, Bool] = Map::new()
+              for idx in dirty_indices {
+                dirty_at.set(idx, true)
+              }
+              for idx in meta_changed {
+                if dirty_at.contains(idx) { continue }
+                let (o, at, session) = entry.asked[idx]
+                let hit = if self.can_read_station(at) { entry.dep_targets.get(at + "\u{1}" + session).unwrap_or(None) } else { None }
+                let raw_item = present::opened_item(o, at, session, opened_found_of(hit), entry.places.get(at).unwrap_or(None), lang)
+                let (shaped, rank) = present::opened_shaped(raw_item)
+                entry.items_by_idx[idx] = shaped
+                entry.ranks_by_idx[idx] = rank
+              }
+              for i in 0..<entry.raw_prefix.length() {
+                entry.raw_prefix[i] = opened_raw_sig(raw[i])
+              }
               for item in resolved_tail {
                 let (o, at, session) = item
                 let tk = at + "\u{1}" + session
@@ -760,9 +813,13 @@ fn ClientCore::chat_opened_cached(
               entry.dirty_targets.clear()
               let ordered = present::opened_ordered_ranked(entry.items_by_idx, entry.ranks_by_idx)
               let j = base_codec::json_arr(ordered)
-              entry.items = ordered
-              entry.items_json = j
-              (ordered, j)
+              if protocol::json_equal(entry.items_json, j) {
+                (entry.items, entry.items_json)
+              } else {
+                entry.items = ordered
+                entry.items_json = j
+                (ordered, j)
+              }
             })
             if !patch_failed[0] {
               let old_id = entry.id
@@ -901,10 +958,7 @@ pub fn ClientCore::chat_opened_stations(self : ClientCore, station : String, row
     }
     origins.push((named, session))
   }
-  let moved = match store::moved_stations_for(self.db, origins) {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(_) => Map::new()
-  }
+  let moved = self.moved_stations_cached(origins)
   for origin in origins {
     out.push(moved.get(origin.0 + "\u{1}" + origin.1).unwrap_or(origin.0))
   }
@@ -952,16 +1006,7 @@ pub fn ClientCore::chat_opened_entries(
     asked.push((o, named, session))
     origins.push((named, session))
   }
-  let moved = match store::moved_stations_for(self.db, origins) {
-    sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(_) => {
-      match failed_opt {
-        Some(f) => f[0] = true
-        None => ()
-      }
-      Map::new()
-    }
-  }
+  let moved = self.moved_stations_cached(origins, failed=failed_opt)
   let targets : Array[(String, String)] = []
   let auth_seen : Map[String, Bool] = Map::new()
   for i in 0..<asked.length() {

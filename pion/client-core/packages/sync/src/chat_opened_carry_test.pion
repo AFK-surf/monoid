@@ -116,7 +116,7 @@ test "chat_opened_carry: an archived row written or rows not told let go of the 
   let g0 = core.db.table_generation("chat")
   om_run(core.db, "INSERT INTO chat (station, id, archived, ord, session, json) VALUES ('ws/a', 'old-1', 1, 1, 'old-1', '{\"id\":\"old-1\"}')")
   let g1 = core.db.table_generation("chat")
-  (core.events.on_opened_rows_committed)("ws/a", [], g0, g1, true, (g0, g1))
+  (core.events.on_opened_rows_committed)("ws/a", [], g0, g1, ArchivedTold::{ touched: true, keys: [], all: true }, (g0, g1))
   core.flush_all_md_stores()
   om_must(core.opened_meta.written == b_none && core.opened_meta.dropped == held - b_none, "archived: b's kept alone: " + core.opened_meta.written.to_string())
   om_must(oc_kept(core.db, "ws/a") == 0 && oc_kept(core.db, "ws/b") == b_none, "a's none")

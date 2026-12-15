@@ -220,6 +220,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   let renames_waiting = self.ws_renames.clear()
   self.overview_cache.clear_entries()
   self.opened_kept.clear()
+  self.moved_cache.clear()
   self.opened_meta.clear()
   self.sync.reset_admitted_cred_epoch()
   self.outbox.clear()
