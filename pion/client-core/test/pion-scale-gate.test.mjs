@@ -184,6 +184,34 @@ test("wasmSql external writes invalidate warm hot-table row_caches and list_cach
   }
 });
 
+test("shallow-cloned nodeSql wrapper shares extState dirty flag across external writes", async () => {
+  const sql = nodeSql(path.join(dir, "shallow-clone-extstate.sqlite"));
+  const wrapped = { ...sql, all: (q, p) => sql.all(q, p) };
+  const pion = new Pion(bin);
+  const workspace = "ws-clone";
+  const station = "ws-clone/maple";
+  const email = "lin@example.com";
+  try {
+    await pion.call(wrapped, "budget.open", { workspace, station, email, sub: "s1", openAccount: true });
+    sql.run("INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)", [
+      workspace, JSON.stringify({ id: workspace, name: "Clone-V1", role: "owner", stations: [{ id: "maple", name: "Maple-V1", online: true }] }),
+    ]);
+    const list1 = (await pion.call(wrapped, "core.wire", { msg: { id: 914, call: "workspaces.list", params: {} } })).ok.ok.workspaces;
+    assert.equal(list1.find((w) => w.id === workspace)?.doc?.name, "Clone-V1");
+
+    // Mutate via original `sql` handle while reading through shallow-cloned `wrapped` handle.
+    sql.run("UPDATE workspace SET json=? WHERE id=?", [
+      JSON.stringify({ id: workspace, name: "Clone-V2", role: "owner", stations: [{ id: "maple", name: "Maple-V2", online: true }] }),
+      workspace,
+    ]);
+    const list2 = (await pion.call(wrapped, "core.wire", { msg: { id: 915, call: "workspaces.list", params: {} } })).ok.ok.workspaces;
+    assert.equal(list2.find((w) => w.id === workspace)?.doc?.name, "Clone-V2");
+  } finally {
+    await pion.finished();
+    sql.close();
+  }
+});
+
 test("the Pion core's count statements stay flat at 200 and 2,000 chats in the same 64 buckets", async () => {
   const sql = wasmSql("");
   const pion = new Pion(bin);

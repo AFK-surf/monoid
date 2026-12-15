@@ -66,6 +66,7 @@ on:
       - "client/json.ts"
       - "client/whitespace.ts"
       - "client/i18n/**"
+      - "client/math/font.json"
       - "shared/**"
       - ".github/workflows/pion-ui.yml"
       - ".github/win-warm.py"
@@ -3701,6 +3702,7 @@ jobs:
             pion/app/packages
             pion/app/scripts
             client/i18n
+            client/math
             shared
             pion/ui/packages/sf_assets_data
             # (the deadline the test step runs under on main and dispatch)
@@ -3968,10 +3970,11 @@ jobs:
             ) > "$RUNNER_TEMP/core_gate_budgets.log" 2>&1 &
             PID_BUDGETS=$!
             RC_NATIVE_SUITES=0
-            node --test \
+            PION_CORE_GATE_BIN="$RUNNER_TEMP/core_gate" node --test \
               --test-reporter=spec --test-reporter-destination=stdout \
               --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/native.tap" \
-              pion/client-core/test/core-alloc-gate.test.mjs || RC_NATIVE_SUITES=$?
+              pion/client-core/test/core-alloc-gate.test.mjs \
+              pion/client-core/test/math-drawing.test.mjs || RC_NATIVE_SUITES=$?
             wait "$PID_PERF" || { RC_NATIVE_SUITES=$?; echo "core_gate perf failed"; }
             wait "$PID_BUDGETS" || { RC_NATIVE_SUITES=$?; echo "core_gate budgets failed"; }
             cat "$RUNNER_TEMP/core_gate_perf.log" "$RUNNER_TEMP/core_gate_budgets.log"

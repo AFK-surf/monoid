@@ -602,8 +602,10 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             if p.startswith(APP_RECORDINGS):
                 # (the app's recordings, which `sfreplay-audit` replays through both cores in the contract job)
                 out["client_core_contract"] = True
+        elif p == "client/math/font.json":
+            out["client_core_test"] = True
         elif p.startswith(CORE_TEST_INPUTS):
-            # (`core_gate`: the gates' own driver, run by pion-client-core-test (`perf`) and the contract job
+            # (`core_gate`: the gates' own driver, run by pion-client-core-test (`perf`, `budgets`, `math.drawing`) and the contract job
             # (`sfreplay-rpc`, `view-work`, `pc-scale`) and the scale gate, linked by no app)
             out["client_core_test"] = True
             out["client_core_contract"] = True
