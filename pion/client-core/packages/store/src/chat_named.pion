@@ -91,7 +91,8 @@ pub let OPENED_META_PENDING_MOST : Int = 1024
 
 struct OpenedMetaFill {
   db : sql::Sql
-  gen : Int64
+  // (`chat`'s generation it stands at: as read, or carried over a write that could not change what it names)
+  mut gen : Int64
   station : String
   req_id : String
   // (none: the target names no chat)
@@ -123,6 +124,42 @@ pub fn OpenedMetaPending::held(self : OpenedMetaPending) -> Int {
 pub fn OpenedMetaPending::clear(self : OpenedMetaPending) -> Unit {
   self.fills = []
   self.seen.clear()
+}
+
+/// `chat` of `db` written from `gen_before` to `gen_after` by writes whose rows are all known: those held as of
+/// `gen_before` that none of them could change are carried to `gen_after`, the rest left to be let go of by `flush`.
+/// `station` empty: only columns no target names were written (`unread`, `tone`), so all are carried. Else only that
+/// station's rows: another's are carried, and of its own those whose target and chat `touched_keys` (the rows' ids and
+/// their sessions before and after) do not name, none where `drop_station_all` (what was written is not known).
+/// Carried only where `chat` stands at `gen_after` now and moved from `gen_before` by these writes alone.
+pub fn OpenedMetaPending::advance_over_chat_writes(
+  self : OpenedMetaPending,
+  db : sql::Sql,
+  station : String,
+  touched_keys : Map[String, Bool],
+  gen_before : Int64,
+  gen_after : Int64,
+  drop_station_all : Bool = false,
+) -> Unit {
+  if self.fills.length() == 0 || gen_before < 0L || gen_after <= gen_before || db.table_generation("chat") != gen_after {
+    return
+  }
+  for f in self.fills {
+    if !physical_equal(f.db, db) || f.gen != gen_before {
+      continue
+    }
+    let carried = if station.length() == 0 || f.station != station {
+      true
+    } else if drop_station_all || touched_keys.contains(f.req_id) {
+      false
+    } else {
+      match f.named {
+        Some(n) => !touched_keys.contains(n.id)
+        None => true
+      }
+    }
+    if carried { f.gen = gen_after }
+  }
 }
 
 /// Writes those held of `db` read while `chat` stands as it does now, in one transaction (a `Burst`), those read
@@ -465,9 +502,17 @@ fn read_opened_named(
     }
     match pending.seen.get(k) {
       // (held of the links, its record not, and read whole now: held whole)
-      Some(i) => match (pending.fills[i].named, named) {
-        (Some(was), Some(n)) if was.json.is_none() && n.json.is_some() => pending.fills[i] = OpenedMetaFill::{ db, gen, station, req_id, named }
-        _ => ()
+      Some(i) => {
+        let was = pending.fills[i]
+        if !physical_equal(was.db, db) || was.gen != gen {
+          // (held of a `chat` written since, or of another database: what is read now takes its place)
+          pending.fills[i] = OpenedMetaFill::{ db, gen, station, req_id, named }
+        } else {
+          match (was.named, named) {
+            (Some(w), Some(n)) if w.json.is_none() && n.json.is_some() => pending.fills[i] = OpenedMetaFill::{ db, gen, station, req_id, named }
+            _ => ()
+          }
+        }
       }
       None => if pending.fills.length() < OPENED_META_PENDING_MOST {
         pending.seen.set(k, pending.fills.length())

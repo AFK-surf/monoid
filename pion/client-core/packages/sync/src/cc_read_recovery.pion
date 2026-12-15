@@ -563,9 +563,10 @@ pub fn ClientCore::read_thread_reconciled(
         if from_attend || is_bound {
           return sql::SqlResult::Ok(())
         }
-        match store::update_thread_read(self.db, st, thread, read_seq, unread_count) {
+        match store::update_thread_read_detailed(self.db, st, thread, read_seq, unread_count) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok((eff_read, eff_unread, _)) => {
+          sql::SqlResult::Ok(((eff_read, eff_unread, _), cleared)) => {
+            self.opened_meta_over_unread(st, cleared)
             self.mark_thread_rows_dirty(st, thread)
             self.outbox.tell(CoreEvent::ThreadReadChanged(st, thread, eff_read, eff_unread))
             return sql::SqlResult::Ok(())
@@ -580,9 +581,12 @@ pub fn ClientCore::read_thread_reconciled(
   let tr = match tr_opt {
     Some(t) => t
     None => {
-      let (eff_read, eff_unread, _) = match store::update_thread_read(self.db, st, thread, read_seq, unread_count) {
+      let (eff_read, eff_unread, _) = match store::update_thread_read_detailed(self.db, st, thread, read_seq, unread_count) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(pair) => pair
+        sql::SqlResult::Ok((pair, cleared)) => {
+          self.opened_meta_over_unread(st, cleared)
+          pair
+        }
       }
       self.viewer_marks.set_read(st, thread, eff_read)
       self.mark_thread_rows_dirty(st, thread)
@@ -853,8 +857,9 @@ fn ClientCore::pump_read_thread_k(
           // Atomically reconcile monotonic `thread.read`/`thread.unread`, boolean `chat.unread` (`0/1` per `last.seq`),
           // and monotonic `shared_mark` in a single `Burst` tx (`store::update_thread_read`, `R5 P1-1/P1-2/P2-1`),
           // verifying `SqlResult::Ok` BEFORE advancing `confirmed_reads` or settling waiters.
-          match store::update_thread_read(self.db, st, thread, target_conf, 0) {
-            sql::SqlResult::Ok((eff_read, eff_unread, needs_summary)) => {
+          match store::update_thread_read_detailed(self.db, st, thread, target_conf, 0) {
+            sql::SqlResult::Ok(((eff_read, eff_unread, needs_summary), cleared)) => {
+              self.opened_meta_over_unread(st, cleared)
               if needs_summary { self.schedule_read_summary(st, thread, my_gen) }
               let conf_now = if eff_read > target_conf { eff_read } else { target_conf }
               self.read_recovery.confirmed_reads.set(mk, conf_now)

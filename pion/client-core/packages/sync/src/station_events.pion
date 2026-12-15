@@ -684,7 +684,7 @@ pub struct StationEvents {
   mut on_overview_written : (String, Array[String], Array[base_codec::Json]) -> Unit
   // the chat rows a burst changed, each before and after, once committed (`data.onChats`; `notices.ts` hears them)
   mut on_rows_changed : (String, Array[RowTold], Bool) -> Unit
-  mut on_rows_untracked : (String, Option[(Int64, Int64)]) -> Unit
+  mut on_rows_untracked : (String, Option[(Int64, Int64)], Option[Array[RowTold]]) -> Unit
   mut on_rows_archived : (String, Bool, Bool) -> Unit
   mut on_opened_rows_committed : (String, Array[RowTold], Int64, Int64, Bool, (Int64, Int64)) -> Unit
   mut count_read : Option[(String) -> views::CountRead]
@@ -693,7 +693,7 @@ pub struct StationEvents {
   rows_told : Array[RowTold]
   // where each row is among them, by its id
   rows_told_at : Map[String, Int]
-  mut rows_told_untracked : Bool
+  mut rows_told_untracked : Int
   mut rows_told_archived_touched : Bool
   mut rows_told_archived_projects : Bool
   mut rows_told_archived_tags : Bool
@@ -878,7 +878,7 @@ pub fn StationEvents::new(
     on_memory_event: fn(_n : String, _d : base_codec::Json) -> Unit {},
     on_overview_written: fn(_st : String, _cols : Array[String], _updates : Array[base_codec::Json]) -> Unit {},
     on_rows_changed: fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit {},
-    on_rows_untracked: fn(_st : String, _span : Option[(Int64, Int64)]) -> Unit {},
+    on_rows_untracked: fn(_st : String, _span : Option[(Int64, Int64)], _named : Option[Array[RowTold]]) -> Unit {},
     on_rows_archived: fn(_st : String, _proj : Bool, _tags : Bool) -> Unit {},
     on_opened_rows_committed: fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : Bool, _span : (Int64, Int64)) -> Unit {},
     count_read: None,
@@ -886,7 +886,7 @@ pub fn StationEvents::new(
     chat_gen_of: None,
     rows_told: [],
     rows_told_at: Map::new(),
-    rows_told_untracked: false,
+    rows_told_untracked: 0,
     rows_told_archived_touched: false,
     rows_told_archived_projects: false,
     rows_told_archived_tags: false,

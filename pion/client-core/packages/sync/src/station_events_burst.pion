@@ -327,9 +327,17 @@ fn StationEvents::note_chat_put(self : StationEvents, put : ChatPut) -> Unit {
   }
 }
 
+// `rows_told_untracked`: 0 every write of `chat` told; 1 the others changed only rows' `unread` and `tone`; 2 any else.
 fn StationEvents::note_untracked_chat_write(self : StationEvents, writes : Int64) -> Unit {
   self.rows_told_chat_writes += writes
-  self.rows_told_untracked = true
+  self.rows_told_untracked = 2
+}
+
+/// A thread's rows' unread cleared in the burst (`store::clear_thread_chat_unread_split`), its rows not told: every
+/// statement counted, so the span stays known; one that took an older record's own `unread` out changed its record.
+fn StationEvents::note_unread_cleared(self : StationEvents, c : store::ChatUnreadCleared) -> Unit {
+  self.rows_told_chat_writes += c.writes
+  self.rows_told_untracked = if c.legacy > 0 { 2 } else if self.rows_told_untracked == 0 { 1 } else { self.rows_told_untracked }
 }
 
 /// `#tellChat`: a sidebar row changed, put with what this burst changed already (its first `before`, its last `after`).
@@ -352,13 +360,13 @@ fn StationEvents::tell_row(self : StationEvents, id : String, before : Option[ba
 
 fn StationEvents::clear_row_callbacks(self : StationEvents) -> Unit {
   self.on_rows_changed = fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit { }
-  self.on_rows_untracked = fn(_st : String, _span : Option[(Int64, Int64)]) -> Unit { }
+  self.on_rows_untracked = fn(_st : String, _span : Option[(Int64, Int64)], _named : Option[Array[RowTold]]) -> Unit { }
   self.on_rows_archived = fn(_st : String, _proj : Bool, _tags : Bool) -> Unit { }
   self.on_opened_rows_committed = fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : Bool, _span : (Int64, Int64)) -> Unit { }
   self.count_read = None
   self.rows_told_counts = None
   self.chat_gen_of = None
-  self.rows_told_untracked = false
+  self.rows_told_untracked = 0
   self.rows_told_archived_touched = false
   self.rows_told_archived_projects = false
   self.rows_told_archived_tags = false
@@ -372,7 +380,7 @@ fn StationEvents::rows_told_clear(self : StationEvents) -> Unit {
   self.rows_told_counts = None
   self.rows_told.clear()
   self.rows_told_at.clear()
-  self.rows_told_untracked = false
+  self.rows_told_untracked = 0
   self.rows_told_archived_touched = false
   self.rows_told_archived_projects = false
   self.rows_told_archived_tags = false
@@ -435,7 +443,8 @@ fn StationEvents::tell_rows_gone(self : StationEvents, b : sql::Burst, cond : St
 fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   let db_before = self.rows_told_db_gen
   let gen_before = self.rows_told_chat_gen
-  let untracked = self.rows_told_untracked
+  let untracked_level = self.rows_told_untracked
+  let untracked = untracked_level > 0
   let archived_touched = self.rows_told_archived_touched
   let archived_projects = self.rows_told_archived_projects
   let archived_tags = self.rows_told_archived_tags
@@ -454,7 +463,8 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   let known = gen_before >= 0L && observed_writes == tracked_writes && db_after - db_before == tracked_writes
   let bad_writes = untracked || (gen_before >= 0L && !known)
   if bad_writes {
-    (self.on_rows_untracked)(self.station, if known { Some(span) } else { None })
+    let named = if known && untracked_level == 1 && !archived_touched { Some(rows) } else { None }
+    (self.on_rows_untracked)(self.station, if known { Some(span) } else { None }, named)
   } else if known && observed_writes > 0L {
     (self.on_opened_rows_committed)(self.station, rows, gen_before, gen_after, archived_touched, span)
   }
@@ -1224,6 +1234,25 @@ fn StationEvents::put_summary_in_burst(
   sql::SqlResult::Ok(Some((key, running)))
 }
 
+/// `set_read_in_burst` in this stream's burst: the rows' unread it clears counted as its writes of `chat`
+/// (`note_unread_cleared`), so the burst's span stays known.
+fn StationEvents::set_read_in_burst(
+  self : StationEvents,
+  b : sql::Burst,
+  station : String,
+  thread : Int,
+  n : Int,
+  record_absent : Bool = false,
+) -> sql::SqlResult[Option[(Int, Int)]] {
+  match set_read_counted(b, station, thread, n, record_absent) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok((pos, c)) => {
+      self.note_unread_cleared(c)
+      sql::SqlResult::Ok(pos)
+    }
+  }
+}
+
 /// 1:1 with `SessionsThreadsStore.setRead` + `ChatsStore.readRows` (`sessions-threads.ts:524-540`, `chats.ts:581-591`).
 /// Never inserts a synthetic/zeroed `thread` row if none exists.
 fn set_read_in_burst(
@@ -1233,6 +1262,19 @@ fn set_read_in_burst(
   n : Int,
   record_absent : Bool = false,
 ) -> sql::SqlResult[Option[(Int, Int)]] {
+  match set_read_counted(b, station, thread, n, record_absent) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok((pos, _)) => sql::SqlResult::Ok(pos)
+  }
+}
+
+fn set_read_counted(
+  b : sql::Burst,
+  station : String,
+  thread : Int,
+  n : Int,
+  record_absent : Bool,
+) -> sql::SqlResult[(Option[(Int, Int)], store::ChatUnreadCleared)] {
   let mut result_pos : Option[(Int, Int)] = None
   match store::row_typed(b.db, "SELECT read, last FROM thread WHERE station = ? AND id = ?", [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], fn(r : sql::SqlRow) -> (Option[Int64], Option[Int64]) {
     (r.col_opt_int64(0), r.col_opt_int64(1))
@@ -1276,14 +1318,14 @@ fn set_read_in_burst(
       }
     }
   }
-  match store::clear_thread_chat_unread(b, station, thread, n) {
+  match store::clear_thread_chat_unread_split(b, station, thread, n) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(result_pos)
+    sql::SqlResult::Ok(c) => sql::SqlResult::Ok((result_pos, c))
   }
 }
 
 /// Update a boolean field (`hidden` or `muted`) on all `chat` rows of `(station, thread)`.
-/// Marks `rows_told_untracked = true` whenever any `chat` row is updated so active search caches fail closed.
+/// Marks `rows_told_untracked` (2) whenever any `chat` row is updated so active search caches fail closed.
 fn StationEvents::patch_chats_for_thread_bool_in_burst(
   self : StationEvents,
   b : sql::Burst,

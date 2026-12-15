@@ -726,7 +726,7 @@ pub fn ClientCore::commit_cloud_workspace(
       None => ()
     }
     if kept_goes {
-      match b.run(store::sql_pref_delete(), params=[base_codec::json_str(ws.id), base_codec::json_str("station_memberships")]) {
+      match store::delete_workspace_pref_in_burst(b, ws.id, "station_memberships") {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
