@@ -476,6 +476,65 @@ test("an account two workspaces share says to each only its own calls", async ()
   assert.deepEqual((d.prepare("SELECT DISTINCT scope FROM usage_cache_15m").all() as { scope: string }[]).map((r) => r.scope), ["wsC"]);
 });
 
+test("a note says from when its session's calls were only added: an earlier call lowers it, a later one writes nothing, any other change makes it whole", () => {
+  const d = db();
+  installUsageCache(d, 0);
+  const note = (s: string) => ({ ...(d.prepare("SELECT since_at, rev FROM usage_cache_dirty WHERE session = ?").get(s) as object | undefined) });
+  put(d, call({ id: "a", at: 5_000_000, session: "s" }));
+  assert.deepEqual(note("s"), { since_at: 5_000_000, rev: 1 });
+  // (a later call: the note as it was, not written again)
+  put(d, call({ id: "b", at: 6_000_000, session: "s" }));
+  assert.deepEqual(note("s"), { since_at: 5_000_000, rev: 1 });
+  // (an earlier one, a subagent's none)
+  put(d, call({ id: "c", at: 4_000_000, session: "s" }));
+  put(d, call({ id: "d", at: 1_000_000, session: "s", subagent: 1 }));
+  assert.deepEqual(note("s"), { since_at: 4_000_000, rev: 2 });
+  // (replaced in its session: whole, and stays whole as calls are added)
+  put(d, call({ id: "b", at: 6_500_000, session: "s" }), "INSERT OR REPLACE");
+  assert.deepEqual(note("s"), { since_at: null, rev: 3 });
+  put(d, call({ id: "e", at: 100, session: "s" }));
+  assert.deepEqual(note("s"), { since_at: null, rev: 3 });
+  // (replaced into another session: the one left whole, the one joined from its time)
+  put(d, call({ id: "t1", at: 9_000_000, session: "t" }));
+  d.prepare("DELETE FROM usage_cache_dirty").run();
+  put(d, call({ id: "t1", at: 8_000_000, session: "u" }), "INSERT OR REPLACE");
+  assert.deepEqual(note("t"), { since_at: null, rev: 1 });
+  assert.deepEqual(note("u"), { since_at: 8_000_000, rev: 1 });
+  // (changed or removed: whole, both sessions of a move)
+  d.prepare("DELETE FROM usage_cache_dirty").run();
+  d.prepare("UPDATE usage SET session = 'v' WHERE id = 'a'").run();
+  assert.deepEqual([note("s"), note("v")], [{ since_at: null, rev: 1 }, { since_at: null, rev: 1 }]);
+  d.prepare("DELETE FROM usage WHERE id = 'c'").run();
+  assert.deepEqual(note("s"), { since_at: null, rev: 2 });
+});
+
+test("an older note of a session alone is given since_at and rev in place, its triggers made again, its notes made whole", () => {
+  const d = db();
+  installUsageCache(d, 0);
+  put(d, call({ id: "a", at: 5_000_000, session: "s" }));
+  usageCacheStep(d, 6_000_000);
+  // (the make from before: usage_cache_dirty of its session alone, its triggers)
+  d.exec(`${["replace", "add", "chg", "del"].map((t) => `DROP TRIGGER usage_cache_dirty_${t};`).join("\n")}
+    DROP TABLE usage_cache_dirty;
+    CREATE TABLE usage_cache_dirty (session TEXT PRIMARY KEY) WITHOUT ROWID;
+    CREATE TRIGGER usage_cache_dirty_add AFTER INSERT ON usage WHEN NEW.subagent = 0 BEGIN
+      INSERT OR IGNORE INTO usage_cache_dirty (session) VALUES (NEW.session); END;`);
+  put(d, call({ id: "b", at: 5_100_000, session: "s" }));
+  installUsageCache(d, 6_000_000);
+  const cols = (d.prepare("SELECT name FROM pragma_table_info('usage_cache_dirty') ORDER BY cid").all() as { name: string }[]).map((r) => r.name);
+  assert.deepEqual(cols, ["session", "since_at", "rev"]);
+  assert.deepEqual({ ...d.prepare("SELECT since_at, rev FROM usage_cache_dirty WHERE session = 's'").get() }, { since_at: null, rev: 0 });
+  assert.equal((d.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'usage_cache_dirty_%'").get() as { n: number }).n, 4);
+  // (again: nothing to do)
+  installUsageCache(d, 6_000_000);
+  for (;;) if (usageCacheStep(d, 6_000_000).done) break;
+  put(d, call({ id: "c", at: 5_200_000, session: "s" }));
+  assert.deepEqual({ ...d.prepare("SELECT since_at, rev FROM usage_cache_dirty WHERE session = 's'").get() }, { since_at: 5_200_000, rev: 1 });
+  for (;;) if (usageCacheStep(d, 6_000_000).done) break;
+  const rows = d.prepare("SELECT quarter, records, calls FROM usage_cache_15m WHERE session = 's' ORDER BY quarter").all();
+  assert.deepEqual(rows.map((r) => ({ ...r })), [{ quarter: Math.floor(5_000_000 / QUARTER_MS), records: 3, calls: 3 }]);
+});
+
 test("the reader's builder steps it as usageCacheStep does, and reads it as readCacheBuckets does", async () => {
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
