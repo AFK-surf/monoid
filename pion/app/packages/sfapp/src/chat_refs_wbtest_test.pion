@@ -28,7 +28,7 @@ test "a finger scrolls the @ menu while the composer and its keyboard keep focus
     }
   })
   t.tap_text("发消息")
-  t.type_text("@候选")
+  t.type_text("@")
   // (the keyboard up and the menu popped in whole before the finger: the rows it scrolls at rest under it)
   t.run_for(ui::move_most_ms)
   let (x, y, w, h) = t.get(.Option, label="候选对话 2").rect
@@ -164,7 +164,7 @@ test "`@` with nothing found says so; another workspace's chat says whose" {
   let t = fake_core(calls)
   t.tap_text("发消息")
   t.type_text("@没有这个")
-  if !(t.find("没有匹配的对话或 Station") is Some(_)) { panic("assertion failed at chat_refs_wbtest.mbt:115: expected true") }
+  if !(t.find("没有标题匹配的对话") is Some(_)) { panic("assertion failed at chat_refs_wbtest.mbt:115: expected true") }
   for _ in 0..<4 {
     t.backspace()
   }
@@ -656,7 +656,7 @@ test "`@` on a narrow phone, a long station's name beside a long title: the titl
     t.run_for(ui::move_most_ms)
     t.tap_text("发消息")
     let before = collections::arr_map(t.audit(), aw_plain)
-    t.type_text("@的")
+    t.type_text("@")
     t.run_for(ui::move_most_ms)
     let long = "首页的列表改成按天分组之后再把深色模式的截图全部换掉"
     let (tx, ty, tw, th) = ref_drawn(t, long, long)
@@ -781,12 +781,12 @@ test "station mention by name inserts an atomic link without moving the chat" {
   let calls : Array[Made] = []
   let t = station_ref_tester(calls, "")
   t.tap_text("发消息")
-  t.type_text("移交给 @map")
+  t.type_text("移交给 #map")
   t.run_for(ui::move_most_ms)
   if t.find("迁移到此设备") is None { panic("missing move action") }
   t.key(ui::key_code_enter)
   t.draw()
-  if t.ime().1 != "移交给 @Maple " { panic("unexpected station mention " + t.ime().1) }
+  if t.ime().1 != "移交给 #Maple " { panic("unexpected station mention " + t.ime().1) }
   if !named(calls, "move.start").is_empty() || !named(calls, "chat.send").is_empty() { panic("Enter must only insert") }
   tap_send(t)
   let text = settings::text(Some(named(calls, "chat.send")[0].params), "text")
@@ -798,7 +798,7 @@ test "station mention offers a separate move action for an eligible target" {
   let calls : Array[Made] = []
   let t = station_ref_tester(calls, "")
   t.tap_text("发消息")
-  t.type_text("@")
+  t.type_text("#")
   t.run_for(ui::move_most_ms)
   if t.find("当前设备") is None || t.find("Maple") is None { panic("expected current and target stations") }
   t.tap_text("迁移到此设备")
@@ -815,12 +815,12 @@ test "station mention remains available without move permission or when the targ
     let calls : Array[Made] = []
     let t = station_ref_tester(calls, "设备离线", owner~)
     t.tap_text("发消息")
-    t.type_text("@")
+    t.type_text("#")
     t.run_for(ui::move_most_ms)
     if t.find("迁移到此设备") is Some(_) || t.find("设备离线").is_some() != owner { panic("incorrect eligibility") }
     t.tap_text("Maple")
     t.draw()
-    if t.ime().1 != "@Maple " || !named(calls, "move.start").is_empty() { panic("station selection should only insert") }
+    if t.ime().1 != "#Maple " || !named(calls, "move.start").is_empty() { panic("station selection should only insert") }
     t.backspace()
     t.backspace()
     if t.ime().1 != "" { panic("backspace must remove the whole station") }
@@ -828,32 +828,55 @@ test "station mention remains available without move permission or when the targ
 }
 
 ///|
-test "station mention completes directly from bare @ alongside recent chats" {
+test "station mention only lists stations for bare # and chats for bare @" {
   let calls : Array[Made] = []
   let t = station_ref_tester(calls, "")
   t.tap_text("发消息")
   t.type_text("@")
   t.run_for(ui::move_most_ms)
-  if t.find("引用对话") is None || t.find("Station") is None || t.find("迁移到此设备") is None { panic("missing stations on bare @") }
-  let (_, chat_y, _, _) = t.get(.Option, label="登录页在 Safari 上没反应").rect
+  if t.find("引用对话") is None || t.find("Station") is Some(_) || t.find("迁移到此设备") is Some(_) { panic("expected chat menu only") }
+  t.get(.Option, label="登录页在 Safari 上没反应") |> ignore
+  t.backspace()
+  t.type_text("#")
+  t.run_for(ui::move_most_ms)
+  if t.find("引用对话") is Some(_) || t.find("Station") is None || t.find("迁移到此设备") is None { panic("expected stations only") }
   let (x, y, w, h) = t.get(.Option, label="Maple").rect
-  if chat_y <= y { panic("expected separate station and chat sections") }
   t.tap(x + w / 3.0, y + h / 2.0)
   t.draw()
-  if t.ime().1 != "@Maple " || !named(calls, "move.start").is_empty() { panic("expected a station mention from bare @") }
+  if t.ime().1 != "#Maple " || !named(calls, "move.start").is_empty() { panic("expected a station mention from bare #") }
 }
 
 ///|
-test "station mention headings do not take keyboard selection on bare @" {
+test "station mention supports Escape, arrow keys and Tab without moving" {
   let calls : Array[Made] = []
   let t = station_ref_tester(calls, "")
   t.tap_text("发消息")
-  t.type_text("@")
+  t.type_text("#")
   t.run_for(ui::move_most_ms)
-  t.key(ui::key_code_up)
-  t.key(ui::key_code_enter)
+  t.key(ui::key_escape)
+  t.type_text("Map")
+  t.run_for(ui::move_most_ms)
+  if t.find("Station") is Some(_) || t.ime().1 != "#Map" { panic("Escape should keep the query as plain text") }
+  for _ in 0..<4 { t.backspace() }
+  t.type_text("#")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_down)
+  t.key(ui::key_tab)
   t.draw()
-  if t.ime().1 != "@Maple " || !named(calls, "move.start").is_empty() { panic("expected the last station above the first chat") }
+  if t.ime().1 != "#Maple " || !named(calls, "move.start").is_empty() { panic("expected the second station") }
+}
+
+///|
+test "station mention leaves headings and unmatched issue numbers as text" {
+  let calls : Array[Made] = []
+  let t = station_ref_tester(calls, "")
+  t.tap_text("发消息")
+  for part in ["# ", "标题 ", "##", " #12860"] {
+    t.type_text(part)
+    t.run_for(ui::move_most_ms)
+    if t.find("Station") is Some(_) || t.find("引用对话") is Some(_) { panic("unexpected menu for " + part) }
+  }
+  if t.ime().1 != "# 标题 ## #12860" { panic("changed ordinary text") }
 }
 
 ///|
@@ -877,7 +900,7 @@ test "station mention draws its station icon at the prefix through edits and dra
   let calls : Array[Made] = []
   let t = station_ref_tester(calls, "")
   t.tap_text("发消息")
-  t.type_text("发给 @map")
+  t.type_text("发给 #map")
   t.run_for(ui::move_most_ms)
   t.key(ui::key_code_enter)
   let key = "ws1/st1:s-c1"
@@ -891,7 +914,7 @@ test "station mention draws its station icon at the prefix through edits and dra
       tree.drawn_name(d.id) == "sf/pic/glyph/laptop" && d.y >= lines.room.1 && d.y < lines.room.1 + lines.room.3
     })
     if icons.length() != 1 || (icons[0].x - x).abs() > 1.0 || (icons[0].y + icons[0].h / 2.0 - y - lines.line_h() / 2.0).abs() > 1.0 {
-      panic("expected Maple's laptop at its @")
+      panic("expected Maple's laptop at its #")
     }
   }
   check(3)
@@ -906,9 +929,31 @@ test "station mention draws its station icon at the prefix through edits and dra
   t.draw()
   sfbase::refs_put(key, field, saved)
   check(3)
-  if t.ime().1 != "发给 @Maple " { panic("the icon changed the draft") }
+  if t.ime().1 != "发给 #Maple " { panic("the icon changed the draft") }
   t.backspace()
   t.backspace()
   t.run_for(ui::move_most_ms)
   if t.ime().1 != "发给 " || !sfbase::refs_station_spans(key, field).is_empty() { panic("station not removed as one mention") }
+}
+
+///|
+test "station mention and chat mention in one draft keep separate links" {
+  let calls : Array[Made] = []
+  let t = station_ref_tester(calls, "")
+  t.tap_text("发消息")
+  t.type_text("#Map")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_enter)
+  t.type_text("@首页")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("首页的列表改成按天分组")
+  t.run_for(ui::move_most_ms)
+  if t.ime().1 != "#Maple @首页的列表改成按天分组 " { panic("wrong mixed draft " + t.ime().1) }
+  let key = "ws1/st1:s-c1"
+  let field = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, key)).field
+  let saved = sfbase::refs_serialized(key, field)
+  if !saved.starts_with("[Maple](") || !saved.contains("/w/ws1/s/st2) [首页的列表改成按天分组](") || !saved.contains("/chats/") {
+    panic("wrong mixed links " + saved)
+  }
+  if !named(calls, "move.start").is_empty() { panic("picking a mention moved the chat") }
 }

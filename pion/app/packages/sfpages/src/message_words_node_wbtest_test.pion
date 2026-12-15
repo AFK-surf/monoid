@@ -2295,7 +2295,7 @@ test "comma look: words said of one quote alone are what is copied of its messag
 }
 
 ///|
-test "a sent station mention keeps its linked @ in primary and non-primary bubbles" {
+test "a sent station mention keeps its linked # in primary and non-primary bubbles" {
   let url = "https://app.still.fail/w/ws1/s/st1"
   let raw = "[Maple](" + url + ")"
   let words = Some(sfbase::serialized_words_runs(raw))
@@ -2303,8 +2303,8 @@ test "a sent station mention keeps its linked @ in primary and non-primary bubbl
   if sf::mention_monoid_drawing() is None { panic("missing chat mark in the test host") }
   for primary in [true, false] {
     let runs = sfbase::person_runs(raw, words, accent, on_primary=primary)
-    let expected = if primary { ["@Maple"] } else { ["@", "Maple"] }
-    if collections::arr_map(runs, fn(r) { r.text }) != expected { panic("a station needs its @ prefix") }
+    let expected = if primary { ["#Maple"] } else { ["#", "Maple"] }
+    if collections::arr_map(runs, fn(r) { r.text }) != expected { panic("a station needs its # prefix") }
     for run in runs {
       if run.link != url || run.drawing.is_some() || run.ground.is_some() != primary {
         panic("station must keep its link and bubble styling without a chat mark")

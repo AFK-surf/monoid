@@ -38,7 +38,7 @@ pub fn ref_mention_sets(from : Int, to : Int, accent : Int64, icon~ : Bool = fal
       to: from + 1,
       weight: 0,
       style: 0,
-      // Keep the advance and caret stops of @ under the station icon.
+      // Keep the advance and caret stops of # under the station icon.
       color: if icon { 0xFFFFFF00L } else { ref_mention_at_color(accent) },
       ground: 0L,
       strike: false,
@@ -92,7 +92,8 @@ pub fn ref_mention_runs(out : Array[text::Run], title : String, link : String, a
   let extra = agents.length() - shown
   let marks : Array[text::InlineDrawing] = []
   // Only chat links have agent marks. Station links use a text prefix in sent messages.
-  let marked = (link != "" || !on_primary) && words::station_of_ref(link, origin=cloud_origin()).is_none()
+  let station = words::station_of_ref(link, origin=cloud_origin()).is_some()
+  let marked = (link != "" || !on_primary) && !station
   if marked && shown == 0 {
     match sf::mention_monoid_drawing() {
       Some(d) => marks.push(d)
@@ -108,12 +109,13 @@ pub fn ref_mention_runs(out : Array[text::Run], title : String, link : String, a
     }
   }
   if marks.is_empty() {
-    // (not linked yet, or no mark registered by the host: the `@` it was written with, a little lighter beside its title
+    let prefix = if station { "#" } else { "@" }
+    // (the text prefix, a little lighter beside its title
     // off a capsule)
     if on_primary {
-      out.push(text::span("@" + title, link=link, weight=if bold { 700 } else { 500 }, scale=s, color=accent, bg=bg, ground=ground, italic=italic, strike=strike))
+      out.push(text::span(prefix + title, link=link, weight=if bold { 700 } else { 500 }, scale=s, color=accent, bg=bg, ground=ground, italic=italic, strike=strike))
     } else {
-      out.push(text::span("@", link=link, color=ref_mention_at_color(accent), bold=bold, italic=italic, strike=strike))
+      out.push(text::span(prefix, link=link, color=ref_mention_at_color(accent), bold=bold, italic=italic, strike=strike))
       out.push(text::span(title, link=link, color=accent, bold=bold, italic=italic, strike=strike))
     }
     return

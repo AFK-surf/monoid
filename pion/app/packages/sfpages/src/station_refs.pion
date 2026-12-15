@@ -29,10 +29,9 @@ fn ref_offer_title(x : RefOffer) -> String {
 }
 
 // Only current rows in the composer's workspace can appear in its station section.
-fn station_ref_offers(src : sfbase::Source, ws : String, query : String) -> Array[RefOffer] {
+fn station_ref_offers(rows : sfbase::TopicState, ws : String, query : String) -> Array[RefOffer] {
   let offers : Array[RefOffer] = []
   if ws == "" { return offers }
-  let rows = sfbase::station_rows(src, ws)
   if !rows.kept() && rows.error is None {
     for s in sfbase::stations_of(rows.value) {
       if settings::workspace_of(s.address) == ws && s.name != "" && (query == "" || utf16::to_lower(s.name).contains(query)) {
@@ -99,7 +98,7 @@ fn station_ref_row(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
 }
 
 // Field paints its own text. Use the positions it just drew, including wrapping,
-// scrolling and any uncommitted input. The field keeps the @ for editing and copy.
+// scrolling and any uncommitted input. The field keeps the # for editing and copy.
 fn station_ref_marks(typed : view::View, src : sfbase::Source, workspace : String, w : sfbase::Writing) -> () -> Unit {
   let spans = signals::computed(fn(_) { sfbase::refs_station_spans(w.key, w.field) }, loc="src/sfpages/station_refs.pion@stillfail")
   let marks : signals::Signal[Array[(Int, String, Double, Double)]] = signals::signal([], same=fn(a, b) { a == b })

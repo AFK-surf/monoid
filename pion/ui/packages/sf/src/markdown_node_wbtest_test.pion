@@ -1321,12 +1321,12 @@ test "Markdown 25-block quote single-frame entry cost drops sharply with slicing
 }
 
 ///|
-test "Markdown station mention keeps the @ and link without an external arrow" {
+test "Markdown station mention keeps the # and link without an external arrow" {
   let href = "https://app.example.com/w/ws1/s/st1"
   let runs : Array[text::Run] = []
   let to = LinkTo::{ ..no_link_to, station: "ws1/st1" }
   runs_of([MdInline::Link(href, [MdInline::Text("Maple")], to)], runs, false, false, false, "", 0L, 0L, collections::ordered_map_new(), collections::ordered_map_new(), false)
-  if collections::arr_map(runs, fn(r) { r.text }) != ["@", "Maple"] { panic("expected a station mention") }
+  if collections::arr_map(runs, fn(r) { r.text }) != ["#", "Maple"] { panic("expected a station mention") }
   for run in runs {
     if run.link != href || run.drawing.is_some() { panic("unexpected station link or drawing") }
   }

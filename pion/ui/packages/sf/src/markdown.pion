@@ -809,7 +809,7 @@ fn runs_of(xs : Array[MdInline], out : Array[text::Run], bold : Bool, emph : Boo
       }
       MdInline::Link(href, c, to) if link == "" && !to.bare && to.station != "" && to.card == "" => {
         // A station has its own label, with no chat title lookup or external link arrow.
-        out.push(text::span("@", bold=bold, emph=emph, strike=strike, link=href, color=accent))
+        out.push(text::span("#", bold=bold, emph=emph, strike=strike, link=href, color=accent))
         out.push(text::span(md_plain(c), bold=bold, emph=emph, strike=strike, link=href, color=accent))
       }
       MdInline::Link(href, c, to) if link == "" && to.chat => {

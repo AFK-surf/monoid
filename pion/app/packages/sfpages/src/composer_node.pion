@@ -2099,14 +2099,14 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
     }
   }
   let place_marks = signals::ref_new(fn() { () })
-  let typed = ui::field(words, w.field, placeholder_by=hint, font_size=wl.size, line=wl.line, size_by=fn() { wl_now().size }, line_by=fn() { wl_now().line }, trim=true, max_lines_by=live_max_lines, words=true, paste_limit_by=fn() { if no_files() || w.starting.get() { 0 } else { sfbase::paste_threshold_now(src) } }, look=sfbase::refs_look_by(w.key, fn() { sf::theme().p.accent }), colors_by=fn() {
+  let typed = ui::field(words, w.field, placeholder_by=hint, font_size=wl.size, line=wl.line, size_by=fn() { wl_now().size }, line_by=fn() { wl_now().line }, trim=true, max_lines_by=live_max_lines, words=true, paste_limit_by=fn() { if no_files() || w.starting.get() { 0 } else { sfbase::paste_threshold_now(src) } }, look=sfbase::refs_look_by(w.key, fn() { sf::theme().p.accent }, station_icons=true), colors_by=fn() {
     let p = sf::theme().p
     // The field reads its colors as it paints, including when only the scroll position changes.
     (place_marks.v)()
     // (its caret away while what was sent from it leaves it: composer_box_node's `away`)
     (p.text, sf::alpha(p.subtle, hint_in()), if away() { sf::alpha(p.accent, 0.0) } else { p.accent })
   }, edit=fn(e) {
-    sfbase::refs_edited(src, w.key, w.field, r.station, false, e)
+    sfbase::refs_edited(src, w.key, w.field, r.station, false, e, stations=true)
     if e.selection.0 == e.selection.1 && sfbase::skills_may_be_at(e.now, e.selection.1) {
       on_skill_edit()
     }
@@ -3582,30 +3582,29 @@ fn remember_sent_pictures_now(src : sfbase::Source, w : sfbase::Writing, station
 }
 
 ///|
-/// The composer's `@` menu. A name finds stations in this workspace and chats the viewer can access.
-/// Enter, Tab and a row press insert a reference. Only a separate button can move the chat.
-/// Escape closes the menu for this `@`.
+/// The composer searches chats with @ and workspace stations with #.
+/// Enter, Tab and a row press insert a reference. Only the move button can transfer a chat.
 fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w : sfbase::Writing, composer_w : () -> Double) -> Unit {
   let stacked = fn() { found_stacked(composer_w()) }
   let into = settings::workspace_of(r.station)
-  let at = fn() {
-    guard w.field.focused() && sfbase::refs_at(w.key) is Some((start, query)) else { return None }
-    if sfbase::refs_closed(w.key, start) {
-      None
-    } else {
-      Some((start, query))
-    }
-  }
+  let at = fn() { if w.field.focused() { sfbase::refs_at(w.key) } else { None } }
   let matches = signals::computed_ref(fn(_) -> Option[(Int, String, sfbase::Topic, Array[RefOffer])] {
-    guard at() is Some((start, query)) else { return Option::None }
-    let offers = station_ref_offers(src, into, utf16::to_lower(query))
+    guard at() is Some((start, query, station)) else { return Option::None }
+    if station {
+      guard into != "" else { return None }
+      let rows = sfbase::station_rows(src, into)
+      let offers = station_ref_offers(rows, into, utf16::to_lower(query))
+      // Leave unrelated text such as issue numbers alone when no station matches.
+      if offers.is_empty() { return None }
+      return Some((start, query, rows.snapshot(), offers))
+    }
     let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(into)), ("query", codec::Json::String(query)), ("station", codec::Json::String(r.station)), ("limit", codec::Json::Number(ref_shown.to_double(), Option::None)), ("elsewhere", codec::Json::True), ("exclude", codec::Json::String(r.session))])
     let topic = sfbase::refs_search(src, w.key, params)
-    for x in settings::items(topic.value, "items") { offers.push(ChatRefRow(x)) }
+    let offers = collections::arr_map(settings::items(topic.value, "items"), fn(x) { ChatRefRow(x) })
     Some((start, query, topic, offers))
   }, loc="src/sfpages/composer_node.pion@stillfail")
   let found = fn() { matches.get() }
-  // (what it shows: what is found now, or, its `@` gone (picked, let go), what it showed then, kept as it leaves: so its
+  // (what it shows: what is found now, or, its trigger gone (picked, let go), what it showed then, kept as it leaves: so its
   // words, rows and height go with it as they were, never turned to what it says when it has none on its way out;
   // what opens it, what it waits for and what a pick takes read what is found now alone)
   let kept_found : signals::Ref[Option[(String, sfbase::Topic, Array[RefOffer])]] = signals::ref_new(Option::None)
@@ -3620,23 +3619,12 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
     }
   }
   let offers = fn() { collections::opt_map(shown_found(), fn(f) { f.2 }).unwrap_or([]) }
-  // A second heading only when both sections have results. Headings are never selectable.
-  let first_chat = signals::computed(fn(_) {
-    for i, offer in offers() {
-      if offer is ChatRefRow(_) { return i }
-    }
-    -1
-  }, loc="src/sfpages/composer_node.pion@stillfail")
   let heading = fn() {
     if collections::arr_get(offers(), 0) is Some(StationRefRow(_)) {
       sf::t("web-main.chatRef.stationTitle")
     } else {
       sf::t("web-main.chatRef.title")
     }
-  }
-  let section = fn(key : String) {
-    let i = first_chat.get()
-    if i > 0 && collections::arr_get(offers(), i) is Some(x) && ref_offer_key(x) == key { sf::t("web-main.chatRef.title") } else { "" }
   }
   let by_key : signals::Computed[collections::OrderedMap[String, RefOffer]] = signals::computed(fn(_) {
     collections::ordered_map_from_array(collections::arr_map(offers(), fn(x) { (ref_offer_key(x), x) }))
@@ -3652,14 +3640,9 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
     }
   }
   let wait_since = signals::signal(0.0, same=fn(a, b) { a == b })
-  // Keep Enter on the first recent chat for bare @. A typed name selects the first match.
-  box.reacts(fn() {
-    let q = collections::opt_map(at(), fn(a) { a.1 })
-    let first = if q == Some("") { first_chat.get().max(0) } else { 0 }
-    (q, first)
-  }, fn(next) {
-    if next.0 is Some(_) {
-      current.set(next.1)
+  box.reacts(at, fn(query) {
+    if query is Some(_) {
+      current.set(0)
       wait_since.set(box.cause_at())
     }
   })
@@ -3758,7 +3741,7 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
         })
       }
     }
-  }, fn() { sfbase::refs_close(w.key) }, sf::t("web-main.chatRef.stationMixed"), section=section, head=fn() { (heading(), collections::opt_map(shown_found(), fn(f) { f.0 }).unwrap_or("")) }, side=view::Side::Top, offset=ref_menu_off, first_line=stacked, none=fn(n) {
+  }, fn() { sfbase::refs_close(w.key) }, sf::t("web-main.chatRef.title"), label_by=heading, head=fn() { (heading(), collections::opt_map(shown_found(), fn(f) { f.0 }).unwrap_or("")) }, side=view::Side::Top, offset=ref_menu_off, first_line=stacked, none=fn(n) {
     sf::style_node(n, fn() { ref_empty() }, loc="src/sfpages/composer_node.pion@stillfail")
     n.pick(fn() {
       match shown_found() {
