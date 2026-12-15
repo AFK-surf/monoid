@@ -15,6 +15,7 @@ import { commaConnects, makeComma } from "./index.ts";
 import { CmftConnectRuntime } from "./cmft.ts";
 import { type CommaChats, CommaSurface, OwnerActivity, workspaceMetaOf } from "./surface.ts";
 import { CHANGED, type ChangedKeys, READ, READ_FILE, SAY, TASK, TASK_BACK, type WorkspaceReads, answerText, peerChangeNotifier, peerRead, workspaceRead } from "./peer.ts";
+import { CommaReadCache } from "./read-cache.ts";
 import { RelayedTasks } from "./relayed.ts";
 import { candidates as modelsRun } from "../sessions/model-choice.ts";
 import { routerReadFile, routerReads, routerSaysAfter } from "./chats.ts";
@@ -106,11 +107,20 @@ export const CommaLive = Layer.effectDiscard(
     // (on the origin of the workspace read, `ws`: outflow.ts `Of`)
     const linked = (op: string, args: Json) => (op === "outflowChats" ? { ...args, pages: agents.pages(wsOfArgs(args)) } : args);
     // Another station of the workspace reading this one's statistics, for the Comma connect there.
-    bus.on(READ, peerRead((op, args, lang) => readers.read(op, linked(op, args), lang), () => cloud.home(), stationLang,
-      () => scopeVersion, (peer, workspace) => { member(cloud, peer, workspace); }));
+    // (every station of the workspace reads the same answer of this one within a second or two of it moving: one read
+    // serves them all, and this station's own: read-cache.ts)
+    const readCache = new CommaReadCache(store.db, data);
+    bus.on(READ, peerRead((op, args, lang) => {
+      const asked = linked(op, args);
+      return readCache.answer(op, asked, lang, () => readers.read(op, asked, lang));
+    }, () => cloud.home(), stationLang, () => scopeVersion, (peer, workspace) => { member(cloud, peer, workspace); }));
     const readsFor = (workspace: string): WorkspaceReads => ({
       of: () => ({ workspace, home: workspace === cloud.home() }),
-      here: (op, args) => readers.read(op, linked(op, { ...args, lang: stationLang() }), stationLang(), { background: true }),
+      here: (op, args) => {
+        const lang = stationLang();
+        const asked = linked(op, { ...args, lang });
+        return readCache.answer(op, asked, lang, () => readers.read(op, asked, lang, { background: true }));
+      },
       others: async () => {
         const roster = await bus.ask("", { method: "peers", workspace });
         if (roster?.current !== true) throw new Error("the roster is not current");
