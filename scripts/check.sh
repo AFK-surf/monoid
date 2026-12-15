@@ -535,7 +535,7 @@ if part ts; then
   fi
   # The design system (web/ui, @stillfail/ui) stands on its own: nothing of the app's (web/src: its core, station,
   # cloud, preferences), so the share page and anything else can draw with it. The app gives it what it needs (words,
-  # language, shortcut keys) through its setters.
+  # language) through its setters.
   if touches '^web/ui/'; then
     step "the design system on its own" sh -c '! git grep -nE "(from|import) +\"(\.\./)+(src|client|station|cloud)/" -- web/ui'
   fi
@@ -634,24 +634,23 @@ if part ts; then
       | grep -vE '^\+[[:space:]]*//' | grep -nE '\.slice\(' | grep -v 'cap:' > "$tmp/route_slices" || true
     step "route handlers mark any added .slice( with cap: (in what this adds)" sh -c "if grep . '$tmp/route_slices'; then echo 'route .slice( requires a same-line cap: comment explaining the bound or why truncation is intended (or return 400 instead of silently dropping items)'; exit 1; fi"
   fi
-  # Every part speaks every language its people do: no Chinese string literal in station/src,
+  # Every part speaks every language its people do: no Chinese string literal in station/src, shared,
   # web/src, pion/client-core/packages or pion/station-main/packages beyond its list
-  # (scripts/{station,web,pion-core,pion-station}-words.allow), which only falls; a person's words go through the
+  # (scripts/{station,shared,web,pion-core,pion-station}-words.allow), which only falls; a person's words go through the
   # catalog (scripts/i18n-words.ts). The web's .tsx are read by TypeScript's parser, so after the root's packages.
-  if touches '^station/src/|^web/src/|^pion/client-core/packages/|^pion/station-main/packages/|^scripts/(station|web|pion-core|pion-station|i18n)-words\.(ts|allow)$'; then
-    case "$mode" in
-      commit) words_args="--base $against" ;;
-      push|full) words_args="$range" ;;
-      all)
-        if git rev-parse --verify origin/main >/dev/null 2>&1; then
-          words_args="origin/main..HEAD"
-        else
-          words_args=""
-        fi
-        ;;
-      *) words_args="" ;;
-    esac
-  fi
+  # (what each list is held against, set whatever is touched: every step below reads it)
+  case "$mode" in
+    commit) words_args="--base $against" ;;
+    push|full) words_args="$range" ;;
+    all)
+      if git rev-parse --verify origin/main >/dev/null 2>&1; then
+        words_args="origin/main..HEAD"
+      else
+        words_args=""
+      fi
+      ;;
+    *) words_args="" ;;
+  esac
   if touches '^station/src/|^scripts/(station|i18n)-words\.ts$|^scripts/station-words\.allow$'; then
     # shellcheck disable=SC2086
     step "station words: no Chinese literal in station/src beyond the list that only falls" node scripts/station-words.ts $words_args
