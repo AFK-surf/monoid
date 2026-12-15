@@ -88,7 +88,8 @@ for (const changed of [false, true]) {
         assert.equal(r.status, 200, r.text);
         const key = r.json.key, thread = r.json.thread.id ?? r.json.thread.thread.id;
         await send(thread, "first");
-        await until("first turn settled", () => turns(s, key).at(-1)?.declared === "all_done", info, 30_000, s.exited);
+        // (declared before the fixture ends it: a message sent then would steer the first turn, not start the next)
+        await until("first turn settled", () => { const t = turns(s, key).at(-1); return t?.declared === "all_done" && t.ended_at != null; }, info, 30_000, s.exited);
         await send(thread, name);
         const start = await until("Codex holding " + name, () => wire(s).find(f => f.name === name && f.method === "turn/start"), info, 30_000, s.exited);
         const current = turns(s, key).at(-1)!;
