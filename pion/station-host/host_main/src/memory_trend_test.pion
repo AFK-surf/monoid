@@ -21,8 +21,8 @@ fn mt_alloc(pages : Int64, chunk : Int64 = 65536L) -> os::AllocatorStats {
   os::AllocatorStats::{ slab_mapped_pages: pages, slab_chunk_bytes: chunk, slab_shared_partial_pages: 0L, slab_shared_remote_lists: 0L, med_cached_bytes: 0L, tls_thread_count: 3L, trim_epoch: 9L }
 }
 
-fn mt_sample(pid : Int, boot : Int64, ts : Int64, version : String, vm : Int64, anon : Int64) -> TrendSample {
-  TrendSample::{ ts_ms: ts, pid, boot_ms: boot, version, commit: "c-" + version, rss: anon + 1048576L, vm_data: vm, rss_anon: anon, threads: 12, open_fds: 40, alloc: mt_alloc(anon / 4096L), pressure: "normal", sqlite_used: 3145728L, sqlite_highwater: 4194304L, sqlite_conns: 7L, c_heap: host_shim::MallocStats::{ ok: true, arena: 268435456L, used: 201326592L, free: 67108864L, mmap: 8388608L } }
+fn mt_sample(pid : Int, boot : Int64, ts : Int64, version : String, vm : Int64, anon : Int64, phys : Int64 = 0L) -> TrendSample {
+  TrendSample::{ ts_ms: ts, pid, boot_ms: boot, version, commit: "c-" + version, rss: anon + 1048576L, vm_data: vm, rss_anon: anon, phys_footprint: phys, threads: 12, open_fds: 40, alloc: mt_alloc(anon / 4096L), pressure: "normal", sqlite_used: 3145728L, sqlite_highwater: 4194304L, sqlite_conns: 7L, c_heap: host_shim::MallocStats::{ ok: true, arena: 268435456L, used: 201326592L, free: 67108864L, mmap: 8388608L } }
 }
 
 fn mt_get(j : base_codec::Json, path : Array[String]) -> base_codec::Json {
@@ -46,13 +46,13 @@ test "memory trend: /proc/self/status read for VmData, RssAnon and Threads" {
 
 test "memory trend: a line says each field, appends across processes, and is cut to its newest 1440 past 2880" {
   let dir = mt_dir("rotate")
-  let line = trend_line(mt_sample(42, 1000L, 61000L, "0.1.5", 2097152L, 1048576L))
+  let line = trend_line(mt_sample(42, 1000L, 61000L, "0.1.5", 2097152L, 1048576L, phys=3145728L))
   match base_codec::json_parse(line) {
     Ok(j) => {
       let keys : Array[String] = []
       match j { Obj(fs) => { for f in fs { keys.push(f.0) } }; _ => () }
-      debug_assert(keys.join(",") == "tsMs,pid,bootMs,uptimeMs,version,commit,rssBytes,vmDataBytes,rssAnonBytes,threads,openFds,slabMappedPages,slabChunkBytes,slabSharedPartialPages,slabSharedRemoteLists,medCachedBytes,tlsThreadCount,trimEpoch,pressure,sqliteBytes,sqliteHighwaterBytes,sqliteConns,cHeapArenaBytes,cHeapUsedBytes,cHeapFreeBytes,cHeapMmapBytes", "fields: " + keys.join(","))
-      debug_assert(mt_num(j, ["uptimeMs"]) == 60000.0 && mt_num(j, ["slabMappedPages"]) == 256.0 && mt_num(j, ["trimEpoch"]) == 9.0, "values")
+      debug_assert(keys.join(",") == "tsMs,pid,bootMs,uptimeMs,version,commit,rssBytes,vmDataBytes,rssAnonBytes,physFootprintBytes,threads,openFds,slabMappedPages,slabChunkBytes,slabSharedPartialPages,slabSharedRemoteLists,medCachedBytes,tlsThreadCount,trimEpoch,pressure,sqliteBytes,sqliteHighwaterBytes,sqliteConns,cHeapArenaBytes,cHeapUsedBytes,cHeapFreeBytes,cHeapMmapBytes", "fields: " + keys.join(","))
+      debug_assert(mt_num(j, ["uptimeMs"]) == 60000.0 && mt_num(j, ["slabMappedPages"]) == 256.0 && mt_num(j, ["trimEpoch"]) == 9.0 && mt_num(j, ["physFootprintBytes"]) == 3145728.0, "values")
       debug_assert(mt_num(j, ["sqliteBytes"]) == 3145728.0 && mt_num(j, ["sqliteHighwaterBytes"]) == 4194304.0 && mt_num(j, ["sqliteConns"]) == 7.0, "SQLite's part")
       debug_assert(mt_num(j, ["cHeapArenaBytes"]) == 268435456.0 && mt_num(j, ["cHeapUsedBytes"]) == 201326592.0 && mt_num(j, ["cHeapFreeBytes"]) == 67108864.0 && mt_num(j, ["cHeapMmapBytes"]) == 8388608.0, "the C heap's part")
     }
@@ -66,7 +66,7 @@ test "memory trend: a line says each field, appends across processes, and is cut
   let big_n = 99999999999L
   let wide = trend_line(TrendSample::{
     ts_ms: 1797257796045L, pid: 4194304, boot_ms: 1797200000000L, version: "0.1.15056", commit: "0123456789abcdef0123456789abcdef01234567",
-    rss: big_n, vm_data: big_n, rss_anon: big_n, threads: 999, open_fds: 9999,
+    rss: big_n, vm_data: big_n, rss_anon: big_n, phys_footprint: big_n, threads: 999, open_fds: 9999,
     alloc: os::AllocatorStats::{ slab_mapped_pages: 10000000L, slab_chunk_bytes: 262144L, slab_shared_partial_pages: 1000000L, slab_shared_remote_lists: 10000L, med_cached_bytes: 1000000000L, tls_thread_count: 999L, trim_epoch: 1000000L },
     pressure: "critical", sqlite_used: 1000000000L, sqlite_highwater: 1000000000L, sqlite_conns: 256L,
     c_heap: host_shim::MallocStats::{ ok: true, arena: big_n, used: big_n, free: big_n, mmap: big_n },
@@ -74,7 +74,7 @@ test "memory trend: a line says each field, appends across processes, and is cut
   debug_assert(wide.length() < 728, "a production line within 728 bytes: " + wide.length().to_string())
   // A line from before SQLite's part was said still reads, its fields as they were.
   match trend_point("{\"tsMs\":5,\"pid\":3,\"rssAnonBytes\":8}") {
-    Some(p) => debug_assert(p.ts == 5L && p.pid == 3L && p.rss_anon == 8L, "an older line read")
+    Some(p) => debug_assert(p.ts == 5L && p.pid == 3L && p.rss_anon == 8L && p.phys_footprint == 0L, "an older line read")
     None => panic("an older line not read")
   }
 
@@ -155,7 +155,7 @@ test "memory trend: slopes after warm-up tell a leak from a sawtooth, and releas
     let slab_lines : Array[String] = []
     for k in 0..<13 {
       let t = 900000L + k.to_int64() * 300000L
-      slab_lines.push(trend_line(TrendSample::{ ts_ms: t, pid: 9, boot_ms: 0L, version: "0.1.7", commit: "c", rss: mib, vm_data: mib, rss_anon: mib, threads: 1, open_fds: 1, alloc: mt_alloc(100L + 4L * k.to_int64(), chunk=chunk), pressure: "normal", sqlite_used: 0L, sqlite_highwater: 0L, sqlite_conns: 0L, c_heap: zero_malloc_stats() }))
+      slab_lines.push(trend_line(TrendSample::{ ts_ms: t, pid: 9, boot_ms: 0L, version: "0.1.7", commit: "c", rss: mib, vm_data: mib, rss_anon: mib, phys_footprint: 0L, threads: 1, open_fds: 1, alloc: mt_alloc(100L + 4L * k.to_int64(), chunk=chunk), pressure: "normal", sqlite_used: 0L, sqlite_highwater: 0L, sqlite_conns: 0L, c_heap: zero_malloc_stats() }))
     }
     let slab = mt_num(summarize_memory_trend(slab_lines, 9), ["samePid", "slabMappedMiBPerHour"])
     let want = if chunk == 65536L { 3.0 } else { 12.0 }
@@ -210,4 +210,54 @@ test "memory trend: lines from before the C heap was said are summed beside newe
   debug_assert(mt_num(sum, ["samePid", "sampleCount"]) == 40.0, "every line summed: " + mt_num(sum, ["samePid", "sampleCount"]).to_string())
   let slope = mt_num(sum, ["samePid", "vmDataMiBPerHour"])
   debug_assert(slope > 119.9 && slope < 120.1, "+1 MiB a sample, 120 MiB/h: " + slope.to_string())
+}
+
+test "memory trend: macOS' and Windows' footprint is said, sloped and read beside lines from before it" {
+  let lines : Array[String] = []
+  let mib = 1048576L
+  for k in 0..<40 {
+    let t = 900000L + k.to_int64() * 30000L
+    // +1 MiB of footprint a sample (120 MiB/h) on a flat RssAnon, as a macOS station's line says it.
+    let line = trend_line(mt_sample(6, 0L, t, "0.1.9", 100L * mib, 100L * mib, phys=200L * mib + k.to_int64() * mib))
+    // (the first as a release before this one wrote it: no physFootprintBytes, read as 0)
+    lines.push(if k == 0 {
+      match base_codec::json_parse(line) {
+        Ok(Obj(fs)) => {
+          let kept : Array[(String, base_codec::Json)] = []
+          for f in fs { if f.0 != "physFootprintBytes" { kept.push(f) } }
+          base_codec::json_stringify(base_codec::json_obj(kept))
+        }
+        _ => panic("line json")
+      }
+    } else {
+      line
+    })
+  }
+  match trend_point(lines[0]) { Some(p) => debug_assert(p.phys_footprint == 0L, "an older line: none"); None => panic("older line") }
+  match trend_point(lines[39]) { Some(p) => debug_assert(p.phys_footprint == 239L * mib, "a newer line"); None => panic("newer line") }
+  let newer : Array[String] = []
+  for k in 1..<lines.length() { newer.push(lines[k]) }
+  let sum = summarize_memory_trend(newer, 6)
+  let phys = mt_num(sum, ["samePid", "physFootprintMiBPerHour"])
+  debug_assert(phys > 119.9 && phys < 120.1, "+120 MiB/h: " + phys.to_string())
+  debug_assert(mt_num(sum, ["samePid", "rssAnonMiBPerHour"]) == 0.0, "RssAnon flat")
+  debug_assert(mt_num(sum, ["samePid", "latestPhysFootprintBytes"]) == (239L * mib).to_double(), "latest")
+  debug_assert(mt_num(summarize_memory_trend(lines, 6), ["samePid", "sampleCount"]) == 40.0, "an older line still summed")
+  // A Linux station says none: a flat 0, as rssAnonMiBPerHour is where RssAnon is not read.
+  let linux : Array[String] = []
+  for k in 0..<5 { linux.push(trend_line(mt_sample(4, 0L, 900000L + k.to_int64() * 30000L, "0.1.9", mib, mib))) }
+  let lsum = summarize_memory_trend(linux, 4)
+  debug_assert(mt_num(lsum, ["samePid", "physFootprintMiBPerHour"]) == 0.0 && mt_num(lsum, ["samePid", "latestPhysFootprintBytes"]) == 0.0, "Linux: zeros")
+  debug_assert(mt_get(summarize_memory_trend([], 1), ["samePid", "physFootprintMiBPerHour"]) is Null, "nothing kept: null")
+}
+
+test "memory trend: the footprint and thread count read here are never negative, and none on Linux" {
+  let phys = host_phys_footprint_bytes()
+  let threads = host_thread_count()
+  debug_assert(phys >= 0L && threads >= 0, "never negative: " + phys.to_string() + " " + threads.to_string())
+  if station_sys::os_name() == "linux" {
+    debug_assert(phys == 0L && threads == 0, "Linux reads /proc/self/status instead")
+  } else {
+    debug_assert(phys > 0L && threads > 0, "said here: " + phys.to_string() + " " + threads.to_string())
+  }
 }
