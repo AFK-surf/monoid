@@ -5,11 +5,57 @@
 import { productOf } from "../../../client/i18n/brand.ts";
 import { bootText, langFor, type Lang } from "./gpu.ts";
 
-/** How long a load may take before the page offers to load it again (index.html's splash waits as long). */
+/** How long a load may stall with no progress before the page offers to load it again (index.html's splash waits as long). */
 const WAIT_MS = 15_000;
+/** Show download progress only after the load has been waiting long enough to matter. */
+const PROGRESS_SHOW_MS = 3_000;
+export type BootChannel = "app" | "core";
+interface ChannelProgress {
+  loaded: number;
+  total?: number;
+}
 let waiting = 0;
+let waitStartedAt = 0;
+let terminalFailed = false;
+const channels: Partial<Record<BootChannel, ChannelProgress>> = {};
 
 const boot = (): HTMLElement | null => document.getElementById("boot");
+
+function removeProgress(): void {
+  const b = boot();
+  if (typeof b?.querySelector === "function") b.querySelector(".progress")?.remove();
+}
+
+function clearSlowNotice(b: HTMLElement): void {
+  if (typeof b.querySelector === "function") {
+    b.querySelector(".said")?.remove();
+    b.querySelector(".again")?.remove();
+  }
+  b.classList?.remove?.("stuck");
+}
+
+function clearWait(): void {
+  clearTimeout(waiting);
+  waiting = 0;
+  waitStartedAt = 0;
+  terminalFailed = false;
+  delete channels.app;
+  delete channels.core;
+  removeProgress();
+}
+
+function formatMegabytes(bytes: number): string {
+  return (bytes / (1024 * 1024)).toFixed(1);
+}
+
+function armStallTimer(): void {
+  clearTimeout(waiting);
+  // (timer: a deadline fired only after WAIT_MS with no byte progress)
+  waiting = window.setTimeout(() => {
+    waiting = 0;
+    offerReload(false);
+  }, WAIT_MS);
+}
 
 function lang(): Lang {
   let kept: string | null = null;
@@ -31,6 +77,7 @@ function offerReload(failed: boolean): void {
     mark.style.opacity = "1";
   }
   const existing = b.querySelector(".again");
+  removeProgress();
   if (existing) {
     if (failed) {
       const said = b.querySelector<HTMLElement>(".said");
@@ -58,22 +105,64 @@ function offerReload(failed: boolean): void {
   b.append(said, again);
 }
 
-/** The load has begun: offered again once it has taken too long (timer: a deadline). */
+/** The load has begun: offered again once it has stalled with no progress for WAIT_MS (timer: a deadline). */
 export function bootWaits(): void {
   clearTimeout(waiting);
-  waiting = window.setTimeout(() => offerReload(false), WAIT_MS);
+  terminalFailed = false;
+  delete channels.app;
+  delete channels.core;
+  waitStartedAt = Date.now();
+  armStallTimer();
 }
+
+/** Download bytes advanced (or restarted on retry): reset the stall watchdog, revoke any non-terminal slow notice, and show progress after 3s. */
+export function bootProgress(loaded: number, total?: number, channel: BootChannel = "app"): void {
+  if (terminalFailed || !Number.isFinite(loaded) || loaded <= 0) return;
+  const prev = channels[channel];
+  if (prev && loaded === prev.loaded) return;
+  channels[channel] = {
+    loaded,
+    ...(typeof total === "number" && Number.isFinite(total) && total > 0 && total >= loaded ? { total } : {}),
+  };
+  if (waitStartedAt === 0) waitStartedAt = Date.now();
+  armStallTimer();
+  const b = boot();
+  if (!b) return;
+  if (typeof b.querySelector === "function" && b.querySelector(".again")) {
+    clearSlowNotice(b);
+  }
+  if (Date.now() - waitStartedAt < PROGRESS_SHOW_MS) return;
+  let el = typeof b.querySelector === "function" ? b.querySelector<HTMLElement>(".progress") : null;
+  if (!el) {
+    el = document.createElement("p");
+    el.className = "progress";
+    b.append(el);
+  }
+  const active = Object.values(channels).filter((c): c is ChannelProgress => c !== undefined);
+  let sumLoaded = 0;
+  let sumTotal = 0;
+  let allHaveTotal = active.length > 0;
+  for (const c of active) {
+    sumLoaded += c.loaded;
+    if (c.total !== undefined && c.total >= c.loaded) sumTotal += c.total;
+    else allHaveTotal = false;
+  }
+  el.textContent = allHaveTotal ? `${formatMegabytes(sumLoaded)} / ${formatMegabytes(sumTotal)} MB` : `${formatMegabytes(sumLoaded)} MB`;
+}
+
+(globalThis as { __mbBootProgress?: typeof bootProgress }).__mbBootProgress = bootProgress;
 
 /** What the app needs did not come (a script that did not load, one that threw as it ran). */
 export function bootFailed(): void {
-  clearTimeout(waiting);
+  clearWait();
+  terminalFailed = true;
   offerReload(true);
 }
 
 /** Out of sight while the page shows something in its place (handoff-page.ts), with no reload offered meanwhile; kept
  *  in the page to come back (bootShow) should the person go on to the app. */
 export function bootHide(): void {
-  clearTimeout(waiting);
+  clearWait();
   const b = boot();
   if (b) b.hidden = true;
 }
@@ -86,7 +175,7 @@ export function bootShow(): void {
 
 /** Taken away from the page at once (the guide put up in the app's place). */
 export function bootGone(): void {
-  clearTimeout(waiting);
+  clearWait();
   boot()?.remove();
 }
 
@@ -94,7 +183,7 @@ export function bootGone(): void {
  *  rather than at a cut (the app's first screen has no way in of its own); at once where motion is reduced or the page
  *  is not shown. Then out of the page, whether or not the fade was seen. */
 function groundOff(): void {
-  clearTimeout(waiting);
+  clearWait();
   const b = boot();
   if (!b) return;
   if (document.documentElement.hasAttribute("data-reduced-motion") || document.visibilityState !== "visible") {
@@ -107,6 +196,10 @@ function groundOff(): void {
 }
 
 declare const __MBUI_VERSION__: string;
+
+export function appVersion(): string {
+  return typeof __MBUI_VERSION__ === "string" ? __MBUI_VERSION__ : "";
+}
 
 export function appFile(name: string): string {
   return `/mbui/${name}?b=${__MBUI_VERSION__}`;
@@ -127,6 +220,10 @@ export function preloadApp(doc = document): void {
     hint("host.js", "script");
     hint("app.js", "script");
     hint("stillfail_web.mjs");
+    hint("pion_wasm_rt_web.mjs");
+    hint("pion_host_bridge.mjs");
+    hint("pion_mbcore_bridge.mjs");
+    hint("pdf_provider.mjs");
   } catch {
     // The browser can refuse resource hints.
   }
@@ -146,7 +243,7 @@ export async function fetchOptionalAsset(url: string): Promise<Uint8Array | null
  *  first screen then comes in by its own fade from that same ground. At once where it was not seen yet (a load from
  *  the cache, still in its first 240 ms), where motion is reduced or where the page is not shown. */
 export function bootMarkOut(): Promise<void> {
-  clearTimeout(waiting);
+  clearWait();
   const mark = boot()?.querySelector<HTMLElement>(".mark");
   if (!mark) return Promise.resolve();
   const seen = Number.parseFloat(getComputedStyle(mark).opacity) || 0;

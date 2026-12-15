@@ -16,19 +16,21 @@ function page() {
     postMessage(data: unknown) { this.replies.push(structuredClone(data)); }
     close() { this.closed = true; }
   }
-  const received: unknown[] = [], sent: unknown[] = [];
+  const received: unknown[] = [], sent: unknown[] = [], progress: [number, number | undefined][] = [];
   const worker = {
     onmessage: null as ((event: { data: unknown }) => void) | null,
     postMessage: (data: unknown) => sent.push(data), terminate() {},
   };
   const source = readFileSync(new URL("../web/src/core/worker-page.ts", import.meta.url), "utf8");
   const port = runInNewContext(stripTypeScriptTypes(source.replace(/^import .*$/gm, "").replaceAll("export ", ""))
-    + "\nworkerPage(worker, receive)", {
-    worker, receive: (data: unknown) => received.push(data), BUILT_AT: 7, BroadcastChannel: Channel, document,
+    + "\nworkerPage(worker, receive, onProgress)", {
+    worker, receive: (data: unknown) => received.push(data),
+    onProgress: (loaded: number, total?: number) => progress.push([loaded, total]),
+    BUILT_AT: 7, BroadcastChannel: Channel, document,
     addEventListener: window.addEventListener.bind(window), AbortController,
   });
   return {
-    port, sent, received, channels, say: (data: unknown) => worker.onmessage?.({ data }),
+    port, sent, received, progress, channels, say: (data: unknown) => worker.onmessage?.({ data }),
     hide: () => window.dispatchEvent(new Event("pagehide")), show: () => window.dispatchEvent(new Event("pageshow")),
     freeze: () => document.dispatchEvent(new Event("freeze")), resume: () => document.dispatchEvent(new Event("resume")),
   };
@@ -90,3 +92,11 @@ for (const end of ["terminate", "fatal", "retired"]) {
     assert.deepEqual(p.received, end === "terminate" ? [] : [{ [end]: true }]);
   });
 }
+
+test("workerPage routes bootProgress to onProgress and never leaks it to receive", () => {
+  const p = page();
+  p.say({ bootProgress: { loaded: 1024, total: 4096 } });
+  p.say({ bootProgress: { loaded: 2048 } });
+  assert.deepEqual(p.progress, [[1024, 4096], [2048, undefined]]);
+  assert.deepEqual(p.received, []);
+});

@@ -1,4 +1,5 @@
 import { type WasmDb, type WasmJournal, type WasmSqlite, wasmCapiOf } from "./wasm-sql.ts";
+import { retryBoot } from "../mbui/boot-fetch.ts";
 
 export const CORE_LOCK = "stillfail-core";
 
@@ -13,8 +14,8 @@ export function setSqliteJournal(mode: WasmJournal | "auto"): void {
  * pool holds every file it has, so no other worker could.
  */
 export async function loadSqlite(requirePool = false): Promise<WasmSqlite & { pause(): void; readonly hasPool: boolean }> {
-  const { default: init } = await import("@sqlite.org/sqlite-wasm");
-  const sqlite3 = await init();
+  const { default: init } = await retryBoot(() => import("@sqlite.org/sqlite-wasm"));
+  const sqlite3 = await retryBoot(() => init());
   // Pre-allocate headroom so sql.open can open existing and new databases synchronously without JSPI.
   // (a build or context without the VFS at all fails as one whose install rejects)
   const pool = await Promise.resolve().then(() =>

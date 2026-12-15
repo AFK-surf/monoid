@@ -7,6 +7,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import type { WasmSqlite } from "../web/src/core/wasm-sql.ts";
+import { retryBoot } from "../web/src/mbui/boot-fetch.ts";
 
 const source = readFileSync(new URL("../web/src/core/sqlite.ts", import.meta.url), "utf8");
 const adapter = stripTypeScriptTypes(source.slice(source.indexOf("export async function loadSqlite"))
@@ -72,6 +73,7 @@ async function load(p: ReturnType<typeof pool>, browser: Browser = {}, asked?: s
   };
   const sqlite: WasmSqlite & { hasPool: boolean } = await runInNewContext(adapter + "\nloadSqlite()", {
     module: { default: async () => ({ installOpfsSAHPoolVfs: async () => p }) },
+    retryBoot,
     wasmCapiOf: () => undefined,
     navigator,
     performance: { now: () => clock },

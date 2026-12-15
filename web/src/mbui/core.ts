@@ -18,7 +18,8 @@ import { CoreWorker } from "./core-worker.ts";
 import { PushSubscriber } from "./push.ts";
 import { pageLife } from "./page-life.ts";
 import { DriveHeld, prepareCoreMessage } from "./drive-held.ts";
-import { appFile, bootGoesWithFirstFrame, bootMarkOut, bootWaits, fetchOptionalAsset } from "./boot.ts";
+import { appFile, appVersion, bootGoesWithFirstFrame, bootMarkOut, bootProgress, bootWaits, fetchOptionalAsset } from "./boot.ts";
+import { retryBoot, retryUrl, waitBounded } from "./boot-fetch.ts";
 import { ScreenPeripherals } from "./screen-peripherals.ts";
 import { type KeptIn, ReferralClaimer } from "./referral.ts";
 import { isPageRevisit, stayedRoute } from "./boot-gate.ts";
@@ -145,7 +146,11 @@ function startWorker(): void {
     const worker = new Worker(new URL("../core/worker.ts", import.meta.url), { type: "module", name: workerName });
     // (a core another than before: its authorization heard anew)
     referral.reset();
-    const started = workerPage(worker, (data) => toApp(data, started));
+    const started = workerPage(
+      worker,
+      (data) => toApp(data, started),
+      (loaded, total) => bootProgress(loaded, total, "core"),
+    );
     worker.onerror = (event) => {
       if (cores.current !== started) return;
       cores.ended(started);
@@ -221,15 +226,22 @@ pageLife(globalThis, document, {
   },
 });
 
-/// The host, then the app: each a classic script, in order (the app runs as it loads, and finds both).
-function load(src: string): Promise<void> {
+function loadScriptOnce(src: string): Promise<void> {
   return new Promise((done, failed) => {
     const s = document.createElement("script");
     s.src = src;
     s.onload = () => done();
-    s.onerror = () => failed(new Error(`${src} did not load`));
+    s.onerror = () => {
+      s.remove();
+      failed(new Error(`${src} did not load`));
+    };
     document.body.appendChild(s);
   });
+}
+
+/// The host, then the app: each a classic script, in order (the app runs as it loads, and finds both).
+function load(src: string): Promise<void> {
+  return retryBoot((attempt) => loadScriptOnce(retryUrl(src, attempt)));
 }
 
 /// The referral kept, claimed as the newest of the accounts the sign-in page handed on, as the worker is handed them
@@ -263,9 +275,13 @@ takeShare((channel, json) => host()?.post(channel, json), (open) => {
   const h = host() as { openUrl?(url: string): boolean } | undefined;
   if (h) h.openUrl = open;
 });
-// Compile Wasm while the font and accounts arrive. Only main needs both. The script and the fallback share one wait.
+// Compile Wasm while the font and accounts arrive. Bound the font wait so slow networks still paint with system fonts,
+// and redraw if Inter arrives after first frame. The script and the fallback share one wait.
 async function prepareMain(): Promise<void> {
-  await starting;
+  const fontReady = await waitBounded(starting, 1500);
+  if (!fontReady) {
+    void starting.then(() => (host() as { requestFrame?(): void } | undefined)?.requestFrame?.());
+  }
   await cores.handOver;
   referral.want();
   await bootMarkOut();
@@ -294,6 +310,11 @@ try {
   delete bootGlobal.__mbappBoot;
   delete bootGlobal.__mbBeforeRun;
 }
+void navigator.serviceWorker?.register("/sw.js").then((reg) => {
+  const version = appVersion();
+  if (!version) return;
+  (navigator.serviceWorker.controller ?? reg?.active)?.postMessage({ stillfailBuild: version });
+}).catch(() => undefined);
 for (const name of ["jetbrains_mono.ttf", "math_glyphs.gz", "share_400.gz", "share_600.gz"])
   void fetchCarried(name).then(() => (host() as { requestFrame?(): void } | undefined)?.requestFrame?.());
 

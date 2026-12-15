@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import test, { type TestContext } from "node:test";
 import { runInNewContext } from "node:vm";
+import { createRetryableLoader } from "../web/src/mbui/boot-fetch.ts";
 
 // Run the worker in a separate realm per tab. Supply its imports and Vite's build flags here.
 const source = (name: string) => readFileSync(new URL(`../web/src/core/${name}.ts`, import.meta.url), "utf8");
@@ -53,7 +54,7 @@ function origin(t: TestContext) {
       close() { this.closed = true; }
     }
     const scope = {
-      BUILT_AT: 1, CORE_LOCK: coreLock, crypto: { randomUUID: () => id }, BroadcastChannel: Channel, Date, setTimeout, clearTimeout,
+      BUILT_AT: 1, CORE_LOCK: coreLock, createRetryableLoader, crypto: { randomUUID: () => id }, BroadcastChannel: Channel, Date, setTimeout, clearTimeout,
       addEventListener() {}, close() {}, onmessage: (_event: { data: unknown }) => {},
       postMessage(message: unknown) { page.push(structuredClone(message)); },
       startPionWeb({ emit: send }: { emit: typeof emit }) {

@@ -87,6 +87,35 @@ test("a Brotli GET reads only the packed wasm and keeps the app's headers", asyn
   }
 });
 
+test("core.wasm and mbui bridge .mjs files serve precompressed Brotli copies with full headers", async () => {
+  const cases: [string, string, Uint8Array][] = [
+    ["/mbui/core.wasm?b=abc", "application/wasm", Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0)],
+    ["/mbui/stillfail_web.mjs?b=abc", "text/javascript", new TextEncoder().encode("export function bootStillfail() {}")],
+    ["/mbui/pion_wasm_rt.mjs?b=abc", "text/javascript", new TextEncoder().encode("export const rt = 1;")],
+    ["/mbui/pion_wasm_rt_web.mjs?b=abc", "text/javascript", new TextEncoder().encode("export const webRt = 1;")],
+    ["/mbui/pion_host_bridge.mjs?b=abc", "text/javascript", new TextEncoder().encode("export const host = 1;")],
+    ["/mbui/pion_mbcore_bridge.mjs?b=abc", "text/javascript", new TextEncoder().encode("export const mbcore = 1;")],
+    ["/mbui/pdf_provider.mjs?b=abc", "text/javascript", new TextEncoder().encode("export const pdf = 1;")],
+  ];
+  for (const [path, contentType, bytes] of cases) {
+    const seen: string[] = [];
+    const req = new Request(env.PUBLIC_ORIGIN + path, { headers: { "accept-encoding": "gzip, br" } });
+    const answer = await serveWeb(req, env, (r) => {
+      seen.push(new URL(r.url).pathname);
+      return new Response(brotliCompressSync(bytes), { headers: { "content-type": "application/octet-stream", "content-length": "99" } });
+    });
+    assert.deepEqual(seen, [new URL(env.PUBLIC_ORIGIN + path).pathname + ".br"], path);
+    assert.equal(answer.headers.get("content-type"), contentType, path);
+    assert.equal(answer.headers.get("content-encoding"), "br", path);
+    assert.equal(answer.headers.get("content-length"), null, path);
+    assert.match(answer.headers.get("vary") ?? "", /accept-encoding/i, path);
+    assert.match(answer.headers.get("cache-control") ?? "", /immutable/, path);
+    assert.match(answer.headers.get("cache-control") ?? "", /no-transform/, path);
+    assert.equal(answer.headers.get("x-content-type-options"), "nosniff", path);
+    assert.deepEqual(brotliDecompressSync(Buffer.from(await answer.arrayBuffer())), Buffer.from(bytes), path);
+  }
+});
+
 test("Brotli exclusions, ranges, preconditions and other methods use only the original", async () => {
   const cases: [string, Record<string, string>, string?][] = [
     ["GET", {}, "br;q=0, gzip"], ["GET", {}, ""], ["GET", { "accept-encoding": "gzip, br ; q=0.000" }],
