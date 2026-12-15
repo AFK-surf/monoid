@@ -229,7 +229,19 @@ fn tb_half_dead_run_with(seed : Int, busy : Bool) -> Option[String] {
       return Some("a write ended " + r.result)
     }
   }
-  // 3. Nothing torn: once all is settled the books of every socket balance, and the pool still serves.
+  // 3. Nothing torn: once all is settled the books of every socket balance, and the pool still serves once its probe's
+  // socket is up (a read asked while that dial is under way goes on the P2P link, never held on it: `route_link`).
+  let mut up = false
+  for _ in 0..<40 {
+    for url in cx.pool.links.keys() {
+      let link = cx.pool.links[url]
+      if !link.closed && link.welcomed && link.pending_rosters == 0 { up = true }
+    }
+    if up { break }
+    tb_turn_with(cx, dead, busy)
+    cx.rt.advance(1000)
+  }
+  if !up { return Some("the probe's socket never came up after the half-dead one: " + cx.dump()) }
   let after = TbReq::{ kind: "get", at: cx.rt.now(), took: -1L, result: "" }
   tb_launch(cx, after)
   for _ in 0..<40 {
