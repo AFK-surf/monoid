@@ -235,6 +235,11 @@ fn replica_zstd_decompress_bounded(comp : Bytes, most : Int) -> Result[Bytes, St
         off += step
         whole = done
         if done && off < comp.length() {
+          // Node's empty frame after a frame ending on a piece boundary (catalog_page.pion `empty_zstd_frame`).
+          if is_empty_zstd_frame_tail(comp, off) {
+            off = comp.length()
+            break
+          }
           err = "trailing bytes after zstd frame"
           break
         }
