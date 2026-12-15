@@ -460,7 +460,12 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
     }
   }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
   // a secret the person types in: its fields over the buttons (a login's account first, where the agent named none),
-  // its ends where theirs are on a card (out in its foot corners)
+  // its ends where theirs are on a card (out in its foot corners). In Comma's look, on the card's paper, each field
+  // its own ground and hairline (the paper's own would leave it a shadow alone), its words where the card's begin and
+  // of their size
+  let solid_field = foot && !comma
+  let field_in : Option[Double] = if comma { Some(vault_comma_field_in) } else { Option::None }
+  let field_words : Option[ui::TextSize] = if comma { Some(.Ui) } else { Option::None }
   v.show(fn() { typing() is Some(_) }, fn(s) {
     s.width_share(.Is(1.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
     s.pick(fn() { (request(), collections::opt_map(typing(), fn(ty) { ty.kind }).unwrap_or(""), asks_user()) }, fn(p, at) {
@@ -469,7 +474,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
       p.box(fn(b) {
         sf::style_node(b, fn() { ask_typed() }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
         if user {
-          sf::input_node(b, field_of("/username"), placeholder=tr("android-settings.vault.ask.typed.username"), disabled=under, solid=foot, card_words=words_at, edited=fn(_) { keep("/username") })
+          sf::input_node(b, field_of("/username"), placeholder=tr("android-settings.vault.ask.typed.username"), disabled=under, solid=solid_field, card_words=words_at, inset?=field_in, words?=field_words, edited=fn(_) { keep("/username") })
           |> ignore
         }
         let words = tr("android-settings.vault.ask.typed." + kind)
@@ -498,12 +503,12 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
           }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
           |> ignore
         } else if kind == "ssh_key" {
-          sf::textarea_node(b, field_of("/secret"), rows=4, placeholder=words, solid=foot, card_words=words_at, edited=fn(_) {
+          sf::textarea_node(b, field_of("/secret"), rows=4, placeholder=words, solid=solid_field, card_words=words_at, inset?=field_in, edited=fn(_) {
             keep("/secret")
           })
           |> ignore
         } else {
-          sf::input_node(b, field_of("/secret"), placeholder=words, secret=true, disabled=under, solid=foot, card_words=words_at, edited=fn(_) { keep("/secret") }, submitted=fn(_) { if signals::untracked(ready) { approve() } })
+          sf::input_node(b, field_of("/secret"), placeholder=words, secret=true, disabled=under, solid=solid_field, card_words=words_at, inset?=field_in, words?=field_words, edited=fn(_) { keep("/secret") }, submitted=fn(_) { if signals::untracked(ready) { approve() } })
           |> ignore
         }
       }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
@@ -900,7 +905,7 @@ fn vault_asked_node(v : view::View, ask : () -> Asked, full_command : Bool, requ
         title_col.pick(fn() { ask().oauth != "" }, fn(s, is_oauth) {
           if is_oauth {
             vault_oauth_head_node(s, ask)
-          } else if signals::untracked(fn() { ask().save_kind != "" && !ask().describe && !ask().remove && !ask().browse }) {
+          } else if signals::untracked(fn() { vault_hero(ask()) }) {
             // Two-tier credential hero for save/typed cards: quiet kicker (`存入 Token`) + 16pt Semibold hero (`OpenCode Go`).
             sf::style_node(s, fn() { sf::ask_what }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
             sf::words_node(s, fn() {
@@ -933,8 +938,11 @@ fn vault_asked_node(v : view::View, ask : () -> Asked, full_command : Bool, requ
       }
     }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
     |> ignore
+    // (under a credential's hero, its reason the card's body: apart from the kicker and name over it, in the words' ink,
+    // the notes after it quiet)
     w.show(fn() { vault_asked_notes_text(ask(), request()) != "" }, fn(s) {
-      sf::words_node(s, fn() { vault_asked_notes_text(ask(), request()) }, fn() { sf::ask_note }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
+      s.margin(.By(fn() { if vault_hero(ask()) { vault_hero_body_room } else { (0.0, 0.0, 0.0, 0.0) } }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
+      sf::words_node(s, fn() { vault_asked_notes_text(ask(), request()) }, fn() { if vault_hero(ask()) { vault_hero_reason } else { sf::ask_note } }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
     }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
     // (what signing in lets agents do, and that it stays theirs: the card's how it is given, in the person's words)
     w.show(fn() { ask().oauth != "" }, fn(s) { vault_oauth_gives_node(s, ask) }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
@@ -965,6 +973,7 @@ fn vault_asked_node(v : view::View, ask : () -> Asked, full_command : Bool, requ
       vault_runs_node(p, fn() { collections::arr_last(describe_about_lines(ask())).unwrap_or([]) }, ask_describe_words) |> ignore
     }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
     w.show(fn() { ask().how_text != "" && !ask().describe && !ask().remove && ask().oauth == "" }, fn(s) {
+      s.margin(.By(fn() { if vault_hero(ask()) { vault_hero_note_room } else { (0.0, 0.0, 0.0, 0.0) } }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
       sf::words_node(s, fn() { ask().how_text }, fn() { sf::ask_note }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
     }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
     w.show(fn() { vault_odd_runs(ask(), request(), chosen?=collections::opt_map(chosen, fn(c) { c() })).length() > 0 }, fn(s) {
@@ -972,6 +981,13 @@ fn vault_asked_node(v : view::View, ask : () -> Asked, full_command : Bool, requ
     }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
   }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
   |> ignore
+}
+
+///|
+/// Whether `ask` is headed by a credential's kicker and name (one to keep, typed in or given: vault_pass_hero), not a
+/// title.
+fn vault_hero(ask : Asked) -> Bool {
+  ask.oauth == "" && ask.save_kind != "" && !ask.describe && !ask.remove && !ask.browse
 }
 
 ///|

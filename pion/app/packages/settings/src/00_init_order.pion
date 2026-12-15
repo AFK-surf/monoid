@@ -17019,6 +17019,24 @@ fn vault_dismiss_lit() -> ui::Style {
 // origin: vault_ask_node.mbt:1045:1:39:39
 let vault_pass_hero : ui::TextStyle = ui::text_style(size=.Title, leading=.L6, color=.Fg, weight=.Semibold, w=.Full)
 
+///|
+/// A credential's reason under its hero: the card's body, in the words' ink (its kicker and the notes after it quiet).
+let vault_hero_reason : ui::TextStyle = ui::text_style(size=.Caption, leading=.L4_75, color=.Fg, w=.Full)
+
+///|
+/// Over a credential's reason: the room that sets it apart from the kicker and name over it (with ask_what's gap, 8).
+let vault_hero_body_room : (Double, Double, Double, Double) = (0.0, 6.0, 0.0, 0.0)
+
+///|
+/// Over the note after a credential's reason (how it is given, its about): the room that sets it apart (with
+/// ask_what's gap, 6), less than the head's.
+let vault_hero_note_room : (Double, Double, Double, Double) = (0.0, 4.0, 0.0, 0.0)
+
+///|
+/// In Comma's look, a field's words as far in its frame as the card's words are past its foot (16 for the head's
+/// padding, less the tray's 8): the placeholder on the words' rail.
+let vault_comma_field_in : Double = 8.0
+
 // origin: vault_ask_node.mbt:1050:1:42:42
 fn vault_describe_section() -> ui::Style {
   css_kept("w=Full gap=S0_5")
