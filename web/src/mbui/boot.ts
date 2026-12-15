@@ -18,6 +18,7 @@ const PROGRESS_CHANNEL = "stillfail-boot-progress";
 let waiting = 0;
 let waitStartedAt = 0;
 let terminalFailed = false;
+let fadeRemoveTimer: ReturnType<typeof setTimeout> | null = null;
 let progressChannel: BroadcastChannel | null = null;
 const channels: Partial<Record<BootChannel, ChannelProgress>> = {};
 
@@ -43,11 +44,19 @@ function closeProgressChannel(): void {
   }
 }
 
+function clearFadeRemove(): void {
+  if (fadeRemoveTimer !== null) {
+    clearTimeout(fadeRemoveTimer);
+    fadeRemoveTimer = null;
+  }
+}
+
 function clearWait(): void {
   clearTimeout(waiting);
   waiting = 0;
   waitStartedAt = 0;
   terminalFailed = false;
+  clearFadeRemove();
   closeProgressChannel();
   delete channels.app;
   delete channels.core;
@@ -179,10 +188,21 @@ export function bootProgress(loaded: number, total?: number, channel: BootChanne
 
 (globalThis as { __mbBootProgress?: typeof bootProgress }).__mbBootProgress = bootProgress;
 
-/** What the app needs did not come (a script that did not load, one that threw as it ran). */
+/** What the app needs did not come (a script that did not load, one that threw as it ran, or a fatal graphics loss). */
 export function bootFailed(): void {
   clearWait();
   terminalFailed = true;
+  let b = boot();
+  if (!b && typeof document !== "undefined" && document.body && typeof document.createElement === "function") {
+    b = document.createElement("div");
+    b.id = "boot";
+    b.setAttribute?.("role", "status");
+    document.body.appendChild?.(b);
+  }
+  if (b) {
+    b.hidden = false;
+    b.classList?.remove?.("gone");
+  }
   offerReload(true);
 }
 
@@ -210,6 +230,7 @@ export function bootGone(): void {
  *  rather than at a cut (the app's first screen has no way in of its own); at once where motion is reduced or the page
  *  is not shown. Then out of the page, whether or not the fade was seen. */
 function groundOff(): void {
+  if (terminalFailed) return;
   clearWait();
   const b = boot();
   if (!b) return;
@@ -219,7 +240,12 @@ function groundOff(): void {
   }
   b.classList.add("gone");
   // (mbui.html's #boot.gone: its fade's time)
-  setTimeout(() => b.remove(), 160);
+  clearFadeRemove();
+  fadeRemoveTimer = setTimeout(() => {
+    fadeRemoveTimer = null;
+    if (terminalFailed) return;
+    b.remove();
+  }, 160);
 }
 
 declare const __MBUI_VERSION__: string;
@@ -312,6 +338,7 @@ export function bootMarkOut(): Promise<void> {
 
 interface Presents {
   present(...args: unknown[]): unknown;
+  addOnFirstPresented?(callback: () => void): (() => void) | void;
   setOnFirstPresented?(callback: () => void): void;
 }
 
@@ -325,6 +352,10 @@ export function bootGoesWithFirstFrame(host: Presents | undefined, onPresented?:
     onPresented?.();
     requestAnimationFrame(groundOff);
   };
+  if (typeof host?.addOnFirstPresented === "function") {
+    host.addOnFirstPresented(firstFrame);
+    return;
+  }
   if (typeof host?.setOnFirstPresented === "function") {
     host.setOnFirstPresented(firstFrame);
     return;
