@@ -87,9 +87,8 @@ APP_SRC=(pion/app/packages pion/app/native pion/app/android pion/app/ios pion/ap
   client/shell client/i18n client/Cargo.toml client/Cargo.lock
   libs/mesh-transport media vendor
   pion/updater/packages pion/updater/scripts/build.sh pion/updater/pion.toml pion/updater/pion.lock pion/base/packages/base_codec pion/station/TOOLCHAIN
-  shared/release-keys.ts shared/revocations.ts shared/moved-from.ts shared/station-busy.ts shared/tofu-form.ts shared/box-keys.ts shared/pq-sig.ts shared/bitwarden-match.ts
-  shared/hub-stream-frame.ts shared/hub-stream-routes.ts shared/hub-stream-zstd.ts web/public/avatars/index.json
-  ':(exclude,glob)**/test/**' ':(exclude,glob)**/tests/**' ':(exclude,glob)**/*_test.mbt' ':(exclude,glob)**/*_wbtest.mbt' ':(exclude,glob)**/*_test.pion' ':(exclude,glob)**/*_wbtest.pion' ':(exclude,glob)**/*_test.c' ':(exclude,glob)**/*.test.*'
+  web/public/avatars/index.json
+  ':(exclude,glob)**/test/**' ':(exclude,glob)**/tests/**' ':(exclude,glob)**/*_test.pion' ':(exclude,glob)**/*_wbtest.pion' ':(exclude,glob)**/*_test.c' ':(exclude,glob)**/*.test.*'
   ':(exclude,glob)**/*.md'
   ':(exclude,glob)pion/app/packages/app_state/**'
   ':(exclude,glob)pion/app/packages/sf_smoke/**'
@@ -153,7 +152,11 @@ changed() {
     fi
     return
   fi
-  local src=("${APP_SRC[@]}" "${APP_BUILD_SCRIPTS[@]}")
+  # (Windows' and Linux's packages are signed as they are made, by scripts/release-sign.ts with the keys and words of
+  # shared/release-keys.ts, shared/release-signed.ts and the release's words, and put with deltas to them,
+  # scripts/release-deltas.ts's: iOS's are neither, so these are theirs alone)
+  local src=("${APP_SRC[@]}" "${APP_BUILD_SCRIPTS[@]}" scripts/release-sign.ts scripts/release-included.ts scripts/changelog.ts
+    shared/release-keys.ts shared/release-signed.ts scripts/release-deltas.ts scripts/delta.ts scripts/delta-fast.c shared/delta.ts)
   prev=$(released "$part")
   if [ -n "$prev" ] && git -C "$REPO" diff --quiet --no-renames "$prev" HEAD -- "${src[@]}"; then echo no; else echo yes; fi
 }

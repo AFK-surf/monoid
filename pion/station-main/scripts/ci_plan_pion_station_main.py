@@ -288,7 +288,7 @@ def _is_workflow_wide(path: str) -> bool:
 # Extra inputs checked on `push: main` beyond branch diff rules (dependencies, lockfiles, actions, native helpers,
 # and guard scripts). Unmapped non-doc paths also fail open to all work keys on `push: main`.
 MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
-    (("station/native/runner/", "station/native/mesh/", "station/native/rescue/", "station/native/archive-rs/"),
+    (("station/native/runner/", "station/native/mesh/", "station/native/rescue/", "station/test/archive-rs/"),
      HOST_RUNTIME_KEYS),
     ((".node-version", "station/package.json", "station/pnpm-lock.yaml",
       ".github/actions/node/", ".github/actions/setup/", ".github/actions/apt/",
@@ -449,7 +449,6 @@ def _is_host_upkeep_pr_direct(path: str) -> bool:
             "pion/station-host/host_vault/",
             "pion/station-host/host_plugins/",
             "pion/station-host/host_runtime/",
-            "pion/station-host/host_streams/",
             "pion/station-host/tests/hub_rig/",
             "pion/station-host/tests/runtime/",
             "pion/station-host/tests/streams/",
@@ -984,7 +983,6 @@ MAIN_IGNORED_PREFIXES: tuple[str, ...] = (
     "cloud/side/",
     "cloud/migrations/",
     "cloud/status/",
-    "client/web/",
     "station/native/helper/",
     "station/native/screen/",
     "station/native/screen-linux/",
@@ -999,7 +997,6 @@ MAIN_IGNORED_PREFIXES: tuple[str, ...] = (
     "web/",
     "website/",
     "design/",
-    "libs/ui/",
     "test/",
 )
 

@@ -63,6 +63,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         # MAIN_INPUTS paths map to their required groups on push: main.
         for p, expected_key in (
             ("station/native/runner/src/main.rs", "host_unit"),
+            ("station/test/archive-rs/src/main.rs", "host_unit"),
             (".node-version", "main_unit"),
             ("station/package.json", "host_e2e"),
             ("pion/rules/pion.lock", "host_unit"),
@@ -179,7 +180,6 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                 "pion/fullstack/packages/sffullstack/src/main.pion",
                 "client/i18n/catalog/en/web-main.json",
                 "cloud/test/foo.test.ts",
-                "client/web/src/app.ts",
                 "pion/plugin_sdk/examples/view_main_page_demo/manifest.json",
                 "pion/plugin_sdk/packages/plugin_sdk/src/lib.pion",
                 "pion/plugin_registry/scripts/check.sh",
@@ -1078,7 +1078,6 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "pion/station-host/host_vault/src/vault.pion",
             "pion/station-host/host_plugins/src/install.pion",
             "pion/station-host/host_runtime/src/run.pion",
-            "pion/station-host/host_streams/src/stream.pion",
             "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
             "pion/station-host/tests/runtime/src/main.pion",
             "pion/station-host/tests/streams/src/main.pion",
