@@ -4704,7 +4704,6 @@ fn Exporter::export_transcript_sessions(
   }
   let finder = locate::Finder::new(self.files.client, self.files.sep, cache_dirs=true)
   finder.enable_failed_dir_tracking(finder_readdir_err)
-  let agy_dir_cache : Map[String, Result[Option[Map[String, Bool]], Unit]] = Map::new()
   let discovered_lstat : Map[String, (String, Double, Int, Double)] = Map::new()
   let mut done_files = 0
   let mut done_bytes = 0L
@@ -4739,7 +4738,7 @@ fn Exporter::export_transcript_sessions(
         let walked : Map[String, Bool] = Map::new()
         let found_agy : Array[(String, String)] = []
         for si in 0..<ws_sessions.length() {
-          match self.find_session_transcripts(ws_sessions[si], run_rows, finder, st, walked, agy_dir_cache, discovered_lstat) {
+          match self.find_session_transcripts(ws_sessions[si], run_rows, finder, st, walked, None, discovered_lstat) {
             Ok(xs) => {
               for xi in 0..<xs.length() {
                 found_agy.push(xs[xi])
@@ -4889,8 +4888,10 @@ fn Exporter::export_transcript_sessions(
 }
 
 /// One session's transcripts as a sweep finds them (`export_transcripts`, `export_transcript_sessions`): each path into
-/// `ws_st` with the session's room, the AGY directories' names read once into `agy_dir_cache`, a brain walked once in
-/// `walked`. Its AGY conversations' databases with their `.db-wal`s, as `(db, wal)`.
+/// `ws_st` with the session's room, a brain walked once in `walked`. Its AGY conversations' databases with their
+/// `.db-wal`s, as `(db, wal)`. A sweep reads the AGY directories' names once a pass into `agy_dir_cache`; a look at the
+/// sessions told (None: a few sessions' runs) looks at each run's three files by itself instead, never listing every
+/// run's of the profile.
 fn Exporter::find_session_transcripts(
   self : Exporter,
   sess : TrSession,
@@ -4898,7 +4899,7 @@ fn Exporter::find_session_transcripts(
   finder : locate::Finder,
   ws_st : WsTrState,
   walked : Map[String, Bool],
-  agy_dir_cache : Map[String, Result[Option[Map[String, Bool]], Unit]],
+  agy_dir_cache : Option[Map[String, Result[Option[Map[String, Bool]], Unit]]],
   discovered_lstat : Map[String, (String, Double, Int, Double)],
 ) -> Result[Array[(String, String)], String] {
   let agy : Array[(String, String)] = []
@@ -5037,31 +5038,50 @@ fn Exporter::find_session_transcripts(
       let (sub, name) = wanted[wk]
       let dir = self.files.join([cli, sub])
       let path = self.files.join([dir, name])
-      let listed = match agy_dir_cache.get(dir) {
-        Some(l) => l
-        None => {
-          let l = match self.listing_with_stats_checked(dir, discovered_lstat) {
-            Ok(Some(entries)) => {
-              let names : Map[String, Bool] = Map::new()
-              for ei in 0..<entries.length() {
-                let (n, _) = entries[ei]
-                names.set(n, true)
+      let there = match agy_dir_cache {
+        Some(cache) => {
+          let listed = match cache.get(dir) {
+            Some(l) => l
+            None => {
+              let l = match self.listing_with_stats_checked(dir, discovered_lstat) {
+                Ok(Some(entries)) => {
+                  let names : Map[String, Bool] = Map::new()
+                  for ei in 0..<entries.length() {
+                    let (n, _) = entries[ei]
+                    names.set(n, true)
+                  }
+                  Ok(Some(names))
+                }
+                Ok(None) => Ok(None)
+                Err(Some(e)) => return Err(e)
+                Err(None) => Err(())
               }
-              Ok(Some(names))
+              cache.set(dir, l)
+              l
             }
-            Ok(None) => Ok(None)
-            Err(Some(e)) => return Err(e)
-            Err(None) => Err(())
           }
-          agy_dir_cache.set(dir, l)
-          l
+          match listed {
+            Ok(Some(names)) => map_has(names, name)
+            Ok(None) => false
+            // A directory that cannot be read is looked through name by name, as the scan below looks at each path.
+            Err(_) => true
+          }
         }
-      }
-      let there = match listed {
-        Ok(Some(names)) => map_has(names, name)
-        Ok(None) => false
-        // A directory that cannot be read is looked through name by name, as the scan below looks at each path.
-        Err(_) => true
+        // Each file looked at by itself (kept for the scan below): there as a file or anything else; not there; or
+        // not to be looked at, taken as there and unread (the scan looks again, and nothing of it is let go of).
+        None =>
+        match self.lstat_checked(path) {
+          Ok(Some(("file", size, mode, mtime))) => {
+            discovered_lstat.set(path, ("file", size, mode, mtime))
+            true
+          }
+          Ok(Some(_)) => true
+          Ok(None) => false
+          Err(_) => {
+            add_unreadable_path(path)
+            true
+          }
+        }
       }
       if there || self.lstat_faulted(path) {
         add_path(path)
@@ -5254,7 +5274,7 @@ fn Exporter::export_transcripts(
         // (sessions of one workspace sharing a brain walk it once)
         let walked : Map[String, Bool] = Map::new()
         for si in 0..<ws_sessions.length() {
-          match self.find_session_transcripts(ws_sessions[si], run_rows, finder, st, walked, agy_dir_cache, discovered_lstat) {
+          match self.find_session_transcripts(ws_sessions[si], run_rows, finder, st, walked, Some(agy_dir_cache), discovered_lstat) {
             Ok(_) => ()
             Err(e) => return Err(e)
           }
