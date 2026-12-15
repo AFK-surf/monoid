@@ -42,15 +42,12 @@ const EARLIEST = Number.MIN_SAFE_INTEGER;
 export function installUsageCounter(db: DatabaseSync, now: number): void {
   const has = (name: string) => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
   const columnsOf = () => new Set((db.prepare("PRAGMA table_info(usage_files)").all() as { name: string }[]).map((row) => row.name));
-  const counterHasTimedV = () => (db.prepare("PRAGMA table_info(usage_counter)").all() as { name: string }[]).some((row) => row.name === "timed_v");
   const columns = columnsOf();
-  if (has("usage_counter") && counterHasTimedV() && columns.has("counter_cutoff") && columns.has("counter_anchor") && columns.has("speed")) return;
+  if (has("usage_counter") && columns.has("counter_cutoff") && columns.has("counter_anchor") && columns.has("speed")) return;
   db.exec("BEGIN IMMEDIATE");
   try {
-    // `timed_v`: the timing backfill version a startup sweep finished (builders_usage `USAGE_TIMING_BACKFILL_VERSION`).
-    db.exec("CREATE TABLE IF NOT EXISTS usage_counter (id INTEGER PRIMARY KEY CHECK (id = 1), since INTEGER NOT NULL, through INTEGER NOT NULL, timed_v INTEGER NOT NULL DEFAULT 0)");
-    if (!counterHasTimedV()) db.exec("ALTER TABLE usage_counter ADD COLUMN timed_v INTEGER NOT NULL DEFAULT 0");
-    db.prepare("INSERT OR IGNORE INTO usage_counter (id, since, through) VALUES (1, ?, ?)").run(now, now);
+    db.exec("CREATE TABLE IF NOT EXISTS usage_counter (id INTEGER PRIMARY KEY CHECK (id = 1), since INTEGER NOT NULL, through INTEGER NOT NULL)");
+    db.prepare("INSERT OR IGNORE INTO usage_counter VALUES (1, ?, ?)").run(now, now);
     const current = columnsOf();
     if (!current.has("counter_cutoff")) db.exec("ALTER TABLE usage_files ADD COLUMN counter_cutoff INTEGER");
     if (!current.has("counter_anchor")) db.exec("ALTER TABLE usage_files ADD COLUMN counter_anchor TEXT");

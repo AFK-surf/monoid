@@ -1171,7 +1171,9 @@ export class ReferenceUsageCounter {
     added += this.#flush();
     if (only === null) {
       if (recentAny) store.advanceUsageCounter(started);
-      if (this.#timeFrom !== null && needTimingBackfill && hasTimedV) {
+      if (this.#timeFrom !== null && needTimingBackfill) {
+        // The first sweep that looked back adds the column (stillfail-pion `Counter::read`), never `Store.open`.
+        if (!hasTimedV) store.db.exec("ALTER TABLE usage_counter ADD COLUMN timed_v INTEGER NOT NULL DEFAULT 0");
         store.db.prepare("UPDATE usage_counter SET timed_v = MAX(timed_v, ?) WHERE id = 1").run(USAGE_TIMING_BACKFILL_VERSION);
       }
       this.#last = started;
