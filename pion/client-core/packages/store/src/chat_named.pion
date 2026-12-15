@@ -10,7 +10,9 @@
 // not keep are read of `chat`, those held (`OpenedMetaPending`) to be written after the view
 // (`OpenedMetaPending::flush`), never where `chat` was written since they were read. A target is kept only where no
 // write its triggers leave (a place alone) could change what it names: its one candidate, its listed chat by that id,
-// or none. This core's alone: what it reads is what `chat` would give.
+// or none. A chat's links (`columns_only`) keep their listed ones too, of their columns alone (`json` none): the opened
+// list reads such a row as not kept and keeps its record over it, and a links' row put never takes a record kept away.
+// This core's alone: what it reads is what `chat` would give.
 
 import "base_codec"
 import "sql"
@@ -54,9 +56,9 @@ pub fn sql_chat_opened_named_many() -> String {
 }
 
 /// A target found, kept after the view only where its chat still stands as it was read (its triggers drop it with any
-/// later write).
+/// later write). One put without its record (`?9` none: a link's columns) keeps the record a row of the same chat holds.
 pub fn sql_chat_opened_named_put() -> String {
-  "INSERT OR REPLACE INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) SELECT ?1, ?2, 1, ?3, ?4, ?5, ?6, ?7, ?8, ?9 WHERE EXISTS (SELECT 1 FROM chat WHERE station = ?1 AND archived = ?3 AND id = ?4)"
+  "INSERT INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) SELECT ?1, ?2, 1, ?3, ?4, ?5, ?6, ?7, ?8, ?9 WHERE EXISTS (SELECT 1 FROM chat WHERE station = ?1 AND archived = ?3 AND id = ?4) ON CONFLICT (station, req_id) DO UPDATE SET found = 1, archived = excluded.archived, id = excluded.id, title = excluded.title, thread = excluded.thread, archived_mark = excluded.archived_mark, mine = excluded.mine, json = CASE WHEN excluded.json IS NOT NULL THEN excluded.json WHEN chat_opened_named.found = 1 AND chat_opened_named.archived = excluded.archived AND chat_opened_named.id = excluded.id THEN chat_opened_named.json ELSE NULL END"
 }
 
 /// A target that names no chat, kept after the view only where still none has its id or session.
@@ -100,8 +102,8 @@ struct OpenedMetaFill {
 /// `chat`'s generation as it was read; how many were kept (`hits`) and how many records were read of `chat` (`misses`).
 pub struct OpenedMetaPending {
   mut fills : Array[OpenedMetaFill]
-  // (each target held once till it is written: `station \u{1} req_id`)
-  seen : Map[String, Bool]
+  // (each target held once till it is written, by `station \u{1} req_id`: its place in `fills`)
+  seen : Map[String, Int]
   pub mut hits : Int
   pub mut misses : Int
   pub mut written : Int
@@ -378,9 +380,10 @@ fn named_of(f : NamedCandidate, records : Map[String, String], archived_records 
 }
 
 /// A chat's opened list, or its links (`columns_only`: their columns alone): each target as `chat_opened_named` keeps
-/// it, in one statement reading no row of `chat`; only the rest read of `chat` (`named_read`), each held to be kept
-/// after the view where no write its triggers leave could change what it names (its one candidate, its listed chat by
-/// that id, or none), a listed one only where its record was read (never of the links).
+/// it, in one statement reading no row of `chat` (a listed one kept without its record is not kept for the opened
+/// list); only the rest read of `chat` (`named_read`), each held to be kept after the view where no write its triggers
+/// leave could change what it names (its one candidate, its listed chat by that id, or none), a links' listed one
+/// without its record. One held of the links and then read whole is held whole.
 fn read_opened_named(
   db : sql::Sql,
   asked_pairs : Array[(String, String)],
@@ -401,10 +404,15 @@ fn read_opened_named(
     if hit_keys.contains(k) {
       return true
     }
+    let found = r.col_int(2) != 0
+    let archived = r.col_int(3) != 0
+    // (a listed one kept by the links, its record not: read of `chat` for the opened list, and kept whole after)
+    if !columns_only && found && !archived && r.col_opt_text(9).is_none() {
+      return true
+    }
     hit_keys.set(k, true)
     pending.hits += 1
-    if r.col_int(2) != 0 {
-      let archived = r.col_int(3) != 0
+    if found {
       out.set(k, ChatNamed::{
         id: r.col_text(4),
         marked: r.col_int(7) != 0,
@@ -444,7 +452,7 @@ fn read_opened_named(
         Some(n) => {
           out.set(k, n)
           // (kept only where no place could change which candidate is first, and a listed one's record was read)
-          if (columns_only && !f.archived) || (read.cands.get(k).unwrap_or(0) != 1 && (f.archived || f.id != req_id)) {
+          if read.cands.get(k).unwrap_or(0) != 1 && (f.archived || f.id != req_id) {
             continue
           }
           Some(n)
@@ -452,9 +460,19 @@ fn read_opened_named(
       }
       None => None
     }
-    if fill && !pending.seen.contains(k) && pending.fills.length() < OPENED_META_PENDING_MOST {
-      pending.seen.set(k, true)
-      pending.fills.push(OpenedMetaFill::{ db, gen, station, req_id, named })
+    if !fill {
+      continue
+    }
+    match pending.seen.get(k) {
+      // (held of the links, its record not, and read whole now: held whole)
+      Some(i) => match (pending.fills[i].named, named) {
+        (Some(was), Some(n)) if was.json.is_none() && n.json.is_some() => pending.fills[i] = OpenedMetaFill::{ db, gen, station, req_id, named }
+        _ => ()
+      }
+      None => if pending.fills.length() < OPENED_META_PENDING_MOST {
+        pending.seen.set(k, pending.fills.length())
+        pending.fills.push(OpenedMetaFill::{ db, gen, station, req_id, named })
+      }
     }
   }
   sql::SqlResult::Ok(out)

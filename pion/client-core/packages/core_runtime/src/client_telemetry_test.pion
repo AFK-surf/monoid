@@ -372,6 +372,8 @@ test "client telemetry says how long a chat's opening waited on the core thread 
   ct_must(cpu_ms.length() > 0 && cpu_ms != "0", "its CPU time, half its clock's: " + base_codec::json_stringify(span))
   ct_must(ct_get(ct_attribute(span, "stillfail.n.sql.chat.entries"), "intValue") is base_codec::Json::Str(_), "the statements of a part: " + base_codec::json_stringify(span))
   ct_must(ct_get(ct_attribute(span, "stillfail.md_chars"), "intValue") is base_codec::Json::Str(_), "the Markdown it read afresh")
+  // (the pages read in from the files: unsaid where the shell does not count them, as a stand-in's and the Rust shell's)
+  ct_must(ct_attribute(span, "stillfail.sql.cache_miss") is base_codec::Json::Null, "no pages said: " + base_codec::json_stringify(span))
   // The page made again for a change in it, holding the core's thread 50 ms or more: told as a views' flush is, its
   // parts by name, `chat.shape` among them (`report_chat_update`).
   // (a minute on, past any flush told before: a views' flush is told once a minute)
@@ -877,4 +879,11 @@ test "client telemetry takes from a chat's projection only what lies within it: 
   spent.set("chat.project.agents", 2000L)
   let rests = chat_rests(fn(k : String) -> Int64 { spent.get(k).unwrap_or(0L) })
   ct_must(rests[0].0 == "ms.chat.project_rest" && rests[0].1 == 7000L, "the projection's rest, not the entries' reading: " + rests[0].1.to_string())
+}
+
+test "a chat's opening counts the pages SQLite read in over its turns only where each turn's ends say them" {
+  ct_must(turn_cache_miss(Some(40L), Some(57L)) == Some(17L), "a turn's own")
+  ct_must(turn_cache_miss(Some(57L), Some(57L)) == Some(0L), "none read in")
+  ct_must(turn_cache_miss(Some(57L), Some(40L)) == Some(0L), "never below none")
+  ct_must(turn_cache_miss(None, Some(40L)).is_none() && turn_cache_miss(Some(40L), None).is_none(), "unsaid at either end")
 }

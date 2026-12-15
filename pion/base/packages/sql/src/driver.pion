@@ -30,6 +30,9 @@ pub struct SqlDriver {
   /// `sql.meter` (`take`), `sql.total` (`(calls, us)`) and `sql.turn` (`ms`).
   pub meter : (Bool) -> Result[base_codec::Json, shell::ShellError]
   pub total : () -> (Int64, Int64)
+  /// The pages its connections read in from the file (closed ones' too), only ever growing: `sql.total`'s
+  /// `cache_miss`, which the Rust shell does not say.
+  pub cache_misses : () -> Int64
   pub turn_top : (Int64) -> base_codec::Json
 }
 
@@ -75,8 +78,9 @@ fn driver_mark(op : String) -> shell::AskResult {
     return shell::AskResult::Err(shell::ShellError::{ message: "no operation " + op })
   }
   let f = LAST[0].total
+  let m = LAST[0].cache_misses
   let (calls, us) = f()
-  shell::AskResult::Ok(base_codec::json_obj([("calls", base_codec::json_int64(calls)), ("us", base_codec::json_int64(us))]))
+  shell::AskResult::Ok(base_codec::json_obj([("calls", base_codec::json_int64(calls)), ("us", base_codec::json_int64(us)), ("cache_miss", base_codec::json_int64(m()))]))
 }
 
 fn ask_of[T](r : Result[T, shell::ShellError], ok : (T) -> base_codec::Json) -> shell::AskResult {

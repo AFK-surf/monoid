@@ -34,6 +34,8 @@ struct HeldTurns {
   mut worst_asked : Int64
   mut worst_asked_us : Int64
   mut worst_sqlite_us : Option[Int64]
+  /// The pages SQLite read in from the files for the worst turn (`sql.total`'s `cache_miss`; none where unsaid).
+  mut worst_cache_miss : Option[Int64]
   mut worst_cpu_us : Option[Int64]
   mut rounds_cpu_us : Int64
   mut rounds_cpu_known : Bool
@@ -62,7 +64,7 @@ struct HeldTurns {
 fn HeldTurns::new() -> HeldTurns {
   HeldTurns::{
     rounds: 0, ms: 0L, worst_ms: 0L, worst_holder: "", worst_top: base_codec::json_arr([]), worst_steps: base_codec::json_arr([]),
-    worst_asked: 0L, worst_asked_us: 0L, worst_sqlite_us: None, worst_cpu_us: None, rounds_cpu_us: 0L, rounds_cpu_known: true,
+    worst_asked: 0L, worst_asked_us: 0L, worst_sqlite_us: None, worst_cache_miss: None, worst_cpu_us: None, rounds_cpu_us: 0L, rounds_cpu_known: true,
     sent_at: None, asked_from: 0L, asked_us_from: 0L, cpu_us_from: -1L, fg_sub_n: 0, fg_sub_over_16: 0, fg_sub_max_us: 0L,
     fg_sub_worst: "", fg_sub_buckets: Array::make(FG_BUCKETS, 0), fg_call_n: 0, fg_call_over_16: 0, fg_call_max_us: 0L,
     fg_call_worst: "", fg_call_buckets: Array::make(FG_BUCKETS, 0), fg_sent_at: None,
@@ -76,6 +78,7 @@ struct HeldTurn {
   asked : Int64
   asked_us : Int64
   sqlite_us : Option[Int64]
+  cache_miss : Option[Int64]
 }
 
 /// A turn of the core's thread begins: its steps and statements counted from here (a few fields set; what the shell
@@ -92,21 +95,27 @@ fn held_begin(sess : RuntimeSession) -> Unit {
   h.cpu_us_from = pion_core_thread_cpu_us()
 }
 
-/// The µs SQLite took for the turn's statements: what the shell ran so far now less as its first went (`sql.total`),
-/// none where it asked none, or the shell could not say.
-fn held_sqlite_us(sh : shell::Shell, t : shell::AskTally) -> Option[Int64] {
-  let from = match t.marked {
+/// The µs SQLite took for the turn's statements and the pages it read in from the files for them: what the shell ran
+/// so far now less as its first went (`sql.total`), none where it asked none, or the shell could not say (the pages
+/// none where the shell does not count them: the Rust shell's, the web's).
+fn held_sqlite_us(sh : shell::Shell, t : shell::AskTally) -> (Option[Int64], Option[Int64]) {
+  let (from, miss_from) = match t.marked {
     Some(shell::AskResult::Ok(j)) =>
     match base_codec::json_get(j, "us") {
-      Some(base_codec::Json::Num(d, _)) => d.to_int64()
-      _ => return None
+      Some(base_codec::Json::Num(d, _)) => (d.to_int64(), sql::mark_cache_miss(j))
+      _ => return (None, None)
     }
-    _ => return None
+    _ => return (None, None)
   }
-  match sql::total(sh) {
+  let us = match sql::total(sh) {
     sql::SqlResult::Ok((_, us)) => Some(us - from)
     sql::SqlResult::Err(_) => None
   }
+  let missed = match (miss_from, sql::total_cache_misses(sh)) {
+    (Some(a), Some(b)) if b >= a => Some(b - a)
+    _ => None
+  }
+  (us, missed)
 }
 
 /// What the app's message `raw` asks, as a turn's holder: `call:<name>`, `subscribe:<topic>`, or its kind.
@@ -207,11 +216,13 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
   // (made only where it is the worst yet: `held_count`)
   let turn = fn() -> HeldTurn {
     let t = sql::statements(sess.sh)
+    let (sqlite_us, cache_miss) = held_sqlite_us(sess.sh, t)
     HeldTurn::{
       steps: slot_dev(sess).telemetry.steps.turn_top(held_us, HELD_STEPS_MOST),
       asked: t.calls - h.asked_from,
       asked_us: t.us - h.asked_us_from,
-      sqlite_us: held_sqlite_us(sess.sh, t),
+      sqlite_us,
+      cache_miss,
     }
   }
   match held_count(h, sess.sh, ms, holder, turn=Some(turn), cpu_us=cpu_us) {
@@ -252,12 +263,14 @@ fn held_count(
         h.worst_asked = t.asked
         h.worst_asked_us = t.asked_us
         h.worst_sqlite_us = t.sqlite_us
+        h.worst_cache_miss = t.cache_miss
       }
       None => {
         h.worst_steps = base_codec::json_arr([])
         h.worst_asked = 0L
         h.worst_asked_us = 0L
         h.worst_sqlite_us = None
+        h.worst_cache_miss = None
       }
     }
   }
@@ -285,6 +298,10 @@ fn held_count(
     Some(us) => attrs.push(("stillfail.sql.sqlite_ms", base_codec::json_int64(us / 1000L)))
     None => ()
   }
+  match h.worst_cache_miss {
+    Some(n) => attrs.push(("stillfail.sql.cache_miss", base_codec::json_int64(n)))
+    None => ()
+  }
   match h.worst_cpu_us {
     Some(us) => attrs.push(("stillfail.cpu_ms", base_codec::json_int64((us + 500L) / 1000L)))
     None => ()
@@ -301,6 +318,7 @@ fn held_count(
   h.worst_asked = 0L
   h.worst_asked_us = 0L
   h.worst_sqlite_us = None
+  h.worst_cache_miss = None
   h.worst_cpu_us = None
   h.rounds_cpu_us = 0L
   h.rounds_cpu_known = true

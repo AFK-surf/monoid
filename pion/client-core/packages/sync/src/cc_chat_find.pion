@@ -1236,7 +1236,10 @@ pub fn ClientCore::chat_find_by_ids(
   if allowed.length() == 0 {
     return out
   }
-  match store::chat_named_many(self.db, allowed, archived_records, columns_only=columns_only) {
+  // (their columns alone read of `chat_opened_named` first, as a chat's links are: what it does not keep held to be kept
+  // after the view; a record never, which it keeps only as the opened list reads it, `chat_opened_slim_json`)
+  let opened_meta = if columns_only && !archived_records { Some(self.opened_meta) } else { None }
+  match store::chat_named_many(self.db, allowed, archived_records, columns_only=columns_only, opened_meta=opened_meta) {
     sql::SqlResult::Ok(rows) => {
       for k in rows.keys() {
         match rows.get(k) {
