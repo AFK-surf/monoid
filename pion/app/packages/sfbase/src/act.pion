@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "settings"
 import "sf"
 import "signals"
@@ -111,6 +112,40 @@ pub fn copy_html_out(text : String, html : String, said? : String) -> Unit {
       Option::None => ()
     }
   })
+}
+
+///|
+/// `data` (an image's bytes) put on the system's clipboard with structured diagnostic logs (`ui::log`) and honest
+/// toast feedback (`common.copied` when `toast_ok` is true; `common.copyFailed` on refusal). Uses
+/// `ui::clipboard_set_image_then` when the host provides a confirming hook (`hostapi::host().clipboard_set_image_then`),
+/// falling back to `ui::clipboard_set_image` on test stubs without one.
+pub fn copy_image_then(
+  source : String,
+  data : Bytes,
+  natural_side? : Double,
+  toast_ok~ : Bool = true,
+  done? : () -> Unit,
+) -> Unit {
+  let finish = fn(ok : Bool) {
+    if ok {
+      ui::log("copy-image: ok source=\{source} bytes=\{data.length()}")
+      ui::haptic(.KeyboardTap)
+      if toast_ok {
+        toast_later(sf::t("common.copied"))
+      }
+      match done {
+        Some(f) => f()
+        Option::None => ()
+      }
+    } else {
+      ui::log("copy-image: clipboard-failed source=\{source} bytes=\{data.length()}")
+      copy_failed_said()
+    }
+  }
+  match hostapi::host().clipboard_set_image_then {
+    Some(_) => ui::clipboard_set_image_then(data, shell_answer(finish), natural_side?=natural_side)
+    Option::None => finish(ui::clipboard_set_image(data, natural_side?=natural_side))
+  }
 }
 
 ///|
