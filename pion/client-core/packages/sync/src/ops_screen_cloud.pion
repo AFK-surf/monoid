@@ -127,7 +127,7 @@ fn ops_screen_drive_software_request(op : String, params : base_codec::Json) -> 
       Some(id_s) => if is_valid_tab_id(id_s) { OpEffect::Tab("browser:" + id_s) } else { OpEffect::None }
       None => OpEffect::None
     }
-    return make_station_op(params, "POST", "/screens/browser", Some(p_pick(params, ["url", "id"])), eff)
+    return make_station_op(params, "POST", "/screens/browser", Some(p_pick(params, ["url", "id", "from"])), eff)
   }
   if op == "screen.close" {
     let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }

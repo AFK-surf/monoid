@@ -73,6 +73,7 @@ pub fn BrowserScreenInfo::shape(self : BrowserScreenInfo, views : ScreenViews) -
   if self.owner != "" { fields.push(input_word("openedBy",self.owner)) }
   if self.closable { fields.push(("closable",base_codec::json_bool(true))) }
   if self.farview { fields.push(("farview",base_codec::json_bool(true))) }
+  if self.owner == "" && !self.farview { fields.push(("openUrl",base_codec::json_bool(true))) }
   if let Some(site) = site_of_browser_url(self.url) { fields.push(input_word("site",site)) }
   for field in views.people(self.id) { fields.push(field) }
   base_codec::json_obj(fields)

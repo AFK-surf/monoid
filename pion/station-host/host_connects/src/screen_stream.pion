@@ -299,8 +299,12 @@ fn screen_state(views : ScreenViews, capture : ScreenCapture, view : Option[Scre
       fields.push(("address",base_codec::json_str(capture.address)))
     }
     if capture.owner == "" {
-      fields.push(("userTab",base_codec::json_bool(true)))
-      fields.push(("openUrl",base_codec::json_bool(true)))
+      if browser_screen_key(capture.screen).is_some() {
+        fields.push(("userTab",base_codec::json_bool(true)))
+      }
+      if !capture.farview {
+        fields.push(("openUrl",base_codec::json_bool(true)))
+      }
     }
   }
   if capture.owner != "" { fields.push(("openedBy",base_codec::json_str(capture.owner))) }

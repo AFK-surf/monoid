@@ -246,7 +246,7 @@ fn ChromeHost::login_page(self : ChromeHost, w : World, s : Scope, ask : LoginPa
 fn ChromeHost::login_tab_view(self : ChromeHost, w : World, process : ChromeProcess, id : String) -> Option[BrowserViewOpen] {
   for key in self.login_tabs.keys() {
     let tab = self.login_tabs[key]
-    if tab.target != id || host_runtime::cancelled(tab.life.stop) { continue }
+    if host_runtime::cancelled(tab.life.stop) { continue }
     if let Ok(rows) = chrome_tabs(w,process,tab.context) {
       for row in rows {
         if tab_string(row,"targetId") != id { continue }
@@ -264,13 +264,28 @@ fn ChromeHost::login_screens(self : ChromeHost, w : World, workspace : String) -
       let tab = self.login_tabs[key]
       if tab.workspace != workspace || host_runtime::cancelled(tab.life.stop) { continue }
       for target in chrome_tabs(w,process,tab.context)? {
-        if tab_string(target,"targetId") == tab.target {
-          rows.push(BrowserScreenInfo::{id:"browser:"+tab.target,owner:"",title:tab_string(target,"title"),url:tab_string(target,"url"),farview:false,closable:true})
+        let tid = tab_string(target,"targetId")
+        if valid_chrome_target(tid) {
+          rows.push(BrowserScreenInfo::{id:"browser:"+tid,owner:"",title:tab_string(target,"title"),url:tab_string(target,"url"),farview:false,closable:true})
         }
       }
     }
   }
   Ok(rows.to_imm())
+}
+
+fn ChromeHost::find_login_tab_target(self : ChromeHost, w : World, process : ChromeProcess, target : String, workspace : String) -> Option[ChromeLoginTab] {
+  if !valid_chrome_target(target) { return None }
+  for key in self.login_tabs.keys() {
+    let tab = self.login_tabs[key]
+    if tab.workspace != workspace || host_runtime::cancelled(tab.life.stop) { continue }
+    if let Ok(rows) = chrome_tabs(w,process,tab.context) {
+      for row in rows {
+        if tab_string(row,"targetId") == target { return Some(tab) }
+      }
+    }
+  }
+  None
 }
 
 fn ChromeHost::close_login_screen(self : ChromeHost, w : World, target : String, workspace : String) -> Result[Unit,String] {
@@ -281,7 +296,81 @@ fn ChromeHost::close_login_screen(self : ChromeHost, w : World, target : String,
       return Ok(())
     }
   }
+  if let Some(process) = self.running() {
+    if self.find_login_tab_target(w,process,target,workspace).is_some() {
+      let _ = chrome_cdp_call(w,process,"Target.closeTarget",base_codec::json_obj([input_word("targetId",target)]))?
+      return Ok(())
+    }
+  }
   Err("This screen is no longer on this station")
+}
+
+fn ChromeHost::login_screen_action(self : ChromeHost, w : World, target : String, workspace : String, action : String, raw_url : String) -> Result[Unit,(Int,String)] {
+  if action != "open-url" && action != "reload" && action != "back" && action != "forward" {
+    return Err((404,"not found"))
+  }
+  let address = if action != "open-url" { "" } else {
+    match address_or_search(raw_url) {
+      Some(valid) => valid
+      None => return Err((400,"station.screen.badUrl"))
+    }
+  }
+  let process = match self.running() { Some(p) => p; None => return Err((404,"This screen is no longer on this station")) }
+  let tab = match self.find_login_tab_target(w,process,target,workspace) {
+    Some(tab) => tab
+    None => return Err((404,"This screen is no longer on this station"))
+  }
+  let res = with_chrome_tab(w,process.ws,tab.stop,target,fn(conn : Int64, wake : Int, sid : String) -> Result[Unit,String] {
+    match action {
+      "open-url" => {
+        let out = chrome_cdp_exchange(conn,wake,"Page.navigate",base_codec::json_obj([input_word("url",address)]),call_id=2,session=sid)?
+        if let Some(error) = station_common::json_str_field(out,"errorText") {
+          if error != "" { return Err(error) }
+        }
+        Ok(())
+      }
+      "reload" => {
+        let _ = chrome_cdp_exchange(conn,wake,"Page.reload",base_codec::json_obj([]),call_id=2,session=sid)?
+        Ok(())
+      }
+      "back" | "forward" => {
+        let next = chrome_user_history(conn,wake,sid,if action == "back" { -1 } else { 1 })?
+        if let Some((entry,_,_)) = next {
+          let _ = chrome_cdp_exchange(conn,wake,"Page.navigateToHistoryEntry",base_codec::json_obj([("entryId",base_codec::json_int(entry))]),call_id=3,session=sid)?
+        }
+        Ok(())
+      }
+      _ => Err("no such browser operation")
+    }
+  })
+  match res {
+    Ok(_) => Ok(())
+    Err(e) => Err((502,"The screen operation failed: "+e))
+  }
+}
+
+fn ChromeHost::open_login_sibling(self : ChromeHost, w : World, from_target : String, workspace : String, raw_url : String) -> Result[String,(Int,String)] {
+  let trimmed = raw_url.trim()
+  let url = if trimmed == "" { BLANK_PAGE } else {
+    match address_or_search(trimmed) {
+      Some(valid) => valid
+      None => return Err((400,"station.screen.badUrl"))
+    }
+  }
+  let process = match self.running() { Some(p) => p; None => return Err((404,"This screen is no longer on this station")) }
+  let tab = match self.find_login_tab_target(w,process,from_target,workspace) {
+    Some(tab) => tab
+    None => return Err((404,"This screen is no longer on this station"))
+  }
+  let doc = match chrome_cdp_call(w,process,"Target.createTarget",base_codec::json_obj([
+    input_word("url",url),input_word("browserContextId",tab.context),("newWindow",base_codec::json_bool(true)),("background",base_codec::json_bool(true)),
+  ])) {
+    Ok(doc) => doc
+    Err(e) => return Err((502,"The screen operation failed: "+e))
+  }
+  let target = tab_string(doc,"targetId")
+  if !valid_chrome_target(target) { return Err((502,"Chrome did not create the browser tab")) }
+  Ok("browser:"+target)
 }
 
 pub fn ConnectsHandle::login_browser_screens(self : ConnectsHandle, workspace : String) -> Result[ImmArray[BrowserScreenInfo],String] {
@@ -299,4 +388,22 @@ pub fn ConnectsHandle::close_login_screen(self : ConnectsHandle, id : String, wo
     match answer.recv_timeout(15000L) { Ok(Some(result)) => return result; _ => () }
   }
   Err("the station's browser did not answer")
+}
+
+pub fn ConnectsHandle::login_screen_action(self : ConnectsHandle, id : String, workspace : String, action : String, raw_url : String) -> Result[Unit,(Int,String)] {
+  let target = browser_screen_segment(id).unwrap_or("")
+  let answer : Channel[Result[Unit,(Int,String)]] = Channel::new(1)
+  if self.browser.try_send(BrowserCmd::LoginScreenAction(target,workspace,action,raw_url,answer)) {
+    match answer.recv_timeout(15000L) { Ok(Some(result)) => return result; _ => () }
+  }
+  Err((503,"the station's browser did not answer"))
+}
+
+pub fn ConnectsHandle::open_login_sibling(self : ConnectsHandle, from_id : String, workspace : String, raw_url : String) -> Result[String,(Int,String)] {
+  let target = browser_screen_segment(from_id).unwrap_or("")
+  let answer : Channel[Result[String,(Int,String)]] = Channel::new(1)
+  if self.browser.try_send(BrowserCmd::OpenLoginSibling(target,workspace,raw_url,answer)) {
+    match answer.recv_timeout(20000L) { Ok(Some(result)) => return result; _ => () }
+  }
+  Err((503,"the station's browser did not answer"))
 }

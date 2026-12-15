@@ -656,6 +656,37 @@ fn new_tab_from(s : ScreenSess, u : ScreenUi) -> Unit {
     return
   }
 
+  let cur_listed = collections::arr_iter(settings::items(sr.value, "screens")).find_first(fn(item) { settings::text(Some(item), "id") == s.screen })
+  let is_login_tab = s.screen.starts_with("browser:") &&
+  !s.screen.starts_with("browser:u_") &&
+  !s.user_tab() &&
+  !settings::flag(cur_listed, "userTab") &&
+  settings::text(s.state, "openedBy") == "" &&
+  settings::text(cur_listed, "openedBy") == "" &&
+  !settings::flag(s.state, "farview") &&
+  !settings::flag(cur_listed, "farview")
+  if is_login_tab {
+    let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+      ("station", codec::Json::String(s.station)),
+      ("url", codec::Json::String("")),
+      ("from", codec::Json::String(s.screen)),
+    ])
+    (s.src.call)("screen.openBrowser", codec::Json::Object(p), fn(res) {
+      match res {
+        Ok(doc) => {
+          let next = settings::text(Some(doc), "screen")
+          if next != "" {
+            let nu = screen_ui(screen_key(s.station, next))
+            nu.address_asked.set(nu.address_asked.untracked() + 1)
+            switch_screen_to(s, u, next, "", false)
+          }
+        }
+        Err(_) => failed_said(sf::t("web-pages.screen.openBrowserWhat"))(res)
+      }
+    })
+    return
+  }
+
   let listed = collections::arr_map(collections::arr_filter(settings::items(sr.value, "screens"), fn(item) { is_browser_screen(Some(item)) }), fn(t) { settings::text(Some(t), "id") })
 
   let next = settings::new_browser_tab(s.src.call, s.station, listed, failed_said(sf::t("web-pages.screen.openBrowserWhat")))
