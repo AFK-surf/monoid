@@ -2162,17 +2162,30 @@ test("pion-station gate jobs skip when build-linux was skipped due to wait-shell
     }
     return false;
   };
-  // Discover every job in pion-station.yml that lists build-linux in needs: (inline, scalar, or block list)
+  // Discover every job in pion-station.yml that lists build-linux in needs: (inline, scalar, or block list),
+  // excluding the summary pion-station-gate job which verifies build-linux via its own step script.
   const jobBlocks = [...wf.matchAll(/\n  ([a-z0-9_-]+):\n([\s\S]*?)(?=\n  [a-z0-9_-]+:\n|$)/g)];
   const buildLinuxConsumers = jobBlocks.flatMap((m) => {
     const name = m[1];
     const body = m[2];
-    return name && body && needsBuildLinux(body) ? [{ name, body }] : [];
+    return name && name !== "pion-station-gate" && body && needsBuildLinux(body) ? [{ name, body }] : [];
   });
   assert.deepEqual(
     buildLinuxConsumers.map((j) => j.name).sort(),
     [...expectedJobs].sort(),
     "update expectedJobs if new build-linux consumers are added to pion-station.yml",
+  );
+  const gateBlock = jobBlocks.find((m) => m[1] === "pion-station-gate")?.[2] ?? "";
+  assert.ok(gateBlock.length > 0 && needsBuildLinux(gateBlock), "pion-station-gate must exist and need build-linux");
+  assert.match(
+    gateBlock,
+    /PLAN_BUILD_LINUX:\s*\$\{\{\s*needs\.pion-unit\.outputs\.run_build_linux\s*\}\}/,
+    "pion-station-gate must inspect needs.pion-unit.outputs.run_build_linux",
+  );
+  assert.match(
+    gateBlock,
+    /\[\s*"\$PLAN_BUILD_LINUX"\s*=\s*"true"\s*\]\s*&&\s*\[\s*"\$RES_BUILD_LINUX"\s*!=\s*"success"\s*\]/,
+    "pion-station-gate must fail when run_build_linux == 'true' and build-linux != 'success'",
   );
   const guardedExpr =
     "(needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.pion-unit.outputs.run_build_linux != 'true'))";

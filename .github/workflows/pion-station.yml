@@ -277,282 +277,15 @@ on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - "client/shell/**"
-      - "pion/station/**"
-      - "pion/station-test-harness/build.sh"
-      - "pion/station-test-harness/pion.toml"
-      - "pion/station-test-harness/pion.lock"
-      - "pion/station-test-harness/packages/station_readops_harness/**"
-      - "pion/base/**"
-      - "station/src/agents/acp.ts"
-      - "station/src/agents/claude.ts"
-      - "station/src/agents/codex.ts"
-      - "station/src/agents/cursor.ts"
-      - "station/src/agents/dsh.ts"
-      - "station/src/agents/mb-agents.ts"
-      - "station/src/agents/mb-program.ts"
-      - "station/src/agents/pi.ts"
-      - "station/src/jobs/dirsync.ts"
-      - "station/src/jobs/jobs.ts"
-      - "station/src/jobs/process-jobs-builder.ts"
-      - "station/src/jobs/remote.ts"
-      - "station/src/main.ts"
-      - "station/src/mesh/**"
-      - "station/src/move/live.ts"
-      - "station/src/move/station.ts"
-      - "station/src/ops/paths.ts"
-      - "station/src/read/**"
-      - "station/src/replica/carry.ts"
-      - "station/src/replica/chat.ts"
-      - "station/src/replica/handover.ts"
-      - "station/src/replica/manifest.ts"
-      - "station/src/replica/module.ts"
-      - "station/src/replica/restore.ts"
-      - "station/src/replica/retire.ts"
-      - "station/src/replica/runner.ts"
-      - "station/src/rig/main.ts"
-      - "station/src/search/module.ts"
-      - "station/src/search/scope-builder.ts"
-      - "station/src/search/search.ts"
-      - "station/src/services.ts"
-      - "station/src/sessions/actor.ts"
-      - "station/src/sessions/agents.ts"
-      - "station/src/sessions/footprint.ts"
-      - "station/src/sessions/hub.ts"
-      - "station/src/sessions/live.ts"
-      - "station/src/sessions/live-location-protocol.ts"
-      - "station/src/sessions/live-locator.ts"
-      - "station/src/sessions/mb-actor.ts"
-      - "station/src/sessions/packed-mb.ts"
-      - "station/src/sessions/post-block-builder.ts"
-      - "station/src/sessions/sandbox-name-builder.ts"
-      - "station/src/sessions/session-count-builder.ts"
-      - "station/src/sessions/session-directory-builder.ts"
-      - "station/src/sessions/workspace-activity-builder.ts"
-      - "station/src/share/memory-mb.ts"
-      - "station/src/share/memory.ts"
-      - "station/src/store/archive-mark-index.ts"
-      - "station/src/store/archive-policy-index.ts"
-      - "station/src/store/backfill.ts"
-      - "station/src/store/card-post-index.ts"
-      - "station/src/store/cc-thread-index.ts"
-      - "station/src/store/chat-list.ts"
-      - "station/src/store/latest-thread-index.ts"
-      - "station/src/store/legacy-agent-build.ts"
-      - "station/src/store/legacy-decision-session.ts"
-      - "station/src/store/legacy-decision-time.ts"
-      - "station/src/store/legacy-edits-build.ts"
-      - "station/src/store/legacy-login-cards.ts"
-      - "station/src/store/legacy-said-build.ts"
-      - "station/src/store/legacy-said-builder.ts"
-      - "station/src/store/post-blocks.ts"
-      - "station/src/store/said-state.ts"
-      - "station/src/store/schema.ts"
-      - "station/src/store/session-bindings-index.ts"
-      - "station/src/store/session-chat-index.ts"
-      - "station/src/store/session-counts.ts"
-      - "station/src/store/usage-15m.ts"
-      - "station/src/store/usage-chat-stats.ts"
-      - "station/src/store/usage-compact.ts"
-      - "station/src/store/usage-retire.ts"
-      - "station/src/store/widget-sources.ts"
-      - "station/src/usage/counter-mb.ts"
-      - "station/src/usage/counter.ts"
-      - "station/src/usage/minute-reader.ts"
-      - "station/src/usage/module.ts"
-      - "station/src/vault/member-index.ts"
-      - "station/src/vault/module.ts"
-      - "station/src/vault/pending-index.ts"
-      - "station/src/vault/rebox-index.ts"
-      - "station/src/vault/secrets.ts"
-      - "station/src/vault/signin-save-builder.ts"
-      - "station/src/vault/signin-save-index.ts"
-      - "station/src/vault/use-index.ts"
-      - "station/src/vault/use-reader-mb.ts"
-      - "station/src/xshare/index-builder.ts"
-      - "station/test/actor-afresh-source.test.ts"
-      - "station/test/actor-card-state-reader.test.ts"
-      - "station/test/autoarchive-last-bounded.test.ts"
-      - "station/test/carry-reference.ts"
-      - "station/test/carry-walk-bounded.test.ts"
-      - "station/test/chat-handover.test.ts"
-      - "station/test/chat-handover-back.test.ts"
-      - "station/test/chat-handover-flush.test.ts"
-      - "station/test/chat-handover-moves.test.ts"
-      - "station/test/chat-handover-steps.test.ts"
-      - "station/test/chat-handover-told.test.ts"
-      - "station/test/chat-handover-usage.test.ts"
-      - "station/test/claude.test.ts"
-      - "station/test/codex.test.ts"
-      - "station/test/cursor.test.ts"
-      - "station/test/dirsync.test.ts"
-      - "station/test/dsh.test.ts"
-      - "station/test/fb39-warm-auth-concurrency.test.ts"
-      - "station/test/fb44-auth-failover.test.ts"
-      - "station/test/footprint-mounts.ts"
-      - "station/test/footprint-reference.ts"
-      - "station/test/handover-undeclared-end.test.ts"
-      - "station/test/hub-codex-bad-request.test.ts"
-      - "station/test/hub-e2e.test.ts"
-      - "station/test/jobs.test.ts"
-      - "station/test/jobs-logs.test.ts"
-      - "station/test/jobs-main-thread.test.ts"
-      - "station/test/jobs-tools.test.ts"
-      - "station/test/live-follow-bounded.test.ts"
-      - "station/test/live-follow-order.test.ts"
-      - "station/test/live-locate-bounded.test.ts"
-      - "station/test/live-locate-hints.test.ts"
-      - "station/test/live-locate-lifecycle.test.ts"
-      - "station/test/mb-acp.test.ts"
-      - "station/test/mb-active-jobs.test.ts"
-      - "station/test/mb-agents-closed.test.ts"
-      - "station/test/mb-agents-end.test.ts"
-      - "station/test/mb-agents-leave.test.ts"
-      - "station/test/mb-archive-last.test.ts"
-      - "station/test/mb-archive-marks.test.ts"
-      - "station/test/mb-card-posts.test.ts"
-      - "station/test/mb-cc-index.test.ts"
-      - "station/test/mb-cursor.test.ts"
-      - "station/test/mb-dirsync.test.ts"
-      - "station/test/mb-dsh.test.ts"
-      - "station/test/mb-footprint.test.ts"
-      - "station/test/mb-idle-programs.test.ts"
-      - "station/test/mb-legacy-ids.test.ts"
-      - "station/test/mb-legacy-rest.test.ts"
-      - "station/test/mb-legacy.test.ts"
-      - "station/test/mb-live-locator.test.ts"
-      - "station/test/mb-lookups.test.ts"
-      - "station/test/mb-memory-merge.test.ts"
-      - "station/test/mb-outflow-chats.test.ts"
-      - "station/test/mb-packed.test.ts"
-      - "station/test/mb-replica-carry.test.ts"
-      - "station/test/mb-replica.test.ts"
-      - "station/test/open-stuck.test.ts"
-      - "station/test/pi.test.ts"
-      - "station/test/remote.test.ts"
-      - "station/test/remote-budget.test.ts"
-      - "station/test/remote-queue-bounded.test.ts"
-      - "station/test/remote-run-bounded.test.ts"
-      - "station/test/remote-run-index.test.ts"
-      - "station/test/remote-task-list-bounded.test.ts"
-      - "station/test/remote-task-workspace.test.ts"
-      - "station/test/replica-chat-bounded.test.ts"
-      - "station/test/replica-fakes.ts"
-      - "station/test/replica-manifest.test.ts"
-      - "station/test/replica-retire.test.ts"
-      - "station/test/replica-transcript.test.ts"
-      - "station/test/settle.test.ts"
-      - "station/test/waiting-progress.test.ts"
-      - "station/test/reference/replica-work.ts"
-      - "station/test/reference/transcript-paths.ts"
-      - "station/test/workers/live-locator-worker.ts"
-      - "station/test/live-reader-close.test.ts"
-      - "station/test/mb-page-letters.test.ts"
-      - "station/test/mb-post-blocks.test.ts"
-      - "station/test/mb-process-jobs.test.ts"
-      - "station/test/mb-reader.test.ts"
-      - "station/test/mb-reader-*.test.ts"
-      - "station/test/mb-reader-usage-page-fixture.ts"
-      - "station/test/mb-recent-chat.test.ts"
-      - "station/test/read-tail.test.ts"
-      - "station/test/mb-said.test.ts"
-      - "station/test/mb-sandbox-names.test.ts"
-      - "station/test/mb-search-history.test.ts"
-      - "station/test/mb-search-scope.test.ts"
-      - "station/test/mb-search.test.ts"
-      - "station/test/mb-session-backfill.test.ts"
-      - "station/test/mb-session-bindings.test.ts"
-      - "station/test/mb-session-counts.test.ts"
-      - "station/test/mb-session-list.test.ts"
-      - "station/test/mb-session-up-jobs.test.ts"
-      - "station/test/mb-share-skills.test.ts"
-      - "station/test/mb-signin-save.test.ts"
-      - "station/test/mb-turn-counts.test.ts"
-      - "station/test/mb-usage-check.test.ts"
-      - "station/test/mb-usage-counter.test.ts"
-      - "station/test/mb-usage-retire.test.ts"
-      - "station/test/mb-vault-uses.test.ts"
-      - "station/test/mb-widget-sources.test.ts"
-      - "station/test/memory-program.ts"
-      - "station/test/pion-sqlite-tx-scanner.ts"
-      - "station/test/reader-contract-builders.test.ts"
-      - "station/test/reader-contract-footprint.test.ts"
-      - "station/test/reader-contract-memory.test.ts"
-      - "station/test/reader-contract-packed.test.ts"
-      - "station/test/reader-contract-stdio.test.ts"
-      - "station/test/remote-windows-paths.test.ts"
-      - "station/test/served-programs.test.ts"
-      - "station/test/usage-counter-reference.ts"
-      - "station/test/usage-counter.test.ts"
-      - "station/test/usage-timing-bounded.test.ts"
-      - "station/test/vault-use-ambiguity.test.ts"
-      - "station/test/reference/backfill/archive-last.ts"
-      - "station/test/reference/backfill/archive-mark-index.ts"
-      - "station/test/reference/backfill/archive-policy-index.ts"
-      - "station/test/reference/backfill/card-post-index.ts"
-      - "station/test/reference/backfill/cc-thread-index.ts"
-      - "station/test/reference/backfill/job-name-first.ts"
-      - "station/test/reference/backfill/latest-thread-index.ts"
-      - "station/test/reference/backfill/legacy-agent-build.ts"
-      - "station/test/reference/backfill/legacy-closed-cards.ts"
-      - "station/test/reference/backfill/legacy-decision-session.ts"
-      - "station/test/reference/backfill/legacy-decision-time.ts"
-      - "station/test/reference/backfill/legacy-login-cards.ts"
-      - "station/test/reference/backfill/legacy-people-since.ts"
-      - "station/test/reference/backfill/legacy-said-build.ts"
-      - "station/test/reference/backfill/outflow-index.ts"
-      - "station/test/reference/backfill/page-letter-index.ts"
-      - "station/test/reference/backfill/post-blocks.ts"
-      - "station/test/reference/backfill/said-state.ts"
-      - "station/test/reference/backfill/session-bindings-index.ts"
-      - "station/test/reference/backfill/session-chat-index.ts"
-      - "station/test/reference/backfill/session-counts.ts"
-      - "station/test/reference/backfill/session-list-index.ts"
-      - "station/test/reference/backfill/session-up-jobs.ts"
-      - "station/test/reference/backfill/signin-save-index.ts"
-      - "station/test/reference/backfill/usage-retire.ts"
-      - "station/test/reference/backfill/widget-sources.ts"
-      - "station/test/reference/backfill/workspace-up-jobs.ts"
-      - "station/test/reference/chat-list/**"
-      - "station/test/reference/memory-merge.ts"
-      - "station/test/reference/packed.ts"
-      - "station/test/reference/search-scope-prepare.ts"
-      - "station/test/reference/search-sources.ts"
-      - "station/test/reference/search-worker.ts"
-      - "station/test/reference/share-skills.ts"
-      - "station/test/reference/turn-state.ts"
-      - "station/test/reference/workspace-archive.ts"
-      - "station/native/launcher/**"
-      - "station/src/agents/mb-*.ts"
-      - "station/src/replica/**"
-      - "station/test/*pion*"
-      - "station/test/front-alpns.test.ts"
-      - "station/test/front-bind-race.test.ts"
-      - "station/test/reader-*.test.ts"
-      - "scripts/native.ts"
-      - "scripts/wait-shell.sh"
-      - "client/Cargo.toml"
-      - "client/Cargo.lock"
-      - "station/test/setup-env.mjs"
-      - "station/test/pion-pinned.ts"
-      - "pion/station-host/host_connects/src/chrome_screen_passkey_hook.pion"
-      - "pion/station-host/tests/e2e/builders-readers-subprocess.test.ts"
-      - "pion/station-host/tests/e2e/builders-carry-permit-parity.test.ts"
-      - "pion/station-host/tests/e2e/conversation-backfill-subprocess.test.ts"
-      - "pion/station-host/tests/e2e/builders-readers-parity.test.ts"
-      - "pion/station-host/tests/e2e/browser-passkey-hook-parity.test.ts"
-      - "pion/station-host/tests/e2e/builders-reader-cold-parity.test.ts"
-      - "pion/station-host/tests/e2e/builders-front-serve-helpers.ts"
-      - "pion/station-host/tests/e2e/builders-front-serve-parity.test.ts"
-      - "pion/station-host/tests/e2e/mb-runtime-timeline-golden-parity.test.ts"
-      - "pion/station-host/tests/e2e/mb-dirsync-parity.test.ts"
-      - ".github/workflows/pion-station.yml"
+    # Intentionally omit `paths:` so Ruleset `pion-station-gate` never deadlocks unrelated PRs
+    # (`pion-unit` outputs all-false in ~8s and `pion-station-gate` passes; drafts/forks are skipped by job `if:`).
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('pion-station-pr-{0}', github.event.pull_request.number) || format('pion-station-{0}', github.ref) }}
-  cancel-in-progress: true
+  group: ${{ github.event_name == 'pull_request' && format('pion-station-pr-{0}', github.event.pull_request.number) || (github.event_name == 'merge_group' && format('pion-station-mg-{0}', github.sha) || format('pion-station-{0}', github.ref)) }}
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 permissions:
   contents: read
@@ -610,25 +343,35 @@ jobs:
         if: github.event_name == 'pull_request' && steps.same-tree-check.outputs.exact == 'true'
         run: echo "Verified HEAD^{tree} == PR head tree on main"
 
-      - uses: ./.github/actions/node
-
       - name: Plan pion-station jobs from changed paths
         id: plan
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref }}
           GH_TOKEN: ${{ github.token }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
-          python3 -m unittest pion/station/scripts/test_ci_plan_pion_station.py
-          if [ "$EVENT_NAME" != "push" ] && [ "$EVENT_NAME" != "pull_request" ]; then
+          if [ "$EVENT_NAME" != "push" ] && [ "$EVENT_NAME" != "pull_request" ] && [ "$EVENT_NAME" != "merge_group" ]; then
+            python3 -m unittest pion/station/scripts/test_ci_plan_pion_station.py
             plan_out="$(python3 pion/station/scripts/ci_plan_pion_station.py --all)"
           elif [ "$REF_NAME" = "refs/heads/main" ]; then
+            python3 -m unittest pion/station/scripts/test_ci_plan_pion_station.py
             bash scripts/git-history.sh main || true
             plan_out="$(python3 pion/station/scripts/ci_plan_pion_station.py --main)"
           else
             base=""
-            if bash scripts/git-history.sh main; then
+            if [ "$EVENT_NAME" = "merge_group" ]; then
+              base="${MERGE_GROUP_BASE_SHA:-}"
+              if [ -n "$base" ] && printf '%s' "$base" | grep -Eq '^[0-9a-f]{40}$'; then
+                git cat-file -e "$base^{commit}" 2>/dev/null || git fetch -q --no-tags --depth=1 origin "$base" 2>/dev/null || base=""
+              else
+                base=""
+              fi
+              if [ -z "$base" ] && bash scripts/git-history.sh main; then
+                base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
+              fi
+            elif bash scripts/git-history.sh main; then
               if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
                 base="$(git rev-parse -q --verify HEAD^1 || git merge-base origin/main HEAD 2>/dev/null || true)"
               else
@@ -636,13 +379,34 @@ jobs:
               fi
             fi
             if [ -n "$base" ]; then
-              plan_out="$(git diff -z --no-renames --name-only "$base" HEAD | python3 pion/station/scripts/ci_plan_pion_station.py --nul)"
+              changed_file="$RUNNER_TEMP/changed.z"
+              git diff -z --no-renames --name-only "$base" HEAD > "$changed_file"
+              if tr '\0' '\n' < "$changed_file" | grep -Eq '^(pion/station/scripts/|\.github/workflows/pion-station\.yml$)'; then
+                python3 -m unittest pion/station/scripts/test_ci_plan_pion_station.py
+              fi
+              plan_args=(--nul)
+              help_out="$(python3 pion/station/scripts/ci_plan_pion_station.py --help 2>&1 || true)"
+              if [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "merge_group" ]; then
+                case "$help_out" in
+                  *--unfiltered*) plan_args+=(--unfiltered) ;;
+                esac
+              fi
+              if [ "$EVENT_NAME" = "pull_request" ]; then
+                case "$help_out" in
+                  *--pr*) plan_args+=(--pr) ;;
+                esac
+              fi
+              plan_out="$(python3 pion/station/scripts/ci_plan_pion_station.py "${plan_args[@]}" < "$changed_file")"
             else
+              python3 -m unittest pion/station/scripts/test_ci_plan_pion_station.py
               echo "warning: git merge-base origin/main HEAD failed; failing open to all pion-station jobs"
               plan_out="$(python3 pion/station/scripts/ci_plan_pion_station.py --all)"
             fi
           fi
           printf '%s\n' "$plan_out" | tee -a "$GITHUB_OUTPUT"
+
+      - if: steps.plan.outputs.run_build_linux == 'true' || steps.plan.outputs.any_gate == 'true' || steps.plan.outputs.need_gate_natives == 'true'
+        uses: ./.github/actions/node
 
       - name: Check whether shell-station, pion-reader, and Linux gate natives are prebuilt
         id: shell-check
@@ -653,6 +417,15 @@ jobs:
           PLAN_NEED_NATIVES: ${{ steps.plan.outputs.need_gate_natives }}
         run: |
           set -euo pipefail
+          if [ "$PLAN_BUILD_LINUX" != "true" ] && [ "$PLAN_ANY_GATE" != "true" ] && [ "$PLAN_NEED_NATIVES" != "true" ]; then
+            echo "missing=false" >> "$GITHUB_OUTPUT"
+            echo "run_build_linux=false" >> "$GITHUB_OUTPUT"
+            echo 'gate_natives_matrix={"include":[]}' >> "$GITHUB_OUTPUT"
+            echo "gate_natives_mesh=false" >> "$GITHUB_OUTPUT"
+            echo "gate_natives_other=false" >> "$GITHUB_OUTPUT"
+            echo 'run_build_linux=false shell_missing=false gate_natives_matrix={"include":[]}'
+            exit 0
+          fi
           run_build="$PLAN_BUILD_LINUX"
           shell_missing="false"
           mesh_missing=""
@@ -2214,4 +1987,94 @@ jobs:
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
             echo "::warning title=CI duration > 60s::gate-w7-w8-sessions took ${ELAPSED}s (> 60s budget)"
+          fi
+
+  pion-station-gate:
+    needs:
+      - pion-unit
+      - wait-shell
+      - gate-natives
+      - build-linux
+      - gate-data-2
+      - gate-data-1-replica
+      - gate-workers-sqlite
+      - gate-w8-sessions-1
+      - gate-w7-w8-sessions
+    if: ${{ always() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: Check pion-station job results
+        env:
+          RES_PION_UNIT: ${{ needs.pion-unit.result }}
+          RES_WAIT_SHELL: ${{ needs.wait-shell.result }}
+          RES_GATE_NATIVES: ${{ needs.gate-natives.result }}
+          RES_BUILD_LINUX: ${{ needs.build-linux.result }}
+          RES_GATE_DATA_2: ${{ needs.gate-data-2.result }}
+          RES_GATE_DATA_1_REPLICA: ${{ needs.gate-data-1-replica.result }}
+          RES_GATE_WORKERS_SQLITE: ${{ needs.gate-workers-sqlite.result }}
+          RES_GATE_W8_SESSIONS_1: ${{ needs.gate-w8-sessions-1.result }}
+          RES_GATE_W7_W8_SESSIONS: ${{ needs.gate-w7-w8-sessions.result }}
+          PLAN_BUILD_LINUX: ${{ needs.pion-unit.outputs.run_build_linux }}
+          PLAN_GATE_DATA_2: ${{ needs.pion-unit.outputs.gate_data_2 }}
+          PLAN_GATE_DATA_1_REPLICA: ${{ needs.pion-unit.outputs.gate_data_1_replica }}
+          PLAN_GATE_WORKERS_SQLITE: ${{ needs.pion-unit.outputs.gate_workers_sqlite }}
+          PLAN_GATE_W8_SESSIONS_1: ${{ needs.pion-unit.outputs.gate_w8_sessions_1 }}
+          PLAN_GATE_W7_W8_SESSIONS: ${{ needs.pion-unit.outputs.gate_w7_w8_sessions }}
+        run: |
+          set -euo pipefail
+          bad=0
+          echo "pion-unit: $RES_PION_UNIT"
+          if [ "$RES_PION_UNIT" != "success" ]; then
+            echo "::error::pion-unit ended with $RES_PION_UNIT"
+            bad=1
+          fi
+          for pair in \
+            "wait-shell:$RES_WAIT_SHELL" \
+            "gate-natives:$RES_GATE_NATIVES" \
+            "build-linux:$RES_BUILD_LINUX" \
+            "gate-data-2:$RES_GATE_DATA_2" \
+            "gate-data-1-replica:$RES_GATE_DATA_1_REPLICA" \
+            "gate-workers-sqlite:$RES_GATE_WORKERS_SQLITE" \
+            "gate-w8-sessions-1:$RES_GATE_W8_SESSIONS_1" \
+            "gate-w7-w8-sessions:$RES_GATE_W7_W8_SESSIONS"; do
+            job="${pair%%:*}"
+            res="${pair#*:}"
+            echo "$job: $res"
+            if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then
+              echo "::error::$job ended with $res"
+              bad=1
+            fi
+          done
+          if [ "$PLAN_BUILD_LINUX" = "true" ] && [ "$RES_BUILD_LINUX" != "success" ]; then
+            echo "::error::build-linux was planned (run_build_linux=true) but ended with $RES_BUILD_LINUX"
+            bad=1
+          fi
+          for planned_pair in \
+            "gate-data-2:$PLAN_GATE_DATA_2:$RES_GATE_DATA_2" \
+            "gate-data-1-replica:$PLAN_GATE_DATA_1_REPLICA:$RES_GATE_DATA_1_REPLICA" \
+            "gate-workers-sqlite:$PLAN_GATE_WORKERS_SQLITE:$RES_GATE_WORKERS_SQLITE" \
+            "gate-w8-sessions-1:$PLAN_GATE_W8_SESSIONS_1:$RES_GATE_W8_SESSIONS_1" \
+            "gate-w7-w8-sessions:$PLAN_GATE_W7_W8_SESSIONS:$RES_GATE_W7_W8_SESSIONS"; do
+            job="${planned_pair%%:*}"
+            rest="${planned_pair#*:}"
+            planned="${rest%%:*}"
+            res="${rest#*:}"
+            if [ "$planned" = "true" ] && [ "$res" != "success" ]; then
+              echo "::error::$job was planned but ended with $res"
+              bad=1
+            fi
+          done
+          exit "$bad"
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-station-gate took ${ELAPSED}s (> 60s budget)"
           fi

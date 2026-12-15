@@ -1,6 +1,8 @@
 // The TypeScript core's answers to the same topics (`client/core-ts/src/topic-policy.ts` `evaluateTopicPolicy`,
 // `isKnownTopic`, `DEVICE_GLOBAL_TOPICS`): every topic of `protocol.ts` `TOPICS` and one it does not name, each with
-// the params they read. Written by `node pion/app/scripts/gen-topic-policy-parity.mjs`; never edit it.
+// the params they read. Frozen vectors: the generator that wrote them is deleted with the TypeScript core
+// (`git show fc6fef1bae:pion/app/scripts/gen-topic-policy-parity.mjs`), so they change only with the core's topic
+// policy, by hand.
 
 import "codec"
 import "collections"
