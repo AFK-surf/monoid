@@ -229,7 +229,7 @@ test "a chat opened asks once whether its files' pictures are kept, whatever the
     }
   }
   co_must(files == 60 && held == 1, "60 files drawn, 1 held: " + files.to_string() + ", " + held.to_string())
-  // (the statement read by the primary key: `sync/src`'s statements are not in core-perf-gate's static plans)
+  // (the statement read by the primary key: `sync/src`'s statements are not in `core_gate perf`'s static plans)
   match core.db.all("EXPLAIN QUERY PLAN " + FILE_KEPT_HAS_MANY, params=[base_codec::json_str("[]"), base_codec::json_str(CO_ST)]) {
     sql::SqlResult::Ok(rows) => {
       let plan : Array[String] = []

@@ -6,7 +6,7 @@ This document defines the anti-regression guardrails for still.fail's client cor
 
 The scenario budgets below were held by the TypeScript core's bench and its `perf-budget.test.ts`, deleted with that core
 (`git show fc6fef1bae:client/core-ts/test/perf-budget.test.ts`). The Pion core's are held by its own gates
-(`pion/client-core/test/core-perf-gate.test.mjs`, `pc-scale-gate.test.mjs`, `pion-scale-gate.test.mjs`,
+(`pion/client-core/packages/core_gate`'s `perf`, `pc-scale-gate.test.mjs`, `pion-scale-gate.test.mjs`,
 `parity-b6d2-budgets.test.mjs`), and `node pion/client-core/scripts/core-perf-bench.mjs` measures it as a process of its
 own for before/after profiling.
 

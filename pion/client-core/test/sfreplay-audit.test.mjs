@@ -1,6 +1,6 @@
 // Real `sfreplay` recording protocol & keyed-delta audit of `pion/client-core`.
 // Scans every real recording in `pion/app/e2e/traces/*.trace` and `pion/app/e2e/tapes/*.trace`,
-// drives the compiled native `pion/client-core/packages/parity_cli` binary over JSONL RPC, and checks that every
+// drives the compiled native `pion/client-core/packages/core_gate sfreplay-rpc` over JSONL RPC, and checks that every
 // message parses by `shared/topics.ts`, that each keyed diff rebuilds the next value through both appliers (the
 // production `client/delta-apply.ts` and Pion's), that `digest.version` is `shared/digest.ts`'s, and validates
 // `pion/client-core/scripts/coverage-ledger.mjs --json`.
@@ -22,9 +22,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
 const pioncBin = process.env.PIONC || path.join(os.homedir(), ".pion/bin/pionc");
 
-class ParityClient {
+class GateClient {
   constructor(binPath) {
-    this.proc = spawn(binPath, [], { stdio: ["pipe", "pipe", "pipe"] });
+    this.proc = spawn(binPath, ["sfreplay-rpc"], { stdio: ["pipe", "pipe", "pipe"] });
     this.buf = "";
     this.queue = [];
     this.stderr = "";
@@ -43,14 +43,14 @@ class ParityClient {
           try {
             waiter.resolve(JSON.parse(line));
           } catch (e) {
-            waiter.reject(new Error(`Bad JSON from parity_cli: ${line}\n${e}`));
+            waiter.reject(new Error(`Bad JSON from core_gate: ${line}\n${e}`));
           }
         }
       }
     });
     this.proc.on("exit", (code) => {
       while (this.queue.length > 0) {
-        this.queue.shift().reject(new Error(`parity_cli exited with code ${code}: ${this.stderr}`));
+        this.queue.shift().reject(new Error(`core_gate exited with code ${code}: ${this.stderr}`));
       }
     });
   }
@@ -64,7 +64,7 @@ class ParityClient {
 
   async call(op, args) {
     const resp = await this.callRaw(op, args);
-    if ("err" in resp) throw new Error(`parity_cli error on ${op}: ${resp.err}`);
+    if ("err" in resp) throw new Error(`core_gate error on ${op}: ${resp.err}`);
     return resp.ok;
   }
 
@@ -93,17 +93,17 @@ const stats = {
 let corpus;
 
 before(async () => {
-  // (one build shared by the suites a run takes together, `PION_PARITY_BIN`, else its own)
-  if (process.env.PION_PARITY_BIN) builtBin = process.env.PION_PARITY_BIN;
+  // (one build shared by what a run takes together, `PION_CORE_GATE_BIN`, else its own)
+  if (process.env.PION_CORE_GATE_BIN) builtBin = process.env.PION_CORE_GATE_BIN;
   else {
-    builtBin = path.join(os.tmpdir(), `pion-client-core-sfreplay-parity-${process.pid}`);
-    execFileSync(pioncBin, ["build", "-o", builtBin, "pion/client-core/packages/parity_cli"], {
+    builtBin = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "sfreplay-audit-")), "core_gate");
+    execFileSync(pioncBin, ["build", "-o", builtBin, "pion/client-core/packages/core_gate"], {
       cwd: repoRoot,
       stdio: "pipe",
     });
   }
-  assert.ok(fs.existsSync(builtBin), "parity_cli binary not found after pionc build");
-  rpc = new ParityClient(builtBin);
+  assert.ok(fs.existsSync(builtBin), "core_gate binary not found after pionc build");
+  rpc = new GateClient(builtBin);
   corpus = await loadRealSfreplayCorpus();
   stats.traceFiles = corpus.traceFiles.length;
   stats.tapeFiles = corpus.tapeFiles.length;
@@ -111,11 +111,7 @@ before(async () => {
 
 after(() => {
   if (rpc) rpc.close();
-  if (builtBin && builtBin !== process.env.PION_PARITY_BIN && fs.existsSync(builtBin)) {
-    try {
-      fs.unlinkSync(builtBin);
-    } catch {}
-  }
+  if (builtBin && builtBin !== process.env.PION_CORE_GATE_BIN) fs.rmSync(path.dirname(builtBin), { recursive: true, force: true });
   console.log("sfreplay audit summary (0 diffs):", stats);
 });
 
@@ -236,7 +232,7 @@ const tally = (m, k) => m.set(k, (m.get(k) || 0) + 1);
 /// The same object with its own keys in reverse order (a topic's key is one whatever order its params came in).
 const reversed = (o) => Object.fromEntries(Object.entries(o).reverse());
 
-test("1. Real sfreplay ClientMessages: every one parses in Pion parity_cli by shared/topics.ts", async () => {
+test("1. Real sfreplay ClientMessages: every one parses in Pion core_gate by shared/topics.ts", async () => {
   assert.ok(corpus.traceFiles.length >= 80, `expected >= 80 e2e traces, got ${corpus.traceFiles.length}`);
   assert.ok(corpus.clientMessages.length > 3000, `expected > 3000 ClientMessages, got ${corpus.clientMessages.length}`);
 
