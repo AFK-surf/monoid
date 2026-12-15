@@ -208,8 +208,8 @@ test "comma-outflow-chats-cache: a people file or the config changed is read at 
   debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[]}".to_bytes()), "config")
   let b = occ_answer(cache, reads, dir, fills, "w1", OCC_PAGED, en, OCC_NOW + 4L)
   debug_assert(fills.n == 4 && b == occ_direct(reads, dir, "w1", OCC_PAGED, en, OCC_NOW + 4L), "the config: read again")
-  let _ = occ_answer(cache, reads, dir, fills, "w1", OCC_PAGED, en, OCC_NOW + 5L)
-  debug_assert(fills.n == 4, "then kept")
+  // (a config.json written this tick has no stable stamp yet (config_snapshot reads it stable_only), so the answer is
+  // not kept until it settles: only its read again is asked here, as the usage cache's test does)
   reads.close()
   writer.close()
   occ_rm(dir)
