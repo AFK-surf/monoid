@@ -66,6 +66,11 @@ pub fn notice_chat_node(q : view::View, src : sfbase::Source, c : sfbase::ChatRe
 let side_chat_top_fade : Double = 24.0
 
 ///|
+/// The same in a phone's sheet (sfpages::side_in_sheet), under its compact head drawn up close over it: half, enough
+/// that nothing is cut hard there, not so far that its first line reads washed out.
+let side_chat_sheet_top_fade : Double = 12.0
+
+///|
 /// Side chat `c` made as nodes in `p`: its own source (its reads let go with `p`) holding the chat's subscription, its
 /// words picked with the mouse and its menu, felt as it comes to need its viewer; its messages, the composer in their
 /// list's foot.
@@ -84,7 +89,7 @@ fn side_chat_nodes(p : view::View, src : sfbase::Source, c : sfbase::ChatRef, ti
   p.ground(.By(ground_of), loc="src/sfdesk/side_chat_node.pion@stillfail") |> ignore
   context_node(p)
   sfbase::feel_needed_node(p, own, c)
-  sfpages::chat_page_body_node(p, own, c, tips=tips, stint=fn() { 0 }, shows=shows, cover=fn() { 0.0 }, top_fade=side_chat_top_fade, foot_clear_extra?=if over_it is Some(_) { over_tall } else { Option::None }, composer=fn(n) {
+  sfpages::chat_page_body_node(p, own, c, tips=tips, stint=fn() { 0 }, shows=shows, cover=fn() { 0.0 }, top_fade=if sfpages::side_in_sheet(p) { side_chat_sheet_top_fade } else { side_chat_top_fade }, foot_clear_extra?=if over_it is Some(_) { over_tall } else { Option::None }, composer=fn(n) {
     n
     .box(fn(at) {
       // (what stands over it read by the side chat's own source, let go with it)

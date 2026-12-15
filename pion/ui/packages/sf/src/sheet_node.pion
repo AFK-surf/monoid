@@ -1136,9 +1136,16 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
           }, loc="src/controls/sheet_node.pion@ui")
           |> ignore
         }
+        // (what a sheet's page says its ground is (PanelNodes' `solid_ground`: a chat's, the chat page's own ground, what
+        // stands on it there drawn as on the page), else the glass's mix of the card over the dimmed ground)
         let sheet_solid_ground = fn() -> Int64 {
-          let t = theme()
-          over(over(t.p.bg, alpha(0x000000FFL, 0.28 * live_dim())), alpha(t.p.card, 0.8))
+          match top().x.nodes.solid_ground {
+            Some(f) => f()
+            Option::None => {
+              let t = theme()
+              over(over(t.p.bg, alpha(0x000000FFL, 0.28 * live_dim())), alpha(t.p.card, 0.8))
+            }
+          }
         }
         if !bare {
           sheet.lends(sheet_solid_ground_lent, fn() {
@@ -1509,7 +1516,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                 // it is now (`live`), there while it has one)
                 // (its title's words, and its step's count beside them where it says one (step_head's: 1 / 4))
                 let title_words = fn(at : view::View, centered : Bool) {
-                  let base_style = if centered { sheet_head_words } else { sheet_title_words }
+                  let base_style = if centered { sheet_head_words } else if x.nodes.title_one_line { sheet_title_words_one_line } else { sheet_title_words }
                   let style = fn() { if now().1 != "" { base_style.then(one_line) } else { base_style } }
                   let line_style = if centered { sheet_title_line_center() } else { dialog_title_line() }
                   at.box(fn(l) {
@@ -1531,6 +1538,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                     } else {
                       words_node(l, fn() { now().0 }, style, loc="src/controls/sheet_node.pion@ui")
                       .words_centered(.Is(centered), loc="src/controls/sheet_node.pion@ui")
+                      .words_optical_ink(.Is(x.nodes.title_one_line && !centered), loc="src/controls/sheet_node.pion@ui")
                       .shrink(.Is(1.0), loc="src/controls/sheet_node.pion@ui")
                       .min_width(.Is(Some(0.0)), loc="src/controls/sheet_node.pion@ui")
                       |> ignore
@@ -1539,8 +1547,12 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                   }, loc="src/controls/sheet_node.pion@ui")
                   |> ignore
                 }
+                // (a root page that says so (PanelNodes' `compact_head`: a chat's) has its head drawn up under the grabber, as
+                // compact as a page's bar: sheet_title_row_compact, sheet_bar_row_style's `compact`; every other keeps a
+                // dialog's room over and under its title)
+                let compact_head = x.nodes.compact_head && !x.nodes.steps
                 let title_row = fn(r : view::View) {
-                  style_node(r, fn() { sheet_title_row() }, loc="src/controls/sheet_node.pion@ui")
+                  style_node(r, fn() { if compact_head { sheet_title_row_compact() } else { sheet_title_row() } }, loc="src/controls/sheet_node.pion@ui")
                   r.box(fn(at) {
                     style_node(at, fn() { sheet_title_room() }, in_row=true, loc="src/controls/sheet_node.pion@ui")
                     at.shrink(.Is(1.0), loc="src/controls/sheet_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/sheet_node.pion@ui") |> ignore
@@ -1564,10 +1576,11 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                 // beside-row squeeze; a root sheet has neither key)
                 let bar_row = fn(r : view::View, stepped : Bool) {
                   let has_custom_end = x.nodes.head_end is Some(_)
-                  style_node(r, fn() { sheet_bar_row_style(r, stepped, has_custom_end) }, loc="src/controls/sheet_node.pion@ui")
+                  let compact = !stepped && compact_head
+                  style_node(r, fn() { sheet_bar_row_style(r, stepped, has_custom_end, compact=compact) }, loc="src/controls/sheet_node.pion@ui")
                   if stepped {
                     sheet_step_back_node(r, go_back, loc="src/controls/sheet_node.pion@ui") |> ignore
-                  } else {
+                  } else if !compact {
                     // (0x44pt leading height strut anchors `AFirstLine` at y_mid = 38pt on root sheets)
                     r.box(fn(strut) {
                       strut.width(.Is(Some(0.0)), loc="src/controls/sheet_node.pion@ui").height(.Is(Some(sheet_step_back_side)), loc="src/controls/sheet_node.pion@ui").shrink(.Is(0.0), loc="src/controls/sheet_node.pion@ui") |> ignore
@@ -2216,7 +2229,12 @@ fn dialog_close_key_node(parent : view::View, cancel : () -> Unit, loc~ : String
 /// would push the title into the grabber (`y = 6..10pt`) or displace the corner keys from `y = 16pt`, switches to
 /// `AStart` at `y = 16pt`. Symmetric `68pt` (`16 + 44 + 8`) side insets keep the centered title dead-center under the
 /// grabber while clearing both 44pt corner keys.
-fn sheet_bar_row_style(v : view::View, stepped : Bool, has_custom_end : Bool) -> ui::Style {
+fn sheet_bar_row_style(v : view::View, stepped : Bool, has_custom_end : Bool, compact? : Bool) -> ui::Style {
+  // (a tall root sheet's, no `<` nor `×` to stand beside: no 44pt strut, drawn up 8pt into the stack's bleed (7pt under
+  // the grabber), its words as far in as the sheet's own, 10pt over what it holds)
+  if compact.unwrap_or(false) {
+    return ui::style(row=true, w=.Full, align=.ACenter, gap=if has_custom_end { .S2 } else { .S0 }, px=room(sheet_panel_sides), pb=.S2_5, mt=room(-8.0))
+  }
   let line = node_sp(v, ui::tree_theme().leading.l7)
   let raw_over = sheet_step_key_at - sheet_grab_h - dmax(0.0, (line - sheet_step_back_side) / 2.0)
   let (align, over) = if raw_over < -sheet_stack_over {
