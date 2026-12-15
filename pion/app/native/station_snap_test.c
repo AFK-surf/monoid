@@ -94,18 +94,18 @@ static int ended_count(void) {
   return n;
 }
 
-// (the looks on their own threads ended: the kept look is put just after `looks_ended` counts it, so wait for the
-// spawned flag too)
+// (n looks ended, each with what it told returned, and none on its own thread on its way: a look's thread lets the
+// look go and wakes before it tells, so only station_snap_done says its telling is over)
 static void wait_ended(int n) {
-  t_take();
-  while (looks_ended < n) t_wait();
-  t_give();
-  for (;;) {
-    station_snap_lock_take();
-    int probing = station_snap_probing;
-    station_snap_lock_give();
-    if (!probing) break;
+  station_snap_lock_take();
+  while (station_snap_done < (uint64_t)n || station_snap_probing) {
+#ifdef _WIN32
+    SleepConditionVariableSRW(&station_snap_cond, &station_snap_lock, INFINITE, 0);
+#else
+    pthread_cond_wait(&station_snap_cond, &station_snap_lock);
+#endif
   }
+  station_snap_lock_give();
 }
 
 // (the test's clock moved under the lock the looks read it under)
