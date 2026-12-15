@@ -379,3 +379,30 @@ test "drawer_surface_decorate smoothly scales glass strength and shadow across [
   ui::set_glass_solid(Option::None)
   set_dark(Option::None)
 }
+
+///|
+test "drawer_surface_decorate with_edge=false suppresses solid-mode border so an upper overlay can draw it" {
+  let t = ui::Tester::new(fn(_) { () }, w=800.0, h=600.0, dark=false, platform=0, loc="src/controls/drawer_node_wbtest_test.pion@ui")
+  set_dark(Some(false))
+  ui::set_glass_solid(Some(true))
+  ui::set_view_app(fn(root) {
+    root.row(.Is(true), loc="src/controls/drawer_node_wbtest_test.pion@ui").gap(.Is(60.0), loc="src/controls/drawer_node_wbtest_test.pion@ui") |> ignore
+    root.box(fn(v) {
+      v.width(.Is(Some(240.0)), loc="src/controls/drawer_node_wbtest_test.pion@ui").height(.Is(Some(400.0)), loc="src/controls/drawer_node_wbtest_test.pion@ui") |> ignore
+      drawer_surface_decorate(v, strength=fn() { 1.0 }, solid=fn() { theme().p.bg }, clips=false) |> ignore
+    }, loc="src/controls/drawer_node_wbtest_test.pion@ui")
+    |> ignore
+    root.box(fn(v) {
+      v.width(.Is(Some(240.0)), loc="src/controls/drawer_node_wbtest_test.pion@ui").height(.Is(Some(400.0)), loc="src/controls/drawer_node_wbtest_test.pion@ui") |> ignore
+      drawer_surface_decorate(v, strength=fn() { 1.0 }, solid=fn() { theme().p.bg }, clips=false, with_edge=false) |> ignore
+    }, loc="src/controls/drawer_node_wbtest_test.pion@ui")
+    |> ignore
+  }, theme=ui_theme_now)
+  t.draw()
+  let edges = collections::arr_filter(t.drawn_instances(), fn(a) { a.length() > 15 && a[5] == 0.0 && a[6] > 0.0 && a[15] > 0.05 && (a[2] - 240.0).abs() < 0.5 })
+  let on_first = collections::arr_filter(edges, fn(a) { a[0].abs() < 1.0 }).length()
+  let on_second = collections::arr_filter(edges, fn(a) { (a[0] - 300.0).abs() < 1.0 }).length()
+  if !((on_first, on_second) == (1, 0)) { panic("expected border only on default drawer (with_edge=true), got (\{on_first}, \{on_second})") }
+  ui::set_glass_solid(Option::None)
+  set_dark(Option::None)
+}

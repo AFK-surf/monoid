@@ -627,7 +627,7 @@ fn rail_blue_dot_node(ring : view::View) -> Unit {
 }
 
 ///|
-/// How far `rail_count_hung_node`'s ring (20pt tall: 16pt count badge + 2pt ring padding each side) reaches past `sq`'s
+/// How far `rail_count_hung_node`'s ring (16pt tall: 12pt count badge + 2pt ring padding each side) reaches past `sq`'s
 /// top-right corner. Clamped to the rail's 6pt outer clearance (`rail_closed_ground_in`) so `side_node`'s opaque band
 /// (open/tape) and `dock_node`'s clipped edge (closed bar) never clip the badge in Comma look (6pt square corners) or
 /// windowed still.fail look; in the closed bar, also kept 1pt inside `dock_node`'s rounded top-right corner arc.
@@ -640,7 +640,7 @@ fn rail_count_hung_out(bar : Bool, roots : paint::CornerRoots) -> Double {
   let mut cap = rail_closed_ground_in
   if bar {
     let bar_r = sf::closed_bar_of(rail_closed_ground_in).radius(roots)
-    let corner_cap = rail_closed_ground_in + 10.0 - bar_r + (bar_r - 9.0) * 0.7071067811865475
+    let corner_cap = rail_closed_ground_in + 8.0 - bar_r + (bar_r - 7.0) * 0.7071067811865475
     cap = sf::dmin(cap, corner_cap)
   }
   sf::dmin(raw, cap)
@@ -664,9 +664,9 @@ fn rail_count_hung_node(sq : view::View, at : () -> RailAt, tone : () -> String,
       ring.ground(.By(fn() { rail_ground_under(ring, at, under, glass) }), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
       ring.pick(fn() { tone() }, fn(slot, t) {
         // (a row with room before it, so the count widening as it grows takes its way: count_badge_node's resizes)
-        slot.row(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+        slot.row(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
         slot.box(fn(gap) { gap.grow(.Is(1.0), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore }, loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
-        sf::count_badge_node(slot, count=n, tone=if t == "alert" { .CountRed } else if t == "blue" { .CountBlue } else { .CountWarn }, max=99, loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+        sf::count_badge_node(slot, count=n, tone=if t == "alert" { .CountRed } else if t == "blue" { .CountBlue } else { .CountWarn }, max=99, loc="src/sfdesk/rail_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
       }, loc="src/sfdesk/rail_node.pion@stillfail")
     }, loc="src/sfdesk/rail_node.pion@stillfail")
     |> ignore
