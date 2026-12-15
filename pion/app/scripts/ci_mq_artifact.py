@@ -43,7 +43,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import ci_plan_pion_ui  # noqa: E402
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 WORKFLOW_PATH = ".github/workflows/pion-ui.yml"
 HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -123,6 +123,13 @@ def _validate_relpath(rel: str) -> Path:
     return Path(*parts)
 
 
+def _validate_sys_args(sys_args_path: Path) -> None:
+    for raw in sys_args_path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if line.startswith("-L") and "@PREBUILT_DIR@" not in line:
+            raise ValueError(f"sys-args.txt contains unrewritten search path: {line!r}")
+
+
 def pack_artifact(kind: str, tree_id: str, pion_sha: str, src_dir: Path, out_dir: Path) -> dict:
     if kind not in KIND_SPEC:
         raise ValueError(f"unsupported kind: {kind!r}")
@@ -165,6 +172,8 @@ def pack_artifact(kind: str, tree_id: str, pion_sha: str, src_dir: Path, out_dir
     missing = [req for req in spec["required"] if req not in files]
     if missing:
         raise ValueError(f"missing required files for {kind}: {', '.join(missing)}")
+    if "sys-args.txt" in spec["required"]:
+        _validate_sys_args(out_dir / "sys-args.txt")
 
     manifest = {
         "schema_version": SCHEMA_VERSION,
@@ -241,6 +250,8 @@ def verify_extracted_dir(extracted_dir: Path, expected_kind: str, expected_tree_
     extra = sorted(actual_files - expected_set)
     if extra:
         raise ValueError(f"unexpected unmanifested files: {', '.join(extra[:5])}")
+    if "sys-args.txt" in spec["required"]:
+        _validate_sys_args(extracted_dir / "sys-args.txt")
 
     return manifest
 
@@ -381,18 +392,6 @@ def _changed_files(base_sha: str, head_sha: str, cwd: Path | None = None) -> lis
     return [x.decode("utf-8", errors="surrogateescape") for x in raw.split(b"\0") if x]
 
 
-def _has_unmapped_paths(paths: list[str]) -> str | None:
-    for p in paths:
-        if not p:
-            continue
-        if p in ci_plan_pion_ui.ALL_TRIGGER_EXACT:
-            continue
-        mapped = ci_plan_pion_ui.plan_paths([p], main=True)
-        if not any(mapped.values()) and not ci_plan_pion_ui._is_main_ignored(p):
-            return p
-    return None
-
-
 def eligible_ancestors(
     kind: str,
     max_depth: int,
@@ -404,7 +403,8 @@ def eligible_ancestors(
     """Return `(commit_sha, tree_sha)` candidates from `HEAD` back along first-parent history.
 
     Stops immediately upon hitting any ancestor whose diff to `HEAD` touches the target
-    group (`host_win` or `ui_suites`) or contains any unmapped file.
+    group (`host_win` or `ui_suites`) or any unmapped file visible in that group's
+    sparse checkout per `ci_plan_pion_ui._input_changes`.
     """
     if kind not in KIND_SPEC:
         raise ValueError(f"unsupported kind: {kind!r}")
@@ -425,10 +425,6 @@ def eligible_ancestors(
 
     for commit_sha, tree_sha in commits[1:]:
         paths = diff_fn(commit_sha, head_sha) if diff_fn else _changed_files(commit_sha, head_sha)
-        unmapped = _has_unmapped_paths(paths)
-        if unmapped is not None:
-            log(f"mq-reuse: stop ancestor scan at {commit_sha[:12]} (unmapped path {unmapped!r})")
-            break
         why = ci_plan_pion_ui._input_changes(paths, sparse)
         hit_groups = [g for g in target_groups if g in why]
         if hit_groups:
@@ -439,22 +435,17 @@ def eligible_ancestors(
     return eligible
 
 
-def _filter_mg_runs(runs: list[dict], repo: str) -> list[dict]:
-    out = []
-    for r in runs:
-        if (
-            r.get("event") == "merge_group"
-            and r.get("status") == "completed"
-            and r.get("conclusion") == "success"
-            and str(r.get("path") or "").split("@")[0] == WORKFLOW_PATH
-            and (r.get("head_repository") or {}).get("full_name") == repo
-            and HEX40_RE.match(str(r.get("head_sha") or ""))
-            and isinstance(r.get("id"), int)
-            and isinstance(r.get("run_number"), int)
-        ):
-            out.append(r)
-    out.sort(key=lambda r: r["run_number"], reverse=True)
-    return out
+def _is_valid_mg_run(run: dict, repo: str) -> bool:
+    return (
+        isinstance(run, dict)
+        and run.get("event") == "merge_group"
+        and run.get("status") == "completed"
+        and run.get("conclusion") == "success"
+        and str(run.get("path") or "").split("@")[0] == WORKFLOW_PATH
+        and (run.get("head_repository") or {}).get("full_name") == repo
+        and bool(HEX40_RE.match(str(run.get("head_sha") or "")))
+        and isinstance(run.get("id"), int)
+    )
 
 
 def _resolve_commit_tree(
@@ -495,7 +486,7 @@ def fetch_artifact(
     kind: str,
     dest: Path,
     max_depth: int = 16,
-    timeout: float = 15.0,
+    timeout: float = 30.0,
     repo: str | None = None,
     token: str | None = None,
     api: str | None = None,
@@ -548,32 +539,50 @@ def fetch_artifact(
         log("mq-reuse: no local commits found; falling back")
         return {"hit": "false"}
 
-    try:
-        listing = gh_json_fn(
-            api,
-            f"/repos/{repo}/actions/workflows/pion-ui.yml/runs?event=merge_group&status=completed&per_page=30",
-            token,
-            deadline,
-        )
-    except Exception as e:
-        log(f"mq-reuse: failed to list merge_group runs ({type(e).__name__}: {e}); falling back")
-        return {"hit": "false"}
-
-    mg_runs = _filter_mg_runs(listing.get("workflow_runs") or [], repo)
-    if not mg_runs:
-        log("mq-reuse: no completed successful merge_group runs found")
-        return {"hit": "false"}
-
+    run_cache: dict[int, dict | None] = {}
     tree_cache: dict[str, str | None] = {}
     for depth, (commit_sha, target_tree) in enumerate(cands):
         if time.monotonic() >= deadline:
             log("mq-reuse: deadline reached before matching artifact")
             return {"hit": "false"}
         want_name = artifact_name_for(kind, target_tree)
-        for run in mg_runs:
+        try:
+            art_resp = gh_json_fn(
+                api,
+                f"/repos/{repo}/actions/artifacts?name={urllib.parse.quote(want_name, safe='')}&per_page=10",
+                token,
+                deadline,
+            )
+        except Exception as e:
+            log(f"mq-reuse: artifacts lookup for {want_name} failed ({type(e).__name__}: {e}); falling back")
+            return {"hit": "false"}
+
+        matching_arts = [
+            art
+            for art in (art_resp.get("artifacts") or [])
+            if art.get("name") == want_name and not art.get("expired") and art.get("archive_download_url")
+        ]
+        matching_arts.sort(key=lambda a: int(a.get("id") or 0), reverse=True)
+
+        for matched_art in matching_arts:
             if time.monotonic() >= deadline:
-                log("mq-reuse: deadline reached while matching merge_group runs")
+                log("mq-reuse: deadline reached while verifying candidate artifacts")
                 return {"hit": "false"}
+            rid = (matched_art.get("workflow_run") or {}).get("id")
+            if not isinstance(rid, int):
+                continue
+
+            if rid not in run_cache:
+                try:
+                    run_cache[rid] = gh_json_fn(api, f"/repos/{repo}/actions/runs/{rid}", token, deadline)
+                except Exception as e:
+                    log(f"mq-reuse: run {rid} lookup failed ({type(e).__name__}: {e})")
+                    run_cache[rid] = None
+                    continue
+            run = run_cache[rid]
+            if not _is_valid_mg_run(run, repo):
+                continue
+
             mg_sha = run["head_sha"]
             try:
                 mg_tree = _resolve_commit_tree(
@@ -584,22 +593,6 @@ def fetch_artifact(
                 tree_cache[mg_sha] = None
                 continue
             if mg_tree != target_tree:
-                continue
-
-            rid = run["id"]
-            try:
-                art_resp = gh_json_fn(api, f"/repos/{repo}/actions/runs/{rid}/artifacts?per_page=100", token, deadline)
-            except Exception as e:
-                log(f"mq-reuse: run {rid} artifacts lookup failed ({type(e).__name__}: {e})")
-                continue
-
-            matched_art = None
-            for art in art_resp.get("artifacts") or []:
-                if art.get("name") == want_name and not art.get("expired") and art.get("archive_download_url"):
-                    matched_art = art
-                    break
-            if matched_art is None:
-                log(f"mq-reuse: run {rid} matched tree {target_tree[:12]} but lacks active artifact {want_name}")
                 continue
 
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -631,7 +624,7 @@ def fetch_artifact(
             finally:
                 shutil.rmtree(stage_root, ignore_errors=True)
 
-    log(f"mq-reuse: MISS kind={kind} (scanned {len(cands)} ancestor(s), {len(mg_runs)} merge_group run(s))")
+    log(f"mq-reuse: MISS kind={kind} (scanned {len(cands)} ancestor(s))")
     return {"hit": "false"}
 
 
@@ -661,7 +654,7 @@ def main(argv: list[str] | None = None) -> int:
     p_fetch.add_argument("--kind", required=True, choices=sorted(KIND_SPEC))
     p_fetch.add_argument("--dest", required=True)
     p_fetch.add_argument("--max-depth", type=int, default=16)
-    p_fetch.add_argument("--timeout", type=float, default=15.0)
+    p_fetch.add_argument("--timeout", type=float, default=30.0)
     p_fetch.add_argument("--repo", default=None)
     p_fetch.add_argument("--workflow-path", default=WORKFLOW_PATH)
     p_fetch.add_argument("--toolchain-path", default="pion/app/TOOLCHAIN")
