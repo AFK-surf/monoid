@@ -82,6 +82,10 @@ fn cap_choice_code(code : Option[String]) -> Bool {
   code == Some("station.notice.accountCapChoice") || code == Some("station.notice.accountCapProtectionChoice")
 }
 
+fn cap_action_code(code : Option[String]) -> Bool {
+  cap_choice_code(code) || code == Some("station.notice.accountCapPaused") || code == Some("station.notice.accountCapProtectionPaused")
+}
+
 // Recover the pause without posting again. A legacy notice can wait but cannot
 // authorize a switch. Only a new reply after recovery can jump that queue.
 fn cap_restored_pause(db : sql_db::Db, key : String, profile : String, r : Map[String, base_codec::Json]) -> CapPausedInfo {

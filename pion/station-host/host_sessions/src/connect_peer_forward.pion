@@ -16,26 +16,38 @@ struct PeerConnectForward {
   target : String
   request : base_codec::Json
   on_done : Option[(World, Bool) -> Unit]
+  on_status : Option[(World, String) -> Unit]
 }
 
 fn PeerConnectForward::run(self : PeerConnectForward, w : World) -> Unit {
   if host_runtime::cancelled(self.stop) {
     match self.on_done { Some(cb) => cb(w, false); None => () }
+    match self.on_status { Some(cb) => cb(w, "err"); None => () }
     return
   }
   if self.target == station_mesh::HUB_PEER {
     let ok = self.plane.connector_ask(self.stop, self.workspace, "connect.call", self.request).is_ok()
     match self.on_done { Some(cb) => cb(w, ok); None => () }
+    match self.on_status { Some(cb) => cb(w, if ok { "ok" } else { "err" }); None => () }
     return
   }
   match self.plane.ask_cancel(self.stop, Some(self.workspace), self.target, self.request, None) {
     Ok(ans) => {
-      let ok = peer_connect_forward_ok(Ok(ans.json()))
+      let j = ans.json()
+      let ok = peer_connect_forward_ok(Ok(j))
       match self.on_done { Some(cb) => cb(w, ok); None => () }
+      match self.on_status {
+        Some(cb) => {
+          let st = field(j, "status")
+          cb(w, if st == "stale" { "stale" } else if ok { "ok" } else { "err" })
+        }
+        None => ()
+      }
     }
     Err(e) => {
       io_eprintln(w, "connect.event forward to " + self.target + " failed: " + e)
       match self.on_done { Some(cb) => cb(w, peer_connect_forward_ok(Err(e))); None => () }
+      match self.on_status { Some(cb) => cb(w, "err"); None => () }
     }
   }
 }
@@ -405,6 +417,7 @@ fn maybe_forward_connect_inbound(
         target,
         request: req,
         on_done,
+        on_status: None,
       })
       let route = submit_routed_forward(connect_pool, waits, job)
       if route is ForwardFailed {

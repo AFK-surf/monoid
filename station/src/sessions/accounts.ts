@@ -116,6 +116,10 @@ function keepsDefaultModel(runtime: RuntimeKind, a: Profile, b: Profile): boolea
 export const capChoiceNotice = (key: string | undefined) =>
   key === "station.notice.accountCapChoice" || key === "station.notice.accountCapProtectionChoice";
 
+/// Any account concurrency-cap or new-account-protection queue notice that supports interactive Retry (and optionally Switch) actions.
+export const capActionNotice = (key: string | undefined) =>
+  capChoiceNotice(key) || key === "station.notice.accountCapPaused" || key === "station.notice.accountCapProtectionPaused";
+
 type CapWait = { account: string; choice: boolean; notified: boolean };
 export class AccountCapError extends Error {
   readonly sessionCap = true;
