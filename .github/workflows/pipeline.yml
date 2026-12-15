@@ -2186,9 +2186,9 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/client-core/pion.lock') }}
           restore-keys: |
-            pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
       - name: The web app built (its core.wasm), the web's packages beside it
         run: |
           set -eu
@@ -2891,14 +2891,37 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock', 'pion/client-core/pion.lock') }}
           restore-keys: |
-            pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-      # (the web's core, core.wasm, is pion/client-core's core_runtime: its packages checked out too, a cold cache's)
+            pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
+      # (pdf-worker.wasm is folio's worker at the revision pion.lock pins, as build-stillfail.sh looks it up, built by
+      # this pionc and this wasm-opt alone: a new pin, pionc or wasm-opt is a new key, never an old module)
+      - id: pdf-key
+        run: |
+          set -eu
+          folio=$(awk '/^name = "folio_worker"$/ {f=1} f && /^rev = / {gsub(/"/, "", $3); print $3; exit}' pion/app/pion.lock)
+          [ -n "$folio" ] || folio=$(awk '/^name = "folio_text"$/ {f=1} f && /^rev = / {gsub(/"/, "", $3); print $3; exit}' pion/app/pion.lock)
+          [ -n "$folio" ] || { echo "::error::no folio_worker revision in pion/app/pion.lock"; exit 1; }
+          wopt=$("$PION_WASM_OPT" --version)
+          printf 'pdf-worker: pionc %s, folio %s, %s\n' "${{ steps.pin.outputs.pion_sha }}" "$folio" "$wopt"
+          echo "hash=$(printf '%s\n%s\n%s' "${{ steps.pin.outputs.pion_sha }}" "$folio" "$wopt" | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
+      - id: pdf-worker
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-pdf-worker/${{ steps.pdf-key.outputs.hash }}
+          key: pion-pdf-worker-linux-x64-v1-${{ steps.pdf-key.outputs.hash }}
+      # (the web's core, core.wasm, is pion/client-core's core_runtime: its packages checked out too, a cold cache's;
+      # pdf-worker.wasm the one its key names when restored, else built and kept there for main to save)
       - run: |
           "$PIONC" fetch pion/app > /dev/null
           "$PIONC" fetch pion/client-core > /dev/null
+          PDF_DIR="$HOME/.cache/pion-pdf-worker/${{ steps.pdf-key.outputs.hash }}"
+          if [ -f "$PDF_DIR/pdf-worker.wasm" ]; then export PDF_WASM_DIR="$PDF_DIR"; fi
           bash pion/app/scripts/web-app.sh
+          if [ ! -f "$PDF_DIR/pdf-worker.wasm" ]; then
+            mkdir -p "$PDF_DIR"
+            cp web/public/mbui/pdf-worker.wasm "$PDF_DIR/pdf-worker.wasm"
+          fi
       # The pure-Pion bundle as it is served: its core round trips in Node (pion/app/scripts/test-stillfail-web.mjs), the
       # core.wasm the worker loads against the web's own host (pion/client-core/test/wasm-host.test.mjs, the served
       # bytes under both names it reads), and each wasm wasm-opt's (the app's unoptimized is ~21.4 MiB, at the pin of
@@ -2926,6 +2949,14 @@ jobs:
               exit 1
             fi
           done
+      # (main only, once test-pdf-web.mjs passed on what it built)
+      - if: github.ref == 'refs/heads/main' && steps.pdf-worker.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion-pdf-worker/${{ steps.pdf-key.outputs.hash }}
+          key: pion-pdf-worker-linux-x64-v1-${{ steps.pdf-key.outputs.hash }}
       - uses: actions/upload-artifact@v7
         with: { name: "mbui-web-${{ github.sha }}", path: web/public/mbui, retention-days: 7 }
 
