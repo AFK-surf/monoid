@@ -62,6 +62,7 @@ pub fn frame_told(core : sync::ClientCore, tally : Bool, links : Bool, now : Boo
     }
     for told in core.station_tally_refresh(st, t, chat_subs) {
       match told {
+        sync::ChatRefresh::All(name) => out(name, every)
         sync::ChatRefresh::Topic(name, only) => out(name, only)
         sync::ChatRefresh::Chat(threads, unresolved) => chat_told(core, threads, unresolved)
         sync::ChatRefresh::Chats(keys) => chats_told(core, keys, false)

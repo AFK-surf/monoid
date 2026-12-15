@@ -1,6 +1,7 @@
 // TypeScript sources in client/core-ts/src: views/views.ts and station/topics.ts.
 // Row commits refer to the requested station, not the destination of a
 // moved peek. Keep the selector raw until this frame's membership is known.
+import "base_codec"
 import "protocol"
 
 let ROW_TOPICS : Array[String] = ["chatRow", "chatWatch", "chatPeek", "chatJobs", "chatGpus"]
@@ -11,7 +12,18 @@ struct RowReader {
   key : String
 }
 
+struct RowTarget {
+  station : String
+  thread : Int
+  epoch : Int64
+  chat : Int64
+  agent : Int64
+  moved : Int64
+  auth : Int
+}
+
 struct RowReaders {
+  targets : Map[String, RowTarget]
   readers : Map[Int64, RowReader]
   // Session, then raw station. Empty and pending keys share the
   // wildcard bucket: a new:<clientKey> may have been made since opening.
@@ -19,7 +31,7 @@ struct RowReaders {
 }
 
 fn RowReaders::new() -> RowReaders {
-  RowReaders::{ readers: Map::new(), groups: Map::new() }
+  RowReaders::{ targets: Map::new(), readers: Map::new(), groups: Map::new() }
 }
 
 fn row_bucket(key : String) -> String {
@@ -28,6 +40,7 @@ fn row_bucket(key : String) -> String {
 
 fn RowReaders::change(self : RowReaders, id : Int64, was : Option[protocol::Topic], now : Option[protocol::Topic]) -> Unit {
   if was.is_some() && self.readers.get(id) is Some(r) {
+    self.targets.remove(row_target_key(r.topic))
     let bucket = row_bucket(r.key)
     if self.groups.get(bucket) is Some(group) {
       leave_readers(group, r.station, id)
@@ -186,4 +199,37 @@ fn ClientCore::refresh_indexed_chat_rows(
     }
   }
   out
+}
+
+// Both projections read only these two selectors. Prefix the station length so that arbitrary
+// session strings cannot collide. In particular, do not serialize the topic on the refresh path.
+fn row_target_key(topic : protocol::Topic) -> String {
+  let st = topic_text(topic, "station")
+  topic.name + st.length().to_string() + ":" + st + topic_text(topic, "session")
+}
+
+/// Keep the destination the projection already read. A missing hint costs one ordinary refresh.
+/// Bound the hints even for a one-shot evaluation without a subscription.
+fn ClientCore::note_row_target(self : ClientCore, topic : protocol::Topic, station : String, row : base_codec::Json) -> Unit {
+  let targets = self.holders.rows.targets
+  if targets.length() >= 512 { targets.clear() }
+  let key = row_target_key(topic)
+  match proto_int(row, "thread") {
+    Some(th) if th > 0 => targets.set(key, RowTarget::{
+      station, thread: th, epoch: self.account_epoch, chat: self.db.table_generation("chat"),
+      agent: self.db.table_generation("chat_agent"), moved: self.db.table_generation("moved"), auth: self.auth.auth_gen_of(topic),
+    })
+    _ => targets.remove(key)
+  }
+}
+
+pub fn ClientCore::row_may_read_thread(self : ClientCore, topic : protocol::Topic, station : String, thread : Int) -> Bool {
+  let session = topic_text(topic, "session")
+  if session == "" || session.starts_with("new:") || !topic_text(topic, "station").contains("/") { return true }
+  match self.holders.rows.targets.get(row_target_key(topic)) {
+    Some(t) if t.epoch == self.account_epoch && t.chat == self.db.table_generation("chat") &&
+    t.agent == self.db.table_generation("chat_agent") && t.moved == self.db.table_generation("moved") && t.auth == self.auth.auth_gen_of(topic) =>
+    (t.station == station && t.thread == thread) || (t.station != station && topic_text(topic, "station") == station)
+    _ => true
+  }
 }

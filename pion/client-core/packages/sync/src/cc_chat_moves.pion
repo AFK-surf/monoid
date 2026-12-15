@@ -550,3 +550,56 @@ fn ClientCore::chat_move_summary(self : ClientCore, dest : String, summary : bas
     _ => ()
   }
 }
+
+/// A discard event lacks the thread. Remember the exact entry and require it to have disappeared.
+/// A pending read can have no event. Require a new waiter on that exact thread.
+pub fn ClientCore::watch_chat_call(self : ClientCore, name : String, params : base_codec::Json) -> Option[(Option[CoreEvent]) -> Option[(String, Int)]] {
+  if name != "chat.discard" && name != "chat.read" { return None }
+  let st = match proto_str(params, "station") { Some(s) => s; None => return None }
+  let th = match proto_int(params, "thread") { Some(n) => n; None => return None }
+  if th <= 0 || !st.contains("/") { return None }
+  if name == "chat.read" {
+    let key = rr_thread_key(st, th)
+    let count = fn() -> Int { match self.read_recovery.waiters.get(key) { Some(xs) => xs.length(); None => 0 } }
+    let before = count()
+    return Some(fn(ev) {
+      if ev.is_none() && count() == before + 1 && !self.any_moving(st) && self.can_read_station(st) { Some((st, th)) } else { None }
+    })
+  }
+  let id = match proto_str(params, "id") { Some(i) => i; None => return None }
+  let box = self.local_outbox
+  let msg = match box.outbox_entry(st, th, id) { Some(m) => m; None => return None }
+  if base_codec::json_get(msg.raw_json, "cc").is_some() || base_codec::json_get(msg.raw_json, "restore").is_some() { return None }
+  Some(fn(ev) {
+    match ev {
+      Some(CoreEvent::OverlayRolledBack(at, key, "chat.send", "discarded", _)) if at == st && key == msg.client_key &&
+      box.outbox_entry(st, th, id).is_none() && !self.any_moving(st) && self.can_read_station(st) => Some((st, th))
+      _ => None
+    }
+  })
+}
+
+/// Read the actual destination of one local write. A pending chat, a restore, a copied message or a
+/// rollback can change other pages. Leave those calls to the full refresh.
+pub fn ClientCore::call_chat_target(self : ClientCore, name : String, event : CoreEvent) -> Option[(String, Int)] {
+  let box = self.local_outbox
+  let (station, thread) = match event {
+    CoreEvent::OutboxQueued(st, th, key, _) if name == "chat.send" || name == "decision.answer" || name == "decision.reply" || name == "chat.retry" => {
+      let msg = match box.message_slot(st, th, key) { Some(slot) => slot.value; None => return None }
+      if base_codec::json_get(msg.raw_json, "cc").is_some() || base_codec::json_get(msg.raw_json, "restore").is_some() {
+        return None
+      }
+      (st, th)
+    }
+    CoreEvent::ThreadReadChanged(st, th, _, _) if name == "chat.read" => (st, th)
+    CoreEvent::OverlayApplied(st, key, kind) if kind == name && (name == "chat.pin" || name == "chat.hide" || name == "chat.mute" || name == "chat.keep") => {
+      let slot = match box.overlay_ids.first(thread_flight_key(st, box.next_change_id - 1)) { Some(s) => s; None => return None }
+      let overlay = slot.value
+      if overlay.op_kind != kind || overlay.chat_id != key { return None }
+      match overlay.resolved_thread { Some(th) => (st, th); None => return None }
+    }
+    _ => return None
+  }
+  if thread <= 0 || !station.contains("/") || self.any_moving(station) || !self.can_read_station(station) { return None }
+  Some((station, thread))
+}
