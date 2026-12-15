@@ -1138,19 +1138,23 @@ fn bar_station_as(icon : String, emoji : String, via : signals::Signal[String]) 
 
 ///|
 /// The station's dots drawn in `cap` (a station's half or tag above the composer): `side` across (6.4 on its mark's
-/// corner, 6 before its name), each with its ink.
-fn bar_via_dots(t : ui::Tester, cap : (Double, Double, Double, Double), side : Double) -> Array[(Double, Double, Double, Double, Int64)] {
+/// corner, 6 before its name), each with its ink. A dot ringed `ring` flush in the capsule's ground has its ground
+/// drawn out to the ring's outer edge (Invar meets a flush outer ring with its ground), `side + 2 * ring` across and
+/// inked, beside the ring's own rect (no ink): the inked one is the dot, given back at its own `side`.
+fn bar_via_dots(t : ui::Tester, cap : (Double, Double, Double, Double), side : Double, ring : Double) -> Array[(Double, Double, Double, Double, Int64)] {
   let (x, y, w, h) = cap
-  collections::arr_filter(t
+  let out = side + 2.0 * ring
+  let drawn = collections::arr_filter(t
     .drawn_rects(), fn(d) {
-      (d.2 - side).abs() < 0.05 &&
-      (d.3 - side).abs() < 0.05 &&
+      (d.2 - out).abs() < 0.05 &&
+      (d.3 - out).abs() < 0.05 &&
+      (ring == 0.0 || d.4 != 0L) &&
       d.0 >= x - 0.5 &&
       d.0 + d.2 <= x + w + 0.5 &&
       d.1 >= y - 0.5 &&
       d.1 + d.3 <= y + h + 0.5
   })
-
+  collections::arr_map(drawn, fn(d) { (d.0 + ring, d.1 + ring, d.2 - 2.0 * ring, d.3 - 2.0 * ring, d.4) })
 }
 
 ///|
@@ -1171,8 +1175,9 @@ fn bar_via_ink(via : String) -> Int64 {
 /// is not said ("" : laid over the mark, nothing moves as it comes); with none, one before the name on its middle,
 /// muted while not said (its place kept, the name never moved by the way come late).
 fn bar_via_placed(t : ui::Tester, cap : (Double, Double, Double, Double), name : (Double, Double), marked : Bool, via : String, msg : String) -> Unit {
-  let corner = bar_via_dots(t, cap, 6.4)
-  let inline = bar_via_dots(t, cap, 6.0)
+  // (the mark's corner dot is ringed 1.6 in the capsule's ground: agent_badge_node's station mark)
+  let corner = bar_via_dots(t, cap, 6.4, 1.6)
+  let inline = bar_via_dots(t, cap, 6.0, 0.0)
   let mid = cap.1 + cap.3 / 2.0
   if via == "" && marked {
     if !((corner.length(), inline.length()) == (0, 0)) { panic("assert_eq failed at chat_bar_wide_wbtest.mbt:1150: \{msg}: no dot on the mark while not said how") }
