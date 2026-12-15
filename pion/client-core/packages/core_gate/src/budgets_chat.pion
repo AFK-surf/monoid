@@ -22,7 +22,7 @@ fn ba_word(q : String,word : String) -> Bool {
   false
 }
 fn ba_table(q : String,table : String) -> Bool {
-  let lower = ba_lower(q)
+  let lower = ba_lower(gs_norm_ws(q))
   ba_word(lower,"from "+table) || ba_word(lower,"join "+table)
 }
 fn BudgetDb::entry(self : BudgetDb,th : Int,n : Int,msg : base_codec::Json) -> Result[Unit,String] {

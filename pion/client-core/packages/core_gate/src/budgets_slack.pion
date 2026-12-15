@@ -1,0 +1,297 @@
+import "base_codec"
+import "protocol"
+
+/// the Slack thread itself uses its title and two messages in the chat topic
+fn budget_slack_title(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(1,10)?
+  let thread = ji(3)
+  let chat = d.row(0)
+  let surface = js("slack:T1")
+  let title = js("部署挂了") // non-ui: wire fixture
+  let thread_doc = jobj([("id", thread),("surface", surface),("channel", js("C1")),("channelName", js("ops")),("firstText", js("<@U0BOT> " + ba_text(title))),("last", ji(2)),("sessions", jarr([ba_prop(chat,"session")]))])
+  d.put("INSERT INTO thread(station,id,listed,last,surface,json) VALUES (?,?,1,2,?,?)",[js(BA_ST),thread,surface,js(encoded(thread_doc))])?
+  d.put("UPDATE chat SET thread=?, title=?, json=? WHERE station=? AND id=?",[thread,title,js(encoded(patch(chat,[("thread", thread),("title", title)]))),js(BA_ST),ba_prop(chat,"id")])?
+  for index,item_value in [ba_prop(thread_doc,"firstText"),js("在看")] { // non-ui: wire fixture
+    let i = ji(index)
+    let text = item_value
+    let n = ji64(ba_long(i) + 1L)
+    d.put("INSERT INTO entry(station,thread,n,json) VALUES (?,?,?,?)",[js(BA_ST),thread,n,js(encoded(jobj([("thread", thread),("n", n),("kind", js("message")),("authorKind", js("person")),("author", js("U111")),("at", ji64(BA_NOW + ba_long(i))),("text", text)])))])?
+  }
+  let ok = d.sub(530,jobj([("topic", js("chat")),("station", js(BA_ST)),("thread", thread)]))?
+  let view = ba_prop(ok,"value")
+  ba_eq(jarr([ba_prop(view,"title"),ba_prop(ba_prop(view,"thread"),"surface"),ji(ba_len(ba_prop(view,"messages"))),ba_prop(view,"me")]),jarr([title,surface,ji(2),jobj([("id", js(BA_EMAIL)),("email", js(BA_EMAIL))])]),"the Slack thread exposes its mounted viewer")?
+  ba_eq(ba_column(ba_arr(view,"messages"),"seq"),jarr([ji(1),ji(2)]),"Slack message order")?
+  Ok(())
+}
+
+/// a Slack letter goes to the letters page while bot messages keep their name
+fn budget_slack_letters(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(1,10)?
+  let source = d.row(0)
+  let bot = js("U0BOT")
+  let name = js("Build Bot")
+  let connect = js("bot")
+  let thread = ba_get(source,"thread")
+  let session = ba_get(source,"session")
+  let surface = js("ember")
+  let channel = js("C1")
+  let dest = js(ba_text(channel) + "/1.0")
+  let title = js("<@" + ba_text(bot) + "> 看看发布") // non-ui: wire fixture
+  let url = js("https://example.com/o/ws/maple/release")
+  let words = js("请核对 <@" + ba_text(bot) + "> 的构建") // non-ui: wire fixture
+  let letter_text = js("来自 [" + ba_text(title) + "](" + ba_text(url) + ")：\n\n" + ba_text(words)) // non-ui: wire fixture
+  let doc = jobj([("id", thread),("surface", surface),("sessions", jarr([jobj([("session", session)])])),("last", ji(1)),("lettersLast", ji(1))])
+  let slack_doc = jobj([("id", ji(99)),("surface", js("slack:T1")),("channel", channel),("threadTs", js("1.0")),("sessions", jarr([jobj([("session", session)])]))])
+  d.put("INSERT INTO thread(station,id,listed,last,surface,first_member,json) VALUES (?,?,1,1,?,?,?)",[js(BA_ST),thread,surface,session,js(encoded(doc))])?
+  d.put("UPDATE chat SET json=? WHERE station=? AND id=?",[js(encoded(patch(source,[("connect", connect),("agents", ba_map(ba_prop(source,"agents"),fn(a : base_codec::Json) -> base_codec::Json { patch(a,[("connect", connect)]) }))]))),js(BA_ST),ba_prop(source,"id")])?
+  let _ = d.save_detail(jobj([("key", session),("value", jobj([("session", jobj([("key", session),("connect", connect),("runtime", js("claude"))])),("threads", jarr([slack_doc])),("turns", jarr([]))]))]))?
+  let _ = d.publish("overview",jobj([("connects", jarr([jobj([("id", connect),("name", js("@" + ba_text(name))),("kind", js("slack")),("enabled", jb(true)),("connection", jobj([("state", js("connected")),("botUserId", bot),("workspace", jobj([("teamId", js("T1")),("botUserId", bot)]))]))])]))]))?
+  d.put("INSERT INTO entry(station,thread,n,json) VALUES (?,?,1,?)",[js(BA_ST),thread,js(encoded(jobj([("kind", js("message")),("thread", thread),("n", ji(1)),("at", ji64(BA_NOW - 1000L)),("authorKind", js("person")),("author", js(BA_EMAIL)),("text", js("开始吧"))])))])? // non-ui: wire fixture
+  d.put("INSERT INTO letter(station,thread,n,json) VALUES (?,?,1,?)",[js(BA_ST),thread,js(encoded(jobj([("kind", js("message")),("thread", thread),("n", ji(1)),("at", ji64(BA_NOW)),("authorKind", js("agent")),("author", js("other-agent")),("ts", js("l1")),("text", letter_text),("letter", jobj([("way", js("in")),("title", title),("link", url)]))])))])?
+  let put = "INSERT INTO slack_said (station,session,i,k,out,user,at,dest,text,failed) VALUES (?,?,?,0,0,?,?,?,?,0)"
+  d.put(put,[js(BA_ST),session,ji(0),title,ji64(BA_NOW),dest,letter_text])?
+  d.put(put,[js(BA_ST),session,ji(1),js("<@" + ba_text(bot) + ">"),ji64(BA_NOW + 1000L),dest,js("收到，等 <@" + ba_text(bot) + "> 确认")])? // non-ui: wire fixture
+  let read_page = fn(id : base_codec::Json,topic : base_codec::Json) -> Result[base_codec::Json,String] {
+    d.value(ba_int(id),jobj([("topic", topic),("station", js(BA_ST)),("thread", thread)]))
+  }
+  let view = read_page(ji(532),js("chat"))?
+  ba_eq(ba_column(ba_arr(view,"messages"),"text"),jarr([js("开始吧")]),"Slack message text")? // non-ui: wire fixture
+  let elsewhere = ba_flat(jarr([ba_prop(view,"elsewhere"),ba_flat_map(ba_prop(view,"messages"),fn(message : base_codec::Json) -> base_codec::Json { ba_default(ba_prop(message,"elsewhere"),jarr([])) })]))
+  ba_eq(ba_map(elsewhere,fn(message : base_codec::Json) -> base_codec::Json { jarr([ba_prop(ba_prop(message,"by"),"name"),ba_prop(message,"text")]) }),jarr([jarr([name,js("收到，等 @" + ba_text(name) + " 确认")])]),"the legacy letter is not a Slack message and the bot has its name")? // non-ui: wire fixture
+  let letters = read_page(ji(533),js("chatLetters"))?
+  ba_eq(ba_prop(ba_at(ba_prop(letters,"chats"),0),"title"),js("看看发布"),"letters.chats[0].title")? // non-ui: wire fixture
+  ba_eq(ba_map(ba_prop(ba_at(ba_prop(letters,"chats"),0),"letters"),fn(letter : base_codec::Json) -> base_codec::Json { jarr([ba_prop(ba_prop(letter,"by"),"name"),ba_prop(letter,"text")]) }),jarr([jarr([js("「看看发布」的 agent"),js("请核对 @" + ba_text(name) + " 的构建")])]),"the letters page gives the bot its display name")? // non-ui: wire fixture
+  Ok(())
+}
+
+/// a session page becomes its linked chat on the same subscription
+fn budget_linked_page(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(1,10)?
+  let listed = patch(d.row(0),[("title", js("修构建")),("thread", base_codec::Json::Null),("connect", js("c1")),("origin", jobj([("teamName", js("Example")),("channel", js("C1")),("channelName", js("ops")),("threadTs", js("1.2"))]))]) // non-ui: wire fixture
+  let session = ba_get(listed,"session")
+  let thread = ji(7)
+  let read_page = fn(id : base_codec::Json,subscribe : base_codec::Json) -> Result[base_codec::Json,String] {
+    d.value(ba_int(id),subscribe)
+  }
+  let target = jobj([("topic", js("chat")),("station", js(BA_ST)),("session", session)])
+  let _ = d.snapshot([listed])?
+  let detail = fn(archived_at : base_codec::Json) -> base_codec::Json {
+    jobj([("key", session),("value", jobj([("session", jobj([("key", session),("runtime", js("claude")),("connect", js("c1")),("archivedAt", archived_at)])),("turns", jarr([jobj([("id", js("t1"))])])),("threads", jarr([]))]))])
+  }
+  let _ = d.publish("overview",jobj([("connects", jarr([jobj([("id", js("c1")),("type", js("slack")),("kind", js("slack")),("name", js("Slack")),("enabled", jb(true)),("mode", js("multi-session")),("requireMention", jb(true)),("bind", jobj([("runtime", js("claude"))])),("connection", jobj([("state", js("connected")),("workspace", jobj([("team", js("Example")),("teamId", js("T1")),("url", js("https://example.slack.com/")),("botUserId", js("U0BOT")),("botName", js("Bot"))]))]))])])),("profiles", jarr([])),("counts", jobj([("sessions", ji(1)),("running", ji(0))]))]))?
+  let _ = d.save_detail(detail(base_codec::Json::Null))?
+  let page = read_page(ji(540),target)?
+  ba_eq(jarr([ba_default(ba_prop(page,"thread"),base_codec::Json::Null),ba_prop(page,"messages"),ba_prop(page,"outbox"),ba_prop(page,"more"),ba_prop(page,"title")]),jarr([base_codec::Json::Null,jarr([]),jarr([]),jb(false),ba_prop(listed,"title")]),"[page.thread ?? null, page.messages, page.outbox, page.more, page.title]")?
+  ba_eq(ba_prop(page,"me"),jobj([("id", js(BA_EMAIL)),("email", js(BA_EMAIL))]),"page.me")?
+  ba_eq(ba_map(ba_prop(page,"agents"),fn(a : base_codec::Json) -> base_codec::Json { jarr([ba_prop(ba_prop(a,"session"),"key"),ba_prop(a,"status"),ba_prop(a,"turns"),ba_prop(a,"threads")]) }),jarr([jarr([session,js("idle"),ba_absent(),ba_absent()])]),"session agent fields")?
+  ba_eq(jarr([ba_optional(ba_prop(ba_at(ba_prop(page,"agents"),0),"connect"),"name"),ba_prop(page,"place"),ba_prop(page,"slackUrl"),ba_prop(page,"slackApp"),ba_prop(page,"feishuUrl"),ba_prop(page,"noChat")]),jarr([js("Slack"),js("#ops"),js("https://example.slack.com/archives/C1/p12"),js("slack://channel?team=T1&id=C1&message=1.2"),ba_absent(),ba_absent()]),"a session page shows its Slack place and deep links")?
+  for item_value in [jarr([ji(548),ji(42)]),jarr([ji(549),base_codec::Json::Null])] {
+    let tuple1 = item_value
+    let id = ba_at(tuple1,0)
+    let archived_at = ba_at(tuple1,1)
+    let _ = d.save_detail(detail(archived_at))?
+    let shown = read_page(id,target)?
+    ba_eq(jarr([ba_prop(shown,"archived"),ba_prop(shown,"noChat")]),jarr([jb(!protocol::json_equal(archived_at,base_codec::Json::Null)),ba_absent()]),"[shown.archived, shown.noChat]")?
+  }
+  let doc = jobj([("id", thread),("title", ba_prop(listed,"title")),("surface", js("ember")),("last", ji(1)),("sessions", jarr([jobj([("session", session)])]))])
+  d.put("INSERT INTO thread(station,id,listed,last,surface,first_member,json) VALUES (?,?,1,1,'ember',?,?)",[js(BA_ST),thread,session,js(encoded(doc))])?
+  d.put("INSERT INTO entry(station,thread,n,json) VALUES (?,?,1,?)",[js(BA_ST),thread,js(encoded(jobj([("thread", thread),("n", ji(1)),("kind", js("message")),("authorKind", js("person")),("author", js(BA_EMAIL)),("at", ji64(BA_NOW)),("text", js("开始吧"))])))])? // non-ui: wire fixture
+  let _ = d.snapshot([patch(listed,[("thread", thread)])])?
+  let frames = d.advance_frames(0)?
+  let frame = ba_find(frames,fn(f : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(f,"id"),ji(540)) })
+  ensure(ba_truth(frame),"the same session subscription is told of its new thread")?
+  let full = ba_updated(frame,page)
+  ba_eq(jarr([ba_prop(ba_prop(full,"thread"),"id"),ba_prop(full,"title"),ba_column(ba_arr(full,"messages"),"text"),ba_prop(ba_prop(ba_at(ba_prop(full,"agents"),0),"session"),"key")]),jarr([thread,ba_prop(listed,"title"),jarr([js("开始吧")]),session]),"linked thread fields")? // non-ui: wire fixture
+  Ok(())
+}
+
+/// a Slack post splits consecutive identical failures into two notices
+fn budget_slack_failure(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(1,10)?
+  let listed = d.row(0)
+  let thread = ba_get(listed,"thread")
+  let session = ba_get(listed,"session")
+  let doc = jobj([("id", thread),("title", js("修构建")),("surface", js("ember")),("sessions", jarr([jobj([("session", session)])])),("last", ji(4))]) // non-ui: wire fixture
+  d.put("INSERT INTO thread(station,id,listed,last,surface,first_member,json) VALUES (?,?,1,4,'ember',?,?)",[js(BA_ST),thread,session,js(encoded(doc))])?
+  let _ = d.save_detail(jobj([("key", session),("value", jobj([("session", jobj([("key", session),("connect", js("slack-connect")),("runtime", js("claude"))])),("threads", jarr([])),("turns", jarr([]))]))]))?
+  for index in 1..<(4+1) {
+    let seq = ji(index)
+    d.put("INSERT INTO entry(station,thread,n,json) VALUES (?,?,?,?)",[js(BA_ST),thread,seq,js(encoded(jobj([("thread", thread),("n", seq),("kind", js("message")),("authorKind", js("ember")),("author", js("station")),("at", ji64(BA_NOW + (ba_long(seq) * 1000L))),("text", js("⚠️ 与模型服务的连接中断，回复即可重试"))])))])? // non-ui: wire fixture
+  }
+  let put = "INSERT INTO slack_said (station,session,i,k,out,at,dest,text,failed) VALUES (?,?,?,0,1,?,?,?,0)"
+  d.put(put,[js(BA_ST),session,ji(0),ji64(BA_NOW + 2500L),js("C1/1.0"),js("连不上了")])? // non-ui: wire fixture
+  d.put(put,[js(BA_ST),session,ji(1),ji64(BA_NOW + 4500L),js("C1/1.0"),js("还是连不上")])? // non-ui: wire fixture
+  let frame = d.sub(541,jobj([("topic", js("chat")),("station", js(BA_ST)),("thread", thread)]))?
+  ba_eq(ba_map(ba_prop(ba_prop(frame,"value"),"messages"),fn(m : base_codec::Json) -> base_codec::Json { jarr([ba_prop(m,"seq"),ba_prop(ba_prop(m,"notice"),"count"),ba_prop(ba_prop(m,"notice"),"lastSeq"),ba_optional_map(ba_prop(m,"elsewhere"),fn(s : base_codec::Json) -> base_codec::Json { ba_prop(s,"text") })]) }),jarr([jarr([ji(1),ji(2),ji(2),jarr([js("连不上了")])]),jarr([ji(3),ji(2),ji(4),jarr([js("还是连不上")])])]),"failure notices around Slack messages")? // non-ui: wire fixture
+  Ok(())
+}
+
+/// the chat list keeps same-named rows and roster marks scoped to their station
+fn budget_scoped_rows(g : Budgets,world : World) -> Result[Unit,String] {
+  let places = jarr([js("maple"),js("cedar"),js("pine")])
+  let d = g.list(1,10,places=ba_strings(places))?
+  let read_page = fn(id : base_codec::Json) -> Result[base_codec::Json,String] {
+    d.value(ba_int(id),ba_chats_topic())
+  }
+  let address = fn(name : base_codec::Json) -> base_codec::Json {
+    js("ws/" + ba_text(name))
+  }
+  let remake = fn(index : base_codec::Json,name : base_codec::Json,doc : base_codec::Json) -> Result[Unit,String] {
+    d.put("UPDATE chat SET id=?,session=?,json=? WHERE station=? AND id=?",[ba_prop(doc,"id"),ba_prop(doc,"session"),js(encoded(doc)),address(name),ba_prop(d.row(ba_int(index),place=ba_text(name)),"id")])?
+    Ok(())
+  }
+  remake(ji(0),js("maple"),patch(d.row(0),[("id", js("same")),("session", js("same"))]))?
+  remake(ji(0),js("cedar"),patch(d.row(0,place="cedar"),[("id", js("same")),("session", js("same"))]))?
+  d.put("DELETE FROM chat WHERE station=?",[address(js("pine"))])?
+  let first = patch(d.row(0),[("id", js("slack")),("session", js("slack")),("thread", ji(9)),("title", js("Slack")),("origin", jobj([("teamName", js("Example")),("channel", js("C1")),("channelName", js("ops")),("threadTs", js("1.0"))])),("connect", js("c1")),("lastActiveAt", ji64(BA_NOW - 200000L))])
+  d.put("INSERT INTO chat(station,archived,id,ord,thread,session,last_active,json) VALUES (?,0,?,2,?,?,?,?)",[js(BA_ST),ba_prop(first,"id"),ba_prop(first,"thread"),ba_prop(first,"session"),ba_prop(first,"lastActiveAt"),js(encoded(first))])?
+  for name in ba_array(ba_range(places,0,stop=2)) {
+    d.link(ba_text(address(name)),true)
+  }
+  d.link(ba_text(address(js("pine"))),false)
+  let online = read_page(ji(545))?
+  ba_eq(ba_project(jarr(ba_items(online)),["id","station"]),jarr([jarr([js("same"),js(BA_ST)]),jarr([js("same"),address(js("cedar"))]),jarr([js("slack"),js(BA_ST)])]),"station-scoped rows")?
+  ba_eq(ba_prop(ba_at(ba_prop(ba_at(jarr(ba_items(online)),2),"agents"),0),"key"),ba_absent(),"compact rows leave out agent keys")?
+  let roster = jobj([("id", js("ws")),("role", js("owner")),("stations", ba_map(places,fn(id : base_codec::Json) -> base_codec::Json { patch(jobj([("id", id),("name", id)]),fields(if protocol::json_equal(id,js("cedar")) { jobj([("emoji", js("🍎")),("icon", js("glyph:apple"))]) } else { jobj([]) })) }))])
+  d.put("UPDATE workspace SET json=? WHERE id=?",[js(encoded(roster)),js("ws")])?
+  let marked = read_page(ji(546))?
+  ba_eq(ba_project(jarr(ba_items(marked)),["stationEmoji","stationIcon"]),jarr([jarr([ba_absent(),ba_absent()]),jarr([js("🍎"),js("glyph:apple")]),jarr([ba_absent(),ba_absent()])]),"station marks")?
+  Ok(())
+}
+
+/// drawing a chat and its neighboring views leaves all shared source records unchanged
+fn budget_immutable_inputs(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(1,10)?
+  let listed = d.row(0)
+  let thread = ba_get(listed,"thread")
+  let session = ba_get(listed,"session")
+  let doc = jobj([("id", thread),("title", js("Shared records")),("surface", js("ember")),("sessions", jarr([jobj([("session", session)])])),("last", ji(60))])
+  d.put("INSERT INTO thread(station,id,listed,last,surface,first_member,json) VALUES (?,?,1,60,'ember',?,?)",[js(BA_ST),thread,session,js(encoded(doc))])?
+  for index in 1..<(60+1) {
+    let seq = ji(index)
+    let held = jobj([("n", seq),("kind", js("message")),("authorKind", if ba_truth(ji64(ba_long(seq) % 2L)) { js("person") } else { js("agent") }),("author", if ba_truth(ji64(ba_long(seq) % 2L)) { js(BA_EMAIL) } else { session }),("thread", thread),("at", ji64(BA_NOW + ba_long(seq))),("text", if ba_truth(ji64(ba_long(seq) % 3L)) { js("Words " + ba_text(seq)) } else { js("## Notes\n\n- Item " + ba_text(seq)) })])
+    if protocol::json_equal(ji64(ba_long(seq) % 5L),ji(0)) {
+      put_field(held,"attachments",jarr([jobj([("name", js("report.txt")),("path", js("/work/report.txt")),("size", seq)])]))
+    }
+    if protocol::json_equal(ji64(ba_long(seq) % 7L),ji(0)) {
+      put_field(held,"quotes",jarr([jobj([("author", js("Viewer")),("text", js("Source")),("role", js("person")),("ts", js("1"))])]))
+    }
+    d.put("INSERT INTO entry(station,thread,n,json) VALUES (?,?,?,?)",[js(BA_ST),thread,seq,js(encoded(held))])?
+  }
+  let connect = jobj([("id", js("c1")),("kind", js("slack")),("name", js("Shared")),("enabled", jb(true)),("mode", js("multi-session")),("requireMention", jb(true)),("bind", jobj([("runtime", js("claude"))])),("connection", jobj([("state", js("no_tokens"))])),("slack", jobj([("appToken", js("")),("botToken", js(""))]))])
+  let _ = d.publish("overview",jobj([("connects", jarr([connect])),("counts", jobj([("running", ji(0)),("sessions", ji(1))])),("profiles", jarr([]))]))?
+  let _ = d.save_detail(jobj([("key", session),("value", jobj([("session", jobj([("key", session),("connect", js("c1")),("runtime", js("claude"))])),("threads", jarr([doc])),("turns", jarr([]))]))]))?
+  d.put("INSERT INTO outbox(station,thread,json) VALUES (?,?,?)",[js(BA_ST),thread,js(encoded(jarr([jobj([("id", js("future")),("clientKey", js("future")),("queued", jb(true)),("state", js("sending")),("text", js("Waiting")),("createdAt", ji64(BA_NOW))])])))])?
+  let statements = jarr([js("SELECT json FROM entry ORDER BY n"),js("SELECT json FROM thread ORDER BY id"),js("SELECT json FROM chat ORDER BY id"),js("SELECT json FROM outbox ORDER BY thread"),js("SELECT json FROM workspace ORDER BY id"),js("SELECT json FROM station WHERE kind='overview'"),js("SELECT summary,detail FROM session ORDER BY key")])
+  let inputs = fn() -> Result[base_codec::Json,String] {
+    d.records(statements)
+  }
+  let before = inputs()?
+  let topics = jarr([jobj([("topic", js("chat")),("station", js(BA_ST)),("thread", thread)]),ba_chats_topic(),jobj([("topic", js("stations")),("scope", js("ws"))]),jobj([("topic", js("connects")),("scope", js("ws"))]),jobj([("topic", js("connect")),("scope", js("ws")),("station", js(BA_ST)),("id", ba_prop(connect,"id"))]),jobj([("topic", js("connectCandidates")),("scope", js("ws")),("station", js(BA_ST)),("id", ba_prop(connect,"id"))]),jobj([("topic", js("overview")),("station", js(BA_ST))]),jobj([("topic", js("sessions")),("station", js(BA_ST))]),jobj([("topic", js("host")),("station", js(BA_ST))])])
+  let values = jarr([])
+  for index,item_value in ba_array(topics) {
+    let i = ji(index)
+    let subscribe = item_value
+    let frame = d.sub(560 + ba_int(i),subscribe)?
+    ensure(!(ba_truth(ba_optional(frame,"error"))),"!frame?.error")?
+    ba_array(values).push(ba_optional(frame,"value"))
+  }
+  ensure(ba_len(ba_prop(ba_at(values,0),"messages")) > 0,"values[0].messages.length > 0")?
+  ba_eq(ba_prop(ba_at(ba_prop(ba_at(values,0),"outbox"),0),"id"),js("future"),"values[0].outbox[0].id")?
+  ba_eq(inputs()?,before,"the views leave the shared persisted JSON byte-for-byte unchanged")?
+  let again = d.value(570,ba_at(topics,0))?
+  ba_eq(again,ba_at(values,0),"interleaving other views leaves the held page unchanged")?
+  Ok(())
+}
+
+/// chat list, row, and watch agree on the station's Slack author
+fn budget_slack_author(g : Budgets,world : World) -> Result[Unit,String] {
+  let places = jarr([js("maple"),js("cedar")])
+  let d = g.list(1,10,places=ba_strings(places))?
+  for place in ba_array(places) {
+    let address = js("ws/" + ba_text(place))
+    d.put("INSERT INTO list(station,list) VALUES (?,'chats')",[address])?
+    let record = d.row(0,place=ba_text(place))
+    put_field(record,"last",jobj([("authorKind", js("person")),("author", js("U123")),("seq", ji(2)),("text", js("hello")),("createdAt", ji64(BA_NOW))]))
+    d.put("UPDATE chat SET json=? WHERE station=? AND id=?",[js(encoded(record)),address,ba_prop(record,"id")])?
+  }
+  d.link(BA_ST,true)
+  let _ = d.publish("overview",jobj([("online", jb(true)),("counts", jobj([("running", ji(0))])),("slackUsers", jarr([js("U123")]))]))?
+  let list = ba_prop(d.list_tick(true)?,"value")
+  for index,item_value in ba_array(places) {
+    let i = ji(index)
+    let place = item_value
+    let address = js("ws/" + ba_text(place))
+    let session = ba_get(d.row(0,place=ba_text(place)),"session")
+    let one = fn(id : base_codec::Json,topic : base_codec::Json) -> Result[base_codec::Json,String] {
+      d.value(ba_int(id),jobj([("topic", topic),("station", address),("session", session)]))
+    }
+    let item = one(ji64(157L + (2L * ba_long(i))),js("chatRow"))?
+    let watch = one(ji64(158L + (2L * ba_long(i))),js("chatWatch"))?
+    let listed = ba_find(jarr(ba_items(list)),fn(item : base_codec::Json) -> Bool { (protocol::json_equal(ba_prop(item,"station"),address) && protocol::json_equal(ba_prop(item,"session"),session)) })
+    ba_eq(ba_prop(watch,"exists"),jb(true),"watch.exists")?
+    let mine = jb(protocol::json_equal(place,js("maple")))
+    ba_eq(jarr([ba_prop(ba_prop(ba_prop(listed,"last"),"by"),"mine"),ba_prop(ba_prop(ba_prop(item,"last"),"by"),"mine"),ba_prop(watch,"lastMine")]),jarr([mine,mine,mine]),"[listed.last.by.mine, item.last.by.mine, watch.lastMine]")?
+  }
+  Ok(())
+}
+
+/// a failed agent gives its reason on the compact chat list
+fn budget_failure_reason(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(1,10)?
+  let record = patch(d.row(0,place="maple"),[("mine", jb(true))])
+  put_field(ba_at(ba_prop(record,"agents"),0),"lastTurn",jobj([("outcome", js("failed")),("detail", js("auth: 401")),("startedAt", ji(1)),("endedAt", ji(2))]))
+  d.put("UPDATE chat SET json=? WHERE station=? AND id=?",[js(encoded(record)),js(BA_ST),ba_prop(record,"id")])?
+  let list = ba_prop(d.list_tick(true)?,"value")
+  let item = ba_at(jarr(ba_items(list)),0)
+  ba_eq(jarr([ba_prop(item,"state"),ba_prop(item,"tone"),ba_prop(item,"stateText")]),jarr([js("failed"),js("alert"),js("出错：账号认证失败")]),"[item.state, item.tone, item.stateText]")? // non-ui: wire fixture
+  Ok(())
+}
+
+/// an open chatWatch follows additions and removals of its station's Slack viewer IDs
+fn budget_watch_viewer(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(1,10)?
+  d.put("INSERT INTO list(station,list) VALUES (?,'chats')",[js(BA_ST)])?
+  d.link(BA_ST,true)
+  let publish = fn(slack_users : base_codec::Json) -> Result[base_codec::Json,String] {
+    d.publish("overview",jobj([("online", jb(true)),("counts", jobj([("running", ji(0))])),("slackUsers", slack_users)]))
+  }
+  let _ = publish(jarr([]))?
+  let record = d.row(0,place="maple")
+  put_field(record,"last",jobj([("authorKind", js("person")),("author", js("U123")),("seq", ji(2)),("text", js("hello")),("createdAt", ji64(BA_NOW))]))
+  d.put("UPDATE chat SET json=? WHERE station=? AND id=?",[js(encoded(record)),js(BA_ST),ba_prop(record,"id")])?
+  let watch = jobj([("topic", js("chatWatch")),("station", js(BA_ST)),("session", ba_prop(record,"session"))])
+  let mut held = d.value(157,watch)?
+  ba_eq(ba_prop(held,"lastMine"),jb(false),"held.lastMine")?
+  for item_value in [jarr([jarr([js("U123")]),jb(true)]),jarr([jarr([]),jb(false)])] {
+    let tuple1 = item_value
+    let slack_users = ba_at(tuple1,0)
+    let mine = ba_at(tuple1,1)
+    let frames = publish(slack_users)?
+    for extra in ba_array(d.advance_frames(1000)?) { ba_array(frames).push(extra) }
+    let updates = ba_filter(frames,fn(frame : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(frame,"id"),ji(157)) })
+    ba_eq(ji(ba_len(updates)),ji(1),"the open watch receives one update after the station's Slack IDs change")?
+    let update = ba_at(updates,0)
+    held = ba_updated(update,held)
+    ba_eq(ba_prop(held,"lastMine"),mine,"held.lastMine")?
+  }
+  Ok(())
+}
+
+/// a connect links each session to its newest listed thread, including Slack threads
+fn budget_listed_thread(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(1,10)?
+  let connect = jobj([("id", js("slack-link")),("kind", js("slack")),("name", js("Team bot")),("enabled", jb(true)),("mode", js("multi-session")),("requireMention", jb(true)),("bind", jobj([("runtime", js("claude"))])),("connection", jobj([("state", js("connected"))])),("sessions", ji(1)),("session", js("joined")),("slack", jobj([("botToken", js("")),("appToken", js(""))]))])
+  let session = jobj([("key", js("joined")),("runtime", js("claude")),("connect", ba_prop(connect,"id")),("process", js("running")),("lastActiveAt", ji64(BA_NOW))])
+  let thread = fn(id : base_codec::Json,at : base_codec::Json) -> base_codec::Json {
+    jobj([("id", id),("surface", js("slack")),("channel", js("C1")),("threadTs", js(ba_text(id))),("last", ji(0)),("read", ji(0)),("createdAt", at),("sortAt", at),("sessions", jarr([jobj([("session", js("another")),("thread", id),("joinedAt", at)]),jobj([("session", ba_prop(session,"key")),("thread", id),("joinedAt", ji64(ba_long(at) + 1L))])]))])
+  }
+  d.put("INSERT OR IGNORE INTO list(station,list) VALUES (?,'sessions')",[js(BA_ST)])?
+  let _ = d.apply_snapshot(jobj([("sessions", jarr([session])),("threads", jarr([thread(ji(101),ji64(BA_NOW - 1000L)),thread(ji(102),ji64(BA_NOW - 1000L)),patch(thread(ji(103),ji64(BA_NOW - 2000L)),[("sortAt", ji64(BA_NOW - 1000L))]),thread(ji(104),ji64(BA_NOW - 2000L))]))]))?
+  let _ = d.publish("overview",jobj([("id", js("maple")),("name", js("Maple")),("connects", jarr([connect]))]),station=BA_ST)?
+  let ok = d.sub(91,jobj([("topic", js("connect")),("scope", js("ws")),("station", js(BA_ST)),("id", ba_prop(connect,"id"))]))?
+  ensure(ba_truth(ba_prop(ok,"value")),"ok.value")?
+  ba_eq(ba_optional(ba_at(ba_prop(ba_prop(ok,"value"),"sessions"),0),"chat"),ji(102),"ok.value.sessions[0]?.chat")?
+  ba_eq(ba_optional(ba_optional(ba_prop(ok,"value"),"bound"),"chat"),ji(102),"ok.value?.bound?.chat")?
+  Ok(())
+}

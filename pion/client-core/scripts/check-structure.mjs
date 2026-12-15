@@ -108,9 +108,13 @@
 //    `"core-views.new_chat"` outside a `//` comment: what a chat no one named is called is said there alone
 //    (`chat_untitled`, `chat_row_title`, `chat_view_title`, …), so no page works out a title of its own again.
 //
+// 17. SQLite must serve the two outline reads from entry_person alone. Node's SQLite can cover
+//     JSON expressions even on runners whose system SQLite predates that optimization.
+//
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
 import fs from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1311,6 +1315,31 @@ function putOpsOf(text) {
   return new Set(m ? [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]) : []);
 }
 
+// Rule 17 reads the statements in use. Fail closed if a source stops using a single SQL literal.
+function checkOutlinePlans(read) {
+  const schema = read("packages/store/src/schema.pion");
+  const table = schema.match(/"(CREATE TABLE IF NOT EXISTS entry \([^"]+?\) WITHOUT ROWID;)/)?.[1];
+  const index = schema.match(/^pub fn sql_entry_person_index\(\) -> String \{\s*"([^"\n]+)"\s*\}/m)?.[1];
+  const outline = read("packages/store/src/chat_held.pion").match(/^pub fn people_outline\([^\n]*\{\n(?:(?!^\}).)*?^  let q = "([^"\n]+)"$/ms)?.[1];
+  const budget = read("packages/core_gate/src/budgets_schema.pion").match(/^fn ba_covering\([^\n]*\{\s*let q = "([^"\n]+)"$/m)?.[1];
+  if (!table || !index || !outline || !budget) return ["rule 17: missing entry table, entry_person index, people_outline or ba_covering SQL"];
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(table);
+    db.exec(index);
+    const errors = [];
+    for (const [name, query] of [["people_outline", outline], ["ba_covering", budget]]) {
+      const plan = db.prepare("EXPLAIN QUERY PLAN " + query).all().map((r) => r.detail).join("; ");
+      if (!/\bUSING COVERING INDEX entry_person\b/.test(plan) || /TEMP B-TREE/i.test(plan)) {
+        errors.push("rule 17: " + name + " must be covered by entry_person without sorting: " + plan);
+      }
+    }
+    return errors;
+  } finally {
+    db.close();
+  }
+}
+
 function selfTest() {
   const assert = (cond, what) => {
     if (!cond) {
@@ -1673,6 +1702,16 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(checkChatTitles(["packages/views/src/chat_view.pion"], r).length === 0, "rule 16: a comment naming it passes");
     assert(checkChatTitles(["packages/views/src/other.pion"], () => src["packages/i18n/src/catalog_gen_zh.pion"]).length === 1, "rule 16: what a catalog says fails anywhere but a catalog");
   }
+  {
+    const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
+    assert(checkOutlinePlans(read).length === 0, "rule 17: both outline reads are covered");
+    const missingAuthor = (rel) => rel.endsWith("/schema.pion")
+      ? read(rel).replace(", json_extract(json, '$.author'), json_extract(json, '$.fromBot')", ", json_extract(json, '$.fromBot')")
+      : read(rel);
+    const errors = checkOutlinePlans(missingAuthor);
+    assert(errors.length === 2 && errors.every((e) => e.includes("must be covered")), "rule 17: removing author breaks both reads");
+    assert(checkOutlinePlans(() => "").length === 1, "rule 17: missing SQL fails");
+  }
   console.log("check-structure self-test: ok");
 }
 
@@ -1721,6 +1760,7 @@ if (process.argv.includes("--self-test")) {
     ...checkSessionTopics(read(PROTOCOL_SRC)),
     ...checkNeverServed(routed, read),
     ...checkChatTitles(files, read),
+    ...checkOutlinePlans(read),
   ];
   if (errors.length > 0) {
     console.error(errors.join("\n"));

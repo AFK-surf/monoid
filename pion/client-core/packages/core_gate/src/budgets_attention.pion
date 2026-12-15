@@ -1,0 +1,239 @@
+import "base_codec"
+import "protocol"
+
+/// opened chats order failures, needs, running, ended and archived, then newest within each
+fn budget_opened_order(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(1,10)?
+  let opened = jarr([jarr([js("arch-old"),js("archived")]),jarr([js("done-noted"),js("done")]),jarr([js("idle-old"),js("idle")]),jarr([js("run-old"),js("running")]),jarr([js("need"),js("need")]),jarr([js("failed"),js("failed")]),jarr([js("done-bare"),js("done")]),jarr([js("run-new"),js("running")]),jarr([js("idle-new"),js("idle")]),jarr([js("arch-new"),js("archived")])])
+  let put = "INSERT INTO chat(station,archived,archived_mark,id,ord,session,title,json) VALUES (?,?,?,?,?,?,?,?)"
+  for index,item_value in ba_array(opened) {
+    let ord = ji(index)
+    let tuple1 = item_value
+    let id = ba_at(tuple1,0)
+    let state = ba_at(tuple1,1)
+    let archived = ji(if protocol::json_equal(state,js("archived")) { 1 } else { 0 })
+    let turn = jobj([("kind", js("message")),("outcome", js("completed")),("declared", js("final")),("ending", js("all_done")),("startedAt", ji(1)),("endedAt", ji(2))])
+    let agent = jobj([("key", js("a-" + ba_text(id))),("runtime", js("claude")),("process", if protocol::json_equal(state,js("running")) { js("running") } else { js("cold") }),("pending", ji(0))])
+    if protocol::json_equal(state,js("done")) {
+      put_field(agent,"lastTurn",patch(turn,fields(if protocol::json_equal(id,js("done-noted")) { jobj([("need", js("补齐单测"))]) } else { jobj([]) }))) // non-ui: wire fixture
+    }
+    if protocol::json_equal(state,js("need")) {
+      put_field(agent,"lastTurn",patch(turn,[("declared", js("block")),("ending", js("need_help")),("need", js("确认方案"))])) // non-ui: wire fixture
+    }
+    if protocol::json_equal(state,js("failed")) {
+      put_field(agent,"lastTurn",patch(turn,[("outcome", js("failed")),("detail", js("auth: 401")),("declared", base_codec::Json::Null),("ending", base_codec::Json::Null)]))
+    }
+    d.put(put,[js(BA_ST),archived,archived,id,ord,id,id,js(encoded(jobj([("id", id),("session", id),("title", id),("unread", jb(protocol::json_equal(state,js("done")))),("agents", jarr([agent]))])))])?
+  }
+  let chat = d.row(0)
+  d.put("UPDATE chat SET json=? WHERE station=? AND id=?",[js(encoded(patch(chat,[("opened", ba_map(opened,fn(pair : base_codec::Json) -> base_codec::Json { let tuple2 = pair
+    let session = ba_at(tuple2,0)
+    jobj([("session", session),("led", jb(true))]) }))]))),js(BA_ST),ba_prop(chat,"id")])?
+  let ok = d.sub(423,jobj([("topic", js("chat")),("station", js(BA_ST)),("thread", ba_prop(chat,"thread"))]))?
+  let rows = ba_prop(ba_prop(ok,"value"),"opened")
+  ba_eq(ba_column(ba_array(rows),"session"),jarr([js("failed"),js("need"),js("run-new"),js("run-old"),js("idle-new"),js("done-bare"),js("idle-old"),js("done-noted"),js("arch-new"),js("arch-old")]),"opened sessions in state order")?
+  let by_id = rows
+  ba_eq(ba_prop(ba_find(by_id,fn(item : base_codec::Json) -> Bool { j_s(item,"session") == "done-noted" }),"stateLead"),js("done"),"done-noted.stateLead")?
+  ensure(ba_text(ba_prop(ba_find(by_id,fn(item : base_codec::Json) -> Bool { j_s(item,"session") == "done-noted" }),"stateText")).contains("补齐单测"),"done-noted.stateText")? // non-ui: wire fixture
+  ba_eq(jarr([ba_prop(ba_find(by_id,fn(item : base_codec::Json) -> Bool { j_s(item,"session") == "done-bare" }),"stateLead"),ba_prop(ba_find(by_id,fn(item : base_codec::Json) -> Bool { j_s(item,"session") == "done-bare" }),"stateText")]),jarr([js("done"),js("已完成")]),"[done-bare.stateLead, done-bare.stateText]")? // non-ui: wire fixture
+  let originals = jarr(d.gs.all("SELECT json_extract(json,'$.unread') FROM chat WHERE station=? AND id IN ('done-noted','done-bare')",[js(BA_ST)])?)
+  ba_eq(originals,jarr([jarr([ji(1)]),jarr([ji(1)])]),"reading the parent preserves both unread flags")?
+  Ok(())
+}
+
+/// workspace attention keeps hidden decisions, failures and unread rows whatever the badge counts
+fn budget_attention(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(0,20)?
+  let make = fn(id : base_codec::Json,i : base_codec::Json,extra_fields : base_codec::Json) -> base_codec::Json {
+    let base_row = d.row(ba_int(i))
+    patch(patch(base_row,[("id", id),("session", id),("title", id),("lastActiveAt", ji64(BA_NOW - (ba_long(i) * 1000L)))]),fields(extra_fields))
+  }
+  let decision = fn(id : base_codec::Json,i : base_codec::Json,kind : base_codec::Json,assignee : base_codec::Json) -> base_codec::Json {
+    let r = make(id,i,jobj([]))
+    let message = jobj([("seq", ji64(5L + ba_long(i))),("authorKind", js("agent")),("author", id),("text", js("**" + ba_text(id) + "** 要合吗？\n细节")),("createdAt", ji64(BA_NOW))]) // non-ui: wire fixture
+    patch(r,[("decision", jobj([("seq", ba_prop(message,"seq")),("message", message),("card", patch(jobj([("type", kind),("assignee", assignee),("options", jarr([jobj([("label", js("合"))])]))]),fields(if protocol::json_equal(kind,js("login")) { jobj([("login", js("L1"))]) } else { jobj([]) })))]))]) // non-ui: wire fixture
+  }
+  let failure = fn(id : base_codec::Json,i : base_codec::Json,ended_at : base_codec::Json,unread : base_codec::Json) -> base_codec::Json {
+    let r = make(id,i,jobj([("mine", jb(true)),("unread", unread)]))
+    patch(r,[("agents", jarr([patch(ba_at(ba_prop(r,"agents"),0),[("lastTurn", jobj([("kind", js("message")),("outcome", js("failed")),("detail", js("auth: 401")),("startedAt", ended_at),("endedAt", ended_at)]))])]))])
+  }
+  let update = fn(chats : base_codec::Json) -> Result[Unit,String] {
+    let _ = d.snapshot(ba_array(chats))?
+    Ok(())
+  }
+  let send = fn(msg : base_codec::Json) -> Result[base_codec::Json,String] {
+    d.wire(msg)
+  }
+  let marks = jobj([("topic", js("workspaceMarks"))])
+  let hidden = patch(decision(js("hidden"),ji(3),js("options"),js(BA_EMAIL)),[("mine", jb(true)),("unread", jb(true)),("hidden", jb(true))])
+  let login = decision(js("login"),ji(4),js("login"),js(BA_EMAIL))
+  let ignored = decision(js("other-assignee"),ji(6),js("options"),js("bo@example.com"))
+  let first = failure(js("new"),ji(1),ji(1),jb(true))
+  let second = failure(js("old"),ji(2),ji(1),jb(false))
+  let unread = fn(id : base_codec::Json,i : base_codec::Json,author_kind : base_codec::Json,mine : base_codec::Json) -> base_codec::Json {
+    make(id,i,jobj([("mine", mine),("unread", jb(true)),("last", jobj([("seq", ji(30)),("authorKind", author_kind)]))]))
+  }
+  let ordinary = jarr([unread(js("person"),ji(5),js("person"),jb(true)),unread(js("agent"),ji(7),js("agent"),jb(true)),unread(js("others"),ji(0),js("person"),jb(false))])
+  let base_row = ba_flat(jarr([jarr([login,hidden,ignored]),ordinary]))
+  d.link(BA_ST,true)
+  let next_id = [430]
+  let read_page = fn() -> Result[base_codec::Json,String] {
+    let id = ba_next(next_id)
+    let response = send(jobj([("id", id),("subscribe", marks)]))?
+    send(jobj([("id", id),("unsubscribe", jb(true))]))?
+    ensure(ba_truth(ba_prop(response,"value")),"response.value")?
+    return Ok(ba_prop(response,"value"))
+  }
+  let attention = fn(value : base_codec::Json) -> base_codec::Json {
+    ba_map(ba_prop(ba_prop(ba_prop(value,"workspaces"),"ws"),"items"),fn(i : base_codec::Json) -> base_codec::Json { jarr([ba_prop(i,"kind"),ba_prop(i,"session"),ba_default(ba_prop(i,"seq"),base_codec::Json::Null)]) })
+  }
+  ba_eq(attention(read_page()?),jarr([]),"attention(read())")?
+  update(ba_flat(jarr([jarr([first,second]),base_row])))?
+  let mut state = read_page()?
+  ba_eq(attention(state),jarr([jarr([js("wait"),js("login"),ji(9)]),jarr([js("alert"),js("new"),base_codec::Json::Null]),jarr([js("alert"),js("old"),base_codec::Json::Null]),jarr([js("wait"),js("hidden"),ji(8)]),jarr([js("done"),js("person"),ji(30)]),jarr([js("done"),js("agent"),ji(30)])]),"the committed rows determine the attention order")?
+  ba_eq(ba_prop(state,"badge"),ji(ba_len(attention(state))),"state.badge")?
+  let ws = ba_prop(ba_prop(state,"workspaces"),"ws")
+  ba_eq(jarr([ba_prop(ws,"alert"),ba_prop(ws,"wait"),ba_prop(ws,"badge"),ba_prop(ws,"mineTone")]),jarr([ji(2),ji(2),ji(6),js("alert")]),"[ws.alert, ws.wait, ws.badge, ws.mineTone]")?
+  let login_item = ba_find(ba_prop(ws,"items"),fn(i : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(i,"session"),js("login")) })
+  ba_eq(ba_optional(ba_find(ba_prop(ws,"items"),fn(i : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(i,"session"),js("hidden")) }),"what"),js("hidden 要合吗？"),"hidden decision summary")? // non-ui: wire fixture
+  ba_eq(jarr([ba_prop(login_item,"login"),ba_prop(login_item,"what"),ba_prop(login_item,"stationName")]),jarr([js("L1"),js("需要你登录"),js("maple")]),"[loginItem.login, loginItem.what, loginItem.stationName]")? // non-ui: wire fixture
+  let visible = ba_prop(send(jobj([("id", ji(499)),("subscribe", ba_chats_topic())]))?,"value")
+  ensure(!(ba_truth(ba_some(jarr(ba_items(visible)),fn(i : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(i,"id"),js("hidden")) }))),"hidden decisions stay off the normal list")?
+  let old = ba_prop(ba_find(ba_prop(ws,"items"),fn(i : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(i,"session"),js("old")) }),"failure")
+  ba_eq(old,js(BA_ST + "/old@1"),"old")?
+  let prefs = fn(id : base_codec::Json,params : base_codec::Json) -> Result[Unit,String] {
+    ba_eq(ba_prop(send(jobj([("id", id),("call", js("prefs.set")),("params", params)]))?,"ok"),base_codec::Json::Null,"badge preference")?
+    state = read_page()?
+    Ok(())
+  }
+  prefs(ji(497),jobj([("failsGone", jobj([("ws", jarr([old]))])),("badgeKinds", jobj([("done", jb(false))]))]))?
+  ba_eq(ba_map(attention(state),fn(i : base_codec::Json) -> base_codec::Json { ba_at(i,1) }),jarr([js("login"),js("new"),js("hidden"),js("person"),js("agent")]),"attention after dismissal")?
+  ba_eq(ba_prop(state,"badge"),ji(4),"state.badge")?
+  update(ba_flat(jarr([jarr([first,failure(js("old"),ji(0),ji(2),jb(false))]),base_row])))?
+  state = read_page()?
+  ba_eq(ba_map(attention(state),fn(i : base_codec::Json) -> base_codec::Json { ba_at(i,1) }),jarr([js("login"),js("old"),js("new"),js("hidden"),js("person"),js("agent")]),"failure returns")?
+  update(ba_flat(jarr([jarr([first,make(js("old"),ji(0),jobj([("mine", jb(true))]))]),base_row])))?
+  state = read_page()?
+  ba_eq(ba_map(attention(state),fn(i : base_codec::Json) -> base_codec::Json { ba_at(i,1) }),jarr([js("login"),js("new"),js("hidden"),js("person"),js("agent")]),"failure removed")?
+  prefs(ji(498),jobj([("badgeKinds", jobj([("on", jb(true)),("wait", jb(true)),("failed", jb(false)),("done", jb(false)),("message", jb(false)),("services", jb(true))]))]))?
+  ba_eq(ba_map(attention(state),fn(i : base_codec::Json) -> base_codec::Json { ba_at(i,1) }),jarr([js("login"),js("new"),js("hidden"),js("person"),js("agent")]),"badge filters preserve attention")?
+  ba_eq(ba_prop(state,"badge"),ji(2),"state.badge")?
+  let blocked = patch(decision(js("blocked"),ji(0),js("options"),js(BA_EMAIL)),[("mine", jb(true)),("unread", jb(true))])
+  let old_card = decision(js("dismissed"),ji(1),js("options"),js(BA_EMAIL))
+  let dismissed = patch(old_card,[("decision", patch(ba_prop(old_card,"decision"),[("dismissed", jb(true))]))])
+  let cleared = ba_map_indexed(ba_flat(jarr([jarr([first,second,hidden]),ordinary])),fn(r : base_codec::Json, i : base_codec::Json) -> base_codec::Json { make(ba_prop(r,"id"),ji64(ba_long(i) + 8L),jobj([])) })
+  update(ba_flat(jarr([cleared,jarr([blocked,dismissed,login,ignored])])))?
+  state = read_page()?
+  let compact = ba_prop(send(jobj([("id", ji(496)),("subscribe", ba_chats_topic())]))?,"value")
+  let item = fn(id : base_codec::Json) -> base_codec::Json {
+    ba_find(jarr(ba_items(compact)),fn(r : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(r,"id"),id) })
+  }
+  let whole = fn(id : base_codec::Json,session : base_codec::Json) -> Result[base_codec::Json,String] {
+    Ok(ba_prop(send(jobj([("id", id),("subscribe", jobj([("topic", js("chatRow")),("station", js(BA_ST)),("session", session)]))]))?,"value"))
+  }
+  let blocked_page = whole(ji(495),ba_prop(blocked,"session"))?
+  let dismissed_page = whole(ji(494),ba_prop(dismissed,"session"))?
+  ba_eq(jarr([ba_optional(item(js("blocked")),"tone"),ba_optional(item(js("blocked")),"stateText"),ba_optional(item(js("blocked")),"decision"),ba_optional(ba_optional(blocked_page,"decision"),"text")]),jarr([js("wait"),js("待处理 · blocked 要合吗？"),ba_absent(),js("待处理 · blocked 要合吗？")]),"blocked decision in list and whole row")? // non-ui: wire fixture
+  ba_eq(jarr([ba_optional(item(js("dismissed")),"tone"),ba_optional(ba_optional(dismissed_page,"decision"),"dismissed"),ba_optional(ba_optional(dismissed_page,"decision"),"text")]),jarr([ba_absent(),jb(true),ba_absent()]),"dismissed decision")?
+  let pending = ba_prop(ba_prop(state,"workspaces"),"ws")
+  ba_eq(jarr([ba_prop(pending,"wait"),ba_prop(pending,"alert"),ba_prop(pending,"label"),ba_prop(pending,"tone"),ba_prop(pending,"mineTone"),ba_prop(pending,"watchingTone")]),jarr([ji(2),ji(0),js("2 个待你处理"),js("wait"),js("wait"),ba_absent()]),"workspace badge fields")? // non-ui: wire fixture
+  ba_eq(attention(state),jarr([jarr([js("wait"),js("login"),ji(9)]),jarr([js("wait"),js("blocked"),ji(5)])]),"attention(state)")?
+  ba_eq(jarr([ba_prop(state,"badge"),ba_prop(pending,"badge"),ba_prop(ba_at(ba_prop(pending,"items"),1),"what")]),jarr([ji(2),ji(2),js("blocked 要合吗？")]),"[state.badge, pending.badge, pending.items[1].what]")? // non-ui: wire fixture
+  Ok(())
+}
+
+/// a completed chat owns its files and opens the exact occurrence of the same photo
+fn budget_file_occurrences(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(1,10)?
+  let thread = ji(1)
+  let session = js("maple-0")
+  let thread_doc = jobj([("id", thread),("surface", js("chat")),("last", ji(3)),("sessions", jarr([jobj([("thread", thread),("session", session)])]))])
+  d.put("INSERT INTO thread(station,id,listed,last,json) VALUES (?,?,1,3,?)",[js(BA_ST),thread,js(encoded(thread_doc))])?
+  let raw = d.row(0)
+  let done = jobj([("kind", js("message")),("declared", js("final")),("ending", js("all_done")),("outcome", js("completed")),("startedAt", ji64(BA_NOW - 55000L)),("endedAt", ji64(BA_NOW - 50000L))])
+  let agents = jarr([patch(ba_at(ba_prop(raw,"agents"),0),[("process", js("cold")),("running", jb(false)),("lastTurn", done)])])
+  d.put("UPDATE chat SET json=? WHERE station=? AND id=?",[js(encoded(patch(raw,[("agents", agents),("thread", thread)]))),js(BA_ST),session])?
+  let photo = jobj([("name", js("photo.png")),("path", js("ws/k/photo.png")),("size", ji(1))])
+  let put = fn(n : base_codec::Json,author_kind : base_codec::Json,text : base_codec::Json,extra_fields : base_codec::Json) -> Result[Unit,String] {
+    d.put("INSERT INTO entry(station,thread,n,json) VALUES (?,?,?,?)",[js(BA_ST),thread,n,js(encoded(patch(jobj([("thread", thread),("n", n),("kind", js("message")),("ts", js(ba_text(n) + ".0")),("at", ji64(((BA_NOW) - 60000L) + (ba_long(n) * 1000L))),("authorKind", author_kind),("author", if protocol::json_equal(author_kind,js("person")) { js(BA_EMAIL) } else { session }),("text", text)]),fields(extra_fields))))])?
+    Ok(())
+  }
+  put(ji(1),js("person"),js(""),jobj([("attachments", jarr([photo]))]))?
+  put(ji(2),js("person"),js("."),jobj([("attachments", jarr([photo])),("quotes", jarr([jobj([("author", js("Ana")),("text", js("photo.png")),("comment", js("")),("ts", js("1.0")),("file", js("photo.png"))])]))]))?
+  put(ji(3),js("agent"),js("好了"),jobj([("declared", js("final")),("ending", js("all_done"))]))? // non-ui: wire fixture
+  d.put("INSERT INTO outbox(station,thread,json) VALUES (?,?,?)",[js(BA_ST),thread,js(encoded(jarr([jobj([("id", js("sent-1")),("seq", ji(2)),("state", js("sent")),("text", js(".")),("after", ji(1))])])))])?
+  let read_page = fn(id : base_codec::Json,topic : base_codec::Json,extra_fields : base_codec::Json) -> Result[base_codec::Json,String] {
+    d.value(ba_int(id),patch(jobj([("topic", topic),("station", js(BA_ST)),("thread", thread)]),fields(extra_fields)))
+  }
+  let chat = read_page(ji(482),js("chat"),jobj([]))?
+  ba_eq(ba_map(ba_prop(chat,"messages"),fn(m : base_codec::Json) -> base_codec::Json { ba_column(ba_arr(m,"attachments"),"owner") }),jarr([jarr([session]),jarr([session]),jarr([])]),"attachment owners")?
+  ba_eq(jarr([ba_prop(chat,"archivable"),ba_prop(chat,"stateText"),ba_prop(chat,"stateLead"),ba_prop(chat,"stateRest"),ba_prop(chat,"archiveOffered")]),jarr([jb(true),js("已完成"),js("done"),js(""),ba_absent()]),"completed chat archive fields")? // non-ui: wire fixture
+  ensure(ba_truth(ba_every(ba_prop(chat,"messages"),fn(m : base_codec::Json) -> Bool { (!has(m,"archive") && !has(m,"archiveCheck")) })),"messages omit archive controls")?
+  ba_eq(ba_prop(ba_at(ba_prop(chat,"messages"),1),"outgoing"),js("sent-1"),"chat.messages[1].outgoing")?
+  for item_value in [jarr([ji(483),js("m:1.0/f"),ji(0),js("afterAt"),js("o:sent-1/q:0")]),jarr([ji(484),js("o:sent-1/q:0"),ji(1),js("beforeAt"),js("m:1.0/f")])] {
+    let tuple1 = item_value
+    let id = ba_at(tuple1,0)
+    let at = ba_at(tuple1,1)
+    let index = ba_at(tuple1,2)
+    let neighbor = ba_at(tuple1,3)
+    let other = ba_at(tuple1,4)
+    let near = read_page(id,js("imageNear"),jobj([("path", ba_prop(photo,"path")),("at", at)]))?
+    ba_eq(jarr([ba_prop(near,"count"),ba_prop(near,"index"),ba_prop(near,ba_text(neighbor))]),jarr([ji(2),index,other]),"[near.count, near.index, near[neighbor]]")?
+  }
+  Ok(())
+}
+
+/// made chat rows keep swipe archive across chat states and defer confirmation to the menu
+fn budget_swipe_states(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(10,20)?
+  let last_turn = jobj([("kind", js("message")),("declared", js("final")),("ending", js("all_done")),("outcome", js("completed")),("startedAt", ji(1)),("endedAt", ji(1))])
+  let states = jarr([jobj([("row", jobj([("unread", jb(true))])),("agent", jobj([("lastTurn", last_turn)]))]),jobj([("row", jobj([("pinned", ji(5))])),("agent", jobj([("lastTurn", last_turn)]))]),jobj([("row", jobj([("archiveReminderDismissed", jb(true))])),("agent", jobj([("lastTurn", last_turn)]))]),jobj([("row", jobj([("archiveReviewed", jb(true)),("archiveRecommended", jb(false))])),("agent", jobj([("lastTurn", last_turn)]))]),jobj([("agent", jobj([("process", js("running"))]))]),jobj([("agent", jobj([("lastTurn", jobj([("kind", js("message")),("outcome", js("failed")),("startedAt", ji(1)),("endedAt", ji(2))]))]))]),jobj([("agent", jobj([("watch", jobj([("names", jarr([js("CI")])),("since", ji(1)),("at", ji(2))]))]))]),jobj([("row", jobj([("decision", jobj([("seq", ji(3)),("card", jobj([("type", js("options")),("assignee", js(BA_EMAIL)),("options", jarr([jobj([("label", js("Proceed"))])]))]))]))]))]),jobj([("row", jobj([("pending", jb(true))]))]),jobj([("row", jobj([("agents", jarr([]))]))])])
+  d.link(BA_ST,true)
+  for index,item_value in ba_array(states) {
+    let i = ji(index)
+    let state = item_value
+    let original = d.row(ba_int(i))
+    let value = patch(patch(original,[("creator", jobj([("email", js(BA_EMAIL)),("name", js("Lin"))])),("agents", jarr([patch(ba_at(ba_prop(original,"agents"),0),fields(ba_prop(state,"agent")))]))]),fields(ba_prop(state,"row")))
+    d.put("UPDATE chat SET json=?, unread=?, pinned_at=? WHERE station=? AND id=?",[js(encoded(value)),if ba_truth(ba_optional(ba_prop(state,"row"),"unread")) { ji(1) } else { ji(0) },ba_default(ba_optional(ba_prop(state,"row"),"pinned"),base_codec::Json::Null),js(BA_ST),ba_prop(original,"id")])?
+  }
+  let read_page = fn(id : base_codec::Json,subscribe : base_codec::Json) -> Result[base_codec::Json,String] {
+    d.value(ba_int(id),subscribe)
+  }
+  let online = jarr(ba_items(read_page(ji(485),ba_chats_topic())?))
+  let flags = fn(x : base_codec::Json) -> base_codec::Json {
+    jarr([ba_default(ba_prop(x,"swipeArchive"),jb(false)),ba_default(ba_prop(x,"archivable"),jb(false)),ba_prop(x,"swipeAsk")])
+  }
+  for index,item_value in ba_array(states) {
+    let i = ji(index)
+    let item = ba_find(online,fn(x : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(x,"id"),ba_prop(d.row(ba_int(i)),"id")) })
+    ensure(ba_truth(item),"item")?
+    ba_eq(flags(item),jarr([jb(!protocol::json_equal(i,ji(8))),jb(false),ba_absent()]),"flags(item)")?
+  }
+  let asks = jobj([])
+  let mut open_menu = ba_absent()
+  for index,item_value in ba_array(states) {
+    let i = ji(index)
+    let whole = read_page(ji64(520L + ba_long(i)),jobj([("topic", js("chatRow")),("station", js(BA_ST)),("session", ba_prop(d.row(ba_int(i)),"session"))]))?
+    if ba_truth(ba_optional(whole,"swipeAsk")) {
+      put_field(asks,ba_text(i),ba_prop(whole,"swipeAsk"))
+    }
+    if protocol::json_equal(i,ji(4)) {
+      open_menu = whole
+    }
+  }
+  ba_eq(asks,jobj([("4", js("此对话正在进行中。归档后，agent 完成当前回复即停止，等待中的任务也会停止。")),("6", js("「CI」仍在监控。归档会停止监控。"))]),"asks")? // non-ui: wire fixture
+  d.link(BA_ST,false)
+  let updates = d.advance_frames(0)?
+  let held = read_page(ji(486),ba_chats_topic())?
+  ensure(ba_truth(ba_prop(ba_at(ba_prop(held,"stations"),0),"offline")),"held.stations[0].offline")?
+  for item in ba_array(ba_filter(online,fn(x : base_codec::Json) -> Bool { !(ba_truth(ba_prop(x,"pending"))) })) {
+    let offline = read_page(ji64((600L + ba_len(states).to_int64()) + ba_long(ji(ba_text(ba_last(ba_ids(ba_text(ba_prop(item,"id")).split("-")))).to_int().unwrap_or(-1)))),jobj([("topic", js("chatRow")),("station", js(BA_ST)),("session", ba_prop(item,"session"))]))?
+    ba_eq(ba_prop(offline,"swipeArchive"),ba_absent(),"offline.swipeArchive")?
+  }
+  let menu_updates = ba_filter(updates,fn(f : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(f,"id"),ji(524)) })
+  ba_eq(ji(ba_len(menu_updates)),ji(1),"the already opened menu also responds to the station going offline")?
+  let update = ba_at(menu_updates,0)
+  let menu = ba_updated(update,open_menu)
+  ba_eq(jarr([ba_prop(menu,"swipeArchive"),ba_prop(menu,"swipeAsk")]),jarr([ba_absent(),ba_absent()]),"[menu.swipeArchive, menu.swipeAsk]")?
+  Ok(())
+}
