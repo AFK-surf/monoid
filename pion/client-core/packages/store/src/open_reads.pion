@@ -1,0 +1,135 @@
+// What a chat's opening would read again of one record, read once: a thread's record handed on as read at its
+// table's generation (`ThreadRead`), and `outbox` rows, a thread's move and a session's jobs kept in `row_caches` by
+// their tables' generations on a trusted handle (`row_cache.pion`): any write of the table, a rollback, DDL,
+// `set_read_only` or `close` lets them go, and a failed read is never kept.
+
+import "base_codec"
+import "sql"
+
+let CACHE_OUTBOX : String = "outbox_row"
+let CACHE_MOVED_BY_THREAD : String = "moved_by_thread"
+let CACHE_SESSION_JOBS : String = "session_jobs"
+
+fn open_reads_key(station : String, rest : String) -> String {
+  station.length().to_string() + ":" + station + ":" + rest
+}
+
+/// A thread's record (`get_thread`) as read while `thread` stood at `gen`.
+pub struct ThreadRead {
+  pub station : String
+  pub thread : Int
+  pub gen : Int64
+  pub rec : Option[ThreadRecord]
+}
+
+/// Whether `read` is still what `get_thread(db, station, thread)` would answer: read of the same, on a trusted handle,
+/// nothing having written `thread` since.
+pub fn thread_read_holds(db : sql::Sql, read : ThreadRead, station : String, thread : Int) -> Bool {
+  read.station == station && read.thread == thread && !db.is_closed() && row_cache_trusted(db) &&
+  db.table_generation("thread") == read.gen
+}
+
+/// `get_thread` of `(station, thread)`: `held` where it still holds (`thread_read_holds`), else read.
+pub fn read_thread(db : sql::Sql, station : String, thread : Int, held : Option[ThreadRead] = None) -> sql::SqlResult[ThreadRead] {
+  match held {
+    Some(h) if thread_read_holds(db, h, station, thread) => return sql::SqlResult::Ok(h)
+    _ => ()
+  }
+  let gen = db.table_generation("thread")
+  match get_thread(db, station, thread) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rec) => sql::SqlResult::Ok(ThreadRead::{ station, thread, gen, rec })
+  }
+}
+
+/// Read local unsent outbox overlay for `(station, thread)`: kept as read, present or not, till `outbox` is written.
+pub fn get_outbox(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[OutboxRow]] {
+  let key = open_reads_key(station, thread.to_string())
+  match row_cache_get_opt_str(db, CACHE_OUTBOX, "outbox", key) {
+    Some(Some(json)) => return sql::SqlResult::Ok(Some(OutboxRow::{ station, thread, json }))
+    Some(None) => return sql::SqlResult::Ok(None)
+    None => ()
+  }
+  let gen = db.table_generation("outbox")
+  match row_typed(db, sql_outbox_one(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], outbox_row_of) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(row) => {
+      if !db.is_closed() {
+        row_cache_put_opt_str_read(db, CACHE_OUTBOX, "outbox", gen, key, match row { Some(r) => Some(r.json); None => None })
+      }
+      sql::SqlResult::Ok(row)
+    }
+  }
+}
+
+/// Look up the moved session key on `station` that previously owned `thread`: kept as read, moved or not, till
+/// `moved` is written.
+pub fn get_moved_session_by_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[String]] {
+  let key = open_reads_key(station, thread.to_string())
+  match row_cache_get_opt_str(db, CACHE_MOVED_BY_THREAD, "moved", key) {
+    Some(hit) => return sql::SqlResult::Ok(hit)
+    None => ()
+  }
+  let gen = db.table_generation("moved")
+  match row_typed(db, sql_moved_by_thread(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(found) => {
+      if !db.is_closed() {
+        row_cache_put_opt_str_read(db, CACHE_MOVED_BY_THREAD, "moved", gen, key, found)
+      }
+      sql::SqlResult::Ok(found)
+    }
+  }
+}
+
+/// Read only the jobs of a held session, without opening its turns or thread records. What its statement answered
+/// (its `jobs` text, or none) is kept by `session`'s generation and `session_detail`'s beside it: `session_detail`
+/// is written apart, and by `session`'s triggers, which move `session`'s.
+pub fn session_jobs(db : sql::Sql, st : String, key : String) -> Option[Array[base_codec::Json]] {
+  let raw = match session_jobs_text(db, st, key) {
+    Some(t) => t
+    None => return None
+  }
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(jobs)) => Some(jobs)
+    _ => None
+  }
+}
+
+fn session_jobs_text(db : sql::Sql, st : String, key : String) -> Option[String] {
+  let entry = open_reads_key(st, key)
+  let trusted = !db.is_closed() && row_cache_trusted(db)
+  if trusted {
+    match db.row_caches.get(CACHE_SESSION_JOBS) {
+      Some((gen, map)) if gen == db.table_generation("session") =>
+      match map.get(entry) {
+        Some((Some(detail_gen), kept)) if detail_gen == db.table_generation("session_detail") =>
+        return if kept.starts_with("1") { Some(kept.slice(1, kept.length())) } else { None }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  let session_gen = db.table_generation("session")
+  let detail_gen = db.table_generation("session_detail")
+  let q = if has_session_detail(db) {
+    "SELECT json_extract(COALESCE(sd.detail, s.detail), '$.jobs') FROM session s LEFT JOIN session_detail sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ? AND s.key = ? AND json_valid(COALESCE(sd.detail, s.detail))"
+  } else {
+    "SELECT json_extract(detail, '$.jobs') FROM session WHERE station = ? AND key = ? AND json_valid(detail)"
+  }
+  let text = match first_opt_text(db, q, tr_params_typed(st, key)) {
+    sql::SqlResult::Ok(Some(Some(raw))) => Some(raw)
+    sql::SqlResult::Ok(_) => None
+    sql::SqlResult::Err(_) => return None
+  }
+  if trusted && !db.is_closed() && db.table_generation("session") == session_gen &&
+  db.table_generation("session_detail") == detail_gen {
+    let map = match db.row_caches.get(CACHE_SESSION_JOBS) {
+      Some((gen, m)) if gen == session_gen => m
+      _ => Map::new()
+    }
+    row_cache_bounded_set(map, entry, (Some(detail_gen), match text { Some(t) => "1" + t; None => "0" }))
+    db.row_caches.set(CACHE_SESSION_JOBS, (session_gen, map))
+  }
+  text
+}

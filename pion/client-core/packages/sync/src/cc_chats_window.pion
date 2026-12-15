@@ -430,12 +430,12 @@ fn ClientCore::call_chat_cc(self : ClientCore, id : Int64, params : base_codec::
 
 /// A chat's `cc` (`compute`'s): its agents' Slack, Feishu, Comma and group threads as its thread's record names them,
 /// each where it is, its platform and whether it is ticked; left as the page made it where there are none.
-fn ClientCore::with_chat_cc(self : ClientCore, view : base_codec::Json, station : String, thread : Option[Int], lang : String, overview : base_codec::Json = base_codec::Json::Null) -> base_codec::Json {
+fn ClientCore::with_chat_cc(self : ClientCore, view : base_codec::Json, station : String, thread : Option[Int], lang : String, overview : base_codec::Json = base_codec::Json::Null, held : Option[ChatOpenHeld] = None) -> base_codec::Json {
   let th = match thread {
     Some(t) => t
     None => return view
   }
-  let summary = match self.page_summary(station, th) {
+  let summary = match self.page_summary(station, th, held~) {
     Some((s, _)) => s
     None => return view
   }

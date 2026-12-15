@@ -420,11 +420,6 @@ pub fn get_chat_by_session_any(db : sql::Sql, station : String, session : String
   first_chat_record(db, sql_chat_by_session_any(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)])
 }
 
-/// Read local unsent outbox overlay for `(station, thread)`.
-pub fn get_outbox(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[OutboxRow]] {
-  row_typed(db, sql_outbox_one(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], outbox_row_of)
-}
-
 fn outbox_row_of(r : sql::SqlRow) -> OutboxRow {
   OutboxRow::{ station: r.col_text(0), thread: r.col_int(1), json: r.col_text(2) }
 }

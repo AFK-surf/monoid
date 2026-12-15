@@ -1139,9 +1139,12 @@ pub fn ClientCore::with_opened(
   lang : String,
   draw : Option[DrawReads] = None,
   listed : Option[views::ListedChatRead] = None,
+  held : Option[views::ThreadChatRead] = None,
 ) -> base_codec::Json {
   let (row, active) = match views::projected_listed_chat(listed, self.db, station, thread) {
     Some((_, doc)) => (doc, true)
+    // (its active row as the page's projection read it by its thread, where nothing wrote `chat` since)
+    None if held is Some(h) && thread is Some(th) && views::thread_chat_holds(self.db, h, station, th) => (h.row, true)
     None => match self.chat_opened_record(station, thread, session) {
       Some(r) => (parse_lineage_json(r.json), r.archived == 0)
       None => (base_codec::Json::Null, false)
