@@ -10,3 +10,15 @@ test "station mention links resolve to settings on the trusted origin" {
     panic("unexpected foreign station target")
   }
 }
+
+test "Markdown station mentions carry the destination only for a trusted origin" {
+  let here = "https://own.example.org"
+  let raw = "[Maple](" + here + "/w/ws1/s/st1)"
+  let tree = parse_md_ast(raw)
+  let marked = "\"station\":\"ws1/st1\""
+  if base_codec::json_stringify(tree).contains(marked) { panic("foreign link marked as station") }
+  if !base_codec::json_stringify(md_for_origin(tree, here)).contains(marked) { panic("missing station for current origin") }
+  if !base_codec::json_stringify(parse_md_ast("[Maple](https://app.still.fail/w/ws1/s/st1)")).contains(marked) {
+    panic("missing station for cloud origin")
+  }
+}

@@ -90,8 +90,8 @@ pub fn ref_mention_runs(out : Array[text::Run], title : String, link : String, a
   let shown = if agents.length() > ref_marks_most { ref_marks_most } else { agents.length() }
   let extra = agents.length() - shown
   let marks : Array[text::InlineDrawing] = []
-  // (one not linked yet on a capsule, as a draft's: its `@`, a capsule's runs being one only by their link)
-  let marked = link != "" || !on_primary
+  // Stations keep the composer's @ even after delivery. Only chats have agent marks.
+  let marked = (link != "" || !on_primary) && words::station_of_ref(link, origin=cloud_origin()).is_none()
   if marked && shown == 0 {
     match sf::mention_monoid_drawing() {
       Some(d) => marks.push(d)

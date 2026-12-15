@@ -807,6 +807,11 @@ fn runs_of(xs : Array[MdInline], out : Array[text::Run], bold : Bool, emph : Boo
         }
         service_chip_runs(out, href, shown, status, stopped, bold=bold, emph=emph, strike=strike)
       }
+      MdInline::Link(href, c, to) if link == "" && !to.bare && to.station != "" && to.card == "" => {
+        // A station has its own label, with no chat title lookup or external link arrow.
+        out.push(text::span("@", bold=bold, emph=emph, strike=strike, link=href, color=accent))
+        out.push(text::span(md_plain(c), bold=bold, emph=emph, strike=strike, link=href, color=accent))
+      }
       MdInline::Link(href, c, to) if link == "" && to.chat => {
         // a reference to another chat: `@` and its title (a bare link's as the message says it), in the accent's
         // ink (the `@` not lighter: at 70% it was 2.5 to 1)
