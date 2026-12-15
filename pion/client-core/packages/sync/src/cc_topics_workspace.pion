@@ -459,6 +459,11 @@ struct ProfileRowsKept {
   auth : Int
   /// The stations its accounts' members name, each once in the order they name them (`listed_stations`), made once.
   mut named : Option[Array[String]]
+  /// Each station's part as the list reads it (`profile_rows_part`), by address, with what it was made of: made again
+  /// only of a station whose part or rows are not the very ones it was made of.
+  built : Map[String, (base_codec::Json, Array[base_codec::Json], base_codec::Json)]
+  /// What the list made last (`present::WorkspaceProfilesMemo`), kept of as the next is made.
+  memo : present::WorkspaceProfilesMemo
 }
 
 fn ClientCore::profile_rows_db_gen(self : ClientCore) -> (Int64, Int64, Int64, Int64) {
@@ -621,7 +626,7 @@ fn pr_same_items(was : base_codec::Json, listed : base_codec::Json) -> base_code
   for item in present::cj_arr(listed, "items") {
     let same = match present::cj_string(item, "key") {
       Some(k) => match before.get(k) {
-        Some(old) if base_codec::json_eq(old, item) => Some(old)
+        Some(old) if physical_equal(old, item) || base_codec::json_eq(old, item) => Some(old)
         _ => None
       }
       None => None
@@ -722,7 +727,7 @@ fn ClientCore::profile_rows_cached(
     }
     _ => ()
   }
-  let (stations, made) = self.profile_rows_listed(ws, infos, parts, overview_only=overview_only, skip_station_rows=skip_station_rows)
+  let (stations, made, built, memo) = self.profile_rows_listed(ws, infos, parts, overview_only=overview_only, skip_station_rows=skip_station_rows, was~)
   let listed = match was {
     Some(kept) => pr_same_items(kept.listed, made)
     None => made
@@ -751,6 +756,8 @@ fn ClientCore::profile_rows_cached(
     },
     auth,
     named: None,
+    built,
+    memo,
   }
   if edits_empty {
     if cache.length() >= 8 && cache.get(ws).is_none() {
@@ -1024,7 +1031,10 @@ fn ClientCore::profile_station_parts_of(self : ClientCore, ws : String) -> Resul
 }
 
 /// The workspace's accounts as its list makes them (`views.ts` `#profileRowsView`'s `workspaceProfiles`) of the rows
-/// each station's part keeps (`kept`, `profile_station_parts_of`), and the stations they were made of.
+/// each station's part keeps (`kept`, `profile_station_parts_of`), and the stations they were made of; with each
+/// station's part as the list read it and what the list made, for the next: of `was`, the list made last under the same
+/// language, origin and authorization, each station's part kept where its part and rows are the very ones it was
+/// made of, and each account's item where all it is made of stands (`present::WorkspaceProfilesMemo`).
 fn ClientCore::profile_rows_listed(
   self : ClientCore,
   ws : String,
@@ -1032,14 +1042,39 @@ fn ClientCore::profile_rows_listed(
   kept : Array[(String, base_codec::Json, Array[base_codec::Json])],
   overview_only : Bool = false,
   skip_station_rows : Bool = false,
-) -> (Array[present::ProfilesStation], base_codec::Json) {
+  was : Option[ProfileRowsKept] = None,
+) -> (
+  Array[present::ProfilesStation],
+  base_codec::Json,
+  Map[String, (base_codec::Json, Array[base_codec::Json], base_codec::Json)],
+  present::WorkspaceProfilesMemo,
+) {
   let parts : Map[String, base_codec::Json] = Map::new()
+  let built : Map[String, (base_codec::Json, Array[base_codec::Json], base_codec::Json)] = Map::new()
   for part in kept {
     let (address, doc, items) = part
-    parts.set(address, profile_rows_part(doc, items))
+    let held = match was {
+      Some(w) =>
+      match w.built.get(address) {
+        Some((d, xs, made)) if physical_equal(d, doc) && physical_equal(xs, items) => Some(made)
+        _ => None
+      }
+      None => None
+    }
+    let made = match held {
+      Some(m) => m
+      None => profile_rows_part(doc, items)
+    }
+    built.set(address, (doc, items, made))
+    parts.set(address, made)
   }
   let stations = self.profiles_stations(ws, infos, parts=Some(parts))
-  (stations, present::workspace_profiles(stations, self.lang, self.cloud_origin, overview_only=overview_only, skip_station_rows=skip_station_rows))
+  let memo = match was {
+    Some(w) => w.memo
+    None => present::WorkspaceProfilesMemo::new()
+  }
+  let listed = present::workspace_profiles(stations, self.lang, self.cloud_origin, overview_only=overview_only, skip_station_rows=skip_station_rows, memo=Some(memo))
+  (stations, listed, built, memo)
 }
 
 /// A station's part as the accounts' list reads it (`views.ts` `profileRowsOf`): the rows kept of its profiles, its
@@ -1047,8 +1082,9 @@ fn ClientCore::profile_rows_listed(
 fn profile_rows_part(doc : base_codec::Json, items : Array[base_codec::Json]) -> base_codec::Json {
   let rows : Array[base_codec::Json] = []
   for item in items {
+    // (the very row kept, so an account of a station written whose rows are kept as they were is made of the same)
     match present::cj_get(item, "listed") {
-      Some(base_codec::Json::Obj(fs)) => rows.push(base_codec::json_obj(fs))
+      Some(row) if present::cj_is_obj(row) => rows.push(row)
       _ => ()
     }
   }
