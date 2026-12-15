@@ -4,7 +4,7 @@
 
 /// What of an error's text leaves the page: its first line, no address's query or fragment, no mail, a source file
 /// under a person's folders said from its package (`<pkg>/src/<file>`, or `src/<file>` where that folder is a home's),
-/// and any other path from a home or a drive (`/Users/…`, `/home/…`, `~/…`, `C:\…`, `C:/…`) said as `<path>` up to a
+/// and any other path from a home or a drive (`/Users/…`, `/home/…`, `~/…`, `C:\…`, `C:/…`, `file://…`) said as `<path>` up to a
 /// quote, a bracket or the line's end, names with spaces and the files after them too; at most 300 characters.
 export function errorSummary(message: string): string {
   const firstLine = message.split("\n")[0] ?? "";
@@ -16,18 +16,22 @@ export function errorSummary(message: string): string {
   return [...bare.trim()].slice(0, 300).join("");
 }
 
-/// A path from a root (not an address's: no `:` or `/` before it) that ends in a source file under `src`.
-const SOURCE_IN_PATH = /(?:\b[A-Za-z]:[\\/]|~[\\/]|(?<![\w.:\/\\])[\\/])[^"'`()\[\]<>]*?[\\/]src[\\/][^\s"'`()\[\]<>:\\/]+\.(?:pion|c|h|m|mm)\b/g;
+/// A path from a root (not an address's: no `:` or `/` before it) that ends in a source file under `src`, its folders
+/// without spaces but a Windows home's (`C:\Users\<name with spaces>\`).
+const SOURCE_IN_PATH =
+  /(?:\b[A-Za-z]:[\\/](?:Users[\\/][^\\/\r\n"'`()\[\]<>]+[\\/])?|~[\\/]|(?<![\w.:\/\\])[\\/])(?:[^\s"'`()\[\]<>\\/]+[\\/])*?src[\\/][^\s"'`()\[\]<>:\\/]+\.(?:pion|c|h|m|mm)\b/g;
 
-/// A path from a home or a drive, to a quote, a bracket or the line's end.
-const PERSON_PATH = /(?:\b[A-Za-z]:[\\/]|~[\\/]|(?<![\w.:\/\\])[\\/](?:Users|home)(?=[\\/]))[^"'`()\[\]<>]*/gi;
+/// A path from a home or a drive, or a `file:` address, to a quote, a bracket or the line's end.
+const PERSON_PATH =
+  /(?:\bfile:\/\/|\b[A-Za-z]:[\\/]|~[\\/]|(?<![\w.:\/\\])[\\/](?:Users|home)(?=[\\/]))[^"'`()\[\]<>]*/gi;
 
+/// A source file's path said from its package (a name of `[A-Za-z0-9._-]` alone, not a home's).
 function sourceFromPackage(path: string): string {
   const parts = path.split(/[\\/]/);
   const src = parts.lastIndexOf("src");
   const pkg = parts[src - 1] ?? "";
   const above = parts[src - 2] ?? "";
-  const named = pkg !== "" && pkg !== "~" && !/^[A-Za-z]:$/.test(pkg) && !/^(?:users|home)$/i.test(above);
+  const named = /^[A-Za-z0-9._-]+$/.test(pkg) && pkg !== "." && pkg !== ".." && !/^(?:users|home)$/i.test(above);
   return (named ? [pkg, ...parts.slice(src)] : parts.slice(src)).join("/");
 }
 

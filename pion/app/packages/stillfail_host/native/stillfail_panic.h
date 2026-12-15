@@ -163,6 +163,7 @@ SF_PANIC_FN void sf_panic_words(const char *msg, int underscores, char *out, siz
   const char *p = msg;
   size_t seen = 0;
   int in_path = 0;
+  char closer = 0;  // the quote a quoted path ends at, 0 for any of `sf_panic_path_end`
   while (*p && seen < 4096 && *o < lim) {
     while (*p && seen < 4096 && ((unsigned char)*p <= 0x20 || (underscores && *p == '_'))) {
       if (sf_panic_path_end(*p)) in_path = 0;
@@ -176,17 +177,20 @@ SF_PANIC_FN void sf_panic_words(const char *msg, int underscores, char *out, siz
       if (*p) p++, seen++;
       continue;
     }
-    int path = 0, ends = 0;
-    for (size_t i = 0; i < wn; i++) {
-      if (w[i] == '/' || w[i] == '\\') path = 1;
-      if (sf_panic_path_end(w[i])) ends = 1;
-    }
-    if (in_path || path) {
-      // (still a path's, or one begins: said once as `_`, until a word that ends it)
+    // (a path begins at a word's first separator; what ends it is looked for only after that, so an opening quote
+    // before it is not taken for its end but for what its closing one ends)
+    size_t sep = wn;
+    for (size_t i = 0; i < wn && sep == wn; i++)
+      if (w[i] == '/' || w[i] == '\\') sep = i;
+    if (in_path || sep < wn) {
       if (!in_path) {
         if (*o > at) sf_panic_put(out, lim, o, '_');
         sf_panic_put(out, lim, o, '_');
+        closer = (w[0] == '\'' || w[0] == '"') ? w[0] : 0;
       }
+      int ends = 0;
+      for (size_t i = in_path ? 0 : sep + 1; i < wn && !ends; i++)
+        ends = closer ? w[i] == closer : sf_panic_path_end(w[i]);
       in_path = !ends;
       continue;
     }

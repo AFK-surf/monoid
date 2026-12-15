@@ -301,6 +301,10 @@ static void test_pion_panic(void) {
   atomic_store(&panic_read, 0);
   check("a path with spaces: counted", tell("crash_pending", 13, "", 0, "", 0, 0, 0) == (2 | 1 | 32));
   check("a path with spaces: left out whole", is_detail("panic=sfbase/src/a.pion:9:open"));
+  sf_android_pion_panic_hook("open '/Users/alex/My PrivateNotes.txt' then style: Space Exact(-2) is below 0", "/Users/alex/src/a.pion", 9);
+  atomic_store(&panic_read, 0);
+  tell("crash_pending", 13, "", 0, "", 0, 0, 0);
+  check("a quoted path: left out whole", is_detail("panic=src/a.pion:9:open_then_style:_Space_Exact_-2_is_below_0"));
   // a file that says nothing goes at once, with no crash counted
   f = fopen(kept, "wb");
   fclose(f);

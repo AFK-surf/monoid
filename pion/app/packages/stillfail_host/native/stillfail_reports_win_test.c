@@ -543,6 +543,15 @@ static void test_pion_panic(void) {
   sf_win_pion_panic_hook("open (C:\\Users\\Alex Example\\My Notes.txt) then style: Space Exact(-2) is below 0", "sfbase/src/a.pion", 9);
   sf_win_take_last_panic(got, sizeof got);
   check_eq("hook: words after a path's end said", got, "sfbase/src/a.pion:9:open_then_style:_Space_Exact_-2_is_below_0");
+  // a quoted path: its opening quote is not its end, its closing one is
+  sf_win_pion_panic_hook("open '/Users/alex/My PrivateNotes.txt' then style: Space Exact(-2) is below 0", "/Users/alex/src/a.pion", 9);
+  sf_win_take_last_panic(got, sizeof got);
+  check_eq("hook: a quoted path with spaces left out whole", got, "src/a.pion:9:open_then_style:_Space_Exact_-2_is_below_0");
+  {
+    char again[256];
+    sf_panic_clean(got, again, sizeof again);
+    check_eq("hook: a quoted path, read back the same", again, got);
+  }
   sf_win_pion_panic_hook("x", "C:\\Users\\alex\\src\\a.pion", 1);
   sf_win_take_last_panic(got, sizeof got);
   check_eq("hook: a Windows home's name beside src", got, "src/a.pion:1:x");

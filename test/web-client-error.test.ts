@@ -107,6 +107,11 @@ test("a mail and a person's paths leave no entry, a source file under them said 
   assert.equal(errorSummary("Error: pion panic at C:\\Users\\Alex Example\\work\\sfbase\\src\\a.pion:3: x"), "Error: pion panic at sfbase/src/a.pion:3: x");
   assert.equal(errorSummary("Error: pion panic at /home/alex/src/a.pion:3: x"), "Error: pion panic at src/a.pion:3: x");
   assert.equal(errorSummary("Error: pion panic at sfbase/src/a.pion:3: x"), "Error: pion panic at sfbase/src/a.pion:3: x");
+  // (a person's path before a source file is not taken into it)
+  const both = errorSummary("Error: open /Users/alex/Documents/PrivateNotes.txt at sfbase/src/a.pion:2: boom");
+  assert.ok(!/alex|Documents|PrivateNotes/.test(both), both);
+  assert.equal(errorSummary("Error: open file:///Users/alex/Documents/PrivateNotes.txt"), "Error: open <path>");
+  assert.equal(errorSummary("Error: open file:///C:/Users/Alex Example/My Notes.txt"), "Error: open <path>");
   // (an address is not a path: its query and fragment go, its path stays)
   assert.equal(errorSummary("Error: at https://app.example/home/src/a.js?x=lin@example.com"), "Error: at https://app.example/home/src/a.js");
   const sent: [string, string][] = [];

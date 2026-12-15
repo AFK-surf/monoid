@@ -441,6 +441,11 @@ static void test_pion_panic(void) {
   char again[SF_PANIC_MAX + 1];
   sf_panic_clean(value, again, sizeof again);
   check_eq(@(again), @"sfbase/src/a.pion:9:open", "panic words: read back the same");
+  sf_panic_format("open '/Users/alex/My PrivateNotes.txt' then style: Space Exact(-2) is below 0", "/Users/alex/src/a.pion", 9, value,
+                  sizeof value);
+  check_eq(@(value), @"src/a.pion:9:open_then_style:_Space_Exact_-2_is_below_0", "panic words: a quoted path left out whole");
+  sf_panic_clean(value, again, sizeof again);
+  check_eq(@(again), @(value), "panic words: a quoted path, read back the same");
   check_eq(sf_crash_trace_detail(@{@"kind" : @"crash", @"pionPanic" : @""}), nil, "an empty panic says nothing");
   check_eq(sf_crash_trace_detail(@{@"kind" : @"crash", @"pionPanic" : @[]}), nil, "an odd panic says nothing");
   // MetricKit's report beside a panic's words: both said, the panic before the frames
