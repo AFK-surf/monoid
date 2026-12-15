@@ -138,6 +138,7 @@ fn ClientCore::picker_archive_filters(self : ClientCore, params : base_codec::Js
   }
   let briefs = self.confirmed_station_briefs(ws_scope, is_online=self.choose.online)
   let read : Array[views::StationBrief] = []
+  self.prefetch_list_marks("archived", brief_addresses(briefs))
   for b in briefs {
     if b.online {
       if self.archive_rows_confirmed(b.address) && self.archive_listed(b.address) {

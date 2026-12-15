@@ -1,5 +1,5 @@
 // Archive view projection (`client/core-ts/src/views/archive.ts`):
-// per-station `chat_station_archive` reads, SQL LIKE prefiltering, per-station search memoization,
+// per-station `chat_station_archive` reads (unsearched and unfiltered, every station's at once: `archive_window.pion`), SQL LIKE prefiltering, per-station search memoization,
 // and lazy formatting of only the `<= limit` displayed rows.
 
 import "base_codec"
@@ -754,7 +754,19 @@ pub fn project_archive(
         Some(sc) => sc.clear()
         None => ()
       }
-      for b in read {
+      // (every station's window of one statement where it reads the same: `archive_windows_at_once`)
+      let at_once = if filtered { sql::SqlResult::Ok(None) } else { archive_windows_at_once(db, read, cap, restoring_of) }
+      let one_by_one : Array[StationBrief] = match at_once {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(Some(ws)) => {
+          for w in ws {
+            windows.push(w)
+          }
+          []
+        }
+        sql::SqlResult::Ok(None) => read
+      }
+      for b in one_by_one {
         // (as many more as are on their way out of it here, left out below; filtered, its newest of the filter alone)
         let (rt, rs) = restoring_of(b.address)
         let wide = if cap < 0 { cap } else { cap + rt.length() + rs.length() }

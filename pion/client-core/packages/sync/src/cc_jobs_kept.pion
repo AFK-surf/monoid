@@ -114,10 +114,13 @@ fn ClientCore::wire_jobs_kept(self : ClientCore, events : StationEvents) -> Unit
   events.on_jobs_listed = fn() -> Unit {
     if !self.db.is_read_only() {
       let _ = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Int] {
-        self.db.run(
+        let marks = list_marks_before(self.db)
+        let r = self.db.run(
           "INSERT INTO list (station, list, confirmed, rev) VALUES (?, 'jobs', NULL, 1) ON CONFLICT (station, list) DO UPDATE SET rev = rev + 1",
           params=[base_codec::json_str(st)],
         )
+        if r is sql::SqlResult::Ok(_) { list_marks_kept(self.db, marks) }
+        r
       })
     }
     self.job_unheld(st, None)

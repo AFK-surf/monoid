@@ -59,25 +59,44 @@ const SCALING_METRICS = ["rows", "bytes", "chatJsonRows", "rankedSearchRows"];
 // `client/core-ts/test/view-work.test.ts` `OVER_SHOWN`.
 // Every (cause, metric) pair NOT listed here MUST NOT grow (`s31 <= s11`).
 // Every pair listed here MUST still grow (`s31 > s11`) — once fixed, remove it so the set only falls.
-// Notice: ZERO causes grow in `chatJsonRows` or `rankedSearchRows` under `shown ×3`!
+// Notice: ZERO causes grow in `rankedSearchRows` under `shown ×3`. The `chatJsonRows` listed grow only as the archive's
+// page does (`limit` 60 -> 180): its rows are read of every station at once up to what it shows (`archive_window.pion`),
+// where each station's window was read whole before (304 at both sizes for `archived`, now 65 -> 185).
 const OVER_SHOWN = {
-  message: ["rows", "bytes"],
-  minute: ["rows"],
+  message: ["rows", "bytes", "chatJsonRows"],
+  minute: ["rows", "bytes", "chatJsonRows"],
   agent: ["rows", "bytes"],
   edit: ["rows", "bytes"],
   said: ["rows", "bytes"],
-  thing: ["rows", "bytes"],
-  card: ["rows", "bytes"],
-  archived: ["rows", "bytes"],
-  renamed: ["rows", "bytes"],
+  thing: ["rows", "bytes", "chatJsonRows"],
+  card: ["rows", "bytes", "chatJsonRows"],
+  archived: ["rows", "bytes", "chatJsonRows"],
+  renamed: ["rows", "bytes", "chatJsonRows"],
   grown: ["rows", "bytes"],
   down: ["rows", "bytes"],
   sample: ["rows", "bytes"],
-  approved: ["rows", "bytes"],
+  approved: ["rows", "bytes", "chatJsonRows"],
   member: ["rows", "bytes"],
   updating: ["rows", "bytes"],
+  rates: ["rows", "bytes", "chatJsonRows"],
   subchat: ["rows", "bytes"],
   attachmentRevision: ["rows", "bytes"],
+};
+
+// The most each `OVER_SHOWN` pair the archive's page read at once let in may come to (`[s11, s31]`, as measured): over
+// either, or grown by more than between them, fails, so none is let grow unbounded. Only falls.
+const OVER_SHOWN_CEIL = {
+  "message chatJsonRows": [103, 223],
+  "minute chatJsonRows": [438, 1158],
+  "minute bytes": [6766832, 6925976],
+  "thing chatJsonRows": [108, 228],
+  "card chatJsonRows": [70, 190],
+  "archived chatJsonRows": [65, 185],
+  "renamed chatJsonRows": [67, 187],
+  "approved chatJsonRows": [217, 457],
+  "rates chatJsonRows": [99, 219],
+  "rates rows": [754, 874],
+  "rates bytes": [2116683, 2143207],
 };
 
 // Explicit only-falls ratchet allowlist for `held ×3` (`s11 -> s13`), mirroring TS `OVER_CHATS`.
@@ -593,6 +612,15 @@ export async function runViewWork3Scale(parityBin) {
     console.log(ratchetTables);
   }
   assert.deepEqual(ratchetFail, [], `49/49 cross-scale ratchet failed:\n${ratchetFail.join("\n")}`);
+  const ceilFail = [];
+  for (const [key, [max11, max31]] of Object.entries(OVER_SHOWN_CEIL)) {
+    const [cause, metric] = key.split(" ");
+    assert.ok(OVER_SHOWN[cause]?.includes(metric), `OVER_SHOWN_CEIL ${key}: not in OVER_SHOWN`);
+    const was = s11.results[cause][metric];
+    const now = s31.results[cause][metric];
+    if (was > max11 || now > max31 || now - was > max31 - max11) ceilFail.push(`${key}: ${was} -> ${now} (at most ${max11} -> ${max31})`);
+  }
+  assert.deepEqual(ceilFail, [], `OVER_SHOWN_CEIL exceeded:\n${ceilFail.join("\n")}`);
 
   // Tight upper-bound caps on the two `OVER_HELD` row deltas exposed by `#11785` (`db.row_caches`), preventing
   // unbounded `s13.rows` growth while keeping the only-falls ratchet to remove both entries once eliminated.

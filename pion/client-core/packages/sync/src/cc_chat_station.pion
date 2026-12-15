@@ -787,6 +787,7 @@ fn ClientCore::with_chats_station(self : ClientCore, v : base_codec::Json, ws : 
   let interrupted : Array[base_codec::Json] = []
   let ins : Array[views::StationTroubleIn] = []
   let states = present::cj_arr(v, "stations").copy()
+  self.prefetch_list_marks("chats", brief_addresses(briefs))
   for i in 0..<briefs.length() {
     let b = briefs[i]
     // (its link as its stream said it, else as the host's link has it: up, or being opened)

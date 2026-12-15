@@ -325,12 +325,13 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
       }
     }
   }
+  let marks = list_marks_before(b.db)
   match b.run_typed(
     "INSERT INTO list (station, list, confirmed) VALUES (?, 'archived', ?) ON CONFLICT (station, list) DO UPDATE SET confirmed = excluded.confirmed",
     params=[st, sql::SqlParam::Int64(confirmed)],
   ) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ => ()
+    _ => list_mark_written(b.db, "archived", station, marks)
   }
   sql::SqlResult::Ok(ArchivePagePutResult::{ last, count_by, changed, projects_changed, tags_changed })
 }
