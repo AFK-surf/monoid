@@ -495,20 +495,21 @@ pub fn station_part_source(db : sql::Sql, station : String, column : String, pro
   }
 }
 
-/// `station_part_source(db, st, column)` of each of `stations` (a hot table's column, no profile), in one statement:
-/// what it answers, by station, a station it answers none of left out; each kept part held as it holds it, so a
-/// later `station_part_source` of it reads nothing. Where the table is not known made or the statement fails, each is
-/// read alone (`Err` the first of those that fails).
+/// `station_part_source(db, st, column)` of each of `stations` (a column of either table, no profile), in one
+/// statement: what it answers, by station, a station it answers none of left out; each kept part held as it holds it,
+/// so a later `station_part_source` of it reads nothing. Where the tables are not known made or the statement fails,
+/// each is read alone (`Err` the first of those that fails).
 pub fn station_part_batch(db : sql::Sql, stations : Array[String], column : String) -> sql::SqlResult[Map[String, (String, Bool)]] {
   let out : Map[String, (String, Bool)] = Map::new()
-  if !part_fields(false).contains(column) { return sql::SqlResult::Ok(out) }
+  let cold = part_fields(true).contains(column)
+  if !cold && !part_fields(false).contains(column) { return sql::SqlResult::Ok(out) }
   let seen : Map[String, Bool] = Map::new()
   let missing : Array[String] = []
   // (each station's generations taken before it is read, as `station_part_source` takes them)
   let held : Map[String, (Int64, String)] = Map::new()
   let trusted = !db.is_read_only() && row_cache_trusted(db)
   let cached = if trusted {
-    match db.row_caches.get(station_part_val_cache(false)) { Some((_, map)) => Some(map); None => None }
+    match db.row_caches.get(station_part_val_cache(cold)) { Some((_, map)) => Some(map); None => None }
   } else {
     None
   }
@@ -517,7 +518,7 @@ pub fn station_part_batch(db : sql::Sql, stations : Array[String], column : Stri
     seen.set(st, true)
     if trusted {
       let ov_gen = station_overview_row_gen_sync(db, st)
-      let part_gen = station_part_row_gen_sync(db, st, false)
+      let part_gen = station_part_row_gen_sync(db, st, cold)
       let stamp = ov_gen.to_string() + "\u{0}"
       match cached {
         Some(map) =>
@@ -553,7 +554,7 @@ pub fn station_part_batch(db : sql::Sql, stations : Array[String], column : Stri
   for st in missing { addrs.push(base_codec::json_str(st)) }
   // (the overview read, and parsed, only of a station whose part is not kept: `CASE` keeps `json_valid` after it)
   let stmt = "SELECT j.value, " + ready + ", CASE WHEN " + ready + " THEN p." + column + " ELSE (" + part_of(column, "s.json") + ") END" +
-  " FROM json_each(?1) AS j LEFT JOIN station_part p ON p.address = j.value" +
+  " FROM json_each(?1) AS j LEFT JOIN " + parts_table(cold) + " p ON p.address = j.value" +
   " LEFT JOIN station s ON s.address = j.value AND s.kind = 'overview' AND CASE WHEN " + ready + " THEN 0 ELSE json_valid(s.json) END" +
   " WHERE " + ready + " OR s.address IS NOT NULL"
   let read : Array[(String, Bool, Option[String])] = []
@@ -572,7 +573,7 @@ pub fn station_part_batch(db : sql::Sql, stations : Array[String], column : Stri
       match held.get(st) {
         Some((part_gen, stamp)) => {
           let encoded = match text { Some(t) => "1" + t; None => "0" }
-          station_part_val_put(db, false, st + "\u{1}" + column, (Some(part_gen), stamp + encoded))
+          station_part_val_put(db, cold, st + "\u{1}" + column, (Some(part_gen), stamp + encoded))
         }
         None => ()
       }

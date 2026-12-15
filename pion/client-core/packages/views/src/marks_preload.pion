@@ -1,0 +1,114 @@
+// `workspaceMarks` read cold across many stations (`project_workspace_marks`): the marked chats of every station it
+// names and keeps none of yet are read in one statement by the `chat_marks` index, each station kept as
+// `MarksMemo::of_station_state` keeps one read alone, so the read that follows of each reads nothing.
+
+import "base_codec"
+import "sql"
+import "store"
+
+/// Whether workspace `ws_id` of a `workspaceMarks` read is made in its summary's shape, without its items
+/// (`marks.ts` `needDetails`: a summary's workspaces `summary_need_items` names are made whole).
+fn marks_ws_summary(summary : Bool, summary_need_items : Option[(String) -> Bool], ws_id : String) -> Bool {
+  if !summary { return false }
+  match summary_need_items {
+    Some(need) => !need(ws_id)
+    None => true
+  }
+}
+
+/// The stations of each of `ws_rows` a `workspaceMarks` read merges, by its place (none for a workspace it leaves
+/// out); where they name two or more stations `self` keeps none of yet, the marked chats of those are read at once
+/// (`read_cold_stations`). One cold station is left to `of_station_state`, as it was.
+fn MarksMemo::preload_cold(
+  self : MarksMemo,
+  db : sql::Sql,
+  ws_rows : Array[store::WorkspaceRow],
+  all_ov_rows : Array[store::StationDocRow],
+  allow_workspace : Option[(String) -> Bool],
+  allow_station : Option[(String) -> Bool],
+  summary : Bool,
+  summary_need_items : Option[(String) -> Bool],
+  me : base_codec::Json,
+  lang : String,
+) -> sql::SqlResult[Array[Option[Array[store::StationDocRow]]]] {
+  let merged : Array[Option[Array[store::StationDocRow]]] = []
+  let cold : Array[String] = []
+  // (whether a workspace made whole names it: its rows' state lines made as they are read, and its order kept)
+  let need : Map[String, Bool] = Map::new()
+  for wr in ws_rows {
+    match allow_workspace {
+      Some(pred) => if !pred(wr.id) {
+        merged.push(None)
+        continue
+      }
+      None => ()
+    }
+    let rows = store::merge_workspace_stations_rows(wr.id, Some(wr), all_ov_rows)
+    merged.push(Some(rows))
+    let whole = !marks_ws_summary(summary, summary_need_items, wr.id)
+    for sr in rows {
+      match allow_station {
+        Some(pred) => if !pred(sr.address) { continue }
+        None => ()
+      }
+      if self.stations.contains(sr.address) { continue }
+      match need.get(sr.address) {
+        Some(was) => if whole && !was { need.set(sr.address, true) }
+        None => {
+          cold.push(sr.address)
+          need.set(sr.address, whole)
+        }
+      }
+    }
+  }
+  if cold.length() < 2 { return sql::SqlResult::Ok(merged) }
+  match self.read_cold_stations(db, cold, need, me, lang) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(merged)
+  }
+}
+
+/// The marked chats of `cold` (stations none of which `self` keeps), read in one statement by the `chat_marks` index
+/// (each station's in the order its own read gives them), each station kept as `of_station_state` keeps one read
+/// alone, those with no marked chat too; nothing kept where the statement fails.
+fn MarksMemo::read_cold_stations(self : MarksMemo, db : sql::Sql, cold : Array[String], need : Map[String, Bool],
+  me : base_codec::Json, lang : String) -> sql::SqlResult[Unit] {
+  let addrs : Array[base_codec::Json] = []
+  for st in cold { addrs.push(base_codec::json_str(st)) }
+  let held = match store::rows_typed(db,
+    "SELECT c.station, c.id, c.last_active, c.json, c.unread FROM json_each(?) AS s CROSS JOIN chat c ON c.station = s.value WHERE c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)",
+    [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(addrs)))],
+    fn(r : sql::SqlRow) -> (String, String, Int64, String, Option[Int64]) {
+      (r.col_text(0), r.col_text(1), r.col_int64(2), r.col_text(3), r.col_opt_int64(4))
+  }) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  let made : Map[String, MarksStation] = Map::new()
+  for st in cold { made.set(st, MarksStation::new()) }
+  for r in held {
+    match made.get(r.0) {
+      Some(st) => match read_marked_row(r.0, r.1, r.2, r.3, r.4, me, lang, need.get(r.0).unwrap_or(false)) {
+        Some(row) => st.put_row(row)
+        None => ()
+      }
+      None => ()
+    }
+  }
+  for station in cold {
+    match made.get(station) {
+      Some(st) => {
+        self.next_rev += 1
+        st.rev = self.next_rev
+        st.ordered_dirty = true
+        if need.get(station).unwrap_or(false) {
+          st.ensure_ordered(self)
+        }
+        st.dirty.clear()
+        self.stations.set(station, st)
+      }
+      None => ()
+    }
+  }
+  sql::SqlResult::Ok(())
+}

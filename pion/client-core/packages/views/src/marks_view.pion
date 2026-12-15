@@ -690,28 +690,26 @@ pub fn project_workspace_marks(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(m) => m
   }
+  // (each workspace's stations merged once, the marked chats of those kept of none yet read at once: `marks_preload.pion`)
+  let merged = match kept.preload_cold(db, ws_rows, all_ov_rows, allow_workspace, allow_station, summary, summary_need_items, me_json, lang) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(m) => m
+  }
   let ws_built : Array[(String, MarksWorkspace)] = []
   let active : Map[String, Bool] = Map::new()
   let mut total_badge = 0
 
   for wi in 0..<ws_rows.length() {
     let wr = ws_rows[wi]
+    let st_rows = match merged[wi] {
+      Some(rows) => rows
+      None => continue
+    }
     let wj = parse_json_or_null(wr.json)
     let ws_id = wr.id
-    match allow_workspace {
-      Some(pred) => if !pred(ws_id) { continue }
-      None => ()
-    }
     // (a workspace whose items the caller still reads in a summary, as `marks.ts` `needDetails` says: made whole, the
     // same kept as its full mark's, and said in the summary's shape with its items)
-    let ws_summary = if !summary {
-      false
-    } else {
-      match summary_need_items {
-        Some(need) => !need(ws_id)
-        None => true
-      }
-    }
+    let ws_summary = marks_ws_summary(summary, summary_need_items, ws_id)
     let ws_name = match j_opt_str(wj, "name") {
       Some(nm) => nm
       None => ws_id
@@ -721,7 +719,6 @@ pub fn project_workspace_marks(
     let fails_gone = parse_fails_gone(prefs, ws_id)
     // (a workspace turned off on the notifications page adds nothing to the app's badge, and says so: `marks.ts` `marks`)
     let ws_muted = muted.contains(ws_id)
-    let st_rows = store::merge_workspace_stations_rows(ws_id, Some(wr), all_ov_rows)
     let st_addrs : Array[String] = []
     let st_names : Map[String, String] = Map::new()
     for si in 0..<st_rows.length() {
