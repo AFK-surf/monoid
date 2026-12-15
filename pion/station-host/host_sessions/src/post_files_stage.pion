@@ -393,7 +393,7 @@ fn try_stage_post_files(
   }
   let ws_dir = text_column(th, "workspace")
   if ws_dir == "" { return None }
-  let expected_turn = match db.first("SELECT id FROM turns WHERE session_key=?1 AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1", [base_codec::json_str(session)]) {
+  let expected_turn = match db.first("SELECT id FROM turns WHERE session_key=?1 AND ended_at IS NULL ORDER BY +started_at DESC LIMIT 1", [base_codec::json_str(session)]) {
     Ok(Some(r)) => {
       let tid = text_column(r, "id")
       if tid == "" { return Some(Some(text_result("failed to read active turn", true))) }
@@ -428,7 +428,7 @@ fn finish_post_filed_at(db : sql_db::Db, owner : TurnOwner, pf : PostFiled, now_
     answer(pf.rid, Err(pf.why), pf.done)
     return
   }
-  let cur_turn = match db.first("SELECT id FROM turns WHERE session_key=?1 AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1", [base_codec::json_str(pf.session)]) {
+  let cur_turn = match db.first("SELECT id FROM turns WHERE session_key=?1 AND ended_at IS NULL ORDER BY +started_at DESC LIMIT 1", [base_codec::json_str(pf.session)]) {
     Ok(Some(r)) => TurnExpectation::ActiveTurn(text_column(r, "id"))
     Ok(None) => TurnExpectation::NoActiveTurn
     Err(e) => {

@@ -147,7 +147,8 @@ fn rejoin_connect_online_checker(
 
 // Settle any open turn for `key` via `end_cut_off_in_db` before resuming (`actor_run_lifecycle.pion:884`).
 fn settle_cut_off_open_turn_in_db(db : sql_db::Db, key : String, now_ms : Int64, words~ : Option[host_upkeep::Words] = None) -> Result[Option[String], String] {
-  let open_turn = match db.first("SELECT id FROM turns WHERE session_key=?1 AND ended_at IS NULL ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+  // Unary + keeps SQLite from walking closed turns in start order. It can still read stores without turns_by_end.
+  let open_turn = match db.first("SELECT id FROM turns WHERE session_key=?1 AND ended_at IS NULL ORDER BY +started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => text_column(r, "id")
     Ok(None) => ""
     Err(e) => return Err(e.message)
