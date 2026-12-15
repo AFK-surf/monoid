@@ -56,7 +56,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::data::{self, Config};
-use crate::lifecycle::{Lifecycle, Os, Process, Times, UnbiasedClock, detect_system_wake};
+use crate::lifecycle::{BreakerFallback, Lifecycle, Os, Process, Times, UnbiasedClock, detect_system_wake};
 use crate::proxy::Entrance;
 pub use crate::lifecycle::Options;
 use crate::line_buffer::LineBuffer;
@@ -201,8 +201,9 @@ struct System {
     admin: Entrance,
     /// Engine label recorded when `spawn()` last resolved `station_of` (avoids re-invoking `station_of` in logs).
     last_engine: Cell<&'static str>,
-    /// In-memory G6 Pion circuit breaker latch so ENOSPC / unwritable `<data>/run` still falls back to Node.
-    breaker_tripped: Cell<bool>,
+    /// In-memory G6 Pion circuit breaker latch so ENOSPC / unwritable `<data>/run` still falls back to the last known
+    /// good Pion or Node.
+    fallback: BreakerFallback,
 }
 
 impl Os for System {
@@ -217,12 +218,7 @@ impl Os for System {
         let name = format!(r"\\.\pipe\stillfail-launcher-{}-{}", std::process::id(), self.next);
         let pipe = Pipe::create(&name, &self.security).map_err(|error| io::Error::new(error.kind(), format!("{name}: {error}")))?;
         let app = &self.options.app;
-        let resolved = if self.breaker_tripped.get() {
-            crate::station(app)
-        } else {
-            crate::station_of(app, &self.options.data, crate::Invocation::Run)
-                .map_err(io::Error::other)?
-        };
+        let resolved = crate::station_while(app, &self.options.data, &self.fallback).map_err(io::Error::other)?;
         self.last_engine.set(resolved.engine_label());
         let mut command = resolved.command();
         // Node listens where it may (127.0.0.1, any port) and says where once it serves; the launcher's ports, which
@@ -262,7 +258,7 @@ impl Os for System {
     }
 
     fn program(&self) -> String {
-        crate::station_of(&self.options.app, &self.options.data, crate::Invocation::Run)
+        crate::station_while(&self.options.app, &self.options.data, &self.fallback)
             .map(|s| s.program.display().to_string())
             .unwrap_or_else(|e| format!("station ({e})"))
     }
@@ -275,12 +271,20 @@ impl Os for System {
         crate::pion_status(&self.options.app, &self.options.data)
     }
 
-    fn on_pion_breaker_tripped(&mut self, _record: &data::EngineCircuitBreakerRecord) {
-        self.breaker_tripped.set(true);
+    fn on_pion_breaker_tripped(&mut self, record: &data::EngineCircuitBreakerRecord) {
+        self.fallback = BreakerFallback::of(record);
     }
 
     fn on_pion_breaker_reset(&mut self) {
-        self.breaker_tripped.set(false);
+        self.fallback = BreakerFallback::None;
+    }
+
+    fn record_pion_known_good(&mut self, id: &data::PionIdentity) {
+        crate::save_pion_known_good(&self.options.app, &self.options.data, id);
+    }
+
+    fn pion_last_good(&self, failing: &data::PionIdentity) -> Option<data::PionIdentity> {
+        crate::pion_last_good(&self.options.data, failing)
     }
 
     fn route(&mut self, name: &str, port: Option<u16>) {
@@ -599,7 +603,7 @@ pub fn run(mut options: Options) -> i32 {
     let _ = std::fs::remove_file(run.join(RENEWED_TO));
     let own = hash_of(&options.app.join(LAUNCHER_IN_APP));
     let clock = UnbiasedClock::new(Instant::now(), query_unbiased_ticks().unwrap_or(0));
-    let system = System { clock, options, security, tx, rx, deferred: VecDeque::new(), lock: Some(lock), own, next: 0, parent, ports, mcp, admin, last_engine: Cell::new("Node"), breaker_tripped: Cell::new(false) };
+    let system = System { clock, options, security, tx, rx, deferred: VecDeque::new(), lock: Some(lock), own, next: 0, parent, ports, mcp, admin, last_engine: Cell::new("Node"), fallback: BreakerFallback::None };
     let mut station = Lifecycle::new(system, Times::of_env(), run, with_parent);
     station.start();
     serve(&mut station)
@@ -675,7 +679,7 @@ fn resume(options: Options, run: PathBuf, name: &str) -> i32 {
     log::info(&format!("this launcher takes the place of launcher {from}"));
     let pid = node.pid;
     let clock = UnbiasedClock::new(Instant::now(), query_unbiased_ticks().unwrap_or(0));
-    let system = System { clock, options, security, tx, rx, deferred: VecDeque::new(), lock: Some(lock), own, next: 0, parent, ports, mcp, admin, last_engine: Cell::new(engine), breaker_tripped: Cell::new(false) };
+    let system = System { clock, options, security, tx, rx, deferred: VecDeque::new(), lock: Some(lock), own, next: 0, parent, ports, mcp, admin, last_engine: Cell::new(engine), fallback: BreakerFallback::None };
     let mut station = Lifecycle::new(system, Times::of_env(), run, with_parent);
     station.renewed_from(from);
     station.adopt(node, version, served, heartbeats);
