@@ -537,6 +537,17 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
             _ => Option::None
           }
         }), loc="src/sfbase/viewer_tree.pion@stillfail")
+        // Decode for the fitted room while the picture flies or is pulled down. Zoomed pictures use the drawn size.
+        .image_for(.By(fn() {
+          vw.zoom.told()
+          let t = p.drawn_while(fn(at) { vw.zoom.goes_at(at) })
+          if !vw.zoom.sized() || vw.zoom.zoomed_at(t) {
+            (0.0, 0.0)
+          } else {
+            let fit = vw.zoom.fit()
+            (vw.zoom.nw * fit, vw.zoom.nh * fit)
+          }
+        }), loc="src/sfbase/viewer_tree.pion@stillfail")
         // (nothing of it decoded yet, neither it nor what stands in for it: what its thumbnail shows in the chat meanwhile,
         // the neutral ground laid over the chat's page (message_image_node's), one whole colour, so what flies and lands
         // is what left the chat, never a hole, cut to the corners it flies with; gone the moment anything of it can be

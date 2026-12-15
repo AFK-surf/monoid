@@ -211,6 +211,121 @@ fn flight_chat_at_rest() -> (ui::Tester, Double, Double, Int, Int) {
 }
 
 ///|
+fn assert_viewer_image_room(v : sfbase::Viewer, room : (Double, Double)) -> Unit {
+  let source = "mem:preview/" + v.id()
+  for node in collections::opt_unwrap(ui::view_tree()).drawn() {
+    match node.image {
+      Some((key, _, _)) if key == source && node.alpha > 0.0 => {
+        let (w, h) = node.image_for
+        if (w, h) != room { panic("viewer decode room \{w} × \{h}, expected \{room.0} × \{room.1}") }
+        return
+      }
+      _ => ()
+    }
+  }
+  panic("no visible viewer picture for \{source}")
+}
+
+///|
+fn assert_opening_image_room(t : ui::Tester, v : sfbase::Viewer, room : (Double, Double)) -> Unit {
+  let end = collections::opt_unwrap(t.flight_end(v.thumb_id()))
+  let mut frames = 0
+  while t.time() < end && t.flight_of(v.thumb_id()) is Some(_) {
+    assert_viewer_image_room(v, room)
+    t.frame()
+    frames += 1
+  }
+  if frames < 3 || t.flight_of(v.thumb_id()) is Some(_) { panic("expected a complete shared flight, saw \{frames} frames") }
+}
+
+///|
+fn assert_thumbnail_return(t : ui::Tester, v : sfbase::Viewer) -> Unit {
+  let id = v.thumb_id()
+  let end = collections::opt_unwrap(t.flight_end(id))
+  let mut frames = 0
+  while t.time() < end && t.flight_of(id) is Some((flying, _)) {
+    match t.stays_of(id) {
+      Some((thumbnail, _)) if thumbnail == flying => ()
+      _ => panic("expected the thumbnail node to draw the return flight")
+    }
+    t.frame()
+    frames += 1
+  }
+  if frames < 3 || t.flight_of(id) is Some(_) { panic("expected a complete return flight, saw \{frames} frames") }
+}
+
+///|
+test "viewer image decode room stays fitted until the thumbnail takes the return flight" {
+  let (t, x, y, _, _) = flight_chat_at_rest()
+  t.touch(0, x, y)
+  t.touch(2, x, y)
+  t.draw()
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  let fit = v.zoom.fit()
+  let room = (v.zoom.nw * fit, v.zoom.nh * fit)
+  if room.0 <= 0.0 || room.1 <= 0.0 { panic("expected a fitted picture") }
+  assert_opening_image_room(t, v, room)
+  t.run_for(ui::move_most_ms)
+  assert_viewer_image_room(v, room)
+  t.back()
+  t.draw()
+  assert_thumbnail_return(t, v)
+}
+
+///|
+test "viewer image decode room stays fitted when pulled down to close" {
+  let (t, x, y, _, _) = flight_chat_at_rest()
+  t.touch(0, x, y)
+  t.touch(2, x, y)
+  t.run_for(ui::move_most_ms + sf::dur_ms)
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  let fit = v.zoom.fit()
+  let room = (v.zoom.nw * fit, v.zoom.nh * fit)
+  t.touch(0, 195.0, 422.0)
+  t.frame()
+  for down in [30.0, 60.0, 120.0, 150.0] {
+    t.touch(1, 195.0, 422.0 + down)
+    t.frame()
+    if v.zoom.pulled_at(t.time()) <= 0.0 || v.zoom.scale_at(t.time()) >= fit { panic("expected the pull to shrink the picture") }
+    assert_viewer_image_room(v, room)
+  }
+  t.touch(2, 195.0, 572.0)
+  t.draw()
+  assert_thumbnail_return(t, v)
+}
+
+///|
+test "viewer image decode room follows the drawn size on double tap and pinch" {
+  let (t, x, y, _, _) = flight_chat_at_rest()
+  t.touch(0, x, y)
+  t.touch(2, x, y)
+  t.run_for(ui::move_most_ms + sf::dur_ms)
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  let fit = v.zoom.fit()
+  let room = (v.zoom.nw * fit, v.zoom.nh * fit)
+  assert_viewer_image_room(v, room)
+  t.tap(195.0, 422.0)
+  t.tap(195.0, 422.0)
+  t.run_for(ui::move_most_ms)
+  if !v.zoom.zoomed_at(t.time()) { panic("expected double tap to zoom in") }
+  assert_viewer_image_room(v, (0.0, 0.0))
+  v.zoom.reset(at=t.time())
+  t.run_for(ui::move_most_ms)
+  if v.zoom.zoomed_at(t.time()) { panic("expected reset to finish zooming out") }
+  assert_viewer_image_room(v, room)
+  t.touch_raw(0, 0, 150.0, 422.0, t.time())
+  t.frame()
+  t.touch_raw(0, 1, 240.0, 422.0, t.time())
+  t.frame()
+  t.touch_raw(1, 1, 330.0, 422.0, t.time())
+  t.frame()
+  if !v.zoom.zoomed_at(t.time()) { panic("expected pinch to zoom in") }
+  assert_viewer_image_room(v, (0.0, 0.0))
+  t.touch_raw(2, 0, 150.0, 422.0, t.time())
+  t.touch_raw(2, 1, 330.0, 422.0, t.time())
+}
+
+///|
 test "a picture flying out of its thumbnail: no glass of the viewer's bars over the flight till its ground is nearly whole" {
   let (t, x, y, _, chat_glass) = flight_chat_at_rest()
   t.touch(0, x, y)
