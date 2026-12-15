@@ -15,7 +15,8 @@ pub fn remote20_mode(mode : String) -> Bool {
 
 ///|
 /// One made-up machine: its id (ws1/<id>), name, how it is, what can be opened on it, and a terminal running on it
-/// (its folder, "" none) and whether the person opened it.
+/// (its folder, "" none) and whether the person opened it; its own mark (a glyph, or an emoji), as the stations' list
+/// says it.
 struct Remote20 {
   id : String
   name : String
@@ -25,13 +26,42 @@ struct Remote20 {
   term : Bool
   cwd : String
   mine : Bool
+  icon : String
+  emoji : String
+}
+
+///|
+/// The mark made-up machine `name` is shown by: its system's, a GPU's rocket, an edge's leaf (backup-nas-0 an emoji).
+fn remote20_icon(name : String) -> String {
+  match name {
+    "studio-east-0" => "glyph:macos"
+    "office-north-1" => "glyph:windows:blue"
+    "office-north-2" => "glyph:windows:blue"
+    "us-west-build-1" => "glyph:linux"
+    "us-west-build-2" => "glyph:linux"
+    "eu-fra-gpu-0" => "glyph:rocket:orange"
+    "eu-fra-gpu-1" => "glyph:rocket:orange"
+    "sg-edge-0" => "glyph:leaf"
+    "sg-edge-1" => "glyph:leaf"
+    "lab-mac-mini-1" => "glyph:mini:green"
+    "lab-mac-mini-2" => "glyph:mini:green"
+    "lab-linux-a" => "glyph:desktop"
+    "lab-linux-b" => "glyph:desktop"
+    "ci-arm64-0" => "glyph:rocket:teal"
+    "ci-arm64-1" => "glyph:rocket:teal"
+    "ci-x64-0" => "glyph:rocket:blue"
+    "ci-x64-1" => "glyph:rocket:blue"
+    "dev-box-1" => "glyph:laptop:teal"
+    "dev-box-2" => "glyph:laptop"
+    _ => ""
+  }
 }
 
 ///|
 /// The twenty, in the order they joined.
 fn remote20_list() -> Array[Remote20] {
   let m = fn(id : String, name : String, summary : String, desktop : Bool, browser : Bool, term : Bool, cwd : String, mine : Bool) -> Remote20 {
-    Remote20::{ id, name, summary, desktop, browser, term, cwd, mine }
+    Remote20::{ id, name, summary, desktop, browser, term, cwd, mine, icon: remote20_icon(name), emoji: if name == "backup-nas-0" { "📦" } else { "" } }
   }
   [
     m("st1", "studio-east-0", "Apple M5 Max · 空闲", true, true, true, "", false),
@@ -67,7 +97,7 @@ fn remote20_of(station : String) -> Option[Remote20] {
 /// The workspace's `stations` as the core lists them: the twenty, online, whole.
 pub fn remote20_stations_topic() -> codec::Json {
   codec::Json::Array(collections::arr_map(remote20_list(), fn(r) {
-    obj([("station", str("ws1/" + r.id)), ("id", str(r.id)), ("name", str(r.name)), ("summary", str(r.summary)), ("online", codec::Json::True), ("mode", str("full")), ("problems", codec::Json::Array([]))])
+    obj([("station", str("ws1/" + r.id)), ("id", str(r.id)), ("name", str(r.name)), ("icon", str(r.icon)), ("emoji", str(r.emoji)), ("summary", str(r.summary)), ("online", codec::Json::True), ("mode", str("full")), ("problems", codec::Json::Array([]))])
   }))
 }
 
@@ -94,6 +124,22 @@ pub fn remote20_terminals(station : String) -> Option[(Bool, String, Bool)] {
   match remote20_of(station) {
     Some(r) => Some((r.term, r.cwd, r.mine))
     Option::None => Option::None
+  }
+}
+
+///|
+/// 远程 at real size with much open (place-remote-20-many, opened alone: no screen sweep's): six more of the person's own
+/// terminals, one on each of six machines, so 已打开 holds eight, past two lines of cards. Their folder ("" none).
+pub fn remote20_many_cwd(mode : String, station : String) -> String {
+  guard mode.starts_with("place-remote-20-many") else { return "" }
+  match station {
+    "ws1/r3" => "~/work/web"
+    "ws1/r4" => "~/build/nightly"
+    "ws1/r6" => "~/train/run-7"
+    "ws1/r8" => "~/edge/agent"
+    "ws1/r9" => "~/edge/proxy"
+    "ws1/r10" => "~/apps/ios"
+    _ => ""
   }
 }
 

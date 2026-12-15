@@ -9562,6 +9562,7 @@ let words_keys : String =
 "web-pages.remote.copyUrl\u{1e}" +
 "web-pages.remote.emptyTitle\u{1e}" +
 "web-pages.remote.expandFull\u{1e}" +
+"web-pages.remote.float.many\u{1e}" +
 "web-pages.remote.folders.add\u{1e}" +
 "web-pages.remote.folders.addDesktop\u{1e}" +
 "web-pages.remote.folders.addTerminal\u{1e}" +
@@ -9627,7 +9628,13 @@ let words_keys : String =
 "web-pages.remote.openInRemoteBrowser\u{1e}" +
 "web-pages.remote.openTerminal\u{1e}" +
 "web-pages.remote.running\u{1e}" +
+"web-pages.remote.runningCount\u{1e}" +
 "web-pages.remote.sendUrlToChat\u{1e}" +
+"web-pages.remote.showAll\u{1e}" +
+"web-pages.remote.showLess\u{1e}" +
+"web-pages.remote.strip.many\u{1e}" +
+"web-pages.remote.strip.one\u{1e}" +
+"web-pages.remote.strip.signingIn\u{1e}" +
 "web-pages.remote.switchSession\u{1e}" +
 "web-pages.remote.takeOverAgent\u{1e}" +
 "web-pages.remote.title\u{1e}" +
@@ -9635,6 +9642,13 @@ let words_keys : String =
 "web-pages.remote.touchPadShort\u{1e}" +
 "web-pages.remote.urlCopied\u{1e}" +
 "web-pages.remote.urlSent\u{1e}" +
+"web-pages.remote.why.loading\u{1e}" +
+"web-pages.remote.why.noAccess\u{1e}" +
+"web-pages.remote.why.noBrowser\u{1e}" +
+"web-pages.remote.why.noControl\u{1e}" +
+"web-pages.remote.why.noDesktop\u{1e}" +
+"web-pages.remote.why.noTerminal\u{1e}" +
+"web-pages.remote.why.outdated\u{1e}" +
 "web-pages.rowMenu.copied\u{1e}" +
 "web-pages.rowMenu.copyAddress\u{1e}" +
 "web-pages.rowMenu.copyName\u{1e}" +
@@ -14933,6 +14947,7 @@ let en_packed : String =
 "Copy URL\u{1e}" +
 "Open a desktop, browser, or terminal from the left, or pick an active session\u{1e}" +
 "Expand to full window\u{1e}" +
+"Remote · {count}\u{1e}" +
 "Add to this folder\u{1e}" +
 "{station}'s desktop\u{1e}" +
 "Terminal on {station}\u{1e}" +
@@ -14997,8 +15012,14 @@ let en_packed : String =
 "Open folder in Files\u{1e}" +
 "Open in remote browser\u{1e}" +
 "Terminal\u{1e}" +
-"Running\u{1e}" +
+"Open\u{1e}" +
+"Open ({count})\u{1e}" +
 "Send URL to chat\u{1e}" +
+"Show all\u{1e}" +
+"Show less\u{1e}" +
+"{count} remote open\u{1e}" +
+"Remote · {name}\u{1e}" +
+"Remote waiting to sign in · {name}\u{1e}" +
 "Switch remote session\u{1e}" +
 "View / take over agent screen\u{1e}" +
 "Remote\u{1e}" +
@@ -15006,6 +15027,13 @@ let en_packed : String =
 "Trackpad\u{1e}" +
 "URL copied\u{1e}" +
 "Added to chat draft\u{1e}" +
+"Syncing status\u{1e}" +
+"No access\u{1e}" +
+"No browser installed or enabled\u{1e}" +
+"View only, no control\u{1e}" +
+"No desktop on this machine\u{1e}" +
+"Remote terminals not enabled\u{1e}" +
+"This machine needs an update\u{1e}" +
 "Copied “{name}”\u{1e}" +
 "Copy address\u{1e}" +
 "Copy name\u{1e}" +
@@ -20292,6 +20320,7 @@ let ja_packed : String =
 "URL をコピー\u{1e}" +
 "左側からデスクトップ、ブラウザ、ターミナルを開くか、アクティブなセッションを選択してください\u{1e}" +
 "ウィンドウ全体に拡大\u{1e}" +
+"リモート · {count}\u{1e}" +
 "このフォルダに追加\u{1e}" +
 "{station} のデスクトップ\u{1e}" +
 "{station} のターミナル\u{1e}" +
@@ -20356,8 +20385,14 @@ let ja_packed : String =
 "ファイルでこのフォルダを開く\u{1e}" +
 "リモートブラウザで開く\u{1e}" +
 "ターミナル\u{1e}" +
-"実行中\u{1e}" +
+"開いている\u{1e}" +
+"開いている ({count})\u{1e}" +
 "URL をチャットに送る\u{1e}" +
+"すべて表示\u{1e}" +
+"折りたたむ\u{1e}" +
+"{count} 件のリモートが開いています\u{1e}" +
+"リモート · {name}\u{1e}" +
+"リモートのサインイン待ち · {name}\u{1e}" +
 "リモートセッションを切り替え\u{1e}" +
 "Agent 画面を表示 / 引き継ぐ\u{1e}" +
 "リモート\u{1e}" +
@@ -20365,6 +20400,13 @@ let ja_packed : String =
 "トラックパッド\u{1e}" +
 "URL をコピーしました\u{1e}" +
 "チャットの入力欄に追加しました\u{1e}" +
+"状態を同期しています\u{1e}" +
+"アクセス権がありません\u{1e}" +
+"ブラウザが未インストールまたは無効です\u{1e}" +
+"閲覧のみ、操作権限がありません\u{1e}" +
+"このマシンにデスクトップがありません\u{1e}" +
+"リモートターミナルが有効になっていません\u{1e}" +
+"このマシンは更新が必要です\u{1e}" +
 "「{name}」をコピーしました\u{1e}" +
 "アドレスをコピー\u{1e}" +
 "名前をコピー\u{1e}" +
@@ -25651,6 +25693,7 @@ let ko_packed : String =
 "URL 복사\u{1e}" +
 "왼쪽에서 데스크톱, 브라우저 또는 터미널을 열거나 활성 세션을 선택하세요\u{1e}" +
 "전체 창으로 확대\u{1e}" +
+"원격 · {count}\u{1e}" +
 "이 폴더에 추가\u{1e}" +
 "{station} 데스크톱\u{1e}" +
 "{station} 터미널\u{1e}" +
@@ -25715,8 +25758,14 @@ let ko_packed : String =
 "파일에서 이 폴더 열기\u{1e}" +
 "원격 브라우저에서 열기\u{1e}" +
 "터미널\u{1e}" +
-"실행 중\u{1e}" +
+"열려 있음\u{1e}" +
+"열려 있음 ({count})\u{1e}" +
 "대화로 URL 보내기\u{1e}" +
+"모두 보기\u{1e}" +
+"접기\u{1e}" +
+"원격 {count}개 열려 있음\u{1e}" +
+"원격 · {name}\u{1e}" +
+"원격 로그인 대기 중 · {name}\u{1e}" +
 "원격 세션 전환\u{1e}" +
 "Agent 화면 보기 / 제어하기\u{1e}" +
 "원격\u{1e}" +
@@ -25724,6 +25773,13 @@ let ko_packed : String =
 "트랙패드\u{1e}" +
 "URL 복사됨\u{1e}" +
 "대화 입력창에 추가됨\u{1e}" +
+"상태 동기화 중\u{1e}" +
+"접근 권한 없음\u{1e}" +
+"브라우저가 설치되지 않았거나 꺼져 있음\u{1e}" +
+"보기 전용, 제어 권한 없음\u{1e}" +
+"이 기기에 데스크톱이 없음\u{1e}" +
+"원격 터미널이 켜져 있지 않음\u{1e}" +
+"이 기기는 업데이트가 필요함\u{1e}" +
 "'{name}' 복사됨\u{1e}" +
 "주소 복사\u{1e}" +
 "이름 복사\u{1e}" +
@@ -31010,6 +31066,7 @@ let zh_packed : String =
 "复制网址\u{1e}" +
 "从左侧打开桌面、浏览器或终端，或点选活跃会话\u{1e}" +
 "全窗口展开\u{1e}" +
+"远程 · {count}\u{1e}" +
 "添加到此文件夹\u{1e}" +
 "{station} 的桌面\u{1e}" +
 "{station} 的终端\u{1e}" +
@@ -31074,8 +31131,14 @@ let zh_packed : String =
 "在文件中打开此目录\u{1e}" +
 "在远程浏览器中打开\u{1e}" +
 "终端\u{1e}" +
-"正在运行\u{1e}" +
+"已打开\u{1e}" +
+"已打开 ({count})\u{1e}" +
 "将网址发回对话\u{1e}" +
+"查看全部\u{1e}" +
+"收起\u{1e}" +
+"已打开 {count} 个远程\u{1e}" +
+"远程 · {name}\u{1e}" +
+"远程等待登录 · {name}\u{1e}" +
 "切换远程会话\u{1e}" +
 "查看 / 接管 Agent 画面\u{1e}" +
 "远程\u{1e}" +
@@ -31083,6 +31146,13 @@ let zh_packed : String =
 "触控板\u{1e}" +
 "网址已复制\u{1e}" +
 "已填入对话输入框\u{1e}" +
+"正在同步状态\u{1e}" +
+"无访问权限\u{1e}" +
+"未安装或未启用浏览器\u{1e}" +
+"仅可查看，无控制权限\u{1e}" +
+"无本机桌面\u{1e}" +
+"未开放远程终端\u{1e}" +
+"这台机器需要更新\u{1e}" +
 "已复制「{name}」\u{1e}" +
 "复制地址\u{1e}" +
 "复制名称\u{1e}" +
@@ -36369,6 +36439,7 @@ let zh_tw_packed : String =
 "複製網址\u{1e}" +
 "從左側開啟桌面、瀏覽器或終端機，或點選使用中的工作階段\u{1e}" +
 "全視窗展開\u{1e}" +
+"遠端 · {count}\u{1e}" +
 "新增到此資料夾\u{1e}" +
 "{station} 的桌面\u{1e}" +
 "{station} 的終端\u{1e}" +
@@ -36433,8 +36504,14 @@ let zh_tw_packed : String =
 "在檔案中開啟此目錄\u{1e}" +
 "在遠端瀏覽器中開啟\u{1e}" +
 "終端機\u{1e}" +
-"執行中\u{1e}" +
+"已開啟\u{1e}" +
+"已開啟 ({count})\u{1e}" +
 "將網址傳回對話\u{1e}" +
+"查看全部\u{1e}" +
+"收起\u{1e}" +
+"已開啟 {count} 個遠端\u{1e}" +
+"遠端 · {name}\u{1e}" +
+"遠端等待登入 · {name}\u{1e}" +
 "切換遠端工作階段\u{1e}" +
 "查看 / 接管 Agent 畫面\u{1e}" +
 "遠端\u{1e}" +
@@ -36442,6 +36519,13 @@ let zh_tw_packed : String =
 "觸控板\u{1e}" +
 "網址已複製\u{1e}" +
 "已填入對話輸入框\u{1e}" +
+"正在同步狀態\u{1e}" +
+"無存取權限\u{1e}" +
+"未安裝或未啟用瀏覽器\u{1e}" +
+"僅可查看，無控制權限\u{1e}" +
+"無本機桌面\u{1e}" +
+"未開放遠端終端機\u{1e}" +
+"這台機器需要更新\u{1e}" +
 "已複製「{name}」\u{1e}" +
 "複製位址\u{1e}" +
 "複製名稱\u{1e}" +

@@ -37,7 +37,10 @@ fn fixture_terminals(station : String, mode : String) -> codec::Json {
   // (远程 at real size: the eighteen besides studio-east-0 and office-north-1, each its own: settings' remote20_fixture)
   if settings::remote20_mode(mode) {
     match settings::remote20_terminals(station) {
-      Some((open, cwd, mine)) => {
+      Some((open, cwd0, mine0)) => {
+        // (much open: one of the person's own where it has none)
+        let many = settings::remote20_many_cwd(mode, station)
+        let (cwd, mine) = if cwd0 == "" && many != "" { (many, true) } else { (cwd0, mine0) }
         let own : Array[codec::Json] = if cwd != "" {
           let t = item("term-" + cwd, if mine { "我" } else { "林" }, cwd, "", [])
           match t {

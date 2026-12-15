@@ -934,6 +934,9 @@ test "window_keys_faults: the new 远程 (实验性功能 remoteWorkspace on: it
       sfbase::go_back() |> ignore
     }
     t.run_for(ui::move_most_ms)
+    // (与我有关 again: 全部's cards of every view take the window over the machines' lines)
+    sfbase::remote_show_all("ws1", false)
+    t.run_for(ui::move_most_ms)
     // Willow's card's 终端 (remote screens intentionally catch Ctrl+T after #8708 once focused)
     // (its words on a wide page; its mark alone, said with its machine's name, where the page is narrower)
     match t.query(.Button, label="Willow 终端") {

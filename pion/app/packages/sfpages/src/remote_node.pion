@@ -75,6 +75,20 @@ fn remote_online_stations(src : sfbase::Source, ws : String) -> Array[(String, S
 }
 
 ///|
+/// Station `address`'s own mark in workspace `ws` (its `emoji` and `icon`, as the stations' list says them; "" where
+/// it has none, sfbase::station_mark_at_node's monitor or server then). Followed.
+fn remote_station_marks(src : sfbase::Source, ws : String, address : String) -> (String, String) {
+  match sfbase::station_rows(src, ws).value {
+    Some(codec::Json::Array(rows)) =>
+    match collections::arr_find_first(rows, fn(r) { settings::text(Some(r), "station") == address }) {
+      Some(r) => (settings::text(Some(r), "emoji"), settings::text(Some(r), "icon"))
+      Option::None => ("", "")
+    }
+    _ => ("", "")
+  }
+}
+
+///|
 /// Whether `r`'s backing station topic (`terminals` or `screens`) is fresh and confirmed by the station
 /// and still lists `r.id` as a real (non-ended / non-optimistic) target.
 fn remote_row_confirmed(src : sfbase::Source, r : RemoteRow) -> Bool {
@@ -108,6 +122,7 @@ struct RemoteRow {
   cwd : String
   watch : Bool
   last : Bool
+  peek : Bool
 }
 
 ///|
@@ -165,6 +180,7 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
       cwd: "",
       watch: false,
       last: false,
+      peek: settings::flag(sv, "peek"),
     })
   }
   for sc in screens {
@@ -212,6 +228,7 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
       cwd: "",
       watch: false,
       last: false,
+      peek: settings::flag(sv, "peek"),
     })
   }
   if asks_t {
@@ -260,6 +277,7 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
         cwd: cwd,
         watch: watch,
         last: false,
+        peek: false,
       })
     }
   }
@@ -446,6 +464,53 @@ fn remote_can_browse(src : sfbase::Source, address : String) -> Bool {
 }
 
 ///|
+/// Why a topic of station `address` (`t`: its `screens` or `terminals`) gives nothing to open, where it says: no access,
+/// the station too old (its own words where it has them), not known yet; "" where it says none of these.
+fn remote_topic_why(t : sfbase::TopicState) -> String {
+  if settings::flag(t.value, "denied") {
+    sf::t("web-pages.remote.why.noAccess")
+  } else if settings::flag(t.value, "outdated") {
+    let note = settings::text(t.value, "note")
+    if note != "" { note } else { sf::t("web-pages.remote.why.outdated") }
+  } else if !t.is_confirmed_known() {
+    sf::t("web-pages.remote.why.loading")
+  } else {
+    ""
+  }
+}
+
+///|
+/// Why station `address` has no 桌面 to open here (remote_station_desktop's none), in words. Followed.
+fn remote_desktop_why(src : sfbase::Source, address : String) -> String {
+  let sr = src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) })).get()
+  let why = remote_topic_why(sr)
+  if why != "" { why } else { sf::t("web-pages.remote.why.noDesktop") }
+}
+
+///|
+/// Why station `address` has no 终端 to open here (remote_can_term's false), in words. Followed.
+fn remote_term_why(src : sfbase::Source, address : String) -> String {
+  guard (src.asks_terminals)() else { return sf::t("web-pages.remote.why.noTerminal") }
+  let tr = src.topic("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) })).get()
+  let why = remote_topic_why(tr)
+  if why != "" { why } else { sf::t("web-pages.remote.why.noTerminal") }
+}
+
+///|
+/// Why station `address`'s browser cannot be reached from here (remote_can_browse's false), in words. Followed.
+fn remote_browse_why(src : sfbase::Source, address : String) -> String {
+  let sr = src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) })).get()
+  let why = remote_topic_why(sr)
+  if why != "" {
+    why
+  } else if settings::flag(sr.value, "browser") && !settings::flag(sr.value, "control") {
+    sf::t("web-pages.remote.why.noControl")
+  } else {
+    sf::t("web-pages.remote.why.noBrowser")
+  }
+}
+
+///|
 /// A new view of station `address`'s browser: a new tab of its own where it lets this person drive it, else (its tabs
 /// only to look at) the one last seen or its last: its page, where the frame has it.
 fn remote_new_browser_view(src : sfbase::Source, address : String) -> Unit {
@@ -525,6 +590,7 @@ fn remote_active_rows(src : sfbase::Source, name_of? : (String) -> String) -> Ar
       cwd: "",
       watch: false,
       last: false,
+      peek: false,
     })
   }
   for w in sfbase::open_remote_windows() {
