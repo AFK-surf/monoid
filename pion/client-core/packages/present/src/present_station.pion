@@ -246,7 +246,7 @@ fn present_overview_inner(value : base_codec::Json, c : PresentClock, station : 
         let out : Array[base_codec::Json] = []
         for i in 0..<rs.length() {
           match cj_num(rs[i], "at") {
-            Some(at) => out.push(cj_with(rs[i], "stamp", present_stamp(at, c)))
+            Some(at) => out.push(cj_with(rs[i], "stamp", if fit_only { present_stamp_unsaid(at, c) } else { present_stamp(at, c) }))
             None => out.push(rs[i])
           }
         }
@@ -341,13 +341,13 @@ pub fn overview_shown(value : base_codec::Json, c : PresentClock, station : Stri
 }
 
 /// Fast, zero-conformed-clone shape-fit check equivalent to `cj_is_obj(overview_shown(value, c, station))`:
-/// skips model-catalog decoration (`makers`/`names`/`series`), skips profile sorting, and validates `SH_Overview`
-/// directly via `conforms_shape`.
+/// skips model-catalog decoration (`makers`/`names`/`series`), skips profile sorting, says no stamp's words
+/// (`present_times_fit`), and validates `SH_Overview` directly via `conforms_shape`.
 pub fn overview_fits(value : base_codec::Json, c : PresentClock, station : String) -> Bool {
   if !cj_is_obj(value) {
     return false
   }
-  conforms_shape("Overview", present_times(present_overview_inner(value, c, Some(station), true), c))
+  conforms_shape("Overview", present_times_fit(present_overview_inner(value, c, Some(station), true), c))
 }
 
 // ── a station's page ──

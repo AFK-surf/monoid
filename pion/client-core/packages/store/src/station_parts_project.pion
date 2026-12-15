@@ -53,7 +53,7 @@ fn part_connection(c : base_codec::Json) -> base_codec::Json {
   ])
 }
 
-fn part_connects(v : base_codec::Json) -> base_codec::Json {
+fn part_platforms(v : base_codec::Json) -> Array[base_codec::Json] {
   let platforms = [base_codec::json_str("slack")]
   if part_get(v, "feishuRegistrations") is base_codec::Json::Arr(_) { platforms.push(base_codec::json_str("feishu")) }
   if part_get(v, "weixin") is base_codec::Json::Bool(true) || part_get(v, "weixinRegistrations") is base_codec::Json::Arr(_) {
@@ -62,6 +62,10 @@ fn part_connects(v : base_codec::Json) -> base_codec::Json {
   if part_get(v, "telegram") is base_codec::Json::Bool(true) { platforms.push(base_codec::json_str("telegram")) }
   if part_get(v, "comma") is base_codec::Json::Bool(true) { platforms.push(base_codec::json_str("comma")) }
   if part_get(v, "group") is base_codec::Json::Bool(true) { platforms.push(base_codec::json_str("group")) }
+  platforms
+}
+
+fn part_connects(v : base_codec::Json) -> base_codec::Json {
   base_codec::json_obj([
     ("connects", base_codec::json_arr(part_array(part_get(v, "connects")))),
     ("slackApps", base_codec::json_arr(part_array(part_get(v, "slackApps")))),
@@ -69,8 +73,45 @@ fn part_connects(v : base_codec::Json) -> base_codec::Json {
     ("connectRuntimeChange", base_codec::json_bool(part_get(v, "connectRuntimeChange") is base_codec::Json::Bool(true))),
     ("directory", base_codec::json_arr(part_array(part_get(v, "connectDirectory")))),
     ("telegramPairings", base_codec::json_arr(part_array(part_get(v, "telegramPairings")))),
-    ("platforms", base_codec::json_arr(platforms)),
+    ("platforms", base_codec::json_arr(part_platforms(v))),
   ])
+}
+
+/// `json_stringify(part_connects(v))`, byte for byte, its lists (`json_arr(part_array(..))` of a field: the field's own
+/// text where it is a list, its first as `json_get` reads it) taken of the texts `v` was written of (`t`: `texts_of`).
+fn part_connects_text(v : base_codec::Json, t : OverviewTexts) -> String {
+  let list = fn(key : String) -> String {
+    for f in t.fields {
+      if f.key == key {
+        return if f.value is base_codec::Json::Arr(_) { f.text } else { "[]" }
+      }
+    }
+    "[]"
+  }
+  let bool_text = fn(b : Bool) -> String { if b { "true" } else { "false" } }
+  let picked : Array[(String, String)] = [
+    ("connects", list("connects")),
+    ("slackApps", list("slackApps")),
+    ("profiled", bool_text(part_array(part_get(v, "profiles")).length() > 0)),
+    ("connectRuntimeChange", bool_text(part_get(v, "connectRuntimeChange") is base_codec::Json::Bool(true))),
+    ("directory", list("connectDirectory")),
+    ("telegramPairings", list("telegramPairings")),
+    ("platforms", base_codec::json_stringify(base_codec::json_arr(part_platforms(v)))),
+  ]
+  let mut size = 2
+  for x in picked { size += x.0.length() + x.1.length() + 4 }
+  let sb = StringBuilder::with_capacity(size)
+  sb.write_byte(123 as Byte) // '{'
+  for i in 0..<picked.length() {
+    if i > 0 { sb.write_byte(44 as Byte) } // ','
+    sb.write_byte(34 as Byte) // '"' (each key plain: its text is itself quoted)
+    sb.write_string(picked[i].0)
+    sb.write_byte(34 as Byte)
+    sb.write_byte(58 as Byte) // ':'
+    sb.write_string(picked[i].1)
+  }
+  sb.write_byte(125 as Byte) // '}'
+  sb.to_string()
 }
 
 // Whether the accounts page would ask to sign `p` in on its station (pion/app sfpages accounts.pion `profile_keys`), as
@@ -292,11 +333,13 @@ fn texts_profiles(t : OverviewTexts) -> Option[Array[OverviewProfileText]] {
   None
 }
 
-// `json_stringify(project_part(column, value))`, byte for byte, joined of the texts already made where the column
-// takes fields (or profiles) whole; `None` where it is made of `value` (a projection that reshapes what it takes).
-fn part_text(column : String, t : OverviewTexts) -> Option[String] {
+// `json_stringify(project_part(column, value))`, byte for byte, joined of the texts already made (`t`, of `value`)
+// where the column takes fields (or profiles, or lists) whole; `None` where it is made of `value` (a projection that
+// reshapes what it takes).
+fn part_text(column : String, value : base_codec::Json, t : OverviewTexts) -> Option[String] {
   let picked : Array[(String, String)] = []
   match column {
+    "connects" => return Some(part_connects_text(value, t))
     "profiles" => {
       let items = match texts_profiles(t) { Some(items) => items; None => return None }
       for p in items {
@@ -386,7 +429,7 @@ fn write_parts(
         _ => ()
       }
     }
-    let made = match texts { Some(t) => part_text(col, t); None => None }
+    let made = match texts { Some(t) => part_text(col, value, t); None => None }
     args.push(match made {
       Some(text) => sql::SqlParam::Text(text)
       None =>

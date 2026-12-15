@@ -1008,13 +1008,6 @@ fn read_overview_fit_prior(db : sql::Sql, station : String, cached : Option[Bool
   }
 }
 
-/// Non-`Overview` top-level metadata keys that `present_overview` ignores and `as_shaped("Overview")`
-/// immediately discards (skipping them avoids `present_times` cloning ~35 KB of catalog data).
-let NON_OVERVIEW_FIT_FIELDS : Array[String] = [
-  "modelMakers", "contextCaps", "apiProviders", "connectDirectory", "profileModelDelta",
-  "accountSubsets", "modelSpeeds", "claudeTui", "sessionRuntimeChange", "connectRuntimeChange",
-]
-
 /// The profile revision was read back in this burst. Discard these rows on rollback.
 fn StationEvents::rewrite_profile_rows(self : StationEvents, db : sql::Sql, value : base_codec::Json, key : String, revision : Option[Int64]) -> sql::SqlResult[Unit] {
   let parts = key.split("/")
@@ -1044,8 +1037,12 @@ let PATCH_SKIP_OPT_OBJ_FIT_FIELDS : Array[String] = [
   "archiving", "permissions", "elevation", "screenService", "copies", "move", "drive", "search", "network", "context", "diagnostics", "disk", "mesh", "autoChats",
 ]
 
-/// Strip non-`Overview` metadata keys and (when `prior_fit == true`) already-validated unchanged
-/// `profiles` / `machineLogins` and untouched patch fields before `present::overview_fits`.
+/// Strip the keys `Overview` does not say and (when `prior_fit == true`) already-validated unchanged
+/// `profiles` / `machineLogins` and untouched patch fields before `present::overview_fits`. A key `Overview` does not
+/// say counts for nothing in it: `conforms_shape` passes it by, `present_overview` reads only keys it says, and what
+/// `present_times` puts in an object of keys it does not say (`time`, `reauthText`, `creditsText`, `resets`, a
+/// `windows` and `scoped` made one) are keys it does not say either (the catalogs, `connectDirectory`, ...: ~35 KB
+/// a station's overview carries, walked for nothing).
 fn overview_for_fit_check(
   value : base_codec::Json,
   prior_fit : Bool,
@@ -1076,10 +1073,11 @@ fn overview_for_fit_check(
       } else {
         None
       }
+      let said = present::shape_field_names("Overview")
       let out : Array[(String, base_codec::Json)] = []
       for pair in fields {
         let k = pair.0
-        if NON_OVERVIEW_FIT_FIELDS.contains(k) {
+        if !said.contains(k) {
           continue
         }
         if k == "profiles" {
