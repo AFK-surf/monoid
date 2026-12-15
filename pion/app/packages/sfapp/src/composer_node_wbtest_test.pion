@@ -24,7 +24,7 @@ fn composed_field_made(t : ui::Tester) -> Bool {
 }
 
 ///|
-test "made as nodes: words typed go with send, by the chat's thread, the field emptied; on a touch screen Enter is a new line" {
+test "made as nodes: words typed go with send, by the chat's session, the field emptied; on a touch screen Enter is a new line" {
   let calls : Array[Made] = []
   let t = fake_core(calls)
   if !(composed_field_made(t)) { panic("assertion failed at composer_node_wbtest.mbt:16: expected true") }
@@ -44,7 +44,7 @@ test "made as nodes: words typed go with send, by the chat's thread, the field e
   let p = Some(sent[0].params)
   if !(settings::text(p, "text") == "第一行\n第二行") { panic("assert_eq failed at composer_node_wbtest.mbt:31") }
   if !(settings::text(p, "station") == "ws1/st1") { panic("assert_eq failed at composer_node_wbtest.mbt:32") }
-  if !(match settings::field(p, "thread") { Some(codec::Json::Number(n, _)) if n == 7.0 => true, _ => false }) { panic("assertion failed at composer_node_wbtest.mbt:33: expected true") }
+  if settings::text(p, "session") != "s-c1" || settings::field(p, "thread") is Some(_) { panic("send must use the chat session") }
   let (_, after, _, _) = t.ime()
   if !(after == "") { panic("assert_eq failed at composer_node_wbtest.mbt:35") }
   let taken = named(calls, "composer.take")
@@ -497,4 +497,24 @@ test "made as nodes: chat.send failing with auth_stale restores draft (even when
   let sends = named(calls, "chat.send")
   if !(sends.length() == 3) { panic("assert_eq failed at composer_node_wbtest.mbt:493") }
   if !(settings::text(Some(sends[2].params), "text") == "第一行") { panic("assert_eq failed at composer_node_wbtest.mbt:494") }
+}
+
+///|
+test "send after handover: a new thread in the open page must not be paired with the old station" {
+  let calls : Array[Made] = []
+  let t = fake_core(calls, over=fn(name, topic) {
+    guard name == "chat" && topic.value is Some(codec::Json::Object(raw)) else { return topic }
+    let chat = raw.copy()
+    chat.set("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(25.0, None))])))
+    sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(chat)) }
+  })
+  t.tap_text("发消息")
+  t.type_text("after move")
+  tap_send(t)
+  let sends = named(calls, "chat.send")
+  if sends.length() != 1 { panic("expected one send") }
+  let p = Some(sends[0].params)
+  if settings::text(p, "station") != "ws1/st1" || settings::text(p, "session") != "s-c1" || settings::field(p, "thread") is Some(_) {
+    panic("send must use the original station and session together")
+  }
 }

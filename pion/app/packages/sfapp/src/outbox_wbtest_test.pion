@@ -9,7 +9,7 @@ import "utf16"
 
 // What was sent from here and is not in the chat yet (sfpages' chat_rows.mbt outbox_row, outbox_unsent): 正在发送 a
 // while after it went (or what it waits on), its time once the station has it, and what did not go: 未发送 with 重试 (or,
-// refused as it is, 编辑: its words back in the composer) and 删除, each asking the core by the chat's thread; what is
+// refused as it is, 编辑: its words back in the composer) and 删除, each asking the core by the chat's session; what is
 // held till its station is reached (连上后发出) taken back the same way, 编辑 or 删除 beside it.
 
 ///|
@@ -73,22 +73,23 @@ fn unsent_press(t : ui::Tester, label : String) -> Unit {
 }
 
 ///|
-test "what did not go says 未发送 under it; 重试 asks the core to send it again, 删除 to drop it, each by the chat's thread" {
+test "what did not go says 未发送 under it; 重试 asks the core to send it again, 删除 to drop it, each by the chat's session" {
   let calls : Array[Made] = []
   let t = outbox_chat(calls, outgoing("failed", error="连不上 Willow"))
   t.run_for(ui::move_most_ms)
   if !(t.find("这条还在路上") is Some(_)) { panic("assertion failed at outbox_wbtest.mbt:77: expected true") }
   if !(t.find("未发送") is Some(_)) { panic("assertion failed at outbox_wbtest.mbt:78: expected true") }
-  if !(t.find("编辑") is Option::None) { panic("assertion failed at outbox_wbtest.mbt:79: expected true") }
+  if !(t.find("编辑") is Some(_)) { panic("a failed message can also be edited") }
   unsent_press(t, "重试")
   let made = named(calls, "chat.retry")
   if !(made.length() == 1) { panic("assert_eq failed at outbox_wbtest.mbt:82") }
   if !(settings::text(Some(made[0].params), "id") == "o-1") { panic("assert_eq failed at outbox_wbtest.mbt:83") }
   if !(settings::text(Some(made[0].params), "station") == "ws1/st1") { panic("assert_eq failed at outbox_wbtest.mbt:84") }
-  if !(settings::number(Some(made[0].params), "thread") == 7.0) { panic("assert_eq failed at outbox_wbtest.mbt:85") }
+  if settings::text(Some(made[0].params), "session") != "s-c1" || settings::field(Some(made[0].params), "thread") is Some(_) { panic("retry must use the chat session") }
   unsent_press(t, "删除")
   let made = named(calls, "chat.discard")
   if !(made.length() == 1) { panic("assert_eq failed at outbox_wbtest.mbt:88") }
+  if settings::text(Some(made[0].params), "session") != "s-c1" || settings::field(Some(made[0].params), "thread") is Some(_) { panic("discard must use the chat session") }
   if !(settings::text(Some(made[0].params), "id") == "o-1") { panic("assert_eq failed at outbox_wbtest.mbt:89") }
 }
 

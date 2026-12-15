@@ -3422,7 +3422,7 @@ pub fn send_in_chat_node(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::
   // (emptied in the change its sent key comes in, as the old composer's take was asked in the build that sent it: its
   // foot giving back its room as that key comes, in the one way of its column; what the core answers a change of its
   // own)
-  sent_from_node(src, r, v, w, rk, row, box_key)
+  sent_from_node(src, r, w, rk, row, box_key)
   signals::end_batch()
 }
 
@@ -3526,7 +3526,7 @@ pub fn composer_sent_from_node(src : sfbase::Source, w : sfbase::Writing, box_ke
 ///|
 /// Draft `w` sent into chat `r` as row `row` of `rk` from a composer made as nodes (send_in_chat_node's): its ground held
 /// at the shape it had, then taken and sent as any composer's is (chat_draft_take).
-fn sent_from_node(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView, w : sfbase::Writing, rk : String, row : String, box_key : String) -> Unit {
+fn sent_from_node(src : sfbase::Source, r : sfbase::ChatRef, w : sfbase::Writing, rk : String, row : String, box_key : String) -> Unit {
   // (words sent before these still in the field they set out from: landed in their row first, these flying over none)
   sent_in_field_land(r.station + "\u{1}" + r.session)
   // (emptied as it is taken: laid out at its one line at once, its room under the list's last row with it (the sent
@@ -3539,7 +3539,7 @@ fn sent_from_node(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVie
       Option::None => ()
     }
   }
-  sent_into_chat(src, r, v, w, rk, row)
+  sent_into_chat(src, r, w, rk, row)
 }
 
 ///|

@@ -452,3 +452,63 @@ test "chat move in flight: a moving refusal leaves a message already sent or rem
   mif_moving_refusal(true, settled="sent")
   mif_moving_refusal(true, settled="removed")
 }
+
+/// A page still names the old station. The new thread number can also belong to a different chat there.
+/// The destination list has not arrived yet, so the move itself supplies its thread.
+test "send after handover: the open page sends and retries on the destination alone" {
+  let rt = effect::Runtime::new_seeded(12)
+  let src = mif_station(rt, 201)
+  let dest = mif_station(rt, 202)
+  let held = mif_held()
+  let core = mif_core(rt, "mif-after", [
+    ("ws/s1", mif_transport(src, mif_held(), false, false, []), src),
+    ("ws/s2", mif_transport(dest, held, true, false, []), dest),
+  ])
+  core.start()
+  chaos_pages_pump(core, rt, 500)
+  let _ = chaos_persist(src, 42, "unrelated")
+  mif_hand_over(src, 7, dest, 42, MIF_S1_TO_S2)
+  chaos_pages_pump(core, rt, 500)
+  let sent = cw_now(core, 1, "chat.send", "{\"station\":\"ws/s1\",\"session\":\"chat\",\"text\":\"after move\"}")
+  chaos_pages_pump(core, rt, 200)
+  if held.posts.length() != 1 || mif_landed(src, 42) != "unrelated" || mif_landed(src, 7) != "" {
+    panic("expected only a destination POST: " + sent + " " + mif_outbox(core))
+  }
+  let (ck, answer) = held.posts[0]
+  let id = core.local_outbox.queued_messages.values()[0].id
+  answer(effect::Exit::Succeeded(HttpReply::{ status: 409, headers: [], body: "{\"error\":\"moving\",\"errorCode\":{\"key\":\"station.refused.chat.moving\"}}".to_bytes() }))
+  chaos_pages_pump(core, rt, 500)
+  match store::get_outbox(core.db, "ws/s2", 42) {
+    sql::SqlResult::Ok(Some(row)) if row.json.contains(id) && row.json.contains("\"state\":\"failed\"") => ()
+    _ => panic("the destination must keep the failure across a reopen")
+  }
+  let saved = core.local_outbox.queued_messages.values()[0]
+  if saved.station != "ws/s2" || saved.thread != 42 || saved.state != "failed" || saved.text != "after move" {
+    panic("failure missing from the current chat: " + mif_outbox(core))
+  }
+  let retry = cw_now(core, 2, "chat.retry", "{\"station\":\"ws/s1\",\"session\":\"chat\",\"id\":\"" + id + "\"}")
+  chaos_pages_pump(core, rt, 500)
+  if held.posts.length() != 2 || held.posts[1].0 != ck || mif_landed(src, 42) != "unrelated" {
+    panic("retry must use the same message and destination: " + retry)
+  }
+  core.stop()
+}
+
+test "send after handover: an unknown destination thread leaves the draft with the caller" {
+  let rt = effect::Runtime::new_seeded(13)
+  let src = mif_station(rt, 203)
+  let dest = mif_station(rt, 204)
+  let core = mif_core(rt, "mif-unbound", [
+    ("ws/s1", chaos_pages_transport(src), src),
+    ("ws/s2", chaos_pages_transport(dest), dest),
+  ])
+  core.start()
+  chaos_pages_pump(core, rt, 500)
+  mif_hand_over(src, 7, dest, 42, "{\"session\":\"chat\",\"station\":\"s2\",\"thread\":7}")
+  chaos_pages_pump(core, rt, 500)
+  let sent = cw_now(core, 1, "chat.send", "{\"station\":\"ws/s1\",\"session\":\"chat\",\"text\":\"after move\"}")
+  if !sent.contains("invalid_params") || core.local_outbox.total_outbox_count() != 0 || core.local_outbox.first_sends.get(first_sends_key("ws/s2", "chat")).is_some() {
+    panic("a moved chat must not become a new chat: " + sent)
+  }
+  core.stop()
+}

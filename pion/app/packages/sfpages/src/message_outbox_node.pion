@@ -226,10 +226,8 @@ fn outbox_node_call(v : view::View, src : sfbase::Source, here : MessageNodeHere
     sent_outbox_discarded(here.station + "\u{1}" + here.session, id)
   }
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("id", codec::Json::String(id))])
-  match (here.view)().thread {
-    Some(th) => p.set("thread", codec::Json::Number(th, Option::None))
-    None => p.set("session", codec::Json::String(here.session))
-  }
+  // Use the same selector as chat.send even if the view has followed a move.
+  p.set("session", codec::Json::String(here.session))
   // (the verb alone: act says it as 无法{what}：{error})
   let what = if call == "chat.retry" {
     sf::t("android-chat.chat.retry.verb")
