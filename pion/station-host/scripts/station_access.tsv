@@ -513,6 +513,7 @@ spawn	host_main/src/main.pion	serve_doors	tracker.enter,host_sessions::run	resid
 spawn	host_main/src/main.pion	serve_doors	tracker.enter,host_sessions::run_host_load	resident	1
 spawn	host_main/src/main.pion	serve_doors	tracker.enter,host_sessions::run_remote_runs_backfill	startup	1
 spawn	host_main/src/main.pion	serve_doors	tracker.enter,host_sessions::run_session_counts_worker	resident	1
+spawn	host_main/src/main.pion	serve_doors	tracker.enter,host_sessions::run_wal_checkpoint_worker	resident	1
 spawn	host_main/src/main.pion	serve_doors	tracker.enter,host_upkeep::follow_egress	resident	1
 spawn	host_main/src/main.pion	serve_doors	tracker.enter,host_upkeep::run_cloud_back	resident	1
 spawn	host_main/src/main.pion	serve_doors	tracker.enter,host_upkeep::run_cloud_deletes	resident	1

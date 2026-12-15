@@ -17,6 +17,16 @@ pub let KEPT_MOST : Int = 256
 /// lines) = 12: 12 x 16 MiB = 192 MiB. Either is far under the 20 GiB a station's memory may reach.
 pub let READ_CONN_PRAGMAS : String = "PRAGMA cache_size = -16384; PRAGMA temp_store = MEMORY;"
 
+/// What the station's one resident writer (the sessions actor's connection) runs as it opens, as store.ts `open` does:
+/// a page cache of 32 MiB (`CACHE_KIB`), temporary b-trees in memory, the log written into the database by that
+/// connection only past 10,000 pages (`WAL_PAGES`: SQLite's 1,000 held one commit 6 s on a station, the checkpoint
+/// worker writing it off that thread every 30 s), and the log's file cut back to 64 MiB once written (`WAL_KEEP_BYTES`).
+pub let WRITER_CONN_PRAGMAS : String = "PRAGMA cache_size = -32768; PRAGMA temp_store = MEMORY; PRAGMA wal_autocheckpoint = 10000; PRAGMA journal_size_limit = 67108864;"
+
+/// What any other connection that writes runs as it opens (`WRITER_CONN_PRAGMAS` without the cache): a commit of its
+/// own never writes the log into the database before the resident writer would.
+pub let WRITER_WAL_PRAGMAS : String = "PRAGMA wal_autocheckpoint = 10000; PRAGMA journal_size_limit = 67108864;"
+
 pub fn safe_most() -> Int64 {
   // 2^53 - 1 = 9007199254740991
   (1.to_int64() << 53.to_int64()) - 1.to_int64()
@@ -665,6 +675,13 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
       Err(e)
     }
   }
+}
+
+/// The log written into the database as far as no reader's snapshot holds it, waiting for no one
+/// (`SQLITE_CHECKPOINT_PASSIVE`): `(rc, log_frames, checkpointed_frames)` as `sqlite3_wal_checkpoint_v2` says them.
+pub fn Db::wal_checkpoint_passive(self : Db) -> (Int, Int, Int) {
+  let res = self.raw.wal_checkpoint(sqlite_ffi::CKPT_PASSIVE)
+  (res.rc, res.log_frames, res.checkpointed_frames)
 }
 
 /// Open an existing SQLite database (no OPEN_CREATE; missing file returns raw SQLite errstr).

@@ -473,7 +473,7 @@ fn UsageCounter::sweep_once(
 
 fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : Int64, stop : host_runtime::CancelToken) -> Unit {
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
-    Ok(d) => d
+    Ok(d) => { let _ = d.exec(sql_db::WRITER_WAL_PRAGMAS); d }
     Err(e) => { io_eprintln(w, e.message); self.dead.store(1); wake(); return }
   }
   let client = builders_core::ShellClient::new(routed=Some(fn(op : String, raw : String, payload : Option[Bytes]) -> Result[host_shim::ShellDone, builders_core::ShellError] {
