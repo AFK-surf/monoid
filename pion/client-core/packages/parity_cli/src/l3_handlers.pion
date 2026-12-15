@@ -1,6 +1,5 @@
 // The `ClientCore` session every stateful op drives (`ParityCoreSession`, on `ParitySimDb` or a real SQLite file) and
-// its `core.*` ops: a wire message answered (`core.wire`), a topic made again (`core.refreshTopic`) and the core
-// started again over the same database (`core.reopen`).
+// its wire and topic operations.
 
 import "base_codec"
 import "effect"
@@ -19,10 +18,6 @@ pub struct ParityCoreSession {
   /// A fixture station gone (`budget.stationDown`): its requests fail and its streams end, by station.
   fixture_down : Map[String, Array[Bool]]
   fixture_ends : Map[String, Array[(effect::Exit[Unit]) -> Unit]]
-  /// Each station's streams kept open (its drive's watches), by path: what each is told more of.
-  fixture_streams : Map[String, Map[String, (Bytes) -> Unit]]
-  /// Each fixture station's mesh readings by time (`budget.stationReplies` `netReadings`, `budget.netReading` one more).
-  fixture_net : Map[String, Array[base_codec::Json]]
   /// Started as the runtime starts it (`budget.open` `live`): each frame's events drained and told as its drain does.
   mut live : Bool
   /// Optional in-process SQLite connection when `budget.open` is given `dbPath`.
@@ -40,7 +35,7 @@ pub fn ParityCoreSession::new(workspace : String, station : String, start : Opti
     sql::SqlResult::Err(_) => panic("failed to open ParitySimDb")
   }
   let core = sync::ClientCore::new(workspace, station, rt, db, make_noop_transport(), fn() -> Unit {})
-  ParityCoreSession::{ rt: rt, sim: sim, db: db, core: core, fixture_replies: Map::new(), fixture_unanswered: Map::new(), fixture_down: Map::new(), fixture_ends: Map::new(), fixture_streams: Map::new(), fixture_net: Map::new(), live: false, direct_sql: None }
+  ParityCoreSession::{ rt: rt, sim: sim, db: db, core: core, fixture_replies: Map::new(), fixture_unanswered: Map::new(), fixture_down: Map::new(), fixture_ends: Map::new(), live: false, direct_sql: None }
 }
 
 fn j_s(j : base_codec::Json, k : String) -> String {
@@ -92,33 +87,11 @@ fn j_oi64(j : base_codec::Json, k : String) -> Option[Int64] {
   }
 }
 
-fn j_arr_l3(j : base_codec::Json, k : String) -> Array[base_codec::Json] {
-  match base_codec::json_get(j, k) {
-    Some(base_codec::Json::Arr(a)) => a
-    _ => []
-  }
-}
-
 pub fn handle_l3_op(
   op : String,
   args : base_codec::Json,
   sess : ParityCoreSession,
 ) -> Option[String] {
-  if op == "core.reopen" {
-    let ws = match j_os(args, "workspace") { Some(s) => s; None => sess.core.workspace }
-    let st = match j_os(args, "station") { Some(s) => s; None => sess.core.station }
-    sess.core.stop()
-    let tr = sync::StationTransport::{
-      request_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
-        k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
-      },
-      stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-        k(effect::Exit::Succeeded(()))
-      },
-    }
-    sess.core = sync::ClientCore::new(ws, st, sess.rt, sess.db, tr, fn() -> Unit {})
-    return Some(ok_resp(base_codec::json_obj([("conn", base_codec::json_int64(sess.core.auth.conn_seq()))])))
-  }
   if op == "core.wire" {
     let raw_str = match base_codec::json_get(args, "rawText") {
       Some(base_codec::Json::Str(s)) => s
