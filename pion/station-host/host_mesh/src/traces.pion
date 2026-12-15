@@ -642,15 +642,47 @@ fn sync_trace_attrs(fields : base_codec::Json, failed : Bool) -> Array[(String, 
   attrs
 }
 
-/// #remote's terminal tasks and directory syncs have separate attribute and sampling policies.
+// `replica.level` (copies.ts `#level`, `#levelS3`), in the order the copies said them: only these enums, flags and
+// counts, each once, never a peer, workspace, bucket or error's words.
+fn replica_level_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)] {
+  let attrs : Array[(String, TraceAttr)] = []
+  let pairs = match fields {
+    Obj(kvs) => kvs
+    _ => return attrs
+  }
+  let seen : Array[String] = []
+  for kv in pairs {
+    let key = kv.0
+    if seen.contains(key) { continue }
+    let attr : Option[TraceAttr] = match (key, kv.1) {
+      ("stillfail.target_kind", Str(v)) if v == "station" || v == "s3" => Some(StrAttr(v))
+      ("stillfail.reason", Str(v)) if ["offline", "old", "error", "stale_export"].contains(v) => Some(StrAttr(v))
+      ("error.type", Str(v)) if ["enoent", "network", "old", "other"].contains(v) => Some(StrAttr(v))
+      ("stillfail.not_lan", Bool(b)) => Some(BoolAttr(b))
+      ("stillfail.answers", Bool(b)) => Some(BoolAttr(b))
+      ("stillfail.refused_copies", Bool(b)) => Some(BoolAttr(b))
+      ("stillfail.missing", Num(n, _)) if n >= 0.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n => Some(IntAttr(n.to_int64()))
+      _ => None
+    }
+    match attr {
+      Some(x) => { seen.push(key); attrs.push((key, x)) }
+      None => ()
+    }
+  }
+  attrs
+}
+
+/// #remote's terminal tasks and directory syncs, and the copies' `replica.level`, have separate attribute and
+/// sampling policies.
 pub fn record_trace_payload(traces : Option[Traces], payload : base_codec::Json) -> Unit {
   let tr = match traces {
     Some(t) if t.enabled && !t.closed => t
     _ => return
   }
-  let sync = match base_codec::json_get(payload, "name") {
-    Some(Str("station.task")) => false
-    Some(Str("station.task.sync")) => true
+  let (sync, level) = match base_codec::json_get(payload, "name") {
+    Some(Str("station.task")) => (false, false)
+    Some(Str("station.task.sync")) => (true, false)
+    Some(Str("replica.level")) => (false, true)
     _ => return
   }
   let start_ms = match base_codec::json_get(payload, "startMs") {
@@ -668,6 +700,16 @@ pub fn record_trace_payload(traces : Option[Traces], payload : base_codec::Json)
     tr.record_internal(start_ms * 1000000L, end_ms * 1000000L, "station.task.sync", sync_trace_attrs(fields, failed), failed)
     return
   }
+  let always_keep = base_codec::json_get(payload, "alwaysKeep") is Some(Bool(true))
+  let slow_ms = match base_codec::json_get(payload, "slowMs") {
+    Some(Num(n, _)) if n.is_finite() => n.to_int()
+    _ => -1
+  }
+  if level {
+    let fields = base_codec::json_get(payload, "attributes").unwrap_or(base_codec::json_null())
+    tr.record_internal(start_ms * 1000000L, end_ms * 1000000L, "replica.level", replica_level_attrs(fields), failed, always_keep=always_keep, slow_ms=slow_ms)
+    return
+  }
   let attrs : Array[(String, TraceAttr)] = []
   match base_codec::json_get(payload, "attributes") {
     Some(fields) => {
@@ -683,11 +725,6 @@ pub fn record_trace_payload(traces : Option[Traces], payload : base_codec::Json)
       }
     }
     None => ()
-  }
-  let always_keep = base_codec::json_get(payload, "alwaysKeep") is Some(Bool(true))
-  let slow_ms = match base_codec::json_get(payload, "slowMs") {
-    Some(Num(n, _)) if n.is_finite() => n.to_int()
-    _ => -1
   }
   tr.record_internal(start_ms * 1000000L, end_ms * 1000000L, "station.task", attrs, failed, always_keep=always_keep, slow_ms=slow_ms)
 }

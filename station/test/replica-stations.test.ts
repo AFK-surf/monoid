@@ -2726,8 +2726,65 @@ test("NotLan exclusion skips level warning and ends replica.level span without e
     assert.ok(failedSpan, "real unreachable peer still ends replica.level span with failed=true and error.type=network");
     assert.equal(attrMap(failedSpan.attributes).get("stillfail.target_kind"), "station");
     assert.equal(attrMap(failedSpan.attributes).has("stillfail.not_lan"), false);
+    // (why it failed, as `#failedWhy` found it: not reached, so offline and not answering)
+    assert.deepEqual(failedSpan.attributes, [
+      ["stillfail.target_kind", "station"],
+      ["stillfail.reason", "offline"],
+      ["stillfail.answers", false],
+      ["error.type", "network"],
+    ]);
+    for (const s of levelSpans) {
+      const said = JSON.stringify(s.attributes);
+      for (const secret of [A, B, C, HOME]) assert.ok(!said.includes(secret), `replica.level says no station or workspace: ${said}`);
+    }
   } finally {
     hearLines(null);
+  }
+});
+
+test("replica.level says a slow station answers and one refusing copies refused them, never naming either", async () => {
+  const mesh = new Mesh();
+  const A = id("a");
+  const B = id("b");
+  const C = id("c");
+  mesh.rosters.set(HOME, [A, B, C]);
+  const ended: { name: string; attributes: [string, unknown][]; failed: boolean }[] = [];
+  const fakeTraces = {
+    startRoot: () => ({ id: "span", parent: { trace: "trace", span: "" }, started: 0n, wallNs: 0n }),
+    endInternal: (_span: unknown, name: string, attributes: [string, unknown][], failed: boolean) => {
+      ended.push({ name, attributes, failed });
+    },
+  } as unknown as Traces;
+  const a = mesh.add(A, [HOME], station(), { traces: () => fakeTraces });
+  const b = mesh.add(B, [HOME]);
+  const c = mesh.add(C, [HOME]);
+  mesh.slow.add(B);
+  mesh.through.set(C, async (_ws, request) => {
+    if (request?.method === "replica.put") throw new Refused("this station is not accepting copies (its disk is low)");
+    return across(await c.bus.handle(HOME, A, across(request)));
+  });
+  await a.copies.start();
+  await b.copies.start();
+  await c.copies.start();
+  await mesh.settle();
+  await mesh.clock.move(5_000);
+  await mesh.settle();
+
+  const failed = ended.filter((s) => s.name === "replica.level" && s.failed);
+  const slow = failed.find((s) => new Map(s.attributes).get("stillfail.answers") === true && !new Map(s.attributes).has("stillfail.refused_copies"));
+  assert.ok(slow, "a slow station that answers ends a failed replica.level span");
+  assert.deepEqual(slow.attributes, [
+    ["stillfail.target_kind", "station"],
+    ["stillfail.reason", "error"],
+    ["stillfail.answers", true],
+    ["error.type", "network"],
+  ]);
+  const refused = failed.find((s) => new Map(s.attributes).get("stillfail.refused_copies") === true);
+  assert.ok(refused, "a station refusing copies says so");
+  assert.deepEqual(refused.attributes.map(([k]) => k), ["stillfail.target_kind", "stillfail.reason", "stillfail.answers", "stillfail.refused_copies", "error.type"]);
+  for (const s of ended) {
+    const said = JSON.stringify(s.attributes);
+    for (const secret of [A, B, C, HOME, "disk is low", "timed out"]) assert.ok(!said.includes(secret), `replica.level says no station, workspace or error words: ${said}`);
   }
 });
 

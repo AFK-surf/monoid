@@ -517,6 +517,17 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     let copies = host_upkeep::CopiesHandle::start(w,owners,data,plane,exports)
     // (a lost station's copy brought here: the station started again to take it back, copies_restore.pion)
     let restarts = copies.restarts
+    // (the copies' `replica.level` spans, recorded on the sessions actor's one `Traces`: offered, never waited for)
+    spawn(owners, fn() -> Unit {
+      tracker.enter("copies_traces")
+      while true {
+        match copies.next_trace() {
+          Some(text) => if sessions.try_send(host_sessions::Request::TracePayload(text)) { host_sessions::wake() }
+          None => break
+        }
+      }
+      tracker.leave(w, "copies_traces")
+    })
     spawn(owners, fn() -> Unit { tracker.enter("copies_restarts"); while restarts.recv().is_some() { if !request_launcher_handover(data) { io_eprintln(w, "copies: a copy brought is taken back as this station next starts") } }; tracker.leave(w, "copies_restarts") })
     // (other stations' reads of the drive with its grants, and the copies into it: drive/module.ts)
     let drives = host_connects::DriveService::start(w,owners,drive_state,plane)

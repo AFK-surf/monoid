@@ -40,6 +40,7 @@ import { routes as copiesRoutes } from "../src/api/routes/copies.ts";
 import { takeBack } from "./reference/replica-restore.ts";
 import { InlineRunner } from "./reference/replica-work.ts";
 import { Store } from "../src/store/store.ts";
+import type { Traces } from "../src/mesh/traces.ts";
 import { markRetireOldGensInTx } from "../src/store/cloud-archive.ts";
 import { HOME, attach, chat, dataDir, rowsOf, station } from "./replica-fakes.ts";
 
@@ -520,7 +521,7 @@ class Mesh {
   add(
     id: string,
     workspaces: string[],
-    opts: { made?: { data: string; store: Store }; backup?: NormalizedBackupConfig } = {},
+    opts: { made?: { data: string; store: Store }; backup?: NormalizedBackupConfig; traces?: () => Traces | null } = {},
   ): Node {
     const data = opts.made?.data ?? dataDir(id.slice(0, 4));
     const store = opts.made?.store ?? Store.open(join(data, "stillfail.db"), join(data, "archive"));
@@ -562,6 +563,7 @@ class Mesh {
       changed: () => {},
       restart: async () => null,
       backup: () => node.backup,
+      ...(opts.traces ? { traces: opts.traces } : {}),
     });
     bus.on("replica.", node.copies.answers());
     store.subscribe((c) => node.copies.told(c));
@@ -2044,4 +2046,33 @@ test("an empty station with a saved pin still filters an old Live head on import
     assert.deepEqual(db.prepare("SELECT key FROM sessions ORDER BY key").all().map(r => r.key), ["chat:neighbor", "chat:reborn"]);
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM entries").get()?.n, 2);
   } finally { db.close(); }
+});
+
+test("replica.level of an S3 place says its reason and error type alone, never its bucket, workspace or station", async () => {
+  const s3 = new MockS3Server();
+  await s3.start();
+  const mesh = new Mesh();
+  const id = sid("a");
+  mesh.rosters.set(HOME, [id]);
+  const ended: { name: string; attributes: [string, unknown][]; failed: boolean; opts: unknown }[] = [];
+  const fakeTraces = {
+    startRoot: () => ({ id: "span", parent: { trace: "trace", span: "" }, started: 0n, wallNs: 0n }),
+    endInternal: (_span: unknown, name: string, attributes: [string, unknown][], failed: boolean, opts: unknown) => {
+      ended.push({ name, attributes, failed, opts });
+    },
+  } as unknown as Traces;
+  const target = s3.target();
+  s3.failAll = true;
+  const a = mesh.add(id, [HOME], { made: station(), backup: { mode: "manual", stations: [], acceptOthers: true, s3: [target] }, traces: () => fakeTraces });
+  await a.copies.start();
+  await mesh.settle();
+  await a.copies.levelsSettled();
+  const failed = ended.filter((s) => s.name === "replica.level" && s.failed);
+  assert.ok(failed.length > 0, "a failing S3 place ends a failed replica.level span");
+  assert.deepEqual(failed[0]!.attributes, [["stillfail.target_kind", "s3"], ["stillfail.reason", "error"], ["error.type", "other"]]);
+  assert.deepEqual(failed[0]!.opts, { alwaysKeep: false, slowMs: 500 });
+  for (const s of ended) {
+    const said = JSON.stringify(s.attributes);
+    for (const secret of [id, HOME, target.bucket, target.endpoint, target.name]) assert.ok(!said.includes(secret), `replica.level says nothing of its place: ${said}`);
+  }
 });

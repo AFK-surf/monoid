@@ -1801,7 +1801,10 @@ export class Copies {
           } else {
             const msg = ((e as Error).message ?? "").toLowerCase();
             const errType = msg.includes("enoent") || msg.includes("no such") ? "enoent" : reason === "offline" || answers || msg.includes("network") || msg.includes("timeout") || msg.includes("unreached") || msg.includes("reset") ? "network" : reason === "old" ? "old" : "other";
-            traces.endInternal(span, "replica.level", [["stillfail.target_kind", "station"], ["error.type", errType]], true, { alwaysKeep: false, slowMs: 500 });
+            const attrs: [string, string | number | boolean][] = [["stillfail.target_kind", "station"], ["stillfail.reason", reason], ["stillfail.answers", answers]];
+            if (refusedCopies) attrs.push(["stillfail.refused_copies", true]);
+            attrs.push(["error.type", errType]);
+            traces.endInternal(span, "replica.level", attrs, true, { alwaysKeep: false, slowMs: 500 });
           }
         }
         // (one from before copies, which knows no `replica.*`: nothing to say or retry until it says it is up, as
@@ -2032,7 +2035,7 @@ export class Copies {
           this.#manifestMemo.clear();
           if (e.rebuild) await this.#d.runner.newGenerations(genMade(head.gen));
           this.#told.transcripts = true;
-          if (span && traces) traces.endInternal(span, "replica.level", [["stillfail.target_kind", "s3"]], true, { alwaysKeep: true });
+          if (span && traces) traces.endInternal(span, "replica.level", [["stillfail.target_kind", "s3"], ["stillfail.reason", "stale_export"]], true, { alwaysKeep: true });
           await this.settleExport();
           return;
         }
@@ -2040,7 +2043,7 @@ export class Copies {
         if (span && traces) {
           const msg = ((e as Error).message ?? "").toLowerCase();
           const errType = msg.includes("enoent") || msg.includes("no such") ? "enoent" : reason === "offline" || msg.includes("network") || msg.includes("timeout") || msg.includes("unreached") || msg.includes("reset") ? "network" : "other";
-          traces.endInternal(span, "replica.level", [["stillfail.target_kind", "s3"], ["error.type", errType]], true, { alwaysKeep: false, slowMs: 500 });
+          traces.endInternal(span, "replica.level", [["stillfail.target_kind", "s3"], ["stillfail.reason", reason], ["error.type", errType]], true, { alwaysKeep: false, slowMs: 500 });
         }
         if (keeping.error === null) log.warn("copies", "an S3 place not brought level", { ws, s3: target.id, error: (e as Error).message });
         keeping.error = (e as Error).message;
