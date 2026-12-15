@@ -66,6 +66,10 @@ const cases: [string, boolean, boolean][] = [
   ["pion/tools/codecgen/packages/codecgen_rt/AGENTS.md", false, false],
   ["pion/tools/codecgen/packages/codecgen/src/emit.pion", false, false],
   ["pion/station-host/tests/e2e/comma-worker.test.ts", false, false],
+  ["pion/station-host/scripts/parity_audit_lib/test_coverage_main_drift.json", false, false],
+  ["pion/station-main/scripts/ci_plan_pion_station_main.py", false, false],
+  ["pion/station/scripts/ci_plan_pion_station.py", false, false],
+  ["pion/station/scripts/test_ci_plan_pion_station.py", false, false],
   ["station/side/pion-station-e2e.test.ts", false, false],
   ["client/core-ts/src/core.ts", false, false],
 ];
@@ -965,8 +969,18 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "AGENTS.md",
     "pion/app/AGENTS.md",
     "pion/app/packages/sfapp/src/app.pion",
+    "pion/app/packages/settings/src/usage_real.pion",
+    "pion/app/packages/sfrealsize/src/foo.pion",
+    "pion/app/packages/sfbase/src/topic_policy_gen.pion",
+    "pion/app/packages/sfbase/src/topic_policy_parity_test.pion",
     "pion/ui/packages/sf_widgets/src/btn.pion",
+    "pion/ui/packages/sf_assets_data/src/math_glyphs.pion",
     "pion/client-core/packages/sync/src/row_cache.pion",
+    "pion/client-core/packages/passwords/src/vault.pion",
+    "pion/client-core/packages/passwords/pion.toml",
+    "pion/client-core/packages/views/src/card_shown_parity_test.pion",
+    "pion/client-core/packages/sync/src/plugins_parity_test.pion",
+    "pion/client-core/packages/protocol/src/topic_policy_parity_test.pion",
     "pion/client-core/packages/sql_native/pion.toml",
     "pion/app/packages/sfapp/pion.toml",
     "pion/ui/packages/sf_widgets/pion.toml",
@@ -985,11 +999,22 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "pion/app/packages/stillfail_host/native/foo.c",
     "pion/ui/packages/sf_widgets/native/bar.h",
     "pion/app/packages/stillfail_host/native/baz.m",
+    "pion/client-core/packages/sql_native/native/sql_native_os.c",
     "pion/app/scripts/ci_plan_pion_ui.py",
     "pion/app/scripts/test_ci_plan_pion_ui.py",
     "pion/app/scripts/mac-app.sh",
     "pion/app/scripts/mac-dmg-layout.py",
+    "pion/station/scripts/ci_plan_pion_station.py",
+    "pion/station/scripts/test_ci_plan_pion_station.py",
+    "pion/station-host/scripts/parity_audit_lib/test_coverage_main_drift.json",
+    "pion/station/packages/sql_db/src/sql_db_test.pion",
+    "pion/rules/packages/lock/src/lock_test.pion",
+    "pion/sched/packages/sched_core/src/decide_test.pion",
+    "pion/plugin_sdk/packages/plugin_proto/src/wire_test.pion",
+    "pion/plugin_registry/packages/plugin_registry/src/approval_test.pion",
     "pion/client-core/test/core-alloc-budget.txt",
+    "pion/client-core/test/parity-b6d2-budgets-support.mjs",
+    "pion/client-core/test/pion-scale-known.mjs",
     ".github/workflows/pion-ui.yml",
     ".github/workflows/pion-station.yml",
     ".github/workflows/pion-station-main.yml",
@@ -1009,6 +1034,13 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
   }
   for (const p of [
     "pion/client-core/test/core-alloc-budget.txt",
+    "pion/client-core/test/parity-b6d2-budgets-support.mjs",
+    "pion/client-core/packages/sql_native/native/sql_native_os.c",
+    "pion/station-host/scripts/parity_audit_lib/test_coverage_main_drift.json",
+    "pion/station/scripts/ci_plan_pion_station.py",
+    "pion/station/packages/sql_db/src/sql_db_test.pion",
+    "pion/rules/packages/lock/src/lock.pion",
+    "pion/station/packages/sql_db/src/sql_db.pion",
     ".github/workflows/pion-ui.yml",
     ".github/workflows/pion-station.yml",
     ".github/workflows/pion-station-main.yml",
@@ -1030,12 +1062,45 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     const hostTest = runPlan(["pion/station-host/host_sessions/src/foo_test.pion"], { GITHUB_EVENT_NAME: "pull_request" });
     assert.equal(hostTest.check_base, "false");
     assert.equal(hostTest.check_linux, "false");
+    const hostCTest = runPlan(["pion/station-host/host_upkeep/native/command_win_test.c"], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(hostCTest.check_base, "false");
+    assert.equal(hostCTest.check_linux, "true");
+    const mainCTest = runPlan(["pion/station-main/packages/station_sys/native/station_sys_test.c"], { GITHUB_EVENT_NAME: "pull_request" });
+    assert.equal(mainCTest.check_base, "false");
+    assert.equal(mainCTest.check_linux, "true");
     const hostSrc = runPlan(["pion/station-host/host_sessions/src/foo.pion"], { GITHUB_EVENT_NAME: "pull_request" });
     assert.equal(hostSrc.check_base, "true");
     assert.equal(hostSrc.check_linux, "false");
     const mainSrc = runPlan(["pion/station-main/packages/station_cli/src/cli.pion"], { GITHUB_EVENT_NAME: "pull_request" });
     assert.equal(mainSrc.check_base, "true");
     assert.equal(mainSrc.check_linux, "false");
+    for (const p of [
+      "pion/station/packages/sql_db/src/sql_db.pion",
+      "pion/rules/packages/lock/src/lock.pion",
+      "pion/sched/packages/sched_core/src/decide.pion",
+      "pion/plugin_sdk/packages/plugin_proto/src/wire.pion",
+      "pion/plugin_registry/packages/plugin_registry/src/registry.pion",
+    ]) {
+      const pr = runPlan([p], { GITHUB_EVENT_NAME: "pull_request" });
+      assert.equal(pr.check_base, "true", `PR check_base true for ${p}`);
+      assert.equal(pr.check_linux, "false", `PR check_linux false for ${p}`);
+      const mq = runPlan([p]);
+      assert.equal(mq.check_base, "true", `merge_group check_base true for ${p}`);
+      assert.equal(mq.check_linux, "false", `merge_group check_linux false for ${p}`);
+    }
+    for (const p of [
+      "pion/station/scripts/ci_plan_pion_station.py",
+      "pion/station/scripts/test_ci_plan_pion_station.py",
+    ]) {
+      const pr = runPlan([p], { GITHUB_EVENT_NAME: "pull_request" });
+      assert.equal(pr.station_tests, "false", `PR station_tests false for ${p}`);
+      assert.equal(pr.check_base, "false", `PR check_base false for ${p}`);
+      assert.equal(pr.check_linux, "false", `PR check_linux false for ${p}`);
+      const mq = runPlan([p]);
+      assert.equal(mq.station_tests, "false", `merge_group station_tests false for ${p}`);
+      assert.equal(mq.check_base, "false", `merge_group check_base false for ${p}`);
+      assert.equal(mq.check_linux, "false", `merge_group check_linux false for ${p}`);
+    }
     const mainPlan = runPlan(["pion/station-main/scripts/ci_plan_pion_station_main.py"], { GITHUB_EVENT_NAME: "pull_request" });
     assert.equal(mainPlan.check_base, "false");
     assert.equal(mainPlan.check_linux, "false");
@@ -1059,16 +1124,6 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
   }
   // Counterexamples that must keep check_base and/or check_linux enabled.
   for (const p of [
-    "pion/app/packages/settings/src/usage_real.pion",
-    "pion/app/packages/sfrealsize/src/foo.pion",
-    "pion/app/packages/sfbase/src/topic_policy_gen.pion",
-    "pion/app/packages/sfbase/src/topic_policy_parity_test.pion",
-    "pion/ui/packages/sf_assets_data/src/math_glyphs.pion",
-    "pion/client-core/packages/passwords/src/vault.pion",
-    "pion/client-core/packages/passwords/pion.toml",
-    "pion/client-core/packages/views/src/card_shown_parity_test.pion",
-    "pion/client-core/packages/sync/src/plugins_parity_test.pion",
-    "pion/client-core/packages/protocol/src/topic_policy_parity_test.pion",
     "pion/base/pion.toml",
     "pion/base/packages/base_codec/src/codec.pion",
     "pion/base/packages/base_codec/pion.toml",
@@ -1076,6 +1131,7 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "pion/base/packages/wire/pion.toml",
     "pion/app/scripts/trace.mjs",
     "pion/station-main/packages/station_cli/src/release_keys.pion",
+    "pion/client-core/test/chat-counts-scale.ts",
     "cloud/README.md",
     "web/README.md",
     "client/README.md",
@@ -1224,18 +1280,25 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
   }
   for (const p of [
     "pion/client-core/packages/sync/src/row_cache.pion",
+    "pion/client-core/test/pion-scale-gate.mjs",
+    "pion/client-core/pion.toml",
+    "pion/client-core/pion.lock",
+    "web/src/core/wasm-sql.ts",
+    "scripts/scale-gate.ts",
+  ]) {
+    assert.equal(runPlan([p]).pion_scale, "true", `merge_group pion_scale true for direct path ${p}`);
+    assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).pion_scale, "true", `PR pion_scale true for direct path ${p}`);
+  }
+  for (const p of [
     "pion/base/packages/sql/src/db.pion",
     "pion/rules/packages/lock/src/lock.pion",
     "pion/sched/packages/sched_core/src/decide.pion",
     "pion/plugin_sdk/packages/plugin_proto/src/proto.pion",
     "pion/plugin_registry/packages/plugin_registry/src/registry.pion",
     "pion/station/packages/sqlite_ffi/src/sqlite.pion",
-    "pion/client-core/test/pion-scale-gate.mjs",
-    "pion/client-core/pion.toml",
-    "pion/client-core/pion.lock",
-    "scripts/scale-gate.ts",
   ]) {
-    assert.equal(runPlan([p]).pion_scale, "true", `pion_scale true for ${p}`);
+    assert.equal(runPlan([p]).pion_scale, "true", `merge_group pion_scale true for indirect path ${p}`);
+    assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).pion_scale, "false", `PR pion_scale deferred for indirect path ${p}`);
   }
 
   for (const p of [
