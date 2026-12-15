@@ -329,18 +329,20 @@ pub fn ClientCore::chat_tally_refresh(
     }
     for name in names {
       covered.push(name)
-      let only : (protocol::Topic) -> Bool = if (name == "fleet" || name == "agentRates") && !t.all_dirty && t.scopes.length() > 0 {
+      let scoped = !t.all_dirty && t.scopes.length() > 0
+      let only : (protocol::Topic) -> Bool = if name == "longJobs" {
+        // (one made last of no long job or terminal read no chat: no chat committed changes it, whatever moved; its
+        // next moment makes it again as one comes of age. One not yet made is made again)
         let scopes = t.scopes
         fn(topic : protocol::Topic) -> Bool {
-          let sc = topic_text(topic, "scope")
-          let eff = if sc.length() > 0 { sc } else { self.workspace }
-          for s in scopes {
-            if eff.length() == 0 || s.st_ws.length() == 0 || eff == s.st_ws {
-              return true
-            }
+          if self.station_usage.long_jobs_reads_chat.get(protocol::topic_key(topic)) is Some(false) {
+            return false
           }
-          false
+          !scoped || self.topic_in_chat_scopes(topic, scopes)
         }
+      } else if (name == "fleet" || name == "agentRates") && scoped {
+        let scopes = t.scopes
+        fn(topic : protocol::Topic) -> Bool { self.topic_in_chat_scopes(topic, scopes) }
       } else {
         fn(_topic : protocol::Topic) -> Bool { true }
       }
@@ -359,4 +361,17 @@ pub fn ClientCore::chat_tally_refresh(
     out.push(ChatRefresh::Topic("workspaceMarks", fn(_topic : protocol::Topic) -> Bool { true }))
   }
   out
+}
+
+/// Whether `topic`'s workspace (its `scope`, else the one in view) is among the scopes whose chats changed: any where
+/// either names none.
+fn ClientCore::topic_in_chat_scopes(self : ClientCore, topic : protocol::Topic, scopes : Array[ChatsChangedScope]) -> Bool {
+  let sc = topic_text(topic, "scope")
+  let eff = if sc.length() > 0 { sc } else { self.workspace }
+  for s in scopes {
+    if eff.length() == 0 || s.st_ws.length() == 0 || eff == s.st_ws {
+      return true
+    }
+  }
+  false
 }

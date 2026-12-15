@@ -5,7 +5,8 @@
 // (`table_generation`, which every write, `ROLLBACK` and DDL on the account's handle moves): a usage, fleet or rates
 // view made again each time a station tells its jobs reads nothing again where no chat moved. A topic answered from it ran
 // no statement the router saw read `chat`, so a station's chats committed make it again by name (`served_topics`,
-// `chat_tally_refresh`), as a read of them would have.
+// `chat_tally_refresh`), as a read of them would have; a `longJobs` made last of no job or terminal that names a chat
+// is not (`long_jobs_reads_chat`): no chat committed changes it.
 
 import "base_codec"
 import "sql"
@@ -100,6 +101,11 @@ fn ClientCore::job_chats(self : ClientCore, topic : String) -> JobChats {
     asked: Map::new(),
     found: Map::new(),
   }
+}
+
+/// Whether any chat was asked for: where none was, what the view made of it reads no chat.
+fn JobChats::has_asked(self : JobChats) -> Bool {
+  self.asked.length() > 0
 }
 
 /// Asks for the chat `key` names on `station`, read with the others at the next `read`; one kept as the database

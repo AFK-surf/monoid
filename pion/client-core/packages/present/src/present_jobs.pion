@@ -60,6 +60,24 @@ fn jb_is_queued(job : base_codec::Json) -> Bool {
   cj_true(job, "queued")
 }
 
+/// Whether `long_jobs` at `now` shows job `j` (`jobs.ts` `longJobs`): `every`, each; else one running, never a watch,
+/// for an hour or more. A job it does not show at a moment does not show at any earlier one.
+pub fn is_long_job_candidate(j : base_codec::Json, now : Double, every : Bool) -> Bool {
+  if every {
+    return true
+  }
+  !(jb_is_queued(j) || job_is_watch(j) || now - jb_ms(j, "startedAt").unwrap_or(now) < JOB_LONG_MS)
+}
+
+/// Whether `long_terminals` at `now` shows terminal `item` (`jobs.ts` `longTerminals`): one open an hour or more. One
+/// it does not show at a moment does not show at any earlier one.
+pub fn is_long_terminal_candidate(item : base_codec::Json, now : Double) -> Bool {
+  match jb_ms(item, "at") {
+    Some(at) => !(jb_str(item, "id") == "" || cj_true(item, "ended") || now - at < JOB_LONG_MS)
+    None => false
+  }
+}
+
 fn jb_is_current(job : base_codec::Json, now : Double) -> Bool {
   let tn = jobs_tone(job)
   if tn == "off" {
@@ -490,11 +508,11 @@ pub fn long_terminals(stations : Array[HeldTerminals], c : PresentClock) -> Arra
   let out : Array[base_codec::Json] = []
   for st in stations {
     for item in st.terminals {
-      let id = jb_str(item, "id")
-      let at = match jb_ms(item, "at") { Some(t) => t; None => continue }
-      if id == "" || cj_true(item, "ended") || now - at < JOB_LONG_MS {
+      if !is_long_terminal_candidate(item, now) {
         continue
       }
+      let id = jb_str(item, "id")
+      let at = jb_ms(item, "at").unwrap_or(now)
       let cwd = jb_str(item, "cwd")
       let typing = jb_str(item, "typing")
       let chat_obj = cj_at(item, "chatObj")
@@ -743,7 +761,7 @@ pub fn long_jobs(
   for st in stations {
     let (address, name, jobs) = st
     for j in jobs {
-      if (jb_is_queued(j) && !every) || (!every && (job_is_watch(j) || now - jb_ms(j, "startedAt").unwrap_or(now) < JOB_LONG_MS)) {
+      if !is_long_job_candidate(j, now, every) {
         continue
       }
       let mut job = job_shown(j, c)
