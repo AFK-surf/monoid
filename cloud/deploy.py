@@ -203,14 +203,37 @@ def rehost(text: str, cloud: str = CLOUD) -> str:
 STILLFAIL_NAME = re.compile(r"(?<![\w./@-])still\.fail(?![\w-]|\.\w)")
 
 
-def rebrand_static(cloud: str = CLOUD) -> None:
+STATIC_SITES = ("cloud-web", "cloud-admin", "cloud-preview")
+
+
+def static_build_commands(parts) -> list[tuple[str, list[str]]]:
+    """What builds the static sites `parts` take, each a site of dist/ and the command that builds it, in order: the
+    web app (the browser's iroh, vite's cloud build, its boot files packed), the operator's console (vite's
+    cloud-admin build) and the preview host, each only for its own part. An admin or preview deploy builds no web app,
+    so it needs neither the app's page nor the browser's iroh (package.json's build:cloud is all three, for selfhost)."""
+    commands: list[tuple[str, list[str]]] = []
+    if {"web", "web-beta"} & set(parts):
+        commands += [
+            ("cloud-web", ["node", "scripts/native.ts", "iroh-pkg"]),
+            ("cloud-web", ["pnpm", "exec", "vp", "build", "--config", "web/vite.config.ts", "--mode", "cloud"]),
+            ("cloud-web", ["node", "cloud/build-static.ts", "--pack-web"]),
+        ]
+    if "admin" in parts:
+        commands.append(("cloud-admin", ["pnpm", "exec", "vp", "build", "--config", "web/vite.config.ts", "--mode", "cloud-admin"]))
+    if "preview" in parts:
+        commands.append(("cloud-preview", ["node", "cloud/build-static.ts", "--preview"]))
+    return commands
+
+
+def rebrand_static(cloud: str = CLOUD, sites=STATIC_SITES) -> None:
     """The static sites' pages and manifests built in dist/ as `cloud` has them: its hosts, and its name for still.fail's
     (the title, the description, the link previews'). Their scripts are left as they are: the app says its cloud's name
-    itself (its core's, client/i18n/brand.ts). The status page too (status_site)."""
+    itself (its core's, client/i18n/brand.ts). The status page too (status_site). Only `sites`, those just built: one
+    left in dist/ from before is not this deploy's."""
     if not cloud:
         return
     status_site(cloud)
-    for site in ("cloud-web", "cloud-admin", "cloud-preview"):
+    for site in sites:
         for path in (REPO / "dist" / site).rglob("*"):
             if path.suffix in (".html", ".webmanifest") and path.is_file():
                 text = path.read_text()
@@ -694,19 +717,24 @@ def main() -> None:
             env |= {"STILLFAIL_PREVIEW_ORIGIN": rehost("https://preview.still.fail")}
         # still.fail's app for the browser (pion/app/scripts/web-app.sh into web/public/mbui), the page of every one of
         # the web app's pages (web/vite.config.ts): as it is when it is there (CI's static job has it from mbui-web), else
-        # built where pionc is (PIONC, or on PATH). Without it the web app would be a page with nothing to draw.
-        if (REPO / "web" / "public" / "mbui" / "app.js").exists():
+        # built where pionc is (PIONC, or on PATH). Without it the web app would be a page with nothing to draw. Only
+        # for the web app: the console and the preview host carry no app.
+        if not {"web", "web-beta"} & set(parts):
+            pass
+        elif (REPO / "web" / "public" / "mbui" / "app.js").exists():
             print("note: the app's page as web/public/mbui has it", flush=True)
         elif os.environ.get("PIONC") or shutil.which("pionc"):
             subprocess.run(["bash", "pion/app/scripts/web-app.sh"], cwd=REPO, check=True)
-        elif {"web", "web-beta"} & set(parts) and not args.dry_run:
+        elif not args.dry_run:
             sys.exit("no pionc and no web/public/mbui/app.js: the web app's pages are the app's, built by "
                      "pion/app/scripts/web-app.sh where pionc is (PIONC)")
         else:
             # (a dry run's bundle, without the app: pion-ui.yml's pion-app-web-build builds it on every push)
             print("note: no pionc; building without the app (no web app deployed)", flush=True)
-        subprocess.run(["pnpm", "run", "build:cloud"], cwd=REPO, env=env, check=True)
-        rebrand_static()
+        commands = static_build_commands(parts)
+        for _, command in commands:
+            subprocess.run(command, cwd=REPO, env=env, check=True)
+        rebrand_static(sites=tuple(dict.fromkeys(site for site, _ in commands)))
     # The official sites (website/build.mjs SITES): this cloud's (still.fail, monoid.build) into dist/site, its test
     # channel's (youdid.wtf, monoid.zone) into dist/site-beta.
     for part, site in (("site", rehost("still.fail")), ("site-beta", beta_zone())):

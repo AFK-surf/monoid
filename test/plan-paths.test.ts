@@ -129,6 +129,22 @@ test("the web beta includes changes to the static build, the packer and its file
   assert.equal(plan("cloud/src/admin-web.ts").api, "false");
 });
 
+test("web_beta says whether the web app goes out: only then do the static jobs wait for mbui-web and the browser's iroh", () => {
+  for (const f of ["web/src/admin/app.tsx", "website/index.html", "cloud/src/preview.ts", "cloud/status/index.html"]) {
+    const p = plan(f);
+    assert.equal(p.static, "true", f);
+    assert.equal(p.web_beta, "false", f);
+    assert.doesNotMatch(p.parts!, /\bweb-beta\b/, f);
+  }
+  for (const f of ["web/src/mbui/boot.ts", "docs/releases/0.1.0.md", "pion/app/packages/sfapp/src/app.pion"]) {
+    const p = plan(f);
+    assert.equal(p.static, "true", f);
+    assert.equal(p.web_beta, "true", f);
+    assert.match(p.parts!, /\bweb-beta\b/, f);
+  }
+  assert.equal(plan("station/src/index.ts").web_beta, "false");
+});
+
 test("changes to the SQLite WASM build or its hosts run the Pion scale gate on branches", () => {
   for (const file of [
     "web/src/core/sql-meter.ts",
