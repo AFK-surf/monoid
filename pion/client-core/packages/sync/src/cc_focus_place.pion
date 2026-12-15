@@ -42,7 +42,7 @@ fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json
     Err(_) => return
     Ok(_) => ()
   }
-  self.device_touch("workspaceMarks")
+  // The router holds both the primary subscription and each peer shadow.
   self.push_topic_changes("workspaceMarks")
   // (the chat open stays kept alive in its project group — collapsed or uncollapsed — so lists grouped by project are said again)
   if !base_codec::json_eq(kept, before) {

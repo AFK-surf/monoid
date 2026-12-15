@@ -24,6 +24,7 @@ struct DevicePages {
   mut places : Option[Array[(String, base_codec::Json)]]
   mut on_places_saved : Option[(base_codec::Json) -> Result[Unit, String]]
   touched : Array[String]
+  grouped_workspaces : Array[String]
   focus_chats : Array[(String, Option[Int], Option[String])]
   /// The stations whose update's notice a page holds open (`views.ts` `#updateNoticesOpen`, `station.updateNotice`).
   notices_open : Map[String, Bool]
@@ -41,7 +42,7 @@ struct DevicePages {
 }
 
 fn DevicePages::new() -> DevicePages {
-  DevicePages::{ fonts: FontsState::new(), places: None, on_places_saved: None, touched: [], focus_chats: [], notices_open: Map::new(), cold_at: None, cold_turn: 0, jobs_at: None, jobs_turn: 0, moves_asked: Map::new(), move_starts: Map::new() }
+  DevicePages::{ fonts: FontsState::new(), places: None, on_places_saved: None, touched: [], grouped_workspaces: [], focus_chats: [], notices_open: Map::new(), cold_at: None, cold_turn: 0, jobs_at: None, jobs_turn: 0, moves_asked: Map::new(), move_starts: Map::new() }
 }
 
 /// A topic of the device's pages told again.

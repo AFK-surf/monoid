@@ -265,11 +265,30 @@ fn chats_collapsed_of(prefs : base_codec::Json, ws : String) -> (String, Option[
 /// The lists of workspace `ws` grouped by project said again: its collapsed groups, or the chat open in a collapsed
 /// one, changed (`#chatsMade` reads them of the prefs; another pref written makes nothing again).
 fn ClientCore::chats_grouped_said_again(self : ClientCore, ws : String) -> Unit {
-  self.device_touch("chats")
-  self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-    t.name == "chats" && (match t.param("scope") { Some(base_codec::Json::Str(s)) => s == ws; _ => false }) &&
-    (match t.param("groupBy") { Some(base_codec::Json::Str(g)) => g == "project"; _ => false })
-  })
+  self.touch_grouped_chats(ws)
+  self.push_subs_where(grouped_lists([ws]))
+}
+
+fn grouped_lists(workspaces : Array[String]) -> (protocol::Topic) -> Bool {
+  fn(t : protocol::Topic) -> Bool {
+    if t.name != "chats" || topic_text(t, "groupBy") != "project" { return false }
+    let ws_scope = topic_text(t, "scope")
+    ws_scope == "" || workspaces.contains("") || workspaces.contains(ws_scope)
+  }
+}
+
+pub fn ClientCore::touch_grouped_chats(self : ClientCore, ws : String) -> Unit {
+  let pending = self.device_pages.grouped_workspaces
+  if !pending.contains(ws) { pending.push(ws) }
+}
+
+/// A queued refresh can outlive this drain. Keep only its workspace names.
+pub fn ClientCore::take_grouped_chats(self : ClientCore) -> Option[(protocol::Topic) -> Bool] {
+  let pending = self.device_pages.grouped_workspaces
+  if pending.length() == 0 { return None }
+  let only = grouped_lists(pending.copy())
+  pending.clear()
+  Some(only)
 }
 
 /// The workspaces whose collapsed groups `after` says otherwise than `before` (`groupCollapsed` of two prefs).
