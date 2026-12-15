@@ -95,7 +95,14 @@ fn notice_group_body_node(v : view::View, src : sfbase::Source, here : MessageNo
         sf::style_node(room, fn() { notice_group_head() }, in_row=true, loc="src/sfpages/message_notice_node.pion@stillfail")
         sf::words_node(room, label, fn() { notice_words.then(ui::text_style(color=ink())) }, loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
         let turned = motion::NodeWay::new(if signals::untracked(open) { 1.0 } else { 0.0 })
-        room.reacts(at_start=false, open, fn(o) { turned.go_ms(room, if o { 1.0 } else { 0.0 }, sf::dur_ms, loc="src/sfpages/message_notice_node.pion@stillfail") })
+        // (turned as it is pressed; as its row is taken for another group's (chat_body_shape), at once, as made for it)
+        room.reacts(at_start=false, open, fn(o) {
+          if view::answering_now() {
+            turned.put(if o { 1.0 } else { 0.0 })
+          } else {
+            turned.go_ms(room, if o { 1.0 } else { 0.0 }, sf::dur_ms, loc="src/sfpages/message_notice_node.pion@stillfail")
+          }
+        })
         sf::icon_node(room, "chevron-down", notice_group_chevron, .By(fn() { if failed() { sf::theme().p.red } else { sf::theme().p.muted } }), loc="src/sfpages/message_notice_node.pion@stillfail")
         .turn(.By(fn() { turned.shown(room) * 3.141592653589793 }), loc="src/sfpages/message_notice_node.pion@stillfail")
         |> ignore

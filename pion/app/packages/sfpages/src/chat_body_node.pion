@@ -595,8 +595,24 @@ let chat_approval_shape : Int = -1
 let chat_files_shape : Int = -2
 
 ///|
-/// The make of block row `r` of chat `here`'s list is put by as and taken for (View::scrolls_window's `reused`): a
-/// regular message with no files drawn on this slice (what files draw is made by them) and not the viewer's said while the chat
+/// What was said elsewhere (sent there by an agent not of the chat's, come from there, sent there by one of the chat's
+/// agents), and a group of notices: each its own make, read through its key as it is taken for another
+/// (sent_elsewhere_node, notice_group_said_node).
+let chat_sent_shape : Int = -3
+
+///|
+let chat_sent_received_shape : Int = -4
+
+///|
+let chat_notice_group_shape : Int = -5
+
+///|
+let chat_sent_agent_shape : Int = -6
+
+///|
+/// The make of block row `r` of chat `here`'s list is put by as and taken for (View::scrolls_window's `reused`): what
+/// was said elsewhere with no files, by whether it came from there and its agent is one of the chat's; a group of
+/// notices; a regular message with no files drawn on this slice (what files draw is made by them) and not the viewer's said while the chat
 /// shows (what was sent flies in), by who said it (the viewer, a person, still.fail's notice, an agent) and, an agent's
 /// with no card and nothing asked on this slice, which make of piece (chat_body_piece_code: a single block's markdown
 /// kind, or a table's rows or a list's items too by which they are) and whether it is the first piece of one said while
@@ -608,6 +624,21 @@ let chat_files_shape : Int = -2
 /// taken for another row of its make shows it as one made for it would (chat_body_row, through its key); one said while
 /// the chat shows only once its coming is over (the list's `reused_slice`: chat_body_settled).
 fn chat_body_shape(here : MessageNodeHere, r : ChatBodyRow, piece : Option[sf::MdPiece]) -> Option[Int] {
+  match r.entry {
+    // (what was said elsewhere with no files (one with files said whole as it comes, never given more after), by whether
+    // it came from there (its picture a person's) or went there, and then by whether its agent is one of the chat's (its
+    // name's and picture's card, made as it is and never let go: message_name_node))
+    .Sent(e) => {
+      guard e.attachments.is_empty() else { return Option::None }
+      if e.received {
+        return Some(chat_sent_received_shape)
+      }
+      return Some(if signals::untracked(fn() { message_agent_of(here, e.by.agent) }) == "" { chat_sent_shape } else { chat_sent_agent_shape })
+    }
+    // (a group of notices: its pill, open or not, and its notices read through its key, `opened` and the group)
+    .NoticeGroup(_) => return Some(chat_notice_group_shape)
+    _ => ()
+  }
   guard r.entry is sfbase::Entry::Said(m) && !(m.said && m.mine) else { return Option::None }
   let made = if m.mine {
     guard m.attachments.is_empty() else { return Option::None }
@@ -2554,7 +2585,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
           .Sent(s) => s
           _ => sfbase::elsewhere_of(codec::Json::Object(collections::ordered_map_new()))
         }
-        sent_elsewhere_node(p, src, here, signals::untracked(key), side, top, fn() {
+        sent_elsewhere_node(p, src, here, key, side, top, fn() {
           match entry() {
             .Sent(s) => s
             _ => s0
