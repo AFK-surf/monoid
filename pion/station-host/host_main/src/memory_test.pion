@@ -83,6 +83,61 @@ test "host_tune_allocator respects bounds, MALLOC_ARENA_MAX, and tunes Linux gli
   }
 }
 
+extern "C" fn host_malloc_threshold_probe(mmap_threshold : Int, trim_threshold : Int, pin : Int) -> Int
+
+fn restore_env(name : String, orig : Option[String]) -> Unit {
+  let _ = match orig {
+    Some(v) => host_set_env(name.as_cstr(), v.as_cstr(), 1)
+    None => host_set_env(name.as_cstr(), "".as_cstr(), 0)
+  }
+}
+
+test "host_pin_malloc_thresholds respects bounds and explicit MALLOC_*_THRESHOLD_" {
+  // (in this process only calls that set nothing: a threshold set here would stop glibc raising it for every test)
+  debug_assert(host_pin_malloc_thresholds(0, 0) == 0, "zero thresholds are a no-op")
+  debug_assert(host_pin_malloc_thresholds(-1, -1) == 0, "negative thresholds are a no-op")
+  let orig_mmap = station_sys::env_get("MALLOC_MMAP_THRESHOLD_")
+  let orig_trim = station_sys::env_get("MALLOC_TRIM_THRESHOLD_")
+  debug_assert(host_set_env("MALLOC_MMAP_THRESHOLD_".as_cstr(), "65536".as_cstr(), 1) == 0, "set MALLOC_MMAP_THRESHOLD_")
+  debug_assert(host_set_env("MALLOC_TRIM_THRESHOLD_".as_cstr(), "65536".as_cstr(), 1) == 0, "set MALLOC_TRIM_THRESHOLD_")
+  debug_assert(host_pin_malloc_thresholds(131072, 131072) == 0, "both set: neither overridden")
+  // The rest in a child each, which sets them where they are not given.
+  let mmap_only = host_malloc_threshold_probe(131072, 131072, 1)
+  debug_assert(host_set_env("MALLOC_MMAP_THRESHOLD_".as_cstr(), "".as_cstr(), 0) == 0, "unset MALLOC_MMAP_THRESHOLD_")
+  let trim_given = host_malloc_threshold_probe(131072, 131072, 1)
+  debug_assert(host_set_env("MALLOC_TRIM_THRESHOLD_".as_cstr(), "".as_cstr(), 1) == 0, "set empty MALLOC_TRIM_THRESHOLD_")
+  let trim_empty = host_malloc_threshold_probe(131072, 131072, 1)
+  debug_assert(host_set_env("MALLOC_TRIM_THRESHOLD_".as_cstr(), "".as_cstr(), 0) == 0, "unset MALLOC_TRIM_THRESHOLD_")
+  let none_given = host_malloc_threshold_probe(131072, 131072, 1)
+  let only_trim = host_malloc_threshold_probe(0, 131072, 1)
+  restore_env("MALLOC_MMAP_THRESHOLD_", orig_mmap)
+  restore_env("MALLOC_TRIM_THRESHOLD_", orig_trim)
+  if mmap_only < 0 {
+    // (no glibc with mallinfo2 here: nothing to pin, nothing to see)
+    debug_assert(station_sys::os_name() != "linux" || trim_given < 0, "the probe answers alike")
+  } else {
+    debug_assert((mmap_only >> 2) == 0, "both thresholds given: none set, got " + mmap_only.to_string())
+    debug_assert((trim_given >> 2) == 1, "trim threshold given: only the mmap one set, got " + trim_given.to_string())
+    debug_assert((trim_empty >> 2) == 3, "empty trim threshold is none given: both set, got " + trim_empty.to_string())
+    debug_assert((none_given >> 2) == 3, "none given: both set, got " + none_given.to_string())
+    debug_assert((only_trim >> 2) == 2, "zero mmap threshold: only the trim one set, got " + only_trim.to_string())
+  }
+}
+
+test "pinned thresholds keep a 512 KiB block mmap'd after a 2 MiB one is freed, and given back when freed" {
+  let drifted = host_malloc_threshold_probe(0, 0, 0)
+  let pinned = host_malloc_threshold_probe(131072, 131072, 1)
+  if station_sys::os_name() != "linux" || drifted < 0 {
+    debug_assert(pinned < 0, "no glibc to look at: the probe says so alike")
+  } else {
+    // glibc on its own raises its mmap threshold to the freed 2 MiB: the 512 KiB block is carved from an arena.
+    debug_assert((drifted & 1) == 0, "unpinned: 512 KiB lands in an arena, got " + drifted.to_string())
+    // Pinned at 128 KiB: mmap'd while held, unmapped (back to the kernel) the moment it is freed.
+    debug_assert((pinned >> 2) == 3, "both thresholds set, got " + pinned.to_string())
+    debug_assert((pinned & 3) == 3, "pinned: 512 KiB mmap'd and given back, got " + pinned.to_string())
+  }
+}
+
 extern "C" fn test_pion_rt_allocator_stats(out : Ptr, count : Int) -> Unit = "pion_rt_allocator_stats"
 
 fn test_read_allocator_stats() -> os::AllocatorStats {
