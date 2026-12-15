@@ -196,3 +196,20 @@ test "delta: a cut stream, a changed old file or a wrong old blob leaves no outp
   }
   assert_true((m3.ops().read_bytes)("/tmp/out").is_err())
 }
+
+test "delta: an empty output is still written, as an empty file" {
+  let files = [("a.bin", ds_pattern(5, 1))]
+  let (delta, made) = ds_delta(files, [], Bytes::new(0), Bytes::new(0), 17)
+  assert_true(made == 0L)
+  let mem = MemFs::new()
+  let _ = mem.put_file("/app/a.bin", files[0].1)
+  let _ = mem.put_file("/tmp/d", delta)
+  match apply_delta_file(mem.ops(), "/app", "/tmp/d", "/tmp/out", expected_raw_size=Some(0L)) {
+    Ok(m) => assert_true(m.size == 0L && m.sha256 == crypto::sha256_hex(Bytes::new(0)))
+    Err(e) => panic(e)
+  }
+  match (mem.ops().read_bytes)("/tmp/out") {
+    Ok(b) => assert_true(b.length() == 0)
+    Err(_) => panic("an empty output must be a file")
+  }
+}

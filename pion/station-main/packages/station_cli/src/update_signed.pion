@@ -1438,7 +1438,15 @@ pub fn apply_delta_file(
       Err(e) => Err(station_ops::fs_err_msg(e))
     }
   }, max_output=max_out, deadline_ms=deadline_ms, now_ms=now_ms)
-  match made {
+  // (an empty output is still a file, as one written whole was)
+  let written = match made {
+    Ok(m) if m.size == 0L => match (fs.write_bytes)(out_path, Bytes::new(0), 420) {
+      Ok(_) => Ok(m)
+      Err(e) => Err(station_ops::fs_err_msg(e))
+    }
+    other => other
+  }
+  match written {
     Ok(m) => Ok(m)
     Err(e) => {
       let _ = (fs.remove)(out_path)

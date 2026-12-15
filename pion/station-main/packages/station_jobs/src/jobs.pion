@@ -1084,8 +1084,8 @@ pub fn job_ended_long_ago(j : JobRecord, now_ms : Int64) -> Bool {
   match j.ended_at { Some(at) => now_ms - at > JOB_ENDED_KEPT_MS; None => false }
 }
 
-/// Lets go of the jobs that ended long ago (`job_ended_long_ago`); how many.
-pub fn JobManager::forget_ended(self : JobManager, now_ms : Int64) -> Int {
+/// Lets go of the jobs that ended long ago (`job_ended_long_ago`); which.
+pub fn JobManager::forget_ended(self : JobManager, now_ms : Int64) -> Array[String] {
   let ids : Array[String] = []
   for id in self.job_ids {
     match self.jobs.get(id) {
@@ -1094,7 +1094,7 @@ pub fn JobManager::forget_ended(self : JobManager, now_ms : Int64) -> Int {
     }
   }
   if ids.length() > 0 { self.forget(ids) }
-  ids.length()
+  ids
 }
 
 /// Jobs taken off the record (jobs.ts `clearEnded`): what is kept of them here let go, never one still running.

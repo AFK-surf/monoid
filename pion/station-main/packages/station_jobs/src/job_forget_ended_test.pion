@@ -16,12 +16,12 @@ test "jobs: those ended long ago are let go, those just ended, running or restar
   let restarting = JobRecord::{ ..fe_ended("restarting", now - 2L * JOB_ENDED_KEPT_MS), next_restart_at: Some(now + 1000L) }
   for j in [old, recent, edge, running, restarting] { expect(jm.load_from_store(j), "register") }
   check_activity(jm)
-  expect(jm.forget_ended(now) == 1, "one let go")
+  expect(jm.forget_ended(now) == ["old"], "one let go")
   expect(jm.get("old").is_none(), "the old one let go")
   for id in ["recent", "edge", "running", "restarting"] { expect(jm.get(id).is_some(), id + " kept") }
   check_activity(jm)
-  expect(jm.forget_ended(now) == 0, "nothing more")
-  expect(jm.forget_ended(now + JOB_ENDED_KEPT_MS + 1L) == 2, "then the next ones")
+  expect(jm.forget_ended(now).length() == 0, "nothing more")
+  expect(jm.forget_ended(now + JOB_ENDED_KEPT_MS + 1L).length() == 2, "then the next ones")
   expect(jm.get("recent").is_none() && jm.get("edge").is_none() && jm.get("running").is_some(), "running kept")
   check_activity(jm)
 }
