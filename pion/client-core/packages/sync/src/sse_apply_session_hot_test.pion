@@ -1,0 +1,278 @@
+// What a station's live bursts hold of `session` across bursts (`station_session_hot.pion`) against what SQLite holds,
+// on real SQLite (`sqlite_shell`): one run of a station's `session`, `session-pending` and `session-removed` events with
+// what is held kept, beside the same run with it let go of before every step. After every step each held row reads as
+// SQLite reads it, whether the sessions are listed and their least place as SQLite says; both runs answer, tell and
+// keep the same; a run of rows not held is read in one statement, and rows told again as they are read and write none.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+fn ssh_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("sse apply session hot: " + msg)
+  }
+}
+
+fn ssh_summary(key : String, at : Int, process : String, more : String = "") -> String {
+  "{\"key\":\"" + key + "\",\"lastActiveAt\":" + (1797200000000L + at.to_int64() * 1000L).to_string() + ",\"process\":\"" + process + "\",\"turns\":" + (at % 7).to_string() + more + "}"
+}
+
+fn ssh_session(key : String, at : Int, process : String, more : String = "") -> wire::Event {
+  wire::Event::{ name: "session", id: None, data: ssh_summary(key, at, process, more=more) }
+}
+
+fn ssh_pending(key : String, n : Int) -> wire::Event {
+  wire::Event::{ name: "session-pending", id: None, data: "{\"key\":\"" + key + "\",\"pending\":" + n.to_string() + "}" }
+}
+
+fn ssh_removed(key : String) -> wire::Event {
+  wire::Event::{ name: "session-removed", id: None, data: "{\"key\":\"" + key + "\"}" }
+}
+
+fn ssh_dump(db : sql::Sql) -> String {
+  let out : Array[String] = []
+  for q in [
+    "SELECT station, key, listed, ord, last_active, process, connect, archived_at, turns, summary FROM session ORDER BY station, key",
+    "SELECT station, list FROM list ORDER BY station, list",
+  ] {
+    for r in mt_rows(db, q) {
+      out.push(base_codec::json_stringify(base_codec::json_arr(r)))
+    }
+  }
+  out.join("\n")
+}
+
+/// What the hot core holds, each against SQLite as it is: the rows held as `put_summary_in_burst` reads them alone,
+/// whether listed as `sessions_is_listed` says, the least place as `min(ord)` says. The rows it checked.
+fn ssh_audit(core : ClientCore, step : String) -> Int {
+  let db = core.db
+  let hot = core.events.rd.hot_sessions
+  if !(hot.held && hot.db == db.id && hot.session_gen == db.table_generation("session") && hot.list_gen == db.table_generation("list") && hot.losses == db.soon_rollback_count()) {
+    return 0
+  }
+  ssh_must(hot.order.length() <= HOT_SESSION_ROWS_MAX && hot.rows.length() == hot.order.length(), step + ": within room")
+  let mut n = 0
+  for key in hot.order {
+    let held = match hot.rows.get(key) { Some(h) => h; None => panic("sse apply session hot: " + step + ": " + key + " in order alone") }
+    let rows = mt_rows_p(db, "SELECT ord, summary, listed FROM session WHERE station = ? AND key = ?", [base_codec::json_str(TS_ST), base_codec::json_str(key)])
+    let kept = if rows.length() == 1 { Some((sql::col_double(rows[0], 0), sql::col_text(rows[0], 1), sql::col_int(rows[0], 2))) } else { None }
+    let said = fn(r : Option[(Double, String, Int)]) -> String {
+      match r { Some((o, s, l)) => o.to_string() + "|" + s + "|" + l.to_string(); None => "none" }
+    }
+    ssh_must(said(held) == said(kept), step + ": " + key + " held as " + said(held) + " but kept as " + said(kept))
+    n += 1
+  }
+  match hot.list_known {
+    Some(v) => match store::sessions_is_listed(db, TS_ST) {
+      sql::SqlResult::Ok(listed) => ssh_must(v == listed, step + ": listed held " + v.to_string())
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    None => ()
+  }
+  match hot.least {
+    Some(v) => {
+      let rows = mt_rows_p(db, "SELECT min(ord) FROM session WHERE station = ? AND listed = 1", [base_codec::json_str(TS_ST)])
+      let least = match rows[0][0] { base_codec::Json::Null => 1.0; _ => sql::col_double(rows[0], 0) }
+      ssh_must(v == least, step + ": least held " + v.to_string() + " but " + least.to_string())
+    }
+    None => ()
+  }
+  n
+}
+
+/// Two cores run as one: `hot` keeps what it holds across bursts, `cold` lets it go of before every step.
+struct SshPair {
+  hot : ClientCore
+  cold : ClientCore
+  hot_told : Array[String]
+  cold_told : Array[String]
+  sh : sqlite_shell::SqliteShell
+  // (each step's statements of `session`: (reads, writes) held, (reads, writes) not)
+  counts : Map[String, ((Int, Int), (Int, Int))]
+  mut rows_checked : Int
+}
+
+fn ssh_read(s : String) -> Bool {
+  s.starts_with("SELECT ord, summary, listed FROM session") || s.starts_with("SELECT key, ord, summary, listed FROM session")
+}
+
+fn ssh_write(s : String) -> Bool {
+  s.starts_with("INSERT INTO session") || s.starts_with("DELETE FROM session")
+}
+
+fn ssh_count(sh : sqlite_shell::SqliteShell, from : Int, f : (String) -> Bool) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    if f(sh.ran[i]) { n += 1 }
+  }
+  n
+}
+
+fn SshPair::step(self : SshPair, name : String, f : (ClientCore) -> String) -> Unit {
+  self.cold.events.rd.clear_hot()
+  let cold_from = self.sh.ran.length()
+  let said_cold = f(self.cold)
+  let cold_counts = (ssh_count(self.sh, cold_from, ssh_read), ssh_count(self.sh, cold_from, ssh_write))
+  let wire_cold = self.cold.drain_pending_wire_events().length()
+  let hot_from = self.sh.ran.length()
+  let said_hot = f(self.hot)
+  let hot_counts = (ssh_count(self.sh, hot_from, ssh_read), ssh_count(self.sh, hot_from, ssh_write))
+  let wire_hot = self.hot.drain_pending_wire_events().length()
+  ssh_must(said_hot == said_cold, name + ": said " + said_hot + " held, " + said_cold + " not")
+  ssh_must(wire_hot == wire_cold, name + ": told " + wire_hot.to_string() + " held, " + wire_cold.to_string() + " not")
+  let told_hot = self.hot_told.join("\n")
+  let told_cold = self.cold_told.join("\n")
+  ssh_must(told_hot == told_cold, name + ": told\n" + told_hot + "\nheld, but\n" + told_cold)
+  self.hot_told.clear()
+  self.cold_told.clear()
+  let kept_hot = ssh_dump(self.hot.db)
+  let kept_cold = ssh_dump(self.cold.db)
+  ssh_must(kept_hot == kept_cold, name + ": kept\n" + kept_hot + "\nheld, but\n" + kept_cold)
+  self.counts.set(name, (hot_counts, cold_counts))
+  self.rows_checked += ssh_audit(self.hot, name)
+}
+
+/// Step `name`'s statements of `session` held: at most `reads` reads and `writes` writes.
+fn SshPair::at_most(self : SshPair, name : String, reads : Int, writes : Int) -> Unit {
+  match self.counts.get(name) {
+    Some(((r, w), (cr, cw))) =>
+    ssh_must(r <= reads && w <= writes, name + ": " + r.to_string() + " reads, " + w.to_string() + " writes held (" + cr.to_string() + ", " + cw.to_string() + " not), at most " + reads.to_string() + ", " + writes.to_string())
+    None => panic("sse apply session hot: no step " + name)
+  }
+}
+
+fn ssh_burst(evs : Array[wire::Event]) -> (ClientCore) -> String {
+  fn(core : ClientCore) -> String {
+    match core.events.apply_sse_batch(evs) {
+      sql::SqlResult::Ok(n) => "applied " + n.to_string()
+      sql::SqlResult::Err(e) => "failed " + e.message
+    }
+  }
+}
+
+fn ssh_raw(q : String) -> (ClientCore) -> String {
+  fn(core : ClientCore) -> String {
+    mt_run(core.db, q)
+    "raw"
+  }
+}
+
+/// A summary put through what is held in a burst that then fails: rolled back whole.
+fn ssh_failed(data : String) -> (ClientCore) -> String {
+  fn(core : ClientCore) -> String {
+    let payload = cue_json(data)
+    let events = core.events
+    match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      match events.put_summary_in_burst(b, payload, hot=true) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => sql::SqlResult::Err(shell::ShellError::{ message: "stopped on purpose" })
+      }
+    }) {
+      sql::SqlResult::Ok(_) => "written"
+      sql::SqlResult::Err(e) => "rolled back " + e.message
+    }
+  }
+}
+
+test "sse apply session hot: what is held across bursts reads as SQLite, and answers, tells and keeps the same" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let hot_told : Array[String] = []
+  let cold_told : Array[String] = []
+  let p = SshPair::{
+    hot: csh_core(rt, sh, "ssh-hot", hot_told), cold: csh_core(rt, sh, "ssh-cold", cold_told), hot_told, cold_told, sh,
+    counts: Map::new(), rows_checked: 0,
+  }
+  let st = TS_ST
+  // (sessions held before, listed: h0..h4 listed in places 0 down to -4, h5..h9 not)
+  p.step("list", ssh_raw("INSERT OR IGNORE INTO list(station, list) VALUES ('" + st + "', 'sessions')"))
+  for i in 0..<10 {
+    let key = "h" + i.to_string()
+    p.step("seed " + key, ssh_raw("INSERT INTO session (station, key, listed, ord, last_active, process, summary) VALUES ('" + st + "', '" + key + "', " + (if i < 5 { "1" } else { "0" }) + ", " + (if i < 5 { 0 - i } else { 0 }).to_string() + ", " + (100 + i).to_string() + ", 'idle', '" + ssh_summary(key, 100 + i, "idle") + "')"))
+  }
+  // (two new in one burst: read in one statement)
+  p.step("new two", ssh_burst([ssh_session("s1", 1, "running"), ssh_session("s2", 2, "idle")]))
+  p.at_most("new two", 1, 2)
+  // (told again as they are: nothing read, nothing written)
+  p.step("same", ssh_burst([ssh_session("s1", 1, "running")]))
+  p.at_most("same", 0, 0)
+  p.step("pending", ssh_burst([ssh_pending("s1", 2)]))
+  p.at_most("pending", 0, 1)
+  p.step("pending same", ssh_burst([ssh_pending("s1", 2)]))
+  p.at_most("pending same", 0, 0)
+  p.step("pending taken", ssh_burst([ssh_pending("s1", 1)]))
+  p.at_most("pending taken", 0, 1)
+  p.step("changed", ssh_burst([ssh_session("s1", 3, "idle")]))
+  p.at_most("changed", 0, 1)
+  // (one burst: told, pending, removed, told again)
+  p.step("order", ssh_burst([ssh_session("s3", 4, "running"), ssh_pending("s3", 1), ssh_removed("s3"), ssh_session("s3", 5, "idle")]))
+  p.step("order after", ssh_burst([ssh_session("s3", 5, "idle"), ssh_pending("s3", 0)]))
+  p.step("removed", ssh_burst([ssh_removed("s2")]))
+  p.step("removed again", ssh_burst([ssh_session("s2", 6, "idle")]))
+  // (archived, then shown again: placed below the least)
+  p.step("archived", ssh_burst([ssh_session("h0", 7, "idle", more=",\"archivedAt\":1797200007000")]))
+  p.step("archived same", ssh_burst([ssh_session("h0", 7, "idle", more=",\"archivedAt\":1797200007000")]))
+  p.at_most("archived same", 0, 0)
+  p.step("shown", ssh_burst([ssh_session("h0", 8, "running")]))
+  p.step("shown next", ssh_burst([ssh_session("h5", 9, "running"), ssh_session("h6", 9, "running")]))
+  p.step("listed removed", ssh_burst([ssh_removed("h5")]))
+  p.step("shown after removed", ssh_burst([ssh_session("h7", 10, "running")]))
+  // (session written elsewhere: read again)
+  p.step("session elsewhere", ssh_raw("UPDATE session SET summary = json_set(summary, '$.pending', 9) WHERE station = '" + st + "' AND key = 's1'"))
+  p.step("after session elsewhere", ssh_burst([ssh_pending("s1", 9)]))
+  p.at_most("after session elsewhere", 1, 0)
+  p.step("held again", ssh_burst([ssh_pending("s1", 9)]))
+  p.at_most("held again", 0, 0)
+  // (the list's row let go of elsewhere: written again by a listed session, as an older database has it)
+  p.step("list elsewhere", ssh_raw("DELETE FROM list WHERE station = '" + st + "'"))
+  p.step("after list elsewhere", ssh_burst([ssh_session("s1", 11, "running")]))
+  p.step("list removed elsewhere", ssh_raw("DELETE FROM list WHERE station = '" + st + "'"))
+  p.step("removed on older", ssh_burst([ssh_removed("h6")]))
+  // (a burst rolled back after its write: nothing of it held)
+  p.step("rolled back", ssh_failed(ssh_summary("s1", 12, "lost")))
+  p.step("after rollback", ssh_burst([ssh_session("s1", 11, "running")]))
+  // (fifty not held, in one burst: read in one statement; again as they are: none)
+  let fifty : Array[wire::Event] = []
+  for i in 0..<50 { fifty.push(ssh_session("f" + i.to_string(), 20, "running")) }
+  p.step("fifty cold", ssh_burst(fifty))
+  p.at_most("fifty cold", 1, 50)
+  p.step("fifty warm", ssh_burst(fifty))
+  p.at_most("fifty warm", 0, 0)
+  let mixed : Array[wire::Event] = []
+  for i in 0..<50 {
+    mixed.push(if i % 2 == 0 { ssh_session("f" + i.to_string(), 21, "idle") } else { ssh_pending("f" + i.to_string(), 0) })
+  }
+  p.step("fifty mixed", ssh_burst(mixed))
+  p.at_most("fifty mixed", 0, 25 + 25)
+  p.step("fifty mixed same", ssh_burst(mixed))
+  p.at_most("fifty mixed same", 0, 0)
+  // (more than are held: read one at a time, as with none held, and within room)
+  let wide : Array[wire::Event] = []
+  for i in 0..<(HOT_SESSION_ROWS_MAX + 20) { wide.push(ssh_session("w" + i.to_string(), 30, "running")) }
+  p.step("past room", ssh_burst(wide))
+  p.step("past room again", ssh_burst(wide))
+  ssh_must(p.hot.events.rd.hot_sessions.rows.length() <= HOT_SESSION_ROWS_MAX, "past room: within room")
+  ssh_must(p.rows_checked > 50, "rows checked " + p.rows_checked.to_string())
+  let mut hot_reads = 0
+  let mut cold_reads = 0
+  // (past room, each is read as with none held)
+  for name in p.counts.keys() {
+    if name.starts_with("past room") {
+      continue
+    }
+    match p.counts.get(name) {
+      Some(((r, _), (cr, _))) => {
+        hot_reads += r
+        cold_reads += cr
+      }
+      None => ()
+    }
+  }
+  ssh_must(hot_reads * 2 < cold_reads, "reads " + hot_reads.to_string() + " held, " + cold_reads.to_string() + " not")
+  sh.dispose()
+}
