@@ -92,8 +92,10 @@ cli_here() {
     echo "cli:$target not published nor handed over: building it here for this job alone"
     tmp="$out/.$a.tmp.$$"
     mkdir -p "$tmp.d"
-    # (with the pinned pionc alone, as native.ts builds it)
-    if env -u PIONC -u PION_QBE -u PION_RT_DIR -u PION_REPO_URL -u PION_TOOLCHAIN_FILE -u ZIG_BIN -u CLI_HOST_CC PION_REQUIRE_PINNED=1 \
+    # (with the pinned pionc alone, as native.ts builds it; linked by this Linux x64 runner's own cc, CLI_HOST_CC=1, as
+    # pion/cli/scripts/test.sh does: the binary is this job's alone and never published, so a job with no Zig cached
+    # never fetches Zig and its sysroot inside its time budget)
+    if env -u PIONC -u PION_QBE -u PION_RT_DIR -u PION_REPO_URL -u PION_TOOLCHAIN_FILE -u ZIG_BIN CLI_HOST_CC=1 PION_REQUIRE_PINNED=1 \
          bash pion/cli/scripts/build.sh linux-x64 "$tmp.d/stillfail-cli" && tar -czf "$tmp" -C "$tmp.d" stillfail-cli; then
       mv -f "$tmp" "$out/$a"
     else

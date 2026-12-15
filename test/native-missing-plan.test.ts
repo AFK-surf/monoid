@@ -1255,11 +1255,11 @@ exit 99
         GITHUB_SHA: "deadbeef",
         GITHUB_REPOSITORY: "AFK-surf/monoid",
         ACQUIRE_POLL_SLEEP: "60",
-        CLI_HOST_CC: "1",
+        CLI_HOST_CC: "0",
       },
     });
     assert.equal(run.status, 0, run.stderr + run.stdout);
-    assert.equal(readFileSync(logFile, "utf8"), "build:linux-x64 pinned=1 cc=\n", ref);
+    assert.equal(readFileSync(logFile, "utf8"), "build:linux-x64 pinned=1 cc=1\n", ref);
     const archive = join(out, "cli-linux-x64-cli-0123456789abcdef.tar.gz");
     const list = spawnSync("tar", ["-tzf", archive], { encoding: "utf8" });
     assert.deepEqual(list.stdout.trim().split("\n"), ["stillfail-cli"], list.stderr);
@@ -1444,11 +1444,11 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
       const line = body.slice(body.lastIndexOf("\n", m.index!) + 1, body.indexOf("\n", m.index!));
       // (or the function or subshell it runs in exports them for itself)
       const scope = body.slice(Math.max(0, body.lastIndexOf("() {\n", m.index!), body.lastIndexOf("(\n", m.index!)), m.index!);
-      assert.ok(line.includes('env ${git_auth[@]+"${git_auth[@]}"} pionc') || /\[ "\$\{#git_auth\[@\]\}" -eq 0 \] \|\| export "\$\{git_auth\[@\]\}"/.test(scope),
+      assert.ok(/\benv (?:\S+ )*\$\{git_auth\[@\]\+"\$\{git_auth\[@\]\}"\} pionc\b/.test(line) || /\[ "\$\{#git_auth\[@\]\}" -eq 0 \] \|\| export "\$\{git_auth\[@\]\}"/.test(scope),
         `${job}: ${line.trim()} is given the git credentials`);
     }
     // Only Pion builds get the git credentials: no Node suite, whether given them on its line or in an exporting scope.
-    for (const m of body.matchAll(/env \$\{git_auth\[@\]\+"\$\{git_auth\[@\]\}"\} /g)) {
+    for (const m of body.matchAll(/\benv (?:\S+ )*\$\{git_auth\[@\]\+"\$\{git_auth\[@\]\}"\} /g)) {
       let end = m.index!;
       do end = body.indexOf("\n", end + 1); while (end > 0 && body[end - 1] === "\\");
       const command = body.slice(m.index!, end);

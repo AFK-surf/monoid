@@ -10,12 +10,12 @@ import "station_sys"
 // `memory.trend`: per process a least-squares slope after its warm-up, per release what each stage of uptime holds.
 
 let TREND_FILE : String = "memory-trend.jsonl"
-// 24 h at 30 s, or 1.25 MiB: past either, the newest 12 h are kept (at most 1 MiB of them, lines of up to 728 bytes,
+// 24 h at 30 s, or 2 MiB: past either, the newest 12 h are kept (at most 1.25 MiB of them, lines of up to 910 bytes,
 // so a cut always leaves room before the next).
 let TREND_MOST_LINES : Int = 2880
-let TREND_MOST_BYTES : Int64 = 1310720L
+let TREND_MOST_BYTES : Int64 = 2097152L
 let TREND_KEEP_LINES : Int = 1440
-let TREND_KEEP_BYTES : Int64 = 1048576L
+let TREND_KEEP_BYTES : Int64 = 1310720L
 let TREND_WARMUP_MS : Int64 = 900000L
 let TREND_MIB : Double = 1048576.0
 let TREND_HOUR_MS : Double = 3600000.0
@@ -108,7 +108,9 @@ fn trend_line(s : TrendSample) -> String {
     ("slabMappedPages", i(s.alloc.slab_mapped_pages)), ("slabChunkBytes", i(s.alloc.slab_chunk_bytes)),
     ("slabSharedPartialPages", i(s.alloc.slab_shared_partial_pages)), ("slabSharedRemoteLists", i(s.alloc.slab_shared_remote_lists)),
     ("medCachedBytes", i(s.alloc.med_cached_bytes)), ("tlsThreadCount", i(s.alloc.tls_thread_count)),
-    ("trimEpoch", i(s.alloc.trim_epoch)), ("pressure", base_codec::json_str(s.pressure)),
+    ("trimEpoch", i(s.alloc.trim_epoch)), ("slabAdvisedBytes", i(s.alloc.slab_advised_bytes)),
+    ("slabLiveBytes", i(s.alloc.slab_live_bytes)), ("slabLiveObjects", i(s.alloc.slab_live_objects)),
+    ("pressure", base_codec::json_str(s.pressure)),
     ("sqliteBytes", i(s.sqlite_used)), ("sqliteHighwaterBytes", i(s.sqlite_highwater)), ("sqliteConns", i(s.sqlite_conns)),
     ("cHeapArenaBytes", i(s.c_heap.arena)), ("cHeapUsedBytes", i(s.c_heap.used)), ("cHeapFreeBytes", i(s.c_heap.free)),
     ("cHeapMmapBytes", i(s.c_heap.mmap)),
@@ -205,6 +207,11 @@ struct TrendPoint {
   slab_pages : Int64
   // The runtime's slab chunk (`slabChunkBytes`: 64 KiB on most targets, 256 KiB on some): one mapped page is one chunk.
   slab_chunk : Int64
+  // The slab granules handed back to the kernel, and the live slab objects and their bytes as the last trim counted
+  // them (`slabAdvisedBytes`, `slabLiveBytes`, `slabLiveObjects`; 0 on lines from before they were said).
+  slab_advised : Int64
+  slab_live : Int64
+  slab_live_objects : Int64
 }
 
 fn trend_num(j : base_codec::Json, key : String) -> Option[Int64] {
@@ -224,6 +231,9 @@ fn trend_point(line : String) -> Option[TrendPoint] {
     phys_footprint: trend_num(j, "physFootprintBytes").unwrap_or(0L),
     slab_pages: trend_num(j, "slabMappedPages").unwrap_or(0L),
     slab_chunk: match trend_num(j, "slabChunkBytes") { Some(n) if n > 0L => n; _ => 65536L },
+    slab_advised: trend_num(j, "slabAdvisedBytes").unwrap_or(0L),
+    slab_live: trend_num(j, "slabLiveBytes").unwrap_or(0L),
+    slab_live_objects: trend_num(j, "slabLiveObjects").unwrap_or(0L),
   })
 }
 
@@ -284,6 +294,7 @@ fn trend_same_pid(all : Array[TrendPoint], pid : Int64, warmup_ms : Int64) -> ba
     ("physFootprintMiBPerHour", trend_slope(warm, fn(p : TrendPoint) -> Int64 { p.phys_footprint })),
     ("rssMiBPerHour", trend_slope(warm, fn(p : TrendPoint) -> Int64 { p.rss })),
     ("slabMappedMiBPerHour", trend_slope(warm, fn(p : TrendPoint) -> Int64 { p.slab_pages * p.slab_chunk })),
+    ("slabLiveMiBPerHour", trend_slope(warm, fn(p : TrendPoint) -> Int64 { p.slab_live })),
   ]
   if mine.length() > 0 {
     let last = mine[mine.length() - 1]
@@ -293,6 +304,9 @@ fn trend_same_pid(all : Array[TrendPoint], pid : Int64, warmup_ms : Int64) -> ba
     fields.push(("latestRssAnonBytes", base_codec::json_int64(last.rss_anon)))
     fields.push(("latestPhysFootprintBytes", base_codec::json_int64(last.phys_footprint)))
     fields.push(("latestSlabMappedPages", base_codec::json_int64(last.slab_pages)))
+    fields.push(("latestSlabAdvisedBytes", base_codec::json_int64(last.slab_advised)))
+    fields.push(("latestSlabLiveBytes", base_codec::json_int64(last.slab_live)))
+    fields.push(("latestSlabLiveObjects", base_codec::json_int64(last.slab_live_objects)))
   }
   base_codec::json_obj(fields)
 }
