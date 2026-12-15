@@ -7,6 +7,7 @@ from pathlib import Path
 import unittest
 
 SCRIPT_PATH = Path(__file__).resolve().parent / "mq-cancel-stale.py"
+WORKFLOW_PATH = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "mq-cancel-stale.yml"
 _SPEC = importlib.util.spec_from_file_location("mq_cancel_stale", SCRIPT_PATH)
 assert _SPEC and _SPEC.loader
 mod = importlib.util.module_from_spec(_SPEC)
@@ -16,6 +17,7 @@ NOW_EPOCH = 1797267600.0  # 2026-12-14T17:00:00Z
 SHA_LIVE = "1" * 40
 SHA_STALE = "2" * 40
 SHA_FAILED = "3" * 40
+SHA_TRIGGER = "4" * 40
 
 
 def _iso_ago(seconds: float) -> str:
@@ -241,11 +243,31 @@ class TestMqCancelStale(unittest.TestCase):
         self.assertEqual(cancelled, [])
 
     def test_grace_period_prevents_cancelling_new_unlisted_run(self) -> None:
+        # When remaining budget cannot cover the grace wait (need=1.0s > rem-4.0=0.5s),
+        # the young unlisted run stays protected without sleeping, while runs at/past 25s cancel.
         cancelled: list[int] = []
+        sleeps: list[float] = []
+        gql_calls = 0
+        clock = [0.0]
+
+        def mono() -> float:
+            return clock[0]
+
+        def list_runs(_api, _repo, wf, _tok, _t):
+            if wf == "pion-ui.yml":
+                # Leave 4.5s remaining (rem - 4.0 = 0.5s < need 1.0s) after scan.
+                clock[0] = 25.5
+            return runs_by_wf[wf]
+
+        def gql(*_a):
+            nonlocal gql_calls
+            gql_calls += 1
+            return _mq_response([SHA_LIVE])
+
         runs_by_wf = {
             "pipeline.yml": [
-                _run(201, SHA_STALE, age_s=44.0),  # inside 45s grace period
-                _run(202, SHA_STALE, age_s=45.0),  # at 45s boundary -> cancel
+                _run(201, SHA_STALE, age_s=24.0),  # inside 25s grace period
+                _run(202, SHA_STALE, age_s=25.0),  # at 25s boundary -> cancel
                 _run(203, SHA_STALE, age_s=90.0),  # past grace period -> cancel
             ],
             "pion-station.yml": [],
@@ -255,14 +277,17 @@ class TestMqCancelStale(unittest.TestCase):
         res = mod.cancel_stale_runs(
             env=_env(EVENT_NAME="push"),
             now_epoch=NOW_EPOCH,
-            monotonic_fn=lambda: 100.0,
-            graphql_fn=lambda *_a: _mq_response([SHA_LIVE]),
-            list_runs_fn=lambda _api, _repo, wf, _tok, _t: runs_by_wf[wf],
+            monotonic_fn=mono,
+            sleep_fn=sleeps.append,
+            graphql_fn=gql,
+            list_runs_fn=list_runs,
             cancel_run_fn=lambda _api, _repo, rid, _tok, _t: cancelled.append(rid) or 202,
             log=lambda _m: None,
         )
         self.assertEqual(cancelled, [202, 203])
         self.assertEqual(res["cancelled"], [202, 203])
+        self.assertEqual(sleeps, [])
+        self.assertEqual(gql_calls, 1)
 
     def test_live_merge_queue_sha_is_preserved(self) -> None:
         cancelled: list[int] = []
@@ -446,6 +471,215 @@ class TestMqCancelStale(unittest.TestCase):
         self.assertEqual(res["failed_sha"], SHA_FAILED)
         self.assertEqual(cancelled, [801, 802])
         self.assertEqual(res["cancelled"], [801, 802])
+
+    def test_merge_group_trigger_protects_trigger_head_sha_and_cancels_other_stale_runs(self) -> None:
+        cancelled: list[int] = []
+        sleeps: list[float] = []
+        runs_by_wf = {
+            "pipeline.yml": [
+                _run(901, SHA_TRIGGER, age_s=120.0),  # absent from live_shas & >25s, but protected
+                _run(902, SHA_STALE, age_s=60.0),  # stale -> cancel
+            ],
+            "pion-station.yml": [_run(903, SHA_STALE, status="queued", age_s=30.0)],
+            "pion-station-main.yml": [_run(904, SHA_LIVE, age_s=120.0)],
+            "pion-ui.yml": [_run(905, SHA_TRIGGER, age_s=5.0)],  # also protected; must not trigger recheck
+        }
+        res = mod.cancel_stale_runs(
+            env=_env(EVENT_NAME="merge_group", TRIGGER_HEAD_SHA=SHA_TRIGGER.upper()),
+            now_epoch=NOW_EPOCH,
+            monotonic_fn=lambda: 100.0,
+            sleep_fn=sleeps.append,
+            graphql_fn=lambda *_a: _mq_response([SHA_LIVE]),
+            list_runs_fn=lambda _api, _repo, wf, _tok, _t: runs_by_wf[wf],
+            cancel_run_fn=lambda _api, _repo, rid, _tok, _t: cancelled.append(rid) or 202,
+            log=lambda _m: None,
+        )
+        self.assertEqual(res["protected_sha"], SHA_TRIGGER)
+        self.assertEqual(cancelled, [902, 903])
+        self.assertEqual(res["cancelled"], [902, 903])
+        self.assertEqual(sleeps, [])
+
+    def test_young_unlisted_recheck_cancels_when_still_absent(self) -> None:
+        cancelled: list[int] = []
+        sleeps: list[float] = []
+        clock = [100.0]
+        gql_calls = 0
+
+        def sleep_fn(seconds: float) -> None:
+            sleeps.append(seconds)
+            clock[0] += seconds
+
+        def gql(*_a):
+            nonlocal gql_calls
+            gql_calls += 1
+            return _mq_response([SHA_LIVE])
+
+        runs_by_wf = {
+            "pipeline.yml": [_run(1001, SHA_STALE, age_s=10.0)],
+            "pion-station.yml": [],
+            "pion-station-main.yml": [],
+            "pion-ui.yml": [],
+        }
+        res = mod.cancel_stale_runs(
+            env=_env(EVENT_NAME="merge_group", TRIGGER_HEAD_SHA=SHA_LIVE),
+            now_epoch=NOW_EPOCH,
+            monotonic_fn=lambda: clock[0],
+            sleep_fn=sleep_fn,
+            graphql_fn=gql,
+            list_runs_fn=lambda _api, _repo, wf, _tok, _t: runs_by_wf[wf],
+            cancel_run_fn=lambda _api, _repo, rid, _tok, _t: cancelled.append(rid) or 202,
+            log=lambda _m: None,
+        )
+        self.assertEqual(sleeps, [15.0])
+        self.assertEqual(gql_calls, 2)
+        self.assertEqual(cancelled, [1001])
+        self.assertEqual(res["cancelled"], [1001])
+
+    def test_young_unlisted_recheck_preserves_when_present_in_queue(self) -> None:
+        cancelled: list[int] = []
+        sleeps: list[float] = []
+        clock = [100.0]
+        gql_calls = 0
+
+        def sleep_fn(seconds: float) -> None:
+            sleeps.append(seconds)
+            clock[0] += seconds
+
+        def gql(*_a):
+            nonlocal gql_calls
+            gql_calls += 1
+            if gql_calls == 1:
+                return _mq_response([SHA_LIVE])
+            return _mq_response([SHA_LIVE, SHA_STALE])
+
+        runs_by_wf = {
+            "pipeline.yml": [_run(1011, SHA_STALE, age_s=10.0)],
+            "pion-station.yml": [],
+            "pion-station-main.yml": [],
+            "pion-ui.yml": [],
+        }
+        res = mod.cancel_stale_runs(
+            env=_env(EVENT_NAME="push"),
+            now_epoch=NOW_EPOCH,
+            monotonic_fn=lambda: clock[0],
+            sleep_fn=sleep_fn,
+            graphql_fn=gql,
+            list_runs_fn=lambda _api, _repo, wf, _tok, _t: runs_by_wf[wf],
+            cancel_run_fn=lambda _api, _repo, rid, _tok, _t: cancelled.append(rid) or 202,
+            log=lambda _m: None,
+        )
+        self.assertEqual(sleeps, [15.0])
+        self.assertEqual(gql_calls, 2)
+        self.assertEqual(cancelled, [])
+        self.assertEqual(res["live_shas"], {SHA_LIVE, SHA_STALE})
+
+    def test_young_unlisted_recheck_fails_safe_on_graphql_none(self) -> None:
+        cancelled: list[int] = []
+        sleeps: list[float] = []
+        clock = [100.0]
+        gql_calls = 0
+
+        def sleep_fn(seconds: float) -> None:
+            sleeps.append(seconds)
+            clock[0] += seconds
+
+        def gql(*_a):
+            nonlocal gql_calls
+            gql_calls += 1
+            if gql_calls == 1:
+                return _mq_response([SHA_LIVE])
+            raise RuntimeError("502 Bad Gateway")
+
+        runs_by_wf = {
+            "pipeline.yml": [_run(1021, SHA_STALE, age_s=10.0)],
+            "pion-station.yml": [],
+            "pion-station-main.yml": [],
+            "pion-ui.yml": [],
+        }
+        res = mod.cancel_stale_runs(
+            env=_env(EVENT_NAME="push"),
+            now_epoch=NOW_EPOCH,
+            monotonic_fn=lambda: clock[0],
+            sleep_fn=sleep_fn,
+            graphql_fn=gql,
+            list_runs_fn=lambda _api, _repo, wf, _tok, _t: runs_by_wf[wf],
+            cancel_run_fn=lambda _api, _repo, rid, _tok, _t: cancelled.append(rid) or 202,
+            log=lambda _m: None,
+        )
+        self.assertEqual(sleeps, [15.0])
+        self.assertEqual(gql_calls, 2)
+        self.assertEqual(cancelled, [])
+        self.assertEqual(res["cancelled"], [])
+
+    def test_requested_status_is_recognized_and_cancelled(self) -> None:
+        cancelled: list[int] = []
+        runs_by_wf = {
+            "pipeline.yml": [_run(1031, SHA_STALE, status="requested", age_s=60.0)],
+            "pion-station.yml": [],
+            "pion-station-main.yml": [],
+            "pion-ui.yml": [],
+        }
+        res = mod.cancel_stale_runs(
+            env=_env(EVENT_NAME="push"),
+            now_epoch=NOW_EPOCH,
+            monotonic_fn=lambda: 100.0,
+            sleep_fn=lambda _s: self.fail("sleep_fn must not be called"),
+            graphql_fn=lambda *_a: _mq_response([SHA_LIVE]),
+            list_runs_fn=lambda _api, _repo, wf, _tok, _t: runs_by_wf[wf],
+            cancel_run_fn=lambda _api, _repo, rid, _tok, _t: cancelled.append(rid) or 202,
+            log=lambda _m: None,
+        )
+        self.assertEqual(cancelled, [1031])
+        self.assertEqual(res["cancelled"], [1031])
+
+    def test_no_young_unlisted_zero_sleep_and_single_graphql_call(self) -> None:
+        cancelled: list[int] = []
+        sleeps: list[float] = []
+        gql_calls = 0
+
+        def gql(*_a):
+            nonlocal gql_calls
+            gql_calls += 1
+            return _mq_response([SHA_LIVE])
+
+        runs_by_wf = {
+            "pipeline.yml": [
+                _run(1041, SHA_LIVE, age_s=5.0),
+                _run(1042, SHA_STALE, age_s=60.0),
+            ],
+            "pion-station.yml": [],
+            "pion-station-main.yml": [],
+            "pion-ui.yml": [],
+        }
+        res = mod.cancel_stale_runs(
+            env=_env(EVENT_NAME="push"),
+            now_epoch=NOW_EPOCH,
+            monotonic_fn=lambda: 100.0,
+            sleep_fn=sleeps.append,
+            graphql_fn=gql,
+            list_runs_fn=lambda _api, _repo, wf, _tok, _t: runs_by_wf[wf],
+            cancel_run_fn=lambda _api, _repo, rid, _tok, _t: cancelled.append(rid) or 202,
+            log=lambda _m: None,
+        )
+        self.assertEqual(sleeps, [])
+        self.assertEqual(gql_calls, 1)
+        self.assertEqual(cancelled, [1042])
+        self.assertEqual(res["cancelled"], [1042])
+
+    def test_workflow_yaml_contract(self) -> None:
+        text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertIn("merge_group:\n    types: [checks_requested]", text)
+        self.assertNotIn("destroyed", text)
+        self.assertIn("ref: ${{ github.event.repository.default_branch }}", text)
+        self.assertIn("format('fail-{0}', github.event.workflow_run.head_sha)", text)
+        self.assertIn("|| 'sweep'", text)
+        self.assertIn("github.event_name == 'merge_group'", text)
+        self.assertIn("github.event.action == 'checks_requested'", text)
+        self.assertIn("github.event.merge_group.base_ref == 'refs/heads/main'", text)
+        self.assertIn(
+            "TRIGGER_HEAD_SHA: ${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || github.event.workflow_run.head_sha }}",
+            text,
+        )
 
 
 if __name__ == "__main__":
