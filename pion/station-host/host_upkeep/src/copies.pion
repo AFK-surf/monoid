@@ -671,6 +671,8 @@ fn Copies::heard_on(
   self.accepts.set(peer, accept)
   self.refused_at.set(peer, self.next)
   match self.keeping.get(ws + "\n" + peer) { Some(k) => k.known = None; None => () }
+  // (heard from: tried at once, whatever backoff a failure before kept)
+  self.handle.s3.retry_gate.clear(ws + "\nstation:" + peer, now_ms())
   let keeps = self.backup.mode == "auto" && station_common::str_array_contains(self.keepers_of(ws), peer)
   if accept && (station_common::str_array_contains(self.targets(ws), peer) || keeps) {
     self.level_on(ws, peer, true, true, ask, sources, now_ms, log_err, peer_name, pass_export, probe_peer, on_trace=on_trace)
