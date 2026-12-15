@@ -1338,7 +1338,8 @@ class ClientCoreCasSeedTest(unittest.TestCase):
             text = f.read()
         steps = re.findall(r"- name: Key the client-core CAS by its sources and pionc\n(?:.*\n){0,6}?.*hashFiles\(([^)]*)\)", text)
         self.assertTrue(steps, "no client-core CAS key step found in pion-ui.yml")
-        seeds = m.MAIN_CACHE_SEED_INPUTS["client_core_test"]
+        hard_seeds = m.MAIN_CACHE_SEED_INPUTS["client_core_test"]
+        soft_seeds = m.MAIN_SOFT_CACHE_SEED_INPUTS["client_core_test"]
         for args in steps:
             globs = re.findall(r"'([^']+)'", args)
             self.assertTrue(globs, args)
@@ -1347,10 +1348,19 @@ class ClientCoreCasSeedTest(unittest.TestCase):
             self.assertTrue(pos, args)
             for g in pos:
                 self.assertTrue(g.endswith("/**"), g)
-                self.assertIn(g[:-2], seeds, f"{g} keys the client-core CAS but does not seed main's")
+                self.assertIn(g[:-2], soft_seeds, f"{g} keys the client-core CAS but does not soft-seed main's")
             self.assertEqual(neg, [f"!{g}/*.md" for g in pos], f"negative markdown globs must match positive dirs: {args}")
-        self.assertIn("pion/app/TOOLCHAIN", seeds)
-        self.assertIn("pion/app/TOOLCHAIN_SEED", seeds)
+        for req in (
+            "pion/app/TOOLCHAIN",
+            "pion/app/TOOLCHAIN_SEED",
+            "pion/client-core/pion.lock",
+            "pion/base/pion.lock",
+            "pion/rules/pion.lock",
+            "pion/plugin_sdk/pion.lock",
+            "pion/plugin_registry/pion.lock",
+            "pion/station/pion.lock",
+        ):
+            self.assertIn(req, hard_seeds)
         self.assertIn("pion/client-core", m._ALL_CACHE_SEED_PATHS)
         self.assertTrue(m._cache_seed_matches("pion/base/packages/sql/src/a.pion", "pion/base/"))
         self.assertTrue(m._cache_seed_matches("pion/client-core/packages/store/src/chat_find.pion", "pion/client-core/"))
@@ -1469,7 +1479,7 @@ class MainPushTest(unittest.TestCase):
         self.git("commit", "-q", "-m", p)
         return self.git("rev-parse", "HEAD")
 
-    def run_main(self, runs, jobs=None, attempt="1", sha=None, fail=None, mg_runs=None, mg_trees=None):
+    def run_main(self, runs, jobs=None, attempt="1", sha=None, fail=None, mg_runs=None, mg_trees=None, now_epoch=None):
         import ci_plan_pion_ui as m
         jobs = _api_jobs() if jobs is None else jobs
         mg_runs = [] if mg_runs is None else mg_runs
@@ -1513,7 +1523,7 @@ class MainPushTest(unittest.TestCase):
             m._gh = gh
             os.chdir(self.tmp)
             try:
-                res = m.main_push(".github/workflows/pion-ui.yml", logs.append)
+                res = m.main_push(".github/workflows/pion-ui.yml", logs.append, now_epoch=now_epoch)
             except Exception as e:  # (as main() answers it)
                 logs.append(repr(e))
                 res = {k: True for k in ALL_KEYS}
@@ -1966,6 +1976,108 @@ class MainPushTest(unittest.TestCase):
             jobs={63: _history_jobs(), 99: _history_jobs()},
             mg_runs=[mg],
             mg_trees={mg_sha: tree},
+        )
+        self.assertEqual(got, set(), logs)
+
+    def test_client_core_soft_cas_drift_throttle(self) -> None:
+        now_epoch = 1800000000.0  # 2027-01-15T08:00:00Z
+        ts_5m_ago = "2027-01-15T07:55:00Z"
+        ts_10m_ago = "2027-01-15T07:50:00Z"
+        ts_20m_ago = "2027-01-15T07:40:00Z"
+        ts_stale = "2027-01-15T06:50:00Z"  # 70m ago (> 3600s)
+
+        # (a) Hard invalidation (TOOLCHAIN / pion.lock) triggers immediate refresh even if main warmed 5m ago.
+        for n, hard_path in enumerate(("pion/app/TOOLCHAIN", "pion/client-core/pion.lock", "pion/station/pion.lock")):
+            base_sha = self.git("rev-parse", "HEAD")
+            self.commit(hard_path)
+            tree = self.git("rev-parse", "HEAD^{tree}")
+            mg_sha = f"d{n}" * 20
+            mg = self.base(mg_sha, id=110 + n, run_number=110 + n, event="merge_group", head_branch=f"gh-readonly-queue/main/pr-h{n}")
+            got, logs = self.run_main(
+                [self.base(base_sha, id=70 + n, run_number=70 + n, updated_at=ts_5m_ago)],
+                jobs={70 + n: _history_jobs(), 110 + n: _history_jobs()},
+                mg_runs=[mg],
+                mg_trees={mg_sha: tree},
+                now_epoch=now_epoch,
+            )
+            self.assertIn("client_core_test", got, (hard_path, logs))
+            self.assertIn(
+                f"client_core_test: run (refresh main cache after {hard_path!r} changed; merge_group does not save main caches)",
+                "\n".join(logs),
+            )
+
+        # (b) Soft drift with a real passing main run 10m ago: throttled, reuses merge_group evidence.
+        base_sha = self.git("rev-parse", "HEAD")
+        self.commit("pion/client-core/packages/sync/src/foo.pion")
+        tree = self.git("rev-parse", "HEAD^{tree}")
+        mg_sha = "e1" * 20
+        mg = self.base(mg_sha, id=120, run_number=120, event="merge_group", head_branch="gh-readonly-queue/main/pr-s1")
+        got, logs = self.run_main(
+            [self.base(base_sha, id=80, run_number=80, updated_at=ts_10m_ago)],
+            jobs={80: _history_jobs(), 120: _history_jobs()},
+            mg_runs=[mg],
+            mg_trees={mg_sha: tree},
+            now_epoch=now_epoch,
+        )
+        self.assertEqual(got, set(), logs)
+        self.assertIn("soft main cache drift after 'pion/client-core/packages/sync/src/foo.pion' throttled", "\n".join(logs))
+
+        # (b2) Soft drift where baseline was a planned skip 5m ago, but prior main run 20m ago actually warmed it: throttled.
+        prior_sha = base_sha
+        skip_base_sha = self.git("rev-parse", "HEAD")
+        self.commit("pion/client-core/packages/sync/src/bar.pion")
+        tree2 = self.git("rev-parse", "HEAD^{tree}")
+        mg2_sha = "e2" * 20
+        mg2 = self.base(mg2_sha, id=121, run_number=121, event="merge_group", head_branch="gh-readonly-queue/main/pr-s2")
+        got, logs = self.run_main(
+            [
+                self.base(skip_base_sha, id=82, run_number=82, updated_at=ts_5m_ago),
+                self.base(prior_sha, id=81, run_number=81, updated_at=ts_20m_ago),
+            ],
+            jobs={82: _history_jobs("client_core_test"), 81: _history_jobs(), 121: _history_jobs()},
+            mg_runs=[mg2],
+            mg_trees={mg2_sha: tree2},
+            now_epoch=now_epoch,
+        )
+        self.assertEqual(got, set(), logs)
+        self.assertIn("warmed in main run 81", "\n".join(logs))
+
+        # (c) Soft drift fail-open: stale (> 3600s), only planned skips within 3600s, or missing timestamp all refresh.
+        for label, runs_list, jobs_map in (
+            ("stale", [self.base(skip_base_sha, id=83, run_number=83, updated_at=ts_stale)], {83: _history_jobs(), 121: _history_jobs()}),
+            (
+                "planned-skip-only",
+                [self.base(skip_base_sha, id=84, run_number=84, updated_at=ts_10m_ago)],
+                {84: _history_jobs("client_core_test"), 121: _history_jobs()},
+            ),
+            ("missing-ts", [self.base(skip_base_sha, id=85, run_number=85)], {85: _history_jobs(), 121: _history_jobs()}),
+        ):
+            got, logs = self.run_main(
+                runs_list,
+                jobs=jobs_map,
+                mg_runs=[mg2],
+                mg_trees={mg2_sha: tree2},
+                now_epoch=now_epoch,
+            )
+            self.assertEqual(got, {"client_core_test"}, (label, logs))
+            self.assertIn(
+                "client_core_test: run (refresh main cache after 'pion/client-core/packages/sync/src/bar.pion' changed; "
+                "merge_group does not save main caches)",
+                "\n".join(logs),
+            )
+
+        # (d) Markdown files under client-core do not trigger soft drift even when main's last warm is stale.
+        md_base = self.git("rev-parse", "HEAD")
+        self.commit("pion/client-core/packages/sync/README.md")
+        md_tree = self.git("rev-parse", "HEAD^{tree}")
+        mg_md_sha = "e3" * 20
+        mg_md = self.base(mg_md_sha, id=122, run_number=122, event="merge_group", head_branch="gh-readonly-queue/main/pr-md")
+        got, logs = self.run_main(
+            [self.base(md_base, id=86, run_number=86, updated_at=ts_stale)],
+            jobs={86: _history_jobs(), 122: _history_jobs()},
+            mg_runs=[mg_md],
+            mg_trees={mg_md_sha: md_tree},
+            now_epoch=now_epoch,
         )
         self.assertEqual(got, set(), logs)
 

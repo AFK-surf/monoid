@@ -898,6 +898,7 @@ MAX_SKIP_REUSE_DEPTH = 16
 MG_RUNS_LOOKED_AT = 16
 ANCESTOR_MG_DEPTH = 12
 SCHEDULE_CACHE_MAX_AGE_S = 5 * 86400
+SOFT_CACHE_SEED_MAX_AGE_S = 3600
 
 # Inputs whose changes rotate main-scoped git/toolchain/CAS caches written by these groups.
 # Because `merge_group` runs never save `main`-scoped caches, `push: main` must still execute
@@ -915,8 +916,23 @@ MAIN_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
         "pion/app/TOOLCHAIN",
         "pion/app/TOOLCHAIN_SEED",
     }),
-    # (`pion-ui.yml`'s "Key the client-core CAS by its sources and pionc": every directory its `hashFiles` names, and
-    # the pin its pionc is built at; a path ending in `/` stands for every file under it)
+    "client_core_test": frozenset({
+        "pion/app/TOOLCHAIN",
+        "pion/app/TOOLCHAIN_SEED",
+        "pion/client-core/pion.lock",
+        "pion/base/pion.lock",
+        "pion/rules/pion.lock",
+        "pion/plugin_sdk/pion.lock",
+        "pion/plugin_registry/pion.lock",
+        "pion/station/pion.lock",
+    }),
+}
+
+# Soft incremental CAS drift inputs (`pion-ui.yml`'s "Key the client-core CAS by its sources and pionc"):
+# because `pion-client-core-test` restores via prefix fallback, source-only churn on `main` is throttled
+# to at most one refresh per `SOFT_CACHE_SEED_MAX_AGE_S` when a recent `push: main` already warmed it
+# (failing open to an immediate refresh if no fresh pass can be proven).
+MAIN_SOFT_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
     "client_core_test": frozenset({
         "pion/client-core/",
         "pion/base/",
@@ -924,12 +940,16 @@ MAIN_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
         "pion/plugin_sdk/packages/plugin_proto/",
         "pion/plugin_registry/packages/plugin_registry/",
         "pion/station/packages/sqlite_ffi/",
-        "pion/app/TOOLCHAIN",
-        "pion/app/TOOLCHAIN_SEED",
     }),
 }
+
 # (as `git diff -- <path>` takes them: a directory names every file under it)
-_ALL_CACHE_SEED_PATHS = tuple(sorted({p.rstrip("/") for ps in MAIN_CACHE_SEED_INPUTS.values() for p in ps}))
+_ALL_CACHE_SEED_PATHS = tuple(sorted({
+    p.rstrip("/")
+    for seed_map in (MAIN_CACHE_SEED_INPUTS, MAIN_SOFT_CACHE_SEED_INPUTS)
+    for ps in seed_map.values()
+    for p in ps
+}))
 
 
 def _cache_seed_matches(path: str, seed: str) -> bool:
@@ -1195,15 +1215,44 @@ def _first_parent_ancestors(limit: int) -> list[tuple[str, str]]:
     return out[1:limit + 1]
 
 
-def _cache_seed_dirty(paths: list[str]) -> dict[str, str]:
+def _cache_seed_dirty(paths: list[str],
+                      seed_map: dict[str, frozenset[str]] = MAIN_CACHE_SEED_INPUTS) -> dict[str, str]:
     dirty: dict[str, str] = {}
     for p in paths:
         if not p:
             continue
-        for g, seed_paths in MAIN_CACHE_SEED_INPUTS.items():
+        for g, seed_paths in seed_map.items():
             if g not in dirty and any(_cache_seed_matches(p, seed) for seed in seed_paths):
                 dirty[g] = p
     return dirty
+
+
+def _recently_warmed_on_main(group: str, raw_runs: list[dict], repo: str, run_id: int, run_number: int,
+                             base: dict | None, base_jobs: list[dict], jobs_of,
+                             now_epoch: float, deadline: float, max_age_s: int = SOFT_CACHE_SEED_MAX_AGE_S
+                             ) -> tuple[int, float] | None:
+    """Return `(run_id, age_s)` if a recent completed attempt-1 `push: main` run actually executed and passed
+    `group`'s cache-writing jobs within `max_age_s`; else None (fail-open)."""
+    try:
+        cands = _filter_main_push_runs(raw_runs, repo, run_id, run_number)
+    except Exception:
+        return None
+    base_id = base["id"] if base is not None else None
+    for r in cands[:MAIN_RUNS_LOOKED_AT]:
+        if time.monotonic() >= deadline:
+            return None
+        age = _run_age_seconds(r, now_epoch)
+        if age is None or age > max_age_s:
+            break
+        if r.get("run_attempt") != 1:
+            continue
+        try:
+            r_jobs = base_jobs if r["id"] == base_id else jobs_of(r["id"])
+        except Exception:
+            return None
+        if _schedule_group_warmed(group, r_jobs):
+            return r["id"], age
+    return None
 
 
 def _recent_cache_seed_paths(limit: int = ANCESTOR_MG_DEPTH) -> list[str] | None:
@@ -1219,9 +1268,10 @@ def _recent_cache_seed_paths(limit: int = ANCESTOR_MG_DEPTH) -> list[str] | None
     return [x.decode("utf-8", errors="surrogateescape") for x in raw.split(b"\0") if x]
 
 
-def main_push(workflow_path: str, log) -> dict[str, bool]:
+def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[str, bool]:
     """Plans this push to main (the environment GitHub gives a job, git at HEAD with main's history), else all."""
     deadline = time.monotonic() + MAIN_DEADLINE_S
+    now = time.time() if now_epoch is None else now_epoch
     env = os.environ
     all_true = {k: True for k in ALL_KEYS}
     if env.get("GITHUB_RUN_ATTEMPT") != "1":
@@ -1300,6 +1350,20 @@ def main_push(workflow_path: str, log) -> dict[str, bool]:
             for g in MAIN_CACHE_SEED_INPUTS:
                 if g not in cache_seed_dirty and evidence.get(g) is not None and not (plan_clean and _planned_skip(g, api_jobs)):
                     cache_seed_dirty[g] = f"(baseline run {base['id']} did not finish {g})"
+            soft_dirty = _cache_seed_dirty(paths, MAIN_SOFT_CACHE_SEED_INPUTS)
+            for g, p in soft_dirty.items():
+                if g in cache_seed_dirty:
+                    continue
+                warmed = (
+                    _recently_warmed_on_main(g, raw_runs, repo, run_id, run_number, base, api_jobs, jobs_of, now, deadline)
+                    if mg_cands else None
+                )
+                if warmed is not None:
+                    warmed_rid, warmed_age = warmed
+                    log(f"{g}: soft main cache drift after {ascii(p)} throttled "
+                        f"(warmed in main run {warmed_rid} {int(warmed_age)}s ago <= {SOFT_CACHE_SEED_MAX_AGE_S}s)")
+                else:
+                    cache_seed_dirty[g] = f"after {ascii(p)} changed"
             prior_chain = _prior_push_chain(raw_runs, repo, run_id, run_number, base, passed)
             changed = _input_changes(paths, sparse)
             out, why = _apply_evidence(changed, evidence)
@@ -1323,7 +1387,9 @@ def main_push(workflow_path: str, log) -> dict[str, bool]:
             if recent_seed is None:
                 cache_seed_dirty = {g: "(main's history cannot be read)" for g in MAIN_CACHE_SEED_INPUTS}
             else:
-                cache_seed_dirty = {g: f"after {ascii(p)} changed" for g, p in _cache_seed_dirty(recent_seed).items()}
+                merged_seed = _cache_seed_dirty(recent_seed, MAIN_SOFT_CACHE_SEED_INPUTS)
+                merged_seed.update(_cache_seed_dirty(recent_seed, MAIN_CACHE_SEED_INPUTS))
+                cache_seed_dirty = {g: f"after {ascii(p)} changed" for g, p in merged_seed.items()}
         else:
             cache_seed_dirty = {g: "(no verified main baseline)" for g in MAIN_CACHE_SEED_INPUTS}
 
