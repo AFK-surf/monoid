@@ -285,7 +285,8 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     _ => None
   }
   let call = chat_call_refresh(sess, req)
-  let reply = sess.core.handle_request(req)
+  let read_unchanged : Option[() -> Unit] = if call is Some(c) && c.read is Some(r) { Some(fn() { r.unchanged = true }) } else { None }
+  let reply = sess.core.handle_request(req, read_unchanged=read_unchanged)
   if call is Some(c) {
     c.events = sess.core.outbox.waiting()
     c.empty = c.empty && c.events == 0
@@ -396,7 +397,9 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
         (Some(c), None) if current && tname == "chats" => c.target
         _ => None
       }
-      let covered = current && tname == "chats" && call is Some(c) && c.finish_overlay_lists(sess)
+      let unchanged = current && call is Some(c) && c.unchanged_read(sess)
+      let covered = unchanged || (current && tname == "chats" && call is Some(c) &&
+        (c.finish_overlay_lists(sess) || (reply.is_none() && c.read_lists_done(sess, ck))))
       if !covered && !(made is Some(names) && names.contains(tname)) {
         if tname == "chat" && target is Some((station, thread)) {
           let threads : Map[String, Bool] = Map::new()
@@ -411,6 +414,9 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
         if tname == "prefs" && !prefs_follower_needed(followers[i], req, call_ok, reread_tried, lang_changed) {
           continue
         }
+        // The router owns the marks. It can have an unfinished read even when the lists are current.
+        if unchanged && followers[i] == "workspaceMarks" && sess.runtime_subs.named("workspaceMarks").length() == 0 &&
+        sess.core.router.projections_current(["workspaceMarks"], fn(_) { true }) { continue }
         if made is Some(names) && names.contains(followers[i]) {
           continue
         }

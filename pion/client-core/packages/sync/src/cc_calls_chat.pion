@@ -368,7 +368,7 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
 }
 
 /// `chat.read`.
-fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, read_unchanged : Option[() -> Unit]) -> Option[protocol::CoreEvent] {
   let raw_st = match self.call_station_param(params) {
     Ok(station) => station
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
@@ -445,6 +445,7 @@ fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id
     read_seq,
     unread_count=unread,
     keep=keep,
+    read_unchanged=read_unchanged,
     on_settled=Some(fn(res : Result[Int, protocol::CoreError]) -> Unit {
       let ev = if self.account_epoch != epoch {
         protocol::CoreEvent::Err(id, signed_out_error(self.lang))

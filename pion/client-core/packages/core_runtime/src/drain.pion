@@ -192,7 +192,7 @@ fn run_frame_refresh(
     RefreshLeft::DirtyPages => Some(r)
     RefreshLeft::Readers(ids) => Some(FrameRefresh::{ ..r, dirty_pages: false, skip_core_deltas: true, only_sub_ids: Some(ids) })
   }
-  if r.lists is Some(l) && rest.is_none() { l.complete = true }
+  if r.lists is Some(l) && rest.is_none() && (l.read_key.is_none() || r.only_sub_ids.is_none()) { l.complete = true }
   if r.lists.is_none() && whole is Some(names) && rest.is_none() && !sess.stopped && sess.refreshes.epoch == sess.core.account_epoch &&
   r.only.is_none() && r.changed_keys.is_none() && !r.header_only && r.touched_threads.is_none() &&
   r.unresolved_chat_ids.is_none() && r.focus_targets.is_none() && !r.deferred_only && !r.dirty_pages &&
@@ -652,6 +652,9 @@ fn drain_slot_frame(
         sync::ChatRefresh::Chats(keys) => {
           let lists = if keys.is_none() && !t.chat_all && evs.length() == 1 && t.overlay_workspace is Some(ws) {
             overlay_lists(sess, ws, evs[0], call)
+          } else if call is Some(c) && keys is Some(ks) && ks.length() == 1 && evs.length() == 1 &&
+          evs[0] is sync::CoreEvent::ThreadReadChanged(_, _, _, _) {
+            c.read_lists(sess, ks[0])
           } else { None }
           refresh_later(sess, "chats", changed_keys=keys, lists=lists)
         }
