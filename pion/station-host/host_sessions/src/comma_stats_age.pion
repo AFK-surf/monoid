@@ -186,17 +186,12 @@ fn stats_age_step(db : sql_db::Db, limit : Int = 64) -> Result[(Int, Bool), Stri
     let (cursor, last, done_flag, gen, _) = state
     let mut visited = 0
     let mut bytes = 0
-    let classify_and_put = fn(id : Int64) -> Result[Unit, String] {
-      let row = match ix(t.first("SELECT (removed = 0) AS active, CASE WHEN removed = 0 THEN json ELSE NULL END AS json FROM stats_index WHERE rowid = ?1", [sql_db::int64_to_json(id)]))? {
-        Some(r) => r
-        None => return Ok(())
-      }
-      let active = age_json_i64(sql_db::row_val(row, "active")).unwrap_or(0L)
-      if active == 0L {
+    // (each row comes with its body from the batch read that found it: no row is read again by its rowid)
+    let classify_and_put = fn(id : Int64, active : Bool, json_str : String) -> Result[Unit, String] {
+      if !active {
         let _ = ix(t.run("INSERT INTO comma_stats_age (id, generation, kind, day) VALUES (?1, ?2, ?3, '') ON CONFLICT (id) DO UPDATE SET generation = excluded.generation, kind = excluded.kind, day = excluded.day", [sql_db::int64_to_json(id), sql_db::int64_to_json(gen), base_codec::json_int(STATS_AGE_OMIT)]))?
         return Ok(())
       }
-      let json_str = match sql_db::row_val(row, "json") { Str(s) => s; _ => "" }
       let sz = json_str.to_bytes().length()
       bytes = bytes + sz
       let (kind, day_k) = stats_age_classify(json_str, sz >= STATS_AGE_LARGE_BYTES)
@@ -205,17 +200,20 @@ fn stats_age_step(db : sql_db::Db, limit : Int = 64) -> Result[(Int, Bool), Stri
     }
     if done_flag == 0L {
       let last_id = match last { Some(v) => v; None => 0L }
-      let rows = match cursor {
-        None => ix(t.all("SELECT rowid AS id FROM stats_index WHERE rowid <= ?1 ORDER BY rowid LIMIT ?2", [sql_db::int64_to_json(last_id), base_codec::json_int(limit)]))?
-        Some(cur) => ix(t.all("SELECT rowid AS id FROM stats_index WHERE rowid > ?1 AND rowid <= ?2 ORDER BY rowid LIMIT ?3", [sql_db::int64_to_json(cur), sql_db::int64_to_json(last_id), base_codec::json_int(limit)]))?
+      // (read whole before any write: at most `limit` rows, none written while the statement steps)
+      let rows : Array[(Int64, Bool, String)] = []
+      let take = fn(cur : sql_db::RowCursor) -> Unit { rows.push((cur.i64(0, 0L), cur.i64(1, 0L) != 0L, cur.str(2))) }
+      match cursor {
+        None => ix(t.each_row("SELECT rowid AS id, (removed = 0) AS active, CASE WHEN removed = 0 THEN json ELSE '' END AS json FROM stats_index WHERE rowid <= ?1 ORDER BY rowid LIMIT ?2", [sql_db::int64_to_json(last_id), base_codec::json_int(limit)], take))?
+        Some(cur) => ix(t.each_row("SELECT rowid AS id, (removed = 0) AS active, CASE WHEN removed = 0 THEN json ELSE '' END AS json FROM stats_index WHERE rowid > ?1 AND rowid <= ?2 ORDER BY rowid LIMIT ?3", [sql_db::int64_to_json(cur), sql_db::int64_to_json(last_id), base_codec::json_int(limit)], take))?
       }
       let mut last_visited = cursor
       for r in rows {
         if visited > 0 && bytes >= STATS_AGE_BATCH_BYTES {
           break
         }
-        let id = age_json_i64(sql_db::row_val(r, "id")).unwrap_or(0L)
-        classify_and_put(id)?
+        let (id, active, json_str) = r
+        classify_and_put(id, active, json_str)?
         last_visited = Some(id)
         visited = visited + 1
       }
@@ -225,25 +223,28 @@ fn stats_age_step(db : sql_db::Db, limit : Int = 64) -> Result[(Int, Bool), Stri
     } else {
       let half = limit / 2
       let stale_lim = if half > 1 { half } else { 1 }
-      let stale_rows = ix(t.all("SELECT id FROM comma_stats_age INDEXED BY comma_stats_age_day WHERE generation < ?1 ORDER BY generation, kind, day, id LIMIT ?2", [sql_db::int64_to_json(gen), base_codec::json_int(stale_lim)]))?
-      for r in stale_rows {
-        let id = age_json_i64(sql_db::row_val(r, "id")).unwrap_or(0L)
+      let stale_rows : Array[Int64] = []
+      ix(t.each_row("SELECT id FROM comma_stats_age INDEXED BY comma_stats_age_day WHERE generation < ?1 ORDER BY generation, kind, day, id LIMIT ?2", [sql_db::int64_to_json(gen), base_codec::json_int(stale_lim)], fn(cur : sql_db::RowCursor) -> Unit { stale_rows.push(cur.i64(0, 0L)) }))?
+      for id in stale_rows {
         let _ = ix(t.run("DELETE FROM comma_stats_age WHERE id = ?1", [sql_db::int64_to_json(id)]))?
         visited = visited + 1
       }
       let rem = limit - visited
       if rem > 0 {
-        let dirty_rows = ix(t.all("SELECT a.id AS id, s.rowid AS present FROM comma_stats_age a INDEXED BY comma_stats_age_day LEFT JOIN stats_index s ON s.rowid = a.id WHERE a.generation = ?1 AND a.kind = 0 ORDER BY a.day, a.id LIMIT ?2", [sql_db::int64_to_json(gen), base_codec::json_int(rem)]))?
+        // (id, present in stats_index, active, body when active)
+        let dirty_rows : Array[(Int64, Bool, Bool, String)] = []
+        ix(t.each_row("SELECT a.id AS id, s.rowid AS present, COALESCE(s.removed = 0, 0) AS active, CASE WHEN s.removed = 0 THEN s.json ELSE '' END AS json FROM comma_stats_age a INDEXED BY comma_stats_age_day LEFT JOIN stats_index s ON s.rowid = a.id WHERE a.generation = ?1 AND a.kind = 0 ORDER BY a.day, a.id LIMIT ?2", [sql_db::int64_to_json(gen), base_codec::json_int(rem)], fn(cur : sql_db::RowCursor) -> Unit {
+          dirty_rows.push((cur.i64(0, 0L), !cur.is_null(1), cur.i64(2, 0L) != 0L, cur.str(3)))
+        }))?
         for r in dirty_rows {
           if visited > 0 && bytes >= STATS_AGE_BATCH_BYTES {
             break
           }
-          let id = age_json_i64(sql_db::row_val(r, "id")).unwrap_or(0L)
-          match age_json_i64(sql_db::row_val(r, "present")) {
-            None => {
-              let _ = ix(t.run("DELETE FROM comma_stats_age WHERE id = ?1", [sql_db::int64_to_json(id)]))?
-            }
-            Some(_) => classify_and_put(id)?
+          let (id, present, active, json_str) = r
+          if present {
+            classify_and_put(id, active, json_str)?
+          } else {
+            let _ = ix(t.run("DELETE FROM comma_stats_age WHERE id = ?1", [sql_db::int64_to_json(id)]))?
           }
           visited = visited + 1
         }
@@ -267,17 +268,12 @@ fn stats_age_candidates(db : sql_db::Db, from_day : String) -> Result[Array[(Int
       }
     }
   }
-  let rows = if !omitted {
-    ix(db.all("SELECT rowid AS id, lower(hex(CAST(key AS BLOB))) AS k, json FROM stats_index WHERE removed = 0 ORDER BY rowid", []))?
-  } else {
-    ix(db.all(STATS_AGE_CANDIDATES, [base_codec::json_str(day)]))?
-  }
   let out : Array[(Int64, String, String)] = []
-  for r in rows {
-    let id = age_json_i64(sql_db::row_val(r, "id")).unwrap_or(0L)
-    let k = match sql_db::row_val(r, "k") { Str(s) => s; _ => "" }
-    let j = match sql_db::row_val(r, "json") { Str(s) => s; _ => "" }
-    out.push((id, k, j))
+  let take = fn(cur : sql_db::RowCursor) -> Unit { out.push((cur.i64(0, 0L), cur.str(1), cur.str(2))) }
+  if !omitted {
+    ix(db.each_row("SELECT rowid AS id, lower(hex(CAST(key AS BLOB))) AS k, json FROM stats_index WHERE removed = 0 ORDER BY rowid", [], take))?
+  } else {
+    ix(db.each_row(STATS_AGE_CANDIDATES, [base_codec::json_str(day)], take))?
   }
   Ok(out)
 }
