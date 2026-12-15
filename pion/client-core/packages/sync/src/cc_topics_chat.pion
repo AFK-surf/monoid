@@ -436,8 +436,10 @@ fn ClientCore::answer_chat_view(
   let window = self.chat_sub_window(id, final_st, eff_th, final_sess)
   self.spent_end("chat.gate", gate_from)
   let sync_from = self.spent_begin()
+  // (what its steps read once and hand on: its thread's record and chat row, `cc_chat_open_held.pion`)
+  let held = ChatOpenHeld::new()
   let waits = match eff_th {
-    Some(th) => self.prepare_chat_open_sync(id, final_st, th, online, window.weighted, projection.for_sub, read_parent=read_parent)
+    Some(th) => self.prepare_chat_open_sync(id, final_st, th, online, window.weighted, projection.for_sub, read_parent=read_parent, held=Some(held))
     None => None
   }
   self.spent_end("chat.sync", sync_from)
@@ -446,7 +448,7 @@ fn ClientCore::answer_chat_view(
     None => ()
   }
   let page = match eff_th {
-    Some(th) => self.open_chat_page(final_st, th, window.weighted)
+    Some(th) => self.open_chat_page(final_st, th, window.weighted, held=Some(held))
     None => ChatPage::new(window.weighted)
   }
   let entries_from = self.spent_begin()
@@ -457,7 +459,7 @@ fn ClientCore::answer_chat_view(
   self.spent_end("chat.entries", entries_from)
   // (a gap its window now shows, at its end: asked for, `cc_chat_gap.pion`)
   match (eff_th, read) {
-    (Some(th), Some(sql::SqlResult::Ok(_))) if projection.for_sub => self.chat_gap_mend(final_st, th, page, online)
+    (Some(th), Some(sql::SqlResult::Ok(_))) if projection.for_sub => self.chat_gap_mend(final_st, th, page, online, held=Some(held))
     _ => ()
   }
   let entries = match read {
@@ -510,6 +512,9 @@ fn ClientCore::answer_chat_view(
     out_chat_row=Some(shown_row),
     out_listed=if st == final_st && th_opt == eff_th && sess_opt.is_none() { Some(listed_rows) } else { None },
     out_thread_read=Some(thread_read_cell),
+    held_thread=held.last_thread(),
+    out_thread=Some(held.thread),
+    out_thread_chat=Some(held.chat),
     md_store_for=Some(fn(target_st : String) -> store::MdStore { self.md_store_for(target_st) }),
   )
   self.spent_end("chat.project", project_from)
@@ -521,11 +526,11 @@ fn ClientCore::answer_chat_view(
     sql::SqlResult::Ok(j0) => {
       // (a tail its view names past what it shows, mended: `cc_chat_gap.pion`)
       let row = if shown_row.length() > 0 { Some(shown_row[0]) } else { None }
-      if projection.for_sub && eff_th is Some(th) { self.chat_tail_mend(final_st, th, page, chat_view_frontier(th, j0, row), online) }
+      if projection.for_sub && eff_th is Some(th) { self.chat_tail_mend(final_st, th, page, chat_view_frontier(th, j0, row), online, held=Some(held)) }
       // (what its agents said elsewhere put under the messages they followed, the viewer's close together: `drawn`)
       let listed = if listed_rows.length() == 1 { Some(listed_rows[0]) } else { None }
       let first_items : Array[base_codec::Json] = []
-      for f in self.first_sends_for_chat(final_st, eff_th, final_sess, listed~) {
+      for f in self.first_sends_for_chat(final_st, eff_th, final_sess, listed~, held=Some(held)) {
         for m in f.queue { first_items.push(m) }
       }
       let with_first = if first_items.length() == 0 { j0 } else {
@@ -552,7 +557,7 @@ fn ClientCore::answer_chat_view(
       }
       // (the chats its agent opened, each where it stands: `views.ts` `#opened`; `chat.opened` its making anew, within)
       let opened_from = self.spent_begin()
-      let shown = self.with_opened(j, final_st, eff_th, final_sess, host.lang, draw=Some(page.draw), listed~)
+      let shown = self.with_opened(j, final_st, eff_th, final_sess, host.lang, draw=Some(page.draw), listed~, held=held.last_chat())
       self.spent_end("chat.with_opened", opened_from)
       // (its messages' vault cards answered as this device can: `views.ts` `#vaultCards`)
       // (and its password cards: `views.ts` `#passwordCard`)
@@ -561,7 +566,7 @@ fn ClientCore::answer_chat_view(
       self.spent_end("chat.cards", cards_from)
       // (its agents' Slack, Feishu, Comma and group threads, each ticked or not: `compute`'s `cc`)
       let share_from = self.spent_begin()
-      let shared = self.with_chat_cc(self.with_xshare(carded, final_st, host.viewer_email, host.lang), final_st, eff_th, host.lang, overview=part)
+      let shared = self.with_chat_cc(self.with_xshare(carded, final_st, host.viewer_email, host.lang, held=Some(held)), final_st, eff_th, host.lang, overview=part, held=Some(held))
       // (what it says of its station: its link, update, screens, projects, a move, its agent's cache: `compute`)
       let asked_by = if th_opt.is_none() { sess_opt } else { None }
       let attend_sess = match attend_session {
@@ -581,7 +586,7 @@ fn ClientCore::answer_chat_view(
       } }
       self.spent_end("chat.share", share_from)
       let agents_from = self.spent_begin()
-      let row_agents = self.chat_row_agents(final_st, eff_th, final_sess, listed~)
+      let row_agents = self.chat_row_agents(final_st, eff_th, final_sess, listed~, held=held.last_chat())
       self.spent_end("chat.agents", agents_from)
       let station_from = self.spent_begin()
       let station_styled = self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host, part)

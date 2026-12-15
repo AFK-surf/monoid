@@ -23,7 +23,6 @@ export const KNOWN_RUN = {
   "search | messages | 20b17f23098d5937 | calls": 8,
   "search | stations | 20b17f23098d5937 | calls": 15,
   "search | stations | bbab11d12e271074 | calls": 27,
-  "search | stations | c98d03fcc610badc | calls": 24,
   "settings | stations | 42302604cbbbd0eb | steps": 481,
   "settings | stations | 42302604cbbbd0eb | stepsMax": 481,
   "stationMove chats most | stations | 0ef1b4a4a0feb376 | calls": 17,

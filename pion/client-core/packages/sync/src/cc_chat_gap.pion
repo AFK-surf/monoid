@@ -58,7 +58,7 @@ fn ClientCore::chat_page_range_applied(self : ClientCore, st : String, th : Int,
 
 /// After the `chat` topic read `page` (its `has_gap` as it now is): its gap asked for where the chat is open, its
 /// station up and nothing for it already on its way or waiting out a backoff.
-fn ClientCore::chat_gap_mend(self : ClientCore, st : String, th : Int, page : ChatPage, online : Bool) -> Unit {
+fn ClientCore::chat_gap_mend(self : ClientCore, st : String, th : Int, page : ChatPage, online : Bool, held : Option[ChatOpenHeld] = None) -> Unit {
   if !online || !page.has_gap || page.last.is_some() || self.station_down(st) || !self.has_live_chat_sync(st) {
     return
   }
@@ -69,7 +69,7 @@ fn ClientCore::chat_gap_mend(self : ClientCore, st : String, th : Int, page : Ch
   if slot.retry_fiber.is_some() || slot.range_in_flight.is_some() {
     return
   }
-  let latest = self.chat_latest(st, th)
+  let latest = self.chat_latest(st, th, held~)
   let from = page.shown_last() + 1
   if from > latest {
     return
@@ -160,7 +160,7 @@ fn cvf_max(a : Int, b : Int) -> Int { if b > a { b } else { a } }
 /// what is held), else read after what is held up to it (`schedule_chat_open_after`), not asked again where the station
 /// answered that same ask without it (`gap_tried`). Where it shows that far it costs nothing more: no read, no statement;
 /// short of it, one look a known end, window's end and stream (`mend_seen`), not one each time it is shown.
-fn ClientCore::chat_tail_mend(self : ClientCore, st : String, th : Int, page : ChatPage, known_end : Int, online : Bool) -> Unit {
+fn ClientCore::chat_tail_mend(self : ClientCore, st : String, th : Int, page : ChatPage, known_end : Int, online : Bool, held : Option[ChatOpenHeld] = None) -> Unit {
   page.known_end = known_end
   if known_end <= page.shown_last() || page.last.is_some() || page.has_gap {
     return
@@ -187,7 +187,7 @@ fn ClientCore::chat_tail_mend(self : ClientCore, st : String, th : Int, page : C
       if held_max >= known_end {
         return
       }
-      let latest = self.chat_latest(st, th)
+      let latest = self.chat_latest(st, th, held~)
       let target = if latest > known_end { latest } else { known_end }
       if s.gap_tried == Some((held_max + 1, target, target, self.station_stream_no(st))) {
         return

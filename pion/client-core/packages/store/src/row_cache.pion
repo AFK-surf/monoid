@@ -1,5 +1,5 @@
 // Unified `db.row_caches` / `db.list_caches` read cache for hot `store` tables (`account_doc`, `workspace`,
-// `workspace_pref`, empty `changing` reads). Each cache entry is guarded by its table's generation (`db.table_generation(...)`) and only
+// `workspace_pref`, empty `changing` reads; `outbox` rows, a thread's move and a session's jobs: `open_reads.pion`). Each cache entry is guarded by its table's generation (`db.table_generation(...)`) and only
 // active on verified, writable handles (`row_cache_trusted`). Raw SQL writes, `Burst::in_tx` rollbacks
 // (`any_table_gen`), `set_read_only`, and `close` invalidate automatically (fail-open). `SqlResult::Err` is never cached.
 
