@@ -463,14 +463,22 @@ for platform in $platforms; do
           [ -z "${RELEASE_DIR:-}" ] || put "$out/$file" "${beta:+beta/}$file" application/zip
           node_file="node/node-v$(cat "$root/.node-version")-win-${platform#win32-}.zip"
         else
-          tar -cf "$out/stillfail-station-$platform.tar" -C "$out/$platform" stillfail
-          gzip -6 -c "$out/stillfail-station-$platform.tar" > "$out/$file"
+          archive="$out/stillfail-station-$platform.tar"
+          tar -cf "$archive" -C "$out/$platform" stillfail
+          gzip -6 -c "$archive" > "$out/$file" &
+          gzip_pid=$!
           if command -v xz >/dev/null 2>&1; then
-            xz -6 -T0 -c "$out/stillfail-station-$platform.tar" > "$out/$xz_file"
+            xz -6 -T0 -c "$archive" > "$out/$xz_file" &
           else
-            tar -cJf "$out/$xz_file" -C "$out/$platform" stillfail
+            tar -cJf "$out/$xz_file" -C "$out/$platform" stillfail &
           fi
-          rm -f "$out/stillfail-station-$platform.tar"
+          xz_pid=$!
+          # Reap both readers before removing the tar or reporting either failure.
+          failed=
+          wait "$gzip_pid" || failed=1
+          wait "$xz_pid" || failed=1
+          [ -z "$failed" ] || exit 1
+          rm -f "$archive"
           [ -z "${RELEASE_DIR:-}" ] || { put "$out/$file" "${beta:+beta/}$file" application/gzip; put "$out/$xz_file" "${beta:+beta/}$xz_file" application/x-xz; }
           node_file="node/node-v$(cat "$root/.node-version")-$platform.tar.gz"
         fi
