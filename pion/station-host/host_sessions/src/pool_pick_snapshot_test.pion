@@ -28,7 +28,8 @@ test "parity(pool-snapshot): bounded shared health queries, filtered logins and 
       calls = 0
       let result = select_profile_with_config(None, db, owner, cfg, Some("w1"), 1800000000000L, "claude", None, Some("w1"), [], [], false)
       db.set_query_observer(None)
-      sched_must(calls == 1, "one pick snapshot: " + calls.to_string())
+      // (the pick reads the table as the summary left it kept: nothing changed it since)
+      sched_must(calls == 0, "pick from the kept snapshot: " + calls.to_string())
       match result { Ok(p) => p.id; Err(e) => panic(e) }
     }
     sched_must(pick() == "p2", "first eligible profile")

@@ -21,3 +21,6 @@
   globals hold only `Map`/`Array`/`String`/`Int64` made by the putting thread: the runtime freezes them as shared. A
   file made again at a path (`Db::create`) or written whole (`backup_from`) lets go of what was shared under it, as
   an inode taken again could carry the same cookie.
+- What is kept of a table in memory across reads stands only while both its `Db::table_generation` (this connection's
+  writes, fail-open on any it cannot name) and `Db::data_version` (other connections' commits) stay, and is neither read
+  nor kept inside a transaction. A write a trigger makes moves only the table its statement names.

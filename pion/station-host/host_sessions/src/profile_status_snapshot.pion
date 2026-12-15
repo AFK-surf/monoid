@@ -3,7 +3,8 @@ import "sql_db"
 import "station_drivers"
 import "station_sessions"
 
-// One enumeration owns the rows. Do not keep them across picks or cache the live circuit state.
+// One enumeration owns the rows it parsed. What is kept across picks is the table's text alone, by connection
+// (`profile_status_load_rows`): never what was parsed of it, nor the live circuit state.
 struct ProfileStatusSnapshot {
   rows : Map[String, ProfileStatusRow]
 }
@@ -25,18 +26,32 @@ struct ParsedProfileStatus {
 
 fn ProfileStatusSnapshot::load(db : sql_db::Db) -> ProfileStatusSnapshot {
   let rows : Map[String, ProfileStatusRow] = Map::new()
-  match db.each_row("SELECT profile, check_json, quota_json FROM profile_status", [], fn(cur : sql_db::RowCursor) -> Unit {
-    rows.set(cur.str(0), ProfileStatusRow::{ check_text: cur.str(1), quota_text: cur.str(2), parsed: None })
-  }) {
-    Ok(_) => ()
-    Err(_) => rows.clear()
+  match profile_status_load_rows(db) {
+    Ok(all) => {
+      for r in all {
+        rows.set(r.0, ProfileStatusRow::{ check_text: r.1, quota_text: r.2, parsed: None })
+      }
+    }
+    Err(_) => ()
   }
   ProfileStatusSnapshot::{ rows: rows }
 }
 
-// One profile's row alone, for a judgment of that profile only: one statement however many of its fields are read.
+// One profile's row alone, for a judgment of that profile only: from the table kept of this connection where it still
+// stands, else one statement for that row however many of its fields are read (never the whole table read for it).
 fn ProfileStatusSnapshot::load_one(db : sql_db::Db, id : String) -> ProfileStatusSnapshot {
   let rows : Map[String, ProfileStatusRow] = Map::new()
+  match profile_status_try_cached(db) {
+    Some(all) => {
+      for r in all {
+        if r.0 == id {
+          rows.set(id, ProfileStatusRow::{ check_text: r.1, quota_text: r.2, parsed: None })
+        }
+      }
+      return ProfileStatusSnapshot::{ rows: rows }
+    }
+    None => ()
+  }
   match db.first("SELECT check_json, quota_json FROM profile_status WHERE profile=?1", [base_codec::json_str(id)]) {
     Ok(Some(row)) => rows.set(id, ProfileStatusRow::{ check_text: text_column(row, "check_json"), quota_text: text_column(row, "quota_json"), parsed: None })
     _ => ()
