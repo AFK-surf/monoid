@@ -393,10 +393,11 @@ pub fn StationEvents::apply_jobs(
 /// Hydrate in-memory authoritative open jobs from the persisted SQLite `job` table
 /// (`WHERE station = ? AND open = 1 ORDER BY ord ASC, rowid ASC`) when a restarted core
 /// resumes a station's SSE stream without re-fetching `GET /jobs?chats=0`.
-/// Returns `true` when hydration ran (was not already loaded in memory).
-pub fn StationEvents::hydrate_authoritative_jobs_from_db(self : StationEvents) -> Bool {
-  if self.authoritative_jobs_loaded {
-    return false
+/// Returns the number of open jobs hydrated (0 when already loaded, a snapshot is
+/// in flight, a query error occurs, or the DB has no open jobs).
+pub fn StationEvents::hydrate_authoritative_jobs_from_db(self : StationEvents) -> Int {
+  if self.authoritative_jobs_loaded || self.jobs_snapshot_inflight > 0 {
+    return 0
   }
   let rows : Array[(String, Option[String], Option[String], String)] = []
   match self.db.query_each(
@@ -407,7 +408,7 @@ pub fn StationEvents::hydrate_authoritative_jobs_from_db(self : StationEvents) -
       true
     },
   ) {
-    sql::SqlResult::Err(_) => return false
+    sql::SqlResult::Err(_) => return 0
     sql::SqlResult::Ok(_) => ()
   }
   self.authoritative_jobs_by_id.clear()
@@ -441,7 +442,7 @@ pub fn StationEvents::hydrate_authoritative_jobs_from_db(self : StationEvents) -
     }
   }
   self.authoritative_jobs_loaded = true
-  true
+  self.authoritative_jobs_order.length()
 }
 
 /// Insert validated thread entries inside an existing `sql::Burst` transaction.

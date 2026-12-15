@@ -529,6 +529,9 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   } else if topic.name == "stationUpdates" {
     self.arm_station_updates_stale_wake()
   }
+  if topic.name == "longJobs" || topic.name == "chatJobs" || topic.name == "fleet" {
+    self.jobs_surface_topic_shown(topic)
+  }
 }
 
 /// A station's stream opened (`station/sync.ts` `#opened` / `#goesOn`): what no event of its log keeps current read in
