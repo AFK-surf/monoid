@@ -15,12 +15,13 @@
 
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { after, before, test } from "node:test";
+import { after, before, describe, test } from "node:test";
+import { promisify } from "node:util";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { gzipSync, zstdCompressSync } from "node:zlib";
@@ -270,26 +271,19 @@ function findShellLib() {
   return { lib: path.join(dir, name), extra };
 }
 
+const execFileAsync = promisify(execFile);
+
 let buildDir = null;
 let driverBin = null;
 let shellLibDir = null;
 
-before(() => {
+async function buildLiveContractDriver() {
   buildDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-"));
   const { lib, extra } = findShellLib();
   shellLibDir = path.dirname(lib);
   const host = [`-I${path.join(repoRoot, "pion/client-core/packages/core_abi/native")}`, `-I${path.join(repoRoot, "pion/app/native")}`];
   const staticLib = path.join(buildDir, "libpion_core_runtime.a");
-  execFileSync(pioncBin, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime_direct"], { cwd: repoRoot, stdio: "pipe" });
-  const objs = [];
-  const cc = (src, flags) => {
-    const out = path.join(buildDir, `${path.basename(src)}.o`);
-    execFileSync("cc", ["-O2", ...flags, "-c", path.join(src.startsWith("/") ? "" : repoRoot, src), "-o", out], { cwd: repoRoot, stdio: "pipe" });
-    objs.push(out);
-  };
   const strict = ["-Wall", "-Wextra", "-Werror"];
-  cc("pion/client-core/packages/core_runtime/native/core_runtime_stdio.c", [...strict, ...host]);
-  cc("pion/client-core/packages/core_runtime/native/core_runtime_bridge.c", [...strict, "-DPION_CORE_E2E_HOOKS", ...host]);
   const hooksC = path.join(buildDir, "live_contract_hooks.c");
   fs.writeFileSync(hooksC, [
     "#include <pthread.h>",
@@ -327,24 +321,31 @@ before(() => {
     "}",
     "",
   ].join("\n"));
-  cc(hooksC, strict);
-  cc("pion/client-core/packages/core_abi/native/core_pion.c", [...strict, ...host, `-I${pionRtDir}`]);
-  cc("pion/base/packages/shell/native/shell_pion.c", [...strict, "-Dsf_shell_call=lc_sf_shell_call"]);
+  const ccJobs = [
+    ["pion/client-core/packages/core_runtime/native/core_runtime_stdio.c", [...strict, ...host]],
+    ["pion/client-core/packages/core_runtime/native/core_runtime_bridge.c", [...strict, "-DPION_CORE_E2E_HOOKS", ...host]],
+    [hooksC, strict],
+    ["pion/client-core/packages/core_abi/native/core_pion.c", [...strict, ...host, `-I${pionRtDir}`]],
+    ["pion/base/packages/shell/native/shell_pion.c", [...strict, "-Dsf_shell_call=lc_sf_shell_call"]],
+  ];
   let secureLibs = [];
   if (process.platform === "darwin") {
-    cc("pion/client-core/packages/core_runtime/native/core_secure_apple.m", [...strict, "-fobjc-arc", ...host]);
+    ccJobs.push(["pion/client-core/packages/core_runtime/native/core_secure_apple.m", [...strict, "-fobjc-arc", ...host]]);
     secureLibs = ["-framework", "Foundation", "-framework", "Security", "-framework", "LocalAuthentication", "-Wl,-U,_mb_perf_on", "-Wl,-U,_mb_perf_note"];
   } else {
-    cc("pion/client-core/packages/core_runtime/native/core_secure_posix.c", strict);
+    ccJobs.push(["pion/client-core/packages/core_runtime/native/core_secure_posix.c", strict]);
   }
-  cc(path.join(pionRtDir, "pion_rt.c"), [`-I${pionRtDir}`]);
+  ccJobs.push([path.join(pionRtDir, "pion_rt.c"), [`-I${pionRtDir}`]]);
+  const objs = ccJobs.map(([src]) => path.join(buildDir, `${path.basename(src)}.o`));
+  await Promise.all([
+    execFileAsync(pioncBin, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime_direct"], { cwd: repoRoot, maxBuffer: 16 * 1024 * 1024 }),
+    ...ccJobs.map(([src, flags], i) =>
+      execFileAsync("cc", ["-O2", ...flags, "-c", path.join(src.startsWith("/") ? "" : repoRoot, src), "-o", objs[i]], { cwd: repoRoot, maxBuffer: 16 * 1024 * 1024 })
+    ),
+  ]);
   driverBin = path.join(buildDir, "core_runtime_stdio");
-  execFileSync("cc", ["-O2", ...objs, staticLib, lib, ...extra, ...secureLibs, "-lpthread", "-lm", "-ldl", "-o", driverBin], { cwd: repoRoot, stdio: "pipe" });
-});
-
-after(() => {
-  if (buildDir) fs.rmSync(buildDir, { recursive: true, force: true });
-});
+  await execFileAsync("cc", ["-O2", ...objs, staticLib, lib, ...extra, ...secureLibs, "-lpthread", "-lm", "-ldl", "-o", driverBin], { cwd: repoRoot, maxBuffer: 16 * 1024 * 1024 });
+}
 
 class Core {
   constructor(dataDir, origin, extraEnv = {}) {
@@ -1059,6 +1060,13 @@ async function browse(url) {
   const location = res.headers.get("location");
   return { status: res.status, query: location ? new URL(location).search : null };
 }
+
+describe("live contract", { concurrency: 3 }, () => {
+before(buildLiveContractDriver);
+
+after(() => {
+  if (buildDir) fs.rmSync(buildDir, { recursive: true, force: true });
+});
 
 test("live contract: the contract read from the cloud's and station's sources", () => {
   assert.equal(CLOUD.validSecret.source, "^[A-Za-z0-9_-]{43}$");
@@ -2554,3 +2562,4 @@ registerBatchTest({ Loopback, Core, signedIn, onAbort, readAccountDb, STATION_ID
 registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION_ID, WS, BUILD });
 registerMultiAccountTests({ Loopback, Core, signedIn, signedInToo, keepStorage, viewOf, onAbort, readAccountDb, settle, WS, WS_COMPANY, STATION_ID, BUILD });
 registerHubTests({ Core, viewOf, WS, BUILD });
+});
