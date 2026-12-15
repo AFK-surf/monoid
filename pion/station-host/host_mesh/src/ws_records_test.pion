@@ -56,6 +56,8 @@ test "the file is made by the statements the Node station makes it with: WAL, ve
   let db = match p.hub.records.store.open() { Ok(d) => d; Err(e) => panic(e) }
   let mode = match db.all("PRAGMA journal_mode", []) { Ok(rows) => hub_text(base_codec::json_obj([("m", sql_db::row_val(rows[0], "journal_mode"))]), "m"); Err(e) => panic(e.message) }
   wsr_must(mode == "wal", "wal")
+  let sync = match db.all("PRAGMA synchronous", []) { Ok(rows) => sql_db::row_int(rows[0], "synchronous"); Err(e) => panic(e.message) }
+  wsr_must(sync == 1, "synchronous NORMAL")
   let made = match db.all("SELECT sql FROM sqlite_master WHERE name LIKE 'ws_records%' ORDER BY name", []) { Ok(r) => r; Err(e) => panic(e.message) }
   let sqls : Array[String] = []
   for r in made { match sql_db::row_val(r, "sql") { Str(s) => sqls.push(s); _ => () } }
@@ -257,4 +259,92 @@ test "a station refusing the records for good is level: asked once, no retry, no
     wsr_must(asked == 1, "not asked again: " + why)
     a.hub.records.store.close()
   }
+}
+
+test "records: 35 peers each get one digest when the first 32 fill the slots" {
+  let rig = srs_rig(90, 91, "records-many")
+  let p = rig.plane
+  let peers = [rig.me]
+  for i in 91..<126 { peers.push(md_id(md_seed(i))) }
+  rig.roster(peers)
+  let st = p.hub.records
+  let asks = SrsAsks::new(false)
+  let dispatch = asks.dispatch()
+  p.records_step_with(1000L, SRS_SECS, dispatch)
+  wsr_must(asks.tokens.length() == 32 && st.dirty, "first 32 in flight")
+  p.records_step_with(1001L, SRS_SECS, dispatch)
+  for i in 0..<35 {
+    wsr_must(i < asks.tokens.length() && asks.methods[i] == "wsRecords.digest", "digest " + i.to_string())
+    p.records_reply(asks.tokens[i], Ok(wsr_parsed("{\"rows\":[]}")), 1002L, dispatch)
+    p.records_step_with(1002L, SRS_SECS, dispatch)
+  }
+  wsr_must(st.level.length() == 35 && st.again.length() == 0 && st.inflight.length() == 0, "all 35 peers level")
+  st.dirty = true
+  let _ = srs_records_steps(p, 1003L, 10, 1L, asks)
+  wsr_must(asks.tokens.length() == 35, "one digest per peer")
+  st.store.close()
+}
+
+test "records: a write during a digest needs one more sync" {
+  let rig = srs_rig(91, 92, "records-write")
+  let p = rig.plane
+  let st = p.hub.records
+  let asks = SrsAsks::new(false)
+  let dispatch = asks.dispatch()
+  p.records_step_with(1000L, SRS_SECS, dispatch)
+  srs_row(p)
+  p.records_step_with(1001L, SRS_SECS, dispatch)
+  wsr_must(st.again.length() == 1 && asks.tokens.length() == 1, "write during the first digest")
+  p.records_reply(asks.tokens[0], Ok(wsr_parsed("{\"rows\":[]}")), 1002L, dispatch)
+  wsr_must(asks.methods[1] == "wsRecords.put", "give the row")
+  p.records_reply(asks.tokens[1], Ok(wsr_parsed("{}")), 1003L, dispatch)
+  p.records_step_with(1004L, SRS_SECS, dispatch)
+  let answer = match p.ws_records_peer(WSR_WS, wsr_parsed("{\"method\":\"wsRecords.digest\"}")) { Some(r) => r; None => panic("digest") }
+  p.records_reply(asks.tokens[2], answer, 1005L, dispatch)
+  st.dirty = true
+  p.records_step_with(1006L, SRS_SECS, dispatch)
+  wsr_must(asks.methods.join(",") == "wsRecords.digest,wsRecords.put,wsRecords.digest", "one more sync")
+  wsr_must(st.level.get(records_key(WSR_WS, rig.peer)) == Some(1L) && st.again.length() == 0, "level at the new rev")
+  st.store.close()
+}
+
+test "records: digest and publication to a hub already level read only metadata" {
+  let p = wsr_plane(93, 94, "records-metadata")
+  p.hub.machine.records = true
+  srs_row(p)
+  let st = p.hub.records
+  wsr_must(st.hub.length() == 1, "hub has the row")
+  let db = match st.store.open() { Ok(d) => d; Err(e) => panic(e) }
+  let queries : Array[String] = []
+  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    queries.push(sql)
+  }))
+  match st.store.digest(WSR_WS) { Ok(rows) => wsr_must(rows.length() == 1, "one digest row"); Err(e) => panic(e) }
+  wsr_must(queries.length() == 1, "one digest query")
+  p.records_publish(WSR_WS)
+  db.set_query_observer(None)
+  wsr_must(queries.length() == 2, "publish reads only the digest")
+  for sql in queries {
+    wsr_must(sql.contains("SELECT kind, scope, owner, id, updated_at, updated_by, deleted_at FROM ws_records") && !sql.contains("body_json"), sql)
+  }
+  st.store.close()
+}
+
+test "records: a reply from before a hub change cannot clear a new request for the same peer" {
+  let rig = srs_rig(95, 96, "records-generation")
+  let p = rig.plane
+  let st = p.hub.records
+  let asks = SrsAsks::new(false)
+  let dispatch = asks.dispatch()
+  p.records_step_with(1000L, SRS_SECS, dispatch)
+  p.reset_records_on_hub_change()
+  p.records_step_with(1001L, SRS_SECS, dispatch)
+  wsr_must(asks.tokens.length() == 2, "one request per generation")
+  p.records_reply(asks.tokens[0], Err("unreached"), 1002L, dispatch)
+  st.dirty = true
+  p.records_step_with(1002L, SRS_SECS, dispatch)
+  wsr_must(asks.tokens.length() == 2 && st.inflight.length() == 1, "new request still in flight")
+  p.records_reply(asks.tokens[1], Ok(wsr_parsed("{\"rows\":[]}")), 1003L, dispatch)
+  wsr_must(st.level.length() == 1 && st.inflight.length() == 0, "new request completed")
+  st.store.close()
 }

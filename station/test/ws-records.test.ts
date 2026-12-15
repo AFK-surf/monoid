@@ -42,6 +42,7 @@ const item = (id: string, folderId: string, target: Record<string, unknown>, sco
 test("the file is made as both stations make it: WAL, version 1, the same statements", () => {
   const s = kept(A);
   assert.equal((s.records.db.prepare("PRAGMA journal_mode").get() as any).journal_mode, "wal");
+  assert.equal((s.records.db.prepare("PRAGMA synchronous").get() as any).synchronous, 1);
   assert.equal((s.records.db.prepare("PRAGMA user_version").get() as any).user_version, 1);
   const made = (s.records.db.prepare("SELECT sql FROM sqlite_master WHERE name LIKE 'ws_records%' ORDER BY name").all() as any[]).map((r) => r.sql);
   assert.deepEqual(made, [...WS_RECORDS_SCHEMA].map((x) => x.replace(" IF NOT EXISTS", "")).sort((a, b) => (a.includes("TABLE") ? -1 : b.includes("TABLE") ? 1 : a < b ? -1 : 1)));
@@ -201,11 +202,11 @@ test("two stations brought level by asking: each one's newer rows taken by the o
   b.close();
 });
 
-function station(id: string, hub?: MockHub) {
+function station(id: string, hub?: MockHub, roster = [A, B]) {
   const data = mkdtempSync(join(tmpdir(), "ws-records-st-"));
   writeState(data, { origin: OURS[0]!, station: id, workspace: WS, workspace_name: "Team", name: id.slice(0, 1), relay_url: OURS[0]!, relay_urls: OURS, grant_keys: { keys: [] }, peers: [], revocations: [] });
   const cloud = new Cloud(data, false);
-  applyState(cloud, JSON.stringify({ type: "state", workspace: WS, workspace_name: "Team", name: id.slice(0, 1), origin: OURS[0], relay_url: OURS[0], relay_urls: OURS, peers: [{ id: A, name: "a" }, { id: B, name: "b" }], revocations: [] }));
+  applyState(cloud, JSON.stringify({ type: "state", workspace: WS, workspace_name: "Team", name: id.slice(0, 1), origin: OURS[0], relay_url: OURS[0], relay_urls: OURS, peers: roster.map((id) => ({ id, name: id.slice(0, 1) })), revocations: [] }));
   const records = new WsRecords(join(data, "ws-records.db"), () => id);
   const timers = manualTimers();
   let client: HubClient | null = null;
@@ -216,6 +217,48 @@ function station(id: string, hub?: MockHub) {
   }
   return { id, data, cloud, records, client, bridge, timers, close: () => (bridge?.stop(), client?.stop(), records.close(), rmSync(data, { recursive: true, force: true })) };
 }
+
+test("followRecords: five peers finish out of order with one digest each", async (t) => {
+  const peers = [..."bcdef"].map((c) => c.repeat(64));
+  const a = station(A, undefined, [A, ...peers]);
+  const asked: string[] = [];
+  const replies = new Map<string, () => void>();
+  const stop = followRecords(a.records, a.cloud, async (peer, _ws, request: any) => {
+    asked.push(peer + ":" + request.method);
+    await new Promise<void>((resolve) => replies.set(peer, resolve));
+    return { rows: [] };
+  }, a.timers.after);
+  t.after(() => { stop(); a.close(); });
+  for (const index of [2, 0, 4, 1, 3]) {
+    const reply = replies.get(peers[index]!);
+    assert.ok(reply);
+    reply();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.deepEqual(asked.sort(), peers.map((peer) => peer + ":wsRecords.digest"));
+});
+
+test("followRecords: a write during a digest needs one more sync", async (t) => {
+  const a = station(A);
+  const b = kept(B);
+  const asked: string[] = [];
+  const first = Promise.withResolvers<void>();
+  const stop = followRecords(a.records, a.cloud, async (peer, ws, request) => {
+    if (asked.length === 0) {
+      asked.push((request as any).method);
+      await first.promise;
+      return { rows: [] };
+    }
+    return callTo(b.records, asked)(peer, ws, request);
+  }, a.timers.after);
+  t.after(() => { stop(); a.close(); b.close(); });
+  a.records.batch(WS, "ana@x", { ops: [folder("t1", "Team", "team")] });
+  assert.deepEqual(asked, ["wsRecords.digest"]);
+  first.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(asked, ["wsRecords.digest", "wsRecords.put", "wsRecords.digest"]);
+  assert.deepEqual(b.records.digest(WS), a.records.digest(WS));
+});
 
 test("followRecords: a change here brings each peer level, one offline tried again after a backoff, one from before let be", async () => {
   const a = station(A);

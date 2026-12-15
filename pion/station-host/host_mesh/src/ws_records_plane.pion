@@ -68,7 +68,7 @@ struct WsRecordsPlane {
   // (the roster was current at the last step: once it is again, every peer is looked at, as marks_sync does)
   mut was_peers_current : Bool
   level : Map[String, Int64]
-  inflight : Map[String, Bool]
+  inflight : Map[String, Int64]
   again : Map[String, Bool]
   retries : Map[String, (Int64, Int64)]
   pending : Map[Int64, RecordsPending]
@@ -253,6 +253,7 @@ fn records_key(ws : String, peer : String) -> String { ws + "|" + peer }
 fn Plane::records_fail(self : Plane, k : String, now : Int64) -> Unit {
   let st = self.hub.records
   let _ = st.inflight.remove(k)
+  let _ = st.again.remove(k)
   let wait = match st.retries.get(k) {
     Some((w, _)) => if w * 2L > RECORDS_RETRY_MOST_MS { RECORDS_RETRY_MOST_MS } else { w * 2L }
     None => RECORDS_RETRY_MS
@@ -292,11 +293,8 @@ fn Plane::records_reply(self : Plane, token : Int64, outcome : Result[base_codec
   let st = self.hub.records
   let item = match st.pending.get(token) { Some(p) => { let _ = st.pending.remove(token); p }; None => return }
   let k = records_key(item.ws, item.peer)
-  if item.generation != st.generation {
-    let _ = st.inflight.remove(k)
-    st.dirty = true
-    return
-  }
+  // A hub change cleared the old requests. A new request can already use the same key.
+  if item.generation != st.generation { return }
   let body = match outcome {
     Ok(b) => b
     Err(why) => { if peer_sync_unavailable(why, include_not_found=true) { self.records_done(k, item.at) } else { self.records_fail(k, now) }; return }
@@ -364,6 +362,7 @@ fn Plane::reset_records_on_hub_change(self : Plane) -> Unit {
   st.level.clear()
   st.retries.clear()
   st.inflight.clear()
+  st.again.clear()
   st.hub.clear()
 }
 
@@ -415,9 +414,12 @@ fn Plane::records_step_with(self : Plane, now : Int64, secs : Int64, dispatch : 
       }
       let k = records_key(ws, pid)
       looked.set(k, true)
-      if st.inflight.contains(k) {
-        if st.level.get(k) != Some(at) { st.again.set(k, true) }
-        continue
+      match st.inflight.get(k) {
+        Some(sent_at) => {
+          if sent_at != at { st.again.set(k, true) }
+          continue
+        }
+        None => ()
       }
       // (the rest not looked at: their backoffs are kept for the next step)
       if st.inflight.length() >= RECORDS_MAX_INFLIGHT { st.dirty = true; return }
@@ -426,7 +428,7 @@ fn Plane::records_step_with(self : Plane, now : Int64, secs : Int64, dispatch : 
         let _ = st.retries.remove(k)
         continue
       }
-      st.inflight.set(k, true)
+      st.inflight.set(k, at)
       let req = base_codec::json_obj([("method", base_codec::json_str("wsRecords.digest"))])
       self.records_ask(ws, pid, req, RecordsPending::{ ws, peer: pid, at, generation: st.generation, phase: RecordsPhase::Digest, want: [], give: [] }, now, dispatch)
     }
@@ -462,8 +464,13 @@ fn Plane::records_publish(self : Plane, ws : String) -> Unit {
       for r in rows {
         let key = ws_records::record_key(r.kind, r.realm, r.owner, r.id)
         if !ws_records::record_wins(r.updated_at, r.updated_by, st.hub.get(ws + "\n" + key)) { continue }
-        st.hub.set(ws + "\n" + key, (r.updated_at, r.updated_by))
-        self.hub_state_put(ws, "records", key, ws_records::wire_json(r))
+        match st.store.get_row(ws, r.kind, r.realm, r.owner, r.id) {
+          Ok(Some(row)) => {
+            st.hub.set(ws + "\n" + key, (row.updated_at, row.updated_by))
+            self.hub_state_put(ws, "records", key, ws_records::wire_json(row))
+          }
+          _ => ()
+        }
       }
     }
     Err(_) => ()
