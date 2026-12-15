@@ -95,7 +95,7 @@ fn ClientCore::ws_records_take(self : ClientCore, ws : String, station_id : Stri
   }
   if !changed && viewer == j_str(held, "viewer") && !rev_moved { return }
   let rec = base_codec::json_obj([("rows", base_codec::json_obj(rows)), ("viewer", base_codec::json_str(viewer)), ("revs", base_codec::json_obj(revs))])
-  match store::put_workspace_pref(self.db, ws, "wsRecords", base_codec::json_stringify(rec)) {
+  match self.put_workspace_pref_soon(ws, "wsRecords", base_codec::json_stringify(rec)) {
     sql::SqlResult::Ok(_) => self.ws_records_told(ws)
     sql::SqlResult::Err(_) => ()
   }

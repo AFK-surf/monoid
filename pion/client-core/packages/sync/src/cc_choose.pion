@@ -632,8 +632,8 @@ fn ClientCore::choose_put(self : ClientCore, key : String, value : Option[base_c
       }
       if same { return }
       let written = match value {
-        Some(v) => store::put_workspace_pref(self.db, ws, name, base_codec::json_stringify(v))
-        None => store::delete_workspace_pref(self.db, ws, name)
+        Some(v) => self.put_workspace_pref_soon(ws, name, base_codec::json_stringify(v))
+        None => self.delete_workspace_pref_soon(ws, name)
       }
       match written {
         sql::SqlResult::Ok(_) => self.choose_record_changed(key)

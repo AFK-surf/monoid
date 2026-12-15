@@ -1033,7 +1033,7 @@ fn ClientCore::keep_inline_overview(self : ClientCore, canon : String, ov : base
       sql::SqlResult::Ok(_) => store::station_brief_committed(b.db, canon, ov, st_gen_before, confirmed=Some(now))
     }
     if b.db.verified_tables.contains("station_fit") {
-      match keep_overview_fit(b.db, canon, ov) {
+      match keep_overview_fit(b, canon, ov) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }

@@ -207,7 +207,7 @@ fn ClientCore::keep_software_updates(self : ClientCore, st : String, updates : b
       }
     }
     if b.db.verified_tables.contains("station_fit") {
-      match keep_overview_fit(b.db, st, next) {
+      match keep_overview_fit(b, st, next) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }

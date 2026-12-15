@@ -477,7 +477,7 @@ fn ClientCore::inbox_handled_change(self : ClientCore, ws : String, f : (Array[b
     return Ok(())
   }
   let rec = base_codec::json_obj([("sub", base_codec::json_str(sub)), ("items", base_codec::json_arr(next))])
-  match store::put_workspace_pref(self.db, ws, INBOX_HANDLED_PREF, base_codec::json_stringify(rec)) {
+  match self.put_workspace_pref_soon(ws, INBOX_HANDLED_PREF, base_codec::json_stringify(rec)) {
     sql::SqlResult::Ok(_) => {
       self.inbox_memo.handled.remove(ws)
       self.device_touch("workspaceMarks")
