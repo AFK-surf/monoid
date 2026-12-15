@@ -218,9 +218,7 @@ fn StationEvents::apply_sse_session_pending(
 ) -> sql::SqlResult[Int] {
   let key = match j_opt_str(payload, "key") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
   let pending = match j_opt_u64(payload, "pending") { Some(v) => v; None => return sql::SqlResult::Ok(0) }
-  match store::row_typed(b.db, "SELECT ord, summary, listed FROM session WHERE station = ? AND key = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Text(key)], fn(r : sql::SqlRow) -> (Double, String, Int) {
-    (r.col_double(0), r.col_text(1), r.col_int(2))
-  }) {
+  match self.read_hot_session_in_burst(b, key) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => {
       if found is Some((_, summary, _)) {
@@ -241,7 +239,7 @@ fn StationEvents::apply_sse_session_pending(
               now_j = j_set_field(now_j, "startFailed", base_codec::json_bool(false))
               // (its row as just read, where the summary names it)
               let held_row = if j_opt_str(now_j, "key") == Some(key) { Some(found) } else { None }
-              match self.put_summary_in_burst(b, now_j, held=held_row) {
+              match self.put_summary_in_burst(b, now_j, held=held_row, hot=true) {
                 sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
                 sql::SqlResult::Ok(Some((skey, running))) => {
                   pending_events.push(CoreEvent::SessionChanged(self.station, skey, running))
@@ -269,14 +267,7 @@ fn StationEvents::apply_sse_session_removed(
     return sql::SqlResult::Ok(0)
   }
   // (whether its sessions were listed kept before its row goes: an older database may say it by this row alone)
-  match store::sessions_list_known_in_burst(b, self.station) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
-  }
-  match b.run_typed("DELETE FROM session WHERE station = ? AND key = ?", params=[
-    sql::SqlParam::Text(self.station),
-    sql::SqlParam::Text(key),
-  ]) {
+  match self.remove_hot_session_in_burst(b, key) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
@@ -705,7 +696,7 @@ fn StationEvents::apply_one_sse_event(
     return sql::SqlResult::Ok(1)
   }
   if ev_name == "session" {
-    match self.put_summary_in_burst(b, payload) {
+    match self.put_summary_in_burst(b, payload, hot=true) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(Some((skey, running))) => {
         pending_events.push(CoreEvent::SessionChanged(self.station, skey, running))

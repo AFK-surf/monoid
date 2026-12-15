@@ -109,10 +109,90 @@ pub struct OpenedMetaPending {
   pub mut misses : Int
   pub mut written : Int
   pub mut dropped : Int
+  // (what `chat_opened_named` was read or written to keep, by `station \u{1} req_id` (none: no chat found), held in
+  // memory while `chat` and `chat_opened_named` of `cache_db` stand at `cache_chat_gen` and `cache_named_gen` and no
+  // deferred commit was lost; the first held let go of first past `OPENED_META_CACHE_MAX`)
+  cache : Map[String, Option[ChatNamed]]
+  cache_order : Array[String]
+  mut cache_head : Int
+  mut cache_db : Option[sql::Sql]
+  mut cache_chat_gen : Int64
+  mut cache_named_gen : Int64
+  mut cache_losses : Int64
 }
 
+/// The most targets of `chat_opened_named` held in memory at once.
+pub let OPENED_META_CACHE_MAX : Int = 2048
+
 pub fn OpenedMetaPending::new() -> OpenedMetaPending {
-  OpenedMetaPending::{ fills: [], seen: Map::new(), hits: 0, misses: 0, written: 0, dropped: 0 }
+  OpenedMetaPending::{ fills: [], seen: Map::new(), hits: 0, misses: 0, written: 0, dropped: 0, cache: Map::new(), cache_order: [], cache_head: 0, cache_db: None, cache_chat_gen: -1L, cache_named_gen: -1L, cache_losses: -1L }
+}
+
+/// How many targets of `chat_opened_named` are held in memory.
+pub fn OpenedMetaPending::cached(self : OpenedMetaPending) -> Int {
+  self.cache.length()
+}
+
+fn OpenedMetaPending::cache_clear(self : OpenedMetaPending) -> Unit {
+  self.cache.clear()
+  self.cache_order.clear()
+  self.cache_head = 0
+}
+
+/// Whether what is held in memory stands on `db` as it is now (its database, `chat` and `chat_opened_named` as they
+/// were, no deferred commit lost since).
+fn OpenedMetaPending::cache_stands(self : OpenedMetaPending, db : sql::Sql) -> Bool {
+  match self.cache_db {
+    Some(d) => physical_equal(d, db) && self.cache_chat_gen == db.table_generation("chat") &&
+    self.cache_named_gen == db.table_generation(CHAT_OPENED_NAMED) && self.cache_losses == db.soon_rollback_count()
+    None => false
+  }
+}
+
+/// What is held let go of where it no longer stands on `db`, and held from now as `db` stands.
+fn OpenedMetaPending::cache_settle(self : OpenedMetaPending, db : sql::Sql) -> Unit {
+  if self.cache_stands(db) {
+    return
+  }
+  self.cache_clear()
+  self.cache_db = Some(db)
+  self.cache_chat_gen = db.table_generation("chat")
+  self.cache_named_gen = db.table_generation(CHAT_OPENED_NAMED)
+  self.cache_losses = db.soon_rollback_count()
+}
+
+/// `k` held as `chat_opened_named` keeps it, the first held let go of where `OPENED_META_CACHE_MAX` are.
+fn OpenedMetaPending::cache_put(self : OpenedMetaPending, k : String, v : Option[ChatNamed]) -> Unit {
+  if !self.cache.contains(k) {
+    while self.cache.length() >= OPENED_META_CACHE_MAX && self.cache_head < self.cache_order.length() {
+      let first = self.cache_order[self.cache_head]
+      self.cache_head += 1
+      let _ = self.cache.remove(first)
+    }
+    self.cache_order.push(k)
+  }
+  self.cache.set(k, v)
+  // (the order kept to those held, each once, as its spent or stale half outgrows what is held)
+  if self.cache_head * 2 > self.cache_order.length() || self.cache_order.length() - self.cache_head > 2 * OPENED_META_CACHE_MAX {
+    let live : Array[String] = []
+    let once : Map[String, Bool] = Map::new()
+    let mut i = self.cache_order.length() - 1
+    while i >= self.cache_head {
+      let key = self.cache_order[i]
+      if self.cache.contains(key) && !once.contains(key) {
+        once.set(key, true)
+        live.push(key)
+      }
+      i -= 1
+    }
+    self.cache_order.clear()
+    let mut j = live.length() - 1
+    while j >= 0 {
+      self.cache_order.push(live[j])
+      j -= 1
+    }
+    self.cache_head = 0
+  }
 }
 
 /// How many are held to be written.
@@ -124,6 +204,8 @@ pub fn OpenedMetaPending::held(self : OpenedMetaPending) -> Int {
 pub fn OpenedMetaPending::clear(self : OpenedMetaPending) -> Unit {
   self.fills = []
   self.seen.clear()
+  self.cache_clear()
+  self.cache_db = None
 }
 
 /// `chat` of `db` written from `gen_before` to `gen_after` by writes whose rows are all known: those held as of
@@ -131,7 +213,8 @@ pub fn OpenedMetaPending::clear(self : OpenedMetaPending) -> Unit {
 /// `station` empty: only columns no target names were written (`unread`, `tone`), so all are carried. Else only that
 /// station's rows: another's are carried, and of its own those whose target and chat `touched_keys` (the rows' ids and
 /// their sessions before and after) do not name, none where `drop_station_all` (what was written is not known).
-/// Carried only where `chat` stands at `gen_after` now and moved from `gen_before` by these writes alone.
+/// Carried only where `chat` stands at `gen_after` now and moved from `gen_before` by these writes alone. What is held in
+/// memory of `chat_opened_named` is carried the same way, those its triggers dropped let go of.
 pub fn OpenedMetaPending::advance_over_chat_writes(
   self : OpenedMetaPending,
   db : sql::Sql,
@@ -141,9 +224,10 @@ pub fn OpenedMetaPending::advance_over_chat_writes(
   gen_after : Int64,
   drop_station_all : Bool = false,
 ) -> Unit {
-  if self.fills.length() == 0 || gen_before < 0L || gen_after <= gen_before || db.table_generation("chat") != gen_after {
+  if gen_before < 0L || gen_after <= gen_before || db.table_generation("chat") != gen_after {
     return
   }
+  self.cache_advance(db, station, touched_keys, gen_before, gen_after, drop_station_all)
   for f in self.fills {
     if !physical_equal(f.db, db) || f.gen != gen_before {
       continue
@@ -160,6 +244,46 @@ pub fn OpenedMetaPending::advance_over_chat_writes(
     }
     if carried { f.gen = gen_after }
   }
+}
+
+/// What is held in memory of `chat_opened_named` carried over writes of `chat` (`advance_over_chat_writes`) where it
+/// stood at `gen_before`: as its triggers drop them, a station's rows whose target or chat `touched_keys` names, all of
+/// it where `drop_station_all`, none where `station` is empty.
+fn OpenedMetaPending::cache_advance(
+  self : OpenedMetaPending,
+  db : sql::Sql,
+  station : String,
+  touched_keys : Map[String, Bool],
+  gen_before : Int64,
+  gen_after : Int64,
+  drop_station_all : Bool,
+) -> Unit {
+  let stood = match self.cache_db {
+    Some(d) => physical_equal(d, db) && self.cache_chat_gen == gen_before &&
+    self.cache_named_gen == db.table_generation(CHAT_OPENED_NAMED) && self.cache_losses == db.soon_rollback_count()
+    None => false
+  }
+  if !stood {
+    return
+  }
+  if station.length() > 0 && self.cache.length() > 0 {
+    let prefix = station + "\u{1}"
+    let gone : Array[String] = []
+    for k in self.cache.keys() {
+      if !k.starts_with(prefix) {
+        continue
+      }
+      let drop = drop_station_all || touched_keys.contains(k.slice(prefix.length(), k.length())) || (match self.cache.get(k) {
+        Some(Some(n)) => touched_keys.contains(n.id)
+        _ => false
+      })
+      if drop { gone.push(k) }
+    }
+    for k in gone {
+      let _ = self.cache.remove(k)
+    }
+  }
+  self.cache_chat_gen = gen_after
 }
 
 /// Writes those held of `db` read while `chat` stands as it does now, in one transaction (a `Burst`), those read
@@ -184,6 +308,9 @@ pub fn OpenedMetaPending::flush(self : OpenedMetaPending, db : sql::Sql) -> sql:
   if now.length() == 0 {
     return sql::SqlResult::Ok(0)
   }
+  // (what is held in memory carried over this write of its own, where it stood as it began)
+  let stood = self.cache_stands(db)
+  let losses = db.soon_rollback_count()
   let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let mut n = 0
     for f in now {
@@ -205,7 +332,24 @@ pub fn OpenedMetaPending::flush(self : OpenedMetaPending, db : sql::Sql) -> sql:
     sql::SqlResult::Ok(n)
   })
   match res {
-    sql::SqlResult::Ok(n) => self.written += n
+    sql::SqlResult::Ok(n) => {
+      self.written += n
+      // (held only where every one was written: one its chat no longer stands for is refused by its put, not kept)
+      if stood && n == now.length() && db.table_generation("chat") == gen && db.soon_rollback_count() == losses {
+        for f in now {
+          let k = f.station + "\u{1}" + f.req_id
+          // (a links' row put keeps the record held of the same chat, as the put keeps it)
+          let v = match (f.named, self.cache.get(k)) {
+            (Some(n), Some(Some(w))) if n.json.is_none() && w.json.is_some() && w.id == n.id && w.archived == n.archived => Some(ChatNamed::{ ..n, json: w.json })
+            (named, _) => named
+          }
+          self.cache_put(k, v)
+        }
+        self.cache_named_gen = db.table_generation(CHAT_OPENED_NAMED)
+      } else {
+        self.cache_clear()
+      }
+    }
     sql::SqlResult::Err(_) => self.dropped += now.length()
   }
   res
@@ -416,6 +560,23 @@ fn named_of(f : NamedCandidate, records : Map[String, String], archived_records 
   }
 }
 
+/// A target as `chat_opened_named` keeps it (`kept`: none where it names no chat) put in `out` as the opened list or the
+/// links read it, and counted a hit; false where it is not kept for them (a listed one kept by the links, its record
+/// not: read of `chat` for the opened list, and kept whole after).
+fn opened_named_take(k : String, kept : Option[ChatNamed], columns_only : Bool, pending : OpenedMetaPending, out : Map[String, ChatNamed]) -> Bool {
+  match kept {
+    Some(n) => {
+      if !columns_only && !n.archived && n.json.is_none() {
+        return false
+      }
+      out.set(k, if columns_only || n.archived { ChatNamed::{ ..n, json: None } } else { n })
+    }
+    None => ()
+  }
+  pending.hits += 1
+  true
+}
+
 /// A chat's opened list, or its links (`columns_only`: their columns alone): each target as `chat_opened_named` keeps
 /// it, in one statement reading no row of `chat` (a listed one kept without its record is not kept for the opened
 /// list); only the rest read of `chat` (`named_read`), each held to be kept after the view where no write its triggers
@@ -431,39 +592,47 @@ fn read_opened_named(
   // (`chat`'s generation as these are read: a fill read before a write of it is never written)
   let gen = db.table_generation("chat")
   let fill = !db.is_read_only()
+  let hit_keys : Map[String, Bool] = Map::new()
+  // (those held in memory as `chat_opened_named` keeps them, read as its row would be)
+  pending.cache_settle(db)
   let pairs : Array[base_codec::Json] = []
   for t in asked_pairs {
+    let k = t.0 + "\u{1}" + t.1
+    match pending.cache.get(k) {
+      Some(held) => if opened_named_take(k, held, columns_only, pending, out) {
+        hit_keys.set(k, true)
+        continue
+      }
+      None => ()
+    }
     pairs.push(base_codec::json_arr([base_codec::json_str(t.0), base_codec::json_str(t.1)]))
   }
-  let hit_keys : Map[String, Bool] = Map::new()
-  match db.query_each(sql_chat_opened_named_many(), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))], fn(r : sql::SqlRow) -> Bool {
-    let k = r.col_text(0) + "\u{1}" + r.col_text(1)
-    if hit_keys.contains(k) {
-      return true
+  if pairs.length() > 0 {
+    match db.query_each(sql_chat_opened_named_many(), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))], fn(r : sql::SqlRow) -> Bool {
+      let k = r.col_text(0) + "\u{1}" + r.col_text(1)
+      if hit_keys.contains(k) {
+        return true
+      }
+      let kept = if r.col_int(2) != 0 {
+        Some(ChatNamed::{
+          id: r.col_text(4),
+          marked: r.col_int(7) != 0,
+          json: r.col_opt_text(9),
+          title: r.col_opt_text(5),
+          thread: named_thread(r, 6),
+          archived: r.col_int(3) != 0,
+          mine: r.col_int(8) != 0,
+        })
+      } else {
+        None
+      }
+      pending.cache_put(k, kept)
+      if opened_named_take(k, kept, columns_only, pending, out) { hit_keys.set(k, true) }
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
     }
-    let found = r.col_int(2) != 0
-    let archived = r.col_int(3) != 0
-    // (a listed one kept by the links, its record not: read of `chat` for the opened list, and kept whole after)
-    if !columns_only && found && !archived && r.col_opt_text(9).is_none() {
-      return true
-    }
-    hit_keys.set(k, true)
-    pending.hits += 1
-    if found {
-      out.set(k, ChatNamed::{
-        id: r.col_text(4),
-        marked: r.col_int(7) != 0,
-        json: if columns_only || archived { None } else { r.col_opt_text(9) },
-        title: r.col_opt_text(5),
-        thread: named_thread(r, 6),
-        archived,
-        mine: r.col_int(8) != 0,
-      })
-    }
-    true
-  }) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
   }
   let missing : Array[(String, String)] = []
   for t in asked_pairs {

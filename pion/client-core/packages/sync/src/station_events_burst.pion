@@ -1165,13 +1165,14 @@ fn StationEvents::sessions_known_in_burst(self : StationEvents, b : sql::Burst, 
 
 /// 1:1 with `SessionsThreadsStore.putSummary` (`sessions-threads.ts:154-196`). Its row, whether the sessions are listed
 /// and their least `ord` are read alone, or taken of `known` (`sessions_known_in_burst`, kept as it writes); `held` is
-/// its row as just read (`apply_sse_session_pending`), `Some(None)` where there is none.
+/// its row as just read (`apply_sse_session_pending`), `Some(None)` where there is none; `hot`: through `HotSessionRows`.
 fn StationEvents::put_summary_in_burst(
   self : StationEvents,
   b : sql::Burst,
   summary : base_codec::Json,
   known : Option[SessionsKnown] = None,
   held : Option[Option[(Double, String, Int)]] = None,
+  hot : Bool = false,
 ) -> sql::SqlResult[Option[(String, Bool)]] {
   let key = match j_opt_str(summary, "key") {
     Some(k) => if k.length() > 0 { k } else { return sql::SqlResult::Ok(None) }
@@ -1180,16 +1181,14 @@ fn StationEvents::put_summary_in_burst(
   let existing = match (known, held) {
     (Some(k), _) => k.rows.get(key)
     (None, Some(row)) => row
-    (None, None) => match store::row_typed(b.db, "SELECT ord, summary, listed FROM session WHERE station = ? AND key = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Text(key)], fn(r : sql::SqlRow) -> (Double, String, Int) {
-      (r.col_double(0), r.col_text(1), r.col_int(2))
-    }) {
+    (None, None) => match self.session_row_in_burst(b, key, hot) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(found) => found
     }
   }
   let list_known = match known {
     Some(k) => k.list_known
-    None => match store::sessions_list_known_in_burst(b, self.station) {
+    None => match self.session_list_known_in_burst(b, hot) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(k) => k
     }
@@ -1205,7 +1204,7 @@ fn StationEvents::put_summary_in_burst(
   }
   let mut ord = match existing { Some(r) => r.0; None => 0.0 }
   if listed == 1 && (existing.is_none() || old_listed != 1) {
-    let held_least = match known { Some(k) => k.least; None => None }
+    let held_least = match known { Some(k) => k.least; None => self.hot_session_least(b.db, hot) }
     let least = match held_least {
       Some(v) => v
       // (a number as it is read, 1 where none is)
@@ -1233,6 +1232,7 @@ fn StationEvents::put_summary_in_burst(
   let turns = j_opt_u64(summary, "turns")
   let running = match process { Some(p) => p == "running"; None => j_bool(summary, "running") }
   if !unchanged {
+    let gens = hot_session_gens(b.db)
     match b.run_typed(sql_session_upsert(), params=[
       sql::SqlParam::Text(self.station),
       sql::SqlParam::Text(key),
@@ -1258,7 +1258,7 @@ fn StationEvents::put_summary_in_burst(
           k.least = None
         }
       }
-      None => ()
+      None => if hot { self.hot_session_settle(b.db, gens, key, (ord, raw_json, listed), existing) }
     }
   }
   self.track_session(SessionStatus::{

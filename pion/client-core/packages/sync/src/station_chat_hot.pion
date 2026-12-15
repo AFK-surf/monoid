@@ -405,6 +405,7 @@ fn marks_read_held(memo : SharedMarksMemo, b : sql::Burst, station : String, pai
 /// What a live burst holds of its station let go of: a rollback, the viewer's marks read again or another database.
 fn StationReadings::clear_hot(self : StationReadings) -> Unit {
   self.hot_chats.clear()
+  self.hot_sessions.clear()
   self.marks_memo.clear()
   self.shared_tag_gone = None
 }
@@ -434,6 +435,7 @@ fn StationEvents::drop_shared_tag_in_burst(self : StationEvents, b : sql::Burst)
 /// A live burst's marks (`HeldMarksCache::for_told`) read through what is held across bursts, and where two or more of
 /// its `chat-shared` rows are not held, those rows read in one statement before (`chat_rows_known_in_burst`) and held.
 fn StationEvents::hot_burst_begin(self : StationEvents, b : sql::Burst, told : Array[Option[ParsedSseEvent]]) -> HeldMarksCache {
+  self.hot_sessions_burst_begin(b, told)
   let held = HeldMarksCache::for_told(told)
   held.memo = Some(self.rd.marks_memo)
   let hold_shared = self.marks_pending || self.shared_refetch || self.shared_list_read || (self.shared_viewer.is_none() && self.is_running())
