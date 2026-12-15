@@ -136,9 +136,10 @@ pub fn composer_key_workspace(key : String) -> Option[String] {
   ca_composer_ws(base_codec::json_obj([("key", base_codec::json_str(key))]))
 }
 
-/// Whether a call bound to an open view or socket (`screen.*`, `terminal.*` but their `view`, `farview.send`,
-/// `preview.socket.send`), or naming a download or a notice by its id (`holds_call_id`), is bound to one this core
-/// opened or holds: the account's slot that holds it answers it.
+/// Whether a call bound to an open view or socket (`view_bound_call_kind`, `preview.socket.send`), or naming a
+/// download or a notice by its id (`holds_call_id`), is bound to one this core opened or holds: the account's slot that
+/// holds it answers it. A station's own screen or terminal operation (`screen.close`, `terminal.end`, …) names its
+/// station, never a view opened here, and goes by its workspace (`call_workspace`).
 pub fn ClientCore::holds_call_view(self : ClientCore, name : String, params : base_codec::Json) -> Option[Bool] {
   match self.holds_call_id(name, params) {
     Some(b) => return Some(b)
@@ -150,14 +151,8 @@ pub fn ClientCore::holds_call_view(self : ClientCore, name : String, params : ba
       None => false
     })
   }
-  let kind = if name.starts_with("screen.") && name != "screen.view" {
-    "screen"
-  } else if name.starts_with("terminal.") && name != "terminal.view" {
-    "terminal"
-  } else if name == "farview.send" {
-    "farview"
-  } else {
-    return None
+  match view_bound_call_kind(name) {
+    Some(kind) => Some(self.ca_view_bound(kind, params).is_some())
+    None => None
   }
-  Some(self.ca_view_bound(kind, params).is_some())
 }
