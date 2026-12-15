@@ -430,19 +430,61 @@ fn ClientCore::call_composer_take(self : ClientCore, req : protocol::CoreRequest
     Some("") => None
     other => other
   }
-  if self.composers.try_state_for(key).is_none() {
+  // Omission disables a check. Explicit null and malformed entries must not do so.
+  let bad = fn(field : String) { Some(protocol::CoreEvent::Err(id, invalid_params("invalid " + field))) }
+  let expected_text = match base_codec::json_get(params, "expectedText") {
+    None => None
+    Some(base_codec::Json::Str(t)) => Some(t)
+    _ => return bad("expectedText")
+  }
+  let expected_files = match base_codec::json_get(params, "expectedFiles") {
+    None => None
+    Some(base_codec::Json::Arr(items)) => {
+      let files : Array[(String, Option[String])] = []
+      for item in items {
+        guard proto_str(item, "id") is Some(fid) else { return bad("expectedFiles.id") }
+        let mode = proto_str(item, "mode")
+        if mode.is_none() && base_codec::json_get(item, "mode").is_some() { return bad("expectedFiles.mode") }
+        files.push((fid, mode))
+      }
+      Some(files)
+    }
+    _ => return bad("expectedFiles")
+  }
+  let expected_quotes = match base_codec::json_get(params, "expectedQuotes") {
+    None => None
+    Some(base_codec::Json::Arr(items)) => {
+      let quotes : Array[(String, String, Option[String])] = []
+      for item in items {
+        guard proto_str(item, "id") is Some(qid) else { return bad("expectedQuotes.id") }
+        guard proto_str(item, "comment") is Some(comment) else { return bad("expectedQuotes.comment") }
+        let own = proto_str(item, "ownId")
+        if own.is_none() && base_codec::json_get(item, "ownId").is_some() { return bad("expectedQuotes.ownId") }
+        quotes.push((qid, comment, own))
+      }
+      Some(quotes)
+    }
+    _ => return bad("expectedQuotes")
+  }
+  guard self.composers.try_state_for(key) is Some(state) else {
     return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: "draft read failed" }))
   }
-  // (a new chat's files go up to the station its message goes to now: `#toward`)
-  let down = match st_opt {
-    Some(st) => {
-      self.composer_toward(key, st)
-      self.station_down(st)
+  let down = match st_opt { Some(st) => self.station_down(st); None => false }
+  let prepare = fn() -> Bool {
+    // A board can add station-held files at take time. Refuse any absent from the checked draft.
+    if expected_files.is_some() && self.board_held_draft(key) is Some(d) {
+      for held in d.files {
+        let mut found = false
+        for f in state.files {
+          if f.id == held.id { found = true; break }
+        }
+        if !found { return false }
+      }
     }
-    None => false
+    if st_opt is Some(st) { self.composer_toward(key, st) }
+    if expected_files.is_none() { self.board_take_files(key) }
+    true
   }
-  // (a board draft's files this device has none of: sent as its station keeps them, `#board`)
-  self.board_take_files(key)
   // (`text`: words of their own sent in place of the draft's, a message of the composer's history as it shows: #10051)
   let words = match base_codec::json_get(params, "text") {
     Some(base_codec::Json::Str(w)) => Some(w)
@@ -453,7 +495,20 @@ fn ClientCore::call_composer_take(self : ClientCore, req : protocol::CoreRequest
     Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
     _ => None
   }
-  return match self.composers.take_checked(key, station=st_opt, lang=self.lang, station_down=down, words=words, expected_draft_id=exp_draft_id, expected_content_rev=exp_content_rev, soon=Some(self.rt)) {
+  return match self.composers.take_checked(
+    key,
+    station=st_opt,
+    lang=self.lang,
+    station_down=down,
+    words=words,
+    expected_draft_id=exp_draft_id,
+    expected_content_rev=exp_content_rev,
+    expected_text=expected_text,
+    expected_files=expected_files,
+    expected_quotes=expected_quotes,
+    prepare=prepare,
+    soon=Some(self.rt),
+  ) {
     // (with what the draft left empty is at: a send of what is written next expects it before its topic comes)
     Ok(res) => Some(protocol::CoreEvent::Ok(id, self.composer_with_rev(key, res), None))
     Err(e) => Some(protocol::CoreEvent::Err(id, e))

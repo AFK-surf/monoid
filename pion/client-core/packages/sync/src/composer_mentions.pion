@@ -164,7 +164,47 @@ pub fn ComposerManager::version_of(self : ComposerManager, key : String) -> Opti
   }
 }
 
-/// `composer.take` with atomic expected `(draftId, contentRev)` verification.
+/// Compare the visible files and quotes in order. Each quote can own one file.
+/// Reject duplicates and orphans even when the caller supplied just one list.
+fn ComposerState::matches_manifest(
+  s : ComposerState,
+  files : Option[Array[(String, Option[String])]],
+  quotes : Option[Array[(String, String, Option[String])]],
+) -> Bool {
+  let owned : Map[String, String] = Map::new()
+  let mut n = 0
+  for f in s.files {
+    match f.quote {
+      Some(id) => {
+        if owned.contains(id) { return false }
+        owned.set(id, f.id)
+      }
+      None => {
+        if files is Some(xs) {
+          let mode = match f.ref_ { Some(r) => Some(r.mode); None => None }
+          if n >= xs.length() || xs[n].0 != f.id || xs[n].1 != mode { return false }
+        }
+        n += 1
+      }
+    }
+  }
+  if files is Some(xs) && n != xs.length() { return false }
+  if quotes is Some(xs) && xs.length() != s.quotes.length() { return false }
+  for i in 0..<s.quotes.length() {
+    let q = s.quotes[i]
+    let own = owned.get(q.id)
+    if quotes is Some(xs) && (xs[i].0 != q.id || xs[i].1 != q.comment || xs[i].2 != own) {
+      return false
+    }
+    if own.is_some() {
+      let _ = owned.remove(q.id)
+      n += 1
+    }
+  }
+  n == s.files.length()
+}
+
+/// Check all supplied conditions in the same turn, before starting uploads or taking the draft.
 pub fn ComposerManager::take_checked(
   self : ComposerManager,
   key : String,
@@ -174,6 +214,10 @@ pub fn ComposerManager::take_checked(
   words : Option[String] = None,
   expected_draft_id : Option[String] = None,
   expected_content_rev : Option[Int] = None,
+  expected_text : Option[String] = None,
+  expected_files : Option[Array[(String, Option[String])]] = None,
+  expected_quotes : Option[Array[(String, String, Option[String])]] = None,
+  prepare : () -> Bool = fn() { true },
   soon : Option[effect::Runtime] = None,
 ) -> Result[base_codec::Json, protocol::CoreError] {
   if expected_draft_id.is_some() || expected_content_rev.is_some() {
@@ -182,6 +226,19 @@ pub fn ComposerManager::take_checked(
       Err(e) => return Err(e)
     }
   }
+  if expected_text.is_some() || expected_files.is_some() || expected_quotes.is_some() {
+    let s = match self.try_state_for(key) {
+      Some(s) => s
+      None => return Err(protocol::CoreError::{ code: "sql_error", message: "draft read failed" })
+    }
+    if expected_text is Some(text) && self.shown_text_of(key, s) != text {
+      return Err(self.draft_changed(key))
+    }
+    if (expected_files.is_some() || expected_quotes.is_some()) && !s.matches_manifest(expected_files, expected_quotes) {
+      return Err(self.draft_changed(key))
+    }
+  }
+  if !prepare() { return Err(self.draft_changed(key)) }
   match self.take(key, station=station, lang=lang, station_down=station_down, words=words, soon=soon) {
     Some(res) => Ok(res)
     None => Err(protocol::CoreError::{ code: "sql_error", message: "draft read failed" })

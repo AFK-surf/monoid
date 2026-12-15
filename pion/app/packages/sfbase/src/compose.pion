@@ -53,6 +53,12 @@ enum CoreSync {
 }
 
 ///|
+enum TakeExpect {
+  Rev(String, Double)
+  Manifest(String)
+}
+
+///|
 struct WritingState {
   field : ui::Field
   text : signals::Signal[String]
@@ -83,7 +89,7 @@ struct WritingState {
   mut local_content_seq : Int
   mut in_flight_text : Int
   mut on_text_settled : Option[() -> Unit]
-  mut take_expect : Option[(String, Double)]
+  mut take_expect : Option[TakeExpect]
 }
 
 ///|
@@ -1261,7 +1267,7 @@ fn mark_core_desynced(w : Writing, kept : Option[(String, Array[codec::Json], Ar
 pub fn writing_take(src : Source, w : Writing, station? : String, words? : String, on_error? : (String) -> Unit, done : (Option[codec::Json]) -> Unit) -> Unit {
   let station = match station { Some(x) => x, None => "" }
   // (what this send was armed to expect is its alone: a send that stops here leaves none for the next)
-  let expect = w.state.take_expect
+  let mut expect = w.state.take_expect
   w.state.take_expect = Option::None
   if writing_waiting(src, w) {
     writing_probe_draft(src, w)
@@ -1341,19 +1347,32 @@ pub fn writing_take(src : Source, w : Writing, station? : String, words? : Strin
     }
     done(Option::None)
   }
-  let mut expect_draft_id = ""
-  let mut expect_content_rev = -1.0
-  match expect {
-    Some((did, crev)) => {
-      expect_draft_id = did
-      expect_content_rev = crev
-    }
-    Option::None => ()
-  }
   let do_take = fn(clear_ui : Bool) {
-    if expect_draft_id != "" && expect_content_rev >= 0.0 {
-      params.set("draftId", codec::Json::String(expect_draft_id))
-      params.set("contentRev", codec::Json::Number(expect_content_rev, Option::None))
+    match expect {
+      Some(TakeExpect::Rev(did, rev)) => {
+        params.set("draftId", codec::Json::String(did))
+        params.set("contentRev", codec::Json::Number(rev, Option::None))
+      }
+      Some(TakeExpect::Manifest(did)) => {
+        if did != "" { params.set("draftId", codec::Json::String(did)) }
+        if !kept_words { params.set("expectedText", codec::Json::String(snap.0)) }
+        params.set("expectedFiles", codec::Json::Array(collections::arr_map(snap.2, fn(f) {
+          let item = collections::ordered_map_from_array([("id", codec::Json::String(settings::text(Some(f), "id")))])
+          let mode = settings::text(settings::field(Some(f), "ref"), "mode")
+          if mode != "" { item.set("mode", codec::Json::String(mode)) }
+          codec::Json::Object(item)
+        })))
+        params.set("expectedQuotes", codec::Json::Array(collections::arr_map(snap.1, fn(q) {
+          let item = collections::ordered_map_from_array([
+            ("id", codec::Json::String(settings::text(Some(q), "id"))),
+            ("comment", codec::Json::String(settings::text(Some(q), "comment"))),
+          ])
+          let own = settings::text(settings::field(Some(q), "own"), "id")
+          if own != "" { item.set("ownId", codec::Json::String(own)) }
+          codec::Json::Object(item)
+        })))
+      }
+      Option::None => ()
     }
     writing_act(src, w, "take", params, show=if clear_ui { clear_local } else { fn(_) { } }, done=fn(r) {
       match r {
@@ -1395,9 +1414,7 @@ pub fn writing_take(src : Source, w : Writing, station? : String, words? : Strin
             match settings::field(Some(mv), "contentRev") {
               Some(codec::Json::Number(cr, _)) => {
                 w.state.content_rev = cr
-                if expect_draft_id == w.state.draft_id {
-                  expect_content_rev = cr
-                }
+                expect = Some(TakeExpect::Rev(w.state.draft_id, cr))
               }
               _ => ()
             }
@@ -1436,15 +1453,16 @@ pub fn writing_take(src : Source, w : Writing, station? : String, words? : Strin
     let resynced = fn(v : codec::Json, first : Bool) {
       writing_ack(w.state, v)
       let id = settings::text(Some(v), "draftId")
-      let follows = first ||
-      (settings::text(Some(v), "prevDraftId") == expect_draft_id && settings::number(Some(v), "prevContentRev") == expect_content_rev) ||
-      settings::text(Some(v), "prevDraftId") == ""
+      let prev = settings::text(Some(v), "prevDraftId")
+      let follows = first || prev == "" || match expect {
+        Some(TakeExpect::Rev(did, rev)) => prev == did && settings::number(Some(v), "prevContentRev") == rev
+        _ => false
+      }
       match settings::field(Some(v), "contentRev") {
         Some(codec::Json::Number(rev, _)) if id != "" && follows => {
           w.state.draft_id = id
           w.state.content_rev = rev
-          expect_draft_id = id
-          expect_content_rev = rev
+          expect = Some(TakeExpect::Rev(id, rev))
         }
         _ => ()
       }
@@ -1472,7 +1490,7 @@ pub fn writing_take(src : Source, w : Writing, station? : String, words? : Strin
       if snap.0 != "" {
         let text_params = collections::ordered_map_from_array([("key", codec::Json::String(w.key)), ("text", codec::Json::String(snap.0)), ("encoding", codec::Json::Number(1.0, Option::None))])
         // (after the restore: only over what it left, never over another window's words written since)
-        if !first && expect_draft_id != "" && expect_content_rev >= 0.0 {
+        if !first && expect is Some(TakeExpect::Rev(expect_draft_id, expect_content_rev)) {
           text_params.set("ifDraftId", codec::Json::String(expect_draft_id))
           text_params.set("ifContentRev", codec::Json::Number(expect_content_rev, Option::None))
         }
@@ -1532,8 +1550,9 @@ fn take_refused(src : Source, w : Writing, e : codec::Json) -> String {
   if settings::text(Some(e), "code") != "draft_changed" {
     return settings::text(Some(e), "message")
   }
-  // (its words come with it as its topic does: writing_adopt's `content_moved`)
+  // A failed text write leaves the same revision. Read its words again after local restore.
   w.state.adopted = -1
+  w.state.seen_rev = -1.0
   writing_probe_draft(src, w)
   sf::t("web-main.outside.changed")
 }
