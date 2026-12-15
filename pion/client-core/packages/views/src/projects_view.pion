@@ -35,6 +35,10 @@ pub fn sql_project_summary() -> String {
   "      GROUP BY c.project"
 }
 
+pub fn sql_tag_counts_station() -> String {
+  "SELECT tag, n FROM chat_tag_counts WHERE station = ?1 AND n > 0"
+}
+
 /// `tagSummary`.
 pub fn sql_tag_summary() -> String {
   "SELECT t.tag, count(*)\n" +
@@ -727,8 +731,9 @@ pub fn ProjectRows::page(
 pub fn tag_counts(db : sql::Sql, stations : Array[String], owner : Option[(RowsMemo, Int)] = None) -> sql::SqlResult[Map[String, Int]] {
   let counts : Map[String, Int] = Map::new()
   let cache = match begin_summaries(db, stations, owner, true) { Some(c) => Some(c.tags); None => None }
+  let query = if db.verified_tables.contains("chat_tag_counts") { sql_tag_counts_station() } else { sql_tag_summary() }
   for s in 0..<stations.length() {
-    let rows = match summary_rows(db, stations[s], sql_tag_summary(), cache) {
+    let rows = match summary_rows(db, stations[s], query, cache) {
       sql::SqlResult::Ok(r) => r
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }

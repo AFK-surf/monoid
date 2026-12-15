@@ -18,8 +18,7 @@ export const KNOWN_RUN = {
   "fleet | stations | 6249c7111fcf4c8b | stepsMax": 603,
   "settings | stations | 42302604cbbbd0eb | steps": 481,
   "settings | stations | 42302604cbbbd0eb | stepsMax": 481,
-  "tags | chats | c43da52527c35775 | stepsMax": 195,
-  "tags | stations | c43da52527c35775 | calls": 15,
+  "tags | stations | a8d3780a0d8bd51c | calls": 15,
   "usageWorkload 30d | stations | * | perOutCalls": 8,
   "usageWorkload station | stations | * | perOutCalls": 8,
   "usageWorkload | stations | * | perOutCalls": 8,
@@ -48,9 +47,7 @@ export const KNOWN_TEN = {
   "stationMove station | stations | * | perOutSteps": 882,
   "stationMove | stations | * | perOutCalls": 49,
   "stationMove | stations | * | perOutSteps": 882,
-  "tags | chats | c43da52527c35775 | steps": 344,
-  "tags | chats | c43da52527c35775 | stepsMax": 411,
-  "tags | stations | c43da52527c35775 | calls": 50,
+  "tags | stations | a8d3780a0d8bd51c | calls": 50,
   "usage | stations | * | perOutSteps": 215,
   "usage | stations | 13fc0b7b76050789 | stepsPerG": 98,
   "usage | stations | c14fb781a9157e72 | stepsPerG": 117,
@@ -98,8 +95,8 @@ export const WHY = {
     "Per-station brief and kept profile row read for fleet (`kept_stations_for_profiles`, the workspace's key range by `station_kind_addr_confirmed`, the brief kept beside each overview, the meta and revision kept before each row's text, the profiles' part asked only where none is kept), linear in station count only (no per-profile json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "c14fb781a9157e72":
     "Which of the stations named are kept (station by kind, address IN json_each): a run's steps grow with the workspace's stations (27 → 117 at ten times), under STEP_FREE at three. Mender: the database performance line.",
-  "c43da52527c35775":
-    "Run once a station: the tags' counts of a station (chat_tag_station), read again for each of the workspace's stations, so its runs grow with them. Counted as read: a count or group over every chat of the station, by a covering index, so linear in that station's chats; to become a count kept as rows are written. Ten times (tags, chats): a run's steps (87 → 344) are the count over every chat of the station, under STEP_FREE at three times. Mender: the database performance line.",
+  "a8d3780a0d8bd51c":
+    "Read the kept tag counts once per authorized station. Calls grow with the number of stations in the workspace. Mender: the database performance line.",
   "eace2cbe49ab9fcc":
     "With Arc folders first, earlier chat lists have warmed 14 of the 26 visible rows in memo.rows at 1×. Reading the other 12 costs 606 steps. At 3× the first folder fills the window with 26 cold rows, costing 1278 steps (30 + 48 per row). The window caps the read at 26 for any number of chats or stations. Mender: the Pion core line.",
 };

@@ -16,6 +16,7 @@ pub enum MaintJob {
   LogIndex(String)
   ChatDerive
   ChatCounts
+  TagCounts
   Remake
   EntryThings
   EntrySpan
@@ -214,6 +215,9 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
   }
   if !db.verified_tables.contains("chat_counts") {
     self.maint_add(maint_task("chat.counts", MaintJob::ChatCounts))
+  }
+  if db.verified_tables.contains("chat_tag_counts_fill") {
+    self.maint_add(maint_task("chat.tags", MaintJob::TagCounts))
   }
   if store::maint_remake_marked(db) {
     self.maint_add(maint_task("chat.remake", MaintJob::Remake))
@@ -774,6 +778,7 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
       }
       s
     }
+    MaintJob::TagCounts => store::maint_tag_counts(db, b, n)
     MaintJob::ChatCounts => store::maint_chat_counts(db, b)
     MaintJob::Remake => {
       let s = store::maint_remake(db, b, n)
