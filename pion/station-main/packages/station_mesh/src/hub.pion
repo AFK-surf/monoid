@@ -33,7 +33,7 @@ pub let HUB_IDLE_MS : Int64 = 300000L
 /// (`scheduling_policy`: each full station's record of the workspace policy it keeps, station-host hub_sched.pion.
 /// A frame whose item is of a kind not named here is dropped whole, a sync's answer with it.)
 pub let HUB_STATE_KINDS : Array[String] = [
-  "lock", "person", "bodies", "ways", "marks", "scope", "relays", "memory", "describe", "life", "scheduling_policy",
+  "lock", "person", "bodies", "ways", "marks", "scope", "relays", "memory", "describe", "life", "scheduling_policy", "records",
 ]
 
 pub fn hub_is_state_kind(k : String) -> Bool {
@@ -685,7 +685,7 @@ pub fn hub_hello(
     ("type", s("hello")),
     ("protocol", base_codec::json_int(HUB_PROTOCOL)),
     ("role", s("station")),
-    ("caps", station_common::json_str_arr([HUB_STREAMS_V1, "connectors"])),
+    ("caps", station_common::json_str_arr([HUB_STREAMS_V1, "connectors", "records"])),
     ("station", s(station)),
     ("workspaces", station_common::json_str_arr(workspaces)),
     ("mode", s(mode)),

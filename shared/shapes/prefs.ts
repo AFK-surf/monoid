@@ -22,6 +22,18 @@ export const PREF_SHAPES: Record<string, Shape> = {
   BoardDraftsView: struct([
     ["drafts", vec("BoardDraft")],
   ], { doc: "A person's unstarted tasks of a workspace's 待派发 (the `boardDrafts` topic), newest first: the same on all their\ndevices, kept by the workspace's stations and carried by those devices (views/board-drafts.ts)." }),
+  WsRecord: struct([
+    ["kind", "String"],
+    ["scope", "String"],
+    ["id", "String"],
+    ["rank", "String"],
+    ["body", "Value"],
+    ["updatedAt", "i64", { client: "I54" }],
+  ], { doc: "One of a workspace's records as its stations keep them (shared/ws-records.ts): the remote page's folder or bookmark,\nthe team's or the viewer's own (`scope`), placed by `rank`, its fields in `body`." }),
+  WsRecordsView: struct([
+    ["viewer", "String"],
+    ["rows", vec("WsRecord")],
+  ], { doc: "A workspace's records of the kinds asked (the `wsRecords` topic): the team's and the viewer's own, live ones, in\norder; shown at once offline, a write of this device's laid over until a station answers it (views/ws-records.ts)." }),
   ClosedTabBatch: struct([
     ["tabs", vec("String")],
     ["at", "u32"],

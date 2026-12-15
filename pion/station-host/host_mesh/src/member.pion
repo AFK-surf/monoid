@@ -990,6 +990,11 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
     match self.workspaces_route(door,sid,viewer,method,api,frame.body().to_string(),secs) { Some((status,answer)) => reply_s1a(status, answer, want_zstd); None => () }
     return
   }
+  if is_records_route(api) {
+    let (status,answer) = self.ws_records_route(viewer,method,api,frame.body().to_string())
+    reply_s1a(status, answer, want_zstd)
+    return
+  }
   if api == "/station-marks" || api == "/station-mark" {
     let (status,answer) = self.hub_marks_route(viewer,method,api,frame.body().to_string())
     reply_s1a(status, answer, false)

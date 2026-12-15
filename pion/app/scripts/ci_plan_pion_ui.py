@@ -145,6 +145,9 @@ CONTRACT_EXACT = frozenset({
     "pion/station-host/host_sessions/src/plugins_door.pion",
     "pion/station-host/host_plugins/src/install.pion",
     "pion/station-host/host_plugins/src/asks.pion",
+    # (a workspace's records' routes, both stations', which the live contract reads)
+    "station/src/mesh/ws-records-routes.ts",
+    "pion/station-host/host_mesh/src/ws_records_plane.pion",
 })
 
 

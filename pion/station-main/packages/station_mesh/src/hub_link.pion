@@ -19,6 +19,8 @@ pub struct HubLinkMachine {
   pub mut welcomed : Bool
   pub mut streams : Bool
   pub mut connectors : Bool
+  // The hub keeps the workspaces' records (`records` in its welcome, hub-protocol.ts `HUB_RECORDS`).
+  pub mut records : Bool
   mut challenged : Bool
   mut heard_at : Int64
   mut ping_at : Int64
@@ -26,7 +28,7 @@ pub struct HubLinkMachine {
 }
 
 pub fn HubLinkMachine::new(cursor : HubCursor) -> HubLinkMachine {
-  HubLinkMachine::{ cursor, inbox: HubInbox::new(cursor), welcomed: false, streams: false, connectors: false, challenged: false, heard_at: 0L, ping_at: 0L, ping_id: 0L }
+  HubLinkMachine::{ cursor, inbox: HubInbox::new(cursor), welcomed: false, streams: false, connectors: false, records: false, challenged: false, heard_at: 0L, ping_at: 0L, ping_id: 0L }
 }
 
 pub fn HubLinkMachine::connected(self : HubLinkMachine, now : Int64) -> Unit {
@@ -39,6 +41,7 @@ pub fn HubLinkMachine::lost(self : HubLinkMachine) -> Unit {
   self.welcomed = false
   self.streams = false
   self.connectors = false
+  self.records = false
   self.inbox.lost()
 }
 
@@ -62,6 +65,7 @@ pub fn HubLinkMachine::text(self : HubLinkMachine, text : String, now : Int64) -
             match cap {
               Str(v) if v == HUB_STREAMS_V1 => self.streams = true
               Str("connectors") => self.connectors = true
+              Str("records") => self.records = true
               _ => ()
             }
           }

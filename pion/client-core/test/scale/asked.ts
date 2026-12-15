@@ -137,6 +137,8 @@ export const ASKED: Record<string, Record<string, unknown> & { topic: string }> 
   // (the person's drafts of 待派发, as the device carries them: views/board-drafts.ts; last, so that it moves none of
   // the others' times on the rig's clock)
   "boardDrafts": { topic: "boardDrafts", scope: "ws" },
+  // (the 远程 page's folders and bookmarks as the device keeps them: `cc_ws_records.pion`)
+  "wsRecords": { topic: "wsRecords", workspace: "ws" },
   "chatSubchats q": { topic: "chatSubchats", station, session: key, q: SEARCH },
 };
 
