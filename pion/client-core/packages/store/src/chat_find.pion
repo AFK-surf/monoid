@@ -376,92 +376,106 @@ fn chat_find_put_by(
     }
   }
   for m in made {
-    let p = match lookup(m.station, m.id) {
+    match lookup(m.station, m.id) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(None) => continue
-      sql::SqlResult::Ok(Some(p)) => p
-    }
-    let cid = p.cid
-    let old_gram_made = p.gram_made
-    let old_title = p.title
-    let old_rest = p.rest
-    let same_grams = old_gram_made && old_title == m.title && old_rest == m.rest
-    match run(
-      "UPDATE chat_find SET key = ?, last_active = ?, gram_made = 1, thread = ?, flags = ?, session = ?, agents = ?, shared = ?, title = ?, rest = ? WHERE rowid = ?",
-      [
-        sql::SqlParam::Text(key), sql::SqlParam::Int64(m.last_active),
-        match m.thread { Some(t) => sql::SqlParam::Int(t); None => sql::SqlParam::Null },
-        sql::SqlParam::Int(m.flags), sql::SqlParam::Text(m.session), sql::SqlParam::Text(m.agents),
-        sql::SqlParam::Text(m.shared), sql::SqlParam::Text(m.title), sql::SqlParam::Text(m.rest),
-        sql::SqlParam::Int64(cid),
-      ],
-    ) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-    if same_grams {
-      continue
-    }
-    let new_k0 : Map[String, Bool] = Map::new()
-    chat_find_grams_into(m.title, new_k0)
-    let new_k1 = chat_find_rest_grams(m.rest, new_k0)
-    if old_gram_made {
-      let old_k0 : Map[String, Bool] = Map::new()
-      if old_title != m.title {
-        chat_find_grams_into(old_title, old_k0)
-        match chat_find_gram_delete(run, 0, cid, chat_find_grams_diff(old_k0, new_k0)) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          _ => ()
-        }
-        match chat_find_gram_insert(run, 0, cid, chat_find_grams_diff(new_k0, old_k0)) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          _ => ()
-        }
-      }
-      let old_k1 = if old_title != m.title { chat_find_rest_grams(old_rest, old_k0) } else if old_rest != m.rest { chat_find_rest_grams(old_rest, new_k0) } else { new_k1 }
-      match chat_find_gram_delete(run, 1, cid, chat_find_grams_diff(old_k1, new_k1)) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
-      }
-      match chat_find_gram_insert(run, 1, cid, chat_find_grams_diff(new_k1, old_k1)) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
-      }
-    } else {
-      match chat_find_gram_insert(run, 0, cid, new_k0.keys()) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
-      }
-      match chat_find_gram_insert(run, 1, cid, new_k1.keys()) {
+      sql::SqlResult::Ok(None) => ()
+      sql::SqlResult::Ok(Some(p)) =>
+      match chat_find_put_one_by(run, key, m, p) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
     }
   }
   for g in gone {
-    let p = match lookup(g.0, g.1) {
+    match lookup(g.0, g.1) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(None) => continue
-      sql::SqlResult::Ok(Some(p)) => p
-    }
-    if p.gram_made {
-      let old_k0 : Map[String, Bool] = Map::new()
-      chat_find_grams_into(p.title, old_k0)
-      match chat_find_gram_delete(run, 0, p.cid, old_k0.keys()) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => ()
-      }
-      match chat_find_gram_delete(run, 1, p.cid, chat_find_rest_grams(p.rest, old_k0).keys()) {
+      sql::SqlResult::Ok(None) => ()
+      sql::SqlResult::Ok(Some(p)) =>
+      match chat_find_drop_one_by(run, p) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }
     }
-    match run("DELETE FROM chat_find WHERE rowid = ?", [sql::SqlParam::Int64(p.cid)]) {
+  }
+  sql::SqlResult::Ok(())
+}
+
+/// One row `m` written under `key` over its prior state `p`: its grams changed by the exact difference, none where
+/// `(gram_made, title, rest)` is unchanged.
+fn chat_find_put_one_by(
+  run : (String, Array[sql::SqlParam]) -> sql::SqlResult[Int],
+  key : String, m : ChatFindMade, p : ChatFindPrev,
+) -> sql::SqlResult[Unit] {
+  let cid = p.cid
+  let old_gram_made = p.gram_made
+  let old_title = p.title
+  let old_rest = p.rest
+  let same_grams = old_gram_made && old_title == m.title && old_rest == m.rest
+  match run(
+    "UPDATE chat_find SET key = ?, last_active = ?, gram_made = 1, thread = ?, flags = ?, session = ?, agents = ?, shared = ?, title = ?, rest = ? WHERE rowid = ?",
+    [
+      sql::SqlParam::Text(key), sql::SqlParam::Int64(m.last_active),
+      match m.thread { Some(t) => sql::SqlParam::Int(t); None => sql::SqlParam::Null },
+      sql::SqlParam::Int(m.flags), sql::SqlParam::Text(m.session), sql::SqlParam::Text(m.agents),
+      sql::SqlParam::Text(m.shared), sql::SqlParam::Text(m.title), sql::SqlParam::Text(m.rest),
+      sql::SqlParam::Int64(cid),
+    ],
+  ) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  if same_grams {
+    return sql::SqlResult::Ok(())
+  }
+  let new_k0 : Map[String, Bool] = Map::new()
+  chat_find_grams_into(m.title, new_k0)
+  let new_k1 = chat_find_rest_grams(m.rest, new_k0)
+  if old_gram_made {
+    let old_k0 : Map[String, Bool] = Map::new()
+    if old_title != m.title {
+      chat_find_grams_into(old_title, old_k0)
+      match chat_find_gram_delete(run, 0, cid, chat_find_grams_diff(old_k0, new_k0)) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      match chat_find_gram_insert(run, 0, cid, chat_find_grams_diff(new_k0, old_k0)) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    let old_k1 = if old_title != m.title { chat_find_rest_grams(old_rest, old_k0) } else if old_rest != m.rest { chat_find_rest_grams(old_rest, new_k0) } else { new_k1 }
+    match chat_find_gram_delete(run, 1, cid, chat_find_grams_diff(old_k1, new_k1)) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    chat_find_gram_insert(run, 1, cid, chat_find_grams_diff(new_k1, old_k1))
+  } else {
+    match chat_find_gram_insert(run, 0, cid, new_k0.keys()) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    chat_find_gram_insert(run, 1, cid, new_k1.keys())
+  }
+}
+
+/// One row dropped by its prior state `p`, its grams with it.
+fn chat_find_drop_one_by(run : (String, Array[sql::SqlParam]) -> sql::SqlResult[Int], p : ChatFindPrev) -> sql::SqlResult[Unit] {
+  if p.gram_made {
+    let old_k0 : Map[String, Bool] = Map::new()
+    chat_find_grams_into(p.title, old_k0)
+    match chat_find_gram_delete(run, 0, p.cid, old_k0.keys()) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    match chat_find_gram_delete(run, 1, p.cid, chat_find_rest_grams(p.rest, old_k0).keys()) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
   }
-  sql::SqlResult::Ok(())
+  match run("DELETE FROM chat_find WHERE rowid = ?", [sql::SqlParam::Int64(p.cid)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    _ => sql::SqlResult::Ok(())
+  }
 }
 
 /// `made` written under `key` and `gone` dropped, in one transaction of its own.
@@ -495,6 +509,17 @@ pub fn chat_find_put_part(
     fn(q : String, p : Array[sql::SqlParam]) -> sql::SqlResult[Int] { db.run_typed(q, params=p) },
     key, made, gone, prev,
   )
+}
+
+/// One row `m` written under `key` over its prior state `prev`, in the caller's transaction (a step of the register's,
+/// a row at a time so its budget stops it between rows).
+pub fn chat_find_put_one_part(db : sql::Sql, key : String, m : ChatFindMade, prev : ChatFindPrev) -> sql::SqlResult[Unit] {
+  chat_find_put_one_by(fn(q : String, p : Array[sql::SqlParam]) -> sql::SqlResult[Int] { db.run_typed(q, params=p) }, key, m, prev)
+}
+
+/// One row dropped by its prior state `prev` (its record gone), in the caller's transaction.
+pub fn chat_find_drop_one_part(db : sql::Sql, prev : ChatFindPrev) -> sql::SqlResult[Unit] {
+  chat_find_drop_one_by(fn(q : String, p : Array[sql::SqlParam]) -> sql::SqlResult[Int] { db.run_typed(q, params=p) }, prev)
 }
 
 /// Flags of a row: excluded where any a search asks to leave out is set.
