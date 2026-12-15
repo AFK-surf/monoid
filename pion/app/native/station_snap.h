@@ -57,6 +57,7 @@ static uint64_t station_snap_gen;     // looks begun
 static uint64_t station_snap_kept_gen; // the look kept
 static int station_snap_probing;      // a look on its own thread on its way
 static uint64_t station_snap_spawned; // looks begun on their own thread (tests)
+static uint64_t station_snap_done;    // looks ended, `changed` told and returned (tests: what a look told is seen)
 
 #ifdef _WIN32
 static SRWLOCK station_snap_lock = SRWLOCK_INIT;
@@ -131,6 +132,10 @@ static inline void station_snap_run(int own_thread) {
   station_snap_wake();
   station_snap_lock_give();
   if (changed && tell) tell();
+  station_snap_lock_take();
+  station_snap_done++;
+  station_snap_wake();
+  station_snap_lock_give();
 }
 
 #ifdef _WIN32
