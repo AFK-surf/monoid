@@ -210,9 +210,9 @@ released() {
 # job's 10 (43460534865, 2026-11-13). One not got here is got (or built) there as before.
 for platform in $platforms; do
   case $platform in desktop | desktop-win | desktop-win-arm64 | android | rescue) continue ;; esac
-  parts="launcher mesh runner rescue reader station-pion"
+  parts="launcher mesh runner rescue reader station-pion mar"
   [ "$platform" = darwin-arm64 ] && parts="$parts helper"
-  case $platform in win32-*) parts="$parts screen agent-desktop" ;; *) parts="$parts mar" ;; esac
+  case $platform in win32-*) parts="$parts screen agent-desktop" ;; esac
   case $platform in linux-*) parts="$parts screen-linux" ;; esac
   for part in $parts; do node "$root/scripts/native.ts" fetch "$part" "$platform" > /dev/null || : & done
 done
