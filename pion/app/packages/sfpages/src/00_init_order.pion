@@ -9679,6 +9679,8 @@ let address_name_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medi
 // origin: settings_list.mbt:359:1:41:41
 let settings_search_field : ui::Field = ui::Field::new()
 
+let settings_search_open : ui::WindowSlot[Bool] = ui::WindowSlot::new(fn() { false }, same=fn(a, b) { a == b })
+
 // origin: settings_list.mbt:365:1:56:56
 let settings_search_picked : signals::Signal[String] = signals::signal("")
 
