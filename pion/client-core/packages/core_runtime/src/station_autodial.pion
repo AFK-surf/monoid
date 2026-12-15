@@ -58,6 +58,7 @@ fn let_go_autodialed(sess : RuntimeSession, addr : String) -> Unit {
 /// Link every station the cloud lists that is not linked yet (again where its ways changed), and let go of
 /// those this linked that it no longer lists. Returns how many it dialled.
 fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
+  sess.autodial_runs += 1
   if !autodial_enabled(sess) {
     reconcile_hub_routes(sess)
     return 0
@@ -86,6 +87,8 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
   }
   let mut dialled = 0
   let mut waits_moved = false
+  // (a workspace's ways read once, however many of its stations are dialled)
+  let ways_of : Map[String, (Array[String], Array[String])] = Map::new()
   for i in 0..<targets.length() {
     let t = targets[i]
     let canon = match sess.core.membership.bind_station_checked(t.workspace, t.address) {
@@ -96,7 +99,14 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
     if sess.desired_mesh_stations.get(canon).is_some() {
       continue
     }
-    let (theirs, off) = workspace_ways(sess, t.workspace)
+    let (theirs, off) = match ways_of.get(t.workspace) {
+      Some(w) => w
+      None => {
+        let w = workspace_ways(sess, t.workspace)
+        ways_of.set(t.workspace, w)
+        w
+      }
+    }
     let sig = autodial_sig(t.peer_id, t.relays, theirs, off)
     match (sess.mesh_transports.get(canon), sess.autodialed.get(canon)) {
       (Some(ctrl), Some(was)) => if was == sig {
@@ -474,7 +484,7 @@ fn read_workspace_view(sess : RuntimeSession, ws : String) -> Unit {
       fk(effect::Exit::Succeeded(()))
       return
     }
-    runtime_reread_workspace_k(sess, ws, fn() -> Unit { fk(effect::Exit::Succeeded(())) }, seq=seq)
+    runtime_reread_workspace_k(sess, ws, fn() -> Unit { fk(effect::Exit::Succeeded(())) }, seq=seq, told_soon=true)
   })
 }
 

@@ -172,6 +172,9 @@ fn pcs_same_as_whole(core : ClientCore, rt : effect::Runtime, what : String) -> 
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_view_gen") == 1 && pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, what + ": made whole again")
   let whole = pcs_kept(core)
   pcs_must(kept == whole, what + ": kept as a making whole keeps it\nkept:\n" + kept + "whole:\n" + whole)
+  // (and a making whole, which keeps what each station keeps of its own overview, keeps what letting go of all keeps)
+  let cleared = psr_cleared_whole(core, rt)
+  pcs_must(cleared == whole, what + ": kept as letting go of all keeps it\nwhole:\n" + whole + "cleared:\n" + cleared)
 }
 
 test "an overview written with nothing of its accounts moved places no account again, at any size of the workspace" {
