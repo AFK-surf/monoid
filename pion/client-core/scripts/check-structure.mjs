@@ -33,7 +33,7 @@
 //    ways to every station's overview, the workspace's accounts whole or one account's members whole
 //    (`BOUNDED_VIEW_REFUSED`), so a read that grows with the workspace cannot be written there.
 //
-// 6. What a bounded read the scale gate holds is (`test/pc-scale-gate.test.mjs`: an account's page `profileDetail`, where
+// 6. What a bounded read the scale gate holds is (`core_gate pc-scale`: an account's page `profileDetail`, where
 //    it may be used `profilePlaces`, the accounts' list `profiles`) is what the app reads: each is asked in code of a
 //    production source of a package the app ships (`pion/app/packages/stillfail`'s `[dependencies]`, by path, and
 //    theirs: never a `*_test.pion` file, a fixture or a test driver), and the list's topic (`evaluate_profiles_topic`)
@@ -838,7 +838,8 @@ const NAME_READ_OTHERWISE = {
   coalesce_key: { forms: ["words"], why: "keys an in-flight ask by its call name, station and profile id, answering nothing by it" },
 };
 // Test drivers, answering no app (`pion/client-core/AGENTS.md`).
-const DRIVERS = ["packages/parity_cli/", "packages/core_gate/", "packages/live_shell_smoke/", "packages/alloc_gate/"];
+const GATE_DRIVERS = ["packages/parity_cli/", "packages/core_gate/", "packages/gate_frame/"];
+const DRIVERS = [...GATE_DRIVERS, "packages/live_shell_smoke/", "packages/alloc_gate/"];
 const CALL_NAME = /^[a-z][A-Za-z0-9]*(\.[A-Za-z0-9]+)*$/;
 
 /// The top-level functions of `.pion` sources `files` (read by `read`): by bare name, each its file, the names of its
@@ -1131,7 +1132,7 @@ function uncachedPersonCrypto(text, allowedFn = null) {
 function checkPersonCrypto(files, read) {
   const errors = [];
   for (const rel of files) {
-    if (rel.startsWith("packages/parity_cli/") || rel.startsWith("packages/core_gate/")) continue;
+    if (GATE_DRIVERS.some((d) => rel.startsWith(d))) continue;
     const allowedFn = PERSON_CRYPTO_HOME.get(rel) ?? null;
     for (const [line, name] of uncachedPersonCrypto(read(rel), allowedFn)) {
       errors.push(`rule 12: ${rel}:${line}: \`${name}\` verifies a person's lock without the core's cache; use \`self.verified_person_crypto()\` or take the crypto as a parameter`);

@@ -14,7 +14,7 @@ Rules only: what each source does is in its head comment (one naming client/core
 - `store`: the account's SQLite (schema, chat list, transcripts, `MdStore`, prefs).
 - `protocol`: `CoreRequest` / `CoreEvent` / `Topic`, the JSON wire codec (`shared/topics.ts`, `shared/shapes/`), keyed deltas, topic policy and the local router.
 - `views`: pure view projections, the safe-mode lock state machine and the rows each page reads.
-- `present`: what `sync` shows, made only of what it is given: no state, database, station or clock of its own. It imports only `base_codec`, `crypto`, `i18n`, `mermaid`, `protocol`, `qrcode`, `regex`, `usage_summary` and `views`; `sync` and `parity_cli` import it, never the other way. Code that needs `ClientCore`, the database or a station stays in `sync`.
+- `present`: what `sync` shows, made only of what it is given: no state, database, station or clock of its own. It imports only `base_codec`, `crypto`, `i18n`, `mermaid`, `protocol`, `qrcode`, `regex`, `usage_summary` and `views`. Code that needs `ClientCore`, the database or a station stays in `sync`.
 - `sync`: `ClientCore`, the sync engine, the optimistic outbox, station transports and every call and topic (`cc_*.pion`); the accounts kept apart and the writes shown at once: `packages/sync/AGENTS.md`.
 - `core_runtime` (standalone, outside the workspace's tests): the real `core_api.h` engine, its natives and the device's storage.
 - Standalone native C hosts build `core_runtime_direct` so they link `sql_native`. Keep `core_runtime` independent of that driver for the WebAssembly worker and tests with `sqlite_shell`.
@@ -22,7 +22,7 @@ Rules only: what each source does is in its head comment (one naming client/core
 - `core_bus`: frames handed to a native app's UI as `Send` values (`core_runtime`'s `bus_out.pion`), never changed after.
 - `sql_native`: an app's own SQLite (`sql`'s driver on `sqlite_ffi`), installed by each host. Hot reads take columns where they stand (`Sql::query_each`).
 - `vault` (package `vault_core`, `packages/vault/AGENTS.md`) and `passwords` (package `passwords_core`, `packages/passwords/AGENTS.md`): the vault's and a third-party password manager's cryptography as pure steps. No IO in either; every secret and derived key in hand is wiped.
-- `parity_cli`, `core_gate`, `live_shell_smoke`, `alloc_gate`: test drivers only (`alloc_gate` only built `--profile=alloc,rc`).
+- Test drivers only: `parity_cli`, `core_gate`, `gate_frame`, `live_shell_smoke`, `alloc_gate` (`--profile=alloc,rc`).
 
 ## Rules
 
@@ -39,10 +39,10 @@ Rules only: what each source does is in its head comment (one naming client/core
 
 ### What a topic sends is bounded
 
-- The app parses every core message on its frame thread: a whole topic value is at most 32 KB and a change delta 4 KB (`test/pc-scale-gate.test.mjs`); a chat frame may carry up to 16,384 UTF-8 bytes of placed preview originals beside its JSON, counted in every combined-byte check.
+- The app parses every core message on its frame thread: a whole topic value is at most 32 KB and a change delta 4 KB (`core_gate pc-scale`); a chat frame may carry up to 16,384 UTF-8 bytes of placed preview originals beside its JSON, counted in every combined-byte check.
 - List items carry only what their rows show; detail pages subscribe to per-item topics. Press-only data is read on press from SQLite and its panel opened whole once answered. A topic dropped (`keep`) and asked again (`have`) is answered `same` or a delta against what was kept, held to the delta bar.
 - Values conform to their declared shapes (`shapes_gen.pion`), stripping fields only the core reads; topics with different fields get separate shapes. Picture bytes never go in a topic value: a token, the bytes fetched beside a call. A new station notice is coded and rendered by its code.
-- Read work follows sent work: answering a query or applying a sync cause reads at most 2x what it sends or writes (or 8 KB) and stays constant as the workspace grows 3x (`test/pion-scale-gate.test.mjs`, `test/pc-scale-gate.test.mjs`, `test/parity-b6d2-budgets.test.mjs`, whose known lists only fall).
+- Read work follows sent work: answering a query or applying a sync cause reads at most 2x what it sends or writes (or 8 KB) and stays constant as the workspace grows 3x (`test/pion-scale-gate.test.mjs`, `core_gate view-work`, `core_gate pc-scale`, `test/parity-b6d2-budgets.test.mjs`, whose known lists only fall).
 - `sensitive` topics, kept values stripped of logins, `authGen` / `vaultGen` and a protected write's `CallAuth`: `packages/core_runtime/AGENTS.md` (Authorization and what is kept).
 - An account keeps a gate for each of the cloud's rate limits (`cc_account_limited.pion`), closed until its `Retry-After`: that bucket's background reads wait behind it, each asked once as it opens; one gate never holds another's reads, and what a person asks is never held by one.
 - `shared/shapes/schema.ts` is the contract the web's types are made of (`scripts/shapes.ts`): edit the source and run the script, never the output.
@@ -88,7 +88,7 @@ Rules only: what each source does is in its head comment (one naming client/core
 
 - `pionc fmt --check pion/client-core`, `pionc check --json pion/client-core`, `pionc test --json pion/client-core`
 - `node scripts/gen-pion-i18n.mjs --check` and each `pion/client-core/scripts/gen-*.mjs --check` for what you touched, and `node pion/client-core/scripts/open-o1-guard.mjs --check` after a change to the store's schema
-- `core_gate perf` (`pionc build --release pion/client-core/packages/core_gate`), `cd pion/client-core/test && node --test core-alloc-gate.test.mjs parity-b6d2-budgets.test.mjs` (no `pnpm`), and from the root `node pion/client-core/scripts/core-perf-bench.mjs --self-test`
+- `core_gate perf`, `core_gate view-work`, `core_gate pc-scale` (`pionc build --release pion/client-core/packages/core_gate`), `cd pion/client-core/test && node --test core-alloc-gate.test.mjs parity-b6d2-budgets.test.mjs` (no `pnpm`), and from the root `node pion/client-core/scripts/core-perf-bench.mjs --self-test`
 - `node --test pion/client-core/test/live-contract-cloud-station.test.mjs` (`pion-ui.yml`'s `pion-client-core-contract`): a new request the core sends the cloud or a station is added there
 - `node --test pion/client-core/test/shell-contract-parity.test.mjs` (`pion-ui-check`) after changing what a shell network op is sent (`net_ops.pion`, any Pion caller) or reads (`client/shell/src`)
 - `pionc build --target wasm32` of `pion/client-core/packages/sync`, `views`, `present`, `vault` and `passwords`

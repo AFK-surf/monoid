@@ -162,7 +162,7 @@ class PlanPionUiTest(unittest.TestCase):
             self.assertFalse(plan_paths([p], main=True)["rules_sched"], msg=f"main {p}")
 
     def test_client_core_test_only_skips_host_fullstack_and_ui_check(self) -> None:
-        res = plan_paths(["pion/client-core/test/pc-scale-gate.test.mjs"])
+        res = plan_paths(["pion/client-core/test/fixtures/pc-scale.json.gz"])
         self.assertEqual(
             res,
             {k: k in ("client_core_test", "client_core_contract") for k in ALL_KEYS},
@@ -176,8 +176,11 @@ class PlanPionUiTest(unittest.TestCase):
     def test_core_gate_runs_the_client_core_jobs_alone(self) -> None:
         # (the gates' driver: no app, host or UI suite links it, and its `sfreplay-rpc` is the contract job's, on a PR too)
         for event in ("pull_request", "merge_group", None):
-            res = plan_paths(["pion/client-core/packages/core_gate/src/perf_gate.pion"], event=event)
-            self.assertEqual(res, {k: k in ("client_core_test", "client_core_contract") for k in ALL_KEYS}, msg=event)
+            for source in ("core_gate/src/perf_gate.pion", "gate_frame/src/frame_told.pion"):
+                res = plan_paths(["pion/client-core/packages/" + source], event=event)
+                self.assertEqual(res, {k: k in ("client_core_test", "client_core_contract") for k in ALL_KEYS}, msg=event)
+            parity = plan_paths(["pion/client-core/packages/parity_cli/src/main.pion"], event=event)
+            self.assertEqual(parity, {k: k == "client_core_test" for k in ALL_KEYS}, msg=event)
 
     def test_sqlite_ffi_runs_the_hosts_client_core_and_fullstack(self) -> None:
         # (every app host links it through `sql_native`)
@@ -1023,28 +1026,30 @@ class JobInputsTest(unittest.TestCase):
         self.assertEqual(sorted(bad), [])
         self.assertGreater(checked, 0)
 
-    def test_the_moved_parity_files_plan_the_contract_on_every_input(self) -> None:
+    def test_the_native_scale_gates_plan_the_contract_on_every_input(self) -> None:
         with open(WORKFLOW_PATH, encoding="utf-8") as fh:
             text = fh.read()
         blocks = _job_blocks(text)
-        moved = ("parity-view-work-3scale.test.mjs", "pc-scale-gate.test.mjs")
-        for f in moved:
-            self.assertIn(f, _code_of(blocks["pion-client-core-contract"]), f)
-            self.assertNotIn(f, blocks["pion-client-core-test"], f)
-            self.assertEqual(text.count(f"pion/client-core/test/{f}"), 1, f"{f} runs once")
+        contract = _code_of(blocks["pion-client-core-contract"])
+        self.assertNotIn("parity_cli", contract)
+        self.assertEqual(contract.count('build --release -o "$RUNNER_TEMP/core_gate"'), 1)
+        self.assertEqual(contract.count('build --release --profile=alloc -o "$RUNNER_TEMP/core_gate_alloc"'), 1)
+        for cmd in ("view-work", "pc-scale"):
+            invocation = f'"$RUNNER_TEMP/core_gate" {cmd} "$PWD"'
+            self.assertEqual(contract.count(invocation), 1)
+            self.assertNotIn(invocation, blocks["pion-client-core-test"])
         # Some workspace manifests only trigger on main. A PR must keep every input the old job covered.
-        for p in sorted(_package_closure("pion/client-core/packages/parity_cli")):
+        for p in sorted(_package_closure("pion/client-core/packages/core_gate")):
             self.assertTrue(plan_paths([p], main=True)["client_core_contract"], p)
             pr = plan_paths([p])
             self.assertTrue(pr["client_core_contract"] or not pr["client_core_test"], p)
         for p in [
-            *(f"pion/client-core/test/{f}" for f in moved),
             "pion/client-core/test/real-size/corpus.json.br",
-            "pion/client-core/test/fixtures/view-work/corpus.json.br",
-            "pion/client-core/test/fixtures/pc-scale.json.br",
-            "pion/client-core/test/pc-scale-gate-support.mjs",
-            "pion/client-core/test/stations-scale-gate-support.mjs",
-            "pion/client-core/test/parity-b6d2-budgets-support.mjs",
+            "pion/client-core/test/fixtures/view-work/corpus.json.gz",
+            "pion/client-core/test/fixtures/view-work/held1.sqlite.gz",
+            "pion/client-core/test/fixtures/view-work/held3.sqlite.gz",
+            "pion/client-core/test/fixtures/pc-scale.json.gz",
+            "pion/client-core/test/fixtures/ts-core-made.json",
             "pion/client-core/test/ci-node-tmp.sh",
             ".node-version",
             ".github/actions/node/action.yml",

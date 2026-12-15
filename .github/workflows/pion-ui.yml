@@ -3659,7 +3659,7 @@ jobs:
             pion/base
             pion/rules
             pion/plugin_sdk/packages/plugin_proto
-            # (the app's packages: check-structure.mjs's rule 6 holds what it ships to ask what pc-scale-gate holds)
+            # (the app's packages: check-structure.mjs's rule 6 holds what it ships to ask what core_gate pc-scale holds)
             pion/app/packages
             pion/app/scripts
             client/i18n
@@ -4001,7 +4001,7 @@ jobs:
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -ge 7 ]; then
             # `pionc cache pack-ci`: keeps test binaries and their metadata, and ssa/'s .syms sidecars (about 5 MB, which
-            # alloc_gate here and parity_cli in the contract job need to reuse cached objects with --profile); drops the
+            # alloc_gate here and core_gate in the contract job need to reuse cached objects with --profile); drops the
             # rest of ssa/ and killed runs' temporaries (pins/, ssa_tmp/, ws_stage/, `*.tmp.*`: about 190 MB a cut run),
             # adopting finished unindexed objects; never ~/.cache/pion/git (--git-dir names no directory). A run that
             # passed keeps only the rows it used, so older commits' objects stop piling up; a failed or cut one keeps
@@ -4239,20 +4239,20 @@ jobs:
         run: |
           set -euo pipefail
           T0="$(date +%s)"
-          # Build one parity_cli for both lanes beside the live contract (no packages installed: none of it needs any).
+          # Build one core_gate for both lanes beside the live contract (no packages installed: none of it needs any).
           # One lane runs the 3-scale view work, then the account and station scale gate; the other the app's
           # recordings replayed (sfreplay-audit) and the vectors.
           (
             set -euo pipefail
             T1="$(date +%s)"
-            "$PIONC" build --release -o "$RUNNER_TEMP/parity_cli" pion/client-core/packages/parity_cli
-            export PION_PARITY_BIN="$RUNNER_TEMP/parity_cli"
-            echo "parity_cli: $(( $(date +%s) - T1 ))s"
+            "$PIONC" build --release -o "$RUNNER_TEMP/core_gate" pion/client-core/packages/core_gate
+            export PION_CORE_GATE_BIN="$RUNNER_TEMP/core_gate"
+            echo "core_gate: $(( $(date +%s) - T1 ))s"
             (
               set -euo pipefail
               # (the client core's own packages the web runs, each alone to wasm32, as `pion/client-core/AGENTS.md` asks:
               # here, where every change to them runs on a pull request, and pion-ui-check keeps the app's core and pion/ui.
-              # Beside the Node tests below, which need no pionc, and waited for before the scale gate's own build)
+              # Beside view-work, and waited for before the scale gate's own build)
               (
                 set -euo pipefail
                 TW="$(date +%s)"
@@ -4266,9 +4266,9 @@ jobs:
               # (a test that fails first still lets the wasm32 builds end, so wasm.log below says all of theirs)
               trap 'wait "$PID_WASM" 2>/dev/null || true' EXIT
               # (the 3-scale view-work, moved here from pion-client-core-test's native lane, whose four CPUs its builds
-              # and other gates fill: on this release parity_cli)
+              # and other gates fill: on this release core_gate)
               T5="$(date +%s)"
-              node --test pion/client-core/test/parity-view-work-3scale.test.mjs
+              "$RUNNER_TEMP/core_gate" view-work "$PWD"
               echo "3-scale view work: $(( $(date +%s) - T5 ))s"
               # (the scale gate's --profile=alloc build starts only once the wasm32 builds ended; a failed one still
               # lets the gate run and say how it ended, and fails this lane after it)
@@ -4276,8 +4276,8 @@ jobs:
               wait "$PID_WASM" || RC_WASM=$?
               trap - EXIT
               echo "client-core wasm32 ended: $RC_WASM"
-              # The scale gate starts its own workers. Run it last, with the same parity_cli and the pinned
-              # pionc for --profile=alloc. Only this gate uses a private TMPDIR here.
+              env -u PION_RT_LIB "$PIONC" build --release --profile=alloc -o "$RUNNER_TEMP/core_gate_alloc" pion/client-core/packages/core_gate
+              export PION_CORE_GATE_ALLOC_BIN="$RUNNER_TEMP/core_gate_alloc"
               scale_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
               if [ -n "$scale_tmp" ]; then
                 trap 'rm -rf "$scale_tmp" 2>/dev/null || true' EXIT
@@ -4285,7 +4285,7 @@ jobs:
               fi
               echo "Scale gate TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp}"
               TIMEFORMAT="Account and station scale gate: %3R s"
-              time node --test pion/client-core/test/pc-scale-gate.test.mjs
+              time "$RUNNER_TEMP/core_gate" pc-scale "$PWD"
               [ "$RC_WASM" -eq 0 ] || { echo "client-core wasm32 failed ($RC_WASM): wasm.log"; exit "$RC_WASM"; }
             ) > "$RUNNER_TEMP/stateful.log" 2>&1 &
             PID_STATEFUL=$!
@@ -4299,10 +4299,6 @@ jobs:
                 export TMPDIR="$parity_tmp"
               fi
               T4="$(date +%s)"
-              # (the replay audit's protocol functions are core_gate's `sfreplay-rpc`, built of parity_cli's objects)
-              "$PIONC" build --release -o "$RUNNER_TEMP/core_gate" pion/client-core/packages/core_gate
-              export PION_CORE_GATE_BIN="$RUNNER_TEMP/core_gate"
-              echo "core_gate: $(( $(date +%s) - T4 ))s"
               # (beside the contract on the same CPUs)
               node --test --test-concurrency=2 --test-timeout=90000 \
                 pion/client-core/test/sfreplay-audit.test.mjs

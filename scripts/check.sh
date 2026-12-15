@@ -763,9 +763,9 @@ if part ts; then
   if touches '^pion/ui/packages/sf_assets_data/src/math_glyphs\.pion$|^pion/client-core/scripts/gen-math-font\.mjs$|^pion/client-core/packages/views/src/math_font_gen\.pion$'; then
     step "pion client core math font: every glyph an outline the UIs hold" node pion/client-core/scripts/gen-math-font.mjs --check
   fi
-  # The workspace pc-scale-gate grows is the real-size one (pion/client-core/scripts/gen-pc-scale-fixture.mjs, of
+  # The workspace core_gate pc-scale grows is the real-size one (pion/client-core/scripts/gen-pc-scale-fixture.mjs, of
   # pion/client-core/test/scale/real-size.ts): checked in, as pion-client-core-test's sparse checkout runs no TypeScript.
-  if touches '^pion/client-core/test/scale/|^pion/client-core/scripts/gen-pc-scale-fixture\.mjs$|^pion/client-core/test/fixtures/pc-scale\.json\.br$'; then
+  if touches '^pion/client-core/test/scale/|^pion/client-core/scripts/gen-pc-scale-fixture\.mjs$|^pion/client-core/test/fixtures/pc-scale\.json\.gz$'; then
     step "pion client core scale gate fixture from the real-size workspace" node pion/client-core/scripts/gen-pc-scale-fixture.mjs --check
   fi
   # The app's words (sfbase's and settings' five tables) are client/i18n/catalog's, and the web's files a page of it

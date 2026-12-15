@@ -14,7 +14,7 @@ lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
   host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host's x64 and ARM64 links)
   client_core_test     pion-client-core-test (pion/client-core, its budgets, perf and math-font checks)
   rules_sched          pion-rules-sched (pion/rules and pion/sched, amd64 and arm64)
-  client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; the 3-scale view work and replay audit;
+  client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; view-work, pc-scale and replay audit;
                        the client core's web packages to wasm32)
   fullstack            pion-app-fullstack (`pion/fullstack`: the app over the real core over the station's own
                        store and reads), run where any of them changes
@@ -283,7 +283,7 @@ _CONTRACT_PR_DIRECT_EXACT = frozenset({
 })
 
 
-CORE_GATE = "pion/client-core/packages/core_gate/"
+CORE_TEST_INPUTS = ("pion/client-core/test/", "pion/client-core/packages/core_gate/", "pion/client-core/packages/gate_frame/")
 
 
 def _is_contract_pr_direct(p: str) -> bool:
@@ -292,7 +292,7 @@ def _is_contract_pr_direct(p: str) -> bool:
         or p in CONTRACT_EXACT
         or p in CORE_SHARED
         or p in _CONTRACT_PR_DIRECT_EXACT
-        or p.startswith(("pion/client-core/test/", CORE_GATE))
+        or p.startswith(CORE_TEST_INPUTS)
         or p.startswith(APP_RECORDINGS)
         or p.startswith((
             "pion/client-core/packages/sync/",
@@ -557,15 +557,19 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             if p.startswith(APP_RECORDINGS):
                 # (the app's recordings, which `sfreplay-audit` replays through both cores in the contract job)
                 out["client_core_contract"] = True
-        elif p.startswith(("pion/client-core/test/", CORE_GATE)):
+        elif p.startswith("pion/client-core/packages/parity_cli/"):
+            # Only the budget tests run the JSONL driver.
+            out["client_core_test"] = True
+            handled_narrow = True
+        elif p.startswith(CORE_TEST_INPUTS):
             # (`core_gate`: the gates' own driver, run by pion-client-core-test (`perf`) and the contract job
-            # (`sfreplay-rpc`) alone, linked by no app)
+            # (`sfreplay-rpc`, `view-work`, `pc-scale`) alone, linked by no app)
             out["client_core_test"] = True
             out["client_core_contract"] = True
             if p == "pion/client-core/test/shell-contract-parity.test.mjs":
                 out["ui_check"] = True
         elif p.startswith("pion/station/packages/sqlite_ffi/"):
-            # (linked by every app host through `sql_native` (the core's SQLite in the process), by parity_cli and
+            # (linked by every app host through `sql_native` (the core's SQLite in the process), by core_gate, parity_cli and
             # sqlite_shell in client_core_test/client_core_contract, and by pion/fullstack)
             out["ui_check"] = True
             out["host"] = True
@@ -613,7 +617,7 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
         if not handled_narrow and (
             p.startswith(("pion/ui/packages/", "pion/app/packages/"))
             or p in ("pion/app/pion.toml", "pion/app/pion.lock")
-            or (p.startswith(CLIENT_CORE_PREFIXES) and not p.startswith(("pion/client-core/test/", CORE_GATE)))
+            or (p.startswith(CLIENT_CORE_PREFIXES) and not p.startswith(CORE_TEST_INPUTS))
             or p.startswith(FULLSTACK_PREFIXES)
         ):
             out["fullstack"] = True

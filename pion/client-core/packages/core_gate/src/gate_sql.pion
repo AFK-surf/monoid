@@ -19,6 +19,7 @@ let GS_CHAT_JSON_MARKER : String = "FROM chat"
 pub struct GateCount {
   pub op : String
   pub mut statements : Int
+  pub mut vm : Int
   pub mut rows : Int
   pub mut bytes : Int
   pub mut writes : Int
@@ -34,6 +35,7 @@ pub fn GateCount::new(op : String) -> GateCount {
   GateCount::{
     op,
     statements: 0,
+    vm: 0,
     rows: 0,
     bytes: 0,
     writes: 0,
@@ -63,7 +65,7 @@ pub fn GateCount::to_json(self : GateCount) -> base_codec::Json {
 }
 
 pub struct GateSql {
-  db : sqlite_ffi::Db
+  mut db : sqlite_ffi::Db
   stmts : Map[String, sqlite_ffi::Stmt]
   len_buf : Ptr
   /// The step being measured, if one is.
@@ -74,6 +76,7 @@ pub struct GateSql {
   pub mut log : Option[Array[String]]
   /// Told each statement asked (`sql.exec`, `sql.run`, `sql.all`, and what), while set.
   pub mut watch : Option[(String, String) -> Unit]
+  mut trace : Option[Array[(String, Array[base_codec::Json])]]
   mut closed : Bool
 }
 
@@ -91,6 +94,7 @@ pub fn GateSql::open(path : String) -> Result[GateSql, String] {
     seen: Map::new(),
     log: None,
     watch: None,
+    trace: None,
     closed: false,
   })
 }
@@ -305,6 +309,7 @@ pub fn GateSql::all(self : GateSql, sql : String, params : Array[base_codec::Jso
   if st.handle == 0L {
     return Ok([])
   }
+  let _ = st.status(4, true) // SQLITE_STMTSTATUS_VM_STEP, per sql.all, including empty results
   let ncols = st.column_count()
   let rows : Array[base_codec::Json] = []
   let mut total_bytes = 0
@@ -342,6 +347,10 @@ pub fn GateSql::all(self : GateSql, sql : String, params : Array[base_codec::Jso
   let _ = st.clear_bindings()
   if rc != sqlite_ffi::SQLITE_DONE {
     return Err(self.db.errmsg())
+  }
+  match self.count {
+    Some(c) => c.vm += st.status(4, true)
+    None => ()
   }
   match self.count {
     Some(c) if rows.length() > 0 => {
@@ -464,6 +473,10 @@ pub fn GateSql::answer(self : GateSql, op : String, args : base_codec::Json) -> 
     _ => ""
   }
   let params = gs_json_arr(args, "params")
+  match self.trace {
+    Some(t) => t.push((sql, params))
+    None => ()
+  }
   match self.log {
     Some(log) => log.push(sql)
     None => ()

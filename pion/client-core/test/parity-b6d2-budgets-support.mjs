@@ -158,7 +158,7 @@ export class Pion {
   async call(sql, op, args, counted = true) {
     if (sql && sql.extState && sql.extState.dirty) {
       sql.extState.dirty = false;
-      if (op !== "budget.open" && op !== "budget.clearRowCaches" && op !== "viewwork.open") {
+      if (op !== "budget.open" && op !== "budget.clearRowCaches") {
         await this.call(sql, "budget.clearRowCaches", {}, false);
       }
     }
