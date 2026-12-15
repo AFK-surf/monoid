@@ -800,8 +800,8 @@ test "a web service capsule wider than a phone's line: its title cut with an ell
   // (the capsule's runs: its globe, its title, the divider, the dot and the status, after the words before it)
   let k_title = {
     let mut k = -1
-    for j in 0..<rl.run_c0.length() {
-      if rl.run_c1[j] - rl.run_c0[j] == utf16::len(name) {
+    for j in 0..<rl.run_count() {
+      if rl.run_c1_at(j) - rl.run_c0_at(j) == utf16::len(name) {
         k = j
       }
     }
@@ -809,22 +809,22 @@ test "a web service capsule wider than a phone's line: its title cut with an ell
   }
   if !(k_title > 0) { panic("assertion failed at chat_parity_wbtest.mbt:984: the title's run") }
   let mut cut = 0
-  for c in rl.run_c0[k_title]..<rl.run_c1[k_title] {
-    if rl.keys[c] < 0 {
+  for c in rl.run_c0_at(k_title)..<rl.run_c1_at(k_title) {
+    if rl.cluster_key_at(c) < 0 {
       cut += 1
     }
   }
   if !(cut > 0) { panic("assertion failed at chat_parity_wbtest.mbt:991: its title cut") }
-  let c0 = rl.run_c0[k_title - 1]
-  let c1 = rl.run_c1[k_title + 3]
-  if !(rl.line_of[c0] == rl.line_of[c1 - 1]) { panic("assert_eq failed at chat_parity_wbtest.mbt:994: the capsule on one line") }
-  for c in rl.run_c0[k_title + 3]..<c1 {
-    if !(rl.keys[c] >= 0 && rl.adv[c] > 0.0) { panic("assertion failed at chat_parity_wbtest.mbt:996: status cluster \{c} drawn") }
+  let c0 = rl.run_c0_at(k_title - 1)
+  let c1 = rl.run_c1_at(k_title + 3)
+  if !(rl.cluster_line_of(c0) == rl.cluster_line_of(c1 - 1)) { panic("assert_eq failed at chat_parity_wbtest.mbt:994: the capsule on one line") }
+  for c in rl.run_c0_at(k_title + 3)..<c1 {
+    if !(rl.cluster_key_at(c) >= 0 && rl.cluster_adv_at(c) > 0.0) { panic("assertion failed at chat_parity_wbtest.mbt:996: status cluster \{c} drawn") }
   }
   // (the capsule no wider than the phone's line it is on: its words' column, inside the 390 window)
   let mut w = 0.0
   for c in c0..<c1 {
-    w = w + rl.adv[c]
+    w = w + rl.cluster_adv_at(c)
   }
   if !(w <= rl.w + 0.01 && rl.w < 390.0) { panic("assertion failed at chat_parity_wbtest.mbt:1003: capsule \{dmath::format_double_shortest(w)} in a line of \{dmath::format_double_shortest(rl.w)}") }
 }
