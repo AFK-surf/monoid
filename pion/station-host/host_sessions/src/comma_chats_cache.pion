@@ -104,7 +104,7 @@ fn ChatsCache::answer(
     let k = self.kept[i]
     if k.key != key { continue }
     if k.aux == aux && k.chat_gen == gen0 &&
-      (k.version == version || (now_ms >= k.at_ms && now_ms - k.at_ms < CHATS_CACHE_NON_CHAT_TTL_MS)) {
+    (k.version == version || (now_ms >= k.at_ms && now_ms - k.at_ms < CHATS_CACHE_NON_CHAT_TTL_MS)) {
       if i != self.kept.length() - 1 { self.keep(key, Some(k)) }
       return Ok(k.answer)
     }
