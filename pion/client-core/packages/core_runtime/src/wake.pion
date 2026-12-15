@@ -8,6 +8,7 @@ import "base_codec"
 import "effect"
 import "mesh"
 import "protocol"
+import "sync"
 import "i18n"
 import "shell"
 
@@ -262,7 +263,10 @@ fn wake_station(sess : RuntimeSession, st : String, wake : Wake, id : Int, count
   match sess.core.station_events(st) {
     Some(ev) => {
       sess.core.start_station_back(st, ev, wake.away, wake.network, wake.retry)
-      ev.note_wake(sess.core.rt, id, counts)
+      // (a station waiting out `OFFLINE_RETRY_MS` is dialled again only on a changed network, a retry, its own wake or
+      // an absence as long, as the leaf links are: `StationMesh::wake`; the UI merely back leaves it to its time)
+      let wake_offline = wake.network || wake.retry || wake.station.length() > 0 || wake.away >= sync::OFFLINE_RETRY_MS.to_int64()
+      ev.note_wake(sess.core.rt, id, counts, wake_offline=wake_offline)
     }
     None => ()
   }

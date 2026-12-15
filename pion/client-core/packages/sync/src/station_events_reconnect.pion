@@ -60,14 +60,24 @@ pub fn is_lock_ended_error(e : effect::EffectError) -> Bool {
   text == "lock_unconfirmed" || text.starts_with("lock_unconfirmed:")
 }
 
+/// Whether the reconnect after a failed open or closed stream tried at `tried_at` waits `OFFLINE_RETRY_MS`: nothing
+/// answered since, and `LONG_MISSES` missed or the cloud saying it offline (unless the link was just reached).
+fn StationEvents::waits_offline(self : StationEvents, tried_at : Int64) -> Bool {
+  let answered = match self.woke.answered_at {
+    Some(at) => at >= tried_at
+    None => false
+  }
+  let coming_back = self.link.reached && self.attempts < LINK_MISSES
+  !answered && (self.attempts >= LONG_MISSES || (!coming_back && self.woke.cloud_offline))
+}
+
 /// Compute the reconnect wait in ms after a failed open or closed stream (`link.ts:1245-1250`).
 pub fn StationEvents::compute_reconnect_delay_ms(self : StationEvents, tried_at : Int64) -> Int {
   let answered = match self.woke.answered_at {
     Some(at) => at >= tried_at
     None => false
   }
-  let coming_back = self.link.reached && self.attempts < LINK_MISSES
-  let offline = !answered && (self.attempts >= LONG_MISSES || (!coming_back && self.woke.cloud_offline))
+  let offline = self.waits_offline(tried_at)
   let held = if self.woke.costly_streak > 0 {
     reconnect_backoff_1based_ms(self.woke.costly_streak)
   } else {
@@ -257,8 +267,7 @@ fn StationEvents::reconnect_wait_reason(self : StationEvents, tried_at : Int64) 
     Some(at) => at >= tried_at
     None => false
   }
-  let coming_back = self.link.reached && self.attempts < LINK_MISSES
-  let offline = !answered && (self.attempts >= LONG_MISSES || (!coming_back && self.woke.cloud_offline))
+  let offline = self.waits_offline(tried_at)
   let held = if self.woke.costly_streak > 0 {
     reconnect_backoff_1based_ms(self.woke.costly_streak)
   } else {
@@ -791,6 +800,8 @@ fn StationEvents::schedule_reconnect_k(
     return
   }
   self.set_state(ConnectionState::Reconnecting(delay))
+  // (a station taken for offline sleeps out its `OFFLINE_RETRY_MS` through a plain wake of the UI: `note_wake`)
+  let offline = retry_at.is_none() && self.waits_offline(tried_at)
   self.wait_or_wake_k(rt, delay, fn(sex : effect::Exit[(Bool, Bool)]) -> Unit {
     if self.stopped || effect::is_interrupted() {
       self.mark_stopped_if_not_paused()
@@ -832,5 +843,5 @@ fn StationEvents::schedule_reconnect_k(
       }
       _ => self.stream_loop_k(rt, k)
     }
-  })
+  }, offline=offline)
 }
