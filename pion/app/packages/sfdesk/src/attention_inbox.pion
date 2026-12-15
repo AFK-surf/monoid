@@ -412,11 +412,11 @@ fn attention_read_one(src : sfbase::Source, i : codec::Json) -> Option[() -> Uni
 
 ///|
 /// A row of 待处理 of a chat's unread or read (`done`) taken out of the inbox (its ×, the inbox on): read up to its last
-/// message where it is unread, and let go of (`inbox.keep {remove}`); gone at once, back if that could not be done. None
-/// where the inbox is off or it is no chat's.
+/// message where it is unread, and let go of (`inbox.keep {remove}`); gone at once, back if that could not be done. A
+/// system item handled (read) goes the same way. None where the inbox is off, or a system item still waits.
 fn attention_remove(src : sfbase::Source, i : codec::Json) -> Option[() -> Unit] {
   let v = Some(i)
-  guard sfbase::inbox_on(src) && !attention_is_system(i) && settings::text(v, "kind") == "done" else { return Option::None }
+  guard sfbase::inbox_on(src) && (!attention_is_system(i) || attention_read_kept(i)) && settings::text(v, "kind") == "done" else { return Option::None }
   Some(fn() {
     let key = attention_key(i)
     attention_hide_in_flight(key)
@@ -491,19 +491,33 @@ fn attention_clear_read(src : sfbase::Source, w : sfbase::Workspace, list : Arra
     let items = collections::ordered_map_get_mapkey(by_ws, ws).unwrap_or([])
     let keys : Array[String] = []
     let keys_json : Array[codec::Json] = []
+    // (the chats and the system items handled each to the core's own most, 256 and 50: hidden only what is said)
+    let mut chats = 0
+    let mut systems = 0
+    let hidden : Array[String] = []
     for i in items {
       let dk = attention_dismiss_key(i)
-      if keys_json.length() < 256 && !keys.contains(dk) {
-        keys.push(dk)
-        keys_json.push(codec::Json::String(dk))
-        let seq = match settings::field(Some(i), "seq") {
-          Some(codec::Json::Number(n, _)) => Some(codec::Json::Number(n, Option::None))
-          _ => Option::None
-        }
-        restore.push((ws, dk, seq))
+      let system = attention_is_system(i)
+      if keys.contains(dk) {
+        hidden.push(attention_key(i))
+        continue
       }
+      if (system && systems >= 50) || (!system && chats >= 256) {
+        continue
+      }
+      if system { systems += 1 } else { chats += 1 }
+      keys.push(dk)
+      keys_json.push(codec::Json::String(dk))
+      hidden.push(attention_key(i))
+      let seq = match settings::field(Some(i), "seq") {
+        Some(codec::Json::Number(n, _)) => Some(codec::Json::Number(n, Option::None))
+        _ => Option::None
+      }
+      restore.push((ws, dk, seq))
     }
-    let hidden = collections::arr_map(items, fn(i) { attention_key(i) })
+    if keys_json.length() == 0 {
+      continue
+    }
     for k in hidden { attention_hide_in_flight(k) }
     sfbase::act(src, sf::t("web-main.attention.clearRead"), "", "inbox.clearRead", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(ws)), ("keys", codec::Json::Array(keys_json))])), ok=fn(_) {
       for k in hidden { attention_hide_ok(k) }

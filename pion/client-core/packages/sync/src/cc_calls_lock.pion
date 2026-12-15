@@ -80,6 +80,11 @@ fn ClientCore::answer_once(self : ClientCore, start : ((protocol::CoreEvent) -> 
 
 /// A `lock.*` call (`run`).
 fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  // (what it answers held as listed, so it is kept handled in 待处理 however soon after: `inbox_sys_prime`)
+  if call_name == "lockPrompt.approvePending" || call_name == "lockPrompt.deny" || call_name == "lockPrompt.hide" ||
+  call_name == "lockPrompt.dismissPending" {
+    self.inbox_sys_prime(call_name, params)
+  }
   // (on a new device showing this one's code, wherever the person is: no workspace of its own)
   if call_name.starts_with("lockPrompt.") {
     if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {

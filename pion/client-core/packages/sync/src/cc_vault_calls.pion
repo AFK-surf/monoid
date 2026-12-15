@@ -47,6 +47,10 @@ fn vp_text(params : base_codec::Json, k : String) -> String {
 /// asked under checked (`vault_verify_call_auth`), then answered at once where nothing is waited on, else later; every
 /// answer stamped with the generations taken as it began (`callGen`).
 fn ClientCore::call_vault(self : ClientCore, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  // (a key given or its ask hidden: held as listed, so it is kept handled in 待处理, `inbox_sys_prime`)
+  if call_name == "vault.addDevice" || call_name == "vault.hidePrompt" {
+    self.inbox_sys_prime(call_name, params)
+  }
   if !is_vault_call_known(call_name) {
     // (not taken up by this core yet: refused as a call it does not know, never answered as if done)
     return Some(protocol::CoreEvent::Err(id, vault_err("unknown_call", call_name)))

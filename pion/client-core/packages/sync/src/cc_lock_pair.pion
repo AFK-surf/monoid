@@ -285,6 +285,8 @@ pub fn ClientCore::take_pair_touched(self : ClientCore) -> (Bool, Bool) {
 fn ClientCore::pair_told(self : ClientCore, prompts : Bool, lock : Bool) -> Unit {
   if prompts {
     self.pair.touched_prompts = true
+    // (a prompt a call answered gone: kept handled in 待处理 though no view of it is made)
+    self.inbox_sys_settle()
     if self.inbox_feature_enabled() {
       self.device_touch("workspaceMarks")
       self.push_topic_changes("workspaceMarks")
