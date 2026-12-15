@@ -434,7 +434,8 @@ fn hang_summary_gpu_params(attrs : collections::OrderedMap[String, codec::Json],
 /// (`sp`, Android's GLES renderer alone): the frames so drawn and those drawn whole, and the last frame's reason code,
 /// what it was about (a uint32 whole), its buffer's age and how many of the run's frames the surface showed. None of it
 /// where the host never said it (every host but Android's), so their attributes are as they were; each read the host
-/// did not say (-1) left out.
+/// did not say (-1) left out. The misses by reason (`sp_miss_*`, `hang_summary_sp_miss_names`) are said only where
+/// some, as `atlas_resets_*` are and as invar's `PresentStats::json` says them.
 fn hang_summary_surface_part_params(attrs : collections::OrderedMap[String, codec::Json], sp : hostapi::SurfacePart) -> Unit {
   if !sp.known() {
     return
@@ -452,7 +453,21 @@ fn hang_summary_surface_part_params(attrs : collections::OrderedMap[String, code
   }
   c("sp_last_age", sp.last_age)
   c("sp_last_shown", sp.last_shown)
+  let counts = sp.miss_by_reason()
+  for i in 0..<counts.length() {
+    if counts[i] > 0 {
+      attrs.set(hang_summary_sp_miss_names[i], codec::Json::Number(counts[i].to_double(), Option::None))
+    }
+  }
 }
+
+///|
+/// The attribute of each reason a frame was drawn whole, in `hostapi::SurfacePart::miss_by_reason`'s order
+/// (gles_render.h's MB_SP_PRECOND..MB_SP_UNION_AREA).
+let hang_summary_sp_miss_names : FixedArray[String] = [
+  "sp_miss_precond", "sp_miss_bad_rect", "sp_miss_inst_kind", "sp_miss_cur_area", "sp_miss_glass_plan",
+  "sp_miss_run_key", "sp_miss_age_fail", "sp_miss_age_range", "sp_miss_hist_invalid", "sp_miss_union_area",
+]
 
 ///|
 /// More of the window's worst frame (`w`): its thread's CPU time (left out where the host does not say it, -1), the
