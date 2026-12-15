@@ -93,6 +93,7 @@ pub fn chats_window_key(list : protocol::Topic) -> String {
     base_codec::json_str(
       match list.param("groupBy") {
         Some(base_codec::Json::Str("project")) => "project"
+        Some(base_codec::Json::Str("arc")) => "arc"
         _ => "time"
       },
     ),
@@ -217,7 +218,7 @@ fn ClientCore::chats_paging_of(self : ClientCore, ws : String, filter : views::C
   }
   let (collapsed, open) = chats_collapsed_of(prefs, ws)
   let basis = self.chats_windows.bases.get(chats_window_key(topic))
-  Some(views::group_paging_of(collapsed, open, self.chats_group_rows_for(topic), expand_all=cw_true(topic, "mine") || filter.unread, basis?=basis))
+  Some(views::group_paging_of(collapsed, open, self.chats_group_rows_for(topic), expand_all=cw_true(topic, "mine") || filter.unread, basis?=basis, folder_order=self.chats_folder_order_of(ws)))
 }
 
 /// A grouped list made (`#chatsMade`): the rows it showed are kept as `made` (`rows` stays as told, only
@@ -238,6 +239,15 @@ fn ClientCore::chats_window_fold(self : ClientCore, topic : protocol::Topic, ws_
     Some(prev) => views::collapse_state_union(prev, pg.collapsed_text())
     None => pg.collapsed_text()
   })
+}
+
+/// Each folder's chats in workspace `ws` in their manual order (`project.reorder`'s, kept in the account's database as
+/// the workspace's `choice:folderOrder`, read of its cache), "" none.
+fn ClientCore::chats_folder_order_of(self : ClientCore, ws : String) -> String {
+  match store::get_workspace_pref(self.db, ws, FOLDER_ORDER_PREF) {
+    sql::SqlResult::Ok(Some(raw)) => raw
+    _ => ""
+  }
 }
 
 /// A workspace's `groupCollapsed` as written ("" none) and the chat open in it (`openChat`'s station and key).
@@ -271,7 +281,8 @@ fn ClientCore::chats_grouped_said_again(self : ClientCore, ws : String) -> Unit 
 
 fn grouped_lists(workspaces : Array[String]) -> (protocol::Topic) -> Bool {
   fn(t : protocol::Topic) -> Bool {
-    if t.name != "chats" || topic_text(t, "groupBy") != "project" { return false }
+    let gb = topic_text(t, "groupBy")
+    if t.name != "chats" || (gb != "project" && gb != "arc") { return false }
     let ws_scope = topic_text(t, "scope")
     ws_scope == "" || workspaces.contains("") || workspaces.contains(ws_scope)
   }

@@ -281,8 +281,14 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
       None => ()
     }
   }
+  if is_organize_call(call_name) {
+    return self.call_organize(id, call_name, params)
+  }
   if is_projects_call(call_name) {
     return self.call_projects(id, call_name, params)
+  }
+  if is_folder_order_call(call_name) {
+    return self.call_folder_reorder(id, params)
   }
   // (a write its engine did not show at once goes as any write: under way on `doing`)
   self.doing_not_shown_at_once(id, call_name, params)
@@ -475,7 +481,9 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
                 None => ()
               }
             }
-            return Some(self.call_overlay_op(id, call_name, req, st_target, chat_id))
+            // (pinned, first at the Arc sidebar's top at once; unpinned, out of it: put back as it was where refused)
+            let arc_was = if call_name == "chat.pin" { self.arc_pinned(st_target, with_lang) } else { None }
+            return Some(self.call_overlay_op(id, call_name, req, st_target, chat_id, arc_was~))
           }
           return Some(self.call_station_read(id, call_name, req, st_target))
         }

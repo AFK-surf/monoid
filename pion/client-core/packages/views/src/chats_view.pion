@@ -370,57 +370,7 @@ fn build_listed_chat(
   let client_key = j_opt_str(raw, "clientKey")
   let (title, untitled) = chat_row_title_with_flag(raw, lang, rename=overlay.rename_title)
 
-  // Pinned state: strictly aligned with `views.ts` (`typeof raw.pinned === "number"`).
-  // If `raw` explicitly has `"pinned"`, obey it; only fall back to `db_pinned_at` (> 0) when `raw.pinned` is absent.
-  let raw_pinned_opt = base_codec::json_get(raw, "pinned")
-  let raw_has_pinned = raw_pinned_opt.is_some()
-  let mut pinned_at : Option[Int64] = None
-  match raw_pinned_opt {
-    Some(pv) => match pv {
-      base_codec::Json::Num(n, repr) => {
-        let v = if repr.length() > 0 {
-          match base_codec::parse_int64_str(repr) {
-            Some(iv) => iv
-            None => n.to_int64()
-          }
-        } else {
-          n.to_int64()
-        }
-        if v != 0L {
-          pinned_at = Some(v)
-        }
-      }
-      base_codec::Json::Bool(b) => if b {
-        match db_pinned_at {
-          Some(v) => if v != 0L { pinned_at = Some(v) } else { pinned_at = Some(db_last_active) }
-          None => { pinned_at = Some(db_last_active) }
-        }
-      }
-      _ => ()
-    }
-    None => match db_pinned_at {
-      Some(v) => if v != 0L { pinned_at = Some(v) }
-      None => ()
-    }
-  }
-  match marks.pins.get(station_brief.address + ":" + row_id) {
-    Some(at) => {
-      pinned_at = Some(at)
-    }
-    None => ()
-  }
-  match overlay.pin_override {
-    Some(true) => {
-      pinned_at = match overlay.pinned_at_override {
-        Some(v) => Some(v)
-        None => Some(db_last_active)
-      }
-    }
-    Some(false) => {
-      pinned_at = None
-    }
-    None => ()
-  }
+  let pinned_at = listed_pinned_at(raw, db_pinned_at, db_last_active, marks.pins.get(station_brief.address + ":" + row_id), overlay)
   let is_pinned = pinned_at.is_some()
 
   // Archived state
@@ -597,7 +547,7 @@ fn build_listed_chat(
   push_opt_str(out, "peopleText", people_text)
   if is_pinned {
     out.push(("pinned", base_codec::json_bool(true)))
-  } else if raw_has_pinned {
+  } else if base_codec::json_get(raw, "pinned").is_some() {
     out.push(("pinned", base_codec::json_bool(false)))
   }
   let _ = has_draft
@@ -720,6 +670,9 @@ pub fn project_chats(
   out_unknown_runtimes : Array[String] = [],
   fails_gone_by_station : Map[String, Array[String]] = Map::new(),
   paging : Option[GroupPaging] = None,
+  folder_order : String = "",
+  arc_pins : Option[Array[base_codec::Json]] = None,
+  arc_apart : (Array[String], Array[String]) = ([], []),
 ) -> sql::SqlResult[base_codec::Json] {
   // (`unread_only` is the filter's `unread`, as the topic said it before its other filters)
   let filter = ChatFilter::{
@@ -749,7 +702,7 @@ pub fn project_chats(
   // (one list for every station that let none go: none made a row)
   let no_gone : Array[String] = []
   let whole_sig = workspace + "|" + marks.me + "|" + marks.members_key + "|" + multi_station.to_string() + "|" + stations.length().to_string() + "|" + lang + "|" + utc_offset_min.to_string() + "|" + archive_hint + fails_gone_sig(stations, fails_gone_by_station)
-  let body_key = list_body_key(whole_sig,stations,filter,mine_only,hidden_mode,watching_only,local_day_index(now_ms,tz_offset_ms))
+  let body_key = list_body_key(whole_sig,stations,filter,mine_only,hidden_mode,watching_only,local_day_index(now_ms,tz_offset_ms)) + arc_apart_sig(arc_apart)
   let list = memo.list_for(body_key)
   if list.db_id != db.id {
     list.drop_reads()
@@ -759,7 +712,8 @@ pub fn project_chats(
   let prefix = if changed_keys.is_none() && !filter.group_by_project {
     list.growing_window(db, gen, station_addrs, mine_only, window_limit)
   } else { None }
-  list.shape_for(window_limit, match paging { Some(pg) => pg.key; None => "" })
+  // (a list of one group, not paged, is made again as its folders' order changes: `folder_order`)
+  list.shape_for(window_limit, match paging { Some(pg) => pg.key; None => if filter.group_by_project && folder_order.length() > 0 { "order:" + folder_order } else { "" } })
   let tag_gen = if filter.tag.is_some() { db.table_generation("chat_tag") } else { -1L }
   let outbox_empty = failed_sends.length() == 0 && going_firsts.length() == 0 && made_here.length() == 0
   let slack_changed = list.note_slack_users(station_addrs, marks.slack_by_station)
@@ -859,6 +813,7 @@ pub fn project_chats(
   for i in 0..<changed_sessions.length() {
     apart_sessions.push(changed_sessions[i])
   }
+  arc_apart_in(arc_apart, station_addrs, apart_threads, apart_sessions, changed_sessions)
 
   let use_explicit_dirty = changed_keys.is_some()
   let dirty_set : Map[String, Bool] = Map::new()
@@ -883,6 +838,7 @@ pub fn project_chats(
     limit: if window_limit > 0 { window_limit } else { 0 },
   }
   list.begin(wq, store_filter, changed_keys, gen~, tag_gen~, held=trusted && match list.made { Some(m) => physical_equal(m.db, db); None => false })
+  let mut extra_shown = 0
   let mut total = match list.count(db, wq, store_filter) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(n) => n
@@ -916,7 +872,7 @@ pub fn project_chats(
       }
       None => {
         let fetched : Array[(store::ChatWindowRow, Bool)] = []
-        match read_grouped_window_rows(db, wq, store_filter, totals, pg, first, fetched) {
+        match read_grouped_window_rows(db, wq, store_filter, totals, pg, arc_read(pg, arc_pins, first), fetched) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => {
             let saved : Array[store::ChatWindowRow] = []
@@ -1193,6 +1149,7 @@ pub fn project_chats(
     if !entry.archived && chat_row_matches(entry.row, filter) {
       // (one read apart is counted here, as the stations' counts leave it out)
       if apart {
+        if arc_extra_of(arc_apart, wr.station, wr.id, entry.thread) { extra_shown += 1 }
         total += 1
         if filter.group_by_project {
           let (asks, toned) = chat_asks(db, wr)
@@ -1342,9 +1299,9 @@ pub fn project_chats(
 
   sort_projected_items(projected)
   // (the window's first rows of what it read, in the list's order; how many more it has, of the counts: `firstRows`)
-  if paging.is_none() && window_limit >= 0 && projected.length() > window_limit {
+  if paging.is_none() && window_limit >= 0 && projected.length() > window_limit + extra_shown {
     let kept : Array[ProjectedItem] = []
-    for i in 0..<window_limit {
+    for i in 0..<(window_limit + extra_shown) {
       kept.push(projected[i])
     }
     projected.clear()
@@ -1461,9 +1418,15 @@ pub fn project_chats(
     }
     None => first
   }
-  match list.groups_made(day_rows, totals, lang, paging, filter.group_by_project, first) {
+  // (the workspace's folders: those with no chat shown where nothing is filtered, each one's prompt marked)
+  let folders = if filter.group_by_project {
+    let raw = match store::get_workspace_pref(db, workspace, "choice:projectsInfo") { sql::SqlResult::Ok(r) => r; _ => None }
+    folders_of(raw, filter.project.is_none() && !filter.unclassified && filter.tag.is_none() && !filter.unread && !mine_only)
+  } else { folders_none() }
+  let day_rows = arc_shown(day_rows, totals, paging, arc_pins)
+  match list.groups_made(day_rows, totals, lang, paging, filter.group_by_project, first, folders~, folder_order~) {
     (Some(groups), rest) => {
-      view_fields.push(("groups", base_codec::json_arr(groups)))
+      view_fields.push(("groups", base_codec::json_arr(with_folders(groups, totals, folders))))
       match rest { Some(n) => more = n; None => () }
     }
     _ => ()

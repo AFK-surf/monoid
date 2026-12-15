@@ -800,6 +800,16 @@ pub fn sql_ensure_pending_unlisted() -> String {
   "CREATE INDEX IF NOT EXISTS pending_unlisted ON pending (station, key) WHERE NOT (json_valid(json) AND json_type(json, '$.listed') IS 'true')"
 }
 
+pub fn sql_has_changing_thread() -> String {
+  "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'changing_thread'"
+}
+
+/// `changing`'s rows by station and chat (schema.ts `CHANGING_THREAD`): one chat's read by its index
+/// (`list_changing_for_thread`), a row that is not JSON in none.
+pub fn sql_ensure_changing_thread() -> String {
+  "CREATE INDEX IF NOT EXISTS changing_thread ON changing (station, json_extract(json, '$.thread')) WHERE json_valid(json)"
+}
+
 /// Bring `db` forward to `schema_version()`, each migration in its own transaction.
 /// Returns `Ok(false)` when the database version is newer than this core (read-only protection).
 pub fn migrate(db : sql::Sql) -> sql::SqlResult[Bool] {
@@ -834,7 +844,7 @@ fn migrate_from(db : sql::Sql, found : Int) -> sql::SqlResult[Bool] {
       }
     }
   }
-  for index in [(sql_has_pending_station(), sql_ensure_pending_station()), (sql_has_pending_unlisted(), sql_ensure_pending_unlisted())] {
+  for index in [(sql_has_pending_station(), sql_ensure_pending_station()), (sql_has_pending_unlisted(), sql_ensure_pending_unlisted()), (sql_has_changing_thread(), sql_ensure_changing_thread())] {
     match db.all(index.0) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rows) => if rows.length() > 0 { continue }

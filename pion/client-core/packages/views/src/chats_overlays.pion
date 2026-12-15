@@ -18,7 +18,7 @@ pub struct ChatChangeOverlay {
   classify : Array[(String, base_codec::Json)]
 }
 
-fn empty_change_overlay() -> ChatChangeOverlay {
+pub fn empty_change_overlay() -> ChatChangeOverlay {
   ChatChangeOverlay::{
     rename_title: None,
     pin_override: None,
