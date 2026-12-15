@@ -204,6 +204,8 @@ struct IndexKeeper {
   // What the keeper hands the `notices` worker.
   mailbox : Mutex[NotifyMailbox]
   mut reads : Option[sql_db::Db]
+  // Other stations' `outflowUsage` answered on `reads` (comma_usage_cache.pion), let go as `reads` is made again.
+  usage_cache : UsageCache
   busy_ms : Int
   build_gate : Option[(Channel[Bool], Channel[Bool])]
   build_gated : AtomicInt
@@ -244,10 +246,15 @@ fn step_err(e : builders_core::StepError) -> String { match e { Sql(x) => x.mess
 fn read_err(e : readops_core::ReadError) -> String { match e { App(m) => m; Refused(_, m) => m; RefusedCoded(_, m, _) => m; Sql(x) => x.message } }
 
 fn comma_read_usage(db : sql_db::Db, client : builders_core::ShellClient, data : String, ask : base_codec::Json) -> Result[String, String] {
+  match comma_read_usage_made(db, client, data, ask) { Ok((s, _)) => Ok(s); Err(e) => Err(e) }
+}
+
+// `comma_read_usage`, and whether it made `usage_span` on `db` to answer.
+fn comma_read_usage_made(db : sql_db::Db, client : builders_core::ShellClient, data : String, ask : base_codec::Json) -> Result[(String, Bool), String] {
   let mut made = false
   while true {
     match readops_usage::outflow_usage_json(db, readops_core::ReaderState::new(client, "/"), data, ask) {
-      Ok(s) => return Ok(s)
+      Ok(s) => return Ok((s, made))
       Err(Sql(s)) if !made && s.message.contains("no such table: usage_span") => {
         made = true
         match station_store::install_usage_span(db) { Err(e) => return Err(e.message); Ok(_) => () }
@@ -316,6 +323,12 @@ fn comma_peer_read_here(
   if ws.trim() == "" {
     return Err("which workspace is not known")
   }
+  comma_read_here_at(data, db, op, comma_peer_args(data, ws, args, words).0, words, now_ms)
+}
+
+// What another station's read of the workspace `ws` asks (`args`, its text) as this station's reader takes it, and
+// whether `ws` is this station's home workspace.
+fn comma_peer_args(data : String, ws : String, args : String, words : host_upkeep::Words) -> (base_codec::Json, Bool) {
   let cloud = cloud_of(data)
   let fields = match base_codec::json_parse(args) { Ok(Obj(fs)) => fs; _ => [] }
   let lang_str = match words.lang {
@@ -326,8 +339,9 @@ fn comma_peer_read_here(
     station_ops::Lang::Ko => "ko"
   }
   base_codec::json_obj_set(fields, "lang", base_codec::json_str(lang_str))
-  base_codec::json_obj_set(fields, "ws", base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(ws == field(cloud, "workspace")))]))
-  comma_read_here_at(data, db, op, base_codec::json_obj(fields), words, now_ms)
+  let home = ws == field(cloud, "workspace")
+  base_codec::json_obj_set(fields, "ws", base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(home))]))
+  (base_codec::json_obj(fields), home)
 }
 
 // One station's `outflowUsage` from `from` until `to` by `ask` (peer.ts `usageAnswer`), refused where any row is short of
@@ -928,7 +942,7 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
     ))
     None => None
   }
-  let k = IndexKeeper::{ w: w, builds, notices, data: data, bridge: bridge, plane: plane, all: Map::new(), notify_at: 0L, notify_gen: current, stopping: stopping, active: Map::new(), notify_moved: ChatsMoved::new(), notify_usage_at: 0L, notify_usage: false, mailbox, reads: None, busy_ms: busy_ms, build_gate: build_gate, build_gated: AtomicInt::new(0) }
+  let k = IndexKeeper::{ w: w, builds, notices, data: data, bridge: bridge, plane: plane, all: Map::new(), notify_at: 0L, notify_gen: current, stopping: stopping, active: Map::new(), notify_moved: ChatsMoved::new(), notify_usage_at: 0L, notify_usage: false, mailbox, reads: None, usage_cache: UsageCache::new(), busy_ms: busy_ms, build_gate: build_gate, build_gated: AtomicInt::new(0) }
   // (`index_kept` raised by the starter before this thread runs, so no connect starts without it; lowered here at its end)
   // (`released`: its connections' clean pages let go since it last worked. After work the first wait past one idle
   // trim ends at it, once, to let them go on this thread; the next waits as before: no wake while it stays idle)
@@ -1029,6 +1043,7 @@ fn IndexKeeper::take(self : IndexKeeper, m : host_connects::CommaIndexAsk) -> Un
         let at_ws = field(said, "ws")
         if at_ws == "" && self.reads is None && self.all.length() > 0 {
           self.reads = match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=5000) { Ok(d) => Some(d); Err(_) => None }
+          self.usage_cache.clear()
         }
         let home = field(cloud_of(self.data), "workspace")
         for k in self.all.keys() {
@@ -1054,9 +1069,20 @@ fn IndexKeeper::take(self : IndexKeeper, m : host_connects::CommaIndexAsk) -> Un
         if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
         return
       }
-      let db = match self.reads { Some(d) => Ok(d); None => match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=5000) { Ok(d) => { self.reads = Some(d); Ok(d) }; Err(e) => Err(e.message) } }
+      let db = match self.reads { Some(d) => Ok(d); None => match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=5000) { Ok(d) => { self.reads = Some(d); self.usage_cache.clear(); Ok(d) }; Err(e) => Err(e.message) } }
       let words = host_upkeep::config_lang(self.w, self.data)
-      let _ = reply.send(match db { Ok(d) => comma_peer_read_here(self.data, d, ws, op, args, words, clock_now_ms(self.w)); Err(e) => Err(e) })
+      let _ = reply.send(match db {
+        Ok(d) if op == "outflowUsage" => {
+          // (every other station reads it within a second or two of this one spending: one answer serves them all)
+          let (asked, home) = comma_peer_args(self.data, ws, args, words)
+          let data = self.data
+          self.usage_cache.answer(d, data, ws, home, asked, fn() -> Result[(String, Bool), String] {
+            comma_read_usage_made(d, builders_core::ShellClient::new(), data, base_codec::json_obj([("args", asked)]))
+          })
+        }
+        Ok(d) => comma_peer_read_here(self.data, d, ws, op, args, words, clock_now_ms(self.w))
+        Err(e) => Err(e)
+      })
       if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
     }
     Active(by) => {

@@ -413,3 +413,17 @@ test("the chats of sessions that moved are counted again by the station itself, 
     store.close();
   }
 });
+
+test("the quarters a read takes are grouped once and kept in that order", () => {
+  const store = Store.open(":memory:");
+  try {
+    session(store, "a", "A");
+    for (const viewer of [null, { workspace: "A", home: false }, { workspace: "A", home: true }])
+      for (const tz of [0n, 7n, 345n]) for (const [from, to] of [[1n, BigInt(3 * DAY) + 5n], [0n, I64_MAX]] as [bigint, bigint][]) {
+        const q = usage15mQuery(from, to, tz, viewer)!;
+        const plan = (store.db.prepare(`EXPLAIN QUERY PLAN ${q.sql}`).all(...(q.args as never[])) as { detail: string }[]).map((r) => r.detail);
+        assert.ok(plan.includes("USE TEMP B-TREE FOR GROUP BY"), plan.join(" | "));
+        assert.ok(!plan.some((d) => d.includes("FOR ORDER BY")), `no second sort: ${plan.join(" | ")}`);
+      }
+  } finally { store.close(); }
+});

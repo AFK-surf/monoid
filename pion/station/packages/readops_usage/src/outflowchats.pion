@@ -1864,10 +1864,13 @@ pub fn outflow_chats_json(
         Ok(_) => ()
         Err(e) => return Err(readops_core::map_sql_err(e))
       }
-      for i in 0..<scopes.length() {
+      // The asked chats are already the exact set: each is looked up by its key in each scope's order, never by a
+      // scan of the scope's whole window.
+      let asked_json = base_codec::json_str(sql_db::stringify_json(base_codec::json_arr(requested)))
+      for i in 0..<(if requested.length() == 0 { 0 } else { scopes.length() }) {
         match db.each_row(
           OUTFLOW_CHAT_KEYED_SQL,
-          [tkeys, skeys, scopes_json, scopes[i], since],
+          [asked_json, scopes[i], since],
           fn(cur : sql_db::RowCursor) -> Unit {
             let tv = cur.json(0)
             let k = readops_core::id_key(tv)
@@ -2906,8 +2909,10 @@ let OUTFLOW_SESSION_CHATS_SQL : String = "SELECT m.thread FROM thread_sessions m
 // The chats asked by key: those named, and those of the sessions named of the scopes read, the lowest first.
 let OUTFLOW_ASKED_SQL : String = "SELECT CAST(value AS INTEGER) AS thread FROM json_each(?1) UNION " + OUTFLOW_SESSION_CHATS_SQL + " ORDER BY 1"
 
-// Of a scope's order (`?4`), the chats asked by key that a whole read from `since` (`?5`) would take.
-let OUTFLOW_CHAT_KEYED_SQL : String = "SELECT thread, at FROM outflow_chat_order WHERE scope = ?4 AND dirty = 0 AND at >= ?5 AND thread IN (SELECT CAST(value AS INTEGER) FROM json_each(?1) UNION " + OUTFLOW_SESSION_CHATS_SQL + ")"
+// Of a scope's order (`?2`), the chats asked (`?1`, what `OUTFLOW_ASKED_SQL` gave) that a whole read from `since`
+// (`?3`) would take: one primary key lookup a chat, the window and `dirty` kept off any index (`+`) so the planner never
+// walks the scope's whole window instead.
+pub let OUTFLOW_CHAT_KEYED_SQL : String = "SELECT o.thread, o.at FROM json_each(?1) k CROSS JOIN outflow_chat_order o ON o.thread = CAST(k.value AS INTEGER) AND o.scope = ?2 WHERE +o.dirty = 0 AND +o.at >= ?3"
 
 /// The keys an `outflowChats` asks by (`threads`: chat ids, `sessions`: session keys), as two JSON array parameters;
 /// None when it names neither (a whole read).
