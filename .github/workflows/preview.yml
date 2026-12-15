@@ -89,6 +89,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 permissions:
   contents: read
+  actions: read
 jobs:
   # Which packages main's push makes: those whose app changed since the build their feed names (beta.sh changed: its
   # code, not its tests, docs, scripts or CI; a push of those alone is no new package, 2026-10-21). iOS has no
@@ -588,6 +589,8 @@ jobs:
           git config --global http.lowSpeedLimit 1024
           git config --global http.lowSpeedTime 20
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 20
       - run: bash scripts/git-history.sh
       # Node alone first (the natives' fetch, the build's scripts), the image's from its tool cache where it has it, kept
       # in the Actions cache by its version where it has not
@@ -643,10 +646,32 @@ jobs:
           for c in collate sealed hello; do
             nohup bash -c 'bash pion/app/scripts/win.sh "$1" > "$0/$1.log" 2>&1; echo $? > "$0/$1.status"' "$L" "$c" > /dev/null 2>&1 &
           done
+      - name: Try reuse merge_group Windows x64 stillfail_host artifact
+        id: mq-prebuilt
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          PY="$(command -v python3 || command -v python)"
+          DEST="$RUNNER_TEMP/mq-win-x64"
+          "$PY" pion/app/scripts/ci_mq_artifact.py fetch \
+            --kind win-x64 \
+            --dest "$DEST" \
+            --max-depth 16 \
+            --timeout 15 \
+            --github-output "$GITHUB_OUTPUT"
+          if [ -s "$DEST/libstillfail_win_x64.a" ] && [ -s "$DEST/pion_rt.obj" ] && [ -f "$DEST/compat/moonbit.h" ] && [ -f "$DEST/sys-args.txt" ]; then
+            {
+              echo "STILLFAIL_PREBUILT_LIB=$DEST/libstillfail_win_x64.a"
+              echo "STILLFAIL_PREBUILT_RT=$DEST/pion_rt.obj"
+              echo "STILLFAIL_PREBUILT_DIR=$DEST"
+            } >> "$GITHUB_ENV"
+          fi
       # The pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui; main's falls back to
       # pion-ui.yml's pion-app-host-windows', which builds the same library), and Visual Studio's own clang, whose MSVC STL
       # alone it takes, for the UI's C and C++ and lld-link (win.sh's link)
       - id: pion-ui
+        if: steps.mq-prebuilt.outputs.hit != 'true'
         uses: ./.github/actions/pion-ui
         with: { slot: preview-win-x64, seed: pion-ui-cas-host-win-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
       - name: Visual Studio's clang for the pure-Pion UI
@@ -775,7 +800,7 @@ jobs:
             taskkill //F //IM pionc.exe //IM qbe.exe //IM clang.exe //IM clang++.exe //IM lld-link.exe > /dev/null 2>&1 || true
             sleep 1
           fi
-      - if: always() && !cancelled() && github.ref == 'refs/heads/main' && steps.started.outcome == 'success' && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
+      - if: always() && !cancelled() && github.ref == 'refs/heads/main' && steps.mq-prebuilt.outputs.hit != 'true' && steps.started.outcome == 'success' && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true
@@ -871,6 +896,8 @@ jobs:
           git config --global http.lowSpeedLimit 1024
           git config --global http.lowSpeedTime 20
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 20
       - run: bash scripts/git-history.sh
       - uses: ./.github/actions/node
       - uses: ./.github/actions/msvc
@@ -886,10 +913,32 @@ jobs:
         run: |
           node scripts/native.ts fetch shell win32-arm64
           node scripts/native.ts fetch ghostty-vt win32-arm64
+      - name: Try reuse merge_group Windows ARM64 stillfail_host artifact
+        id: mq-prebuilt
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          PY="$(command -v python3 || command -v python)"
+          DEST="$RUNNER_TEMP/mq-win-arm64"
+          "$PY" pion/app/scripts/ci_mq_artifact.py fetch \
+            --kind win-arm64 \
+            --dest "$DEST" \
+            --max-depth 16 \
+            --timeout 15 \
+            --github-output "$GITHUB_OUTPUT"
+          if [ -s "$DEST/libstillfail_win_arm64.a" ] && [ -s "$DEST/pion_rt.obj" ] && [ -f "$DEST/compat/moonbit.h" ] && [ -f "$DEST/sys-args.txt" ]; then
+            {
+              echo "STILLFAIL_PREBUILT_LIB=$DEST/libstillfail_win_arm64.a"
+              echo "STILLFAIL_PREBUILT_RT=$DEST/pion_rt.obj"
+              echo "STILLFAIL_PREBUILT_DIR=$DEST"
+            } >> "$GITHUB_ENV"
+          fi
       # As pipeline.yml's desktop-win-arm64: Visual Studio's x64 clang named aarch64-pc-windows-msvc-clang(++) beside
       # itself, which takes its target from that prefix (win.sh picks it up); main's CAS falls back to pion-ui.yml's
       # pion-app-host-windows-arm64', which builds the same library
       - id: pion-ui
+        if: steps.mq-prebuilt.outputs.hit != 'true'
         uses: ./.github/actions/pion-ui
         with: { slot: preview-win-arm64, seed: pion-ui-cas-host-win-arm64-v2-, token: "${{ secrets.PION_TOKEN }}" }
       - name: Visual Studio's clang for the pure-Pion UI, for ARM64
@@ -1039,7 +1088,7 @@ jobs:
           [ ! -s "$B/winpid" ] || taskkill //F //T //PID "$(cat "$B/winpid")" > /dev/null 2>&1 || true
           taskkill //F //IM pionc.exe //IM qbe.exe //IM clang.exe //IM clang++.exe //IM lld-link.exe > /dev/null 2>&1 || true
           sleep 1
-      - if: always() && !cancelled() && github.ref == 'refs/heads/main' && steps.started.outcome == 'success' && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
+      - if: always() && !cancelled() && github.ref == 'refs/heads/main' && steps.mq-prebuilt.outputs.hit != 'true' && steps.started.outcome == 'success' && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true
