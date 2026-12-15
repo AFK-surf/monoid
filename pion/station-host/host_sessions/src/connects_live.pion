@@ -1195,7 +1195,7 @@ fn run_connect_fetch_job(w : World, job : ConnectFetchJob) -> Unit {
         } else if job.surface.starts_with("weixin:") {
           weixin_download_inbound_files(w, job.data, job.session, job.to_thread, job.file_ids.to_array())
         } else if job.surface.starts_with("comma:") {
-          comma_download_inbound_files(w, job.comma_bridge, job.data, job.session, job.to_thread, job.file_ids.to_array())
+          comma_download_inbound_files(w, job.comma_bridge, job.data, job.session, job.to_thread, job.file_ids.to_array(), stop=job.stop)
         } else {
           remote_or_local_download_inbound_files(w, job.stop, job.plane, job.data, job.session, job.to_thread, job.file_ids.to_array())
         }

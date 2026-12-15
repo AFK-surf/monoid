@@ -136,11 +136,11 @@ fn Remoting::comma_task_back(self : Remoting, w : World, s : Scope, owner : Turn
     Err(e) => { req.answer(Err(e)); return }
     Ok(_) => ()
   }
+  let stop_tok = owner.cmft.station_stop
   spawn(s, fn() -> Unit {
-    req.answer(match reply.recv() {
-      Some(Ok(raw)) => match base_codec::json_parse(raw) { Ok(j) => Ok(host_mesh::PeerAnswer::of(j, None)); Err(e) => Err(e) }
-      Some(Err(e)) => Err(e)
-      None => Err("comma worker stopped")
+    req.answer(match comma_recv_reply(reply, stop_tok, ms + 5000L, "comma worker stopped", "comma task_back timed out") {
+      Ok(raw) => match base_codec::json_parse(raw) { Ok(j) => Ok(host_mesh::PeerAnswer::of(j, None)); Err(e) => Err(e) }
+      Err(e) => Err(e)
     })
   })
 }

@@ -330,12 +330,13 @@ fn check_record_workspace(
   eff_ws : String,
   bridge : CommaBridge,
   rec : CommaTaskRecord,
+  stop : host_runtime::CancelToken = host_runtime::CancelToken::new(),
 ) -> TaskWsCheck {
   if eff_ws == "" { return TaskWsCheck::Failed("missing effective workspace") }
   if rec.workspace != "" {
     return if rec.workspace == eff_ws { TaskWsCheck::Verified } else { TaskWsCheck::NotOwned }
   }
-  match bridge.call_rpc(cfg.id, CommaRpcKind::VerifyTaskWorkspace(rec.thread_ts, eff_ws)) {
+  match bridge.call_rpc_cancel(stop, cfg.id, CommaRpcKind::VerifyTaskWorkspace(rec.thread_ts, eff_ws)) {
     Err(e) => TaskWsCheck::Failed(e)
     Ok("1") => match comma_tasks_bind_workspace(store_path, cfg.id, rec.task, eff_ws) {
       Ok(_) => TaskWsCheck::Verified

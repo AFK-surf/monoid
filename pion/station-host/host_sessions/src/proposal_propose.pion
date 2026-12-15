@@ -210,7 +210,7 @@ fn resolve_feishu_post_target(w : World, data : String, connect_id : String, ws 
   Ok((None,false))
 }
 
-fn send_external_proposal_live(w : World, data : String, home_ws : String, ws : String, session : String, comma_bridge : host_connects::CommaBridge, group_bridge : host_connects::GroupBridge, surface : String, connect_id : String, channel : String, thread_ts : String, marked_text : String) -> ExternalSendOutcome {
+fn send_external_proposal_live(w : World, data : String, home_ws : String, ws : String, session : String, comma_bridge : host_connects::CommaBridge, group_bridge : host_connects::GroupBridge, surface : String, connect_id : String, channel : String, thread_ts : String, marked_text : String, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> ExternalSendOutcome {
   // Pre-flight credential checks before any HTTP call so missing tokens/configs return NotSent
   // and never trap `pending_proposals` in `sending = 1`.
   if surface.starts_with("slack:") {
@@ -229,7 +229,7 @@ fn send_external_proposal_live(w : World, data : String, home_ws : String, ws : 
   let res = if surface.starts_with("group:") {
     group_post_message(w,group_bridge,data,session,"","",connect_id,ws,channel,thread_ts,marked_text,None,[])
   } else if surface.starts_with("comma:") {
-    comma_post_message(w,comma_bridge,data,connect_id,ws,thread_ts,session,marked_text,None,[])
+    comma_post_message(w,comma_bridge,data,connect_id,ws,thread_ts,session,marked_text,None,[],stop=stop)
   } else if surface.starts_with("slack:") {
     host_connects::slack_post_message(w,data,connect_id,ws,home_ws,channel,thread_ts,marked_text)
   } else if surface == "feishu" || surface.starts_with("feishu:") {
