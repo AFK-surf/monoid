@@ -28,25 +28,39 @@ fn linear_open(calls : Array[Made]) -> ui::Tester {
   let t = wide_tester(calls, mode="triage-linear", w=1280.0, h=800.0, platform=0)
   t.host_says_finger(Some(false))
   t.run_for(ui::move_most_ms)
-  let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="待处理")).rect
+  let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="收件箱")).rect
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   t.run_for(ui::move_most_ms)
   t
 }
 
 ///|
-test "attention_linear: a chat read and kept is listed among 已完成, 清除已读 says how many, and the bell counts none of it" {
+test "attention_linear: a chat read and kept is listed in the stream but not under 仅未读, 清除已读 says how many, and the bell counts none of it" {
   let calls : Array[Made] = []
   let t = linear_open(calls)
   if !(t.find("Ana：第二屏的插画可以再小一点") is Some(_)) { panic("the chat kept read is listed") }
-  if !(t.query(.Button, label="全部 9") is Some(_)) { panic("missing tab 全部 9 (the read one among them)") }
-  if !(t.query(.Button, label="已完成 3") is Some(_)) { panic("missing tab 已完成 3") }
-  if !(t.query(.Button, label="待处理 6") is Some(_)) { panic("the read one is never 待处理's") }
+  if t.find("对话动态") is Some(_) || t.find("需要处理") is Some(_) { panic("a heading in the stream") }
   if !(t.query(.Button, label="清除已读（1）") is Some(_)) { panic("missing 清除已读（1）") }
   if !(t.query(.Button, label="全部标为已读（2）") is Some(_)) { panic("全部标为已读 counts the unread alone") }
   let audits = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
   if !(audits == []) { panic("linear 1280x800 audit faults: " + audits.join("; ")) }
   if !(t.corner_faults() == []) { panic("linear 1280x800 corner faults: " + t.corner_faults().join("; ")) }
+  // 仅未读 as the bell counts: the read one and 已延后 gone, the unread and the cards kept, its pill over them
+  sfdesk::wide.attention_tab.set("unread")
+  t.run_for(ui::move_most_ms)
+  if t.find("Ana：第二屏的插画可以再小一点") is Some(_) { panic("the chat kept read listed under 仅未读") }
+  if !(t.find("做完了：开关和三处颜色都改好了") is Some(_)) { panic("an unread chat missing under 仅未读") }
+  if !(t.find("要不要把旧的截图也一起换掉？") is Some(_) || t.find("整理发布清单") is Some(_)) { panic("a card missing under 仅未读") }
+  if collections::arr_iter(t.words()).any(fn(w) { w.0.starts_with("已延后") }) { panic("已延后 under 仅未读") }
+  if !(t.find("仅未读") is Some(_)) { panic("仅未读's pill missing") }
+  if !(t.query(.Button, label="清除已读（1）") is Option::None) { panic("清除已读 under 仅未读, which lists nothing read") }
+  // 仅需处理: the cards alone
+  sfdesk::wide.attention_tab.set("action")
+  t.run_for(ui::move_most_ms)
+  if t.find("做完了：开关和三处颜色都改好了") is Some(_) { panic("an unread chat listed under 仅需处理") }
+  let audits_f = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
+  if !(audits_f == []) { panic("linear filtered audit faults: " + audits_f.join("; ")) }
+  sfdesk::wide.attention_tab.set("all")
 }
 
 ///|
@@ -72,9 +86,8 @@ test "attention_linear: an unread chat opened from the inbox is kept there read 
   }
   if read_at < 0 { panic("read as it opens: " + names.join(",")) }
   if read_at < keep_at { panic("kept before it is read: " + names.join(",")) }
-  // (still listed where it was, read: nothing gone from the list, 已完成 the same)
+  // (still listed where it was, read: nothing gone from the list)
   if !(t.find("给设置页加一个深色模式开关") is Some(_)) { panic("the chat opened stays listed") }
-  if !(t.query(.Button, label="已完成 3") is Some(_)) { panic("已完成 still 3") }
   // (read as its chat shows its end, as the core reads what is shown: kept read, 清除已读 counting it)
   if !(t.query(.Button, label="清除已读（2）") is Some(_)) { panic("清除已读（2）: the one read here too") }
   match sfbase::app.nav.top() {
@@ -157,8 +170,12 @@ test "attention_linear: phone 390x844 and 320x568 list the read row and 清除�
     if !(t.corner_faults() == []) { panic("linear phone corner_faults: " + t.corner_faults().join(" | ")) }
     if !(t.squeeze_faults() == []) { panic("linear phone squeeze_faults: " + t.squeeze_faults().join(" | ")) }
     if !(t.audit() == []) { panic("linear phone audit faults: " + t.audit().join(" | ")) }
-    let (dx, dy, dw, dh) = collections::opt_unwrap(t.query(.Button, label="已完成 3")).rect
-    t.tap(dx + dw / 2.0, dy + dh / 2.0)
+    // (the stream wheeled down to its foot, where the read row is)
+    for _ in 0..<20 {
+      if t.find("Ana：第二屏的插画可以再小一点") is Some(_) { break }
+      t.wheel(sz.0 / 2.0, sz.1 / 2.0, 300.0)
+      t.frame()
+    }
     t.run_for(ui::move_most_ms)
     if !(t.find("Ana：第二屏的插画可以再小一点") is Some(_)) { panic("the read row listed on a phone") }
     if !(t.query(.Button, label="清除已读（1）") is Some(_)) { panic("清除已读（1） in a phone's top bar") }
@@ -176,10 +193,8 @@ test "attention_linear: a phone going through the inbox keeps each unread chat i
   } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/attention_linear_wbtest_test.pion@stillfail")
   t.run_for(ui::move_most_ms)
-  let (ax, ay, aw, ah) = collections::opt_unwrap(t.query(.Button, label="全部 9")).rect
-  t.tap(ax + aw / 2.0, ay + ah / 2.0)
-  t.run_for(ui::move_most_ms)
-  t.tap_text("做完了：开关和三处颜色都改好了")
+  // (the stream newest first: 周报的模板 (s-c10, 30 分钟) the first unread, 深色模式 (s-c4, 1 小时), B, after it)
+  t.tap_text("改好了：加了本周进展一栏")
   t.run_for(ui::move_most_ms)
   sfbase::review_next()
   t.run_for(ui::move_most_ms)
@@ -190,16 +205,16 @@ test "attention_linear: a phone going through the inbox keeps each unread chat i
   let mut keep_b = -1
   let mut read_b = -1
   for k, c in calls {
-    if keep_b < 0 && c.name == "inbox.keep" && settings::text(Some(c.params), "key") == "chat:ws1/st1/s-c10" && !settings::flag(Some(c.params), "remove") { keep_b = k }
+    if keep_b < 0 && c.name == "inbox.keep" && settings::text(Some(c.params), "key") == "chat:ws1/st1/s-c4" && !settings::flag(Some(c.params), "remove") { keep_b = k }
     let chat = settings::field(Some(c.params), "chat")
-    let shown_end = c.name == "client.focus" && settings::text(chat, "session") == "s-c10" && settings::flag(chat, "end")
-    if read_b < 0 && (shown_end || (c.name == "chat.read" && settings::number(Some(c.params), "thread") == 19.0)) { read_b = k }
+    let shown_end = c.name == "client.focus" && settings::text(chat, "session") == "s-c4" && settings::flag(chat, "end")
+    if read_b < 0 && (shown_end || (c.name == "chat.read" && settings::number(Some(c.params), "thread") == 11.0)) { read_b = k }
   }
   if keep_b < 0 { panic("B kept: " + names.join(",")) }
   if read_b < 0 { panic("B read as it opens: " + names.join(",")) }
   if read_b < keep_b { panic("B kept before it is read: " + names.join(",")) }
   match sfbase::app.nav.top() {
-    .Chat(r) => if !(r.session == "s-c10") { panic("gone on to B: " + r.session) }
+    .Chat(r) => if !(r.session == "s-c4") { panic("gone on to B: " + r.session) }
     _ => panic("expected B's chat")
   }
 }

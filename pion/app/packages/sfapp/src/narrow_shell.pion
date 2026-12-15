@@ -592,11 +592,11 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
               .alpha(.By(fn() { if sfbase::app.nav.is_swapping_out(serial) { 0.0 } else { 1.0 } }), loc="src/sfapp/narrow_shell.pion@stillfail")
               |> ignore
               place_top_bar_node(o, fn() {
-                match page() {
+                place_title(src, match page() {
                   sfbase::Page::Place(n) => n
                   sfbase::Page::Files => "files"
                   _ => ""
-                }
+                })
               }, fn() { page_actions.get() }, title_alpha=fn(n) { sfbase::app.nav.tab_title_alpha(serial, fn() { sfbase::app.nav.tab_moment(n) }) })
               |> ignore
             }, loc="src/sfapp/narrow_shell.pion@stillfail")
@@ -991,13 +991,13 @@ fn narrow_made_top(v : view::View, has_top~ : Bool) -> Unit {
 ///|
 /// A place's top bar as nodes, over a page made once at a place of the bottom bar's (place_top_bar's): on the bar's
 /// glass, under the status bar, 16 in, 10 apart, as high as a top bar at least; the place's name (the page's entry as it
-/// is now, `place`), what its page does at its end where it gave the bar any (`actions`: made again as the page that
+/// is now, `title`: place_title's), what its page does at its end where it gave the bar any (`actions`: made again as the page that
 /// gave them is, laid out narrow at a head's end: head_end's), settings at the right edge (as at Home's).
-fn place_top_bar_node(v : view::View, place : () -> String, actions : () -> Option[((view::View) -> Unit, Int)], title_alpha? : (view::View) -> Double) -> Unit {
+fn place_top_bar_node(v : view::View, title : () -> String, actions : () -> Option[((view::View) -> Unit, Int)], title_alpha? : (view::View) -> Double) -> Unit {
   let title_alpha = match title_alpha { Some(x) => x, None => fn(_) { 1.0 } }
 
   // (over the page, as place_page draws it: nothing of it cut but its name)
-  place_top_bar_glass(v, place, actions, title_alpha=title_alpha)
+  place_top_bar_glass(v, title, actions, title_alpha=title_alpha)
 }
 
 ///|
@@ -1012,7 +1012,7 @@ fn narrow_bar_scrim_node(parent : view::View, base_h : (view::View) -> Double, f
 ///|
 /// place_top_bar_node's bar in `v`: soft bottom-fade scrim behind the title (no full-width `glass_bar()` to avoid
 /// glass-on-glass) with the right-side settings action inside a floating liquid glass circle.
-fn place_top_bar_glass(v : view::View, place : () -> String, actions : () -> Option[((view::View) -> Unit, Int)], title_alpha? : (view::View) -> Double) -> Unit {
+fn place_top_bar_glass(v : view::View, title : () -> String, actions : () -> Option[((view::View) -> Unit, Int)], title_alpha? : (view::View) -> Double) -> Unit {
   let title_alpha = match title_alpha { Some(x) => x, None => fn(_) { 1.0 } }
 
   v.box(fn(g) {
@@ -1037,7 +1037,7 @@ fn place_top_bar_glass(v : view::View, place : () -> String, actions : () -> Opt
         .lines_up(.Is(Some(.Middle)), loc="src/sfapp/narrow_shell.pion@stillfail")
         .alpha(.By(fn() { title_alpha(t) }), loc="src/sfapp/narrow_shell.pion@stillfail")
         |> ignore
-        sf::top_bar_title_node(t, fn() { place_label(place()) }, loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
+        sf::top_bar_title_node(t, title, loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
       }, loc="src/sfapp/narrow_shell.pion@stillfail")
       |> ignore
       row.show(fn() { actions() is Some(_) }, fn(a) {

@@ -22,7 +22,7 @@ fn window_inbox_all(src : sfbase::Source, w : sfbase::Workspace) -> Array[(Strin
   let out : Array[(String, codec::Json)] = []
   for g in attention_groups(src, w, true) {
     for i in g.2 {
-      if !attention_read_kept(i) && attention_in_tab("all", settings::text(Some(i), "kind")) {
+      if !attention_read_kept(i) {
         out.push((g.0, i))
       }
     }
@@ -108,7 +108,7 @@ fn window_inbox_view(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
         if space != "" && space != ws {
           wide.attention_ws.set("")
         }
-        if !attention_in_tab(wide.attention_tab.untracked(), settings::text(Some(it), "kind")) {
+        if !attention_in_tab(wide.attention_tab.untracked(), it) {
           wide.attention_tab.set("all")
         }
         attention_open_beside(it)

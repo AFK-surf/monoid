@@ -1088,6 +1088,16 @@ fn place_label(place : String) -> String {
 }
 
 ///|
+/// A place's page's title in its top bar: place_label's, but 待处理 with the inbox on is 收件箱.
+fn place_title(src : sfbase::Source, place : String) -> String {
+  if place == "attention" && sfbase::inbox_on(src) {
+    sfbase::tr("web-main.attention.inboxTitle")
+  } else {
+    place_label(place)
+  }
+}
+
+///|
 /// The place a page is the top of (none: it is not a place's).
 pub fn place_of(page : sfbase::Page) -> Option[String] {
   match page {
