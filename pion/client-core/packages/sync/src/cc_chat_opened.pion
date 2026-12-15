@@ -15,7 +15,7 @@ struct OpenedKeptEntry {
   mut id : Int64
   station : String
   parent_key : String
-  raw_prefix : Array[(String, Option[String], String, Bool)]
+  mut raw_prefix : Array[(String, Option[String], String, Bool)]
   mut chat_gen : Int64
   moved_gen : Int64
   workspace_gen : Int64
@@ -32,7 +32,12 @@ struct OpenedKeptEntry {
   mut items_json : base_codec::Json
 }
 
+let OPENED_PARSED_MAX : Int = 2048
+
 struct OpenedKeptState {
+  parsed_slim : Map[String, (String, base_codec::Json)]
+  parsed_order : Array[String]
+  mut parsed_head : Int
   entries : Map[String, OpenedKeptEntry]
   by_parent : Map[String, String]
   order : Array[String]
@@ -40,13 +45,45 @@ struct OpenedKeptState {
 }
 
 fn OpenedKeptState::new() -> OpenedKeptState {
-  OpenedKeptState::{ entries: Map::new(), by_parent: Map::new(), order: [], next_id: 0L }
+  OpenedKeptState::{ parsed_slim: Map::new(), parsed_order: [], parsed_head: 0, entries: Map::new(), by_parent: Map::new(), order: [], next_id: 0L }
 }
 
 fn OpenedKeptState::clear(self : OpenedKeptState) -> Unit {
+  self.clear_parsed()
   self.entries.clear()
   self.by_parent.clear()
   self.order.clear()
+}
+
+fn OpenedKeptState::clear_parsed(self : OpenedKeptState) -> Unit {
+  self.parsed_slim.clear()
+  self.parsed_order.clear()
+  self.parsed_head = 0
+}
+
+// The same target can change across a rollback. Only the exact source text identifies a parse.
+// The FIFO reuses the oldest slot at capacity. Replacing a value keeps its position.
+fn OpenedKeptState::parsed(self : OpenedKeptState, tk : String, j : String) -> Option[base_codec::Json] {
+  let old = self.parsed_slim.get(tk)
+  match old {
+    Some((text, v)) if text == j => return Some(v)
+    _ => ()
+  }
+  let parsed = match base_codec::json_parse(j) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => return None
+  }
+  if old.is_none() {
+    if self.parsed_order.length() == OPENED_PARSED_MAX {
+      self.parsed_slim.remove(self.parsed_order[self.parsed_head])
+      self.parsed_order[self.parsed_head] = tk
+      self.parsed_head = (self.parsed_head + 1) % OPENED_PARSED_MAX
+    } else {
+      self.parsed_order.push(tk)
+    }
+  }
+  self.parsed_slim.set(tk, (j, parsed))
+  Some(parsed)
 }
 
 fn OpenedKeptState::drop_key(self : OpenedKeptState, key : String) -> Unit {
@@ -95,31 +132,63 @@ fn OpenedKeptState::put(self : OpenedKeptState, key : String, entry : OpenedKept
   }
 }
 
-fn opened_raw_sig(o : base_codec::Json) -> (String, Option[String], String, Bool) {
-  (
-    present::hw_str(o, "station").unwrap_or(""),
-    present::hw_str(o, "session"),
-    present::hw_str(o, "title").unwrap_or(""),
-    present::hw_is(o, "led", true),
-  )
+fn opened_raw_sig_fast(o : base_codec::Json) -> (String, Option[String], String, Bool) {
+  let mut station = ""
+  let mut session : Option[String] = None
+  let mut title = ""
+  let mut led = false
+  // Walk backwards so the first occurrence wins, including a first value of the wrong type.
+  match o {
+    base_codec::Json::Obj(fs) => {
+      let mut i = fs.length()
+      while i > 0 {
+        i -= 1
+        let (k, v) = fs[i]
+        match k {
+          "station" => station = match v { base_codec::Json::Str(x) => x; _ => "" }
+          "session" => session = match v { base_codec::Json::Str(x) => Some(x); _ => None }
+          "title" => title = match v { base_codec::Json::Str(x) => x; _ => "" }
+          "led" => led = match v { base_codec::Json::Bool(x) => x; _ => false }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  (station, session, title, led)
 }
 
-fn opened_raw_prefix_of(raw : Array[base_codec::Json]) -> Array[(String, Option[String], String, Bool)] {
+// Compare against the stored values even if an input array is reused. Allocate a new
+// prefix only at the first difference. The entry retains its original prefix until the patch succeeds.
+fn opened_raw_prefix_of(raw : Array[base_codec::Json], prior : Option[OpenedKeptEntry]) -> Array[(String, Option[String], String, Bool)] {
+  let prev = match prior { Some(e) => e.raw_prefix; None => [] }
   let out : Array[(String, Option[String], String, Bool)] = []
-  for o in raw {
-    out.push(opened_raw_sig(o))
+  for i in 0..<raw.length() {
+    let sig = opened_raw_sig_fast(raw[i])
+    if out.length() == 0 && i < prev.length() {
+      let old = prev[i]
+      if old.0 == sig.0 && old.1 == sig.1 && old.2 == sig.2 && old.3 == sig.3 { continue }
+    }
+    if out.length() == 0 {
+      for j in 0..<i { out.push(prev[j]) }
+    }
+    out.push(sig)
+  }
+  if out.length() == 0 {
+    if prev.length() == raw.length() { return prev }
+    for i in 0..<raw.length() { out.push(prev[i]) }
   }
   out
 }
 
 /// Whether a parent's `opened` may be made of what is kept for `prev`: every chat it named still in its place (its
 /// station and session the same), its title and `led` changed in place or not, more appended after or not.
-fn opened_can_incremental_update(prev : Array[(String, Option[String], String, Bool)], raw : Array[base_codec::Json]) -> Bool {
+fn opened_can_incremental_update(prev : Array[(String, Option[String], String, Bool)], raw : Array[(String, Option[String], String, Bool)]) -> Bool {
   if raw.length() < prev.length() {
     return false
   }
   for i in 0..<prev.length() {
-    let cur = opened_raw_sig(raw[i])
+    let cur = raw[i]
     let old = prev[i]
     if cur.0 != old.0 || cur.1 != old.1 {
       return false
@@ -128,19 +197,18 @@ fn opened_can_incremental_update(prev : Array[(String, Option[String], String, B
   true
 }
 
-fn opened_sig(raw : Array[base_codec::Json]) -> String {
+fn opened_sig_of_sigs(raw : Array[(String, Option[String], String, Bool)]) -> String {
   let sb = StringBuilder::new()
   sb.write_string(raw.length().to_string())
-  for o in raw {
-    let st = present::hw_str(o, "station").unwrap_or("")
-    let ti = present::hw_str(o, "title").unwrap_or("")
-    let led = if present::hw_is(o, "led", true) { "1" } else { "0" }
+  for sig in raw {
+    let (st, session, ti, is_led) = sig
+    let led = if is_led { "1" } else { "0" }
     sb.write_string(";")
     sb.write_string(st.length().to_string())
     sb.write_string(":")
     sb.write_string(st)
     sb.write_string(",")
-    match present::hw_str(o, "session") {
+    match session {
       Some(se) => {
         sb.write_string(se.length().to_string())
         sb.write_string(":")
@@ -188,6 +256,7 @@ fn ClientCore::opened_kept_dirty_prefix(self : ClientCore, prefix : String) -> U
 }
 
 fn ClientCore::opened_kept_forget_workspace(self : ClientCore, ws : String, stations : Array[String]) -> Unit {
+  self.opened_kept.clear_parsed()
   let ws_pref = ws + "/"
   let matches_station = fn(st : String) -> Bool {
     stations.contains(st) || st.starts_with(ws_pref) || choose_scope_of(st) == ws
@@ -387,6 +456,9 @@ fn ClientCore::chat_opened_ws_stations(self : ClientCore, ws : String, failed : 
 }
 
 struct OpenedEntriesDeps {
+  items : Array[base_codec::Json]
+  ranks : Array[Int]
+  sigs : Array[(String, Option[String], String, Bool)]
   dep_stations : Map[String, Bool]
   dep_station_auth : Array[(String, Bool, Bool, Bool)]
   dep_targets : NamedFacts
@@ -395,15 +467,11 @@ struct OpenedEntriesDeps {
   failed : Array[Bool]
 }
 
-fn opened_found_of(hit : Option[store::ChatNamed]) -> Option[present::OpenedFound] {
+fn OpenedKeptState::opened_found_of(self : OpenedKeptState, tk : String, hit : Option[store::ChatNamed]) -> Option[present::OpenedFound] {
   match hit {
     Some(n) => Some(present::OpenedFound::{
       row: match n.json {
-        Some(j) =>
-        match base_codec::json_parse(j) {
-          base_codec::JsonParseResult::Ok(v) => Some(v)
-          base_codec::JsonParseResult::Err(_) => None
-        }
+        Some(j) => self.parsed(tk, j)
         None => None
       },
       title: n.title,
@@ -462,7 +530,6 @@ fn ClientCore::chat_opened_cached(
   let cur_moved_gen = self.station_searches.moved_table_gen.gen
   let cur_ws_gen = self.station_searches.workspace_table_gen.gen
   let brand_name = i18n::product_of(self.cloud_origin).name
-  let key = lang + "\u{0}" + brand_name + "\u{0}" + station + "\u{0}" + opened_sig(raw)
   let parent_id = match present::hw_str(row, "id") {
     Some(id) if id.length() > 0 => id
     _ => match present::hw_str(row, "session") {
@@ -473,9 +540,20 @@ fn ClientCore::chat_opened_cached(
       }
     }
   }
-  let parent_key = if parent_id.length() > 0 { lang + "\u{0}" + brand_name + "\u{0}" + station + "\u{0}" + parent_id } else { "" }
+  let prefix = lang + "\u{0}" + brand_name + "\u{0}" + station + "\u{0}"
+  let parent_key = if parent_id.length() > 0 { prefix + parent_id } else { "" }
+  let kept = self.opened_kept
+  let previous = if parent_key.length() > 0 { kept.by_parent.get(parent_key) } else { None }
+  let prior = match previous { Some(k) => kept.entries.get(k); None => None }
+  let raw_sigs = opened_raw_prefix_of(raw, prior)
+  let exact = match prior {
+    Some(e) => physical_equal(e.raw_prefix, raw_sigs)
+    None => false
+  }
+  let key = if exact { previous.unwrap_or("") } else { prefix + opened_sig_of_sigs(raw_sigs) }
+  let cached = if exact { prior } else { kept.entries.get(key) }
   let mut prev_opt : Option[(Array[base_codec::Json], base_codec::Json)] = None
-  match self.opened_kept.entries.get(key) {
+  match cached {
     Some(entry) => {
       if self.opened_entry_valid(entry, cur_chat_gen, cur_moved_gen, cur_ws_gen) {
         if entry.dirty_targets.length() == 0 {
@@ -536,10 +614,9 @@ fn ClientCore::chat_opened_cached(
             let (o, at, session) = entry.asked[idx]
             let tk = at + "\u{1}" + session
             let hit = if self.can_read_station(at) { fresh.get(tk) } else { None }
-            let f = opened_found_of(hit)
+            let f = kept.opened_found_of(tk, hit)
             let place = entry.places.get(at).unwrap_or(None)
-            let raw_item = present::opened_item(o, at, session, f, place, lang)
-            let (shaped, rank) = present::opened_shaped(raw_item)
+            let (shaped, rank) = present::opened_item_shaped(o, at, session, f, place, lang)
             entry.items_by_idx[idx] = shaped
             entry.ranks_by_idx[idx] = rank
           }
@@ -591,9 +668,9 @@ fn ClientCore::chat_opened_cached(
       prev_opt = Some((entry.items, entry.items_json))
     }
     None => if parent_key.length() > 0 {
-      match self.opened_kept.by_parent.get(parent_key) {
-        Some(prev_key) if prev_key != key => match self.opened_kept.entries.get(prev_key) {
-          Some(entry) if self.opened_entry_valid(entry, cur_chat_gen, cur_moved_gen, cur_ws_gen) && opened_can_incremental_update(entry.raw_prefix, raw) => {
+      match previous {
+        Some(prev_key) if prev_key != key => match prior {
+          Some(entry) if self.opened_entry_valid(entry, cur_chat_gen, cur_moved_gen, cur_ws_gen) && opened_can_incremental_update(entry.raw_prefix, raw_sigs) => {
             // Incremental path (a title or `led` changed in place, 400 -> 401 sub-chats appended, or both): query
             // SQLite only for the appended tail and dirty targets, re-project only the items whose entry changed, and
             // reuse the other prior shaped items + ranks in O(N) bucket reassembly.
@@ -602,7 +679,7 @@ fn ClientCore::chat_opened_cached(
             let mut asked_at = 0
             for i in 0..<entry.raw_prefix.length() {
               let old = entry.raw_prefix[i]
-              let cur = opened_raw_sig(raw[i])
+              let cur = raw_sigs[i]
               if old.1.is_none() { continue }
               if cur.2 != old.2 || cur.3 != old.3 {
                 meta_changed.push(asked_at)
@@ -627,20 +704,14 @@ fn ClientCore::chat_opened_cached(
                 }
               }
             }
-            let tail_raw_sigs : Array[(String, Option[String], String, Bool)] = []
+
             let tail_asked : Array[(base_codec::Json, String, String)] = []
             let tail_origins : Array[(String, String)] = []
             for i in entry.raw_prefix.length()..<raw.length() {
               let o = raw[i]
-              tail_raw_sigs.push(opened_raw_sig(o))
-              let session = match present::hw_str(o, "session") {
-                Some(s) => s
-                None => continue
-              }
-              let named = match present::hw_str(o, "station") {
-                Some(there) if there.length() > 0 => choose_scope_of(station) + "/" + there
-                _ => station
-              }
+              let sig = raw_sigs[i]
+              let session = match sig.1 { Some(s) => s; None => continue }
+              let named = if sig.0.length() > 0 { choose_scope_of(station) + "/" + sig.0 } else { station }
               tail_asked.push((o, named, session))
               tail_origins.push((named, session))
             }
@@ -754,10 +825,9 @@ fn ClientCore::chat_opened_cached(
                 let (o, at, session) = entry.asked[idx]
                 let tk = at + "\u{1}" + session
                 let hit = if self.can_read_station(at) { fresh.get(tk) } else { None }
-                let f = opened_found_of(hit)
+                let f = kept.opened_found_of(tk, hit)
                 let place = entry.places.get(at).unwrap_or(None)
-                let raw_item = present::opened_item(o, at, session, f, place, lang)
-                let (shaped, rank) = present::opened_shaped(raw_item)
+                let (shaped, rank) = present::opened_item_shaped(o, at, session, f, place, lang)
                 entry.items_by_idx[idx] = shaped
                 entry.ranks_by_idx[idx] = rank
               }
@@ -769,30 +839,24 @@ fn ClientCore::chat_opened_cached(
               for idx in meta_changed {
                 if dirty_at.contains(idx) { continue }
                 let (o, at, session) = entry.asked[idx]
-                let hit = if self.can_read_station(at) { entry.dep_targets.get(at + "\u{1}" + session).unwrap_or(None) } else { None }
-                let raw_item = present::opened_item(o, at, session, opened_found_of(hit), entry.places.get(at).unwrap_or(None), lang)
-                let (shaped, rank) = present::opened_shaped(raw_item)
+                let tk = at + "\u{1}" + session
+                let hit = if self.can_read_station(at) { entry.dep_targets.get(tk).unwrap_or(None) } else { None }
+                let (shaped, rank) = present::opened_item_shaped(o, at, session, kept.opened_found_of(tk, hit), entry.places.get(at).unwrap_or(None), lang)
                 entry.items_by_idx[idx] = shaped
                 entry.ranks_by_idx[idx] = rank
-              }
-              for i in 0..<entry.raw_prefix.length() {
-                entry.raw_prefix[i] = opened_raw_sig(raw[i])
               }
               for item in resolved_tail {
                 let (o, at, session) = item
                 let tk = at + "\u{1}" + session
                 let hit = if self.can_read_station(at) { fresh.get(tk) } else { None }
-                let f = opened_found_of(hit)
+                let f = kept.opened_found_of(tk, hit)
                 let place = entry.places.get(at).unwrap_or(None)
-                let raw_item = present::opened_item(o, at, session, f, place, lang)
-                let (shaped, rank) = present::opened_shaped(raw_item)
+                let (shaped, rank) = present::opened_item_shaped(o, at, session, f, place, lang)
                 entry.asked.push(item)
                 entry.items_by_idx.push(shaped)
                 entry.ranks_by_idx.push(rank)
               }
-              for sig in tail_raw_sigs {
-                entry.raw_prefix.push(sig)
-              }
+              entry.raw_prefix = raw_sigs
               entry.dirty_targets.clear()
               let ordered = present::opened_ordered_ranked(entry.items_by_idx, entry.ranks_by_idx)
               let j = base_codec::json_arr(ordered)
@@ -853,6 +917,7 @@ fn ClientCore::chat_opened_cached(
     _ => ()
   }
   let deps = OpenedEntriesDeps::{
+    items: [], ranks: [], sigs: raw_sigs,
     dep_stations: Map::new(),
     dep_station_auth: [],
     dep_targets: NamedFacts::new(),
@@ -861,14 +926,10 @@ fn ClientCore::chat_opened_cached(
     failed: [false],
   }
   deps.dep_stations.set(station, true)
-  let items_by_idx : Array[base_codec::Json] = []
-  let ranks_by_idx : Array[Int] = []
+  let items_by_idx = deps.items
+  let ranks_by_idx = deps.ranks
   let (next_items, next_json) = self.timed_part("chat.opened", fn() -> (Array[base_codec::Json], base_codec::Json) {
-    for e in self.chat_opened_entries(station, row, lang, false, places=true, draw=draw, deps=Some(deps)) {
-      let (shaped, rank) = present::opened_shaped(e.0)
-      items_by_idx.push(shaped)
-      ranks_by_idx.push(rank)
-    }
+    let _ = self.chat_opened_entries(station, row, lang, false, places=true, draw=draw, deps=Some(deps))
     let ordered = present::opened_ordered_ranked(items_by_idx, ranks_by_idx)
     let j = base_codec::json_arr(ordered)
     match prev_opt {
@@ -883,7 +944,7 @@ fn ClientCore::chat_opened_cached(
       id,
       station,
       parent_key,
-      raw_prefix: opened_raw_prefix_of(raw),
+      raw_prefix: raw_sigs,
       chat_gen: cur_chat_gen,
       moved_gen: cur_moved_gen,
       workspace_gen: cur_ws_gen,
@@ -973,15 +1034,11 @@ pub fn ClientCore::chat_opened_entries(
   // (each one's station where it is now (`#openedAt`) and session)
   let asked : Array[(base_codec::Json, String, String)] = []
   let origins : Array[(String, String)] = []
-  for o in raw {
-    let session = match present::hw_str(o, "session") {
-      Some(s) => s
-      None => continue
-    }
-    let named = match present::hw_str(o, "station") {
-      Some(there) if there.length() > 0 => choose_scope_of(station) + "/" + there
-      _ => station
-    }
+  for i in 0..<raw.length() {
+    let o = raw[i]
+    let sig = match deps { Some(d) => d.sigs[i]; None => opened_raw_sig_fast(o) }
+    let session = match sig.1 { Some(s) => s; None => continue }
+    let named = if sig.0.length() > 0 { choose_scope_of(station) + "/" + sig.0 } else { station }
     match deps {
       Some(d) => d.dep_stations.set(named, true)
       None => ()
@@ -1078,29 +1135,21 @@ pub fn ClientCore::chat_opened_entries(
   }
   for idx in 0..<asked.length() {
     let (o, at, session) = asked[idx]
-    let f = match found.get(at + "\u{1}" + session) {
-      Some(n) => {
-        match found_ids {
-          Some(ids) => if n.id.length() > 0 && n.id != session {
-            ids.push((at, n.id))
-          }
-          None => ()
-        }
-        Some(present::OpenedFound::{
-          row: match n.json {
-            Some(j) =>
-            match base_codec::json_parse(j) {
-              base_codec::JsonParseResult::Ok(v) => Some(v)
-              base_codec::JsonParseResult::Err(_) => None
-            }
-            None => None
-          },
-          title: n.title,
-          thread: n.thread,
-          archived: n.archived,
-        })
+    let tk = at + "\u{1}" + session
+    let hit = found.get(tk)
+    match (found_ids, hit) {
+      (Some(ids), Some(n)) if n.id.length() > 0 && n.id != session => ids.push((at, n.id))
+      _ => ()
+    }
+    let f = self.opened_kept.opened_found_of(tk, hit)
+    match deps {
+      Some(d) => {
+        let (item, rank) = present::opened_item_shaped(o, at, session, f, place_of(at), lang)
+        d.items.push(item)
+        d.ranks.push(rank)
+        continue
       }
-      None => None
+      None => ()
     }
     let (row_of, thread_of) = match f {
       Some(x) => (x.row, match x.row { Some(r) => match base_codec::json_get(r, "thread") { Some(base_codec::Json::Num(n, _)) => Some(n.to_int()); _ => x.thread }; None => x.thread })

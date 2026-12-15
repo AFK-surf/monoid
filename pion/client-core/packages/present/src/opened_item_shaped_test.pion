@@ -1,0 +1,51 @@
+import "base_codec"
+
+test "opened direct items preserve the exact wire bytes and unshaped rank" {
+  let origin = pst_parse("{\"title\":\"fallback\",\"led\":true}")
+  let place = OpenedPlace::{ name: "station", emoji: Some("X"), icon: Some("i"), several: true }
+  let variants : Array[Option[OpenedPlace]] = [None, Some(place)]
+  let cases = [
+    "{}", "{\"process\":\"running\"}", "{\"pending\":1}",
+    "{\"lastTurn\":{\"ending\":\"waiting\",\"endedAt\":3}}",
+    "{\"watch\":{},\"lastTurn\":{\"ending\":\"waiting\",\"endedAt\":3}}",
+    "{\"lastTurn\":{\"ending\":\"need_help\",\"need\":\"reply\"}}",
+    "{\"lastTurn\":{\"outcome\":\"failed\"},\"statusLead\":\"wait\",\"statusRest\":\"old\"}",
+    "{\"lastTurn\":{}}", "{\"lastTurn\":{\"outcome\":\"aborted\"}}",
+    "{\"lastTurn\":{\"ending\":\"all_done\",\"need\":\"done\"}}",
+    "{\"lastTurn\":{\"ending\":\"all_done\"}}",
+    "{\"lastTurn\":{\"startedAt\":11,\"endedAt\":null}}",
+    "{\"lastTurn\":{\"startedAt\":1.5}}", "{\"lastTurn\":{\"startedAt\":1e24}}",
+  ]
+  for spec in cases {
+    for runtime in ["codex", "unknown"] {
+      let a = op_with(pst_parse(spec), "runtime", base_codec::json_str(runtime))
+      let b = pst_parse("{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"lastTurn\":{\"outcome\":\"failed\"}}")
+      for extra in ["{}", "{\"card\":{\"seq\":1,\"card\":{}}}", "{\"decision\":{\"seq\":1}}", "{\"need\":{\"seq\":1,\"message\":{}}}"] {
+        for dismissed in [false, true] {
+          let mut row = pst_parse(extra)
+          for key in ["card", "decision", "need"] {
+            match base_codec::json_get(row, key) {
+              Some(v) => row = op_with(row, key, op_with(v, "dismissed", base_codec::json_bool(dismissed)))
+              None => ()
+            }
+          }
+          let agents = if dismissed && extra == "{}" { [a, b] } else { [a] }
+          row = op_with(row, "agents", base_codec::json_arr(agents))
+          row = op_with(row, "unread", base_codec::json_bool(true))
+          for last in ["{\"seq\":1,\"text\":\"\"}", "{\"seq\":2,\"text\":\"01234567890123456789012345678901234567890\"}", "{\"seq\":1.5}", "{\"seq\":1e24}", "{}"] {
+            let r = op_with(row, "last", pst_parse(last))
+            let f = OpenedFound::{ row: Some(r), title: None, thread: None, archived: dismissed && extra != "{}" }
+            for p in variants {
+              let raw = opened_item(origin, "at", "s", Some(f), p, "zh")
+              let expected = base_codec::json_stringify(as_shaped("OpenedChat", raw))
+              let (item, rank) = opened_item_shaped(origin, "at", "s", Some(f), p, "zh")
+              if base_codec::json_stringify(item) != expected || rank != opened_rank(raw) {
+                panic("opened mismatch " + spec + extra + last + runtime + expected)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
