@@ -24,5 +24,10 @@ export const nothingTold = (): Told => ({ sessions: [], threads: [], removedSess
 export type Places = { home: string | null; workspaces: { workspace: string; name: string }[] };
 
 /// What a pass did: each workspace's head now, whether there is more for the next, how many batches it wrote, how many
-/// rows it read of stillfail.db.
-export type Passed = { heads: Record<string, Head>; more: boolean; wrote: number; read: number };
+/// rows it read of stillfail.db, and how long ago the last whole transcript sweep ended (`fullTranscriptsAgeMs`, kept in
+/// export.db across restarts; none while one is owed or the transcripts are not wanted).
+export type Passed = {
+  heads: Record<string, Head>; more: boolean; wrote: number; read: number; fullTranscriptsAgeMs?: number | null;
+  /// This pass ended a whole transcript sweep (the run's first one too, ended in one pass).
+  sweptTranscripts?: boolean;
+};
