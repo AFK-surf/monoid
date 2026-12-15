@@ -194,13 +194,30 @@ fn ClientCore::page_things_merged(self : ClientCore, st : String, th : Int, summ
   }
 }
 
-fn ClientCore::page_things_read(self : ClientCore, st : String, th : Int, summary : base_codec::Json, latest : Int) -> Option[ThingsKept] {
+/// `images` (`imageNear`): only the messages with attachments are drawn, so its own read or else `chatThings`' is taken
+/// where whole for these entries (no statement), else one of its own is kept apart (`media_kept`), of `store::entry_media_rows`:
+/// the messages with attachments and every edit, never the far more with a link alone. A message an edit changes is read
+/// too only where an edit of it gives attachments: one with none before and none given has none after.
+fn ClientCore::page_things_read(self : ClientCore, st : String, th : Int, summary : base_codec::Json, latest : Int, images : Bool = false) -> Option[ThingsKept] {
   let pages = self.chat_page_reads
   let k = st + "\u{1}" + th.to_string()
   let run = self.page_entry_run(st, th, latest)
   let keys = present::thread_members(summary).join("\u{1}")
   pages.things_tick += 1
-  let prefix = match pages.things_kept.get(k) {
+  // (its own read first where whole, whose image order is drawn already; else `chatThings`' where whole)
+  if images {
+    for held in [pages.media_kept, pages.things_kept] {
+      match held.get(k) {
+        Some(c) if c.run == run.started && c.lang == self.lang && c.keys == keys && c.latest == latest => {
+          c.used = pages.things_tick
+          return Some(c)
+        }
+        _ => ()
+      }
+    }
+  }
+  let kept = if images { pages.media_kept } else { pages.things_kept }
+  let prefix = match kept.get(k) {
     Some(c) if c.run == run.started && c.lang == self.lang && c.keys == keys => {
       c.used = pages.things_tick
       if c.latest == latest { return Some(c) }
@@ -208,17 +225,18 @@ fn ClientCore::page_things_read(self : ClientCore, st : String, th : Int, summar
     }
     _ => None
   }
-  pages.things_kept.remove(k)
+  kept.remove(k)
   let low = match prefix { Some(c) => c.latest + 1; None => 1 }
   let entries : Array[(Int, base_codec::Json)] = []
   if latest > 0 {
     pages.things_sql_reads += 1
-    match store::entry_things_rows(self.db, st, th, latest, low=low) {
+    let read = if images { store::entry_media_rows(self.db, st, th, latest, low=low) } else { store::entry_things_rows(self.db, st, th, latest, low=low) }
+    match read {
       sql::SqlResult::Ok(rows) => {
         pages.count_history("entry", rows.length())
         pages.count_work("candidates", rows.length())
         things_parsed(rows, entries)
-        if prefix.is_some() && entries.length() != rows.length() { return self.page_things_read(st, th, summary, latest) }
+        if prefix.is_some() && entries.length() != rows.length() { return self.page_things_read(st, th, summary, latest, images~) }
       }
       sql::SqlResult::Err(_) => return None
     }
@@ -227,7 +245,7 @@ fn ClientCore::page_things_read(self : ClientCore, st : String, th : Int, summar
   // message we never read. Retry both passes without that prefix.
   if prefix.is_some() {
     for e in entries {
-      if present::cj_text(e.1, "kind") != Some("message") { return self.page_things_read(st, th, summary, latest) }
+      if present::cj_text(e.1, "kind") != Some("message") { return self.page_things_read(st, th, summary, latest, images~) }
     }
   }
   // (the messages an edit of them changes that said nothing besides words before it: read too, so it comes out as all
@@ -239,6 +257,9 @@ fn ClientCore::page_things_read(self : ClientCore, st : String, th : Int, summar
   let missing : Array[Int] = []
   for e in entries {
     if present::cj_text(e.1, "kind") != Some("edit") {
+      continue
+    }
+    if images && present::cj_arr(e.1, "attachments").length() == 0 {
       continue
     }
     match base_codec::json_get(e.1, "target") {
@@ -277,23 +298,28 @@ fn ClientCore::page_things_read(self : ClientCore, st : String, th : Int, summar
     None => ThingsKept::{ run: run.started, latest, lang: self.lang, keys, some, used: pages.things_tick, drawn: None }
   }
   if self.db.table_generation("entry") == run.entry_gen {
-    if pages.things_kept.get(k).is_none() && pages.things_kept.length() >= THINGS_KEPT {
-      let mut oldest_key = ""
-      let mut oldest = 2147483647
-      for ok in pages.things_kept.keys() {
-        match pages.things_kept.get(ok) {
-          Some(o) if o.used < oldest => {
-            oldest = o.used
-            oldest_key = ok
-          }
-          _ => ()
-        }
-      }
-      pages.things_kept.remove(oldest_key)
-    }
-    pages.things_kept.set(k, result)
+    things_keep(kept, k, result)
   }
   Some(result)
+}
+
+/// `result` kept as chat `k`'s, the one used longest ago let go of where `THINGS_KEPT` are kept.
+fn things_keep(kept : Map[String, ThingsKept], k : String, result : ThingsKept) -> Unit {
+  if kept.get(k).is_none() && kept.length() >= THINGS_KEPT {
+    let mut oldest_key = ""
+    let mut oldest = 2147483647
+    for ok in kept.keys() {
+      match kept.get(ok) {
+        Some(o) if o.used < oldest => {
+          oldest = o.used
+          oldest_key = ok
+        }
+        _ => ()
+      }
+    }
+    kept.remove(oldest_key)
+  }
+  kept.set(k, result)
 }
 
 /// Two runs of entries each in order, as one in order.

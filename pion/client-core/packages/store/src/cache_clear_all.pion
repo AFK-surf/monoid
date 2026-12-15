@@ -9,13 +9,13 @@ import "base_codec"
 import "sql"
 
 /// Every table what a chat keeps is in and those its triggers keep beside them (`CLEARED_TABLES`).
-pub let CLEARED_TABLES : Array[String] = ["entry", "letter", "transcript", "said", "entry_preview", "entry_thing", "entry_span", "file_kept", "md_kept"]
+pub let CLEARED_TABLES : Array[String] = ["entry", "letter", "transcript", "said", "entry_preview", "entry_thing", "entry_span", "entry_media", "file_kept", "md_kept"]
 
 /// The tables of those counted in `log_bytes` (`CLEARED_COUNTED`, `log_cursor_tables`).
 pub let CLEARED_COUNTED : Array[String] = ["entry", "transcript", "entry_preview", "md_kept"]
 
 /// The backfills of what is cleared whose `meta` cursors go (`CLEARED_FILLS`: absent is done).
-pub let CLEARED_FILLS : Array[String] = ["entry_thing_fill", "said_fill"]
+pub let CLEARED_FILLS : Array[String] = ["entry_thing_fill", "entry_media_fill", "said_fill"]
 
 /// Every trigger on those tables either core makes, by its name (`CLEARED_TRIGGERS`): what keeps `said`,
 /// `entry_preview`, `entry_thing` and the counts, and what keeps a station counted in parts (`log_count_cursor_triggers`).
@@ -23,7 +23,7 @@ pub fn cleared_triggers() -> Array[String] {
   let out : Array[String] = [
     "said_put", "said_drop", "entry_preview_put", "entry_preview_set", "entry_preview_drop", "entry_thing_put", "entry_thing_set",
     "entry_thing_drop", "entry_span_was", "entry_span_put", "entry_span_set", "entry_span_drop", "entry_span_fill_was",
-    "entry_span_fill_put", "entry_span_fill_set", "entry_span_fill_drop",
+    "entry_span_fill_put", "entry_span_fill_set", "entry_span_fill_drop", "entry_media_put", "entry_media_set", "entry_media_drop",
   ]
   for t in CLEARED_COUNTED {
     for s in ["was", "put", "set", "drop"] {
@@ -42,6 +42,7 @@ pub struct ClearAllPlan {
   pub counted : Array[String]
   pub things : Bool
   pub spans : Bool
+  pub media : Bool
   pub whole : Bool
 }
 
@@ -87,7 +88,7 @@ pub fn clear_all_plan(db : sql::Sql) -> sql::SqlResult[ClearAllPlan] {
   let names : Map[String, Bool] = Map::new()
   for t in triggers {
     if !known.contains(t.0) {
-      return sql::SqlResult::Ok(ClearAllPlan::{ statements: emptied, counted: [], things: false, spans: false, whole: false })
+      return sql::SqlResult::Ok(ClearAllPlan::{ statements: emptied, counted: [], things: false, spans: false, media: false, whole: false })
     }
     names.set(t.0, true)
   }
@@ -139,7 +140,10 @@ pub fn clear_all_plan(db : sql::Sql) -> sql::SqlResult[ClearAllPlan] {
     statements.push("DROP TABLE entry_span_fill")
     for t in entry_span_triggers() { statements.push(t) }
   }
-  sql::SqlResult::Ok(ClearAllPlan::{ statements, counted: if has("log_bytes_done") { counted } else { [] }, things, spans, whole: true })
+  // (whole after where it and its three triggers stand: its cursor gone with `CLEARED_FILLS`)
+  let media = has("entry_media") && names.get("entry_media_put").is_some() && names.get("entry_media_set").is_some() &&
+  names.get("entry_media_drop").is_some()
+  sql::SqlResult::Ok(ClearAllPlan::{ statements, counted: if has("log_bytes_done") { counted } else { [] }, things, spans, media, whole: true })
 }
 
 /// What every chat keeps let go of at once (`clearAllKept`), the account's burst settled first and then in a
@@ -191,6 +195,11 @@ pub fn clear_all_kept(db : sql::Sql) -> Result[ClearAllPlan, String] {
   if plan.spans {
     db.verified_tables.remove(ENTRY_SPAN_FILL_KEY)
     db.verified_tables.set(ENTRY_SPAN_READY, true)
+  }
+  // (none left for `entry.media` to fill: `entry_media` read of from now on, as `maint_entry_media` done leaves it)
+  if plan.media {
+    db.verified_tables.remove(ENTRY_MEDIA_FILL_KEY)
+    db.verified_tables.set(ENTRY_MEDIA_READY, true)
   }
   Ok(plan)
 }

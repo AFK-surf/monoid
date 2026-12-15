@@ -19,6 +19,7 @@ pub enum MaintJob {
   Remake
   EntryThings
   EntrySpan
+  EntryMedia
   SaidFill
   SlackFill
   SlackWho
@@ -221,6 +222,9 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
   }
   if store::maint_entry_span_pending(db) {
     self.maint_add(maint_task("entry.span", MaintJob::EntrySpan))
+  }
+  if store::maint_entry_media_pending(db) {
+    self.maint_add(maint_task("entry.media", MaintJob::EntryMedia))
   }
   if db.tasks_later.contains("md.copy") {
     self.maint_add(maint_task("md.copy", MaintJob::MdCopy))
@@ -772,6 +776,7 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
     }
     MaintJob::EntryThings => store::maint_entry_things(db, b, n)
     MaintJob::EntrySpan => store::maint_entry_span(db, b, n)
+    MaintJob::EntryMedia => store::maint_entry_media(db, b, n)
     MaintJob::SaidFill => {
       let s = store::maint_said_fill(db, b, n)
       match s {

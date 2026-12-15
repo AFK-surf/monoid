@@ -46,6 +46,8 @@ pub struct ChatPagesState {
   things_probes : Map[String, Int]
   // each chat's things merged (`#thingsKept`), a few chats' at most (`THINGS_KEPT`)
   things_kept : Map[String, ThingsKept]
+  // each chat's pictures merged for `imageNear` alone (of `entry_media_rows`), a few chats' at most (`THINGS_KEPT`)
+  media_kept : Map[String, ThingsKept]
   mut things_tick : Int
   // how many times a chat's things were read of SQLite (`entry_things_rows`), for tests that count them
   pub mut things_sql_reads : Int
@@ -67,6 +69,7 @@ pub fn ChatPagesState::new() -> ChatPagesState {
     things_cards: Map::new(),
     things_probes: Map::new(),
     things_kept: Map::new(),
+    media_kept: Map::new(),
     things_tick: 0,
     things_sql_reads: 0,
     entry_runs: Map::new(),
@@ -86,6 +89,7 @@ fn ChatPagesState::clear(self : ChatPagesState) -> Unit {
   self.things_cards.clear()
   self.things_probes.clear()
   self.things_kept.clear()
+  self.media_kept.clear()
   self.entry_runs.clear()
   self.outline_midnight_at = 0L
   self.outline_midnight_turn += 1
@@ -191,8 +195,17 @@ fn ChatPagesState::drop_stations(self : ChatPagesState, stations : Array[String]
       }
     }
   }
+  for k in self.media_kept.keys() {
+    for st in stations {
+      if k.starts_with(st + "\u{1}") {
+        gone_things.push(k)
+        break
+      }
+    }
+  }
   for k in gone_things {
     self.things_kept.remove(k)
+    self.media_kept.remove(k)
   }
   for id in self.things_cards.keys() {
     match self.things_cards.get(id) {
@@ -749,7 +762,7 @@ fn ClientCore::page_things(self : ClientCore, id : Int64, st : String, th : Int,
     Some(h) => h
     None => return None
   }
-  let kept = match self.page_things_read(st, th, summary, held_last) {
+  let kept = match self.page_things_read(st, th, summary, held_last, images=images) {
     Some(ms) => ms
     None => return None
   }
