@@ -1995,16 +1995,79 @@ test("non-handoff Linux systemd restart backs up unit before stopping, polls pas
   }
 });
 
+// These shells run outside Node. Wait for the state the next installer needs.
+function waitForFixture(ready: () => boolean, message: string) {
+  const end = Date.now() + 3000;
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  while (!ready()) {
+    assert.ok(Date.now() < end, message);
+    Atomics.wait(pause, 0, 0, 10);
+  }
+}
+
+function pidFrom(file: string) {
+  const pid = Number(readFileSync(file, "utf8").trim());
+  assert.ok(Number.isSafeInteger(pid) && pid > 0, file);
+  return pid;
+}
+
+function exited(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ESRCH") return true;
+    throw err;
+  }
+}
+
+// With STILLFAIL_START_WAIT=0 the first nohup can still open the script we are about to replace.
+function finishFirstStart(data: string) {
+  const file = join(data, "stillfail.pid");
+  const pid = pidFrom(file);
+  waitForFixture(() => exited(pid), "first nohup did not exit");
+  rmSync(file);
+}
+
+// A synchronous installer blocks Node from reaping its children. Let init reap the old
+// station so the installer can observe its exit with kill -0.
+function startOldStation(data: string, exe: string, ...args: string[]) {
+  const pid = Number(execFileSync("sh", ["-c", '"$@" </dev/null >/dev/null 2>&1 & echo $!', "sh", exe, ...args], {
+    env: { ...process.env, STILLFAIL_DATA: data },
+    encoding: "utf8",
+  }).trim());
+  assert.ok(Number.isSafeInteger(pid) && pid > 0);
+  return pid;
+}
+
+function stopFixture(target: string | number) {
+  if (typeof target === "string" && !existsSync(target)) return;
+  const pid = typeof target === "number" ? target : pidFrom(target);
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ESRCH") return;
+    throw err;
+  }
+  waitForFixture(() => exited(pid), `fixture ${pid} did not exit`);
+}
+
+// Only the shell holds the lock. Reap its sleep when the test stops the shell.
+const holdLock = `sleep 15 9>&- &
+child=$!
+trap 'kill "$child"; wait "$child"; exit 0' TERM`;
+
 test("non-handoff Linux nohup restart rolls back on both non-zero crash and premature exit 0 without startedAt", () => {
   for (const exitCode of [1, 0] as const) {
     const m = machine("linux", false);
     const data = join(m.home, ".stillfail");
     try {
       assert.equal(m.run(["tok"]).status, 0);
+      finishFirstStart(data);
       mkdirSync(join(data, "mesh"), { recursive: true });
       writeFileSync(join(data, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
       writeFileSync(join(data, "app", "VERSION"), "old-nohup\n");
-      writeFileSync(join(data, "app", "bin", "stillfail"), '#!/bin/sh\necho "old-bin $*" >> "$HOME/said"\n/bin/sleep 5\n', { mode: 0o755 });
+      writeFileSync(join(data, "app", "bin", "stillfail"), '#!/bin/sh\necho "old-bin $*" >> "$HOME/said"\nexec /bin/sleep 5\n', { mode: 0o755 });
       mkdirSync(join(data, "node", "v22.0.0"), { recursive: true });
       writeFileSync(join(data, "node", "v22.0.0", "marker"), "keep-me");
       writeFileSync(join(m.root, "stub", "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
@@ -2019,9 +2082,7 @@ test("non-handoff Linux nohup restart rolls back on both non-zero crash and prem
       assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "old-nohup\n", `exit=${exitCode}: previous app restored`);
       assert.equal(existsSync(join(data, "node", "v22.0.0", "marker")), true, `exit=${exitCode}: old Node preserved`);
     } finally {
-      if (existsSync(join(data, "stillfail.pid"))) {
-        try { process.kill(Number(readFileSync(join(data, "stillfail.pid"), "utf8").trim()), "SIGKILL"); } catch {}
-      }
+      stopFixture(join(data, "stillfail.pid"));
       m.done();
     }
   }
@@ -2036,7 +2097,7 @@ test("migrating from nohup to systemd removes the new unit and restarts restored
     mkdirSync(join(data, "app", "bin"), { recursive: true });
     writeFileSync(join(data, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
     writeFileSync(join(data, "app", "VERSION"), "old-nohup-mig\n");
-    writeFileSync(join(data, "app", "bin", "stillfail"), `#!/bin/sh\necho "old-nohup-restarted" >> "${m.root}/restarted"\n/bin/sleep 5\n`, { mode: 0o755 });
+    writeFileSync(join(data, "app", "bin", "stillfail"), `#!/bin/sh\necho "old-nohup-restarted" >> "${m.root}/restarted"\nexec /bin/sleep 5\n`, { mode: 0o755 });
     writeFileSync(join(data, "stillfail.pid"), "999999\n");
     writeFileSync(join(m.root, "stub", "systemctl"), `#!/bin/sh\necho "systemctl $*" >> "$HOME/said"\n[ "$2" = restart ] && exit 1\nexit 0\n`, { mode: 0o755 });
     writeFileSync(join(m.root, "stub", "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
@@ -2058,26 +2119,26 @@ test("migrating from nohup to systemd removes the new unit and restarts restored
 test("nohup rollback waits for slow-exiting candidate holding flock(run/station.lock), and macOS nohup->launchd stops old nohup before bootstrap", () => {
   const m = machine("linux", false);
   const data = join(m.home, ".stillfail");
-  let restoredPid = 0;
+  const bPidFile = join(m.root, "b-slow.pid");
   try {
     // 1. Linux nohup: candidate B holds real flock on run/station.lock and takes ~1.2s to exit on TERM;
     //    rollback must wait for B to exit so restored A acquires the lock and stays alive.
     assert.equal(m.run(["tok"]).status, 0);
+    finishFirstStart(data);
     mkdirSync(join(data, "mesh"), { recursive: true });
     mkdirSync(join(data, "run"), { recursive: true });
     writeFileSync(join(data, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
     writeFileSync(join(data, "app", "VERSION"), "good-A\n");
     const aAcquired = join(m.root, "a-locked");
-    const bPidFile = join(m.root, "b-slow.pid");
     writeFileSync(
       join(data, "app", "bin", "stillfail"),
-      `#!/bin/sh\nexec 9>"$STILLFAIL_DATA/run/station.lock"\nif ! flock -n 9; then exit 42; fi\ntouch "${aAcquired}"\nsleep 15\n`,
+      `#!/bin/sh\nexec 9>"$STILLFAIL_DATA/run/station.lock"\nif ! flock -n 9; then exit 42; fi\n${holdLock}\ntouch "${aAcquired}"\nwait "$child"\n`,
       { mode: 0o755 },
     );
     writeFileSync(join(m.root, "release", "stillfail", "VERSION"), "slow-B\n");
     writeFileSync(
       join(m.root, "release", "stillfail", "bin", "stillfail"),
-      `#!/bin/sh\necho $$ > "${bPidFile}"\nexec 9>"$STILLFAIL_DATA/run/station.lock"\nflock -n 9 || exit 43\ntrap 'sleep 1.2; exit 0' TERM\nwhile :; do sleep 0.1; done\n`,
+      `#!/bin/sh\ntrap 'sleep 1.2 9>&-; exit 0' TERM\nexec 9>"$STILLFAIL_DATA/run/station.lock"\nflock -n 9 || exit 43\necho $$ > "${bPidFile}"\nwhile :; do sleep 0.1 9>&-; done\n`,
       { mode: 0o755 },
     );
     execFileSync("tar", ["-czf", join(m.root, "release.tar.gz"), "-C", join(m.root, "release"), "stillfail"]);
@@ -2086,19 +2147,12 @@ test("nohup rollback waits for slow-exiting candidate holding flock(run/station.
     assert.notEqual(r.status, 0, "slow-B that never writes startedAt rolls back");
     assert.match(r.out, /rolled back to the previous version|已回滚到原版本/, r.out);
     assert.equal(existsSync(bPidFile), true);
-    const bPid = Number(readFileSync(bPidFile, "utf8").trim());
-    let bAlive = false;
-    try { process.kill(bPid, 0); bAlive = true; } catch {}
-    assert.equal(bAlive, false, "slow-B exited before rollback finished");
-    const end = Date.now() + 3000;
-    while (!existsSync(aAcquired) && Date.now() < end) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-    assert.equal(existsSync(aAcquired), true, "restored A acquired flock(run/station.lock) without colliding with slow-B");
-    restoredPid = Number(readFileSync(join(data, "stillfail.pid"), "utf8").trim());
-    let aAlive = false;
-    try { process.kill(restoredPid, 0); aAlive = true; } catch {}
-    assert.equal(aAlive, true, "restored A is alive");
+    assert.ok(exited(pidFrom(bPidFile)), "slow-B exited before rollback finished");
+    waitForFixture(() => existsSync(aAcquired), "restored A did not acquire flock(run/station.lock)");
+    assert.ok(!exited(pidFrom(join(data, "stillfail.pid"))), "restored A is alive");
   } finally {
-    if (restoredPid) { try { process.kill(restoredPid, "SIGKILL"); } catch {} }
+    stopFixture(bPidFile);
+    stopFixture(join(data, "stillfail.pid"));
     m.done();
   }
 
@@ -2111,11 +2165,13 @@ test("nohup rollback waits for slow-exiting candidate holding flock(run/station.
     mkdirSync(join(mData, "app", "bin"), { recursive: true });
     writeFileSync(join(mData, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
     writeFileSync(join(mData, "app", "VERSION"), "mac-nohup-old\n");
+    const macReady = join(mm.root, "mac-ready");
     const oldExited = join(mm.root, "mac-nohup-exited");
     const stub = join(mData, "app", "bin", "stillfail");
-    writeFileSync(stub, `#!/bin/sh\ntrap 'touch "${oldExited}"; exit 0' TERM\nwhile :; do sleep 0.1; done\n`, { mode: 0o755 });
-    oldMacPid = Number(execFileSync("sh", ["-c", `"${stub}" start </dev/null >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }).trim());
+    writeFileSync(stub, `#!/bin/sh\ntrap 'touch "${oldExited}"; exit 0' TERM\ntouch "${macReady}"\nwhile :; do sleep 0.1; done\n`, { mode: 0o755 });
+    oldMacPid = startOldStation(mData, stub, "start");
     writeFileSync(join(mData, "stillfail.pid"), `${oldMacPid}\n`);
+    waitForFixture(() => existsSync(macReady), "old macOS station did not install its TERM trap");
     const mr = mm.run([], { STILLFAIL_START_WAIT: "0" });
     assert.equal(mr.status, 0, mr.out);
     assert.equal(existsSync(oldExited), true, "macOS launchd migration stopped existing nohup process before bootstrap");
@@ -2126,9 +2182,10 @@ test("nohup rollback waits for slow-exiting candidate holding flock(run/station.
     //    must NEVER receive TERM or KILL.
     const sibDir = join(mm.home, ".stillfail-secondary");
     mkdirSync(join(sibDir, "app", "mesh", "target", "release"), { recursive: true });
+    const sibReady = join(mm.root, "sibReady");
     const sibBin = join(sibDir, "app", "mesh", "target", "release", "stillfail-station");
     const sibSignaled = join(mm.root, "sib-signaled");
-    writeFileSync(sibBin, `#!/bin/sh\ntrap 'echo usr1 >> "${sibSignaled}"' USR1\ntrap 'echo usr2 >> "${sibSignaled}"' USR2\ntrap 'echo term >> "${sibSignaled}"; exit 0' TERM\nwhile :; do sleep 0.2; done\n`, { mode: 0o755 });
+    writeFileSync(sibBin, `#!/bin/sh\ntrap 'echo usr1 >> "${sibSignaled}"' USR1\ntrap 'echo usr2 >> "${sibSignaled}"' USR2\ntrap 'echo term >> "${sibSignaled}"; exit 0' TERM\ntouch "${sibReady}"\nwhile :; do sleep 0.2; done\n`, { mode: 0o755 });
     const bareSameName = join(mm.root, "stillfail-station");
     writeFileSync(bareSameName, "#!/bin/sh\nwhile :; do sleep 0.2; done\n", { mode: 0o755 });
     const sibProc = spawn(sibBin, ["--app", join(sibDir, "app"), "--data", sibDir], { stdio: "ignore" });
@@ -2139,6 +2196,7 @@ test("nohup rollback waits for slow-exiting candidate holding flock(run/station.
       { label: "sibling-prefix-launcher", proc: sibProc },
     ];
     try {
+      waitForFixture(() => existsSync(sibReady), "sibling station did not install its traps");
       for (const { label, proc } of bystanders) {
         writeFileSync(join(mData, "stillfail.pid"), `${proc.pid}\n`);
         const mr2 = mm.run([], { STILLFAIL_START_WAIT: "0" });
@@ -2158,7 +2216,7 @@ test("nohup rollback waits for slow-exiting candidate holding flock(run/station.
       for (const { proc } of bystanders) { try { proc.kill("SIGKILL"); } catch {} }
     }
   } finally {
-    if (oldMacPid) { try { process.kill(oldMacPid, "SIGKILL"); } catch {} }
+    if (oldMacPid) stopFixture(oldMacPid);
     mm.done();
   }
 
@@ -2166,7 +2224,6 @@ test("nohup rollback waits for slow-exiting candidate holding flock(run/station.
   const ms = machine("linux", false);
   const spaceData = join(ms.home, "Station Data");
   let spaceOldPid = 0;
-  let spaceNewPid = 0;
   try {
     mkdirSync(join(spaceData, "mesh"), { recursive: true });
     mkdirSync(join(spaceData, "run"), { recursive: true });
@@ -2174,26 +2231,23 @@ test("nohup rollback waits for slow-exiting candidate holding flock(run/station.
     mkdirSync(join(spaceData, "app", "bin"), { recursive: true });
     writeFileSync(join(spaceData, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
     writeFileSync(join(spaceData, "app", "VERSION"), "space-A\n");
+    const spaceReady = join(ms.root, "spaceReady");
     const spaceOldExe = join(spaceData, "app", "mesh", "target", "release", "stillfail-station");
     writeFileSync(
       spaceOldExe,
-      `#!/bin/sh\nexec 9>"$STILLFAIL_DATA/run/station.lock"\nflock -n 9 || exit 44\ntrap 'sleep 0.4; exit 0' TERM\nwhile :; do sleep 0.1; done\n`,
+      `#!/bin/sh\nexec 9>"$STILLFAIL_DATA/run/station.lock"\nflock -n 9 || exit 44\ntrap 'sleep 0.4 9>&-; exit 0' TERM\ntouch "${spaceReady}"\nwhile :; do sleep 0.1 9>&-; done\n`,
       { mode: 0o755 },
     );
-    const spaceOldChild = spawn(spaceOldExe, ["run", "--app", join(spaceData, "app"), "--data", spaceData], {
-      env: { ...process.env, STILLFAIL_DATA: spaceData },
-      stdio: "ignore",
-    });
-    spaceOldPid = spaceOldChild.pid!;
+    spaceOldPid = startOldStation(spaceData, spaceOldExe, "run", "--app", join(spaceData, "app"), "--data", spaceData);
     writeFileSync(join(spaceData, "stillfail.pid"), `${spaceOldPid}\n`);
     writeFileSync(join(spaceData, "run", "station.json"), `{"pid": ${spaceOldPid}, "startedAt": 1700000000001}\n`);
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+    waitForFixture(() => existsSync(spaceReady), "station with spaces in its path did not take the lock");
 
     const bBooted = join(ms.root, "space-b-booted");
     writeFileSync(join(ms.root, "release", "stillfail", "VERSION"), "space-B\n");
     writeFileSync(
       join(ms.root, "release", "stillfail", "bin", "stillfail"),
-      `#!/bin/sh\nexec 9>"$STILLFAIL_DATA/run/station.lock"\nflock -n 9 || exit 45\nprintf '{"pid": %s, "startedAt": 1700000088888}\\n' "$$" > "$STILLFAIL_DATA/run/station.json"\ntouch "${bBooted}"\nsleep 15\n`,
+      `#!/bin/sh\nexec 9>"$STILLFAIL_DATA/run/station.lock"\nflock -n 9 || exit 45\n${holdLock}\ntouch "${bBooted}"\nprintf '{"pid": %s, "startedAt": 1700000088888}\\n' "$$" > "$STILLFAIL_DATA/run/station.json"\nwait "$child"\n`,
       { mode: 0o755 },
     );
     execFileSync("tar", ["-czf", join(ms.root, "release.tar.gz"), "-C", join(ms.root, "release"), "stillfail"]);
@@ -2202,7 +2256,6 @@ test("nohup rollback waits for slow-exiting candidate holding flock(run/station.
     assert.equal(sr.status, 0, `spaced STILLFAIL_DATA upgrade failed: ${sr.out}`);
     assert.equal(existsSync(bBooted), true, "spaced STILLFAIL_DATA stopped A and booted B");
     assert.equal(readFileSync(join(spaceData, "app", "VERSION"), "utf8"), "space-B\n");
-    spaceNewPid = Number(readFileSync(join(spaceData, "stillfail.pid"), "utf8").trim());
 
     // 5. Symlinked STILLFAIL_DATA (e.g. after `stillfail move` leaves ~/.stillfail -> /mnt/disk/stillfail):
     //    launcher argv carries resolved realpath (--app <real>/app --data <symlink>), and is_our_station_pid matches it.
@@ -2215,27 +2268,23 @@ test("nohup rollback waits for slow-exiting candidate holding flock(run/station.
     symlinkSync(movedReal, movedLink);
     writeFileSync(join(movedReal, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
     writeFileSync(join(movedReal, "app", "VERSION"), "moved-A\n");
+    const movedReady = join(ms.root, "movedReady");
     const movedRealExe = join(movedReal, "app", "mesh", "target", "release", "stillfail-station");
     writeFileSync(
       movedRealExe,
-      `#!/bin/sh\nexec 9>"$STILLFAIL_DATA/run/station.lock"\nflock -n 9 || exit 46\ntrap 'exit 0' TERM\nwhile :; do sleep 0.1; done\n`,
+      `#!/bin/sh\nexec 9>"$STILLFAIL_DATA/run/station.lock"\nflock -n 9 || exit 46\ntrap 'exit 0' TERM\ntouch "${movedReady}"\nwhile :; do sleep 0.1 9>&-; done\n`,
       { mode: 0o755 },
     );
-    const movedChild = spawn(movedRealExe, ["run", "--app", join(movedReal, "app"), "--data", movedLink], {
-      env: { ...process.env, STILLFAIL_DATA: movedLink },
-      stdio: "ignore",
-    });
-    const movedOldPid = movedChild.pid!;
-    let movedNewPid = 0;
+    const movedOldPid = startOldStation(movedLink, movedRealExe, "run", "--app", join(movedReal, "app"), "--data", movedLink);
     try {
       writeFileSync(join(movedReal, "stillfail.pid"), `${movedOldPid}\n`);
       writeFileSync(join(movedReal, "run", "station.json"), `{"pid": ${movedOldPid}, "startedAt": 1700000000002}\n`);
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+      waitForFixture(() => existsSync(movedReady), "moved station did not take the lock");
       const movedBooted = join(ms.root, "moved-b-booted");
       writeFileSync(join(ms.root, "release", "stillfail", "VERSION"), "moved-B\n");
       writeFileSync(
         join(ms.root, "release", "stillfail", "bin", "stillfail"),
-        `#!/bin/sh\nexec 9>"$STILLFAIL_DATA/run/station.lock"\nflock -n 9 || exit 47\nprintf '{"pid": %s, "startedAt": 1700000099999}\\n' "$$" > "$STILLFAIL_DATA/run/station.json"\ntouch "${movedBooted}"\nsleep 15\n`,
+        `#!/bin/sh\nexec 9>"$STILLFAIL_DATA/run/station.lock"\nflock -n 9 || exit 47\n${holdLock}\ntouch "${movedBooted}"\nprintf '{"pid": %s, "startedAt": 1700000099999}\\n' "$$" > "$STILLFAIL_DATA/run/station.json"\nwait "$child"\n`,
         { mode: 0o755 },
       );
       execFileSync("tar", ["-czf", join(ms.root, "release.tar.gz"), "-C", join(ms.root, "release"), "stillfail"]);
@@ -2243,14 +2292,13 @@ test("nohup rollback waits for slow-exiting candidate holding flock(run/station.
       assert.equal(mrMoved.status, 0, `symlinked STILLFAIL_DATA upgrade failed: ${mrMoved.out}`);
       assert.equal(existsSync(movedBooted), true, "symlinked STILLFAIL_DATA stopped resolved-path A and booted B");
       assert.equal(readFileSync(join(movedReal, "app", "VERSION"), "utf8"), "moved-B\n");
-      movedNewPid = Number(readFileSync(join(movedReal, "stillfail.pid"), "utf8").trim());
     } finally {
-      try { process.kill(movedOldPid, "SIGKILL"); } catch {}
-      if (movedNewPid) { try { process.kill(movedNewPid, "SIGKILL"); } catch {} }
+      stopFixture(movedOldPid);
+      stopFixture(join(movedReal, "stillfail.pid"));
     }
   } finally {
-    if (spaceOldPid) { try { process.kill(spaceOldPid, "SIGKILL"); } catch {} }
-    if (spaceNewPid) { try { process.kill(spaceNewPid, "SIGKILL"); } catch {} }
+    if (spaceOldPid) stopFixture(spaceOldPid);
+    stopFixture(join(spaceData, "stillfail.pid"));
     ms.done();
   }
 });
