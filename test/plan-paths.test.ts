@@ -121,7 +121,9 @@ test("the station host's Windows tests alone run them on Windows, releasing no s
 test("the web beta includes changes to the static build, the packer and its file list", () => {
   assert.equal(plan("cloud/build-static.ts").parts, "web-beta admin preview");
   assert.equal(plan("cloud/pack-web.ts").parts, "web-beta");
-  assert.equal(plan("cloud/src/web-assets.ts").parts, "web-beta");
+  // (the console's Worker imports the web's: web-assets, compat and guests deploy both)
+  assert.equal(plan("cloud/src/web-assets.ts").parts, "web-beta admin");
+  assert.equal(plan("cloud/src/guests.ts").parts, "web-beta admin");
   // (the console's Worker: its own, which the API's deploy does not carry)
   assert.equal(plan("cloud/src/admin-web.ts").parts, "admin");
   assert.equal(plan("cloud/src/admin-web.ts").api, "false");
@@ -154,4 +156,75 @@ test("shared client helpers cold start the app only on branches and do not selec
     assert.equal(plan(path, { GITHUB_REF: "refs/heads/main" }).cold_start, "false", path);
   }
   for (const path of ["client/format.tsx", "client/x/json.ts", "client/other.ts"]) assert.equal(plan(path).cold_start, "false", path);
+});
+
+const parts = (p: Record<string, string>) => (p.parts ?? "").split(" ").filter(Boolean);
+
+test("the shared modules only the deleted TypeScript core bundled deploy no web, console or app", () => {
+  for (const f of ["shared/pq-sig.ts", "shared/hub-stream-frame.ts", "shared/tofu-form.ts", "shared/moved-from.ts", "shared/rig-form.ts", "shared/inbox-state.ts"]) {
+    const p = plan(f);
+    assert.deepEqual(parts(p), [], f);
+    for (const flag of ["android_beta", "mac_beta", "win_beta", "cold_start"]) assert.equal(p[flag], "false", `${f} ${flag}`);
+    // (what still reads them: the station, and the cloud's API and relay for the keys)
+    assert.equal(p.station, "true", f);
+  }
+  assert.equal(plan("shared/pq-sig.ts").api, "true");
+  assert.equal(plan("shared/pq-sig.ts").relay, "true");
+  assert.equal(plan("shared/hub-stream-frame.ts").api, "false");
+  // (the console's whitespace, through client/whitespace.ts)
+  assert.ok(parts(plan("shared/whitespace.ts")).includes("admin"));
+});
+
+test("the console and the web app deploy only for what each is built from", () => {
+  const console_ = plan("web/src/admin/console.tsx");
+  assert.deepEqual(parts(console_), ["admin"]);
+  for (const f of ["web/src/mbui/boot.ts", "web/src/core/pion-worker.ts", "client/shell/src/lib.rs", "web/public/mbui/app.js", "web/mbui.html", "client/iroh-wasm/src/lib.rs"]) {
+    assert.ok(!parts(plan(f)).includes("admin"), f);
+  }
+  const boot = plan("web/src/mbui/boot.ts");
+  assert.ok(parts(boot).includes("web-beta"));
+  // (the cold start runs the core's worker host, web/src/core, never the page's: pion/app/scripts/cold-start-web.mjs)
+  assert.equal(boot.cold_start, "false");
+  const shell = plan("client/shell/src/lib.rs");
+  assert.ok(!parts(shell).includes("web-beta"));
+  for (const flag of ["android_beta", "mac_beta", "win_beta"]) assert.equal(shell[flag], "true", flag);
+  for (const f of ["web/src/ui.tsx", "web/ui/src/parts.tsx", "web/src/login/page.tsx", "web/src/styles/index.ts", "client/format.ts", "client/i18n/catalog/en/web-login.json", "web/public/favicon.svg", "web/vite.config.ts", "web/admin-build.ts"]) {
+    assert.ok(parts(plan(f)).includes("admin"), f);
+  }
+  // (vite.config.ts imports admin-build.ts in both builds)
+  assert.ok(parts(plan("web/admin-build.ts")).includes("web-beta"));
+});
+
+test("what signs and makes deltas of the desktop betas releases them, never Android's for the keys, nor the web", () => {
+  for (const f of ["shared/release-keys.ts", "shared/release-signed.ts", "shared/delta.ts", "scripts/release-included.ts", "scripts/changelog.ts"]) {
+    const p = plan(f);
+    for (const flag of ["mac_beta", "win_beta", "station"]) assert.equal(p[flag], "true", `${f} ${flag}`);
+    assert.equal(p.cold_start, "false", f);
+    for (const part of ["web-beta", "admin"]) assert.ok(!parts(p).includes(part), `${f} ${part}`);
+  }
+  assert.equal(plan("shared/release-keys.ts").android_beta, "false");
+  assert.equal(plan("shared/release-signed.ts").android_beta, "false");
+  assert.equal(plan("shared/delta.ts").android_beta, "true");
+});
+
+test("the preview host deploys for every file it is made of, the annotate bundle alone", () => {
+  for (const f of ["web/src/annotate/frame.ts", "cloud/src/previewSocket.ts", "cloud/src/i18n.ts", "cloud/src/here.ts", "client/i18n/brand.ts", "client/i18n/catalog/en/cloud.json", "client/i18n/catalog/zh/common.json", "cloud/package.json", "cloud/pnpm-lock.yaml", "package.json", "pnpm-lock.yaml"]) {
+    const p = plan(f);
+    assert.ok(parts(p).includes("preview"), f);
+    assert.equal(p.bundle, "true", f);
+  }
+  assert.deepEqual(parts(plan("web/src/annotate/frame.ts")), ["preview"]);
+  for (const f of ["client/i18n/catalog/en/station.json", "cloud/src/index.ts"]) assert.ok(!parts(plan(f)).includes("preview"), f);
+});
+
+test("the browser's iroh deploys the web for its vendored crates and native.ts, not for the shell's alone", () => {
+  for (const f of ["vendor/netwatch/src/lib.rs", "vendor/noq-udp/src/lib.rs", "vendor/n0-mainline/Cargo.toml", "vendor/iroh-mdns-address-lookup/src/lib.rs", "vendor/swarm-discovery/src/lib.rs", "scripts/native.ts"]) {
+    const p = plan(f);
+    assert.ok(parts(p).includes("web-beta"), f);
+    assert.equal(p.bundle, "true", f);
+  }
+  const adb = plan("vendor/libadb/src/lib.rs");
+  assert.ok(!parts(adb).includes("web-beta"));
+  assert.equal(adb.bundle, "false");
+  for (const flag of ["android_beta", "mac_beta", "win_beta", "station"]) assert.equal(adb[flag], "true", flag);
 });

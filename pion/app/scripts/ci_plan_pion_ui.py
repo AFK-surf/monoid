@@ -260,7 +260,6 @@ def _is_host_pr_direct(p: str) -> bool:
         "pion/app/native/",
         "pion/app/packages/stillfail_host/",
         "pion/app/packages/sffilm/",
-        "pion/app/packages/sfapp_film/",
         "pion/ui/packages/sf_assets_data/",
         "pion/client-core/packages/core_abi/",
         "pion/client-core/packages/sql_native/",

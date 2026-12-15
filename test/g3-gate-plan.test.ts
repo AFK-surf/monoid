@@ -1027,6 +1027,9 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
 
   // 1. cold_start excludes Pion unit tests/docs and tiers non-direct paths to merge_group on pull_request.
   for (const p of [
+    // (the cold start's web worker host and the Pion app read no shared/ module: only the station's and cloud's do)
+    "shared/plain.ts",
+    "shared/rig-form.ts",
     "pion/app/packages/sfapp/src/app_test.pion",
     "pion/ui/packages/sf_widgets/src/btn_wbtest_test.pion",
     "pion/client-core/packages/store/tests/foo.pion",
@@ -1042,7 +1045,6 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "pion/client-core/pion.toml",
     "pion/client-core/pion.lock",
     "client/i18n/catalog/en/ui.json",
-    "shared/plain.ts",
     "package.json",
     "pnpm-lock.yaml",
   ]) {
