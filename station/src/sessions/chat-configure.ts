@@ -17,6 +17,7 @@ import { configure } from "./lifecycle.ts";
 import { given, titleArg } from "../read/views.ts";
 import { elsewhere, fromBefore, linkedSession, named, peersOf, scopeOf, sessionThreadOf, threadIn } from "./others.ts";
 import { classifyChat, hasClassificationArgs, parseClassificationArgs } from "./projects.ts";
+import { ledTitle, nameLedChat } from "./titles.ts";
 
 type Json = any;
 
@@ -419,22 +420,18 @@ export async function chatConfigure(hub: Hub, key: string, args: Args): Promise<
   if (hasClass && hasModelOrFor) {
     throw new Error("project/tags cannot be combined with runtime, model, preset, repick or for changes; call chat_configure separately");
   }
+  if (args.title !== undefined) {
+    if (hasClass || hasModelOrFor) throw new Error("title cannot be combined with other changes; call chat_configure separately");
+    if (typeof args.title !== "string") throw new Error("title must be a string");
+    return retitle(hub, key, ws, chat, args.title);
+  }
   if (hasClass) {
     return classifyChat(hub, key, chat, parseClassificationArgs(args));
   }
   const forMode = parseFor(args);
   const change = await parseChange(hub, ws, args);
   const self = chat === "" || chat.toLowerCase() === "self";
-  let station = self ? null : elsewhere(hub, key, chat);
-  let targetChat = chat;
-  if (!self && station === null) {
-    const ref = linkedSession(chat)?.[0] ?? chat;
-    const moved = hub.store.handedTo(ref);
-    if (moved !== null) {
-      station = moved.station;
-      targetChat = ref;
-    }
-  }
+  const { station, targetChat } = self ? { station: null, targetChat: chat } : whereIs(hub, key, chat);
   if (station === null) {
     const targetKey = resolveHere(hub, targetChat, ws, key);
     let lead: LeadAction | null = null;
@@ -498,6 +495,38 @@ export async function chatConfigure(hub: Hub, key: string, args: Args): Promise<
   return answer.text;
 }
 
+/// The station chat `chat` is on as session `key` names it (null: this one), and how to name it there.
+function whereIs(hub: Hub, key: string, chat: string): { station: string | null; targetChat: string } {
+  const station = elsewhere(hub, key, chat);
+  if (station !== null) return { station, targetChat: chat };
+  const ref = linkedSession(chat)?.[0] ?? chat;
+  const moved = hub.store.handedTo(ref);
+  return moved !== null ? { station: moved.station, targetChat: ref } : { station: null, targetChat: chat };
+}
+
+/// Session `key` renames chat `chat`, one it leads (chat_configure `title`), here or on another station.
+async function retitle(hub: Hub, key: string, ws: string | null, chat: string, given: string): Promise<string> {
+  const title = ledTitle(given);
+  if (chat === "" || chat.toLowerCase() === "self") throw new Error("title renames a chat you lead; rename this chat with chat_post's title");
+  const { station, targetChat } = whereIs(hub, key, chat);
+  if (station === null) return nameLedChat(hub, resolveHere(hub, targetChat, ws, key), "", key, title);
+  const call = peersOf(hub, key);
+  if (!call) throw new Error("other stations cannot be reached from this one yet");
+  let answer: Json;
+  try {
+    answer = await call(station, { method: CONFIGURE, session: key, chat: targetChat, title });
+  } catch (error) {
+    throw new Error(`rename request to station ${station} failed: ${(error as Error).message}`);
+  }
+  // (a station from before reads no title and answers what the chat runs)
+  const target = typeof answer?.target === "string" ? answer.target.trim() : "";
+  if (answer?.retitled !== true || target === "" || typeof answer.text !== "string") {
+    throw new Error(`station ${station} is not updated yet: its chats cannot be renamed from here`);
+  }
+  hub.store.setOpenedTitle(station, target, title);
+  return answer.text;
+}
+
 /// A station of the workspace asks to read or configure one of its chats here; cross-workspace shares do not grant this.
 export async function configureForPeer(hub: Hub, request: Json, ws: string | null = null, peer = ""): Promise<Json> {
   if (request?.leadMirror && typeof request.leadMirror === "object") {
@@ -535,6 +564,12 @@ export async function configureForPeer(hub: Hub, request: Json, ws: string | nul
   const chat = typeof request?.chat === "string" ? request.chat.trim() : "";
   if (chat === "") throw new Error("chat is required");
   const targetKey = resolveHere(hub, chat, ws, null);
+  if (typeof request?.title === "string") {
+    if (peer === "" && ws !== null) throw new Error("caller station is required to rename a chat");
+    const parent = typeof request.session === "string" ? request.session : "";
+    const text = nameLedChat(hub, targetKey, peer, parent, request.title);
+    return { text, target: targetKey, title: ledTitle(request.title), retitled: true };
+  }
   const change = parsePeerChange(request?.change);
   const lead = parsePeerLead(request?.lead, peer);
   return applyHere(hub, targetKey, change, lead, targetKey, peer);

@@ -514,3 +514,59 @@ test("chat_configure keeps local titles dynamic (null in opened_chats), refreshe
     await far.close();
   }
 });
+
+test("chat_configure renames a chat it leads, here and on another station, never one people named", async () => {
+  const near = withModels(new Rig({ link: true, place: { workspace: "w", station: "near" }, workspaces: ["w"] }));
+  const far = withModels(new Rig({ link: true, place: { workspace: "w", station: "far" }, workspaces: ["w"] }));
+  try {
+    const [leader] = await newSession(near.hub, web({ ws: "w" }));
+    const [other] = await newSession(near.hub, web({ ws: "w" }));
+    const [child, childThread] = await newSession(near.hub, web({ ws: "w" }));
+    const [named] = await newSession(near.hub, web({ ws: "w", title: "People's name" }));
+    await near.call(leader, "chat_configure", { chat: child, for: "me" });
+    await near.call(leader, "chat_configure", { chat: named, for: "me" });
+
+    // Its leader renames it as often as it likes, as an agent's name (people's stays free).
+    assert.equal(await near.call(leader, "chat_configure", { chat: child, title: "  Build   Android " }), 'Titled the chat "Build Android".');
+    assert.equal(near.store.getThread(childThread.id)!.autoTitle, "Build Android");
+    assert.equal(near.store.getThread(childThread.id)!.title, null);
+    await near.call(leader, "chat_configure", { chat: child, title: "[-1] Build Android" });
+    await near.call(leader, "chat_configure", { chat: child, title: "[-2] Build Android" });
+    assert.equal(near.store.getThread(childThread.id)!.autoTitle, "[-2] Build Android");
+    assert.equal(near.store.autoTitle(childThread.id).changes, 0, "not counted against what its own agent may change");
+    // (its row in what the leader opened reads the chat's title as it is)
+    assert.equal(near.store.openerOf(child)!.title, null);
+
+    // Nobody else, not over a name people gave it, not with other changes, not its own chat.
+    assert.match(await near.refused(other, "chat_configure", { chat: child, title: "Mine" }), /only the chat that leads it/);
+    assert.match(await near.refused(leader, "chat_configure", { chat: named, title: "Other" }), /people named this chat/);
+    assert.equal(near.store.homeChat(named)!.autoTitle, null);
+    assert.match(await near.refused(leader, "chat_configure", { chat: child, title: "X", model: "claude-opus-4-6" }), /cannot be combined/);
+    assert.match(await near.refused(leader, "chat_configure", { title: "X" }), /chat_post's title/);
+    assert.match(await near.refused(leader, "chat_configure", { chat: child, title: " " }), /must not be empty/);
+
+    // A chat it leads on another station: renamed there, and so in what it opened here.
+    const [remote, remoteThread] = await newSession(far.hub, web({ ws: "w" }));
+    const farLink = far.hub.link(remote)!;
+    near.hub.onPeer(async (station, request) => {
+      assert.equal(station, "far");
+      assert.equal(request.method, CONFIGURE);
+      return configureForPeer(far.hub, request, "w", "near");
+    });
+    await near.call(leader, "chat_configure", { chat: farLink, for: "me" });
+    assert.equal(await near.call(leader, "chat_configure", { chat: farLink, title: "Far work" }), 'Titled the chat "Far work".');
+    assert.equal(far.store.getThread(remoteThread.id)!.autoTitle, "Far work");
+    assert.equal(near.store.openedRecord("far", remote)!.title, "Far work");
+    // only by its leader there too
+    await assert.rejects(configureForPeer(far.hub, { session: other, chat: farLink, title: "Mine" }, "w", "near"), /only the chat that leads it/);
+    await assert.rejects(configureForPeer(far.hub, { session: leader, chat: farLink, title: "Mine" }, "w", "elsewhere"), /only the chat that leads it/);
+
+    // A station from before reads no title: refused, never taken as renamed.
+    near.hub.onPeer(async () => ({ text: JSON.stringify({ session: remote }), target: remote }));
+    assert.match(await near.refused(leader, "chat_configure", { chat: farLink, title: "Again" }), /not updated yet: its chats cannot be renamed/);
+    assert.equal(near.store.openedRecord("far", remote)!.title, "Far work");
+  } finally {
+    await near.close();
+    await far.close();
+  }
+});

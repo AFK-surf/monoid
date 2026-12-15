@@ -543,6 +543,21 @@ fn configure_here_with_effect(db : sql_db::Db, cloud : base_codec::Json, workspa
   Ok((target,out,if led { Some(was) } else { None },eff))
 }
 
+// chat-configure.ts `retitle` where the chat is here: session `caller` renames chat `args.chat`, one it leads.
+fn configure_title(db : sql_db::Db, owner : TurnOwner, remoting : Remoting, workspace : Option[String], caller : String, args : base_codec::Json) -> Result[String,sql_db::SqlError] {
+  if is_external_plugin_session(db,caller) { return Err(reject(PLUGIN_EXTERNAL_REFUSAL)) }
+  if has_classification(args) || has_chat_settings(args) { return Err(reject("title cannot be combined with other changes; call chat_configure separately")) }
+  let given = match prop(args,"title") { Str(t) => t; _ => return Err(reject("title must be a string")) }
+  let _ = led_title(given)?
+  let chat = field(args,"chat").trim()
+  if chat == "" || station_common::ascii_lower(chat) == "self" { return Err(reject("title renames a chat you lead; rename this chat with chat_post's title")) }
+  let cloud = remoting.cloud_state()
+  let target = configured_chat(db,cloud,workspace.unwrap_or(field(cloud,"workspace")),caller,chat)?
+  let (text,thread) = db.tx(fn(t : sql_db::Db) -> Result[(String,Int64),sql_db::SqlError] { name_led_chat(t,target,"",caller,given) })?
+  told_led_chat(owner,target,"",caller,thread)
+  Ok(text)
+}
+
 fn configure_here(db : sql_db::Db, cloud : base_codec::Json, workspace : Option[String], caller : String, args : base_codec::Json, now : Int64, presets : () -> Array[base_codec::Json], picker : (String) -> Picker) -> Result[(String,base_codec::Json,Option[Option[LeadWas]]),sql_db::SqlError] {
   let (target,out,led,_) = configure_here_with_effect(db,cloud,workspace,caller,args,now,presets,picker)?
   Ok((target,out,led))

@@ -131,16 +131,25 @@ async function makeChat(
   more: Partial<Pick<NewChat, "preset" | "presetCopy" | "fast" | "speed" | "tui" | "context" | "profile" | "profiles" | "project">> = {},
 ) {
   const usual = o.effort === null && o.bound !== true ? usualEffort(hub, o.createdBy, o.runtime, o.model) : null;
-  const options: NewChat = { ...more, runtime: o.runtime, model: o.model, effort: o.effort ?? usual, title: o.title, createdBy: o.createdBy, ...(o.createdBySub !== undefined ? { createdBySub: o.createdBySub } : {}), ws: o.ws };
+  // Its title is its opener's, an agent's: kept as the name an agent gave it (`autoTitle`), never as one people gave it,
+  // which no agent may change after (titles.ts `mayName`).
+  const options: NewChat = { ...more, runtime: o.runtime, model: o.model, effort: o.effort ?? usual, title: null, createdBy: o.createdBy, ...(o.createdBySub !== undefined ? { createdBySub: o.createdBySub } : {}), ws: o.ws };
+  const made = await madeChat(hub, options, usual !== null, o.inherited && (o.model !== null || o.effort !== null));
+  const title = o.title?.trim() ?? "";
+  if (title !== "") hub.store.setAutoTitle(made[1].id, title, false);
+  return made;
+}
+
+async function madeChat(hub: Hub, options: NewChat, usual: boolean, inherited: boolean) {
   try {
     return await newSession(hub, options);
   } catch (error) {
-    if (usual !== null) {
+    if (usual) {
       try {
         return await newSession(hub, { ...options, effort: null });
       } catch {}
     }
-    if (!o.inherited || (o.model === null && o.effort === null)) throw error;
+    if (!inherited) throw error;
     return await newSession(hub, { ...options, model: null, effort: null });
   }
 }

@@ -785,6 +785,10 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
         })
         return None
       }
+      "chat_configure" if base_codec::json_get(coerced,"title").is_some() => match configure_title(db,owner,remoting,workspace,session,coerced) {
+        Ok(text) => text_result(text,false)
+        Err(e) => text_result(e.message,true)
+      }
       "chat_configure" => {
         let result = configure(w,db,owner,remoting,workspace,session,coerced,on_configured=on_configured)
         match result {

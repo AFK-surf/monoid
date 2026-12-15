@@ -2883,6 +2883,16 @@ export class Store {
     return { changed, prev };
   }
 
+  /// The title its opener knows an opened chat by, as its leader renamed it (chat_configure `title`).
+  setOpenedTitle(childStation: string, child: string, title: string): void {
+    this.#with((changes) => {
+      for (const r of this.#all("UPDATE opened_chats SET title = ? WHERE child_station = ? AND child = ? AND title IS NOT ? RETURNING parent, parent_station", title, childStation, child, title)) {
+        if (childStation === "") changes.push({ type: "chatMark", thread: null, session: child });
+        if (r.parent_station === "") changes.push({ type: "chatMark", thread: null, session: r.parent as string }, { type: "session", key: r.parent as string });
+      }
+    });
+  }
+
   /// Silently unbinds a local child chat from a deleted cross-station parent (`parentUnbind`).
   /// Only updates rows matching `(child_station = '', child, parent, parent_station = peer OR '')` where `led IS NOT 0`,
   /// emitting `chatMark` and `session` when changed.
