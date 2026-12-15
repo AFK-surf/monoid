@@ -95,6 +95,9 @@ class TestMqCancelStale(unittest.TestCase):
                 _run(100, SHA_FAILED, age_s=5.0),  # triggering run itself
                 _run(101, SHA_LIVE, age_s=5.0),
             ],
+            "pion-station.yml": [
+                _run(104, SHA_FAILED, status="queued", age_s=4.0),  # same-SHA sibling
+            ],
             "pion-station-main.yml": [
                 _run(102, SHA_FAILED, status="queued", age_s=3.0),  # same-SHA sibling
             ],
@@ -119,13 +122,14 @@ class TestMqCancelStale(unittest.TestCase):
             log=lambda _m: None,
         )
         self.assertEqual(res["failed_sha"], SHA_FAILED)
-        self.assertEqual(cancelled, [102, 103])
-        self.assertEqual(res["cancelled"], [102, 103])
+        self.assertEqual(cancelled, [104, 102, 103])
+        self.assertEqual(res["cancelled"], [104, 102, 103])
 
     def test_non_gate_job_failure_with_green_gate_does_not_cancel_live_siblings(self) -> None:
         cancelled: list[int] = []
         runs_by_wf = {
             "pipeline.yml": [_run(110, SHA_LIVE, age_s=120.0)],
+            "pion-station.yml": [_run(113, SHA_LIVE, status="queued", age_s=120.0)],
             "pion-station-main.yml": [_run(111, SHA_LIVE, status="in_progress", age_s=120.0)],
             "pion-ui.yml": [_run(112, SHA_LIVE, status="queued", age_s=120.0)],
         }
@@ -164,6 +168,7 @@ class TestMqCancelStale(unittest.TestCase):
 
         runs_by_wf = {
             "pipeline.yml": [],
+            "pion-station.yml": [],
             "pion-station-main.yml": [_run(121, SHA_FAILED, age_s=5.0)],
             "pion-ui.yml": [],
         }
@@ -190,6 +195,7 @@ class TestMqCancelStale(unittest.TestCase):
     def test_trigger_jobs_api_error_or_cancelled_conclusion_fails_safe(self) -> None:
         runs_by_wf = {
             "pipeline.yml": [],
+            "pion-station.yml": [],
             "pion-station-main.yml": [_run(131, SHA_LIVE, age_s=120.0)],
             "pion-ui.yml": [],
         }
@@ -242,6 +248,7 @@ class TestMqCancelStale(unittest.TestCase):
                 _run(202, SHA_STALE, age_s=45.0),  # at 45s boundary -> cancel
                 _run(203, SHA_STALE, age_s=90.0),  # past grace period -> cancel
             ],
+            "pion-station.yml": [],
             "pion-station-main.yml": [],
             "pion-ui.yml": [],
         }
@@ -261,6 +268,7 @@ class TestMqCancelStale(unittest.TestCase):
         cancelled: list[int] = []
         runs_by_wf = {
             "pipeline.yml": [_run(301, SHA_LIVE, age_s=600.0)],
+            "pion-station.yml": [_run(304, SHA_LIVE, status="in_progress", age_s=600.0)],
             "pion-station-main.yml": [_run(302, SHA_LIVE, status="waiting", age_s=600.0)],
             "pion-ui.yml": [_run(303, SHA_LIVE, status="pending", age_s=600.0)],
         }
@@ -293,6 +301,7 @@ class TestMqCancelStale(unittest.TestCase):
                         _run(401, SHA_STALE, age_s=600.0),  # absent, but live_shas is None -> must NOT cancel
                         _run(402, SHA_FAILED, age_s=5.0),  # failed sibling -> MUST still cancel
                     ],
+                    "pion-station.yml": [],
                     "pion-station-main.yml": [],
                     "pion-ui.yml": [],
                 }
@@ -319,6 +328,7 @@ class TestMqCancelStale(unittest.TestCase):
         cancelled: list[int] = []
         runs_by_wf = {
             "pipeline.yml": [_run(451, SHA_STALE, age_s=120.0)],
+            "pion-station.yml": [],
             "pion-station-main.yml": [],
             "pion-ui.yml": [],
         }
@@ -345,6 +355,7 @@ class TestMqCancelStale(unittest.TestCase):
                 _run(505, SHA_STALE, status="completed", age_s=600.0),
                 _run(506, SHA_STALE, path=".github/workflows/mq-cancel-stale.yml", age_s=600.0),
             ],
+            "pion-station.yml": [],
             "pion-station-main.yml": [],
             "pion-ui.yml": [],
         }
@@ -367,6 +378,7 @@ class TestMqCancelStale(unittest.TestCase):
                 _run(602, SHA_STALE, age_s=120.0),
                 _run(603, SHA_STALE, age_s=120.0),
             ],
+            "pion-station.yml": [],
             "pion-station-main.yml": [],
             "pion-ui.yml": [],
         }
@@ -391,6 +403,7 @@ class TestMqCancelStale(unittest.TestCase):
                 _run(701, SHA_STALE, age_s=120.0),
                 _run(702, SHA_STALE, age_s=120.0),
             ],
+            "pion-station.yml": [],
             "pion-station-main.yml": [_run(703, SHA_STALE, age_s=120.0)],
             "pion-ui.yml": [],
         }
@@ -405,6 +418,34 @@ class TestMqCancelStale(unittest.TestCase):
         )
         self.assertTrue(res["budget_exceeded"])
         self.assertEqual(cancelled, [701])
+
+    def test_pion_station_gate_failure_cancels_same_sha_siblings(self) -> None:
+        cancelled: list[int] = []
+        runs_by_wf = {
+            "pipeline.yml": [_run(801, SHA_FAILED, status="in_progress", age_s=5.0)],
+            "pion-station.yml": [_run(800, SHA_FAILED, age_s=5.0)],
+            "pion-station-main.yml": [_run(802, SHA_FAILED, status="queued", age_s=5.0)],
+            "pion-ui.yml": [_run(803, SHA_LIVE, status="in_progress", age_s=5.0)],
+        }
+        res = mod.cancel_stale_runs(
+            env=_env(
+                EVENT_NAME="workflow_run",
+                TRIGGER_RUN_ID="800",
+                TRIGGER_HEAD_SHA=SHA_FAILED,
+                TRIGGER_CONCLUSION="failure",
+                TRIGGER_WORKFLOW_PATH=".github/workflows/pion-station.yml",
+            ),
+            now_epoch=NOW_EPOCH,
+            monotonic_fn=lambda: 100.0,
+            graphql_fn=lambda *_a: _mq_response([SHA_LIVE, SHA_FAILED]),
+            list_run_jobs_fn=lambda *_a: _gate_jobs("pion-station-gate", conclusion="failure"),
+            list_runs_fn=lambda _api, _repo, wf, _tok, _t: runs_by_wf[wf],
+            cancel_run_fn=lambda _api, _repo, rid, _tok, _t: cancelled.append(rid) or 202,
+            log=lambda _m: None,
+        )
+        self.assertEqual(res["failed_sha"], SHA_FAILED)
+        self.assertEqual(cancelled, [801, 802])
+        self.assertEqual(res["cancelled"], [801, 802])
 
 
 if __name__ == "__main__":

@@ -38,6 +38,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -77,6 +78,7 @@ PASSKEY_HOOK_TEST = "pion/station-host/tests/e2e/browser-passkey-hook-parity.tes
 
 MAIN_WORKFLOW_PATH = ".github/workflows/pion-station.yml"
 MAIN_INCREMENTAL_MAX_AGE_S = 24 * 3600
+MG_ANCESTOR_MAX_DEPTH = 12
 PR_REUSE_BUDGET_S = 25.0
 PR_REUSE_STEP_PROOF = "Exact PR head tree on main"
 PR_REUSE_STEP_STATION_UNIT = "Pion station fmt, check, and unit tests"
@@ -126,6 +128,14 @@ DOC_FILENAMES = frozenset({"README.md", "AGENTS.md", "CLAUDE.md"})
 IMPORT_MAP_EXEMPT_PREFIXES = (
     "station/",
     "pion/station-host/tests/e2e/",
+)
+
+# Prefixes that never participate in the JS/TS gate import map; used to skip disk traversal on unrelated PRs.
+_LAZY_SKIP_PREFIXES = (
+    "pion/ui/",
+    "pion/app/",
+    "pion/client-core/",
+    "docs/",
 )
 
 # Files whose import statements are read.
@@ -427,12 +437,36 @@ def _matches_any_push_path(path: str, compiled: list[re.Pattern[str]]) -> bool:
     return any(rx.match(path) is not None for rx in compiled)
 
 
+def _may_need_gate_deps(paths: list[str], gate_tests: dict[str, set[str]]) -> bool:
+    """Return True if any changed path could plausibly be looked up in `gate_deps`."""
+    for p in paths:
+        if p in gate_tests:
+            return True
+        if (
+            p in WORKFLOW_WIDE_EXACT
+            or p == "pion/station/scripts/test_ci_plan_pion_station.py"
+            or _is_pion_station_doc(p)
+            or p == PASSKEY_HOOK_PION
+            or p.startswith("pion/base/packages/base_codec/")
+            or p.startswith(IMPORT_MAP_EXEMPT_PREFIXES)
+            or p.startswith(_LAZY_SKIP_PREFIXES)
+            or p.endswith(".md")
+        ):
+            continue
+        _, ext = os.path.splitext(p)
+        if ext == "" or ext in _KNOWN_SUFFIXES:
+            return True
+    return False
+
+
 def plan(
     paths: list[str],
     gate_tests: dict[str, set[str]],
     *,
     main: bool = False,
     force_all: bool = False,
+    pr_mode: bool = False,
+    allow_unrelated: bool = False,
     gate_deps: dict[str, set[str]] | None = None,
     repo_root: Path | None = None,
     push_patterns: list[str] | None = None,
@@ -444,13 +478,19 @@ def plan(
     if not cleaned:
         return _all_true()
 
-    if gate_deps is None:
-        gate_deps = _cached_gate_deps(gate_tests, repo_root or DEFAULT_REPO_ROOT)
-        if gate_deps is None:
-            # The import map could not be built: nothing may be skipped.
-            return _all_true()
-
     compiled_push = [_compile_workflow_glob(pat) for pat in push_patterns] if push_patterns else []
+    if allow_unrelated and not compiled_push:
+        # Unfiltered mode requires on.push.paths patterns to uphold fail-open safety.
+        return _all_true()
+
+    if gate_deps is None:
+        if _may_need_gate_deps(cleaned, gate_tests):
+            gate_deps = _cached_gate_deps(gate_tests, repo_root or DEFAULT_REPO_ROOT)
+            if gate_deps is None:
+                # The import map could not be built: nothing may be skipped.
+                return _all_true()
+        else:
+            gate_deps = {}
 
     out = {k: False for k in ALL_OUTPUT_KEYS}
     matched_any_known = False
@@ -473,7 +513,12 @@ def plan(
             continue
 
         if p.startswith("pion/base/packages/base_codec/"):
-            return _all_true()
+            out["run_pion_station_unit"] = True
+            out["run_pion_base_unit"] = True
+            out["run_build_linux"] = True
+            _enable_all_gates(out)
+            matched_any_known = True
+            continue
 
         if p in gate_deps and not p.startswith(IMPORT_MAP_EXEMPT_PREFIXES):
             # Loaded by these gates' tests or by the station they spawn; later rules may widen.
@@ -541,8 +586,28 @@ def plan(
             return _all_true()
 
     if not matched_any_known:
+        if allow_unrelated:
+            return _finalize(out)
         # Workflow triggered on a path outside our known rules: fail open.
         return _all_true()
+
+    if pr_mode:
+        # On pull_request, keep fast pion unit checks and direct gate test / harness edits;
+        # defer indirect build-linux and gate-* suites to merge_group (enforced by pion-station-gate).
+        direct_gates: set[str] = set()
+        direct_harness = False
+        for p in cleaned:
+            if p in gate_tests:
+                direct_gates.update(gate_tests[p])
+            elif p == PASSKEY_HOOK_PION:
+                direct_gates.update(gate_tests.get(PASSKEY_HOOK_TEST) or ALL_GATE_KEYS)
+            elif p.startswith("pion/station-test-harness/"):
+                direct_harness = True
+        for k in ALL_GATE_KEYS:
+            if k not in direct_gates:
+                out[k] = False
+        if not direct_harness and not any(out[k] for k in ALL_GATE_KEYS):
+            out["run_build_linux"] = False
 
     return _finalize(out)
 
@@ -560,15 +625,45 @@ def _run_age_seconds(run: dict, now_epoch: float) -> float | None:
         return None
 
 
+def _http_get_json(url: str, token: str, *, timeout: float = 15.0, attempts: int = 2) -> dict:
+    last_err: Exception | None = None
+    for attempt in range(max(1, attempts)):
+        req = urllib.request.Request(url, headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+        })
+        try:
+            with urllib.request.urlopen(req, timeout=max(1.0, timeout)) as r:
+                payload = json.load(r)
+            if not isinstance(payload, dict):
+                raise ValueError("GitHub API response is not a JSON object")
+            return payload
+        except urllib.error.HTTPError as e:
+            last_err = e
+            if attempt + 1 >= attempts or e.code not in (429, 500, 502, 503, 504):
+                raise
+        except (TimeoutError, OSError, urllib.error.URLError) as e:
+            last_err = e
+            if attempt + 1 >= attempts:
+                raise
+        time.sleep(min(1.0, 0.4 * (attempt + 1)))
+    assert last_err is not None
+    raise last_err
+
+
 def _default_fetch_runs(api: str, repo: str, token: str) -> list[dict]:
     url = f"{api}/repos/{repo}/actions/workflows/pion-station.yml/runs?branch=main&event=push&status=completed&per_page=10"
-    req = urllib.request.Request(url, headers={
-        "Accept": "application/vnd.github+json",
-        "Authorization": f"Bearer {token}",
-        "X-GitHub-Api-Version": "2022-11-28",
-    })
-    with urllib.request.urlopen(req, timeout=15.0) as r:
-        payload = json.load(r)
+    payload = _http_get_json(url, token, timeout=15.0, attempts=2)
+    runs = payload.get("workflow_runs")
+    if not isinstance(runs, list):
+        raise ValueError("workflow_runs missing from GitHub API response")
+    return runs
+
+
+def _default_fetch_mg_runs(api: str, repo: str, token: str, timeout: float = 15.0) -> list[dict]:
+    url = f"{api}/repos/{repo}/actions/workflows/pion-station.yml/runs?event=merge_group&status=success&per_page=25"
+    payload = _http_get_json(url, token, timeout=timeout, attempts=3)
     runs = payload.get("workflow_runs")
     if not isinstance(runs, list):
         raise ValueError("workflow_runs missing from GitHub API response")
@@ -577,13 +672,7 @@ def _default_fetch_runs(api: str, repo: str, token: str) -> list[dict]:
 
 def _default_fetch_pr_runs(api: str, repo: str, token: str, timeout: float = 15.0) -> list[dict]:
     url = f"{api}/repos/{repo}/actions/workflows/pion-station.yml/runs?event=pull_request&status=success&per_page=15"
-    req = urllib.request.Request(url, headers={
-        "Accept": "application/vnd.github+json",
-        "Authorization": f"Bearer {token}",
-        "X-GitHub-Api-Version": "2022-11-28",
-    })
-    with urllib.request.urlopen(req, timeout=max(1.0, timeout)) as r:
-        payload = json.load(r)
+    payload = _http_get_json(url, token, timeout=timeout, attempts=2)
     runs = payload.get("workflow_runs")
     if not isinstance(runs, list):
         raise ValueError("workflow_runs missing from GitHub API response")
@@ -592,13 +681,7 @@ def _default_fetch_pr_runs(api: str, repo: str, token: str, timeout: float = 15.
 
 def _default_fetch_run_jobs(api: str, repo: str, run_id: int, token: str, timeout: float = 15.0) -> list[dict]:
     url = f"{api}/repos/{repo}/actions/runs/{run_id}/jobs?per_page=30"
-    req = urllib.request.Request(url, headers={
-        "Accept": "application/vnd.github+json",
-        "Authorization": f"Bearer {token}",
-        "X-GitHub-Api-Version": "2022-11-28",
-    })
-    with urllib.request.urlopen(req, timeout=max(1.0, timeout)) as r:
-        payload = json.load(r)
+    payload = _http_get_json(url, token, timeout=timeout, attempts=2)
     jobs = payload.get("jobs")
     if not isinstance(jobs, list):
         raise ValueError("jobs missing from GitHub API response")
@@ -775,6 +858,228 @@ def _default_git(*args: str, cwd: Path | None = None) -> bytes:
     ).stdout
 
 
+def _mg_passed_keys(jobs: list[dict]) -> set[str]:
+    """Return output keys that actually executed and succeeded in a green `merge_group` run."""
+    jobs_by_name = {
+        j["name"]: j
+        for j in jobs
+        if isinstance(j, dict) and isinstance(j.get("name"), str)
+    }
+    pion_unit = jobs_by_name.get("pion-unit")
+    if (
+        not isinstance(pion_unit, dict)
+        or pion_unit.get("status") != "completed"
+        or pion_unit.get("conclusion") != "success"
+    ):
+        return set()
+    passed: set[str] = set()
+    if _step_succeeded(pion_unit, PR_REUSE_STEP_STATION_UNIT):
+        passed.add("run_pion_station_unit")
+    if _step_succeeded(pion_unit, PR_REUSE_STEP_BASE_UNIT):
+        passed.add("run_pion_base_unit")
+    for key, job_name in PR_REUSE_JOB_KEYS:
+        job = jobs_by_name.get(job_name)
+        if (
+            isinstance(job, dict)
+            and job.get("status") == "completed"
+            and job.get("conclusion") == "success"
+        ):
+            passed.add(key)
+    return passed
+
+
+def _first_parent_ancestors(run_git, limit: int = MG_ANCESTOR_MAX_DEPTH) -> list[tuple[str, str]]:
+    """Return up to `limit` first-parent ancestors `(commit_sha, tree_sha)` behind HEAD."""
+    try:
+        raw = run_git("log", "--first-parent", "-n", str(limit + 1), "--format=%H %T", "HEAD").decode(
+            "utf-8", errors="replace",
+        )
+    except Exception:
+        return []
+    out: list[tuple[str, str]] = []
+    for line in raw.splitlines():
+        parts = line.strip().split()
+        if (
+            len(parts) == 2
+            and re.fullmatch(r"[0-9a-fA-F]{40}", parts[0])
+            and re.fullmatch(r"[0-9a-fA-F]{40}", parts[1])
+        ):
+            out.append((parts[0].lower(), parts[1].lower()))
+    return out[1:limit + 1]
+
+
+def _reuse_merge_group_runs(
+    needed: dict[str, bool],
+    *,
+    gate_tests: dict[str, set[str]],
+    workflow_text: str,
+    gate_deps: dict[str, set[str]] | None,
+    repo_root: Path,
+    api: str,
+    repo: str,
+    token: str,
+    now: float,
+    run_git,
+    preserve_cache_warm: bool,
+    orig_run_build_linux: bool,
+    fetch_mg_runs=None,
+    fetch_run_jobs=None,
+    monotonic_fn=None,
+    log,
+) -> dict[str, bool]:
+    """Skip main jobs already executed and passed on an exact or first-parent-ancestor green `merge_group` run."""
+    if not any(needed.values()):
+        return needed
+
+    mono = monotonic_fn or time.monotonic
+    deadline = mono() + PR_REUSE_BUDGET_S
+    get_mg_runs = fetch_mg_runs or _default_fetch_mg_runs
+    get_run_jobs = fetch_run_jobs or _default_fetch_run_jobs
+
+    try:
+        head_tree_id = run_git("rev-parse", "HEAD^{tree}").decode("utf-8", errors="replace").strip()
+    except Exception as e:
+        log(f"failed to resolve HEAD^{{tree}} ({type(e).__name__}: {e}); skipping merge_group reuse")
+        return needed
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", head_tree_id):
+        log(f"invalid HEAD^{{tree}} {head_tree_id!r}; skipping merge_group reuse")
+        return needed
+    head_tree_id = head_tree_id.lower()
+
+    rem = deadline - mono()
+    if rem <= 0:
+        log("merge_group reuse budget exhausted before listing runs; keeping main plan")
+        return needed
+
+    try:
+        mg_runs = get_mg_runs(api, repo, token, min(15.0, rem))
+    except Exception as e:
+        log(f"failed to list recent merge_group runs ({type(e).__name__}: {e}); skipping merge_group reuse")
+        return needed
+
+    runs_by_tree: dict[str, list[int]] = {}
+    for r in mg_runs:
+        if not isinstance(r, dict):
+            continue
+        rid = r.get("id")
+        if not isinstance(rid, int) or isinstance(rid, bool):
+            continue
+        if (
+            r.get("event") != "merge_group"
+            or r.get("status") != "completed"
+            or r.get("conclusion") != "success"
+            or r.get("run_attempt") != 1
+            or str(r.get("path") or "").split("@")[0] != MAIN_WORKFLOW_PATH
+            or (r.get("head_repository") or {}).get("full_name") != repo
+        ):
+            continue
+        age = _run_age_seconds(r, now)
+        if age is None or age > MAIN_INCREMENTAL_MAX_AGE_S:
+            continue
+        hc = r.get("head_commit")
+        tree_id = hc.get("tree_id") if isinstance(hc, dict) else None
+        if not isinstance(tree_id, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", tree_id):
+            continue
+        runs_by_tree.setdefault(tree_id.lower(), []).append(rid)
+
+    if not runs_by_tree:
+        return needed
+    for ids in runs_by_tree.values():
+        ids.sort(reverse=True)
+
+    preserve_keys = frozenset({"run_pion_station_unit", "run_build_linux"}) if preserve_cache_warm else frozenset()
+    reusable_keys = ("run_pion_station_unit", "run_pion_base_unit") + tuple(k for k, _ in PR_REUSE_JOB_KEYS)
+    updated = dict(needed)
+    jobs_cache: dict[int, set[str] | None] = {}
+    reused_exact: list[str] = []
+    reused_anc: list[str] = []
+
+    def _reusable_remaining() -> bool:
+        return any(updated[k] and k not in preserve_keys for k in reusable_keys)
+
+    def _passed_for_run(rid: int) -> set[str]:
+        if rid in jobs_cache:
+            return jobs_cache[rid] or set()
+        rem_inner = deadline - mono()
+        if rem_inner <= 0:
+            return set()
+        try:
+            jobs = get_run_jobs(api, repo, rid, token, min(10.0, rem_inner))
+            passed = _mg_passed_keys(jobs)
+            jobs_cache[rid] = passed
+            return passed
+        except Exception as e:
+            log(f"failed to fetch jobs for merge_group run {rid} ({type(e).__name__}: {e}); skipping run")
+            jobs_cache[rid] = None
+            return set()
+
+    # 1. Exact HEAD^{tree} match.
+    for rid in runs_by_tree.get(head_tree_id, ()):
+        if not _reusable_remaining():
+            break
+        if deadline - mono() <= 0:
+            log("merge_group reuse 25s budget exceeded; keeping remaining main jobs")
+            break
+        passed = _passed_for_run(rid)
+        for k in reusable_keys:
+            if updated[k] and k not in preserve_keys and k in passed:
+                updated[k] = False
+                reused_exact.append(k)
+
+    # 2. First-parent ancestors (up to 12 commits back).
+    if _reusable_remaining() and deadline - mono() > 0:
+        push_patterns = parse_workflow_push_paths(workflow_text) if workflow_text else None
+        for anc_sha, anc_tree in _first_parent_ancestors(run_git, MG_ANCESTOR_MAX_DEPTH):
+            if not _reusable_remaining():
+                break
+            if anc_tree not in runs_by_tree:
+                continue
+            if deadline - mono() <= 0:
+                log("merge_group ancestor reuse 25s budget exceeded; keeping remaining main jobs")
+                break
+            try:
+                raw_diff = run_git("diff", "--no-renames", "--name-only", "-z", anc_sha, "HEAD")
+                anc_diff = [part.decode("utf-8", errors="surrogateescape") for part in raw_diff.split(b"\0") if part]
+            except Exception as e:
+                log(f"git diff {anc_sha[:12]}..HEAD failed ({type(e).__name__}: {e}); skipping ancestor")
+                continue
+            if not anc_diff:
+                continue
+            anc_cache_warm = any(p in CACHE_WARM_PATHS for p in anc_diff)
+            anc_plan = plan(
+                anc_diff,
+                gate_tests,
+                allow_unrelated=True,
+                gate_deps=gate_deps,
+                repo_root=repo_root,
+                push_patterns=push_patterns,
+            )
+            if all(anc_plan.values()):
+                continue
+            anc_preserve = preserve_keys | (
+                frozenset({"run_pion_station_unit", "run_build_linux"}) if anc_cache_warm else frozenset()
+            )
+            for rid in runs_by_tree[anc_tree]:
+                if not _reusable_remaining() or deadline - mono() <= 0:
+                    break
+                passed = _passed_for_run(rid)
+                for k in reusable_keys:
+                    if updated[k] and k not in anc_preserve and not anc_plan[k] and k in passed:
+                        updated[k] = False
+                        reused_anc.append(f"{k}@{anc_sha[:8]}")
+
+    if orig_run_build_linux and any(updated[k] for k in ALL_GATE_KEYS):
+        updated["run_build_linux"] = True
+        reused_exact = [k for k in reused_exact if k != "run_build_linux"]
+        reused_anc = [k for k in reused_anc if not k.startswith("run_build_linux@")]
+
+    if reused_exact:
+        log(f"reused exact-tree merge_group results for {head_tree_id[:12]}: skipped {', '.join(reused_exact)}")
+    if reused_anc:
+        log(f"reused ancestor merge_group results: skipped {', '.join(reused_anc)}")
+    return _finalize(updated)
+
+
 def plan_main_incremental(
     gate_tests: dict[str, set[str]],
     *,
@@ -784,6 +1089,7 @@ def plan_main_incremental(
     env: dict[str, str] | None = None,
     now_epoch: float | None = None,
     fetch_runs=None,
+    fetch_mg_runs=None,
     fetch_pr_runs=None,
     fetch_run_jobs=None,
     monotonic_fn=None,
@@ -887,8 +1193,41 @@ def plan_main_incremental(
                 except Exception as e:
                     _log(f"git ancestor/diff against {base_sha[:12]} failed ({type(e).__name__}: {e}); failing open to all jobs")
 
+    orig_run_build_linux = bool(needed.get("run_build_linux"))
+    if diff_paths is not None:
+        mg_preserve_cache_warm = any(p in CACHE_WARM_PATHS for p in diff_paths)
+    else:
+        mg_preserve_cache_warm = True
+        try:
+            recent_ancs = _first_parent_ancestors(run_git, MG_ANCESTOR_MAX_DEPTH)
+            scan_base = recent_ancs[-1][0] if recent_ancs else "HEAD~1"
+            raw_recent_diff = run_git("diff", "--no-renames", "--name-only", "-z", scan_base, "HEAD")
+            recent_diff = [part.decode("utf-8", errors="surrogateescape") for part in raw_recent_diff.split(b"\0") if part]
+            mg_preserve_cache_warm = any(p in CACHE_WARM_PATHS for p in recent_diff)
+        except Exception:
+            mg_preserve_cache_warm = True
+
+    needed = _reuse_merge_group_runs(
+        needed,
+        gate_tests=gate_tests,
+        workflow_text=workflow_text,
+        gate_deps=gate_deps,
+        repo_root=root,
+        api=api,
+        repo=repo,
+        token=token,
+        now=now,
+        run_git=run_git,
+        preserve_cache_warm=mg_preserve_cache_warm,
+        orig_run_build_linux=orig_run_build_linux,
+        fetch_mg_runs=fetch_mg_runs,
+        fetch_run_jobs=fetch_run_jobs,
+        monotonic_fn=monotonic_fn,
+        log=_log,
+    )
+
     preserve_cache_warm = (diff_paths is None) or any(p in CACHE_WARM_PATHS for p in diff_paths)
-    return _reuse_exact_tree_pr_runs(
+    res = _reuse_exact_tree_pr_runs(
         needed,
         api=api,
         repo=repo,
@@ -901,6 +1240,9 @@ def plan_main_incremental(
         monotonic_fn=monotonic_fn,
         log=_log,
     )
+    if orig_run_build_linux and any(res[k] for k in ALL_GATE_KEYS):
+        res["run_build_linux"] = True
+    return _finalize(res)
 
 
 def read_paths_from_stream(nul: bool) -> list[str]:
@@ -913,7 +1255,14 @@ def read_paths_from_stream(nul: bool) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Plan pion-station.yml jobs from changed paths")
     ap.add_argument("--all", action="store_true", dest="force_all", help="Enable all jobs")
-    ap.add_argument("--main", action="store_true", help="Main branch mode (full coverage)")
+    ap.add_argument("--main", action="store_true", help="Main branch mode (incremental + merge_group/PR tree reuse)")
+    ap.add_argument("--pr", action="store_true", dest="pr_mode", help="Pull request fast-tiering mode")
+    ap.add_argument(
+        "--unfiltered",
+        action="store_true",
+        dest="allow_unrelated",
+        help="Allow non-empty diffs with no matching workflow rules or push paths to return all-false",
+    )
     ap.add_argument("--nul", action="store_true", help="Read NUL-delimited paths from stdin")
     ap.add_argument(
         "--workflow",
@@ -975,11 +1324,15 @@ def main(argv: list[str] | None = None) -> int:
             res = _all_true()
     else:
         paths = read_paths_from_stream(args.nul)
-        gate_deps = build_gate_import_map(gate_tests, repo_root)
-        if gate_deps is None:
-            res = _all_true()
-        else:
-            res = plan(paths, gate_tests, gate_deps=gate_deps, repo_root=repo_root)
+        push_patterns = parse_workflow_push_paths(workflow_text) if (args.allow_unrelated and workflow_text) else None
+        res = plan(
+            paths,
+            gate_tests,
+            pr_mode=args.pr_mode,
+            allow_unrelated=args.allow_unrelated,
+            repo_root=repo_root,
+            push_patterns=push_patterns,
+        )
     for k in ALL_OUTPUT_KEYS:
         print(f"{k}={'true' if res[k] else 'false'}")
     return 0
