@@ -399,10 +399,7 @@ fn handle_connect_inbound_in_db(
       Some((existing_n, _)) => {
         let mut extra_files = ""
         if !record_only {
-          let _ = t.run(
-            "INSERT OR IGNORE INTO deliveries(thread,n,session) VALUES(?1,?2,?3)",
-            [sql_db::int64_to_json(tid), sql_db::int64_to_json(existing_n), base_codec::json_str(target_key)],
-          )?
+          let _ = station_store::deliver_in_tx(t, tid, existing_n, target_key, now)?
           extra_files = complete_existing_entry_in_tx(t, tid, existing_n, quoted, quoted_text, quoted_files_json, now)?
         }
         (existing_n, extra_files)

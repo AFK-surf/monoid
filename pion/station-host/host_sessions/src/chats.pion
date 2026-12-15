@@ -8,8 +8,10 @@ import "station_store"
 import "station_sys"
 import "host_runtime"
 
-fn row_id(row : Map[String,base_codec::Json], name : String) -> Result[Int64,sql_db::SqlError] {
-  match sql_db::row_val(row,name) {
+fn row_id(row : Map[String,base_codec::Json], name : String) -> Result[Int64,sql_db::SqlError] { json_id(sql_db::row_val(row,name)) }
+
+fn json_id(v : base_codec::Json) -> Result[Int64,sql_db::SqlError] {
+  match v {
     Num(d,repr) if sql_db::double_is_i64_integer(d) => Ok(sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64()))
     _ => Err(reject("invalid row id"))
   }
