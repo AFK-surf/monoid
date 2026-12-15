@@ -345,6 +345,9 @@ pub fn ClientCore::notices_rows_changed(self : ClientCore, station : String, row
   if added.length() == 0 {
     return
   }
+  // (whatever handles them after, here or elsewhere, finds their chats in 待处理: kept as they are heard, before any
+  // pop-up is decided, so one in front or rested here too)
+  self.inbox_keep_heard(added)
   let sid = match station.index_of("/") {
     i if i >= 0 => station.slice(i + 1, station.length())
     _ => station

@@ -24,6 +24,7 @@ fn ClientCore::vault_touched(self : ClientCore, ws : String) -> Unit {
   let inbox_on = self.inbox_feature_enabled()
   self.vault.chats_touched = true
   self.vault.cache_gen += 1
+  self.inbox_sys_settle()
   if inbox_on {
     self.device_touch("workspaceMarks")
   }
@@ -61,6 +62,7 @@ fn ClientCore::vault_touched_all(self : ClientCore, generation_sent : Bool = fal
   let inbox_on = self.inbox_feature_enabled()
   self.vault.chats_touched = true
   self.vault.cache_gen += 1
+  self.inbox_sys_settle()
   if inbox_on {
     self.device_touch("workspaceMarks")
   }

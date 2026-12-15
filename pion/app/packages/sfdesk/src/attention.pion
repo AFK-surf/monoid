@@ -940,15 +940,17 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
       first.row(.Is(true), loc="src/sfdesk/attention.pion@stillfail").gap(.Is(10.0), loc="src/sfdesk/attention.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/attention.pion@stillfail") |> ignore
       let icon = fn() {
         if is_snoozed { return "clock" }
+        // (a system item keeps its own mark, waiting or handled)
+        match settings::text(v(), "source") {
+          "lock_pair" => return "devices"
+          "lock_pending" => return "shield-check"
+          "vault_ask" => return "key-2"
+          _ => ()
+        }
         match settings::text(v(), "kind") {
           "alert" => "exclamation-triangle"
           "done" => "check-circle"
-          _ => match settings::text(v(), "source") {
-            "lock_pair" => "devices"
-            "lock_pending" => "shield-check"
-            "vault_ask" => "key-2"
-            _ => if attention_is_system(i()) { "bell" } else { "bubble-alert" }
-          }
+          _ => if attention_is_system(i()) { "bell" } else { "bubble-alert" }
         }
       }
       // The paths fill different parts of their 24 pt grid. Rebuild the icon at its

@@ -1104,6 +1104,16 @@ fn ClientCore::call_inbox_dismiss(self : ClientCore, id : Int64, params : base_c
     _ => now_at
   }
   cur.dismissed.set(key, InboxDismissed::{ at, deleted: undo })
+  // (a chat let go of is not kept read either: what came in kept is gone with it)
+  if !undo && key.starts_with("chat:") {
+    self.inbox_take_out(cur, [key])
+  }
+  if !undo && inbox_handled_key(key) {
+    match self.inbox_handled_remove(ws, [key]) {
+      Ok(_) => ()
+      Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
+    }
+  }
   match self.inbox_take(ws, sub, cur, None, held=prev) {
     Ok(_) => ()
     Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
@@ -1221,6 +1231,7 @@ fn ClientCore::inbox_keep_entry(
   key : String,
   seq : Option[Int64],
   remove : Bool,
+  at~ : Option[Int64] = None,
 ) -> Result[Unit, String] {
   let prev = self.inbox_record(ws, sub)?
   let cur = inbox_state_copy(prev.state)
@@ -1233,103 +1244,15 @@ fn ClientCore::inbox_keep_entry(
     held = with_actor
     let counter = cur.kept_ctx.get(actor).unwrap_or(0L) + 1L
     cur.kept_ctx.set(actor, counter)
-    cur.kept.set(key, inbox_kept_of_dots([KeptDot::{ actor, counter, at: self.choose_now(), seq }]))
+    // (when it is listed at: the time given (its chat's last activity, a notice's), never before what was kept)
+    let given = at.unwrap_or(self.choose_now())
+    let at = match cur.kept.get(key) {
+      Some(e) if e.at > given => e.at
+      _ => given
+    }
+    cur.kept.set(key, inbox_kept_of_dots([KeptDot::{ actor, counter, at, seq }]))
   }
   self.inbox_take(ws, sub, cur, None, held=held)
-}
-
-/// Core-level auto-keep invariant when `experimental.inbox` is ON: reading an unread chat (including one currently in
-/// front) or answering/resolving a pending decision/alert keeps the chat in `inboxState.kept` as read/handled until
-/// explicitly deleted (`×`, `清除已读`, or archived). Zero cost when `inbox` is OFF or the chat is already kept.
-fn ClientCore::inbox_auto_keep_chat(
-  self : ClientCore,
-  station : String,
-  thread : Int,
-  seq~ : Option[Int64] = None,
-  only_if_marked~ : Bool = false,
-  from_attend~ : Bool = false,
-) -> Unit {
-  if !self.inbox_feature_enabled() || self.db.is_read_only() || self.db.is_closed() {
-    return
-  }
-  let ws = {
-    let from_addr = choose_scope_of(station)
-    if from_addr.length() > 0 { from_addr } else { self.membership.station_workspace(station, fallback_ws=self.workspace) }
-  }
-  if ws.length() == 0 {
-    return
-  }
-  let sub = match self.progress_who(ws) {
-    Some(s) => s
-    None => return
-  }
-  let rec = match store::get_chat_by_thread(self.db, station, thread) {
-    sql::SqlResult::Ok(Some(r)) => r
-    _ => return
-  }
-  let raw = match base_codec::json_parse(rec.json) {
-    base_codec::JsonParseResult::Ok(j) => j
-    base_codec::JsonParseResult::Err(_) => return
-  }
-  if j_bool(raw, "archived") || j_bool(raw, "muted") || views::is_led_subchat(raw) {
-    return
-  }
-  let key = if rec.id.length() > 0 {
-    "chat:" + station + "/" + rec.id
-  } else {
-    "chat:" + station + "/thread:" + thread.to_string()
-  }
-  if key.length() > INBOX_KEY_MOST {
-    return
-  }
-  // Idempotent 0-write short-circuit: already present in `kept` (live `lastActiveAt`/`what` is read from `chat` row).
-  let shown = self.inbox_state_shown(ws)
-  if shown.kept.contains(key) {
-    return
-  }
-  if only_if_marked {
-    let unread = match rec.unread {
-      Some(v) => v != 0
-      None => j_bool(raw, "unread")
-    }
-    let has_wait = views::undecided_of_row(raw).length() > 0
-    let has_state = match store::row_state(present::cj_arr(raw, "agents")) {
-      Some("block") | Some("failed") => true
-      _ => false
-    }
-    // Live-focused chat race: `thread` SSE entry may trigger `attend_check_due_read` before the `chat` row's
-    // `unread=true` arrives; check whether the newly read entry is an agent message so actively viewed replies
-    // still enter Notification Center as read/handled without polluting it on the user's own sends.
-    let live_agent_entry = if !unread && !has_wait && !has_state && from_attend {
-      match seq {
-        Some(s) if s > 0L => match store::get_entry_json(self.db, station, thread, s.to_int()) {
-          sql::SqlResult::Ok(Some(ej_str)) => match base_codec::json_parse(ej_str) {
-            base_codec::JsonParseResult::Ok(ej) =>
-            present::cj_string(ej, "kind") == Some("message") && present::cj_string(ej, "authorKind") == Some("agent")
-            base_codec::JsonParseResult::Err(_) => false
-          }
-          _ => false
-        }
-        _ => false
-      }
-    } else {
-      false
-    }
-    if !unread && !has_wait && !has_state && !live_agent_entry {
-      return
-    }
-  }
-  let eff_seq : Option[Int64] = match seq {
-    Some(s) if s >= 0L => Some(s)
-    _ => match base_codec::json_get(raw, "last") {
-      Some(last) => match inbox_count(base_codec::json_get(last, "seq"), 0L) {
-        Some(s) => Some(s)
-        None => None
-      }
-      None => None
-    }
-  }
-  let _ = self.inbox_keep_entry(ws, sub, key, eff_seq, false)
 }
 
 /// `inbox.keep { workspace, key, seq?, remove? }` (`inbox-state.ts` `keep`): a chat read in the inbox kept there read, or
@@ -1359,7 +1282,13 @@ fn ClientCore::call_inbox_keep(self : ClientCore, id : Int64, params : base_code
     Some(base_codec::Json::Bool(true)) => true
     _ => false
   }
-  match self.inbox_keep_entry(ws, sub, key, seq, remove) {
+  // (a system item handled is kept on this device alone: `cc_inbox_handled.pion`)
+  let done = if inbox_handled_key(key) {
+    if remove { self.inbox_handled_remove(ws, [key]) } else { self.inbox_handled_restore(ws, key) }
+  } else {
+    self.inbox_keep_entry(ws, sub, key, seq, remove, at=if remove { None } else { self.inbox_key_active_at(key) })
+  }
+  match done {
     Ok(_) => ()
     Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
   }
@@ -1395,16 +1324,29 @@ fn ClientCore::call_inbox_clear_read(self : ClientCore, id : Int64, params : bas
       keys.push(key)
     }
   }
-  if keys.length() > INBOX_ENTRIES_MOST {
+  // (the chats kept and the system items handled each held to their own most: neither takes the other's room)
+  let chat_keys : Array[String] = []
+  let sys_keys : Array[String] = []
+  for k in keys {
+    if inbox_handled_key(k) { sys_keys.push(k) } else { chat_keys.push(k) }
+  }
+  if chat_keys.length() > INBOX_ENTRIES_MOST || sys_keys.length() > INBOX_HANDLED_MOST {
     return self.inbox_bad_param(id, "invalid keys")
   }
-  let prev = match self.inbox_record(ws, sub) {
-    Ok(h) => h
-    Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
+  // (the chats first: what this device alone keeps goes only once they are written, so nothing is half done)
+  if chat_keys.length() > 0 {
+    let prev = match self.inbox_record(ws, sub) {
+      Ok(h) => h
+      Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
+    }
+    let cur = inbox_state_copy(prev.state)
+    self.inbox_take_out(cur, chat_keys)
+    match self.inbox_take(ws, sub, cur, None, held=prev) {
+      Ok(_) => ()
+      Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
+    }
   }
-  let cur = inbox_state_copy(prev.state)
-  self.inbox_take_out(cur, keys)
-  match self.inbox_take(ws, sub, cur, None, held=prev) {
+  match self.inbox_handled_remove(ws, sys_keys) {
     Ok(_) => ()
     Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: why }))
   }
