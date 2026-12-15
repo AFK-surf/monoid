@@ -1001,11 +1001,14 @@ fn ClientCore::profiled_overview_shown(self : ClientCore, station : String, raw 
   shown
 }
 
-fn keep_overview_fit(db : sql::Sql, station : String, value : base_codec::Json) -> sql::SqlResult[Int] {
+fn keep_overview_fit_value_in_burst(b : sql::Burst, station : String, fit : Bool) -> sql::SqlResult[Int] {
+  b.run_typed("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)",
+    params=[sql::SqlParam::Text(station), sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Int64(if fit { 1L } else { 0L })])
+}
+
+fn keep_overview_fit(b : sql::Burst, station : String, value : base_codec::Json) -> sql::SqlResult[Int] {
   let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
-  let fit = present::overview_fits(value, clock, station)
-  db.run("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)",
-    params=[base_codec::json_str(station), base_codec::json_str(store::OVERVIEW_FIT_KEY), base_codec::json_int(if fit { 1 } else { 0 })])
+  keep_overview_fit_value_in_burst(b, station, present::overview_fits(value, clock, station))
 }
 
 /// Read persisted `station_fit.readable` directly from SQLite (trigger-invalidated on any station.json write).
@@ -1407,8 +1410,7 @@ pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : Str
     let mut all_ok = true
     for pair in fits {
       let (st, fit) = pair
-      if b.run_typed("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)",
-        [sql::SqlParam::Text(st), sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Int(if fit { 1 } else { 0 })]) is sql::SqlResult::Err(_) {
+      if keep_overview_fit_value_in_burst(b, st, fit) is sql::SqlResult::Err(_) {
         all_ok = false
       }
     }
