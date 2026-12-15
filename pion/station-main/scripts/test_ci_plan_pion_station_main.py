@@ -365,13 +365,18 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         for p in ignored_ts:
             self.assertEqual(planner._input_changes([p]), {}, f"ignored file {p} must map to zero groups")
             grep_args.extend(["-e", p[:-3] if p.endswith(".ts") else p])
-        grep_args.extend(["--", *station_specs])
-        res = subprocess.run(grep_args, cwd=REPO_ROOT, capture_output=True, text=True)
-        self.assertEqual(
-            res.stdout.strip(),
-            "",
-            f"ignored shared/client file is now referenced by station/pion-station; map it instead of ignoring:\n{res.stdout}",
-        )
+        if os.environ.get("PION_STATION_SPARSE_PLAN") != "1":
+            self.assertTrue(
+                (REPO_ROOT / "station/src").is_dir(),
+                "station/src must be checked out before running git grep anti-drift check",
+            )
+            grep_args.extend(["--", *station_specs])
+            res = subprocess.run(grep_args, cwd=REPO_ROOT, capture_output=True, text=True)
+            self.assertEqual(
+                res.stdout.strip(),
+                "",
+                f"ignored shared/client file is now referenced by station/pion-station; map it instead of ignoring:\n{res.stdout}",
+            )
 
         # Ignored top-level .github/* files must have zero references in pion-station-main.yml.
         wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")

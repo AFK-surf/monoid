@@ -293,6 +293,7 @@ TS
 
 
 tests_ran=0
+plan_covers_ran=0
 # (cloud's lock is shared's, through the rules: cloud/src/lock.ts imports shared/lock.ts and shared/log-keep.ts)
 # (and the commands that uninstall: test/install-windows.test.ts holds the installer's processes to Windows', and
 # test/install.test.ts runs Unix' uninstall and move)
@@ -407,9 +408,10 @@ if part ts; then
   step "features: one registry, no dead switch or branch left" node scripts/features-check.ts
 
   # Every file cloud's api, the station and the beta apps' core are built from deploys them (scripts/plan.sh).
-  if touches '^(cloud/src/|station/src/|shared/|client/|pion/rules/js/|pion/tui/|scripts/plan)'; then
+  if touches '^(cloud/src/|shared/|client/|pion/rules/js/|pion/tui/|scripts/plan)'; then
     prep station deps station
     step "what is deployed for each file" after station node scripts/plan-covers.ts
+    plan_covers_ran=1
   fi
   # The L4ES images' scripts (station/l4es, cloud/l4es): the relay's start script, units, load wrapper and builder.
   if touches '^(cloud/l4es/|station/l4es/|scripts/l4es-image\.sh$|cloud/relay-load\.sh$)'; then
@@ -1026,6 +1028,11 @@ if [ $full = 1 ]; then
     step "typecheck: station" after station sh -c 'cd station && pnpm exec tsgo --noEmit'
     # The station's time is its Clock's (写法): the machine's only through ops/fibers.ts' wall.
     step "station: time through its clock" sh -c '! git grep -nE "Date\.now\(|new Date\(\)|setTimeout\(|setInterval\(" -- station/src ":!station/src/ops/fibers.ts"'
+  fi
+  if part station && [ "${plan_covers_ran:-0}" = 0 ] && touches '^station/src/'; then
+    prep station deps station
+    step "what is deployed for each file" after station node scripts/plan-covers.ts
+    plan_covers_ran=1
   fi
   # The station's tests (station/test): every file, or one slice of them (STILLFAIL_STATION_SHARD="<i>/<n>": the
   # files dealt by what each costs, the longest first, each onto the slice with the least: scripts/station-slice.sh). CI runs them in slices on Linux runners of their own (pipeline.yml,
