@@ -288,15 +288,17 @@ struct MdFrame {
   attrs : Option[base_codec::Json]
   children : Array[base_codec::Json]
   is_code_block : Bool
-  mut code_buf : String
+  /// A code block's words, a picture's (`alt`) and a link's as read (`plain`): built as they come, each only on its own kind of
+  /// frame, so a block of many runs of words is read in time linear in its length.
+  code_buf : Option[StringBuilder]
   is_image : Bool
   image_src : String
   image_title : String
-  mut image_alt : String
+  image_alt : Option[StringBuilder]
   is_link : Bool
   link_href : String
   link_title : String
-  mut link_plain : String
+  link_plain : Option[StringBuilder]
   mut task_checked : Option[Bool]
   table_align : Array[Option[String]]
   table_rows : Array[Array[String]]
@@ -327,15 +329,15 @@ fn md_new_frame(
     attrs: attrs,
     children: [],
     is_code_block: is_code_block,
-    code_buf: "",
+    code_buf: if is_code_block { Some(StringBuilder::new()) } else { None },
     is_image: is_image,
     image_src: image_src,
     image_title: image_title,
-    image_alt: "",
+    image_alt: if is_image { Some(StringBuilder::new()) } else { None },
     is_link: is_link,
     link_href: link_href,
     link_title: link_title,
-    link_plain: "",
+    link_plain: if is_link { Some(StringBuilder::new()) } else { None },
     task_checked: None,
     table_align: table_align,
     table_rows: [],
@@ -343,6 +345,20 @@ fn md_new_frame(
     auto_links: [],
     code_at,
     fenced,
+  }
+}
+
+fn md_sb_write(b : Option[StringBuilder], s : String) -> Unit {
+  match b {
+    Some(sb) => sb.write_string(s)
+    None => ()
+  }
+}
+
+fn md_sb_text(b : Option[StringBuilder]) -> String {
+  match b {
+    Some(sb) => sb.to_string()
+    None => ""
   }
 }
 
@@ -446,7 +462,7 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
   let mut tables_seen = 0
   // Words and the line breaks between them read as one text, as markdown.ts reads them (`inlinesOf`): its bare
   // addresses found in all of it.
-  let mut pend = ""
+  let pend = StringBuilder::new()
   let mut pend_link = false
 
   for i in 0..<events.length() {
@@ -460,8 +476,8 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
       _ => false
     }
     if !buffered && pend.length() > 0 {
-      md_push_text(prep, ms, stack, root, pend, pend_link)
-      pend = ""
+      md_push_text(prep, ms, stack, root, pend.to_string(), pend_link)
+      pend.reset()
     }
     // (a task's `[ ]` its item's first words alone, something else after it: `mdRead.ts` `task`)
     if ms.task && md_inline_event(ev) && !(ev is markdown::Event::Text(_) || ev is markdown::Event::SoftBreak || ev is markdown::Event::TaskListMarker(_)) {
@@ -602,7 +618,7 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
           match stack.pop() {
             Some(frame) => {
               let node = if frame.is_code_block {
-                let mut code_str = frame.code_buf
+                let mut code_str = md_sb_text(frame.code_buf)
                 if code_str.ends_with("\n") {
                   code_str = code_str.slice(0, code_str.length() - 1)
                 }
@@ -625,8 +641,9 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
                 md_pre_node(prep, ms, code_str, lang, first, last, frame.fenced)
               } else if frame.is_image {
                 let imf : Array[(String, base_codec::Json)] = [("src", base_codec::json_str(frame.image_src))]
-                if frame.image_alt.length() > 0 {
-                  imf.push(("alt", base_codec::json_str(frame.image_alt)))
+                let alt = md_sb_text(frame.image_alt)
+                if alt.length() > 0 {
+                  imf.push(("alt", base_codec::json_str(alt)))
                 }
                 if frame.image_title.length() > 0 {
                   imf.push(("title", base_codec::json_str(frame.image_title)))
@@ -641,7 +658,7 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
                 if !md_has_scheme(frame.link_href) || md_drive(frame.link_href) {
                   md_push_path_attrs(af, dec_href)
                 }
-                let plain_trimmed = frame.link_plain.trim()
+                let plain_trimmed = md_sb_text(frame.link_plain).trim()
                 if plain_trimmed == frame.link_href || plain_trimmed == dec_href {
                   af.push(("bare", base_codec::json_bool(true)))
                 }
@@ -713,24 +730,24 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
         if stack.length() > 0 {
           let top = stack[stack.length() - 1]
           if top.is_code_block {
-            top.code_buf = top.code_buf + md_unmark(prep, t, true)
+            md_sb_write(top.code_buf, md_unmark(prep, t, true))
           } else if md_image_at(stack) >= 0 {
             let img = stack[md_image_at(stack)]
-            img.image_alt = img.image_alt + md_unmark(prep, t, false)
+            md_sb_write(img.image_alt, md_unmark(prep, t, false))
           } else {
             if link_depth > 0 {
               let plain = md_unmark(prep, t, false)
               for si in 0..<stack.length() {
                 if stack[si].is_link {
-                  stack[si].link_plain = stack[si].link_plain + plain
+                  md_sb_write(stack[si].link_plain, plain)
                 }
               }
             }
-            pend = pend + t
+            pend.write_string(t)
             pend_link = link_depth > 0
           }
         } else {
-          pend = pend + t
+          pend.write_string(t)
           pend_link = false
         }
       }
@@ -738,12 +755,12 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
         let c = md_unmark(prep, code, true)
         if md_image_at(stack) >= 0 {
           let img = stack[md_image_at(stack)]
-          img.image_alt = img.image_alt + c
+          md_sb_write(img.image_alt, c)
         } else {
           if link_depth > 0 {
             for si in 0..<stack.length() {
               if stack[si].is_link {
-                stack[si].link_plain = stack[si].link_plain + c
+                md_sb_write(stack[si].link_plain, c)
               }
             }
           }
@@ -761,19 +778,19 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
       }
       markdown::Event::SoftBreak => {
         if stack.length() > 0 && stack[stack.length() - 1].is_code_block {
-          stack[stack.length() - 1].code_buf = stack[stack.length() - 1].code_buf + "\n"
+          md_sb_write(stack[stack.length() - 1].code_buf, "\n")
         } else if md_image_at(stack) >= 0 {
           let img = stack[md_image_at(stack)]
-          img.image_alt = img.image_alt + "\n"
+          md_sb_write(img.image_alt, "\n")
         } else {
           if link_depth > 0 {
             for si in 0..<stack.length() {
               if stack[si].is_link {
-                stack[si].link_plain = stack[si].link_plain + "\n"
+                md_sb_write(stack[si].link_plain, "\n")
               }
             }
           }
-          pend = pend + "\n"
+          pend.write_string("\n")
           pend_link = link_depth > 0
         }
       }
@@ -781,7 +798,7 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
         // (a picture's words keep it as a line's end: `plain`)
         if md_image_at(stack) >= 0 {
           let img = stack[md_image_at(stack)]
-          img.image_alt = img.image_alt + "\n"
+          md_sb_write(img.image_alt, "\n")
         } else {
           md_push_child(stack, root, base_codec::json_arr([base_codec::json_str("br")]))
         }
@@ -803,7 +820,7 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
     }
   }
   if pend.length() > 0 {
-    md_push_text(prep, ms, stack, root, pend, pend_link)
+    md_push_text(prep, ms, stack, root, pend.to_string(), pend_link)
   }
   base_codec::json_arr(root)
 }
