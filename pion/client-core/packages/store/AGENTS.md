@@ -48,7 +48,9 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
 
 - Opening a chat writes nothing before its first view is built (`open_chat`: 0 SQL writes, `md_kept` preloaded in 1
   statement, a statement count constant as the account's chats grow 5×); pending `log_use` / `md_kept` writes flush
-  after in one `Burst` transaction (`MdStore::flush_turn`). Replies read ahead are not read again on open.
+  after in one `Burst` transaction (`MdStore::flush_turn`). Replies read ahead are not read again on open. A tree
+  missed asks only the older readings `md_kept` keeps (`older_readings_present`: a skip scan of its key, known only of a
+  table seen made, read again as anyone but the store's own flush writes it), never every older reading blind.
 - A settings page opened first reads only the station parts it shows, its statements constant at 5× chat logs, but
   `cache.usage`'s pages (`cache_usage.pion`: one statement of at most `CACHE_ROWS_STEP` rows a turn). `cache.usage`
   reads trigger-kept `log_bytes` and kept files' bytes, never summing raw rows. The room counts agents' transcripts

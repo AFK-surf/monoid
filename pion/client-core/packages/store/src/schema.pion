@@ -346,7 +346,13 @@ pub fn ensure_kept(db : sql::Sql) -> sql::SqlResult[Unit] {
 }
 
 pub fn ensure_md_kept(db : sql::Sql) -> sql::SqlResult[Unit] {
-  db.exec(sql_ensure_md_kept())
+  match db.exec(sql_ensure_md_kept()) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      db.verified_tables.set("md_kept", true)
+      sql::SqlResult::Ok(())
+    }
+  }
 }
 
 pub fn ensure_moved(db : sql::Sql) -> sql::SqlResult[Unit] {

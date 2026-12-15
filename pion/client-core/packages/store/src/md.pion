@@ -203,6 +203,61 @@ pub fn older_md_keys(key : String, from : Int = 1) -> Array[String] {
   out
 }
 
+/// The reading a key is of, as `md_key` begins it (`"17."`): a key put with another is of an older reading.
+let MD_READING_DOT : String = md_reading().to_string() + "."
+
+/// The most keys `sql_md_reading_prefixes` walks: as many found, there may be more, and none is taken as absent.
+pub let MD_READINGS_MOST : Int = 64
+
+/// The reading of a key (the decimal before its first `.`, no leading zero), if it is one.
+pub fn parse_md_reading_prefix(key : String) -> Option[Int] {
+  let dot = key.index_of(".")
+  if dot <= 0 || dot > 9 {
+    return None
+  }
+  let mut v = 0
+  for i in 0..<dot {
+    let c = key.code_unit_at(i)
+    if c < 48 || c > 57 || (i == 0 && c == 48) {
+      return None
+    }
+    v = v * 10 + (c - 48)
+  }
+  Some(v)
+}
+
+/// `older_md_keys` of `key` for the older `readings` alone (newest first, as given).
+pub fn older_md_keys_for(key : String, readings : Array[Int]) -> Array[String] {
+  let out : Array[String] = []
+  let dot = key.index_of(".")
+  if dot < 0 {
+    return out
+  }
+  let suffix = key.slice(dot, key.length())
+  for r in readings {
+    out.push(r.to_string() + suffix)
+  }
+  out
+}
+
+/// `r` put among `rs` (newest first) where it is not yet, as an older drawable reading.
+fn md_reading_noted(rs : Array[Int], r : Int) -> Unit {
+  if r < md_drawable_from() || r >= md_reading() || rs.contains(r) {
+    return
+  }
+  let mut i = 0
+  while i < rs.length() && rs[i] > r {
+    i += 1
+  }
+  rs.push(r)
+  let mut j = rs.length() - 1
+  while j > i {
+    rs[j] = rs[j - 1]
+    j -= 1
+  }
+  rs[i] = r
+}
+
 // SQL statements run by MdStore (exported for test fake-DB verification).
 pub fn sql_md_one() -> String {
   "SELECT used, json FROM md_kept WHERE station = ? AND key = ?"
@@ -216,6 +271,12 @@ pub fn sql_md_many_head() -> String {
 pub let MD_MANY : Int = 200
 
 /// Which of a JSON list of keys are kept for a station, of the keys alone (`kept-cache.ts` `hasMdMany`).
+/// The first key kept for a station of each reading, a seek of the `(station, key)` index a reading (a skip scan; keys
+/// begin with their reading's digits and `'.' < '/' < '0'..'9' < ':'`), at most `MD_READINGS_MOST` keys walked.
+pub fn sql_md_reading_prefixes() -> String {
+  "WITH RECURSIVE p(k) AS (SELECT (SELECT key FROM md_kept WHERE station = ?1 AND key >= '1.' AND key < ':' ORDER BY key LIMIT 1) UNION ALL SELECT (SELECT key FROM md_kept WHERE station = ?1 AND key >= CASE WHEN instr(p.k, '.') > 1 THEN substr(p.k, 1, instr(p.k, '.') - 1) || '/' ELSE p.k || char(1) END AND key < ':' ORDER BY key LIMIT 1) FROM p WHERE p.k IS NOT NULL LIMIT 64) SELECT k FROM p WHERE k IS NOT NULL"
+}
+
 pub fn sql_md_has_many() -> String {
   "SELECT m.key FROM json_each(?) AS k CROSS JOIN md_kept AS m WHERE m.station = ? AND m.key = k.value"
 }
@@ -402,6 +463,10 @@ pub struct MdStore {
   /// Keys made by a chat's opening (`remember_key`), each taken once by the view it builds (`take_key_for`) so a
   /// message is keyed once; at most `MD_KEY_MEMO_MOST`, all let go of past it.
   key_memo : Map[String, String]
+  /// The older readings kept for this station (`older_readings_present`), newest first, as of `older_readings_gen`
+  /// (`md_kept`'s table generation): never fewer than are kept, so a key of none is never asked.
+  mut older_readings : Option[Array[Int]]
+  mut older_readings_gen : Int64
 }
 
 /// The most keys `MdStore::remember_key` holds before it lets them all go.
@@ -473,6 +538,8 @@ pub fn MdStore::new(
     later_fn: later,
     asked_later: false,
     key_memo: Map::new(),
+    older_readings: None,
+    older_readings_gen: -1L,
   }
 }
 
@@ -564,6 +631,7 @@ pub fn MdStores::flush_stations(self : MdStores, stations : Array[String], allow
   for i in 0..<pending_stores.length() {
     kept_before.push(pending_stores[i].kept_there)
   }
+  let gen_before = self.db.table_generation("md_kept")
   let burst = sql::Burst::new(self.db)
   let last_idx = pending_stores.length() - 1
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
@@ -584,7 +652,11 @@ pub fn MdStores::flush_stations(self : MdStores, stations : Array[String], allow
         pending_stores[i].kept_there = kept_before[i]
       }
     }
-    _ => ()
+    sql::SqlResult::Ok(_) => {
+      for ms in pending_stores {
+        ms.own_flush_known(gen_before)
+      }
+    }
   }
   res
 }
@@ -732,6 +804,8 @@ pub fn MdStore::clear(self : MdStore) -> Unit {
   self.uses.clear()
   self.use_order.clear()
   self.key_memo.clear()
+  self.older_readings = None
+  self.older_readings_gen = -1L
   self.budget.size = None
   self.budget.evicting = false
   self.budget.evicted.remove(self.station)
@@ -827,11 +901,29 @@ pub fn MdStore::preload(self : MdStore, keys : Array[String], older : Bool = tru
   if !older {
     return
   }
+  let mut missed = false
+  for k in rest {
+    if found.get(k).is_none() {
+      missed = true
+      break
+    }
+  }
+  if !missed {
+    return
+  }
+  let readings = self.older_readings_present()
+  match readings {
+    Some(rs) => if rs.length() == 0 { return }
+    None => ()
+  }
   let olders : Array[String] = []
   for i in 0..<rest.length() {
     let k = rest[i]
     if found.get(k).is_none() {
-      let cand = older_md_keys(k)
+      let cand = match readings {
+        Some(rs) => older_md_keys_for(k, rs)
+        None => older_md_keys(k)
+      }
       for j in 0..<cand.length() {
         let o = cand[j]
         if self.puts.get(o).is_none() && self.read.get(o).is_none() {
@@ -921,8 +1013,70 @@ pub fn MdStore::has_many(self : MdStore, keys : Array[String]) -> Map[String, Bo
   out
 }
 
+/// Which older readings this station keeps, newest first (`None`: not known, so every one may be): read by a skip scan
+/// of `md_kept`'s key (`sql_md_reading_prefixes`, two seeks where none is kept) and the keys put and not written yet,
+/// read again only as `md_kept` is written by another than this store's own puts (its table generation). Known only of
+/// a real `md_kept` whose key is `(station, key)` (`verified_tables`); a failed or cut-short scan says `None`.
+pub fn MdStore::older_readings_present(self : MdStore) -> Option[Array[Int]] {
+  let verified = match self.db.verified_tables.get("md_kept") {
+    Some(v) => v
+    None => false
+  }
+  if !verified || !self.kept_there || self.db.is_closed() {
+    return None
+  }
+  let gen = self.db.table_generation("md_kept")
+  match self.older_readings {
+    Some(rs) => if self.older_readings_gen == gen { return Some(rs) }
+    None => ()
+  }
+  let out : Array[Int] = []
+  let mut walked = 0
+  match self.db.query_each(sql_md_reading_prefixes(), [sql::SqlParam::Text(self.station)], fn(r : sql::SqlRow) -> Bool {
+    walked += 1
+    match parse_md_reading_prefix(r.col_text(0)) {
+      Some(v) => md_reading_noted(out, v)
+      None => ()
+    }
+    true
+  }) {
+    sql::SqlResult::Err(_) => return None
+    sql::SqlResult::Ok(_) => ()
+  }
+  if walked >= MD_READINGS_MOST {
+    return None
+  }
+  for k in self.put_order {
+    if self.puts.get(k).is_some() && !k.starts_with(MD_READING_DOT) {
+      match parse_md_reading_prefix(k) {
+        Some(v) => md_reading_noted(out, v)
+        None => ()
+      }
+    }
+  }
+  self.older_readings = Some(out)
+  self.older_readings_gen = gen
+  Some(out)
+}
+
+/// What this store's own flush wrote leaves the older readings known (`older_readings_present`): its puts were noted
+/// as they were put, and what it let go of leaves none unknown.
+fn MdStore::own_flush_known(self : MdStore, gen_before : Int64) -> Unit {
+  if self.older_readings.is_some() && self.older_readings_gen == gen_before {
+    self.older_readings_gen = self.db.table_generation("md_kept")
+  }
+}
+
 pub fn MdStore::older_kept(self : MdStore, key : String) -> Option[String] {
-  let cand = older_md_keys(key)
+  let cand = match self.older_readings_present() {
+    Some(rs) => {
+      if rs.length() == 0 {
+        return None
+      }
+      older_md_keys_for(key, rs)
+    }
+    None => older_md_keys(key)
+  }
   self.preload(cand, older=false)
   for i in 0..<cand.length() {
     let o = cand[i]
@@ -972,6 +1126,15 @@ pub fn MdStore::put_prepared(
     self.put_order.push(key)
   }
   self.puts.set(key, MdPut::{ of_: of_, key: key, json: json, at: at, replaces: replaces })
+  match self.older_readings {
+    Some(rs) => if !key.starts_with(MD_READING_DOT) {
+      match parse_md_reading_prefix(key) {
+        Some(v) => md_reading_noted(rs, v)
+        None => ()
+      }
+    }
+    None => ()
+  }
   self.touches.remove(key)
   match replaces {
     Some(r) => {
@@ -1309,6 +1472,7 @@ pub fn MdStore::flush_turn(self : MdStore, burst : Option[sql::Burst] = None, al
     return sql::SqlResult::Ok(false)
   }
   let kept_before = self.kept_there
+  let gen_before = self.db.table_generation("md_kept")
   let b_inst = match burst {
     Some(b) => b
     None => sql::Burst::new(self.db)
@@ -1322,7 +1486,7 @@ pub fn MdStore::flush_turn(self : MdStore, burst : Option[sql::Burst] = None, al
       self.budget.size = None
       self.budget.evicting = false
     }
-    _ => ()
+    sql::SqlResult::Ok(_) => self.own_flush_known(gen_before)
   }
   res
 }
