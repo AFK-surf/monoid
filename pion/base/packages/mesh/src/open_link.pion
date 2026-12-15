@@ -362,7 +362,7 @@ fn Mesh::open_in_k(
               let onto_overshoot = (onto_max_ms + 3000).to_int64()
               let frozen = stages.onto > onto_max_ms + 3000 ||
               (self.clock.now_ms)() - onto_started_wall > onto_overshoot
-              rk(effect::Exit::Failed(opening_timeout_err(false, frozen=frozen)))
+              rk(effect::Exit::Failed(opening_timeout_err(false, frozen=frozen, onto=true)))
               return
             }
             let sleep_started_wall = (self.clock.now_ms)()
