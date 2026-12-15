@@ -217,7 +217,7 @@ fn is_cause_code(cause : String) -> Bool {
 /// What a failed opening's `mesh.connect` span says as `cause`: where an opening timed out
 /// (`opening_timeout_cause`), a cause that is a code (a leaf admission's), a peer's refusal, the key of the mesh's own
 /// words, else whatever cause it carries (free text a tracer may drop); None where it carries none.
-fn connect_cause_of(e : effect::EffectError) -> Option[String] {
+pub fn connect_cause_of(e : effect::EffectError) -> Option[String] {
   match opening_timeout_cause(e) {
     Some(c) => return Some(c)
     None => ()

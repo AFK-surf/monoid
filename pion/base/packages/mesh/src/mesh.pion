@@ -867,7 +867,8 @@ fn Mesh::dialled(
           if !frozen_or_woken {
             self.note_dial(place, true)
           }
-          let err = failed("no_answer")
+          // (said as `no_answer`, keeping the stage it timed out in as its cause for whoever waited on it)
+          let err = timed_out_said(eff)
           opening.result = Some(Opened::Failed(err, true))
           let _ = opening.done.fail(err)
         }
