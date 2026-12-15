@@ -162,8 +162,14 @@ fn Budgets::fresh(self : Budgets,places : Array[String] = ["maple"]) -> Result[B
   self.dbs.push(d)
   Ok(d)
 }
-fn BudgetDb::exec(self : BudgetDb,q : String) -> Result[Unit,String] { self.dirty = true; self.gs.exec(q) }
+// Raw fixture writes bypass Sql. Settle any batch that wire left open on the same connection.
+fn BudgetDb::exec(self : BudgetDb,q : String) -> Result[Unit,String] {
+  if !self.db.is_closed() && self.db.has_soon_open() { let _ = self.db.flush_soon() }
+  self.dirty = true
+  self.gs.exec(q)
+}
 fn BudgetDb::put(self : BudgetDb,q : String,p : Array[base_codec::Json]) -> Result[Unit,String] {
+  if !self.db.is_closed() && self.db.has_soon_open() { let _ = self.db.flush_soon() }
   self.dirty = true
   let _ = self.gs.run(q,p)?
   Ok(())

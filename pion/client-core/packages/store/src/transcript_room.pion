@@ -676,10 +676,23 @@ pub fn transcript_evict_chunk_step(db : sql::Sql, b : Option[sql::Budget], st : 
   maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] { transcript_evict_chunk_in(d, st, key, limit=limit) }), fn(more : Bool) -> Bool { more })
 }
 
+let SQL_TRANSCRIPT_NOTE_OPENED : String = "INSERT INTO log_use (kind, station, id, opened, evicted) VALUES (?, ?, ?, ?, 0) ON CONFLICT (kind, station, id) DO UPDATE SET opened = excluded.opened, evicted = 0"
+
+/// Record the last showing in the caller's burst, keeping the transcript again.
+pub fn transcript_note_opened_in_burst(b : sql::Burst, st : String, key : String, at : Int64) -> sql::SqlResult[Unit] {
+  match b.run_typed(
+    SQL_TRANSCRIPT_NOTE_OPENED,
+    params=[sql::SqlParam::Text("transcript"), sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Int64(at)],
+  ) {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
 /// `noteOpened` of a transcript: when it was last shown here, kept (its items no longer let go).
 pub fn transcript_note_opened(db : sql::Sql, st : String, key : String, at : Int64) -> Unit {
   let _ = db.run_typed(
-    "INSERT INTO log_use (kind, station, id, opened, evicted) VALUES (?, ?, ?, ?, 0) ON CONFLICT (kind, station, id) DO UPDATE SET opened = excluded.opened, evicted = 0",
+    SQL_TRANSCRIPT_NOTE_OPENED,
     params=[sql::SqlParam::Text("transcript"), sql::SqlParam::Text(st), sql::SqlParam::Text(key), sql::SqlParam::Int64(at)])
 }
 
