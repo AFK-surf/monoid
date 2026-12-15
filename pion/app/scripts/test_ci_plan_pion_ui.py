@@ -1168,6 +1168,29 @@ class WebBuildGroupTest(unittest.TestCase):
             self.assertTrue(plan_paths([p], main=True)["web_build"], p)
             self.assertFalse(plan_paths([p], event="pull_request")["web_build"], p)
 
+    def test_a_path_the_web_never_links_never_clears_one_it_does(self) -> None:
+        # (a group only ever turns on inside the loop, whatever order git lists the paths in: an excluded package of the
+        # core after one the bundle links must leave web_build on)
+        import ci_plan_pion_ui as m
+        for ex in m.WEB_BUILD_CORE_EXCLUDED:
+            for linked in ("pion/client-core/packages/core_runtime/src/lib.pion", "pion/app/web/app.js",
+                           "pion/client-core/packages/sync/src/foo.pion"):
+                for paths in ([linked, ex + "src/lib.pion"], [ex + "src/lib.pion", linked]):
+                    self.assertTrue(plan_paths(paths, event="merge_group")["web_build"], paths)
+                    self.assertTrue(plan_paths(paths, main=True)["web_build"], paths)
+                    self.assertTrue(plan_main(paths, self.sparse, {k: None for k in ALL_KEYS})[0]["web_build"], paths)
+                    if linked.startswith("pion/app/web/"):
+                        self.assertTrue(plan_paths(paths, event="pull_request")["web_build"], paths)
+        # (and every group stays on once on: each path after one that sets it sets nothing off)
+        for first in ("pion/client-core/packages/core_runtime/src/lib.pion", "pion/app/web/app.js",
+                      "pion/ui/packages/sf/src/button.pion", "pion/station/packages/sqlite_ffi/native/station_sqlite.c"):
+            want = plan_paths([first], event="merge_group")
+            for second in [ex + "src/lib.pion" for ex in m.WEB_BUILD_CORE_EXCLUDED] + [
+                "pion/client-core/packages/sync/src/foo_test.pion", "cloud/src/x.ts", "pion/app/scripts/gen-carried.mjs",
+            ]:
+                got = plan_paths([first, second], event="merge_group")
+                self.assertTrue(all(got[k] for k in ALL_KEYS if want[k]), (first, second))
+
     def test_what_the_bundle_never_reads_never_runs_web_build(self) -> None:
         for p in (
             "pion/client-core/packages/sync/src/foo_test.pion",

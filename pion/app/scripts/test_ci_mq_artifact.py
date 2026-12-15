@@ -461,6 +461,19 @@ class TestFetchArtifact(unittest.TestCase):
             )
             self.assertEqual(got, [(COMMIT_0, TREE_A)], p)
 
+        # A commit changing both a linked source of the core and one the web never links stops the scan, in either order.
+        for paths in (
+            ["pion/client-core/packages/core_runtime/src/lib.pion", "pion/client-core/packages/sql_native/src/lib.pion"],
+            ["pion/client-core/packages/sync/src/foo.pion", "pion/client-core/packages/core_runtime_direct/src/lib.pion"],
+            ["pion/app/web/app.js", "pion/client-core/packages/sql_native/src/lib.pion"],
+        ):
+            for ordered in (paths, paths[::-1]):
+                got = ci_mq_artifact.eligible_ancestors(
+                    kind="web", max_depth=4, workflow_path=WORKFLOW_FILE, log=logs.append,
+                    commits_fn=lambda n: three, diff_fn=lambda base, head, o=ordered: list(o),
+                )
+                self.assertEqual(got, [(COMMIT_0, TREE_A)], ordered)
+
         # Unmapped path inside pion-ui.yml's sparse checkout must stop ancestor scan immediately.
         cands_unmapped = ci_mq_artifact.eligible_ancestors(
             kind="win-x64",

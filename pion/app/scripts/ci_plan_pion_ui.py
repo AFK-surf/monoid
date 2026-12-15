@@ -618,7 +618,8 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             out["ui_check"] = True
             out["host"] = True
             out["host_win"] = True
-            out["web_build"] = not p.startswith(WEB_BUILD_CORE_EXCLUDED)
+            if not p.startswith(WEB_BUILD_CORE_EXCLUDED):
+                out["web_build"] = True
             out["client_core_test"] = True
             out["client_core_contract"] = True
             if p.startswith(RULES_SCHED_SHARED_PREFIXES):
