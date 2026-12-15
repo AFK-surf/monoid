@@ -110,7 +110,8 @@ fn finish_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, key : 
   }
   match (w_opt, comma_bridge) {
     (Some(w), Some(cb)) if data != "" => {
-      comma_stands_at(w, s_opt, cb, data, db, key, about_tid, decl, text_column(row, "need"))
+      let stop_tok = match owner { Some(o) => o.cmft.station_stop; None => host_runtime::CancelToken::new() }
+      comma_stands_at(w, s_opt, cb, data, db, key, about_tid, decl, text_column(row, "need"), stop=stop_tok)
       slack_stands_at_on_finish(w, data, db, key, about_tid, decl, text_column(row, "need"), slack_live)
     }
     _ => ()

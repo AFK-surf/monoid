@@ -630,8 +630,8 @@ spawn	host_sessions/src/cmft_mcp.pion	CmftMcpConn::handshake	s.pump_stream,chang
 spawn	host_sessions/src/codex.pion	start_codex	pending:Map::new,turns:Map::new	resource	1
 spawn	host_sessions/src/codex_runner.pion	follow_codex_host	pending:Map::new,turns:Map::new	resource	1
 spawn	host_sessions/src/comma_files.pion	read_archived_member_async	clock_now_ms,Err	short	1
-spawn	host_sessions/src/comma_live.pion	comma_stands_at	reply_ch.recv,Some	short	1
-spawn	host_sessions/src/comma_relay.pion	Remoting::comma_task_back	req.answer,reply.recv	short	1
+spawn	host_sessions/src/comma_live.pion	comma_stands_at	comma_recv_reply,Ok	short	1
+spawn	host_sessions/src/comma_relay.pion	Remoting::comma_task_back	req.answer,comma_recv_reply	short	1
 spawn	host_sessions/src/comma_relay.pion	run_comma_relayed	comma_relayed_cmd	short	1
 spawn	host_sessions/src/connect_claims.pion	MoveHandle::fence_with_clock	self.exchange_directory_with_clock,done.send	short	1
 spawn	host_sessions/src/connect_claims.pion	MoveHandle::takeover	base_codec::json_parse,Ok	short	1

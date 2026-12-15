@@ -20,6 +20,45 @@ fn is_remote_thread_connect(data : String, session : String, to_thread : String)
   cid != "" && remote_connect_of(data, cid).is_some()
 }
 
+fn remote_connect_download_bytes_with(
+  data : String,
+  here : String,
+  connect_id : String,
+  eff_ws : String,
+  fid : String,
+  fname : String,
+  url : String,
+  hub_dl : (String, String, base_codec::Json) -> Result[Bytes, String],
+  peer_dl : (String, String, base_codec::Json) -> Result[Bytes, String],
+) -> Option[Result[Bytes, String]] {
+  let (station, d) = match remote_connect_of(data, connect_id) {
+    Some(pair) => pair
+    None => return None
+  }
+  let route_ws = field(d, "workspace")
+  if route_ws == "" || eff_ws == "" || route_ws != eff_ws {
+    return Some(Err("remote connect workspace mismatch"))
+  }
+  let fref = base_codec::json_obj([
+    ("id", base_codec::json_str(fid)),
+    ("name", base_codec::json_str(fname)),
+    ("url", base_codec::json_str(url)),
+  ])
+  if station == station_mesh::HUB_PEER {
+    return Some(hub_dl(route_ws, remote_hub_wire_id(data, connect_id), base_codec::json_arr([fref])))
+  }
+  let (id, origin) = connect_known_of(connect_id, here)
+  let rq = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.call")),
+    ("workspace", base_codec::json_str(route_ws)),
+    ("connect", base_codec::json_obj([("id", base_codec::json_str(id)), ("origin", base_codec::json_str(origin))])),
+    ("op", base_codec::json_str("download")),
+    ("args", base_codec::json_arr([fref])),
+    ("whole", base_codec::json_bool(true)),
+  ])
+  Some(peer_dl(route_ws, station, rq))
+}
+
 fn finish_remote_dl_flight(flight_key : String, res : Result[String, String]) -> Unit {
   if flight_key == "" { return }
   let m = REMOTE_DL_FLIGHTS.lock()
@@ -161,40 +200,40 @@ fn remote_or_local_download_inbound_files(
             bs.length().to_int64()
           }
           None => {
-            let dl_bytes : Result[Bytes, String] = match remote_connect_of(data, connect_id) {
-              Some((station, d)) => {
-                let route_ws = field(d, "workspace")
-                if route_ws == "" || eff_ws == "" || route_ws != eff_ws {
-                  Err("remote connect workspace mismatch")
-                } else {
-                  match plane {
-                    None => Err("station mesh unavailable")
-                    Some(p) => {
-                      let (id, origin) = connect_known_of(connect_id, here)
-                      let fref = base_codec::json_obj([
-                        ("id", base_codec::json_str(fid)),
-                        ("name", base_codec::json_str(fname)),
-                        ("url", base_codec::json_str(url)),
-                      ])
-                      let rq = base_codec::json_obj([
-                        ("method", base_codec::json_str("connect.call")),
-                        ("workspace", base_codec::json_str(route_ws)),
-                        ("connect", base_codec::json_obj([("id", base_codec::json_str(id)), ("origin", base_codec::json_str(origin))])),
-                        ("op", base_codec::json_str("download")),
-                        ("args", base_codec::json_arr([fref])),
-                        ("whole", base_codec::json_bool(true)),
-                      ])
-                      match p.ask_cancel(stop, Some(route_ws), station, rq, None) {
-                        Ok(ans) => match ans.raw {
-                          Some(s) => Ok(s.to_bytes())
-                          None => Err("remote connect download returned no bytes")
-                        }
-                        Err(e) => Err(e)
-                      }
+            let dl_bytes : Result[Bytes, String] = match remote_connect_download_bytes_with(
+              data,
+              here,
+              connect_id,
+              eff_ws,
+              fid,
+              fname,
+              url,
+              fn(route_ws : String, wire_id : String, args : base_codec::Json) -> Result[Bytes, String] {
+                match plane {
+                  None => Err("station mesh unavailable")
+                  Some(p) => match p.connector_stream(stop, route_ws, wire_id, "download", args, None) {
+                    Ok(ans) => match ans.raw {
+                      Some(s) => Ok(s.to_bytes())
+                      None => Err("remote connect download returned no bytes")
                     }
+                    Err(e) => Err(e)
                   }
                 }
-              }
+              },
+              fn(route_ws : String, station : String, rq : base_codec::Json) -> Result[Bytes, String] {
+                match plane {
+                  None => Err("station mesh unavailable")
+                  Some(p) => match p.ask_cancel(stop, Some(route_ws), station, rq, None) {
+                    Ok(ans) => match ans.raw {
+                      Some(s) => Ok(s.to_bytes())
+                      None => Err("remote connect download returned no bytes")
+                    }
+                    Err(e) => Err(e)
+                  }
+                }
+              },
+            ) {
+              Some(res) => res
               None => {
                 if surface.starts_with("telegram:") {
                   telegram_download_file(w, data, connect_id, fname, url, stop)

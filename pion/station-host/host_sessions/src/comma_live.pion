@@ -695,10 +695,12 @@ fn handle_comma_rpc(
   owner : TurnOwner,
   remoting : Remoting,
   rpc : host_connects::CommaInboundRpc,
+  rpc_pool : Option[WaitPool] = None,
 ) -> Unit {
+  let inbound_pool = match rpc_pool { Some(p) => Some(p); None => owner.cmft.pool }
   match rpc.kind {
     RouterRead(cws, tref, after, limit) => {
-      handle_comma_router_read(w, db, data, Some(remoting), owner.cmft.pool, rpc.connect_id, cws, tref, after, limit, rpc.reply)
+      handle_comma_router_read(w, db, data, Some(remoting), inbound_pool, rpc.connect_id, cws, tref, after, limit, rpc.reply)
       return
     }
     RouterReadFile(cws, tref, seq, file_name, offset) => {
@@ -716,7 +718,7 @@ fn handle_comma_rpc(
     Capabilities(_cid, cws, owner_email) => {
       let index_kept = owner.comma_bridge.index_kept.load() > 0
       let owner_active = owner_active_for(owner, owner_email)
-      match owner.cmft.pool {
+      match inbound_pool {
         Some(p) => {
           if !p.submit(Job::CommaCapabilities(CommaCapabilitiesJob::{
             data: data,
@@ -764,6 +766,28 @@ fn handle_comma_rpc(
   let _ = rpc.reply.send(res)
 }
 
+fn comma_recv_reply[T](
+  reply_ch : Channel[Result[T, String]],
+  stop : host_runtime::CancelToken,
+  timeout_ms : Int64,
+  closed_err : String,
+  timeout_err : String,
+) -> Result[T, String] {
+  let deadline = clock_monotonic_us() / 1000L + timeout_ms
+  while true {
+    if host_runtime::cancelled(stop) { return Err("station stopping") }
+    let left = deadline - clock_monotonic_us() / 1000L
+    if left <= 0L { return Err(timeout_err) }
+    let step = if left < 200L { left } else { 200L }
+    match reply_ch.recv_timeout(step) {
+      Ok(Some(r)) => return r
+      Ok(None) => return Err(closed_err)
+      Err(_) => ()
+    }
+  }
+  Err(timeout_err)
+}
+
 fn comma_post_message(
   w : World,
   bridge : host_connects::CommaBridge,
@@ -775,6 +799,7 @@ fn comma_post_message(
   text : String,
   card_opt : Option[base_codec::Json],
   files : Array[String],
+  stop : host_runtime::CancelToken = host_runtime::CancelToken::new(),
 ) -> Result[String, String] {
   let home_ws = home_workspace(w, data).unwrap_or("")
   let store = host_connects::CommaTasksStore::load_strict(w, data + "/comma-tasks.json")?
@@ -829,11 +854,8 @@ fn comma_post_message(
     reply_ch,
   )
   bridge.send_outbound(connect_id, move cmd)?
-  let raw = match reply_ch.recv() {
-    Some(Ok(v)) => v
-    Some(Err(e)) => return Err(e)
-    None => return Err("comma worker stopped while posting")
-  }
+  let timeout_ms = if files.length() > 0 { 1805000L } else { 35000L }
+  let raw = comma_recv_reply(reply_ch, stop, timeout_ms, "comma worker stopped while posting", "comma post timed out")?
   match base_codec::json_parse(raw) {
     Ok(j) => match base_codec::json_get(j, "seq") {
       Some(Num(d, _)) if d >= 0.0 && d.to_int64().to_double() == d => Ok(host_connects::comma_seq_ts(d.to_int64()))
@@ -853,6 +875,7 @@ fn comma_stands_at(
   about_thread_opt : Option[Int64],
   declared : String,
   need_text : String,
+  stop : host_runtime::CancelToken = host_runtime::CancelToken::new(),
 ) -> Unit {
   let comma_decl = match declared {
     "final" | "all_done" => "all_done"
@@ -917,10 +940,9 @@ fn comma_stands_at(
       Some(s) => {
         let label = connect_id + "/" + tts
         spawn(s, fn() -> Unit {
-          match reply_ch.recv() {
-            Some(Ok(_)) => ()
-            Some(Err(e)) => io_eprintln(w, "comma standsAt remote rejected (" + label + "): " + e)
-            None => io_eprintln(w, "comma standsAt worker closed (" + label + ")")
+          match comma_recv_reply(reply_ch, stop, 35000L, "comma worker closed", "comma standsAt timed out") {
+            Ok(_) => ()
+            Err(e) => io_eprintln(w, "comma standsAt remote rejected (" + label + "): " + e)
           }
         })
       }
