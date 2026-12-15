@@ -629,15 +629,21 @@ fn exclusive_paths(
   let mut after = ""
   while true {
     if let Some(t) = stop { if host_runtime::cancelled(t) { return false } }
-    let rows = match db.all("SELECT key,workspace,cwd FROM sessions WHERE key>?1 AND key<>?2 ORDER BY key LIMIT 256",[base_codec::json_str(after),base_codec::json_str(key)]) { Ok(rs) => rs; _ => return false }
-    for r in rows {
-      if let Some(room) = archive_room {
-        if archive_conflict(text_column(r,"workspace"), room, missing_workspace=true) ||
-        archive_conflict(text_column(r,"cwd"), room) { return false }
-      } else if same_room(text_column(r,"workspace"),ws) || same_room(text_column(r,"cwd"),ws) { return false }
-      after = text_column(r,"key")
-    }
-    if rows.length() < 256 { break }
+    let mut page_rows = 0
+    let mut conflict = false
+    let paged = db.each_row("SELECT key,workspace,cwd FROM sessions WHERE key>?1 AND key<>?2 ORDER BY key LIMIT 256",[base_codec::json_str(after),base_codec::json_str(key)],fn(cur : sql_db::RowCursor) -> Unit {
+      page_rows = page_rows + 1
+      if !conflict {
+        let workspace = cur.str(1)
+        let cwd = cur.str(2)
+        if let Some(room) = archive_room {
+          if archive_conflict(workspace, room, missing_workspace=true) || archive_conflict(cwd, room) { conflict = true }
+        } else if same_room(workspace,ws) || same_room(cwd,ws) { conflict = true }
+      }
+      after = cur.str(0)
+    })
+    if paged is Err(_) || conflict { return false }
+    if page_rows < 256 { break }
   }
   true
 }
