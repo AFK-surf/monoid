@@ -878,6 +878,13 @@ pub fn parse_link_target_syntax(url : String, cloud_origin : String) -> base_cod
       ("token", base_codec::json_str(u.fragment)),
     ])
   }
+  if s.length() == 4 && s[0] == "w" && s[2] == "s" {
+    return base_codec::json_obj([
+      ("opens", base_codec::json_str("station")),
+      ("workspace", base_codec::json_str(s[1])),
+      ("station", base_codec::json_str(s[3])),
+    ])
+  }
   if s.length() == 6 && s[0] == "w" && s[2] == "s" && s[4] == "chats" {
     let fs : Array[(String, base_codec::Json)] = [
       ("opens", base_codec::json_str("chat")),

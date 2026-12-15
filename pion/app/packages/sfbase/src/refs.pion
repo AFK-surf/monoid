@@ -810,6 +810,16 @@ pub fn refs_closed(key : String, start : Int) -> Bool {
 ///|
 /// Inserts a picked chat from the `@` menu immediately as an atomic span using local `words::ref_link` (0 `chat.ref` RPCs).
 pub fn refs_pick_now(_src : Source, key : String, input : ui::Field, start : Int, _into : String, station : String, id : String, title : String, _failed : (String) -> Unit) -> Unit {
+  refs_insert(key, input, start, title, words::ref_link(link_origin(), station, id))
+}
+
+///|
+/// Inserts the station as a link. Only a separate move action can transfer a chat.
+pub fn refs_pick_station(key : String, input : ui::Field, start : Int, station : Station) -> Unit {
+  refs_insert(key, input, start, station.name, words::station_ref_link(link_origin(), station.address))
+}
+
+fn refs_insert(key : String, input : ui::Field, start : Int, title : String, link : String) -> Unit {
   let f = ref_field(key)
   f.input = Some(input)
   let caret = input.selection().1
@@ -820,7 +830,6 @@ pub fn refs_pick_now(_src : Source, key : String, input : ui::Field, start : Int
   f.closed.set(start)
   f.at.set(Option::None)
   let shown_title = words::ref_title(sf::language(), title)
-  let link = words::ref_link(link_origin(), station, id)
   let display = "@" + shown_title
   let insert = display + " "
   let span = refs_alloc_span(f, 0, utf16::len(display), link)

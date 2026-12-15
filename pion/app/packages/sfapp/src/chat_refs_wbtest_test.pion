@@ -28,7 +28,7 @@ test "a finger scrolls the @ menu while the composer and its keyboard keep focus
     }
   })
   t.tap_text("发消息")
-  t.type_text("@")
+  t.type_text("@候选")
   // (the keyboard up and the menu popped in whole before the finger: the rows it scrolls at rest under it)
   t.run_for(ui::move_most_ms)
   let (x, y, w, h) = t.get(.Option, label="候选对话 2").rect
@@ -164,7 +164,7 @@ test "`@` with nothing found says so; another workspace's chat says whose" {
   let t = fake_core(calls)
   t.tap_text("发消息")
   t.type_text("@没有这个")
-  if !(t.find("没有标题匹配的对话") is Some(_)) { panic("assertion failed at chat_refs_wbtest.mbt:115: expected true") }
+  if !(t.find("没有匹配的对话或 Station") is Some(_)) { panic("assertion failed at chat_refs_wbtest.mbt:115: expected true") }
   for _ in 0..<4 {
     t.backspace()
   }
@@ -656,7 +656,7 @@ test "`@` on a narrow phone, a long station's name beside a long title: the titl
     t.run_for(ui::move_most_ms)
     t.tap_text("发消息")
     let before = collections::arr_map(t.audit(), aw_plain)
-    t.type_text("@")
+    t.type_text("@的")
     t.run_for(ui::move_most_ms)
     let long = "首页的列表改成按天分组之后再把深色模式的截图全部换掉"
     let (tx, ty, tw, th) = ref_drawn(t, long, long)
@@ -757,4 +757,117 @@ test "`@` just wide enough for one line, a title longer than its row and a stati
     let added = collections::arr_filter(t.audit(), fn(f) { !before.contains(aw_plain(f)) })
     if !(added == []) { panic("\{at}: layout audit added faults with the @ menu open: " + added.join(" | ")) }
   }
+}
+
+///|
+fn station_ref_tester(calls : Array[Made], why : String, owner~ : Bool = true) -> ui::Tester {
+  fake_core(calls, over=fn(name, topic) {
+    match name {
+      "chatRow" if owner => {
+        let chat = sffixture::row("c1", "整理发布清单", "ws1/st1", "", collections::ordered_map_from_array([("mayMove", codec::Json::True)]))
+        sfbase::Topic::{ ..topic, value: Some(chat) }
+      }
+      "stationMove" => {
+        let target = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("st2")), ("name", codec::Json::String("Maple")), ("why", codec::Json::String(why))]))
+        sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(collections::ordered_map_from_array([("targets", codec::Json::Array([target]))]))) }
+      }
+      _ => topic
+    }
+  })
+}
+
+///|
+test "station mention by name inserts an atomic link without moving the chat" {
+  let calls : Array[Made] = []
+  let t = station_ref_tester(calls, "")
+  t.tap_text("发消息")
+  t.type_text("移交给 @map")
+  t.run_for(ui::move_most_ms)
+  if t.find("迁移到此设备") is None { panic("missing move action") }
+  t.key(ui::key_code_enter)
+  t.draw()
+  if t.ime().1 != "移交给 @Maple " { panic("unexpected station mention " + t.ime().1) }
+  if !named(calls, "move.start").is_empty() || !named(calls, "chat.send").is_empty() { panic("Enter must only insert") }
+  tap_send(t)
+  let text = settings::text(Some(named(calls, "chat.send")[0].params), "text")
+  if !text.contains("[Maple](") || !text.contains("/w/ws1/s/st2)") { panic("missing station link in " + text) }
+}
+
+///|
+test "station mention offers a separate move action for an eligible target" {
+  let calls : Array[Made] = []
+  let t = station_ref_tester(calls, "")
+  t.tap_text("发消息")
+  t.type_text("@")
+  t.run_for(ui::move_most_ms)
+  if t.find("当前设备") is None || t.find("Maple") is None { panic("expected current and target stations") }
+  t.tap_text("迁移到此设备")
+  t.draw()
+  let moves = named(calls, "move.start")
+  if moves.length() != 1 || !named(calls, "chat.send").is_empty() { panic("expected exactly one move") }
+  let p = Some(moves[0].params)
+  if settings::text(p, "station") != "ws1/st1" || settings::text(p, "to") != "st2" || settings::text(p, "module") != "chats" || settings::text(p, "item") != "s-c1" || !settings::flag(p, "withNeeds") { panic("wrong chat or target") }
+}
+
+///|
+test "station mention remains available without move permission or when the target is blocked" {
+  for owner in [true, false] {
+    let calls : Array[Made] = []
+    let t = station_ref_tester(calls, "设备离线", owner~)
+    t.tap_text("发消息")
+    t.type_text("@")
+    t.run_for(ui::move_most_ms)
+    if t.find("迁移到此设备") is Some(_) || t.find("设备离线").is_some() != owner { panic("incorrect eligibility") }
+    t.tap_text("Maple")
+    t.draw()
+    if t.ime().1 != "@Maple " || !named(calls, "move.start").is_empty() { panic("station selection should only insert") }
+    t.backspace()
+    t.backspace()
+    if t.ime().1 != "" { panic("backspace must remove the whole station") }
+  }
+}
+
+///|
+test "station mention completes directly from bare @ alongside recent chats" {
+  let calls : Array[Made] = []
+  let t = station_ref_tester(calls, "")
+  t.tap_text("发消息")
+  t.type_text("@")
+  t.run_for(ui::move_most_ms)
+  if t.find("引用对话") is None || t.find("Station") is None || t.find("迁移到此设备") is None { panic("missing stations on bare @") }
+  let (_, chat_y, _, _) = t.get(.Option, label="登录页在 Safari 上没反应").rect
+  let (x, y, w, h) = t.get(.Option, label="Maple").rect
+  if chat_y <= y { panic("expected separate station and chat sections") }
+  t.tap(x + w / 3.0, y + h / 2.0)
+  t.draw()
+  if t.ime().1 != "@Maple " || !named(calls, "move.start").is_empty() { panic("expected a station mention from bare @") }
+}
+
+///|
+test "station mention headings do not take keyboard selection on bare @" {
+  let calls : Array[Made] = []
+  let t = station_ref_tester(calls, "")
+  t.tap_text("发消息")
+  t.type_text("@")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_up)
+  t.key(ui::key_code_enter)
+  t.draw()
+  if t.ime().1 != "@Maple " || !named(calls, "move.start").is_empty() { panic("expected the last station above the first chat") }
+}
+
+///|
+test "station mention search leaves @station available as a chat title query" {
+  let calls : Array[Made] = []
+  let t = fake_core(calls, over=fn(name, topic) {
+    if name != "chatSearch" { return topic }
+    let chat = sffixture::row("station-docs", "Station docs", "ws1/st1", "", collections::ordered_map_new())
+    sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([chat]))]))) }
+  })
+  t.tap_text("发消息")
+  t.type_text("@station")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_enter)
+  t.draw()
+  if t.ime().1 != "@Station docs " { panic("station must be a normal search term") }
 }

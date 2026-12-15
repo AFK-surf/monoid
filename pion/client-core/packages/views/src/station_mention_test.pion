@@ -1,0 +1,12 @@
+import "base_codec"
+
+test "station mention links resolve to settings on the trusted origin" {
+  let origin = "https://still.fail"
+  let target = parse_link_target_syntax(origin + "/w/ws1/s/st2", origin)
+  if j_str(target, "opens") != "station" || j_str(target, "workspace") != "ws1" || j_str(target, "station") != "st2" {
+    panic("expected a station target")
+  }
+  if !(parse_link_target_syntax("https://example.org/w/ws1/s/st2", origin) is base_codec::Json::Null) {
+    panic("unexpected foreign station target")
+  }
+}

@@ -162,8 +162,8 @@ pub fn encode_link_parens(href : String) -> String {
   sb.to_string()
 }
 
-/// A chat's page: under `base`, its station's pages, then the chat (`refs.ts` `link`).
-pub fn ref_link(base : String, station : String, id : String) -> String {
+/// The address in a station mention stays the same when its name changes.
+pub fn station_ref_link(base : String, station : String) -> String {
   let under = match station.index_of("/") {
     at if at >= 0 => "/w/" + station.slice(0, at) + "/s/" + station.slice(at + 1, station.length())
     _ => ""
@@ -172,7 +172,12 @@ pub fn ref_link(base : String, station : String, id : String) -> String {
   while b.ends_with("/") {
     b = b.slice(0, b.length() - 1)
   }
-  b + under + "/chats/" + encode_uri_component_str(id, encode_parens=true)
+  b + under
+}
+
+/// A chat's page under its station.
+pub fn ref_link(base : String, station : String, id : String) -> String {
+  station_ref_link(base, station) + "/chats/" + encode_uri_component_str(id, encode_parens=true)
 }
 
 /// Single link-identity resolver for mentions, cross-workspace checks, and deduplication:
@@ -215,7 +220,7 @@ fn mn_escaped(u : Array[Int], lo : Int, pos : Int) -> Bool {
   (k % 2) == 1
 }
 
-/// Parse non-code slice `u[lo..hi)` for unescaped `[title](chat_link)` mentions, appending to `sb` and `mentions`.
+/// Parse non-code slice `u[lo..hi)` for unescaped chat and station mentions, appending to `sb` and `mentions`.
 fn mn_parse_plain(u : Array[Int], lo : Int, hi : Int, sb : StringBuilder, shown_len : Array[Int], mentions : Array[MentionSpan], origin~ : String = "") -> Unit {
   let mut s = lo
   let mut plain_start = lo
@@ -224,7 +229,7 @@ fn mn_parse_plain(u : Array[Int], lo : Int, hi : Int, sb : StringBuilder, shown_
       match wr_ref_link_at(u, s, hi) {
         Some(m) => {
           let href = words_str(u, m.g2s, m.g2e)
-          if chat_link_id(href, origin~).is_some() {
+          if chat_link_id(href, origin~).is_some() || is_station_ref(href, origin~) {
             if s > plain_start {
               sb.write_string(words_str(u, plain_start, s))
               shown_len[0] = shown_len[0] + (s - plain_start)

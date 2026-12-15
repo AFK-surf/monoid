@@ -28,6 +28,12 @@ let g_rl_o_chat : regex::Regex = rl_re("^[Hh][Tt][Tt][Pp][Ss]?://(" + rl_part() 
 
 let g_rl_service : regex::Regex = rl_re("^(?:[Hh][Tt][Tt][Pp][Ss]?://[^/?#" + RL_S + "]+)?/o/(" + rl_part() + "+)/(" + rl_part() + "+)/" + rl_part() + "+/?\\?([^#]*)")
 
+let g_rl_station : regex::Regex = rl_re("^https?://" + rl_part() + "+/w/" + rl_part() + "+/s/" + rl_part() + "+$")
+
+fn is_station_ref(href : String, origin~ : String) -> Bool {
+  g_rl_station.is_match(href) && is_same_or_cloud_origin(href, origin~)
+}
+
 let g_rl_screen : regex::Regex = rl_re("^(?:https?://[^/]+)?/w/(" + rl_part() + "+)/s/(" + rl_part() + "+)/screen/(" + rl_part() + "+)/?$")
 
 let g_rl_terminal : regex::Regex = rl_re("^(?:https?://[^/]+)?/w/(" + rl_part() + "+)/s/(" + rl_part() + "+)/terminal/(" + rl_part() + "+)/?$")
