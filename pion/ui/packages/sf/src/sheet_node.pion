@@ -2109,7 +2109,7 @@ impl Eq for SheetItem {
 
 fn corner_pill_key_node(parent : view::View, icon : String, label : () -> String, press : () -> Unit, side~ : Double, icon_size~ : Double, tab_stop? : Bool, loc~ : String = "") -> view::View {
   let tab_stop = match tab_stop { Some(v) => v, None => true }
-  let corner = if comma_look_set.untracked() { comma_control_corner } else { side / 2.0 }
+  let corner = control_corner_for(fn() { side / 2.0 })
 
   bar_pill_group_node(loc=loc, parent, height=side, pad=0.0, gap=0.0, fn(pill) {
     let btn = headless::button(made_for=loc, pill, label, fn(_) { press() }, fn(k, b) {

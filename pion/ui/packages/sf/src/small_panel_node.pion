@@ -16,7 +16,7 @@ pub fn small_panel_node(p : view::View) -> view::View {
   floating_host_lend(p)
   corner_card_node(p, fn() { r }, inset=fn() { panel_pad })
   p.padding(.Is((panel_pad, panel_pad, panel_pad, panel_pad)), loc="src/controls/small_panel_node.pion@ui") |> ignore
-  glass::liquid_panel_surface_decorate(p, radius=r, solid=panel_ground, shadow=glass_overlay_shadow, solid_edge=fn() { (if comma_look_set.untracked() { comma_surface_edge_w } else { 1.0 }, panel_edge()) }, clips=true)
+  if comma_look_now() { comma_surface_decorate(p, r, clips=true) } else { glass::liquid_panel_surface_decorate(p, radius=r, solid=panel_ground, shadow=glass_overlay_shadow, solid_edge=fn() { (1.0, panel_edge()) }, clips=true) }
 }
 
 ///|

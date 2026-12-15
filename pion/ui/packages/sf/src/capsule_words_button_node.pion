@@ -46,7 +46,7 @@ pub fn capsule_words_button_node(parent : view::View, words : () -> String, labe
     .padding(.Is((room, 0.0, room, 0.0)), loc="src/controls/capsule_words_button_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/capsule_words_button_node.pion@ui")
     .lies_along(.Is(.Middle), loc="src/controls/capsule_words_button_node.pion@ui")
-    .radius(if in_pill || quiet { icon_button_corner(v, side) } else { .Is(if comma_look_set.untracked() { comma_control_corner } else { side / 2.0 }) }, loc="src/controls/capsule_words_button_node.pion@ui")
+    .radius(if in_pill || quiet { icon_button_corner(v, side) } else { .Is(control_corner_for(fn() { side / 2.0 })) }, loc="src/controls/capsule_words_button_node.pion@ui")
     .ground(.By(fn() {
       let p = theme().p
       if in_pill {

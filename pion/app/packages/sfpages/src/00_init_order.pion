@@ -2786,7 +2786,7 @@ let switch_chevron : Double = 12.0
 
 // origin: files_go_node.mbt:511:1:32:32
 fn go_field_box() -> ui::Style {
-  style_kept("go_field_box", fn() { ui::css("row w=Full h=S9 px=S4 align=ACenter bg=Tint").then(ui::style(radius=if sf::comma_look_now() { .Exact(sf::comma_control_corner) } else { .Full })) })
+  style_kept("go_field_box", fn() { ui::css("row w=Full h=S9 px=S4 align=ACenter bg=Tint").then(ui::style(radius=sf::capsule_control_radius())) })
 }
 
 // origin: files_go_node.mbt:516:1:32:32
@@ -3110,7 +3110,7 @@ fn find_note_box() -> ui::Style {
 
 // origin: find.mbt:414:1:36:36
 fn find_field_style() -> ui::Style {
-  style_kept("find_field_style", fn() { ui::style(row=true, w=.Fixed(find_field_w), min_w=.Fixed(find_field_least), h=.S8, px=sf::capsule_end_room(find_field_h, find_button_w), gap=.S0_5, align=.ACenter, radius=if sf::comma_look_now() { .Exact(sf::comma_control_corner) } else { ui::Radius::Full }, border=.B1, border_color=.Line, bg=.Raised) })
+  style_kept("find_field_style", fn() { ui::style(row=true, w=.Fixed(find_field_w), min_w=.Fixed(find_field_least), h=.S8, px=sf::capsule_end_room(find_field_h, find_button_w), gap=.S0_5, align=.ACenter, radius=sf::capsule_control_radius(), border=.B1, border_color=.Line, bg=.Raised) })
 }
 
 // origin: find.mbt:430:1:33:33
@@ -4577,7 +4577,7 @@ let job_quiet_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w
 
 // origin: landing_node.mbt:355:1:34:34
 fn code_field_box() -> ui::Style {
-  style_kept("code_field_box", fn() { ui::css("row align=ACenter px=S3 py=S2_5 bg=Surface border=B0_5 border_color=Line").then(ui::style(radius=if sf::comma_look_now() { .Exact(sf::comma_control_corner) } else { .Full })) })
+  style_kept("code_field_box", fn() { ui::css("row align=ACenter px=S3 py=S2_5 bg=Surface border=B0_5 border_color=Line").then(ui::style(radius=sf::capsule_control_radius())) })
 }
 
 // origin: local_station.mbt:506:1:30:42
@@ -5595,7 +5595,7 @@ let triple_drop_speed : Int = 6
 
 // origin: model_triple.mbt:3347:1:32:32
 fn triple_style() -> ui::Style {
-  style_kept("triple_style", fn() { ui::css("row h=S7 px=S2_5 gap=S1_5 align=ACenter hovered{bg=Hover}").then(ui::style(radius=if sf::comma_look_now() { .Exact(sf::comma_control_corner) } else { .Full })) })
+  style_kept("triple_style", fn() { ui::css("row h=S7 px=S2_5 gap=S1_5 align=ACenter hovered{bg=Hover}").then(ui::style(radius=sf::capsule_control_radius())) })
 }
 
 // origin: model_triple.mbt:3351:1:27:27
@@ -5900,7 +5900,7 @@ fn triple_head_box() -> ui::Style {
 
 // origin: model_triple.mbt:3715:1:32:32
 fn triple_small() -> ui::Style {
-  style_kept("triple_small", fn() { ui::css("row h=S7 px=S2 gap=S1_5 align=ACenter hovered{bg=Hover}").then(ui::style(radius=if sf::comma_look_now() { .Exact(sf::comma_control_corner) } else { .Full })) })
+  style_kept("triple_small", fn() { ui::css("row h=S7 px=S2 gap=S1_5 align=ACenter hovered{bg=Hover}").then(ui::style(radius=sf::capsule_control_radius())) })
 }
 
 // origin: model_triple.mbt:3719:5:43:43
@@ -8440,7 +8440,7 @@ fn ended_keys() -> ui::Style {
 
 // origin: screen_styles.mbt:370:1:31:31
 fn again_solid() -> ui::Style {
-  style_kept("again_solid", fn() { ui::style(h=sf::row_key, px=.S4, radius=if sf::comma_look_now() { .Exact(sf::comma_control_corner) } else { .Full }, bg=.Fg, align=.ACenter, justify=.JCenter) })
+  style_kept("again_solid", fn() { ui::style(h=sf::row_key, px=.S4, radius=sf::capsule_control_radius(), bg=.Fg, align=.ACenter, justify=.JCenter) })
 }
 
 // origin: screen_styles.mbt:381:1:30:30
@@ -8537,7 +8537,7 @@ let drop_key_icon : Double = 16.0
 
 // origin: screen_styles.mbt:510:1:35:35
 fn soft_button_box() -> ui::Style {
-  style_kept("soft_button_box", fn() { ui::style(h=.Fixed(drop_key_side), px=.S4, radius=if sf::comma_look_now() { .Exact(sf::comma_control_corner) } else { .Full }, bg=.Neutral, align=.ACenter, justify=.JCenter) })
+  style_kept("soft_button_box", fn() { ui::style(h=.Fixed(drop_key_side), px=.S4, radius=sf::capsule_control_radius(), bg=.Neutral, align=.ACenter, justify=.JCenter) })
 }
 
 // origin: screen_styles.mbt:521:1:41:41
@@ -9517,7 +9517,7 @@ fn mark_mode_place() -> ui::Style {
 
 // origin: service_marks.mbt:18:1:33:33
 fn mark_mode_bar() -> ui::Style {
-  style_kept("mark_mode_bar", fn() { ui::style(row=true, w=ui::Len::Full, h=sf::mark_bar_h, radius=if sf::comma_look_now() { .Exact(sf::comma_control_corner) } else { .Full }, bg=.Over(.A(.Accent, .O10), .Faint), pl=sf::mark_bar_start, pr=sf::mark_bar_end, gap=.S2, align=.ACenter) })
+  style_kept("mark_mode_bar", fn() { ui::style(row=true, w=ui::Len::Full, h=sf::mark_bar_h, radius=sf::capsule_control_radius(), bg=.Over(.A(.Accent, .O10), .Faint), pl=sf::mark_bar_start, pr=sf::mark_bar_end, gap=.S2, align=.ACenter) })
 }
 
 // origin: service_marks.mbt:34:1:32:32
@@ -9561,7 +9561,7 @@ fn mark_close() -> ui::Style {
 
 // origin: service_marks.mbt:75:1:33:33
 fn mark_put_pill() -> ui::Style {
-  style_kept("mark_put_pill", fn() { ui::style(row=true, h=.S6, radius=if sf::comma_look_now() { .Exact(sf::comma_control_corner) } else { .Full }, bg=.Fg, px=.S2_5, gap=sf::mark_put_gap, align=.ACenter) })
+  style_kept("mark_put_pill", fn() { ui::style(row=true, h=.S6, radius=sf::capsule_control_radius(), bg=.Fg, px=.S2_5, gap=sf::mark_put_gap, align=.ACenter) })
 }
 
 // origin: service_marks.mbt:87:1:32:32
@@ -9586,7 +9586,7 @@ let mark_edge_a : Double = 0.55
 
 // origin: service_marks.mbt:117:1:29:29
 fn mark_said() -> ui::Style {
-  style_kept("mark_said", fn() { ui::style(h=sf::mark_said_h, radius=if sf::comma_look_now() { .Exact(sf::comma_control_corner) } else { .Full }, px=.S2_5, justify=.JCenter, clip=true) })
+  style_kept("mark_said", fn() { ui::style(h=sf::mark_said_h, radius=sf::capsule_control_radius(), px=.S2_5, justify=.JCenter, clip=true) })
 }
 
 // origin: service_marks.mbt:121:1:39:39

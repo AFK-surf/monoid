@@ -775,7 +775,7 @@ fn new_capsule_node(parent : view::View, label : () -> String, floating : Bool, 
     // row says (View::drops), it as wide as what it keeps of them (View::fits))
     b.shrink(.Is(0.0), loc="src/sfpages/new_chat_node.pion@stillfail").fits(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
     body(b)
-    .Is(if floating { glass_chooser_corner } else if sf::comma_look_now() { sf::comma_control_corner } else { 1.0e6 })
+    .Is(if floating { glass_chooser_corner } else { sf::capsule_control_corner() })
   }, loc="src/sfpages/new_chat_node.pion@stillfail")
   |> ignore
 }

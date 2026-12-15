@@ -1,4 +1,5 @@
 import "collections"
+import "comma_ui"
 import "dmath"
 import "glass"
 import "headless"
@@ -923,7 +924,7 @@ fn page_foot(foot : view::View) -> Double {
 
 fn nav_back_circle_node(parent : view::View, label : () -> String, back : () -> Unit, dismiss? : Bool, loc~ : String = "") -> Unit {
   let dismiss = match dismiss { Some(v) => v, None => false }
-  let corner = if comma_look_set.untracked() { comma_control_corner } else { pg_back_pill_h / 2.0 }
+  let corner = control_corner_for(fn() { pg_back_pill_h / 2.0 })
 
   bar_pill_group_node(loc=loc, parent, height=pg_back_pill_h, pad=0.0, gap=0.0, adaptive=true, fn(pill) {
     pill.box(made_for=loc, fn(b) {
@@ -1129,7 +1130,7 @@ pub fn group_node(parent : view::View, rows : (view::View) -> Unit, card? : Bool
       if flush { card.lends(flush_list_lent, true) |> ignore }
       if comma_made {
         card
-        .edge(.By(fn() { if comma_look() { (comma_surface_edge_w, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
+        .edge(.By(fn() { surface_outline() }), loc="src/controls/page_node.pion@ui")
         |> ignore
       }
       corner_card_node(card, fn() { page_list_corner(card, corner) }, inset=fn() { pad })
@@ -1886,7 +1887,11 @@ pub fn switch_node(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit, 
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
   let controlled = match controlled { Some(v) => v, None => false }
 
-  let (sw_w, sw_h) = switch_size(look_node(parent))
+  let look = look_node(parent)
+  let comma = comma_look_set.untracked()
+  let (sw_w, sw_h) = if comma {
+    if look is Look::Wide { (36.0, 20.0) } else { (44.0, 24.0) }
+  } else { switch_size(look) }
   parent.box(made_for=loc, fn(at) {
     let out = fn() { dmax(0.0, (theme().items.least - sw_w) / 2.0) }
     at
@@ -1901,6 +1906,11 @@ pub fn switch_node(parent : view::View, on : () -> Bool, turn : (Bool) -> Unit, 
         ui::haptic(.TextHandleMove)
       }
       turn(to)
+    }
+    if comma {
+      let size = if look is Look::Wide { comma_ui::ControlSize::ControlSm } else { comma_ui::ControlSize::ControlMd }
+      comma_ui::toggle_node(at, on, felt, label, size=size, disabled=disabled, under=fn() { theme().p.raised }) |> ignore
+      return
     }
     glass::liquid_toggle_node(at, on, felt, label, disabled=disabled, width=sw_w, height=sw_h, track_color=track_glass_ink, on_color=fn() { theme().p.accent }, controlled=controlled, loc=loc)
     |> ignore
@@ -2227,7 +2237,7 @@ pub fn page_card_node(parent : view::View, body : (view::View) -> Unit, footed? 
         k.ground(.By(fn() { if comma_made && comma_look() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/page_node.pion@ui") |> ignore
         // (Comma's settings card: a surface's half-point line, no shadow)
         if comma_made {
-          k.edge(.By(fn() { if comma_look() { (comma_surface_edge_w, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/page_node.pion@ui") |> ignore
+          k.edge(.By(fn() { surface_outline() }), loc="src/controls/page_node.pion@ui") |> ignore
         }
       }
       corner_card_node(k, page_card_corner, inset=fn() { card_pad })

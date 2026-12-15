@@ -65,7 +65,7 @@ pub fn file_card_node(parent : view::View, tips : TipLayer, name : () -> String,
         }
       }, loc="src/controls/file_card_node.pion@ui")
       if comma_look_set.untracked() {
-        card.edge(.By(fn() { if comma_look() { (comma_surface_edge_w, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/file_card_node.pion@ui") |> ignore
+        card.edge(.By(fn() { surface_outline() }), loc="src/controls/file_card_node.pion@ui") |> ignore
       }
       hover_ground_node(card, on=open)
     }

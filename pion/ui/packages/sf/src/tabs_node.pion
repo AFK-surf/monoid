@@ -333,7 +333,7 @@ pub fn tabs_node[K : Eq](parent : view::View, label : () -> String, tabs : Array
               .focus_ring_theme(loc="src/controls/tabs_node.pion@ui")
               .width(view::Live::By(fn() { Some(w_of(i)) }), loc="src/controls/tabs_node.pion@ui")
               .height(view::Live::By(fn() { Some(tab_h_now()) }), loc="src/controls/tabs_node.pion@ui")
-              .radius(view::Live::By(fn() { if look is TabsLook::Pill { if comma_look() { comma_control_corner } else { tab_h_now() / 2.0 } } else { tabs_corner } }), loc="src/controls/tabs_node.pion@ui")
+              .radius(view::Live::By(fn() { if look is TabsLook::Pill { control_corner_live(fn() { tab_h_now() / 2.0 }) } else { tabs_corner } }), loc="src/controls/tabs_node.pion@ui")
               .lines_up(view::Live::Is(Some(.Middle)), loc="src/controls/tabs_node.pion@ui")
               .lies_along(view::Live::Is(.Middle), loc="src/controls/tabs_node.pion@ui")
               |> ignore

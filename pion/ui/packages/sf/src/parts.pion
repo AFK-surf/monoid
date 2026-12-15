@@ -679,7 +679,7 @@ fn dialog_foot_room(footed : Bool) -> Double {
 /// capsule and lines to type in (textarea) are one grown taller, its corners its ends'.
 pub fn field_round() -> Double {
   // (Comma's look: a field's corner its controls', not a capsule's)
-  if comma_look() { comma_control_corner } else { theme().control_h / 2.0 }
+  control_corner_live(fn() { theme().control_h / 2.0 })
 }
 
 ///|

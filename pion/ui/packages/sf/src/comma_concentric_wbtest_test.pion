@@ -280,7 +280,8 @@ test "comma concentric: small_panel, anchored_popover_shell, dialog_group and gr
         if (c.radius - want_panel_r).abs() > 0.01 {
           fails.push("\{stage} comma=\{comma} panel=\{pi}: outer \{c.radius}, want \{want_panel_r}")
         }
-        let rows = collections::arr_filter(inside, fn(b) { b.radius > 0.0 })
+        // The row occupies the padded content width. Elevation layers cover the whole surface.
+        let rows = collections::arr_filter(inside, fn(b) { b.parent == c.index && (b.w - (c.w - 2.0 * panel_pad)).abs() < 0.01 })
         if rows.length() == 0 {
           fails.push("\{stage} comma=\{comma} panel=\{pi}: no inner row found")
         } else if (rows[0].radius - want_panel_row).abs() > 0.01 {

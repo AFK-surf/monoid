@@ -2329,7 +2329,7 @@ fn cc_chooser_node(parent : view::View, src : sfbase::Source, r : sfbase::ChatRe
     .height(.Is(Some(ui::Space::px(.S7))), loc="src/sfpages/composer_node.pion@stillfail")
     .padding(.Is((ui::Space::px(.S2), 0.0, ui::Space::px(.S2), 0.0)), loc="src/sfpages/composer_node.pion@stillfail")
     .gap(.Is(ui::Space::px(.S1_5)), loc="src/sfpages/composer_node.pion@stillfail")
-    .radius(.Is(if sf::comma_look_now() { sf::comma_control_corner } else { 1.0e6 }), loc="src/sfpages/composer_node.pion@stillfail")
+    .radius(.Is(sf::capsule_control_corner()), loc="src/sfpages/composer_node.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/composer_node.pion@stillfail")
     .ground(.By(fn() { if lit() { ui::tree_theme().color(.Hover) } else { 0L } }), loc="src/sfpages/composer_node.pion@stillfail")
     |> ignore

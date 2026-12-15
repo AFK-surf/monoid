@@ -1,0 +1,138 @@
+import "comma_ui"
+import "collections"
+import "signals"
+import "ui"
+import "view"
+
+///|
+fn primitive_scene(comma : Bool, look : Look, build : (view::View) -> Unit) -> ui::Tester {
+  let t = ui::Tester::new(fn(_) { }, w=600.0, h=400.0, platform=0)
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    set_comma_look(comma)
+    look_lent(root, look)
+    root.padding(.Is((24.0, 48.0, 24.0, 24.0))) |> ignore
+    build(root)
+  }, theme=ui_theme_now)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "primitive skins: the switch follows the page size, handles the keyboard and skips a disabled switch" {
+  for comma in [false, true] {
+    for look in [Look::Wide, Look::Narrow] {
+      for initial in [false,true] {
+        let on = signals::signal(initial)
+        let t = primitive_scene(comma, look, fn(root) {
+          switch_node(root, fn() { on.get() }, fn(v) { on.set(v) }, fn() { "Enable" })
+          switch_node(root, fn() { false }, fn(_) { panic("disabled switch changed") }, fn() { "Locked" }, disabled=fn() { true })
+        })
+        let (w, h) = if comma { if look is Look::Wide { (36.0, 20.0) } else { (44.0, 24.0) } } else { switch_size(look) }
+        if !collections::arr_iter(t.boxes_held()).any(fn(n) { n.w == w && n.h == h && n.radius > 0.0 }) { panic("missing switch track") }
+        t.key(ui::key_tab)
+        t.frame()
+        if initial { t.enter() } else { t.key(ui::key_space) }
+        t.run_shown(ui::move_most_ms)
+        if on.get() == initial || !t.get(.Switch, label="Locked").disabled { panic("switch input state") }
+        if comma && !t.drawn_glass().is_empty() { panic("switch drew glass") }
+        t.dispose()
+      }
+    }
+  }
+  set_comma_look(false)
+}
+
+///|
+test "primitive skins: stops expose an adjustable slider or labelled radios with optimistic selection" {
+  for comma in [false, true] {
+    let state = Stops::new()
+    let picks : Array[Int] = []
+    let t = primitive_scene(comma, Look::Narrow, fn(root) {
+      stops_node(root, fn() { ["Low", "Medium", "High"] }, fn() { -1 }, state, said="Effort", on_pick=fn(i) { picks.push(i) }) |> ignore
+    })
+    if comma {
+      t.get(.RadioGroup, label="Effort") |> ignore
+      if t.all(.Radio).length() != 3 { panic("missing effort levels") }
+      let (x,y,w,h) = t.get(.Radio, label="Medium").rect
+      t.tap(x+w/2.0,y+h/2.0)
+      t.frame()
+      if !(t.get(.Radio, label="Medium").check is Some(.On)) { panic("selection did not move") }
+      if t.focused() is None { t.key(ui::key_tab); t.frame() }
+      t.key(ui::key_code_right)
+      t.frame()
+      if picks != [1,2] { panic("unexpected radio picks: count=\{picks.length()} last=\{collections::arr_get(picks,picks.length()-1).unwrap_or(-1)}") }
+      stops_told(t, fn() { state.reset() })
+      t.frame()
+      if !(t.get(.Radio, label="High").check is Some(.Off)) || !t.drawn_glass().is_empty() { panic("reset did not clear selection or drew glass") }
+    } else { t.get(.Slider, label="Effort") |> ignore }
+  }
+  set_comma_look(false)
+}
+
+///|
+test "primitive skins: value reader and hue sliders use the round Comma handle during a drag" {
+  for comma in [false, true] {
+    for dark in [false,true] {
+      for kind in ["value","reader","hue"] {
+        let value = signals::signal(32.0)
+        let commits : Array[Double] = []
+        let t = primitive_scene(comma, Look::Narrow, fn(root) {
+          set_dark(Some(dark))
+          match kind {
+            "reader" => slider_node(root, fn() { kind }, fn() { value.get() }, 0.0, 100.0, 1.0, fn() { reader_paper("white") }, fn(v) { value.set(v) }, fn(v) { commits.push(v) })
+            "hue" => hue_slider_node(root, fn() { value.get().to_int() }, fn() { kind }, fn(v) { value.set(v.to_double()) })
+            _ => value_slider_node(root, fn() { kind }, fn() { value.get() }, fn(v) { value.set(v) }, on_commit=fn(v) { commits.push(v) }) |> ignore
+          }
+        })
+        let (x,y,w,h) = t.get(.Slider, label=kind).rect
+        t.press_at(x+w*0.75,y+h/2.0)
+        t.run_for(slider_held_ms)
+        if comma && (!t.drawn_glass().is_empty() || !collections::arr_iter(t.boxes_held()).any(fn(n) { n.w == 20.0 && n.h == 20.0 && n.radius >= 10.0 })) { panic("missing solid round handle in " + kind) }
+        if comma {
+          let colors = comma_ui::colors()
+          let accent = if kind == "reader" { reader_paper("white").accent } else { theme().p.accent }
+          let (bg, border) = if kind == "hue" {
+            let tone = custom_tone(value.get().to_int())
+            (if dark { tone.dark } else { tone.light }, colors.fg_white)
+          } else if dark { (accent, colors.slider_handle_border) } else { (colors.slider_handle_bg, accent) }
+          let handles = collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.w == 20.0 && d.h == 20.0 && d.edge.0 == 2.0 })
+          if theme().dark != dark || handles.length() != 1 || handles[0].ground != bg || handles[0].edge.1 != border { panic("incorrect painted handle colors in " + kind) }
+        }
+        if kind == "value" && t.words().is_empty() { panic("missing value bubble") }
+        t.release(x+w*0.75,y+h/2.0)
+        t.run_for(slider_past_ms)
+        if value.get() <= 32.0 || (kind != "hue" && commits != [value.get()]) { panic("slider did not commit in " + kind) }
+      }
+    }
+  }
+  set_dark(None)
+  set_comma_look(false)
+}
+
+///|
+test "primitive skins: a toast reads and invokes its action once" {
+  for comma in [false,true] {
+    let label = signals::signal("Undo")
+    let calls : Array[String] = []
+    let t = primitive_scene(comma, Look::Narrow, fn(root) {
+      toaster_node(root, fn() { [toast("archive","Archived",action=label.get())] }, fn(_) { 60000.0 }, fn() { 16.0 }, fn(id) { calls.push(id) }, fn(_) { }, key="primitive-toast") |> ignore
+    })
+    let button = t.get(.Button,label="Undo")
+    if comma {
+      label.set("撤销")
+      t.run_for(ui::move_most_ms)
+      let renamed = t.get(.Button,label="撤销")
+      if renamed.id != button.id || t.query(.Button,label="Undo") is Some(_) || !collections::arr_iter(t.words()).any(fn(word) { word.0 == "撤销" }) {
+        panic("toast action did not update its text and accessible name in place")
+      }
+    }
+    let (x,y,w,h) = t.get(.Button,label=label.get()).rect
+    if comma && !t.drawn_glass().is_empty() { panic("toast drew glass") }
+    t.tap(x+w/2.0,y+h/2.0)
+    t.run_for(ui::move_most_ms)
+    if calls != ["archive"] { panic("toast action was not delivered once") }
+  }
+  set_comma_look(false)
+}

@@ -1,3 +1,4 @@
+import "comma_tokens"
 import "collections"
 import "glass"
 import "signals"
@@ -19,21 +20,18 @@ pub fn ask_card_node(parent : view::View, body : (view::View) -> Unit, ground? :
   let comma_made = comma_look_set.untracked()
   let ground = match ground {
     Some(v) => v
-    None => fn() { if comma_made && comma_look() { theme().p.raised } else { theme().p.card } }
+    None => fn() { if comma_made { theme().p.raised } else { theme().p.card } }
   }
 
   parent.box(made_for=loc, fn(k) {
     k
     .padding(.Is((card_pad, card_pad, card_pad, card_pad)), loc="src/controls/ask_card_node.pion@ui")
     .gap(.Is(ask_card_gap), loc="src/controls/ask_card_node.pion@ui")
-    .radius(.Is(look_corner(card_corner)), loc="src/controls/ask_card_node.pion@ui")
-    .ground(.By(ground), loc="src/controls/ask_card_node.pion@ui")
     |> ignore
     if comma_made {
-      k
-      .edge(.By(fn() { if comma_look() { (comma_surface_edge_w, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/ask_card_node.pion@ui")
-      .shadow(.By(fn() { if comma_look() { comma_shadow_sm() } else { (0.0, 0.0, 0L) } }), loc="src/controls/ask_card_node.pion@ui")
-      |> ignore
+      comma_surface_decorate(k, look_corner(card_corner), ground=ground, light=comma_tokens::shadow_sm, dark=comma_tokens::shadow_dark_sm) |> ignore
+    } else {
+      k.radius(.Is(look_corner(card_corner))).ground(.By(ground)) |> ignore
     }
     corner_card_node(k, fn() { look_corner(card_corner) }, inset=fn() { card_pad })
     body(k)
@@ -50,13 +48,10 @@ pub fn ask_card_node(parent : view::View, body : (view::View) -> Unit, ground? :
 pub fn ask_glass_surface_decorate(node : view::View, radius? : Double) -> view::View {
   let radius = match radius { Some(v) => v, None => look_corner(card_corner) }
 
-  glass::liquid_sheet_surface_decorate(node, radius=radius, solid=fn() {
-    if comma_look() { theme().p.raised } else { theme().p.card }
-  }, shadow=fn() {
-    if comma_look() { comma_shadow_sm() } else { glass_control_shadow() }
-  }, solid_edge=fn() {
-    if comma_look() { (comma_surface_edge_w, theme().p.line) } else { (0.5, rule_color()) }
-  }).clips(.Is(true), loc="src/controls/ask_card_node.pion@ui")
+  if comma_look_now() {
+    return comma_surface_decorate(node, radius, ground=fn() { theme().p.raised }, light=comma_tokens::shadow_sm, dark=comma_tokens::shadow_dark_sm, clips=true)
+  }
+  glass::liquid_sheet_surface_decorate(node, radius=radius, solid=fn() { theme().p.card }, shadow=glass_control_shadow, solid_edge=fn() { (0.5, rule_color()) }).clips(.Is(true), loc="src/controls/ask_card_node.pion@ui")
 }
 
 ///|
