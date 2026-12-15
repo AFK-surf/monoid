@@ -50,7 +50,7 @@ mesh="$(native mesh)"
 runner="$(native runner)"
 rescue="$(native rescue)"
 cli="$(native cli)"
-mar=; [ -n "$win" ] || mar="$(native mar)"
+mar="$(native mar)"
 helper=; [ "$platform" = darwin-arm64 ] && helper="$(native helper)"
 # The multi-call Pion binary (`stillfail-station-pion`, also serving `stillfail-pion` reader/builder/mesh-front modes).
 station_pion="$(native station-pion)"
@@ -79,8 +79,7 @@ cp "$mesh" "$runner" "$app/station/"
 [ "$platform" != win32-arm64 ] || cp "$(dirname "$runner")/ghostty-vt.dll" "$app/station/"
 cp "$rescue" "$app/rescue/stillfail-rescue$x"
 cp "$station_pion" "$app/station/"
-cp "$cli" "$app/station/"
-[ -z "$mar" ] || cp "$mar" "$app/station/"
+cp "$cli" "$mar" "$app/station/"
 # Unix ships `stillfail-pion` as a symlink to the multi-call `stillfail-station-pion` binary (0 extra bytes);
 # Windows resolves `stillfail-station-pion.exe` directly in mb-reader.ts because zip does not preserve symlinks.
 [ -n "$win" ] || ln -sf stillfail-station-pion "$app/station/stillfail-pion"

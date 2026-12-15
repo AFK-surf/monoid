@@ -940,22 +940,24 @@ const PARTS: Record<string, Part> = {
     },
   },
   // mar (AFK-surf/agent-runtime): native agent runtime binary speaking monoid-rpc/1, bundled beside the station
-  // on macOS and Linux. Its release's own build, checked against the SHA-256 its SHA256SUMS gives.
+  // on all station targets. Its release's own build, checked against the SHA-256 its SHA256SUMS gives.
   mar: {
-    files: () => ["mar"],
-    targets: STATION,
+    files: (t) => [exe("mar")(t)],
+    targets: STATION_BINS,
     env: "STILLFAIL_MAR_BIN",
     rust: false,
     recipe: (t) => MAR[t] ?? null,
     build(t, out) {
       const { url, sha256 } = MAR[t] ?? fail(`no mar for ${t}`);
-      const tgz = join(out, "mar.tar.gz");
-      run("curl", ["-fsSL", "--retry", "5", "--retry-all-errors", url, "-o", tgz]);
-      const got = createHash("sha256").update(readFileSync(tgz)).digest("hex");
-      if (got !== sha256) throw new Error(`${url}: sha256 ${got}, not ${sha256}`);
-      run(TAR, ["-xzf", tgz, "-C", out]);
-      chmodSync(join(out, "mar"), 0o755);
-      rmSync(tgz);
+      const archive = fetched(out, url, sha256);
+      if (WIN(t)) {
+        if (osPlatform() === "win32") run(TAR, ["-xf", archive, "-C", out]);
+        else run("unzip", ["-q", "-o", archive, "-d", out]);
+      } else {
+        run(TAR, ["-xzf", archive, "-C", out]);
+        chmodSync(join(out, "mar"), 0o755);
+      }
+      rmSync(archive);
     },
   },
   // iroh's relay in dev mode, for the core's mesh tests (client/core-ts/test/mesh.test.ts): n0's own build, the
@@ -1016,12 +1018,14 @@ const AGENT_DESKTOP: Record<string, { url: string; sha256: string }> = {
 };
 /// What its archives hold: the command, and on macOS the helper it starts beside itself (the clipboard's).
 const AGENT_DESKTOP_FILES = { darwin: ["agent-desktop", "agent-desktop-macos-helper"], win32: ["agent-desktop.exe"] };
-const MAR_VERSION = "0.1.8";
-const MAR_URL = (target: string) => `https://github.com/AFK-surf/agent-runtime/releases/download/v${MAR_VERSION}/mar-v${MAR_VERSION}-${target}.tar.gz`;
+const MAR_VERSION = "0.1.9";
+const MAR_URL = (archive: string) => `https://github.com/AFK-surf/agent-runtime/releases/download/v${MAR_VERSION}/mar-v${MAR_VERSION}-${archive}`;
 const MAR: Record<string, { url: string; sha256: string }> = {
-  "darwin-arm64": { url: MAR_URL("darwin-arm64"), sha256: "109a4626c952e8cd5c217248efcdf9b5f06fc6a7e0486427dfc5983e9d112bb2" },
-  "linux-x64": { url: MAR_URL("linux-x64"), sha256: "9172f2ac04939b56d9fed224603c076f6c3424c94dd58fe3618b094385277a08" },
-  "linux-arm64": { url: MAR_URL("linux-arm64"), sha256: "68cc73f872ddff94b4ae22607cd1b74fa811a82618d7eeaabcb289e6c2efbf35" },
+  "darwin-arm64": { url: MAR_URL("darwin-arm64.tar.gz"), sha256: "2ef81b269e0f4eca62a8566ff7bc43967a8b4b794483a6aa26ffdd5149da378f" },
+  "linux-x64": { url: MAR_URL("linux-x64.tar.gz"), sha256: "120db6827e05cdcd918b817021163066d3c437958789c3afe838ea7567021ba9" },
+  "linux-arm64": { url: MAR_URL("linux-arm64.tar.gz"), sha256: "105fda2fb4b60f8a7b44652cf971700d00c63c8c9a3a119dc87c5f5789b66833" },
+  "win32-x64": { url: MAR_URL("windows-x64.zip"), sha256: "442040a70654b4bbc4d54447be160e86efa48aceca46ead8f68adb54d0f1d815" },
+  "win32-arm64": { url: MAR_URL("windows-arm64.zip"), sha256: "9522494db51b21858a1f0d1b831ce3dfee2230990f53541e149d9c088711b968" },
 };
 const SWIFT_BUILD = ["build", "-c", "release", "--arch", "arm64"];
 /// Where `swift build` put a release product: SwiftPM's own build system's place, or (Swift 6.4's swift-build) its
