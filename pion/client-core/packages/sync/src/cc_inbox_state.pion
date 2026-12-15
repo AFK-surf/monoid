@@ -207,6 +207,72 @@ fn inbox_canonical(s : InboxState) -> String {
   views::preset_records_canonical(inbox_state_json(s))
 }
 
+// Compare the fields emitted by inbox_state_json. Object order is irrelevant, dot order is not.
+fn inbox_state_equal(a : InboxState, b : InboxState) -> Bool {
+  if a.dismissed.length() != b.dismissed.length() || a.snoozed.length() != b.snoozed.length() ||
+  a.kept.length() != b.kept.length() || a.kept_ctx.length() != b.kept_ctx.length() {
+    return false
+  }
+  for k in a.dismissed.keys() {
+    let x = match a.dismissed.get(k) { Some(v) => v; None => continue }
+    match b.dismissed.get(k) {
+      Some(y) if x.at == y.at && x.deleted == y.deleted => ()
+      _ => return false
+    }
+  }
+  for k in a.snoozed.keys() {
+    let x = match a.snoozed.get(k) { Some(v) => v; None => continue }
+    match b.snoozed.get(k) {
+      Some(y) if x.at == y.at && x.until == y.until && x.wake_seq == y.wake_seq => ()
+      _ => return false
+    }
+  }
+  for k in a.kept.keys() {
+    let x = match a.kept.get(k) { Some(v) => v; None => continue }
+    match b.kept.get(k) {
+      Some(y) if x.at == y.at && x.seq == y.seq && x.dots.length() == y.dots.length() => {
+        for i in 0..<x.dots.length() {
+          let d = x.dots[i]
+          let e = y.dots[i]
+          if d.actor != e.actor || d.counter != e.counter || d.at != e.at || d.seq != e.seq { return false }
+        }
+      }
+      _ => return false
+    }
+  }
+  for k in a.kept_ctx.keys() {
+    let x = match a.kept_ctx.get(k) { Some(v) => v; None => continue }
+    if b.kept_ctx.get(k) != Some(x) { return false }
+  }
+  true
+}
+
+// Allow six bytes per control byte, two per quote or backslash, and UTF-8 verbatim otherwise.
+fn inbox_key_bytes(key : String) -> Int64 {
+  let bytes = key.to_bytes()
+  let mut n = 0L
+  for i in 0..<bytes.length() {
+    let c = bytes[i].to_int()
+    n += if c < 32 { 6L } else if c == 34 || c == 92 { 2L } else { 1L }
+  }
+  n
+}
+
+// Root names and braces fit in 64 bytes. Each entry allows its key delimiters, field
+// names, punctuation and 20 bytes per signed integer, even for absent optional fields.
+fn inbox_json_upper_bound(s : InboxState) -> Int64 {
+  let mut n = 64L
+  for k in s.dismissed.keys() { n += 48L + inbox_key_bytes(k) }
+  for k in s.snoozed.keys() { n += 100L + inbox_key_bytes(k) }
+  for k in s.kept.keys() {
+    let e = match s.kept.get(k) { Some(v) => v; None => continue }
+    n += 72L + inbox_key_bytes(k)
+    for d in e.dots { n += 72L + inbox_key_bytes(d.actor) }
+  }
+  for k in s.kept_ctx.keys() { n += 24L + inbox_key_bytes(k) }
+  n
+}
+
 struct InboxTrimTag {
   kind : String
   key : String
@@ -240,7 +306,7 @@ fn inbox_sort_tags(items : Array[InboxTrimTag]) -> Unit {
 /// `INBOX_JSON_MOST`, found by halving (`inbox-state.ts` `trimInboxState`).
 fn inbox_trim(s : InboxState, now_ms : Int64) -> InboxState {
   let res = inbox_trim_to(s, now_ms, INBOX_ENTRIES_MOST)
-  if inbox_canonical(res).to_bytes().length() <= INBOX_JSON_MOST {
+  if inbox_json_upper_bound(res) <= INBOX_JSON_MOST.to_int64() || inbox_canonical(res).to_bytes().length() <= INBOX_JSON_MOST {
     return res
   }
   let n = res.dismissed.length() + res.snoozed.length() + res.kept.length()
@@ -824,7 +890,10 @@ fn ClientCore::inbox_write(self : ClientCore, ws : String, sub : String, prev : 
     }
     _ => rec
   }
-  match store::put_workspace_pref(self.db, ws, "inboxState", base_codec::json_stringify(rec)) {
+  let raw = base_codec::json_stringify(rec)
+  match self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::put_workspace_pref_in_burst(b, ws, "inboxState", raw)
+  }) {
     sql::SqlResult::Ok(_) => {
       for key in aside {
         self.notify_withdrew(key.slice(5, key.length()))
@@ -893,7 +962,7 @@ fn ClientCore::inbox_take(self : ClientCore, ws : String, sub : String, given : 
     None => inbox_merge(given, given, now_ms)
   }
   match prev.state {
-    Some(w) => if inbox_canonical(merged) == inbox_canonical(w) { return Ok(()) }
+    Some(w) => if inbox_state_equal(merged, w) { return Ok(()) }
     None => ()
   }
   let owed = prev.owed.copy()

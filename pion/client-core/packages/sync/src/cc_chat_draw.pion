@@ -635,6 +635,7 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
       }
     }
   }
+  self.ensure_search_chat_observer()
   let found = memo.named(self.drawn_named_seq, self.db, parts, true, opened_meta=Some(self.opened_meta), chat_gen=self.chat_gen_now(), with_records=true)
   let asked = self.draw_files_kept(view, station, memo, owner_of)
   let held : Map[String, Bool] = Map::new()
