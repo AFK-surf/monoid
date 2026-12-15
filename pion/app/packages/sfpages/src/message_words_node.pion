@@ -331,6 +331,11 @@ let comma_send_duration_ms : Double = 795.0
 let comma_send_material_ms : Double = 150.0
 
 ///|
+/// The corners of Comma's outgoing bubble at rest: its own, and the box drawing its ground on its flight (which keeps
+/// them too, so a frame that draws the flight's ground as laid is as round as the bubble that lands).
+let comma_bubble_radius : Double = 20.0
+
+///|
 /// How long the ✕ a card had in the composer takes to fade out as the card is sent (sent_file_fly's `ghost`).
 let comma_send_ghost_ms : Double = 110.0
 
@@ -628,7 +633,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
           let dw = pw * sc - live_w
           let dh = ph * sc - live_h
           let rp = sf::dclamp(sf::dmin(wp, hp), 0.0, 1.0)
-          let r = sf::dmin(g.sr + (20.0 - g.sr) * rp, sf::dmin(pw / 2.0, ph / 2.0)) * sc
+          let r = sf::dmin(g.sr + (comma_bubble_radius - g.sr) * rp, sf::dmin(pw / 2.0, ph / 2.0)) * sc
           view::GroundShape::{ dx: -dw + cx, dy: -dh + cy, dw, dh, corners: Some((r, r, r, r)) }
         }
         Option::None => view::ground_as_laid
@@ -647,18 +652,22 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         .padding(.Is((13.0, 10.0, 13.0, 10.0)), loc="src/sfpages/message_words_node.pion@stillfail")
         .min_width(.Is(Some(50.0)), loc="src/sfpages/message_words_node.pion@stillfail")
         .max_width(.By(comma_bubble_max_w), loc="src/sfpages/message_words_node.pion@stillfail")
-        .radius(.Is(20.0), loc="src/sfpages/message_words_node.pion@stillfail")
+        .radius(.Is(comma_bubble_radius), loc="src/sfpages/message_words_node.pion@stillfail")
         |> ignore
         if comma_fly_active {
           // (its own ground none while it flies: a flying node's look is the flight's to draw, set out from where it
           // set out and coming to its own on the way (View::flies_in), not this crossfade's; drawn instead by a box
           // over all of it, laid out once with it, its ground drawn as the flight has it (ground_drawn), nothing of it
-          // drawn once it has landed, where its own ground is)
+          // drawn once it has landed, where its own ground is). The box keeps the bubble's corners at rest: a host
+          // draws a frame ahead of its clock, so the frame whose shown moment passes the flight's end before the
+          // clock does draws this box's ground as laid (comma_fly_ground_drawn's ground_as_laid, no corners of its
+          // own) while the bubble still flies; with no radius it drew a square for that frame.
           b.ground(.By(fn() { if b.flying_now() { 0L } else { comma_bubble_ground() } }), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
           b.box(fn(bg) {
             bg
             .over(.Is(true), loc="src/sfpages/message_words_node.pion@stillfail")
             .points(.Is(false))
+            .radius(.Is(comma_bubble_radius), loc="src/sfpages/message_words_node.pion@stillfail")
             .ground(.By(fn() { if b.flying_now() { comma_fly_bg() } else { 0L } }), loc="src/sfpages/message_words_node.pion@stillfail")
             .edge(.By(fn() {
               let u = comma_fly_material_u()
