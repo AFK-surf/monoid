@@ -74,6 +74,7 @@ struct PillMorphState {
 
 /// The trigger registers its title and decorations as they are built. Motion bindings live only while open.
 struct PopoverTriggerLabels {
+  rest_edge : () -> (Double, Int64)
   mut title : Option[view::View]
   mut chrome : Array[view::View]
 }
@@ -81,8 +82,8 @@ struct PopoverTriggerLabels {
 // monoid-process-global: immutable context key; each trigger owns its labels through View::lends.
 let popover_labels_lent : view::Lent[PopoverTriggerLabels] = view::Lent::new()
 
-fn lend_popover_anchor(pill : view::View) -> Unit {
-  pill.lends(popover_labels_lent, PopoverTriggerLabels::{ title: None, chrome: [] }) |> ignore
+fn lend_popover_anchor(pill : view::View, rest_edge : () -> (Double, Int64)) -> Unit {
+  pill.lends(popover_labels_lent, PopoverTriggerLabels::{ title: None, chrome: [], rest_edge: rest_edge }) |> ignore
 }
 
 pub fn popover_morph_anchor_node(v : view::View) -> Unit {
@@ -355,23 +356,15 @@ fn popover_content_motion(p : view::View, node : view::View, fallback : () -> Do
   if pill_morph_of(p) is Some(pm) && pm.comma {
     node.alpha(.By(fn() {
       let f = label_frame(pm, node)
-      if pm.source_rect is Some(_) && pm.target_label is Some(_) &&
-      (anchor_geometry(pm, f.raw_value) is None || !comma_platter_drawn(pm, pm.is_closing.get(), f)) {
-        0.0
-      } else { 1.0 }
+      let drawn = comma_platter_drawn(pm, pm.is_closing.get(), f)
+      if !drawn { return 0.0 }
+      if anchor_geometry(pm, f.raw_value) is Some(_) { return 1.0 }
+      if (pm.source_rect is Some(_) && pm.target_label is Some(_)) || f.content_opacity <= 0.01 { 0.0 } else { f.content_opacity }
     })) |> ignore
     node.group_alpha(.By(fn() {
       let f = label_frame(pm, node)
-      if anchor_geometry(pm, f.raw_value) is Some(_) { glass::lm_smoothstep(0.32, 0.68, f.raw_value) } else { f.content_opacity }
+      if anchor_geometry(pm, f.raw_value) is Some(_) { glass::lm_smoothstep(0.32, 0.68, f.raw_value) } else { 1.0 }
     })) |> ignore
-    node.drawn_off(.By(fn() {
-      let f = label_frame(pm, node)
-      match anchor_geometry(pm, f.raw_value) {
-        Some(a) => (a.to_dx, a.to_dy)
-        None => (f.mx, f.my)
-      }
-    }), exact=true) |> ignore
-    return
   } else {
     node.alpha(.By(fn() { popover_content_alpha(p, node, fallback) }), loc="src/controls/popover_shell_node.pion@ui") |> ignore
   }
@@ -388,6 +381,7 @@ fn popover_content_motion(p : view::View, node : view::View, fallback : () -> Do
             1.0
           } else {
             let f = pill_morph_eval(pm, px_win, py_win, w, h, closing, t)
+            if pm.comma && anchor_geometry(pm, f.raw_value) is Some(_) { return 1.0 }
             dclamp(dmin(f.cur_w / w, f.cur_h / h), 0.20, 1.0)
           }
         }
@@ -404,6 +398,7 @@ fn popover_content_motion(p : view::View, node : view::View, fallback : () -> Do
             (0.0, 0.0)
           } else {
             let f = pill_morph_eval(pm, px_win, py_win, w, h, closing, t)
+            if pm.comma && anchor_geometry(pm, f.raw_value) is Some(a) { return (a.to_dx, a.to_dy) }
             (f.mx + f.cur_w * 0.5 - w * 0.5, f.my + f.cur_h * 0.5 - h * 0.5)
           }
         }
@@ -571,8 +566,8 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
       let (sp0, _) = trig.fx.get()
       trig.fx.set((sp0, pill_layer), loc="src/controls/popover_shell_node.pion@ui")
       let saved_owner = signals::push_owner(Option::None)
-      let rest_edge = fn() { if trig.pill.glass_solid() { (comma_control_edge_w, theme().p.line) } else { (0.0, 0L) } }
-      if pm.comma {
+      let saved_edge = if pm.comma && pm.source_rect is Some(_) { collections::opt_map(labels, fn(l) { l.rest_edge }) } else { Option::None }
+      if saved_edge is Some(rest_edge) {
         trig.pill.edge(.By(fn() {
           let (_, closing, f) = eval_trig()
           if anchor_morph_live(pm, closing, f) { comma_morph_edge(f) } else if comma_platter_drawn(pm, closing, f) { (0.0, 0L) } else { rest_edge() }
@@ -805,7 +800,7 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
           trig.fx.set((sp, 0), loc="src/controls/popover_shell_node.pion@ui")
         }
         if trig.pill.alive() {
-          if pm.comma {
+          if saved_edge is Some(rest_edge) {
             let saved = signals::push_owner(None)
             trig.pill.edge(.By(rest_edge)) |> ignore
             signals::pop_owner(saved)

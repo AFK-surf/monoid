@@ -117,19 +117,19 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
     let th = theme()
     // (how far in it is, from the moment it opened; out from the moment it closed, back into the side it grew from,
     // as panel_node's)
-    let (enter, exit) = signals::untracked(fn() { (pop_in_for(layer, anchored=true), pop_out_for(layer, anchored=true)) })
+    let (enter, exit) = signals::untracked(fn() { (pop_in_for(layer), pop_out_for(layer)) })
     let (look, live) = motion::overlay_presence(layer, enter=enter, exit=exit)
     let rest_end = signals::ref_new(0.0)
     if modal {
       if layout(layer.window_w()) is Layout::Small {
         layer.reacts(fn() { layer.leaving() }, fn(going) {
-          rest_end.v = dmax(rest_end.v, layer.cause_at() + (if going { pop_out_ms_for(anchored=true) } else { pop_in_ms_for(anchored=true) }))
+          rest_end.v = dmax(rest_end.v, layer.cause_at() + (if going { pop_out_ms_for() } else { pop_in_ms_for() }))
         })
       }
       presented_sheet_rest(layer, fn(_) { rest_end.v })
     }
     // (its words and icons as far in as its look says: its ground first, then they, as pop_in has it)
-    let words_in = fn() { if comma_look_now() { 1.0 } else { look().words } }
+    let words_in = fn() { look().words }
     // (said once per level: the first choice, or a close; reset when a submenu level pushes/pops)
     let said = signals::ref_new(false)
     // (Comma wide-screen cascading submenu state: unused when `!cascade`)
@@ -1121,7 +1121,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
         }, loc="src/controls/menu_node.pion@ui")
       }, loc="src/controls/menu_node.pion@ui")
     }
-  }, leave=pop_out_ms_for(anchored=true), loc="src/controls/menu_node.pion@ui")
+  }, leave=pop_out_ms_for(), loc="src/controls/menu_node.pion@ui")
 }
 
 ///|
@@ -1131,14 +1131,14 @@ fn menu_subpanel_node(parent : view::View, anchor : view::View, w : Double, draw
   let way = motion::NodeWay::new(0.0)
   parent.reacts(fn() { parent.leaving() }, fn(going) {
     if going {
-      way.go_ms(parent, 0.0, pop_out_ms_for(anchored=true), ease=signals::untracked(fn() { pop_out_ease_for(parent) }), loc="src/controls/menu_node.pion@ui")
+      way.go_ms(parent, 0.0, pop_out_ms_for(), ease=signals::untracked(fn() { pop_out_ease_for(parent) }), loc="src/controls/menu_node.pion@ui")
     } else {
-      way.go_ms(parent, 1.0, pop_in_ms_for(anchored=true), loc="src/controls/menu_node.pion@ui")
+      way.go_ms(parent, 1.0, pop_in_ms_for(), loc="src/controls/menu_node.pion@ui")
     }
   })
   let look = fn() {
     let p = way.shown(parent)
-    if parent.leaving() { pop_out_for(parent, anchored=true).at(p, p) } else { pop_in_for(parent, anchored=true).at(p, p) }
+    if parent.leaving() { pop_out_for(parent).at(p, p) } else { pop_in_for(parent).at(p, p) }
   }
   let live = fn() { !parent.leaving() }
   let side = view::Side::Right
@@ -1177,7 +1177,7 @@ fn menu_subpanel_node(parent : view::View, anchor : view::View, w : Double, draw
       b.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(s) {
         s.box(fn(col) {
           style_node(col, fn() { held_in() }, loc="src/controls/menu_node.pion@ui")
-          col.alpha(.By(fn() { if comma_look_now() { 1.0 } else { look().words } }), loc="src/controls/menu_node.pion@ui") |> ignore
+          col.alpha(.By(fn() { look().words }), loc="src/controls/menu_node.pion@ui") |> ignore
           panel_in_lend(col, Look::Wide, text_in, sides=panel_pad, small=true, foot_room=0.0)
           draw(col, close_all)
         }, loc="src/controls/menu_node.pion@ui")

@@ -73,10 +73,6 @@ import "view"
 let comma_pop_in : motion::Trans = motion::trans(fade=0.0, scale=0.97, dy=2.0, spec=motion::tween(90.0, ease=.Out), ground_first=true)
 let comma_pop_out : motion::Trans = motion::trans(fade=0.0, scale=0.97, dy=2.0, spec=motion::tween(70.0, ease=.Out), ground_first=true)
 
-// Anchored menus keep their trigger visible and fade their contents with the surface.
-let comma_anchored_in : motion::Trans = motion::trans(fade=0.0, scale=0.90, spec=motion::tween(160.0, ease=.Out))
-let comma_anchored_out : motion::Trans = motion::trans(fade=0.0, scale=0.90, spec=motion::tween(120.0, ease=.Out))
-
 ///|
 /// Comma's fast critically-damped spring ease-out for normalized `[0, 1]` panel/sidebar/tab transitions (~190 ms to 95%, zero overshoot).
 pub fn comma_spring_unit() -> motion::Spec {
@@ -124,28 +120,28 @@ pub fn comma_preview_flight() -> motion::Spec {
 
 ///|
 /// Popover enter duration in the current look (90 ms in Comma's look, else `motion::pop_ms`).
-fn pop_in_ms_for(anchored~ : Bool = false) -> Double {
-  if comma_look_set.untracked() { if anchored { 160.0 } else { 90.0 } } else { motion::pop_ms }
+fn pop_in_ms_for() -> Double {
+  if comma_look_set.untracked() { 90.0 } else { motion::pop_ms }
 }
 
 ///|
 /// Popover exit duration in the current look (70 ms in Comma's look, else `motion::pop_out_ms`).
-fn pop_out_ms_for(anchored~ : Bool = false) -> Double {
-  if comma_look_set.untracked() { if anchored { 120.0 } else { 70.0 } } else { motion::pop_out_ms }
+fn pop_out_ms_for() -> Double {
+  if comma_look_set.untracked() { 70.0 } else { motion::pop_out_ms }
 }
 
 ///|
 /// Popover enter transition for node `v`: Comma's 120 ms snap when `commaLook` is on, single-layer liquid glass
 /// (`glass_pop_in`), or solid `pop_in`.
-fn pop_in_for(v : view::View, anchored~ : Bool = false) -> motion::Trans {
-  if comma_look_set.untracked() { if anchored { comma_anchored_in } else { comma_pop_in } } else if v.glass_solid() { motion::pop_in } else { motion::glass_pop_in }
+fn pop_in_for(v : view::View) -> motion::Trans {
+  if comma_look_set.untracked() { comma_pop_in } else if v.glass_solid() { motion::pop_in } else { motion::glass_pop_in }
 }
 
 ///|
 /// Popover exit transition for node `v`: Comma's 80 ms snap when `commaLook` is on, single-layer liquid glass
 /// (`glass_pop_out`), or solid `pop_out`.
-fn pop_out_for(v : view::View, anchored~ : Bool = false) -> motion::Trans {
-  if comma_look_set.untracked() { if anchored { comma_anchored_out } else { comma_pop_out } } else if v.glass_solid() { motion::pop_out } else { motion::glass_pop_out }
+fn pop_out_for(v : view::View) -> motion::Trans {
+  if comma_look_set.untracked() { comma_pop_out } else if v.glass_solid() { motion::pop_out } else { motion::glass_pop_out }
 }
 
 ///|
