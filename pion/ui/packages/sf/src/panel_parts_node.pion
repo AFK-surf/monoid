@@ -468,9 +468,10 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
       // (a drawer's whose ground stands at its column: drawer)
       dialog_row_corner
     }
+    let comma = comma_look_set.untracked()
     if foot is Some(_) {
       style_node(r, fn() { menu_row_capsule() }, loc="src/controls/panel_parts_node.pion@ui")
-    } else if (at.small || at.col is Option::None) && comma_look_set.untracked() {
+    } else if (at.small || at.col is Option::None) && comma {
       r.radius(.Is(menu_item_corner()), loc="src/controls/panel_parts_node.pion@ui") |> ignore
     } else {
       r.radius(.Is(look_corner(corner)), loc="src/controls/panel_parts_node.pion@ui") |> ignore
@@ -494,23 +495,24 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
     |> ignore
     // (`face`: a round one `size` across first, in a column of its own: stood in from the row's start as far as its
     // top is from the row's (concentric in its corner, the corner less its radius), the column reaching on to where an
-    // icon's ends, so what follows it stands where it does after an icon)
+    // icon's ends, so what follows it stands where it does after an icon; in Comma's look or whenever the corner is
+    // smaller than the face's radius, concentric inset turns negative, so align the face on `words_at()` like an icon)
     let face_in = fn() {
       match face {
+        Some((_, _)) if comma => words_at()
         // (a sheet's list's ground stands as a sheet's rows' do: the face concentric in its corner, though that is
-        // further in than its words would be)
-        // (the corner as drawn: no rounder than half the row's least height, a capsule's)
-        // (a sheet's list's ground stands as a sheet's rows' do: the face concentric in its corner, though that is
-        // further in than its words would be)
-        // (the corner as drawn: no rounder than half the row's least height, a capsule's)
-        Some((size, _)) if sheet_listed => dmin(corner, t().rows.pick / 2.0) - size / 2.0
-        Some((size, _)) => dmin(words_at(), dmin(corner, t().rows.pick / 2.0) - size / 2.0)
+        // further in than its words would be; the corner as drawn: no rounder than half the row's least height)
+        Some((size, _)) if sheet_listed => dmax(0.0, dmin(corner, t().rows.pick / 2.0) - size / 2.0)
+        Some((size, _)) => {
+          let concentric = dmin(corner, t().rows.pick / 2.0) - size / 2.0
+          if concentric < 0.0 { words_at() } else { dmin(words_at(), concentric) }
+        }
         Option::None => words_at()
       }
     }
     r
     .padding(.By(fn() {
-      let top_over = if top_face {
+      let top_over = if top_face && !comma {
         if corner >= row_corner { dmax(menu_row_over, face_in()) } else { dmax(0.0, face_in()) }
       } else {
         menu_row_over
