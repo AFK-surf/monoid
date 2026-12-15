@@ -1,0 +1,26 @@
+import "pixels"
+import "ui"
+
+test "FB-166: copying from the chat menu requests the whole image after a thumbnail failed" {
+  let src = "chat/thumb-failed.png"
+  let t = ui::Tester::tree(menus_image_node, images=[(src, 600, 400)], finish=false, loc="src/sfpages/menus_image_wbtest_test.pion:6@stillfail")
+  ui::image_decode_ahead(src, 128.0)
+  t.draw()
+  if t.pending().length() != 1 { panic("expected the thumbnail decode") }
+  t.finish(1, t.pending()[0].1, ok=false)
+  t.frame()
+  menu_doing.untracked().image.set(src)
+  t.draw()
+  if t.pending().length() != 1 || !t.image_loads().contains((src, image_copy_px)) {
+    panic("copy did not request the whole image after the thumbnail failed")
+  }
+  t.finish(1, t.pending()[0].1)
+  t.frame()
+  match t.clipboard_png() {
+    Some(png) => {
+      if !(pixels::decode_png(png) is Some((600, 400, _))) { panic("expected the whole PNG") }
+    }
+    Option::None => panic("menu did not write a PNG")
+  }
+  if menu_doing.untracked().image.get() != "" { panic("copy still pending") }
+}
