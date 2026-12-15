@@ -76,6 +76,7 @@ export default defineConfig(({ command, mode }) => {
       __BUILT_AT__: JSON.stringify(builtAt),
       __MBUI_VERSION__: JSON.stringify(app?.version ?? String(builtAt)),
       __MBUI_WASM_HASHES__: JSON.stringify(app?.wasmHashes ?? {}),
+      __MBUI_WASM_SIZES__: JSON.stringify(app?.wasmSizes ?? {}),
       // Which build it is, as the app a message was sent from (src/mbui/core.ts, src/core/worker.ts).
       __BUILD__: JSON.stringify(build),
       // Where a station's web services are shown (cloud/src/preview.ts); the dev rig gives its own.

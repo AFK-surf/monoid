@@ -584,26 +584,26 @@ test("connectCore cannot wake or retry a dedicated worker before the page is bac
   assert.equal(workers.length, 4);
 });
 
-test("bootProgress messages do not reset CoreClient failure backoff or arm wake dead-worker timers", () => {
-  const workers = new FakeWorkers({ autoHandshake: false });
-  const scheduled: number[] = [];
-  const client = new CoreClient(workers.opener, {
-    schedule: (ms, run) => {
-      scheduled.push(ms);
-      if (ms !== WAKE_ANSWER_MS) run();
-    },
-  });
-  // Only receiving bootProgress must not mark the worker up or arm the 5s wake timer
-  workers.last.replyRaw({ bootProgress: { loaded: 1024, total: 4096 } });
-  client.wake(100);
-  assert.equal(scheduled.includes(WAKE_ANSWER_MS), false, "bootProgress must not mark worker up for wake()");
+for (const message of [{ bootProgress: { loaded: 1024, total: 4096 } }, { coreReady: true }]) {
+  test(`${Object.keys(message)[0]} does not reset CoreClient failure backoff or arm wake timers`, () => {
+    const workers = new FakeWorkers({ autoHandshake: false });
+    const scheduled: number[] = [];
+    const client = new CoreClient(workers.opener, {
+      schedule: (ms, run) => {
+        scheduled.push(ms);
+        if (ms !== WAKE_ANSWER_MS) run();
+      },
+    });
+    workers.last.replyRaw(message);
+    client.wake(100);
+    assert.equal(scheduled.includes(WAKE_ANSWER_MS), false);
 
-  // 3 consecutive bootProgress -> fatal failures keep strict 0 / 1000 / 2000 ms backoff
-  workers.last.replyRaw({ fatal: "wasm fetch failed" });
-  workers.last.replyRaw({ bootProgress: { loaded: 2048, total: 4096 } });
-  workers.last.replyRaw({ fatal: "wasm fetch failed" });
-  workers.last.replyRaw({ bootProgress: { loaded: 3072, total: 4096 } });
-  workers.last.replyRaw({ fatal: "wasm fetch failed" });
-  assert.deepEqual(scheduled, [0, 1000, 2000]);
-  client.close();
-});
+    workers.last.replyRaw({ fatal: "wasm fetch failed" });
+    workers.last.replyRaw(message);
+    workers.last.replyRaw({ fatal: "wasm fetch failed" });
+    workers.last.replyRaw(message);
+    workers.last.replyRaw({ fatal: "wasm fetch failed" });
+    assert.deepEqual(scheduled, [0, 1000, 2000]);
+    client.close();
+  });
+}

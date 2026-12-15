@@ -105,7 +105,7 @@ async function fetchAndInstantiateWasm(url, imports, { fetchImpl = globalThis.fe
       if (!r.body) {
         disarm();
         const buf = await r.arrayBuffer();
-        globalThis.__mbBootProgress?.(buf.byteLength, total);
+        globalThis.__mbBootProgress?.(buf.byteLength, total, "app");
         return (await WebAssembly.instantiate(buf, imports)).instance;
       }
 
@@ -123,7 +123,7 @@ async function fetchAndInstantiateWasm(url, imports, { fetchImpl = globalThis.fe
             }
             loaded += value.byteLength;
             arm();
-            globalThis.__mbBootProgress?.(loaded, total);
+            globalThis.__mbBootProgress?.(loaded, total, "app");
             ctrl.enqueue(value);
           } catch (err) {
             disarm();
@@ -188,6 +188,7 @@ export async function bootStillfail({ wasmUrl, wasmBytes, pdfWorkerUrl, pdfWasmU
     instance = await fetchAndInstantiateWasm(url, rt.imports, { fetchImpl, retryDelays, stallMs });
   }
   rt.bindExports(instance.exports);
+  globalThis.__mbBootChannelDone?.("app");
   if (typeof beforeRun === "function") await beforeRun();
   const run = instance.exports.main ?? instance.exports._start;
   // (through the host bridge's fail-stop, as every call into the instance: a throw out of `main` ends the instance

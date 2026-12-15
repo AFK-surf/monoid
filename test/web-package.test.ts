@@ -54,3 +54,15 @@ test("the cloud build runs the static packer after Vite writes the web app", () 
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   assert.match(pkg.scripts["build:cloud"], /--mode cloud\b.*&& node cloud\/build-static\.ts$/);
 });
+
+test("the package records the exact uncompressed size of each boot Wasm", async (t) => {
+  const { appPackage } = await import("../web/build-assets.ts");
+  const dir = mkdtempSync(join(tmpdir(), "web-wasm-sizes-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "assets"));
+  for (const [name, size] of [
+    ["stillfail_web.wasm", 513], ["core.wasm", 1216], ["core.wasm.br", 127],
+    ["app.js", 51], ["assets/core.wasm", 800], ["other.wasm", 42],
+  ] as const) writeFileSync(join(dir, name), Buffer.alloc(size));
+  assert.deepEqual(appPackage(dir)?.wasmSizes, { "stillfail_web.wasm": 513, "core.wasm": 1216 });
+});

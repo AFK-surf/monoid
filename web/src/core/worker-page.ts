@@ -9,6 +9,7 @@ export function workerPage(
   worker: Worker,
   receive: (data: unknown) => void,
   onProgress?: (loaded: number, total?: number) => void,
+  onReady?: () => void,
 ) {
   const events = new AbortController();
   const { signal } = events;
@@ -54,6 +55,11 @@ export function workerPage(
       onProgress?.(data.bootProgress.loaded, typeof data.bootProgress.total === "number" ? data.bootProgress.total : undefined);
       return;
     }
+    if (data?.coreReady === true) {
+      onReady?.();
+      return;
+    }
+    if (data?.rejoin === true) onReady?.();
     if (data?.fatal !== undefined || data?.retired) stop();
     receive(data);
   };

@@ -170,7 +170,8 @@ test("a tab holds its own lock before the leader can watch it leave", async (t) 
   assert.deepEqual(a.disconnected, []);
   a.reply({ auth: true });
   b.send(a.sent.at(-1));
-  assert.deepEqual(b.page, [{ auth: true }]);
+  assert.deepEqual(a.page, [{ coreHolder: "a" }, { coreReady: true }]);
+  assert.deepEqual(b.page, [{ coreReady: true }, { auth: true }]);
   b.exit();
   await settled();
   assert.deepEqual(a.disconnected, [1]);
@@ -239,8 +240,8 @@ test("hellos before the grant and a late hello keep one slow core and preserve m
   b.ready();
   await settled();
   c.send(b.sent.at(-1));
-  assert.deepEqual(b.page, [{ coreHolder: "b" }, { rejoin: true }]);
-  assert.deepEqual(c.page, [{ rejoin: true }]);
+  assert.deepEqual(b.page, [{ coreReady: true }, { coreHolder: "b" }, { rejoin: true }]);
+  assert.deepEqual(c.page, [{ coreReady: true }, { rejoin: true }]);
   assert.deepEqual(c.sent.at(-1), { from: "c", to: "b", up: { join: true } });
 });
 

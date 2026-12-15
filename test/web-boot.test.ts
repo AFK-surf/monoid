@@ -6,10 +6,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import vm from "node:vm";
 import { isNoise, thrownText, WEB_FATAL } from "../web/src/mbui/client-error.ts";
+import { CoreWorker } from "../web/src/mbui/core-worker.ts";
 
 const APP_JS = readFileSync(new URL("../pion/app/web/app.js", import.meta.url), "utf8");
 const CORE_TS = readFileSync(new URL("../web/src/mbui/core.ts", import.meta.url), "utf8");
@@ -490,7 +491,7 @@ test("web/src/mbui/boot.ts upgrades slow-load notice and restores mark opacity o
     Object.defineProperty(globalThis, "navigator", { value: { language: "en" }, configurable: true });
     (globalThis as Record<string, unknown>).requestAnimationFrame = () => 1;
 
-    bootWaits();
+    bootWaits({ showProgress: false });
     const runDeadline = deadline as (() => void) | null;
     assert.ok(runDeadline !== null);
     runDeadline();
@@ -561,32 +562,65 @@ test("only the app path hints all critical boot files and never waits for a link
 function startPage(standalone = false, waitFont?: (p: Promise<unknown>, ms: number) => Promise<boolean>) {
   const start = CORE_TS.indexOf("const starting = fetchCarried(");
   const end = CORE_TS.indexOf("void navigator.serviceWorker?.register", start);
-  assert.ok(start > 0 && end > start);
+  const startWorker = CORE_TS.slice(CORE_TS.indexOf("function startWorker()"), CORE_TS.indexOf("function start():"));
+  assert.ok(start > 0 && end > start && startWorker.length > 0);
   const font = Promise.withResolvers<void>(), accounts = Promise.withResolvers<void>(), fade = Promise.withResolvers<void>();
+  class Worker {
+    onerror?: (event: { message: string }) => void;
+    postMessage() {}
+    terminate() {}
+  }
+  const core = new CoreWorker<Worker>();
   const calls: string[] = [];
   const hooks: { __mbBeforeRun?: () => Promise<void>; __mbappBoot?: (p: Promise<unknown>) => void } = {};
   const reports: [string, string][] = [];
-  const boot = vm.runInNewContext(stripTypeScriptTypes(`(async () => { ${CORE_TS.slice(start, end)} })()`), {
+  const control: { startWorker?: () => void } = {};
+  const script = `${startWorker.replaceAll("import.meta.url", "pageUrl")}\ncontrol.startWorker = startWorker;\nstartWorker();\n(async () => { ${CORE_TS.slice(start, end)} })()`;
+  let receiveCore: ((data: unknown) => void) | undefined;
+  let workerReady: (() => void) | undefined;
+  const boot = vm.runInNewContext(stripTypeScriptTypes(script), {
     globalThis: hooks, interLatin: "font", fetchCarried: () => font.promise, appFile: (name: string) => name,
     waitBounded: waitFont ?? (async (p: Promise<unknown>) => { await p; return true; }),
     thrownText, isNoise, WEB_FATAL, reportClientError: (source: string, message: string) => reports.push([source, message]),
-    host: () => ({ requestFrame: () => calls.push("redraw") }), bootGoesWithFirstFrame() {}, backendTracker: { seedFromHost() {} }, PREVIEW_ORIGIN: "", takeShare() {},
-    cores: { get handOver() { calls.push("accounts"); return accounts.promise; } },
-    referral: { want() { calls.push("claim"); } },
+    host: () => ({ requestFrame: () => calls.push("redraw"), post() {} }), bootGoesWithFirstFrame() {}, backendTracker: { seedFromHost() {} }, PREVIEW_ORIGIN: "", takeShare() {},
+    URL, pageUrl: import.meta.url, workerName: "test-core", Worker, control, firstFrameDrawn: false, navigator: {},
+    errors: { flush() {} }, errorPost() {}, bootFailed: () => calls.push("failed"),
+    toApp: (data: unknown, worker: Worker) => core.heard(data, worker),
+    workerPage: (worker: Worker, receive: (data: unknown) => void, _progress: unknown, onReady: () => void) => {
+      receiveCore = receive;
+      workerReady = onReady;
+      return worker;
+    },
+    bootChannelDone: (channel: string) => calls.push(`${channel} done`),
+    cores: {
+      start: (make: () => Worker) => core.start(make),
+      markReady: (worker: Worker) => core.markReady(worker),
+      ended: (worker: Worker) => core.ended(worker),
+      get current() { return core.current; },
+      get handOver() { calls.push("accounts"); return accounts.promise; },
+      get ready() { calls.push("ready"); return core.ready; },
+    },
+    referral: { reset() {}, want() { calls.push("claim"); } },
     bootMarkOut: () => { calls.push("fade"); return fade.promise; },
-    bootWaits: () => calls.push("wait"),
+    bootWaits: ({ showProgress }: { showProgress: boolean }) => { assert.equal(showProgress, false); calls.push("wait"); },
     load(name: string) {
       calls.push(name);
       if (name !== "app.js" || standalone) return;
       const before = hooks.__mbBeforeRun!();
       assert.equal(hooks.__mbBeforeRun!(), before);
-      hooks.__mbappBoot!(before.then(() => calls.push("main")));
+      hooks.__mbappBoot!(before.then(() => {
+        calls.push("main");
+        control.startWorker!();
+      }));
     },
   }) as Promise<void>;
-  return { font, accounts, fade, calls, boot, hooks, reports };
+  return { font, accounts, core, fade, calls, boot, hooks, reports,
+    workerReady: () => workerReady!(),
+    workerFatal: () => receiveCore!({ fatal: "core failed to start" }),
+  };
 }
 
-test("the app starts to load before the font and accounts arrive, but main waits for both and the mark", async () => {
+test("the app starts to load early and main waits for the font, handover, core readiness and mark", async () => {
   const settled = () => new Promise<void>((done) => setImmediate(done));
   for (const standalone of [false, true]) {
     const page = startPage(standalone);
@@ -597,10 +631,13 @@ test("the app starts to load before the font and accounts arrive, but main waits
     assert.deepEqual(page.calls, ["host.js", "app.js", "accounts"]);
     page.accounts.resolve();
     await settled();
-    assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "claim", "fade"]);
+    assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "ready"]);
+    page.workerReady();
+    await settled();
+    assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "ready", "core done", "claim", "fade"]);
     page.fade.resolve();
     await page.boot;
-    assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "claim", "fade", "wait", ...(standalone ? [] : ["main"])]);
+    assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "ready", "core done", "claim", "fade", "wait", ...(standalone ? [] : ["main"])]);
     assert.deepEqual(page.hooks, {});
     assert.deepEqual(page.reports, []);
   }
@@ -618,6 +655,26 @@ test("a failed handover rejects boot and removes the hooks before main", async (
   assert.deepEqual(page.hooks, {});
 });
 
+for (const failure of ["fatal", "ended"] as const) {
+  test(`core startup ${failure} leaves main free to start another worker`, async () => {
+    const page = startPage();
+    const failedWorker = page.core.current!;
+    if (failure === "fatal") page.workerFatal();
+    else failedWorker.onerror!({ message: "worker could not load" });
+    await page.core.ready;
+    assert.equal(page.core.current, null);
+    assert.deepEqual(page.calls, ["host.js", "app.js"]);
+    page.font.resolve();
+    page.accounts.resolve();
+    page.fade.resolve();
+    await page.boot;
+    assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "ready", "claim", "fade", "wait", "main"]);
+    assert.ok(page.core.current);
+    assert.notEqual(page.core.current, failedWorker);
+    assert.deepEqual(page.hooks, {});
+  });
+}
+
 test("core.ts prepareMain does not block main when inter.woff2 exceeds 1500ms and redraws on late arrival", async () => {
   const settled = () => new Promise<void>((done) => setImmediate(done));
   let capturedMs = 0;
@@ -630,123 +687,292 @@ test("core.ts prepareMain does not block main when inter.woff2 exceeds 1500ms an
   assert.deepEqual(page.calls, ["host.js", "app.js", "accounts"]);
   page.accounts.resolve();
   await settled();
+  page.workerReady();
+  await settled();
   page.fade.resolve();
   await page.boot;
-  assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "claim", "fade", "wait", "main"]);
+  assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "ready", "core done", "claim", "fade", "wait", "main"]);
   page.font.resolve();
   await settled();
-  assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "claim", "fade", "wait", "main", "redraw"]);
+  assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "ready", "core done", "claim", "fade", "wait", "main", "redraw"]);
 });
 
-test("bootProgress resets the 15s stall timer, displays progress after 3s, and cleans up on bootMarkOut/bootFailed", async (t) => {
-  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
-  const { bootWaits, bootProgress, bootMarkOut, bootFailed } = await import("../web/src/mbui/boot.ts");
-  const globals = globalThis as Record<string, unknown>;
-  for (const name of ["document", "window", "getComputedStyle", "location", "navigator"]) {
-    const prev = Object.getOwnPropertyDescriptor(globalThis, name);
-    t.after(() => {
-      if (prev) Object.defineProperty(globalThis, name, prev);
-      else delete globals[name];
-    });
-  }
-  type FakeEl = { className?: string; textContent?: string; type?: string; onclick?: () => void; remove: () => void };
-  const kids: FakeEl[] = [];
-  const makeEl = (): FakeEl => {
-    const el: FakeEl = {
-      remove() {
-        const idx = kids.indexOf(el);
-        if (idx >= 0) kids.splice(idx, 1);
-      },
-    };
-    return el;
+class BootElement extends EventTarget {
+  className = "";
+  style: Record<string, string> = {};
+  textContent = "";
+  children: BootElement[] = [];
+  #parent: BootElement | null = null;
+  #attrs = new Map<string, string>();
+  attrWrites = 0;
+  classList = {
+    contains: (name: string) => this.className.split(" ").includes(name),
+    add: (name: string) => { if (!this.classList.contains(name)) this.className += " " + name; },
+    remove: (name: string) => { this.className = this.className.split(" ").filter((part) => part !== name).join(" "); },
   };
-  const mark = { style: {} as Record<string, string>, classList: { contains: () => false, add() {} } };
-  const bootClasses = new Set<string>();
-  const bootEl = {
-    querySelector: (k: string) => (k === ".mark" ? mark : kids.find((e) => "." + e.className === k) ?? null),
-    classList: {
-      add(k: string) { bootClasses.add(k); },
-      remove(k: string) { bootClasses.delete(k); },
-      contains(k: string) { return bootClasses.has(k); },
+  setAttribute(key: string, value: string) { this.attrWrites++; this.#attrs.set(key, value); }
+  getAttribute(key: string) { return this.#attrs.get(key); }
+  removeAttribute(key: string) { this.#attrs.delete(key); }
+  querySelector(selector: string): BootElement | null {
+    const classes = selector.slice(1).split(".");
+    for (const child of this.children) {
+      if (classes.every((name) => child.classList.contains(name))) return child;
+      const match = child.querySelector(selector);
+      if (match) return match;
+    }
+    return null;
+  }
+  append(...nodes: BootElement[]) {
+    for (const node of nodes) {
+      node.#parent = this;
+      this.children.push(node);
+    }
+  }
+  remove() {
+    if (this.#parent) this.#parent.children = this.#parent.children.filter((child) => child !== this);
+    this.#parent = null;
+  }
+}
+
+async function bootOverlay(t: TestContext, sizes?: Record<string, number>) {
+  const api = await import("../web/src/mbui/boot.ts");
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const body = new BootElement(), root = new BootElement(), mark = new BootElement();
+  mark.className = "mark";
+  body.append(root);
+  root.append(mark);
+  const setTimer = t.mock.fn(setTimeout);
+  let active: ProgressChannel | undefined;
+  class ProgressChannel {
+    onmessage?: (event: { data: unknown }) => void;
+    constructor(name: string) { assert.equal(name, "stillfail-boot-progress"); active = this; }
+    close() { if (active === this) active = undefined; }
+  }
+  const globals = {
+    document: {
+      getElementById: () => body.children.includes(root) ? root : null,
+      createElement: () => new BootElement(),
+      documentElement: { hasAttribute: () => false },
+      visibilityState: "visible",
     },
-    append: (...x: FakeEl[]) => { kids.push(...x); },
+    window: { setTimeout: setTimer },
+    navigator: { language: "en" },
+    location: { hostname: "app.still.fail" },
+    getComputedStyle: () => ({ opacity: "1" }),
+    BroadcastChannel: ProgressChannel,
+    __MBUI_WASM_SIZES__: sizes,
+    __MBUI_VERSION__: "current",
   };
-  globals.document = {
-    getElementById: () => bootEl,
-    createElement: makeEl,
-    documentElement: { hasAttribute: () => true },
+  const previous = new Map(Object.keys(globals).map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
+  for (const [name, value] of Object.entries(globals)) Object.defineProperty(globalThis, name, { configurable: true, value });
+  t.after(() => {
+    api.bootHide();
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else Reflect.deleteProperty(globalThis, name);
+    }
+  });
+  const progress = () => root.querySelector(".progress");
+  const track = () => progress()?.querySelector(".progress-track") ?? null;
+  const label = () => progress()?.querySelector(".progress-label")?.textContent;
+  const value = () => track()?.getAttribute("aria-valuenow");
+  const tick = (ms: number) => t.mock.timers.tick(ms);
+  const broadcast = (data: unknown) => {
+    assert.ok(active?.onmessage);
+    active.onmessage({ data });
   };
-  globals.window = { setTimeout: globalThis.setTimeout };
-  globals.getComputedStyle = () => ({ opacity: "1" });
-  globals.location = { hostname: "app.still.fail" };
-  Object.defineProperty(globalThis, "navigator", { value: { language: "en" }, configurable: true });
+  return { ...api, root, mark, progress, track, label, value, tick, broadcast, setTimer };
+}
 
-  bootWaits();
-  t.mock.timers.tick(2000);
-  bootProgress(512 * 1024, 4 * 1024 * 1024);
-  assert.equal(bootEl.querySelector(".progress"), null, "progress stays hidden before 3s");
+const wasmSizes = { "stillfail_web.wasm": 600, "core.wasm": 400 };
 
-  t.mock.timers.tick(10_000); // t=12s, 10s since last progress -> still alive
-  bootProgress(2 * 1024 * 1024, 4 * 1024 * 1024);
-  assert.equal(bootEl.querySelector(".again"), null, "advancing bytes must prevent 15s slow-load prompt");
-  assert.equal((bootEl.querySelector(".progress") as FakeEl | null)?.textContent, "2.0 / 4.0 MB");
+test("boot shows an indeterminate bar at 1s and weights Brotli streams by uncompressed Wasm sizes", async (t) => {
+  const page = await bootOverlay(t, wasmSizes);
+  page.bootWaits();
+  page.tick(999);
+  assert.equal(page.progress(), null);
+  page.tick(1);
+  assert.ok(page.progress()?.querySelector(".progress-track.indeterminate"));
+  assert.equal(page.track()?.getAttribute("aria-label"), "still.fail");
+  assert.equal(page.progress()?.querySelector(".progress-label")?.getAttribute("aria-hidden"), "true");
+  assert.equal(page.value(), undefined);
+  assert.equal(page.label(), "");
 
-  t.mock.timers.tick(10_000); // t=22s (> 15s wall clock), 10s since last progress -> still alive
-  assert.equal(bootEl.querySelector(".again"), null);
-  // Simulate retry restarting from 0.5 MB after reaching 2.0 MB: must reset watchdog and update progress
-  bootProgress(512 * 1024, 4 * 1024 * 1024);
-  assert.equal((bootEl.querySelector(".progress") as FakeEl | null)?.textContent, "0.5 / 4.0 MB");
-  t.mock.timers.tick(10_000); // t=32s, 10s since retry progress -> still alive (not falsely stalled)
-  assert.equal(bootEl.querySelector(".again"), null, "retry progress below previous high-water mark must reset watchdog");
+  // The loaders omit Content-Length for Brotli responses and report decoded bytes.
+  page.bootProgress(300, undefined, "app");
+  page.bootProgress(120, undefined, "core");
+  assert.equal(page.value(), "42");
+  assert.equal(page.label(), "42%");
+  assert.equal(page.track()?.querySelector(".progress-fill")?.style.transform, "scaleX(0.42)");
+  assert.equal(page.track()?.classList.contains("indeterminate"), false);
+  page.bootProgress(wasmSizes["stillfail_web.wasm"], undefined, "app");
+  assert.equal(page.value(), "72");
+  page.bootChannelDone("app");
+  assert.equal(page.value(), "72");
+  page.bootProgress(wasmSizes["core.wasm"], undefined, "core");
+  assert.equal(page.value(), "99");
+  page.bootChannelDone("core");
+  assert.equal(page.value(), "100");
+});
 
-  // Continuous slow download past 120s (up to 160s) must never trigger slow-load notice
-  for (let i = 1; i <= 13; i++) {
-    t.mock.timers.tick(10_000);
-    bootProgress((512 + i * 256) * 1024, 8 * 1024 * 1024);
-    assert.equal(bootEl.querySelector(".again"), null, `slow download still advancing at step ${i} must not show reload`);
-  }
+test("verified delta stays full through local replay, and an unverified delta can fall back to a full stream", async (t) => {
+  const page = await bootOverlay(t, wasmSizes);
+  page.bootWaits();
+  page.tick(1000);
+  const delta = { channel: "app", build: "current", loaded: 42, total: 42, delta: true };
+  page.broadcast(delta);
+  assert.equal(page.value(), "60");
+  page.broadcast({ ...delta, build: "stale", deltaReady: true });
+  page.bootProgress(60);
+  assert.equal(page.value(), "6");
 
-  // Stall for 15s -> triggers slow-load notice and clears progress
-  t.mock.timers.tick(15_000);
-  assert.ok(bootEl.querySelector(".again") !== null, "stalling for 15s must trigger slow-load notice");
-  assert.equal(bootEl.querySelector(".progress"), null, "slow-load notice replaces progress");
-  assert.equal(bootClasses.has("stuck"), true);
+  page.broadcast({ ...delta, loaded: 600, total: 600, deltaReady: true });
+  assert.equal(page.value(), "60");
+  page.bootProgress(20);
+  assert.equal(page.value(), "60");
+  const writes = page.track()?.attrWrites;
+  page.tick(14_000);
+  page.bootProgress(50);
+  assert.equal(page.value(), "60");
+  assert.equal(page.track()?.attrWrites, writes);
+  page.tick(1000);
+  assert.equal(page.root.querySelector(".again"), null);
+});
 
-  // Resuming bytes after a non-terminal slow-load notice revokes .again/.said/stuck and re-arms the 15s timer
-  t.mock.timers.tick(1000);
-  bootProgress(4 * 1024 * 1024, 8 * 1024 * 1024);
-  assert.equal(bootEl.querySelector(".again"), null, "resumed bytes must revoke non-terminal slow notice");
-  assert.equal(bootEl.querySelector(".said"), null);
-  assert.equal(bootClasses.has("stuck"), false);
-  assert.equal((bootEl.querySelector(".progress") as FakeEl | null)?.textContent, "4.0 / 8.0 MB");
-  t.mock.timers.tick(15_000);
-  assert.ok(bootEl.querySelector(".again") !== null, "re-armed 15s stall timer must fire again if stalled");
+test("a stream retry resets its byte progress and gets a fresh 15s watchdog", async (t) => {
+  const page = await bootOverlay(t, wasmSizes);
+  page.bootWaits();
+  page.tick(1000);
+  page.bootProgress(240, undefined, "core");
+  page.tick(14_999);
+  page.bootProgress(40, undefined, "core");
+  assert.equal(page.value(), "4");
+  page.tick(14_999);
+  assert.equal(page.root.querySelector(".again"), null);
+  page.tick(1);
+  assert.ok(page.root.querySelector(".again"));
+  assert.equal(page.progress(), null);
+  page.bootProgress(80, undefined, "core");
+  assert.equal(page.root.querySelector(".again"), null);
+  assert.equal(page.value(), "8");
+});
 
-  // Core-only channel progress resets the 15s timer and updates .progress
-  kids.length = 0;
-  bootClasses.clear();
-  bootWaits();
-  t.mock.timers.tick(10_000);
-  bootProgress(1.5 * 1024 * 1024, 3 * 1024 * 1024, "core");
-  assert.equal((bootEl.querySelector(".progress") as FakeEl | null)?.textContent, "1.5 / 3.0 MB");
-  t.mock.timers.tick(10_000); // t=20s, only 10s since core progress -> still alive
-  assert.equal(bootEl.querySelector(".again"), null, "core progress alone must keep watchdog alive");
+test("a follower's core readiness revokes a slow notice and counts toward progress without a core download", async (t) => {
+  const page = await bootOverlay(t, wasmSizes);
+  page.bootWaits();
+  page.tick(15_000);
+  assert.ok(page.root.querySelector(".again"));
+  page.bootChannelDone("core");
+  assert.equal(page.root.querySelector(".again"), null);
+  assert.equal(page.root.querySelector(".said"), null);
+  assert.equal(page.root.classList.contains("stuck"), false);
+  assert.equal(page.value(), "40");
+  page.bootChannelDone("app");
+  assert.equal(page.value(), "100");
+  page.bootFailed();
+  page.bootChannelDone("core");
+  page.bootProgress(60);
+  assert.ok(page.root.querySelector(".again"));
+  assert.equal(page.progress(), null);
+});
 
-  // bootMarkOut clears progress
-  await bootMarkOut();
-  assert.equal(bootEl.querySelector(".progress"), null);
+test("one ready channel never shows 100% even without Wasm size metadata", async (t) => {
+  const page = await bootOverlay(t);
+  page.bootWaits();
+  page.tick(1000);
+  page.bootChannelDone("app");
+  assert.equal(page.value(), "99");
+  page.bootChannelDone("core");
+  assert.equal(page.value(), "100");
+});
 
-  // Terminal bootFailed() must never be revoked by late bootProgress()
-  bootWaits();
-  t.mock.timers.tick(4000);
-  bootProgress(1024 * 1024, 2 * 1024 * 1024);
-  assert.ok(bootEl.querySelector(".progress") !== null);
-  bootFailed();
-  assert.equal(bootEl.querySelector(".progress"), null);
-  assert.ok(bootEl.querySelector(".again") !== null);
-  bootProgress(1.5 * 1024 * 1024, 2 * 1024 * 1024);
-  assert.ok(bootEl.querySelector(".again") !== null, "late progress must never revoke terminal bootFailed");
-  assert.equal(bootEl.querySelector(".progress"), null);
+test("bootMarkOut fades progress and the first-frame watchdog does not show it again", async (t) => {
+  const page = await bootOverlay(t);
+  page.bootWaits();
+  page.tick(1000);
+  const progress = page.progress();
+  assert.ok(progress);
+  const faded = page.bootMarkOut();
+  assert.equal(progress.style.transition, "opacity 100ms ease-out");
+  assert.equal(progress.style.opacity, "0");
+  assert.equal(page.progress(), progress);
+  page.mark.dispatchEvent(new Event("transitionend"));
+  await faded;
+  assert.equal(page.progress(), null);
+  page.bootWaits({ showProgress: false });
+  page.tick(1000);
+  page.bootProgress(50, 100);
+  assert.equal(page.progress(), null);
+  page.tick(14_999);
+  assert.equal(page.root.querySelector(".again"), null);
+  page.tick(1);
+  assert.ok(page.root.querySelector(".again"));
+  assert.equal(page.progress(), null);
+});
+
+test("late boot messages do not arm the watchdog after the overlay is removed", async (t) => {
+  const page = await bootOverlay(t, wasmSizes);
+  page.bootWaits();
+  page.bootGone();
+  const timers = page.setTimer.mock.callCount();
+  assert.ok(timers > 0);
+  page.bootChannelDone("core");
+  page.bootProgress(100, 600, "app");
+  assert.equal(page.setTimer.mock.callCount(), timers);
+});
+
+test("CoreWorker resolves on current-worker readiness, rejoin or stop and preserves pending readiness across suspend", async () => {
+  const core = new CoreWorker<{ postMessage(data: unknown): void; terminate(): void }>();
+  const make = () => ({ postMessage() {}, terminate() {} });
+  const first = core.start(make)!;
+  const ready = core.ready;
+  let settled = false;
+  void ready.then(() => { settled = true; });
+  core.suspend();
+  core.markReady(first);
+  await Promise.resolve();
+  assert.equal(settled, false);
+  core.resume(() => {});
+  assert.equal(core.ready, ready);
+  assert.notEqual(core.current, first);
+  core.markReady(first);
+  await Promise.resolve();
+  assert.equal(settled, false);
+  core.markReady(core.current!);
+  await ready;
+  core.stop();
+
+  const next = core.start(make)!;
+  assert.notEqual(core.ready, ready);
+  assert.equal(core.heard({ rejoin: true }, next), false);
+  await core.ready;
+  core.stop();
+
+  core.start(make);
+  const stopped = core.ready;
+  core.stop();
+  await stopped;
+});
+
+test("CoreWorker releases its readiness wait when a worker fails before ready", async () => {
+  const core = new CoreWorker<{ postMessage(data: unknown): void; terminate(): void }>();
+  const make = () => ({ postMessage() {}, terminate() {} });
+  const first = core.start(make)!;
+  assert.equal(core.heard({ fatal: "cannot open core storage" }, first), false);
+  await core.ready;
+  assert.equal(core.current, null);
+
+  const next = core.start(make)!;
+  core.ended(next);
+  await core.ready;
+  assert.equal(core.current, null);
+
+  core.start(make);
+  const resuming = core.ready;
+  core.suspend();
+  assert.throws(() => core.resume(() => { throw new Error("cannot resume the worker"); }), /cannot resume the worker/);
+  await resuming;
+  assert.equal(core.current, null);
 });
 
 test("boot-fetch retryBoot retries transient TypeError/503, never retries 404, and recovers from stream stalls", async (t) => {

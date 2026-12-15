@@ -17,20 +17,22 @@ function page() {
     close() { this.closed = true; }
   }
   const received: unknown[] = [], sent: unknown[] = [], progress: [number, number | undefined][] = [];
+  const ready: number[] = [];
   const worker = {
     onmessage: null as ((event: { data: unknown }) => void) | null,
     postMessage: (data: unknown) => sent.push(data), terminate() {},
   };
   const source = readFileSync(new URL("../web/src/core/worker-page.ts", import.meta.url), "utf8");
   const port = runInNewContext(stripTypeScriptTypes(source.replace(/^import .*$/gm, "").replaceAll("export ", ""))
-    + "\nworkerPage(worker, receive, onProgress)", {
+    + "\nworkerPage(worker, receive, onProgress, onReady)", {
     worker, receive: (data: unknown) => received.push(data),
     onProgress: (loaded: number, total?: number) => progress.push([loaded, total]),
+    onReady: () => ready.push(received.length),
     BUILT_AT: 7, BroadcastChannel: Channel, document,
     addEventListener: window.addEventListener.bind(window), AbortController,
   });
   return {
-    port, sent, received, progress, channels, say: (data: unknown) => worker.onmessage?.({ data }),
+    port, sent, received, progress, ready, channels, say: (data: unknown) => worker.onmessage?.({ data }),
     hide: () => window.dispatchEvent(new Event("pagehide")), show: () => window.dispatchEvent(new Event("pageshow")),
     freeze: () => document.dispatchEvent(new Event("freeze")), resume: () => document.dispatchEvent(new Event("resume")),
   };
@@ -99,4 +101,15 @@ test("workerPage routes bootProgress to onProgress and never leaks it to receive
   p.say({ bootProgress: { loaded: 2048 } });
   assert.deepEqual(p.progress, [[1024, 4096], [2048, undefined]]);
   assert.deepEqual(p.received, []);
+});
+
+test("workerPage reports initial core readiness and reports rejoin before it is received", () => {
+  const p = page();
+  p.say({ coreReady: true });
+  assert.deepEqual(p.ready, [0]);
+  assert.deepEqual(p.received, []);
+  p.say({ auth: true });
+  p.say({ rejoin: true });
+  assert.deepEqual(p.ready, [0, 1]);
+  assert.deepEqual(p.received, [{ auth: true }, { rejoin: true }]);
 });

@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <!-- The appearance and motion as chosen on this device (the web's pages keep a copy: src/prefs.ts), before the first
        paint, as index.html reads them: the ground and the mark below follow them till the app draws. -->
-  <script>try{var a=localStorage.getItem("stillfail.appearance");if(a==="light"||a==="dark")document.documentElement.dataset.theme=a}catch(e){}</script>
+  <script>try{var a=localStorage.getItem("stillfail.appearance");if(a==="light"||a==="dark")document.documentElement.dataset.theme=a;if(localStorage.getItem("stillfail:comma_look")==="1")document.documentElement.dataset.look="comma"}catch(e){}</script>
   <script>try{var m=localStorage.getItem("stillfail.motion");if(m==="reduce"||(m!=="full"&&matchMedia("(prefers-reduced-motion: reduce)").matches))document.documentElement.setAttribute("data-reduced-motion","")}catch(e){}</script>
   <title>still.fail</title>
   <meta name="description" content="still.fail — 把你的机器连到任何地方">
@@ -35,8 +35,10 @@
             --safe-top: env(safe-area-inset-top, 0px); --safe-right: env(safe-area-inset-right, 0px);
             --safe-bottom: env(safe-area-inset-bottom, 0px); --safe-left: env(safe-area-inset-left, 0px); }
     :root[data-theme="dark"] { --ground: #1F2023; --ink: #E9E9EA; --muted: #A8AAAE; --chip: #E9E9EA19; }
+    :root[data-theme="dark"][data-look="comma"] { --ground: #0E0F11; --ink: #F6F6F7; --muted: #D0D1D3; --chip: #F6F6F718; }
     @media (prefers-color-scheme: dark) {
       :root:not([data-theme="light"]) { --ground: #1F2023; --ink: #E9E9EA; --muted: #A8AAAE; --chip: #E9E9EA19; }
+      :root:not([data-theme="light"])[data-look="comma"] { --ground: #0E0F11; --ink: #F6F6F7; --muted: #D0D1D3; --chip: #F6F6F718; }
     }
     html, body { margin: 0; height: 100%; overflow: hidden; background: var(--ground);
                  overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
@@ -63,15 +65,29 @@
                            color-mix(in srgb, var(--ground) 42%, transparent) 50%, transparent 80%);
                          animation: boot-light 2000ms cubic-bezier(0.4, 0, 0.2, 1) 560ms infinite; }
     #boot .said { margin: 0; max-width: 320px; color: var(--muted); text-align: center; text-wrap: pretty; }
-    #boot .progress { margin: 0; color: var(--muted); font-variant-numeric: tabular-nums; text-align: center; }
+    #boot .progress { position: absolute; left: 50%; top: calc(50% + (max(24px, var(--safe-top)) - max(24px, var(--safe-bottom))) / 2 + 40px);
+                      transform: translateX(-50%); width: min(180px, calc(100% - 64px));
+                      display: flex; flex-direction: column; align-items: center; gap: 8px;
+                      animation: boot-in 240ms ease-out both; }
+    #boot .progress-track { width: 100%; height: 4px; border-radius: 999px; overflow: hidden; background: var(--chip); position: relative; }
+    #boot .progress-fill { width: 100%; height: 100%; border-radius: inherit; background: var(--ink);
+                           transform-origin: 0 50%; transform: scaleX(0); transition: transform 180ms ease-out; }
+    #boot .progress-track.indeterminate .progress-fill { width: 38%; transform: translateX(-100%); transition: none;
+                                                         animation: boot-indeterminate 1500ms cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+    #boot .progress-label { margin: 0; font-size: 12px; line-height: 16px; min-height: 16px; color: var(--muted);
+                            font-variant-numeric: tabular-nums; text-align: center; }
     #boot .again { height: 36px; padding: 0 16px; border: 0; border-radius: 999px; cursor: pointer;
                    background: var(--chip); color: var(--ink); font: inherit; font-weight: 500; }
     #boot.stuck .mark::after, #boot .mark.still::after { animation: none; display: none; }
     @keyframes boot-in { from { opacity: 0; } to { opacity: 1; } }
     @keyframes boot-light { 0% { transform: translateX(-100%); } 60%, 100% { transform: translateX(100%); } }
+    @keyframes boot-indeterminate { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }
     :root[data-reduced-motion] #boot { transition: none; }
     :root[data-reduced-motion] #boot .mark { animation: none; }
     :root[data-reduced-motion] #boot .mark::after { animation: none; display: none; }
+    :root[data-reduced-motion] #boot .progress { animation: none; }
+    :root[data-reduced-motion] #boot .progress-fill { transition: none; }
+    :root[data-reduced-motion] #boot .progress-track.indeterminate .progress-fill { width: 100%; transform: none; animation: none; opacity: 0.35; }
   </style>
 </head>
 <body>

@@ -17,8 +17,11 @@ export class CoreWorker<W extends WorkerLike> {
   #make: (() => W) | null = null;
   #suspended = false;
   #handover = new Handover();
+  #readyResolve: (() => void) | null = null;
   /** The handover to the worker last started, answered or not: what the app's script waits for. */
   handOver: Promise<void> = Promise.resolve();
+  /** Wait for the worker to signal ready or end, so the app can restart one that failed. */
+  ready: Promise<void> = Promise.resolve();
 
   /** The worker running, if one is. */
   get current(): W | null {
@@ -31,8 +34,16 @@ export class CoreWorker<W extends WorkerLike> {
     const w = make();
     this.#make = make;
     this.#current = w;
+    this.ready = new Promise<void>((resolve) => {
+      this.#readyResolve = resolve;
+    });
     this.handOver = this.#handover.start((m) => w.postMessage(m));
     return w;
+  }
+
+  /** Mark the current worker ready once its core is up (or followed another tab's leader). */
+  markReady(from: W): void {
+    if (from === this.#current) this.#resolveReady();
   }
 
   /** Release the worker and its open files. Keep the same wait for any accounts still in transit. */
@@ -67,7 +78,10 @@ export class CoreWorker<W extends WorkerLike> {
       return true;
     }
     if (d.fatal !== undefined) this.ended(from);
-    if (d.rejoin === true && from === this.#current) this.#handover.rejoin((m) => from.postMessage(m));
+    if (d.rejoin === true && from === this.#current) {
+      this.#resolveReady();
+      this.#handover.rejoin((m) => from.postMessage(m));
+    }
     return false;
   }
 
@@ -76,12 +90,19 @@ export class CoreWorker<W extends WorkerLike> {
     if (this.#current === w) this.#end();
   }
 
+  #resolveReady(): void {
+    const resolve = this.#readyResolve;
+    this.#readyResolve = null;
+    resolve?.();
+  }
+
   #end(): void {
     const w = this.#current;
     this.#current = null;
     this.#make = null;
     w?.terminate();
     this.#handover.gone();
+    this.#resolveReady();
   }
 
   /** The page's core asked again (shown again from the back/forward cache): reconnect and hand any waiting accounts again. */
