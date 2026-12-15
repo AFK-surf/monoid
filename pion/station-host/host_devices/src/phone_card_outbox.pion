@@ -9,11 +9,12 @@ pub fn card_outbox_ddl() -> String {
   "CREATE TABLE IF NOT EXISTS card_outbox_head(id INTEGER PRIMARY KEY,thread INTEGER NOT NULL,ts TEXT NOT NULL);"
 }
 
-fn adb_ended_why_text(w : String) -> String {
-  if w == "revoked" { "已收回" } else if w == "expired" { "授权已到期" } else if w == "idle" { "闲置超时" } else if w == "archived" { "对话已归档" } else if w == "released" { "agent 已交还" } else { w }
+// The station's words for why a grant ended (`grants.ts` `endedWhy`); a text Node already translated passes as it is.
+fn adb_ended_why_text(words : host_upkeep::Words, w : String) -> String {
+  if w == "revoked" || w == "expired" || w == "idle" || w == "archived" || w == "released" { words.tr("station.adb.ended." + w, []) } else { w }
 }
 
-pub fn build_adb_card_outcome_json(rec : grant_proto::PhoneRequestRecord) -> String {
+pub fn build_adb_card_outcome_json(rec : grant_proto::PhoneRequestRecord, words~ : host_upkeep::Words = default_adb_words()) -> String {
   let fields : Array[(String, base_codec::Json)] = [("status", base_codec::json_str(status_to_sql(rec.status)))]
   match rec.grant_scope {
     Some(grant_proto::GrantScope::Hour) => fields.push(("scope", base_codec::json_str("hour")))
@@ -23,7 +24,7 @@ pub fn build_adb_card_outcome_json(rec : grant_proto::PhoneRequestRecord) -> Str
     None => ()
   }
   if !(rec.status is grant_proto::GrantStatus::Denied) {
-    match rec.why { Some(w) if w != "" => fields.push(("why", base_codec::json_str(adb_ended_why_text(w)))); _ => () }
+    match rec.why { Some(w) if w != "" => fields.push(("why", base_codec::json_str(adb_ended_why_text(words, w)))); _ => () }
   }
   if rec.status is grant_proto::GrantStatus::Granted {
     match rec.link { Some(lk) if lk != "" => fields.push(("link", base_codec::json_str(lk))); _ => () }
@@ -141,6 +142,7 @@ pub fn DevicesStore::settle_phone_request_atomic(
   explicit_card : Option[ClosedCard],
   signed_revoke : Option[(String, Int64, String)] = None,
 ) -> Result[Unit, String] {
+  let words = match self.words { Some(f) => f(); None => default_adb_words() }
   self.with_immediate_tx(fn() -> Result[Unit, String] {
     if require_pending {
       decide_pending_phone_in_tx(self.db, req)?
@@ -170,7 +172,7 @@ pub fn DevicesStore::settle_phone_request_atomic(
     }
     match (req.thread, req.card_ts) {
       (Some(th), Some(ts)) if ts != "" => {
-        let outcome = build_adb_card_outcome_json(req)
+        let outcome = build_adb_card_outcome_json(req, words=words)
         let _ = enqueue_card_outcome_in_tx(self.db, th, ts, req.session, close_card, outcome)?
       }
       _ => ()

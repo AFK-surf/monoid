@@ -330,7 +330,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
       Idle => ()
       Closed => {
         if refused { return Err("Failed to authenticate") }
-        if limited { return Err("⚠️ agent 进程意外退出 (rate_limit_error)") }
+        if limited { return Err("claude exited during the turn: rate_limit_error") }
         return Err("agent disconnected before the turn ended")
       }
     }

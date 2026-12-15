@@ -116,6 +116,22 @@ export const TARGETS: Record<string, Target> = {
 # \`// non-ui: <reason>\` instead of adding here.
 `,
   },
+  "pion-station-host": {
+    dir: "pion/station-host",
+    list: "scripts/pion-station-host-words.allow",
+    exts: [".pion"],
+    excludeDirs: ["tests", "e2e"],
+    // (what ships: not a package's tests or integration harness, nor a build cache)
+    reads: (path) => !path.split("/").some((s) => s === "tests" || s === "e2e" || s === "integration" || s === ".pion-cache"),
+    message: `a person's words go through host_upkeep::Words (config_lang, words_for, in_lang) or station_ops::tr_with_product with the key the Node station says, and the catalog (client/i18n/catalog/{zh,zh-TW,en,ja,ko}/station.json, same keys in all five; node pion/station-main/scripts/gen-i18n.mjs), never as a literal. If these words are never shown to a person (agent instructions, tool schema, input matcher, wire data), mark the line with "// non-ui: <reason>" instead of adding to scripts/pion-station-host-words.allow (a run of #| raw lines takes it standalone on the line before the run: after #| it is the string's words).`,
+    header: `# Chinese (or Japanese, Korean) string literal lines of pion/station-host that are not a person's words, or not yet
+# the catalog's (scripts/i18n-words.ts --target pion-station-host): what an agent is told or reads, what is matched on
+# input, labels older cores show. This list only falls: \`node scripts/i18n-words.ts --target pion-station-host --update\`
+# takes out what the code no longer says. A person's words go through Words::tr and
+# client/i18n/catalog/<lang>/station.json, never in here. For new non-user-facing literals, mark the line with
+# \`// non-ui: <reason>\` instead of adding here.
+`,
+  },
 };
 
 const REGEX_KEYWORDS = new Set([

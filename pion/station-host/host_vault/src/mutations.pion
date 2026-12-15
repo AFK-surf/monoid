@@ -3,6 +3,7 @@ import "crypto"
 import "jscase"
 import "lock"
 import "sql_db"
+import "station_ops"
 import "station_rules_bridge"
 import "station_vault"
 import "vault"
@@ -17,6 +18,26 @@ pub struct MutationCard {
   pub text : String
   pub card_json : String
   pub reply_text : String
+}
+
+// What the card says, in the station's language as it is posted (`station.vault.card.*`: secrets.ts `word`, `#postSave`,
+// `#postDescribe`, `#postRemove`). A decision goes by the request, never by these words. `said` comes from the caller's
+// `host_upkeep::Words`; none says them in the default language.
+fn card_said(said : Option[(String, Array[(String, String)]) -> String], key : String, args : Array[(String, String)] = []) -> String {
+  match said {
+    Some(f) => f(key, args)
+    None => station_ops::tr_with_product(station_ops::lang_of(None), station_ops::stillfail_product(), key, args)
+  }
+}
+
+fn card_option(said : Option[(String, Array[(String, String)]) -> String], label : String, detail : String, recommended : Bool) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [("label", text(card_said(said, "station.vault.card." + label))), ("detail", text(card_said(said, "station.vault.card." + detail)))]
+  if recommended { fields.push(("recommended", base_codec::json_bool(true))) }
+  base_codec::json_obj(fields)
+}
+
+fn kind_words(said : Option[(String, Array[(String, String)]) -> String], kind : String) -> String {
+  card_said(said, "station.vault.kind." + (if kind == "ssh_key" { "sshKey" } else { kind }))
 }
 
 fn normalize_secret_kind(raw : String) -> Option[String] {
@@ -340,6 +361,7 @@ pub fn request_save_in_db(
   held : Option[Mutex[Map[String, Held]]] = None,
   expected_owner : String = "",
   frozen : Option[AtomicInt] = None,
+  said~ : Option[(String, Array[(String, String)]) -> String] = None,
 ) -> Result[MutationCard, GrantError] {
   let kind = match normalize_secret_kind(field(args, "kind")) {
     Some(k) => k
@@ -563,16 +585,22 @@ pub fn request_save_in_db(
   let card = base_codec::json_obj([
     ("type", text("options")),
     ("options", base_codec::json_arr([
-      base_codec::json_obj([("label", text("Save")), ("detail", text("Keep in vault")), ("recommended", base_codec::json_bool(true))]),
-      base_codec::json_obj([("label", text("Deny")), ("detail", text("Do not keep"))]),
+      card_option(said, "saveYes", "saveYesDetail", true),
+      card_option(said, "deny", "saveNoDetail", false),
     ])),
     ("assignee", text(jscase::lower(owner))),
     ("vault", base_codec::json_obj(card_vault_pairs)),
   ])
+  let kind_text = card_said(said, "station.vault.card.saveKind", [("kind", kind_words(said, kind)), ("extra", if username != "" { " · " + username } else if filename != "" { " · " + filename } else { "" })])
+  let head = if oauth != "" {
+    card_said(said, "station.vault.card.saveOauth", [("service", if oauth == "slack" { "Slack" } else { oauth }), ("name", name), ("reason", reason)])
+  } else {
+    card_said(said, if is_typed { "station.vault.card.saveTyped" } else { "station.vault.card.saveAsk" }, [("name", name), ("kind", kind_text), ("reason", reason)])
+  }
   Ok(MutationCard::{
     request_id: req_id,
     owner: owner,
-    text: "Save secret 「" + name + "」: " + reason,
+    text: if about != "" { head + "\n\n" + card_said(said, "station.vault.card.about", [("about", about)]) } else { head },
     card_json: base_codec::json_stringify(card),
     reply_text: if oauth != "" {
       "Asked " + owner + " to sign in to Slack for 「" + name + "」 (request " + req_id + "): its card has them sign in on Slack's own page in the still.fail app, and their own token goes into their vault as they do, never to you."
@@ -590,6 +618,7 @@ pub fn request_describe_in_db(
   now_ms : Int64,
   is_plain : Bool = true,
   lock_state : Option[lock::LockState] = None,
+  said~ : Option[(String, Array[(String, String)]) -> String] = None,
 ) -> Result[MutationCard, GrantError] {
   let wanted = field(args, "item").trim()
   let new_name = field(args, "name").trim()
@@ -643,8 +672,8 @@ pub fn request_describe_in_db(
   let card = base_codec::json_obj([
     ("type", text("options")),
     ("options", base_codec::json_arr([
-      base_codec::json_obj([("label", text("Update")), ("detail", text("Apply change")), ("recommended", base_codec::json_bool(true))]),
-      base_codec::json_obj([("label", text("Keep")), ("detail", text("Leave unchanged"))]),
+      card_option(said, "describeYes", "describeYesDetail", true),
+      card_option(said, "describeNo", "describeNoDetail", false),
     ])),
     ("assignee", text(jscase::lower(owner))),
     ("vault", base_codec::json_obj([
@@ -660,10 +689,16 @@ pub fn request_describe_in_db(
       ])),
     ])),
   ])
+  let renamed = next_name != cur_name
+  let reworded = next_about != cur_about
+  let what = card_said(said, if renamed && reworded { "station.vault.card.describeBoth" } else if renamed { "station.vault.card.describeName" } else { "station.vault.card.describeAbout" })
+  let lines = [card_said(said, "station.vault.card.describeTitle", [("name", cur_name), ("what", what), ("reason", reason)])]
+  if renamed { lines.push(card_said(said, "station.vault.card.nameTo", [("name", next_name)])) }
+  if reworded { lines.push(if next_about == "" { card_said(said, "station.vault.card.aboutCleared") } else { card_said(said, "station.vault.card.aboutTo", [("about", next_about)]) }) }
   Ok(MutationCard::{
     request_id: req_id,
     owner: owner,
-    text: "Update description for 「" + cur_name + "」: " + reason,
+    text: lines.join("\n\n"),
     card_json: base_codec::json_stringify(card),
     reply_text: "Asked " + owner + " to update 「" + cur_name + "」 (request " + req_id + "); the card is in your chat.",
   })
@@ -677,6 +712,7 @@ pub fn request_delete_in_db(
   now_ms : Int64,
   is_plain : Bool = true,
   lock_state : Option[lock::LockState] = None,
+  said~ : Option[(String, Array[(String, String)]) -> String] = None,
 ) -> Result[MutationCard, GrantError] {
   let wanted = field(args, "item").trim()
   let reason = field(args, "reason").trim()
@@ -717,8 +753,8 @@ pub fn request_delete_in_db(
   let card = base_codec::json_obj([
     ("type", text("options")),
     ("options", base_codec::json_arr([
-      base_codec::json_obj([("label", text("Delete")), ("detail", text("Remove from vault")), ("recommended", base_codec::json_bool(true))]),
-      base_codec::json_obj([("label", text("Keep")), ("detail", text("Keep in vault"))]),
+      card_option(said, "removeYes", "removeYesDetail", true),
+      card_option(said, "removeNo", "removeNoDetail", false),
     ])),
     ("assignee", text(jscase::lower(owner))),
     ("vault", base_codec::json_obj([
@@ -733,16 +769,16 @@ pub fn request_delete_in_db(
   Ok(MutationCard::{
     request_id: req_id,
     owner: owner,
-    text: "Delete secret 「" + cur_name + "」: " + reason,
+    text: card_said(said, "station.vault.card.removeTitle", [("name", cur_name), ("reason", reason)]),
     card_json: base_codec::json_stringify(card),
     reply_text: "Asked " + owner + " to delete 「" + cur_name + "」 (request " + req_id + "); the card is in your chat.",
   })
 }
 
-pub fn VaultDoor::save(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json, expected_owner : String = "") -> Result[MutationCard, String] {
+pub fn VaultDoor::save(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json, expected_owner : String = "", said~ : Option[(String, Array[(String, String)]) -> String] = None) -> Result[MutationCard, String] {
   let (is_plain, lock_opt) = self.access(w, caller.workspace).split()
   let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
-  let res = request_save_in_db(db, caller, home, args, clock_now_ms(w), is_plain, Some(self.actor.unsaved), lock_state=lock_opt, held=Some(self.actor.held), expected_owner=expected_owner, frozen=Some(self.actor.handover.frozen))
+  let res = request_save_in_db(db, caller, home, args, clock_now_ms(w), is_plain, Some(self.actor.unsaved), lock_state=lock_opt, held=Some(self.actor.held), expected_owner=expected_owner, frozen=Some(self.actor.handover.frozen), said=said)
   db.close()
   match res { Ok(c) => Ok(c); Err(e) => Err(grant_error(e)) }
 }
@@ -761,18 +797,18 @@ pub fn VaultDoor::owner_for_save(self : VaultDoor, caller : Caller, home : Strin
   }
 }
 
-pub fn VaultDoor::describe(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json) -> Result[MutationCard, String] {
+pub fn VaultDoor::describe(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json, said~ : Option[(String, Array[(String, String)]) -> String] = None) -> Result[MutationCard, String] {
   let (is_plain, lock_opt) = self.access(w, caller.workspace).split()
   let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
-  let res = request_describe_in_db(db, caller, home, args, clock_now_ms(w), is_plain=is_plain, lock_state=lock_opt)
+  let res = request_describe_in_db(db, caller, home, args, clock_now_ms(w), is_plain=is_plain, lock_state=lock_opt, said=said)
   db.close()
   match res { Ok(c) => Ok(c); Err(e) => Err(grant_error(e)) }
 }
 
-pub fn VaultDoor::delete(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json) -> Result[MutationCard, String] {
+pub fn VaultDoor::delete(self : VaultDoor, w : World, caller : Caller, home : String, args : base_codec::Json, said~ : Option[(String, Array[(String, String)]) -> String] = None) -> Result[MutationCard, String] {
   let (is_plain, lock_opt) = self.access(w, caller.workspace).split()
   let db = match self.foreground_db() { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
-  let res = request_delete_in_db(db, caller, home, args, clock_now_ms(w), is_plain=is_plain, lock_state=lock_opt)
+  let res = request_delete_in_db(db, caller, home, args, clock_now_ms(w), is_plain=is_plain, lock_state=lock_opt, said=said)
   db.close()
   match res { Ok(c) => Ok(c); Err(e) => Err(grant_error(e)) }
 }

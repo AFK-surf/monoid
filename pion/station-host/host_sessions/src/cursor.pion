@@ -196,7 +196,7 @@ fn cursor_exchange_on(
           if is_copilot {
             match base_codec::json_parse(line) {
               Ok(j) if field(j, "note") == "compacted" => {
-                let _ = input.report(Request::Notice(input.key, input.turn, "会话上下文已压缩"))
+                let _ = input.report(Request::Compacted(input.key, input.turn))
                 continue
               }
               _ => ()

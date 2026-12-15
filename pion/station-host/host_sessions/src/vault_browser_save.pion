@@ -187,7 +187,7 @@ fn VaultRuns::save_secret(self : VaultRuns, w : World, session : String, caller 
           Err(e) => Err(e)
         }
       },
-      fn(final_args : base_codec::Json) -> Result[host_vault::MutationCard, String] { self.door.save(w, caller, home, final_args) },
+      fn(final_args : base_codec::Json) -> Result[host_vault::MutationCard, String] { self.door.save(w, caller, home, final_args, said=vault_card_said(w, self.door.data)) },
     )
   }
   for key in ["value","command","path","station","oauth"] {
@@ -216,5 +216,5 @@ fn VaultRuns::save_secret(self : VaultRuns, w : World, session : String, caller 
   for site in sites { scoped.push(base_codec::json_str(site)) }
   base_codec::json_obj_set(fields,"hosts",base_codec::json_arr(scoped))
   base_codec::json_obj_set(fields,"cookies",base_codec::json_str(capture))
-  self.door.save(w,caller,home,base_codec::json_obj(fields),expected_owner=owner)
+  self.door.save(w,caller,home,base_codec::json_obj(fields),expected_owner=owner,said=vault_card_said(w,self.door.data))
 }

@@ -110,6 +110,7 @@ fn PhoneFetchFold::step_line(
   match reply.error {
     Some(err_msg) => {
       let at = match reply.at { Some(a) => a; None => self.last_at }
+      // non-ui: an older app's protocol error, matched on input
       let old = reply.at.is_none() && err_msg == "无法识别的通道"
       return Some(Err(PhoneFetchFailure::{ error: err_msg, at: at, size: self.staged.size, old: old }))
     }

@@ -99,6 +99,14 @@ test "parity(oldest): development builds (0.1.1) and TestFlight builds (0.1.50) 
     Some((status, body)) => debug_assert(status == 426 && body.contains("This app is too old"), "en 426 message: " + body)
     None => panic("direct member door must reject 0.1.7916 en with 426")
   }
+  match builds.check_floor_and_record(store, viewer, oldest_head([("stillfail-build", "0.1.7916"), ("stillfail-lang", "ja-JP")]), 1700000000L) {
+    Some((status, body)) => debug_assert(status == 426 && body.contains("このアプリのバージョンは古い"), "ja 426 message: " + body)
+    None => panic("direct member door must reject 0.1.7916 ja with 426")
+  }
+  match builds.check_floor_and_record(store, viewer, oldest_head([("stillfail-build", "0.1.7916"), ("stillfail-lang", "ko")]), 1700000000L) {
+    Some((status, body)) => debug_assert(status == 426 && body.contains("앱 버전이 너무 오래되어"), "ko 426 message: " + body)
+    None => panic("direct member door must reject 0.1.7916 ko with 426")
+  }
   match builds.check_floor_and_record(store, viewer, oldest_head([("stillfail-build", "0.1.7916"), ("stillfail-lang", "fr")]), 1700000000L) {
     Some((status, body)) => debug_assert(status == 426 && body.contains("This app is too old"), "fr falls back to en: " + body)
     None => panic("direct member door must reject 0.1.7916 fr with 426")

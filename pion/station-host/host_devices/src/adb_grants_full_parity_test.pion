@@ -356,6 +356,9 @@ test "parity(adb-grants): session archive ends granted & denies pending, blocks 
   debug_assert(after_idle.length() == 0, "idle grant expired after 61m inactivity")
   let idle_rec = agf_get_req(store, "p-idle")
   debug_assert(idle_rec.why == Some("idle") && build_adb_card_outcome_json(idle_rec).contains("闲置超时"), "idle why text")
+  debug_assert(build_adb_card_outcome_json(idle_rec, words=host_upkeep::words_for("en")).contains("Idle for too long"), "idle why text in en")
+  debug_assert(build_adb_card_outcome_json(idle_rec, words=host_upkeep::words_for("ja")).contains("未使用のまま時間切れになりました"), "idle why text in ja")
+  debug_assert(idle_rec.why == Some("idle"), "why stays the code")
 
   let r8 = agf_create_card(store, agf_make_req("p-8h", "s2", "pat@example.com", "8h test", t0), t0)
   let c8 : Channel[Result[String, String]] = Channel::new(1)
