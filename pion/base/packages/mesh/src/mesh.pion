@@ -1235,6 +1235,8 @@ fn Mesh::ping_k(self : Mesh, link : Link, k : (effect::Exit[Unit]) -> Unit) -> U
     return
   }
   if link.pinging {
+    // A second sampler in the same timeout interval must not count another miss.
+    link.pinged_at = self.sh.rt.now()
     if !link.brought() {
       link.missed += 1
     }
@@ -1289,6 +1291,7 @@ fn Mesh::ping_k(self : Mesh, link : Link, k : (effect::Exit[Unit]) -> Unit) -> U
         }
         _ => {
           late[0] = true
+          link.pinged_at = self.sh.rt.now()
           if !link.brought() {
             link.missed += 1
           }
