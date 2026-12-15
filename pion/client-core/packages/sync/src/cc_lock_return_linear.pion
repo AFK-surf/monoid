@@ -20,6 +20,10 @@ import "views"
 /// The cloud's bound on a workspace's lock as one write (`RETURN_MOST_BYTES`), in UTF-8 bytes.
 let RETURN_MOST_BYTES : Int = 262144
 
+/// The cloud's bound on one entry of it (cloud/src/lock.ts `asEntry`): its JSON in UTF-16 units, as JavaScript counts a
+/// string's length.
+let RETURN_ENTRY_MOST_UTF16 : Int = 65536
+
 /// Who takes the moved workspace `ws` back to a chain of its own on this device (`returner`): the state in force, the
 /// person's own log's genesis, this device's base key and signer. None where this device does not.
 struct Returner {
@@ -418,7 +422,7 @@ fn ClientCore::return_checked_k(self : ClientCore, ws : String, rf : LockReadFen
     return
   }
   if !return_fits(entries) {
-    k(Err(lock_err("lock_too_large", i18n::tr(self.lang, "core-misc.lock.chainInvalid"))))
+    k(Err(lock_err("lock_too_large", i18n::tr(self.lang, "core-misc.lock.upgrade.returnTooLarge"))))
     return
   }
   let salt = match self.said_salt() {
@@ -632,8 +636,15 @@ fn ClientCore::return_checked_k(self : ClientCore, ws : String, rf : LockReadFen
   }, stands=Some(fn() -> Bool { self.moved_read_stands(mf) }))
 }
 
-/// Whether a chain the return writes fits in one write to the cloud (`returnFits`).
+/// Whether a chain the return writes fits in one write to the cloud (`returnFits`): each entry's JSON within
+/// `RETURN_ENTRY_MOST_UTF16` UTF-16 units, and the whole within `RETURN_MOST_BYTES` UTF-8 bytes
+/// (cloud/src/directory/locks.ts `#replaceMoved`).
 fn return_fits(entries : Array[form::Json]) -> Bool {
+  for e in entries {
+    if form::utf16_len(base_codec::json_stringify(form_to_codec(e))) > RETURN_ENTRY_MOST_UTF16 {
+      return false
+    }
+  }
   base_codec::json_stringify(lock_entries_json(entries)).to_bytes().length() <= RETURN_MOST_BYTES
 }
 

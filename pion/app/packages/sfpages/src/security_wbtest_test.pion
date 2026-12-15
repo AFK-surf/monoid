@@ -1923,3 +1923,122 @@ test "安全, at each width and with either hand: a return waiting for stations,
     sfbase::reset()
   }
 }
+
+///|
+/// The drawn `words` from the top, the `i`th of them tapped at its middle (where it was tapped).
+fn tap_nth_words(t : ui::Tester, words : String, i : Int) -> (Double, Double) {
+  let at = nth_words_at(t, words, i)
+  t.tap(at.0, at.1)
+  at
+}
+
+///|
+/// The middle of the drawn `words` with `i` others of them above it.
+fn nth_words_at(t : ui::Tester, words : String, i : Int) -> (Double, Double) {
+  let shown = collections::arr_filter(t.words(), fn(w) { w.0 == words && w.5 > 0.5 })
+  guard shown.length() > i else { panic("no " + i.to_string() + "th " + words + " drawn") }
+  // (the one with `i` others above it)
+  for w in shown {
+    let above = collections::arr_filter(shown, fn(x) { x.2 < w.2 }).length()
+    if above == i {
+      return (w.1 + w.3 / 2.0, w.2 + w.4 / 2.0)
+    }
+  }
+  panic("no " + i.to_string() + "th " + words + " by its place")
+}
+
+///|
+test "安全, at each width and with either hand: a return's stations dialog, one station's update and 自动更新 under way: pressed again, nothing more of it; the other's and the foot's asked once each; answered, pressed again" {
+  for pair in page_cases { let (w, platform) = pair;
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let calls : Array[(String, codec::Json)] = []
+    // (Maple's calls held unanswered, shown under way on `doing` as the core shows them)
+    let held : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+    let doing_rev = signals::ref_new(0)
+    let released = signals::ref_new(false)
+    let s = fn(x : String) { codec::Json::String(x) }
+    let o = fn(fs : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(fs)) }
+    let row = fn(name : String, st : String) {
+      o([("text", s("等待 station " + name)), ("of", s("station")), ("station", s(st)), ("canUpdate", codec::Json::True), ("name", s(name)), ("online", codec::Json::True), ("versionText", s("0.1.14900 → 0.1.15180")), ("canAuto", codec::Json::True)])
+    }
+    let waiting = o([
+      ("titleText", s("升级安全模式")),
+      ("noteText", s("NOTE")),
+      ("waitedCount", codec::Json::Number(2.0, Option::None)),
+      ("lines", codec::Json::Array([row("Maple", "ws1/st2"), row("Birch", "ws1/st3")])),
+    ])
+    let t = setting_tester(.Security, w, platform=platform, mode="settings-security-upgrade-station", over=fn(base) {
+      sfbase::Source::{ ..base, call: fn(name, params, done) {
+        if name == "software.update" || name == "software.auto" {
+          calls.push((name, params))
+          if settings::text(Some(params), "station") == "ws1/st2" && !released.v {
+            held.push((name, params, done))
+            doing_rev.v = doing_rev.v + 1
+            settings::fixture_changed()
+          } else {
+            done(Ok(codec::Json::Null))
+          }
+        } else {
+          (base.call)(name, params, done)
+        }
+      }, topic_read: fn(name, params) {
+        settings::fixture_followed()
+        let r = (base.topic_read)(name, params)
+        if name == "doing" {
+          let items = if released.v { [] } else { collections::arr_map(held, fn(h) { o([("call", s(h.0)), ("params", h.1), ("stage", s("running"))]) }) }
+          return sfbase::Topic::{ ..r, value: Some(o([("doing", codec::Json::Array(items))])), version: r.version + 1000 + doing_rev.v }
+        }
+        if name != "lock" { return r }
+        match r.value {
+          Some(codec::Json::Object(m)) => {
+            let copy = m.copy()
+            copy.set("upgrade", waiting)
+            sfbase::Topic::{ ..r, value: Some(codec::Json::Object(copy)), version: r.version + 10 }
+          }
+          _ => r
+        }
+      } }
+    })
+    t.run_for(ui::move_most_ms)
+    (match tap_words(t, "还有 2 台 station 未升级") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+    t.run_for(ui::move_most_ms)
+    if !(sf::presenting()) { panic("no dialog at " + at) }
+    let update = fn(st : String) { ("software.update", o([("station", s(st)), ("id", s("station"))])) }
+    let auto = fn(st : String) { ("software.auto", o([("station", s(st)), ("on", codec::Json::True)])) }
+    let count = fn(c : (String, codec::Json)) { collections::arr_filter(calls, fn(x) { x == c }).length() }
+    // (Maple's 更新: asked, and held)
+    let maple_auto = nth_words_at(t, "开启自动更新", 0)
+    let maple_update = tap_nth_words(t, "更新", 0)
+    t.run_for(ui::move_most_ms)
+    if !(count(update("ws1/st2")) == 1) { panic("Maple's 更新 at " + at) }
+    // (while it is under way, its button a ring in its place: pressed there again, and its 开启自动更新, nothing asked)
+    t.tap(maple_update.0, maple_update.1)
+    t.run_for(ui::move_most_ms)
+    t.tap(maple_auto.0, maple_auto.1)
+    t.run_for(ui::move_most_ms)
+    if !(count(update("ws1/st2")) == 1 && count(auto("ws1/st2")) == 0) { panic("Maple asked again while under way at " + at + ": " + calls.length().to_string()) }
+    // (the foot's, of those that may: Birch alone, once each)
+    t.click(.Button, label="全部更新")
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="全部开启自动更新")
+    t.run_for(ui::move_most_ms)
+    let said = collections::arr_map(calls, fn(c) { c.0 + " " + settings::text(Some(c.1), "station") }).join(", ")
+    if !(count(update("ws1/st3")) == 1 && count(auto("ws1/st3")) == 1) { panic("Birch's, once each, at " + at + ": " + said) }
+    if !(count(update("ws1/st2")) == 1 && count(auto("ws1/st2")) == 0) { panic("the foot asked Maple again at " + at) }
+    let faults = t.audit()
+    if !(faults.is_empty()) { panic("under way: " + at + ": " + faults.join(" | ")) }
+    // (Maple's answered: pressed again, asked again)
+    let answered = held.length()
+    released.v = true
+    doing_rev.v = doing_rev.v + 1
+    settings::fixture_changed()
+    for h in held {
+      (h.2)(Ok(codec::Json::Null))
+    }
+    t.run_for(ui::move_most_ms)
+    t.tap(maple_update.0, maple_update.1)
+    t.run_for(ui::move_most_ms)
+    if !(answered == 1 && count(update("ws1/st2")) == 2) { panic("Maple's 更新 after its answer at " + at) }
+    sfbase::reset()
+  }
+}

@@ -724,15 +724,65 @@ test "return: the write and the read after it never answered: cloud_silent, and 
   rl_must(rl_kinds(w).starts_with("genesis,person"), "the chain of its own held: " + rl_kinds(w))
 }
 
-test "return: return_fits holds the cloud's 256 KiB" {
-  let pad = fn(n : Int) -> Array[form::Json] {
-    let sb = StringBuilder::new()
-    for _ in 0..<n {
-      sb.write_string("x")
-    }
-    [form::Json::Obj([("pad", form::Json::Str(sb.to_string()))])]
+/// An entry whose `pad` is `n` times `unit`, then `tail`.
+fn rl_pad_entry(unit : String, n : Int, tail : String) -> form::Json {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string(unit)
   }
-  let over = base_codec::json_stringify(lock_entries_json(pad(0))).to_bytes().length()
-  rl_must(return_fits(pad(RETURN_MOST_BYTES - over)), "at the bound")
-  rl_must(!return_fits(pad(RETURN_MOST_BYTES - over + 1)), "a byte past it")
+  sb.write_string(tail)
+  form::Json::Obj([("pad", form::Json::Str(sb.to_string()))])
+}
+
+fn rl_entry_units(e : form::Json) -> Int {
+  form::utf16_len(base_codec::json_stringify(form_to_codec(e)))
+}
+
+fn rl_entries_bytes(es : Array[form::Json]) -> Int {
+  base_codec::json_stringify(lock_entries_json(es)).to_bytes().length()
+}
+
+test "return: return_fits holds the cloud's bound on one entry, in UTF-16 units as JavaScript counts them" {
+  let over = rl_entry_units(rl_pad_entry("x", 0, ""))
+  // (ASCII: a unit a character)
+  let at = rl_pad_entry("x", RETURN_ENTRY_MOST_UTF16 - over, "")
+  rl_must(rl_entry_units(at) == RETURN_ENTRY_MOST_UTF16, "at the bound: " + rl_entry_units(at).to_string())
+  rl_must(return_fits([at]), "an entry at the bound")
+  rl_must(!return_fits([rl_pad_entry("x", RETURN_ENTRY_MOST_UTF16 - over + 1, "")]), "a unit past it")
+  // (an emoji past U+FFFF: two UTF-16 units, four UTF-8 bytes; the entry counted by its units, not its bytes)
+  let room = RETURN_ENTRY_MOST_UTF16 - over
+  let emoji = "\u{1F600}"
+  rl_must(form::utf16_len(emoji) == 2 && emoji.to_bytes().length() == 4, "an emoji: two units, four bytes")
+  let wide = rl_pad_entry(emoji, room / 2, if room % 2 == 1 { "x" } else { "" })
+  rl_must(rl_entry_units(wide) == RETURN_ENTRY_MOST_UTF16, "emoji at the bound: " + rl_entry_units(wide).to_string())
+  rl_must(rl_entries_bytes([wide]) > RETURN_ENTRY_MOST_UTF16 && rl_entries_bytes([wide]) <= RETURN_MOST_BYTES, "more bytes than units, within the whole's bound")
+  rl_must(return_fits([wide]), "emoji at the bound")
+  rl_must(!return_fits([rl_pad_entry(emoji, room / 2 + 1, if room % 2 == 1 { "x" } else { "" })]), "an emoji past it")
+}
+
+test "return: return_fits holds the cloud's 256 KiB of the whole, each entry within its own bound" {
+  // (five entries of 60,000 units each: each within its bound, the whole past 256 KiB)
+  let big : Array[form::Json] = []
+  for _ in 0..<5 {
+    big.push(rl_pad_entry("x", 60000, ""))
+  }
+  for e in big {
+    rl_must(rl_entry_units(e) <= RETURN_ENTRY_MOST_UTF16, "each within its bound")
+  }
+  rl_must(rl_entries_bytes(big) > RETURN_MOST_BYTES, "the whole past 256 KiB")
+  rl_must(!return_fits(big), "the whole past its bound refused")
+  // (five entries, the last made up to the whole's bound exactly; then a byte past it)
+  let fill = fn(extra : Int) -> Array[form::Json] {
+    let es : Array[form::Json] = []
+    for _ in 0..<4 {
+      es.push(rl_pad_entry("x", 50000, ""))
+    }
+    es.push(rl_pad_entry("x", extra, ""))
+    es
+  }
+  let short = RETURN_MOST_BYTES - rl_entries_bytes(fill(0))
+  rl_must(short > 0 && short < RETURN_ENTRY_MOST_UTF16, "the last within its own bound: " + short.to_string())
+  rl_must(rl_entries_bytes(fill(short)) == RETURN_MOST_BYTES, "at the whole's bound")
+  rl_must(return_fits(fill(short)), "at the whole's bound")
+  rl_must(!return_fits(fill(short + 1)), "a byte past it")
 }
