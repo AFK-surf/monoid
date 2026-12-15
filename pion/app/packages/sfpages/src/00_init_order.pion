@@ -1640,6 +1640,11 @@ let composer_open_blur : Double = 4.0
 // origin: composer_node.mbt:2122:1:44:63
 let comment_rows_live : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 
+// (each quote's comment's field in a composer made as nodes, by its composer's key and the quote's id, while its row is
+// made: where what is said of a quote alone sets out from as it is sent, composer_sent_from_node)
+// monoid-process-global: kept only while its quote's row is made, by its composer's key as composer_sent_parts is, let go with that row and cleared by composing_reset
+let composer_comment_fields : collections::OrderedMap[String, ui::Field] = collections::ordered_map_new()
+
 // origin: composer_node.mbt:3544:1:52:52
 let draft_sent_counts : sf::LiveMap[String, Int] = sf::LiveMap::new()
 

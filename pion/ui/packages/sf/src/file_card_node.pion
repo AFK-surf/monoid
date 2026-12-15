@@ -92,10 +92,25 @@ pub fn file_card_node(parent : view::View, tips : TipLayer, name : () -> String,
         .lines_up(.Is(Some(.Middle)), loc="src/controls/file_card_node.pion@ui")
         .lies_along(.Is(.Middle), loc="src/controls/file_card_node.pion@ui")
         |> ignore
-        icon_node(m, "file", 14.0, .By(fn() { if failed() { theme().p.red } else { theme().p.muted } }), name_now=fn() {
-          file_mark(name())
-        }, loc="src/controls/file_card_node.pion@ui")
-        |> ignore
+        let pill_mark = fn(d : view::View) {
+          icon_node(d, "file", 14.0, .By(fn() { if failed() { theme().p.red } else { theme().p.muted } }), name_now=fn() {
+            file_mark(name())
+          }, loc="src/controls/file_card_node.pion@ui")
+          |> ignore
+        }
+        // (going up: the ring in its mark's place, in the same 20 square, so the pill is as tall and as wide going up
+        // as once it is up, nothing of it moving as it lands)
+        match pending {
+          Option::None => pill_mark(m)
+          Some(going_up) =>
+          m.pick(fn() { going_up() && !failed() }, at_once=true, fn(d, going) {
+            if going {
+              upload_spinner_node(d, progress, size=14.0, loc="src/controls/file_card_node.pion@ui") |> ignore
+            } else {
+              pill_mark(d)
+            }
+          }, loc="src/controls/file_card_node.pion@ui")
+        }
       }, loc="src/controls/file_card_node.pion@ui")
       |> ignore
       words_node(card, name, fn() {

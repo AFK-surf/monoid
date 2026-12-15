@@ -1020,6 +1020,11 @@ fn outgoing_json_made(id : String, params : codec::Json, state : String, error :
   if error != "" {
     o.set("error", codec::Json::String(error))
   }
+  // (its files still going up as it was sent, none of each there yet: views.ts uploads)
+  let going = settings::items(p, "uploads")
+  if going.length() > 0 {
+    o.set("uploads", codec::Json::Array(collections::arr_map(going, fn(u) { codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(settings::text(Some(u), "name"))), ("size", codec::Json::Number(settings::number(Some(u), "size"), Option::None)), ("sent", codec::Json::Number(0.0, Option::None))])) })))
+  }
   codec::Json::Object(o)
 }
 
