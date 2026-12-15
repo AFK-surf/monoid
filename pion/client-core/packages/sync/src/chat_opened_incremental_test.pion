@@ -214,16 +214,20 @@ test "chat_opened_incremental: one sub-chat archived reads that one alone; anoth
   oi_must(s.ran.length() == from_b && physical_equal(again, warm), "no statement, the same list")
   // (an archived write not named on another station holds the list; on its own station, made again)
   let g0 = core.station_searches.chat_table_gen.gen
+  let d0 = core.db.table_generation("chat")
   om_run(core.db, "INSERT INTO chat (station, id, archived, ord, session, json) VALUES ('ws/b', 'b-x', 1, 1, 'b-x', '{\"id\":\"b-x\"}')")
   let g1 = core.station_searches.chat_table_gen.gen
-  (core.events.on_opened_rows_committed)("ws/b", [], g0, g1, ArchivedTold::{ touched: true, keys: [], all: true }, (g0, g1))
+  let d1 = core.db.table_generation("chat")
+  (core.events.on_opened_rows_committed)("ws/b", [], g0, g1, ArchivedTold::{ touched: true, keys: [], all: true }, (d0, d1))
   let from_c = s.ran.length()
   let _ = core.chat_opened(CO_ST, parent, "zh")
   oi_must(s.ran.length() == from_c, "another station's unnamed archive: no statement")
   let g2 = core.station_searches.chat_table_gen.gen
+  let d2 = core.db.table_generation("chat")
   om_run(core.db, "INSERT INTO chat (station, id, archived, ord, session, json) VALUES ('ws/a', 'a-x', 1, 1, 'a-x', '{\"id\":\"a-x\"}')")
   let g3 = core.station_searches.chat_table_gen.gen
-  (core.events.on_opened_rows_committed)(CO_ST, [], g2, g3, ArchivedTold::{ touched: true, keys: [], all: true }, (g2, g3))
+  let d3 = core.db.table_generation("chat")
+  (core.events.on_opened_rows_committed)(CO_ST, [], g2, g3, ArchivedTold::{ touched: true, keys: [], all: true }, (d2, d3))
   let from_d = s.ran.length()
   let whole = core.chat_opened(CO_ST, parent, "zh")
   oi_must(co_ran(s, from_d, store::sql_chat_named_many()) + co_ran(s, from_d, "chat_opened_named") >= 1, "its own station's unnamed archive: made again")

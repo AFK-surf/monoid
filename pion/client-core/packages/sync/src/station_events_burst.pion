@@ -380,7 +380,7 @@ fn StationEvents::tell_row(self : StationEvents, id : String, before : Option[ba
 
 fn StationEvents::clear_row_callbacks(self : StationEvents) -> Unit {
   self.on_rows_changed = fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit { }
-  self.on_rows_untracked = fn(_st : String, _span : Option[(Int64, Int64)], _named : Option[Array[RowTold]]) -> Unit { }
+  self.on_rows_untracked = fn(_st : String, _span : Option[(Int64, Int64)], _named : Option[Array[RowTold]], _observed : Option[(Int64, Int64)]) -> Unit { }
   self.on_rows_archived = fn(_st : String, _proj : Bool, _tags : Bool) -> Unit { }
   self.on_opened_rows_committed = fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : ArchivedTold, _span : (Int64, Int64)) -> Unit { }
   self.count_read = None
@@ -485,7 +485,8 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   let bad_writes = untracked || (gen_before >= 0L && !known)
   if bad_writes {
     let named = if known && untracked_level == 1 && !archived_touched { Some(rows) } else { None }
-    (self.on_rows_untracked)(self.station, if known { Some(span) } else { None }, named)
+    let observed = if known && observed_writes > 0L { Some((gen_before, gen_after)) } else { None }
+    (self.on_rows_untracked)(self.station, if known { Some(span) } else { None }, named, observed)
   } else if known && observed_writes > 0L {
     (self.on_opened_rows_committed)(self.station, rows, gen_before, gen_after, archived, span)
   }
