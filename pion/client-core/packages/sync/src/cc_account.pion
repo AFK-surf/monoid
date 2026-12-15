@@ -130,6 +130,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   // (what the password manager unlocked wiped, its timer stopped, the stations' requests forgotten)
   self.passwords_let_go()
   self.lock_writes.reset_account()
+  self.drain_ws_pull_waiters()
   self.station_admitted_epochs.clear()
   self.inflight_confirm_refresh.clear()
   self.chat_peeks.clear()
