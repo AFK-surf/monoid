@@ -264,7 +264,8 @@ jobs:
               "GIT_CONFIG_VALUE_0=Authorization: Basic $(printf 'x-access-token:%s' "$pion_token" | base64 -w0)")
           fi
           p_pnpm="" p_shell="" p_other="" p_codec="" p_fmt="" p_test="" p_bin="" p_rss=""
-          trap 'kill ${p_pnpm:-} ${p_shell:-} ${p_other:-} ${p_codec:-} ${p_fmt:-} ${p_test:-} ${p_bin:-} ${p_rss:-} 2>/dev/null || true' EXIT
+          unit_tmp=""
+          trap 'kill ${p_pnpm:-} ${p_shell:-} ${p_other:-} ${p_codec:-} ${p_fmt:-} ${p_test:-} ${p_bin:-} ${p_rss:-} 2>/dev/null || true; [ -z "$unit_tmp" ] || rm -rf "$unit_tmp"' EXIT
           GH_TOKEN="$gh_token" bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
           # Phase 1 (fmt, codecgen, slab RSS, the workspace unit tests it runs, host_main's build) reads none of
           # runner, mesh, cli or launcher: only Phase 3's suites do (given as they start), so they are acquired and
@@ -309,7 +310,14 @@ jobs:
             sh pion/station-host/host_upkeep/codecs.sh check
           ) & p_codec=$!
           env ${git_auth[@]+"${git_auth[@]}"} pionc fmt --check pion/station-host & p_fmt=$!
-          env ${git_auth[@]+"${git_auth[@]}"} pionc test --json --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects pion/station-host & p_test=$!
+          # The tests' scratch files (SQLite databases, repos and files each test makes and fsyncs) on a tmpfs of their own,
+          # as pion-ui.yml's (pion/client-core/test/ci-node-tmp.sh: empty, under 1 GiB free in /dev/shm, keeps TMPDIR): on
+          # a disk each commit and fsync waits on it while the lanes beside them write too, the CPU the same.
+          # (these unit tests on 4 CPUs, 2026-12-15: 80-93 s on a disk, 58-71 s on a tmpfs, 10-18 MB at most there)
+          unit_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
+          unit_env=()
+          [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
+          env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects pion/station-host & p_test=$!
           binary="$RUNNER_TEMP/stillfail-station-host-linux-x64"
           env ${git_auth[@]+"${git_auth[@]}"} pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
           (
@@ -519,8 +527,8 @@ jobs:
               kill "$p" 2>/dev/null || true
             done
           }
-          lane_ev=""
-          trap 'kill_tree ${p_shell:-} ${p_other:-} ${p_bhr:-} ${p_bup:-} ${p_mesh:-} ${p_shards:-} ${p_contracts:-} ${p_up:-}; exec 9>&- 2>/dev/null || true; rm -f "${lane_ev:-}"' EXIT
+          lane_ev="" unit_tmp=""
+          trap 'kill_tree ${p_shell:-} ${p_other:-} ${p_bhr:-} ${p_bup:-} ${p_mesh:-} ${p_shards:-} ${p_contracts:-} ${p_up:-}; exec 9>&- 2>/dev/null || true; rm -f "${lane_ev:-}"; [ -z "$unit_tmp" ] || rm -rf "$unit_tmp"' EXIT
           GH_TOKEN="$gh_token" bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
           # Each lane run_lanes counts says it ended, with its status, on one FIFO the step holds open for reading and
           # writing (fd 9), so a line written before anyone reads stays in it and a read never sees an end of file.
@@ -557,6 +565,11 @@ jobs:
           at "shell ready"
           export PATH="$(dirname "$compiler"):$PATH"
           deadline="@$((JOB_END - 15))"
+          # The host_mesh unit tests' scratch files on a tmpfs of their own, as station-host-upkeep's (its sockets' paths at
+          # most 90 bytes there, of sun_path's 108; on 4 CPUs, 2026-12-15: 20-28 s on a disk, 11-17 s on a tmpfs, 17 MB at most).
+          unit_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
+          unit_env=()
+          [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
           shards=4
           hub_rig_bin="$RUNNER_TEMP/hub-rig-linux-x64"
           upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-linux-x64"
@@ -575,7 +588,7 @@ jobs:
             bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_mesh/integration -- --presence-tools 2>&1 | sed -u 's/^/[mesh] /' || rc_m=1
             at "mesh contract ended"
             rc_um=0
-            bash scripts/with-timeout.sh "$deadline" pionc test --json --package host_mesh pion/station-host \
+            bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} pionc test --json --package host_mesh pion/station-host \
               > "$RUNNER_TEMP/sessions-mesh-unit.out" 2>&1 || rc_um=$?
             python3 - "$RUNNER_TEMP/sessions-mesh-unit.out" "$rc_um" <<'PY'
           import json, sys
@@ -1304,8 +1317,8 @@ jobs:
             git_auth=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
               "GIT_CONFIG_VALUE_0=Authorization: Basic $(printf 'x-access-token:%s' "$pion_token" | base64 -w0)")
           fi
-          p_shell="" p_other="" p_bhc="" p_hc="" p_unit=""
-          trap 'kill ${p_shell:-} ${p_other:-} ${p_bhc:-} ${p_hc:-} ${p_unit:-} 2>/dev/null || true' EXIT
+          p_shell="" p_other="" p_bhc="" p_hc="" p_unit="" unit_tmp=""
+          trap 'kill ${p_shell:-} ${p_other:-} ${p_bhc:-} ${p_hc:-} ${p_unit:-} 2>/dev/null || true; [ -z "$unit_tmp" ] || rm -rf "$unit_tmp"' EXIT
           GH_TOKEN="$gh_token" bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
           # The host_connects tests' build links shell-station alone: runner and archive-rs are the runs' and the unit
           # tests' (cold_compat's interop reads ARCHIVE_RS), so they are acquired and ensured from an inbox of their own
@@ -1336,6 +1349,14 @@ jobs:
           # host_connects tests just filled, all at nice 10 so Linux CFS never starves host_upkeep on 4 vCPUs. The
           # host_upkeep contract, the vault, runtime, streams, plugins, devices and mesh contracts and the host_mesh unit
           # tests run in station-host-sessions (same plan key).
+          # The tests' scratch files (SQLite databases, repos and files each test makes and fsyncs) on a tmpfs of their own,
+          # as pion-ui.yml's (pion/client-core/test/ci-node-tmp.sh: empty, under 1 GiB free in /dev/shm, keeps TMPDIR): on
+          # a disk each commit and fsync waits on it while the lanes beside them write too, the CPU the same.
+          # (on 4 CPUs, 2026-12-15: the host_upkeep unit tests 122-183 s on a disk, 46-89 s on a tmpfs, 191 MB at most
+          # there; host_connects' core run 52-60 s against 45-47 s, its unit tests the same; the six all at once under 400 MB)
+          unit_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
+          unit_env=()
+          [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
           hc_bin="$RUNNER_TEMP/host-connects-tests-linux-x64"
           rm -f "$hc_bin"
           (
@@ -1351,7 +1372,7 @@ jobs:
             set -o pipefail
             rc_u=0
             ARCHIVE_RS="$(node scripts/native.ts file archive-rs linux-x64)" \
-              bash scripts/with-timeout.sh "$deadline" env ${git_auth[@]+"${git_auth[@]}"} pionc test --json --package host_upkeep pion/station-host \
+              bash scripts/with-timeout.sh "$deadline" env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --package host_upkeep pion/station-host \
               > "$RUNNER_TEMP/upkeep-unit.out" 2>&1 || rc_u=$?
             python3 - "$RUNNER_TEMP/upkeep-unit.out" "$rc_u" <<'PY'
           import json, sys
@@ -1384,19 +1405,19 @@ jobs:
             (
               set -euo pipefail
               rc_hc=0
-              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" nice -n 10 "$hc_bin" --core-only --without-comma-ws 2>&1 | sed -u 's/^/[connects-core] /' ) & p_hc1=$!
+              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" nice -n 10 env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --core-only --without-comma-ws 2>&1 | sed -u 's/^/[connects-core] /' ) & p_hc1=$!
               (
                 set -euo pipefail
-                bash scripts/with-timeout.sh "$deadline" nice -n 10 "$hc_bin" --linux-desktop-media 2>&1 | sed -u 's/^/[connects-ldm] /'
-                bash scripts/with-timeout.sh "$deadline" nice -n 10 "$hc_bin" --comma-ws 2>&1 | sed -u 's/^/[connects-comma-ws] /'
+                bash scripts/with-timeout.sh "$deadline" nice -n 10 env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --linux-desktop-media 2>&1 | sed -u 's/^/[connects-ldm] /'
+                bash scripts/with-timeout.sh "$deadline" nice -n 10 env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --comma-ws 2>&1 | sed -u 's/^/[connects-comma-ws] /'
               ) & p_hc2=$!
-              ( set -o pipefail; STILLFAIL_REQUIRE_X11_E2E=1 bash scripts/with-timeout.sh "$deadline" nice -n 10 "$hc_bin" --tail-only 2>&1 | sed -u 's/^/[connects-tail] /' ) & p_hc3=$!
-              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" nice -n 10 "$hc_bin" --read-lane-only 2>&1 | sed -u 's/^/[connects-read-lane] /' ) & p_hc4=$!
+              ( set -o pipefail; STILLFAIL_REQUIRE_X11_E2E=1 bash scripts/with-timeout.sh "$deadline" nice -n 10 env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --tail-only 2>&1 | sed -u 's/^/[connects-tail] /' ) & p_hc3=$!
+              ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" nice -n 10 env ${unit_env[@]+"${unit_env[@]}"} "$hc_bin" --read-lane-only 2>&1 | sed -u 's/^/[connects-read-lane] /' ) & p_hc4=$!
               (
                 set -o pipefail
                 rc_u2=0
                 bash scripts/with-timeout.sh "$deadline" \
-                  nice -n 10 env ${git_auth[@]+"${git_auth[@]}"} pionc test --json --package host_connects pion/station-host \
+                  nice -n 10 env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --package host_connects pion/station-host \
                   > "$RUNNER_TEMP/upkeep-connects-unit.out" 2>&1 || rc_u2=$?
                 python3 - "$RUNNER_TEMP/upkeep-connects-unit.out" "$rc_u2" <<'PY'
           import json, sys
