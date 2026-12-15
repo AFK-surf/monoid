@@ -25,6 +25,7 @@ extern "C" fn sfc_dir_readable(path : Ptr) -> Int
 extern "C" fn sfc_is_file(path : Ptr) -> Int
 extern "C" fn sfc_file_stamp(path : Ptr, out_buf : Ptr, cap : Int) -> Int
 extern "C" fn sfc_file_fnv64(path : Ptr, out_hash : Ptr) -> Int
+extern "C" fn sfc_dir_stamp(path : Ptr, out : Ptr) -> Int
 extern "C" fn sfc_lstat(path : Ptr, out : Ptr) -> Int
 extern "C" fn sfc_listing(path : Ptr, out_len : Ptr) -> Ptr
 extern "C" fn sfc_listing_stat(path : Ptr, out_len : Ptr) -> Ptr
@@ -1485,6 +1486,20 @@ pub fn Files::real_of(self : Files, path : String) -> String {
     at = up
   }
   path
+}
+
+fn Files::can_stamp_dirs(self : Files) -> Bool {
+  self.sep == "/" && self.looked.is_none() && self.client.is_local()
+}
+
+fn Files::dir_stamp(self : Files, dir : String) -> Option[(Bytes, Int64, Int64)] {
+  if !self.can_stamp_dirs() {
+    return None
+  }
+  let buf = Bytes::new(64)
+  let ok = sfc_dir_stamp(dir.as_cstr(), bytes_data_ptr(buf))
+  let _ = dir.length()
+  if ok == 1 { Some((buf.slice(0, 56), i64_at(buf, 40), i64_at(buf, 56))) } else { None }
 }
 
 pub fn Files::lstat(self : Files, p : String) -> Option[(String, Double, Int, Double)] {
