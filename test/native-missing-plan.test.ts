@@ -1255,11 +1255,11 @@ exit 99
         GITHUB_SHA: "deadbeef",
         GITHUB_REPOSITORY: "AFK-surf/monoid",
         ACQUIRE_POLL_SLEEP: "60",
-        CLI_HOST_CC: "1",
+        CLI_HOST_CC: "0",
       },
     });
     assert.equal(run.status, 0, run.stderr + run.stdout);
-    assert.equal(readFileSync(logFile, "utf8"), "build:linux-x64 pinned=1 cc=\n", ref);
+    assert.equal(readFileSync(logFile, "utf8"), "build:linux-x64 pinned=1 cc=1\n", ref);
     const archive = join(out, "cli-linux-x64-cli-0123456789abcdef.tar.gz");
     const list = spawnSync("tar", ["-tzf", archive], { encoding: "utf8" });
     assert.deepEqual(list.stdout.trim().split("\n"), ["stillfail-cli"], list.stderr);
