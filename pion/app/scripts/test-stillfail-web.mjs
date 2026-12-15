@@ -26,6 +26,7 @@ const host = {
   runs: [],
   presents: 0,
   frameRequests: 0,
+  stops: 0,
   faces: [],
   logs: [],
   frame: null,
@@ -114,6 +115,9 @@ const H = {
   present() {
     host.presents++;
   },
+  stop() {
+    host.stops++;
+  },
   faceAddAsync(face) {
     host.faces.push({ face, bytes: null });
     return true;
@@ -161,7 +165,7 @@ const drawFrames = async (n) => {
   }
 };
 const resetHost = () => {
-  Object.assign(host, { runs: [], presents: 0, frameRequests: 0, faces: [], frame: null, outside: null });
+  Object.assign(host, { runs: [], presents: 0, frameRequests: 0, stops: 0, faces: [], frame: null, outside: null });
   posted.length = 0;
   postTaken = [];
   postCur = null;
@@ -416,6 +420,34 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
   check(askedOf("ws-c").length === 0, "another tab's prefs (ws-c) did not move this tab: nothing asked of ws-c");
   check(tabStore.get(TAB_WORKSPACE_KEY) === "ws-b", "another tab's prefs left this tab's keeping as it was");
   check(!sent().some((s) => s.msg.call === "prefs.set" && s.msg.params?.workspace !== undefined), "this tab wrote no prefs' workspace of its own accord");
+  // ---- 9. opening a chat in the web bundle (exercises chat_rich_prewarm -> hostapi::shape_detached_able) ----
+  const lp = sent().findLast((s) => s.msg.call === "link.parse");
+  check(lp !== undefined, "chat open: link.parse requested");
+  if (lp) {
+    coreSays({ id: lp.msg.id, ok: { opens: "chat", workspace: "ws-b", station: "st-1", chat: "c-1" } });
+    await settle();
+    await drawFrames(4);
+    const chatSub = sent().findLast((s) => s.msg.subscribe?.topic === "chat");
+    check(chatSub !== undefined, "chat open: subscribed to chat topic");
+    if (chatSub) {
+      coreSays({
+        id: chatSub.msg.id,
+        value: {
+          title: "Test Chat",
+          entries: [
+            { seq: 1, role: "agent", text: "Hello **world** from web beta.", ts: 1_796_000_000_000 },
+          ],
+        },
+      });
+      await settle();
+      await drawFrames(4);
+      check(host.stops === 0, `chat open: Wasm instance stayed alive (host.stops=${host.stops})`);
+      check(
+        sent().some((s) => s.msg.call === "client.focus" && s.msg.params?.chat?.session === "c-1"),
+        "chat open: sent client.focus for opened chat",
+      );
+    }
+  }
 }
 
 console.log("app -> core:\n  " + core.sends.map((s) => JSON.stringify(s.msg) + (s.bytes ? ` +${s.bytes.length} B` : "")).join("\n  "));
