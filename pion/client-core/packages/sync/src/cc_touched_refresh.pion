@@ -1,7 +1,7 @@
 // What is read again of what the core read or was told since it last said (a transcript, a live view, a session's
 // detail, a station's sessions, what was said in Slack, the vaults, all of a chat, the bug reports' replies, a job's log
 // and a station's cards; a thread's entries and a station's jobs as its events told them): each topic with which of
-// its subscriptions, in order. The runtime's drain (`core_runtime` `drain.pion`) and a driver without it (`parity_cli`)
+// its subscriptions, in order. The runtime's drain (`core_runtime` `drain.pion`) and a driver without it (`core_gate`)
 // both read the same list, so the two never tell different things; as `client/core-ts`'s store tells what each view
 // is made of (`views.ts` `#history`, `#chatLetters`, `#chatThings`, `#chatOutline`, `#jobLog`, `jobs.ts`).
 

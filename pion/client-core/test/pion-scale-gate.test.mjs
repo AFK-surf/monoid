@@ -11,16 +11,15 @@
 //   PION_SCALE_PRINT=1 ... (every violation, the tables as they would be, and each step's time)
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 
 import { dropOneFails, held, judge, said, wouldBe } from "../../../scripts/scale-gate.ts";
-import { Pion, nodeSql } from "./parity-b6d2-budgets-support.mjs";
+import { buildCoreGate, Pion, nodeSql } from "./scale-rpc-support.mjs";
 import { FACTOR, KNOBS, SIZES, corpusDir, corpusFaults, corpusIn, firstFrameFault } from "./pion-scale-corpus.mjs";
 import { FULLSCAN, GROWS_RUN, KNOWN_RUN, KNOWN_TEN, WHY } from "./pion-scale-known.mjs";
 import { Replay, heldAfter, loadRealSize, seedOf } from "./real-size-replay.mjs";
@@ -28,7 +27,6 @@ import { listCounts, projectCounts } from "../scripts/maint-sql.mjs";
 import { countBuckets, byChatBuckets } from "./chat-counts-scale.ts";
 import { wasmSql } from "./wasm-sql-support.mjs";
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 /// The daily run's ten times (`SCALE_FACTOR=10`): held to `KNOWN_TEN` alone, every entry to its number and taken out once
 /// nothing fails it, the tables kept at three only to their whys.
 const DAILY = FACTOR !== 3;
@@ -41,18 +39,9 @@ const WRITTEN = ["chat"];
 let dir;
 let bin;
 
-function pionc() {
-  const real = process.env.PION_CI_COMPILER ?? process.env.PIONC;
-  if (real) return real;
-  const pin = fs.readFileSync(path.join(repoRoot, "pion/app/TOOLCHAIN"), "utf8").trim();
-  const pinned = path.join(os.homedir(), ".cache/pion-ui-toolchain", pin, "bin/pionc");
-  return fs.existsSync(pinned) ? pinned : path.join(os.homedir(), ".pion/bin/pionc");
-}
-
 before(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-scale-gate-"));
-  bin = process.env.PION_PARITY_BIN ?? path.join(dir, "parity_cli");
-  if (!process.env.PION_PARITY_BIN) execFileSync(pionc(), ["build", "--release", "-o", bin, "pion/client-core/packages/parity_cli"], { cwd: repoRoot, stdio: "inherit" });
+  bin = buildCoreGate();
 });
 
 after(() => {
@@ -169,7 +158,10 @@ test("wasmSql external writes invalidate warm hot-table row_caches and list_cach
   try {
     const ws = "ws-wasm";
     const st = "ws-wasm/maple";
-    await pion.call(sql, "budget.open", { workspace: ws, station: st, email: "lin@example.com", sub: "s1", openAccount: true });
+    // A path alone must never bypass the host's WASM meter.
+    const dbPath = path.join(dir, "unused.sqlite");
+    await pion.call(sql, "budget.open", { workspace: ws, station: st, email: "lin@example.com", sub: "s1", openAccount: true, dbPath });
+    assert.equal(fs.existsSync(dbPath), false);
     sql.run("INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)", [
       ws, JSON.stringify({ id: ws, name: "W-Wasm-V1", role: "owner", stations: [{ id: "maple", name: "Wasm-V1", online: true }] }),
     ]);

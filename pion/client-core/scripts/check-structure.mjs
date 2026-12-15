@@ -82,7 +82,7 @@
 //
 // 12. A person's lock and a moved workspace's state are verified through the core's one strict cache of signatures
 //    checked (`ClientCore::verified_person_crypto`, `vault_core::person_lock_crypto(cache=…)`): no production source
-//    outside the test driver `packages/parity_cli` calls `native_person_crypto`, `views_person_crypto` or an uncached
+//    outside the test driver `packages/core_gate` calls `native_person_crypto`, `views_person_crypto` or an uncached
 //    `person_lock_crypto()` / `person_lock_crypto(cache=None)` / `person_lock_crypto(cache=Option::None)`, except inside
 //    the definitions of `native_person_crypto`, `views_person_crypto` and `person_lock_crypto` themselves, so each
 //    signature is checked once a core, not again each time a chain is folded.
@@ -870,7 +870,7 @@ const NAME_READ_OTHERWISE = {
   coalesce_key: { forms: ["words"], why: "keys an in-flight ask by its call name, station and profile id, answering nothing by it" },
 };
 // Test drivers, answering no app (`pion/client-core/AGENTS.md`).
-const GATE_DRIVERS = ["packages/parity_cli/", "packages/core_gate/", "packages/gate_frame/"];
+const GATE_DRIVERS = ["packages/core_gate/"];
 const DRIVERS = [...GATE_DRIVERS, "packages/live_shell_smoke/", "packages/alloc_gate/"];
 const CALL_NAME = /^[a-z][A-Za-z0-9]*(\.[A-Za-z0-9]+)*$/;
 
@@ -1701,7 +1701,7 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(uncachedPersonCrypto("vault_core::person_lock_crypto(cache=None)").length === 1, "rule 12: cache=None rejected");
   assert(uncachedPersonCrypto("vault_core::person_lock_crypto(cache=Option::None)").length === 1, "rule 12: cache=Option::None rejected");
   assert(uncachedPersonCrypto("// native_person_crypto()\nlet s = \"views_person_crypto()\"").length === 0, "rule 12: comments and strings pass");
-  assert(checkPersonCrypto(["packages/parity_cli/src/a.pion", "packages/sync/src/b.pion"], (r) => r.includes("parity") ? "native_person_crypto()" : "f(self.verified_person_crypto())").length === 0, "rule 12: the test driver and the cache pass");
+  assert(checkPersonCrypto(["packages/core_gate/src/a.pion", "packages/sync/src/b.pion"], (r) => r.includes("core_gate") ? "native_person_crypto()" : "f(self.verified_person_crypto())").length === 0, "rule 12: the test driver and the cache pass");
   assert(checkPersonCrypto(["packages/views/src/lock_view_crypto.pion"], () => "pub fn views_person_crypto() -> lock::Crypto {\n  vault_core::person_lock_crypto()\n}").length === 0, "rule 12: a home's definition passes");
   assert(checkPersonCrypto(["packages/views/src/lock_view_crypto.pion"], () => "pub fn views_person_crypto() -> lock::Crypto {\n  vault_core::person_lock_crypto()\n}\npub fn other() -> lock::Crypto {\n  vault_core::person_lock_crypto()\n}").length === 1, "rule 12: another function in the home file calling person_lock_crypto() fails");
   assert(checkPersonCrypto(["packages/vault/src/sig.pion"], () => "pub fn person_lock_crypto(cache : Option[VerifiedCache] = None) -> lock::Crypto {\n  lock::Crypto::{}\n}").length === 0, "rule 12: person_lock_crypto definition in vault passes");

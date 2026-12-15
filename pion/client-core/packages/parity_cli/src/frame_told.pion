@@ -1,6 +1,0 @@
-// The budget driver can run with a live stream or replay only what it was told.
-import "gate_frame"
-
-fn frame_told(sess : ParityCoreSession, tally : Bool, links : Bool, now : Bool) -> Unit {
-  gate_frame::frame_told(sess.core, tally, links, now)
-}

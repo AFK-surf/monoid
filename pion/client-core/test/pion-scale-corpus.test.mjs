@@ -54,7 +54,7 @@ test("a change to any file the corpus is made of makes its key another", () => {
   assert.notEqual(corpusKey({ stations: 3 }, files), before, "each size its own key");
   for (const f of [
     "pion/client-core/test/scale/real-size.ts", "pion/client-core/scripts/pion-scale-corpus-gen.mjs", "pion/client-core/packages/sync/src/cc_core.pion",
-    "pion/client-core/packages/store/src/schema.pion", "pion/client-core/packages/parity_cli/src/b6d2_budget_handlers.pion", "pion/client-core/pion.lock",
+    "pion/client-core/packages/store/src/schema.pion", "pion/client-core/packages/core_gate/src/scale_budget.pion", "pion/client-core/pion.lock",
     "pion/app/TOOLCHAIN", "pnpm-lock.yaml",
   ]) {
     const at = files.findIndex(([g]) => g === f);
@@ -73,7 +73,7 @@ test("main makes the corpus again as any file it is made of changes, and for no 
 });
 
 /// The corpus of the workspace at `realSize` as the warm restart is told it (`corpus.json.br`, made without its
-/// databases: no `parity_cli` here).
+/// databases: no `core_gate` here).
 async function warm(realSize) {
   const to = mkdtempSync(path.join(os.tmpdir(), "pion-scale-warm-"));
   try {

@@ -2,7 +2,7 @@
 // taken, a station's rows changed, a thread read), tallied as they come and then said in order: a chat's page and its
 // pages, the chats' list and what is counted of it, a chat's row topics, the chat reads a commit covers, an agent's
 // card, the workspace's marks. The runtime's drain (`core_runtime` `drain.pion`) and a driver without it
-// (`parity_cli`) both tally and say by these, as `client/core-ts`'s store tells each view what it is made of
+// (`core_gate`) both tally and say by these, as `client/core-ts`'s store tells each view what it is made of
 // (`views.ts` `#chatsOf`, `#chat`, `#chatOutline`, `marks.ts`, `#chatSubchats`).
 
 import "base_codec"

@@ -179,11 +179,9 @@ class PlanPionUiTest(unittest.TestCase):
     def test_core_gate_runs_the_client_core_jobs_alone(self) -> None:
         # (the gates' driver: no app, host or UI suite links it, and its `sfreplay-rpc` is the contract job's, on a PR too)
         for event in ("pull_request", "merge_group", None):
-            for source in ("core_gate/src/perf_gate.pion", "gate_frame/src/frame_told.pion"):
+            for source in ("core_gate/src/perf_gate.pion", "core_gate/src/frame_told.pion", "core_gate/src/scale_rpc.pion"):
                 res = plan_paths(["pion/client-core/packages/" + source], event=event)
                 self.assertEqual(res, {k: k in ("client_core_test", "client_core_contract") for k in ALL_KEYS}, msg=event)
-            parity = plan_paths(["pion/client-core/packages/parity_cli/src/main.pion"], event=event)
-            self.assertEqual(parity, {k: k == "client_core_test" for k in ALL_KEYS}, msg=event)
 
     def test_sqlite_ffi_runs_the_hosts_client_core_and_fullstack(self) -> None:
         # (every app host links it through `sql_native`)
@@ -1038,7 +1036,6 @@ class JobInputsTest(unittest.TestCase):
             text = fh.read()
         blocks = _job_blocks(text)
         contract = _code_of(blocks["pion-client-core-contract"])
-        self.assertNotIn("parity_cli", contract)
         self.assertEqual(contract.count('build --release -o "$RUNNER_TEMP/core_gate"'), 1)
         self.assertEqual(contract.count('build --release --profile=alloc -o "$RUNNER_TEMP/core_gate_alloc"'), 1)
         for cmd in ("view-work", "pc-scale"):
@@ -1270,7 +1267,6 @@ class WebBuildGroupTest(unittest.TestCase):
             "pion/base/packages/wire/src/wire_test.pion",
             "pion/client-core/test/sfreplay-audit.test.mjs",
             "pion/client-core/packages/core_gate/src/main.pion",
-            "pion/client-core/packages/parity_cli/src/main.pion",
             "cloud/src/x.ts",
             "station/src/api/x.ts",
             "client/i18n/present.ts",

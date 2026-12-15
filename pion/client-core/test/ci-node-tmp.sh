@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Print a private directory for SQLite scratch files only if parity_cli can run there.
+# Print a private directory for SQLite scratch files only if core_gate can run there.
 # The caller removes it. No output means to keep the original TMPDIR.
 #
 # `ci-node-tmp.sh --leave DIR PID...` is a step's way out (its EXIT trap). A PID is taken only while it is still a

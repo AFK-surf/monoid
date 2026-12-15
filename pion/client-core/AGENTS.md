@@ -22,7 +22,7 @@ See the root `AGENTS.md` for references to client/core-ts. Follow the local rule
 - `core_bus`: frames handed to a native app's UI as `Send` values (`core_runtime`'s `bus_out.pion`), never changed after.
 - `sql_native`: an app's own SQLite (`sql`'s driver on `sqlite_ffi`), installed by each host. Hot reads take columns where they stand (`Sql::query_each`).
 - `vault` (package `vault_core`, `packages/vault/AGENTS.md`) and `passwords` (package `passwords_core`, `packages/passwords/AGENTS.md`): the vault's and a third-party password manager's cryptography as pure steps. No IO in either; every secret and derived key in hand is wiped.
-- Test drivers only: `parity_cli`, `core_gate`, `gate_frame`, `live_shell_smoke`, `alloc_gate` (`--profile=alloc,rc`).
+- Test drivers only: `core_gate`, `live_shell_smoke`, `alloc_gate` (`--profile=alloc,rc`).
 
 ## Rules
 

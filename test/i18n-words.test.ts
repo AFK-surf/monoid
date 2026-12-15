@@ -176,7 +176,7 @@ test(".pion: CRLF and CR line ends end strings, raw lines and comments where LF 
   assert.deepEqual(literalsOfPion(lf.replace(/\n/g, "\r")), want);
 });
 
-test("the Pion targets read what ships: not tests, generated catalogs or the parity harness", () => {
+test("the Pion targets read what ships: not tests, generated catalogs or the gate driver", () => {
   const dir = mkdtempSync(join(tmpdir(), "i18n-words-pion-"));
   const write = (path: string, text: string) => {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
@@ -189,7 +189,7 @@ test("the Pion targets read what ships: not tests, generated catalogs or the par
     write("pion/client-core/packages/i18n/src/catalog_gen.pion", 'let c = "目录"\n');
     // (only the catalog scripts/gen-pion-i18n.mjs writes: a file of that name elsewhere ships)
     write("pion/client-core/packages/views/src/catalog_gen.pion", 'let g = "丙"\n');
-    write("pion/client-core/packages/parity_cli/src/main.pion", 'let p = "对拍"\n');
+    write("pion/client-core/packages/core_gate/src/main.pion", 'let p = "对拍"\n');
     write("pion/client-core/packages/views/bench/b.pion", 'let b = "基准"\n');
     write("pion/station-main/packages/station_ops/src/i18n_catalog.pion", 'let c = "目录"\n');
     write("pion/station-main/packages/station_ops/src/i18n_catalog_more.pion", 'let c = "目录"\n');

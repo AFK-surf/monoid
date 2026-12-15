@@ -1,4 +1,4 @@
-# The Pion scale gate's corpus on main (pion/client-core/test/pion-scale-corpus.mjs, made by the Pion core's parity_cli
+# The Pion scale gate's corpus on main (pion/client-core/test/pion-scale-corpus.mjs, made by the Pion core's core_gate
 # alone): made and kept in the Actions cache by what it is made of, the key pipeline.yml's plan looks for, so a branch's
 # pion-scale-gate takes it and makes none (a branch never saves a cache). Run as main changes what it is made of, apart
 # from pipeline.yml: nothing deploys behind it, nothing waits on it.
@@ -15,10 +15,10 @@ on:
       - "pion/base/packages/shell/native/**"
       - "pion/base/packages/sql/src/**"
       - "pion/base/packages/wire/src/**"
-      - "pion/client-core/packages/gate_frame/src/**"
+      - "pion/client-core/packages/core_gate/src/**"
+      - "pion/client-core/packages/core_gate/native/**"
       - "pion/client-core/packages/i18n/src/**"
       - "pion/client-core/packages/outbox/src/**"
-      - "pion/client-core/packages/parity_cli/src/**"
       - "pion/client-core/packages/passwords/src/**"
       - "pion/client-core/packages/present/src/**"
       - "pion/client-core/packages/protocol/src/**"
@@ -43,16 +43,15 @@ on:
       - "pion/client-core/scripts/pion-scale-corpus-gen.mjs"
       - "pion/client-core/test/pion-scale-corpus.mjs"
       - "pion/client-core/test/real-size-replay.mjs"
-      - "pion/client-core/test/parity-b6d2-budgets-support.mjs"
+      - "pion/client-core/test/scale-rpc-support.mjs"
       - "pion/base/packages/base_codec/pion.toml"
       - "pion/base/packages/mesh/pion.toml"
       - "pion/base/packages/shell/pion.toml"
       - "pion/base/packages/sql/pion.toml"
       - "pion/base/packages/wire/pion.toml"
-      - "pion/client-core/packages/gate_frame/pion.toml"
+      - "pion/client-core/packages/core_gate/pion.toml"
       - "pion/client-core/packages/i18n/pion.toml"
       - "pion/client-core/packages/outbox/pion.toml"
-      - "pion/client-core/packages/parity_cli/pion.toml"
       - "pion/client-core/packages/passwords/pion.toml"
       - "pion/client-core/packages/present/pion.toml"
       - "pion/client-core/packages/protocol/pion.toml"
@@ -114,13 +113,13 @@ jobs:
         name: The root's packages (its lockfile alone, the records' cryptography)
         run: pnpm install --frozen-lockfile --prefer-offline
       - if: steps.kept.outputs.cache-hit != 'true'
-        name: The corpus at every size, made by parity_cli built once
+        name: The corpus at every size, made by core_gate built once
         run: |
           t0=$(date +%s)
-          "$PIONC" build --release -o "$RUNNER_TEMP/parity_cli" pion/client-core/packages/parity_cli
+          "$PIONC" build --release -o "$RUNNER_TEMP/core_gate" pion/client-core/packages/core_gate
           echo "[timing] pion-scale-corpus build: $(( $(date +%s) - t0 )) s"
           node --test pion/client-core/test/pion-scale-corpus.test.mjs
-          PION_PARITY_BIN="$RUNNER_TEMP/parity_cli" node pion/client-core/test/pion-scale-corpus.mjs --make ~/.cache/stillfail-scale-corpus
+          PION_CORE_GATE_BIN="$RUNNER_TEMP/core_gate" node pion/client-core/test/pion-scale-corpus.mjs --make ~/.cache/stillfail-scale-corpus
           echo "[timing] pion-scale-corpus: $(( $(date +%s) - t0 )) s"
       - if: steps.kept.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6

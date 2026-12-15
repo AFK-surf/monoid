@@ -236,7 +236,7 @@ CORE_E2E_PREFIXES = (
 CORE_E2E_NON_RUNTIME_PACKAGES = (
     "pion/client-core/packages/alloc_gate/",
     "pion/client-core/packages/live_shell_smoke/",
-    "pion/client-core/packages/parity_cli/",
+    "pion/client-core/packages/core_gate/",
     "pion/client-core/packages/sqlite_shell/",
 )
 

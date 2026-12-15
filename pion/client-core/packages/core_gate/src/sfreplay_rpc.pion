@@ -188,23 +188,3 @@ fn sfreplay_op(op : String, args : base_codec::Json) -> String {
   }
   err_resp("unknown op: " + op)
 }
-
-/// Each line of stdin answered on stdout till it ends.
-fn sfreplay_rpc(world : World) -> Int {
-  while true {
-    match io_read_line(world) {
-      None => break
-      Some(line) => {
-        if line.length() == 0 {
-          continue
-        }
-        let resp = match base_codec::json_parse(line) {
-          base_codec::JsonParseResult::Err(e) => err_resp("json parse error: " + e)
-          base_codec::JsonParseResult::Ok(req) => sfreplay_op(j_s(req, "op"), j_get(req, "args"))
-        }
-        io_println(world, resp)
-      }
-    }
-  }
-  0
-}
