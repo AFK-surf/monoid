@@ -560,7 +560,7 @@ jobs:
           PID_PY_PLAN=$!
           python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_android_java.log" 2>&1 &
           PID_PY_JAVA=$!
-          ( set -e; python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py; python3 pion/app/scripts/test_check_shell_syntax.py ) > "$RUNNER_TEMP/py_git.log" 2>&1 &
+          ( set -e; python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py; python3 pion/app/scripts/test_check_shell_syntax.py; python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py ) > "$RUNNER_TEMP/py_git.log" 2>&1 &
           PID_PY_GIT=$!
           RC_CHECK=0
           { "$PIONC" check --json pion/ui > "$RUNNER_TEMP/check_ui.json" && "$PIONC" check --json pion/app > "$RUNNER_TEMP/check_app.json"; } || RC_CHECK=$?
@@ -1001,6 +1001,7 @@ jobs:
             pion-ui-cas-web-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
 
       - name: Build the stillfail_web wasm32 bundle and run test-stillfail-web.mjs
+        id: build
         run: |
           set -euo pipefail
           "$PIONC" fetch pion/app >/dev/null
@@ -1024,6 +1025,33 @@ jobs:
               printf '%-24s raw %10d  gz9 %10d  br11 %10s\n' "$f" "$(wc -c < "$f")" "$(gzip -9 -c "$f" | wc -c)" "$br"
             done )
           echo "Phase build-stillfail.sh web: $((T1 - T0))s, test-stillfail-web.mjs: $((T2 - T1))s"
+          if [ "${{ github.event_name }}" = "merge_group" ]; then
+            left=$(( JOB_END - $(date +%s) ))
+            if [ "$left" -ge 20 ]; then
+              tree_id="$(git rev-parse 'HEAD^{tree}')"
+              python3 pion/app/scripts/ci_mq_artifact.py pack \
+                --kind web \
+                --tree-id "$tree_id" \
+                --pion-sha "${{ steps.pin.outputs.pion_sha }}" \
+                --src-dir "$RUNNER_TEMP/web" \
+                --out-dir "$RUNNER_TEMP/mq-web-pack" \
+                --github-output "$GITHUB_OUTPUT"
+              echo "mq_upload=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "Skipping merge_group web artifact upload (${left}s left, 20s reserve required)"
+            fi
+          fi
+
+      - name: Upload merge_group Web build artifact
+        if: github.event_name == 'merge_group' && steps.build.outputs.mq_upload == 'true'
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: ${{ steps.build.outputs.artifact_name }}
+          path: ${{ runner.temp }}/mq-web-pack
+          retention-days: 1
+          compression-level: 1
 
       - name: Check web cache save budget (main / workflow_dispatch)
         id: save-budget
@@ -3055,6 +3083,9 @@ jobs:
           # (the Windows x64 native C tests run beside pion-app-host-windows-arm64's build, which has the time to spare:
           # this job's x64 build takes the runner's 4 cores alone)
           export CC=clang CXX=clang++ AR=llvm-ar PIONC_JOBS=4
+          if [ "${{ github.event_name }}" = "merge_group" ]; then
+            export STILLFAIL_EXPORT_PREBUILT_DIR="$RUNNER_TEMP/mq-win-x64-src"
+          fi
           RC_HOST=0
           timeout "$(LEFT)" sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows" || RC_HOST=$?
           # (check-native-host.sh windows links the Pion core's library whole, as win.sh's link-stillfail.sh does, over the
@@ -3064,6 +3095,33 @@ jobs:
             exit 1
           fi
           echo "Phase Windows x64 gate: $(( $(date +%s) - T0 ))s"
+          if [ "${{ github.event_name }}" = "merge_group" ] && [ -d "$RUNNER_TEMP/mq-win-x64-src" ]; then
+            left=$(( JOB_START_EPOCH + 174 - $(date +%s) ))
+            if [ "$left" -ge 20 ]; then
+              tree_id="$(git rev-parse 'HEAD^{tree}')"
+              python3 pion/app/scripts/ci_mq_artifact.py pack \
+                --kind win-x64 \
+                --tree-id "$tree_id" \
+                --pion-sha "${{ steps.pin.outputs.pion_sha }}" \
+                --src-dir "$RUNNER_TEMP/mq-win-x64-src" \
+                --out-dir "$RUNNER_TEMP/mq-win-x64-pack" \
+                --github-output "$GITHUB_OUTPUT"
+              echo "mq_upload=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "Skipping merge_group win-x64 artifact upload (${left}s left, 20s reserve required)"
+            fi
+          fi
+
+      - name: Upload merge_group Windows x64 prebuilt host artifact
+        if: github.event_name == 'merge_group' && steps.build.outputs.mq_upload == 'true'
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: ${{ steps.build.outputs.artifact_name }}
+          path: ${{ runner.temp }}/mq-win-x64-pack
+          retention-days: 1
+          compression-level: 1
 
       - name: Check time budget and prune CAS before saving
         id: save-budget
@@ -3392,6 +3450,9 @@ jobs:
           fi
           echo "CAS deadline: ${DEADLINE}s (warm=${CAS_WARM}, matched=${CAS_MATCHED:-none})"
           LEFT() { l=$(( JOB_START_EPOCH + DEADLINE - $(date +%s) )); [ "$l" -gt 0 ] || { echo "out of the job's time" >&2; l=1; }; echo "$l"; }
+          if [ "${{ github.event_name }}" = "merge_group" ]; then
+            export STILLFAIL_EXPORT_PREBUILT_DIR="$RUNNER_TEMP/mq-win-arm64-src"
+          fi
           RC_HOST=0
           timeout "$(LEFT)" sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows-arm64" || RC_HOST=$?
           RC_NATIVE_TESTS=0
@@ -3407,6 +3468,33 @@ jobs:
             exit 1
           fi
           echo "Phase Windows ARM64 gate: $(( $(date +%s) - T0 ))s"
+          if [ "${{ github.event_name }}" = "merge_group" ] && [ -d "$RUNNER_TEMP/mq-win-arm64-src" ]; then
+            left=$(( JOB_START_EPOCH + 174 - $(date +%s) ))
+            if [ "$left" -ge 20 ]; then
+              tree_id="$(git rev-parse 'HEAD^{tree}')"
+              python3 pion/app/scripts/ci_mq_artifact.py pack \
+                --kind win-arm64 \
+                --tree-id "$tree_id" \
+                --pion-sha "${{ steps.pin.outputs.pion_sha }}" \
+                --src-dir "$RUNNER_TEMP/mq-win-arm64-src" \
+                --out-dir "$RUNNER_TEMP/mq-win-arm64-pack" \
+                --github-output "$GITHUB_OUTPUT"
+              echo "mq_upload=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "Skipping merge_group win-arm64 artifact upload (${left}s left, 20s reserve required)"
+            fi
+          fi
+
+      - name: Upload merge_group Windows ARM64 prebuilt host artifact
+        if: github.event_name == 'merge_group' && steps.build.outputs.mq_upload == 'true'
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: ${{ steps.build.outputs.artifact_name }}
+          path: ${{ runner.temp }}/mq-win-arm64-pack
+          retention-days: 1
+          compression-level: 1
 
       - name: Check time budget and prune CAS before saving
         id: save-budget

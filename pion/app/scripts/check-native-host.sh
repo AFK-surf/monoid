@@ -255,10 +255,16 @@ print(next(p["dir"] for p in json.load(sys.stdin)["packages"] if p["name"] == "h
 
     # Link-only symbol gate (never executed): skip -O2 optimization on the runtime and no-op stub and compile
     # both beside build-stillfail.sh so slow Windows runners do not spend ~15-20 s serially before lld-link.
+    # When exporting prebuilt outputs for release reuse (STILLFAIL_EXPORT_PREBUILT_DIR), compile pion_rt.c with
+    # -O3 so the exported pion_rt.obj matches link-stillfail.sh's release runtime optimization.
+    RT_FLAGS="${PION_RT_CFLAGS:--O0}"
+    if [ -n "${STILLFAIL_EXPORT_PREBUILT_DIR:-}" ]; then
+      RT_FLAGS="${PION_RT_CFLAGS:-} -O3"
+    fi
     write_shell_stub "$OUT_DIR/sf_shell_stub.c"
     (
-      # shellcheck disable=SC2086 # PION_RT_CFLAGS may hold multiple compiler flags
-      "$CC" ${PION_RT_CFLAGS:--O0} -c "$RT_SRC" -o "$OUT_DIR/pion_rt.obj"
+      # shellcheck disable=SC2086 # RT_FLAGS may hold multiple compiler flags
+      "$CC" $RT_FLAGS -c "$RT_SRC" -o "$OUT_DIR/pion_rt.obj"
       "$CC" -O0 -c "$OUT_DIR/sf_shell_stub.c" -o "$OUT_DIR/sf_shell_stub.obj"
     ) > "$OUT_DIR/rt_compile.log" 2>&1 &
     PID_RT=$!
@@ -294,6 +300,13 @@ print(next(p["dir"] for p in json.load(sys.stdin)["packages"] if p["name"] == "h
     grep -qi "IMAGE_FILE_MACHINE_$(echo "$WIN_ARCH" | sed 's/x64/AMD64/' | tr a-z A-Z)" "$OUT_DIR/machine.txt" ||
       { echo "check-native-host.sh: stillfail.exe is not $WIN_ARCH" >&2; exit 1; }
     echo "OK: Windows $WIN_ARCH staticlib $(size_of "$LIB") B; stillfail.exe linked with no unresolved symbols: $(size_of "$OUT_DIR/stillfail.exe") B"
+    if [ -n "${STILLFAIL_EXPORT_PREBUILT_DIR:-}" ]; then
+      mkdir -p "$STILLFAIL_EXPORT_PREBUILT_DIR"
+      cp -f "$LIB" "$STILLFAIL_EXPORT_PREBUILT_DIR/libstillfail_win_$WIN_ARCH.a"
+      cp -f "$OUT_DIR/pion_rt.obj" "$STILLFAIL_EXPORT_PREBUILT_DIR/pion_rt.obj"
+      sh "$SCRIPT_DIR/link-stillfail.sh" --export-prebuilt-meta windows "$STILLFAIL_EXPORT_PREBUILT_DIR"
+      echo "OK: exported Windows $WIN_ARCH prebuilt host artifacts to $STILLFAIL_EXPORT_PREBUILT_DIR"
+    fi
     ;;
 
   *)

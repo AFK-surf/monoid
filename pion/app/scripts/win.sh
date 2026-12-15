@@ -496,14 +496,21 @@ case ${1:-build} in
     export MBUI_WIN_ARCH=$ARCH
     res || exit 1
     mkdir -p "$dir"
-    # invar's Windows host includes WebView2's SDK and links its static loader from its own checkout at the pin
-    # (pionc fetch puts it in the git cache): fetched there once, as check-native-host.sh does
-    fetched=$(cd "$SF_SRC" && "${PIONC:-pionc}" fetch pion/app) || exit 1
-    invar_rev=$(sed -n '/AFK-surf\/invar\.git/,/^subdir/ s/^rev = "\([0-9a-f]\{40\}\)"/\1/p' "$SF_SRC/pion/app/pion.lock" | head -n 1)
-    host_tools=$(printf '%s\n' "$fetched" | tr -d '\r' | grep -o "[^\"]*$invar_rev[^\"]*/packages/host" | head -n 1)
-    [ -n "$host_tools" ] || host_tools="${PION_CACHE_DIR:-$HOME/.cache/pion}/git/checkouts/$invar_rev/packages/host"
-    [ -f "$host_tools/tools/fetch-webview2.sh" ] || { echo "win.sh: no invar host at $host_tools (pionc fetch pion/app)" >&2; exit 1; }
-    ls "$host_tools"/native/webview2/*/build/native/*/WebView2LoaderStatic.lib > /dev/null 2>&1 || sh "$host_tools/tools/fetch-webview2.sh" || exit 1
+    if [ -n "${STILLFAIL_PREBUILT_LIB:-}" ] && [ -s "${STILLFAIL_PREBUILT_LIB}" ] &&
+      [ -n "${STILLFAIL_PREBUILT_RT:-}" ] && [ -s "${STILLFAIL_PREBUILT_RT}" ] &&
+      [ -n "${STILLFAIL_PREBUILT_DIR:-}" ] && [ -f "${STILLFAIL_PREBUILT_DIR}/compat/moonbit.h" ] &&
+      [ -f "${STILLFAIL_PREBUILT_DIR}/sys-args.txt" ]; then
+      echo "win.sh: reusing prebuilt Windows $ARCH stillfail_host from $STILLFAIL_PREBUILT_DIR"
+    else
+      # invar's Windows host includes WebView2's SDK and links its static loader from its own checkout at the pin
+      # (pionc fetch puts it in the git cache): fetched there once, as check-native-host.sh does
+      fetched=$(cd "$SF_SRC" && "${PIONC:-pionc}" fetch pion/app) || exit 1
+      invar_rev=$(sed -n '/AFK-surf\/invar\.git/,/^subdir/ s/^rev = "\([0-9a-f]\{40\}\)"/\1/p' "$SF_SRC/pion/app/pion.lock" | head -n 1)
+      host_tools=$(printf '%s\n' "$fetched" | tr -d '\r' | grep -o "[^\"]*$invar_rev[^\"]*/packages/host" | head -n 1)
+      [ -n "$host_tools" ] || host_tools="${PION_CACHE_DIR:-$HOME/.cache/pion}/git/checkouts/$invar_rev/packages/host"
+      [ -f "$host_tools/tools/fetch-webview2.sh" ] || { echo "win.sh: no invar host at $host_tools (pionc fetch pion/app)" >&2; exit 1; }
+      ls "$host_tools"/native/webview2/*/build/native/*/WebView2LoaderStatic.lib > /dev/null 2>&1 || sh "$host_tools/tools/fetch-webview2.sh" || exit 1
+    fi
     # (made anew: nothing of a build before left beside it. Linked with no LIB: given MSVC's environment's LIB, lld-link
     # found none of the system's libraries under clang for either machine; without it clang finds Visual Studio's and
     # the SDK's for the target itself, as pion-ui.yml's Windows jobs link. The shell's import library named whole.)
