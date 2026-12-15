@@ -2476,7 +2476,7 @@ fn subchat_sheet_item_node(k : view::View, item : () -> Option[sfbase::OpenedCha
       Option::None => ()
     }
   }, fn(row) {
-    row.box(fn(inner) { sfpages::subchat_row_body_node(inner, item, .Side, found=found_text, here?=here) }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
+    row.box(fn(inner) { sfpages::subchat_row_body_node(inner, item, .Side, found=found_text, here?=here, pressed=fn() { row.pressed() }) }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
   }, loc="src/sfapp/sheets.pion@stillfail")
   |> ignore
 }

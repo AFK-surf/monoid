@@ -1553,7 +1553,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       fn(v) { if spec.chat { grow.shown(v) } else { 0.0 } }, morph_dy, pad_room, quotes_room, files_room)
     // (`@` and a few letters: the chats they find, over it: a chat's)
     if spec.chat {
-      ref_menu_node(box, src, r, w, stand.composer_w)
+      ref_menu_node(box, src, r, w, stand.composer_w, tips)
     }
     // (`/` and a few letters: lazily mount the skill popover on the first `/` edit so cold chat open adds zero nodes
     // and zero bindings; `around=foot` so its Escape handler never overwrites ref_menu_node's on `box`)
@@ -3584,8 +3584,9 @@ fn remember_sent_pictures_now(src : sfbase::Source, w : sfbase::Writing, station
 /// (another workspace's or station's whose after it), when it was last active; or what it says in their place. ↑ / ↓
 /// choose, Enter or Tab or a press put the one chosen in as its mark; Escape closes it for this `@`. Narrow (its
 /// composer `composer_w()` wide, found_stacked as a found line is): its title the whole of its first line, whose and
-/// when on a line under it, its mark on the middle of the first.
-fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w : sfbase::Writing, composer_w : () -> Double) -> Unit {
+/// when on a line under it, its mark on the middle of the first. A title cut short shows whole in a tip in `tips` as a
+/// mouse rests on it.
+fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w : sfbase::Writing, composer_w : () -> Double, tips : sf::TipLayer) -> Unit {
   let stacked = fn() { found_stacked(composer_w()) }
   let into = settings::workspace_of(r.station)
   let at = fn() {
@@ -3666,7 +3667,28 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, w 
       // where the title starts)
       sf::style_node(cell, fn() { if stacked() { ref_title_stacked() } else { ref_title_cell() } }, loc="src/sfpages/composer_node.pion@stillfail")
       cell.grow(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
-      sf::words_node(cell, fn() { collections::opt_map(ci(), fn(c) { c.title }).unwrap_or("") }, fn() { ref_title }, loc="src/sfpages/composer_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+      let title = fn() { collections::opt_map(ci(), fn(c) { c.title }).unwrap_or("") }
+      let words = sf::words_node(cell, title, fn() { ref_title }, loc="src/sfpages/composer_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail")
+      // (cut short, all of it in a tip as a mouse rests on it, gone as its row is pressed; the pointer over it the
+      // row's, as what it presses is the row's: chat_row_node's title)
+      if signals::untracked(sf::pointer_rests) {
+        sf::tip_node(tips, words, title, within=true, repeats=true, pressed=fn() { row.pressed() }) |> ignore
+        words.cursor(.By(fn() { Some(words.tree.pressed_shape()) }), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+        // (pointed at for its tip, the pointer moving over it is told it alone, not its row: the one chosen as the
+        // row's own way does, offers_node's)
+        words.on_pointer_moved(fn() {
+          let cs = signals::untracked(chats)
+          for i in 0..<cs.length() {
+            if key_of(cs[i]) == k {
+              if current.untracked() != i {
+                current.set(i)
+              }
+              break
+            }
+          }
+        })
+        |> ignore
+      }
       cell.box(fn(meta) {
         sf::style_node(meta, fn() { if stacked() { ref_meta_stacked() } else { ref_meta() } }, loc="src/sfpages/composer_node.pion@stillfail")
         // (beside the title: as wide as its chip and time at least, all the row leaves after the title, which is cut
