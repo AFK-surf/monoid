@@ -132,8 +132,8 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
           s.station_accounts = true
         }
         if col == "formerly" || col == "chat" || col == "profiles" || col == "profiled" || col == "part" {
-          t.chat = true
-          t.chat_all = true
+          self.overlay_station(t, st)
+          if col == "formerly" { t.chat_all = true }
         }
         if col == "connects" || col == "part" || col == "profiled" {
           s.live = true
@@ -143,7 +143,7 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
     }
     // a chat asked for here shown, made or not made; a window moved; a message not gone taken back or refused
     CoreEvent::OverlayApplied(at, target, kind) => {
-      self.tally_overlay(s, t, at, target, kind)
+      self.tally_overlay(s, t, at, target, kind, hint=self.local_outbox.take_overlay_thread(ev))
       true
     }
     CoreEvent::OverlayRolledBack(at, target, kind, code, _) => {
@@ -153,8 +153,7 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
         }
         t.chats = true
         t.all_dirty = true
-        t.chat = true
-        t.chat_all = true
+        self.overlay_chat(t, self.local_outbox.take_overlay_thread(ev), at, target, kind)
         // (a message that did not go, an archive taken back: the 待处理 of its workspace, `marks.ts` `failedOutboxes`,
         // `beingArchived`)
         t.marks = true
@@ -185,7 +184,7 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
 }
 
 /// A thing asked for here at `at` (`target` of `kind`) shown, tallied.
-fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally, at : String, target : String, kind : String) -> Unit {
+fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally, at : String, target : String, kind : String, hint : Option[Int] = None) -> Unit {
   if kind == "chat_window" {
     t.chat = true
     t.non_row_touch = true
@@ -201,6 +200,7 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
     s.chats_head = true
   } else if kind == "move" {
     // (a move or a move back taken: what it stands at read again where shown)
+    t.chat_all = true
     self.moves_again(at)
   } else if kind == "slackApp" {
     // (a connect's or Slack's write taken: its Slack apps read again)
@@ -224,8 +224,7 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
     // (a history reads its station's overview: its connect's bot, the Slack people, the workspaces)
     s.live = true
     // (a chat's notices are said with its station's overview: `feedback`, `continueFailed`, `updates`)
-    t.chat = true
-    t.chat_all = true
+    self.overlay_station(t, at)
     s.chats_head = true
   } else if kind == "pending_chat" || kind == "pending_made" {
     t.chats = true
@@ -246,13 +245,11 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
     }
     // (a message sent to a chat asked for here, or taken back: its page's outbox; how far a file of a message went,
     // `uploadChanged`)
-    t.chat = true
-    t.chat_all = true
+    self.overlay_chat(t, hint, at, target, kind)
   } else if kind.starts_with("chat.") || kind == "rename" || kind == "pin" || kind == "archive" || kind == "decision.dismiss" || kind == "decision.close" {
     t.chats = true
     t.all_dirty = true
-    t.chat = true
-    t.chat_all = true
+    self.overlay_chat(t, hint, at, target, kind)
     // (one archived from here leaves the 待处理 at once, taken back comes again: `marks.ts` `beingArchived`)
     if kind == "archive" || kind == "chat.archive" || kind == "chat.unarchive" {
       t.marks = true

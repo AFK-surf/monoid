@@ -119,6 +119,7 @@ pub struct LocalOutbox {
   mut online : Bool
   mut next_msg_seq : Int
   mut next_change_id : Int
+  overlay_targets : Array[OverlayTarget]
   mut last_slot : Int64
   message_keys : Map[String, Int]
   awaiting : Map[String, Int]
@@ -240,6 +241,7 @@ pub fn LocalOutbox::new(
     online: false,
     next_msg_seq: 1,
     next_change_id: 1,
+    overlay_targets: [],
     last_slot: 0L,
     message_keys: Map::new(),
     awaiting: Map::new(),
@@ -410,6 +412,7 @@ pub fn LocalOutbox::station_epoch(self : LocalOutbox, station : String) -> Int64
 /// Clear all queued messages, pending chats, overlays, in-flight markers, and transport for
 /// `station`, advancing its epoch so late HTTP replies from before `drop_workspace` are discarded.
 pub fn LocalOutbox::clear_station(self : LocalOutbox, station : String) -> Unit {
+  self.overlay_targets.clear()
   if station.length() == 0 {
     return
   }

@@ -12,16 +12,21 @@ import "protocol"
 pub struct FrameTouched {
   mut threads : Map[String, Bool]
   mut jobs : Bool
+  mut overlay_moved : Int64
+  mut overlay_auth : Int
+  mut archive_changed : Bool
 }
 
 pub fn FrameTouched::new() -> FrameTouched {
-  FrameTouched::{ threads: Map::new(), jobs: false }
+  FrameTouched::{ threads: Map::new(), jobs: false, overlay_moved: -1L, overlay_auth: -1, archive_changed: false }
 }
 
 /// What the frame's events touched let go of (the core stopped, the account gone): nothing of it is read again.
 fn FrameTouched::let_go(self : FrameTouched) -> Unit {
   self.threads = Map::new()
   self.jobs = false
+  self.overlay_moved = -1L
+  self.overlay_auth = -1
 }
 
 /// The threads the frame's events touched on the stations `gone` says let go of (their workspace dropped). Whether a
@@ -49,6 +54,19 @@ pub fn job_topic_names() -> Array[String] {
 
 /// An event told the frame's outbox (as it is told): what it touched kept for `touched_refresh`.
 fn ClientCore::frame_noted(self : ClientCore, ev : CoreEvent) -> Unit {
+  if self.outbox.waiting() == 0 {
+    self.frame_touched.overlay_moved = -1L
+    self.frame_touched.overlay_auth = -1
+    self.frame_touched.archive_changed = false
+  }
+  match ev {
+    CoreEvent::OverviewChanged(_, _) | CoreEvent::OverlayApplied(_, _, _) | CoreEvent::OverlayRolledBack(_, _, _, _, _) =>
+    if self.frame_touched.overlay_moved < 0L {
+      self.frame_touched.overlay_moved = self.db.table_generation("moved")
+      self.frame_touched.overlay_auth = self.auth.aggregate_auth_gen()
+    }
+    _ => ()
+  }
   match ev {
     CoreEvent::EntryAdded(st, th, _, _) => self.frame_touched.threads.set(frame_thread_key(self.page_station(st), th), true)
     CoreEvent::OutboxQueued(st, th, _, _) | CoreEvent::OutboxResolved(st, th, _, _) => self.page_thread_changed(st, th)

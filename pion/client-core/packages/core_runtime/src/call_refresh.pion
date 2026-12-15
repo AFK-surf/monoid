@@ -1,9 +1,13 @@
 // The call's own frame identifies the destination the write used. Never infer it from a message id.
+import "base_codec"
 import "protocol"
 import "sync"
 
 struct CallRefresh {
   name : String
+  auth : Int
+  mut lists : Option[OverlayLists]
+  no_prior : Bool
   epoch : Int64
   moved : Int64
   writes : Int64
@@ -26,9 +30,10 @@ fn chat_call_refresh(sess : RuntimeSession, req : protocol::CoreRequest) -> Opti
       }
       let box = sess.core.outbox
       Some(CallRefresh::{
-        name, epoch: sess.core.account_epoch, moved: sess.db.table_generation("moved"),
+        name, auth: sess.core.auth.aggregate_auth_gen(), lists: None, epoch: sess.core.account_epoch, moved: sess.db.table_generation("moved"),
         writes: sess.db.write_generation(), takes: box.takes(), watch: sess.core.watch_chat_call(name, p),
         empty: box.waiting() == 0 && sess.refreshes.left() == 0, chat: sess.db.table_generation("chat"), agent: sess.db.table_generation("chat_agent"),
+        no_prior: sess.refreshes.left() == 0,
         single: box.waiting() == 0 && !sess.db.is_read_only() && !opt_str_param(p, "session").unwrap_or("").starts_with("new:"),
         events: -1, target: None,
       })
@@ -50,4 +55,78 @@ fn CallRefresh::unchanged_refusal(self : CallRefresh, sess : RuntimeSession, rep
     self.writes == sess.db.write_generation() && self.empty && sess.refreshes.left() == 0 && self.name != "chat.delete"
     _ => false
   }
+}
+
+// One list pass owned by an overlay. Its identity is copied only to that pass's
+// continuation. Grouped lists, header updates and other calls keep their own places.
+struct OverlayLists {
+  epoch : Int64
+  ws : String
+  auth : Int
+  moved : Int64
+  chat : Int64
+  agent : Int64
+  readers : Array[RuntimeSub]
+  mut complete : Bool
+}
+
+fn OverlayLists::current(self : OverlayLists, sess : RuntimeSession) -> Bool {
+  if self.epoch != sess.core.account_epoch || !sess.live_sync_enabled || sess.db.is_read_only() || !sess.core.attend_shown() || sess.stopped || slots_multi(sess) || !is_primary_slot(sess) ||
+  self.auth != sess.core.auth.aggregate_auth_gen() || self.moved != sess.db.table_generation("moved") ||
+  self.chat != sess.db.table_generation("chat") || self.agent != sess.db.table_generation("chat_agent") { return false }
+  let now = sess.runtime_subs.named("chats")
+  if now.length() != self.readers.length() { return false }
+  for i in 0..<now.length() {
+    if !physical_equal(now[i], self.readers[i]) { return false }
+  }
+  true
+}
+
+fn OverlayLists::filter(self : OverlayLists, sess : RuntimeSession) -> (protocol::Topic) -> Bool {
+  if !self.current(sess) { return fn(_) { true } }
+  let ws = self.ws
+  let membership = sess.core.membership
+  fn(topic) {
+    match topic.param("scope") {
+      Some(base_codec::Json::Str(s)) => s == "" || s == ws || membership.role_of(s).is_none() || !membership.is_workspace_readable(s) || membership.has_pending_auth_confirm(s)
+      _ => true
+    }
+  }
+}
+
+fn overlay_lists(sess : RuntimeSession, ws : String, ev : sync::CoreEvent, call : Option[CallRefresh]) -> Option[OverlayLists] {
+  if !sess.live_sync_enabled || !is_primary_slot(sess) || slots_multi(sess) || sess.db.is_read_only() || sess.refreshes.own_from > 0 ||
+  !sess.core.attend_shown() || sess.core.router.active_subs_named("chats").length() > 0 { return None }
+  let lists = OverlayLists::{
+    ws, epoch: sess.core.account_epoch, auth: sess.core.auth.aggregate_auth_gen(), moved: sess.db.table_generation("moved"),
+    chat: sess.db.table_generation("chat"), agent: sess.db.table_generation("chat_agent"),
+    readers: sess.runtime_subs.named("chats"), complete: false,
+  }
+  if call is Some(c) {
+    if !c.no_prior || !c.single || c.events != 1 || !c.current(sess) || c.auth != lists.auth || c.chat != lists.chat || c.agent != lists.agent ||
+    !(ev is sync::CoreEvent::OverlayApplied(_, _, kind) && kind == c.name) { return None }
+    c.lists = Some(lists)
+  }
+  Some(lists)
+}
+
+// The call must still answer now. Run exactly the unmade readers in their original
+// order, before followers, even when its frame gave way before the first list.
+fn CallRefresh::finish_overlay_lists(self : CallRefresh, sess : RuntimeSession) -> Bool {
+  let lists = match self.lists { Some(l) => l; None => return false }
+  if !lists.current(sess) || !self.current(sess) { return false }
+  if lists.complete { return true }
+  let q = sess.refreshes
+  for i in q.head..<q.waiting.length() {
+    let r = q.waiting[i]
+    if r.lists is Some(l) && physical_equal(l, lists) {
+      for j in i..<(q.waiting.length() - 1) {
+        q.waiting[j] = q.waiting[j + 1]
+      }
+      let _ = q.waiting.pop()
+      let _ = run_frame_refresh(sess, r, None)
+      return true
+    }
+  }
+  false
 }

@@ -16,6 +16,8 @@ pub struct ChatTally {
   /// A chat's page read again: those of the threads touched, or every one (`chat_all`).
   pub mut chat : Bool
   pub mut chat_all : Bool
+  mut overlay_station : Option[String]
+  pub mut overlay_workspace : Option[String]
   /// Touched other than by its row (its entries, its window): a chat whose subscription names no thread is read again.
   pub mut non_row_touch : Bool
   /// Sub-chats read again whole, not only of the scopes changed.
@@ -44,6 +46,7 @@ pub fn ChatTally::new() -> ChatTally {
   ChatTally::{
     chat: false,
     chat_all: false,
+    overlay_station: None, overlay_workspace: None,
     non_row_touch: false,
     subchats_unscoped: false,
     scopes: [],
@@ -206,6 +209,7 @@ pub fn ClientCore::chat_tally_refresh(
   // (the searches held here of what was said; a station's own are asked again by its events, `on_searched`)
   self.search_entries_changed(t.search_stations.keys(), push=!t.chats)
   if t.chat {
+    self.include_overlay_station(t, chat_subs)
     let mut unresolved : Option[Map[Int64, Bool]] = None
     if !t.chat_all && t.scopes.length() > 0 {
       let umap : Map[Int64, Bool] = Map::new()
