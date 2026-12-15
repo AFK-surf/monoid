@@ -83,6 +83,7 @@ export class WsRecords {
     const db = new DatabaseSync(this.#path, { timeout: 5000 }); // sync: once, as the file is first used
     try {
       db.exec("PRAGMA journal_mode = WAL");
+      db.exec("PRAGMA synchronous = NORMAL");
       db.exec("PRAGMA busy_timeout = 5000");
       const version = Number((db.prepare("PRAGMA user_version").get() as any)?.user_version ?? 0);
       if (version < WS_RECORDS_VERSION) {
@@ -338,7 +339,7 @@ const before = (e: unknown) => peerSyncUnavailable(e, true);
 /// hub keeps them level instead (hub-sync.ts, a hub that serves `records`).
 export function followRecords(records: WsRecords, cloud: Cloud, call: PeerCall, after: (ms: number, f: () => void) => () => void = wall.after, skipWorkspace?: (workspace: string) => boolean, watchHub?: (f: () => void) => () => void): () => void {
   const levelAt = new Map<string, number>();
-  const going = new Set<string>();
+  const going = new Map<string, number>();
   const again = new Set<string>();
   const retries = new Map<string, { wait: number; due: boolean; cancel: () => void }>();
   let stopped = false;
@@ -355,12 +356,13 @@ export function followRecords(records: WsRecords, cloud: Cloud, call: PeerCall, 
       return;
     }
     const retry = retries.get(key);
-    if (going.has(key)) {
-      if (levelAt.get(key) !== at) again.add(key);
+    const sentAt = going.get(key);
+    if (sentAt !== undefined) {
+      if (sentAt !== at) again.add(key);
       return;
     }
     if (levelAt.get(key) === at || (retry !== undefined && !retry.due)) return;
-    going.add(key);
+    going.set(key, at);
     levelRecords(records, call, peer, ws, home).then(
       (synced) => {
         // (what came from the peer moved the rev on: the peer has it, so it is level at that)
@@ -368,6 +370,7 @@ export function followRecords(records: WsRecords, cloud: Cloud, call: PeerCall, 
         retries.delete(key);
       },
       (e) => {
+        again.delete(key);
         if (before(e)) {
           levelAt.set(key, at);
           retries.delete(key);
@@ -402,6 +405,7 @@ export function followRecords(records: WsRecords, cloud: Cloud, call: PeerCall, 
   const unlistenRecords = records.listen(() => look());
   const unlistenHub = watchHub?.(() => {
     levelAt.clear();
+    again.clear();
     look();
   });
   return () => {
