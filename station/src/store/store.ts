@@ -32,7 +32,7 @@ import {
 } from "./rows.ts";
 import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addProgressLastPost, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, addReadBack, renameOwnChats } from "./schema.ts";
 import { collectAttachmentPaths, type UploadTransfer } from "./attachment-paths.ts";
-import { type CloudReplay, type DeleteRoutes, type CloudConversation, type CloudDeleteItem, type CloudEvictPlan, type CloudReceipt, type CloudRow, addCloudArchive, clearRetireOldGens, cloudArchivesForTarget, cloudConversation, cloudDeletePending, cloudDeleteUnverified, cloudDeleteQueueDone, cloudDeleteQueueEnqueueOne, cloudDeleteQueueFail, cloudDeleteQueueList, cloudDeleteQueueSetCandidates, cloudEvictInTx, cloudEvictedSession, cloudEvictedThreads, cloudLastEvictAt, cloudObjectHeld, cloudObjectPut, cloudReceipts, cloudRestoreInTx, enqueueCloudDeletesOnDeleteInTx, markRetireOldGensInTx, putCloudReceipt, retireOldGensNeeded, transcriptReferencedOutside } from "./cloud-archive.ts";
+import { type CloudReplay, type DeleteRoutes, type CloudConversation, type CloudDeleteItem, type CloudEvictPlan, type CloudReceipt, type CloudRow, addCloudArchive, clearRetireOldGens, cloudArchivesForTarget, cloudConversation, cloudDeletePending, cloudDeleteUnverified, cloudDeleteQueueDone, cloudDeleteQueueEnqueueOne, cloudDeleteQueueFail, cloudDeleteQueueList, cloudDeleteQueueSetCandidates, cloudEvictInTx, cloudEvictedSession, cloudEvictedThreads, cloudLastEvictAt, cloudMaxTouchedAt, cloudObjectHeld, cloudObjectPut, cloudReceipts, cloudRestoreInTx, enqueueCloudDeletesOnDeleteInTx, markRetireOldGensInTx, putCloudReceipt, retireOldGensNeeded, transcriptReferencedOutside } from "./cloud-archive.ts";
 import { OWNED_WS_SQL, activeConversationMembers, birthExternalThreadOf, birthThreadsOf, conversationOf, membersOf, reanchorOnDeleteInTx, repairConversations, settleConversationInTx } from "./conversations.ts";
 import { installUsageCompactions, usageCompactionsReady } from "./usage-compactions.ts";
 import { recordSessionCompaction } from "./usage-compact.ts";
@@ -3232,6 +3232,11 @@ export class Store {
   /// `cloudLastEvictAt`.
   cloudLastEvictAt(): number | null {
     return cloudLastEvictAt(this.db);
+  }
+
+  /// The latest conversation `anchor`'s receipts were read (-1: never), store/cloud-archive.ts `cloudMaxTouchedAt`.
+  cloudMaxTouchedAt(anchor: string): number {
+    return cloudMaxTouchedAt(this.db, anchor);
   }
 
   /// A conversation's chat and turns let go for its cloud archive, as `plan` checked it (false: it changed); a round of

@@ -431,7 +431,22 @@ export function* cloudRows(db: DatabaseSync, conv: CloudConversation): Generator
 
 /// What `cloudEvict` acts on, as it was when its archive was checked.
 /// `targets`: those whose receipts hold the conversation as it stands (marked let go to).
-export type CloudEvictPlan = { anchor: string; members: string[]; threads: number[]; maxArchivedAt: number; maxN: Record<string, [number, number]>; targets: string[] };
+/// What a round of upkeep reads as it checks the archive (`CloudArchive` always gives them; a plan without one checks
+/// nothing of it): which of its threads and sessions were let go already and the latest its receipts were read
+/// (`evictedThreads`, `evictedSessions`, `maxTouchedAt`, as Pion's `CloudEvictPlan`), the runtime transcripts going with
+/// it alone (`transcripts`: none taken up by a session of another conversation since), and the receipt it verified
+/// (`receipt`: the same archive still there).
+export type CloudEvictPlan = {
+  anchor: string; members: string[]; threads: number[]; maxArchivedAt: number; maxN: Record<string, [number, number]>; targets: string[];
+  evictedThreads?: number[]; evictedSessions?: string[]; maxTouchedAt?: number;
+  transcripts?: { runtime: string; id: string }[];
+  receipt?: { targetId: string; archiveId: string; manifestSha256: string };
+};
+
+/// The latest a conversation's receipts were read (-1: never), as Pion's `cloud_max_touched_at`.
+export function cloudMaxTouchedAt(db: DatabaseSync, anchor: string): number {
+  return Number(one(db, "SELECT COALESCE(MAX(touched_at), -1) AS t FROM cloud_archives WHERE conversation_key = ?", anchor)?.t ?? -1);
+}
 
 // Keep the evidence for a later retention check until the normal deletion transaction.
 export function cmftBlocksEviction(db: DatabaseSync, anchor: string): boolean {
@@ -451,6 +466,18 @@ export function cloudEvictInTx(db: DatabaseSync, plan: CloudEvictPlan, now: numb
   const same = (a: readonly (string | number)[], b: readonly (string | number)[]) => a.length === b.length && [...a].sort().join("\n") === [...b].sort().join("\n");
   if (!same(conv.members.map((m) => m.key), plan.members) || !same(conv.threads, plan.threads)) return false;
   if (conv.maxArchivedAt !== plan.maxArchivedAt) return false;
+  if (plan.evictedThreads !== undefined && !same(cloudEvictedThreads(db, conv.threads), plan.evictedThreads)) return false;
+  if (plan.evictedSessions !== undefined && !same(conv.members.filter((m) => m.evictedAt !== null).map((m) => m.key), plan.evictedSessions)) return false;
+  if (plan.maxTouchedAt !== undefined && cloudMaxTouchedAt(db, plan.anchor) !== plan.maxTouchedAt) return false;
+  // (a transcript another conversation's session took up since: it stays, and so does this conversation)
+  const members = new Set(plan.members);
+  if (plan.transcripts?.some((t) => transcriptReferencedOutside(db, t.runtime, t.id, members))) return false;
+  if (plan.receipt !== undefined) {
+    // (the receipt it verified, still the same archive and still whole: marked stale since, it holds no longer)
+    const r = plan.receipt;
+    const now = cloudReceipts(db, plan.anchor).find((x) => x.targetId === r.targetId);
+    if (now === undefined || now.archiveId !== r.archiveId || now.manifestSha256 !== r.manifestSha256 || !receiptFresh(now, conv)) return false;
+  }
   for (const t of conv.threads) {
     const a = conv.maxN[String(t)] ?? [0, 0];
     const b = plan.maxN[String(t)] ?? [0, 0];
