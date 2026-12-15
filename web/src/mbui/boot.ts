@@ -14,9 +14,11 @@ interface ChannelProgress {
   loaded: number;
   total?: number;
 }
+const PROGRESS_CHANNEL = "stillfail-boot-progress";
 let waiting = 0;
 let waitStartedAt = 0;
 let terminalFailed = false;
+let progressChannel: BroadcastChannel | null = null;
 const channels: Partial<Record<BootChannel, ChannelProgress>> = {};
 
 const boot = (): HTMLElement | null => document.getElementById("boot");
@@ -34,11 +36,19 @@ function clearSlowNotice(b: HTMLElement): void {
   b.classList?.remove?.("stuck");
 }
 
+function closeProgressChannel(): void {
+  if (progressChannel !== null) {
+    try { progressChannel.close(); } catch {}
+    progressChannel = null;
+  }
+}
+
 function clearWait(): void {
   clearTimeout(waiting);
   waiting = 0;
   waitStartedAt = 0;
   terminalFailed = false;
+  closeProgressChannel();
   delete channels.app;
   delete channels.core;
   removeProgress();
@@ -109,9 +119,26 @@ function offerReload(failed: boolean): void {
 export function bootWaits(): void {
   clearTimeout(waiting);
   terminalFailed = false;
+  closeProgressChannel();
   delete channels.app;
   delete channels.core;
   waitStartedAt = Date.now();
+  try {
+    if (typeof BroadcastChannel === "function") {
+      const bc = new BroadcastChannel(PROGRESS_CHANNEL);
+      bc.onmessage = (event: MessageEvent) => {
+        const data = event.data as { channel?: unknown; build?: unknown; loaded?: unknown; total?: unknown } | null;
+        if (!data || typeof data.loaded !== "number") return;
+        const currentBuild = appVersion();
+        if (typeof data.build === "string" && data.build !== "" && currentBuild !== "" && data.build !== currentBuild) return;
+        const ch: BootChannel = data.channel === "core" ? "core" : "app";
+        bootProgress(data.loaded, typeof data.total === "number" ? data.total : undefined, ch);
+      };
+      progressChannel = bc;
+    }
+  } catch {
+    progressChannel = null;
+  }
   armStallTimer();
 }
 
@@ -196,17 +223,29 @@ function groundOff(): void {
 }
 
 declare const __MBUI_VERSION__: string;
+declare const __MBUI_WASM_HASHES__: Record<string, string> | undefined;
+
+const SHA256_HEX = /^[0-9a-f]{64}$/;
 
 export function appVersion(): string {
   return typeof __MBUI_VERSION__ === "string" ? __MBUI_VERSION__ : "";
 }
 
+export function appWasmHash(name: string): string | null {
+  if (typeof __MBUI_WASM_HASHES__ !== "object" || __MBUI_WASM_HASHES__ === null) return null;
+  const hash = __MBUI_WASM_HASHES__[name];
+  return typeof hash === "string" && SHA256_HEX.test(hash) ? hash : null;
+}
+
 export function appFile(name: string): string {
-  return `/mbui/${name}?b=${__MBUI_VERSION__}`;
+  const hash = appWasmHash(name);
+  return hash !== null ? `/mbui/${name}?b=${__MBUI_VERSION__}&h=${hash}` : `/mbui/${name}?b=${__MBUI_VERSION__}`;
 }
 
 /** Start downloads only after the gate selects the app. The ordinary loads handle any failures. */
 export function preloadApp(doc = document): void {
+  const wasmHash = appWasmHash("stillfail_web.wasm");
+  (globalThis as { __mbWasmHash?: string | undefined }).__mbWasmHash = wasmHash ?? undefined;
   function hint(name: string, as?: "fetch" | "script"): void {
     const link = doc.createElement("link");
     link.rel = as ? "preload" : "modulepreload";

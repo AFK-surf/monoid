@@ -6,6 +6,11 @@
   cleanParams.delete("r");
   const cleanSearch = cleanParams.toString() ? "?" + cleanParams.toString() : "";
   const at = new URL("stillfail_web.mjs" + cleanSearch, here);
+  const wasmParams = new URLSearchParams(cleanParams);
+  if (typeof globalThis.__mbWasmHash === "string" && /^[0-9a-f]{64}$/.test(globalThis.__mbWasmHash) && !wasmParams.has("h")) {
+    wasmParams.set("h", globalThis.__mbWasmHash);
+  }
+  const wasmSearch = wasmParams.toString() ? "?" + wasmParams.toString() : "";
   const beforeRun = typeof globalThis.__mbBeforeRun === "function" ? globalThis.__mbBeforeRun : undefined;
   const delays = [0, 1000, 2500, 5000];
   const waitOnline = () => {
@@ -43,7 +48,7 @@
   };
   const booted = importWithRetry().then((m) =>
     m.bootStillfail({
-      wasmUrl: new URL("stillfail_web.wasm" + at.search, here),
+      wasmUrl: new URL("stillfail_web.wasm" + wasmSearch, here),
       pdfWorkerUrl: new URL("pdf_worker.mjs" + at.search, here),
       pdfWasmUrl: new URL("pdf-worker.wasm" + at.search, here),
       beforeRun,

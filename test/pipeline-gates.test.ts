@@ -960,3 +960,40 @@ test("check-station-pr runs only on pull_request when station_tests_pr=true and 
   assert.equal(evalJob("check-station-pr", {}, { event: "workflow_dispatch", outputs: { station_tests_pr: "true" } }), false, "workflow_dispatch skips check-station-pr");
   assert.equal(evalJob("check-station-pr", { "natives-build-linux": "cancelled" }, { ...pr, outputs: { station_tests_pr: "true" } }), false, "cancelled natives skips check-station-pr");
 });
+
+test("deltas-web runs on main when web_beta=true and mbui-web succeeded, and never blocks done or static", () => {
+  const block = jobBlock(pipeline, "deltas-web");
+  assert.deepEqual(needsOf(block), ["plan", "mbui-web"]);
+  assert.match(block, /^    continue-on-error: true$/m);
+  assert.match(block, /^    timeout-minutes: 5$/m);
+  assert.ok(!needsOf(jobBlock(pipeline, "done")).includes("deltas-web"), "done must never wait for deltas-web");
+  assert.ok(!needsOf(jobBlock(pipeline, "static")).includes("deltas-web"), "static must never wait for deltas-web");
+  assert.equal(evalJob("deltas-web", {}, { outputs: { web_beta: "true" } }), true);
+  assert.equal(evalJob("deltas-web", {}, { outputs: { web_beta: "false" } }), false);
+  assert.equal(evalJob("deltas-web", { "mbui-web": "skipped" }, { outputs: { web_beta: "true" } }), false);
+  assert.equal(evalJob("deltas-web", {}, { ...pr, outputs: { web_beta: "true" } }), false);
+  assert.equal(evalJob("deltas-web", {}, { ...queue, outputs: { web_beta: "true" } }), false);
+
+  // Verify every transitive shared/*.ts imported by scripts/web-deltas.ts is listed in sparse-checkout of pipeline.yml & stable.yml
+  const visited = new Set<string>();
+  const sharedImports = new Set<string>();
+  const walk = (relPath: string) => {
+    if (visited.has(relPath)) return;
+    visited.add(relPath);
+    const src = readFileSync(new URL(`../${relPath}`, import.meta.url), "utf8");
+    const baseDir = relPath.split("/").slice(0, -1).join("/");
+    for (const m of src.matchAll(/from\s+["'](\.[^"']+\.ts)["']/g)) {
+      const resolved = new URL(m[1]!, `file:///${baseDir}/`).pathname.slice(1);
+      if (resolved.startsWith("shared/")) sharedImports.add(resolved);
+      if (resolved.startsWith("scripts/") || resolved.startsWith("shared/")) walk(resolved);
+    }
+  };
+  walk("scripts/web-deltas.ts");
+  assert.ok(sharedImports.size >= 3, `expected transitive shared imports, got ${[...sharedImports].join(", ")}`);
+  const stable = readFileSync(new URL("../.github/workflows/stable.yml", import.meta.url), "utf8");
+  for (const [label, jobText] of [["pipeline.yml", block], ["stable.yml", jobBlock(stable, "deltas-web")]] as const) {
+    for (const sharedPath of sharedImports) {
+      assert.ok(jobText.includes(`/${sharedPath}`), `${label} deltas-web sparse-checkout missing /${sharedPath}`);
+    }
+  }
+});

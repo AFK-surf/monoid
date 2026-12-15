@@ -457,15 +457,22 @@ test("the deltas, raw installers and kept station archives are served by their n
     ["node/node-v24.22.1-win-x64.zip", "application/zip"],
     ["node/node-v24.22.1-win-arm64.zip", "application/zip"],
     [`station/archive/beta/8164-${sha}-darwin-arm64.from-8163-${sha.slice(0, 16)}.delta`, "application/octet-stream"],
+    [`web-deltas/stillfail_web-${sha.slice(0, 16)}-to-${"fedcba9876543210"}.delta`, "application/octet-stream"],
+    [`web-deltas/core-${sha.slice(0, 16)}-to-${"fedcba9876543210"}.delta`, "application/octet-stream"],
   ];
   for (const [file, type] of served) {
     assert.equal(releaseType(file), type, file);
     assert.ok(VERSIONED.test(file), `${file}: cached for good`);
   }
-  // still.fail's stations' files: another cloud's (monoid's) reads them from still.fail's, its apps' never
+  // still.fail's stations' files and web WASM deltas: another cloud's (monoid's) reads them from still.fail's, its apps' never
   assert.ok(sharedRelease(`station/archive/beta/8164-${sha}-linux-x64.tar.gz`));
+  assert.ok(sharedRelease(`web-deltas/stillfail_web-${sha.slice(0, 16)}-to-fedcba9876543210.delta`));
+  assert.ok(sharedRelease(`web-deltas/core-${sha.slice(0, 16)}-to-fedcba9876543210.delta`));
   assert.ok(!sharedRelease("desktop/monoid-beta-0.1.8147-x64-win.exe.raw.zst"));
   for (const file of [
+    "web-deltas/bases.json",
+    "web-deltas/bases/core-0123456789abcdef.wasm.zst",
+    "web-deltas/other-0123456789abcdef-to-fedcba9876543210.delta",
     "desktop/stillfail-beta-0.1.8147-arm64-mac.zip.from-x.delta",
     "desktop/stillfail-beta-0.1.8147-arm64-mac.zip.raw.zst",
     "android/stillfail-beta-8147.apk.from-8146.delta.sig",

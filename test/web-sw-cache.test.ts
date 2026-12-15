@@ -159,18 +159,24 @@ test("sw.js caches immutable assets cache-first, evicts old ?b= on stillfailBuil
   assert.equal(bucket.has("https://app.example/mbui/stillfail_web.wasm?b=v1"), true);
   assert.equal(bucket.has("https://app.example/mbui/stillfail_web.wasm?b=v2"), true);
 
-  // After v2 boots cleanly and posts `{ stillfailBuild: "v2" }`, v1 is evicted and v2 stays
+  // After v2 boots cleanly and posts `{ stillfailBuild: "v2" }`, WASM retains 2 newest versions (v1 + v2);
+  // a 3rd version (v3) then evicts v1 while keeping v2 + v3. Non-WASM /mbui/ assets still keep only activeBuild.
   await sw.dispatchMessage({ stillfailBuild: "v2" });
-  assert.equal(bucket.has("https://app.example/mbui/stillfail_web.wasm?b=v1"), false, "old ?b=v1 must be evicted on stillfailBuild");
+  assert.equal(bucket.has("https://app.example/mbui/stillfail_web.wasm?b=v1"), true, "prior WASM retained as delta baseline");
   assert.equal(bucket.has("https://app.example/mbui/stillfail_web.wasm?b=v2"), true);
+  await sw.dispatchFetch(new Request("https://app.example/mbui/stillfail_web.wasm?b=v3"));
+  await sw.dispatchMessage({ stillfailBuild: "v3" });
+  assert.equal(bucket.has("https://app.example/mbui/stillfail_web.wasm?b=v1"), false, "oldest 3rd WASM version must be evicted");
+  assert.equal(bucket.has("https://app.example/mbui/stillfail_web.wasm?b=v2"), true);
+  assert.equal(bucket.has("https://app.example/mbui/stillfail_web.wasm?b=v3"), true);
 
   // Hashed Vite asset is cached, served cache-first, and retains 2 newest hashes per (prefix, ext)
   const worker1 = await sw.dispatchFetch(new Request("https://app.example/assets/worker-abcd1234.js"));
   assert.equal(await worker1.response!.text(), "js:/assets/worker-abcd1234.js");
-  assert.equal(networkCalls, 3);
+  assert.equal(networkCalls, 4);
   const worker1Hit = await sw.dispatchFetch(new Request("https://app.example/assets/worker-abcd1234.js"));
   assert.equal(await worker1Hit.response!.text(), "js:/assets/worker-abcd1234.js");
-  assert.equal(networkCalls, 3);
+  assert.equal(networkCalls, 4);
 
   await sw.dispatchFetch(new Request("https://app.example/assets/worker-11111111.js"));
   await sw.dispatchFetch(new Request("https://app.example/assets/index-11111111.js"));
@@ -236,11 +242,11 @@ test("sw.js &r= retry bypasses bad cache, repairs canonical key, and enforces st
   await sw.dispatchMessage({ stillfailBuild: "v2" });
   assert.equal(bucket.has("https://app.example/mbui/core.wasm?b=v1"), true, "keep v1 when v2 is not yet cached");
 
-  // Unchanged core.wasm?b=v2 with same ETag IS cached, and then stillfailBuild: "v2" evicts v1
+  // Unchanged core.wasm?b=v2 with same ETag IS cached; WASM retains 2 versions (v1 + v2), non-WASM evicts older build
   await sw.dispatchFetch(new Request("https://app.example/mbui/core.wasm?b=v2"));
   assert.equal(bucket.has("https://app.example/mbui/core.wasm?b=v2"), true);
   await sw.dispatchMessage({ stillfailBuild: "v2" });
-  assert.equal(bucket.has("https://app.example/mbui/core.wasm?b=v1"), false);
+  assert.equal(bucket.has("https://app.example/mbui/core.wasm?b=v1"), true);
   assert.equal(bucket.has("https://app.example/mbui/core.wasm?b=v2"), true);
 
   // Strict persistence gates: redirected, no-store, and wrong MIME must NOT be cached

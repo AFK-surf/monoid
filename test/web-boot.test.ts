@@ -800,3 +800,185 @@ test("createRetryableLoader shares concurrent loads, clears cache on terminal fa
   assert.equal(await loader(), "iroh-ready");
   assert.equal(calls, 3);
 });
+
+test("WASM SHA-256 hashes flow from appFile/preloadApp into app.js wasmUrl and core.ts warmUrls", async (t) => {
+  const appHash = "a".repeat(64);
+  const coreHash = "b".repeat(64);
+  const globals = globalThis as Record<string, unknown>;
+  const prevVer = globals.__MBUI_VERSION__;
+  const prevHashes = globals.__MBUI_WASM_HASHES__;
+  const prevWasmHash = globals.__mbWasmHash;
+  t.after(() => {
+    if (prevVer === undefined) delete globals.__MBUI_VERSION__;
+    else globals.__MBUI_VERSION__ = prevVer;
+    if (prevHashes === undefined) delete globals.__MBUI_WASM_HASHES__;
+    else globals.__MBUI_WASM_HASHES__ = prevHashes;
+    if (prevWasmHash === undefined) delete globals.__mbWasmHash;
+    else globals.__mbWasmHash = prevWasmHash;
+  });
+  globals.__MBUI_VERSION__ = "ver42";
+  globals.__MBUI_WASM_HASHES__ = { "stillfail_web.wasm": appHash, "core.wasm": coreHash };
+
+  const { appFile, appWasmHash, preloadApp } = await import("../web/src/mbui/boot.ts");
+  assert.equal(appWasmHash("stillfail_web.wasm"), appHash);
+  assert.equal(appWasmHash("core.wasm"), coreHash);
+  assert.equal(appWasmHash("app.js"), null);
+  assert.equal(appFile("stillfail_web.wasm"), `/mbui/stillfail_web.wasm?b=ver42&h=${appHash}`);
+  assert.equal(appFile("core.wasm"), `/mbui/core.wasm?b=ver42&h=${coreHash}`);
+  assert.equal(appFile("app.js"), "/mbui/app.js?b=ver42");
+
+  const links: { href?: string }[] = [];
+  const doc = {
+    createElement(tag: string) { return { tag }; },
+    head: { appendChild(link: { href?: string }) { links.push(link); } },
+  };
+  preloadApp(doc as unknown as Document);
+  assert.equal(globals.__mbWasmHash, appHash);
+  assert.equal(links[0]?.href, `/mbui/stillfail_web.wasm?b=ver42&h=${appHash}`);
+
+  // app.js reads __mbWasmHash and appends `&h=` to wasmUrl alone (matching preload), leaving mjs/pdf_worker untouched
+  const dir = mkdtempSync(join(tmpdir(), "sf-web-boot-hash-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(
+    join(dir, "stillfail_web.mjs"),
+    `export async function bootStillfail(opts) { globalThis.__capturedHashOpts = opts; return "ok"; }\n`,
+  );
+  const prevBoot = globals.__mbappBoot;
+  const prevDoc = globals.document;
+  const prevCaptured = globals.__capturedHashOpts;
+  t.after(() => {
+    if (prevBoot === undefined) delete globals.__mbappBoot;
+    else globals.__mbappBoot = prevBoot;
+    if (prevDoc === undefined) delete globals.document;
+    else globals.document = prevDoc;
+    if (prevCaptured === undefined) delete globals.__capturedHashOpts;
+    else globals.__capturedHashOpts = prevCaptured;
+  });
+  let received: Promise<unknown> | null = null;
+  globals.__mbappBoot = (p: Promise<unknown>) => { received = p; };
+  globals.document = { currentScript: { src: pathToFileURL(join(dir, "app.js")).href + "?b=ver42&r=1" } };
+  vm.runInThisContext(APP_JS, {
+    filename: "pion/app/web/app.js",
+    importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER,
+  });
+  assert.equal(await received!, "ok");
+  const opts = globals.__capturedHashOpts as { wasmUrl: URL; pdfWorkerUrl: URL };
+  assert.ok(opts.wasmUrl.href.endsWith(`/stillfail_web.wasm?b=ver42&h=${appHash}`), opts.wasmUrl.href);
+  assert.ok(opts.pdfWorkerUrl.href.endsWith("/pdf_worker.mjs?b=ver42"), opts.pdfWorkerUrl.href);
+
+  // core.ts posts warmUrls alongside stillfailBuild to seed first-visit Cache Storage
+  assert.match(CORE_TS, /warmUrls:\s*\[appFile\("stillfail_web\.wasm"\),\s*appFile\("core\.wasm"\)\]/);
+
+  // First-visit SW registration when controller and reg.active are initially null waits for serviceWorker.ready
+  const swStart = CORE_TS.indexOf("void navigator.serviceWorker?.register");
+  const swEnd = CORE_TS.indexOf("for (const name of", swStart);
+  assert.ok(swStart > 0 && swEnd > swStart);
+  const posted: unknown[] = [];
+  const ready = Promise.withResolvers<{ active: { postMessage: (m: unknown) => void } }>();
+  vm.runInNewContext(stripTypeScriptTypes(CORE_TS.slice(swStart, swEnd)), {
+    appVersion: () => "ver42",
+    appFile: (n: string) => `/mbui/${n}?b=ver42`,
+    navigator: {
+      serviceWorker: {
+        controller: null,
+        register: async () => ({ active: null }),
+        ready: ready.promise,
+      },
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(posted.length, 0, "must wait for serviceWorker.ready when controller and reg.active are null");
+  ready.resolve({ active: { postMessage: (m: unknown) => { posted.push(m); } } });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(JSON.parse(JSON.stringify(posted)), [{
+    stillfailBuild: "ver42",
+    warmUrls: ["/mbui/stillfail_web.wasm?b=ver42", "/mbui/core.wasm?b=ver42"],
+  }]);
+});
+
+test("fetchWithProgress extends header stall timer on stillfail-boot-progress broadcasts and aborts when stalled", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { fetchWithProgress } = await import("../web/src/mbui/boot-fetch.ts");
+  const prevBc = (globalThis as Record<string, unknown>).BroadcastChannel;
+  const listeners = new Set<(event: { data: unknown }) => void>();
+  class FakeBroadcastChannel {
+    onmessage: ((event: { data: unknown }) => void) | null = null;
+    constructor(_name: string) {
+      listeners.add((e) => this.onmessage?.(e));
+    }
+    postMessage(data: unknown) {
+      for (const fn of listeners) fn({ data });
+    }
+    close() {
+      this.onmessage = null;
+    }
+  }
+  (globalThis as Record<string, unknown>).BroadcastChannel = FakeBroadcastChannel;
+  t.after(() => {
+    if (prevBc === undefined) delete (globalThis as Record<string, unknown>).BroadcastChannel;
+    else (globalThis as Record<string, unknown>).BroadcastChannel = prevBc;
+  });
+
+  // Keep headers pending for 35s (> 20s stallMs) while SW broadcasts matching URL delta progress every 10s
+  const appUrl = "https://local.invalid/mbui/stillfail_web.wasm?b=v2";
+  const coreUrl = "https://local.invalid/mbui/core.wasm?b=v2";
+  let resolveFetch!: (res: Response) => void;
+  let aborted = false;
+  const run = fetchWithProgress("/mbui/stillfail_web.wasm?b=v2", {
+    stallMs: 20_000,
+    fetch: (_url, init) => new Promise<Response>((resolve, reject) => {
+      resolveFetch = resolve;
+      init?.signal?.addEventListener("abort", () => {
+        aborted = true;
+        reject(init.signal?.reason ?? new Error("aborted"));
+      });
+    }),
+  });
+  const sender = new FakeBroadcastChannel("stillfail-boot-progress");
+  t.mock.timers.tick(10_000);
+  sender.postMessage({ channel: "app", url: appUrl, build: "v2", loaded: 500_000, total: 1_800_000 });
+  t.mock.timers.tick(10_000);
+  sender.postMessage({ channel: "app", url: appUrl, build: "v2", loaded: 1_000_000, total: 1_800_000 });
+  t.mock.timers.tick(10_000);
+  sender.postMessage({ channel: "app", url: appUrl, build: "v2", loaded: 1_500_000, total: 1_800_000 });
+  t.mock.timers.tick(5_000);
+  assert.equal(aborted, false, "active matching-URL delta progress broadcasts must prevent 20s header timeout");
+  resolveFetch(new Response(Uint8Array.of(1, 2, 3), { status: 200 }));
+  const ok = await run;
+  assert.equal(ok.status, 200);
+
+  // Unrelated URL broadcasts (stillfail_web.wasm) must NOT extend a stalled core.wasm header timeout
+  let coreAborted = false;
+  const coreStalled = fetchWithProgress("/mbui/core.wasm?b=v2", {
+    stallMs: 20_000,
+    fetch: (_url, init) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        coreAborted = true;
+        reject(init.signal?.reason ?? new Error("aborted"));
+      });
+    }),
+  });
+  t.mock.timers.tick(10_000);
+  sender.postMessage({ channel: "app", url: appUrl, build: "v2", loaded: 2_000_000, total: 3_000_000 });
+  t.mock.timers.tick(10_000);
+  await assert.rejects(coreStalled, /stalled after 20000ms/);
+  assert.equal(coreAborted, true, "unrelated URL broadcast must not keep core.wasm alive");
+
+  // Retry URL (&r=1) never subscribes to SW delta progress broadcasts even for the same URL
+  let retryAborted = false;
+  const retryStalled = fetchWithProgress("/mbui/core.wasm?b=v2&r=1", {
+    stallMs: 20_000,
+    fetch: (_url, init) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        retryAborted = true;
+        reject(init.signal?.reason ?? new Error("aborted"));
+      });
+    }),
+  });
+  t.mock.timers.tick(10_000);
+  sender.postMessage({ channel: "core", url: `${coreUrl}&r=1`, build: "v2", loaded: 500_000, total: 1_000_000 });
+  sender.postMessage({ channel: "core", url: coreUrl, build: "v2", loaded: 600_000, total: 1_000_000 });
+  t.mock.timers.tick(10_000);
+  await assert.rejects(retryStalled, /stalled after 20000ms/);
+  assert.equal(retryAborted, true, "retry request must not extend timeout via SW broadcasts");
+});

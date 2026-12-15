@@ -23,6 +23,7 @@
 import { tr, type Lang } from "./i18n.ts";
 import { PRODUCTS } from "../../client/i18n/brand.ts";
 import { TUI_ARCHIVE, TUI_FEED } from "./install-tui.ts";
+import { WEB_DELTA } from "./release-names.ts";
 export { tuiInstallScript } from "./install-tui.ts";
 
 /**
@@ -187,6 +188,7 @@ export const L4ES_IMAGE_MANIFEST = "l4es/monoid-station.json";
 export function sharedRelease(file: string): boolean {
   if (TUI_FEED.test(file) || TUI_ARCHIVE.test(file)) return true;
   if (L4ES_IMAGE.test(file) || file === L4ES_IMAGE_MANIFEST) return true;
+  if (WEB_DELTA.test(file)) return true;
   return RELEASE_FILE.test(file) || BETA_RELEASE_FILE.test(file) || STATION_ARCHIVE.test(file) || STATION_INCLUDED.test(file) || NODE_FILE.test(file) || /^(station(-beta)?|rescue)\.json$|^(fonts|natives|relay|rescue)\//.test(file);
 }
 
@@ -196,6 +198,7 @@ export function releaseType(file: string): string | null {
   if (TUI_ARCHIVE.test(file)) return "application/gzip";
   if (L4ES_IMAGE.test(file)) return "application/zstd";
   if (file === L4ES_IMAGE_MANIFEST) return "application/json";
+  if (WEB_DELTA.test(file)) return "application/octet-stream";
   const archive = file.endsWith(".zip") ? "application/zip" : file.endsWith(".tar.xz") ? "application/x-xz" : "application/gzip";
   if (RELEASE_FILE.test(file) || BETA_RELEASE_FILE.test(file)) return archive;
   if (STATION_ARCHIVE.test(file)) return file.endsWith(".delta") ? "application/octet-stream" : archive;

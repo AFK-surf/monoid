@@ -65,7 +65,29 @@ async function fetchAndInstantiateWasm(url, imports, { fetchImpl = globalThis.fe
     };
     try {
       arm();
-      const r = await fetchImpl(target, { signal: controller.signal });
+      let progressBc = null;
+      try {
+        const targetUrl = new URL(target, globalThis.location?.href ?? "https://local.invalid");
+        if (!targetUrl.searchParams.has("r") && typeof BroadcastChannel === "function") {
+          let lastSwLoaded = 0;
+          progressBc = new BroadcastChannel("stillfail-boot-progress");
+          progressBc.onmessage = (event) => {
+            const data = event?.data;
+            if (data && data.url === targetUrl.href && typeof data.loaded === "number" && data.loaded > lastSwLoaded) {
+              lastSwLoaded = data.loaded;
+              arm();
+            }
+          };
+        }
+      } catch {
+        progressBc = null;
+      }
+      let r;
+      try {
+        r = await fetchImpl(target, { signal: controller.signal });
+      } finally {
+        try { progressBc?.close(); } catch {}
+      }
       if (!r.ok) {
         disarm();
         void r.body?.cancel();
