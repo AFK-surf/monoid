@@ -243,3 +243,62 @@ test "settle_outbox: a refusal held in memory alone keeps its send from any entr
   assert_eq(echo_arrived(t), "out-1@7")
   assert_eq(t.arrived_send_keys, ["ts-idem-1"])
 }
+
+fn echo_quote(text : String, comment : String, ts : String, file : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("author", base_codec::json_str("Ana")),
+    ("text", base_codec::json_str(text)),
+    ("comment", base_codec::json_str(comment)),
+    ("ts", base_codec::json_str(ts)),
+    ("file", base_codec::json_str(file)),
+  ])
+}
+
+test "settle_outbox: a send of quotes alone is keyed by what it quotes, never as words of none" {
+  let q1 = echo_quote("first said", "", "1700.1", "")
+  let q2 = echo_quote("second said", "", "1700.2", "")
+  let one = echo_item("ck-q1", "", 2, extra=[("quotes", base_codec::json_arr([q1]))])
+  let key1 = files_named_key(one, "")
+  assert(key1.starts_with("q:"))
+  assert(key1 != "t:")
+  // (another quote, or its station's entry of another quote alone, is never it)
+  let two = echo_item("ck-q2", "", 2, extra=[("quotes", base_codec::json_arr([q2]))])
+  assert(files_named_key(two, "") != key1)
+  let s = settle_outbox([one], echo_mine([("t:", [3]), (files_named_key(two, ""), [4]), (key1, [5])]), Map::new(), 5)
+  assert_eq(echo_arrived(s), "ck-q1@5")
+  // (what was said of it counts: a quote with a comment is not the same quote without)
+  let said = echo_item("ck-c", "", 2, extra=[("quotes", base_codec::json_arr([echo_quote("first said", "  look at this \n", "1700.1", "")]))])
+  assert(files_named_key(said, "") != key1)
+  assert_eq(files_named_key(said, ""), files_named_key(echo_item("x", "", 0, extra=[("quotes", base_codec::json_arr([echo_quote(" first said ", "look at this", "1700.1", "")]))]), ""))
+  // (two quotes and none: their order and both of them)
+  let both = echo_item("ck-b", "", 2, extra=[("quotes", base_codec::json_arr([q1, q2]))])
+  assert(files_named_key(both, "") != key1)
+  assert(files_named_key(both, "") != files_named_key(echo_item("ck-r", "", 2, extra=[("quotes", base_codec::json_arr([q2, q1]))]), ""))
+}
+
+test "settle_outbox: words quoting something are not the same words alone, nor quoting another" {
+  let q1 = echo_quote("first said", "", "1700.1", "")
+  let q2 = echo_quote("second said", "", "1700.2", "pic.png")
+  let quoting = echo_item("ck-w", "hi", 2, extra=[("quotes", base_codec::json_arr([q1]))])
+  let k = files_named_key(quoting, "hi")
+  assert(k.starts_with("t:hi\u{1e}"))
+  assert(k != files_named_key(echo_item("ck-p", "hi", 2), "hi"))
+  assert(k != files_named_key(echo_item("ck-o", "hi", 2, extra=[("quotes", base_codec::json_arr([q2]))]), "hi"))
+  let s = settle_outbox([quoting], echo_mine([("t:hi", [3]), (k, [4])]), Map::new(), 4)
+  assert_eq(echo_arrived(s), "ck-w@4")
+  // (a quote whose words are none is dropped by its station: the plain words' key, as before)
+  let blank = echo_item("ck-z", "hi", 2, extra=[("quotes", base_codec::json_arr([echo_quote("   ", "c", "1700.1", "")]))])
+  assert_eq(files_named_key(blank, "hi"), "t:hi")
+  // (a ts its station does not keep is not part of it)
+  let bad_ts = echo_item("ck-t", "hi", 2, extra=[("quotes", base_codec::json_arr([echo_quote("first said", "", "abc", "")]))])
+  let no_ts = echo_item("ck-n", "hi", 2, extra=[("quotes", base_codec::json_arr([echo_quote("first said", "", "", "")]))])
+  assert_eq(files_named_key(bad_ts, "hi"), files_named_key(no_ts, "hi"))
+}
+
+test "settle_outbox: files with quotes and words stay keyed by their names alone" {
+  let with_file = echo_item("ck-f", "words", 2, extra=[
+    ("attachments", base_codec::json_arr([base_codec::json_obj([("path", base_codec::json_str("/up/u1/shot.png"))])])),
+    ("quotes", base_codec::json_arr([echo_quote("first said", "", "1700.1", "")])),
+  ])
+  assert_eq(files_named_key(with_file, "words"), "f:shot.png")
+}

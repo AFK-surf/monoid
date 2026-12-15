@@ -273,6 +273,10 @@ fn comma_quote_tile_node(parent : view::View, tips : TipLayer, author : () -> St
     .radius(.Is(comma_float_corner), loc="src/controls/quote_card_node.pion@ui")
     .ground(.By(fn() { theme().p.raised }), loc="src/controls/quote_card_node.pion@ui")
     .edge(.By(fn() { (0.5, theme().p.line) }), loc="src/controls/quote_card_node.pion@ui")
+    // (all of it the pointer's, where it leads nowhere too (its words, what is said about it): a pointer on it is on its
+    // message, never on what is behind it, the arrow kept)
+    .points(.Is(true))
+    .as_ground()
     |> ignore
     // (its words none of what is picked: what holds the list lends its picker to every words in pieces in it)
     card.lends(view::runs_picker, fn(_) { .Is((0, 0)) }) |> ignore

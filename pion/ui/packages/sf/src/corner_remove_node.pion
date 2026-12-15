@@ -98,3 +98,38 @@ fn corner_remove_look() -> (Int64, (Double, Int64), Int64) {
     (p.text, (0.0, 0L), p.canvas)
   }
 }
+
+///|
+/// What is left of a ✕ hung on a card's top right corner as the card leaves where it was taken off (a card sent from
+/// a composer, its ✕ none of what it becomes): drawn as with_corner_remove_node draws it for a card `corner` round,
+/// over `parent`'s top right corner moved by `shift()`, as opaque as `alpha()`, none of it laid out with `parent` nor
+/// taking a press.
+pub fn corner_remove_ghost_node(parent : view::View, corner : Double, alpha : () -> Double, shift : () -> (Double, Double), loc~ : String = "") -> Unit {
+  let reach = corner_remove_reach(corner)
+  parent.box(made_for=loc, fn(layer) {
+    layer
+    .over(.Is(true), loc="src/controls/corner_remove_node.pion@ui")
+    .points(.Is(false))
+    .lines_up(.Is(Some(view::Along::End)), loc="src/controls/corner_remove_node.pion@ui")
+    |> ignore
+    layer.box(fn(x) {
+      x
+      .width(.Is(Some(corner_remove_side)), loc="src/controls/corner_remove_node.pion@ui")
+      .height(.Is(Some(corner_remove_side)), loc="src/controls/corner_remove_node.pion@ui")
+      .radius(.Is(corner_remove_side / 2.0), loc="src/controls/corner_remove_node.pion@ui")
+      .lines_up(.Is(Some(.Middle)), loc="src/controls/corner_remove_node.pion@ui")
+      .lies_along(.Is(.Middle), loc="src/controls/corner_remove_node.pion@ui")
+      .ground(.By(fn() { corner_remove_look().0 }), loc="src/controls/corner_remove_node.pion@ui")
+      .edge(.By(fn() { corner_remove_look().1 }), loc="src/controls/corner_remove_node.pion@ui")
+      .alpha(.By(alpha), loc="src/controls/corner_remove_node.pion@ui")
+      .offset(.By(fn() {
+        let (dx, dy) = shift()
+        (reach + dx, -reach + dy)
+      }), loc="src/controls/corner_remove_node.pion@ui")
+      |> ignore
+      icon_node(x, "close", card_close_icon, .By(fn() { corner_remove_look().2 }), loc="src/controls/corner_remove_node.pion@ui") |> ignore
+    }, loc="src/controls/corner_remove_node.pion@ui")
+    |> ignore
+  }, loc="src/controls/corner_remove_node.pion@ui")
+  |> ignore
+}

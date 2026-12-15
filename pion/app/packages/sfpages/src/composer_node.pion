@@ -2648,6 +2648,17 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
                 }
               }
               comment_rows_live.set(live_key, live + 1)
+              // (where its words stand, for what is said of this quote alone to set out from as it is sent: its field's
+              // own, let go of with its row)
+              let field_key = composer_node_key(row, w.key) + "\u{1}" + id
+              composer_comment_fields.set(field_key, f)
+              row.owns(fn() {
+                match collections::ordered_map_get_mapkey(composer_comment_fields, field_key) {
+                  Some(kept) if physical_equal(kept, f) => composer_comment_fields.remove(field_key)
+                  _ => ()
+                }
+              })
+              |> ignore
               row.owns(fn() {
                 match collections::ordered_map_get_mapkey(comment_rows_live, live_key) {
                   Some(n) if n > 1 => comment_rows_live.set(live_key, n - 1)
@@ -2700,8 +2711,11 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
                   sfbase::writing_unquote(src, w, id)
                 }, fn() { sf::t("web-main.quote.remove") }, pictured=fn() { quote_picture_now(src, w, r.station, v()) is Some(_) }, picture=fn(b) {
                   // (its picture flies on its own as it is sent, from its square to its place in the message's card: none of
-                  // it in the card flown from here, View::flies_apart)
-                  b.flies_apart(loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+                  // it in the card flown from here, View::flies_apart; in Comma's look the card flies whole, its picture in
+                  // it, from where the card stood: composer_sent_from_node)
+                  if !sf::comma_look_now() {
+                    b.flies_apart(loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+                  }
                   // (a message's video on the station: its still, as a message's file shows it: video_still_node)
                   let still = quote_still_node(b, src, r.station, v)
                   let tile = waiting_tile_of(b, fn() {
@@ -2714,8 +2728,14 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
                   // (its square, for what is sent to fly from: composer_sent_parts)
                   composer_sent_parts_kept(composer_node_key(tile, w.key) + "\u{1}" + id + "\u{1}picture", tile)
                 }, corner=inner, whole=fn(h) {
-                  let made = signals::untracked(fn() { draft_sent_into(w.key) })
-                  h.shared(.By(fn() { composer_quote_shared(w.key, card_key, made) }), sent_part_flight, container=true, loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+                  if sf::comma_look_now() {
+                    // (Comma's look: where the card stands, for the message's card to fly from on the J the rest of
+                    // the send goes, its picture in it: composer_sent_from_node, message_quotes_node)
+                    composer_sent_parts_kept(composer_node_key(h, w.key) + "\u{1}" + id + "\u{1}quote", h)
+                  } else {
+                    let made = signals::untracked(fn() { draft_sent_into(w.key) })
+                    h.shared(.By(fn() { composer_quote_shared(w.key, card_key, made) }), sent_part_flight, container=true, loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+                  }
                 }, loc="src/sfpages/composer_node.pion@stillfail")
                 |> ignore
               })
@@ -3409,14 +3429,32 @@ pub fn composer_sent_from_node(src : sfbase::Source, w : sfbase::Writing, box_ke
   if ui::reduced_motion() {
     Option::None
   } else {
-    // (its words from where they stand in the field)
-    let words = collections::opt_map(w.field.words_at(), fn(at) { at.0 })
-    // (the room of the field they are seen within: what of them is scrolled out of it not seen as they set out)
-    let words_room = collections::opt_map(w.field.words_at(), fn(at) { at.1 })
-    // (each quote's card by the id it is shared by once this is sent, this draft's next send with quotes: the message's
-    // made with it flies from it as one box, View::shared)
+    let comma = sf::comma_look_now()
     let held_quotes = signals::untracked(fn() { w.quotes.get() })
-    let quote_ids = if held_quotes.is_empty() {
+    // (its words from where they stand in the field, and the room of the field they are seen within: what of them is
+    // scrolled out of it not seen as they set out. In Comma's look, what is said of its one quote and nothing more is
+    // its message's words (comma_lifted_message): from where they stand in that quote's field, else the composer's)
+    let lifted_field = if comma && held_quotes.length() == 1 && sent_words(w).trim() == "" {
+      match collections::ordered_map_get_mapkey(composer_comment_fields, box_key + "\u{1}" + settings::text(Some(held_quotes[0]), "id")) {
+        Some(f) if f.text().trim() != "" => Some(f)
+        _ => Option::None
+      }
+    } else {
+      Option::None
+    }
+    let at = match lifted_field {
+      Some(f) =>
+      match f.words_at() {
+        Some(at) => Some(at)
+        Option::None => w.field.words_at()
+      }
+      Option::None => w.field.words_at()
+    }
+    let words = collections::opt_map(at, fn(at) { at.0 })
+    let words_room = collections::opt_map(at, fn(at) { at.1 })
+    // (each quote's card by the id it is shared by once this is sent, this draft's next send with quotes: the message's
+    // made with it flies from it as one box, View::shared; in Comma's look by where it stands, among its parts)
+    let quote_ids = if held_quotes.is_empty() || comma {
       []
     } else {
       let sent = signals::untracked(fn() { draft_sent_into(w.key) }) + 1
@@ -3426,7 +3464,8 @@ pub fn composer_sent_from_node(src : sfbase::Source, w : sfbase::Writing, box_ke
     // (each of its files from its tile there, as the old composer's: its picture's or its card's, by what its row keys
     // it by (flying_key); each quote's own picture from its square in its card)
     let parts : Array[(String, (Double, Double, Double, Double))] = []
-    let going = collections::arr_map(signals::untracked(fn() { going_files(w) }), fn(f) { settings::text(Some(f), "id") })
+    let going_now = signals::untracked(fn() { going_files(w) })
+    let going = collections::arr_map(going_now, fn(f) { settings::text(Some(f), "id") })
     for f in signals::untracked(fn() { w.files.get() }) {
       let v = Some(f)
       let id = settings::text(v, "id")
@@ -3437,9 +3476,35 @@ pub fn composer_sent_from_node(src : sfbase::Source, w : sfbase::Writing, box_ke
         _ => ()
       }
     }
-    let held = signals::untracked(fn() { w.quotes.get() })
+    // (Comma's look: each file still going up that is no picture nor film from its card, as its row keys it among
+    // those going up (comma_file_pills_node: "up:", its place among them as sfbase's going_up counts them, its name), so
+    // its pill flies from there and the row waits for it to set out as for the rest)
+    if comma {
+      let mut up_i = 0
+      for f in going_now {
+        let v = Some(f)
+        let name = settings::text(v, "name")
+        if (match sfbase::preview_kind(name).0 { Option::Some(.KImage) | Option::Some(.KVideo) => true, _ => false }) {
+          continue
+        }
+        match composer_sent_part_at(box_key + "\u{1}" + settings::text(v, "id"), keep_bottom=true) {
+          Some(at) => parts.push(("up:" + up_i.to_string() + "\u{1}" + name, at))
+          Option::None => ()
+        }
+        up_i = up_i + 1
+      }
+    }
+    let held = held_quotes
     for i, _ in signals::untracked(fn() { sent_quotes(w) }) {
       let q = Some(held[i])
+      if comma {
+        // (the card whole, its picture in it: sent_quote_part, message_quotes_node)
+        match composer_sent_part_at(box_key + "\u{1}" + settings::text(q, "id") + "\u{1}quote") {
+          Some(at) => parts.push((sent_quote_part(i), at))
+          Option::None => ()
+        }
+        continue
+      }
       let own = settings::field(q, "own")
       let key = flying_key(own, going.contains(settings::text(own, "id")), true)
       match composer_sent_part_at(box_key + "\u{1}" + settings::text(q, "id") + "\u{1}picture") {

@@ -329,6 +329,15 @@ let comma_send_i_exp_end_ms : Double = 731.6666666666666
 let comma_send_f_exp_end_ms : Double = 653.3333333333334
 let comma_send_duration_ms : Double = 795.0
 let comma_send_material_ms : Double = 150.0
+
+///|
+/// How long the ✕ a card had in the composer takes to fade out as the card is sent (sent_file_fly's `ghost`).
+let comma_send_ghost_ms : Double = 110.0
+
+///|
+/// How long the empty line for what is said about a quote takes to fade out as its card is sent, before its ground
+/// has drawn in over it (sent_file_fly's `placeholder`).
+let comma_send_placeholder_ms : Double = 90.0
 let comma_send_color_swap_ms : Double = 120.0
 let comma_send_pos_delay_ms : Double = 20.0
 let comma_send_y_lag_ms : Double = 55.0
@@ -462,6 +471,18 @@ fn comma_send_rise_at(t_ms : Double, dist : Double) -> Double {
   let py = comma_send_pos_y_at(t_ms, dist)
   let u = sf::dclamp(0.5 * (px + py), 0.0, 1.0)
   py * (1.0 - u * comma_send_arc_bow * 4.0 * u * (1.0 - u))
+}
+
+///|
+/// How far a sent bubble `th` tall at rest, set out as a shell `sh` tall flying along (`fly_dx`, `fly_dy`), lowers what
+/// is over it at `t_ms`: by what its scale lowers its shell's drawn top (comma_fly_ground_drawn's: its height grown on
+/// the height spring, scaled about its bottom), none as it sets out or once it has landed. Its shell's top unscaled rises
+/// on the rise every part of the send rises on, from under what was over it in the composer to under what is over it at
+/// rest, so it never comes into what is over it; its words, scaled as its shell is, keep their place in it, so what is
+/// over it keeps its room to them too.
+fn comma_bubble_top_drop(t_ms : Double, th : Double, sh : Double, fly_dx : Double, fly_dy : Double) -> Double {
+  let cur_h = sf::dmax(1.0, th + (sh - th) * (1.0 - comma_send_height_at(t_ms, fly_dx, fly_dy)))
+  cur_h * (1.0 - comma_send_bubble_scale_at(t_ms))
 }
 
 struct CommaBubbleFlyGeom {
@@ -694,9 +715,10 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
                 start_at,
                 end_at,
               }))
-              // (what its words' top is lowered by: the bubble scaling about its bottom; its shell and words come down on
-              // the rise every part shares)
-              fly.stack_note(sent_words_part, to.1, fn(t) { (to.3 - 10.0) * (1.0 - comma_send_bubble_scale_at(t)) })
+              // (what its shell's top is lowered by, as its ground is drawn (comma_fly_ground_drawn): grown from the
+              // composer's height to its own on the height spring, scaled about its bottom; so what is over it rides its
+              // drawn top, a tall composer's shell never rising into what was sent over it)
+              fly.stack_note(sent_words_part, to.1, fn(t) { comma_bubble_top_drop(t, to.3, sh, -dx, -dy) })
               Some((to.0 + dx, to.1 + dy, to.2, to.3))
               // (bare as it sets out, the composer's shell drawn by the crossfade's box: the look a flight sets out
               // with is the bubble's own otherwise, faded out on the way under the crossfade's, a second bubble round
@@ -792,9 +814,12 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
               let wp = comma_send_width_at(t, g.tw - g.sw)
               let hp = comma_send_height_at(t, g.fly_dx, g.fly_dy)
               let (cx, cy) = comma_fly_curve()
-              // (scaled about its own bottom-right, set where the bubble's would put it: its padding off that corner)
-              let k = 1.0 - comma_fly_scale()
-              (g.text_dx * (1.0 - wp) + cx + 13.0 * k, g.text_dy * (1.0 - hp) + cy + 10.0 * k)
+              // (scaled about its own bottom-right, set where the bubble's would put it: its padding off that corner, and
+              // what it stands off where the shell set out from, scaled as the shell is (comma_fly_ground_drawn), so it
+              // stays inside the shell drawn round it all the way)
+              let sc = comma_fly_scale()
+              let k = 1.0 - sc
+              (g.text_dx * (1.0 - wp) * sc + cx + 13.0 * k, g.text_dy * (1.0 - hp) * sc + cy + 10.0 * k)
             }
             Option::None => (0.0, 0.0)
           }
@@ -1021,7 +1046,16 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   let quote_ids = sfbase::sent_quote_ids_take(signals::untracked(key))
   let quotes_fly = collections::arr_map(quote_ids, fn(id) { id != "" })
   let parts_flying = sfbase::sent_parts_flying(signals::untracked(key))
-  let has_parts = !parts_flying.is_empty() || collections::arr_iter(quotes_fly).any(fn(q) { q })
+  // (Comma's look: anything over its bubble (what it quotes, its files, those still going up) is over the bubble's way
+  // too, whether or not it flies from the composer itself, so its words never set out as tall as all of the composer's
+  // ground and swallow those as they go: mine_bubble_node's `has_parts`)
+  let has_parts = !parts_flying.is_empty() ||
+  collections::arr_iter(quotes_fly).any(fn(q) { q }) ||
+  sf::comma_look_now() &&
+  signals::untracked(fn() {
+    let now = said_m()
+    !now.quotes.is_empty() || !now.attachments.is_empty() || collections::opt_map_or(out(), false, fn(o) { o.uploads.length() > 0 })
+  })
   let made_at = v.cause_at()
   // (the node of what leads it, as it is made: what is under it comes in as that goes across, View::flight_across_now)
   // (a node handle, no value to compare: told once, as its lead is made, for the under's binding to follow)
@@ -1031,15 +1065,17 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   // (what is under it flown in once: shown again at the same cause (what comes between it and the last let in), there
   // at once, not flying again from where it set out)
   let under_flew = signals::ref_new(false)
+  let lead = sent_lead(flies_from is Some(_) && signals::untracked(fn() { m().text != "" }), parts_flying, quotes_fly)
   let fly : SentFly = SentFly::{
     flight: sent_flight(flies_delay),
     delay: flies_delay,
-    lead: sent_lead(flies_from is Some(_) && signals::untracked(fn() { m().text != "" }), parts_flying, quotes_fly),
+    lead,
     led: fn(b) {
       lead_view.set(Some(b))
       // (said of its chat while it still stands in the field it set out from, flying from there: words sent after it
-      // in that while land it first, sent_in_field_land)
-      if flies_from is Some(_) {
+      // in that while land it first, sent_in_field_land; in Comma's look whatever leads it, its pictures, film, files
+      // or quotes sent with no words too, so a send after them never flies over them still on their way)
+      if flies_from is Some(_) || sf::comma_look_now() && lead != "" {
         let chat = here.station + "\u{1}" + here.session
         let out_at = made_at + sfbase::sent_out_away_ms()
         let held = collections::ordered_map_get_mapkey(sent_in_field, chat).unwrap_or([])
@@ -1144,40 +1180,6 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       }
       let files_place = message_files_at(here, fn() { m().said }, share=fn() { if said() { share } else { Option::None } })
       let file_by = fn() { if said() { Some((sf::t("web-main.chat.you"), "person", m().ts)) } else { None } }
-      if sf::comma_look_now() {
-        // Comma iMessage-style vertical stack: images/videos on top, then quotes, then compact file pills above the bubble.
-        message_files_node(col, src, here.tips, files_place, fn() {
-          let now = m()
-          collections::arr_filter(beside_quotes(now.quotes, now.attachments), fn(a) {
-            let k = file_kind(a.name)
-            k == "image" || k == "video"
-          })
-        }, fn() { true }, file_by, fn() { at() + "/f" }, flies_of=flies_of, fly=fly)
-        message_quotes_node(col, src, here, fn() { if embed_quote() is Some(_) { [] } else { m().quotes } }, fn() { m().attachments }, true, at, said=fn() { m().said }, shared_ids=quote_ids, flies_of=flies_of, fly=fly)
-        message_files_node(col, src, here.tips, files_place, fn() {
-          let now = m()
-          collections::arr_filter(beside_quotes(now.quotes, now.attachments), fn(a) {
-            let k = file_kind(a.name)
-            k != "image" && k != "video"
-          })
-        }, fn() { true }, file_by, fn() { at() + "/f" }, flies_of=flies_of, fly=fly, comma_pill=true)
-      } else {
-        message_quotes_node(col, src, here, fn() { if embed_quote() is Some(_) { [] } else { m().quotes } }, fn() { m().attachments }, true, at, said=fn() { m().said }, shared_ids=quote_ids, flies_of=flies_of, fly=fly)
-        message_files_node(col, src, here.tips, // (once it is the chat's, by the message it is then)
-          files_place, fn() {
-            if embed_file() is Some(_) {
-              []
-            } else {
-              let now = m()
-              beside_quotes(now.quotes, now.attachments)
-            }
-          }, fn() { true }, file_by, fn() { at() + "/f" }, flies_of=flies_of, fly=fly)
-      }
-      // (on its way, its other files still going up: how far, or why it did not go; single non-media upload with text
-      // is embedded directly inside the bubble so layout never jumps on upload completion)
-      if !signals::untracked(said) {
-        outbox_uploads_node(col, here, out, skip_embedded=fn() { embed_upload() is Some(_) })
-      }
       // (on its way a while: sending_shows_ms from when it was sent (`since`), the moment its 正在发送 may stand in for
       // its time; due on the frames' clock, never read of the source's as it is drawn. Only while it is still going:
       // sent, failed or said by the core, nothing is due for it, the moment called off)
@@ -1199,30 +1201,40 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         }
       }
       let has_comma_side_time = sf::comma_look_now()
-      // (its bubble and what is said beside it, as they are made: what a pointer over either reads)
+      // (its bubble, what is said beside it and what is said under it, as they are made: what a pointer over them reads)
       let bubble_box_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
       let time_box_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+      let under_box_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
       // (whether the column leaves room at the left of its widest bubble for what is said beside it (等待智能体接收 with
       // its spinner, 正在发送, its time): by the widest bubble the column takes, not this one's, so a bubble growing
       // never moves it from one place to the other; counted in from the pane's left alone, what is said there free to
-      // stand in the row's side margin, so a pane growing never takes it from beside the bubble back under it. A pane no wider than chat_narrow_w (a phone's, a split desktop's) says it under the bubble, off the
-      // flow (comma_under_overlay), never drawn off the screen's left or over the bubble)
+      // stand in the row's side margin, so a pane growing never takes it from beside the bubble back under it. A pane no
+      // wider than chat_narrow_w (a phone's, a split desktop's) says it under the bubble, off the flow
+      // (comma_under_overlay), never drawn off the screen's left or over the bubble)
       let comma_side_fits = fn() { comma_side_fits_at((here.width)(), side()) }
-      let comma_side_time = fn() { has_comma_side_time && sf::comma_look() && m().text != "" && comma_side_fits() }
-      // (on its way and nothing more to say of it than 正在发送: no hold, no wait of its own, no upload going)
-      let plain_sending = fn() {
+      // (which one thing at its foot what is said of it stands beside, where it stands beside one at all: comma_side_slot)
+      let comma_side = fn() -> CommaSideSlot {
+        if !(has_comma_side_time && sf::comma_look() && comma_side_fits()) {
+          return .SideNone
+        }
+        comma_side_slot(m(), collections::opt_map_or(out(), 0, fn(o) { o.uploads.length() }))
+      }
+      let comma_side_time = fn() { comma_side() != .SideNone }
+      // (on its way and nothing asked of the viewer: no hold. 正在发送, what it waits on (上传中) and how far its files
+      // have gone up are said off the flow as its time is; a hold (its 编辑 and 删除) stays in the column)
+      let non_held_sending = fn() {
         match out() {
-          Some(o) => !o.held && o.waits == "" && o.progress is Option::None
+          Some(o) => !o.held
           Option::None => false
         }
       }
       // (what of it Comma's look says off the column's flow wherever it is said: its time, its agents yet to take it,
-      // 正在发送 with nothing more to say; what more there is (a hold, a wait, an upload, the runtime it waits for, what
-      // did not go) asks something of the viewer and stays in the column under it)
+      // on its way with nothing asked of the viewer; what asks something of the viewer (a hold, the runtime it waits
+      // for, what did not go) stays in the column under it)
       let comma_transient_under = fn() {
         match under() {
           MineTime | MineWaiting => true
-          MineSending => plain_sending()
+          MineSending => non_held_sending()
           _ => false
         }
       }
@@ -1231,16 +1243,131 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       // in the column, under the bubble, before what follows)
       let comma_allows_under_overlay = here.picture is Option::None
       let comma_out_of_flow = fn() { has_comma_side_time && sf::comma_look() && comma_transient_under() && (comma_side_time() || comma_allows_under_overlay) }
-      // (said under the bubble, off the flow, where it is not said beside it: a phone's column, a narrow pane's, what has
-      // no words to be beside; nothing while what follows it goes close under it. Never both: comma_side_time's place
-      // or this one's)
+      // (said under it, off the flow, where it is not said beside one thing of it: a phone's column, a narrow pane's,
+      // what ends in more than one picture or file side by side; nothing while what follows it goes close under it.
+      // Never both: comma_side's place or this one's)
       let comma_under_overlay = fn() { has_comma_side_time && comma_allows_under_overlay && sf::comma_look() && !comma_side_time() && !is_followed() && comma_transient_under() }
-      // (its words on their way here from the composer: nothing said of it beside or under them till they land)
+      // (its words, or what leads it, on their way here from the composer: nothing said of it beside or under them
+      // till they land)
       let flying_now = fn() {
         match lead_view.get() {
           Some(lv) => lv.flying_now()
           Option::None => false
         }
+      }
+      // (a mouse over any of it: its bubble, else what of it takes the pointer (its pictures, its film, its quotes'
+      // tiles, its files, those going up), never the column's room beside them; or over what is said of it while
+      // that is seen)
+      let pointed_on_message = fn() {
+        guard ui::pointing() is .Mouse else { return false }
+        let on_bubble = match bubble_box_ref.v {
+          Some(bb) if bb.alive() => bb.pointed_in()
+          _ => false
+        }
+        let on_time = match time_box_ref.v {
+          Some(tb) if tb.alive() => tb.pointed_in()
+          _ => false
+        }
+        let on_under = match under_box_ref.v {
+          Some(ub) if ub.alive() => ub.pointed_in()
+          _ => false
+        }
+        on_bubble || col.pointed_in() && !col.pointed() || on_time || on_under
+      }
+      let side_alpha = fn() {
+        if !comma_side_time() || flying_now() {
+          return 0.0
+        }
+        match under() {
+          // (its agents yet to take it: said all the while, as it is under it in the default look; not while what
+          // follows it close under it says its own, never one spinner over another down the column)
+          MineWaiting => if is_followed() { 0.0 } else { 1.0 }
+          MineSending => if non_held_sending() && late() && !is_followed() { 1.0 } else { 0.0 }
+          MineTime => if sf::more_held() || pointed_on_message() { 1.0 } else { 0.0 }
+          _ => 0.0
+        }
+      }
+      let status_of = fn() {
+        match out() {
+          Some(o) => o.time
+          Option::None => m().time
+        }
+      }
+      // (what is said beside the one thing `slot` names at its foot, at the left of a point of no size at that thing's
+      // bottom left (`host`, over it: `overlay`; else in its row, laid out before it), never in the column's flow: what
+      // it says changing never takes room from what it is beside. Made only where it is said beside that one: nowhere
+      // else at once, never a copy unseen measured and turning at every frame)
+      let comma_side_node = fn(host : view::View, slot : CommaSideSlot, last : () -> Bool, overlay : Bool) {
+        host.box(fn(anchor) {
+          if overlay {
+            anchor.over(.Is(true), edges=(Some(0.0), Option::None, Option::None, Some(0.0)), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
+          }
+          anchor
+          .width(.Is(Some(0.0)), loc="src/sfpages/message_words_node.pion@stillfail")
+          .height(.Is(Some(0.0)), loc="src/sfpages/message_words_node.pion@stillfail")
+          .shrink(.Is(0.0), loc="src/sfpages/message_words_node.pion@stillfail")
+          |> ignore
+          anchor.show(at_once=true, fn() { comma_side() == slot && last() }, fn(s) {
+            s.box(fn(t_wrap) {
+              time_box_ref.v = Some(t_wrap)
+              t_wrap
+              .over(.Is(true), edges=(Option::None, Option::None, Some(comma_side_time_gap), Some(0.0)), loc="src/sfpages/message_words_node.pion@stillfail")
+              .padding(.Is((0.0, 0.0, 0.0, 4.0)), loc="src/sfpages/message_words_node.pion@stillfail")
+              .alpha(.By(side_alpha), loc="src/sfpages/message_words_node.pion@stillfail")
+              // (unseen, it takes no pointer: the pointer passing over where it would be is the row's, its time not
+              // shown by it; seen, the pointer going from the message onto it keeps it shown for its tip)
+              .points(.By(fn() { side_alpha() > 0.01 }))
+              |> ignore
+              comma_status_pick_node(t_wrap, here.tips, under, late, out, status_of)
+            }, loc="src/sfpages/message_words_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/message_words_node.pion@stillfail")
+        }, loc="src/sfpages/message_words_node.pion@stillfail")
+        |> ignore
+      }
+      let side_of = fn(slot : CommaSideSlot) -> Option[(view::View, () -> Bool) -> Unit] {
+        if has_comma_side_time {
+          Some(fn(host : view::View, last : () -> Bool) { comma_side_node(host, slot, last, true) })
+        } else {
+          Option::None
+        }
+      }
+      if sf::comma_look_now() {
+        // Comma iMessage-style vertical stack: images/videos on top, then quotes, then compact file pills above the bubble.
+        message_files_node(col, src, here.tips, files_place, fn() {
+          let now = m()
+          collections::arr_filter(beside_quotes(now.quotes, now.attachments), fn(a) {
+            let k = file_kind(a.name)
+            k == "image" || k == "video"
+          })
+        }, fn() { true }, file_by, fn() { at() + "/f" }, flies_of=flies_of, fly=fly, side_of?=side_of(.SideMedia))
+        message_quotes_node(col, src, here, fn() { if embed_quote() is Some(_) { [] } else { m().quotes } }, fn() { m().attachments }, true, at, said=fn() { m().said }, shared_ids=quote_ids, flies_of=flies_of, fly=fly, side_of?=side_of(.SideQuote), commented=fn() { comma_lifted_quote_comment(said_m()) != "" })
+        // (its other files, up or still going up (out's), each a pill as it will be once up, of one wrap: one landing
+        // stays the pill it was, in its place and on its way: comma_file_pills_node)
+        comma_file_pills_node(col, src, here.tips, files_place, fn() {
+          let now = m()
+          collections::arr_filter(beside_quotes(now.quotes, now.attachments), fn(a) {
+            let k = file_kind(a.name)
+            k != "image" && k != "video"
+          })
+        }, out, file_by, fn() { at() + "/f" }, flies_of=flies_of, fly=fly, side_of?=side_of(.SideFile), up_side_of?=side_of(.SideUpload))
+      } else {
+        message_quotes_node(col, src, here, fn() { if embed_quote() is Some(_) { [] } else { m().quotes } }, fn() { m().attachments }, true, at, said=fn() { m().said }, shared_ids=quote_ids, flies_of=flies_of, fly=fly)
+        message_files_node(col, src, here.tips, // (once it is the chat's, by the message it is then)
+          files_place, fn() {
+            if embed_file() is Some(_) {
+              []
+            } else {
+              let now = m()
+              beside_quotes(now.quotes, now.attachments)
+            }
+          }, fn() { true }, file_by, fn() { at() + "/f" }, flies_of=flies_of, fly=fly)
+      }
+      // (on its way, its other files still going up: how far, or why it did not go; single non-media upload with text
+      // is embedded directly inside the bubble so layout never jumps on upload completion; in Comma's look among its
+      // file pills above: comma_file_pills_node)
+      if !signals::untracked(said) && !sf::comma_look_now() {
+        outbox_uploads_node(col, here, out, skip_embedded=fn() { embed_upload() is Some(_) })
       }
       col.show(fn() { m().text != "" }, fn(b) {
         let make_bubble = fn(into : view::View) {
@@ -1259,78 +1386,7 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           // another line, the whole list moving with it (the user, 2026-12-14: 「到位置后会闪」「有时候是宽度闪有时候是位置
           // 闪」「有时候全屏闪」))
           b.row(.Is(true), loc="src/sfpages/message_words_node.pion@stillfail").lines_up(.Is(Some(.End)), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
-          b.box(fn(anchor) {
-            anchor
-            .width(.Is(Some(0.0)), loc="src/sfpages/message_words_node.pion@stillfail")
-            .height(.Is(Some(0.0)), loc="src/sfpages/message_words_node.pion@stillfail")
-            .shrink(.Is(0.0), loc="src/sfpages/message_words_node.pion@stillfail")
-            |> ignore
-            // (made only where it is said beside the bubble: a phone's says all of it under the bubble, and a copy
-            // here unseen would still be measured, and its spinner still turn, at every frame)
-            anchor.show(at_once=true, comma_side_time, fn(s) {
-              let side_alpha = fn() {
-                if !comma_side_time() || flying_now() {
-                  return 0.0
-                }
-                match under() {
-                  // (its agents yet to take it: said all the while, as it is under it in the default look; not while
-                  // what follows it close under it says its own, never one spinner over another down the column)
-                  MineWaiting => if is_followed() { 0.0 } else { 1.0 }
-                  MineSending => if plain_sending() && late() && !is_followed() { 1.0 } else { 0.0 }
-                  MineTime => {
-                    if sf::more_held() {
-                      return 1.0
-                    }
-                    let on_bubble = match bubble_box_ref.v {
-                      Some(bb) if bb.alive() => ui::pointing() is .Mouse && bb.pointed_in()
-                      _ => false
-                    }
-                    let on_time = match time_box_ref.v {
-                      Some(tb) if tb.alive() => ui::pointing() is .Mouse && tb.pointed_in()
-                      _ => false
-                    }
-                    if on_bubble || on_time { 1.0 } else { 0.0 }
-                  }
-                  _ => 0.0
-                }
-              }
-              s.box(fn(t_wrap) {
-                time_box_ref.v = Some(t_wrap)
-                t_wrap
-                .over(.Is(true), edges=(Option::None, Option::None, Some(comma_side_time_gap), Some(0.0)), loc="src/sfpages/message_words_node.pion@stillfail")
-                .padding(.Is((0.0, 0.0, 0.0, 4.0)), loc="src/sfpages/message_words_node.pion@stillfail")
-                .alpha(.By(side_alpha), loc="src/sfpages/message_words_node.pion@stillfail")
-                // (unseen, it takes no pointer: the pointer passing over where it would be is the row's, the bubble's
-                // time not shown by it; seen, the pointer going from the bubble onto it keeps it shown for its tip)
-                .points(.By(fn() { side_alpha() > 0.01 }))
-                |> ignore
-                // (one of the three at a time: its agents yet to take it, on its way, its time)
-                t_wrap.pick(at_once=true, fn() {
-                  match under() {
-                    MineWaiting => 1
-                    MineSending => 2
-                    _ => 0
-                  }
-                }, fn(p, said_now) {
-                  if said_now == 1 {
-                    agent_waiting_node(p) |> ignore
-                  } else if said_now == 2 {
-                    sf::words_node(p, fn() { sf::t("web-main.chat.sending") }, fn() { msg_time }, loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
-                  } else {
-                    message_time_node(p, here.tips, fn() {
-                      match out() {
-                        Some(o) => o.time
-                        Option::None => m().time
-                      }
-                    })
-                  }
-                }, loc="src/sfpages/message_words_node.pion@stillfail")
-                |> ignore
-              }, loc="src/sfpages/message_words_node.pion@stillfail")
-              |> ignore
-            }, loc="src/sfpages/message_words_node.pion@stillfail")
-          }, loc="src/sfpages/message_words_node.pion@stillfail")
-          |> ignore
+          comma_side_node(b, .SideBubble, fn() { true }, false)
           b.box(fn(bb) {
             bubble_box_ref.v = Some(bb)
             bb.shrink(.Is(1.0), loc="src/sfpages/message_words_node.pion@stillfail").points(.Is(true)).as_ground() |> ignore
@@ -1499,33 +1555,14 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
           .width(.Is(Some(0.0)), loc="src/sfpages/message_words_node.pion@stillfail")
           .height(.Is(Some(0.0)), loc="src/sfpages/message_words_node.pion@stillfail")
           |> ignore
-          let under_box_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-          // (a pointer over what it is: its bubble, else what it holds that takes the pointer (its pictures, its files),
-          // never the column's room beside them; or over what is said under it, while that is seen)
-          let pointed_on_it = fn() {
-            guard ui::pointing() is .Mouse else { return false }
-            let on_it = if m().text != "" {
-              match bubble_box_ref.v {
-                Some(bb) if bb.alive() => bb.pointed_in()
-                _ => false
-              }
-            } else {
-              col.pointed_in() && !col.pointed()
-            }
-            let on_under = match under_box_ref.v {
-              Some(ub) if ub.alive() => ub.pointed_in()
-              _ => false
-            }
-            on_it || on_under
-          }
           let under_alpha = fn() {
             if !comma_under_overlay() || flying_now() {
               return 0.0
             }
             match under() {
               MineWaiting => 1.0
-              MineSending => if plain_sending() && late() { 1.0 } else { 0.0 }
-              MineTime => if sf::more_held() || pointed_on_it() { 1.0 } else { 0.0 }
+              MineSending => if non_held_sending() && late() { 1.0 } else { 0.0 }
+              MineTime => if sf::more_held() || pointed_on_message() { 1.0 } else { 0.0 }
               _ => 0.0
             }
           }
@@ -1540,34 +1577,8 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
             // (unseen, it takes no pointer: the pointer passing over where it would be is the row's or the next one's)
             .points(.By(fn() { under_alpha() > 0.01 }))
             |> ignore
-            // (one of the three at a time: its agents yet to take it, 正在发送 once it has been on its way a while (no
-            // spinner turning unseen before), its time)
-            u_wrap.pick(at_once=true, fn() {
-              match under() {
-                MineWaiting => 1
-                MineSending => if late() { 2 } else { 0 }
-                _ => 0
-              }
-            }, fn(p, said_now) {
-              if said_now == 1 {
-                agent_waiting_node(p) |> ignore
-              } else if said_now == 2 {
-                p.box(fn(w) {
-                  sf::style_node(w, fn() { msg_waiting() }, loc="src/sfpages/message_words_node.pion@stillfail")
-                  sf::spinner_node(w, size=waiting_spin, loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
-                  sf::words_node(w, fn() { sf::t("web-main.chat.sending") }, fn() { msg_time }, loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
-                }, loc="src/sfpages/message_words_node.pion@stillfail")
-                |> ignore
-              } else {
-                message_time_node(p, here.tips, fn() {
-                  match out() {
-                    Some(o) => o.time
-                    Option::None => m().time
-                  }
-                })
-              }
-            }, loc="src/sfpages/message_words_node.pion@stillfail")
-            |> ignore
+            // (one of the three at a time, as beside its bubble: comma_status_pick_node)
+            comma_status_pick_node(u_wrap, here.tips, under, late, out, status_of)
           }, loc="src/sfpages/message_words_node.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/message_words_node.pion@stillfail")
@@ -1589,6 +1600,85 @@ enum MineUnder {
   MineTime
   MineSending
   MineUnsent
+}
+
+///|
+/// What Comma's look says of the viewer's message off the column's flow (comma_transient_under's), one of three at a
+/// time, in `w`: that its agents have yet to take it; on its way a while (`late`), what it waits on (上传中, else
+/// 正在发送) after a ring of how far its files have gone up (turning where that is not known); else its time (`time`).
+/// The same beside what it ends in and under it (mine_said_node's comma_side_node and comma_under_overlay).
+fn comma_status_pick_node(w : view::View, tips : sf::TipLayer, under : () -> MineUnder, late : () -> Bool, out : () -> Option[sfbase::Outgoing], time : () -> Option[sfbase::Stamp]) -> Unit {
+  w.pick(at_once=true, fn() {
+    match under() {
+      MineWaiting => 1
+      MineSending => if late() { 2 } else { 0 }
+      _ => 0
+    }
+  }, fn(p, said_now) {
+    if said_now == 1 {
+      agent_waiting_node(p) |> ignore
+    } else if said_now == 2 {
+      p.box(fn(row) {
+        sf::style_node(row, fn() { msg_waiting() }, loc="src/sfpages/message_words_node.pion@stillfail")
+        sf::upload_spinner_node(row, fn() { collections::opt_bind(out(), fn(o) { o.progress }) }, size=waiting_spin, loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
+        sf::words_node(row, fn() {
+          match out() {
+            Some(o) if o.waits != "" => o.waits
+            _ => sf::t("web-main.chat.sending")
+          }
+        }, fn() { msg_time }, loc="src/sfpages/message_words_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/message_words_node.pion@stillfail")
+      |> ignore
+    } else {
+      message_time_node(p, tips, time)
+    }
+  }, loc="src/sfpages/message_words_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Which one thing at the foot of the viewer's message what Comma's look says of it stands beside, on a column wide
+/// enough for it (comma_side_fits_at): its bubble where it has words; else, with nothing after it, its one file still
+/// going up, its one file, its last quote's tile, its one picture or film (each at most 360 wide, all within the 500
+/// the column leaves room left of); none where it ends in more than one file or picture side by side, said under it.
+#derive(Eq)
+enum CommaSideSlot {
+  SideNone
+  SideBubble
+  SideUpload
+  SideFile
+  SideQuote
+  SideMedia
+}
+
+///|
+/// Where what is said of `m` stands beside (CommaSideSlot), `uploads` of its files still going up, on a column with
+/// room for it.
+fn comma_side_slot(m : sfbase::Message, uploads : Int) -> CommaSideSlot {
+  if m.text != "" {
+    return .SideBubble
+  }
+  let beside = beside_quotes(m.quotes, m.attachments)
+  let mut media = 0
+  for a in beside {
+    let k = file_kind(a.name)
+    if k == "image" || k == "video" {
+      media = media + 1
+    }
+  }
+  let files = beside.length() - media
+  if files == 0 && uploads == 1 {
+    .SideUpload
+  } else if uploads == 0 && files == 1 {
+    .SideFile
+  } else if files + uploads == 0 && m.quotes.length() >= 1 {
+    .SideQuote
+  } else if files + uploads == 0 && m.quotes.is_empty() && media == 1 {
+    .SideMedia
+  } else {
+    .SideNone
+  }
 }
 
 ///|
@@ -1664,7 +1754,12 @@ fn message_share_of(src : sfbase::Source, here : MessageNodeHere, m : () -> sfba
     Some(MessageShare::{
       key: fn() { "m:" + m().ts },
       link: fn() { sfbase::message_link(here.station, sfbase::chat_public_session(src, message_node_ref(here)), m().seq) },
-      words: fn() { m().text },
+      // (its words as its bubble says them: in Comma's look what was said of its one quote where it has none of its own,
+      // comma_lifted_message)
+      words: fn() {
+        let now = m()
+        if now.mine { comma_lifted_message(now).text } else { now.text }
+      },
       go: fn() { open_publish(src, message_node_ref(here), thread, picked=Some(signals::untracked(m).seq)) },
     })
     None => Option::None
@@ -1732,15 +1827,25 @@ fn SentFly::stack_note(self : SentFly, part : String, top : Double, drop : (Doub
 }
 
 ///|
-/// How far down a part resting at `top` rides at `t_ms`: what the parts under it lower their tops by as they scale.
+/// How far down a part resting at `top` rides at `t_ms`: what the rows of parts under it lower their tops by as they
+/// scale. Parts side by side (resting at one top, within a point: two pictures, two files on a line) are one row, which
+/// lowers its top by the most any of them does, never by each of them again.
 fn SentFly::stack_ride(self : SentFly, top : Double, t_ms : Double) -> Double {
   match self.stack {
     Some(s) => {
-      let mut d = 0.0
+      let rows : Array[(Double, Double)] = []
       for p in s.parts.v {
         if p.1 > top + 0.5 {
-          d = d + (p.2)(t_ms)
+          let drop = (p.2)(t_ms)
+          match collections::arr_search_by(rows, fn(r) { (r.0 - p.1).abs() <= 1.0 }) {
+            Some(i) => if drop > rows[i].1 { rows[i] = (rows[i].0, drop) }
+            Option::None => rows.push((p.1, drop))
+          }
         }
+      }
+      let mut d = 0.0
+      for r in rows {
+        d = d + r.1
       }
       d
     }
@@ -1842,7 +1947,9 @@ fn sent_flies(fly : SentFly, part : String, from : Option[(Double, Double, Doubl
   collections::opt_map(from, fn(r) {
     fn(v : view::View) {
       if sf::comma_look_now() {
-        sent_image_fly(fly, v, v, part, r, fn() { (r.2, r.3) })
+        // (one node can never both go the flight and be drawn on its way within it, sent_image_fly's: it goes the
+        // flight alone, from its tile)
+        fly.flies_in(v, part, fn(_) { Some(r) }, particle=false)
       } else {
         fly.flies_in(v, part, fn(_) { Some(r) }, particle=true)
       }
@@ -1859,6 +1966,9 @@ fn sent_flies(fly : SentFly, part : String, from : Option[(Double, Double, Doubl
 fn sent_image_fly(fly : SentFly, flyer : view::View, pic : view::View, part : String, r : (Double, Double, Double, Double), size : () -> (Double, Double)) -> Unit {
   let geom : signals::Signal[Option[(Double, Double, Double, Double, Double, Double, Double, Double)]] = signals::signal(Option::None)
   let rest_top = signals::ref_new(0.0)
+  // (once its flight has been seen going, and gone: landed before its time (a send after it, sent_in_field_land), at
+  // its own size and place at once, never drawn small by the clock after)
+  let saw_flying = signals::ref_new(false)
   let start_at = flyer.cause_at() + fly.delay
   let end_at = start_at + comma_send_duration_ms
   // (by the clock from its send, not by whether its flight is told yet: on the flight's first frame it is drawn where
@@ -1882,9 +1992,21 @@ fn sent_image_fly(fly : SentFly, flyer : view::View, pic : view::View, part : St
     }
   }), loc="src/sfpages/message_words_node.pion@stillfail")
   .scale(.By(fn() {
-    // (its own size known before its flight's ends are: drawn small from its first frame on)
-    let (w, h) = size()
-    comma_send_image_total_scale_at(img_t_ms(), comma_send_image_start_ratio(r.2, r.3, w, h))
+    if flyer.flying_now() {
+      saw_flying.v = true
+    } else if saw_flying.v {
+      return 1.0
+    }
+    // (its own size known before its flight's ends are: drawn small from its first frame on; once they are, the size
+    // it rests at, its own size never asked again at each frame)
+    let s0 = match geom.get() {
+      Some(g) => comma_send_image_start_ratio(g.0, g.1, g.2, g.3)
+      Option::None => {
+        let (w, h) = size()
+        comma_send_image_start_ratio(r.2, r.3, w, h)
+      }
+    }
+    comma_send_image_total_scale_at(img_t_ms(), s0)
   }), about=.At(0.5, 1.0), loc="src/sfpages/message_words_node.pion@stillfail")
   |> ignore
   fly.flies_in(flyer, part, fn(to) {
@@ -1907,8 +2029,21 @@ fn sent_image_fly(fly : SentFly, flyer : view::View, pic : view::View, part : St
 /// How a file card/pill sent from here flies in from its composer tile `r` (`flyer` going the flight, `card` within it
 /// drawn on its way as the tuned motion says: a flying node's own scale and offset are not drawn): in Comma UI, follows the same
 /// Y-lagged + curved J-path with a 0.92 dip and 120 ms delayed spring recovery around right-bottom, riding what is
-/// under it (SentStack).
-fn sent_file_fly(fly : SentFly, flyer : view::View, card : view::View, part : String, r : (Double, Double, Double, Double)) -> Unit {
+/// under it (SentStack). `morph`: set out exactly as its tile stood, its four edges on the tile's, and grown or shrunk to
+/// its own on the way (a quote's card, the composer's taller and wider with the line for what is said about it, or
+/// with a picture smaller): its right edge on the tile's, as the bubble under it (both drawn in from their left on the
+/// way, about their bottom right), its head drawn at its ground's top left, scaled from what fits the tile (its
+/// picture's, as a picture flies: comma_send_image_expand_at) and its ground drawn from the tile's size to its own on
+/// the width and height springs a bubble's shell grows on, none of it laid out; `tint`, its material from the
+/// composer's card's to its own in the flight's first comma_send_material_ms (its own ground and edge then drawn here);
+/// `ghost`, the tile's ✕ drawn on its corner fading out in its first comma_send_ghost_ms; `placeholder`, the tile's
+/// empty line for what is said about it (添加说明) at its ground's foot fading out faster still, before its ground has
+/// drawn in over it. Else set out centred on its tile.
+fn sent_file_fly(fly : SentFly, flyer : view::View, card : view::View, part : String, r : (Double, Double, Double, Double), morph? : Bool, tint? : Bool, ghost? : Bool, placeholder? : Bool) -> Unit {
+  let morph = morph.unwrap_or(false)
+  let tint = tint.unwrap_or(false)
+  let ghost = ghost.unwrap_or(false)
+  let placeholder = placeholder.unwrap_or(false)
   if sf::comma_look_now() {
     let geom : signals::Signal[Option[(Double, Double, Double, Double)]] = signals::signal(Option::None)
     let rest_top = signals::ref_new(0.0)
@@ -1926,6 +2061,143 @@ fn sent_file_fly(fly : SentFly, flyer : view::View, card : view::View, part : St
           Option::None => 0.0
         }
       }
+    }
+    if morph {
+      // (how big it sets out: what of its own size fits its tile, at most its own)
+      let s0 : signals::Signal[Double] = signals::signal(1.0)
+      let size_at = fn(t : Double) { s0.untracked() + (1.0 - s0.untracked()) * comma_send_image_expand_at(t) }
+      let shell : signals::Signal[Option[(Double, Double, Double, Double)]] = signals::signal(Option::None)
+      let scale_now = fn() {
+        if !flyer.flying_now() {
+          1.0
+        } else {
+          let t = file_t_ms()
+          size_at(t) * comma_send_file_scale_at(t)
+        }
+      }
+      // (how much more its ground is drawn than it is laid out, across and down (up where it sets out smaller):
+      // the tile's size over its scale at first, its own by the springs)
+      let more = fn() -> (Double, Double) {
+        if !flyer.flying_now() {
+          return (0.0, 0.0)
+        }
+        match (shell.get(), geom.get()) {
+          (Some(sz), Some(g)) => {
+            let t = file_t_ms()
+            if t >= comma_send_duration_ms {
+              return (0.0, 0.0)
+            }
+            let (_, _, lw, lh) = card.placed_now()
+            let live_w = if lw > 0.0 { lw } else { sz.2 }
+            let live_h = if lh > 0.0 { lh } else { sz.3 }
+            let s = s0.untracked()
+            let wp = comma_send_width_at(t, sz.2 - sz.0)
+            let hp = comma_send_height_at(t, g.0, g.1)
+            (sf::dmax(0.0, sz.0 / s - live_w) * (1.0 - wp), sf::dmax(0.0, sz.1 / s - live_h) * (1.0 - hp))
+          }
+          _ => (0.0, 0.0)
+        }
+      }
+      // (how much of what fades out as it sets out is left: the flight's clock followed for `ms` alone)
+      let fading = fn(ms : Double) -> Double {
+        if !flyer.flying_now() {
+          return 0.0
+        }
+        let now = flyer.drawn_while(fn(t) { t < start_at + ms })
+        1.0 - sf::dclamp((now - start_at) / ms, 0.0, 1.0)
+      }
+      if tint {
+        let material_u = fn() -> Double {
+          if !flyer.flying_now() {
+            return 1.0
+          }
+          let now = flyer.drawn_while(fn(t) { t < start_at + comma_send_material_ms })
+          sf::dclamp((now - start_at) / comma_send_material_ms, 0.0, 1.0)
+        }
+        // (the composer's card's ground as it is seen there: its tint over the composer's raised ground, opaque, so
+        // the two mix as colours seen, never a dark tint's own ink at a part of its alpha)
+        let composer_ground = fn() {
+          let th = sf::theme()
+          sf::over(th.p.raised, if th.dark { sf::alpha(th.p.text, 0.1) } else { th.p.neutral_bg })
+        }
+        card
+        .ground(.By(fn() {
+          let u = material_u()
+          if u >= 1.0 { sf::theme().p.raised } else { sf::mix(sf::theme().p.raised, u, composer_ground()) }
+        }), loc="src/sfpages/message_words_node.pion@stillfail")
+        .edge(.By(fn() {
+          let u = material_u()
+          (0.5, if u >= 1.0 { sf::theme().p.line } else { sf::alpha(sf::theme().p.line, u) })
+        }), loc="src/sfpages/message_words_node.pion@stillfail")
+        |> ignore
+      }
+      card
+      // (moved left by what its ground is drawn past its right, scaled: its ground's right edge where the flight has
+      // its own, what it holds at its ground's left)
+      .offset(.By(fn() {
+        if !flyer.flying_now() {
+          return (0.0, 0.0)
+        }
+        match geom.get() {
+          Some(g) => {
+            let t = file_t_ms()
+            let (ox, oy) = comma_send_curve_offset(g.0, g.1, t)
+            (ox - more().0 * scale_now(), oy + fly.stack_ride(rest_top.v, t))
+          }
+          Option::None => (0.0, 0.0)
+        }
+      }), loc="src/sfpages/message_words_node.pion@stillfail")
+      .scale(.By(scale_now), about=.At(1.0, 1.0), loc="src/sfpages/message_words_node.pion@stillfail")
+      // (its ground from the tile's size (over its scale as it sets out) to its own, never smaller than what it holds:
+      // drawn past its right edge, down from its top where it sets out at its own scale, up from its bottom where
+      // smaller)
+      .ground_drawn(.By(fn() {
+        let (dw, dh) = more()
+        if dw <= 0.0 && dh <= 0.0 {
+          return view::ground_as_laid
+        }
+        view::GroundShape::{ dx: 0.0, dy: if s0.untracked() < 1.0 { -dh } else { 0.0 }, dw, dh, corners: Option::None }
+      }), loc="src/sfpages/message_words_node.pion@stillfail")
+      |> ignore
+      // (the tile's ✕, fading out on its ground's top right corner)
+      if ghost {
+        sf::corner_remove_ghost_node(card, sf::composer_inner(), fn() { fading(comma_send_ghost_ms) }, fn() {
+          let (dw, dh) = more()
+          (dw, if s0.untracked() < 1.0 { -dh } else { 0.0 })
+        }, loc="src/sfpages/message_words_node.pion@stillfail")
+      }
+      // (the tile's empty line for what is said about it, at its ground's foot where the tile was taller than the card
+      // by at least a line, gone before the ground has drawn in over it)
+      let placeholder_on = signals::signal(false)
+      if placeholder {
+        card.show(at_once=true, fn() { placeholder_on.get() && flyer.flying_now() }, fn(ph) {
+          ph
+          .over(.Is(true), loc="src/sfpages/message_words_node.pion@stillfail")
+          .points(.Is(false))
+          .lies_along(.Is(.End), loc="src/sfpages/message_words_node.pion@stillfail")
+          .padding(.Is((16.0, 0.0, 16.0, 10.0)), loc="src/sfpages/message_words_node.pion@stillfail")
+          .alpha(.By(fn() { fading(comma_send_placeholder_ms) }), loc="src/sfpages/message_words_node.pion@stillfail")
+          .offset(.By(fn() { (0.0, more().1) }), loc="src/sfpages/message_words_node.pion@stillfail")
+          |> ignore
+          sf::words_node(ph, fn() { sf::t("web-main.quote.commentPlaceholder") }, fn() { ui::text_style(size=.Ui, leading=.L6, color=.Subtle, wrap=false, w=.Cut) }, loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/message_words_node.pion@stillfail")
+      }
+      fly.flies_in(flyer, part, fn(to) {
+        let s = sf::dclamp(sf::dmin(1.0, sf::dmin(r.2 / sf::dmax(1.0, to.2), r.3 / sf::dmax(1.0, to.3))), 0.05, 1.0)
+        s0.set(s)
+        placeholder_on.set(s >= 1.0 && r.3 - to.3 >= 18.0)
+        // (its right edge on the tile's; at its own scale its top on the tile's, smaller its bottom, its ground grown
+        // up to the tile's top)
+        let from_x = r.0 + r.2 - to.2
+        let from_y = if s < 1.0 { r.1 + r.3 - to.3 } else { r.1 }
+        geom.set(Some((to.0 - from_x, to.1 - from_y, start_at, end_at)))
+        shell.set(Some((r.2, r.3, to.2, to.3)))
+        rest_top.v = to.1
+        // (what is over it lowered only as its dip lowers its top: none as it sets out)
+        fly.stack_note(part, to.1, fn(t) { to.3 * size_at(t) * (1.0 - comma_send_file_scale_at(t)) })
+        Some((from_x, from_y, to.2, to.3))
+      }, particle=false)
+      return
     }
     card
     .offset(.By(fn() {

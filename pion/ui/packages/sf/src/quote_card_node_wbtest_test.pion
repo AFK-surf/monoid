@@ -453,3 +453,35 @@ test "comma quote tile with its picture: its head over it leads, the picture und
   if jumped_on_picture != 0 || jumped.length() != 1 { panic("jumps: picture \{jumped_on_picture}, all \{jumped.length()}") }
   if !(faults == []) { panic("audit: " + faults.join(" | ")) }
 }
+
+///|
+test "comma quote tile: a pointer anywhere on it is on it (its words, what is said about it, one leading nowhere), the arrow kept" {
+  let (tr, card) = comma_tile_tester(fn(page, tips) {
+    quote_card_node(page, tips, fn() { "Ana" }, fn() { "先把签名核对一遍" }, fn() { "person" }, fn() { "这句再看看" }, fn() { false }, fn() { }, loc="src/controls/quote_card_node_wbtest.pion@ui")
+  })
+  let c = comma_drawn_of(card)
+  let said = comma_words_at(tr, "这句再看看")
+  let points = match said {
+    Some((x, y, w, h)) => [(x + w / 2.0, y + h / 2.0), (c.0 + c.2 - 4.0, c.1 + c.3 / 2.0), (c.0 + 4.0, c.1 + 4.0)]
+    Option::None => {
+      set_comma_look(false)
+      panic("what is said not drawn")
+    }
+  }
+  for p in points {
+    tr.move_to(p.0, p.1)
+    tr.run_for(ui::move_most_ms)
+    let on = card.pointed_in()
+    let cursor = tr.cursor()
+    if !on || !(cursor == view::Cursor::Arrow) {
+      set_comma_look(false)
+      panic("at \{p.0},\{p.1}: on it \{on}, arrow \{cursor == view::Cursor::Arrow}")
+    }
+  }
+  // (off it: not on it)
+  tr.move_to(c.0 + c.2 + 6.0, c.1 + c.3 + 6.0)
+  tr.run_for(ui::move_most_ms)
+  let off = card.pointed_in()
+  set_comma_look(false)
+  if off { panic("on it with the pointer off it") }
+}

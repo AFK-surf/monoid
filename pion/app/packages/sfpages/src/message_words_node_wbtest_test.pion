@@ -1320,12 +1320,12 @@ test "comma look: its agents yet to take it said beside a wide column's bubble, 
 ///|
 /// The viewer's message `m` in Comma's look as mine_said_node draws it in its row, `w` wide (as `width` says where it
 /// is given) on `platform`: on its way while `out` says so, sent at `since`; the row made told to `made`.
-fn comma_under_new(w : Double, m : () -> sfbase::Message, platform? : Int, width? : signals::Signal[Double], out? : () -> Option[sfbase::Outgoing], since? : () -> Double, made? : signals::Ref[Option[MessageRowNode]]) -> ui::Tester {
+fn comma_under_new(w : Double, m : () -> sfbase::Message, platform? : Int, width? : signals::Signal[Double], out? : () -> Option[sfbase::Outgoing], since? : () -> Double, made? : signals::Ref[Option[MessageRowNode]], h? : Double) -> ui::Tester {
   let platform = platform.unwrap_or(0)
   let out = match out { Some(x) => x, None => fn() { Option::None } }
   let since = match since { Some(x) => x, None => fn() { 0.0 } }
   let made = match made { Some(x) => x, None => signals::ref_new(Option::None) }
-  said_new(w, platform=platform, width_now?=width, h=400.0, fn(v, src, here) {
+  said_new(w, platform=platform, width_now?=width, h=h.unwrap_or(400.0), fn(v, src, here) {
     sf::set_comma_look(true)
     made.v = Some(mine_said_node(v, src, here, fn() { "m:ts5" }, fn() { row_side((here.width)()) }, fn() { 0.0 }, m, out=out, since=since))
   })
@@ -1872,4 +1872,424 @@ test "a chat's mention leads with one mark for each maker drawn, their real draw
   let (runs, four) = marks([("anthropic", "claude"), ("openai", "codex"), ("gemini", "agy"), ("xai", "grok")], true)
   let more = collections::arr_filter(runs, fn(r) { r.text.starts_with("+1") })
   if four.length() != 3 || more.length() != 1 || !more[0].strike || !runs[runs.length() - 1].strike { panic("three marks and +1, struck through as its title") }
+}
+
+///|
+/// A file of a message for Comma's every kind (cmt_*): `name`, `w`×`h` where it is a picture or a film.
+fn cmt_file(name : String, w? : Double, h? : Double) -> sfbase::Attachment {
+  let fields : Array[(String, codec::Json)] = [("name", codec::Json::String(name)), ("path", codec::Json::String("/w/uploads/" + name)), ("size", codec::Json::Number(54000.0, Option::None)), ("owner", codec::Json::String("ag"))]
+  match (w, h) {
+    (Some(w), Some(h)) => {
+      fields.push(("width", codec::Json::Number(w, Option::None)))
+      fields.push(("height", codec::Json::Number(h, Option::None)))
+    }
+    _ => ()
+  }
+  sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array(fields)))
+}
+
+///|
+fn cmt_quote(text : String, comment? : String, file? : String) -> sfbase::Quote {
+  sfbase::Quote::{ author: "Ana", text, comment: comment.unwrap_or(""), ts: "1700.5", role: "person", file: file.unwrap_or("") }
+}
+
+///|
+/// One of Comma's kinds of message of one's own (cmt_cases): its words, files, quotes, files still going up (each
+/// landing as its file of the same name: cmt_landed), and what is said of it stands beside at a wide column's.
+struct CmtCase {
+  name : String
+  text : String
+  files : Array[sfbase::Attachment]
+  quotes : Array[sfbase::Quote]
+  uploads : Array[String]
+  side : CommaSideSlot
+}
+
+///|
+fn cmt_cases() -> Array[CmtCase] {
+  let pic = cmt_file("here.png", w=800.0, h=600.0)
+  let pic2 = cmt_file("there.png", w=600.0, h=800.0)
+  let film = cmt_file("clip.mp4", w=1280.0, h=720.0)
+  let doc = cmt_file("notes.txt")
+  let doc2 = cmt_file("plan.pdf")
+  let q1 = cmt_quote("先把签名核对一遍")
+  let q2 = cmt_quote("发布说明在共享盘里")
+  let words = "好，就这么办"
+  [
+    CmtCase::{ name: "纯文", text: words, files: [], quotes: [], uploads: [], side: .SideBubble },
+    CmtCase::{ name: "单图", text: "", files: [pic], quotes: [], uploads: [], side: .SideMedia },
+    CmtCase::{ name: "多图", text: "", files: [pic, pic2], quotes: [], uploads: [], side: .SideNone },
+    CmtCase::{ name: "单视频", text: "", files: [film], quotes: [], uploads: [], side: .SideMedia },
+    CmtCase::{ name: "单文件", text: "", files: [doc], quotes: [], uploads: [], side: .SideFile },
+    CmtCase::{ name: "多文件", text: "", files: [doc, doc2], quotes: [], uploads: [], side: .SideNone },
+    CmtCase::{ name: "上传中单文件", text: "", files: [], quotes: [], uploads: ["notes.txt"], side: .SideUpload },
+    CmtCase::{ name: "上传中多文件", text: "", files: [], quotes: [], uploads: ["notes.txt", "plan.pdf"], side: .SideNone },
+    CmtCase::{ name: "纯引用", text: "", files: [], quotes: [q1], uploads: [], side: .SideQuote },
+    CmtCase::{ name: "带图引用", text: "", files: [pic], quotes: [cmt_quote("here.png", file="here.png")], uploads: [], side: .SideQuote },
+    CmtCase::{ name: "单引用附言", text: "", files: [], quotes: [cmt_quote("先把签名核对一遍", comment="这句再看看")], uploads: [], side: .SideBubble },
+    CmtCase::{ name: "多引用", text: "", files: [], quotes: [q1, q2], uploads: [], side: .SideQuote },
+    CmtCase::{ name: "图文", text: words, files: [pic], quotes: [], uploads: [], side: .SideBubble },
+    CmtCase::{ name: "视频+文", text: words, files: [film], quotes: [], uploads: [], side: .SideBubble },
+    CmtCase::{ name: "文件+文", text: words, files: [doc], quotes: [], uploads: [], side: .SideBubble },
+    CmtCase::{ name: "上传中文件+文", text: words, files: [], quotes: [], uploads: ["notes.txt"], side: .SideBubble },
+    CmtCase::{ name: "已传文件+上传中文件", text: "", files: [doc], quotes: [], uploads: ["plan.pdf"], side: .SideNone },
+    CmtCase::{ name: "已传文件+上传中文件+文", text: words, files: [doc], quotes: [], uploads: ["plan.pdf"], side: .SideBubble },
+    CmtCase::{ name: "引用+文", text: words, files: [], quotes: [q1], uploads: [], side: .SideBubble },
+    CmtCase::{ name: "多图+多文件+引用+文", text: words, files: [pic, pic2, doc, doc2], quotes: [q1], uploads: [], side: .SideBubble },
+  ]
+}
+
+///|
+/// What case `c` holds once its files going up have landed: each its file.
+fn cmt_landed(c : CmtCase) -> Array[sfbase::Attachment] {
+  collections::arr_concat(c.files, collections::arr_map(c.uploads, fn(n) { cmt_file(n) }))
+}
+
+///|
+/// Case `c` on its way: 上传中 with how far, its files going up as said.
+fn cmt_out(c : CmtCase, going : Bool) -> sfbase::Outgoing {
+  let e = out_entry("sending", waits=if going && !c.uploads.is_empty() { sf::t("common.uploading") } else { "" }, progress?=if going && !c.uploads.is_empty() { Some(0.4) } else { Option::None })
+  sfbase::Outgoing::{
+    ..e,
+    text: c.text,
+    words: Option::None,
+    attachments: if going { c.files } else { cmt_landed(c) },
+    quotes: c.quotes,
+    uploads: if going { collections::arr_map(c.uploads, fn(n) { (n, 54000, 21600) }) } else { [] },
+  }
+}
+
+///|
+/// Where `words` are seen (more than 0.99 opaque), made once.
+fn cmt_seen(t : ui::Tester, words : String) -> Option[(Double, Double, Double, Double)] {
+  comma_under_seen(t, words)
+}
+
+///|
+/// Whether what is said at `r` stands beside what the row `row` holds (within its height, left of what it holds at
+/// its foot) or under it (past its foot, off its flow).
+fn cmt_beside(r : (Double, Double, Double, Double), row : (Double, Double, Double, Double)) -> Bool {
+  r.1 + r.3 <= row.1 + row.3 + 0.5 && r.1 >= row.1 - 0.5
+}
+
+///|
+/// Fails, the look put back first, naming case `c` at width `w`.
+fn cmt_fail(c : CmtCase, w : Double, s : String) -> Unit {
+  comma_under_fail("\{c.name} at \{w}: " + s)
+}
+
+///|
+test "comma look, every kind of message of one's own and every mix: going up (上传中, how far), landed, its agents yet to take it, its time, followed: never a point taller or shorter, nothing over anything, said once, beside its one foot at a wide column's, under it otherwise" {
+  sf::set_words(sfbase::fill)
+  let waiting = sf::t("web-main.chat.waitingAgent")
+  let uploading = sf::t("common.uploading")
+  for c in cmt_cases() {
+    for case in [(1280.0, 0), (660.0, 0), (390.0, 2), (320.0, 2)] {
+      let (w, platform) = case
+      let out : signals::Signal[Option[sfbase::Outgoing]] = signals::signal(Some(cmt_out(c, true)))
+      let said : signals::Signal[sfbase::Message] = signals::signal(outgoing_row(cmt_out(c, true)))
+      let since = signals::signal(1.0e15)
+      let made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+      let t = comma_under_new(w, platform=platform, made=made, out=fn() { out.get() }, since=fn() { since.get() }, h=1000.0, fn() { said.get() })
+      since.set(t.time())
+      t.run_for(ui::move_most_ms)
+      let h0 = comma_under_row_h(made)
+      let row = match made.v {
+        Some(r) => r.node.rect()
+        Option::None => (0.0, 0.0, 0.0, 0.0)
+      }
+      let expect_side = if w > chat_narrow_w { c.side } else { .SideNone }
+      let check = fn(step : String, said_now : Option[String]) {
+        let h = comma_under_row_h(made)
+        if (h - h0).abs() > 0.01 {
+          cmt_fail(c, w, "\{step}: the row went \{h0} to \{h}")
+        }
+        // (tiles and pills of one message line up at their right, each as wide as it needs, as Comma's own: their left
+        // edges never one: rule 5's)
+        let ragged = c.quotes.length() + cmt_landed(c).length() > 1
+        let faults = collections::arr_filter(audit_but_card_marks(t), fn(f) { !(ragged && f.starts_with("rule 5: ") && f.contains(" at its left of the others' edge")) })
+        if !faults.is_empty() {
+          cmt_fail(c, w, "\{step}: " + faults.join(" | "))
+        }
+        match said_now {
+          Some(s) =>
+          match cmt_seen(t, s) {
+            Some(r) => {
+              let beside = cmt_beside(r, row)
+              if expect_side != .SideNone && !beside || expect_side == .SideNone && beside {
+                cmt_fail(c, w, "\{step}: 「\{s}」 at \{r.0},\{r.1} \{r.2}x\{r.3}, the row \{row.0},\{row.1} \{row.2}x\{row.3}, beside \{beside}")
+              }
+              if r.0 < 0.0 || r.0 + r.2 > w + 0.5 {
+                cmt_fail(c, w, "\{step}: 「\{s}」 off the pane at \{r.0}")
+              }
+            }
+            Option::None => cmt_fail(c, w, "\{step}: 「\{s}」 not seen")
+          }
+          Option::None => ()
+        }
+      }
+      // (going up, a while on its way: 上传中 with its ring, off the flow; else 正在发送)
+      t.run_for(sending_shows_ms)
+      check("going up", Some(if c.uploads.is_empty() { sf::t("web-main.chat.sending") } else { uploading }))
+      // (landed: its files up, the same pills)
+      out.set(Some(cmt_out(c, false)))
+      said.set(outgoing_row(cmt_out(c, false)))
+      t.run_for(ui::move_most_ms)
+      check("landed", Option::None)
+      // (the core's: its agents yet to take it)
+      out.set(Option::None)
+      said.set(sfbase::Message::{ ..outgoing_row(cmt_out(c, false)), said: true, waiting: true, time: said_msg().time })
+      t.run_for(ui::move_most_ms)
+      check("waiting", Some(waiting))
+      if comma_side_words(t, uploading) is Some(_) {
+        cmt_fail(c, w, "上传中 still said with its agents yet to take it")
+      }
+      said.set(sfbase::Message::{ ..said.get(), waiting: false })
+      t.run_for(ui::move_most_ms)
+      check("its time", Option::None)
+      said.set(sfbase::Message::{ ..said.get(), followed: true })
+      t.run_for(ui::move_most_ms)
+      check("followed", Option::None)
+      if comma_under_seen(t, "2 分钟前") is Some(_) || comma_side_words(t, waiting) is Some(_) {
+        cmt_fail(c, w, "followed: something still said of it")
+      }
+      sf::set_comma_look(false)
+    }
+  }
+}
+
+///|
+test "comma look, at 1.3 in English: what is said of every kind of message of one's own stays on the pane, beside its foot where there is room" {
+  for c in cmt_cases() {
+    for w in [701.0, 1280.0] {
+      let made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+      let t = said_new(w, h=1000.0, fn(v, src, here) {
+        sf::set_language(Some("en"))
+        sf::set_comma_look(true)
+        made.v = Some(mine_said_node(v, src, here, fn() { "m:ts5" }, fn() { row_side((here.width)()) }, fn() { 0.0 }, fn() { sfbase::Message::{ ..said_msg(mine=true, waiting=true), text: c.text, words: Option::None, attachments: cmt_landed(c), quotes: c.quotes } }))
+      })
+      t.set_font_scale(1.3)
+      t.run_for(ui::move_most_ms)
+      let waiting = sf::t("web-main.chat.waitingAgent")
+      let row = match made.v {
+        Some(r) => r.node.rect()
+        Option::None => (0.0, 0.0, 0.0, 0.0)
+      }
+      match comma_under_seen(t, waiting) {
+        Some(r) => {
+          if r.0 < 0.0 || r.0 + r.2 > w + 0.5 {
+            sf::set_language(Option::None)
+            cmt_fail(c, w, "at 1.3 off the pane at \{r.0}, \{r.2} wide")
+          }
+          if w >= 1280.0 && c.side != .SideNone && !cmt_beside(r, row) {
+            sf::set_language(Option::None)
+            cmt_fail(c, w, "at 1.3 not beside its foot where there is room: \{r.0},\{r.1}")
+          }
+        }
+        Option::None => {
+          sf::set_language(Option::None)
+          cmt_fail(c, w, "at 1.3 not seen")
+        }
+      }
+      sf::set_language(Option::None)
+      sf::set_comma_look(false)
+    }
+  }
+}
+
+///|
+test "comma look, a message of one's own of words and more: a pointer on any of it (its picture, film, quote, file, bubble) shows its time, on the room left of it nothing" {
+  sf::set_words(sfbase::fill)
+  for c in cmt_cases() {
+    if c.text == "" && c.quotes.length() != 1 {
+      continue
+    }
+    let made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+    let t = comma_under_new(1280.0, made=made, h=1000.0, fn() { sfbase::Message::{ ..said_msg(mine=true), text: c.text, words: Option::None, attachments: cmt_landed(c), quotes: c.quotes } })
+    t.run_for(ui::move_most_ms)
+    let row = match made.v {
+      Some(r) => r.node.rect()
+      Option::None => (0.0, 0.0, 0.0, 0.0)
+    }
+    let points : Array[(String, (Double, Double))] = []
+    for a in cmt_landed(c) {
+      let k = file_kind(a.name)
+      if k == "image" || k == "video" {
+        for p in t.locate("img:" + a.name) {
+          points.push((a.name, p))
+        }
+      } else {
+        match t.rect_of(a.name) {
+          Some(r) => points.push((a.name, (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)))
+          Option::None => ()
+        }
+      }
+    }
+    for q in c.quotes {
+      if q.file == "" {
+        match collections::arr_iter(t.words()).find_first(fn(x) { x.0.contains(q.text) }) {
+          Some(x) => points.push((q.text, (x.1 + x.3 / 2.0, x.2 + x.4 / 2.0)))
+          Option::None => ()
+        }
+      }
+    }
+    if c.text != "" {
+      let b = comma_side_bubble(t)
+      points.push(("bubble", (b.0 + b.2 / 2.0, b.1 + b.3 / 2.0)))
+    }
+    if points.length() < (if c.text != "" { 1 } else { 0 }) + c.quotes.length() {
+      cmt_fail(c, 1280.0, "found \{points.length()} parts of it to point at")
+    }
+    for p in points {
+      t.move_to(40.0, (p.1).1)
+      t.run_for(ui::move_most_ms)
+      if comma_under_seen(t, "2 分钟前") is Some(_) {
+        cmt_fail(c, 1280.0, "its time shown with the pointer on the room left of \{p.0}")
+      }
+      t.move_to((p.1).0, (p.1).1)
+      t.run_for(ui::move_most_ms)
+      match comma_under_seen(t, "2 分钟前") {
+        Some(r) =>
+        if !cmt_beside(r, row) {
+          cmt_fail(c, 1280.0, "its time under a pointer on \{p.0} not beside its foot: \{r.0},\{r.1}")
+        }
+        Option::None => cmt_fail(c, 1280.0, "its time not shown with the pointer on \{p.0} at \{(p.1).0},\{(p.1).1}")
+      }
+    }
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "comma look: a file going up is a pill as tall and as wide as once it is up, in the same place, its ring in its mark's" {
+  sf::set_words(sfbase::fill)
+  for text in ["", "好，就这么办"] {
+    let c = CmtCase::{ name: "up", text, files: [], quotes: [], uploads: ["notes.txt"], side: .SideUpload }
+    let out : signals::Signal[Option[sfbase::Outgoing]] = signals::signal(Some(cmt_out(c, true)))
+    let t = comma_under_new(1280.0, out=fn() { out.get() }, fn() { outgoing_row(out.get().unwrap_or(cmt_out(c, false))) })
+    t.run_for(ui::move_most_ms)
+    let going = t.rect_of("notes.txt")
+    let rings = collections::arr_filter(t.drawn_instances(), fn(i) { i[5] == 10.0 }).length()
+    out.set(Some(cmt_out(c, false)))
+    t.run_for(ui::move_most_ms)
+    let landed = t.rect_of("notes.txt")
+    if going is Option::None || going != landed {
+      comma_under_fail("words \{text != ""}: its name going up at \{going.unwrap_or((0.0, 0.0, 0.0, 0.0)).0},\{going.unwrap_or((0.0, 0.0, 0.0, 0.0)).1}, landed at \{landed.unwrap_or((0.0, 0.0, 0.0, 0.0)).0},\{landed.unwrap_or((0.0, 0.0, 0.0, 0.0)).1}")
+    }
+    if rings == 0 {
+      comma_under_fail("words \{text != ""}: no ring going up")
+    }
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "comma look: a file up and one going up are pills of one wrap, side by side where they fit, the one landing moving neither nor the row" {
+  sf::set_words(sfbase::fill)
+  for text in ["", "好，就这么办"] {
+    for case in [(1280.0, 0), (390.0, 2)] {
+      let (w, platform) = case
+      let c = CmtCase::{ name: "up+done", text, files: [cmt_file("notes.txt")], quotes: [], uploads: ["plan.pdf"], side: .SideNone }
+      let out : signals::Signal[Option[sfbase::Outgoing]] = signals::signal(Some(cmt_out(c, true)))
+      let made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+      let t = comma_under_new(w, platform=platform, made=made, out=fn() { out.get() }, h=1000.0, fn() { outgoing_row(out.get().unwrap_or(cmt_out(c, false))) })
+      t.run_for(ui::move_most_ms)
+      let h0 = comma_under_row_h(made)
+      let done0 = t.rect_of("notes.txt")
+      let going0 = t.rect_of("plan.pdf")
+      match (done0, going0) {
+        (Some(d), Some(g)) =>
+        if w >= 1280.0 && (d.1 - g.1).abs() > 0.5 {
+          cmt_fail(c, w, "words \{text != ""}: going up on another line than the file up: \{d.1} and \{g.1}")
+        }
+        _ => cmt_fail(c, w, "words \{text != ""}: a pill not drawn")
+      }
+      let faults = collections::arr_filter(audit_but_card_marks(t), fn(f) { !(f.starts_with("rule 5: ") && f.contains(" at its left of the others' edge")) })
+      if !faults.is_empty() {
+        cmt_fail(c, w, "going up: " + faults.join(" | "))
+      }
+      out.set(Some(cmt_out(c, false)))
+      t.run_for(ui::move_most_ms)
+      let h1 = comma_under_row_h(made)
+      if (h1 - h0).abs() > 0.01 {
+        cmt_fail(c, w, "words \{text != ""}: the row went \{h0} to \{h1} as it landed")
+      }
+      if t.rect_of("notes.txt") != done0 || t.rect_of("plan.pdf") != going0 {
+        cmt_fail(c, w, "words \{text != ""}: a pill moved as it landed")
+      }
+      let faults = collections::arr_filter(audit_but_card_marks(t), fn(f) { !(f.starts_with("rule 5: ") && f.contains(" at its left of the others' edge")) })
+      if !faults.is_empty() {
+        cmt_fail(c, w, "landed: " + faults.join(" | "))
+      }
+      sf::set_comma_look(false)
+    }
+  }
+}
+
+///|
+test "comma look: parts sent side by side (two pictures, two files on a line) ride as one row, never lowered twice" {
+  let fly = SentFly::{ flight: sent_part_flight, delay: 0.0, lead: sent_words_part, led: fn(_) { }, dy_told: fn(_) { }, stack: Some(sent_stack_new()) }
+  // (the bubble at the foot; two files side by side over it; two pictures side by side over those)
+  fly.stack_note(sent_words_part, 400.0, fn(t) { 44.0 * (1.0 - comma_send_bubble_scale_at(t)) })
+  fly.stack_note("f:0", 360.0, fn(t) { 32.0 * (1.0 - comma_send_file_scale_at(t)) })
+  fly.stack_note("f:1", 360.4, fn(t) { 32.0 * (1.0 - comma_send_file_scale_at(t)) })
+  fly.stack_note("i:0", 200.0, fn(t) { 140.0 * (1.0 - comma_send_image_total_scale_at(t, 0.3)) })
+  fly.stack_note("i:1", 200.0, fn(t) { 120.0 * (1.0 - comma_send_image_total_scale_at(t, 0.3)) })
+  for t in [0.0, 60.0, 110.0, 200.0, 300.0, 420.0, 600.0, comma_send_duration_ms] {
+    let bubble = 44.0 * (1.0 - comma_send_bubble_scale_at(t))
+    let file = 32.0 * (1.0 - comma_send_file_scale_at(t))
+    if (fly.stack_ride(360.0, t) - bubble).abs() > 0.000001 || (fly.stack_ride(360.4, t) - bubble).abs() > 0.000001 {
+      panic("a file beside a file rode it at \{t}")
+    }
+    let pictures = fly.stack_ride(200.0, t)
+    if (pictures - (bubble + file)).abs() > 0.000001 {
+      panic("the pictures rode \{pictures} at \{t}, the files' row and the bubble \{bubble + file}")
+    }
+    // (over the pictures: the larger of the two's drop, once)
+    let big = 140.0 * (1.0 - comma_send_image_total_scale_at(t, 0.3))
+    let small = 120.0 * (1.0 - comma_send_image_total_scale_at(t, 0.3))
+    if (fly.stack_ride(100.0, t) - (bubble + file + sf::dmax(big, small))).abs() > 0.000001 {
+      panic("what is over two pictures side by side rode them twice at \{t}")
+    }
+  }
+}
+
+///|
+test "comma look: what is over a sent bubble rides its drawn top as its scale lowers it alone: none as it sets out, its shell however tall, none landed" {
+  // (set out as a shell 120 tall for a bubble 44 tall, flying up and across)
+  let (th, sh, dx, dy) = (44.0, 120.0, -60.0, -300.0)
+  // (as it sets out, what is over it stays where it stood in the composer: its shell's top under it)
+  if comma_bubble_top_drop(0.0, th, sh, dx, dy).abs() > 0.000001 {
+    panic("as it sets out it lowers what is over it: \{comma_bubble_top_drop(0.0, th, sh, dx, dy)}")
+  }
+  if comma_bubble_top_drop(comma_send_duration_ms, th, sh, dx, dy).abs() > 0.000001 {
+    panic("landed its top is its own")
+  }
+  // (in its dip, what is over it lowered with its top, never raised)
+  let dip = 95.0
+  if !(comma_send_bubble_scale_at(dip) < 1.0) || !(comma_bubble_top_drop(dip, th, sh, dx, dy) > 0.0) {
+    panic("in its dip it lowers what is over it: \{comma_bubble_top_drop(dip, th, sh, dx, dy)}")
+  }
+  for t in [0.0, 16.0, 40.0, 80.0, 95.0, 200.0, 500.0, 795.0] {
+    // (its shell's height as drawn, scaled: only its scale's, over or under 1)
+    let cur_h = sf::dmax(1.0, th + (sh - th) * (1.0 - comma_send_height_at(t, dx, dy)))
+    if (comma_bubble_top_drop(t, th, sh, dx, dy) - cur_h * (1.0 - comma_send_bubble_scale_at(t))).abs() > 0.000001 {
+      panic("its drop at \{t} not its scale's alone")
+    }
+    // (a shell as tall as the bubble: its scale's dip alone)
+    if (comma_bubble_top_drop(t, th, th, dx, dy) - th * (1.0 - comma_send_bubble_scale_at(t))).abs() > 0.000001 {
+      panic("a shell as tall as its bubble: \{t}")
+    }
+  }
+}
+
+///|
+test "comma look: words said of one quote alone are what is copied of its message, as its bubble says them" {
+  let m = sfbase::Message::{ ..said_msg(mine=true), text: "", words: Option::None, quotes: [cmt_quote("先把签名核对一遍", comment="这句再看看")] }
+  sf::set_comma_look(true)
+  let lifted = comma_lifted_message(m).text
+  sf::set_comma_look(false)
+  if lifted != "这句再看看" {
+    panic("lifted \{lifted}")
+  }
 }

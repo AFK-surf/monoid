@@ -147,6 +147,7 @@ pub fn outbox_edit(src : sfbase::Source, key : String, now : sfbase::Outgoing, d
 ///|
 fn composing_reset() -> Unit {
   comment_rows_live.clear()
+  composer_comment_fields.clear()
   composer_foot_way.v = Option::None
   composer_width_last.v = ("", "", 0.0, 0.0)
   composing.let_go.clear(loc="src/sfpages/composer.pion@stillfail")

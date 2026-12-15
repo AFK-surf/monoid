@@ -25,7 +25,7 @@ import "view"
 /// and let go: fill.ts), how far on its capsule (video_item's). What it reads of its data is bound: one sent from here,
 /// told its station's path and length as the core's row takes it over, has its still read anew for the file it is then
 /// (its station's, or the frame the preview was left at, kept by that file's id) and its capsule's length as told.
-fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, place : MessageFilesAt, a : () -> sfbase::Attachment, by : () -> Option[(String, String, String)], at : () -> String, w : () -> Double, h : () -> Double, corner? : Double, flies_from? : Option[(Double, Double, Double, Double)], fly? : SentFly, part? : String) -> Unit {
+fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, place : MessageFilesAt, a : () -> sfbase::Attachment, by : () -> Option[(String, String, String)], at : () -> String, w : () -> Double, h : () -> Double, corner? : Double, flies_from? : Option[(Double, Double, Double, Double)], fly? : SentFly, part? : String, flying_by? : () -> Bool) -> Unit {
   let corner = match corner { Some(v) => v, None => sf::message_file_corner }
   let flies_from = match flies_from { Some(v) => v, None => Option::None }
   let fly = match fly { Some(v) => v, None => sent_fly_alone }
@@ -58,7 +58,16 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
         marks.put(0.0, loc="src/sfpages/message_video_node.pion@stillfail")
         f.reacts(fn() { f.flying_now() }, fn(on) { if !on { marks.go(1.0, motion::tween(sf::dur_ms, ease=ui::Ease::Out), at=f.cause_at(), loc="src/sfpages/message_video_node.pion@stillfail") } }, at_start=false)
       }
-      Option::None => ()
+      Option::None =>
+      match flying_by {
+        // (flown by what holds it (Comma's look: sent_image_fly's box, at its own size the whole way): its capsule
+        // coming in as that lands, nothing of how its still is cut changing on the way)
+        Some(flying) => {
+          marks.put(0.0, loc="src/sfpages/message_video_node.pion@stillfail")
+          f.reacts(flying, fn(on) { if !on { marks.go(1.0, motion::tween(sf::dur_ms, ease=ui::Ease::Out), at=f.cause_at(), loc="src/sfpages/message_video_node.pion@stillfail") } }, at_start=false)
+        }
+        Option::None => ()
+      }
     }
     // (its name, which nothing over its picture says, whole by it while what it shows shows cut short: video_item's tip)
     sf::tip_node(tips, f, fn() { a().name }, repeats=true) |> ignore
