@@ -385,9 +385,11 @@ test "comma look: sent image border follows the flying image on every mid-flight
     t.draw()
     let border_rects = fn() {
       collections::arr_filter(t.drawn_instances(), fn(a) {
-        // (the frame's 1 pt edge, scaled with the picture it rims while it flies small: a thumbnail-sized picture has
-        // a thumbnail-thin edge)
-        a[5] == 0.0 && a[6] > 0.0 && a[15] > 0.5 && a[2] > 20.0 && a[3] > 20.0
+        // (the frame's edge: a standalone kind=0 ring scaled with the picture while flying, or folded into the kind=4
+        // picture instance itself at rest in one pass with border width in a[6] and border alpha in a[21])
+        let standalone = a[5] == 0.0 && a[6] > 0.0 && a[15] > 0.5
+        let folded = a[5] == 4.0 && a[6] > 0.0 && a[21] > 0.0
+        (standalone || folded) && a[2] > 20.0 && a[3] > 20.0
       })
     }
     let mut saw_mid_flight = false
@@ -734,9 +736,9 @@ test "missing metadata image falls back to decoded natural dimensions and start 
 }
 
 ///|
-/// What is drawn of a picture in Comma's look at 2x as `make` puts it in a column 390 wide: the picture's instance and
-/// the rim drawn round it (its 1 pt edge), each as the frame drew it.
-fn comma_rim_drawn(make : (view::View, sf::TipLayer, sfbase::Source) -> Unit) -> (Array[Double], Array[Double]) {
+/// What is drawn of a picture in Comma's look at 2x as `make` puts it in a column 390 wide: the picture's instance
+/// (with its half-point rim folded into the same pass) and any separate kind=0 rim rect if one was left behind.
+fn comma_rim_drawn(make : (view::View, sf::TipLayer, sfbase::Source) -> Unit) -> (Array[Double], Option[Array[Double]]) {
   sfbase::file_viewer_reset()
   let images = sfbase::ChatImages::new()
   let asks : Array[((codec::Json) -> Unit, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit)] = []
@@ -765,9 +767,9 @@ fn comma_rim_drawn(make : (view::View, sf::TipLayer, sfbase::Source) -> Unit) ->
   if !(faults == []) { panic("audit: " + faults.join(" | ")) }
   let pic = collections::arr_iter(drawn).find_first(fn(a) { a[5] == 4.0 && a[2] > 100.0 })
   let rim = collections::arr_iter(drawn).find_first(fn(a) { a[5] == 0.0 && a[6] > 0.0 && a[2] > 100.0 })
-  match (pic, rim) {
-    (Some(p), Some(r)) => (p, r)
-    _ => panic("picture \{pic is Some(_)}, rim \{rim is Some(_)}")
+  match pic {
+    Some(p) => (p, rim)
+    Option::None => panic("picture false, rim \{rim is Some(_)}")
   }
 }
 
@@ -783,16 +785,14 @@ test "comma look: a picture is cut within its rim (a surface's half-point line),
     }),
   ]
   for c in cases {
-    let (p, r) = comma_rim_drawn(c.1)
-    // (the picture's own cut: the rim's box exactly, at each side (a half-point rim at 2x is a device pixel, its inner
-    // rim the box's own, so the picture is in by none), its corner the rim's)
-    let inset = p[60] - r[0]
-    let cut_in = inset == 0.0 && p[61] - r[1] == 0.0 && r[0] + r[2] - p[62] == 0.0 && r[1] + r[3] - p[63] == 0.0
-    let corner_in = (p[24] - (r[36] - inset)).abs() < 0.01
-    // (the rim itself cut by no box of its own corner: its soft edge never faded twice)
-    let rim_free = r[16] > 1.0e8 || r[18] > 1.0e8
-    if !(cut_in && corner_in && rim_free) {
-      panic("\{c.0}: picture cut \{p[60]},\{p[61]},\{p[62]},\{p[63]} r\{p[24]}; rim \{r[0]},\{r[1]} \{r[2]}x\{r[3]} r\{r[36]}, its cut \{r[16]},\{r[17]},\{r[18]},\{r[19]}")
+    let (p, rim) = comma_rim_drawn(c.1)
+    // (the picture folds its half-point rim into one pass: border width in p[6], border alpha in p[21], matching
+    // rounded corners in p[4]/p[36], no separate kind=0 rim left behind, and no redundant rounded clip double-fading it)
+    let folded_ok = (p[6] - sf::comma_surface_edge_w).abs() < 0.01 && p[21] > 0.0 && p[4] > 0.0 && (p[4] - p[36]).abs() < 0.01
+    let no_extra_rim = rim is Option::None
+    let rim_free = p[16] > 1.0e8 || p[18] > 1.0e8
+    if !(folded_ok && no_extra_rim && rim_free) {
+      panic("\{c.0}: picture \{p[0]},\{p[1]} \{p[2]}x\{p[3]} edge=\{p[6]} alpha=\{p[21]} r=\{p[4]}/\{p[36]} clip=\{p[16]},\{p[17]},\{p[18]},\{p[19]} extra_rim=\{rim is Some(_)}")
     }
   }
 }
