@@ -11,7 +11,12 @@ import "sql_db"
 // Answers kept at most (the latest used last).
 let OUTFLOW_CHATS_CACHE_CAP : Int = 32
 
+// A commit from another process changes only data_version. Bound reuse from the original read.
+let CHATS_CACHE_NON_CHAT_TTL_MS : Int64 = 15000L
+
 struct ChatsKept {
+  chat_gen : Int
+  at_ms : Int64
   key : String
   version : Int64
   aux : String
@@ -89,23 +94,27 @@ fn ChatsCache::answer(
   db : sql_db::Db,
   data : String,
   key : String,
+  now_ms : Int64,
   fill : () -> Result[(String, Bool), String],
 ) -> Result[String, String] {
   let version = match usage_data_version(db) { Some(v) => v; None => return match fill() { Ok((s, _)) => Ok(s); Err(e) => Err(e) } }
   let aux = match usage_aux_sig(data) { Some(a) => a; None => return match fill() { Ok((s, _)) => Ok(s); Err(e) => Err(e) } }
+  let gen0 = sql_db::outflow_chats_write_gen()
   for i in 0..<self.kept.length() {
     let k = self.kept[i]
     if k.key != key { continue }
-    if k.version == version && k.aux == aux {
+    if k.aux == aux && k.chat_gen == gen0 &&
+    (k.version == version || (now_ms >= k.at_ms && now_ms - k.at_ms < CHATS_CACHE_NON_CHAT_TTL_MS)) {
       if i != self.kept.length() - 1 { self.keep(key, Some(k)) }
       return Ok(k.answer)
     }
     break
   }
   let (answer, made) = fill()?
-  // (kept only if the store stands as it was read: one written as it was read could be half in the answer)
-  self.keep(key, if !made && usage_data_version(db) == Some(version) {
-    Some(ChatsKept::{ key: key, version: version, aux: aux, answer: answer })
+  // Keep the version from before the read. A commit during the read must also start the expiry check.
+  let gen1 = sql_db::outflow_chats_write_gen()
+  self.keep(key, if !made && gen1 == gen0 {
+    Some(ChatsKept::{ key: key, version: version, aux: aux, chat_gen: gen0, at_ms: now_ms, answer: answer })
   } else {
     None
   })

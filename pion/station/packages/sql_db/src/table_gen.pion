@@ -5,6 +5,52 @@
 // backup or a close. Only the table a write names is known: one a trigger changes is not told. Another connection's
 // commits are not seen here: `Db::data_version` (schema.pion) tells them.
 
+// All connections in this process publish writes after commit. Other processes change data_version alone.
+let SHARED_OUTFLOW_CHATS_GEN : AtomicInt = AtomicInt::new(0)
+
+pub fn outflow_chats_write_gen() -> Int { SHARED_OUTFLOW_CHATS_GEN.load() }
+
+fn bump_outflow_chats_write_gen() -> Unit {
+  let _ = SHARED_OUTFLOW_CHATS_GEN.fetch_add(1)
+}
+
+// Exclude a table only if neither it nor its triggers can change an outflowChats answer.
+fn is_non_outflow_chats_table(tbl : String) -> Bool {
+  match tbl {
+    "jobs" => true
+    "job_ends" => true
+    "job_notices" => true
+    "remote_runs" => true
+    "usage" => true
+    "usage_15m" => true
+    "usage_15m_meta" => true
+    "usage_scope_totals" => true
+    "usage_span" => true
+    "usage_files" => true
+    "usage_cache_dirty" => true
+    "usage_cache_15m" => true
+    "usage_cache_fill" => true
+    "usage_counter" => true
+    "profile_status" => true
+    "profile_quota_hours" => true
+    "profiles" => true
+    "transcript_lengths" => true
+    "mesh_announcements" => true
+    "outbox" => true
+    "session_recover_waits" => true
+    "session_recover_turn_stage" => true
+    "turn_workload_by_id" => true
+    _ => false
+  }
+}
+
+fn Db::flush_outflow_chats_write(self : Db) -> Unit {
+  if self.pending_outflow_chats_write && self.raw.autocommit() {
+    self.pending_outflow_chats_write = false
+    bump_outflow_chats_write_gen()
+  }
+}
+
 /// The write generation of `table` (as a single-table write names it, in lower case) on this connection.
 pub fn Db::table_generation(self : Db, table : String) -> Int64 {
   self.any_table_gen + self.table_gens.get(table).unwrap_or(0L)
@@ -16,6 +62,7 @@ pub fn Db::table_generation(self : Db, table : String) -> Int64 {
 fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
   if reads_only {
     if is_tx_word(sql) && !is_tx_control_sql(sql) {
+      self.pending_outflow_chats_write = true
       self.any_table_gen = self.any_table_gen + 1L
     }
     return
@@ -24,8 +71,14 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
     return
   }
   match sql_write_target_table(sql) {
-    Some(tbl) => self.table_gens.set(tbl, self.table_gens.get(tbl).unwrap_or(0L) + 1L)
-    None => self.any_table_gen = self.any_table_gen + 1L
+    Some(tbl) => {
+      self.table_gens.set(tbl, self.table_gens.get(tbl).unwrap_or(0L) + 1L)
+      if !is_non_outflow_chats_table(tbl) { self.pending_outflow_chats_write = true }
+    }
+    None => {
+      self.any_table_gen = self.any_table_gen + 1L
+      self.pending_outflow_chats_write = true
+    }
   }
 }
 

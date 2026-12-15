@@ -1156,7 +1156,7 @@ fn IndexKeeper::take(self : IndexKeeper, m : host_connects::CommaIndexAsk) -> Un
           let now_ms = clock_now_ms(self.w)
           let pages = comma_pages_of(data, Some(ws), now_ms.to_double() / 1000.0)
           let key = comma_chats_cache_key(ws, home, field(asked, "lang"), pages, asked, comma_chats_words(words))
-          self.chats_cache.answer(d, data, key, fn() -> Result[(String, Bool), String] {
+          self.chats_cache.answer(d, data, key, now_ms, fn() -> Result[(String, Bool), String] {
             comma_read_chats_made(data, d, asked, words, now_ms, pages)
           })
         }
