@@ -40,8 +40,6 @@ interface Entry {
   listeners: Set<() => void>;
   unsubscribe: (() => void) | null;
   drop: ReturnType<typeof setTimeout> | null;
-  /** What a render waits on for its first value (`useReady`), settled once waited, whether it came or not. */
-  ready?: Promise<void>;
   /** How long it is kept once nobody watches it, when not LINGER_MS. */
   linger?: number;
 }
@@ -54,21 +52,6 @@ const LINGER_MS = 30_000;
 const LINGER_CHAT_MS = 5 * 60_000;
 const entries = new Map<string, Entry>();
 
-/** What a page knows of a topic before any core answers: nothing, unless it said (setTopicSource). */
-let known: ((topic: Topic) => unknown) | null = null;
-
-/**
- * For a page whose data is its own (the site's demo): each topic starts at the value `source` gives, instead of loading,
- * so the first render (on the server too: the site is built to HTML) already shows it.
- */
-function setTopicSource(source: (topic: Topic) => unknown): void {
-  known = source;
-}
-
-/** What the page knows of a topic before any core answers (setTopicSource), if it knows anything. */
-export function knownOf(topic: Topic): unknown {
-  return known?.(topic) ?? undefined;
-}
 const IDLE: TopicState<never> = { value: undefined, error: null, loading: false };
 
 /** The same key for the same topic, whatever order its fields were written in. */
@@ -79,8 +62,7 @@ export function topicKey(topic: Topic): string {
 function entry(key: string, topic?: Topic): Entry {
   let found = entries.get(key);
   if (!found) {
-    const value = topic && known ? known(topic) : undefined;
-    found = { state: value === undefined || value === null ? { value: undefined, error: null, loading: true } : { value, error: null, loading: false }, listeners: new Set(), unsubscribe: null, drop: null };
+    found = { state: { value: undefined, error: null, loading: true }, listeners: new Set(), unsubscribe: null, drop: null };
     if (topic?.topic === "chat") found.linger = LINGER_CHAT_MS;
     entries.set(key, found);
     // Created by a render that may never commit: dropped unless someone listens.
@@ -134,6 +116,5 @@ export function useTopic<T = unknown>(topic: Topic | null): TopicState<T> {
   const subscribe = useCallback((listener: () => void) => (topic && key ? listen(key, topic, listener) : () => undefined), [key]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const snapshot = useCallback(() => (key ? entry(key, topic!).state : IDLE), [key]);
-  // On the server (the site built to HTML) the same: what is known already.
   return useSyncExternalStore(subscribe, snapshot, snapshot) as TopicState<T>;
 }
