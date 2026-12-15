@@ -1038,6 +1038,9 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
   for (const p of [
     "pion/app/packages/sfapp/src/app.pion",
     "pion/ui/packages/sf_widgets/src/btn.pion",
+    "pion/client-core/packages/store/src/schema.pion",
+    "pion/client-core/pion.toml",
+    "pion/client-core/pion.lock",
     "client/i18n/catalog/en/ui.json",
     "shared/plain.ts",
     "package.json",
@@ -1051,8 +1054,6 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "pion/app/web/index.js",
     "pion/app/scripts/cold-start-web.mjs",
     "pion/app/TOOLCHAIN",
-    "pion/client-core/packages/store/src/schema.pion",
-    "pion/client-core/pion.lock",
     "scripts/plan.sh",
     ".github/workflows/pipeline.yml",
     ".github/actions/setup/action.yml",
@@ -1114,6 +1115,12 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "pion/app/scripts/test_ci_plan_pion_ui.py",
     "pion/app/scripts/mac-app.sh",
     "pion/app/scripts/mac-dmg-layout.py",
+    "pion/app/scripts/test-stillfail-web.mjs",
+    "pion/app/scripts/trace.mjs",
+    "pion/app/scripts/trace_test.mjs",
+    "pion/app/scripts/gen-carried.mjs",
+    "pion/app/scripts/cold-start-web.mjs",
+    "pion/app/scripts/memory-idb.mjs",
     "pion/station/scripts/ci_plan_pion_station.py",
     "pion/station/scripts/test_ci_plan_pion_station.py",
     "pion/station-host/scripts/parity_audit_lib/test_coverage_main_drift.json",
@@ -1239,7 +1246,6 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "pion/base/packages/base_codec/pion.toml",
     "pion/base/packages/wire/src/wire.pion",
     "pion/base/packages/wire/pion.toml",
-    "pion/app/scripts/trace.mjs",
     "pion/station-main/packages/station_cli/src/release_keys.pion",
     "pion/client-core/test/chat-counts-scale.ts",
     "cloud/README.md",
@@ -1429,10 +1435,9 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     assert.equal(runPlan([p]).pion_scale, "false", `pion_scale false for ${p}`);
   }
   for (const p of [
-    "pion/client-core/packages/sync/src/row_cache.pion",
     "pion/client-core/test/pion-scale-gate.mjs",
-    "pion/client-core/pion.toml",
-    "pion/client-core/pion.lock",
+    "pion/client-core/scripts/maint-sql.mjs",
+    "pion/client-core/scripts/pion-scale-corpus-gen.mjs",
     "web/src/core/wasm-sql.ts",
     "scripts/scale-gate.ts",
   ]) {
@@ -1440,6 +1445,9 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).pion_scale, "true", `PR pion_scale true for direct path ${p}`);
   }
   for (const p of [
+    "pion/client-core/packages/sync/src/row_cache.pion",
+    "pion/client-core/pion.toml",
+    "pion/client-core/pion.lock",
     "pion/base/packages/sql/src/db.pion",
     "pion/rules/packages/lock/src/lock.pion",
     "pion/sched/packages/sched_core/src/decide.pion",
@@ -1555,8 +1563,8 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
   assert.equal(runPlan(["pion/client-core/packages/parity_cli/src/main.pion"]).pion_scale, "true", "merge_group pion_scale true for parity_cli");
   assert.equal(
     runPlan(["pion/client-core/packages/parity_cli/src/main.pion"], { GITHUB_EVENT_NAME: "pull_request" }).pion_scale,
-    "true",
-    "PR pion_scale true for parity_cli",
+    "false",
+    "PR pion_scale deferred to merge_group for parity_cli",
   );
   for (const p of [
     "pion/client-core/packages/alloc_gate/src/main.pion",
