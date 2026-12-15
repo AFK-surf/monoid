@@ -56,6 +56,9 @@ pub struct ChatPagesState {
   mut deps : PageDependencies
   mut outline_midnight_at : Int64
   mut outline_midnight_turn : Int
+  /// How often what the pages read was let go of (`clear`: a stop, the account gone), never a start: a midnight's
+  /// pages are made only of the reads it was armed under.
+  mut clear_gen : Int
 }
 
 pub fn ChatPagesState::new() -> ChatPagesState {
@@ -73,6 +76,7 @@ pub fn ChatPagesState::new() -> ChatPagesState {
     deps: PageDependencies::new(),
     outline_midnight_at: 0L,
     outline_midnight_turn: 0,
+    clear_gen: 0,
   }
 }
 
@@ -85,6 +89,7 @@ fn ChatPagesState::clear(self : ChatPagesState) -> Unit {
   self.entry_runs.clear()
   self.outline_midnight_at = 0L
   self.outline_midnight_turn += 1
+  self.clear_gen += 1
 }
 
 fn ChatPagesState::drop_sub(self : ChatPagesState, id : Int64) -> Unit {
@@ -677,14 +682,25 @@ fn ClientCore::arm_chat_outline_midnight_wake(self : ClientCore, now_ms : Int64)
   self.chat_page_reads.outline_midnight_turn += 1
   let turn = self.chat_page_reads.outline_midnight_turn
   let ep = self.account_epoch
+  // (what the pages read let go of, never the run: a start moves the run but keeps the reads and this wake, so a
+  // midnight armed before it still comes)
+  let cg = self.chat_page_reads.clear_gen
   let delay = if wait <= 0L { 1 } else if wait > 2147483647L { 2147483647 } else { wait.to_int() }
   self.rt.after_with(delay, fn() -> Unit {
-    if self.account_epoch != ep || self.chat_page_reads.outline_midnight_turn != turn {
+    if self.account_epoch != ep || self.chat_page_reads.clear_gen != cg || self.chat_page_reads.outline_midnight_turn != turn {
       return
     }
     self.chat_page_reads.outline_midnight_at = 0L
+    // (what read the day marked now, so a page that arms the next midnight before the task below runs is still made
+    // again of the new day; the pages made again in a task of their own, never the timer's: the app's messages go
+    // before it, and it is noted by its name, `pages-midnight`)
     self.chat_page_reads.deps.changed("midnight", whole=true)
-    self.push_dirty_pages(false, source=Some("midnight"))
+    let _ = self.rt.fork_quiet_named("pages-midnight", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      if self.account_epoch == ep && self.chat_page_reads.clear_gen == cg {
+        self.push_dirty_pages(false, source=Some("midnight"))
+      }
+      done(effect::Exit::Succeeded(()))
+    })
   }, true, "chatOutline:midnight")
 }
 
