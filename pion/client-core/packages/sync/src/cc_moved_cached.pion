@@ -1,9 +1,11 @@
-// Where the chats a chat's agent opened are now (`moved`, any number of hops), held in memory while `moved` stands as
-// it was read: `moved` read whole once (`store::load_moved_hops_bounded`, at most `store::MOVED_CACHE_LIMIT` rows) and
-// every chat's walk followed there, so a list of hundreds of opened chats asks nothing of SQLite where `moved` holds
-// tens of rows (its recursive walk cost thousands of steps a list). Held for one database at one generation of `moved`
-// (`table_generation`, which every write, `ROLLBACK` and DDL on the account's handle moves), let go of with the account;
-// a table past the limit, a handle held read-only or a read that failed ask `store::moved_stations_for` as before.
+// Where the chats a chat's agent opened are now (`moved`, any number of hops), held in memory by chat while `moved`
+// stands as it was read: each `(station, session)` asked is followed once by its key (`store::moved_stations_for`, a
+// primary-key lookup a pair and its hops) and held where it ends, or as not moved, so a list of hundreds of opened
+// chats asks nothing of SQLite once each was asked, and a first list costs what its own chats' walks cost, never a read
+// of the whole table (thousands of rows on a phone, hundreds of milliseconds cold). Held for one database at one
+// generation of `moved` (`table_generation`, which every write, `ROLLBACK` and DDL on the account's handle moves), at
+// most `store::MOVED_CACHE_LIMIT` chats, let go of with the account; a handle held read-only asks each time, and a
+// read that failed holds nothing of what it asked.
 
 import "sql"
 import "store"
@@ -12,20 +14,19 @@ struct MovedStationsCache {
   mut db_id : Int64
   mut moved_gen : Int64
   mut valid : Bool
-  mut overflow : Bool
-  mut hops : Map[String, String]
+  /// `station + "\u{1}" + session` → where it is now, `None` where it never moved (or its walk ends nowhere).
+  mut resolved : Map[String, Option[String]]
 }
 
 fn MovedStationsCache::new() -> MovedStationsCache {
-  MovedStationsCache::{ db_id: -1L, moved_gen: -1L, valid: false, overflow: false, hops: Map::new() }
+  MovedStationsCache::{ db_id: -1L, moved_gen: -1L, valid: false, resolved: Map::new() }
 }
 
 fn MovedStationsCache::clear(self : MovedStationsCache) -> Unit {
   self.db_id = -1L
   self.moved_gen = -1L
   self.valid = false
-  self.overflow = false
-  self.hops = Map::new()
+  self.resolved = Map::new()
 }
 
 fn moved_failed(failed : Option[Array[Bool]]) -> Unit {
@@ -46,7 +47,8 @@ fn ClientCore::moved_stations_uncached(self : ClientCore, origins : Array[(Strin
 }
 
 /// `store::moved_stations_for(self.db, origins)`'s answer (each origin `station + "\u{1}" + session` that moved, to
-/// where it is now), of what is held where `moved` stands as it was read; `failed[0]` set where it could not be read.
+/// where it is now), of what is held where `moved` stands as it was read and the rest asked by key; `failed[0]` set
+/// where it could not be read.
 fn ClientCore::moved_stations_cached(self : ClientCore, origins : Array[(String, String)], failed : Option[Array[Bool]] = None) -> Map[String, String] {
   if origins.length() == 0 {
     return Map::new()
@@ -58,41 +60,48 @@ fn ClientCore::moved_stations_cached(self : ClientCore, origins : Array[(String,
   let cur_gen = self.db.table_generation("moved")
   let cur_db = self.db.id.to_int64()
   if !cache.valid || cache.db_id != cur_db || cache.moved_gen != cur_gen {
-    match store::load_moved_hops_bounded(self.db) {
-      sql::SqlResult::Err(_) => {
-        cache.clear()
-        moved_failed(failed)
-        return Map::new()
-      }
-      sql::SqlResult::Ok(read) => {
-        cache.valid = true
-        cache.db_id = cur_db
-        cache.moved_gen = cur_gen
-        match read {
-          Some(m) => {
-            cache.overflow = false
-            cache.hops = m
-          }
-          None => {
-            cache.overflow = true
-            cache.hops = Map::new()
-          }
-        }
+    cache.resolved = Map::new()
+    cache.valid = true
+    cache.db_id = cur_db
+    cache.moved_gen = cur_gen
+  }
+  let out : Map[String, String] = Map::new()
+  let missing : Array[(String, String)] = []
+  let asked : Map[String, Bool] = Map::new()
+  for pair in origins {
+    let k = pair.0 + "\u{1}" + pair.1
+    match cache.resolved.get(k) {
+      Some(Some(at)) => out.set(k, at)
+      Some(None) => ()
+      None => if !asked.contains(k) {
+        asked.set(k, true)
+        missing.push(pair)
       }
     }
   }
-  if cache.overflow {
-    return self.moved_stations_uncached(origins, failed)
-  }
-  let out : Map[String, String] = Map::new()
-  if cache.hops.length() == 0 {
+  if missing.length() == 0 {
     return out
   }
-  for pair in origins {
+  let found = match store::moved_stations_for(self.db, missing) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => {
+      moved_failed(failed)
+      return Map::new()
+    }
+  }
+  // (past the limit, what is held is let go of and this list's chats held in its place)
+  if cache.resolved.length() + missing.length() > store::MOVED_CACHE_LIMIT {
+    cache.resolved = Map::new()
+  }
+  for pair in missing {
     let k = pair.0 + "\u{1}" + pair.1
-    match cache.hops.get(k) {
-      Some(at) => out.set(k, at)
+    let at = found.get(k)
+    match at {
+      Some(st) => out.set(k, st)
       None => ()
+    }
+    if cache.resolved.length() < store::MOVED_CACHE_LIMIT {
+      cache.resolved.set(k, at)
     }
   }
   out
