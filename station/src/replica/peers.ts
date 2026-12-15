@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { promisify } from "node:util";
 import { constants as zc, createZstdDecompress, zstdCompress } from "node:zlib";
+import { trimEmptyZstdFrame } from "./catalog-page.ts";
 import { type VerifiedFile, openVerifiedFile } from "./verified-file.ts";
 import { type Bytes, NoLink, Refused, bytesOf, withBytes } from "../mesh/bus.ts";
 import { fileBytes, oneBytes, readBytes, stopBytes } from "../mesh/files.ts";
@@ -49,7 +50,7 @@ async function withZstdDecodeSlot<T>(fn: () => Promise<T>): Promise<T> {
 
 async function compressIfWorth(raw: Buffer): Promise<{ body: Buffer; encoding?: "zstd" }> {
   if (raw.length < COMPRESS_MIN_BYTES) return { body: raw };
-  const comp = await zstdCompressAsync(raw, ZSTD_OPTIONS);
+  const comp = trimEmptyZstdFrame(await zstdCompressAsync(raw, ZSTD_OPTIONS));
   return comp.length < raw.length ? { body: comp, encoding: "zstd" } : { body: raw };
 }
 

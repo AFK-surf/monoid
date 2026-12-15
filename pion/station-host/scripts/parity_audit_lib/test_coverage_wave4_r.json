@@ -224,6 +224,8 @@
       "status": "ported_new",
       "pion_tests": [
         {"file": "pion/station-host/host_upkeep/src/catalog_page_test.pion", "test": "catalog page reads a Node frame and rejects malformed input"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_page_test.pion", "test": "catalog page reads Node's empty zstd frame after one frame and nothing else"},
+        {"file": "pion/station-host/host_upkeep/src/catalog_page_test.pion", "test": "replica zstd reads Node's empty frame on a piece boundary and refuses other trailing bytes"},
         {"file": "pion/station-host/host_upkeep/src/catalog_page_test.pion", "test": "catalog page routes only stored references by the chunk prefix"},
         {"file": "pion/station-host/host_upkeep/src/catalog_page_test.pion", "test": "catalog page reads both bundle members after a split beyond eight digits"},
         {"file": "pion/station-host/host_upkeep/src/catalog_page_test.pion", "test": "catalog page splits before encoding a large parent and reads the new root"},
@@ -232,7 +234,7 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [],
-      "notes": "Check frame compatibility, chunk routing, duplicate keys and both page size limits."
+      "notes": "Check frame compatibility (Node's empty trailing zstd frame too), chunk routing, duplicate keys and both page size limits."
     },
     {
       "ts_file": "station/test/replica-catalog.test.ts",
