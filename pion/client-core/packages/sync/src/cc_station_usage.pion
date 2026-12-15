@@ -69,6 +69,9 @@ struct StationUsageState {
   mut long_jobs_again : Bool
   mut long_jobs_wake_gen : Int64
   mut long_jobs_wake_fiber : Option[effect::Fiber[Unit]]
+  /// Whether each `longJobs` subscription (by topic key) read any chat as it was last made: one that read none is not
+  /// made again as chats commit (`chat_tally_refresh`), only as what it reads moves or its next moment comes.
+  long_jobs_reads_chat : Map[String, Bool]
   /// `/usage` reads out at once across stations, the rest waiting their turn (`read_slots.pion`).
   places : ReadSlots
 }
@@ -87,6 +90,7 @@ fn StationUsageState::new() -> StationUsageState {
     long_jobs_again: false,
     long_jobs_wake_gen: 0L,
     long_jobs_wake_fiber: None,
+    long_jobs_reads_chat: Map::new(),
     places: ReadSlots::new(USAGE_BUDGET),
   }
 }
@@ -121,6 +125,7 @@ fn StationUsageState::clear(self : StationUsageState) -> Unit {
   self.retry_gen += 1L
   self.cancel_long_jobs_wake()
   self.long_jobs_deadlines.clear()
+  self.long_jobs_reads_chat.clear()
   self.long_jobs_armed_at = 0L
   self.long_jobs_wake_gen += 1L
 }
