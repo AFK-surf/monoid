@@ -34,7 +34,6 @@ jobs:
       - uses: ./.github/actions/setup
       - if: matrix.part != 'pion'
         uses: ./.github/actions/natives
-        with: { harness: 'true' }
       - if: matrix.part == 'pion'
         id: pion-ui
         uses: ./.github/actions/pion-ui

@@ -58,10 +58,6 @@ on:
       - "pion/station/packages/**"
       - "pion/station-main/**"
       - "pion/station-host/**"
-      - "pion/station-test-harness/build.sh"
-      - "pion/station-test-harness/pion.toml"
-      - "pion/station-test-harness/pion.lock"
-      - "pion/station-test-harness/packages/station_core_harness/**"
       - "pion/cli/**"
       - "pion/rules/packages/**"
       - "pion/sched/pion.toml"
@@ -89,8 +85,6 @@ on:
       - "!pion/station-main/**/*_test.c"
       - "!pion/station-host/**/*_test.pion"
       - "!pion/station-host/**/*_test.c"
-      - "!pion/station-test-harness/**/*_test.pion"
-      - "!pion/station-test-harness/**/*_test.c"
       - "!pion/station-main/**/*-interop.mjs"
       - "!pion/station-main/scripts/ci_plan_pion_station_main.py"
       - "!pion/station-main/scripts/test_ci_plan_pion_station_main.py"
@@ -119,9 +113,6 @@ on:
       - "!pion/station-host/**/AGENTS.md"
       - "!pion/station-host/**/CLAUDE.md"
       - "!pion/station-host/**/README.md"
-      - "!pion/station-test-harness/**/AGENTS.md"
-      - "!pion/station-test-harness/**/CLAUDE.md"
-      - "!pion/station-test-harness/**/README.md"
       - "!pion/rules/packages/**/AGENTS.md"
       - "!pion/rules/packages/**/CLAUDE.md"
       - "!pion/rules/packages/**/README.md"
@@ -256,8 +247,6 @@ jobs:
                     entries+=('{"parts":"iroh-wasm:wasm32","target":"wasm32","slot":"other","family":"client","lockfile":"client/Cargo.lock","label":"wasm32 · iroh-wasm"}') ;;
                   pion-reader:"$target"|station-pion:"$target")
                     reader_parts+=("$spec") ;;
-                  pion-harness:linux-x64)
-                    reader_entries+=('{"target":"linux-x64","parts":"pion-harness:linux-x64","label":"linux-x64 · harness","cas_slot":"natives-linux-x64"}') ;;
                   *)
                     other_parts+=("$spec") ;;
                 esac
@@ -421,7 +410,7 @@ jobs:
           path: ~/.cache/zig
           key: native-zig-cache-v1-${{ matrix.target }}-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
           restore-keys: native-zig-cache-v1-${{ matrix.target }}-reader-
-      - name: Build and publish Pion reader/station/harness archives
+      - name: Build and publish Pion reader/station archives
         env:
           GH_TOKEN: ${{ github.token }}
           PION_TOKEN: ${{ secrets.PION_TOKEN }}

@@ -49,7 +49,7 @@
 //        failing every branch's bundle, static and check-linux; the store is asked first. And the readers: the release
 //        keeps 10 of a part, a few hours of main's, so a stable release of the day before found its readers gone and
 //        built all four in its station job, past its 10 minutes. scripts/release-prune.ts deletes a reader there after
-//        14 days. Not pion-harness, the tests' alone.)
+//        14 days.)
 //
 // STILLFAIL_NATIVE=build never downloads (builds what the cache lacks); STILLFAIL_NATIVE=offline neither downloads nor
 // builds. Builds go to $CARGO_TARGET_DIR/native/<part> when it is set (station crates add the target to the part),
@@ -255,66 +255,6 @@ const STATION_HOST_INPUTS = [
   ":(exclude,glob)pion/tools/codecgen/packages/codecgen_rt/**/AGENTS.md",
   ":(exclude,glob)pion/tools/codecgen/packages/codecgen_rt/**/CLAUDE.md",
   ":(exclude,glob)pion/tools/codecgen/packages/codecgen_rt/**/README.md",
-];
-/// The core tests' stand-in station in Pion (`stillfail-pion-harness`): only the transitive closure of
-/// `station_core_harness` (`test/native-pion-closure.test.ts`), not the full station's packages.
-const PION_HARNESS_INPUTS = [
-  "pion/station/TOOLCHAIN",
-  "pion/station/scripts/ensure-pionc.sh",
-  "pion/station-main/pion.toml",
-  "pion/station-main/packages/station_common",
-  "pion/station-main/packages/station_ops",
-  "pion/station-main/packages/station_rig",
-  "pion/station-main/packages/station_rules_bridge",
-  "pion/station-main/packages/station_sys",
-  "pion/station/pion.toml",
-  "pion/station/packages/host_shim",
-  "pion/station/packages/js_json",
-  "pion/station/packages/jscase",
-  "pion/station/packages/nodepath",
-  "pion/station/packages/sql_db",
-  "pion/station/packages/sqlite_ffi",
-  // (build.sh compiles and links the replica carry's C itself, not through a pion.toml)
-  "pion/station/packages/builders_replica/native/carry_fs.c",
-  "pion/station/packages/builders_replica/native/carry_fs.h",
-  "pion/rules/packages/fork",
-  "pion/rules/packages/form",
-  "pion/rules/packages/history",
-  "pion/rules/packages/lock",
-  "pion/rules/packages/role",
-  "pion/rules/packages/vault",
-  "pion/base/pion.toml",
-  "pion/base/packages/base_codec",
-  "pion/station-test-harness/build.sh",
-  "pion/station-test-harness/pion.toml",
-  "pion/station-test-harness/pion.lock",
-  "pion/station-test-harness/packages/station_core_harness",
-  ":(exclude,glob)pion/station-main/**/*_test.pion",
-  ":(exclude,glob)pion/station-main/**/*_test.c",
-  ":(exclude,glob)pion/station-main/**/*-interop.mjs",
-  ":(exclude,glob)pion/station-main/scripts/ci_plan_pion_station_main.py",
-  ":(exclude,glob)pion/station-main/scripts/test_ci_plan_pion_station_main.py",
-  ":(exclude,glob)pion/station-main/**/AGENTS.md",
-  ":(exclude,glob)pion/station-main/**/CLAUDE.md",
-  ":(exclude,glob)pion/station-main/**/README.md",
-  ":(exclude,glob)pion/station/**/*_test.pion",
-  ":(exclude,glob)pion/station/**/*_test.c",
-  ":(exclude,glob)pion/station/**/AGENTS.md",
-  ":(exclude,glob)pion/station/**/CLAUDE.md",
-  ":(exclude,glob)pion/station/**/README.md",
-  ":(exclude,glob)pion/rules/packages/**/*_test.pion",
-  ":(exclude,glob)pion/rules/packages/**/AGENTS.md",
-  ":(exclude,glob)pion/rules/packages/**/CLAUDE.md",
-  ":(exclude,glob)pion/rules/packages/**/README.md",
-  ":(exclude,glob)pion/base/packages/base_codec/**/*_test.pion",
-  ":(exclude,glob)pion/base/packages/base_codec/**/AGENTS.md",
-  ":(exclude,glob)pion/base/packages/base_codec/**/CLAUDE.md",
-  ":(exclude,glob)pion/base/packages/base_codec/**/README.md",
-  ":(exclude,glob)pion/station-test-harness/**/*_test.pion",
-  ":(exclude,glob)pion/station-test-harness/**/*_test.c",
-  ":(exclude,glob)pion/station-test-harness/**/AGENTS.md",
-  ":(exclude,glob)pion/station-test-harness/**/CLAUDE.md",
-  ":(exclude,glob)pion/station-test-harness/**/README.md",
 ];
 type Target = "darwin-arm64" | "linux-x64" | "linux-arm64" | "win32-x64" | "win32-arm64" | "wasm32" | "android-arm64" | "ios-arm64" | "ios-sim-arm64";
 type Part = {
@@ -861,29 +801,6 @@ const PARTS: Record<string, Part> = {
       const env: NodeJS.ProcessEnv = { ...process.env, PION_REQUIRE_PINNED: "1" };
       for (const k of ["PIONC", "PION_QBE", "PION_RT_DIR", "PION_REPO_URL", "PION_TOOLCHAIN_FILE", "ZIG_BIN", "CLI_HOST_CC"]) delete env[k];
       run("bash", [join(ROOT, "pion/cli/scripts/build.sh"), t, join(out, exe("stillfail-cli")(t))], { env: pionGitAuthEnv(env) });
-    },
-  },
-  // The core tests' stand-in station in Pion (pion/station-test-harness/packages/station_core_harness, `--builder
-  // harness-*`): the station's own Pion code driven over line JSON by client/core-ts/test/harness.ts, built as
-  // station-pion is (build.sh --core), for this machine's tests and CI's check-core alone.
-  "pion-harness": {
-    files: (t) => [exe("stillfail-pion-harness")(t)],
-    targets: ["darwin-arm64", "linux-x64"],
-    publish: ["linux-x64"],
-    env: "STILLFAIL_PION_HARNESS",
-    rust: false,
-    inputs: PION_HARNESS_INPUTS,
-    recipe: (t) => ({ pionHarness: "native release", shell: t === "darwin-arm64" ? key("shell-apple-station", t) : key("shell-station", t) }),
-    build(t, out) {
-      const mac = osPlatform() === "darwin" && osArch() === "arm64";
-      const linux = osPlatform() === "linux" && osArch() === "x64";
-      if (!mac && !(linux && t !== "darwin-arm64")) {
-        throw new Error(`the pion harness for ${t} is built on an Apple Silicon Mac${t !== "darwin-arm64" ? " or a Linux x86-64 machine" : ""}`);
-      }
-      const shell = ensure(t === "darwin-arm64" ? "shell-apple-station" : "shell-station", t);
-      const env: NodeJS.ProcessEnv = { ...process.env, SHELL_LIB: join(shell, "libstillfail_shell.a"), PION_REQUIRE_PINNED: "1" };
-      for (const k of ["PIONC", "PION_QBE", "PION_RT_DIR", "PION_REPO_URL", "ZIG_BIN"]) delete env[k];
-      run("bash", [join(ROOT, "pion/station-test-harness/build.sh"), "--core", t, join(out, exe("stillfail-pion-harness")(t))], { env: pionGitAuthEnv(env) });
     },
   },
   // The shell (client/shell) as a static library for the stations that are not Macs, the reader's (above): built on a
@@ -2622,8 +2539,7 @@ async function main(argv: string[]) {
       mkdirSync(join(work, "natives"), { recursive: true });
       let any = false;
       try {
-        // (not the tests' program, pion-harness: only check-core runs it, from the release)
-        const parts = ours().filter(([p]) => p !== "pion-harness").map(([p, t]) => ({ p, t, name: asset(p, t, key(p, t)) }));
+        const parts = ours().map(([p, t]) => ({ p, t, name: asset(p, t, key(p, t)) }));
         // (the store asked 8 at a time, and the release once for all it lacks, by its API: each asked in turn, a HEAD
         // a part for the release, was ~45 s of the job, 44669202703)
         const stored = await inTurn(parts, 8, ({ name }) => inStore(name));

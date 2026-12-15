@@ -23,7 +23,6 @@ const read = (p: string) => readFileSync(join(root, p), "utf8");
 const PRODUCTS: { part: string; script: string; pkg: string }[] = [
   { part: "pion-reader", script: "pion/station/scripts/build.sh", pkg: "pion/station/packages/smoke" },
   { part: "station-pion", script: "pion/station-host/scripts/build.sh", pkg: "pion/station-host/host_main" },
-  { part: "pion-harness", script: "pion/station-test-harness/build.sh", pkg: "pion/station-test-harness/packages/station_core_harness" },
   { part: "cli", script: "pion/cli/scripts/build.sh", pkg: "pion/cli/packages/stillfail_cli" },
 ];
 
