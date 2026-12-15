@@ -233,6 +233,16 @@ fn comma_index_path(data : String, ws : String) -> String {
   comma_index_path_u16(data, js_json::utf16_units(ws))
 }
 
+// A workspace's index database opened for writes: WAL, so the keeper's pages and a build's write do not wait on each
+// other's whole-file lock, and a 16 MiB page cache over its tens of MB of rows. Both are asked and never required: a
+// connection holding the file (another process mid hand-over, an EXCLUSIVE lock) leaves it as it was, never failed.
+fn comma_open_index_db(path : String, wait_ms : Int) -> Result[sql_db::Db, String] {
+  let db = ix(sql_db::Db::create(path, wait_ms=wait_ms))?
+  let _ = db.exec("PRAGMA journal_mode = WAL;")
+  let _ = db.exec("PRAGMA cache_size = -16384;")
+  Ok(db)
+}
+
 fn cloud_of(data : String) -> base_codec::Json {
   match host_native::cloud_snapshot(data) { Ok(b) => match base_codec::json_parse(b.raw) { Ok(j) => j; Err(_) => base_codec::json_null() }; Err(_) => base_codec::json_null() }
 }
@@ -609,7 +619,7 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
     return Ok((0, 0, 0))
   }
   comma_indexes_dir(data)
-  let idb = ix(sql_db::Db::create(comma_index_path(data, ws), wait_ms=busy_ms))?
+  let idb = comma_open_index_db(comma_index_path(data, ws), busy_ms)?
   let changed = comma_apply_index_rows(
     idb,
     stations,
@@ -695,7 +705,7 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
     return Ok((0, 0, 0))
   }
   comma_indexes_dir(data)
-  let idb = ix(sql_db::Db::create(comma_index_path(data, ws), wait_ms=busy_ms))?
+  let idb = comma_open_index_db(comma_index_path(data, ws), busy_ms)?
   let changed = comma_apply_index_rows(
     idb,
     stations,
@@ -721,7 +731,7 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
 fn IndexKeeper::open(self : IndexKeeper, ws : String) -> Result[WsIndex, String] {
   match self.all.get(ws) { Some(x) => return Ok(x); None => () }
   comma_indexes_dir(self.data)
-  let db = ix(sql_db::Db::create(comma_index_path(self.data, ws), wait_ms=self.busy_ms))?
+  let db = comma_open_index_db(comma_index_path(self.data, ws), self.busy_ms)?
   let x = WsIndex::{ db: db, stats: RevIndex::open(db, "stats_index")?, tasks: RevIndex::open(db, "task_index")?, stats_syncs: Map::new(), task_syncs: Map::new(), started: false, building: false, again: false, again_usage: false, again_retry_usage: false, has_unread: false, unread_usage_all: false, unread_usage: Map::new(), attempts: 0, chats_at: 0L, usage_at: 0L, hourly_at: 0L, retry_at: 0L, moved: Map::new(), moved_all: false, spent: Map::new(), building_moved: None, building_spent: [], building_unread_usage: [] }
   self.all.set(ws, x)
   Ok(x)
