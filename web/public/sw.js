@@ -1,10 +1,24 @@
-// still.fail's service worker: pushes. A notice is shown when no page of the app is looked
-// at (an open page shows it itself, from the client core); clicking one opens its chat, in a page already open when
-// there is one.
-// And a station's drive played as it comes (web/src/drive/stream.ts): `/__drive/<token>` is answered here, a range at
-// a time, with bytes the page that opened it reads from the station; nothing else is touched (no respondWith).
+// still.fail's service worker: pushes, drive streaming (`/__drive/<token>`), and immutable built-asset caching
+// (`/mbui/*?b=...` and hashed `/assets/*`). HTML documents are never intercepted or cached so WebKit bfcache
+// keeps `cache-control: no-store`.
+const ASSET_CACHE_PREFIX = "stillfail-assets-";
+const ASSET_CACHE = "stillfail-assets-v1";
+const VITE_ASSET = /^(\/assets\/[\w.-]+)-[\w-]{8}(\.(?:m?js|css|wasm|woff2?|ttf|png|svg|webp))$/;
+
 self.addEventListener("install", () => self.skipWaiting());
-self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+self.addEventListener("activate", (event) => event.waitUntil((async () => {
+  try {
+    if (typeof caches !== "undefined") {
+      const keys = await caches.keys();
+      await Promise.all(keys
+        .filter((k) => k.startsWith(ASSET_CACHE_PREFIX) && k !== ASSET_CACHE)
+        .map((k) => caches.delete(k)));
+    }
+  } catch {
+    // Cache Storage unavailable (private mode / quota): fail open.
+  }
+  await self.clients.claim();
+})()));
 
 /**
  * How long a page is given to say it takes a notice (src/mbui/core.ts answers as soon as its app runs): one that says
@@ -74,14 +88,150 @@ const DRIVE_PART = 1024 * 1024;
 const DRIVE_WINDOW = 4 * 1024 * 1024;
 
 // A page asks whether this worker streams the drive (one from before it does not answer): it does.
+// After a new build boots cleanly, the page sends `{ stillfailBuild }` so older `?b=` entries can be evicted safely.
 self.addEventListener("message", (event) => {
-  if (event.data?.stillfailDriveHello && event.ports[0]) event.ports[0].postMessage({ drive: 1 });
+  if (event.data?.stillfailDriveHello && event.ports[0]) {
+    event.ports[0].postMessage({ drive: 1 });
+    return;
+  }
+  const activeBuild = event.data?.stillfailBuild;
+  if (typeof activeBuild === "string" && activeBuild !== "") {
+    const prune = (async () => {
+      try {
+        if (typeof caches === "undefined") return;
+        const cache = await caches.open(ASSET_CACHE);
+        const entries = await cache.keys();
+        const byPath = new Map();
+        for (const req of entries) {
+          const entryUrl = new URL(req.url);
+          if (entryUrl.origin !== self.location.origin || !entryUrl.pathname.startsWith("/mbui/")) continue;
+          let group = byPath.get(entryUrl.pathname);
+          if (!group) {
+            group = [];
+            byPath.set(entryUrl.pathname, group);
+          }
+          group.push({ req, build: entryUrl.searchParams.get("b") });
+        }
+        const toDelete = [];
+        for (const group of byPath.values()) {
+          const hasActive = group.some((item) => item.build === activeBuild);
+          const stale = group.filter((item) => item.build !== activeBuild);
+          if (hasActive) {
+            for (const item of stale) toDelete.push(item.req);
+          } else if (stale.length > 1) {
+            for (const item of stale.slice(0, stale.length - 1)) toDelete.push(item.req);
+          }
+        }
+        await Promise.all(toDelete.map((req) => cache.delete(req)));
+      } catch {
+        // Cache Storage unavailable: fail open.
+      }
+    })();
+    if (typeof event.waitUntil === "function") event.waitUntil(prune);
+    else void prune;
+  }
 });
+
+function isImmutableAsset(request, url) {
+  if (request.method !== "GET" || request.mode === "navigate") return false;
+  if (request.headers && request.headers.has("range")) return false;
+  if (url.origin !== self.location.origin || url.pathname.startsWith("/__drive/")) return false;
+  const mbuiVersioned = url.pathname.startsWith("/mbui/") && !url.pathname.endsWith(".br") && Boolean(url.searchParams.get("b"));
+  return mbuiVersioned || VITE_ASSET.test(url.pathname);
+}
+
+function assetCacheKey(url) {
+  if (!url.searchParams.has("r")) return url.href;
+  const clean = new URL(url.href);
+  clean.searchParams.delete("r");
+  return clean.href;
+}
+
+function matchesAssetMime(pathname, mime) {
+  if (pathname.endsWith(".wasm")) return mime === "application/wasm";
+  if (pathname.endsWith(".js") || pathname.endsWith(".mjs")) {
+    return mime === "text/javascript"
+      || mime === "application/javascript"
+      || mime === "text/ecmascript"
+      || mime === "application/ecmascript";
+  }
+  if (pathname.endsWith(".css")) return mime === "text/css";
+  if (pathname.endsWith(".woff2") || pathname.endsWith(".woff") || pathname.endsWith(".ttf")) {
+    return mime.startsWith("font/")
+      || mime === "application/font-woff"
+      || mime === "application/font-woff2"
+      || mime === "application/x-font-ttf"
+      || mime === "application/octet-stream";
+  }
+  if (pathname.endsWith(".png") || pathname.endsWith(".svg") || pathname.endsWith(".webp")) {
+    return mime.startsWith("image/");
+  }
+  return false;
+}
+
+function isCacheableAssetResponse(response, url) {
+  if (!response || !response.ok || response.status !== 200 || response.type !== "basic" || response.redirected) {
+    return false;
+  }
+  if (/\bno-store\b/i.test(response.headers.get("cache-control") || "")) return false;
+  const mime = (response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  return matchesAssetMime(url.pathname, mime);
+}
+
+async function assetAnswer(event, url) {
+  const key = assetCacheKey(url);
+  const isRetry = url.searchParams.has("r");
+  let cache = null;
+  try {
+    if (typeof caches !== "undefined") {
+      cache = await caches.open(ASSET_CACHE);
+      if (!isRetry) {
+        const hit = await cache.match(key);
+        if (hit) return hit;
+      }
+    }
+  } catch {
+    cache = null;
+  }
+  const response = await fetch(event.request);
+  if (cache && isCacheableAssetResponse(response, url)) {
+    const copy = response.clone();
+    const store = (async () => {
+      try {
+        await cache.put(key, copy);
+        const assetMatch = VITE_ASSET.exec(url.pathname);
+        if (assetMatch) {
+          const entries = await cache.keys();
+          const sameAsset = entries.filter((req) => {
+            const entryUrl = new URL(req.url);
+            if (entryUrl.origin !== url.origin || entryUrl.href === key) return false;
+            const prev = VITE_ASSET.exec(entryUrl.pathname);
+            return prev !== null && prev[1] === assetMatch[1] && prev[2] === assetMatch[2];
+          });
+          // Retain the 2 newest hashes (current + 1 prior) so concurrent tabs across a deploy do not evict each other.
+          if (sameAsset.length > 1) {
+            await Promise.all(sameAsset.slice(0, sameAsset.length - 1).map((req) => cache.delete(req)));
+          }
+        }
+      } catch {
+        // Quota or transient Cache Storage error: fail open.
+      }
+    })();
+    if (typeof event.waitUntil === "function") event.waitUntil(store);
+    else void store;
+  }
+  return response;
+}
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
-  if (url.origin !== self.location.origin || !url.pathname.startsWith("/__drive/")) return;
-  event.respondWith(driveAnswer(event, url));
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith("/__drive/")) {
+    event.respondWith(driveAnswer(event, url));
+    return;
+  }
+  if (!isImmutableAsset(event.request, url)) return;
+  event.respondWith(assetAnswer(event, url));
 });
 
 /** Asks a page for a part of what it opened: its answer, or `unknown` when it is not that page's. */

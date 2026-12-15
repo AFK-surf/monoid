@@ -735,7 +735,7 @@ test("WebSocket opening refusal, cancellation and deadlines dispose only the mat
   h.stop();
 });
 
-test("WebSocket only pings text cloud events, keeps protocol order and ignores binary unless requested", async t => {
+test("WebSocket keeps protocol order, ignores binary unless requested, and sends no duplicate host pings", async t => {
   const peers = sockets(t);
   const h = host(unused);
   h.send(1n, "ws.open", events);
@@ -752,16 +752,9 @@ test("WebSocket only pings text cloud events, keeps protocol order and ignores b
   h.send(5n, "ws.next", handle);
   await setImmediate();
   assert.deepEqual(h.take(), { id: 5n, json: { text: "pong" }, bytes: undefined });
-  t.mock.timers.tick(24999);
-  assert.equal(cloud.sent.length, 0);
-  t.mock.timers.tick(1);
-  assert.deepEqual(cloud.sent, ["ping"]);
-  t.mock.timers.tick(25000);
-  assert.deepEqual(cloud.sent, ["ping", "ping"]);
-  assert.ok(peers.slice(1).every(p => !p.sent.length));
+  t.mock.timers.tick(50_000);
+  assert.ok(peers.every(p => p.sent.length === 0));
   cloud.remote(1000, "");
-  t.mock.timers.tick(25000);
-  assert.equal(cloud.sent.length, 2);
   h.stop();
 });
 

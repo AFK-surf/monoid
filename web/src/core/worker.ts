@@ -8,6 +8,7 @@
 // The core is the Pion Wasm core (`pion/client-core` wasm32 via `pion-worker.ts`); of Rust only iroh is left,
 // client/iroh-wasm, loaded once the mesh is first needed while the core starts from its database.
 import { CORE_LOCK } from "./sqlite.ts";
+import { createRetryableLoader } from "../mbui/boot-fetch.ts";
 import { BUILT_AT } from "./built.ts";
 import { pageChannel } from "./worker-page.ts";
 import initIroh, * as iroh from "./iroh-pkg/stillfail_iroh_wasm.js";
@@ -165,9 +166,8 @@ function retire(): void {
   closeWorker();
 }
 
-/** iroh's wasm, loaded once, the first time the core's mesh binds. */
-let irohLoaded: Promise<typeof iroh> | null = null;
-const loadIroh = () => (irohLoaded ??= initIroh().then(() => iroh));
+/** iroh's wasm, loaded once with retries; clears cache on terminal failure so later binds can retry. */
+const loadIroh = createRetryableLoader(() => initIroh().then(() => iroh));
 
 // ── the page ──
 
@@ -518,6 +518,7 @@ async function lead(): Promise<void> {
       fatal(reason);
     },
     onReport: fault,
+    onProgress: (loaded, total) => toPage({ bootProgress: { loaded, total } }),
     urls: { wasmUrl: pion.wasmUrl, rtUrl: pion.rtUrl },
     build,
     builtAt,

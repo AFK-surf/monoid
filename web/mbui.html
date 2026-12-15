@@ -63,6 +63,7 @@
                            color-mix(in srgb, var(--ground) 42%, transparent) 50%, transparent 80%);
                          animation: boot-light 2000ms cubic-bezier(0.4, 0, 0.2, 1) 560ms infinite; }
     #boot .said { margin: 0; max-width: 320px; color: var(--muted); text-align: center; text-wrap: pretty; }
+    #boot .progress { margin: 0; color: var(--muted); font-variant-numeric: tabular-nums; text-align: center; }
     #boot .again { height: 36px; padding: 0 16px; border: 0; border-radius: 999px; cursor: pointer;
                    background: var(--chip); color: var(--ink); font: inherit; font-weight: 500; }
     #boot.stuck .mark::after, #boot .mark.still::after { animation: none; display: none; }
