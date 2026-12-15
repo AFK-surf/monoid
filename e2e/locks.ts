@@ -13,7 +13,7 @@
 //   6 the cloud frozen: lock writes fail closed, existing devices read the vault, and the writes work once it is back;
 //   7 a second station in the lock, the first frozen while a device joins and is taken off through the second;
 //   7b two stations, each up while the other is stopped: the second catches up from Cloud before the next change,
-//     one chain with both changes once both stations are up, nobody asked;
+//     both stations keep both removals on alice's log, with no extra prompts;
 //   8 bob, a member: his first device approved by the owner face to face, which begins his own lock by itself (bound,
 //     nobody asked), a vault of his own, his second device on his own lock; taken out of the workspace by the owner,
 //     out of its lock with his devices, refused;
@@ -36,8 +36,8 @@
 //     it, her app then started again) holds the beginning of her own lock back; switched on again, her device begins
 //     it by itself and it is bound;
 //   16 alice's web page in the first workspace, her own lock bound there: refused, it asks from its waiting page, B
-//     shows the code; it is in the workspace's lock as a web page's for 30 days at most, let in, signing nothing, no
-//     vault, her own lock untouched; started again, let in with nobody asked; B takes it out on 设置 › 安全: refused;
+//     shows the code; alice's log approves the page for 30 days at most. It cannot sign or open a vault. Her set of
+//     trusted apps stays the same. The page restarts without anyone asked, then B removes it in Security settings;
 //   17 a station enrolled in the first workspace with its token alone, not in its lock (#5540): B reads it alone and
 //     still holds the lock the first keeps, started again too; B's 「保护」 takes it in and it keeps the lock; out again;
 //   18 no station up, the cloud up: B removes A installed anew and pins the committed change without waiting for a
@@ -115,6 +115,10 @@ try {
   log(`A signed in as ${sub}: workspace ${workspace}, station ${station}`);
   await a.stationState(workspace, (s) => s.state === "online", 120_000);
   const baseOf = async (d: Device) => (await d.lock(workspace, (l) => typeof l.me?.device === "string")).me.device as string;
+  const shownBy = (approver: Device, device: string, scope?: string) =>
+    approver.until({ topic: "lockPrompts" }, (v) =>
+      (v?.pairing ?? []).find((p: J) => p.device === device &&
+        (scope === undefined || (p.workspaces ?? []).some((w: J) => w.id === scope))), 90_000);
   const aBase = await baseOf(a);
 
   await must("A turns safe mode on, the only device in it", async () => {
@@ -187,8 +191,8 @@ try {
     // (left out by the station first: then it waits in the workspace, to be approved, once it has heard the workspace's
     // lock names alice's own: until then its request would go to the workspace's lock)
     await c.stationState(workspace, (s) => s.cause === "lock", 60_000);
-    await c.lock(workspace, (l) => l.me?.waiting && l.me?.ownLock, 60_000);
-    const shown = a.until({ topic: "lockPrompts" }, (v) => v?.pairing?.[0], 90_000);
+    const waiting = await c.lock(workspace, (l) => l.me?.waiting && l.me?.ownLock, 60_000);
+    const shown = shownBy(a, waiting.me.device, workspace);
     await c.call("lock.pair", { workspace });
     const p = await shown;
     await c.lock(workspace, (l) => l.me?.pair?.state === "code", 60_000);
@@ -215,7 +219,7 @@ try {
   /// other device showed it, a run under a load of 47 was told "no trusted device shows a code" (2026-11-11).
   const codeAsked = (d: Device) => d.personal((p) => p.pair?.state === "code", 60_000);
   const join = async (d: Device) => {
-    const shown = a.until({ topic: "lockPrompts" }, (v) => v?.pairing?.[0], 90_000);
+    const shown = shownBy(a, await baseOf(d));
     await d.call("adb.personalJoin", { sub });
     const p = await shown;
     await codeAsked(d);
@@ -281,7 +285,7 @@ try {
   // ── D approved by B (not A): any device on the own lock lets one in, and puts it in the workspace's lock ──
   await d.signIn();
   await must("D joins alice's own lock face to face with B", async () => {
-    const shown = b.until({ topic: "lockPrompts" }, (v) => v?.pairing?.[0], 90_000);
+    const shown = shownBy(b, await baseOf(d));
     await d.call("adb.personalJoin", { sub });
     const p = await shown;
     log(`  B shows ${p.code}`);
@@ -361,7 +365,7 @@ try {
   // ── round 4: the first device taken off by another; the last one left cannot go ──
   const typePersonalCode = async (approver: Device, d: Device) => {
     const t1 = Date.now();
-    const shown = approver.until({ topic: "lockPrompts" }, (v) => v?.pairing?.[0], 90_000);
+    const shown = shownBy(approver, await baseOf(d));
     await d.call("adb.personalJoin", { sub: approver.sub });
     const p = await shown;
     log(`  ${approver.name} shows ${JSON.stringify(p).slice(0, 300)} after ${Date.now() - t1} ms`);
@@ -654,7 +658,7 @@ try {
     const t1 = Date.now();
     const me = (await x.lock(workspace, (l) => l.me?.waiting && !l.me?.ownLock && !l.me?.reboundText, 90_000)).me;
     log(`  ${x.name}'s page in Dev: ${JSON.stringify({ waiting: me.waiting, ownLock: me.ownLock ?? false })} after ${Date.now() - t1} ms`);
-    const shown = approver.until({ topic: "lockPrompts" }, (v) => v?.pairing?.[0], 90_000);
+    const shown = shownBy(approver, me.device, workspace);
     await x.call("lock.pair", { workspace });
     const p = await shown;
     await x.lock(workspace, (l) => l.me?.pair?.state === "code", 60_000);
@@ -666,14 +670,16 @@ try {
   };
   const approvedByB = (x: Device) => approvedBy(b, x);
 
-  // ── round 7b: with the stations up one at a time, Cloud serializes removals on the workspace's lock.
+  // ── round 7b: with the stations up one at a time, Cloud serializes removals on alice's bound personal log.
   // The returning station must catch up before the next removal. The devices and stations converge without prompts.
+  const personDirs = [first + "/mesh", second + "/mesh"];
   const stationLock = (at?: string) => {
     const said = stationSays("lock-state", ...(at === undefined ? [] : [at]));
     const has = (id: string) => new RegExp(`^DEVICE ${id.slice(0, 12)} `, "m").test(said);
-    return { head: said.match(/^HEAD (\S+)/m)?.[1] ?? "", has };
+    const personHead = said.split("\n").find((line) => line.startsWith(`PERSON_HEAD ${sub} `))?.split(" ")[2] ?? "";
+    return { workspaceHead: said.match(/^HEAD (\S+)/m)?.[1] ?? "", personHead, has };
   };
-  // After a move only the person's log takes new entries, so this round uses the unmoved workspace chain.
+  // This round exercises the personal log as used by the unmoved workspace's binding.
   if (!moved) {
     const w1 = new Device("W1", "alice", { page: true });
     const w2 = new Device("W2", "alice", { page: true });
@@ -688,26 +694,30 @@ try {
         await approvedBy(b, w1, true);
         await b.until({ topic: "lockPrompts" }, (v) => (v?.pairing ?? []).length === 0, 30_000);
         await approvedBy(b, w2, true);
-        await whenChanged([first, second], () => {
+        await whenChanged(personDirs, () => {
           const one = stationLock();
           const two = stationLock("second");
-          return one.head !== "" && one.head === two.head && [webW1, webW2].every((id) => one.has(id)) ? one : null;
-        }, 60_000, () => `the first: head ${stationLock().head.slice(0, 12)}, W1 ${stationLock().has(webW1)}, W2 ${stationLock().has(webW2)}; the second: head ${stationLock("second").head.slice(0, 12)}, W1 ${stationLock("second").has(webW1)}, W2 ${stationLock("second").has(webW2)}`);
+          return one.personHead !== "" && one.personHead === two.personHead && [webW1, webW2].every((id) => one.has(id) && two.has(id)) ? one : null;
+        }, 60_000, () => `the first: head ${stationLock().personHead.slice(0, 12)}, W1 ${stationLock().has(webW1)}, W2 ${stationLock().has(webW2)}; the second: head ${stationLock("second").personHead.slice(0, 12)}, W1 ${stationLock("second").has(webW1)}, W2 ${stationLock("second").has(webW2)}`);
         for (const x of [b, e]) await x.lock(workspace, (l) => [webW1, webW2].every((id) => lockDevices(l).some((d) => d.id === id)), 60_000);
       });
     } finally {
       await within(Promise.all([w1.close(), w2.close()]), 5000);
     }
+    const beforeW1 = stationLock();
+    // Each explicit removal unseals the personal signing key once. Catch-up and restarts must ask for nothing.
     const askedBefore = [b.asked(), e.asked()];
     const round7b = new Date().toISOString();
     await must("the second station stopped and A installed anew closed: B takes W1 out at the first", async () => {
       await e.close();
       stationDo("second-stop");
       await b.call("lock.removeDevice", { workspace, device: webW1 });
-      await whenChanged([first], () => !stationLock().has(webW1), 60_000, () => "the first still lists W1");
+      if (b.asked() !== askedBefore[0]! + 1) throw new Error("B must unseal its personal signing key once");
+      await whenChanged([personDirs[0]!], () => !stationLock().has(webW1), 60_000, () => "the first still lists W1");
     });
-    const afterW1 = stationLock().head;
-    if (afterW1 === "") throw new Error("the first station has no lock head after removing W1");
+    const afterW1 = stationLock().personHead;
+    if (afterW1 === "" || afterW1 === beforeW1.personHead) throw new Error("the first station did not advance alice's lock head");
+    if (stationLock().workspaceHead !== beforeW1.workspaceHead) throw new Error("W1 removal changed the workspace chain");
     stationDo("freeze");
     try {
       await must("the first station frozen: the second catches up from Cloud and A installed anew takes W2 out there", async () => {
@@ -715,28 +725,29 @@ try {
         stationDo("second-again");
         await e.restart();
         await stationIn(e, secondId, (st) => st.state === "online", 120_000);
-        await whenChanged([second], () => {
+        await whenChanged([personDirs[1]!], () => {
           const st = stationLock("second");
-          return st.head === afterW1 && !st.has(webW1) && st.has(webW2);
+          return st.personHead === afterW1 && !st.has(webW1) && st.has(webW2);
         }, 60_000, () => "the second did not take the first removal");
         await e.call("lock.removeDevice", { workspace, device: webW2 });
-        await whenChanged([second], () => {
+        if (e.asked() !== askedBefore[1]! + 1) throw new Error("A installed anew must unseal its personal signing key once");
+        await whenChanged([personDirs[1]!], () => {
           const st = stationLock("second");
-          return st.head !== "" && st.head !== afterW1 && !st.has(webW1) && !st.has(webW2);
+          return st.personHead !== "" && st.personHead !== afterW1 && st.workspaceHead === beforeW1.workspaceHead && !st.has(webW1) && !st.has(webW2);
         }, 60_000, () => "the second did not take both removals");
-        if (stationLock().head !== afterW1) throw new Error("the first changed its lock while frozen");
+        if (stationLock().personHead !== afterW1) throw new Error("the first changed alice's lock while frozen");
       });
     } finally {
       stationDo("thaw");
     }
     await check("both stations up: one chain with both removals", async () => {
-      await whenChanged([first, second], () => {
+      await whenChanged(personDirs, () => {
         const one = stationLock();
         const two = stationLock("second");
-        return one.head !== "" && one.head === two.head && !one.has(webW1) && !one.has(webW2);
+        return one.personHead !== "" && one.personHead === two.personHead && [one, two].every((st) => st.workspaceHead === beforeW1.workspaceHead && !st.has(webW1) && !st.has(webW2));
       }, 10_000, () => "the stations did not converge with both removals");
     });
-    await check("B started: B and A installed anew let in by both stations, neither page lists W1 or W2, nobody asked", async () => {
+    await check("B started: B and A installed anew let in by both stations, neither page lists W1 or W2, no extra prompts", async () => {
       await b.restart();
       // (what each device holds, as its own pages say it: neither web page listed; let in by both stations)
       const gone = (l: J) => [webW1, webW2].every((id) => !lockDevices(l).some((x) => x.id === id));
@@ -745,7 +756,7 @@ try {
         for (const id of [station.split("/")[1]!, secondId]) await stationIn(x, id, (st) => st.state === "online", 60_000);
       }
       const asked = [b.asked(), e.asked()];
-      if (asked.some((n, i) => n !== askedBefore[i])) throw new Error(`asked the person: B ${asked[0]! - askedBefore[0]!}, A installed anew ${asked[1]! - askedBefore[1]!} times (from ${round7b}): B ${b.askedWhat(askedBefore[0]).join("; ") || "-"}; A installed anew ${e.askedWhat(askedBefore[1]).join("; ") || "-"}`);
+      if (asked.some((n, i) => n !== askedBefore[i]! + 1)) throw new Error(`expected one signing prompt each: B ${asked[0]! - askedBefore[0]!}, A installed anew ${asked[1]! - askedBefore[1]!} (from ${round7b}): B ${b.askedWhat(askedBefore[0]).join("; ") || "-"}; A installed anew ${e.askedWhat(askedBefore[1]).join("; ") || "-"}`);
     });
     await must("round 7b: two removals on the same Cloud head conflict, both are kept without prompting", async () => {
       const pages = [new Device("W3", "alice", { page: true }), new Device("W4", "alice", { page: true })];
@@ -761,13 +772,13 @@ try {
         await within(Promise.all(pages.map((page) => page.close())), 5000);
       }
       for (const x of [b, e]) await x.lock(workspace, (l) => ids.every((id) => lockDevices(l).some((d) => d.id === id)), 60_000);
-      const head = await whenChanged([first, second], () => {
+      const head = await whenChanged(personDirs, () => {
         const one = stationLock();
         const two = stationLock("second");
-        return one.head !== "" && one.head === two.head && ids.every((id) => one.has(id) && two.has(id)) ? one.head : null;
+        return one.personHead !== "" && one.personHead === two.personHead && ids.every((id) => one.has(id) && two.has(id)) ? one.personHead : null;
       }, 60_000, () => "both stations did not take W3 and W4");
       const asked = [b.asked(), e.asked()];
-      planCloudWrites(`/v1/workspaces/${workspace}/lock`, "device.remove", ids, "race");
+      planCloudWrites("/v1/me/personal-lock", "web.remove", ids, "race");
       try {
         await Promise.all([b, e].map((x, i) => x.call("lock.removeDevice", { workspace, device: ids[i]! })));
         const writes = cloudWrites();
@@ -782,12 +793,14 @@ try {
           throw new Error("Cloud did not take both removals, including the re-signed conflict");
         }
         log("  Cloud answered one same-parent CAS with 409 and accepted both removals after re-signing");
-        await whenChanged([first, second], () => {
+        await whenChanged(personDirs, () => {
           const one = stationLock();
           const two = stationLock("second");
-          return one.head !== head && one.head !== "" && one.head === two.head && ids.every((id) => !one.has(id) && !two.has(id));
-        }, 60_000, () => "both stations did not keep both competing removals");
-        if (b.asked() !== asked[0] || e.asked() !== asked[1]) throw new Error("re-signing asked the person again");
+          return one.personHead !== head && one.personHead !== "" && one.personHead === two.personHead && ids.every((id) => !one.has(id) && !two.has(id));
+        }, 60_000, () => "both stations did not keep both competing removals on alice's lock");
+        if (b.asked() !== asked[0]! + 1 || e.asked() !== asked[1]! + 1) {
+          throw new Error(`expected one signing prompt per removal and none on retry: B ${b.askedWhat(asked[0]).join("; ") || "-"}; A installed anew ${e.askedWhat(asked[1]).join("; ") || "-"}`);
+        }
       } finally {
         rmSync(cloudPlan, { force: true });
       }
@@ -815,8 +828,8 @@ try {
   await h.signIn();
   await must("bob's first device H, not in the workspace's lock, refused; B approves it face to face", async () => {
     log(`  H sees the first: ${short(await h.stationState(workspace, (s) => s.cause === "lock", 90_000))}`);
-    await h.lock(workspace, (l) => l.me?.waiting, 60_000);
-    const shown = b.until({ topic: "lockPrompts" }, (v) => v?.pairing?.[0], 90_000);
+    const waiting = await h.lock(workspace, (l) => l.me?.waiting, 60_000);
+    const shown = shownBy(b, waiting.me.device, workspace);
     await h.call("lock.pair", { workspace });
     const p = await shown;
     await h.lock(workspace, (l) => l.me?.pair?.state === "code", 60_000);
@@ -944,7 +957,7 @@ try {
   await must("J asks from the page that waits in Dev: it joins alice's own lock, face to face with B", async () => {
     const me = (await j.lock(workspace, (l) => l.me?.waiting && l.me?.ownLock, 60_000)).me;
     log(`  J's page in Dev: ${JSON.stringify({ waiting: me.waiting, ownLock: me.ownLock, pair: me.pair?.state ?? null })}`);
-    const shown = b.until({ topic: "lockPrompts" }, (v) => v?.pairing?.[0], 90_000);
+    const shown = shownBy(b, me.device, workspace);
     await j.call("lock.pair", { workspace });
     const p = await shown;
     // (B's prompt names the workspaces J is let in to by it, as one approved into a workspace's lock is shown)
@@ -1247,8 +1260,8 @@ try {
   await must("O, a new device of carol's, refused; asks from its waiting page, L shows the code: O on carol's own lock", async () => {
     log(`  O sees the first: ${short(await oDev.stationState(workspace, (s) => s.cause === "lock", 90_000))}`);
     // (once it has heard the workspace's lock names carol's own: until then its request would go to the workspace's)
-    await oDev.lock(workspace, (l) => l.me?.waiting && l.me?.ownLock, 60_000);
-    const shown = lDev.until({ topic: "lockPrompts" }, (v) => v?.pairing?.[0], 90_000);
+    const waiting = await oDev.lock(workspace, (l) => l.me?.waiting && l.me?.ownLock, 60_000);
+    const shown = shownBy(lDev, waiting.me.device, workspace);
     await oDev.call("lock.pair", { workspace });
     const p = await shown;
     await oDev.lock(workspace, (l) => l.me?.pair?.state === "code", 60_000);
@@ -1398,13 +1411,9 @@ try {
   });
   }
 
-  // ── round 16: a web page of alice's, W, in the first workspace, where her own lock is bound. A page keeps no keys (its
-  // code is still.fail cloud's: lock.ts `Signer`), so it is never on her own lock: it is in the workspace's lock as a
-  // device of kind `web` for 30 days at most (views/pair.ts `approve`, WEB_DEVICE_SECS), which the stations let it in by
-  // with her own lock bound there all the same (station/src/mesh/serve.ts `inLock`: a bound person's app devices go by
-  // their own lock, a web page by its entry). From its waiting page it asks in the workspace's lock (views/pair.ts
-  // `waitingIn`: `offOwnLock` is an app's), and B shows the code: the one app of hers still open, on her own lock since
-  // round 4 (A was taken off in round 4, A installed anew closed before round 13). Then B takes it out on 设置 › 安全. ──
+  // ── round 16: W is alice's web page in the first workspace, which binds her personal lock. Its approval
+  // comes from her personal log, expires after 30 days, and leaves her set of trusted apps and workspace bindings
+  // intact. B is her only trusted app still open. It approves W, then removes it from Security settings. ──
   /// The station's lock's line for device `id`: whose, what kind, until when (seconds; null for no end).
   const deviceIn = (said: string, id: string) => {
     const m = said.match(new RegExp(`^DEVICE ${id.slice(0, 12)} (\\S+) (\\S+) own=\\S+ exp=(\\S+)`, "m"));
@@ -1441,7 +1450,7 @@ try {
     if (row?.kind !== "web") throw new Error(`W's page lists it under alice as ${JSON.stringify(row)?.slice(0, 200)}`);
     await wDev.stationState(workspace, (s) => s.state === "online", 30_000);
   });
-  await check("alice's own lock as it was (W not on it); no person's binding changed", async () => {
+  await check("alice's trusted apps and workspace bindings stay the same", async () => {
     const own = await ownKeys();
     if (own !== ownBefore) throw new Error(`alice's own lock: ${own}, not ${ownBefore}`);
     const bound = bindings(stationSays("lock-state"));

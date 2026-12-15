@@ -562,8 +562,9 @@ fn MeshStationTransport::note_ordinary_lock_refusal(self : MeshStationTransport,
         }
         _ => None
       }
-      let approved_left = policy.approved && base_codec::json_get(adm.raw, "left").is_some()
-      let retry_at = if (policy.live || approved_left) && different_lock_at.is_none() && self.ordinary_lock_tries < ORDINARY_LOCK_BEHIND_TRIES {
+      // Linear refusals may omit the bound person's log and only moved refusals carry `left`.
+      let approved_behind = policy.approved && (!policy.moved || base_codec::json_get(adm.raw, "left").is_some())
+      let retry_at = if (policy.live || approved_behind) && different_lock_at.is_none() && self.ordinary_lock_tries < ORDINARY_LOCK_BEHIND_TRIES {
         self.ordinary_lock_tries += 1
         Some(self.sh.rt.now() + 3000L * self.ordinary_lock_tries.to_int64())
       } else {

@@ -207,8 +207,7 @@ fn ClientCore::pair_read_lock_k(self : ClientCore, sub : String, ws : String, k 
     }
   }
   if self.moved_held(ws).is_some() {
-    self.pair_after(LOCK_ASKED_MS, "pair lock read", done)
-    self.read_lock_k(ws, fn(_ : LockReadOut) -> Unit { done() })
+    self.pair_read_lock_station_k(ws, done)
     return
   }
   // (the cloud's chain pulled as it told of it, out now: read again only where what it brought is still behind the view)
@@ -220,17 +219,13 @@ fn ClientCore::pair_read_lock_k(self : ClientCore, sub : String, ws : String, k 
         done()
         return
       }
-      // (a moved chain the pull held: read as the stations hold it, as after a read of the cloud)
+      // A linear lock still needs its cloud chain. A shared pull can supply it without a second GET.
       if self.moved_held(ws).is_some() {
-        self.pair_after(LOCK_ASKED_MS, "pair lock read", done)
-        self.read_lock_k(ws, fn(_ : LockReadOut) -> Unit { done() })
-        return
-      }
-      // (a pull that brought nothing is no read of the cloud: read it here)
-      if !brought || self.lock_cloud_ahead(ws) {
+        self.pair_read_lock_station_k(ws, done)
+      } else if !brought || self.lock_cloud_ahead(ws) {
         self.pair_read_lock_cloud_k(sub, ws, epoch, done)
       } else {
-        done()
+        self.pair_read_lock_person_logs_k(ws, done)
       }
     })
     return
@@ -253,11 +248,24 @@ fn ClientCore::pair_read_lock_cloud_k(self : ClientCore, sub : String, ws : Stri
       }
       CloudLockStep::Refused(_, _, _) => ()
     }
-    if self.moved_held(ws).is_some() {
-      self.pair_after(LOCK_ASKED_MS, "pair lock read", done)
-      self.read_lock_k(ws, fn(_ : LockReadOut) -> Unit { done() })
-      return
-    }
-    done()
+    self.pair_read_lock_person_logs_k(ws, done)
   })
+}
+
+/// Read the station logs after the cloud read, where those logs can change the effective lock.
+fn ClientCore::pair_read_lock_person_logs_k(self : ClientCore, ws : String, done : () -> Unit) -> Unit {
+  if self.moved_held(ws).is_some() {
+    self.pair_read_lock_station_k(ws, done)
+  } else if self.lock_binds_held(ws) {
+    // The cloud chain was already read. This read only needs what the stations know of the bound logs.
+    self.pair_after(LOCK_ASKED_MS, "pair lock read", done)
+    self.read_lock_of_k(ws, self.lock_stations(ws), fn(_ : LockReadOut) -> Unit { done() })
+  } else {
+    done()
+  }
+}
+
+fn ClientCore::pair_read_lock_station_k(self : ClientCore, ws : String, done : () -> Unit) -> Unit {
+  self.pair_after(LOCK_ASKED_MS, "pair lock read", done)
+  self.read_lock_k(ws, fn(_ : LockReadOut) -> Unit { done() })
 }
