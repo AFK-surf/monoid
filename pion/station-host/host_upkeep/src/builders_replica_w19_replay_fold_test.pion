@@ -123,6 +123,7 @@ test "w19 builders-replica: a replay over many passes folds whole once as it end
       exp.close()
       exp = rw19_exporter(client, db_path, replica, data)
       debug_assert(rw19_replaying(replica) > 0, "kept across a restart")
+      debug_assert(rw7_count_rows(replica + "/export.db", "SELECT COUNT(*) AS n FROM meta WHERE k LIKE 'replay_defer:%'") == 0, "a member gone: none to defer, across a restart")
     }
     p = rw19_pass(exp, rw3_nothing_told())
     passes = passes + 1
@@ -132,9 +133,11 @@ test "w19 builders-replica: a replay over many passes folds whole once as it end
   debug_assert(rw19_first_batch(p) != kept, "the replay's end folded whole")
   debug_assert(rw19_messages(p) == messages, "recounted once: " + rw19_messages(p).to_string())
   debug_assert(rw19_replaying(replica) == 0, "replay done")
+  debug_assert(rw7_count_rows(replica + "/export.db", "SELECT COUNT(*) AS n FROM meta WHERE k LIKE 'replay_defer:%'") == 0, "its fold done")
   debug_assert(rw7_count_rows(replica + "/export.db", "SELECT COUNT(*) AS n FROM sent WHERE ws = '" + RW3_HOME + "' AND path = '" + far + "'") == 0, "far's file not the home copy's")
 
-  // A pass stopped after its heads were written and before `replaying` was emptied: the next folds whole again.
+  // A pass stopped after its heads were written and before `replaying` was emptied, or a replay left by an exporter
+  // from before (no `replay_defer:<ws>` either way): the next folds whole again.
   exp.close()
   let state = match sql_db::Db::attach(replica + "/export.db", wait_ms=5000) {
     Ok(d) => d

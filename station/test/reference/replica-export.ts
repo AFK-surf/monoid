@@ -42,6 +42,15 @@ export const TRANSCRIPT_PASS_FILES = 512;
 /// most its last file.
 export const TRANSCRIPT_PASS_BYTES = 64 * 1024 * 1024;
 export const TRANSCRIPT_PASS_DELETES = 2000;
+/// A whole fold of a generation for what only takes room or is said twice (a chat evicted to its archive, a chat back
+/// from it, a transcript gone from the disk: `Out.deferred`) waits, counted in `meta` (`compact_pending:<ws>`, and
+/// `compact_since:<ws>` the first of them), until a pass with nothing more finds the first this long ago or this many
+/// waiting; any whole fold takes them. A deletion and transcripts no longer wanted fold at once.
+export const COMPACT_AFTER_MS = 20 * 3600 * 1000;
+export const COMPACT_PENDING_MAX = 500;
+/// How long the last whole transcript sweep (`meta("full_transcripts_at")`) spares a run's first pass another
+/// (copies.ts FULL_TRANSCRIPT_SWEEP_MS).
+export const FULL_TRANSCRIPT_SWEEP_MS = 30 * 60_000;
 /// Keys or paths a statement when the transcripts of the sessions told are read by them (`#exportTranscriptSessions`).
 const TR_KEYS_CHUNK = 200;
 
@@ -387,10 +396,39 @@ const strip = (row: Row): Row => {
   return rest;
 };
 const num = (v: unknown) => (typeof v === "bigint" ? Number(v) : typeof v === "number" ? v : 0);
+/// The whole folds waiting of a workspace once a pass said `deferred` more (`COMPACT_AFTER_MS`): how many, since when
+/// (0 for none), and whether one is due now: only in a pass with nothing more (never midway through a replay or a sweep
+/// cut short) of a generation with batches, the first this long ago or this many waiting. The first waiting is now; a
+/// clock gone back before it counts from now, never early (export.pion `compact_next`).
+export function compactNext(
+  oldPending: number, oldSince: number, deferred: number, more: boolean, hasBatches: boolean, now: number, afterMs: number, pendingMax: number,
+): { pending: number; since: number; due: boolean } {
+  const pending = oldPending + deferred;
+  if (pending <= 0) return { pending: 0, since: 0, due: false };
+  const since = oldSince <= 0 || now < oldSince ? now : oldSince;
+  return { pending, since, due: !more && hasBatches && (now - since >= afterMs || pending >= pendingMax) };
+}
+
+/// Whether the last whole transcript sweep, ended at `last` (`meta("full_transcripts_at")`), spares a run's first pass
+/// another at `now`: less than `sweepMs` before, the clock not gone back (export.pion `sweep_fresh`).
+export function sweepFresh(last: number | null, now: number, sweepMs: number): boolean {
+  return last !== null && last >= 0 && now >= last && now - last < sweepMs;
+}
+
+/// A number `meta` holds, `fallback` where it holds none (as export.pion `parse_double_or`: its text read as JSON).
+const parseMetaNum = (v: string, fallback: number): number => {
+  try {
+    const n: unknown = JSON.parse(v.trim());
+    return typeof n === "number" ? n : fallback;
+  } catch {
+    return fallback;
+  }
+};
 
 /// A workspace's generation as it is being written: its head and what this pass adds to it, as record lines (`bytes`
-/// of them), the files they name and whether one deletes a session or a thread.
-type Out = { head: Head; lines: Buffer[]; bytes: number; files: Record<string, number>; gone: boolean; messages: number };
+/// of them), the files they name, whether one deletes a session or a thread (folded whole at once), and how many said
+/// what a whole fold would let go of but need not at once (`deferred`: `COMPACT_AFTER_MS`).
+type Out = { head: Head; lines: Buffer[]; bytes: number; files: Record<string, number>; gone: boolean; deferred: number; messages: number };
 
 export type ExporterOptions = {
   /// stillfail.db, read only.
@@ -416,6 +454,12 @@ export type ExporterOptions = {
   transcriptPassDeletes?: number;
   /// Grace period (ms) before orphan transcript chunks are removed from disk (default 10 minutes; 0 for immediate GC).
   chunkGcGraceMs?: number;
+  /// How long the first whole fold waiting waits at most (default `COMPACT_AFTER_MS`).
+  compactAfterMs?: number;
+  /// How many whole folds waiting fold at once (default `COMPACT_PENDING_MAX`).
+  compactPendingMax?: number;
+  /// How long the last whole transcript sweep spares a run's first pass another (default `FULL_TRANSCRIPT_SWEEP_MS`).
+  fullTranscriptSweepMs?: number;
   /// False: batches left as they were written, never folded (a test's, to restore a generation from them as written).
   fold?: boolean;
   /// True: emit compact `transcriptManifest` heads in IPC `pass()` results (TS runner enables via `--compact-heads`; default false for MoonBit compatibility).
@@ -487,6 +531,15 @@ export class Exporter {
   }
   get #transcriptPassDeletes(): number {
     return this.#o.transcriptPassDeletes !== undefined && this.#o.transcriptPassDeletes > 0 ? this.#o.transcriptPassDeletes : TRANSCRIPT_PASS_DELETES;
+  }
+  get #compactAfterMs(): number {
+    return this.#o.compactAfterMs !== undefined && this.#o.compactAfterMs >= 0 ? this.#o.compactAfterMs : COMPACT_AFTER_MS;
+  }
+  get #compactPendingMax(): number {
+    return this.#o.compactPendingMax !== undefined && this.#o.compactPendingMax > 0 ? this.#o.compactPendingMax : COMPACT_PENDING_MAX;
+  }
+  get #fullTranscriptSweepMs(): number {
+    return this.#o.fullTranscriptSweepMs !== undefined && this.#o.fullTranscriptSweepMs >= 0 ? this.#o.fullTranscriptSweepMs : FULL_TRANSCRIPT_SWEEP_MS;
   }
   get #chunkGcGraceMs(): number {
     return this.#o.chunkGcGraceMs !== undefined && this.#o.chunkGcGraceMs >= 0 ? this.#o.chunkGcGraceMs : CHUNK_GC_GRACE_MS;
@@ -587,7 +640,8 @@ export class Exporter {
     const floor = Math.max(Number.isFinite(after) ? after : 0, Number.isFinite(knownMade) ? knownMade : 0);
     const gen = genName(Math.max(this.#o.now(), floor + 1), randomBytes(4).toString("hex"));
     this.#setMeta(`gen:${ws}`, gen);
-    this.#state.prepare("DELETE FROM meta WHERE k = ?").run(`head_state:${ws}`);
+    // (what waited for a whole fold was of the generation before)
+    this.#state.prepare("DELETE FROM meta WHERE k IN (?, ?, ?, ?)").run(`head_state:${ws}`, `compact_pending:${ws}`, `compact_since:${ws}`, `replay_defer:${ws}`);
     // (what was written of this workspace before belongs to another generation)
     this.#state.prepare("DELETE FROM digests WHERE ws = ?").run(ws);
     this.#state.prepare("DELETE FROM threads WHERE ws = ?").run(ws);
@@ -712,7 +766,7 @@ export class Exporter {
       }
       this.#seenHead.set(ws, { gen, to: curTo });
       const head: Head = check.kind === "use" ? check.head : freshHead(ws, gen);
-      outs.set(ws, { head, lines: [], bytes: 0, files: {}, gone: false, messages: 0 });
+      outs.set(ws, { head, lines: [], bytes: 0, files: {}, gone: false, deferred: 0, messages: 0 });
     }
     if (rebuildLegacy) {
       const oldAfter = Number(this.#meta("after") ?? 0);
@@ -730,7 +784,7 @@ export class Exporter {
       for (const ws of names.keys()) {
         const gen = this.#genOf(ws);
         this.#seenHead.set(ws, { gen, to: -1 });
-        outs.set(ws, { head: freshHead(ws, gen), lines: [], bytes: 0, files: {}, gone: false, messages: 0 });
+        outs.set(ws, { head: freshHead(ws, gen), lines: [], bytes: 0, files: {}, gone: false, deferred: 0, messages: 0 });
       }
     }
     if (this.#meta("entries") === null) {
@@ -739,15 +793,34 @@ export class Exporter {
       this.#setMeta("ended", JSON.stringify([-1, 0]));
       this.#known = false;
     }
-    // `whole`: a `gone` or `tr_del` said folds the generation whole (the history let go of what it held); not for a
-    // `.db-wal` checkpointed into its database (the tail keeps its `tr_del`, nothing earlier to let go of).
+    // A session deleted this pass (`gone`), or before and its sweep not yet over (`meta("session_gone_sweep")`): the
+    // transcripts are swept whole, each `tr_del` of that sweep folding at once (its transcripts go from the copy then).
+    let goneKept = this.#meta("session_gone_sweep") !== null;
+    // An export.db from before transcript deletions were kept across passes (`session_gone_sweep`): a session deleted
+    // then may have left its transcripts unswept, so its first sweep here is swept as a deletion's (fail-closed); a
+    // fresh one (no transcripts indexed) has nothing to sweep.
+    if (this.#meta("transcript_deletes_tracked") === null) {
+      if (this.#state.prepare("SELECT 1 FROM transcript_files LIMIT 1").get() !== undefined) goneKept = true;
+      this.#setMeta("transcript_deletes_tracked", "1");
+    }
+    let goneNow = false;
+    // `whole`: a `gone` said folds the generation whole at once (the history let go of what it held), as does a `tr_del`
+    // while no place wants the transcripts or a deleted session's sweep goes on; another `tr_del` waits for its whole
+    // fold (`Out.deferred`). Not for a `.db-wal` checkpointed into its database (the tail keeps its `tr_del`, nothing
+    // earlier to let go of).
     const say = (ws: string, rec: Rec, whole = true) => {
       const out = outs.get(ws);
       if (out === undefined) return;
       const line = Buffer.from(JSON.stringify(rec) + "\n", "utf8");
       out.lines.push(line);
       out.bytes += line.length;
-      if (whole && ("gone" in rec || "tr_del" in rec)) out.gone = true;
+      if (whole && "gone" in rec) {
+        out.gone = true;
+        if (rec.gone === "session") goneNow = true;
+      } else if (whole && "tr_del" in rec) {
+        if (this.#noTranscripts || goneKept || goneNow) out.gone = true;
+        else out.deferred++;
+      }
       if ("file" in rec) out.files[rec.file] = rec.size;
     };
     /// Whether this pass has as much as a batch holds, or read as much as a pass reads: the rest is the next pass's.
@@ -775,7 +848,14 @@ export class Exporter {
       replaying.add(replayKey(r.ws, r.thread));
       replayingWs.add(r.ws);
     }
-    const replay = (ws: string, thread: number) => {
+    // `fold`: a member gone from the thread (its previews of another workspace go only by a fold whole, at the replay's
+    // end); else a chat back from its archive, whose fold waits only where all the workspace replays is such (kept in
+    // `meta` across restarts as `replay_defer:<ws>`, written only as its replay begins: one left by an exporter from
+    // before, or a member gone, folds whole).
+    const replay = (ws: string, thread: number, fold: boolean) => {
+      const had = replayingWs.has(ws);
+      if (fold) this.#state.prepare("DELETE FROM meta WHERE k = ?").run(`replay_defer:${ws}`);
+      else if (!had) this.#setMeta(`replay_defer:${ws}`, "1");
       replaying.add(replayKey(ws, thread));
       replayingWs.add(ws);
       this.#state.prepare("INSERT OR IGNORE INTO replaying (ws, thread) VALUES (?, ?)").run(ws, thread);
@@ -806,10 +886,11 @@ export class Exporter {
       putDigest.run(ws, k, d);
       if (tracked && old !== undefined) {
         if (!cold && old === hash) return again();
-        if (cold && !old.startsWith("cold:")) outs.get(ws)!.gone = true;
+        // (its rows and files still in the batches before: let go of by the whole fold it waits for)
+        if (cold && !old.startsWith("cold:")) outs.get(ws)!.deferred++;
         else if (!cold && !old.startsWith("live:")) {
-          if (table === "threads") replay(ws, num(clean.id));
-          else for (const link of all(READS.sessionThreads, String(clean.key))) replay(ws, num(link.thread));
+          if (table === "threads") replay(ws, num(clean.id), false);
+          else for (const link of all(READS.sessionThreads, String(clean.key))) replay(ws, num(link.thread), false);
         }
       }
       say(ws, { r: table, row: clean });
@@ -880,7 +961,7 @@ export class Exporter {
             left = true;
           }
         }
-        if (left) replay(ws, thread);
+        if (left) replay(ws, thread, true);
       }
       for (const r of members) {
         changed(ws, "thread_sessions", r, republish);
@@ -961,7 +1042,14 @@ export class Exporter {
       this.#forgetSweep();
       this.#transcriptsPending = true;
     }
-    const scanTranscripts = !this.#known || wantTranscripts || this.#transcriptsPending;
+    // A run's first pass sweeps the transcripts whole unless the last whole sweep ended `fullTranscriptSweepMs` ago at
+    // most (a restart soon after: what changed since is told by its session, and copies.ts sweeps once that is over).
+    let fresh = false;
+    if (!this.#known && !this.#noTranscripts) {
+      const v = this.#meta("full_transcripts_at");
+      fresh = sweepFresh(v === null ? null : parseMetaNum(v, -1), Math.floor(this.#o.now()), this.#fullTranscriptSweepMs);
+    }
+    let scanTranscripts = (!this.#known && !fresh) || wantTranscripts || this.#transcriptsPending;
     const sessRows: Row[] = [];
     const runRows = new Map<string, Row[]>();
     /// Whether `sessRows` and `runRows` hold the sessions already (the small tables were read whole this pass).
@@ -1045,7 +1133,7 @@ export class Exporter {
               say(ws, { gone: "thread", id: num(key[0]) });
               dropThread(ws, num(key[0]));
             } else {
-              if (table === "thread_sessions" && s.has("threads|[" + num(key[0]) + "]")) replay(ws, num(key[0]));
+              if (table === "thread_sessions" && s.has("threads|[" + num(key[0]) + "]")) replay(ws, num(key[0]), true);
               const named: Row = {};
               keyColumns(table).forEach((c, i) => (named[c] = key[i] ?? null));
               say(ws, { del: table, key: named });
@@ -1100,12 +1188,17 @@ export class Exporter {
         this.#setMeta(table, String(at));
       }
       if (!more && replaying.size > 0) {
-        // Its rows are all said: each workspace it was of is folded whole this pass, and `replaying` emptied once the
-        // heads are written (in this pass's transaction: a pass stopped before leaves it, and the next one folds).
+        // Its rows are all said: each workspace a member left is folded whole this pass (another workspace's previews
+        // go), each a chat came back to waits for a whole fold (what it said again); `replaying` emptied once the heads
+        // are written (in this pass's transaction: a pass stopped before leaves it).
         replayDone = true;
         for (const ws of replayingWs) {
+          const memberLeft = this.#meta(`replay_defer:${ws}`) !== "1";
           const out = outs.get(ws);
-          if (out !== undefined) out.gone = true;
+          if (out !== undefined) {
+            if (memberLeft) out.gone = true;
+            else out.deferred++;
+          }
         }
       }
       for (const [k, sql] of [["turns", READS.turns], ["ended", READS.ended]] as const) {
@@ -1143,6 +1236,10 @@ export class Exporter {
     let sweepCompleted = false;
     // (a sweep under way before this pass, or one waiting on the logs: what the sessions told wrote may lie behind it)
     const sweptBefore = this.#inTranscriptSweep() || more;
+    // A session deleted: a whole sweep, another after one under way (its cursor may be past the session's files).
+    const goneSweep = goneKept || goneNow;
+    if (goneNow && this.#inTranscriptSweep()) this.#transcriptResweep = true;
+    if (goneSweep) scanTranscripts = true;
     if (scanTranscripts) {
       if (wantTranscripts && this.#inTranscriptSweep()) this.#transcriptResweep = true;
       if (more) {
@@ -1195,23 +1292,42 @@ export class Exporter {
         }
       }
     }
+    // When the last whole sweep ended: gone with a sweep owed (cut short, wanted again, a generation begun) or none wanted.
+    // (whole milliseconds, read once: what is kept, the age said and the folds waiting by one time)
+    const nowMs = Math.floor(this.#o.now());
+    // (a deleted session's sweep over once one ends with none owed after it)
+    const goneOwed = goneSweep && !(sweepCompleted && !this.#transcriptsPending);
+    if (goneSweep) {
+      if (goneOwed) this.#setMeta("session_gone_sweep", "1");
+      else this.#state.exec("DELETE FROM meta WHERE k = 'session_gone_sweep'");
+    }
+    if (this.#noTranscripts || this.#transcriptsPending || goneOwed) this.#state.exec("DELETE FROM meta WHERE k = 'full_transcripts_at'");
+    else if (sweepCompleted) this.#setMeta("full_transcripts_at", String(nowMs));
+    let fullTranscriptsAgeMs: number | undefined;
+    const fullAt = this.#meta("full_transcripts_at");
+    if (fullAt !== null) {
+      const last = parseMetaNum(fullAt, -1);
+      if (last >= 0 && nowMs >= last) fullTranscriptsAgeMs = nowMs - last;
+    }
     let wrote = 0;
     const heads: Record<string, Head> = {};
     for (const [ws, out] of outs) {
+      this.#compactDue(ws, out, more, nowMs);
       if (out.lines.length > 0) {
         this.#write(ws, out);
         wrote++;
       } else if (out.gone && out.head.batches.length > 0) {
-        // (a replay ended by a pass with nothing to say: its fold whole all the same)
+        // (a replay ended or folds waiting due in a pass with nothing to say: its fold whole all the same, as a head one
+        // further on, so no place holds another head of the same `to`)
         const dir = genDir(this.#root(), ws, out.head.gen);
-        out.head = this.#fold(dir, out.head, true);
+        out.head = this.#fold(dir, this.#o.fold === false ? out.head : this.#headFurther(out.head), true);
         this.#saveCommittedHeadState(ws, out.head);
         this.#seenHead.set(ws, { gen: out.head.gen, to: out.head.to });
         wrote++;
       }
       heads[ws] = this.#o.compactHeads === true ? this.#compactHead(ws, out.head) : out.head;
     }
-    if (replayDone) this.#state.exec("DELETE FROM replaying");
+    if (replayDone) this.#state.exec("DELETE FROM replaying; DELETE FROM meta WHERE k LIKE 'replay_defer:%';");
     if (this.#o.compactHeads === true) {
       this.#gcManifests(outs);
     }
@@ -1219,7 +1335,30 @@ export class Exporter {
     if (sweepCompleted) {
       this.#gcTranscriptChunks();
     }
-    return { heads, more, wrote, read: this.#read };
+    const passed: Passed = { heads, more, wrote, read: this.#read };
+    if (fullTranscriptsAgeMs !== undefined) passed.fullTranscriptsAgeMs = fullTranscriptsAgeMs;
+    if (sweepCompleted) passed.sweptTranscripts = true;
+    return passed;
+  }
+
+  /// `out`'s whole folds waiting (`COMPACT_AFTER_MS`): those it said this pass counted in, a whole fold of its generation
+  /// asked for (`out.gone`) where they are due, and none left waiting once a whole fold takes them. Within the pass's
+  /// transaction: a pass failed counts nothing.
+  #compactDue(ws: string, out: Out, more: boolean, now: number): void {
+    const pk = `compact_pending:${ws}`;
+    const sk = `compact_since:${ws}`;
+    const oldPendingText = this.#meta(pk);
+    const oldSinceText = this.#meta(sk);
+    const oldPending = oldPendingText === null ? 0 : parseMetaNum(oldPendingText, 0);
+    const oldSince = oldSinceText === null ? 0 : parseMetaNum(oldSinceText, 0);
+    const { pending, since, due } = compactNext(oldPending, oldSince, out.deferred, more, out.head.batches.length > 0, now, this.#compactAfterMs, this.#compactPendingMax);
+    if (due) out.gone = true;
+    if (out.gone || pending <= 0) {
+      if (oldPending !== 0 || oldSince !== 0) this.#state.prepare("DELETE FROM meta WHERE k IN (?, ?)").run(pk, sk);
+      return;
+    }
+    if (pending !== oldPending) this.#setMeta(pk, String(pending));
+    if (since !== oldSince) this.#setMeta(sk, String(since));
   }
 
   /// Every session and runtime session, for finding transcripts by: in a short read of their own, not counted in the
@@ -1322,6 +1461,15 @@ export class Exporter {
     this.#seenHead.set(ws, { gen: out.head.gen, to: out.head.to });
   }
 
+  /// `head` one further on (`to` + 1, made now, this run's), as `#write` makes a head of the batches it adds: a whole fold
+  /// of a pass with nothing to say is a head no place holds already.
+  #headFurther(head: Head): Head {
+    const to = head.to + 1;
+    const runs = [...head.runs];
+    if (runs.length === 0 || runs[runs.length - 1]!.run !== this.run) runs.push({ run: this.run, from: to });
+    return { ...head, made: this.#o.now(), to, runs: runs.slice(-RUNS_KEPT) };
+  }
+
   /// The generation's batches folded where they built up: all of them where something was deleted (so a deletion
   /// deletes in the copies too, its files with it), else the last FOLD_RUN where they are small and of about one size.
   /// Folded through a working database on disk (`Folded`), written back as batches of at most BATCH_BYTES: nothing of
@@ -1351,7 +1499,9 @@ export class Exporter {
       try {
         for (const b of take) for (const line of decodeBatch(readFileSync(join(dir, "log", b))).lines) folded.apply(line); // sync: in the export's own thread (worker.ts)
         const from = batchSpan(take[0]!)!.from;
-        const to = batchSpan(take[take.length - 1]!)!.to;
+        // (a whole fold of a head gone further than its batches, `#headFurther`: up to it)
+        const lastTo = batchSpan(take[take.length - 1]!)!.to;
+        const to = all && h.to > lastTo ? h.to : lastTo;
         const whole = take.length === bs.length;
         const names: string[] = [];
         for (const run of runsOf(whole ? folded.records() : folded.partial(), this.#most)) {

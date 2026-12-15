@@ -18,7 +18,7 @@ import { PeerPlace, serve } from "../src/replica/peers.ts";
 import { FolderPlace, type Known, level } from "../src/replica/places.ts";
 import { cloudRows } from "../src/store/cloud-archive.ts";
 import { tell } from "../src/replica/copies.ts";
-import { Exporter, type Told, genDir, nothingTold, ownDir } from "./reference/replica-export.ts";
+import { COMPACT_AFTER_MS, Exporter, type Told, genDir, nothingTold, ownDir } from "./reference/replica-export.ts";
 import { type Head, decodeBatch } from "./reference/replica-format.ts";
 import { readCopy, takeBack, takeBackSoon } from "./reference/replica-restore.ts";
 import { ProgramRunner, exportThread } from "../src/replica/runner.ts";
@@ -37,6 +37,9 @@ const NOW = 1_700_000_000_000;
 const started = new Set<MbProcess>();
 after(() => Promise.all([...started].map((p) => p.terminate())));
 
+/// What both exporters are made with (the program's as its flags).
+type ExportOptions = { batchBytes?: number; fold?: boolean; transcriptPassFiles?: number; compactAfterMs?: number; compactPendingMax?: number; fullTranscriptSweepMs?: number };
+
 /// The program's export, asked as the runner asks it, the time said with each ask (the test's).
 class MbExport {
   readonly #p: MbProcess;
@@ -44,11 +47,14 @@ class MbExport {
   #next = 0;
   now = NOW;
 
-  constructor(db: string, replica: string, data: string, options: { batchBytes?: number; fold?: boolean; transcriptPassFiles?: number }) {
+  constructor(db: string, replica: string, data: string, options: ExportOptions) {
     const args = ["--builder", "replica-export", "--db", db, "--replica", replica, "--data-dir", data, "--origin", ORIGIN, "--sep", sep];
     if (options.batchBytes !== undefined) args.push("--batch-bytes", String(options.batchBytes));
     if (options.transcriptPassFiles !== undefined) args.push("--transcript-pass-files", String(options.transcriptPassFiles));
     if (options.fold === false) args.push("--no-fold");
+    if (options.compactAfterMs !== undefined) args.push("--compact-after-ms", String(options.compactAfterMs));
+    if (options.compactPendingMax !== undefined) args.push("--compact-pending-max", String(options.compactPendingMax));
+    if (options.fullTranscriptSweepMs !== undefined) args.push("--full-transcript-sweep-ms", String(options.fullTranscriptSweepMs));
     this.#p = new MbProcess(binary!, args);
     started.add(this.#p);
     this.#p.on("message", (m: Json) => {
@@ -77,12 +83,12 @@ class Both {
   ts: Exporter;
   mb: MbExport;
   readonly made: ReturnType<typeof station>;
-  readonly options: { batchBytes?: number; fold?: boolean; transcriptPassFiles?: number };
+  readonly options: ExportOptions;
   now = NOW;
   told: Told = nothingTold();
   passes = 0;
 
-  constructor(made: ReturnType<typeof station>, options: { batchBytes?: number; fold?: boolean; transcriptPassFiles?: number } = {}) {
+  constructor(made: ReturnType<typeof station>, options: ExportOptions = {}) {
     this.made = made;
     this.options = options;
     made.store.subscribe((c) => void tell(this.told, c));
@@ -488,7 +494,8 @@ test("a cloud archive returns its files to the next copy and counts each message
     const conv = s.cloudConversation(key);
     assert.equal(conv.blocked, null);
     const archive = [...cloudRows(s.db, conv)].flat();
-    const both = new Both(made);
+    // (each eviction or return folded whole as its pass ends: one waiting is due)
+    const both = new Both(made, { compactPendingMax: 1 });
     await both.start();
     const sync = keeper(both);
     const first = await both.drain();
@@ -557,7 +564,8 @@ test("an old export resumes below its cursor after a restart and checks the curr
   const saved = [...cloudRows(s.db, conv)].flat();
   const rows = s.db.prepare("SELECT rowid, n FROM entries WHERE thread = ?").all(thread) as { rowid: number; n: number }[];
   assert.ok(s.cloudEvict({ ...conv, members: [key], targets: [] }));
-  const both = new Both(made, { batchBytes: 2048 });
+  // (the replay's end folded whole as it ends, recounting its messages: one waiting is due)
+  const both = new Both(made, { batchBytes: 2048, compactPendingMax: 1 });
   await both.start();
   const cold = await both.drain();
   await both.close();
@@ -588,7 +596,7 @@ test("an old export resumes below its cursor after a restart and checks the curr
   s.close();
 });
 
-test("a transcript sweep removes the old path and chunk from the keeper's batches", { skip }, async () => {
+test("a transcript gone from the disk leaves the head and the copy at once, the keeper's batches once its whole fold is due", { skip }, async () => {
   const made = station();
   const key = "chat:a";
   const id = "gone-transcript";
@@ -610,6 +618,22 @@ test("a transcript sweep removes the old path and chunk from the keeper's batche
   rmSync(path);
   const end = await sweep();
   assert.equal(end.heads[HOME].transcriptFiles, undefined);
+  assert.deepEqual(first.heads[HOME].batches[0], end.heads[HOME].batches[0], "the history kept");
+  assert.deepEqual(waiting(both, HOME), { pending: 1, since: both.now });
+  const unfolded = readCopy(genDir(ownDir(both.replica("ts")), HOME, end.heads[HOME].gen));
+  assert.ok(![...unfolded.folded.records()].join("\n").includes(path), "a copy taken back holds no transcript");
+  // 500 waiting fold at once, however soon.
+  for (const which of ["ts", "mb"] as const) {
+    const d = new DatabaseSync(join(both.replica(which), "export.db"));
+    d.prepare("UPDATE meta SET v = '499' WHERE k = ?").run(`compact_pending:${HOME}`);
+    d.close();
+  }
+  writeFileSync(path, '{"text":"again"}\n');
+  assert.equal((await sweep()).wrote, 1);
+  rmSync(path);
+  const folded = await sweep();
+  assert.notEqual(folded.heads[HOME].batches[0], end.heads[HOME].batches[0], "500 waiting: folded whole");
+  assert.deepEqual(waiting(both, HOME), { pending: 0, since: 0 });
   const kept = await sync();
   for (const name of kept.head.batches) {
     const lines = [...decodeBatch(readFileSync(join(kept.dir, "log", name))).lines].join("\n");
@@ -1047,7 +1071,22 @@ test("a deletion keeps its generation when a surviving thread reuses log rowids 
   }
 });
 
-test("a replay over many passes folds its generation whole once, as it ends; a deletion or eviction folds at once", { skip }, async () => {
+/// `meta(k)` of the exports (the TypeScript's: `Both.same` holds the reader's to it), null where there is none.
+function metaOf(both: Both, k: string): string | null {
+  const d = new DatabaseSync(join(both.replica("ts"), "export.db"), { readOnly: true });
+  try {
+    return (d.prepare("SELECT v FROM meta WHERE k = ?").get(k) as { v: string } | undefined)?.v ?? null;
+  } finally {
+    d.close();
+  }
+}
+
+/// How many whole folds of `ws` wait (`compact_pending:<ws>`), and since when (`compact_since:<ws>`); 0 for none.
+function waiting(both: Both, ws: string): { pending: number; since: number } {
+  return { pending: Number(metaOf(both, `compact_pending:${ws}`) ?? 0), since: Number(metaOf(both, `compact_since:${ws}`) ?? 0) };
+}
+
+test("a member gone replayed over many passes folds whole once as it ends, across a restart; an eviction meanwhile waits for it, a deletion folds at once", { skip }, async () => {
   const made = station();
   const s = made.store;
   const a = s.sessionThreads("chat:a")[0]!.thread.id;
@@ -1092,6 +1131,7 @@ test("a replay over many passes folds its generation whole once, as it ends; a d
     await both.close();
     await both.reopen();
     assert.equal(replaying("mb"), 1, "kept across a restart");
+    assert.equal(metaOf(both, `replay_defer:${HOME}`), null, "a member gone's replay: none to defer, across a restart");
     p = await both.pass(nothingTold());
     passes++;
     assert.ok(p.more);
@@ -1103,29 +1143,35 @@ test("a replay over many passes folds its generation whole once, as it ends; a d
     assert.ok(p.more, "the deletion's pass is one of the replay");
     assert.notEqual(p.heads[HOME].batches[0], firstBatch, "the deletion folded at once");
     let after = p.heads[HOME].batches[0];
-    // So does an eviction: the evicted thread's rows go from the copy at once.
+    assert.deepEqual(waiting(both, HOME), { pending: 0, since: 0 }, "the deletion's fold whole leaves none waiting");
+    // An eviction waits for its fold whole: the history kept, one waiting from now.
     const conv = s.cloudConversation("chat:b");
     assert.ok(s.cloudEvict({ ...conv, members: ["chat:b"], targets: [] }));
     p = await both.pass();
     passes++;
     assert.ok(p.more, "the eviction's pass is one of the replay");
-    assert.notEqual(p.heads[HOME].batches[0], after, "the eviction folded at once");
-    after = p.heads[HOME].batches[0];
+    assert.equal(p.heads[HOME].batches[0], after, "the eviction waits");
+    // (its thread and its session evicted: one waiting each)
+    assert.deepEqual(waiting(both, HOME), { pending: 2, since: both.now });
     while (p.more) {
+      both.now += 1_000;
       const last = await both.pass(nothingTold());
       passes++;
       if (last.more) assert.equal(last.heads[HOME].batches[0], after, `replay pass ${passes}: the history kept`);
       p = last;
     }
     assert.ok(passes >= 6, `${passes} passes of the replay`);
-    // The last pass folds whole once and recounts; the replay is done.
+    // A member gone: the replay's end folds whole at once (another workspace's previews go), what waited with it.
     assert.notEqual(p.heads[HOME].batches[0], after, "the replay's end folded whole");
     assert.equal(replaying("ts"), 0);
     assert.equal(replaying("mb"), 0);
+    assert.equal(metaOf(both, `replay_defer:${HOME}`), null, "the member gone's fold done");
+    assert.deepEqual(waiting(both, HOME), { pending: 0, since: 0 }, "the fold whole took the eviction's wait");
     const settled = p.heads[HOME].messages;
     assert.ok(settled < messages, "recounted: the deleted and evicted chats' messages gone, the replayed ones once");
+    assert.equal((await both.pass(nothingTold())).wrote, 0);
     // A pass that stopped after the heads were written and before `replaying` was emptied (with nothing to say then)
-    // folds whole again, its count the same.
+    // ends the replay again, its count the same.
     await both.close();
     for (const which of ["ts", "mb"] as const) {
       const d = new DatabaseSync(join(both.replica(which), "export.db"));
@@ -1134,11 +1180,344 @@ test("a replay over many passes folds its generation whole once, as it ends; a d
     }
     await both.reopen();
     const again = await both.drain(nothingTold());
-    assert.equal(again.wrote, 1, "folded whole with nothing to say");
+    // (a run's first pass says the deleted chat's `gone` again: its fold whole takes the replay's end too)
+    assert.equal(again.wrote, 1, "folded whole once");
     assert.equal(again.heads[HOME].messages, settled);
+    assert.deepEqual(waiting(both, HOME), { pending: 0, since: 0 });
     assert.equal(replaying("ts"), 0);
     assert.equal(replaying("mb"), 0);
     assert.equal((await both.pass(nothingTold())).wrote, 0);
+  } finally {
+    await both.close();
+    s.close();
+  }
+});
+
+test("a member gone's replay left unfinished by an exporter from before folds whole as it ends, a chat back from its archive meanwhile too", { skip }, async () => {
+  const made = station();
+  const s = made.store;
+  const a = s.sessionThreads("chat:a")[0]!.thread.id;
+  const add = s.db.prepare("INSERT INTO entries (thread, n, ts, kind, author_kind, author, text, attachments, at) VALUES (?, ?, ?, 'message', 'person', 'lin@example.com', ?, '[]', ?)");
+  const top = Number((s.db.prepare("SELECT MAX(n) AS n FROM entries WHERE thread = ?").get(a) as { n: number }).n);
+  s.db.exec("BEGIN");
+  for (let i = 1; i <= 3_200; i++) add.run(a, top + i, `many.${i}`, `entry ${i} ${"x".repeat(40)}`, i);
+  s.db.exec("COMMIT");
+  s.db.prepare("INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?, 'chat:b', 'chat', 1)").run(a);
+  const both = new Both(made, { batchBytes: 16_384 });
+  await both.start();
+  try {
+    const first = await both.drain();
+    const firstBatch = (first.heads[HOME].batches as string[])[0]!;
+    const replaying = (which: "ts" | "mb") => {
+      const d = new DatabaseSync(join(both.replica(which), "export.db"), { readOnly: true });
+      try {
+        return (d.prepare("SELECT COUNT(*) AS n FROM replaying").get() as { n: number }).n;
+      } finally {
+        d.close();
+      }
+    };
+    // chat:b leaves the thread; its replay stopped half way by an exporter from before, which kept no mark of it.
+    s.db.prepare("DELETE FROM thread_sessions WHERE thread = ? AND session = 'chat:b'").run(a);
+    let p = await both.pass({ ...both.take(), threads: [a] });
+    assert.ok(p.more, "replaying");
+    p = await both.pass(nothingTold());
+    assert.ok(p.more, "still replaying");
+    await both.close();
+    for (const which of ["ts", "mb"] as const) {
+      const d = new DatabaseSync(join(both.replica(which), "export.db"));
+      d.exec("DELETE FROM meta WHERE k LIKE 'replay_%'");
+      d.close();
+    }
+    await both.reopen();
+    assert.equal(replaying("mb"), 1, "kept across the upgrade");
+    // A chat back from its archive in the same workspace while the replay goes on: no deferral for it either.
+    both.now += 60_000;
+    const conv = s.cloudConversation("chat:b");
+    const archive = [...cloudRows(s.db, conv)].flat();
+    assert.ok(s.cloudEvict({ ...conv, members: ["chat:b"], targets: [] }));
+    p = await both.pass();
+    s.cloudRestoreRows(conv.threads, archive);
+    s.cloudChatBack(conv.threads);
+    p = await both.pass();
+    let after = p.heads[HOME].batches[0];
+    if (p.more) assert.equal(metaOf(both, `replay_defer:${HOME}`), null, "the return joins a replay under way: never deferred");
+    let passes = 0;
+    while (p.more) {
+      both.now += 1_000;
+      after = p.heads[HOME].batches[0];
+      p = await both.pass(nothingTold());
+      passes++;
+    }
+    assert.ok(passes > 0, "the replay ends in a later pass");
+    assert.notEqual(p.heads[HOME].batches[0], after, "the replay's end folded whole");
+    assert.notEqual(p.heads[HOME].batches[0], firstBatch);
+    assert.equal(replaying("ts"), 0);
+    assert.equal(replaying("mb"), 0);
+    assert.equal(metaOf(both, `replay_defer:${HOME}`), null);
+    assert.deepEqual(waiting(both, HOME), { pending: 0, since: 0 }, "the fold whole took what waited");
+    assert.equal((await both.pass(nothingTold())).wrote, 0);
+  } finally {
+    await both.close();
+    s.close();
+  }
+});
+
+test("a chat back from its archive waits for its fold whole, the copy taken back the same; 20 hours on it folds once, a head further on", { skip }, async () => {
+  const made = station();
+  const s = made.store;
+  const key = "chat:b";
+  const conv = s.cloudConversation(key);
+  assert.equal(conv.blocked, null);
+  const archive = [...cloudRows(s.db, conv)].flat();
+  const both = new Both(made);
+  await both.start();
+  try {
+    const first = await both.drain();
+    const history = first.heads[HOME].batches[0];
+    const records = (p: Json) => [...readCopy(genDir(ownDir(both.replica("ts")), HOME, p.heads[HOME].gen)).folded.records()].sort();
+    // Evicted: waiting, the history kept.
+    both.now += 60_000;
+    const since = both.now;
+    assert.ok(s.cloudEvict({ ...conv, members: [key], targets: [] }));
+    let p = await both.drain();
+    assert.equal(p.heads[HOME].batches[0], history, "the eviction waits");
+    assert.deepEqual(waiting(both, HOME), { pending: 2, since });
+    // Back: its replay's end waits too.
+    both.now += 60_000;
+    s.cloudRestoreRows(conv.threads, archive);
+    s.cloudChatBack(conv.threads);
+    s.cloudTranscriptsBack([key]);
+    p = await both.drain();
+    assert.equal(p.heads[HOME].batches[0], history, "the return waits");
+    assert.equal(metaOf(both, `replay_defer:${HOME}`), null, "its deferral done with its replay");
+    assert.deepEqual(waiting(both, HOME), { pending: 3, since });
+    const unfolded = records(p);
+    // 20 hours after the first: one fold whole, by a pass with nothing to say, its head one further on.
+    both.now = since + COMPACT_AFTER_MS;
+    const due = await both.pass(nothingTold());
+    assert.equal(due.wrote, 1);
+    assert.equal(due.heads[HOME].to, p.heads[HOME].to + 1, "a head no place holds already");
+    assert.notEqual(due.heads[HOME].batches[0], history);
+    assert.ok(due.heads[HOME].batches.every((b: string) => b.startsWith("0000000001-" + String(due.heads[HOME].to).padStart(10, "0") + "-")), "its batches up to its `to`");
+    assert.deepEqual(waiting(both, HOME), { pending: 0, since: 0 });
+    assert.deepEqual(records(due), unfolded, "the same copy, folded whole or not");
+    assert.equal((await both.pass(nothingTold())).wrote, 0);
+  } finally {
+    await both.close();
+    s.close();
+  }
+});
+
+test("a session deleted and the station stopped before its export: the next run, however soon, sweeps and folds its transcripts away", { skip }, async () => {
+  for (const transcriptPassFiles of [undefined, 1]) {
+    const made = station();
+    const s = made.store;
+    const key = "chat:a";
+    const id = "w31-gone";
+    s.setRuntimeSessionId(key, id);
+    const dir = join(made.data, "transcripts", "claude", claudeProject(s.getSession(key)!.workspace)!);
+    mkdirSync(join(dir, id), { recursive: true });
+    const paths = [join(dir, id + ".jsonl"), join(dir, id, "sub-1.jsonl"), join(dir, id, "sub-2.jsonl")];
+    for (const [i, path] of paths.entries()) writeFileSync(path, `{"text":"only chat:a's ${i}"}\n`);
+    // (chat:b's transcripts, written again while the station was stopped: a sweep of a pass a file where it is cut short)
+    s.setRuntimeSessionId("chat:b", "w31-kept");
+    const kept = join(made.data, "transcripts", "claude", claudeProject(s.getSession("chat:b")!.workspace)!);
+    mkdirSync(join(kept, "w31-kept"), { recursive: true });
+    const others = [join(kept, "w31-kept.jsonl"), join(kept, "w31-kept", "sub-1.jsonl"), join(kept, "w31-kept", "sub-2.jsonl")];
+    for (const path of others) writeFileSync(path, '{"text":"chat:b"}\n');
+    const both = new Both(made, { transcriptPassFiles });
+    await both.start();
+    try {
+      const first = await both.drain({ ...both.take(), transcripts: true });
+      assert.ok(paths.every((path) => trRows(both.replica("ts"))[path] !== undefined), "chat:a's transcripts exported");
+      const chunks = paths.flatMap((path) => JSON.parse(trRows(both.replica("ts"))[path]!.chunks) as string[]);
+      assert.equal(metaOf(both, "full_transcripts_at"), String(both.now));
+      await both.close();
+      // Deleted, the station stopping before the export heard of it (no `removedSessions` told).
+      s.deleteSession(key);
+      for (const path of others) writeFileSync(path, '{"text":"chat:b, again"}\n');
+      both.take();
+      both.now += 10 * 60_000;
+      await both.reopen();
+      let p = await both.pass(nothingTold());
+      let passes = 1;
+      while (p.more) {
+        // (a sweep cut short: what it found gone so far folded at once, its end kept nowhere until it is over)
+        assert.equal(metaOf(both, "full_transcripts_at"), null);
+        p = await both.pass(nothingTold());
+        passes++;
+      }
+      if (transcriptPassFiles === 1) assert.ok(passes > 1, `${passes} passes`);
+      for (const path of paths) assert.equal(trRows(both.replica("ts"))[path], undefined, `${path}: its row gone`);
+      assert.deepEqual(Object.keys(p.heads[HOME].transcriptFiles ?? {}).filter((c) => chunks.includes(c)), [], "the head names none of its chunks");
+      const gen = genDir(ownDir(both.replica("ts")), HOME, p.heads[HOME].gen);
+      for (const name of p.heads[HOME].batches as string[]) {
+        const lines = [...decodeBatch(readFileSync(join(gen, "log", name))).lines].join("\n");
+        for (const path of paths) assert.ok(!lines.includes(path), `${name}: no line of ${path}`);
+        for (const chunk of chunks) assert.ok(!lines.includes(chunk), `${name}: no chunk of it`);
+      }
+      assert.equal(metaOf(both, "session_gone_sweep"), null, "its sweep over");
+      assert.equal(metaOf(both, "full_transcripts_at"), String(both.now), "its end kept");
+    } finally {
+      await both.close();
+      s.close();
+    }
+  }
+});
+
+test("an export.db from before, a deletion said and its transcripts not yet swept: its first sweep here folds them away at once, later ones wait", { skip }, async () => {
+  for (const transcriptPassFiles of [undefined, 1]) {
+    const made = station();
+    const s = made.store;
+    const key = "chat:a";
+    const id = "w31-zgone";
+    s.setRuntimeSessionId(key, id);
+    const dir = join(made.data, "transcripts", "claude", claudeProject(s.getSession(key)!.workspace)!);
+    mkdirSync(join(dir, id), { recursive: true });
+    const paths = [join(dir, id + ".jsonl"), join(dir, id, "sub-1.jsonl"), join(dir, id, "sub-2.jsonl")];
+    for (const [i, path] of paths.entries()) writeFileSync(path, `{"text":"only chat:a's ${i}"}\n`);
+    s.setRuntimeSessionId("chat:b", "w31-kept");
+    const kept = join(made.data, "transcripts", "claude", claudeProject(s.getSession("chat:b")!.workspace)!);
+    mkdirSync(join(kept, "w31-kept"), { recursive: true });
+    const others = [join(kept, "w31-kept.jsonl"), join(kept, "w31-kept", "sub-1.jsonl"), join(kept, "w31-kept", "sub-2.jsonl")];
+    for (const path of others) writeFileSync(path, '{"text":"chat:b"}\n');
+    const b = s.sessionThreads("chat:b")[0]!.thread.id;
+    const both = new Both(made, { transcriptPassFiles, batchBytes: 16_384 });
+    await both.start();
+    try {
+      await both.drain({ ...both.take(), transcripts: true });
+      assert.equal(metaOf(both, "transcript_deletes_tracked"), "1", "tracked from its first pass");
+      assert.ok(paths.every((path) => trRows(both.replica("ts"))[path] !== undefined), "chat:a's transcripts exported");
+      const chunks = paths.flatMap((path) => JSON.parse(trRows(both.replica("ts"))[path]!.chunks) as string[]);
+      // Deleted, its `gone` said in a pass with more of the logs to say (its sweep waits on them), then the station
+      // stopped and an exporter from before put back: what it keeps of the owed sweep, none.
+      const add = s.db.prepare("INSERT INTO entries (thread, n, ts, kind, author_kind, author, text, attachments, at) VALUES (?, ?, ?, 'message', 'person', 'lin@example.com', ?, '[]', ?)");
+      const top = Number((s.db.prepare("SELECT MAX(n) AS n FROM entries WHERE thread = ?").get(b) as { n: number }).n);
+      s.db.exec("BEGIN");
+      for (let i = 1; i <= 3_200; i++) add.run(b, top + i, `many.${i}`, `entry ${i} ${"x".repeat(40)}`, i);
+      s.db.exec("COMMIT");
+      s.deleteSession(key);
+      const gone = await both.pass();
+      assert.ok(gone.more, "the logs not all said");
+      assert.ok(paths.every((path) => trRows(both.replica("ts"))[path] !== undefined), "its transcripts not swept yet");
+      await both.close();
+      for (const which of ["ts", "mb"] as const) {
+        const d = new DatabaseSync(join(both.replica(which), "export.db"));
+        d.exec("DELETE FROM meta WHERE k IN ('transcript_deletes_tracked', 'full_transcripts_at', 'session_gone_sweep')");
+        d.close();
+      }
+      both.take();
+      both.now += 60_000;
+      await both.reopen();
+      let p = await both.pass(nothingTold());
+      let passes = 1;
+      const before = p.heads[HOME].batches[0];
+      let folded = false;
+      while (p.more) {
+        p = await both.pass(nothingTold());
+        passes++;
+        if (passes === 2) {
+          // (stopped half way: the sweep owed kept across a restart)
+          await both.close();
+          await both.reopen();
+        }
+        if (p.heads[HOME].batches[0] !== before) folded = true;
+      }
+      if (transcriptPassFiles === 1) assert.ok(passes > 2, `${passes} passes`);
+      assert.ok(folded || p.heads[HOME].batches[0] !== before, "folded whole");
+      for (const path of paths) assert.equal(trRows(both.replica("ts"))[path], undefined, `${path}: its row gone`);
+      assert.deepEqual(Object.keys(p.heads[HOME].transcriptFiles ?? {}).filter((c) => chunks.includes(c)), [], "the head names none of its chunks");
+      const gen = genDir(ownDir(both.replica("ts")), HOME, p.heads[HOME].gen);
+      for (const name of p.heads[HOME].batches as string[]) {
+        const lines = [...decodeBatch(readFileSync(join(gen, "log", name))).lines].join("\n");
+        for (const path of paths) assert.ok(!lines.includes(path), `${name}: no line of ${path}`);
+        for (const chunk of chunks) assert.ok(!lines.includes(chunk), `${name}: no chunk of it`);
+      }
+      assert.equal(metaOf(both, "session_gone_sweep"), null, "its sweep over");
+      assert.equal(metaOf(both, "transcript_deletes_tracked"), "1");
+      assert.deepEqual(waiting(both, HOME), { pending: 0, since: 0 });
+      // Then a transcript gone from the disk waits for its fold whole again.
+      const history = p.heads[HOME].batches[0];
+      rmSync(others[0]!);
+      const end = await both.drain({ ...nothingTold(), transcripts: true });
+      assert.equal(end.heads[HOME].batches[0], history, "the history kept");
+      assert.ok(waiting(both, HOME).pending > 0, "its fold whole waits");
+    } finally {
+      await both.close();
+      s.close();
+    }
+  }
+});
+
+test("a fold whole by a pass with nothing to say goes to the keepers, another keeper and S3 as a newer head, after a restart too", { skip }, async () => {
+  const { levelLive } = await import("../src/replica/live-publish.ts");
+  const { Catalog } = await import("../src/replica/catalog.ts");
+  const { catalogAccess } = await import("../src/replica/catalog-access.ts");
+  const { readBackupConfig } = await import("../src/replica/backup-config.ts");
+  const { Bucket, targetConfig } = await import("./cloud-archive-fakes.ts");
+  const { handOver } = await import("../src/replica/places.ts");
+  const made = station();
+  const s = made.store;
+  const both = new Both(made);
+  await both.start();
+  const folder = new FolderPlace(join(made.data, "keeper"));
+  const other = new FolderPlace(join(made.data, "keeper-2"));
+  const serveCopy = serve({ place: folder, inWorkspace: () => true, hello: () => [] });
+  const peer = new PeerPlace("b".repeat(64), async (_, req) => serveCopy(ORIGIN, req, HOME));
+  const bucket = new Bucket();
+  const backup = () => readBackupConfig(targetConfig());
+  const client = bucket.s3Client(backup().s3[0]!);
+  const open = () => Catalog.open(client, HOME, ORIGIN, catalogAccess(s, backup().s3[0]!, HOME, ORIGIN, ORIGIN, [], backup));
+  let known: Known | null = null;
+  let liveKnown: Known | null = null;
+  const own = () => {
+    const replica = both.replica("mb");
+    const dir = genDir(ownDir(replica), HOME, readdirSync(join(ownDir(replica), HOME))[0]!);
+    const head = JSON.parse(readFileSync(join(dir, "head.json"), "utf8")) as Head;
+    return {
+      head,
+      batch: async (name: string) => readFileSync(join(dir, "log", name)),
+      sources: async (hashes: string[]) => new Map(Object.entries(await both.mb.ask({ type: "sources", hashes })) as [string, string][]),
+      loadTranscriptFiles: async () => head.transcriptFiles ?? {},
+    };
+  };
+  const publish = async (when: string) => {
+    const o = own();
+    const kept = await level(peer, HOME, o, known, { includeTranscripts: false });
+    assert.equal(kept.behind, false, `${when}: the keeper took it`);
+    assert.equal(kept.missing, 0, `${when}: nothing missing at the keeper`);
+    known = kept.known;
+    const held = await folder.held(HOME, ORIGIN);
+    assert.equal(held.gens.find((g) => g.gen === o.head.gen)?.head?.to, o.head.to, `${when}: the keeper holds this head`);
+    const live = await levelLive(client, o, open, false, () => {}, liveKnown);
+    assert.equal(live.behind, false, `${when}: S3 took it`);
+    if (!live.behind) liveKnown = live.known;
+    assert.equal(await handOver(folder, other, HOME, ORIGIN), true, `${when}: handed to another keeper`);
+    return o.head;
+  };
+  try {
+    await both.drain();
+    await publish("first");
+    both.now += 60_000;
+    const since = both.now;
+    const conv = s.cloudConversation("chat:b");
+    assert.ok(s.cloudEvict({ ...conv, members: ["chat:b"], targets: [] }));
+    await both.drain();
+    const evicted = await publish("evicted");
+    // Due 20 hours on, a pass with nothing to say folds whole: a head one further on, taken everywhere.
+    both.now = since + COMPACT_AFTER_MS;
+    const due = await both.pass(nothingTold());
+    assert.equal(due.wrote, 1);
+    assert.equal(due.heads[HOME].to, evicted.to + 1);
+    const folded = await publish("folded whole");
+    assert.equal(folded.to, evicted.to + 1);
+    // Taken up again after a restart.
+    await both.close();
+    await both.reopen();
+    await both.drain(nothingTold());
+    known = null;
+    liveKnown = null;
+    await publish("after a restart");
   } finally {
     await both.close();
     s.close();
@@ -1182,7 +1561,7 @@ function put(path: string, body: string | Uint8Array, at: number) {
 const toldOnly = (...keys: string[]): Told => ({ ...nothingTold(), transcriptSessions: keys });
 const toldWhole = (): Told => ({ ...nothingTold(), transcripts: true });
 
-test("a .db-wal SQLite checkpointed beside its database folds nothing whole; one deleted with its database folds at once", { skip }, async () => {
+test("a .db-wal SQLite checkpointed beside its database folds nothing whole; one deleted with its database waits for its fold whole", { skip }, async () => {
   const made = station();
   const s = made.store;
   const a = s.sessionThreads("chat:a")[0]!.thread.id;
@@ -1231,19 +1610,34 @@ test("a .db-wal SQLite checkpointed beside its database folds nothing whole; one
     assert.equal(p.heads[HOME].batches[0], firstBatch, "whole: the history kept");
     assert.ok(!copy().includes("cid-w20.db-wal"), "restored: no wal");
 
-    // Deleted with its database (or an annotation deleted): the history lets go of it at once.
+    assert.deepEqual(waiting(both, HOME), { pending: 0, since: 0 }, "a checkpoint waits for no fold whole");
+
+    // Deleted with its database (or an annotation deleted): the copy lets go of it at once, the history once due.
     put(f.wal, `wal three ${"u".repeat(200)}`, 1_700_000_300);
     await both.drain(toldOnly("chat:a"));
     rmSync(f.wal);
     rmSync(f.db);
     p = await both.drain(toldWhole());
     assert.equal(rows()[f.db], undefined);
-    assert.notEqual(p.heads[HOME].batches[0], firstBatch, "the database deleted folded whole at once");
-    const after = p.heads[HOME].batches[0];
+    assert.equal(p.heads[HOME].batches[0], firstBatch, "the database deleted waits");
+    assert.ok(!copy().includes("cid-w20.db"), "restored: neither the database nor its wal");
+    const since = both.now;
+    const deleted = waiting(both, HOME);
+    assert.equal(deleted.since, since);
+    assert.ok(deleted.pending >= 1);
+    both.now += 60_000;
     rmSync(f.pbtxt);
     p = await both.drain(toldWhole());
     assert.equal(rows()[f.pbtxt], undefined);
-    assert.notEqual(p.heads[HOME].batches[0], after, "the annotation deleted folded whole at once");
+    assert.equal(p.heads[HOME].batches[0], firstBatch, "the annotation deleted waits");
+    assert.deepEqual(waiting(both, HOME), { pending: deleted.pending + 1, since }, "counted from the first");
+    assert.ok(!copy().includes("cid-w20.pbtxt"), "restored: no annotation");
+    // Due 20 hours after the first: folded whole by the next pass, nothing said.
+    both.now = since + COMPACT_AFTER_MS;
+    p = await both.pass(nothingTold());
+    assert.notEqual(p.heads[HOME].batches[0], firstBatch, "folded whole once due");
+    assert.deepEqual(waiting(both, HOME), { pending: 0, since: 0 });
+    assert.ok(!copy().includes("cid-w20.db") && !copy().includes("cid-w20.pbtxt"), "restored: neither");
   } finally {
     await both.close();
     s.close();
@@ -1266,7 +1660,7 @@ function restoredFrom(both: Both, ws: string, gen: string): string {
   return to;
 }
 
-test("a transcript packed or unpacked where it lies folds nothing whole; its twin gone or not a file folds at once (W25)", { skip }, async () => {
+test("a transcript packed or unpacked where it lies folds nothing whole; its twin gone or not a file waits for its fold whole (W25)", { skip }, async () => {
   const made = station();
   const s = made.store;
   const a = s.sessionThreads("chat:a")[0]!.thread.id;
@@ -1328,38 +1722,42 @@ test("a transcript packed or unpacked where it lies folds nothing whole; its twi
     assert.deepEqual(readFileSync(at(back, plain)), plainBody, "restored: the plain one byte for byte");
     assert.ok(!existsSync(at(back, packed)), "restored: no packed one");
 
-    // Its twin there but unreadable (packed short): deleted, folded whole at once.
+    assert.deepEqual(waiting(both, HOME), { pending: 0, since: 0 }, "packed or unpacked where it lies: none waiting");
+
+    // Its twin there but unreadable (packed short): deleted, waiting for its fold whole.
     put(packed, "unreadable", 1_700_000_250);
     chmodSync(packed, 0o000);
     rmSync(plain);
     p = await both.drain(toldWhole());
     assert.equal(rows()[plain], undefined);
     assert.equal(rows()[packed], undefined, "the unreadable twin not exported");
-    assert.notEqual(p.heads[HOME].batches[0], firstBatch, "a twin not packed: folded whole at once");
+    assert.equal(p.heads[HOME].batches[0], firstBatch, "a twin not packed: waits");
+    assert.deepEqual(waiting(both, HOME), { pending: 1, since: both.now });
+    assert.ok(!copy(p).includes("transcript.jsonl"), "restored: neither");
     chmodSync(packed, 0o644);
     rmSync(packed);
     put(plain, "plain again", 1_700_000_260);
     p = await both.drain(toldWhole());
     let after = p.heads[HOME].batches[0];
 
-    // Its twin a directory, not a file: deleted, folded whole at once.
+    // Its twin a directory, not a file: deleted, waiting.
     mkdirSync(packed);
     rmSync(plain);
     p = await both.drain(toldWhole());
     assert.equal(rows()[plain], undefined);
-    assert.notEqual(p.heads[HOME].batches[0], after, "a twin not a file: folded whole at once");
-    after = p.heads[HOME].batches[0];
+    assert.equal(p.heads[HOME].batches[0], after, "a twin not a file: waits");
+    assert.equal(waiting(both, HOME).pending, 2);
     rmSync(packed, { recursive: true });
 
-    // Both gone: deleted, folded whole at once.
+    // Both gone: deleted, waiting.
     put(plain, "plain once more", 1_700_000_300);
     p = await both.drain(toldWhole());
     assert.equal(p.heads[HOME].batches[0], after, "a new file folds nothing whole");
     rmSync(plain);
     p = await both.drain(toldWhole());
     assert.equal(rows()[plain], undefined);
-    assert.notEqual(p.heads[HOME].batches[0], after, "both gone: folded whole at once");
-    after = p.heads[HOME].batches[0];
+    assert.equal(p.heads[HOME].batches[0], after, "both gone: waits");
+    assert.equal(waiting(both, HOME).pending, 3);
 
     // Packed where it lies as the transcripts are no longer wanted: every row let go of, folded whole.
     put(plain, "plain for the last time", 1_700_000_400);
@@ -1370,7 +1768,8 @@ test("a transcript packed or unpacked where it lies folds nothing whole; its twi
     p = await both.drain({ ...nothingTold(), transcripts: true, noTranscripts: true });
     assert.equal(rows()[plain], undefined);
     assert.equal(rows()[packed], undefined, "none packed");
-    assert.notEqual(p.heads[HOME].batches[0], after, "no transcripts: folded whole");
+    assert.notEqual(p.heads[HOME].batches[0], after, "no transcripts: folded whole at once");
+    assert.deepEqual(waiting(both, HOME), { pending: 0, since: 0 }, "the fold whole took what waited");
     assert.ok(!copy(p).includes("transcript.jsonl"), "restored: neither");
     rmSync(packed);
     p = await both.drain({ ...toldWhole(), noTranscripts: false });

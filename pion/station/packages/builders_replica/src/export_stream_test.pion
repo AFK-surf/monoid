@@ -143,6 +143,7 @@ test "spool_each_line_with refuses mid-stream fallback to prevent duplicate deli
     file_at: Map::new(),
     messages: 0.0,
     gone: false,
+    deferred: 0,
   }
   let mid_removed : Array[String] = []
   let runs_mid = Runs::new(1024, fn(_lines : Array[String]) -> Result[Unit, String] { Ok(()) })
@@ -209,6 +210,7 @@ test "out_flush_spool_with fails closed and removes spool when write succeeds bu
     file_at: Map::new(),
     messages: 0.0,
     gone: false,
+    deferred: 0,
   }
   let removed : Array[String] = []
   out_flush_spool_with(

@@ -393,9 +393,9 @@ export class Copies {
   /// anyway (what places want changed).
   readonly #transcriptSessions = new Set<string>();
   #wholeTranscripts = false;
-  /// When the last whole sweep of the transcripts ended (-1: none yet this run, so the first is whole), and whether one
+  /// When the last whole sweep of the transcripts ended (null: none yet this run, so the first is whole), and whether one
   /// told is still going on over passes.
-  #fullTranscriptsAt = -1;
+  #fullTranscriptsAt: number | null = null;
   #sweeping = false;
   /// What the last `configChanged` found of `#wantsTranscripts`.
   #transcriptsWanted = false;
@@ -970,7 +970,10 @@ export class Copies {
     const now = this.#d.fibers.now();
     if (this.#sweeping && !this.#wholeTranscripts) {
       if (this.#transcriptSessions.size > 0) (this.#told.transcriptSessions ??= []).push(...this.#transcriptSessions);
-    } else if (this.#wholeTranscripts || this.#transcriptSessions.size === 0 || this.#fullTranscriptsAt < 0 || now - this.#fullTranscriptsAt >= FULL_TRANSCRIPT_SWEEP_MS) {
+    } else if (this.#passed === null && this.#transcriptSessions.size > 0 && !this.#wholeTranscripts) {
+      // (before the run's first pass: whether it sweeps whole is the export's, by when its last whole sweep ended)
+      (this.#told.transcriptSessions ??= []).push(...this.#transcriptSessions);
+    } else if (this.#wholeTranscripts || this.#transcriptSessions.size === 0 || this.#fullTranscriptsAt === null || now - this.#fullTranscriptsAt >= FULL_TRANSCRIPT_SWEEP_MS) {
       this.#told.transcripts = true;
     } else {
       (this.#told.transcriptSessions ??= []).push(...this.#transcriptSessions);
@@ -1005,7 +1008,7 @@ export class Copies {
     // (a pass telling the transcripts, or the run's first sweeping them whole unasked: its end, over passes with
     // `more`, is what the next transcript burst waits from; a pass failing leaves it as it was before it)
     const wasTranscriptPassing = this.#transcriptPassing;
-    if (told.transcripts === true || (told.transcriptSessions?.length ?? 0) > 0 || (this.#fullTranscriptsAt < 0 && told.noTranscripts !== true)) {
+    if (told.transcripts === true || (told.transcriptSessions?.length ?? 0) > 0 || (this.#fullTranscriptsAt === null && told.noTranscripts !== true)) {
       this.#transcriptPassing = true;
     }
     this.#again = false;
@@ -1052,8 +1055,15 @@ export class Copies {
         }
         if (span && traces) traces.endInternal(span, "replica.export", [["stillfail.reason", reason], ["stillfail.changed", passed.wrote]], false, { alwaysKeep: true });
         this.#passed = passed;
+        // (a whole sweep the export ended before, in a run before this one, as old as it says: the run's first pass swept
+        // none, nor passed the transcripts, unless told to; one it swept itself is this run's sweep, as ever)
+        const age = passed.fullTranscriptsAgeMs;
+        if (this.#fullTranscriptsAt === null && told.transcripts !== true && passed.sweptTranscripts !== true && typeof age === "number" && Number.isFinite(age) && age >= 0) {
+          this.#fullTranscriptsAt = this.#d.fibers.now() - age;
+          if ((told.transcriptSessions?.length ?? 0) === 0) this.#transcriptPassing = wasTranscriptPassing;
+        }
         // (the run's first pass sweeps whole unasked where the transcripts are wanted: a sweep too)
-        if (told.transcripts === true || (this.#fullTranscriptsAt < 0 && told.noTranscripts !== true)) this.#sweeping = true;
+        if (told.transcripts === true || (this.#fullTranscriptsAt === null && told.noTranscripts !== true)) this.#sweeping = true;
         if (!passed.more && this.#sweeping) {
           this.#sweeping = false;
           this.#fullTranscriptsAt = this.#d.fibers.now();

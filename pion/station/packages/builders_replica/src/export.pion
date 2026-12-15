@@ -37,6 +37,16 @@ pub let CHUNK_CACHE_MAX_BYTES : Double = 67108864.0
 /// How long a connection to `export.db` waits for its lock. Longer than the process before can hold it at a handover:
 /// its last pass gets `copies.ts` `#close`'s 10 s budget and the runner's 2 s close grace (`runner.ts` `closeGraceMs`).
 pub let EXPORT_STATE_WAIT_MS : Int = 15000
+/// A whole fold of a generation for what only takes room or is said twice (a chat evicted to its archive, a chat back
+/// from it, a transcript gone from the disk: `Out::deferred`) waits, counted in `meta` (`compact_pending:<ws>`, and
+/// `compact_since:<ws>` the first of them), until a pass with nothing more finds the first this long ago or this many
+/// waiting; any whole fold takes them. A deletion, another workspace's files and transcripts no longer wanted fold at
+/// once (replica-export.ts COMPACT_AFTER_MS).
+pub let COMPACT_AFTER_MS : Double = 72000000.0
+pub let COMPACT_PENDING_MAX : Int = 500
+/// How long the last whole transcript sweep (`meta("full_transcripts_at")`) spares a run's first pass another
+/// (copies.ts FULL_TRANSCRIPT_SWEEP_MS).
+pub let FULL_TRANSCRIPT_SWEEP_MS : Double = 1800000.0
 
 let STATE_SCHEMA : String = "CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS digests (ws TEXT NOT NULL, k TEXT NOT NULL, d TEXT NOT NULL, PRIMARY KEY (ws, k)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS threads (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS threads_by_thread ON threads (thread); CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime INTEGER NOT NULL, hash TEXT NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS files_hash ON files (hash); CREATE TABLE IF NOT EXISTS sent (ws TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS replaying (ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, thread)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS entering (ws TEXT NOT NULL, thread INTEGER NOT NULL, tbl TEXT NOT NULL, after INTEGER NOT NULL, upto INTEGER NOT NULL, PRIMARY KEY (ws, thread, tbl)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS transcript_files (ws TEXT NOT NULL, path TEXT NOT NULL, room TEXT, size INTEGER NOT NULL, mtime INTEGER NOT NULL, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL, PRIMARY KEY (ws, path)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS transcript_chunks (plain_hash TEXT PRIMARY KEY, chunk_hash TEXT NOT NULL, comp_size INTEGER NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS transcript_chunks_hash ON transcript_chunks (chunk_hash); CREATE TABLE IF NOT EXISTS transcript_chunk_gc (chunk_hash TEXT PRIMARY KEY, gone_at INTEGER NOT NULL) WITHOUT ROWID;"
 
@@ -120,6 +130,9 @@ struct Out {
   files : Array[(String, Double)]
   file_at : Map[String, Int]
   mut gone : Bool
+  // What this pass said that a whole fold would let go of but need not at once (`COMPACT_AFTER_MS`): a chat evicted to
+  // its archive, one back from it (its replay ended), a transcript gone from the disk.
+  mut deferred : Int
   mut messages : Double
 }
 
@@ -299,6 +312,9 @@ pub struct Exporter {
   transcript_pass_deletes : Int
   chunk_gc_grace_ms : Double
   chunk_cache_bytes : Double
+  compact_after_ms : Double
+  compact_pending_max : Int
+  full_transcript_sweep_ms : Double
   fold : Bool
   compact_heads : Bool
   // `--ipc-reuse-files`: a head whose `files` are the very value the last pass answered for its workspace says
@@ -387,6 +403,9 @@ pub fn Exporter::new(
   transcript_pass_deletes : Int = TRANSCRIPT_PASS_DELETES,
   chunk_gc_grace_ms : Double = CHUNK_GC_GRACE_MS,
   chunk_cache_bytes : Double = CHUNK_CACHE_MAX_BYTES,
+  compact_after_ms : Double = COMPACT_AFTER_MS,
+  compact_pending_max : Int = COMPACT_PENDING_MAX,
+  full_transcript_sweep_ms : Double = FULL_TRANSCRIPT_SWEEP_MS,
   fold : Bool = true,
   compact_heads : Bool = false,
   ipc_reuse_files : Bool = false,
@@ -456,6 +475,9 @@ pub fn Exporter::new(
     transcript_pass_deletes: if transcript_pass_deletes > 0 { transcript_pass_deletes } else { TRANSCRIPT_PASS_DELETES },
     chunk_gc_grace_ms: if chunk_gc_grace_ms >= 0.0 { chunk_gc_grace_ms } else { CHUNK_GC_GRACE_MS },
     chunk_cache_bytes: if chunk_cache_bytes >= 0.0 { chunk_cache_bytes } else { CHUNK_CACHE_MAX_BYTES },
+    compact_after_ms: if compact_after_ms >= 0.0 { compact_after_ms } else { COMPACT_AFTER_MS },
+    compact_pending_max: if compact_pending_max > 0 { compact_pending_max } else { COMPACT_PENDING_MAX },
+    full_transcript_sweep_ms: if full_transcript_sweep_ms >= 0.0 { full_transcript_sweep_ms } else { FULL_TRANSCRIPT_SWEEP_MS },
     fold: fold,
     compact_heads: compact_heads,
     ipc_reuse_files: ipc_reuse_files,
@@ -1091,7 +1113,16 @@ fn Exporter::gen_of(self : Exporter, ws : String) -> Result[String, String] {
     Ok(()) => ()
     Err(e) => return Err(e)
   }
-  match self.state.run("DELETE FROM meta WHERE k = ?", [base_codec::json_str("head_state:" + ws)]) {
+  // (what waited for a whole fold was of the generation before)
+  match self.state.run(
+    "DELETE FROM meta WHERE k IN (?, ?, ?, ?)",
+    [
+      base_codec::json_str("head_state:" + ws),
+      base_codec::json_str("compact_pending:" + ws),
+      base_codec::json_str("compact_since:" + ws),
+      base_codec::json_str("replay_defer:" + ws),
+    ],
+  ) {
     Ok(_) => ()
     Err(e) => return Err(e.message)
   }
@@ -1310,7 +1341,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
           Some(_) => ()
           None => out_keys.push(ws)
         }
-        outs.set(ws, Out::{ head: head, tf: head_tf, lines: [], bytes: 0, buf_bytes: 0, line_count: 0, spool_path: None, spool_err: None, ws_idx: i, files: [], file_at: Map::new(), gone: false, messages: 0.0 })
+        outs.set(ws, Out::{ head: head, tf: head_tf, lines: [], bytes: 0, buf_bytes: 0, line_count: 0, spool_path: None, spool_err: None, ws_idx: i, files: [], file_at: Map::new(), gone: false, deferred: 0, messages: 0.0 })
       }
       Ok(HeadCheck::Fresh) => {
         match self.seen_head.get(ws) {
@@ -1328,7 +1359,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
           Some(_) => ()
           None => out_keys.push(ws)
         }
-        outs.set(ws, Out::{ head: head, tf: None, lines: [], bytes: 0, buf_bytes: 0, line_count: 0, spool_path: None, spool_err: None, ws_idx: i, files: [], file_at: Map::new(), gone: false, messages: 0.0 })
+        outs.set(ws, Out::{ head: head, tf: None, lines: [], bytes: 0, buf_bytes: 0, line_count: 0, spool_path: None, spool_err: None, ws_idx: i, files: [], file_at: Map::new(), gone: false, deferred: 0, messages: 0.0 })
       }
     }
   }
@@ -1375,7 +1406,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         Some(_) => ()
         None => out_keys.push(ws)
       }
-      outs.set(ws, Out::{ head: head, tf: None, lines: [], bytes: 0, buf_bytes: 0, line_count: 0, spool_path: None, spool_err: None, ws_idx: i, files: [], file_at: Map::new(), gone: false, messages: 0.0 })
+      outs.set(ws, Out::{ head: head, tf: None, lines: [], bytes: 0, buf_bytes: 0, line_count: 0, spool_path: None, spool_err: None, ws_idx: i, files: [], file_at: Map::new(), gone: false, deferred: 0, messages: 0.0 })
     }
   }
   let entries_meta = match self.meta("entries") {
@@ -1405,15 +1436,51 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       None => ()
     }
   }
-  // `whole`: a `gone` or `tr_del` said folds the generation whole (the history let go of what it held).
+  // A session deleted this pass (`gone`), or before and its sweep not yet over (`meta("session_gone_sweep")`): the
+  // transcripts are swept whole, each `tr_del` of that sweep folding at once (its transcripts go from the copy then).
+  let gone_flags : Map[String, Bool] = Map::new()
+  match self.meta("session_gone_sweep") {
+    Ok(Some(_)) => gone_flags.set("kept", true)
+    Ok(None) => ()
+    Err(e) => return Err(e)
+  }
+  // An export.db from before transcript deletions were kept across passes (`session_gone_sweep`): a session deleted
+  // then may have left its transcripts unswept, so its first sweep here is swept as a deletion's (fail-closed); a
+  // fresh one (no transcripts indexed) has nothing to sweep.
+  match self.meta("transcript_deletes_tracked") {
+    Ok(Some(_)) => ()
+    Ok(None) => {
+      match self.state.all("SELECT 1 AS one FROM transcript_files LIMIT 1", []) {
+        Ok(rs) => if rs.length() > 0 { gone_flags.set("kept", true) }
+        Err(e) => return Err(e.message)
+      }
+      match self.set_meta("transcript_deletes_tracked", "1") {
+        Ok(()) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    Err(e) => return Err(e)
+  }
+  // `whole`: a `gone` said folds the generation whole at once (the history let go of what it held), as does a `tr_del`
+  // while no place wants the transcripts or a deleted session's sweep goes on; another `tr_del` waits for its whole fold
+  // (`Out::deferred`).
   let say_as = fn(ws : String, rec : js_json::JValue, whole : Bool) -> Unit {
     let out = match outs.get(ws) {
       Some(o) => o
       None => return
     }
     out_push_line(self.files, self.replica, self.run, out.ws_idx, out, js_json::stringify(rec))
-    if whole && (jval_get(rec, "gone").is_some() || jval_get(rec, "tr_del").is_some()) {
+    if whole && jval_get(rec, "gone").is_some() {
       out.gone = true
+      if text_of(jval_get(rec, "gone")) == Some("session") {
+        gone_flags.set("now", true)
+      }
+    } else if whole && jval_get(rec, "tr_del").is_some() {
+      if self.no_transcripts || gone_flags.length() > 0 {
+        out.gone = true
+      } else {
+        out.deferred = out.deferred + 1
+      }
     }
     match text_of(jval_get(rec, "file")) {
       Some(h) => {
@@ -1639,9 +1706,25 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     replaying.set(export_thread_key(field_text(pending[i], "ws"), field_num(pending[i], "thread")), true)
     replaying_ws.set(field_text(pending[i], "ws"), true)
   }
-  let replay = fn(ws : String, thread : Double) -> Result[Unit, String] {
+  // `fold`: a member gone from the thread (its previews of another workspace go only by a fold whole, at the replay's
+  // end); else a chat back from its archive, whose fold waits only where all the workspace replays is such (kept in
+  // `meta` across restarts as `replay_defer:<ws>`, written only as its replay begins: one left by an exporter from
+  // before, or a member gone, folds whole).
+  let replay = fn(ws : String, thread : Double, fold : Bool) -> Result[Unit, String] {
     let w = base_codec::json_str(ws)
     let t = sql_db::double_to_json(thread)
+    let had = replaying_ws.contains(ws)
+    if fold {
+      match self.state.run("DELETE FROM meta WHERE k = ?", [base_codec::json_str("replay_defer:" + ws)]) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+    } else if !had {
+      match self.set_meta("replay_defer:" + ws, "1") {
+        Ok(()) => ()
+        Err(e) => return Err(e)
+      }
+    }
     replaying.set(export_thread_key(ws, thread), true)
     replaying_ws.set(ws, true)
     flush_entering()?
@@ -1708,11 +1791,12 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         return Ok(())
       }
       if cold && !str_has_prefix(old, "cold:") {
-        match outs.get(ws) { Some(o) => o.gone = true; None => () }
+        // (its rows and files still in the batches before: let go of by the whole fold it waits for)
+        match outs.get(ws) { Some(o) => o.deferred = o.deferred + 1; None => () }
       } else if !cold && !str_has_prefix(old, "live:") {
         // The thread brings back the rows. Its sessions can bring back their files in a later pass.
         if table == "threads" {
-          match replay(ws, num_of(jval_get(clean, "id"))) {
+          match replay(ws, num_of(jval_get(clean, "id")), false) {
             Ok(()) => ()
             Err(e) => return Err(e)
           }
@@ -1723,7 +1807,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
             Err(e) => return Err(e)
           }
           for i in 0..<links.length() {
-            match replay(ws, num_of(jval_get(links[i], "thread"))) {
+            match replay(ws, num_of(jval_get(links[i], "thread")), false) {
               Ok(()) => ()
               Err(e) => return Err(e)
             }
@@ -1933,7 +2017,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
           left = true
         }
       }
-      if left { replay(ws,thread)? }
+      if left { replay(ws,thread,true)? }
     }
     for i in 0..<tss.length() {
       match emit("thread_sessions", tss[i]) {
@@ -2203,7 +2287,18 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     }
     _ => ()
   }
-  let scan_transcripts = !self.known || want_transcripts || self.transcripts_pending
+  // A run's first pass sweeps the transcripts whole unless the last whole sweep ended `full_transcript_sweep_ms` ago at
+  // most (a restart soon after: what changed since is told by its session, and copies.ts sweeps once that is over).
+  let fresh = if !self.known && !self.no_transcripts {
+    match self.meta("full_transcripts_at") {
+      Ok(Some(t)) => sweep_fresh(Some(parse_double_or(t, -1.0)), floor_double((self.now)()), self.full_transcript_sweep_ms)
+      Ok(None) => false
+      Err(e) => return Err(e)
+    }
+  } else {
+    false
+  }
+  let scan_transcripts = (!self.known && !fresh) || want_transcripts || self.transcripts_pending
   let sess_rows : Array[TrSession] = []
   let run_rows : Map[String, Array[TrRun]] = Map::new()
   let mut loaded_transcript_sessions = false
@@ -2510,7 +2605,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
             } else {
               if table == "thread_sessions" && key_items.length() > 0 {
                 let thread = num_of(Some(key_items[0]))
-                if map_has(sset, "threads|[" + js_json::num_text(thread) + "]") { replay(ws,thread)? }
+                if map_has(sset, "threads|[" + js_json::num_text(thread) + "]") { replay(ws,thread,true)? }
               }
               let cols = match key_columns(table) {
                 Ok(c) => c
@@ -2792,11 +2887,20 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         }
       }
       if !more && replaying.length() > 0 {
-        // Its rows are all said: each workspace it was of is folded whole this pass, and `replaying` emptied once the
-        // heads are written (in this pass's transaction: a pass stopped before leaves it, and the next one folds).
+        // Its rows are all said: each workspace a member left is folded whole this pass (another workspace's previews
+        // go), each a chat came back to waits for a whole fold (what it said again); `replaying` emptied once the heads
+        // are written (in this pass's transaction: a pass stopped before leaves it).
         replay_done = true
         for ws in replaying_ws.keys() {
-          match outs.get(ws) { Some(o) => o.gone = true; None => () }
+          let member_left = match self.meta("replay_defer:" + ws) {
+            Ok(Some(v)) => v != "1"
+            Ok(None) => true
+            Err(e) => return Err(e)
+          }
+          match outs.get(ws) {
+            Some(o) => if member_left { o.gone = true } else { o.deferred = o.deferred + 1 }
+            None => ()
+          }
         }
       }
       // Turns & ended turns, a page's digests written a chunk a statement (read through `digest_cache`).
@@ -3116,6 +3220,12 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
   let mut sweep_completed = false
   // (a sweep under way before this pass, or one waiting on the logs: what the sessions told wrote may lie behind it)
   let swept_before = self.in_transcript_sweep() || more
+  // A session deleted: a whole sweep, another after one under way (its cursor may be past the session's files).
+  let gone_sweep = gone_flags.length() > 0
+  if gone_flags.contains("now") && self.in_transcript_sweep() {
+    self.transcript_resweep = true
+  }
+  let scan_transcripts = scan_transcripts || gone_sweep
   if scan_transcripts {
     if want_transcripts && self.in_transcript_sweep() {
       self.transcript_resweep = true
@@ -3185,6 +3295,45 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     }
   }
 
+  // When the last whole sweep ended: gone with a sweep owed (cut short, wanted again, a generation begun) or none wanted.
+  // (whole milliseconds, read once: what is kept, the age said and the folds waiting by one time)
+  let now_ms = floor_double((self.now)())
+  // (a deleted session's sweep over once one ends with none owed after it)
+  let gone_owed = gone_sweep && !(sweep_completed && !self.transcripts_pending)
+  if gone_sweep {
+    let kept = if gone_owed {
+      self.set_meta("session_gone_sweep", "1")
+    } else {
+      match self.state.run("DELETE FROM meta WHERE k = 'session_gone_sweep'", []) {
+        Ok(_) => Ok(())
+        Err(e) => Err(e.message)
+      }
+    }
+    match kept {
+      Ok(()) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  if self.no_transcripts || self.transcripts_pending || gone_owed {
+    match self.state.run("DELETE FROM meta WHERE k = 'full_transcripts_at'", []) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+  } else if sweep_completed {
+    match self.set_meta("full_transcripts_at", js_json::stringify(jval_num(now_ms))) {
+      Ok(()) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  let full_transcripts_age = match self.meta("full_transcripts_at") {
+    Ok(Some(v)) => {
+      let last = parse_double_or(v, -1.0)
+      if last >= 0.0 && now_ms >= last { Some(now_ms - last) } else { None }
+    }
+    Ok(None) => None
+    Err(e) => return Err(e)
+  }
+
   let mut wrote = 0
   let heads : Array[(String, js_json::JValue)] = []
   for i in 0..<names.length() {
@@ -3193,6 +3342,10 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       Some(o) => o
       None => continue
     }
+    match self.compact_due(ws, out, more, now_ms) {
+      Ok(()) => ()
+      Err(e) => return Err(e)
+    }
     if out.line_count > 0 {
       match self.write(ws, out, foreign_paths.get(ws), thread_roots) {
         Ok(()) => ()
@@ -3200,9 +3353,11 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       }
       wrote = wrote + 1
     } else if out.gone && strings_of(jval_get(out.head, "batches")).length() > 0 {
-      // (a replay ended by a pass with nothing to say: its fold whole all the same)
+      // (a replay ended or folds waiting due in a pass with nothing to say: its fold whole all the same, as a head one
+      // further on, so no place holds another head of the same `to`)
       let dir = self.gen_dir(ws, text_or(jval_get(out.head, "gen"), ""))
-      match self.fold_gen(dir, out.head, true, ws, foreign_paths.get(ws), thread_roots, out.tf) {
+      let next = if self.fold { self.head_further(out.head) } else { out.head }
+      match self.fold_gen(dir, next, true, ws, foreign_paths.get(ws), thread_roots, out.tf) {
         Ok(h) => out.head = h
         Err(e) => return Err(e)
       }
@@ -3223,8 +3378,8 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     heads.push((ws, ipc_head))
   }
   if replay_done {
-    match self.state.run("DELETE FROM replaying", []) {
-      Ok(_) => ()
+    match self.state.exec("DELETE FROM replaying; DELETE FROM meta WHERE k LIKE 'replay_defer:%';") {
+      Ok(()) => ()
       Err(e) => return Err(e.message)
     }
   }
@@ -3243,14 +3398,130 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     }
   }
 
-  Ok(
-    jval_obj([
-      ("heads", jval_obj(heads)),
-      ("more", jval_bool(more)),
-      ("wrote", jval_num(wrote.to_double())),
-      ("read", jval_num(self.read.to_double())),
-    ]),
+  let answer : Array[(String, js_json::JValue)] = [
+    ("heads", jval_obj(heads)),
+    ("more", jval_bool(more)),
+    ("wrote", jval_num(wrote.to_double())),
+    ("read", jval_num(self.read.to_double())),
+  ]
+  match full_transcripts_age {
+    Some(age) => answer.push(("fullTranscriptsAgeMs", jval_num(age)))
+    None => ()
+  }
+  if sweep_completed {
+    answer.push(("sweptTranscripts", jval_bool(true)))
+  }
+  Ok(jval_obj(answer))
+}
+
+/// The whole folds waiting of a workspace once a pass said `deferred` more (`COMPACT_AFTER_MS`): how many, since when
+/// (0 for none), and whether one is due now: only in a pass with nothing more (never midway through a replay or a sweep
+/// cut short) of a generation with batches, the first this long ago or this many waiting. The first waiting is now; a
+/// clock gone back before it counts from now, never early (replica-export.ts `compactNext`).
+pub fn compact_next(
+  old_pending : Double,
+  old_since : Double,
+  deferred : Int,
+  more : Bool,
+  has_batches : Bool,
+  now : Double,
+  after_ms : Double,
+  pending_max : Int,
+) -> (Double, Double, Bool) {
+  let pending = old_pending + deferred.to_double()
+  if pending <= 0.0 {
+    return (0.0, 0.0, false)
+  }
+  let since = if old_since <= 0.0 || now < old_since { now } else { old_since }
+  let due = !more && has_batches && (now - since >= after_ms || pending >= pending_max.to_double())
+  (pending, since, due)
+}
+
+/// Whether the last whole transcript sweep, ended at `last` (`meta("full_transcripts_at")`), spares a run's first pass
+/// another at `now`: less than `sweep_ms` before, the clock not gone back (replica-export.ts `sweepFresh`).
+pub fn sweep_fresh(last : Option[Double], now : Double, sweep_ms : Double) -> Bool {
+  match last {
+    Some(l) => l >= 0.0 && now >= l && now - l < sweep_ms
+    None => false
+  }
+}
+
+/// `head` one further on (`to` + 1, made now, this run's), as `write` makes a head of the batches it adds: a whole fold
+/// of a pass with nothing to say is a head no place holds already.
+fn Exporter::head_further(self : Exporter, head : js_json::JValue) -> js_json::JValue {
+  let n = num_of(jval_get(head, "to")) + 1.0
+  let orig_runs = list_of(jval_get(head, "runs"))
+  let last_run = if orig_runs.length() > 0 { text_of(jval_get(orig_runs[orig_runs.length() - 1], "run")) } else { None }
+  let runs_list : Array[js_json::JValue] = []
+  for i in 0..<orig_runs.length() {
+    runs_list.push(orig_runs[i])
+  }
+  if runs_list.length() == 0 || !opt_str_is(last_run, self.run) {
+    runs_list.push(jval_obj([("run", jval_str(self.run)), ("from", jval_num(n))]))
+  }
+  let kept : Array[js_json::JValue] = []
+  let start_idx = if runs_list.length() > RUNS_KEPT { runs_list.length() - RUNS_KEPT } else { 0 }
+  for i in start_idx..<runs_list.length() {
+    kept.push(runs_list[i])
+  }
+  let mut next = head
+  next = jval_set(next, "made", jval_num((self.now)()))
+  next = jval_set(next, "to", jval_num(n))
+  next = jval_set(next, "runs", jval_arr(kept))
+  next
+}
+
+/// `out`'s whole folds waiting (`COMPACT_AFTER_MS`): those it said this pass counted in, a whole fold of its generation
+/// asked for (`out.gone`) where they are due, and none left waiting once a whole fold takes them. Within the pass's
+/// transaction: a pass failed counts nothing.
+fn Exporter::compact_due(self : Exporter, ws : String, out : Out, more : Bool, now : Double) -> Result[Unit, String] {
+  let pk = "compact_pending:" + ws
+  let sk = "compact_since:" + ws
+  let old_pending = match self.meta(pk) {
+    Ok(Some(v)) => parse_double_or(v, 0.0)
+    Ok(None) => 0.0
+    Err(e) => return Err(e)
+  }
+  let old_since = match self.meta(sk) {
+    Ok(Some(v)) => parse_double_or(v, 0.0)
+    Ok(None) => 0.0
+    Err(e) => return Err(e)
+  }
+  let (pending, since, due) = compact_next(
+    old_pending,
+    old_since,
+    out.deferred,
+    more,
+    strings_of(jval_get(out.head, "batches")).length() > 0,
+    now,
+    self.compact_after_ms,
+    self.compact_pending_max,
   )
+  if due {
+    out.gone = true
+  }
+  if out.gone || pending <= 0.0 {
+    if old_pending != 0.0 || old_since != 0.0 {
+      match self.state.run("DELETE FROM meta WHERE k IN (?, ?)", [base_codec::json_str(pk), base_codec::json_str(sk)]) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+    }
+    return Ok(())
+  }
+  if pending != old_pending {
+    match self.set_meta(pk, js_json::stringify(jval_num(pending))) {
+      Ok(()) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  if since != old_since {
+    match self.set_meta(sk, js_json::stringify(jval_num(since))) {
+      Ok(()) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  Ok(())
 }
 
 /// `passed` with its heads as said to the runner (`ipc_reuse_files`): `ipc_files_said` of them, their files kept.
@@ -3976,10 +4247,13 @@ fn Exporter::fold_gen(self : Exporter, dir : String, head : js_json::JValue, eve
         Some(p) => p
         None => return Err("invalid batch name: " + take[0])
       }
-      let (_, to) = match batch_span(take[take.length() - 1]) {
+      let (_, last_to) = match batch_span(take[take.length() - 1]) {
         Some(p) => p
         None => return Err("invalid batch name: " + take[take.length() - 1])
       }
+      // (a whole fold of a head gone further than its batches, `head_further`: up to it)
+      let head_to = num_of(jval_get(cur_h, "to")).to_int64()
+      let to = if everything && head_to > last_to { head_to } else { last_to }
       let whole = take.length() == bs.length()
       let names : Array[String] = []
       let gen = text_or(jval_get(cur_h, "gen"), "")

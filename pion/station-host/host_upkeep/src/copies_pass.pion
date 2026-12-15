@@ -85,7 +85,12 @@ fn Copies::transcripts_due(self : Copies, now : Int64) -> Unit {
     if self.transcript_sessions.length() > 0 { self.transcript_sessions_due = true }
     return
   }
-  if self.transcript_sessions.length() == 0 || self.full_transcripts_at < 0L || now - self.full_transcripts_at >= FULL_TRANSCRIPT_SWEEP_MS {
+  // (before the run's first pass: whether it sweeps whole is the export's, by when its last whole sweep ended)
+  if !self.exported && self.transcript_sessions.length() > 0 {
+    self.transcript_sessions_due = true
+    return
+  }
+  if self.transcript_sessions.length() == 0 || !self.has_full_transcripts_at || now - self.full_transcripts_at >= FULL_TRANSCRIPT_SWEEP_MS {
     self.want_transcripts = true
   } else {
     self.transcript_sessions_due = true
@@ -275,7 +280,7 @@ fn Copies::pass_export_step(
   // (a pass telling the transcripts, or the run's first sweeping them whole unasked: its end, over passes with `more`,
   // is what the next transcript burst waits from; a pass failing leaves it as it was before it)
   let was_transcript_passing = self.transcript_passing
-  if jtrue(told, "transcripts") || json_strings(jget(told, "transcriptSessions")).length() > 0 || (self.full_transcripts_at < 0L && !jtrue(told, "noTranscripts")) {
+  if jtrue(told, "transcripts") || json_strings(jget(told, "transcriptSessions")).length() > 0 || (!self.has_full_transcripts_at && !jtrue(told, "noTranscripts")) {
     self.transcript_passing = true
   }
   match do_export(base_codec::json_obj([("type", base_codec::json_str("pass")), ("told", told)])) {
@@ -288,11 +293,24 @@ fn Copies::pass_export_step(
       let wss : Array[String] = []
       let heads = jget(passed, "heads")
       let more = jtrue(passed, "more")
+      self.exported = true
+      // (a whole sweep the export ended before, in a run before this one, as old as it says: the run's first pass swept
+      // none, nor passed the transcripts, unless told to; one it swept itself is this run's sweep, as ever)
+      match base_codec::json_get(passed, "fullTranscriptsAgeMs") {
+        Some(Num(age, _)) if !self.has_full_transcripts_at && !jtrue(told, "transcripts") && !jtrue(passed, "sweptTranscripts") &&
+        !age.is_nan() && age >= 0.0 && age < 9007199254740992.0 => {
+          self.full_transcripts_at = now_ms() - age.to_int64()
+          self.has_full_transcripts_at = true
+          if json_strings(jget(told, "transcriptSessions")).length() == 0 { self.transcript_passing = was_transcript_passing }
+        }
+        _ => ()
+      }
       // (the run's first pass sweeps whole unasked where the transcripts are wanted: a sweep too)
-      if jtrue(told, "transcripts") || (self.full_transcripts_at < 0L && !jtrue(told, "noTranscripts")) { self.sweeping = true }
+      if jtrue(told, "transcripts") || (!self.has_full_transcripts_at && !jtrue(told, "noTranscripts")) { self.sweeping = true }
       if !more && self.sweeping {
         self.sweeping = false
         self.full_transcripts_at = now_ms()
+        self.has_full_transcripts_at = true
       }
       match heads {
         Obj(_) => { for ws in self.workspaces {

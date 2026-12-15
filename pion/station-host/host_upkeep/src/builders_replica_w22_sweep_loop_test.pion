@@ -61,14 +61,14 @@ test "w22 copies: the run's first sweep, longer than the gathering, is told no s
   c.told("[{\"type\":\"session\",\"key\":\"chat:a\"}]", 0L)
   rw22_pass(c, 1000L, told, true)
   debug_assert(!jtrue(told[0], "transcripts") && !jtrue(told[0], "noTranscripts"), "the first pass asks no sweep")
-  debug_assert(c.sweeping && c.full_transcripts_at < 0L, "the export's first sweep goes on")
+  debug_assert(c.sweeping && !c.has_full_transcripts_at, "the export's first sweep goes on")
   // 30 s into it the sessions changed are told alone, and again after a minute: never a whole sweep.
   rw22_due(c, TRANSCRIPT_GATHER_MS, told, true)
   debug_assert(!jtrue(told[1], "transcripts") && rw20_keys(told[1]) == ["chat:a"], "30 s in: the session alone, " + base_codec::json_stringify(told[1]))
   c.told("[{\"type\":\"session\",\"key\":\"chat:b\"}]", TRANSCRIPT_GATHER_MS + 1000L)
   rw22_due(c, 2L * TRANSCRIPT_GATHER_MS + 1000L, told, true)
   debug_assert(!jtrue(told[2], "transcripts") && rw20_keys(told[2]) == ["chat:b"], "a minute in: the session alone")
-  debug_assert(c.full_transcripts_at < 0L, "still sweeping")
+  debug_assert(!c.has_full_transcripts_at, "still sweeping")
   // The sweep ends: its end kept, and the sessions changed after it told alone.
   let end = 2L * TRANSCRIPT_GATHER_MS + 5000L
   rw22_pass(c, end, told, false)
