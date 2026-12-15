@@ -322,3 +322,26 @@ fn message_scan(words : Array[String], marks : String, size : Int, edited : Bool
   SearchFilter::{sql: "SELECT n, author_kind, author, text, attachments, agent_identity, " + source +
     "thread IN (" + marks + ") AND n <= ? AND " + filter.sql + " ORDER BY thread, n LIMIT " + (SEARCH_BATCH + 1).to_string(), args: filter.args}
 }
+
+fn thread_message_scan(words : Array[String], edited : Bool, after : Bool) -> SearchFilter {
+  let filter = search_filter(words, false, if after { 4 } else { 3 })
+  if filter.sql == "" { return filter }
+  let bounds = if after { "n > ?2 AND n <= ?3" } else { "n <= ?2" }
+  let limit = if after { "?4" } else { "?3" }
+  let columns = "author_kind, author, text, attachments, agent_identity, "
+  let predicate = " WHERE thread = ?1 AND " + bounds + " AND kind = 'message' AND letter IS "
+  // Merge the two message indexes in n order. A range scan alone can also visit every edit.
+  let branch = fn(letter : Bool) -> String {
+    let source = if letter { " FROM entries" } else { " FROM entries INDEXED BY entries_said" }
+    let keys = source + predicate + (if letter { "NOT NULL" } else { "NULL" })
+    if edited {
+      // CROSS JOIN keeps the keys first, with one merged lookup per message.
+      "SELECT seq AS n, " + columns + "created_at FROM (SELECT n AS seq" + keys +
+      ") CROSS JOIN (SELECT * FROM merged WHERE thread = ?1) ON n = seq WHERE " + filter.sql
+    } else {
+      "SELECT n, " + columns + "at AS created_at" + keys + " AND " + filter.sql
+    }
+  }
+  let messages = branch(false) + " UNION ALL " + branch(true)
+  SearchFilter::{ sql: messages + " ORDER BY n LIMIT " + limit, args: filter.args }
+}

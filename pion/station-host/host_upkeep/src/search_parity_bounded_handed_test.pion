@@ -128,13 +128,13 @@ test "parity(search-bounded): Pages excerpt retention, ActiveQuery mid-stream ca
   debug_assert(plan.contains("SEARCH m USING INDEX ") && plan.contains("(thread=? AND n=?)"), "merged row indexed lookup plan: " + plan)
   debug_assert(!plan.contains("USE TEMP B-TREE FOR ORDER BY"), "no temp b-tree: " + plan)
 
-  // Real observer: other workspace's merged bodies are NEVER read; first yield reads <= 257 rows;
+  // Real observer: other workspace's message bodies are NEVER read; first yield reads <= 257 rows;
   // later message inserted mid-search is excluded from in-flight scan.
   let other_body_reads = [0]
   let own_body_rows = [0]
   db.set_query_observer(
     Some(fn(sql : String, params : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
-      if sql.contains("FROM merged") && params.length() > 0 {
+      if sql.contains("author_kind, author, text, attachments") && params.length() > 0 {
         let tid = match params[0] { Num(n, _) => n.to_int(); _ => -1 }
         if tid == 1 { other_body_reads[0] = other_body_reads[0] + 1 }
         if tid == 2 { own_body_rows[0] = own_body_rows[0] + rows }
@@ -175,7 +175,7 @@ test "parity(search-bounded): Pages excerpt retention, ActiveQuery mid-stream ca
   let cancel_rows = [0]
   db.set_query_observer(
     Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
-      if sql.contains("FROM merged") { cancel_rows[0] = cancel_rows[0] + rows }
+      if sql.contains("author_kind, author, text, attachments") { cancel_rows[0] = cancel_rows[0] + rows }
     }),
   )
   let told = base_codec::json_obj([

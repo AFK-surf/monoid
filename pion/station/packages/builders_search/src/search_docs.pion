@@ -32,6 +32,7 @@ struct ThreadMsgState {
   surface : String
   title : String
   mut wants_messages : Bool
+  mut has_edits : Option[Bool]
   mut prefetched : Option[Array[MatchedMessage]]
   wants_chat : Bool
   body : String
@@ -90,6 +91,7 @@ pub struct ReadingStepper {
   archived : Bool
   words : Array[String]
   pub pages : Pages
+  prefilter : Bool
   first_jobs : SearchFilter
   next_jobs : SearchFilter
   mut window_revision : Option[(Int64, Int64)]
@@ -124,7 +126,11 @@ pub fn ReadingStepper::new(
   words : Array[String],
   limit : Int,
   offset : Int,
+  prefilter~ : Bool = true,
 ) -> ReadingStepper {
+  // `prefilter: false` reads every job and each thread's messages on its own, as before SQLite filtered candidates:
+  // tests compare the two byte for byte.
+  let job_words = if prefilter { words } else { [] }
   ReadingStepper::{
     data: data,
     sep: sep,
@@ -134,8 +140,9 @@ pub fn ReadingStepper::new(
     words: words,
     pages: Pages::new(words, asker, limit, offset),
     legacy: false,
-    first_jobs: job_scan(words, true),
-    next_jobs: job_scan(words, false),
+    prefilter: prefilter,
+    first_jobs: job_scan(job_words, true),
+    next_jobs: job_scan(job_words, false),
     window_revision: None,
     batch_messages: false,
     has_runtime_sessions_ordered: None,
@@ -432,102 +439,109 @@ fn match_message(c : sql_db::RowCursor, words : Array[String], matched : Array[M
 fn ReadingStepper::add_messages(self : ReadingStepper, db : sql_db::Db, st : ThreadMsgState, matched : Array[MatchedMessage]) -> Result[Unit, String] {
   for i in 0..<matched.length() {
     let m = matched[i]
-    let author_kind = m.author_kind
-    let author = m.author
-    let identity = parsed_jval(m.identity)
-    let mut shown : Option[base_codec::Json] = match identity {
-      Some(v) => Some(jval_to_json_lossy(v))
-      None => None
-    }
-    let has_runtime = match identity {
-      Some(v) => {
-        match v.get("runtime") {
-          Some(js_json::JValue::Str(_)) => true
-          _ => false
-        }
-      }
-      None => false
-    }
-    if json_val_eq(author_kind, base_codec::json_str("agent")) && !has_runtime {
-      let a = sql_db::stringify_json(author)
-      match st.origins.get(a) {
-        Some(_) => ()
-        None => {
-          let ordered = match self.runtime_sessions_ordered(db) {
-            Ok(v) => v
-            Err(e) => return Err(e)
-          }
-          // A runtime found is the author's in every thread of this search; only none found falls back to a thread's
-          // own members, so that is read again for each thread.
-          let read = match self.runtimes.get(a) {
-            Some(rt) => Ok(Some(rt))
-            None => original_runtime_with(db, author, ordered)
-          }
-          let found = match read {
-            Ok(Some(rt)) => {
-              self.runtimes.set(a, rt)
-              Some(rt)
-            }
-            Ok(None) => {
-              let mut fallback : Option[String] = None
-              for si in 0..<st.sessions.length() {
-                if json_val_eq(row_field(st.sessions[si], "key"), author) {
-                  fallback = json_text_of(row_field(st.sessions[si], "runtime"))
-                  break
-                }
-              }
-              fallback
-            }
-            Err(e) => return Err(e)
-          }
-          st.origins.set(a, found)
-        }
-      }
-      match st.origins.get(a) {
-        Some(Some(runtime)) => {
-          if runtime != "" {
-            shown = Some(with_runtime(identity, runtime))
-          }
-        }
-        _ => ()
-      }
-    }
-    let msg_n = m.n
-    let message_refs : Array[(String, base_codec::Json)] = [
-      ("thread", st.id),
-      ("seq", msg_n),
-      ("chat", st.chat),
-      ("chatTitle", base_codec::json_str(st.title)),
-      ("surface", base_codec::json_str(st.surface)),
-      ("archived", base_codec::json_bool(st.archived)),
-      ("authorKind", author_kind),
-      ("author", author),
-    ]
-    match shown {
-      Some(s) => {
-        if !json_is_null(s) &&
-        !json_val_eq(s, base_codec::json_bool(false)) &&
-        !json_val_eq(s, base_codec::json_num(0.0)) &&
-        !json_val_eq(s, base_codec::json_str("")) {
-          message_refs.push(("agentIdentity", s))
-        }
-      }
-      None => ()
-    }
-    self.pages.add(
-      Doc::{
-        key: "m:" + sql_db::stringify_json(st.id) + ":" + sql_db::stringify_json(msg_n),
-        kind: "message",
-        ws: st.ws,
-        doc_scope: None,
-        title: "",
-        body: m.body,
-        at: json_num_of(m.created),
-        refs: message_refs,
-      },
-    )
+    let at = json_num_of(m.created)
+    self.pages.add_matched_message(st.ws, at, fn() -> Result[Doc, String] {
+      self.message_doc(db, st, m, at)
+    })?
   }
   Ok(())
+}
+
+fn ReadingStepper::message_doc(self : ReadingStepper, db : sql_db::Db, st : ThreadMsgState, m : MatchedMessage, at : Option[Double]) -> Result[Doc, String] {
+  let author_kind = m.author_kind
+  let author = m.author
+  let identity = parsed_jval(m.identity)
+  let mut shown : Option[base_codec::Json] = match identity {
+    Some(v) => Some(jval_to_json_lossy(v))
+    None => None
+  }
+  let has_runtime = match identity {
+    Some(v) => {
+      match v.get("runtime") {
+        Some(js_json::JValue::Str(_)) => true
+        _ => false
+      }
+    }
+    None => false
+  }
+  if json_val_eq(author_kind, base_codec::json_str("agent")) && !has_runtime {
+    let a = sql_db::stringify_json(author)
+    match st.origins.get(a) {
+      Some(_) => ()
+      None => {
+        let ordered = match self.runtime_sessions_ordered(db) {
+          Ok(v) => v
+          Err(e) => return Err(e)
+        }
+        // A runtime found is the author's in every thread of this search; only none found falls back to a thread's
+        // own members, so that is read again for each thread.
+        let read = match self.runtimes.get(a) {
+          Some(rt) => Ok(Some(rt))
+          None => original_runtime_with(db, author, ordered)
+        }
+        let found = match read {
+          Ok(Some(rt)) => {
+            self.runtimes.set(a, rt)
+            Some(rt)
+          }
+          Ok(None) => {
+            let mut fallback : Option[String] = None
+            for si in 0..<st.sessions.length() {
+              if json_val_eq(row_field(st.sessions[si], "key"), author) {
+                fallback = json_text_of(row_field(st.sessions[si], "runtime"))
+                break
+              }
+            }
+            fallback
+          }
+          Err(e) => return Err(e)
+        }
+        st.origins.set(a, found)
+      }
+    }
+    match st.origins.get(a) {
+      Some(Some(runtime)) => {
+        if runtime != "" {
+          shown = Some(with_runtime(identity, runtime))
+        }
+      }
+      _ => ()
+    }
+  }
+  let msg_n = m.n
+  let message_refs : Array[(String, base_codec::Json)] = [
+    ("thread", st.id),
+    ("seq", msg_n),
+    ("chat", st.chat),
+    ("chatTitle", base_codec::json_str(st.title)),
+    ("surface", base_codec::json_str(st.surface)),
+    ("archived", base_codec::json_bool(st.archived)),
+    ("authorKind", author_kind),
+    ("author", author),
+  ]
+  match shown {
+    Some(s) => {
+      if !json_is_null(s) &&
+      !json_val_eq(s, base_codec::json_bool(false)) &&
+      !json_val_eq(s, base_codec::json_num(0.0)) &&
+      !json_val_eq(s, base_codec::json_str("")) {
+        message_refs.push(("agentIdentity", s))
+      }
+    }
+    None => ()
+  }
+  Ok(
+    Doc::{
+      key: "m:" + sql_db::stringify_json(st.id) + ":" + sql_db::stringify_json(msg_n),
+      kind: "message",
+      ws: st.ws,
+      doc_scope: None,
+      title: "",
+      body: m.body,
+      at: at,
+      refs: message_refs,
+    },
+  )
 }
 
 /// Process ONE message batch of a thread; returns `Ok(true)` if paused at P1, `Ok(false)` if thread finished.
@@ -554,25 +568,54 @@ fn ReadingStepper::step_thread_batch(
     self.finish_thread(st)
     return Ok(false)
   }
-  let first_sql = if st.wants_messages {
-    messages_sql("n <= ?2", "?3", self.legacy)
-  } else {
-    message_times_sql("n <= ?2", "?3", self.legacy)
-  }
-  let next_sql = if st.wants_messages {
-    messages_sql("n > ?2 AND n <= ?3", "?4", self.legacy)
-  } else {
-    message_times_sql("n > ?2 AND n <= ?3", "?4", self.legacy)
-  }
-  // Stream the batch: every row is counted and timed, only one whose text matches is kept, made a doc once the cursor
-  // is done (no statement runs while it steps).
+  let after = !json_is_null(st.after)
+  let params = [st.id]
+  if after { params.push(st.after) }
+  params.push(st.end)
+  params.push(base_codec::json_int(SEARCH_BATCH))
+  // Chat hits need the time of every message, including those the filter skips.
+  let candidate = if st.wants_messages && !st.wants_chat && self.prefilter && !self.legacy {
+    let edited = match (st.has_edits, self.window_revision) {
+      (Some(false), Some(_)) => false
+      _ => true
+    }
+    thread_message_scan(self.words, edited, after)
+  } else { SearchFilter::{ sql: "", args: [] } }
+  let filtered = candidate.sql != ""
+  let range = if after { "n > ?2 AND n <= ?3" } else { "n <= ?2" }
+  let limit = if after { "?4" } else { "?3" }
   let scan = BatchScan::{ count: 0, last_n: base_codec::json_null(), matched: [] }
+  let sql = if filtered {
+    // Bound the source page before filtering. Even a page of misses advances and yields at P1.
+    let keys = "SELECT MAX(n), COUNT(*) FROM (" + message_keys_sql(range, limit, false) + ")"
+    match db.each_row(keys, params, fn(c : sql_db::RowCursor) -> Unit {
+      scan.last_n = c.json(0)
+      scan.count = c.double(1).to_int()
+    }) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
+    if scan.count == 0 {
+      self.finish_thread(st)
+      return Ok(false)
+    }
+    params[params.length() - 2] = scan.last_n
+    for arg in candidate.args { params.push(arg) }
+    candidate.sql
+  } else if st.wants_messages {
+    messages_sql(range, limit, self.legacy)
+  } else {
+    message_times_sql(range, limit, self.legacy)
+  }
+  // Build hits after the cursor closes so runtime lookups can use the same connection.
   let wants_messages = st.wants_messages
   let wants_chat = st.wants_chat
   let words = self.words
   let on_row = fn(c : sql_db::RowCursor) -> Unit {
-    scan.count = scan.count + 1
-    scan.last_n = c.json(0)
+    if !filtered {
+      scan.count = scan.count + 1
+      scan.last_n = c.json(0)
+    }
     if !wants_messages || wants_chat {
       // As `json_num_of` of the cell read whole: a non-finite float reads as null there, so 0 here.
       let d = c.double(if wants_messages { 6 } else { 1 })
@@ -587,12 +630,7 @@ fn ReadingStepper::step_thread_batch(
     }
     match_message(c, words, scan.matched)
   }
-  let read = if json_is_null(st.after) {
-    db.each_row(first_sql, [st.id, st.end, base_codec::json_int(SEARCH_BATCH)], on_row)
-  } else {
-    db.each_row(next_sql, [st.id, st.after, st.end, base_codec::json_int(SEARCH_BATCH)], on_row)
-  }
-  match read {
+  match db.each_row(sql, params, on_row) {
     Ok(_) => ()
     Err(e) => return Err(e.message)
   }
@@ -601,6 +639,10 @@ fn ReadingStepper::step_thread_batch(
     return Ok(false)
   }
   self.add_messages(db, st, scan.matched)?
+  if filtered && scan.count < SEARCH_BATCH {
+    self.finish_thread(st)
+    return Ok(false)
+  }
   st.after = scan.last_n
   st.last_rows_len = scan.count
   Ok(true) // Yield at P1!
@@ -673,7 +715,7 @@ pub fn ReadingStepper::step(
           Ok(leg) => self.legacy = leg
           Err(e) => return ReadStepResult::Failed(e)
         }
-        if self.wants("message") && !self.legacy && search_filter(self.words, false, 0).sql != "" {
+        if self.prefilter && self.wants("message") && !self.legacy && search_filter(self.words, false, 0).sql != "" {
           self.batch_messages = match db.has_schema("index", "entries_edits") {
             Ok(v) => v
             Err(e) => return ReadStepResult::Failed(e.message)

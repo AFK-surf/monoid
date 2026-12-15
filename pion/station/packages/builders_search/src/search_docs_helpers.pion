@@ -682,8 +682,10 @@ fn profile_docs(raw : js_json::JValue) -> Array[Doc] {
   docs
 }
 
+/// A thread's read error skipped as that thread missing (a dropped table, an archived store), never a missing index:
+/// skipping on one (`entries_edits` dropped mid-search) would leave a whole window's threads out unseen.
 fn is_swallowed_thread_err(msg : String) -> Bool {
-  msg.contains("no such") || msg.contains("archive") || msg.contains("ENOENT")
+  !msg.contains("no such index") && (msg.contains("no such") || msg.contains("archive") || msg.contains("ENOENT"))
 }
 
 fn init_session_jobs(
@@ -985,6 +987,7 @@ fn ReadingStepper::read_thread_window(
         title: title,
         wants_messages: wants_messages,
         wants_chat: chat_hit,
+        has_edits: None,
         prefetched: None,
         body: body,
         chat: chat,
@@ -1019,21 +1022,27 @@ fn ReadingStepper::read_thread_window(
         _ => return
       }
       st.end = c.json(1)
-      // A long thread still yields at every P1, including a page of misses. Negative n is legal.
-      if !self.batch_messages || c.is_null(1) || c.double(1) - c.double(2) >= (SEARCH_BATCH - 1).to_double() { return }
-      if c.is_one(3) { edited.push(st.id) } else { plain.push(st.id) }
+      if !self.batch_messages || c.is_null(1) { return }
+      let has_edits = c.is_one(3)
+      st.has_edits = Some(has_edits)
+      // Read long threads in separate pages. Negative n is legal.
+      if c.double(1) - c.double(2) >= (SEARCH_BATCH - 1).to_double() { return }
+      if has_edits { edited.push(st.id) } else { plain.push(st.id) }
       let n = c.raw_i64(1)
       max_end = Some(match max_end { Some(m) if m > n => m; _ => n })
     }) {
       Ok(_) => ()
       Err(e) => return window_broken(win, end_keys, e.message)
     }
+    // A window of only long threads also needs a revision for the per-thread scan.
+    if self.batch_messages {
+      self.window_revision = match tx.data_version() {
+        Ok(v) => Some((v, tx.total_changes()))
+        Err(_) => return Ok(())
+      }
+    }
     match max_end {
       Some(n) => {
-        self.window_revision = match tx.data_version() {
-          Ok(v) => Some((v, tx.total_changes()))
-          Err(_) => return Ok(())
-        }
         self.read_candidates(tx, win, plain, false, n)?
         self.read_candidates(tx, win, edited, true, n)?
       }
@@ -1155,7 +1164,18 @@ fn ReadingStepper::read_jobs_window(
   Ok(out)
 }
 
-/// Keep at most one batch per scan. For dense results use the ordinary P1 path instead of buffering a window.
+/// Whether thread id `a` sorts strictly before `b` in SQLite's order, known only for two numbers (rounding to a double
+/// keeps a strict order strict); anything else is not known to, and its thread is read again on its own.
+fn sqlite_thread_lt(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  match (a, b) {
+    (base_codec::Json::Num(x, _), base_codec::Json::Num(y, _)) => x < y
+    _ => false
+  }
+}
+
+/// Keep at most one batch per scan. Rows come in thread order, so where a scan stops past one batch every thread
+/// before the first row left over was read whole and keeps what it found; that thread and those after it take the
+/// ordinary P1 path instead of buffering more.
 fn ReadingStepper::read_candidates(
   self : ReadingStepper,
   db : sql_db::Db,
@@ -1172,8 +1192,16 @@ fn ReadingStepper::read_candidates(
   let hits : Map[String, Array[MatchedMessage]] = Map::new()
   for id in ids { hits.set(thread_key(id), []) }
   let mut count = 0
+  let mut overflow : Option[base_codec::Json] = None
   match db.each_row(scan.sql, params, fn(c : sql_db::RowCursor) -> Unit {
     count = count + 1
+    if count > SEARCH_BATCH {
+      match overflow {
+        None => overflow = Some(c.json(7))
+        Some(_) => ()
+      }
+      return
+    }
     let k = thread_key(c.json(7))
     match (win.get(k), hits.get(k)) {
       (Some(ThreadPrep::Ready(st)), Some(ms)) => {
@@ -1188,15 +1216,18 @@ fn ReadingStepper::read_candidates(
     Ok(_) => ()
     Err(e) => return Err(e.message)
   }
-  if count <= SEARCH_BATCH {
-    for id in ids {
-      let k = thread_key(id)
-      match win.get(k) {
-        Some(ThreadPrep::Ready(st)) => {
-          st.prefetched = hits.get(k)
-        }
-        _ => ()
+  for id in ids {
+    let whole = match overflow {
+      None => true
+      Some(ov) => sqlite_thread_lt(id, ov)
+    }
+    if !whole { continue }
+    let k = thread_key(id)
+    match win.get(k) {
+      Some(ThreadPrep::Ready(st)) => {
+        st.prefetched = hits.get(k)
       }
+      _ => ()
     }
   }
   Ok(())
