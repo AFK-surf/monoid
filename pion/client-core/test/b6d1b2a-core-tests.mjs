@@ -561,8 +561,7 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
         msg: { id: 2, subscribe: { topic: "profilesOverview", scope: workspace } },
       });
       assert.deepEqual(overview.value.pools.map(({ title, nowPct }) => [title, nowPct]), [["Claude", 60]]);
-      assert.equal(sourceReads.length, 1);
-      assert.match(sourceReads[0], /CASE WHEN r\.rows IS NULL THEN p\.profiled END/);
+      assert.equal(sourceReads.length, 0, "same-session profilesOverview reuses profiles' kept station parts");
       assert.equal(writes(pion.ran).length, 0, "the prepared data serves both pages without replacing their source");
       assert.deepEqual(sql.all("SELECT key, rows FROM profile_row WHERE address=?", [station]), kept);
       assert.equal(first.value.items[0].where, "Studio 可用", "where it is usable, as `profiles.ts` says it");
@@ -578,6 +577,25 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       assert.equal((await marks(5)).items[0].stationName, "Renamed Studio");
       assert.ok(pion.ran.every(q => !/tone IS NOT NULL OR .*asks = 1/.test(q)), "renaming a station reads no marked rows");
       assert.ok(writes(pion.ran).every(q => !/\bprofile_row\b/.test(q)), "renaming a station changes only the merge");
+      assert.deepEqual(sql.all("SELECT key, rows FROM profile_row WHERE address=?", [station]), kept);
+      // (a core opened anew, nothing held in memory: the overview reads the kept rows itself, once, and writes nothing)
+      await pion.call(sql, "budget.open", { workspace, station, email: "lin@example.com", sub: "s1", openAccount: true });
+      const coldReads = [];
+      const cold = {
+        ...sql,
+        all(query, params) {
+          if (/\bprofiled\b/.test(query)) coldReads.push(query);
+          return sql.all(query, params);
+        },
+      };
+      pion.ran = [];
+      const coldOverview = await pion.call(cold, "core.wire", {
+        msg: { id: 6, subscribe: { topic: "profilesOverview", scope: workspace } },
+      });
+      assert.deepEqual(coldOverview.value.pools.map(({ title, nowPct }) => [title, nowPct]), [["Claude", 60]]);
+      assert.equal(coldReads.length, 1);
+      assert.match(coldReads[0], /CASE WHEN r\.rows IS NULL THEN p\.profiled END/);
+      assert.equal(writes(pion.ran).length, 0, "a cold overview reads the kept rows without replacing them");
       assert.deepEqual(sql.all("SELECT key, rows FROM profile_row WHERE address=?", [station]), kept);
     } finally {
       sql.close();

@@ -698,9 +698,19 @@ fn ClientCore::profile_rows_cached(
     Some(kept) if kept.db_gen == db_gen && kept.sig == self.profile_rows_sig(ws, infos, scope_ok) => return Ok(kept)
     _ => ()
   }
-  let parts = match self.profile_station_parts_of(ws) {
-    Ok(ps) => ps
-    Err(e) => return Err(e)
+  // (the stations' parts the other list of the workspace was made of where it stands as this one would: the same
+  // generations, language, origin, authorization and stations, so the page showing both reads them once)
+  let other = if physical_equal(cache, self.profile_rows_memo) { self.profiles_overview_rows_memo } else { self.profile_rows_memo }
+  let shared = match other.get(ws) {
+    Some(o) if edits_empty && o.db_gen == db_gen && o.lang == self.lang && o.origin == self.cloud_origin && o.scope_ok == scope_ok && o.auth == auth && o.sig.length() > 0 && o.sig == self.profile_rows_sig(ws, infos, scope_ok) => Some(o.parts)
+    _ => None
+  }
+  let parts = match shared {
+    Some(ps) => ps
+    None => match self.profile_station_parts_of(ws) {
+      Ok(ps) => ps
+      Err(e) => return Err(e)
+    }
   }
   // (the stations' parts as they were: the list as it was)
   match was {
