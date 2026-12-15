@@ -192,6 +192,19 @@ export const SESSION_DONE = "DELETE FROM usage_cache_dirty WHERE session = ?1";
 /// The sessions noted, in order: a step's `?1` of them, a read's all (`DIRTY_ALL_READ`).
 export const DIRTY_READ = "SELECT session FROM usage_cache_dirty ORDER BY session LIMIT ?1";
 export const DIRTY_ALL_READ = "SELECT session FROM usage_cache_dirty ORDER BY session";
+/// The sessions noted for a read (`dirtyCache`), each with its note's `since_at`, whether the fill is done (`fill`: none,
+/// nothing to fill), the first quarter kept of it (`kept_q`: none, none kept) and whether it has a main call from `?1`
+/// (ms) until its note's time (`before`), each by its index.
+export const DIRTY_PLAN_READ = `SELECT d.session, d.since_at, (SELECT done FROM usage_cache_fill WHERE id = 1) AS fill,
+  (SELECT MIN(k.quarter) FROM usage_cache_15m k INDEXED BY usage_cache_15m_session WHERE k.session = d.session) AS kept_q,
+  EXISTS (SELECT 1 FROM usage u INDEXED BY usage_session WHERE u.session = d.session AND u.subagent = 0 AND u.at >= ?1
+    AND u.at < d.since_at) AS before
+  FROM usage_cache_dirty d ORDER BY d.session`;
+/// A session's quarters kept from `?2` until `?3`, by its index.
+export const KEPT_RANGE_READ = `SELECT scope, quarter, profile, runtime, model, fast, ${CACHE_METRICS.join(", ")}
+  FROM usage_cache_15m INDEXED BY usage_cache_15m_session WHERE session = ?1 AND quarter >= ?2 AND quarter < ?3`;
+/// Whether a session has a main call from `?2` until `?3` (ms), by its time index.
+export const CALL_IN_RANGE = "SELECT 1 AS one FROM usage INDEXED BY usage_session WHERE session = ?1 AND subagent = 0 AND at >= ?2 AND at < ?3 LIMIT 1";
 /// Whether a session's quarters were made: the fill notes none such again (a session's quarters are made of all its
 /// calls at once, and one written since is noted by its trigger).
 export const SESSION_MADE = "SELECT 1 AS one FROM usage_cache_15m INDEXED BY usage_cache_15m_session WHERE session = ?1 LIMIT 1";
@@ -297,12 +310,41 @@ export function cacheOfSession(db: DatabaseSync, session: string, fromMs: number
 /// The first quarter kept at `now` (ms): those up to the one before it are let go of.
 export const keptFrom = (now: number): number => quarterOf(now - CACHE_KEEP_MS) + 1;
 
+type DirtyPlan = { session: string; since_at: number | null; fill: number | null; kept_q: number | null; before: number };
+
+/// The quarter a read makes a noted session from (`fromQuarter`: whole). Only added to since it was noted (`since_at`)
+/// where the fill is done, its quarters before since_at's are as kept: each depends on its own calls and the one before
+/// them alone. So from since_at's quarter on, those before it read as kept, unless a quarter from `fromQuarter` on with
+/// a main call is not kept (let go of past CACHE_KEEP_MS): then whole, as a step would make it.
+function dirtyFrom(db: DatabaseSync, d: DirtyPlan, fromQuarter: number): number {
+  if (d.since_at === null || (d.fill !== null && d.fill !== 1)) return fromQuarter;
+  const startQ = quarterOf(d.since_at);
+  if (startQ <= fromQuarter) return fromQuarter;
+  if (d.before === 0 || (d.kept_q !== null && d.kept_q <= fromQuarter)) return startQ;
+  const until = d.kept_q === null ? startQ : Math.min(d.kept_q, startQ);
+  return db.prepare(CALL_IN_RANGE).get(d.session, fromQuarter * QUARTER_MS, until * QUARTER_MS) === undefined ? startQ : fromQuarter;
+}
+
 /// What a read takes of the noted sessions: every one made in memory from the quarter `fromQuarter` on, and which they
 /// are (`sessions`, as a JSON array for the read's `?2`): the quarters kept of those very sessions are not read, even
-/// where a step made them again and let their note go meanwhile.
+/// where a step made them again and let their note go meanwhile. A session only added to since it was noted is made
+/// from its note's quarter on alone, its quarters before read as kept (`dirtyFrom`): the same rows a whole make gives.
 export function dirtyCache(db: DatabaseSync, fromQuarter: number): { rows: CacheRow[]; sessions: string } {
-  const noted = (db.prepare(DIRTY_ALL_READ).all() as { session: string }[]).map((r) => r.session);
+  const noted: DirtyPlan[] = dirtyHas(db, "since_at") && dirtyHas(db, "rev")
+    ? db.prepare(DIRTY_PLAN_READ).all(fromQuarter * QUARTER_MS) as DirtyPlan[]
+    : (db.prepare(DIRTY_ALL_READ).all() as { session: string }[])
+      .map((r) => ({ session: r.session, since_at: null, fill: null, kept_q: null, before: 1 }));
   const rows: CacheRow[] = [];
-  for (const s of noted) rows.push(...cacheOfSession(db, s, fromQuarter * QUARTER_MS));
-  return { rows, sessions: JSON.stringify(noted) };
+  for (const d of noted) {
+    const session = d.session;
+    const from = dirtyFrom(db, d, fromQuarter);
+    if (from > fromQuarter && d.kept_q !== null && d.kept_q < from) {
+      for (const k of db.prepare(KEPT_RANGE_READ).all(session, fromQuarter, from) as Record<string, number | string>[]) {
+        rows.push({ scope: k.scope as string, quarter: k.quarter as number, session, profile: k.profile as string,
+          runtime: k.runtime as string, model: k.model as string, fast: k.fast as number, m: CACHE_METRICS.map((m) => k[m] as number) });
+      }
+    }
+    rows.push(...cacheOfSession(db, session, from * QUARTER_MS));
+  }
+  return { rows, sessions: JSON.stringify(noted.map((r) => r.session)) };
 }

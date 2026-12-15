@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import {
   CACHE_BACK_MS, CACHE_FROM, CACHE_KEEP_MS, CACHE_KEPT_PCT, CACHE_TTL_LONG_MS, CACHE_TTL_SHORT_MS, CACHE_TURN_RUNTIMES, CACHE_TURN_SLACK,
-  CACHE_HOURS_READ, CACHE_QUARTERS_READ, CALLS_READ, DIRTY_READ, FILL_READ_ON, FILL_READ_SAME, OLD_QUARTERS, PREV_AT_READ, PREV_READ, SCOPE_READ, SESSION_DROP,
+  CACHE_HOURS_READ, CACHE_QUARTERS_READ, CALL_IN_RANGE, CALLS_READ, DIRTY_PLAN_READ, DIRTY_READ, KEPT_RANGE_READ, FILL_READ_ON, FILL_READ_SAME, OLD_QUARTERS, PREV_AT_READ, PREV_READ, SCOPE_READ, SESSION_DROP,
   dirtyCache, installUsageCache, keptFrom, moveUsageCache, usageCacheStep, writeSession, CACHE_STEP_SESSIONS,
 } from "./reference/backfill/usage-cache.ts";
 import { readCacheBuckets } from "../src/store/profile-hours.ts";
@@ -533,6 +533,77 @@ test("an older note of a session alone is given since_at and rev in place, its t
   for (;;) if (usageCacheStep(d, 6_000_000).done) break;
   const rows = d.prepare("SELECT quarter, records, calls FROM usage_cache_15m WHERE session = 's' ORDER BY quarter").all();
   assert.deepEqual(rows.map((r) => ({ ...r })), [{ quarter: Math.floor(5_000_000 / QUARTER_MS), records: 3, calls: 3 }]);
+});
+
+test("a read makes a session only added to since it was noted from its note's quarter on: the rows and read of a whole make", () => {
+  const d = db();
+  installUsageCache(d, 0);
+  const NOW = 1_791_273_600_000;
+  const nowQ = NOW / QUARTER_MS;
+  // (a session of 200 quarters, five calls each, made; another noted whole)
+  const calls: Call[] = [];
+  for (let k = 0; k < 200; k++) {
+    for (let j = 0; j < 5; j++) calls.push(call({ id: `l-${k}-${j}`, session: "long", at: NOW - (200 - k) * QUARTER_MS + j * 60_000, cache_read: 39_000 - j, context: 41_000 + j }));
+  }
+  for (const c of calls) put(d, c);
+  flush(d, NOW);
+  put(d, call({ id: "o", session: "other", at: NOW - 3 * QUARTER_MS }));
+  d.prepare("UPDATE usage_cache_dirty SET since_at = NULL WHERE session = 'other'").run();
+  put(d, call({ id: "more", session: "long", at: NOW - QUARTER_MS + 290_000, cache_read: 39_500, context: 41_000 }));
+  // (the main calls each read makes of usage)
+  const callsRead = (f: () => void): number => {
+    const prepare = d.prepare.bind(d);
+    let n = 0;
+    d.prepare = ((sql: string) => {
+      const st = prepare(sql);
+      if (sql !== CALLS_READ) return st;
+      const all = st.all.bind(st);
+      st.all = ((...a: Parameters<typeof all>) => { const r = all(...a); n += r.length; return r; }) as typeof st.all;
+      return st;
+    }) as typeof d.prepare;
+    try { f(); } finally { d.prepare = prepare; }
+    return n;
+  };
+  const made = (from: number): [string, number] => {
+    let noted = { rows: [] as unknown[], sessions: "" };
+    const n = callsRead(() => { noted = dirtyCache(d, from); });
+    return [JSON.stringify([noted.rows.map((r) => JSON.stringify(r)).sort(), noted.sessions, readCacheBuckets(d, true, from), readCacheBuckets(d, false, from)]), n];
+  };
+  const againstWhole = (from: number, what: string): [number, number] => {
+    const [part, partCalls] = made(from);
+    const since = (d.prepare("SELECT since_at FROM usage_cache_dirty WHERE session = 'long'").get() as { since_at: number | null }).since_at;
+    d.prepare("UPDATE usage_cache_dirty SET since_at = NULL WHERE session = 'long'").run();
+    const [whole, wholeCalls] = made(from);
+    d.prepare("UPDATE usage_cache_dirty SET since_at = ? WHERE session = 'long'").run(since);
+    assert.equal(part, whole, `${what}: the rows and read of a whole make`);
+    return [partCalls, wholeCalls];
+  };
+  for (const from of [nowQ - 7 * 96, nowQ - 100]) {
+    const [part, whole] = againstWhole(from, `from ${nowQ - from} quarters back`);
+    // (the last quarter's six and the other session's one)
+    assert.ok(part === 7 && whole >= 502, `the last quarter's calls alone: ${part} of ${whole}`);
+  }
+  // (written late, into a quarter long kept: from it on)
+  put(d, call({ id: "late", session: "long", at: NOW - 20 * QUARTER_MS + 30_000, cache_read: 20_000, context: 60_000 }));
+  const [late] = againstWhole(nowQ - 7 * 96, "written late");
+  assert.ok(late > 90 && late < 120, `from the late call's quarter on: ${late}`);
+  // (the fill under way: whole)
+  d.prepare("UPDATE usage_cache_fill SET done = 0 WHERE id = 1").run();
+  const [filling] = againstWhole(nowQ - 7 * 96, "the fill under way");
+  assert.ok(filling >= 1002, `the fill under way: every call, ${filling}`);
+  d.prepare("UPDATE usage_cache_fill SET done = 1 WHERE id = 1").run();
+  // (quarters with calls let go of before the read's first: whole; from after them, the kept read again)
+  d.prepare("DELETE FROM usage_cache_15m WHERE session = 'long' AND quarter < ?").run(nowQ - 30);
+  const [slid] = againstWhole(nowQ - 7 * 96, "let go of");
+  assert.ok(slid >= 1002, `let go of: every call, ${slid}`);
+  const [after] = againstWhole(nowQ - 25, "from after what was let go of");
+  assert.ok(after < 120, `from after what was let go of: ${after}`);
+  // (its reads seek by their index)
+  const plan = (sql: string, ...a: (string | number)[]) => (d.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...a) as { detail: string }[]).map((r) => r.detail).join("; ");
+  assert.match(plan(DIRTY_PLAN_READ, 0), /SEARCH u USING INDEX usage_session \(session=\? AND at>\? AND at<\?\)/);
+  assert.match(plan(DIRTY_PLAN_READ, 0), /SEARCH k USING COVERING INDEX usage_cache_15m_session \(session=\?\)/);
+  assert.match(plan(KEPT_RANGE_READ, "s", 0, 5), /SEARCH usage_cache_15m USING INDEX usage_cache_15m_session \(session=\?\)/);
+  assert.match(plan(CALL_IN_RANGE, "s", 0, 5), /SEARCH usage USING INDEX usage_session \(session=\? AND at>\? AND at<\?\)/);
 });
 
 test("the reader's builder steps it as usageCacheStep does, and reads it as readCacheBuckets does", async () => {

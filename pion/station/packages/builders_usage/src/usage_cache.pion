@@ -84,6 +84,12 @@ fn uc_has_dirty_meta(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
   Ok(uc_dirty_has_column(db, "since_at")? && uc_dirty_has_column(db, "rev")?)
 }
 
+/// `uc_has_dirty_meta` for the store's install: whether this make's `usage_cache_dirty` is here whole (else
+/// `install_usage_cache_in` upgrades it).
+pub fn has_usage_cache_dirty_meta(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  uc_has_dirty_meta(db)
+}
+
 /// `usage-cache.ts` `installUsageCache`, in the caller's write: an older make let go of, the statistic made, the
 /// sessions of the calls before `now_ms` left for the steps' fill to note.
 pub fn install_usage_cache_in(t : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
@@ -825,17 +831,84 @@ pub fn usage_cache_step(db : sql_db::Db, now_ms : Int64, limit~ : Int = 256) -> 
   Ok(filled && sessions.length() < most)
 }
 
+/// A noted session as a read plans it (`USAGE_CACHE_DIRTY_PLAN_READ`): its note's `since_at`, whether the fill is done
+/// (`fill`: none, nothing to fill), the first quarter kept of it (`kept_q`) and whether it has a main call from the
+/// read's first quarter until its note's time (`before`).
+struct UcDirtyPlan {
+  session : String
+  since_at : Option[Int64]
+  fill : Option[Int64]
+  kept_q : Option[Int64]
+  before : Bool
+}
+
+/// `usage-cache.ts` `dirtyFrom`: the quarter a read makes a noted session from (`from_quarter`: whole). Only added to
+/// since it was noted (`since_at`) where the fill is done, its quarters before since_at's are as kept: each depends on
+/// its own calls and the one before them alone. So from since_at's quarter on, those before it read as kept, unless a
+/// quarter from `from_quarter` on with a main call is not kept (let go of past the window): then whole, as a step would
+/// make it.
+fn uc_dirty_from(db : sql_db::Db, d : UcDirtyPlan, from_quarter : Int64) -> Result[Int64, sql_db::SqlError] {
+  let sa = match d.since_at {
+    Some(sa) => sa
+    None => return Ok(from_quarter)
+  }
+  match d.fill {
+    Some(done) => if done != 1L { return Ok(from_quarter) }
+    None => ()
+  }
+  let start_q = uc_quarter_of(sa)
+  if start_q <= from_quarter {
+    return Ok(from_quarter)
+  }
+  let until = match d.kept_q {
+    Some(q) => if !d.before || q <= from_quarter { return Ok(start_q) } else { uc_min(q, start_q) }
+    None => if !d.before { return Ok(start_q) } else { start_q }
+  }
+  let params = [base_codec::json_str(d.session), base_codec::json_int64(from_quarter * USAGE_CACHE_QUARTER_MS), base_codec::json_int64(until * USAGE_CACHE_QUARTER_MS)]
+  match db.first(USAGE_CACHE_CALL_IN_RANGE, params)? {
+    Some(_) => Ok(from_quarter)
+    None => Ok(start_q)
+  }
+}
+
 /// `usage-cache.ts` `dirtyCache`: every noted session made in memory from the quarter `from_quarter` on, and which they
 /// are (a read leaves out what is kept of those very sessions, by name, so a step making one meanwhile never has it
-/// counted twice).
+/// counted twice). A session only added to since it was noted is made from its note's quarter on alone, its quarters
+/// before read as kept (`uc_dirty_from`): the same rows a whole make gives.
 pub fn usage_cache_dirty(db : sql_db::Db, from_quarter : Int64) -> Result[(Array[UsageCacheRow], Array[String]), sql_db::SqlError] {
-  let made : Array[String] = []
-  for r in db.all(USAGE_CACHE_DIRTY_ALL_READ, [])? {
-    made.push(uc_str(r, "session"))
+  let plans : Array[UcDirtyPlan] = []
+  if uc_has_dirty_meta(db)? {
+    // (`USAGE_CACHE_DIRTY_PLAN_READ`: 0=session, 1=since_at, 2=fill, 3=kept_q, 4=before)
+    db.each_row(USAGE_CACHE_DIRTY_PLAN_READ, [base_codec::json_int64(from_quarter * USAGE_CACHE_QUARTER_MS)], fn(c : sql_db::RowCursor) -> Unit {
+      plans.push(UcDirtyPlan::{ session: c.str(0), since_at: c.opt_i64(1), fill: c.opt_i64(2), kept_q: c.opt_i64(3), before: c.raw_i64(4) != 0L })
+    })?
+  } else {
+    db.each_row(USAGE_CACHE_DIRTY_ALL_READ, [], fn(c : sql_db::RowCursor) -> Unit {
+      plans.push(UcDirtyPlan::{ session: c.str(0), since_at: None, fill: None, kept_q: None, before: true })
+    })?
   }
+  let made : Array[String] = []
   let rows : Array[UsageCacheRow] = []
-  for s in made {
-    for r in usage_cache_of_session(db, s, from_quarter * USAGE_CACHE_QUARTER_MS)? {
+  for d in plans {
+    let s = d.session
+    made.push(s)
+    let from_q = uc_dirty_from(db, d, from_quarter)?
+    let kept_before = match d.kept_q { Some(q) => q < from_q; None => false }
+    if from_q > from_quarter && kept_before {
+      // (`USAGE_CACHE_KEPT_RANGE_READ`: 0=scope, 1=quarter, 2=profile, 3=runtime, 4=model, 5=fast, 6.. the metrics)
+      db.each_row(
+        USAGE_CACHE_KEPT_RANGE_READ,
+        [base_codec::json_str(s), base_codec::json_int64(from_quarter), base_codec::json_int64(from_q)],
+        fn(c : sql_db::RowCursor) -> Unit {
+          let m : Array[Int64] = []
+          for j in 0..<14 {
+            m.push(c.raw_i64(6 + j))
+          }
+          rows.push(UsageCacheRow::{ ws: c.str(0), quarter: c.raw_i64(1), session: s, profile: c.str(2), runtime: c.str(3), model: c.str(4), fast: c.raw_i64(5), m })
+        },
+      )?
+    }
+    for r in usage_cache_of_session(db, s, from_q * USAGE_CACHE_QUARTER_MS)? {
       rows.push(r)
     }
   }
