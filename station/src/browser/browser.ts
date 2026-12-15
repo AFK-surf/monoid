@@ -7,6 +7,7 @@ import { open, readFile, rename, unlink } from "node:fs/promises";
 import type { HelperApp } from "../helper/app.ts";
 import { Fibers } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
+import { ScreenRefused } from "../screens/hub.ts";
 import type { ScreenBrowser, Screens } from "../screens/source.ts";
 import type { Cdp, CdpEvent } from "./cdp.ts";
 import { BrowserState, type ChromeHost, type Running } from "./chrome.ts";
@@ -18,6 +19,7 @@ import { Authenticators } from "./passkeys.ts";
 import { BEHIND } from "./gate.ts";
 import { allCookies, keptOf, stateOf } from "./signins.ts";
 import { type TabInfo, Tabs } from "./tabs.ts";
+import { addressOrSearch, BLANK_PAGE } from "./url.ts";
 import { USER_TAB_IDLE_MS, UserTabs } from "./user-tabs.ts";
 
 export { USER_TAB_IDLE_MS };
@@ -246,6 +248,28 @@ export class StationBrowser implements ScreenBrowser {
   /// Opens a persistent user page (`browser:u_<id>`) in Chrome's default profile, recycled to sleep when idle.
   openUserTab(url: string, id?: string): Promise<string> {
     return this.#userTabs.openNew(url, id);
+  }
+
+  /// Opens a sibling tab in the same isolated login `BrowserContext` as `fromTargetId` (fail-closed: returns null
+  /// when `fromTargetId` is not in an active non-pool login context belonging to `workspace`).
+  async openLoginSiblingTab(fromTargetId: string, rawUrl: string, workspace: string | null): Promise<string | null> {
+    const up = this.#up;
+    if (up === null) return null;
+    const ctx = up.tabs.contextOf(fromTargetId) ?? up.loginTabs.get(fromTargetId)?.ctx;
+    if (ctx === undefined || !up.loginContexts.has(ctx)) return null;
+    if (up.loginContexts.get(ctx) !== workspace) return null;
+    for (const tab of up.loginTabs.values()) {
+      if (tab.ctx === ctx && (tab.pool !== undefined || tab.ending !== null)) return null;
+    }
+    const targetUrl = rawUrl.trim() === "" ? BLANK_PAGE : addressOrSearch(rawUrl);
+    if (targetUrl === null) throw new ScreenRefused(400, "station.screen.badUrl");
+    this.used();
+    const created = await up.cdp.send("Target.createTarget", { url: targetUrl, browserContextId: ctx, ...BEHIND });
+    const targetId = typeof created?.targetId === "string" ? created.targetId : "";
+    if (targetId === "") throw new Error("Chrome opened no tab.");
+    await up.tabs.arrived(targetId);
+    this.#o.screens?.changed?.();
+    return `browser:${targetId}`;
   }
 
   /// macOS still.fail Helper for hardware H.264 browser encoding (`frames.encode`).

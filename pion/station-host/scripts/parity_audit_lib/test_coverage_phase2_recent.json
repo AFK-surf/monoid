@@ -627,6 +627,27 @@
         "the scope's shell run for real under a stand-in systemd-run, and a runner started in a scope falling back once (runner_scope.pion, terminal_runner.pion, chrome_process.pion, farview_process.pion have no real-process Pion test yet; the shell and description are Node's byte for byte, held by the Node test reading agent_scope.pion)"
       ],
       "notes": "The probe's pass lines and refusals, the argv, paths and drop-in parsing are verified case for case; the real-process start, fall back and single-flight probe are verified on the Node station alone (station/test/agent-scope.test.ts, station/side/agent-scope.test.ts)."
+    },
+    {
+      "ts_file": "station/test/login-tab-browser-context.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_connects/src/chrome_login_sibling_test.pion",
+          "test": "screen_state omits userTab for isolated login tabs and keeps openUrl for non-farview tabs"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/chrome_login_sibling_test.pion",
+          "test": "BrowserScreenInfo::shape includes openUrl iff not farview"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/chrome_login_sibling_test.pion",
+          "test": "browser shutdown rejects pending LoginScreenAction and OpenLoginSibling commands"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Isolated login BrowserContext sibling tab creation (`open_login_sibling`), login tab actions (`open-url`, `reload`, `back`, `forward`), `screen_state` userTab/openUrl flags, `BrowserScreenInfo::shape` openUrl, workspace isolation, fail-closed 404 on non-login/unknown/cross-workspace targets, and child-close vs primary-close lifecycle are verified by `chrome_login_sibling_test.pion` and live loopback CDP E2E `host_connects/tests -- --login-sibling` (`login_sibling_e2e.pion`)."
     }
   ]
 }

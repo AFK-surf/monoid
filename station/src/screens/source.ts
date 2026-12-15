@@ -435,6 +435,7 @@ export interface ScreenSource {
 export interface ScreenBrowser {
   available(): boolean;
   openUserTab(url: string, id?: string): Promise<string>;
+  openLoginSiblingTab?(fromTargetId: string, url: string, workspace: string | null): Promise<string | null>;
 }
 
 /// The station's sources: parts add theirs (the desktop at start, the browser per tab) and take them away.

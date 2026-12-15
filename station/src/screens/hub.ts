@@ -329,9 +329,19 @@ export class ScreenHub implements Screens {
     await source.discard();
   }
 
-  /// POST /admin/api/screens/browser: opens a persistent user tab in the station's browser (`{ url } -> screen id`).
-  async openBrowser(url: string, id?: string): Promise<string> {
+  /// POST /admin/api/screens/browser: opens a persistent user tab in the station's browser (`{ url } -> screen id`),
+  /// or when `from` is given, a sibling tab in the same isolated login BrowserContext (fail-closed 404 if not an active
+  /// login context of `from.workspace`).
+  async openBrowser(url: string, id?: string, from?: { screen: string; workspace: string | null }): Promise<string> {
     if (this.#browser === null || !this.#browser.available()) throw new ScreenRefused(503, "station.screen.noBrowser");
+    if (from !== undefined) {
+      if (!from.screen.startsWith("browser:") || this.#browser.openLoginSiblingTab === undefined) {
+        throw new ScreenRefused(404, "station.screen.notFound");
+      }
+      const opened = await this.#browser.openLoginSiblingTab(from.screen.slice("browser:".length), url, from.workspace);
+      if (opened === null) throw new ScreenRefused(404, "station.screen.notFound");
+      return opened;
+    }
     return this.#browser.openUserTab(url, id);
   }
 

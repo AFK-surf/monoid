@@ -281,7 +281,7 @@ export class Admin {
                 return json(200, JSON.stringify({ ...(browser ? { browser: true } : {}), screens: visible.map((e) => e.data) }));
               },
             },
-            { method: "POST", pattern: /^\/screens\/browser$/, handle: async (r: Request) => openBrowserScreen(deps.screens!, r) },
+            { method: "POST", pattern: /^\/screens\/browser$/, handle: async (r: Request) => openBrowserScreen(deps.screens!, deps.store, r) },
             // A person closes one (a tab of the browser): it leaves the list as it goes (`screens` on the event stream).
             { method: "POST", pattern: /^\/screens\/([^/]+)\/close$/, handle: async (r: Request, [raw]: string[]) => closeScreen(deps.screens!, deps.store, r, raw!) },
             { method: "POST", pattern: /^\/screens\/([^/]+)\/open-url$/, handle: async (r: Request, [raw]: string[]) => openScreenUrl(deps.screens!, deps.store, r, raw!) },
@@ -917,15 +917,30 @@ async function actScreen(screens: ScreenHub, store: Store | undefined, r: Reques
   }
 }
 
-async function openBrowserScreen(screens: ScreenHub, r: Request): Promise<Answer> {
+async function openBrowserScreen(screens: ScreenHub, store: Store | undefined, r: Request): Promise<Answer> {
   let url: unknown;
   let id: unknown;
+  let from: unknown;
   try {
-    ({ url, id } = JSON.parse(r.body.toString("utf8") || "{}") as { url?: unknown; id?: unknown });
+    ({ url, id, from } = JSON.parse(r.body.toString("utf8") || "{}") as { url?: unknown; id?: unknown; from?: unknown });
   } catch {
     return error(400, tr(r.lang, "station.screen.badUrl"));
   }
   if (typeof url !== "string") return error(400, tr(r.lang, "station.screen.badUrl"));
+  if (from !== undefined) {
+    if (typeof from !== "string" || from.trim() === "") return error(400, "from: screen id");
+    const fromId = from.trim();
+    if (id !== undefined) return error(400, "from and id cannot both be set");
+    if (readOnly(r.viewer)) return error(403, "a read-only member does not open a browser tab");
+    if (!screenVisible(screens, store, r, fromId)) return error(404, tr(r.lang, "station.screen.notFound"));
+    try {
+      const screen = await screens.openBrowser(url, undefined, { screen: fromId, workspace: r.viewer.workspace ?? null });
+      return json(200, JSON.stringify({ screen }));
+    } catch (e) {
+      if (e instanceof ScreenRefused) return error(e.status, tr(r.lang, e.key, e.args));
+      return error(502, tr(r.lang, "station.screen.failed", { said: (e as Error).message }));
+    }
+  }
   // (the id the app made for it, so its view opened as it was pressed: `u_` and 12 hex digits)
   if (id !== undefined && (typeof id !== "string" || !USER_TAB_ID.test(id))) return error(400, "id: u_ and 12 hex digits");
   try {
