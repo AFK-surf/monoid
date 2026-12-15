@@ -137,6 +137,15 @@ fn refresh_unseen_later(sess : RuntimeSession, runtime_too : Bool = false) -> Un
   for name in names { refresh_later(sess, name, deferred_only=true) }
 }
 
+/// What a refresh that gave way left (`emit_topic_refresh_sliced`).
+enum RefreshLeft {
+  Done
+  /// Pages of the topic still marked dirty: its readers not begun.
+  DirtyPages
+  /// These readers, not yet made (their `unseen_change` as it was).
+  Readers(Map[Int64, Bool])
+}
+
 fn emit_topic_refresh(
   sess : RuntimeSession,
   topic_name : String,
@@ -150,16 +159,50 @@ fn emit_topic_refresh(
   deferred_only : Bool = false,
   dirty_pages : Bool = false,
 ) -> Unit {
+  let _ = emit_topic_refresh_sliced(
+    sess,
+    topic_name,
+    changed_keys=changed_keys,
+    header_only=header_only,
+    touched_threads=touched_threads,
+    touched_sessions=touched_sessions,
+    focus_targets=focus_targets,
+    unresolved_chat_ids=unresolved_chat_ids,
+    only=only,
+    deferred_only=deferred_only,
+    dirty_pages=dirty_pages,
+  )
+}
+
+/// `topic_name` said again. With `should_yield`, it gives way between its dirty pages and between its readers once one
+/// of either was made and `should_yield` says the turn is spent, and answers what it left: never a reader skipped, a
+/// reader not made keeps its `unseen_change`. `only_sub_ids` and `skip_core_deltas` take up what one left.
+fn emit_topic_refresh_sliced(
+  sess : RuntimeSession,
+  topic_name : String,
+  changed_keys : Option[Array[(String, String)]] = None,
+  header_only : Bool = false,
+  touched_threads : Option[Map[String, Bool]] = None,
+  touched_sessions : Option[Map[String, Bool]] = None,
+  focus_targets : Option[Array[(String, Option[Int], Option[String])]] = None,
+  unresolved_chat_ids : Option[Map[Int64, Bool]] = None,
+  only : (protocol::Topic) -> Bool = fn(_topic) { true },
+  deferred_only : Bool = false,
+  dirty_pages : Bool = false,
+  only_sub_ids : Option[Map[Int64, Bool]] = None,
+  skip_core_deltas : Bool = false,
+  should_yield : Option[() -> Bool] = None,
+) -> RefreshLeft {
   // (a slot let go of says nothing more, whatever answer of before reaches it: what it held is another's, or
   // waiting, now)
   if sess.stopped {
-    return
+    return RefreshLeft::Done
   }
   // (every account's entries are the primary's to say: `merge_workspaces`, `adb_value`)
   // (what a hidden page of this slot left behind is this slot's router's, as `set_in_view` said it)
   if (topic_name == "workspaces" || topic_name == "accounts" || topic_name == "adbShare") && !is_primary_slot(sess) && !deferred_only {
     emit_topic_refresh(slot_dev(sess), topic_name)
-    return
+    return RefreshLeft::Done
   }
   let include = fn(topic : protocol::Topic) -> Bool {
     if !only(topic) {
@@ -182,13 +225,30 @@ fn emit_topic_refresh(
   // (a heavy view a hidden page left behind made now, as `set_in_view` makes it, not after a burst settles)
   if !deferred_only && protocol::evaluate_topic_policy(protocol::Topic::{ name: topic_name, params: [] }).lazy_when_idle {
     sess.core.queue_view_refresh(fn(t : protocol::Topic) -> Bool { t.name == topic_name && include(t) }, name=Some(topic_name))
-    return
+    return RefreshLeft::Done
   }
-  let deltas = if dirty_pages { sess.core.refresh_dirty_pages(topic_name) } else if deferred_only { sess.core.router.refresh_unseen_of(topic_name, include=include) } else if header_only && topic_name == "chats" { sess.core.refresh_chats_headers() } else { sess.core.refresh_topic_with_topics(topic_name, include=include) }
+  // (how many of its pages and readers were made: none gives way before one is)
+  let mut made = 0
+  let spent = fn() -> Bool {
+    match should_yield {
+      Some(f) => f()
+      None => false
+    }
+  }
+  let mut dirty_more = false
+  let deltas = if skip_core_deltas { [] } else if dirty_pages {
+    let (out, more) = sess.core.refresh_dirty_pages_sliced(topic_name, fn() { spent() })
+    dirty_more = more
+    made = out.length()
+    out
+  } else if deferred_only { sess.core.router.refresh_unseen_of(topic_name, include=include) } else if header_only && topic_name == "chats" { sess.core.refresh_chats_headers() } else { sess.core.refresh_topic_with_topics(topic_name, include=include) }
   for i in 0..<deltas.length() {
     let (topic, ev) = deltas[i]
     clear_runtime_kept_tokens(sess, topic)
     emit_sub(sess.core, topic, ev)
+  }
+  if dirty_more {
+    return RefreshLeft::DirtyPages
   }
   let chat_work = if topic_name == "chats" { sess.core.start_chat_list_work() } else { None }
   let readers = if topic_name == "chat" && touched_threads is Some(keys) {
@@ -196,9 +256,14 @@ fn emit_topic_refresh(
   } else {
     sess.runtime_subs.named(topic_name)
   }
-  for sub in readers {
+  for k in 0..<readers.length() {
+    let sub = readers[k]
     if !runtime_current(sess, sub) || (deferred_only && !sub.unseen_change) || !include(sub.topic) || !runtime_current(sess, sub) {
       continue
+    }
+    match only_sub_ids {
+      Some(ids) => if !ids.contains(sub.id) { continue }
+      None => ()
     }
     if topic_name == "chat" {
       match touched_threads {
@@ -229,6 +294,20 @@ fn emit_topic_refresh(
         continue
       }
     }
+    // (one made and the turn spent: this reader and those after it left for a later turn, as they are)
+    if made > 0 && spent() {
+      let left : Map[Int64, Bool] = Map::new()
+      for j in k..<readers.length() {
+        let rest = readers[j]
+        if (only_sub_ids is Some(ids) && !ids.contains(rest.id)) || (deferred_only && !rest.unseen_change) || !runtime_current(sess, rest) {
+          continue
+        }
+        left.set(rest.id, true)
+      }
+      sess.core.finish_chat_list_work(chat_work)
+      return RefreshLeft::Readers(left)
+    }
+    made += 1
     sub.unseen_change = false
     let began = sess.sh.rt.now()
     let mark = turn_mark(sess)
@@ -346,6 +425,7 @@ fn emit_topic_refresh(
     finish_runtime_chat_opening(sess, opening, sess.sh.rt.now(), began, mark, got is Some(protocol::CoreEvent::Err(_, _)))
   }
   sess.core.finish_chat_list_work(chat_work)
+  RefreshLeft::Done
 }
 
 /// What only the runtime knows as `sess.core` answers `chats`, `chat` and `stations` for it: the wall clock and
