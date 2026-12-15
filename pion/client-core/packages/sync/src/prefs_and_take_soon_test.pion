@@ -4,6 +4,7 @@
 // deadline); the device's own record refused (`on_prefs_saved`) writes nothing; a taken draft is restored at once, and
 // a batch lost before it commits never brings the taken draft back. Then the same on a WAL file on disk (`WciShell`)
 // as it was (each a bare commit) and as it is, `synchronous` FULL and NORMAL, one `PTS` line each.
+// Run five calls per case by default. Set PREFS_TAKE_SOON_BENCH=1 for 100 calls.
 
 import "base_codec"
 import "effect"
@@ -174,9 +175,9 @@ fn pts_sorted(xs : Array[Int64]) -> Array[Int64] {
   out
 }
 
-/// `PTS_OPS` of one kind (`take`, else a prefs write) on a WAL file on disk, at `sync`: the commits the calls made
+/// `ops` of one kind (`take`, else a prefs write) on a WAL file on disk, at `sync`: the commits the calls made
 /// themselves, the median and p90 µs of a call, and the µs of the one commit after them.
-fn pts_run(take : Bool, soon : Bool, sync : String) -> (Int, Int64, Int64, Int64) {
+fn pts_run(take : Bool, soon : Bool, sync : String, ops : Int) -> (Int, Int64, Int64, Int64) {
   let rt = effect::Runtime::new()
   rt.advance(10000)
   let s = wci_shell(rt)
@@ -191,7 +192,7 @@ fn pts_run(take : Bool, soon : Bool, sync : String) -> (Int, Int64, Int64, Int64
   let hints = ["off", "done", "reviewed"]
   let took : Array[Int64] = []
   let mut commits = 0
-  for i in 0..<PTS_OPS {
+  for i in 0..<ops {
     if take {
       let _ = core.composers.text(key, "message " + i.to_string(), soon=Some(rt))
     }
@@ -220,15 +221,16 @@ fn pts_run(take : Bool, soon : Bool, sync : String) -> (Int, Int64, Int64, Int64
 }
 
 test "prefs and take soon bench: on a WAL file, bare commits against the deferred batch" {
+  let ops = if fsb_on("PREFS_TAKE_SOON_BENCH") { PTS_OPS } else { 5 }
   for sync in ["FULL", "NORMAL"] {
     for take in [false, true] {
       for soon in [false, true] {
-        let (commits, p50, p90, after) = pts_run(take, soon, sync)
-        fsb_say("PTS op=" + (if take { "composer.take" } else { "prefs" }) + " mode=" + (if soon { "soon" } else { "bare" }) + " sync=" + sync + " ops=" + PTS_OPS.to_string() + " fg_commits=" + commits.to_string() + " p50_us=" + p50.to_string() + " p90_us=" + p90.to_string() + " flush_us=" + after.to_string())
+        let (commits, p50, p90, after) = pts_run(take, soon, sync, ops)
+        fsb_say("PTS op=" + (if take { "composer.take" } else { "prefs" }) + " mode=" + (if soon { "soon" } else { "bare" }) + " sync=" + sync + " ops=" + ops.to_string() + " fg_commits=" + commits.to_string() + " p50_us=" + p50.to_string() + " p90_us=" + p90.to_string() + " flush_us=" + after.to_string())
         if soon {
           fst_must(commits == 0, "deferred: no commit in the calls, got " + commits.to_string())
         } else {
-          fst_must(commits >= PTS_OPS, "bare: a commit each, got " + commits.to_string())
+          fst_must(commits >= ops, "bare: a commit each, got " + commits.to_string())
         }
       }
     }

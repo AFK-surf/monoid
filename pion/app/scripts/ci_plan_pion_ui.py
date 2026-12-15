@@ -1110,7 +1110,8 @@ MAX_SKIP_REUSE_DEPTH = 16
 MG_RUNS_LOOKED_AT = 16
 ANCESTOR_MG_DEPTH = 12
 SCHEDULE_CACHE_MAX_AGE_S = 5 * 86400
-SOFT_CACHE_SEED_MAX_AGE_S = 3600
+# Refresh after 30 minutes so source changes do not pile up in one cold rebuild.
+SOFT_CACHE_SEED_MAX_AGE_S = 1800
 
 # Inputs whose changes rotate main-scoped git/toolchain/CAS caches written by these groups.
 # Because `merge_group` runs never save `main`-scoped caches, `push: main` must still execute
@@ -1453,7 +1454,7 @@ def _recently_warmed_on_main(group: str, raw_runs: list[dict], repo: str, run_id
                              now_epoch: float, deadline: float, max_age_s: int = SOFT_CACHE_SEED_MAX_AGE_S
                              ) -> tuple[int, float] | None:
     """Return `(run_id, age_s)` if a recent completed attempt-1 `push: main` run actually executed and passed
-    `group`'s cache-writing jobs within `max_age_s`; else None (fail-open)."""
+    `group`'s cache-writing jobs less than `max_age_s` seconds ago; else None (fail-open)."""
     try:
         cands = _filter_main_push_runs(raw_runs, repo, run_id, run_number)
     except Exception:
@@ -1463,7 +1464,7 @@ def _recently_warmed_on_main(group: str, raw_runs: list[dict], repo: str, run_id
         if time.monotonic() >= deadline:
             return None
         age = _run_age_seconds(r, now_epoch)
-        if age is None or age > max_age_s:
+        if age is None or age >= max_age_s:
             break
         if r.get("run_attempt") != 1:
             continue
@@ -1582,7 +1583,7 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                 if warmed is not None:
                     warmed_rid, warmed_age = warmed
                     log(f"{g}: soft main cache drift after {ascii(p)} throttled "
-                        f"(warmed in main run {warmed_rid} {int(warmed_age)}s ago <= {SOFT_CACHE_SEED_MAX_AGE_S}s)")
+                        f"(warmed in main run {warmed_rid} {int(warmed_age)}s ago < {SOFT_CACHE_SEED_MAX_AGE_S}s)")
                 else:
                     cache_seed_dirty[g] = f"after {ascii(p)} changed"
             prior_chain = _prior_push_chain(raw_runs, repo, run_id, run_number, base, passed)
