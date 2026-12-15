@@ -208,6 +208,8 @@ pub struct Viewer {
   pub got : signals::Signal[Option[(Double, Option[Double])]]
   pub error : signals::Signal[Option[String]]
   pub mut asked : Bool
+  // the system's foot band as last seen with no keyboard up (Viewer::foot_over)
+  pub mut foot_held : Double
   pub mut save_after : Bool
   pub mut share_after : Bool
   pub mut copy_after : Bool
@@ -935,6 +937,7 @@ pub fn new_viewer(station : String, key : String, a : Attachment, drive : Option
     got: signals::signal(Option::None),
     error: signals::signal(Option::None),
     asked: false,
+    foot_held: 0.0,
     save_after: false,
     share_after: false,
     copy_after: false,
@@ -3414,14 +3417,15 @@ pub fn Viewer::read_near(self : Viewer, src : Source, before : Option[Viewer], a
 
 ///|
 /// Where a picture of (nw, nh) shows fitted on a stage of (bw, bh) (the viewer's fit: a margin round it, never
-/// enlarged).
-pub fn fitted_rect(nw : Double, nh : Double, bw : Double, bh : Double, bar? : Double) -> Option[(Double, Double, Double, Double)] {
+/// enlarged), clear of `bar` at its top and `foot` at its foot.
+pub fn fitted_rect(nw : Double, nh : Double, bw : Double, bh : Double, bar? : Double, foot? : Double) -> Option[(Double, Double, Double, Double)] {
   let bar = match bar { Some(v) => v, None => 0.0 }
+  let foot = match foot { Some(v) => v, None => 0.0 }
 
   // (a zoom of its own, told once and nothing moving on it: the same at any moment)
   let z = motion::Zoom::new()
   z.boxed(bw, bh, at=0.0)
-  z.under_bars(bar, 0.0, at=0.0)
+  z.under_bars(bar, foot, at=0.0)
   z.natural(nw, nh, at=0.0)
   z.rect_at(0.0)
 }
@@ -3468,6 +3472,8 @@ pub fn Viewer::go(self : Viewer, c : ui::Ctx, src : Source, dir : Int, velocity 
       n.awake = self.awake
       n.manual_hidden = false
       n.awake_said()
+      // (the foot band kept while a phone's browser says none for its keyboard: where this one rests, the next rests)
+      n.foot_held = self.foot_held
       viewer.set(Some(n))
       pv_strip.near.remove(n.thumb_id())
       // (its whole picture let go of once the strip no longer slides it out: pv_previews_gone)
