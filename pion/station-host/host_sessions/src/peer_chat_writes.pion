@@ -147,7 +147,8 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
         Err(e) => return Err(e)
       }
     }
-    let (child,tid) = new_chat(w,db,r.data,title,base_codec::json_str(creator),base_codec::json_str(runtime),base_codec::json_str(profile.id),nullable_text(model.unwrap_or("")),nullable_text(effort),ws_json,now)?
+    let (child,tid) = new_chat(w,db,r.data,"",base_codec::json_str(creator),base_codec::json_str(runtime),base_codec::json_str(profile.id),nullable_text(model.unwrap_or("")),nullable_text(effort),ws_json,now)?
+    name_opened_chat(db,child,tid,title)?
     let child_j = base_codec::json_str(child)
     let link = nullable_text(peer_chat_link(cloud,ws,child))
     let led = match prop(ask,"led") { Bool(b) => base_codec::json_int(if b { 1 } else { 0 }); _ => base_codec::json_null() }
@@ -338,6 +339,21 @@ fn peer_configure_at(
   let key = text_column(thread,"home")
   if key == "" { return Err(reject("that conversation has no chat to configure")) }
   let key_j = base_codec::json_str(key)
+  // (chat-configure.ts `configureForPeer`'s `title`: a leader on another station renames the chat it leads)
+  match base_codec::json_get(ask,"title") {
+    None => ()
+    Some(Str(given)) => {
+      if base_codec::json_get(ask,"change").is_some() || base_codec::json_get(ask,"lead").is_some() { return Err(reject("title cannot be combined with other changes; call chat_configure separately")) }
+      if peer == "" { return Err(reject("caller station is required to rename a chat")) }
+      let parent = field(ask,"session")
+      let (text,named) = db_conn.tx(fn(db : sql_db::Db) -> Result[(String,Int64),sql_db::SqlError] { name_led_chat(db,key,peer,parent,given) })?
+      told_led_chat(owner,key,peer,parent,named)
+      return Ok(base_codec::json_obj([
+        ("text",base_codec::json_str(text)),("target",key_j),("title",base_codec::json_str(led_title(given)?)),("retitled",base_codec::json_bool(true)),
+      ]))
+    }
+    Some(_) => return Err(reject("title must be a string"))
+  }
   let change = prop(ask,"change")
   let lead = prop(ask,"lead")
   let previous = lead_was(db_conn,key)

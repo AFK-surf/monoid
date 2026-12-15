@@ -7,7 +7,7 @@ fn query_session_thread_info(db : sqlite_ffi::Db, sess : String) -> Option[(Int6
   // Prefer delivery-ordered latest thread (matching Node `Store.latestThread`) so creating a home chat
   // without deliveries does not displace an external thread (Comma, Feishu, Slack, group).
   let delivery_sql =
-  "SELECT t.id, t.channel, t.thread_ts, COALESCE(t.title, ''), COALESCE(t.surface, 'chat') " +
+  "SELECT t.id, t.channel, t.thread_ts, COALESCE(NULLIF(t.title, ''), NULLIF(t.auto_title, ''), ''), COALESCE(t.surface, 'chat') " +
   "FROM thread_sessions ts JOIN threads t ON t.id = ts.thread " +
   "WHERE ts.session = ?1 AND ts.left_at IS NULL " +
   "ORDER BY (SELECT d.rowid FROM deliveries d WHERE d.session = ts.session AND d.thread = ts.thread ORDER BY d.rowid DESC LIMIT 1) DESC, " +
@@ -30,7 +30,7 @@ fn query_session_thread_info(db : sqlite_ffi::Db, sess : String) -> Option[(Int6
     Err(_) => ()
   }
   let surface_sql =
-  "SELECT t.id, t.channel, t.thread_ts, COALESCE(t.title, ''), COALESCE(t.surface, 'chat') " +
+  "SELECT t.id, t.channel, t.thread_ts, COALESCE(NULLIF(t.title, ''), NULLIF(t.auto_title, ''), ''), COALESCE(t.surface, 'chat') " +
   "FROM thread_sessions ts JOIN threads t ON t.id = ts.thread " +
   "WHERE ts.session = ?1 AND ts.left_at IS NULL ORDER BY t.id DESC LIMIT 1"
   match db.prepare(surface_sql) {
@@ -51,7 +51,7 @@ fn query_session_thread_info(db : sqlite_ffi::Db, sess : String) -> Option[(Int6
     Err(_) => ()
   }
   let fallback_sql =
-  "SELECT t.id, t.channel, t.thread_ts, COALESCE(t.title, '') " +
+  "SELECT t.id, t.channel, t.thread_ts, COALESCE(NULLIF(t.title, ''), NULLIF(t.auto_title, ''), '') " +
   "FROM thread_sessions ts JOIN threads t ON t.id = ts.thread " +
   "WHERE ts.session = ?1 AND ts.left_at IS NULL ORDER BY t.id DESC LIMIT 1"
   let stmt = match db.prepare(fallback_sql) {
