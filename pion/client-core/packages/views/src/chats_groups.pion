@@ -488,6 +488,27 @@ fn collapsed_text(all : Bool, except : Array[String]) -> String {
   base_codec::json_stringify(base_codec::json_obj([("d", base_codec::json_bool(all)), ("x", base_codec::json_arr(xs))]))
 }
 
+/// The groups collapsed in `a` or in `b` (two `groupCollapsed` as `GroupPaging::collapsed_text` writes them), as one
+/// `groupCollapsed`: exactly the union of the two sets of collapsed groups, so a list's basis holds every group
+/// collapsed at or since its window was told, and collapsing and opening a group again adds nothing to it.
+pub fn collapse_state_union(a : String, b : String) -> String {
+  let (aa, ax) = collapsed_of(a)
+  let (ba, bx) = collapsed_of(b)
+  let out : Array[String] = []
+  let all = aa || ba
+  if aa && ba {
+    for k in ax { if bx.contains(k) { out.push(k) } }
+  } else if aa {
+    for k in ax { if !bx.contains(k) { out.push(k) } }
+  } else if ba {
+    for k in bx { if !ax.contains(k) { out.push(k) } }
+  } else {
+    for k in ax { out.push(k) }
+    for k in bx { if !out.contains(k) { out.push(k) } }
+  }
+  collapsed_text(all, out)
+}
+
 /// The paging of a workspace's list (`#chatsMade`'s): its prefs' `groupCollapsed` as written (`""` none; one that
 /// cannot be read collapses none), the chat open in it (`openChat`'s station and key: `thread:<n>` its thread, else its
 /// session), each group's rows told (`chats.window`).

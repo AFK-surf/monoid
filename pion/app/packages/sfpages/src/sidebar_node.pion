@@ -405,14 +405,10 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     }
     let lines = if hover && pane_grouped && !day_lines.untracked().is_empty() {
       let was_collapsed : collections::OrderedSet[String] = collections::ordered_set_from_array([])
-      let was_known : collections::OrderedSet[String] = collections::ordered_set_from_array([])
       for p in ordered.untracked() {
-        was_known.insert(p.key)
         if p.collapsed { was_collapsed.insert(p.key) }
       }
-      day_keys(shown, held=day_lines.untracked(), opened=fn(k) {
-        collections::ordered_set_contains_mapkey(was_collapsed, k) || !collections::ordered_set_contains_mapkey(was_known, k)
-      })
+      day_keys(shown, held=day_lines.untracked(), opened=fn(k) { collections::ordered_set_contains_mapkey(was_collapsed, k) })
     } else {
       day_keys(shown)
     }

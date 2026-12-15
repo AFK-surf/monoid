@@ -1,5 +1,6 @@
 // A project group opened from collapsed costs the window nothing that the groups after it showed (`chats.window`'s
-// rows grow by the group's share as the list is made with it open: `ChatsWindows.bases`), and a collapsed group says so
+// rows grow by the group's share as the list is made with it open: `ChatsWindows.bases`, the rows made in `made`, `rows`
+// staying as told), and a collapsed group says so
 // (`collapsed`), on the wire as `cc_chats_group_paging_test.pion` reads it.
 
 import "base_codec"
@@ -37,6 +38,12 @@ fn go_window_rows(core : ClientCore) -> Int {
   core.chats_windows.rows.get(ks[0]).unwrap_or(-1)
 }
 
+fn go_made_rows(core : ClientCore) -> Int {
+  let ks = core.chats_windows.made.keys()
+  gp_must(ks.length() == 1, "one list made kept: " + ks.length().to_string())
+  core.chats_windows.made.get(ks[0]).unwrap_or(-1)
+}
+
 let GO_CLOSED : String = "unclassified=u0,u1,u2 project:alpha= project:beta=b0,b1,b2,b3,b4 project:delta= project:gamma=g0,g1,g2,g3,g4,g5 project:zeta="
 let GO_OPEN : String = "unclassified=u0,u1,u2 project:alpha=a0,a1,a2,a3,a4 project:beta=b0,b1,b2,b3,b4 project:delta= project:gamma=g0,g1,g2,g3,g4,g5 project:zeta="
 
@@ -65,7 +72,7 @@ test "expand-all from all collapsed keeps every header and shows each open group
   go_collapse(core, 4, false, [])
   let (s2, m2) = gp_groups(core, 5, "")
   gp_must(s2 == GO_OPEN.replace("project:zeta=", "project:zeta=z0,z1,z2,z3") && m2 == 0, "expand-all: got " + s2 + " more " + m2.to_string())
-  gp_must(go_window_rows(core) == 3 + 5 + 5 + 6 + 4, "the window grew to what the open groups show, no more: " + go_window_rows(core).to_string())
+  gp_must(go_made_rows(core) == 3 + 5 + 5 + 6 + 4 && go_window_rows(core) == 14, "the list shows what the open groups show, no more, the window as told: " + go_made_rows(core).to_string() + " " + go_window_rows(core).to_string())
 }
 
 test "a smaller chats.window after an opening never shrinks it; reopening between makes adds nothing twice; collapse frees without shrinking" {
@@ -77,25 +84,25 @@ test "a smaller chats.window after an opening never shrinks it; reopening betwee
   go_collapse(core, 4, false, ["project:zeta"])
   let (s1, _) = gp_groups(core, 5, "")
   gp_must(s1 == GO_OPEN, "opened: got " + s1)
-  gp_must(go_window_rows(core) == 19, "window 14 + alpha's 5: " + go_window_rows(core).to_string())
+  gp_must(go_made_rows(core) == 19 && go_window_rows(core) == 14, "made 14 + alpha's 5, told 14: " + go_made_rows(core).to_string() + " " + go_window_rows(core).to_string())
   // (a smaller window told from an older snapshot)
   let _ = gp_window(core, 6, "", 10)
   let (s2, _) = gp_groups(core, 7, "")
-  gp_must(s2 == GO_OPEN && go_window_rows(core) == 19, "a smaller chats.window never shrinks it: " + s2 + " " + go_window_rows(core).to_string())
+  gp_must(s2 == GO_OPEN && go_made_rows(core) == 19 && go_window_rows(core) == 14, "a smaller chats.window never shrinks it: " + s2 + " " + go_made_rows(core).to_string() + " " + go_window_rows(core).to_string())
   // (collapsed and opened again with no list made between: the basis stands, nothing is added)
   go_collapse(core, 8, false, ["project:alpha", "project:zeta"])
   go_collapse(core, 9, false, ["project:zeta"])
   let (s3, _) = gp_groups(core, 10, "")
-  gp_must(s3 == GO_OPEN && go_window_rows(core) == 19, "reopened between makes adds nothing: " + s3 + " " + go_window_rows(core).to_string())
-  // (collapsed and made: the window does not shrink; opened again and made, it stays: all the open groups show is shown)
+  gp_must(s3 == GO_OPEN && go_made_rows(core) == 19 && go_window_rows(core) == 14, "reopened between makes adds nothing: " + s3 + " " + go_made_rows(core).to_string())
+  // (collapsed and made: the list shows what was told; opened again and made, it shows alpha's share again and no more)
   go_collapse(core, 11, false, ["project:alpha", "project:zeta"])
   let (s4, _) = gp_groups(core, 12, "")
-  gp_must(s4 == GO_CLOSED && go_window_rows(core) == 19, "collapse frees without shrinking: " + s4 + " " + go_window_rows(core).to_string())
+  gp_must(s4 == GO_CLOSED && go_made_rows(core) == 14 && go_window_rows(core) == 14, "collapse frees: " + s4 + " " + go_made_rows(core).to_string())
   go_collapse(core, 13, false, ["project:zeta"])
   let (s5, _) = gp_groups(core, 14, "")
-  gp_must(s5 == GO_OPEN && go_window_rows(core) == 19, "opened again adds nothing (no ratchet past what the open groups show): " + s5 + " " + go_window_rows(core).to_string())
+  gp_must(s5 == GO_OPEN && go_made_rows(core) == 19 && go_window_rows(core) == 14, "opened again adds nothing (no ratchet past what the open groups show): " + s5 + " " + go_made_rows(core).to_string())
   let (s6, _) = gp_groups(core, 15, "")
-  gp_must(s6 == GO_OPEN && go_window_rows(core) == 19, "and nothing more: " + s6 + " " + go_window_rows(core).to_string())
+  gp_must(s6 == GO_OPEN && go_made_rows(core) == 19 && go_window_rows(core) == 14, "and nothing more: " + s6 + " " + go_made_rows(core).to_string())
 }
 
 test "a collapsed group carries collapsed:true, an open group none" {
@@ -225,7 +232,7 @@ test "a live subscription with no earlier chats.window keeps the basis: opening 
   let (s, _) = gp_groups(core, 4, "")
   gp_must(s.contains("project:alpha=a0"), "alpha opened shows a0: " + s)
   for i in 0..<50 { gp_must(s.contains("b" + i.to_string()), "beta keeps b" + i.to_string() + ": " + s) }
-  gp_must(go_window_rows(core) == 51, "the window grew to 51: " + go_window_rows(core).to_string())
+  gp_must(go_made_rows(core) == 51 && core.chats_windows.rows.keys().length() == 0, "the list shows 51, no window told: " + go_made_rows(core).to_string())
 }
 
 // A grouped read before the first `chats.window` pins no window, and an unsubscribed read keeps nothing.
@@ -263,14 +270,53 @@ test "collapse and reopen again and again never ratchets the rows" {
   let _ = gp_groups(core, 3, "")
   go_collapse(core, 4, false, ["project:zeta"])
   let _ = gp_groups(core, 5, "")
-  gp_must(go_window_rows(core) == 19, "19 first: " + go_window_rows(core).to_string())
+  gp_must(go_made_rows(core) == 19, "19 first: " + go_made_rows(core).to_string())
   for i in 0..<3 {
     go_collapse(core, 10 + i * 3, false, ["project:alpha", "project:zeta"])
     let _ = gp_groups(core, 11 + i * 3, "")
     go_collapse(core, 12 + i * 3, false, ["project:zeta"])
     let (s, _) = gp_groups(core, 30 + i, "")
-    gp_must(s == GO_OPEN && go_window_rows(core) == 19, "flat at 19: " + s + " " + go_window_rows(core).to_string())
+    gp_must(s == GO_OPEN && go_made_rows(core) == 19 && go_window_rows(core) == 14, "flat at 19: " + s + " " + go_made_rows(core).to_string())
   }
+}
+
+// A window told below what the open groups show (`window_limit` < `open_cap`): each collapse of alpha lets beta fill its
+// slots and each opening adds alpha's share, so the list shows 8 then 13 and never more, however often it is repeated.
+test "collapse and reopen again and again below the open cap stays at the first share" {
+  let rt = effect::Runtime::new()
+  let core = gp_core_with(rt, FileStation::new(), go_chats())
+  go_collapse(core, 1, false, ["project:zeta"])
+  let _ = gp_window(core, 2, "", 8)
+  let _ = gp_groups(core, 3, "")
+  gp_must(go_made_rows(core) == 8, "8 first: " + go_made_rows(core).to_string())
+  let closed = "unclassified=u0,u1,u2 project:alpha= project:beta=b0,b1,b2,b3,b4 project:delta="
+  let open = "unclassified=u0,u1,u2 project:alpha=a0,a1,a2,a3,a4 project:beta=b0,b1,b2,b3,b4 project:delta="
+  for i in 0..<4 {
+    go_collapse(core, 10 + i * 4, false, ["project:alpha", "project:zeta"])
+    let (s1, _) = gp_groups(core, 11 + i * 4, "")
+    gp_must(s1 == closed && go_made_rows(core) == 8, "collapsed alpha: " + s1 + " " + go_made_rows(core).to_string())
+    go_collapse(core, 12 + i * 4, false, ["project:zeta"])
+    let (s2, _) = gp_groups(core, 13 + i * 4, "")
+    gp_must(s2 == open && go_made_rows(core) == 13 && go_window_rows(core) == 8, "opened alpha shows alpha and beta, 13 rows: " + s2 + " " + go_made_rows(core).to_string() + " " + go_window_rows(core).to_string())
+  }
+}
+
+// A `chats.window` of an older snapshot, less than what the list shows, neither loses the basis nor shrinks the list.
+test "a stale chats.window between told and made keeps the basis" {
+  let rt = effect::Runtime::new()
+  let core = gp_core_with(rt, FileStation::new(), go_chats())
+  go_collapse(core, 1, false, ["project:alpha", "project:zeta"])
+  let _ = gp_window(core, 2, "", 8)
+  let _ = gp_groups(core, 3, "")
+  go_collapse(core, 4, false, ["project:zeta"])
+  let _ = gp_groups(core, 5, "")
+  let before = go_made_rows(core)
+  let _ = gp_window(core, 6, "", before - 2)
+  let (s, _) = gp_groups(core, 7, "")
+  gp_must(s.contains("project:alpha=a0,a1,a2,a3,a4") && s.contains("project:beta=b0,b1,b2,b3,b4") && go_made_rows(core) >= before, "stale window keeps alpha and beta shown: " + s)
+  gp_must(go_window_rows(core) == before - 2, "told as it came: " + go_window_rows(core).to_string())
+  let _ = gp_window(core, 8, "", 30)
+  gp_must(go_window_rows(core) == 30 && core.chats_windows.made.keys().length() == 0 && core.chats_windows.bases.keys().length() == 0, "told what is shown or more spends the basis")
 }
 
 test "opening a collapsed group past the frontier adds nothing" {
@@ -282,7 +328,7 @@ test "opening a collapsed group past the frontier adds nothing" {
   // (unclassified 3 + alpha 5 fill the window: beta is stopped, gamma and zeta lie past it)
   go_collapse(core, 4, false, ["project:zeta"])
   let (s2, _) = gp_groups(core, 5, "")
-  gp_must(go_window_rows(core) == 8, "past the frontier adds nothing: " + go_window_rows(core).to_string() + " " + s1 + " | " + s2)
+  gp_must(go_made_rows(core) == 8 && go_window_rows(core) == 8, "past the frontier adds nothing: " + go_made_rows(core).to_string() + " " + s1 + " | " + s2)
 }
 
 test "expand-all of many mine projects stays within window_limit + GROUP_OPEN_BONUS_MAX" {

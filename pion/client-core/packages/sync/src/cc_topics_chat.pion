@@ -29,7 +29,7 @@ pub fn ClientCore::own_topic_host(self : ClientCore) -> TopicHost {
 
 /// The `chats` topic.
 fn ClientCore::evaluate_chats_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  self.answer_chats_topic(id, topic, self.own_topic_host())
+  self.answer_chats_topic(id, topic, self.own_topic_host(), for_sub=true)
 }
 
 /// A link changed. Read the header through the same topic gates and keep the subscriber's keyed delta.
@@ -71,7 +71,7 @@ fn ClientCore::refresh_chats_subs(self : ClientCore, ws : Option[String], change
       None => ()
     }
     let read = fn() -> protocol::CoreEvent {
-      self.answer_chats_topic(id, topic, self.own_topic_host(), changed_keys=Some(changed), header_only=header_only, work=work).unwrap_or(protocol::CoreEvent::Waiting(id))
+      self.answer_chats_topic(id, topic, self.own_topic_host(), changed_keys=Some(changed), header_only=header_only, work=work, for_sub=true).unwrap_or(protocol::CoreEvent::Waiting(id))
     }
     match self.router.refresh_sub(id, read_value=Some(read)) { Some(ev) => out.push((topic, ev)); None => () }
   }
@@ -162,7 +162,7 @@ pub fn ClientCore::answer_chats_topic(
   changed_keys : Option[Array[(String, String)]] = None,
   header_only : Bool = false,
   work : Option[ChatListWork] = None,
-  for_sub : Bool = true,
+  for_sub : Bool = false,
 ) -> Option[protocol::CoreEvent] {
   let ws_scope = match topic.param("scope") {
     Some(base_codec::Json::Str(s)) => s
