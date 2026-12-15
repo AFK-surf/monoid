@@ -6,7 +6,7 @@
 // core is what they are: its value overwrites the copy whenever it comes. A core from before prefs answers the topic
 // with an error: the copy is then all there is, written here as before.
 import { useSyncExternalStore } from "preact/compat";
-import { core, knownOf } from "./core/react.ts";
+import { core } from "./core/react.ts";
 import type { DeviceView, PrefsView } from "./core/shapes.ts";
 
 const COPY = "stillfail.prefs";
@@ -41,10 +41,6 @@ function storage(): Storage | null {
 const fromCore = (value: PrefsView): Prefs => ({ ...DEFAULTS, ...value, device: { ...DEFAULTS.device, ...value.device } }) as Prefs;
 
 function copied(): Prefs {
-  // A page whose data is its own (the site's demo: core/react.ts setTopicSource) knows them at once, as every topic: its
-  // first render, on the server too, is as its core says them.
-  const own = knownOf({ topic: "prefs" });
-  if (own && typeof own === "object") return fromCore(own as PrefsView);
   try {
     const raw = storage()?.getItem(COPY);
     if (raw) return { ...DEFAULTS, ...(JSON.parse(raw) as Partial<Prefs>) };
