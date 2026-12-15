@@ -107,8 +107,14 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
       match w { Within::Out(_) => self.rolled_back(); _ => () }
       w
     }
-    shell::AskResult::Ok(base_codec::Json::Num(n, _)) => Within::Done(n.to_int())
-    shell::AskResult::Ok(_) => Within::Done(0)
+    shell::AskResult::Ok(base_codec::Json::Num(n, _)) => {
+      self.note_wal_write()
+      Within::Done(n.to_int())
+    }
+    shell::AskResult::Ok(_) => {
+      self.note_wal_write()
+      Within::Done(0)
+    }
   }
 }
 

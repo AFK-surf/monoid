@@ -186,7 +186,7 @@ pub fn give_back_room_step(db : sql::Sql, pages : Int, min_free : Int64) -> Bool
   if room_one(db, "PRAGMA auto_vacuum") != 2L {
     let _ = db.exec("PRAGMA auto_vacuum = INCREMENTAL")
     let _ = db.exec("VACUUM")
-    let _ = db.query_each("PRAGMA wal_checkpoint(TRUNCATE)", [], fn(_r : sql::SqlRow) -> Bool { true })
+    room_checkpoint(db)
     return false
   }
   let before = freelist_pages(db)
@@ -199,9 +199,18 @@ pub fn give_back_room_step(db : sql::Sql, pages : Int, min_free : Int64) -> Bool
     return true
   }
   if after < before {
-    let _ = db.query_each("PRAGMA wal_checkpoint(TRUNCATE)", [], fn(_r : sql::SqlRow) -> Bool { true })
+    room_checkpoint(db)
   }
   false
+}
+
+/// The pages given back written home (`PRAGMA wal_checkpoint(TRUNCATE)`), the WAL then owing no quiet checkpoint.
+fn room_checkpoint(db : sql::Sql) -> Unit {
+  let mut busy = 0L
+  match db.query_each("PRAGMA wal_checkpoint(TRUNCATE)", [], fn(r : sql::SqlRow) -> Bool { busy = r.col_int64(0); true }) {
+    sql::SqlResult::Ok(_) if busy == 0L => db.clear_wal_dirty_writes()
+    _ => ()
+  }
 }
 
 /// A job read for its card (`Data.set` of `job`: `putJob(station, job, false)`), written as one over, its row anew

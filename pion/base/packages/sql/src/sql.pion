@@ -58,10 +58,14 @@ pub struct Sql {
   mut non_durable : Bool
   /// Opened on the host's own SQLite (driver.pion), every statement of it answered there till it is closed.
   pub use_native : Bool
+  /// Writes this handle saw succeed since its WAL was last checkpointed (`clear_wal_dirty_writes`): what a quiet
+  /// `PRAGMA wal_checkpoint(PASSIVE)` has to give back, so a WAL left to grow is never written whole in a turn a
+  /// person waits on. Never counted on a temporary or read-only handle.
+  mut wal_dirty_writes : Int64
 }
 
 fn Sql::made(sh : shell::Shell, id : Int, temporary : Bool, use_native : Bool) -> Sql {
-  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_depth: 0, in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_batches: 0L, use_native: use_native }
+  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_depth: 0, in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L }
 }
 
 /// A handle on the host's own SQLite, as the driver opened it.
@@ -314,6 +318,27 @@ pub fn Sql::is_closed(self : Sql) -> Bool {
   self.closed
 }
 
+/// Writes that succeeded since the WAL was last checkpointed (`wal_dirty_writes`).
+pub fn Sql::wal_dirty_writes(self : Sql) -> Int64 {
+  self.wal_dirty_writes
+}
+
+/// A checkpoint gave the WAL back: nothing written since is left in it.
+pub fn Sql::clear_wal_dirty_writes(self : Sql) -> Unit {
+  self.wal_dirty_writes = 0L
+}
+
+fn Sql::note_wal_write(self : Sql) -> Unit {
+  if !self.temporary && !self.read_only {
+    self.wal_dirty_writes += 1L
+  }
+}
+
+/// A transaction's own boundary: it writes no page of its own.
+fn sql_tx_control(sql : String) -> Bool {
+  sql == "BEGIN IMMEDIATE" || sql == "COMMIT" || sql == "ROLLBACK" || sql.starts_with("SAVEPOINT ") || sql.starts_with("RELEASE SAVEPOINT ") || sql.starts_with("ROLLBACK TO SAVEPOINT ")
+}
+
 /// Hold this handle read-only from now (or writable again): see `read_only`.
 pub fn Sql::set_read_only(self : Sql, read_only : Bool) -> Unit {
   if read_only { let _ = self.flush_soon() }
@@ -449,6 +474,7 @@ fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool
     }
     shell::AskResult::Ok(_) => {
       if sql == "COMMIT" && self.full_error.is_some() { self.full_error = None; self.full_changed = true }
+      if !sql_tx_control(sql) { self.note_wal_write() }
       SqlResult::Ok(())
     }
   }
@@ -501,10 +527,12 @@ fn Sql::run_ask(self : Sql, sql : String, params : Array[base_codec::Json], type
   }
   match asked {
     shell::AskResult::Err(e) => self.failed(e)
-    shell::AskResult::Ok(ans) =>
-    match ans {
-      base_codec::Json::Num(n, _) => SqlResult::Ok(n.to_int())
-      _ => SqlResult::Ok(0)
+    shell::AskResult::Ok(ans) => {
+      self.note_wal_write()
+      match ans {
+        base_codec::Json::Num(n, _) => SqlResult::Ok(n.to_int())
+        _ => SqlResult::Ok(0)
+      }
     }
   }
 }
@@ -634,6 +662,7 @@ pub fn Sql::close(self : Sql) -> Unit {
   }
   let _ = self.flush_soon()
   self.closed = true
+  self.wal_dirty_writes = 0L
   self.soon_before_commit.clear()
   self.on_failure = None
   self.on_write = None

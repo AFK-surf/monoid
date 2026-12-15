@@ -119,6 +119,12 @@ pub struct MaintState {
   mut last_stepped_name : String
   /// Whether the host's budget does not give way (the web's worker, `maint_turn`'s `web`): a rewrite there is in memory.
   mut web : Bool
+  /// Not before when the next quiet WAL checkpoint may go (`cc_maint_wal.pion`): after one, or one held back.
+  mut wal_ckpt_not_before : Int64
+  /// The last quiet checkpoint failed: its wait arms no timer (a shell that cannot run one is never woken for it).
+  mut wal_ckpt_failed : Bool
+  /// The last `wal_checkpoint_turn` ran one (`wal_checkpoint_ran`).
+  mut wal_ckpt_ran : Bool
 }
 
 /// A task ended this open (`core.maint`, `MaintEvent`).
@@ -134,7 +140,7 @@ pub struct MaintTold {
 }
 
 pub fn MaintState::new() -> MaintState {
-  MaintState::{ pending: [], sizes: Map::new(), kept: Map::new(), asked: 0L, last: 0L, keep: None, begun: false, first_since: None, viewed: false, saved: Map::new(), cooled: Map::new(), spent: Map::new(), told: [], rollup_after: "", rollup_key: "", last_stepped_name: "", web: false }
+  MaintState::{ pending: [], sizes: Map::new(), kept: Map::new(), asked: 0L, last: 0L, keep: None, begun: false, first_since: None, viewed: false, saved: Map::new(), cooled: Map::new(), spent: Map::new(), told: [], rollup_after: "", rollup_key: "", last_stepped_name: "", web: false, wal_ckpt_not_before: 0L, wal_ckpt_failed: false, wal_ckpt_ran: false }
 }
 
 fn maint_task(name : String, job : MaintJob, least : Int64 = 0L) -> MaintTask {
@@ -186,6 +192,8 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
   self.maint.spent.clear()
   self.maint.keep = None
   self.maint.begun = false
+  self.maint.wal_ckpt_not_before = 0L
+  self.maint.wal_ckpt_failed = false
   let db = self.db
   if db.is_read_only() || self.membership.is_unauthenticated() {
     return
