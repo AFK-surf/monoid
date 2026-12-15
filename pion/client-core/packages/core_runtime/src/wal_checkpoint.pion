@@ -14,17 +14,14 @@ import "effect"
 /// person switching straight back costs nothing.
 let WAL_HIDE_DELAY_MS : Int = 200
 
-/// Whether `sess`'s account database may be checkpointed now: one signed in, on its file, written here, with no
-/// transaction open (a deferred commit pending among them).
+/// Only the current account of a running session may schedule or run a checkpoint.
 fn wal_may_checkpoint(sess : RuntimeSession) -> Bool {
-  let db = sess.core.db
-  !sess.stopped && sess.core.db_account_sub.is_some() && !db.temporary && !db.is_closed() && !db.is_read_only() &&
-  db.confirmed_autocommit()
+  !sess.stopped && sess.core.db_account_sub.is_some()
 }
 
-/// Whether `sess`'s account database owes its log a checkpoint (anything written since the last one).
+/// Whether `sess`'s account database owes its log a checkpoint now.
 fn wal_owed(sess : RuntimeSession) -> Bool {
-  sess.core.db.wal_dirty_writes() > 0L && !sess.core.maint_web()
+  sess.core.wal_checkpoint_hidden_ready(sess.sh.rt.now(), sess.core.maint_web())
 }
 
 /// The checkpoint waiting for the app to stay hidden let go of (shown again, hidden anew, the session stopping).
@@ -39,11 +36,11 @@ fn wal_hidden_let_go(sess : RuntimeSession) -> Unit {
   }
 }
 
-/// `client.focus` told: shown, any checkpoint waiting let go of; hidden with something written since the last one, one
+/// `client.focus` told: shown, any checkpoint waiting let go of; hidden with enough writes after the cooldown, one
 /// checkpoint after `WAL_HIDE_DELAY_MS` if the app is still hidden, under the same account.
 fn wal_focus_moved(sess : RuntimeSession, shown : Bool) -> Unit {
   wal_hidden_let_go(sess)
-  if shown || !wal_owed(sess) || !wal_may_checkpoint(sess) {
+  if shown || !wal_may_checkpoint(sess) || !wal_owed(sess) {
     return
   }
   let gen = sess.wal_ckpt_gen
@@ -56,8 +53,8 @@ fn wal_focus_moved(sess : RuntimeSession, shown : Bool) -> Unit {
         return
       }
       sess.wal_ckpt_fiber = None
-      if sess.core.account_epoch == epoch && !sess.core.attend_shown() && wal_owed(sess) && wal_may_checkpoint(sess) {
-        let _ = sess.core.wal_checkpoint_hidden_now(sess.sh.rt.now(), sess.core.maint_web())
+      if sess.core.account_epoch == epoch && !sess.core.attend_shown() && wal_may_checkpoint(sess) {
+        let _ = sess.core.wal_checkpoint_hidden_now(sess.sh.rt.now(), sess.core.maint_web(), clock_ms=Some(fn() -> Int64 { pion_core_mono_us() / 1000L }))
       }
       done(effect::Exit::Succeeded(()))
     })
