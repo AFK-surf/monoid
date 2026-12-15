@@ -765,6 +765,23 @@ jobs:
       - run: echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github
+            scripts
+            client
+            libs
+            vendor
+            pion/station
+            pion/station-main
+            pion/station-host
+            pion/cli
+            pion/base
+            pion/rules
+            pion/sched
+            pion/plugin_registry
+            pion/plugin_sdk
+            pion/tools
       - uses: ./.github/actions/node
       - uses: ./.github/actions/setup-native-linux
         with: { parts: "${{ env.PARTS }}" }
@@ -1607,6 +1624,10 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github/actions/node
+            scripts
       - uses: ./.github/actions/node
       - name: Copy what the store lacks from the release
         env:
@@ -2022,6 +2043,31 @@ jobs:
       - if: runner.os == 'Linux' && runner.environment != 'self-hosted'
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &check-station-paths |
+            .github
+            scripts
+            shared
+            station
+            libs
+            vendor
+            bin
+            cloud
+            client
+            test
+            pion/app/native
+            pion/app/scripts
+            pion/station
+            pion/station-main
+            pion/station-host
+            pion/station-test-harness
+            pion/cli
+            pion/base
+            pion/rules
+            pion/sched
+            pion/plugin_registry
+            pion/plugin_sdk
+            pion/tools
       - uses: ./.github/actions/setup
         with: { pnpm-cache-scope: station }
       - uses: ./.github/actions/natives
@@ -2049,6 +2095,8 @@ jobs:
       - if: runner.os == 'Linux' && runner.environment != 'self-hosted'
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *check-station-paths
       - run: bash scripts/git-history.sh main
         env:
           PLAN_RANGE: ${{ needs.plan.outputs.range }}
@@ -2209,7 +2257,23 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github
+            scripts
+            shared
+            client
+            web
+            pion/ui
+            pion/app
+            pion/client-core
+            pion/station/packages/sqlite_ffi
+            pion/plugin_registry/packages/plugin_registry
+            pion/plugin_sdk/packages/plugin_proto
+            pion/base
+            pion/rules
       - uses: ./.github/actions/setup
+        with: { pnpm-save: 'false' }
       - id: pin
         run: |
           sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
@@ -2286,6 +2350,31 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github
+            scripts
+            e2e
+            station
+            cloud
+            shared
+            client
+            vendor
+            libs
+            bin
+            pion/app/scripts
+            pion/app/native
+            pion/ui
+            pion/client-core
+            pion/station
+            pion/station-main
+            pion/base
+            pion/rules
+            pion/sched
+            pion/cli
+            pion/plugin_registry
+            pion/plugin_sdk
+            pion/tools
       - run: bash scripts/git-history.sh
       - uses: ./.github/actions/setup
       # (chk's logwait, which scripts/e2e-local.sh waits with)
@@ -2847,7 +2936,16 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &cloud-api-paths |
+            .github
+            scripts
+            cloud
+            client
+            shared
+            pion/rules/js
       - uses: ./.github/actions/setup
+        with: { pnpm-save: 'false' }
       - name: Deploy api
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -3111,8 +3209,20 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &cloud-static-paths |
+            .github
+            scripts
+            cloud
+            web
+            website
+            docs
+            client
+            shared
+            pion/rules/js
       - run: bash scripts/git-history.sh main # __BUILD__/build.json count and website/build.mjs origin/main release notes without full blob history
       - uses: ./.github/actions/setup
+        with: { pnpm-save: 'false' }
       # (the browser's iroh and the app's page: the web app's alone; admin, preview, site-beta and status build without)
       - if: needs.plan.outputs.web_beta == 'true' || needs.plan.outputs.release_smoke == 'true'
         uses: ./.github/actions/natives
@@ -3158,7 +3268,10 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *cloud-api-paths
       - uses: ./.github/actions/setup
+        with: { pnpm-save: 'false' }
       - name: Deploy api to monoid
         env:
           STILLFAIL_CLOUD: monoid
@@ -3200,10 +3313,13 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - if: steps.parts.outputs.parts != ''
         uses: actions/checkout@v7
+        with:
+          sparse-checkout: *cloud-static-paths
       - if: steps.parts.outputs.parts != ''
         run: bash scripts/git-history.sh main
       - if: steps.parts.outputs.parts != ''
         uses: ./.github/actions/setup
+        with: { pnpm-save: 'false' }
       - if: steps.parts.outputs.parts != '' && needs.plan.outputs.web_beta == 'true'
         uses: ./.github/actions/natives
         with: { targets: wasm32, manifests: "${{ needs.plan.outputs.branch_manifests }}" }
@@ -3332,6 +3448,11 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github/actions/node
+            scripts
+            shared
       - uses: ./.github/actions/node
       - uses: actions/download-artifact@v8
         with: { name: 'tui-meta-linux-${{ github.sha }}', path: '${{ runner.temp }}/tui-meta/linux' }
@@ -4697,6 +4818,11 @@ jobs:
     steps: &put-steps
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &put-paths |
+            .github/actions/node
+            scripts
+            docs
       - run: bash scripts/git-history.sh # the changelog's entries are numbered by the commits up to them
       # (Node alone: release-put.sh and changelog-put.sh go through Cloudflare's API with CLOUDFLARE_API_TOKEN, no packages)
       - uses: ./.github/actions/node
@@ -4804,6 +4930,8 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *put-paths
       - run: bash scripts/git-history.sh # each entry's version is the commits up to it
       # (Node alone: changelog-put.sh puts through Cloudflare's API with CLOUDFLARE_API_TOKEN, no packages)
       - uses: ./.github/actions/node

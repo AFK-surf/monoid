@@ -2324,7 +2324,15 @@ test("pion-station checks out the pipeline merge tree while pion-station-main st
       assert.equal(step, "- uses: actions/checkout@v7", `${name}:${i + 1} must use actions/checkout@v7`);
       count++;
       if (name === "pion-station.yml") {
-        assert.notEqual(lines[i + 1]?.trim(), "with:", "use the default checkout of github.sha");
+        if (lines[i + 1]?.trim() === "with:") {
+          const withIndent = lines[i + 1]!.search(/\S/);
+          for (let j = i + 2; j < lines.length; j++) {
+            const l = lines[j]!;
+            if (!l.trim()) continue;
+            if (l.search(/\S/) <= withIndent) break;
+            assert.ok(!/^\s+ref:/.test(l), `${name}:${j + 1} must use the default checkout of github.sha (no ref:)`);
+          }
+        }
         continue;
       }
       assert.equal(lines[i + 1]?.trim(), "with:", `${name}:${i + 1} actions/checkout@v7 must declare with:`);

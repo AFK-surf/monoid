@@ -72,8 +72,8 @@ runs:
         case "$matched" in
           "apt-${{ inputs.name }}-$APT_SPEC-"*)
             if ls "$d"/*.deb > /dev/null 2>&1 &&
-              sudo dpkg --install --force-depends --skip-same-version "$d"/*.deb &&
-              sudo dpkg --configure --pending && complete; then
+              sudo dpkg --force-unsafe-io --install --force-depends --skip-same-version "$d"/*.deb &&
+              sudo dpkg --force-unsafe-io --configure --pending && complete; then
               echo "apt: installed the .debs kept for $APT_SPEC"
               echo "APT_KEY=$matched" >> "$GITHUB_ENV"
               exit 0
@@ -172,7 +172,7 @@ runs:
         }
         # shellcheck disable=SC2086 # the packages are words, split on purpose
         if { [ "$mirror_ok" = 1 ] || [ "$have_debs" != 1 ]; } && fetch &&
-          sudo apt-get install --no-download -f -y -q --no-install-recommends -o Dir::Cache::Archives="$d" $want; then
+          sudo apt-get install --no-download -f -y -q --no-install-recommends -o Dpkg::Options::=--force-unsafe-io -o Dir::Cache::Archives="$d" $want; then
           sudo apt-get autoclean -q -o Dir::Cache::Archives="$d"
           # Only what is installed now, at that version, is kept: a .deb of a cache from before that this run did not
           # install (an upgrade of the image's own packages) would be unpacked by every run that installs the cache.
@@ -187,8 +187,8 @@ runs:
         else
           echo "::warning::apt: Ubuntu's mirrors did not answer in time; the .debs kept in the cache are installed as they are"
           ls "$d"/*.deb > /dev/null
-          sudo dpkg --install --force-depends --skip-same-version "$d"/*.deb
-          sudo dpkg --configure --pending
+          sudo dpkg --force-unsafe-io --install --force-depends --skip-same-version "$d"/*.deb
+          sudo dpkg --force-unsafe-io --configure --pending
           complete
           echo "APT_KEY=$matched" >> "$GITHUB_ENV"
         fi
