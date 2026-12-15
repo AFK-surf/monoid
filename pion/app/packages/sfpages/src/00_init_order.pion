@@ -4488,12 +4488,7 @@ fn agent_card_notes() -> ui::Style {
 
 /// What is wrong, a note on its tone's ground (agent_note_node's): round as the figures' tiles (agent_card_tile).
 fn agent_card_note() -> ui::Style {
-  css_kept("row w=Full px=S2_5 py=S2 gap=S1_5 radius=Lg align=AStart")
-}
-
-/// A note's icon's or chevron's box: as tall as its words' first line (its height set where it is made).
-fn agent_card_note_mark() -> ui::Style {
-  css_kept("row align=ACenter")
+  css_kept("row w=Full px=S2_5 py=S2 gap=S1_5 radius=Lg align=AFirstLine")
 }
 
 /// A note's words' column: the room its icon and chevron leave.

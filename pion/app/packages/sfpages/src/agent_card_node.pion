@@ -516,14 +516,6 @@ pub fn agent_note_node(p : view::View, one : () -> Option[codec::Json], press : 
   }
   let words = fn() { settings::text(one(), "text") }
   let label = fn() { if afresh { words() + " " + sf::t("web-main.chat.afresh") } else { words() } }
-  let first_line = fn(v : view::View, made : (view::View) -> Unit) {
-    v.box(fn(m) {
-      sf::style_node(m, fn() { agent_card_note_mark() }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
-      m.height(.By(fn() { Some(sf::node_sp(m, ui::tree_theme().text_size(.Meta).1)) }), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
-      made(m)
-    }, loc="src/sfpages/agent_card_node.pion@stillfail")
-    |> ignore
-  }
   let face = fn(n : view::View) {
     sf::style_node(n, fn() { agent_card_note() }, loc="src/sfpages/agent_card_node.pion@stillfail")
     n.ground(.By(fn() {
@@ -535,9 +527,7 @@ pub fn agent_note_node(p : view::View, one : () -> Option[codec::Json], press : 
       }
     }), loc="src/sfpages/agent_card_node.pion@stillfail")
     |> ignore
-    first_line(n, fn(m) {
-      sf::icon_node(m, "", agent_card_note_icon, .By(ink), name_now=fn() { if settings::text(one(), "kind") == "compaction" { "refresh" } else { "info" } }, loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
-    })
+    sf::icon_node(n, "", agent_card_note_icon, .By(ink), name_now=fn() { if settings::text(one(), "kind") == "compaction" { "refresh" } else { "info" } }, loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
     n.box(fn(c) {
       sf::style_node(c, fn() { agent_card_note_words() }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
       sf::words_node(c, words, fn() { agent_card_note_said }, loc="src/sfpages/agent_card_node.pion@stillfail").ink(.By(ink), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
@@ -552,7 +542,7 @@ pub fn agent_note_node(p : view::View, one : () -> Option[codec::Json], press : 
     sf::action_box_node(p, label, fn(_) { f() }, fn(n) {
       sf::hover_ground_node(n)
       face(n)
-      first_line(n, fn(m) { sf::icon_node(m, "chevron-right", agent_card_note_chevron, .By(ink), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore })
+      sf::icon_node(n, "chevron-right", agent_card_note_chevron, .By(ink), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/agent_card_node.pion@stillfail")
     |> ignore
     Option::None => p.box(fn(n) { face(n) }, loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore

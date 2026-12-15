@@ -485,3 +485,22 @@ test "comma quote tile: a pointer anywhere on it is on it (its words, what is sa
   set_comma_look(false)
   if off { panic("on it with the pointer off it") }
 }
+
+///|
+test "quoted media width leaves equal room on both sides" {
+  let saved = comma_look_now()
+  let mut pic : Option[view::View] = None
+  let (t, card) = comma_tile_tester(fn(page, tips) {
+    quote_card_node(page, tips, fn() { "Gemini 4 Neon · high" }, fn() { "pion-tooling-after-1440-zh-section.png" }, fn() { "agent" }, fn() { "" }, fn() { false }, fn() {}, pictured=fn() { true }, picture_width=fn() { Some(200.0) }, picture=fn(b) {
+      comma_tile_picture(b)
+      pic = collections::arr_get(b.kids(), b.kids().length() - 1)
+      collections::opt_unwrap(pic).width(.Is(Some(200.0))) |> ignore
+    })
+  })
+  let c = comma_drawn_of(card)
+  let p = comma_drawn_of(collections::opt_unwrap(pic))
+  let faults = t.audit()
+  set_comma_look(saved)
+  if (c.2 - p.2 - 12.0).abs() >= 0.5 || (p.0 - c.0 - 6.0).abs() >= 0.5 { panic("asymmetric quoted picture") }
+  if faults != [] { panic(faults.join("\n")) }
+}

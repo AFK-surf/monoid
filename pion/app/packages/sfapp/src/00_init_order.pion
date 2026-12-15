@@ -1441,7 +1441,7 @@ let init_app : Unit = {
     if sf::layout(w) is sf::Layout::Small {
       open_chat_jobs(src, r)
     } else {
-      sfdesk::open_jobs_pop()
+      sfdesk::side_tab_open(src, r, "jobs")
     }
   }
   // the library's run begun by the app's own reset where one was said by hand since a Tester last began (new_run): that
