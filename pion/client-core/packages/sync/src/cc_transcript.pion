@@ -70,6 +70,9 @@ pub struct TranscriptState {
   pub mut timeline_reads : Int
   pub mut activity_scans : Int
   spans : Map[String, TranscriptSpanCache]
+  ends : Map[String, TranscriptEndsCache]
+  mut ends_clock : Int64
+  pub mut ends_reads : Int
   mut span_clock : Int64
   pub mut span_reads : Int
   probing : Map[String, TranscriptUnbrokenCache]
@@ -137,6 +140,9 @@ pub fn TranscriptState::new() -> TranscriptState {
     timeline_reads: 0,
     activity_scans: 0,
     spans: Map::new(),
+    ends: Map::new(),
+    ends_clock: 0L,
+    ends_reads: 0,
     span_clock: 0L,
     span_reads: 0,
     probing: Map::new(),
@@ -196,6 +202,7 @@ pub fn TranscriptState::clear(self : TranscriptState) -> Unit {
   self.histories.clear()
   self.timelines.clear()
   self.spans.clear()
+  self.ends.clear()
   self.probing.clear()
   self.unbroken.clear()
   self.views.clear()
@@ -235,6 +242,7 @@ pub fn TranscriptState::drop_stations(self : TranscriptState, stations : Array[S
   for k in self.histories.keys() { if of(k) { self.histories.remove(k) } }
   for k in self.timelines.keys() { if of(k) { self.timelines.remove(k) } }
   for k in self.spans.keys() { if of(k) { self.spans.remove(k) } }
+  for k in self.ends.keys() { if of(k) { self.ends.remove(k) } }
   for k in self.probing.keys() { if of(k) { self.probing.remove(k) } }
   for k in self.unbroken.keys() { if of(k) { self.unbroken.remove(k) } }
   for k in self.views.keys() { if of(k) { self.views.remove(k) } }
@@ -315,6 +323,8 @@ pub fn ClientCore::transcript_session_removed(self : ClientCore, st : String, ke
   self.transcripts.timelines.remove(k)
   self.transcripts.probing.remove(k)
   self.transcripts.spans.remove(k)
+  self.transcripts.ends.remove(k)
+  self.transcripts.unbroken.remove(k)
   self.transcripts.views.remove(k)
   self.transcripts.heads.remove(k)
   self.transcripts.skipped.remove(k)
@@ -468,7 +478,7 @@ pub fn ClientCore::transcript_next(self : ClientCore, st : String, key : String)
 /// `channels.ts` `#window` of what is held of a transcript's latest page, and how far it goes (`head`); none where
 /// nothing is held. Its numbers read from its latest page on alone (`log_numbers_between`), never all it holds.
 fn ClientCore::transcript_latest_window(self : ClientCore, st : String, key : String) -> Option[(Array[Int], Int)] {
-  let (lo, hi) = match store::transcript_ends(self.db, st, key) {
+  let (lo, hi) = match self.transcript_ends_cached(st, key) {
     Some(ends) => ends
     None => return None
   }
@@ -579,7 +589,7 @@ fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, r
   let fence = self.tr_fence(st)
   let nothing = match known_nothing {
     Some(empty) => empty
-    None => store::transcript_ends(self.db, st, key).is_none()
+    None => self.transcript_ends_cached(st, key).is_none()
   }
   let sent = self.station_get_k(st, transcript_path(key, read), "transcript", fn(got : StationGot) -> Unit {
     if !self.tr_stands(st, fence) {
@@ -753,7 +763,7 @@ fn ClientCore::transcript_known(self : ClientCore, st : String, key : String, en
   self.transcripts.misses.remove(tkey)
   let goes = match end {
     Some(e) => {
-      let top = match store::transcript_ends(self.db, st, key) { Some((_, max)) => max + 1; None => 0 }
+      let top = match self.transcript_ends_cached(st, key) { Some((_, max)) => max + 1; None => 0 }
       Some(if e > top { e } else { top })
     }
     None => None
@@ -869,7 +879,7 @@ pub fn ClientCore::transcript_live_told(self : ClientCore, st : String, data : b
       // (written anew from `start` while nothing showed it: what is held past it goes, and is read as it is shown)
       self.transcript_skip(st, key, start, told)
     } else {
-      let top = match store::transcript_ends(self.db, st, key) { Some((_, max)) => max + 1; None => 0 }
+      let top = match self.transcript_ends_cached(st, key) { Some((_, max)) => max + 1; None => 0 }
       let items : Array[(Int, base_codec::Json)] = []
       for i in 0..<entries.length() {
         items.push((start + i, entries[i]))
@@ -896,7 +906,7 @@ pub fn ClientCore::transcript_live_told(self : ClientCore, st : String, data : b
   } else if kind == "step" {
     match base_codec::json_get(data, "event") {
       Some(event) => {
-        let held = match store::transcript_ends(self.db, st, key) { Some((_, max)) => max + 1; None => 0 }
+        let held = match self.transcript_ends_cached(st, key) { Some((_, max)) => max + 1; None => 0 }
         let told = view.told.unwrap_or(0)
         present::apply_step(view, event, now, if held > told { held } else { told })
         let let_go = self.transcript_let_go(st, key)
@@ -969,6 +979,7 @@ fn ClientCore::transcript_put_db_plain(self : ClientCore, st : String, key : Str
       self.transcript_timeline_committed(st, key, before_tr, after_tr, items, cut_after)
       self.transcript_span_committed(st, key, before_tr, after_tr, fresh, cut_after)
       self.transcript_unbroken_committed(st, key, before_tr, after_tr, fresh, cut_after)
+      self.transcript_ends_committed(st, key, before_tr, after_tr, fresh, cut_after)
       if said[0] {
         self.transcripts.slack_touched.set(tk(st, key), (st, key))
         self.transcripts.drop_slack_said_cache(tk(st, key))
@@ -979,6 +990,7 @@ fn ClientCore::transcript_put_db_plain(self : ClientCore, st : String, key : Str
       self.log_indices.drop(cached)
       self.transcripts.timelines.remove(tk(st, key))
       self.transcripts.spans.remove(tk(st, key))
+      self.transcripts.ends.remove(tk(st, key))
       self.transcripts.unbroken.remove(tk(st, key))
       self.transcripts.probing.remove(tk(st, key))
       self.transcripts.drop_slack_said_cache(tk(st, key))
@@ -1237,7 +1249,7 @@ fn ClientCore::transcript_older_step(self : ClientCore, st : String, key : Strin
     None => {
       // If `firsts` was cleared on unsubscribe/resubscribe or `history.older` raced ahead of
       // `live_timeline_of`, initialize from the same contiguous tail start so `more` stays consistent.
-      match store::transcript_ends(self.db, st, key) {
+      match self.transcript_ends_cached(st, key) {
         None => {
           done(Ok(false))
           return

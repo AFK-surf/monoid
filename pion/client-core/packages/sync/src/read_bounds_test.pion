@@ -94,11 +94,16 @@ test "read bounds: a step event reads as many of SQLite's steps of a transcript 
   ts_fill(core, "long", 10000)
   // (once first: what a core reads once a run, whatever it reads after, is not of either)
   let _ = ts_step_event(core, s, "short")
+  core.transcripts.ends.clear()
   let (short_steps, short_calls) = ts_step_event(core, s, "short")
   let (long_steps, long_calls) = ts_step_event(core, s, "long")
   ts_must(short_calls >= 1, "a step event reads the transcript's highest number")
   ts_must(short_calls == long_calls, "statements " + short_calls.to_string() + " vs " + long_calls.to_string())
   ts_must(short_steps == long_steps, "steps " + short_steps.to_string() + " at 1,000 items vs " + long_steps.to_string() + " at 10,000")
+  for key in ["short", "long"] {
+    let (steps, calls) = ts_step_event(core, s, key)
+    ts_must(calls == 0 && steps == 0L, "warm step must run no SQL for " + key)
+  }
   // (what a count of it costs, as it was read before: it grows with the transcript, the ends do not)
   let _ = ts_steps(s)
   let _ = store::transcript_span(core.db, TS_ST, "short")

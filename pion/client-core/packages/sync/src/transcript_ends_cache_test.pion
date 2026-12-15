@@ -1,0 +1,143 @@
+// Real SQLite counts the endpoint queries separately from transcript writes and window reads.
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn ends_stream(core : ClientCore) -> Unit {
+  core.transcripts.chat_reads.set("chat", [(TUB_ST, "k")])
+  for i in 0..<20 {
+    for j in 0..<10 {
+      let event = base_codec::json_obj([
+        ("kind", base_codec::json_str("start")),
+        ("step", base_codec::json_str("tool")),
+        ("id", base_codec::json_str("s")),
+        ("input", base_codec::json_str((i * 10 + j).to_string())),
+      ])
+      core.transcript_live_told(TUB_ST, base_codec::json_obj([
+        ("type", base_codec::json_str("step")), ("key", base_codec::json_str("k")), ("event", event),
+      ]))
+    }
+    core.transcript_live_told(TUB_ST, base_codec::json_obj([
+      ("type", base_codec::json_str("timeline")), ("key", base_codec::json_str("k")),
+      ("start", base_codec::json_int(i)), ("entries", base_codec::json_arr([base_codec::json_int(i)])),
+    ]))
+  }
+}
+
+test "live transcript: 200 steps and 20 timeline appends need one cold endpoint query" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = tub_open(rt, s, "ends-stream", [])
+  let start = s.ran.length()
+  ends_stream(core)
+  let view = core.transcript_view_or_new(TUB_ST, "k")
+  let rows = store::transcript_numbers(core.db, TUB_ST, "k")
+  tr_must(rows.length() == 20 && view.told == Some(rows.length()), "timeline length")
+  tr_must(view.steps.length() == 1 && present::hw_s(view.steps[0], "input") == "199", "last step")
+  match core.transcript_latest_window(TUB_ST, "k") {
+    None => panic("missing latest window")
+    Some((window, head)) => {
+      tr_must(window.length() == rows.length() && head == rows[19], "latest window")
+      for i in 0..<rows.length() {
+        tr_must(window[i] == rows[i] && rows[i] == i, "window index")
+      }
+    }
+  }
+  let mut queries = 0
+  for i in start..<s.ran.length() {
+    if s.ran[i].contains("SELECT (SELECT i FROM transcript") { queries += 1 }
+  }
+  tr_must(queries == 1 && core.transcripts.ends_reads == 1, "one cold read")
+  core.stop()
+}
+
+test "transcript ends follow appends, overwrites, cuts, skipped entries and external writes" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = tub_open(rt, s, "ends-writes", [])
+  let st = TUB_ST
+  let t = core.transcripts
+  let k = tk(st, "k")
+  let item = base_codec::json_int(1)
+  tr_must(core.transcript_ends_cached(st, "k").is_none(), "empty")
+  core.transcript_put_db(st, "k", [(4, item), (1, item)], None)
+  core.transcript_put_db(st, "other", [(8, item)], None)
+  tr_must(core.transcript_ends_cached(st, "k") == Some((1, 4)) && t.ends_reads == 1, "other session")
+  core.transcript_put_db(st, "k", [(4, base_codec::json_int(2))], None)
+  tr_must(core.transcript_ends_cached(st, "k") == Some((1, 4)) && t.ends_reads == 1, "overwrite")
+  core.transcript_put_db(st, "k", [], Some(2))
+  tr_must(t.ends.get(k).is_none(), "cut invalidates")
+  tr_must(core.transcript_ends_cached(st, "k") == Some((1, 1)) && t.ends_reads == 2, "cut")
+  let _ = store::transcript_put(core.db, st, "k", [(5, item)], None)
+  tr_must(core.transcript_ends_cached(st, "k") == Some((1, 5)) && t.ends_reads == 3, "external write")
+  core.transcript_skip(st, "k", 5, 7)
+  tr_must(core.transcript_ends_cached(st, "k") == Some((1, 1)) && t.ends_reads == 4, "skip")
+  let _ = core.transcript_unbroken_low_step(st, "k")
+  core.transcript_session_removed(st, "k")
+  tr_must(t.ends.get(k).is_none() && t.unbroken.get(k).is_none(), "session removed")
+  let _ = core.transcript_ends_cached(st, "k")
+  let _ = core.transcript_ends_cached("other", "k")
+  t.drop_stations([st])
+  tr_must(t.ends.get(k).is_none() && t.ends.length() == 1, "station removed")
+  t.clear()
+  tr_must(t.ends.length() == 0, "account cleared")
+  core.stop()
+}
+
+test "transcript ends retry failed reads and ignore read-only writes" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = tub_open(rt, s, "ends-errors", [])
+  tub_seed_rows(core.db, TUB_ST, "k", 2, 1, -1)
+  s.refuse.set("sql.all", "refused")
+  match core.transcript_ends_try_cached(TUB_ST, "k") {
+    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Ok(_) => panic("expected failed read")
+  }
+  tr_must(core.transcripts.ends.length() == 0, "no empty cache entry")
+  s.refuse.remove("sql.all")
+  tr_must(core.transcript_ends_cached(TUB_ST, "k") == Some((2, 2)), "retry")
+  let gen = core.station_searches.transcript_table_gen.gen
+  core.db.set_read_only(true)
+  core.transcript_ends_committed(TUB_ST, "k", gen, gen, [9], None)
+  tr_must(core.transcript_ends_cached(TUB_ST, "k") == Some((2, 2)) && core.transcripts.ends_reads == 2, "read only")
+  core.db.set_read_only(false)
+  core.stop()
+}
+
+test "transcript ends reuse spans, resolved and pending probes without SQL" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = tub_open(rt, s, "ends-derive", [])
+  tub_seed_rows(core.db, TUB_ST, "k", 0, 513, -1)
+  let t = core.transcripts
+  let _ = core.transcript_span_cached(TUB_ST, "k")
+  for stage in 0..<3 {
+    t.ends.clear()
+    let before = s.ran.length()
+    tr_must(core.transcript_ends_cached(TUB_ST, "k") == Some((0, 512)), "derived ends")
+    tr_must(s.ran.length() == before && t.ends_reads == 0, "no SQL")
+    t.spans.clear()
+    if stage < 2 {
+      let _ = core.transcript_unbroken_low_step(TUB_ST, "k")
+      tr_must(t.probing.get(tk(TUB_ST, "k")).is_some() == (stage == 0), "probe progress")
+    }
+  }
+  core.stop()
+}
+
+test "transcript ends evict the least recently used session at 256 entries" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = tub_open(rt, s, "ends-lru", [])
+  for i in 0..<256 { let _ = core.transcript_ends_cached(TUB_ST, i.to_string()) }
+  let _ = core.transcript_ends_cached(TUB_ST, "0")
+  let _ = core.transcript_ends_cached(TUB_ST, "256")
+  let cache = core.transcripts.ends
+  tr_must(cache.length() == 256 && core.transcripts.ends_reads == 257, "bounded")
+  tr_must(cache.get(tk(TUB_ST, "0")).is_some() && cache.get(tk(TUB_ST, "1")).is_none(), "LRU")
+  core.stop()
+}
