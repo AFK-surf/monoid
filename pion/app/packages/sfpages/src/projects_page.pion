@@ -756,7 +756,7 @@ pub fn project_detail_page_node(v : view::View, src : sfbase::Source, core : set
             btns.row(.Is(true), loc="src/sfpages/projects_page.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/projects_page.pion@stillfail").gap(.Is(proj_s2), loc="src/sfpages/projects_page.pion@stillfail").wraps(.Is(Some(proj_s2)), loc="src/sfpages/projects_page.pion@stillfail") |> ignore
             sf::button_node(btns, fn() { sf::t("web-pages.projects.draft_reload") }, reload_from_server, tone=sf::Tone::Plain, disabled=fn() { !detail().complete || saving.get() }, loc="src/sfpages/projects_page.pion@stillfail")
             |> ignore
-            sf::button_node(btns, fn() { sf::t("web-pages.projects.draft_overwrite") }, fn() { save_info(true) }, tone=sf::Tone::Primary, disabled=fn() { !detail().editable || !writable() || saving.get() || managing.get() }, loc="src/sfpages/projects_page.pion@stillfail")
+            sf::button_node(btns, fn() { sf::t("web-pages.projects.draft_overwrite") }, fn() { save_info(true) }, tone=sf::Tone::Primary, busy=fn() { saving.get() }, disabled=fn() { !detail().editable || !writable() || managing.get() }, loc="src/sfpages/projects_page.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/projects_page.pion@stillfail")
           |> ignore

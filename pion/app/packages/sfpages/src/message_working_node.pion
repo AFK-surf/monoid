@@ -389,23 +389,32 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
 /// pointer, its words in its tip; pressed, its turn asked to stop (session.stop). Read out a button.
 fn working_stop_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, a : () -> sfbase::Agent) -> Unit {
   let label = fn() { sf::t("web-main.activity.stop", args=[("who", a().who)]) }
+  // (a ring in its icon's place from the press till its station answers)
+  let stopping : signals::Signal[Bool] = signals::signal(false)
   sf::action_box_node(v, label, fn(_) {
-    guard !here_moving_refused(here) else { return }
-    sfbase::act(src, sf::t("web-pages.chat.stop"), "", "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("key", codec::Json::String(signals::untracked(a).key))])), done=sf::t("web-pages.chat.stopAsked"))
+    guard !here_moving_refused(here) && !stopping.untracked() else { return }
+    stopping.set(true)
+    sfbase::act(src, sf::t("web-pages.chat.stop"), "", "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("key", codec::Json::String(signals::untracked(a).key))])), done=sf::t("web-pages.chat.stopAsked"), ok=fn(_) { stopping.set(false) }, failed=fn() { stopping.set(false) })
   }, fn(b) {
     let hot = fn() { sf::lit_node(b) }
     sf::style_node(b, fn() { if hot() { activity_stop_hot() } else { activity_stop() } }, loc="src/sfpages/message_working_node.pion@stillfail")
-    sf::icon_node(b, "stop", stop_icon, .By(fn() {
-      let p = sf::theme().p
-      if hot() {
-        p.text
+    b.pick(fn() { stopping.get() }, fn(at, on) {
+      if on {
+        sf::spinner_node(at, size=stop_icon, loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
       } else {
-        p.muted
+        sf::icon_node(at, "stop", stop_icon, .By(fn() {
+          let p = sf::theme().p
+          if hot() {
+            p.text
+          } else {
+            p.muted
+          }
+        }), loc="src/sfpages/message_working_node.pion@stillfail")
+        |> ignore
       }
-    }), loc="src/sfpages/message_working_node.pion@stillfail")
-    |> ignore
+    }, loc="src/sfpages/message_working_node.pion@stillfail")
     sf::tip_node(here.tips, b, label) |> ignore
-  }, loc="src/sfpages/message_working_node.pion@stillfail")
+  }, disabled=fn() { stopping.get() }, loc="src/sfpages/message_working_node.pion@stillfail")
   |> ignore
 }
 

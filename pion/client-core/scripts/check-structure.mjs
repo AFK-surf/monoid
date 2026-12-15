@@ -44,14 +44,14 @@
 //    `DISPATCHERS` and every function they hand the name to, and the names a function handed what is after a prefix
 //    takes, `NAME_READ_OTHERWISE`'s `rest`) is classed once in `scripts/write-classes.json` by how it is
 //    shown: `put` (shown at once over its station's overview or agents' memory, `cc_puts.pion`), `watermark` (a read
-//    mark shown at once), `outbox` (a message kept and sent behind), `overlay` (a chat's row, or a workspace's name,
-//    changed at once over what was said), `carried` (a record kept here and carried to the stations, or the operation
-//    that carries one), `server` (shown only as its station or the cloud answers,
-//    each under the reason why), `todo` (could be shown at once and is not yet: at most `TODO_MOST`, which only falls),
+//    mark shown at once), `outbox` (a message kept and sent behind), `overlay` (a chat's row, a workspace's name, or a
+//    station's software under way, `BEGUN_OPS`, changed at once over what was said), `carried` (a record kept here and
+//    carried to the stations, or the operation that carries one), `server` (shown only as its station or the cloud
+//    answers, each under the reason why), `todo` (could be shown at once and is not yet: at most `TODO_MOST`, which only falls),
 //    `read` (asks, changes nothing), `local` (this device's alone) or `stream` (live input to an open view). An
 //    operation in none, in two, or named nowhere fails, as does a `server` reason left empty and a `put` that
-//    `cc_put_specs.pion`'s `PUT_OPS` does not name (or the other way): a write is never left waiting on its station
-//    without having been decided so.
+//    `cc_put_specs.pion`'s `PUT_OPS` does not name (or the other way), or a `BEGUN_OPS` no `overlay`: a write is never
+//    left waiting on its station without having been decided so.
 //    Each place a function handed the name says it is read: a `match` of it, an `==` or `!=`, a `let` of it as it is
 //    (read as that one too), a call handing it on, a request's pattern binding it, a refusal's `message`; another
 //    form fails unless `NAME_READ_OTHERWISE` lists that form for that function (`OTHERWISE_FORMS`) and says why no
@@ -113,6 +113,18 @@
 //
 // 17. SQLite must serve the two outline reads from entry_person alone. Node's SQLite can cover
 //     JSON expressions even on runners whose system SQLite predates that optimization.
+//
+// 18. A control the app ships (`sf::button_node`, `sf::action_box_node`, `sf::icon_button_node`, `sf::text_action_node`
+//    in a production source of a package `stillfail` depends on) shows a write of its own on its way: a press never
+//    answered by nothing. One whose `disabled=` names its write on its way (a name with a word of `R18_INFLIGHT`'s,
+//    `busy`, `saving`, `row_busy`, or `is_doing(`) and one whose call names a `server` write of `write-classes.json` (a
+//    station's or the cloud's alone, never shown at once; one named in a comment is none) each say it: `busy=` (a
+//    button's ring; one always false is none), a ring or a doing mark in it, or on the lines just before it under a
+//    condition naming a write on its way (`spinner_node`, `doing_mark_node`, `progress_node`), or its words while it is
+//    (`if saving() { sf::t(…) }`); never a `disabled=` alone, which draws a still control. A control beside the one that
+//    acts (Cancel, Close, Clear, Back: its words' key ends so, `R18_COMPANION`) is kept still while the other turns. The
+//    few whose feedback is elsewhere (the page shown at once, the row it acts on) are each in `R18_ELSEWHERE`, by their
+//    file and words, with where; it only falls (`R18_ELSEWHERE_MOST`), and an entry no control has fails.
 //
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
@@ -205,6 +217,22 @@ const PROTOCOL_SRC = "packages/protocol/src/protocol.pion";
 const NEVER_SERVED = [[/\/messages\/.*\/edit/, "edit-route"], [/\/cards\/.*\/answer/, "card-answer-route"], [/\/events\?after=/, "events-after-param"]];
 // Rule 16: the one source that may say what a chat no one named is called.
 const TITLES_SRC = "packages/views/src/titles_view.pion";
+// Rule 18: the controls, what names a write on its way, the words of a control beside the one that acts, and the
+// controls whose feedback is elsewhere (`<package>/src/<file>#<its words' key>`: where), which only fall.
+const R18_CONTROLS = ["button_node", "action_box_node", "icon_button_node", "text_action_node"];
+const R18_INFLIGHT = /(?<![A-Za-z0-9_])(?:[a-z0-9]+_)*(?:busy|doing|saving|checking|testing|stopping|updating|sending|submitting|removing|deleting|installing|switching|working|retiring|restoring|joining|signing|verifying|connecting|uploading|approving|pending)(?:_[a-z0-9]+)*(?![A-Za-z0-9_])|\bis_doing\s*\(/g;
+const R18_COMPANION = /"[a-zA-Z0-9-]+(?:\.[A-Za-z0-9]+)*\.(?:cancel|close|clear|back|notNow|later|skip|dismiss)"/;
+const R18_ELSEWHERE = {
+  "sfpages/src/projects_page.pion#web-pages.projects.draft_reload": "reads the project again; the overwrite beside it turns while the save is on its way",
+  "sfpages/src/projects_page.pion#web-pages.projects.refs_add": "adds to the draft here alone; the save turns on its own button",
+  "sfpages/src/profiles_batch.pion#web-pages.profiles.manage.more": "opens the batch's menu; the share or delete it asked turns on its own button",
+  "sfpages/src/publish.pion#web-pages.chat.publish.deselectAll": "chooses here alone; publishing turns on its own button",
+  "sfpages/src/station_copies_node.pion#web-pages.stations.copies.s3Edit": "opens the target's form; its delete beside it and the form's save turn",
+  "sfpages/src/news_node.pion#web-main.restartInterrupted.resumeAll": "shown at once: the card leaves as pressed (restart_interrupted_gone), back with why where refused",
+  "sfpages/src/news_node.pion#web-main.restartInterrupted.dismissAll": "shown at once: the card leaves as pressed (restart_interrupted_gone), back with why where refused",
+  "sfpages/src/connect.pion#web-pages.connect.moveDo": "goes back to the connects at once, where the connect is the other station's",
+};
+const R18_ELSEWHERE_MOST = 8;
 const NEW_CHAT_KEY = '"core-views.new_chat"';
 // Rule 16: the sources that read a station row's `named` (what it is called) and put the row in words.
 const NAMED_READERS = ["packages/views/src/titles_view.pion", "packages/views/src/station_row_norm.pion"];
@@ -1184,7 +1212,7 @@ function operationNames(opsText, ...answered) {
 }
 
 /// Rule 7: what `classes` (write-classes.json) gets wrong of `names`, and of `putOps` (`PUT_OPS`).
-function checkWriteClasses(classes, names, putOps, todoMost = TODO_MOST) {
+function checkWriteClasses(classes, names, putOps, todoMost = TODO_MOST, begunOps = new Set()) {
   const errors = [];
   const at = new Map();
   for (const [kind, v] of Object.entries(classes)) {
@@ -1210,6 +1238,8 @@ function checkWriteClasses(classes, names, putOps, todoMost = TODO_MOST) {
   const put = new Set(classes.put ?? []);
   for (const n of putOps) if (!put.has(n)) errors.push(`cc_put_specs.pion: PUT_OPS names \`${n}\`, not a \`put\` in write-classes.json`);
   for (const n of put) if (!putOps.has(n)) errors.push(`write-classes.json: \`${n}\` is a \`put\` PUT_OPS does not name`);
+  const overlay = new Set(classes.overlay ?? []);
+  for (const n of begunOps) if (!overlay.has(n)) errors.push(`cc_put_specs.pion: BEGUN_OPS names \`${n}\`, not an \`overlay\` in write-classes.json (shown under way at once, cc_puts_begun.pion)`);
   return errors;
 }
 
@@ -1374,8 +1404,118 @@ function namedReads(code) {
   return found;
 }
 
-function putOpsOf(text) {
-  const m = /let PUT_OPS : Array\[String\] = \[([^\]]*)\]/.exec(text);
+/// Rule 18: the calls of `sf::<control>(` in `code` (`raw` with its strings and comments blanked, at the same places):
+/// each control, its line, its text and its top-level arguments (`name` where it is `name=…`).
+function controlCalls(raw, code) {
+  const out = [];
+  const re = new RegExp(`\\bsf::(${R18_CONTROLS.join("|")})\\(`, "g");
+  for (const m of code.matchAll(re)) {
+    const open = m.index + m[0].length;
+    let depth = 1;
+    let i = open;
+    const cuts = [open];
+    for (; i < code.length && depth > 0; i++) {
+      const c = code[i];
+      if (c === "(" || c === "[" || c === "{") depth++;
+      else if (c === ")" || c === "]" || c === "}") depth--;
+      else if (c === "," && depth === 1) cuts.push(i + 1);
+    }
+    cuts.push(i);
+    const args = [];
+    for (let k = 0; k + 1 < cuts.length; k++) {
+      const c = code.slice(cuts[k], cuts[k + 1] - 1).trim();
+      if (c === "") continue;
+      const named = /^([a-z_]+)\s*=(?!=)/.exec(c);
+      args.push({ name: named ? named[1] : null, code: c, raw: raw.slice(cuts[k], cuts[k + 1] - 1).trim() });
+    }
+    out.push({ control: m[1], at: m.index, line: code.slice(0, m.index).split("\n").length, code: code.slice(m.index, i), raw: raw.slice(m.index, i), args });
+  }
+  return out;
+}
+
+/// Rule 18: the names saying a write is on its way in `expr`.
+function inflightOf(expr) {
+  return [...new Set([...expr.matchAll(R18_INFLIGHT)].map((m) => m[0].replace(/\s*\($/, "")))];
+}
+
+/// Rule 18: whether call `c` (of `code`) shows its write on its way: `busy=` (one that is not always false), a ring, a
+/// doing mark or a bar in it, or on the three lines before it under a condition naming a write on its way
+/// (`a.show(busy, fn(s) { sf::spinner_node(…) })`), or its words while one of `names` says it is
+/// (`if saving() { sf::t(… }`).
+function r18Shows(c, code, names) {
+  const busy = c.args.find((a) => a.name === "busy");
+  if (busy && !/^busy\s*=\s*fn\s*\(\s*\)\s*(?:->\s*Bool\s*)?\{\s*false\s*\}$/.test(busy.code)) return true;
+  if (/\b(?:spinner_node|doing_mark_node|progress_node)\s*\(/.test(c.code)) return true;
+  const before = code.slice(0, c.at).split("\n").slice(-4).join("\n");
+  for (const m of before.matchAll(/\b([\w.]+)\.(?:show|pick)\(([^\n]*?)\b(?:spinner_node|doing_mark_node|progress_node)\s*\(/g)) {
+    const signals = inflightOf(m[2].split(/,\s*fn\b/)[0]);
+    if (signals.length && (names.length ? signals.some((x) => names.includes(x)) : m[1] === c.args[0]?.code)) return true;
+  }
+  return names.some((x) => new RegExp(`\\bif\\s+!?\\s*(?:\\w+::)?${x.replace(/[^\w]/g, "")}\\s*\\(\\s*\\)\\s*\\{\\s*(?:sf::t|i18n::tr|tr|"|\\w+\\()`).test(c.raw));
+}
+
+/// Rule 18: `text` with each line's `//` comment left out (a `//` inside a string kept).
+function withoutLineComments(text) {
+  return text.split("\n").map((line) => {
+    let quoted = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === "\\" && quoted) i++;
+      else if (ch === '"') quoted = !quoted;
+      else if (!quoted && ch === "/" && line[i + 1] === "/") return line.slice(0, i);
+    }
+    return line;
+  }).join("\n");
+}
+
+/// Rule 18: the words' key of call `c`'s label (its second argument), or of the `let` naming it in `raw`, else its text.
+function r18Words(c, raw) {
+  const label = c.args[1]?.raw ?? "";
+  const key = /"([a-zA-Z0-9-]+(?:\.[A-Za-z0-9_]+)+)"/.exec(label);
+  if (key) return key[1];
+  const named = /^\w+$/.exec(label);
+  if (named) {
+    const def = new RegExp(`let\\s+${label}\\s*=\\s*fn\\(\\)\\s*\\{[^\\n]*?"([a-zA-Z0-9-]+(?:\\.[A-Za-z0-9_]+)+)"`).exec(raw);
+    if (def) return def[1];
+  }
+  return label;
+}
+
+/// Rule 18, of the app's shipped production sources (`files`, read by `read`) and `classes` (write-classes.json).
+function checkControlsShowWrites(files, read, classes, elsewhere = R18_ELSEWHERE, most = R18_ELSEWHERE_MOST) {
+  const errors = [];
+  const server = new Set(Object.values(classes.server ?? {}).flat());
+  const used = new Set();
+  for (const rel of files) {
+    const raw = read(rel);
+    if (!/\bsf::(?:button_node|action_box_node|icon_button_node|text_action_node)\(/.test(raw)) continue;
+    const code = codeOnly(raw);
+    for (const c of controlCalls(raw, code)) {
+      const off = c.args.find((a) => a.name === "disabled");
+      const names = off ? inflightOf(off.code) : [];
+      const writes = [...withoutLineComments(c.raw).matchAll(/"([a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)+)"/g)].map((m) => m[1]).filter((n) => server.has(n));
+      if (names.length === 0 && writes.length === 0) continue;
+      if (r18Shows(c, code, names)) continue;
+      const words = r18Words(c, raw);
+      if (writes.length === 0 && R18_COMPANION.test(`"${words}"`)) continue;
+      const key = `${rel}#${words}`;
+      if (Object.hasOwn(elsewhere, key)) {
+        used.add(key);
+        continue;
+      }
+      const what = names.length > 0 ? `its \`disabled=\` says ${names.map((n) => `\`${n}\``).join(", ")} on its way` : `it asks ${writes.map((n) => `\`${n}\``).join(", ")}, a station's or the cloud's alone`;
+      errors.push(`rule 18: pion/app/packages/${rel}:${c.line}: sf::${c.control} (${words}): ${what}, and shows nothing of it: give it \`busy=\`, a ring or a doing mark, or its words while it is (a still \`disabled=\` alone answers a press with nothing)`);
+    }
+  }
+  for (const key of Object.keys(elsewhere)) if (!used.has(key)) errors.push(`rule 18: R18_ELSEWHERE's \`${key}\` is no control showing nothing of its write: take it out (and R18_ELSEWHERE_MOST down)`);
+  const n = Object.keys(elsewhere).length;
+  if (n > most) errors.push(`rule 18: ${n} controls in R18_ELSEWHERE, more than R18_ELSEWHERE_MOST (${most}): show the write on the control instead`);
+  if (n < most) errors.push(`rule 18: ${n} controls in R18_ELSEWHERE, fewer than R18_ELSEWHERE_MOST (${most}): take R18_ELSEWHERE_MOST down to it`);
+  return errors;
+}
+
+function putOpsOf(text, list = "PUT_OPS") {
+  const m = new RegExp(`let ${list} : Array\\[String\\] = \\[([^\\]]*)\\]`).exec(text);
   return new Set(m ? [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]) : []);
 }
 
@@ -1628,6 +1768,38 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(checkWriteClasses(good, names, new Set(), 0).length === 1, "a put PUT_OPS leaves out fails");
   assert(checkWriteClasses({ ...good, put: [], todo: [], read: ["a.get", "a.set"] }, names, new Set(["a.set"]), 0).length === 1, "PUT_OPS naming one not a put fails");
   assert([...putOpsOf('let PUT_OPS : Array[String] = [\n  "a.set", "b.go",\n]')].join() === "a.set,b.go", "PUT_OPS read");
+  assert([...putOpsOf('let BEGUN_OPS : Array[String] = ["a.run"]', "BEGUN_OPS")].join() === "a.run", "BEGUN_OPS read");
+  assert(checkWriteClasses(good, names, new Set(["a.set"]), 0, new Set(["a.set"])).length === 1, "a BEGUN_OPS write no overlay fails");
+  {
+    // (rule 18: a control answering its press with a still `disabled=` alone, and what shows its write on its way)
+    const cls = { server: { "the station's": ["x.remove"] } };
+    const r18 = (src, elsewhere = {}, most = 0) => checkControlsShowWrites(["sfpages/src/a.pion"], () => src, cls, elsewhere, most);
+    const go = 'sf::button_node(v, fn() { sf::t("web-pages.a.go") }, go, ';
+    assert(r18(go + 'disabled=busy, loc="")').length === 1, "rule 18: a button swallowing busy into disabled= fails");
+    assert(r18(go + 'disabled=fn() { saving.get() || !ok() })').length === 1, "rule 18: a save swallowed into disabled= fails");
+    assert(r18(go + 'busy=busy, disabled=fn() { !ok() })').length === 0, "rule 18: busy= passes");
+    const action = (look) => `sf::action_box_node(e, label, disabled=busy, fn(_) { press() }, fn(k) {\n  ${look}\n  sf::words_node(k, label, fn() { if sf::lit_node(k) && !busy() { lit } else { words } }) |> ignore\n})`;
+    assert(r18(action("")).length === 1, "rule 18: software_action_node's action_box_node(…, disabled=busy) with no ring or words of its own fails");
+    assert(r18(action('k.show(doing, fn(s) { sf::spinner_node(s) |> ignore })')).length === 0, "rule 18: a ring in its look passes");
+    assert(r18('sf::action_box_node(w, fn() { sf::t("a.check") }, disabled=checking, fn(_) { go() }, fn(k) {\n  sf::words_node(k, fn() {\n    if checking() {\n      sf::t("a.checking")\n    } else {\n      sf::t("a.check")\n    }\n  })\n})').length === 0, "rule 18: its words while it is pass");
+    assert(r18('a.show(busy, fn(s) { sf::spinner_node(s) })\nsf::text_action_node(a, fn() { sf::t("a.auto") }, go, disabled=busy)').length === 0, "rule 18: a ring just before it passes");
+    assert(r18('sf::button_node(v, fn() { sf::t("common.cancel") }, shut, disabled=fn() { busy.get() })').length === 0, "rule 18: Cancel kept still beside the one that turns passes");
+    assert(r18('let clear = fn() { sf::t("web-pages.a.clear") }\nsf::icon_button_node(w, "close", clear, go, disabled=fn() { batch.busy.get() })').length === 0, "rule 18: a Clear named by a let passes");
+    assert(r18('sf::button_node(v, fn() { sf::t("a.remove") }, fn() { act(core, "w", "x.remove", obj) })').length === 1, "rule 18: a server write showing nothing fails");
+    assert(r18('sf::button_node(v, fn() { sf::t("common.cancel") }, fn() { act(core, "w", "x.remove", obj) }, disabled=fn() { is_doing(core, ["x.remove"], []) })').length === 1, "rule 18: a server write still while it goes fails, Cancel or not");
+    assert(r18('sf::button_node(v, fn() { sf::t("a.remove") }, fn() { act(core, "w", "x.remove", obj) }, busy=fn() { is_doing(core, ["x.remove"], []) })').length === 0, "rule 18: a server write turning passes");
+    assert(r18(go + 'disabled=busy)', { "sfpages/src/a.pion#web-pages.a.go": "elsewhere" }, 1).length === 0, "rule 18: one in R18_ELSEWHERE passes");
+    assert(r18(go + 'busy=busy)', { "sfpages/src/a.pion#web-pages.a.go": "elsewhere" }, 1).length === 1, "rule 18: an R18_ELSEWHERE entry no control needs fails");
+    assert(r18(go + 'disabled=busy)', { "sfpages/src/a.pion#web-pages.a.go": "elsewhere" }, 2).length === 1, "rule 18: R18_ELSEWHERE_MOST above its entries fails");
+    assert(r18(go + 'disabled=pending)').length === 1, "rule 18: a write pending swallowed into disabled= fails");
+    assert(r18(go + 'busy=fn() { false }, disabled=busy)').length === 1, "rule 18: a busy= that is always false fails");
+    assert(r18('sf::button_node(v, fn() { sf::t("a.go") }, fn() {\n  // (not "x.remove": this asks nothing)\n  go()\n})').length === 0, "rule 18: a write named in a comment alone passes");
+    assert(r18('a.show(deleting, fn(s) { sf::spinner_node(s) })\nsf::button_node(a, label, go, disabled=saving)').length === 1, "rule 18: the same container showing another write fails");
+    assert(r18('other.show(deleting, fn(s) { sf::spinner_node(s) })\nsf::button_node(a, label, go, disabled=saving)').length === 1, "rule 18: a different container showing another write fails");
+    assert(r18('other.show(saving, fn(s) { sf::spinner_node(s) })\nsf::button_node(a, label, go, disabled=saving)').length === 0, "rule 18: the same write shown beside the control passes");
+    assert(r18('a.show(open, fn(s) { sf::spinner_node(s) })\nsf::text_action_node(a, fn() { sf::t("a.auto") }, go, disabled=busy)').length === 1, "rule 18: a ring before it under no write on its way fails");
+    assert(r18('sf::spinner_node(top)\nsf::text_action_node(a, fn() { sf::t("a.auto") }, go, disabled=busy)').length === 1, "rule 18: a ring before it shown always fails");
+  }
   const kinds = '  RuntimeKind: words(["a","b"], { doc: "x", open: true }),';
   assert(checkRuntimes(kinds, 'let PP_RUNTIMES : Array[String] = ["a", "b"]').length === 0, "rule 8: the same runtimes pass");
   assert(checkRuntimes(kinds, 'let PP_RUNTIMES : Array[String] = ["b", "a"]').length === 1, "rule 8: another order fails");
@@ -1830,7 +2002,8 @@ if (process.argv.includes("--self-test")) {
   const restNames = pionRestNames(fns);
   const names = operationNames(need("shared/ops.ts", 7), pionNames, restNames);
   const classes = JSON.parse(read("scripts/write-classes.json"));
-  const writes = checkWriteClasses(classes, names, putOpsOf(read("packages/sync/src/cc_put_specs.pion")));
+  const specs = read("packages/sync/src/cc_put_specs.pion");
+  const writes = checkWriteClasses(classes, names, putOpsOf(specs), TODO_MOST, putOpsOf(specs, "BEGUN_OPS"));
   const errors = [
     ...writes,
     ...[...pionNames.unread, ...restNames.unread].map((w) => `write-classes.json: ${w} is handed the name a call is answered by and reads it in no way rule 7 follows (a \`match\`, an \`==\`, a \`let\` of it as it is, or a call handing it on): read it so, or say in NAME_READ_OTHERWISE why no name it answers is left out`),
@@ -1846,11 +2019,12 @@ if (process.argv.includes("--self-test")) {
     ...checkNeverServed(routed, read),
     ...checkChatTitles(files, read),
     ...checkOutlinePlans(read),
+    ...checkControlsShowWrites(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8"), classes),
   ];
   if (errors.length > 0) {
     console.error(errors.join("\n"));
     process.exit(1);
   }
   const listed = Object.keys(OVER).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way`);
 }

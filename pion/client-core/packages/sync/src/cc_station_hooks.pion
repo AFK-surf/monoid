@@ -563,7 +563,14 @@ fn ClientCore::wire_station_hooks(
       self.refresh_deferred_chats_changed(sc)
     })
   })
-  events.needs_move_read = fn(st : String, seq : Int) -> Bool {
+  events.needs_overview_confirmation = fn(st : String, seq : Int) -> Bool {
+    if self.puts_begun_needs_confirmation(st, seq) {
+      return true
+    }
+    match self.software_batches.get(st) {
+      Some(batch) if batch.wait_read_after > 0 && batch.wait_read_after <= seq => return true
+      _ => ()
+    }
     match events.move_read_after {
       Some(after) if after <= seq => return true
       _ => ()
@@ -584,8 +591,14 @@ fn ClientCore::wire_station_hooks(
     }
     false
   }
+  // (a read failed for good: what waited on it alone let go of, cc_puts_begun.pion)
+  events.set_on_overview_failed(fn(st : String, up_to : Int) -> Unit {
+    self.puts_overview_failed(st, up_to)
+    self.software_batch_overview_failed(st, up_to)
+  })
   events.set_on_overview_read(fn(st : String, seq : Int) -> Unit {
     self.puts_known(st)
+    self.software_batch_overview_read(st, seq)
     // (a move of a chat asked here confirmed by a read begun after it: cc_moving_gate.pion)
     self.moves_asked_confirmed(st, seq)
   })
@@ -606,6 +619,8 @@ fn ClientCore::wire_station_hooks(
     }
     let refresh_updates = overview_changes_updates(changed, delta)
     let refresh_settings = overview_changes_settings_page(changed, delta)
+    // (runs shown begun told what their station said meanwhile, before what it says lets any go: cc_puts_begun.pion)
+    self.begun_observe(st, batch_updates)
     self.puts_known(st)
     if changed.contains("origin") {
       self.station_origin_noted(st)

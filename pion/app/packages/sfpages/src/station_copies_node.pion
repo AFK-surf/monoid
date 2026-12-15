@@ -989,6 +989,8 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
     load_history()
   }
   let saving = fn() { settings::is_doing(core, ["copies.setSettings"], [("station", station)]) }
+  // (the S3 target being taken out, its Delete turning while the settings without it are on their way)
+  let s3_deleting : signals::Signal[String] = signals::signal("")
   let selected_stations = fn() -> Array[String] { copies_selected_ids(backup()) }
   let ui_mode = fn() -> String { copies_mode_of(backup(), picked_manual.get()) }
   let peers = fn() { settings::items(backup(), "peers") }
@@ -1266,9 +1268,10 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
                     sf::confirm(sf::t("web-pages.stations.copies.s3DeleteTitle"), sf::t("web-pages.stations.copies.s3DeleteBody"), sf::t("web-pages.stations.copies.s3Delete"), facts=[(sf::t("common.confirmFact.backupTarget"), sname)], fn() {
                       let kept = collections::arr_filter(settings::items(snap_backup, "s3"), fn(item) { settings::text(Some(item), "id") != sid })
                       let fields = copies_s3_settings_fields(station, snap_backup, collections::arr_map(kept, fn(it) { copies_s3_wire_item(Some(it)) }))
+                      s3_deleting.set(sid)
                       copies_s3_save(core, settings::obj(fields), target, fn(_) { load_history() })
                     }, danger=true)
-                  }, tone=.Ghost, disabled=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
+                  }, tone=.Ghost, busy=fn() { saving() && s3_deleting.get() == settings::text(sv(), "id") }, disabled=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
                   |> ignore
                 }, loc="src/sfpages/station_copies_node.pion@stillfail")
                 |> ignore

@@ -20,7 +20,15 @@ struct SoftwareBatch {
   mut in_flight_id : String
   mut saw_updating : Bool
   mut saw_done_updates : Option[base_codec::Json]
+  /// The current item changed without an observed start. An unchanged overview says nothing about the write.
+  mut saw_moved_no_start : Bool
+  /// While it waits on its item: the read of the overview begun after the answer that says what became of it, where
+  /// the answer's order against what the overview said meanwhile is not known (0: none). Till that read is answered,
+  /// only its item said under way counts: an older read's word never starts the next.
+  mut wait_read_after : Int
   mut timer : Option[effect::Fiber[Unit]]
+  /// The item it updates shown under way from the press (`cc_puts_begun.pion`), till its write is answered.
+  mut begun : Option[PutBegun]
 }
 
 fn software_item_of(updates : base_codec::Json, id : String) -> Option[base_codec::Json] {
@@ -34,6 +42,39 @@ fn software_item_of(updates : base_codec::Json, id : String) -> Option[base_code
       None
     }
     _ => None
+  }
+}
+
+/// Whether a batch updates `update`: installed, updatable and behind, back or failed; the station not replaced.
+fn software_batch_wants(update : base_codec::Json) -> Bool {
+  if j_str(update, "id") == "station" && present::cj_true(update, "overridden") {
+    return false
+  }
+  present::cj_true(update, "installed") && present::cj_true(update, "updatable") &&
+  (present::cj_true(update, "newer") || present::cj_true(update, "downgrade") || j_str(update, "state") == "failed")
+}
+
+/// The first of `updates` a batch updates (its runtimes before the station), none where it updates none or one is
+/// under way (the batch is then refused).
+fn software_batch_first(updates : Array[base_codec::Json]) -> Option[String] {
+  let mut station = false
+  let mut first : Option[String] = None
+  for u in updates {
+    if j_str(u, "state") == "updating" {
+      return None
+    }
+    if !software_batch_wants(u) {
+      continue
+    }
+    if j_str(u, "id") == "station" {
+      station = true
+    } else if first.is_none() {
+      first = Some(j_str(u, "id"))
+    }
+  }
+  match first {
+    Some(id) => Some(id)
+    None => if station { Some("station") } else { None }
   }
 }
 
@@ -55,6 +96,8 @@ fn ClientCore::software_batch_clear_wait(self : ClientCore, batch : SoftwareBatc
   batch.in_flight_id = ""
   batch.saw_updating = false
   batch.saw_done_updates = None
+  batch.saw_moved_no_start = false
+  batch.wait_read_after = 0
   match batch.timer {
     Some(timer) => timer.interrupt()
     None => ()
@@ -65,6 +108,15 @@ fn ClientCore::software_batch_clear_wait(self : ClientCore, batch : SoftwareBatc
 fn ClientCore::software_batch_finish(self : ClientCore, batch : SoftwareBatch, answer : Result[base_codec::Json, protocol::CoreError]) -> Unit {
   if !self.software_batch_current(batch) {
     return
+  }
+  // (an item shown under way whose write was on its way may have been sent: shown till its station says; one never
+  // sent let go of)
+  match batch.begun {
+    Some(b) => {
+      batch.begun = None
+      if batch.in_flight_id.length() > 0 { self.begun_known(b, false) } else { self.begun_drop(b) }
+    }
+    None => ()
   }
   self.software_batch_clear_wait(batch)
   self.software_batches.remove(batch.station)
@@ -191,7 +243,16 @@ fn ClientCore::software_batch_updates(self : ClientCore, st : String, batch_upda
   if !self.software_batch_stands(batch) {
     self.software_batch_stale(batch)
   } else if batch.waiting.length() > 0 {
-    self.software_batch_state(batch, batch_updates[batch_updates.length() - 1], false)
+    let last = batch_updates[batch_updates.length() - 1]
+    if batch.wait_read_after > 0 {
+      // (waiting on a read begun after the answer: its item said under way is this run begun, since none is under way
+      // as a batch starts one; anything else may be an older read's word, left to that read: software_batch_overview_read)
+      match software_item_of(last, batch.waiting) {
+        Some(item) if j_str(item, "state") == "updating" => batch.wait_read_after = 0
+        _ => return
+      }
+    }
+    self.software_batch_state(batch, last, false)
   } else if batch.in_flight_id.length() > 0 {
     for updates in batch_updates {
       match software_item_of(updates, batch.in_flight_id) {
@@ -200,13 +261,60 @@ fn ClientCore::software_batch_updates(self : ClientCore, st : String, batch_upda
           if state == "updating" {
             batch.saw_updating = true
             batch.saw_done_updates = None
-          } else if (state == "idle" || state == "failed") && batch.saw_updating {
-            batch.saw_done_updates = Some(updates)
+            batch.saw_moved_no_start = false
+          } else if state == "idle" || state == "failed" {
+            if batch.saw_updating {
+              batch.saw_done_updates = Some(updates)
+            } else {
+              let before = match batch.begun {
+                Some(b) => b.before
+                None => batch.items[batch.step]
+              }
+              if begun_moved(item, before) {
+                batch.saw_moved_no_start = true
+              }
+            }
           }
         }
         None => ()
       }
     }
+  }
+}
+
+/// Station `st`'s overview read whole answered (read `seq`), written or the same as kept: a batch waiting on that read
+/// (`wait_read_after`) goes on by what its station's overview now says of its item.
+fn ClientCore::software_batch_overview_read(self : ClientCore, st : String, seq : Int) -> Unit {
+  let batch = match self.software_batches.get(st) { Some(b) => b; None => return }
+  if batch.waiting.length() == 0 || batch.wait_read_after == 0 || seq < batch.wait_read_after {
+    return
+  }
+  if !self.software_batch_stands(batch) {
+    self.software_batch_stale(batch)
+    return
+  }
+  let ev = match self.station_events(st) { Some(e) => e; None => return }
+  if ev.overview_read_answered() < batch.wait_read_after {
+    // A stream event changed this read. Reuse the next read if puts_known already started it.
+    let next = self.put_read_after(st, PutAt::Item("updates", batch.waiting), !ev.overview_read_in_flight()).unwrap_or(0)
+    if next > batch.wait_read_after {
+      batch.wait_read_after = next
+    }
+    return
+  }
+  batch.wait_read_after = 0
+  match self.overview_held(st) {
+    Some(o) => self.software_batch_state(batch, base_codec::json_arr(present::cj_arr(o, "updates")), false)
+    None => ()
+  }
+}
+
+/// End the batch if its confirmation failed for good. Never repeat the write.
+fn ClientCore::software_batch_overview_failed(self : ClientCore, st : String, up_to : Int) -> Unit {
+  match self.software_batches.get(st) {
+    Some(batch) if batch.waiting.length() > 0 && batch.wait_read_after > 0 && batch.wait_read_after <= up_to =>
+    self.software_batch_finish(batch, Err(invalid_params(i18n::tr(self.lang, "station.core.updateUnfinished"))))
+    _ => ()
   }
 }
 
@@ -236,44 +344,92 @@ fn ClientCore::software_batch_next(self : ClientCore, batch : SoftwareBatch, pre
       return
     }
   }
+  // (the item shown under way as it is sent: the one shown at the press where it is the same)
+  let want = puts_key(self.membership.canonicalize(batch.station, fallback_ws=self.workspace), PutAt::Item("updates", id))
+  match batch.begun {
+    Some(b) if b.key == want => ()
+    Some(b) => {
+      self.begun_drop(b)
+      batch.begun = self.begun_show("software.update", params)
+    }
+    None => batch.begun = self.begun_show("software.update", params)
+  }
   batch.in_flight_id = id
   batch.saw_updating = false
   batch.saw_done_updates = None
+  batch.saw_moved_no_start = false
+  batch.wait_read_after = 0
   let sent = self.station_send_k(batch.station, op.method, op.path, op.body.unwrap_or(base_codec::Json::Null), "software-update", fn(got : StationGot) -> Unit {
     if !self.software_batch_stands(batch) {
       self.software_batch_stale(batch)
       return
     }
+    let begun = batch.begun
+    batch.begun = None
+    let settle = fn(answered : Bool) -> Unit {
+      match begun {
+        Some(b) => self.begun_known(b, answered)
+        None => ()
+      }
+    }
     match got {
       StationGot::Answered(status, value) if status >= 200 && status < 300 => {
         batch.observe_updates(value)
         let done_updates = batch.saw_done_updates
+        let saw_updating = batch.saw_updating
+        let unordered = batch.saw_moved_no_start ||
+        (match self.station_events(batch.station) {
+          Some(ev) => ev.overview_read_in_flight()
+          None => false
+        })
         batch.in_flight_id = ""
         batch.saw_updating = false
         batch.saw_done_updates = None
+        batch.saw_moved_no_start = false
+        let answer = done_updates.unwrap_or(value)
         match done_updates {
-          Some(done) => {
-            if id == "station" {
-              self.software_batch_finish(batch, Ok(done))
-              return
+          Some(_) => {
+            // (the stream saw this run start and end before the answer)
+            match begun {
+              Some(b) => self.begun_drop(b)
+              None => ()
             }
-            self.software_batch_state(batch, done, true)
+          }
+          None if saw_updating => settle(true)
+          None if unordered => {
+            // (the answer and what the overview said cannot be ordered: keep neither over the other, read once)
+            match begun {
+              Some(b) => self.begun_known(b, true, fresh=true)
+              None => ()
+            }
+            batch.wait_read_after = self.put_read_after(batch.station, PutAt::Item("updates", id), begun.is_none()).unwrap_or(0)
           }
           None => {
-            self.keep_software_updates(batch.station, value)
-            if id == "station" {
-              self.software_batch_finish(batch, Ok(value))
-              return
-            }
-            self.software_batch_state(batch, value, true)
+            self.keep_software_item(batch.station, id, value)
+            settle(true)
           }
         }
+        if id == "station" {
+          self.software_batch_finish(batch, Ok(answer))
+          return
+        }
+        self.software_batch_state(batch, answer, true)
       }
-      StationGot::Answered(status, value) => self.software_batch_finish(batch, Err(station_http_error(self.lang, status, base_codec::json_stringify(value).to_bytes(), origin=self.cloud_origin)))
-      StationGot::NotAnswered(reason) => self.software_batch_finish(batch, Err(host_failure(self.lang, reason)))
+      StationGot::Answered(status, value) => {
+        match begun {
+          Some(b) => self.begun_drop(b)
+          None => ()
+        }
+        self.software_batch_finish(batch, Err(station_http_error(self.lang, status, base_codec::json_stringify(value).to_bytes(), origin=self.cloud_origin)))
+      }
+      StationGot::NotAnswered(reason) => {
+        settle(false)
+        self.software_batch_finish(batch, Err(host_failure(self.lang, reason)))
+      }
     }
   }, on_drop=fn() -> Unit { self.software_batch_stale(batch) }, may=fn() -> Bool { self.software_batch_stands(batch) })
   if !sent {
+    batch.in_flight_id = ""
     self.software_batch_finish(batch, Err(host_failure(self.lang, "offline")))
   }
 }
@@ -288,8 +444,17 @@ fn ClientCore::call_software_update_all(self : ClientCore, id : Int64, params : 
   if self.software_batches.contains(st) {
     return Some(protocol::CoreEvent::Err(id, busy))
   }
-  let batch = SoftwareBatch::{ id, station: st, epoch: self.account_epoch, gen: self.station_gen(st), items: [], step: 0, skip_station: false, waiting: "", in_flight_id: "", saw_updating: false, saw_done_updates: None, timer: None }
+  let batch = SoftwareBatch::{ id, station: st, epoch: self.account_epoch, gen: self.station_gen(st), items: [], step: 0, skip_station: false, waiting: "", in_flight_id: "", saw_updating: false, saw_done_updates: None, saw_moved_no_start: false, wait_read_after: 0, timer: None, begun: None }
   self.software_batches.set(st, batch)
+  // (the first it will update shown under way from the press, as the station's overview kept says it)
+  match self.overview_held(self.membership.canonicalize(st, fallback_ws=self.workspace)) {
+    Some(o) =>
+    match software_batch_first(present::cj_arr(o, "updates")) {
+      Some(first) => batch.begun = self.begun_show("software.update", base_codec::json_obj([("station", base_codec::json_str(st)), ("id", base_codec::json_str(first))]))
+      None => ()
+    }
+    None => ()
+  }
   let sent = self.station_get_k(st, "/overview", "software-overview", fn(got : StationGot) -> Unit {
     if !self.software_batch_stands(batch) {
       self.software_batch_stale(batch)
@@ -319,9 +484,7 @@ fn ClientCore::call_software_update_all(self : ClientCore, id : Int64, params : 
         self.software_batch_finish(batch, Err(busy))
         return
       }
-      if j_str(update, "id") == "station" && present::cj_true(update, "overridden") { continue }
-      if present::cj_true(update, "installed") && present::cj_true(update, "updatable") &&
-      (present::cj_true(update, "newer") || present::cj_true(update, "downgrade") || j_str(update, "state") == "failed") {
+      if software_batch_wants(update) {
         if j_str(update, "id") == "station" { last.push(update) } else { batch.items.push(update) }
       }
     }
@@ -331,6 +494,13 @@ fn ClientCore::call_software_update_all(self : ClientCore, id : Int64, params : 
     self.software_batch_next(batch, base_codec::json_arr(updates))
   }, on_drop=fn() -> Unit { self.software_batch_stale(batch) }, may=fn() -> Bool { self.software_batch_stands(batch) })
   if !sent {
+    match batch.begun {
+      Some(b) => {
+        batch.begun = None
+        self.begun_drop(b)
+      }
+      None => ()
+    }
     self.software_batches.remove(st)
     return Some(protocol::CoreEvent::Err(id, host_failure(self.lang, "offline")))
   }

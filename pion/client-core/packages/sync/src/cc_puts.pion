@@ -65,11 +65,13 @@ pub struct Puts {
   /// The write of each thing on its way, by its number: an answer to another (one let go of with its station, the
   /// account gone) sends nothing after it.
   busy : Map[String, Int]
+  /// The writes shown begun (`cc_puts_begun.pion`) whose calls are not answered yet, by the call.
+  begun : Map[Int64, PutBegun]
   mut seq : Int
 }
 
 pub fn Puts::new() -> Puts {
-  Puts::{ shown: Map::new(), waiting: Map::new(), busy: Map::new(), seq: 0 }
+  Puts::{ shown: Map::new(), waiting: Map::new(), busy: Map::new(), begun: Map::new(), seq: 0 }
 }
 
 /// All let go of (the account gone): the calls of the writes waiting, never to be sent, answered by the caller.
@@ -88,6 +90,7 @@ fn Puts::clear(self : Puts) -> Array[Int64] {
   self.shown.clear()
   self.waiting.clear()
   self.busy.clear()
+  self.begun.clear()
   ids
 }
 
@@ -119,6 +122,12 @@ fn Puts::drop_stations(self : Puts, owns : (String) -> Bool) -> Array[Int64] {
   }
   for k in self.busy.keys() {
     if of(k) { self.busy.remove(k) }
+  }
+  for k in self.begun.keys() {
+    match self.begun.get(k) {
+      Some(b) => if owns(b.station) { self.begun.remove(k) }
+      None => ()
+    }
   }
   ids
 }
@@ -268,10 +277,31 @@ fn put_fields_over(sh : PutShown, v : base_codec::Json, whole : Bool = true) -> 
     match sh.fields.get(o.1) {
       Some(xs) => {
         let x = xs[xs.length() - 1]
-        out = put_at_path(out, put_path(o.1), 0, x.value, x.how == PUT_GONE, add, has=x.how == PUT_HAS)
+        out = if x.how == PUT_BEGUN { put_begun_over(out, x.value) } else { put_at_path(out, put_path(o.1), 0, x.value, x.how == PUT_GONE, add, has=x.how == PUT_HAS) }
       }
       None => ()
     }
+  }
+  out
+}
+
+/// Thing `v` shown begun as `begun` says (`PUT_BEGUN`): as it is where it says the same `state` (its own progress
+/// shown), else without what it said of the run before and with each field of `begun`.
+fn put_begun_over(v : base_codec::Json, begun : base_codec::Json) -> base_codec::Json {
+  if !present::cj_is_obj(v) || present::cj_text(v, "state") == present::cj_text(begun, "state") {
+    return v
+  }
+  let mut out = v
+  for f in PUT_BEGUN_CLEARS {
+    out = present::cj_without(out, f)
+  }
+  match begun {
+    base_codec::Json::Obj(fs) => {
+      for f in fs {
+        out = present::cj_with(out, f.0, f.1)
+      }
+    }
+    _ => ()
   }
   out
 }
@@ -459,7 +489,7 @@ fn ClientCore::puts_told(self : ClientCore, station : String, memory : Bool = fa
   self.outbox.tell(CoreEvent::OverlayApplied(station, "overview", "overview"))
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
     match t.name {
-      "profileDetail" | "profileModels" | "profilePlaces" | "profile" | "profiles" | "profilesOverview" | "station" | "stationPart" | "stations" | "overview" | "connects" | "connect" => true
+      "profileDetail" | "profileModels" | "profilePlaces" | "profile" | "profiles" | "profilesOverview" | "station" | "stationPart" | "stations" | "overview" | "connects" | "connect" | "stationUpdates" => true
       _ => false
     }
   })
@@ -723,9 +753,11 @@ fn put_said(at : PutAt, thing : Option[base_codec::Json], f : String, x : PutFie
       }
       match said {
         // (a profile's or a connect's `enabled` none of it says reads as on, as its pages read it)
-        None => x.how == PUT_GONE || f == "enabled" && put_eq(x.value, base_codec::json_bool(true))
+        None => x.how == PUT_GONE || x.how != PUT_BEGUN && f == "enabled" && put_eq(x.value, base_codec::json_bool(true))
         Some(v) =>
-        if x.how == PUT_GONE {
+        if x.how == PUT_BEGUN {
+          put_eq(v, present::cj_at(x.value, f))
+        } else if x.how == PUT_GONE {
           false
         } else if x.how == PUT_SET {
           put_same_strings(v, x.value)

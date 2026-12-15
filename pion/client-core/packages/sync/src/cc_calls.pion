@@ -273,6 +273,8 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     Some(answer) => return answer
     None => ()
   }
+  // (a run on the station shown under way at once, the write going on as any write: cc_puts_begun.pion)
+  self.begun_asked(id, call_name, params)
   if call_name == "workspace.rename" {
     match self.call_workspace_rename(id, params) {
       Some(answer) => return answer

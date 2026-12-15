@@ -784,35 +784,50 @@ fn open_mcp_server_dialog(core : settings::Core, stations : () -> Array[codec::J
       sf::words_node(e, fn() { err_msg.get() }, fn() { st_mcp_err }, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/station_mcp_node.pion@stillfail")
   }, fn(v, shut) {
+    // (its three writes one at a time: the one pressed turns, the others still, the panel open till its station took
+    // it)
+    let removing : signals::Signal[Bool] = signals::signal(false)
+    let reloading : signals::Signal[Bool] = signals::signal(false)
+    let any_busy = fn() { busy.get() || removing.get() || reloading.get() }
+    let any_busy_now = fn() { busy.untracked() || removing.untracked() || reloading.untracked() }
     if is_edit {
       let edit_name = settings::text(editing, "name")
       sf::button_node(v, fn() { sf::t("web-pages.stations.mcpDelete") }, fn() {
-        if edit_name == "" {
+        if edit_name == "" || any_busy_now() {
           return
         }
         sf::confirm(sf::t("web-pages.stations.mcpDeleteTitle"), sf::t("web-pages.stations.mcpDeleteBody"), sf::t("web-pages.stations.mcpDelete"), fn() {
           let servers : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
           servers.set(edit_name, codec::Json::Null)
-          settings::act(core, sf::t("web-pages.stations.mcpSave"), "mcpServers.save", settings::obj([("station", settings::str(address)), ("servers", codec::Json::Object(servers))]), done=sf::t("web-pages.stations.mcpDeleted"))
-          shut()
+          if any_busy_now() {
+            return
+          }
+          removing.set(true)
+          settings::act(core, sf::t("web-pages.stations.mcpSave"), "mcpServers.save", settings::obj([("station", settings::str(address)), ("servers", codec::Json::Object(servers))]), done=sf::t("web-pages.stations.mcpDeleted"), then=fn(_) {
+            removing.set(false)
+            shut()
+          }, failed=fn() { removing.set(false) })
         }, danger=true, facts=[(sf::t("common.confirmFact.mcp"), edit_name), (sf::t("common.confirmFact.station"), f_host.text())])
-      }, tone=.Danger, loc="src/sfpages/station_mcp_node.pion@stillfail")
+      }, tone=.Danger, busy=fn() { removing.get() }, disabled=fn() { reloading.get() || busy.get() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
       |> ignore
       v.show(fn() { enabled.get() }, fn(rb) {
         sf::button_node(rb, fn() { sf::t("web-pages.stations.mcpReload") }, fn() {
-          if edit_name == "" {
+          if edit_name == "" || any_busy_now() {
             return
           }
-          settings::act(core, sf::t("web-pages.stations.mcpReloadWhat"), "mcpServers.reload", settings::obj([("station", settings::str(address)), ("name", settings::str(edit_name))]), done=sf::t("web-pages.stations.mcpReloaded"))
-          shut()
-        }, tone=.Ghost, loc="src/sfpages/station_mcp_node.pion@stillfail")
+          reloading.set(true)
+          settings::act(core, sf::t("web-pages.stations.mcpReloadWhat"), "mcpServers.reload", settings::obj([("station", settings::str(address)), ("name", settings::str(edit_name))]), done=sf::t("web-pages.stations.mcpReloaded"), then=fn(_) {
+            reloading.set(false)
+            shut()
+          }, failed=fn() { reloading.set(false) })
+        }, tone=.Ghost, busy=fn() { reloading.get() }, disabled=fn() { removing.get() || busy.get() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/station_mcp_node.pion@stillfail")
       v.box(fn(sp) { sf::style_node(sp, fn() { st_mcp_dialog_foot_spacer() }, loc="src/sfpages/station_mcp_node.pion@stillfail") }, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
     }
-    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, disabled=fn() { busy.get() }, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
+    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, disabled=any_busy, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
     sf::button_node(v, fn() { sf::t("common.save") }, fn() {
-      if busy.untracked() {
+      if any_busy_now() {
         return
       }
       let name = utf16::trim(f_name.text(), chars=" \t\r\n")
@@ -916,7 +931,7 @@ fn open_mcp_server_dialog(core : settings::Core, stations : () -> Array[codec::J
           Err(e) => err_msg.set(settings::error_text(e))
         }
       })
-    }, tone=.Primary, busy=fn() { busy.get() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+    }, tone=.Primary, busy=fn() { busy.get() }, disabled=fn() { removing.get() || reloading.get() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
     |> ignore
   })
 }

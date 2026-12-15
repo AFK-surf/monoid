@@ -246,6 +246,8 @@ fn ClientCore::finish_call(self : ClientCore, ev : protocol::CoreEvent, coalesce
   // A shared ask settled its own row. Its id may already name a different call.
   if coalesced { return }
   self.finish_call_doing(ev)
+  // (a run shown under way at once settled by its answer: cc_puts_begun.pion)
+  self.begun_answered(ev)
   // (a move of one chat its station took: that chat shut from now, cc_moving_gate.pion)
   self.move_start_answered(ev)
 }
