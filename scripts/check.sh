@@ -443,6 +443,10 @@ if part ts; then
   if touches '^scripts/download-artifact'; then
     step "artifact download: whole by digest or nothing there" bash scripts/download-artifact-test.sh
   fi
+  # Workflow-only changes can skip the root test suite. Check the checkout before a release job needs it.
+  if [ $tests_ran = 0 ] && touches '^\.github/(workflows/|actions/)|^scripts/.*\.(ts|mjs|sh)$|^test/pipeline-gates\.test\.ts$'; then
+    step "CI: sparse checkout dependencies" node --test --test-name-pattern='sparse checkouts' test/pipeline-gates.test.ts
+  fi
   # A rerun passes only after failure before work starts or infrastructure failure (pipeline.yml's gate).
   if touches '^scripts/gate-rerun-check'; then
     step "CI gate: a rerun only before work or after infrastructure failure" node --test scripts/gate-rerun-check.test.mjs

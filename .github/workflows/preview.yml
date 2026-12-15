@@ -280,6 +280,7 @@ jobs:
             scripts
             pion/app
             pion/ui
+            pion/updater/packages/updater_sys/native
             pion/client-core
             pion/base
             pion/rules
@@ -1191,6 +1192,7 @@ jobs:
           sparse-checkout: |
             pion/app/e2e/win
             pion/app/scripts/waitfor.mjs
+            pion/updater/packages/updater_sys/native
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v8
         with:

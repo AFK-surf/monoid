@@ -4,7 +4,8 @@
 // Each case is a run's job results and its event, and what must follow. No credentials, no network.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { join, posix } from "node:path";
 import test from "node:test";
 
 const pipeline = readFileSync(new URL("../.github/workflows/pipeline.yml", import.meta.url), "utf8");
@@ -996,4 +997,123 @@ test("deltas-web runs on main when web_beta=true and mbui-web succeeded, and nev
       assert.ok(jobText.includes(`/${sharedPath}`), `${label} deltas-web sparse-checkout missing /${sharedPath}`);
     }
   }
+});
+
+// Parse Actions YAML once with Ruby's standard library (also on the Ubuntu runner). The plan job
+// runs workflow guards before pnpm install. Resolve aliases before examining individual jobs.
+type Step = { uses?: string; with?: Record<string, string | boolean>; run?: string; "working-directory"?: string };
+test("sparse checkouts include local actions and the modules their jobs run", () => {
+  const root = join(import.meta.dirname, "..");
+  const docs: Record<string, { jobs?: Record<string, { steps?: Step[] }>; runs?: { steps?: Step[] } }> =
+    JSON.parse(execFileSync("ruby", ["-ryaml", "-rjson", "-e", [
+      'files = Dir[".github/workflows/*.yml", ".github/actions/*/action.yml"]',
+      'puts JSON.generate(files.map { |f| [f, YAML.safe_load(File.read(f), aliases: true)] }.to_h)',
+    ].join("\n")], { cwd: root, encoding: "utf8", maxBuffer: 8 << 20 }));
+
+  const missing = new Set<string>();
+  const inputs = new Map<string, string[]>();
+  function dependencies(file: string) {
+    if (inputs.has(file)) return inputs.get(file)!;
+    const source = readFileSync(join(root, file), "utf8");
+    const paths: string[] = [];
+    // Runtime imports (including side effects), re-exports and scripts located relative to import.meta.url.
+    const refs = /^\s*(?:import|export)\s+(?!type\b)(?:(?:[\w$]+,?\s*)?(?:\{[^}]*\}|\*[^'"\n]*)?\s*from\s*)?["'](\.\.?\/[^"']+)["']/gm;
+    for (const m of source.matchAll(refs)) {
+      paths.push(posix.join(posix.dirname(file), m[1]!));
+    }
+    // Ignore generated siblings used only in bundles (e.g. repo-rules-hook.mjs).
+    for (const m of source.matchAll(/new URL\(\s*["'](\.\.?\/[^"']+)["'],\s*import\.meta\.url/g)) {
+      const path = posix.join(posix.dirname(file), m[1]!);
+      if (existsSync(join(root, path))) paths.push(path);
+    }
+    for (const m of source.matchAll(/\breadFile(?:Sync)?\(\s*["']([\w./-]+\/[\w./-]+)["']/g)) {
+      if (existsSync(join(root, m[1]!))) paths.push(m[1]!);
+    }
+    inputs.set(file, paths);
+    return paths;
+  }
+
+  // Follow native sources and Node helpers rooted at a script's own directory, including a second directory
+  // binding like setup.sh's SYS_NATIVE. Never execute a workflow's shell to expand variables.
+  function shellFiles(file: string) {
+    if (inputs.has(file)) return inputs.get(file)!;
+    const dirs = new Map<string, string>();
+    const paths = new Set<string>();
+    for (const line of readFileSync(join(root, file), "utf8").split("\n")) {
+      if (/^\s*#/.test(line)) continue;
+      const here = line.match(/^\s*(\w+)="?\$\([^)]*dirname (?:-- )?"\$0"\)([\w./-]*)" && pwd\)"?\s*$/);
+      if (here) dirs.set(here[1]!, posix.join(posix.dirname(file), here[2]!));
+      for (const m of line.matchAll(/(?:(\w+)="?|")\$(\w+)\/([\w./-]+)"/g)) {
+        const base = dirs.get(m[2]!);
+        if (!base) continue;
+        const path = posix.join(base, m[3]!);
+        if (m[1]) dirs.set(m[1], path);
+        if (/\.(?:c|cc|cpp|h|m|mm|mjs|ts)$/.test(path) && existsSync(join(root, path))) paths.add(path);
+      }
+    }
+    inputs.set(file, [...paths]);
+    return inputs.get(file)!;
+  }
+
+  for (const [workflow, doc] of Object.entries(docs)) {
+    for (const [job, { steps = [] }] of Object.entries(doc.jobs ?? {})) {
+      let dirs: string[] = [];
+      let cone = true;
+      let prefix = "";
+      const seen = new Set<string>();
+      function visit(file: string) {
+        if (seen.has(file)) return;
+        seen.add(file);
+        // Cone mode includes root files and files immediately inside each ancestor directory.
+        const parent = posix.dirname(file);
+        const included = dirs.some(d => file.startsWith(d + "/") || (cone
+          ? parent === "." || d.startsWith(parent + "/")
+          : posix.matchesGlob(file, d)));
+        if (!included) {
+          missing.add(workflow + " / " + job + " needs " + file);
+          return;
+        }
+        const action = docs[file]?.runs;
+        if (action) {
+          for (const step of action.steps ?? []) check(step);
+        } else if (/\.(?:ts|m?js)$/.test(file)) {
+          for (const dep of dependencies(file)) visit(dep);
+        } else if (file.endsWith(".sh")) {
+          for (const dep of shellFiles(file)) visit(dep);
+        }
+      }
+      function check(step: Step) {
+        if (step.uses?.startsWith("actions/checkout@")) {
+          // stable.yml checks out its CI actions beside a full checkout of the release revision.
+          prefix = step.with?.path ? step.with.path + "/" : "";
+          const paths = step.with?.["sparse-checkout"];
+          dirs = typeof paths !== "string" ? [] : paths.trim().split(/\s*\n\s*/)
+            .filter(p => p && !p.startsWith("#")).map(p => p.replace(/^\/|\/$/g, ""));
+          cone = String(step.with?.["sparse-checkout-cone-mode"]) !== "false";
+          seen.clear();
+        }
+        if (!dirs.length) return;
+        if (step.uses?.startsWith("./" + prefix)) visit(posix.join(step.uses.slice(2 + prefix.length), "action.yml"));
+        for (const line of (step.run ?? "").replaceAll("\\\n", " ").split("\n")) {
+          if (/^\s*#/.test(line)) continue;
+          if (line.includes("sparse-checkout disable")) { dirs = []; break; }
+          // The acquisition script can build these parts locally when the artifact is absent.
+          if (line.includes("scripts/acquire-pipeline-natives.sh linux-x64")) {
+            for (const [part] of line.matchAll(/\b(?:runner|launcher)\b/g)) visit("station/native/" + part + "/Cargo.toml");
+          }
+          const cwd = line.match(/\bcd\s+([\w./-]+)\s*&&/)?.[1] ?? step["working-directory"] ?? ".";
+          const shell = line.matchAll(/\b(?:bash|sh)\s+(?:-[\w-]+\s+)*["']?([\w./-]+\.sh)\b/g);
+          const node = /\bnode\s/.test(line) ? line.matchAll(/(?:^|[\s"'=])([\w./-]+\.(?:ts|mjs))(?=[\s"')]|$)/g) : [];
+          for (const m of [...shell, ...node]) {
+            const file = posix.join(cwd, m[1]!);
+            if (!file.startsWith(prefix)) continue;
+            const local = file.slice(prefix.length);
+            if (existsSync(join(root, local))) visit(local);
+          }
+        }
+      }
+      for (const step of steps) check(step);
+    }
+  }
+  assert.deepEqual([...missing], []);
 });
