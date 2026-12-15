@@ -243,6 +243,14 @@ class PlanPionUiTest(unittest.TestCase):
         ):
             self.assertEqual(plan_paths([p]), {k: (k == "fullstack") for k in ALL_KEYS}, msg=p)
 
+    def test_math_drawing_font_runs_the_core_test_and_is_checked_out(self) -> None:
+        font = "client/math/font.json"
+        self.assertIn(font, load_workflow_paths())
+        with open(WORKFLOW_PATH, encoding="utf-8") as fh:
+            self.assertIn("client/math", checkouts(fh.read())["pion-client-core-test"])
+        for event in ("pull_request", "merge_group"):
+            self.assertEqual(plan_paths([font], event=event), {k: k == "client_core_test" for k in ALL_KEYS})
+
     def test_sf_assets_data_also_runs_client_core_test(self) -> None:
         res = plan_paths(["pion/ui/packages/sf_assets_data/src/math_glyphs.pion"])
         self.assertTrue(res["ui_suites"])

@@ -87,7 +87,7 @@ fn ba_init(gs : GateSql) -> Result[(Bool,GateCount),String] {
 /// a parent-revision account upgrades all five indexes and the next cold open writes nothing
 fn budget_parent_upgrade(g : Budgets, world : World) -> Result[Unit, String] {
   let path = g.dir + "/parent.sqlite"
-  let data = fixture_bytes(world,g.root+"/pion/client-core/test/parity-b6d2-budgets-parent.sqlite.gz")?
+  let data = fixture_bytes(world,g.root+"/pion/client-core/test/budgets-parent.sqlite.gz")?
   fs_write_bytes(world,path,data)?
   let indexes = ["log_use_evicted","said_at","said_station_at","session_active_list","station_kind_address"]
   let old = GateSql::open(path)?
