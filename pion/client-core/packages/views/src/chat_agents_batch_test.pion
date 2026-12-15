@@ -158,8 +158,14 @@ test "a chat's agents read at once are each as read one at a time, in the thread
   let (n, sessions, threads) = cab_asked(s, fn() { now = cab_now_all(db, st, keys, row) })
   cab_must(was == now, "the same agents:\n" + was + "\nvs\n" + now)
   cab_must(n == 1 && sessions == 1 && threads == 0, "one statement: " + n.to_string() + "/" + threads.to_string())
-  // each alone, and none
+  // Check the batch cache before exercising each single-key query cold.
   for k in keys {
+    let mut one = ""
+    let (hot, _, _) = cab_asked(s, fn() { one = cab_now_all(db, st, [k], row) })
+    cab_must(hot == 0 && one == cab_before_all(db, st, [k], row), "cached agent " + k)
+  }
+  for k in keys {
+    db.row_caches.clear()
     let mut one = ""
     let (n1, _, t1) = cab_asked(s, fn() { one = cab_now_all(db, st, [k], row) })
     cab_must(one == cab_before_all(db, st, [k], row), "the same agent " + k + ": " + one)
@@ -225,4 +231,36 @@ test "a chat of 26 agents reads their sessions in one statement and no thread's 
   cab_must(shown1 == 1 && sessions1 == 1 && threads1 == 0, "1 agent: " + sessions1.to_string() + "/" + threads1.to_string())
   let (shown0, sessions0, threads0) = cab_open(0)
   cab_must(shown0 == 0 && sessions0 == 0 && threads0 == 0, "no agent: " + sessions0.to_string() + "/" + threads0.to_string())
+}
+
+test "unchatted and missing thread views batch eight session reads and reuse the cards" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = cab_ok(store::open_account_db(s.sh, "agents-fallback")).db
+  let st = "ws/a"
+  let agents : Array[base_codec::Json] = []
+  for i in 0..<8 {
+    let key = "k" + i.to_string()
+    let raw = "{\"key\":\"" + key + "\",\"runtime\":\"claude\"}"
+    agents.push(parse_json_or_null(raw))
+    let jobs = if i == 1 { "\"[1]\"" } else { "[]" }
+    cab_session(db, st, key, 1, if i == 0 { None } else { Some(raw) }, Some("{\"jobs\":" + jobs + ",\"session\":" + raw + "}"), None)
+  }
+  let meta = base_codec::json_obj([("agents", base_codec::json_arr(agents))])
+  for th in [None, Some(7)] {
+    let project = fn() -> String {
+      let view = cab_ok(project_chat_by_params(db, st, th, None, false, "lin@example.com", 1000L, page_entries=Some([]), chat_meta=Some(meta)))
+      cab_must(j_arr(view, "agents").length() == 8, "eight agents")
+      base_codec::json_stringify(view)
+    }
+    db.verified_tables.set("session_detail", false)
+    let expected = project()
+    db.verified_tables.set("session_detail", true)
+    db.row_caches.clear()
+    for count in [1, 0] {
+      let (_, n, _) = cab_asked(s, fn() { cab_must(project() == expected, "same view") })
+      cab_must(n == count, "session reads " + n.to_string())
+    }
+  }
+  db.close()
+  s.dispose()
 }

@@ -204,3 +204,102 @@ test "session_agent_rows_many reads each row's detail and summary as session_det
   db.close()
   s.dispose()
 }
+
+fn sar_jobs(xs : Option[Array[base_codec::Json]]) -> String {
+  match xs { Some(a) => base_codec::json_stringify(base_codec::json_arr(a)); None => "none" }
+}
+
+test "agent cards agree with both readers on cold and cached reads" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = sar_ok(store::open_account_db(s.sh, "cards")).db
+  let st = "ws/a"
+  let keys = sar_cases(db, st)
+  let mut body = "jobs session "
+  for _ in 0..<14 { body = body + body }
+  for item in [
+    ("limit", "{\"session\":1,\"jobs\":[1],\"x\":" + sar_deep(511) + "}"),
+    ("escaped", "{\"jobs\":null,\"j\\u006fbs\":[2],\"session\":1,\"sessi\\u006fn\":2}"),
+    ("string", "{\"jobs\":\"[1]\"}"),
+    ("array", "{\"jobs\":[1]}"),
+    ("dup", "{\"jobs\":[1],\"jobs\":[2],\"session\":\"a\",\"session\":\"b\"}"),
+    ("big", "{\"jobs\":[1],\"session\":{\"key\":\"中\"},\"turns\":[\"jobs\",\"session\",\"jobs\",\"session\",\"" + body + "\"]}"),
+  ] {
+    let (k, d) = item
+    sar_session(db, st, k, 1, Some("{bad"), Some(d), None)
+    keys.push(k)
+  }
+  sar_session(db, st, "summary-depth", 1, Some(sar_deep(513)), Some("{\"session\":42}"), None)
+  keys.push("summary-depth")
+  let rows = store::session_agent_rows_many(db, st, keys)
+  for count in [1, 0] {
+    let from = s.ran.length()
+    let cards = store::session_agent_cards_many(db, st, keys)
+    sar_must(s.ran.length() - from == count, "card count")
+    for k in keys {
+      match (rows.get(k), cards.get(k)) {
+        (Some(row), Some(c)) => {
+          let d = row.detail.unwrap_or(base_codec::json_null())
+          let obj = match d { base_codec::Json::Obj(_) => true; _ => false }
+          let jobs = match base_codec::json_get(d, "jobs") { Some(base_codec::Json::Arr(xs)) => Some(xs); _ => None }
+          let sess = base_codec::json_get(d, "session")
+          sar_must(obj == c.detail_is_obj && sar_text(c.summary) == sar_text(row.summary), "detail " + k)
+          sar_must(sar_jobs(jobs) == sar_jobs(c.jobs) && sar_jobs(c.session_jobs) == sar_jobs(store::session_jobs(db, st, k)), "jobs " + k)
+          sar_must(sar_text(c.detail_session) == if row.summary.is_none() { sar_text(sess) } else { "none" }, "session " + k)
+          let before = s.ran.length()
+          sar_must(sar_text(store::session_detail_session(db, st, k)) == sar_text(sess) && s.ran.length() == before + 1, "single " + k)
+        }
+        (None, None) => ()
+        _ => panic("missing " + k)
+      }
+    }
+  }
+  db.row_caches.clear()
+  let _ = store::session_agent_cards_many(db, st, ["big"])
+  let q = s.ran[s.ran.length() - 1]
+  let _ = sar_ok(db.query_each(q, [sql::SqlParam::Text(st), sql::SqlParam::Text("big")], fn(r : sql::SqlRow) -> Bool {
+    sar_must(r.col_text(1).length() < 128, "no detail transfer for nested words")
+    true
+  }))
+  db.verified_tables.set("session_detail", false)
+  match store::session_agent_cards_many(db, st, ["string"]).get("string") {
+    Some(c) => sar_must(c.jobs.is_none() && sar_jobs(c.session_jobs) == "[1]", "old database")
+    None => panic("old row")
+  }
+  db.close()
+  s.dispose()
+}
+
+test "agent cards cache only successful reads across both table generations" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = sar_ok(store::open_account_db(s.sh, "cards-cache")).db
+  let st = "ws/a"
+  let read = fn(n : Int) -> Unit {
+    let from = s.ran.length()
+    let cards = store::session_agent_cards_many(db, st, ["k", "absent", "k"])
+    sar_must(s.ran.length() - from == n && cards.length() == 1, "reads " + n.to_string())
+  }
+  sar_session(db, st, "k", 1, None, None, Some("{}"))
+  s.refuse.set("sql.all", "injected")
+  sar_must(store::session_agent_cards_many(db, st, ["k", "absent"]).length() == 0, "refused")
+  s.refuse.clear()
+  read(1)
+  read(0)
+  let _ = sar_ok(db.run_typed("UPDATE session SET summary = '{}' WHERE key = 'k'", params=[]))
+  read(1)
+  read(0)
+  let _ = sar_ok(db.run_typed("UPDATE session_detail SET detail = '{\"jobs\":[]}' WHERE key = 'k'", params=[]))
+  read(1)
+  read(0)
+  let many : Array[String] = ["k", "absent"]
+  for i in 0..<201 { many.push("missing-" + i.to_string()) }
+  for count in [2, 0] {
+    let from = s.ran.length()
+    let cards = store::session_agent_cards_many(db, st, many)
+    sar_must(cards.length() == 1 && s.ran.length() - from == count, "shards")
+  }
+  db.set_read_only(true)
+  read(1)
+  read(1)
+  db.close()
+  s.dispose()
+}
