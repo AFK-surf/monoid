@@ -678,9 +678,8 @@ fn said_of(j : form::Json) -> Option[MovedSaid] {
   }
 }
 
-/// `plan` then `bodiesOf` of what it says, as JSON in and out (the parity harness's, `l5real.movedSay`): `{ws, root,
-/// chains: [{genesis, entries}], bodies, own: {genesis, sub, key}, meant, now, moved, rootOut, salts}` to `{says,
-/// bodies}`, or why it cannot be said.
+/// `plan` then `bodiesOf` of what it says, as JSON in and out: `{ws, root, chains: [{genesis, entries}], bodies, own:
+/// {genesis, sub, key}, meant, now, moved, rootOut, salts}` to `{says, bodies}`, or why it cannot be said.
 pub fn statements_planned_json(args : base_codec::Json, pc : lock::Crypto) -> Result[base_codec::Json, String] {
   let a = codec_to_form(args)
   let text = fn(k : String) -> String { match st_text(a, k) { Some(x) => x; None => "" } }

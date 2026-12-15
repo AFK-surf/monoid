@@ -573,17 +573,6 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
       sql::SqlResult::Err(e) => return err_resp(e.to_string())
     }
   }
-  if op == "viewwork.snapshot" {
-    let st = j_s(args, "station")
-    let evs = match vw_station_events_for(sess, st) {
-      Some(e) => e
-      None => return err_resp("unknown station: " + st)
-    }
-    match evs.apply_snapshot(get_json(args, "body")) {
-      sql::SqlResult::Ok(_) => return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
-      sql::SqlResult::Err(e) => return err_resp(e.to_string())
-    }
-  }
   if op == "viewwork.sharedDelta" {
     let st = j_s(args, "station")
     let evs = match vw_station_events_for(sess, st) {
