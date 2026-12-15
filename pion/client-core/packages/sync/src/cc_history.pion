@@ -370,6 +370,11 @@ pub fn ClientCore::history_lull(self : ClientCore, st : String) -> Unit {
 
 /// `#behind`: whether a thread's summary goes further than what is held of it (`sync.ts:1047` `logSpan.max`).
 fn ClientCore::history_thread_behind(self : ClientCore, st : String, id : Int) -> Bool {
+  // (one let go to the cloud archive is not brought back in the background: never behind, its entries not looked at)
+  let last = match self.thread_position_read(st, id) {
+    Some((last, false)) => last
+    _ => return false
+  }
   let top = match self.entry_span_cached(st, id) {
     Some(Some((_, hi, _))) => hi
     Some(None) => 0
@@ -378,11 +383,7 @@ fn ClientCore::history_thread_behind(self : ClientCore, st : String, id : Int) -
       sql::SqlResult::Err(_) => 0
     }
   }
-  // (one let go to the cloud archive is not brought back in the background: never behind)
-  match self.thread_position_read(st, id) {
-    Some((last, evicted)) => !evicted && last > top
-    None => false
-  }
+  last > top
 }
 
 /// Update `catching` bookkeeping for one thread without emitting link/header notifications.
