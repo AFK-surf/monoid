@@ -943,14 +943,14 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
         let (changed, threads_changed) = self.session_detail_keep(st, key, body, cut=cut)
         if changed { self.session_jobs_told(st, key) }
         let anchor = views::conversation_of_session(self.db, st, key)
-        if anchor != key && store::session_summary(self.db, st, anchor).is_none() && store::session_detail(self.db, st, anchor).is_none() && self.transcripts.detail_turns.get(tk(st, anchor)).is_none() {
+        if anchor != key && store::session_summary(self.db, st, anchor).is_none() && !store::session_detail_exists(self.db, st, anchor) && self.transcripts.detail_turns.get(tk(st, anchor)).is_none() {
           self.session_detail_read(st, anchor)
         }
         self.session_touch(st, key)
         if changed || threads_changed {
           self.chat_told_again()
         }
-      } else if status >= 400 && status < 500 && store::session_detail(self.db, st, key).is_none() {
+      } else if status >= 400 && status < 500 && !store::session_detail_exists(self.db, st, key) {
         self.transcripts.detail_refused.set(tkey, self.station_refusal(status, body))
         self.session_touch(st, key)
         self.chat_told_again()

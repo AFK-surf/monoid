@@ -768,30 +768,19 @@ pub fn project_chat(
   // A chat's agents: those its thread names that are known, as its page reads them (`views.ts` `#agentsOf`,
   // `agent(…, forChat)`): each one's session as its detail held says it (its summary as listed now, `session_detail`),
   // else as its station lists it, else as the chat's row lists it; its jobs as its detail has them.
-  let chat_agents_raw : Array[base_codec::Json] = []
-  let chat_agents_jobs : Array[Option[Array[base_codec::Json]]] = []
   let thread_json = match thread_rec {
     Some(tr) => parse_json_or_null(tr.json)
     None => base_codec::json_null()
   }
-  match thread_rec {
-    Some(_) => {
-      for key in thread_member_keys(thread_json) {
-        match chat_agent_raw(db, station, key, chat_doc) {
-          Some((ra, jobs)) => {
-            chat_agents_raw.push(ra)
-            chat_agents_jobs.push(jobs)
-          }
-          None => ()
-        }
-      }
-    }
-    None => {
-      for r in j_arr(chat_doc, "agents") {
-        let key = j_str(r, "key")
-        chat_agents_raw.push(r)
-        chat_agents_jobs.push(if key.length() > 0 { store::session_jobs(db, station, key) } else { None })
-      }
+  let (chat_agents_raw, chat_agents_jobs) : (Array[base_codec::Json], Array[Option[Array[base_codec::Json]]]) = match thread_rec {
+    Some(_) => chat_agents_raw_many(db, station, thread_member_keys(thread_json), chat_doc)
+    None => ([], [])
+  }
+  if thread_rec.is_none() {
+    for r in j_arr(chat_doc, "agents") {
+      let key = j_str(r, "key")
+      chat_agents_raw.push(r)
+      chat_agents_jobs.push(if key.length() > 0 { store::session_jobs(db, station, key) } else { None })
     }
   }
   let chat_agents_out : Array[base_codec::Json] = []

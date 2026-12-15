@@ -1,0 +1,98 @@
+// What a session's agent card and its checks read of it, without the threads `session_detail` puts with its detail:
+// its detail as kept and its summary in one statement (`session_agent_rows_many`, for a chat's agents at once),
+// whether a detail is kept (`session_detail_exists`) and its detail's own `session` (`session_detail_session`). Each
+// answers as `session_detail` would of the parts it reads, and reads no `thread_member` or `thread` row.
+
+import "base_codec"
+import "sql"
+
+/// A session's detail as kept (`COALESCE(session_detail.detail, session.detail)`) and its summary, each parsed, none
+/// where not kept or not JSON.
+pub struct SessionAgentRow {
+  pub detail : Option[base_codec::Json]
+  pub summary : Option[base_codec::Json]
+}
+
+/// The rows of `keys` of `st` (each once), by key, in one statement where the database keeps `session_detail`: a key
+/// with no `session` row is not in it.
+pub fn session_agent_rows_many(db : sql::Sql, st : String, keys : Array[String]) -> Map[String, SessionAgentRow] {
+  let out : Map[String, SessionAgentRow] = Map::new()
+  let asked : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for k in keys {
+    if seen.contains(k) { continue }
+    seen.set(k, true)
+    asked.push(k)
+  }
+  if asked.length() == 0 {
+    return out
+  }
+  if !has_session_detail(db) {
+    // (a database from before `session_detail`: the statements `session_detail` reads it by, a key at a time, and
+    // where it keeps no detail object the summary as listed first, as a chat's agent was read: one column of one row)
+    for k in asked {
+      let detail = session_detail_raw(db, st, k)
+      let summary = match detail {
+        Some(base_codec::Json::Obj(_)) => session_summary(db, st, k)
+        _ => match session_listed_summary(db, st, k) { Some(s) => Some(s); None => session_summary(db, st, k) }
+      }
+      if detail.is_some() || summary.is_some() {
+        out.set(k, SessionAgentRow::{ detail, summary })
+      }
+    }
+    return out
+  }
+  if asked.length() == 1 {
+    let q = "SELECT COALESCE(sd.detail, s.detail), s.summary FROM session AS s LEFT JOIN session_detail AS sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ?1 AND s.key = ?2"
+    match row_typed(db, q, [sql::SqlParam::Text(st), sql::SqlParam::Text(asked[0])], fn(r : sql::SqlRow) -> SessionAgentRow {
+      SessionAgentRow::{ detail: parsed_opt(r.col_opt_text(0)), summary: parsed_opt(r.col_opt_text(1)) }
+    }) {
+      sql::SqlResult::Ok(Some(row)) => out.set(asked[0], row)
+      _ => ()
+    }
+    return out
+  }
+  let ks : Array[base_codec::Json] = []
+  for k in asked { ks.push(base_codec::json_str(k)) }
+  let q = "SELECT s.key, COALESCE(sd.detail, s.detail), s.summary FROM json_each(?1) AS k CROSS JOIN session AS s LEFT JOIN session_detail AS sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ?2 AND s.key = k.value"
+  let _ = db.query_each(q, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ks))), sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
+    let key = r.col_text(0)
+    if !out.contains(key) {
+      out.set(key, SessionAgentRow::{ detail: parsed_opt(r.col_opt_text(1)), summary: parsed_opt(r.col_opt_text(2)) })
+    }
+    true
+  })
+  out
+}
+
+/// `session_detail(db, st, key).is_some()`: a detail kept that is a JSON object, asked of SQLite alone (no text read
+/// out, nothing parsed, no summary or thread read) where the database keeps `session_detail`.
+pub fn session_detail_exists(db : sql::Sql, st : String, key : String) -> Bool {
+  if !has_session_detail(db) {
+    return match session_detail_raw(db, st, key) {
+      Some(base_codec::Json::Obj(_)) => true
+      _ => false
+    }
+  }
+  // (`json_type` refuses text that is not JSON, and SQLite need not stop an `AND` at its first false: `CASE` does. An
+  // object nested deeper than `base_codec` reads (`JSON_PARSE_MAX_DEPTH`) but within SQLite's limit is said kept,
+  // where `session_detail` reads none.)
+  let q = "SELECT 1 FROM session AS s LEFT JOIN session_detail AS sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ?1 AND s.key = ?2 AND CASE WHEN json_valid(COALESCE(sd.detail, s.detail)) THEN json_type(COALESCE(sd.detail, s.detail)) = 'object' ELSE 0 END"
+  match any_row(db, q, tr_params_typed(st, key)) {
+    sql::SqlResult::Ok(found) => found
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+/// `session_detail`'s `session` where the session has no summary (as its caller has just read): its detail's own, none
+/// where no detail object is kept or it names none.
+pub fn session_detail_session(db : sql::Sql, st : String, key : String) -> Option[base_codec::Json] {
+  match session_detail_raw(db, st, key) {
+    Some(raw) =>
+    match raw {
+      base_codec::Json::Obj(_) => base_codec::json_get(raw, "session")
+      _ => None
+    }
+    None => None
+  }
+}
