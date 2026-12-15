@@ -154,3 +154,55 @@ test "what either list let go of is read again, and links carried from another g
   db.close()
   s.dispose()
 }
+
+test "chat.draw's links read with their records and chat.with_opened take every one of each other, as read alone" {
+  let (s, db, _, all) = dns_setup("draw-with-records")
+  let opened_alone = dns_text(DrawReads::new().named(db, all, false))
+  let links_alone = dns_text(DrawReads::new().named(db, all, true, chat_gen=5L, with_records=true))
+  dns_must(links_alone == opened_alone, "the links read with records as the opened list reads: " + links_alone)
+  dns_must(links_alone.contains("live|false|{"), "the listed one's record read")
+  // (links first: the opened list reads nothing again, the listed one too)
+  let d = DrawReads::new()
+  s.ran.clear()
+  let _ = d.named(db, all, true, chat_gen=5L, with_records=true)
+  dns_must(dns_named(s) == 1, "links read once")
+  dns_must(dns_text(d.named(db, all, false, chat_gen=5L)) == opened_alone && dns_named(s) == 1, "the opened list reads none again")
+  // (the opened list first: the links take its records as they are)
+  let d2 = DrawReads::new()
+  let _ = d2.named(db, all, false, chat_gen=5L)
+  d2.opened_chat_gen = 5L
+  s.ran.clear()
+  dns_must(dns_text(d2.named(db, all, true, chat_gen=5L, with_records=true)) == links_alone && dns_named(s) == 0, "links read nothing, records kept")
+  // (the links read before without records hold nothing for a read with them)
+  let d3 = DrawReads::new()
+  let _ = d3.named(db, all, true, chat_gen=5L)
+  s.ran.clear()
+  dns_must(dns_text(d3.named(db, all, true, chat_gen=5L, with_records=true)) == links_alone && dns_named(s) == 1, "read again with records")
+  db.close()
+  s.dispose()
+}
+
+test "a linked chat's agents made once for its record and language however many mentions draw them, again as its model moves" {
+  let d = DrawReads::new()
+  let rec = fn(model : String) -> String {
+    base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_str("c-1")), ("agents", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("s-1")), ("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str(model))])]))]))
+  }
+  let k = "ws/a\u{1}c-1"
+  let first = d.agents_of(k, Some(rec("claude-opus-5-5")), "zh")
+  dns_must(base_codec::json_stringify(base_codec::json_arr(first)) == "[{\"runtime\":\"claude\",\"maker\":\"anthropic\"}]", "its maker")
+  // (thirty mentions of it, drawn twice: the very list made the first time, nothing parsed again)
+  for _ in 0..<60 {
+    dns_must(physical_equal(d.agents_of(k, Some(rec("claude-opus-5-5")), "zh"), first), "the list made once")
+  }
+  // (its agent's model moved: made anew; another language too; none for a chat with no record, nothing kept of it)
+  let moved = d.agents_of(k, Some(rec("gpt-6.2")), "zh")
+  dns_must(base_codec::json_stringify(base_codec::json_arr(moved)) == "[{\"runtime\":\"claude\",\"maker\":\"openai\"}]", "its new maker")
+  dns_must(!physical_equal(d.agents_of(k, Some(rec("gpt-6.2")), "en"), moved), "made again in another language")
+  dns_must(d.agents_of("ws/a\u{1}gone", None, "zh").is_empty() && !d.linked_agents.contains("ws/a\u{1}gone"), "none without a record")
+  // (its key let go of by the links read again without it)
+  let (s, db, _, _) = dns_setup("agents-let-go")
+  let _ = d.named(db, [("ws/a", "live")], true, with_records=true)
+  dns_must(!d.linked_agents.contains(k), "let go of with its key")
+  db.close()
+  s.dispose()
+}

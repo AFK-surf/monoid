@@ -1535,7 +1535,8 @@ test("twenty live chat draws reuse file presence and linked and opened chats, in
   assert.deepEqual(original.slice(0, 20).map(x => x[1]), entries.slice(0, 20).map((_, i) => [[key, i < 19]]));
   assert.deepEqual(original.slice(20, 30).map(x => x[2]), links.map((r, i) => [[r.title, r.thread, i === 9]]));
   assert.deepEqual(first.opened.map(o => o.session).sort(), children.map(c => c.id).sort());
-  assert.equal(counts.linked, 1);
+  // (the links' candidates, and the records of the listed ones their mentions read the agents of)
+  assert.equal(counts.linked, 2);
   assert.ok(counts.opened > 0 && counts.kept > 0 && counts.formerly > 0, JSON.stringify(counts));
   Object.assign(counts, { kept: 0, linked: 0, opened: 0, formerly: 0 });
   for (let i = 1; i <= 20; i++) {

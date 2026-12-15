@@ -4220,6 +4220,9 @@ pub let absolute_times : signals::Signal[Bool] = signals::signal(false, same=fn(
 // origin: message_words.mbt:12:1:29:29
 let ref_at_alpha : Double = 0.7
 
+// (message_words.pion: how many makers' marks a mention leads with before `+N`)
+let ref_marks_most : Int = 3
+
 // origin: model.mbt:685:1:70:104
 let workspaces_made : signals::Ref[Option[(codec::Json, (Array[Workspace], Bool, Bool))]] = signals::ref_new(Option::None)
 

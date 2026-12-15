@@ -407,9 +407,11 @@ test "words with a mark leave the field as they stand: the same inks from the fr
   if !(typed.length() == 3) { panic("assert_eq failed at chat_refs_wbtest.mbt:394") }
   tap_send(t)
   t.draw()
-  if !(inks() == typed) { panic("assert_eq failed at chat_refs_wbtest.mbt:397") }
+  // (the field's `@` a little lighter; the message's mark of its chat drawn in the title's accent in its place)
+  let at = sfbase::ref_mention_at_color(sf::theme().p.accent)
+  if !(inks() == collections::arr_filter(typed, fn(c) { c != at })) { panic("assert_eq failed at chat_refs_wbtest.mbt:397") }
   // (what was sent as it stands in the list: its mark and words, the page made as nodes flying none of the old one's)
-  if !(t.find("@首页") is Some(_)) { panic("assertion failed at chat_refs_wbtest.mbt:399: expected true") }
+  if !(t.find("首页") is Some(_)) { panic("assertion failed at chat_refs_wbtest.mbt:399: expected true") }
   t.draw()
   if !(t.run_rects("吧").length() == 1) { panic("assertion failed at chat_refs_wbtest.mbt:401: expected true") }
 }

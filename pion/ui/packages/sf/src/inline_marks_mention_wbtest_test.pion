@@ -1,0 +1,138 @@
+// A chat reference's inline marks (mention_monoid_drawing, mention_maker_drawing): outlines filled even-odd made to
+// fill the same under the non-zero rule an inline drawing is filled by (normalize_nonzero_winding), the still.fail mark
+// with its eyes cut out, a maker's mark by its maker or runtime, and the still.fail mark where there is none.
+
+import "collections"
+import "pixels"
+
+fn mm_layer(d : String, even_odd : Bool) -> pixels::VectorPath {
+  pixels::VectorPath::{ d, fill: 0x000000FFL, stroke: 0x00000000L, width: 0.0, even_odd, sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 }
+}
+
+/// Drawables as a host registers them: a maker's ring (a square with a square hole, one layer filled even-odd, both
+/// running the same way), another maker's solid mark, and the still.fail mark (a square, eyes as layers of their own).
+fn mm_register() -> Unit {
+  let v = fn(layers : Array[pixels::VectorPath]) { pixels::Vector::{ w: 24.0, h: 24.0, layers } }
+  register_drawables(collections::ordered_map_from_array([
+    ("maker_anthropic", v([mm_layer("M 2 2 H 22 V 22 H 2 Z M 8 8 H 16 V 16 H 8 Z", true)])),
+    ("maker_gemini", v([mm_layer("M 12 1 L 23 12 L 12 23 L 1 12 Z", false)])),
+    ("maker_hermes", v([pixels::VectorPath::{ d: "M6,4v16M18,4v16M6,12h12", fill: 0x00000000L, stroke: 0x000000FFL, width: 2.0, even_odd: false, sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 }])),
+    ("stillfail_mark", v([mm_layer("M 0 0 H 24 V 24 H 0 Z", false), mm_layer("M 6 8 H 9 V 11 H 6 Z", false), mm_layer("M 15 8 H 18 V 11 H 15 Z", false)])),
+  ]))
+}
+
+fn mm_area(pts : Array[Double]) -> Double {
+  outline_area2(pts)
+}
+
+/// Every outline of `d` with whether it runs clockwise (seen y down), in order.
+fn mm_turns(d : text::InlineDrawing) -> Array[Bool] {
+  let out : Array[Bool] = []
+  for g in d.paths {
+    for one in g {
+      out.push(mm_area(one.0) > 0.0)
+    }
+  }
+  out
+}
+
+fn mm_bools(xs : Array[Bool]) -> String {
+  collections::arr_map(xs, fn(x) { if x { "cw" } else { "ccw" } }).join(",")
+}
+
+fn mm_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("mention marks: " + msg)
+  }
+}
+
+test "normalize_nonzero_winding: an outline in an even number of others clockwise, in an odd number anticlockwise" {
+  let square = fn(x0 : Double, y0 : Double, x1 : Double, y1 : Double, cw : Bool) -> (Array[Double], Bool) {
+    (if cw { [x0, y0, x1, y0, x1, y1, x0, y1] } else { [x0, y0, x0, y1, x1, y1, x1, y0] }, true)
+  }
+  // (an outer edge, a hole in it, an island in the hole, and another outer edge beside: all anticlockwise as drawn)
+  let subs = [square(0.0, 0.0, 10.0, 10.0, false), square(2.0, 2.0, 8.0, 8.0, false), square(4.0, 4.0, 6.0, 6.0, false), square(12.0, 0.0, 14.0, 2.0, false)]
+  let out = normalize_nonzero_winding(subs)
+  let turns = collections::arr_map(out, fn(one) { mm_area(one.0) > 0.0 })
+  mm_must(turns == [true, false, true, true], "depth 0, 1, 2, 0: " + mm_bools(turns))
+  // (as they were drawn, where already so: the same points)
+  mm_must(out[1].0 == subs[1].0, "a hole already anticlockwise kept as it is")
+  // (one already right stays; too few points to be an outline kept as they are)
+  let again = normalize_nonzero_winding(out)
+  mm_must(collections::arr_map(again, fn(one) { one.0 }) == collections::arr_map(out, fn(one) { one.0 }), "settled")
+  let short = normalize_nonzero_winding([([1.0, 2.0], false)])
+  mm_must(short[0].0 == [1.0, 2.0], "a point kept")
+}
+
+test "mention_monoid_drawing: the still.fail mark in one path, its eyes cut out, 0.78 em across by default" {
+  let prev = drawables.v
+  mm_register()
+  match mention_monoid_drawing() {
+    Some(d) => {
+      mm_must(d.paths.length() == 1, "one path: " + d.paths.length().to_string())
+      mm_must(mm_turns(d) == [true, false, false], "its square clockwise, its eyes anticlockwise: " + mm_bools(mm_turns(d)))
+      mm_must((d.width - (0.78 + 0.24)).abs() < 1.0e-6 && d.baseline == pill_mark_baseline && d.height == 0.90, "0.78 em and 0.24 em after it: " + d.width.to_string())
+      // (its ink's middle on the capsule's marks' middle)
+      let mut y0 = 1.0e9
+      let mut y1 = -1.0e9
+      for one in d.paths[0] {
+        let mut j = 1
+        while j < one.0.length() {
+          y0 = dmin(y0, one.0[j])
+          y1 = dmax(y1, one.0[j])
+          j += 2
+        }
+      }
+      mm_must(((y0 + y1) / 2.0 - 0.44).abs() < 1.0e-6, "centred on 0.44 em: " + ((y0 + y1) / 2.0).to_string())
+    }
+    Option::None => panic("mention marks: none drawn")
+  }
+  match (mention_monoid_drawing(icon_em=0.86, gap_em=0.14), mention_monoid_drawing()) {
+    (Some(a), Some(b)) => mm_must((a.width - 1.0).abs() < 1.0e-6 && (b.width - 1.02).abs() < 1.0e-6, "kept apart by size and room")
+    _ => panic("mention marks: none drawn")
+  }
+  register_drawables(prev)
+}
+
+test "mention_maker_drawing: a maker's mark with its holes open, by its maker or runtime; the still.fail mark for mar or none drawn" {
+  let prev = drawables.v
+  mm_register()
+  match mention_maker_drawing("anthropic", "claude") {
+    Some(d) => {
+      mm_must(mm_turns(d) == [true, false], "its ring's hole anticlockwise: " + mm_bools(mm_turns(d)))
+      mm_must((d.width - (20.0 / 24.0 * 0.86 + 0.24)).abs() < 1.0e-6, "0.86 em across its viewport, its ink's width and 0.24 em: " + d.width.to_string())
+    }
+    Option::None => panic("mention marks: no anthropic")
+  }
+  // (by runtime where no maker is said: agy's own mark, none drawn here, so the still.fail mark)
+  match (mention_maker_drawing("gemini", "agy", gap_em=0.14), mention_maker_drawing("", "mar"), mention_maker_drawing("unknown-maker", "agy", gap_em=0.14), mention_monoid_drawing(gap_em=0.14), mention_monoid_drawing()) {
+    (Some(g), Some(mar), Some(unknown), Some(m14), Some(m)) => {
+      mm_must(mm_turns(g) == [true] && (g.width - (22.0 / 24.0 * 0.86 + 0.14)).abs() < 1.0e-6, "gemini's: " + g.width.to_string())
+      mm_must(mar == m && unknown == m14, "mar's and one with no drawable the still.fail mark, with the room asked")
+    }
+    _ => panic("mention marks: none drawn")
+  }
+  // (drawables registered again: what was made of the old let go of)
+  register_drawables(collections::ordered_map_new())
+  mm_must(mention_maker_drawing("anthropic", "claude").is_none() && mention_monoid_drawing().is_none(), "none without drawables")
+  register_drawables(prev)
+}
+
+test "mention_maker_drawing: a mark drawn as a stroke filled as its outline, clockwise; a runtime not known the still.fail mark, never another maker's" {
+  let prev = drawables.v
+  mm_register()
+  match (mention_maker_drawing("", "hermes"), mention_monoid_drawing(), mention_maker_drawing("", "future-rt"), mention_maker_drawing("anthropic", "claude")) {
+    (Some(h), Some(m), Some(unknown), Some(a)) => {
+      mm_must(h != m && h.paths.length() == 1, "hermes's own mark, one path")
+      // (its three strokes' quads and the joint where the bar meets nothing: every piece clockwise)
+      mm_must(mm_turns(h).length() >= 3 && collections::arr_iter(mm_turns(h)).all(fn(cw) { cw }), "every piece clockwise: " + mm_bools(mm_turns(h)))
+      // (as wide as its strokes' ink: 12 units between its stems' middles and a stroke's width, 2 units, of 24)
+      mm_must((h.width - (14.0 / 24.0 * 0.86 + 0.24)).abs() < 1.0e-6, "its strokes' ink across: " + h.width.to_string())
+      mm_must(unknown == m && unknown != a, "a runtime not known: the still.fail mark, not Anthropic's")
+    }
+    _ => panic("mention marks: none drawn")
+  }
+  mm_must(mention_maker_key("", "future-rt") == "stillfail_mark" && mention_maker_key("", "claude") == "maker_anthropic" && mention_maker_key("anthropic", "claude") == "maker_anthropic", "keys by what is drawn")
+  mm_must(mention_maker_key("", "mar") == "stillfail_mark" && mention_maker_key("", "hermes") == "maker_hermes", "mar's and hermes's keys")
+  register_drawables(prev)
+}
