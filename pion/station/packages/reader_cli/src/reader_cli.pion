@@ -998,7 +998,11 @@ fn run_builder_footprint(sep : String, keep_open : Bool) -> Unit {
         let items = reader.push(chunk)
         for i in 0..<items.length() {
           let out = match items[i] {
-            host_shim::LineItem::Line(line) => base_codec::json_stringify(footprint::answer(line, sep))
+            host_shim::LineItem::Line(line) => {
+              let cpu0 = sql_db::thread_cpu_ns()
+              let answer = footprint::answer(line, sep)
+              base_codec::json_stringify(sql_db::with_cpu_ms(answer, sql_db::thread_cpu_ms_since(cpu0)))
+            }
             host_shim::LineItem::TooLong(_) => base_codec::json_stringify(footprint::error_json("line too long", "EINVAL"))
           }
           if !host_shim::write_stdout_line(out) {

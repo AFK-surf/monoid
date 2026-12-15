@@ -16,6 +16,7 @@ import { packFile } from "../src/sessions/archive.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
 import { golden } from "./pion-golden.ts";
+import { withoutCpuMs } from "./builder-cpu.ts";
 import { pinnedPion } from "./pion-pinned.ts";
 
 const GOLDEN = golden("builders-search");
@@ -549,7 +550,7 @@ test("protocol & wire as MoonBit: unknown/finished cancel silent, distinguishabl
   // Normalize MoonBit Failure source-location prefix (`src/search/match.mbt:...:... FAILED: `) when comparing error replies.
   const normalize = (lines: string[]) =>
     lines.map((l) => {
-      const obj = JSON.parse(l);
+      const obj = withoutCpuMs(JSON.parse(l), "a search answer");
       if (typeof obj.error === "string") {
         obj.error = obj.error.replace(/^.*FAILED:\s*/, "");
       }
@@ -657,7 +658,7 @@ test("packed .zst history and the production Search on the station's reader as M
         proc.postMessage({ type: "query", id: 1, query, asker: askerA, kinds: ["history"] });
       });
     try {
-      const pionA = await askOne(pionProc, "alphaonlytoken");
+      const pionA = withoutCpuMs(await askOne(pionProc, "alphaonlytoken"), "a search answer");
       GOLDEN.check("packed .zst history search", pionA, "packed .zst history search must answer as MoonBit's");
       assert.equal(pionA.groups.length, 1);
       assert.equal(pionA.groups[0].hits.length, 1);
