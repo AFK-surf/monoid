@@ -581,6 +581,13 @@ fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Bur
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
+  // (a row worded in another language than every shared row is said to be lets go of that, in the same burst)
+  if named is base_codec::Json::Obj(_) || quoted_only || local_admin {
+    match self.unmark_shared_rows_lang_in_burst(b) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
   let own = if viewer.is_some() { viewer } else { self.shared_viewer }
   let (me, selves, hidden_known, muted_known) = match own {
     Some(v) => (v.me, v.selves, v.hidden_known, v.muted_known)
@@ -914,6 +921,9 @@ pub fn ClientCore::set_row_language(self : ClientCore, lang : String) -> Unit {
     }
   }
   if self.lang == lang {
+    // (rows said to be in another language than the core's, as one this run began in, are worded in it now; none said,
+    // they stay as they are, as a language never changed reads none of them)
+    if !self.db.is_read_only() { self.reword_shared_rows(lang, marked_only=true) }
     return
   }
   self.lang = lang
@@ -937,7 +947,66 @@ pub fn ClientCore::set_row_language(self : ClientCore, lang : String) -> Unit {
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { !protocol::evaluate_topic_policy(t).lazy_when_idle })
 }
 
-fn ClientCore::reword_shared_rows(self : ClientCore, lang : String) -> Unit {
+/// The language every shared row kept with words of its own (`named`, quoted only, the local admin's) is worded in, where
+/// known: written in the transaction of the rows `reword_shared_rows` words, and let go of in the burst of any such row
+/// worded in another (`unmark_shared_rows_lang_in_burst`), so a run in the language the rows are in reads none of them.
+let SHARED_ROWS_LANG_META_KEY : String = "shared_rows_lang"
+
+/// What `SHARED_ROWS_LANG_META_KEY` says ('' for none) as `rd` last read or wrote it of `db`, where nothing has written
+/// `meta` or rolled back since.
+fn shared_rows_lang_held(rd : StationReadings, db : sql::Sql) -> Option[String] {
+  match rd.shared_rows_lang {
+    Some((id, generation, value)) if id == db.id && generation == db.table_generation("meta") && store::row_cache_trusted(db) => Some(value)
+    _ => None
+  }
+}
+
+/// What `SHARED_ROWS_LANG_META_KEY` says ('' for none), read again only where `meta` moved since it was last held.
+fn shared_rows_lang_read(rd : StationReadings, db : sql::Sql) -> sql::SqlResult[String] {
+  match shared_rows_lang_held(rd, db) {
+    Some(value) => return sql::SqlResult::Ok(value)
+    None => ()
+  }
+  let generation = db.table_generation("meta")
+  match store::get_meta(db, SHARED_ROWS_LANG_META_KEY) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(kept) => {
+      let value = kept.unwrap_or("")
+      rd.shared_rows_lang = Some((db.id, generation, value))
+      sql::SqlResult::Ok(value)
+    }
+  }
+}
+
+/// Lets go of the language every shared row is said to be in where it is not this station's (`shared_lang`), in the
+/// burst writing a row worded in it: a steady stream in one language costs no statement.
+fn StationEvents::unmark_shared_rows_lang_in_burst(self : StationEvents, b : sql::Burst) -> sql::SqlResult[Unit] {
+  let kept = match shared_rows_lang_read(self.rd, b.db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(value) => value
+  }
+  if kept == "" || kept == self.shared_lang { return sql::SqlResult::Ok(()) }
+  match b.run_typed("DELETE FROM meta WHERE key = ?", params=[sql::SqlParam::Text(SHARED_ROWS_LANG_META_KEY)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      // (held at the generation the delete moved to: a rollback moves it again, so it is read again then)
+      self.rd.shared_rows_lang = Some((b.db.id, b.db.table_generation("meta"), ""))
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
+/// Words every shared row kept in `lang`, reading none where `SHARED_ROWS_LANG_META_KEY` says they are in it already;
+/// that is written only in the transaction of what it words, so a burst rolled back leaves it unsaid.
+/// `marked_only`: only where the mark names another language.
+fn ClientCore::reword_shared_rows(self : ClientCore, lang : String, marked_only : Bool = false) -> Unit {
+  let rd = self.events.rd
+  // (one that cannot be read is taken as none: every row is read and worded again)
+  match shared_rows_lang_read(rd, self.db) {
+    sql::SqlResult::Ok(kept) if kept == lang || (marked_only && kept == "") => return
+    sql::SqlResult::Err(_) if marked_only => return
+    _ => ()
+  }
   let updated : Map[String, Array[String]] = Map::new()
   let chats = match store::rows_typed(
     self.db,
@@ -949,11 +1018,10 @@ fn ClientCore::reword_shared_rows(self : ClientCore, lang : String) -> Unit {
       (r.col_text(0), r.col_text(1), r.col_text(2), r.col_text(3), r.col_int(4) == 1, r.col_int(5) == 1)
     },
   ) {
-    sql::SqlResult::Ok(rows) if rows.length() > 0 => rows
-    _ => return
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(_) => return
   }
   let b = sql::Burst::new(self.db)
-  let mut failed = false
   for chat in chats {
     let (station, id, json, named, quoted_only, local_admin) = chat
     let row = shared_object_of_text(json)
@@ -966,8 +1034,7 @@ fn ClientCore::reword_shared_rows(self : ClientCore, lang : String) -> Unit {
       ]) {
         sql::SqlResult::Err(_) => {
           b.rollback()
-          failed = true
-          break
+          return
         }
         sql::SqlResult::Ok(_) => {
           let ids = updated.get(station).unwrap_or([])
@@ -977,7 +1044,15 @@ fn ClientCore::reword_shared_rows(self : ClientCore, lang : String) -> Unit {
       }
     }
   }
-  if !failed && b.commit() is sql::SqlResult::Ok(_) {
+  match b.run_typed(store::sql_meta_put(), params=[sql::SqlParam::Text(SHARED_ROWS_LANG_META_KEY), sql::SqlParam::Text(lang)]) {
+    sql::SqlResult::Err(_) => {
+      b.rollback()
+      return
+    }
+    sql::SqlResult::Ok(_) => ()
+  }
+  if b.commit() is sql::SqlResult::Ok(_) {
+    rd.shared_rows_lang = Some((self.db.id, self.db.table_generation("meta"), lang))
     for station in updated.keys() {
       self.outbox.tell(CoreEvent::ChatsChanged(station, updated.get(station).unwrap_or([])))
     }

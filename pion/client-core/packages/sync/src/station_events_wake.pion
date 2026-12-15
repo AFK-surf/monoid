@@ -157,10 +157,58 @@ struct StreamWoke {
 pub struct StreamParts {
   now : () -> Int64
   note : (String, Int64, Int64) -> Unit
+  // (each event of `sse:apply` by its kind, `sse_apply_kind_label`: what of a chunk's writing each kind took)
+  note_apply_kind : Option[(String, Int64, Int64) -> Unit]
 }
 
-pub fn StreamParts::new(now : () -> Int64, note : (String, Int64, Int64) -> Unit) -> StreamParts {
-  StreamParts::{ now, note }
+pub fn StreamParts::new(now : () -> Int64, note : (String, Int64, Int64) -> Unit, note_apply_kind : Option[(String, Int64, Int64) -> Unit] = None) -> StreamParts {
+  StreamParts::{ now, note, note_apply_kind }
+}
+
+/// The kind an event of a station's stream is timed as inside `sse:apply`: a few fixed names, never a station's,
+/// chat's or person's, so a turn's steps stay within the names it keeps.
+pub fn sse_apply_kind_label(ev_name : String) -> String {
+  match ev_name {
+    "overview" => "overview"
+    "overview-patch" => "overview_patch"
+    "chat-changed" | "chat-shared" | "chat-shared-removed" => "chat"
+    "chat-mark" | "pin" | "read" | "hidden" | "muted" | "kept" | "dismiss" | "said" => "mark"
+    "thread" | "thread-removed" => "thread"
+    "session" | "session-pending" | "session-removed" => "session"
+    "job" | "job-removed" => "job"
+    _ => "other"
+  }
+}
+
+/// `apply_one_sse_event_untimed`, each event timed by its kind where a host listens (`StreamParts.note_apply_kind`).
+fn StationEvents::apply_one_sse_event(
+  self : StationEvents,
+  b : sql::Burst,
+  ev_name : String,
+  payload : base_codec::Json,
+  changed_chats : Array[String],
+  pending_events : Array[CoreEvent],
+  missed_flag : Array[Bool],
+  marks_dirty : Array[(String, base_codec::Json)],
+  newly_dirty : Array[Int],
+  lock_payloads : Array[base_codec::Json],
+  staged_job_ops : Array[StagedJobOp],
+  live_moves : Option[Array[Bool]] = None,
+  replaced : Array[(Int, Int)] = [],
+  held_marks : Option[HeldMarksCache] = None,
+  raw : String = "",
+) -> sql::SqlResult[Int] {
+  let (now, note) = match self.woke.parts {
+    Some(p) => match p.note_apply_kind {
+      Some(note) => (p.now, note)
+      None => return self.apply_one_sse_event_untimed(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves~, replaced~, held_marks~, raw~)
+    }
+    None => return self.apply_one_sse_event_untimed(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves~, replaced~, held_marks~, raw~)
+  }
+  let from = now()
+  let applied = self.apply_one_sse_event_untimed(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves~, replaced~, held_marks~, raw~)
+  note(sse_apply_kind_label(ev_name), from, now())
+  applied
 }
 
 /// The streams opened of every station's, each numbered by it (`link.ts` `streamsOpened`): a station's stream made
