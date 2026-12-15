@@ -897,7 +897,8 @@ test "hang_summary_metric_params says why the glyph atlas started over and the f
 ///|
 test "hang_summary_metric_params says how the frames went at drawing a part of the surface alone, only where the host said it" {
   let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  hang_summary_surface_part_params(attrs, hostapi::SurfacePart::{
+  hang_summary_surface_part_params(attrs, {
+    ..hostapi::SurfacePart::unknown(),
     hits: 10,
     misses: 1,
     last_reason: 9,
@@ -948,6 +949,104 @@ test "hang_summary_metric_params says how the frames went at drawing a part of t
     if collections::ordered_map_get_mapkey(nattrs, k) is Some(_) {
       panic(k + " with no surface part said: left out")
     }
+  }
+}
+
+///|
+test "hang_summary_surface_part_params says the misses by reason, only the reasons that missed" {
+  let all_names = [
+    "sp_miss_precond", "sp_miss_bad_rect", "sp_miss_inst_kind", "sp_miss_cur_area", "sp_miss_glass_plan",
+    "sp_miss_run_key", "sp_miss_age_fail", "sp_miss_age_range", "sp_miss_hist_invalid", "sp_miss_union_area",
+  ]
+  // every reason missed once or more: each said under its own name, in miss_by_reason's order
+  let every : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_surface_part_params(every, {
+    ..hostapi::SurfacePart::unknown(),
+    hits: 3,
+    misses: 55,
+    last_reason: 10,
+    last_sub: 0L,
+    last_age: 2,
+    last_shown: 1,
+    miss_precond: 1,
+    miss_bad_rect: 2,
+    miss_inst_kind: 3,
+    miss_cur_area: 4,
+    miss_glass_plan: 5,
+    miss_run_key: 6,
+    miss_age_fail: 7,
+    miss_age_range: 8,
+    miss_hist_invalid: 9,
+    miss_union_area: 10,
+  })
+  for i in 0..<all_names.length() {
+    attr_is(every, all_names[i], (i + 1).to_double())
+  }
+  // some reasons missed, others 0 or not said (-1): only those that missed said
+  let some : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_surface_part_params(some, {
+    ..hostapi::SurfacePart::unknown(),
+    hits: 7,
+    misses: 3,
+    last_reason: 8,
+    last_sub: 0L,
+    last_age: 2,
+    last_shown: 1,
+    miss_precond: 1,
+    miss_bad_rect: 0,
+    miss_age_range: 2,
+    miss_union_area: 0,
+  })
+  attr_is(some, "sp_miss_precond", 1.0)
+  attr_is(some, "sp_miss_age_range", 2.0)
+  for k in all_names {
+    if k != "sp_miss_precond" && k != "sp_miss_age_range" && collections::ordered_map_get_mapkey(some, k) is Some(_) {
+      panic(k + " 0 or not said: left out")
+    }
+  }
+  attr_is(some, "sp_hits", 7.0)
+  // hits alone, every reason 0: no sp_miss_* at all
+  let hits : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_surface_part_params(hits, {
+    ..hostapi::SurfacePart::unknown(),
+    hits: 9,
+    misses: 0,
+    last_reason: 0,
+    last_sub: 0L,
+    last_age: 1,
+    last_shown: 1,
+    miss_precond: 0,
+    miss_bad_rect: 0,
+    miss_inst_kind: 0,
+    miss_cur_area: 0,
+    miss_glass_plan: 0,
+    miss_run_key: 0,
+    miss_age_fail: 0,
+    miss_age_range: 0,
+    miss_hist_invalid: 0,
+    miss_union_area: 0,
+  })
+  for k in all_names {
+    if collections::ordered_map_get_mapkey(hits, k) is Some(_) {
+      panic(k + " with hits alone: left out")
+    }
+  }
+  // a host that says no surface part (!known), even with reasons set: none of it said
+  let unknown : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_surface_part_params(unknown, { ..hostapi::SurfacePart::unknown(), miss_precond: 4, miss_union_area: 2 })
+  if unknown.length() != 0 {
+    panic("surface part unknown: no sp_miss_* said")
+  }
+  // end to end through a real invar window: the reasons summed over its samples
+  let s = sealed_summary(0, 0.0, [
+    { ..present_sample_of(1, 2, 12.0, 16.7), surface_part: { ..hostapi::SurfacePart::unknown(), hits: 10, misses: 1, last_reason: 1, last_sub: 0L, last_age: 2, last_shown: 2, miss_precond: 1, miss_age_range: 0 } },
+    { ..present_sample_of(0, 0, 9.0, 8.4), surface_part: { ..hostapi::SurfacePart::unknown(), hits: 5, misses: 2, last_reason: 8, last_sub: 0L, last_age: 3, last_shown: 1, miss_precond: 0, miss_age_range: 2 } },
+  ])
+  let sattrs = attrs_of(hang_summary_metric_params(s, 10.0))
+  attr_is(sattrs, "sp_miss_precond", 1.0)
+  attr_is(sattrs, "sp_miss_age_range", 2.0)
+  if collections::ordered_map_get_mapkey(sattrs, "sp_miss_bad_rect") is Some(_) {
+    panic("sp_miss_bad_rect not said: left out")
   }
 }
 
