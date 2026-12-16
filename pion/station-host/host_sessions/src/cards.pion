@@ -207,6 +207,7 @@ fn dispatch_chat_post(
         logins=Some(remoting.logins),
         own_station=field(remoting.cloud_state(), "station"),
         drive_state=remoting.connects_drive,
+        on_rows=owner_rows_sink(owner),
       ) {
         Some(Some(res)) => {
           if !(prop(res, "isError") is Bool(true)) { clear_held_post(owner, session, held_id) }

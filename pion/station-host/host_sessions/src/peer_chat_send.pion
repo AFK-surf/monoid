@@ -178,7 +178,13 @@ fn create_peer_chat_with(
     prop(args,"title"),nullable_text(link),base_codec::json_int(if mode=="me" { 1 } else { 0 }),base_codec::json_int64(now_ms),
   ])
   local.close()
-  match stored { Err(e) => return Err(e.message); _ => () }
+  match stored {
+    Err(e) => return Err(e.message)
+    // (the opener told of the chat it opened there, before its first message: store.ts `insertOpened`; one opened
+    // before and asked again inserts nothing and tells nothing)
+    Ok(n) if n > 0 => rows_to_actor(call.box, [opened_mark_row(station, child, call.session, prop(args,"title"), now_ms)])
+    Ok(_) => ()
+  }
   if !(prop(got,"said") is Bool(true)) {
     let there = PeerChatTarget::{workspace:ws,station:station,key:child,as_ws:ws,xshare:None}
     match send_first(there,from,text_column(row,"workspace")) {

@@ -586,7 +586,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
   }
   let made : Array[String] = []
   let now = clock_now_ms(w)
-  match handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~, on_rows=self.events.on_rows) {
+  match handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~, on_rows=events_rows_sink(self.events)) {
     Ok(deliver) => {
       // (each chat this event began, its rows committed: the plugins' `chat.created`)
       for k in made { chat_made(owner, k, now) }

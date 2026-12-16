@@ -205,7 +205,7 @@ fn call_devices_or_connects_tool(
           None => ()
         }
       }
-      return Some(Some(handle_phone_use_mcp(w, db, svc, session, ws, args, box=Some(owner.box), on_rows=comma_sink(owner.comma_bridge))))
+      return Some(Some(handle_phone_use_mcp(w, db, svc, session, ws, args, box=Some(owner.box), on_rows=owner_rows_sink(owner))))
     }
     if name == "adb_devices" {
       return Some(Some(text_result(svc.list_phones_for_workspace_json(ws), false)))

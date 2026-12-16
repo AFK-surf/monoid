@@ -148,8 +148,10 @@ fn MemberEvents::tell_sessions(self : MemberEvents, keys : Array[String]) -> Uni
   let st = self.shared.sessions
   for k in keys {
     st.ask(k)
-    // (made again since it was removed: what its read brings back stands)
-    let _ = st.removed_inflight.remove(k)
+    // (made again since it was removed: one the read out now does not read stands; one it reads may be the one
+    // removed, so it stays marked until that read is back and is read again in the next, never told over its
+    // `session-removed`)
+    if !st.taken_inflight.contains(k) { let _ = st.removed_inflight.remove(k) }
   }
   self.flush_sessions()
 }

@@ -1023,6 +1023,7 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
       state_recorded: true,
       decl_seq: 1L,
       progress_seq: 1L,
+      tid: 0L,
     }
     let ext_rep = reply(200, "{\"ok\":\"ext-wait\"}")
     notify_connect_post_committed(ext_wait_job, ext_wait_committed, done_rep=Some((ext_wait_job.done, ext_rep)))

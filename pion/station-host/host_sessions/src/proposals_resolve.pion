@@ -197,10 +197,10 @@ fn mark_proposal_info_synced(db : sql_db::Db, tid : base_codec::Json, n : base_c
   })
 }
 
-fn emit_proposal_resolved(events : MemberEvents, tid : base_codec::Json) -> Unit {
-  events.tell("thread",base_codec::json_obj([("id",tid),("entries",base_codec::json_arr([]))]),base_codec::json_obj([("sees",base_codec::json_obj([("thread",tid)]))]),None)
-  events.tell("chat-changed",base_codec::json_obj([("thread",tid)]),base_codec::json_obj([("sees",base_codec::json_obj([("thread",tid)]))]),None)
-  events.changed([base_codec::json_obj([("type",base_codec::json_str("thread")),("id",tid)])])
+fn emit_proposal_resolved(events : MemberEvents, tid : base_codec::Json, later~ : Option[EventsLater] = None) -> Unit {
+  events_tell(events,later,"thread",base_codec::json_obj([("id",tid),("entries",base_codec::json_arr([]))]),base_codec::json_obj([("sees",base_codec::json_obj([("thread",tid)]))]),None)
+  events_tell(events,later,"chat-changed",base_codec::json_obj([("thread",tid)]),base_codec::json_obj([("sees",base_codec::json_obj([("thread",tid)]))]),None)
+  events_changed(events,later,[base_codec::json_obj([("type",base_codec::json_str("thread")),("id",tid)])])
 }
 
 fn resolve_proposal_in_db(db : sql_db::Db, raw_thread : String, raw_entry : String, tid : base_codec::Json, n_json : base_codec::Json, action : String, name : Option[String], target : Option[String], note : Option[base_codec::Json], refs : Option[base_codec::Json], mark_cross : Bool, resolved_by : String, now : Int64) -> Result[ResolveOutcome,(Int,String)] {

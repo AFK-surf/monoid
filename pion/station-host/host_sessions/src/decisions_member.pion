@@ -782,17 +782,17 @@ fn run_refresh_decisions(w : World, stop : host_runtime::CancelToken, data : Str
 }
 
 /// Applies one review outcome atomically while enforcing Node `review.ts:132-161` staleness guards.
-fn apply_review_outcome(w : World, db : sql_db::Db, data : String, o : ReviewOutcome, now_enabled : Bool, now_model : String, now : Int64) -> Result[Bool, String] {
+fn apply_review_outcome(w : World, db : sql_db::Db, data : String, o : ReviewOutcome, now_enabled : Bool, now_model : String, now : Int64, told~ : Array[base_codec::Json] = []) -> Result[Bool, String] {
   let ws_raw = match db.first("SELECT ws FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(o.session)]) {
     Ok(Some(r)) => text_column(r, "ws")
     Ok(None) => ""
     Err(e) => return Err("failed to read session workspace: " + e.message)
   }
   let (cur_policy_at, _, _) = dec_read_policy_row(w, db, data, dec_policy_ws(w, data, ws_raw))?
-  dec_apply_review_outcome_with_policy(db, o, cur_policy_at, now_enabled, now_model, now)
+  dec_apply_review_outcome_with_policy(db, o, cur_policy_at, now_enabled, now_model, now, told~)
 }
 
-fn apply_decisions_done(w : World, db : sql_db::Db, data : String, done : DecisionsDone, overview_for : (Option[host_mesh::Viewer]) -> OverviewBuild, pending : PendingOverviews) -> Bool {
+fn apply_decisions_done(w : World, db : sql_db::Db, data : String, done : DecisionsDone, overview_for : (Option[host_mesh::Viewer]) -> OverviewBuild, pending : PendingOverviews, on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> Bool {
   match done {
     Refreshed(ask, results) => {
       for item in results {
@@ -821,13 +821,15 @@ fn apply_decisions_done(w : World, db : sql_db::Db, data : String, done : Decisi
         let now_enabled = prop(comp, "enabled") is Bool(true)
         let now_model = field(comp, "model")
         let now = clock_now_ms(w)
+        let told : Array[base_codec::Json] = []
         for o in outcomes {
-          match apply_review_outcome(w, db, data, o, now_enabled, now_model, now) {
+          match apply_review_outcome(w, db, data, o, now_enabled, now_model, now, told~) {
             Ok(true) => any = true
             Ok(false) => ()
             Err(e) => { all_ok = false; io_eprintln(w, "decisions: review outcome persist failed: " + e) }
           }
         }
+        match on_rows { Some(tell) => if told.length() > 0 { tell(told) }; None => () }
       }
       let _ = ack.send(all_ok)
       any

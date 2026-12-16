@@ -213,7 +213,10 @@ fn handle_connect_inbound_in_db(
   if ev.kind == "slack-own-notice" || ev.kind == "slack-bot-notice" { return reconcile_inbound_own_notice(db, ev, now, own_bots, cfg_json) }
   let mut moved_thread = 0L
   let fresh : Array[Int64] = []
+  // (the sessions it was handed to: what they have to take changed, store.ts `addEntries`' sessions)
+  let delivered : Array[String] = []
   let res = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    delivered.clear()
     let default_key = ev.connect_id + ":" + ev.channel + ":" + ev.thread_ts
     let key = if single {
       let args = [base_codec::json_str(ev.connect_id),base_codec::json_str(home_ws_str),base_codec::json_str(target_ws_str)]
@@ -396,6 +399,7 @@ fn handle_connect_inbound_in_db(
       at: now,
     }
     let deliver_targets : Array[String] = if record_only { [] } else { [target_key] }
+    for k in deliver_targets { delivered.push(k) }
     let (entry_n, late_files_json) = match existing_entry_ts_in_tx(t, tid, ev.message_ts)? {
       Some((existing_n, _)) => {
         let mut extra_files = ""
@@ -417,7 +421,10 @@ fn handle_connect_inbound_in_db(
   })
   match res {
     Ok(v) => {
-      comma_inbound_rows(on_rows, moved_thread, made)
+      let sessions : Array[String] = []
+      for k in made { if !sessions.contains(k) { sessions.push(k) } }
+      for k in delivered { if !sessions.contains(k) { sessions.push(k) } }
+      comma_inbound_rows(on_rows, moved_thread, sessions)
       if ev.kind == "plugin" && fresh.length() > 0 { plugin_card_replied(db, home_ws_str, fresh[0]) }
       Ok(v)
     }
@@ -501,7 +508,7 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
   let begun : Array[Int64] = []
   let said : Array[(Int64, base_codec::Json)] = []
   let eff_quoted = if quoted != "" { quoted } else { ev.quoted }
-  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, hub_description=local_desc, picked=picked, begun=begun, refused=refused, said=said, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, own_bots=owner.connect_bots, cfg_json=cfg, on_rows=comma_sink(owner.comma_bridge)) {
+  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, hub_description=local_desc, picked=picked, begun=begun, refused=refused, said=said, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, own_bots=owner.connect_bots, cfg_json=cfg, on_rows=owner_rows_sink(owner)) {
     Ok(v) => {
       match ack { Some(ch) => { let _ = ch.send(true) }; None => () }
       // (a message taken is no longer counted toward being passed: telegram_passed.pion)
@@ -856,7 +863,14 @@ fn persist_weixin_partial_outbound(
         bump_turn_progress_seq_in_tx(t, job.turn_id)
       })
       wdb.close()
-      match tx_res { Ok(seq) => seq; Err(_) => 0L }
+      match tx_res {
+        Ok(seq) => {
+          // (what reached the platform, kept: its thread told to members' streams)
+          rows_to_actor(Some(job.box), [comma_thread_row(sql_db::int64_to_json(job.existing_tid))])
+          seq
+        }
+        Err(_) => 0L
+      }
     }
   }
 }
@@ -1032,6 +1046,8 @@ fn try_post_connect_async(
   logins : Option[Logins] = None,
   own_station : String = "",
   drive_state : Option[host_connects::DriveHttpState] = None,
+  // (where a card withdrawn here is told: the actor's events, by a caller on the actor)
+  on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None,
 ) -> Option[Option[base_codec::Json]] {
   let to = field(args, "to").trim()
   if to == "" { return None }
@@ -1046,7 +1062,7 @@ fn try_post_connect_async(
   } }
   let new_feishu = if existing.is_none() { parse_feishu_new_target(to) } else { None }
   if existing.is_none() && new_feishu.is_none() { return None }
-  match existing { Some(row) if field(args, "withdraw") != "" => return Some(Some(withdraw_card(db, owner.comma_bridge, session, row, field(args, "withdraw")))); _ => () }
+  match existing { Some(row) if field(args, "withdraw") != "" => return Some(Some(withdraw_card(db, owner.comma_bridge, session, row, field(args, "withdraw"), on_rows~))); _ => () }
 
   let text = field(args, "text")
   let kind = field(args, "kind")
@@ -1191,15 +1207,20 @@ fn run_connect_fetch_job(w : World, job : ConnectFetchJob) -> Unit {
     match wait_session_restore(job.stop, job.session) {
       Err(e) => text_result("restoring the archived workspace: " + e, true)
       Ok(_) => {
+        let edited : Array[Int64] = []
         let dl = if job.surface.starts_with("group:") && !is_remote_thread_connect(job.data, job.session, job.to_thread) {
-          group_download_inbound_files(w, job.group_bridge, job.data, job.session, job.to_thread, job.file_ids.to_array())
+          group_download_inbound_files(w, job.group_bridge, job.data, job.session, job.to_thread, job.file_ids.to_array(), edited~)
         } else if job.surface.starts_with("weixin:") {
-          weixin_download_inbound_files(w, job.data, job.session, job.to_thread, job.file_ids.to_array())
+          weixin_download_inbound_files(w, job.data, job.session, job.to_thread, job.file_ids.to_array(), edited~)
         } else if job.surface.starts_with("comma:") {
           comma_download_inbound_files(w, job.comma_bridge, job.data, job.session, job.to_thread, job.file_ids.to_array(), stop=job.stop)
         } else {
-          remote_or_local_download_inbound_files(w, job.stop, job.plane, job.data, job.session, job.to_thread, job.file_ids.to_array())
+          remote_or_local_download_inbound_files(w, job.stop, job.plane, job.data, job.session, job.to_thread, job.file_ids.to_array(), edited~)
         }
+        // (a message's files kept late, as an edit: its thread told changed, its devices reading it)
+        let rows : Array[base_codec::Json] = []
+        for tid in edited { rows.push(comma_thread_row(sql_db::int64_to_json(tid))) }
+        rows_to_actor(Some(job.box), rows)
         match dl {
           Ok(paths) => text_result("Fetched files:\n" + paths.join("\n"), false)
           Err(e) => text_result(e, true)

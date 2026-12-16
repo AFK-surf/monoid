@@ -424,6 +424,8 @@ fn post_state_core(
           if withdraw != "" {
             let changed = t.run("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) SELECT thread,n,?1,?2 FROM entries WHERE thread=?3 AND ts=?4 AND author_kind='agent' AND author=?1 AND (card IS NOT NULL OR options IS NOT NULL)",[sender,sql_db::int64_to_json(now_ms),tid,base_codec::json_str(withdraw)])?
             if changed == 0 { return Err(reject("no open card at that message")) }
+            // (the closed card told to the thread's devices as committed: store.ts `closeCard`)
+            posted.push(comma_thread_row(tid))
             return Ok("Card withdrawn.")
           }
           // (a card goes with the words that ask it: conversations.ts)
@@ -634,7 +636,12 @@ fn post_state_core(
             None => ()
           }
         }
-        if post { Ok("Posted to "+to+ (if kind == "" { "." } else { ", and recorded state "+kind+"." }) + post_titled(t, match owner_opt { Some(o) => Some(o.box); None => None }, post_num, args)) } else { Ok("Recorded state "+kind+".") }
+        if post {
+          // (a title it gave told with what was posted, once committed: never from inside this transaction)
+          let titled = post_titled(t, None, post_num, args)
+          if titled.starts_with(TITLED_PREFIX) { posted.push(comma_thread_row(sql_db::int64_to_json(post_num))) }
+          Ok("Posted to "+to+ (if kind == "" { "." } else { ", and recorded state "+kind+"." }) + titled)
+        } else { Ok("Recorded state "+kind+".") }
       })
     }
     result = if try_now { station_store::try_now_db(db, run_tx) } else { run_tx() }

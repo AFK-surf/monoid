@@ -10,7 +10,7 @@ fn signin_post_external(w : World, db : sql_db::Db, owner : TurnOwner, value : S
   let pages = screen_pages_json(owner.data, Some(value.workspace), now.to_double() / 1000.0)
   signin_post_external_with(db,owner,value,row,thread,now,words,pages,fn(id : String, args : base_codec::Json) -> Result[Unit,String] {
     let rid = signin_parse_json_or(value.rid,base_codec::json_null())
-    match try_post_connect_async(w,stop,Some(pool),db,owner.poster(),value.session,Some(value.workspace),rid,args,value.done,plane=plane,signin=Some((id,success)),target=Some(thread)) {
+    match try_post_connect_async(w,stop,Some(pool),db,owner.poster(),value.session,Some(value.workspace),rid,args,value.done,plane=plane,signin=Some((id,success)),target=Some(thread),on_rows=owner_rows_sink(owner)) {
       Some(None) => Ok(())
       Some(Some(error)) => {
         let content = prop(error,"content")

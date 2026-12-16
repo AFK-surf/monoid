@@ -205,7 +205,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
     match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
       Ok(at) => {
         let action = if path == "/projects/merge" { "merge" } else { "rename" }
-        let job = ProjectRenameAsked(MemberProjectRename::{data:owner.data,home_dir:at.home,home_ws:home_workspace(w,owner.data),self_id:at.me,events:remoting.events,plane:remoting.plane,rename_locks:remoting.rename_locks,ask:ask,action:action})
+        let job = ProjectRenameAsked(MemberProjectRename::{data:owner.data,home_dir:at.home,home_ws:home_workspace(w,owner.data),self_id:at.me,events:remoting.events,box:owner.box,plane:remoting.plane,rename_locks:remoting.rename_locks,ask:ask,action:action})
         return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
       }
       Err(e) => return Some(said(503,e))

@@ -91,6 +91,7 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
   let args = [base_codec::json_str(peer),base_codec::json_str(parent),base_codec::json_str(key)]
   let now = clock_now_ms(w)
   let made : Array[String] = []
+  let made_threads : Array[Int64] = []
   let out = r.db.tx(fn(db : sql_db::Db) -> Result[base_codec::Json,sql_db::SqlError] {
     if given != "" {
       match db.first("SELECT child FROM opened_chats WHERE parent_station=?1 AND parent=?2 AND key=?3 AND child_station=''",args)? {
@@ -174,9 +175,17 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     }
     let thread = peer_thread(db,cloud,ws,child)?
     made.push(child)
+    made_threads.push(tid)
     peer_opened_answer(db,cloud,ws,child,thread,opener)
   })
-  // (a chat made here, its rows committed: the plugins' `chat.created`)
+  // (a chat made here, its rows committed: told to members' streams as store.ts `createSession`/`openThread` tell it,
+  // then the plugins' `chat.created`)
+  if out is Ok(_) && made.length() > 0 {
+    let rows : Array[base_codec::Json] = []
+    for k in made { rows.push(comma_session_row(k)) }
+    for id in made_threads { rows.push(comma_thread_row(sql_db::int64_to_json(id))) }
+    r.events.changed(rows)
+  }
   if out is Ok(_) { for k in made { r.hooks.made(k,now) } }
   out
 }
@@ -223,7 +232,9 @@ fn peer_notice(r : Remoting, cloud : base_codec::Json, ws : String, peer : Strin
   }
   let lead = sql_db::row_val(record,"led")
   if lead is Num(n,_) && n == 0.0 { return Ok(base_codec::json_obj([("told",base_codec::json_bool(false))])) }
-  let _ = r.db.run("UPDATE opened_chats SET state=?1 WHERE child_station=?2 AND child=?3",[base_codec::json_str(state),sql_db::row_val(record,"child_station"),args[1]])?
+  let set = r.db.run("UPDATE opened_chats SET state=?1 WHERE child_station=?2 AND child=?3",[base_codec::json_str(state),sql_db::row_val(record,"child_station"),args[1]])?
+  // (the opener, a session here, told its led chat's state: store.ts `setOpenedState`)
+  if set > 0 { r.events.changed([comma_session_row(parent)]) }
   let title = optional(field(ask,"title")).unwrap_or(optional(text_column(record,"title")).unwrap_or(child))
   r.notify(parent,opener_notice_text(title,text_column(record,"link"),state,field(ask,"words"),lead is Num(n,_) && n == 1.0))
   Ok(base_codec::json_obj([("told",base_codec::json_bool(true))]))

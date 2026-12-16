@@ -246,9 +246,11 @@ fn say_station_only(w : World, actor : TurnOwner, sayer : StationSayer, said : S
   }
 }
 
-// Hands what was said to the pool, each once; one the pool cannot take is let go, said in the log.
+// Hands what was said to the pool, each once; one the pool cannot take is let go, said in the log. Each thread written
+// to is told to members' streams first, once (store.ts `addEntries`' thread change): its devices read the new rows.
 fn say_station_said(w : World, db : sql_db::Db, actor : TurnOwner, sayer : StationSayer, said : Array[(Int64, Int64, String)]) -> Unit {
   if said.length() == 0 { return }
+  told_rows(actor, station_said_rows(said))
   let owner = actor.poster()
   let home_ws = home_workspace(w, owner.data).unwrap_or("")
   let words = Some(host_upkeep::config_lang(w, owner.data))
@@ -310,4 +312,17 @@ fn say_new_session_link(w : World, db : sql_db::Db, owner : TurnOwner, desc : ba
       None => ()
     }
   }
+}
+
+// One `thread` change for each thread the station's words were written to, in the order first written.
+fn station_said_rows(said : Array[(Int64, Int64, String)]) -> Array[base_codec::Json] {
+  let seen : Map[Int64, Bool] = Map::new()
+  let rows : Array[base_codec::Json] = []
+  for item in said {
+    let (thread, _, _) = item
+    if thread == 0L || seen.contains(thread) { continue }
+    seen.set(thread, true)
+    rows.push(comma_thread_row(sql_db::int64_to_json(thread)))
+  }
+  rows
 }
