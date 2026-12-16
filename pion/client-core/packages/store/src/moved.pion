@@ -239,15 +239,17 @@ pub fn resolve_chat_now(
 pub fn moved_stations_for(db : sql::Sql, targets : Array[(String, String)]) -> sql::SqlResult[Map[String, String]] {
   let out : Map[String, String] = Map::new()
   if targets.length() == 0 { return sql::SqlResult::Ok(out) }
-  let pairs : Array[base_codec::Json] = []
+  let pairs : Array[(String, String)] = []
   let asked : Map[String, Bool] = Map::new()
   for pair in targets {
     let k = pair.0 + "\u{1}" + pair.1
     if asked.contains(k) { continue }
     asked.set(k, true)
-    pairs.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_str(pair.1)]))
+    pairs.push(pair)
   }
-  match db.query_each(sql_moved_stations_for(), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))], fn(r : sql::SqlRow) -> Bool {
+  let (single, params) = opened_key_params(pairs)
+  let stmt = if single { sql_moved_stations_for_station() } else { sql_moved_stations_for() }
+  match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
     out.set(r.col_text(0) + "\u{1}" + r.col_text(1), r.col_text(2))
     true
   }) {
@@ -262,6 +264,15 @@ pub fn moved_stations_for(db : sql::Sql, targets : Array[(String, String)]) -> s
 pub fn sql_moved_stations_for() -> String {
   "WITH RECURSIVE opened_path(origin, session, station) AS (" +
   "SELECT m.station, m.session, m.there_station FROM (SELECT 1 FROM moved WHERE station >= '' LIMIT 1) CROSS JOIN json_each(?) AS k CROSS JOIN moved AS m WHERE m.station = k.value ->> 0 AND m.session = k.value ->> 1 UNION " +
+  "SELECT opened_path.origin, opened_path.session, m.there_station FROM opened_path JOIN moved m ON m.station=opened_path.station AND m.session=opened_path.session) " +
+  "SELECT origin, session, station FROM opened_path WHERE origin<>station AND NOT EXISTS " +
+  "(SELECT 1 FROM moved m WHERE m.station=opened_path.station AND m.session=opened_path.session)"
+}
+
+/// One station and a flat list of sessions, both bound directly to the primary key.
+pub fn sql_moved_stations_for_station() -> String {
+  "WITH RECURSIVE opened_path(origin, session, station) AS (" +
+  "SELECT m.station, m.session, m.there_station FROM (SELECT 1 FROM moved WHERE station = ?1 LIMIT 1) CROSS JOIN json_each(?2) AS k CROSS JOIN moved AS m WHERE m.station = ?1 AND m.session = k.value UNION " +
   "SELECT opened_path.origin, opened_path.session, m.there_station FROM opened_path JOIN moved m ON m.station=opened_path.station AND m.session=opened_path.session) " +
   "SELECT origin, session, station FROM opened_path WHERE origin<>station AND NOT EXISTS " +
   "(SELECT 1 FROM moved m WHERE m.station=opened_path.station AND m.session=opened_path.session)"
@@ -379,4 +390,26 @@ fn moved_hops_of(edges : Map[String, String], order : Array[(String, String)]) -
     }
   }
   out
+}
+
+/// Nonempty, distinct misses. Only mixed batches need a station on every key.
+fn opened_key_params(keys : Array[(String, String)]) -> (Bool, Array[sql::SqlParam]) {
+  let station = keys[0].0
+  let mut single = true
+  for key in keys {
+    if key.0 != station {
+      single = false
+      break
+    }
+  }
+  let params : Array[sql::SqlParam] = []
+  let values : Array[base_codec::Json] = []
+  if single {
+    params.push(sql::SqlParam::Text(station))
+    for key in keys { values.push(base_codec::json_str(key.1)) }
+  } else {
+    for key in keys { values.push(base_codec::json_arr([base_codec::json_str(key.0), base_codec::json_str(key.1)])) }
+  }
+  params.push(sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(values))))
+  (single, params)
 }

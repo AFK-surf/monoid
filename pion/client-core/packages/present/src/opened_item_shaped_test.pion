@@ -1,6 +1,7 @@
 import "base_codec"
 
 test "opened direct items preserve the exact wire bytes and unshaped rank" {
+  let ctx = OpenedItemCtx::of("zh")
   let origin = pst_parse("{\"title\":\"fallback\",\"led\":true}")
   let place = OpenedPlace::{ name: "station", emoji: Some("X"), icon: Some("i"), several: true }
   let variants : Array[Option[OpenedPlace]] = [None, Some(place)]
@@ -39,6 +40,8 @@ test "opened direct items preserve the exact wire bytes and unshaped rank" {
               let raw = opened_item(origin, "at", "s", Some(f), p, "zh")
               let expected = base_codec::json_stringify(as_shaped("OpenedChat", raw))
               let (item, rank) = opened_item_shaped(origin, "at", "s", Some(f), p, "zh")
+              let cached = opened_item_shaped_ctx(origin, "at", "s", Some(f), p, ctx, Some(opened_row_view(r, ctx)))
+              if cached.1 != rank || base_codec::json_stringify(cached.0) != expected { panic("batch parity") }
               if base_codec::json_stringify(item) != expected || rank != opened_rank(raw) {
                 panic("opened mismatch " + spec + extra + last + runtime + expected)
               }
@@ -47,5 +50,39 @@ test "opened direct items preserve the exact wire bytes and unshaped rank" {
         }
       }
     }
+  }
+}
+
+test "opened fast checks agree with generated shapes" {
+  if sh_kind_of("i64") != SH_KIND_I64 { panic("i64") }
+  match SH_Badge {
+    Shape::Words(words, _, _) => {
+      let expected = ["run", "block", "failed"]
+      if words.length() != expected.length() || op_badge("unknown") { panic("word count") }
+      for i in 0..<words.length() {
+        if words[i] != expected[i] || !op_badge(words[i]) { panic(words[i]) }
+      }
+    }
+    _ => panic("expected words")
+  }
+  match SH_StateLead {
+    Shape::Words(words, _, _) => {
+      let expected = ["need", "done", "wait", "watch", "decision", "dismissed"]
+      if words.length() != expected.length() || op_state_lead("unknown") { panic("word count") }
+      for i in 0..<words.length() {
+        if words[i] != expected[i] || !op_state_lead(words[i]) { panic(words[i]) }
+      }
+    }
+    _ => panic("expected words")
+  }
+  match SH_RuntimeKind {
+    Shape::Words(words, _, _) => {
+      let expected = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp", "mar"]
+      if words.length() != expected.length() || op_runtime_kind("unknown") { panic("word count") }
+      for i in 0..<words.length() {
+        if words[i] != expected[i] || !op_runtime_kind(words[i]) { panic(words[i]) }
+      }
+    }
+    _ => panic("expected words")
   }
 }

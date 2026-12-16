@@ -69,6 +69,11 @@ pub fn sql_chat_opened_named_many() -> String {
   "SELECT m.station, m.req_id, m.found, m.archived, m.id, m.title, m.thread, m.archived_mark, m.mine, m.json FROM json_each(?1) AS k CROSS JOIN chat_opened_named AS m WHERE m.station = json_extract(k.value, '$[0]') AND m.req_id = json_extract(k.value, '$[1]')"
 }
 
+/// One station and a flat list of sessions, both bound directly to the primary key.
+pub fn sql_chat_opened_named_station() -> String {
+  "SELECT m.station, m.req_id, m.found, m.archived, m.id, m.title, m.thread, m.archived_mark, m.mine, m.json FROM json_each(?2) AS k CROSS JOIN chat_opened_named AS m WHERE m.station = ?1 AND m.req_id = k.value"
+}
+
 /// A target found, kept after the view only where its chat still stands as it was read (its triggers drop it with any
 /// later write). One put without its record (`?9` none: a link's columns) keeps the record a row of the same chat holds.
 pub fn sql_chat_opened_named_put() -> String {
@@ -617,7 +622,7 @@ fn read_opened_named(
   let hit_keys : Map[String, Bool] = Map::new()
   // (those held in memory as `chat_opened_named` keeps them, read as its row would be)
   pending.cache_settle(db)
-  let pairs : Array[base_codec::Json] = []
+  let pairs : Array[(String, String)] = []
   for t in asked_pairs {
     let k = t.0 + "\u{1}" + t.1
     match pending.cache.get(k) {
@@ -627,10 +632,12 @@ fn read_opened_named(
       }
       None => ()
     }
-    pairs.push(base_codec::json_arr([base_codec::json_str(t.0), base_codec::json_str(t.1)]))
+    pairs.push(t)
   }
   if pairs.length() > 0 {
-    match db.query_each(sql_chat_opened_named_many(), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))], fn(r : sql::SqlRow) -> Bool {
+    let (single, params) = opened_key_params(pairs)
+    let stmt = if single { sql_chat_opened_named_station() } else { sql_chat_opened_named_many() }
+    match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
       let k = r.col_text(0) + "\u{1}" + r.col_text(1)
       if hit_keys.contains(k) {
         return true

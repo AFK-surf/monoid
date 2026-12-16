@@ -292,7 +292,7 @@ test "chat_opened_named: a cold open writes nothing before its view, keeps every
   // the links' 4 listed ones on this station the list names on station b, their records read for their mentions'
   // agents: 24 held)
   om_must(core.opened_meta.misses == 19 && core.opened_meta.hits == 0 && core.opened_meta.held() == 24, "19 records read of chat, 24 held: " + core.opened_meta.misses.to_string() + "/" + core.opened_meta.held().to_string())
-  om_must(co_ran(s, from, "FROM json_each(?1) AS k CROSS JOIN chat_opened_named AS m") == 2, "one read of chat_opened_named for the links, one for the list")
+  om_must(co_ran(s, from, store::sql_chat_opened_named_many()) + co_ran(s, from, store::sql_chat_opened_named_station()) == 2, "one read of chat_opened_named for the links, one for the list")
   // (chat 8 opened the first 10 of them too: read again, held once)
   let _ = co_chat(core, 8)
   om_must(core.opened_meta.held() == 24, "each held once: " + core.opened_meta.held().to_string())
@@ -619,6 +619,18 @@ test "moved_stations_for: each pair once, where its own walk ends; an empty move
   let asked : Array[(String, String)] = [("ws/a", "h1"), ("ws/a", "h2"), ("ws/b", "h2"), ("ws/a", "cy"), ("ws/a", "self"), ("ws/a", "cy2"), ("ws/b", "cy2"), ("ws/a", "h1"), ("ws/a", "none"), ("ws/d", "h2")]
   for p in many { asked.push(p) }
   let (got, _) = om_moved(s, db, asked)
+  let single : Array[(String, String)] = []
+  for p in asked { if p.0 == "ws/a" { single.push(p) } }
+  let (one, _) = om_moved(s, db, single)
+  for p in single {
+    let key = p.0 + "\u{1}" + p.1
+    om_must(one.get(key) == got.get(key), "single walk: " + key)
+  }
+  let start = s.ran.length()
+  match store::moved_stations_for(db, []) {
+    sql::SqlResult::Ok(m) => om_must(m.length() == 0 && s.ran.length() == start, "empty walk")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
   om_must(got.get("ws/a\u{1}h1") == Some("ws/b") && got.get("ws/a\u{1}h2") == Some("ws/d") && got.get("ws/b\u{1}h2") == Some("ws/d"), "hops followed to their end")
   om_must(got.get("ws/a\u{1}cy").is_none() && got.get("ws/a\u{1}self").is_none() && got.get("ws/b\u{1}cy2").is_none(), "a cycle and a self move end nowhere")
   // (each as its own walk finds it)

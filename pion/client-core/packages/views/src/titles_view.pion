@@ -239,17 +239,19 @@ pub fn chat_title_first(candidates : Array[Option[String]], lang : String) -> St
 /// The first of `candidates` that says something, trimmed; none where none does (a new chat, worded by the caller).
 pub fn chat_title_first_opt(candidates : Array[Option[String]]) -> Option[String] {
   for c in candidates {
-    match c {
-      Some(t) => {
-        let s = tv_trim(t)
-        if s.length() > 0 {
-          return Some(s)
-        }
-      }
-      None => ()
-    }
+    if chat_title_candidate(c) is Some(title) { return Some(title) }
   }
   None
+}
+
+pub fn chat_title_candidate(candidate : Option[String]) -> Option[String] {
+  match candidate {
+    Some(t) => {
+      let s = tv_trim(t)
+      if s.length() > 0 { Some(s) } else { None }
+    }
+    None => None
+  }
 }
 
 /// A record's text field `k` trimmed, none where it says nothing.

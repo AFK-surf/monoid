@@ -1,6 +1,7 @@
 import "base_codec"
 import "crypto"
 import "effect"
+import "present"
 import "sqlite_shell"
 
 test "chat_opened parsed rows reuse only identical text and evict in insertion order" {
@@ -59,4 +60,25 @@ test "chat_opened signature respects first fields and wrong types" {
   ])
   let sig = opened_raw_sig_fast(j)
   com_must(sig.0 == "first" && sig.1.is_none() && sig.2 == "" && !sig.3, "first occurrence wins")
+}
+
+test "chat_opened shaped row follows the text through rollback, language, eviction and clear" {
+  let kept = OpenedKeptState::new()
+  let zh = present::OpenedItemCtx::of("zh")
+  let en = present::OpenedItemCtx::of("en")
+  let raw = "{\"last\":{\"seq\":1,\"text\":\"\"}}"
+  let get = fn(j : String, ctx : present::OpenedItemCtx) -> present::OpenedRowView {
+    kept.projection("key", b6b_required(kept.parsed("key", j)), ctx)
+  }
+  let a = get(raw, zh)
+  com_must(physical_equal(a, get(raw, zh)), "reuse")
+  let b = get(raw, en)
+  com_must(!physical_equal(a, b) && physical_equal(b, get(raw, en)), "language")
+  let c = get("{}", en)
+  com_must(!physical_equal(c, b) && !physical_equal(c, get(raw, en)), "write and rollback")
+  for i in 0..<OPENED_PARSED_MAX { let _ = kept.parsed(i.to_string(), "{}") }
+  com_must(!kept.parsed_slim.contains("key"), "evicted with parse")
+  let d = get(raw, en)
+  kept.clear_parsed()
+  com_must(!physical_equal(d, get(raw, en)), "cleared")
 }

@@ -45,7 +45,7 @@ fn onc_read(db : sql::Sql, targets : Array[(String, String)], pending : store::O
 fn onc_check(s : sqlite_shell::SqliteShell, db : sql::Sql, targets : Array[(String, String)], pending : store::OpenedMetaPending, step : String, columns_only : Bool = false) -> (Int, Int) {
   let from = s.ran.length()
   let said = onc_read(db, targets, pending, columns_only=columns_only)
-  let kept_reads = co_ran(s, from, store::sql_chat_opened_named_many())
+  let kept_reads = co_ran(s, from, store::sql_chat_opened_named_many()) + co_ran(s, from, store::sql_chat_opened_named_station())
   let chat_reads = co_ran(s, from, store::sql_chat_named_many())
   let fresh = store::OpenedMetaPending::new()
   let cold = onc_read(db, targets, fresh, columns_only=columns_only)
@@ -310,5 +310,45 @@ test "Slack names on a trusted handle follow both tables without consuming the t
   db.set_read_only(false)
   db.close()
   onc_must(core.slack_names_of(CO_ST).length() == 0, "closed")
+  s.dispose()
+}
+
+test "chat_opened single station reads the same columns and searches primary keys" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-onc-one", 0)
+  let db = core.db
+  onc_run(db, "UPDATE chat SET archived = 1 WHERE station = 'ws/a' AND id = 'sub-1'")
+  let one = [("ws/a", "sub-0"), ("ws/a", "sub-1"), ("ws/a", "missing")]
+  let both = [one[0], one[1], one[2], ("ws/b", "extra")]
+  for columns in [true, false] {
+    let p = store::OpenedMetaPending::new()
+    let first = onc_read(db, one, p, columns_only=columns)
+    onc_must(first.contains("=sub-0|") && first.contains("=sub-1|") && first.contains("missing=none"), "active, archived, absent")
+    onc_flush(db, p)
+    let from = s.ran.length()
+    let warm = onc_read(db, one, store::OpenedMetaPending::new(), columns_only=columns)
+    let mixed = onc_read(db, both, store::OpenedMetaPending::new(), columns_only=columns)
+    onc_must(warm == first && mixed == first + "ws/b/extra=none\n", "exact columns")
+    onc_must(co_ran(s, from, store::sql_chat_opened_named_station()) == 1 && co_ran(s, from, store::sql_chat_opened_named_many()) == 1, "both key formats")
+    let before = s.ran.length()
+    onc_must(onc_read(db, one, p, columns_only=columns) == first && s.ran.length() == before, "including negative hit")
+  }
+  for stmt in [store::sql_moved_stations_for_station(), store::sql_chat_opened_named_station()] {
+    let rows = mt_rows_p(db, "EXPLAIN QUERY PLAN " + stmt, [base_codec::json_str("ws/a"), base_codec::json_str("[\"sub-0\"]")])
+    let mut searches = 0
+    let mut probe = false
+    for row in rows {
+      let detail = sql::col_text(row, 3)
+      onc_must(!detail.contains("TEMP B-TREE") && !detail.starts_with("SCAN m") && !detail.starts_with("SCAN chat_opened_named"), detail)
+      if detail.starts_with("SEARCH m USING PRIMARY KEY (station=? AND ") { searches += 1 }
+      if detail.starts_with("SEARCH moved USING PRIMARY KEY (station=?)") { probe = true }
+    }
+    if stmt == store::sql_moved_stations_for_station() {
+      onc_must(probe && searches == 3, "origin, first hop, recursion, terminal")
+    } else {
+      onc_must(searches == 1, "named primary key")
+    }
+  }
   s.dispose()
 }

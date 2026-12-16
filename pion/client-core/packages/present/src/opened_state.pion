@@ -267,16 +267,17 @@ fn op_row_state_line(
   lang : String,
   keep_card : Bool = true,
   opened : Bool = false,
+  ctx : Option[OpenedItemCtx] = None,
   hide_failure : (base_codec::Json) -> Bool = fn(_) { false },
 ) -> Option[(String, Option[OpLead])] {
   let p = if keep_card { op_pending(row) } else { None }
-  let word = i18n::tr(lang, "core-logic.decisions.line.empty")
   let card : Option[(String, Option[OpLead])] = match p {
     Some(c) => {
       let line = match hw_str(c, "text") {
         Some(g) => g
         None => views::decision_line(hw_s(hw_at(c, "message"), "text"), lang)
       }
+      let word = i18n::tr(lang, "core-logic.decisions.line.empty")
       let lead = if line.starts_with(word) {
         Some(OpLead::{ kind: "decision", text: Some(word), rest: line.slice(word.length(), line.length()) })
       } else {
@@ -352,9 +353,9 @@ fn op_row_state_line(
   let (text, detail) = match done {
     Some(d) => match said(d) {
       Some(line) => line
-      None => (i18n::tr(lang, "core-views.present.done"), None)
+      None => (match ctx { Some(c) => c.done_label; None => i18n::tr(lang, "core-views.present.done") }, None)
     }
-    None => (i18n::tr(lang, "core-views.present.done"), None)
+    None => (match ctx { Some(c) => c.done_label; None => i18n::tr(lang, "core-views.present.done") }, None)
   }
   let lead = detail.unwrap_or(OpLead::{ kind: "done", text: None, rest: "" })
   Some((text, Some(lead)))
@@ -453,16 +454,16 @@ pub fn opened_state(row : base_codec::Json, lang : String) -> OpenedState {
   op_state(row, lang, false)
 }
 
-fn op_state(row : base_codec::Json, lang : String, shaped : Bool) -> OpenedState {
+fn op_state(row : base_codec::Json, lang : String, shaped : Bool, ctx : Option[OpenedItemCtx] = None) -> OpenedState {
   let agents = hw_arr(row, "agents")
   let state = views::row_state(agents)
   let carded = base_codec::json_get(row, "card").is_some() || base_codec::json_get(row, "decision").is_some()
   let (line, tone) = if carded {
     let read = op_with(row, "unread", base_codec::json_bool(false))
     let shown = op_present_row(op_with(read, "state", match state { Some(s) => base_codec::json_str(s); None => base_codec::Json::Null }), lang)
-    (op_row_state_line(shown, lang, opened=true), hw_str(shown, "tone"))
+    (op_row_state_line(shown, lang, opened=true, ctx=ctx), hw_str(shown, "tone"))
   } else {
-    (op_row_state_line(row, lang, opened=true), op_row_tone(row, state, false))
+    (op_row_state_line(row, lang, opened=true, ctx=ctx), op_row_tone(row, state, false))
   }
   let last = match base_codec::json_get(row, "last") {
     Some(raw) if op_obj(raw) => {
@@ -473,7 +474,7 @@ fn op_state(row : base_codec::Json, lang : String, shaped : Bool) -> OpenedState
         Some(seq) => fields.push(("seq", seq))
         None => ()
       }
-      fields.push(("preview", base_codec::json_str(if cut.length() == 0 { i18n::tr(lang, "core-views.file") } else { cut })))
+      fields.push(("preview", base_codec::json_str(if cut.length() == 0 { match ctx { Some(c) => c.file_label; None => i18n::tr(lang, "core-views.file") } } else { cut })))
       Some(base_codec::json_obj(fields))
     }
     _ => None
@@ -538,17 +539,32 @@ pub struct OpenedPlace {
   pub several : Bool
 }
 
-// Check the generated words directly. Null signals that the full shape walk must handle this agent.
-fn op_word(shape : Shape, word : String) -> Bool {
-  match shape {
-    Shape::Words(words, _, _) => words.contains(word)
+let SH_KIND_I64 : Int = 4
+
+fn op_badge(word : String) -> Bool {
+  match word {
+    "run" | "block" | "failed" => true
+    _ => false
+  }
+}
+
+fn op_state_lead(word : String) -> Bool {
+  match word {
+    "need" | "done" | "wait" | "watch" | "decision" | "dismissed" => true
+    _ => false
+  }
+}
+
+fn op_runtime_kind(word : String) -> Bool {
+  match word {
+    "claude" | "codex" | "dsh" | "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot" | "kiro" | "fx" | "acp" | "mar" => true
     _ => false
   }
 }
 
 fn op_shaped_agent(a : base_codec::Json, lang : String) -> base_codec::Json {
   let runtime = match hw_str(a, "runtime") {
-    Some(r) if op_word(SH_RuntimeKind, r) => r
+    Some(r) if op_runtime_kind(r) => r
     _ => return base_codec::Json::Null
   }
   let model = hw_str(a, "model")
@@ -570,11 +586,65 @@ fn op_shaped_agent(a : base_codec::Json, lang : String) -> base_codec::Json {
 /// row gives it (`o`), what was found of it and its station's place; with its thread for the caller.
 /// What an opened chat is named, of its row, its kept record and what its opener said; none where no one named it.
 pub fn opened_item_title_opt(o : base_codec::Json, found : Option[OpenedFound]) -> Option[String] {
-  let row = match found {
-    Some(f) => f.row
+  let title = match found {
+    Some(f) => match f.row { Some(r) => views::chat_title_candidate(hw_str(r, "title")); None => None }
     None => None
   }
-  views::chat_title_first_opt([match row { Some(r) => hw_str(r, "title"); None => None }, match found { Some(f) => f.title; None => None }, hw_str(o, "title")])
+  op_title(o, found, title)
+}
+
+fn op_title(o : base_codec::Json, found : Option[OpenedFound], title : Option[String]) -> Option[String] {
+  if title.is_some() { return title }
+  if found is Some(f) {
+    if views::chat_title_candidate(f.title) is Some(t) { return Some(t) }
+  }
+  views::chat_title_candidate(hw_str(o, "title"))
+}
+
+pub struct OpenedItemCtx {
+  pub lang : String
+  untitled : String
+  archived_note : String
+  file_label : String
+  done_label : String
+}
+
+pub fn OpenedItemCtx::of(lang : String) -> OpenedItemCtx {
+  OpenedItemCtx::{
+    lang,
+    untitled: views::chat_untitled(lang),
+    archived_note: i18n::tr(lang, "core-views.search.archived"),
+    file_label: i18n::tr(lang, "core-views.file"),
+    done_label: i18n::tr(lang, "core-views.present.done"),
+  }
+}
+
+/// Only fields derived from the slim record. The opener, place and columns can change independently.
+pub struct OpenedRowView {
+  state : OpenedState
+  since : Option[Double]
+  row_title : Option[String]
+  valid_shaped : Bool
+}
+
+pub fn opened_row_view(row : base_codec::Json, ctx : OpenedItemCtx) -> OpenedRowView {
+  op_view(row, ctx.lang, true, Some(ctx))
+}
+
+fn op_view(row : base_codec::Json, lang : String, shaped : Bool, ctx : Option[OpenedItemCtx]) -> OpenedRowView {
+  let state = op_state(row, lang, shaped, ctx=ctx)
+  let since = opened_since(row)
+  let valid_shaped = if shaped {
+    let mut valid = match state.mark { Some(m) => op_badge(m); None => true }
+    match state.lead { Some(l) => if !op_state_lead(l) { valid = false }; None => () }
+    match state.last { Some(l) => if !sh_kind_fits(hw_at(l, "seq"), SH_KIND_I64) { valid = false }; None => () }
+    match since { Some(t) => if !sh_kind_fits(base_codec::json_num(t), SH_KIND_I64) { valid = false }; None => () }
+    for a in state.agents {
+      if !op_obj(a) { valid = false }
+    }
+    valid
+  } else { false }
+  OpenedRowView::{ state, since, row_title: views::chat_title_candidate(hw_str(row, "title")), valid_shaped }
 }
 
 pub fn opened_item(
@@ -585,7 +655,7 @@ pub fn opened_item(
   place : Option[OpenedPlace],
   lang : String,
 ) -> base_codec::Json {
-  op_item(o, at, session, found, place, lang, false).0
+  op_item(o, at, session, found, place, lang, false, None, None).0
 }
 
 pub fn opened_item_shaped(
@@ -596,7 +666,14 @@ pub fn opened_item_shaped(
   place : Option[OpenedPlace],
   lang : String,
 ) -> (base_codec::Json, Int) {
-  op_item(o, at, session, found, place, lang, true)
+  op_item(o, at, session, found, place, lang, true, None, None)
+}
+
+pub fn opened_item_shaped_ctx(
+  o : base_codec::Json, at : String, session : String, found : Option[OpenedFound],
+  place : Option[OpenedPlace], ctx : OpenedItemCtx, cached : Option[OpenedRowView],
+) -> (base_codec::Json, Int) {
+  op_item(o, at, session, found, place, ctx.lang, true, Some(ctx), cached)
 }
 
 fn op_item(
@@ -607,12 +684,21 @@ fn op_item(
   place : Option[OpenedPlace],
   lang : String,
   shaped : Bool,
+  ctx : Option[OpenedItemCtx],
+  cached : Option[OpenedRowView],
 ) -> (base_codec::Json, Int) {
   let row = match found {
     Some(f) => f.row
     None => None
   }
-  let title = opened_item_title_opt(o, found).unwrap_or(views::chat_untitled(lang))
+  let projected = match row {
+    Some(r) if op_obj(r) => match cached { Some(_) => cached; None => Some(op_view(r, lang, shaped, ctx)) }
+    _ => None
+  }
+  let title = match op_title(o, found, match projected { Some(v) => v.row_title; None => None }) {
+    Some(t) => t
+    None => match ctx { Some(c) => c.untitled; None => views::chat_untitled(lang) }
+  }
   let out : Array[(String, base_codec::Json)] = [
     ("station", base_codec::json_str(at)),
     ("session", base_codec::json_str(session)),
@@ -634,18 +720,12 @@ fn op_item(
   }
   let mut since : Option[Double] = None
   let mut rank = 3
-  match row {
-    Some(r) if op_obj(r) => {
-      let state = op_state(r, lang, shaped)
-      since = opened_since(r)
+  match projected {
+    Some(view) => {
+      let state = view.state
+      since = view.since
       if shaped {
-        let mut valid = match state.mark { Some(m) => op_word(SH_Badge, m); None => true }
-        match state.lead { Some(l) => if !op_word(SH_StateLead, l) { valid = false }; None => () }
-        match state.last { Some(l) => if !sh_kind_fits(hw_at(l, "seq"), sh_kind_of("i64")) { valid = false }; None => () }
-        match since { Some(t) => if !sh_kind_fits(base_codec::json_num(t), sh_kind_of("i64")) { valid = false }; None => () }
-        for a in state.agents {
-          if !op_obj(a) { valid = false }
-        }
+        let valid = view.valid_shaped
         if !valid { return opened_shaped(opened_item(o, at, session, found, place, lang)) }
         rank = op_rank(state.mark, state.lead)
         if state.agents.length() > 0 {
@@ -699,7 +779,7 @@ fn op_item(
     Some(f) if f.archived => {
       rank = 4
       out.push(("archived", base_codec::json_bool(true)))
-      out.push(("note", base_codec::json_str(i18n::tr(lang, "core-views.search.archived"))))
+      out.push(("note", base_codec::json_str(match ctx { Some(c) => c.archived_note; None => i18n::tr(lang, "core-views.search.archived") })))
     }
     _ => ()
   }
