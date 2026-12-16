@@ -507,7 +507,7 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
     }
     _ => {
       // (who may use a profile of the station's, its managers decide: share/routes `manager`)
-      if ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(Some(said_json(403,"only the workspace's owners and admins share a profile"))) }
+      if !ask.viewer.manages() { return Some(Some(said_json(403,"only the workspace's owners and admins share a profile"))) }
       let by = if ask.viewer.email != "" { ask.viewer.email } else { ask.viewer.sub }
       Some(self.later(Share(id,ask.body,by),ask))
     }
@@ -1210,7 +1210,7 @@ fn ProfileDoor::skill_share(self : ProfileDoor, w : World, ask : host_mesh::Memb
   if parts.length() != 4 || parts[1] != "skills" || parts[3] != "share" { return None }
   if self.share.is_none() { return Some(Some(said_json(503,"station starting"))) }
   let words = host_upkeep::config_lang(w,self.data)
-  if ask.viewer.read_only() || (ask.viewer.role != "owner" && ask.viewer.role != "admin") { return Some(Some(said_json(403,words.tr("station.share.managersOnly",[])))) }
+  if !ask.viewer.manages() { return Some(Some(said_json(403,words.tr("station.share.managersOnly",[])))) }
   Some(self.later(ShareSkill(http::url_decode(parts[2].replace("+","%2B")),ask.body),ask))
 }
 
@@ -1251,7 +1251,7 @@ fn ProfileDoor::pool_hosts_route_with(self : ProfileDoor, ask : host_mesh::Membe
     _ => return None
   }
   if !has_share { return Some(Some(said_json(503,"station starting"))) }
-  if ask.viewer.read_only() || (ask.viewer.role != "owner" && ask.viewer.role != "admin") {
+  if !ask.viewer.manages() {
     return Some(Some(said_json(403,managers_only)))
   }
   Some(self.later(work,ask))

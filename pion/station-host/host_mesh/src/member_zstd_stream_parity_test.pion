@@ -27,7 +27,7 @@ fn mzs_call_shell(id : Int64, op : String, args : base_codec::Json, bytes : Opti
 }
 
 fn mzs_setup_asked(p : Plane, token : Int64, conn : Int64, sid : Int64, zstd : Bool) -> Unit {
-  let viewer = Viewer::{
+  let viewer = Viewer::{ managed_by_org: false,
     sub: "u1",
     email: "a@example.com",
     name: "Alice",

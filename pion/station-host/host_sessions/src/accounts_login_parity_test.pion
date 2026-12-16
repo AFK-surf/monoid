@@ -96,9 +96,9 @@ test "parity(accounts-login): ProfileLogins submit_code validation, workspace is
   logins.pending.set(p.id, p)
 
   // 1. `overview_json` exposes login to ws-1 owner, hides from read-only viewer and cross-workspace ws-2.
-  let v_w1 = host_mesh::Viewer::{ sub: "u1", email: "o@example.com", name: "O", role: "owner", workspace: "ws-1", home: true, device: "d1", lock_base: None, lock_proof: None }
-  let v_ro = host_mesh::Viewer::{ sub: "u2", email: "v@example.com", name: "V", role: "viewer", workspace: "ws-1", home: true, device: "d2", lock_base: None, lock_proof: None }
-  let v_w2 = host_mesh::Viewer::{ sub: "u3", email: "w2@example.com", name: "W2", role: "owner", workspace: "ws-2", home: false, device: "d3", lock_base: None, lock_proof: None }
+  let v_w1 = host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "o@example.com", name: "O", role: "owner", workspace: "ws-1", home: true, device: "d1", lock_base: None, lock_proof: None }
+  let v_ro = host_mesh::Viewer::{ managed_by_org: false, sub: "u2", email: "v@example.com", name: "V", role: "viewer", workspace: "ws-1", home: true, device: "d2", lock_base: None, lock_proof: None }
+  let v_w2 = host_mesh::Viewer::{ managed_by_org: false, sub: "u3", email: "w2@example.com", name: "W2", role: "owner", workspace: "ws-2", home: false, device: "d3", lock_base: None, lock_proof: None }
   debug_assert(logins.overview_json(viewer=Some(v_w1)).length() == 1, "ws-1 owner sees active login")
   debug_assert(logins.overview_json(viewer=Some(v_ro)).length() == 0, "read-only viewer does not see active login")
   debug_assert(logins.overview_json(viewer=Some(v_w2)).length() == 0, "ws-2 owner does not see ws-1 login")
@@ -554,7 +554,7 @@ test "parity(accounts-login): the Google AI Ultra plan's sign-in and check follo
 }
 
 test "overview base profiles reuse only the same workspace, role and home scope" {
-  let a = host_mesh::Viewer::{ sub: "a", email: "a@example.com", name: "A", role: "owner", workspace: "one", home: true, device: "d", lock_base: None, lock_proof: None }
+  let a = host_mesh::Viewer::{ managed_by_org: false, sub: "a", email: "a@example.com", name: "A", role: "owner", workspace: "one", home: true, device: "d", lock_base: None, lock_proof: None }
   let key = profile_projection_key(Some(a))
   debug_assert(key == profile_projection_key(Some(host_mesh::Viewer::{..a, device: "other"})), "same profiles across devices")
   debug_assert(key != profile_projection_key(None), "station view")

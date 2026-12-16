@@ -8,7 +8,7 @@ import "host_upkeep"
 import "station_ops"
 
 fn ur_viewer(role : String) -> host_mesh::Viewer {
-  host_mesh::Viewer::{
+  host_mesh::Viewer::{ managed_by_org: false,
     workspace: "ws1",
     home: true,
     sub: "u1",

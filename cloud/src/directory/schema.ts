@@ -17,6 +17,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
       CREATE INDEX IF NOT EXISTS invitations_by_email ON invitations (email, expires_at);
       CREATE INDEX IF NOT EXISTS invitations_by_workspace ON invitations (workspace, expires_at);
       CREATE TABLE IF NOT EXISTS stations (id TEXT PRIMARY KEY, last_seen INTEGER, version TEXT);
+      CREATE TABLE IF NOT EXISTS station_caps (station TEXT PRIMARY KEY, caps TEXT NOT NULL, updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS station_members (workspace TEXT NOT NULL, station TEXT NOT NULL, name TEXT NOT NULL, emoji TEXT, icon TEXT, enrolled_at INTEGER NOT NULL, enrolled_by TEXT NOT NULL, PRIMARY KEY (workspace, station));
       CREATE INDEX IF NOT EXISTS station_members_by_station ON station_members (station, enrolled_at);
       CREATE TABLE IF NOT EXISTS enrollments (token_hash TEXT PRIMARY KEY, workspace TEXT NOT NULL, name TEXT NOT NULL, created_by TEXT NOT NULL, expires_at INTEGER NOT NULL);
@@ -171,6 +172,9 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   )`);
   runMigrations.freePlan();
   runMigrations.stationMembers();
+  db.run(`CREATE TRIGGER IF NOT EXISTS station_caps_delete AFTER DELETE ON stations BEGIN
+    DELETE FROM station_caps WHERE station = OLD.id;
+  END`);
   runMigrations.stationCapFloor();
   // A rig (a station that only runs tasks, 2026-11-10): a machine that only runs what the workspace's stations send it, its person's (the one
   // who added it: `enrolled_by`). `rig` is 1 on its row and on the enrollment that makes one; absent before them.

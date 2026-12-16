@@ -29,8 +29,8 @@ test "workspace-settings parity: full role/LWW/isolation/validation/413 contract
   let admin = viewer_of("w1", true, "admin")
   let member = viewer_of("w1", true, "member")
   let viewer = viewer_of("w1", true, "viewer")
-  let no_ws = host_mesh::Viewer::{ sub: "u1", email: "o@x", name: "O", role: "owner", workspace: "", device: "d1", home: true, lock_base: None, lock_proof: None }
-  let no_sub = host_mesh::Viewer::{ sub: "", email: "o@x", name: "O", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let no_ws = host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "o@x", name: "O", role: "owner", workspace: "", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let no_sub = host_mesh::Viewer::{ managed_by_org: false, sub: "", email: "o@x", name: "O", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
 
   // Default null for member & viewer; empty workspace or sub rejected with 403.
   debug_assert(workspace_settings(db, ev, sask(member, "GET", "")).body == "{\"workspaceSettings\":null}", "member default null")

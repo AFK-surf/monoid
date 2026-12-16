@@ -18,6 +18,15 @@ const ORG_MANAGERS: readonly OrgRole[] = ["owner", "admin"];
 const ORG_READERS: readonly OrgRole[] = ["owner", "admin", "auditor"];
 /** What a one-way binding may grant (station_members `caps`). */
 export const ORG_STATION_CAPS: readonly OrgStationCap[] = ["tasks", "devices", "forward"];
+export function parseCaps(raw: unknown): OrgStationCap[] {
+  if (typeof raw !== "string") return [];
+  try {
+    const value: unknown = JSON.parse(raw);
+    return Array.isArray(value) ? ORG_STATION_CAPS.filter((cap) => value.includes(cap)) : [];
+  } catch {
+    return [];
+  }
+}
 /** An org provisioning key's beginning, which `/v1/provision/*` takes beside a workspace's (`sfpk_`). */
 export const ORG_PROVISION_KEY_PREFIX = "sfopk_";
 /** The largest pool an operator gives an org. */
@@ -188,6 +197,13 @@ export class DirectoryOrgs {
     return event;
   }
 
+  #pushPolicy(org: string): void {
+    for (const row of this.#db.rows(`SELECT station FROM org_stations WHERE org = ?
+      UNION SELECT p.station FROM org_stations o JOIN station_members m ON m.station = o.station
+      JOIN station_members p ON p.workspace = m.workspace AND p.rig IS NULL AND p.access IS NOT 'oneway'
+      WHERE o.org = ? AND m.access = 'oneway'`, org, org)) this.#host.sendState(row.station as string, true);
+  }
+
   /** Tells the org's readers which of its lists changed, and the operator's console. */
   #told(org: string, ...lists: OrgList[]): void {
     const readers = this.#db.rows(`SELECT sub FROM org_members WHERE org = ? AND status = 'active' AND role IN (${ORG_READERS.map(() => "?").join(", ")})`, org, ...ORG_READERS).map((r) => r.sub as string);
@@ -263,6 +279,7 @@ export class DirectoryOrgs {
     });
     // (its workspaces' members list it by name; suspended, their credentials are refused as asked again)
     if (name !== undefined || status !== undefined) for (const w of this.#db.rows("SELECT id FROM workspaces WHERE org = ?", id)) this.#host.changed(w.id as string, true, [], null, "none");
+    this.#pushPolicy(id);
     this.#told(id, "overview");
     return this.#view(this.#org(id));
   }
@@ -313,6 +330,7 @@ export class DirectoryOrgs {
       this.#audit(id, sub, "org.update", { kind: "org", id, label: name ?? (row.name as string) }, { ...(name !== undefined ? { name } : {}), ...Object.fromEntries(Object.entries(policy).map(([k, v]) => [k, v === 1])) });
     });
     if (name !== undefined) for (const w of this.#db.rows("SELECT id FROM workspaces WHERE org = ?", id)) this.#host.tell(this.#db.members(w.id as string), LIST);
+    this.#pushPolicy(id);
     this.#told(id, "overview");
     return this.#view(this.#org(id), "owner");
   }
@@ -375,6 +393,7 @@ export class DirectoryOrgs {
     if (owners === null) this.#host.tell([sub], LIST);
     else this.#host.notifyEmailsAdded(ws, "owner", joined, joinedSubs);
     this.#host.adminChanged("workspaces");
+    this.#pushPolicy(id);
     this.#told(id, "overview", "workspaces");
     return this.#workspaceView(ws);
   }
@@ -412,6 +431,7 @@ export class DirectoryOrgs {
   }
 
   orgWorkspaceRemoved(id: string): void {
+    this.#pushPolicy(id);
     this.#told(id, "overview", "workspaces", "stations", "members");
   }
 
@@ -466,6 +486,7 @@ export class DirectoryOrgs {
     });
     // (its members see it in the org, and its stations hear their workspace is the org's)
     this.#host.changed(ws, true, [], null, "all");
+    this.#pushPolicy(id);
     this.#told(id, "overview", "workspaces", "stations", "members");
     return { workspace: ws, adopted: true, guests, shared_stations };
   }
@@ -800,12 +821,13 @@ export class DirectoryOrgs {
     const warning = multiWorkspaceWarning(this.#db, station, id);
     return {
       id: station,
+      org_capable: this.#db.stationHasOrgOneway(station),
       name: (s.org_name as string | null) ?? (bindings[0]?.station_name as string | undefined) ?? "",
       org_enrolled_at: (s.org_enrolled_at as number | null) ?? null, org_enrolled_by: (s.org_enrolled_by as string | null) ?? null,
       last_seen: (s.last_seen as number | null) ?? null, version: (s.version as string | null) ?? null, isolated: s.isolated === 1,
       bindings: bindings.map((b) => ({
         workspace: b.workspace as string, workspace_name: b.name as string,
-        ...(b.access === "oneway" ? { access: "oneway" as const, caps: JSON.parse((b.caps as string | null) ?? "[]") as OrgStationCap[] } : { access: "full" as const }),
+        ...(b.access === "oneway" ? { access: "oneway" as const, caps: parseCaps(b.caps) } : { access: "full" as const }),
       })),
       ...(warning ? { multi_workspace_warning: warning } : {}),
     };
@@ -936,7 +958,7 @@ export class DirectoryOrgs {
       this.#audit(id, sub, action, { kind: "station", id: station, label: name }, { bindings: [...wanted.values()].map(({ workspace, access, caps }) => ({ workspace, access, ...(caps ? { caps } : {}) })) });
     });
     if (affected.size > 0) {
-      if (this.#db.memberships(station).length === 0) this.#host.disconnect(station);
+      if (this.#db.memberships(station).length === 0 && !this.#db.stationHasOrgOneway(station)) this.#host.disconnect(station);
       else this.#host.sendState(station, true);
       await this.#host.delivered();
       const shared = wasMemberships.length > 1 || this.#db.memberships(station).length > 1;

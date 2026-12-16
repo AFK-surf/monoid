@@ -70,7 +70,7 @@ fn Plane::ways_roster(self : Plane, secs : Int64) -> station_mesh::CloudRoster {
     for id in rigs_of(store, m.workspace, secs) {
       rigs.push(station_mesh::RigInfo::{ id: id, name: "", workspace: m.workspace, owner: "", owner_email: "", owner_name: "", version: None })
     }
-    out.push(station_mesh::WorkspaceMembership::{ workspace: m.workspace, name: m.name, home: m.home, is_rig_here: m.rig.is_some(), waiting: false, peers: peers, unprotected: [], rigs: rigs, rigs_named: rigs })
+    out.push(station_mesh::WorkspaceMembership::{ workspace: m.workspace, name: m.name, home: m.home, is_rig_here: m.is_restricted(), waiting: false, peers: peers, unprotected: [], rigs: rigs, rigs_named: rigs })
   }
   let st = store.state
   let moved_offered : Map[String, Array[String]] = Map::new()
@@ -415,7 +415,7 @@ fn Plane::tell_ways_members(self : Plane, ws : String) -> Unit {
 fn Plane::look_ways_said(self : Plane, secs : Int64) -> Unit {
   for m in self.client.store.memberships(secs.to_double()) {
     // (a workspace this station is a rig of has no members' devices here to tell)
-    if m.rig.is_some() { continue }
+    if m.is_restricted() { continue }
     let now = match m.ways {
       Some(w) => w.relays.join("\u{0}") + "\u{1}" + w.off.join("\u{0}")
       None => ""

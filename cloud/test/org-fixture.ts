@@ -20,12 +20,12 @@ export async function stationKey() {
 export type StationKey = Awaited<ReturnType<typeof stationKey>>;
 
 /** A station redeems an enrollment token (`join`: it joins, staying where it is). */
-export async function enroll(h: Harness, station: StationKey, token: string, opts: { join?: boolean; rig?: boolean } = {}): Promise<{ status: number; body: any }> {
+export async function enroll(h: Harness, station: StationKey, token: string, opts: { join?: boolean; rig?: boolean; caps?: string | string[] } = {}): Promise<{ status: number; body: any }> {
   const signature = await station.sign(`stillfail-station-enroll-v1:${h.origin}:${token}:${station.id}`);
   const response = await h.fetch(opts.join ? "/v1/stations/join" : "/v1/stations/enroll", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ token, station: station.id, signature, version: "0.9.0", ...(opts.rig ? { rig: true } : {}) }),
+    body: JSON.stringify({ token, station: station.id, signature, caps: opts.caps, version: "0.9.0", ...(opts.rig ? { rig: true } : {}) }),
   });
   return { status: response.status, body: await response.json() };
 }

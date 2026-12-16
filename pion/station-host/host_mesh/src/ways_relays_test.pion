@@ -193,7 +193,7 @@ test "ways: relays turned off while the endpoint binds are taken out once it is 
 
 test "ways: a refused change keeps no copy of the cloud's word" {
   let p = wr_plane(wr_cloud(",\"ways\":{\"relays\":[\"" + WR_OWN + "\"],\"off\":[]}"))
-  let viewer = Viewer::{ sub: "ada", email: "ada@example.com", name: "Ada", role: "owner", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
+  let viewer = Viewer::{ managed_by_org: false, sub: "ada", email: "ada@example.com", name: "Ada", role: "owner", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
   let (bad, _) = p.ways_route(viewer, "POST", "{\"relays\":[\"" + WR_OWN + "\",7]}", 1000L, WR_SECS, 1000L)
   debug_assert(bad == 400 && p.ways.record("w1").is_none(), "a malformed list refused, nothing kept")
   let (bad2, _) = p.ways_route(viewer, "POST", "{\"way\":\"nowhere\"}", 1000L, WR_SECS, 1000L)

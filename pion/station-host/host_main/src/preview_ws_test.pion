@@ -10,8 +10,8 @@ test "parity(preview): member duplex classifies and authorizes preview WebSocket
     ("path", base_codec::json_str("/admin/api/preview/8080/hmr")),
   ])
   debug_assert(host_mesh::classify_member_duplex(head) is Some(host_mesh::MemberDuplexKind::PreviewSocket), "socket:true classified as PreviewSocket")
-  let member = host_mesh::Viewer::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: "ws-1", device: "d1", home: true, lock_base: None, lock_proof: None }
-  let ro = host_mesh::Viewer::{ sub: "u2", email: "ro@example.com", name: "RO", role: "viewer", workspace: "ws-1", device: "d2", home: true, lock_base: None, lock_proof: None }
+  let member = host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: "ws-1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let ro = host_mesh::Viewer::{ managed_by_org: false, sub: "u2", email: "ro@example.com", name: "RO", role: "viewer", workspace: "ws-1", device: "d2", home: true, lock_base: None, lock_proof: None }
   debug_assert(host_mesh::authorize_member_duplex(host_mesh::MemberDuplexKind::PreviewSocket, member, "GET", "/admin/api/preview/8080/hmr?t=1").is_ok(), "member preview socket allowed")
   match host_mesh::authorize_member_duplex(host_mesh::MemberDuplexKind::PreviewSocket, ro, "GET", "/admin/api/preview/8080/hmr") {
     Err((403, _)) => ()

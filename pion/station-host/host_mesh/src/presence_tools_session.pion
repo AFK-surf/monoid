@@ -97,7 +97,7 @@ fn pt_admin_ask(
 }
 
 fn pt_tool_viewer(requester : String, workspace : String, station_id : String, is_home : Bool) -> Viewer {
-  Viewer::{
+  Viewer::{ managed_by_org: false,
     sub: "",
     email: requester,
     name: "",

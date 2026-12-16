@@ -1,9 +1,10 @@
+import { parseCaps } from "./orgs";
 import type { DirectoryCompute } from "./l4es";
 import { nowSeconds } from "../auth";
 import type { Env } from "../env";
 import type { MeshRelay } from "../mesh-relay-registry";
 import { ownRelay, type Relays } from "../relays";
-import type { AccountEvent, AdminList, InviteCodeView, LockHead, RigView, Role, StationEvent, StationMembershipItem, StationMembershipsEntry, StationView, WorkspaceOwnerView, WorkspaceView } from "../types";
+import type { AccountEvent, OrgStationCap, AdminList, InviteCodeView, LockHead, RigView, Role, StationEvent, StationMembershipItem, StationMembershipsEntry, StationView, WorkspaceOwnerView, WorkspaceView } from "../types";
 import { ROLES, fail, type AccountCaps, type AddedMail, type ChangedView, type Delivery, type OutboxKind, type Row } from "./types";
 
 // Only the admin list spans workspaces. Keep the equality visible to SQLite so it can seek by (workspace, station).
@@ -188,9 +189,37 @@ export class DirectoryDb {
       .map(({ joined, ...row }) => ({ ...row, ...(joined ? { joined: true } : {}) })) as unknown as (StationView & { workspace: string })[];
   }
 
+  managedStation(station: string): boolean {
+    return !!this.one("SELECT 1 FROM org_stations WHERE station = ?", station);
+  }
+
+  stationHasOrgOneway(station: string): boolean {
+    return this.one("SELECT caps FROM station_caps WHERE station = ?", station)?.caps === "org-oneway";
+  }
+
+  recordStationCaps(station: string, caps: string, host: DirectoryHost): boolean {
+    const changed = this.stationHasOrgOneway(station) !== (caps === "org-oneway");
+    this.run("INSERT OR REPLACE INTO station_caps (station, caps, updated_at) VALUES (?, ?, ?)", station, caps, nowSeconds());
+    if (!changed) return false;
+    for (const r of this.rows(`SELECT DISTINCT p.station FROM station_members m JOIN station_members p ON p.workspace = m.workspace
+      WHERE m.station = ? AND m.access = 'oneway' AND p.rig IS NULL AND p.access IS NOT 'oneway'`, station)) host.sendState(r.station as string, true);
+    return true;
+  }
+
   /** A workspace's rigs as its stations are told them (`rigs`); nothing said with none, as before there were any. */
-  rigsTold(workspace: string): { rigs?: Pick<RigView, "id" | "name" | "owner" | "owner_email" | "owner_name" | "version">[] } {
+  rigsTold(workspace: string): { rigs?: (Pick<RigView, "id" | "name" | "owner" | "owner_email" | "owner_name" | "version"> & { managed?: "org"; caps?: OrgStationCap[] })[] } {
     const rigs = this.rigViews(workspace).map(({ id, name, owner, owner_email, owner_name, version }) => ({ id, name, owner, owner_email, owner_name, version }));
+    for (const r of this.rows(`SELECT m.station, m.name, m.caps, s.version, o.id, o.name AS org_name FROM station_members m
+      JOIN stations s ON s.id = m.station JOIN org_stations os ON os.station = m.station
+      JOIN orgs o ON o.id = os.org AND o.status = 'active' JOIN station_caps c ON c.station = m.station AND c.caps = 'org-oneway'
+      JOIN workspaces w ON w.id = m.workspace AND w.org = o.id
+      WHERE m.workspace = ? AND m.access = 'oneway' ORDER BY m.enrolled_at, m.rowid`, workspace)) {
+      const caps = parseCaps(r.caps);
+      if (!caps.length) continue;
+      const rig = { id: r.station as string, name: r.name as string, owner: "org:" + r.id, owner_email: "", owner_name: r.org_name as string,
+        version: r.version as string | null, managed: "org" as const, caps };
+      rigs.push(rig);
+    }
     return rigs.length ? { rigs } : {};
   }
 
@@ -234,7 +263,7 @@ export interface DirectoryHost {
   send(kind: OutboxKind, key: string, body: Delivery): Promise<{ live: boolean }>;
   opened(kind: "account" | "station", key: string): number;
   presence(station: string): WebSocket[];
-  sendState(station: string, urgent?: boolean): void;
+  sendState(station: string, urgent?: boolean, capsChanged?: boolean): void;
   disconnect(station: string): void;
   frame(station: string): string | null;
   said(station: string, message: string, send: (frame: string) => void): Promise<void>;
@@ -300,7 +329,7 @@ export interface DirectoryHost {
   /** A station enrolled with a managed station's enrollment (`token_hash`): directory/l4es.ts `enrolled`. */
   managedEnrolled(enrollment: string, station: string): void;
   managedWakeTarget(workspace: string, station: string): ReturnType<DirectoryCompute["wakeTarget"]>;
-  stationHubFor(rows: ReadonlyArray<{ workspace: unknown; rig: unknown; hub_enabled: unknown }>): { url: string; workspaces: string[] } | null;
+  stationHubFor(rows: ReadonlyArray<{ workspace: unknown; rig: unknown; access?: unknown; hub_enabled: unknown }>): { url: string; workspaces: string[] } | null;
   /** Hub on or off for a workspace (hub.ts `setWorkspaceHub`). */
   setWorkspaceHub(workspace: string, enabled: boolean): void;
   /** An org's enrollment token redeemed where no workspace's has its hash (directory/orgs.ts `redeemOrgEnrollment`). */

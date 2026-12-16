@@ -219,12 +219,16 @@ export class DirectoryStations {
    * serve the workspace as a station under a rig's name) and no other does; a rig is in one workspace, so it never
    * joins. Its answer names its person (`rig`).
    */
-  async enroll(token: string, station: string, version: string | null, join = false, locks = false, rig = false): Promise<{ workspace: string; workspace_name: string; name: string; home: string; rig?: { owner: string; owner_email: string; owner_name: string }; org?: { id: string } }> {
+  async enroll(token: string, station: string, version: string | null, join = false, locks = false, rig = false, caps = ""): Promise<{ workspace: string; workspace_name: string; name: string; home: string; rig?: { owner: string; owner_email: string; owner_name: string }; org?: { id: string } }> {
     const hash = await digest(token);
     let row = this.#db.one("SELECT workspace, name, created_by, rig FROM enrollments WHERE token_hash = ? AND expires_at > ?", hash, nowSeconds());
     // An org workspace token stays in org_enrollments until the binding commits.
     const redeemed = !row && !rig ? this.#host.redeemOrgEnrollment(hash, station, version) : null;
-    if (redeemed?.into === "inventory") return { workspace: "", workspace_name: "", name: redeemed.name, home: this.#db.memberships(station)[0] ?? "", org: { id: redeemed.org } };
+    if (redeemed?.into === "inventory") {
+      const capsChanged = this.#db.recordStationCaps(station, caps, this.#host);
+      this.#host.sendState(station, true, capsChanged);
+      return { workspace: "", workspace_name: "", name: redeemed.name, home: this.#db.memberships(station)[0] ?? "", org: { id: redeemed.org } };
+    }
     if (redeemed) row = { workspace: redeemed.workspace, name: redeemed.name, created_by: orgActor(redeemed.org), rig: null };
     if (!row) fail(404, "enrollment_not_found");
     if ((row!.rig === 1) !== rig) fail(409, row!.rig === 1 ? "rig_enrollment" : "station_enrollment");
@@ -286,9 +290,10 @@ export class DirectoryStations {
     const now = this.#db.memberships(station);
     const home = now[0]!;
     const shared = was.length > 1 || now.length > 1;
+    const capsChanged = this.#db.recordStationCaps(station, caps, this.#host);
     // Already connected (re-enrolled while running): deliver its new state before notifying peer workspaces so a
     // peer refresh reads the updated station state.
-    this.#host.sendState(station, left.length > 0 || was.length > 0);
+    this.#host.sendState(station, left.length > 0 || was.length > 0 || capsChanged, capsChanged);
     // Newly sharing `workspace` with its members: wake any already-kept personal locks on an open presence socket.
     if (!member) this.#host.wakePersonLocks([station], this.#db.members(workspace));
     const owner = rig ? this.#db.one("SELECT email, name FROM users WHERE sub = ?", row!.created_by) : undefined;
@@ -309,6 +314,7 @@ export class DirectoryStations {
     }
     return {
       workspace, workspace_name: w.name as string, name: row!.name as string, home,
+      ...(byOrg && caps === "org-oneway" ? { org: { id: byOrg } } : {}),
       ...(rig ? { rig: { owner: row!.created_by as string, owner_email: (owner?.email as string | undefined) ?? "", owner_name: (owner?.name as string | undefined) ?? "" } } : {}),
     };
   }
@@ -415,7 +421,8 @@ export class DirectoryStations {
     if (now.length === 0) {
       // (an org's station stays in its inventory, in no workspace)
       this.#db.run("DELETE FROM stations WHERE id = ? AND NOT EXISTS (SELECT 1 FROM org_stations WHERE station = stations.id)", station);
-      this.#host.disconnect(station);
+      if (this.#db.managedStation(station) && this.#db.stationHasOrgOneway(station)) this.#host.sendState(station, true);
+      else this.#host.disconnect(station);
     } else {
       // Until it hears it, it takes that workspace's members still.
       this.#host.sendState(station, true);
@@ -441,7 +448,8 @@ export class DirectoryStations {
     const now = this.#db.memberships(station);
     if (now.length === 0) {
       this.#db.run("DELETE FROM stations WHERE id = ? AND NOT EXISTS (SELECT 1 FROM org_stations WHERE station = stations.id)", station);
-      this.#host.disconnect(station);
+      if (this.#db.managedStation(station) && this.#db.stationHasOrgOneway(station)) this.#host.sendState(station, true);
+      else this.#host.disconnect(station);
       return;
     }
     const promoted = now[0] !== home ? now[0]! : null;
@@ -462,15 +470,21 @@ export class DirectoryStations {
 
   /**
    * A station's presence socket opens on its object: when it was here noted, it is live, and what to tell it (`frame`,
-   * null for one in no workspace, which is turned away).
+   * null unless it has a workspace or supports managed inventory).
    */
-  stationConnected(station: string, version: string | null): { frame: string | null; gen: number } {
-    if (this.#db.memberships(station).length === 0) return { frame: null, gen: 0 };
+  stationConnected(station: string, version: string | null, caps = ""): { frame: string | null; gen: number } {
+    if (!this.isStation(station) && !this.#db.managedStation(station)) return { frame: null, gen: 0 };
     this.#db.run("UPDATE stations SET last_seen = ?, version = COALESCE(?, version) WHERE id = ?", nowSeconds(), version, station);
-    return { frame: this.#host.frame(station), gen: this.#host.opened("station", station) };
+    this.#db.recordStationCaps(station, caps, this.#host);
+    const frame = this.#host.frame(station);
+    if (frame === null) {
+      this.#db.run("DELETE FROM live WHERE kind = 'station' AND key = ?", station);
+      return { frame: null, gen: 0 };
+    }
+    return { frame, gen: this.#host.opened("station", station) };
   }
 
-  /** What a station is told as it changed: its state frame, null in no workspace now (it is let go). */
+  /** What a station is told as it changed: its state frame, null when it leaves both membership and managed inventory. */
   stationState(station: string): string | null {
     return this.#host.frame(station);
   }

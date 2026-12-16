@@ -127,7 +127,7 @@ test "parity(served-programs): 4 concurrent direct MemberStreams isolate A/B fan
 test "parity(served-programs): OnceBook isolates concurrent keyed claims, settles waiters per slot, and releases abandoned claims" {
   let book = OnceBook::new()
   let inbox = PlaneInbox::new()
-  let viewer = Viewer::{
+  let viewer = Viewer::{ managed_by_org: false,
     sub: "u1",
     email: "ada@example.com",
     name: "Ada",

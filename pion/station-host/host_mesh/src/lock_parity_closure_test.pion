@@ -401,7 +401,7 @@ test "closure lock-bodies: production PersonSync bodiesSync convergence in both 
   debug_assert(st_d == 200 && gs_d.length() == 0, "other workspace gets exact 0 chains")
   // Stranger device not named by chain is refused at admission.
   let stranger_s = lp_seed(2119)
-  let stranger_v = Viewer::{ sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: "ep-str", home: true, lock_base: Some(lp_pub_hex(stranger_s)), lock_proof: Some(lp_proof(ws, stranger_s, "ep-str")) }
+  let stranger_v = Viewer::{ managed_by_org: false, sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: "ep-str", home: true, lock_base: Some(lp_pub_hex(stranger_s)), lock_proof: Some(lp_proof(ws, stranger_s, "ep-str")) }
   debug_assert(lock_role_in(c_pre, stranger_v, "owner", None, person_kept(Map::new()), now).is_err(), "stranger device refused on pre-moved chain")
   // Station keeping only bob's log omits unkept carol's log.
   let fs_pre2 = FaultFs::new()

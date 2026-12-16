@@ -336,7 +336,7 @@ test "parity(sidebar-said-reader-recovery): bring_on SAID_PENDING -> the read la
   debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[]}".to_bytes()), "write config.json")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let me = su_viewer("me")
-  let viewer_rec = host_mesh::Viewer::{
+  let viewer_rec = host_mesh::Viewer::{ managed_by_org: false,
     sub: "me",
     email: "me",
     name: "Me",

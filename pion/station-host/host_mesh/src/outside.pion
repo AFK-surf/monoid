@@ -304,7 +304,7 @@ fn outside_still(store : station_cloud::CloudStore, reach : Reaches, q : Exchang
     let ok = if q.outside_owed { reach.can_dial(q.peer, q.workspace) } else { reach.has(q.peer, q.workspace) }
     return ok && store.membership(q.workspace, secs.to_double()).is_none()
   }
-  if store.rig_in(q.workspace).is_some() || store.membership(q.workspace, secs.to_double()).is_none() { return false }
+  if !full_member_of(store, q.workspace, secs) { return false }
   if q.outside_put_to != "" {
     return reach.can_put(q.peer, q.outside_as, q.workspace, q.outside_put_to, secs * 1000L)
   }

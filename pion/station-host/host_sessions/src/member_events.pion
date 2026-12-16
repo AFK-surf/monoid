@@ -235,7 +235,7 @@ fn MemberEvents::local_viewer(self : MemberEvents) -> host_mesh::Viewer {
     Ok(raw) => match base_codec::json_parse(raw.raw) { Ok(c) => field(c,"workspace"); Err(_) => "" }
     Err(_) => ""
   }
-  host_mesh::Viewer::{sub:"local",email:"local",name:"local",role:"owner",workspace:ws,device:"local",home:true,lock_base:None,lock_proof:None}
+  host_mesh::Viewer::{ managed_by_org: false,sub:"local",email:"local",name:"local",role:"owner",workspace:ws,device:"local",home:true,lock_base:None,lock_proof:None}
 }
 
 fn MemberEvents::open_local(self : MemberEvents, query : String, last_id : Option[String], out : host_runtime::Mailbox[String], had_shared~ : Bool = true) -> Int64 {
@@ -455,7 +455,7 @@ fn MemberEvents::first_told_ready(self : MemberEvents, viewer : host_mesh::Viewe
 
 // A device can have overlapping connections whose credentials gave different roles.
 fn overview_key(viewer : host_mesh::Viewer, lang : String) -> String {
-  viewer.email + "\u{0}" + viewer.workspace + "\u{0}" + lang + "\u{0}" + viewer.device + "\u{0}" + viewer.role
+  viewer.email + "\u{0}" + viewer.workspace + "\u{0}" + lang + "\u{0}" + viewer.device + "\u{0}" + viewer.role + (if viewer.managed_by_org { "\u{0}org" } else { "" })
 }
 
 // Whether any stream follows what the station tells (accounts/index.ts `following`).

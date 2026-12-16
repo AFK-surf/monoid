@@ -210,7 +210,7 @@ test "P2-4 & P2-5: member_status reads presence online, enforces 7-day waiting w
   debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,declared,need) VALUES('t-ok','s-wait-ok',20,'message',?1,?1,'need_human','approve'),('t-old','s-wait-old',20,'message',?2,?2,'need_human','old'),('t-pend','s-wait-pend',20,'message',?1,?1,'need_human','pending')", [sql_db::int64_to_json(recent), sql_db::int64_to_json(stale)]).is_ok(), "turns")
   debug_assert(db.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(20,1,'s-wait-pend',NULL)", []).is_ok(), "pending delivery")
 
-  let viewer = host_mesh::Viewer::{ sub: "u1", email: "u1@example.com", name: "U1", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "u1@example.com", name: "U1", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
   debug_assert(presence_online_at(dir), "P2-4: presence.json online:true -> reached:true")
   let tasks : Array[base_codec::Json] = []
   let waiting = member_waiting_tasks(db, viewer, now, Map::new(), tasks)

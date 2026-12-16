@@ -66,8 +66,8 @@ test "P1-1/P1-2/P1-3/P1-8/P2-2 pure validators enforce permissions, borrowed pau
   debug_assert(validate_keyed_profile_input(base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("access", base_codec::json_obj([("kind", base_codec::json_str("env"))]))])).is_ok(), "valid env profile accepted")
 
   // P1-5: workspace visibility covers withheld (owned) and share.workspaces (borrowed).
-  let home_v = host_mesh::Viewer::{ sub: "u1", email: "a@example.com", name: "A", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
-  let joined_v = host_mesh::Viewer::{ sub: "u2", email: "b@example.com", name: "B", role: "owner", workspace: "w2", device: "d2", home: false, lock_base: None, lock_proof: None }
+  let home_v = host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "a@example.com", name: "A", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let joined_v = host_mesh::Viewer::{ managed_by_org: false, sub: "u2", email: "b@example.com", name: "B", role: "owner", workspace: "w2", device: "d2", home: false, lock_base: None, lock_proof: None }
   let p_withheld = base_codec::json_obj([("id", base_codec::json_str("p1")), ("withheld", base_codec::json_arr([base_codec::json_str("w1")]))])
   debug_assert(!profile_allowed_in_pace(p_withheld, home_v, "w1"), "withheld hides owned profile from w1")
   let p_borrowed = base_codec::json_obj([("id", base_codec::json_str("b1")), ("share", base_codec::json_obj([("borrowed", base_codec::json_bool(true)), ("workspaces", base_codec::json_arr([base_codec::json_str("w2")]))]))])

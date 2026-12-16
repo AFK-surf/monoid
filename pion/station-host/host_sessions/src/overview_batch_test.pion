@@ -6,7 +6,7 @@ import "station_store"
 
 test "overview batch: two devices share one view but keep their own event history" {
   let inbox = host_mesh::PlaneInbox::new()
-  let owner = host_mesh::Viewer::{
+  let owner = host_mesh::Viewer::{ managed_by_org: false,
     sub: "u", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w",
     device: "a", home: true, lock_base: None, lock_proof: None,
   }
@@ -155,7 +155,7 @@ test "overview batch: model makers see a replaced catalog without exposing other
 
 test "overview batch: a disconnected member never starts or resumes an event stream" {
   let inbox = host_mesh::PlaneInbox::new()
-  let viewer = host_mesh::Viewer::{
+  let viewer = host_mesh::Viewer::{ managed_by_org: false,
     sub: "u", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w",
     device: "a", home: true, lock_base: None, lock_proof: None,
   }

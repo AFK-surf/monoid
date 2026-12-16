@@ -825,6 +825,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 publish()
               }
               Some(RostersChanged) => {
+                if remoting.has_active_rig_jobs() { remoting.reconcile_rig_revocations(w) }
                 if serving { remoting.login_cards_gone() }
                 // (a thread's first station not yet taken that left its workspace is let go with its pin)
                 route_intents_tidy_logged(w,db,data,plane)

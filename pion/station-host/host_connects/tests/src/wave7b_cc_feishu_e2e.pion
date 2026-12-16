@@ -301,8 +301,8 @@ fn test_wave7b_cc_async_e2e(w : World, base : String) -> Result[Unit, String] {
       if ready.recv() != Some(true) { return Err("host_sessions::run not ready") }
       let (mq_opt, _) = w7b_drain_plane_queues(w, plane)
       let (mq, mq_wid) = match mq_opt { Some(pair) => pair; None => return Err("missing MemberQueue from plane") }
-      let viewer_ada = host_mesh::Viewer::{ sub: "u1", email: "Ada@X.com", name: "Ada Lovelace", role: "member", workspace: "", device: "d1", home: true, lock_base: None, lock_proof: None }
-      let viewer_bo = host_mesh::Viewer::{ sub: "u2", email: "bo@x.com", name: "Bo", role: "member", workspace: "", device: "d2", home: true, lock_base: None, lock_proof: None }
+      let viewer_ada = host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "Ada@X.com", name: "Ada Lovelace", role: "member", workspace: "", device: "d1", home: true, lock_base: None, lock_proof: None }
+      let viewer_bo = host_mesh::Viewer::{ managed_by_org: false, sub: "u2", email: "bo@x.com", name: "Bo", role: "member", workspace: "", device: "d2", home: true, lock_base: None, lock_proof: None }
       let post_path = "/threads/" + chat_id.to_string() + "/messages"
       let hdrs = "{\"stillfail-lang\":\"en\"}"
 

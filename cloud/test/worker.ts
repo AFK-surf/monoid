@@ -931,8 +931,8 @@ export class Station extends ProductionStation {
   letOpen() {
     this.#late.go();
   }
-  protected override connected(station: string, version: string | null) {
-    return this.#late.through(super.connected(station, version));
+  protected override connected(station: string, version: string | null, caps = "") {
+    return this.#late.through(super.connected(station, version, caps));
   }
   #lateState = new LateOpening();
   /** Its state read as a socket replaces one still open (`state`), held: `holdState`, `stateHeld`, `letState` as above. */

@@ -1,3 +1,4 @@
+import { stationCaps } from "./station-caps";
 // The account-facing API: workspaces, members, invitations, stations and
 // grants, each device's event socket and push registration; plus what
 // stations do with their own key (enroll, hold their presence socket, send
@@ -286,7 +287,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       // `locks`: a station that pins a lock in each workspace it joins (one from before would take a locked one's
       // members on this cloud's word).
       // `rig`: it enrolls as a rig, which a rig's token alone makes (directory.ts `enroll`).
-      ...(await env.DIRECTORY.getByName("primary").enroll(input.token as string, input.station as string, version, path === "/v1/stations/join", input.locks === true, input.rig === true)),
+      ...(await env.DIRECTORY.getByName("primary").enroll(input.token as string, input.station as string, version, path === "/v1/stations/join", input.locks === true, input.rig === true, stationCaps(input.caps))),
       station: input.station,
       ...relays(await env.DIRECTORY.getByName("primary").relaysNow(), true),
       grant_keys: grantKeys(env),
@@ -319,6 +320,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     // On a guest's origin (guests.ts): its state frames name that origin, so the station stays on it.
     if (guestOf(env, env.PUBLIC_ORIGIN)) headers.set("x-stillfail-origin", env.PUBLIC_ORIGIN);
     if (version) headers.set("x-stillfail-version", version.slice(0, 40));
+    headers.set("x-stillfail-caps", stationCaps(header(request, "caps")));
     const answer = await onceMore(() =>
       sockets.where(env) === "primary"
         ? env.DIRECTORY.getByName("primary").fetch(new Request("https://directory/stations/connect", { headers }))

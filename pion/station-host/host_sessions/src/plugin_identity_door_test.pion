@@ -16,7 +16,7 @@ let PID : String = "acme.claims"
 let PID_MEMBERS : Array[String] = ["alice@example.com", "bob@example.com", "owner@example.com"]
 
 fn pid_viewer(ws : String, email : String, role : String, sub : String = "sub_1") -> host_mesh::Viewer {
-  host_mesh::Viewer::{ sub, email, name: "", role, workspace: ws, device: "d", home: true, lock_base: None, lock_proof: None }
+  host_mesh::Viewer::{ managed_by_org: false, sub, email, name: "", role, workspace: ws, device: "d", home: true, lock_base: None, lock_proof: None }
 }
 
 fn pid_ask(db : sql_db::Db, v : host_mesh::Viewer, verb : String, body : String) -> (Int, Bool) {
