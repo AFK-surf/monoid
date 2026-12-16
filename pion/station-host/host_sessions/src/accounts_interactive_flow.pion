@@ -171,6 +171,7 @@ fn ProfileLogins::launch_interactive_login_with(
     url: init_url,
     user_code: None,
     error: None,
+    callback_error: None,
     started_at: now,
     expires_at: now + PROFILE_LOGIN_TIMEOUT_MS,
     created: None,

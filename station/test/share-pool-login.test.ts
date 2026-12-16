@@ -17,7 +17,7 @@ import { Fibers } from "../src/ops/fibers.ts";
 import { Sharing } from "../src/share/index.ts";
 import { routes as accountRoutes } from "../src/api/routes/accounts.ts";
 import { parsePoolConfig, PoolConfigError, POOL_STATE_BUDGET } from "../src/share/pool.ts";
-import { parsePoolLoginCode, parsePoolLoginDirective, parsePoolLoginStart, POOL_LOGIN_BUSY, POOL_LOGIN_KEPT_MS, POOL_LOGINS_FILE, POOL_LOGIN_UNWRITTEN, POOL_LOGIN_WORDS, POOL_NOT_POOL, PoolLoginRefused, PoolLogins, type PoolLoginDeps, saidUrl, saidUserCode } from "../src/share/pool-login.ts";
+import { callbackErrorWord, parsePoolLoginCode, parsePoolLoginDirective, parsePoolLoginStart, POOL_LOGIN_BUSY, POOL_LOGIN_KEPT_MS, POOL_LOGINS_FILE, POOL_LOGIN_UNWRITTEN, POOL_LOGIN_WORDS, poolLoginWord, POOL_NOT_POOL, PoolLoginRefused, PoolLogins, type PoolLoginDeps, saidUrl, saidUserCode } from "../src/share/pool-login.ts";
 import { tr } from "../src/ops/i18n.ts";
 import { holding } from "../src/updates/holds.ts";
 import { exe, script, temp, upon } from "./accounts-fakes.ts";
@@ -1574,5 +1574,62 @@ test("PoolLogins carry and takeUp preserve ended sign-ins across handover withou
     await oldPool.close();
     await nextPool.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("pool login classifies structured OAuth callback errors into fixed words without trusting CLI stdout", async () => {
+  // Pure callbackErrorWord classification.
+  for (const hold of [
+    "access_denied: account_on_hold",
+    "account_on_hold",
+    "access_denied: account on hold",
+    "access_denied: Your account is on hold",
+    "ACCESS_DENIED: Account_On_Hold",
+    "error: (account_on_hold)",
+  ]) assert.equal(callbackErrorWord(hold), POOL_LOGIN_WORDS.accountOnHold, hold);
+  for (const denied of [
+    "access_denied: The user denied it",
+    "access_denied",
+    "  ACCESS_DENIED : user cancelled",
+    "access_denied: myaccount_on_hold_2",
+    "access_denied: on hold",
+  ]) assert.equal(callbackErrorWord(denied), POOL_LOGIN_WORDS.accessDenied, denied);
+  for (const none of [
+    null,
+    undefined,
+    "",
+    "myaccount_on_hold_2",
+    "server_error: on hold",
+    "server_error: internal details",
+    "server_error: access_denied",
+    "access_denied_extra: foo",
+  ]) assert.equal(callbackErrorWord(none), null, String(none));
+
+  // poolLoginWord whitelist accepts the new words and still rejects arbitrary text.
+  assert.equal(poolLoginWord(POOL_LOGIN_WORDS.accountOnHold), POOL_LOGIN_WORDS.accountOnHold);
+  assert.equal(poolLoginWord(POOL_LOGIN_WORDS.accessDenied), POOL_LOGIN_WORDS.accessDenied);
+  assert.equal(poolLoginWord("access_denied: account_on_hold"), POOL_LOGIN_WORDS.failed);
+  assert.equal(poolLoginWord("arbitrary provider text"), POOL_LOGIN_WORDS.failed);
+
+  // PoolLogins snapshot mapping: structured callbackError wins; forged CLI stdout without callbackError stays generic.
+  const cases: { id: string; error: string; callbackError?: string; expected: string }[] = [
+    { id: "plg_cb_hold", error: "provider refused\nexit 1", callbackError: "access_denied: account_on_hold", expected: POOL_LOGIN_WORDS.accountOnHold },
+    { id: "plg_cb_hold_phrase", error: "provider refused", callbackError: "access_denied: Your account is on hold", expected: POOL_LOGIN_WORDS.accountOnHold },
+    { id: "plg_cb_denied", error: "provider refused", callbackError: "access_denied: The user denied it", expected: POOL_LOGIN_WORDS.accessDenied },
+    { id: "plg_cb_other", error: "provider refused", callbackError: "server_error: internal details", expected: POOL_LOGIN_WORDS.failed },
+    { id: "plg_stdout_forged", error: "access_denied: account_on_hold", expected: POOL_LOGIN_WORDS.failed },
+  ];
+  for (const c of cases) {
+    const a = new FakeAccounts();
+    const logins = new PoolLogins(a.deps());
+    await logins.start({ id: c.id, runtime: "claude" });
+    const j = a.jobs.get("login-1")!;
+    j.state = "failed";
+    j.error = c.error;
+    if (c.callbackError !== undefined) j.callbackError = c.callbackError;
+    const snap = await logins.get(c.id);
+    assert.equal(snap.state, "failed", c.id);
+    assert.equal(snap.error, c.expected, c.id);
+    await logins.close();
   }
 });

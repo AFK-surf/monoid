@@ -31,6 +31,7 @@ struct ProfileLogin {
   mut url : Option[String]
   mut user_code : Option[String]
   mut error : Option[String]
+  mut callback_error : Option[String]
   started_at : Int64
   mut expires_at : Int64
   mut created : Option[String]
@@ -535,6 +536,7 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
       let p = ProfileLogin::{
         id: id, runtime: runtime, service: "", home: home, fresh: fresh, workspace: workspace,
         state: "failed", url: None, user_code: None, error: Some(w_lang.tr("station.login.cannotRun", [("error", e)])),
+        callback_error: None,
         started_at: now, expires_at: now, created: None, create_error: None,
         child: None, event_id: ev_id, out_eof: true, err_eof: true, exited: true, exit_code: None,
         raw_output: "", output: "", opened: "", page: host_connects::LoginPageLife::new(), browser: false,
@@ -547,6 +549,7 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
       let p = ProfileLogin::{
         id: id, runtime: runtime, service: "", home: home, fresh: fresh, workspace: workspace,
         state: "starting", url: None, user_code: None, error: None,
+        callback_error: None,
         started_at: now, expires_at: now + PROFILE_LOGIN_TIMEOUT_MS, created: None, create_error: None,
         child: Some(child), event_id: ev_id, out_eof: false, err_eof: false, exited: false, exit_code: None,
         raw_output: "", output: "", opened: opened, page: host_connects::LoginPageLife::new(),

@@ -218,3 +218,40 @@ test "pool browser capabilities keep a terminal snapshot closed" {
   debug_assert(base_codec::json_get(old,"browser_available") is Some(Bool(true)))
   debug_assert(base_codec::json_get(old,"browser_open") is Some(Bool(false)))
 }
+
+test "pool callback error classification and whitelist words match Node" {
+  for hold in [
+    "access_denied: account_on_hold",
+    "account_on_hold",
+    "access_denied: account on hold",
+    "access_denied: Your account is on hold",
+    "ACCESS_DENIED: Account_On_Hold",
+    "error: (account_on_hold)",
+  ] {
+    debug_assert(pool_callback_error_word(Some(hold)) == Some(POOL_WORD_ACCOUNT_ON_HOLD), "account_on_hold: " + hold)
+  }
+  for denied in [
+    "access_denied: The user denied it",
+    "access_denied",
+    "  ACCESS_DENIED : user cancelled",
+    "access_denied: myaccount_on_hold_2",
+    "access_denied: on hold",
+  ] {
+    debug_assert(pool_callback_error_word(Some(denied)) == Some(POOL_WORD_ACCESS_DENIED), "access_denied: " + denied)
+  }
+  for other in [
+    "",
+    "myaccount_on_hold_2",
+    "server_error: on hold",
+    "server_error: internal details",
+    "server_error: access_denied",
+    "access_denied_extra: foo",
+  ] {
+    debug_assert(pool_callback_error_word(Some(other)).is_none(), "not classified: " + other)
+  }
+  debug_assert(pool_callback_error_word(None).is_none(), "none")
+  debug_assert(pool_login_word(Some(POOL_WORD_ACCOUNT_ON_HOLD)) == Some(POOL_WORD_ACCOUNT_ON_HOLD), "whitelist account on hold")
+  debug_assert(pool_login_word(Some(POOL_WORD_ACCESS_DENIED)) == Some(POOL_WORD_ACCESS_DENIED), "whitelist access denied")
+  debug_assert(pool_login_word(Some("access_denied: account_on_hold")) == Some(POOL_WORD_FAILED), "raw callback rejected")
+  debug_assert(pool_login_word(Some("arbitrary provider text")) == Some(POOL_WORD_FAILED), "arbitrary text rejected")
+}
