@@ -192,7 +192,8 @@ pub fn SyncScheduler::fetch_jobs_k(
 ) -> Unit {
   let focused = priority == effect::priority_focused() && target_thread.is_none()
   if self.jobs_fetch_inflight && self.jobs_inflight_epoch == self.transport_epoch {
-    if self.current_cred_epoch() != self.jobs_inflight_cred_epoch {
+    if self.current_cred_epoch() != self.jobs_inflight_cred_epoch ||
+      self.events.jobs_reset_gen() != self.jobs_inflight_reset_gen {
       self.jobs_refetch_needed = true
       self.jobs_next_waiters.push((target_thread, k))
     } else {
@@ -204,6 +205,7 @@ pub fn SyncScheduler::fetch_jobs_k(
   self.jobs_fetch_inflight = true
   self.jobs_inflight_epoch = self.transport_epoch
   self.jobs_inflight_cred_epoch = self.current_cred_epoch()
+  self.jobs_inflight_reset_gen = self.events.jobs_reset_gen()
   self.jobs_waiters.push((target_thread, k))
   if focused { self.jobs_prioritize(true) }
   self.run_single_flight_jobs_k(if focused { effect::priority_background() } else { priority }, allow_cred_retry)
@@ -222,9 +224,11 @@ fn SyncScheduler::run_single_flight_jobs_k(
   let key = self.task_key("jobs")
   let enqueue_epoch = self.transport_epoch
   let initial_cred_epoch = self.current_cred_epoch()
+  let initial_reset_gen = self.events.jobs_reset_gen()
   self.jobs_inflight_epoch = enqueue_epoch
   self.jobs_inflight_cred_epoch = initial_cred_epoch
-  let lane_key = key + "@" + enqueue_epoch.to_string() + ":" + initial_cred_epoch.to_string()
+  self.jobs_inflight_reset_gen = initial_reset_gen
+  let lane_key = key + "@" + enqueue_epoch.to_string() + ":" + initial_cred_epoch.to_string() + ":" + initial_reset_gen.to_string()
   let finish_round = fn(ex : effect::Exit[Int], confirmed_meta : Option[(Int64, Int, Int64, Int64)]) -> Unit {
     let cur_waiters : Array[(Option[Int], (effect::Exit[Int]) -> Unit)] = []
     if self.transport_epoch == enqueue_epoch {

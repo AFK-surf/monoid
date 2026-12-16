@@ -475,3 +475,75 @@ test "non-resumed reconnect clears persisted jobs list marker across restart" {
   let _ = rt.run_ready()
   jk_must(st2.count("GET", "/jobs?chats=0") == 1, "opening longJobs after restart fetches GET /jobs?chats=0")
 }
+
+test "non-resumed reconnect discards in-flight pre-reconnect GET /jobs?chats=0 and triggers fresh fetch" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  let station = ch_st("st1")
+  core.note_station_link(station, ConnectionState::Connected)
+
+  // Start a pre-reconnect GET /jobs?chats=0 while longJobs is shown.
+  let _ = mt_sub(core, 1L, "longJobs", [("scope", base_codec::json_str(CH_WS))])
+  let _ = rt.run_ready()
+  jk_must(st.count("GET", "/jobs?chats=0") == 1, "initial GET /jobs?chats=0 is in flight")
+
+  // Non-resumed reconnect arrives before the pre-reconnect GET returns.
+  core.jobs_stream_opened(station, false)
+  let _ = rt.run_ready()
+
+  // Stale pre-reconnect response arrives (delivered inside a runtime task, as real transports do):
+  // must be rejected by jobs_reset_gen and not set list('jobs').
+  let _ = rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    st.answer("GET", "/jobs?chats=0", 200, "[]")
+    k(effect::Exit::Succeeded(()))
+  })
+  let _ = rt.run_ready()
+  let _ = core.db.flush_soon()
+  jk_must(!core.events.has_authoritative_jobs(), "stale pre-reconnect reply did not commit authoritative jobs")
+  jk_must(!core.jobs_listed_in_db(station), "stale pre-reconnect reply did not re-insert list('jobs')")
+  jk_must(st.count("GET", "/jobs?chats=0") == 2, "fresh post-reconnect GET /jobs?chats=0 queued immediately")
+
+  // Fresh post-reconnect response commits cleanly.
+  st.answer("GET", "/jobs?chats=0", 200, "[{\"id\":\"j-post\",\"session\":\"s1\",\"name\":\"github-dashboard\",\"port\":18766,\"state\":\"running\"}]")
+  let _ = rt.run_ready()
+  let (jobs, authoritative) = core.jobs_for_station(station)
+  let raw = base_codec::json_stringify(base_codec::json_arr(jobs))
+  jk_must(authoritative && jobs.length() == 1, "fresh post-reconnect jobs committed: " + raw)
+  jk_must(raw.contains("\"name\":\"github-dashboard\""), "fresh job keeps name: " + raw)
+  jk_must(raw.contains("\"port\":18766"), "fresh job keeps port: " + raw)
+}
+
+test "non-resumed reconnect preserves cached full job JSON while refetch is pending" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "codex", false)
+  let station = ch_st("st1")
+  core.note_station_link(station, ConnectionState::Connected)
+
+  let listed = base_codec::json_arr([
+    base_codec::json_obj([
+      ("id", base_codec::json_str("j-svc")),
+      ("session", base_codec::json_str("s1")),
+      ("name", base_codec::json_str("github-dashboard")),
+      ("port", base_codec::json_int(18766)),
+      ("state", base_codec::json_str("running")),
+    ]),
+  ])
+  match core.events.apply_jobs(listed) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(_) => jk_must(false, "initial jobs applied")
+  }
+  let _ = core.db.flush_soon()
+
+  // Non-resumed reconnect invalidates authority, but cached full JSON stays intact until refetch completes.
+  core.jobs_stream_opened(station, false)
+  let _ = rt.run_ready()
+  let (jobs, authoritative) = core.jobs_for_station(station)
+  let raw = base_codec::json_stringify(base_codec::json_arr(jobs))
+  jk_must(!authoritative && jobs.length() == 1, "fallback is non-authoritative with cached job: " + raw)
+  jk_must(raw.contains("\"name\":\"github-dashboard\""), "fallback preserves name: " + raw)
+  jk_must(raw.contains("\"port\":18766"), "fallback preserves port: " + raw)
+}

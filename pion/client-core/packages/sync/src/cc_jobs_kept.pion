@@ -239,7 +239,7 @@ pub fn ClientCore::jobs_stream_opened(self : ClientCore, st : String, resumed : 
         Some(ev) => ev.invalidate_authoritative_jobs()
         None => ()
       }
-      if !self.db.is_read_only() {
+      if !self.db.is_read_only() && self.jobs_listed_in_db(st) {
         let _ = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Int] {
           let marks = list_marks_before(self.db)
           let r = self.db.run(

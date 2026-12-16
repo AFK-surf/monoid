@@ -1162,13 +1162,17 @@ pub fn StationEvents::has_authoritative_jobs(self : StationEvents) -> Bool {
   self.authoritative_jobs_loaded
 }
 
+pub fn StationEvents::cached_job_json(self : StationEvents, id : String) -> Option[base_codec::Json] {
+  self.authoritative_jobs_by_id.get(id)
+}
+
 fn StationEvents::sync_authoritative_job_live(
   self : StationEvents,
   jid : String,
   open : Bool,
   payload_opt : Option[base_codec::Json],
 ) -> Unit {
-  if !self.authoritative_jobs_loaded || jid.length() == 0 {
+  if jid.length() == 0 {
     return
   }
   if open {
