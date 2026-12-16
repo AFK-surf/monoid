@@ -170,6 +170,10 @@ checkout_source() {
       return
     fi
   else
+    # A full checkout must not keep a previous sparse source's rules or borrowed objects.
+    if [ -d "$E/.git" ] && { [ "$(git -C "$E" config --bool --get core.sparseCheckout)" = true ] || [ -f "$E/.git/objects/info/alternates" ]; }; then
+      rm -rf "$E" "$WORK/stillfail.ready"
+    fi
     # Fetch only HEAD. Other branches and older revisions can lack blobs too.
     if [ ! -d "$E/.git" ]; then
       git clone -q --depth 1 "file://$(cd "$SF_SRC" && pwd)" "$E"

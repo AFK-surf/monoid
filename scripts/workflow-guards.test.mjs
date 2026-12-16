@@ -18,7 +18,7 @@ function commands(path) {
     step() { shift; printf '%s\\n' "$*"; }
     ${patterns}
     ${guards}
-  `, "check", path], { encoding: "utf8" }).trim().split("\n");
+  `, "check", path], { cwd: new URL("..", import.meta.url), encoding: "utf8" }).trim().split("\n");
 }
 
 test("workflow and action changes run all pipeline gates and the native workflow checks", () => {
@@ -55,7 +55,7 @@ test("workflow and action changes run all pipeline gates and the native workflow
   delete env.NODE_TEST_CONTEXT;
   const tap = execFileSync(process.execPath, [
     "--test", "--test-reporter=tap", `--test-skip-pattern=${skip}`, "test/native-missing-plan.test.ts",
-  ], { encoding: "utf8", env });
+  ], { cwd: new URL("..", import.meta.url), encoding: "utf8", env });
   const passed = tap.split("\n").filter(line => /^ok \d+ - /.test(line) && !line.includes("# SKIP"));
   for (const name of ["every Add-MpPreference", "pion-tui.yml and pion-wasm-vm.yml",
     "pion-station-main runs launcher guards", "pion-station checks out", "check-base and check-linux"]) {
