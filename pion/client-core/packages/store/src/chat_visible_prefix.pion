@@ -1,0 +1,60 @@
+// What the visible list's prefix (`visible_window`) reads beyond its first `LIMIT`: the tied key it cut through,
+// resumed in station order, and how far a prefix thinned by rows it leaves out is read again.
+
+import "sql"
+
+// A full raw prefix can cut through only its oldest time group. Keep all earlier rows and seek
+// just that group in station order, merging the two mine values by ord and id inside SQLite.
+fn resume_tie(db : sql::Sql, q : ChatWindowQuery, stations : Array[String], last : ChatWindowRow, out : Array[ChatWindowRow]) -> sql::SqlResult[Unit] {
+  let at = visible_at + "AND pinned_at IS ?2 AND last_active = ?3 AND (mine = 1) = "
+  let stmt = (if q.mine { "" } else { at + "0 UNION ALL " }) + at + "1 ORDER BY ord, id LIMIT ?4"
+  let pin = match last.pinned_at { Some(t) => sql::SqlParam::Int64(t); None => sql::SqlParam::Null }
+  let mut selected = stations
+  let mut pos = 0
+  let mut probed = false
+  while pos < selected.length() {
+    let station = selected[pos]
+    pos += 1
+    let before = out.length()
+    match read_window(db, stmt, [sql::SqlParam::Text(station), pin, sql::SqlParam::Int64(last.last_active), sql::SqlParam::Int(q.limit-out.length())], out) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    if out.length() == q.limit { break }
+    // Only after a miss, skip the remaining stations without this key in one round trip.
+    // Each hit supplies at least one row. Never fetch more station names than open slots.
+    if !probed && out.length() == before && selected.length() - pos > 1 {
+      let rest : Array[String] = []
+      for i in pos..<selected.length() { rest.push(selected[i]) }
+      let hit = "EXISTS (SELECT 1 FROM chat INDEXED BY chat_visible WHERE station = k.value AND archived = 0 " +
+      "AND coalesce(led, 0) = 0 AND coalesce(hidden, 0) = 0 AND pinned_at IS ?2 AND last_active = ?3 AND (mine = 1) = "
+      let mut hits = "SELECT k.value FROM json_each(?1) k WHERE " + (if q.mine { "" } else { hit + "0) OR " }) + hit + "1) ORDER BY k.key"
+      let args = [json_array_param(rest), pin, sql::SqlParam::Int64(last.last_active)]
+      let slots = q.limit - out.length()
+      if rest.length() > slots {
+        hits += " LIMIT ?4"
+        args.push(sql::SqlParam::Int(slots))
+      }
+      match rows_typed(db, hits, args, fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(kept) => {
+          selected = kept
+          pos = 0
+          probed = true
+        }
+      }
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
+/// How long a prefix to read again of `n`'s window once `found` (at least one, at most `n`) of its first `n + 1` rows
+/// were these stations' visible ones: what that density says reaches `n + 1` and more, at least twice as long, at
+/// most `n * 8 + 64` and 1,536 rows.
+fn window_prefix_cap(n : Int, found : Int) -> Int {
+  if found <= 0 { return 0 }
+  let est = ((n + 1) * (n + 1)) / found + 16
+  let want = if est > (n + 1) * 2 { est } else { (n + 1) * 2 }
+  let hard = if n * 8 + 64 < 1536 { n * 8 + 64 } else { 1536 }
+  if want < hard { want } else { hard }
+}

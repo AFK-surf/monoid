@@ -106,10 +106,11 @@ test "moves with no row left on their origin keep the list on its one-statement 
   })
   let _ = step("mine", true, false, 50, fn(r : OvReads) -> Bool { r.visible == 0 && r.recent == 1 && r.apart == 0 && r.moved == 0 && r.pending == 0 })
   let _ = step("groups", false, true, 50, fn(r : OvReads) -> Bool { r.apart == 0 && r.moved == 0 && r.listed == 0 })
-  // (`chat_session` still to be made: every move read apart; made, with no table written, the lookup at once)
+  // (`chat_session` still to be made: every move read apart, the list's one prefix leaving them out; made, with no
+  // table written, the lookup at once)
   db.indexes_later.set("chat_session", true)
   touch()
-  let _ = step("index later", false, false, 50, fn(r : OvReads) -> Bool { r.listed == 0 && r.recent == 0 && r.apart > 0 })
+  let _ = step("index later", false, false, 50, fn(r : OvReads) -> Bool { r.listed == 0 && r.recent == 1 && r.visible == 0 && r.apart > 0 })
   db.indexes_later.remove("chat_session")
   // (the list itself held whole, nothing it was made of moved: the person's own list reads its side tables)
   let _ = step("index made", true, false, 50, fn(r : OvReads) -> Bool {
@@ -120,10 +121,13 @@ test "moves with no row left on their origin keep the list on its one-statement 
   let _ = step("chat write", false, false, 50, fn(r : OvReads) -> Bool {
     r.visible == 0 && r.recent == 1 && r.moved == 0 && r.listed == 1 && r.pending == 0 && r.draft == 0 && r.changing == 0
   })
-  // A row left behind on its origin (written around `sql_chat_upsert`): read apart, never listed twice.
+  // A row left behind on its origin (written around `sql_chat_upsert`): read apart, never listed twice (the whole
+  // selection in one statement leaving it out, as the counts say it fits the window).
   cf_put(core, "ws/s03", 500, 3)
   ov_move(db, "ws/s03", "c-500")
-  let left = step("row left", false, false, 200, fn(r : OvReads) -> Bool { r.moved == 1 && r.listed == 1 && r.apart == 1 && r.recent == 0 })
+  let left = step("row left", false, false, 200, fn(r : OvReads) -> Bool {
+    r.moved == 1 && r.listed == 1 && r.apart == 1 && r.recent == 1 && r.visible == 0
+  })
   ts_must(!base_codec::json_stringify(left).contains("\"c-500\""), "a moved row listed")
   let _ = step("row left, groups", false, true, 200, fn(r : OvReads) -> Bool { r.apart > 0 })
   let _ = step("row left, mine", true, false, 200, fn(r : OvReads) -> Bool { r.apart > 0 })
@@ -133,9 +137,11 @@ test "moves with no row left on their origin keep the list on its one-statement 
   ts_must(!base_codec::json_stringify(bare).contains("\"c-500\""), "a moved row listed by its id")
   mt_run(db, "DELETE FROM chat WHERE station = 'ws/s03' AND id = 'c-500'")
   let _ = step("row gone", false, false, 50, fn(r : OvReads) -> Bool { r.visible == 0 && r.recent == 1 && r.apart == 0 && r.listed == 1 && r.moved == 0 })
-  // A change shown here: read apart while it stands, the one-statement read back as it goes.
+  // A change shown here: read apart while it stands, still in the list's one prefix.
   mt_run(db, "INSERT INTO changing (station, id, json) VALUES ('ws/s01', 1, '{\"kind\":\"rename\",\"thread\":1,\"title\":\"local\"}')")
-  let _ = step("changing", false, false, 50, fn(r : OvReads) -> Bool { r.changing == 1 && r.moved == 0 && r.pending == 0 && r.draft == 0 && r.recent == 0 })
+  let _ = step("changing", false, false, 50, fn(r : OvReads) -> Bool {
+    r.changing == 1 && r.moved == 0 && r.pending == 0 && r.draft == 0 && r.recent == 1 && r.visible == 0
+  })
   let _ = step("changing, mine", true, false, 50, fn(r : OvReads) -> Bool { r.changing == 0 && r.apart > 0 })
   mt_run(db, "DELETE FROM changing")
   let _ = step("changing gone", false, false, 50, fn(r : OvReads) -> Bool { r.changing == 1 && r.recent == 1 && r.apart == 0 && r.moved == 0 })

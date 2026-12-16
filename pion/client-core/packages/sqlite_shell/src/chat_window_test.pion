@@ -256,8 +256,9 @@ test "visible windows read the whole selection only when exact counts fit" {
               direct += 1
             }
           }
-          let want = if mode == "both" && n >= 90 { 1 } else { 0 }
-          must(direct == want, "read all only with complete counts")
+          // (a row kept apart is left out of the counts and of the same one read)
+          let want = if (mode == "both" && n >= 90) || ((mode == "thread" || mode == "session") && n >= 89) { 1 } else { 0 }
+          must(direct == want, "read all only with complete counts " + mode + " " + n.to_string() + " " + direct.to_string())
         }
       }
     }

@@ -147,6 +147,23 @@ pub fn listed_search_rank(doc : base_codec::Json, station_name : String, words :
   if contains_all_words_ssv(parts.join("\n"), words) { 1 } else { 0 }
 }
 
+/// Every key of a chat's record that `listed_search_find`, `listed_search_rank`, `opened_rank_ssv`,
+/// `chat_hit_excluded_ssv` and the `eligible` / `is_shared` tests their callers give read (their own and those of
+/// what they call: titles, origin, preview, agents, opener, sharing). One more read of the record is one more key here.
+let CHAT_FIND_JSON_KEYS : Array[String] = [
+  "title", "named", "autoTitle", "originKind", "originText", "connect", "origin", "last", "agents", "project", "tags",
+  "xshare", "pending", "opener", "hidden", "outside", "session",
+]
+
+/// A chat's record as the readers of `CHAT_FIND_JSON_KEYS` see it, the rest skipped unbuilt (a record's `opened` runs to
+/// hundreds of KB): JSON null where it is not an object or not JSON, as `json_parse` of it reads to those readers.
+pub fn parse_chat_find_doc(raw : String) -> base_codec::Json {
+  match base_codec::json_parse_fields(raw, CHAT_FIND_JSON_KEYS) {
+    Some(doc) => doc
+    None => base_codec::json_null()
+  }
+}
+
 /// What finds chat `id` of `station` (its record `doc`, as `json` parsed), kept beside it (`store::chat_find`): its title
 /// as `listed_search_rank` reads it and the rest of what that reads of it but its station's name (each part on a line
 /// of its own, as it joins them), each folded as a search folds what it reads (`search_fold`); whether it is pending,
@@ -400,6 +417,8 @@ fn opened_rank_ssv(places : Map[String, Int], max_rank : Int, st : String, cid :
   best
 }
 
+/// The best `limit` chats of `stations` that `words` find. `eligible` is handed each record as `parse_chat_find_doc`
+/// reads it: only `CHAT_FIND_JSON_KEYS` (`listed_search_hits` alike).
 pub fn listed_search_ranked_hits(
   db : sql::Sql, briefs : Array[StationBrief], stations : Array[String], words : Array[String], exclude : String,
   limit : Int, lang : String, eligible : (base_codec::Json) -> Bool = fn(_ : base_codec::Json) -> Bool { true },
@@ -433,7 +452,7 @@ pub fn listed_search_ranked_hits(
         return
       }
       seen.set(k, true)
-      let doc = parse_json_or_null(row.json)
+      let doc = parse_chat_find_doc(row.json)
       if j_bool(doc, "pending") || !eligible(doc) || chat_hit_excluded_ssv(row.id, doc, exclude) {
         return
       }
@@ -487,7 +506,7 @@ pub fn listed_search_ranked_hits(
       }
       for row in candidates {
         after = row.id
-        let doc = parse_json_or_null(row.json)
+        let doc = parse_chat_find_doc(row.json)
         if eligible(doc) {
           let rank = listed_search_rank(doc, brief.name, words, lang)
           if rank > 0 {
@@ -540,6 +559,7 @@ fn keep_top_ranked(xs : Array[(Int, Int, store::SearchChatHit)], item : (Int, In
 /// Bounded cross-workspace search scan: filters each row by `eligible` (e.g. `!led && search_titled`) before ranking
 /// and retains at most `limit` top shared hits + `limit` top unshared hits in O(1) memory with zero full-list sorting.
 /// `complete` is true only when neither bucket dropped any matching row (safe for narrowing-query cache reuse).
+/// `eligible` and `is_shared` are handed each record as `parse_chat_find_doc` reads it: only `CHAT_FIND_JSON_KEYS`.
 pub fn listed_search_outside_bounded(
   db : sql::Sql,
   briefs : Array[StationBrief],
@@ -567,7 +587,7 @@ pub fn listed_search_outside_bounded(
       }
       for row in candidates {
         after = row.id
-        let doc = parse_json_or_null(row.json)
+        let doc = parse_chat_find_doc(row.json)
         if !eligible(doc) {
           continue
         }

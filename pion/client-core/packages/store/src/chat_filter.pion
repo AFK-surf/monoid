@@ -402,13 +402,17 @@ pub fn window_before(a : ChatWindowRow, b : ChatWindowRow, place : Map[String, I
 }
 
 /// The two common visible lists (chat-reads.ts visiblePlan). LIMIT precedes even the station test, so another
-/// workspace's newest rows cost at most a prefix. No row outside the selection crosses the SQL boundary.
-fn visible_prefix(mine : Bool) -> String {
+/// workspace's newest rows cost at most a prefix. No row outside the selection crosses the SQL boundary. With `apart`,
+/// the rows kept apart (`?3` threads, `?4` sessions, as `visible_station` reads them) are left out of it too, of the
+/// thread and session both indexes cover.
+fn visible_prefix(mine : Bool, apart : Bool) -> String {
   "SELECT station, archived, id, pinned_at, last_active, ord FROM (" +
-  "SELECT station, archived, id, pinned_at, last_active, ord, hidden, led FROM chat INDEXED BY " +
+  "SELECT station, archived, id, pinned_at, last_active, ord, hidden, led" + (if apart { ", thread, session" } else { "" }) +
+  " FROM chat INDEXED BY " +
   (if mine { "chat_mine WHERE archived = 0 AND mine = 1 AND coalesce(led, 0) = 0" } else { "chat_recent WHERE archived = 0" }) +
   " ORDER BY pinned_at DESC, last_active DESC LIMIT ?2) " +
-  "WHERE coalesce(led, 0) = 0 AND coalesce(hidden, 0) = 0 AND instr(?1, char(1) || station || char(1)) > 0"
+  "WHERE coalesce(led, 0) = 0 AND coalesce(hidden, 0) = 0 AND instr(?1, char(1) || station || char(1)) > 0" +
+  (if apart { " AND " + visible_apart } else { "" })
 }
 
 /// mine is NOT NULL, so even non-boolean values belong to exactly one of the two ordered streams.
@@ -418,6 +422,8 @@ let visible_station : String = visible_at +
 "AND (?2 = '' OR thread IS NULL OR instr(?2, char(1) || station || char(2) || thread || char(1)) = 0) " +
 "AND (?3 = '' OR session IS NULL OR instr(?3, char(1) || station || char(2) || session || char(1)) = 0) " +
 "AND (mine = 1) = "
+let visible_apart : String = "(?3 = '' OR thread IS NULL OR instr(?3, char(1) || station || char(2) || thread || char(1)) = 0) " +
+"AND (?4 = '' OR session IS NULL OR instr(?4, char(1) || station || char(2) || session || char(1)) = 0)"
 
 struct WindowPage {
   rows : Array[ChatWindowRow]
@@ -445,51 +451,6 @@ fn window_down(heap : Array[WindowPage], place : Map[String, Int], start : Int, 
   }
 }
 
-// A full raw prefix can cut through only its oldest time group. Keep all earlier rows and seek
-// just that group in station order, merging the two mine values by ord and id inside SQLite.
-fn resume_tie(db : sql::Sql, q : ChatWindowQuery, stations : Array[String], last : ChatWindowRow, out : Array[ChatWindowRow]) -> sql::SqlResult[Unit] {
-  let at = visible_at + "AND pinned_at IS ?2 AND last_active = ?3 AND (mine = 1) = "
-  let stmt = (if q.mine { "" } else { at + "0 UNION ALL " }) + at + "1 ORDER BY ord, id LIMIT ?4"
-  let pin = match last.pinned_at { Some(t) => sql::SqlParam::Int64(t); None => sql::SqlParam::Null }
-  let mut selected = stations
-  let mut pos = 0
-  let mut probed = false
-  while pos < selected.length() {
-    let station = selected[pos]
-    pos += 1
-    let before = out.length()
-    match read_window(db, stmt, [sql::SqlParam::Text(station), pin, sql::SqlParam::Int64(last.last_active), sql::SqlParam::Int(q.limit-out.length())], out) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
-    }
-    if out.length() == q.limit { break }
-    // Only after a miss, skip the remaining stations without this key in one round trip.
-    // Each hit supplies at least one row. Never fetch more station names than open slots.
-    if !probed && out.length() == before && selected.length() - pos > 1 {
-      let rest : Array[String] = []
-      for i in pos..<selected.length() { rest.push(selected[i]) }
-      let hit = "EXISTS (SELECT 1 FROM chat INDEXED BY chat_visible WHERE station = k.value AND archived = 0 " +
-      "AND coalesce(led, 0) = 0 AND coalesce(hidden, 0) = 0 AND pinned_at IS ?2 AND last_active = ?3 AND (mine = 1) = "
-      let mut hits = "SELECT k.value FROM json_each(?1) k WHERE " + (if q.mine { "" } else { hit + "0) OR " }) + hit + "1) ORDER BY k.key"
-      let args = [json_array_param(rest), pin, sql::SqlParam::Int64(last.last_active)]
-      let slots = q.limit - out.length()
-      if rest.length() > slots {
-        hits += " LIMIT ?4"
-        args.push(sql::SqlParam::Int(slots))
-      }
-      match rows_typed(db, hits, args, fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(kept) => {
-          selected = kept
-          pos = 0
-          probed = true
-        }
-      }
-    }
-  }
-  sql::SqlResult::Ok(())
-}
-
 // Both mine streams use the same cursor. After the last pin the index can seek to the boundary time.
 // The last two comparisons break ties in the station's own order.
 let visible_after : String = visible_at +
@@ -515,9 +476,9 @@ fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String
   }
   if stations.length() == 0 { return sql::SqlResult::Ok([]) }
   let n = q.limit
-  let plain = stations.length() > 1 && q.apart_threads.length() == 0 && q.apart_sessions.length() == 0
+  let apart = q.apart_threads.length() > 0 || q.apart_sessions.length() > 0
   match prefix {
-    Some(rows) if complete && q.apart_threads.length() == 0 && q.apart_sessions.length() == 0 &&
+    Some(rows) if complete && !apart &&
     rows.length() > 0 && rows.length() < n && rows.length() < total && stations.length() <= n - rows.length() => {
       match merge_visible(db, q, counts, stations, place, rows) {
         sql::SqlResult::Ok(out) if out.length() == (if total < n { total } else { n }) => return sql::SqlResult::Ok(out)
@@ -526,26 +487,43 @@ fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String
     }
     _ => ()
   }
-  // With exact counts, the input to this sort is already bounded by the window.
-  if plain && complete && total <= n {
+  // With exact counts, the input to this sort is already bounded by the window (the rows kept apart among them).
+  if stations.length() > 1 && complete && total <= n {
     let stmt = "SELECT c.station,c.archived,c.id,c.pinned_at,c.last_active,c.ord FROM json_each(?1) k CROSS JOIN chat c INDEXED BY chat_visible " +
     "WHERE c.station=k.value AND archived=0 AND coalesce(led,0)=0 AND coalesce(hidden,0)=0" +
-    (if q.mine { " AND (mine=1)=1" } else { "" }) +
+    (if q.mine { " AND (mine=1)=1" } else { "" }) + (if apart { " AND " + visible_apart } else { "" }) +
     " ORDER BY c.pinned_at DESC,c.last_active DESC,k.key,c.ord,c.id LIMIT ?2"
     let found : Array[ChatWindowRow] = []
-    match read_window(db, stmt, [json_array_param(stations), sql::SqlParam::Int(n)], found) {
+    let args = [json_array_param(stations), sql::SqlParam::Int(n)]
+    if apart { args.push(sql::SqlParam::Text(keyed_apart(q.apart_threads))); args.push(sql::SqlParam::Text(keyed_apart(q.apart_sessions))) }
+    match read_window(db, stmt, args, found) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => return sql::SqlResult::Ok(found)
     }
   }
-  if plain && !db.indexes_later.contains(if q.mine { "chat_mine" } else { "chat_recent" }) {
+  if stations.length() > 1 && !db.indexes_later.contains(if q.mine { "chat_mine" } else { "chat_recent" }) {
+    let stmt = visible_prefix(q.mine, apart)
+    let args = [sql::SqlParam::Text(in_order(stations)),sql::SqlParam::Int64(n.to_int64()+1L)]
+    if apart { args.push(sql::SqlParam::Text(keyed_apart(q.apart_threads))); args.push(sql::SqlParam::Text(keyed_apart(q.apart_sessions))) }
     let rows : Array[ChatWindowRow] = []
-    match read_window(db, visible_prefix(q.mine), [sql::SqlParam::Text(in_order(stations)),sql::SqlParam::Int64(n.to_int64()+1L)], rows) {
+    match read_window(db, stmt, args, rows) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
-    let all = complete && rows.length() == total
+    // (with rows kept apart, a selection the counts say fits is read whole above; never taken as all here)
+    let all = !apart && complete && rows.length() == total
     if all && rows.length() == 0 { return sql::SqlResult::Ok(rows) }
+    // A prefix thinned by sub-chats, hidden, kept apart or other workspaces' rows is read once more, as long as its
+    // density says (bounded); one that found none of these stations reads none.
+    let cap = window_prefix_cap(n, rows.length())
+    if !all && rows.length() > 0 && rows.length() <= n && cap > n + 1 {
+      rows.clear()
+      args[1] = sql::SqlParam::Int64(cap.to_int64())
+      match read_window(db, stmt, args, rows) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
     if all || rows.length() > n {
       // The outer SELECT promises no order. Find the oldest key and count its occurrences.
       let mut last = rows[0]
@@ -564,21 +542,25 @@ fn visible_window(db : sql::Sql, q : ChatWindowQuery, counts : Option[Map[String
           ordered = false
         }
       }
-      if all || ties == 1 {
+      // (every row newer than the oldest key read is there: n of them are the window)
+      if all || rows.length() - ties >= n {
         if !ordered { window_heap_sort(place, rows) }
         if rows.length() <= n { return sql::SqlResult::Ok(rows) }
         let cut : Array[ChatWindowRow] = []
         for i in 0..<n { cut.push(rows[i]) }
         return sql::SqlResult::Ok(cut)
       }
-      let prior : Array[ChatWindowRow] = []
-      for r in rows {
-        if window_time(r, last) < 0 { prior.push(r) }
-      }
-      if !ordered { window_heap_sort(place, prior) }
-      match resume_tie(db, q, stations, last, prior) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        _ => if prior.length() == n { return sql::SqlResult::Ok(prior) }
+      // (`resume_tie` reads the tied key with nothing kept apart)
+      if !apart {
+        let prior : Array[ChatWindowRow] = []
+        for r in rows {
+          if window_time(r, last) < 0 { prior.push(r) }
+        }
+        if !ordered { window_heap_sort(place, prior) }
+        match resume_tie(db, q, stations, last, prior) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => if prior.length() == n { return sql::SqlResult::Ok(prior) }
+        }
       }
     }
   }

@@ -173,10 +173,7 @@ fn ClientCore::chat_find_make(
     prev.set(r.station + "\u{1}" + r.id, r.prev)
     match r.json {
       Some(json) => {
-        let doc = match base_codec::json_parse(json) {
-          base_codec::JsonParseResult::Ok(d) => d
-          base_codec::JsonParseResult::Err(_) => base_codec::json_null()
-        }
+        let doc = views::parse_chat_find_doc(json)
         made.push(views::listed_search_find(r.station, r.id, r.thread, r.last_active, doc, self.lang))
       }
       None => gone.push((r.station, r.id))
@@ -209,10 +206,7 @@ fn ClientCore::chat_find_make_part(
   for r in records {
     match r.json {
       Some(json) => {
-        let doc = match base_codec::json_parse(json) {
-          base_codec::JsonParseResult::Ok(j) => j
-          base_codec::JsonParseResult::Err(_) => base_codec::json_null()
-        }
+        let doc = views::parse_chat_find_doc(json)
         let m = views::listed_search_find(r.station, r.id, r.thread, r.last_active, doc, self.lang)
         match store::chat_find_put_one_part(d, key, m, r.prev) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
