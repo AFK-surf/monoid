@@ -1268,7 +1268,7 @@ exit 99
   }
 });
 
-test("Linux runner fallback uses pinned Pion and Ghostty on main and after a branch handoff deadline", { skip: process.platform === "win32" }, (t) => {
+test("Linux runner builds with pinned Pion and Ghostty before polling on branches and main", { skip: process.platform === "win32" }, (t) => {
   for (const ref of ["refs/pull/123/merge", "refs/heads/main"]) {
     const dir = mkdtempSync(join(tmpdir(), "acquire-runner-test-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -1286,23 +1286,63 @@ case "$2" in
 esac
 `);
     writeFileSync(join(bin, "uname"), '#!/bin/sh\nif [ "$1" = -m ]; then echo x86_64; else echo Linux; fi\n');
-    for (const name of ["node", "uname"]) chmodSync(join(bin, name), 0o755);
+    writeFileSync(join(bin, "gh"), '#!/bin/sh\ntouch gh-called\nexit 99\n');
+    for (const name of ["node", "uname", "gh"]) chmodSync(join(bin, name), 0o755);
     writeFileSync(join(dir, "pion/runner/scripts/build.sh"), `set -e
 [[ "$GHOSTTY_VT_DIR" == "$PWD/vt" && "$PION_REQUIRE_PINNED" == 1 && "$RUNNER_HOST_CC" == 1 ]]
 [[ -z "$PIONC$RUNNER_OPT$ZIG_BIN" && "$1" == linux-x64 ]]
 printf pion > "$2"
 `);
     const run = spawnSync("bash", ["scripts/acquire-pipeline-natives.sh", "linux-x64", "70", out, "runner"], {
-      cwd: dir, encoding: "utf8",
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, JOB_END: "1", GITHUB_REF: ref, PIONC: "bad", ZIG_BIN: "bad", RUNNER_OPT: "bad" },
+      cwd: dir, encoding: "utf8", timeout: 10000,
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, JOB_END: String(Math.floor(Date.now() / 1000) + 120), GITHUB_REPOSITORY: "test/repo", GITHUB_REF: ref, PIONC: "bad", ZIG_BIN: "bad", RUNNER_OPT: "bad" },
     });
     assert.equal(run.status, 0, run.stderr + run.stdout);
-    assert.equal(run.stdout.includes("restoring from the same-SHA pipeline"), ref !== "refs/heads/main");
+    assert.equal(existsSync(join(dir, "gh-called")), false);
+    assert.doesNotMatch(run.stdout, /restoring from the same-SHA pipeline/);
     const archive = "runner-linux-x64-runner-0123456789abcdef.tar.gz";
     assert.deepEqual(readdirSync(out), [archive], run.stderr + run.stdout);
     const unpack = spawnSync("tar", ["-xOzf", join(out, archive), "stillfail-runner"], { encoding: "utf8" });
     assert.equal(unpack.stdout, "pion", unpack.stderr);
   }
+});
+
+test("a sparse checkout without runner sources takes the pipeline archive without fetching Ghostty", { skip: process.platform === "win32" }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "acquire-sparse-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, "bin"), out = join(dir, "out");
+  mkdirSync(bin);
+  mkdirSync(join(dir, "scripts"));
+  writeFileSync(join(dir, "scripts/wait-shell.sh"), readFileSync(join(root, "scripts/wait-shell.sh")));
+  const archive = "runner-linux-x64-runner-0123456789abcdef.tar.gz";
+  writeFileSync(join(bin, "uname"), '#!/bin/sh\nif [ "$1" = -m ]; then echo x86_64; else echo Linux; fi\n');
+  writeFileSync(join(bin, "node"), `#!/bin/sh
+case "$2" in
+  missing) echo runner:linux-x64 ;;
+  key) echo runner-0123456789abcdef ;;
+  path) touch path-called; exit 97 ;;
+  get) echo restored > "$3/${archive}" ;;
+  *) exit 98 ;;
+esac
+`);
+  writeFileSync(join(bin, "gh"), `#!/bin/sh
+case "$2" in
+  */artifacts*) echo natives-linux-x64-other-${"a".repeat(40)} ;;
+  */runs*) echo 123 ;;
+  download) exit 0 ;;
+  *) exit 99 ;;
+esac
+`);
+  for (const name of ["node", "uname", "gh"]) chmodSync(join(bin, name), 0o755);
+  const run = spawnSync("bash", [join(root, "scripts/acquire-pipeline-natives.sh"), "linux-x64", "70", out, "runner"], {
+    cwd: dir, encoding: "utf8", timeout: 10000,
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, JOB_END: String(Math.floor(Date.now() / 1000) + 120), GITHUB_REF: "refs/pull/123/merge", GITHUB_REPOSITORY: "test/repo" },
+  });
+  assert.equal(run.status, 0, run.stderr + run.stdout);
+  assert.equal(existsSync(join(dir, "path-called")), false);
+  assert.doesNotMatch(run.stdout + run.stderr, /::warning::/);
+  assert.match(run.stdout, /restoring from the same-SHA pipeline/);
+  assert.equal(readFileSync(join(out, archive), "utf8").trim(), "restored");
 });
 
 test("acquire-pipeline-natives.sh on main builds missing linux-x64 launcher immediately without polling", { skip: process.platform === "win32" }, (t) => {
@@ -1494,6 +1534,10 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
     assert.ok(start >= 0, `missing ${job} job`);
     const rest = mainPion.slice(start + job.length + 5);
     const body = rest.slice(0, /\n  [a-z0-9_-]+:\n/.exec(rest)?.index ?? rest.length);
+    if (job === "station-host-sessions") {
+      assert.match(body, /sparse-checkout: \*station-host-paths\n/);
+      assert.match(mainPion, /sparse-checkout: &station-host-paths \|\n(?: {12}.+\n)* {12}pion\/runner\n/);
+    }
     const other = /\n(\s+)\(\n\s+set -euo pipefail\n\s+export GH_TOKEN="\$gh_token"( PION_TOKEN="\$pion_token")?\n\s+bash scripts\/acquire-pipeline-natives\.sh linux-x64 70 "\$RUNNER_TEMP\/natives-other" [^\n]+\n\s+mkdir -p "\$RUNNER_TEMP\/natives-other"\n\s+STILLFAIL_NATIVE_INBOX="\$RUNNER_TEMP\/natives-other" \\\n\s+node scripts\/native\.ts ensure ([^>\n]+)> "\$RUNNER_TEMP\/natives-other\.log" 2>&1\n\1\)(?: & p_other=\$!| 9>&-\n\s+st=\$\?\n\s+printf 'other %d\\n' "\$st" >&9\n\s+exit "\$st"\n\s+\) & p_other=\$!)/.exec(body);
     assert.ok(other, `${job}: its other natives are ensured in a subshell of their own (inbox natives-other)`);
     assert.deepEqual(other[3]!.trim().split(/\s+/).sort(), parts.map((p) => `${p}:linux-x64`).sort(), `${job}: the parts it ensures beside the build`);
