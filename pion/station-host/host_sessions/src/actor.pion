@@ -1510,6 +1510,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // (each was ended before the handover was written but those handed over; one begun since is ended now)
       finish_remaining_active_stopping(w,engine,db,owner,left_turns)
       let _ = host_upkeep::stop_step(w, "sessions hand over and close", settled)
+      // (every turn is settled and told: the hooks tying the owner, the profiles door and remoting together go;
+      // remoting's own, its events' rows and usage counts, went as it closed)
+      unwire_failover_profile_hooks(owner, profiles)
+      owner.clear_hooks()
     })
     for key in owner.active.keys() { match owner.active.get(key) { Some(r) => r.input.release(w); None => () } }
     for id in owner.accounts.keys() { owner.accounts[id].box.release(w) }

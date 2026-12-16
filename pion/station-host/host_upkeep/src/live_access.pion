@@ -164,18 +164,20 @@ fn live_sync_with(
   let target = level.client.target
   let mut after = gen_made(head.gen)
   let mut keep_generation = false
+  // (the catalog keeps `check`: it holds the origin alone, never the whole head)
+  let origin = head.origin
   let open_catalog = fn() -> Result[Catalog,String] {
-    let access = catalog_access(db,target,ws,head.origin,head.origin,[],backup)?
+    let access = catalog_access(db,target,ws,origin,origin,[],backup)?
     keep_generation = stamp.ends_with(":") && (match access.pin { Some(p) => p.ledger.is_none(); None => true })
     let mut opened = false
     let check = fn() -> Result[Unit,String] {
       (access.check)()?
       if host_runtime::cancelled(level.stop) { return Err("S3 backup cancelled") }
-      if opened && live_stamp(db,ws,target,head.origin,backup)? != stamp { return Err(live_stale) }
+      if opened && live_stamp(db,ws,target,origin,backup)? != stamp { return Err(live_stale) }
       Ok(())
     }
     let guarded = CatalogAccess::{..access,check:check}
-    let cat = Catalog::open(level.client,ws,head.origin,Some(guarded))?
+    let cat = Catalog::open(level.client,ws,origin,Some(guarded))?
     opened = true
     if cat.replayed { keep_generation = false; return Err(live_stale) }
     check()?
