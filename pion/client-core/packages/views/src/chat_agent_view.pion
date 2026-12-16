@@ -749,3 +749,27 @@ pub fn chat_agent_shown(raw : base_codec::Json, connect : Option[String], env : 
   out.push(("jobs", base_codec::json_arr(jobs.unwrap_or(j_arr(raw, "jobs")))))
   ca_obj(out)
 }
+
+/// Whether a projected `ChatAgent` (`chat_agent_shown`) is actively at work (queued or running, not waiting or watching).
+/// Reads its projected fields rather than `session.lastTurn`, whose `TurnSummary` omits `endedAt` and `waitWatch`.
+pub fn shown_agent_at_work(agent : base_codec::Json) -> Bool {
+  let status = match ca_str(agent, "status") {
+    Some(s) => s
+    None => return false
+  }
+  if status == "queued" {
+    return true
+  }
+  if status != "running" {
+    return false
+  }
+  match base_codec::json_get(agent, "wait") {
+    Some(base_codec::Json::Obj(_)) => return false
+    _ => ()
+  }
+  let session = base_codec::json_get(agent, "session").unwrap_or(base_codec::json_null())
+  match ca_str(session, "statusLead") {
+    Some("wait") | Some("watch") => false
+    _ => !session_waiting(session)
+  }
+}

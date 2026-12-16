@@ -39,9 +39,7 @@ fn push_chat_need(
     }
   }
   for agent in shown_agents {
-    let session = base_codec::json_get(agent, "session").unwrap_or(base_codec::Json::Null)
-    let status = j_str(agent, "status")
-    if status == "queued" || (status == "running" && !session_waiting(session)) {
+    if shown_agent_at_work(agent) {
       busy = true
     }
   }
