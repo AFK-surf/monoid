@@ -253,19 +253,19 @@ pub fn thread_first_texts_sql(marks : String) -> String {
   ")"
 }
 
-/// Members' sessions of each thread in `marks` (an `IN` list), each thread's in the order it was joined.
-pub fn thread_members_sql(marks : String) -> String {
-  "SELECT ts.thread AS _tid, s.* FROM thread_sessions ts CROSS JOIN sessions s ON s.key = ts.session WHERE ts.thread IN (" +
-  marks +
-  ") ORDER BY ts.thread, ts.joined_at, ts.rowid"
+/// The caller orders only threads with multiple members. Older sessions can lack ws or conv.
+pub fn thread_members_sql(marks : String, has_ws : Bool = true, has_conv : Bool = true) -> String {
+  let ws = if has_ws { "s.ws" } else { "NULL" }
+  let conv = if has_conv { "s.conv" } else { "NULL" }
+  "SELECT ts.thread AS _tid, ts.joined_at, ts.rowid, s.key, " + ws + ", s.archived_at, s.title, s.model, " + conv +
+  ", s.runtime FROM thread_sessions ts CROSS JOIN sessions s ON s.key = ts.session WHERE ts.thread IN (" + marks + ")"
 }
 
-/// Chats of each session in `marks` (an `IN` list), its latest first: from `thread_sessions_session` to each thread by
-/// its id, never a walk of `threads`.
+/// Read chats by session. The caller keeps only the latest chat for each session.
 pub fn jobs_window_chats_sql(marks : String) -> String {
-  "SELECT ts.session AS _sk, t.id FROM thread_sessions ts INDEXED BY thread_sessions_session CROSS JOIN threads t ON t.id = ts.thread WHERE ts.session IN (" +
+  "SELECT ts.session AS _sk, t.id, ts.joined_at, ts.rowid FROM thread_sessions ts INDEXED BY thread_sessions_session CROSS JOIN threads t ON t.id = ts.thread WHERE ts.session IN (" +
   marks +
-  ") AND t.surface = 'chat' ORDER BY ts.session, ts.joined_at DESC, ts.rowid DESC"
+  ") AND t.surface = 'chat'"
 }
 
 /// A necessary condition for has(). Each term fits in one field because terms split on whitespace.
