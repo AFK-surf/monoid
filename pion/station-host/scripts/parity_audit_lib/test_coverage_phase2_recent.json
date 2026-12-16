@@ -742,6 +742,31 @@
       "bugs_fixed": [],
       "missing_assertions": [],
       "notes": "4-slot concurrent pool logins (`POOL_LOGIN_SLOTS=4`, `logins[]` + `login` compat, same-profile mutex, isolated cancel, role-leave cancel-all), ChromeHost multi-pool-browser map fix, idempotent pool `profile_ops` (rename/disable/enable), and disabled-account re-login check+quota refresh ported 1:1 to Pion."
+    },
+    {
+      "ts_file": "station/test/browser-headful-config.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_connects/src/chrome_headful_config_test.pion",
+          "test": "parse_headless_env handles booleans, case, whitespace, and invalid values"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/chrome_headful_config_test.pion",
+          "test": "chrome_headless_for prioritizes explicit config over STILLFAIL_BROWSER_HEADLESS and defaults to true"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/chrome_headful_config_test.pion",
+          "test": "chrome_binary_for trims explicit binary and ignores blank values"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/chrome_headful_config_test.pion",
+          "test": "chrome_arguments headful includes --no-startup-window and --window-size=1280,900 without headless flags"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Browser headless/binary config resolution (`config.browser.headless` > `STILLFAIL_BROWSER_HEADLESS` > default true, trimmed `config.browser.binary`) and headful `--no-startup-window --window-size=1280,900` arguments are verified 1:1 in `chrome_headful_config_test.pion` (Pion `ChromeHost::ensure` and `ChromeHost::account_login_page` both re-read config on every launch)."
     }
   ]
 }

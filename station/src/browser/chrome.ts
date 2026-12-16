@@ -144,16 +144,37 @@ export function chromeArgs(o: { profile: string; port: number; headless: boolean
     "--disable-background-timer-throttling",
     // Headful (when asked), no window of its own as it starts: one would make it the machine's front app, over what the
     // person there is doing (its tabs come in windows opened behind: gate.ts BEHIND; measured on a Mac, Edge 156,
-    // 2026-10-29).
+    // 2026-10-29). Explicit 1280x900 gives headful tabs a consistent desktop size under virtual displays (e.g. Xvfb).
     // Headless, drawn at twice its CSS pixels, as on a Retina screen: its one screen's scale is 1 otherwise, and Chrome
     // casts a tab at that whatever scale the tab is laid out at, so a phone's or a Retina window's view of it came as
     // a picture of half its pixels, drawn twice as large (a captcha could not be read: Peng Xiao, 2026-11-17). A
     // viewer's bounds still cap what is cast. Without --screen-info, headless Chrome's default 800x600 physical screen
     // divides by DPR 2 to 400x300 CSS pixels (smaller than the 1280x900 window); {2880x1800} yields a 1440x900 @2x screen.
-    ...(o.headless ? ["--headless=new", "--window-size=1280,900", "--force-device-scale-factor=2", "--screen-info={2880x1800}"] : ["--no-startup-window"]),
+    ...(o.headless ? ["--headless=new", "--window-size=1280,900", "--force-device-scale-factor=2", "--screen-info={2880x1800}"] : ["--no-startup-window", "--window-size=1280,900"]),
     ...(o.userAgent ? [`--user-agent=${o.userAgent}`] : []),
     ...(o.extra ?? []),
   ];
+}
+
+/// Parses `STILLFAIL_BROWSER_HEADLESS` into a boolean, or undefined when unset/blank/unrecognized.
+export function parseHeadlessEnv(value: string | undefined): boolean | undefined {
+  if (value === undefined) return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "0" || normalized === "false" || normalized === "no") return false;
+  if (normalized === "1" || normalized === "true" || normalized === "yes") return true;
+  return undefined;
+}
+
+/// Resolves browser `binary` and `headless` settings from `config.json` and environment variables, matching Pion's
+/// `chrome_headless_for` / `chrome_binary_for` precedence:
+/// 1. explicit boolean `config.browser.headless`
+/// 2. `STILLFAIL_BROWSER_HEADLESS` environment variable
+/// 3. default `true`
+export function resolveBrowserSettings(rawConfig: Record<string, unknown> | undefined, env: NodeJS.ProcessEnv = process.env): { binary?: string; headless: boolean } {
+  const browser = rawConfig && typeof rawConfig.browser === "object" && rawConfig.browser !== null ? (rawConfig.browser as Record<string, unknown>) : undefined;
+  const rawBinary = typeof browser?.binary === "string" ? browser.binary.trim() : "";
+  const headless = typeof browser?.headless === "boolean" ? browser.headless : (parseHeadlessEnv(env.STILLFAIL_BROWSER_HEADLESS) ?? true);
+  return rawBinary !== "" ? { binary: rawBinary, headless } : { headless };
 }
 
 /// What an account's own Chrome (account-browsers.ts) is started with beside `chromeArgs`: its disk cache held to
@@ -280,6 +301,8 @@ export type ChromeOptions = {
   binary?: string;
   /// Headless (the default: no window on the machine), or headful.
   headless?: boolean;
+  /// Dynamic browser settings resolver evaluated per launch/installed check; overrides static `binary` / `headless` when defined.
+  resolve?: () => { binary?: string; headless?: boolean };
   /// Its profile (else <dir>/profile): an account's own (account-browsers.ts).
   profile?: string;
   /// Given to Chrome beside `chromeArgs`.
@@ -292,10 +315,19 @@ export function chromeHost(o: ChromeOptions): ChromeHost {
   const profile = o.profile ?? join(o.dir, "profile");
   const activePort = join(profile, "DevToolsActivePort");
   const state = new BrowserState(o.dir);
+  const resolved = (): { binary?: string; headless?: boolean } => {
+    const dyn = o.resolve?.();
+    const binary = dyn?.binary ?? o.binary;
+    const headless = dyn?.headless ?? o.headless;
+    return {
+      ...(binary !== undefined ? { binary } : {}),
+      ...(headless !== undefined ? { headless } : {}),
+    };
+  };
   // Which Chrome is here: looked for once as the station starts, before it serves; looked for again off the main
   // thread as it is started, and as whether there is one is asked over BROWSERS_MS after the last look (the answer
   // given meanwhile is the last look's). A program given needs no look.
-  let best: { at: number; binary: string | undefined } | null = o.binary !== undefined ? null : { at: wall.now(), binary: platform.browsers(process.env)[0] }; // sync: read once, before the station serves
+  let best: { at: number; binary: string | undefined } | null = resolved().binary !== undefined ? null : { at: wall.now(), binary: platform.browsers(process.env)[0] }; // sync: read once, before the station serves
   let looking: Promise<string | undefined> | null = null;
   const look = (): Promise<string | undefined> =>
     (looking ??= platform.browsersSoon(process.env)
@@ -430,9 +462,10 @@ export function chromeHost(o: ChromeOptions): ChromeHost {
   /// already reclaimed a profile lock once on exit 21; `due`: started again as before after its cgroup scope's shell
   /// never ran, the first start's deadline (on `wall.mono`), which this one keeps: none is spawned past it.
   async function launch(retried = false, anyPort = false, recovered = false, due?: number): Promise<Running> {
-    const binary = o.binary ?? (await look());
+    const cfg = resolved();
+    const binary = cfg.binary ?? (await look());
     if (binary === undefined) throw new Error("There is no Chrome on this machine: install Google Chrome (or Chromium or Edge) and ask again.");
-    const headless = o.headless ?? true;
+    const headless = cfg.headless ?? true;
     await mkdir(profile, { recursive: true });
     const had = await state.read();
     if ((had.running !== undefined && (await stillThere(had.running))) || (await hasSingletonFiles())) {
@@ -561,7 +594,11 @@ export function chromeHost(o: ChromeOptions): ChromeHost {
   return {
     find: () => find(),
     installed() {
-      if (best === null) return true;
+      if (resolved().binary !== undefined) return true;
+      if (best === null) {
+        void look();
+        return true;
+      }
       if (wall.now() - best.at >= BROWSERS_MS) void look();
       return best.binary !== undefined;
     },
