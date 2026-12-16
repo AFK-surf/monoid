@@ -1238,6 +1238,8 @@ fn StationEvents::drop_shared_row_in_burst(self : StationEvents, b : sql::Burst,
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
+  // (what its links read of it kept as it leaves the list: `chat_linked_meta`)
+  if self.keep_linked_gone(b, id) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   match b.run_typed("DELETE FROM chat WHERE station = ? AND archived = 0 AND id = ?", params=params) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {

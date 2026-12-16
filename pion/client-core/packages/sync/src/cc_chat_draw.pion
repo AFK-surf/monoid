@@ -164,13 +164,18 @@ pub struct DrawReads {
   // (what a linked chat's mention says of its agents, by its key in `linked`: the record and language it was made of,
   // and it; let go of with its key)
   mut linked_agents : Map[String, (String, String, Array[base_codec::Json])]
+  // (what `chat_linked_meta` keeps of the links no `chat` row names, by their key in `linked`, as it stood at
+  // `linked_meta_gen` of database `linked_meta_db`: none where it keeps nothing of one)
+  linked_meta : Map[String, Option[store::ChatLinkedMeta]]
+  mut linked_meta_gen : Int64
+  mut linked_meta_db : Int
   mut stations : Map[String, String]
   mut held : Map[String, Bool]
   mut originals : Map[String, String]
 }
 
 fn DrawReads::new() -> DrawReads {
-  DrawReads::{ stations: Map::new(), opened: NamedFacts::new(), opened_cache_id: 0L, opened_chat_gen: -1L, lineage: NamedFacts::new(), linked: NamedFacts::new(), linked_chat_gen: -1L, linked_records: false, linked_agents: Map::new(), held: Map::new(), originals: Map::new() }
+  DrawReads::{ stations: Map::new(), opened: NamedFacts::new(), opened_cache_id: 0L, opened_chat_gen: -1L, lineage: NamedFacts::new(), linked: NamedFacts::new(), linked_chat_gen: -1L, linked_records: false, linked_agents: Map::new(), linked_meta: Map::new(), linked_meta_gen: -1L, linked_meta_db: -1, held: Map::new(), originals: Map::new() }
 }
 
 /// The chats `targets` name, as `chat.draw`'s links (`links`: their columns alone) or `chat.with_opened`'s opened list
@@ -225,7 +230,9 @@ fn DrawReads::named(
   }
   let mut read_all = true
   if missing.length() > 0 {
-    match store::chat_named_many(db, missing, false, columns_only=!records, opened_meta=opened_meta) {
+    // (the links with their records read an archived one's too, as they read it: what its agents are)
+    let archived_agents = links && records
+    match store::chat_named_many(db, missing, archived_agents, columns_only=!records, opened_meta=opened_meta, archived_agents~) {
       sql::SqlResult::Ok(read) => { for pair in missing {
         let (st, id) = pair
         let k = st + "\u{1}" + id
@@ -271,16 +278,23 @@ fn DrawReads::agents_of(self : DrawReads, k : String, json : Option[String], lan
 }
 
 /// What the other list of a page's reads holds of `k` that the one asked (`links`) would read the same: for the
-/// links, the opened list's every one, its record let go of unless the links read records too; for the opened list,
-/// the links' none or archived one, or every one where they were read with their records (`records`: whether the
-/// links read, or were read, with them).
+/// links, the opened list's every one, its record let go of unless the links read records too (never an archived one
+/// for links with records: the opened list reads none of its record); for the opened list, the links' none or archived
+/// one (its record let go of), or every one where they were read with their records (`records`: whether the links
+/// read, or were read, with them).
 fn draw_named_shared(other : Option[NamedFacts], k : String, links : Bool, records : Bool) -> Option[Option[store::ChatNamed]] {
   let m = match other { Some(m) => m; None => return None }
   match m.get(k) {
     Some(None) => Some(None)
     Some(Some(hit)) => if links {
-      Some(Some(if records { hit } else { store::ChatNamed::{ ..hit, json: None } }))
-    } else if hit.archived || records {
+      if records && hit.archived && hit.json.is_none() {
+        None
+      } else {
+        Some(Some(if records { hit } else { store::ChatNamed::{ ..hit, json: None } }))
+      }
+    } else if hit.archived {
+      Some(Some(store::ChatNamed::{ ..hit, json: None }))
+    } else if records {
       Some(Some(hit))
     } else {
       None
@@ -604,6 +618,8 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
   let stations : Map[String, String] = Map::new()
   let messages = present::hw_arr(view, "messages")
   let refs : Array[Array[String]] = []
+  // (each link's station and chat as it names them, before where each chat is now: `chatNow`)
+  let named_links : Array[(String, String, String)] = []
   for m in messages {
     let urls = hrefs_in(present::hw_str(m, "text").unwrap_or(""), origin=self.cloud_origin)
     // (a station's notice says its chats in its own words (`已创建对话：[title](href)`): theirs too, each once)
@@ -631,18 +647,45 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
           }
         }
       }
-      if self.can_read_workspace(choose_scope_of(st)) && self.can_read_station(st) && self.can_read_station_key(st, "chats:" + st) {
-        let key = st + "\u{1}" + id
-        linked.set(href, key)
-        if !seen_parts.contains(key) {
-          seen_parts.set(key, true)
-          parts.push((st, id))
-        }
+      linked.set(href, "")
+      named_links.push((href, st, id))
+    }
+  }
+  // (a chat handed to another station is read, asked and allowed of the station it is on now)
+  let moved = if named_links.length() == 0 { Map::new() } else {
+    let origins : Array[(String, String)] = []
+    for l in named_links { origins.push((l.1, l.2)) }
+    self.moved_stations_cached(origins)
+  }
+  // (one named by its thread, by where its session went and the thread it has there)
+  let by_thread = self.linked_threads_now(named_links)
+  for l in named_links {
+    let (href, named, asked) = l
+    let (st, id) = match by_thread.get(named + "\u{1}" + asked) {
+      Some(now) => now
+      None => (moved.get(named + "\u{1}" + asked).unwrap_or(named), asked)
+    }
+    if self.can_read_workspace(choose_scope_of(st)) && self.can_read_station(st) && self.can_read_station_key(st, "chats:" + st) {
+      let key = st + "\u{1}" + id
+      linked.set(href, key)
+      if !seen_parts.contains(key) {
+        seen_parts.set(key, true)
+        parts.push((st, id))
       }
+    } else {
+      linked.remove(href)
     }
   }
   self.ensure_search_chat_observer()
   let found = memo.named(self.drawn_named_seq, self.db, parts, true, opened_meta=Some(self.opened_meta), chat_gen=self.chat_gen_now(), with_records=true)
+  // (those no `chat` row names: as `chat_linked_meta` keeps them, or asked of their stations; none made where all are)
+  if found.length() < parts.length() {
+    let unresolved : Array[(String, String)] = []
+    for p in parts {
+      if !found.contains(p.0 + "\u{1}" + p.1) { unresolved.push(p) }
+    }
+    self.linked_meta_draw(memo, unresolved, found)
+  }
   let asked = self.draw_files_kept(view, station, memo, owner_of)
   let held : Map[String, Bool] = Map::new()
   let mut out = view

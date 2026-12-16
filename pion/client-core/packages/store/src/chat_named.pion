@@ -460,8 +460,9 @@ pub fn chat_named_many(
   archived_records : Bool,
   columns_only : Bool = false,
   opened_meta : Option[OpenedMetaPending] = None,
+  archived_agents~ : Bool = false,
 ) -> sql::SqlResult[Map[String, ChatNamed]] {
-  read_named_many(db, targets, archived_records, columns_only, false, opened_meta)
+  read_named_many(db, targets, archived_records, columns_only, false, opened_meta, archived_agents~)
 }
 
 /// All stations' jobs in one statement, with just the columns JOB_CHAT_READS.named projects.
@@ -477,6 +478,7 @@ fn read_named_many(
   jobs : Bool,
   opened_meta : Option[OpenedMetaPending],
   creator~ : Bool = true,
+  archived_agents~ : Bool = false,
 ) -> sql::SqlResult[Map[String, ChatNamed]] {
   let out : Map[String, ChatNamed] = Map::new()
   let asked_pairs : Array[(String, String)] = []
@@ -493,7 +495,8 @@ fn read_named_many(
     return sql::SqlResult::Ok(out)
   }
   match opened_meta {
-    Some(pending) if !jobs && !archived_records && db.verified_tables.contains(CHAT_OPENED_NAMED) => return read_opened_named(db, asked_pairs, columns_only, pending, out)
+    // (an archived one's record read too only as its links read it, `chat_archived_slim_json`: `archived_agents`)
+    Some(pending) if !jobs && (!archived_records || archived_agents) && db.verified_tables.contains(CHAT_OPENED_NAMED) => return read_opened_named(db, asked_pairs, columns_only, archived_records, pending, out)
     _ => ()
   }
   let read = match named_read(db, asked_pairs, archived_records, columns_only, jobs, opened_meta.is_some(), creator=creator) {
@@ -528,6 +531,7 @@ fn named_read(
   jobs : Bool,
   slim : Bool,
   creator~ : Bool = true,
+  archived_slim~ : Bool = false,
 ) -> sql::SqlResult[NamedRead] {
   let pairs : Array[base_codec::Json] = []
   for t in asked_pairs {
@@ -598,7 +602,9 @@ fn named_read(
     match db.query_each(sql_chat_records_many(), keys_param, fn(r : sql::SqlRow) -> Bool {
       record_rows[0] += 1
       let raw = r.col_text(3)
-      records.set(r.col_text(0) + "\u{1}" + r.col_int(1).to_string() + "\u{1}" + r.col_text(2), if slim { chat_opened_slim_json(raw) } else { raw })
+      let archived = r.col_int(1) != 0
+      let kept = if archived && archived_slim { chat_archived_slim_json(raw) } else if slim { chat_opened_slim_json(raw) } else { raw }
+      records.set(r.col_text(0) + "\u{1}" + r.col_int(1).to_string() + "\u{1}" + r.col_text(2), kept)
       true
     }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -625,14 +631,15 @@ fn named_of(f : NamedCandidate, records : Map[String, String], archived_records 
 
 /// A target as `chat_opened_named` keeps it (`kept`: none where it names no chat) put in `out` as the opened list or the
 /// links read it, and counted a hit; false where it is not kept for them (a listed one kept by the links, its record
-/// not: read of `chat` for the opened list, and kept whole after).
-fn opened_named_take(k : String, kept : Option[ChatNamed], columns_only : Bool, pending : OpenedMetaPending, out : Map[String, ChatNamed]) -> Bool {
+/// not: read of `chat` for the opened list, and kept whole after; an archived one kept without its record, where
+/// `archived_records`: read of `chat` for the links, and kept with it after).
+fn opened_named_take(k : String, kept : Option[ChatNamed], columns_only : Bool, archived_records : Bool, pending : OpenedMetaPending, out : Map[String, ChatNamed]) -> Bool {
   match kept {
     Some(n) => {
-      if !columns_only && !n.archived && n.json.is_none() {
+      if !columns_only && n.json.is_none() && (!n.archived || archived_records) {
         return false
       }
-      out.set(k, if columns_only || n.archived { ChatNamed::{ ..n, json: None } } else { n })
+      out.set(k, if columns_only || (n.archived && !archived_records) { ChatNamed::{ ..n, json: None } } else { n })
     }
     None => ()
   }
@@ -662,6 +669,7 @@ fn read_opened_named(
   db : sql::Sql,
   asked_pairs : Array[(String, String)],
   columns_only : Bool,
+  archived_records : Bool,
   pending : OpenedMetaPending,
   out : Map[String, ChatNamed],
 ) -> sql::SqlResult[Map[String, ChatNamed]] {
@@ -690,7 +698,7 @@ fn read_opened_named(
           }
           _ => held
         }
-        if opened_named_take(k, kept, columns_only, pending, out) {
+        if opened_named_take(k, kept, columns_only, archived_records, pending, out) {
           hit_keys.set(k, true)
           continue
         }
@@ -730,7 +738,7 @@ fn read_opened_named(
         None
       }
       pending.cache_put(k, kept)
-      if opened_named_take(k, kept, columns_only, pending, out) { hit_keys.set(k, true) }
+      if opened_named_take(k, kept, columns_only, archived_records, pending, out) { hit_keys.set(k, true) }
       true
     }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -750,7 +758,7 @@ fn read_opened_named(
   if missing.length() == 0 {
     return sql::SqlResult::Ok(out)
   }
-  let read = match named_read(db, missing, false, columns_only, false, !columns_only) {
+  let read = match named_read(db, missing, archived_records, columns_only, false, !columns_only, archived_slim=true) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(r) => r
   }
@@ -761,7 +769,7 @@ fn read_opened_named(
     let (station, req_id) = t
     let k = station + "\u{1}" + req_id
     let named = match best.get(k) {
-      Some(f) => match named_of(f, read.records, false, columns_only) {
+      Some(f) => match named_of(f, read.records, archived_records, columns_only) {
         // (its record gone since its columns were read: neither shown nor kept)
         None => continue
         Some(n) => {

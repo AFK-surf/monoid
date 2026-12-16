@@ -151,3 +151,36 @@ pub fn rewrite_opened_named_session(b : sql::Burst, station : String, req_sess :
     sql::SqlParam::Int(archived_mark), sql::SqlParam::Int(mine), sql::SqlParam::Text(slim_json),
   ])
 }
+
+/// What of an archived chat's agent its links read (`present`'s `linked_chat_agents`): its runtime and model alone.
+let ARCHIVED_AGENT_KEYS : Array[String] = ["runtime", "model"]
+
+/// An archived chat's record as its links read it (`chat_opened_named` keeps it so for an archived target, and
+/// `chat_linked_meta` for one no `chat` row holds): led by `OPENED_SLIM_MARK`, its `agents` alone, each its runtime and
+/// model alone; none where the record is not an object or has no agents (`{"~slim":1,"agents":[]}`).
+pub fn chat_archived_slim_from_json(doc : base_codec::Json) -> String {
+  let agents : Array[base_codec::Json] = []
+  match base_codec::json_get(doc, "agents") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match x {
+          base_codec::Json::Obj(fs) => {
+            let kept = os_pick(fs, ARCHIVED_AGENT_KEYS)
+            if kept.length() > 0 { agents.push(base_codec::Json::Obj(kept)) }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  base_codec::json_stringify(base_codec::Json::Obj([(OPENED_SLIM_MARK, base_codec::json_int(1)), ("agents", base_codec::Json::Arr(agents))]))
+}
+
+/// `chat_archived_slim_from_json` of a record as kept (`chat.json`); one not JSON as none.
+pub fn chat_archived_slim_json(raw_json : String) -> String {
+  match base_codec::json_parse_fields(raw_json, ["agents"]) {
+    Some(doc) => chat_archived_slim_from_json(doc)
+    None => chat_archived_slim_from_json(base_codec::json_null())
+  }
+}

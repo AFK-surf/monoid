@@ -45,6 +45,7 @@ fn drop_seed_station(db : sql::Sql, st : String) -> Unit {
     "shared_mark VALUES(?,'k','a','b')",
     "sync_tag VALUES(?,'shared','e','s')",
     "profile_pace VALUES(?,'e','r',0,0,0,'{}',0)",
+    "chat_linked_meta(station,req_id,found,archived,id,archived_mark,fetched_at) VALUES(?,'c',0,0,'',0,0)",
   ] {
     let _ = pcb_ok(db.run("INSERT INTO " + row, params=[base_codec::json_str(st)]))
   }

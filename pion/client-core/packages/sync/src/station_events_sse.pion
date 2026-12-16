@@ -322,6 +322,10 @@ fn StationEvents::apply_sse_session_removed(
       }
     }
   }
+  // (a chat deleted: nothing of it kept for its links, `chat_linked_meta`)
+  let deleted = [key]
+  for g in gone { deleted.push(g.1) }
+  if self.drop_linked_deleted(b, deleted) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   for g in gone {
     match b.run_typed("DELETE FROM chat WHERE station = ? AND archived = ? AND id = ?", params=[
       sql::SqlParam::Text(self.station),
@@ -411,6 +415,7 @@ fn StationEvents::apply_sse_thread_removed(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
+  if self.drop_linked_deleted(b, [], thread=Some(id)) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   match b.run_typed("DELETE FROM chat WHERE station = ? AND thread = ?", params=[
     sql::SqlParam::Text(self.station),
     sql::SqlParam::Int(id),
