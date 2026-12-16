@@ -283,6 +283,18 @@ test("existing targets' cache keys remain byte-for-byte identical to those at th
       .replace('"stillfail_shell.dll.lib", "tests"', '"stillfail_shell.dll.lib"')
       .replace("cargo: shellTests(t)", 'cargo: ["build", "--lib", "--release", "--locked", "-p", "stillfail-shell", "--target", WIN_TRIPLE(t), "--message-format=json-render-diagnostics"]');
   }
+  // Apply only the client shell profile change (`--release` -> `--profile release-client`) to an older base.
+  if (!source.includes('const CLIENT_PROFILE = "release-client";')) {
+    source = source
+      .replace(
+        'const shellWinBuild = (t: Target) => ["build", "--lib", "--release", "--locked", "-p", "stillfail-shell", "--target", WIN_TRIPLE(t), "--message-format=json-render-diagnostics"];',
+        'const shellWinBuild = (t: Target) => ["build", "--lib", "--profile", "release-client", "--locked", "-p", "stillfail-shell", "--target", WIN_TRIPLE(t), "--message-format=json-render-diagnostics"];',
+      )
+      .replace(
+        'cargo: ["build", "--lib", "--release", "--locked", "-p", "stillfail-shell", "--target", WIN_TRIPLE(t), "--message-format=json-render-diagnostics"]',
+        'cargo: ["build", "--lib", "--profile", "release-client", "--locked", "-p", "stillfail-shell", "--target", WIN_TRIPLE(t), "--message-format=json-render-diagnostics"]',
+      );
+  }
   const baseScript = keying(tmp, "native-base.ts", source);
   // (the reader serves the usage summary pion/rules' usage_summary computes: where the merge base does not key it by that
   // package, its key is the base's inputs with that package added, every other input and its recipe the base's)
