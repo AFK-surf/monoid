@@ -246,6 +246,7 @@ pub struct Db {
   /// rollback, a backup or a close.
   mut any_table_gen : Int64
   mut pending_outflow_chats_write : Bool
+  mut pending_mesh_announcements_write : Bool
   /// Each table's own write generation, by the table a single-table write names (table_gen.pion).
   table_gens : Map[String, Int64]
 }
@@ -686,13 +687,16 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     stop_word: None,
     any_table_gen: 0L,
     pending_outflow_chats_write: false,
+    pending_mesh_announcements_write: false,
     table_gens: Map::new(),
   }
-  match db.exec("PRAGMA synchronous = NORMAL;") {
+  // Connection-local setup cannot change table contents. Going through Db::exec would invalidate
+  // every shared generation on each attach because it treats an unknown write target conservatively.
+  match db.raw.exec("PRAGMA synchronous = NORMAL;") {
     Ok(_) => Ok(db)
     Err(e) => {
       db.close()
-      Err(e)
+      Err(sql_error(e.code, e.message))
     }
   }
 }
@@ -714,7 +718,7 @@ pub fn Db::attach(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
 pub fn Db::create(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
   let db = open_db(path, sqlite_ffi::OPEN_CREATE, wait_ms)?
   shared_schema_forget_path(path)
-  bump_outflow_chats_write_gen()
+  bump_all_shared_writes()
   Ok(db)
 }
 
@@ -747,6 +751,7 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     stop_word: None,
     any_table_gen: 0L,
     pending_outflow_chats_write: false,
+    pending_mesh_announcements_write: false,
     table_gens: Map::new(),
   }
 }
@@ -765,6 +770,8 @@ pub fn Db::close(self : Db) -> Unit {
   self.schema.forget()
   self.forget_cols()
   let _ = self.raw.close()
+  // A short-lived reader has no writes to publish. Invalidate only outstanding writes on close.
+  self.publish_shared_writes()
 }
 
 /// Keeps at most `most` prepared statements on this connection (1 at least, `KEPT_MOST` at most): a connection that
@@ -891,7 +898,7 @@ pub fn Db::backup_from(self : Db, src : Db) -> Result[Unit, SqlError] {
   match done {
     Ok(_) => {
       shared_schema_forget_path(self.path)
-      bump_outflow_chats_write_gen()
+      bump_all_shared_writes()
       self.kept.drop_all()
       Ok(())
     }
@@ -1118,7 +1125,7 @@ pub fn Db::run(self : Db, sql : String, params : Array[base_codec::Json]) -> Res
     Ok(self.raw.changes())
   }
   reset_stmt(kept.stmt)
-  self.flush_outflow_chats_write()
+  self.flush_shared_writes()
   match self.observer {
     Some(obs) => obs(sql, params, 0, obs_vm)
     None => ()
@@ -1181,7 +1188,7 @@ fn Db::all_timed(
       let err = self.stmt_error(rc)
       sqlite_ffi::free_ptr(len_buf)
       reset_stmt(kept.stmt)
-      self.flush_outflow_chats_write()
+      self.flush_shared_writes()
       self.timing_finish(op, sql, t0, -1, Some(err.message))
       return Err(err)
     }
@@ -1189,7 +1196,7 @@ fn Db::all_timed(
   sqlite_ffi::free_ptr(len_buf)
   let obs_vm = self.meter_done(kept, ms0, sqlite_ffi::SQLITE_DONE)
   reset_stmt(kept.stmt)
-  self.flush_outflow_chats_write()
+  self.flush_shared_writes()
   match self.observer {
     Some(obs) => obs(sql, params, rows.length(), obs_vm)
     None => ()
@@ -1379,7 +1386,7 @@ pub fn Db::all_rows(
       let err = self.stmt_error(rc)
       sqlite_ffi::free_ptr(len_buf)
       reset_stmt(kept.stmt)
-      self.flush_outflow_chats_write()
+      self.flush_shared_writes()
       self.timing_finish("all", sql, t0, -1, Some(err.message))
       return Err(err)
     }
@@ -1387,7 +1394,7 @@ pub fn Db::all_rows(
   sqlite_ffi::free_ptr(len_buf)
   let obs_vm = self.meter_done(kept, ms0, sqlite_ffi::SQLITE_DONE)
   reset_stmt(kept.stmt)
-  self.flush_outflow_chats_write()
+  self.flush_shared_writes()
   match self.observer {
     Some(obs) => obs(sql, params, rows.length(), obs_vm)
     None => ()
@@ -1452,7 +1459,7 @@ pub fn Db::all_ordered(
       let err = self.stmt_error(rc)
       sqlite_ffi::free_ptr(len_buf)
       reset_stmt(kept.stmt)
-      self.flush_outflow_chats_write()
+      self.flush_shared_writes()
       self.timing_finish("all", sql, t0, -1, Some(err.message))
       return Err(err)
     }
@@ -1460,7 +1467,7 @@ pub fn Db::all_ordered(
   sqlite_ffi::free_ptr(len_buf)
   let obs_vm = self.meter_done(kept, ms0, sqlite_ffi::SQLITE_DONE)
   reset_stmt(kept.stmt)
-  self.flush_outflow_chats_write()
+  self.flush_shared_writes()
   match self.observer {
     Some(obs) => obs(sql, params, rows.length(), obs_vm)
     None => ()

@@ -138,9 +138,7 @@ struct MeshDir {
   watchers : Map[Int64, RelayWatcher]
   cache : AnnouncementCache
   hydrate : HydrateSlot
-  // What `records` last read of each scope's announcements, under the connection's `PRAGMA data_version` (another
-  // connection's commit), `records_gen` (this connection's own writes, which do not move it) and the roster's nodes.
-  records_cache : Map[String, (Int64, Int64, String, Array[SignedRecord])]
+  records_cache : Map[String, KeptAnnouncements]
   mut records_gen : Int64
   mut next : Int64
   mut active : Int
