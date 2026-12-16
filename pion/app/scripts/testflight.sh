@@ -98,10 +98,7 @@ security find-identity -v -p codesigning "$KEYCHAIN" | grep -i "$IOS_SIGNING_SHA
 # (the Pion core alone: nothing of Hermes)
 [ ! -e "$APPDIR/core.hbc" ] || fail 'unexpected core.hbc'
 [ ! -e "$APPDIR/Frameworks/hermes.framework" ] || fail 'unexpected Hermes'
-testflight_sign_bundles
-mkdir "$T/Payload"
-cp -R "$APPDIR" "$T/Payload/"
-(cd "$T" && zip -qry app.ipa Payload)
+TESTFLIGHT_SYMBOLS_DIR="$RUNNER_TEMP/testflight-symbols" testflight_package "$APPDIR"
 # Check again after build/sign, and after environment approval; no automatic retry of upload.
 bash "$D/testflight-guard.sh" checkout
 # The workflow waits for the tests before building. Check them again before upload, unless the dispatch allows failures.
