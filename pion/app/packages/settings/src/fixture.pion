@@ -5451,7 +5451,7 @@ fn waiting_lock(mode : String) -> codec::Json {
   match own {
     "restart" => {
       me.push(("restartText", str("我的其它设备都不在了")))
-      me.push(("restartNoteText", str("选「我的其它设备都不在了」后，这台设备会成为你唯一的受信任设备；已开启安全模式的 workspace 需先将你移出再重新添加，你的其它设备也需重新获批。")))
+      me.push(("restartNoteText", str("选「我的其它设备都不在了」后，这台设备会成为你唯一的受信任设备；已开启安全模式的 workspace 需先将你移出再重新添加，你名下只执行任务的 station 需移除后重新绑定，你的其它设备也需重新获批。")))
     }
     "rebound" =>
     me.push(("reboundText", str("已将这台设备设为你唯一的受信任设备。请此 workspace 的另一位 owner 先将你移出再重新添加；若只有你一位 owner，请在各台 station 所在的机器上运行 stillfail lock reset 后重新开启安全模式。")))
@@ -6196,7 +6196,7 @@ fn fx_lock_case_fields() -> Array[(String, codec::Json)] {
       if fx.pair_flow != "done" {
         me.push(("ownLock", codec::Json::True))
         me.push(("restartText", str("我的其它设备都不在了")))
-        me.push(("restartNoteText", str("选「我的其它设备都不在了」后，这台设备会成为你唯一的受信任设备；已开启安全模式的 workspace 需先将你移出再重新添加，你的其它设备也需重新获批。")))
+        me.push(("restartNoteText", str("选「我的其它设备都不在了」后，这台设备会成为你唯一的受信任设备；已开启安全模式的 workspace 需先将你移出再重新添加，你名下只执行任务的 station 需移除后重新绑定，你的其它设备也需重新获批。")))
       }
       [("me", obj(me))]
     }
