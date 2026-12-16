@@ -19,6 +19,7 @@ import "host_sessions"
 import "host_upkeep"
 import "net"
 import "sql_db"
+import "station_drivers"
 import "station_store"
 import "station_sys"
 
@@ -79,6 +80,13 @@ fn cleanup_test_runners(w : World, data : String) -> Unit {
       }
       Err(_) => ()
     }
+    // A forced stop can leave the runner's short socket outside the test directory.
+    // Derive it from the test's own runner ID, never from a path in the metadata.
+    let id = name.slice(0, name.length() - if name.ends_with(".json") { 5 } else { 4 })
+    let canonical = station_sys::realpath(runners).unwrap_or(runners)
+    if let Some((dir, socket)) = station_drivers::derive_short_runner_socket(runners, canonical, id, station_sys::geteuid(), "/") {
+      let _ = station_sys::unlink_private_short_socket(dir, socket)
+    }
   }
 }
 
@@ -92,7 +100,7 @@ fn test_slack_real_runner_mcp_e2e(w : World, _base : String) -> Result[Unit, Str
     None => return Err("station/test/fake/claude not found from cwd " + station_sys::getcwd().unwrap_or("."))
   }
   // Short data dir so runner Unix sockets stay <= 104 bytes on macOS.
-  let data = "/tmp/se-" + getpid().to_string() + "-" + station_sys::random_hex(4).unwrap_or("0000")
+  let data = station_sys::tmpdir() + "/se-" + getpid().to_string() + "-" + station_sys::random_hex(4).unwrap_or("0000")
   if !station_sys::mkdir_p(data + "/homes/cc") || !station_sys::mkdir_p(data + "/mesh") {
     return Err("mkdir " + data)
   }
@@ -515,6 +523,6 @@ fn test_slack_real_runner_mcp_e2e(w : World, _base : String) -> Result[Unit, Str
   cleanup_test_runners(w, data)
   let _ = setenv("PATH".as_cstr(), old_path.as_cstr(), 1)
   let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr())
-  let _ = host_upkeep::remove_tree_under_root("/tmp", data)
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), data)
   match err_opt { Some(e) => Err(e); None => Ok(()) }
 }

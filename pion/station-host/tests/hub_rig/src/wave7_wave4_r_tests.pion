@@ -9,6 +9,7 @@
 //    truncating `stillfail.db-wal` via `wal_checkpoint_hard` (`station/test/storage-classes.test.ts`).
 
 import "station_drivers"
+import "station_sys"
 
 extern "C" fn host_unix_listen_0600(path : Ptr) -> Int
 extern "C" fn getpid() -> Int
@@ -272,7 +273,7 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
     let dir = rig.data
     rig.stop_keep_dir()
 
-    let sock_path = "/tmp/sf-mr-" + station_sys::random_hex(6).unwrap_or("0") + ".sock"
+    let sock_path = station_sys::tmpdir() + "/sf-mr-" + station_sys::random_hex(6).unwrap_or("0") + ".sock"
     let _ = station_sys::unlink(sock_path)
     let lfd = host_unix_listen_0600(sock_path.as_cstr())
     rig_assert(lfd >= 0, "host_unix_listen_0600 fake runner socket")

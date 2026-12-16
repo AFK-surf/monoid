@@ -6,7 +6,7 @@ import "sql_db"
 import "station_sys"
 
 fn mrc_path(name : String) -> String {
-  "/tmp/stillfail-mesh-dir-" + name + "-" + host_shim::pid().to_string() + ".db"
+  station_sys::tmpdir() + "/stillfail-mesh-dir-" + name + "-" + host_shim::pid().to_string() + ".db"
 }
 
 fn mrc_rev(dir : MeshDir, sid : String, node : String) -> Int64 {

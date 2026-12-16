@@ -807,10 +807,12 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   for (const lane of [/shards_lane 9>&- & p_shards=\$!/, /suites_lane 9>&- & p_up=\$!/]) {
     assert.ok(sessions.search(lane) > exportedAt, `${lane} starts after the natives' variables are exported`);
   }
-  // The Node suites never see PION_TOKEN or the git credentials the Pion builds are given.
-  for (const m of sessions.matchAll(/node pion\/station-host\/host_upkeep\/tests\/\S+\.mjs/g)) {
-    const before = sessions.slice(Math.max(0, m.index! - 200), m.index!);
-    assert.match(before, /env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \\\n\s+bash scripts\/with-timeout\.sh "\$deadline" $/);
+  // Both Node suites inherit the scratch directory and deadline, with the build credentials removed.
+  const upkeepSuites = [...sessions.matchAll(/node pion\/station-host\/host_upkeep\/tests\/(\S+\.mjs)/g)];
+  assert.deepEqual(upkeepSuites.map((m) => m[1]).sort(), ["integration.mjs", "replica_heap_bounded.mjs"]);
+  for (const m of upkeepSuites) {
+    const before = sessions.slice(0, m.index!);
+    assert.match(before, /env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \\\n\s+\$\{unit_env\[@\]\+"\$\{unit_env\[@\]\}"\} bash scripts\/with-timeout\.sh "\$deadline" $/);
   }
 });
 

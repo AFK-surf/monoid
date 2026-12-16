@@ -67,7 +67,7 @@ fn mesh_tools_test_plane(dir : String, home : String, gateways : Array[String], 
 
 test "parity(device-tools): Plane::accepted routes comma/tools/1 ALPN (plain and hex) and enforces gateway admission" {
   let ts = host_shim::wall_ms().to_string()
-  let dir = "/tmp/sf-mesh-tools-alpn-" + ts
+  let dir = station_sys::tmpdir() + "/sf-mesh-tools-alpn-" + host_shim::pid().to_string() + "-" + ts
   let home = dir + "-home"
   let p = mesh_tools_test_plane(dir, home, ["gw-allowed"], "full")
   let f = FrontLink::new(dir + "/front.sock", 9999)
@@ -99,7 +99,7 @@ test "parity(device-tools): Plane::accepted routes comma/tools/1 ALPN (plain and
 
 test "parity(device-tools): comma/tools/1 ALPN stream end-to-end dispatch, 12 MiB cap, revocation, timeout, and EOF" {
   let ts = host_shim::wall_ms().to_string()
-  let dir = "/tmp/sf-mesh-tools-e2e-" + ts
+  let dir = station_sys::tmpdir() + "/sf-mesh-tools-e2e-" + host_shim::pid().to_string() + "-" + ts
   let home = dir + "-home"
   let p = mesh_tools_test_plane(dir, home, ["gw-1"], "full")
   let ops : Array[(String, String, Option[Bytes])] = []
