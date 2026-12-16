@@ -819,3 +819,26 @@ fn pref_written_keep(db : sql::Sql, before_gen : Int64, workspace : String, key 
   }
   row_cache_on_workspace_pref_write(db, before_gen, workspace, key, json)
 }
+
+/// Read the requested station documents by primary key. The length separates the two parts of the map key.
+pub fn station_doc_key(address : String, kind : String) -> String {
+  address.length().to_string() + ":" + address + kind
+}
+
+pub fn get_station_docs_many(db : sql::Sql, pairs : Array[(String, String)]) -> sql::SqlResult[Map[String, StationDocRow]] {
+  let out : Map[String, StationDocRow] = Map::new()
+  if pairs.length() == 0 { return sql::SqlResult::Ok(out) }
+  let keys : Array[base_codec::Json] = []
+  for p in pairs {
+    keys.push(base_codec::json_arr([base_codec::json_str(p.0), base_codec::json_str(p.1)]))
+  }
+  let stmt = "SELECT s.address, s.kind, s.json, s.confirmed FROM json_each(?1) AS k CROSS JOIN station AS s WHERE s.address = json_extract(k.value, '$[0]') AND s.kind = json_extract(k.value, '$[1]')"
+  match db.query_each(stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))], fn(r : sql::SqlRow) -> Bool {
+    let row = station_doc_row_of(r)
+    out.set(station_doc_key(row.address, row.kind), row)
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+  }
+}

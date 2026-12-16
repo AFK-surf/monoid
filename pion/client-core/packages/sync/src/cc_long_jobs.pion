@@ -45,14 +45,17 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
   let viewer_em = present::mn_lower(self.viewer_marks.me)
   // (every chat the view names, of every station up: its long jobs' chats or sessions, its long terminals' chats, the
   // chats those jobs ran from elsewhere; read together before the view is made, two statements however many: `job_chats`)
-  let job_chats = self.job_chats("longJobs")
+  let job_chats = self.job_chats("longJobs", need_creator=multi)
   // (each station listed, by its name as the view names it: the first listed of an address)
   let brief_names : Map[String, String] = Map::new()
+  let online : Array[String] = []
   for b in briefs {
+    if b.online { online.push(b.address) }
     if !brief_names.contains(b.address) {
       brief_names.set(b.address, if b.name.length() > 0 { b.name } else { b.address })
     }
   }
+  self.preload_station_memory_kept(["terminals", "screens"], online)
   let mut has_jobs = false
   let held : Array[LongJobsHeld] = []
   for b in briefs {
