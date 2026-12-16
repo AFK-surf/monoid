@@ -115,6 +115,8 @@ pub fn station_devices_node(b : view::View, core : Core, here : () -> Here, stat
       sf::words_node(n, fn() { count().to_string() }, fn() { ui::text_style(size=.Meta, leading=.L7, weight=.Medium, color=.Subtle, wrap=false) }, loc="src/sfapp/settings/devices.pion@stillfail") |> ignore
     }, loc="src/sfapp/settings/devices.pion@stillfail")
   }, ends=fn(e) {
+    // (one being added, paired or paired again on its way: a ring by 添加设备 till the station has it)
+    e.show(fn() { is_doing(core, ["device.add", "device.pairStart", "device.rebindPair"], [("station", station)]) }, fn(w) { sf::spinner_node(w, size=sf::spinner_size, loc="src/sfapp/settings/devices.pion@stillfail") |> ignore }, loc="src/sfapp/settings/devices.pion@stillfail")
     e.show(fn() { can_add() && mine().length() > 0 }, fn(a) {
       sf::action_node(a, fn() { sf::t("web-pages.devices.add") }, fn() {
         let (x, y, w, h) = a.placed_window_now()
@@ -129,7 +131,7 @@ pub fn station_devices_node(b : view::View, core : Core, here : () -> Here, stat
           sf::link_row_node(holder, fn() { text(dv(), "name") }, fn() {
             let (x, y, w, h) = holder.placed_window_now()
             open_device(core, signals::untracked(here), station, text(signals::untracked(dv), "id"), sf::Beside::At(x, y, w, h).anchor())
-          }, note=fn() { join([device_kind_words(dv()), text(dv(), "target"), device_whose(dv())], " · ") }, lead=.LeadLine(fn(l) { sf::icon_node(l, signals::untracked(fn() { device_icon(dv()) }), devices_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfapp/settings/devices.pion@stillfail") |> ignore }), loc="src/sfapp/settings/devices.pion@stillfail")
+          }, note=fn() { join([device_kind_words(dv()), text(dv(), "target"), device_whose(dv())], " · ") }, busy=fn() { is_doing(core, ["device.remove"], [("station", station), ("device", text(dv(), "id"))]) }, lead=.LeadLine(fn(l) { sf::icon_node(l, signals::untracked(fn() { device_icon(dv()) }), devices_row_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfapp/settings/devices.pion@stillfail") |> ignore }), loc="src/sfapp/settings/devices.pion@stillfail")
         }, loc="src/sfapp/settings/devices.pion@stillfail")
         |> ignore
       }, loc="src/sfapp/settings/devices.pion@stillfail")
@@ -1335,7 +1337,7 @@ pub fn open_device(core : Core, here : Here, station : String, id : String, from
     v.show(fn() { via == "rig" && flag(d(), "mine") }, fn(o) {
       sf::panel_switch_row_node(o, fn() { sf::t("web-pages.devices.open") }, fn() { flag(d(), "ownOpen") }, fn(to) {
         act(core, sf::t("web-pages.devices.open"), "device.setOpen", obj([("workspace", str(here.workspace)), ("station", str(station)), ("device", str(id)), ("open", (if to { codec::Json::True } else { codec::Json::False }))]))
-      }, note=fn() { sf::t("web-pages.devices.openNote") }, loc="src/sfapp/settings/devices.pion@stillfail")
+      }, note=fn() { sf::t("web-pages.devices.openNote") }, busy=fn() { is_doing(core, ["device.setOpen"], [("station", station), ("device", id)]) }, loc="src/sfapp/settings/devices.pion@stillfail")
     }, loc="src/sfapp/settings/devices.pion@stillfail")
     // who uses it: the chats granted it (a grant of its station gives it too), taken back by its person
     v.show(fn() { via != "station" }, fn(o) {
@@ -1348,9 +1350,11 @@ pub fn open_device(core : Core, here : Here, station : String, id : String, from
       sf::panel_group_node(o, fn() { "" }, fn(g) {
         g.each(fn() { items(d(), "grants") }, fn(x) { "g/" + text(Some(x), "request") }, fn(row, x) {
           let r = fn() { Some(x.get()) }
+          // (its taking back on its way: a ring at its end, not asked again meanwhile)
+          let revoking = fn() { is_doing(core, ["rig.revoke"], [("request", text(r(), "request"))]) }
           sf::panel_row_node(row, fn() { device_chat_title(r()) }, fn() {
             let now = signals::untracked(r)
-            if !flag(signals::untracked(d), "mine") || flag(now, "whole") || via != "rig" {
+            if !flag(signals::untracked(d), "mine") || flag(now, "whole") || via != "rig" || signals::untracked(revoking) {
               return
             }
             confirm(sf::t("web-pages.devices.revokeTitle"), "", sf::t("web-pages.rigs.revoke"), danger=true, facts=[(sf::t("common.confirmFact.chat"), device_chat_title(now)), (sf::t("common.confirmFact.device"), text(first, "name"))], fn() {
@@ -1362,7 +1366,7 @@ pub fn open_device(core : Core, here : Here, station : String, id : String, from
             } else {
               sf::t("web-pages.devices.chatOn", args=[("station", text(r(), "stationName"))])
             }
-          }, last=fn() {
+          }, busy=revoking, last=fn() {
             // (the panel's last: the last chat granted, nothing of a paired kind under it)
             let all = items(d(), "grants")
             all.length() > 0 && text(Some(all[all.length() - 1]), "request") == text(r(), "request") && !device_paired_kind(d())

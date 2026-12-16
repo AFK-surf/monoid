@@ -51,20 +51,23 @@ fn copies_offers_or_line_node(g : view::View, core : settings::Core, address : S
   g.each(offers, fn(x) { settings::text(Some(x), "station") + "/" + settings::text(Some(x), "gen") }, fn(row, x) {
     let can = fn() { settings::flag(copies(), "canRestore") && !settings::flag(Some(x.get()), "busy") }
     let from_s3 = fn() { settings::text(Some(x.get()), "fromS3") != "" }
+    // (its restore on its way: this copy's button turns, the station's others kept still, one restore a station at a time)
+    let restoring = fn() { settings::is_doing(core, ["copies.restore"], [("station", address), ("origin", settings::text(Some(x.get()), "station")), ("gen", settings::text(Some(x.get()), "gen"))]) }
+    let any_restoring = fn() { settings::is_doing(core, ["copies.restore"], [("station", address)]) }
     row.pick(fn() { (can(), from_s3()) }, fn(r, k) {
       let (live, is_s3) = k
       if live && is_s3 {
         sf::setting_node(r, fn() { settings::text(Some(x.get()), "line") }, in_card=true, fn(e) {
           sf::button_node(e, fn() { sf::t("web-pages.stations.copies.restore") }, fn() {
             copies_restore_confirm(core, address, Some(signals::untracked(fn() { x.get() })), on_restored?=on_restored)
-          }, tone=.Primary, loc="src/sfpages/station_copies_node.pion@stillfail")
+          }, tone=.Primary, busy=restoring, disabled=any_restoring, loc="src/sfpages/station_copies_node.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/station_copies_node.pion@stillfail")
       } else if live {
         sf::corner_row_node(r, fn() { settings::text(Some(x.get()), "line") }, fn(e) {
           sf::button_node(e, fn() { sf::t("web-pages.stations.copies.restore") }, fn() {
             copies_restore_confirm(core, address, Some(signals::untracked(fn() { x.get() })), on_restored?=on_restored)
-          }, tone=.Primary, loc="src/sfpages/station_copies_node.pion@stillfail")
+          }, tone=.Primary, busy=restoring, disabled=any_restoring, loc="src/sfpages/station_copies_node.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/station_copies_node.pion@stillfail")
       } else {
@@ -1126,7 +1129,7 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
                 settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("mode", settings::str("manual")), ("stations", codec::Json::Array(collections::arr_map(next, settings::str)))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
               }
             }
-          }, note=fn() { sf::t("web-pages.stations.copies.modeNote") }, disabled=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
+          }, note=fn() { sf::t("web-pages.stations.copies.modeNote") }, disabled=saving, busy=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
           g.show(fn() { ui_mode() == "manual" }, fn(pm) {
             if narrow_card {
               sf::card_rule_node(pm, loc="src/sfpages/station_copies_node.pion@stillfail")
@@ -1178,7 +1181,7 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
                 settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("uploadMbps", codec::Json::Number(n, Option::None))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
                 Option::None => ()
               }
-            }, note=fn() { sf::t("web-pages.stations.copies.uploadNote") }, disabled=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
+            }, note=fn() { sf::t("web-pages.stations.copies.uploadNote") }, disabled=saving, busy=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
           }, loc="src/sfpages/station_copies_node.pion@stillfail")
           g.show(fn() { copies_evict_of(backup()) is Some(_) }, fn(u) {
             if narrow_card {
@@ -1196,7 +1199,7 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
                 settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("evictArchivedAfterDays", codec::Json::Number(n, Option::None))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
                 Option::None => ()
               }
-            }, note=fn() { sf::t("web-pages.stations.copies.evictNote") }, disabled=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
+            }, note=fn() { sf::t("web-pages.stations.copies.evictNote") }, disabled=saving, busy=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
           }, loc="src/sfpages/station_copies_node.pion@stillfail")
         }, loc="src/sfpages/station_copies_node.pion@stillfail")
       })
@@ -1577,6 +1580,10 @@ fn copies_generated_key_dialog(core : settings::Core, keys : Array[(String, Stri
 /// 恢复到这台 asked first: what it restores and that the station must stay without chats until it restarts; then
 /// `copies.restore` of `copy` (CopyOffer), passing `fromS3` for S3/R2 offers or `fromStation` for peer station offers.
 pub fn copies_restore_confirm(core : settings::Core, address : String, copy : Option[codec::Json], on_restored? : () -> Unit) -> Unit {
+  // (one restore a station at a time: pressed again while one is on its way, nothing)
+  if settings::is_doing(core, ["copies.restore"], [("station", address)]) {
+    return
+  }
   sf::confirm(sf::t("web-pages.stations.copies.restoreTitle"), sf::t("web-pages.stations.copies.restoreBody"), sf::t("web-pages.stations.copies.restore"), facts=[(sf::t("common.confirmFact.backupSource"), settings::text(copy, "name"))], fn() {
     let from_s3 = settings::text(copy, "fromS3")
     let params : Array[(String, codec::Json)] = [("station", settings::str(address)), ("origin", settings::str(settings::text(copy, "station"))), ("gen", settings::str(settings::text(copy, "gen")))]

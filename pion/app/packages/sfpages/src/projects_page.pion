@@ -195,6 +195,10 @@ pub fn projects_page_node(v : view::View, src : sfbase::Source, core : settings:
           row.show(fn() { !src.read_only && sfbase::workspace_projects_writable(src, here.workspace) && !tags_busy.get().contains(tname) }, along_row=true, fn(m) {
             sf::icon_node(m, "more", 14.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/projects_page.pion@stillfail") |> ignore
           }, loc="src/sfpages/projects_page.pion@stillfail")
+          // (its renaming or deleting on its way: a ring in its ⋯'s place)
+          row.show(fn() { tags_busy.get().contains(tname) }, along_row=true, fn(m) {
+            sf::spinner_node(m, size=14.0, loc="src/sfpages/projects_page.pion@stillfail") |> ignore
+          }, loc="src/sfpages/projects_page.pion@stillfail")
         }, loc="src/sfpages/projects_page.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/projects_page.pion@stillfail")

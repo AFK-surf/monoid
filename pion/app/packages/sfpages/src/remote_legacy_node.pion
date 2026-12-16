@@ -337,7 +337,14 @@ fn remote_row_node(parent : view::View, src : sfbase::Source, ws : () -> String,
         |> ignore
         sf::hover_ground_node(k)
         k.on_menu(fn(m) { open_menu(m.wx, m.wy, false) }) |> ignore
-        sf::icon_node(k, "close", row_icon, .By(fn() { if sf::lit_node(k) { t().p.text } else { t().p.muted } }), loc="src/sfpages/remote_node.pion@stillfail") |> ignore
+        // (its end on its way: a ring in the ×'s place)
+        k.pick(fn() { remote_row_doing(src, item()) }, fn(i, ring) {
+          if ring {
+            sf::spinner_node(i, size=row_icon, loc="src/sfpages/remote_node.pion@stillfail") |> ignore
+          } else {
+            sf::icon_node(i, "close", row_icon, .By(fn() { if sf::lit_node(k) { t().p.text } else { t().p.muted } }), loc="src/sfpages/remote_node.pion@stillfail") |> ignore
+          }
+        }, loc="src/sfpages/remote_node.pion@stillfail")
         sf::tip_node(tips, k, close_label) |> ignore
       }, loc="src/sfpages/remote_node.pion@stillfail")
       |> ignore

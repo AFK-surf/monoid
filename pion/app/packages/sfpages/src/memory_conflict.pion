@@ -185,15 +185,20 @@ fn memory_conflicts_node(v : view::View, core : settings::Core, address : String
         if can {
           sf::card_foot_node(k, fn(f) {
             f.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfpages/memory_conflict.pion@stillfail") |> ignore
+            // (the one pressed turns while its settling is on its way, the other kept still)
+            let settling = signals::signal("")
             let settle = fn(how : String) {
               match signals::untracked(shown) {
-                Some(c) => memory_conflict_settle(core, address, skill, signals::untracked(fn() { settings::text(kv(), "text") }), c, how, state)
+                Some(c) => {
+                  settling.set(how)
+                  memory_conflict_settle(core, address, skill, signals::untracked(fn() { settings::text(kv(), "text") }), c, how, state)
+                }
                 Option::None => ()
               }
             }
             let off = fn() { state.busy.get() }
-            sf::button_node(f, fn() { sf::t("web-main.memory.conflict.keep") }, fn() { settle("keep") }, busy=off, disabled=off, loc="src/sfpages/memory_conflict.pion@stillfail") |> ignore
-            sf::button_node(f, fn() { sf::t("web-main.memory.conflict.take") }, fn() { settle("take") }, disabled=off, loc="src/sfpages/memory_conflict.pion@stillfail") |> ignore
+            sf::button_node(f, fn() { sf::t("web-main.memory.conflict.keep") }, fn() { settle("keep") }, busy=fn() { off() && settling.get() == "keep" }, disabled=off, loc="src/sfpages/memory_conflict.pion@stillfail") |> ignore
+            sf::button_node(f, fn() { sf::t("web-main.memory.conflict.take") }, fn() { settle("take") }, busy=fn() { off() && settling.get() == "take" }, disabled=off, loc="src/sfpages/memory_conflict.pion@stillfail") |> ignore
           }, loc="src/sfpages/memory_conflict.pion@stillfail")
         }
       }, loc="src/sfpages/memory_conflict.pion@stillfail")

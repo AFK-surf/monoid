@@ -3180,6 +3180,9 @@ fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, 
       d.box(fn(l) { sf::style_node(l, fn() { triple_panel_rule_h() }, loc="src/sfpages/model_triple.pion@stillfail") }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
     }, loc="src/sfpages/model_triple.pion@stillfail")
   }, loc="src/sfpages/model_triple.pion@stillfail")
+  // (the account whose choice is being saved: a ring at its row's end till the station has it)
+  let saving_row = signals::signal("")
+  let saving = fn() { sfbase::doing("pick.save/" + station + "/" + of) }
   n.each(accounts, fn(a) { settings::text(Some(a), "id") }, fn(row, a) {
     let id = settings::text(Some(a.untracked()), "id")
     let av = fn() { Some(a.get()) }
@@ -3198,6 +3201,7 @@ fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, 
         _ => sf::theme().p.muted
       }
     }, trail=fn(e) {
+      e.show(fn() { saving() && saving_row.get() == id }, fn(t) { sf::spinner_node(t, size=sf::spinner_size, loc="src/sfpages/model_triple.pion@stillfail") |> ignore }, loc="src/sfpages/model_triple.pion@stillfail")
       e.show(fn() { settings::flag(av(), "current") && accounts().length() > 1 }, fn(t) {
         sf::words_node(t, fn() { sf::t("web-main.model.current") }, fn() { triple_muted }, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -3205,6 +3209,7 @@ fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, 
       if signals::untracked(single_only) {
         return
       }
+      saving_row.set(id)
       if signals::untracked(is_acp) {
         pick_save(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("profile", codec::Json::String(id)), ("profiles", codec::Json::Null)]; collections::ordered_map_from_array(pairs) }))
         return

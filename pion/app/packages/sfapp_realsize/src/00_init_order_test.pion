@@ -845,7 +845,9 @@ let wide_cold_open_budgets : collections::OrderedMap[String, (Int, Int, Int, Int
   // words run once more as the settings come, never as their pages change (bindings measured 568 -> 569).
   "large/settings(home/Me)", (476, 0, 408, 87, 572)), (// Budget-raise: 设置's list held past a watch of its own (settings_list.pion settings_parts_held): that watch runs as each of its topics answers on the way in (+3), so a station's change later tells it alone, not every row (305 readers a write at 20 stations before, 3 now: scroll_scale_test)
   // Budget-raise: Leaving Account releases its visible workspace switches, their heading and notification note.
-  "large/settings/appearance", (323, 203, 262, 78, 504)), ("large/settings/workspace", (430, 323, 305, 66, 350)), ("large/settings/security", (285, 430, 231, 38, 287)), (// Budget-raise: 记忆与技能's 新建 Skill in its head (one quiet button, no row round it: laid held at 188), bindings
+  // Budget-raise: leaving Account lets go of its 删除账号 row's slot for the ring its delete turns while on its way (let_go
+  // measured 203 -> 204).
+  "large/settings/appearance", (323, 204, 262, 78, 504)), ("large/settings/workspace", (430, 323, 305, 66, 350)), ("large/settings/security", (285, 430, 231, 38, 287)), (// Budget-raise: 记忆与技能's 新建 Skill in its head (one quiet button, no row round it: laid held at 188), bindings
   // measured 234 -> 247.
   "large/settings/memories", (244, 285, 188, 75, 247)), ("large/settings/mcp", (536, 244, 393, 123, 486)), (// Budget-raise: the page's 项目 / 标签 tabs (a segmented control) and the tag list's chain, asked nothing until 标签 is shown.
   // Budget-raise: real-size 1x now populates all 5 named projects (adding board), +1 project row in Settings/Projects (made 171->179, laid 159->162, bindings 206->208; changelog let_go 171->179).

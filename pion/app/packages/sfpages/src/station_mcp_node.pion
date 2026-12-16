@@ -517,6 +517,8 @@ fn mcp_row_node(b : view::View, core : settings::Core, x : () -> codec::Json, no
   let station_up = fn() { settings::flag(st(), "online") }
   let can_edit = fn() { manager() && station_up() }
   let station_name = fn() { mcp_station_name(st()) }
+  // (its reload on its way: a ring at its row's end, its menu's 重新加载 still meanwhile)
+  let reloading = fn() { settings::is_doing(core, ["mcpServers.reload"], [("station", address), ("name", name())]) }
   // (one switch of it set, `field` to `next`, the other as the server is now, where it may still be changed: it is still
   // listed, its station up, the viewer an owner or admin)
   let save_flag = fn(what : String, field : String, next : Bool) {
@@ -566,7 +568,7 @@ fn mcp_row_node(b : view::View, core : settings::Core, x : () -> codec::Json, no
             let is_shared = settings::flag(cur, "shared")
             let is_enabled = settings::flag(cur, "enabled")
             let items : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("common.edit"), open_edit)), Some(sf::menu_item_of(if is_enabled { sf::t("web-pages.stations.mcpDisable") } else { sf::t("web-pages.stations.mcpEnable") }, fn() { save_flag(sf::t("web-pages.stations.mcpToggleWhat"), "enabled", !is_enabled) }),), Some(sf::menu_item_of(if is_shared { sf::t("web-pages.stations.mcpUnshare") } else { sf::t("web-pages.stations.mcpShared") }, fn() { save_flag(sf::t("web-pages.stations.mcpShareWhat"), "shared", !is_shared) }),), if is_enabled {
-              Some(sf::menu_item_of(sf::t("web-pages.stations.mcpReload"), fn() {
+              Some(sf::menu_item_of(sf::t("web-pages.stations.mcpReload"), disabled=signals::untracked(reloading), fn() {
                 settings::act(core, sf::t("web-pages.stations.mcpReloadWhat"), "mcpServers.reload", settings::obj([("station", settings::str(address)), ("name", settings::str(n))]), done=sf::t("web-pages.stations.mcpReloaded"))
               }),)
             } else {
@@ -603,6 +605,7 @@ fn mcp_row_node(b : view::View, core : settings::Core, x : () -> codec::Json, no
           head.box(fn(e) {
             sf::style_node(e, fn() { cn_end_state() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
             e.shrink(.Is(0.0), loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
+            doing_mark_node(e, reloading, fn() { settings::failed_of(core, ["mcpServers.reload"], [("station", address), ("name", name())]) })
             sf::state_dot_node(e, fn() { if station_up() { mcp_dot_state(sv()) } else { "off" } }, size=cn_dot_side, loc="src/sfpages/station_mcp_node.pion@stillfail")
             sf::words_node(e, fn() { if station_up() { mcp_status_text(sv()) } else { sf::t("web-pages.stations.mcpStatusOffline") } }, fn() { if station_up() && settings::text(sv(), "status") == "failed" { cn_state_error } else { cn_meta_tabular } }, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
             if editable {

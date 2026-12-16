@@ -46,7 +46,7 @@ fn station_moving_node(b : view::View, core : settings::Core, here : () -> setti
                 if done {
                   sf::button_node(c, fn() { sf::t("web-pages.stations.retire.remove") }, fn() {
                     station_remove_ask(core, signals::untracked(here), signals::untracked(s))
-                  }, tone=.Primary, loc="src/sfpages/station_retire_node.pion@stillfail")
+                  }, tone=.Primary, busy=fn() { settings::is_doing(core, ["workspace.removeStation"], [("station", settings::text(s(), "id"))]) || station_serverless_deleting(core, here(), settings::text(s(), "id")) }, loc="src/sfpages/station_retire_node.pion@stillfail")
                   |> ignore
                   return
                 }
