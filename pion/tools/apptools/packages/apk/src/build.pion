@@ -19,19 +19,32 @@ pub fn default_cache_dirs(home : String) -> (String, String) {
   (join(home, ".cache/stillfail-apk"), join(home, ".cache/mbui-apk"))
 }
 
+/// Where the cache is (`dir`), and the directory of before to move there first (`move_from`): $APK_CACHE where it is
+/// said; else the default, the one of before moved to it where that alone is there (both there: the new one kept, the
+/// old one left as it is).
+pub fn cache_dir_plan(said : Option[String], home : String, now_there : Bool, before_there : Bool) -> (String, Option[String]) {
+  match said {
+    Some(d) => (d, None)
+    None => {
+      let (now, before) = default_cache_dirs(home)
+      (now, if !now_there && before_there { Some(before) } else { None })
+    }
+  }
+}
+
 /// Where everything fetched or made once is kept: $APK_CACHE (default ~/.cache/stillfail-apk, the one before moved
 /// there where it alone is there).
 pub fn cache_dir(w : World) -> String {
-  let d = match env_set(w, "APK_CACHE") {
-    Some(d) => d
-    None => {
-      let (now, before) = default_cache_dirs(home(w))
-      if !exists(w, now) && exists(w, before) {
-        // (a rename on one file system: another build moving it at once leaves one of them done, the other's mv failed)
-        let _ = try_sh(w, "mv " + q(before) + " " + q(now))
-      }
-      now
+  let said = env_set(w, "APK_CACHE")
+  let (now, before) = default_cache_dirs(home(w))
+  let look = said is None
+  let (d, move_from) = cache_dir_plan(said, home(w), look && exists(w, now), look && exists(w, before))
+  match move_from {
+    // (a rename on one file system: another build moving it at once leaves one of them done, the other's mv failed)
+    Some(from) => {
+      let _ = try_sh(w, "mv " + q(from) + " " + q(d))
     }
+    None => ()
   }
   makedirs(w, d)
   d

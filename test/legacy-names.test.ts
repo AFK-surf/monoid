@@ -98,6 +98,18 @@ test("the repository's list refuses new uses (the fourth review's probes)", () =
   assert.equal(leftIn(real, ".github/actions/setup-mac/upkeep.sh", `    -name '${N}-core-smoke.*' -o \\`), false);
 });
 
+test("the repository's list refuses new uses (the fifth review's probes), in the files it keeps the name in", () => {
+  assert.equal(leftIn(real, "scripts/crash-symbols.ts", `const lib = "lib${N}X"`), true);
+  assert.equal(leftIn(real, "scripts/release-put.sh", `put stillfail-${N}X.zip`), true);
+  assert.equal(leftIn(real, "station/assets/skills/stillfail-viz.md", `- \`${N}_state_get_unlisted()\``), true);
+  assert.equal(leftIn(real, "test/changelog-entries.test.ts", `partsOf(["apps/${N}/new"])`), true);
+  // what each keeps stays kept
+  assert.equal(leftIn(real, "scripts/crash-symbols.ts", `/#\\d+\\s+pc\\s+([0-9a-fA-F]+)\\s.*(?:lib${N}|libinvar_android)\\.so/`), false);
+  assert.equal(leftIn(real, "scripts/release-put.sh", `win/stillfail-${N}-1-x64-win.exe`), false);
+  assert.equal(leftIn(real, "station/assets/skills/stillfail-viz.md", `\`${N}_state_get_i32\``), false);
+  assert.equal(leftIn(real, "test/changelog-entries.test.ts", `partsOf(["apps/${N}/ios/Info.plist"])`), false);
+});
+
 test("a rule naming several files keeps something in each, or the file it keeps nothing in is said", () => {
   const r = parseRules([`line a.ts,b.ts,c/*.ts "${N}"    # kept`].join("\n"));
   assert.equal(leftIn(r, "a.ts", `x = "${N}"`), false);
