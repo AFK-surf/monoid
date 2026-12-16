@@ -271,6 +271,10 @@ fn kept_marks_rows(payload : base_codec::Json) -> Option[Array[(String, String, 
   Some(rows)
 }
 
+fn StationEvents::hold_shared_rows(self : StationEvents) -> Bool {
+  self.marks_pending || self.shared_refetch || (self.shared_viewer.is_none() && self.is_running())
+}
+
 fn StationEvents::clear_shared_reconciliation(self : StationEvents) -> Unit {
   self.cancel_marks_retry()
   self.shared_epoch += 1L
@@ -1262,6 +1266,7 @@ fn StationEvents::apply_retold_shared_rows(
   viewer : SharedViewer,
   changed : Array[String],
 ) -> sql::SqlResult[Unit] {
+  let before = changed.length()
   // (the rows they will be written over, read once for all of them)
   let rows : Array[base_codec::Json] = []
   for id in self.shared_events.keys() {
@@ -1304,5 +1309,6 @@ fn StationEvents::apply_retold_shared_rows(
       None => ()
     }
   }
+  if changed.length() > before { return self.drop_shared_tag_in_burst(b) }
   sql::SqlResult::Ok(())
 }

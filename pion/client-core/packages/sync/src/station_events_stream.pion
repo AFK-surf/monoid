@@ -378,7 +378,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   let changed_peek_sessions : Array[String] = []
   let changed_peek_threads : Array[Int] = []
   let mut pending_last_event_id : Option[String] = None
-  let hold_shared = self.marks_pending || self.shared_refetch || (self.shared_viewer.is_none() && self.is_running())
+  let hold_shared = self.hold_shared_rows()
   // (where the device is, as it was before this burst: put back where its writes are rolled back)
   self.heard_sync_soon_losses()
   self.mirror_sync_soon_losses()
