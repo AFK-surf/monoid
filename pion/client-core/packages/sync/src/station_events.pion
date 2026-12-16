@@ -1168,7 +1168,7 @@ fn StationEvents::sync_authoritative_job_live(
   open : Bool,
   payload_opt : Option[base_codec::Json],
 ) -> Unit {
-  if !self.authoritative_jobs_loaded || jid.length() == 0 {
+  if jid.length() == 0 {
     return
   }
   if open {

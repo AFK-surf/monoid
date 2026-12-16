@@ -520,21 +520,26 @@ fn ClientCore::jobs_for_station(
   let out : Array[base_codec::Json] = []
   for i in 0..<open_list.length() {
     let j = open_list[i]
-    let fields : Array[(String, base_codec::Json)] = [
-      ("id", base_codec::json_str(j.id)),
-      ("station", base_codec::json_str(station)),
-      ("state", base_codec::json_str(if j.open { "running" } else { "exited" })),
-      ("startedAt", base_codec::json_int64(0.to_int64())),
-    ]
-    match j.session {
-      Some(s) => if s.length() > 0 { fields.push(("session", base_codec::json_str(s))) }
-      None => ()
+    match ev.cached_job_json(j.id) {
+      Some(cached) => out.push(cached)
+      None => {
+        let fields : Array[(String, base_codec::Json)] = [
+          ("id", base_codec::json_str(j.id)),
+          ("station", base_codec::json_str(station)),
+          ("state", base_codec::json_str(if j.open { "running" } else { "exited" })),
+          ("startedAt", base_codec::json_int64(0.to_int64())),
+        ]
+        match j.session {
+          Some(s) => if s.length() > 0 { fields.push(("session", base_codec::json_str(s))) }
+          None => ()
+        }
+        match j.chat {
+          Some(c) => fields.push(("chat", base_codec::json_str(c)))
+          None => ()
+        }
+        out.push(base_codec::json_obj(fields))
+      }
     }
-    match j.chat {
-      Some(c) => fields.push(("chat", base_codec::json_str(c)))
-      None => ()
-    }
-    out.push(base_codec::json_obj(fields))
   }
   (out, false)
 }

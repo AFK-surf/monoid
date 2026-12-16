@@ -24,6 +24,7 @@ pub struct SyncScheduler {
   mut jobs_overflow_retries : Int
   mut jobs_inflight_epoch : Int64
   mut jobs_inflight_cred_epoch : Int64
+  mut jobs_inflight_reset_gen : Int64
   jobs_waiters : Array[(Option[Int], (effect::Exit[Int]) -> Unit)]
   jobs_next_waiters : Array[(Option[Int], (effect::Exit[Int]) -> Unit)]
   mut focused_thread : Option[Int]
@@ -69,6 +70,7 @@ pub fn SyncScheduler::new(
     jobs_overflow_retries: 0,
     jobs_inflight_epoch: 0L,
     jobs_inflight_cred_epoch: 0L,
+    jobs_inflight_reset_gen: 0L,
     jobs_waiters: [],
     jobs_next_waiters: [],
     focused_thread: None,
