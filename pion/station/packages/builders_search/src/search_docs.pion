@@ -25,7 +25,7 @@ import "sql_db"
 
 struct ThreadMsgState {
   id : base_codec::Json
-  row : Map[String, base_codec::Json]
+  row : ThreadRow
   sessions : Array[ThreadMember]
   ws : Option[String]
   archived : Bool
@@ -49,7 +49,7 @@ struct SessionJobsState {
   key : base_codec::Json
   end : base_codec::Json
   thread : Option[base_codec::Json]
-  mut current : Map[String, base_codec::Json]
+  mut current : JobSessionRow
   mut after : base_codec::Json
   mut last_rows_len : Int
 }
@@ -520,7 +520,7 @@ fn ReadingStepper::message_doc(self : ReadingStepper, db : sql_db::Db, st : Thre
     ("author", author),
   ]
   // As the chat's own refs do: a Slack DM's hit shows "私信"/"DM" in the viewer's language.
-  match row_field(st.row, "channel") {
+  match st.row.channel {
     base_codec::Json::Str(c) => if c != "" { message_refs.push(("channel", base_codec::json_str(c))) }
     base_codec::Json::Num(n, _) => if n != 0.0 && n == n { message_refs.push(("channel", sql_db::double_to_json(n))) }
     _ => ()
@@ -658,7 +658,7 @@ fn ReadingStepper::finish_thread(self : ReadingStepper, st : ThreadMsgState) -> 
   if st.wants_chat {
     let at = match st.last_at {
       Some(a) => Some(a)
-      None => json_num_of(row_field(st.row, "created_at"))
+      None => st.row.created_at
     }
     self.pages.add(
       Doc::{
@@ -980,9 +980,9 @@ pub fn ReadingStepper::step(
       }
       ReadingPhase::JobsScopedInSession(keys, idx, st) => {
         // Resumed after P4: re-check session visibility (`docs.mbt:666-668`)
-        let latest = match db_one(db, "SELECT * FROM sessions WHERE key = ?", [st.key]) {
+        let latest = match read_job_session(db, st.key) {
           Ok(Some(s)) => {
-            if !sees(json_text_of(row_field(s, "ws")), None, self.asker) {
+            if !sees(s.ws, None, self.asker) {
               return ReadStepResult::Failed("the session changed while searching; search again")
             }
             s
@@ -1070,9 +1070,9 @@ pub fn ReadingStepper::step(
         let next_after = Some(row)
         let k = row_field(row, "session_key")
         let mut started_sess : Option[SessionJobsState] = None
-        match db_one(db, "SELECT * FROM sessions WHERE key = ?", [k]) {
+        match read_job_session(db, k) {
           Ok(Some(session)) => {
-            if sees(json_text_of(row_field(session, "ws")), None, self.asker) {
+            if sees(session.ws, None, self.asker) {
               match init_session_jobs(db, k, session) {
                 Ok(st_opt) => started_sess = st_opt
                 Err(e) => return ReadStepResult::Failed(e)
@@ -1107,9 +1107,9 @@ pub fn ReadingStepper::step(
       }
       ReadingPhase::JobsUnscopedInSession(end_row, next_after, st) => {
         // Resumed after P4: re-check session visibility
-        let latest = match db_one(db, "SELECT * FROM sessions WHERE key = ?", [st.key]) {
+        let latest = match read_job_session(db, st.key) {
           Ok(Some(s)) => {
-            if !sees(json_text_of(row_field(s, "ws")), None, self.asker) {
+            if !sees(s.ws, None, self.asker) {
               return ReadStepResult::Failed("the session changed while searching; search again")
             }
             s

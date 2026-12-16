@@ -317,7 +317,7 @@ test "parity(search-workspace-scope): prepared search_scope_threads visits only 
     let visited : Map[Int, Bool] = Map::new()
     db.set_query_observer(
       Some(fn(sql : String, params : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
-        if sql == "SELECT * FROM threads WHERE id = ?" || sql.starts_with("SELECT * FROM threads WHERE id IN (") {
+        if sql == "SELECT * FROM threads WHERE id = ?" || sql.starts_with("SELECT id, surface, channel, title, auto_title, created_at, home, hidden_at FROM threads WHERE id IN (") {
           for p in params {
             match p { Num(n, _) => visited.set(n.to_int(), true); _ => () }
           }

@@ -136,42 +136,43 @@ fn is_blank_js(s : String) -> Bool {
   true
 }
 
-fn needs_first_text(row : Map[String, base_codec::Json]) -> Bool {
-  let non_blank = fn(k : String) -> Bool {
-    match row.get(k) {
-      Some(base_codec::Json::Str(s)) => jscase::trim_white(s) != ""
-      _ => false
-    }
+struct ThreadRow {
+  id : base_codec::Json
+  surface : base_codec::Json
+  channel : base_codec::Json
+  title : Option[String]
+  auto_title : Option[String]
+  created_at : Option[Double]
+  home : base_codec::Json
+  hidden_at_is_null : Bool
+}
+
+fn trimmed_title(value : Option[String]) -> String {
+  match value {
+    Some(s) => jscase::trim_white(s)
+    None => ""
   }
-  if non_blank("title") || non_blank("auto_title") {
-    return false
-  }
-  match row.get("surface") {
-    Some(base_codec::Json::Str("chat")) | Some(base_codec::Json::Str("ember")) | Some(base_codec::Json::Str("stillfail")) => false
+}
+
+fn uses_first_text(row : ThreadRow) -> Bool {
+  match row.surface {
+    base_codec::Json::Str("chat") | base_codec::Json::Str("ember") | base_codec::Json::Str("stillfail") => false
     _ => true
   }
 }
 
-fn title_of(row : Map[String, base_codec::Json], first_text : Option[String]) -> String {
-  let given = fn(k : String) -> String {
-    match row.get(k) {
-      Some(base_codec::Json::Str(s)) => jscase::trim_white(s)
-      _ => ""
-    }
-  }
-  let t = given("title")
+fn needs_first_text(row : ThreadRow) -> Bool {
+  uses_first_text(row) && trimmed_title(row.title) == "" && trimmed_title(row.auto_title) == ""
+}
+
+fn title_of(row : ThreadRow, first_text : Option[String]) -> String {
+  let t = trimmed_title(row.title)
   if t != "" {
     return t
   }
-  let at = given("auto_title")
-  if at != "" {
+  let at = trimmed_title(row.auto_title)
+  if at != "" || !uses_first_text(row) {
     return at
-  }
-  match row.get("surface") {
-    Some(base_codec::Json::Str("chat")) | Some(base_codec::Json::Str("ember")) | Some(base_codec::Json::Str("stillfail")) => {
-      return ""
-    }
-    _ => ()
   }
   let first = js_json::without_mentions(match first_text {
     Some(s) => s
@@ -286,7 +287,7 @@ fn js_string(v : base_codec::Json) -> String {
 fn job_doc(
   r : Map[String, base_codec::Json],
   key : base_codec::Json,
-  session : Map[String, base_codec::Json],
+  session : JobSessionRow,
   thread : Option[base_codec::Json],
 ) -> Doc {
   let port = row_field(r, "port")
@@ -304,7 +305,7 @@ fn job_doc(
       None => filtered.push("")
     }
   }
-  let chat_key = match json_text_of(row_field(session, "conv")) {
+  let chat_key = match json_text_of(session.conv) {
     Some(c) => if c != "" { base_codec::json_str(c) } else { key }
     None => key
   }
@@ -324,7 +325,7 @@ fn job_doc(
   Doc::{
     key: "j:" + js_string(row_field(r, "id")),
     kind: "job",
-    ws: json_text_of(row_field(session, "ws")),
+    ws: session.ws,
     doc_scope: None,
     title: js_string(row_field(r, "name")),
     body: host_shim::join_strings(filtered, "\n"),
@@ -687,10 +688,41 @@ fn is_swallowed_thread_err(msg : String) -> Bool {
   !msg.contains("no such index") && (msg.contains("no such") || msg.contains("archive") || msg.contains("ENOENT"))
 }
 
+struct JobSessionRow {
+  ws : Option[String]
+  conv : base_codec::Json
+}
+
+fn session_columns_present(db : sql_db::Db) -> Result[(Bool, Bool), String] {
+  let ws = match db.has_column("sessions", "ws") {
+    Ok(b) => b
+    Err(e) => return Err(e.message)
+  }
+  let conv = match db.has_column("sessions", "conv") {
+    Ok(b) => b
+    Err(e) => return Err(e.message)
+  }
+  Ok((ws, conv))
+}
+
+fn read_job_session(db : sql_db::Db, key : base_codec::Json) -> Result[Option[JobSessionRow], String] {
+  let (ws, conv) = session_columns_present(db)?
+  let mut row : Option[JobSessionRow] = None
+  match db.each_row(job_session_sql(ws, conv), [key], fn(c : sql_db::RowCursor) -> Unit {
+    match row {
+      None => row = Some(JobSessionRow::{ ws: c.opt_str(0), conv: c.json(1) })
+      Some(_) => ()
+    }
+  }) {
+    Ok(_) => Ok(row)
+    Err(e) => Err(e.message)
+  }
+}
+
 fn init_session_jobs(
   db : sql_db::Db,
   key : base_codec::Json,
-  session : Map[String, base_codec::Json],
+  session : JobSessionRow,
 ) -> Result[Option[SessionJobsState], String] {
   let end = match db_one(
     db,
@@ -841,7 +873,7 @@ fn compare_join(a : base_codec::Json, aid : Int64, b : base_codec::Json, bid : I
 struct ThreadSeen {
   id : base_codec::Json
   key : String
-  row : Map[String, base_codec::Json]
+  row : ThreadRow
   sessions : Array[ThreadMember]
   ws : Option[String]
   archived : Bool
@@ -880,33 +912,39 @@ fn ReadingStepper::read_thread_window(
     }
   }
   let (marks, params) = in_list(wids)
-  let rows : Map[String, Map[String, base_codec::Json]] = Map::new()
-  match db.all(threads_in_sql(marks), params) {
-    Ok(rs) => {
-      for i in 0..<rs.length() {
-        let k = thread_key(row_field(rs[i], "id"))
-        if !rows.contains(k) {
-          rows.set(k, rs[i])
-        }
+  let rows : Map[String, ThreadRow] = Map::new()
+  let read_rows = fn() -> Result[Unit, sql_db::SqlError] {
+    let auto_title = db.has_column("threads", "auto_title")?
+    let hidden_at = db.has_column("threads", "hidden_at")?
+    let home = db.has_column("threads", "home")?
+    db.each_row(threads_in_sql(marks, auto_title, hidden_at, home), params, fn(c : sql_db::RowCursor) -> Unit {
+      let row = ThreadRow::{
+        id: c.json(0),
+        surface: c.json(1),
+        channel: c.json(2),
+        title: c.opt_str(3),
+        auto_title: c.opt_str(4),
+        created_at: json_num_of(c.json(5)),
+        home: c.json(6),
+        // The old JSON reader also maps infinite REAL values to null.
+        hidden_at_is_null: c.is_null(7) || json_is_null(c.json(7)),
       }
-    }
+      let k = thread_key(row.id)
+      if !rows.contains(k) { rows.set(k, row) }
+    })
+  }
+  match read_rows() {
+    Ok(_) => ()
     Err(e) => {
       window_broken(win, wkeys, e.message)?
       return Ok(win)
     }
   }
   let members : Map[String, Array[ThreadMember]] = Map::new()
-  let has_ws = match db.has_column("sessions", "ws") {
-    Ok(b) => b
+  let (has_ws, has_conv) = match session_columns_present(db) {
+    Ok(fields) => fields
     Err(e) => {
-      window_broken(win, wkeys, e.message)?
-      return Ok(win)
-    }
-  }
-  let has_conv = match db.has_column("sessions", "conv") {
-    Ok(b) => b
-    Err(e) => {
-      window_broken(win, wkeys, e.message)?
+      window_broken(win, wkeys, e)?
       return Ok(win)
     }
   }
@@ -950,7 +988,7 @@ fn ReadingStepper::read_thread_window(
         compare_join(a.joined_at, a.rowid, b.joined_at, b.rowid)
       })
     }
-    let home_key = row_field(row, "home")
+    let home_key = row.home
     let mut home : Option[ThreadMember] = None
     for j in 0..<sessions.length() {
       if json_val_eq(sessions[j].key, home_key) {
@@ -976,7 +1014,7 @@ fn ReadingStepper::read_thread_window(
         break
       }
     }
-    let archived = !json_is_null(row_field(row, "hidden_at")) || all_sess_archived
+    let archived = !row.hidden_at_is_null || all_sess_archived
     if self.archived && !archived {
       continue
     }
@@ -1052,11 +1090,11 @@ fn ReadingStepper::read_thread_window(
         other => other
       }
     }
-    let chat = match json_text_of(row_field(t.row, "home")) {
+    let chat = match json_text_of(t.row.home) {
       Some(h) => if h != "" { base_codec::json_str(h) } else { first_chat() }
       None => first_chat()
     }
-    let surface = if json_val_eq(row_field(t.row, "surface"), base_codec::json_str("chat")) {
+    let surface = if json_val_eq(t.row.surface, base_codec::json_str("chat")) {
       "stillfail"
     } else {
       "slack"
@@ -1067,7 +1105,7 @@ fn ReadingStepper::read_thread_window(
       ("surface", base_codec::json_str(surface)),
       ("archived", base_codec::json_bool(t.archived)),
     ]
-    match row_field(t.row, "channel") {
+    match t.row.channel {
       base_codec::Json::Str(c) => if c != "" { refs.push(("channel", base_codec::json_str(c))) }
       base_codec::Json::Num(n, _) => if n != 0.0 && n == n { refs.push(("channel", sql_db::double_to_json(n))) }
       _ => ()
@@ -1192,16 +1230,15 @@ fn ReadingStepper::read_jobs_window(
     return Ok(out)
   }
   let (smarks, sparams) = in_list(with_jobs)
-  let rows : Map[String, Map[String, base_codec::Json]] = Map::new()
-  match db.all("SELECT * FROM sessions WHERE key IN (" + smarks + ")", sparams) {
-    Ok(rs) => {
-      for i in 0..<rs.length() {
-        match row_field(rs[i], "key") {
-          base_codec::Json::Str(k) => if !rows.contains(k) { rows.set(k, rs[i]) }
-          _ => ()
-        }
-      }
+  let rows : Map[String, JobSessionRow] = Map::new()
+  let (ws, conv) = session_columns_present(db)?
+  match db.each_row(jobs_window_sessions_sql(smarks, ws, conv), sparams, fn(c : sql_db::RowCursor) -> Unit {
+    let k = match c.opt_str(0) { Some(k) => k; None => return }
+    if !rows.contains(k) {
+      rows.set(k, JobSessionRow::{ ws: c.opt_str(1), conv: c.json(2) })
     }
+  }) {
+    Ok(_) => ()
     Err(e) => return Err(e.message)
   }
   let seen : Array[base_codec::Json] = []
@@ -1209,7 +1246,7 @@ fn ReadingStepper::read_jobs_window(
     match with_jobs[i] {
       base_codec::Json::Str(k) => {
         match rows.get(k) {
-          Some(s) => if sees(json_text_of(row_field(s, "ws")), None, self.asker) { seen.push(with_jobs[i]) }
+          Some(s) => if sees(s.ws, None, self.asker) { seen.push(with_jobs[i]) }
           None => ()
         }
       }
