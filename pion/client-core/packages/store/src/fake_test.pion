@@ -536,7 +536,7 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
       }
       i = i + 1
     }
-  } else if stmt == "SELECT 1 FROM sqlite_master WHERE name = ?" || stmt == "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'session'" {
+  } else if stmt == "SELECT 1 FROM sqlite_master WHERE name = ?" || stmt == "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'session' AND name GLOB 'session_detail_sync_*'" {
     // No legacy FTS5 said_index or pre-existing session triggers in fresh fake DB.
     ()
   } else if stmt == sql_window_end() {
