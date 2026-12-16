@@ -17019,6 +17019,50 @@ fn vault_dismiss_lit() -> ui::Style {
 // origin: vault_ask_node.mbt:1045:1:39:39
 let vault_pass_hero : ui::TextStyle = ui::text_style(size=.Title, leading=.L6, color=.Fg, weight=.Semibold, w=.Full)
 
+///|
+/// A credential's reason under its hero: the card's body, in the words' ink (its kicker and the notes after it quiet).
+let vault_hero_reason : ui::TextStyle = ui::text_style(size=.Caption, leading=.L4_75, color=.Fg, w=.Full)
+
+///|
+/// Over a credential's reason: the room that sets it apart from the kicker and name over it (with ask_what's gap, 8).
+let vault_hero_body_room : (Double, Double, Double, Double) = (0.0, 6.0, 0.0, 0.0)
+
+///|
+/// Over the note after a credential's reason (how it is given, its about): the room that sets it apart (with
+/// ask_what's gap, 6), less than the head's.
+let vault_hero_note_room : (Double, Double, Double, Double) = (0.0, 4.0, 0.0, 0.0)
+
+///|
+/// In Comma's look, a field's words as far in its frame as the card's words are past its foot (16 for the head's
+/// padding, less the tray's 8): the placeholder on the words' rail.
+let vault_comma_field_in : Double = 8.0
+
+///|
+/// In Comma's look, how far apart a card's field and its answer are, along their line and from one line to the next:
+/// as far as the tray is in from the card's foot (sf::corner_inset), so the field, the answer and the card's foot keep
+/// one measure and read as one group.
+let vault_comma_zone_gap : Double = 8.0
+
+///|
+/// In Comma's look, over a card's field and its answer: the room that, with the head's 12 under the words, sets them
+/// as far under the words as the words are in from the card's side (16), more than the field and its answer are apart.
+let vault_comma_zone_room : (Double, Double, Double, Double) = (0.0, 4.0, 0.0, 0.0)
+
+///|
+/// In Comma's look, the least a field takes beside its answer (a token's or a password's: room for what is pasted to
+/// read in); with less on the line, the answer goes under it.
+let vault_comma_field_least : Double = 240.0
+
+///|
+/// In Comma's look, a least width no line has (with `within`, the line's whole): a part of the zone on a line alone.
+let vault_comma_zone_whole : Double = 1.0e6
+
+///|
+/// In Comma's look, how much more of a line's room left a card's field takes than its answer (which takes 1): beside
+/// the answer, all of it but a thousandth; either on a line of its own, all of it (the answer's where to keep it at its
+/// start, its buttons at its end).
+let vault_comma_field_grow : Double = 1000.0
+
 // origin: vault_ask_node.mbt:1050:1:42:42
 fn vault_describe_section() -> ui::Style {
   css_kept("w=Full gap=S0_5")
