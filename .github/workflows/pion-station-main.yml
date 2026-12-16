@@ -1218,22 +1218,34 @@ jobs:
             if [ "$NEED_RESCUE" = "true" ]; then
               rescue_bin="$(node scripts/native.ts path rescue linux-x64)/stillfail-rescue"
             fi
-            if ! env ${unit_env[@]+"${unit_env[@]}"} \
+            # The workflow can run against a PR head older than the progress hook.
+            progress=pion/station-host/tests/e2e/ci-progress
+            monitor=() preload=./station/test/setup-env.mjs
+            if [ -f "$progress.py" ]; then
+              monitor=(python3 "$progress.py" "$((JOB_END - 5))")
+              preload="./$progress.mjs"
+            fi
+            "${monitor[@]}" env ${unit_env[@]+"${unit_env[@]}"} \
               STILLFAIL_MB_STATION_BIN="$host_bin" \
               STILLFAIL_PION_READER="$reader_bin" \
               STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
               STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
               STILLFAIL_RESCUE_BIN="$rescue_bin" \
-              node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=3 \
-              "${suite_args[@]}" > "$RUNNER_TEMP/e2e.tap" 2>&1; then
-              cat "$RUNNER_TEMP/e2e.tap"
-              rc=1
+              bash scripts/with-timeout.sh "@$((JOB_END - 5))" \
+              node --import "$preload" --test --test-reporter=tap --test-concurrency=3 \
+              "${suite_args[@]}" > "$RUNNER_TEMP/e2e.tap" || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              cat "$RUNNER_TEMP/e2e.tap" || true
             fi
           fi
           at "suites ended"
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           if [ "${MODE:-}" != blackbox ]; then
-            verify_suite "e2e:$SHARD" "$RUNNER_TEMP/e2e.tap"
+            verify_suite "e2e:$SHARD" "$RUNNER_TEMP/e2e.tap" || {
+              rc=$?
+              cat "$RUNNER_TEMP/e2e.tap" || true
+              exit "$rc"
+            }
           fi
       - name: Keep the shard's black-box evidence for people to read (the gate above decided)
         if: always() && !cancelled() && matrix.mode == 'blackbox'

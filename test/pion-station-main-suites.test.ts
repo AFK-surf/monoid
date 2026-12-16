@@ -178,3 +178,82 @@ test("old heads use existing files and require a nonempty, consistent run", t =>
   check("token:claude-token", "PASS old\nFAIL old\n", false);
   check("token:claude-token", "", false);
 });
+
+// Exercise the workflow command, including its real EXIT trap, in a checkout with one suite.
+function runShard(t: TestContext, mode: "pass" | "hang" | "fail" | "wrong-count") {
+  const dir = scratch(t);
+  const file = "fixture.test.mjs";
+  const progress = "pion/station-host/tests/e2e/ci-progress";
+  for (const path of [progress + ".mjs", progress + ".py", "station/test",
+    "scripts/with-timeout.sh", "pion/client-core/test/ci-node-tmp.sh"]) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    symlinkSync(resolve(path), join(dir, path));
+  }
+  // The helper reads its manifest relative to import.meta.url.
+  writeFileSync(join(dir, helper), readFileSync(helper));
+  const manifest = join(dir, dirname(helper), "ci-tap-suites.json");
+  writeFileSync(manifest, JSON.stringify({ "e2e:fixture": { files: [file], pass: mode === "wrong-count" ? 2 : 1 } }));
+  writeFileSync(join(dir, "scripts/native.ts"), 'console.log(".")');
+  writeFileSync(join(dir, file), `import test from "node:test";
+    test("fixture case", () => ${mode === "hang" ? "new Promise(() => setInterval(() => {}, 60000))" : "true"});`);
+  // Suppress even the TAP header in the hang case. Use an unusual exit code to catch 'if !' / rc=1.
+  writeFileSync(join(dir, "node"), `#!/bin/bash
+if [[ "$1" == --import ]]; then
+  case "$FIXTURE" in
+    hang) exec "$REAL_NODE" "$@" >/dev/null ;;
+    fail) echo 'not ok 1 - fixture failure'; exit 37 ;;
+  esac
+fi
+exec "$REAL_NODE" "$@"
+`, { mode: 0o755 });
+  const trap = e2e.match(/^ +trap .*ci-node-tmp\.sh --leave .* EXIT$/m)![0];
+  const body = e2e.slice(e2e.indexOf('            rescue_bin=""'), e2e.indexOf('      - name: Keep the shard'));
+  assert.match(body, /bash scripts\/with-timeout\.sh "@\$\(\(JOB_END - 5\)\)"/);
+  assert.match(body, /--test-reporter=tap --test-concurrency=3/);
+  const result = runShell(dir, dir, `
+    unset NODE_TEST_CONTEXT
+    export PATH="$RUNNER_TEMP:$PATH" REAL_NODE="$1" FIXTURE="$2"
+    SHARD=fixture NEED_RESCUE=false MODE=fixture host_bin='' reader_bin='' rc=0
+    unit_env=() unit_tmp="$RUNNER_TEMP/unit"
+    mkdir "$unit_tmp"
+    ${trap}
+    at() { :; }
+    load_suite e2e:fixture
+    JOB_END=$(( $(date +%s) + 5 + ${mode === "hang" ? 5 : 30} ))
+    if false; then :; else
+    ${body}`, process.execPath, mode);
+  assert.equal(existsSync(join(dir, "unit")), false, result.stderr);
+  return { ...result, tap: readFileSync(join(dir, "e2e.tap"), "utf8") };
+}
+
+const linux = { skip: process.platform !== "linux" };
+test("station e2e reports file times separately and still checks the TAP counts", linux, t => {
+  const good = runShard(t, "pass");
+  assert.equal(good.status, 0, good.stderr);
+  assert.match(good.stderr, /e2e fixture\.test\.mjs \d+ ms/);
+  assert.doesNotMatch(good.tap, /e2e fixture/);
+  assert.match(good.tap, /# pass 1/);
+  const wrong = runShard(t, "wrong-count");
+  assert.equal(wrong.status, 1);
+  assert.match(wrong.stderr, /expected 2 passed/);
+  assert.match(wrong.stdout, /# pass 1/);
+});
+
+test("station e2e keeps a failed command's status and prints its TAP", linux, t => {
+  const failed = runShard(t, "fail");
+  assert.equal(failed.status, 37, failed.stderr);
+  assert.match(failed.stdout, /not ok 1 - fixture failure/);
+});
+
+test("station e2e names a hung case and stops it even with empty TAP", linux, t => {
+  const hung = runShard(t, "hang");
+  assert.equal(hung.status, 124, hung.stderr);
+  assert.equal(hung.tap, "");
+  assert.match(hung.stderr, /test "fixture case" running/);
+  assert.match(hung.stderr, /resources:/);
+  assert.match(hung.stderr, /e2e PID PPID COMM/);
+  assert.doesNotMatch(hung.stderr, /--test-concurrency|STILLFAIL_TEST_HUNG=/);
+  const pid = Number(hung.stderr.match(/unfinished fixture\.test\.mjs pid=(\d+)/)?.[1]);
+  assert.ok(pid > 1, hung.stderr);
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+});
