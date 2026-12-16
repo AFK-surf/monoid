@@ -153,13 +153,21 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
         }
         t.chats = true
         t.all_dirty = true
-        self.overlay_chat(t, self.local_outbox.take_overlay_thread(ev), at, target, kind)
+        let hint = self.local_outbox.take_overlay_thread(ev)
+        self.overlay_chat(t, hint, at, target, kind)
         // (a message that did not go, an archive taken back: the 待处理 of its workspace, `marks.ts` `failedOutboxes`,
         // `beingArchived`)
         t.marks = true
         // (its row whole says it did not go, its menu then offered: `views.ts` `#wholeRow`'s `#unsentRow`)
         if kind == "chat.send" || kind == "session.new" {
           s.now.push(("chatRow", fn(topic : protocol::Topic) -> Bool { topic_text(topic, "station") == at }))
+        }
+        // (an answer that did not go puts back what its chat asks: its watch says so, of its thread where it is known)
+        if kind == "chat.send" {
+          s.now.push(("chatWatch", fn(topic : protocol::Topic) -> Bool {
+            // (a watch asked of the station a chat moved from reads it where it is: `row_may_read_thread`'s target)
+            match hint { Some(th) => self.row_may_read_thread(topic, at, th); None => self.chat_topic_at(topic, at) }
+          }))
         }
       }
       true

@@ -508,15 +508,20 @@ fn ClientCore::search_ctx_has_draft(self : ClientCore, ctx : SearchWholeCtx, sta
 
 /// What the rows of `shown` (station, archived, id, unread as the hit says it, its record parsed) will read, read together:
 /// their drafts by key (one statement), their stations' `changing` overlays (one, none where each is kept as having
-/// none) and the unread marks the hits do not say (one).
+/// none), the unread marks the hits do not say (one) and whether what they ask was answered (one: `views::answered_ahead`).
 fn ClientCore::search_ctx_prepare(self : ClientCore, ctx : SearchWholeCtx, shown : Array[(String, Int, String, Option[Int], base_codec::Json)]) -> Unit {
   let stations : Array[String] = []
   let drafts : Array[(String, String)] = []
   let keys : Array[(String, Int, String)] = []
   let asked : Map[String, Bool] = Map::new()
+  let cards : Array[(String, Int, Int)] = []
   for h in shown {
     // (as `search_chat_output` shows them: an archived or pending hit's row is the station's, none of this read)
     if h.1 != 0 || present::cj_true(h.4, "pending") { continue }
+    match (proto_int(h.4, "thread"), views::answerable_seq(h.4)) {
+      (Some(th), Some(seq)) => cards.push((h.0, th, seq))
+      _ => ()
+    }
     if !stations.contains(h.0) { stations.push(h.0) }
     // (its draft as its row asks it: of its session, else its id)
     drafts.push((h.0, present::cj_text(h.4, "session").unwrap_or(h.2)))
@@ -542,6 +547,7 @@ fn ClientCore::search_ctx_prepare(self : ClientCore, ctx : SearchWholeCtx, shown
       sql::SqlResult::Err(_) => ()
     }
   }
+  views::answered_ahead(self.db, self.workspace_marks, cards)
   if keys.length() == 0 { return }
   match store::get_chat_unreads(self.db, keys) {
     sql::SqlResult::Ok(found) => {
@@ -576,6 +582,8 @@ fn ClientCore::search_listed_whole(
     if b.address == station { brief = Some(b) }
   }
   let b = match brief { Some(b) => b; None => return None }
+  // (what it asks as the station settles it, answered from anywhere, for its row and its whole alike: `answered_here.pion`)
+  let raw = views::row_answered_by(raw, station, self.answered_fn())
   let part = self.search_ctx_part(ctx, station)
   let marks = self.search_ctx_marks(ctx, station, part)
   // (what the viewer read of it is kept beside its record: read where the hit did not say it)
