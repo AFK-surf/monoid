@@ -379,16 +379,16 @@ pub fn chat_end_state(view : base_codec::Json, row : base_codec::Json, lang : St
 
   let agents : Array[base_codec::Json] = []
   let shown_agents = hw_arr(view, "agents")
+  let mut any_working = false
   for row_agent in hw_arr(row, "agents") {
-    let mut current = row_agent
+    let key = hw_s(row_agent, "key")
     for a in shown_agents {
       let session = hw_at(a, "session")
-      if hw_s(session, "key") != hw_s(row_agent, "key") { continue }
-      let status = views::shown_status(session)
-      if status == "queued" || (status == "running" && !views::session_waiting(session)) { current = session }
+      if hw_s(session, "key") != key { continue }
+      if views::shown_agent_at_work(a) { any_working = true }
       break
     }
-    agents.push(agent_stated(current, lang))
+    agents.push(agent_stated(row_agent, lang))
   }
   if sent_at > 0L {
     let mut heard = false
@@ -404,6 +404,16 @@ pub fn chat_end_state(view : base_codec::Json, row : base_codec::Json, lang : St
 
   if op_let_go(row) {
     for a in agents {
+      if any_working {
+        let key = hw_s(a, "key")
+        let mut working = false
+        for sa in shown_agents {
+          if hw_s(hw_at(sa, "session"), "key") != key { continue }
+          working = views::shown_agent_at_work(sa)
+          break
+        }
+        if working { continue }
+      }
       if views::shown_status(a) == "block" {
         match op_turn_said(a, "need") {
           Some(text) => return op_with(
@@ -416,6 +426,7 @@ pub fn chat_end_state(view : base_codec::Json, row : base_codec::Json, lang : St
       }
     }
   }
+  if any_working { return view }
   let seen = op_with(op_with(row, "agents", base_codec::json_arr(agents)), "unread", base_codec::json_bool(false))
   let thread = hw_at(hw_at(view, "thread"), "id")
   let line = op_row_state_line(seen, lang, keep_card=false, hide_failure=fn(a) {
