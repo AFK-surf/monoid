@@ -31,7 +31,18 @@ function targetStation(t: TestContext) {
     await killGroups(store.listJobs(null).map((job) => job.pgid));
     store.close();
   });
-  return { dir, store, jobs, remote };
+  // A sweep returns before its dedup work finishes. A second sweep skips dedup while the first is active.
+  async function sweep(now: number, phase: string) {
+    await remote.sweep(now);
+    const deadline = performance.now() + 60_000;
+    await until(phase, () => {
+      if (!jobs.program.busy()) return true;
+      t.signal.throwIfAborted();
+      assert.ok(performance.now() < deadline, `target still busy after ${phase}`);
+      return false;
+    });
+  }
+  return { dir, store, jobs, remote, sweep };
 }
 
 /// A listing with what was left out in one order (the TypeScript's came as its pool finished them).
@@ -634,14 +645,13 @@ describe("the program's directory sync, as the TypeScript's", { concurrency: tru
     };
 
     // Pass 1: sweep triggers idle dedup, sync.begin preempts during running_owners -> zero fs.dedup execution.
-    await b.remote.sweep(now);
-    await until("dedup running_owners preemption fired", () => preemptFired);
-    await new Promise((r) => setTimeout(r, 250));
+    await b.sweep(now, "preemption during running_owners");
+    assert.equal(preemptFired, true, "sync.begin must preempt dedup during running_owners");
     assert.deepEqual(dedupLogs, [], `preempted idle dedup must not invoke fs.dedup, got logs: ${dedupLogs.join(", ")}`);
 
     // Pass 2: unpreempted sweep on the same quiet mirrors genuinely runs fs.dedup (proves Pass 1 is non-vacuous).
-    await b.remote.sweep(now + 1000);
-    await until("unpreempted sweep executes idle dedup", () => dedupLogs.length >= 1);
+    await b.sweep(now + 1000, "unpreempted sweep");
+    assert.ok(dedupLogs.length >= 1, "unpreempted sweep must run idle dedup");
   });
 
   test("sweep abandons stale idle dedup candidates when valid sync.begin arrives during post-collection cleanup", async (t) => {
@@ -703,13 +713,12 @@ describe("the program's directory sync, as the TypeScript's", { concurrency: tru
       return await origAsked(f, args);
     };
 
-    await b.remote.sweep(now);
+    await b.sweep(now, "preemption during post-collection cleanup");
     assert.equal(removeTaskIntercepted, true, "post-collection tombstone cleanup barrier must run");
     assert.ok(validSyncId.length > 0, `expected valid sync.begin id during barrier, got ${JSON.stringify(validSyncId)}`);
     assert.equal(validSyncDir, "m1", `expected sync.begin to target collected mirror m1, got ${JSON.stringify(validSyncDir)}`);
     // Because `sweep` captured `dedup_preempt_gen` BEFORE collecting candidates and checks equality
     // before spawning `run_idle_dedup`, `run_idle_dedup` is NEVER even spawned -> 0 diskLow, 0 fs.dedup.
-    await new Promise((r) => setTimeout(r, 150));
     assert.equal(diskLowCalls, 0, `stale sweep snapshot must not spawn run_idle_dedup (diskLowCalls=${diskLowCalls})`);
     assert.deepEqual(dedupLogs, [], `stale sweep snapshot must invoke zero fs.dedup, got: ${dedupLogs.join(", ")}`);
   });
