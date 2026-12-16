@@ -591,7 +591,8 @@ fn ClientCore::with_local_search_messages(
   let shown : Array[(String, Int, String, Option[Int], base_codec::Json)] = []
   for hit in hits {
     if shown.length() >= limit { break }
-    if by_station.get(hit.station).is_some() { shown.push((hit.station, 0, hit.chat_id, hit.unread, search_decode(hit.chat_json))) }
+    // (of its thread, as its row is made: what it asks read with the rest, `search_ctx_prepare`)
+    if by_station.get(hit.station).is_some() { shown.push((hit.station, 0, hit.chat_id, hit.unread, views::with_search_thread(search_decode(hit.chat_json), hit.thread))) }
   }
   self.search_ctx_prepare(ctx, shown)
   let mut at = 0
@@ -602,7 +603,7 @@ fn ClientCore::with_local_search_messages(
     let brief = match by_station.get(hit.station) { Some(b) => b; None => continue }
     let doc = shown[at].4
     at += 1
-    let chat = match self.search_listed_whole(ctx, briefs, hit.station, 0, hit.chat_id, views::with_search_thread(doc, hit.thread), hit.pinned_at, hit.last_active, hit.unread) {
+    let chat = match self.search_listed_whole(ctx, briefs, hit.station, 0, hit.chat_id, doc, hit.pinned_at, hit.last_active, hit.unread) {
       Some(whole) => present::as_shaped("ChatItem", present::present_times(whole, clock), tolerant=true)
       None => views::search_message_chat(
         brief, briefs.length() > 1, hit.chat_id, hit.thread, doc, hit.last_active,

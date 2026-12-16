@@ -169,7 +169,9 @@ pub fn project_chat_row_of_record(
   if json_is_archived(raw) {
     return sql::SqlResult::Ok((base_codec::Json::Null, raw))
   }
-  // (what it asks as the station settles it, answered from anywhere: `answered_here.pion`)
+  // (what it asks as the station settles it, answered from anywhere: `answered_here.pion`; the record as kept handed
+  // back as it is, so what reads its agents (`chatWatch`'s streams) never takes the answer's queued agent for at work)
+  let kept = raw
   let raw = row_answered_by(raw, cur_st, answered)
   // Load and apply local `changing` overlays (rename / pin / archive) just like `project_chats` (`changing`: those of
   // `cur_st` as read already, `collect_changing_overlays`).
@@ -200,7 +202,7 @@ pub fn project_chat_row_of_record(
     None => ()
   }
   match overlay.archive_override {
-    Some(true) => return sql::SqlResult::Ok((base_codec::Json::Null, raw))
+    Some(true) => return sql::SqlResult::Ok((base_codec::Json::Null, kept))
     _ => ()
   }
 
@@ -241,11 +243,11 @@ pub fn project_chat_row_of_record(
     fails_gone~,
   )
   if eff_archived {
-    return sql::SqlResult::Ok((base_codec::Json::Null, raw))
+    return sql::SqlResult::Ok((base_codec::Json::Null, kept))
   }
   let row_j = row_record_taken(row_j, raw)
   if !menu {
-    return sql::SqlResult::Ok((row_j, raw))
+    return sql::SqlResult::Ok((row_j, kept))
   }
   // Enrich with whole-row menu flags strictly aligned with `views.ts:3637,3731-3743` (`#rowMenu`):
   // - `mayShare`: viewer has at least one other workspace AND (starter || owner || admin)
@@ -381,7 +383,7 @@ pub fn project_chat_row_of_record(
     Some(w) => extra.push(("watch", w))
     None => ()
   }
-  sql::SqlResult::Ok((base_codec::json_obj(extra), raw))
+  sql::SqlResult::Ok((base_codec::json_obj(extra), kept))
 }
 
 /// Project one chat's hover-preview row (`chatPeek` topic), including archived SQLite records so Pion client-core

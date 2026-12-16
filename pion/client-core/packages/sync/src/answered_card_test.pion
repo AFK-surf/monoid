@@ -6,6 +6,7 @@
 import "base_codec"
 import "effect"
 import "present"
+import "shell"
 import "protocol"
 import "sql"
 import "sqlite_shell"
@@ -352,5 +353,215 @@ test "answered card: a row kept asking is taken as kept, and read again only onc
   let answered = ac_listed(again, 3)
   ch_must(answered == "busy/absent" && again.rows_memo.json_reads == 1, "made again once answered: " + answered + " reads=" + again.rows_memo.json_reads.to_string())
   again.stop()
+  sh.dispose()
+}
+
+/// What its watch says of it (`chatWatch`: its mark, its line), and the sessions it follows.
+fn ac_watch(core : ClientCore, id : Int) -> String {
+  ac_settle(core)
+  // (its station's chats read once, as a watch waits for)
+  match core.db.run("INSERT OR IGNORE INTO list (station, list) VALUES (?, 'chats')", params=[base_codec::json_str(ch_st("st1"))]) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let w = ch_topic(core, id, "{\"topic\":\"chatWatch\",\"station\":\"" + ch_st("st1") + "\",\"session\":\"k1\"}")
+  "tone=" + ch_s(w, "tone") + " text=" + ch_s(w, "stateText") + " follows=" + core.transcripts.watch_sources.keys().length().to_string()
+}
+
+/// A search's hit of it as its chat is shown (`search_listed_whole`): its mark, its line and what its whole waits on.
+fn ac_found(core : ClientCore) -> String {
+  ac_settle(core)
+  let briefs = core.confirmed_station_briefs(CH_WS)
+  let doc = match core.db.all("SELECT json FROM chat WHERE station = ? AND id = 'k1'", params=[base_codec::json_str(ch_st("st1"))]) {
+    sql::SqlResult::Ok(rows) if rows.length() == 1 => match base_codec::json_parse(sql::col_text(rows[0], 0)) {
+      base_codec::JsonParseResult::Ok(j) => j
+      _ => panic("its record")
+    }
+    _ => panic("its record")
+  }
+  match core.search_listed_whole(core.search_whole_ctx(), briefs, ch_st("st1"), 0, "k1", doc, None, 1000L, None) {
+    Some(item) => "tone=" + ch_s(item, "tone") + " lead=" + ch_s(item, "stateLead") + " ask=" + ch_s(item, "askSeq")
+    None => "absent"
+  }
+}
+
+test "answered card: a chat's watch and a search's hit settle it too; its watch follows no agent for the answer" {
+  for answered in [false, true] {
+    let rt = effect::Runtime::new()
+    let remote = ChStation::new()
+    let (db, sh) = oe_db(rt)
+    let core = ac_core(rt, remote, db)
+    let said = if answered { [ac_card_said(10), oe_said(11, "lin@example.com", "Yes")] } else { [ac_card_said(10)] }
+    ac_thread(core, "chat", said.length() + 9, said)
+    ac_put(core, ac_row(10))
+    let watch = ac_watch(core, 1)
+    let found = ac_found(core)
+    if answered {
+      ch_must(watch.starts_with("tone=busy ") && !watch.contains("Merge it?") && watch.ends_with(" follows=0"), "watched, answered, nothing followed: " + watch)
+      ch_must(found == "tone=busy lead=absent ask=absent", "found, answered: " + found)
+    } else {
+      ch_must(watch.starts_with("tone=wait ") && watch.ends_with(" follows=0"), "watched, asking: " + watch)
+      ch_must(found == "tone=wait lead=need ask=10", "found, asking: " + found)
+    }
+    core.stop()
+    sh.dispose()
+  }
+}
+
+test "answered card: a chat's watch and a search's hit keep a card asked after the answer, and a system card" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, remote, db)
+  ac_thread(core, "chat", 12, [ac_card_said(10), oe_said(11, "lin@example.com", "Yes"), ac_card_said(12)])
+  ac_put(core, ac_row(12))
+  let watch = ac_watch(core, 1)
+  let found = ac_found(core)
+  ch_must(watch.starts_with("tone=wait ") && found == "tone=wait lead=need ask=12", "a new card waits: " + watch + " / " + found)
+  ac_put(core, ac_row(10, login=true))
+  let login = ac_watch(core, 2)
+  let found_login = ac_found(core)
+  ch_must(login.starts_with("tone=wait ") && found_login.starts_with("tone=wait "), "a login card waits: " + login + " / " + found_login)
+  core.stop()
+  sh.dispose()
+}
+
+/// A database the core reads on real SQLite, each statement it is asked kept in `asked`.
+fn ac_counted_db(rt : effect::Runtime, asked : Array[String]) -> (sql::Sql, sqlite_shell::SqliteShell) {
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let counted = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      match base_codec::json_get(args, "sql") {
+        Some(base_codec::Json::Str(stmt)) => asked.push(stmt)
+        _ => ()
+      }
+      sh.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  match store::open_account_db(counted, "answered-search") {
+    sql::SqlResult::Ok(h) => (h.db, sh)
+    sql::SqlResult::Err(_) => panic("answered-search open")
+  }
+}
+
+/// Chat `k<th>` of thread `th`, a still.fail chat's, its row asking a card at 10, held with `answer` after it where some.
+fn ac_chat_of(core : ClientCore, th : Int, answer : Bool) -> base_codec::Json {
+  let st = ch_st("st1")
+  let n = th.to_string()
+  match core.db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, surface, json) VALUES (?, ?, 1, 11, 'chat', ?)",
+    params=[base_codec::json_str(st), base_codec::json_int(th), base_codec::json_str("{\"id\":" + n + ",\"last\":11}")]) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let items : Array[(Int, String)] = [(10, ac_card_said(10))]
+  if answer { items.push((11, oe_said(11, "alice@example.com", "Yes"))) }
+  match store::log_put(core.db, "entry", st, th, items) {
+    sql::SqlResult::Err(e) => panic(e.to_string())
+    _ => ()
+  }
+  let row = ac_row(10).replace("\"id\":\"k1\",\"session\":\"k1\",\"thread\":7", "\"id\":\"k" + n + "\",\"session\":\"k" + n + "\",\"thread\":" + n).replace("\"thread\":7,\"ts\"", "\"thread\":" + n + ",\"ts\"")
+  ac_put(core, row)
+  match base_codec::json_parse(row) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("its row")
+  }
+}
+
+test "answered card: a search's hits read what their cards ask together, however many ask" {
+  for many in [1, 3] {
+    let rt = effect::Runtime::new()
+    let asked : Array[String] = []
+    let (db, sh) = ac_counted_db(rt, asked)
+    let core = ac_core(rt, ChStation::new(), db)
+    let docs : Array[(Int, base_codec::Json)] = []
+    for i in 0..<many { docs.push((20 + i, ac_chat_of(core, 20 + i, i % 2 == 0))) }
+    ac_settle(core)
+    let briefs = core.confirmed_station_briefs(CH_WS)
+    let ctx = core.search_whole_ctx()
+    let shown : Array[(String, Int, String, Option[Int], base_codec::Json)] = []
+    for d in docs { shown.push((ch_st("st1"), 0, "k" + d.0.to_string(), None, d.1)) }
+    asked.clear()
+    core.search_ctx_prepare(ctx, shown)
+    let tones : Array[String] = []
+    for d in docs {
+      match core.search_listed_whole(ctx, briefs, ch_st("st1"), 0, "k" + d.0.to_string(), d.1, None, 1000L, None) {
+        Some(item) => tones.push(ch_s(item, "tone"))
+        None => tones.push("absent")
+      }
+    }
+    let mut reads = 0
+    for s in asked { if s.contains("'$.authorKind') = 'person'") { reads += 1 } }
+    let want = if many == 1 { "busy" } else { "busy,wait,busy" }
+    ch_must(tones.join(",") == want, "answered and waiting apart: " + tones.join(","))
+    ch_must(reads == 1, many.to_string() + " hits read what they ask in one statement: " + reads.to_string())
+    core.stop()
+    sh.dispose()
+  }
+}
+
+/// What its core said to subscription `id` since it was last asked (`Value`'s mark, or a delta's ops), as the app hears
+/// its turns told (`cw_told`).
+fn ac_said_to(core : ClientCore, id : Int) -> String {
+  cw_told(core)
+  let out : Array[String] = []
+  for ev in core.drain_pending_wire_events() {
+    match base_codec::json_parse(ev.0) {
+      base_codec::JsonParseResult::Ok(j) if ch_s(j, "id") == id.to_string() => out.push(base_codec::json_stringify(j))
+      _ => ()
+    }
+  }
+  out.join("\n")
+}
+
+test "answered card: a chat's watch shows its card back as the answer is refused, told to the same subscription" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, remote, db)
+  ac_thread(core, "chat", 10, [ac_card_said(10)])
+  ac_put(core, ac_row(10))
+  ac_answer(core, 1, 10)
+  // (the answer on its way, its station not answered yet: the watch subscribed shows it at work)
+  let watching = ac_watch(core, 70)
+  ch_must(watching.starts_with("tone=busy ") && watching.ends_with(" follows=0"), "on its way: " + watching)
+  let _ = core.drain_pending_wire_events()
+  remote.answer("POST", "/threads/7/messages", 403, "{\"message\":\"Refused\"}")
+  let _ = rt.run_ready()
+  let told = ac_said_to(core, 70)
+  ch_must(told.contains("\"wait\""), "refused, the same watch told its card waits again: " + told)
+  ch_must(core.transcripts.watch_sources.keys().length() == 0, "nothing followed")
+  core.stop()
+  sh.dispose()
+}
+
+test "answered card: a refused answer reads again the watch of its chat wherever that watch was asked, and no other" {
+  let rt = effect::Runtime::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, ChStation::new(), db)
+  let a = ch_st("st1")
+  let b = ch_st("st2")
+  let watch = fn(st : String, session : String) -> protocol::Topic {
+    protocol::Topic::{ name: "chatWatch", params: [("station", base_codec::json_str(st)), ("session", base_codec::json_str(session))] }
+  }
+  // a watch asked of the station its chat moved from, its read now of the chat at the other (as its read notes it)
+  let moved = watch(a, "k1")
+  core.note_row_target(moved, b, base_codec::json_obj([("thread", base_codec::json_int(7))]))
+  // another chat's watch at that station, of another thread
+  let other = watch(b, "k2")
+  core.note_row_target(other, b, base_codec::json_obj([("thread", base_codec::json_int(8))]))
+  let ev = CoreEvent::OverlayRolledBack(b, "ck-1", "chat.send", "refused", "")
+  core.local_outbox.tell_target(ev, Some(7))
+  let s = StationTally::new()
+  let t = ChatTally::new()
+  ch_must(core.tally_station_event(s, t, ev), "a station's event")
+  let mut read = ""
+  for told in s.now {
+    if told.0 == "chatWatch" { read = (if (told.1)(moved) { "moved" } else { "-" }) + "," + (if (told.1)(other) { "other" } else { "-" }) }
+  }
+  ch_must(read == "moved,-", "its own chat's watch alone, asked of where it moved from: " + read)
+  core.stop()
   sh.dispose()
 }
