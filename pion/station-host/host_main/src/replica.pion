@@ -370,7 +370,7 @@ fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int,
   exporter.enabled.store(1)
   let pid = exporter.pid
   let cmds = exporter.cmds
-  let argv = [reader,"--builder","replica-export","--db",data + "/stillfail.db","--replica",data + "/replica","--data-dir",data,"--origin",string_field(state,"station"),"--sep","/","--compact-heads"]
+  let argv = [reader,"--builder","replica-export","--db",data + "/stillfail.db","--replica",data + "/replica","--data-dir",data,"--origin",string_field(state,"station"),"--sep","/","--compact-heads","--compact-disk-heads"]
   let mut result : Result[Unit,String] = Ok(())
   let mut stop_res : Result[Unit,String] = Ok(())
   scope(w, fn(s : Scope) -> Unit {
