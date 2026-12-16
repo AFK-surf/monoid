@@ -386,3 +386,25 @@ test "shared table generations publish only pending writes and invalidate both o
     expect(outflow_chats_write_gen() == chats + dc && mesh_announcements_write_gen() == mesh + dm, sql)
   }
 }
+
+test "member event joins publish once per commit and only for their tables" {
+  let writer = Db::mock_for_test(2L)
+  for item in [
+    ("UPDATE sessions SET ws=NULL", 1, 1), ("DELETE FROM thread_sessions", 1, 0),
+    ("INSERT INTO jobs VALUES(1)", 0, 1), ("UPDATE entries SET x=1", 0, 0),
+    ("DELETE FROM turns", 0, 0), ("INSERT INTO ws_records VALUES(1)", 0, 0),
+    ("DELETE FROM reads", 0, 0), ("DELETE FROM usage", 0, 0),
+    ("ROLLBACK", 1, 1), ("CREATE TABLE x(y)", 1, 1),
+    ("WITH c AS (SELECT 1) DELETE FROM jobs", 1, 1), ("DELETE FROM entries; DELETE FROM jobs", 1, 1),
+  ] {
+    let (sql, dt, dj) = item
+    let threads = thread_ws_write_gen()
+    let jobs = job_ws_write_gen()
+    writer.note_table_write(sql, sql == "ROLLBACK")
+    writer.note_table_write(sql, sql == "ROLLBACK")
+    expect(thread_ws_write_gen() == threads && job_ws_write_gen() == jobs, "before commit " + sql)
+    writer.publish_shared_writes()
+    writer.publish_shared_writes()
+    expect(thread_ws_write_gen() == threads + dt && job_ws_write_gen() == jobs + dj, sql)
+  }
+}

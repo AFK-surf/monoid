@@ -14,9 +14,20 @@ let SHARED_MESH_ANNOUNCEMENTS_GEN : AtomicInt = AtomicInt::new(0)
 
 pub fn mesh_announcements_write_gen() -> Int { SHARED_MESH_ANNOUNCEMENTS_GEN.load() }
 
+// Member event targets depend on sessions and one join table. The station owns these writes.
+// No trigger on another table changes these joins.
+let SHARED_THREAD_WS_GEN : AtomicInt = AtomicInt::new(0)
+let SHARED_JOB_WS_GEN : AtomicInt = AtomicInt::new(0)
+
+pub fn thread_ws_write_gen() -> Int { SHARED_THREAD_WS_GEN.load() }
+
+pub fn job_ws_write_gen() -> Int { SHARED_JOB_WS_GEN.load() }
+
 fn bump_all_shared_writes() -> Unit {
   let _ = SHARED_OUTFLOW_CHATS_GEN.fetch_add(1)
   let _ = SHARED_MESH_ANNOUNCEMENTS_GEN.fetch_add(1)
+  let _ = SHARED_THREAD_WS_GEN.fetch_add(1)
+  let _ = SHARED_JOB_WS_GEN.fetch_add(1)
 }
 
 // Exclude a table only if neither it nor its triggers can change an outflowChats answer.
@@ -72,7 +83,7 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
 }
 
 fn Db::flush_shared_writes(self : Db) -> Unit {
-  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write {
+  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write {
     if self.raw.autocommit() { self.publish_shared_writes() }
   }
 }
@@ -86,6 +97,21 @@ fn Db::publish_shared_writes(self : Db) -> Unit {
     self.pending_mesh_announcements_write = false
     let _ = SHARED_MESH_ANNOUNCEMENTS_GEN.fetch_add(1)
   }
+  if self.pending_thread_ws_write {
+    self.pending_thread_ws_write = false
+    let _ = SHARED_THREAD_WS_GEN.fetch_add(1)
+  }
+  if self.pending_job_ws_write {
+    self.pending_job_ws_write = false
+    let _ = SHARED_JOB_WS_GEN.fetch_add(1)
+  }
+}
+
+fn Db::note_all_shared_writes(self : Db) -> Unit {
+  self.pending_outflow_chats_write = true
+  self.pending_mesh_announcements_write = true
+  self.pending_thread_ws_write = true
+  self.pending_job_ws_write = true
 }
 
 /// The write generation of `table` (as a single-table write names it, in lower case) on this connection.
@@ -99,8 +125,7 @@ pub fn Db::table_generation(self : Db, table : String) -> Int64 {
 fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
   if reads_only {
     if is_tx_word(sql) && !is_tx_control_sql(sql) {
-      self.pending_outflow_chats_write = true
-      self.pending_mesh_announcements_write = true
+      self.note_all_shared_writes()
       self.any_table_gen = self.any_table_gen + 1L
     }
     return
@@ -111,13 +136,14 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
   match sql_write_target_table(sql) {
     Some(tbl) => {
       self.table_gens.set(tbl, self.table_gens.get(tbl).unwrap_or(0L) + 1L)
+      if tbl == "sessions" || tbl == "thread_sessions" { self.pending_thread_ws_write = true }
+      if tbl == "sessions" || tbl == "jobs" { self.pending_job_ws_write = true }
       if tbl == "mesh_announcements" { self.pending_mesh_announcements_write = true }
       if !is_non_outflow_chats_table(tbl) { self.pending_outflow_chats_write = true }
     }
     None => {
       self.any_table_gen = self.any_table_gen + 1L
-      self.pending_outflow_chats_write = true
-      self.pending_mesh_announcements_write = true
+      self.note_all_shared_writes()
     }
   }
 }
