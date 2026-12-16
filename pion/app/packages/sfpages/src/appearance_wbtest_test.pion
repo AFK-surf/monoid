@@ -455,3 +455,67 @@ test "外观's 字体 row is a link named with the faces chosen, and 缩放's a 
     }
   }
 }
+
+///|
+/// 外观's 应用图标 at each width, where the host offers monoid's icons: the row naming the one shown and what the system
+/// changes, opening the icons' page; one pressed asked of the host and turning till it answers, the others still
+/// meanwhile; the answer shown (its name, 恢复默认), a refusal said and the icon left as it was; back to the default.
+/// Where the host offers none, no row and no search entry.
+test "外观's 应用图标: hidden where the host offers none; picked, waited on, refused and put back where it does" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    // (none offered: still.fail's builds, Linux, a host from before)
+    let t = setting_tester(.Appearance, w, platform=platform)
+    sfbase::app_icon_read()
+    t.draw()
+    if !(t.find("应用图标") is None) { panic("应用图标 shown with no icons offered: " + at) }
+    if sfbase::app_icon_offered() { panic("offered with nothing said: " + at) }
+    // (offered: the Mac's way)
+    let said = signals::ref_new(sfbase::app_icon_fixture_said(""))
+    let t = setting_tester(.Appearance, w, platform=platform, host=fn(h) { h.set_app_said("appIcon.state", said.v) })
+    sfbase::app_icon_read()
+    t.run_for(ui::move_most_ms)
+    if !(t.find("应用图标") is Some(_)) { panic("no 应用图标 row: " + at + " offered " + sfbase::app_icon_offered().to_string() + " state " + (sfbase::app_icon_state() is Some(_)).to_string() + " " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+    if !(t.find("应用打开时显示在程序坞和应用切换器中；退出后程序坞恢复默认图标，下次打开时再换上。") is Some(_)) { panic("no dock note: " + at) }
+    (match tap_words(t, "应用图标") { Ok(x) => x, Err(e) => panic(e.to_string() + " " + at) })
+    t.run_for(ui::move_most_ms)
+    if !(sfbase::app.nav.top() == sfbase::Page::Setting(.AppIcons)) { panic("应用图标 opened no page: " + at) }
+    for name in ["默认", "昼夜", "雪峰", "孔版画", "青苔", "朱漆", "冰海", "深海等高线", "接力", "积木", "水墨"] {
+      if !(t.find(name) is Some(_)) { panic("no \{name} on the page: " + at + " " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+    }
+    // (the default shown: nothing to put back)
+    if collections::arr_filter(t.words(), fn(w) { w.0 == "恢复默认" }).length() != 0 { panic("恢复默认 with the default shown: " + at) }
+    (match tap_words(t, "朱漆") { Ok(x) => x, Err(e) => panic(e.to_string() + " " + at) })
+    t.draw()
+    if !(t.app_told("appIcon.set") == ["05"]) { panic("朱漆 not asked: " + at) }
+    if !(sfbase::app_icon_asked() == Some("05")) { panic("朱漆 not shown asked: " + at) }
+    // (another pressed while it is made: nothing asked)
+    (match tap_words(t, "雪峰") { Ok(x) => x, Err(e) => panic(e.to_string() + " " + at) })
+    t.draw()
+    if !(t.app_told("appIcon.set").length() == 1) { panic("asked twice at once: " + at) }
+    // (the host answers: 朱漆 shown, 恢复默认 under the icons)
+    said.v = sfbase::app_icon_fixture_said("05")
+    t.set_app_said("appIcon.state", said.v)
+    t.post("app_icon", "{\"current\":\"05\"}")
+    t.run_for(ui::move_most_ms)
+    if !(sfbase::app_icon_asked() is None) { panic("still asked after the answer: " + at) }
+    match sfbase::app_icon_state() {
+      Some(s) => if s.current != "05" { panic("current not 05: " + at) }
+      None => panic("state gone: " + at)
+    }
+    if collections::arr_filter(t.words(), fn(w) { w.0 == "恢复默认" }).length() != 1 { panic("no 恢复默认 with 朱漆 shown: " + at) }
+    // (refused: said so, the icon as it was)
+    (match tap_words(t, "冰海") { Ok(x) => x, Err(e) => panic(e.to_string() + " " + at) })
+    t.draw()
+    if !(t.app_told("appIcon.set") == ["05", "06"]) { panic("冰海 not asked: " + at) }
+    t.post("app_icon", "{\"current\":\"05\",\"error\":\"denied\"}")
+    t.run_for(ui::move_most_ms)
+    if !(sfbase::toast_words() == "未能更换图标，仍是原来的图标。请再试一次。") { panic("refusal not said: " + sfbase::toast_words() + " " + at) }
+    if !(sfbase::app_icon_asked() is None) { panic("still asked after a refusal: " + at) }
+    // (恢复默认: the default asked)
+    t.click(.Button, label="恢复默认")
+    t.draw()
+    if !(t.app_told("appIcon.set") == ["05", "06", ""]) { panic("恢复默认 asked nothing: " + at) }
+  }
+}

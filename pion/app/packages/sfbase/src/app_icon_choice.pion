@@ -1,0 +1,190 @@
+import "codec"
+import "hostapi"
+import "settings"
+import "sf"
+import "signals"
+import "ui"
+
+// The app's icon as this device shows it (外观 › 应用图标): monoid's ten a person may pick, or the app's own. What
+// the icon is, is the host's alone, kept where its system keeps it (an iPhone's alternate icon, an Android launcher's
+// enabled alias, the Mac's and Windows' own defaults, a browser's storage), never in the core's prefs: the system
+// already says it, and the Mac sets it before its first window, before any prefs are read. Asked by name in UTF-8:
+//
+// - `hostapi::app_said("appIcon.state")`: `{icons: ["01", …], current: "05" | "", way, face}`, "" where the host has
+//   none to offer (still.fail's builds, Linux, a host from before): then the setting is not shown at all. `way` says
+//   what the system changes (`dock`, `home`, `launcher`, `window`, `tab`: its note's words), `face` which default the
+//   app has (`stable`, `beta`: youdid.wtf's tape);
+// - `hostapi::app_tell("appIcon.set", id)` ("" the default): the host changes it as its system does, and posts on the
+//   `app_icon` channel what it is then (`{current}`), with `error` where the system refused, the icon left as it was.
+//
+// While one is asked the page shows it being made (`app_icon_asked`); the host's answer, whatever it is, ends it.
+
+///|
+/// What the host offers: the icons, the one shown ("" the default), what the system changes, the default's face.
+pub struct AppIconState {
+  pub icons : Array[String]
+  pub current : String
+  pub way : String
+  pub face : String
+}
+
+///|
+/// The icons' ids in the picker's order (the host offers some or all of them).
+pub fn app_icon_ids() -> Array[String] {
+  ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10"]
+}
+
+///|
+/// What the host says now, read again (`app_icon_read`); None where it offers nothing.
+pub fn app_icon_state() -> Option[AppIconState] {
+  app_icon_of(app_icon_said_now.get())
+}
+
+///|
+/// Whether the host offers icons, asked of it now (the settings' search; a page that shows them reads
+/// `app_icon_state`).
+pub fn app_icon_offered() -> Bool {
+  app_icon_of(signals::untracked(fn() { hostapi::app_said("appIcon.state") })) is Some(_)
+}
+
+///|
+/// What `said` (the host's `appIcon.state`) offers; None where it names no icon this app knows.
+pub fn app_icon_of(said : String) -> Option[AppIconState] {
+  let v = match codec::parse_json(said) {
+    Ok(v) => Some(v)
+    Err(_) => return None
+  }
+  let known = app_icon_ids()
+  let icons : Array[String] = []
+  for j in settings::items(v, "icons") {
+    if j is codec::Json::String(id) && known.contains(id) && !icons.contains(id) {
+      icons.push(id)
+    }
+  }
+  guard !icons.is_empty() else { return None }
+  let current = settings::text(v, "current")
+  Some(AppIconState::{
+    icons,
+    current: if icons.contains(current) { current } else { "" },
+    way: settings::text(v, "way"),
+    face: if settings::text(v, "face") == "beta" { "beta" } else { "stable" },
+  })
+}
+
+///|
+/// The host asked again what it offers (as a page showing it comes, and as it answers a change).
+pub fn app_icon_read() -> Unit {
+  app_icon_said_now.set(hostapi::app_said("appIcon.state"))
+}
+
+///|
+/// The icon asked for and not yet answered (None: none asked).
+pub fn app_icon_asked() -> Option[String] {
+  app_icon_asking.get()
+}
+
+///|
+/// `id` asked of the host ("" the default): shown as asked till it answers; nothing where it is the one shown or
+/// another is still being made.
+pub fn app_icon_choose(id : String) -> Unit {
+  guard app_icon_asking.untracked() is None else { return }
+  match signals::untracked(fn() { app_icon_state() }) {
+    Some(s) if s.current != id && (id == "" || s.icons.contains(id)) => {
+      app_icon_asking.set(Some(id))
+      hostapi::app_tell("appIcon.set", id)
+    }
+    _ => ()
+  }
+}
+
+///|
+/// What the host posted on `app_icon`: what the icon is now (read again from the host), and, where its system
+/// refused, the words saying so; the icon asked is no longer being made.
+pub fn app_icon_heard(json : String, _bytes : Option[Bytes]) -> Unit {
+  let v = match codec::parse_json(json) {
+    Ok(v) => Some(v)
+    Err(_) => None
+  }
+  app_icon_asking.set(None)
+  app_icon_read()
+  if settings::text(v, "error") != "" {
+    toast_later(sf::t("web-pages.appearance.appIcon.failed"))
+  }
+}
+
+///|
+/// An icon's name ("" the default's).
+pub fn app_icon_name(id : String) -> String {
+  sf::t(
+    match id {
+      "01" => "web-pages.appearance.appIcon.name.01"
+      "02" => "web-pages.appearance.appIcon.name.02"
+      "03" => "web-pages.appearance.appIcon.name.03"
+      "04" => "web-pages.appearance.appIcon.name.04"
+      "05" => "web-pages.appearance.appIcon.name.05"
+      "06" => "web-pages.appearance.appIcon.name.06"
+      "07" => "web-pages.appearance.appIcon.name.07"
+      "08" => "web-pages.appearance.appIcon.name.08"
+      "09" => "web-pages.appearance.appIcon.name.09"
+      "10" => "web-pages.appearance.appIcon.name.10"
+      _ => "web-pages.appearance.appIcon.default"
+    },
+  )
+}
+
+///|
+/// What the system changes, as the setting's note says it ("" a way this app does not know).
+pub fn app_icon_way_note(way : String) -> String {
+  match way {
+    "dock" => sf::t("web-pages.appearance.appIcon.way.dock")
+    "home" => sf::t("web-pages.appearance.appIcon.way.home")
+    "launcher" => sf::t("web-pages.appearance.appIcon.way.launcher")
+    "window" => sf::t("web-pages.appearance.appIcon.way.window")
+    "tab" => sf::t("web-pages.appearance.appIcon.way.tab")
+    _ => ""
+  }
+}
+
+///|
+/// The picture of an icon's thumbnail ("" the default's, `face` its face): what the build registered
+/// (`register_app_icon_thumbs`), "" none.
+pub fn app_icon_thumb_src(id : String, face : String) -> String {
+  (app_icon_thumbs.v)(if id == "" { "00-" + face } else { id })
+}
+
+///|
+/// Where the thumbnails are: a native app's handed over as bytes (`sfapp_assets_native`: each `mem:` key's), the web's
+/// files beside its page.
+pub fn register_app_icon_thumbs(src : (String) -> String) -> Unit {
+  app_icon_thumbs.v = src
+}
+
+///|
+/// The thumbnails as bytes (an id and its JPEG each), handed to the images as `mem:app-icon/<id>` the first time one is
+/// shown (a build that never shows them decodes none), those their sources.
+pub fn register_app_icon_thumb_bytes(thumbs : () -> Array[(String, Bytes)]) -> Unit {
+  let ids : Array[String] = []
+  let given = signals::ref_new(false)
+  register_app_icon_thumbs(fn(id) {
+    if !given.v {
+      given.v = true
+      for t in thumbs() {
+        if t.1.length() > 0 {
+          ui::add_image("mem:app-icon/" + t.0, t.1)
+          ids.push(t.0)
+        }
+      }
+    }
+    if ids.contains(id) { "mem:app-icon/" + id } else { "" }
+  })
+}
+
+///|
+/// A test's (and `film.sh`'s) state of the host's, as `Tester::set_app_said` gives it.
+pub fn app_icon_fixture_said(current : String, way~ : String = "dock", face~ : String = "stable") -> String {
+  let icons : Array[codec::Json] = []
+  for id in app_icon_ids() {
+    icons.push(codec::Json::String(id))
+  }
+  settings::obj([("icons", codec::Json::Array(icons)), ("current", settings::str(current)), ("way", settings::str(way)), ("face", settings::str(face))]).stringify()
+}

@@ -502,6 +502,8 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     })
     .Setting(.Fonts) =>
     made("fonts", fn(a, core, _here, _stint, frame, width) { sfpages::fonts_node(a, core, on_back=core.pop, frame=frame, width=width) })
+    .Setting(.AppIcons) =>
+    made("app-icons", fn(a, core, _here, _stint, frame, width) { sfpages::app_icons_node(a, core, on_back=core.pop, frame=frame, width=width) })
     .Setting(.BarSettings) =>
     made("bars", fn(a, core, _here, _stint, frame, width) { sfpages::bars_node(a, core, on_back=core.pop, frame=frame, width=width) })
     .Setting(.Security) =>

@@ -25,7 +25,14 @@ pub fn appearance_node(v : view::View, core : settings::Core, on_back~ : () -> U
   // this device offers: its window zoomed, files dropped in; the rail changed where it is beside the page)
   let card_keys = fn(card : String) -> Array[String] {
     match card {
-      "color" => ["theme", "accent", "tint"]
+      "color" => {
+        let k = ["theme", "accent", "tint"]
+        // (the app's icon, where the host offers icons to pick: sfbase's app_icon_choice.pion)
+        if sfbase::app_icon_state() is Some(_) {
+          k.push("appIcon")
+        }
+        k
+      }
       // (what is shown and how it moves, one card: its language and dropped files gone to 通用, the feel's two alone
       // would be a card too short to stand at a panel's foot)
       "display" => {
@@ -71,6 +78,7 @@ pub fn appearance_node(v : view::View, core : settings::Core, on_back~ : () -> U
   }
   v.when_active(while_covered=true, fn() {
     page_active.v = true
+    sfbase::app_icon_read()
     fn() {
       page_active.v = false
       close_popups()
@@ -178,6 +186,19 @@ fn appearance_setting(v : view::View, core : settings::Core, key : String, me : 
     // white and greys, the accent as chosen
     "tint" =>
     sf::card_switch_node(v, fn() { sf::t("web-pages.appearance.tint.title") }, fn() { settings::pref(core, "groundTint") != "off" }, fn(on) { settings::set_pref(core, "groundTint", if on { "" } else { "off" }) }, note=fn() { sf::t("web-pages.appearance.tint.description") }, loc="src/sfpages/appearance.pion@stillfail")
+    // the app's icon, opening its page of thumbnails: the one shown named, what the system changes under it
+    "appIcon" =>
+    sf::card_link_node(v, fn() { sf::t("web-pages.appearance.appIcon.title") }, fn() {
+      match sfbase::app_icon_state() {
+        Some(s) => sfbase::app_icon_name(s.current)
+        None => ""
+      }
+    }, fn() { (core.push)(.AppIcons) }, note=fn() {
+      match sfbase::app_icon_state() {
+        Some(s) => sfbase::app_icon_way_note(s.way)
+        None => ""
+      }
+    }, loc="src/sfpages/appearance.pion@stillfail")
     // the faces chosen, opening their page (a chat as they set it and their list are a page's own, on every screen)
     // the faces chosen, opening their page (a chat as they set it and their list are a page's own, on every screen)
     "fonts" =>

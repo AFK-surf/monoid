@@ -165,6 +165,12 @@ fn main() -> Unit {
       let words = native_env("STILLFAIL_FILM_SPEECH_WORDS")
       sffixture::speech_fixture(h, speech, if words == "" { "帮我看一下昨晚的构建为什么失败" } else { words })
     }
+    // (STILLFAIL_FILM_APP_ICON=dock|home|launcher|window|tab: monoid's icons offered as that host's system changes them,
+    // STILLFAIL_FILM_APP_ICON_NOW the one shown at first)
+    let app_icon_way = native_env("STILLFAIL_FILM_APP_ICON")
+    if app_icon_way != "" {
+      sffixture::app_icon_fixture(h, app_icon_way, native_env("STILLFAIL_FILM_APP_ICON_NOW"))
+    }
     // (STILLFAIL_FILM_WINDOWS_HERE=1: a desktop whose windows open in this run, as a Mac's: what offers a window of its
     // own shown, one opened (a chat sent to one by the drive) registered as window 1 beside the first, the next 2, …)
     if native_env("STILLFAIL_FILM_WINDOWS_HERE") == "1" {

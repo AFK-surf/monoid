@@ -711,6 +711,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     .Setting(.Me) =>
     made("me", fn(p, core, here, frame, stint, _acts) { sfpages::me_node(p, core, here, on_back=core.pop, frame=frame, stint=stint) })
     .Setting(.Fonts) => made("fonts", fn(p, core, _here, frame, _stint, _acts) { sfpages::fonts_node(p, core, on_back=core.pop, frame=frame) })
+    .Setting(.AppIcons) => made("app-icons", fn(p, core, _here, frame, _stint, _acts) { sfpages::app_icons_node(p, core, on_back=core.pop, frame=frame) })
     .Setting(.BarSettings) =>
     made("bars", fn(p, core, _here, frame, _stint, _acts) { sfpages::bars_node(p, core, on_back=core.pop, frame=frame) })
     .Setting(.Security) =>
