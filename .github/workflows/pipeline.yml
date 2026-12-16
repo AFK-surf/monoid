@@ -434,11 +434,9 @@ jobs:
                   t_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$rest" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
                 fi
               elif [ -n "$has_mesh" ]; then
+                t_entries+=("$(jq -cn --arg target "$target" --arg slot "mesh" --arg label "$target · mesh" --arg parts "$has_mesh" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
                 if [ -n "$rest" ]; then
-                  t_entries+=("$(jq -cn --arg target "$target" --arg slot "mesh" --arg label "$target · mesh" --arg parts "$has_mesh" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
                   t_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$rest" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
-                else
-                  t_entries+=("$(jq -cn --arg target "$target" --arg slot "default" --arg label "$target" --arg parts "$has_mesh" '{target: $target, slot: $slot, label: $label, parts: $parts}')")
                 fi
               else
                 if [ -n "$rest" ]; then
