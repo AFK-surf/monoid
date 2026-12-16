@@ -712,7 +712,7 @@ test "interactive login R4: drop_login preserves already-committed fresh & exist
     while true {
       match pool.queue.try_recv() {
         Ok(Some(Job::Profile(pj))) => match pj.work {
-          CheckAny(pid, _, _, _, _, _) if pid == target_pid => found = true
+          CheckAny(pid, _, _, _, _, _, _) if pid == target_pid => found = true
           _ => ()
         }
         _ => break

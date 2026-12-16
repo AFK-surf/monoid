@@ -1250,15 +1250,7 @@ fn ClientCore::evaluate_settings_topic(self : ClientCore, id : Int64, topic : pr
     _ => self.workspace
   }
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
-  match views::project_settings(
-    self.db,
-    ws_scope,
-    viewer_sub=self.viewer_sub,
-    allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
-    include_workspace_doc=scope_ok,
-    lang=self.lang,
-    online_station=self.link_online_of(),
-  ) {
+  match views::project_settings(self.db, if scope_ok { ws_scope } else { "" }, viewer_sub=self.viewer_sub) {
     sql::SqlResult::Ok(j) => {
       // (how the person's agents are asked for progress: theirs, the newest of every workspace of theirs, and this
       // run's publication of it, `views.ts` `progressOf`)

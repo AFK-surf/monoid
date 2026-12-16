@@ -20,6 +20,7 @@ fn part_inputs(column : String) -> Array[String] {
   }
 }
 
+/// `completion_review_sql` made of the parsed overview (the brief kept as the triggers make it).
 fn completion_review(v : base_codec::Json) -> Bool {
   let decisions = match base_codec::json_get(v, "automaticDecisions") {
     Some(x) => x

@@ -12,7 +12,7 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
   let outer_page = deps.reading
   deps.reading = None
   let answer = match topic.name {
-    "newChat" | "pick" | "preset" | "shareIn" | "joinable" | "decisionForm" | "policyForm" | "agentEnvForm" | "profileFlow" | "connectFlow" => {
+    "newChat" | "pick" | "preset" | "shareIn" | "joinable" | "agentEnvForm" | "profileFlow" | "connectFlow" => {
       let outer = self.choose.record_reads
       let reads : Map[String, Bool] = Map::new()
       self.choose.record_reads = Some(reads)
@@ -149,8 +149,6 @@ fn ClientCore::evaluate_view_topic_value(self : ClientCore, id : Int64, topic : 
     "messagePeek" => self.evaluate_card_topic(id, topic)
     "newChat" => self.evaluate_new_chat_topic(id, topic)
     "pick" => self.evaluate_pick_topic(id, topic)
-    "decisionForm" => self.evaluate_form_topic(id, topic)
-    "policyForm" => self.evaluate_form_topic(id, topic)
     "agentEnvForm" => self.evaluate_form_topic(id, topic)
     "profileFlow" => self.evaluate_form_topic(id, topic)
     "connectFlow" => self.evaluate_form_topic(id, topic)

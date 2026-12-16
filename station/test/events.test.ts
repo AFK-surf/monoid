@@ -436,9 +436,9 @@ test("what a viewer marks is told as written to their streams alone", async () =
   assert.deepEqual(told(a.got), [["pin", { session: "s", at: 5 }], ["dismiss", { thread: 3, n: 7 }], ["kept", { thread: 3, kept: false }], ["hidden", { thread: 3, hidden: true }], ["muted", { thread: 3, muted: true }]]);
   assert.deepEqual(told(b.got), []);
   // What is written of a chat beside what is said in it, to those who see it.
-  change({ type: "chatMark", thread: 3, session: "s", archive: { suggested: 4 } });
+  change({ type: "chatMark", thread: 3, session: "s", opened: { thread: 4 } });
   await settle();
-  assert.deepEqual(a.got.filter((e) => e.event === "chat-mark").map((e) => e.data), [{ thread: 3, session: "s", archive: { suggested: 4 } }]);
+  assert.deepEqual(a.got.filter((e) => e.event === "chat-mark").map((e) => e.data), [{ thread: 3, session: "s", opened: { thread: 4 } }]);
   await a.close();
   await b.close();
 });

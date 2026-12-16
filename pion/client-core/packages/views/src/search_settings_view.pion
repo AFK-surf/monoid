@@ -920,88 +920,20 @@ pub fn project_chat_search(
   ]))
 }
 
-/// Project `settings` topic (`settings.ts` + `workspace_pref`):
-/// combines automatic decisions summary, archive review hints, and persisted workspace preferences.
+/// Project `settings` topic (`settings.ts` + `workspace_pref`): the workspace's persisted preferences (none where
+/// `ws_scope` is "", a workspace not read).
 pub fn project_settings(
   db : sql::Sql,
   ws_scope : String,
   viewer_sub : String = "",
-  allow_station : Option[(String) -> Bool] = None,
-  include_workspace_doc : Bool = true,
-  lang : String = "zh",
-  online_station : Option[(String) -> Bool] = None,
 ) -> sql::SqlResult[base_codec::Json] {
-  let st_rows = if include_workspace_doc {
-    match store::workspace_settings_documents(db, ws_scope) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rs) => rs
-    }
-  } else {
-    []
-  }
-  let prefix = if ws_scope.length() > 0 { ws_scope + "/" } else { "" }
-  let mut decisions_on = 0
-  let review_on : Array[String] = []
-  let review_off : Array[String] = []
-  for i in 0..<st_rows.length() {
-    let r = st_rows[i]
-    if prefix.length() > 0 && !r.address.starts_with(prefix) {
-      continue
-    }
-    match allow_station {
-      Some(pred) => if !pred(r.address) { continue }
-      None => ()
-    }
-    let doc = parse_json_or_null(r.json)
-    let online = match online_station {
-      Some(is_online) => is_online(r.address)
-      None => match base_codec::json_get(doc, "online") {
-        Some(base_codec::Json::Bool(b)) => b
-        _ => true
-      }
-    }
-    let sname = match j_opt_str(doc, "name") {
-      Some(nm) => nm
-      None => r.address
-    }
-    let review_enabled = store::station_review_enabled(db, r.address, doc)
-    if review_enabled {
-      decisions_on += 1
-    }
-    if online {
-      if review_enabled {
-        review_on.push(sname)
-      } else {
-        review_off.push(sname)
-      }
-    }
-  }
-  let decisions_text = if decisions_on > 0 {
-    i18n::tr(lang, "core-views.settings.decisions.on", [("n", decisions_on.to_string())])
-  } else {
-    i18n::tr(lang, "core-views.settings.decisions.off")
-  }
-  let (hint_no_review, hint_review_text) = if review_off.length() == 0 {
-    (false, "")
-  } else if review_on.length() == 0 {
-    (true, i18n::tr(lang, "web-pages.archiving.hintNoReview"))
-  } else {
-    (
-      false,
-      i18n::tr(
-        lang,
-        "web-pages.archiving.hintSomeReview",
-        [("on", join_names_ssv(review_on, "、")), ("off", join_names_ssv(review_off, "、"))],
-      ),
-    )
-  }
   // Read persisted progress preferences (`workspace_pref(ws, "progressPrefs")`) aligned with
   // TS `views/progress.ts:40-45` (`{sub, progress: {minutes, strength, rev, at}, owed, met}`)
   // and `progress-prefs.ts:15,26-33` (`PROGRESS_DEFAULT` fallback).
   let mut progress_minutes = 10
   let mut progress_strength = "require"
   let mut progress_seq = 1L
-  if include_workspace_doc && ws_scope.length() > 0 {
+  if ws_scope.length() > 0 {
     match store::get_workspace_pref(db, ws_scope, "progressPrefs") {
       sql::SqlResult::Ok(Some(raw_pp)) => {
         let pp = parse_json_or_null(raw_pp)
@@ -1079,10 +1011,6 @@ pub fn project_settings(
     }
   }
   sql::SqlResult::Ok(base_codec::json_obj([
-    ("decisionsOn", base_codec::json_int(decisions_on)),
-    ("decisionsText", base_codec::json_str(decisions_text)),
-    ("hintNoReview", base_codec::json_bool(hint_no_review)),
-    ("hintReviewText", base_codec::json_str(hint_review_text)),
     ("progressMinutes", base_codec::json_int(progress_minutes)),
     ("progressStrength", base_codec::json_str(progress_strength)),
     ("progressSeq", base_codec::json_int64(progress_seq)),

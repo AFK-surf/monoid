@@ -22,7 +22,6 @@ let KEY_JOB_WORKLOAD_ENDED : String = "\u{0}job_workload_ended"
 let KEY_TURN_WORKLOAD_ENDED : String = "\u{0}turn_workload_ended"
 let KEY_WORKSPACE_ACTIVITY : String = "\u{0}workspace_activity"
 let KEY_AWAKE_WAITS : String = "\u{0}awake_waits"
-let KEY_ARCHIVE_POLICY : String = "\u{0}archive_policy"
 let KEY_LEGACY_SAID : String = "\u{0}legacy_said"
 let KEY_LEGACY_LOGIN : String = "\u{0}legacy_login"
 let KEY_WORKSPACE_UP : String = "\u{0}workspace_up"
@@ -250,7 +249,7 @@ pub fn ReadIndexBuilder::start(
 }
 
 fn startup_preenqueue_keys() -> Array[String] {
-  [KEY_JOB_ENDS, KEY_JOB_ENDED_TIME, KEY_JOB_WORKLOAD_ENDED, KEY_TURN_WORKLOAD_ENDED, KEY_WORKSPACE_ACTIVITY, KEY_AWAKE_WAITS, KEY_ARCHIVE_POLICY, KEY_LEGACY_SAID, KEY_LEGACY_AGENT, KEY_LEGACY_LOGIN, KEY_LEGACY_EDITS, KEY_DECISION_TIME, KEY_DECISION_SESSION, KEY_CHAT_SHARE]
+  [KEY_JOB_ENDS, KEY_JOB_ENDED_TIME, KEY_JOB_WORKLOAD_ENDED, KEY_TURN_WORKLOAD_ENDED, KEY_WORKSPACE_ACTIVITY, KEY_AWAKE_WAITS, KEY_LEGACY_SAID, KEY_LEGACY_AGENT, KEY_LEGACY_LOGIN, KEY_LEGACY_EDITS, KEY_CHAT_SHARE]
 }
 
 fn ReadIndexBuilder::activate(self : ReadIndexBuilder) -> Unit {
@@ -455,7 +454,6 @@ enum ReadIndexWork {
   TurnWorkloadEnded
   WorkspaceActivity
   AwakeWaits
-  ArchivePolicy
   LegacySaid
   LegacyAgent
   LegacyLogin
@@ -468,8 +466,6 @@ enum ReadIndexWork {
   RecentChat(String)
   TurnCounts(String)
   OutflowChats(String)
-  DecisionTime
-  DecisionSession
   ChatShare
   // (member_read_bring.pion: what a read's budget left, and the store's read indexes not made as it opened)
   ReadIndexes
@@ -595,11 +591,7 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
                           Some(pk) => ReadIndexWork::TurnCounts(pk.slice(KEY_TURN_COUNTS_PREFIX.length(), pk.length()))
                           None => match pick_rr_key(p, q, KEY_OUTFLOW_CHATS_PREFIX) {
                             Some(pk) => ReadIndexWork::OutflowChats(pk.slice(KEY_OUTFLOW_CHATS_PREFIX.length(), pk.length()))
-                            None => if p.contains(KEY_DECISION_TIME) && ws_map.contains(KEY_DECISION_TIME) {
-                              ReadIndexWork::DecisionTime
-                            } else if p.contains(KEY_DECISION_SESSION) && ws_map.contains(KEY_DECISION_SESSION) {
-                              ReadIndexWork::DecisionSession
-                            } else if p.contains(KEY_CHAT_SHARE) && ws_map.contains(KEY_CHAT_SHARE) {
+                            None => if p.contains(KEY_CHAT_SHARE) && ws_map.contains(KEY_CHAT_SHARE) {
                               ReadIndexWork::ChatShare
                             } else if p.contains(KEY_LEGACY_SAID) && ws_map.contains(KEY_LEGACY_SAID) {
                               ReadIndexWork::LegacySaid
@@ -623,8 +615,6 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
                               ReadIndexWork::WorkspaceActivity
                             } else if p.contains(KEY_AWAKE_WAITS) {
                               ReadIndexWork::AwakeWaits
-                            } else if p.contains(KEY_ARCHIVE_POLICY) {
-                              ReadIndexWork::ArchivePolicy
                             } else {
                               match pick_legacy_lookup_work(p, self.legacy_lookup_turn) {
                                 ReadIndexWork::NoneWork => if p.contains(KEY_CHAT_SHARE) {
@@ -726,7 +716,7 @@ fn ReadIndexBuilder::run_work_with(
     _ => ()
   }
   let is_bg_lane = match work {
-    JobEnds | JobEndedTime | JobWorkloadEnded | TurnWorkloadEnded | WorkspaceActivity | AwakeWaits | ArchivePolicy | LegacySaid | LegacyAgent | LegacyLogin | LegacyEdits | DecisionTime | DecisionSession | ChatShare | SearchScope | SessionListAudit => true
+    JobEnds | JobEndedTime | JobWorkloadEnded | TurnWorkloadEnded | WorkspaceActivity | AwakeWaits | LegacySaid | LegacyAgent | LegacyLogin | LegacyEdits | ChatShare | SearchScope | SessionListAudit => true
     _ => false
   }
   if is_bg_lane {
@@ -805,12 +795,6 @@ fn ReadIndexBuilder::run_work_with(
         Err(e) => Err(builders_core::StepError::Sql(e))
       }
     }
-    ArchivePolicy => {
-      match station_store::install_archive_policy_index(db) {
-        Ok(_) => builders_legacy::policy_step(db)
-        Err(e) => Err(builders_core::StepError::Sql(e))
-      }
-    }
     LegacySaid => step_legacy_said(db)
     LegacyAgent => step_legacy_agent(db)
     LegacyLogin => step_legacy_login(db)
@@ -823,8 +807,6 @@ fn ReadIndexBuilder::run_work_with(
     RecentChat(raw) => step_recent_chat_key(db, raw)
     TurnCounts(s) => self.step_turn_counts(db, s, turn_scans)
     OutflowChats(sc) => step_outflow_chats(db, sc)
-    DecisionTime => step_decision_time(db)
-    DecisionSession => step_decision_session(db)
     ChatShare => step_chat_share(db)
     ReadIndexes => step_read_indexes(db)
     CcSession(k) => cc.step(db, k, existing=true, limit=64)

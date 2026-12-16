@@ -345,6 +345,11 @@ test "parity(accounts-routes): devices asking a profile's check while one is und
   // Another body (a station's own recheck) never joins a device's check.
   ar_must(door.ask_check(db, "ak", p, base_codec::json_obj([("recheck", base_codec::json_bool(true))]), ar_ask("POST", "/profiles/ak/check", "{}", "owner")).is_none(), "answered later")
   ar_must(queued().length() == 1, "a check asked otherwise is its own")
+  let manual = base_codec::json_obj([("byPerson", base_codec::json_bool(true))])
+  for role in ["member", "admin", "owner"] {
+    ar_must(door.ask_check(db, "ak", p, manual, ar_ask("POST", "/profiles/ak/check", base_codec::json_stringify(manual), role)).is_none(), "manual check queued")
+  }
+  ar_must(queued().length() == 2, "only the two managers share the decision retry")
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
@@ -507,4 +512,85 @@ test "allowlist policy snapshots the selections of discovered Devin Fusion pairs
   if string_items(prop(snap, "allowedModels")) != ["claude-opus-5-5", "fusion-claude-opus-5-5-sidekick-gpt-6-astra"] {
     panic("the checked pair that was off must stay off")
   }
+}
+
+test "parity(accounts-routes): devices asking a profile during a decision retry share the manager's ticket" {
+  let root = ar_scratch("retry-order")
+  let (door, db) = ar_make_door(root)
+  let profile = fn(name : String) -> base_codec::Json {
+    base_codec::json_obj([("id",base_codec::json_str("ak")),("name",base_codec::json_str(name)),("home",base_codec::json_str("homes/ak"))])
+  }
+  let ask = fn(role : String, manual : Bool, recheck : Bool, name : String) -> Unit {
+    let body = base_codec::json_obj([("byPerson",base_codec::json_bool(manual)),("recheck",base_codec::json_bool(recheck))])
+    ar_must(door.ask_check(db,"ak",profile(name),body,ar_ask("POST","/profiles/ak/check",base_codec::json_stringify(body),role)).is_none(),"queued")
+  }
+  let take = fn(retry : Bool) -> (Int64,Int64) {
+    match door.pool.queue.try_recv() {
+      Ok(Some(Job::Profile(job))) => {
+        let _ = door.pool.held.fetch_add(-1)
+        match job.work {
+          CheckAny(_,_,_,ticket,_,_,flag) | CheckAnyByPerson(_,_,_,ticket,_,_,flag) => {
+            ar_must(flag == retry,"only a manager's manual retry may probe")
+            (job.ask,ticket)
+          }
+          _ => panic("not a check")
+        }
+      }
+      _ => panic("expected one check")
+    }
+  }
+  let result = fn(state : String) -> base_codec::Json {
+    base_codec::json_obj([("state",base_codec::json_str("ok")),("decision",base_codec::json_obj([("state",base_codec::json_str(state))]))])
+  }
+  // A test has no World. Use Checked's actual ticket guard and database writer.
+  let finish = fn(job : (Int64,Int64), state : String, waiting : Int) -> Unit {
+    let (token,ticket) = job
+    ar_must(door.asker(token).is_some(),"original asker")
+    ar_must(door.tokens.check_followers(token).length() == waiting,"shared answer")
+    if door.checked_stale_or_missing(db,"ak",ticket,"homes/ak",false,100L).is_none() {
+      keep_checked_at(db,"ak",result(state),"",false,100L)
+    }
+  }
+  let ready = fn() -> Bool {
+    let (kept,_) = status_of(db,"ak")
+    field(prop(kept.unwrap_or(base_codec::json_null()),"decision"),"state") == "ready"
+  }
+  for recheck in [true,false] {
+    keep_checked_at(db,"ak",result("unavailable"),"",false,90L)
+    ask("admin",true,recheck,"a")
+    let manager = take(true)
+    let before = door.tokens.tickets
+    ask("owner",true,!recheck,"a")
+    ask("member",true,true,"a")
+    ask("member",false,false,"a")
+    ar_must(door.tokens.tickets == before,"followers start no check")
+    finish(manager,"ready",3)
+    ar_must(ready(),"manager's answer kept")
+    ask("owner",recheck,true,"a")
+    finish(take(false),"ready",0)
+  }
+  for older_first in [true,false] {
+    keep_checked_at(db,"ak",result("unavailable"),"",false,90L)
+    ask("member",older_first,true,"a")
+    let member = take(false)
+    ask("owner",true,false,"a")
+    let manager = take(true)
+    if older_first { finish(member,"unavailable",0) }
+    finish(manager,"ready",0)
+    if !older_first { finish(member,"unavailable",0) }
+    ar_must(ready(),"newer manager's result wins either order")
+  }
+  for login in [true,false] {
+    keep_checked_at(db,"ak",result("unavailable"),"",false,90L)
+    ask("owner",true,false,"a")
+    let old = take(true)
+    if login { let _ = door.tokens.bump_login_generation("ak") }
+    ask("member",false,false,if login { "a" } else { "b" })
+    finish(take(false),"unavailable",0)
+    finish(old,"ready",0)
+    ar_must(!ready(),"another profile or login never inherits the old retry")
+  }
+  ar_must(door.tokens.check_asked.length() == 0,"all keys released")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }

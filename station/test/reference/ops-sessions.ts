@@ -6,7 +6,6 @@ import { searchChats } from "../../src/store/chat-list.ts";
 import { legacyMergedReadReady } from "../../src/store/legacy-edits-build.ts";
 import { recentChatPage } from "./recent-chat.ts";
 import { workspaceSessionsToMeasure } from "../../src/jobs/workspace-size.ts";
-import { policyChecksRead } from "./policy-checks.ts";
 import { archiveLookOf, recentConnectPeople } from "../../src/store/store.ts";
 import { TranscriptTail, type TailState } from "./tail.ts";
 import { brief } from "./transcript.ts";
@@ -19,8 +18,6 @@ const latest = (v: unknown): number | null => (typeof v === "string" && /^\d{1,6
 export const sessionOps: Record<string, ReadOp> = {
   /// The sessions whose workspaces the station measures this round (jobs/workspace-size.ts).
   sessionsAtWork: (s, a) => workspaceSessionsToMeasure(s.db, a.processes),
-  /// What a week's checks say of a workspace's chats, for its archive policy's view (api/overview.ts).
-  policyChecks: (s, a) => policyChecksRead(s.db, a.since, a.viewer),
   /// One look of the auto-archive (sessions/lifecycle.ts): every session shown and chat of its own, and what it needs
   /// of those idle long enough. Read on the main thread at each look, it held it.
   archiveLook: (s, a) => archiveLookOf(s.db, Number(a.now), Number(a.after), Number(a.slackAfter), typeof a.home === "string" ? a.home : null, typeof a.keep === "number" ? a.keep : 20),

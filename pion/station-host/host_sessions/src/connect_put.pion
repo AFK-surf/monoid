@@ -30,7 +30,7 @@ struct Asker {
   viewer : host_mesh::Viewer
   words : host_upkeep::Words
   home : String
-  // The decision models the station has verified now (decisions_member.pion `dec_models_list`): what a connect's
+  // The decision models the station has verified now (decision_models.pion `dec_models_list`): what a connect's
   // automatic run may ask (model_tiers.pion); none known, none taken.
   decision_models : Array[String]
   // Each profile's last check by profile id (SQLite `profile_status`): its models as the pool reads them and its
@@ -771,7 +771,7 @@ fn visibility_put(input : base_codec::Json, old : base_codec::Json, asker : Aske
     Some(Str("auto")) => "auto"
     Some(_) => return Err(refusal(400,"defaultVisibility must be show, hide, auto or null"))
   }
-  if v == "auto" && had != "auto" && asker.decision_models.length() == 0 { return Err(refusal(400,asker.tr("station.connect.visibilityNeedsModel",[]))) }
+  if v == "auto" && had != "auto" && asker.decision_models.length() == 0 { return Err(refusal(400,asker.tr("station.connect.visibilityNeedsAccount",[]))) }
   Ok(if v == "" { None } else { Some(v) })
 }
 

@@ -42,31 +42,6 @@ export const SCHEMA = `
 ${ENROLLMENT_TABLES}
 ${ANNOUNCEMENT_TABLE}
 ${RELAY_RECORD_TABLE}
-CREATE TABLE IF NOT EXISTS archive_suggestions (
-  thread INTEGER PRIMARY KEY,
-  version INTEGER NOT NULL,
-  at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS archive_policy (
-  id INTEGER PRIMARY KEY,
-  at INTEGER NOT NULL,
-  policy TEXT NOT NULL,
-  author TEXT NOT NULL,
-  summary TEXT NOT NULL
-, ws TEXT);
-CREATE TABLE IF NOT EXISTS archive_verdicts (
-  thread INTEGER PRIMARY KEY,
-  version INTEGER NOT NULL,
-  at INTEGER NOT NULL,
-  verdict TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS decision_checks (
-  id INTEGER PRIMARY KEY,
-  session TEXT NOT NULL,
-  created_at INTEGER NOT NULL,
-  result TEXT NOT NULL
-);
--- Decision lookups are installed after SCHEMA: an older populated table must not be indexed in one long startup write.
 CREATE TABLE IF NOT EXISTS sessions (
   key TEXT PRIMARY KEY,
   connect TEXT NOT NULL,
@@ -1789,14 +1764,13 @@ export function addReadBack(db: DatabaseSync): void {
 }
 
 /// The columns a station in several workspaces came with: which workspace a session's chat
-/// is in (sessions.ws) and whose archive policy a row is (archive_policy.ws); NULL is the station's home workspace.
+/// is in (sessions.ws); NULL is the station's home workspace.
 export function addWorkspaceColumns(db: DatabaseSync): void {
   if (!has(db, "sessions", "ws")) db.exec("ALTER TABLE sessions ADD COLUMN ws TEXT");
   // A chat handed here from another station (replica/handover.ts): the station it came from (none: it began here, or
   // came back to where it began) and the one it began on (none: here).
   if (!has(db, "sessions", "came_from")) db.exec("ALTER TABLE sessions ADD COLUMN came_from TEXT");
   if (!has(db, "sessions", "began_on")) db.exec("ALTER TABLE sessions ADD COLUMN began_on TEXT");
-  if (!has(db, "archive_policy", "ws")) db.exec("ALTER TABLE archive_policy ADD COLUMN ws TEXT");
   // The sessions counted by connect and workspace (store.ts SESSION_COUNTS, in every overview): from the index alone.
   db.exec("CREATE INDEX IF NOT EXISTS sessions_by_connect ON sessions (connect, ws)");
   // Which workspace each session is in, by its key (read/store.ts SEEN_OF, in each usage read): from the index alone,
@@ -1804,7 +1778,7 @@ export function addWorkspaceColumns(db: DatabaseSync): void {
   db.exec("CREATE INDEX IF NOT EXISTS sessions_ws ON sessions (key, ws)");
   // A workspace's sessions by key (store.ts sessionsOfWs: what a migration plans, move/), a page at a time. On an
   // expression the other reads of `ws` do not name, so that it changes none of their plans (a plain (ws, key) index
-  // took the join of legacy-decision-session-store.test.ts's sessions by key from its index).
+  // took the join of sessions by key from its index).
   db.exec("DROP INDEX IF EXISTS sessions_by_ws");
   db.exec("CREATE INDEX IF NOT EXISTS sessions_of_ws ON sessions (COALESCE(ws, ''), key)");
   // Drop retired indexes only when present so clean stores do not take a write lock at open:

@@ -14,7 +14,6 @@ import { chatArchive } from "../sessions/chat-archive.ts";
 import { chatConfigure } from "../sessions/chat-configure.ts";
 import type { Args } from "../sessions/args.ts";
 import { chatList, chatRead, elsewhere, linkedSession, readAfar, scopeOf, sessionHistory } from "../sessions/others.ts";
-import { suggestArchive } from "../sessions/review.ts";
 import { STILLFAIL_SURFACE } from "../store/store.ts";
 import { sessionUsage } from "../read/usage.ts";
 import type { UsageGroup } from "../store/usage.ts";
@@ -624,8 +623,6 @@ export function chatTools(hub: Hub): Tool[] {
         // A held post sent by its id is staged again, as it was written.
         const held = unheld(hub, key, args);
         const said = await withStaged(hub, key, held.args, stillfail, (a) => chatPost(hub, key, a, held));
-        // A turn ended all_done (or final from before): whether the chat is finished is asked in the background.
-        if ((args.kind === "all_done" || args.kind === "final") && !said.startsWith(NOT_POSTED)) suggestArchive(hub, key);
         return said;
       },
       endsTurn: (key, args, said) => typeof args.kind === "string" && !said.startsWith(NOT_POSTED) && nothingUnread(hub, key),

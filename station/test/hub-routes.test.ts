@@ -1272,7 +1272,6 @@ test("a device makes the sidebar from the shared list and marks as the station m
     const slack = r.store.openThread("slack:T1", "C1", "9.1", null, "slack:cs:U1");
     r.store.joinThread(slack.id, made[3].key, "cs");
     r.store.insertMessage(newMessage(slack.id, "9.1", "person", "U1", "从 Slack 来的"));
-    r.store.suggestArchive(made[2].key, made[2].thread.id, r.store.lastEntry(made[2].thread.id));
     const station = (await r.ask("GET", "/chats"))[1];
     const shared = (await r.ask("GET", "/chats", undefined, [["shared", "1"]]))[1];
     const [status, answer] = await r.ask("GET", "/chats", undefined, [["marks", "1"]]);

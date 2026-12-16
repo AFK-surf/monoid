@@ -1109,6 +1109,7 @@ pub fn apply_prefs_patch(
   }
   match prefs.get("archiveHint") {
     Some(base_codec::Json::Str(s)) =>
+    // (`reviewed`, which a device from before kept, still reads: taken as `done`, `archive_hint_of`)
     if s != "off" && s != "done" && s != "reviewed" { return Err("invalid:archiveHint") }
     Some(_) => return Err("invalid:archiveHint")
     None => ()
@@ -1243,10 +1244,11 @@ pub fn get_device_prefs(db : sql::Sql) -> sql::SqlResult[base_codec::Json] {
   sql::SqlResult::Ok(parsed)
 }
 
-/// `prefs.ts archiveHintOf`: a missing or old value uses the default behavior.
+/// `prefs.ts archiveHintOf`: a missing or old value uses the default behavior (`reviewed`, the archive review's, gone
+/// with it: `done`).
 pub fn archive_hint_of(prefs : base_codec::Json) -> String {
   match base_codec::json_get(prefs, "archiveHint") {
-    Some(base_codec::Json::Str(hint)) if hint == "off" || hint == "reviewed" => hint
+    Some(base_codec::Json::Str(hint)) if hint == "off" => hint
     _ => "done"
   }
 }

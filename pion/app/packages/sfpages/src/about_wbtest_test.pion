@@ -547,3 +547,8 @@ test "about_node, local_station_node, and station_node clear all timeline entrie
   if !(t.subtree_timeline_count(a_view) > 0) { panic("assertion failed at about_wbtest.mbt:562: woken about_node should resume poller") }
   ui::run_let_go()
 }
+
+///|
+fn named_calls(calls : Array[(String, codec::Json)], name : String) -> Array[codec::Json] {
+  collections::arr_map(collections::arr_filter(calls, fn(c) { c.0 == name }), fn(c) { c.1 })
+}

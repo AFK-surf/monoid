@@ -228,7 +228,7 @@ fn said_json(status : Int, words : String) -> host_http::Reply { reply(status,ba
 // says by whom.
 fn ProfileDoor::submit(self : ProfileDoor, work : ProfileWork, ask : Option[host_mesh::MemberAsk], from~ : String = "") -> Bool {
   match work {
-    CheckAny(id, _, recheck, ticket, _, _) => { let _ = host_shim::write_stderr_line("accounts: check asked of " + id + " by " + (if from == "" { "?" } else { from }) + " ticket=" + ticket.to_string() + " recheck=" + recheck.to_string()) }
+    CheckAny(id, _, recheck, ticket, _, _, _) => { let _ = host_shim::write_stderr_line("accounts: check asked of " + id + " by " + (if from == "" { "?" } else { from }) + " ticket=" + ticket.to_string() + " recheck=" + recheck.to_string()) }
     _ => ()
   }
   if self.tokens.suppress_bg_io && ask.is_none() { return true }
@@ -245,7 +245,7 @@ fn ProfileDoor::submit_check_any(self : ProfileDoor, id : String, profile_json :
   let prof = if profile_json != "" { match base_codec::json_parse(profile_json) { Ok(j) => j; Err(_) => base_codec::json_null() } } else { profile_from_config(None, self.data, id).unwrap_or(base_codec::json_null()) }
   if is_borrowed(prof) && field(prop(prof, "access"), "kind") == "subscription" { return self.submit_ask_host(id, true, ask) }
   let (ticket, before) = self.tokens.begin_check(id)
-  if self.submit(CheckAny(id, profile_json, recheck, ticket, generation, prev_check_json), ask, from=from) { return true }
+  if self.submit(CheckAny(id, profile_json, recheck, ticket, generation, prev_check_json, recheck), ask, from=from) { return true }
   self.tokens.undo_check(id, before)
   false
 }

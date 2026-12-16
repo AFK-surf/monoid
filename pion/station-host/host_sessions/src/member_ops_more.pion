@@ -50,14 +50,20 @@ fn put_archiving(w : World, db : sql_db::Db, owner : TurnOwner, ask : host_mesh:
   let valid_days = fn(v : Option[base_codec::Json]) -> Option[Double] {
     match v { Some(Num(d, _)) if d == d && d >= 0.0 && d <= 365.0 => Some(d); _ => None }
   }
-  let (days, slack_days, reviewed) = match (valid_days(base_codec::json_get(body, "days")), valid_days(base_codec::json_get(body, "slackDays")), base_codec::json_get(body, "reviewed")) {
-    (Some(d), Some(sd), Some(Bool(rev))) => (d, sd, rev)
+  // (a `reviewed` an app from before still sends is passed over, and what it kept is let go)
+  let (days, slack_days) = match (valid_days(base_codec::json_get(body, "days")), valid_days(base_codec::json_get(body, "slackDays"))) {
+    (Some(d), Some(sd)) => (d, sd)
     _ => return Some(said(400, words.tr("station.archiving.badSettings", [])))
   }
   saved_view(w, db, owner, ask, fn(fields : Array[(String, base_codec::Json)]) -> Unit {
     base_codec::json_obj_set(fields, "autoArchiveDays", base_codec::json_num(days))
     base_codec::json_obj_set(fields, "slackArchiveDays", base_codec::json_num(slack_days))
-    base_codec::json_obj_set(fields, "autoArchiveReviewed", base_codec::json_bool(reviewed))
+    let kept : Array[(String, base_codec::Json)] = []
+    for kv in fields { if kv.0 != "autoArchiveReviewed" { kept.push(kv) } }
+    if kept.length() != fields.length() {
+      fields.clear()
+      for kv in kept { fields.push(kv) }
+    }
   }, overview, changed, pending)
 }
 

@@ -158,7 +158,7 @@ test "settings search shows a row's own page's settings only where the words say
     settings_search_for(t, "通知类别")
     if !(t.find("通知类别") is Some(_)) { panic("assertion failed at settings_search_wbtest.mbt:153: " + at) }
     settings_search_for(t, "归档")
-    if !(t.find("归档") is Some(_) && t.find("归档建议") is Some(_)) { panic("assertion failed at settings_search_wbtest.mbt:155: " + at) }
+    if !(t.find("归档") is Some(_) && t.find("归档建议") is Option::None) { panic("assertion failed at settings_search_wbtest.mbt:155: " + at) }
     if !(t.find("提示归档") is Option::None && t.find("自动归档") is Option::None) { panic("assertion failed at settings_search_wbtest.mbt:156: " + at) }
     settings_search_for(t, "自动归档")
     if !(t.find("自动归档") is Some(_)) { panic("assertion failed at settings_search_wbtest.mbt:158: " + at) }

@@ -80,7 +80,7 @@ test "the policy: every write a person waits on under way, the puts shown at onc
     "lock.renew", "lock.removeDevice", "lock.open", "vault.putItem", "vault.create", "vault.approve", "profiles.reorder",
     "profile.quota", "profile.check", "job.stop", "chat.pin", "chat.archive", "workspace.create", "rig.setMode",
     "connect.hubUpsert", "station.measure", "chat.latest", "machineLogin.open", "notify.set", "auth.signOut",
-    "auth.deleteAccount", "pick.save", "adb.pair", "automaticDecisions.form.save", "profile.flow.submit",
+    "auth.deleteAccount", "pick.save", "adb.pair", "profile.flow.submit",
   ]
   for n in track {
     ch_must(ddt_policy(n, "{}") == "track", n + " under way: " + ddt_policy(n, "{}"))
@@ -88,7 +88,7 @@ test "the policy: every write a person waits on under way, the puts shown at onc
   let silent = [
     "password.state", "password.lock", "password.signinFill", "lock.state", "lock.pair", "lockPrompt.deny", "vault.state",
     "vault.open", "connect.hubAdmin", "chat.send", "session.warm", "widget.setState", "login.drop", "signin.fill",
-    "chat.open", "settings.get", "plugin.module", "fonts.fetch", "automaticDecisions.form.edit", "pick.set", "client.wake",
+    "chat.open", "settings.get", "plugin.module", "fonts.fetch", "pick.set", "client.wake",
   ]
   for n in silent {
     ch_must(ddt_policy(n, "{}") == "silent", n + " silent: " + ddt_policy(n, "{}"))

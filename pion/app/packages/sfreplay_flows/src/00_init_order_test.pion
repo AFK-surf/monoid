@@ -119,7 +119,7 @@ let init_topic_bytes_known_test : Unit = {
     ("send-paced", 31, 1, 0), ("send-text", 25, 0, 0), ("service-page", 26, 3, 0),
     // Whole values went from 37 to 25 KB. Repeat whole values for stationNet went from 2 to 0.
     // During removeStation, open subscriptions to doing, memberships and station sent 4 full updates (314 B).
-    ("settings-add-station", 25, 4, 0), ("settings-appearance", 39, 0, 0), ("settings-connect", 56, 4, 1), ("settings-decisions", 27, 1, 0), ("settings-device-pages", 36, 6, 0),
+    ("settings-add-station", 25, 4, 0), ("settings-appearance", 39, 0, 0), ("settings-connect", 56, 4, 1), ("settings-device-pages", 36, 6, 0),
     // Since the previous recording, changes on main added 3239 B to provider groups and 3051 B to prefs.
     ("settings-profile", 53, 1, 0),
     ("settings-run-settings", 28, 2, 0), ("settings-sheet-sinking", 41, 0, 0), ("settings-station-mark", 41, 2, 0), ("settings-station-settings", 41, 3, 0), ("settings-vault-item", 39, 0, 0), ("settings-workspace-people", 38, 0, 0), ("share", 27, 3, 0), ("share-files", 29, 2, 0), ("share-new-chat", 25, 1, 0), ("sheet-drag", 23, 2, 0), ("sheets-sinking", 25, 3, 0), ("station-file-sent", 38, 3, 0), ("station-files", 26, 1, 0), ("station-rename", 50, 1, 0), ("video-frames", 24, 0, 0), ("viewer", 28, 3, 0), ("wide-answer-reply", 26, 0, 0), ("wide-new-chat", 22, 3, 0), ("wide-newline", 26, 0, 0), // (wide-places recorded again 2026-11-17, 文件 made once as nodes: its home folder's listing and browsing now come
@@ -151,7 +151,6 @@ let topic_whole_known : collections::OrderedMap[String, Int] = {
     ("composer", 1),
     ("connectFlow", 9),
     ("connects", 5),
-    ("decisionForm", 1),
     // The new settings-add-station trace first subscribes to devices on the Station page.
     ("devices", 1),
     ("doing", 1),
@@ -180,10 +179,9 @@ let topic_whole_known : collections::OrderedMap[String, Int] = {
     ("pick", 3),
     // (sheet-drag recorded again 2026-11-21: `prefs` as main's core sends it now, its `keymap` 6.0 KB where the
     // traces recorded before had 4.0 KB, `faces` 3.9 KB: 11.1 KB whole, from the shortcuts' table grown, not a page)
-    // (settings-decisions recorded again 2026-12-10: 12.4 KB whole, 1.3 KB more than sheet-drag's: `keymap` 5.8 KB
-    // (#10051, #11036), `faces` 3.9 KB with the CJK faces (#8581), and new prefs: `typography` (#8581), `listGroups`,
-    // `listScope`, `groupCollapsed` (#8761), `hiddenWorkspaces` (#9680), `saveTo` (#10402), `webPartitions` (#10990);
-    // main's prefs grown, no page's)
+    // (`keymap` 5.8 KB (#10051, #11036), `faces` 3.9 KB with the CJK faces (#8581), and new prefs: `typography`
+    // (#8581), `listGroups`, `listScope`, `groupCollapsed` (#8761), `hiddenWorkspaces` (#9680), `saveTo` (#10402),
+    // `webPartitions` (#10990); main's prefs grown, no page's)
     ("prefs", 13),
     ("previewLoad", 1),
     // The account page reads its details and places separately.
@@ -194,15 +192,13 @@ let topic_whole_known : collections::OrderedMap[String, Int] = {
     ("resources", 6),
     ("screens", 1),
     ("search", 3),
-    ("settings", 1),
     // (share-files recorded again 2026-11-20: 2417 B, the trace's whole down from 38 KB to 29 KB, again 4 to 2)
     ("shareIn", 3),
     ("slackTokens", 1),
     // Adding a provider reads the station's machine logins.
     ("station", 13),
     ("stationNet", 1),
-    // (a station's parts as 归档与自动决策 reads them: `archiving`, `automaticDecisions`)
-    ("stationPart", 2),
+    // (a station's parts as 归档 reads them: `archiving`)
     ("stationUpdates", 1),
     ("stations", 19),
     ("status", 1),

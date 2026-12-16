@@ -59,7 +59,6 @@ import type { Clock } from "effect";
 import { liveClock } from "../ops/fibers.ts";
 import { readOnly } from "../mesh/credential.ts";
 import { admit, deviceWrite, elsewhere, members, notHere, screenSeen, went } from "./seen.ts";
-import { reviewUndecided } from "../sessions/review.ts";
 import { tr } from "../ops/i18n.ts";
 
 /// What a read-only member (a viewer, contract §4) may still ask besides reads: marks of their own (read, kept,
@@ -792,7 +791,6 @@ export function agentsRoutes(agents: AgentsParts, deps: { store?: Store; events?
           accounts: agents.accounts,
           sharing: agents.sharing,
           overview: (r) => agents.overview(r.viewer, r.lang),
-          ...(deps.store ? { policies: { store: deps.store, review: () => void reviewUndecided(agents.hub).catch(() => {}) } } : {}),
         })
       : []),
     ...(agents.overview ? [{ method: "GET", pattern: /^\/overview$/, handle: async (r: Request) => json(200, JSON.stringify(await agents.overview(r.viewer, r.lang))) }] : []),

@@ -171,10 +171,6 @@ fn pending_cards(
   Ok((at, before))
 }
 
-/// The archive review of some chats (store.ts `archiveSuggested`, `archiveVerdict`): each one's suggestion and verdict and
-/// its last entry.
-pub let REVIEWED_SQL : String = "SELECT j.value AS thread, s.version AS s_version, v.version AS v_version, v.at AS v_at, v.verdict AS v_verdict, (SELECT MAX(n) FROM entries WHERE thread = j.value) AS last_n FROM json_each(?1) j LEFT JOIN archive_suggestions s ON s.thread = j.value LEFT JOIN archive_verdicts v ON v.thread = j.value"
-
 /// A number as text, whether read as one or as text (CAST(n AS TEXT)).
 pub fn n_text(n : base_codec::Json) -> String {
   match n {
@@ -685,7 +681,7 @@ pub fn chat_marks(
     )
   }
   let known = readops_core::Known::of(client, data, sep, ask)
-  let (connects, reviews) = match known.config() {
+  let connects = match known.config() {
     Ok(c) => c
     Err(e) => return Err(e)
   }
@@ -695,21 +691,6 @@ pub fn chat_marks(
   }
   let card : Map[String, base_codec::Json] = Map::new()
   let need : Map[String, base_codec::Json] = Map::new()
-  let suggested : Array[base_codec::Json] = []
-  let verdicts : Map[String, base_codec::Json] = Map::new()
-  let reviewed_ids : Array[base_codec::Json] = []
-  if ids.length() > 0 {
-    let rev_rows = match db.all(
-      "SELECT thread FROM archive_suggestions WHERE thread IN (SELECT value FROM json_each(?1))\n    UNION SELECT thread FROM archive_verdicts WHERE thread IN (SELECT value FROM json_each(?1))",
-      [readops_core::ids_json(ids)],
-    ) {
-      Ok(rs) => rs
-      Err(e) => return Err(readops_core::ReadError::Sql(e))
-    }
-    for i in 0..<rev_rows.length() {
-      reviewed_ids.push(readops_core::field(rev_rows[i], "thread"))
-    }
-  }
   let from = pending_from(db)
   let held = match cards_at_once(db, ids, from is Some(_)) {
     Ok(h) => h
@@ -908,48 +889,6 @@ pub fn chat_marks(
       _ => need.set(readops_core::js_text(id), n)
     }
   }
-  // (the archive review of the chats reviewed: their suggestions, verdicts and last entries at once)
-  if reviewed_ids.length() > 0 {
-    let a_rows = match db.all(REVIEWED_SQL, [readops_core::ids_json(reviewed_ids)]) {
-      Ok(rs) => rs
-      Err(e) => return Err(readops_core::ReadError::Sql(e))
-    }
-    let review_of : Map[String, Map[String, base_codec::Json]] = Map::new()
-    for i in 0..<a_rows.length() {
-      review_of.set(readops_core::js_text(readops_core::field(a_rows[i], "thread")), a_rows[i])
-    }
-    for i in 0..<shown.length() {
-      let (id, _, _, _) = shown[i]
-      let id_k = readops_core::js_text(id)
-      let r = match review_of.get(id_k) {
-        Some(r) => r
-        None => continue
-      }
-      let le = match readops_core::field(r, "last_n") {
-        base_codec::Json::Null => base_codec::json_num(0.0)
-        n => n
-      }
-      match readops_core::field(r, "s_version") {
-        base_codec::Json::Null => ()
-        ver => if readops_chats::mb_json_eq(ver, le) { suggested.push(id) }
-      }
-      if reviews {
-        match readops_core::field(r, "v_version") {
-          base_codec::Json::Null => ()
-          ver => {
-            let row : Map[String, base_codec::Json] = Map::new()
-            row.set("version", ver)
-            row.set("at", readops_core::field(r, "v_at"))
-            row.set("verdict", readops_core::field(r, "v_verdict"))
-            match readops_chats::archive_verdict_of(row, le) {
-              base_codec::Json::Null => ()
-              v => verdicts.set(id_k, v)
-            }
-          }
-        }
-      }
-    }
-  }
   let answers = match readops_chats::answers_since(
     db,
     base_codec::json_num(known.now - readops_chats::ANSWERED_WITHIN),
@@ -1025,9 +964,10 @@ pub fn chat_marks(
       ("card", by_thread(card)),
       ("need", by_thread(need)),
       ("answered", by_thread(answered_out)),
-      ("suggested", base_codec::json_arr(suggested)),
-      ("verdicts", by_thread(verdicts)),
-      ("reviews", base_codec::json_bool(reviews)),
+      // (the archive review's marks, as none: it is gone, and devices from before read them)
+      ("suggested", base_codec::json_arr([])),
+      ("verdicts", base_codec::json_obj([])),
+      ("reviews", base_codec::json_bool(false)),
       ("kept", base_codec::json_arr(kept_list)),
       ("hidden", base_codec::json_arr(hidden)),
       ("muted", base_codec::json_arr(muted)),

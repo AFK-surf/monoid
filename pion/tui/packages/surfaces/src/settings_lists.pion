@@ -255,7 +255,7 @@ fn setting_sections() -> Array[Route] {
   [
     Route::Me, Route::Workspace, Route::Stations, Route::Profiles(""), Route::Connects(""),
     Route::Security, Route::Vault, Route::Usage, Route::Jobs, Route::Projects, Route::Presets, Route::Memories, Route::McpServers,
-    Route::Plugins, Route::AutoDecisions, Route::Archive, Route::Archiving, Route::Backup,
+    Route::Plugins, Route::Archive, Route::Archiving, Route::Backup,
     Route::Network, Route::LocalStation, Route::Appearance, Route::Shortcuts, Route::Notifications,
     Route::Experimental, Route::KeptFiles, Route::Fonts, Route::BarSettings, Route::Permissions, Route::General,
     Route::AdbShare(""), Route::Changelog, Route::About,
@@ -518,15 +518,6 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
         rows.push(call_row("lock", "Lock Bitwarden", "password.lock", [("workspace", str(ws))]))
       }
     }
-    Route::AutoDecisions => {
-      let settings = self.data("settings")
-      rows.push(title_row(settings, "Automatic decision rules", scalar_lines(settings, [
-        ("decisionsText", "Completion"), ("hintReviewText", "Archive review"),
-      ])))
-      rows.push(setting_link(Route::Progress, []))
-      rows.push(setting_link(Route::AutoCompletion, []))
-      stations_to(rows, stations, "AutoPolicy", true)
-    }
     Route::Network => {
       for way in array(get(self.data("workspaceWays"), "ways")) {
         let id = field(way, "id")
@@ -571,7 +562,7 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
     }
     Route::Me | Route::Appearance | Route::Experimental | Route::Project(_) | Route::Fonts | Route::Workspace |
     Route::SecurityOpen | Route::MemoryDoc(_, _, _) | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::NewProfile(_) | Route::Progress |
-    Route::AutoCompletion | Route::AutoPolicy(_) | Route::BarSettings | Route::KeptChat(_, _) | Route::Changelog |
+    Route::BarSettings | Route::KeptChat(_, _) | Route::Changelog |
     Route::About | Route::Shortcuts | Route::Notifications | Route::Permissions | Route::General | Route::StationArchiving(_) |
     Route::StationBackup(_) | Route::StationMove(_) | Route::VaultGrants => ()
   }

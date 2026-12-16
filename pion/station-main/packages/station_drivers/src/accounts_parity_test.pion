@@ -291,7 +291,8 @@ test "accounts-config parity: check_config refusals, passthrough, pre-providers,
   debug_assert(check_cfg_err("{\"profiles\":[{\"id\":\"p\",\"home\":\"h\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"nope\",\"key\":\"k\"}}]}") == "profile p: api-provider needs a known provider", "unknown provider")
   debug_assert(check_cfg_err("{\"profiles\":[{\"id\":\"p\",\"home\":\"h\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"azure-openai\",\"key\":\"k\"}}]}") == "profile p: Azure OpenAI needs an endpoint address", "azure-openai needs endpoint")
   debug_assert(check_cfg_err("{\"connects\":[{\"id\":\"c\",\"bind\":{\"runtime\":\"nope\"}}]}").contains("unknown variant `nope`"), "unknown runtime variant")
-  debug_assert(check_cfg_err("{\"automaticDecisions\":{\"completion\":{\"enabled\":true,\"model\":\"m\",\"extra\":1}}}").contains("unknown field `extra`"), "automaticDecisions unknown field")
+  // A station from before kept `automaticDecisions` and `autoArchiveReviewed`: passed over like `readers`, never refused.
+  debug_assert(check_cfg_err("{\"automaticDecisions\":{\"completion\":{\"enabled\":true,\"model\":\"m\",\"extra\":1}},\"autoArchiveReviewed\":true}") == "accepted", "old automaticDecisions passed over")
 
   // Runtime effort whitelist parity with station/src/sessions/pool.ts:299 + section validators (drive, service, backup, agentEnv, mcpServers, network, sandboxes).
   debug_assert(check_cfg_err("{\"connects\":[{\"id\":\"a\",\"bind\":{\"runtime\":\"dsh\",\"effort\":\"max\"}}]}") == "accepted", "dsh accepts max")

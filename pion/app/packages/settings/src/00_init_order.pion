@@ -711,9 +711,6 @@ let init_memory : Unit = {
 // origin: memory.mbt:48:1:45:45
 let builtin_turned : signals::Signal[Int] = signals::signal(0)
 
-// origin: more_pages.mbt:11:5:46:65
-pub let policy_forms : collections::OrderedMap[String, String] = collections::ordered_map_new()
-
 // origin: more_pages.mbt:34:5:26:26
 pub let bar_size : Int = 4
 
@@ -2803,8 +2800,6 @@ let words_keys : String =
 "web-pages.appearance.archive.doneHint\u{1e}" +
 "web-pages.appearance.archive.off\u{1e}" +
 "web-pages.appearance.archive.offHint\u{1e}" +
-"web-pages.appearance.archive.reviewed\u{1e}" +
-"web-pages.appearance.archive.reviewedHint\u{1e}" +
 "web-pages.appearance.archive.title\u{1e}" +
 "web-pages.appearance.drop.description\u{1e}" +
 "web-pages.appearance.drop.file\u{1e}" +
@@ -2892,82 +2887,24 @@ let words_keys : String =
 "web-pages.appearance.tint.description\u{1e}" +
 "web-pages.appearance.tint.title\u{1e}" +
 "web-pages.archive.search\u{1e}" +
-"web-pages.archivePolicy.add\u{1e}" +
-"web-pages.archivePolicy.archive\u{1e}" +
-"web-pages.archivePolicy.cancel\u{1e}" +
-"web-pages.archivePolicy.chats\u{1e}" +
-"web-pages.archivePolicy.closeAction\u{1e}" +
-"web-pages.archivePolicy.counts\u{1e}" +
-"web-pages.archivePolicy.editAction\u{1e}" +
-"web-pages.archivePolicy.keep\u{1e}" +
-"web-pages.archivePolicy.more\u{1e}" +
-"web-pages.archivePolicy.name\u{1e}" +
-"web-pages.archivePolicy.newOption\u{1e}" +
-"web-pages.archivePolicy.optionCount\u{1e}" +
-"web-pages.archivePolicy.readAction\u{1e}" +
-"web-pages.archivePolicy.remove\u{1e}" +
-"web-pages.archivePolicy.rubric\u{1e}" +
-"web-pages.archivePolicy.save\u{1e}" +
-"web-pages.archivePolicy.saveAction\u{1e}" +
-"web-pages.archivePolicy.saved\u{1e}" +
-"web-pages.archivePolicy.textLead\u{1e}" +
-"web-pages.archivePolicy.title\u{1e}" +
 "web-pages.archiving.adminOnly\u{1e}" +
 "web-pages.archiving.auto.description\u{1e}" +
 "web-pages.archiving.auto.title\u{1e}" +
 "web-pages.archiving.days\u{1e}" +
-"web-pages.archiving.hintNoReview\u{1e}" +
-"web-pages.archiving.hintSomeReview\u{1e}" +
 "web-pages.archiving.idle\u{1e}" +
 "web-pages.archiving.mode\u{1e}" +
 "web-pages.archiving.mode.idle\u{1e}" +
 "web-pages.archiving.mode.idleHint\u{1e}" +
 "web-pages.archiving.mode.off\u{1e}" +
 "web-pages.archiving.mode.offHint\u{1e}" +
-"web-pages.archiving.mode.reviewed\u{1e}" +
-"web-pages.archiving.mode.reviewedHint\u{1e}" +
 "web-pages.archiving.never\u{1e}" +
-"web-pages.archiving.review\u{1e}" +
-"web-pages.archiving.reviewGo\u{1e}" +
-"web-pages.archiving.reviewNeeded\u{1e}" +
-"web-pages.archiving.reviewOffShort\u{1e}" +
-"web-pages.archiving.reviewOnShort\u{1e}" +
 "web-pages.archiving.saveWhat\u{1e}" +
 "web-pages.archiving.saved\u{1e}" +
 "web-pages.archiving.slack\u{1e}" +
 "web-pages.archiving.slackHint\u{1e}" +
-"web-pages.archiving.stalled\u{1e}" +
-"web-pages.archiving.stationNeedsReview\u{1e}" +
 "web-pages.archiving.summary\u{1e}" +
 "web-pages.archiving.title\u{1e}" +
 "web-pages.archiving.upgrade\u{1e}" +
-"web-pages.automaticDecisions.addStation\u{1e}" +
-"web-pages.automaticDecisions.adminOnly\u{1e}" +
-"web-pages.automaticDecisions.choosePoint\u{1e}" +
-"web-pages.automaticDecisions.completion\u{1e}" +
-"web-pages.automaticDecisions.completionNote\u{1e}" +
-"web-pages.automaticDecisions.completionShort\u{1e}" +
-"web-pages.automaticDecisions.configAction\u{1e}" +
-"web-pages.automaticDecisions.disabled\u{1e}" +
-"web-pages.automaticDecisions.enabled\u{1e}" +
-"web-pages.automaticDecisions.enabledWith\u{1e}" +
-"web-pages.automaticDecisions.model\u{1e}" +
-"web-pages.automaticDecisions.noModels\u{1e}" +
-"web-pages.automaticDecisions.offline\u{1e}" +
-"web-pages.automaticDecisions.offlineNote\u{1e}" +
-"web-pages.automaticDecisions.pickModel\u{1e}" +
-"web-pages.automaticDecisions.readingConfig\u{1e}" +
-"web-pages.automaticDecisions.refresh\u{1e}" +
-"web-pages.automaticDecisions.refreshAction\u{1e}" +
-"web-pages.automaticDecisions.refreshed\u{1e}" +
-"web-pages.automaticDecisions.review\u{1e}" +
-"web-pages.automaticDecisions.reviewAction\u{1e}" +
-"web-pages.automaticDecisions.reviewStarted\u{1e}" +
-"web-pages.automaticDecisions.save\u{1e}" +
-"web-pages.automaticDecisions.saved\u{1e}" +
-"web-pages.automaticDecisions.title\u{1e}" +
-"web-pages.automaticDecisions.unavailable\u{1e}" +
-"web-pages.automaticDecisions.upgrade\u{1e}" +
 "web-pages.chat.screenAgent\u{1e}" +
 "web-pages.connect.effects.mentionOnly.feishu\u{1e}" +
 "web-pages.connect.effects.noMention.feishu\u{1e}" +
@@ -5371,11 +5308,9 @@ let en_packed : String =
 "Accent color\u{1e}" +
 "Whether a finished chat suggests archiving it: faded in the sidebar. Only on this device; the archive button in the bar, its shortcut and the context menu stay either way.\u{1e}" +
 "When done\u{1e}" +
-"Suggested once every agent said it is done, nothing waits for your decision and you have read it. It goes by these states, not by what was said; where the station has archive suggestions on, by the model's review.\u{1e}" +
+"Suggested once every agent said it is done, nothing waits for your decision and you have read it. It goes by these states, not by what was said.\u{1e}" +
 "Off\u{1e}" +
 "Finished chats look as usual; archive them yourself when you like.\u{1e}" +
-"After review\u{1e}" +
-"Suggested only for chats the station's archive suggestions (Settings → Automatic decisions) found to have nothing left. Stations without archive suggestions on suggest none.\u{1e}" +
 "Archive suggestions\u{1e}" +
 "Path tells the agent where the file is; File puts it on the chat's station\u{1e}" +
 "File\u{1e}" +
@@ -5463,82 +5398,24 @@ let en_packed : String =
 "The page and sidebar take a little of the accent color; off, they are plain white and neutral grey\u{1e}" +
 "Tinted background\u{1e}" +
 "Search archive\u{1e}" +
-"Add\u{1e}" +
-"Suggest archiving\u{1e}" +
-"Cancel\u{1e}" +
-"Chats classified as this in the last {days} days\u{1e}" +
-"Close the archive policy\u{1e}" +
-"Whether it suggests archiving\u{1e}" +
-"Edit the archive policy\u{1e}" +
-"Don't suggest\u{1e}" +
-"{n} more\u{1e}" +
-"Name\u{1e}" +
-"New option\u{1e}" +
-"{n} options\u{1f}{n} option\u{1e}" +
-"Read the archive policy\u{1e}" +
-"Remove\u{1e}" +
-"When a chat fits this option\u{1e}" +
-"Save\u{1e}" +
-"Save the archive policy\u{1e}" +
-"Archive policy saved; finished chats will be rechecked under the new policy\u{1e}" +
-"The decision model reads this first when judging a chat; options are listed below\u{1e}" +
-"Archive policy\u{1e}" +
 "Only workspace managers can change this.\u{1e}" +
 "A station puts finished chats that have been idle for a while into the archive on its own: nothing running, nothing waiting for someone, nothing unread by whoever started it. Archived chats can be restored any time; pinned and kept chats are never archived on their own. Each station has its own setting, which only workspace managers can change.\u{1e}" +
 "Automatic archiving\u{1e}" +
 "{n} days\u{1e}" +
-"No station has archive suggestions on, so After review suggests nothing; turn them on in Automatic decisions to use it.\u{1e}" +
-"Only {on} has archive suggestions on; chats on {off} are not suggested.\u{1e}" +
 "Idle for\u{1e}" +
 "How it archives\u{1e}" +
 "When idle\u{1e}" +
 "Archived once idle for the days below. It goes by states, not by what was said: something mentioned but left undone goes unnoticed.\u{1e}" +
 "Never\u{1e}" +
 "This station archives no chat on its own; archive them by hand.\u{1e}" +
-"After review\u{1e}" +
-"Archived once idle for the days below and the archive suggestions found nothing left to do.\u{1e}" +
 "Never\u{1e}" +
-"Archive suggestions\u{1e}" +
-"Settings\u{1e}" +
-"This station has archive suggestions off, so no chat is archived on its own for now.\u{1e}" +
-"Off\u{1e}" +
-"On · {model}\u{1e}" +
 "save automatic archiving\u{1e}" +
 "Automatic archiving saved\u{1e}" +
 "Chats only in Slack\u{1e}" +
 "Archived even when waiting for a reply, as nobody answers them in still.fail; they come back when someone speaks in Slack.\u{1e}" +
-"After review, but archive suggestions are off: nothing is archived for now\u{1e}" +
-"To choose After review, turn on this station's archive suggestions first.\u{1e}" +
 "{how} · Slack: {slack}\u{1e}" +
 "Archive\u{1e}" +
 "Update this station to set automatic archiving\u{1e}" +
-"Add a station to configure automatic decisions\u{1e}" +
-"Only administrators can configure automatic decisions and view checks\u{1e}" +
-"Choose a decision point, then configure each station’s model\u{1e}" +
-"Archive suggestions\u{1e}" +
-"After an agent marks a chat done, check in the background whether anything remains, and suggest archiving if not\u{1e}" +
-"Suggest archiving after a chat is marked done\u{1e}" +
-"Automatic decision settings\u{1e}" +
-"Off\u{1e}" +
-"Enabled\u{1e}" +
-"Enabled · {model}\u{1e}" +
-"Decision model\u{1e}" +
-"No models available\u{1e}" +
-"Station offline\u{1e}" +
-"Configure and view checks when the station is online\u{1e}" +
-"Choose a model\u{1e}" +
-"Loading settings\u{1e}" +
-"Rediscover models\u{1e}" +
-"Refresh decision models\u{1e}" +
-"Models refreshed\u{1e}" +
-"Review undecided chats\u{1e}" +
-"Review undecided chats\u{1e}" +
-"Review started; results appear in the log\u{1e}" +
-"Save changes\u{1e}" +
-"Automatic decisions saved\u{1e}" +
-"Automatic decisions\u{1e}" +
-"{model} · Unavailable\u{1e}" +
-"Update this station to use automatic decisions\u{1e}" +
 "An agent is using it\u{1e}" +
 "From now on only groups where it is mentioned go to the session; messages in groups already in it still arrive.\u{1e}" +
 "No @ needed: every message in every group and chat it is in goes to the agent, which uses noticeably more.\u{1e}" +
@@ -7930,11 +7807,9 @@ let ja_packed : String =
 "アクセントカラー\u{1e}" +
 "完了したチャットをサイドバーで薄く表示してアーカイブを提案するかどうかを設定します。このデバイスにのみ適用され、上部バーのアーカイブボタン、ショートカット、右クリックメニューには影響しません。\u{1e}" +
 "完了時\u{1e}" +
-"すべての agent が完了し、あなたの判断待ちがなく、既読になった時点で提案します。会話内容ではなく状態のみで判定し、station でアーカイブ提案が有効な場合はモデルの判断に従います。\u{1e}" +
+"すべての agent が完了し、あなたの判断待ちがなく、既読になった時点で提案します。会話内容ではなく状態のみで判定します。\u{1e}" +
 "オフ\u{1e}" +
 "完了したチャットも通常どおり表示されます。必要なときに手動でアーカイブしてください。\u{1e}" +
-"モデルで判断\u{1e}" +
-"station のアーカイブ提案（設定 → 自動判断）で残りの作業がないと判断されたチャットのみ提案します。アーカイブ提案が無効な station では提案されません。\u{1e}" +
 "アーカイブ提案\u{1e}" +
 "「パス」はファイルの場所だけを agent に伝え、「ファイル」はチャットの station にファイルを配置します\u{1e}" +
 "ファイル\u{1e}" +
@@ -8022,82 +7897,24 @@ let ja_packed : String =
 "ページとサイドバーの背景にアクセントカラーをほんのり反映します。オフにすると色味のない白とニュートラルグレーになります\u{1e}" +
 "背景の色付け\u{1e}" +
 "アーカイブを検索\u{1e}" +
-"追加\u{1e}" +
-"アーカイブを推奨\u{1e}" +
-"キャンセル\u{1e}" +
-"直近 {days} 日間にこの項目と判定されたチャット\u{1e}" +
-"アーカイブポリシーを閉じる\u{1e}" +
-"アーカイブ推奨の有無\u{1e}" +
-"アーカイブポリシーを編集\u{1e}" +
-"推奨しない\u{1e}" +
-"ほか {n} 件\u{1e}" +
-"名前\u{1e}" +
-"新しい選択肢\u{1e}" +
-"{n} 個の選択肢\u{1e}" +
-"アーカイブポリシーを読み込み\u{1e}" +
-"削除\u{1e}" +
-"この選択肢に該当する条件\u{1e}" +
-"保存\u{1e}" +
-"アーカイブポリシーを保存\u{1e}" +
-"アーカイブポリシーを保存しました。完了済みのチャットは新しいポリシーで再判定されます\u{1e}" +
-"判断モデルがチャットを判定する際、まずこの説明を読みます。選択肢は下に並びます\u{1e}" +
-"アーカイブポリシー\u{1e}" +
 "ワークスペース管理者のみ変更できます。\u{1e}" +
 "station は、完了後にしばらくアイドル状態が続いたチャット（実行中の処理なし・人の対応待ちなし・開始者の未読なし）を自動的にアーカイブします。アーカイブ後もいつでも元に戻せます。ピン留めされたチャットや「保持」にしたチャットは自動アーカイブされません。設定は station ごとに分かれており、ワークスペース管理者のみ変更できます。\u{1e}" +
 "自動アーカイブ\u{1e}" +
 "{n} 日\u{1e}" +
-"現在アーカイブ提案を有効にしている station がないため、「モデルで判断」を選んでも提案されません。利用するには先に「自動判断」で有効にしてください。\u{1e}" +
-"アーカイブ提案が有効なのは {on} のみです。{off} 上のチャットは提案されません。\u{1e}" +
 "アイドル期間\u{1e}" +
 "自動アーカイブ条件\u{1e}" +
 "アイドル時\u{1e}" +
 "下の日数以上アイドル状態が続くとアーカイブします。会話内容ではなく状態のみで判定するため、会話内で触れられた未完了の作業は検出できません。\u{1e}" +
 "自動アーカイブしない\u{1e}" +
 "この station はチャットを自動アーカイブしません。必要なときに手動でアーカイブしてください。\u{1e}" +
-"モデルで判断\u{1e}" +
-"下の日数以上アイドル状態が続き、かつアーカイブ提案で残りの作業がないと判断された場合にアーカイブします。\u{1e}" +
 "アーカイブしない\u{1e}" +
-"アーカイブ提案\u{1e}" +
-"設定へ\u{1e}" +
-"この station ではアーカイブ提案が無効なため、現在はどのチャットも自動アーカイブされません。\u{1e}" +
-"オフ\u{1e}" +
-"オン · {model}\u{1e}" +
 "自動アーカイブ設定を保存\u{1e}" +
 "自動アーカイブ設定を保存しました\u{1e}" +
 "Slack のみのチャット\u{1e}" +
 "still.fail 上で返信されることがないため、返信待ちの状態でもアーカイブされます。Slack で誰かが発言すると一覧に戻ります。\u{1e}" +
-"「モデルで判断」ですがアーカイブ提案がオフのため、現在は自動アーカイブされません\u{1e}" +
-"「モデルで判断」を選ぶには、先にこの station のアーカイブ提案を有効にしてください。\u{1e}" +
 "{how} · Slack：{slack}\u{1e}" +
 "アーカイブ\u{1e}" +
 "この station をアップデートすると自動アーカイブを設定できます\u{1e}" +
-"station を追加すると自動判断を設定できます\u{1e}" +
-"自動判断の設定と履歴の閲覧は管理者のみ行えます\u{1e}" +
-"判断項目を選び、各 station で使用するモデルを設定します\u{1e}" +
-"アーカイブ提案\u{1e}" +
-"agent が完了とマークしたあと、残りの作業がないかバックグラウンドで判定し、なければアーカイブを提案します\u{1e}" +
-"完了マーク後にアーカイブを提案するか判定\u{1e}" +
-"自動判断の設定\u{1e}" +
-"オフ\u{1e}" +
-"有効\u{1e}" +
-"有効 · {model}\u{1e}" +
-"判断モデル\u{1e}" +
-"利用可能なモデルがありません\u{1e}" +
-"station オフライン\u{1e}" +
-"station がオンラインになると設定と履歴の閲覧ができます\u{1e}" +
-"モデルを選択\u{1e}" +
-"設定を読み込み中\u{1e}" +
-"モデルを再検出\u{1e}" +
-"判断モデルを更新\u{1e}" +
-"モデルを更新しました\u{1e}" +
-"未判定のチャットを確認\u{1e}" +
-"未判定のチャットを確認\u{1e}" +
-"確認を開始しました。結果は履歴に表示されます\u{1e}" +
-"変更を保存\u{1e}" +
-"自動判断を保存しました\u{1e}" +
-"自動判断\u{1e}" +
-"{model} · 利用不可\u{1e}" +
-"この station をアップデートすると自動判断を利用できます\u{1e}" +
 "agent が操作中\u{1e}" +
 "今後は @メンションされたグループのみセッションに入ります。すでにセッションに入っているグループのメッセージは引き続き届きます。\u{1e}" +
 "@メンション不要：参加しているすべてのグループと個別チャットのメッセージが agent に送られるため、利用量が大幅に増加します。\u{1e}" +
@@ -10489,11 +10306,9 @@ let ko_packed : String =
 "강조 색상\u{1e}" +
 "완료된 대화를 보관하도록 사이드바에서 흐리게 표시해 알려줄지 선택합니다. 이 기기에만 적용되며, 상단 바의 보관 버튼, 단축키, 우클릭 메뉴에는 영향을 주지 않습니다.\u{1e}" +
 "완료 시\u{1e}" +
-"모든 agent가 완료를 표시했고, 결정 대기 중인 항목이 없으며, 메시지를 읽었을 때 제안합니다. 대화 내용이 아닌 상태만 기준으로 하며, station에 보관 제안이 켜져 있으면 모델의 검토 결과에 따릅니다.\u{1e}" +
+"모든 agent가 완료를 표시했고, 결정 대기 중인 항목이 없으며, 메시지를 읽었을 때 제안합니다. 대화 내용이 아닌 상태만 기준으로 합니다.\u{1e}" +
 "끄기\u{1e}" +
 "완료된 대화도 평소처럼 표시되며, 필요할 때 직접 보관합니다.\u{1e}" +
-"모델 검토 후\u{1e}" +
-"station의 보관 제안(설정 → 자동 결정)에서 남은 할 일이 없다고 판단한 대화만 표시합니다. 보관 제안이 꺼져 있는 station의 대화는 표시하지 않습니다.\u{1e}" +
 "보관 제안 표시\u{1e}" +
 "경로 전송은 agent에게 파일 위치만 알려주고, 파일 전송은 대화가 속한 station에 파일을 업로드합니다\u{1e}" +
 "파일 전송\u{1e}" +
@@ -10581,82 +10396,24 @@ let ko_packed : String =
 "페이지와 사이드바 바탕에 강조 색상이 은은하게 더해집니다. 끄면 색조 없는 순백색과 무채색 회색으로 표시됩니다\u{1e}" +
 "배경 색조 적용\u{1e}" +
 "보관함 검색\u{1e}" +
-"추가\u{1e}" +
-"보관 제안\u{1e}" +
-"취소\u{1e}" +
-"최근 {days}일 동안 이 항목으로 분류된 대화\u{1e}" +
-"보관 정책 닫기\u{1e}" +
-"보관 제안 여부\u{1e}" +
-"보관 정책 수정\u{1e}" +
-"제안 안 함\u{1e}" +
-"{n}개 더\u{1e}" +
-"이름\u{1e}" +
-"새 옵션\u{1e}" +
-"{n}개 옵션\u{1e}" +
-"보관 정책 불러오기\u{1e}" +
-"삭제\u{1e}" +
-"이 옵션에 해당하는 경우\u{1e}" +
-"저장\u{1e}" +
-"보관 정책 저장\u{1e}" +
-"보관 정책이 저장되었습니다. 완료된 대화는 새 정책에 따라 다시 확인합니다\u{1e}" +
-"결정 모델이 대화를 판단할 때 이 설명을 먼저 읽습니다. 세부 옵션은 아래에 나열됩니다\u{1e}" +
-"보관 정책\u{1e}" +
 "워크스페이스 관리자만 변경할 수 있습니다.\u{1e}" +
 "station은 완료된 후 일정 시간 유휴 상태인 대화(실행 중인 작업 없음, 응답 대기 없음, 시작한 사람의 읽지 않은 메시지 없음)를 자동으로 보관합니다. 보관된 대화는 언제든 복원할 수 있으며, 고정되거나 ‘유지’로 표시된 대화는 자동 보관되지 않습니다. 각 station별로 설정하며 워크스페이스 관리자만 변경할 수 있습니다.\u{1e}" +
 "자동 보관\u{1e}" +
 "{n}일\u{1e}" +
-"현재 보관 제안이 켜진 station이 없어 ‘모델 검토 후’를 선택해도 제안되지 않습니다. 사용하려면 먼저 자동 결정에서 켜세요.\u{1e}" +
-"{on}에만 보관 제안이 켜져 있으며, {off}의 대화는 제안되지 않습니다.\u{1e}" +
 "유휴 기간\u{1e}" +
 "자동 보관 방식\u{1e}" +
 "유휴 상태일 때\u{1e}" +
 "아래에 지정한 일수 동안 유휴 상태이면 보관합니다. 대화 내용이 아닌 상태만 확인하므로, 대화에서 언급되었지만 끝나지 않은 일은 구분하지 못합니다.\u{1e}" +
 "자동 보관 안 함\u{1e}" +
 "이 station은 대화를 자동으로 보관하지 않으며, 필요할 때 직접 보관합니다.\u{1e}" +
-"모델 검토 후\u{1e}" +
-"아래에 지정한 일수 동안 유휴 상태이고 보관 제안에서 남은 할 일이 없다고 판단한 경우에만 보관합니다.\u{1e}" +
 "보관 안 함\u{1e}" +
-"보관 제안\u{1e}" +
-"설정\u{1e}" +
-"이 station에 보관 제안이 꺼져 있어 현재 어떤 대화도 자동 보관되지 않습니다.\u{1e}" +
-"꺼짐\u{1e}" +
-"켜짐 · {model}\u{1e}" +
 "자동 보관 설정 저장\u{1e}" +
 "자동 보관 설정이 저장되었습니다\u{1e}" +
 "Slack에만 있는 대화\u{1e}" +
 "still.fail 안에서는 답장할 사람이 없으므로 응답 대기 중이어도 보관됩니다. Slack에서 다시 대화가 오가면 목록으로 돌아옵니다.\u{1e}" +
-"모델 검토 후로 설정되었으나 보관 제안이 꺼져 있음: 현재 자동 보관되지 않음\u{1e}" +
-"‘모델 검토 후’를 선택하려면 먼저 이 station의 보관 제안을 켜세요.\u{1e}" +
 "{how} · Slack: {slack}\u{1e}" +
 "보관\u{1e}" +
 "자동 보관을 설정하려면 이 station을 업데이트하세요\u{1e}" +
-"자동 결정을 설정하려면 station을 추가하세요\u{1e}" +
-"관리자만 자동 결정을 설정하고 기록을 볼 수 있습니다\u{1e}" +
-"결정 지점을 선택한 후 각 station에서 사용할 모델을 설정하세요\u{1e}" +
-"보관 제안\u{1e}" +
-"agent가 완료로 표시한 후 남은 할 일이 있는지 백그라운드에서 확인하고, 없으면 보관을 제안합니다\u{1e}" +
-"완료 표시 후 보관 제안 여부 판단\u{1e}" +
-"자동 결정 설정\u{1e}" +
-"사용 안 함\u{1e}" +
-"사용\u{1e}" +
-"사용 중 · {model}\u{1e}" +
-"결정 모델\u{1e}" +
-"사용 가능한 모델 없음\u{1e}" +
-"station 오프라인\u{1e}" +
-"station이 온라인 상태가 되면 설정 및 기록 확인이 가능합니다\u{1e}" +
-"모델 선택\u{1e}" +
-"설정 불러오는 중\u{1e}" +
-"모델 다시 탐색\u{1e}" +
-"결정 모델 새로고침\u{1e}" +
-"모델 새로고침됨\u{1e}" +
-"미결정 대화 검토\u{1e}" +
-"미결정 대화 검토\u{1e}" +
-"검토를 시작했습니다. 결과는 기록에서 확인하세요\u{1e}" +
-"변경사항 저장\u{1e}" +
-"자동 결정이 저장되었습니다\u{1e}" +
-"자동 결정\u{1e}" +
-"{model} · 사용할 수 없음\u{1e}" +
-"자동 결정을 사용하려면 이 station을 업데이트하세요\u{1e}" +
 "agent가 조작 중\u{1e}" +
 "앞으로 @멘션된 그룹만 세션으로 전달되며, 이미 세션에 포함된 그룹의 메시지는 계속 전달됩니다.\u{1e}" +
 "@멘션 불필요: 참여 중인 모든 그룹과 1:1 채팅의 모든 메시지가 agent에게 전달되어 사용량이 크게 늘어납니다.\u{1e}" +
@@ -13048,11 +12805,9 @@ let zh_packed : String =
 "主题色\u{1e}" +
 "做完的 chat 要不要提示你归档：侧栏里变淡。只对这台设备生效；顶栏的归档按钮、快捷键和右键菜单都不受影响。\u{1e}" +
 "做完就提示\u{1e}" +
-"所有 agent 都说做完了、没有待你决定的事、你也读过了，就提示。只看状态，不读内容；station 开了归档建议时，按模型的判断提示。\u{1e}" +
+"所有 agent 都说做完了、没有待你决定的事、你也读过了，就提示。只看状态，不读内容。\u{1e}" +
 "不提示\u{1e}" +
 "做完的 chat 照常显示，需要时自己归档。\u{1e}" +
-"按模型判断\u{1e}" +
-"只提示 station 的归档建议（设置 → 自动决策）判断为没有后续事项的 chat。没开归档建议的 station 不会提示。\u{1e}" +
 "提示归档\u{1e}" +
 "发路径只告诉 agent 文件在哪；发文件会把文件放进 chat 所在的 station\u{1e}" +
 "发文件\u{1e}" +
@@ -13140,82 +12895,24 @@ let zh_packed : String =
 "页面和侧栏的底色带一点主题色；关闭后是纯白和中性灰，不带色相\u{1e}" +
 "背景着色\u{1e}" +
 "搜索归档\u{1e}" +
-"添加\u{1e}" +
-"推荐归档\u{1e}" +
-"取消\u{1e}" +
-"最近 {days} 天判定为此项的 chat\u{1e}" +
-"关闭归档策略\u{1e}" +
-"是否推荐归档\u{1e}" +
-"修改归档策略\u{1e}" +
-"不推荐\u{1e}" +
-"还有 {n} 个\u{1e}" +
-"名称\u{1e}" +
-"新选项\u{1e}" +
-"{n} 个选项\u{1e}" +
-"读取归档策略\u{1e}" +
-"删除\u{1e}" +
-"判定为此项的情况\u{1e}" +
-"保存\u{1e}" +
-"保存归档策略\u{1e}" +
-"归档策略已保存，已完成的 chat 将按新策略重新检查\u{1e}" +
-"决策模型判断 chat 时先读取这段说明；选项逐项列在下方\u{1e}" +
-"归档策略\u{1e}" +
 "只有 workspace 管理员能修改。\u{1e}" +
 "station 会把做完、又空闲了一段时间的 chat 自动收进归档：没有任务在跑、没在等人、发起人没有未读。归档后随时可以在归档里还原；固定和「保留」的 chat 不会被自动归档。每台 station 分开设置，只有 workspace 管理员能改。\u{1e}" +
 "自动归档\u{1e}" +
 "{n} 天\u{1e}" +
-"现在没有 station 开启归档建议，所以「按模型判断」不会有任何提示；要用它，先在自动决策里开启。\u{1e}" +
-"只有 {on} 开启了归档建议；{off} 上的 chat 不会提示。\u{1e}" +
 "空闲多久\u{1e}" +
 "怎么自动归档\u{1e}" +
 "空闲就归档\u{1e}" +
 "空闲超过下面的天数就归档。只看状态，不读内容：chat 里提到但没做完的事，它看不出来。\u{1e}" +
 "不自动归档\u{1e}" +
 "这台 station 不会自动归档 chat，需要时手动归档。\u{1e}" +
-"按模型判断\u{1e}" +
-"空闲超过下面的天数，并且归档建议判断为没有后续事项，才归档。\u{1e}" +
 "不归档\u{1e}" +
-"归档建议\u{1e}" +
-"去设置\u{1e}" +
-"这台 station 没开归档建议，所以现在不会自动归档任何 chat。\u{1e}" +
-"未开启\u{1e}" +
-"已开启 · {model}\u{1e}" +
 "保存自动归档设置\u{1e}" +
 "已保存自动归档设置\u{1e}" +
 "只在 Slack 里的对话\u{1e}" +
 "停在等人回复时也会归档，因为没人会在 still.fail 里回它；Slack 里有人再说话，它就会回来。\u{1e}" +
-"按模型判断，但归档建议没开：现在不会自动归档\u{1e}" +
-"要选「按模型判断」，先开启这台 station 的归档建议。\u{1e}" +
 "{how} · Slack：{slack}\u{1e}" +
 "归档\u{1e}" +
 "更新这台 station 后可以设置自动归档\u{1e}" +
-"添加 station 后可配置自动决策\u{1e}" +
-"只有管理员可以配置自动决策和查看记录\u{1e}" +
-"选择决策点，分别设置各 station 使用的模型\u{1e}" +
-"归档建议\u{1e}" +
-"agent 标记完成后，异步判断此 chat 是否还有后续事项，若无则推荐归档\u{1e}" +
-"标记完成后判断是否推荐归档\u{1e}" +
-"自动决策配置\u{1e}" +
-"未启用\u{1e}" +
-"启用\u{1e}" +
-"已启用 · {model}\u{1e}" +
-"决策模型\u{1e}" +
-"暂无可用模型\u{1e}" +
-"station 离线\u{1e}" +
-"station 上线后可配置和查看记录\u{1e}" +
-"选择模型\u{1e}" +
-"正在读取配置\u{1e}" +
-"重新发现模型\u{1e}" +
-"刷新决策模型\u{1e}" +
-"已刷新模型\u{1e}" +
-"检查未决策的 chat\u{1e}" +
-"检查未决策的 chat\u{1e}" +
-"已开始检查，结果见记录\u{1e}" +
-"保存修改\u{1e}" +
-"已保存自动决策\u{1e}" +
-"自动决策\u{1e}" +
-"{model} · 暂不可用\u{1e}" +
-"更新此 station 后可使用自动决策\u{1e}" +
 "agent 正在操作\u{1e}" +
 "此后仅被 @ 的群会进入会话；已进入会话的群中的消息仍会送达。\u{1e}" +
 "无需 @：它所在的所有群和私聊中的每条消息都会发送给 agent，用量会明显增加。\u{1e}" +
@@ -15607,11 +15304,9 @@ let zh_tw_packed : String =
 "主題色\u{1e}" +
 "做完的 chat 要不要提示你封存：側欄裡變淡。只對這台裝置生效；頂欄的封存按鈕、快捷鍵和右鍵選單都不受影響。\u{1e}" +
 "做完就提示\u{1e}" +
-"所有 agent 都說做完了、沒有待你決定的事、你也讀過了，就提示。只看狀態，不讀內容；station 開了封存建議時，按模型的判斷提示。\u{1e}" +
+"所有 agent 都說做完了、沒有待你決定的事、你也讀過了，就提示。只看狀態，不讀內容。\u{1e}" +
 "不提示\u{1e}" +
 "做完的 chat 照常顯示，需要時自己封存。\u{1e}" +
-"按模型判斷\u{1e}" +
-"只提示 station 的封存建議（設定 → 自動決策）判斷為沒有後續事項的 chat。沒開封存建議的 station 不會提示。\u{1e}" +
 "提示封存\u{1e}" +
 "傳路徑只告訴 agent 檔案在哪；傳檔案會把檔案放進 chat 所在的 station\u{1e}" +
 "傳檔案\u{1e}" +
@@ -15699,82 +15394,24 @@ let zh_tw_packed : String =
 "頁面和側欄的底色帶一點主題色；關閉後是純白和中性灰，不帶色相\u{1e}" +
 "背景著色\u{1e}" +
 "搜尋封存\u{1e}" +
-"新增\u{1e}" +
-"建議封存\u{1e}" +
-"取消\u{1e}" +
-"最近 {days} 天判定為此項的 chat\u{1e}" +
-"關閉封存策略\u{1e}" +
-"是否建議封存\u{1e}" +
-"修改封存策略\u{1e}" +
-"不建議\u{1e}" +
-"還有 {n} 個\u{1e}" +
-"名稱\u{1e}" +
-"新選項\u{1e}" +
-"{n} 個選項\u{1e}" +
-"讀取封存策略\u{1e}" +
-"刪除\u{1e}" +
-"判定為此項的情況\u{1e}" +
-"儲存\u{1e}" +
-"儲存封存策略\u{1e}" +
-"封存策略已儲存，已完成的 chat 將按新策略重新檢查\u{1e}" +
-"決策模型判斷 chat 時先讀取這段說明；選項逐項列在下方\u{1e}" +
-"封存策略\u{1e}" +
 "只有 workspace 管理員能修改。\u{1e}" +
 "station 會把做完、又閒置了一段時間的 chat 自動收進封存：沒有任務在跑、沒在等人、發起人沒有未讀。封存後隨時可以在封存裡還原；釘選和「保留」的 chat 不會被自動封存。每台 station 分開設定，只有 workspace 管理員能改。\u{1e}" +
 "自動封存\u{1e}" +
 "{n} 天\u{1e}" +
-"現在沒有 station 開啟封存建議，所以「按模型判斷」不會有任何提示；要用它，先在自動決策裡開啟。\u{1e}" +
-"只有 {on} 開啟了封存建議；{off} 上的 chat 不會提示。\u{1e}" +
 "閒置多久\u{1e}" +
 "怎麼自動封存\u{1e}" +
 "閒置就封存\u{1e}" +
 "閒置超過下面的天數就封存。只看狀態，不讀內容：chat 裡提到但沒做完的事，它看不出來。\u{1e}" +
 "不自動封存\u{1e}" +
 "這台 station 不會自動封存 chat，需要時手動封存。\u{1e}" +
-"按模型判斷\u{1e}" +
-"閒置超過下面的天數，並且封存建議判斷為沒有後續事項，才封存。\u{1e}" +
 "不封存\u{1e}" +
-"封存建議\u{1e}" +
-"前往設定\u{1e}" +
-"這台 station 沒開封存建議，所以現在不會自動封存任何 chat。\u{1e}" +
-"未開啟\u{1e}" +
-"已開啟 · {model}\u{1e}" +
 "儲存自動封存設定\u{1e}" +
 "已儲存自動封存設定\u{1e}" +
 "只在 Slack 裡的對話\u{1e}" +
 "停在等人回覆時也會封存，因為沒人會在 still.fail 裡回它；Slack 裡有人再說話，它就會回來。\u{1e}" +
-"按模型判斷，但封存建議沒開：現在不會自動封存\u{1e}" +
-"要選「按模型判斷」，先開啟這台 station 的封存建議。\u{1e}" +
 "{how} · Slack：{slack}\u{1e}" +
 "封存\u{1e}" +
 "更新這台 station 後可以設定自動封存\u{1e}" +
-"新增 station 後可設定自動決策\u{1e}" +
-"只有管理員可以設定自動決策和查看紀錄\u{1e}" +
-"選擇決策點，分別設定各 station 使用的模型\u{1e}" +
-"封存建議\u{1e}" +
-"agent 標記完成後，非同步判斷此 chat 是否還有後續事項，若無則建議封存\u{1e}" +
-"標記完成後判斷是否建議封存\u{1e}" +
-"自動決策設定\u{1e}" +
-"未啟用\u{1e}" +
-"啟用\u{1e}" +
-"已啟用 · {model}\u{1e}" +
-"決策模型\u{1e}" +
-"暫無可用模型\u{1e}" +
-"station 離線\u{1e}" +
-"station 上線後可設定和查看紀錄\u{1e}" +
-"選擇模型\u{1e}" +
-"正在讀取設定\u{1e}" +
-"重新偵測模型\u{1e}" +
-"重新整理決策模型\u{1e}" +
-"已重新整理模型\u{1e}" +
-"檢查未決策的 chat\u{1e}" +
-"檢查未決策的 chat\u{1e}" +
-"已開始檢查，結果見紀錄\u{1e}" +
-"儲存修改\u{1e}" +
-"已儲存自動決策\u{1e}" +
-"自動決策\u{1e}" +
-"{model} · 暫不可用\u{1e}" +
-"更新此 station 後可使用自動決策\u{1e}" +
 "agent 正在操作\u{1e}" +
 "此後僅被 @ 的群組會進入會話；已進入會話的群組中的訊息仍會送達。\u{1e}" +
 "無需 @：它所在的所有群組與私訊中的每則訊息都會傳送給 agent，用量會明顯增加。\u{1e}" +

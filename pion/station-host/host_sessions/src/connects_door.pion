@@ -164,7 +164,7 @@ fn asker_of(w : World, data : String, call : ConnectsCall) -> Asker {
 }
 
 // The decision models a connect of workspace `ws` (none: the home one) may ask for its automatic run: verified now on a
-// profile that workspace may use and usable (decisions_member.pion `dec_models_list`, connects.ts `autoOf`).
+// profile that workspace may use and usable (decision_models.pion `dec_models_list`, connects.ts `autoOf`).
 fn decision_model_ids(w : World, db : sql_db::Db, data : String, ws : Option[String]) -> Array[String] {
   let ids : Array[String] = []
   for m in dec_models_list(w,db,data,ws=Some(ws)) { ids.push(field(m,"id")) }

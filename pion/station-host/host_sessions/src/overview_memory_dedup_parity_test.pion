@@ -1,0 +1,48 @@
+// Parity tests for `station/test/overview-memory-dedup.test.ts`: overviews asked at once share one 5s measuring of
+// the processes' memory (groupMemory).
+
+import "base_codec"
+import "host_mesh"
+import "sql_db"
+
+test "parity(overview-memory-dedup): 5s process groupMemory dedup coalesces concurrent measurements and refreshes after 5000ms" {
+  let mem = ProcessMemoryDedup::new()
+  let mut measured = 0
+
+  // Wave 1: 3 concurrent callers at t=1_000_000 share 1 measurement.
+  let tok1 = match mem.begin("/d", "7", 1000000L) {
+    DedupStart::Lead(t) => { measured += 1; t }
+    _ => panic("mem leader 1")
+  }
+  let w1a = match mem.begin("/d", "7", 1000000L) { DedupStart::Wait(ch) => ch; _ => panic("w1a") }
+  let w1b = match mem.begin("/d", "7", 1000000L) { DedupStart::Wait(ch) => ch; _ => panic("w1b") }
+  mem.finish("/d", tok1, "7", 1000000L, Ok("7=2048"))
+  for ch in [w1a, w1b] {
+    match ch.recv() {
+      Some(Ok(raw)) => ds_must((decode_memory_map(raw).get(7).unwrap_or(0L) + 512L) / 1024L == 2L, "rssMb == 2")
+      _ => panic("expected Ok wave 1")
+    }
+  }
+  ds_must(measured == 1, "3 concurrent callers measured once")
+
+  // Within 5000ms: kept (still 1 measurement).
+  let within = mem.get_or_measure("/d", [7], 1004999L, fn(_ : Array[Int]) -> Result[Map[Int, Int64], String] {
+    measured += 1
+    Ok(Map::new())
+  })
+  ds_must(measured == 1, "within 5s kept")
+  ds_must(match within { Ok(m) => m.get(7) == Some(2048L); Err(_) => false }, "kept 2048")
+
+  // At +5000ms: expired, measured again once for 2 concurrent callers.
+  let tok2 = match mem.begin("/d", "7", 1005000L) {
+    DedupStart::Lead(t) => { measured += 1; t }
+    _ => panic("mem leader 2 after 5000ms")
+  }
+  let w2 = match mem.begin("/d", "7", 1005000L) { DedupStart::Wait(ch) => ch; _ => panic("w2") }
+  mem.finish("/d", tok2, "7", 1005000L, Ok("7=4096"))
+  match w2.recv() {
+    Some(Ok(raw)) => ds_must((decode_memory_map(raw).get(7).unwrap_or(0L) + 512L) / 1024L == 4L, "rssMb == 4")
+    _ => panic("expected Ok wave 2")
+  }
+  ds_must(measured == 2, "second wave measured once (total 2)")
+}

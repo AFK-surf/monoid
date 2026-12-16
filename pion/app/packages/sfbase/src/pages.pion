@@ -1291,9 +1291,6 @@ fn setting_kind(r : settings::Route) -> String {
     .VaultItems => "VaultItems"
     .VaultGrants => "VaultGrants"
     .VaultItem(_, _) => "VaultItem"
-    .AutoDecisions => "AutoDecisions"
-    .AutoCompletion => "AutoCompletion"
-    .AutoPolicy(_) => "AutoPolicy"
     .BarSettings => "BarSettings"
     .KeptFiles => "KeptFiles"
     .KeptChat(_, _) => "KeptChat"
@@ -1604,9 +1601,7 @@ fn setting_way(r : settings::Route) -> Array[settings::Route] {
     .Hub => [.Stations]
     .Scheduling => [.Stations]
     .MemoryDoc(a, _, _) => [.Memories, .Memory(a)]
-    .AutoCompletion => [.AutoDecisions]
     .VaultGrants => [.Vault]
-    .AutoPolicy(_) => [.AutoDecisions, .AutoCompletion]
     .ProfilesOverview | .ProfilesManage("") => [.Profiles("")]
     .ProfilesManage(a) => [.Stations, .Station(a), .Profiles(a)]
     _ => []
@@ -1974,10 +1969,8 @@ pub fn back_label(p : Page) -> String {
     .Setting(settings::Route::McpServers) => sf::t("web-pages.stations.mcp")
     .Setting(settings::Route::Jobs) => sf::t("web-pages.jobs.title")
     .Setting(settings::Route::Presets) => sf::t("web-pages.presets.title")
-    .Setting(settings::Route::AutoDecisions) => sf::t("web-pages.automaticDecisions.title")
-    .Setting(settings::Route::AutoCompletion) => sf::t("web-pages.automaticDecisions.completion")
     .Setting(settings::Route::Progress) => sf::t("web-pages.progress.title")
-    .Setting(settings::Route::Archiving) => sf::t("web-pages.archiving.titleWithDecisions")
+    .Setting(settings::Route::Archiving) => sf::t("web-pages.archiving.title")
     .Setting(settings::Route::Backup) => sf::t("web-pages.backup.title")
     .Setting(settings::Route::Shortcuts) => sf::t("web-main.shortcuts.title")
     .Setting(settings::Route::General) => sf::t("web-pages.settings.nav.general")

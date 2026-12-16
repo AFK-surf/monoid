@@ -1,6 +1,6 @@
 // What the sidebar's marks of a viewer's chats (chatMarks) and the archive whole (chats archived) run as a station
-// grows: every chat taken through a card waiting, one closed, a system card, options, a need, an archive review and a
-// verdict, the viewer's dismissals, keeps, pins and reads beside, at a size and at three times it. The reader
+// grows: every chat taken through a card waiting, one closed, a system card, options, a need,
+// the viewer's dismissals, keeps, pins and reads beside, at a size and at three times it. The reader
 // (stillfail-pion readops_views chatmarks.pion) runs the same statements whatever the size (each read by the chats'
 // ids, never once a chat), reads them by their indexes, answers as its reference does, and reads a page of the archive
 // by the archived alone (no table read whole).
@@ -58,10 +58,6 @@ function station(chats: number): string {
       case 6: { say(t, "person", "lin@example.com", "please decide"); const n = say(t, "agent", k, "which way?"); turn(k, "need_decision", [t, n, `1900000000.${String(ts).padStart(6, "0")}`]); break; }
       default: turn(k, "block"); break;
     }
-    const last = maxN(t);
-    if (i % 3 === 0) store.suggestArchive(k, t, last);
-    if (i % 3 === 1) store.setArchiveVerdict(k, t, last, { archive: true, reason: "idle" });
-    if (i % 6 === 2) store.setArchiveVerdict(k, t, last - 1, { archive: false, reason: "stale" });
     if (i % 4 === 0) store.keepChat("pat@example.com", t);
     if (i % 5 === 0) store.setPin("pat@example.com", k, true);
     if (i % 2 === 0) store.setRead("pat@example.com", t, 2);
@@ -69,7 +65,7 @@ function station(chats: number): string {
     if (i % 11 === 5) store.dismiss("pat@example.com", t, 1);
   }
   store.close();
-  writeFileSync(join(dir, "config.json"), JSON.stringify({ automaticDecisions: { completion: { enabled: true } } }));
+  writeFileSync(join(dir, "config.json"), JSON.stringify({}));
   return dir;
 }
 
@@ -110,12 +106,18 @@ test("chatMarks and a page of the archive run the same statements at three times
       for (const [op, args] of ASKS) {
         const m = await measured(program, op, args);
         assert.deepEqual(m.answer, JSON.parse(await reference.read(op, args, "en")), `${op} ${JSON.stringify(args)} at ${chats}`);
+        if (op === "chatMarks") {
+          for (const sql of m.calls.keys()) assert.doesNotMatch(sql, /archive_suggestions|archive_verdicts/i);
+        }
         sized.push({ calls: m.calls, fullscan: m.fullscan, chats });
       }
-      // (every branch taken: cards, needs, suggestions and verdicts shown)
+      // Exercise live marks at both sizes.
       const marks = JSON.parse(await program.read("chatMarks", { viewer }, "en"));
-      for (const part of ["card", "need", "verdicts"]) assert.ok(Object.keys(marks[part]).length > 0, `${part} empty at ${chats}`);
-      assert.ok(marks.suggested.length > 0 && marks.kept.length > 0 && marks.dismissed.length > 0, `marks at ${chats}`);
+      assert.deepEqual(marks.verdicts, {});
+      assert.deepEqual(marks.suggested, []);
+      assert.equal(marks.reviews, false);
+      for (const part of ["card", "need"]) assert.ok(Object.keys(marks[part]).length > 0, `${part} empty at ${chats}`);
+      assert.ok(marks.kept.length > 0 && marks.dismissed.length > 0, `marks at ${chats}`);
       runs.push(sized);
     } finally {
       program.close();
@@ -136,14 +138,15 @@ test("chatMarks and a page of the archive run the same statements at three times
 });
 
 /// A statement of chatmarks.pion's, by its name there.
-function statement(name: string): string {
-  const source = readFileSync(new URL("../../pion/station/packages/readops_views/src/chatmarks.pion", import.meta.url), "utf8");
+function statement(source: string, name: string): string {
   const m = source.match(new RegExp(`pub let ${name} : String = ("(?:[^"\\\\]|\\\\.)*")`));
   assert.ok(m, `no ${name} in chatmarks.pion`);
   return JSON.parse(m[1]!) as string;
 }
 
 test("the marks' statements read by the chats' ids, through indexes", () => {
+  const source = readFileSync(new URL("../../pion/station/packages/readops_views/src/chatmarks.pion", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /archive_suggestions|archive_verdicts/i);
   const data = station(8);
   const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
   try {
@@ -151,9 +154,8 @@ test("the marks' statements read by the chats' ids, through indexes", () => {
       ["MARKS_THREADS_SQL", ["[1,2,3]"]],
       ["DISMISSED_KEPT_SQL", ["pat@example.com", "[1,2,3]"]],
       ["CARDS_AT_ONCE_SQL", ["[1,2,3]"]],
-      ["REVIEWED_SQL", ["[1,2,3]"]],
     ] as const) {
-      const plan = (db.prepare(`EXPLAIN QUERY PLAN ${statement(name)}`).all(...args) as { detail: string }[]).map((r) => r.detail).join("\n");
+      const plan = (db.prepare(`EXPLAIN QUERY PLAN ${statement(source, name)}`).all(...args) as { detail: string }[]).map((r) => r.detail).join("\n");
       // (only the ids given, json_each's, are read through; every table by an index)
       for (const line of plan.split("\n")) assert.doesNotMatch(line, /^(?!.*\bVIRTUAL TABLE INDEX\b)SCAN (?!j\b)/, `${name}:\n${plan}`);
       assert.match(plan, /SEARCH/, `${name}:\n${plan}`);

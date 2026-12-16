@@ -61,49 +61,6 @@ test "agentEnv.form: opened as the station has them, a line that does not read k
   ch_must(c3 == "invalid_params" && w3 == i18n::tr("zh", "core-misc.params.missing_form"), "a form named: " + w3)
 }
 
-test "automaticDecisions.form and .policy: a model not offered refused, saved as the station takes them, a refusal leaves it to save again" {
-  let rt = effect::Runtime::new()
-  let st1 = ChStation::new()
-  let core = ch_core(rt, st1)
-  ch_overview(core, "st1", fm_ov_env())
-  let _ = ch_ok(core, 1, "automaticDecisions.form.open", fm_form_params("d", "{}"))
-  let (_, gone) = ch_refused(core, 2, "automaticDecisions.form.edit", fm_form_params("d", "{\"pickModel\":\"nope\"}"))
-  ch_must(gone == i18n::tr("zh", "core-misc.decisionForm.modelGone"), "not offered: " + gone)
-  let _ = ch_ok(core, 3, "automaticDecisions.form.edit", fm_form_params("d", "{\"enabled\":true}"))
-  let (_, pick) = ch_refused(core, 4, "automaticDecisions.form.save", fm_form_params("d", "{}"))
-  ch_must(pick == i18n::tr("zh", "core-misc.decisionForm.pickModel"), "a model first: " + pick)
-  let _ = ch_ok(core, 5, "automaticDecisions.form.edit", fm_form_params("d", "{\"pickOpen\":true}"))
-  let _ = ch_ok(core, 6, "automaticDecisions.form.edit", fm_form_params("d", "{\"pickModel\":\"gpt-6-astra\"}"))
-  let confirmed = ch_ok(core, 7, "automaticDecisions.form.edit", fm_form_params("d", "{\"pickConfirm\":true}"))
-  ch_must(ch_s(confirmed, "model") == "gpt-6-astra" && ch_s(confirmed, "dirty") == "true", "picked: " + base_codec::json_stringify(confirmed))
-  let shown = fm_form_topic(core, 8, "decisionForm", "d")
-  ch_must(ch_text(shown, ["pick", "modelText"]) == "GPT-6 Astra", "its control: " + ch_text(shown, ["pick"]))
-  let _ = ch_call(core, 9, "automaticDecisions.form.save", fm_form_params("d", "{}"))
-  let _ = rt.run_ready()
-  ch_must(st1.body_of("PUT", "/automatic-decisions") == "{\"completion\":{\"enabled\":true,\"model\":\"gpt-6-astra\"}}", "asked: " + st1.body_of("PUT", "/automatic-decisions"))
-  st1.answer("PUT", "/automatic-decisions", 500, "{\"error\":\"down\"}")
-  let _ = rt.run_ready()
-  ch_must(ch_text(ch_later(core, 9), ["error", "code"]) != "absent", "the refusal said")
-  let after = fm_form_topic(core, 10, "decisionForm", "d")
-  ch_must(ch_s(after, "pending") == "false" && ch_s(after, "dirty") == "true", "still to save: " + base_codec::json_stringify(after))
-  // the policy
-  let _ = ch_ok(core, 11, "automaticDecisions.policy.open", fm_form_params("p", "{}"))
-  let added = ch_ok(core, 12, "automaticDecisions.policy.edit", fm_form_params("p", "{\"add\":false}"))
-  ch_must(ch_text(added, ["options"]).contains("\"key\":\"o1\""), "an option added: " + ch_text(added, ["options"]))
-  let _ = ch_ok(core, 13, "automaticDecisions.policy.edit", fm_form_params("p", "{\"option\":\"o1\",\"name\":\"Keep\",\"rubric\":\"ongoing\"}"))
-  let (_, none) = ch_refused(core, 14, "automaticDecisions.policy.edit", fm_form_params("p", "{\"remove\":\"o9\"}"))
-  ch_must(none == i18n::tr("zh", "core-misc.policy.noOption"), "no such option: " + none)
-  let _ = ch_call(core, 15, "automaticDecisions.policy.save", fm_form_params("p", "{}"))
-  let _ = rt.run_ready()
-  ch_must(
-    st1.body_of("PUT", "/automatic-decisions/policy") == "{\"policy\":\"Archive done\",\"options\":[{\"id\":\"o-a\",\"name\":\"Done\",\"rubric\":\"finished\",\"archive\":true},{\"name\":\"Keep\",\"rubric\":\"ongoing\",\"archive\":false}]}",
-    "the policy asked: " + st1.body_of("PUT", "/automatic-decisions/policy"),
-  )
-  st1.answer("PUT", "/automatic-decisions/policy", 200, "{}")
-  let _ = rt.run_ready()
-  ch_must(ch_s(fm_form_topic(core, 16, "policyForm", "p"), "dirty") == "false", "saved")
-}
-
 test "profile.flow: a provider picked, its key typed, added as the station takes it; why it failed said on the page" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()

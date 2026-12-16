@@ -249,7 +249,7 @@ fn wire_failover_profile_hooks(
     }
     let (ticket, before) = profiles.tokens.begin_check(id)
     profiles.tokens.borrowed.local_recheck.set(id, ticket)
-    if !profiles.submit(CheckAny(id, "", true, ticket, gen, prev_check_json_of(db, id)), None, from="failover_recheck:255") {
+    if !profiles.submit(CheckAny(id, "", true, ticket, gen, prev_check_json_of(db, id), true), None, from="failover_recheck:255") {
       let _ = profiles.tokens.borrowed.local_recheck.remove(id)
       profiles.tokens.undo_check(id, before)
       return "failed"

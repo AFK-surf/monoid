@@ -685,14 +685,14 @@ test("blackbox HTTP: POST /profiles/:id/check reads a subscription by its runtim
 });
 
 
-test("blackbox HTTP: POST /automatic-decisions/refresh probes each profile's decision models with its own credentials, small ones first, real logprobs alone", { skip, timeout: 60000 }, async () => {
+test("blackbox HTTP: a profile's check probes its decision models with its own credentials, small ones first, real logprobs alone", { skip, timeout: 60000 }, async () => {
   const logprobs = (best: string) => ({
     choices: [{ logprobs: { content: [{ top_logprobs: ["A", "B", "C", "D"].map((token) => ({ token, logprob: Math.log(token === best ? 0.97 : 0.01) })) }] } }],
   });
   const ORDER = ["glm-5.1", "deepseek-v4-pro", "gpt-6-luna", "deepseek-flash", "qwen3.7-max", "qwen3.8-flash", "deepseek-v4.1-flash", "kimi-k2.7-thinking"];
-  let valid = false;
   const p = await standIn((a) => {
-    if (a.url === "/dec/chat/completions") return { status: 200, body: valid ? logprobs("B") : { choices: [{ message: { content: "B" } }] } };
+    if (a.url === "/dec/chat/completions") return { status: 200, body: logprobs("B") };
+    if (a.url === "/txt/chat/completions") return { status: 200, body: { choices: [{ message: { content: "B" } }] } };
     if (a.url === "/api/v1/models") return { status: 200, body: { data: [{ id: "big-model" }, { id: "qwen3.8-flash" }] } };
     if (a.url === "/ord/v1/models") return { status: 200, body: { data: ORDER.map((id) => ({ id })) } };
     if (a.url.endsWith("/chat/completions")) return { status: 200, body: logprobs("B") };
@@ -701,6 +701,7 @@ test("blackbox HTTP: POST /automatic-decisions/refresh probes each profile's dec
   });
   const s = await zhStation([
     { id: "dec-env", name: "env", runtime: "codex", home: "homes/dec-env", access: { kind: "env" }, env: { OPENAI_API_KEY: "private-profile-key", OPENAI_BASE_URL: `${p.base}/dec` }, models: ["gpt-6-luna"] },
+    { id: "dec-txt", name: "txt", runtime: "codex", home: "homes/dec-txt", access: { kind: "env" }, env: { OPENAI_API_KEY: "text-key", OPENAI_BASE_URL: `${p.base}/txt` }, models: ["gpt-6-luna"] },
     { id: "dec-api", name: "api", home: "homes/dec-api", access: { kind: "api-provider", provider: "custom", endpoint: `${p.base}/api/v1`, protocol: "chat_completions", key: "provider-key" } },
     { id: "dec-order", name: "ord", home: "homes/dec-order", access: { kind: "api-provider", provider: "custom", endpoint: `${p.base}/ord/v1`, protocol: "chat_completions", key: "k" } },
     { id: "dec-sub", name: "sub", runtime: "claude", home: "homes/dec-sub", access: { kind: "subscription" } },
@@ -710,16 +711,18 @@ test("blackbox HTTP: POST /automatic-decisions/refresh probes each profile's dec
   writeFileSync(join(sub, "status.json"), JSON.stringify({ loggedIn: true, subscriptionType: "max" }));
   writeFileSync(join(sub, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "tok", expiresAt: Date.now() + 3_600_000 } }));
   try {
-    const refresh = async () => {
-      const r = await s.ask("POST", "/automatic-decisions/refresh", {});
-      assert.equal(r.status, 200, r.text);
-      return r.text;
+    // (each profile checked as a manager asks it: what it can decide with is found as it is checked)
+    const checkAll = async () => {
+      for (const id of ["dec-env", "dec-txt", "dec-api", "dec-order", "dec-sub"]) {
+        const r = await s.ask("POST", `/profiles/${id}/check`, {});
+        assert.equal(r.status, 200, r.text);
+      }
     };
     const decisionOf = async (id: string) => {
       const ov = (await s.ask("GET", "/overview")).json;
       return { profile: ov.profiles.find((x: any) => x.id === id), text: JSON.stringify(ov) };
     };
-    await refresh();
+    await checkAll();
     const envProbes = p.asked.filter((a) => a.url === "/dec/chat/completions");
     assert.ok(envProbes.length > 0, "the env profile's endpoint asked");
     for (const a of envProbes) {
@@ -727,9 +730,7 @@ test("blackbox HTTP: POST /automatic-decisions/refresh probes each profile's dec
       assert.deepEqual([a.body.model, a.body.reasoning_effort, a.body.max_completion_tokens], ["gpt-6-luna", "none", 1]);
     }
     // A model name and a generated answer are not logprobs.
-    assert.notEqual((await decisionOf("dec-env")).profile.check.decision.state, "ready");
-    valid = true;
-    await refresh();
+    assert.notEqual((await decisionOf("dec-txt")).profile.check.decision.state, "ready");
     const env = await decisionOf("dec-env");
     assert.deepEqual([env.profile.check.decision.state, env.profile.check.decision.model], ["ready", "gpt-6-luna"]);
     assert.ok(!env.text.includes("private-profile-key"), "the capability never says the key");

@@ -3,7 +3,6 @@
  "put": [
   "archiving.save",
   "autoChats.save",
-  "automaticDecisions.save",
   "connect.put",
   "context.setAfresh",
   "diagnostics.setLogs",
@@ -268,8 +267,6 @@
   "what it does happens on the station (a process, a machine, a provider, the network): only the station knows how it ends": [
    "account.setPicture",
    "adb.pair",
-   "automaticDecisions.refresh",
-   "automaticDecisions.review",
    "chat.forSession",
    "chat.regenerateTitle",
    "chat.relay",
@@ -369,16 +366,11 @@
    "memory.put"
   ],
   "what it shows is the station's reading of what was asked (a rule parsed into its own words, the chats checked again under a policy): only it can say it": [
-   "automaticDecisions.policy",
    "proposal.resolve",
    "software.wait"
   ],
   "nothing this core keeps shows it: the page that sets it reads it anew (`tools.access`)": [
    "tools.setAccess"
-  ],
-  "a form's save is the one write it sends (`automaticDecisions.save`, `automaticDecisions.policy`, classed by their own names): the form says how it went as that write is answered": [
-   "automaticDecisions.form.save",
-   "automaticDecisions.policy.save"
   ],
   "where a new chat made by automatic assignment goes is the workspace's scheduler's to say: the chat has no station to be addressed by until it is answered (gone once a new chat is addressed by its own key)": [
    "newChat.place"
@@ -529,12 +521,6 @@
   "app.update",
   "auth.refresh",
   "auth.signOut",
-  "automaticDecisions.form.drop",
-  "automaticDecisions.form.edit",
-  "automaticDecisions.form.open",
-  "automaticDecisions.policy.drop",
-  "automaticDecisions.policy.edit",
-  "automaticDecisions.policy.open",
   "buddies",
   "cache.clear",
   "cache.clearAll",

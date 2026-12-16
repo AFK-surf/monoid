@@ -17,7 +17,8 @@ let MODEL_OVERVIEW_FIELDS : Array[String] = [
 /// Non-volatile overview fields read by `agentCard` (`views.ts` `AGENT_OVERVIEW_FIELDS`).
 let AGENT_OVERVIEW_FIELDS : Array[String] = ["profiles", "connects", "modelMakers", "contextCaps", "disk"]
 
-/// Overview fields projected into `station_part.settings`.
+/// Overview fields projected into `station_part.settings` (`automaticDecisions`, a station's from before: the archive
+/// review's, kept by the store's triggers as they were made).
 let SETTINGS_OVERVIEW_FIELDS : Array[String] = ["automaticDecisions", "archiving"]
 
 /// Overview fields projected into `station_part.row`.
@@ -1136,7 +1137,7 @@ fn overview_for_fit_check(
           match edited {
             Some(ed) if prior_fit && !ed.contains(k) && PATCH_EMPTY_ARR_FIT_FIELDS.contains(k) =>
             if pair.1 is base_codec::Json::Arr(_) { out.push((k, base_codec::json_arr([]))) } else { return value }
-            Some(ed) if prior_fit && ((k == "automaticDecisions" && !ed.contains("automaticDecisions") && !ed.contains("archiving")) || (!ed.contains(k) && PATCH_SKIP_OPT_OBJ_FIT_FIELDS.contains(k))) =>
+            Some(ed) if prior_fit && !ed.contains(k) && (k == "automaticDecisions" || PATCH_SKIP_OPT_OBJ_FIT_FIELDS.contains(k)) =>
             if pair.1 is base_codec::Json::Obj(_) || pair.1 is base_codec::Json::Null { () } else { return value }
             _ => out.push(pair)
           }
@@ -1318,7 +1319,7 @@ pub fn overview_changes_profiled(cols : Array[String], delta : Option[OverviewDe
 pub fn overview_changes_station_part(cols : Array[String], part : String, delta : Option[OverviewDelta] = None) -> Bool {
   if part == "profiles" || part == "machineLogins" {
     overview_changes_profiled(cols, delta=delta)
-  } else if part == "archiving" || part == "automaticDecisions" {
+  } else if part == "archiving" {
     match delta {
       Some(d) => d.settings_changed || d.fit_changed
       None => cols.length() == 0 || cols.contains("settings") || cols.contains("fit")

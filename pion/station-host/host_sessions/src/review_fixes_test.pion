@@ -26,29 +26,6 @@ test "shared workspace is never removed on archive expiry or exclusive_paths che
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "archive_policy isolates workspaces in SQLite and reads pre-existing rows" {
-  let dir = scratch("archive-policy-ws")
-  let data = dir + "/data"
-  debug_assert(station_sys::mkdir_p(data + "/mesh"), "mesh dir")
-  debug_assert(station_sys::write_file_atomic(data + "/mesh/cloud.json", "{\"workspace\":\"w1\"}".to_bytes()), "cloud.json")
-  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
-  ensure_archive_policy_table(db)
-  // Pre-seed home workspace (ws IS NULL) row directly in SQLite
-  let home_pol = "{\"policy\":\"Home rule\",\"options\":[{\"id\":\"a\",\"name\":\"A\",\"rubric\":\"r\",\"archive\":true},{\"id\":\"k\",\"name\":\"K\",\"rubric\":\"r\",\"archive\":false}]}"
-  let _ = db.run("INSERT INTO archive_policy(at,policy,author,summary,ws) VALUES(1000,?,'{}','init',NULL)", [base_codec::json_str(home_pol)])
-  // Seed a distinct joined workspace w2 row
-  let w2_pol = "{\"policy\":\"W2 rule\",\"options\":[{\"id\":\"a\",\"name\":\"A\",\"rubric\":\"r\",\"archive\":true},{\"id\":\"k\",\"name\":\"K\",\"rubric\":\"r\",\"archive\":false}]}"
-  let _ = db.run("INSERT INTO archive_policy(at,policy,author,summary,ws) VALUES(2000,?,'{}','init','w2')", [base_codec::json_str(w2_pol)])
-  let r_home = db.first("SELECT policy FROM archive_policy WHERE ws IS ? ORDER BY id DESC LIMIT 1", [base_codec::json_null()])
-  let r_w2 = db.first("SELECT policy FROM archive_policy WHERE ws IS ? ORDER BY id DESC LIMIT 1", [base_codec::json_str("w2")])
-  let r_w3 = db.first("SELECT policy FROM archive_policy WHERE ws IS ? ORDER BY id DESC LIMIT 1", [base_codec::json_str("w3")])
-  match r_home { Ok(Some(row)) => debug_assert(text_column(row, "policy").contains("Home rule"), "home policy"); _ => panic("missing home policy") }
-  match r_w2 { Ok(Some(row)) => debug_assert(text_column(row, "policy").contains("W2 rule"), "w2 policy"); _ => panic("missing w2 policy") }
-  match r_w3 { Ok(None) => (); _ => panic("w3 must not inherit w1 or w2 policy") }
-  db.close()
-  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
-}
-
 test "skill_component rejects path traversal and non-markdown names" {
   debug_assert(skill_component("demo") && skill_component("SKILL.md"), "valid names")
   for bad in ["", ".", "..", "../secret", "a/b", "a\\b", "demo/.."] {

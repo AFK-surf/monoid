@@ -9,9 +9,6 @@
 // - station/test/legacy-said-store.test.ts
 // - station/test/legacy-edits-store.test.ts
 // - station/test/legacy-login-store.test.ts
-// - station/test/legacy-decision-session-dropped.test.ts
-// - station/test/legacy-decision-session-store.test.ts
-// - station/test/legacy-decision-time-store.test.ts
 
 import "base_codec"
 import "builders_core"
@@ -357,46 +354,6 @@ test "rihc parity(legacy-said-store & legacy-edits-store & legacy-login-store): 
     db.close()
     rihc_rm(dir)
   }
-}
-
-test "rihc parity(legacy-decision-session-dropped, legacy-decision-session-store & legacy-decision-time-store): startup pre-enqueue completes pending decision backfills after handover" {
-  let dir = rihc_dir("leg-decision")
-  let path = dir + "/stillfail.db"
-  let db = rihc_open_db(path)
-  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','s1','claude','cc','/w','s1',1,1,'w1')", []).is_ok(), "s1")
-  debug_assert(db.run("INSERT INTO decision_checks(id,session,created_at,result) VALUES(1,'s1',100,'answered')", []).is_ok(), "dc1")
-  debug_assert(db.run("INSERT INTO decision_checks(id,session,created_at,result) VALUES(2,'s1',200,'answered')", []).is_ok(), "dc2")
-  // Install pending legacy_decision_time and legacy_decision_session tables (complete=0) so
-  // startup pre-enqueue (`startup_preenqueue_keys()`) MUST drive both to complete=1 after handover.
-  debug_assert(
-    db.exec(
-      "DROP INDEX IF EXISTS decision_checks_session;" +
-      "CREATE TABLE legacy_decision_time_meta(id INTEGER PRIMARY KEY, version INTEGER NOT NULL, complete INTEGER NOT NULL, cursor INTEGER, end_id INTEGER);" +
-      "INSERT INTO legacy_decision_time_meta(id,version,complete,cursor,end_id) VALUES(1,1,0,NULL,2);" +
-      "CREATE TABLE legacy_decision_time(id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL, session TEXT NOT NULL);" +
-      "CREATE TABLE legacy_decision_session_meta(id INTEGER PRIMARY KEY, version INTEGER NOT NULL, complete INTEGER NOT NULL, cursor INTEGER, end_id INTEGER);" +
-      "INSERT INTO legacy_decision_session_meta(id,version,complete,cursor,end_id) VALUES(1,1,0,NULL,2);" +
-      "CREATE TABLE legacy_decision_session(id INTEGER PRIMARY KEY, session TEXT NOT NULL);" +
-      "CREATE INDEX legacy_decision_session_by_session ON legacy_decision_session(session);"
-    ).is_ok(),
-    "seed pending legacy decision tables",
-  )
-  let parent = host_runtime::CancelToken::new()
-  let b = ReadIndexBuilder::new(path, parent, handover_open=false)
-  // Drive the real production startup pre-enqueue path (NOT manual try_register_waiter).
-  b.enqueue_keys(startup_preenqueue_keys())
-  debug_assert(rihc_drain(b, db) == 0, "handover gate holds startup DecisionTime & DecisionSession")
-  b.release_handover()
-  debug_assert(rihc_drain(b, db) >= 2, "startup pre-enqueue runs DecisionTime & DecisionSession after handover")
-  let dt_complete = match db.first("SELECT complete FROM legacy_decision_time_meta WHERE id=1", []) { Ok(Some(r)) => int_column(r, "complete"); _ => -1L }
-  let ds_complete = match db.first("SELECT complete FROM legacy_decision_session_meta WHERE id=1", []) { Ok(Some(r)) => int_column(r, "complete"); _ => -1L }
-  let dt_rows = match db.first("SELECT COUNT(*) AS c FROM legacy_decision_time", []) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
-  let ds_rows = match db.first("SELECT COUNT(*) AS c FROM legacy_decision_session", []) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
-  debug_assert(dt_complete == 1L && dt_rows == 2L, "startup pre-enqueue must complete legacy_decision_time: complete=" + dt_complete.to_string() + " rows=" + dt_rows.to_string())
-  debug_assert(ds_complete == 1L && ds_rows == 2L, "startup pre-enqueue must complete legacy_decision_session: complete=" + ds_complete.to_string() + " rows=" + ds_rows.to_string())
-  b.stop()
-  db.close()
-  rihc_rm(dir)
 }
 
 test "rihc parity(outflow-index-reader): single in-flight request survives real SQLITE_BUSY worker drop, fails fast on fatal attach error, and nearby exports reuse one worker" {

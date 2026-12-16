@@ -1,9 +1,8 @@
-// Station overviews, rows, host telemetry, updates, networking, move/retire, permissions, archiving, and automatic decisions.
+// Station overviews, rows, host telemetry, updates, networking, move/retire, permissions, and archiving.
 import { map, opt, struct, vec, words, type Shape } from "./dsl.ts";
 
 export const STATION_SHAPES: Record<string, Shape> = {
   Overview: struct([
-    ["automaticDecisions", opt("AutomaticDecisionView")],
     ["archiving", opt("ArchivingView"), { doc: "How its chats go to the archive on their own (`archiving.save`). Absent from stations before it." }],
     ["autoChats", opt("AutoChatsView"), { doc: "Whether this station accepts automatically assigned new chats and presets (`autoChats.save`). Absent from stations before it." }],
     ["disabledRuntimes", opt(vec("RuntimeKind")), { doc: "Runtimes disabled on this station (`runtime.setEnabled`). Absent from stations before it." }],
@@ -53,7 +52,6 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["builtAt", opt("i64"), { client: opt("I54"), doc: "When this station build was built, in Unix ms (`BUILT_AT`). Absent in dev or from older stations." }],
   ], { doc: "A station's overview, with what the clients show of its connects and profiles: each part of it as `stationPart`\nsends it (STATION_PARTS). A station's page is sent its own, `StationOverview`." }),
   StationOverview: struct([
-    ["automaticDecisions", opt("StationDecisions")],
     ["archiving", opt("ArchivingView"), { doc: "As Overview's." }],
     ["autoChats", opt("AutoChatsView"), { doc: "As Overview's." }],
     ["disabledRuntimes", opt(vec("RuntimeKind")), { doc: "As Overview's." }],
@@ -93,10 +91,6 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["runText", "String", { said: true }],
     ["modelName", opt("String"), { said: true, doc: "Its bound model as people call it (Opus 5.5)." }],
   ], { doc: "A connect as a station's page lists it and a profile's page names those that use it: its name, its team, how it\nruns, its dot, its model. The rest of a Connect (its tokens, its binding, how its ways are said) is its own page's\n(`connect`)." }),
-  StationDecisions: struct([
-    ["canEdit", "bool"],
-    ["policy", opt("ArchivePolicyView"), { default: true, doc: "As AutomaticDecisionView's." }],
-  ], { doc: "A station's automatic decisions as its archive policy's page reads them (automatic_decisions.mbt policy_node). Its\nsettings, models and recent checks are the automatic decisions' own page's (`stationPart` `automaticDecisions`)." , keepNone: true }),
   StationCopies: struct([
     ["line", "String", { doc: "Its 备份 row: the stations up to date with it and since when, one not reached or behind said briefly; that it is the only station; that backups stopped and why; or, just after a restore, what came of it." }],
     ["level", "Level", { doc: "ok: up to date somewhere; amber: a station not reached or behind, or none to back up to; red: backups stopped." }],
@@ -753,59 +747,21 @@ export const STATION_SHAPES: Record<string, Shape> = {
   ArchivingView: struct([
     ["days", "f64", { doc: "Days idle before a done chat is archived on its own; 0: never." }],
     ["slackDays", "f64", { doc: "Days idle before a session heard only in Slack goes even stopped at a block; 0: never." }],
-    ["reviewed", "bool", { doc: "Only chats the archive review recommended go (none while the review is off)." }],
     ["canEdit", "bool", { doc: "The viewer manages the station: may change it." }],
-    ["mode", "String", { default: true, doc: "How it archives on its own (core): `off` (no days), `idle`, or `reviewed` (once idle and recommended by its\nreview)." }],
+    ["mode", "String", { default: true, doc: "How it archives on its own (core): `off` (no days) or `idle`." }],
     ["daysOffered", vec("f64"), { default: true, doc: "The days idle offered to choose from, the one kept among them when it is none of them (core)." }],
     ["slackDaysOffered", vec("f64"), { default: true, doc: "The same of `slackDays` (core)." }],
     ["daysOfferedText", vec("String"), { default: true, doc: "Each of `daysOffered` in words: 1 天, 从不 (core)." }],
     ["slackDaysOfferedText", vec("String"), { default: true, doc: "Each of `slackDaysOffered` in words (core)." }],
-    ["reviewText", "String", { default: true, doc: "That said alone, by which model (core)." }],
-    ["stalled", "bool", { default: true, doc: "Set to go by its review, which is off: nothing goes (core)." }],
-    ["lineText", "String", { default: true, doc: "Its row's line: how it archives, with Slack's, or that it is `stalled` (core; its line alone, `summaryText`,\nand whether its review is on, `reviewOn`, are the core's own)." }],
+    ["lineText", "String", { default: true, doc: "Its row's line: how it archives, with Slack's (core; its line alone, `summaryText`, is the core's own)." }],
     ["modes", vec("ArchiveModeChoice"), { default: true, doc: "Each way to choose, in its order (core)." }],
-    ["modeNote", "String", { default: true, doc: "What the way chosen does, and where its review is off what that means (core)." }],
+    ["modeNote", "String", { default: true, doc: "What the way chosen does (core)." }],
   ], { keepNone: true }),
   ArchiveModeChoice: struct([
-    ["mode", "String", { doc: "off | idle | reviewed" }],
+    ["mode", "String", { doc: "off | idle" }],
     ["label", "String"],
     ["days", "f64", { doc: "What choosing it saves: its days (off: 0; else those kept, or one)." }],
-    ["reviewed", "bool", { doc: "What choosing it saves: whether only the reviewed go." }],
-    ["allowed", "bool", { doc: "Whether it may be chosen: not to go by a review that is off (unless already so)." }],
   ], { doc: "A way a station may archive on its own, as 设置 › 归档 offers it (core: present.ts archiving)." }),
-  ArchivePolicyView: struct([
-    ["text", "String", { said: true, doc: "The policy in words: what the decision model is told." }],
-    ["options", vec("ArchiveOptionView")],
-    ["days", "u32"],
-    ["failed", "u32", { doc: "Of them, those whose latest check failed." }],
-    ["summaryText", "String", { default: true, doc: "The checks counted, in a line (core)." }],
-    ["changeText", opt("String"), { said: true, default: true, doc: "Who changed it last, where, when and what, in a line (core)." }],
-  ], { doc: "A station's archive policy, as its page and its automatic decisions' page read it. How many chats were checked,\nwhether it was ever saved and its last change whole (`checked`, `edited`, `change`) are the core's: `summaryText` and\n`changeText` say them.", keepNone: true }),
-  ArchiveOptionView: struct([
-    ["id", "String"],
-    ["name", "String", { said: true }],
-    ["rubric", "String", { said: true }],
-    ["archive", "bool", { doc: "A chat in this situation is recommended for archiving." }],
-    ["count", "u32", { doc: "Chats the checks of the last days put here." }],
-    ["chats", vec("ArchiveOptionChat")],
-  ], { keepNone: true }),
-  ArchiveOptionChat: struct([
-    ["session", "String"],
-    ["title", "String", { said: true }],
-  ], { doc: "A chat a check put under an option, as its dialog lists it (when, and whether it was recommended, the core's).", keepNone: true }),
-  ArchivePolicyDraft: struct([
-    ["policy", "String"],
-    ["options", vec("ArchiveOptionDraft")],
-    ["dirty", "bool"],
-    ["pending", "bool"],
-  ], { keepNone: true, doc: "The archive policy as one page edits it (policyForm)." }),
-  ArchiveOptionDraft: struct([
-    ["key", "String", { doc: "Stable while the draft lasts, for the list's keys." }],
-    ["id", opt("String")],
-    ["name", "String"],
-    ["rubric", "String"],
-    ["archive", "bool"],
-  ], { keepNone: true }),
   McpServer: struct([
     ["name", "String", { said: true }],
     ["transport", "String", { doc: "stdio | http | sse" }],
@@ -837,45 +793,5 @@ export const STATION_SHAPES: Record<string, Shape> = {
   AgentEnvPart: struct([
     ["kind", "String", { doc: "name | value | comment | other: how it is coloured." }],
     ["text", "String"],
-  ], { keepNone: true }),
-  AutomaticDecisionView: struct([
-    ["canEdit", "bool"],
-    ["canReview", "bool", { default: true, doc: "The station reviews the done chats no decision has answered when asked (automaticDecisions.review)." }],
-    ["settings", "AutomaticDecisionSettings"],
-    ["models", vec("AutomaticDecisionModel")],
-    ["recent", vec("AutomaticDecisionCheck")],
-    ["policy", opt("ArchivePolicyView"), { default: true, doc: "The archive policy the completion check follows. Absent from stations before it." }],
-  ], { keepNone: true }),
-  AutomaticDecisionSettings: struct([
-    ["completion", opt("AutomaticDecisionRule")],
-  ], { keepNone: true }),
-  AutomaticDecisionRule: struct([
-    ["enabled", "bool"],
-    ["model", opt("String")],
-  ], { keepNone: true }),
-  AutomaticDecisionModel: struct([
-    ["id", "String"],
-    ["name", "String"],
-    ["profiles", vec("String")],
-  ], { keepNone: true }),
-  AutomaticDecisionDraft: struct([
-    ["enabled", "bool"],
-    ["model", "String"],
-    ["dirty", "bool"],
-    ["pending", "bool"],
-    ["pick", opt("PickView"), { default: true, doc: "The shared model selector, restricted to verified decision candidates." }],
-  ], { keepNone: true }),
-  AutomaticDecisionCheck: struct([
-    ["id", "i64", { client: "I54" }],
-    ["session", "String"],
-    ["title", "String"],
-    ["at", "i64", { client: "I54" }],
-    ["stamp", opt("Stamp"), { default: true }],
-    ["label", "String"],
-    ["accepted", "bool"],
-    ["model", "String"],
-    ["profile", opt("String")],
-    ["elapsedMs", "i64", { client: "I54" }],
-    ["error", opt("String"), { said: true }],
   ], { keepNone: true }),
 };
