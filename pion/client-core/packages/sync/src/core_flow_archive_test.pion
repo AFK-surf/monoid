@@ -327,9 +327,9 @@ test "archive reconciliation uses the read start across whole, delta and unchang
     let rt = effect::Runtime::new()
     let (core, _, station, address) = b6e1a_cc_rig(rt, "archive-reconcile")
     let ev = core.events
-    let old = ev.archive_read_epoch()
+    let old = ev.reconcile_read_epoch()
     flow_archive_ack(core, station, address, false)
-    let fresh = ev.archive_read_epoch()
+    let fresh = ev.reconcile_read_epoch()
     ch_must(old == Some(0) && fresh == Some(1), "read epochs straddle the archive")
     let row = b6e1a_cc_parse(flow_shared_event("k1", 7, "Listed").data)
     for epoch in [old, fresh] {
@@ -379,9 +379,9 @@ test "archive reconciliation waits for marks and consumes the staged epoch once"
   let rt = effect::Runtime::new()
   let (core, _, station, address) = b6e1a_cc_rig(rt, "archive-staged")
   let ev = core.events
-  let old = ev.archive_read_epoch()
+  let old = ev.reconcile_read_epoch()
   flow_archive_ack(core, station, address, false)
-  let fresh = ev.archive_read_epoch()
+  let fresh = ev.reconcile_read_epoch()
   let row = b6e1a_cc_parse(flow_shared_event("k1", 7, "Listed").data)
   let marks = b6e1a_cc_parse(#|{"selves":["a@example.com"],"reads":{},"pins":{},"hidden":[],"muted":[]}
   )
@@ -426,7 +426,7 @@ test "archive acknowledgement survives restart until first removal or a new auth
       let row = b6e1a_cc_parse(flow_shared_event("k1", 7, "Restored").data)
       next.events.marks_pending = false
       next.events.shared_viewer = Some(SharedViewer::{ me: "a@example.com", selves: ["a@example.com"], hidden_known: true, muted_known: true })
-      let _ = batch_ok(next.events.apply_snapshot(base_codec::json_arr([row]), shared_fence=Some("f"), archive_epoch=next.events.archive_read_epoch()))
+      let _ = batch_ok(next.events.apply_snapshot(base_codec::json_arr([row]), shared_fence=Some("f"), archive_epoch=next.events.reconcile_read_epoch()))
     }
     let _ = next.rt.run_ready()
     ch_must(box.chat_overlays(address, Some(7)).length() == 0, "first confirmation retires the restarted archive")
@@ -448,7 +448,7 @@ test "archive DELETE without a saved restore row remains an undo across restart 
   let _ = next.rt.run_ready()
   peer.answer("DELETE", "/sessions/k1/archive", 200, "{}")
   let _ = next.rt.run_ready()
-  ch_must(loaded[0].done && box.current_archive_reconcile_epoch() == 0, "restore ACK never advances the archive clock")
+  ch_must(loaded[0].done && box.reconcile_epoch == 1, "restore ACK advances the shared reconciliation clock")
   ch_must(box.restores_of(address).length() == 0, "no snapshot to guard")
   box.settle_rows_changed(address)
   ch_must(box.chat_overlays(address, None).length() == 0 && b6e1a_cc_chats_row(next, CH_WS, "k1").is_some(), "listed row settles the undo")
@@ -471,7 +471,7 @@ test "archive reply overtaken by a successful session undo cannot hide the row" 
   station.answer("POST", "/threads/7/archive", 200, "{}")
   let _ = rt.run_ready()
   let left = box.chat_overlays(address, None)
-  ch_must(left.length() == 1 && left[0].is_restore && box.current_archive_reconcile_epoch() == 0, "superseded archive never confirmed")
+  ch_must(left.length() == 1 && left[0].is_restore && box.reconcile_epoch == 2, "both answers counted, superseded archive never confirmed")
   ch_must(box.restore_settled(address, left[0].op_id), "clear the undo")
   ch_must(b6e1a_cc_chats_row(core, CH_WS, "k1").is_some(), "old archive cannot return")
 }

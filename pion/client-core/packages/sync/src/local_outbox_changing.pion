@@ -3,8 +3,8 @@
 // (`changing`, `changed`, `settle`) & `client/core-ts/src/views/calls.ts` (`inOrder` per-target/per-field FIFO):
 // - Serializes HTTP requests per `(station, path)` (and per `(station, target)` for `archive` / `unarchive`)
 //   so rapid `pin -> unpin` or `archive -> restore` never race out of order on the wire.
-// - Keeps succeeded chat-row overlays (`done_rev = Some(rows_rev)`) until `settle_rows_changed(station)` sees
-//   a newer station `chat` commit, preventing stale intermediate flashes.
+// - Acknowledged overlays wait for their event cursor or a fresh full read of their domain. Older stations
+//   fall back to row revisions and the archive, rename and decision checks.
 // - Never overwrites SQLite `chat` rows on failure: rolling back a failed overlay deletes ONLY its own `changing`
 //   row so newer optimistic changes on the same chat remain intact.
 
@@ -239,22 +239,6 @@ fn archive_overlay_still_listed(db : sql::Sql, st : String, ov : ChangingOverlay
   false
 }
 
-// Only requests started after the acknowledgement can confirm a restore elsewhere.
-// In-flight reads do not survive a restart, so reloaded acknowledgements start at zero.
-fn LocalOutbox::current_archive_reconcile_epoch(self : LocalOutbox) -> Int {
-  self.archive_reconcile_epoch
-}
-
-fn LocalOutbox::settle_archive_reconciled(self : LocalOutbox, st : String, start_epoch : Int) -> Unit {
-  let drop_ids : Array[Int] = []
-  for ov in self.overlays_at.values(st) {
-    if ov.done && is_archive_overlay(ov) && start_epoch >= ov.done_reconcile_epoch {
-      drop_ids.push(ov.op_id)
-    }
-  }
-  self.drop_completed_overlays(st, drop_ids)
-}
-
 /// Station `st`'s `chat` rows committed (`local.ts` `settle(station, rowsRev)`): advances `rows_rev` and drops
 /// completed chat-row `changing` overlays. A restore with a saved `"restore"` row is settled separately by
 /// `check_restores`, never by an unrelated row's revision (`local.ts:877`).
@@ -272,7 +256,7 @@ pub fn LocalOutbox::settle_rows_changed(
   self.station_rows_revs.set(st, next_rev)
   let drop_ids : Array[Int] = []
   for ov in self.overlays_at.values(st) {
-    if ov.station == st && ov.op_kind != "chat.rename" && ov.op_kind != "rename" {
+    if ov.done_watermark.is_none() && ov.station == st && ov.op_kind != "chat.rename" && ov.op_kind != "rename" {
       match ov.done_rev {
         Some(drev) if drev != next_rev => {
           let mut can_drop = !is_archive_overlay(ov) || !archive_overlay_still_listed(self.db, st, ov)
@@ -320,9 +304,7 @@ pub fn LocalOutbox::settle_rows_changed(
 
 fn LocalOutbox::drop_completed_overlays(self : LocalOutbox, st : String, drop_ids : Array[Int]) -> Unit {
   if drop_ids.length() == 0 { return }
-  // The bounded archive snapshots outlive station removal so the person can still undo.
-  for id in drop_ids { let _ = self.remove_queued_overlay(st, id) }
-  let _ = self.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Unit] {
+  let result = self.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Unit] {
     for i in 0..<drop_ids.length() {
       match w.write(st, drop_ids[i], None) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -331,6 +313,15 @@ fn LocalOutbox::drop_completed_overlays(self : LocalOutbox, st : String, drop_id
     }
     sql::SqlResult::Ok(())
   })
+  // A normal changing transaction commits the deferred mirror batch too. A lost batch must not
+  // release its acknowledgements in memory while the corresponding changes roll back on disk.
+  if result is sql::SqlResult::Err(_) { return }
+  // The bounded archive snapshots outlive station removal so the person can still undo.
+  for id in drop_ids {
+    if let Some(ov) = self.remove_queued_overlay(st, id) {
+      if ov.done_watermark.is_some() { self.forget_restored_row(ov) }
+    }
+  }
   (self.on_overlay_changed)(st)
 }
 
@@ -428,7 +419,7 @@ fn decision_overlay_still_asked(db : sql::Sql, st : String, ov : ChangingOverlay
 pub fn LocalOutbox::restores_of(self : LocalOutbox, st : String) -> Array[ChangingOverlay] {
   let out : Array[ChangingOverlay] = []
   for ov in self.overlays_at.values(st) {
-    if ov.station == st && ov.is_restore && ov.done_rev.is_some() {
+    if ov.done_watermark.is_none() && ov.station == st && ov.is_restore && ov.done_rev.is_some() {
       match base_codec::json_parse(ov.raw_json) {
         base_codec::JsonParseResult::Ok(cj) => if base_codec::json_get(cj, "restore").is_some() { out.push(ov) }
         base_codec::JsonParseResult::Err(_) => ()
@@ -831,6 +822,8 @@ pub fn LocalOutbox::apply_op(
     is_restore: is_restore,
     restore_guard: false,
     raw_json: raw,
+    done_watermark: None,
+    superseded: false,
     done_reconcile_epoch: 0,
     done_rev: None,
     decision_seq: decision_overlay_seq_of(op_kind, raw),
@@ -907,7 +900,12 @@ fn LocalOutbox::settle_overlay_reply(self : LocalOutbox, rt : effect::Runtime, o
       }
     }
     if ov.changes_archive { self.on_archive_changed(ov.station) }
-    if self.acknowledge_rename(ov) {
+    let watermark = valid_watermark(header_said(reply.headers, "stillfail-event"))
+    if is_chat_row_changing_op(ov.op_kind) {
+      self.reconcile_epoch += 1
+      ov.done_reconcile_epoch = self.reconcile_epoch
+    }
+    if watermark.is_none() && !ov.superseded && self.acknowledge_rename(ov) {
       finish_overlay_done(ov, Ok(ok_json))
       return
     }
@@ -915,32 +913,25 @@ fn LocalOutbox::settle_overlay_reply(self : LocalOutbox, rt : effect::Runtime, o
       // A refused undo must still fall back to the preceding archive. Supersede it
       // only on success, in the same transaction that records the new answer.
       let older : Array[Int] = []
-      if ov.is_restore || is_archive_overlay(ov) {
-        for other in self.overlays_at.values(ov.station) {
-          let same_target = other.lane_key == ov.lane_key ||
-          (ov.resolved_thread.is_some() && other.resolved_thread == ov.resolved_thread) ||
-          (ov.resolved_session.is_some() && other.resolved_session == ov.resolved_session)
-          if same_target && other.done && (other.is_restore || is_archive_overlay(other)) {
-            // A session-only request can overtake one sent by thread.
-            if other.op_id > ov.op_id {
-              self.drop_completed_overlays(ov.station, [ov.op_id])
-              self.restore_for_send_done(rt, ov, None)
-              finish_overlay_done(ov, Ok(ok_json))
-              return
-            }
-            if other.op_id < ov.op_id { older.push(other.op_id) }
-          }
+      for other in self.overlays_at.values(ov.station) {
+        if other.op_id == ov.op_id || !same_overlay_field(ov, other) { continue }
+        if other.op_id > ov.op_id && other.done { ov.superseded = true }
+        if other.op_id < ov.op_id {
+          if other.done { older.push(other.op_id) } else { other.superseded = true }
         }
+      }
+      if ov.superseded {
+        self.drop_completed_overlays(ov.station, [ov.op_id])
+        self.restore_for_send_done(rt, ov, None)
+        finish_overlay_done(ov, Ok(ok_json))
+        return
       }
       let rev = self.rows_rev_of(ov.station)
       ov.held = false
       ov.releasing = false
       ov.done = true
       ov.done_rev = Some(rev)
-      if is_archive_overlay(ov) {
-        self.archive_reconcile_epoch += 1
-        ov.done_reconcile_epoch = self.archive_reconcile_epoch
-      }
+      ov.done_watermark = watermark
       if self.queued_overlays.links.get(ov.order) is Some(link) {
         self.set_awaiting(ov.station, link.slot, false)
       }
@@ -952,14 +943,17 @@ fn LocalOutbox::settle_overlay_reply(self : LocalOutbox, rt : effect::Runtime, o
               next_fs.push(fs[i])
             }
           }
-          next_fs.push(("done", base_codec::json_obj([("rev", base_codec::json_int(rev))])))
+          next_fs.push(("done", overlay_done_json(ov)))
           base_codec::json_stringify(base_codec::json_obj(next_fs))
         }
         _ => ov.raw_json
       }
       ov.raw_json = done_json
-      let removed = is_archive_overlay(ov) && !archive_overlay_still_listed(self.db, ov.station, ov)
-      let _ = self.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Unit] {
+      let removed = match watermark {
+        Some(id) => self.already_committed(ov.station, id)
+        None => is_archive_overlay(ov) && !archive_overlay_still_listed(self.db, ov.station, ov)
+      }
+      let saved = self.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Unit] {
         for id in older {
           match w.write(ov.station, id, None) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -968,15 +962,20 @@ fn LocalOutbox::settle_overlay_reply(self : LocalOutbox, rt : effect::Runtime, o
         }
         w.write(ov.station, ov.op_id, if removed { None } else { Some(done_json) })
       })
-      for id in older { let _ = self.remove_queued_overlay(ov.station, id) }
-      if removed { let _ = self.remove_queued_overlay(ov.station, ov.op_id) }
+      if saved is sql::SqlResult::Ok(_) {
+        for id in older { let _ = self.remove_queued_overlay(ov.station, id) }
+      }
+      if removed && saved is sql::SqlResult::Ok(_) {
+        if watermark.is_some() { self.forget_restored_row(ov) }
+        let _ = self.remove_queued_overlay(ov.station, ov.op_id)
+      }
       if removed || older.length() > 0 { (self.on_overlay_changed)(ov.station) }
       if ov.is_restore {
-        (self.on_restore_done)(ov.station, ov.op_id)
+        if watermark.is_none() { (self.on_restore_done)(ov.station, ov.op_id) }
         self.restore_for_send_done(rt, ov, None)
       }
       // (its row already past the card as the station answered: no later commit of it would let the overlay go)
-      if ov.decision_seq.is_some() && !decision_overlay_still_asked(self.db, ov.station, ov) {
+      if watermark.is_none() && ov.decision_seq.is_some() && !decision_overlay_still_asked(self.db, ov.station, ov) {
         let _ = self.remove_queued_overlay(ov.station, ov.op_id)
         let _ = self.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Unit] {
           w.write(ov.station, ov.op_id, None)

@@ -180,6 +180,7 @@ enum LaneAsked {
 enum LaneAfter {
   // answered as it was read (`answer_member_s1a_or_projected`)
   Answer
+  AnswerWithEvent(Option[String])
   // a chat's unknown action: its view read only to say whether the chat is there (`member_route`)
   Probe(String, String)
   // a session's timeline: its end told back to the actor's transcript lengths (`TimelineEnd`)
@@ -648,6 +649,7 @@ fn LaneRead::run(self : LaneRead, w : World, conn : ReadConn, now_ms : Int64) ->
   match self.to {
     Chan(ch) => { let _ = ch.send(raw) }
     Member(ask, after) => match after {
+      AnswerWithEvent(at) => answer_json_with_event(ask, raw, at)
       Answer => answer_member_s1a_or_projected(ask, raw, if etags.length() > 0 { Some(etags[0]) } else { None })
       Probe(method, path) => {
         let r = if raw.status != 200 { raw } else { no_route(method, path, "no route " + method + " " + path) }
@@ -771,10 +773,10 @@ fn keep_read(data : String, r : LaneRead) -> host_http::Reply {
 
 /// Hands the reads kept for `data`'s store to its lane (refused busy where none was started).
 fn hand_reads(data : String) -> Unit {
-  let kept = READS_KEPT.lock()
-  let mine = match kept.get(data) { Some(a) => a; None => [] }
-  let _ = kept.remove(data)
-  READS_KEPT.unlock()
+  submit_kept_reads(data, take_kept_reads(data))
+}
+
+fn submit_kept_reads(data : String, mine : Array[LaneRead]) -> Unit {
   if mine.length() == 0 { return }
   let lane = member_read_lane_for(data)
   let inline = read_lane_inline(data)
@@ -823,7 +825,7 @@ pub fn set_read_lane_inline(data : String, on : Bool) -> Unit {
   READ_LANE_INLINE.unlock()
 }
 
-/// Tests: the reads kept for `data`, taken.
+/// Detach this request's reads before yielding so another request cannot hand them on.
 fn take_kept_reads(data : String) -> Array[LaneRead] {
   let kept = READS_KEPT.lock()
   let mine = match kept.get(data) { Some(a) => a; None => [] }

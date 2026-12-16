@@ -336,6 +336,7 @@ test "read lane: SharedOf and SessionsOf use BringBudget::whole() so multi-step 
   let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
   let shared_reply : Channel[SharedOfDone] = Channel::new(1)
   let sjob = SharedOfJob::{
+    dirty_gen: 0L,
     data: dir,
     db_path: dir + "/stillfail.db",
     names: [].to_imm(),

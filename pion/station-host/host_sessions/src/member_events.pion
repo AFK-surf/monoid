@@ -752,6 +752,7 @@ fn MemberEvents::invalidate_all_session_ws(self : MemberEvents) -> Unit {
 // The station stops (events.ts `handOver`): each stream ended, and, while one may come back, what is told written
 // for the next process to go on from; else nothing is left for it.
 fn MemberEvents::hand_over(self : MemberEvents) -> Unit {
+  self.cancel_shared_waiters()
   for token in self.clients.keys() { let _ = self.clients[token].ask.more("",true) }
   for token in self.local_clients.keys() { self.local_clients[token].out.stop() }
   self.drain_pending_opens_503()

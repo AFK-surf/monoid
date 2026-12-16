@@ -99,7 +99,7 @@ test "member_events handover updates only changed shared rows from an older row 
   debug_assert(job.whole && !job.is_baseline, "compare the whole list")
   let corrected = "{\"id\":\"1\",\"ws\":\"w1\",\"lastActiveAt\":10}"
   let body = "{\"rows\":[" + stable + "," + corrected + "],\"scope\":null}"
-  ev.shared_read_done(SharedOfDone::{ seq: job.seq, is_baseline: false, ok: true, body }, fn(_) { None }, fn(_) { () })
+  ev.shared_read_done(SharedOfDone::{ dirty_gen: job.dirty_gen, seq: job.seq, is_baseline: false, ok: true, body }, fn(_) { None }, fn(_) { () })
   let delta = ev.log.after(heard)
   debug_assert(delta.length() == 1 && delta[0].text.contains(corrected), "only the corrected row replays")
   ev.hand_over()

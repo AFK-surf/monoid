@@ -11,6 +11,7 @@ import { cloneFile } from "../../ops/clone.ts";
 import { clean, fileName as nameOf, inside } from "../../ops/paths.ts";
 import { type Answer, type Request, error, json, param, segment, ok, Refused, input, thrownAnswer, thrownRefusal, codedError, codedRefusal, saidRefusal, genericError } from "../request.ts";
 import { errorCodeOf, validCode } from "../../ops/notice-code.ts";
+import { withEvent } from "./marks.ts";
 import type { Route, Tools } from "../admin.ts";
 import { stationLang, tr } from "../../ops/i18n.ts";
 import { moveFile } from "../../ops/files.ts";
@@ -725,7 +726,8 @@ export const routes = (tools: Tools): Route[] => {
             session(s, key, r);
             await archive(a.hub, key, method === "POST");
             if (method === "POST") a.hub.chatSeen?.({ session: key }, r.viewer.email);
-            return read(r, "summary", { key, lang: r.lang });
+            const [answer, at] = await Promise.all([read(r, "summary", { key, lang: r.lang }), tools.events?.whenSharedFlushed()]);
+            return withEvent(answer, at ?? null);
           }),
       }),
     ),
@@ -992,7 +994,8 @@ export const routes = (tools: Tools): Route[] => {
             const t = thread(s, segment(rawId!));
             await as(400, () => archiveChat(a.hub, t.id, method === "POST"));
             if (method === "POST") a.hub.chatSeen?.({ thread: t.id }, r.viewer.email);
-            return threadView(r, t.id);
+            const [answer, at] = await Promise.all([threadView(r, t.id), tools.events?.whenSharedFlushed()]);
+            return withEvent(answer, at ?? null);
           }),
       }),
     ),
