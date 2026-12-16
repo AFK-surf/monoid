@@ -175,6 +175,11 @@ test "parity(codex-model-failover): live subprocess codex app-server notificatio
     restarting: false,
     cancel_at: 0L,
     interrupt_sent: false,
+    started_ms: 0L,
+    first_output_ms: -1L,
+    last_event_ms: 0L,
+    retry_count: 0,
+    last_retry_error: "",
   }
   let turns : Map[String, ThreadTurn] = Map::new()
   turns.set("k-codex", turn)

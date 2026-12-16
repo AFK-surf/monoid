@@ -48,6 +48,11 @@ test "parity(hub-e2e): 4 concurrent Codex sessions on one app-server route inter
       restarting: false,
       cancel_at: 0L,
       interrupt_sent: false,
+      started_ms: 0L,
+      first_output_ms: -1L,
+      last_event_ms: 0L,
+      retry_count: 0,
+      last_retry_error: "",
     })
   }
   let state = CodexState::{ profile: "p-cx", sessions: sessions, pending: Map::new(), turns: turns, loaded: Map::new(), refused: Map::new(), next_id: 1, ready: true }
@@ -174,6 +179,11 @@ test "parity(hub-e2e): Codex handover mid-write & pre-takeup deltas over live st
       restarting: false,
       cancel_at: 0L,
       interrupt_sent: false,
+      started_ms: 0L,
+      first_output_ms: -1L,
+      last_event_ms: 0L,
+      retry_count: 0,
+      last_retry_error: "",
     })
     let state = CodexState::{ profile: "p-cx", sessions: sessions, pending: Map::new(), turns: turns, loaded: Map::new(), refused: Map::new(), next_id: 1, ready: true }
     let p2 = pieces::Pieces::new()

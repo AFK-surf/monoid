@@ -123,8 +123,29 @@ const NO_LIVE: CodexLiveState = { open: [], phase: null };
 
 /// A thread's share of its app-server's notifications: its events as the program read them (stillfail-pion), with
 /// its live steps as they stand after them, and whether its actor in the program is given them there (`routed`).
-type Notice = { kind: "events"; events: Json[]; live: CodexLiveState; routed: boolean } | { kind: "hostExited"; reason: string };
+type Notice =
+  | { kind: "events"; events: Json[]; live: CodexLiveState; routed: boolean }
+  | { kind: "retryError"; error: string }
+  | { kind: "hostExited"; reason: string };
 type Sink = (notice: Notice) => void;
+
+const DIAGNOSTIC_ERROR_MAX = 300;
+const LONG_TURN_LOG_MS = 60_000;
+
+function truncateDiagnosticError(raw: unknown, max = DIAGNOSTIC_ERROR_MAX): string {
+  let text: string;
+  if (typeof raw === "string") {
+    text = raw;
+  } else {
+    try {
+      text = JSON.stringify(raw ?? null);
+    } catch {
+      text = String(raw);
+    }
+  }
+  if (text.length <= max) return text;
+  return `${text.slice(0, Math.max(0, max - 3))}...`;
+}
 
 /// What a crashed station had seen of a thread (read again from the app-server's output).
 type Recovered = { busy: boolean; turnId: string | null; live: CodexLiveState };
@@ -494,9 +515,17 @@ class Host {
       // Server->client requests (approvals) should not arrive with approvalPolicy "never"; refuse rather than hang.
       log.warn("agents::codex", "codex asked the client something; refusing", { method });
       this.proc.write(JSON.stringify({ id: msg.id, error: { code: -32601, message: "the station does not answer client requests" } }));
-    } else if (method === "error" && msg.params?.willRetry !== true) {
+    } else if (method === "error") {
       const thread = msg.params?.threadId;
-      if (this.threads.has(thread)) log.warn("agents::codex", "codex turn error", { thread, error: JSON.stringify(msg.params?.error ?? null) });
+      if (typeof thread === "string" && this.threads.has(thread)) {
+        const error = truncateDiagnosticError(msg.params?.error ?? null);
+        if (msg.params?.willRetry === true) {
+          log.warn("agents::codex", "codex retrying turn error", { profile: this.profile, thread, error, willRetry: true });
+          this.threads.get(thread)?.({ kind: "retryError", error });
+        } else {
+          log.warn("agents::codex", "codex turn error", { profile: this.profile, thread, error });
+        }
+      }
     }
   }
 
@@ -721,6 +750,10 @@ export class CodexDriver implements AgentDriver {
 
   runtime(): "codex" {
     return "codex";
+  }
+
+  now(): number {
+    return this.time.now();
   }
 
   async updateMatchesStation(profile: Profile): Promise<boolean> {
@@ -1616,6 +1649,7 @@ export class CodexDriver implements AgentDriver {
     host.addThread(session.id(), session.sink(), session.liveNow(), options.router ?? null);
     session.recoverTranscript();
     if (session.busy()) {
+      session.initTurnDiag(null);
       host.turns.add(session.id());
       // Its turn began at or after where the station before kept: a crash reads from there.
       if (handed) host.running(session.id(), host.handedFrom);
@@ -1734,6 +1768,16 @@ async function stationToolsFailed(host: Host, threadId: string): Promise<boolean
 
 type ThreadState = { busy: boolean; turnId: string | null; closed: boolean };
 
+type TurnDiag = {
+  startedAt: number;
+  firstOutputAt: number | null;
+  lastEventAt: number;
+  serviceTier: string | null;
+  retryCount: number;
+  lastRetryError: string | null;
+  lastPhase: string | null;
+};
+
 const input = (text: string) => [{ type: "text", text }];
 
 export class CodexSession implements AgentSession {
@@ -1773,6 +1817,38 @@ export class CodexSession implements AgentSession {
   private pendingInterrupt = false;
   // In-flight and accepted `turn/steer` entries waiting for their `item/completed` (`userMessage`) echo.
   private pendingSteers: Array<{ turnId: string; text: string; accepted: boolean; seen: boolean }> = [];
+  // Per-turn diagnostic timings and retry counters for observability logs.
+  private turnDiag: TurnDiag | null = null;
+
+  initTurnDiag(serviceTier: string | null) {
+    const now = this.driver.now();
+    this.turnDiag = {
+      startedAt: now,
+      firstOutputAt: null,
+      lastEventAt: now,
+      serviceTier,
+      retryCount: 0,
+      lastRetryError: null,
+      lastPhase: this.live.phase,
+    };
+  }
+
+  private turnDiagFields() {
+    const diag = this.turnDiag;
+    const now = this.driver.now();
+    const elapsedMs = diag ? Math.max(0, now - diag.startedAt) : null;
+    const firstOutputMs = diag && diag.firstOutputAt !== null ? Math.max(0, diag.firstOutputAt - diag.startedAt) : null;
+    const lastEventAgeMs = diag ? Math.max(0, now - diag.lastEventAt) : null;
+    return {
+      elapsedMs,
+      firstOutputMs,
+      lastEventAgeMs,
+      phase: diag?.lastPhase ?? this.live.phase ?? null,
+      retryCount: diag?.retryCount ?? 0,
+      lastRetryError: diag?.lastRetryError ?? null,
+      serviceTier: diag?.serviceTier ?? null,
+    };
+  }
 
   interruptPending() {
     return this.pendingInterrupt;
@@ -1791,6 +1867,24 @@ export class CodexSession implements AgentSession {
   }
 
   private endTurn(outcome: TurnOutcome, routed = false) {
+    const turnId = this.state.turnId;
+    const fields = this.turnDiagFields();
+    if (
+      fields.retryCount > 0 ||
+      outcome.kind !== "completed" ||
+      (fields.elapsedMs !== null && fields.elapsedMs >= LONG_TURN_LOG_MS)
+    ) {
+      const level = outcome.kind !== "completed" || fields.retryCount > 0 ? "warn" : "info";
+      log[level]("agents::codex", "codex turn ended", {
+        profile: this.host.profile,
+        thread: this.threadId,
+        turnId,
+        outcome: outcome.kind,
+        ...(outcome.kind === "failed" ? { reason: outcome.reason } : {}),
+        ...fields,
+      });
+    }
+    this.turnDiag = null;
     this.pendingInterrupt = false;
     this.pendingSteers = [];
     this.state.busy = false;
@@ -1814,6 +1908,7 @@ export class CodexSession implements AgentSession {
     // closed, the session lets go of nothing later (`dispose`).
     this.host.disown(this.owner);
     if (this.state.busy) this.endTurn(outcome);
+    else this.turnDiag = null;
     this.events({ type: "closed", why });
   }
 
@@ -1838,6 +1933,16 @@ export class CodexSession implements AgentSession {
         this.close(notice.reason, { kind: "failed", reason: "exited", message: notice.reason });
         return;
       }
+      if (notice.kind === "retryError") {
+        const now = this.driver.now();
+        if (this.turnDiag === null && this.state.busy) this.initTurnDiag(null);
+        if (this.turnDiag !== null) {
+          this.turnDiag.retryCount++;
+          this.turnDiag.lastRetryError = notice.error;
+          this.turnDiag.lastEventAt = now;
+        }
+        return;
+      }
       const given = (event: Json) => this.events((notice.routed ? { ...event, routed: true } : event) as RuntimeEvent);
       for (const e of notice.events) {
         const at = typeof e?.from === "number" && typeof e?.to === "number" ? { from: e.from as number, to: e.to as number } : null;
@@ -1846,6 +1951,8 @@ export class CodexSession implements AgentSession {
           if (typeof e.turnId === "string") this.state.turnId = e.turnId;
           const was = this.state.busy;
           this.state.busy = true;
+          if (this.turnDiag === null) this.initTurnDiag(null);
+          else this.turnDiag.lastEventAt = this.driver.now();
           this.host.turns.add(this.threadId);
           this.interruptIfReady();
           if (!was) given({ type: "turnStarted" });
@@ -1853,6 +1960,7 @@ export class CodexSession implements AgentSession {
           if (at) this.host.noteTurn(this.threadId, false, at.from, at.to);
           this.endTurn(e.outcome as TurnOutcome, notice.routed);
         } else if (e?.type === "userMessage") {
+          if (this.turnDiag !== null) this.turnDiag.lastEventAt = this.driver.now();
           const turnId = typeof e.turnId === "string" ? e.turnId : "";
           const text = typeof e.text === "string" ? e.text : "";
           if (turnId !== "" && text !== "") {
@@ -1868,9 +1976,27 @@ export class CodexSession implements AgentSession {
               }
             }
           }
-        } else given(e);
+        } else {
+          if (this.turnDiag !== null) {
+            const now = this.driver.now();
+            this.turnDiag.lastEventAt = now;
+            if (e?.type === "live") {
+              const kind = e.event?.kind;
+              if (this.turnDiag.firstOutputAt === null && (kind === "delta" || kind === "start")) {
+                this.turnDiag.firstOutputAt = now;
+              }
+              if (kind === "phase" && typeof e.event?.phase === "string") {
+                this.turnDiag.lastPhase = e.event.phase;
+              }
+            }
+          }
+          given(e);
+        }
       }
       this.live = notice.live;
+      if (this.turnDiag !== null && notice.live.phase !== null) {
+        this.turnDiag.lastPhase = notice.live.phase;
+      }
     };
   }
 
@@ -1970,11 +2096,21 @@ export class CodexSession implements AgentSession {
       // An explicit null clears a previously selected tier; omitting it would keep Fast on.
       params.serviceTier = speed === "ultrafast" ? "ultrafast" : speed === "fast" ? "fast" : speed === "standard" ? null : (fast ?? profileFast(p)) ? "fast" : null;
     }
+    this.initTurnDiag(typeof params.serviceTier === "string" ? params.serviceTier : null);
     try {
       const started = await this.host.request("turn/start", params);
       const id = started?.turn?.id;
       if (typeof id === "string") this.state.turnId = id;
+      log.info("agents::codex", "codex turn started", {
+        profile: this.host.profile,
+        thread: this.threadId,
+        turnId: this.state.turnId,
+        model: this.tuned?.model ?? this.running?.model ?? null,
+        effort: this.tuned?.effort ?? this.running?.effort ?? null,
+        serviceTier: typeof params.serviceTier === "string" ? params.serviceTier : null,
+      });
     } catch (error) {
+      this.turnDiag = null;
       this.state.busy = false;
       this.host.turns.delete(this.threadId);
       this.host.forget(this.threadId);
@@ -1991,9 +2127,11 @@ export class CodexSession implements AgentSession {
     if (this.state.busy) throw new Error("a turn is already running");
     this.state.busy = true;
     this.host.turns.add(this.threadId);
+    this.initTurnDiag(null);
     try {
       await this.host.request("thread/compact/start", { threadId: this.threadId });
     } catch (error) {
+      this.turnDiag = null;
       this.state.busy = false;
       this.host.turns.delete(this.threadId);
       this.host.forget(this.threadId);
@@ -2048,6 +2186,12 @@ export class CodexSession implements AgentSession {
     if (this.state.closed || !this.state.busy) return;
     if (this.pendingInterrupt) return;
     if (this.state.turnId === null) throw new Error("codex has not reported its running turn id");
+    log.warn("agents::codex", "codex turn interrupted", {
+      profile: this.host.profile,
+      thread: this.threadId,
+      turnId: this.state.turnId,
+      ...this.turnDiagFields(),
+    });
     try {
       await this.host.request("turn/interrupt", { threadId: this.threadId, turnId: this.state.turnId });
     } catch (error) {
@@ -2061,6 +2205,7 @@ export class CodexSession implements AgentSession {
   async dispose() {
     if (this.state.closed) return;
     this.state.closed = true;
+    this.turnDiag = null;
     this.pendingSteers = [];
     // Its thread was opened again since (Host `owners`): its events and its subscription are that opening's to keep.
     if (this.host.owners.get(this.threadId) !== this.owner) return;
