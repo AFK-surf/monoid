@@ -7,12 +7,7 @@ import "view"
 /// Video can cross black letterboxing and bright frames in the same row.
 fn comma_player_surface(v : view::View, picture : () -> Bool) -> Unit {
   // The viewer and player supply different live radii. Keep the stage shadow as the backdrop changes.
-  comma_ui::host_surface_decorate(
-    v,
-    ground=fn() { if picture() { comma_ui::dark_stage_surface_bg } else { theme().p.raised } },
-    edge_w=comma_surface_edge_w,
-    edge_color=fn() { if picture() { comma_ui::dark_stage_surface_edge } else { theme().p.line } },
-  ).shadow(.By(fn() { if picture() { (6.0, 2.0, 0x00000033L) } else { comma_ui::elevation_shadow(.Md, dark=theme().dark) } })) |> ignore
+  comma_ui::stage_surface_decorate(v, picture, level=.Md, ground=fn() { theme().p.raised }, edge_w=comma_surface_edge_w, edge_color=fn() { theme().p.line }) |> ignore
 }
 
 ///|

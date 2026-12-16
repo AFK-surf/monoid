@@ -1,3 +1,4 @@
+import "comma_ui"
 import "headless"
 import "motion"
 import "signals"
@@ -51,7 +52,7 @@ pub fn send_button_node(parent : view::View, label : () -> String, ready : () ->
         icon_node(i, "arrow-up", theme().round.glyph, .By(fn() {
           let p = theme().p
           if comma_look() {
-            mix(p.on_primary, able.shown(v), p.subtle)
+            comma_ui::send_button_ink(able.shown(v), active_ink=p.on_primary, disabled_ink=p.subtle)
           } else {
             mix(p.canvas, able.shown(v), p.raised)
           }
@@ -72,8 +73,7 @@ pub fn send_button_node(parent : view::View, label : () -> String, ready : () ->
 fn send_ground(able : Double, lit : Double) -> Int64 {
   let p = theme().p
   if comma_look() {
-    let on = mix(p.primary_hover, lit, p.primary)
-    return mix(on, able, p.chip)
+    return comma_ui::send_button_ground(able, lit, primary=p.primary, primary_hover=p.primary_hover, disabled_bg=p.chip)
   }
   let on = mix(mix(p.text, send_hot, p.canvas), lit, p.text)
   mix(on, able, over(p.raised, alpha(p.text, send_off)))

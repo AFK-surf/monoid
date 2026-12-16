@@ -1,3 +1,4 @@
+import "comma_ui"
 import "glass"
 import "headless"
 import "ui"
@@ -30,18 +31,7 @@ pub fn file_card_node(parent : view::View, tips : TipLayer, name : () -> String,
 
   parent.box(made_for=loc, fn(card) {
     if is_comma_pill {
-      // Comma .comma-chat-attachment-pill: single-line compact pill above user bubbles
-      // (padding 5px 8px, radius 8px, gap 6px, max-width 280px, 1px border: a control's outline, secondary bg).
-      card
-      .row(.Is(true), loc="src/controls/file_card_node.pion@ui")
-      .lines_up(.Is(Some(.Middle)), loc="src/controls/file_card_node.pion@ui")
-      .gap(.Is(6.0), loc="src/controls/file_card_node.pion@ui")
-      .padding(.Is((8.0, 5.0, 8.0, 5.0)), loc="src/controls/file_card_node.pion@ui")
-      .max_width(.Is(Some(280.0)), loc="src/controls/file_card_node.pion@ui")
-      .radius(.Is(8.0), loc="src/controls/file_card_node.pion@ui")
-      .ground(.By(fn() { theme().p.sidebar }), loc="src/controls/file_card_node.pion@ui")
-      .edge(.By(fn() { (comma_control_edge_w, theme().p.line) }), loc="src/controls/file_card_node.pion@ui")
-      |> ignore
+      comma_ui::attachment_pill_decorate(card, ground=fn() { theme().p.sidebar }, edge_color=fn() { theme().p.line }) |> ignore
       hover_ground_node(card, on=open)
     } else if embedded {
       style_node(card, fn() {
@@ -83,15 +73,7 @@ pub fn file_card_node(parent : view::View, tips : TipLayer, name : () -> String,
     }
     if is_comma_pill {
       card.box(fn(m) {
-        m
-        .width(.Is(Some(20.0)), loc="src/controls/file_card_node.pion@ui")
-        .height(.Is(Some(20.0)), loc="src/controls/file_card_node.pion@ui")
-        .shrink(.Is(0.0), loc="src/controls/file_card_node.pion@ui")
-        .radius(.Is(4.0), loc="src/controls/file_card_node.pion@ui")
-        .ground(.By(fn() { theme().p.hover }), loc="src/controls/file_card_node.pion@ui")
-        .lines_up(.Is(Some(.Middle)), loc="src/controls/file_card_node.pion@ui")
-        .lies_along(.Is(.Middle), loc="src/controls/file_card_node.pion@ui")
-        |> ignore
+        comma_ui::attachment_pill_icon_box_decorate(m, ground=fn() { theme().p.hover }) |> ignore
         let pill_mark = fn(d : view::View) {
           icon_node(d, "file", 14.0, .By(fn() { if failed() { theme().p.red } else { theme().p.muted } }), name_now=fn() {
             file_mark(name())
