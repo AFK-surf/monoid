@@ -2539,7 +2539,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 cli:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          node scripts/native.ts ensure shell-station:linux-x64 > "$RUNNER_TEMP/natives-shell.log" 2>&1 & p_shell=$!
+          node scripts/native.ts ensure runner:linux-x64 cli:linux-x64 > "$RUNNER_TEMP/natives-tools.log" 2>&1 & p_tools=$!
+          rc=0
+          wait "$p_shell" || { cat "$RUNNER_TEMP/natives-shell.log"; rc=1; }
+          wait "$p_tools" || { cat "$RUNNER_TEMP/natives-tools.log"; rc=1; }
+          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           SHELL_DIR="$(node scripts/native.ts path shell-station linux-x64)"
           RUNNER_DIR="$(node scripts/native.ts path runner linux-x64)"
           echo "LIBRARY_PATH=$SHELL_DIR" >> "$GITHUB_ENV"
@@ -2568,7 +2573,7 @@ jobs:
           unit_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
           unit_env=()
           [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
-          env ${unit_env[@]+"${unit_env[@]}"} pionc test --json --package host_sessions pion/station-host
+          env ${unit_env[@]+"${unit_env[@]}"} pionc test --json --package host_sessions pion/station-host --jobs 8
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
@@ -2760,7 +2765,7 @@ jobs:
           trap 'exit 130' INT
           trap 'exit 143' TERM
           export TMPDIR="$job_tmp"
-          pionc test --json --package host_sessions pion/station-host & test_pid=$!
+          pionc test --json --package host_sessions pion/station-host --jobs 6 & test_pid=$!
           rc=0
           wait "$test_pid" || rc=$?
           test_pid=
