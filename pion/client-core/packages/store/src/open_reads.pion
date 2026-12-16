@@ -188,6 +188,13 @@ fn session_detail_no_jobs_on_write(
   let after_sess = db.table_generation("session")
   let after_sd = db.table_generation("session_detail")
   if after_sd != before_detail_gen + 1L || after_sess != before_session_gen + expected_sess_delta { return }
+  match db.row_caches.get(CACHE_SESSION_DETAIL_META) {
+    Some((gen, map)) if gen == before_detail_gen => {
+      map.remove(open_reads_key(st, key))
+      db.row_caches.set(CACHE_SESSION_DETAIL_META, (after_sd, map))
+    }
+    _ => ()
+  }
   match db.row_caches.get(CACHE_SESSION_DETAIL_NO_JOBS) {
     Some((gen, map)) if gen == before_session_gen && map.get("") == Some((Some(before_detail_gen), "")) => {
       map.remove(open_reads_key(st, key))

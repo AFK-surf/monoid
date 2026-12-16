@@ -134,8 +134,24 @@ let CACHE_SESSION_AGENT_CARD : String = "session_agent_card"
 // session in case the codec cannot parse the summary.
 // A literal record separator cannot occur in JSON. It separates the first
 // jobs value from the session. A ! marks a detail to parse locally.
-let CARD_ONE : String = "SELECT sm,CASE WHEN json_valid(d) THEN CASE WHEN json_type(d)='object' THEN coalesce(CASE WHEN json_type(d,'$.jobs') IN ('array','text') THEN d -> '$.jobs' END,'')||CASE WHEN (((d GLOB '*\"jobs\"*\"jobs\"*' AND (length(CAST(d AS BLOB))>256 OR d GLOB '*\"jobs\"[: \t\n\r]*\"jobs\"[: \t\n\r]*')) OR instr(d,'\\u')) AND EXISTS(SELECT 1 FROM json_each(d) WHERE key='jobs' LIMIT 1 OFFSET 1)) THEN char(30)||'!'||d WHEN (sm IS NULL OR NOT json_valid(sm) OR length(CAST(sm AS BLOB))>=1026) THEN CASE WHEN ((d GLOB '*\"session\"*\"session\"*' OR instr(d,'\\u')) AND EXISTS(SELECT 1 FROM json_each(d) WHERE key='session' LIMIT 1 OFFSET 1)) THEN char(30)||'!'||d ELSE char(30)||coalesce(d -> '$.session','') END ELSE '' END END END AS card FROM (SELECT s.summary AS sm, COALESCE(sd.detail, s.detail) AS d FROM session AS s LEFT JOIN session_detail AS sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ?1 AND s.key = ?2)"
-let CARD_MANY : String = "SELECT agent_key, sm,CASE WHEN json_valid(d) THEN CASE WHEN json_type(d)='object' THEN coalesce(CASE WHEN json_type(d,'$.jobs') IN ('array','text') THEN d -> '$.jobs' END,'')||CASE WHEN (((d GLOB '*\"jobs\"*\"jobs\"*' AND (length(CAST(d AS BLOB))>256 OR d GLOB '*\"jobs\"[: \t\n\r]*\"jobs\"[: \t\n\r]*')) OR instr(d,'\\u')) AND EXISTS(SELECT 1 FROM json_each(d) WHERE key='jobs' LIMIT 1 OFFSET 1)) THEN char(30)||'!'||d WHEN (sm IS NULL OR NOT json_valid(sm) OR length(CAST(sm AS BLOB))>=1026) THEN CASE WHEN ((d GLOB '*\"session\"*\"session\"*' OR instr(d,'\\u')) AND EXISTS(SELECT 1 FROM json_each(d) WHERE key='session' LIMIT 1 OFFSET 1)) THEN char(30)||'!'||d ELSE char(30)||coalesce(d -> '$.session','') END ELSE '' END END END AS card FROM (SELECT s.key AS agent_key, s.summary AS sm, COALESCE(sd.detail, s.detail) AS d FROM json_each(?1) AS k CROSS JOIN session AS s LEFT JOIN session_detail AS sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ?2 AND s.key = k.value)"
+// OFFSET prevents flattening. SQLite reads the overflow column once into a
+// coroutine register, then validates it once for both projections. Check
+// the non-null key for a joined row so testing for presence reads no payload.
+let CARD_FIELDS : String = "sm,CASE WHEN obj THEN coalesce(CASE WHEN json_type(d,'$.jobs') IN ('array','text') THEN d -> '$.jobs' END,'')||CASE WHEN (((d GLOB '*\"jobs\"*\"jobs\"*' AND (length(CAST(d AS BLOB))>256 OR d GLOB '*\"jobs\"[: \t\n\r]*\"jobs\"[: \t\n\r]*')) OR instr(d,'\\u')) AND EXISTS(SELECT 1 FROM json_each(d) WHERE key='jobs' LIMIT 1 OFFSET 1)) THEN char(30)||'!'||d WHEN (sm IS NULL OR NOT json_valid(sm) OR length(CAST(sm AS BLOB))>=1026) THEN CASE WHEN ((d GLOB '*\"session\"*\"session\"*' OR instr(d,'\\u')) AND EXISTS(SELECT 1 FROM json_each(d) WHERE key='session' LIMIT 1 OFFSET 1)) THEN char(30)||'!'||d ELSE char(30)||coalesce(d -> '$.session','') END ELSE '' END END AS card," +
+"split,listed,CASE WHEN obj AND json_type(d,'$.session.connect')='text' THEN json_extract(d,'$.session.connect') END," +
+"CASE WHEN obj AND json_type(d,'$.threadIds')='array' THEN json_extract(d,'$.threadIds') END," +
+"CASE WHEN json_valid(sm) THEN CASE WHEN json_type(sm,'$.connect')='text' THEN json_extract(sm,'$.connect') ELSE '' END END " +
+"FROM (SELECT *, CASE WHEN json_valid(d) THEN json_type(d)='object' ELSE 0 END AS obj FROM (SELECT s.key AS agent_key,s.summary AS sm,s.listed,s.detail IS NULL AND sd.key IS NOT NULL AS split,COALESCE(sd.detail,s.detail) AS d FROM "
+let CARD_JOIN : String = "session AS s LEFT JOIN session_detail AS sd ON sd.station=s.station AND sd.key=s.key WHERE "
+let CARD_END : String = " LIMIT -1 OFFSET 0) LIMIT -1 OFFSET 0)"
+let CARD_ONE : String = "SELECT " + CARD_FIELDS + CARD_JOIN + "s.station=?1 AND s.key=?2" + CARD_END
+let CARD_MANY : String = "SELECT agent_key," + CARD_FIELDS + "json_each(?1) AS k CROSS JOIN " + CARD_JOIN + "s.station=?2 AND s.key=k.value" + CARD_END
+let CARD_CHECK : String = "s.summary,s.listed,s.detail IS NOT NULL,EXISTS(SELECT 1 FROM session_detail sd WHERE sd.station=s.station AND sd.key=s.key) FROM "
+let CARD_CHECK_ONE : String = "SELECT " + CARD_CHECK + "session s WHERE s.station=?1 AND s.key=?2"
+let CARD_CHECK_MANY : String = "SELECT s.key," + CARD_CHECK + "json_each(?1) k CROSS JOIN session s WHERE s.station=?2 AND s.key=k.value"
+
+let CACHE_SESSION_DETAIL_META : String = "session_detail_meta"
+let CACHE_ELSEWHERE_BASE : String = "elsewhere_base"
 
 fn card_array(value : Option[base_codec::Json]) -> Option[Array[base_codec::Json]] {
   match value { Some(base_codec::Json::Arr(xs)) => Some(xs); _ => None }
@@ -170,7 +186,7 @@ fn card_part(sb : StringBuilder, text : String) -> Unit {
   }
 }
 
-fn card_take(text : String, start : Int) -> (Option[base_codec::Json], Int) {
+fn card_field(text : String, start : Int) -> (String, Int) {
   let mut pos = start
   let mut n = 0
   while text[pos].to_int() != 58 {
@@ -178,53 +194,45 @@ fn card_take(text : String, start : Int) -> (Option[base_codec::Json], Int) {
     pos += 1
   }
   pos += 1
-  (if n == 0 { None } else { parsed_opt(Some(text.slice(pos, pos + n))) }, pos + n)
+  (text.slice(pos, pos + n), pos + n)
 }
 
-// Empty and absent jobs need no variable-length jobs field. A sign in
-// place of its length means that only the summary follows, to the end.
-// This also avoids constructing and parsing a JSON array on every hit.
+fn card_take(text : String, start : Int) -> (Option[base_codec::Json], Int) {
+  let (raw, end) = card_field(text, start)
+  (if raw == "" { None } else { parsed_opt(Some(raw)) }, end)
+}
+
+// Empty and absent jobs use a sign in place of the length and payload.
 fn card_empty(obj : Bool, summary : Option[base_codec::Json], empty_array : Bool) -> SessionAgentCard {
   let jobs : Option[Array[base_codec::Json]] = if empty_array { Some([]) } else { None }
   SessionAgentCard::{ detail_is_obj: obj, summary, detail_session: None, jobs, session_jobs: jobs }
 }
 
+// A card is its length-prefixed summary followed by the detail projection.
+// The latter can be reused verbatim with a different summary.
 fn card_decode(text : String) -> SessionAgentCard {
-  if text.starts_with("11+") || text.starts_with("11-") || text.starts_with("10-") {
-    let summary = if text.length() == 3 { None } else { parsed_opt(Some(text.slice(3, text.length()))) }
-    return card_empty(text.starts_with("11"), summary, text.starts_with("11+"))
-  }
-  let (first, i) = card_take(text, 2)
-  let (summary, j) = card_take(text, i)
-  let (sess, k) = card_take(text, j)
+  let (summary, at) = card_take(text, 0)
+  let obj = text[at].to_int() == 49
+  if text.length() == at + 2 { return card_empty(obj, summary, text[at + 1].to_int() == 43) }
+  let (first, i) = card_take(text, at + 1)
+  let (sess, k) = card_take(text, i)
   let last = if k < text.length() { parsed_opt(Some(text.slice(k, text.length()))) } else { first }
-  agent_card(text.starts_with("11"), summary, sess, first, last)
+  agent_card(obj, summary, sess, first, last)
 }
 
 fn card_text(value : Option[base_codec::Json]) -> String {
   match value { Some(v) => base_codec::json_stringify(v); None => "" }
 }
 
-fn card_project(r : sql::SqlRow, offset : Int, cache : Bool) -> (SessionAgentCard, String) {
-  let sm = r.col_opt_text(offset)
-  let summary = parsed_opt(sm)
-  let value = r.col_opt_text(offset + 1)
+fn card_detail(value : Option[String]) -> String {
   let raw = value.unwrap_or("")
   if raw == "" || raw == "[]" {
-    let empty = raw == "[]"
-    let encoded = if cache {
-      let prefix = if empty { "11+" } else if value.is_some() { "11-" } else { "10-" }
-      prefix + sm.unwrap_or("")
-    } else { "" }
-    return (card_empty(value.is_some(), summary, empty), encoded)
+    return if raw == "[]" { "1+" } else if value.is_some() { "1-" } else { "0-" }
   }
   let split = raw.index_of("\u{1e}")
   let jobs = if split < 0 { raw } else { raw.slice(0, split) }
   let mut sess = if split < 0 { "" } else { raw.slice(split + 1, raw.length()) }
-  let mut obj = value.is_some()
-  let first = if jobs == "" { None } else if jobs == "[]" { Some(base_codec::Json::Arr([])) } else { parsed_opt(Some(jobs)) }
-  let mut last = first
-  let mut detail_session : Option[base_codec::Json] = None
+  let mut obj = true
   let mut extra = ""
   if sess.starts_with("!") {
     let detail = parsed_opt(Some(sess.slice(1, sess.length())))
@@ -232,37 +240,197 @@ fn card_project(r : sql::SqlRow, offset : Int, cache : Bool) -> (SessionAgentCar
     match detail {
       Some(base_codec::Json::Obj(fs)) => {
         let d = base_codec::Json::Obj(fs)
-        last = base_codec::json_get(d, "jobs")
-        if summary.is_none() {
-          detail_session = base_codec::json_get(d, "session")
-          if cache { sess = card_text(detail_session) }
-        }
-        if cache {
-          let raw_last = card_text(last)
-          if raw_last != jobs { extra = raw_last }
-        }
+        sess = card_text(base_codec::json_get(d, "session"))
+        let last = card_text(base_codec::json_get(d, "jobs"))
+        if last != jobs { extra = last }
       }
       _ => obj = false
     }
-  } else if obj && summary.is_none() && sess != "" {
-    detail_session = parsed_opt(Some(sess))
-  } else {
-    sess = ""
   }
-  let encoded = if cache {
-    let sb = StringBuilder::new()
-    sb.write_string(if obj { "11" } else { "10" })
-    if jobs == "[]" { sb.write_string("2:[]") } else { card_part(sb, jobs) }
-    card_part(sb, sm.unwrap_or(""))
-    card_part(sb, sess)
-    sb.write_string(extra)
-    sb.to_string()
-  } else { "" }
-  (agent_card(obj, summary, detail_session, first, last), encoded)
+  let sb = StringBuilder::new()
+  sb.write_string(if obj { "1" } else { "0" })
+  card_part(sb, jobs)
+  card_part(sb, sess)
+  sb.write_string(extra)
+  sb.to_string()
 }
 
-/// Read each missing card once. Publish the batch only after all statements
-/// succeed and both tables still have their original generations.
+fn projection_hit(db : sql::Sql, name : String, gen : Int64, other : Int64, key : String) -> Option[String] {
+  if db.is_closed() || !row_cache_trusted(db) { return None }
+  match db.row_caches.get(name) {
+    Some((g, rows)) if gen == g => match rows.get(key) {
+      Some((Some(tag), text)) if tag == other => Some(text)
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn projection_put(db : sql::Sql, name : String, gen : Int64, other : Int64, key : String, text : String) -> Unit {
+  let rows = match db.row_caches.get(name) {
+    Some((g, m)) if gen == g => m
+    _ => Map::new()
+  }
+  row_cache_bounded_set(rows, key, (Some(other), text))
+  db.row_caches.set(name, (gen, rows))
+}
+
+struct AgentProjection {
+  card : String
+  base : String
+  meta : Option[String]
+}
+
+// The probe follows SQLite's first session key even when the card uses
+// the last. Its connect may contain any character. Only the JSON array
+// preceding it is delimited by a literal record separator.
+fn agent_projection(sm : String, listed : Bool, summary_connect : Option[String], obj : Bool, ids : String, connect : String, detail : String, meta : Option[String]) -> AgentProjection {
+  let sb = StringBuilder::new()
+  card_part(sb, sm)
+  sb.write_string(detail)
+  let surface = match summary_connect {
+    Some(c) => if listed || obj { c } else { "" }
+    None => connect
+  }
+  let base = (if obj { "1" } else { "0" }) + ids + "\u{1e}" + surface
+  AgentProjection::{ card: sb.to_string(), base, meta }
+}
+
+fn agent_full(r : sql::SqlRow, i : Int, trusted : Bool) -> AgentProjection {
+  let sm = r.col_opt_text(i).unwrap_or("")
+  let value = r.col_opt_text(i + 1)
+  let detail = card_detail(value)
+  let connect = r.col_opt_text(i + 4).unwrap_or("")
+  let ids = r.col_opt_text(i + 5).unwrap_or("")
+  let sc = r.col_opt_text(i + 6)
+  let meta = if trusted && r.col_int(i + 2) == 1 {
+    // The first byte records no object, jobs only, or jobs and session.
+    // Keep SQLite's summary answer only with the exact input it describes.
+    // This covers duplicate keys and summaries outside the codec depth limit.
+    let sb = StringBuilder::new()
+    sb.write_string(if value.is_none() { "0" } else if value.unwrap_or("").contains("\u{1e}") { "2" } else { "1" })
+    card_part(sb, sm)
+    card_part(sb, match sc { Some(c) => "+" + c; None => "" })
+    card_part(sb, connect)
+    card_part(sb, ids)
+    sb.write_string(detail)
+    Some(sb.to_string())
+  } else { None }
+  agent_projection(sm, r.col_int(i + 3) == 1, sc, value.is_some(), ids, connect, detail, meta)
+}
+
+// Session triggers can delete a split detail without advancing its
+// generation. Confirm existence and exclude inline rows before reuse.
+// A later insertion into session_detail advances its own generation.
+fn agent_reuse(r : sql::SqlRow, i : Int, cached : Option[String]) -> Option[AgentProjection] {
+  if r.col_int(i + 2) != 0 { return None }
+  let sm = r.col_opt_text(i).unwrap_or("")
+  let listed = r.col_int(i + 1) == 1
+  let exists = r.col_int(i + 3) == 1
+  if exists && cached.is_none() { return None }
+  let meta = cached.unwrap_or("")
+  let (prev, start) = if meta == "" { ("", 0) } else { card_field(meta, 1) }
+  let (answer, offset) = if meta == "" { ("", 0) } else { card_field(meta, start) }
+  let sc = if sm == prev {
+    if answer == "" { None } else { Some(answer.slice(1, answer.length())) }
+  } else {
+    // A changed noncanonical summary may have duplicate or escaped keys.
+    // Let SQLite resolve those rather than substituting the codec's last key.
+    let summary = parsed_opt(Some(sm))
+    if card_text(summary) != sm { return None }
+    match summary {
+      Some(v) => Some(match base_codec::json_get(v, "connect") { Some(base_codec::Json::Str(c)) => c; _ => "" })
+      None => None
+    }
+  }
+  if !exists { return Some(agent_projection(sm, listed, sc, false, "", "", "0-", None)) }
+  if meta.starts_with("1") && (sc.is_none() || sm.to_bytes().length() >= 1026) { return None }
+  let (connect, at) = card_field(meta, offset)
+  let (ids, end) = card_field(meta, at)
+  Some(agent_projection(sm, listed, sc, !meta.starts_with("0"), ids, connect, meta.slice(end, meta.length()), None))
+}
+
+// Both readers fill both projections. A cold batch goes directly to the
+// joined query. Only a batch with reusable metadata needs the key check.
+fn agent_reads(db : sql::Sql, st : String, keys : Array[String], cards : Bool) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  let trusted = !db.is_closed() && row_cache_trusted(db)
+  let gen = db.table_generation("session")
+  let dg = db.table_generation("session_detail")
+  let cache = if cards { CACHE_SESSION_AGENT_CARD } else { CACHE_ELSEWHERE_BASE }
+  let missed : Array[String] = []
+  let known : Map[String, String] = Map::new()
+  for key in keys {
+    if out.contains(key) { continue }
+    let entry = open_reads_key(st, key)
+    match projection_hit(db, cache, gen, dg, entry) {
+      Some(hit) => out.set(key, hit)
+      None => {
+        out.set(key, "")
+        missed.push(key)
+        match projection_hit(db, CACHE_SESSION_DETAIL_META, dg, 0L, entry) {
+          Some(meta) => known.set(key, meta)
+          None => ()
+        }
+      }
+    }
+  }
+  if missed.length() == 0 { return out }
+  let kept : Map[String, AgentProjection] = Map::new()
+  let mut start = 0
+  while start < missed.length() {
+    let end = if start + 200 < missed.length() { start + 200 } else { missed.length() }
+    let batch : Array[String] = []
+    for i in start..<end { batch.push(missed[i]) }
+    let full : Array[String] = []
+    let one = batch.length() == 1
+    if known.length() > 0 {
+      match db.query_each(if one { CARD_CHECK_ONE } else { CARD_CHECK_MANY }, elsewhere_params(st, batch), fn(r : sql::SqlRow) -> Bool {
+        let key = if one { batch[0] } else { r.col_text(0) }
+        match agent_reuse(r, if one { 0 } else { 1 }, known.get(key)) {
+          Some(v) => {
+            kept.set(key, v)
+            out.set(key, if cards { v.card } else { v.base })
+          }
+          None => full.push(key)
+        }
+        true
+      }) {
+        sql::SqlResult::Err(_) => return out
+        _ => ()
+      }
+    } else {
+      for key in batch { full.push(key) }
+    }
+    start = end
+    if full.length() == 0 { continue }
+    let single = full.length() == 1
+    match db.query_each(if single { CARD_ONE } else { CARD_MANY }, elsewhere_params(st, full), fn(r : sql::SqlRow) -> Bool {
+      let key = if single { full[0] } else { r.col_text(0) }
+      let v = agent_full(r, if single { 0 } else { 1 }, trusted)
+      kept.set(key, v)
+      out.set(key, if cards { v.card } else { v.base })
+      true
+    }) {
+      sql::SqlResult::Err(_) => return out
+      _ => ()
+    }
+  }
+  if trusted && !db.is_closed() && row_cache_trusted(db) && db.table_generation("session") == gen && db.table_generation("session_detail") == dg {
+    for key in missed {
+      let entry = open_reads_key(st, key)
+      let v = kept.get(key).unwrap_or(AgentProjection::{ card: "", base: "", meta: None })
+      projection_put(db, CACHE_SESSION_AGENT_CARD, gen, dg, entry, v.card)
+      projection_put(db, CACHE_ELSEWHERE_BASE, gen, dg, entry, v.base)
+      match v.meta {
+        Some(meta) => projection_put(db, CACHE_SESSION_DETAIL_META, dg, 0L, entry, meta)
+        None => ()
+      }
+    }
+  }
+  out
+}
+
 pub fn session_agent_cards_many(db : sql::Sql, st : String, keys : Array[String]) -> Map[String, SessionAgentCard] {
   let out : Map[String, SessionAgentCard] = Map::new()
   if keys.length() == 0 { return out }
@@ -273,91 +441,9 @@ pub fn session_agent_cards_many(db : sql::Sql, st : String, keys : Array[String]
     }
     return out
   }
-  let trusted = !db.is_closed() && row_cache_trusted(db)
-  let gen = db.table_generation("session")
-  let dg = db.table_generation("session_detail")
-  let current = match db.row_caches.get(CACHE_SESSION_AGENT_CARD) {
-    Some((g, m)) if trusted && g == gen => Some(m)
-    _ => None
-  }
-  if keys.length() == 1 {
-    let key = keys[0]
-    let entry = open_reads_key(st, key)
-    match current {
-      Some(existing) => match existing.get(entry) {
-        Some((Some(g), text)) if g == dg => {
-          if text != "0" { out.set(key, card_decode(text)) }
-          return out
-        }
-        _ => ()
-      }
-      None => ()
-    }
-    let mut encoded = "0"
-    match db.query_each(CARD_ONE, tr_params_typed(st, key), fn(r : sql::SqlRow) -> Bool {
-      let (card, text) = card_project(r, 0, trusted)
-      out.set(key, card)
-      encoded = text
-      false
-    }) {
-      sql::SqlResult::Err(_) => return out
-      sql::SqlResult::Ok(_) => ()
-    }
-    if trusted && !db.is_closed() && row_cache_trusted(db) && db.table_generation("session") == gen && db.table_generation("session_detail") == dg {
-      match current {
-        Some(existing) => row_cache_bounded_set(existing, entry, (Some(dg), encoded))
-        None => {
-          let fresh = Map::new()
-          row_cache_bounded_set(fresh, entry, (Some(dg), encoded))
-          db.row_caches.set(CACHE_SESSION_AGENT_CARD, (gen, fresh))
-        }
-      }
-    }
-    return out
-  }
-  let map = match current { Some(existing) => existing; None => Map::new() }
-  let missed : Array[String] = []
-  let seen : Map[String, Bool] = Map::new()
-  for key in keys {
-    if seen.contains(key) { continue }
-    seen.set(key, true)
-    match map.get(open_reads_key(st, key)) {
-      Some((Some(g), text)) if g == dg => {
-        if text != "0" { out.set(key, card_decode(text)) }
-      }
-      _ => missed.push(key)
-    }
-  }
-  if missed.length() == 0 { return out }
-  let kept : Map[String, String] = Map::new()
-  let mut start = 0
-  while start < missed.length() {
-    let end = if start + 200 < missed.length() { start + 200 } else { missed.length() }
-    let single = end == start + 1
-    let params = if single {
-      tr_params_typed(st, missed[start])
-    } else {
-      let ks : Array[base_codec::Json] = []
-      for i in start..<end { ks.push(base_codec::json_str(missed[i])) }
-      [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ks))), sql::SqlParam::Text(st)]
-    }
-    match db.query_each(if single { CARD_ONE } else { CARD_MANY }, params, fn(r : sql::SqlRow) -> Bool {
-      let key = if single { missed[start] } else { r.col_text(0) }
-      let (card, text) = card_project(r, if single { 0 } else { 1 }, trusted)
-      out.set(key, card)
-      if trusted { kept.set(key, text) }
-      true
-    }) {
-      sql::SqlResult::Err(_) => return out
-      sql::SqlResult::Ok(_) => ()
-    }
-    start = end
-  }
-  if trusted && !db.is_closed() && row_cache_trusted(db) && db.table_generation("session") == gen && db.table_generation("session_detail") == dg {
-    for key in missed {
-      row_cache_bounded_set(map, open_reads_key(st, key), (Some(dg), kept.get(key).unwrap_or("0")))
-    }
-    db.row_caches.set(CACHE_SESSION_AGENT_CARD, (gen, map))
+  let rows = agent_reads(db, st, keys, true)
+  for key in rows.keys() {
+    match rows.get(key) { Some(text) if text != "" => out.set(key, card_decode(text)); _ => () }
   }
   out
 }
