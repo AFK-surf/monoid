@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, 
 import { join, relative } from "node:path";
 import { test } from "node:test";
 import { newSession, say } from "../src/sessions/lifecycle.ts";
+import { moveResults } from "../src/move/result.ts";
 import { Moves } from "../src/move/station.ts";
 import { MoveAsks } from "../src/tools/move.ts";
 import { plainStore } from "../src/vault/plain.ts";
@@ -278,6 +279,62 @@ test("a chat's station_move that is not answered soon says it is under way, and 
   await asks.settle();
   assert.equal(told.length, 2);
 });
+
+for (const result of ["delivered", "lost"] as const) {
+  test(`a chat moves itself: the ${result} result and the original wait start one turn on the destination`, async () => {
+    const w = world();
+    const a = w.get(A);
+    const b = w.get(B);
+    const { key, thread } = await stillfailChat(a);
+    await w.t.adjust(1000);
+    say(a.rig.hub, thread, "p@x", "move this chat");
+    await a.rig.quiet();
+    const notify = moveResults(a.bus, a.rig.store, a.rig.hub, () => true);
+    moveResults(b.bus, b.rig.store, b.rig.hub, (peer, ws) => peer === A && ws === WS);
+    let sent: Json;
+    let duplicate: Promise<Json> | undefined;
+    w.tamper((to, req) => {
+      if (to === B && req.method === "move.result") {
+        sent = req;
+        if (result === "lost") throw new PeerGone("offline");
+        duplicate = b.bus.handle(WS, A, req);
+      }
+      return req;
+    });
+    const asks = new MoveAsks({
+      data: a.rig.dir, scheduler: a.moves.scheduler, here: () => A, wsOf: () => WS, roster: () => [{ id: A, name: "A" }, { id: B, name: "B" }],
+      cards: { post: async () => null }, refusal: (ws, s) => a.moves.refusal(ws, s), soon: async () => null,
+      notify,
+    });
+    const said = await asks.toolIn(WS, key, { action: "move", to: "B", module: "chats", item: key, history: "with", withNeeds: true });
+    assert.equal(said.underWay, true);
+    await a.rig.call(key, "chat_state", { kind: "waiting", seconds: 90, for: "move" });
+    a.rig.claude.sessions.find((s) => s.options.key === key)!.complete();
+    await asks.settle();
+    await w.quiet();
+    assert.equal(a.rig.store.handedTo(key)?.station, B);
+    await duplicate;
+    assert.equal(sent?.session, key);
+    await assert.rejects(b.bus.handle(WS, C, sent), Refused);
+    await assert.rejects(b.bus.handle("other", A, sent), Refused);
+    const prompts = () => b.rig.claude.sessions.flatMap((s) => [...s.prompts, ...s.steers]);
+    if (result === "delivered") {
+      assert.equal(prompts()[0]?.match(/station_move .*? ended: Moved to B/g)?.length, 1);
+      await endTurn(b, key);
+    } else {
+      assert.equal(prompts().length, 0);
+    }
+    await w.t.adjust(91000);
+    await w.quiet();
+    assert.equal(prompts().length, 1);
+    assert.equal(b.rig.store.untoldMovedNote(key), null);
+    assert.equal(a.rig.hub.busy(key), false);
+    if (result === "lost") await endTurn(b, key);
+    await b.bus.handle(WS, A, sent);
+    await w.quiet();
+    assert.equal(prompts().length, 1, "a late result cannot start a second turn");
+  });
+}
 
 test("what moves nothing is asked first, and what moved for an item that then did not go comes back: a chat in a turn (wait false) is refused before its login moves; a chat refused there has its login, moved for it, brought back in the same turn, said so", async () => {
   const w = world();

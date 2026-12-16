@@ -680,8 +680,8 @@ spawn	host_sessions/src/move_items.pion	MoveItems::run_step	done.recv_timeout,Er
 spawn	host_sessions/src/move_items.pion	MoveItems::start	m.peers.recv,Some	resident	1
 spawn	host_sessions/src/move_settle.pion	MoveHandle::start_usage_sync	self.usage_wake.wait,self.usage_stop.load	resident	1
 spawn	host_sessions/src/move_told.pion	MoveHandle::peer_tool	f	short	1
-spawn	host_sessions/src/move_tool_plan.pion	MoveHandle::spawn_remote_tool	Channel::new,spawn	short	1
-spawn	host_sessions/src/move_tool_plan.pion	MoveHandle::spawn_remote_tool	base_codec::json_parse,Ok	short	1
+spawn	host_sessions/src/move_tool_plan.pion	MoveHandle::spawn_move_tool	Channel::new,spawn	short	1
+spawn	host_sessions/src/move_tool_plan.pion	MoveHandle::spawn_move_tool	ch.send,self.tool_in	short	1
 spawn	host_sessions/src/peer_chat_files.pion	PeerPutForwardPool::start	inbox.recv,Some	resident	1
 spawn	host_sessions/src/pending_turns.pion	start_legacy_edits_prep	run_legacy_edits_prep,sleep_ms	short	1
 spawn	host_sessions/src/plugin_connects.pion	plugin_claimed	plugin_claim_due	short	1
