@@ -110,7 +110,7 @@ fn ClientCore::evaluate_profile_models_topic(self : ClientCore, id : Int64, topi
   let bare = fn(state : String) -> Option[protocol::CoreEvent] {
     Some(protocol::CoreEvent::Value(id, present::as_shaped("ProfileModels", base_codec::json_obj([("state", base_codec::json_str(state))])), None))
   }
-  if pd_roster_at(roster, station).is_none() { return bare("absent") }
+  if pd_roster_at(roster, station).is_none() || self.profile_removed(station, pid) { return bare("absent") }
   if !self.can_read_station(station) { return Some(protocol::CoreEvent::Err(id, self.gate_err())) }
   if !self.can_read_station_key(station, "chats:" + station) { return Some(protocol::CoreEvent::Waiting(id)) }
   let (profile, delta, filter, makers, supported) = match store::station_profile_models_source(self.db, station, pid) {

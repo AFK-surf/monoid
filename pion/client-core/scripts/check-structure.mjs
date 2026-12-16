@@ -124,7 +124,12 @@
 //    (`if saving() { sf::t(…) }`); never a `disabled=` alone, which draws a still control. A control beside the one that
 //    acts (Cancel, Close, Clear, Back: its words' key ends so, `R18_COMPANION`) is kept still while the other turns. The
 //    few whose feedback is elsewhere (the page shown at once, the row it acts on) are each in `R18_ELSEWHERE`, by their
-//    file and words, with where; it only falls (`R18_ELSEWHERE_MOST`), and an entry no control has fails.
+//    file and words, with where; it only falls (`R18_ELSEWHERE_MOST`), and an entry no control has fails. A menu's item
+//    (`sf::menu_item_of`) shuts the menu as it is pressed, so one whose call (or a `let … = fn` of its file it hands
+//    on, a `confirm` in it too) names a `server` write shows that write where it acts instead: a page or row of the
+//    app's shipped sources shows that write on its way (its name, or a `let` naming it, in a doing mark, ring or bar,
+//    a `busy=`, or words under `if`), else it opens what acts (`further=`) or says at once (`toast_later(`). Those
+//    showing it nowhere yet are each in `R18_MENU_OWED` by file and write; it only falls (`R18_MENU_OWED_MOST`).
 //
 // 19. Every event `ClientCore::station_memory_told` (`packages/sync/src/cc_station_reads.pion`) takes by its name
 //    (`name == "…"`) is one `is_memory_event` (`packages/sync/src/station_events.pion`) hands it, but those the stream
@@ -248,6 +253,18 @@ const R18_ELSEWHERE = {
   "sfpages/src/connect.pion#web-pages.connect.moveDo": "goes back to the connects at once, where the connect is the other station's",
 };
 const R18_ELSEWHERE_MOST = 8;
+// Rule 18: the menus' items naming a `server` write the app shows nowhere on its way (`<package>/src/<file>#<write>`:
+// what it owes), which only fall.
+const R18_MENU_OWED = {
+  "sfpages/src/hub_connect.pion#connect.hubVerify": "said only as answered",
+  "sfpages/src/hub_connect.pion#connect.hubReconnect": "said only as answered",
+  "sfpages/src/hub_connect.pion#connect.hubUpsert": "said only as answered",
+  "sfpages/src/hub_connect.pion#connect.hubDelete": "said only as answered",
+  "sfpages/src/station_mcp_node.pion#mcpServers.save": "said only as answered",
+  "sfpages/src/station_mcp_node.pion#mcpServers.reload": "said only as answered",
+  "sfpages/src/station_page.pion#station.restart": "said only as answered",
+};
+const R18_MENU_OWED_MOST = 7;
 const NEW_CHAT_KEY = '"core-views.new_chat"';
 // Rule 16: the sources that read a station row's `named` (what it is called) and put the row in words.
 const NAMED_READERS = ["packages/views/src/titles_view.pion", "packages/views/src/station_row_norm.pion"];
@@ -1554,6 +1571,340 @@ function checkControlsShowWrites(files, read, classes, elsewhere = R18_ELSEWHERE
   return errors;
 }
 
+/// Rule 18: the `server` writes named in `str` (`withStrings(raw, false)` so comments are blanked).
+function r18Writes(str, server) {
+  return [...str.matchAll(/"([a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)+)"/g)].map((m) => m[1]).filter((n) => server.has(n));
+}
+
+/// Rule 18: where the expression starting at `at` in `code` (`codeOnly(raw)`) ends: a `fn(...) { ... }` to its closing
+/// `}`, a bracketed expression to its closing bracket, else to the first newline at bracket depth 0.
+function r18ValueEnd(code, at) {
+  let i = at;
+  while (i < code.length && (code[i] === " " || code[i] === "\t")) i++;
+  if (/^fn\s*\(/.test(code.slice(i))) {
+    const openParen = code.indexOf("(", i);
+    const closeParen = closeOf(code, openParen);
+    let depth = 0;
+    for (let j = closeParen + 1; j < code.length; j++) {
+      const ch = code[j];
+      if (ch === "(" || ch === "[") depth++;
+      else if (ch === ")" || ch === "]") depth--;
+      else if (ch === "{" && depth === 0) return Math.min(code.length, closeOf(code, j) + 1);
+      else if (ch === "\n" && depth === 0 && j > closeParen + 1 && !/^\s*(?:->|\{)/.test(code.slice(j))) break;
+    }
+  }
+  if (code[i] === "[" || code[i] === "{" || code[i] === "(") return Math.min(code.length, closeOf(code, i) + 1);
+  let depth = 0;
+  for (let j = i; j < code.length; j++) {
+    const ch = code[j];
+    if (ch === "(" || ch === "[" || ch === "{") depth++;
+    else if (ch === ")" || ch === "]" || ch === "}") {
+      if (depth === 0) return j;
+      depth--;
+    } else if (ch === "\n" && depth === 0) return j;
+  }
+  return code.length;
+}
+
+/// Rule 18: scan `raw` once on `codeOnly(raw)` for brace blocks (with `fn` parameter names for shadowing), scoped `let`
+/// declarations (top-level vs local), and top-level `fn` definitions. All slices keep 1:1 indices against `code` and
+/// `withStrings(raw, false)`.
+function r18ParseFile(rel, raw) {
+  const code = codeOnly(raw);
+  const str = withStrings(raw, false);
+  const pkg = rel.split("/")[0];
+  const root = { start: 0, end: code.length, depth: 0, params: new Set() };
+  const blocks = [root];
+  const blockByStart = new Map();
+  const stack = [root];
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i];
+    if (ch === "{") {
+      const b = { start: i, end: code.length, depth: stack.length, params: new Set() };
+      blocks.push(b);
+      blockByStart.set(i, b);
+      stack.push(b);
+    } else if (ch === "}" && stack.length > 1) {
+      stack.pop().end = i + 1;
+    }
+  }
+  const blockAt = (pos) => {
+    let best = root;
+    for (let i = 1; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b.start > pos) break;
+      if (pos < b.end && b.depth >= best.depth) best = b;
+    }
+    return best;
+  };
+  // Attach parameter names of every `fn(...) { ... }` (top-level or closure) to its body block so parameters shadow
+  // outer / top-level `let` bindings.
+  for (const m of code.matchAll(/\bfn\s*(?:(?:[A-Za-z_][A-Za-z0-9_]*::)?[A-Za-z_][A-Za-z0-9_]*)?\s*(?:\[[^\]]*\])?\s*\(/g)) {
+    const openParen = m.index + m[0].length - 1;
+    const closeParen = closeOf(code, openParen);
+    let openBrace = -1;
+    let depth = 0;
+    for (let j = closeParen + 1; j < code.length; j++) {
+      const ch = code[j];
+      if (ch === "(" || ch === "[") depth++;
+      else if (ch === ")" || ch === "]") depth--;
+      else if (ch === "{" && depth === 0) {
+        openBrace = j;
+        break;
+      } else if (ch === "\n" && depth === 0 && j > closeParen + 1 && !/^\s*(?:->|\{)/.test(code.slice(j))) break;
+    }
+    if (openBrace < 0) continue;
+    const bodyBlk = blockByStart.get(openBrace);
+    if (!bodyBlk) continue;
+    for (const [ps, pe] of listParts(code, openParen + 1, closeParen)) {
+      const pm = /^(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\b/.exec(code.slice(ps, pe));
+      if (pm && pm[1] !== "_") bodyBlk.params.add(pm[1]);
+    }
+  }
+  const lets = new Map();
+  const topLets = new Map();
+  for (const m of code.matchAll(/(?:^|[^\w])(pub\s+)?let\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=\n]*)?=\s*/g)) {
+    const kwAt = m.index + (m[0][0] === "p" || m[0][0] === "l" ? 0 : 1);
+    const blk = blockAt(kwAt);
+    const at = m.index + m[0].length;
+    const end = r18ValueEnd(code, at);
+    const entry = {
+      file: null,
+      pub: Boolean(m[1]),
+      name: m[2],
+      pos: kwAt,
+      blockStart: blk.start,
+      blockEnd: blk.end,
+      depth: blk.depth,
+      code: code.slice(at, end),
+      str: str.slice(at, end),
+    };
+    let arr = lets.get(entry.name);
+    if (!arr) {
+      arr = [];
+      lets.set(entry.name, arr);
+    }
+    arr.push(entry);
+    if (blk.depth === 0 && !topLets.has(entry.name)) topLets.set(entry.name, entry);
+  }
+  const topFns = new Map();
+  for (const m of code.matchAll(/(?:^|\n)[ \t]*(pub\s+)?fn\s+(?:[A-Za-z_][A-Za-z0-9_]*::)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*\(/g)) {
+    const fnAt = m.index + (m[0][0] === "\n" ? 1 : 0);
+    if (blockAt(fnAt).depth !== 0) continue;
+    const openParen = m.index + m[0].length - 1;
+    const closeParen = closeOf(code, openParen);
+    let openBrace = -1;
+    let depth = 0;
+    for (let j = closeParen + 1; j < code.length; j++) {
+      const ch = code[j];
+      if (ch === "(" || ch === "[") depth++;
+      else if (ch === ")" || ch === "]") depth--;
+      else if (ch === "{" && depth === 0) {
+        openBrace = j;
+        break;
+      }
+    }
+    if (openBrace < 0) continue;
+    const end = Math.min(code.length, closeOf(code, openBrace) + 1);
+    const entry = {
+      file: null,
+      pub: Boolean(m[1]),
+      name: m[2],
+      pos: openBrace,
+      code: code.slice(openBrace, end),
+      str: str.slice(openBrace, end),
+    };
+    if (!topFns.has(entry.name)) topFns.set(entry.name, entry);
+  }
+  const parsed = { rel, pkg, raw, code, str, blocks, lets, topLets, topFns };
+  for (const arr of lets.values()) for (const e of arr) e.file = parsed;
+  for (const e of topFns.values()) e.file = parsed;
+  return parsed;
+}
+
+/// Rule 18: package-level index of top-level `let`s and `fn`s (never function-local `let`s).
+function r18BuildEnv(files, read) {
+  const parsed = files.map((rel) => r18ParseFile(rel, read(rel)));
+  const pkgTopLets = new Map();
+  const pubTopLets = new Map();
+  const pkgTopFns = new Map();
+  const pubTopFns = new Map();
+  const add = (map, pkg, name, entry) => {
+    let m = map.get(pkg);
+    if (!m) {
+      m = new Map();
+      map.set(pkg, m);
+    }
+    if (!m.has(name)) m.set(name, entry);
+  };
+  for (const f of parsed) {
+    for (const [k, v] of f.topLets) {
+      add(pkgTopLets, f.pkg, k, v);
+      if (v.pub) add(pubTopLets, f.pkg, k, v);
+    }
+    for (const [k, v] of f.topFns) {
+      add(pkgTopFns, f.pkg, k, v);
+      if (v.pub) add(pubTopFns, f.pkg, k, v);
+    }
+  }
+  return { parsed, pkgTopLets, pubTopLets, pkgTopFns, pubTopFns };
+}
+
+/// Rule 18: resolve `name` in `file` at offset `pos` (innermost enclosing block's `let` before `pos`, blocked by any
+/// closer enclosing `fn` parameter of the same name, then file/package top-level `let`).
+function r18LookupLet(file, name, pos, env) {
+  let shadowDepth = -1;
+  for (let i = 1; i < file.blocks.length; i++) {
+    const b = file.blocks[i];
+    if (b.start > pos) break;
+    if (pos < b.end && b.params.has(name) && b.depth > shadowDepth) shadowDepth = b.depth;
+  }
+  const arr = file.lets.get(name);
+  if (arr) {
+    let best = null;
+    for (const d of arr) {
+      if (d.blockStart <= pos && pos < d.blockEnd && (d.depth === 0 || d.pos < pos)) {
+        if (!best || d.depth > best.depth || (d.depth === best.depth && d.pos > best.pos)) best = d;
+      }
+    }
+    if (best) return best.depth >= shadowDepth ? best : null;
+  }
+  if (shadowDepth >= 0) return null;
+  return env.pkgTopLets.get(file.pkg)?.get(name) ?? null;
+}
+
+/// Rule 18: expand `let` bindings (in lexical scope) and helper `fn` bodies (same file, same package, or `pkg::fn`) up
+/// to `maxDepth` hops from `startCode`/`startStr` at `startPos` in `startFile`.
+function r18Expand(startFile, startCode, startStr, startPos, env, maxDepth = 2) {
+  const visited = new Set();
+  const outCode = [startCode];
+  const outStr = [startStr];
+  const queue = [{ file: startFile, code: startCode, str: startStr, pos: startPos, depth: 0 }];
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    if (cur.depth >= maxDepth) continue;
+    const pushTarget = (kind, target) => {
+      if (!target) return;
+      const key = `${kind}:${target.file.rel}:${target.pos}`;
+      if (visited.has(key)) return;
+      visited.add(key);
+      outCode.push(target.code);
+      outStr.push(target.str);
+      queue.push({ file: target.file, code: target.code, str: target.str, pos: target.pos, depth: cur.depth + 1 });
+    };
+    for (const m of cur.code.matchAll(/\b([a-z_][a-z0-9_]*)::([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+      pushTarget("pubFn", env.pubTopFns.get(m[1])?.get(m[2]));
+      pushTarget("pubLet", env.pubTopLets.get(m[1])?.get(m[2]));
+    }
+    for (const m of cur.code.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+      const prev = m.index > 0 ? cur.code[m.index - 1] : "";
+      if (prev === "." || prev === ":") continue;
+      const id = m[1];
+      const localLet = r18LookupLet(cur.file, id, cur.pos, env);
+      if (localLet) {
+        pushTarget("let", localLet);
+        continue;
+      }
+      const fnDef = cur.file.topFns.get(id) ?? env.pkgTopFns.get(cur.file.pkg)?.get(id) ?? null;
+      if (fnDef) pushTarget("fn", fnDef);
+    }
+  }
+  return { code: outCode.join("\n"), str: outStr.join("\n") };
+}
+
+/// Rule 18: the `server` writes the app's shipped sources show on their way somewhere (named, or through a scoped `let`
+/// or helper `fn` naming them, in a doing mark, ring or bar with what decides it on its line, a `busy=`, or the
+/// condition of words).
+function r18MenuShown(env, server) {
+  const shown = new Set();
+  for (const f of env.parsed) {
+    const { code, str } = f;
+    const sites = [];
+    for (const m of code.matchAll(/\b(?:doing_mark_node|spinner_node|progress_node)\s*\(/g)) {
+      const open = m.index + m[0].length - 1;
+      const start = code.lastIndexOf("\n", m.index) + 1;
+      const end = Math.min(code.length, closeOf(code, open) + 1);
+      sites.push({ start, end, pos: m.index });
+    }
+    for (const m of code.matchAll(/\.(?:show|pick)\s*\(/g)) {
+      const open = m.index + m[0].length - 1;
+      const close = closeOf(code, open);
+      if (/\b(?:doing_mark_node|spinner_node|progress_node)\s*\(/.test(code.slice(open, Math.min(code.length, close + 1)))) {
+        // Only the first positional argument (the condition, which may itself be a `fn() { ... }` closure), never the
+        // body closure argument (which may hold unrelated actions).
+        const parts = listParts(code, open + 1, close);
+        if (parts.length > 0) {
+          const [as, ae] = parts[0];
+          const arg = code.slice(as, ae);
+          if (!/^[A-Za-z_][A-Za-z0-9_]*\s*=/.test(arg)) sites.push({ start: as, end: ae, pos: as });
+        }
+      }
+    }
+    for (const m of code.matchAll(/\bbusy\s*=(?!=)/g)) {
+      if (/\blet(?:\s+mut)?\s+$/.test(code.slice(Math.max(0, m.index - 16), m.index))) continue;
+      let at = m.index + m[0].length;
+      while (at < code.length && (code[at] === " " || code[at] === "\t")) at++;
+      const end = /^fn\s*\(/.test(code.slice(at)) ? r18ValueEnd(code, at) : exprEnd(code, at);
+      sites.push({ start: at, end, pos: m.index });
+    }
+    for (const m of code.matchAll(/\bif\s+([^{\n]*)\{\s*(?:sf::t|i18n::tr|settings::fill)\(/g)) {
+      const start = m.index + 3;
+      sites.push({ start, end: start + m[1].length, pos: m.index });
+    }
+    for (const site of sites) {
+      const expanded = r18Expand(f, code.slice(site.start, site.end), str.slice(site.start, site.end), site.pos, env, 2);
+      for (const w of r18Writes(expanded.str, server)) shown.add(w);
+    }
+  }
+  return shown;
+}
+
+/// Rule 18: whether top-level named argument `further=` of the call whose `(` is at `open` in `code` is present and
+/// not literal `false`.
+function r18HasFurther(code, open) {
+  for (const arg of callArgs(code, code, open)) {
+    const m = /^further\s*=\s*([\s\S]+)$/.exec(arg);
+    if (m) return m[1].trim() !== "false";
+  }
+  return false;
+}
+
+/// Rule 18, of the menus' items of the app's shipped production sources (`files`, read by `read`): each naming a
+/// `server` write shows it on its way where it acts (`r18MenuShown`), opens what acts or says at once, else is owed.
+function checkMenuItemsShowWrites(files, read, classes, owed = R18_MENU_OWED, most = R18_MENU_OWED_MOST) {
+  const errors = [];
+  const server = new Set(Object.values(classes.server ?? {}).flat());
+  const env = r18BuildEnv(files, read);
+  const shown = r18MenuShown(env, server);
+  const used = new Set();
+  for (const f of env.parsed) {
+    const { rel, code, str } = f;
+    if (!/\bsf::menu_item_of\s*\(/.test(code)) continue;
+    for (const m of code.matchAll(/\bsf::menu_item_of\s*\(/g)) {
+      const open = m.index + m[0].length - 1;
+      if (r18HasFurther(code, open)) continue;
+      const end = Math.min(code.length, closeOf(code, open) + 1);
+      const expanded = r18Expand(f, code.slice(m.index, end), str.slice(m.index, end), m.index, env, 2);
+      if (/\b(?:toast_later|sf::panel_nodes|open_dialog_nodes|sf::dialog_nodes|sf::sheet_nodes|hub_action_dialog)\s*\(|\(\s*core\.open_screen\s*\)\s*\(/.test(expanded.code)) continue;
+      const line = code.slice(0, m.index).split("\n").length;
+      for (const w of new Set(r18Writes(expanded.str, server))) {
+        if (shown.has(w)) continue;
+        const key = `${rel}#${w}`;
+        if (Object.hasOwn(owed, key)) {
+          used.add(key);
+          continue;
+        }
+        errors.push(`rule 18: pion/app/packages/${rel}:${line}: sf::menu_item_of asks \`${w}\`, a station's or the cloud's alone, and no page or row shows it on its way: the menu shuts as pressed, so show it where it acts (a doing mark or \`busy=\` naming it), open what acts (\`further=\`) or say it at once`);
+      }
+    }
+  }
+  for (const key of Object.keys(owed)) if (!used.has(key)) errors.push(`rule 18: R18_MENU_OWED's \`${key}\` is no menu item showing nothing of its write: take it out (and R18_MENU_OWED_MOST down)`);
+  const n = Object.keys(owed).length;
+  if (n > most) errors.push(`rule 18: ${n} menu items in R18_MENU_OWED, more than R18_MENU_OWED_MOST (${most}): show the write where it acts instead`);
+  if (n < most) errors.push(`rule 18: ${n} menu items in R18_MENU_OWED, fewer than R18_MENU_OWED_MOST (${most}): take R18_MENU_OWED_MOST down to it`);
+  return errors;
+}
+
 function putOpsOf(text, list = "PUT_OPS") {
   const m = new RegExp(`let ${list} : Array\\[String\\] = \\[([^\\]]*)\\]`).exec(text);
   return new Set(m ? [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]) : []);
@@ -1839,6 +2190,56 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(r18('other.show(saving, fn(s) { sf::spinner_node(s) })\nsf::button_node(a, label, go, disabled=saving)').length === 0, "rule 18: the same write shown beside the control passes");
     assert(r18('a.show(open, fn(s) { sf::spinner_node(s) })\nsf::text_action_node(a, fn() { sf::t("a.auto") }, go, disabled=busy)').length === 1, "rule 18: a ring before it under no write on its way fails");
     assert(r18('sf::spinner_node(top)\nsf::text_action_node(a, fn() { sf::t("a.auto") }, go, disabled=busy)').length === 1, "rule 18: a ring before it shown always fails");
+    // (rule 18 of a menu's items: the write shown where it acts, anywhere the app ships)
+    const menu = (src, more = "", owed = {}, most = 0) => checkMenuItemsShowWrites(["sfpages/src/a.pion", "sfpages/src/b.pion"], (rel) => (rel.endsWith("a.pion") ? src : more), cls, owed, most);
+    const item = 'sf::menu(\n  [Some(sf::menu_item_of(sf::t("a.remove"), fn() { act(core, "w", "x.remove", obj) }))],\n)';
+    assert(menu(item).length === 1, "rule 18: a menu's item asking a server write shown nowhere fails");
+    assert(menu(item, 'doing_mark_node(row, fn() { is_doing(core, ["x.remove"], on()) }, failed)').length === 0, "rule 18: a doing mark of its write in another file passes");
+    assert(menu(item, 'sf::button_node(v, label, go, busy=fn() { is_doing(core, ["x.remove"], on()) })').length === 0, "rule 18: a busy= of its write passes");
+    assert(menu(item, 'let calls : Array[String] = ["x.remove"]\nlet busy = fn() { core_doing(src, calls, on) }\nsf::spinner_node(a) |> ignore\nk.show(busy, fn(s) { sf::spinner_node(s) })').length === 0, "rule 18: its write shown through lets naming it passes");
+    assert(menu(item, 'doing_mark_node(row, fn() { is_doing(core, ["x.other"], on()) }, failed)').length === 1, "rule 18: a doing mark of another write fails");
+    assert(menu(item, '// doing_mark_node(row, fn() { is_doing(core, ["x.remove"], on()) }, failed)').length === 1, "rule 18: a doing mark in a comment alone fails");
+    assert(menu('let remove = fn() {\n  sf::confirm(t, b, d, fn() { act(core, "w", "x.remove", obj) })\n}\nsf::menu([Some(sf::menu_item_of(sf::t("a.remove"), remove))])').length === 1, "rule 18: its write in a let it hands on, asked first, fails");
+    assert(menu('sf::menu([Some(sf::menu_item_of(sf::t("a.open"), further=true, fn() { act(core, "w", "x.remove", obj) }))])').length === 0, "rule 18: one opening what acts passes");
+    assert(menu('sf::menu([Some(sf::menu_item_of(sf::t("a.go"), fn() { toast_later(t); act(core, "w", "x.remove", obj) }))])').length === 0, "rule 18: one saying at once passes");
+    assert(menu('sf::menu([Some(sf::menu_item_of(sf::t("a.go"), fn() { act(core, "w", "x.put", obj) }))])').length === 0, "rule 18: a write shown at once (not server) passes");
+    assert(menu(item, "", { "sfpages/src/a.pion#x.remove": "owed" }, 1).length === 0, "rule 18: one in R18_MENU_OWED passes");
+    assert(menu(item, 'doing_mark_node(row, fn() { is_doing(core, ["x.remove"], on()) }, failed)', { "sfpages/src/a.pion#x.remove": "owed" }, 1).length === 1, "rule 18: an R18_MENU_OWED entry shown now fails");
+    assert(menu(item, "", { "sfpages/src/a.pion#x.remove": "owed" }, 2).length === 1, "rule 18: R18_MENU_OWED_MOST above its entries fails");
+    // (1) bracket matching on codeOnly: parens/braces inside string literals never truncate menu_item_of or doing_mark_node
+    assert(menu('sf::menu([Some(sf::menu_item_of("Remove (now) }", fn() { act(core, "w", "x.remove", obj) }))])').length === 1, "rule 18: parens/braces in menu label string do not truncate call");
+    assert(menu('sf::menu([Some(sf::menu_item_of("Remove (now)", fn() { act(core, "w", "x.remove", obj) }))])', 'doing_mark_node(row, "label ) }", fn() { is_doing(core, ["x.remove"], on()) }, failed)').length === 0, "rule 18: parens/braces in doing_mark_node string do not truncate match");
+    // (2) further= explicit top-level named arg parsing: `further = false` must NOT skip; nested `further=true` must NOT skip
+    assert(menu('sf::menu([Some(sf::menu_item_of(sf::t("a.remove"), further = false, fn() { act(core, "w", "x.remove", obj) }))])').length === 1, "rule 18: further = false with spaces is not skipped");
+    assert(menu('sf::menu([Some(sf::menu_item_of(sf::t("a.remove"), further=false, fn() { act(core, "w", "x.remove", obj) }))])').length === 1, "rule 18: further=false is not skipped");
+    assert(menu('sf::menu([Some(sf::menu_item_of(sf::t("a.remove"), fn() { helper(further=true); act(core, "w", "x.remove", obj) }))])').length === 1, "rule 18: nested further=true inside action does not skip");
+    assert(menu('sf::menu([Some(sf::menu_item_of(sf::t("a.open"), further = true, fn() { act(core, "w", "x.remove", obj) }))])').length === 0, "rule 18: further = true with spaces passes");
+    // (3) global lets: only top-level (depth 0) lets are visible across files; function-local `let busy` never leaks
+    assert(menu(item + '\nfn other(busy : () -> Bool) {\n  k.show(busy, fn(s) { sf::spinner_node(s) })\n}', 'fn unrelated() {\n  let busy = fn() { is_doing(core, ["x.remove"], on()) }\n  ignore(busy)\n}').length === 1, "rule 18: function-local let busy in another file does not leak to global");
+    assert(menu(item, 'let REMOVE_OPS : Array[String] = ["x.remove"]\nfn show() {\n  doing_mark_node(row, fn() { is_doing(core, REMOVE_OPS, on()) }, failed)\n}').length === 0, "rule 18: top-level let in same package is visible to doing_mark_node");
+    // (4) same-file local lets: scoped to enclosing fn/block, never concatenated across sibling functions
+    assert(menu('fn first() {\n  let remove = fn() { act(core, "w", "x.remove", obj) }\n  remove()\n}\nfn second() {\n  let remove = fn() { noop() }\n  sf::menu([Some(sf::menu_item_of(sf::t("a.remove"), remove))])\n}').length === 0, "rule 18: sibling fn local let remove does not pollute menu item");
+    assert(menu('fn same() {\n  let remove = fn() { act(core, "w", "x.remove", obj) }\n  sf::menu([Some(sf::menu_item_of(sf::t("a.remove"), remove))])\n}').length === 1, "rule 18: same-fn local let remove is caught");
+    // (5) helper fn tracking (1-2 hops, same file, same package, and cross-package pub fn)
+    assert(menu('fn do_remove() {\n  act(core, "w", "x.remove", obj)\n}\nfn ui() {\n  sf::menu([Some(sf::menu_item_of(sf::t("a.remove"), fn() { do_remove() }))])\n}').length === 1, "rule 18: 1-hop same-file helper fn write is caught");
+    assert(menu('fn inner() {\n  act(core, "w", "x.remove", obj)\n}\nfn outer() {\n  inner()\n}\nfn ui() {\n  sf::menu([Some(sf::menu_item_of(sf::t("a.remove"), fn() { outer() }))])\n}').length === 1, "rule 18: 2-hop same-file helper fn write is caught");
+    assert(menu('fn ui() {\n  sf::menu([Some(sf::menu_item_of(sf::t("a.remove"), fn() { shared_remove() }))])\n}', 'fn shared_remove() {\n  act(core, "w", "x.remove", obj)\n}').length === 1, "rule 18: cross-file same-package helper fn write is caught");
+    const xpkg = (a, b) => checkMenuItemsShowWrites(["sfpages/src/a.pion", "settings/src/b.pion"], (rel) => (rel.endsWith("a.pion") ? a : b), cls, {}, 0);
+    assert(xpkg('fn ui() {\n  sf::menu([Some(sf::menu_item_of(sf::t("a.remove"), fn() { settings::do_remove() }))])\n}', 'pub fn do_remove() {\n  act(core, "w", "x.remove", obj)\n}').length === 1, "rule 18: cross-package pub fn helper write is caught");
+    assert(xpkg('fn ui() {\n  sf::menu([Some(sf::menu_item_of(sf::t("a.open"), fn() { settings::open_form() }))])\n}', 'pub fn open_form() {\n  sf::panel_nodes("t", fn(v, _) { act(core, "w", "x.remove", obj) })\n}').length === 0, "rule 18: helper fn opening interactive panel passes");
+    // (6) `.show`/`.pick` condition-only extraction: action inside closure does not mark write as shown
+    assert(menu(item, 'fn row() {\n  k.show(open, fn(s) {\n    sf::spinner_node(s)\n    sf::button_node(s, lbl, fn() { act(core, "w", "x.remove", obj) })\n  })\n}').length === 1, "rule 18: server write inside .show closure body does not count as showing it");
+    assert(menu(item, 'fn row() {\n  let busy = fn() { is_doing(core, ["x.remove"], on()) }\n  k.pick(busy, fn(s, on) {\n    if on { sf::spinner_node(s) }\n  })\n}').length === 0, "rule 18: .pick condition naming server write passes");
+    assert(menu(item, 'fn row() {\n  v.show(fn() { is_doing(core, ["x.remove"], on) }, fn(s) {\n    sf::spinner_node(s)\n  })\n}').length === 0, "rule 18: .show with inline fn() condition closure naming server write passes");
+    // (7) parameter shadowing: fn/closure parameter `busy` shadows top-level `let busy`
+    assert(menu(item, 'let busy = fn() { is_doing(core, ["x.remove"], on()) }\nfn row(busy : () -> Bool) {\n  k.show(busy, fn(s) { sf::spinner_node(s) })\n}').length === 1, "rule 18: fn parameter shadows top-level let busy");
+    assert(menu(item, 'let busy = fn() { is_doing(core, ["x.remove"], on()) }\nfn row() {\n  let _ = fn(busy : () -> Bool) {\n    k.show(busy, fn(s) { sf::spinner_node(s) })\n  }\n}').length === 1, "rule 18: closure parameter shadows top-level let busy");
+    assert(menu(item, 'let busy = fn() { is_doing(core, ["x.remove"], on()) }\nfn row(other : () -> Bool) {\n  k.show(busy, fn(s) { sf::spinner_node(s) })\n}').length === 0, "rule 18: unrelated parameter does not shadow top-level let busy");
+    // (8) `busy=` stops at `,` / `)` so following action argument is not pulled into `busy=`
+    assert(menu(item, 'sf::button_node(v, lbl, busy=saving, fn() { act(core, "w", "x.remove", obj) })').length === 1, "rule 18: busy= stops at comma before action closure");
+    assert(menu(item, 'let saving = fn() { is_doing(core, ["x.remove"], on()) }\nsf::button_node(v, lbl, busy=saving, fn() { noop() })').length === 0, "rule 18: busy= identifier naming server write passes");
+    // (9) whitespace before `(` in `sf::menu_item_of (`
+    assert(menu('sf::menu([Some(sf::menu_item_of (sf::t("a.remove"), fn() { act(core, "w", "x.remove", obj) }))])').length === 1, "rule 18: space before paren in sf::menu_item_of is caught");
   }
   const kinds = '  RuntimeKind: words(["a","b"], { doc: "x", open: true }),';
   assert(checkRuntimes(kinds, 'let PP_RUNTIMES : Array[String] = ["a", "b"]').length === 0, "rule 8: the same runtimes pass");
@@ -2084,6 +2485,7 @@ if (process.argv.includes("--self-test")) {
     ...checkChatTitles(files, read),
     ...checkOutlinePlans(read),
     ...checkControlsShowWrites(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8"), classes),
+    ...checkMenuItemsShowWrites(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8"), classes),
     ...checkMemoryEvents(read(MEMORY_TOLD.file), read(MEMORY_GATE.file)),
   ];
   if (errors.length > 0) {

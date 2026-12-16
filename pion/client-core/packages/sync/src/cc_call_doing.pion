@@ -91,7 +91,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "plugin.rejectInstall" | "plugin.resignHead" | "plugin.setEnabled" | "plugin.stt.device.end" | "plugin.stt.device.start" | "plugin.stt.end" | "plugin.stt.start" | "plugin.uninstall" | "preset.add" |
     "preset.clone" | "preset.cloneDrop" | "preset.copy" | "preset.delete" | "preset.put" |
     "preset.setProject" | "process.end" | "profile.add" | "profile.cancelLogin" | "profile.check" | "projects.organizeApply" |
-    "profile.delete" | "profile.flow.submit" | "profile.fusion" | "profile.login" | "profile.loginBrowser" |
+    "profile.flow.submit" | "profile.fusion" | "profile.login" | "profile.loginBrowser" |
     "profile.loginCode" | "profile.loginToken" | "profile.move" | "profile.newClaudeToken" | "profile.quota" |
     "profile.resetQuota" | "profile.setPriorities" | "profile.useMachineLogin" | "profiles.reorder" | "progress.set" |
     "inbox.clearRead" | "inbox.dismiss" | "inbox.keep" | "inbox.snooze" | "wsRecords.batch" |
@@ -119,7 +119,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "workspace.removeMember" | "workspace.removeStation" | "workspace.renameStation" | "workspace.revokeInvitation" | "workspace.revokeProvisionKey" | "workspace.setRelays" |
     "workspace.setRole" | "workspace.setWay" | "workspaceSettings.set" => Some(CallDoingPolicy::TrackInFlight)
     "archiving.save" | "autoChats.save" | "automaticDecisions.save" | "connect.put" | "context.setAfresh" |
-    "diagnostics.setLogs" | "drive.setRoots" | "network.setCongestion" | "profile.addModel" | "profile.put" |
+    "diagnostics.setLogs" | "drive.setRoots" | "network.setCongestion" | "profile.addModel" | "profile.delete" | "profile.put" |
     "profile.share" | "runtime.setEnabled" | "search.setPersonal" | "skill.share" | "slack.identity" |
     "software.auto" | "software.channel" | "workspace.rename" | "project.delete" | "project.merge" | "project.rename" | "project.updateInfo" => Some(CallDoingPolicy::OptimisticFailOnly)
     "adb.decide" | "adb.personalConfirm" | "adb.personalJoin" | "adb.personalOpen" | "adb.personalRemove" |

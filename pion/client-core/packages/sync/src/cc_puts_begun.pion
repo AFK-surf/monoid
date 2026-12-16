@@ -11,7 +11,8 @@
 //   at once (that item alone, `keep_software_item`), so what it says under way (its own progress) shows without waiting
 //   for its stream; known once its overview says it under way, or a read of the overview begun after the answer is
 //   answered (a run done or failed before the answer came), never a read begun before it (`begun_ok`).
-// - A read it waits on failed for good: let go of, never held (`puts_overview_failed`).
+// - A read it waits on failed for good: let go of, never held (`puts_overview_failed`); so is an item shown deleted
+//   (`PUT_REMOVED`), whose reads are kept asked the same way.
 // - Its answer never came (it may have been sent): shown till a read begun now is answered, never sent again.
 //
 // A batch of updates (`software.updateAll`, `cc_calls_software.pion`) shows each item it updates so as it sends it,
@@ -219,12 +220,14 @@ fn ClientCore::puts_overview_failed(self : ClientCore, st : String, up_to : Int)
   }
 }
 
-/// Does a settled run still need confirmation from this overview read or an earlier one?
+/// Does a settled run, or an item shown deleted (`PUT_REMOVED`), still need confirmation from this overview read or an
+/// earlier one?
 fn ClientCore::puts_begun_needs_confirmation(self : ClientCore, st : String, seq : Int) -> Bool {
   self.puts_begun_waiting(st, seq, release=false)
 }
 
-/// Find the first matching run, or release all matching fields when the read failed for good.
+/// Find the first matching run or item shown deleted, or release all matching fields when the read failed for good: an
+/// item shown deleted is then shown as its station said it last, never hidden for good.
 fn ClientCore::puts_begun_waiting(self : ClientCore, st : String, up_to : Int, release~ : Bool) -> Bool {
   if self.puts.shown.length() == 0 {
     return false
@@ -246,7 +249,16 @@ fn ClientCore::puts_begun_waiting(self : ClientCore, st : String, up_to : Int, r
       match sh.fields.get(f) {
         Some(xs) if xs.length() > 0 => {
           let x = xs[xs.length() - 1]
-          if x.how == PUT_BEGUN && x.state != 0 && x.known_by > 0 && x.known_by <= up_to {
+          let match_field = if x.how == PUT_BEGUN {
+            x.state != 0
+          } else if x.how == PUT_REMOVED {
+            // (a confirmed deletion `state == 1` is never dropped on a failed confirmation GET; only an unknown
+            // outcome `state == 2` is released so it cannot hide an item forever)
+            if release { x.state == 2 } else { x.state != 0 }
+          } else {
+            false
+          }
+          if match_field && x.known_by > 0 && x.known_by <= up_to {
             if !release { return true }
             sh.fields.remove(f)
             found = true

@@ -704,7 +704,7 @@ fn ClientCore::overview_part(self : ClientCore, station : String, column : Strin
 fn ClientCore::chat_profile_reader(self : ClientCore, station : String, part : base_codec::Json) -> (String) -> base_codec::Json {
   let profiles : Map[String, base_codec::Json] = Map::new()
   fn(id : String) -> base_codec::Json {
-    if !present::cj_is_obj(part) { return base_codec::Json::Null }
+    if !present::cj_is_obj(part) || self.profile_removed(station, id) { return base_codec::Json::Null }
     match profiles.get(id) {
       Some(profile) => profile
       None => {

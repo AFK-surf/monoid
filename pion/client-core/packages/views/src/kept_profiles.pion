@@ -743,7 +743,8 @@ pub fn profile_station_parts(
   sql::SqlResult::Ok(out)
 }
 
-/// A station's profiles as prepared: those kept beside its part, else made of its overview now.
+/// A station's profiles as prepared: those kept beside its part, else made of its overview now (each as `shown` says
+/// it, one it says none of, a profile shown deleted, left out).
 fn prepared_items_of(
   prepared : Map[String, Array[base_codec::Json]],
   address : String,
@@ -759,6 +760,9 @@ fn prepared_items_of(
       let made : Array[base_codec::Json] = []
       for p in extract_overview_profiles_mpv(doc) {
         let shown_p = match shown { Some(f) => f(address, p); None => p }
+        if shown_p is base_codec::Json::Null {
+          continue
+        }
         let raw = match decorate { Some(d) => d(shown_p); None => shown_p }
         made.push(prepare_profile(address, raw, lang, served))
       }

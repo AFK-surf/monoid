@@ -35,7 +35,11 @@ fn ClientCore::profiles_overview_of(self : ClientCore, st : String) -> base_code
     Some(o) => {
       let ps : Array[base_codec::Json] = []
       for p in present::cj_arr(o, "profiles") {
-        ps.push(present::present_profile(self.profile_shown(st, p), self.lang))
+        // (one shown deleted is none: `profile_removed`)
+        match self.profile_shown(st, p) {
+          base_codec::Json::Null => ()
+          shown => ps.push(present::present_profile(shown, self.lang))
+        }
       }
       present::cj_with(o, "profiles", base_codec::json_arr(ps))
     }

@@ -105,6 +105,9 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
     ("accept", "application/json"),
     ("content-type", "application/json"),
   ]
+  // (what of the station's overview was written as it was asked: an overview its answer carries is older than one written
+  // since, never kept over it)
+  let written_at = self.overview_write_gen(canon)
   let finish = fn(ex : effect::Exit[HttpReply], fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     if !still() {
       k(Err(match self.write_refused(st) { Some(e) => e; None => self.gate_err() }))
@@ -143,9 +146,9 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
             }
           }
           OpEffect::Overview | OpEffect::OverviewAlso(_) | OpEffect::Connect(_) | OpEffect::Slack => {
-            let inline_ov = inline_overview_of(parsed)
-            match inline_ov {
-              Some(ov) => self.keep_inline_overview(canon, ov)
+            // (one written while it went, another write's answer or its stream's, may be newer: it is read again below)
+            match inline_overview_of(parsed) {
+              Some(ov) => if self.overview_write_gen(canon) == written_at { self.keep_inline_overview(canon, ov) }
               None => ()
             }
             if req.effect is OpEffect::Connect(_) || req.effect is OpEffect::Slack {
@@ -1020,6 +1023,15 @@ fn ClientCore::choose_picked_json(self : ClientCore, scope_ws : String) -> base_
   }
 }
 
+/// How many times station `station`'s overview was written whole (by its stream, a read of it, or an answer carrying it)
+/// on its link now: an answer's overview is kept only where none was written since its write was asked.
+fn ClientCore::overview_write_gen(self : ClientCore, station : String) -> Int {
+  match self.station_events(station) {
+    Some(ev) => ev.woke.overview_dirty_gen + ev.woke.overview_commit_gen
+    None => if station == self.station { self.events.woke.overview_dirty_gen + self.events.woke.overview_commit_gen } else { -1 }
+  }
+}
+
 /// Atomically persist an inline overview returned by a station call together with its `station_fit` verdict.
 fn ClientCore::keep_inline_overview(self : ClientCore, canon : String, ov : base_codec::Json) -> Unit {
   let rows_before = self.rows_tables()
@@ -1042,6 +1054,16 @@ fn ClientCore::keep_inline_overview(self : ClientCore, canon : String, ov : base
   }) {
     sql::SqlResult::Ok(_) => {
       self.clear_station_overview_baselines(canon)
+      match self.station_events(canon) {
+        Some(ev) => {
+          ev.woke.overview_kept_inline += 1
+          ev.woke.overview_commit_gen += 1
+        }
+        None => if canon == self.station {
+          self.events.woke.overview_kept_inline += 1
+          self.events.woke.overview_commit_gen += 1
+        }
+      }
       self.rows_account_step(canon, rows_before, self.rows_tables())
       self.choose_overview_came(canon)
       self.read_profile_pace_if_shown(canon)

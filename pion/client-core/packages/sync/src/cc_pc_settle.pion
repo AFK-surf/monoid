@@ -240,10 +240,12 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
       sql::SqlResult::Ok(Some((gen, _))) if gen == self.pc.gen => ()
       _ => {
         self.pc.unkept.set(ws, true)
+        self.puts_known_for_workspace(ws)
         return
       }
     }
   }
+  self.puts_known_for_workspace(ws)
   // (told only once written: a making rolled back says nothing it did not keep, and one whose deferred commit is lost
   // is made again, `pc_sync_losses`)
   self.pc_settled_tell(ws, more)
@@ -302,10 +304,12 @@ fn ClientCore::pc_settle_left(self : ClientCore, ws : String, roster : PcRoster,
       sql::SqlResult::Ok(Some((gen, _))) if gen == self.pc.gen => ()
       _ => {
         self.pc.unkept.set(ws, true)
+        self.puts_known_for_workspace(ws)
         return
       }
     }
   }
+  self.puts_known_for_workspace(ws)
   self.pc_settled_tell(ws, more)
   if more {
     self.pc_settle_soon(ws)
