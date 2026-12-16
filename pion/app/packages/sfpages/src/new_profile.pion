@@ -741,52 +741,63 @@ fn machine_offers_node(b : view::View, core : settings::Core, station : String, 
 }
 
 ///|
-/// The profiles' place with none to pick yet (ProfilesFirst; the place's, profiles_place_node's) in node `v`: the first
-/// to add, each station of the workspace a line (how it stands, its name; online, 添加 profile, the primary where it is
-/// the only one; else that it is offline), an online one's own logins not used yet under it (machine_offers_node: one
-/// signed in again as its vendor's plan on the add page).
+/// The profiles' place with none to pick yet (ProfilesFirst; the place's, profiles_place_node's) in node `v`: where the
+/// workspace has no station yet, says so and offers to go to the stations' place; otherwise the first to add, each
+/// station of the workspace a line (how it stands, its name; online, 添加 profile, the primary where it is the only
+/// one; else that it is offline), an online one's own logins not used yet under it (machine_offers_node: one signed in
+/// again as its vendor's plan on the add page).
 pub fn profiles_first_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+  let stations_read = fn() { settings::stations_of(core, here()).value }
   let stations = fn() {
-    match settings::stations_of(core, here()).value {
+    match stations_read() {
       Some(codec::Json::Array(list)) => list
       _ => []
     }
   }
+  let no_stations = fn() {
+    match stations_read() {
+      Some(codec::Json::Array(list)) => list.length() == 0
+      _ => false
+    }
+  }
   let profiles = fn() { (core.topic)("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get().value }
   sf::page_node(v, fn() { "Profile" }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, fn() { ["first"] }, fn(b, _) {
-    sf::first_one_node(b, fn() { sf::t("web-pages.settings.profiles.addFirst") }, lead=fn() { sf::t("web-pages.settings.profiles.lead", args=[("name", sf::product())]) }, art=fn(a) { a.pick(fn() { sf::theme().dark }, fn(x, dark) { sf::drawable_node(x, if dark { "illus_no_profile_dark" } else { "illus_no_profile" }, pf_first_art_w, loc="src/sfpages/new_profile.pion@stillfail") |> ignore }, loc="src/sfpages/new_profile.pion@stillfail") }, fn(a) {
-      a.box(fn(l) {
-        sf::style_node(l, fn() { pf_first_stations() }, loc="src/sfpages/new_profile.pion@stillfail")
-        l.each(stations, fn(st) { settings::text(Some(st), "station") }, fn(row, st) {
-          let address = signals::untracked(fn() { settings::text(Some(st.get()), "station") })
-          let sv = fn() { Some(st.get()) }
-          let online = fn() { settings::flag(sv(), "online") }
-          sf::style_node(row, fn() { pf_first_station() }, loc="src/sfpages/new_profile.pion@stillfail")
-          row.box(fn(line) {
-            sf::style_node(line, fn() { pf_first_row() }, loc="src/sfpages/new_profile.pion@stillfail")
-            sf::state_dot_node(line, fn() { if online() { "online" } else { "offline" } }, loc="src/sfpages/new_profile.pion@stillfail")
-            sf::words_node(line, fn() { settings::text(sv(), "name") }, fn() { pf_first_name }, loc="src/sfpages/new_profile.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/new_profile.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/new_profile.pion@stillfail") |> ignore
-            line.pick(fn() { if online() { Some(stations().length() == 1) } else { None } }, fn(e, at) {
-              match at {
-                Some(only) =>
-                sf::button_node(e, fn() { sf::t("web-pages.settings.profiles.add") }, fn() { (core.push)(.NewProfile(address)) }, tone=if only { .Primary } else { .Plain }, icon="plus", loc="src/sfpages/new_profile.pion@stillfail")
-                |> ignore
-                None => sf::words_node(e, fn() { sf::t("web-pages.settings.profiles.offlineAdd") }, fn() { pf_first_offline }, loc="src/sfpages/new_profile.pion@stillfail") |> ignore
-              }
+    sf::first_one_node(b, fn() { sf::t(if no_stations() { "web-pages.settings.profiles.stationFirst" } else { "web-pages.settings.profiles.addFirst" }) }, lead=fn() { if no_stations() { sf::t("web-pages.settings.profiles.stationFirstLead") } else { sf::t("web-pages.settings.profiles.lead", args=[("name", sf::product())]) } }, art=fn(a) { a.pick(fn() { sf::theme().dark }, fn(x, dark) { sf::drawable_node(x, if dark { "illus_no_profile_dark" } else { "illus_no_profile" }, pf_first_art_w, loc="src/sfpages/new_profile.pion@stillfail") |> ignore }, loc="src/sfpages/new_profile.pion@stillfail") }, fn(a) {
+      a.pick(no_stations, fn(slot, empty) {
+        if empty {
+          sf::button_node(slot, fn() { sf::t("web-pages.addProfile.noOnline.action") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Primary, loc="src/sfpages/new_profile.pion@stillfail") |> ignore
+        } else {
+          sf::style_node(slot, fn() { pf_first_stations() }, loc="src/sfpages/new_profile.pion@stillfail")
+          slot.each(stations, fn(st) { settings::text(Some(st), "station") }, fn(row, st) {
+            let address = signals::untracked(fn() { settings::text(Some(st.get()), "station") })
+            let sv = fn() { Some(st.get()) }
+            let online = fn() { settings::flag(sv(), "online") }
+            sf::style_node(row, fn() { pf_first_station() }, loc="src/sfpages/new_profile.pion@stillfail")
+            row.box(fn(line) {
+              sf::style_node(line, fn() { pf_first_row() }, loc="src/sfpages/new_profile.pion@stillfail")
+              sf::state_dot_node(line, fn() { if online() { "online" } else { "offline" } }, loc="src/sfpages/new_profile.pion@stillfail")
+              sf::words_node(line, fn() { settings::text(sv(), "name") }, fn() { pf_first_name }, loc="src/sfpages/new_profile.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/new_profile.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/new_profile.pion@stillfail") |> ignore
+              line.pick(fn() { if online() { Some(stations().length() == 1) } else { None } }, fn(e, at) {
+                match at {
+                  Some(only) =>
+                  sf::button_node(e, fn() { sf::t("web-pages.settings.profiles.add") }, fn() { (core.push)(.NewProfile(address)) }, tone=if only { .Primary } else { .Plain }, icon="plus", loc="src/sfpages/new_profile.pion@stillfail")
+                  |> ignore
+                  None => sf::words_node(e, fn() { sf::t("web-pages.settings.profiles.offlineAdd") }, fn() { pf_first_offline }, loc="src/sfpages/new_profile.pion@stillfail") |> ignore
+                }
+              }, loc="src/sfpages/new_profile.pion@stillfail")
+            }, loc="src/sfpages/new_profile.pion@stillfail")
+            |> ignore
+            row.show(online, fn(m) {
+              // (its logins offered, as the profiles' list the place holds says them)
+              machine_offers_node(m, core, address, sv, fn() { Some(codec::Json::Array(settings::profiles_offers_of(profiles(), address))) }, fn(rt) {
+                // the machine's login signed in again as its vendor's plan, on the add page
+                add_profile_start.set(address, [("provider", settings::str(if rt == "claude" { "anthropic" } else { "openai" })), ("method", settings::str("plan"))])
+                (core.push)(.NewProfile(address))
+              }, tips)
             }, loc="src/sfpages/new_profile.pion@stillfail")
           }, loc="src/sfpages/new_profile.pion@stillfail")
-          |> ignore
-          row.show(online, fn(m) {
-            // (its logins offered, as the profiles' list the place holds says them)
-            machine_offers_node(m, core, address, sv, fn() { Some(codec::Json::Array(settings::profiles_offers_of(profiles(), address))) }, fn(rt) {
-              // the machine's login signed in again as its vendor's plan, on the add page
-              add_profile_start.set(address, [("provider", settings::str(if rt == "claude" { "anthropic" } else { "openai" })), ("method", settings::str("plan"))])
-              (core.push)(.NewProfile(address))
-            }, tips)
-          }, loc="src/sfpages/new_profile.pion@stillfail")
-        }, loc="src/sfpages/new_profile.pion@stillfail")
+        }
       }, loc="src/sfpages/new_profile.pion@stillfail")
-      |> ignore
     }, loc="src/sfpages/new_profile.pion@stillfail")
   })
 }
