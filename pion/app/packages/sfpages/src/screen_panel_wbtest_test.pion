@@ -1750,7 +1750,13 @@ test "terminal 控制中心: 切换远程会话 shows 新建 submenu with 新建
 /// A tab of the station's browser (GitHub, between Proton Mail and the agent's) on a Mac, given key `code` with `mods`:
 /// the screen shown after it and what was asked of the station to go back or on.
 fn browser_key_rig(code : String, mods : Int) -> (String, Int, Int) {
-  let r = screen_rig(w=1280.0, h=800.0, platform=0, screen="browser:u_gh", screens=browser_screens())
+  let result = browser_shortcut_rig(code, mods, 0)
+  (result.0, result.1, result.2)
+}
+
+///|
+fn browser_shortcut_rig(code : String, mods : Int, platform : Int) -> (String, Int, Int, Int) {
+  let r = screen_rig(w=1280.0, h=800.0, platform=platform, screen="browser:u_gh", screens=browser_screens())
   r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("browser")), ("openUrl", codec::Json::True), ("userTab", codec::Json::True), ("title", codec::Json::String("GitHub"))]; collections::ordered_map_from_array(pairs) }))
   r.config()
   r.frame(1000.0)
@@ -1761,9 +1767,19 @@ fn browser_key_rig(code : String, mods : Int) -> (String, Int, Int) {
     sfbase::Page::Screen(at) => at.screen
     _ => ""
   }
-  let out = (shown, r.told("screen.back").length(), r.told("screen.forward").length())
+  let out = (shown, r.told("screen.back").length(), r.told("screen.forward").length(), r.told("screen.reload").length())
   screen_done(r.t)
   out
+}
+
+///|
+test "surface shortcuts: RemoteBrowser F5 and Alt arrows" {
+  for platform in [0, 3, 5] {
+    let expected = if platform == 0 { 0 } else { 1 }
+    if browser_shortcut_rig("F5", 0, platform).3 != expected { panic("remote F5") }
+    if browser_shortcut_rig("ArrowLeft", mod_alt, platform).1 != expected { panic("remote back") }
+    if browser_shortcut_rig("ArrowRight", mod_alt, platform).2 != expected { panic("remote forward") }
+  }
 }
 
 ///|

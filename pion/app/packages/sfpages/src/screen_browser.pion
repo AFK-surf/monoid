@@ -797,8 +797,13 @@ fn browser_act(s : ScreenSess, call : String, what : String) -> Unit {
 /// A browser's own keys (⌘ or Ctrl with L, T, W, R, [ and ]; with ⇧ [ and ] and ⌃Tab a step between its tabs) on a
 /// tab of the station's browser: what they do here, at their key-down; true where `code` is one of them (its keys not sent to the page).
 fn browser_key(s : ScreenSess, u : ScreenUi, code : String, mods : Int, down : Bool) -> Bool {
-  if !browser_shown(s) || (mods & (mod_meta | mod_ctrl)) == 0 || (mods & mod_alt) != 0 {
-    return false
+  guard browser_shown(s) else { return false }
+  let code = match code {
+    "F5" if mods == 0 && ui::keys_system() != 0 => "KeyR"
+    "ArrowLeft" if mods == mod_alt && ui::keys_system() != 0 => "BracketLeft"
+    "ArrowRight" if mods == mod_alt && ui::keys_system() != 0 => "BracketRight"
+    _ if (mods & (mod_meta | mod_ctrl)) != 0 && (mods & mod_alt) == 0 => code
+    _ => return false
   }
   let shift = (mods & mod_shift) != 0
   // (⌘⇧[ ⌘⇧] and ⌃Tab ⌃⇧Tab: a step between its tabs, as the app's own browser's and the Remote workbench's; ⌘[ ⌘]

@@ -89,7 +89,7 @@ pub fn service_view_node(parent : view::View, src : sfbase::Source, station : St
   })
   let fixed = file is Some(_)
   parent.box(made_for=loc, fn(v) {
-    service_shown_by(v, p, site)
+    service_shown_by(v, p, site, fixed=fixed)
     v.grow(.Is(1.0), loc="src/sfpages/service_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/service_node.pion@stillfail") |> ignore
     // the job as it changes: up again after a restart, the page loads anew
     v.reacts(now, fn(n) {
@@ -181,6 +181,10 @@ pub fn service_view_node(parent : view::View, src : sfbase::Source, station : St
         } else {
           service_stage_node(st, p, site, Option::None, now)
         }
+        st.show(at_once=true, fn() { p.find_open.get() }, fn(f) {
+          f.over(.Is(true)).lies_along(.Is(.Start)).lines_up(.Is(Some(.End))).padding(.Is((8.0, 8.0, 8.0, 0.0))) |> ignore
+          native_find_bar_node(f, site, p.find_open, p.find_field, tips)
+        })
       }, loc="src/sfpages/service_node.pion@stillfail")
       |> ignore
       bar(col, true, fn(foot) { service_foot_bar_node(foot, src, p, site, station, fixed, close, full, tips) })
@@ -681,7 +685,7 @@ fn service_stage_node(parent : view::View, p : sfbase::ServicePage, site : ui::N
         if sized {
           sized_page_node(k, p, site, size)
         } else {
-          k.reacts(fn() { () }, fn(_) { site.set_scale(1.0) })
+          k.reacts(fn() { () }, fn(_) { site.set_scale(p.zoom.untracked()) })
           p.placed = Option::None
           ui::native(k, site, corners=radii, kept=true, loc="src/sfpages/service_node.pion@stillfail").over(.Is(true), loc="src/sfpages/service_node.pion@stillfail") |> ignore
         }
@@ -1182,4 +1186,68 @@ pub fn service_window_node(v : view::View, src : sfbase::Source, p : sfbase::Pag
     .PreviewFile(station, key, path, name) => preview_file_page_node(v, src, station, key, path, name, back, top, fn() { 0.0 }, back_to_main=back)
     _ => ()
   }
+}
+
+///|
+fn service_layer(wid : Int, key : String) -> Option[sfbase::SurfaceLayer] {
+  if detached_page(wid) { return Some(.FullPage) }
+  if page_covered() { return None }
+  if sfbase::tab_full.untracked() is Some(full) {
+    guard tab_job(full.tab) is Some(job) && key == sfbase::service_key(full.chat.station, job) else { return None }
+    return Some(.FullTab)
+  }
+  if wid != sfbase::window_shell_of(wid) { return Some(.SidePanel) }
+  match sfbase::app.nav.top() {
+    .Service(station, job) => if key == sfbase::service_key(station, job) { Some(.FullPage) } else { None }
+    .PreviewFile(station, session, path, _) => if key == sfbase::service_key(station, "file:" + session + "\n" + path) { Some(.FullPage) } else { None }
+    top if sfbase::page_over_all(top) => None
+    _ => Some(.SidePanel)
+  }
+}
+
+///|
+fn service_visible(wid : Int, key : String) -> Bool {
+  service_layer(wid, key) is Some(_)
+}
+
+///|
+fn service_shown_by(n : view::View, p : sfbase::ServicePage, site : ui::NativeView, fixed~ : Bool = false) -> Unit {
+  guard ui::platform() == 0 || ui::platform() == 3 || ui::platform() == 5 else { return }
+  let wid = ui::current_window_id()
+  let key = sfbase::service_key(p.station, p.job)
+  let layer = fn() -> Option[sfbase::SurfaceLayer] {
+    guard sfbase::service_pages.get(key) is Some(current) && current.site is Some(v) && physical_equal(v, site) else { return None }
+    service_layer(wid, key)
+  }
+  native_surface(n, layer, fn(action) {
+    match action {
+      "web.reload" => site.reload()
+      "web.address" if !fixed => {
+        p.address.focus()
+        p.address.set(signals::untracked(fn() { site.page_at().0 }))
+        p.address.pick(0, utf16::len(p.address.text()))
+      }
+      "nav.back" if signals::untracked(fn() { site.page_at().1 }) => site.go_back()
+      "nav.forward" if signals::untracked(fn() { site.page_at().2 }) => site.go_forward()
+      "web.find" | "chat.find" => {
+        p.find_open.set(true)
+        p.find_field.focus()
+        p.find_field.pick(0, utf16::len(p.find_field.text()))
+      }
+      "web.zoom_in" | "web.zoom_out" | "web.zoom_reset" => {
+        guard p.viewport.untracked() is None else { return false }
+        let way = if action == "web.zoom_in" { 1 } else if action == "web.zoom_out" { -1 } else { 0 }
+        let next = sfbase::web_zoom_next(p.zoom.untracked(), way)
+        p.zoom.set(next)
+        site.set_scale(next)
+      }
+      "web.close" => match layer() {
+        Some(.FullTab) => sfbase::tab_full_close()
+        Some(.FullPage) if !detached_page(wid) => return sfbase::close_page(sfbase::app.nav.top())
+        _ => return false
+      }
+      _ => return false
+    }
+    true
+  }, 0)
 }

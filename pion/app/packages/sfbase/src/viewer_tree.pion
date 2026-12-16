@@ -145,9 +145,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
       Option::None => false
     }
   }
-  // (its keys, at their moment, where nothing over it (a menu, a field being written in) takes them first;
-  // Escape routes through `@sf.fullscreen_overlay_node` unless the hosted reader/player owns keys)
-  sf::fullscreen_overlay_node(n, fn() {
+  let close = fn() {
     match vw.close_phase.untracked() {
       ClosePhase::Open =>
       if marking.on {
@@ -159,7 +157,21 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
       vw.abort_close_wait(n.cause_at())
       ClosePhase::Leaving => ()
     }
-  }, inert=fn() { !vw.occupies_screen() }, on_key=fn(k, dismiss_escape) {
+  }
+  surface_register(n, fn() {
+    if live() && vw.occupies_screen() { Some(.ModalOverlay) } else { None }
+  }, fn() { true }, fn(action) {
+    match action {
+      "web.close" => close()
+      "web.reload" if vw.stage_shows() is StageHtml(_) && vw.page is Some(page) => page.reload()
+      "web.find" | "chat.find" if vw.stage_shows() is StageReads(_, _) => sf::reader_open_panel(sf::reading_for(vw.read_key()), .Find)
+      _ => return false
+    }
+    true
+  })
+  // (its keys, at their moment, where nothing over it (a menu, a field being written in) takes them first;
+  // Escape routes through `@sf.fullscreen_overlay_node` unless the hosted reader/player owns keys)
+  sf::fullscreen_overlay_node(n, close, inert=fn() { !vw.occupies_screen() }, on_key=fn(k, dismiss_escape) {
     if k.code == ui::key_escape && k.mods == 0 {
       match vw.close_phase.untracked() {
         ClosePhase::Grabbing(_) | ClosePhase::Decoding(_, _) => return dismiss_escape()

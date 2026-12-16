@@ -1757,10 +1757,15 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
     })
     // (its own size from the menu bar and its keys, apart from the first window's; bind keymap to this window's `wid`)
     sfdesk::zoom_actions(root, src, kept=false)
-    // Linux has no window zoom handler to forward Ctrl+R when no field has focus.
-    if ui::platform() == 5 {
-      root.on_action("web.reload", fn(_) { !ui::key_catching() && sfpages::web_act("web.reload") }) |> ignore
+    let close = fn() {
+      guard wid > 0 && !signals::untracked(sf::presenting) else { return false }
+      if sfbase::surface_act("web.close") || sfdesk::window_side_close(wid) {
+        return true
+      }
+      lone_closed(root)
+      true
     }
+    root.on_action("window.close_panel", fn(_) { close() }) |> ignore
     let keymap_json = prefs_keymap_json(src)
     root.keymap(.By(fn() {
       root_prefs_lone_keymap_runs.v = root_prefs_lone_keymap_runs.v + 1
@@ -1778,9 +1783,7 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
         _ => ui::mod_ctrl
       }
       guard wid > 0 && k.code == ui::key_of_char('w') && k.mods == primary else { return false }
-      guard !signals::untracked(sf::presenting) else { return false }
-      lone_closed(root)
-      true
+      close()
     })
     .on_action("frame.escape", fn(_) { lone_chat_escape(root, wid) })
     |> ignore
