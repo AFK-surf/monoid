@@ -10,6 +10,14 @@ import time
 
 
 def progress(directory):
+    try:
+        return read_progress(directory)
+    except Exception as error:
+        print(f"e2e progress unavailable: {error}", file=sys.stderr)
+        return [], []
+
+
+def read_progress(directory):
     active = {}
     finished = []
     for line in (directory / "files").read_text().splitlines():
@@ -35,14 +43,24 @@ def sample(wrapper, row):
     # env execs with-timeout, which starts node --test, which forks the test files.
     # Pin the PID before checking its birth time and ancestry. Never signal the runner.
     pid, runner = row["pid"], row["runner"]
-    if not row["ready"] or pid <= 1 or runner <= 1:
-        return
+
+    def skip(reason):
+        print(f"e2e sample skipped pid={pid}: {reason}", file=sys.stderr)
+
+    if not row["ready"]:
+        return skip("handler not ready")
+    if pid <= 1 or runner <= 1:
+        return skip("invalid pid or runner")
     fd = os.pidfd_open(pid)
     try:
         fields = stat(pid)
-        if (fields[19] == row["born"] and int(fields[1]) == runner
-                and int(stat(runner)[1]) == wrapper):
-            signal.pidfd_send_signal(fd, signal.SIGUSR2)
+        if fields[19] != row["born"]:
+            return skip("birth time changed")
+        if int(fields[1]) != runner:
+            return skip("parent changed")
+        if int(stat(runner)[1]) != wrapper:
+            return skip("wrapper changed")
+        signal.pidfd_send_signal(fd, signal.SIGUSR2)
     finally:
         os.close(fd)
 
@@ -64,22 +82,37 @@ def tree(root):
             pending.append(pid)
 
 
+def ordered_command(directory, command):
+    # Node 24 sorts even explicit --test paths. Give the trailing suite files
+    # sortable names. Node resolves each link before it loads the module.
+    start = command.index("--test") + 1
+    for i in range(len(command) - 1, start - 1, -1):
+        arg = command[i]
+        if arg.startswith("-") or not arg.endswith((".test.ts", ".test.mjs")):
+            break
+        path = Path(arg)
+        link = directory / f"test-{i:04d}-{path.name}"
+        link.symlink_to(path.absolute())
+        command[i] = str(link)
+    return command
+
+
 def run(directory):
     (directory / "files").touch()
     os.environ["STILLFAIL_TEST_HUNG"] = str(directory)
     deadline = int(sys.argv[1])
-    with subprocess.Popen(sys.argv[2:]) as command:
+    with subprocess.Popen(ordered_command(directory, sys.argv[2:])) as command:
         try:
             command.wait(timeout=max(0, deadline - time.time() - 2))
         except subprocess.TimeoutExpired:
             for row in progress(directory)[0]:
                 try:
                     sample(command.pid, row)
-                except OSError:  # exited while being sampled
-                    pass
+                except Exception as error:
+                    print(f"e2e sample unavailable pid={row.get('pid')}: {error}", file=sys.stderr)
             try:
                 tree(command.pid)
-            except (OSError, subprocess.SubprocessError) as error:
+            except Exception as error:
                 print(f"e2e process snapshot unavailable: {error}", file=sys.stderr)
             command.wait()
         status = command.returncode
@@ -93,7 +126,10 @@ def run(directory):
         for row in active:
             print(f"e2e unfinished {row['file']} pid={row['pid']}", file=sys.stderr)
         for report in directory.glob("[0-9]*"):
-            print(report.read_text(), file=sys.stderr)
+            try:
+                print(report.read_text(), file=sys.stderr)
+            except Exception as error:
+                print(f"e2e report unavailable: {error}", file=sys.stderr)
     return status if status >= 0 else 128 - status
 
 
