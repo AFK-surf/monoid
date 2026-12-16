@@ -804,7 +804,7 @@ jobs:
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Run sfpages (1,032 tests)
+      - name: Run sfpages (1/1) + graduated motion judge gates (60/120fps)
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
@@ -813,33 +813,21 @@ jobs:
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfpages \
             --shard 1/1 \
             --chunk-size 16 --jobs 4 \
-            --save-testbin "$RUNNER_TEMP/sfpages.testbin"
-          T1="$(date +%s)"
-          echo "Phase sfpages: $((T1 - T0))s"
-
-      - name: Run graduated sfpages motion judge gates (60/120fps)
-        run: |
-          set -euo pipefail
-          export STILLFAIL_APP_MOD="$PWD/pion/app"
-          T0="$(date +%s)"
-          MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfpages \
-            --shard 1/1 \
-            --reuse-testbin "$RUNNER_TEMP/sfpages.testbin" \
-            --fps 60,120 \
-            --include-file chat_body_keyed_wbtest_test.pion \
-            --include-file chat_body_node_wbtest_test.pion \
-            --include-file chat_row_parts_wbtest_test.pion \
-            --include-file message_decision_node_wbtest_test.pion \
-            --include-file message_working_glyphs_wbtest_test.pion \
-            --include-file accounts_wbtest_test.pion \
-            --include-file screen_panel_wbtest_test.pion \
-            --include-file screen_keys_hold_wbtest_test.pion \
-            --include-file screen_wbtest_test.pion \
-            --include-file screen_keyboard_fit_wbtest_test.pion \
-            --include-file screen_gestures_wbtest_test.pion \
-            --include-file screen_autofit_curtain_wbtest_test.pion \
-            --chunk-size 4 --jobs 4
-          echo "Phase sfpages motion (60+120fps): $(( $(date +%s) - T0 ))s"
+            --motion-fps 60,120 \
+            --motion-chunk-size 4 \
+            --motion-include-file chat_body_keyed_wbtest_test.pion \
+            --motion-include-file chat_body_node_wbtest_test.pion \
+            --motion-include-file chat_row_parts_wbtest_test.pion \
+            --motion-include-file message_decision_node_wbtest_test.pion \
+            --motion-include-file message_working_glyphs_wbtest_test.pion \
+            --motion-include-file accounts_wbtest_test.pion \
+            --motion-include-file screen_panel_wbtest_test.pion \
+            --motion-include-file screen_keys_hold_wbtest_test.pion \
+            --motion-include-file screen_wbtest_test.pion \
+            --motion-include-file screen_keyboard_fit_wbtest_test.pion \
+            --motion-include-file screen_gestures_wbtest_test.pion \
+            --motion-include-file screen_autofit_curtain_wbtest_test.pion
+          echo "Phase sfpages + motion (60+120fps): $(( $(date +%s) - T0 ))s"
 
       - name: Check sfpages cache save budget (main / workflow_dispatch)
         id: save-budget
@@ -1241,13 +1229,16 @@ jobs:
             pion-ui-cas-sfpages-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Run sfapp_pages_test (616 tests)
+      - name: Run sfapp_pages_test (weighted LPT, 1/1)
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
-          "$PIONC" test --release --json pion/app/packages/sfapp_pages_test
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test \
+            --shard 1/1 \
+            --weights-file pion/app/scripts/pages-test-weights.json \
+            --chunk-size 8 --jobs 4
           T1="$(date +%s)"
           echo "Phase sfapp_pages_test: $((T1 - T0))s"
 
@@ -2183,33 +2174,24 @@ jobs:
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Run sfapp_realsize layout & budget gates (1/1)
+      - name: Run sfapp_realsize layout & budget gates (1/1) + graduated motion judge (60/120fps)
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
-          # All sfapp_realsize tests run on every push with 0 known-red, one a batch: the sweep's parts
-          # (real_size_test.pion, nine a window) are the step's longest tests, so none waits behind another in a batch.
+          # All sfapp_realsize tests run on every push with 0 known-red in one shared worker pool
+          # beside the graduated 60/120fps motion judge gates; realsize-weights.json starts the heavy
+          # real_size_test.pion sweeps at T=0 so all 4 workers stay saturated with zero cross-pass barrier.
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_realsize \
             --shard 1/1 \
+            --weights-file pion/app/scripts/realsize-weights.json \
             --chunk-size 1 --jobs 4 \
-            --save-testbin "$RUNNER_TEMP/sfapp_realsize.testbin"
-          echo "Phase sfapp_realsize (1/1): $(( $(date +%s) - T0 ))s"
-
-      - name: Run graduated sfapp_realsize motion judge gates (60/120fps)
-        run: |
-          set -euo pipefail
-          export STILLFAIL_APP_MOD="$PWD/pion/app"
-          T0="$(date +%s)"
-          MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_realsize \
-            --shard 1/1 \
-            --fps 60,120 \
-            --reuse-testbin "$RUNNER_TEMP/sfapp_realsize.testbin" \
-            --include-file bar_places_kept_test.pion \
-            --include-file medium_switch_corners_test.pion \
-            --chunk-size 4 --jobs 4
-          echo "Phase sfapp_realsize motion (60+120fps): $(( $(date +%s) - T0 ))s"
+            --motion-fps 60,120 \
+            --motion-chunk-size 1 \
+            --motion-include-file bar_places_kept_test.pion \
+            --motion-include-file medium_switch_corners_test.pion
+          echo "Phase sfapp_realsize (1/1) + motion (60+120fps): $(( $(date +%s) - T0 ))s"
 
       - name: Check CAS save budget
         id: save-budget
@@ -2552,7 +2534,8 @@ jobs:
             T0="$(date +%s)"
             python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
               --shard "1/1" \
-              --chunk-size 4 --jobs 4
+              --weights-file pion/app/scripts/replay-flows-weights.json \
+              --chunk-size 2 --jobs 4
             echo "Phase sfreplay_flows (1/1): $(( $(date +%s) - T0 ))s"
           fi
 
@@ -2754,12 +2737,9 @@ jobs:
         id: build
         run: |
           set -euo pipefail
-          TF0="$(date +%s)"
-          timeout 30 "$PIONC" fetch pion/app >/dev/null || timeout 30 "$PIONC" fetch pion/app >/dev/null
-          T0="$(date +%s)"
-          echo "Phase pionc fetch pion/app: $((T0 - TF0))s"
           # Prepare the CI-only `sf_shell_*` link stub and resolve libghostty-vt before waiting on
-          # the background apt unpack (neither depends on GTK4/epoxy headers).
+          # the background apt unpack (neither depends on GTK4/epoxy headers; `pionc fetch pion/app`
+          # already ran in the previous step before launching the Android gates).
           sh pion/app/scripts/check-native-host.sh shell-stub "$RUNNER_TEMP/sf_shell_ci_stub.c"
           cc -O2 -c "$RUNNER_TEMP/sf_shell_ci_stub.c" -o "$RUNNER_TEMP/sf_shell_ci_stub.o"
           ar rcs "$RUNNER_TEMP/libstillfail_shell.a" "$RUNNER_TEMP/sf_shell_ci_stub.o"
@@ -2772,14 +2752,13 @@ jobs:
             cat "$RUNNER_TEMP/apt-app-linux-x64.log" 2>/dev/null || true
             exit "$APT_RC"
           fi
+          # Build stillfail_host staticlib first to warm the shared Linux CAS, verify its symbols,
+          # then run sffilm (zero downstream deps) in parallel with stillfail_host tests + Linux link +
+          # terminal check + prebuilt-verify (passing STILLFAIL_UI_LIB to avoid re-archiving the 241 MB .a).
           T0="$(date +%s)"
-          "$PIONC" build --release pion/app/packages/sffilm -o "$RUNNER_TEMP/sffilm_linux"
-          TS1="$(date +%s)"
-          echo "Phase sffilm Linux build: $((TS1 - T0))s"
           "$PIONC" build --release --emit-staticlib "$RUNNER_TEMP/libstillfail_host_linux.a" pion/app/packages/stillfail_host
-          T1="$(date +%s)"
-          echo "Phase stillfail_host staticlib build: $((T1 - TS1))s (total $((T1 - T0))s)"
-          ls -lh "$RUNNER_TEMP/sffilm_linux" "$RUNNER_TEMP/libstillfail_host_linux.a"
+          T_HOST="$(date +%s)"
+          echo "Phase stillfail_host staticlib build: $((T_HOST - T0))s"
           # Verify key zero-Hermes host + core_runtime symbols are compiled into libstillfail_host_linux.a
           nm -g --defined-only "$RUNNER_TEMP/libstillfail_host_linux.a" > "$RUNNER_TEMP/host_syms.txt"
           for sym in pion_stillfail_host_attach pion_core_runtime_start mb_core_start mb_core_screen_ack_wait stillfail_host_station_linux_init mb_post; do
@@ -2788,80 +2767,104 @@ jobs:
               exit 1
             fi
           done
-          # Link and execute `stillfail_host` tests (`readonly_test` + `host_parity_test`) on Linux
-          # against a minimal CI-only `sf_shell_*` link stub so full Linux link integrity,
-          # `STILLFAIL_READONLY=1/0` startup env reads via `hostapi::startup_default_host()`, and
-          # `local_station` native bridge parity are guarded on every push.
-          # (the stand-in shell `check-native-host.sh` links the Android and Windows hosts over, `sqlite3_*` with it)
-          LIBRARY_PATH="$RUNNER_TEMP" STILLFAIL_READONLY=1 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
-          LIBRARY_PATH="$RUNNER_TEMP" STILLFAIL_READONLY=0 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
+          (
+            set -euo pipefail
+            TS0="$(date +%s)"
+            "$PIONC" build --release pion/app/packages/sffilm -o "$RUNNER_TEMP/sffilm_linux"
+            echo "Phase sffilm Linux build: $(( $(date +%s) - TS0 ))s"
+          ) > "$RUNNER_TEMP/sffilm_build.log" 2>&1 &
+          PID_SFFILM=$!
+          (
+            set -euo pipefail
+            # Link and execute `stillfail_host` tests (`readonly_test` + `host_parity_test`) on Linux
+            # against a minimal CI-only `sf_shell_*` link stub so full Linux link integrity,
+            # `STILLFAIL_READONLY=1/0` startup env reads via `hostapi::startup_default_host()`, and
+            # `local_station` native bridge parity are guarded on every push.
+            # (the stand-in shell `check-native-host.sh` links the Android and Windows hosts over, `sqlite3_*` with it)
+            LIBRARY_PATH="$RUNNER_TEMP" STILLFAIL_READONLY=1 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
+            LIBRARY_PATH="$RUNNER_TEMP" STILLFAIL_READONLY=0 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
+            # The Linux app's link (pion/app/scripts/linux.sh) and the app's terminals end to end (check-terminal.sh)
+            # use disjoint work dirs; run both in parallel, reusing libstillfail_host_linux.a via STILLFAIL_UI_LIB.
+            mkdir -p "$RUNNER_TEMP/ui-link"
+            (
+              set -euo pipefail
+              TL0="$(date +%s)"
+              STILLFAIL_CORE=pion STILLFAIL_UI_WORK="$RUNNER_TEMP/ui-link" \
+                STILLFAIL_UI_LIB="$RUNNER_TEMP/libstillfail_host_linux.a" \
+                STILLFAIL_GHOSTTY_VT_DIR="$GVT_DIR" \
+                sh pion/app/scripts/link-stillfail.sh linux "$RUNNER_TEMP/ui-link/stillfail" -L"$RUNNER_TEMP" -lstillfail_shell
+              sh pion/app/scripts/check-zero-hermes.sh linux "$RUNNER_TEMP/ui-link" "$RUNNER_TEMP/ui-link/stillfail"
+              echo "Phase STILLFAIL_CORE=pion Linux link: $(( $(date +%s) - TL0 ))s"
+            ) &
+            PID_LINK=$!
+            (
+              set -euo pipefail
+              TG0="$(date +%s)"
+              STILLFAIL_GHOSTTY_VT_DIR="$GVT_DIR" sh pion/app/scripts/check-terminal.sh
+              echo "Phase terminals (libghostty-vt): $(( $(date +%s) - TG0 ))s"
+            ) &
+            PID_TERM=$!
+            RC_LINK=0; RC_TERM=0
+            wait "$PID_LINK" || RC_LINK=$?
+            wait "$PID_TERM" || RC_TERM=$?
+            test "$RC_LINK" -eq 0
+            test "$RC_TERM" -eq 0
+            if { [ "${{ github.event_name }}" = "merge_group" ] || [ "${{ github.event_name }}" = "pull_request" ]; } && [ -s "$RUNNER_TEMP/libstillfail_host_linux.a" ] && [ -s "$RUNNER_TEMP/ui-link/pion_rt.o" ]; then
+              rm -rf "$RUNNER_TEMP/mq-linux-x64-src" "$RUNNER_TEMP/mq-linux-x64-pack" "$RUNNER_TEMP/ui-prebuilt-verify"
+              mkdir -p "$RUNNER_TEMP/mq-linux-x64-src" "$RUNNER_TEMP/ui-prebuilt-verify"
+              ln -f "$RUNNER_TEMP/libstillfail_host_linux.a" "$RUNNER_TEMP/mq-linux-x64-src/libstillfail_linux.a" 2>/dev/null ||
+                cp "$RUNNER_TEMP/libstillfail_host_linux.a" "$RUNNER_TEMP/mq-linux-x64-src/libstillfail_linux.a"
+              ln -f "$RUNNER_TEMP/ui-link/pion_rt.o" "$RUNNER_TEMP/mq-linux-x64-src/pion_rt.o" 2>/dev/null ||
+                cp "$RUNNER_TEMP/ui-link/pion_rt.o" "$RUNNER_TEMP/mq-linux-x64-src/pion_rt.o"
+              STILLFAIL_CORE=pion STILLFAIL_UI_WORK="$RUNNER_TEMP/ui-link" \
+                sh pion/app/scripts/link-stillfail.sh --export-prebuilt-meta linux "$RUNNER_TEMP/mq-linux-x64-src"
+              # End-to-end self-verify: link strictly from exported prebuilt dir with PIONC disabled
+              # so any missing header, object, or search path fails in PR CI before touching main.
+              STILLFAIL_CORE=pion \
+                STILLFAIL_UI_WORK="$RUNNER_TEMP/ui-prebuilt-verify" \
+                STILLFAIL_PREBUILT_LIB="$RUNNER_TEMP/mq-linux-x64-src/libstillfail_linux.a" \
+                STILLFAIL_PREBUILT_RT="$RUNNER_TEMP/mq-linux-x64-src/pion_rt.o" \
+                STILLFAIL_PREBUILT_DIR="$RUNNER_TEMP/mq-linux-x64-src" \
+                PIONC=/nonexistent-pionc \
+                sh pion/app/scripts/link-stillfail.sh linux "$RUNNER_TEMP/ui-prebuilt-verify/stillfail" -L"$RUNNER_TEMP" -lstillfail_shell
+              test -s "$RUNNER_TEMP/ui-prebuilt-verify/stillfail"
+              file "$RUNNER_TEMP/ui-prebuilt-verify/stillfail" | grep -E 'ELF 64-bit.*x86-64'
+              sh pion/app/scripts/check-zero-hermes.sh linux "$RUNNER_TEMP/ui-prebuilt-verify" "$RUNNER_TEMP/ui-prebuilt-verify/stillfail"
+              rm -rf "$RUNNER_TEMP/ui-prebuilt-verify"
+              echo "OK: exported and verified Linux x64 prebuilt host link (zero pionc invocations)"
+            fi
+          ) > "$RUNNER_TEMP/linux_host_lane.log" 2>&1 &
+          PID_HOST_LANE=$!
+          RC_SFFILM=0; RC_HOST_LANE=0
+          wait "$PID_SFFILM" || RC_SFFILM=$?
+          wait "$PID_HOST_LANE" || RC_HOST_LANE=$?
+          cat "$RUNNER_TEMP/sffilm_build.log"
+          cat "$RUNNER_TEMP/linux_host_lane.log"
+          test "$RC_SFFILM" -eq 0
+          test "$RC_HOST_LANE" -eq 0
+          echo "Phase Linux parallel lanes (sffilm || host tests+link+prebuilt): $(( $(date +%s) - T_HOST ))s (Linux total $(( $(date +%s) - T0 ))s)"
+          ls -lh "$RUNNER_TEMP/sffilm_linux" "$RUNNER_TEMP/libstillfail_host_linux.a"
           echo "OK: verified sffilm_linux link, libstillfail_host_linux.a symbols, and Linux stillfail_host STILLFAIL_READONLY=1/0 tests"
-          # The Linux app's link (pion/app/scripts/linux.sh) and the app's terminals end to end (check-terminal.sh)
-          # use disjoint work dirs; run both in parallel.
-          mkdir -p "$RUNNER_TEMP/ui-link"
-          (
-            set -euo pipefail
-            TL0="$(date +%s)"
-            STILLFAIL_CORE=pion STILLFAIL_UI_WORK="$RUNNER_TEMP/ui-link" STILLFAIL_GHOSTTY_VT_DIR="$GVT_DIR" \
-              sh pion/app/scripts/link-stillfail.sh linux "$RUNNER_TEMP/ui-link/stillfail" -L"$RUNNER_TEMP" -lstillfail_shell
-            sh pion/app/scripts/check-zero-hermes.sh linux "$RUNNER_TEMP/ui-link" "$RUNNER_TEMP/ui-link/stillfail"
-            echo "Phase STILLFAIL_CORE=pion Linux link: $(( $(date +%s) - TL0 ))s"
-          ) &
-          PID_LINK=$!
-          (
-            set -euo pipefail
-            TG0="$(date +%s)"
-            STILLFAIL_GHOSTTY_VT_DIR="$GVT_DIR" sh pion/app/scripts/check-terminal.sh
-            echo "Phase terminals (libghostty-vt): $(( $(date +%s) - TG0 ))s"
-          ) &
-          PID_TERM=$!
-          RC_LINK=0; RC_TERM=0
-          wait "$PID_LINK" || RC_LINK=$?
-          wait "$PID_TERM" || RC_TERM=$?
-          test "$RC_LINK" -eq 0
-          test "$RC_TERM" -eq 0
           # The two Android gates started in parallel with the toolchain step.
           while [ ! -f "$RUNNER_TEMP/android-native.rc" ] || [ ! -f "$RUNNER_TEMP/android-java.rc" ]; do sleep 1; done
           cat "$RUNNER_TEMP/android-native.log"
           cat "$RUNNER_TEMP/android-java.log"
           test "$(cat "$RUNNER_TEMP/android-native.rc" 2>/dev/null || echo 1)" -eq 0
           test "$(cat "$RUNNER_TEMP/android-java.rc" 2>/dev/null || echo 1)" -eq 0
-          if { [ "${{ github.event_name }}" = "merge_group" ] || [ "${{ github.event_name }}" = "pull_request" ]; } && [ -s "$RUNNER_TEMP/ui-link/libstillfail_linux.a" ] && [ -s "$RUNNER_TEMP/ui-link/pion_rt.o" ]; then
-            rm -rf "$RUNNER_TEMP/mq-linux-x64-src" "$RUNNER_TEMP/mq-linux-x64-pack" "$RUNNER_TEMP/ui-prebuilt-verify"
-            mkdir -p "$RUNNER_TEMP/mq-linux-x64-src" "$RUNNER_TEMP/ui-prebuilt-verify"
-            cp "$RUNNER_TEMP/ui-link/libstillfail_linux.a" "$RUNNER_TEMP/mq-linux-x64-src/libstillfail_linux.a"
-            cp "$RUNNER_TEMP/ui-link/pion_rt.o" "$RUNNER_TEMP/mq-linux-x64-src/pion_rt.o"
-            STILLFAIL_CORE=pion STILLFAIL_UI_WORK="$RUNNER_TEMP/ui-link" \
-              sh pion/app/scripts/link-stillfail.sh --export-prebuilt-meta linux "$RUNNER_TEMP/mq-linux-x64-src"
-            # End-to-end self-verify: link strictly from exported prebuilt dir with PIONC disabled
-            # so any missing header, object, or search path fails in PR CI before touching main.
-            STILLFAIL_CORE=pion \
-              STILLFAIL_UI_WORK="$RUNNER_TEMP/ui-prebuilt-verify" \
-              STILLFAIL_PREBUILT_LIB="$RUNNER_TEMP/mq-linux-x64-src/libstillfail_linux.a" \
-              STILLFAIL_PREBUILT_RT="$RUNNER_TEMP/mq-linux-x64-src/pion_rt.o" \
-              STILLFAIL_PREBUILT_DIR="$RUNNER_TEMP/mq-linux-x64-src" \
-              PIONC=/nonexistent-pionc \
-              sh pion/app/scripts/link-stillfail.sh linux "$RUNNER_TEMP/ui-prebuilt-verify/stillfail" -L"$RUNNER_TEMP" -lstillfail_shell
-            test -s "$RUNNER_TEMP/ui-prebuilt-verify/stillfail"
-            file "$RUNNER_TEMP/ui-prebuilt-verify/stillfail" | grep -E 'ELF 64-bit.*x86-64'
-            sh pion/app/scripts/check-zero-hermes.sh linux "$RUNNER_TEMP/ui-prebuilt-verify" "$RUNNER_TEMP/ui-prebuilt-verify/stillfail"
-            rm -rf "$RUNNER_TEMP/ui-prebuilt-verify"
-            echo "OK: exported and verified Linux x64 prebuilt host link (zero pionc invocations)"
-            if [ "${{ github.event_name }}" = "merge_group" ]; then
-              left=$(( JOB_END - $(date +%s) ))
-              if [ "$left" -ge 20 ]; then
-                tree_id="$(git rev-parse 'HEAD^{tree}')"
-                python3 pion/app/scripts/ci_mq_artifact.py pack \
-                  --kind linux-x64 \
-                  --tree-id "$tree_id" \
-                  --pion-sha "${{ steps.pin.outputs.pion_sha }}" \
-                  --src-dir "$RUNNER_TEMP/mq-linux-x64-src" \
-                  --out-dir "$RUNNER_TEMP/mq-linux-x64-pack" \
-                  --github-output "$GITHUB_OUTPUT"
-                echo "mq_upload=true" >> "$GITHUB_OUTPUT"
-              else
-                echo "Skipping merge_group linux-x64 artifact upload (${left}s left, 20s reserve required)"
-              fi
+          if [ "${{ github.event_name }}" = "merge_group" ] && [ -s "$RUNNER_TEMP/mq-linux-x64-src/libstillfail_linux.a" ] && [ -s "$RUNNER_TEMP/mq-linux-x64-src/pion_rt.o" ]; then
+            left=$(( JOB_END - $(date +%s) ))
+            if [ "$left" -ge 20 ]; then
+              tree_id="$(git rev-parse 'HEAD^{tree}')"
+              python3 pion/app/scripts/ci_mq_artifact.py pack \
+                --kind linux-x64 \
+                --tree-id "$tree_id" \
+                --pion-sha "${{ steps.pin.outputs.pion_sha }}" \
+                --src-dir "$RUNNER_TEMP/mq-linux-x64-src" \
+                --out-dir "$RUNNER_TEMP/mq-linux-x64-pack" \
+                --github-output "$GITHUB_OUTPUT"
+              echo "mq_upload=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "Skipping merge_group linux-x64 artifact upload (${left}s left, 20s reserve required)"
             fi
           fi
 
@@ -3500,9 +3503,8 @@ jobs:
           done
           export PATH="$LLVM:$PATH"
           # The Windows x64 native C tests, built by this x64 runner's own clang and run on it (started before CC and
-          # CXX name the ARM64 cross compilers), run beside the ARM64 host build: about 18 s of a cold job that has a
-          # minute to spare, which pion-app-host-windows's x64 build has not. A fail-fast subshell whose exit code is
-          # checked after the build.
+          # CXX name the ARM64 cross compilers), run in 3 parallel groups beside the ARM64 host build so they finish
+          # well before ARM64 lld-link instead of adding a serial straggler tail.
           (
             set -euo pipefail
             # The POSIX threads shim the shell and core bridges use on MSVC builds, run on threads.
@@ -3514,20 +3516,28 @@ jobs:
               pion/client-core/packages/core_runtime/native/core_secure_win_test.c \
               -lcrypt32 -lbcrypt -lshell32 -lole32 -loleaut32 -luser32 -lruntimeobject -o "$RUNNER_TEMP/core_secure_win_test.exe"
             "$RUNNER_TEMP/core_secure_win_test.exe"
+          ) > "$RUNNER_TEMP/win_native_tests_1.log" 2>&1 &
+          PID_NATIVE_1=$!
+          (
+            set -euo pipefail
             # host_tell reports: the whole file at -Wall -Wextra -Werror (pionc compiles it at -O2 alone), and its pure logic run.
             clang -O2 -Wall -Wextra -Werror -c pion/app/packages/stillfail_host/native/stillfail_reports_win.c -o "$RUNNER_TEMP/stillfail_reports_win.obj"
             clang -O2 -Wall -Wextra -Werror pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c -o "$RUNNER_TEMP/stillfail_reports_win_test.exe"
             "$RUNNER_TEMP/stillfail_reports_win_test.exe"
             clang -O2 -Wall -Wextra -Werror pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$RUNNER_TEMP/stillfail_host_win_dir_test.exe"
             "$RUNNER_TEMP/stillfail_host_win_dir_test.exe"
+          ) > "$RUNNER_TEMP/win_native_tests_2.log" 2>&1 &
+          PID_NATIVE_2=$!
+          (
+            set -euo pipefail
             # what local_station says, kept and looked at on a thread of its own (Win32's threads and SRW lock)
             clang -O2 -Wall -Wextra -Werror -Ipion/app/native pion/app/native/station_snap_test.c -o "$RUNNER_TEMP/station_snap_test.exe"
             "$RUNNER_TEMP/station_snap_test.exe"
             # the host glue as Windows compiles it, the Pion core's place among it, at -Wall -Wextra -Werror
             clang -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Ipion/client-core/packages/core_abi/native -Ipion/app/native -Ipion/app/packages/core/native \
               -c pion/app/packages/stillfail_host/native/stillfail_host_glue.c -o "$RUNNER_TEMP/stillfail_host_glue.obj"
-          ) > "$RUNNER_TEMP/win_native_tests.log" 2>&1 &
-          PID_NATIVE_TESTS=$!
+          ) > "$RUNNER_TEMP/win_native_tests_3.log" 2>&1 &
+          PID_NATIVE_3=$!
           export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 STILLFAIL_WIN_ARCH=arm64
           "$CC" --version | head -n 2
           test "$("$CC" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
@@ -3554,16 +3564,20 @@ jobs:
           fi
           RC_HOST=0
           timeout "$(LEFT)" sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows-arm64" || RC_HOST=$?
-          RC_NATIVE_TESTS=0
+          RC_NATIVE_1=0; RC_NATIVE_2=0; RC_NATIVE_3=0
           if [ "$RC_HOST" -eq 124 ]; then
-            kill "$PID_NATIVE_TESTS" 2>/dev/null || true
-            wait "$PID_NATIVE_TESTS" 2>/dev/null || RC_NATIVE_TESTS=$?
+            kill "$PID_NATIVE_1" "$PID_NATIVE_2" "$PID_NATIVE_3" 2>/dev/null || true
+            wait "$PID_NATIVE_1" 2>/dev/null || RC_NATIVE_1=$?
+            wait "$PID_NATIVE_2" 2>/dev/null || RC_NATIVE_2=$?
+            wait "$PID_NATIVE_3" 2>/dev/null || RC_NATIVE_3=$?
           else
-            wait "$PID_NATIVE_TESTS" || RC_NATIVE_TESTS=$?
+            wait "$PID_NATIVE_1" || RC_NATIVE_1=$?
+            wait "$PID_NATIVE_2" || RC_NATIVE_2=$?
+            wait "$PID_NATIVE_3" || RC_NATIVE_3=$?
           fi
-          cat "$RUNNER_TEMP/win_native_tests.log"
-          if [ "$RC_HOST" -ne 0 ] || [ "$RC_NATIVE_TESTS" -ne 0 ]; then
-            echo "::error::Windows ARM64 host gate failed (check-native-host=$RC_HOST, x64 native C tests=$RC_NATIVE_TESTS)"
+          cat "$RUNNER_TEMP/win_native_tests_1.log" "$RUNNER_TEMP/win_native_tests_2.log" "$RUNNER_TEMP/win_native_tests_3.log"
+          if [ "$RC_HOST" -ne 0 ] || [ "$RC_NATIVE_1" -ne 0 ] || [ "$RC_NATIVE_2" -ne 0 ] || [ "$RC_NATIVE_3" -ne 0 ]; then
+            echo "::error::Windows ARM64 host gate failed (check-native-host=$RC_HOST, x64 native C tests=$RC_NATIVE_1/$RC_NATIVE_2/$RC_NATIVE_3)"
             exit 1
           fi
           echo "Phase Windows ARM64 gate: $(( $(date +%s) - T0 ))s"
