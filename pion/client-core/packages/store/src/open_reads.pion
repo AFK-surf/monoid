@@ -1,6 +1,6 @@
 // What a chat's opening would read again of one record, read once: a thread's record handed on as read at its
 // table's generation (`ThreadRead`), and `outbox` rows, a thread's move and a session's jobs kept in `row_caches` by
-// their tables' generations on a trusted handle (`row_cache.pion`): any write of the table, a rollback, DDL,
+// their tables' generations on a trusted handle (`row_cache.pion`): any unaccounted write, a rollback, DDL,
 // `set_read_only` or `close` lets them go, and a failed read is never kept.
 
 import "base_codec"
@@ -9,6 +9,7 @@ import "sql"
 let CACHE_OUTBOX : String = "outbox_row"
 let CACHE_MOVED_BY_THREAD : String = "moved_by_thread"
 let CACHE_SESSION_JOBS : String = "session_jobs"
+let CACHE_SESSION_DETAIL_NO_JOBS : String = "session_detail_no_jobs"
 
 fn open_reads_key(station : String, rest : String) -> String {
   station.length().to_string() + ":" + station + ":" + rest
@@ -132,4 +133,67 @@ fn session_jobs_text(db : sql::Sql, st : String, key : String) -> Option[String]
     db.row_caches.set(CACHE_SESSION_JOBS, (session_gen, map))
   }
   text
+}
+
+// A job event cannot patch a missing detail or one without a jobs array. All entries share
+// both generations. The empty key holds the second one (open_reads_key starts with a digit).
+fn session_detail_no_jobs_hit(db : sql::Sql, st : String, key : String) -> Bool {
+  if db.is_closed() || !row_cache_trusted(db) { return false }
+  match db.row_caches.get(CACHE_SESSION_DETAIL_NO_JOBS) {
+    Some((gen, map)) if gen == db.table_generation("session") =>
+    map.get("") == Some((Some(db.table_generation("session_detail")), "")) && map.contains(open_reads_key(st, key))
+    _ => false
+  }
+}
+
+fn session_detail_no_jobs_note(db : sql::Sql, session_gen : Int64, detail_gen : Int64, st : String, key : String) -> Unit {
+  // A failed schema probe can fall back to reading the inline detail alone.
+  if db.is_closed() || !row_cache_trusted(db) || !db.verified_tables.contains("session_detail") ||
+  db.table_generation("session") != session_gen || db.table_generation("session_detail") != detail_gen { return }
+  let entry = open_reads_key(st, key)
+  let map = match db.row_caches.get(CACHE_SESSION_DETAIL_NO_JOBS) {
+    Some((gen, m)) if gen == session_gen && m.get("") == Some((Some(detail_gen), "")) => m
+    _ => Map::new()
+  }
+  if map.length() >= ROW_CACHE_MAX + 1 && !map.contains(entry) { map.clear() }
+  map.set("", (Some(detail_gen), ""))
+  map.set(entry, (None, ""))
+  db.row_caches.set(CACHE_SESSION_DETAIL_NO_JOBS, (session_gen, map))
+}
+
+/// Call only after one successful summary upsert or listing update. A delete can drop detail by trigger.
+pub fn session_detail_caches_preserved(db : sql::Sql, before_session_gen : Int64) -> Unit {
+  if db.is_closed() || !row_cache_trusted(db) { return }
+  let after = db.table_generation("session")
+  if after != before_session_gen + 1L { return }
+  for cache in [CACHE_SESSION_DETAIL_NO_JOBS, CACHE_SESSION_JOBS] {
+    match db.row_caches.get(cache) {
+      Some((gen, map)) if gen == before_session_gen => db.row_caches.set(cache, (after, map))
+      _ => ()
+    }
+  }
+}
+
+// Keep other sessions only if the cache was current before the write and both tables
+// advanced by exactly the statements for this one session.
+fn session_detail_no_jobs_on_write(
+  db : sql::Sql,
+  before_session_gen : Int64,
+  before_detail_gen : Int64,
+  expected_sess_delta : Int64,
+  st : String,
+  key : String,
+) -> Unit {
+  if db.is_closed() || !row_cache_trusted(db) { return }
+  let after_sess = db.table_generation("session")
+  let after_sd = db.table_generation("session_detail")
+  if after_sd != before_detail_gen + 1L || after_sess != before_session_gen + expected_sess_delta { return }
+  match db.row_caches.get(CACHE_SESSION_DETAIL_NO_JOBS) {
+    Some((gen, map)) if gen == before_session_gen && map.get("") == Some((Some(before_detail_gen), "")) => {
+      map.remove(open_reads_key(st, key))
+      map.set("", (Some(after_sd), ""))
+      db.row_caches.set(CACHE_SESSION_DETAIL_NO_JOBS, (after_sess, map))
+    }
+    _ => ()
+  }
 }
