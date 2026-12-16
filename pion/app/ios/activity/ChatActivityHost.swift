@@ -97,8 +97,9 @@ private final class ChatActivityHost {
                 registered(command["ok"] as? Bool == true)
             }
         case "opened":
-            if let id = command["id"] as? String,
-               rows.contains(where: { $0.id == id && $0.phase == .failed }) { remove(id) }
+            guard let id = command["id"] as? String, var routes = selection else { return }
+            if routes.openedFailure(id, rows: rows) { return remove(id) }
+            if routes != selection { save(routes) }
         case "open":
             if let url = command["url"] as? String { open(url) }
         case "toggle", "titles":
@@ -138,9 +139,22 @@ private final class ChatActivityHost {
             scope = (account, workspace)
         }
         if current == nil {
-            let saved = saved()
+            var stored = saved()
             for live in Live.activities {
-                guard current == nil, var saved, !saved.ended,
+                if current == nil, live.activityState == .ended,
+                   let result = stored?.resultOnLaunch(account: account, workspace: workspace, now: now,
+                                                       group: live.attributes.group, visible: live.content.state.visible) {
+                    stored = result
+                    save(result)
+                    selection = nil
+                    continue
+                }
+                if live.activityState == .dismissed, live.attributes.group == stored?.group {
+                    save(nil)
+                    stored = nil
+                    continue
+                }
+                guard current == nil, var saved = stored, !saved.ended,
                       saved.restorable(account: account, workspace: workspace, now: now, live: live.attributes.group),
                       live.activityState == .active || live.activityState == .stale else {
                     Task { await live.end(nil, dismissalPolicy: .immediate) }
@@ -152,11 +166,12 @@ private final class ChatActivityHost {
                 rows = state.visible.filter { row in saved.targets.contains { $0.id == row.id } }
                 observe(live)
             }
-            if current == nil && saved?.restorable(account: account, workspace: workspace, now: now, live: nil) != true {
+            if current == nil, let saved = stored, !saved.restorable(account: account, workspace: workspace, now: now, live: nil) {
                 save(nil)
                 // A remote end can remove the activity before iOS launches the app for its last tap.
                 // Keep a one-minute lookup in memory only. Never restore a dismissed subscription.
-                if var routes = saved, !routes.ended, routes.matches(account: account, workspace: workspace, now: now) {
+                if !saved.ended, saved.matches(account: account, workspace: workspace, now: now) {
+                    var routes = saved
                     routes.end(now: now)
                     launchRoutes = routes
                 }

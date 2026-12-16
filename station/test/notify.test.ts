@@ -417,4 +417,13 @@ test("Live Activity clears a request on the first resumed turn even when read on
   told({ type: "session", key: "k" });
   await tick();
   assert.deepEqual(posted[2].dismiss, [{ session: "k", to: ["ada@example.test"], at: 2001, resumed: true }]);
+  notice.kind = "failed";
+  last = { startedAt: 2001, endedAt: 3001 };
+  told({ type: "session", key: "k" });
+  await tick();
+  assert.equal(posted[3].notices[0].kind, "failed");
+  last = { startedAt: 4001, endedAt: null };
+  told({ type: "session", key: "k" });
+  await tick();
+  assert.deepEqual(posted[4].dismiss, [{ session: "k", to: ["ada@example.test"], at: 4001, resumed: true }]);
 });

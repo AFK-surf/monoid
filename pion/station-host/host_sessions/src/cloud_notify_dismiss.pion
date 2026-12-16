@@ -211,7 +211,7 @@ fn cloud_notify_read_mark(w : World, db : sql_db::Db, owner : TurnOwner, ask : h
   }
 }
 
-/// A read is not an answer. The first subsequent running turn clears the old request even
+/// A read is not an answer or a retry. A new turn clears the old request or failure even
 /// if a desktop has already cleared the ordinary alert. Never transfer this recipient list
 /// to another workspace. A blank workspace means the Station's home at flush time.
 fn CloudNotifier::resumed(self : CloudNotifier, ws : String, session : String, now_ms : Int64) -> Unit {

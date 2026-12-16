@@ -194,7 +194,8 @@ export function activityPushes(db: DirectoryDb, station: string, workspace: stri
     const ordered = byViewer.get(t.email_lower as string) ?? [];
     for (const change of ordered.sort((a, b) => a.at - b.at)) {
       const row = state.rows.find((r) => r.tag === change.tag || r.agents?.[change.tag] !== undefined);
-      if (!row || row.phase === "done" || row.phase === "failed") continue;
+      // A failed chat can retry on another device while a sibling keeps the group alive.
+      if (!row || row.phase === "done") continue;
       // Batches for different agents can arrive out of order. Only a later event for
       // this agent can make its completion obsolete.
       if (change.at < (row.agents?.[change.tag]?.at ?? row.at)) continue;

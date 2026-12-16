@@ -378,7 +378,7 @@ export class DirectoryMembers {
       }
       this.#db.run("DELETE FROM federated_identities WHERE user_sub = ?", sub);
       this.#db.run("DELETE FROM apple_identities WHERE user_sub = ?", sub);
-      for (const table of ["push", "devices", "lock_requests"]) this.#db.run(`DELETE FROM ${table} WHERE sub = ?`, sub);
+      for (const table of ["push", "activity_push", "devices", "lock_requests"]) this.#db.run(`DELETE FROM ${table} WHERE sub = ?`, sub);
       this.#db.run("DELETE FROM feedback_replies WHERE feedback IN (SELECT id FROM feedback WHERE account = ?)", sub);
       this.#db.run("DELETE FROM feedback WHERE account = ?", sub);
       if (email) {

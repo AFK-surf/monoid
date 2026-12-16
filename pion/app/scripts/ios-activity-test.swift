@@ -6,7 +6,44 @@ import Foundation
     typealias State = ChatActivity.ContentState
     typealias Reading = FollowedChats.Reading
 
+    static func launchCases() throws {
+        var chats = FollowedChats(account: "alice", workspace: "ws", group: "one", expires: 100_000)
+        let a = chats.add(station: "ws/st", session: "a")!
+        let b = chats.add(station: "ws/st", session: "b")!
+        let failed = Row(id: a.id, number: a.number, phase: .failed, since: 10)
+        let running = Row(id: b.id, number: b.number, phase: .running, since: 5)
+        let readings = [
+            Reading(id: a.id, phase: .failed, station: "ws/st", session: "a", since: 10, title: nil),
+            Reading(id: b.id, phase: .running, station: "ws/st", session: "b", since: 5, title: nil),
+        ]
+
+        // The app terminated with two chats. APNs finished the last one while the app was gone.
+        let stored = try JSONDecoder().decode(FollowedChats.self, from: JSONEncoder().encode(chats))
+        precondition(!stored.ended)
+        let result = stored.resultOnLaunch(account: "alice", workspace: "ws", now: 100, group: "one", visible: [failed])!
+        precondition(result.ended && result.restorable(account: "alice", workspace: "ws", now: 101, live: nil))
+        precondition(result.tap(a.id, account: "alice", workspace: "ws", now: 101)?["session"] as? String == "a")
+        precondition(result.tap(b.id, account: "alice", workspace: "ws", now: 101) == nil)
+        precondition(result.tap(a.id, account: "alice", workspace: "ws", now: 60_100) == nil)
+        precondition(stored.resultOnLaunch(account: "bob", workspace: "ws", now: 100, group: "one", visible: [failed]) == nil)
+        precondition(stored.resultOnLaunch(account: "alice", workspace: "ws", now: 100, group: "other", visible: [failed]) == nil)
+        precondition(stored.resultOnLaunch(account: "alice", workspace: "ws", now: 100_000, group: "one", visible: [failed]) == nil)
+
+        // A confirmed failure can be removed at once. An opened row in a pending watch must
+        // wait for confirmation. Neither order may remove the other chat or a later failure.
+        precondition(chats.openedFailure(a.id, rows: [failed, running]))
+        let waiting = chats.apply([], previous: [failed, running], now: 110)
+        precondition(!chats.openedFailure(a.id, rows: waiting))
+        precondition(!chats.openedFailure(b.id, rows: waiting))
+        let stillWaiting = chats.apply([], previous: waiting, now: 120)
+        let confirmed = chats.apply(readings, previous: stillWaiting, now: 130)
+        precondition(confirmed == [running] && chats.targets.map(\.id) == [b.id])
+        let later = Reading(id: b.id, phase: .failed, station: "ws/st", session: "b", since: 140, title: nil)
+        precondition(chats.apply([later], previous: confirmed, now: 140).first?.phase == .failed)
+    }
+
     static func main() throws {
+        try launchCases()
         var chats = FollowedChats(account: "alice", workspace: "ws", group: "one", expires: 100_000)
         precondition(chats.add(station: "other/st", session: "k") == nil)
         let a = chats.add(station: "ws/st", session: "k")!

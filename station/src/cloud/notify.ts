@@ -118,8 +118,8 @@ export class Notifier {
   private waitingDismiss: (Dismiss & { ws: string })[] = [];
   /// Whose phones were pushed which chats (`seen`).
   readonly pushedRecently = new PushedRecently();
-  // Reading a request clears ordinary notifications but does not answer it. Remember its
-  // recipients independently until the agent starts a new turn, even if they read it first.
+  // Reading an alert does not answer a request or retry a failure. Remember its recipients
+  // independently until the agent starts a new turn, even if they read it first.
   private requests = new PushedRecently();
   /// A batch is being gathered (its wait is running).
   private gathering = false;
@@ -302,7 +302,7 @@ export class Notifier {
   private queue(notices: Notice[]) {
     if (notices.length === 0) return;
     for (const n of notices) {
-      if (n.kind !== "block" || n.audience || !n.to.length || this.cloud.provider() !== "stillfail") continue;
+      if ((n.kind !== "block" && n.kind !== "failed") || n.audience || !n.to.length || this.cloud.provider() !== "stillfail") continue;
       const ws = n.ws ?? this.store.sessionWs(n.session) ?? this.cloud.home();
       if (ws) this.requests.pushed(ws, n.session, n.to, this.now());
     }

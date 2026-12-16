@@ -11,6 +11,7 @@ struct FollowedChats: Codable, Equatable {
         var session: String
         var titles = false
         var agents: [String: ChatActivity.Phase]?
+        var openedWhileWaiting: Bool?
 
         // Keep a global chat's identity across handoffs. Local session keys are Station-specific.
         func tag(workspace: String, agent: String? = nil) -> String {
@@ -40,6 +41,24 @@ struct FollowedChats: Codable, Equatable {
     func restorable(account: String, workspace: String, now: Int64, live: String?) -> Bool {
         matches(account: account, workspace: workspace, now: now) &&
             (ended ? expires <= now + 60_000 : group == live)
+    }
+
+    // APNs can end the activity before the host has set its local ended flag.
+    func resultOnLaunch(account: String, workspace: String, now: Int64, group: String,
+                        visible: [ChatActivity.Row]) -> FollowedChats? {
+        guard self.group == group, matches(account: account, workspace: workspace, now: now) else { return nil }
+        var result = self
+        result.retain(visible)
+        result.end(now: now)
+        return result
+    }
+
+    // Navigation and the first confirmed watch can arrive in either order after launch.
+    mutating func openedFailure(_ id: String, rows: [ChatActivity.Row]) -> Bool {
+        guard let index = targets.firstIndex(where: { $0.id == id }),
+              let row = rows.first(where: { $0.id == id }) else { return false }
+        if row.phase == .unavailable { targets[index].openedWhileWaiting = true }
+        return row.phase == .failed
     }
 
     mutating func retain(_ rows: [ChatActivity.Row]) {
@@ -104,6 +123,11 @@ struct FollowedChats: Codable, Equatable {
             }
             // An explicit loss of authorization or a missing chat drops both the row and the link.
             guard let phase = value.phase else { continue }
+            if target.openedWhileWaiting == true, phase != .unavailable {
+                if phase == .failed { continue }
+                // A later, unrelated failure still needs attention.
+                target.openedWhileWaiting = nil
+            }
             if let station = value.station, let session = value.session, !station.isEmpty, !session.isEmpty {
                 guard station.hasPrefix(workspace + "/") else { continue }
                 target.station = station

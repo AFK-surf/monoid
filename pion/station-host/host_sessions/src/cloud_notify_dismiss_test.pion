@@ -88,4 +88,8 @@ test "Live Activity: only the first actual turn after a request announces a resu
   let wire = sent[0].1
   dismiss_must(field(wire, "session") == "k" && prop(wire, "resumed") is Bool(true), "resumed")
   dismiss_must(base_codec::json_stringify(prop(wire, "to")) == "[\"ada@example.test\"]", "only the person asked")
+  q.enqueue([with_key(request, "kind", base_codec::json_str("failed"))], 1700L)
+  q.resumed("ws", "k", 1800L)
+  let retry = q.take_dismiss()
+  dismiss_must(retry.length() == 1 && prop(retry[0].1, "resumed") is Bool(true), "retry after failure")
 }

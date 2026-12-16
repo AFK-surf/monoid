@@ -1047,3 +1047,61 @@ test("Live Activity: several agents share one row and the first agent to finish 
     await h.close();
   }
 });
+
+test("Live Activity: retrying a failed chat can resume, ask again and finish beside another chat", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const h = await harness({ apns: JSON.stringify({ keyId: "LA12345682", teamId: "TEAM123456", key: await exportPKCS8(privateKey) }), push: services.answer });
+  try {
+    const { id, station, aliceTokens } = await workspace(h);
+    const now = h.now() * 1000;
+    const rows = ["retry", "other"].map((name, i) => ({
+      id: crypto.randomUUID(), number: i + 1, phase: "running", since: now,
+      tag: createHash("sha256").update(id + "/" + station.id + "/" + name).digest("hex"),
+    }));
+    const registration = { app: "fail.still.iphone", token: "ae".repeat(32), group: crypto.randomUUID(), expires: now + 600_000, rows };
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "liveactivity", workspace: id, revision: now, registration })).status, 204);
+    const to = ["alice@example.test"], session = "retry";
+    const tell = (kind: string, at: number) => notify(h, station, [notice(to, { session, kind, at: now + at })]);
+    await tell("failed", 3);
+    await tell("approve", 2);
+    assert.equal(services.got.length, 1, "older requests cannot undo a failure");
+    await notifyWhole(h, station, { notices: [], dismiss: [{ to, session, at: now + 4, resumed: true }] });
+    await tell("failed", 5);
+    await tell("approve", 6);
+    await tell("failed", 7);
+    await tell("done", 8);
+    await tell("approve", 9);
+    const updates = services.got.map((r) => JSON.parse(new TextDecoder().decode(r.body)).aps);
+    assert.deepEqual(updates.map((u) => u["content-state"].rows[0].phase),
+      ["failed", "running", "failed", "approval", "failed", "running"]);
+    assert.ok(updates.every((u) => u.event === "update"));
+    assert.deepEqual(updates.at(-1)["content-state"].rows.map((r: { id: string }) => r.id), [rows[1]!.id]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity: account and workspace deletion remove orphaned tokens and tombstones", async () => {
+  const h = await harness();
+  try {
+    const { id, aliceTokens, bobTokens } = await workspace(h);
+    const db = await h.object("DIRECTORY", "primary");
+    // No matching member remains for either row. The member deletion trigger cannot remove them.
+    const orphan = async (sub: string, workspace: string, token: string | null) =>
+      db.sqlRun("INSERT INTO activity_push (sub, sid, workspace, expires, token, snapshot) VALUES (?, ?, ?, ?, ?, ?)",
+        sub, crypto.randomUUID(), workspace, h.now() * 1000 + 60_000, token, "{}");
+    await orphan(bobTokens.subject, "former", "ef".repeat(32));
+    await orphan(bobTokens.subject, "former", null);
+    await orphan("former", id, "fe".repeat(32));
+    await orphan("former", id, null);
+    const count = async () => (await db.sqlRows("SELECT COUNT(*) AS n FROM activity_push"))[0].n;
+    assert.equal(await count(), 4);
+    assert.equal((await h.as(bobTokens)("DELETE", "/v1/me")).status, 200);
+    assert.equal(await count(), 2);
+    assert.equal((await h.as(aliceTokens)("DELETE", "/v1/workspaces/" + id)).status, 200);
+    assert.equal(await count(), 0);
+  } finally {
+    await h.close();
+  }
+});
