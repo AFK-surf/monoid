@@ -36,6 +36,8 @@ struct sqlite3 {
     int errcode;
     int64_t cached; // bytes its page cache keeps (`sqlite3_db_release_memory` frees them)
     int released;
+    int schema_grown; // bytes its schema holds past 2 KiB
+    int schema_reads; // `SQLITE_DBSTATUS_SCHEMA_USED` asked (SQLite walks the whole schema to answer it)
 };
 
 struct sqlite3_stmt {
@@ -90,8 +92,11 @@ void sqlite3_progress_handler(sqlite3 *db, int n, int (*cb)(void *), void *arg) 
 
 int sqlite3_db_status(sqlite3 *db, int op, int *cur, int *hiwtr, int resetFlg) {
     (void)resetFlg;
-    // (what it holds: its page cache, a schema of 2 KiB, no statements' worth counting)
-    *cur = op == 8 ? db->cache_misses : op == 1 ? (int)db->cached : op == 2 ? 2048 : 0;
+    // (what it holds: its page cache, a schema of 2 KiB and what it grew by, no statements' worth counting)
+    if (op == 2) {
+        db->schema_reads++;
+    }
+    *cur = op == 8 ? db->cache_misses : op == 1 ? (int)db->cached : op == 2 ? 2048 + db->schema_grown : 0;
     *hiwtr = 0;
     return 0;
 }
@@ -868,10 +873,74 @@ static void test_borrowed_columns(void) {
     REQUIRE(stq_close(db) == 0);
 }
 
+// Runs `st` whole `n` times.
+static void run_whole(int64_t st, int n) {
+    for (int i = 0; i < n; i++) {
+        REQUIRE(stq_step(st) == 101);
+        REQUIRE(stq_reset(st) == 0);
+    }
+}
+
+// A connection's schema is walked again only where a statement of its own may have changed it (one beginning
+// CREATE, DROP, ALTER, ATTACH, DETACH or VACUUM, after blanks and comments), or every 64th paced read for another's;
+// its cache and statements on every paced read as before.
+static void test_db_memory_schema(void) {
+    int64_t before = stq_db_memory_used();
+    int64_t db = stq_open("dbschema.db", 2 | 64 | 32768, 0);
+    REQUIRE(db > 0);
+    sqlite3 *conn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+    REQUIRE(conn->schema_reads == 1);
+    REQUIRE(stq_exec(db, "CREATE TABLE t(a)") == 0); // tick 0: read whole
+    REQUIRE(conn->schema_reads == 2 && stq_db_memory_used() == before + 2048);
+    int32_t rc = 0;
+    int64_t sel = stq_prepare(db, "SELECT a FROM t", -1, &rc);
+    REQUIRE(sel > 0 && rc == 0);
+    // (grown by another connection: the cache read at tick 64, the schema as it was)
+    conn->schema_grown = 1024;
+    mock_fill_cache(conn, 1);
+    run_whole(sel, 64);
+    REQUIRE(conn->schema_reads == 2 && stq_db_memory_used() == before + 2048 + 4096);
+    // (statements that change no schema mark none: a savepoint, a write, a column named created_at)
+    REQUIRE(stq_exec(db, "SAVEPOINT s; INSERT INTO t(a) VALUES('drop'); RELEASE s") == 0);
+    int64_t ins = stq_prepare(db, " UPDATE t SET a = created_at", -1, &rc);
+    REQUIRE(ins > 0 && rc == 0);
+    run_whole(ins, 1);
+    // (its own index made, in lower case after a comment: read again at the next paced read, tick 128)
+    int64_t idx = stq_prepare(db, "  /* an index */ -- of a\n create index i on t(a)", -1, &rc);
+    REQUIRE(idx > 0 && rc == 0);
+    run_whole(idx, 1);
+    REQUIRE(conn->schema_reads == 2);
+    run_whole(sel, 60);
+    REQUIRE(conn->schema_reads == 2 && stq_db_memory_used() == before + 2048 + 4096);
+    run_whole(sel, 1);
+    REQUIRE(conn->schema_reads == 3 && stq_db_memory_used() == before + 3072 + 4096);
+    // (a script's second statement dropping a table marks it too: read at tick 192)
+    conn->schema_grown = 0;
+    REQUIRE(stq_exec(db, "SELECT 1;\n\tDrop TABLE t") == 0);
+    run_whole(sel, 62);
+    REQUIRE(conn->schema_reads == 3);
+    run_whole(sel, 1);
+    REQUIRE(conn->schema_reads == 4 && stq_db_memory_used() == before + 2048 + 4096);
+    // (another's change read at the latest every 64th paced read: tick 64 * 64)
+    conn->schema_grown = 512;
+    run_whole(sel, 64 * 64 - 193);
+    REQUIRE(conn->schema_reads == 4 && stq_db_memory_used() == before + 2048 + 4096);
+    run_whole(sel, 1);
+    REQUIRE(conn->schema_reads == 5 && stq_db_memory_used() == before + 2560 + 4096);
+    // (a release reads it whole at once)
+    conn->schema_grown = 0;
+    REQUIRE(stq_db_release_memory(db) == 0);
+    REQUIRE(conn->schema_reads == 6 && stq_db_memory_used() == before + 2048);
+    REQUIRE(stq_finalize(sel) == 0 && stq_finalize(ins) == 0 && stq_finalize(idx) == 0);
+    REQUIRE(stq_close(db) == 0);
+    REQUIRE(stq_db_memory_used() == before);
+}
+
 int main(void) {
     REQUIRE(stq_disable_memstatus() == 0);
     test_borrowed_columns();
     test_db_memory();
+    test_db_memory_schema();
     test_release_memory();
     test_budgets();
     test_stop_word();
