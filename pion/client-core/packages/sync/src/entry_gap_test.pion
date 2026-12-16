@@ -66,6 +66,7 @@ fn gap_core(rt : effect::Runtime, remote : ChStation) -> (ClientCore, sqlite_she
     },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
+  seed_empty_account(sh, "gap")
   let db = match store::open_account_db(wrapped, "gap") {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(_) => panic("gap open")

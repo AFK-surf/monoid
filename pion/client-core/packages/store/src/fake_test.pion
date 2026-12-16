@@ -292,7 +292,7 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
     if stmt == sql_ensure_profile_pace() || stmt == sql_session_detail_table() || stmt.starts_with("DROP TRIGGER IF EXISTS session_detail_sync_") || stmt.starts_with("CREATE TRIGGER session_detail_sync_") || stmt.starts_with("DELETE FROM session_detail ") {
       return shell::AskResult::Ok(base_codec::json_null())
     }
-    if stmt == migrations()[0] {
+    if stmt.starts_with("CREATE TABLE IF NOT EXISTS meta (") && (stmt == migrations()[0] || stmt == account_migrations(true)[0]) {
       return shell::AskResult::Ok(base_codec::json_null())
     }
     if stmt == sql_ensure_said_ddl() || stmt == sql_ensure_said_tables_triggers() || stmt == sql_entry_edit_index() || stmt == sql_said_drop_trigger() || stmt == "DROP INDEX entry_edit" || stmt == "DROP INDEX entry_person" || stmt == "DROP TRIGGER IF EXISTS said_drop" {

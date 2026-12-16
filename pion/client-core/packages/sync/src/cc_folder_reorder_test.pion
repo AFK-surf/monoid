@@ -490,6 +490,7 @@ test "a tidy undone puts each chat back where it was by hand in its folder" {
 /// `ok_core`'s, its station's answers held by the test.
 fn fr_core_held(rt : effect::Runtime, chats : Array[base_codec::Json]) -> (ClientCore, FileStation) {
   let shell = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(shell, "acct-folder-held")
   let db = match store::open_account_db(shell.sh, "acct-folder-held") {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic("sql open failed: " + e.message)

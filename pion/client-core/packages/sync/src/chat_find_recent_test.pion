@@ -36,7 +36,7 @@ fn cfn_doc(n : Int, id : String) -> String {
 fn cfn_put(core : ClientCore, station : String, n : Int, last_active : Int, pinned : Option[Int], doc : Option[String] = None) -> Unit {
   let id = "c-" + n.to_string()
   let json = match doc { Some(d) => d; None => cfn_doc(n, id) }
-  match core.db.run(sql_chat_upsert(), params=[
+  match core.db.run(SIM_CHAT_UPSERT, params=[
     base_codec::json_str(station), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(n),
     base_codec::json_int(n), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(last_active),
     match pinned { Some(p) => base_codec::json_int(p); None => base_codec::json_null() },

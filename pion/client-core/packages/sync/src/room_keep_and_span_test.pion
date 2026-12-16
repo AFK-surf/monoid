@@ -17,6 +17,7 @@ fn rk_must(cond : Bool, what : String) -> Unit {
 }
 
 fn rk_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell) -> ClientCore {
+  seed_empty_account(s, RK_ACCT)
   let h = match store::open_account_db(s.sh, RK_ACCT) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("room keep: open: " + e.message)

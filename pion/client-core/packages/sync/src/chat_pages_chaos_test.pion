@@ -200,9 +200,9 @@ fn chaos_pages_pump(core : ClientCore, rt : effect::Runtime, ms : Int, step~ : I
 }
 
 /// A message shown both as the station's and still in the outbox (two bubbles of one send), or twice among the messages.
-fn chaos_pages_dup(v : base_codec::Json, what : String) -> Option[String] {
+fn chaos_pages_dup(v : base_codec::Json, shown : Array[(Int, String)], what : String) -> Option[String] {
   let texts : Map[String, Int] = Map::new()
-  for m in chaos_pages_shown(v) {
+  for m in shown {
     if m.1.starts_with("m ") {
       match texts.get(m.1) {
         Some(n) => return Some(what + ": '" + m.1 + "' shown twice (seq " + n.to_string() + " and " + m.0.to_string() + ")")
@@ -413,11 +413,12 @@ fn PgRun::step(self : PgRun, c : PgCmd, i : Int) -> Option[prop::PropFailure] {
   let server_last = match st.entries.get(7) { Some(x) => x.length(); None => 0 }
   match chaos_pages_last_value(self.view, self.emitted) {
     Some(v) => {
-      match chaos_pages_check(st, chaos_pages_shown(v), server_last, false, "step " + i.to_string()) {
+      let shown = chaos_pages_shown(v)
+      match chaos_pages_check(st, shown, server_last, false, "step " + i.to_string()) {
         Some(e) => return Some(prop::failure(PG_SHOWN, e, step_index=i))
         None => ()
       }
-      match chaos_pages_dup(v, "step " + i.to_string()) {
+      match chaos_pages_dup(v, shown, "step " + i.to_string()) {
         Some(e) => return Some(prop::failure(PG_ONE_BUBBLE, e, step_index=i))
         None => ()
       }
@@ -461,7 +462,7 @@ fn PgRun::settle(self : PgRun) -> Option[prop::PropFailure] {
     Some(e) => return Some(prop::failure(PG_SETTLED, e))
     None => ()
   }
-  match chaos_pages_dup(v, "settled") {
+  match chaos_pages_dup(v, shown, "settled") {
     Some(e) => return Some(prop::failure(PG_ONE_BUBBLE, e))
     None => ()
   }

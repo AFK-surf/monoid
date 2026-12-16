@@ -86,7 +86,7 @@ fn cfp_core_disjoint(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name :
     let tag = if i % 2 == 0 { "gamma" } else { "delta" }
     let la = match tied_la { Some(v) => v; None => 1000 + i }
     let doc = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + i.to_string() + ",\"title\":\"" + title + "\",\"agents\":[{\"key\":\"" + id + "\",\"runtime\":\"claude\"}],\"tags\":[\"" + tag + "\"],\"lastActiveAt\":" + la.to_string() + "}"
-    match core.db.run(sql_chat_upsert(), params=[
+    match core.db.run(SIM_CHAT_UPSERT, params=[
       base_codec::json_str(st), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(i),
       base_codec::json_int(i), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(la),
       base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),
@@ -346,7 +346,7 @@ fn cfp_message(core : ClientCore, station : String, n : Int, ts : Int) -> Unit {
   let doc = cf_doc(n, id, n)
   let at = doc.index_of("\"lastActiveAt\":")
   let json = doc.slice(0, at) + "\"lastActiveAt\":" + ts.to_string() + "}"
-  match core.db.run(sql_chat_upsert(), params=[
+  match core.db.run(SIM_CHAT_UPSERT, params=[
     base_codec::json_str(station), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(n),
     base_codec::json_int(n), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(ts),
     base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),

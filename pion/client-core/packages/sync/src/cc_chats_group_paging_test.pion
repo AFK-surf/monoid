@@ -121,6 +121,7 @@ fn gp_default_chats() -> Array[base_codec::Json] {
 
 fn gp_core_with(rt : effect::Runtime, st : FileStation, chats : Array[base_codec::Json]) -> ClientCore {
   let shell = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(shell, "acct-group-paging")
   let db = match store::open_account_db(shell.sh, "acct-group-paging") {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic("sql open failed: " + e.message)
