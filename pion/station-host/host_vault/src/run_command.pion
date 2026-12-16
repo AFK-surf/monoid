@@ -412,9 +412,10 @@ pub fn capture_command(
 
 // Whether grant `id` of `ws` is a vault's held here (in memory alone), not the plain library's.
 fn VaultActor::holds_granted(self : VaultActor,ws : String,id : String) -> Bool {
-  let held = self.held.lock()
-  let out = match held.get(held_key(ws,id)) { Some(Granted(_,_,_)) => true; _ => false }
-  self.held.unlock()
+  let out = self.held.with_lock(fn(held) {
+    let out = match held.get(held_key(ws,id)) { Some(Granted(_,_,_)) => true; _ => false }
+    out
+  })
   out
 }
 

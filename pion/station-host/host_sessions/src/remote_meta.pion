@@ -38,37 +38,38 @@ let REMOTE_META_CACHES : Mutex[Map[String, RemoteMetaCache]] = Mutex::new(Map::n
 let REMOTE_META_GENERATIONS : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
 
 fn remote_meta_generation_of(local : String) -> Int64 {
-  let g = REMOTE_META_GENERATIONS.lock()
-  let v = g.get(local).unwrap_or(0L)
-  REMOTE_META_GENERATIONS.unlock()
+  let v = REMOTE_META_GENERATIONS.with_lock(fn(g) {
+    let v = g.get(local).unwrap_or(0L)
+    v
+  })
   v
 }
 
 /// Drop cached remote metadata and bump route generation when a connect's description or host station changes (`RemoteConnects.learn`/`moved`).
 fn remote_meta_invalidate(local : String) -> Unit {
-  let g = REMOTE_META_GENERATIONS.lock()
-  let next_gen = g.get(local).unwrap_or(0L) + 1L
-  g.set(local, next_gen)
-  REMOTE_META_GENERATIONS.unlock()
-  let m = REMOTE_META_CACHES.lock()
-  let _ = m.remove(local)
-  REMOTE_META_CACHES.unlock()
+  REMOTE_META_GENERATIONS.with_lock(fn(g) {
+    let next_gen = g.get(local).unwrap_or(0L) + 1L
+    g.set(local, next_gen)
+  })
+  REMOTE_META_CACHES.with_lock(fn(m) {
+    let _ = m.remove(local)
+  })
   station_store::platform_emails_drop(local)
   let prefix = local + "\u{0}"
-  let s = REMOTE_META_SETTLED.lock()
-  let drop_keys : Array[String] = []
-  for k in s.keys() {
-    if k.starts_with(prefix) { drop_keys.push(k) }
-  }
-  for k in drop_keys { let _ = s.remove(k) }
-  REMOTE_META_SETTLED.unlock()
-  let em = REMOTE_EMAIL_MISS_UNTIL.lock()
-  let drop_em : Array[String] = []
-  for k in em.keys() {
-    if k.starts_with(prefix) { drop_em.push(k) }
-  }
-  for k in drop_em { let _ = em.remove(k) }
-  REMOTE_EMAIL_MISS_UNTIL.unlock()
+  REMOTE_META_SETTLED.with_lock(fn(s) {
+    let drop_keys : Array[String] = []
+    for k in s.keys() {
+      if k.starts_with(prefix) { drop_keys.push(k) }
+    }
+    for k in drop_keys { let _ = s.remove(k) }
+  })
+  REMOTE_EMAIL_MISS_UNTIL.with_lock(fn(em) {
+    let drop_em : Array[String] = []
+    for k in em.keys() {
+      if k.starts_with(prefix) { drop_em.push(k) }
+    }
+    for k in drop_em { let _ = em.remove(k) }
+  })
 }
 
 fn meta_person_key(place : String, user : String) -> String { "u:" + place + ":" + user }
@@ -302,22 +303,23 @@ let REMOTE_EMAIL_MISS_UNTIL : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
 
 fn remote_email_miss_active(connect : String, user : String, now_ms : Int64) -> Bool {
   let fk = remote_meta_flight_key(connect, "userEmail", user)
-  let m = REMOTE_EMAIL_MISS_UNTIL.lock()
-  let active = match m.get(fk) {
-    Some(until) if now_ms < until => true
-    Some(_) => { let _ = m.remove(fk); false }
-    None => false
-  }
-  REMOTE_EMAIL_MISS_UNTIL.unlock()
+  let active = REMOTE_EMAIL_MISS_UNTIL.with_lock(fn(m) {
+    let active = match m.get(fk) {
+      Some(until) if now_ms < until => true
+      Some(_) => { let _ = m.remove(fk); false }
+      None => false
+    }
+    active
+  })
   active
 }
 
 fn remote_email_note_miss(connect : String, user : String, expected_gen : Int64, now_ms : Int64) -> Unit {
   if remote_meta_generation_of(connect) != expected_gen { return }
   let fk = remote_meta_flight_key(connect, "userEmail", user)
-  let m = REMOTE_EMAIL_MISS_UNTIL.lock()
-  m.set(fk, now_ms + STARTER_EMAIL_MISS_TTL_MS)
-  REMOTE_EMAIL_MISS_UNTIL.unlock()
+  REMOTE_EMAIL_MISS_UNTIL.with_lock(fn(m) {
+    m.set(fk, now_ms + STARTER_EMAIL_MISS_TTL_MS)
+  })
 }
 
 fn remote_meta_note_route(data : String, local : String) -> Unit {
@@ -337,12 +339,12 @@ fn remote_meta_note_route(data : String, local : String) -> Unit {
 
 fn remote_meta_drop_route(data : String, local : String) -> Unit {
   if data == "" || local == "" { return }
-  let m = REMOTE_META_KNOWN_ROUTES.lock()
-  match m.get(data) {
-    Some(s) => { let _ = s.remove(local) }
-    None => ()
-  }
-  REMOTE_META_KNOWN_ROUTES.unlock()
+  REMOTE_META_KNOWN_ROUTES.with_lock(fn(m) {
+    match m.get(data) {
+      Some(s) => { let _ = s.remove(local) }
+      None => ()
+    }
+  })
 }
 
 fn remote_meta_sync_routes_from_json(data : String, kept : base_codec::Json) -> Unit {
@@ -363,28 +365,30 @@ fn remote_meta_sync_routes_from_json(data : String, kept : base_codec::Json) -> 
 
 fn remote_meta_is_known_route(data : String, local : String) -> Bool {
   if data == "" || local == "" { return false }
-  let m = REMOTE_META_KNOWN_ROUTES.lock()
-  let ok = match m.get(data) {
-    Some(s) => s.contains(local)
-    None => false
-  }
-  REMOTE_META_KNOWN_ROUTES.unlock()
+  let ok = REMOTE_META_KNOWN_ROUTES.with_lock(fn(m) {
+    let ok = match m.get(data) {
+      Some(s) => s.contains(local)
+      None => false
+    }
+    ok
+  })
   ok
 }
 
 fn remote_meta_mark_redeliver(data : String) -> Unit {
   if data == "" { return }
-  let m = REMOTE_META_REDELIVER.lock()
-  m.set(data, true)
-  REMOTE_META_REDELIVER.unlock()
+  REMOTE_META_REDELIVER.with_lock(fn(m) {
+    m.set(data, true)
+  })
 }
 
 fn remote_meta_take_redeliver(data : String) -> Bool {
   if data == "" { return false }
-  let m = REMOTE_META_REDELIVER.lock()
-  let had = m.contains(data)
-  if had { let _ = m.remove(data) }
-  REMOTE_META_REDELIVER.unlock()
+  let had = REMOTE_META_REDELIVER.with_lock(fn(m) {
+    let had = m.contains(data)
+    if had { let _ = m.remove(data) }
+    had
+  })
   had
 }
 
@@ -398,15 +402,15 @@ fn remote_meta_bind_runtime(data : String, pool : WaitPool, plane : Option[host_
 
 fn remote_meta_unbind_runtime(data : String) -> Unit {
   if data == "" { return }
-  let m = REMOTE_META_RUNTIMES.lock()
-  let _ = m.remove(data)
-  REMOTE_META_RUNTIMES.unlock()
-  let r = REMOTE_META_REDELIVER.lock()
-  let _ = r.remove(data)
-  REMOTE_META_REDELIVER.unlock()
-  let k = REMOTE_META_KNOWN_ROUTES.lock()
-  let _ = k.remove(data)
-  REMOTE_META_KNOWN_ROUTES.unlock()
+  REMOTE_META_RUNTIMES.with_lock(fn(m) {
+    let _ = m.remove(data)
+  })
+  REMOTE_META_REDELIVER.with_lock(fn(r) {
+    let _ = r.remove(data)
+  })
+  REMOTE_META_KNOWN_ROUTES.with_lock(fn(k) {
+    let _ = k.remove(data)
+  })
 }
 
 fn remote_meta_runtime_of(data : String) -> Option[RemoteMetaRuntime] {
@@ -424,13 +428,13 @@ fn remote_meta_flight_key(connect : String, op : String, arg : String) -> String
 fn remote_meta_finish_inflight(data : String, connect : String, op : String, arg : String, expected_gen : Int64, mark_settled : Bool, box : Option[host_runtime::Mailbox[Request]]) -> Unit {
   let fk = remote_meta_flight_key(connect, op, arg)
   if mark_settled && remote_meta_generation_of(connect) == expected_gen {
-    let s = REMOTE_META_SETTLED.lock()
-    s.set(fk, true)
-    REMOTE_META_SETTLED.unlock()
+    REMOTE_META_SETTLED.with_lock(fn(s) {
+      s.set(fk, true)
+    })
   }
-  let m = REMOTE_META_INFLIGHT.lock()
-  let _ = m.remove(fk)
-  REMOTE_META_INFLIGHT.unlock()
+  REMOTE_META_INFLIGHT.with_lock(fn(m) {
+    let _ = m.remove(fk)
+  })
   match box {
     Some(b) => {
       remote_meta_mark_redeliver(data)
@@ -483,22 +487,23 @@ fn run_remote_meta_lookup_job(job : RemoteMetaLookupJob) -> Unit {
 fn remote_meta_cache_get(local : String, op : String, arg : String) -> Option[String] {
   // (what a platform said of a user's email is kept where every part that asks whose a session is reads it)
   if op == "userEmail" { return station_store::platform_email_get(local, arg) }
-  let m = REMOTE_META_CACHES.lock()
-  let hit = match m.get(local) {
-    Some(c) =>
-    match op {
-      "userName" => c.user_names.get(arg)
-      "userEmail" => c.user_emails.get(arg)
-      "userOf" => {
-        let key = station_common::ascii_lower(arg.trim())
-        if key == "" { None } else { c.user_by_email.get(key) }
+  let hit = REMOTE_META_CACHES.with_lock(fn(m) {
+    let hit = match m.get(local) {
+      Some(c) =>
+      match op {
+        "userName" => c.user_names.get(arg)
+        "userEmail" => c.user_emails.get(arg)
+        "userOf" => {
+          let key = station_common::ascii_lower(arg.trim())
+          if key == "" { None } else { c.user_by_email.get(key) }
+        }
+        "channelName" => c.channel_names.get(arg)
+        _ => None
       }
-      "channelName" => c.channel_names.get(arg)
-      _ => None
+      None => None
     }
-    None => None
-  }
-  REMOTE_META_CACHES.unlock()
+    hit
+  })
   hit
 }
 
@@ -601,17 +606,19 @@ fn remote_meta_prepare_user_names(
     let (connect, user) = pair
     if remote_meta_cache_get_user_name(connect, user).is_some() { continue }
     let fk = remote_meta_flight_key(connect, "userName", user)
-    let sm = REMOTE_META_SETTLED.lock()
-    let is_settled = sm.contains(fk)
-    REMOTE_META_SETTLED.unlock()
+    let is_settled = REMOTE_META_SETTLED.with_lock(fn(sm) {
+      let is_settled = sm.contains(fk)
+      is_settled
+    })
     if is_settled {
       settled_keys.push(fk)
       continue
     }
-    let im = REMOTE_META_INFLIGHT.lock()
-    let already = im.contains(fk)
-    if !already { im.set(fk, true) }
-    REMOTE_META_INFLIGHT.unlock()
+    let already = REMOTE_META_INFLIGHT.with_lock(fn(im) {
+      let already = im.contains(fk)
+      if !already { im.set(fk, true) }
+      already
+    })
     if already {
       deferred = true
       continue
@@ -635,9 +642,9 @@ fn remote_meta_prepare_user_names(
     }
   }
   if !deferred && settled_keys.length() > 0 {
-    let sm = REMOTE_META_SETTLED.lock()
-    for fk in settled_keys { let _ = sm.remove(fk) }
-    REMOTE_META_SETTLED.unlock()
+    REMOTE_META_SETTLED.with_lock(fn(sm) {
+      for fk in settled_keys { let _ = sm.remove(fk) }
+    })
   }
   deferred
 }
@@ -698,10 +705,11 @@ fn remote_meta_enqueue_lookup(
   }
   if rt.plane.is_none() { return false }
   let fk = remote_meta_flight_key(connect, op, arg)
-  let im = REMOTE_META_INFLIGHT.lock()
-  let already = im.contains(fk)
-  if !already { im.set(fk, true) }
-  REMOTE_META_INFLIGHT.unlock()
+  let already = REMOTE_META_INFLIGHT.with_lock(fn(im) {
+    let already = im.contains(fk)
+    if !already { im.set(fk, true) }
+    already
+  })
   if already { return false }
   let gen = remote_meta_generation_of(connect)
   let job = RemoteMetaLookupJob::{

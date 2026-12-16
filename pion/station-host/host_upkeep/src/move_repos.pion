@@ -48,9 +48,10 @@ pub fn repo_git(w : World, dir : String, args : Array[String], ms : Int = 60000)
   })
   let said = station_common::bytes_concat_all(err).to_string()
   match ran { Err(e) => return Err(if said.trim() != "" { said.trim() } else { e }); Ok(_) => () }
-  let m = code.lock()
-  let c = m.get("code").unwrap_or(-1)
-  code.unlock()
+  let c = code.with_lock(fn(m) {
+    let c = m.get("code").unwrap_or(-1)
+    c
+  })
   if c != 0 { return Err(if said.trim() != "" { said.trim() } else { "git exited " + c.to_string() }) }
   Ok(station_common::bytes_concat_all(out).to_string())
 }

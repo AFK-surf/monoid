@@ -227,11 +227,12 @@ fn TranscriptLengthsReader::new(sep~ : String = transcript_path_sep()) -> Transc
 
 fn TranscriptLengthsReader::request(self : TranscriptLengthsReader, lengths : TranscriptLengthsGatherer, session : String) -> Int64 {
   let ver = lengths.bump_version(session)
-  let p = self.pending.lock()
-  let notify = !p.wake_pending
-  if notify { p.wake_pending = true }
-  p.items.set(session, ver)
-  self.pending.unlock()
+  let notify = self.pending.with_lock(fn(p) {
+    let notify = !p.wake_pending
+    if notify { p.wake_pending = true }
+    p.items.set(session, ver)
+    notify
+  })
   if notify { let _ = self.wake.send(true) }
   ver
 }
@@ -278,35 +279,36 @@ fn TranscriptLengthsReader::routed_client(self : TranscriptLengthsReader, stop :
 }
 
 fn TranscriptLengthsReader::record_undelivered(self : TranscriptLengthsReader, session : String, ver : Int64, n : Int64) -> Unit {
-  let m = self.undelivered.lock()
-  match m.get(session) {
-    Some((prev_ver, _)) if prev_ver > ver => ()
-    _ => m.set(session, (ver, n))
-  }
-  self.undelivered.unlock()
+  self.undelivered.with_lock(fn(m) {
+    match m.get(session) {
+      Some((prev_ver, _)) if prev_ver > ver => ()
+      _ => m.set(session, (ver, n))
+    }
+  })
 }
 
 fn TranscriptLengthsReader::has_undelivered(self : TranscriptLengthsReader) -> Bool {
-  let m = self.undelivered.lock()
-  let has = m.length() > 0
-  self.undelivered.unlock()
+  let has = self.undelivered.with_lock(fn(m) {
+    let has = m.length() > 0
+    has
+  })
   has
 }
 
 fn TranscriptLengthsReader::flush_undelivered(self : TranscriptLengthsReader, box : host_runtime::Mailbox[Request]) -> Unit {
-  let m = self.undelivered.lock()
-  for session in m.keys() {
-    match m.get(session) {
-      Some((ver, n)) => {
-        if box.try_send(Request::TranscriptLengthRead(session, ver, n)) {
-          wake()
-          let _ = m.remove(session)
+  self.undelivered.with_lock(fn(m) {
+    for session in m.keys() {
+      match m.get(session) {
+        Some((ver, n)) => {
+          if box.try_send(Request::TranscriptLengthRead(session, ver, n)) {
+            wake()
+            let _ = m.remove(session)
+          }
         }
+        None => ()
       }
-      None => ()
     }
-  }
-  self.undelivered.unlock()
+  })
 }
 
 /// Handover drain: apply any latest completed reads still waiting for mailbox space directly into `lengths` before flushing SQLite.

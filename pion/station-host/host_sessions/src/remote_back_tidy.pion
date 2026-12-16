@@ -110,9 +110,10 @@ struct RemoteBackTidyJob {
 }
 
 fn RemoteBackTidyJob::is_stopped(self : RemoteBackTidyJob) -> Bool {
-  let g = self.stopped.lock()
-  let v = g.length() > 0 && g[0]
-  self.stopped.unlock()
+  let v = self.stopped.with_lock(fn(g) {
+    let v = g.length() > 0 && g[0]
+    v
+  })
   v
 }
 
@@ -139,9 +140,9 @@ fn RemoteBackTidyJob::refuse(self : RemoteBackTidyJob) -> Unit {
 }
 
 fn RemoteBackTidyJob::record_done(self : RemoteBackTidyJob, completed : Bool, finished_at : Int64) -> Unit {
-  let g = self.done.lock()
-  g[0] = Some((completed, finished_at))
-  self.done.unlock()
+  self.done.with_lock(fn(g) {
+    g[0] = Some((completed, finished_at))
+  })
 }
 
 struct BackTidyState {
@@ -163,23 +164,25 @@ fn BackTidyState::new(remote_root : String) -> BackTidyState {
 }
 
 fn BackTidyState::is_stopped(self : BackTidyState) -> Bool {
-  let g = self.stopped.lock()
-  let v = g.length() > 0 && g[0]
-  self.stopped.unlock()
+  let v = self.stopped.with_lock(fn(g) {
+    let v = g.length() > 0 && g[0]
+    v
+  })
   v
 }
 
 fn BackTidyState::stop(self : BackTidyState) -> Unit {
-  let g = self.stopped.lock()
-  if g.length() > 0 { g[0] = true }
-  self.stopped.unlock()
+  self.stopped.with_lock(fn(g) {
+    if g.length() > 0 { g[0] = true }
+  })
 }
 
 fn BackTidyState::drain_done(self : BackTidyState) -> Unit {
-  let g = self.done.lock()
-  let got = g[0]
-  g[0] = None
-  self.done.unlock()
+  let got = self.done.with_lock(fn(g) {
+    let got = g[0]
+    g[0] = None
+    got
+  })
   match got {
     Some((_, at_ms)) => {
       self.in_flight = false

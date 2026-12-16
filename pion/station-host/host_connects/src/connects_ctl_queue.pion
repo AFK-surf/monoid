@@ -73,8 +73,8 @@ pub fn ConnectsCtlQueue::recv(self : ConnectsCtlQueue) -> Option[ConnectsCtl] {
 
 // Nothing more taken (`send` false); a taker waiting is woken, and gets None once what was queued is taken.
 pub fn ConnectsCtlQueue::close(self : ConnectsCtlQueue) -> Unit {
-  let st = self.state.lock()
-  st.closed = true
-  self.state.unlock()
+  self.state.with_lock(fn(st) {
+    st.closed = true
+  })
   self.wake.close()
 }

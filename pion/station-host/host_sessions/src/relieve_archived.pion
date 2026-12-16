@@ -302,10 +302,10 @@ struct EmptyWorkspaceJob {
 }
 
 fn EmptyWorkspaceJob::finish(self : EmptyWorkspaceJob, scan : Option[ArchiveSweep], step : ArchiveStep) -> Unit {
-  let p = self.progress.lock()
-  p.scan = scan
-  p.step = Some(step)
-  self.progress.unlock()
+  self.progress.with_lock(fn(p) {
+    p.scan = scan
+    p.step = Some(step)
+  })
   self.finished.store(1)
   self.inflight.store(0)
   wake()

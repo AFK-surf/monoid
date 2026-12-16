@@ -175,22 +175,22 @@ pub fn VaultActor::end_session(self : VaultActor, session : String) -> Array[Str
   }
   self.handover.by_session.unlock()
   if mem_keys.length() > 0 {
-    let entries = self.held.lock()
-    for k in mem_keys {
-      match entries.get(k) {
-        Some(Granted(g, _, _)) if g.session == session => {
-          let _ = entries.remove(k)
-          forgotten.push(k)
+    self.held.with_lock(fn(entries) {
+      for k in mem_keys {
+        match entries.get(k) {
+          Some(Granted(g, _, _)) if g.session == session => {
+            let _ = entries.remove(k)
+            forgotten.push(k)
+          }
+          _ => ()
         }
-        _ => ()
       }
-    }
-    self.held.unlock()
-    let order = self.handover.held_order.lock()
-    for k in mem_keys {
-      let _ = order.remove(k)
-    }
-    self.handover.held_order.unlock()
+    })
+    self.handover.held_order.with_lock(fn(order) {
+      for k in mem_keys {
+        let _ = order.remove(k)
+      }
+    })
   }
   match sql_db::Db::attach(self.path) {
     Ok(db) => {

@@ -19,15 +19,16 @@ let FEISHU_TENANTS : Mutex[Map[String, String]] = Mutex::new(Map::new())
 
 fn feishu_tenant_heard(connect : String, tenant : String) -> Unit {
   if connect == "" || tenant == "" { return }
-  let g = FEISHU_TENANTS.lock()
-  g.set(connect, tenant)
-  FEISHU_TENANTS.unlock()
+  FEISHU_TENANTS.with_lock(fn(g) {
+    g.set(connect, tenant)
+  })
 }
 
 fn feishu_tenant_of(connect : String) -> String {
-  let g = FEISHU_TENANTS.lock()
-  let t = g.get(connect).unwrap_or("")
-  FEISHU_TENANTS.unlock()
+  let t = FEISHU_TENANTS.with_lock(fn(g) {
+    let t = g.get(connect).unwrap_or("")
+    t
+  })
   t
 }
 
@@ -92,9 +93,10 @@ struct FeishuBot {
 }
 
 fn FeishuBot::open_id_now(bot : Mutex[FeishuBot]) -> String {
-  let b = bot.lock()
-  let oid = b.open_id
-  bot.unlock()
+  let oid = bot.with_lock(fn(b) {
+    let oid = b.open_id
+    oid
+  })
   oid
 }
 
@@ -262,20 +264,20 @@ fn feishu_catch_up(w : World, link : FeishuLink, cfg : LiveConnectConfig, bot_op
       if !(base_codec::json_get(d, "has_more") is Some(Bool(true))) { completes[i] = true; forget(); break }
       token = j_str(d, "page_token")
       if token == "" { forget(); break }
-      let m = reads.lock()
-      m.set(chat, FeishuCatchUpAt::{ since: first.since, through: throughs[i], token })
-      reads.unlock()
+      reads.with_lock(fn(m) {
+        m.set(chat, FeishuCatchUpAt::{ since: first.since, through: throughs[i], token })
+      })
     }
   }
   // (failed or unstarted chats keep their positions for the next run, and where they read through)
   for i in 0..<runs.length() {
     let (chat, _, run) = runs[i]
-    let m = reads.lock()
-    match m.get(chat) {
-      Some(at) => m.set(chat, FeishuCatchUpAt::{ ..at, through: throughs[i] })
-      None => ()
-    }
-    reads.unlock()
+    reads.with_lock(fn(m) {
+      match m.get(chat) {
+        Some(at) => m.set(chat, FeishuCatchUpAt::{ ..at, through: throughs[i] })
+        None => ()
+      }
+    })
     link.seen.caught_up(run, throughs[i], completes[i])
   }
 }
@@ -309,10 +311,10 @@ fn feishu_take_frame(
   if bot_open_id == "" && j_str(msg, "chat_type") != "p2p" && clock_monotonic_us() >= next_us {
     let oid = feishu_fetch_bot_open_id(w, link.stop, link.base, link.tenant_token)
     if host_runtime::cancelled(link.stop) { return None }
-    let g = bot.lock()
-    g.open_id = oid
-    if oid == "" { g.next_us = clock_monotonic_us() + 5000000L }
-    bot.unlock()
+    bot.with_lock(fn(g) {
+      g.open_id = oid
+      if oid == "" { g.next_us = clock_monotonic_us() + 5000000L }
+    })
     bot_open_id = oid
   }
   match station_connects::feishu_parse_message_for_app(ev, bot_open_id, cfg.feishu_app_id) {
@@ -354,10 +356,10 @@ pub fn run_feishu_worker(
     // 1b. Resolve bot open_id if not already cached or persisted in config.json.
     if FeishuBot::open_id_now(bot) == "" {
       let oid = feishu_fetch_bot_open_id(w, stop, base, tenant_token)
-      let g = bot.lock()
-      g.open_id = oid
-      g.next_us = 0L
-      bot.unlock()
+      bot.with_lock(fn(g) {
+        g.open_id = oid
+        g.next_us = 0L
+      })
       if host_runtime::cancelled(stop) { break }
     }
     // 2. Request WS endpoint

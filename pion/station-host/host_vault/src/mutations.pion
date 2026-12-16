@@ -171,9 +171,9 @@ fn unsaved_put(store : Option[Mutex[Map[String, String]]], ws : String, req_id :
   match store {
     Some(mu) => {
       let encoded = if owner != "" { jscase::lower(owner.trim()) + "\n" + fields_json } else { fields_json }
-      let m = mu.lock()
-      m.set(unsaved_key(ws, req_id), encoded)
-      mu.unlock()
+      mu.with_lock(fn(m) {
+        m.set(unsaved_key(ws, req_id), encoded)
+      })
     }
     None => ()
   }
@@ -182,12 +182,13 @@ fn unsaved_put(store : Option[Mutex[Map[String, String]]], ws : String, req_id :
 fn unsaved_get(store : Option[Mutex[Map[String, String]]], ws : String, req_id : String) -> Option[String] {
   match store {
     Some(mu) => {
-      let m = mu.lock()
-      let v = match m.get(unsaved_key(ws, req_id)) {
-        Some(raw) => Some(unsaved_unpack(raw).1)
-        None => None
-      }
-      mu.unlock()
+      let v = mu.with_lock(fn(m) {
+        let v = match m.get(unsaved_key(ws, req_id)) {
+          Some(raw) => Some(unsaved_unpack(raw).1)
+          None => None
+        }
+        v
+      })
       v
     }
     None => None

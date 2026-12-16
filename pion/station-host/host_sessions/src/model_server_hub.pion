@@ -288,15 +288,16 @@ struct ModelServersHandle {
 let ACTIVE_MODEL_SERVERS : Mutex[Array[Option[ModelServersHandle]]] = Mutex::new([None])
 
 fn register_active_model_servers(h : Option[ModelServersHandle]) -> Unit {
-  let g = ACTIVE_MODEL_SERVERS.lock()
-  g[0] = h
-  ACTIVE_MODEL_SERVERS.unlock()
+  ACTIVE_MODEL_SERVERS.with_lock(fn(g) {
+    g[0] = h
+  })
 }
 
 fn active_model_servers() -> Option[ModelServersHandle] {
-  let g = ACTIVE_MODEL_SERVERS.lock()
-  let h = g[0]
-  ACTIVE_MODEL_SERVERS.unlock()
+  let h = ACTIVE_MODEL_SERVERS.with_lock(fn(g) {
+    let h = g[0]
+    h
+  })
   h
 }
 
@@ -453,9 +454,10 @@ fn start_model_servers_actor(
       now_ms: fn() -> Int64 { clock_monotonic_us() / 1000L },
       recipes: recipes,
       users: fn(id : String) -> Int {
-        let b = snap.lock()
-        let n = b.user_counts.get(id).unwrap_or(0)
-        snap.unlock()
+        let n = snap.with_lock(fn(b) {
+          let n = b.user_counts.get(id).unwrap_or(0)
+          n
+        })
         n
       },
       query_users: Some(fn(id : String, req_id : Int64) -> Unit {
@@ -694,16 +696,18 @@ fn abort_model_server_box(gate : ModelServerTakeUpGate, box : host_runtime::Mail
 }
 
 fn ModelServersHandle::running(self : ModelServersHandle, id : String) -> Option[String] {
-  let b = self.snap.lock()
-  let res = match b.by_id.get(id) { Some(sn) => sn.running; None => None }
-  self.snap.unlock()
+  let res = self.snap.with_lock(fn(b) {
+    let res = match b.by_id.get(id) { Some(sn) => sn.running; None => None }
+    res
+  })
   res
 }
 
 fn ModelServersHandle::address(self : ModelServersHandle, id : String) -> Option[String] {
-  let b = self.snap.lock()
-  let res = match b.by_id.get(id) { Some(sn) => sn.address; None => None }
-  self.snap.unlock()
+  let res = self.snap.with_lock(fn(b) {
+    let res = match b.by_id.get(id) { Some(sn) => sn.address; None => None }
+    res
+  })
   res
 }
 
@@ -727,10 +731,10 @@ fn ModelServersHandle::settled(self : ModelServersHandle) -> Unit {
 
 fn ModelServersHandle::sync_users(self : ModelServersHandle, counts : Array[(String, Int)]) -> Unit {
   {
-    let b = self.snap.lock()
-    b.user_counts.clear()
-    for kv in counts { b.user_counts.set(kv.0, kv.1) }
-    self.snap.unlock()
+    self.snap.with_lock(fn(b) {
+      b.user_counts.clear()
+      for kv in counts { b.user_counts.set(kv.0, kv.1) }
+    })
   }
   let _ = self.box.send(ModelServerCmd::UsersChanged)
 }

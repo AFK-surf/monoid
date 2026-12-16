@@ -342,13 +342,13 @@ fn ProcessWatchHandle::take(self : ProcessWatchHandle, stop : Bool) -> Array[hos
 }
 
 pub fn ProcessWatchHandle::stop(self : ProcessWatchHandle) -> Unit {
-  let _ = self.queue.lock()
-  self.stopped.store(1)
-  self.queue.unlock()
-  let f = self.followers.lock()
-  for k in f.keys() { match f.get(k) { Some(ch) => ch.close(); None => () } }
-  f.clear()
-  self.followers.unlock()
+  self.queue.with_lock(fn(_) {
+    self.stopped.store(1)
+  })
+  self.followers.with_lock(fn(f) {
+    for k in f.keys() { match f.get(k) { Some(ch) => ch.close(); None => () } }
+    f.clear()
+  })
   self.oom_notice_slots.close()
   self.oom_notices.close()
   self.stop_job_slots.close()
@@ -374,17 +374,19 @@ pub fn ProcessWatchHandle::follow(self : ProcessWatchHandle, id : Int64) -> Opti
 
 // Release an SSE subscription when the member stream closes.
 pub fn ProcessWatchHandle::unfollow(self : ProcessWatchHandle, id : Int64) -> Unit {
-  let f = self.followers.lock()
-  let ch = f.get(id)
-  let _ = f.remove(id)
-  self.followers.unlock()
+  let ch = self.followers.with_lock(fn(f) {
+    let ch = f.get(id)
+    let _ = f.remove(id)
+    ch
+  })
   match ch { Some(c) => c.close(); None => () }
 }
 
 fn ProcessWatchHandle::has_followers(self : ProcessWatchHandle) -> Bool {
-  let f = self.followers.lock()
-  let n = f.length()
-  self.followers.unlock()
+  let n = self.followers.with_lock(fn(f) {
+    let n = f.length()
+    n
+  })
   n > 0
 }
 

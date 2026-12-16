@@ -89,15 +89,16 @@ fn SlackUpgradeTracker::new() -> SlackUpgradeTracker {
 
 fn SlackUpgradeTracker::set_bot_uid(self : SlackUpgradeTracker, connect_id : String, bot_uid : String) -> Unit {
   if connect_id == "" || bot_uid == "" { return }
-  let m = self.bot_uids.lock()
-  m.set(connect_id, bot_uid)
-  self.bot_uids.unlock()
+  self.bot_uids.with_lock(fn(m) {
+    m.set(connect_id, bot_uid)
+  })
 }
 
 fn SlackUpgradeTracker::bot_uid_of(self : SlackUpgradeTracker, connect_id : String) -> String {
-  let m = self.bot_uids.lock()
-  let out = m.get(connect_id).unwrap_or("")
-  self.bot_uids.unlock()
+  let out = self.bot_uids.with_lock(fn(m) {
+    let out = m.get(connect_id).unwrap_or("")
+    out
+  })
   out
 }
 

@@ -284,18 +284,18 @@ fn LoginCallbackJob::run(self : LoginCallbackJob, w : World) -> Unit {
   let addrs = match login_listener_addresses(w,self.stop,self.root_pid,self.port) {
     Ok(a) => a
     Err((st,msg)) => {
-      let g = self.relayed_gate.lock()
-      let _ = g.remove(self.login_id)
-      self.relayed_gate.unlock()
+      self.relayed_gate.with_lock(fn(g) {
+        let _ = g.remove(self.login_id)
+      })
       self.ask.answer(st,"application/json",login_refused(st,msg).body)
       return
     }
   }
   let order = login_callback_order(addrs)
   if order.length() == 0 {
-    let g = self.relayed_gate.lock()
-    let _ = g.remove(self.login_id)
-    self.relayed_gate.unlock()
+    self.relayed_gate.with_lock(fn(g) {
+      let _ = g.remove(self.login_id)
+    })
     self.ask.answer(409,"application/json","{\"error\":\"the login command does not listen on a loopback address\"}")
     return
   }
@@ -385,18 +385,19 @@ fn Remoting::login_route(self : Remoting, pool : WaitPool, stop : host_runtime::
       }
       _ => ()
     }
-    let g = self.logins.relayed_gate.lock()
-    let already = g.contains(id)
-    if !already { g.set(id,true) }
-    self.logins.relayed_gate.unlock()
+    let already = self.logins.relayed_gate.with_lock(fn(g) {
+      let already = g.contains(id)
+      if !already { g.set(id,true) }
+      already
+    })
     if already { return no(409,"this login's callback was relayed already") }
     let root_pid = match self.logins.procs.get(id) { Some(p) => p.child.pid(); None => 0 }
     let decoded_body = match cb_body_b64 { Some(b64) if b64 != "" => match base_codec::base64_decode(b64) { Some(b) => b.to_string(); None => "" }; _ => "" }
     let job = LoginCallbackJob::{stop:stop,box:box,login_id:id,by:by,root_pid:root_pid,relayed_gate:self.logins.relayed_gate,port:back.port,method:if back.post { "POST" } else { "GET" },path:cb_path,headers:ImmArray::from_array(filtered),body:decoded_body,ask:ask}
     if !pool.submit(Job::LoginCallback(job)) {
-      let g2 = self.logins.relayed_gate.lock()
-      let _ = g2.remove(id)
-      self.logins.relayed_gate.unlock()
+      self.logins.relayed_gate.with_lock(fn(g2) {
+        let _ = g2.remove(id)
+      })
       return no(503,"the station is busy; try again shortly")
     }
     return Some(None)

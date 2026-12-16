@@ -432,9 +432,9 @@ fn start_resources_sse(w : World, s : Scope, stop : host_runtime::CancelToken, d
     _ => {
       let tok = ask.token()
       let gone_ch : Channel[Bool] = Channel::new(1)
-      let m = sse_cancels.lock()
-      m.set(tok, gone_ch)
-      sse_cancels.unlock()
+      sse_cancels.with_lock(fn(m) {
+        m.set(tok, gone_ch)
+      })
       spawn(s, fn() -> Unit {
         let hdrs : Array[(String, String)] = [
           ("content-type", "text/event-stream; charset=utf-8"),
@@ -461,9 +461,9 @@ fn start_resources_sse(w : World, s : Scope, stop : host_runtime::CancelToken, d
         } else {
           ask.answer(rep.status, "application/json", rep.body)
         }
-        let m2 = sse_cancels.lock()
-        let _ = m2.remove(tok)
-        sse_cancels.unlock()
+        sse_cancels.with_lock(fn(m2) {
+          let _ = m2.remove(tok)
+        })
       })
     }
   }

@@ -140,9 +140,9 @@ fn ConnectsHandle::simulator_type(self : ConnectsHandle, w : World, stop : host_
   if let Some(typed) = cached { return typed }
   let typed = sim_device_type(w,stop,sim_case_types(w,stop),id)
   if typed.name != "" && !host_runtime::cancelled(stop) {
-    let types = self.simulator_types.lock()
-    if types.length() < 128 { types.set(id,typed) }
-    self.simulator_types.unlock()
+    self.simulator_types.with_lock(fn(types) {
+      if types.length() < 128 { types.set(id,typed) }
+    })
   }
   typed
 }

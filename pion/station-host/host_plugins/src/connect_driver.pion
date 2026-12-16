@@ -82,12 +82,13 @@ pub fn ConnectInbox::new() -> ConnectInbox {
 }
 
 fn ConnectInbox::put(self : ConnectInbox, it : InboxItem) -> Bool {
-  let q = self.items.lock()
-  let ok = self.closed.load() == 0 && q.length() < INBOX_MOST
-  if ok {
-    q.push(it)
-  }
-  self.items.unlock()
+  let ok = self.items.with_lock(fn(q) {
+    let ok = self.closed.load() == 0 && q.length() < INBOX_MOST
+    if ok {
+      q.push(it)
+    }
+    ok
+  })
   if ok {
     self.wake.notify()
   }
@@ -100,11 +101,11 @@ pub fn ConnectInbox::frame(self : ConnectInbox, conn : Int64, text : String) -> 
 
 pub fn ConnectInbox::dropped(self : ConnectInbox, conn : Int64, why : String) -> Unit {
   // (an end is never lost to a full inbox: the socket would stay held)
-  let q = self.items.lock()
-  if self.closed.load() == 0 {
-    q.push(InboxItem::Dropped(conn, why))
-  }
-  self.items.unlock()
+  self.items.with_lock(fn(q) {
+    if self.closed.load() == 0 {
+      q.push(InboxItem::Dropped(conn, why))
+    }
+  })
   self.wake.notify()
 }
 

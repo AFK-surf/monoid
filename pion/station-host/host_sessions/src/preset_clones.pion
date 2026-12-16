@@ -336,15 +336,16 @@ fn PresetClones::start(self : PresetClones, w : World, s : Scope, data : String,
 }
 
 fn is_clone_dropped_by_id(by_ws : Mutex[Map[String,Array[HeldClone]]], ws : String, id : String) -> Bool {
-  let g = by_ws.lock()
-  let mut dropped = true
-  match g.get(ws) {
-    Some(xs) => {
-      for c in xs { if c.id == id { dropped = c.dropped; break } }
+  let dropped = by_ws.with_lock(fn(g) {
+    let mut dropped = true
+    match g.get(ws) {
+      Some(xs) => {
+        for c in xs { if c.id == id { dropped = c.dropped; break } }
+      }
+      None => ()
     }
-    None => ()
-  }
-  by_ws.unlock()
+    dropped
+  })
   dropped
 }
 

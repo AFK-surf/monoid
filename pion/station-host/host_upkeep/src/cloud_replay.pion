@@ -25,14 +25,14 @@ pub fn bind_cloud_replay(db : sql_db::Db, send : (station_store::CloudReplay) ->
   handlers.set(path, ReplayHandler::{send:send,turns:Map::new()})
   REPLAY_HANDLERS.unlock()
   Ok(fn() -> Unit {
-    let current = REPLAY_HANDLERS.lock()
-    let _ = current.remove(path)
-    let pending = ACTIVE_REPLAYS.lock()
-    for id in pending.keys() {
-      if let Some(r) = pending.get(id) { if r.database == path { let _ = pending.remove(id) } }
-    }
-    ACTIVE_REPLAYS.unlock()
-    REPLAY_HANDLERS.unlock()
+    REPLAY_HANDLERS.with_lock(fn(current) {
+      let _ = current.remove(path)
+      ACTIVE_REPLAYS.with_lock(fn(pending) {
+        for id in pending.keys() {
+          if let Some(r) = pending.get(id) { if r.database == path { let _ = pending.remove(id) } }
+        }
+      })
+    })
   })
 }
 
@@ -43,13 +43,14 @@ fn replay_id(r : station_store::CloudReplay) -> String {
 
 // Rotate past failed conversations. Drop the cursor when all groups fit in one batch.
 fn replay_start(database : String, domain : String, count : Int) -> Int {
-  let handlers = REPLAY_HANDLERS.lock()
-  let mut start = 0
-  if let Some(h) = handlers.get(database) {
-    start = h.turns.get(domain).unwrap_or(0) % count
-    if count > 8 { h.turns.set(domain,(start + 1) % count) } else { let _ = h.turns.remove(domain) }
-  }
-  REPLAY_HANDLERS.unlock()
+  let start = REPLAY_HANDLERS.with_lock(fn(handlers) {
+    let mut start = 0
+    if let Some(h) = handlers.get(database) {
+      start = h.turns.get(domain).unwrap_or(0) % count
+      if count > 8 { h.turns.set(domain,(start + 1) % count) } else { let _ = h.turns.remove(domain) }
+    }
+    start
+  })
   start
 }
 
@@ -59,39 +60,41 @@ fn submit_cloud_replay(r : station_store::CloudReplay) -> Result[Unit, String] {
     Some(f) => f.send
     None => { REPLAY_HANDLERS.unlock(); return Err("Session cleanup is unavailable.") }
   }
-  let active = ACTIVE_REPLAYS.lock()
-  let id = replay_id(r)
-  let mut ok = true
-  let mut held = active.contains(id)
-  for other in active.keys() {
-    let item = active[other]
-    if item.database == r.database && item.ws == r.ws && item.group == r.group { held = true }
-  }
-  if !held && active.length() < 8 {
-    active.set(id, r)
-    ok = send(r)
-    if !ok { let _ = active.remove(id) }
-  }
-  ACTIVE_REPLAYS.unlock()
+  let ok = ACTIVE_REPLAYS.with_lock(fn(active) {
+    let id = replay_id(r)
+    let mut ok = true
+    let mut held = active.contains(id)
+    for other in active.keys() {
+      let item = active[other]
+      if item.database == r.database && item.ws == r.ws && item.group == r.group { held = true }
+    }
+    if !held && active.length() < 8 {
+      active.set(id, r)
+      ok = send(r)
+      if !ok { let _ = active.remove(id) }
+    }
+    ok
+  })
   REPLAY_HANDLERS.unlock()
   if ok { Ok(()) } else { Err("Session cleanup is busy. Retry backup replay.") }
 }
 
 pub fn finish_cloud_replay(r : station_store::CloudReplay) -> Unit {
-  let active = ACTIVE_REPLAYS.lock()
-  let _ = active.remove(replay_id(r))
-  ACTIVE_REPLAYS.unlock()
+  ACTIVE_REPLAYS.with_lock(fn(active) {
+    let _ = active.remove(replay_id(r))
+  })
 }
 
 fn cloud_replay_busy(database : String, ws : String, binding : String, origin : String) -> Bool {
-  let active = ACTIVE_REPLAYS.lock()
-  let mut found = false
-  for id in active.keys() {
-    if let Some(r) = active.get(id) {
-      if r.database == database && r.ws == ws && r.target_scope == binding && r.origin == origin { found = true }
+  let found = ACTIVE_REPLAYS.with_lock(fn(active) {
+    let mut found = false
+    for id in active.keys() {
+      if let Some(r) = active.get(id) {
+        if r.database == database && r.ws == ws && r.target_scope == binding && r.origin == origin { found = true }
+      }
     }
-  }
-  ACTIVE_REPLAYS.unlock()
+    found
+  })
   found
 }
 

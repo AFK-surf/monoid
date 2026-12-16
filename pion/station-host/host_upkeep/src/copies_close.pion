@@ -12,19 +12,21 @@ pub fn CopiesHandle::deletions_open(self : CopiesHandle) -> Bool {
 }
 
 pub fn CopiesHandle::begin_deletion(self : CopiesHandle) -> Bool {
-  let gate = self.deleting.lock()
-  let open = self.deletions_open()
-  if open { gate[0] += 1 }
-  self.deleting.unlock()
+  let open = self.deleting.with_lock(fn(gate) {
+    let open = self.deletions_open()
+    if open { gate[0] += 1 }
+    open
+  })
   open
 }
 
 // Call after the transaction fails or after the removal notice enters said.
 pub fn CopiesHandle::end_deletion(self : CopiesHandle) -> Unit {
-  let gate = self.deleting.lock()
-  gate[0] -= 1
-  let ready = gate[0] == 0 && self.stop.load() == COPIES_DRAINING
-  self.deleting.unlock()
+  let ready = self.deleting.with_lock(fn(gate) {
+    gate[0] -= 1
+    let ready = gate[0] == 0 && self.stop.load() == COPIES_DRAINING
+    ready
+  })
   if ready { self.ring() }
 }
 
@@ -44,9 +46,10 @@ pub fn CopiesHandle::begin_deletion_drain(self : CopiesHandle, until_us : Int64 
 }
 
 fn CopiesHandle::deletion_drain_ready(self : CopiesHandle) -> Option[Channel[Result[Unit, String]]] {
-  let gate = self.deleting.lock()
-  let reply = if gate[0] == 0 && self.stop.load() == COPIES_DRAINING { Some(self.deletion_drained) } else { None }
-  self.deleting.unlock()
+  let reply = self.deleting.with_lock(fn(gate) {
+    let reply = if gate[0] == 0 && self.stop.load() == COPIES_DRAINING { Some(self.deletion_drained) } else { None }
+    reply
+  })
   reply
 }
 

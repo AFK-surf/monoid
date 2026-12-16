@@ -593,9 +593,9 @@ let PROFILE_CHECK_LATEST : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
 /// Reserves a monotonic check ticket for profile `id` before starting an off-thread check.
 pub fn begin_profile_check_ticket(id : String) -> Int64 {
   let seq = PROFILE_CHECK_SEQ.fetch_add(1).to_int64() + 1L
-  let m = PROFILE_CHECK_LATEST.lock()
-  m.set(id, seq)
-  PROFILE_CHECK_LATEST.unlock()
+  PROFILE_CHECK_LATEST.with_lock(fn(m) {
+    m.set(id, seq)
+  })
   seq
 }
 
@@ -603,9 +603,10 @@ fn is_profile_check_current(id : String, ticket : Int64) -> Bool {
   if ticket <= 0L {
     return true
   }
-  let m = PROFILE_CHECK_LATEST.lock()
-  let cur = m.get(id).unwrap_or(0L)
-  PROFILE_CHECK_LATEST.unlock()
+  let cur = PROFILE_CHECK_LATEST.with_lock(fn(m) {
+    let cur = m.get(id).unwrap_or(0L)
+    cur
+  })
   ticket >= cur
 }
 

@@ -172,9 +172,9 @@ fn slot_sig(other_active : Int, cap : Option[Int]) -> String {
 /// Counts local active sessions on this station for `account_key` (`local_active` holds `profile_id -> count`).
 fn Sharing::local_active_for(self : Sharing, account_key : String) -> Int {
   let snap : Map[String, Int] = Map::new()
-  let m = self.local_active.lock()
-  for k in m.keys() { snap.set(k, m[k]) }
-  self.local_active.unlock()
+  self.local_active.with_lock(fn(m) {
+    for k in m.keys() { snap.set(k, m[k]) }
+  })
   let mut total = 0
   for p in config_profiles_disk(self.data) {
     let pid = jstr(p, "id")
@@ -197,13 +197,14 @@ let SLOTS_CHANGED : String = "\u{0}changed"
 // An entry of the slots view set (none: removed). Where that changed it, the view says so and the sessions actor is
 // woken: what it tells the workspace of its accounts' sessions counts the ones other stations run on them.
 fn Sharing::view_set(self : Sharing, key : String, value : Option[String]) -> Unit {
-  let view = self.slots_view.lock()
-  let changed = view.get(key) != value
-  if changed {
-    match value { Some(v) => view.set(key, v); None => { let _ = view.remove(key) } }
-    view.set(SLOTS_CHANGED, "1")
-  }
-  self.slots_view.unlock()
+  let changed = self.slots_view.with_lock(fn(view) {
+    let changed = view.get(key) != value
+    if changed {
+      match value { Some(v) => view.set(key, v); None => { let _ = view.remove(key) } }
+      view.set(SLOTS_CHANGED, "1")
+    }
+    changed
+  })
   if changed { self.wake_sessions() }
 }
 
@@ -216,10 +217,11 @@ fn Sharing::sync_borrowed_view(self : Sharing, share_id : String) -> Unit {
 /// Whether any entry of the slots view changed since this was last asked (the sessions on a shared account elsewhere,
 /// its host's cap, whether a host can be reached).
 pub fn ShareHandle::take_slots_changed(self : ShareHandle) -> Bool {
-  let view = self.slots_view.lock()
-  let changed = view.get(SLOTS_CHANGED).is_some()
-  if changed { let _ = view.remove(SLOTS_CHANGED) }
-  self.slots_view.unlock()
+  let changed = self.slots_view.with_lock(fn(view) {
+    let changed = view.get(SLOTS_CHANGED).is_some()
+    if changed { let _ = view.remove(SLOTS_CHANGED) }
+    changed
+  })
   changed
 }
 
@@ -227,9 +229,9 @@ pub fn ShareHandle::take_slots_changed(self : ShareHandle) -> Bool {
 /// (`remote_active_in`, `remote_cap_in`), which then reads the file no more.
 pub fn ShareHandle::slots_snapshot(self : ShareHandle) -> Map[String, String] {
   let out : Map[String, String] = Map::new()
-  let view = self.slots_view.lock()
-  for k in view.keys() { out.set(k, view[k]) }
-  self.slots_view.unlock()
+  self.slots_view.with_lock(fn(view) {
+    for k in view.keys() { out.set(k, view[k]) }
+  })
   out
 }
 
@@ -252,9 +254,10 @@ fn slot_cap_of(raw : String) -> Option[Int] {
 // One share's entry of the view, read under its lock ("": none, or no share).
 fn ShareHandle::slot_of(self : ShareHandle, sid : String) -> String {
   if sid == "" { return "" }
-  let view = self.slots_view.lock()
-  let raw = view.get(sid).unwrap_or("")
-  self.slots_view.unlock()
+  let raw = self.slots_view.with_lock(fn(view) {
+    let raw = view.get(sid).unwrap_or("")
+    raw
+  })
   raw
 }
 
@@ -296,18 +299,19 @@ pub fn ShareHandle::take_slot_freed(self : ShareHandle) -> Bool {
 
 /// Updates local active session counts per profile id and wakes the share actor to broadcast slot deltas.
 pub fn ShareHandle::set_local_active(self : ShareHandle, counts : Map[String, Int]) -> Unit {
-  let m = self.local_active.lock()
-  let mut changed = m.length() != counts.length()
-  if !changed {
-    for k in counts.keys() {
-      if m.get(k) != Some(counts[k]) { changed = true; break }
+  let changed = self.local_active.with_lock(fn(m) {
+    let mut changed = m.length() != counts.length()
+    if !changed {
+      for k in counts.keys() {
+        if m.get(k) != Some(counts[k]) { changed = true; break }
+      }
     }
-  }
-  if changed {
-    m.clear()
-    for k in counts.keys() { m.set(k, counts[k]) }
-  }
-  self.local_active.unlock()
+    if changed {
+      m.clear()
+      for k in counts.keys() { m.set(k, counts[k]) }
+    }
+    changed
+  })
   if changed { let _ = self.input.send(ShareMsg::LocalActiveChanged) }
 }
 

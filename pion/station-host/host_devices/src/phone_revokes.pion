@@ -74,13 +74,14 @@ pub fn DeviceEventsQueue::push(self : DeviceEventsQueue, ev : DeviceEvent) -> Un
 // into the session's station notices (`InboxNotices`), woken as for an event. None dropped: the actor takes them all.
 pub fn DeviceEventsQueue::push_notice(self : DeviceEventsQueue, session : String, text : String) -> Unit {
   if self.closed.load() != 0 || session == "" || text == "" { return }
-  let _held = self.items.lock()
-  let ns = self.notices.lock()
-  ns.push((session, text))
-  self.notices.unlock()
-  let need_wake = self.wake_pending.load() == 0
-  if need_wake { self.wake_pending.store(1) }
-  self.items.unlock()
+  let need_wake = self.items.with_lock(fn(_held) {
+    self.notices.with_lock(fn(ns) {
+      ns.push((session, text))
+    })
+    let need_wake = self.wake_pending.load() == 0
+    if need_wake { self.wake_pending.store(1) }
+    need_wake
+  })
   if need_wake { let _ = self.wake.send(true) }
 }
 
@@ -104,14 +105,14 @@ pub fn DeviceEventsQueue::wait(self : DeviceEventsQueue, retry_ms : Int64 = -1L)
 
 pub fn DeviceEventsQueue::drain(self : DeviceEventsQueue) -> Array[DeviceEvent] {
   let out : Array[DeviceEvent] = []
-  let arr = self.items.lock()
-  for x in arr { out.push(x) }
-  arr.clear()
-  if self.wake_pending.load() != 0 {
-    let _ = self.wake.try_recv()
-    self.wake_pending.store(0)
-  }
-  self.items.unlock()
+  self.items.with_lock(fn(arr) {
+    for x in arr { out.push(x) }
+    arr.clear()
+    if self.wake_pending.load() != 0 {
+      let _ = self.wake.try_recv()
+      self.wake_pending.store(0)
+    }
+  })
   out
 }
 
@@ -453,25 +454,25 @@ pub fn DevicesStore::list_owner_grants_and_revokes_json(
 }
 
 fn prune_cancelled_tunnel_tokens(tlist_mu : Mutex[Array[(String, String, host_runtime::CancelToken)]]) -> Unit {
-  let tlist = tlist_mu.lock()
-  let mut has_dead = false
-  for item in tlist {
-    if host_runtime::cancelled(item.2) {
-      has_dead = true
-      break
-    }
-  }
-  if has_dead {
-    let kept : Array[(String, String, host_runtime::CancelToken)] = []
+  tlist_mu.with_lock(fn(tlist) {
+    let mut has_dead = false
     for item in tlist {
-      if !host_runtime::cancelled(item.2) {
-        kept.push(item)
+      if host_runtime::cancelled(item.2) {
+        has_dead = true
+        break
       }
     }
-    tlist.clear()
-    for item in kept { tlist.push(item) }
-  }
-  tlist_mu.unlock()
+    if has_dead {
+      let kept : Array[(String, String, host_runtime::CancelToken)] = []
+      for item in tlist {
+        if !host_runtime::cancelled(item.2) {
+          kept.push(item)
+        }
+      }
+      tlist.clear()
+      for item in kept { tlist.push(item) }
+    }
+  })
 }
 
 fn cut_phone_grant_tunnels(
@@ -495,19 +496,19 @@ fn cut_phone_grant_tunnels(
     match phones.get(pk) {
       Some(ph) => {
         if ascii_lower(ph.owner_email) == email_lc && (workspace == "" || ph.workspace == workspace) {
-          let tlist = ph.tunnel_tokens.lock()
-          let kept : Array[(String, String, host_runtime::CancelToken)] = []
-          for item in tlist {
-            let (gid, _sess, tok) = item
-            if gid == id {
-              host_runtime::cancel(tok)
-            } else if !host_runtime::cancelled(tok) {
-              kept.push(item)
+          ph.tunnel_tokens.with_lock(fn(tlist) {
+            let kept : Array[(String, String, host_runtime::CancelToken)] = []
+            for item in tlist {
+              let (gid, _sess, tok) = item
+              if gid == id {
+                host_runtime::cancel(tok)
+              } else if !host_runtime::cancelled(tok) {
+                kept.push(item)
+              }
             }
-          }
-          tlist.clear()
-          for item in kept { tlist.push(item) }
-          ph.tunnel_tokens.unlock()
+            tlist.clear()
+            for item in kept { tlist.push(item) }
+          })
         }
       }
       None => ()

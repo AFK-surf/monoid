@@ -311,18 +311,19 @@ fn keep_leaf(lh : String, leaf : KeptLeaf) -> Unit {
 }
 
 fn kept_leaf_reads() -> Int {
-  let c = KEPT_LEAVES.lock()
-  let n = c.reads
-  KEPT_LEAVES.unlock()
+  let n = KEPT_LEAVES.with_lock(fn(c) {
+    let n = c.reads
+    n
+  })
   n
 }
 
 // What is read of manifests here let go (places.ts `forget`).
 pub fn kept_leaves_forget() -> Unit {
-  let c = KEPT_LEAVES.lock()
-  c.leaves.clear()
-  c.chunks = 0
-  KEPT_LEAVES.unlock()
+  KEPT_LEAVES.with_lock(fn(c) {
+    c.leaves.clear()
+    c.chunks = 0
+  })
 }
 
 // What `lstat` says of a regular file kept under `root`; None where it is not one.

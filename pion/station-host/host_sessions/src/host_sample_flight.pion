@@ -422,9 +422,10 @@ let HOST_INFO_KEPT_MS : Int64 = 10000L
 fn member_host_json(w : World, stop : host_runtime::CancelToken, data : String, plane : Option[host_mesh::PlaneInbox] = None, bg : Option[Scope] = None) -> base_codec::Json {
   let now = clock_now_ms(w)
   if env_get(w, "STILLFAIL_TEST_HOST") == Some("1") { return host_recording_json(now) }
-  let kept = HOST_INFO_KEPT.lock()
-  let fresh = if kept.info != "" && now >= kept.at && now - kept.at < HOST_INFO_KEPT_MS { Some(kept.info) } else { None }
-  HOST_INFO_KEPT.unlock()
+  let fresh = HOST_INFO_KEPT.with_lock(fn(kept) {
+    let fresh = if kept.info != "" && now >= kept.at && now - kept.at < HOST_INFO_KEPT_MS { Some(kept.info) } else { None }
+    fresh
+  })
   let kept_info = match fresh { Some(t) => match base_codec::json_parse(t) { Ok(v) => Some(v); Err(_) => None }; None => None }
   let info = match kept_info {
     Some(v) => v

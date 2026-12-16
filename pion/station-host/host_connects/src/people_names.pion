@@ -28,9 +28,10 @@ pub fn PeopleNames::new() -> PeopleNames { PeopleNames::{ names: Mutex::new(Map:
 
 /// The name `connect`'s platform gave `user`, if it was learned.
 pub fn PeopleNames::known(self : PeopleNames, connect : String, user : String) -> Option[String] {
-  let all = self.names.lock()
-  let got = match all.get(connect) { Some(m) => m.get(user); None => None }
-  self.names.unlock()
+  let got = self.names.with_lock(fn(all) {
+    let got = match all.get(connect) { Some(m) => m.get(user); None => None }
+    got
+  })
   got
 }
 
@@ -53,9 +54,9 @@ pub fn PeopleNames::learn(self : PeopleNames, connect : String, user : String, n
 
 // A connection of `connect` begun: what it learned before is let go (`profile`'s names are its surface's).
 fn PeopleNames::forget(self : PeopleNames, connect : String) -> Unit {
-  let all = self.names.lock()
-  let _ = all.remove(connect)
-  self.names.unlock()
+  self.names.with_lock(fn(all) {
+    let _ = all.remove(connect)
+  })
 }
 
 // The name a Slack `users.info` answer gives (slack/surface.ts `personOf`): display name, else real name, else name.

@@ -79,52 +79,54 @@ pub fn bindings_fail_gen() -> Int {
 }
 
 fn set_active_read_index_builder(next : Option[ReadIndexBuilder]) -> Unit {
-  let cur = READ_INDEX_BUILDER_SLOT.lock()
-  cur.clear()
-  match next {
-    Some(b) => {
-      cur.push(b)
-      clear_archived_job_stops_stopped(b.db_path)
+  READ_INDEX_BUILDER_SLOT.with_lock(fn(cur) {
+    cur.clear()
+    match next {
+      Some(b) => {
+        cur.push(b)
+        clear_archived_job_stops_stopped(b.db_path)
+      }
+      None => ()
     }
-    None => ()
-  }
-  READ_INDEX_BUILDER_SLOT.unlock()
+  })
 }
 
 fn ReadIndexBuilder::clear_active_if_self(self : ReadIndexBuilder) -> Unit {
-  let cur = READ_INDEX_BUILDER_SLOT.lock()
-  if cur.length() > 0 && cur[0].instance_id == self.instance_id {
-    cur.clear()
-  }
-  READ_INDEX_BUILDER_SLOT.unlock()
+  READ_INDEX_BUILDER_SLOT.with_lock(fn(cur) {
+    if cur.length() > 0 && cur[0].instance_id == self.instance_id {
+      cur.clear()
+    }
+  })
 }
 
 fn clear_active_read_index_builder(db_path : String) -> Unit {
   let want = canonical_db_path(db_path)
-  let cur = READ_INDEX_BUILDER_SLOT.lock()
-  if cur.length() > 0 && cur[0].db_path == want {
-    cur.clear()
-  }
-  READ_INDEX_BUILDER_SLOT.unlock()
+  READ_INDEX_BUILDER_SLOT.with_lock(fn(cur) {
+    if cur.length() > 0 && cur[0].db_path == want {
+      cur.clear()
+    }
+  })
 }
 
 pub fn active_read_index_builder() -> Option[ReadIndexBuilder] {
-  let cur = READ_INDEX_BUILDER_SLOT.lock()
-  let out = if cur.length() > 0 { Some(cur[0]) } else { None }
-  READ_INDEX_BUILDER_SLOT.unlock()
+  let out = READ_INDEX_BUILDER_SLOT.with_lock(fn(cur) {
+    let out = if cur.length() > 0 { Some(cur[0]) } else { None }
+    out
+  })
   out
 }
 
 fn active_read_index_builder_for(db_path : String) -> Option[ReadIndexBuilder] {
   if db_path == "" { return None }
   let want = canonical_db_path(db_path)
-  let cur = READ_INDEX_BUILDER_SLOT.lock()
-  let out = if cur.length() > 0 && cur[0].db_path == want {
-    Some(cur[0])
-  } else {
-    None
-  }
-  READ_INDEX_BUILDER_SLOT.unlock()
+  let out = READ_INDEX_BUILDER_SLOT.with_lock(fn(cur) {
+    let out = if cur.length() > 0 && cur[0].db_path == want {
+      Some(cur[0])
+    } else {
+      None
+    }
+    out
+  })
   out
 }
 

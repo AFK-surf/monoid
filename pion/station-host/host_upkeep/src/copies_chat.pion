@@ -162,11 +162,11 @@ fn ChatReads::record_op(self : ChatReads, elapsed_ms : Int64, ok : Bool) -> Unit
     Some(prev) => if ms > prev { Some(ms) } else { Some(prev) }
     None => Some(ms)
   }
-  let s = self.telemetry_samples.lock()
-  if s.length() < CHAT_TELEMETRY_MAX_SAMPLES {
-    s.push(ms)
-  }
-  self.telemetry_samples.unlock()
+  self.telemetry_samples.with_lock(fn(s) {
+    if s.length() < CHAT_TELEMETRY_MAX_SAMPLES {
+      s.push(ms)
+    }
+  })
   self.telemetry.set(ChatReadTelemetryWindow::{
     window_start_ms: w.window_start_ms,
     spawns: w.spawns,
@@ -303,9 +303,10 @@ fn not_kept(req : host_mesh::PeerRequest, newer : Bool) -> Unit {
 }
 
 fn ChatReads::kept(self : ChatReads, key : String) -> Option[String] {
-  let m = self.done.lock()
-  let v = m.get(key)
-  self.done.unlock()
+  let v = self.done.with_lock(fn(m) {
+    let v = m.get(key)
+    v
+  })
   v
 }
 
@@ -457,18 +458,18 @@ fn ChatReads::sharing(self : ChatReads, key : String) -> Array[host_mesh::PeerRe
 }
 
 fn ChatReads::keep(self : ChatReads, key : String, text : String) -> Unit {
-  let m = self.done.lock()
-  m.set(key, text)
-  let o = self.order.lock()
-  o.push(key)
-  if o.length() > CHATS_KEPT {
-    let kept : Array[String] = []
-    for i in 0..<o.length() { if i < o.length() - CHATS_KEPT { let _ = m.remove(o[i]) } else { kept.push(o[i]) } }
-    o.clear()
-    for k in kept { o.push(k) }
-  }
-  self.order.unlock()
-  self.done.unlock()
+  self.done.with_lock(fn(m) {
+    m.set(key, text)
+    self.order.with_lock(fn(o) {
+      o.push(key)
+      if o.length() > CHATS_KEPT {
+        let kept : Array[String] = []
+        for i in 0..<o.length() { if i < o.length() - CHATS_KEPT { let _ = m.remove(o[i]) } else { kept.push(o[i]) } }
+        o.clear()
+        for k in kept { o.push(k) }
+      }
+    })
+  })
 }
 
 // The program a reading runs in: the reader a run names, else this program, which links the same builders
@@ -549,9 +550,10 @@ fn read_chat_copy(
       return Err(ChatReadError::Failed(e, elapsed_ms))
     }
   }
-  let m = line.lock()
-  let said = m.get("line").unwrap_or("")
-  line.unlock()
+  let said = line.with_lock(fn(m) {
+    let said = m.get("line").unwrap_or("")
+    said
+  })
   match base_codec::json_parse(said) {
     // (its reading as the program wrote it, byte for byte)
     Ok(j) => match base_codec::json_get(j, "chat") {

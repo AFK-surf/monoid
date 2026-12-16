@@ -29,9 +29,9 @@ let WORKSPACE_ACTIVITY_SINKS : Mutex[WorkspaceActivitySinkState] = Mutex::new(
 
 fn clear_archived_job_stops_stopped(db_path : String) -> Unit {
   let key = canonical_db_path(db_path)
-  let st = WORKSPACE_ACTIVITY_SINKS.lock()
-  let _ = st.stopped.remove(key)
-  WORKSPACE_ACTIVITY_SINKS.unlock()
+  WORKSPACE_ACTIVITY_SINKS.with_lock(fn(st) {
+    let _ = st.stopped.remove(key)
+  })
 }
 
 fn register_workspace_activity_sink(db_path : String, box : host_runtime::Mailbox[Request]) -> Unit {
@@ -49,13 +49,13 @@ fn register_workspace_activity_sink(db_path : String, box : host_runtime::Mailbo
 
 fn unregister_workspace_activity_sink(db_path : String) -> Unit {
   let key = canonical_db_path(db_path)
-  let st = WORKSPACE_ACTIVITY_SINKS.lock()
-  let _ = st.sinks.remove(key)
-  let _ = st.undelivered.remove(key)
-  let _ = st.stopped.remove(key)
-  let _ = st.pending_archived_stops.remove(key)
-  let _ = st.undelivered_archived_stops.remove(key)
-  WORKSPACE_ACTIVITY_SINKS.unlock()
+  WORKSPACE_ACTIVITY_SINKS.with_lock(fn(st) {
+    let _ = st.sinks.remove(key)
+    let _ = st.undelivered.remove(key)
+    let _ = st.stopped.remove(key)
+    let _ = st.pending_archived_stops.remove(key)
+    let _ = st.undelivered_archived_stops.remove(key)
+  })
 }
 
 fn drain_and_unregister_sessions_sinks(db : sql_db::Db, jobs : station_jobs::JobManager, db_path : String) -> Unit {
@@ -108,30 +108,33 @@ fn handle_workspace_activity_ready(
 
 fn has_undelivered_workspace_activity_ready(db_path : String) -> Bool {
   let key = canonical_db_path(db_path)
-  let st = WORKSPACE_ACTIVITY_SINKS.lock()
-  let pending = st.undelivered.get(key).unwrap_or(false)
-  WORKSPACE_ACTIVITY_SINKS.unlock()
+  let pending = WORKSPACE_ACTIVITY_SINKS.with_lock(fn(st) {
+    let pending = st.undelivered.get(key).unwrap_or(false)
+    pending
+  })
   pending
 }
 
 fn should_retry_workspace_activity_ready(db_path : String) -> Bool {
   let key = canonical_db_path(db_path)
-  let st = WORKSPACE_ACTIVITY_SINKS.lock()
-  let has_wa = st.undelivered.get(key).unwrap_or(false)
-  let has_arch = match st.undelivered_archived_stops.get(key) { Some(xs) => xs.length() > 0; None => false }
-  let retry = (has_wa || has_arch) && st.sinks.contains(key)
-  WORKSPACE_ACTIVITY_SINKS.unlock()
+  let retry = WORKSPACE_ACTIVITY_SINKS.with_lock(fn(st) {
+    let has_wa = st.undelivered.get(key).unwrap_or(false)
+    let has_arch = match st.undelivered_archived_stops.get(key) { Some(xs) => xs.length() > 0; None => false }
+    let retry = (has_wa || has_arch) && st.sinks.contains(key)
+    retry
+  })
   retry
 }
 
 fn take_undelivered_workspace_activity_ready(db_path : String) -> Bool {
   let key = canonical_db_path(db_path)
-  let st = WORKSPACE_ACTIVITY_SINKS.lock()
-  let pending = st.undelivered.get(key).unwrap_or(false)
-  if pending {
-    let _ = st.undelivered.remove(key)
-  }
-  WORKSPACE_ACTIVITY_SINKS.unlock()
+  let pending = WORKSPACE_ACTIVITY_SINKS.with_lock(fn(st) {
+    let pending = st.undelivered.get(key).unwrap_or(false)
+    if pending {
+      let _ = st.undelivered.remove(key)
+    }
+    pending
+  })
   pending
 }
 
@@ -294,9 +297,9 @@ fn on_read_index_work_finished(db_path : String, work : ReadIndexWork, result : 
 
 fn notify_workspace_activity_ready(db_path : String) -> Unit {
   let key = canonical_db_path(db_path)
-  let st = WORKSPACE_ACTIVITY_SINKS.lock()
-  st.undelivered.set(key, true)
-  WORKSPACE_ACTIVITY_SINKS.unlock()
+  WORKSPACE_ACTIVITY_SINKS.with_lock(fn(st) {
+    st.undelivered.set(key, true)
+  })
   let _ = flush_workspace_activity_ready(key)
 }
 
@@ -366,9 +369,10 @@ fn ReadIndexBuilder::prepare_latest_thread(self : ReadIndexBuilder, session : St
 }
 
 pub fn ReadIndexBuilder::waiter_count(self : ReadIndexBuilder, key : String) -> Int {
-  let ws_map = self.waiters.lock()
-  let n = match ws_map.get(key) { Some(xs) => xs.length(); None => 0 }
-  self.waiters.unlock()
+  let n = self.waiters.with_lock(fn(ws_map) {
+    let n = match ws_map.get(key) { Some(xs) => xs.length(); None => 0 }
+    n
+  })
   n
 }
 
@@ -420,11 +424,11 @@ fn follow_latest_thread_requests(on_request : (String) -> Unit) -> () -> Unit {
   slot.push((gen, on_request))
   LATEST_THREAD_REQUESTER_SLOT.unlock()
   fn() -> Unit {
-    let cur = LATEST_THREAD_REQUESTER_SLOT.lock()
-    if cur.length() > 0 && cur[0].0 == gen {
-      cur.clear()
-    }
-    LATEST_THREAD_REQUESTER_SLOT.unlock()
+    LATEST_THREAD_REQUESTER_SLOT.with_lock(fn(cur) {
+      if cur.length() > 0 && cur[0].0 == gen {
+        cur.clear()
+      }
+    })
   }
 }
 

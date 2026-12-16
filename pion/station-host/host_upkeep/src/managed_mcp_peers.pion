@@ -298,9 +298,9 @@ fn ManagedMcp::persist_catalog(self : ManagedMcp) -> Unit {
 }
 
 fn ManagedMcp::save_local_snapshot(self : ManagedMcp, name : String, tools_raw : String, tools_truncated : Bool) -> Unit {
-  let snaps = self.local_snapshots.lock()
-  snaps.set(name, (tools_raw, tools_truncated))
-  self.local_snapshots.unlock()
+  self.local_snapshots.with_lock(fn(snaps) {
+    snaps.set(name, (tools_raw, tools_truncated))
+  })
   self.persist_catalog()
 }
 
@@ -372,11 +372,11 @@ fn ManagedMcp::get_dynamic_snapshot(self : ManagedMcp, ws : String, name : Strin
 fn ManagedMcp::pending_snapshots(self : ManagedMcp, ws : String) -> Array[(String, Bool, Array[McpTool], Bool)] {
   if ws == "" { return [] }
   let live : Map[String, Bool] = Map::new()
-  let held = self.slots.lock()
-  for n in held.keys() {
-    match held.get(n) { Some(slot) if slot_visible_in_ws(slot, Some(ws)) => live.set(n, true); _ => () }
-  }
-  self.slots.unlock()
+  self.slots.with_lock(fn(held) {
+    for n in held.keys() {
+      match held.get(n) { Some(slot) if slot_visible_in_ws(slot, Some(ws)) => live.set(n, true); _ => () }
+    }
+  })
   let found : Map[String, (Bool, Array[McpTool], Bool)] = Map::new()
   let dsnaps = self.dynamic_snapshots.lock()
   match dsnaps.get(ws) {
@@ -422,9 +422,9 @@ fn ManagedMcp::prune_unconfigured_snapshots(self : ManagedMcp, raw : base_codec:
     }
     _ => ()
   }
-  let dyn_map = self.dynamic.lock()
-  for k in dyn_map.keys() { configured.set(k, true) }
-  self.dynamic.unlock()
+  self.dynamic.with_lock(fn(dyn_map) {
+    for k in dyn_map.keys() { configured.set(k, true) }
+  })
   let dsnaps = self.dynamic_snapshots.lock()
   let mut changed = false
   let wss : Array[String] = []
@@ -836,9 +836,9 @@ fn ManagedMcp::peer_server_pulled(self : ManagedMcp, ws : String, peer_id : Stri
 fn peer_sync_key(ws : String, peer_id : String) -> String { ws + "\u{0}" + peer_id }
 
 fn ManagedMcp::mark_peer_synced(self : ManagedMcp, ws : String, peer_id : String) -> Unit {
-  let ps = self.peer_synced.lock()
-  ps.set(peer_sync_key(ws, peer_id), true)
-  self.peer_synced.unlock()
+  self.peer_synced.with_lock(fn(ps) {
+    ps.set(peer_sync_key(ws, peer_id), true)
+  })
 }
 
 // Inbound `mcp.changed` notification from a peer: reconciles removals immediately and fetches changed servers off-thread.
@@ -867,9 +867,9 @@ fn ManagedMcp::peer_changed(self : ManagedMcp, w : World, peer_id : String, requ
   let to_fetch = self.reconcile_peer_digest(ws, peer_id, peer_name, digest, edit=Some(edit))
   let pk = peer_sync_key(ws, peer_id)
   if to_fetch.length() > 0 {
-    let ps = self.peer_synced.lock()
-    let _ = ps.remove(pk)
-    self.peer_synced.unlock()
+    self.peer_synced.with_lock(fn(ps) {
+      let _ = ps.remove(pk)
+    })
     let _ = self.submit_refresh(versions, ws, peer_id, PeerOperation::Pull(peer_name, to_fetch.to_imm()))
   } else {
     // Even an empty digest supersedes an already running list.
@@ -936,16 +936,16 @@ fn ManagedMcp::queue_sync_all(self : ManagedMcp, w : World) -> Unit {
   let mut ws_pruned = false
   let all = self.versions.lock()
   self.forget_refreshes(all, fn(ws : String, _id : String) -> Bool { !live_ws.contains(ws) })
-  let pc0 = self.peer_catalog.lock()
-  let gone_ws : Array[String] = []
-  for k in pc0.keys() { if !live_ws.contains(k) { gone_ws.push(k) } }
-  for k in gone_ws { let _ = pc0.remove(k); ws_pruned = true }
-  self.peer_catalog.unlock()
-  let ds0 = self.dynamic_snapshots.lock()
-  let gone_ds : Array[String] = []
-  for k in ds0.keys() { if !live_ws.contains(k) { gone_ds.push(k) } }
-  for k in gone_ds { let _ = ds0.remove(k); ws_pruned = true }
-  self.dynamic_snapshots.unlock()
+  self.peer_catalog.with_lock(fn(pc0) {
+    let gone_ws : Array[String] = []
+    for k in pc0.keys() { if !live_ws.contains(k) { gone_ws.push(k) } }
+    for k in gone_ws { let _ = pc0.remove(k); ws_pruned = true }
+  })
+  self.dynamic_snapshots.with_lock(fn(ds0) {
+    let gone_ds : Array[String] = []
+    for k in ds0.keys() { if !live_ws.contains(k) { gone_ds.push(k) } }
+    for k in gone_ds { let _ = ds0.remove(k); ws_pruned = true }
+  })
   self.versions.unlock()
   if ws_pruned { self.persist_catalog() }
 
@@ -993,10 +993,11 @@ fn ManagedMcp::broadcast_changed(self : ManagedMcp, w : World) -> Unit {
     for p in peers {
       let versions = self.versions.lock()
       let pk = peer_sync_key(ws, p.0)
-      let lb = self.last_broadcast.lock()
-      let prev = lb.get(pk)
-      lb.set(pk, key)
-      self.last_broadcast.unlock()
+      let prev = self.last_broadcast.with_lock(fn(lb) {
+        let prev = lb.get(pk)
+        lb.set(pk, key)
+        prev
+      })
       if prev != Some(key) && !(prev is None && is_empty) {
         let _ = self.submit_refresh(versions, ws, p.0, PeerOperation::Tell(raw, key))
       }
@@ -1014,9 +1015,9 @@ fn ManagedMcp::changed_told(self : ManagedMcp, ws : String, pid : String, answer
     return
   }
   if unreached { self.mark_peer_unreachable(ws, pid, now, edit=edit) }
-  let lb = self.last_broadcast.lock()
-  if lb.get(pk) == Some(sent_key) { lb.set(pk, "__retry__") }
-  self.last_broadcast.unlock()
+  self.last_broadcast.with_lock(fn(lb) {
+    if lb.get(pk) == Some(sent_key) { lb.set(pk, "__retry__") }
+  })
 }
 
 // `exposedFor`, the merged `/mcp` view: reads purely from local slots + persisted/cached `peer_catalog` for `ws` (zero
@@ -1092,9 +1093,10 @@ fn ManagedMcp::exposed_server_names_with_peers(self : ManagedMcp, ws : String, h
   let out : Array[String] = []
   for n in locals { add_mount(shown, out, n, n, None) }
   if ws == "" { out.sort(); return out }
-  let pc = self.peer_catalog.lock()
-  let ws_raw = pc.get(ws).unwrap_or("{}")
-  self.peer_catalog.unlock()
+  let ws_raw = self.peer_catalog.with_lock(fn(pc) {
+    let ws_raw = pc.get(ws).unwrap_or("{}")
+    ws_raw
+  })
   let ws_map = parse_ws_peers_map(ws_raw)
   if ws_map.length() == 0 { out.sort(); return out }
   let local_servers = self.server_names_for(ws)
@@ -1215,9 +1217,10 @@ fn peer_holder(peers : Array[(String, String, Bool, Map[String, (String, Array[M
 // (mounted before mounts were pinned) is the exact `<peerTag>_<server>`, else the one online holder of `<server>` (or
 // the one holder) unless this station has it.
 fn ManagedMcp::peer_server_for(self : ManagedMcp, ws : String, server : String, has_roster : Bool, current_peers : Map[String, String]) -> Option[(String, String, String, String, Array[McpTool])] {
-  let pc = self.peer_catalog.lock()
-  let ws_raw = pc.get(ws).unwrap_or("{}")
-  self.peer_catalog.unlock()
+  let ws_raw = self.peer_catalog.with_lock(fn(pc) {
+    let ws_raw = pc.get(ws).unwrap_or("{}")
+    ws_raw
+  })
   let peers = filter_active_peers(parse_ws_peers_map(ws_raw), has_roster, current_peers, 0L, -1L)
   let (display, real, station, named) = station_tools::parse_mount(server)
   match station {
@@ -1299,9 +1302,10 @@ fn count_peer_servers(
 fn ManagedMcp::exposed_for_with_peers(self : ManagedMcp, ws : String, has_roster : Bool, current_peers : Map[String, String]) -> Array[station_tools::ToolDecl] {
   let local = self.exposed_local_for(ws)
   if ws == "" { return local }
-  let pc = self.peer_catalog.lock()
-  let ws_raw = pc.get(ws).unwrap_or("{}")
-  self.peer_catalog.unlock()
+  let ws_raw = self.peer_catalog.with_lock(fn(pc) {
+    let ws_raw = pc.get(ws).unwrap_or("{}")
+    ws_raw
+  })
   let ws_map = parse_ws_peers_map(ws_raw)
   if ws_map.length() == 0 {
     return local
@@ -1366,9 +1370,10 @@ fn ManagedMcp::resolve_remote_call(self : ManagedMcp, w : World, ws : String, ex
 }
 
 fn ManagedMcp::resolve_remote_call_with_peers(self : ManagedMcp, ws : String, exported : String, has_roster : Bool, current_peers : Map[String, String]) -> Option[(String, String, String, String)] {
-  let pc = self.peer_catalog.lock()
-  let ws_raw = pc.get(ws).unwrap_or("{}")
-  self.peer_catalog.unlock()
+  let ws_raw = self.peer_catalog.with_lock(fn(pc) {
+    let ws_raw = pc.get(ws).unwrap_or("{}")
+    ws_raw
+  })
   let ws_map = parse_ws_peers_map(ws_raw)
   if ws_map.length() == 0 { return None }
   let all_peers = filter_active_peers(ws_map, has_roster, current_peers, 0L, -1L)

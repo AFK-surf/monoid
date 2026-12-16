@@ -547,45 +547,47 @@ let FEISHU_CAP_WAITERS : Mutex[Map[String, Channel[String]]] = Mutex::new(Map::n
 
 pub fn feishu_cap_action_done(msg_ts : String, status : String) -> Unit {
   if msg_ts == "" { return }
-  let m = FEISHU_CAP_WAITERS.lock()
-  let ch_opt = m.get(msg_ts)
-  if ch_opt.is_some() { let _ = m.remove(msg_ts) }
-  FEISHU_CAP_WAITERS.unlock()
+  let ch_opt = FEISHU_CAP_WAITERS.with_lock(fn(m) {
+    let ch_opt = m.get(msg_ts)
+    if ch_opt.is_some() { let _ = m.remove(msg_ts) }
+    ch_opt
+  })
   match ch_opt { Some(ch) => { let _ = ch.send(status) }; None => () }
 }
 
 pub fn feishu_card_delivery_done(msg_ts : String, ok : Bool) -> Unit {
   if msg_ts == "" { return }
-  let m = FEISHU_CARD_WAITERS.lock()
-  let ch_opt = m.get(msg_ts)
-  if ch_opt.is_some() { let _ = m.remove(msg_ts) }
-  FEISHU_CARD_WAITERS.unlock()
+  let ch_opt = FEISHU_CARD_WAITERS.with_lock(fn(m) {
+    let ch_opt = m.get(msg_ts)
+    if ch_opt.is_some() { let _ = m.remove(msg_ts) }
+    ch_opt
+  })
   match ch_opt { Some(ch) => { let _ = ch.send(ok) }; None => () }
 }
 
 fn feishu_remember_asked_card(msg_id : String, text : String, thread_ts : String) -> Unit {
   if msg_id == "" { return }
-  let m = FEISHU_ASKED_CARDS.lock()
-  if !m.contains(msg_id) && m.length() >= 500 {
-    for k in m.keys() { let _ = m.remove(k); break }
-  }
-  m.set(msg_id, FeishuAskedCard::{ text, thread_ts, answered: false })
-  FEISHU_ASKED_CARDS.unlock()
+  FEISHU_ASKED_CARDS.with_lock(fn(m) {
+    if !m.contains(msg_id) && m.length() >= 500 {
+      for k in m.keys() { let _ = m.remove(k); break }
+    }
+    m.set(msg_id, FeishuAskedCard::{ text, thread_ts, answered: false })
+  })
 }
 
 fn feishu_mark_card_closed(msg_id : String) -> Unit {
   if msg_id == "" { return }
-  let m = FEISHU_ASKED_CARDS.lock()
-  match m.get(msg_id) {
-    Some(c) => m.set(msg_id, FeishuAskedCard::{ text: c.text, thread_ts: c.thread_ts, answered: true })
-    None => {
-      if m.length() >= 500 {
-        for k in m.keys() { let _ = m.remove(k); break }
+  FEISHU_ASKED_CARDS.with_lock(fn(m) {
+    match m.get(msg_id) {
+      Some(c) => m.set(msg_id, FeishuAskedCard::{ text: c.text, thread_ts: c.thread_ts, answered: true })
+      None => {
+        if m.length() >= 500 {
+          for k in m.keys() { let _ = m.remove(k); break }
+        }
+        m.set(msg_id, FeishuAskedCard::{ text: "", thread_ts: "", answered: true })
       }
-      m.set(msg_id, FeishuAskedCard::{ text: "", thread_ts: "", answered: true })
     }
-  }
-  FEISHU_ASKED_CARDS.unlock()
+  })
 }
 
 fn feishu_answered_card_json(question_text : String, who : String, said : String) -> base_codec::Json {
@@ -684,16 +686,16 @@ fn feishu_run_card_action(data : String, cfg : LiveConnectConfig, hdr : base_cod
     let tid = j_str(btn_val, "tid")
     let mut question_text = ""
     let mut already_answered = false
-    let m = FEISHU_ASKED_CARDS.lock()
-    match m.get(msg_id) {
-      Some(c) => {
-        if thread_ts == "" { thread_ts = c.thread_ts }
-        question_text = c.text
-        already_answered = c.answered
+    FEISHU_ASKED_CARDS.with_lock(fn(m) {
+      match m.get(msg_id) {
+        Some(c) => {
+          if thread_ts == "" { thread_ts = c.thread_ts }
+          question_text = c.text
+          already_answered = c.answered
+        }
+        None => ()
       }
-      None => ()
-    }
-    FEISHU_ASKED_CARDS.unlock()
+    })
     if ch == "" || thread_ts == "" || session == "" { return None }
     let stale_txt = w_i18n.tr("station.cap.stale", [])
     let stale_resp = fn() -> Option[String] {
@@ -713,9 +715,9 @@ fn feishu_run_card_action(data : String, cfg : LiveConnectConfig, hdr : base_cod
     let surface = if tenant != "" { "feishu:" + tenant } else { "feishu" }
     let cap_msg_ts = "cap-" + ev_id
     let reply : Channel[String] = Channel::new(1)
-    let wm = FEISHU_CAP_WAITERS.lock()
-    wm.set(cap_msg_ts, reply)
-    FEISHU_CAP_WAITERS.unlock()
+    FEISHU_CAP_WAITERS.with_lock(fn(wm) {
+      wm.set(cap_msg_ts, reply)
+    })
     let payload_text = base_codec::json_stringify(base_codec::json_obj([
       ("action", base_codec::json_str(act)),
       ("session", base_codec::json_str(session)),
@@ -752,17 +754,17 @@ fn feishu_run_card_action(data : String, cfg : LiveConnectConfig, hdr : base_cod
     } else {
       "err"
     }
-    let wm2 = FEISHU_CAP_WAITERS.lock()
-    let _ = wm2.remove(cap_msg_ts)
-    FEISHU_CAP_WAITERS.unlock()
+    FEISHU_CAP_WAITERS.with_lock(fn(wm2) {
+      let _ = wm2.remove(cap_msg_ts)
+    })
     if status == "stale" {
       if msg_id != "" {
-        let m2 = FEISHU_ASKED_CARDS.lock()
-        if !m2.contains(msg_id) && m2.length() >= 500 {
-          for k in m2.keys() { let _ = m2.remove(k); break }
-        }
-        m2.set(msg_id, FeishuAskedCard::{ text: question_text, thread_ts, answered: true })
-        FEISHU_ASKED_CARDS.unlock()
+        FEISHU_ASKED_CARDS.with_lock(fn(m2) {
+          if !m2.contains(msg_id) && m2.length() >= 500 {
+            for k in m2.keys() { let _ = m2.remove(k); break }
+          }
+          m2.set(msg_id, FeishuAskedCard::{ text: question_text, thread_ts, answered: true })
+        })
       }
       return stale_resp()
     }
@@ -772,12 +774,12 @@ fn feishu_run_card_action(data : String, cfg : LiveConnectConfig, hdr : base_cod
       ])))
     }
     if msg_id != "" {
-      let m2 = FEISHU_ASKED_CARDS.lock()
-      if !m2.contains(msg_id) && m2.length() >= 500 {
-        for k in m2.keys() { let _ = m2.remove(k); break }
-      }
-      m2.set(msg_id, FeishuAskedCard::{ text: question_text, thread_ts, answered: true })
-      FEISHU_ASKED_CARDS.unlock()
+      FEISHU_ASKED_CARDS.with_lock(fn(m2) {
+        if !m2.contains(msg_id) && m2.length() >= 500 {
+          for k in m2.keys() { let _ = m2.remove(k); break }
+        }
+        m2.set(msg_id, FeishuAskedCard::{ text: question_text, thread_ts, answered: true })
+      })
     }
     let action_label = w_i18n.tr(if act == "reassign" { "station.cap.switchAccount" } else { "station.cap.retry" }, [])
     return Some(base_codec::json_stringify(base_codec::json_obj([
@@ -798,16 +800,16 @@ fn feishu_run_card_action(data : String, cfg : LiveConnectConfig, hdr : base_cod
   let mut thread_ts = j_str(btn_val, "t")
   let mut question_text = ""
   let mut already_answered = false
-  let m = FEISHU_ASKED_CARDS.lock()
-  match m.get(msg_id) {
-    Some(c) => {
-      if thread_ts == "" { thread_ts = c.thread_ts }
-      question_text = c.text
-      already_answered = c.answered
+  FEISHU_ASKED_CARDS.with_lock(fn(m) {
+    match m.get(msg_id) {
+      Some(c) => {
+        if thread_ts == "" { thread_ts = c.thread_ts }
+        question_text = c.text
+        already_answered = c.answered
+      }
+      None => ()
     }
-    None => ()
-  }
-  FEISHU_ASKED_CARDS.unlock()
+  })
   if ch == "" || thread_ts == "" { return None }
   if said == "" {
     return Some(base_codec::json_stringify(base_codec::json_obj([
@@ -826,9 +828,9 @@ fn feishu_run_card_action(data : String, cfg : LiveConnectConfig, hdr : base_cod
   let surface = if tenant != "" { "feishu:" + tenant } else { "feishu" }
   let card_msg_ts = "card-" + ev_id
   let reply : Channel[Bool] = Channel::new(1)
-  let wm = FEISHU_CARD_WAITERS.lock()
-  wm.set(card_msg_ts, reply)
-  FEISHU_CARD_WAITERS.unlock()
+  FEISHU_CARD_WAITERS.with_lock(fn(wm) {
+    wm.set(card_msg_ts, reply)
+  })
   let ev_item = ConnectInboundEvent::{
     kind: "feishu",
     connect_id: cfg.id,
@@ -856,21 +858,21 @@ fn feishu_run_card_action(data : String, cfg : LiveConnectConfig, hdr : base_cod
   } else {
     false
   }
-  let wm2 = FEISHU_CARD_WAITERS.lock()
-  let _ = wm2.remove(card_msg_ts)
-  FEISHU_CARD_WAITERS.unlock()
+  FEISHU_CARD_WAITERS.with_lock(fn(wm2) {
+    let _ = wm2.remove(card_msg_ts)
+  })
   if !delivered {
     return Some(base_codec::json_stringify(base_codec::json_obj([
       ("toast", base_codec::json_obj([("type", base_codec::json_str("error")), ("content", base_codec::json_str("Could not deliver answer. Please try again."))])),
     ])))
   }
   if msg_id != "" {
-    let m2 = FEISHU_ASKED_CARDS.lock()
-    if !m2.contains(msg_id) && m2.length() >= 500 {
-      for k in m2.keys() { let _ = m2.remove(k); break }
-    }
-    m2.set(msg_id, FeishuAskedCard::{ text: question_text, thread_ts, answered: true })
-    FEISHU_ASKED_CARDS.unlock()
+    FEISHU_ASKED_CARDS.with_lock(fn(m2) {
+      if !m2.contains(msg_id) && m2.length() >= 500 {
+        for k in m2.keys() { let _ = m2.remove(k); break }
+      }
+      m2.set(msg_id, FeishuAskedCard::{ text: question_text, thread_ts, answered: true })
+    })
   }
   Some(base_codec::json_stringify(base_codec::json_obj([
     ("toast", base_codec::json_obj([("type", base_codec::json_str("success")), ("content", base_codec::json_str("Sent"))])),
@@ -1011,19 +1013,20 @@ let FEISHU_INBOUND_PARENTS : Mutex[Map[String, String]] = Mutex::new(Map::new())
 
 pub fn feishu_record_inbound_parent(connect_id : String, message_ts : String, parent_id : String) -> Unit {
   if connect_id == "" || message_ts == "" || parent_id == "" { return }
-  let g = FEISHU_INBOUND_PARENTS.lock()
-  if g.length() >= 512 { g.clear() }
-  g.set(connect_id + "\n" + message_ts, parent_id)
-  FEISHU_INBOUND_PARENTS.unlock()
+  FEISHU_INBOUND_PARENTS.with_lock(fn(g) {
+    if g.length() >= 512 { g.clear() }
+    g.set(connect_id + "\n" + message_ts, parent_id)
+  })
 }
 
 pub fn feishu_take_inbound_parent(connect_id : String, message_ts : String) -> String {
   if connect_id == "" || message_ts == "" { return "" }
   let key = connect_id + "\n" + message_ts
-  let g = FEISHU_INBOUND_PARENTS.lock()
-  let out = g.get(key).unwrap_or("")
-  if out != "" { let _ = g.remove(key) }
-  FEISHU_INBOUND_PARENTS.unlock()
+  let out = FEISHU_INBOUND_PARENTS.with_lock(fn(g) {
+    let out = g.get(key).unwrap_or("")
+    if out != "" { let _ = g.remove(key) }
+    out
+  })
   out
 }
 

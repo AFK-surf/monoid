@@ -38,11 +38,11 @@ pub fn ShareHandle::seen(self : ShareHandle) -> ShareSeen {
 }
 
 fn Sharing::keep_seen(self : Sharing) -> Unit {
-  let kept = self.seen.lock()
-  kept.clear()
-  kept.set("",self.rosters.station)
-  for k in self.rosters.of.keys() { if k != "" { kept.set(k,self.rosters.of[k].join("\n")) } }
-  self.seen.unlock()
+  self.seen.with_lock(fn(kept) {
+    kept.clear()
+    kept.set("",self.rosters.station)
+    for k in self.rosters.of.keys() { if k != "" { kept.set(k,self.rosters.of[k].join("\n")) } }
+  })
 }
 
 // Async events emitted by the Sharing actor to the sessions actor (`host_sessions`),
@@ -61,17 +61,19 @@ pub enum ShareEvent {
 
 pub fn ShareHandle::is_host_unreachable(self : ShareHandle, host : String) -> Bool {
   if host == "" { return false }
-  let view = self.slots_view.lock()
-  let down = view.get("unreachable:" + host) == Some("1")
-  self.slots_view.unlock()
+  let down = self.slots_view.with_lock(fn(view) {
+    let down = view.get("unreachable:" + host) == Some("1")
+    down
+  })
   down
 }
 
 fn Sharing::is_host_unreachable_now(self : Sharing, host : String) -> Bool {
   if host == "" { return false }
-  let view = self.slots_view.lock()
-  let down = view.get("unreachable:" + host) == Some("1")
-  self.slots_view.unlock()
+  let down = self.slots_view.with_lock(fn(view) {
+    let down = view.get("unreachable:" + host) == Some("1")
+    down
+  })
   down
 }
 
@@ -114,16 +116,16 @@ pub fn ShareEventQueue::new() -> ShareEventQueue {
 
 pub fn ShareEventQueue::push_borrow_unavailable(self : ShareEventQueue, id : String, not_renewed~ : Bool = false) -> Unit {
   if id == "" { return }
-  let st = self.inner.lock()
-  st.borrow_unavailable.set(id, not_renewed)
-  self.inner.unlock()
+  self.inner.with_lock(fn(st) {
+    st.borrow_unavailable.set(id, not_renewed)
+  })
 }
 
 pub fn ShareEventQueue::push_host_recovered(self : ShareEventQueue, host : String) -> Unit {
   if host == "" { return }
-  let st = self.inner.lock()
-  st.host_recovered.set(host, true)
-  self.inner.unlock()
+  self.inner.with_lock(fn(st) {
+    st.host_recovered.set(host, true)
+  })
 }
 
 pub fn ShareEventQueue::try_push_status_ask(

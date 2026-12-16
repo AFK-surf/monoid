@@ -69,12 +69,12 @@ fn ActorTurns::note(self : ActorTurns, ran : Array[sql_db::RanPrint], whole : Bo
       gate += p.calls
     } else if p.read {
       let _ = self.reads.fetch_add(p.calls)
-      let prints = self.read_prints.lock()
-      match prints.get(p.fp) {
-        Some(had) => prints.set(p.fp, (had.0, had.1 + p.calls))
-        None => if prints.length() < ACTOR_PRINTS_MOST { prints.set(p.fp, (p.text, p.calls)) }
-      }
-      self.read_prints.unlock()
+      self.read_prints.with_lock(fn(prints) {
+        match prints.get(p.fp) {
+          Some(had) => prints.set(p.fp, (had.0, had.1 + p.calls))
+          None => if prints.length() < ACTOR_PRINTS_MOST { prints.set(p.fp, (p.text, p.calls)) }
+        }
+      })
     } else {
       let _ = self.writes.fetch_add(p.calls)
     }

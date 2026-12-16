@@ -256,9 +256,9 @@ fn ChromeHost::account_ready(self : ChromeHost, w : World, s : Scope, acct : Acc
   for row in chrome_tabs(w,acct.process,acct.context)? { acct.startup.set(tab_string(row,"targetId"),true) }
   match account_passkeys(acct.home) {
     Some(read) => {
-      let held = acct.passkeys.lock()
-      for id in read.keys() { held.set(id,read[id]) }
-      acct.passkeys.unlock()
+      acct.passkeys.with_lock(fn(held) {
+        for id in read.keys() { held.set(id,read[id]) }
+      })
       acct.keys_loaded = true
     }
     None => ()
@@ -398,9 +398,10 @@ fn account_keep_end(home : String, keys : Mutex[Map[String,String]], loaded : Bo
   let kept = if loaded {
     account_keep_passkeys(home,keys)
   } else {
-    let held = keys.lock()
-    let n = held.length()
-    keys.unlock()
+    let n = keys.with_lock(fn(held) {
+      let n = held.length()
+      n
+    })
     if n == 0 { Ok(()) } else { Err("the account's passkeys could not be read, so the "+n.to_string()+" it holds were not kept") }
   }
   if !stopped { return Err("the pool's sign-in did not stop in time; its passkeys may not all be kept") }

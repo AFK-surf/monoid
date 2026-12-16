@@ -45,25 +45,25 @@ fn S3Backup::start(w : World, owners : Scope, data : String, exports : host_runt
   }
   let real = real_data(data)
   // (the station's one backup worker: the cloud archive's uploads give way by the round trips it samples)
-  let kept = UPLOAD_SAMPLER.lock()
-  kept.clear()
-  kept.push(h)
-  UPLOAD_SAMPLER.unlock()
+  UPLOAD_SAMPLER.with_lock(fn(kept) {
+    kept.clear()
+    kept.push(h)
+  })
   spawn(owners, fn() -> Unit { h.run(w, data, real, exports, fn(after : Int64) -> Unit { refresh.request(after) }, traces=traces) })
   h
 }
 
 fn S3Backup::record_peer_rtt(self : S3Backup, peer : String, rtt_ms : Double) -> Unit {
   if peer == "" || !(rtt_ms > 0.0) { return }
-  let m = self.rtts.lock()
-  m.set(peer, rtt_ms)
-  self.rtts.unlock()
+  self.rtts.with_lock(fn(m) {
+    m.set(peer, rtt_ms)
+  })
 }
 
 fn S3Backup::forget_peer_rtt(self : S3Backup, peer : String) -> Unit {
-  let m = self.rtts.lock()
-  let _ = m.remove(peer)
-  self.rtts.unlock()
+  self.rtts.with_lock(fn(m) {
+    let _ = m.remove(peer)
+  })
 }
 
 fn S3Backup::sample_rtts(self : S3Backup) -> Array[station_replica::RttSample] {
@@ -79,11 +79,11 @@ fn S3Backup::sample_rtts(self : S3Backup) -> Array[station_replica::RttSample] {
     }
     None => ()
   }
-  let m = self.rtts.lock()
-  for k in m.keys() {
-    out.push(station_replica::RttSample::{ key: "hello:" + k, ms: m[k] })
-  }
-  self.rtts.unlock()
+  self.rtts.with_lock(fn(m) {
+    for k in m.keys() {
+      out.push(station_replica::RttSample::{ key: "hello:" + k, ms: m[k] })
+    }
+  })
   out
 }
 
@@ -205,12 +205,13 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
       self.wake.recv_timeout(if left > 0L { left } else { 0L })
     }
     match got { Ok(None) => break; Ok(Some(_)) => self.woken.store(0); Err(_) => () }
-    let running = self.running.lock()
-    if host_runtime::cancelled(running[0]) && self.closed.load() == 0 {
-      running[0] = host_runtime::CancelToken::new()
-    }
-    let stop = running[0]
-    self.running.unlock()
+    let stop = self.running.with_lock(fn(running) {
+      if host_runtime::cancelled(running[0]) && self.closed.load() == 0 {
+        running[0] = host_runtime::CancelToken::new()
+      }
+      let stop = running[0]
+      stop
+    })
     let closing = self.closed.load() != 0
     let pending = self.pending.lock()
     let heads = pending.pop()
@@ -278,9 +279,9 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
       if !kept { self.retry_gate.clear(parts[0] + "\ns3:" + parts[1], clock_now_ms(w)) }
       let _ = synced.remove(slot)
       let _ = targets.remove(slot)
-      let statuses = self.status.lock()
-      let _ = statuses.remove(slot)
-      self.status.unlock()
+      self.status.with_lock(fn(statuses) {
+        let _ = statuses.remove(slot)
+      })
     }
     if closing { break }
   }

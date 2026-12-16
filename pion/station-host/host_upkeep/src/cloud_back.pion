@@ -41,9 +41,10 @@ let CLOUD_RESTORING : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
 let CLOUD_BACK_WAKE : Mutex[Array[Channel[Bool]]] = Mutex::new([])
 
 fn cloud_is_restoring(key : String) -> Bool {
-  let m = CLOUD_RESTORING.lock()
-  let v = m.contains(key)
-  CLOUD_RESTORING.unlock()
+  let v = CLOUD_RESTORING.with_lock(fn(m) {
+    let v = m.contains(key)
+    v
+  })
   v
 }
 
@@ -55,12 +56,12 @@ pub fn cloud_attachment_ask(key : String, name : String, cancel : host_runtime::
   let mut taken = false
   match wake {
     Some(_) => {
-      let asks = CLOUD_ATT_ASKS.lock()
-      if asks.length() < CLOUD_ASKS_MOST {
-        asks.push(CloudAttachmentAsk::{ key: key, name: name, preview:preview,reply: reply })
-        taken = true
-      }
-      CLOUD_ATT_ASKS.unlock()
+      CLOUD_ATT_ASKS.with_lock(fn(asks) {
+        if asks.length() < CLOUD_ASKS_MOST {
+          asks.push(CloudAttachmentAsk::{ key: key, name: name, preview:preview,reply: reply })
+          taken = true
+        }
+      })
     }
     None => ()
   }
@@ -85,18 +86,19 @@ pub fn cloud_attachment_ask(key : String, name : String, cancel : host_runtime::
 pub fn cloud_archive_kick_now(now : Int64) -> Unit { cloud_archive_kick(now) }
 
 fn cloud_archive_kick(now : Int64) -> Unit {
-  let wakes = CLOUD_BACK_WAKE.lock()
-  let wake = if wakes.length() > 0 { Some(wakes[0]) } else { None }
-  match wake {
-    Some(_) => {
-      let kicks = CLOUD_ARCHIVE_KICKS.lock()
-      kicks.clear()
-      kicks.push(now)
-      CLOUD_ARCHIVE_KICKS.unlock()
+  let wake = CLOUD_BACK_WAKE.with_lock(fn(wakes) {
+    let wake = if wakes.length() > 0 { Some(wakes[0]) } else { None }
+    match wake {
+      Some(_) => {
+        CLOUD_ARCHIVE_KICKS.with_lock(fn(kicks) {
+          kicks.clear()
+          kicks.push(now)
+        })
+      }
+      None => ()
     }
-    None => ()
-  }
-  CLOUD_BACK_WAKE.unlock()
+    wake
+  })
   match wake {
     Some(c) => { let _ = c.send(true) }
     None => ()
@@ -286,9 +288,9 @@ fn drain_cloud_asks(
     let _ = ask.reply.send(res)
   }
   if adeferred.length() > 0 {
-    let aq = CLOUD_ATT_ASKS.lock()
-    for ask in adeferred { aq.push(ask) }
-    CLOUD_ATT_ASKS.unlock()
+    CLOUD_ATT_ASKS.with_lock(fn(aq) {
+      for ask in adeferred { aq.push(ask) }
+    })
   }
   did
 }
@@ -362,10 +364,10 @@ pub fn run_cloud_back(
   on_evicted : (String) -> Unit = fn(_ : String) -> Unit {},
 ) -> Unit {
   let wake : Channel[Bool] = Channel::new(CLOUD_ASKS_MOST)
-  let wakes = CLOUD_BACK_WAKE.lock()
-  wakes.clear()
-  wakes.push(wake)
-  CLOUD_BACK_WAKE.unlock()
+  CLOUD_BACK_WAKE.with_lock(fn(wakes) {
+    wakes.clear()
+    wakes.push(wake)
+  })
   let archive = worker_archive(w, data, origin, stop, on_evicted, true)
   // This first compaction pass also checks for deletions left across a restart.
   wake_manual_compaction()
@@ -373,10 +375,11 @@ pub fn run_cloud_back(
   while !host_runtime::cancelled(stop) {
     if drain_cloud_asks(w, stop, data, origin, archive) { continue }
     if run_manual_compaction(w, data, archive, startup) { startup = false; continue }
-    let kicks = CLOUD_ARCHIVE_KICKS.lock()
-    let kick_now = if kicks.length() > 0 { Some(kicks[0]) } else { None }
-    kicks.clear()
-    CLOUD_ARCHIVE_KICKS.unlock()
+    let kick_now = CLOUD_ARCHIVE_KICKS.with_lock(fn(kicks) {
+      let kick_now = if kicks.length() > 0 { Some(kicks[0]) } else { None }
+      kicks.clear()
+      kick_now
+    })
     match kick_now {
       Some(now) => {
         match sql_db::Db::attach(data + "/stillfail.db", 5000) {
@@ -402,17 +405,17 @@ pub fn run_cloud_back(
     }
   }
   archive.stop()
-  let gone = CLOUD_BACK_WAKE.lock()
-  gone.clear()
-  CLOUD_BACK_WAKE.unlock()
-  let left = CLOUD_BACK_ASKS.lock()
-  for ask in left { let _ = ask.reply.send(Err("station stopping")) }
-  left.clear()
-  CLOUD_BACK_ASKS.unlock()
-  let aleft = CLOUD_ATT_ASKS.lock()
-  for ask in aleft { let _ = ask.reply.send(Err("station stopping")) }
-  aleft.clear()
-  CLOUD_ATT_ASKS.unlock()
+  CLOUD_BACK_WAKE.with_lock(fn(gone) {
+    gone.clear()
+  })
+  CLOUD_BACK_ASKS.with_lock(fn(left) {
+    for ask in left { let _ = ask.reply.send(Err("station stopping")) }
+    left.clear()
+  })
+  CLOUD_ATT_ASKS.with_lock(fn(aleft) {
+    for ask in aleft { let _ = ask.reply.send(Err("station stopping")) }
+    aleft.clear()
+  })
 }
 
 fn cloud_back_answer(w : World, stop : host_runtime::CancelToken, data : String, origin : String, ask : CloudBackAsk, archive : Option[CloudArchive]) -> Result[Unit, String] {
@@ -596,9 +599,9 @@ pub fn cloud_bring_back(
   let evicted_sessions = match station_store::cloud_evicted_sessions(db, members) { Ok(k) => k; Err(e) => return Err(e.message) }
   // (nothing asked of it is away: its manifest is not read)
   if !(chat && evicted_threads.length() > 0) && !(files && evicted_sessions.length() > 0) { return Ok(()) }
-  let m = CLOUD_RESTORING.lock()
-  for k in members { m.set(k, true) }
-  CLOUD_RESTORING.unlock()
+  CLOUD_RESTORING.with_lock(fn(m) {
+    for k in members { m.set(k, true) }
+  })
   let res = fn() -> Result[Unit, String] {
     let src = match cloud_source(origin, db, targets, send, now, anchor,replay_key,deleted_set)? {
       Some(s) => s
@@ -698,9 +701,9 @@ pub fn cloud_bring_back(
     let sessions_left = match station_store::cloud_evicted_sessions(db, members) { Ok(k) => k.length(); Err(e) => return Err(e.message) }
     match station_store::cloud_touched(db, anchor, now, threads_left == 0 && sessions_left == 0) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
   }()
-  let m2 = CLOUD_RESTORING.lock()
-  for k in members { let _ = m2.remove(k) }
-  CLOUD_RESTORING.unlock()
+  CLOUD_RESTORING.with_lock(fn(m2) {
+    for k in members { let _ = m2.remove(k) }
+  })
   res
 }
 

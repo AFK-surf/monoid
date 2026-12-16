@@ -420,35 +420,36 @@ struct SlackAnswered {
 fn SlackAnswered::new() -> SlackAnswered { SlackAnswered::{ seen: Mutex::new(Map::new()), order: Mutex::new([]) } }
 
 fn SlackAnswered::has(self : SlackAnswered, ts : String) -> Bool {
-  let m = self.seen.lock()
-  let found = m.contains(ts)
-  self.seen.unlock()
+  let found = self.seen.with_lock(fn(m) {
+    let found = m.contains(ts)
+    found
+  })
   found
 }
 
 fn SlackAnswered::add(self : SlackAnswered, ts : String) -> Unit {
-  let m = self.seen.lock()
-  m.set(ts, true)
-  self.seen.unlock()
-  let o = self.order.lock()
-  o.push(ts)
-  if o.length() > 500 {
-    let old = o[0]
-    let m2 = self.seen.lock()
-    let _ = m2.remove(old)
-    self.seen.unlock()
-    let rest : Array[String] = []
-    for i in 1..<o.length() { rest.push(o[i]) }
-    o.clear()
-    for x in rest { o.push(x) }
-  }
-  self.order.unlock()
+  self.seen.with_lock(fn(m) {
+    m.set(ts, true)
+  })
+  self.order.with_lock(fn(o) {
+    o.push(ts)
+    if o.length() > 500 {
+      let old = o[0]
+      self.seen.with_lock(fn(m2) {
+        let _ = m2.remove(old)
+      })
+      let rest : Array[String] = []
+      for i in 1..<o.length() { rest.push(o[i]) }
+      o.clear()
+      for x in rest { o.push(x) }
+    }
+  })
 }
 
 fn SlackAnswered::drop(self : SlackAnswered, ts : String) -> Unit {
-  let m = self.seen.lock()
-  let _ = m.remove(ts)
-  self.seen.unlock()
+  self.seen.with_lock(fn(m) {
+    let _ = m.remove(ts)
+  })
 }
 
 // What a press asks of Slack, off the sessions actor: a word to the person alone (`chat.postEphemeral`), or the card

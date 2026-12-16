@@ -22,9 +22,10 @@ pub fn MoveHandle::stop_turn(self : MoveHandle, ws : String, by : String) -> Boo
 
 // Whether the turn under way was asked to stop.
 fn MoveHandle::stopping(self : MoveHandle) -> Bool {
-  let m = self.state.lock()
-  let s = m.contains("stopping")
-  self.state.unlock()
+  let s = self.state.with_lock(fn(m) {
+    let s = m.contains("stopping")
+    s
+  })
   s
 }
 

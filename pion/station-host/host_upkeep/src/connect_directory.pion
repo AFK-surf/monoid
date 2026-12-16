@@ -490,18 +490,19 @@ let CONNECT_ASKING : Mutex[Map[String,Bool]] = Mutex::new(Map::new())
 
 pub fn connect_asking_begin(data : String, id : String) -> Bool {
   let k = data + "\u{0}" + id
-  let m = CONNECT_ASKING.lock()
-  let busy = m.get(k) is Some(true)
-  if !busy { m.set(k,true) }
-  CONNECT_ASKING.unlock()
+  let busy = CONNECT_ASKING.with_lock(fn(m) {
+    let busy = m.get(k) is Some(true)
+    if !busy { m.set(k,true) }
+    busy
+  })
   !busy
 }
 
 pub fn connect_asking_end(data : String, id : String) -> Unit {
   let k = data + "\u{0}" + id
-  let m = CONNECT_ASKING.lock()
-  let _ = m.remove(k)
-  CONNECT_ASKING.unlock()
+  CONNECT_ASKING.with_lock(fn(m) {
+    let _ = m.remove(k)
+  })
 }
 
 // Whether connect `id` is moving now (in its pause/hand-off window or kept on disk until settled): not edited nor deleted meanwhile (409).

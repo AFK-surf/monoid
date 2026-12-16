@@ -29,29 +29,30 @@ fn SimulatorRecording::remove_file(self : SimulatorRecording) -> Unit {
 }
 
 pub fn SimulatorDebug::drop_recordings(self : SimulatorDebug) -> Unit {
-  let recordings = self.recordings.lock()
-  for id in recordings.keys() { recordings[id].remove_file() }
-  recordings.clear()
-  self.recordings.unlock()
+  self.recordings.with_lock(fn(recordings) {
+    for id in recordings.keys() { recordings[id].remove_file() }
+    recordings.clear()
+  })
 }
 
 fn SimulatorDebug::forget_recording(self : SimulatorDebug, udid : String) -> Unit {
-  let recordings = self.recordings.lock()
-  if let Some(job) = recordings.get(udid) {
-    recordings.remove(udid)
-    host_runtime::cancel(job.discard)
-    if job.finished.load() != 0 { job.remove_file() }
-  }
-  self.recordings.unlock()
+  self.recordings.with_lock(fn(recordings) {
+    if let Some(job) = recordings.get(udid) {
+      recordings.remove(udid)
+      host_runtime::cancel(job.discard)
+      if job.finished.load() != 0 { job.remove_file() }
+    }
+  })
 }
 
 pub fn SimulatorDebug::recording(self : SimulatorDebug, udid : String) -> Bool {
-  let recordings = self.recordings.lock()
-  let result = match recordings.get(udid) {
-    Some(job) => job.claimed.load() == 0
-    None => false
-  }
-  self.recordings.unlock()
+  let result = self.recordings.with_lock(fn(recordings) {
+    let result = match recordings.get(udid) {
+      Some(job) => job.claimed.load() == 0
+      None => false
+    }
+    result
+  })
   result
 }
 

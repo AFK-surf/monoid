@@ -38,16 +38,17 @@ fn HealthMonitor::new() -> HealthMonitor {
 }
 
 fn HealthMonitor::record_loop_lag(self : HealthMonitor, excess_ms : Int64) -> Unit {
-  let h = self.loop_lag.lock()
-  h.record(excess_ms)
-  self.loop_lag.unlock()
+  self.loop_lag.with_lock(fn(h) {
+    h.record(excess_ms)
+  })
 }
 
 fn HealthMonitor::rotate_loop_lag(self : HealthMonitor, window_ms : Int64) -> station_ops::LoopLag {
-  let h = self.loop_lag.lock()
-  let snap = h.snapshot(window_ms)
-  h.reset()
-  self.loop_lag.unlock()
+  let snap = self.loop_lag.with_lock(fn(h) {
+    let snap = h.snapshot(window_ms)
+    h.reset()
+    snap
+  })
   let _ = self.last_loop_lag.lock()
   self.last_loop_lag.set(Some(snap))
   self.last_loop_lag.unlock()

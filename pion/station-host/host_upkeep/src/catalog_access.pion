@@ -59,9 +59,10 @@ fn catalog_write_release(key : String) -> Unit {
 
 /// Keys of fences a writer holds or waits for (tests: none is left behind).
 pub fn catalog_write_locks_held() -> Int {
-  let m = CATALOG_WRITERS.lock()
-  let n = m.length()
-  CATALOG_WRITERS.unlock()
+  let n = CATALOG_WRITERS.with_lock(fn(m) {
+    let n = m.length()
+    n
+  })
   n
 }
 

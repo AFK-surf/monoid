@@ -19,9 +19,9 @@ struct DiskLowJob {
 }
 
 fn DiskLowJob::deliver(self : DiskLowJob, res : Result[Bool, String]) -> Unit {
-  let q = self.disk_low_done.lock()
-  q.push((self.token, res))
-  self.disk_low_done.unlock()
+  self.disk_low_done.with_lock(fn(q) {
+    q.push((self.token, res))
+  })
   let _ = self.box.try_send(Request::PlaceDrain)
   wake()
 }

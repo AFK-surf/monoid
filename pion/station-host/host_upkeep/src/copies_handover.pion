@@ -26,20 +26,20 @@ fn kept_write_gate_new() -> Mutex[Map[String, (Int, Int64, Int64)]] {
 }
 
 fn kept_write_begin(gate : Mutex[Map[String, (Int, Int64, Int64)]], key : String, now_ms : Int64) -> Unit {
-  let st = gate.lock()
-  let wk = "w:" + key
-  let (cur, _, seq) = st.get(wk).unwrap_or((0, -1L, 0L))
-  st.set(wk, (cur + 1, now_ms, seq + 1L))
-  gate.unlock()
+  gate.with_lock(fn(st) {
+    let wk = "w:" + key
+    let (cur, _, seq) = st.get(wk).unwrap_or((0, -1L, 0L))
+    st.set(wk, (cur + 1, now_ms, seq + 1L))
+  })
 }
 
 fn kept_write_end(gate : Mutex[Map[String, (Int, Int64, Int64)]], key : String, now_ms : Int64) -> Unit {
-  let st = gate.lock()
-  let wk = "w:" + key
-  let (cur, _, seq) = st.get(wk).unwrap_or((0, -1L, 0L))
-  let next = if cur <= 1 { 0 } else { cur - 1 }
-  st.set(wk, (next, now_ms, seq + 1L))
-  gate.unlock()
+  gate.with_lock(fn(st) {
+    let wk = "w:" + key
+    let (cur, _, seq) = st.get(wk).unwrap_or((0, -1L, 0L))
+    let next = if cur <= 1 { 0 } else { cur - 1 }
+    st.set(wk, (next, now_ms, seq + 1L))
+  })
 }
 
 // Returns `Some(seq_before)` if handover may inspect & transfer `key`, or `None` if an active write,

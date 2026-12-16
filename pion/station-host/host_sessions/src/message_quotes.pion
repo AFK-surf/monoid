@@ -95,9 +95,9 @@ fn submit_message_prep(
     cancel: cancel,
   })
   if pool.submit(job, immediate=cards.is_none()) { return true }
-  let m2 = MESSAGE_PREP_WAITERS.lock()
-  let _ = m2.remove(id)
-  MESSAGE_PREP_WAITERS.unlock()
+  MESSAGE_PREP_WAITERS.with_lock(fn(m2) {
+    let _ = m2.remove(id)
+  })
   // Card validation is required. If only a poster was requested, send without it.
   if cards.is_some() { on_done(Err("the station is busy; try again shortly")); return true }
   false

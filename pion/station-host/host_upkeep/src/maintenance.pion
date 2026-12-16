@@ -31,25 +31,27 @@ pub fn ColdPackControl::new() -> ColdPackControl {
 }
 
 pub fn ColdPackControl::cancel_pack(self : ColdPackControl, key : String) -> Bool {
-  let cleared = self.cleared_busy.lock()
-  cleared.set(key, true)
-  self.cleared_busy.unlock()
+  self.cleared_busy.with_lock(fn(cleared) {
+    cleared.set(key, true)
+  })
   let queued = self.pack_queue.cancel_pack(key)
-  let cancels = self.active_cancels.lock()
-  let mut active = false
-  if let Some(tok) = cancels.get(key) {
-    host_runtime::cancel(tok)
-    active = true
-  }
-  self.active_cancels.unlock()
+  let active = self.active_cancels.with_lock(fn(cancels) {
+    let mut active = false
+    if let Some(tok) = cancels.get(key) {
+      host_runtime::cancel(tok)
+      active = true
+    }
+    active
+  })
   queued || active
 }
 
 fn ColdPackControl::consume_cleared_busy(self : ColdPackControl, key : String) -> Bool {
-  let cleared = self.cleared_busy.lock()
-  let hit = cleared.contains(key)
-  if hit { let _ = cleared.remove(key) }
-  self.cleared_busy.unlock()
+  let hit = self.cleared_busy.with_lock(fn(cleared) {
+    let hit = cleared.contains(key)
+    if hit { let _ = cleared.remove(key) }
+    hit
+  })
   hit
 }
 
@@ -346,9 +348,9 @@ pub fn ArchiveCadence::pack_unfinished_archived_limit(
       self.pack_control.pack_queue.release()
       return Err("archive upkeep cancelled")
     }
-    let cancels = self.pack_control.active_cancels.lock()
-    cancels.set(key, pack_tok)
-    self.pack_control.active_cancels.unlock()
+    self.pack_control.active_cancels.with_lock(fn(cancels) {
+      cancels.set(key, pack_tok)
+    })
     attempted += 1
     let result = (owner.with_archived)(key,at,fn() -> Result[Unit,String] {
       pack_archived_room_with(
@@ -386,9 +388,9 @@ pub fn ArchiveCadence::pack_unfinished_archived_limit(
         has_cwd=has_cwd,
       )
     })
-    let cancels_done = self.pack_control.active_cancels.lock()
-    let _ = cancels_done.remove(key)
-    self.pack_control.active_cancels.unlock()
+    self.pack_control.active_cancels.with_lock(fn(cancels_done) {
+      let _ = cancels_done.remove(key)
+    })
     self.pack_control.pack_queue.release()
     match result { Ok(true) => packed += 1; Ok(false) => (); Err(e) => error = Some(e) }
     if attempted == max_attempts { break }

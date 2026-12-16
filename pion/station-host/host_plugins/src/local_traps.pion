@@ -57,9 +57,10 @@ fn same_local(a : reg::LocalPlugin, b : reg::LocalPlugin) -> Bool {
 /// Whether the disk must hear of it (the syncing thread's `flush_traps`).
 pub fn ran_here(data : String, ws : String, id : String, sha : String, why : String, ok : Bool, at_ms : Int64) -> Bool {
   let key = kept_key(data, ws, id, sha)
-  let held = LOCAL_TRAPS.lock()
-  let had = held.contains(key)
-  LOCAL_TRAPS.unlock()
+  let had = LOCAL_TRAPS.with_lock(fn(held) {
+    let had = held.contains(key)
+    had
+  })
   // (read from the disk once, as this module first runs here)
   let seed = if had {
     None
@@ -96,12 +97,13 @@ pub fn ran_here(data : String, ws : String, id : String, sha : String, why : Str
 
 /// Whether plugin `id`'s module `sha` of `ws` is quarantined as its runs here left it (nothing read).
 pub fn is_quarantined_here(data : String, ws : String, id : String, sha : String) -> Bool {
-  let m = LOCAL_TRAPS.lock()
-  let out = match m.get(kept_key(data, ws, id, sha)) {
-    Some(k) => k.plugin.quarantined.is_some()
-    None => false
-  }
-  LOCAL_TRAPS.unlock()
+  let out = LOCAL_TRAPS.with_lock(fn(m) {
+    let out = match m.get(kept_key(data, ws, id, sha)) {
+      Some(k) => k.plugin.quarantined.is_some()
+      None => false
+    }
+    out
+  })
   out
 }
 

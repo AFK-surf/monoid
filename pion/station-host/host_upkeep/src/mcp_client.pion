@@ -784,8 +784,9 @@ pub fn HttpMcp::call(self : HttpMcp, w : World, tool : String, args : base_codec
 
 // `close`: its session ended on the server (DELETE), two seconds at most.
 pub fn HttpMcp::close(self : HttpMcp, w : World, stop : host_runtime::CancelToken) -> Unit {
-  let held = self.session.lock()
-  let had = held.get("id").is_some()
-  self.session.unlock()
+  let had = self.session.with_lock(fn(held) {
+    let had = held.get("id").is_some()
+    had
+  })
   if had { let _ = self.send(w, "DELETE", "", MCP_HTTP_CLOSE_MS.to_int64(), stop) }
 }

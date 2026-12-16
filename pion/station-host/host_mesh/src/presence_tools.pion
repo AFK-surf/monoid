@@ -208,20 +208,20 @@ fn run_presence_stdin_writer(
     let mut chunk_opt : Option[String] = None
     let mut should_close = false
     {
-      let box = stdin_mu.lock()
-      if box.stop || box.closed {
-        should_close = true
-        if !box.closed { box.shut(box.stop, box.killed) }
-      } else {
-        match box.chunks.pop() {
-          Some(c) => chunk_opt = Some(c)
-          None => if box.eof {
-            should_close = true
-            box.closed = true
+      stdin_mu.with_lock(fn(box) {
+        if box.stop || box.closed {
+          should_close = true
+          if !box.closed { box.shut(box.stop, box.killed) }
+        } else {
+          match box.chunks.pop() {
+            Some(c) => chunk_opt = Some(c)
+            None => if box.eof {
+              should_close = true
+              box.closed = true
+            }
           }
         }
-      }
-      stdin_mu.unlock()
+      })
     }
     if should_close {
       pt_proc_close_stdin(h)
@@ -313,10 +313,10 @@ fn run_presence_proc_worker(
       let mut stop_now = false
       let mut killed_now = false
       {
-        let box = stdin_mu.lock()
-        stop_now = box.stop
-        killed_now = box.killed
-        stdin_mu.unlock()
+        stdin_mu.with_lock(fn(box) {
+          stop_now = box.stop
+          killed_now = box.killed
+        })
       }
       if stop_now {
         stdin_stop.store(1)
@@ -372,9 +372,9 @@ fn run_presence_proc_worker(
           let snap = out_mu.lock()
           out_mu.set(OutSnap::{ ..snap, exited: true, exit_code: Some(code) })
           out_mu.unlock()
-          let box = stdin_mu.lock()
-          box.shut(box.stop, box.killed)
-          stdin_mu.unlock()
+          stdin_mu.with_lock(fn(box) {
+            box.shut(box.stop, box.killed)
+          })
           stdin_stop.store(1)
           stdin_wake.notify()
           break
@@ -598,18 +598,18 @@ pub fn PresenceTools::dispatch_process_op(
     let mut overflow = false
     let mut already_closed = false
     {
-      let box = p.stdin_mu.lock()
-      if box.killed || box.closed || box.stop {
-        already_closed = true
-      } else if box.queued_bytes + data_len > PRESENCE_STDIN_MOST {
-        overflow = true
-        box.shut(true, true)
-      } else {
-        if data_len > 0 { box.chunks.push(data.to_string()) }
-        box.queued_bytes = box.queued_bytes + data_len
-        box.eof = box.eof || close_after
-      }
-      p.stdin_mu.unlock()
+      p.stdin_mu.with_lock(fn(box) {
+        if box.killed || box.closed || box.stop {
+          already_closed = true
+        } else if box.queued_bytes + data_len > PRESENCE_STDIN_MOST {
+          overflow = true
+          box.shut(true, true)
+        } else {
+          if data_len > 0 { box.chunks.push(data.to_string()) }
+          box.queued_bytes = box.queued_bytes + data_len
+          box.eof = box.eof || close_after
+        }
+      })
     }
     if already_closed {
       return Some(station_devices::dt_err("failed", "process input is closed"))

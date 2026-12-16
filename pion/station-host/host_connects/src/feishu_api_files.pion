@@ -30,12 +30,13 @@ fn feishu_token_cache_key(base : String, app_id : String, app_secret : String) -
 
 fn feishu_cached_token(base : String, app_id : String, app_secret : String, now_ms : Int64) -> Result[String, String] {
   let k = feishu_token_cache_key(base, app_id, app_secret)
-  let m = FEISHU_API_TOKENS.lock()
-  let hit = match m.get(k) {
-    Some(e) if now_ms < e.until_ms => Some(e.token)
-    _ => None
-  }
-  FEISHU_API_TOKENS.unlock()
+  let hit = FEISHU_API_TOKENS.with_lock(fn(m) {
+    let hit = match m.get(k) {
+      Some(e) if now_ms < e.until_ms => Some(e.token)
+      _ => None
+    }
+    hit
+  })
   match hit {
     Some(tok) => return Ok(tok)
     None => ()
@@ -76,17 +77,17 @@ fn feishu_cached_token(base : String, app_id : String, app_secret : String, now_
   }
   let ttl_sec = if expire - 600 > 60 { expire - 600 } else { 60 }
   let until_ms = now_ms + ttl_sec.to_int64() * 1000L
-  let m2 = FEISHU_API_TOKENS.lock()
-  m2.set(k, FeishuTokenEntry::{ token: tok, until_ms: until_ms })
-  FEISHU_API_TOKENS.unlock()
+  FEISHU_API_TOKENS.with_lock(fn(m2) {
+    m2.set(k, FeishuTokenEntry::{ token: tok, until_ms: until_ms })
+  })
   Ok(tok)
 }
 
 fn feishu_clear_cached_token(base : String, app_id : String, app_secret : String) -> Unit {
   let k = feishu_token_cache_key(base, app_id, app_secret)
-  let m = FEISHU_API_TOKENS.lock()
-  let _ = m.remove(k)
-  FEISHU_API_TOKENS.unlock()
+  FEISHU_API_TOKENS.with_lock(fn(m) {
+    let _ = m.remove(k)
+  })
 }
 
 fn http_request_raw_bytes_head(

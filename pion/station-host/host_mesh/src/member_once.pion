@@ -489,15 +489,15 @@ pub fn OnceBook::keep_sends(self : OnceBook, sends : Array[base_codec::Json], ws
   let m = self.slots.lock()
   let a = self.ages.lock()
   let o = self.held(m, a)
-  let u = self.under.lock()
-  for x in fresh {
-    let (slot, k) = x
-    if u.contains(slot) { continue }
-    match o.live(slot, now) { Some(had) if had.status >= 200 && had.status < 300 => continue; _ => () }
-    m.set(slot, k)
-    a.push(k.at, slot)
-  }
-  self.under.unlock()
+  self.under.with_lock(fn(u) {
+    for x in fresh {
+      let (slot, k) = x
+      if u.contains(slot) { continue }
+      match o.live(slot, now) { Some(had) if had.status >= 200 && had.status < 300 => continue; _ => () }
+      m.set(slot, k)
+      a.push(k.at, slot)
+    }
+  })
   a.prune(m, now)
   self.ages.unlock()
   self.slots.unlock()
@@ -507,16 +507,16 @@ pub fn OnceBook::keep_sends(self : OnceBook, sends : Array[base_codec::Json], ws
 // Of `picked`, those neither under way here nor kept here as written (a 2xx in its time).
 fn OnceBook::not_kept(self : OnceBook, picked : Array[(String, KeptWrite)], now : Int64) -> Array[(String, KeptWrite)] {
   let out : Array[(String, KeptWrite)] = []
-  let m = self.slots.lock()
-  let u = self.under.lock()
-  for x in picked {
-    let (slot, _) = x
-    if u.contains(slot) { continue }
-    match m.get(slot) { Some(had) if had.status >= 200 && had.status < 300 && now - had.at < ONCE_KEEP_MS => continue; _ => () }
-    out.push(x)
-  }
-  self.under.unlock()
-  self.slots.unlock()
+  self.slots.with_lock(fn(m) {
+    self.under.with_lock(fn(u) {
+      for x in picked {
+        let (slot, _) = x
+        if u.contains(slot) { continue }
+        match m.get(slot) { Some(had) if had.status >= 200 && had.status < 300 && now - had.at < ONCE_KEEP_MS => continue; _ => () }
+        out.push(x)
+      }
+    })
+  })
   out
 }
 
@@ -553,21 +553,21 @@ pub fn OnceBook::take(
     _ => ()
   }
   if slot != "" && kept.is_none() && !unread {
-    let u = self.under.lock()
-    match u.get(slot) {
-      Some(in_hash) => {
-        if req_hash != "" && in_hash != "" && in_hash != req_hash {
-          body_mismatch = true
-        } else {
-          waits = true
-          let w = self.waiting.lock()
-          w.set(ask.token, OnceWaiter::{ token: ask.token, slot: slot, path: ask.path, headers: ask.headers, body: ask.body })
-          self.waiting.unlock()
+    self.under.with_lock(fn(u) {
+      match u.get(slot) {
+        Some(in_hash) => {
+          if req_hash != "" && in_hash != "" && in_hash != req_hash {
+            body_mismatch = true
+          } else {
+            waits = true
+            self.waiting.with_lock(fn(w) {
+              w.set(ask.token, OnceWaiter::{ token: ask.token, slot: slot, path: ask.path, headers: ask.headers, body: ask.body })
+            })
+          }
         }
+        None => u.set(slot, req_hash)
       }
-      None => u.set(slot, req_hash)
-    }
-    self.under.unlock()
+    })
   }
   self.ages.unlock()
   self.slots.unlock()
@@ -632,24 +632,25 @@ fn OnceBook::answered(
 // The write under way `slot` answered as it goes: not kept, its slot let go (its waiters time out at the door alone,
 // and ask again).
 fn OnceBook::let_go(self : OnceBook, slot : String) -> Unit {
-  let _ = self.slots.lock()
-  let _ = self.waiters_of_with_hash(slot)
-  self.slots.unlock()
+  self.slots.with_lock(fn(_) {
+    let _ = self.waiters_of_with_hash(slot)
+  })
 }
 
 // `slot` no longer under way, and the requests that waited for it (the book's lock held).
 fn OnceBook::waiters_of_with_hash(self : OnceBook, slot : String) -> (String, Array[OnceWaiter]) {
-  let u = self.under.lock()
-  let h = u.get(slot).unwrap_or("")
-  let _ = u.remove(slot)
-  self.under.unlock()
+  let h = self.under.with_lock(fn(u) {
+    let h = u.get(slot).unwrap_or("")
+    let _ = u.remove(slot)
+    h
+  })
   let out : Array[OnceWaiter] = []
-  let w = self.waiting.lock()
-  for token in w.keys() {
-    let item = w[token]
-    if item.slot == slot { out.push(item) }
-  }
-  for item in out { let _ = w.remove(item.token) }
-  self.waiting.unlock()
+  self.waiting.with_lock(fn(w) {
+    for token in w.keys() {
+      let item = w[token]
+      if item.slot == slot { out.push(item) }
+    }
+    for item in out { let _ = w.remove(item.token) }
+  })
   (h, out)
 }

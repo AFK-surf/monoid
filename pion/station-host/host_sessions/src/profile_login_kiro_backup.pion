@@ -33,9 +33,9 @@ fn kiro_dec_active_locked(book : KiroDirBook, data_dir : String) -> Unit {
 }
 
 fn kiro_mark_active(data_dir : String) -> Unit {
-  let book = KIRO_DIR_STATE.lock()
-  book.active.set(data_dir, book.active.get(data_dir).unwrap_or(0) + 1)
-  KIRO_DIR_STATE.unlock()
+  KIRO_DIR_STATE.with_lock(fn(book) {
+    book.active.set(data_dir, book.active.get(data_dir).unwrap_or(0) + 1)
+  })
 }
 
 fn kiro_unmark_active(data_dir : String) -> Unit {
@@ -45,9 +45,10 @@ fn kiro_unmark_active(data_dir : String) -> Unit {
 }
 
 fn kiro_is_active(data_dir : String) -> Bool {
-  let book = KIRO_DIR_STATE.lock()
-  let active = book.active.get(data_dir).unwrap_or(0) > 0 || book.pending.contains(data_dir)
-  KIRO_DIR_STATE.unlock()
+  let active = KIRO_DIR_STATE.with_lock(fn(book) {
+    let active = book.active.get(data_dir).unwrap_or(0) > 0 || book.pending.contains(data_dir)
+    active
+  })
   active
 }
 
@@ -88,21 +89,23 @@ fn kiro_begin_aside(data_dir : String) -> Result[Int64, String] {
 // Registers an off-actor deferred finalize for `(data_dir, gen)`. Keeps `active` held until either the
 // worker runs `kiro_run_scheduled_finalize` or a newer `kiro_begin_aside` drains it synchronously.
 fn kiro_schedule_finalize(data_dir : String, gen : Int64, succeeded : Bool, created_mac_home : String) -> Bool {
-  let book = KIRO_DIR_STATE.lock()
-  let ok = if gen > 0L && book.gen.get(data_dir).unwrap_or(0L) == gen {
-    book.pending.set(data_dir, KiroPendingFinalize::{ gen: gen, succeeded: succeeded, created_mac_home: created_mac_home })
-    true
-  } else {
-    false
-  }
-  KIRO_DIR_STATE.unlock()
+  let ok = KIRO_DIR_STATE.with_lock(fn(book) {
+    let ok = if gen > 0L && book.gen.get(data_dir).unwrap_or(0L) == gen {
+      book.pending.set(data_dir, KiroPendingFinalize::{ gen: gen, succeeded: succeeded, created_mac_home: created_mac_home })
+      true
+    } else {
+      false
+    }
+    ok
+  })
   ok
 }
 
 fn kiro_is_pending_gen(data_dir : String, gen : Int64) -> Bool {
-  let book = KIRO_DIR_STATE.lock()
-  let still = match book.pending.get(data_dir) { Some(p) => p.gen == gen; None => false }
-  KIRO_DIR_STATE.unlock()
+  let still = KIRO_DIR_STATE.with_lock(fn(book) {
+    let still = match book.pending.get(data_dir) { Some(p) => p.gen == gen; None => false }
+    still
+  })
   still
 }
 

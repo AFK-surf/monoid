@@ -411,10 +411,10 @@ fn MemberReadLane::close(self : MemberReadLane) -> Unit {
   self.fast.queue.close()
   self.slow.queue.close()
   self.gate.unlock()
-  let tell = self.closed_tell.lock()
-  for ch in tell { let _ = ch.send(true) }
-  tell.clear()
-  self.closed_tell.unlock()
+  self.closed_tell.with_lock(fn(tell) {
+    for ch in tell { let _ = ch.send(true) }
+    tell.clear()
+  })
 }
 
 /// Whether `job` was taken; refused (answered busy) when its queue is full or the lane stopping, or, `quiet`, left to
@@ -499,9 +499,10 @@ fn MemberReadLane::serve(self : MemberReadLane, w : World, queue : Channel[LaneJ
 
 // (tests: the next job this lane's threads take waits till it is let go, `hold_next`)
 fn MemberReadLane::before_next(self : MemberReadLane, conn : ReadConn) -> Unit {
-  let ins = self.held_in_sql.lock()
-  let in_sql = if ins.length() > 0 { Some(ins.pop()) } else { None }
-  self.held_in_sql.unlock()
+  let in_sql = self.held_in_sql.with_lock(fn(ins) {
+    let in_sql = if ins.length() > 0 { Some(ins.pop()) } else { None }
+    in_sql
+  })
   match in_sql {
     Some(Some(entered)) => {
       let _ = entered.send(true)
@@ -510,9 +511,10 @@ fn MemberReadLane::before_next(self : MemberReadLane, conn : ReadConn) -> Unit {
     }
     _ => ()
   }
-  let hs = self.held_next.lock()
-  let mine = if hs.length() > 0 { Some(hs.pop()) } else { None }
-  self.held_next.unlock()
+  let mine = self.held_next.with_lock(fn(hs) {
+    let mine = if hs.length() > 0 { Some(hs.pop()) } else { None }
+    mine
+  })
   match mine {
     Some(Some((entered, release))) => {
       let _ = entered.send(true)
@@ -536,26 +538,26 @@ fn note_timeline_end_taken(data : String) -> Unit {
 /// lets go of it as it tells it), so a send to it never waits, whoever receives or not.
 pub fn MemberReadLane::tell_when_closed(self : MemberReadLane) -> Channel[Bool] {
   let closed : Channel[Bool] = Channel::new(1)
-  let tell = self.closed_tell.lock()
-  if self.stopped.load() != 0 { let _ = closed.send(true) } else { tell.push(closed) }
-  self.closed_tell.unlock()
+  self.closed_tell.with_lock(fn(tell) {
+    if self.stopped.load() != 0 { let _ = closed.send(true) } else { tell.push(closed) }
+  })
   closed
 }
 
 /// Tests only (host_connects/tests; `scripts/check.sh` refuses a call elsewhere): the next job a thread of this lane
 /// takes tells `entered`, then runs a statement on its connection that ends only once the lane is stopped, then reads.
 pub fn MemberReadLane::hold_next_in_sql(self : MemberReadLane, entered : Channel[Bool]) -> Unit {
-  let hs = self.held_in_sql.lock()
-  hs.push(entered)
-  self.held_in_sql.unlock()
+  self.held_in_sql.with_lock(fn(hs) {
+    hs.push(entered)
+  })
 }
 
 /// Tests only (host_connects/tests; `scripts/check.sh` refuses a call elsewhere): the next job a thread of this lane
 /// takes tells `entered` and waits for `release` before it reads.
 pub fn MemberReadLane::hold_next(self : MemberReadLane, entered : Channel[Bool], release : Channel[Bool]) -> Unit {
-  let hs = self.held_next.lock()
-  hs.push((entered, release))
-  self.held_next.unlock()
+  self.held_next.with_lock(fn(hs) {
+    hs.push((entered, release))
+  })
 }
 
 // (tests: the actor waiting for this ask's read is told it ran, `set_read_lane_inline`)
@@ -788,9 +790,9 @@ fn submit_kept_reads(data : String, mine : Array[LaneRead]) -> Unit {
           // (tests: the read as before the lane, the actor going on only once it was answered)
           Some(t) if inline => {
             let ran : Channel[Bool] = Channel::new(1)
-            let ws = l.waited.lock()
-            ws.push((t, ran))
-            l.waited.unlock()
+            l.waited.with_lock(fn(ws) {
+              ws.push((t, ran))
+            })
             if l.submit(job) { let _ = ran.recv() } else { l.ran(Some(t)) }
           }
           _ => { let _ = l.submit(job) }
@@ -805,9 +807,10 @@ fn submit_kept_reads(data : String, mine : Array[LaneRead]) -> Unit {
 let READ_LANE_INLINE : Mutex[Array[String]] = Mutex::new([])
 
 fn read_lane_inline(data : String) -> Bool {
-  let all = READ_LANE_INLINE.lock()
-  let on = all.length() > 0 && all.contains(canonical_db_path(data + "/stillfail.db"))
-  READ_LANE_INLINE.unlock()
+  let on = READ_LANE_INLINE.with_lock(fn(all) {
+    let on = all.length() > 0 && all.contains(canonical_db_path(data + "/stillfail.db"))
+    on
+  })
   on
 }
 
@@ -816,13 +819,13 @@ fn read_lane_inline(data : String) -> Bool {
 /// when the actor read them itself: the reference the read lane's equivalence runs against.
 pub fn set_read_lane_inline(data : String, on : Bool) -> Unit {
   let key = canonical_db_path(data + "/stillfail.db")
-  let all = READ_LANE_INLINE.lock()
-  let kept : Array[String] = []
-  for x in all { if x != key { kept.push(x) } }
-  all.clear()
-  for x in kept { all.push(x) }
-  if on { all.push(key) }
-  READ_LANE_INLINE.unlock()
+  READ_LANE_INLINE.with_lock(fn(all) {
+    let kept : Array[String] = []
+    for x in all { if x != key { kept.push(x) } }
+    all.clear()
+    for x in kept { all.push(x) }
+    if on { all.push(key) }
+  })
 }
 
 /// Detach this request's reads before yielding so another request cannot hand them on.

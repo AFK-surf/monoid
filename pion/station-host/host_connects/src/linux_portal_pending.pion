@@ -153,9 +153,10 @@ fn linux_portal_watcher_run(w : World, data : String, stop_flag : AtomicInt, wak
 fn linux_portal_desktop_state(data : String) -> (Bool, Bool, Int, Int) {
   match linux_portal_watcher_get(data) {
     Some(watcher) => {
-      let st = watcher.state.lock()
-      let res = (st.asking, !st.asking && st.last_error.is_some(), st.width, st.height)
-      watcher.state.unlock()
+      let res = watcher.state.with_lock(fn(st) {
+        let res = (st.asking, !st.asking && st.last_error.is_some(), st.width, st.height)
+        res
+      })
       res
     }
     None => (false, false, 0, 0)
@@ -165,10 +166,10 @@ fn linux_portal_desktop_state(data : String) -> (Bool, Bool, Int, Int) {
 fn portal_record_failure(key : String, err : String) -> Unit {
   if key == "" { return }
   if let Some(watcher) = linux_portal_watcher_get(key) {
-    let st = watcher.state.lock()
-    st.asking = false
-    st.last_error = Some(err)
-    watcher.state.unlock()
+    watcher.state.with_lock(fn(st) {
+      st.asking = false
+      st.last_error = Some(err)
+    })
     if let Some(v) = watcher.views { v.changed() }
   }
 }
@@ -369,10 +370,10 @@ fn linux_split_reason(raw : String) -> (Option[String], String) {
 fn portal_record_size(key : String, rw : Int, rh : Int) -> Unit {
   if key == "" || rw <= 0 || rh <= 0 { return }
   if let Some(watcher) = linux_portal_watcher_get(key) {
-    let st = watcher.state.lock()
-    st.width = rw
-    st.height = rh
-    watcher.state.unlock()
+    watcher.state.with_lock(fn(st) {
+      st.width = rw
+      st.height = rh
+    })
     if let Some(v) = watcher.views { v.changed() }
   }
 }

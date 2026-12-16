@@ -81,18 +81,19 @@ pub fn PosixShellCache::resolve(
   there : (String) -> Bool,
 ) -> Result[String, String] {
   let key = value("CLAUDE_CODE_GIT_BASH_PATH") + "\x00" + value("PATH") + "\x00" + value("ProgramFiles") + "\x00" + value("ProgramFiles(x86)") + "\x00" + value("LOCALAPPDATA")
-  let m = self.kept.lock()
-  let cached = m.get(key)
-  self.kept.unlock()
+  let cached = self.kept.with_lock(fn(m) {
+    let cached = m.get(key)
+    cached
+  })
   if let Some(sh) = cached { return Ok(sh) }
   match git_shell_with_saved(value, read_saved, there) {
     Some(sh) => {
-      let m2 = self.kept.lock()
-      if m2.length() >= 32 {
-        for k in m2.keys() { m2.remove(k); break }
-      }
-      m2.set(key, sh)
-      self.kept.unlock()
+      self.kept.with_lock(fn(m2) {
+        if m2.length() >= 32 {
+          for k in m2.keys() { m2.remove(k); break }
+        }
+        m2.set(key, sh)
+      })
       Ok(sh)
     }
     None => Err(NO_SHELL)

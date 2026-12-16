@@ -76,11 +76,11 @@ fn DriveHttpState::attach_roots_refresher(self : DriveHttpState, tx : host_runti
 
 fn DriveHttpState::request_roots_refresh(self : DriveHttpState, roots : Array[String]) -> Unit {
   if roots.length() == 0 { return }
-  let q = self.pending_roots.lock()
-  for r in roots {
-    if !q.contains(r) { q.push(r) }
-  }
-  self.pending_roots.unlock()
+  self.pending_roots.with_lock(fn(q) {
+    for r in roots {
+      if !q.contains(r) { q.push(r) }
+    }
+  })
   let tx = self.roots_refresh_tx.lock()
   self.roots_refresh_tx.unlock()
   if let Some(m) = tx { let _ = m.try_send(()) }
@@ -105,9 +105,9 @@ fn DriveHttpState::attach_helper_with_home(self : DriveHttpState, home : String,
   let _ = self.helper_slot.lock()
   self.helper_slot.set(Some(helper))
   self.helper_slot.unlock()
-  let hs = self.helper_home.lock()
-  hs[0] = home
-  self.helper_home.unlock()
+  self.helper_home.with_lock(fn(hs) {
+    hs[0] = home
+  })
   let _ = self.helper_dirty.lock()
   self.helper_dirty.set(Some(dirty))
   self.helper_dirty.unlock()
@@ -140,9 +140,10 @@ fn DriveHttpState::get_helper_files(self : DriveHttpState) -> Option[HelperFiles
   let helper = self.helper_slot.lock()
   self.helper_slot.unlock()
   let helper = match helper { Some(h) => h; None => return None }
-  let hs = self.helper_home.lock()
-  let home = hs[0]
-  self.helper_home.unlock()
+  let home = self.helper_home.with_lock(fn(hs) {
+    let home = hs[0]
+    home
+  })
   let dirty = self.helper_dirty.lock()
   self.helper_dirty.unlock()
   Some(HelperFiles::{
@@ -165,9 +166,10 @@ fn DriveHttpState::get_helper_files(self : DriveHttpState) -> Option[HelperFiles
 }
 
 pub fn DriveHttpState::grant_key(self : DriveHttpState) -> Result[Bytes, String] {
-  let m = self.key.lock()
-  let kept = m.get("key")
-  self.key.unlock()
+  let kept = self.key.with_lock(fn(m) {
+    let kept = m.get("key")
+    kept
+  })
   match kept {
     Some(hex) => match base_codec::hex_decode(hex) { Some(k) => return Ok(k); None => () }
     None => ()

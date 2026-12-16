@@ -147,9 +147,10 @@ fn station_of(plane : host_mesh::PlaneInbox, ws : String, given : String) -> Opt
 }
 
 fn MoveHandle::get(self : MoveHandle, k : String) -> base_codec::Json {
-  let m = self.state.lock()
-  let v = m.get(k)
-  self.state.unlock()
+  let v = self.state.with_lock(fn(m) {
+    let v = m.get(k)
+    v
+  })
   match v { Some(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(_) => base_codec::json_null() }; None => base_codec::json_null() }
 }
 
@@ -161,13 +162,14 @@ fn MoveHandle::set(self : MoveHandle, k : String, v : base_codec::Json) -> Unit 
 
 // Takes the one turn there is for workspace `ws`: false while another is under way.
 fn MoveHandle::take(self : MoveHandle, ws : String) -> Bool {
-  let m = self.state.lock()
-  let free = m.get("busy") != Some("true")
-  if free {
-    m.set("busy","true")
-    m.set("turn_ws",ws)
-  }
-  self.state.unlock()
+  let free = self.state.with_lock(fn(m) {
+    let free = m.get("busy") != Some("true")
+    if free {
+      m.set("busy","true")
+      m.set("turn_ws",ws)
+    }
+    free
+  })
   free
 }
 

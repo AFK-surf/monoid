@@ -39,9 +39,9 @@ fn GroupShellRouter::start_forwarder(self : GroupShellRouter, s : Scope, transpo
         None => break
         Some(req) => {
           let id = router.alloc_id()
-          let m = router.waiters.lock()
-          m.set(id, req.reply)
-          router.waiters.unlock()
+          router.waiters.with_lock(fn(m) {
+            m.set(id, req.reply)
+          })
           let bytes_opt : Option[Bytes] = match req.bytes_b64 {
             Some(s) => base_codec::base64_decode(s)
             None => None
@@ -54,10 +54,11 @@ fn GroupShellRouter::start_forwarder(self : GroupShellRouter, s : Scope, transpo
 }
 
 fn GroupShellRouter::complete(self : GroupShellRouter, d : host_shim::ShellDone) -> Unit {
-  let m = self.waiters.lock()
-  let ch_opt = m.get(d.id)
-  let _ = m.remove(d.id)
-  self.waiters.unlock()
+  let ch_opt = self.waiters.with_lock(fn(m) {
+    let ch_opt = m.get(d.id)
+    let _ = m.remove(d.id)
+    ch_opt
+  })
   match ch_opt {
     Some(ch) => {
       let b64 = match d.bytes { Some(b) => Some(base_codec::base64_encode(b)); None => None }
@@ -68,17 +69,17 @@ fn GroupShellRouter::complete(self : GroupShellRouter, d : host_shim::ShellDone)
 }
 
 fn GroupShellRouter::close_all(self : GroupShellRouter) -> Unit {
-  let m = self.waiters.lock()
-  for id in m.keys() {
-    match m.get(id) {
-      Some(ch) => {
-        let _ = ch.send(host_connects::GroupShellDone::{ error: Some("station stopping"), json: None, bytes_b64: None })
+  self.waiters.with_lock(fn(m) {
+    for id in m.keys() {
+      match m.get(id) {
+        Some(ch) => {
+          let _ = ch.send(host_connects::GroupShellDone::{ error: Some("station stopping"), json: None, bytes_b64: None })
+        }
+        None => ()
       }
-      None => ()
     }
-  }
-  m.clear()
-  self.waiters.unlock()
+    m.clear()
+  })
 }
 
 fn group_post_message(

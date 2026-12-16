@@ -168,23 +168,23 @@ fn WorkloadSampler::drain_to_db(self : WorkloadSampler, db : sql_db::Db, now_ms 
   let cur_q = station_store::floor_quarter(now_ms)
   match station_store::flush_host_15m(db, c_segs, m_segs, now_ms) {
     Ok(wrote) => {
-      let st_arr = self.st.lock()
-      st_arr[0] = WorkloadState::{ ..st_arr[0], last_flush_at: now_ms, last_flushed_q: cur_q, has_flushed_q: true }
-      self.st.unlock()
+      self.st.with_lock(fn(st_arr) {
+        st_arr[0] = WorkloadState::{ ..st_arr[0], last_flush_at: now_ms, last_flushed_q: cur_q, has_flushed_q: true }
+      })
       wrote
     }
     Err(_) => {
       // Restore unsent segments in front of any newly sampled ones.
-      let c2 = self.cpus.lock()
-      let m2 = self.mems.lock()
-      for c in c2 { taken_cpus.push(c) }
-      c2.clear()
-      for c in taken_cpus { c2.push(c) }
-      for m in m2 { taken_mems.push(m) }
-      m2.clear()
-      for m in taken_mems { m2.push(m) }
-      self.mems.unlock()
-      self.cpus.unlock()
+      self.cpus.with_lock(fn(c2) {
+        self.mems.with_lock(fn(m2) {
+          for c in c2 { taken_cpus.push(c) }
+          c2.clear()
+          for c in taken_cpus { c2.push(c) }
+          for m in m2 { taken_mems.push(m) }
+          m2.clear()
+          for m in taken_mems { m2.push(m) }
+        })
+      })
       false
     }
   }

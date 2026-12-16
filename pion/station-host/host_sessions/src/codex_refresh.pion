@@ -161,16 +161,17 @@ fn codex_serving_key(data : String, key : String) -> String {
 
 fn codex_serving_told(data : String, key : String, running : Bool) -> Unit {
   let k = codex_serving_key(data, key)
-  let m = CODEX_SERVING.lock()
-  let n = m.get(k).unwrap_or(0) + (if running { 1 } else { -1 })
-  if n > 0 { m.set(k, n) } else { let _ = m.remove(k) }
-  CODEX_SERVING.unlock()
+  CODEX_SERVING.with_lock(fn(m) {
+    let n = m.get(k).unwrap_or(0) + (if running { 1 } else { -1 })
+    if n > 0 { m.set(k, n) } else { let _ = m.remove(k) }
+  })
 }
 
 fn codex_serving(data : String, profile : String) -> Bool {
-  let m = CODEX_SERVING.lock()
-  let on = m.contains(codex_serving_key(data, profile))
-  CODEX_SERVING.unlock()
+  let on = CODEX_SERVING.with_lock(fn(m) {
+    let on = m.contains(codex_serving_key(data, profile))
+    on
+  })
   on
 }
 

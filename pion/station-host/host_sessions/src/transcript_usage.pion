@@ -48,10 +48,11 @@ fn UsageCounter::is_dead(self : UsageCounter) -> Bool {
 
 fn UsageCounter::changed_seq(self : UsageCounter,key : String) -> Int64 {
   let gen = (self.seq.fetch_add(1) + 1).to_int64()
-  let pending = self.pending.lock()
-  let notify = pending.length() == 0
-  pending.set(key,gen)
-  self.pending.unlock()
+  let notify = self.pending.with_lock(fn(pending) {
+    let notify = pending.length() == 0
+    pending.set(key,gen)
+    notify
+  })
   if notify { let _ = self.wake.send(true) }
   gen
 }
@@ -61,28 +62,30 @@ fn UsageCounter::changed(self : UsageCounter,key : String) -> Unit {
 }
 
 fn UsageCounter::flushed_at(self : UsageCounter,key : String) -> Int64 {
-  let m = self.flushed.lock()
-  let v = m.get(key).unwrap_or(0L)
-  self.flushed.unlock()
+  let v = self.flushed.with_lock(fn(m) {
+    let v = m.get(key).unwrap_or(0L)
+    v
+  })
   v
 }
 
 fn UsageCounter::failed_at(self : UsageCounter,key : String) -> Int64 {
-  let m = self.failed.lock()
-  let v = m.get(key).unwrap_or(0L)
-  self.failed.unlock()
+  let v = self.failed.with_lock(fn(m) {
+    let v = m.get(key).unwrap_or(0L)
+    v
+  })
   v
 }
 
 fn UsageCounter::mark_flushed(self : UsageCounter, batch : Array[(String, Int64)], on_notify : Option[() -> Unit] = None) -> Unit {
   if batch.length() == 0 { return }
-  let m = self.flushed.lock()
-  for it in batch {
-    let (k, gen) = it
-    let cur = m.get(k).unwrap_or(0L)
-    if gen > cur { m.set(k, gen) }
-  }
-  self.flushed.unlock()
+  self.flushed.with_lock(fn(m) {
+    for it in batch {
+      let (k, gen) = it
+      let cur = m.get(k).unwrap_or(0L)
+      if gen > cur { m.set(k, gen) }
+    }
+  })
   match on_notify {
     Some(cb) => cb()
     None => ()
@@ -92,13 +95,13 @@ fn UsageCounter::mark_flushed(self : UsageCounter, batch : Array[(String, Int64)
 
 fn UsageCounter::mark_failed(self : UsageCounter,batch : Array[(String,Int64)]) -> Unit {
   if batch.length() == 0 { return }
-  let m = self.failed.lock()
-  for it in batch {
-    let (k, gen) = it
-    let cur = m.get(k).unwrap_or(0L)
-    if gen > cur { m.set(k, gen) }
-  }
-  self.failed.unlock()
+  self.failed.with_lock(fn(m) {
+    for it in batch {
+      let (k, gen) = it
+      let cur = m.get(k).unwrap_or(0L)
+      if gen > cur { m.set(k, gen) }
+    }
+  })
   wake()
 }
 
@@ -458,12 +461,13 @@ fn UsageCounter::sweep_once(
       if has_usage_chat_dirty(db) { enqueue_usage_maintenance() }
       if counted.length() > 0 {
         self.cache_wake.tell()
-        let q = self.usage_ready.lock()
-        let mut pushed = false
-        for k in counted {
-          if k != "" && !save_err.contains(k) && !q.contains(k) { q.push(k); pushed = true }
-        }
-        self.usage_ready.unlock()
+        let pushed = self.usage_ready.with_lock(fn(q) {
+          let mut pushed = false
+          for k in counted {
+            if k != "" && !save_err.contains(k) && !q.contains(k) { q.push(k); pushed = true }
+          }
+          pushed
+        })
         if pushed { wake() }
       }
       Ok(match base_codec::json_get(answer, "added") { Some(Num(d, _)) => d.to_int(); _ => 0 })

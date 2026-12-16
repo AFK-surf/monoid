@@ -281,24 +281,26 @@ fn LinuxScreenTools::new(data : String) -> LinuxScreenTools {
 let LINUX_SCREEN_TOOLS_REG : Mutex[Map[String, LinuxScreenTools]] = Mutex::new(Map::new())
 
 fn linux_screen_tools_for(data : String) -> LinuxScreenTools {
-  let reg = LINUX_SCREEN_TOOLS_REG.lock()
-  let tools = match reg.get(data) {
-    Some(existing) => existing
-    None => {
-      let created = LinuxScreenTools::new(data)
-      reg.set(data, created)
-      created
+  let tools = LINUX_SCREEN_TOOLS_REG.with_lock(fn(reg) {
+    let tools = match reg.get(data) {
+      Some(existing) => existing
+      None => {
+        let created = LinuxScreenTools::new(data)
+        reg.set(data, created)
+        created
+      }
     }
-  }
-  LINUX_SCREEN_TOOLS_REG.unlock()
+    tools
+  })
   tools
 }
 
 fn close_linux_screen_tools(data : String) -> Unit {
-  let reg = LINUX_SCREEN_TOOLS_REG.lock()
-  let existing = reg.get(data)
-  let _ = reg.remove(data)
-  LINUX_SCREEN_TOOLS_REG.unlock()
+  let existing = LINUX_SCREEN_TOOLS_REG.with_lock(fn(reg) {
+    let existing = reg.get(data)
+    let _ = reg.remove(data)
+    existing
+  })
   if let Some(tools) = existing { tools.close() }
 }
 

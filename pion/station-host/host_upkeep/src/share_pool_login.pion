@@ -463,19 +463,20 @@ pub fn pool_said_user_code(c : Option[String]) -> Option[String] {
 
 // Whether this station is a pool now (the share actor says it as its pool's role changes).
 pub fn ShareEventQueue::is_pool(self : ShareEventQueue) -> Bool {
-  let st = self.inner.lock()
-  let v = st.pool_is
-  self.inner.unlock()
+  let v = self.inner.with_lock(fn(st) {
+    let v = st.pool_is
+    v
+  })
   v
 }
 
 // (each time it leaves the pool's role counted: the sessions actor ends the sign-in under way for it, whatever came
 // after, pool_logins.pion `pool_configured`)
 pub fn ShareEventQueue::set_pool(self : ShareEventQueue, v : Bool) -> Unit {
-  let st = self.inner.lock()
-  if st.pool_is && !v { st.pool_left_gen = st.pool_left_gen + 1L }
-  st.pool_is = v
-  self.inner.unlock()
+  self.inner.with_lock(fn(st) {
+    if st.pool_is && !v { st.pool_left_gen = st.pool_left_gen + 1L }
+    st.pool_is = v
+  })
 }
 
 // The sign-in as the sessions actor says it now ("": none), and when it ended (-1: under way).
@@ -486,9 +487,9 @@ pub fn ShareEventQueue::say_pool_login(self : ShareEventQueue, text : String, en
 
 // All sign-ins as the sessions actor says them now (sorted active-first then ended-desc), each with ended_at (-1: active).
 pub fn ShareEventQueue::say_pool_logins(self : ShareEventQueue, entries : Array[(String, Int64)]) -> Unit {
-  let st = self.inner.lock()
-  st.pool_said_entries = entries
-  self.inner.unlock()
+  self.inner.with_lock(fn(st) {
+    st.pool_said_entries = entries
+  })
 }
 
 // Browser capability fields are live. A kept terminal snapshot never includes an open browser.
@@ -541,34 +542,36 @@ pub struct PoolConfigOp {
 // How often this station has left the pool's role and whether it is a pool now, read at once under one lock (what a
 // config's sign-in is acted on by, as each put is taken and again once it started: pool_logins.pion `pool_configured`).
 pub fn ShareEventQueue::pool_role_state(self : ShareEventQueue) -> (Int64, Bool) {
-  let st = self.inner.lock()
-  let v = (st.pool_left_gen, st.pool_is)
-  self.inner.unlock()
+  let v = self.inner.with_lock(fn(st) {
+    let v = (st.pool_left_gen, st.pool_is)
+    v
+  })
   v
 }
 
 // How often this station has left the pool's role, as the share actor counted it last.
 pub fn ShareEventQueue::pool_left_gen(self : ShareEventQueue) -> Int64 {
-  let st = self.inner.lock()
-  let v = st.pool_left_gen
-  self.inner.unlock()
+  let v = self.inner.with_lock(fn(st) {
+    let v = st.pool_left_gen
+    v
+  })
   v
 }
 
 pub fn ShareEventQueue::add_applied_profile_ops(self : ShareEventQueue, ids : Array[String]) -> Unit {
   if ids.length() == 0 { return }
-  let st = self.inner.lock()
-  for id in ids {
-    if id != "" && !st.pool_applied_ops.contains(id) { st.pool_applied_ops.push(id) }
-  }
-  if st.pool_applied_ops.length() > POOL_PROFILE_OPS_KEPT {
-    let start = st.pool_applied_ops.length() - POOL_PROFILE_OPS_KEPT
-    let trimmed : Array[String] = []
-    for i in start..<st.pool_applied_ops.length() { trimmed.push(st.pool_applied_ops[i]) }
-    st.pool_applied_ops.clear()
-    for id in trimmed { st.pool_applied_ops.push(id) }
-  }
-  self.inner.unlock()
+  self.inner.with_lock(fn(st) {
+    for id in ids {
+      if id != "" && !st.pool_applied_ops.contains(id) { st.pool_applied_ops.push(id) }
+    }
+    if st.pool_applied_ops.length() > POOL_PROFILE_OPS_KEPT {
+      let start = st.pool_applied_ops.length() - POOL_PROFILE_OPS_KEPT
+      let trimmed : Array[String] = []
+      for i in start..<st.pool_applied_ops.length() { trimmed.push(st.pool_applied_ops[i]) }
+      st.pool_applied_ops.clear()
+      for id in trimmed { st.pool_applied_ops.push(id) }
+    }
+  })
 }
 
 pub fn ShareEventQueue::applied_profile_ops(self : ShareEventQueue) -> Array[String] {
@@ -580,16 +583,17 @@ pub fn ShareEventQueue::applied_profile_ops(self : ShareEventQueue) -> Array[Str
 
 // Whether another put may be taken: none past POOL_LOGIN_ASKED_MOST waiting, so none is ever let go.
 fn ShareEventQueue::pool_room(self : ShareEventQueue) -> Bool {
-  let st = self.inner.lock()
-  let ok = st.pool_ops.length() < POOL_LOGIN_ASKED_MOST
-  self.inner.unlock()
+  let ok = self.inner.with_lock(fn(st) {
+    let ok = st.pool_ops.length() < POOL_LOGIN_ASKED_MOST
+    ok
+  })
   ok
 }
 
 fn ShareEventQueue::push_pool_op(self : ShareEventQueue, login : String, profile_ops : String, state : String, answer : Option[host_http::Pending]) -> Unit {
-  let st = self.inner.lock()
-  st.pool_ops.push(PoolConfigOp::{ left_gen: st.pool_left_gen, is_pool: st.pool_is, login: login, profile_ops: profile_ops, state: state, answer: answer })
-  self.inner.unlock()
+  self.inner.with_lock(fn(st) {
+    st.pool_ops.push(PoolConfigOp::{ left_gen: st.pool_left_gen, is_pool: st.pool_is, login: login, profile_ops: profile_ops, state: state, answer: answer })
+  })
 }
 
 // (said too where the status socket reads it before a request's body: `ShareHandle::pool_role_state`)
@@ -603,20 +607,22 @@ fn Sharing::pool_said_role(self : Sharing) -> Unit {
     None => 0L
   }
   let want : Option[String] = if pool { Some("pool") } else { None }
-  let view = self.slots_view.lock()
-  let changed = view.get("pool:role") != want
-  if pool { view.set("pool:role", "pool") } else { let _ = view.remove("pool:role") }
-  view.set("pool:left_gen", left.to_string())
-  if changed { view.set(SLOTS_CHANGED, "1") }
-  self.slots_view.unlock()
+  let changed = self.slots_view.with_lock(fn(view) {
+    let changed = view.get("pool:role") != want
+    if pool { view.set("pool:role", "pool") } else { let _ = view.remove("pool:role") }
+    view.set("pool:left_gen", left.to_string())
+    if changed { view.set(SLOTS_CHANGED, "1") }
+    changed
+  })
   if changed { self.wake_sessions() }
 }
 
 // Whether this station is a pool now, as the share actor said it last (`pool_said_role`).
 pub fn ShareHandle::pool_is(self : ShareHandle) -> Bool {
-  let view = self.slots_view.lock()
-  let pool = view.get("pool:role") == Some("pool")
-  self.slots_view.unlock()
+  let pool = self.slots_view.with_lock(fn(view) {
+    let pool = view.get("pool:role") == Some("pool")
+    pool
+  })
   pool
 }
 

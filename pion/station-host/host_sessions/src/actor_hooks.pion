@@ -41,24 +41,26 @@ pub fn ActorClock::new(wall_ms : Int64, mono_ms : Int64) -> ActorClock {
 }
 
 pub fn ActorClock::now_wall(self : ActorClock) -> Int64 {
-  let st = self.state.lock()
-  let v = st[0].0
-  self.state.unlock()
+  let v = self.state.with_lock(fn(st) {
+    let v = st[0].0
+    v
+  })
   v
 }
 
 pub fn ActorClock::now_mono(self : ActorClock) -> Int64 {
-  let st = self.state.lock()
-  let v = st[0].1
-  self.state.unlock()
+  let v = self.state.with_lock(fn(st) {
+    let v = st[0].1
+    v
+  })
   v
 }
 
 pub fn ActorClock::advance(self : ActorClock, delta_ms : Int64) -> Unit {
-  let st = self.state.lock()
-  let cur = st[0]
-  st[0] = (cur.0 + delta_ms, cur.1 + delta_ms)
-  self.state.unlock()
+  self.state.with_lock(fn(st) {
+    let cur = st[0]
+    st[0] = (cur.0 + delta_ms, cur.1 + delta_ms)
+  })
 }
 
 pub struct ActorRunnerRequest {

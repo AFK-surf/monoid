@@ -74,17 +74,17 @@ pub fn SpoolGate::set(self : SpoolGate, peer : String, ws : String, id : String,
   self.open.set(now)
   let to_cancel : Array[host_runtime::CancelToken] = []
   if !open {
-    let wm = self.watches.lock()
-    for wid in wm.keys() {
-      match wm.get(wid) {
-        Some((k, tok)) if k == key => {
-          let _ = wm.remove(wid)
-          to_cancel.push(tok)
+    self.watches.with_lock(fn(wm) {
+      for wid in wm.keys() {
+        match wm.get(wid) {
+          Some((k, tok)) if k == key => {
+            let _ = wm.remove(wid)
+            to_cancel.push(tok)
+          }
+          _ => ()
         }
-        _ => ()
       }
-    }
-    self.watches.unlock()
+    })
   }
   self.open.unlock()
   for tok in to_cancel { host_runtime::cancel(tok) }
@@ -97,26 +97,27 @@ pub fn SpoolGate::reset(self : SpoolGate, open : Array[(String,String,String)]) 
   let _ = self.open.lock()
   self.open.set(now)
   let to_cancel : Array[host_runtime::CancelToken] = []
-  let wm = self.watches.lock()
-  for wid in wm.keys() {
-    match wm.get(wid) {
-      Some((k, tok)) if !now.contains(k) => {
-        let _ = wm.remove(wid)
-        to_cancel.push(tok)
+  self.watches.with_lock(fn(wm) {
+    for wid in wm.keys() {
+      match wm.get(wid) {
+        Some((k, tok)) if !now.contains(k) => {
+          let _ = wm.remove(wid)
+          to_cancel.push(tok)
+        }
+        _ => ()
       }
-      _ => ()
     }
-  }
-  self.watches.unlock()
+  })
   self.open.unlock()
   for tok in to_cancel { host_runtime::cancel(tok) }
 }
 
 pub fn SpoolGate::admits(self : SpoolGate, peer : String, ws : String, id : String) -> Bool {
   let key = gate_key(peer, ws, id)
-  let open = self.open.lock()
-  let found = open.contains(key)
-  self.open.unlock()
+  let found = self.open.with_lock(fn(open) {
+    let found = open.contains(key)
+    found
+  })
   found
 }
 
@@ -130,24 +131,25 @@ fn SpoolGate::admit_watch(self : SpoolGate, peer : String, ws : String, id : Str
     return 0L
   }
   let wid = (self.next_id.fetch_add(1) + 1).to_int64()
-  let wm = self.watches.lock()
-  wm.set(wid, (key, token))
-  self.watches.unlock()
+  self.watches.with_lock(fn(wm) {
+    wm.set(wid, (key, token))
+  })
   self.open.unlock()
   wid
 }
 
 fn SpoolGate::unwatch(self : SpoolGate, wid : Int64) -> Unit {
   if wid == 0L { return }
-  let wm = self.watches.lock()
-  let _ = wm.remove(wid)
-  self.watches.unlock()
+  self.watches.with_lock(fn(wm) {
+    let _ = wm.remove(wid)
+  })
 }
 
 fn SpoolGate::active_watches(self : SpoolGate) -> Int {
-  let wm = self.watches.lock()
-  let n = wm.length()
-  self.watches.unlock()
+  let n = self.watches.with_lock(fn(wm) {
+    let n = wm.length()
+    n
+  })
   n
 }
 
@@ -272,12 +274,13 @@ fn SpoolBudget::release(self : SpoolBudget, fs_key : String, bytes : Int64, inva
 }
 
 fn SpoolBudget::total_reserved(self : SpoolBudget) -> Int64 {
-  let map = self.fs.lock()
-  let mut sum = 0L
-  for k in map.keys() {
-    match map.get(k) { Some(st) => { sum = sum + st.reserved }; None => () }
-  }
-  self.fs.unlock()
+  let sum = self.fs.with_lock(fn(map) {
+    let mut sum = 0L
+    for k in map.keys() {
+      match map.get(k) { Some(st) => { sum = sum + st.reserved }; None => () }
+    }
+    sum
+  })
   sum
 }
 

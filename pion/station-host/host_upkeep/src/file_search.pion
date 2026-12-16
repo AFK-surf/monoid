@@ -459,20 +459,20 @@ fn FileSearchState::begin_typing(self : FileSearchState, typist : Option[String]
   let cancelled_ids : Array[Int] = []
   match typist {
     Some(tp) if tp != "" => {
-      let g = self.going.lock()
-      let kept : Array[FileSearchInFlight] = []
-      for item in g {
-        if item.typist == tp && (typed.starts_with(item.typed) || item.typed.starts_with(typed)) {
-          host_runtime::cancel(item.stop)
-          cancelled_ids.push(item.id)
-        } else {
-          kept.push(item)
+      self.going.with_lock(fn(g) {
+        let kept : Array[FileSearchInFlight] = []
+        for item in g {
+          if item.typist == tp && (typed.starts_with(item.typed) || item.typed.starts_with(typed)) {
+            host_runtime::cancel(item.stop)
+            cancelled_ids.push(item.id)
+          } else {
+            kept.push(item)
+          }
         }
-      }
-      kept.push(FileSearchInFlight::{ id: id, typist: tp, typed: typed, stop: tok })
-      g.clear()
-      for k in kept { g.push(k) }
-      self.going.unlock()
+        kept.push(FileSearchInFlight::{ id: id, typist: tp, typed: typed, stop: tok })
+        g.clear()
+        for k in kept { g.push(k) }
+      })
     }
     _ => ()
   }
@@ -481,14 +481,14 @@ fn FileSearchState::begin_typing(self : FileSearchState, typist : Option[String]
 }
 
 fn FileSearchState::end_typing(self : FileSearchState, id : Int) -> Unit {
-  let g = self.going.lock()
-  let kept : Array[FileSearchInFlight] = []
-  for item in g {
-    if item.id != id { kept.push(item) }
-  }
-  g.clear()
-  for k in kept { g.push(k) }
-  self.going.unlock()
+  self.going.with_lock(fn(g) {
+    let kept : Array[FileSearchInFlight] = []
+    for item in g {
+      if item.id != id { kept.push(item) }
+    }
+    g.clear()
+    for k in kept { g.push(k) }
+  })
 }
 
 struct FileRanked {
@@ -593,25 +593,26 @@ fn file_search_query(
   let kept_opt = f_map.get(key)
   state.found.unlock()
 
-  let a_map = state.asked.lock()
-  let stale_a : Array[String] = []
-  for k in a_map.keys() {
-    if t_now - a_map[k] > FILE_SEARCH_ASKED_AGAIN_MS { stale_a.push(k) }
-  }
-  for k in stale_a { let _ = a_map.remove(k) }
-  let mine_opt = match asker.typist {
-    Some(tp) if tp != "" => Some(tp + "\u{0}" + key)
-    _ => None
-  }
-  let guessed = match mine_opt {
-    Some(mk) => a_map.contains(mk) && kept_opt.is_some()
-    None => false
-  }
-  match mine_opt {
-    Some(mk) => a_map.set(mk, t_now)
-    None => ()
-  }
-  state.asked.unlock()
+  let guessed = state.asked.with_lock(fn(a_map) {
+    let stale_a : Array[String] = []
+    for k in a_map.keys() {
+      if t_now - a_map[k] > FILE_SEARCH_ASKED_AGAIN_MS { stale_a.push(k) }
+    }
+    for k in stale_a { let _ = a_map.remove(k) }
+    let mine_opt = match asker.typist {
+      Some(tp) if tp != "" => Some(tp + "\u{0}" + key)
+      _ => None
+    }
+    let guessed = match mine_opt {
+      Some(mk) => a_map.contains(mk) && kept_opt.is_some()
+      None => false
+    }
+    match mine_opt {
+      Some(mk) => a_map.set(mk, t_now)
+      None => ()
+    }
+    guessed
+  })
 
   match kept_opt {
     Some(kept) => {

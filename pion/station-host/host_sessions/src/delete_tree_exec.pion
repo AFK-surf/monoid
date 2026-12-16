@@ -198,9 +198,9 @@ fn cascade_delete_step_at(
   // If DB work is already done and we are retrying `pool.submit` for FS cleanup:
   if state.fs_pending {
     if host_runtime::cancelled(owner.stop) {
-      let m2 = owner.rooms.cascades.lock()
-      let _ = m2.remove(op_id)
-      owner.rooms.cascades.unlock()
+      owner.rooms.cascades.with_lock(fn(m2) {
+        let _ = m2.remove(op_id)
+      })
       owner.rooms.clear_cascade_closing(state.closing_keys)
       state.waiter.answer(said(503, "station is stopping"))
       return
@@ -292,9 +292,9 @@ fn cascade_delete_step_at(
       wake()
       return
     }
-    let m2 = owner.rooms.cascades.lock()
-    let _ = m2.remove(op_id)
-    owner.rooms.cascades.unlock()
+    owner.rooms.cascades.with_lock(fn(m2) {
+      let _ = m2.remove(op_id)
+    })
     owner.rooms.clear_cascade_closing(state.closing_keys)
     state.waiter.answer(said(503, "station is stopping"))
     return
@@ -307,9 +307,9 @@ fn cascade_delete_step_at(
         wake()
         return
       }
-      let m2 = owner.rooms.cascades.lock()
-      let _ = m2.remove(op_id)
-      owner.rooms.cascades.unlock()
+      owner.rooms.cascades.with_lock(fn(m2) {
+        let _ = m2.remove(op_id)
+      })
       owner.rooms.clear_cascade_closing(state.closing_keys)
       state.waiter.answer(said(503, "station is stopping"))
       return
@@ -373,9 +373,9 @@ fn cascade_delete_step_at(
   let body = cascade_reply_json(state.deleted, state.skipped, state.root_kept)
 
   if state.cleanups.length() == 0 {
-    let m2 = owner.rooms.cascades.lock()
-    let _ = m2.remove(op_id)
-    owner.rooms.cascades.unlock()
+    owner.rooms.cascades.with_lock(fn(m2) {
+      let _ = m2.remove(op_id)
+    })
     owner.rooms.clear_cascade_closing(state.closing_keys)
     state.waiter.answer(reply(200, body))
     return
@@ -406,9 +406,9 @@ fn cascade_delete_step_at(
           let _ = host_upkeep::remove_tree_under_root(real_data, p)
         }
       }
-      let m2 = owner.rooms.cascades.lock()
-      let _ = m2.remove(op_id)
-      owner.rooms.cascades.unlock()
+      owner.rooms.cascades.with_lock(fn(m2) {
+        let _ = m2.remove(op_id)
+      })
       owner.rooms.clear_cascade_closing(state.closing_keys)
       state.waiter.answer(reply(200, body))
     }

@@ -302,14 +302,14 @@ pub fn yield_plugin_connects(data : String, here : String, ws : String, ms : Int
   }
   if lost.length() == 0 { return Ok(()) }
   let gone : Array[PluginConnectRun] = []
-  let running = PLUGIN_CONNECTS.lock()
-  for k in lost {
-    match running.get(k) {
-      Some(r) => gone.push(r)
-      None => ()
+  PLUGIN_CONNECTS.with_lock(fn(running) {
+    for k in lost {
+      match running.get(k) {
+        Some(r) => gone.push(r)
+        None => ()
+      }
     }
-  }
-  PLUGIN_CONNECTS.unlock()
+  })
   if drained_in(gone, ms) { Ok(()) } else { Err("a connect plugin held elsewhere now is still draining here") }
 }
 
@@ -317,14 +317,14 @@ pub fn yield_plugin_connects(data : String, here : String, ws : String, ms : Int
 // under the same key since), every waiter for its end told, and the connects looked at again.
 fn plugin_connect_ended(key : String, r : PluginConnectRun) -> Unit {
   r.inbox.close()
-  let running = PLUGIN_CONNECTS.lock()
-  match running.get(key) {
-    Some(x) if x.serial == r.serial => {
-      let _ = running.remove(key)
+  PLUGIN_CONNECTS.with_lock(fn(running) {
+    match running.get(key) {
+      Some(x) if x.serial == r.serial => {
+        let _ = running.remove(key)
+      }
+      _ => ()
     }
-    _ => ()
-  }
-  PLUGIN_CONNECTS.unlock()
+  })
   r.ended.close()
   if plugin_connect_end_wakes(r) { host_plugins::connects_changed() }
 }
@@ -411,14 +411,14 @@ fn pause_plugin_connect(w : World, ws : String, id : String) -> Unit {
   PLUGIN_CONNECTS_PAUSED.lock().set(key, true)
   PLUGIN_CONNECTS_PAUSED.unlock()
   let gone : Array[PluginConnectRun] = []
-  let running = PLUGIN_CONNECTS.lock()
-  for k in running.keys() {
-    match running.get(k) {
-      Some(r) if k.starts_with(key) => gone.push(r)
-      _ => ()
+  PLUGIN_CONNECTS.with_lock(fn(running) {
+    for k in running.keys() {
+      match running.get(k) {
+        Some(r) if k.starts_with(key) => gone.push(r)
+        _ => ()
+      }
     }
-  }
-  PLUGIN_CONNECTS.unlock()
+  })
   PLUGIN_CONNECTS_SETTLING.unlock()
   drained_within(w, gone)
 }
@@ -450,16 +450,17 @@ pub fn drain_plugin_connects(w : World) -> Unit {
 
 // What the driver of plugin `id`'s connect of `ws` running here is told through.
 fn plugin_connect_inbox(ws : String, id : String) -> Option[host_plugins::ConnectInbox] {
-  let running = PLUGIN_CONNECTS.lock()
-  let mut found : Option[host_plugins::ConnectInbox] = None
-  for k in running.keys() {
-    match running.get(k) {
-      // (one told to stop takes nothing more)
-      Some(r) if k.starts_with(plugin_connect_key(ws, id, "")) && !host_runtime::cancelled(r.stop) => found = Some(r.inbox)
-      _ => ()
+  let found = PLUGIN_CONNECTS.with_lock(fn(running) {
+    let mut found : Option[host_plugins::ConnectInbox] = None
+    for k in running.keys() {
+      match running.get(k) {
+        // (one told to stop takes nothing more)
+        Some(r) if k.starts_with(plugin_connect_key(ws, id, "")) && !host_runtime::cancelled(r.stop) => found = Some(r.inbox)
+        _ => ()
+      }
     }
-  }
-  PLUGIN_CONNECTS.unlock()
+    found
+  })
   found
 }
 

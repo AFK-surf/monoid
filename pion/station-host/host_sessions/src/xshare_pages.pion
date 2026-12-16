@@ -457,9 +457,10 @@ pub fn XshareHandle::send_to(self : XshareHandle, plane : host_mesh::PlaneInbox,
 
 // The chats other workspaces share with workspace `as_ws`, as chat_list lists them (never waiting on the actor).
 pub fn XshareHandle::borrowed(self : XshareHandle, as_ws : String) -> Array[base_codec::Json] {
-  let listed = self.listed.lock()
-  let raw = listed.get(as_ws).unwrap_or("[]")
-  self.listed.unlock()
+  let raw = self.listed.with_lock(fn(listed) {
+    let raw = listed.get(as_ws).unwrap_or("[]")
+    raw
+  })
   match base_codec::json_parse(raw) { Ok(Arr(xs)) => xs; _ => [] }
 }
 

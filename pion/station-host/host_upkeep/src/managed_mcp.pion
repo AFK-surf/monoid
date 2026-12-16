@@ -258,14 +258,14 @@ fn ManagedMcp::source_of(self : ManagedMcp, ws : String, name : String) -> Strin
 
 fn ManagedMcp::reload_with(self : ManagedMcp, raw_res : Result[base_codec::Json, String], name : String) -> Unit {
   let (cfg, _) = self.static_config_from(raw_res)
-  let held = self.slots.lock()
-  for kv in cfg {
-    let (n, c) = kv
-    if (name == "" || n == name) && c.enabled {
-      match held.get(n) { Some(slot) => held.set(n, Slot::{ ..slot, status: "connecting", error: None }); None => () }
+  self.slots.with_lock(fn(held) {
+    for kv in cfg {
+      let (n, c) = kv
+      if (name == "" || n == name) && c.enabled {
+        match held.get(n) { Some(slot) => held.set(n, Slot::{ ..slot, status: "connecting", error: None }); None => () }
+      }
     }
-  }
-  self.slots.unlock()
+  })
   let _ = self.input.send(McpTold::Reload(name))
 }
 
@@ -338,21 +338,22 @@ fn ManagedMcp::run(self : ManagedMcp, w : World, workers : Scope) -> Unit {
 }
 
 fn ManagedMcp::with_slot(self : ManagedMcp, name : String, gen : Int, f : (Slot) -> Slot) -> Unit {
-  let held = self.slots.lock()
-  match held.get(name) { Some(slot) if slot.gen == gen => held.set(name, f(slot)); _ => () }
-  self.slots.unlock()
+  self.slots.with_lock(fn(held) {
+    match held.get(name) { Some(slot) if slot.gen == gen => held.set(name, f(slot)); _ => () }
+  })
 }
 
 fn ManagedMcp::next_retry(self : ManagedMcp, now : Int64) -> Int64 {
-  let held = self.slots.lock()
-  let mut wait = -1L
-  for name in held.keys() {
-    match held.get(name) {
-      Some(slot) if slot.retry_at > 0L => { let d = if slot.retry_at > now { slot.retry_at - now } else { 0L }; if wait < 0L || d < wait { wait = d } }
-      _ => ()
+  let wait = self.slots.with_lock(fn(held) {
+    let mut wait = -1L
+    for name in held.keys() {
+      match held.get(name) {
+        Some(slot) if slot.retry_at > 0L => { let d = if slot.retry_at > now { slot.retry_at - now } else { 0L }; if wait < 0L || d < wait { wait = d } }
+        _ => ()
+      }
     }
-  }
-  self.slots.unlock()
+    wait
+  })
   wait
 }
 
@@ -901,9 +902,10 @@ fn ManagedMcp::validate_shared_call(
   let server = station_common::json_str_field(request, "server").unwrap_or("")
   let tool = station_common::json_str_field(request, "tool").unwrap_or("")
   let args = match base_codec::json_get(request, "arguments") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
-  let held = self.slots.lock()
-  let ok = match held.get(server) { Some(slot) => slot_visible_in_ws(slot, authed_ws) && slot.enabled && slot.shared && slot.status == "ready" && (slot.stdio.is_some() || slot.http.is_some() || slot.sse.is_some()); None => false }
-  self.slots.unlock()
+  let ok = self.slots.with_lock(fn(held) {
+    let ok = match held.get(server) { Some(slot) => slot_visible_in_ws(slot, authed_ws) && slot.enabled && slot.shared && slot.status == "ready" && (slot.stdio.is_some() || slot.http.is_some() || slot.sse.is_some()); None => false }
+    ok
+  })
   if !ok { return Err(error_reply_json("MCP server " + server + " is not shared or not ready on this station.")) }
   Ok((server, tool, args))
 }

@@ -74,27 +74,31 @@ fn RoomUses::new(pack_control : Option[host_upkeep::ColdPackControl] = None) -> 
 }
 
 fn RoomUses::is_busy_for_cascade(self : RoomUses, key : String) -> Bool {
-  let counts = self.counts.lock()
-  let busy_count = counts.get(key).unwrap_or(0) != 0
-  self.counts.unlock()
+  let busy_count = self.counts.with_lock(fn(counts) {
+    let busy_count = counts.get(key).unwrap_or(0) != 0
+    busy_count
+  })
   if busy_count { return true }
-  let closing = self.closing.lock()
-  let is_closing = closing.contains(key)
-  self.closing.unlock()
+  let is_closing = self.closing.with_lock(fn(closing) {
+    let is_closing = closing.contains(key)
+    is_closing
+  })
   if is_closing { return true }
-  let stopped = self.stopped.lock()
-  let is_stopped = stopped.contains(key)
-  self.stopped.unlock()
+  let is_stopped = self.stopped.with_lock(fn(stopped) {
+    let is_stopped = stopped.contains(key)
+    is_stopped
+  })
   is_stopped
 }
 
 fn RoomUses::mark_cascade_closing(self : RoomUses, key : String) -> Bool {
   let counts = self.counts.lock()
   let closing = self.closing.lock()
-  let stopped = self.stopped.lock()
-  let ok = counts.get(key).unwrap_or(0) == 0 && !closing.contains(key) && !stopped.contains(key)
-  if ok { closing.set(key, true) }
-  self.stopped.unlock()
+  let ok = self.stopped.with_lock(fn(stopped) {
+    let ok = counts.get(key).unwrap_or(0) == 0 && !closing.contains(key) && !stopped.contains(key)
+    if ok { closing.set(key, true) }
+    ok
+  })
   self.closing.unlock()
   self.counts.unlock()
   ok
@@ -102,22 +106,23 @@ fn RoomUses::mark_cascade_closing(self : RoomUses, key : String) -> Bool {
 
 fn RoomUses::clear_cascade_closing(self : RoomUses, keys : Array[String]) -> Unit {
   if keys.length() == 0 { return }
-  let closing = self.closing.lock()
-  for k in keys { let _ = closing.remove(k) }
-  self.closing.unlock()
+  self.closing.with_lock(fn(closing) {
+    for k in keys { let _ = closing.remove(k) }
+  })
 }
 
 fn RoomUses::set_cascade_usage_wait(self : RoomUses, key : String, op_id : Int64) -> Unit {
-  let m = self.cascade_usage_waits.lock()
-  m.set(key, op_id)
-  self.cascade_usage_waits.unlock()
+  self.cascade_usage_waits.with_lock(fn(m) {
+    m.set(key, op_id)
+  })
 }
 
 fn RoomUses::take_cascade_usage_wait(self : RoomUses, key : String) -> Option[Int64] {
-  let m = self.cascade_usage_waits.lock()
-  let out = m.get(key)
-  if out.is_some() { let _ = m.remove(key) }
-  self.cascade_usage_waits.unlock()
+  let out = self.cascade_usage_waits.with_lock(fn(m) {
+    let out = m.get(key)
+    if out.is_some() { let _ = m.remove(key) }
+    out
+  })
   out
 }
 
@@ -150,53 +155,56 @@ fn RoomUses::cancel_pack(self : RoomUses, key : String) -> Unit {
 }
 
 fn RoomUses::has_usage_wait(self : RoomUses, key : String) -> Bool {
-  let uw = self.usage_waits.lock()
-  let has = uw.contains(key)
-  self.usage_waits.unlock()
+  let has = self.usage_waits.with_lock(fn(uw) {
+    let has = uw.contains(key)
+    has
+  })
   has
 }
 
 fn RoomUses::begin_usage_wait(self : RoomUses, key : String, gen : Int64) -> Unit {
-  let uw = self.usage_waits.lock()
-  let cur = uw.get(key).unwrap_or(0L)
-  if gen > cur { uw.set(key, gen) }
-  self.usage_waits.unlock()
+  self.usage_waits.with_lock(fn(uw) {
+    let cur = uw.get(key).unwrap_or(0L)
+    if gen > cur { uw.set(key, gen) }
+  })
 }
 
 fn RoomUses::take_ready_usage_waits(self : RoomUses, uc : UsageCounter) -> Array[String] {
   let ready : Array[String] = []
-  let uw = self.usage_waits.lock()
-  let keys = uw.keys()
-  for k in keys {
-    let gen = uw[k]
-    if uc.is_dead() || uc.flushed_at(k) >= gen || uc.failed_at(k) >= gen {
-      let _ = uw.remove(k)
-      ready.push(k)
+  self.usage_waits.with_lock(fn(uw) {
+    let keys = uw.keys()
+    for k in keys {
+      let gen = uw[k]
+      if uc.is_dead() || uc.flushed_at(k) >= gen || uc.failed_at(k) >= gen {
+        let _ = uw.remove(k)
+        ready.push(k)
+      }
     }
-  }
-  self.usage_waits.unlock()
+  })
   ready
 }
 
 fn RoomUses::defer_recovery(self : RoomUses, key : String, turn : String, tid : Int64) -> Unit {
-  let m = self.recovery_deferred.lock()
-  m.set(key, (turn, tid))
-  self.recovery_deferred.unlock()
+  self.recovery_deferred.with_lock(fn(m) {
+    m.set(key, (turn, tid))
+  })
 }
 
 fn RoomUses::take_deferred_recovery(self : RoomUses, key : String) -> Option[(String, Int64)] {
-  let m = self.recovery_deferred.lock()
-  let out = m.get(key)
-  let _ = m.remove(key)
-  self.recovery_deferred.unlock()
+  let out = self.recovery_deferred.with_lock(fn(m) {
+    let out = m.get(key)
+    let _ = m.remove(key)
+    out
+  })
   out
 }
 
 fn RoomUses::start(self : RoomUses,key : String,exclusive : Bool) -> Bool {
   let counts = self.counts.lock()
-  let closing = self.closing.lock()
-  let is_closing = closing.contains(key)
-  self.closing.unlock()
+  let is_closing = self.closing.with_lock(fn(closing) {
+    let is_closing = closing.contains(key)
+    is_closing
+  })
   if is_closing {
     self.counts.unlock()
     return false
@@ -210,9 +218,10 @@ fn RoomUses::start(self : RoomUses,key : String,exclusive : Bool) -> Bool {
 
 fn RoomUses::start_restore(self : RoomUses,key : String) -> Bool {
   let counts = self.counts.lock()
-  let closing = self.closing.lock()
-  let is_closing = closing.contains(key)
-  self.closing.unlock()
+  let is_closing = self.closing.with_lock(fn(closing) {
+    let is_closing = closing.contains(key)
+    is_closing
+  })
   if is_closing {
     self.counts.unlock()
     return false
@@ -221,9 +230,9 @@ fn RoomUses::start_restore(self : RoomUses,key : String) -> Bool {
   let ok = n == 0
   if ok {
     counts.set(key,-1)
-    let restoring = self.restoring.lock()
-    restoring.set(key,true)
-    self.restoring.unlock()
+    self.restoring.with_lock(fn(restoring) {
+      restoring.set(key,true)
+    })
   }
   self.counts.unlock()
   ok
@@ -237,10 +246,11 @@ fn RoomUses::try_begin_close(self : RoomUses,key : String) -> Bool {
   let idle = counts.get(key).unwrap_or(0) == 0
   let closing = self.closing.lock()
   let stopped = self.stopped.lock()
-  let uw = self.usage_waits.lock()
-  let ok = idle && !stopped.contains(key) && !uw.contains(key)
-  if ok { closing.set(key,true) }
-  self.usage_waits.unlock()
+  let ok = self.usage_waits.with_lock(fn(uw) {
+    let ok = idle && !stopped.contains(key) && !uw.contains(key)
+    if ok { closing.set(key,true) }
+    ok
+  })
   self.stopped.unlock()
   self.closing.unlock()
   self.counts.unlock()
@@ -248,9 +258,9 @@ fn RoomUses::try_begin_close(self : RoomUses,key : String) -> Bool {
 }
 
 fn RoomUses::finish_close(self : RoomUses,key : String) -> Unit {
-  let closing = self.closing.lock()
-  let _ = closing.remove(key)
-  self.closing.unlock()
+  self.closing.with_lock(fn(closing) {
+    let _ = closing.remove(key)
+  })
 }
 
 fn RoomUses::add_close_waiter(self : RoomUses, key : String, done : CloseWaiter) -> Unit {
@@ -269,9 +279,9 @@ fn RoomUses::add_close_waiter(self : RoomUses, key : String, done : CloseWaiter)
 
 fn RoomUses::begin_delete_op(self : RoomUses, key : String) -> Int64 {
   let op_id = self.delete_op_seq.fetch_add(1).to_int64() + 1L
-  let ops = self.delete_ops.lock()
-  ops.set(key, op_id)
-  self.delete_ops.unlock()
+  self.delete_ops.with_lock(fn(ops) {
+    ops.set(key, op_id)
+  })
   op_id
 }
 
@@ -397,9 +407,10 @@ fn RoomUses::drain_close_waiters_stopping(self : RoomUses) -> Array[CloseWaiter]
 }
 
 fn RoomUses::has_active_leases(self : RoomUses) -> Bool {
-  let counts = self.counts.lock()
-  let active = counts.length() > 0
-  self.counts.unlock()
+  let active = self.counts.with_lock(fn(counts) {
+    let active = counts.length() > 0
+    active
+  })
   active
 }
 
@@ -410,41 +421,43 @@ fn RoomUses::start_stopped(self : RoomUses,key : String) -> Bool {
     self.closing.unlock()
     return false
   }
-  let stopped = self.stopped.lock()
-  stopped.set(key,true)
-  self.stopped.unlock()
+  self.stopped.with_lock(fn(stopped) {
+    stopped.set(key,true)
+  })
   self.closing.unlock()
   true
 }
 
 fn RoomUses::end(self : RoomUses,key : String) -> Unit {
-  let counts = self.counts.lock()
-  let n = counts.get(key).unwrap_or(0)
-  if n > 1 {
-    counts.set(key,n-1)
-  } else {
-    let _ = counts.remove(key)
-    let restoring = self.restoring.lock()
-    let _ = restoring.remove(key)
-    self.restoring.unlock()
-  }
-  self.counts.unlock()
+  self.counts.with_lock(fn(counts) {
+    let n = counts.get(key).unwrap_or(0)
+    if n > 1 {
+      counts.set(key,n-1)
+    } else {
+      let _ = counts.remove(key)
+      self.restoring.with_lock(fn(restoring) {
+        let _ = restoring.remove(key)
+      })
+    }
+  })
 }
 
 fn RoomUses::end_stopped(self : RoomUses,key : String) -> Unit {
-  let stopped = self.stopped.lock()
-  let _ = stopped.remove(key)
-  self.stopped.unlock()
+  self.stopped.with_lock(fn(stopped) {
+    let _ = stopped.remove(key)
+  })
 }
 
 fn RoomUses::held(self : RoomUses,key : String) -> Bool {
-  let counts = self.counts.lock()
-  let excl = counts.get(key) == Some(-1)
-  self.counts.unlock()
+  let excl = self.counts.with_lock(fn(counts) {
+    let excl = counts.get(key) == Some(-1)
+    excl
+  })
   if excl { return true }
-  let stopped = self.stopped.lock()
-  let is_stopped = stopped.contains(key)
-  self.stopped.unlock()
+  let is_stopped = self.stopped.with_lock(fn(stopped) {
+    let is_stopped = stopped.contains(key)
+    is_stopped
+  })
   is_stopped
 }
 
@@ -452,16 +465,18 @@ fn RoomUses::held_excluding_restore(self : RoomUses,key : String) -> Bool {
   let counts = self.counts.lock()
   let excl = counts.get(key) == Some(-1)
   let is_restore = if excl {
-    let restoring = self.restoring.lock()
-    let r = restoring.contains(key)
-    self.restoring.unlock()
+    let r = self.restoring.with_lock(fn(restoring) {
+      let r = restoring.contains(key)
+      r
+    })
     r
   } else { false }
   self.counts.unlock()
   if excl && !is_restore { return true }
-  let stopped = self.stopped.lock()
-  let is_stopped = stopped.contains(key)
-  self.stopped.unlock()
+  let is_stopped = self.stopped.with_lock(fn(stopped) {
+    let is_stopped = stopped.contains(key)
+    is_stopped
+  })
   is_stopped
 }
 
@@ -475,11 +490,11 @@ fn RoomUses::held_path(self : RoomUses, path : String, resolve : (String) -> Opt
   if path == "" { return false }
   let win = station_sys::os_name() == "win32"
   let paths : Array[String] = []
-  let counts = self.counts.lock()
-  for k in counts.keys() {
-    if counts.get(k) == Some(-1) && is_abs_path_for(k, win) { paths.push(k) }
-  }
-  self.counts.unlock()
+  self.counts.with_lock(fn(counts) {
+    for k in counts.keys() {
+      if counts.get(k) == Some(-1) && is_abs_path_for(k, win) { paths.push(k) }
+    }
+  })
   if paths.length() == 0 { return false }
   let cwd = match resolve(path) { Some(p) => p; None => return true }
   for k in paths {

@@ -46,10 +46,11 @@ pub fn MemberOps::new(
 }
 
 fn MemberOps::sse_gone(self : MemberOps, token : Int64) -> Unit {
-  let m = self.sse_cancels.lock()
-  let ch = m.get(token)
-  let _ = m.remove(token)
-  self.sse_cancels.unlock()
+  let ch = self.sse_cancels.with_lock(fn(m) {
+    let ch = m.get(token)
+    let _ = m.remove(token)
+    ch
+  })
   match ch { Some(c) => c.close(); None => () }
 }
 

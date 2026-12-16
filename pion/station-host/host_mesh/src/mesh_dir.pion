@@ -63,27 +63,28 @@ fn HydrateSlot::enqueue(self : HydrateSlot, sid : String, nodes_csv : String) ->
 
 fn HydrateSlot::take_pending(self : HydrateSlot) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
-  let p = self.pending.lock()
-  for sid in p.keys() { out.push((sid, p[sid])) }
-  p.clear()
-  self.pending.unlock()
+  self.pending.with_lock(fn(p) {
+    for sid in p.keys() { out.push((sid, p[sid])) }
+    p.clear()
+  })
   out
 }
 
 fn HydrateSlot::put_done(self : HydrateSlot, sid : String, recs_json : String) -> Bool {
-  let d = self.done.lock()
-  let need_wake = d.length() == 0
-  d.set(sid, recs_json)
-  self.done.unlock()
+  let need_wake = self.done.with_lock(fn(d) {
+    let need_wake = d.length() == 0
+    d.set(sid, recs_json)
+    need_wake
+  })
   need_wake
 }
 
 fn HydrateSlot::take_done(self : HydrateSlot) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
-  let d = self.done.lock()
-  for sid in d.keys() { out.push((sid, d[sid])) }
-  d.clear()
-  self.done.unlock()
+  self.done.with_lock(fn(d) {
+    for sid in d.keys() { out.push((sid, d[sid])) }
+    d.clear()
+  })
   out
 }
 
