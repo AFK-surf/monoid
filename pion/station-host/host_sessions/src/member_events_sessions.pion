@@ -23,10 +23,15 @@ struct SessionEventsState {
   // Sessions removed while their read was out: what it brings back of them is dropped, or its `session` would take
   // the place of their `session-removed` in the log (both keyed `session\0<key>`).
   removed_inflight : Map[String, Bool]
+  // How many times each session's messages were told taken (`session-pending`, events.ts `taken`), and what that was
+  // for each key as the read out now was asked: a summary read while they were taken says the turn before with them
+  // waiting, told after `session-pending` said they were taken; it is dropped, and the change that told it reads again.
+  taken : Map[String, Int64]
+  taken_inflight : Map[String, Int64]
 }
 
 fn SessionEventsState::new() -> SessionEventsState {
-  SessionEventsState::{ seq: 0L, reading: false, inflight_done: None, inflight_cancel: None, pending: [], pending_at: Map::new(), removed_inflight: Map::new() }
+  SessionEventsState::{ seq: 0L, reading: false, inflight_done: None, inflight_cancel: None, pending: [], pending_at: Map::new(), removed_inflight: Map::new(), taken: Map::new(), taken_inflight: Map::new() }
 }
 
 /// Queue `key` to be read unless it already waits.
@@ -153,6 +158,7 @@ fn MemberEvents::tell_sessions(self : MemberEvents, keys : Array[String]) -> Uni
 fn MemberEvents::session_removed(self : MemberEvents, key : String) -> Unit {
   let st = self.shared.sessions
   let _ = st.pending_at.remove(key)
+  let _ = st.taken.remove(key)
   if st.reading {
     st.removed_inflight.set(key, true)
   }
@@ -172,6 +178,8 @@ fn MemberEvents::reset_sessions(self : MemberEvents) -> Unit {
   st.seq += 1L
   st.clear_pending()
   st.removed_inflight.clear()
+  st.taken.clear()
+  st.taken_inflight.clear()
 }
 
 fn MemberEvents::flush_sessions(self : MemberEvents) -> Unit {
@@ -191,8 +199,10 @@ fn MemberEvents::flush_sessions(self : MemberEvents) -> Unit {
     }
   }
   let keys : Array[String] = []
+  st.taken_inflight.clear()
   for k in st.pending_keys() {
     keys.push(own_str(k))
+    st.taken_inflight.set(k, st.taken.get(k).unwrap_or(0L))
   }
   st.clear_pending()
   let names : Array[(String, String)] = []
@@ -246,12 +256,13 @@ fn MemberEvents::sessions_read_done(self : MemberEvents, done : SessionsOfDone) 
   for row in rows {
     match row {
       base_codec::Json::Arr(pair) if pair.length() == 2 => match pair[0] {
-        base_codec::Json::Str(key) if !st.removed_inflight.contains(key) => self.tell("session", pair[1], base_codec::json_obj([("sees", base_codec::json_obj([("session", pair[0])]))]), Some("session\u{0}" + key))
+        base_codec::Json::Str(key) if !st.removed_inflight.contains(key) && st.taken.get(key).unwrap_or(0L) == st.taken_inflight.get(key).unwrap_or(0L) => self.tell("session", pair[1], base_codec::json_obj([("sees", base_codec::json_obj([("session", pair[0])]))]), Some("session\u{0}" + key))
         _ => ()
       }
       _ => ()
     }
   }
   st.removed_inflight.clear()
+  st.taken_inflight.clear()
   self.flush_sessions()
 }
