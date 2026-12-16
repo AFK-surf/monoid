@@ -481,6 +481,21 @@ fn hang_summary_surface_part_params(attrs : collections::OrderedMap[String, code
       attrs.set(hang_summary_sp_miss_names[i], codec::Json::Number(counts[i].to_double(), Option::None))
     }
   }
+  let bits = sp.precond_bits()
+  for i in 0..<bits.length() {
+    if bits[i] > 0 {
+      c(hang_summary_sp_pre_names[i], bits[i])
+    }
+  }
+  if sp.cur_area_shift + sp.cur_area_non_shift > 0 {
+    let split = sp.cur_area_split()
+    for i in 0..<split.length() {
+      if i < 2 || split[i] > 0 {
+        attrs.set(hang_summary_sp_cur_area_names[i], codec::Json::Number(split[i].to_double(), Option::None))
+      }
+    }
+  }
+  c("sp_ab_mask", sp.ab_mask)
 }
 
 ///|
@@ -489,6 +504,22 @@ fn hang_summary_surface_part_params(attrs : collections::OrderedMap[String, code
 let hang_summary_sp_miss_names : FixedArray[String] = [
   "sp_miss_precond", "sp_miss_bad_rect", "sp_miss_inst_kind", "sp_miss_cur_area", "sp_miss_glass_plan",
   "sp_miss_run_key", "sp_miss_age_fail", "sp_miss_age_range", "sp_miss_hist_invalid", "sp_miss_union_area",
+]
+
+///|
+/// In SurfacePart::precond_bits order.
+let hang_summary_sp_pre_names : FixedArray[String] = [
+  "sp_pre_dirty_told", "sp_pre_dirty_whole", "sp_pre_dirty_n", "sp_pre_shift_warm", "sp_pre_canvas_ok",
+  "sp_pre_pictures", "sp_pre_cut_on", "sp_pre_over_other", "sp_pre_settling", "sp_pre_oom",
+  "sp_pre_glass_fail", "sp_pre_views", "sp_pre_size", "sp_pre_vhp", "sp_pre_stretched",
+  "sp_pre_no_age", "sp_pre_parts_whole",
+]
+
+///|
+/// In SurfacePart::cur_area_split order. When either count is positive, report both counts.
+let hang_summary_sp_cur_area_names : FixedArray[String] = [
+  "sp_cur_area_shift", "sp_cur_area_non_shift", "sp_cur_area_le_45", "sp_cur_area_45_70", "sp_cur_area_70_90",
+  "sp_cur_area_gt_90",
 ]
 
 ///|
