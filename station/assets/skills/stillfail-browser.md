@@ -10,20 +10,28 @@ is archived; no other chat sees them, and you see nothing of another chat's. Get
 it if needed); what it answers says which of two engines this chat has:
 
 - **Chrome** (a real Google Chrome with no window, this chat's environment in it, kept in memory only): the tool gives
-  this chat's address of it, `ws://127.0.0.1:<port>/browser/<…>`. Drive it there with your own client:
-  - chrome-devtools-mcp: `npx -y chrome-devtools-mcp@latest --wsEndpoint <that address>`
-  - Playwright: `chromium.connectOverCDP("<that address>")`, then `browser.contexts()[0].newPage()` (the default
-    context is this chat's environment).
+  this chat's address (`ws://127.0.0.1:<port>/browser/<…>`) and the built-in zero-dependency `browser-run.mjs` command.
+  **Prefer `browser-run.mjs <<'JS'` to batch multi-step flows in a single shell call** (persists tab labels `p1`, `p2` and
+  refs `[e1]` across turns, supports cross-origin iframes, fast-fails after 500ms DOM idle, and stops immediately if a
+  person takes control):
+  ```sh
+  <node> <browser-run.mjs> --ws <wsEndpoint> <<'JS'
+  await page.goto("https://example.com");
+  await page.fill("#email", "lin@example.com");
+  await page.click('role=button[name="Sign in"]');
+  await page.waitForSelector(".dashboard");
+  console.log(await page.evaluate(() => ({ title: document.title, count: document.querySelectorAll(".item").length })));
+  JS
+  ```
+  - Snapshot only when you need to inspect structure (`await page.snapshot({ scope: "viewport" | "full_page" | "subtree", interactiveOnly?: true })`); intermediate actions (`click`, `fill`, `press`, `selectOption`, `hover`, `scroll`, `setInputFiles`) never force a snapshot.
+  - Extract lists/tables directly with `page.evaluate(...)` or `page.fetch(url)` instead of reading huge snapshots.
+  - Run independent pages concurrently with `Promise.all([browser.newPage(u1), browser.newPage(u2)])`; target syntax accepts `e12` / `@12`, `role=button[name="..."]`, `text=...`, `css=...`, `loc=...`, or bare CSS.
+  - Fallbacks when you specifically need them: `chrome-devtools-mcp --wsEndpoint <ws>` or Playwright `chromium.connectOverCDP("<ws>")` (`browser.contexts()[0].newPage()`).
   Through that address you reach this chat's environment only: what touches another chat's tabs or the browser as a
   whole is refused.
 - **Farview** (a browser whose pages run on this station and draw on people's devices; its profile kept on disk until
-  the chat is archived): no DevTools address, so Playwright and chrome-devtools-mcp do not drive it. The tool gives
-  each tab's agent port; drive it with `agent.exe 127.0.0.1 <port> <step>...` (the path is in the tool's answer), each
-  step printing the page's address, title and an outline after it: `look`, `go:<address>`, `click:<selector>`,
-  `fill:<selector>=<words>`, `submit:<selector>`, `key:<key>[@<selector>]`, `back`, `forward`, `reload`, `wait:<ms>`,
-  `shot:<file.png>`, `eval:<js>` (its result as JSON), `upload:<selector>=<file>[,<file>...]` (files chosen for a file
-  input as a person would) and `downloads` (what the page saved, in its tab's `downloads/`). `browser` action `open`
-  (with `url`) opens another tab, `close` (with `tab`) closes one, `tabs` lists them; a page's new window is a tab too.
+  the chat is archived): no DevTools address, so Playwright and chrome-devtools-mcp do not drive it. Prefer
+  `<node> <browser-run.mjs> --farview <agent.exe> --port <port> <<'JS' ... JS` to batch `page.goto`/`fill`/`click`/`evaluate`/`snapshot`/`waitForSelector`/`screenshot` in one turn without per-step outlines, or invoke `agent.exe 127.0.0.1 <port> <step>...` directly (`look`, `go:<address>`, `click:<selector>`, `fill:<selector>=<words>`, `submit:<selector>`, `key:<key>[@<selector>]`, `back`, `forward`, `reload`, `wait:<ms>`, `shot:<file.png>`, `eval:<js>`, `upload:<selector>=<file>[,<file>...]`, `downloads`). `browser` action `open` (with `url`) opens another tab, `close` (with `tab`) closes one, `tabs` lists them; a page's new window is a tab too.
 
 A station gives Chrome unless its config says Farview; `browser {engine: "farview"}` or `{engine: "chrome"}`
 switches this chat's browser from then on (the other's tabs end; each keeps its own sign-ins).

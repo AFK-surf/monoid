@@ -33,7 +33,7 @@ enum BrowserCmd {
   HandleSignIn(String,Channel[Result[String,String]])
 }
 
-fn run_browser_actor(w : World, data : String, farview : String, sink : Option[SignInCardSink], box : host_runtime::Mailbox[BrowserCmd], archives : Mutex[Map[String,Bool]], stop : host_runtime::CancelToken, ready : Channel[Bool], users : UserBrowserScreens, snapshot : Mutex[ImmArray[(String,Int)]], views : ScreenViews, vault : Option[host_vault::VaultDoor], handover : AtomicInt) -> Unit {
+fn run_browser_actor(w : World, data : String, farview : String, sink : Option[SignInCardSink], box : host_runtime::Mailbox[BrowserCmd], archives : Mutex[Map[String,Bool]], stop : host_runtime::CancelToken, ready : Channel[Bool], users : UserBrowserScreens, snapshot : Mutex[ImmArray[(String,Int)]], views : ScreenViews, vault : Option[host_vault::VaultDoor], handover : AtomicInt, app : String = "") -> Unit {
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
   let reactor = match opened {
     Ok(r) => r
@@ -45,7 +45,7 @@ fn run_browser_actor(w : World, data : String, farview : String, sink : Option[S
     let _ = ready.send(false)
     return
   }
-  let browser = BrowserManager::new(data,farview,sink,users=Some(users),stop=stop,notices=Some(box),views=views,vault=vault)
+  let browser = BrowserManager::new(data,farview,sink,users=Some(users),stop=stop,notices=Some(box),views=views,vault=vault,app=app)
   let _ = ready.send(true)
   scope(w,fn(proc_scope : Scope) -> Unit {
     if let Err(e) = browser.resume_chrome(w,proc_scope) { io_eprintln(w,"could not resume the station's Chrome: "+e) }
