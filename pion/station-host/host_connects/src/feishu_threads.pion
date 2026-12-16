@@ -65,6 +65,19 @@ pub fn feishu_threads_current(data : String, connect : String, chat : String) ->
   feishu_threads_get(data, connect, "chats", chat)
 }
 
+let FEISHU_DETACHED : String = "Feishu chat is no longer bound to this conversation"
+
+// Only a known replacement detaches a flat conversation. Check both maps in one snapshot.
+pub fn feishu_check_binding(data : String, connect : String, chat : String, thread : String) -> Result[Unit, String] {
+  if thread == "" { return Ok(()) }
+  let at = feishu_threads_part(data, connect)?
+  let current = j_str(base_codec::json_get(at, "chats").unwrap_or(base_codec::json_null()), chat)
+  if current != "" && current != thread && j_str(base_codec::json_get(at, "topics").unwrap_or(base_codec::json_null()), thread) == "" {
+    return Err(FEISHU_DETACHED)
+  }
+  Ok(())
+}
+
 pub fn feishu_threads_begin(data : String, connect : String, chat : String, message : String) -> Result[Unit, String] {
   feishu_threads_set(data, connect, "chats", chat, message)
 }

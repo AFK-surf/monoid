@@ -376,9 +376,16 @@ test "feishu_inbound_thread_ts aligns with feishu.pion/surface.ts on directThrea
   debug_assert(ts_flat_quote == "om_flat0", "flat group quote-reply still routes to relayed current conversation: " + ts_flat_quote)
   let ts_flat_new = host_connects::feishu_inbound_thread_ts(dir,"fei1","oc_flat","om_flat_new","","",false,false,false,false,true,true)
   debug_assert(ts_flat_new == "om_flat_new" && host_connects::feishu_threads_current(dir,"fei1","oc_flat") == Some("om_flat_new"), "@bot /new starts new conversation")
+  debug_assert(host_connects::feishu_check_binding(dir,"fei1","oc_flat",ts_flat).is_err(), "previous root detached")
+  debug_assert(host_connects::feishu_check_binding(dir,"fei1","oc_flat",ts_flat_new).is_ok(), "current root")
+  debug_assert(host_connects::feishu_check_binding(dir,"fei1","oc_flat","").is_ok(), "begin")
+  debug_assert(host_connects::feishu_check_binding(dir,"fei2","oc_flat",ts_flat).is_ok(), "another connect")
+  debug_assert(host_connects::feishu_check_binding(dir,"fei1","oc_flat",ts_topic).is_ok(), "independent topic")
+  debug_assert(host_connects::feishu_check_binding(dir,"fei1","oc_flat","omt_missing").is_err(), "no fallback to chat")
   // Corrupt JSON on disk: write must return Err and preserve bytes instead of clobbering with {}.
   let path = dir + "/feishu-threads.json"
   debug_assert(station_sys::write_file_atomic(path,"{corrupt".to_bytes()), "seed corrupt")
+  debug_assert(host_connects::feishu_check_binding(dir,"fei1","oc_flat",ts_flat).is_err(), "corrupt snapshot blocks delivery")
   debug_assert(host_connects::feishu_threads_begin(dir,"fei2","oc_2","om_2").is_err(), "corrupt file fails begin")
   let kept = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => "" }
   debug_assert(kept == "{corrupt", "corrupt file not clobbered: " + kept)

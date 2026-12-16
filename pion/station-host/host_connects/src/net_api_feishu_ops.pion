@@ -332,6 +332,8 @@ pub fn feishu_post_message(
   reply_in_thread : Bool = false,
   card_thread_ts : String = "",
 ) -> Result[String, String] {
+  // The original thread is independent of an explicit reply target.
+  feishu_check_binding(data, connect_id, target_chat, card_thread_ts)?
   let cfg = find_connect_cfg(w, data, "feishu", connect_id, want_ws, home_ws)?
   if cfg.feishu_app_id == "" || cfg.feishu_app_secret == "" {
     return Err("Feishu connect missing app credentials")
@@ -369,6 +371,7 @@ pub fn feishu_post_message(
   if sends.length() == 0 && uploaded.length() == 0 { return Err("nothing to post") }
   let mut msg_id = ""
   for s_pair in sends {
+    feishu_check_binding(data, connect_id, target_chat, card_thread_ts)?
     let (msg_type, content_str) = s_pair
     let body_fields : Array[(String, base_codec::Json)] = [
       ("msg_type", base_codec::json_str(msg_type)),
@@ -407,6 +410,7 @@ pub fn feishu_post_message(
   }
   // 4. Post each uploaded attachment and propagate any HTTP or business code error; record first receipt if text was empty.
   for item in uploaded {
+    feishu_check_binding(data, connect_id, target_chat, card_thread_ts)?
     let (key, mtype, key_field) = item
     let fcontent = base_codec::json_stringify(base_codec::json_obj([(key_field, base_codec::json_str(key))]))
     let ffields : Array[(String, base_codec::Json)] = [
@@ -652,16 +656,23 @@ fn feishu_cap_stale_card_json(question_text : String, stale_txt : String) -> bas
 
 /// Handles a Feishu `card.action.trigger` callback (matching Node `station/src/feishu/surface.ts:387-406`):
 /// awaits owning-station delivery confirmation BEFORE marking `answered=true` or returning `success` + replacement card.
-fn feishu_run_card_action(cfg : LiveConnectConfig, hdr : base_codec::Json, env : base_codec::Json, inbound : Channel[ConnectInboundEvent], words : Option[host_upkeep::Words] = None, on_cap_send : Option[(ConnectInboundEvent) -> Unit] = None) -> Option[String] {
+fn feishu_run_card_action(data : String, cfg : LiveConnectConfig, hdr : base_codec::Json, env : base_codec::Json, inbound : Channel[ConnectInboundEvent], words : Option[host_upkeep::Words] = None, on_cap_send : Option[(ConnectInboundEvent) -> Unit] = None) -> Option[String] {
   let ev = base_codec::json_get(env, "event").unwrap_or(base_codec::json_null())
   let action = base_codec::json_get(ev, "action").unwrap_or(base_codec::json_null())
   let btn_val = base_codec::json_get(action, "value").unwrap_or(base_codec::json_null())
   let sf = j_str(btn_val, "sf")
+  let w_i18n = match words {
+    Some(wd) => wd
+    None => host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  }
+  let refused = fn(reason : String) -> Option[String] {
+    let closed = reason == FEISHU_DETACHED
+    let message = if closed { w_i18n.tr("station.card.endedClosed", []) } else { w_i18n.tr("station.slack.answerUnconfirmed", []) }
+    Some(base_codec::json_stringify(base_codec::json_obj([
+      ("toast", base_codec::json_obj([("type", base_codec::json_str(if closed { "info" } else { "error" })), ("content", base_codec::json_str(message))])),
+    ])))
+  }
   if sf == "cap_action" {
-    let w_i18n = match words {
-      Some(wd) => wd
-      None => host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
-    }
     let act = j_str(btn_val, "a")
     if act != "retry" && act != "reassign" { return None }
     let ctx = base_codec::json_get(ev, "context").unwrap_or(base_codec::json_null())
@@ -694,6 +705,7 @@ fn feishu_run_card_action(cfg : LiveConnectConfig, hdr : base_codec::Json, env :
         ])),
       ])))
     }
+    match feishu_check_binding(data, cfg.id, ch, thread_ts) { Err(e) => return refused(e); Ok(_) => () }
     if already_answered { return stale_resp() }
     let user = { let u = j_str(oper, "open_id"); if u != "" { u } else { "feishu-user" } }
     let ev_id = { let eid = j_str(hdr, "event_id"); if eid != "" { eid } else { msg_id } }
@@ -802,6 +814,7 @@ fn feishu_run_card_action(cfg : LiveConnectConfig, hdr : base_codec::Json, env :
       ("toast", base_codec::json_obj([("type", base_codec::json_str("warning")), ("content", base_codec::json_str("Write an answer first"))])),
     ])))
   }
+  match feishu_check_binding(data, cfg.id, ch, thread_ts) { Err(e) => return refused(e); Ok(_) => () }
   if already_answered {
     return Some(base_codec::json_stringify(base_codec::json_obj([
       ("toast", base_codec::json_obj([("type", base_codec::json_str("info")), ("content", base_codec::json_str("Already answered"))])),
@@ -891,6 +904,7 @@ fn feishu_send_interactive(w : World, data : String, connect_id : String, want_w
   let base = feishu_base_url(w, cfg.feishu_domain)
   let tok = match feishu_tenant_token(base, cfg.feishu_app_id, cfg.feishu_app_secret) { Ok(t) => t; Err(_) => return "" }
   let hdrs = [("Authorization", "Bearer " + tok), ("Content-Type", "application/json; charset=utf-8")]
+  if feishu_check_binding(data, connect_id, channel, thread_ts).is_err() { return "" }
   let reply_root = match feishu_threads_topic_root(data, connect_id, thread_ts) {
     Some(root) if root != "" => root
     _ => ""

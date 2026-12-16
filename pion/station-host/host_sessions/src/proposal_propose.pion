@@ -237,7 +237,7 @@ fn send_external_proposal_live(w : World, data : String, home_ws : String, ws : 
       Ok(t) => t
       Err(e) => return NotSent(e)
     }
-    host_connects::feishu_post_message(w,data,connect_id,ws,home_ws,channel,reply_root,marked_text,[],None,reply_in_thread=in_thread)
+    host_connects::feishu_post_message(w,data,connect_id,ws,home_ws,channel,reply_root,marked_text,[],None,reply_in_thread=in_thread,card_thread_ts=thread_ts)
   } else {
     return NotSent("unsupported external surface " + surface + " for proposal delivery")
   }
