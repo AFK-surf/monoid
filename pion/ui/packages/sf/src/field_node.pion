@@ -12,8 +12,8 @@ import "view"
 // what changes it (Enter, a key, its words) told by callbacks at that input's moment; let go with its node.
 
 ///|
-/// A line to type in in `parent`, a small one a mouse's row high (input_bar_node, which says the rest).
-pub fn input_node(parent : view::View, field : ui::Field, placeholder? : String, label? : String, shorter? : Array[String], secret? : Bool, placeholder_by? : () -> String, disabled? : () -> Bool, small? : Bool, solid? : Bool, leaves? : Array[Int], submitted? : (String) -> Unit, edited? : (String) -> Unit, end? : (view::View) -> Unit, lead? : (view::View) -> Unit, card_words? : Bool, inset? : Double, words? : ui::TextSize) -> view::View {
+/// A line to type in in `parent`, a small one a mouse's row high (input_bar_node, which says the rest, and `high`'s).
+pub fn input_node(parent : view::View, field : ui::Field, placeholder? : String, label? : String, shorter? : Array[String], secret? : Bool, placeholder_by? : () -> String, disabled? : () -> Bool, small? : Bool, high? : Double, solid? : Bool, leaves? : Array[Int], submitted? : (String) -> Unit, edited? : (String) -> Unit, end? : (view::View) -> Unit, lead? : (view::View) -> Unit, card_words? : Bool, inset? : Double, words? : ui::TextSize) -> view::View {
   let placeholder = match placeholder { Some(v) => v, None => "" }
   let label = match label { Some(v) => v, None => "" }
   let shorter = match shorter { Some(v) => v, None => [] }
@@ -24,7 +24,7 @@ pub fn input_node(parent : view::View, field : ui::Field, placeholder? : String,
   let leaves = match leaves { Some(v) => v, None => [] }
   let card_words = match card_words { Some(v) => v, None => false }
 
-  input_bar_node(parent, field, placeholder=placeholder, label=label, shorter=shorter, secret=secret, placeholder_by?=placeholder_by, disabled=disabled, small=small, solid=solid, leaves=leaves, submitted?=submitted, edited?=edited, end?=end, lead?=lead, card_words=card_words, inset?=inset, words?=words)
+  input_bar_node(parent, field, placeholder=placeholder, label=label, shorter=shorter, secret=secret, placeholder_by?=placeholder_by, disabled=disabled, small=small, high?=high, solid=solid, leaves=leaves, submitted?=submitted, edited?=edited, end?=end, lead?=lead, card_words=card_words, inset?=inset, words?=words)
 }
 
 ///|
