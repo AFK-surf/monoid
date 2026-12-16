@@ -1057,6 +1057,14 @@ jobs:
               case "$f" in *.wasm) ;; *) if command -v brotli >/dev/null; then br="$(brotli -q 11 -c "$f" | wc -c)"; fi ;; esac
               printf '%-24s raw %10d  gz9 %10d  br11 %10s\n' "$f" "$(wc -c < "$f")" "$(gzip -9 -c "$f" | wc -c)" "$br"
             done )
+          # Keep 2 MiB below the Cloudflare Pages limit for each file.
+          for wasm in "$RUNNER_TEMP/web/stillfail_web.wasm" "$RUNNER_TEMP/web/core.wasm"; do
+            size=$(stat -c %s "$wasm")
+            if [ "$size" -gt $((23 * 1024 * 1024)) ]; then
+              echo "::error::$wasm ($size bytes) exceeds the 23 MiB budget. Cloudflare Pages limits each file to 25 MiB. (PION_WASM_OPT=${PION_WASM_OPT:-})"
+              exit 1
+            fi
+          done
           echo "Phase build-stillfail.sh web: $((T1 - T0))s, test-stillfail-web.mjs: $((T2 - T1))s"
           if [ "${{ github.event_name }}" = "merge_group" ]; then
             left=$(( JOB_END - $(date +%s) ))

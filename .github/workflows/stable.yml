@@ -987,20 +987,20 @@ jobs:
           PDF_DIR="$HOME/.cache/pion-pdf-worker/${{ steps.pdf-key.outputs.hash }}"
           if [ -f "$PDF_DIR/pdf-worker.wasm" ]; then export PDF_WASM_DIR="$PDF_DIR"; fi
           bash pion/app/scripts/web-app.sh
-      # (the pure-Pion bundle as it is served, checked as the pipeline's mbui-web checks the beta's: its core round
-      # trips in Node, and a wasm over 20 MiB refused as one wasm-opt did not run on)
       - run: |
           set -eu
           node pion/app/scripts/test-stillfail-web.mjs web/public/mbui
-          wasm=web/public/mbui/stillfail_web.wasm
-          size=$(stat -c %s "$wasm")
           ( cd web/public/mbui && for f in *.wasm *.js *.mjs; do
               printf '%-24s raw %10d  gz9 %10d\n' "$f" "$(wc -c < "$f")" "$(gzip -9 -c "$f" | wc -c)"
             done )
-          if [ "$size" -gt $((20 * 1024 * 1024)) ]; then
-            echo "::error::$wasm is $size bytes: over 20 MiB, wasm-opt did not run on it (PION_WASM_OPT=${PION_WASM_OPT:-})"
-            exit 1
-          fi
+          # Keep 2 MiB below the Cloudflare Pages limit for each file.
+          for wasm in web/public/mbui/stillfail_web.wasm web/public/mbui/core.wasm; do
+            size=$(stat -c %s "$wasm")
+            if [ "$size" -gt $((23 * 1024 * 1024)) ]; then
+              echo "::error::$wasm ($size bytes) exceeds the 23 MiB budget. Cloudflare Pages limits each file to 25 MiB. (PION_WASM_OPT=${PION_WASM_OPT:-})"
+              exit 1
+            fi
+          done
       - uses: actions/upload-artifact@v7
         with: { name: "mbui-web-stable-${{ needs.plan.outputs.sha }}", path: web/public/mbui, retention-days: 1 }
 
