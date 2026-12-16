@@ -32,22 +32,44 @@ const SEARCH_CHAT_MEMBERS = `(SELECT json_group_array(json_object('session', x.s
 // Count and page the same narrow keys in one snapshot. An empty page still has the count row.
 // The outer join must restore the order, including the final tie breaker.
 const PAGE_ORDER = "ORDER BY p.stamp DESC, p.said DESC, p.created_at DESC, p.id DESC";
-const SEARCH_CHAT_PAGE = `WITH scoped AS MATERIALIZED (
+type ProjectMode = "none" | "empty" | "named";
+type ArchivedMode = "none" | "active" | "archived";
+
+function projectMode(project?: string): ProjectMode {
+  return project === undefined ? "none" : project === "" ? "empty" : "named";
+}
+
+function archivedMode(archived?: boolean): ArchivedMode {
+  return archived === undefined ? "none" : archived ? "archived" : "active";
+}
+
+// Spell out the partial index predicate. Keep non-text values in the unclassified group.
+function searchWhere(scoped: boolean, project: ProjectMode, archived: ArchivedMode) {
+  const terms: string[] = [];
+  let next = scoped ? 3 : 1;
+  if (project === "named") terms.push(`t.project IS NOT NULL AND t.project != '' AND t.project = ?${next++} AND typeof(t.project) = 'text'`);
+  if (project === "empty") terms.push("(CASE WHEN typeof(t.project) = 'text' THEN t.project ELSE '' END) = ''");
+  const member = "(SELECT 1 FROM thread_sessions m WHERE m.thread = t.id AND m.session = t.home)";
+  if (archived === "active") terms.push(`t.hidden_at IS NULL AND (h.archived_at IS NULL OR NOT EXISTS ${member})`);
+  if (archived === "archived") terms.push(`(t.hidden_at IS NOT NULL OR (h.archived_at IS NOT NULL AND EXISTS ${member}))`);
+  if (scoped) terms.push(`(${CHAT_SCOPE})`);
+  return { where: terms.length ? `\n  WHERE ${terms.join("\n    AND ")}` : "", next };
+}
+
+function searchChatPageSql(scoped: boolean, project: ProjectMode, archived: ArchivedMode): string {
+  const { where, next } = searchWhere(scoped, project, archived);
+  return `WITH scoped AS MATERIALIZED (
   SELECT t.id, COALESCE(e.at, t.created_at) AS stamp, COALESCE(e.at, 0) AS said, t.created_at
-  ${CHAT_FROM}
-  WHERE (${CHAT_SCOPE})
-    AND (?3 IS NULL OR (CASE WHEN typeof(t.project) = 'text' THEN t.project ELSE '' END) = ?3)
-    AND (?4 IS NULL OR (t.hidden_at IS NOT NULL OR
-      (h.archived_at IS NOT NULL AND EXISTS (
-        SELECT 1 FROM thread_sessions m WHERE m.thread = t.id AND m.session = t.home))) = ?4)
+  ${CHAT_FROM}${where}
 ), page AS MATERIALIZED (
-  SELECT p.* FROM scoped p ${PAGE_ORDER} LIMIT ?5 OFFSET ?6
+  SELECT p.* FROM scoped p ${PAGE_ORDER} LIMIT ?${next} OFFSET ?${next + 1}
 )
 SELECT c.page_total, t.*, ${SEARCH_CHAT_MEMBERS}
 FROM (SELECT COUNT(*) AS page_total FROM scoped) c
 LEFT JOIN page p ON TRUE
 LEFT JOIN threads t ON t.id = p.id
 ${PAGE_ORDER}`;
+}
 const SEARCH_CHAT_TEXTS_BATCH = `SELECT CAST(j.value AS INTEGER) AS id,
     CASE WHEN e.n IS NULL THEN NULL ELSE COALESCE((SELECT m.text FROM merged m WHERE m.thread = s.thread AND m.n = s.said_n), '') END AS said_text,
     (SELECT substr(m.text, 1, 300) FROM merged m WHERE m.thread = s.thread AND m.n = s.person_n) AS first_text
@@ -64,13 +86,16 @@ const SEARCH_SCAN_WIDE = "t.*, COALESCE(e.at, t.created_at) AS stamp, COALESCE(e
 const SEARCH_SCAN_TEXTS = `,
     CASE WHEN e.n IS NULL THEN NULL ELSE COALESCE((SELECT m.text FROM merged m WHERE m.thread = t.id AND m.n = s.said_n), '') END AS said_text,
     (SELECT substr(m.text, 1, 300) FROM merged m WHERE m.thread = t.id AND m.n = s.person_n) AS first_text`;
-// The page read's filters (SEARCH_CHAT_PAGE), each with the parameter after the scope's.
+// Boolean callers bind the filter values after the scope. The reader knows the values at prepare time.
 const SEARCH_PROJECT_IS = "(CASE WHEN typeof(t.project) = 'text' THEN t.project ELSE '' END) = ?";
 const SEARCH_ARCHIVED_IS = `(t.hidden_at IS NOT NULL OR
       (h.archived_at IS NOT NULL AND EXISTS (
         SELECT 1 FROM thread_sessions m WHERE m.thread = t.id AND m.session = t.home))) = ?`;
-export function searchScan(wide: boolean, texts: boolean, project: boolean, archived: boolean): string {
-  let sql = `SELECT ${wide ? SEARCH_SCAN_WIDE : SEARCH_SCAN_KEYS}${texts ? SEARCH_SCAN_TEXTS : ""}\n  ${CHAT_FROM}\n  WHERE (${CHAT_SCOPE})`;
+export function searchScan(wide: boolean, texts: boolean, ...filters: [boolean, boolean] | [ProjectMode, ArchivedMode]): string {
+  const [project, archived] = filters;
+  let sql = `SELECT ${wide ? SEARCH_SCAN_WIDE : SEARCH_SCAN_KEYS}${texts ? SEARCH_SCAN_TEXTS : ""}\n  ${CHAT_FROM}`;
+  if (typeof project === "string" && typeof archived === "string") return sql + searchWhere(true, project, archived).where;
+  sql += `\n  WHERE (${CHAT_SCOPE})`;
   let n = 3;
   if (project) sql += `\n    AND ${SEARCH_PROJECT_IS}${n++}`;
   if (archived) sql += `\n    AND ${SEARCH_ARCHIVED_IS}${n}`;
@@ -112,7 +137,7 @@ export function matchesChatFilter(
 ): boolean {
   if (!filter) return true;
   if (filter.archived !== undefined) {
-    const archived = thread.hiddenAt !== null || (thread.home !== null && members.some((m) => m.session === thread.home && m.archivedAt !== null));
+    const archived = thread.hiddenAt != null || (thread.home !== null && members.some((m) => m.session === thread.home && m.archivedAt !== null));
     if (filter.archived !== archived) return false;
   }
   if (filter.project !== undefined) {
@@ -136,7 +161,7 @@ export function matchesChatFilter(
 }
 
 // Leave coercions and text / member matching to the original JS path.
-function pageStatement(db: DatabaseSync, limit: number, filter?: ChatListFilter) {
+function pageStatement(db: DatabaseSync, scoped: boolean, limit: number, filter?: ChatListFilter) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 500 ||
     (filter !== undefined && (filter === null || typeof filter !== "object" || Array.isArray(filter))) ||
     filter?.model !== undefined || filter?.createdBy !== undefined ||
@@ -144,7 +169,7 @@ function pageStatement(db: DatabaseSync, limit: number, filter?: ChatListFilter)
     (filter?.archived !== undefined && typeof filter.archived !== "boolean") ||
     (filter?.project !== undefined && (typeof filter.project !== "string" || !filter.project.isWellFormed()))) return null;
   try {
-    return db.prepare(SEARCH_CHAT_PAGE);
+    return db.prepare(searchChatPageSql(scoped, projectMode(filter?.project), archivedMode(filter?.archived)));
   } catch (error) {
     // Only the two columns introduced by the page predicate may be missing on an old database.
     if (error instanceof Error && (error as { errcode?: number }).errcode === 1 &&
@@ -229,10 +254,12 @@ export function searchChats(db: DatabaseSync, ws: string | null, home: string | 
     }
     threads.push({ thread, sessions: members.map((m): Membership => ({ thread: thread.id, session: m.session, connect: m.connect, joinedAt: m.joinedAt })), lastMessage: last(thread.id), firstText });
   };
-  const page = query === "" ? pageStatement(db, limit, filter) : null;
+  const page = query === "" ? pageStatement(db, ws !== null, limit, filter) : null;
   if (page) {
     let total = 0;
-    for (const row of page.iterate(ws, home, filter?.project ?? null, filter?.archived === undefined ? null : Number(filter.archived), limit, offset)) {
+    const args = ws === null ? [] : [ws, home];
+    if (filter?.project) args.push(filter.project);
+    for (const row of page.iterate(...args, limit, offset)) {
       total = row.page_total as number;
       if (row.id !== null) list(row, null);
     }
@@ -247,11 +274,10 @@ export function searchChats(db: DatabaseSync, ws: string | null, home: string | 
   let wide = !inSql;
   let rows: ScanRow[];
   if (inSql) {
-    const args: unknown[] = [ws, home];
-    if (project !== undefined) args.push(project);
-    if (archived !== undefined) args.push(Number(archived));
+    const args = [ws, home];
+    if (project) args.push(project);
     try {
-      rows = db.prepare(searchScan(false, needTextsInSql, project !== undefined, archived !== undefined)).all(...(args as [])) as ScanRow[];
+      rows = db.prepare(searchScan(false, needTextsInSql, projectMode(project), archivedMode(archived))).all(...args) as ScanRow[];
     } catch (error) {
       // An old schema: the original read of `t.*`, filtered in memory.
       if (!(error instanceof Error && (error as { errcode?: number }).errcode === 1 && error.message.startsWith("no such column: t."))) throw error;

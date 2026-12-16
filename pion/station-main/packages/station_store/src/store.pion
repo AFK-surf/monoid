@@ -1347,11 +1347,31 @@ pub fn Store::search_chat_threads(
   // Empty-query fast path (`chat-list.ts` `SEARCH_CHAT_PAGE`): count and page in SQL without
   // reading `merged` texts or per-thread `thread_sessions` rows outside the returned page.
   if q_lower.length() == 0 && !has_model_filter && !has_creator_filter && limit <= 500 {
-    let archived_param = match filter.archived {
-      Some(true) => base_codec::json_int(1)
-      Some(false) => base_codec::json_int(0)
-      None => base_codec::json_null()
+    let scoped = ws is Some(_)
+    let project_mode = match filter.project { None => 0, Some("") => 1, Some(_) => 2 }
+    let archived_mode = match filter.archived { None => 0, Some(false) => 1, Some(true) => 2 }
+    let terms : Array[String] = []
+    let mut next = if scoped { 3 } else { 1 }
+    if project_mode == 2 {
+      terms.push("t.project IS NOT NULL AND t.project != '' AND t.project = ?" + next.to_string() + " AND typeof(t.project) = 'text'")
+      next = next + 1
     }
+    if project_mode == 1 {
+      terms.push("(CASE WHEN typeof(t.project) = 'text' THEN t.project ELSE '' END) = ''")
+    }
+    let member = "(SELECT 1 FROM thread_sessions m WHERE m.thread = t.id AND m.session = t.home)"
+    if archived_mode == 1 {
+      terms.push("t.hidden_at IS NULL AND (h.archived_at IS NULL OR NOT EXISTS " + member + ")")
+    }
+    if archived_mode == 2 {
+      terms.push("(t.hidden_at IS NOT NULL OR (h.archived_at IS NOT NULL AND EXISTS " + member + "))")
+    }
+    if scoped { terms.push("(" + scope_where + ")") }
+    let clause = if terms.length() == 0 { "" } else { "\n  WHERE " + terms.join("\n    AND ") }
+    let params : Array[base_codec::Json] = if scoped { [opt_str_to_json(ws), opt_str_to_json(home_ws)] } else { [] }
+    if project_mode == 2 { params.push(opt_str_to_json(filter.project)) }
+    params.push(base_codec::json_int(limit))
+    params.push(base_codec::json_int(offset))
     let page_sql =
     "WITH scoped AS MATERIALIZED (" +
     " SELECT t.id, COALESCE(e.at, t.created_at) AS stamp, COALESCE(e.at, 0) AS said, t.created_at" +
@@ -1359,30 +1379,16 @@ pub fn Store::search_chat_threads(
     " LEFT JOIN sessions h ON h.key = t.home" +
     " LEFT JOIN thread_state s ON s.thread = t.id" +
     " LEFT JOIN entries e ON e.thread = t.id AND e.n = s.said_n AND e.kind = 'message'" +
-    " WHERE (" + scope_where + ")" +
-    "  AND (?3 IS NULL OR (CASE WHEN typeof(t.project) = 'text' THEN t.project ELSE '' END) = ?3)" +
-    "  AND (?4 IS NULL OR (t.hidden_at IS NOT NULL OR" +
-    "    (h.archived_at IS NOT NULL AND EXISTS (" +
-    "      SELECT 1 FROM thread_sessions m WHERE m.thread = t.id AND m.session = t.home))) = ?4)" +
+    clause +
     "), page AS MATERIALIZED (" +
-    " SELECT p.* FROM scoped p ORDER BY p.stamp DESC, p.said DESC, p.created_at DESC, p.id DESC LIMIT ?5 OFFSET ?6" +
+    " SELECT p.* FROM scoped p ORDER BY p.stamp DESC, p.said DESC, p.created_at DESC, p.id DESC LIMIT ?" + next.to_string() + " OFFSET ?" + (next + 1).to_string() +
     ")" +
     " SELECT c.page_total, t.*" +
     " FROM (SELECT COUNT(*) AS page_total FROM scoped) c" +
     " LEFT JOIN page p ON TRUE" +
     " LEFT JOIN threads t ON t.id = p.id" +
     " ORDER BY p.stamp DESC, p.said DESC, p.created_at DESC, p.id DESC"
-    let rows = match self.db.all(
-      page_sql,
-      [
-        opt_str_to_json(ws),
-        opt_str_to_json(home_ws),
-        opt_str_to_json(filter.project),
-        archived_param,
-        base_codec::json_int(limit),
-        base_codec::json_int(offset),
-      ],
-    ) {
+    let rows = match self.db.all(page_sql, params) {
       Ok(r) => r
       Err(e) => return Err(e)
     }
