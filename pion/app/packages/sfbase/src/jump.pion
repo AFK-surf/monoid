@@ -33,6 +33,7 @@ pub fn go_to(r : ChatRef, seq : Double, passage? : String, keep_place? : Bool) -
     keep_place_of(k)
   }
   go_tos.set(k, seq)
+  go_tos_rev.set(k, collections::ordered_map_get_mapkey(go_tos_rev, k).unwrap_or(0) + 1)
   go_tos_said.set(go_tos_said.untracked() + 1)
   if utf16::trim(passage, chars=" \n\t") != "" {
     go_to_passages.set(k, passage)
@@ -178,6 +179,7 @@ pub fn go_back_to(r : ChatRef) -> Bool {
         Some(p) => go_back_pieces.set(k, p)
         Option::None => go_back_pieces.remove(k)
       }
+      go_tos_rev.set(k, collections::ordered_map_get_mapkey(go_tos_rev, k).unwrap_or(0) + 1)
       go_tos_said.set(go_tos_said.untracked() + 1)
       true
     }
