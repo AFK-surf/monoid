@@ -178,8 +178,8 @@ int sf_icon_said_utf8(const char *name, size_t name_len, sf_icon_sink_fn reply, 
   if (n > 0) {
     at += (size_t)snprintf(json + at, sizeof json - at, "{\"icons\":[");
     for (int i = 0; i < n; i++) at += (size_t)snprintf(json + at, sizeof json - at, "%s\"%s\"", i ? "," : "", g_icon_ids[i]);
-    at += (size_t)snprintf(json + at, sizeof json - at, "],\"current\":\"%s\",\"way\":\"window\",\"face\":\"%s\"}", g_icon_now,
-                           wcsstr(mb_win_app_id() ? mb_win_app_id() : L"", L".beta") ? "beta" : "stable");
+    // (every channel's program carries the one default icon, win.sh's AppIcon-<hash>.ico: the stable face)
+    at += (size_t)snprintf(json + at, sizeof json - at, "],\"current\":\"%s\",\"way\":\"window\",\"face\":\"stable\"}", g_icon_now);
   }
   ReleaseSRWLockExclusive(&g_icon_lock);
   if (n > 0 && at < sizeof json && reply) reply(reply_ctx, json, at);

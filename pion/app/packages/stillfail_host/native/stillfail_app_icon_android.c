@@ -6,6 +6,7 @@
 #include <jni.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -82,18 +83,35 @@ int sf_icon_said_utf8(const char *name, size_t name_len, sf_icon_sink_fn reply, 
   return 1;
 }
 
+/* A change that never reached AppIcons said refused: the app reads the icon again (as it was) and may ask again. */
+static void sf_icon_refused(const char *why) {
+  char json[64];
+  int n = snprintf(json, sizeof json, "{\"current\":\"\",\"error\":\"%s\"}", why);
+  if (n > 0 && (size_t)n < sizeof json) mb_post("app_icon", json, (size_t)n, NULL, 0);
+}
+
 int sf_icon_tell_utf8(const char *name, size_t name_len, const char *arg, size_t arg_len) {
   if (!sf_icon_name_is(name, name_len, "appIcon.set")) return 0;
+  /* (an id as app_icon_calls_utf8.h reads one: at most 8, and the NUL after it) */
+  char id[9] = {0};
+  if (!sf_icon_id_ok(arg, arg_len)) {
+    sf_icon_refused("unknown");
+    return 1;
+  }
+  memcpy(id, arg, arg_len);
   JNIEnv *env = sf_icon_env();
   jclass cls = sf_icon_bind(env);
-  if (!cls) return 1;
-  char id[3] = {0};
-  if (sf_icon_id_ok(arg, arg_len)) memcpy(id, arg, arg_len);
-  else memcpy(id, "??", 2);
+  if (!cls) {
+    sf_icon_refused("unbound");
+    return 1;
+  }
   jstring jid = (*env)->NewStringUTF(env, id);
-  if (sf_icon_cleared(env) || !jid) return 1;
+  if (sf_icon_cleared(env) || !jid) {
+    sf_icon_refused("unbound");
+    return 1;
+  }
   (*env)->CallStaticVoidMethod(env, cls, g_icon_set, jid);
-  sf_icon_cleared(env);
+  if (sf_icon_cleared(env)) sf_icon_refused("failed");
   (*env)->DeleteLocalRef(env, jid);
   return 1;
 }
