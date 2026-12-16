@@ -1436,28 +1436,15 @@ fn ClientCore::sync_viewer_marks_from_payload(
     }
     _ => ()
   }
-  // Keep first-touch order across threads and pins. A whole replacement
-  // may also remove keys that never occur in this payload.
-  let flush_thread = fn(tid : Int) -> Unit {
-    if before.get(tid) is Some(old) {
-      before.remove(tid)
-      if old != value(tid) { self.mark_thread_rows_dirty(station, tid) }
+  if pins.length() == 0 && before.length() <= 1 {
+    // A single thread needs no ordering or batch buffer, even if several flags touched it.
+    if before.length() == 1 {
+      let tid = before.keys()[0]
+      if before.get(tid) is Some(old) && old != value(tid) { self.mark_thread_rows_dirty(station, tid) }
     }
+  } else {
+    self.flush_viewer_mark_changes(station, order, before, value, pins, marks.pins, prefix)
   }
-  let flush_pin = fn(id : String) -> Unit {
-    if pins.get(id) is Some(old) {
-      pins.remove(id)
-      if old != marks.pins.get(prefix + id) { self.mark_row_dirty(station, id) }
-    }
-  }
-  for target in order {
-    match target {
-      ViewerMarkTarget::Thread(tid) => flush_thread(tid)
-      ViewerMarkTarget::Pin(id) => flush_pin(id)
-    }
-  }
-  for tid in before.keys() { flush_thread(tid) }
-  for id in pins.keys() { flush_pin(id) }
   for i in 0..<affected.length() {
     let tag = affected[i]
     if !tag.starts_with("thread:") && !tag.starts_with("dismissed:") {
