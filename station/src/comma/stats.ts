@@ -1187,7 +1187,7 @@ export class CommaStats {
       changed = {
         stats: includeUsage
           ? this.stats.write(stats, (row) => row.day !== undefined && row.day >= fromDay && usageRead(row),
-              indexed ? () => statsAgeCandidates(this.#db, fromDay) : undefined)
+              indexed ? () => statsAgeCandidates(this.#db, fromDay, spentBy) : undefined)
           : this.stats.write(stats, () => false, () => []),
         tasks: gone === undefined ? this.tasks.write(tasks, read) : this.tasks.write(tasks, gone.drop, gone.candidates),
       };
