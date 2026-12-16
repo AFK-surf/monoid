@@ -1226,12 +1226,12 @@ pub fn project_chat(
     }
     None => false
   }
-  let answered = fn(seq : Int) -> Bool { !row_system && sent_after(seq) }
+  let sent_answer = fn(seq : Int) -> Bool { !row_system && sent_after(seq) }
   let pending = match row_now {
     Some(row) => match card_of_row(row) {
       Some(d) => {
         let seq = j_opt_int(d, "seq").unwrap_or(0)
-        if answered(seq) { Some(None) } else { Some(Some((seq, is_dismissed_card(d)))) }
+        if sent_answer(seq) { Some(None) } else { Some(Some((seq, is_dismissed_card(d)))) }
       }
       None => Some(None)
     }
@@ -1309,7 +1309,16 @@ pub fn project_chat(
     out.push(("archivable", base_codec::json_bool(true)))
   }
   // What its row waits on (`views.ts` `#chat`'s `decision`) and what is asked in it (`asks`), as its row has them,
-  // neither once answered from here.
+  // neither once answered from here. A vault edit can arrive ahead of this row.
+  let answered = fn(seq : Int) -> Bool {
+    if sent_answer(seq) { return true }
+    if !has_any_card { return false }
+    for m in shown_messages {
+      if j_opt_int(m, "seq") == Some(seq) && shown_card_settled(base_codec::json_get(m, "card").unwrap_or(base_codec::Json::Null)) &&
+      j_bool(base_codec::json_get(m, "decision").unwrap_or(base_codec::Json::Null), "resolved") { return true }
+    }
+    false
+  }
   match row_now {
     Some(row) => match card_of_row(row) {
       Some(card) => if !answered(j_opt_int(card, "seq").unwrap_or(0)) { out.push(("decision", row_decision_shown(card, lang))) }

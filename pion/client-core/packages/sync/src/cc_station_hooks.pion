@@ -1050,9 +1050,11 @@ fn ClientCore::drain_marks_wanted(
     // `marks_follow_focus`; sync.ts `#marksAsk`)
     let ev = sync.events
     let heard_epoch = ev.heard_epoch()
-    let fence = sync.shared_read_fence()
+    let live_epoch = ev.live_epoch()
+    let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
     let retry_stands = fn() -> Bool {
-      !mw.gone && ev.marks_pending && fence == sync.shared_read_fence() &&
+      !mw.gone && ev.marks_pending && !ev.stopped && ev.live_epoch() == live_epoch && ev.heard_epoch() == heard_epoch &&
+      self.is_station_admitted_for_pending(station) && !self.membership.has_pending_auth_confirm(ws) &&
       ev.state is ConnectionState::Connected && (ev.active_stream_fiber.is_some() || ev.handing_over)
     }
     if want_whole {
@@ -1065,11 +1067,16 @@ fn ClientCore::drain_marks_wanted(
         if want_whole && !mw.gone {
           ev.heard_list_read("marks", heard_epoch, ex is effect::Exit::Succeeded(_))
         }
-        if want_whole && ex is effect::Exit::Failed(effect::EffectError::IoError(_)) &&
-        attempt < 5 && retry_stands() {
+        let delay = match ex {
+          effect::Exit::Failed(effect::EffectError::IoError(_)) => 2000 << attempt
+          effect::Exit::Failed(err) if retryable_shared_fence_error(err) => 100 << attempt
+          effect::Exit::Interrupted => 100 << attempt
+          _ => 0
+        }
+        if want_whole && delay > 0 && attempt < 5 && retry_stands() {
           ev.marks_retry = Some(self.rt.fork_quiet_named("marks-retry:" + station, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
             // timer: retry a transient whole marks read with bounded exponential backoff (sync.ts #marksWhole).
-            effect::sleep_k(2000 << attempt, fn(slept : effect::Exit[Unit]) -> Unit {
+            effect::sleep_k(delay, fn(slept : effect::Exit[Unit]) -> Unit {
               if slept is effect::Exit::Succeeded(_) {
                 ev.marks_retry = None
                 if retry_stands() && !mw.whole {

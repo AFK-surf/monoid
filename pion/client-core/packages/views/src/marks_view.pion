@@ -321,6 +321,7 @@ fn build_station_mark_summary(
   c.add_scaled(memo.overlay_summary_delta(st, st_fg, changing, ob_threads, outbox_rev, ob_moved), 1)
   let (item_count, item_tone) = marks_item_summary(c)
   MarksStationSlice::{
+    vault_settled_rev: memo.vault_settled_rev,
     station_rev: st.rev,
     rows: [],
     station_name: sname,
@@ -368,6 +369,7 @@ fn build_station_mark_slice(
   changing : MarksChanging,
   unsent_chats : Map[Int, MarksUnsentChat],
   unsent_rev : Int,
+  memo : MarksMemo,
   prev_slice : Option[MarksStationSlice],
   st_reach : Map[Int, Int],
 ) -> MarksStationSlice {
@@ -391,7 +393,7 @@ fn build_station_mark_slice(
   for row in marked {
     // (one being archived from here: `marks.ts` `local.beingArchived`)
     if changing.being_archived(row.id, row.session, row.change_thread) { continue }
-    let (unsent_opt, has_active_outbox, settled, is_fg) = marks_row_inputs(row, st_unsent, st_active, st_sent_in, changing, fails_gone, st_reach)
+    let (unsent_opt, has_active_outbox, settled, is_fg) = marks_row_inputs(memo, row, st_unsent, st_active, st_sent_in, changing, fails_gone, st_reach)
     match unsent_opt {
       Some(_) => match row.thread { Some(th) => seen_unsent.set(th, true); None => () }
       None => ()
@@ -541,6 +543,7 @@ fn build_station_mark_slice(
 
   let (item_count, item_tone) = marks_item_summary(c)
   MarksStationSlice::{
+    vault_settled_rev: memo.vault_settled_rev,
     station_rev,
     rows: marked,
     station_name: sname,
@@ -747,6 +750,7 @@ pub fn project_workspace_marks(
       marks_badge_kinds_json(bk),
       base_codec::json_bool(ws_muted),
     ]
+    if kept.vault_settled_rev != 0 { inputs.push(base_codec::json_int(kept.vault_settled_rev)) }
     for st in st_addrs {
       let name = st_names.get(st).unwrap_or(st)
       inputs.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_str(name)]))
@@ -846,7 +850,7 @@ pub fn project_workspace_marks(
       let slice_key = ws_id + "\u{0}" + st_addr + (if ws_summary { "\u{0}s" } else { "" })
       let prev_slice = kept.slices.get(slice_key)
       let slice = match prev_slice {
-        Some(prev) if prev.station_rev == st_state.rev && prev.station_name == sname &&
+        Some(prev) if prev.vault_settled_rev == kept.vault_settled_rev && prev.station_rev == st_state.rev && prev.station_name == sname &&
         marks_bk_eq(prev.bk, bk) && marks_strings_eq(prev.fails_gone, st_fg) &&
         prev.outbox_rev == st_ob_rev &&
         (ws_summary || marks_logins_eq(prev.logins, st_logins)) &&
@@ -855,7 +859,7 @@ pub fn project_workspace_marks(
           let built_slice = if ws_summary {
             build_station_mark_summary(st_addr, st_state, sname, bk, st_fg, st_unsent, st_active, st_sent_in, st_ob_rev, st_changing, unsent_chats, unsent_rev, kept)
           } else {
-            build_station_mark_slice(ws_id, st_addr, sname, st_state.rev, st_state.ordered, bk, st_fg, st_unsent, st_active, st_sent_in, st_ob_rev, st_logins, lang, st_changing, unsent_chats, unsent_rev, prev_slice, kept.active_reach_by_station.get(st_addr).unwrap_or(kept.empty_reach))
+            build_station_mark_slice(ws_id, st_addr, sname, st_state.rev, st_state.ordered, bk, st_fg, st_unsent, st_active, st_sent_in, st_ob_rev, st_logins, lang, st_changing, unsent_chats, unsent_rev, kept, prev_slice, kept.active_reach_by_station.get(st_addr).unwrap_or(kept.empty_reach))
           }
           kept.slices.set(slice_key, built_slice)
           built_slice
