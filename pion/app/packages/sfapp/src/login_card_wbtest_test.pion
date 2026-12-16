@@ -6,6 +6,7 @@ import "sf"
 import "sfbase"
 import "sffixture"
 import "sfpages"
+import "signals"
 import "ui"
 
 // A login's card (sfpages' login_card.mbt, the one card on every screen) over the fixture's chat, its login as each case has it, the calls kept.
@@ -397,7 +398,7 @@ test "待处理 lists a login waiting for the viewer first, with how long is lef
   t.tap(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
   t.frame()
-  let (_, login_y) = collections::opt_unwrap(t.find("需要你登录 gh · 剩 13 分钟"))
+  let (_, login_y) = collections::opt_unwrap(t.find("需要你登录 gh，剩 13 分钟"))
   let (_, other_y) = collections::opt_unwrap(t.find("选一个发布的时间"))
   if !(login_y < other_y) { panic("assertion failed at login_card_wbtest.mbt:488: the login first") }
 }
@@ -462,4 +463,335 @@ test "a device that cannot take a loopback's callback, its agent having given a 
   let can = with_logins(login_core([], login_of([("step", codec::Json::String("loopback")), ("url", codec::Json::String(page)), ("byCode", codec::Json::True)])))
   if !(can.find("改用验证码登录") is Option::None) { panic("assertion failed at login_card_wbtest.mbt:571: expected true") }
   if !(can.find("在浏览器里登录") is Some(_)) { panic("assertion failed at login_card_wbtest.mbt:572: expected true") }
+}
+
+///|
+/// A live login fixture keyed by login id, backed by reactive signals so tests can push state transitions.
+fn login_live_core(
+  calls : Array[Made],
+  logins : Array[(String, signals::Signal[(Option[codec::Json], Int)])],
+  answer? : (String, codec::Json) -> codec::Json,
+  w? : Double,
+  platform? : Int,
+) -> ui::Tester {
+  let answer = match answer {
+    Some(v) => v
+    None => fn(_, _) { codec::Json::Object(collections::ordered_map_new()) }
+  }
+  let w = match w { Some(v) => v, None => 390.0 }
+  let platform = match platform { Some(v) => v, None => 2 }
+  let by_id : collections::OrderedMap[String, signals::Signal[(Option[codec::Json], Int)]] = collections::ordered_map_from_array(logins)
+  new_run()
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      match name {
+        "machineLogin" => {
+          let id = settings::text(Some(codec::Json::Object(params)), "id")
+          match collections::ordered_map_get_mapkey(by_id, id) {
+            Some(sig) => {
+              let (v, ver) = sig.get()
+              sfbase::Topic::{ value: v, error: Option::None, version: ver }
+            }
+            Option::None => sfbase::Topic::{ value: Option::None, error: Option::None, version: 1 }
+          }
+        }
+        "machineLogins" =>
+        sfbase::Topic::{
+          value: Some(codec::Json::Object(collections::ordered_map_from_array([
+            ("canLogin", codec::Json::True),
+            ("canRelay", codec::Json::True),
+            ("supported", codec::Json::True),
+            ("loaded", codec::Json::True),
+          ]))),
+          error: Option::None,
+          version: 1,
+        }
+        _ => base.topic(name, params).get().snapshot()
+      }
+    },
+    call: fn(name, params, done) {
+      calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+      done(Ok(answer(name, params)))
+    },
+  }
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=844.0, platform=platform, loc="src/sfapp/login_card_wbtest_test.pion:520:11-520:90@stillfail")
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+fn login_sig(initial : codec::Json) -> signals::Signal[(Option[codec::Json], Int)] {
+  signals::signal((Some(initial), 1), same=fn(a, b) { a.1 == b.1 })
+}
+
+///|
+fn login_push(sig : signals::Signal[(Option[codec::Json], Int)], next : codec::Json) -> Unit {
+  let (_, ver) = signals::untracked(fn() { sig.get() })
+  sig.set((Some(next), ver + 1))
+}
+
+///|
+fn login_done_json(id : String) -> codec::Json {
+  login_of([
+    ("id", codec::Json::String(id)),
+    ("state", codec::Json::String("done")),
+    ("active", codec::Json::False),
+    ("statusText", codec::Json::String("已登录")),
+    ("endedText", codec::Json::String("已在 Willow 上登录 gh")),
+  ])
+}
+
+///|
+fn login_ended_json(id : String, state : String) -> codec::Json {
+  login_of([
+    ("id", codec::Json::String(id)),
+    ("state", codec::Json::String(state)),
+    ("active", codec::Json::False),
+    ("statusText", codec::Json::String("未完成登录")),
+    ("endedText", codec::Json::String("在 Willow 上登录 gh 未完成")),
+  ])
+}
+
+///|
+test "auto-close tab: loopback login closes in-app browser once on done" {
+  let calls : Array[Made] = []
+  let url = "https://accounts.google.com/o/oauth2/auth"
+  let sig = login_sig(login_of([("step", codec::Json::String("loopback")), ("url", codec::Json::String(url))]))
+  let t = with_logins(login_live_core(calls, [("login-1", sig)], answer=fn(name, _) {
+    if name == "machineLogin.open" {
+      codec::Json::Object(collections::ordered_map_from_array([("url", codec::Json::String(url))]))
+    } else {
+      codec::Json::Object(collections::ordered_map_new())
+    }
+  }))
+  t.tap_text("在浏览器里登录")
+  t.frame()
+  if !(t.opened().contains(url)) { panic("expected loopback url to open") }
+  if !(t.tabs_closed() == 0) { panic("expected 0 tabs closed before done, got \{t.tabs_closed()}") }
+  login_push(sig, login_done_json("login-1"))
+  t.frame()
+  if !(t.tabs_closed() == 1) { panic("expected 1 tab closed on done, got \{t.tabs_closed()}") }
+  t.frame()
+  if !(t.tabs_closed() == 1) { panic("expected tab close count to stay 1 on subsequent frames, got \{t.tabs_closed()}") }
+}
+
+///|
+test "auto-close tab: device and non-paste open logins close in-app browser once on done" {
+  let device_calls : Array[Made] = []
+  let device_sig = login_sig(login_of([
+    ("step", codec::Json::String("device")),
+    ("code", codec::Json::String("WXYZ-1234")),
+    ("url", codec::Json::String("https://github.com/login/device")),
+  ]))
+  let t_dev = with_logins(login_live_core(device_calls, [("login-1", device_sig)]))
+  t_dev.tap_text("复制并打开")
+  t_dev.frame()
+  if !(t_dev.opened().contains("https://github.com/login/device")) { panic("expected device url to open") }
+  if !(t_dev.tabs_closed() == 0) { panic("expected 0 tabs closed before device done") }
+  login_push(device_sig, login_done_json("login-1"))
+  t_dev.frame()
+  if !(t_dev.tabs_closed() == 1) { panic("expected 1 tab closed after device done, got \{t_dev.tabs_closed()}") }
+
+  let open_calls : Array[Made] = []
+  let open_sig = login_sig(login_of([
+    ("step", codec::Json::String("open")),
+    ("url", codec::Json::String("https://github.com/login")),
+  ]))
+  let t_open = with_logins(login_live_core(open_calls, [("login-1", open_sig)]))
+  t_open.tap_text("在浏览器里登录")
+  t_open.frame()
+  if !(t_open.opened().contains("https://github.com/login")) { panic("expected open url to open") }
+  if !(t_open.tabs_closed() == 0) { panic("expected 0 tabs closed before open done") }
+  login_push(open_sig, login_done_json("login-1"))
+  t_open.frame()
+  if !(t_open.tabs_closed() == 1) { panic("expected 1 tab closed after open done, got \{t_open.tabs_closed()}") }
+}
+
+///|
+test "auto-close tab: login opened inside sheet closes both sheet and tab once" {
+  let calls : Array[Made] = []
+  let sig = login_sig(login_of([
+    ("id", codec::Json::String("login-sheet")),
+    ("step", codec::Json::String("open")),
+    ("url", codec::Json::String("https://github.com/login/sheet")),
+  ]))
+  let t = login_live_core(calls, [("login-sheet", sig)])
+  open_login("ws1/st1", "login-sheet")
+  t.run_for(ui::move_most_ms)
+  if !sheet_open() { panic("expected login sheet to open") }
+  t.tap_text("在浏览器里登录")
+  t.frame()
+  if !(t.opened().contains("https://github.com/login/sheet")) { panic("expected sheet login url to open") }
+  if !(t.tabs_closed() == 0) { panic("expected 0 tabs closed before sheet login done") }
+  login_push(sig, login_done_json("login-sheet"))
+  t.run_for(ui::move_most_ms)
+  if sheet_open() { panic("expected login sheet to dismiss on done") }
+  if !(t.tabs_closed() == 1) { panic("expected 1 tab closed on sheet login done, got \{t.tabs_closed()}") }
+}
+
+///|
+test "auto-close tab: chat card and sheet mounted together close tab strictly once" {
+  let calls : Array[Made] = []
+  let sig = login_sig(login_of([
+    ("step", codec::Json::String("open")),
+    ("url", codec::Json::String("https://github.com/login/both")),
+  ]))
+  let t = login_live_core(calls, [("login-1", sig)], w=1280.0, platform=0)
+  open_login("ws1/st1", "login-1")
+  t.run_for(ui::move_most_ms)
+  if !sheet_open() { panic("expected login sheet to open alongside chat card") }
+  let btns = t.locate("在浏览器里登录")
+  if !(btns.length() >= 2) { panic("expected both chat and sheet login buttons mounted, got \{btns.length()}") }
+  let top_btn = btns[btns.length() - 1]
+  t.tap(top_btn.0, top_btn.1)
+  t.frame()
+  if !(t.opened().contains("https://github.com/login/both")) { panic("expected url to open") }
+  login_push(sig, login_done_json("login-1"))
+  t.run_for(ui::move_most_ms)
+  if !(t.tabs_closed() == 1) { panic("expected strictly 1 tab closed with dual mounts, got \{t.tabs_closed()}") }
+}
+
+///|
+test "auto-close tab: failed and cancelled logins do not close in-app browser" {
+  for end_state in ["failed", "cancelled"] {
+    let calls : Array[Made] = []
+    let sig = login_sig(login_of([
+      ("step", codec::Json::String("open")),
+      ("url", codec::Json::String("https://github.com/login/" + end_state)),
+    ]))
+    let t = with_logins(login_live_core(calls, [("login-1", sig)]))
+    t.tap_text("在浏览器里登录")
+    t.frame()
+    if !(t.opened().contains("https://github.com/login/" + end_state)) { panic("expected url to open") }
+    login_push(sig, login_ended_json("login-1", end_state))
+    t.frame()
+    if !(t.tabs_closed() == 0) { panic("expected 0 tabs closed on \{end_state}, got \{t.tabs_closed()}") }
+    // Even if a stale done arrives afterwards, the cleared tracking must not close any later tab.
+    login_push(sig, login_done_json("login-1"))
+    t.frame()
+    if !(t.tabs_closed() == 0) { panic("expected 0 tabs closed after cleared \{end_state}, got \{t.tabs_closed()}") }
+  }
+}
+
+///|
+test "auto-close tab: paste-code login does not close in-app browser on done" {
+  let calls : Array[Made] = []
+  let sig = login_sig(login_of([
+    ("step", codec::Json::String("open")),
+    ("paste", codec::Json::True),
+    ("url", codec::Json::String("https://app.devin.ai/login")),
+  ]))
+  let t = with_logins(login_live_core(calls, [("login-1", sig)]))
+  t.tap_text("打开登录页")
+  t.frame()
+  if !(t.opened().contains("https://app.devin.ai/login")) { panic("expected paste url to open") }
+  login_push(sig, login_done_json("login-1"))
+  t.frame()
+  if !(t.tabs_closed() == 0) { panic("expected 0 tabs closed for paste mode, got \{t.tabs_closed()}") }
+}
+
+///|
+test "auto-close tab: login completed elsewhere without local open does not close tab" {
+  let calls : Array[Made] = []
+  let sig = login_sig(login_of([
+    ("step", codec::Json::String("open")),
+    ("url", codec::Json::String("https://github.com/login")),
+  ]))
+  let t = with_logins(login_live_core(calls, [("login-1", sig)]))
+  if !t.opened().is_empty() { panic("expected no tab opened locally") }
+  login_push(sig, login_done_json("login-1"))
+  t.frame()
+  if !(t.tabs_closed() == 0) { panic("expected 0 tabs closed when completed elsewhere, got \{t.tabs_closed()}") }
+}
+
+///|
+test "auto-close tab: retry via again tracks the new login and closes tab when it completes" {
+  let calls : Array[Made] = []
+  let sig1 = login_sig(login_of([
+    ("id", codec::Json::String("login-1")),
+    ("state", codec::Json::String("failed")),
+    ("active", codec::Json::False),
+    ("canAgain", codec::Json::True),
+    ("again", codec::Json::String("login-2")),
+    ("statusText", codec::Json::String("超时了")),
+  ]))
+  let sig2 = login_sig(login_of([
+    ("id", codec::Json::String("login-2")),
+    ("step", codec::Json::String("open")),
+    ("url", codec::Json::String("https://github.com/login/retry")),
+  ]))
+  let t = with_logins(login_live_core(calls, [("login-1", sig1), ("login-2", sig2)]))
+  t.tap_text("在浏览器里登录")
+  t.frame()
+  if !(t.opened().contains("https://github.com/login/retry")) { panic("expected retry url to open") }
+  if !(t.tabs_closed() == 0) { panic("expected 0 tabs closed before retry done") }
+  login_push(sig2, login_done_json("login-2"))
+  t.frame()
+  if !(t.tabs_closed() == 1) { panic("expected 1 tab closed after retry login-2 done, got \{t.tabs_closed()}") }
+}
+
+///|
+test "auto-close tab: opening login B supersedes login A so A finishing never closes B" {
+  // Case 1: A is normal open, B is normal open -> A done does not close B; B done closes B once.
+  let calls1 : Array[Made] = []
+  let sig_a1 = login_sig(login_of([
+    ("id", codec::Json::String("login-1")),
+    ("step", codec::Json::String("open")),
+    ("url", codec::Json::String("https://github.com/login/a1")),
+  ]))
+  let sig_b1 = login_sig(login_of([
+    ("id", codec::Json::String("login-2")),
+    ("step", codec::Json::String("open")),
+    ("url", codec::Json::String("https://github.com/login/b1")),
+  ]))
+  let t1 = with_logins(login_live_core(calls1, [("login-1", sig_a1), ("login-2", sig_b1)]))
+  t1.tap_text("在浏览器里登录")
+  t1.frame()
+  if !(t1.opened().contains("https://github.com/login/a1")) { panic("expected login A to open") }
+  open_login("ws1/st1", "login-2")
+  t1.run_for(ui::move_most_ms)
+  let btns_b = t1.locate("在浏览器里登录")
+  if btns_b.is_empty() { panic("expected login B button in sheet") }
+  let btn_b = btns_b[btns_b.length() - 1]
+  t1.tap(btn_b.0, btn_b.1)
+  t1.frame()
+  if !(t1.opened().contains("https://github.com/login/b1")) { panic("expected login B to open") }
+  login_push(sig_a1, login_done_json("login-1"))
+  t1.frame()
+  if !(t1.tabs_closed() == 0) { panic("expected A done not to close B's tab, got \{t1.tabs_closed()}") }
+  login_push(sig_b1, login_done_json("login-2"))
+  t1.run_for(ui::move_most_ms)
+  if !(t1.tabs_closed() == 1) { panic("expected B done to close B's tab once, got \{t1.tabs_closed()}") }
+
+  // Case 2: A is normal open, B is paste mode -> opening B clears tracking so neither A nor B closes B's tab.
+  let calls2 : Array[Made] = []
+  let sig_a2 = login_sig(login_of([
+    ("id", codec::Json::String("login-1")),
+    ("step", codec::Json::String("open")),
+    ("url", codec::Json::String("https://github.com/login/a2")),
+  ]))
+  let sig_b2 = login_sig(login_of([
+    ("id", codec::Json::String("login-2")),
+    ("step", codec::Json::String("open")),
+    ("paste", codec::Json::True),
+    ("url", codec::Json::String("https://app.devin.ai/login/b2")),
+  ]))
+  let t2 = with_logins(login_live_core(calls2, [("login-1", sig_a2), ("login-2", sig_b2)]))
+  t2.tap_text("在浏览器里登录")
+  t2.frame()
+  if !(t2.opened().contains("https://github.com/login/a2")) { panic("expected login A2 to open") }
+  open_login("ws1/st1", "login-2")
+  t2.run_for(ui::move_most_ms)
+  t2.tap_text("打开登录页")
+  t2.frame()
+  if !(t2.opened().contains("https://app.devin.ai/login/b2")) { panic("expected paste login B2 to open") }
+  login_push(sig_a2, login_done_json("login-1"))
+  t2.frame()
+  if !(t2.tabs_closed() == 0) { panic("expected A2 done not to close paste B2's tab, got \{t2.tabs_closed()}") }
+  login_push(sig_b2, login_done_json("login-2"))
+  t2.run_for(ui::move_most_ms)
+  if !(t2.tabs_closed() == 0) { panic("expected paste B2 done not to close tab, got \{t2.tabs_closed()}") }
 }

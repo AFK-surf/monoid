@@ -1061,6 +1061,29 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       sfpages::station_updates_finish_app(src)
     }
   })
+  // Close the in-app browser tab once a login opened from a login card completes.
+  host_reacts(root, wid, fn() {
+    match sfpages::login_opened_tab() {
+      Option::None => (Option::None, false, "", false)
+      Some((station, id)) => {
+        let ask = sfbase::machine_login_ask(station, id)
+        let l = src.topic(ask.0, ask.1).get().value
+        (Some((station, id)), l.is_some(), settings::text(l, "state"), settings::flag(l, "active"))
+      }
+    }
+  }, fn(now) {
+    let (target, has_val, state, active) = now
+    match target {
+      Some((station, id)) if has_val =>
+      if state == "done" {
+        sfpages::login_opened_tab_clear(station, id)
+        ui::close_tab()
+      } else if !active {
+        sfpages::login_opened_tab_clear(station, id)
+      }
+      _ => ()
+    }
+  })
   // (the experimental switches of 实验性功能 (看板, 点击 Agent 直接切换模型), told before any page of nodes
   // is made and in the frame a switch is pressed: what is chosen here before the core answers is read with the prefs)
   host_reacts(root, wid, fn() {

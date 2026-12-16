@@ -4736,7 +4736,7 @@ fn lock_actions_centred() -> ui::Style {
 }
 
 // origin: login_card.mbt:28:1:32:32
-let logins_here : LoginsHere = LoginsHere::{ pressed: sf::LiveMap::new(), fields: collections::ordered_map_new(), last: collections::ordered_map_new() }
+let logins_here : LoginsHere = LoginsHere::{ pressed: sf::LiveMap::new(), fields: collections::ordered_map_new(), last: collections::ordered_map_new(), opened_tab: signals::signal(Option::None, same=fn(a, b) { a == b }) }
 
 // origin: memory.mbt:666:1:35:35
 fn memory_diff_box() -> ui::Style {
