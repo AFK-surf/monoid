@@ -138,7 +138,7 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
       b.box(fn(s) { s.height(.By(fn() { Some(top()) }), loc="src/controls/viewer_bar_node.pion@ui") |> ignore }, loc="src/controls/viewer_bar_node.pion@ui") |> ignore
       let left_edge = fn() {
         bar_start_in() +
-        (if ui::window_keys_left_now() { viewer_buttons_w + ui::Space::px(.S4) } else { 0.0 })
+        (if viewer_keys_left_now() { viewer_buttons_w + ui::Space::px(.S4) } else { 0.0 })
       }
       let right_edge = fn() { bar_end_in(width()) }
       b.box(fn(row) {
@@ -152,7 +152,7 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
         }), loc="src/controls/viewer_bar_node.pion@ui")
         |> ignore
         // clear of the window's buttons at its left, the system's (not in full screen)
-        row.show(ui::window_keys_left_now, fn(k) { k.width(.Is(Some(viewer_buttons_w)), loc="src/controls/viewer_bar_node.pion@ui") |> ignore }, loc="src/controls/viewer_bar_node.pion@ui")
+        row.show(viewer_keys_left_now, fn(k) { k.width(.Is(Some(viewer_buttons_w)), loc="src/controls/viewer_bar_node.pion@ui") |> ignore }, loc="src/controls/viewer_bar_node.pion@ui")
         // left cluster: circular 36pt back button + either a frameless counter (images) or frameless left-aligned title
         row.box(fn(start) {
           start
@@ -336,12 +336,21 @@ fn bar_end_in(w : Double) -> Double {
 }
 
 ///|
+/// Whether the bar leaves the system's window buttons their room at its left (`viewer_buttons_w`): where they sit there
+/// (`window_keys_left_now`), and on a Mac filling the screen too, where they are hidden only until the pointer touches
+/// the screen's top: the system's bar then comes down over the window's top with them at its left, and the way back
+/// stood under them would be its close button's place (a press meant for it closing the window).
+fn viewer_keys_left_now() -> Bool {
+  ui::window_keys_left_now() || (ui::platform() == 0 && !ui::window_inset_now() && ui::full_screen())
+}
+
+///|
 /// How far in from the window's left the bar's circular way back stands (viewer_bar's start): 12pt before the
 /// system's window buttons when they sit on the left (`window_keys_left_now`), otherwise clear of any rounded window
 /// corner (`window_corner_past`: 28pt on macOS 16pt corners, 12pt on 8pt/square corners) so the 18pt circle keeps
 /// `corner_faults` clean.
 fn bar_start_in() -> Double {
-  if ui::window_keys_left_now() {
+  if viewer_keys_left_now() {
     viewer_bar_in
   } else {
     window_corner_past(viewer_bar_in, roots=ui::tree_corner_roots_now())
