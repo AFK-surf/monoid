@@ -375,7 +375,22 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
           }
         })
       }
-      l.scrolls_window(scroll, fn() { rows.get().0 }, est=steps_est, bar=ui::tree_scroll_bar(), foot=fn(f) { f.height(.Is(Some(steps_foot_room)), loc="src/sfpages/history_steps_node.mbt:317:22-317:57@stillfail") |> ignore }, holds=fn(k) { k != "edge" }, follows=fn() { !steps_own.went.contains(lkey) }, place=place, comes=fn(k) { !io_toggled.v && k != "edge" }, goes=fn(k) { !io_toggled.v && k != "edge" }, near_top=(0.5, wants_older, ask_older), reused=fn(k) { steps_row_shape(collections::ordered_map_get_mapkey(rows.untracked().1, k), station, key) }, make_reused=fn(slot, row_key) {
+      // A new turn starts with a caption above the event. Count the first line of a received message too.
+      let estimate = fn(k : String) {
+        guard collections::ordered_map_get_mapkey(rows.untracked().1, k) is Some(StepsRow::Item(item, _)) else { return None }
+        let body = settings::field(Some(item), "body")
+        let event = 10.0 + 20.0 // Row padding and icon, the height of a folded group.
+        if turn_time_of(Some(item)) == "" {
+          return if settings::text(body, "kind") == "group" { Some(event) } else { None }
+        }
+        let title = event + 12.0 + 14.0 + 8.0 // Top padding, caption and gap at the default size.
+        if settings::text(body, "kind") == "received" && !settings::items(settings::field(body, "content"), "messages").is_empty() {
+          Some(title + 6.0 + words_line)
+        } else {
+          Some(title)
+        }
+      }
+      l.scrolls_window(scroll, fn() { rows.get().0 }, est=steps_est, est_of=estimate, bar=ui::tree_scroll_bar(), foot=fn(f) { f.height(.Is(Some(steps_foot_room)), loc="src/sfpages/history_steps_node.mbt:317:22-317:57@stillfail") |> ignore }, holds=fn(k) { k != "edge" }, follows=fn() { !steps_own.went.contains(lkey) }, place=place, comes=fn(k) { !io_toggled.v && k != "edge" }, goes=fn(k) { !io_toggled.v && k != "edge" }, near_top=(0.5, wants_older, ask_older), reused=fn(k) { steps_row_shape(collections::ordered_map_get_mapkey(rows.untracked().1, k), station, key) }, make_reused=fn(slot, row_key) {
         steps_reused_row_node(slot, src, station, key, row_of, row_key, lit, tips, make_row, on_link=on_link)
       }, fn(slot, k) {
         slot.pick(at_once=true, fn() { StepsPicked::{ row: row_of(k) } }, fn(p, picked) {
@@ -2351,6 +2366,10 @@ fn steps_row_shape(row : Option[StepsRow], station : String, key : String, ignor
         }
         "mark" => {
           let wait = settings::field(content, "wait")
+          // Park a live wait offscreen. Its clock belongs to this row only.
+          if sfbase::opt_number(wait, "since") is Some(_) && sfbase::opt_number(wait, "until") is None {
+            return Some(31 * 3 + turn_kind)
+          }
           let words = settings::text(content, "text")
           if sfbase::opt_number(wait, "since") is Some(_) &&
           settings::field(wait, "until") is Some(codec::Json::Number(_, _)) &&
@@ -2436,6 +2455,14 @@ fn steps_reused_row_node(slot : view::View, src : sfbase::Source, station : Stri
 
   let picked = signals::computed(fn(_) { StepsPicked::{ row: row_of(row_key()) } }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:2658:16-2658:110@stillfail")
   let init_shape = signals::untracked(fn() { steps_row_shape(picked.get().row, station, key) })
+  if init_shape is Some(id) && id / 3 == 31 {
+    // Rebuild on reassignment so the timer and disclosure always use the new wait.
+    slot.pick(at_once=true, fn() { picked.get() }, fn(p, pk) {
+      guard pk.row is Some(row) else { return }
+      make_row(p, row)
+    })
+    return
+  }
   let same_shape_sig = signals::computed(fn(_) { steps_row_shape(picked.get().row, station, key, ignore_opened=true) == init_shape }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:2660:24-2663:4@stillfail")
   slot.pick(at_once=true, fn() { if same_shape_sig.get() { None } else { Some(picked.get()) } }, fn(p, fallback) {
     match fallback {

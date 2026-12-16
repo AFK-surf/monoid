@@ -1369,3 +1369,46 @@ test "history recycled task icons follow failure and recovery" {
   assert_ok(t.locate("icon:command").length() == 1 && t.locate("icon:agent").length() == 1, "respective icons restored")
   steps_reset()
 }
+
+///|
+test "history waits restart the clock on reassignment and finish on the same key" {
+  steps_reset()
+  sf::set_words(sfbase::fill)
+  let base = sffixture::fixture("history")
+  let src = sfbase::Source::{ ..base, now: fn() { 73000.0 } }
+  let key = signals::signal("first")
+  let done = signals::signal(false)
+  let row = fn(k : String) {
+    let first = k == "first"
+    let since = if first { 1000 } else { 70000 }
+    let limit = if first { 90 } else { 30 }
+    let until = if done.get() { "72000" } else { "null" }
+    let item = sfpages_parse_json("{\"key\":\"\{k}\",\"body\":{\"kind\":\"mark\",\"content\":{\"text\":\"\{k}, limit \{limit}s\",\"wait\":{\"what\":\"\{k}\",\"since\":\{since},\"seconds\":\{limit},\"until\":\{until}}}}}")
+    Some(StepsRow::Item(item, false))
+  }
+  assert_ok(steps_row_shape(row("first"), "ws/st1", "test") == Some(93), "live wait pool")
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=300.0, platform=2, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(slot) {
+      steps_reused_row_node(slot, src, "ws/st1", "test", row, fn() { key.get() }, signals::signal(""), tips, fn(v, picked) {
+        guard picked is .Item(item, rail) else { panic("expected a wait") }
+        history_row_node(v, src, "ws/st1", "test", Some(item), rail, tips)
+      })
+    }) |> ignore
+  }, loc="src/sfpages/history_steps_node_wbtest_test.pion:clock")
+  t.draw()
+  assert_ok(t.rect_of("1m 12s / 1m 30s") is Some(_), "first clock")
+  key.set("second")
+  t.run_for(ui::move_most_ms)
+  assert_ok(t.rect_of("3s / 30s") is Some(_) && t.rect_of("1m 12s / 1m 30s") is None, "new start and limit")
+  t.click(.Button, label="second, limit 30s")
+  t.run_for(ui::move_most_ms)
+  assert_ok(t.rect_of("second, limit 30s") is Some(_), "new detail")
+  t.click(.Button, label="second, limit 30s")
+  t.run_for(ui::move_most_ms)
+  done.set(true)
+  t.run_for(ui::move_most_ms)
+  assert_ok(t.rect_of("2s") is Some(_) && t.rect_of("3s / 30s") is None, "finished")
+  steps_reset()
+}
