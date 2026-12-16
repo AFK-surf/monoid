@@ -255,10 +255,21 @@ pub struct WorkspacePlugins {
 ///|
 /// The workspace's plugins of the station 设置 › 插件 shows them of, a page more each time more is asked.
 pub fn workspace_plugins(core : settings::Core, here : () -> settings::Here) -> WorkspacePlugins {
-  let station = fn() { sfbase::plugins_station(plugin_rows(core, here)) }
+  let station = fn() {
+    let ws = here().workspace
+    guard ws != "" else { return "" }
+    sfbase::plugins_station_for(plugin_rows(core, here), fn(st) {
+      let (name, params) = sfbase::plugins_ask(ws, st, 0)
+      (core.topic)(name, params).get().error is Some(_)
+    })
+  }
   let pages : signals::Signal[(String, Int)] = signals::signal(("", 1))
   let page = fn(i : Int) {
-    let (name, params) = sfbase::plugins_ask(here().workspace, station(), i)
+    let st = station()
+    if st == "" {
+      return settings::Read::{ value: Option::None, error: Option::None, version: 0 }
+    }
+    let (name, params) = sfbase::plugins_ask(here().workspace, st, i)
     (core.topic)(name, params).get()
   }
   let first = fn() { page(0) }
@@ -300,10 +311,10 @@ pub fn workspace_plugins_block_node(b : view::View, core : settings::Core, here 
       // (why there is no list: no station, the station's refusal, nothing installed, or still read)
       s.show(fn() { p.rows().is_empty() }, fn(n) {
         sf::page_note_node(n, fn() {
-          let f = p.first()
           if p.station() == "" {
             sf::t("web-pages.plugins.ws.noStation")
           } else {
+            let f = p.first()
             match f.error {
               Some(e) => settings::error_text(e)
               Option::None =>
@@ -317,7 +328,7 @@ pub fn workspace_plugins_block_node(b : view::View, core : settings::Core, here 
               }
             }
           }
-        }, bad=fn() { p.first().error is Some(_) }, loc="src/sfpages/plugin_workspace.pion@stillfail")
+        }, bad=fn() { p.station() != "" && p.first().error is Some(_) }, loc="src/sfpages/plugin_workspace.pion@stillfail")
       }, loc="src/sfpages/plugin_workspace.pion@stillfail")
       s.show(fn() { !p.rows().is_empty() }, fn(n) {
         sf::group_node(n, fn(g) {
