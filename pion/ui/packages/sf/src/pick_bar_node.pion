@@ -81,7 +81,8 @@ pub fn pick_bar_node(parent : view::View, items : Array[PickBarItem], compact? :
   } else {
     (base_density, true)
   }
-  let bar = glass::liquid_pill_group_node(parent, height=pick_bar_h, pad=pick_bar_pad, gap=0.0, popover=true, solid=panel_ground, shadow=glass_control_shadow, solid_edge=fn() { (control_edge_w, theme().p.line) }, fn(bar) {
+  let comma_made = comma_look_set.untracked()
+  let bar = glass::liquid_pill_group_node(parent, height=pick_bar_h, pad=pick_bar_pad, gap=0.0, popover=true, solid=if comma_made { pick_bar_ground } else { panel_ground }, shadow=if comma_made { pick_bar_shadow } else { glass_control_shadow }, solid_edge=fn() { (if comma_made && comma_look() { comma_control_edge_w } else { control_edge_w }, theme().p.line) }, fn(bar) {
     comma_group_round(bar, pick_bar_h, pick_bar_pad)
     for it in items {
       if !it.mark {
@@ -177,7 +178,8 @@ pub fn pick_bar_action(label : () -> String, icon? : String, press_at : ((Double
 /// `glass_control_shadow`), registered via `floating_host_lend`. Returns the outer capsule node.
 
 pub fn pick_bar_desk_node(parent : view::View, actions : Array[PickBarAction], loc~ : String = "") -> view::View {
-  let bar = glass::liquid_pill_group_node(parent, height=pick_bar_desk_h, pad=pick_bar_desk_pad, gap=0.0, floating=false, solid=panel_ground, shadow=glass_control_shadow, solid_edge=fn() { (control_edge_w, theme().p.line) }, fn(bar) {
+  let comma_made = comma_look_set.untracked()
+  let bar = glass::liquid_pill_group_node(parent, height=pick_bar_desk_h, pad=pick_bar_desk_pad, gap=0.0, floating=false, solid=if comma_made { pick_bar_ground } else { panel_ground }, shadow=if comma_made { pick_bar_shadow } else { glass_control_shadow }, solid_edge=fn() { (if comma_made && comma_look() { comma_control_edge_w } else { control_edge_w }, theme().p.line) }, fn(bar) {
     comma_group_round(bar, pick_bar_desk_h, pick_bar_desk_pad)
     for i, act in actions {
       if i > 0 {
@@ -297,3 +299,13 @@ fn pick_bar_desk_button(parent : view::View, act : PickBarAction, loc~ : String 
 
 ///|
 // moved to 00_init_order.pion: pick_bar_desk_round
+
+///|
+fn pick_bar_ground() -> Int64 {
+  if comma_look() { theme().p.raised } else { panel_ground() }
+}
+
+///|
+fn pick_bar_shadow() -> (Double, Double, Int64) {
+  if comma_look() { comma_shadow_xs() } else { glass_control_shadow() }
+}
