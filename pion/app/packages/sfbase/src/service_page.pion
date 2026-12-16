@@ -51,6 +51,9 @@ pub struct ServicePage {
   pub mut asked : Int
   pub mut shown_path : String
   pub mut logged_path : String
+  pub find_open : signals::Signal[Bool]
+  pub find_field : ui::Field
+  pub zoom : signals::Signal[Double]
   pub address : ui::Field
   pub link : PageLink
   pub view : motion::Zoom
@@ -160,6 +163,9 @@ pub fn service_page_for(station : String, job : String, prefs? : Option[codec::J
         asked: 0,
         shown_path: "",
         logged_path: "",
+        find_open: signals::signal(false),
+        find_field: ui::Field::new(),
+        zoom: signals::signal(1.0),
         address: ui::Field::new(),
         link: page_link_new(),
         view: stage_zoom(),
@@ -236,7 +242,15 @@ pub fn service_left(src : Source, station : String, job : String) -> Unit {
   match collections::ordered_map_get_mapkey(service_pages, key) {
     Some(p) => {
       match p.site {
-        Some(v) => v.close()
+        Some(v) => {
+          if p.find_open.untracked() {
+            p.find_open.set(false)
+            p.find_field.let_go()
+            v.clear_find()
+          }
+          p.zoom.set(1.0)
+          v.close()
+        }
         Option::None => ()
       }
       page_link_drop(src, p.link)

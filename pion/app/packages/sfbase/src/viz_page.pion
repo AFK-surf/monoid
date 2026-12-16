@@ -650,6 +650,13 @@ pub fn viz_full_layer_node(v : view::View, src : Source, sides? : () -> (Double,
 fn viz_full_node(n : view::View, src : Source, full : VizFull, sides : () -> (Double, Double)) -> Unit {
   // (over the pages, the whole of the room it is given: not one more of what is laid out after them)
   n.over(.Is(true), loc="src/sfbase/viz_page.pion@stillfail") |> ignore
+  surface_register(n, fn() {
+    if viz_full.untracked() is Some(now) && physical_equal(now, full) { Some(.ModalOverlay) } else { None }
+  }, fn() { true }, fn(action) {
+    guard action == "web.close" else { return false }
+    viz_close_full()
+    true
+  })
   let load = viz_load_node(n, src, full.station, full.key, full.path)
   // (its file not read: said so, and closed, at the moment that is known; a link's wait is said under its words)
   n.reacts(fn() { load() is Some(Err(_)) }, fn(failed) {
@@ -787,6 +794,13 @@ fn viz_page_fill_node(parent : view::View, place : String, html : String, state 
     let owner = -(b.id().at + 1)
     let f = viz_frame_of(place, html, state, hears, owner, fill=true, ground=sf::theme().p.bg)
     f.owner = Some(owner)
+    surface_register(b, fn() {
+      if viz_full_open() && f.owner == Some(owner) { Some(.ModalOverlay) } else { None }
+    }, fn() { true }, fn(action) {
+      guard action == "web.reload" else { return false }
+      f.view.reload()
+      true
+    })
     b.owns(fn() {
       if f.owner == Some(owner) {
         f.owner = Option::None

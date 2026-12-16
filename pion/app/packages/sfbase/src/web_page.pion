@@ -1707,8 +1707,14 @@ pub let web_zoom_steps : Array[Double] = [0.5, 0.67, 0.75, 0.9, 1.0, 1.1, 1.25, 
 ///|
 /// Page `s` drawn a step larger (`way` 1), smaller (-1), or as it is (0).
 pub fn web_zoom_step(s : WebSession, way : Int) -> Unit {
-  let now = s.zoom.untracked()
-  let next = if way == 0 {
+  let next = web_zoom_next(s.zoom.untracked(), way)
+  s.zoom.set(next)
+  s.view.set_scale(next)
+}
+
+///|
+pub fn web_zoom_next(now : Double, way : Int) -> Double {
+  if way == 0 {
     1.0
   } else {
     let mut at = 4
@@ -1721,8 +1727,6 @@ pub fn web_zoom_step(s : WebSession, way : Int) -> Unit {
     let to = if at + way < 0 { 0 } else if at + way > web_zoom_steps.length() - 1 { web_zoom_steps.length() - 1 } else { at + way }
     web_zoom_steps[to]
   }
-  s.zoom.set(next)
-  s.view.set_scale(next)
 }
 
 ///|

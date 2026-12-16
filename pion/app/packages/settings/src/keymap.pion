@@ -182,7 +182,7 @@ fn lower_char(ch : Char) -> Char {
 /// The binding a key press makes (Shift+Mod+H: the modifiers in the core's order, Ctrl, Alt, Shift, Mod; keymap.ts
 /// binding), or None for a key that is none here.
 pub fn binding_of(code : Int, mods : Int) -> Option[String] {
-  let mut named : Option[String] = Option::None
+  let mut named : Option[String] = if code == ui::key_code_f5 { Some("F5") } else { Option::None }
   for i in 0..<key_names.length() {
     if key_names[i].1 == code {
       named = Some(key_names[i].0)
@@ -475,13 +475,20 @@ fn web_bindings(m : Int, keys : Int) -> Array[view::Binding] {
   let b = fn(code : Int, action : String) -> view::Binding {
     view::Binding::{ keys: [view::Stroke::{ code: code, mods: m }], action: action, when: .Always }
   }
-  let out = [b(ui::key_of_char('l'), "web.address"), b(ui::key_of_char('r'), "web.reload")]
+  let out = [b(ui::key_of_char('l'), "web.address")]
   if keys != 0 {
     out.push(b(ui::key_of_char('w'), "web.close"))
   }
   // (⌘F its find bar: where the focus is in it, or nowhere in a chat, whose ⌘F is the chat's own)
   let at = fn(code : Int, mods : Int, action : String, when : view::KeyWhen) -> view::Binding {
     view::Binding::{ keys: [view::Stroke::{ code: code, mods: mods }], action: action, when: when }
+  }
+  if ui::platform() != 4 {
+    out.push(b(ui::key_of_char('r'), "web.reload"))
+    out.push(at(ui::key_of_char('r'), m | ui::mod_shift_key, "web.reload", .Always))
+    if keys != 0 {
+      out.push(at(ui::key_code_f5, 0, "web.reload", .Always))
+    }
   }
   out.push(at(ui::key_of_char('f'), m, "web.find", .In("Web")))
   out.push(at(ui::key_of_char('f'), m, "web.find", .Not(.In("Chat"))))
