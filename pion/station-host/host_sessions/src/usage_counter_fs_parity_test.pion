@@ -2,6 +2,7 @@ import "base_codec"
 import "builders_core"
 import "builders_usage"
 import "host_native"
+import "host_shim"
 import "readops_core"
 import "sql_db"
 import "station_jobs"
@@ -175,4 +176,41 @@ test "usage-counter: real filesystem multi-runtime tailing (Claude/Codex/Cursor/
   db.close()
   host_native::release_shell()
   uc_rm_rf(data)
+}
+
+test "usage-counter: routed clients read local files without a shell and check the sizes of exact slices" {
+  // A previous test in this batch may have started the process-wide shell.
+  if host_shim::shell_active() { host_shim::stop() }
+  debug_assert(!host_shim::shell_active(), "the synchronous shell must be unavailable")
+  let dir = uc_tmp_dir("routed-slice")
+  let path = dir + "/transcript"
+  debug_assert(station_sys::write_file_atomic(path, "abcdef".to_bytes()), "write transcript")
+  let client = builders_core::ShellClient::new(routed=Some(fn(_op : String, _raw : String, _payload : Option[Bytes]) -> Result[host_shim::ShellDone, builders_core::ShellError] {
+    panic("routed should not run on direct slice")
+  }))
+  match client.read_bytes(path) {
+    Ok(Some(b)) => debug_assert(b.to_string() == "abcdef", "whole file")
+    _ => panic("expected a direct read")
+  }
+  match client.read_bytes_slice(path, 2L, Some(3L)) {
+    Ok(Some(b)) => debug_assert(b.to_string() == "cde", "offset and length")
+    _ => panic("expected a direct slice")
+  }
+  match client.read_bytes_slice(path, 6L, Some(1L)) {
+    Ok(Some(b)) => debug_assert(b.length() == 0, "empty at EOF")
+    _ => panic("expected EOF")
+  }
+  match client.read_bytes_slice(path, 99L, Some(4L)) {
+    Ok(Some(b)) => debug_assert(b.length() == 0, "empty past EOF")
+    _ => panic("expected empty slice past EOF")
+  }
+  match client.read_bytes_slice(path + ".missing") {
+    Ok(None) => ()
+    _ => panic("expected missing file")
+  }
+  match client.read_bytes_slice(path, 5L, Some(2L), exact=true) {
+    Err(e) => debug_assert(e.message == "a put-away transcript ended early", "exact short read")
+    _ => panic("accepted short slice")
+  }
+  uc_rm_rf(dir)
 }

@@ -64,7 +64,7 @@ pub fn ShellClient::holding(held : HeldEvents) -> ShellClient {
   ShellClient::{ queue: LineQueue::new(), routed: None, next_id: HELD_CALL_IDS_FROM, tmp_seq: 0, held: Some(held) }
 }
 
-/// Whether calls go to this process's own shell (no `routed` stand-in), so a file read may skip it.
+/// Whether calls go to this process's own shell (no `routed` stand-in).
 pub fn ShellClient::is_local(self : ShellClient) -> Bool {
   match self.routed {
     Some(_) => false

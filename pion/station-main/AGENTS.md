@@ -29,7 +29,7 @@ Standalone sibling Pion workspace (`pion.toml`) holding the 23 shared station do
 Review and PR rules:
 
 - Small byte, string and JSON helpers (`ascii_lower`, `trim_ascii`, `str_contains`, `json_str_field`, …) come from `packages/station_common`. Never write a private copy; delete the copies you touch.
-- Keep native code minimal. Put new platform IO in `client/shell` (Rust) and reach it through the shell before writing a large C11 file.
+- Put new platform IO in `client/shell` (Rust) rather than new large C11 (local-only exceptions: `station_cow.h`, `station_dedup.h`).
 - Review treats bloat, duplicated helpers, and old code left beside its replacement as P0 blockers. After 4 review rounds that still find new P0/P1s, stop and change the design rather than patch again.
 
 ## Packages
