@@ -1,0 +1,34 @@
+import "codec"
+import "collections"
+
+test "composer drops the previous core revision before a pending write defers adoption" {
+  writings_reset()
+  let w = writing(made_source(), "ws1/st1:restart")
+  let draft = codec::Json::Object(collections::ordered_map_from_array([
+    ("draftId", codec::Json::String("d")),
+    ("contentRev", codec::Json::Number(7.0, Option::None)),
+  ]))
+  writing_adopt(w.key, w.state, Some(draft), 1, 1, true, false) |> ignore
+  if w.state.draft_id != "d" || w.state.content_rev != 7.0 { panic("missing first draft") }
+  w.pending.set(1)
+  writing_adopt(w.key, w.state, Some(draft), 1, 2, true, false) |> ignore
+  if !w.state.revisioned || w.state.generation != 2 || w.state.adopted != -1 || w.state.draft_id != "" || w.state.content_rev != -1.0 {
+    panic("a pending write kept a revision from the previous core")
+  }
+  w.pending.set(0)
+  writings_reset()
+}
+
+test "an acknowledgement can establish revision support without a usable draft ID" {
+  writings_reset()
+  let w = writing(made_source(), "ws1/st1:restart-ack")
+  if w.state.revisioned { panic("no revision seen") }
+  writing_ack(w.state, codec::Json::Object(collections::ordered_map_from_array([
+    ("draftId", codec::Json::String("d")),
+    ("contentRev", codec::Json::Number(1.0, Option::None)),
+    ("prevDraftId", codec::Json::String("d")),
+    ("prevContentRev", codec::Json::Number(0.0, Option::None)),
+  ])))
+  if !w.state.revisioned || w.state.draft_id != "" { panic("unmatched acknowledgement must only establish support") }
+  writings_reset()
+}
