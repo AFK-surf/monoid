@@ -61,7 +61,7 @@ fn ClientCore::composer_call_gate(self : ClientCore, id : Int64, call_name : Str
 /// `chat.place`.
 fn ClientCore::call_chat_place(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   // 1:1 with `client/core-ts/src/core/calls.ts:743-751`, `station/topics.ts:710-760`, & `data.ts:1776`:
-  // 256-entry bounded in-memory LRU (caching `None` too) + SQLite `workspace_pref(ws, "place:<st>/<th>")` restart persistence.
+  // Keep positions in workspace_pref. The workspace snapshot includes missing positions while its generation holds.
   let st = match self.call_station_param(params) {
     Ok(station) => station
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))

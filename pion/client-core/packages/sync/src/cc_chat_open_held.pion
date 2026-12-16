@@ -12,13 +12,14 @@ import "views"
 struct ChatOpenHeld {
   entry_max : Array[(String, Int, Int64, Int)]
   thread : Array[store::ThreadRead]
+  active : Array[store::OpenChatRead]
   chat : Array[views::ThreadChatRead]
   // (the JSON of `thread`'s last record, as parsed for that read: `None` where it does not parse)
   parsed : Array[(store::ThreadRead, Option[base_codec::Json])]
 }
 
 fn ChatOpenHeld::new() -> ChatOpenHeld {
-  ChatOpenHeld::{ entry_max: [], thread: [], chat: [], parsed: [] }
+  ChatOpenHeld::{ entry_max: [], active: [], thread: [], chat: [], parsed: [] }
 }
 
 fn ChatOpenHeld::last_thread(self : ChatOpenHeld) -> Option[store::ThreadRead] {

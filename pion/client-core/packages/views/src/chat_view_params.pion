@@ -384,6 +384,7 @@ pub fn project_chat_by_params(
   out_thread_read : Option[Array[Option[Int]]] = None,
   held_thread : Option[store::ThreadRead] = None,
   out_thread : Option[Array[store::ThreadRead]] = None,
+  active_chat : Option[Array[store::OpenChatRead]] = None,
   out_thread_chat : Option[Array[ThreadChatRead]] = None,
   moved_resolved : Bool = false,
   answered : Option[(String, Int, Int) -> Bool] = None,
@@ -470,7 +471,11 @@ pub fn project_chat_by_params(
       Some(th) => {
         let generation = db.write_generation()
         let chat_gen = db.table_generation("chat")
-        match store::get_chat_by_thread(db, eff_station, th) {
+        let active = match active_chat {
+          Some(held) if !held.is_empty() => store::open_chat_record(db, eff_station, th, held)
+          _ => store::get_chat_by_thread(db, eff_station, th)
+        }
+        match active {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(Some(rec)) => {
             eff_archived = rec.archived != 0

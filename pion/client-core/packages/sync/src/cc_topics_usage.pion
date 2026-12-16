@@ -1037,9 +1037,18 @@ fn ClientCore::evaluate_chat_jobs_topic(self : ClientCore, id : Int64, topic : p
   if !self.can_read_station(st) || !self.can_read_station(final_st) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
-  let eff_th = match final_th_opt {
-    Some(t) => t
-    None => match final_sess_opt {
+  let loaded = match (final_th_opt, final_sess_opt) {
+    (None, Some(sk)) => match store::chat_jobs_target_by_active_key(self.db, final_st, sk) {
+      sql::SqlResult::Ok(v) => v
+      _ => None
+    }
+    _ => None
+  }
+  let preloaded = match loaded { Some((_, chat, sess, keys)) => Some((chat, sess, keys)); None => None }
+  let eff_th = match (loaded, final_th_opt) {
+    (Some(row), _) => row.0
+    (_, Some(t)) => t
+    (_, None) => match final_sess_opt {
       Some(sk) => match self.lookup_thread_for_session(final_st, sk) {
         Some(t) => t
         None => {
@@ -1068,7 +1077,7 @@ fn ClientCore::evaluate_chat_jobs_topic(self : ClientCore, id : Int64, topic : p
   }
   // (the chat's agents' jobs as their details hold them, a job's event putting it in place: `views.ts` `chatJobs` of
   // the `chat` topic's agents, `jobs.ts` `chatJobs`)
-  Some(self.answer_collected_chat_jobs(id, final_st, eff_th, [], resolved_sess, false, summary_flag))
+  Some(self.answer_collected_chat_jobs(id, final_st, eff_th, [], resolved_sess, false, summary_flag, preloaded_target=preloaded))
 }
 
 fn ClientCore::answer_collected_chat_jobs(
@@ -1080,8 +1089,9 @@ fn ClientCore::answer_collected_chat_jobs(
   session : Option[String],
   authoritative : Bool,
   summary : Bool,
+  preloaded_target : Option[(String, Option[String], Array[String])] = None,
 ) -> protocol::CoreEvent {
-  match views::collect_chat_jobs(self.db, station, thread, open_jobs, session=session, authoritative_jobs=authoritative, summary=summary) {
+  match views::collect_chat_jobs(self.db, station, thread, open_jobs, session=session, authoritative_jobs=authoritative, summary=summary, preloaded_target~) {
     sql::SqlResult::Ok(jobs) => {
       let clock = self.station_clock()
       let (value, next) = present::chat_jobs_of(jobs, clock, summary=summary)
