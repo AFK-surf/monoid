@@ -16,9 +16,9 @@
 #            for arm64 (Windows SDK + MSVC headers and that machine's libraries; default clang / clang++)
 set -eu
 
-SCRIPT_DIR="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
-APP_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
-REPO_ROOT="$(CDPATH= cd -- "$APP_DIR/../.." && pwd)"
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname "$0")" && pwd)"
+APP_DIR="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(CDPATH='' cd -- "$APP_DIR/../.." && pwd)"
 
 # The ABI of the Rust shell (`client/shell/src/ffi.rs`) as the host calls it, answering nothing.
 write_shell_stub() {
@@ -90,7 +90,7 @@ if [ "$PLATFORM" = shell-stub ]; then
 fi
 OUT_DIR="${2:-$APP_DIR/out/native-$PLATFORM}"
 mkdir -p "$OUT_DIR"
-OUT_DIR="$(CDPATH= cd -- "$OUT_DIR" && pwd)"
+OUT_DIR="$(CDPATH='' cd -- "$OUT_DIR" && pwd)"
 
 PIONC_BIN="${PIONC:-$(command -v pionc)}"
 export PIONC="$PIONC_BIN"
@@ -156,7 +156,11 @@ case "$PLATFORM" in
     fi
     [ -n "$NDK" ] || { echo "check-native-host.sh: no Android NDK (set ANDROID_NDK_HOME)" >&2; exit 1; }
     export ANDROID_NDK_HOME="$NDK"
-    BIN="$(ls -d "$NDK/toolchains/llvm/prebuilt"/*/bin | head -n 1)"
+    BIN=""
+    for cand in "$NDK/toolchains/llvm/prebuilt"/*/bin; do
+      if [ -d "$cand" ]; then BIN="$cand"; break; fi
+    done
+    [ -n "$BIN" ] || { echo "check-native-host.sh: no LLVM bin directory under $NDK" >&2; exit 1; }
     NDK_CC="$BIN/aarch64-linux-android24-clang"
     LIB="$OUT_DIR/libstillfail_android_arm64.a"
 
@@ -288,7 +292,25 @@ print(next(p["dir"] for p in json.load(sys.stdin)["packages"] if p["name"] == "h
     trap 'kill "$PID_RT" 2>/dev/null || true' INT TERM
 
     RC_BUILD=0
-    sh "$SCRIPT_DIR/build-stillfail.sh" windows "$LIB" || RC_BUILD=$?
+    if [ "${STILLFAIL_WIN_DIAG:-}" = 1 ]; then
+      diag="$(cygpath -m "$OUT_DIR/compile.json")"
+      echo "Phase Windows $WIN_ARCH staticlib start"
+      PION_DIAG_COMPILE="$diag" sh "$SCRIPT_DIR/build-stillfail.sh" windows "$LIB" || RC_BUILD=$?
+      echo "Phase Windows $WIN_ARCH staticlib end rc=$RC_BUILD"
+      if [ -f "$diag" ]; then
+        python -c '
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    report = json.load(f)
+phases = report["critical_path"]
+print("Windows staticlib (ms):", "wall=" + str(report["wall_ms"]),
+      *(name + "=" + str((phases.get(name) or {}).get("ms", "n/a"))
+        for name in ("ws_load", "workspace_objects", "ws_cstub_finish", "link")))
+' "$diag" || true
+      fi
+    else
+      sh "$SCRIPT_DIR/build-stillfail.sh" windows "$LIB" || RC_BUILD=$?
+    fi
     RC_SYM=0
     if [ "$RC_BUILD" -eq 0 ]; then
       check_syms llvm-nm "$LIB" \
@@ -304,6 +326,7 @@ print(next(p["dir"] for p in json.load(sys.stdin)["packages"] if p["name"] == "h
     [ "$RC_BUILD" -eq 0 ] || exit "$RC_BUILD"
     [ "$RC_SYM" -eq 0 ] || exit "$RC_SYM"
     [ "$RC_RT" -eq 0 ] || exit "$RC_RT"
+    echo "Phase Windows $WIN_ARCH link start"
     # `main` comes from the archive; lld-link pulls the rest by reference and fails on any unresolved symbol. (Never
     # run, so no identical-code folding: /OPT:NOICF spares lld-link that pass over the whole program.)
     # When STILLFAIL_EXPORT_PREBUILT_DIR is set (PR / merge_group), export first (hard-linking the ~250 MB archive
@@ -358,7 +381,7 @@ if rc != 0:
     fi
     # (the program is the machine's asked for: an x64 object or library linked in would have failed above)
     llvm-readobj --file-headers "$OUT_DIR/stillfail.exe" | tr -d '\r' | grep -E '^ *Machine: ' | tee "$OUT_DIR/machine.txt"
-    grep -qi "IMAGE_FILE_MACHINE_$(echo "$WIN_ARCH" | sed 's/x64/AMD64/' | tr a-z A-Z)" "$OUT_DIR/machine.txt" ||
+    grep -qi "IMAGE_FILE_MACHINE_$(echo "$WIN_ARCH" | sed 's/x64/AMD64/' | tr '[:lower:]' '[:upper:]')" "$OUT_DIR/machine.txt" ||
       { echo "check-native-host.sh: stillfail.exe is not $WIN_ARCH" >&2; exit 1; }
     echo "OK: Windows $WIN_ARCH staticlib $(size_of "$LIB") B; stillfail.exe linked with no unresolved symbols: $(size_of "$OUT_DIR/stillfail.exe") B"
     if [ -n "${STILLFAIL_EXPORT_PREBUILT_DIR:-}" ]; then
