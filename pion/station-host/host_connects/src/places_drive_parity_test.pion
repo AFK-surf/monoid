@@ -14,7 +14,7 @@ fn pd_str_field(j : base_codec::Json, key : String) -> String {
 }
 
 test "parity(places-drive-main-thread): drive_root_view and drive_roots_view report ok/missing/not_a_directory states" {
-  let root = "/tmp/places-drive-parity-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let root = station_sys::tmpdir() + "/places-drive-parity-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   let desktop = root + "/Desktop/proj"
   let work_app = root + "/work/app"
   let work = root + "/work"
