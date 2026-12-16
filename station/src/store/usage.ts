@@ -5,7 +5,7 @@ import { type Json, STILLFAIL_SURFACE } from "./rows.ts";
 import { usageTotalsComplete } from "./usage-totals-source.ts";
 import { usageCompactionsReady } from "./usage-compactions.ts";
 import { type ContextSnapshot, hasCompactUsage, noteCompactContexts, compactContexts, seedCompactContext } from "./usage-compact.ts";
-import { usage15mQuery, usage15mSince } from "./usage-15m.ts";
+import { type UsageGroup, usage15mGroups, usage15mSince } from "./usage-15m.ts";
 
 /// A model call read from a transcript (or a turn's calls, told at once: `calls` of them). Tokens as the provider bills
 /// them. `context`: of a main-thread call, what its session's context held after it (null: not told); `window`: the
@@ -27,12 +27,7 @@ export type UsageFor = { turn: string | null; person: string | null; thread: num
 /// A turn as usage takes it: when it started, and whom it worked for.
 export type UsageTurn = { id: string; startedAt: number; of: UsageFor };
 
-/// The calls of one day (in the asker's time zone) for one thread, person, profile and model, added up.
-export type UsageGroup = {
-  day: string; session: string; thread: number | null; person: string | null; profile: string | null; runtime: string;
-  model: string | null; fast: boolean; calls: number; input: number; cacheRead: number; cacheWrite: number;
-  cacheWriteLong: number; output: number;
-};
+export type { UsageGroup } from "./usage-15m.ts";
 
 /// Stands for i64::MIN as a turn's start: before every call.
 const EARLIEST = Number.MIN_SAFE_INTEGER;
@@ -263,8 +258,7 @@ export function usageGroupOf(r: Json): UsageGroup {
 /// usage_groups: the calls from `from` until `to` (ms), added up by day in the asker's time zone (`utcOffsetMin`) and
 /// by thread, person, profile and model, from their quarters (store/usage-15m.ts).
 export function usageGroups(db: DatabaseSync, from: number, to: number, utcOffsetMin: number): UsageGroup[] {
-  const query = usage15mQuery(BigInt(Math.trunc(from)), BigInt(Math.trunc(to)), BigInt(Math.trunc(utcOffsetMin)), null);
-  return query === null ? [] : (db.prepare(query.sql).all(...query.args) as Json[]).map(usageGroupOf);
+  return usage15mGroups(db, BigInt(Math.trunc(from)), BigInt(Math.trunc(to)), BigInt(Math.trunc(utcOffsetMin)), null);
 }
 
 /// A session's calls, added up by model (its day, thread, person and profile left empty): what its execution details

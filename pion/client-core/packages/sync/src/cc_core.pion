@@ -1211,22 +1211,9 @@ fn ClientCore::resolve_composer_alias(self : ClientCore, st : String, sess : Str
     first = earlier_outbox_slot(first, made.first(outbox_pair(bare, sess)))
   }
   if first is Some(slot) { return Some((slot.value.client_key, sess)) }
-  let chat_rec = match store::get_chat_by_key(self.db, eff_st, 0, sess) {
-    sql::SqlResult::Ok(Some(r)) => Some(r)
-    _ => match store::get_chat_by_key(self.db, eff_st, 1, sess) {
-      sql::SqlResult::Ok(Some(r)) => Some(r)
-      _ => None
-    }
-  }
-  match chat_rec {
-    Some(rec) => match base_codec::json_parse(rec.json) {
-      base_codec::JsonParseResult::Ok(cj) => match cm_nonempty_str(cj, "clientKey") {
-        Some(ck) if ck.starts_with("new:") => Some((ck, sess))
-        _ => None
-      }
-      base_codec::JsonParseResult::Err(_) => None
-    }
-    None => None
+  match store::chat_client_key_by_id(self.db, eff_st, sess) {
+    sql::SqlResult::Ok(Some(ck)) if ck.starts_with("new:") => Some((ck, sess))
+    _ => None
   }
 }
 

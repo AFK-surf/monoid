@@ -335,6 +335,14 @@ test "outflowChats tracks only writes outside the audited tables until commit" {
   let db = Db::mock_for_test(1L)
   let gen = outflow_chats_write_gen()
   for table in [
+    // None read by outflowchats.pion. The only outgoing triggers maintain active_thread_tags,
+    // archive_policy_lookup, legacy_decision_* and signin_save_lookup, all outside its inputs.
+    "ws_records", "inbox_state", "cloud_archives", "pending_cards",
+    "scheduling_policy", "mesh_relay_registrations", "device_builds", "device_builds_since",
+    "model_stars", "progress_prefs", "workspace_settings", "preset_projects",
+    "archive_suggestions", "archive_policy", "archive_verdicts", "decision_checks",
+    "signin_asks", "cap_admitted", "restate_guard", "active_thread_index",
+    "usage_quarter_totals", "usage_15m_replace",
     "jobs", "job_ends", "job_notices", "remote_runs",
     "usage", "usage_15m", "usage_15m_meta", "usage_scope_totals",
     "usage_span", "usage_files", "usage_cache_dirty", "usage_cache_15m",
@@ -357,5 +365,24 @@ test "outflowChats tracks only writes outside the audited tables until commit" {
     writer.note_table_write(sql, false)
     writer.note_table_write("DELETE FROM jobs", false)
     expect(writer.pending_outflow_chats_write && outflow_chats_write_gen() == gen, sql)
+  }
+}
+
+test "shared table generations publish only pending writes and invalidate both on uncertain targets" {
+  let db = Db::mock_for_test(1L)
+  for sql in [
+    "UPDATE profile_status SET x=1", "DELETE FROM mesh_announcements", "INSERT INTO sessions VALUES(1)",
+    "ROLLBACK", "CREATE TABLE x(y)", "WITH c AS (SELECT 1) DELETE FROM jobs", "DELETE FROM jobs; DELETE FROM usage",
+  ] {
+    let chats = outflow_chats_write_gen()
+    let mesh = mesh_announcements_write_gen()
+    db.note_table_write(sql, sql == "ROLLBACK")
+    expect(chats == outflow_chats_write_gen() && mesh == mesh_announcements_write_gen(), "before commit " + sql)
+    db.publish_shared_writes()
+    db.publish_shared_writes()
+    let both = sql == "ROLLBACK" || sql.starts_with("CREATE") || sql.starts_with("WITH") || sql.contains(";")
+    let dc = if both || sql.contains("sessions") { 1 } else { 0 }
+    let dm = if both || sql.contains("mesh_announcements") { 1 } else { 0 }
+    expect(outflow_chats_write_gen() == chats + dc && mesh_announcements_write_gen() == mesh + dm, sql)
   }
 }

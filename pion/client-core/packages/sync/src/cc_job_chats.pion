@@ -3,6 +3,7 @@
 // forward. Any gap in the write history invalidates all answers.
 
 import "base_codec"
+import "session_state"
 import "present"
 import "sql"
 import "store"
@@ -121,7 +122,7 @@ fn job_fleet_changed(row : RowTold) -> Bool {
     j_opt_int64(a, "lastActive") != j_opt_int64(b, "lastActive") ||
     j_opt_str(a, "session") != j_opt_str(b, "session") ||
     j_opt_str(a, "state") != j_opt_str(b, "state") ||
-    store::row_state(present::cj_arr(a, "agents")) != store::row_state(present::cj_arr(b, "agents")) ||
+    session_state::row_state(session_state::raw_sessions_of_row(a)) != session_state::row_state(session_state::raw_sessions_of_row(b)) ||
     present::cj_is_obj(present::cj_at(a, "archived")) || present::cj_is_obj(present::cj_at(b, "archived"))
     _ => true
   }

@@ -160,3 +160,45 @@ test("openWasmDb puts a database in WAL on SQLite's own build, and one SQLite ke
   assert.match(WASM_PRAGMAS.wal, /^PRAGMA locking_mode = EXCLUSIVE; PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL;/);
   assert.match(WASM_PRAGMAS.truncate, /^PRAGMA locking_mode = EXCLUSIVE; PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = TRUNCATE;/);
 });
+
+test("pool failure degrades immediately to truncate even if journalFor throws or never resolves, while requirePool=true rethrows install error", async () => {
+  const err = new Error("OPFS unavailable");
+  const throwingNav = { get userAgentData(): never { throw new Error("blocked getter"); } };
+  const degraded: WasmSqlite & { hasPool: boolean } = await runInNewContext(adapter + "\nloadSqlite(false)", {
+    module: { default: async () => ({ installOpfsSAHPoolVfs: async () => { throw err; } }) },
+    retryBoot,
+    wasmCapiOf: () => undefined,
+    navigator: throwingNav,
+    performance: { now: () => 0 },
+    console: { error() {} },
+  });
+  assert.equal(degraded.hasPool, false);
+  assert.equal(degraded.journal, "truncate");
+
+  const hangingNav = {
+    userAgentData: { brands: [{ brand: "Chromium" }] },
+    storage: { getDirectory: () => new Promise(() => {}) },
+  };
+  const immediate: WasmSqlite & { hasPool: boolean } = await runInNewContext(adapter + "\nloadSqlite(false)", {
+    module: { default: async () => ({ installOpfsSAHPoolVfs: async () => { throw err; } }) },
+    retryBoot,
+    wasmCapiOf: () => undefined,
+    navigator: hangingNav,
+    performance: { now: () => 0 },
+    console: { error() {} },
+  });
+  assert.equal(immediate.hasPool, false);
+  assert.equal(immediate.journal, "truncate");
+
+  await assert.rejects(
+    runInNewContext(adapter + "\nloadSqlite(true)", {
+      module: { default: async () => ({ installOpfsSAHPoolVfs: async () => { throw err; } }) },
+      retryBoot,
+      wasmCapiOf: () => undefined,
+      navigator: hangingNav,
+      performance: { now: () => 0 },
+      console: { error() {} },
+    }),
+    /OPFS unavailable/,
+  );
+});

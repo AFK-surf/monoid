@@ -256,3 +256,121 @@ test "a chat opened at its unread line too short to scroll asks for the page bef
     }
   }
 }
+
+fn older_more(more : Bool) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("more", (if more { codec::Json::True } else { codec::Json::False }))]))
+}
+
+/// Keep the calls pending so the test can deliver a view update and its reply separately.
+fn older_pending(calls : Array[Made], first : signals::Signal[Int], failed : signals::Signal[Bool]) -> ui::Tester {
+  fake_core(calls, over=fn(name, tp) {
+    guard name == "chat" && tp.value is Some(v) else { return tp }
+    guard older_chat(v, first.get()) is codec::Json::Object(o) else { return tp }
+    if failed.get() {
+      o.set("older", codec::Json::String("failed"))
+    }
+    sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(o)), version: first.get() * 2 + (if failed.get() { 1 } else { 0 }) }
+  })
+}
+
+fn older_scroll_top(t : ui::Tester) -> Unit {
+  t.move_to(195.0, 400.0)
+  t.wheel(195.0, 400.0, -50000.0)
+  t.run_for(ui::move_most_ms)
+}
+
+test "chat.older retries an unchanged first entry and resets the delay after a page arrives" {
+  let calls : Array[Made] = []
+  let first = signals::signal(171)
+  let t = older_pending(calls, first, signals::signal(false))
+  let asks = fn() { named(calls, "chat.older") }
+  older_scroll_top(t)
+  if asks().length() != 1 { panic("expected a request at the top") }
+  (asks()[0].done)(Ok(older_more(true)))
+  t.run_for(200.0)
+  if asks().length() != 1 { panic("retried before the first delay") }
+  t.run_for(200.0)
+  if asks().length() != 2 { panic("an empty reply blocked the first entry") }
+  first.set(141)
+  (asks()[1].done)(Ok(older_more(true)))
+  t.run_for(ui::move_most_ms)
+  if asks().length() != 2 { panic("asked before scrolling back to the top") }
+  older_scroll_top(t)
+  if asks().length() != 3 { panic("the next first entry was blocked") }
+  (asks()[2].done)(Ok(older_more(true)))
+  t.run_for(200.0)
+  if asks().length() != 3 { panic("retried the new page too early") }
+  t.run_for(200.0)
+  if asks().length() != 4 { panic("the new page inherited the previous delay") }
+}
+
+test "chat.older waits for the core after a reply with more entries pending during its failure backoff" {
+  let calls : Array[Made] = []
+  let first = signals::signal(171)
+  let failed = signals::signal(false)
+  let t = older_pending(calls, first, failed)
+  let asks = fn() { named(calls, "chat.older") }
+  older_scroll_top(t)
+  if asks().length() != 1 { panic("expected a request at the top") }
+  failed.set(true)
+  (asks()[0].done)(Ok(older_more(true)))
+  t.run_for(1000.0)
+  if asks().length() != 1 { panic("asked while the core was waiting") }
+  failed.set(false)
+  t.run_for(100.0)
+  if asks().length() != 2 { panic("did not resume when the core was ready") }
+  first.set(141)
+  (asks()[1].done)(Ok(older_more(true)))
+  t.run_for(1000.0)
+  if asks().length() != 2 { panic("asked again without scrolling to the new top") }
+}
+
+test "chat.older does not retry a failure away from the top and resumes on return" {
+  let calls : Array[Made] = []
+  let t = older_pending(calls, signals::signal(171), signals::signal(false))
+  let asks = fn() { named(calls, "chat.older") }
+  older_scroll_top(t)
+  if asks().length() != 1 { panic("expected a request at the top") }
+  (asks()[0].done)(Err(codec::Json::Null))
+  t.wheel(195.0, 400.0, 50000.0)
+  t.run_for(100.0)
+  if asks().length() != 1 { panic("retried during backoff") }
+  t.run_for(900.0)
+  if asks().length() != 1 { panic("retried away from the top") }
+  older_scroll_top(t)
+  if asks().length() != 2 { panic("did not retry on return") }
+}
+
+test "chat.older stops when the station has no earlier entries even if the view still reports more" {
+  let calls : Array[Made] = []
+  let t = older_pending(calls, signals::signal(171), signals::signal(false))
+  let asks = fn() { named(calls, "chat.older") }
+  older_scroll_top(t)
+  if asks().length() != 1 { panic("expected a request at the top") }
+  (asks()[0].done)(Ok(older_more(false)))
+  t.run_for(1000.0)
+  if asks().length() != 1 { panic("retried past the start of station history") }
+}
+
+test "chat.older resets the delay when the next page appears after the timer expires away from the top" {
+  let calls : Array[Made] = []
+  let first = signals::signal(171)
+  let t = older_pending(calls, first, signals::signal(false))
+  let asks = fn() { named(calls, "chat.older") }
+  older_scroll_top(t)
+  if asks().length() != 1 { panic("expected a request at the top") }
+  (asks()[0].done)(Ok(older_more(true)))
+  t.wheel(195.0, 400.0, 50000.0)
+  t.run_for(1000.0)
+  if asks().length() != 1 { panic("retried away from the top") }
+  first.set(141)
+  t.run_for(ui::move_most_ms)
+  if asks().length() != 1 { panic("retried on a view update away from the top") }
+  older_scroll_top(t)
+  if asks().length() != 2 { panic("did not request the next page") }
+  (asks()[1].done)(Ok(older_more(true)))
+  t.run_for(200.0)
+  if asks().length() != 2 { panic("retried the new page too early") }
+  t.run_for(200.0)
+  if asks().length() != 3 { panic("the new page inherited the expired delay") }
+}

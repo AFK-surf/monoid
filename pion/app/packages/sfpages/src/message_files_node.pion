@@ -301,12 +301,16 @@ fn message_file_card_node(parent : view::View, src : sfbase::Source, tips : sf::
         items.push(x)
       }
     }
+    let opener = match parent.tree.acted_on_now() {
+      Some(id) => parent.tree.view_of(id)
+      None => None
+    }
     with_reveal(src, here, a, owner, fn(reveal) {
       if reveal is Some(_) {
         items.push(reveal)
       }
       message_items_after(items, place.share)
-      sf::menu(items, from=sf::at_point(x, y))
+      sf::menu(items, from=sf::at_point(x, y), opener?=opener)
     })
   }, pending?=match uploading { Some(_) => Some(fn() { going_up() && !up_failed() }), None => Option::None }, progress?=match uploading {
     Some(_) =>

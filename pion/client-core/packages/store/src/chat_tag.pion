@@ -4,6 +4,7 @@
 //
 import "base_codec"
 import "sql"
+import "session_state"
 
 /// The columns of a chat's record that SQLite makes of its JSON `j` (schema.ts `CHAT_COLUMNS`).
 pub fn chat_columns(j : String) -> Array[(String, String)] {
@@ -1303,12 +1304,12 @@ fn derive_chat_step_burst(b : sql::Burst, limit : Int) -> sql::SqlResult[(Int, B
     }
     for row in rows {
       let agents = match base_codec::json_parse(sql::col_text(row, 1)) {
-        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => session_state::raw_sessions(xs)
         _ => []
       }
-      let state = match row_state(agents) { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
-      let watched = base_codec::json_int(if has_active_watch(agents) { 1 } else { 0 })
-      let waiting = base_codec::json_int(if row_waiting(agents) { 1 } else { 0 })
+      let state = match session_state::row_state(agents) { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+      let watched = base_codec::json_int(if session_state::has_active_watch(agents) { 1 } else { 0 })
+      let waiting = base_codec::json_int(if session_state::row_waiting(agents) { 1 } else { 0 })
       match b.run(update_sql, params=[state, watched, waiting, row[0]]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
@@ -1338,12 +1339,12 @@ fn derive_chat_step_burst(b : sql::Burst, limit : Int) -> sql::SqlResult[(Int, B
     }
     if made_ok { continue }
     let agents = match base_codec::json_parse(sql::col_text(row, 5)) {
-      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => session_state::raw_sessions(xs)
       _ => []
     }
-    let state = match row_state(agents) { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
-    let watched = base_codec::json_int(if has_active_watch(agents) { 1 } else { 0 })
-    let waiting = base_codec::json_int(if row_waiting(agents) { 1 } else { 0 })
+    let state = match session_state::row_state(agents) { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+    let watched = base_codec::json_int(if session_state::has_active_watch(agents) { 1 } else { 0 })
+    let waiting = base_codec::json_int(if session_state::row_waiting(agents) { 1 } else { 0 })
     match b.run(update_sql, params=[state, watched, waiting, row[0]]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()

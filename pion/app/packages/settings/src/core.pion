@@ -668,7 +668,8 @@ pub fn reset() -> Unit {
   new_profiles.clear()
   vault_instances_reset()
   left_core.v = Option::None
-  fixture_reset()
+  move_chosen.clear(loc="src/sfapp/settings/core.pion@stillfail")
+  (fixture_open.on_reset)()
 }
 
 ///|

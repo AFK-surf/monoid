@@ -68,8 +68,8 @@ async function inputs(p: Part): Promise<string[]> {
 
 const files = new Map<string, Part[]>();
 for (const p of parts) for (const f of await inputs(p)) files.set(f, [...(files.get(f) ?? []), p]);
-// Every production input to the station host and runner must trigger station=true.
-const stationParts: Part[] = ["station-pion", "runner"].map((name) => ({ name, entries: [], keys: ["station"] }));
+// Every production input to the station host, runner and launcher must trigger station=true.
+const stationParts: Part[] = ["station-pion", "runner", "launcher"].map((name) => ({ name, entries: [], keys: ["station"] }));
 const listed = tree(root);
 for (const part of stationParts) {
   const inputs = inputsIn(listed, inputsOf(part.name));

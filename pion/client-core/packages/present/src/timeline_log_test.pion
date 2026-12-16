@@ -1,4 +1,5 @@
 import "base_codec"
+import "session_state"
 import "prop"
 
 fn tl_test_live(log : TimelineLog) -> base_codec::Json {
@@ -131,6 +132,7 @@ fn tl_replay(steps : Array[(Int, Int)]) -> Option[prop::PropFailure] {
   let model : Array[base_codec::Json] = []
   let stations = [("s", "Maple")]
   let empty = base_codec::json_obj([])
+  let no_agent = CardAgent::{ status: "", session: session_state::raw_session(empty), turns: [], jobs: [], attention: [] }
   let mut lang = "en"
   for i in 0..<steps.length() {
     let (choice, replace) = steps[i]
@@ -144,13 +146,13 @@ fn tl_replay(steps : Array[(Int, Int)]) -> Option[prop::PropFailure] {
     }
     let live = base_codec::json_obj([("first", base_codec::json_int(17)), ("timeline", base_codec::json_arr(model))])
     // Alternate which reader advances the shared task names first.
-    let first = if i % 2 == 0 { Some(log.card(empty, empty, stations, lang)) } else { None }
+    let first = if i % 2 == 0 { Some(log.card(no_agent, empty, stations, lang)) } else { None }
     let got = log.activity(stations, lang).0
     let want = history_activity_timeline(model, stations, lang)
     if got.call != want.call || got.replying != want.replying || got.last_at != want.last_at {
       return Some(prop::failure("activity", "differs from full pairing", step_index=i))
     }
-    let card = match first { Some(c) => c; None => log.card(empty, empty, stations, lang) }
+    let card = match first { Some(c) => c; None => log.card(no_agent, empty, stations, lang) }
     if !base_codec::json_eq(base_codec::json_arr(hw_arr(card, "latest")), base_codec::json_arr(recent_of(live, stations, lang))) {
       return Some(prop::failure("recent", "differs from a full card read", step_index=i))
     }

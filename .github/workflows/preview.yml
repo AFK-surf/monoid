@@ -1182,7 +1182,19 @@ jobs:
       run:
         shell: bash
     steps:
-      # (Skip Defender pwsh step on windows-11-arm: Tamper Protection + pwsh/WMI spend ~45 s without disabling real-time monitoring.)
+      # Without these exclusions, the holder missed its 30 s deadline on four consecutive ARM64 runs.
+      # Tamper Protection keeps real-time monitoring on. The installer test only needs the path exclusions.
+      - name: Set Defender path exclusions for the ARM64 installer test
+        shell: pwsh
+        run: |
+          $timer = [Diagnostics.Stopwatch]::StartNew()
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA) | Where-Object { $_ }
+          if ($paths.Count -gt 0) {
+            # The Defender service can be stopped on the runner (0x800106ba).
+            $exclusions = "configured"
+            try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $exclusions = "unavailable"; Write-Warning "Defender path exclusions unavailable after $($timer.ElapsedMilliseconds) ms. $_" }
+            if ($exclusions -eq "configured") { "Defender path exclusions configured in $($timer.ElapsedMilliseconds) ms" }
+          }
       - uses: actions/checkout@v7
         with:
           sparse-checkout: |

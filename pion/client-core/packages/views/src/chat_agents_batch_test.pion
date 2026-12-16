@@ -3,6 +3,7 @@
 // thread's order, and a chat of many agents reading their sessions in one statement, no `thread_member` or `thread`.
 
 import "base_codec"
+import "session_state"
 import "effect"
 import "sql"
 import "sqlite_shell"
@@ -98,7 +99,7 @@ fn cab_before_all(db : sql::Sql, st : String, keys : Array[String], row : base_c
 
 fn cab_now_all(db : sql::Sql, st : String, keys : Array[String], row : base_codec::Json) -> String {
   let (raw, jobs) = chat_agents_raw_many(db, st, keys, row)
-  cab_said(raw, jobs)
+  cab_said(session_state::raw_sessions_json(raw), jobs)
 }
 
 let CAB_ROW : String = "{\"connect\":\"slack\",\"agents\":[{\"key\":\"row-only\",\"runtime\":\"codex\"},{\"key\":\"bad-detail\",\"runtime\":\"claude\",\"connect\":\"x\"},{\"key\":\"no-session\",\"runtime\":\"claude\"}]}"

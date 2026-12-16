@@ -645,6 +645,9 @@ class TestCiPlanPionStationMain(unittest.TestCase):
 
     def test_launcher_only_runs_x64_real_e2e_token_engines(self) -> None:
         res = planner.plan_paths(["station/native/launcher/src/run.rs"])
+        for pr in (False, True):
+            self.assertEqual(planner.plan_paths(["station/native/launcher/src/run.rs"], pr=pr),
+                             planner.plan_paths(["pion/launcher/launcher/src/run.pion"], pr=pr))
         self.assertTrue(res["host_portable_x64"])
         self.assertTrue(res["host_token"])
         self.assertTrue(res["host_engines"])

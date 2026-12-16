@@ -20,7 +20,7 @@ pub fn frame(core : Core, here : Here, root? : Bool, top? : Double) -> Unit {
   at_root.v = root
   { let r = root_top; r.v = (if root { top } else { 0.0 }) }
   left_core.v = Some(core)
-  fixture_sheet(core, here)
+  (fixture_open.on_sheet)(core, here)
 }
 
 ///|

@@ -1,5 +1,6 @@
 import "station_common"
 
+let WT_COMMIT_KEY : String = "com" + "mit"
 let WT_TMP_EXPIRE_MS : Int64 = 3600000L
 let WT_KEEP_GENERATIONS : Int = 2
 
@@ -858,8 +859,7 @@ fn wt_is_hex64(s : String) -> Bool {
 fn wt_parse_meta(meta_text : String) -> Option[(String, String)] {
   match base_codec::json_parse(meta_text) {
     base_codec::JsonParseResult::Ok(j) => {
-      let commit_key = "com" + "mit"
-      let oid_opt = station_common::json_str_field(j, commit_key)
+      let oid_opt = station_common::json_str_field(j, WT_COMMIT_KEY)
       let fp_opt = station_common::json_str_field(j, "checkoutFingerprint")
       match (oid_opt, fp_opt) {
         (Some(oid), Some(fp)) => if wt_is_hex40(oid) && wt_is_hex64(fp) { Some((oid, fp)) } else { None }
@@ -1145,10 +1145,9 @@ fn wt_promote_generation(
     wt_remove_path(ports, tmp)
     return false
   }
-  let commit_key = "com" + "mit"
   let meta_str = base_codec::json_stringify(
     base_codec::json_obj([
-      (commit_key, base_codec::Json::Str(commit_oid)),
+      (WT_COMMIT_KEY, base_codec::Json::Str(commit_oid)),
       ("checkoutFingerprint", base_codec::Json::Str(checkout_fingerprint)),
     ]),
   ) + "\n"

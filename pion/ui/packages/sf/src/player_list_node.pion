@@ -365,6 +365,7 @@ fn play_list_sheet_node(parent : view::View, pn : PlayerNode, loc~ : String = ""
       title_one_line: false,
       solid_ground: Option::None,
       compact_head: false,
+      close_on_words: false,
     },
   }
   parent.box(made_for=loc, fn(layer) {

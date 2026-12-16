@@ -18,7 +18,7 @@ export async function packWeb(dir: string): Promise<void> {
     const bytes = await readFile(path);
     const packed = await compress(bytes, {
       params: {
-        [constants.BROTLI_PARAM_QUALITY]: 10,
+        [constants.BROTLI_PARAM_QUALITY]: 11,
         [constants.BROTLI_PARAM_SIZE_HINT]: bytes.length,
       },
     });

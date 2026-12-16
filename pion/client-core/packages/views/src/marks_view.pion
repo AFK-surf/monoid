@@ -3,6 +3,7 @@
 // using the SQLite partial index `chat_marked` (zero N+1 reads, zero 200-row cap) + `prefs` (`badgeKinds`, `failsGone`) + failed `outbox`.
 
 import "base_codec"
+import "session_state"
 import "i18n"
 import "sql"
 import "store"
@@ -67,10 +68,11 @@ fn parse_fails_gone(prefs_opt : Option[base_codec::Json], ws_id : String) -> Map
 /// Match `client/core-ts/src/views/marks.ts` `failureOf(station, row)`.
 pub fn failure_key_of(station : String, row : base_codec::Json) -> String {
   let mut at : Int64 = 0L
-  let agents = j_arr(row, "agents")
+  let agents = session_state::raw_sessions_of_row(row)
   for i in 0..<agents.length() {
-    let a = agents[i]
-    let status = shown_status(a)
+    let raw = agents[i]
+    let a = raw.as_json()
+    let status = session_state::shown_status(raw)
     if status != "failed" && status != "unexpected" && status != "aborted" {
       continue
     }

@@ -47,6 +47,8 @@ fn pick_menu_items(choices : Array[Choice], chosen : String, choose : (String) -
       mark: Option::None,
       danger: false,
       disabled: x.disabled,
+      disabled_by: Option::None, sheet_value: Option::None,
+      stays_open: false,
       chosen: if one_chosen { Some(x.key == chosen) } else { Option::None },
       checkbox: false,
       heading: false,
@@ -161,6 +163,15 @@ pub fn presented_nodes(root : view::View, loc~ : String = "") -> Unit {
       })
       ok
     }
+    // Ownership follows the request even when a narrow window presents it as a sheet.
+    let activates = match p.shows {
+      Shows::Menu(_, _, _, _) | .Pick(_, _, _, _, _, _, _) => true
+      .Panel(x) => !(p.from is .Unanchored) && !x.form && !x.stage
+      _ => false
+    }
+    if activates && p.opener_id is Some(id) {
+      row.activates_opener(active=open, target=id) |> ignore
+    }
     // (drawn from its layer made till its way out is over: one closed before it ever showed, never)
     let shown = fn() { in_win(fn() { tree_presented.insert(serial) }) }
     let gone = fn() {
@@ -240,7 +251,7 @@ pub fn presented_nodes(root : view::View, loc~ : String = "") -> Unit {
         let (anchor, by_key, offset, keep_field) = signals::untracked(fn() { menu_anchor_now(p.from) })
         // (what it holds as it is now, where it is kept: given anew there whole, then told, presented_changed; what
         // reads it, its rows, keys and choices, read it again then; what a choice does, as it is there then)
-        menu_node_by(row, open, anchor, fn() { presented_items_of(serial, items) }, title, along, offset, by_key, keep_field, fn(item) { done(item.select) }, fn() { dismissed_now(serial) }, side=side, shown=shown, gone=gone, false, sub_levels=fn() { p.menu_more.get() }, level_back=fn() { menu_pop(p) })
+        menu_node_by(row, open, anchor, fn() { presented_items_of(serial, items) }, title, along, offset, by_key, keep_field, fn(item) { done(item.select) }, fn() { dismissed_now(serial) }, presented=true, side=side, shown=shown, gone=gone, false, sub_levels=fn() { p.menu_more.get() }, level_back=fn() { menu_pop(p) })
       }
       Shows::Panel(x) if x.stage =>
       stage_node(row, open, x, fn() { done(fn() { }) }, fn() { dismissed_now(serial) }, shown=shown, gone=gone, covered=covered)
@@ -266,7 +277,7 @@ pub fn presented_nodes(root : view::View, loc~ : String = "") -> Unit {
         // what each is under its words, its value at its row's end, its own mark after its check)
         let (anchor, by_key, offset, keep_field) = signals::untracked(fn() { menu_anchor_now(p.from) })
         let items = pick_menu_items(choices, chosen, choose)
-        menu_node(row, open, anchor, fn() { items }, title, along, offset, by_key, keep_field, fn(item) { done(item.select) }, fn() { dismissed_now(serial) }, side=side, shown=shown, gone=gone, extras=pick_menu_extras(choices), min_w=chooser_menu_w)
+        menu_node_by(row, open, anchor, fn() { items }, title, along, offset, by_key, keep_field, fn(item) { done(item.select) }, fn() { dismissed_now(serial) }, side=side, shown=shown, gone=gone, extras=pick_menu_extras(choices), min_w=chooser_menu_w, presented=true, false)
       }
       _ => panic("unreachable")
     }

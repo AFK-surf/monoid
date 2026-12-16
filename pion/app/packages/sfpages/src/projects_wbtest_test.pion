@@ -1007,8 +1007,15 @@ test "PR2 W1: groups_collapsed_default XOR exception, prefs.groupCollapsed persi
   if sfbase::group_collapsed(src, ws, "project:monoid") { panic("assertion failed at projects_wbtest.mbt:1257: expected false") }
   if sfbase::all_groups_collapsed(src, ws, ["project:monoid", "project:farview"]) { panic("assertion failed at projects_wbtest.mbt:1258: expected false") }
 
+  let fixed = [["unclassified"], ["pin:st1/c1", "unclassified"]]
+  for keys in fixed {
+    if sfbase::all_groups_collapsed(src, ws, keys) { panic("only fixed sections, default open") }
+  }
   // Collapse all -> existing AND future (near_foot) groups are collapsed, and persisted to prefs.groupCollapsed!
   sfbase::set_all_groups_collapsed(src, ws, true)
+  for keys in fixed {
+    if !sfbase::all_groups_collapsed(src, ws, keys) { panic("only fixed sections, default closed") }
+  }
   if !(sfbase::group_collapsed(src, ws, "project:monoid")) { panic("assertion failed at projects_wbtest.mbt:1262: expected true") }
   if !(sfbase::group_collapsed(src, ws, "project:farview")) { panic("assertion failed at projects_wbtest.mbt:1263: expected true") }
   if !(sfbase::group_collapsed(src, ws, "project:future_loaded")) { panic("assertion failed at projects_wbtest.mbt:1264: expected true") }

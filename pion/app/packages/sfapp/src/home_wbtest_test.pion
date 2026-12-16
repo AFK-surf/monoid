@@ -1835,7 +1835,7 @@ test "home grouped by project: group headers line up with their chat rows" {
   let at = fn(s : String) { collections::opt_unwrap(collections::arr_iter(words).find_first(fn(w) { w.0 == s })) }
   let head = at("board")
   let title = at("和 Ana 一起看新版的引导页")
-  if !(head.1 == sf::phone_row_in.px() + 14.0 + 6.0) { panic("its name past its mark: \{head.1}") }
+  if !(head.1 == sf::phone_row_in.px() + 18.0 + 4.0) { panic("its name past its mark: \{head.1}") }
   if !(title.1 == head.1 + 20.0) { panic("expected a 20pt indent: \{head.1} vs \{title.1}") }
   // (the unclassified's chats at the list's start, under no folder)
   let loose = at("盯着 CI，绿了告诉我")

@@ -497,3 +497,23 @@ test("boot gate allows WebGPU-only browsers only when MBUI_WEB_BACKEND=webgpu, s
   assert.equal(neither.calls.gl, 1);
   assert.equal(neither.calls.gpu, 1);
 });
+
+test("signed-out branch uses hasWebgl2Strict so GPU-disabled visitors see the guide before sign-in, while signed-in hot path skips strict GL context creation", async () => {
+  let strictCalls = 0;
+  const signedOut = page("https://app.still.fail/", { auth: "signed-out", gl: true });
+  const signedOutPorts: BootPorts = {
+    ...signedOut.ports,
+    hasWebgl2Strict: () => { strictCalls++; return false; },
+  };
+  assert.deepEqual(await decideBootAction(signedOutPorts), { kind: "gpu-guide" });
+  assert.equal(strictCalls, 1);
+
+  strictCalls = 0;
+  const signedIn = page("https://app.still.fail/", { auth: "signed-in", gl: true });
+  const signedInPorts: BootPorts = {
+    ...signedIn.ports,
+    hasWebgl2Strict: () => { strictCalls++; return false; },
+  };
+  assert.deepEqual(await decideBootAction(signedInPorts), { kind: "boot-app" });
+  assert.equal(strictCalls, 0, "signed-in app boot must not invoke synchronous WebGL2 context probe");
+});

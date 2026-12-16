@@ -230,6 +230,15 @@ fn fx_workspace_vault_row() -> codec::Json {
 struct FixtureOpen {
   mut sheet : String
   mut desk : String
+  mut on_sheet : (Core, Here) -> Unit
+  mut on_reset : () -> Unit
+  mut git_identities_ready : Bool
+}
+
+///|
+/// Wires `fixture_reset` into `settings::reset` for tests and fixture tools so production builds can DCE it.
+pub fn register_fixture_reset() -> Unit {
+  fixture_open.on_reset = fixture_reset
 }
 
 ///|
@@ -399,7 +408,16 @@ pub fn fixture_runs_none(model : String) -> Unit {
 // moved to 00_init_order.pion: fx_agy_file_input
 
 ///|
+fn ensure_fx_git_identities() -> Unit {
+  if !fixture_open.git_identities_ready {
+    fixture_open.git_identities_ready = true
+    fx_git_identities.set("ws1", ("Lin", "lin@spark.example.com"))
+    fx_git_identities.set("ws2", ("Lin", "lin@personal.example.com"))
+  }
+}
+
 fn fx_git_identity_json(ws : String) -> codec::Json {
+  ensure_fx_git_identities()
   let pair = collections::ordered_map_get_mapkey(fx_git_identities, ws).unwrap_or(("", ""))
   obj([("gitName", str(pair.0)), ("gitEmail", str(pair.1)), ("outdated", codec::Json::Array(collections::arr_map(fx_git_outdated.v, str))), ("error", str(fx_git_error.v)), ("seq", codec::Json::Number(1.0, Option::None))])
 }
@@ -414,6 +432,7 @@ fn fixture_reset() -> Unit {
   fx_git_identities.clear()
   fx_git_identities.set("ws1", ("Lin", "lin@spark.example.com"))
   fx_git_identities.set("ws2", ("Lin", "lin@personal.example.com"))
+  fixture_open.git_identities_ready = true
   fx_git_outdated.v = []
   fx_git_error.v = ""
   fx_agy_file_input.clear()
@@ -1128,6 +1147,7 @@ fn fx_mcp_stations(mode : String) -> Array[codec::Json] {
 ///|
 /// The page a fixture's mode opens (MBUI_FIXTURE=settings-<page>[-dark]), by the name route_of takes.
 pub fn fixture_page(mode : String) -> String {
+  fixture_open.on_reset = fixture_reset
   let m = if mode.ends_with("-dark") {
     utf16::substr(mode, start=0, end=utf16::len(mode) - 5)
   } else {
@@ -1140,6 +1160,7 @@ pub fn fixture_page(mode : String) -> String {
   // a sheet up over the page (fixture_open)
   let up = fn(sheet : String, _list : String, _block : Int) {
     fixture_open.sheet = sheet
+    fixture_open.on_sheet = fixture_sheet
   }
   // 共享调试 as it stands with the phone (fx_adb_share), its host's word on the phone said already (settings-adb-desk: a
   // computer's host, no adb of its own)
@@ -1856,7 +1877,10 @@ pub fn fixture_page(mode : String) -> String {
     // (连接 with Maple up beside Willow, the Hub too or not: where a new connect may run, its platform chosen first)
     "settings-connects-stations" | "settings-connects-stations-hub" => fx.mba_online = true
     "settings-workspace-git-outdated" => fx_git_outdated.v = ["Maple"]
-    "settings-workspace-git-unset" => fx_git_identities.set("ws1", ("", ""))
+    "settings-workspace-git-unset" => {
+      ensure_fx_git_identities()
+      fx_git_identities.set("ws1", ("", ""))
+    }
     _ => fx_connect_step.v = "team"
   }
   // a new connect's dialog over 连接 (src/sfpages new_connect.mbt), at the step said above
@@ -3771,6 +3795,7 @@ fn pairing_places() -> Array[codec::Json] {
 ///|
 /// A made-up settings topic, None for one these do not make.
 pub fn fixture_topic(mode : String, name : String, params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
+  fixture_open.on_reset = fixture_reset
   if name == "lock" && mode.starts_with("lock-") {
     return Some(waiting_lock(mode))
   }
@@ -4382,6 +4407,7 @@ pub fn fixture_cascade_call(name : String, params : codec::Json) -> Option[Resul
 }
 
 pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec::Json, codec::Json]] {
+  fixture_open.on_reset = fixture_reset
   if name == "usage.csv" {
     return Some(Ok(obj([
       ("filename", str("usage-ws1-7d-2026-10-07.csv")),
@@ -4900,6 +4926,7 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
         Some(codec::Json::String(s)) => utf16::trim(s, chars=" \t\r\n")
         _ => ""
       }
+      ensure_fx_git_identities()
       fx_git_identities.set(ws_id, (gn, ge))
       fx_git_error.v = ""
       fx_changed()
@@ -4910,6 +4937,7 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
         Some(codec::Json::String(w)) if w != "" => w
         _ => "ws1"
       }
+      ensure_fx_git_identities()
       fx_git_identities.set(ws_id, ("", ""))
       fx_git_error.v = ""
       fx_changed()

@@ -220,6 +220,10 @@ pub struct MenuItem {
   pub mark : Option[ChoiceMark]
   pub danger : Bool
   pub disabled : Bool
+  pub disabled_by : Option[() -> Bool]
+  // A live hint in the sheet only. The command keeps its accessible name.
+  pub sheet_value : Option[() -> String]
+  pub stays_open : Bool
   pub chosen : Option[Bool]
   pub checkbox : Bool
   pub heading : Bool
@@ -231,7 +235,13 @@ pub struct MenuItem {
 }
 
 ///|
-pub fn menu_item_of(label : String, select : () -> Unit, icon? : String, mark? : ChoiceMark, danger? : Bool, disabled? : Bool, chosen? : Bool, checked? : Bool, heading? : Bool, further? : Bool, quick? : Bool, submenu? : () -> Array[Option[MenuItem]], submenu_panel? : (view::View, () -> Unit) -> Unit, submenu_panel_w? : Double) -> MenuItem {
+/// A repeating command can reach its limit while the same menu is still on screen.
+fn menu_disabled(item : MenuItem) -> Bool {
+  item.disabled || (item.disabled_by is Some(off) && off())
+}
+
+///|
+pub fn menu_item_of(label : String, select : () -> Unit, icon? : String, mark? : ChoiceMark, danger? : Bool, disabled? : Bool, disabled_by? : () -> Bool, sheet_value? : () -> String, stays_open~ : Bool = false, chosen? : Bool, checked? : Bool, heading? : Bool, further? : Bool, quick? : Bool, submenu? : () -> Array[Option[MenuItem]], submenu_panel? : (view::View, () -> Unit) -> Unit, submenu_panel_w? : Double) -> MenuItem {
   let icon = match icon { Some(v) => v, None => "" }
   let danger = match danger { Some(v) => v, None => false }
   let disabled = match disabled { Some(v) => v, None => false }
@@ -245,7 +255,7 @@ pub fn menu_item_of(label : String, select : () -> Unit, icon? : String, mark? :
   }
 
   MenuItem::{
-    label: label, icon: icon, mark: mark, danger: danger, disabled: disabled, heading: heading, further: further, quick: quick, select: select,
+    label: label, icon: icon, mark: mark, danger: danger, disabled: disabled, disabled_by, sheet_value, stays_open, heading: heading, further: further, quick: quick, select: select,
     chosen: if checked is Some(_) { checked } else { chosen },
     checkbox: checked is Some(_),
     submenu: submenu,
@@ -566,12 +576,14 @@ fn dialog_untitled_top() -> ui::Style {
 ///|
 /// Where its close button stands at its title's row's end: in its top right corner as far in as makes it concentric
 /// with `dialog_r` (`capsule_in(38, 36) = 20`).
-/// `drop`: how far further down it stands to be on its title's first line (head_line_drop).
-fn dialog_close_at(drop? : Double) -> ui::Style {
+/// `drop`: how far further down it stands to be on its title's first line (head_line_drop); `end`: how far in its end
+/// stands from the dialog's (dialog_corner_key_inset where not said).
+fn dialog_close_at(drop? : Double, end? : Double) -> ui::Style {
   let drop = match drop { Some(v) => v, None => 0.0 }
 
   let d = dialog_corner_key_inset()
-  ui::style(mt=room(d - dialog_pad + drop), mr=room(d - dialog_pad))
+  let end = match end { Some(v) => v, None => d }
+  ui::style(mt=room(d - dialog_pad + drop), mr=room(end - dialog_pad))
 }
 
 ///|

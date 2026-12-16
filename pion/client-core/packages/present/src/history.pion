@@ -7,6 +7,7 @@
 import "base_codec"
 import "i18n"
 import "regex"
+import "session_state"
 import "views"
 
 /// What a history is read with besides its transcript (`history.ts` `Context`).
@@ -1485,5 +1486,5 @@ pub fn history_topic_value(
     lang,
     brand,
   }
-  hi_present(cj_with(live, "usage", usage_now(session, live)), cx, memo, log, Some(workspaces))
+  hi_present(cj_with(live, "usage", usage_now(session_state::raw_session(session), live)), cx, memo, log, Some(workspaces))
 }

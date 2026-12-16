@@ -142,8 +142,10 @@ test "mention_s11: a core without a draft ID gets the original take while text i
     ("version", codec::Json::Number(1.0, Option::None)),
     ("encoding", codec::Json::Number(1.0, Option::None)),
   ])
+  let restarted = signals::ref_new(false)
   let src = sfbase::Source::{
     ..base,
+    generation: fn(_, _) { if restarted.v { (2, false) } else { (1, true) } },
     topic_read: fn(name, params) {
       if name == "composer" {
         sfbase::Topic::{ value: Some(draft), error: Option::None, version: 1 }
@@ -164,6 +166,8 @@ test "mention_s11: a core without a draft ID gets the original take while text i
   sfbase::refs_put(key, w.field, "edit")
   sfbase::writing_text(src, w, "edit")
   if w.pending_text() != 1 || w.pending.untracked() != 1 { panic("expected only an unanswered text write") }
+  restarted.v = true
+  sfbase::writing(src, key) |> ignore
   sfbase::send_sharing(src, key, "ws1/st1", "edit", fn(_) {
     sfbase::writing_take(src, w, fn(_) { })
   })
@@ -2653,4 +2657,179 @@ test "a bare link of another workspace sent, its draft edited while asked to sha
   t.tap_text("分享并发送")
   t.frame()
   if r.held_share.length() != 0 || named(r.calls, "chat.send").length() != 0 { panic("an edited draft neither shared nor sent") }
+}
+
+/// The old topic stays visible while the new core starts its revision sequence at zero.
+fn mention_restart(scenario : String) -> Unit {
+  new_run()
+  let base = sffixture::fixture("chat")
+  let key = "ws1/st1:restart"
+  let deferred = scenario.starts_with("deferred")
+  let changed = scenario == "changed" || scenario == "deferred changed"
+  let may = scenario == "share" || scenario == "deferred share" || scenario == "attachment" || scenario == "downgrade"
+  let outside = may || scenario == "confirm" || scenario == "deferred confirm"
+  let text = if outside { "[Plan](https://app.still.fail/w/ws2/s/st9/chats/s-p1)" } else { "draft" }
+  let editing = deferred || scenario == "pending"
+  let visible = if editing { "edit " + text } else { text }
+  let caught_up = signals::ref_new(false)
+  let generation = signals::ref_new(1)
+  let fresh = signals::ref_new(true)
+  let calls : Array[Made] = []
+  let accepted = signals::ref_new(0)
+  let refused = signals::ref_new(0)
+  let src = sfbase::Source::{
+    ..base,
+    generation: fn(_, _) { (generation.v, fresh.v) },
+    topic_read: fn(name, params) {
+      if name != "composer" { return (base.topic_read)(name, params) }
+      let current = generation.v == 2 && fresh.v
+      let files = if current && scenario == "attachment" {
+        [mention_obj([("id", codec::Json::String("new-file"))])]
+      } else { [] }
+      let draft = mention_obj([
+        ("text", codec::Json::String(if caught_up.v { visible } else { text })),
+        ("files", codec::Json::Array(files)),
+        ("rev", codec::Json::Number(1.0, Option::None)),
+        ("version", codec::Json::Number(if caught_up.v { 2.0 } else { 1.0 }, Option::None)),
+        ("draftId", codec::Json::String(if current && scenario == "downgrade" { "" } else { "d" })),
+        ("contentRev", codec::Json::Number(if caught_up.v { 1.0 } else if current { 0.0 } else { 7.0 }, Option::None)),
+        ("encoding", codec::Json::Number(if scenario == "migration" { 0.0 } else { 1.0 }, Option::None)),
+      ])
+      sfbase::Topic::{ value: Some(draft), error: Option::None, version: 1 }
+    },
+    call: fn(name, params, done) {
+      calls.push(Made::{ name, params, bytes: Option::None, done })
+      match name {
+        "chat.outsideRefs" => done(Ok(mention_obj([("chats", codec::Json::Array([outside_chat("s-p1", "Plan", may)]))])))
+        "chat.outsideShare" => done(Ok(mention_obj([])))
+        "composer.take" => {
+          let stored = if changed { "other" } else { visible }
+          if settings::field(Some(params), "contentRev") is Some(codec::Json::Number(rev, _)) {
+            if rev != (if caught_up.v { 1.0 } else { 0.0 }) { panic("old core revision") }
+          } else if settings::text(Some(params), "expectedText") != stored {
+            done(Err(mention_obj([("code", codec::Json::String("draft_changed"))])))
+            return
+          }
+          done(Ok(mention_obj([("text", codec::Json::String(stored))])))
+        }
+        "composer.text" => ()
+        _ => done(Ok(mention_obj([])))
+      }
+    },
+  }
+  let w = sfbase::writing(src, key)
+  if w.text.get() != text { panic("missing old draft") }
+  if editing {
+    sfbase::refs_put(key, w.field, visible)
+    sfbase::writing_text(src, w, visible)
+    if w.pending_text() != 1 { panic("expected a pending text write") }
+  }
+  if !may || deferred {
+    generation.v = 2
+    fresh.v = deferred
+    sfbase::writing(src, key) |> ignore
+  }
+  let settled = deferred && (outside || scenario == "deferred settled")
+  if settled {
+    // The new core acknowledges the edit before its version 2 topic arrives.
+    (named(calls, "composer.text")[0].done)(Ok(mention_obj([
+      ("version", codec::Json::Number(2.0, Option::None)),
+      ("draftId", codec::Json::String("d")),
+      ("contentRev", codec::Json::Number(1.0, Option::None)),
+      ("prevDraftId", codec::Json::String("d")),
+      ("prevContentRev", codec::Json::Number(0.0, Option::None)),
+    ])))
+    sfbase::writing(src, key) |> ignore
+  }
+  sfbase::send_sharing(src, key, "ws1/st1", w.text.get(), fn(_) {
+    sfbase::writing_take(src, w, fn(result) {
+      if result.is_some() { accepted.v += 1 } else { refused.v += 1 }
+    })
+  })
+  if outside {
+    guard sfbase::outside_asking(key) is Some(ask) else { panic("missing confirmation") }
+    generation.v = 2
+    fresh.v = deferred
+    if deferred && (ask.draft_id != "" || ask.content_rev >= 0.0) { panic("unexpected revision before adoption") }
+    sfbase::outside_yes(src, ask)
+    if may {
+      if !ask.open.get() || !named(calls, "chat.outsideShare").is_empty() || !named(calls, "composer.take").is_empty() {
+        panic("confirmation must wait for a checked share")
+      }
+      fresh.v = true
+      caught_up.v = deferred
+      sfbase::writing(src, key) |> ignore
+      sfbase::outside_yes(src, ask)
+      if scenario == "attachment" {
+        if ask.open.get() || !named(calls, "chat.outsideShare").is_empty() || !named(calls, "composer.take").is_empty() {
+          panic("a new attachment must invalidate confirmation")
+        }
+        return
+      }
+    }
+  }
+  let shares = named(calls, "chat.outsideShare")
+  let takes = named(calls, "composer.take")
+  if takes.length() != 1 { panic(scenario + ": expected one take") }
+  if may {
+    if shares.length() != 1 { panic("expected one share") }
+    if scenario == "downgrade" {
+      for field in ["draftKey", "draftId", "contentRev"] {
+        if settings::field(Some(shares[0].params), field).is_some() { panic("legacy share included " + field) }
+      }
+      if accepted.v != 1 { panic("legacy share blocked") }
+      return
+    }
+    for p in [shares[0].params, takes[0].params] {
+      if settings::text(Some(p), "draftId") != "d" || settings::field(Some(p), "contentRev") != Some(codec::Json::Number(if deferred { 1.0 } else { 0.0 }, Option::None)) {
+        panic("share and take must use the new revision")
+      }
+    }
+  } else {
+    let p = Some(takes[0].params)
+    if !shares.is_empty() || settings::field(p, "draftId").is_some() || settings::field(p, "contentRev").is_some() ||
+    settings::text(p, "expectedText") != visible ||
+    settings::field(p, "expectedFiles") != Some(codec::Json::Array([])) || settings::field(p, "expectedQuotes") != Some(codec::Json::Array([])) {
+      panic(scenario + ": expected a value check only")
+    }
+  }
+  if changed {
+    if accepted.v != 0 || refused.v != 1 { panic("changed draft was taken") }
+  } else if accepted.v != 1 || refused.v != 0 {
+    panic(scenario + ": unchanged draft was refused")
+  }
+  if editing && !settled {
+    (named(calls, "composer.text")[0].done)(Ok(mention_obj([])))
+  } else if !editing && !named(calls, "composer.text").is_empty() {
+    panic("unexpected migration with the old revision")
+  }
+}
+
+test "a restarted core checks the visible draft before taking it" {
+  for scenario in ["plain", "changed", "pending", "migration"] { mention_restart(scenario) }
+}
+
+test "a restarted core takes an outside reference by value when no share is needed" {
+  mention_restart("confirm")
+}
+
+test "a restart during confirmation requires a fresh revision for sharing and taking" {
+  mention_restart("share")
+}
+
+test "a fresh topic deferred by a pending edit checks the visible draft before and after acknowledgement" {
+  for scenario in ["deferred pending", "deferred changed", "deferred settled"] { mention_restart(scenario) }
+}
+
+test "outside confirmation after acknowledgement checks content and waits for a revision to share" {
+  mention_restart("deferred confirm")
+  mention_restart("deferred share")
+}
+
+test "an attachment added across a restart invalidates the old confirmation" {
+  mention_restart("attachment")
+}
+
+test "a fresh adopted legacy snapshot permits sharing without revision fields" {
+  mention_restart("downgrade")
 }

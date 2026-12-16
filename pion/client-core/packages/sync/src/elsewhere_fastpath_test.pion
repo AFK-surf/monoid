@@ -141,7 +141,7 @@ test "elsewhere loads marked threads only for agents with messages and never for
     }
     let agents : Array[present::ElsewhereAgent] = []
     for a in shown {
-      let session = present::hw_at(a, "session")
+      let session = present::hw_at(a.as_json(), "session")
       let key = present::hw_str(session, "key").unwrap_or("")
       let detail = store::session_detail(core.db, EMS_ST, key).unwrap_or(base_codec::Json::Null)
       let said = core.slack_said_range_of(EMS_ST, key, own, None, None)

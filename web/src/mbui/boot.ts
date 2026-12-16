@@ -24,6 +24,8 @@ let progressShowTimer = 0;
 let showProgressEnabled = true;
 let waitStartedAt = 0;
 let terminalFailed = false;
+let guideShown = false;
+let guidePending = false;
 let fadeRemoveTimer: ReturnType<typeof setTimeout> | null = null;
 let progressChannel: BroadcastChannel | null = null;
 const channels: Partial<Record<BootChannel, ChannelProgress>> = {};
@@ -252,6 +254,8 @@ export function bootWaits(opts?: { showProgress?: boolean }): void {
   waiting = 0;
   clearProgressShowTimer();
   terminalFailed = false;
+  guideShown = false;
+  guidePending = false;
   showProgressEnabled = opts?.showProgress !== false;
   closeProgressChannel();
   delete channels.app;
@@ -367,10 +371,12 @@ export function bootChannelDone(channel: BootChannel): void {
 (globalThis as { __mbBootProgress?: typeof bootProgress }).__mbBootProgress = bootProgress;
 (globalThis as { __mbBootChannelDone?: typeof bootChannelDone }).__mbBootChannelDone = bootChannelDone;
 
-/** What the app needs did not come (a script that did not load, one that threw as it ran, or a fatal graphics loss). */
-export function bootFailed(): void {
-  clearWait();
-  terminalFailed = true;
+/** Whether the boot overlay has already transitioned to a terminal failure or dedicated recovery guide. */
+export function bootIsTerminal(): boolean {
+  return terminalFailed || guideShown || guidePending;
+}
+
+function ensureBootElement(): HTMLElement | null {
   let b = boot();
   if (!b && typeof document !== "undefined" && document.body && typeof document.createElement === "function") {
     b = document.createElement("div");
@@ -382,6 +388,35 @@ export function bootFailed(): void {
     b.hidden = false;
     b.classList?.remove?.("gone");
   }
+  return b;
+}
+
+/** Mark that a dedicated recovery guide is being loaded: blocks trailing bootFailed() and groundOff(),
+ *  while preserving (or restoring, if #boot was already removed) #boot and its 15s stall recovery timer. */
+export function bootGuidePending(): void {
+  const hadBoot = boot() !== null;
+  ensureBootElement();
+  if (!hadBoot || waiting === 0) {
+    bootWaits({ showProgress: false });
+  }
+  guidePending = true;
+}
+
+/** Mark that a dedicated recovery guide (e.g. GPU hardware-acceleration guide) replaced #boot so subsequent
+ *  bootFailed() calls from trailing rejections cannot overwrite it. */
+export function bootGuideShown(): void {
+  guidePending = false;
+  guideShown = true;
+  clearWait();
+}
+
+/** What the app needs did not come (a script that did not load, one that threw as it ran, or a fatal graphics loss). */
+export function bootFailed(opts?: { force?: boolean }): void {
+  if ((guideShown || guidePending) && !opts?.force) return;
+  guidePending = false;
+  clearWait();
+  terminalFailed = true;
+  ensureBootElement();
   offerReload(true);
 }
 
@@ -408,13 +443,21 @@ export function bootGone(): void {
 /** The bare ground left (bootMarkOut) faded off what the app's first frame drew, so the app comes in from the ground
  *  rather than at a cut (the app's first screen has no way in of its own); at once where motion is reduced or the page
  *  is not shown. Then out of the page, whether or not the fade was seen. */
-function groundOff(): void {
-  if (terminalFailed) return;
+function groundOff(readyGate?: ReadyGate, onRemoved?: () => void): void {
+  if (bootIsTerminal()) return;
+  if (readyGate && !readyGate.isReady()) {
+    if (waiting === 0 && boot() !== null) bootWaits({ showProgress: false });
+    return;
+  }
   clearWait();
   const b = boot();
-  if (!b) return;
+  if (!b) {
+    onRemoved?.();
+    return;
+  }
   if (document.documentElement.hasAttribute("data-reduced-motion") || document.visibilityState !== "visible") {
     b.remove();
+    onRemoved?.();
     return;
   }
   b.classList.add("gone");
@@ -422,8 +465,16 @@ function groundOff(): void {
   // (timer: remove the ground after the #boot.gone fade)
   fadeRemoveTimer = setTimeout(() => {
     fadeRemoveTimer = null;
-    if (terminalFailed) return;
+    if (bootIsTerminal()) {
+      return;
+    }
+    if (readyGate && !readyGate.isReady()) {
+      b.classList.remove("gone");
+      bootWaits({ showProgress: false });
+      return;
+    }
     b.remove();
+    onRemoved?.();
   }, 160);
 }
 
@@ -480,20 +531,26 @@ export function preloadApp(doc = document): void {
   }
 }
 
-/** Read an optional app asset. Use the app's fallback if the fetch or the body read fails. */
-export async function fetchOptionalAsset(url: string): Promise<Uint8Array | null> {
+/** Read an optional app asset. Use the app's fallback if the fetch times out or the body read fails. */
+export async function fetchOptionalAsset(url: string, timeoutMs = 0): Promise<Uint8Array | null> {
+  const ac = timeoutMs > 0 && typeof AbortController === "function" ? new AbortController() : null;
+  // (timer: bound deferred optional asset fetches so a stalled connection releases deferredInFlight for retry)
+  const timer = ac ? setTimeout(() => ac.abort(), timeoutMs) : null;
   try {
-    const response = await fetch(url);
+    const response = await fetch(url, ac ? { signal: ac.signal } : undefined);
     return response.ok ? new Uint8Array(await response.arrayBuffer()) : null;
   } catch {
     return null;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
   }
 }
 
-/** The mark faded out on the bare ground before the app runs, so it is never drawn over what the app draws: the app's
- *  first screen then comes in by its own fade from that same ground. At once where it was not seen yet (a load from
- *  the cache, still in its first 240 ms), where motion is reduced or where the page is not shown. */
+/** The mark faded out on the bare ground once the core is ready, so it is never drawn over what the app draws: the
+ *  app's first screen then comes in by its own fade from that same ground. At once where it was not seen yet (a load
+ *  from the cache, still in its first 240 ms), where motion is reduced or where the page is not shown. */
 export function bootMarkOut(): Promise<void> {
+  if (bootIsTerminal()) return Promise.resolve();
   clearWait(true);
   const b = boot();
   const mark = typeof b?.querySelector === "function" ? b.querySelector<HTMLElement>(".mark") : null;
@@ -544,15 +601,39 @@ interface Presents {
   setOnFirstPresented?(callback: () => void): void;
 }
 
-/** The host can defer a frame while shaders compile. Wait for it to draw, then lift the ground on the next frame.
- *  Older hosts draw synchronously, so their first successful call to present still marks the first frame. */
-export function bootGoesWithFirstFrame(host: Presents | undefined, onPresented?: () => void): void {
+export interface ReadyGate {
+  isReady(): boolean;
+  onReady(callback: () => void): () => void;
+}
+
+/** The host can defer a frame while shaders compile. Wait for it to draw (and an optional live readiness gate such as
+ *  the core worker), then lift the ground on the next frame. Older hosts draw synchronously, so their first
+ *  successful call to present still marks the first frame. */
+export function bootGoesWithFirstFrame(host: Presents | undefined, onPresented?: () => void, readyGate?: ReadyGate): void {
   let drawn = false;
+  let unsub: (() => void) | null = null;
+  let rafScheduled = false;
+  const finish = () => {
+    unsub?.();
+    unsub = null;
+  };
+  const tryLift = () => {
+    if (!drawn || rafScheduled || bootIsTerminal()) return;
+    if (readyGate && !readyGate.isReady()) return;
+    rafScheduled = true;
+    requestAnimationFrame(() => {
+      rafScheduled = false;
+      groundOff(readyGate, finish);
+    });
+  };
+  if (readyGate) {
+    unsub = readyGate.onReady(tryLift);
+  }
   const firstFrame = () => {
     if (drawn) return;
     drawn = true;
     onPresented?.();
-    requestAnimationFrame(groundOff);
+    tryLift();
   };
   if (typeof host?.addOnFirstPresented === "function") {
     host.addOnFirstPresented(firstFrame);

@@ -343,6 +343,9 @@ pub fn open_drive_fixture(mode : String) -> Unit {
 /// first row's chat (opened at a message from a notification for chat-flash…), its cards' states; the drive's pages;
 /// a history, a chat's sheets; a new chat, the bar's panel, a place; a page of the settings.
 pub fn open_fixture_mode(mode : String) -> Unit {
+  settings::register_fixture_reset()
+  sfdesk::register_settings_fixture()
+  sfpages::register_screen_fixture()
   let rich : sfbase::ChatRef = sfbase::ChatRef::{
     station: "ws1/st1",
     session: "s-c1",
@@ -506,6 +509,9 @@ pub fn open_fixture_over(mode : String, src : sfbase::Source) -> Unit {
 /// pointer, the last in the dialog's foot corners); the card to share of the agents at work (share-card); a new
 /// workspace, empty and with an invite code found wrong (new-workspace, new-workspace-code).
 pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
+  settings::register_fixture_reset()
+  sfdesk::register_settings_fixture()
+  sfpages::register_screen_fixture()
   // (a desktop's 窗口 open over a terminal of 远程's kept going: screen-windows-kept)
   if mode.starts_with("screen-windows-kept") {
     sfbase::remote_space_open("ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })) |> ignore

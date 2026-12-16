@@ -726,6 +726,7 @@ void sf_log(const char *level, const char *msg) {
     char stamp[32];
     strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S", &utc);
     fprintf(stderr, "%s.%03ldZ %5s stillfail-station: %s\n", stamp, t.tv_nsec / 1000000, level, msg);
+    fflush(stderr);
 }
 int sf_install(const char *script, const char *dir, char **env) {
     pid_t pid = fork();

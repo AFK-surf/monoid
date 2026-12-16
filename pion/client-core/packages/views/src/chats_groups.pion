@@ -716,7 +716,8 @@ fn sort_strings(xs : Array[String]) -> Unit {
 
 /// Whether group `key` is collapsed.
 pub fn GroupPaging::collapsed(self : GroupPaging, key : String) -> Bool {
-  self.collapsed_all != self.except.contains(key)
+  // The unclassified section always spends its share, including with older saved preferences.
+  key != "unclassified" && self.collapsed_all != self.except.contains(key)
 }
 
 /// The collapsed state the list was made with, as `group_paging_of` reads it (a list's `basis` once made).
@@ -727,7 +728,7 @@ pub fn GroupPaging::collapsed_text(self : GroupPaging) -> String {
 /// Whether group `key` was just opened: collapsed under the basis the window was last counted under, open now.
 pub fn GroupPaging::opened(self : GroupPaging, key : String) -> Bool {
   match self.basis {
-    Some((all, except)) => (all != except.contains(key)) && !self.collapsed(key)
+    Some((all, except)) => key != "unclassified" && (all != except.contains(key)) && !self.collapsed(key)
     None => false
   }
 }
@@ -788,7 +789,7 @@ fn group_first_of(pg : GroupPaging, totals : Map[String, GroupCounts], window_li
     let (count, active) = match totals.get(k) { Some(c) => (c.chat_count, c.active_count); None => (0, 0) }
     let cap = group_cap(pg, k, count, active)
     if !pg.collapsed(k) { open_cap += cap }
-    let was_collapsed = match pg.basis { Some((all, except)) => all != except.contains(k); None => false }
+    let was_collapsed = match pg.basis { Some((all, except)) => k != "unclassified" && (all != except.contains(k)); None => false }
     if pg.opened(k) {
       if !stopped { bonus += cap }
     } else if !was_collapsed && !stopped && cap > 0 {

@@ -26,6 +26,7 @@ function makeBundleSandbox(t: { after: (fn: () => void) => void }) {
     "bin/stillfail.ps1",
     ".node-version",
     "natives/stillfail-station",
+    "natives/stillfail-station.exe",
     "natives/stillfail-station-w.exe",
     "natives/mesh.node",
     "natives/stillfail-runner",
@@ -59,7 +60,7 @@ case "$1" in
   */native.ts)
     [ "$2" != check-win ] || exit 0
     case "$3" in
-      launcher) name=stillfail-station ;;
+      launcher) name=stillfail-station; case "$4" in win32-*) name=stillfail-station.exe ;; esac ;;
       mesh) name=mesh.node ;;
       runner) name=stillfail-runner ;;
       rescue) name=stillfail-rescue; case "$4" in win32-*) name=stillfail-rescue.exe ;; esac ;;
@@ -137,6 +138,9 @@ test("station-bundle.sh bundles stillfail-station-pion for every platform includ
     const bundled = join(out, "stillfail/station", isWin ? "stillfail-station-pion.exe" : "stillfail-station-pion");
     assert.ok(existsSync(bundled), `${platform}: expected ${bundled}`);
     assert.equal(readFileSync(bundled, "utf8"), isWin ? "orig-station-pion-win32" : "orig-station-pion-unix", `${platform}: bytes`);
+    const release = join(out, "stillfail/mesh/target/release");
+    assert.ok(existsSync(join(release, isWin ? "stillfail-station.exe" : "stillfail-station")), platform);
+    assert.equal(existsSync(join(release, "stillfail-station-w.exe")), isWin, platform);
     const bundledRescue = join(out, "stillfail/rescue", isWin ? "stillfail-rescue.exe" : "stillfail-rescue");
     assert.ok(existsSync(bundledRescue), `${platform}: expected ${bundledRescue}`);
     const bundledMar = join(out, "stillfail/station/mar");
@@ -180,6 +184,7 @@ done
   const expectedTarget = `${join(outOk, "stillfail/station/stillfail-station-pion")}|fail.still.station-pion`;
   assert.ok(pairs.includes(expectedTarget), `expected ${expectedTarget} in sign-station.sh args:\n${pairs.join("\n")}`);
   assert.ok(pairs.includes(`${join(outOk, "stillfail/station/stillfail-runner")}|fail.still.runner`));
+  assert.ok(pairs.includes(`${join(outOk, "stillfail/mesh/target/release/stillfail-station")}|fail.still.station`));
   const expectedRescue = `${join(outOk, "stillfail/rescue/stillfail-rescue")}|fail.still.rescue`;
   assert.ok(pairs.includes(expectedRescue), `expected ${expectedRescue} in sign-station.sh args:\n${pairs.join("\n")}`);
   const expectedMar = `${join(outOk, "stillfail/station/mar")}|fail.still.mar`;
@@ -247,6 +252,7 @@ const keyBy = (script: string, part: string, target: string) => execFileSync(pro
 const STATION = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"];
 const KEYED: [string, string][] = [
   ["runner", "win32-arm64"],
+  ["launcher", "win32-arm64"],
   ...["launcher", "mesh", "runner", "rescue", "pion-reader"].flatMap((p) => STATION.map((t): [string, string] => [p, t])),
   ["screen", "win32-x64"], ["agent-desktop", "win32-x64"], ["agent-desktop", "darwin-arm64"],
   ["shell-station", "linux-x64"], ["shell-station", "linux-arm64"], ["shell-station", "win32-x64"],
@@ -296,8 +302,23 @@ test("existing targets' cache keys remain byte-for-byte identical to those at th
       env: "STILLFAIL_RUNNER", rust: false, inputs: ${JSON.stringify(inputs)}, recipe: () => ({ pion: "native release" }),
     }),`));
   }
+  // Only the Rust-to-Pion cutover changes the launcher recipe. Keep all other keys.
+  let launcherScript = baseScript;
+  const rustLauncher = /launcher: withHidden\(stationCrate\("station\/native\/launcher".*$/m;
+  if (rustLauncher.test(show.stdout)) {
+    const inputs = [
+      "pion/launcher/launcher", "pion/launcher/pion.toml", "pion/launcher/pion.lock", "pion/launcher/scripts/build.sh",
+      "pion/station/TOOLCHAIN", "pion/station/scripts/ensure-pionc.sh",
+      "pion/cli/scripts/pe-imports.py",
+      ...["*_test.pion", "*_test.c", "AGENTS.md", "CLAUDE.md", "README.md"].map((f) => `:(exclude,glob)pion/launcher/launcher/**/${f}`),
+    ];
+    launcherScript = keying(tmp, "native-base-launcher.ts", show.stdout.replace(rustLauncher, `launcher: {
+      files: (t) => WIN(t) ? ["stillfail-station.exe", "stillfail-station-w.exe"] : ["stillfail-station"], targets: STATION_BINS, publish: STATION_BINS,
+      env: "STILLFAIL_LAUNCHER", rust: false, inputs: ${JSON.stringify(inputs)}, recipe: () => ({ pion: "native release" }),
+    },`));
+  }
   for (const [part, target] of KEYED) {
-    const script = part === "pion-reader" ? readerScript : part === "runner" ? runnerScript : baseScript;
+    const script = part === "pion-reader" ? readerScript : part === "launcher" ? launcherScript : part === "runner" ? runnerScript : baseScript;
     assert.equal(key(part, target as never), keyBy(script, part, target), `${part}:${target} cache key changed from the merge base ${base.slice(0, 10)}`);
   }
 });

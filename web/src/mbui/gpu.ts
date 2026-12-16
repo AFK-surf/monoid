@@ -20,6 +20,17 @@ interface Probed {
   getContext(kind: "webgl2"): { getExtension(name: string): { loseContext(): void } | null } | null;
 }
 
+/** Lightweight synchronous check that avoids creating and destroying a throwaway WebGL 2 context on the main thread
+ *  during boot gating; if graphics acceleration is disabled at runtime, host.js emits `invar:fatal` with
+ *  `backend: "none"` and core.ts shows the same GPU guide. */
+export function hasWebgl2Api(scope: { WebGL2RenderingContext?: unknown } | null = typeof globalThis === "object" ? (globalThis as { WebGL2RenderingContext?: unknown }) : null): boolean {
+  try {
+    return typeof scope?.WebGL2RenderingContext === "function";
+  } catch {
+    return false;
+  }
+}
+
 /** Whether a WebGL 2 context can be had, asked of a canvas `make` gives (a new one, never the app's): its context let go
  *  at once, so the probe holds none of the few a browser allows while the app runs. */
 export function hasWebgl2(make: () => Probed): boolean {

@@ -60,7 +60,7 @@ pub fn bar_key_node(parent : view::View, icon : () -> String, label : () -> Stri
     .ground(.By(fn() { if lit() { ui::tree_theme().color(mark_key_on) } else { no_ground } }), loc="src/controls/page_bar_node.pion@ui")
     |> ignore
     hover_ground_node(v, on=fn() { enabled() && !lit() && !ripples }, lit=Some(fn() {
-      b.hovered() || b.pressed() || b.focus_shown()
+      b.open() || b.hovered() || b.pressed() || b.focus_shown()
     }))
     v.box(fn(i) {
       i

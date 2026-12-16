@@ -63,7 +63,8 @@ pub fn list_row_node(row : view::View, at : ListAt, head : (view::View) -> Unit,
         let reach = fn() {
           if end_slot > 0.0 {
             let inset = if at == ListAt::Whole { phone_row_in.px() } else { band_pad_in(at) }
-            inset + end_slot / 2.0 - list_end_column(at)
+            let column = if compact { list_end_column_compact(row, at) } else { list_end_column(at) }
+            inset + end_slot / 2.0 - column
           } else {
             0.0
           }

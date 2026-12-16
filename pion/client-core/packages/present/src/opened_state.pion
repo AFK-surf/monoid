@@ -7,6 +7,7 @@
 
 import "base_codec"
 import "i18n"
+import "session_state"
 import "views"
 
 /// How many characters of an opened chat's last message its row is given, past them cut short with `…`
@@ -196,16 +197,17 @@ fn op_present_row(row : base_codec::Json, lang : String) -> base_codec::Json {
 // ── `present.ts` ──
 
 /// `agentStated`: an agent with its state in words and what leads them, as a list's row's line reads it.
-pub fn agent_stated(s : base_codec::Json, lang : String) -> base_codec::Json {
+pub fn agent_stated(raw : session_state::RawSession, lang : String) -> session_state::RawSession {
+  let s = raw.as_json()
   if !op_obj(s) {
-    return s
+    return raw
   }
-  let (text, lead, rest) = views::agent_status(s, lang)
+  let (text, lead, rest) = views::agent_status(raw, lang)
   let out = op_with(s, "statusText", base_codec::json_str(text))
-  match lead {
+  session_state::raw_session(match lead {
     Some(l) => op_with(op_with(out, "statusLead", base_codec::json_str(l)), "statusRest", base_codec::json_str(rest))
     None => out
-  }
+  })
 }
 
 /// `listedAgent`: an agent as a chat list's row holds it (`RowAgent`, with the `key` and `model` the core reads).
@@ -249,26 +251,28 @@ fn op_lead_of(a : base_codec::Json) -> Option[OpLead] {
 }
 
 /// `ended(row) && unread !== true`: each of its agents ended all_done, no card waits, and it is read.
-fn op_settled(row : base_codec::Json, agents : Array[base_codec::Json], opened : Bool) -> Bool {
+fn op_settled(row : base_codec::Json, agents : Array[session_state::RawSession], opened : Bool) -> Bool {
   if agents.length() == 0 || op_pending(row).is_some() || (!opened && hw_is(row, "unread", true)) {
     return false
   }
   for i in 0..<agents.length() {
-    if views::shown_status(agents[i]) != "final" {
+    if session_state::shown_status(agents[i]) != "final" {
       return false
     }
   }
   true
 }
 
-/// `rowStateLine(row)`: where a chat stands in words and what leads them (the message it is about not read here).
+/// `rowStateLine(row)`: where a chat stands in words and what leads them (the message it is about not read here), of
+/// its record and its agents (`row.agents`, made `RawSession`s once by the caller).
 fn op_row_state_line(
   row : base_codec::Json,
+  agents : Array[session_state::RawSession],
   lang : String,
   keep_card : Bool = true,
   opened : Bool = false,
   ctx : Option[OpenedItemCtx] = None,
-  hide_failure : (base_codec::Json) -> Bool = fn(_) { false },
+  hide_failure : (session_state::RawSession) -> Bool = fn(_) { false },
 ) -> Option[(String, Option[OpLead])] {
   let p = if keep_card { op_pending(row) } else { None }
   let card : Option[(String, Option[OpLead])] = match p {
@@ -287,10 +291,10 @@ fn op_row_state_line(
     }
     None => None
   }
-  let agents = hw_arr(row, "agents")
-  let said = fn(a : base_codec::Json) -> Option[(String, Option[OpLead])] {
+  let said = fn(raw : session_state::RawSession) -> Option[(String, Option[OpLead])] {
+    let a = raw.as_json()
     if opened && op_obj(a) {
-      let (text, lead, rest) = views::agent_status(a, lang)
+      let (text, lead, rest) = views::agent_status(raw, lang)
       return Some((text, match lead {
         Some(k) => Some(OpLead::{ kind: k, text: None, rest })
         None => op_lead_of(a)
@@ -303,8 +307,7 @@ fn op_row_state_line(
   }
   let mut at_work = false
   for i in 0..<agents.length() {
-    let st = views::shown_status(agents[i])
-    if st == "queued" || (st == "running" && !views::session_waiting(agents[i])) {
+    if agents[i].at_work() {
       at_work = true
       break
     }
@@ -313,8 +316,8 @@ fn op_row_state_line(
     // (what it asks let go by the viewer: its agent asking says nothing on their row)
     if !op_let_go(row) {
       for i in 0..<agents.length() {
-        if views::shown_status(agents[i]) == "block" {
-          let need = op_turn_said(agents[i], "need").is_some()
+        if session_state::shown_status(agents[i]) == "block" {
+          let need = op_turn_said(agents[i].as_json(), "need").is_some()
           if card.is_some() && !need {
             return card
           }
@@ -323,7 +326,7 @@ fn op_row_state_line(
       }
     }
     for i in 0..<agents.length() {
-      let st = views::shown_status(agents[i])
+      let st = session_state::shown_status(agents[i])
       if (st == "failed" || st == "unexpected" || st == "aborted") && !hide_failure(agents[i]) {
         return said(agents[i])
       }
@@ -336,16 +339,16 @@ fn op_row_state_line(
     return None
   }
   for i in 0..<agents.length() {
-    if views::session_waiting(agents[i]) {
+    if session_state::is_session_waiting(agents[i]) {
       return said(agents[i])
     }
   }
   if !op_settled(row, agents, opened) {
     return None
   }
-  let mut done : Option[base_codec::Json] = None
+  let mut done : Option[session_state::RawSession] = None
   for i in 0..<agents.length() {
-    if op_turn_said(agents[i], "need").is_some() {
+    if op_turn_said(agents[i].as_json(), "need").is_some() {
       done = Some(agents[i])
       break
     }
@@ -377,15 +380,15 @@ pub fn chat_end_state(view : base_codec::Json, row : base_codec::Json, lang : St
     }
   }
 
-  let agents : Array[base_codec::Json] = []
-  let shown_agents = hw_arr(view, "agents")
+  let agents : Array[session_state::RawSession] = []
+  let shown_agents = views::shown_chat_agents_of_view(view)
+  let raw_agents = session_state::raw_sessions_of_row(row)
   let mut any_working = false
-  for row_agent in hw_arr(row, "agents") {
-    let key = hw_s(row_agent, "key")
+  for row_agent in raw_agents {
+    let key = row_agent.key()
     for a in shown_agents {
-      let session = hw_at(a, "session")
-      if hw_s(session, "key") != key { continue }
-      if views::shown_agent_at_work(a) { any_working = true }
+      if a.key() != key { continue }
+      if a.at_work() { any_working = true }
       break
     }
     agents.push(agent_stated(row_agent, lang))
@@ -393,7 +396,7 @@ pub fn chat_end_state(view : base_codec::Json, row : base_codec::Json, lang : St
   if sent_at > 0L {
     let mut heard = false
     for a in agents {
-      let turn = hw_at(a, "lastTurn")
+      let turn = hw_at(a.as_json(), "lastTurn")
       if op_u64(turn, "startedAt").unwrap_or(0L) >= sent_at || op_u64(turn, "endedAt").unwrap_or(0L) >= sent_at {
         heard = true
         break
@@ -405,17 +408,17 @@ pub fn chat_end_state(view : base_codec::Json, row : base_codec::Json, lang : St
   if op_let_go(row) {
     for a in agents {
       if any_working {
-        let key = hw_s(a, "key")
+        let key = a.key()
         let mut working = false
         for sa in shown_agents {
-          if hw_s(hw_at(sa, "session"), "key") != key { continue }
-          working = views::shown_agent_at_work(sa)
+          if sa.key() != key { continue }
+          working = sa.at_work()
           break
         }
         if working { continue }
       }
-      if views::shown_status(a) == "block" {
-        match op_turn_said(a, "need") {
+      if session_state::shown_status(a) == "block" {
+        match op_turn_said(a.as_json(), "need") {
           Some(text) => return op_with(
             op_with(op_with(view, "stateText", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.dismissedNeed", [("text", text)]))),
               "stateLead", base_codec::json_str("dismissed")),
@@ -427,11 +430,12 @@ pub fn chat_end_state(view : base_codec::Json, row : base_codec::Json, lang : St
     }
   }
   if any_working { return view }
-  let seen = op_with(op_with(row, "agents", base_codec::json_arr(agents)), "unread", base_codec::json_bool(false))
+  // (its agents stated as a row's line reads them, handed beside it: `row.agents` is not read again)
+  let seen = op_with(row, "unread", base_codec::json_bool(false))
   let thread = hw_at(hw_at(view, "thread"), "id")
-  let line = op_row_state_line(seen, lang, keep_card=false, hide_failure=fn(a) {
-    if views::shown_status(a) == "aborted" { return true }
-    let about = hw_at(hw_at(a, "lastTurn"), "about")
+  let line = op_row_state_line(seen, agents, lang, keep_card=false, hide_failure=fn(a) {
+    if session_state::shown_status(a) == "aborted" { return true }
+    let about = hw_at(hw_at(a.as_json(), "lastTurn"), "about")
     let seq = op_u64(about, "seq").unwrap_or(0L)
     if seq == 0L || !base_codec::json_eq(hw_at(about, "thread"), thread) { return false }
     for m in messages {
@@ -467,14 +471,15 @@ pub fn opened_state(row : base_codec::Json, lang : String) -> OpenedState {
 
 fn op_state(row : base_codec::Json, lang : String, shaped : Bool, ctx : Option[OpenedItemCtx] = None) -> OpenedState {
   let agents = hw_arr(row, "agents")
-  let state = views::row_state(agents)
+  let raw_agents = session_state::raw_sessions(agents)
+  let state = session_state::row_state(raw_agents)
   let carded = base_codec::json_get(row, "card").is_some() || base_codec::json_get(row, "decision").is_some()
   let (line, tone) = if carded {
     let read = op_with(row, "unread", base_codec::json_bool(false))
     let shown = op_present_row(op_with(read, "state", match state { Some(s) => base_codec::json_str(s); None => base_codec::Json::Null }), lang)
-    (op_row_state_line(shown, lang, opened=true, ctx=ctx), hw_str(shown, "tone"))
+    (op_row_state_line(shown, raw_agents, lang, opened=true, ctx=ctx), hw_str(shown, "tone"))
   } else {
-    (op_row_state_line(row, lang, opened=true, ctx=ctx), op_row_tone(row, state, false))
+    (op_row_state_line(row, raw_agents, lang, opened=true, ctx=ctx), op_row_tone(row, state, false))
   }
   let last = match base_codec::json_get(row, "last") {
     Some(raw) if op_obj(raw) => {

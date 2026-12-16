@@ -8,7 +8,7 @@ import { probeAuth } from "./auth-probe.ts";
 import { bootFailed, bootGone, bootHide, bootShow, bootWaits, preloadApp } from "./boot.ts";
 import { retryBoot } from "./boot-fetch.ts";
 import { type BootAction, type BootPorts, decideBootAction, forgetDesktop, stayedRoute, stayInWeb, webStep, type Where } from "./boot-gate.ts";
-import { hasSupportedGraphics, hasWasmJspi, hasWebgl2, hasWebgpu } from "./gpu.ts";
+import { hasSupportedGraphics, hasWasmJspi, hasWebgl2, hasWebgl2Api, hasWebgpu } from "./gpu.ts";
 import { handoffTarget, LINK_OPENS_APP, LINK_OPENS_KEY } from "./link-handoff.ts";
 
 const stored = (get: () => Storage): Storage | null => {
@@ -19,7 +19,8 @@ const stored = (get: () => Storage): Storage | null => {
   }
 };
 
-const webgl2 = () => hasWebgl2(() => document.createElement("canvas"));
+const webgl2 = () => hasWebgl2Api();
+const webgl2Strict = () => hasWebgl2(() => document.createElement("canvas"));
 const webgpu = () => hasWebgpu();
 const jspi = () => hasWasmJspi();
 
@@ -41,6 +42,7 @@ function ports(): BootPorts {
     probeAuth: () => probeAuth(),
     hasWasmJspi: jspi,
     hasWebgl2: webgl2,
+    hasWebgl2Strict: webgl2Strict,
     hasWebgpu: webgpu,
   };
 }

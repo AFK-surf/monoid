@@ -533,6 +533,9 @@ test "wrapped personal messages find the visible row's paragraph at its measured
         let specs = chat_person_prewarm_specs(src, m, width, 1.0, Some(0.0))
         if specs.length() != 1 || specs[0].origin_known == mine { panic("personal paragraph origin") }
         let p = ui::RichPrewarmer::new_inline()
+        let cold = ui::RichPrewarmer::new_inline()
+        if cold.submit([drawn]) != 1 || cold.stats().already_kept != 0 { panic("visible paragraph already cached before prewarming") }
+        cold.close()
         p.submit(specs) |> ignore
         for _ in 0..<16 { if p.pending() == 0 { break }; p.drain() |> ignore }
         // Shrink-to-fit bubbles can draw narrower than their wrapping limit. Check the
@@ -570,4 +573,15 @@ test "cold opening submits one batch at the placed row origin on its first frame
   })
   if run.opened.0 != n.v || run.p.stats().dropped != 0 { panic("duplicate submission at rest after placement") }
   run.t.dispose()
+}
+
+///|
+test "prewarm layout key follows the Comma appearance" {
+  let saved = sf::comma_look()
+  sf::set_comma_look(false)
+  let plain = chat_prewarm_layout(351.0, 1.0)
+  sf::set_comma_look(true)
+  let comma = chat_prewarm_layout(351.0, 1.0)
+  sf::set_comma_look(saved)
+  if plain == comma { panic("same prewarm key for both appearances") }
 }

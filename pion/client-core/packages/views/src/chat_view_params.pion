@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "i18n"
+import "session_state"
 import "sql"
 import "store"
 
@@ -245,14 +246,14 @@ fn chat_agent_raw_from_card(row_opt : Option[store::SessionAgentCard], key : Str
 }
 
 /// `chat_agent_raw_from_card` of each of `keys` in order (a key named twice twice), with up to 200 missing rows per statement.
-fn chat_agents_raw_many(db : sql::Sql, station : String, keys : Array[String], row : base_codec::Json) -> (Array[base_codec::Json], Array[Option[Array[base_codec::Json]]]) {
+fn chat_agents_raw_many(db : sql::Sql, station : String, keys : Array[String], row : base_codec::Json) -> (Array[session_state::RawSession], Array[Option[Array[base_codec::Json]]]) {
   let rows = store::session_agent_cards_many(db, station, keys)
-  let raw : Array[base_codec::Json] = Array::with_capacity(keys.length())
+  let raw : Array[session_state::RawSession] = Array::with_capacity(keys.length())
   let jobs : Array[Option[Array[base_codec::Json]]] = Array::with_capacity(keys.length())
   for key in keys {
     match chat_agent_raw_from_card(rows.get(key), key, row) {
       Some((ra, js)) => {
-        raw.push(ra)
+        raw.push(session_state::raw_session(ra))
         jobs.push(js)
       }
       None => ()
@@ -579,8 +580,8 @@ pub fn project_chat_by_params(
         }
         _ => ()
       }
-      let chat_agents_raw : Array[base_codec::Json] = []
-      let chat_agents_out : Array[base_codec::Json] = []
+      let chat_agents_raw : Array[session_state::RawSession] = []
+      let chat_agents_out : Array[ShownChatAgent] = []
       let row_connect = j_opt_str_any(chat_doc, "connect")
       let cards = store::session_agent_cards_many(db, eff_station, agent_keys)
       for ki in 0..<agent_keys.length() {
@@ -600,12 +601,13 @@ pub fn project_chat_by_params(
         }
         match raw_opt {
           Some(ra) => {
-            chat_agents_raw.push(ra)
+            let raw = session_state::raw_session(ra)
+            chat_agents_raw.push(raw)
             let connect_hint = match j_opt_str_any(ra, "connect") {
               Some(c) => Some(c)
               None => row_connect
             }
-            chat_agents_out.push(chat_agent_shown(ra, connect_hint, reads, lang=lang, jobs=match card { Some(c) => c.session_jobs; None => None }, now=now_ms.to_double()))
+            chat_agents_out.push(chat_agent_shown(raw, connect_hint, reads, lang=lang, jobs=match card { Some(c) => c.session_jobs; None => None }, now=now_ms.to_double()))
             match base_codec::json_get(ra, "archivedAt") {
               Some(base_codec::Json::Num(_, _)) | Some(base_codec::Json::Str(_)) => eff_archived = true
               _ => ()
@@ -616,8 +618,9 @@ pub fn project_chat_by_params(
       }
       if chat_agents_out.length() == 0 && row_agents_raw.length() > 0 {
         for ai in 0..<row_agents_raw.length() {
-          chat_agents_raw.push(row_agents_raw[ai])
-          chat_agents_out.push(chat_agent_shown(row_agents_raw[ai], row_connect, reads, lang=lang, now=now_ms.to_double()))
+          let raw = session_state::raw_session(row_agents_raw[ai])
+          chat_agents_raw.push(raw)
+          chat_agents_out.push(chat_agent_shown(raw, row_connect, reads, lang=lang, now=now_ms.to_double()))
         }
       }
       eff_archived = eff_archived || j_bool(chat_doc, "archived")
@@ -660,7 +663,7 @@ pub fn project_chat_by_params(
         ("title", base_codec::json_str(title)),
         ("cc", base_codec::json_arr([])),
         ("people", base_codec::json_arr(j_arr(chat_doc, "people"))),
-        ("agents", base_codec::json_arr(chat_agents_out)),
+        ("agents", base_codec::json_arr(shown_chat_agents_json(chat_agents_out))),
         ("messages", base_codec::json_arr([])),
         ("elsewhere", base_codec::json_arr(elsewhere_timed((reads.elsewhere)(chat_agents_out, chat_agents_raw, None, [], false, false), now_ms, utc_offset_min, lang))),
         ("outbox", base_codec::json_arr([])),

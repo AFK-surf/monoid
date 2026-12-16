@@ -1,12 +1,13 @@
 // The agent's request for help at the end of its chat (views.ts's state line and asks).
 import "base_codec"
 import "i18n"
+import "session_state"
 
 fn push_chat_need(
   fields : Array[(String, base_codec::Json)],
   row : base_codec::Json,
-  agents : Array[base_codec::Json],
-  shown_agents : Array[base_codec::Json],
+  agents : Array[session_state::RawSession],
+  shown_agents : Array[ShownChatAgent],
   messages : Array[base_codec::Json],
   outbox : Array[base_codec::Json],
   dismissed : Array[Int],
@@ -29,17 +30,17 @@ fn push_chat_need(
   let mut busy = false
   let mut latest_turn = 0L
   for agent in agents {
-    let turn = base_codec::json_get(agent, "lastTurn").unwrap_or(base_codec::Json::Null)
+    let turn = base_codec::json_get(agent.as_json(), "lastTurn").unwrap_or(base_codec::Json::Null)
     let start = j_opt_int64(turn, "startedAt").unwrap_or(0L)
     let end = j_opt_int64(turn, "endedAt").unwrap_or(0L)
     if start > latest_turn { latest_turn = start }
     if end > latest_turn { latest_turn = end }
-    if shown_status(agent) == "block" && waiting_words.length() == 0 {
+    if session_state::shown_status(agent) == "block" && waiting_words.length() == 0 {
       waiting_words = j_str(turn, "need").trim()
     }
   }
   for agent in shown_agents {
-    if shown_agent_at_work(agent) {
+    if agent.at_work() {
       busy = true
     }
   }

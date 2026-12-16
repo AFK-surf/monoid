@@ -361,6 +361,9 @@ pub fn settings_tester(page : String, mode? : String, shows? : String, platform?
   let h = match h { Some(v) => v, None => 844.0 }
 
   sfapp::new_run()
+  settings::register_fixture_reset()
+  sfdesk::register_settings_fixture()
+  sfpages::register_screen_fixture()
   if shows != "" {
     settings::fixture_page(shows) |> ignore
   }

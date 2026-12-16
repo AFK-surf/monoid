@@ -6541,8 +6541,6 @@ let init_pages : Unit = {
   sfbase::on_workspace_owner_change(fn(ws, _, _) { pb_reports.remove(ws) })
   ui::on_reset(fn() { pb_reports.clear() })
   sfbase::share_card_of.v = share_card_open
-  sfbase::screen_made_stream.v = screen_fixture_stream
-  sfbase::screen_made_input.v = screen_fixture_input
   sf::picture_out_now_by.v = fn(png, said) { picture_out_now(png, copy_said=said) }
   sfbase::on_account_revoked(screen_revoke_account)
   // (side chats' memory, an account's alone: gone as it signs out or is switched from, as their tabs are)
@@ -8564,7 +8562,7 @@ let screen_time_words : ui::TextStyle = ui::text_style(size=.Caption, leading=.L
 
 // origin: screen_styles.mbt:540:1:32:32
 fn net_chip_box() -> ui::Style {
-  css_kept("row h=S8 pl=S1 pr=S2_5 gap=S2 align=ACenter radius=Full hovered{bg=Hover}")
+  css_kept("row h=S8 px=S2 gap=S1_5 align=ACenter radius=Full hovered{bg=Hover}")
 }
 
 // origin: screen_styles.mbt:545:1:33:33
@@ -19211,15 +19209,6 @@ let rflip : collections::OrderedMap[String, (Double, Double)] = collections::ord
 // monoid-process-global: 远程's sidebar's rows that glide as 一键整理 moves them, by the window each is in and key, each its own node's while it lives (remote_folders_node.pion rflip_node)
 let rrows : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
 
-// origin: folder_flip.pion
-pub let flip_wave_ms : Double = 120.0
-
-// origin: folder_flip.pion
-let flip_spring_ratio : Double = 1.0
-
-// origin: folder_flip.pion
-let flip_spring_stiffness : Double = 380.0
-
 // origin: folder_drag.pion
 let fdrag_slop : Double = 4.0
 
@@ -19239,7 +19228,7 @@ let fdrag_lit_in : Double = 4.0
 let fdrag_card_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false, w=.Cut)
 
 // origin: folder_drag.pion
-let fdrag_hint_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.OnAccent, wrap=false)
+let fdrag_hint_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.AccentText, wrap=false)
 
 // origin: folder_organize_node.pion
 let org_new_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Accent)
@@ -19260,7 +19249,7 @@ let folder_count_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Mu
 let folder_count_bad : ui::TextStyle = ui::text_style(size=.Caption, color=.Danger, tabular=true)
 
 // origin: folder_flip.pion
-let flip_settle_ms : Double = 700.0
+let flip_settle_ms : Double = 300.0
 
 // origin: folder_heading_node.pion
 let folder_acts_h : Double = 16.0
@@ -19288,15 +19277,6 @@ let folder_rule_whole : ui::Style = ui::css("w=Full pt=S2 pb=S1")
 
 // origin: folder_heading_node.pion
 let folder_count_w : Double = 20.0
-
-// origin: folder_drag.pion
-let fdrag_card_w : Double = 220.0
-
-// origin: folder_flip.pion
-let flip_fade_ms : Double = 180.0
-
-// origin: folder_flip.pion
-let flip_fade_wait_ms : Double = 450.0
 
 // origin: folder_flip.pion
 // (what each window's shell holds of an act on its folders: folder_flip.pion's FlipState, kept apart by shell)
@@ -19390,7 +19370,7 @@ let folder_row_in : Double = 20.0
 let folder_row_mark : ui::Style = ui::style(w=.Fixed(14.0), ml=sf::room_of(-20.0), align=.ACenter)
 
 // origin: chat_row_node.pion
-let folder_row_mark_finger : ui::Style = ui::style(w=.Fixed(14.0), ml=sf::room_of(-20.0), mr=sf::room_of(-2.0), align=.ACenter)
+let folder_row_mark_finger : ui::Style = ui::style(w=.Fixed(18.0), ml=sf::room_of(-22.0), mr=sf::room_of(-4.0), align=.ACenter)
 
 // origin: folder_heading_node.pion
 let folder_none_side : ui::Style = ui::style(pt=.S0, pb=.S1)

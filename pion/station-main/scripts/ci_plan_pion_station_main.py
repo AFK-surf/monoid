@@ -444,6 +444,7 @@ def _is_host_portable_pr_direct(path: str) -> bool:
         or path == "pion/station-host/scripts/build.sh"
         or path.startswith((
             "station/native/launcher/",
+            "pion/launcher/",
             "client/shell/",
             "libs/mesh-transport/",
         ))
@@ -463,12 +464,13 @@ def _is_host_token_pr_direct(path: str) -> bool:
         path in HOST_TOKEN_TESTS_EXACT
         or path in CORE_E2E_EXACT
         or path in SIDE_CORE_EXACT
-        or path.startswith("station/native/launcher/")
+        or path.startswith(("station/native/launcher/", "pion/launcher/"))
         or path in ("cloud/test/dev.ts", "cloud/test/harness.ts", "cloud/test/bundles.ts")
     )
 
 
 HOST_ENGINES_DIRECT_PREFIXES = (
+    "pion/launcher/",
     "station/native/launcher/",
     "pion/station-host/host_sessions/src/move",
     "pion/station-host/host_sessions/src/handover",
@@ -714,7 +716,7 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
                     out[k] = True
             continue
 
-        if p.startswith("station/native/launcher/"):
+        if p.startswith(("station/native/launcher/", "pion/launcher/")):
             out["host_portable_x64"] = True
             out["host_token"] = True
             out["host_engines"] = True
