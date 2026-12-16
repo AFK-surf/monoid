@@ -1143,15 +1143,13 @@ test "folders: a line each shows who is in each chat at its end, but 归档 wher
       }
       let t = ui::Tester::new(fn(cx) { view(cx, made()) }, tree=fn(root) { app_tree(made())(root) }, w=c.0, h=c.1, platform=c.2, env=[("MBUI_LOOK", if comma { "comma" } else { "default" })], loc="src/sfapp/folders_wbtest_test.pion:1300@stillfail")
       t.run_for(first_page_ms + ui::move_most_ms)
-      // (all but what the owner chose: a row a line high (and its 归档) under the room a pointer or finger is to have (28
-      // and 36, Linear's density), what an empty folder says under the words' contrast (35%, a placeholder's); and on a desk its split
-      // handle, sticky_groups' sticky_desk_audit)
+      // Only pointer rows use the dense desktop target. Check touch targets in both looks.
       let audit = fn() {
         collections::arr_filter(t.audit(), fn(f) {
-          !(f.starts_with("room: ") && f.contains("stillfail/src/sfpages/chat_row_node.pion")) &&
+          !(c.2 == 0 && f.starts_with("room: ") && f.contains("stillfail/src/sfpages/chat_row_node.pion")) &&
           !(f.contains("in what was asked for at stillfail/src/sfpages/folder_heading_node.pion") && f.starts_with("words \"") && (f.contains("拖入对话") || f.contains("长按对话"))) &&
           !(c.2 == 0 && f.contains("edge_node.mbt")) &&
-          !folder_line_room(f)
+          !(c.2 == 0 && folder_line_room(f))
         })
       }
       let title = "首页的列表改成按天分组"
@@ -1163,7 +1161,11 @@ test "folders: a line each shows who is in each chat at its end, but 归档 wher
       if !t.corner_faults().is_empty() { panic(t.corner_faults().join(", ")) }
       if (c.2 == 0 || !comma) && !(audit() == []) { panic("\{c.0}: \{audit().join("; ")}") }
       if c.2 == 2 {
-        if (h - 32.0).abs() > 0.1 { panic("phone row height \{h}") }
+        let heading = collections::opt_unwrap(collections::arr_iter(t.semantics()).find_first(fn(s) { !s.hidden && s.role is view::Role::Button && s.label.starts_with("board ") }))
+        if (h - 44.0).abs() > 0.1 || (heading.rect.3 - 44.0).abs() > 0.1 { panic("phone row \{h}, heading \{heading.rect.3}") }
+        for fault in t.audit() {
+          if fault.starts_with("room: ") { panic(fault) }
+        }
         let words = t.words()
         let board = collections::opt_unwrap(collections::arr_iter(words).find_first(fn(v) { v.0 == "board" }))
         let kid = collections::opt_unwrap(collections::arr_iter(words).find_first(fn(v) { v.0.starts_with("首页的列表") }))
@@ -1196,6 +1198,17 @@ test "folders: a line each shows who is in each chat at its end, but 归档 wher
     }
   }
   sf::set_comma_look(false)
+}
+
+///|
+test "folders: narrow desktop compact rows and folder headings stay 28pt tall" {
+  new_run()
+  let src = fixture_app("projects-arc-compact")
+  let t = ui::Tester::new(fn(cx) { view(cx, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=0, loc="src/sfapp/folders_wbtest_test.pion:1205@stillfail")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let h = t.get(.Link, label="首页的列表改成按天分组").rect.3
+  let heading = collections::opt_unwrap(collections::arr_iter(t.semantics()).find_first(fn(s) { !s.hidden && s.role is view::Role::Button && s.label.starts_with("board ") }))
+  if (h - 28.0).abs() > 0.1 || (heading.rect.3 - 28.0).abs() > 0.1 { panic("desktop row \{h}, heading \{heading.rect.3}") }
 }
 
 ///|

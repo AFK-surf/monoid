@@ -722,8 +722,9 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
   }
   // Both est_by and the scrollbar follow changes to the font scale and theme.
   let step = fn() {
-    if frame.at != .Whole && sf::pointer_rests() && sfbase::list_compact(src) {
-      sf::list_row_compact_h(v) + compact_row_gap
+    if sfbase::list_compact(src) {
+      let gap = if frame.at != .Whole && sf::pointer_rests() { compact_row_gap } else { match sf::list_more(frame.at).base.pb { Some(pb) => pb.px(), None => 0.0 } }
+      sf::list_row_compact_h(v) + gap
     } else {
       sf::list_row_step(v, frame.at)
     }
@@ -1981,10 +1982,12 @@ fn sidebar_est_of(est : SidebarEst, key : String, sub_of : (String) -> Double) -
 /// out (sidebar_node_wbtest's est test holds them to it, where the list stands across a phone and in a side column).
 fn sidebar_est(grouped : Bool, scale : Double, at : sf::ListAt) -> SidebarEst {
   let l = sf::theme().chat_list
-  let pad = sidebar_pad_y(if at == .Whole { folder_head_whole } else { folder_head_side })
   let head = if grouped {
+    let finger = ui::pointing() is .Finger
+    let pad = sidebar_pad_y(if at == .Whole && finger { folder_head_whole } else { folder_head_side })
     let natural = pad + sf::dmax(sf::dmax(folder_mark, folder_acts_h), sidebar_words_line(folder_heading_words, scale))
-    if at == .Whole { natural } else { sf::dmax(folder_head_least, natural) }
+    let floor = if finger { folder_head_touch_least } else { folder_head_least }
+    sf::dmax(floor, natural)
   } else {
     sidebar_pad_y(l.heading) + sidebar_words_line(l.heading_words, scale)
   }

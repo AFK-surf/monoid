@@ -73,7 +73,7 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
         // (a line of its own as Linear's sidebar has it: its folder's mark at its start, open or closed as it is, then its
         // name; its end quiet but for what a pointer is offered, or a closed folder's count)
         sf::style_node(row, fn() {
-          (if at == .Whole { folder_head_whole } else { folder_head_side })
+          (if at == .Whole && (finger() || (loose() && !loose_offers())) { folder_head_whole } else { folder_head_side })
           .then(sf::list_row_in(at))
           // (its keys' column where its end holds them (a mouse's, where folders may be changed): their marks' middle in
           // the rows' end column, as the folders' section's + is)
@@ -86,7 +86,7 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_heading_node.pion@stillfail")
         .gap(.Is(folder_head_gap), loc="src/sfpages/folder_heading_node.pion@stillfail")
         // (the unclassified's quieter words make a shorter line: as tall as a folder's where its 一键整理 is)
-        .min_height(.By(fn() { if at != .Whole && (!loose() || loose_offers()) { Some(folder_head_least) } else { None } }), loc="src/sfpages/folder_heading_node.pion@stillfail")
+        .min_height(.By(fn() { if !loose() { Some(if finger() { folder_head_touch_least } else { folder_head_least }) } else if loose_offers() { Some(folder_head_least) } else { None } }), loc="src/sfpages/folder_heading_node.pion@stillfail")
         // (a folder's line pointed at on a desktop lit as a chat's is, its corners the list's rows' (Arc's); none while a
         // chat is held over it, which draws its own)
         .ground(.By(fn() { if at != .Whole && folder() != "" && !fdrag_holding() && !finger() && sf::lit_in_node(row) { sf::theme().p.hover } else { 0L } }), loc="src/sfpages/folder_heading_node.pion@stillfail")
