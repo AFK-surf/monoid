@@ -13,7 +13,7 @@ import "sql_db"
 import "station_store"
 
 fn cbp_tmp_path(name : String) -> String {
-  "/tmp/pion_card_bp_" + name + "_" + host_shim::wall_ms().to_string() + ".db"
+  station_sys::tmpdir() + "/pion_card_bp_" + name + "_" + host_shim::wall_ms().to_string() + ".db"
 }
 
 fn cbp_open(path : String) -> sql_db::Db {

@@ -17,7 +17,7 @@ fn conv_db() -> sql_db::Db {
 }
 
 fn conv_read(db : sql_db::Db, op : String, args : Array[(String, base_codec::Json)], now : Int64 = 10000L) -> base_codec::Json {
-  let dir = "/tmp/sf-conv-read-" + station_sys::random_hex(4).unwrap_or("1")
+  let dir = station_sys::tmpdir() + "/sf-conv-read-" + station_sys::random_hex(4).unwrap_or("1")
   let _ = station_sys::mkdir_p(dir)
   let _ = station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[]}".to_bytes())
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")

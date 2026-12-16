@@ -23,7 +23,7 @@ fn lrm_open_mem() -> sql_db::Db {
 }
 
 fn lrm_tmp_dir(tag : String) -> String {
-  let dir = "/tmp/sf-" + tag + "-" + station_sys::random_hex(6).unwrap_or("1")
+  let dir = station_sys::tmpdir() + "/sf-" + tag + "-" + station_sys::random_hex(6).unwrap_or("1")
   debug_assert(station_sys::mkdir_p(dir), "mkdir_p " + dir)
   dir
 }

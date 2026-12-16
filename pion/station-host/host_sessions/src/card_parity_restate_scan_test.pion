@@ -11,7 +11,7 @@ import "sql_db"
 import "station_store"
 
 fn crs_tmp_path(name : String) -> String {
-  "/tmp/pion_card_rs_" + name + "_" + host_shim::wall_ms().to_string() + ".db"
+  station_sys::tmpdir() + "/pion_card_rs_" + name + "_" + host_shim::wall_ms().to_string() + ".db"
 }
 
 fn crs_open(path : String) -> sql_db::Db {

@@ -2532,6 +2532,7 @@ jobs:
             client/iroh-wasm
             client/i18n
             pion/client-core/packages/core_abi/native
+            pion/client-core/test
             pion/station-host
             pion/station
             pion/station-main
@@ -2586,7 +2587,13 @@ jobs:
           if [ "$GITHUB_REF" = refs/heads/main ] && [ "${PION_CAS_GIT_HIT:-}" != true ]; then
             pionc fetch --locked pion/station-host >/dev/null || echo "pion-cas: fetch failed, git save will be skipped"
           fi
-          pionc test --json --package host_sessions pion/station-host
+          # Keep SQLite test files on a private tmpfs when it has space and permits execution.
+          unit_tmp=""
+          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp"' EXIT
+          unit_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
+          unit_env=()
+          [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
+          env ${unit_env[@]+"${unit_env[@]}"} pionc test --json --package host_sessions pion/station-host
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1

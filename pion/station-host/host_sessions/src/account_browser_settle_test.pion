@@ -20,7 +20,7 @@ fn account_settle_login(root : String, id : String, home : String, page : host_c
 }
 
 test "account browser: a new profile is made only once its sign-in's own Chrome ended; one not ended keeps the home" {
-  let root = "/tmp/stillfail-acct-settle-" + station_sys::random_hex(4).unwrap_or("x")
+  let root = station_sys::tmpdir() + "/stillfail-acct-settle-" + station_sys::random_hex(4).unwrap_or("x")
   let home = root + "/homes/new-login"
   debug_assert(station_sys::mkdir_p(home), "mkdir")
   let logins = open_profile_logins(root)
@@ -62,7 +62,7 @@ test "account browser: a new profile is made only once its sign-in's own Chrome 
 }
 
 test "account browser: a new sign-in's home that made no profile is removed only once its own Chrome ended" {
-  let root = "/tmp/stillfail-acct-drop-" + station_sys::random_hex(4).unwrap_or("x")
+  let root = station_sys::tmpdir() + "/stillfail-acct-drop-" + station_sys::random_hex(4).unwrap_or("x")
   let home = root + "/homes/new-dropped"
   debug_assert(station_sys::mkdir_p(home + "/.stillfail-browser-profile"), "mkdir")
   let logins = open_profile_logins(root)

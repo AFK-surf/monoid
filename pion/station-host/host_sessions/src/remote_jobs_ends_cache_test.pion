@@ -49,7 +49,7 @@ struct RjcRig {
 }
 
 fn rjc_rig(name : String, full : Bool = true) -> RjcRig {
-  let dir = "/tmp/sf-rjc-" + name + "-" + station_sys::random_hex(6).unwrap_or("test")
+  let dir = station_sys::tmpdir() + "/sf-rjc-" + name + "-" + station_sys::random_hex(6).unwrap_or("test")
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") {
     Ok(d) => d

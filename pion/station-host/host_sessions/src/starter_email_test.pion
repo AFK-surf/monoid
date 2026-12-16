@@ -32,7 +32,7 @@ fn se_take_job(pool : WaitPool) -> Option[StarterEmailJob] {
 }
 
 test "a platform starter's email is asked once off the actor, held for, and kept where whose a session is is read" {
-  let dir = "/tmp/sf-starter-email-" + host_shim::wall_ms().to_string() + "-" + station_sys::random_hex(4).unwrap_or("x")
+  let dir = station_sys::tmpdir() + "/sf-starter-email-" + host_shim::wall_ms().to_string() + "-" + station_sys::random_hex(4).unwrap_or("x")
   let db = se_db(dir)
   let owner = wt_test_owner(dir)
   let pool = WaitPool::new(1, 16)
@@ -70,7 +70,7 @@ test "a platform starter's email is asked once off the actor, held for, and kept
 }
 
 test "a turn held for its starter's email goes on once STARTER_EMAIL_MS ran out, held once" {
-  let dir = "/tmp/sf-starter-wait-" + host_shim::wall_ms().to_string() + "-" + station_sys::random_hex(4).unwrap_or("x")
+  let dir = station_sys::tmpdir() + "/sf-starter-wait-" + host_shim::wall_ms().to_string() + "-" + station_sys::random_hex(4).unwrap_or("x")
   let db = se_db(dir)
   let owner = wt_test_owner(dir)
   let pool = WaitPool::new(1, 16)
@@ -103,7 +103,7 @@ test "a turn held for its starter's email goes on once STARTER_EMAIL_MS ran out,
 }
 
 test "a group's or WeChat's starter is asked nothing and holds no turn" {
-  let dir = "/tmp/sf-starter-group-" + host_shim::wall_ms().to_string() + "-" + station_sys::random_hex(4).unwrap_or("x")
+  let dir = station_sys::tmpdir() + "/sf-starter-group-" + host_shim::wall_ms().to_string() + "-" + station_sys::random_hex(4).unwrap_or("x")
   let db = se_db(dir)
   let _ = db.exec("UPDATE threads SET surface='group:G1' WHERE id=1; UPDATE sessions SET created_by='slack:grp:M1' WHERE key='ds:C1:1';")
   let owner = wt_test_owner(dir)
@@ -117,7 +117,7 @@ test "a group's or WeChat's starter is asked nothing and holds no turn" {
 }
 
 test "a Comma Task's starter is whoever its messages say: a person by their email, an agent no one, never asked" {
-  let dir = "/tmp/sf-starter-comma-" + host_shim::wall_ms().to_string() + "-" + station_sys::random_hex(4).unwrap_or("x")
+  let dir = station_sys::tmpdir() + "/sf-starter-comma-" + host_shim::wall_ms().to_string() + "-" + station_sys::random_hex(4).unwrap_or("x")
   let db = se_db(dir)
   // (sessions.created_by as Node writes a Task's: `slack:<connect>:<user>`, its user a person's Comma id or `agent:<id>`)
   let _ = db.exec(

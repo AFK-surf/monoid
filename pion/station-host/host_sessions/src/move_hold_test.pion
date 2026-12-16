@@ -6,7 +6,8 @@ import "station_store"
 import "station_sys"
 
 test "P1-1: restore_arrived_holds holds all stopped chats before Serving and releasing ready chat leaves still-waiting chat held" {
-  let dir = "/tmp/host-sessions-arrived-holds-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
+  let tmp = station_sys::tmpdir()
+  let dir = tmp + "/host-sessions-arrived-holds-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
   let db = wt_setup_db(dir)
   let room_a = dir + "/sessions/chat/a/workspace"
   let room_b = dir + "/sessions/chat/b/workspace"
@@ -59,11 +60,12 @@ test "P1-1: restore_arrived_holds holds all stopped chats before Serving and rel
   debug_assert(!owner.rooms.held("chat:b"), "chat:b finally free after ReleaseStopped")
 
   db.close()
-  let _ = host_upkeep::remove_tree_under_root("/tmp", dir)
+  let _ = host_upkeep::remove_tree_under_root(tmp, dir)
 }
 
 test "R6: startup move.arrived for idle chat B leaves B unlocked for subsequent messages without stale re-hold" {
-  let dir = "/tmp/host-sessions-arrived-r6-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
+  let tmp = station_sys::tmpdir()
+  let dir = tmp + "/host-sessions-arrived-r6-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
   let db = wt_setup_db(dir)
   let room_a = dir + "/sessions/chat/a/workspace"
   let room_b = dir + "/sessions/chat/b/workspace"
@@ -101,7 +103,7 @@ test "R6: startup move.arrived for idle chat B leaves B unlocked for subsequent 
   owner.rooms.end("chat:b")
 
   db.close()
-  let _ = host_upkeep::remove_tree_under_root("/tmp", dir)
+  let _ = host_upkeep::remove_tree_under_root(tmp, dir)
 }
 
 test "archive_chat_at succeeds during background restore hold and still rejects maintenance/move holds" {

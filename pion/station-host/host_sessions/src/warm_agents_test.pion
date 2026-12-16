@@ -367,7 +367,7 @@ test "snapshot tools 优先于 env STILLFAIL_PEER_HTTP: a turn's tools are lost 
 }
 
 test "evict_idle_runner cancels idle warm runner without dropping pending notices" {
-  let dir = "/tmp/sf-evict-idle-runner-" + host_shim::wall_ms().to_string()
+  let dir = station_sys::tmpdir() + "/sf-evict-idle-runner-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let skey = "chat:agy-toggle-notice"

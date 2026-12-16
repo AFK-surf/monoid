@@ -94,7 +94,7 @@ test "decision model priority ordering and policy validation" {
 }
 
 test "WorkloadSampler records host beats and flushes real host_15m rows" {
-  let path = "/tmp/stillfail-wl-test-" + station_sys::random_hex(4).unwrap_or("0000") + ".db"
+  let path = station_sys::tmpdir() + "/stillfail-wl-test-" + station_sys::random_hex(4).unwrap_or("0000") + ".db"
   match sql_db::Db::create(path) {
     Ok(db) => {
       let _ = station_store::init_schema(db)
@@ -126,7 +126,7 @@ test "WorkloadSampler records host beats and flushes real host_15m rows" {
 }
 
 test "dec_apply_review_outcome_with_policy rejects stale thread, policy, and model writebacks" {
-  let path = "/tmp/stillfail-dec-stale-" + station_sys::random_hex(4).unwrap_or("0000") + ".db"
+  let path = station_sys::tmpdir() + "/stillfail-dec-stale-" + station_sys::random_hex(4).unwrap_or("0000") + ".db"
   match sql_db::Db::create(path) {
     Ok(db) => {
       let _ = station_store::init_schema(db)
@@ -172,7 +172,7 @@ test "dec_apply_review_outcome_with_policy rejects stale thread, policy, and mod
 }
 
 test "dec_build_thread_evidence includes open pendingCard, attachments, and byte-budget truncation" {
-  let path = "/tmp/stillfail-dec-ev-" + station_sys::random_hex(4).unwrap_or("0000") + ".db"
+  let path = station_sys::tmpdir() + "/stillfail-dec-ev-" + station_sys::random_hex(4).unwrap_or("0000") + ".db"
   match sql_db::Db::create(path) {
     Ok(db) => {
       let _ = station_store::init_schema(db)
@@ -261,7 +261,7 @@ test "dec_build_thread_evidence includes open pendingCard, attachments, and byte
 }
 
 test "dec_query_recent_and_summary filters workspace inside SQL before LIMIT 30" {
-  let path = "/tmp/stillfail-dec-ws-" + station_sys::random_hex(4).unwrap_or("0000") + ".db"
+  let path = station_sys::tmpdir() + "/stillfail-dec-ws-" + station_sys::random_hex(4).unwrap_or("0000") + ".db"
   match sql_db::Db::create(path) {
     Ok(db) => {
       let _ = station_store::init_schema(db)
@@ -319,7 +319,7 @@ test "WaitPool::submit returns false when pool is full or stopped" {
 }
 
 test "dec_build_thread_evidence reads merged view so edited text and attachments replace draft" {
-  let path = "/tmp/stillfail-dec-merged-" + station_sys::random_hex(4).unwrap_or("0000") + ".db"
+  let path = station_sys::tmpdir() + "/stillfail-dec-merged-" + station_sys::random_hex(4).unwrap_or("0000") + ".db"
   match sql_db::Db::create(path) {
     Ok(db) => {
       let _ = station_store::init_schema(db)
@@ -366,7 +366,7 @@ test "ReviewSweep coalesces overlapping triggers into single-flight + one follow
 }
 
 test "dec_gather_undecided_page paginates past 200 sessions and propagates SQL errors" {
-  let path = "/tmp/stillfail-dec-page-" + station_sys::random_hex(4).unwrap_or("0000") + ".db"
+  let path = station_sys::tmpdir() + "/stillfail-dec-page-" + station_sys::random_hex(4).unwrap_or("0000") + ".db"
   match sql_db::Db::create(path) {
     Ok(db) => {
       // Uninitialized DB (no sessions/entries/merged tables) must return Err, never silent Ok.
@@ -399,7 +399,7 @@ test "dec_gather_undecided_page paginates past 200 sessions and propagates SQL e
 }
 
 test "manual review task queued then disabled or switched skips old provider" {
-  let dir = "/tmp/stillfail-dec-cfg-" + station_sys::random_hex(4).unwrap_or("0000")
+  let dir = station_sys::tmpdir() + "/stillfail-dec-cfg-" + station_sys::random_hex(4).unwrap_or("0000")
   let _ = station_sys::mkdir_p(dir)
   // Enabled with model-a -> active.
   let _ = station_sys::write_file_atomic(dir + "/config.json", "{\"automaticDecisions\":{\"completion\":{\"enabled\":true,\"model\":\"model-a\"}}}".to_bytes())
@@ -416,7 +416,7 @@ test "manual review task queued then disabled or switched skips old provider" {
 }
 
 test "model A outcome landing after switch to model B never blocks model B re-review" {
-  let dir = "/tmp/stillfail-dec-ab-" + station_sys::random_hex(4).unwrap_or("0000")
+  let dir = station_sys::tmpdir() + "/stillfail-dec-ab-" + station_sys::random_hex(4).unwrap_or("0000")
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
   match sql_db::Db::create(db_path) {
@@ -445,7 +445,7 @@ test "model A outcome landing after switch to model B never blocks model B re-re
 }
 
 test "dec_run_candidates stops before candidate 2 when config disabled or switched during candidate 1 failure" {
-  let dir = "/tmp/stillfail-dec-cands-" + station_sys::random_hex(4).unwrap_or("0000")
+  let dir = station_sys::tmpdir() + "/stillfail-dec-cands-" + station_sys::random_hex(4).unwrap_or("0000")
   let _ = station_sys::mkdir_p(dir)
   let _ = station_sys::write_file_atomic(dir + "/config.json", "{\"automaticDecisions\":{\"completion\":{\"enabled\":true,\"model\":\"model-a\"}}}".to_bytes())
   let cfg1 = DecisionConfig::{ provider: "openai", endpoint: "http://127.0.0.1:1", model: "model-a", api_key: "k1", session_header: false, threshold: 0.7 }
@@ -483,7 +483,7 @@ test "dec_run_candidates stops before candidate 2 when config disabled or switch
 }
 
 test "dec_apply_review_outcome_with_policy rolls back decision_checks and archive_verdicts when archive_suggestions fails" {
-  let path = "/tmp/stillfail-dec-tx-" + station_sys::random_hex(4).unwrap_or("0000") + ".db"
+  let path = station_sys::tmpdir() + "/stillfail-dec-tx-" + station_sys::random_hex(4).unwrap_or("0000") + ".db"
   match sql_db::Db::create(path) {
     Ok(db) => {
       let _ = station_store::init_schema(db)

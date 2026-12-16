@@ -8,7 +8,7 @@ import "station_sys"
 // `chat_shares` (station_store `chat_shares.pion`) on the real schema (station/test/xshare*.test.ts' assertions).
 
 fn xs_test_db(name : String) -> sql_db::Db {
-  let dir = "/tmp/sf-xshare-" + name + "-" + host_shim::wall_ms().to_string()
+  let dir = station_sys::tmpdir() + "/sf-xshare-" + name + "-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
@@ -134,7 +134,7 @@ test "xshare: a chat's link and how its host describes it are checked to be of t
 }
 
 fn xs_harness(name : String) -> (String, XShares, host_mesh::PlaneInbox, host_runtime::Mailbox[Request]) {
-  let dir = "/tmp/sf-xshare-h-" + name + "-" + host_shim::wall_ms().to_string()
+  let dir = station_sys::tmpdir() + "/sf-xshare-h-" + name + "-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")

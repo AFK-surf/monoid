@@ -204,7 +204,7 @@ test "parity(pending-card-header): replacement rules, malformed JSON fallback, c
   db.close()
 
   // Bounded pending_card_header_if_ready on file-backed WAL DB sees consistent snapshot.
-  let root = "/tmp/pch-wal-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
+  let root = station_sys::tmpdir() + "/pch-wal-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
   let _ = station_sys::mkdir_p(root)
   let path = root + "/stillfail.db"
   let s1 = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -302,7 +302,7 @@ test "parity(pending-delivery-reader): pending_deliveries order/edits/letters, e
   ldb.close()
 
   // Cross-connection single-snapshot isolation for pending_batches_read.
-  let root = "/tmp/pdr-snap-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
+  let root = station_sys::tmpdir() + "/pdr-snap-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
   let _ = station_sys::mkdir_p(root)
   let path = root + "/stillfail.db"
   let s1 = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -383,7 +383,7 @@ test "parity(platform-edit-legacy-bounded): missing/short/recent fast path, atta
   debug_assert(match edit_inbound_if_ready_in_db(db, 102L, pe_event("old-post", "updated"), "ws1", "ws1") { Ok(EditInboundResult::Done(false)) => true; _ => false }, "duplicate edit is no-op")
 
   // 4) Unprepared >150-edit tail: `edit_inbound_in_db` queues on active LegacyEditsCoordinator and replays to DB once prepared (never dropped!).
-  let root = "/tmp/pe-legacy-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
+  let root = station_sys::tmpdir() + "/pe-legacy-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
   let _ = station_sys::mkdir_p(root)
   let db_path = root + "/stillfail.db"
   let fdb = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }

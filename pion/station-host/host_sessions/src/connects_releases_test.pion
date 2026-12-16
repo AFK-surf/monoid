@@ -242,7 +242,7 @@ test "encode_uri_component encodes quotes and PlaneSaidLatch coalesces non-block
 }
 
 test "P1-4: prepare_session_chat_scope uses canonical cc_index (21-thread legacy DB: thread 1 stays copy-dest #1, deleting 21 switches indexedSessionChat to 20)" {
-  let data_dir = "/tmp/sf-sess-chat-" + host_shim::wall_ms().to_string()
+  let data_dir = station_sys::tmpdir() + "/sf-sess-chat-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(data_dir)
   let db = match sql_db::Db::create(data_dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(
@@ -314,7 +314,7 @@ extern "C" fn chmod(path : Ptr, mode : Int) -> Int
 
 test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, reaps live jobs, rejects unreadable grants, preserves concurrent revocations via CloudStore, and retries after WriteFailed" {
   let person = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-  let d1 = "/tmp/sf-rig-mixed-" + host_shim::wall_ms().to_string()
+  let d1 = station_sys::tmpdir() + "/sf-rig-mixed-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(d1 + "/mesh")
   let _ = station_sys::mkdir_p(d1 + "/rig")
   let runners_dir = station_drivers::runners_dir(d1, "/")
@@ -703,7 +703,7 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
 }
 
 test "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted plain & preserves owner, keeps v2 on post-commit retry, and rejects corrupt JSON untouched" {
-  let dir = "/tmp/sf-move-vault-" + host_shim::wall_ms().to_string()
+  let dir = station_sys::tmpdir() + "/sf-move-vault-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.exec("CREATE TABLE vault_plain (ws TEXT NOT NULL, id TEXT NOT NULL, owner TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(ws, id))")

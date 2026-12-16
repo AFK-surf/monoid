@@ -146,7 +146,7 @@ test "parity(accounts-login): ProfileLogins submit_code validation, workspace is
 }
 
 test "parity(accounts-login): Kiro .before-sign-in backup, restore on cancel/fail, drop on done, active guard, and fail-closed non-ENOENT" {
-  let root = "/tmp/sf-kiro-backup-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  let root = station_sys::tmpdir() + "/sf-kiro-backup-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   let home = root + "/homes/k1"
   let kdata = kiro_data_dir(home)
   debug_assert(station_sys::mkdir_p(kdata), "mkdir kiro data dir")
@@ -199,7 +199,7 @@ test "parity(accounts-login): Kiro .before-sign-in backup, restore on cancel/fai
 }
 
 test "parity(accounts-login): only agy sign-ins select the Google OAuth menu in agy 1.5.30" {
-  let root = "/tmp/sf-login-agy-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  let root = station_sys::tmpdir() + "/sf-login-agy-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   for scenario in [("agy", false), ("agy", true), ("codex", false)] {
     let (runtime, enterprise) = scenario
@@ -222,7 +222,7 @@ test "parity(accounts-login): only agy sign-ins select the Google OAuth menu in 
 }
 
 test "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows, OSC ANSI stripping, and Claude --claudeai --email" {
-  let root = "/tmp/sf-login-pty-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  let root = station_sys::tmpdir() + "/sf-login-pty-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(root + "/homes"), "mkdir root")
   let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   let now = 1800000000000L
@@ -381,7 +381,7 @@ test "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows, OSC ANSI str
 }
 
 test "parity(accounts-login): Pi's Google AI Ultra sign-in in a terminal, its page, a Pi too old, its check and quota" {
-  let root = "/tmp/sf-login-pi-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  let root = station_sys::tmpdir() + "/sf-login-pi-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(root + "/homes"), "mkdir root")
   let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   let now = 1800000000000L
@@ -527,7 +527,7 @@ fn fake_ultra_harness() -> station_drivers::UltraHarness {
 }
 
 test "parity(accounts-login): the Google AI Ultra plan's sign-in and check follow the harness's entry" {
-  let root = "/tmp/sf-login-ultra-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  let root = station_sys::tmpdir() + "/sf-login-ultra-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   let h = fake_ultra_harness()
   let env : Array[String] = []

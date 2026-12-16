@@ -79,7 +79,7 @@ test "parity(turns-about-null): internal chat_post and chat_state all_done or wa
 }
 
 test "parity(turns-about-null): connect chat_post all_done or waiting without about leave about NULL" {
-  let dir = "/tmp/turns-about-null-" + clock_monotonic_us().to_string()
+  let dir = station_sys::tmpdir() + "/turns-about-null-" + clock_monotonic_us().to_string()
   let _ = (station_jobs::sys_fs().mkdir_p)(dir)
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db

@@ -134,7 +134,7 @@ test "parity(overview-count-maintained): new station reads maintained session co
   debug_assert(scoped_session_counts(db, Some(OverviewScope::{ ws: "mine", home: false }), ["a"]).is_err(), "missing groups table must error")
 
   // Old DB background worker path + non-blocking write-lock contention (P1-1):
-  let dir = "/tmp/sf-wave4-o-sc-" + host_shim::wall_ms().to_string()
+  let dir = station_sys::tmpdir() + "/sf-wave4-o-sc-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/old.db"
   let old = match sql_db::Db::create(db_path, wait_ms=50) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -434,7 +434,7 @@ test "parity(overview-count-scope): counts only sessions visible in viewer's wor
   debug_assert(oo_counts(db, Some(OverviewScope::{ ws: "absent", home: false }), names).0 == 0, "absent ws 0")
 
   // P2-2: real connects overview config reader preserves empty-string connect id.
-  let cfg_dir = "/tmp/sf-wave4-o-cfg-" + host_shim::wall_ms().to_string()
+  let cfg_dir = station_sys::tmpdir() + "/sf-wave4-o-cfg-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(cfg_dir)
   let cfg_path = cfg_dir + "/config.json"
   let _ = station_sys::write_file_atomic(

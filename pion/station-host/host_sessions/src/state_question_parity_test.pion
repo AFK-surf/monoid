@@ -664,7 +664,7 @@ test "parity(state-question-reader): deferred opening-fold claim survives invali
 }
 
 test "parity(state-question-reader): expired waiting timer does not clobber committed all_done and late waiting callback does not re-arm" {
-  let dir = "/tmp/sq-timer-race-" + clock_monotonic_us().to_string()
+  let dir = station_sys::tmpdir() + "/sq-timer-race-" + clock_monotonic_us().to_string()
   let _ = (station_jobs::sys_fs().mkdir_p)(dir)
   let db_path = dir + "/stillfail.db"
   let store = match station_store::Store::open(db_path) { Ok(s) => s; Err(e) => panic(e.message) }
@@ -805,7 +805,7 @@ test "parity(state-question-reader): expired waiting timer does not clobber comm
 }
 
 test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto-migrate across post, retry, connect, and waiting restore" {
-  let dir = "/tmp/sq-legacy-v13-tseq-" + clock_monotonic_us().to_string()
+  let dir = station_sys::tmpdir() + "/sq-legacy-v13-tseq-" + clock_monotonic_us().to_string()
   let _ = (station_jobs::sys_fs().mkdir_p)(dir)
   let db_path = dir + "/stillfail.db"
   let store = match station_store::Store::open(db_path) { Ok(s) => s; Err(e) => panic(e.message) }

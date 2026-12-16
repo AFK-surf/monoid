@@ -19,7 +19,7 @@ test "parity(waiting-progress): mid-turn waiting timer steers open turn after ch
   debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,'ember',1)", [base_codec::json_str(key)]).is_ok(), "ts")
   debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('turn-wp',?1,1,'input',1000)", [base_codec::json_str(key)]).is_ok(), "turn")
 
-  let owner = wt_test_owner("/tmp/wp-test-" + clock_monotonic_us().to_string())
+  let owner = wt_test_owner(station_sys::tmpdir() + "/wp-test-" + clock_monotonic_us().to_string())
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
   let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
   owner.active.set(key, Running::{
