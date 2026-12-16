@@ -2620,12 +2620,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          SHELL_DIR="$(node scripts/native.ts fetch shell-apple-station darwin-arm64)"
-          command -v zstd >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet zstd
+          shell_dir_file="$RUNNER_TEMP/shell-apple-station-dir"
+          node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
+          node scripts/native.ts ensure runner:darwin-arm64 & p_runner=$!
+          ( command -v zstd >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet zstd ) & p_zstd=$!
+          rc=0
+          wait "$p_shell" || rc=1
+          wait "$p_runner" || rc=1
+          wait "$p_zstd" || rc=1
+          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          SHELL_DIR="$(cat "$shell_dir_file")"
           # (the host links no Homebrew library: SQLite, HTTP and TLS are the static shell's)
           echo "LIBRARY_PATH=$SHELL_DIR:${LIBRARY_PATH:-}" >> "$GITHUB_ENV"
           echo "SHELL_LIB=$SHELL_DIR/libstillfail_shell.a" >> "$GITHUB_ENV"
-          node scripts/native.ts ensure runner:darwin-arm64
           echo "STILLFAIL_RUNNER=$(node scripts/native.ts path runner darwin-arm64)/stillfail-runner" >> "$GITHUB_ENV"
       - name: Run macOS non-sessions host unit tests
         env:
@@ -2710,10 +2717,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          SHELL_DIR="$(node scripts/native.ts fetch shell-apple-station darwin-arm64)"
+          shell_dir_file="$RUNNER_TEMP/shell-apple-station-dir"
+          node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
+          node scripts/native.ts ensure runner:darwin-arm64 cli:darwin-arm64 & p_tools=$!
+          rc=0
+          wait "$p_shell" || rc=1
+          wait "$p_tools" || rc=1
+          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          SHELL_DIR="$(cat "$shell_dir_file")"
           echo "LIBRARY_PATH=$SHELL_DIR:${LIBRARY_PATH:-}" >> "$GITHUB_ENV"
           echo "SHELL_LIB=$SHELL_DIR/libstillfail_shell.a" >> "$GITHUB_ENV"
-          node scripts/native.ts ensure runner:darwin-arm64 cli:darwin-arm64
           echo "STILLFAIL_RUNNER=$(node scripts/native.ts path runner darwin-arm64)/stillfail-runner" >> "$GITHUB_ENV"
           echo "STILLFAIL_CLI=$(node scripts/native.ts file cli darwin-arm64)" >> "$GITHUB_ENV"
       - name: Run macOS host_sessions unit tests
@@ -2801,16 +2814,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          SHELL_DIR="$(node scripts/native.ts fetch shell-apple-station darwin-arm64)"
-          command -v zstd >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet zstd
+          shell_dir_file="$RUNNER_TEMP/shell-apple-station-dir"
+          node scripts/native.ts fetch shell-apple-station darwin-arm64 > "$shell_dir_file" & p_shell=$!
+          node scripts/native.ts ensure runner:darwin-arm64 & p_runner=$!
+          ( command -v zstd >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install --quiet zstd ) & p_zstd=$!
+          rc=0
+          wait "$p_shell" || rc=1
+          wait "$p_runner" || rc=1
+          wait "$p_zstd" || rc=1
+          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          SHELL_DIR="$(cat "$shell_dir_file")"
           # (the host links no Homebrew library: SQLite, HTTP and TLS are the static shell's)
           echo "LIBRARY_PATH=$SHELL_DIR:${LIBRARY_PATH:-}" >> "$GITHUB_ENV"
           echo "SHELL_LIB=$SHELL_DIR/libstillfail_shell.a" >> "$GITHUB_ENV"
-          node scripts/native.ts ensure runner:darwin-arm64
           echo "STILLFAIL_RUNNER=$(node scripts/native.ts path runner darwin-arm64)/stillfail-runner" >> "$GITHUB_ENV"
       - name: Build and run macOS host contracts/integration
+        id: mq-pack
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
@@ -2835,10 +2857,10 @@ jobs:
           upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-darwin-arm64"
           source scripts/station-host-macos-cleanup.sh
           job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
-          p_bin= p_dbg= p_fast= p_hc_core= p_hr= p_up=
+          p_bin= p_dbg= p_fast= p_hc_core= p_hr= p_up= p_pack=
           cleanup() {
             trap '' INT TERM
-            stop_tree "$p_bin" "$p_dbg" "$p_fast" "$p_hc_core" "$p_hr" "$p_up" || return 1
+            stop_tree "$p_bin" "$p_dbg" "$p_fast" "$p_hc_core" "$p_hr" "$p_up" "$p_pack" || return 1
             rm -f "$rt_bin" "$st_bin" "$hub_rig_bin" "$hc_bin" "$pt_bin" "$upkeep_bin"
             find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
             rm -rf "$job_tmp"
@@ -2885,6 +2907,23 @@ jobs:
           file "$binary" | grep -E 'Mach-O 64-bit executable arm64'
           t_p2=$(date +%s)
           echo "station-host-macos-build: phase1 build in $(( t_p2 - t_p1 ))s"
+          # Overlap merge_group artifact packing with Phase 2 tests; $binary is immutable after Phase 1.
+          pack_out="$RUNNER_TEMP/mq-station-pion-pack.out"
+          pack_log="$RUNNER_TEMP/mq-station-pion-pack.log"
+          rm -f "$pack_out" "$pack_log"
+          if [ "$EVENT_NAME" = "merge_group" ] && [ -s "$binary" ]; then
+            (
+              set -euo pipefail
+              key="$(node scripts/native.ts key station-pion darwin-arm64)"
+              nice -n 5 python3 scripts/ci_mq_native_artifact.py pack \
+                --part station-pion \
+                --target darwin-arm64 \
+                --native-key "$key" \
+                --bin "$binary" \
+                --out-dir "$RUNNER_TEMP/mq-station-pion-pack" \
+                --github-output "$pack_out"
+            ) > "$pack_log" 2>&1 & p_pack=$!
+          fi
           # Phase 2: run all 6 contract/integration suites with zero compilers competing.
           # Chain the 3 short suites + --terminal-hub-tail alongside --terminal-hub-core, hub_rig, and upkeep
           # (7 concurrent processes at t=0 instead of 8 on 3-core macos-26) with isolated TMPDIRs so
@@ -2923,27 +2962,26 @@ jobs:
           p_hr=
           wait "$p_up" || { echo "FAILED: host_upkeep contract/integration"; rc=1; }
           p_up=
+          rc_pack=0
+          if [ -n "$p_pack" ]; then
+            wait "$p_pack" || rc_pack=$?
+            p_pack=
+            cat "$pack_log" 2>/dev/null || true
+          fi
           echo "station-host-macos-build: phase2 tests in $(( $(date +%s) - t_p2 ))s"
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-      - name: Pack merge_group station-pion artifact (darwin-arm64)
-        id: mq-pack
-        if: github.event_name == 'merge_group'
-        run: |
-          set -euo pipefail
-          binary="$RUNNER_TEMP/stillfail-station-host-darwin-arm64"
-          left=$(( ${JOB_END:-0} - $(date +%s) ))
-          if [ "$left" -ge 20 ] && [ -s "$binary" ]; then
-            key="$(node scripts/native.ts key station-pion darwin-arm64)"
-            python3 scripts/ci_mq_native_artifact.py pack \
-              --part station-pion \
-              --target darwin-arm64 \
-              --native-key "$key" \
-              --bin "$binary" \
-              --out-dir "$RUNNER_TEMP/mq-station-pion-pack" \
-              --github-output "$GITHUB_OUTPUT"
-            echo "mq_upload=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Skipping merge_group station-pion (darwin-arm64) artifact upload (${left}s left, 20s reserve required)"
+          if [ "$rc_pack" -ne 0 ]; then
+            echo "FAILED: merge_group station-pion artifact pack (rc=$rc_pack)"
+            exit "$rc_pack"
+          fi
+          if [ "$EVENT_NAME" = "merge_group" ]; then
+            left=$(( ${JOB_END:-0} - $(date +%s) ))
+            if [ "$left" -ge 20 ] && [ -s "$pack_out" ]; then
+              cat "$pack_out" >> "$GITHUB_OUTPUT"
+              echo "mq_upload=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "Skipping merge_group station-pion (darwin-arm64) artifact upload (${left}s left, 20s reserve required)"
+            fi
           fi
       - name: Upload merge_group station-pion artifact (darwin-arm64)
         if: github.event_name == 'merge_group' && steps.mq-pack.outputs.mq_upload == 'true'
