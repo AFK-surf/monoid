@@ -27,6 +27,17 @@ fn release_seed(client : station_replica::S3Client) -> String {
   "b:s:" + hash
 }
 
+// One raw item (read through the catalog's kept frame) packed into a bundle and committed; its logical id.
+fn release_seed_raw(client : station_replica::S3Client) -> String {
+  let writer = release_open(client,fn() { Ok(()) })
+  let b = "raw".to_bytes()
+  let item = station_replica::BundleItem::{ hash:crypto::sha256_hex(b), stored:false, raw_size:b.length(),
+    tier:"T1", expiry:"", session:"", load:fn() { Ok(b) } }
+  let id = match writer.stage(item) { Ok(v) => v; Err(e) => panic(e) }
+  match writer.commit([],1700000000000L) { Ok(_) => (); Err(e) => panic(e) }
+  id
+}
+
 extern "C" fn release_allocator_stats(out : Ptr, count : Int) -> Unit = "pion_rt_allocator_stats"
 
 // Objects and bytes the allocator holds live now (slab objects; slab, medium and large bytes).
@@ -75,9 +86,10 @@ test "an eviction open reads through the proof and keeps nothing" {
 
 test "a commit lets go of what it read and keeps what is read after it" {
   let client = release_client(CaBucket::new())
-  let id = release_seed(client)
+  let id = release_seed_raw(client)
   let cat = release_open(client,fn() { Ok(()) })
-  match cat.read_small(id) { Ok(_) => (); Err(e) => panic(e) }
+  match cat.read_small(id) { Ok(v) => debug_assert(v.to_string() == "raw","the raw item reads back"); Err(e) => panic(e) }
+  debug_assert(cat.frame != "" && cat.plain.length() > 0,"a raw read keeps its frame")
   let b = "more".to_bytes()
   match cat.stage_small(crypto::sha256_hex(b),b.length(),"",fn() { Ok(b) }) { Ok(_) => (); Err(e) => panic(e) }
   debug_assert(cat.opened.length() == 1 && cat.loaded.length() > 0 && cat.pending.length() == 1,"read and staged")
