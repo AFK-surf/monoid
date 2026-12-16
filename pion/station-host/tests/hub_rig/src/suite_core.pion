@@ -691,7 +691,7 @@ fn suite_pending_existence(w : World) -> Unit {
     // WorkspaceBack request processed cleanly without error.
     rig_assert(rig.box.send(host_sessions::Request::WorkspaceBack("ws")), "send WorkspaceBack")
     host_sessions::wake()
-    let _ = rig.http(host_sessions::Command::ListChats)
+    rig.list_barrier()
     rig.close()
   })
 }

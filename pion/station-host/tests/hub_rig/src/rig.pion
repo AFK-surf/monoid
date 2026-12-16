@@ -480,7 +480,7 @@ fn HubTestRig::serving(self : HubTestRig) -> Unit {
   if self.box.send(host_sessions::Request::Serving) {
     host_sessions::wake()
   }
-  let _ = self.http(host_sessions::Command::ListChats)
+  self.list_barrier()
 }
 
 fn HubTestRig::http(self : HubTestRig, cmd : host_sessions::Command) -> host_http::Reply {
@@ -488,10 +488,22 @@ fn HubTestRig::http(self : HubTestRig, cmd : host_sessions::Command) -> host_htt
   let pending = host_http::Pending::waiting(ch)
   rig_assert(self.box.send(host_sessions::Request::Http(cmd, pending)), "send http request to actor")
   host_sessions::wake()
-  match ch.recv_timeout(10000L) {
-    Ok(Some(rep)) => rep
-    _ => host_http::Reply::{ status: 599, body: "hub rig http timeout" }
+  match rig_http_reply(ch) {
+    Ok(rep) => rep
+    Err(e) => panic(e)
   }
+}
+
+fn rig_http_reply(ch : Channel[host_http::Reply]) -> Result[host_http::Reply, String] {
+  match ch.recv_timeout(10000L) {
+    Ok(Some(rep)) => Ok(rep)
+    _ => Err("hub rig HTTP reply missing")
+  }
+}
+
+fn HubTestRig::list_barrier(self : HubTestRig) -> Unit {
+  let rep = self.http(host_sessions::Command::ListChats)
+  rig_assert(rep.status == 200, "ListChats barrier failed: " + rep.status.to_string() + " " + rep.body)
 }
 
 fn HubTestRig::open_chat(
@@ -638,7 +650,7 @@ fn HubTestRig::try_wait_turn(self : HubTestRig, timeout_ms~ : Int64 = 150L) -> O
 fn HubTestRig::advance_ms(self : HubTestRig, dt_ms : Int64) -> Unit {
   self.clock.advance(dt_ms)
   host_sessions::wake()
-  let _ = self.http(host_sessions::Command::ListChats)
+  self.list_barrier()
 }
 
 fn HubTestRig::is_running(self : HubTestRig, key : String) -> Bool {

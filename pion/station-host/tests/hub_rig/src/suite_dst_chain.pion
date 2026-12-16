@@ -184,7 +184,7 @@ fn dst_run(w : World, steps : Array[Dc]) -> Option[prop::PropFailure] {
       sim.apply(steps[i])
       // Each step taken in before the next: the actor's mailbox is one queue, so a round trip through it is a barrier
       // (what a step made it do, a steer given or a turn ended, is done before the next step looks).
-      let _ = sim.rig.http(host_sessions::Command::ListChats)
+      sim.rig.list_barrier()
       if sim.trace { sim.note("deliveries " + sim.deliveries_shown()) }
       if sim.fail.is_some() { break }
     }

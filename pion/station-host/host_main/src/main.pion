@@ -20,7 +20,6 @@ import "station_sys"
 
 extern "C" fn host_move_admin_history(old : Ptr, dest : Ptr) -> Int
 extern "C" fn host_exec_builder(bin : Ptr, nul_args : Ptr, count : Int) -> Int
-extern "C" fn host_disable_sqlite_memstatus() -> Int
 extern "C" fn host_local_mode() -> Int
 extern "C" fn host_tune_allocator(arena_max : Int) -> Int
 extern "C" fn host_pin_malloc_thresholds(mmap_threshold : Int, trim_threshold : Int) -> Int
@@ -212,7 +211,7 @@ pub fn main(w : World) -> Int {
       let _ = host_pin_malloc_thresholds(131072, 131072)
       // Configure SQLite before it initializes and before the host starts threads.
       // If SQLite has already initialized, keep its settings and continue.
-      let _ = host_disable_sqlite_memstatus()
+      let _ = sqlite_ffi::disable_memstatus()
       if env_get(w, "STILLFAIL_PION_SESSIONS_HOST") == Some("0") {
         return error(w, "STILLFAIL_PION_SESSIONS_HOST=0 is no longer supported; in-process sessions host is required")
       }

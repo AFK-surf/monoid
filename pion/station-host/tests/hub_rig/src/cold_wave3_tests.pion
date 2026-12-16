@@ -9,6 +9,12 @@ import "station_jobs"
 import "station_store"
 import "station_sys"
 
+fn question_rejected(rep : host_http::Reply) -> Bool {
+  if rep.status != 200 { return false }
+  let (text, failed) = rig_mcp_text_and_err(rep.body)
+  failed && text == "that question is no longer pending"
+}
+
 // 1. state-question-reader.test.ts:200,284,491:
 // Concurrent stateQuestion readers sharing handover preparation when one cancels,
 // external busy writer backoff + recheck, and stale-turn post/state race protection.
@@ -29,7 +35,7 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
         )
       }
       let _ = db.exec("COMMIT")
-      let _ = host_sessions::read_indexes(db)
+      rig_assert(host_sessions::read_indexes(db).is_ok(), "install state question indexes")
       let _ = db.run("DELETE FROM card_post_scopes WHERE thread=1", [])
       // `wave3_fresh_db` runs `init_schema` on an empty store, which eagerly creates `entries_edits`.
       // Drop edit indexes so `state_question` actually hits `LEGACY_EDITS_PENDING` and waits on the
@@ -113,7 +119,7 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
         ("need", base_codec::json_str("permission")),
         ("about", base_codec::json_str(q_ts)),
       ]))
-      rig_assert(rej_rep.body.contains("isError") || rej_rep.status != 200, "answered question must be rejected: " + rej_rep.body)
+      rig_assert(question_rejected(rej_rep), "answered question must be rejected: " + rej_rep.body)
 
       // End turn 1 and start turn 2; stale turn 1 chat_state must NOT declare turn 2!
       let _ = rig.mcp_ok(t1.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("done 1"))]))
@@ -129,7 +135,7 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
         ("need", base_codec::json_str("stale declaration")),
         ("about", base_codec::json_str(q_ts)),
       ]))
-      rig_assert(stale_rep.body.contains("isError") || stale_rep.status != 200, "stale about question refused on turn 2: " + stale_rep.body)
+      rig_assert(question_rejected(stale_rep), "stale about question refused on turn 2: " + stale_rep.body)
       let db2 = rig.db()
       let decl2 = match db2.first("SELECT declared FROM turns WHERE id=?1", [base_codec::json_str(t2.turn)]) {
         Ok(Some(r)) => match sql_db::row_val(r, "declared") { Null => "NULL"; Str(v) => v; _ => "OTHER" }
@@ -351,7 +357,7 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
           let n = post_calls.fetch_add(1) + 1
           if pause_next.load() == 1 {
             let _ = post_started.send(true)
-            let _ = post_release.recv_timeout(5000L)
+            rig_assert(post_release.recv_timeout(5000L) is Ok(Some(true)), "release late chat_post")
           }
           host_http::Reply::{ status: 200, body: "{\"ok\":true,\"ts\":\"1700." + (100 + n).to_string() + "\"}" }
         })
@@ -522,7 +528,7 @@ fn suite_wave3_review_pending_card_reader(w : World) -> Unit {
     let (key, tid) = rig.open_chat(runtime="claude", title="rev-card")
     let card_json = "{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}]}"
     let db = rig.db()
-    let _ = host_sessions::read_indexes(db)
+    rig_assert(host_sessions::read_indexes(db).is_ok(), "install state question indexes")
     rig_assert(
       db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(?1,1,'message','9000.0001','agent',?2,'original request',?3,1700000001)", [base_codec::json_str(tid), base_codec::json_str(key), base_codec::json_str(card_json)]).is_ok(),
       "insert card msg",
