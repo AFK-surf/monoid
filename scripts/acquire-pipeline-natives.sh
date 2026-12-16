@@ -10,7 +10,7 @@
 # (never the shell's inbox, which acquire-shell-station.sh may clear while both run): copy them into
 # $STILLFAIL_NATIVE_INBOX before `native.ts ensure`. A part not restored by the deadline is left to `ensure`, whose
 # error says what is missing. Linux x64 jobs can build the launcher, CLI and runner locally for tests only.
-# Build launcher and CLI immediately. Prefer the pipeline runner on branches, then build it if the handoff fails.
+# When their sources are present, build all three with the host cc before polling the pipeline. No Zig is needed.
 set -euo pipefail
 
 target="${1:?usage: acquire-pipeline-natives.sh <target> <reserve-seconds> <out-dir> <part>...}"
@@ -46,10 +46,11 @@ runner_here() {
   for i in "${!missing_specs[@]}"; do
     spec="${missing_specs[$i]}"
     [ "${spec%%:*}" = runner ] || continue
+    [ -f pion/runner/scripts/build.sh ] || continue
     a="${assets[$i]}"
     [ -f "$out/$a" ] && continue
     if [ "$target" != linux-x64 ] || [ "$(uname -s)-$(uname -m)" != Linux-x86_64 ]; then continue; fi
-    echo "runner:$target not published nor handed over: building it here for this job alone"
+    echo "runner:$target not published: building it here for this job alone"
     tmp="$out/.$a.tmp.$$"
     mkdir -p "$tmp.d"
     # path ensures the pinned VT archive. Use the host cc only for this job's private binary, as for cli_here.
@@ -81,10 +82,11 @@ launcher_here() {
   for i in "${!missing_specs[@]}"; do
     spec="${missing_specs[$i]}"
     [ "${spec%%:*}" = launcher ] || continue
+    [ -f pion/launcher/scripts/build.sh ] || continue
     a="${assets[$i]}"
     [ -f "$out/$a" ] && continue
     if [ "$target" != linux-x64 ] || [ "$(uname -s)-$(uname -m)" != Linux-x86_64 ]; then continue; fi
-    echo "launcher:$target not published nor handed over: building it here for this job alone"
+    echo "launcher:$target not published: building it here for this job alone"
     tmp="$out/.$a.tmp.$$"
     mkdir -p "$tmp.d"
     if build_launcher "$tmp.d/stillfail-station" &&
@@ -103,10 +105,11 @@ cli_here() {
   for i in "${!missing_specs[@]}"; do
     spec="${missing_specs[$i]}"
     [ "${spec%%:*}" = cli ] || continue
+    [ -f pion/cli/scripts/build.sh ] || continue
     a="${assets[$i]}"
     [ -f "$out/$a" ] && continue
     if [ "$target" != linux-x64 ] || [ "$(uname -s)-$(uname -m)" != Linux-x86_64 ]; then continue; fi
-    echo "cli:$target not published nor handed over: building it here for this job alone"
+    echo "cli:$target not published: building it here for this job alone"
     tmp="$out/.$a.tmp.$$"
     mkdir -p "$tmp.d"
     # (with the pinned pionc alone, as native.ts builds it; linked by this Linux x64 runner's own cc, CLI_HOST_CC=1, as
@@ -122,9 +125,9 @@ cli_here() {
     rm -rf "$tmp.d"
   done
 }
-# Build these before any wait for a pipeline artifact. Both use the host cc and need no Zig.
 launcher_here
 cli_here
+runner_here
 lacking || exit 0
 if [ "${GITHUB_REF:-}" = refs/heads/main ]; then
   non_runner=()
@@ -155,7 +158,6 @@ if [ "${GITHUB_REF:-}" = refs/heads/main ]; then
       fi
     done
   fi
-  runner_here
   exit 0
 fi
 echo "not published: $(echo $missing); restoring from the same-SHA pipeline's natives-build artifacts"
@@ -194,6 +196,5 @@ while lacking && [ "$(date +%s)" -lt "$deadline" ]; do
 done
 if lacking; then
   echo "::warning::same-SHA pipeline natives for $(echo $missing) not found before the deadline (run=${run:-none})"
-  runner_here
 fi
 exit 0
