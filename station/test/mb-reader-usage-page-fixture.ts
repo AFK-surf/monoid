@@ -18,7 +18,9 @@ const DAY = 86_400_000;
 
 /// `contexts`: the contexts kept as a station keeps them once the one before has gone (store/usage-compact.ts); else
 /// as a station from before the quarters opens it, its calls before them still to be taken in (store/usage-15m.ts).
-export async function compareUsagePage(contexts: boolean) {
+/// `part`: `"all"` runs the whole matrix; `"a"` (zh + history + outflow + mutations) and `"b"` (en + remoteFrom) split
+/// the parity matrix evenly across two test files.
+export async function compareUsagePage(contexts: boolean, part: "all" | "a" | "b" = "all") {
   const binary = pionBinary();
   assert.ok(binary !== null, "the reader is not built here");
   const data = mkdtempSync(join(tmpdir(), "mb-reader-usage-page-"));
@@ -136,62 +138,73 @@ export async function compareUsagePage(contexts: boolean) {
   const read = (r: Readers, op: string, args: unknown, lang: "zh" | "en") => r.read(op, args, lang).then((t) => JSON.parse(t), (e: Error & { status?: number }) => ({ error: e.message, status: e.status }));
   const viewers = [null, { email: "p@x", workspace: "w", home: true }, { email: "p@x", workspace: "x", home: false }, { email: "p@x", workspace: "w" }];
   const spans: [string | number, string | number][] = [[0, I64_MAX], ["0", "180000"], [30_500, 95_000], [61_000, 61_000], [90_000, 30_000], [-DAY, 2 * DAY + 1], [DAY, "9223372036854775806"]];
+  const runA = part === "all" || part === "a";
+  const runB = part === "all" || part === "b";
+  const langs: readonly ("zh" | "en")[] = part === "a" ? ["zh"] : part === "b" ? ["en"] : ["zh", "en"];
   const all = async (r: Readers) => {
     const out: unknown[] = [];
-    for (const lang of ["zh", "en"] as const)
+    for (const lang of langs)
       for (const viewer of viewers)
         for (const [from, to] of spans)
           for (const tz of [0, 480, -300, 45, 345, -210, 7])
             out.push(await read(r, "usage", { lang, from, to, tz, viewer, ...(tz === 480 ? { reading: false } : {}) }, lang));
     for (const viewer of viewers) {
-      for (const historyRange of [undefined, { from: 0, to: 365 * DAY }, { from: -480 * 60_000, to: 2 * DAY - 480 * 60_000 }, { from: 1, to: DAY }, { from: 0, to: 400 * DAY }])
-        for (const tz of [0, 480, 7])
-          out.push(await read(r, "usage", { lang: "en", from: 0, to: I64_MAX, tz, viewer, history: true, ...(historyRange ? { historyRange } : {}) }, "en"));
-      for (const remoteFrom of [undefined, null, -10, 35_000, "86400000", 3 * DAY])
-        for (const tz of [0, 345, -210, 45])
-          out.push(await read(r, "usage", { lang: "en", from: 30_500, to: 2 * DAY + 1, tz, viewer, ...(remoteFrom === undefined ? {} : { remoteFrom }) }, "en"));
+      if (runA) {
+        for (const historyRange of [undefined, { from: 0, to: 365 * DAY }, { from: -480 * 60_000, to: 2 * DAY - 480 * 60_000 }, { from: 1, to: DAY }, { from: 0, to: 400 * DAY }])
+          for (const tz of [0, 480, 7])
+            out.push(await read(r, "usage", { lang: "en", from: 0, to: I64_MAX, tz, viewer, history: true, ...(historyRange ? { historyRange } : {}) }, "en"));
+      }
+      if (runB) {
+        for (const remoteFrom of [undefined, null, -10, 35_000, "86400000", 3 * DAY])
+          for (const tz of [0, 345, -210, 45])
+            out.push(await read(r, "usage", { lang: "en", from: 30_500, to: 2 * DAY + 1, tz, viewer, ...(remoteFrom === undefined ? {} : { remoteFrom }) }, "en"));
+      }
     }
-    out.push(await read(r, "usage", { from: 1.5, to: 2, tz: 0 }, "en"));
-    out.push(await read(r, "usage", { from: "x", to: 2, tz: 0 }, "en"));
-    for (const ws of [undefined, { workspace: "w", home: true }, { workspace: "x" }, { workspace: "w", home: false }, "w"])
-      for (const [from, to, tz] of [[0, 40 * DAY, 0], [30_500, 95_000, 2000], [0, 5 * DAY, -3000], [1.5, "x", 60]] as [unknown, unknown, unknown][])
-        out.push(await read(r, "outflowUsage", { from, to, tz, ...(ws === undefined ? {} : { ws }) }, "zh"));
+    if (runA) {
+      out.push(await read(r, "usage", { from: 1.5, to: 2, tz: 0 }, "en"));
+      out.push(await read(r, "usage", { from: "x", to: 2, tz: 0 }, "en"));
+      for (const ws of [undefined, { workspace: "w", home: true }, { workspace: "x" }, { workspace: "w", home: false }, "w"])
+        for (const [from, to, tz] of [[0, 40 * DAY, 0], [30_500, 95_000, 2000], [0, 5 * DAY, -3000], [1.5, "x", 60]] as [unknown, unknown, unknown][])
+          out.push(await read(r, "outflowUsage", { from, to, tz, ...(ws === undefined ? {} : { ws }) }, "zh"));
+    }
     return out;
   };
   try {
     const [first, second] = await Promise.all([all(program), all(worker)]);
     for (let i = 0; i < first.length; i++) assert.deepEqual(first[i], second[i], `read ${i}`);
-    // from when every call is counted, as the quarters say it (the calls before still being taken in, or all of them)
-    // and the first call; and the cards' outcomes not all known yet
-    const some = async (r: Readers) => {
-      const out: unknown[] = [];
-      for (const viewer of viewers) out.push(await read(r, "usage", { lang: "en", from: 30_500, to: I64_MAX, tz: 0, viewer, history: true }, "en"));
-      return out;
-    };
-    for (const change of ["UPDATE usage_15m_meta SET since = 75000", "UPDATE usage_15m_meta SET since = 1", "UPDATE usage_span SET first_at = 75000",
-      "UPDATE usage_span SET first_at = NULL", "UPDATE usage_15m_meta SET since = NULL", "CREATE TABLE card_outcomes_incomplete (id INTEGER PRIMARY KEY)"]) {
-      db.exec(change);
-      const [p, w] = await Promise.all([some(program), some(worker)]);
-      assert.deepEqual(p, w, change);
+    if (runA) {
+      // from when every call is counted, as the quarters say it (the calls before still being taken in, or all of them)
+      // and the first call; and the cards' outcomes not all known yet
+      const some = async (r: Readers) => {
+        const out: unknown[] = [];
+        for (const viewer of viewers) out.push(await read(r, "usage", { lang: "en", from: 30_500, to: I64_MAX, tz: 0, viewer, history: true }, "en"));
+        return out;
+      };
+      for (const change of ["UPDATE usage_15m_meta SET since = 75000", "UPDATE usage_15m_meta SET since = 1", "UPDATE usage_span SET first_at = 75000",
+        "UPDATE usage_span SET first_at = NULL", "UPDATE usage_15m_meta SET since = NULL", "CREATE TABLE card_outcomes_incomplete (id INTEGER PRIMARY KEY)"]) {
+        db.exec(change);
+        const [p, w] = await Promise.all([some(program), some(worker)]);
+        assert.deepEqual(p, w, change);
+      }
+      // calls counted after the first reads, one of them grown, one moved to another workspace, one's session gone
+      call("a", 120_000, "claude-opus-5-5", { thread: named, person: "p@x" });
+      call("b", 2 * DAY + 30, "claude-opus-5-5", { thread: unnamed, person: "local" });
+      db.prepare("UPDATE usage SET input = input + 7, calls = calls + 1 WHERE at = 60000").run();
+      store.setSessionsWs("x", "w");
+      store.deleteSession("f");
+      const spanned = async (r: Readers) => {
+        const out: unknown[] = [];
+        for (const viewer of viewers) for (const [from, to] of spans) out.push(await read(r, "usage", { lang: "en", from, to, tz: 0, viewer }, "en"));
+        return out;
+      };
+      const [p, w] = await Promise.all([spanned(program), spanned(worker)]);
+      assert.deepEqual(p, w);
+      const said = JSON.stringify(first);
+      // (of a store whose calls before the quarters are still to be taken in, the early ones are not there yet)
+      if (contexts) for (const sign of ["\"title\":\"Named chat\"", "\"title\":\"please look\"", "general", "\"name\":\"Una\"", "\"name\":\"Pat\"", "\"remoteRuns\":[{", "\"count\":2", "\"places\":{", "\"cards\":", "\"beforeDay\":", "\"runtime\":\"grok\"", "\"runtime\":\"dsh\"", "\"runtime\":\"codex\"", "\"model\":\"told-model\"", "\"account\":",
+        "\"gone\":{\"name\":\"Moved Away\",\"runtime\":\"claude\"}", "\"7\":{\"name\":\"Seven\",\"runtime\":\"codex\"}", "\"slack:team@st-old:U1\":{\"id\":\"slack:team@st-old:U1\",\"name\":\"Una\",\"email\":\"una@x\"", "\"owners\":{\"a\":\"p@x\",\"f\":\"q@x\"}"])
+        assert.ok(said.includes(sign), sign);
     }
-    // calls counted after the first reads, one of them grown, one moved to another workspace, one's session gone
-    call("a", 120_000, "claude-opus-5-5", { thread: named, person: "p@x" });
-    call("b", 2 * DAY + 30, "claude-opus-5-5", { thread: unnamed, person: "local" });
-    db.prepare("UPDATE usage SET input = input + 7, calls = calls + 1 WHERE at = 60000").run();
-    store.setSessionsWs("x", "w");
-    store.deleteSession("f");
-    const spanned = async (r: Readers) => {
-      const out: unknown[] = [];
-      for (const viewer of viewers) for (const [from, to] of spans) out.push(await read(r, "usage", { lang: "en", from, to, tz: 0, viewer }, "en"));
-      return out;
-    };
-    const [p, w] = await Promise.all([spanned(program), spanned(worker)]);
-    assert.deepEqual(p, w);
-    const said = JSON.stringify(first);
-    // (of a store whose calls before the quarters are still to be taken in, the early ones are not there yet)
-    if (contexts) for (const sign of ["\"title\":\"Named chat\"", "\"title\":\"please look\"", "general", "\"name\":\"Una\"", "\"name\":\"Pat\"", "\"remoteRuns\":[{", "\"count\":2", "\"places\":{", "\"cards\":", "\"beforeDay\":", "\"runtime\":\"grok\"", "\"runtime\":\"dsh\"", "\"runtime\":\"codex\"", "\"model\":\"told-model\"", "\"account\":",
-      "\"gone\":{\"name\":\"Moved Away\",\"runtime\":\"claude\"}", "\"7\":{\"name\":\"Seven\",\"runtime\":\"codex\"}", "\"slack:team@st-old:U1\":{\"id\":\"slack:team@st-old:U1\",\"name\":\"Una\",\"email\":\"una@x\"", "\"owners\":{\"a\":\"p@x\",\"f\":\"q@x\"}"])
-      assert.ok(said.includes(sign), sign);
   } finally {
     worker.close(); program.close();
     store.close();
