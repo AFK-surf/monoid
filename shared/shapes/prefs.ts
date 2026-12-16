@@ -7,6 +7,11 @@ export const PREF_SHAPES: Record<string, Shape> = {
   ListFilter: words(["all","mine","watching","hidden","archive"], { doc: "What a workspace's chat list shows: all, the viewer's (我参与的), the watching ones (监控中), the viewer's hidden chats (已隐藏), or archived chats (已归档).", default: "all" }),
   ListGroup: words(["project"], { doc: "How a workspace's chat list is grouped on this device: by project (`project`), or none (default `time`)." }),
   BoardGroup: words(["state","station","person","project"], { doc: "How a workspace's board columns are grouped: by where each chat stands, by its station, by who is in it, or by project." }),
+  LoneWindow: struct([
+    ["workspace", "String"],
+    ["owner", "String"],
+    ["what", "String"],
+  ], { doc: "A workspace window on this desktop, with the account that opened it and the app's page description." }),
   BoardFile: struct([
     ["id", "String"],
     ["name", "String"],
@@ -100,6 +105,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["workspaceOrder", opt(vec("String")), { doc: "Workspace IDs in the order chosen on this device. New memberships follow them." }],
     ["workspacePinned", opt(vec("String")), { doc: "Workspace IDs kept on the rail on this device, each pressed to switch to it at once; the rest are chosen from the list." }],
     ["workspaceWindows", opt(vec("String")), { doc: "Workspace IDs shown each in a window of its own on this desktop (Open in New Window on the rail), opened\nagain as the app starts; one no longer a membership is left out." }],
+    ["loneWindows", opt(vec("LoneWindow")), { doc: "Standalone content windows to reopen on this desktop, in opening order." }],
     ["driveFavoritesHidden", map("String"), { default: true, doc: "Formerly pinned folders the person removed from their shortcuts on this device, by workspace (JSON places).\nThis leaves the station's existing pinned folders and access rules unchanged." }],
     ["shareLook", opt("String"), { doc: "The look the card shared of the agents at work is drawn in, as last chosen under it on this device: the app's\nkey for it (`night`, `poster`, …; none or one the app does not know: its first)." }],
     ["cpuDial", opt("String"), { doc: "How a machine's CPU dial says it on this device (its page's 资源, the dial pressed to turn it): `busy`, how much\nof it is used; or (none) how much is idle." }],
