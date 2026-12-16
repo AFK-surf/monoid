@@ -68,17 +68,18 @@ async function inputs(p: Part): Promise<string[]> {
 
 const files = new Map<string, Part[]>();
 for (const p of parts) for (const f of await inputs(p)) files.set(f, [...(files.get(f) ?? []), p]);
-// Native inputs of `station-pion` (pion/station-main, pion/rules/packages, pion/sched's sched_core and sched_plugin, shared
-// pion/station packages, i18n):
-// every non-test, non-doc input must trigger `station=true` in scripts/plan.sh.
-const stationPionPart: Part = { name: "station-pion", entries: [], keys: ["station"] };
-const stationPionFiles = inputsIn(tree(root), inputsOf("station-pion"));
-if (!stationPionFiles) throw new Error("plan-covers: could not list station-pion inputs from native.ts");
-for (const [f] of stationPionFiles) files.set(f, [...(files.get(f) ?? []), stationPionPart]);
+// Every production input to the station host and runner must trigger station=true.
+const stationParts: Part[] = ["station-pion", "runner"].map((name) => ({ name, entries: [], keys: ["station"] }));
+const listed = tree(root);
+for (const part of stationParts) {
+  const inputs = inputsIn(listed, inputsOf(part.name));
+  if (!inputs) throw new Error(`plan-covers: could not list ${part.name} inputs from native.ts`);
+  for (const [f] of inputs) files.set(f, [...(files.get(f) ?? []), part]);
+}
 // The browser's iroh (`iroh-wasm`, put in web/src/core/iroh-pkg by native.ts's `iroh-pkg` as the web is built), by what
 // native.ts keys it on, native.ts itself among it (its recipe and toolchain are in the key).
 const irohWasmPart: Part = { name: "the web's iroh", entries: [], keys: ["web-beta", "bundle"] };
-const irohWasmFiles = inputsIn(tree(root), [...inputsOf("iroh-wasm"), "scripts/native.ts"]);
+const irohWasmFiles = inputsIn(listed, [...inputsOf("iroh-wasm"), "scripts/native.ts"]);
 if (!irohWasmFiles) throw new Error("plan-covers: could not list iroh-wasm inputs from native.ts");
 for (const [f] of irohWasmFiles) {
   if (/\/(tests?|docs)\/|\.md$|[._-]test\.[^/]+$/.test(f)) continue;
@@ -176,7 +177,7 @@ for (const line of execFileSync("bash", ["-c", all], { cwd: root, input: rules.j
   if (files.has(file!)) missed.push(`${file}: a part is built from it, so it is no rule file alone: name it otherwise`);
   else if (does.length) missed.push(`${file}: the agents' rules deploy nothing, but a change to it alone does ${does.join(", ")}`);
 }
-console.log(`plan-covers: ${files.size} files ${[...parts.filter((p) => p.entries.length > 0), stationPionPart, irohWasmPart, tuiPart].map((p) => p.name).join(", ")} are built from`);
+console.log(`plan-covers: ${files.size} files ${[...parts.filter((p) => p.entries.length > 0), ...stationParts, irohWasmPart, tuiPart].map((p) => p.name).join(", ")} are built from`);
 if (missed.length) {
   console.error(missed.join("\n") + "\n(say so in scripts/plan.sh)");
   process.exit(1);

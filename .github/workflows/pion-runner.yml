@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "pion/runner/**"
+      - "pion/cli/scripts/pe-imports.py"
       - "station/native/runner/tests/**"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
@@ -15,6 +16,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "pion/runner/**"
+      - "pion/cli/scripts/pe-imports.py"
       - "station/native/runner/tests/**"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"

@@ -550,7 +550,7 @@ def plan(
             matched_any_known = True
             continue
 
-        if p.startswith("station/native/"):
+        if p.startswith(("station/native/", "pion/runner/")):
             out["gate_w8_sessions_1"] = True
             out["gate_w7_w8_sessions"] = True
             matched_any_known = True

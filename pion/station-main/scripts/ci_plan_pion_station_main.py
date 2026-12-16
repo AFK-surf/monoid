@@ -630,6 +630,11 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
                 out[k] = True
             continue
 
+        if p.startswith("pion/runner/"):
+            for k in HOST_RUNTIME_KEYS:
+                out[k] = True
+            continue
+
         if p.startswith("pion/cli/"):
             # stillfail-cli: the jobs' stillfail-job in the host's own tests (STILLFAIL_CLI); pion/cli's tests are
             # scripts/check.sh's.

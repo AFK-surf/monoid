@@ -179,6 +179,7 @@ done
   const pairs = readFileSync(signLog, "utf8").trim().split("\n");
   const expectedTarget = `${join(outOk, "stillfail/station/stillfail-station-pion")}|fail.still.station-pion`;
   assert.ok(pairs.includes(expectedTarget), `expected ${expectedTarget} in sign-station.sh args:\n${pairs.join("\n")}`);
+  assert.ok(pairs.includes(`${join(outOk, "stillfail/station/stillfail-runner")}|fail.still.runner`));
   const expectedRescue = `${join(outOk, "stillfail/rescue/stillfail-rescue")}|fail.still.rescue`;
   assert.ok(pairs.includes(expectedRescue), `expected ${expectedRescue} in sign-station.sh args:\n${pairs.join("\n")}`);
   const expectedMar = `${join(outOk, "stillfail/station/mar")}|fail.still.mar`;
@@ -245,6 +246,7 @@ const keyBy = (script: string, part: string, target: string) => execFileSync(pro
 // text without it, the head's with it), and holds the key to that one difference.
 const STATION = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"];
 const KEYED: [string, string][] = [
+  ["runner", "win32-arm64"],
   ...["launcher", "mesh", "runner", "rescue", "pion-reader"].flatMap((p) => STATION.map((t): [string, string] => [p, t])),
   ["screen", "win32-x64"], ["agent-desktop", "win32-x64"], ["agent-desktop", "darwin-arm64"],
   ["shell-station", "linux-x64"], ["shell-station", "linux-arm64"], ["shell-station", "win32-x64"],
@@ -279,8 +281,23 @@ test("existing targets' cache keys remain byte-for-byte identical to those at th
     assert.ok(list?.includes('  "pion/station/packages",\n'), "the merge base's PION_READER_INPUTS lists pion/station/packages");
     readerScript = keying(tmp, "native-base-reader.ts", show.stdout.replace(list!, list!.replace('  "pion/station/packages",\n', '  "pion/station/packages",\n' + SUMMARY)));
   }
+  // Only the Rust-to-Pion cutover changes the runner recipe. Keep the base's Ghostty wrapper and other keys.
+  let runnerScript = baseScript;
+  const rustRunner = /runner: withGhosttyVt\(\{ \.\.\.stationCrate\("station\/native\/runner".*$/m;
+  if (rustRunner.test(show.stdout)) {
+    const inputs = [
+      "pion/runner/packages", "pion/runner/pion.toml", "pion/runner/pion.lock", "pion/runner/scripts/build.sh",
+      "pion/station/TOOLCHAIN", "pion/station/scripts/ensure-pionc.sh",
+      "pion/station/packages/host_shim/native/job_memory_fence.h", "pion/cli/scripts/pe-imports.py",
+      ...["*_test.pion", "*_test.c", "AGENTS.md", "CLAUDE.md", "README.md"].map((f) => `:(exclude,glob)pion/runner/packages/**/${f}`),
+    ];
+    runnerScript = keying(tmp, "native-base-runner.ts", show.stdout.replace(rustRunner, `runner: withGhosttyVt({
+      files: (t) => [exe("stillfail-runner")(t)], targets: STATION_BINS, publish: STATION_BINS,
+      env: "STILLFAIL_RUNNER", rust: false, inputs: ${JSON.stringify(inputs)}, recipe: () => ({ pion: "native release" }),
+    }),`));
+  }
   for (const [part, target] of KEYED) {
-    const script = part === "pion-reader" ? readerScript : baseScript;
+    const script = part === "pion-reader" ? readerScript : part === "runner" ? runnerScript : baseScript;
     assert.equal(key(part, target as never), keyBy(script, part, target), `${part}:${target} cache key changed from the merge base ${base.slice(0, 10)}`);
   }
 });

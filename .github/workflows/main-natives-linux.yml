@@ -36,7 +36,15 @@ on:
       - "station/native/launcher/**"
       - "station/native/mesh/**"
       - "station/native/rescue/**"
-      - "station/native/runner/**"
+      - "pion/runner/packages/**"
+      - "pion/runner/pion.toml"
+      - "pion/runner/pion.lock"
+      - "pion/runner/scripts/build.sh"
+      - "!pion/runner/packages/**/*_test.pion"
+      - "!pion/runner/packages/**/*_test.c"
+      - "!pion/runner/packages/**/AGENTS.md"
+      - "!pion/runner/packages/**/CLAUDE.md"
+      - "!pion/runner/packages/**/README.md"
       - "station/native/screen/**"
       - "station/native/screen-linux/**"
       - "station/test/archive-rs/**"
@@ -315,11 +323,19 @@ jobs:
             station/tools/load
             vendor
             pion/cli
+            pion/runner
             pion/station/scripts
+            pion/station/packages/host_shim/native
       - uses: ./.github/actions/node
       - uses: ./.github/actions/setup-native-linux
         with:
           parts: ${{ matrix.parts }}
+      - if: contains(matrix.parts, 'runner:')
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          restore-keys: pion-station-toolchain-linux-x64-v1-
       - name: Restore Cargo registry cache
         if: matrix.family != 'other'
         uses: actions/cache/restore@v6
@@ -511,6 +527,12 @@ jobs:
             ~/.cargo/git
           key: native-cargo-reg-v2-client-mac-${{ hashFiles('client/Cargo.lock') }}
           restore-keys: native-cargo-reg-v2-client-mac-
+      - if: runner.environment != 'self-hosted' && contains(needs.plan.outputs.missing_mac_list, 'runner:')
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          restore-keys: pion-station-toolchain-darwin-arm64-v1-
       - name: Build and publish Apple native parts
         env:
           GH_TOKEN: ${{ github.token }}

@@ -23,6 +23,7 @@ const read = (p: string) => readFileSync(join(root, p), "utf8");
 const PRODUCTS: { part: string; script: string; pkg: string }[] = [
   { part: "pion-reader", script: "pion/station/scripts/build.sh", pkg: "pion/station/packages/smoke" },
   { part: "station-pion", script: "pion/station-host/scripts/build.sh", pkg: "pion/station-host/host_main" },
+  { part: "runner", script: "pion/runner/scripts/build.sh", pkg: "pion/runner/packages/stillfail_runner" },
   { part: "cli", script: "pion/cli/scripts/build.sh", pkg: "pion/cli/packages/stillfail_cli" },
 ];
 
@@ -116,9 +117,15 @@ function scriptFiles(script: string): string[] {
   const found = new Set<string>();
   for (const m of text.matchAll(/"\$([A-Za-z_]+)\/([^"$]+\.(?:c|h|o|a|rs))"/g)) {
     if (m[1] === "PION_RT_DIR" || m[1] === "work" || m[1] === "shell_dir") continue;
+    // The runner links the prebuilt Ghostty VT archive. Its key is part of the runner recipe.
+    if (m[1] === "vt" && m[2] === "lib/libghostty-vt.a") continue;
     const dir = dirs.get(m[1]!);
     assert.ok(dir, `${script}: $${m[1]} names no directory this test knows; teach scriptFiles it`);
     found.add(posix.join(dir, m[2]!));
+  }
+  // The runner selects its platform C file in a shell loop.
+  if (dirs.has("RUNNER_DIR")) {
+    for (const name of ["vt", "unix", "win"]) found.add(`${dirs.get("RUNNER_DIR")}/packages/stillfail_runner/native/runner_${name}.c`);
   }
   const queue = [...found];
   while (queue.length > 0) {
@@ -142,6 +149,14 @@ for (const { part, script } of PRODUCTS) {
     assert.deepEqual(scriptFiles(script).filter((f) => !inKey(f)), [], `add these to ${part}'s inputs in scripts/native.ts`);
   });
 }
+
+test("the runner keys the shared Windows fence and PE check, without Rust or test inputs", () => {
+  const inKey = pathspec(inputsOf("runner"))!;
+  const fence = "pion/station/packages/host_shim/native/job_memory_fence.h";
+  assert.ok(scriptFiles("pion/runner/scripts/build.sh").includes(fence));
+  for (const path of [fence, "pion/cli/scripts/pe-imports.py", "pion/station/TOOLCHAIN", "pion/station/scripts/ensure-pionc.sh", "pion/runner/pion.lock", "pion/runner/scripts/build.sh"]) assert.ok(inKey(path), path);
+  for (const path of ["station/native/runner/src/main.rs", "pion/runner/scripts/test.sh", "pion/runner/tests/native.c", "pion/runner/packages/stillfail_runner/src/main_test.pion"]) assert.ok(!inKey(path), path);
+});
 
 test("the scripts' own C files are seen: the harness links the replica carry's", () => {
   const harness = scriptFiles("pion/station-test-harness/build.sh");

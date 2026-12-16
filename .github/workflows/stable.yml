@@ -1201,7 +1201,7 @@ jobs:
       - if: steps.missing.outputs.list != ''
         uses: ./.ci-workflow/.github/actions/setup-native-linux
         with: { parts: "${{ steps.missing.outputs.list }}" }
-      - if: contains(steps.missing.outputs.list, 'pion-reader:') || contains(steps.missing.outputs.list, 'station-pion:') || contains(steps.missing.outputs.list, 'cli:')
+      - if: contains(steps.missing.outputs.list, 'pion-reader:') || contains(steps.missing.outputs.list, 'station-pion:') || contains(steps.missing.outputs.list, 'cli:') || contains(steps.missing.outputs.list, 'runner:')
         uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain

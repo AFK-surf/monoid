@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     paths:
+      - "pion/runner/**"
       - "pion/station-main/**"
       - "pion/station-host/**"
       - "pion/cli/**"
@@ -252,6 +253,7 @@ jobs:
             pion/station-main
             pion/station-test-harness
             pion/cli
+            pion/runner
             pion/sched
             pion/rules
             pion/base
@@ -827,6 +829,7 @@ jobs:
             pion/station-main
             pion/station-test-harness
             pion/cli
+            pion/runner
             pion/sched
             pion/rules
             pion/base
@@ -1422,7 +1425,6 @@ jobs:
             .github
             scripts
             station/test
-            station/native/runner
             pion/client-core/test
             pion/station-host
             pion/station-main
@@ -1431,6 +1433,7 @@ jobs:
             pion/rules
             pion/sched
             pion/cli
+            pion/runner
             pion/plugin_registry
             pion/plugin_sdk
             pion/tools

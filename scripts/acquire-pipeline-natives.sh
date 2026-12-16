@@ -9,11 +9,8 @@
 # Expects JOB_END, RUNNER_TEMP, GITHUB_REPOSITORY, GITHUB_REF, GITHUB_SHA, and GH_TOKEN. Archives land in <out-dir>
 # (never the shell's inbox, which acquire-shell-station.sh may clear while both run): copy them into
 # $STILLFAIL_NATIVE_INBOX before `native.ts ensure`. A part not restored by the deadline is left to `ensure`, whose
-# error says what is missing, except for `runner` and `launcher` on Linux x64: built here with cargo for this job's
-# tests alone (never published), as these jobs have no cargo-zigbuild, and changes to station/native/{runner,launcher}
-# are published only once they merge (`launcher` builds locally in ~10 s immediately whenever still unpublished — on
-# branches instead of waiting on pipeline.yml's queued natives-build-linux, and on main if still unpublished after
-# wait-shell).
+# error says what is missing. Linux x64 jobs can build the launcher, CLI and runner locally for tests only.
+# Build launcher and CLI immediately. Prefer the pipeline runner on branches, then build it if the handoff fails.
 set -euo pipefail
 
 target="${1:?usage: acquire-pipeline-natives.sh <target> <reserve-seconds> <out-dir> <part>...}"
@@ -45,17 +42,28 @@ lacking() {
 }
 # The runner's archive built here, as native.ts unpacks one: its file at the archive's root.
 runner_here() {
-  local i spec a
+  local i spec a tmp vt
   for i in "${!missing_specs[@]}"; do
     spec="${missing_specs[$i]}"
     [ "${spec%%:*}" = runner ] || continue
     a="${assets[$i]}"
     [ -f "$out/$a" ] && continue
-    if [ "$target" != linux-x64 ] || [ "$(uname -s)-$(uname -m)" != Linux-x86_64 ] || ! command -v cargo >/dev/null 2>&1; then continue; fi
+    if [ "$target" != linux-x64 ] || [ "$(uname -s)-$(uname -m)" != Linux-x86_64 ]; then continue; fi
     echo "runner:$target not published nor handed over: building it here for this job alone"
-    cargo build --release --locked --manifest-path station/native/runner/Cargo.toml &&
-      tar -czf "$out/$a" -C station/native/runner/target/release stillfail-runner ||
+    tmp="$out/.$a.tmp.$$"
+    mkdir -p "$tmp.d"
+    # path ensures the pinned VT archive. Use the host cc only for this job's private binary, as for cli_here.
+    if vt="$(node scripts/native.ts path ghostty-vt "$target")" &&
+       env -u PIONC -u PION_QBE -u PION_RT_DIR -u PION_REPO_URL -u PION_TOOLCHAIN_FILE -u ZIG_BIN -u RUNNER_OPT \
+         GHOSTTY_VT_DIR="$vt" RUNNER_HOST_CC=1 PION_REQUIRE_PINNED=1 \
+         bash pion/runner/scripts/build.sh linux-x64 "$tmp.d/stillfail-runner" &&
+       tar -czf "$tmp" -C "$tmp.d" stillfail-runner; then
+      mv -f "$tmp" "$out/$a"
+    else
+      rm -f "$tmp"
       echo "::warning::runner:$target could not be built here"
+    fi
+    rm -rf "$tmp.d"
   done
 }
 # The launcher's archive built here, as native.ts unpacks one: its file at the archive's root (debug build, ~10 s,
