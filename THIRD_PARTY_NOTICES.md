@@ -71,7 +71,7 @@ still.fail's apps (`pion/app`, on the component library `pion/ui`) are written i
 
 ## Installed dependencies
 
-JavaScript, Rust and Android dependencies are recorded in their package manifests and lockfiles and retain their respective licenses. Inter is supplied by `@fontsource-variable/inter` under the SIL Open Font License. The apps carry JetBrains Mono (`pion/app/assets/fonts/jetbrains_mono.ttf`, Copyright 2020 The JetBrains Mono Project Authors) under the SIL Open Font License 1.1, whose text is below. Electron and application bundles include additional third-party components; preserve the notices distributed with them.
+JavaScript, Rust and Android dependencies are recorded in their package manifests and lockfiles and retain their respective licenses. Inter is supplied by `@fontsource-variable/inter` under the SIL Open Font License. The apps carry JetBrains Mono (`pion/ui/packages/sf_assets_data/src/jetbrains_mono.ttf`, Copyright 2020 The JetBrains Mono Project Authors) under the SIL Open Font License 1.1, whose text is below. Electron and application bundles include additional third-party components; preserve the notices distributed with them.
 
 The core bundles [alien-signals](https://github.com/stackblitz/alien-signals) 3.2.1 under this license:
 

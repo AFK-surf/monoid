@@ -253,7 +253,7 @@ class PlanPionUiTest(unittest.TestCase):
             self.assertEqual(plan_paths([font], event=event), {k: k == "client_core_test" for k in ALL_KEYS})
 
     def test_sf_assets_data_also_runs_client_core_test(self) -> None:
-        res = plan_paths(["pion/ui/packages/sf_assets_data/src/math_glyphs.pion"])
+        res = plan_paths(["pion/ui/packages/sf_assets_data/src/math_glyphs.gz"])
         self.assertTrue(res["ui_suites"])
         self.assertTrue(res["client_core_test"])
         self.assertFalse(res["client_core_contract"])

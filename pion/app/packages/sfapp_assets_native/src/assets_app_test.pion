@@ -11,8 +11,20 @@ fn check_app_assets(cond : Bool, msg : String) -> Unit {
 
 test "sfapp_assets_native registers Inter and Share fonts cleanly" {
   check_app_assets(inter_gz().length() == 457818, "inter_gz exact length")
+  check_app_assets(
+    zip::sha256(inter_gz()) == "0288e7653c4ac796e9fcd07885ae895548f8231541c7d218d8202c8f8effe6a2",
+    "inter_gz exact SHA-256",
+  )
   check_app_assets(share_400_gz().length() == 97995, "share_400_gz exact length")
+  check_app_assets(
+    zip::sha256(share_400_gz()) == "f9370d9773226a0fd024ad17b402e84ad98217c3b486a8a32ff711020a99ebc6",
+    "share_400_gz exact SHA-256",
+  )
   check_app_assets(share_600_gz().length() == 98596, "share_600_gz exact length")
+  check_app_assets(
+    zip::sha256(share_600_gz()) == "8e258027d2980667fbcb10290287329b550d86c0a7319c790dfa629c9b543914",
+    "share_600_gz exact SHA-256",
+  )
 
   match zip::gunzip(inter_gz()) {
     Some(ttf) => check_app_assets(ttf.length() > 700000, "inter TTF gunzips cleanly")
