@@ -114,7 +114,7 @@ pub struct PlaceCheckJob {
   pub data : String
   pub home : String
   pub is_mac : Bool
-  pub mounts : Array[String]
+  pub mounts : ImmArray[String]
   pub drive_state : Option[host_connects::DriveHttpState]
   pub flight : host_connects::PlaceFlight
   pub place_done : Mutex[Array[(Int64, String, String)]]
@@ -133,7 +133,7 @@ fn PlaceCheckJob::run(self : PlaceCheckJob, w : World, stop : host_runtime::Canc
   let places = match self.drive_state {
     Some(d) => d.places_for(w, stop, self.data, self.home)
     None => {
-      let ms = if self.mounts.length() > 0 { self.mounts } else { host_connects::platform_mounts_soon(w, stop) }
+      let ms = if self.mounts.length() > 0 { self.mounts.to_array() } else { host_connects::platform_mounts_soon(w, stop) }
       host_connects::Places::new(self.is_mac, self.home, own=self.data, mounts=ms, flight=Some(self.flight))
     }
   }
@@ -253,6 +253,9 @@ enum Job {
   AdminListChatsStat(AdminListChatsStatJob)
   ClearEndedUnlink(ClearEndedUnlinkJob)
   PrepareMessage(MessagePrepJob)
+  // What a Slack worker asks of host_sessions (slack_models_hook.pion `take_slack_asks`).
+  SlackModels(host_connects::SlackModelsAsk)
+  SlackUpgrade(host_connects::SlackUpgradeAsk)
   CarrySubagents(CarrySubagentsJob)
   // A Claude login renewed before a turn starts on it (claude_handed.pion).
   ClaudeHanded(ClaudeHandedJob)
@@ -579,6 +582,8 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(AdminListChatsStat(job)) => job.run()
           Some(ClearEndedUnlink(job)) => job.run()
           Some(PrepareMessage(job)) => job.run(w)
+          Some(SlackModels(ask)) => { let _ = ask.reply.send(slack_models_hook_cb(w, ask.data, ask.connect_id, ask.user, ask.first_only).to_imm()) }
+          Some(SlackUpgrade(ask)) => { let _ = ask.reply.send(upgrade_slack_connect_manifest(w, ask.data, ask.connect_id, ask.stop)) }
           Some(CarrySubagents(job)) => job.run()
           Some(ClaudeHanded(job)) => job.run(w)
           Some(KimiHanded(job)) => job.run(w)
@@ -665,7 +670,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     McpList(j) => answer(j.rid, Err("station stopping"), j.done)
     McpCall(j) => answer(j.rid, Err("station stopping"), j.done)
     PluginCall(j) => answer(j.rid, Err("station stopping"), j.done)
-    PluginHook(j) => j.feed.queue.forget(j.key)
+    PluginHook(j) => j.queue.forget(j.key)
     MemoryEdit(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     AirplayInstall(j) => j.finish(said(503, "station stopping"))
     DeviceScan(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
@@ -736,6 +741,8 @@ fn refuse_wait_job(job : Job) -> Unit {
     AdminListChatsStat(j) => { let _ = j.done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
     ClearEndedUnlink(j) => j.refuse()
     PrepareMessage(j) => j.complete(Err("station stopping"))
+    SlackModels(ask) => { let _ = ask.reply.send([]) }
+    SlackUpgrade(ask) => { let _ = ask.reply.send(Err("station stopping")) }
     CarrySubagents(j) => j.refuse()
     ClaudeHanded(j) => j.refuse()
     KimiHanded(j) => j.refuse()

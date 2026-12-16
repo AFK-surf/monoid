@@ -170,7 +170,7 @@ fn handle_cap_action(
 }
 
 // Forwards a `cap-action` event to the station owning `(connect_id, channel, thread_ts)` if routed remotely,
-// calling `on_status(w, "ok" | "stale" | "err")`. Returns `true` if forwarded remotely (or failed to forward),
+// telling `on_status` "ok", "stale" or "err". Returns `true` if forwarded remotely (or failed to forward),
 // `false` if this station owns the thread locally.
 fn maybe_forward_cap_action(
   w : World,
@@ -183,7 +183,7 @@ fn maybe_forward_cap_action(
   waits : WaitPool,
   stop : host_runtime::CancelToken,
   ev : host_connects::ConnectInboundEvent,
-  on_status : (World, String) -> Unit,
+  on_status : ForwardDone,
 ) -> Bool {
   let here = field(remoting.cloud_state(), "station")
   let target = match db.first(
@@ -196,12 +196,12 @@ fn maybe_forward_cap_action(
   if target == "" || target == here { return false }
   let p = match plane {
     Some(pl) => pl
-    None => { on_status(w, "err"); return true }
+    None => { on_status.status("err"); return true }
   }
   let ws = if ev.workspace != "" { ev.workspace } else { home_workspace(w, data).unwrap_or("") }
   let entry = match local_connect_entry(data, ev.connect_id) {
     Some(e) => e
-    None => { on_status(w, "stale"); return true }
+    None => { on_status.status("stale"); return true }
   }
   let _ = connects
   let req = build_forward_connect_event(here, ws, entry, "", ev)
@@ -210,12 +210,12 @@ fn maybe_forward_cap_action(
     stop,
     workspace: ws,
     target,
-    request: req,
+    request: base_codec::json_stringify(req),
     on_done: None,
     on_status: Some(on_status),
   })
   match submit_routed_forward(connect_pool, waits, job) {
-    ForwardFailed => on_status(w, "err")
+    ForwardFailed => on_status.status("err")
     _ => ()
   }
   true
@@ -237,9 +237,7 @@ fn handle_feishu_cap_action_inbound(
   ev : host_connects::ConnectInboundEvent,
 ) -> Unit {
   let msg_ts = ev.message_ts
-  let done = fn(_fw : World, status : String) -> Unit {
-    host_connects::feishu_cap_action_done(msg_ts, status)
-  }
+  let done = ForwardDone::FeishuCap(msg_ts)
   if maybe_forward_cap_action(w, db, owner.data, remoting, connects, plane, connect_pool, waits, stop, ev, done) {
     return
   }

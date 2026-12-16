@@ -46,7 +46,7 @@ test "a folder plan: folders given and new kept, a model's made-up chats, names 
   let many = match sanitize_plan("{\"newFolders\":[" + folders.to_string() + "],\"moves\":[" + moves.to_string() + "]}", input) { Some(p) => organize_plan_json(p); None => panic("many") }
   debug_assert(many == "{\"newFolders\":[{\"name\":\"F0\"}],\"moves\":[{\"station\":\"s1\",\"thread\":1,\"project\":\"F0\"}]}", many)
   let long : Array[OrganizeChat] = [OrganizeChat::{ station: "s", thread: 1L, title: xs(250), snippet: "", tags: [] }]
-  let given = organize_model_input(OrganizeInput::{ folders: [OrganizeFolder::{ name: "A", note: "" }], chats: long })
+  let given = organize_model_input(OrganizeInput::{ folders: [OrganizeFolder::{ name: "A", note: "" }], chats: long.to_imm() })
   debug_assert(given == "{\"folders\":[{\"name\":\"A\"}],\"chats\":[{\"station\":\"s\",\"thread\":1,\"title\":\"" + xs(200) + "\"}]}", given)
 }
 

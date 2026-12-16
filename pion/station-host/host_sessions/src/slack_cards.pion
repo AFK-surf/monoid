@@ -627,22 +627,12 @@ fn slack_pressed(
         ("turn", sj(tid)),
       ]))
       let cap_ev = host_connects::ConnectInboundEvent::{ ..ev, kind: "cap-action", channel, thread_ts: thread, message_ts: asked, author: user, text: cap_payload, is_mention: false, files_json: "" }
-      let on_status = fn(_fw : World, status : String) -> Unit {
-        if status == "ok" {
-          answered.add(asked)
-          let _ = pool.submit(SlackPress(ok_job))
-        } else if status == "stale" {
-          answered.add(asked)
-          let _ = pool.submit(SlackPress(stale_job))
-        } else {
-          let _ = pool.submit(SlackPress(err_job))
-        }
-      }
+      let on_status = ForwardDone::Cap(pool, ok_job, stale_job, err_job, answered, asked)
       if maybe_forward_cap_action(w, db, data, remoting, connects, plane, pool, waits, stop, cap_ev, on_status) {
         return false
       }
       let status = handle_cap_action(w, s, engine, db, owner, ev.connect_id, ev.surface, channel, thread, act, session, tid, workspace=ev.workspace, home_ws=home)
-      on_status(w, status)
+      on_status.status(status)
       return false
     }
     None => ()
@@ -673,9 +663,7 @@ fn slack_pressed(
         let ok_job = SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: words.tr("station.feishu.sent", []), payload: ev.text, said: "", words: words, ended: "", card_type: "", text: "" }
         let err_job = SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: words.tr("station.slack.answerUnconfirmed", []), payload: ev.text, said: "", words: words, ended: "", card_type: "", text: "" }
         let slc = SlackLoginCodeLocal::{ ev: login_ev, home: home, channel: channel, thread: thread, asked: asked, user: user, code: code, ok_job: ok_job, err_job: err_job }
-        let on_done = Some(fn(_fw : World, ok : Bool) -> Unit {
-          let _ = pool.submit(SlackPress(if ok { ok_job } else { err_job }))
-        })
+        let on_done = Some(ForwardDone::Press(pool, ok_job, err_job, None))
         match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, pool, waits, stop, login_ev, on_done=on_done, owner_box=owner_box, groups=groups, local_override=Some(PendingInboundItem::SlackLoginCode(slc))) {
           Handled => return false
           ForwardFailed => { tell_job(words.tr("station.slack.answerUnconfirmed", [])); return false }
@@ -716,14 +704,7 @@ fn slack_pressed(
     answered.add(asked)
     let ok_job = SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: "", payload: ev.text, said: said, words: words, ended: "", card_type: "", text: "" }
     let err_job = SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: words.tr("station.slack.answerUnconfirmed", []), payload: ev.text, said: "", words: words, ended: "", card_type: "", text: "" }
-    let on_done = Some(fn(_fw : World, ok : Bool) -> Unit {
-      if ok {
-        let _ = pool.submit(SlackPress(ok_job))
-      } else {
-        answered.drop(asked)
-        let _ = pool.submit(SlackPress(err_job))
-      }
-    })
+    let on_done = Some(ForwardDone::Press(pool, ok_job, err_job, Some((answered, asked))))
     match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, pool, waits, stop, message, on_done=on_done, owner_box=owner_box, groups=groups) {
       Handled => return false
       ForwardFailed => {
@@ -821,9 +802,7 @@ fn dispatch_slack_login_code_local(
   stop : host_runtime::CancelToken,
   slc : SlackLoginCodeLocal,
 ) -> Unit {
-  let on_done = Some(fn(_fw : World, ok : Bool) -> Unit {
-    let _ = pool.submit(SlackPress(if ok { slc.ok_job } else { slc.err_job }))
-  })
+  let on_done = Some(ForwardDone::Press(pool, slc.ok_job, slc.err_job, None))
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, pool, waits, stop, slc.ev, on_done=on_done, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::SlackLoginCode(slc))) {
     Handled => ()
     ForwardFailed => { let _ = pool.submit(SlackPress(slc.err_job)) }

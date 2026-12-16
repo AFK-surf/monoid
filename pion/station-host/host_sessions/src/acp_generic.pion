@@ -60,7 +60,7 @@ fn generic_raw_id(id : String, profile : String, home : String, spec~ : String =
 fn generic_launch_spec_digest(spec : station_drivers::DriverLaunchSpec) -> String {
   match base_codec::json_parse(spec.setup_json.unwrap_or("")) {
     Ok(v) => field(v,"acpSpec")
-    Err(_) => station_drivers::acp_spec_digest(spec.program,spec.args)
+    Err(_) => station_drivers::acp_spec_digest(spec.program,spec.args.to_array())
   }
 }
 

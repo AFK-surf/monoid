@@ -268,10 +268,9 @@ test "parity(card-outcomes-no-history): v13 upgrade non-blocking install, zero e
   let worker = CardOutcomeWorker::new()
   let stop = host_runtime::CancelToken::new()
   let box = cbp_new_box()
-  let run_inline = fn(task : () -> Unit) -> Unit { task() }
-  let (ready_before, _) = actor_card_tick(run_inline, db2, path, 1000L, false, false, worker, stop, box)
+  let (ready_before, _) = actor_card_tick(None, db2, path, 1000L, false, false, worker, stop, box)
   debug_assert(!ready_before, "does not install before serving=true")
-  let (ready_after, _) = actor_card_tick(run_inline, db2, path, 1000L, true, false, worker, stop, box)
+  let (ready_after, _) = actor_card_tick(None, db2, path, 1000L, true, false, worker, stop, box)
   debug_assert(ready_after, "v13 upgrade installs card_outcomes when serving=true")
   db2.set_query_observer(None)
   debug_assert(bad_entries_sql == "", "install must not read entries columns, saw: " + bad_entries_sql)

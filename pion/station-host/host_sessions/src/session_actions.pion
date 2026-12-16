@@ -493,25 +493,38 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   }
 }
 
+// Who a clear of a session's ended jobs is answered to: a member's ask, or (tests) a channel of status and body.
+enum ClearAnswer {
+  Member(host_mesh::MemberAsk)
+  Chan(Channel[(Int, String)])
+}
+
+fn ClearAnswer::say(self : ClearAnswer, status : Int, body : String) -> Unit {
+  match self {
+    Member(ask) => ask.answer(status, "application/json", body)
+    Chan(ch) => { let _ = ch.send((status, body)) }
+  }
+}
+
 struct ClearEndedUnlinkJob {
   gate : Channel[Result[String, (Int, String)]]
-  paths : Array[String]
-  reply_fn : (Int, String) -> Unit
+  paths : ImmArray[String]
+  to : ClearAnswer
 }
 
 fn ClearEndedUnlinkJob::run(self : ClearEndedUnlinkJob) -> Unit {
   match self.gate.recv() {
     Some(Ok(body)) => {
       for p in self.paths { let _ = station_sys::unlink(p) }
-      (self.reply_fn)(200, body)
+      self.to.say(200, body)
     }
-    Some(Err((code, msg))) => (self.reply_fn)(code, msg)
-    None => (self.reply_fn)(503, "{\"error\":\"station is stopping\"}")
+    Some(Err((code, msg))) => self.to.say(code, msg)
+    None => self.to.say(503, "{\"error\":\"station is stopping\"}")
   }
 }
 
 fn ClearEndedUnlinkJob::refuse(self : ClearEndedUnlinkJob) -> Unit {
-  (self.reply_fn)(503, "{\"error\":\"station is stopping\"}")
+  self.to.say(503, "{\"error\":\"station is stopping\"}")
 }
 
 fn clear_ended_unlink_paths(jobs : station_jobs::JobManager, rows : Array[(String, String)]) -> Array[String] {
@@ -535,7 +548,7 @@ fn clear_ended_jobs_async(
   events : MemberEvents,
   key : String,
   waits : WaitPool,
-  reply_fn : (Int, String) -> Unit,
+  to : ClearAnswer,
 ) -> Option[host_http::Reply] {
   if !session_here(db, key) { return Some(said_refusal(404, "unknown session " + key)) }
   let k = base_codec::json_str(key)
@@ -550,7 +563,7 @@ fn clear_ended_jobs_async(
   for r in preview { preview_pairs.push((text_column(r, "id"), text_column(r, "log"))) }
   let unlink_paths = clear_ended_unlink_paths(jobs, preview_pairs)
   let gate : Channel[Result[String, (Int, String)]] = Channel::new(1)
-  if !waits.submit(Job::ClearEndedUnlink(ClearEndedUnlinkJob::{ gate: gate, paths: unlink_paths, reply_fn: reply_fn })) {
+  if !waits.submit(Job::ClearEndedUnlink(ClearEndedUnlinkJob::{ gate: gate, paths: unlink_paths.to_imm(), to: to })) {
     return Some(reply(503, "{\"error\":\"station is busy\"}"))
   }
   let gone = db.tx(fn(t : sql_db::Db) -> Result[Array[(String,String)],sql_db::SqlError] {

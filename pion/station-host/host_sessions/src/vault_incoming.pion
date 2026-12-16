@@ -21,7 +21,7 @@ fn revoke(until : Mutex[Int64]) -> Unit {
 }
 
 struct IncomingGrant {
-  authorize : (base_codec::Json) -> Bool
+  authorize : GrantAuthority
   peer : String
   workspace : String
   raw : String
@@ -37,7 +37,7 @@ fn receive_incoming_vault(
   work : (String) -> String,
   submit : (IncomingGrant) -> Bool,
   rig : Bool = false,
-  authorize : (base_codec::Json) -> Bool = fn(_ : base_codec::Json) -> Bool { true },
+  authorize : GrantAuthority = GrantAuthority::Any,
 ) -> Result[base_codec::Json,String] {
   let method = field(request,"method")
   let id = field(request,"id")
@@ -151,7 +151,7 @@ fn run_incoming_vault(
         p.ask(Some(job.workspace),job.peer,base_codec::json_obj(extra),None)
       }
       if field(request, "method") == "vault.capture" {
-        let cap = execute_incoming_capture(w, request, job.work, held, stop, job.authorize)
+        let cap = execute_incoming_capture(w, request, job.work, held, stop, fn(r : base_codec::Json) -> Bool { job.authorize.allows(r) })
         // Atomically arbitrate under `sent` lock against `vault.revoke`:
         // either already revoked (skip `vault.done`) or committed & removed before releasing the lock.
         if claim_capture_delivery(sent, key, clock_now_ms(w) / 1000L) {
@@ -164,7 +164,7 @@ fn run_incoming_vault(
       }
       let ran = execute_incoming_vault(w,request,job.work,held,stop,door,fn() -> Result[host_mesh::PeerAnswer,String] {
         tell("vault.used",[])
-      },job.authorize)
+      },fn(r : base_codec::Json) -> Bool { job.authorize.allows(r) })
       let result = match ran {
         Ok(r) => match r.to_json() {
           Obj(fields) => { base_codec::json_obj_set(fields,"used",base_codec::json_bool(true)); base_codec::json_obj(fields) }
@@ -182,15 +182,28 @@ fn run_incoming_vault(
   forget_incoming(sent,key)
 }
 
-fn rig_vault_authorization(data : String, devices : Option[host_devices::DevicesService], ws : String, peer : String) -> (base_codec::Json) -> Bool {
-  let device_handle = match devices { Some(d) => Some(d.clone()); None => None }
-  fn(request : base_codec::Json) -> Bool {
-    if !(check_rig_peer_gate(data,device_handle,ws,peer,request) is Ok(true)) { return false }
-    match device_handle {
-      Some(d) => d.record_rig_command(ws,peer,field(request,"session"),field(request,"id"),"",field(request,"command"),secret=true)
-      None => ()
+// Whether a command another station sent may run here as it starts: any (a full station's), or a rig's, checked
+// against that rig's grants for the peer and recorded on its devices.
+enum GrantAuthority {
+  Any
+  Rig(String, Option[host_devices::DevicesService], String, String)
+}
+
+fn rig_vault_authorization(data : String, devices : Option[host_devices::DevicesService], ws : String, peer : String) -> GrantAuthority {
+  GrantAuthority::Rig(data, match devices { Some(d) => Some(d.clone()); None => None }, ws, peer)
+}
+
+fn GrantAuthority::allows(self : GrantAuthority, request : base_codec::Json) -> Bool {
+  match self {
+    Any => true
+    Rig(data, device_handle, ws, peer) => {
+      if !(check_rig_peer_gate(data,device_handle,ws,peer,request) is Ok(true)) { return false }
+      match device_handle {
+        Some(d) => d.record_rig_command(ws,peer,field(request,"session"),field(request,"id"),"",field(request,"command"),secret=true)
+        None => ()
+      }
+      true
     }
-    true
   }
 }
 

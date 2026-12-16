@@ -53,7 +53,7 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
       Obj(_) => {
         let job = PeerRename(PeerProjectRename::{
           ask:req,data:self.data,home_ws:optional(field(cloud,"workspace")),
-          ws:ws,events:self.events,box:owner.box,rename_locks:self.rename_locks,rename_obj:prop(request,"rename"),
+          ws:ws,box:owner.box,rename_locks:self.rename_locks,rename_json:base_codec::json_stringify(prop(request,"rename")),
         })
         if !waits.submit(job) {
           req.answer(Err("station is busy; retry shortly"))

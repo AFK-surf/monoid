@@ -192,7 +192,7 @@ test "parity(claude): live stream_turn_with real OAuth refresh success, two-step
   let o0 = station_drivers::OpenOptions::new("k-cc", p_no_art, dir, "http://127.0.0.1:4750/mcp", "tok", dir, fn(_ : String) -> Bool { true }, fn() -> String { "11111111-1111-4111-8111-111111111111" })
   let o1 = station_drivers::OpenOptions::{ ..o0, instructions: "chat rules" }
   let built = match station_drivers::build_claude_launch(o1) { Ok(s) => s; Err(e) => panic("build_claude_launch: " + e) }
-  debug_assert(station_drivers::env_get(built.env, "CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "claudeArtifacts:false sets CLAUDE_CODE_DISABLE_ARTIFACT=1")
+  debug_assert(built.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "claudeArtifacts:false sets CLAUDE_CODE_DISABLE_ARTIFACT=1")
   let row : Map[String, base_codec::Json] = Map::new()
   row.set("runtime", base_codec::json_str("claude"))
   debug_assert(warm_signature(station_drivers::RuntimeKind::Claude, row, claude_artifacts=true) != warm_signature(station_drivers::RuntimeKind::Claude, row, claude_artifacts=false), "warm_signature distinguishes claudeArtifacts")
@@ -209,8 +209,8 @@ test "parity(codex): build_codex_launch MCP/plugin/resume config and live app-se
   let prof = station_drivers::Profile::default("p-cx", Some(station_drivers::RuntimeKind::Codex), home)
   let o0 = station_drivers::OpenOptions::new("k-cx", prof, dir, "http://127.0.0.1:4750/mcp", "tok-cx", dir, fn(_ : String) -> Bool { true }, fn() -> String { "33333333-3333-4333-8333-333333333333" })
   let built = match station_drivers::build_codex_launch(o0) { Ok(s) => s; Err(e) => panic("build_codex_launch: " + e) }
-  debug_assert(built.args.join(" ").contains("app-server"), "codex launches app-server")
-  debug_assert(station_drivers::env_get(built.env, "CODEX_HOME") == Some(home), "codex sets CODEX_HOME")
+  debug_assert(built.args.to_array().join(" ").contains("app-server"), "codex launches app-server")
+  debug_assert(built.env_var("CODEX_HOME") == Some(home), "codex sets CODEX_HOME")
 
   // 2. Live subprocess Codex app-server lifecycle: item/agentMessage/delta + item/completed + turn/completed (success).
   let script =

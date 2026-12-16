@@ -501,13 +501,9 @@ fn test_slack_sf_modal_typeahead_e2e(w : World, base : String) -> Result[Unit, S
   let _ = station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes())
 
   // Register models hook matching slack.test.ts:780-785 (modelsFirst for U1 returns first 2).
-  host_connects::register_slack_models_hook(fn(_w : World, _data : String, _cid : String, user : String, first_only : Bool) -> Array[(String, Option[String])] {
-    if first_only && user == "U1" {
-      [("claude", Some("claude-opus-5-5")), ("claude", Some("claude-sonnet-5-5"))]
-    } else {
-      [("claude", Some("claude-opus-5-5")), ("claude", Some("claude-sonnet-5-5")), ("codex", None)]
-    }
-  })
+  // (answered on a thread of the test's own, as host_sessions answers on a pool's)
+  let hooks = host_connects::SlackHooksTo::{ models: host_runtime::BoundedChan::new(16), upgrades: host_runtime::BoundedChan::new(4), wake: 0L }
+  host_connects::register_slack_hooks(Some(hooks))
 
   let ws_listener = tcp_listen(w, "127.0.0.1", 0)
   if ws_listener < 0 { return Err("sf ws listen failed") }
@@ -529,6 +525,21 @@ fn test_slack_sf_modal_typeahead_e2e(w : World, base : String) -> Result[Unit, S
   let mut err_opt : Option[String] = None
 
   scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(stop) {
+        match hooks.models.recv_timeout(50L) {
+          Ok(Some(ask)) => {
+            let _ = ask.reply.send(if ask.first_only && ask.user == "U1" {
+              [("claude", Some("claude-opus-5-5")), ("claude", Some("claude-sonnet-5-5"))]
+            } else {
+              [("claude", Some("claude-opus-5-5")), ("claude", Some("claude-sonnet-5-5")), ("codex", None)]
+            })
+          }
+          Ok(None) => break
+          Err(_) => ()
+        }
+      }
+    })
     spawn(s, fn() -> Unit {
       let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
       let r = match opened { Ok(x) => x; Err(_) => { tcp_close(w, http_listener); return } }
@@ -778,5 +789,49 @@ fn test_slack_sf_modal_typeahead_e2e(w : World, base : String) -> Result[Unit, S
     host_runtime::cancel(stop)
     let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr())
   })
+  // (let go as the station's are: none left asking a thread that ended)
+  host_connects::register_slack_hooks(None)
+  hooks.models.close()
+  hooks.upgrades.close()
   match err_opt { Some(e) => Err(e); None => Ok(()) }
+}
+
+// Four connects' manifests upgraded at once from threads of one pool (a working status refused on each): each upgrade
+// runs on its asking thread, so none waits on work queued behind it in that pool. Nothing takes the hooks' asks here,
+// as a saturated pool would not: an upgrade asked of them would never come back.
+fn test_slack_upgrade_saturated_pool_e2e(w : World, base : String) -> Result[Unit, String] {
+  let dir = base + "/slack-upgrade-inline"
+  if !station_sys::mkdir_p(dir) { return Err("mkdir " + dir) }
+  // (four Slack connects, each with its owner's configuration token: each has a manifest to upgrade)
+  let connects : Array[String] = []
+  for i in 0..<4 {
+    connects.push("{\"id\":\"sl-up-" + i.to_string() + "\",\"kind\":\"slack\",\"createdBy\":{\"id\":\"U-own\"},\"slack\":{\"botToken\":\"xoxb-" + i.to_string() + "\",\"appId\":\"A" + i.to_string() + "\",\"team\":{\"id\":\"T1\"}}}")
+  }
+  let cfg = "{\"connects\":[" + connects.join(",") + "],\"slackConfigTokens\":[{\"by\":\"U-own\",\"expiresAt\":4102444800000}]}"
+  if !station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()) { return Err("config") }
+  let hooks = host_connects::SlackHooksTo::{ models: host_runtime::BoundedChan::new(1), upgrades: host_runtime::BoundedChan::new(1), wake: 0L }
+  host_connects::register_slack_hooks(Some(hooks))
+  let ran = AtomicInt::new(0)
+  let done : Channel[Bool] = Channel::new(4)
+  scope(w, fn(s : Scope) -> Unit {
+    for i in 0..<4 {
+      spawn(s, fn() -> Unit {
+        let ok = host_connects::slack_status_upgrade_inline(w, dir, "sl-up-" + i.to_string(), fn(_w : World, _d : String, _c : String, _stop : host_runtime::CancelToken) -> Result[Bool, String] {
+          let _ = ran.fetch_add(1)
+          Ok(true)
+        })
+        let _ = done.send(ok)
+      })
+    }
+  })
+  let mut all_ok = true
+  for _ in 0..<4 {
+    match done.recv_timeout(5000L) { Ok(Some(true)) => (); _ => all_ok = false }
+  }
+  let asked = match hooks.upgrades.try_recv() { Ok(Some(_)) => true; _ => false }
+  host_connects::register_slack_hooks(None)
+  hooks.models.close()
+  hooks.upgrades.close()
+  if !all_ok || ran.load() != 4 || asked { return Err("upgrades waited on the pool: ran " + ran.load().to_string() + ", asked " + asked.to_string()) }
+  Ok(())
 }

@@ -237,9 +237,9 @@ fn helper_answer(w : World, job : HelperCtx, c : Candidate, what : String, instr
   // (a Codex helper's requests kept together by its profile, as its chat's app-server's: codex.ts `Host.start` `expandRoute(…,
   // profile.id)`, the helper sharing that host in Node, regenerate-title.ts)
   let opts = station_drivers::OpenOptions::{..base,instructions:instructions,text_only:true,route:if c.runtime == "codex" { profile.id } else { row_key },os_name:station_sys::os_name(),assets_dir:assets,data_dir:data,station_env:station_environment(),agent_env:agent_env,has_keychain:keychain.0,stub_dir:keychain.1.unwrap_or(""),sep:path_sep(station_sys::os_name()),node_exec:node_exec,model:c.model,effort:optional(effort),external_token:external}
-  let spec = match station_drivers::build_driver_launch(kind,opts) { Ok(s) => if renews { s } else { without_renewal_env(s) }; Err(e) => return Err(attempt_elsewhere("open",e)) }
-  match apply_own_node_path_to_launch(spec, c.runtime, env_get(w, "PATH").unwrap_or(""), data, station_sys::os_name(), station_sys::arch_name(), host_upkeep::config_lang(w, data)) {
-    Ok(_) => ()
+  let built = match station_drivers::build_driver_launch(kind,opts) { Ok(s) => if renews { s } else { without_renewal_env(s) }; Err(e) => return Err(attempt_elsewhere("open",e)) }
+  let spec = match apply_own_node_path_to_launch(built, c.runtime, env_get(w, "PATH").unwrap_or(""), data, station_sys::os_name(), station_sys::arch_name(), host_upkeep::config_lang(w, data)) {
+    Ok(s) => s
     Err(e) => return Err(attempt_elsewhere("open", e))
   }
   let inst = station_drivers::claude_instructions_file_path(profile.home,key,"/")

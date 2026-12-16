@@ -97,7 +97,7 @@ fn ops_route(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, pool : Wa
       start_resources_sse(w, s, owner.stop, owner.data, copied, ops.resources, ops.sse_cancels, ask)
       return Some(None)
     }
-    return later(OpsJob::{ ask: ask, data: owner.data, names: copied, stop: owner.stop, work: GetResources(ops.resources) })
+    return later(OpsJob::{ ask: ask, data: owner.data, names: names_copy(copied), stop: owner.stop, work: GetResources(ops.resources) })
   }
   if ask.method == "GET" && path == "/usage/workload" {
     return Some(Some(usage_workload(w, db, owner, ops, ask, pairs)))
@@ -107,7 +107,7 @@ fn ops_route(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, pool : Wa
   if ask.method == "PUT" && (path == "/auto-chats" || loose_path(path, ["auto-chats"])) { return Some(put_auto_chats(w, db, owner, ask, overview, changed, pending)) }
   if ask.method == "PUT" && (path == "/runtimes" || loose_path(path, ["runtimes"])) { return Some(put_runtimes(w, db, owner, ask, overview, changed, pending)) }
   if ask.method == "GET" && path == "/link-preview" {
-    return later(OpsJob::{ ask: ask, data: owner.data, names: Map::new(), stop: owner.stop, work: LinkPreview(find_param(pairs, "url").unwrap_or("")) })
+    return later(OpsJob::{ ask: ask, data: owner.data, names: [], stop: owner.stop, work: LinkPreview(find_param(pairs, "url").unwrap_or("")) })
   }
   if ask.method == "POST" && path == "/mode" { return post_mode(w, owner, pool, plane, ask) }
   if ask.method == "PUT" && path == "/elevation" {
@@ -395,7 +395,7 @@ fn post_mode(w : World, owner : TurnOwner, pool : WaitPool, plane : Option[host_
   let p = match plane { Some(p) => p; None => return Some(Some(not_whole_station())) }
   let v = ask.viewer
   let rig = station_cloud::RigSelf::{ owner: v.sub, owner_email: v.email, owner_name: v.name, person: person }
-  submit_ops(pool, OpsJob::{ ask: ask, data: owner.data, names: Map::new(), stop: owner.stop, work: SetMode(p, v.workspace, rig, clock_now_ms(w) / 1000L) })
+  submit_ops(pool, OpsJob::{ ask: ask, data: owner.data, names: [], stop: owner.stop, work: SetMode(p, v.workspace, rig, clock_now_ms(w) / 1000L) })
 }
 
 // ---- Windows administrator elevation (elevation/module.ts `PUT /elevation`) ----
@@ -415,7 +415,7 @@ fn put_elevation(w : World, owner : TurnOwner, pool : WaitPool, elev : host_upke
     Err("error") => said(500, words.tr("station.elevation.error", []))
     Err(key) => said(409, words.tr("station.elevation." + key, []))
     Ok((apply_path, elevate_uac)) => {
-      if !pool.submit(OpsAsked(OpsJob::{ ask: ask, data: owner.data, names: Map::new(), stop: owner.stop, work: ElevationFinish(elev, on, apply_path, elevate_uac, owner.box) })) {
+      if !pool.submit(OpsAsked(OpsJob::{ ask: ask, data: owner.data, names: [], stop: owner.stop, work: ElevationFinish(elev, on, apply_path, elevate_uac, owner.box) })) {
         elev.rollback_asking()
         return said(503, "the station is busy; try again shortly")
       }
@@ -445,7 +445,7 @@ enum OpsWork {
 struct OpsJob {
   ask : host_mesh::MemberAsk
   data : String
-  names : Map[String, String]
+  names : ImmArray[(String, String)]
   stop : host_runtime::CancelToken
   work : OpsWork
 }
@@ -453,7 +453,7 @@ struct OpsJob {
 fn OpsJob::run(self : OpsJob, w : World, assets~ : String = "") -> Unit {
   let r = match self.work {
     GetResources(watch) => {
-      run_get_resources(w, self.stop, self.data, self.names, watch, self.ask)
+      run_get_resources(w, self.stop, self.data, names_of(self.names), watch, self.ask)
       return
     }
     EndProcess(watch, pid, session) => process_ended(w, watch, pid, session)

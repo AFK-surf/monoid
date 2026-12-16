@@ -42,9 +42,9 @@ enum ProfileWork {
   // Profile `id` moved to station `to` in workspace `ws`.
   MoveProfile(String,String,String)
   // Manager push notifications for expired/restricted profile logins (posted off-actor to `/v1/stations/notify`).
-  PushLoginNotices(Array[(Option[String],base_codec::Json)])
+  PushLoginNotices(ImmArray[(Option[String],String)])
   // Gathered 1s cloud push batches (turn/said/billed notices) posted off-actor to `/v1/stations/notify`.
-  PushCloudBatches(Array[(Option[String],String)])
+  PushCloudBatches(ImmArray[(Option[String],String)])
   // Off-actor `turn_notices` / `said_notices` computation on `WaitPool` (never blocks sessions actor).
   GatherTurnNotices(String,Int64,Int64,String)
   GatherSaidNotices(Int64,String,Int64,Int64,String)
@@ -57,6 +57,19 @@ enum ProfileWork {
   // Off-actor removal of an unused temporary login home directory.
   RemoveLoginHome(String)
   FinalizeKiroAside(Int, Option[Int64], String, Int64)
+}
+
+// A batch of login notices as a job carries it to the pool's thread, each notice as JSON text.
+fn login_notices_wire(batches : Array[(Option[String],base_codec::Json)]) -> ImmArray[(Option[String],String)] {
+  let out : Array[(Option[String],String)] = []
+  for b in batches { out.push((b.0, base_codec::json_stringify(b.1))) }
+  out.take_imm()
+}
+
+fn login_notices_of(wire : ImmArray[(Option[String],String)]) -> Array[(Option[String],base_codec::Json)] {
+  let out : Array[(Option[String],base_codec::Json)] = []
+  for b in wire { out.push((b.0, match base_codec::json_parse(b.1) { Ok(v) => v; Err(_) => base_codec::json_null() })) }
+  out
 }
 
 struct ProfileJob {
@@ -301,14 +314,14 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit 
       }
     }
     PushLoginNotices(batches) => {
-      match post_profile_login_notices(w,self.stop,self.data,batches) {
+      match post_profile_login_notices(w,self.stop,self.data,login_notices_of(batches)) {
         Ok(_) => ()
         Err(e) => io_eprintln(w,"notify: profile login notices dropped: " + e)
       }
     }
     PushCloudBatches(batches) => {
       let job = self
-      match post_cloud_notify_batches_json(w,self.stop,self.data,batches,told=fn(ws : String, notices : String, at : Int64) { job.told(CloudPushed(ws, notices, at)) }) {
+      match post_cloud_notify_batches_json(w,self.stop,self.data,batches.to_array(),told=fn(ws : String, notices : String, at : Int64) { job.told(CloudPushed(ws, notices, at)) }) {
         Ok(_) => ()
         Err(e) => io_eprintln(w,"notify: cloud batches dropped: " + e)
       }

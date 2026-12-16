@@ -164,7 +164,7 @@ struct RenamePhase1 {
   all_other_stations : Array[PeerStationInfo]
 }
 
-fn rename_phase1_locked(db : sql_db::Db, events : MemberEvents, home_dir : String, home_ws : Option[String], plane : Option[host_mesh::PlaneInbox], ws : String, self_id : String, action : String, from : String, to : String, check_known : Bool, skip_private : Bool, op_key : Option[String], now : Int64, later~ : Option[EventsLater] = None) -> Result[RenamePhase1,RenameHttpErr] {
+fn rename_phase1_locked(db : sql_db::Db, events : Option[MemberEvents], home_dir : String, home_ws : Option[String], plane : Option[host_mesh::PlaneInbox], ws : String, self_id : String, action : String, from : String, to : String, check_known : Bool, skip_private : Bool, op_key : Option[String], now : Int64, later~ : Option[EventsLater] = None) -> Result[RenamePhase1,RenameHttpErr] {
   let home_str = home_ws.unwrap_or("")
   let existing_by_op = match op_key {
     Some(k) => match find_rename_by_op_key(db,ws,k) { Ok(v) => v; Err(e) => return Err(rename_err(500,e.message)) }
@@ -296,7 +296,7 @@ fn rename_phase1_locked(db : sql_db::Db, events : MemberEvents, home_dir : Strin
 }
 
 // (`later`: off the actor, what it tells kept for the actor, handed on by its caller once every lock is let go)
-fn rename_or_merge_project(db : sql_db::Db, events : MemberEvents, rename_locks : KeyedLocks, home_dir : String, home_ws : Option[String], plane : Option[host_mesh::PlaneInbox], ws : String, self_id : String, action : String, from_raw : String, to_raw : String, check_known : Bool, skip_private : Bool, op_key : Option[String], now : Int64, later~ : Option[EventsLater] = None) -> Result[base_codec::Json,RenameHttpErr] {
+fn rename_or_merge_project(db : sql_db::Db, events : Option[MemberEvents], rename_locks : KeyedLocks, home_dir : String, home_ws : Option[String], plane : Option[host_mesh::PlaneInbox], ws : String, self_id : String, action : String, from_raw : String, to_raw : String, check_known : Bool, skip_private : Bool, op_key : Option[String], now : Int64, later~ : Option[EventsLater] = None) -> Result[base_codec::Json,RenameHttpErr] {
   let from = match station_store::normalize_project(from_raw) { Ok(v) => v; Err(e) => return Err(rename_err(400,e,body=project_said_body(e))) }
   let to = match station_store::normalize_project(to_raw) { Ok(v) => v; Err(e) => return Err(rename_err(400,e,body=project_said_body(e))) }
   if from == "" { return Err(rename_err(400,"from is required",body=Some(coded_body("from is required","station.refused.project.nameNeeded")))) }
@@ -531,7 +531,7 @@ fn settle_rename_peer_results(
   mark_rename_peers_resolved(db, event_seq, resolved_peers, remote_updated > 0)?
   Ok(remote_updated)
 }
-fn classify_peer_rename(db : sql_db::Db, events : MemberEvents, rename_locks : KeyedLocks, home_ws : Option[String], ws : String, rename_obj : base_codec::Json, now : Int64, later~ : Option[EventsLater] = None) -> Result[base_codec::Json,sql_db::SqlError] {
+fn classify_peer_rename(db : sql_db::Db, events : Option[MemberEvents], rename_locks : KeyedLocks, home_ws : Option[String], ws : String, rename_obj : base_codec::Json, now : Int64, later~ : Option[EventsLater] = None) -> Result[base_codec::Json,sql_db::SqlError] {
   let from_raw = match prop(rename_obj,"from") { Str(s) => s; _ => return Err(reject("rename.from and rename.to must be strings")) }
   let to_raw = match prop(rename_obj,"to") { Str(s) => s; _ => return Err(reject("rename.from and rename.to must be strings")) }
   let from = match station_store::normalize_project(from_raw) { Ok(v) => v; Err(e) => return Err(reject(e)) }
@@ -563,7 +563,6 @@ struct MemberProjectRename {
   home_dir : String
   home_ws : Option[String]
   self_id : String
-  events : MemberEvents
   // (the sessions actor's mailbox: what the rename tells is handed there once done, never told on this thread)
   box : host_runtime::Mailbox[Request]
   plane : Option[host_mesh::PlaneInbox]
@@ -608,7 +607,7 @@ fn MemberProjectRename::run(self : MemberProjectRename, w : World) -> Unit {
     Err(e) => { self.ask.answer(500,"application/json",js_stringify(base_codec::json_obj([("error",base_codec::json_str(e.message))]))); return }
   }
   let later = EventsLater::new()
-  let res = rename_or_merge_project(db,self.events,self.rename_locks,self.home_dir,self.home_ws,self.plane,ws,self.self_id,self.action,from_raw,to_raw,true,false,op_key,clock_now_ms(w),later=Some(later))
+  let res = rename_or_merge_project(db,None,self.rename_locks,self.home_dir,self.home_ws,self.plane,ws,self.self_id,self.action,from_raw,to_raw,true,false,op_key,clock_now_ms(w),later=Some(later))
   db.close()
   later.hand(self.box)
   match res {
@@ -624,11 +623,11 @@ struct PeerProjectRename {
   data : String
   home_ws : Option[String]
   ws : String
-  events : MemberEvents
   // (the sessions actor's mailbox: what the rename tells is handed there once done, never told on this thread)
   box : host_runtime::Mailbox[Request]
   rename_locks : KeyedLocks
-  rename_obj : base_codec::Json
+  // (the `rename` asked, as JSON text)
+  rename_json : String
 }
 
 fn PeerProjectRename::run(self : PeerProjectRename, w : World) -> Unit {
@@ -638,7 +637,7 @@ fn PeerProjectRename::run(self : PeerProjectRename, w : World) -> Unit {
     Err(e) => { self.ask.answer(Err(e.message)); return }
   }
   let later = EventsLater::new()
-  let res = classify_peer_rename(db,self.events,self.rename_locks,self.home_ws,self.ws,self.rename_obj,clock_now_ms(w),later=Some(later))
+  let res = classify_peer_rename(db,None,self.rename_locks,self.home_ws,self.ws,match base_codec::json_parse(self.rename_json) { Ok(v) => v; Err(_) => base_codec::json_obj([]) },clock_now_ms(w),later=Some(later))
   db.close()
   later.hand(self.box)
   reply_peer(self.ask,match res { Ok(v) => Ok(v); Err(e) => Err(e.message) })

@@ -628,10 +628,9 @@ spawn	host_sessions/src/actor.pion	run	run_usage_cache_fill	resident	1
 spawn	host_sessions/src/actor.pion	run	serve_plugin_connects	resident	1
 spawn	host_sessions/src/actor.pion	run	serve_stt	resident	1
 spawn	host_sessions/src/actor.pion	run	stt_ev.wake.wait,wake	resident	1
-spawn	host_sessions/src/actor.pion	run	task	short	1
 spawn	host_sessions/src/actor.pion	run	term_ev.wait,Some	resident	1
 spawn	host_sessions/src/actor.pion	run	watch.run	resident	1
-spawn	host_sessions/src/adopt_turn.pion	follow_left_turn	left_agent_env,Some	resource	1
+spawn	host_sessions/src/adopt_turn.pion	follow_left_turn	link.open,Ok	resource	1
 spawn	host_sessions/src/agy_machine.pion	verify_agy_cleanup_backlog_acyclic	host_upkeep::with_file_lock,lock_held.send	fixture	1
 spawn	host_sessions/src/agy_machine.pion	verify_agy_cleanup_backlog_acyclic	run_agy_cleanup_worker	fixture	1
 spawn	host_sessions/src/agy_proxy_server.pion	agy_proxy_start	run_proxy_server_loop,done_ch.send	resource	1
@@ -639,10 +638,11 @@ spawn	host_sessions/src/agy_proxy_tunnel.pion	ProxyServerState::begin_resolve	ho
 spawn	host_sessions/src/borrow.pion	Borrowing::renew	renew_unhosted_codex,share.send	short	1
 spawn	host_sessions/src/borrow.pion	spawn_claude_lend_renewal	claude_oauth_token_detailed,Ok	short	1
 spawn	host_sessions/src/bridge_common.pion	bridge_spawn_and_run	host_runtime::Reactor::open,Err	resource	1
+spawn	host_sessions/src/card_outbox_worker.pion	CardOutcomeWorker::step_host	card_scan_run	short	1
 spawn	host_sessions/src/claude_oauth.pion	claude_oauth_token_detailed	clock_now_ms,hb_done.load	short	1
 spawn	host_sessions/src/cmft_mcp.pion	CmftMcpConn::handshake	s.pump_stream,changed.store	resource	1
 spawn	host_sessions/src/codex.pion	start_codex	pending:Map::new,turns:Map::new	resource	1
-spawn	host_sessions/src/codex_runner.pion	follow_codex_host	pending:Map::new,turns:Map::new	resource	1
+spawn	host_sessions/src/codex_runner.pion	follow_codex_host	Map::new,codex_restore_interrupt	resource	1
 spawn	host_sessions/src/comma_files.pion	read_archived_member_async	clock_now_ms,Err	short	1
 spawn	host_sessions/src/comma_indexes.pion	run_comma_indexes	PeerNotifyTracker::new,worker.run_worker	resident	1
 spawn	host_sessions/src/comma_indexes.pion	run_comma_indexes	worker.run_worker,index_build	resident	1
@@ -677,10 +677,10 @@ spawn	host_sessions/src/member_preview.pion	PreviewPool::submit	run_member_previ
 spawn	host_sessions/src/member_read_lane.pion	start_member_read_lane	mine.serve	resident	1
 spawn	host_sessions/src/member_unarchive.pion	begin_restore	rooms.start_restore,host_runtime::cancelled	short	1
 spawn	host_sessions/src/model_server_hub.pion	start_model_servers_actor	default_model_server_recipes,is_none	short	1
-spawn	host_sessions/src/model_server_hub.pion	start_model_servers_actor	default_model_server_recipes,proc.gen	resident	1
-spawn	host_sessions/src/model_server_hub.pion	start_model_servers_actor	run_end	short	1
+spawn	host_sessions/src/model_server_hub.pion	start_model_servers_actor	default_model_server_recipes,Some	resident	1
+spawn	host_sessions/src/model_server_hub.pion	start_model_servers_actor	sup.end,Some	short	1
 spawn	host_sessions/src/model_server_hub.pion	start_model_servers_actor	run_prepared_model_server_runner,model_server_start_wanted	resource	1
-spawn	host_sessions/src/model_server_runner.pion	supervise	f	resource	1
+spawn	host_sessions/src/model_server_runner.pion	attach_model_runner	sup.watch,Some	resource	1
 spawn	host_sessions/src/move.pion	MoveHandle::start	Some,io_eprintln	resident	1
 spawn	host_sessions/src/move.pion	MoveHandle::start	box.send,Request::Moved	resident	1
 spawn	host_sessions/src/move.pion	MoveHandle::start	h.front	resident	1
@@ -692,7 +692,7 @@ spawn	host_sessions/src/move_items.pion	MoveItems::run_step	Fetch,host_upkeep::m
 spawn	host_sessions/src/move_items.pion	MoveItems::run_step	done.recv_timeout,Err	short	1
 spawn	host_sessions/src/move_items.pion	MoveItems::start	m.peers.recv,Some	resident	1
 spawn	host_sessions/src/move_settle.pion	MoveHandle::start_usage_sync	self.usage_wake.wait,self.usage_stop.load	resident	1
-spawn	host_sessions/src/move_told.pion	MoveHandle::peer_tool	f	short	1
+spawn	host_sessions/src/move_told.pion	MoveHandle::peer_tool	self.tool_in,a.finish	short	1
 spawn	host_sessions/src/move_tool_plan.pion	MoveHandle::spawn_move_tool	Channel::new,spawn	short	1
 spawn	host_sessions/src/move_tool_plan.pion	MoveHandle::spawn_move_tool	ch.send,self.tool_in	short	1
 spawn	host_sessions/src/peer_chat_files.pion	PeerPutForwardPool::start	inbox.recv,Some	resident	1

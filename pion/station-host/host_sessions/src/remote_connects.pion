@@ -783,7 +783,7 @@ fn submit_remote_group_live(
           ("params", base_codec::json_arr([thread, mts_j, base_codec::json_str(status_text), page_j])),
         ])
         let _ = submit_routed_forward(connect_pool, waits, Job::PeerConnectForward(PeerConnectForward::{
-          plane: p, stop, workspace: route_ws, target: station_mesh::HUB_PEER, request: req, on_done: None, on_status: None,
+          plane: p, stop, workspace: route_ws, target: station_mesh::HUB_PEER, request: base_codec::json_stringify(req), on_done: None, on_status: None,
         }))
         return
       }
@@ -802,7 +802,7 @@ fn submit_remote_group_live(
         stop,
         workspace: route_ws,
         target: station,
-        request,
+        request: base_codec::json_stringify(request),
         on_done: None,
         on_status: None,
       }))

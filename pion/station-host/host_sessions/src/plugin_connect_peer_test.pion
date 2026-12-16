@@ -281,7 +281,7 @@ test "plugin connect between stations: a claimed user's station gone, its own ro
   pcx_ck(thread_route_try_enter(rkey, item), "its turn")
   let job = PeerConnectRouteJob::{
     plane: host_mesh::PlaneInbox::new(), stop: host_runtime::CancelToken::new(), box, data: "/data", home_ws: ws, here: "st_b", ws, connect_id: cid, kind: "plugin",
-    existing_target: target, is_message: true, is_mention: true, auto_mode: false, raw_allow: [], route_key: rkey, routed_ts: routed, request: base_codec::json_null(), local_item: item, ev,
+    existing_target: target, is_message: true, is_mention: true, auto_mode: false, raw_allow: [], route_key: rkey, routed_ts: routed, request: "null", local_item: item, ev,
     on_done: None, groups: None, plugins: None, policy: SchedPolicy::none(), runtime: "claude", model: "", here_refused: "",
     unconfirmed: false, hand_to: "", attempt: 0, next: RouteNext::Single, dropping: false,
   }

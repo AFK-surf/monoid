@@ -807,7 +807,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
       }
       "project_manage" => {
         let _ = (field(coerced,"action"),base_codec::json_get(coerced,"args"))
-        let job = ProjectManageJob::{data:owner.data,session:session,workspace:workspace,events:remoting.events,box:owner.box,plane:plane,comma_bridge:owner.comma_bridge.clone(),group_bridge:owner.group_bridge.clone(),rename_locks:remoting.rename_locks,propose_locks:remoting.propose_locks,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
+        let job = ProjectManageJob::{data:owner.data,session:session,workspace:workspace,box:owner.box,plane:plane,comma_bridge:owner.comma_bridge.clone(),group_bridge:owner.group_bridge.clone(),rename_locks:remoting.rename_locks,propose_locks:remoting.propose_locks,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done}
         if waits.submit(ProjectManage(job)) { return None }
         text_result("the station is busy; ask again shortly",true)
       }

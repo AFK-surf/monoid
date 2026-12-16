@@ -81,7 +81,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
       let borrowed = profile_id != "" && borrowed_profile(w, input.data, profile_id)
       if taken {
         let peers = "STILLFAIL_PEER_HTTP"
-        p.take(said,input.resume,input.mcp_url,env_value(env,peers) == station_drivers::env_get(spec.env,peers).unwrap_or(""),runner_proxied=runner_proxied,borrowed=borrowed)
+        p.take(said,input.resume,input.mcp_url,env_value(env,peers) == spec.env_var(peers).unwrap_or(""),runner_proxied=runner_proxied,borrowed=borrowed)
         if spec.runtime is Agy { state.tracker.session_id = p.session }
         if spec.runtime is Acp {
           if p.generic_id == "" || p.session == "" { return Err("ACP runner has no matching session identity") }
@@ -142,8 +142,8 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
       })
     }
     _ => {
-      let id = if taken { env_value(env,"STILLFAIL_RUNTIME_SESSION_ID") } else { station_drivers::env_get(spec.env,"STILLFAIL_RUNTIME_SESSION_ID").unwrap_or("") }
-      Ok(claude_agent(w,io,station_drivers::env_get(spec.env,"CLAUDE_CODE_OAUTH_TOKEN"),known,id))
+      let id = if taken { env_value(env,"STILLFAIL_RUNTIME_SESSION_ID") } else { spec.env_var("STILLFAIL_RUNTIME_SESSION_ID").unwrap_or("") }
+      Ok(claude_agent(w,io,spec.env_var("CLAUDE_CODE_OAUTH_TOKEN"),known,id))
     }
   }
 }

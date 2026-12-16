@@ -56,7 +56,7 @@ fn fb44_drain_login_notice_stations(pool : WaitPool) -> Array[String] {
   for pj in ajq_drain_pool_jobs(pool) {
     match pj.work {
       PushLoginNotices(batches) => {
-        for b in batches { out.push(field(b.1, "title")) }
+        for b in login_notices_of(batches) { out.push(field(b.1, "title")) }
       }
       _ => ()
     }

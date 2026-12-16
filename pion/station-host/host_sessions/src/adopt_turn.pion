@@ -432,7 +432,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     None => None
   }
   let slot = WarmRunner::{ id: id, stamp: turn, signature: "", box: slot_box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L, no_local_tools: false, lease: lease }
-  let link = match runner_link(w, socket, pid, slot.stop) {
+  let link = match runner_linked(w, socket, pid, slot.stop) {
     Ok(l) => l
     Err(why) => { slot.box.release(w); return Err(why) }
   }
@@ -469,7 +469,17 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   let joined = slot.joined
   let told = slot.told
   spawn(s, fn() -> Unit {
-    let link = move link
+    let link = match link.open(w) {
+      Ok(l) => l
+      Err(why) => {
+        input.inbox.stop()
+        host_runtime::cancel(stop)
+        box.stop()
+        box.release(w)
+        followed_end(fn(r : Request) -> Bool { input.report(r) }, joined, key, turn, Err(why), false, false)
+        return
+      }
+    }
     let planned = move planned
     let env = match left_agent_env(runners, id) { Some((_, e)) => e; None => [] }
     let followed = WarmTurn::{mar: None, input: input, prompt: "", warm_only: false }

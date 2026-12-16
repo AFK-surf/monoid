@@ -373,7 +373,7 @@ fn VaultRuns::heard(self : VaultRuns, w : World, pool : WaitPool, peer : String,
     }
     _ => {
       let rig = rig_workspace_role(self.door.data,ws) is WorkspaceRole::Rig(_)
-      let authorize = if rig { rig_vault_authorization(self.door.data,devices,ws,peer) } else { fn(_ : base_codec::Json) -> Bool { true } }
+      let authorize = if rig { rig_vault_authorization(self.door.data,devices,ws,peer) } else { GrantAuthority::Any }
       receive_incoming_vault(w,self.sent,peer,ws,request,work,fn(job : IncomingGrant) -> Bool {
         pool.submit(Grant(Incoming(job)))
       },rig=rig,authorize=authorize)

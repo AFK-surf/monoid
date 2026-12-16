@@ -70,7 +70,7 @@ fn register_initial_project(
     Some(p) if p != "" && home_dir != "" => {
       let keep = match pending_rename_op_ids(db, ws_key) { Ok(k) => Some(k); Err(_) => None }
       match ensure_project_registered(home_dir, p, now_ms.to_double(), keep) {
-        Ok((_, true)) => match events { Some(ev) => tell_projects(ev, ws_key); None => () }
+        Ok((_, true)) => match events { Some(ev) => tell_projects(Some(ev), ws_key); None => () }
         _ => ()
       }
     }

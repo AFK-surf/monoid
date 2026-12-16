@@ -29,7 +29,7 @@ struct LetterFilesJob {
   // where the sender's relative paths are, and the room whose uploads the files go to
   room : String
   dest : String
-  paths : Array[String]
+  paths : ImmArray[String]
   rid : String
   done : host_http::Pending
   box : host_runtime::Mailbox[Request]
@@ -173,7 +173,7 @@ fn LetterFilesJob::run(self : LetterFilesJob, w : World, stop : host_runtime::Ca
     Some(up) => {
       if station_sys::lstat_raw(up) is None && !station_sys::mkdir_p(up) { Err("cannot open the chat's uploads") } else {
         match uploads_of_session(self.data, self.to, self.dest) {
-          Some(real) => match copy_attachments(self.room,real,self.paths,host_shim::wall_ms(),places) {
+          Some(real) => match copy_attachments(self.room,real,self.paths.to_array(),host_shim::wall_ms(),places) {
             Ok(made) => {
               let token = match self.done.cancel_token() { Some(c) => host_runtime::CancelToken::any(stop, c); None => stop }
               let work = poster_work(w, token, self.flight, clock_monotonic_us() + POST_VIDEO_US)
@@ -208,7 +208,7 @@ fn send_letter_files(db : sql_db::Db, waits : WaitPool, data : String, box : hos
     Ok(None) => return Some("unknown chat")
     Err(e) => return Some(e.message)
   }
-  let job = LetterFilesJob::{flight:waits.poster_flight,data:data,sender:sender,to:to,text:text,caller_ws:caller_ws,target_ws:target_ws,home_ws:home_ws,room:text_column(row,"room"),dest:dest,paths:paths,rid:rid,done:done,box:box,drive_state:drive_state}
+  let job = LetterFilesJob::{flight:waits.poster_flight,data:data,sender:sender,to:to,text:text,caller_ws:caller_ws,target_ws:target_ws,home_ws:home_ws,room:text_column(row,"room"),dest:dest,paths:paths.to_imm(),rid:rid,done:done,box:box,drive_state:drive_state}
   if waits.submit(Job::LetterFiles(job)) { None } else { Some("the station is busy; ask again shortly") }
 }
 
@@ -244,7 +244,7 @@ struct ChatCreateFilesJob {
   room : String
   child_id : String
   args_json : String
-  paths : Array[String]
+  paths : ImmArray[String]
   rid : String
   done : host_http::Pending
   box : host_runtime::Mailbox[Request]
@@ -312,7 +312,7 @@ fn copy_chat_create_stage(data : String, room : String, preferred_id : String, p
 }
 
 fn ChatCreateFilesJob::run(self : ChatCreateFilesJob) -> Unit {
-  let (child_id, owned, made, why) = match copy_chat_create_stage(self.data, self.room, self.child_id, self.paths, host_shim::wall_ms()) {
+  let (child_id, owned, made, why) = match copy_chat_create_stage(self.data, self.room, self.child_id, self.paths.to_array(), host_shim::wall_ms()) {
     Ok((cid, m)) => (cid, true, m, "")
     Err(e) => ("", false, "", e)
   }
@@ -399,7 +399,7 @@ fn start_create_chat_files(
     room: room,
     child_id: child_id,
     args_json: base_codec::json_stringify(args),
-    paths: paths,
+    paths: paths.to_imm(),
     rid: rid,
     done: done,
     box: box,

@@ -665,7 +665,7 @@ fn cloud_notify_tick(
       ("dismiss", base_codec::json_arr(g.2)),
     ]))))
   }
-  let _ = pool.submit(Profile(ProfileJob::{ work: ProfileWork::PushCloudBatches(wire), data: data, stop: stop, box: box, share: share, ask: 0L }))
+  let _ = pool.submit(Profile(ProfileJob::{ work: ProfileWork::PushCloudBatches(wire.take_imm()), data: data, stop: stop, box: box, share: share, ask: 0L }))
 }
 
 /// Splits notices so each notice has at most `NOTIFY_MAX_TO` (20) recipients and each batch has at most

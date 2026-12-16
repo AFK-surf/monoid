@@ -444,10 +444,15 @@ fn start_model_servers_actor(
   spawn(s, fn() -> Unit {
     let recipes = default_model_server_recipes(w, stop)
     let wire_exit = fn(recipe_id : String, proc : ServerProcess) -> Unit {
-      let gen = proc.gen
-      (proc.on_exit)(fn() -> Unit {
-        let _ = box.send(ModelServerCmd::ProcessExited(recipe_id, gen, (proc.errors)()))
-      })
+      match proc.sup {
+        Some(sup) => sup.tell_exit(box, recipe_id)
+        None => {
+          let gen = proc.gen
+          (proc.on_exit)(fn() -> Unit {
+            let _ = box.send(ModelServerCmd::ProcessExited(recipe_id, gen, (proc.errors)()))
+          })
+        }
+      }
     }
     let ms = ModelServers::new(ModelServersDeps::{
       data: data,
@@ -489,13 +494,16 @@ fn start_model_servers_actor(
       },
       end_proc: Some(fn(id : String, proc : ServerProcess) -> EndOutcome {
         let gen = proc.gen
-        let end_fn = proc.end
-        let run_end = fn() -> Unit {
-          let res = end_fn()
-          let _ = box.send(ModelServerCmd::EndFinished(id, gen, res))
+        match proc.sup {
+          Some(sup) => {
+            spawn(s, fn() -> Unit {
+              let res = sup.end(Some(w))
+              let _ = box.send(ModelServerCmd::EndFinished(id, gen, res))
+            })
+            EndOutcome::Pending
+          }
+          None => match (proc.end)() { Ok(_) => EndOutcome::Done; Err(e) => EndOutcome::Failed(e) }
         }
-        spawn(s, run_end)
-        EndOutcome::Pending
       }),
       found: fn(recipe : ModelServerRecipe) -> Array[FoundModelServer] {
         let list = found_model_servers(w, s, stop, data, recipe)

@@ -116,7 +116,7 @@ test "parity(fb68-account-restricted): async host share.status restriction routi
       PushLoginNotices(batches) => {
         notice_count += batches.length()
         for b in batches {
-          let txt = base_codec::json_stringify(b.1)
+          let txt = b.1
           if txt.contains("已被服务商限制") && txt.contains("lin@example.com") { saw_zh_restricted = true }
         }
       }

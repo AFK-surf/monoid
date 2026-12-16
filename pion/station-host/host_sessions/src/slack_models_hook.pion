@@ -53,6 +53,57 @@ fn slack_models_hook_cb(
   slack_models_hook_in_dir(data, connect_id, user, first_only, clock_now_ms(w))
 }
 
+// Where host_connects' Slack workers ask for a connect's models and a manifest's upgrade (`host_connects::SlackHooksTo`),
+// registered as the actor starts and woken with it.
+fn slack_hooks_open() -> host_connects::SlackHooksTo {
+  let to = host_connects::SlackHooksTo::{ models: host_runtime::BoundedChan::new(16), upgrades: host_runtime::BoundedChan::new(4), wake: 1L }
+  host_connects::register_slack_hooks(Some(to))
+  to
+}
+
+// What they asked since, handed to `pool` (never answered on the actor); refused at once where it is full.
+fn take_slack_asks(to : host_connects::SlackHooksTo, pool : WaitPool) -> Unit {
+  while true {
+    match to.models.try_recv() {
+      Ok(Some(ask)) => if !pool.submit(Job::SlackModels(ask)) { let _ = ask.reply.send([]) }
+      _ => break
+    }
+  }
+  while true {
+    match to.upgrades.try_recv() {
+      Ok(Some(ask)) => if !pool.submit(Job::SlackUpgrade(ask)) { let _ = ask.reply.send(Err("station busy")) }
+      _ => break
+    }
+  }
+}
+
+// What a pool's job does when Slack says the app may not set a status: the manifest upgraded on its own thread
+// (deduplicated by host_connects' tracker), never asked of a pool it may be waiting in (`SlackHooksTo`).
+fn slack_upgrade_here(w : World, data : String, connect_id : String, status_text : String) -> Option[() -> Bool] {
+  if status_text == "" { return None }
+  Some(fn() -> Bool { host_connects::slack_status_upgrade_inline(w, data, connect_id, upgrade_slack_connect_manifest) })
+}
+
+// The station stopping: nothing more is asked (a worker holding the old queues has its ask refused at once, as they
+// are closed), and what was is refused.
+fn slack_hooks_close(to : host_connects::SlackHooksTo) -> Unit {
+  host_connects::register_slack_hooks(None)
+  to.models.close()
+  to.upgrades.close()
+  while true {
+    match to.models.try_recv() {
+      Ok(Some(ask)) => { let _ = ask.reply.send([]) }
+      _ => break
+    }
+  }
+  while true {
+    match to.upgrades.try_recv() {
+      Ok(Some(ask)) => { let _ = ask.reply.send(Err("station stopping")) }
+      _ => break
+    }
+  }
+}
+
 fn slack_file_basename(path : String) -> String {
   let mut sep = -1
   for i in 0..<path.length() {
@@ -254,7 +305,7 @@ fn LocalSlackLiveJob::run(self : LocalSlackLiveJob, w : World) -> Unit {
         }
         if !skip {
           let skey = "slack-work:\n" + cur.local + "\n" + cur.ch + "\n" + cur.tts
-          // Leave `on_not_authorized` unset so `host_connects::slack_call_working` uses `SLACK_UPGRADE_TRACKER`.
+          // (an app manifest upgraded on this thread: `slack_upgrade_here`)
           stands_set(
             cur.stands,
             skey,
@@ -269,6 +320,7 @@ fn LocalSlackLiveJob::run(self : LocalSlackLiveJob, w : World) -> Unit {
               mts,
               status_text,
               stands_get(cur.stands, skey),
+              on_not_authorized=slack_upgrade_here(w, cur.data, cur.local, status_text),
             ),
           )
           // Re-check generation after the HTTP call: never clear a standsAt produced while we were in flight.

@@ -92,14 +92,14 @@ pub struct StateWriteRetryJob {
   done : host_http::Pending
   busy_wait_ms : Int
   deadline_ms : Int64
-  on_busy : Option[() -> Unit]
 }
 
 fn StateWriteRetryJob::run(self : StateWriteRetryJob, w : World) -> Unit {
   self.run_with_clock(fn() -> Int64 { clock_now_ms(w) })
 }
 
-fn StateWriteRetryJob::run_with_clock(self : StateWriteRetryJob, now_fn : () -> Int64) -> Unit {
+// (`on_busy`: tests, told of each attempt the store was busy for)
+fn StateWriteRetryJob::run_with_clock(self : StateWriteRetryJob, now_fn : () -> Int64, on_busy~ : () -> Unit = fn() { () }) -> Unit {
   if host_runtime::cancelled(self.stop) {
     answer(self.rid, Err("station stopping"), self.done)
     return
@@ -178,7 +178,7 @@ fn StateWriteRetryJob::run_with_clock(self : StateWriteRetryJob, now_fn : () -> 
         break
       }
       Err(why) if why == "SQLITE_BUSY" => {
-        match self.on_busy { Some(cb) => cb(); None => () }
+        on_busy()
         if now_fn() >= deadline_at {
           reply_body = Some(text_result("database is busy; ask again shortly", true))
           break
@@ -305,7 +305,6 @@ fn post_state_async(
         done: done,
         busy_wait_ms: 5000,
         deadline_ms: 30000L,
-        on_busy: None,
       }
       if waits.submit(Job::StateWriteRetry(job)) {
         return None

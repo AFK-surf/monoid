@@ -131,12 +131,12 @@ test "bridge: cursor launch spec, env scrubbing, auth key, and wire frames" {
   b2b_eq_str(spec.program, "/opt/node/bin/node", "cursor program")
   b2b_eq_int(spec.args.length(), 1, "cursor args len")
   b2b_eq_str(spec.args[0], "/opt/stillfail/assets/agents/cursor-bridge.mjs", "cursor bridge")
-  b2b_eq_opt_str(env_get(spec.env, "CURSOR_API_KEY"), Some("cur_auth_key"), "cursor key")
-  b2b_eq_opt_str(env_get(spec.env, "STILLFAIL_CURSOR_SDK"), Some("/var/station/runtimes/sdk"), "cursor sdk")
-  b2b_eq_opt_str(env_get(spec.env, "STILLFAIL_CURSOR_HOME"), Some("/data/homes/p1/cursor/sessions/home"), "cursor home")
-  b2b_eq_opt_str(env_get(spec.env, "STILLFAIL_MCP_TOKEN"), Some("tok-secret-123"), "cursor mcp token")
-  b2b_eq_opt_str(env_get(spec.env, "MallocSpaceEfficient"), None, "malloc stripped")
-  b2b_eq_opt_str(env_get(spec.env, "STILLFAIL_MESH_FRONT"), None, "mesh front stripped")
+  b2b_eq_opt_str(spec.env_var("CURSOR_API_KEY"), Some("cur_auth_key"), "cursor key")
+  b2b_eq_opt_str(spec.env_var("STILLFAIL_CURSOR_SDK"), Some("/var/station/runtimes/sdk"), "cursor sdk")
+  b2b_eq_opt_str(spec.env_var("STILLFAIL_CURSOR_HOME"), Some("/data/homes/p1/cursor/sessions/home"), "cursor home")
+  b2b_eq_opt_str(spec.env_var("STILLFAIL_MCP_TOKEN"), Some("tok-secret-123"), "cursor mcp token")
+  b2b_eq_opt_str(spec.env_var("MallocSpaceEfficient"), None, "malloc stripped")
+  b2b_eq_opt_str(spec.env_var("STILLFAIL_MESH_FRONT"), None, "mesh front stripped")
   let setup = match spec.setup_json {
     Some(s) => s
     None => {
@@ -176,9 +176,9 @@ test "bridge: copilot launch spec, token precedence, borrowed scrubbing, and wir
   b2b_eq_str(spec.program, "/opt/node/bin/node", "copilot program")
   b2b_eq_str(spec.args[0], "/opt/stillfail/assets/agents/copilot-bridge.mjs", "copilot bridge")
   b2b_eq_bool(spec.silent_subagents_enabled, true, "copilot silent subagents")
-  b2b_eq_opt_str(env_get(spec.env, "STILLFAIL_COPILOT_TOKEN"), Some("gho_profile_tok"), "copilot token")
-  b2b_eq_opt_str(env_get(spec.env, "GH_TOKEN"), None, "GH_TOKEN scrubbed")
-  b2b_eq_opt_str(env_get(spec.env, "COPILOT_GITHUB_TOKEN"), None, "COPILOT_GITHUB_TOKEN scrubbed")
+  b2b_eq_opt_str(spec.env_var("STILLFAIL_COPILOT_TOKEN"), Some("gho_profile_tok"), "copilot token")
+  b2b_eq_opt_str(spec.env_var("GH_TOKEN"), None, "GH_TOKEN scrubbed")
+  b2b_eq_opt_str(spec.env_var("COPILOT_GITHUB_TOKEN"), None, "COPILOT_GITHUB_TOKEN scrubbed")
 
   // Token resolution precedence: access_key > profile.env > kept file
   let p_key = Profile::{ ..Profile::default("p", Some(RuntimeKind::Copilot), "/h"), access_key: "github_pat_abc" }
@@ -215,10 +215,10 @@ test "bridge: dsh launch spec (pi-ai + deepseek routes), effort, patch yaml, and
   b2b_eq_str(spec_pi.args[0], "--profile", "dsh arg 0")
   b2b_eq_str(spec_pi.args[1], "acp", "dsh arg 1")
   b2b_eq_str(spec_pi.args[2], "--patch", "dsh arg 2")
-  b2b_eq_opt_str(env_get(spec_pi.env, "DSH_HOME"), Some("/data/homes/p3"), "DSH_HOME")
-  b2b_eq_opt_str(env_get(spec_pi.env, "DSH_PERMISSION_MODE"), Some("danger-full-access"), "DSH_PERMISSION_MODE")
-  b2b_eq_opt_str(env_get(spec_pi.env, "DSH_TELEMETRY_MODE"), Some("DISABLED"), "DSH_TELEMETRY_MODE")
-  b2b_eq_opt_str(env_get(spec_pi.env, "DEEPSEEK_API_KEY"), None, "DEEPSEEK_API_KEY scrubbed")
+  b2b_eq_opt_str(spec_pi.env_var("DSH_HOME"), Some("/data/homes/p3"), "DSH_HOME")
+  b2b_eq_opt_str(spec_pi.env_var("DSH_PERMISSION_MODE"), Some("danger-full-access"), "DSH_PERMISSION_MODE")
+  b2b_eq_opt_str(spec_pi.env_var("DSH_TELEMETRY_MODE"), Some("DISABLED"), "DSH_TELEMETRY_MODE")
+  b2b_eq_opt_str(spec_pi.env_var("DEEPSEEK_API_KEY"), None, "DEEPSEEK_API_KEY scrubbed")
   let yaml = match spec_pi.patch_yaml {
     Some(y) => y
     None => {
@@ -354,11 +354,11 @@ test "bridge: pi launch spec, provider cost/input, opening_meta, and RPC wire fr
     }
   }
   b2b_eq_str(spec.program, "pi", "pi program")
-  b2b_true(station_common::str_array_contains(spec.args, "--mode"), "pi --mode")
-  b2b_true(station_common::str_array_contains(spec.args, "rpc"), "pi rpc")
-  b2b_true(station_common::str_array_contains(spec.args, "--thinking"), "pi --thinking")
-  b2b_true(station_common::str_array_contains(spec.args, "xhigh"), "pi xhigh")
-  b2b_true(station_common::str_array_contains(spec.args, "stillfail/claude-sonnet-4"), "pi stillfail/model")
+  b2b_true(spec.args.to_array().contains("--mode"), "pi --mode")
+  b2b_true(spec.args.to_array().contains("rpc"), "pi rpc")
+  b2b_true(spec.args.to_array().contains("--thinking"), "pi --thinking")
+  b2b_true(spec.args.to_array().contains("xhigh"), "pi xhigh")
+  b2b_true(spec.args.to_array().contains("stillfail/claude-sonnet-4"), "pi stillfail/model")
   // Pi's built-in MCP and tool search (which the bridge's deferred third-party tools need), then the bridge, no other.
   let mut at = -1
   let mut extensions = 0
@@ -377,9 +377,9 @@ test "bridge: pi launch spec, provider cost/input, opening_meta, and RPC wire fr
   }
   b2b_true(spec.args[at + 6].ends_with("pi-bridge.mjs"), "pi bridge last")
   b2b_true(extensions == 3, "pi loads three extensions")
-  b2b_eq_opt_str(env_get(spec.env, "PI_CODING_AGENT_DIR"), Some("/data/homes/p4/pi"), "PI_CODING_AGENT_DIR")
-  b2b_eq_opt_str(env_get(spec.env, "PI_TELEMETRY"), Some("0"), "PI_TELEMETRY")
-  b2b_eq_opt_str(env_get(spec.env, "PI_SKIP_VERSION_CHECK"), Some("1"), "PI_SKIP_VERSION_CHECK")
+  b2b_eq_opt_str(spec.env_var("PI_CODING_AGENT_DIR"), Some("/data/homes/p4/pi"), "PI_CODING_AGENT_DIR")
+  b2b_eq_opt_str(spec.env_var("PI_TELEMETRY"), Some("0"), "PI_TELEMETRY")
+  b2b_eq_opt_str(spec.env_var("PI_SKIP_VERSION_CHECK"), Some("1"), "PI_SKIP_VERSION_CHECK")
   let setup = match spec.setup_json {
     Some(s) => s
     None => {

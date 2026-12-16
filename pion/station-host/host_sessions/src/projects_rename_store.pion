@@ -327,7 +327,7 @@ fn commit_local_project_rename_atomic(db : sql_db::Db, ws : String, home : Optio
 
 // (each chat it reclassified told once as changed: `MemberEvents::changed` says `chat-changed` for a thread with no
 // entries; off the actor kept in `later` for it)
-fn notify_rename_commit(events : MemberEvents, res : RenameCommitResult, later~ : Option[EventsLater] = None) -> Unit {
+fn notify_rename_commit(events : Option[MemberEvents], res : RenameCommitResult, later~ : Option[EventsLater] = None) -> Unit {
   let rows : Array[base_codec::Json] = []
   for id in res.thread_ids { rows.push(comma_thread_row(sql_db::int64_to_json(id))) }
   events_changed(events,later,rows)

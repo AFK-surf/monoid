@@ -331,7 +331,7 @@ fn program_on_path(w : World, prog : String) -> Bool {
   host_upkeep::program_on_path_for_os(env_get(w, "PATH").unwrap_or(""), prog, station_sys::os_name())
 }
 
-fn spec_env_path(env : Array[(String, String)], base_path : String, os : String) -> String {
+fn spec_env_path(env : ImmArray[(String, String)], base_path : String, os : String) -> String {
   let mut found = base_path
   for entry in env {
     let is_path = if os == "win32" { station_common::ascii_lower(entry.0) == "path" } else { entry.0 == "PATH" }
@@ -353,14 +353,16 @@ fn apply_own_node_path_to_launch(
   os : String,
   arch : String,
   words : host_upkeep::Words,
-) -> Result[Unit, String] {
+) -> Result[station_drivers::DriverLaunchSpec, String] {
   let path_for_check = spec_env_path(spec.env, base_path, os)
   let effective_path = host_upkeep::path_with_own_nodes_for(path_for_check, data, os, arch)
   if !host_upkeep::program_on_path_for_os(effective_path, spec.program, os) {
     return Err(missing_runtime_error(words, runtime, spec.program))
   }
-  host_upkeep::apply_own_nodes_to_env(spec.env, base_path, data, os, arch)
-  Ok(())
+  // (the launch with its own Node's directories put behind PATH: a new one, its environment immutable)
+  let env = spec.env.to_array()
+  host_upkeep::apply_own_nodes_to_env(env, base_path, data, os, arch)
+  Ok(station_drivers::DriverLaunchSpec::{ ..spec, env: env.to_imm() })
 }
 
 fn missing_runtime_error(words : host_upkeep::Words, runtime : String, prog : String) -> String {
@@ -675,14 +677,14 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   )?
   // Pure-Pion station host handles `claude-tui` natively (`hooks_tui.pion` -> `claude_tui_run.pion`) with zero Node
   // dependency when `assets/claude-tui.mjs` is absent (or `STILLFAIL_NODE` is not set).
-  let spec = if spec0.pty_mode && spec0.args.length() >= 4 {
+  let spec1 = if spec0.pty_mode && spec0.args.length() >= 4 {
     match host_self_executable() {
       Some(exe) if exe != "" && station_sys::is_executable(exe) && (env_get(w, "STILLFAIL_NODE").unwrap_or("").trim() == "" || !fs_exists(w, spec0.args[0])) => {
         let native_args : Array[String] = ["claude-tui", exe]
         for i in 2..<spec0.args.length() {
           native_args.push(spec0.args[i])
         }
-        station_drivers::DriverLaunchSpec::{ ..spec0, program: exe, args: native_args, bridge_script: None }
+        station_drivers::DriverLaunchSpec::{ ..spec0, program: exe, args: native_args.to_imm(), bridge_script: None }
       }
       _ => spec0
     }
@@ -692,9 +694,9 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let base_path = env_get(w, "PATH").unwrap_or("")
   let os = station_sys::os_name()
   let arch = station_sys::arch_name()
-  if !in_process_runner && runtime != "acp" && runtime != "mar" {
-    apply_own_node_path_to_launch(spec, runtime, base_path, data, os, arch, words)?
-  }
+  let spec = if !in_process_runner && runtime != "acp" && runtime != "mar" {
+    apply_own_node_path_to_launch(spec1, runtime, base_path, data, os, arch, words)?
+  } else { spec1 }
   if (kind is station_drivers::RuntimeKind::Agy) && spec.program != "agy" {
     let effective_path = host_upkeep::path_with_own_nodes_for(spec_env_path(spec.env, base_path, os), data, os, arch)
     if !host_upkeep::program_on_path_for_os(effective_path, "agy", os) {
@@ -784,7 +786,7 @@ fn build_planned_launch_spec(
     return Ok(station_drivers::DriverLaunchSpec::{ ..spec, setup_json: if profile.access_kind is Subscription && external.is_none() { None } else { Some(mar_setup(launch,isolated=isolated)?) } })
   }
   // (fx's home absolute, as fx.ts `fxHome` resolves it: fx refuses a relative one)
-  Ok(if kind is station_drivers::RuntimeKind::Fx { station_drivers::DriverLaunchSpec::{ ..spec, env: fx_env_abs(spec.env) } } else { spec })
+  Ok(if kind is station_drivers::RuntimeKind::Fx { station_drivers::DriverLaunchSpec::{ ..spec, env: fx_env_abs(spec.env.to_array()).to_imm() } } else { spec })
 }
 
 fn link_workspace_skills_into(w : World, cwd : String, skills_dir : String) -> Unit {

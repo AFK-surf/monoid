@@ -111,7 +111,7 @@ test "project routes' refusals: rename and merge carry their code in the body th
   let _ = seed_rename_thread(db,ws,"s-a","alpha",100L)
   let _ = seed_rename_thread(db,ws,"s-b","beta",100L)
   let run = fn(action : String, from : String, to : String) -> RenameHttpErr {
-    match rename_or_merge_project(db,events,locks,home,Some(ws),None,ws,"st-1",action,from,to,true,false,None,200L) {
+    match rename_or_merge_project(db,Some(events),locks,home,Some(ws),None,ws,"st-1",action,from,to,true,false,None,200L) {
       Ok(_) => panic("rename of " + from + " to " + to + " was done")
       Err(e) => e
     }
@@ -143,7 +143,7 @@ test "project routes' refusals: rename and merge carry their code in the body th
   debug_assert(pu.status == 503 && body_of(pu) == coded_json("cannot verify whether project \"ghost\" exists on peers (peer p1 offline); retry when peers are reachable","station.refused.project.peersUnknown"),body_of(pu))
   // negative: an idempotency clash is text alone
   let _ = commit_local_project_rename_atomic(db,ws,Some(ws),"rename","beta","omega","omega",None,400L,400L,None,Some("k1"),None,[],false,false)
-  match rename_or_merge_project(db,events,locks,home,Some(ws),None,ws,"st-1","rename","beta","other",true,false,Some("k1"),500L) {
+  match rename_or_merge_project(db,Some(events),locks,home,Some(ws),None,ws,"st-1","rename","beta","other",true,false,Some("k1"),500L) {
     Err(e) => debug_assert(e.status == 409 && e.body.is_none() && e.message == "idempotency key already used for a different project rename/merge",e.message)
     Ok(_) => panic("a clashing key was taken")
   }

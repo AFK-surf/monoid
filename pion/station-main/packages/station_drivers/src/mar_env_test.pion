@@ -20,9 +20,9 @@ test "MAR preserves SSH and agent variables while removing provider and station 
     ],
   }
   let spec = match build_mar_launch(opts) { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(env_get(spec.env,"SSH_AUTH_SOCK") == Some("/example/socket"))
-  debug_assert(env_get(spec.env,"GH_TOKEN") == Some("test"))
-  debug_assert(env_get(spec.env,"API_KEY_FILE") == Some("example"))
+  debug_assert(spec.env_var("SSH_AUTH_SOCK") == Some("/example/socket"))
+  debug_assert(spec.env_var("GH_TOKEN") == Some("test"))
+  debug_assert(spec.env_var("API_KEY_FILE") == Some("example"))
   for key in [
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
@@ -34,6 +34,6 @@ test "MAR preserves SSH and agent variables while removing provider and station 
     "OPENCODE_GO_API_KEY",
     "OPENCODE_API_KEY",
   ] {
-    debug_assert(env_get(spec.env,key).is_none(),key)
+    debug_assert(spec.env_var(key).is_none(),key)
   }
 }

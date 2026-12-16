@@ -43,7 +43,10 @@ struct SchedRouteKept {
   fair : Bool
 }
 
-let SCHED_ROUTE_POLICIES : Mutex[Map[String,SchedRouteKept]] = Mutex::new(Map::new())
+// Each thread's own (`#thread_local`): what a thread kept is checked against the store's mark on every read, so one
+// thread's forgetting needs no other's.
+#thread_local
+let SCHED_ROUTE_POLICIES : Map[String,SchedRouteKept] = Map::new()
 
 fn sched_route_policy_of(policy : base_codec::Json) -> SchedRoutePolicy {
   let taken = station_rules_bridge::base_to_form(policy)
@@ -58,12 +61,11 @@ fn sched_route_policy_of(policy : base_codec::Json) -> SchedRoutePolicy {
 // the one read before is not the one in force.
 fn sched_route_kept(db : sql_db::Db, ws : String) -> Result[Option[SchedRouteKept],String] {
   if ws == "" { return Ok(None) }
-  let mut kept : Option[SchedRouteKept] = None
-  SCHED_ROUTE_POLICIES.with_lock(fn(m : Map[String,SchedRouteKept]) -> Unit { kept = m.get(ws) })
+  let kept = SCHED_ROUTE_POLICIES.get(ws)
   let mark = match db.first("SELECT epoch, policy_hash FROM scheduling_policy WHERE ws=?1",[base_codec::json_str(ws)]) {
     Ok(Some(r)) => (match sql_db::row_val(r,"epoch") { Num(n,_) => n.to_int64(); _ => 0L }).to_string() + ":" + text_column(r,"policy_hash")
     Ok(None) => {
-      SCHED_ROUTE_POLICIES.with_lock(fn(m : Map[String,SchedRouteKept]) -> Unit { let _ = m.remove(ws) })
+      let _ = SCHED_ROUTE_POLICIES.remove(ws)
       return Ok(None)
     }
     Err(e) => return match kept { Some(k) => Ok(Some(k)); None => Err("cannot read the scheduling policy: " + e.message) }
@@ -82,7 +84,7 @@ fn sched_route_kept(db : sql_db::Db, ws : String) -> Result[Option[SchedRouteKep
     // (another policy stands now than the one read before: what that one said is no word of this one)
     Err(e) => return Err(e)
   }
-  SCHED_ROUTE_POLICIES.with_lock(fn(m : Map[String,SchedRouteKept]) -> Unit { m.set(ws,read) })
+  SCHED_ROUTE_POLICIES.set(ws,read)
   Ok(Some(read))
 }
 
@@ -197,5 +199,5 @@ fn sched_pick_account(policy : form::Json, request : base_codec::Json, cfg : bas
 
 // A workspace's policy was kept anew: what was read of the one before is let go, so the next judgment reads this one.
 fn sched_route_forget(ws : String) -> Unit {
-  SCHED_ROUTE_POLICIES.with_lock(fn(m : Map[String,SchedRouteKept]) -> Unit { let _ = m.remove(ws) })
+  let _ = SCHED_ROUTE_POLICIES.remove(ws)
 }
