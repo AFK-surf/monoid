@@ -440,9 +440,11 @@ pub fn ClientCore::letters_told(self : ClientCore, st : String, data : base_code
     }
     if self.station_events(st) is Some(ev) {
       let last = j_int(held, "lettersLast")
+      let seen_n : Map[Int, Bool] = Map::new()
       for row in letters {
         let n = j_int(row, "n")
-        if n > 0 && n <= last { ev.revisions.moved(id) }
+        if n > 0 && (n <= last || seen_n.contains(n)) { ev.revisions.moved(id) }
+        if n > 0 { seen_n.set(n, true) }
       }
     }
     match thread_after_letters(held, letters) {

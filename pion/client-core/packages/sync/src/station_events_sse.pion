@@ -16,6 +16,7 @@ fn StationEvents::apply_sse_thread(
   newly_dirty : Array[Int],
   replaced : Array[(Int, Int)],
   entry_writes : Array[Int],
+  sub_ends : Array[Int] = [],
 ) -> sql::SqlResult[Int] {
   let id = match j_opt_u64(payload, "id") {
     Some(v) => v.to_int()
@@ -37,13 +38,13 @@ fn StationEvents::apply_sse_thread(
     None => -1
   }
   let first = replaced.length()
-  let newest = match self.apply_sse_entries(b, id, entries, existing_last, pending_events, replaced, entry_writes) {
+  let newest = match self.apply_sse_entries(b, id, entries, existing_last, pending_events, replaced, entry_writes, merged=sub_ends.length() > 1) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(n) => n
   }
   match existing_thread {
     Some((listed, prior)) => {
-      let before_view = if replaced.length() > first { revised_last_message(prior, entries, existing_last.to_int64()).0 } else { prior }
+      let before_view = if replaced.length() > first { revised_burst_message(prior, entries, existing_last.to_int64(), sub_ends, replaced, first) } else { prior }
       if replaced.length() > first {
         if update_last_attachments(b, self.station, id, prior, before_view) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
         if replaced.length() - first == entries.length() { return sql::SqlResult::Ok(1) }
@@ -525,12 +526,13 @@ fn StationEvents::apply_one_sse_event_untimed(
   live_moves : Option[Array[Bool]] = None,
   replaced : Array[(Int, Int)] = [],
   entry_writes : Array[Int] = [0],
+  sub_ends : Array[Int] = [],
   held_marks : Option[HeldMarksCache] = None,
   raw : String = "",
 ) -> sql::SqlResult[Int] {
   if ev_name == "thread" {
     let start = replaced.length()
-    let applied = self.apply_sse_thread(b, payload, pending_events, newly_dirty, replaced, entry_writes)
+    let applied = self.apply_sse_thread(b, payload, pending_events, newly_dirty, replaced, entry_writes, sub_ends~)
     // (what was said, as the TypeScript core derives `said` of a `thread`: a card, a person's words or an edit may
     // change the viewer's marks of the thread, a card clearing its `default_hidden`; read again for it alone)
     match (applied, j_opt_u64(payload, "id")) {

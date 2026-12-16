@@ -216,12 +216,13 @@ fn skip_word_back(u : Array[Int], p : Int, lo : Int) -> Int {
 }
 
 /// `/^\s*(SELECT|WITH|UPDATE|DELETE|INSERT|REPLACE)\b/i`
-fn opens_statement(value : String) -> Bool {
+// A single word can start a concatenation. On its own it can be an event kind.
+fn opens_statement(value : String, prefix : Bool = false) -> Bool {
   let u = u16_of(value)
   let p = skip_space(u, 0, u.length())
   for w in ["SELECT", "WITH", "UPDATE", "DELETE", "INSERT", "REPLACE"] {
     let e = p + w.length()
-    if u16_has(u, p, w, true) && (e == u.length() || !js_word(u[e])) {
+    if u16_has(u, p, w, true) && (if e == u.length() { prefix } else { !js_word(u[e]) }) {
       return true
     }
   }
@@ -351,7 +352,7 @@ fn source_statements(file : String, text : String, whole : Array[StoreStatement]
   let lits = literals(src)
   let mut k = 0
   while k < lits.length() {
-    if !opens_statement(lits[k].value) {
+    if !opens_statement(lits[k].value, prefix=true) {
       k += 1
       continue
     }
@@ -373,7 +374,7 @@ fn source_statements(file : String, text : String, whole : Array[StoreStatement]
     }
     if built || head {
       parts[0] += 1
-    } else {
+    } else if opens_statement(sb.to_string()) {
       let mut line = 1
       for i in 0..<at {
         if src[i] == 10 {

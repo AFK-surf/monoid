@@ -372,7 +372,7 @@ fn es_window_case(what : String, entries : Array[(Int, String)], rows : Int, at 
 
 test "a chat's window read row by row is the window read whole: every shape, hole, size and bound" {
   let shapes : Array[(String, Int, Array[Int])] = [
-    ("empty", 0, []), ("one", 1, []), ("short", 5, []), ("exactly a chunk", 30, []), ("chunk and one", 31, []),
+    ("missing prefix", 50, [1, 2, 3, 4, 5]), ("empty", 0, []), ("one", 1, []), ("short", 5, []), ("exactly a chunk", 30, []), ("chunk and one", 31, []),
     ("long", 200, []), ("hole near the end", 200, [196]), ("hole at the last but one", 40, [39]),
     ("hole at the end's chunk edge", 120, [90]), ("holes", 300, [290, 250, 100]), ("from a hole at 1", 20, [1]),
   ]
@@ -527,4 +527,26 @@ test "entry_min_rows' ASCII path counts as the UTF-16 path: ASCII, CJK, surrogat
   }
   let notice = Entry::{ n: 0, kind: "message", author_kind: "agent", author: "", text: "a\nb\nc", notice: Some(""), files: 0, letter: false }
   es_must(entry_min_rows(notice) == 1, "a notice is one row")
+}
+
+test "a cold window skips deleted words and their edits but a complete tree read keeps them" {
+  let db = FakeDb::new()
+  let store = es_store(db)
+  let rows : Array[(Int, String)] = [
+    (1, "{\"kind\":\"delete\",\"target\":3,\"authorKind\":\"person\"}"),
+    (3, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"text\":\"old\"}"),
+    (4, "{\"kind\":\"edit\",\"target\":3,\"text\":\"draft\"}"),
+    (5, "{\"kind\":\"message\",\"text\":\"keep\"}"),
+  ]
+  db.entries.set("s1 5", rows)
+  let (empty, _, _) = es_ok(chat_window(store, 5, 0, None))
+  es_must(empty.length() == 0, "zero rows")
+  let (entries, raw, edits) = es_ok(chat_window(store, 5, 6, Some(3)))
+  let keys = preload_chat_markdown(store, entries, raw, edits)
+  es_must(keys.length() == 1 && keys[0] == md_key("keep"), "sparse delete")
+  let all = preload_chat_markdown(store, entries, raw, edits, every=true)
+  es_must(all.length() == 3 && all.contains(md_key("old")) && all.contains(md_key("draft")), "complete read")
+  db.entries.set("s1 5", [rows[0], rows[1]])
+  let (pair, items, changed) = es_ok(chat_window(store, 5, 6, Some(3)))
+  es_must(!changed && preload_chat_markdown(store, pair, items, changed).length() == 0, "delete without edits")
 }

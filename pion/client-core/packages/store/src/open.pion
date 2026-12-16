@@ -146,21 +146,24 @@ fn chat_window(
       }
     }
     None => {
-      // topics.ts #firstShown: ask for one screen at a time. Edits and letters can
+      // topics.ts #firstShown: older pages take one screen at a time. Edits and letters can
       // require another chunk. A hole terminates the contiguous window.
       let chunk = if rows < limit { rows } else { limit }
+      // The shell materializes the whole LIMIT. Only the native driver stops SQLite on the last row needed.
+      let single_stream = store.db.use_native
+      let first_limit = if single_stream && weighted && chunk > 0 { limit } else { chunk }
       match before {
         Some(n) => match entry_rows(store.db, sql_window_at(), [station, id, sql::SqlParam::Int(n - chunk), sql::SqlParam::Int(n - 1)]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(rs) => w.page(reversed_page(rs))
         }
         // (the latest rows stepped as SQLite hands them: the window whole or a hole met, it reads no row more)
-        None => match store.db.query_each(sql_window_end(), [station, id, sql::SqlParam::Int(chunk)], fn(r : sql::SqlRow) -> Bool { w.step_row(r) }) {
+        None => match store.db.query_each(sql_window_end(), [station, id, sql::SqlParam::Int(first_limit)], fn(r : sql::SqlRow) -> Bool { w.step_row(r) }) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
       }
-      while !(w.fetched == 0 || w.done || w.expected < 1 || w.fetched < chunk || w.entries.length() >= limit || !weighted) {
+      while (!single_stream || before.is_some()) && !(w.fetched == 0 || w.done || w.expected < 1 || w.fetched < chunk || w.entries.length() >= limit || !weighted) {
         let next = if chunk < limit - w.entries.length() { chunk } else { limit - w.entries.length() }
         let first = if w.expected < next { 1 } else { w.expected - next + 1 }
         match entry_rows(store.db, sql_window_at(), [station, id, sql::SqlParam::Int(first), sql::SqlParam::Int(w.expected)]) {
@@ -181,14 +184,38 @@ fn plain_agent_text(e : Entry, raw : base_codec::Json) -> Bool {
   base_codec::json_get(raw, "noticeCode").is_none() && base_codec::json_get(raw, "text") is Some(base_codec::Json::Str(_))
 }
 
+// Match the target conversion in the chat view, including its fallback for numeric JSON.
+fn chat_target(row : base_codec::Json) -> Option[Int] {
+  guard base_codec::json_get(row, "target") is Some(base_codec::Json::Num(n, repr)) else { return None }
+  Some(base_codec::parse_int64_str(repr).unwrap_or(n.to_int64()).to_int())
+}
+
+fn has_chat_delete(entries : Array[Entry]) -> Bool {
+  for e in entries { if e.kind == "delete" { return true } }
+  false
+}
+
 /// Map each superseded row to the edit replacing it. The message's slot always points
 /// at its latest text edit, so a further edit also retires the intermediate draft.
 /// Use row positions, not text: another message can still need the same words.
 fn replaced_chat_rows(entries : Array[Entry], raw : Array[(Int, base_codec::Json)]) -> Map[Int, Int] {
   let replaced : Map[Int, Int] = Map::new()
+  if entries.length() == 0 { return replaced }
+  let deleted : Map[Int, Int] = Map::new()
+  for i in 0..<entries.length() {
+    if entries[i].kind == "delete" && chat_target(raw[i].1) is Some(t) { deleted.set(t, i) }
+  }
   let first = entries[0].n
   for i in 0..<entries.length() {
     let edit = entries[i]
+    // Use actual row numbers even in a sparse window around an anchor.
+    if deleted.length() > 0 {
+      let key = if edit.kind == "message" { Some(edit.n) } else if edit.kind == "edit" { chat_target(raw[i].1) } else { None }
+      if key is Some(t) && deleted.get(t) is Some(at) {
+        replaced.set(i, at)
+        continue
+      }
+    }
     if edit.kind != "edit" || !plain_agent_text(edit, raw[i].1) { continue }
     let target = match base_codec::json_get(raw[i].1, "target") {
       Some(base_codec::Json::Num(n, _)) if n >= 1.0 && n < edit.n.to_double() && n == n.floor() => n.to_int()
@@ -217,7 +244,7 @@ fn preload_chat_markdown(
   has_edits : Bool,
   every : Bool = false,
 ) -> Array[String] {
-  let replaced = if has_edits && !every { Some(replaced_chat_rows(entries, raw)) } else { None }
+  let replaced = if !every && (has_edits || has_chat_delete(entries)) { Some(replaced_chat_rows(entries, raw)) } else { None }
   let keyed : Map[String, String] = Map::new()
   let keys : Array[String] = []
   // (none of those read this run: they are taken by their words, no key made nor row read, `views.ts` `markdownHere`)
