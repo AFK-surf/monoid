@@ -67,7 +67,7 @@ struct CascadeDeleteState {
 pub struct DeleteCascadeFilesJob {
   pub op_id : Int64
   pub data : String
-  pub cleanups : Array[DeleteSessionCleanup]
+  pub cleanups : ImmArray[DeleteSessionCleanup]
   pub reply_body : String
   pub budget_ms : Int64
   pub box : host_runtime::Mailbox[Request]

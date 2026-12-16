@@ -412,22 +412,21 @@ pub fn enqueue_sandbox_names() -> Unit {
 
 let KEY_LATEST_THREAD_PREFIX : String = "lt:"
 
-let LATEST_THREAD_REQUESTER_SLOT : Mutex[Array[(Int, (String) -> Unit)]] = Mutex::new([])
+// (tests: who hears a session's latest thread asked for in place of the builder, on the thread that follows it:
+// `#thread_local`, so no closure crosses a thread)
+#thread_local
+let LATEST_THREAD_REQUESTER_SLOT : Array[(Int, (String) -> Unit)] = []
 
 let LATEST_THREAD_REQ_SEQ : AtomicInt = AtomicInt::new(0)
 
 fn follow_latest_thread_requests(on_request : (String) -> Unit) -> () -> Unit {
   let gen = LATEST_THREAD_REQ_SEQ.fetch_add(1) + 1
-  LATEST_THREAD_REQUESTER_SLOT.with_lock(fn(slot) {
-    slot.clear()
-    slot.push((gen, on_request))
-  })
+  LATEST_THREAD_REQUESTER_SLOT.clear()
+  LATEST_THREAD_REQUESTER_SLOT.push((gen, on_request))
   fn() -> Unit {
-    LATEST_THREAD_REQUESTER_SLOT.with_lock(fn(cur) {
-      if cur.length() > 0 && cur[0].0 == gen {
-        cur.clear()
-      }
-    })
+    if LATEST_THREAD_REQUESTER_SLOT.length() > 0 && LATEST_THREAD_REQUESTER_SLOT[0].0 == gen {
+      LATEST_THREAD_REQUESTER_SLOT.clear()
+    }
   }
 }
 
@@ -441,14 +440,7 @@ fn enqueue_latest_thread(session : String) -> Unit {
 
 fn request_latest_thread(session : String) -> Unit {
   if session == "" { return }
-  let mut handler : Option[(String) -> Unit] = None
-  LATEST_THREAD_REQUESTER_SLOT.with_lock(fn(slot) {
-    if slot.length() > 0 { handler = Some(slot[0].1) }
-  })
-  match handler {
-    Some(f) => f(session)
-    None => enqueue_latest_thread(session)
-  }
+  if LATEST_THREAD_REQUESTER_SLOT.length() > 0 { (LATEST_THREAD_REQUESTER_SLOT[0].1)(session) } else { enqueue_latest_thread(session) }
 }
 
 fn step_latest_thread(db : sql_db::Db, session : String) -> Result[Bool, builders_core::StepError] {

@@ -264,6 +264,8 @@ fn SlackUpgradeTracker::run_for_config(
   bot_uid : String,
   stop : host_runtime::CancelToken,
   retry_if_done : Bool,
+  // (how this thread upgrades it itself, where its caller can: never waiting on another's pool; none: asked of host_sessions)
+  run~ : Option[(World, String, String, host_runtime::CancelToken) -> Result[Bool, String]] = None,
 ) -> Bool {
   if host_runtime::cancelled(stop) { return false }
   let key = match slack_upgrade_key_for_data(w, data, connect_id, bot_uid) {
@@ -290,7 +292,7 @@ fn SlackUpgradeTracker::run_for_config(
         return false
       }
       RunNow => {
-        let res = invoke_slack_status_upgrade_hook(w, data, connect_id, stop)
+        let res = match run { Some(f) => f(w, data, connect_id, stop); None => invoke_slack_status_upgrade_hook(w, data, connect_id, stop) }
         self.finish(connect_id, key, res)
         return match res { Ok(changed) => changed; Err(_) => false }
       }
@@ -302,6 +304,13 @@ fn SlackUpgradeTracker::run_for_config(
 fn slack_on_connect_opened(w : World, s : Scope, data : String, connect_id : String, bot_uid : String, stop : host_runtime::CancelToken) -> Unit {
   SLACK_UPGRADE_TRACKER.set_bot_uid(connect_id, bot_uid)
   let _ = SLACK_UPGRADE_TRACKER.spawn_for_config(w, s, data, connect_id, bot_uid, stop)
+}
+
+/// A connect's app manifest upgraded on this thread (`run`, host_sessions' own), deduplicated with every other upgrade
+/// of it: what a pool's job calls, so it never waits on work queued behind it on the same pool.
+pub fn slack_status_upgrade_inline(w : World, data : String, connect_id : String, run : (World, String, String, host_runtime::CancelToken) -> Result[Bool, String]) -> Bool {
+  let bot_uid = SLACK_UPGRADE_TRACKER.bot_uid_of(connect_id)
+  SLACK_UPGRADE_TRACKER.run_for_config(w, data, connect_id, bot_uid, host_runtime::CancelToken::new(), true, run=Some(run))
 }
 
 fn try_slack_status_upgrade(w : World, data : String, connect_id : String) -> Bool {

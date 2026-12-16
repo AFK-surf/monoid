@@ -202,8 +202,58 @@ fn strip_station_arg(args : base_codec::Json) -> base_codec::Json {
 }
 
 // `move.tool` (move/live.ts + tools/move.ts `answer`): station_move asked by another station of the same workspace.
-// Runs off the peers thread so nested peer RPCs (`move.open`, `page_of`) never deadlock; when `told` is given,
-// answers `under` immediately and reports completion via `move.told`, caching the last ENDED_MOST outcomes.
+// What a peer's `move.tool` asks once answered all it could be at once (`MoveHandle::peer_tool_ask`): run off the peers
+// thread so nested peer RPCs (`move.open`, `page_of`) never deadlock, the station holding off updates till it is done.
+struct MoveToolAsk {
+  req : host_mesh::PeerRequest
+  ws : String
+  args_raw : String
+  // ("": answered as it ends; else answered `under` already, its end reported via `move.told`)
+  told : String
+  hold : host_runtime::UpdateHold
+}
+
+// When `told` is given, answers `under` immediately and reports completion via `move.told`, caching the last
+// ENDED_MOST outcomes; what is left to run is handed back (none: answered here).
+fn MoveHandle::peer_tool_ask(self : MoveHandle, req : host_mesh::PeerRequest) -> Option[MoveToolAsk] {
+  if req.workspace == "" { req.answer(Err("not a station of this workspace")); return None }
+  let request = match base_codec::json_parse(req.request) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+  let args_json = match base_codec::json_get(request,"args") { Some(Obj(fs)) => strip_station_arg(base_codec::json_obj(fs)); _ => base_codec::json_obj([]) }
+  let args_raw = base_codec::json_stringify(args_json)
+  let told = match base_codec::json_get(request,"told") { Some(Str(t)) => t; _ => "" }
+  if told.length() > TOLD_KEY_MOST { req.answer(Err("move.tool: a step's key is too long")); return None }
+  if told != "" {
+    let step = self.get(step_at(req.peer,told))
+    if field(step,"state") == "running" { req.answer(Ok(host_mesh::PeerAnswer::of(under(told),None))); return None }
+    if field(step,"state") == "ended" {
+      if field(step,"error") != "" { req.answer(Err(field(step,"error"))) }
+      else { req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_get(step,"result").unwrap_or(base_codec::json_null()),None))) }
+      return None
+    }
+    self.set(step_at(req.peer,told),base_codec::json_obj([("state",base_codec::json_str("running"))]))
+    req.answer(Ok(host_mesh::PeerAnswer::of(under(told),None)))
+  }
+  // Acquire UpdateHold before handing it on so the executing station holds off updates for the whole step (told.ts).
+  Some(MoveToolAsk::{ req: req, ws: req.workspace, args_raw: args_raw, told: told, hold: host_runtime::UpdateHold::acquire() })
+}
+
+// The step ran (`r`): answered, or its end told (`on_told_end`), and updates let go.
+fn MoveToolAsk::finish(self : MoveToolAsk, r : Result[String, String], on_told_end : (String, String, String, Result[String, String]) -> Unit) -> Unit {
+  if self.told != "" {
+    on_told_end(self.req.peer,self.ws,self.told,r)
+  } else {
+    match r {
+      Ok(text) => {
+        let j = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_str(text) }
+        self.req.answer(Ok(host_mesh::PeerAnswer::of(j,None)))
+      }
+      Err(e) => self.req.answer(Err(e))
+    }
+  }
+  self.hold.release()
+}
+
+// (tests: `peer_tool` with what runs it, its step and its end given)
 fn MoveHandle::peer_tool_with(
   self : MoveHandle,
   req : host_mesh::PeerRequest,
@@ -211,53 +261,20 @@ fn MoveHandle::peer_tool_with(
   exec : (String, String) -> Result[String, String],
   on_told_end : (String, String, String, Result[String, String]) -> Unit,
 ) -> Unit {
-  if req.workspace == "" { req.answer(Err("not a station of this workspace")); return }
-  let request = match base_codec::json_parse(req.request) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
-  let args_json = match base_codec::json_get(request,"args") { Some(Obj(fs)) => strip_station_arg(base_codec::json_obj(fs)); _ => base_codec::json_obj([]) }
-  let args_raw = base_codec::json_stringify(args_json)
-  let told = match base_codec::json_get(request,"told") { Some(Str(t)) => t; _ => "" }
-  if told.length() > TOLD_KEY_MOST { req.answer(Err("move.tool: a step's key is too long")); return }
-  if told != "" {
-    let step = self.get(step_at(req.peer,told))
-    if field(step,"state") == "running" { req.answer(Ok(host_mesh::PeerAnswer::of(under(told),None))); return }
-    if field(step,"state") == "ended" {
-      if field(step,"error") != "" { req.answer(Err(field(step,"error"))) }
-      else { req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_get(step,"result").unwrap_or(base_codec::json_null()),None))) }
-      return
-    }
-    self.set(step_at(req.peer,told),base_codec::json_obj([("state",base_codec::json_str("running"))]))
-    req.answer(Ok(host_mesh::PeerAnswer::of(under(told),None)))
-    let ws = req.workspace
-    let peer = req.peer
-    // Acquire UpdateHold before spawning so the executing station holds off updates for the whole step (told.ts).
-    let hold = host_runtime::UpdateHold::acquire()
-    run_async(fn() -> Unit {
-      let r = exec(ws,args_raw)
-      on_told_end(peer,ws,told,r)
-      hold.release()
-    })
-    return
+  match self.peer_tool_ask(req) {
+    Some(a) => run_async(fn() -> Unit { a.finish(exec(a.ws,a.args_raw),on_told_end) })
+    None => ()
   }
-  let hold = host_runtime::UpdateHold::acquire()
-  run_async(fn() -> Unit {
-    match exec(req.workspace,args_raw) {
-      Ok(text) => {
-        let j = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_str(text) }
-        req.answer(Ok(host_mesh::PeerAnswer::of(j,None)))
-      }
-      Err(e) => req.answer(Err(e))
-    }
-    hold.release()
-  })
 }
 
 fn MoveHandle::peer_tool(self : MoveHandle, w : World, s : Scope, data : String, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, req : host_mesh::PeerRequest) -> Unit {
-  self.peer_tool_with(
-    req,
-    fn(f : () -> Unit) -> Unit { spawn(s,f) },
-    fn(ws : String, raw : String) -> Result[String,String] { self.tool_in(w,lang,data,plane,"",ws,raw,true) },
-    fn(peer : String, ws : String, told : String, r : Result[String,String]) -> Unit { self.tool_ended(w,lang,plane,peer,ws,told,r) },
-  )
+  match self.peer_tool_ask(req) {
+    Some(a) => spawn(s, fn() -> Unit {
+      let r = self.tool_in(w,lang,data,plane,"",a.ws,a.args_raw,true)
+      a.finish(r,fn(peer : String, ws : String, told : String, r : Result[String,String]) -> Unit { self.tool_ended(w,lang,plane,peer,ws,told,r) })
+    })
+    None => ()
+  }
 }
 
 fn MoveHandle::tool_ended(self : MoveHandle, w : World, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, peer : String, ws : String, told : String, r : Result[String,String]) -> Unit {

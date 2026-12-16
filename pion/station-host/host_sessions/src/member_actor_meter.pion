@@ -18,7 +18,7 @@
 let ACTOR_PRINTS_MOST : Int = 32
 
 struct ActorTurns {
-  gate_prints : Array[String]
+  gate_prints : ImmArray[String]
   gate : AtomicInt
   gate_most : AtomicInt
   reads : AtomicInt
@@ -32,7 +32,7 @@ fn ActorTurns::new() -> ActorTurns {
   let prints : Array[String] = []
   for sql in seen_sqls() { prints.push(sql_db::fingerprint_of(sql)) }
   ActorTurns::{
-    gate_prints: prints,
+    gate_prints: prints.take_imm(),
     gate: AtomicInt::new(0),
     gate_most: AtomicInt::new(0),
     reads: AtomicInt::new(0),
@@ -65,7 +65,9 @@ fn ActorTurns::note(self : ActorTurns, ran : Array[sql_db::RanPrint], whole : Bo
   if !whole { let _ = self.lost.fetch_add(1) }
   let mut gate = 0
   for p in ran {
-    if self.gate_prints.contains(p.fp) {
+    let mut gated = false
+    for fp in self.gate_prints { if fp == p.fp { gated = true; break } }
+    if gated {
       gate += p.calls
     } else if p.read {
       let _ = self.reads.fetch_add(p.calls)

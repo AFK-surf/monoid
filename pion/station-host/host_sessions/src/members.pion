@@ -224,7 +224,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
     match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
       Ok(at) => {
         let action = if path == "/projects/merge" { "merge" } else { "rename" }
-        let job = ProjectRenameAsked(MemberProjectRename::{data:owner.data,home_dir:at.home,home_ws:home_workspace(w,owner.data),self_id:at.me,events:remoting.events,box:owner.box,plane:remoting.plane,rename_locks:remoting.rename_locks,ask:ask,action:action})
+        let job = ProjectRenameAsked(MemberProjectRename::{data:owner.data,home_dir:at.home,home_ws:home_workspace(w,owner.data),self_id:at.me,box:owner.box,plane:remoting.plane,rename_locks:remoting.rename_locks,ask:ask,action:action})
         return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
       }
       Err(e) => return Some(said(503,e))
@@ -248,7 +248,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   }
   if path == "/presets" || path.starts_with("/presets/") {
     match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
-      Ok(at) => match presets_route(at,owner.data,ask.method,path,ask.body,ask.viewer.sub,ask.viewer.email,ask.viewer.read_only(),clock_now_ms(w),env_get(w,"HOME").unwrap_or(""),clones=Some(remoting.clones),ws_id=ask.viewer.workspace,w_opt=Some(w),s_opt=Some(s),events=Some(remoting.events),lang=ask_lang(ask)) {
+      Ok(at) => match presets_route(at,owner.data,ask.method,path,ask.body,ask.viewer.sub,ask.viewer.email,ask.viewer.read_only(),clock_now_ms(w),env_get(w,"HOME").unwrap_or(""),clones=Some(remoting.clones),ws_id=ask.viewer.workspace,w_opt=Some(w),s_opt=Some(s),events=Some(remoting.events),told=Some(remoting.box),lang=ask_lang(ask)) {
         Some((r,changed)) => { if changed { tell_presets(remoting.events) }; return Some(r) }
         None => ()
       }
@@ -314,9 +314,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   if ask.method == "DELETE" && parts.length() == 4 && parts[1] == "sessions" && parts[3] == "jobs" {
     let key = http::url_decode(parts[2].replace("+","%2B"))
     if key != "" {
-      return clear_ended_jobs_async(db, jobs, remoting.events, key, pool, fn(status : Int, body : String) -> Unit {
-        ask.answer(status, "application/json", body)
-      })
+      return clear_ended_jobs_async(db, jobs, remoting.events, key, pool, ClearAnswer::Member(ask))
     }
   }
   Some(member_route(w,s,engine,db,jobs,owner,connects,remoting.events,ask,path,query,passwords=passwords,plane=remoting.plane,etag_out=etag_out,lengths=lengths))

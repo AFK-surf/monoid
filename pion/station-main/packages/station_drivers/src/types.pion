@@ -473,8 +473,8 @@ pub fn OpenOptions::new(
 pub struct DriverLaunchSpec {
   pub runtime : RuntimeKind
   pub program : String
-  pub args : Array[String]
-  pub env : Array[(String, String)]
+  pub args : ImmArray[String]
+  pub env : ImmArray[(String, String)]
   pub cwd : String
   pub bridge_script : Option[String]
   pub mcp_config_json : Option[String]
@@ -1167,6 +1167,12 @@ pub fn clean_env(
 
 pub fn env_get(env : Array[(String, String)], key : String) -> Option[String] {
   for pair in env { if pair.0 == key { return Some(pair.1) } }
+  None
+}
+
+/// The value the launch sets for `key` (`env_get` over its environment).
+pub fn DriverLaunchSpec::env_var(self : DriverLaunchSpec, key : String) -> Option[String] {
+  for pair in self.env { if pair.0 == key { return Some(pair.1) } }
   None
 }
 

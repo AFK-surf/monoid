@@ -404,20 +404,20 @@ test "P0-4: open_local persists speed/fast/context/tui/session_creators and writ
     Ok(s) => s
     Err(e) => panic("tui launch failed: " + e)
   }
-  debug_assert(!tui_spec.args.contains("-p") && !tui_spec.args.contains("stream-json"), "Claude tui=1 launches TUI without -p/stream-json")
+  debug_assert(!tui_spec.args.to_array().contains("-p") && !tui_spec.args.to_array().contains("stream-json"), "Claude tui=1 launches TUI without -p/stream-json")
   let row_no_tui = Map::new()
   row_no_tui.set("tui", base_codec::json_int(0))
   let non_tui_spec = match build_planned_launch_spec(station_drivers::RuntimeKind::Claude, base_opts, dir, claude_prof, row_no_tui, "hi", None, dir, [], "node", None, None, None, Some(true), None, None, None) {
     Ok(s) => s
     Err(e) => panic("non-tui launch failed: " + e)
   }
-  debug_assert(non_tui_spec.args.contains("-p") && non_tui_spec.args.contains("stream-json"), "Claude tui=0 keeps -p/stream-json")
+  debug_assert(non_tui_spec.args.to_array().contains("-p") && non_tui_spec.args.to_array().contains("stream-json"), "Claude tui=0 keeps -p/stream-json")
   let row_null_tui = Map::new()
   let null_tui_spec = match build_planned_launch_spec(station_drivers::RuntimeKind::Claude, base_opts, dir, claude_prof, row_null_tui, "hi", None, dir, [], "node", None, None, None, Some(true), None, None, None) {
     Ok(s) => s
     Err(e) => panic("null-tui launch failed: " + e)
   }
-  debug_assert(null_tui_spec.args.contains("-p") && null_tui_spec.args.contains("stream-json"), "Claude tui=NULL/absent keeps -p/stream-json (int_column returns -1L)")
+  debug_assert(null_tui_spec.args.to_array().contains("-p") && null_tui_spec.args.to_array().contains("stream-json"), "Claude tui=NULL/absent keeps -p/stream-json (int_column returns -1L)")
 
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

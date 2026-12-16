@@ -714,8 +714,10 @@ test "an old cold snapshot follows the shared upload after archive cleanup" {
   debug_assert(found && station_sys::lstat_raw(dest).is_none(),"only the rewritten backup has the file")
   let snap = match sql_db::Db::attach(file) { Ok(d) => d; Err(e) => panic(e.message) }
   let tasks : Array[station_store::CloudReplay] = []
-  let unbind = live_ok(bind_cloud_replay(snap,fn(item : station_store::CloudReplay) -> Bool { tasks.push(item); true }))
-  debug_assert(cloud.catalog(snap,cfg.s3[0],"ws",CA_ORIGIN).is_err() && tasks.length() == 1 && tasks[0].key == "sa","real pending replay")
+  let replay_in : host_runtime::BoundedChan[station_store::CloudReplay] = host_runtime::BoundedChan::new(64)
+  let took = fn() -> Array[station_store::CloudReplay] { while true { match replay_in.try_recv() { Ok(Some(i)) => tasks.push(i); _ => break } }; tasks }
+  let unbind = live_ok(bind_cloud_replay(snap, replay_in))
+  debug_assert(cloud.catalog(snap,cfg.s3[0],"ws",CA_ORIGIN).is_err() && took().length() == 1 && tasks[0].key == "sa","real pending replay")
   let check = fn(path : String) -> Unit {
     for table in ["entries","letters"] {
       let query = "SELECT 1 FROM " + table + " WHERE thread=1 AND author='sa' AND json_extract(attachments,'$[0].path')=?"
@@ -810,7 +812,9 @@ test "a cold snapshot keeps the shared upload after two separate deletion pages"
 
   let snap = match sql_db::Db::attach(file) { Ok(d) => d; Err(e) => panic(e.message) }
   let tasks : Array[station_store::CloudReplay] = []
-  let unbind = live_ok(bind_cloud_replay(snap, fn(item : station_store::CloudReplay) -> Bool { tasks.push(item); true }))
+  let replay_in : host_runtime::BoundedChan[station_store::CloudReplay] = host_runtime::BoundedChan::new(64)
+  let took = fn() -> Array[station_store::CloudReplay] { while true { match replay_in.try_recv() { Ok(Some(i)) => tasks.push(i); _ => break } }; tasks }
+  let unbind = live_ok(bind_cloud_replay(snap, replay_in))
   let open = fn() -> Result[Catalog, String] { cloud.catalog(snap, cfg.s3[0], "ws", CA_ORIGIN) }
   let check = fn(path : String) -> Unit {
     for table in ["entries", "letters"] {
@@ -823,7 +827,7 @@ test "a cold snapshot keeps the shared upload after two separate deletion pages"
   let restored = station_store::Store::{ ..st, db: snap, path: file }
   for _ in 0..<2 {
     tasks.clear()
-    debug_assert(open().is_err() && tasks.length() == 1, "one pending deletion for the shared chat")
+    debug_assert(open().is_err() && took().length() == 1, "one pending deletion for the shared chat")
     let item = tasks[0]
     debug_assert(item.key == "sa" || item.key == "sb", "only replay removed members")
     live_ok(cloud_bring_back(rig.root, CA_ORIGIN, snap, cfg.s3, rig.bucket.send("kept"), now, item.group, true, true, replay_key=item.key))
@@ -832,7 +836,7 @@ test "a cold snapshot keeps the shared upload after two separate deletion pages"
     finish_cloud_replay(item)
   }
   tasks.clear()
-  debug_assert(open().is_ok() && tasks.length() == 0, "the catalog opens after both commits")
+  debug_assert(open().is_ok() && took().length() == 0, "the catalog opens after both commits")
   let members = snap.all("SELECT session FROM thread_sessions WHERE thread=1", []).unwrap_or([])
   debug_assert(members.length() == 1 && text_of(members[0], "session") == "sc", "only C remains in the shared thread")
   check(dest)

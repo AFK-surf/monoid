@@ -134,14 +134,14 @@ fn admin_job_log_async(jobs : station_jobs::JobManager, waits : WaitPool, id : S
 struct AdminChatWatchStat {
   chat_idx : Int
   agent_idx : Int
-  log_paths : Array[String]
-  started_ats : Array[Int64]
+  log_paths : ImmArray[String]
+  started_ats : ImmArray[Int64]
   base_at : Int64
 }
 
 struct AdminListChatsStatJob {
   chats_json : String
-  watches : Array[AdminChatWatchStat]
+  watches : ImmArray[AdminChatWatchStat]
   done : host_http::Pending
 }
 
@@ -231,8 +231,8 @@ fn admin_list_chats_async(db : sql_db::Db, jobs : station_jobs::JobManager, wait
           watches.push(AdminChatWatchStat::{
             chat_idx: chat_idx,
             agent_idx: agent_idx,
-            log_paths: log_paths,
-            started_ats: started_ats,
+            log_paths: log_paths.to_imm(),
+            started_ats: started_ats.to_imm(),
             base_at: at,
           })
           afields.push(("watch", base_codec::json_obj([
@@ -259,7 +259,7 @@ fn admin_list_chats_async(db : sql_db::Db, jobs : station_jobs::JobManager, wait
   if watches.length() == 0 {
     return Some(reply(200, encoded))
   }
-  if waits.submit(Job::AdminListChatsStat(AdminListChatsStatJob::{ chats_json: encoded, watches: watches, done: done })) {
+  if waits.submit(Job::AdminListChatsStat(AdminListChatsStatJob::{ chats_json: encoded, watches: watches.to_imm(), done: done })) {
     return None
   }
   Some(reply(503, "{\"error\":\"station is busy\"}"))

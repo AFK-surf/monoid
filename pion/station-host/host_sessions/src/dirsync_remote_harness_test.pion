@@ -608,7 +608,7 @@ fn DsHarness::pump_waits(st : DsStation) -> Bool {
           Ok(Some(Job::PlaceCheck(job))) => {
             let _ = waits.held.fetch_add(-1)
             did = true
-            let places = host_connects::Places::new(job.is_mac, job.home, own=job.data, mounts=job.mounts, flight=Some(job.flight))
+            let places = host_connects::Places::new(job.is_mac, job.home, own=job.data, mounts=job.mounts.to_array(), flight=Some(job.flight))
             let (reason, msg) = match places.directory(job.path, host_connects::PlaceAsker::agent(self_read=true)) {
               Ok(_) => ("", "")
               Err(r) => (r.reason, r.message)

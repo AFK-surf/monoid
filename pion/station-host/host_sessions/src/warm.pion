@@ -833,9 +833,9 @@ fn warm_signature(kind : station_drivers::RuntimeKind, row : Map[String,base_cod
 
 fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_codec::Json], binary : String, spec : station_drivers::DriverLaunchSpec, fresh : Bool, first : WarmTurn) -> Result[Unit,String] {
   let key = first.input.key
-  let claude_artifacts = station_drivers::env_get(spec.env,"CLAUDE_CODE_DISABLE_ARTIFACT") != Some("1")
+  let claude_artifacts = spec.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") != Some("1")
   let agy_proxied = (spec.runtime is Agy) && spec.bridge_script.is_some()
-  let git = match station_drivers::env_get(spec.env,"STILLFAIL_GIT_MEMBER") {
+  let git = match spec.env_var("STILLFAIL_GIT_MEMBER") {
     Some(member) => {
       let parts = [member]
       for kv in spec.env { if kv.0.starts_with("GIT_CONFIG_") { parts.push(kv.0 + "=" + kv.1) } }
@@ -867,7 +867,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
     owner.mono_ms(),
     previous.is_none(),
     fn() -> Bool { !fresh && runs_as(runners,id,spec,signature,profile_id=profile_id) && still_open(w,spec.runtime,first.input.profile_home,first.input.resume) },
-    fn(socket : String, pid : Int) -> Result[RunnerSocket,String] { runner_link(w,socket,pid,slot_stop) },
+    fn(socket : String, pid : Int) -> Result[RunnerLinked,String] { runner_linked(w,socket,pid,slot_stop) },
   ) {
     Ok(v) => v
     Err(e) => { box.stop(); box.release(w); return Err(e) }
@@ -892,8 +892,8 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
       None => true
     }
     if !prev_ok || host_runtime::cancelled(stop) {
-      let early_exited = match move adopted {
-        Adopted(link) => link.close(w)
+      let early_exited = match adopted {
+        Adopted(linked) => linked.close(w)
         SpawnFresh => prev_ok
       }
       host_runtime::cancel(stop)
@@ -927,19 +927,22 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
     }
     // (whether the opening ended on its login's refusal, said as Node says its words: `agy_open_fail_kind`)
     let refused : Array[Bool] = [false]
-    let (result, exited, active_turn) = match move adopted {
-      Adopted(link) => {
-        let env = match left_agent_env(runners,id) { Some((_,e)) => e; None => [] }
-        let r_proxied = if spec.runtime is Agy { agy_runner_transport(json_under(runners,id + ".json"), spec) } else { None }
-        match warm_agent(w,spec,id,link,first,stop,leave,true,said,env,true,runner_proxied=r_proxied,profile_id=profile_id) {
-          Ok(agent) => {
-            let (ws, _left, ex) = warm_session(w,link,stop,leave,box,first,agent,told)
-            match ws {
-              Done(r) => (r, ex, first)
-              RetryOpen(e, rt) => (Err(e), ex, rt)
+    let (result, exited, active_turn) = match adopted {
+      Adopted(linked) => match linked.open(w) {
+        Err(e) => (Err(warm_attach_cancel_error(e, host_runtime::cancelled(leave))), false, first)
+        Ok(link) => {
+          let env = match left_agent_env(runners,id) { Some((_,e)) => e; None => [] }
+          let r_proxied = if spec.runtime is Agy { agy_runner_transport(json_under(runners,id + ".json"), spec) } else { None }
+          match warm_agent(w,spec,id,link,first,stop,leave,true,said,env,true,runner_proxied=r_proxied,profile_id=profile_id) {
+            Ok(agent) => {
+              let (ws, _left, ex) = warm_session(w,link,stop,leave,box,first,agent,told)
+              match ws {
+                Done(r) => (r, ex, first)
+                RetryOpen(e, rt) => (Err(e), ex, rt)
+              }
             }
+            Err(e) => { let ex = link.close(w); (Err(warm_attach_cancel_error(e, host_runtime::cancelled(leave))), ex, first) }
           }
-          Err(e) => { let ex = link.close(w); (Err(warm_attach_cancel_error(e, host_runtime::cancelled(leave))), ex, first) }
         }
       }
       SpawnFresh => run_agy_spawn_retries(
@@ -953,7 +956,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
         fn(ms : Int) -> Bool { agy_wait_retry(w,stop,leave,ms) },
         fn(_attempt : Int, e : String, wait_ms : Int, attempt_spec : station_drivers::DriverLaunchSpec, ex : Bool) -> Unit {
           if ex { forget_who(runners,id) }
-          remove_agy_state_dir(data,key,station_drivers::env_get(attempt_spec.env,"STILLFAIL_AGY_STATE_DIR"))
+          remove_agy_state_dir(data,key,attempt_spec.env_var("STILLFAIL_AGY_STATE_DIR"))
           io_eprintln(w,"agy: " + e + "; retrying after " + wait_ms.to_string() + " ms")
         },
         fn(_attempt : Int, turn : WarmTurn, attempt_spec : station_drivers::DriverLaunchSpec, can_retry : Bool) -> (WarmSessionResult, Bool) {

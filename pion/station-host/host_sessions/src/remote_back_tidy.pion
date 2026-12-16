@@ -100,7 +100,7 @@ fn tidy_back_workspaces(
 }
 
 struct RemoteBackTidyJob {
-  workspaces : Array[String]
+  workspaces : ImmArray[String]
   now_ms : Int64
   // When >= 0L, deterministic completion timestamp for tests; when < 0L (production), reads `host_shim::wall_ms()` after the sweep finishes.
   done_ms_override : Int64
@@ -124,7 +124,7 @@ fn RemoteBackTidyJob::run(self : RemoteBackTidyJob) -> Unit {
   }
   let completed = tidy_back_workspaces(
     station_jobs::sys_fs(),
-    self.workspaces,
+    self.workspaces.to_array(),
     self.now_ms,
     fn() -> Bool { self.is_stopped() },
   )
@@ -233,7 +233,7 @@ fn BackTidyState::tick(
   }
   let workspaces = live_session_workspaces(db)
   let job = RemoteBackTidyJob::{
-    workspaces: workspaces,
+    workspaces: workspaces.to_imm(),
     now_ms: now_ms,
     done_ms_override: done_ms_override,
     record_path: self.record_path,

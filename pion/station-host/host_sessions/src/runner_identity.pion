@@ -52,7 +52,7 @@ fn generic_acp_digest(spec : station_drivers::DriverLaunchSpec, profile_id : Str
   let env : Array[base_codec::Json] = []
   for k in names { env.push(station_common::json_str_arr([k,vals[k]])) }
   let bytes = base_codec::json_stringify(base_codec::json_arr([
-    base_codec::json_str(profile_id),base_codec::json_str(spec.program),station_common::json_str_arr(spec.args),
+    base_codec::json_str(profile_id),base_codec::json_str(spec.program),station_common::json_str_arr(spec.args.to_array()),
     base_codec::json_arr(env),base_codec::json_str(spec.cwd),
   ])).to_bytes()
   crypto::sha256_hex(bytes)
@@ -70,9 +70,9 @@ fn identity_digest(spec : station_drivers::DriverLaunchSpec, signature : String,
     said.write_string("agy_proxy=1\n")
   }
   if spec.runtime is Codex {
-    said.write_string("args=" + base_codec::json_stringify(station_common::json_str_arr(spec.args)) + "\n")
+    said.write_string("args=" + base_codec::json_stringify(station_common::json_str_arr(spec.args.to_array())) + "\n")
   }
-  for k in identity_vars(spec.runtime) { said.write_string(k + "=" + station_drivers::env_get(spec.env,k).unwrap_or("") + "\n") }
+  for k in identity_vars(spec.runtime) { said.write_string(k + "=" + spec.env_var(k).unwrap_or("") + "\n") }
   crypto::sha256_hex(said.to_string().to_bytes())
 }
 
@@ -206,7 +206,7 @@ fn runs_as(runners : String, id : String, spec : station_drivers::DriverLaunchSp
   let cwd = match proc_said(pid,1) { Some(c) => c; None => return false }
   if cwd != spec.cwd && station_sys::realpath(spec.cwd) != Some(cwd) { return false }
   for k in identity_vars(spec.runtime) {
-    if env_value(env,k) != station_drivers::env_get(spec.env,k).unwrap_or("") { return false }
+    if env_value(env,k) != spec.env_var(k).unwrap_or("") { return false }
   }
   true
 }

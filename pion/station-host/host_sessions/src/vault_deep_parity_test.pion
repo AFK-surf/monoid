@@ -241,7 +241,7 @@ test "parity(vault-outcome-outbox): CardOutcomeWorker replays vault denial after
   let stop = host_runtime::CancelToken::new()
   let worker = CardOutcomeWorker::new()
   worker.set_ready(true, 3000L)
-  let _ = worker.step_host(fn(f : () -> Unit) -> Unit { f() }, db, "", 3000L, stop, owner.box)
+  let _ = worker.step_host(None, db, "", 3000L, stop, owner.box)
   debug_assert(vdp_ok(station_store::card_outcome_heads(db, "0"), "heads2").length() == 0, "outbox drained after handover")
   let last = vdp_some(vdp_ok(db.first("SELECT text, card FROM entries WHERE thread=1 ORDER BY n DESC LIMIT 1", []), "last"), "last")
   debug_assert(text_column(last, "text") == "previous station text", "preserved previous station edit text")

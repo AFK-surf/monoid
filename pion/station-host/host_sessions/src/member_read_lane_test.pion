@@ -18,7 +18,7 @@ fn capture_lane(data : String) -> MemberReadLane {
     fast: LaneQueue::new(0, LANE_FAST_MOST),
     slow: LaneQueue::new(0, LANE_SLOW_MOST),
     stopped: AtomicInt::new(0),
-    stop_word: sql_db::stop_word(),
+    stop_word: stop_word_addr(sql_db::stop_word()),
     gate: Mutex::new(()),
     held_next: Mutex::new([]),
     held_in_sql: Mutex::new([]),

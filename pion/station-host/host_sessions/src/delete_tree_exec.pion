@@ -215,7 +215,7 @@ fn cascade_delete_step_at(
         let job = DeleteCascadeFilesJob::{
           op_id: op_id,
           data: owner.data,
-          cleanups: state.cleanups,
+          cleanups: state.cleanups.to_imm(),
           reply_body: body,
           budget_ms: state.budget_ms,
           box: owner.box,
@@ -390,7 +390,7 @@ fn cascade_delete_step_at(
       let job = DeleteCascadeFilesJob::{
         op_id: op_id,
         data: owner.data,
-        cleanups: state.cleanups,
+        cleanups: state.cleanups.to_imm(),
         reply_body: body,
         budget_ms: state.budget_ms,
         box: owner.box,
@@ -656,7 +656,7 @@ fn run_cascade_fs_batch(data : String, cleanups : Array[DeleteSessionCleanup], b
 }
 
 fn DeleteCascadeFilesJob::run(self : DeleteCascadeFilesJob) -> Unit {
-  let deferred = run_cascade_fs_batch(self.data, self.cleanups, self.budget_ms)
+  let deferred = run_cascade_fs_batch(self.data, self.cleanups.to_array(), self.budget_ms)
   if deferred.length() == 0 {
     if self.box.send(Request::CascadeDeleteDone(self.op_id, reply(200, self.reply_body))) {
       wake()

@@ -285,7 +285,6 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
     done: host_http::Pending::waiting(late_ch),
     busy_wait_ms: 5000,
     deadline_ms: 5000L,
-    on_busy: None,
   }
   late_job.run_with_clock(fn() -> Int64 { 1700000100500L })
   let late_rep = match late_ch.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("Part B: late StateWriteRetryJob must deliver HTTP 200 fallback") }

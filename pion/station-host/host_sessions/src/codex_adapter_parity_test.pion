@@ -677,9 +677,9 @@ test "parity(codex): build_codex_launch text-only isolation, context window cap,
     Ok(s) => s
     Err(e) => panic("build_codex_launch: " + e)
   }
-  debug_assert(station_drivers::env_get(spec.env, "SHARED_VAR") == Some("from-profile"), "profile.env wins over agent_env")
-  debug_assert(station_drivers::env_get(spec.env, "AGENT_ONLY") == Some("1"), "agent_env propagated")
-  let joined = spec.args.join(" ")
+  debug_assert(spec.env_var("SHARED_VAR") == Some("from-profile"), "profile.env wins over agent_env")
+  debug_assert(spec.env_var("AGENT_ONLY") == Some("1"), "agent_env propagated")
+  let joined = spec.args.to_array().join(" ")
   debug_assert(joined.contains("app-server"), "codex launches app-server")
   let thread_cfg = match spec.mcp_config_json { Some(s) => s; None => "" }
   debug_assert(thread_cfg.contains("\"model_context_window\":200000"), "context cap sets Codex's window: " + thread_cfg)

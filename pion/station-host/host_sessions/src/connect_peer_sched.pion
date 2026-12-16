@@ -260,7 +260,7 @@ fn PeerConnectRouteJob::place_among(
       left = connect_left_without(left, self.ws, self.here, self.here_refused, true)
       continue
     }
-    self.choose(chosen, RouteNext::Policy(left, raw_pool))
+    self.choose(chosen, RouteNext::Policy(policy_left_wire(left), raw_pool.to_imm()))
     return
   }
   // (none the policy admits took it: said as the connect's stations being away, never run where the policy refused)

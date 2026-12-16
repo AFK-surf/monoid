@@ -683,6 +683,7 @@ fn execute_connect_call(
               mts,
               status_text,
               stands_get(stands, skey),
+              on_not_authorized=slack_upgrade_here(w, data, local, status_text),
             ),
           )
           // (it works again: where it stood is no longer so)

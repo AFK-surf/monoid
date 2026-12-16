@@ -312,12 +312,12 @@ test "parity(golden-corpus): pi-setup launch arguments and non-OpenAI gateway su
       Ok(s) => s
       Err(e) => panic(id + ": build_pi_launch failed: " + e)
     }
-    debug_assert(gcc_has_arg(spec.args, "--offline") == gc_jbool(exp, "hasOfflineFlag"), id + ": --offline")
-    debug_assert(gcc_has_arg(spec.args, "--no-approve") == gc_jbool(exp, "hasNoApproveFlag"), id + ": --no-approve")
-    debug_assert(gcc_arg_after(spec.args, "--model") == gc_jstr(exp, "modelArg"), id + ": --model arg")
-    debug_assert(gcc_arg_after(spec.args, "--thinking") == gc_jstr(exp, "thinkingArg"), id + ": --thinking arg")
+    debug_assert(gcc_has_arg(spec.args.to_array(), "--offline") == gc_jbool(exp, "hasOfflineFlag"), id + ": --offline")
+    debug_assert(gcc_has_arg(spec.args.to_array(), "--no-approve") == gc_jbool(exp, "hasNoApproveFlag"), id + ": --no-approve")
+    debug_assert(gcc_arg_after(spec.args.to_array(), "--model") == gc_jstr(exp, "modelArg"), id + ": --model arg")
+    debug_assert(gcc_arg_after(spec.args.to_array(), "--thinking") == gc_jstr(exp, "thinkingArg"), id + ": --thinking arg")
 
-    let setup_json = gcc_parse_bc(gcc_env_get(spec.env, "STILLFAIL_PI_SETUP"))
+    let setup_json = gcc_parse_bc(gcc_env_get(spec.env.to_array(), "STILLFAIL_PI_SETUP"))
     let compat = prop(prop(setup_json, "provider"), "compat")
     let supports_dev = match prop(compat, "supportsDeveloperRole") {
       Bool(b) => b
@@ -361,7 +361,7 @@ test "parity(golden-corpus): claude-tui hookKeys composition via build_claude_la
       Ok(s) => s
       Err(e) => panic(id + ": build_claude_launch failed: " + e)
     }
-    let rewritten = match station_hooks_tui::rewrite_claude_tui_args("/tmp/claude-tui.mjs", "/usr/bin/node", claude_spec.args) {
+    let rewritten = match station_hooks_tui::rewrite_claude_tui_args("/tmp/claude-tui.mjs", "/usr/bin/node", claude_spec.args.to_array()) {
       Ok(a) => a
       Err(e) => panic(id + ": rewrite_claude_tui_args(launch) failed: " + e)
     }

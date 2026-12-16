@@ -27,7 +27,7 @@ pub let AGY_PROXY_MIN_SUCCESS_UPSTREAM_BYTES : Int = 1024
 pub let AGY_PROXY_MAX_HEADER_BYTES : Int = 16384
 pub let AGY_PROXY_VERSION_PROBE_TIMEOUT_MS : Int64 = 2000L
 
-pub fn agy_proxy_default_levels() -> Array[Int64] {
+pub fn agy_proxy_default_levels() -> ImmArray[Int64] {
   [AGY_PROXY_LEVEL0_STALL_MS, AGY_PROXY_LEVEL1_STALL_MS]
 }
 
@@ -301,7 +301,7 @@ pub struct AgyStreamBackoff {
 }
 
 pub fn AgyStreamBackoff::new(
-  levels : Array[Int64] = agy_proxy_default_levels(),
+  levels : Array[Int64] = agy_proxy_default_levels().to_array(),
   jitter_ratio : Double = AGY_PROXY_JITTER_RATIO,
   max_stall_ms : Int64 = AGY_PROXY_MAX_STALL_MS,
   rand_unit : () -> Double = fn() -> Double { 0.5 },

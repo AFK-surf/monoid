@@ -232,7 +232,7 @@ fn Borrowing::claude_read(self : Borrowing, profile : String, generation : Int64
 fn without_renewal_env(spec : station_drivers::DriverLaunchSpec) -> station_drivers::DriverLaunchSpec {
   let env : Array[(String, String)] = []
   for e in spec.env { if e.0 != "CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH" && e.0 != "CLAUDE_CODE_ENTRYPOINT" { env.push(e) } }
-  station_drivers::DriverLaunchSpec::{ ..spec, env: env }
+  station_drivers::DriverLaunchSpec::{ ..spec, env: env.to_imm() }
 }
 
 // A local Claude login read on the wait pool, told the actor (`Request::ClaudeHanded`): kept while still its login's

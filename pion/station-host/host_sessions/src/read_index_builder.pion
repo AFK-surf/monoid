@@ -61,6 +61,8 @@ pub struct ReadIndexBuilder {
   woken : AtomicInt
   started : AtomicInt
   wake : Channel[Bool]
+  // The search indexes host_upkeep asked for (scope, session list), taken as the next work is chosen.
+  search_asks : host_runtime::BoundedChan[(Bool, Bool)]
   stop : host_runtime::CancelToken
   parent_stop : host_runtime::CancelToken
 }
@@ -183,6 +185,7 @@ pub fn ReadIndexBuilder::new(
     woken: AtomicInt::new(0),
     started: AtomicInt::new(0),
     wake: Channel::new(1),
+    search_asks: host_runtime::BoundedChan::new(16),
     stop: host_runtime::CancelToken::new(),
     parent_stop: parent_stop,
   }
@@ -257,7 +260,6 @@ fn startup_preenqueue_keys() -> Array[String] {
 fn ReadIndexBuilder::activate(self : ReadIndexBuilder) -> Unit {
   set_active_read_index_builder(Some(self))
   register_search_index_enqueuer_for(self)
-  let _ = follow_latest_thread_requests(enqueue_latest_thread)
   self.enqueue_keys(startup_preenqueue_keys())
   // (the store's read indexes, not made as it opened while another writer held it: made here, never on the actor)
   if READ_INDEXES_MADE.load() == 0 { self.enqueue_keys([KEY_READ_INDEXES]) }
@@ -482,6 +484,7 @@ fn pick_rr_key(p : Map[String, Bool], q : Array[String], prefix : String) -> Opt
 }
 
 fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
+  self.take_search_asks()
   self.pending.with_lock(fn(p) {
     self.bg_keys.with_lock(fn(bg) {
       self.waiters.with_lock(fn(ws_map) {

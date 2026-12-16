@@ -327,6 +327,13 @@ fn follow_codex_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, 
 
 // A stop from before pending interrupts were recorded may still need to send its interrupt if
 // turn/started arrives. Only a switch without the bit says its interrupt was already sent.
+// Its runner could not be followed: every turn taken up with it ended, and what was given it since it was told the
+// actor (a turn, a renewal) answered as an app-server's that stopped (`codex_actor_cleanup`), none handed over.
+fn codex_follow_failed(account : AccountRunner, state : CodexState, followed : Array[(CodexTurn,String)], why : String) -> Unit {
+  for f in followed { let _ = f.0.input.report(Request::Ended(f.0.input.key, f.0.input.turn, Some(why), TurnFailKind::Other)) }
+  codex_actor_cleanup(account, state, result=Err(why))
+}
+
 fn codex_restore_interrupt(interrupts : Map[String,FollowedInterrupt], turn : String, stop : host_runtime::CancelToken, stopping : Bool, switching : Bool, pending : Bool) -> Unit {
   if !stopping && !switching { return }
   if stopping { host_runtime::cancel(stop) }
@@ -354,7 +361,7 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
   }
   let slot = next_codex_account_slot()
   let account = AccountRunner::new(box, host_runtime::CancelToken::new(), Channel::new(4), id=id, assigned=adopted, digest=digest, slot=slot)
-  let link = match runner_link(w, socket, pid, account.stop) {
+  let link = match runner_linked(w, socket, pid, account.stop) {
     Ok(l) => l
     Err(why) => { box.release(w); return Err(why) }
   }
@@ -370,7 +377,8 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
   }
   let _ = owner.left.remove(id)
   let followed : Array[(CodexTurn,String)] = []
-  let interrupts : Map[String,FollowedInterrupt] = Map::new()
+  // (the turns asked to stop or switch, as the thread that follows them keeps them: `codex_restore_interrupt`)
+  let interrupted : Array[(String, host_runtime::CancelToken, Bool, Bool, Bool)] = []
   for i in 0..<turns.length() {
     let (key, turn, row) = turns[i]
     let steer = steers[i]
@@ -379,7 +387,9 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
     let stopping = stop_requested.get(key) == Some(turn)
     let pending = interrupt_pending.get(key) == Some(turn)
     if stopping { owner.stopping.set(key, turn) }
-    codex_restore_interrupt(interrupts, turn, turn_stop, stopping, switching.get(key) == Some(turn), pending)
+    // (stopped at once, as before it is followed)
+    if stopping { host_runtime::cancel(turn_stop) }
+    interrupted.push((turn, turn_stop, stopping, switching.get(key) == Some(turn), pending))
     let input = RunnerInput::{ compact: false, data: owner.data, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, row), effort: text_column(row, "effort"), instructions: "", skills_dir: None, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
     followed.push((CodexTurn::{ input: input, options: "", prompt: "", stop: turn_stop, service_tier: "" }, field(remote_ids, key)))
     owner.active.set(key, Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: turn_stop, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false, direct_ack: 0, compact: false })
@@ -391,11 +401,22 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
   let data = owner.data
   codex_serving_told(data, key, true)
   let sessions = owner.box
+  let interrupted = interrupted.take_imm()
   spawn(s, fn() -> Unit {
-    let link = move link
     let followed = move followed
-    let interrupts = move interrupts
+    let interrupts : Map[String,FollowedInterrupt] = Map::new()
+    for t in interrupted { codex_restore_interrupt(interrupts, t.0, t.1, t.2, t.3, t.4) }
     let state = CodexState::{profile:profile,sessions:sessions,pending:Map::new(),turns:Map::new(),loaded:Map::new(),refused:Map::new(),next_id:codex_taken_ids(),ready:true}
+    let link = match link.open(w) {
+      Ok(l) => l
+      Err(why) => {
+        io_eprintln(w, "codex: its runner could not be followed: " + why)
+        codex_follow_failed(account, state, followed, why)
+        codex_serving_told(data, key, false)
+        if sessions.send(Request::AccountClosed(key, slot)) { wake() }
+        return
+      }
+    }
     let _ = codex_hosted(w, account, state, None, link, CodexRun::on(link, followed, draining, interrupts~))
     codex_serving_told(data, key, false)
     if sessions.send(Request::AccountClosed(key, slot)) { wake() }

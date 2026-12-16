@@ -17,104 +17,55 @@ import "station_sys"
 //    `profile_check_work_from_body` + `check_profile_with_quota_person_with` (`byPerson`),
 //    and `ModelServerError::message(lang)` / `ms_snap_view_json` rendering in `"en"` vs `"zh"`.
 
+// The `ProcessExited` told to `box` so far, for `recipe`.
+fn ms_exits_told(box : host_runtime::Mailbox[ModelServerCmd], recipe : String) -> Int {
+  let mut n = 0
+  while true {
+    match box.receive() {
+      Some(ProcessExited(id, _, _)) => if id == recipe { n = n + 1 }
+      Some(_) => ()
+      None => break
+    }
+  }
+  n
+}
+
 test "parity(model-servers): supervise_with reconnects on lost connection, retries failed reconnect, and wakes on detach" {
-  // Case 1: Lost connection (wait_event returns false) while alive()==Yes does NOT exit or kill,
-  // reconnects via connect(), and exits only when the reconnected link reports exit (true).
-  let connects1 = [0]
-  let kills1 = [0]
-  let exited1 = [0]
-  let waited1 : Array[Int64] = []
-  let watch1 : Array[Option[() -> Unit]] = [None]
-  let proc1 = supervise_with(fn(f : () -> Unit) -> Unit { watch1[0] = Some(f) }, SupervisedDeps::{
-    connect: fn() -> RunnerLinkHandle {
-      let n = connects1[0]
-      connects1[0] = n + 1
-      if n == 0 {
-        RunnerLinkHandle::{
-          opened: fn() -> Bool { true },
-          wait_event: fn() -> Bool { false },
-          signal: fn(_sig : String) -> Unit { () },
-          done: fn() -> Unit { () },
-          detach: fn() -> Unit { () },
-        }
-      } else {
-        RunnerLinkHandle::{
-          opened: fn() -> Bool { true },
-          wait_event: fn() -> Bool {
-            // While reconnected and before reporting exit, neither on_exit nor kill has fired!
-            debug_assert(exited1[0] == 0 && kills1[0] == 0, "dropped link never exits or kills before real exit")
-            true
-          },
-          signal: fn(_sig : String) -> Unit { () },
-          done: fn() -> Unit { () },
-          detach: fn() -> Unit { () },
-        }
-      }
-    },
-    alive: fn() -> ProcessAlive { ProcessAlive::Yes },
-    kill: fn(_sig : String) -> Unit { kills1[0] = kills1[0] + 1 },
-    wait_or_exit: fn(ms : Int64, _wake : host_runtime::CancelToken) -> Unit { waited1.push(ms) },
-    errors: fn() -> String { "" },
-  })
-  (proc1.on_exit)(fn() -> Unit { exited1[0] = exited1[0] + 1 })
-  match watch1[0] { Some(f) => f(); None => panic("watch_loop not spawned") }
-  debug_assert(connects1[0] == 2 && waited1 == [200L], "reconnected once after 200ms backoff")
-  debug_assert(exited1[0] == 1 && (proc1.is_exited)() && kills1[0] == 0, "exited only on reconnected link's Closed")
+  let made : Result[host_runtime::Mailbox[ModelServerCmd], String] = host_runtime::Mailbox::new(8)
+  let box = match made { Ok(m) => m; Err(e) => panic(e) }
+  // Case 1: Lost connection (its link closes without exit) while alive()==Yes does NOT exit or kill,
+  // reconnects, and exits only when the reconnected link reports exit.
+  let sc1 = SupScript::new([(true, false), (true, true)])
+  let sup1 = SupHandle::new(SupDeps::Script(sc1))
+  sup1.tell_exit(box, "r1")
+  sup1.watch(None)
+  let kills1 = sc1.kills.with_lock(fn(k) { let n = k.length(); n })
+  let waited1 = sc1.waits.with_lock(fn(xs) { let v = xs.to_imm(); v })
+  let seen1 = sc1.seen.with_lock(fn(xs) { let v = xs.to_imm(); v })
+  debug_assert(sc1.connects.load() == 2 && waited1 == [200L], "reconnected once after 200ms backoff")
+  debug_assert(seen1.length() == 2 && seen1[1] == (0, 0), "dropped link never exits or kills before real exit")
+  debug_assert(ms_exits_told(box, "r1") == 1 && sup1.gone() && kills1 == 0, "exited only on reconnected link's Closed, told once")
 
-  // Case 2: Reconnect fails (opened() == false) while alive() == Yes -> keeps retrying with backoff;
-  // once alive() becomes No, marks exited cleanly.
-  let connects2 = [0]
-  let alive2 = [true]
-  let exited2 = [0]
-  let waited2 : Array[Int64] = []
-  let watch2 : Array[Option[() -> Unit]] = [None]
-  let proc2 = supervise_with(fn(f : () -> Unit) -> Unit { watch2[0] = Some(f) }, SupervisedDeps::{
-    connect: fn() -> RunnerLinkHandle {
-      let n = connects2[0]
-      connects2[0] = n + 1
-      if n >= 2 { alive2[0] = false }
-      RunnerLinkHandle::{
-        opened: fn() -> Bool { n == 0 },
-        wait_event: fn() -> Bool { false },
-        signal: fn(_sig : String) -> Unit { () },
-        done: fn() -> Unit { () },
-        detach: fn() -> Unit { () },
-      }
-    },
-    alive: fn() -> ProcessAlive { if alive2[0] { ProcessAlive::Yes } else { ProcessAlive::No } },
-    kill: fn(_sig : String) -> Unit { () },
-    wait_or_exit: fn(ms : Int64, _wake : host_runtime::CancelToken) -> Unit { waited2.push(ms) },
-    errors: fn() -> String { "" },
-  })
-  (proc2.on_exit)(fn() -> Unit { exited2[0] = exited2[0] + 1 })
-  match watch2[0] { Some(f) => f(); None => panic("watch_loop 2 not spawned") }
-  debug_assert(connects2[0] == 3 && waited2 == [200L, 1000L], "retried failed reconnects with 200ms, 1000ms backoff")
-  debug_assert(exited2[0] == 1 && (proc2.is_exited)(), "marked exited once alive() became No")
+  // Case 2: Reconnect fails (not opened) while alive() == Yes -> keeps retrying with backoff;
+  // once alive() becomes No (from the third connect on), marks exited cleanly.
+  let sc2 = SupScript::new([(true, false)], gone_from=3)
+  let sup2 = SupHandle::new(SupDeps::Script(sc2))
+  sup2.tell_exit(box, "r2")
+  sup2.watch(None)
+  let waited2 = sc2.waits.with_lock(fn(xs) { let v = xs.to_imm(); v })
+  debug_assert(sc2.connects.load() == 3 && waited2 == [200L, 1000L], "retried failed reconnects with 200ms, 1000ms backoff")
+  debug_assert(ms_exits_told(box, "r2") == 1 && sup2.gone(), "marked exited once alive() became No")
 
-  // Case 3: detach() cancels stop_tok and detaches link without marking exited.
-  let detached3 = [0]
-  let exited3 = [0]
-  let wake_cancelled3 = [false]
-  let watch3 : Array[Option[() -> Unit]] = [None]
-  let proc3 = supervise_with(fn(f : () -> Unit) -> Unit { watch3[0] = Some(f) }, SupervisedDeps::{
-    connect: fn() -> RunnerLinkHandle {
-      RunnerLinkHandle::{
-        opened: fn() -> Bool { true },
-        wait_event: fn() -> Bool { false },
-        signal: fn(_sig : String) -> Unit { () },
-        done: fn() -> Unit { () },
-        detach: fn() -> Unit { detached3[0] = detached3[0] + 1 },
-      }
-    },
-    alive: fn() -> ProcessAlive { ProcessAlive::Yes },
-    kill: fn(_sig : String) -> Unit { () },
-    wait_or_exit: fn(_ms : Int64, wake : host_runtime::CancelToken) -> Unit { wake_cancelled3[0] = host_runtime::cancelled(wake) },
-    errors: fn() -> String { "" },
-  })
-  (proc3.on_exit)(fn() -> Unit { exited3[0] = exited3[0] + 1 })
-  (proc3.detach)()
-  match watch3[0] { Some(f) => f(); None => panic("watch_loop 3 not spawned") }
-  debug_assert(detached3[0] == 1 && exited3[0] == 0 && !(proc3.is_exited)(), "detach exits watch loop without marking gone")
+  // Case 3: detach() while the watch waits on its link: the link let go, the watch ends without marking it exited,
+  // and no exit is told.
+  let sc3 = SupScript::new([(true, true)], detach_on=0)
+  let sup3 = SupHandle::new(SupDeps::Script(sc3))
+  let proc3 = sup3.process(None)
+  sup3.tell_exit(box, "r3")
+  sup3.watch(None)
+  debug_assert(sc3.detached.load() == 1 && sc3.connects.load() == 1 && !(proc3.is_exited)(), "detach exits watch loop without marking gone")
+  debug_assert(ms_exits_told(box, "r3") == 0, "no exit told for a runner let go")
+  box.stop()
 }
 
 test "parity(model-servers): scan_model_server_runners_with listeningSoon filter and missing startedAt" {

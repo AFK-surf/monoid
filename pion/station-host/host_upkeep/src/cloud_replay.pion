@@ -1,12 +1,16 @@
 // A seal can hold the room it needs to close. Notify the sessions actor without
 // waiting. Until the actor finishes, the old ledger pin remains the retry point.
 import "base_codec"
+import "host_runtime"
 import "sql_db"
 import "station_store"
 
+// Where a database's replays are handed: their queue, the host event that wakes whoever takes them (0: none), and the
+// rotation past failed conversations.
 struct ReplayHandler {
-  send : (station_store::CloudReplay) -> Bool
-  turns : Map[String,Int]
+  to : host_runtime::BoundedChan[station_store::CloudReplay]
+  wake : Int64
+  mut turns : Map[String,Int]
 }
 
 let REPLAY_HANDLERS : Mutex[Map[String, ReplayHandler]] = Mutex::new(Map::new())
@@ -18,10 +22,11 @@ fn replay_database(db : sql_db::Db) -> Result[String, String] {
   Err("Cannot identify the session database.")
 }
 
-pub fn bind_cloud_replay(db : sql_db::Db, send : (station_store::CloudReplay) -> Bool) -> Result[() -> Unit, String] {
+// Replays of `db`'s sessions handed to `to` from now on, its taker woken by host event `wake` (0: none) after each.
+pub fn bind_cloud_replay(db : sql_db::Db, to : host_runtime::BoundedChan[station_store::CloudReplay], wake~ : Int64 = 0L) -> Result[() -> Unit, String] {
   let path = replay_database(db)?
   if path == "" { return Err("Session cleanup requires a station database.") }
-  REPLAY_HANDLERS.with_lock(fn(handlers) { handlers.set(path, ReplayHandler::{send:send,turns:Map::new()}) })
+  REPLAY_HANDLERS.with_lock(fn(handlers) { handlers.set(path, ReplayHandler::{to:to,wake:wake,turns:Map::new()}) })
   Ok(fn() -> Unit {
     REPLAY_HANDLERS.with_lock(fn(current) {
       let _ = current.remove(path)
@@ -58,7 +63,8 @@ fn submit_cloud_replay(r : station_store::CloudReplay) -> Result[Unit, String] {
     match handlers.get(r.database) {
       None => None
       Some(f) => {
-        let send = f.send
+        let to = f.to
+        let wake = f.wake
         let ok = ACTIVE_REPLAYS.with_lock(fn(active) {
           let id = replay_id(r)
           let mut ok = true
@@ -69,8 +75,8 @@ fn submit_cloud_replay(r : station_store::CloudReplay) -> Result[Unit, String] {
           }
           if !held && active.length() < 8 {
             active.set(id, r)
-            ok = send(r)
-            if !ok { let _ = active.remove(id) }
+            ok = to.try_send(r)
+            if !ok { let _ = active.remove(id) } else if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
           }
           ok
         })

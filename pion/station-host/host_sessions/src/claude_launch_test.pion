@@ -67,7 +67,7 @@ test "Claude chat instructions contain public workspace memory and enable statio
     Ok(spec) => spec
     Err(why) => panic(why)
   }
-  debug_assert(has_name(launch.args, "--append-system-prompt-file") && has_name(launch.args, "--disallowedTools"), "the flags reach Claude")
+  debug_assert(has_name(launch.args.to_array(), "--append-system-prompt-file") && has_name(launch.args.to_array(), "--disallowedTools"), "the flags reach Claude")
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 

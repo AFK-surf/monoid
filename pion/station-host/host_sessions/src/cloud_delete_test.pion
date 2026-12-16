@@ -1,5 +1,6 @@
 // A delete and its outbox entries commit together, even for a cold conversation.
 import "base_codec"
+import "host_runtime"
 import "crypto"
 import "host_upkeep"
 import "sql_db"
@@ -116,8 +117,8 @@ test "backup removal: replay queues only the offline backup and waits for sessio
   let thumb = dir + "/thumbs/" + crypto::sha256_hex("/early".to_bytes()).slice(0, 32) + ".p.jpg"
   debug_assert(station_sys::mkdir_p(dir + "/thumbs") && station_sys::write_file_atomic(thumb, "cache".to_bytes()), "thumbnail")
   let pin = station_replica::FencePin::{ owner: origin, hash: origin, epoch: 1L, revision: 1L, ledger: None }
-  let before = wt_test_owner(dir)
-  let stop = match bind_session_replay(db, before.box) { Ok(f) => f; Err(e) => panic(e) }
+
+  let stop = match bind_session_replay(db, host_runtime::BoundedChan::new(8)) { Ok(f) => f; Err(e) => panic(e) }
   let replay = fn(access : host_upkeep::CatalogAccess, t : station_replica::NormalizedS3Target) -> Result[Unit,String] {
     let batch = (access.replay)(t,"w",origin)
     (batch.observe)(events(t))?
@@ -129,15 +130,16 @@ test "backup removal: replay queues only the offline backup and waits for sessio
   let owner = wt_test_owner(dir)
   let pool = WaitPool::new(1, 8)
   owner.failover.waits = Some(pool)
-  let unbind = match bind_session_replay(db, owner.box) { Ok(f) => f; Err(e) => panic(e) }
+  let replays : host_runtime::BoundedChan[station_store::CloudReplay] = host_runtime::BoundedChan::new(8)
+  let unbind = match bind_session_replay(db, replays) { Ok(f) => f; Err(e) => panic(e) }
   let pending = fn(t : station_replica::NormalizedS3Target) -> Unit {
     let access = open(t)
     debug_assert(access.pin.is_none() && replay(access,t).is_err(), "pending replay")
   }
   let dispatch = fn() -> Unit {
-    match owner.box.try_recv() {
-      Ok(Some(Request::ReplayDeletion(item))) => replay_session_at(None, 8L, db, jobs, owner, item, None, None, None, None)
-      _ => panic("expected one deletion in the sessions mailbox")
+    match replays.try_recv() {
+      Ok(Some(item)) => replay_session_at(None, 8L, db, jobs, owner, item, None, None, None, None)
+      _ => panic("expected one deletion handed to the sessions actor")
     }
   }
   for reason in ["config", "instance", "failure", "retry"] {
@@ -146,7 +148,7 @@ test "backup removal: replay queues only the offline backup and waits for sessio
     pending(b)
     pending(a)
     dispatch()
-    debug_assert(owner.box.try_recv() is Err(_), "same instance closes once")
+    debug_assert(!(replays.try_recv() is Ok(Some(_))) && owner.box.try_recv() is Err(_), "same instance closes once")
     debug_assert(dm_count(db, "SELECT count(*) AS n FROM sessions", []) == 1L, "still held")
     if reason == "config" { host_upkeep::publish_delete_routes(None) }
     if reason == "instance" { debug_assert(db.exec("UPDATE sessions SET created_at=2").is_ok(), "replace session") }

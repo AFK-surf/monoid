@@ -370,7 +370,7 @@ fn v1_remote_find_notice(primary_marker : String, alt_marker : String, saved_cur
   Ok(HistoryNoticeMatch::{ts:None,next_cursor:None,done:true})
 }
 
-fn pm_propose_core(db : sql_db::Db, events : MemberEvents, locks : KeyedLocks, words : host_upkeep::Words, cloud : base_codec::Json, ws : String, session : String, args : base_codec::Json, now : Int64, send_ext : (String,String,String,String,String) -> ExternalSendOutcome, find_history : (String,String,String,String,String,Int64,Option[String]) -> Result[HistoryNoticeMatch,String], later~ : Option[EventsLater] = None) -> Result[String,String] {
+fn pm_propose_core(db : sql_db::Db, events : Option[MemberEvents], locks : KeyedLocks, words : host_upkeep::Words, cloud : base_codec::Json, ws : String, session : String, args : base_codec::Json, now : Int64, send_ext : (String,String,String,String,String) -> ExternalSendOutcome, find_history : (String,String,String,String,String,Int64,Option[String]) -> Result[HistoryNoticeMatch,String], later~ : Option[EventsLater] = None) -> Result[String,String] {
   let name = station_store::normalize_project(field(args,"name"))?
   if name == "" { return Err("args.name is required to propose a new project") }
   let note = match base_codec::json_get(args,"note") {
@@ -436,7 +436,7 @@ fn render_proposal_body(words : host_upkeep::Words, cloud : base_codec::Json, ws
   lines.join("\n")
 }
 
-fn pm_propose_locked(db : sql_db::Db, events : MemberEvents, words : host_upkeep::Words, cloud : base_codec::Json, ws : String, session : String, thread_row : Map[String,base_codec::Json], tid_val : base_codec::Json, thread_id : Int64, surface : String, connect_id : String, channel : String, thread_ts : String, name : String, note : Option[String], refs : Option[Array[String]], now : Int64, send_ext : (String,String,String,String,String) -> ExternalSendOutcome, find_history : (String,String,String,String,String,Int64,Option[String]) -> Result[HistoryNoticeMatch,String], later~ : Option[EventsLater] = None) -> Result[String,String] {
+fn pm_propose_locked(db : sql_db::Db, events : Option[MemberEvents], words : host_upkeep::Words, cloud : base_codec::Json, ws : String, session : String, thread_row : Map[String,base_codec::Json], tid_val : base_codec::Json, thread_id : Int64, surface : String, connect_id : String, channel : String, thread_ts : String, name : String, note : Option[String], refs : Option[Array[String]], now : Int64, send_ext : (String,String,String,String,String) -> ExternalSendOutcome, find_history : (String,String,String,String,String,Int64,Option[String]) -> Result[HistoryNoticeMatch,String], later~ : Option[EventsLater] = None) -> Result[String,String] {
   match find_existing_pending_proposal(db,tid_val,session,name) {
     Ok(Some((n,ts,p))) => {
       let _ = db.run("DELETE FROM pending_proposals WHERE thread = ?1 AND author = ?2 AND name = ?3",[tid_val,base_codec::json_str(session),base_codec::json_str(name)])

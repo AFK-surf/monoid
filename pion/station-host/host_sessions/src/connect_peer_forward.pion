@@ -9,45 +9,91 @@ import "sql_db"
 // workspace bot-list broadcasts (`connect.bots`), aligning with Node
 // `station/src/connects/workspace.ts:675-743` and `station/src/connects/remote.ts:107-134`.
 
+// What a connect event's forwarding goes on to once its station answered, carried to the pool's thread as data (no
+// closure crosses a thread): a Feishu card's delivery told, a Slack press's card changed (the job for ok, the one for
+// not, its card's mark let go when not), a cap action's card changed (ok, stale or not, marked answered on the first
+// two; a Feishu one's by its message), or a Slack stop's ack.
+enum ForwardDone {
+  FeishuCard(String)
+  FeishuCap(String)
+  Press(WaitPool, SlackPressJob, SlackPressJob, Option[(SlackAnswered, String)])
+  Cap(WaitPool, SlackPressJob, SlackPressJob, SlackPressJob, SlackAnswered, String)
+  Ack(Option[Channel[Bool]])
+}
+
+// Its station took the event (`ok`) or not.
+fn ForwardDone::done(self : ForwardDone, ok : Bool) -> Unit {
+  match self {
+    FeishuCard(ts) => host_connects::feishu_card_delivery_done(ts, ok)
+    Press(pool, ok_job, err_job, answered) => {
+      if !ok { match answered { Some((a, asked)) => a.drop(asked); None => () } }
+      let _ = pool.submit(SlackPress(if ok { ok_job } else { err_job }))
+    }
+    Cap(_, _, _, _, _, _) | FeishuCap(_) => self.status(if ok { "ok" } else { "err" })
+    Ack(ack) => slack_stop_send_ack(ack, ok)
+  }
+}
+
+// What its station said of the event: "ok", "stale" or "err".
+fn ForwardDone::status(self : ForwardDone, status : String) -> Unit {
+  match self {
+    Cap(pool, ok_job, stale_job, err_job, answered, asked) => {
+      if status == "ok" {
+        answered.add(asked)
+        let _ = pool.submit(SlackPress(ok_job))
+      } else if status == "stale" {
+        answered.add(asked)
+        let _ = pool.submit(SlackPress(stale_job))
+      } else {
+        let _ = pool.submit(SlackPress(err_job))
+      }
+    }
+    FeishuCap(ts) => host_connects::feishu_cap_action_done(ts, status)
+    _ => self.done(status == "ok")
+  }
+}
+
 struct PeerConnectForward {
   plane : host_mesh::PlaneInbox
   stop : host_runtime::CancelToken
   workspace : String
   target : String
-  request : base_codec::Json
-  on_done : Option[(World, Bool) -> Unit]
-  on_status : Option[(World, String) -> Unit]
+  // (as JSON text)
+  request : String
+  on_done : Option[ForwardDone]
+  on_status : Option[ForwardDone]
 }
 
 fn PeerConnectForward::run(self : PeerConnectForward, w : World) -> Unit {
   if host_runtime::cancelled(self.stop) {
-    match self.on_done { Some(cb) => cb(w, false); None => () }
-    match self.on_status { Some(cb) => cb(w, "err"); None => () }
+    match self.on_done { Some(d) => d.done(false); None => () }
+    match self.on_status { Some(d) => d.status("err"); None => () }
     return
   }
+  let request = match base_codec::json_parse(self.request) { Ok(v) => v; Err(_) => base_codec::json_null() }
   if self.target == station_mesh::HUB_PEER {
-    let ok = self.plane.connector_ask(self.stop, self.workspace, "connect.call", self.request).is_ok()
-    match self.on_done { Some(cb) => cb(w, ok); None => () }
-    match self.on_status { Some(cb) => cb(w, if ok { "ok" } else { "err" }); None => () }
+    let ok = self.plane.connector_ask(self.stop, self.workspace, "connect.call", request).is_ok()
+    match self.on_done { Some(d) => d.done(ok); None => () }
+    match self.on_status { Some(d) => d.status(if ok { "ok" } else { "err" }); None => () }
     return
   }
-  match self.plane.ask_cancel(self.stop, Some(self.workspace), self.target, self.request, None) {
+  match self.plane.ask_cancel(self.stop, Some(self.workspace), self.target, request, None) {
     Ok(ans) => {
       let j = ans.json()
       let ok = peer_connect_forward_ok(Ok(j))
-      match self.on_done { Some(cb) => cb(w, ok); None => () }
+      match self.on_done { Some(d) => d.done(ok); None => () }
       match self.on_status {
-        Some(cb) => {
+        Some(d) => {
           let st = field(j, "status")
-          cb(w, if st == "stale" { "stale" } else if ok { "ok" } else { "err" })
+          d.status(if st == "stale" { "stale" } else if ok { "ok" } else { "err" })
         }
         None => ()
       }
     }
     Err(e) => {
       io_eprintln(w, "connect.event forward to " + self.target + " failed: " + e)
-      match self.on_done { Some(cb) => cb(w, peer_connect_forward_ok(Err(e))); None => () }
-      match self.on_status { Some(cb) => cb(w, "err"); None => () }
+      match self.on_done { Some(d) => d.done(peer_connect_forward_ok(Err(e))); None => () }
+      match self.on_status { Some(d) => d.status("err"); None => () }
     }
   }
 }
@@ -57,7 +103,7 @@ struct PeerConnectBotsBroadcast {
   stop : host_runtime::CancelToken
   here : String
   workspace : String
-  bots : Array[String]
+  bots : ImmArray[String]
   bots_told : Mutex[Map[String, String]]
 }
 
@@ -157,7 +203,7 @@ fn maybe_broadcast_connect_bots(
     stop,
     here,
     workspace: ws,
-    bots,
+    bots: bots.to_imm(),
     bots_told: remoting.bots_told,
   })) {
     remoting.bots_told.with_lock(fn(m2) {
@@ -261,7 +307,7 @@ fn maybe_forward_connect_inbound(
   waits : WaitPool,
   stop : host_runtime::CancelToken,
   ev : host_connects::ConnectInboundEvent,
-  on_done : Option[(World, Bool) -> Unit] = None,
+  on_done : Option[ForwardDone] = None,
   quoted : String = "",
   quoted_text : String = "",
   quoted_files_json : String = "",
@@ -380,10 +426,10 @@ fn maybe_forward_connect_inbound(
         is_message,
         is_mention: ev.is_mention,
         auto_mode: entry.starts_on_auto,
-        raw_allow,
+        raw_allow: raw_allow.to_imm(),
         route_key: rkey,
         routed_ts,
-        request: req,
+        request: base_codec::json_stringify(req),
         local_item,
         ev,
         on_done,
@@ -416,7 +462,7 @@ fn maybe_forward_connect_inbound(
         stop,
         workspace: ws,
         target,
-        request: req,
+        request: base_codec::json_stringify(req),
         on_done,
         on_status: None,
       })
@@ -442,32 +488,28 @@ fn dispatch_connect_inbound_with_cb(
   waits : WaitPool,
   stop : host_runtime::CancelToken,
   ev : host_connects::ConnectInboundEvent,
-  on_done : Option[(World, Bool) -> Unit] = None,
+  on_done : Option[ForwardDone] = None,
   // (the quoted message as it was filled in before this one waited behind its thread's route)
   snap : QuotedSnap = QuotedSnap::none(),
 ) -> Bool {
   let is_feishu_card = ev.kind == "feishu" && ev.message_ts.starts_with("card-")
   let card_ts = ev.message_ts
   let quoted = if snap.parent != "" { snap.parent } else { ev.quoted }
-  let cb : Option[(World, Bool) -> Unit] = match on_done {
+  let cb : Option[ForwardDone] = match on_done {
     Some(_) => on_done
-    None => if is_feishu_card {
-      Some(fn(_w : World, ok : Bool) -> Unit { host_connects::feishu_card_delivery_done(card_ts, ok) })
-    } else {
-      None
-    }
+    None => if is_feishu_card { Some(ForwardDone::FeishuCard(card_ts)) } else { None }
   }
   match maybe_forward_connect_inbound(w, db, owner.data, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=cb, owner_box=Some(owner.box), groups=Some(owner.group_bridge), quoted=quoted, quoted_text=snap.text, quoted_files_json=snap.files_json) {
     Handled => false
     ForwardFailed => {
-      match cb { Some(f) => f(w, false); None => () }
+      match cb { Some(d) => d.done(false); None => () }
       // (a Telegram update no station took is not acked: it comes again)
       match ev.ack { Some(ch) => { let _ = ch.send(false) }; None => () }
       false
     }
     Local => {
       let v = handle_connect_inbound(Some(w), db, owner, ev, quoted=quoted, quoted_text=snap.text, quoted_files_json=snap.files_json)
-      match cb { Some(f) => f(w, v); None => () }
+      match cb { Some(d) => d.done(v); None => () }
       v
     }
   }
@@ -565,11 +607,7 @@ fn finish_connect_inbound_with_quoted(
 ) -> Bool {
   let is_feishu_card = ev.kind == "feishu" && ev.message_ts.starts_with("card-")
   let card_ts = ev.message_ts
-  let on_done : Option[(World, Bool) -> Unit] = if is_feishu_card {
-    Some(fn(_w : World, ok : Bool) -> Unit { host_connects::feishu_card_delivery_done(card_ts, ok) })
-  } else {
-    None
-  }
+  let on_done : Option[ForwardDone] = if is_feishu_card { Some(ForwardDone::FeishuCard(card_ts)) } else { None }
   match maybe_forward_connect_inbound(w, db, owner.data, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=on_done, quoted=parent_id, quoted_text=quoted_text, quoted_files_json=quoted_files_json, owner_box=Some(owner.box), groups=Some(owner.group_bridge)) {
     Handled => false
     ForwardFailed => {
@@ -653,7 +691,7 @@ fn dispatch_connect_inbound(
 fn fail_pending_item_callback(w : World, pool : WaitPool, item : PendingInboundItem) -> Unit {
   match item {
     PendingInboundItem::Direct(ev, cb, _) => {
-      match cb { Some(f) => f(w, false); None => () }
+      match cb { Some(d) => d.done(false); None => () }
       match ev.ack { Some(ch) => { let _ = ch.send(false) }; None => () }
     }
     PendingInboundItem::SlackLoginCode(slc) => { let _ = pool.submit(SlackPress(slc.err_job)) }
@@ -765,7 +803,7 @@ fn settle_connect_route_in_actor(
             }
           }
           match cb {
-            Some(f) => f(w, delivered)
+            Some(d) => d.done(delivered)
             None => if is_feishu_card { host_connects::feishu_card_delivery_done(card_ts, delivered) }
           }
           if delivered { notify_delivered() }

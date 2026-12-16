@@ -224,7 +224,7 @@ test "connect plugin (R3 P0): an external user's chat is launched on Claude Code
   }
   match launch(station_drivers::RuntimeKind::Claude, "claude") {
     Ok(s) => {
-      pcx_ck(!s.args.contains("--dangerously-skip-permissions") && s.args.contains("--tools") && s.args.contains("--allowedTools"), "no shell or file tool: " + s.args.join(" "))
+      pcx_ck(!s.args.to_array().contains("--dangerously-skip-permissions") && s.args.to_array().contains("--tools") && s.args.to_array().contains("--allowedTools"), "no shell or file tool: " + s.args.to_array().join(" "))
     }
     Err(e) => panic("claude: " + e)
   }

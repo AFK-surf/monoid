@@ -298,8 +298,9 @@ pub struct MemberReadLane {
   slow : LaneQueue
   stopped : AtomicInt
   // Said as the lane closes (`sql_db::stop_word`): its connections give up what they run or wait for at once, so its
-  // threads end within a few thousand VM steps of the close, however long a read's statement would have run.
-  stop_word : Ptr
+  // threads end within a few thousand VM steps of the close, however long a read's statement would have run. Kept by
+  // its address (`stop_word_addr`), as a `Ptr` would keep the lane from its threads.
+  stop_word : Int64
   // Held while a job is queued and while the lane closes, so a job is either queued or refused, never lost between the
   // two.
   gate : Mutex[Unit]
@@ -316,6 +317,24 @@ pub struct MemberReadLane {
   ends_taken : AtomicInt
   // What the sessions actor's own connection ran serving members' reads (member_actor_meter.pion).
   actor : ActorTurns
+}
+
+// A stop word's address, and the word at an address (`sql_db::stop_word`'s are never freed, so one outlives every lane
+// that keeps it).
+fn stop_word_addr(word : Ptr) -> Int64 {
+  let cell = ptr_alloc(8L)
+  ptr_write_ptr(cell, 0L, word)
+  let addr = ptr_read_i64(cell, 0L)
+  ptr_free(cell)
+  addr
+}
+
+fn stop_word_at(addr : Int64) -> Ptr {
+  let cell = ptr_alloc(8L)
+  ptr_write_i64(cell, 0L, addr)
+  let word = ptr_read_ptr(cell, 0L)
+  ptr_free(cell)
+  word
 }
 
 let MEMBER_READ_LANES : Mutex[Array[MemberReadLane]] = Mutex::new([])
@@ -339,7 +358,7 @@ pub fn start_member_read_lane(w : World, s : Scope, data : String, cores : Int) 
     fast: LaneQueue::new(fast, LANE_FAST_MOST),
     slow: LaneQueue::new(slow, LANE_SLOW_MOST),
     stopped: AtomicInt::new(0),
-    stop_word: sql_db::stop_word(),
+    stop_word: stop_word_addr(sql_db::stop_word()),
     gate: Mutex::new(()),
     held_next: Mutex::new([]),
     held_in_sql: Mutex::new([]),
@@ -407,7 +426,7 @@ pub fn stop_member_read_lane(data : String) -> Unit {
 fn MemberReadLane::close(self : MemberReadLane) -> Unit {
   let _ = self.gate.lock()
   self.stopped.store(1)
-  sql_db::stop_word_say(self.stop_word)
+  sql_db::stop_word_say(stop_word_at(self.stop_word))
   self.fast.queue.close()
   self.slow.queue.close()
   self.gate.unlock()
@@ -454,7 +473,7 @@ fn lane_stopping() -> host_http::Reply {
 }
 
 fn MemberReadLane::serve(self : MemberReadLane, w : World, queue : Channel[LaneJob], held : AtomicInt) -> Unit {
-  let conn = match ReadConn::attach(self.path, stop=Some(self.stop_word)) {
+  let conn = match ReadConn::attach(self.path, stop=Some(stop_word_at(self.stop_word))) {
     Ok(c) => Some(c)
     Err(e) => {
       io_eprintln(w, "the members' read lane could not open the store: " + e)
@@ -692,7 +711,7 @@ fn LaneRead::run(self : LaneRead, w : World, conn : ReadConn, now_ms : Int64) ->
             Ok(chats) => match base_codec::json_get(chats, key) {
               None | Some(Null) => said(404, "no such process")
               _ => if pid < 0 { said(409, "gone") } else {
-                let job = OpsJob::{ ask: ask, data: self.data, names: Map::new(), stop: stop, work: OpsWork::EndProcess(watch, pid, key) }
+                let job = OpsJob::{ ask: ask, data: self.data, names: [], stop: stop, work: OpsWork::EndProcess(watch, pid, key) }
                 if pool.submit(Job::OpsAsked(job)) { return }
                 said(503, "the station is busy; try again shortly")
               }

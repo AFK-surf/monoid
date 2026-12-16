@@ -384,7 +384,7 @@ test "R3: actor route settlement replays queued Slack card callback and Group ed
     quoted: "",
     from_bot: false,
   }
-  let card_cb = Some(fn(_w : World, _ok : Bool) -> Unit {})
+  let card_cb = Some(ForwardDone::Ack(None))
   let ge = GroupLocalEdit::{
     connect_id: "grp-1", cws: "ws1", server: "https://grp.example", key_hex: "abcd",
     space: "sp-1", topic: "top-1", ts: "m-orig", text: "after-replay",

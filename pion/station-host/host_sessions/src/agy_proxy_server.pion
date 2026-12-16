@@ -62,8 +62,8 @@ pub fn AgyProxyClock::advance(self : AgyProxyClock, delta_ms : Int64) -> Int64 {
 
 pub struct AgyProxyConfig {
   pub state_dir : String
-  pub monitored_targets : Array[String]
-  pub levels : Array[Int64]
+  pub monitored_targets : ImmArray[String]
+  pub levels : ImmArray[Int64]
   pub jitter_ratio : Double
   pub max_stall_ms : Int64
   pub dial_timeout_ms : Int64
@@ -77,7 +77,7 @@ pub struct AgyProxyConfig {
   pub auth_pass : String
   pub clock : AgyProxyClock
   pub fixed_rand : Option[Double]
-  pub lookup_overrides : Option[Array[(String, Array[String])]]
+  pub lookup_overrides : Option[ImmArray[(String, ImmArray[String])]]
   pub signal_sink : Option[Mutex[Array[AgyProxySignal]]]
 }
 
@@ -223,15 +223,15 @@ pub fn agy_proxy_write_signal(state_dir : String, sig : AgyProxySignal) -> Bool 
   station_sys::write_file_atomic(path, sig.to_json_line().to_bytes(), mode=384)
 }
 
-fn lookup_from_overrides(overrides : Array[(String, Array[String])], host : String) -> Option[Array[String]] {
+fn lookup_from_overrides(overrides : ImmArray[(String, ImmArray[String])], host : String) -> Option[Array[String]] {
   let low = station_common::ascii_lower(host)
   for pair in overrides {
-    if station_common::ascii_lower(pair.0) == low { return Some(pair.1) }
+    if station_common::ascii_lower(pair.0) == low { return Some(pair.1.to_array()) }
   }
   None
 }
 
-fn is_monitored_target(targets : Array[String], canonical : String) -> Bool {
+fn is_monitored_target(targets : ImmArray[String], canonical : String) -> Bool {
   let low = station_common::ascii_lower(canonical)
   for t in targets {
     if station_common::ascii_lower(t) == low { return true }
@@ -454,7 +454,7 @@ fn run_proxy_server_loop(
     None => agy_proxy_crypto_rand_unit
   }
   let backoff = AgyStreamBackoff::new(
-    levels=cfg.levels,
+    levels=cfg.levels.to_array(),
     jitter_ratio=cfg.jitter_ratio,
     max_stall_ms=cfg.max_stall_ms,
     rand_unit=rand_fn,

@@ -815,7 +815,7 @@ fn ProfileDoor::notify_profile_login_lost_with(
   }
   let (batches, rollback) = plan_profile_login_notices_with_rollback(cloud,info,words,self.login_cooldown)
   if batches.length() == 0 { return Ok(false) }
-  if !self.submit(PushLoginNotices(batches),None) {
+  if !self.submit(PushLoginNotices(login_notices_wire(batches)),None) {
     for rb in rollback { self.login_cooldown.restore(rb.0,id,rb.1) }
     return Err("notify: profile login notices dropped: wait pool busy")
   }

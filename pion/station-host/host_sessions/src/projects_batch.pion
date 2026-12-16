@@ -158,7 +158,7 @@ fn batch_classify_route(db : sql_db::Db, events : MemberEvents, home : String, w
         Err(e) => if info_error == "" { info_error = e }
       }
     }
-    if told { tell_projects(events, ws) }
+    if told { tell_projects(Some(events), ws) }
     if info_error != "" { fs.push(("infoError", base_codec::json_str(info_error))) }
   }
   reply(200, js_stringify(base_codec::json_obj(fs)))

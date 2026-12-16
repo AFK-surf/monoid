@@ -688,6 +688,8 @@ fn test_wave15_slack_e2e_all(w : World, base : String) -> Result[Unit, String] {
   io_println(w, "PASS: slack_connect_auto_zip_e2e")
   test_slack_sf_modal_typeahead_e2e(w, base)?
   io_println(w, "PASS: slack_sf_modal_typeahead_e2e")
+  test_slack_upgrade_saturated_pool_e2e(w, base)?
+  io_println(w, "PASS: slack_upgrade_saturated_pool_e2e")
   test_slack_real_runner_mcp_e2e(w, base)?
   io_println(w, "PASS: slack_real_runner_mcp_e2e")
   test_slack_post_async_inbound_all(w, base)?

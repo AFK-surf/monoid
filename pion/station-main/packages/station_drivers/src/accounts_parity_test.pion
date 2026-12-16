@@ -109,11 +109,11 @@ test "accounts parity: a Pi subscription runs Pi's own Google AI Ultra provider,
   }
   let plain = match build_pi_launch(OpenOptions::{ ..base, effort: Some("high") }) { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(model_arg(plain) == "google-ai-ultra/gemini-4-hydrogen", "the plan's default model: " + model_arg(plain))
-  debug_assert(plain.args.contains("--thinking") && plain.args.contains("high"), "effort as today")
-  debug_assert(plain.args.contains("--offline") && plain.args.contains("--no-extensions"), "the rest unchanged")
+  debug_assert(plain.args.to_array().contains("--thinking") && plain.args.to_array().contains("high"), "effort as today")
+  debug_assert(plain.args.to_array().contains("--offline") && plain.args.to_array().contains("--no-extensions"), "the rest unchanged")
   debug_assert(!plain.setup_json.unwrap_or("").contains("\"provider\""), "no provider registered by the bridge")
-  debug_assert(pair_val(plain.env, PI_KEY) is None, "no key in the environment")
-  debug_assert(pair_val(plain.env, "PI_CODING_AGENT_DIR") == Some("/tmp/ultra-home/pi"), "Pi's directory the home's pi/")
+  debug_assert(pair_val(plain.env.to_array(), PI_KEY) is None, "no key in the environment")
+  debug_assert(pair_val(plain.env.to_array(), "PI_CODING_AGENT_DIR") == Some("/tmp/ultra-home/pi"), "Pi's directory the home's pi/")
   let own = match build_pi_launch(OpenOptions::{ ..base, profile: Profile::{ ..ultra, model: Some("gemini-4-carbon") } }) { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(model_arg(own) == "google-ai-ultra/gemini-4-carbon", "the profile's model")
   let asked = match build_pi_launch(OpenOptions::{ ..base, model: Some("gemini-3.5-flash-lite") }) { Ok(s) => s; Err(e) => panic(e) }

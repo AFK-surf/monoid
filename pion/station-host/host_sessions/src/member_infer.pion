@@ -51,7 +51,7 @@ enum InferKind {
 struct InferJob {
   kind : InferKind
   thread : Int64
-  members : Array[String]
+  members : ImmArray[String]
   data : String
   assets : String
   lang : String
@@ -112,7 +112,7 @@ fn member_infer(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, 
     Title(_,id) => Some(register_title_ask(thread, id))
     Intent(_,_,_,_,_) => None
   }
-  let job = InferJob::{kind:kind,thread:thread,members:seen_members(db,ask.viewer,thread),data:owner.data,assets:owner.assets,lang:lang,box:owner.box,ask:ask,stop:owner.stop,share:owner.borrow.share}
+  let job = InferJob::{kind:kind,thread:thread,members:seen_members(db,ask.viewer,thread).to_imm(),data:owner.data,assets:owner.assets,lang:lang,box:owner.box,ask:ask,stop:owner.stop,share:owner.borrow.share}
   if pool.submit(Infer(job)) { return None }
   match before {
     Some(was) => {

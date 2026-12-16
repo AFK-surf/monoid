@@ -7,7 +7,7 @@ fn make_test_launch_spec(kind : station_drivers::RuntimeKind, prog : String, env
     runtime: kind,
     program: prog,
     args: [],
-    env: env,
+    env: env.to_imm(),
     cwd: "/tmp",
     bridge_script: None,
     mcp_config_json: None,
@@ -52,8 +52,8 @@ test "launch: runtimes installed via OwnNode are discoverable on session launch 
   for pair in [(station_drivers::RuntimeKind::Grok, "grok"), (station_drivers::RuntimeKind::Pi, "pi"), (station_drivers::RuntimeKind::Dsh, "dsh")] {
     let spec = make_test_launch_spec(pair.0, pair.1, [("HOME", root)])
     match apply_own_node_path_to_launch(spec, pair.1, empty_sys, data, "linux", "x64", host_upkeep::words_for("zh")) {
-      Ok(_) => {
-        let child_path = station_drivers::env_get(spec.env, "PATH").unwrap_or("")
+      Ok(launched) => {
+        let child_path = launched.env_var("PATH").unwrap_or("")
         debug_assert(child_path == empty_sys + ":" + own_bin, "child PATH includes own_bin behind system PATH: " + child_path)
       }
       Err(e) => panic("expected " + pair.1 + " to launch via OwnNode, got: " + e)
@@ -63,8 +63,8 @@ test "launch: runtimes installed via OwnNode are discoverable on session launch 
   // 4. Simulated station restart (brand-new spec, no shared in-memory state): still discovers OwnNode runtime from disk.
   let restarted_spec = make_test_launch_spec(station_drivers::RuntimeKind::Grok, "grok", [("PATH", empty_sys)])
   match apply_own_node_path_to_launch(restarted_spec, "grok", empty_sys, data, "linux", "x64", host_upkeep::words_for("zh")) {
-    Ok(_) => {
-      let child_path = station_drivers::env_get(restarted_spec.env, "PATH").unwrap_or("")
+    Ok(launched) => {
+      let child_path = launched.env_var("PATH").unwrap_or("")
       debug_assert(child_path == empty_sys + ":" + own_bin, "restarted station keeps own_bin on child PATH: " + child_path)
     }
     Err(e) => panic("expected grok to remain launchable after restart, got: " + e)
@@ -76,8 +76,8 @@ test "launch: runtimes installed via OwnNode are discoverable on session launch 
   debug_assert(station_sys::chmod(sys_grok, 493), "chmod sys grok")
   let sys_spec = make_test_launch_spec(station_drivers::RuntimeKind::Grok, "grok", [])
   match apply_own_node_path_to_launch(sys_spec, "grok", sys_with_grok, data, "linux", "x64", host_upkeep::words_for("zh")) {
-    Ok(_) => {
-      let child_path = station_drivers::env_get(sys_spec.env, "PATH").unwrap_or("")
+    Ok(launched) => {
+      let child_path = launched.env_var("PATH").unwrap_or("")
       debug_assert(child_path.starts_with(sys_with_grok + ":") && child_path.ends_with(":" + own_bin), "system dir precedes own_bin: " + child_path)
     }
     Err(e) => panic("expected system grok to launch, got: " + e)

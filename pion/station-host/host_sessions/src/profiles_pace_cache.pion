@@ -22,8 +22,12 @@ struct PaceQuotaRow {
   profile : String
   hour : Int64
   at : Int64
+  // (as the store keeps it, "\u{0}" for none: parsed as a view is put together, so what is kept stays `Send`)
   windows_json : String
-  windows : base_codec::Json
+}
+
+fn PaceQuotaRow::windows(self : PaceQuotaRow) -> base_codec::Json {
+  pace_windows_of(if self.windows_json == "\u{0}" { None } else { Some(self.windows_json) })
 }
 
 struct PaceSpendRow {
@@ -57,7 +61,7 @@ struct PaceCacheRow {
   runtime : String
   model : String
   fast : Int64
-  m : Array[Int64]
+  m : ImmArray[Int64]
 }
 
 struct PaceReadState {
@@ -195,7 +199,7 @@ fn pace_read_quotas(db : sql_db::Db, from_hour : Int64, prev : Array[PaceQuotaRo
     Ok(_) => ()
     Err(e) => return Err(e.message)
   }
-  // (parsed off the cursor; an hour kept as it was read before keeps what was parsed of it)
+  // (an hour kept as it was read before keeps its row)
   let before : Map[String, PaceQuotaRow] = Map::new()
   for q in prev {
     before.set(pace_quota_key(q.profile, q.hour), q)
@@ -205,7 +209,7 @@ fn pace_read_quotas(db : sql_db::Db, from_hour : Int64, prev : Array[PaceQuotaRo
     let (pid, h, at, wj) = r
     match before.get(pace_quota_key(pid, h)) {
       Some(q) if q.at == at && q.windows_json == wj => out.push(q)
-      _ => out.push(PaceQuotaRow::{ profile: pid, hour: h, at: at, windows_json: wj, windows: pace_windows_of(if wj == "\u{0}" { None } else { Some(wj) }) })
+      _ => out.push(PaceQuotaRow::{ profile: pid, hour: h, at: at, windows_json: wj })
     }
   }
   pace_sort_quotas(out)
@@ -263,7 +267,7 @@ fn pace_cache_rows_of(rows : Array[Map[String, base_codec::Json]]) -> Array[Pace
     for c in PACE_CACHE_READ_COLUMNS {
       m.push(sql_int64_col(r, c))
     }
-    out.push(PaceCacheRow::{ at: sql_int64_col(r, "at"), ws: text_column(r, "scope"), profile: text_column(r, "profile"), runtime: text_column(r, "runtime"), model: text_column(r, "model"), fast: sql_int64_col(r, "fast"), m: m })
+    out.push(PaceCacheRow::{ at: sql_int64_col(r, "at"), ws: text_column(r, "scope"), profile: text_column(r, "profile"), runtime: text_column(r, "runtime"), model: text_column(r, "model"), fast: sql_int64_col(r, "fast"), m: m.take_imm() })
   }
   out
 }
@@ -561,7 +565,7 @@ fn pace_read_ensure_held(data : String, now : Int64, dv : Int64, open : () -> Re
 
 /// A quota hour the sessions actor committed (usage.pion `keep_usage_at`), put on what is kept of `data` at once.
 fn pace_read_note_quota_upsert(data : String, profile : String, hour : Int64, at : Int64, windows_json : String) -> Unit {
-  let row = PaceQuotaRow::{ profile: profile, hour: hour, at: at, windows_json: windows_json, windows: pace_windows_of(Some(windows_json)) }
+  let row = PaceQuotaRow::{ profile: profile, hour: hour, at: at, windows_json: windows_json }
   pace_read_note(data, PaceQuotaMut::Upsert(row))
 }
 
@@ -637,7 +641,7 @@ fn profile_pace_cached_v1(data : String, viewer : host_mesh::Viewer, now : Int64
   let models = catalog_models_in(data)
   if seen.ids.length() > 0 {
     for q in snap.quotas {
-      if q.hour >= from_hour && allowed.contains(q.profile) { acc.quota(q.profile, q.hour, q.at, q.windows) }
+      if q.hour >= from_hour && allowed.contains(q.profile) { acc.quota(q.profile, q.hour, q.at, q.windows()) }
     }
     for r in snap.spend {
       if r.hour >= from_hour && allowed.contains(r.profile) {

@@ -19,7 +19,6 @@ struct ProjectManageJob {
   data : String
   session : String
   workspace : Option[String]
-  events : MemberEvents
   // (the sessions actor's mailbox: what a reclassify changed is told there, never on this pool's thread)
   box : host_runtime::Mailbox[Request]
   plane : Option[host_mesh::PlaneInbox]
@@ -62,14 +61,14 @@ fn run_project_manage(w : World, job : ProjectManageJob, stop : host_runtime::Ca
   let now = clock_now_ms(w)
   let out = match action {
     "list" => pm_list(db,home_dir,home_ws,job.plane,ws,self_id)
-    "propose" => pm_propose_core(db,job.events,job.propose_locks,host_upkeep::config_lang(w,job.data),cloud,ws,job.session,args,now,fn(surf : String, conn : String, ch : String, tts : String, txt : String) -> ExternalSendOutcome {
+    "propose" => pm_propose_core(db,None,job.propose_locks,host_upkeep::config_lang(w,job.data),cloud,ws,job.session,args,now,fn(surf : String, conn : String, ch : String, tts : String, txt : String) -> ExternalSendOutcome {
       send_external_proposal_live(w,job.data,home_ws,ws,job.session,job.comma_bridge,job.group_bridge,surf,conn,ch,tts,txt,stop=stop)
     },fn(surf : String, conn : String, ch : String, tts : String, pid : String, since : Int64, cur : Option[String]) -> Result[HistoryNoticeMatch,String] {
       find_external_proposal_history_live(w,job.data,home_ws,ws,job.plane,cloud,job.group_bridge,surf,conn,ch,tts,pid,since,cur)
     },later~)
-    "set_info" => pm_set_info(db,job.events,home_dir,home_ws,job.plane,ws,self_id,args,now,later~)
-    "rename" | "merge" => pm_rename_or_merge(db,job.events,job.rename_locks,home_dir,home_ws,job.plane,ws,self_id,action,args,now,later~)
-    "reclassify" => pm_reclassify(db,job.events,home_dir,home_ws,cloud,job.plane,ws,self_id,job.session,args,told=Some(fn(rows : Array[base_codec::Json]) -> Unit { rows_to_actor(Some(job.box),rows) }))
+    "set_info" => pm_set_info(db,None,home_dir,home_ws,job.plane,ws,self_id,args,now,later~)
+    "rename" | "merge" => pm_rename_or_merge(db,None,job.rename_locks,home_dir,home_ws,job.plane,ws,self_id,action,args,now,later~)
+    "reclassify" => pm_reclassify(db,None,home_dir,home_ws,cloud,job.plane,ws,self_id,job.session,args,told=Some(fn(rows : Array[base_codec::Json]) -> Unit { rows_to_actor(Some(job.box),rows) }))
     "create" => Err("creating a project directly is not allowed: use action \"propose\" to post a confirmation bar for a member")
     _ => Err("unknown action " + js_stringify(base_codec::json_str(action)) + ": expected list, propose, set_info, rename, merge, or reclassify")
   }
@@ -237,7 +236,7 @@ fn sort_by_count_desc(items : Map[String,Int]) -> Array[String] {
   names
 }
 
-fn pm_set_info(db : sql_db::Db, events : MemberEvents, home_dir : String, home_ws : String, plane : Option[host_mesh::PlaneInbox], ws : String, self_id : String, args : base_codec::Json, now : Int64, later~ : Option[EventsLater] = None) -> Result[String,String] {
+fn pm_set_info(db : sql_db::Db, events : Option[MemberEvents], home_dir : String, home_ws : String, plane : Option[host_mesh::PlaneInbox], ws : String, self_id : String, args : base_codec::Json, now : Int64, later~ : Option[EventsLater] = None) -> Result[String,String] {
   let name_raw = match prop(args,"name") { Str(s) => s; _ => return Err("args.name is required") }
   let name = station_store::normalize_project(name_raw)?
   if name == "" { return Err("args.name must be a non-empty project name") }
@@ -258,7 +257,7 @@ fn pm_set_info(db : sql_db::Db, events : MemberEvents, home_dir : String, home_w
   Ok(js_stringify(base_codec::json_obj([("updated",base_codec::json_bool(true)),("project",base_codec::json_str(name)),("info",info_val)])))
 }
 
-fn pm_rename_or_merge(db : sql_db::Db, events : MemberEvents, rename_locks : KeyedLocks, home_dir : String, home_ws : String, plane : Option[host_mesh::PlaneInbox], ws : String, self_id : String, action : String, args : base_codec::Json, now : Int64, later~ : Option[EventsLater] = None) -> Result[String,String] {
+fn pm_rename_or_merge(db : sql_db::Db, events : Option[MemberEvents], rename_locks : KeyedLocks, home_dir : String, home_ws : String, plane : Option[host_mesh::PlaneInbox], ws : String, self_id : String, action : String, args : base_codec::Json, now : Int64, later~ : Option[EventsLater] = None) -> Result[String,String] {
   let from_raw = match prop(args,"from") { Str(s) => s; _ => return Err("args.from must be a string") }
   let to_raw = match prop(args,"to") { Str(s) => s; _ => return Err("args.to must be a string") }
   match rename_or_merge_project(db,events,rename_locks,home_dir,optional(home_ws),plane,ws,self_id,action,from_raw,to_raw,true,false,None,now,later~) {
@@ -290,7 +289,7 @@ fn is_uncertain_peer_err(msg : String) -> Bool {
 }
 
 // (`told`: where the chats it classified here are told once committed, off the actor its mailbox; none: `events`)
-fn pm_reclassify(db : sql_db::Db, events : MemberEvents, home_dir : String, home_ws : String, cloud : base_codec::Json, plane : Option[host_mesh::PlaneInbox], ws : String, self_id : String, session : String, args : base_codec::Json, told~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> Result[String,String] {
+fn pm_reclassify(db : sql_db::Db, events : Option[MemberEvents], home_dir : String, home_ws : String, cloud : base_codec::Json, plane : Option[host_mesh::PlaneInbox], ws : String, self_id : String, session : String, args : base_codec::Json, told~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> Result[String,String] {
   let resolve_st = fn(st : String) -> Result[String,String] {
     workspace_station(plane,Some(ws),st)
   }
@@ -308,7 +307,7 @@ fn pm_reclassify(db : sql_db::Db, events : MemberEvents, home_dir : String, home
 
 fn pm_reclassify_with(
   db : sql_db::Db,
-  events : MemberEvents,
+  events : Option[MemberEvents],
   home_dir : String,
   home_ws : String,
   cloud : base_codec::Json,
@@ -407,7 +406,7 @@ fn pm_reclassify_with(
   }
   // (what changed here told before other stations are asked: it is committed already)
   if changed.length() > 0 {
-    match told { Some(tell) => tell(changed); None => events.changed(changed) }
+    match told { Some(tell) => tell(changed); None => match events { Some(e) => e.changed(changed); None => () } }
   }
   for peer_id in by_station.keys() {
     let list = by_station[peer_id]

@@ -234,13 +234,34 @@ struct CommaCapabilitiesJob {
   cws : String
   index_kept : Bool
   owner_active_ms : Option[Int64]
-  // `profile_status` as the sessions actor read it as it took the ask.
-  preloaded_statuses : Option[(Map[String, (base_codec::Json, base_codec::Json)], String)]
+  // `profile_status` as the sessions actor read it as it took the ask (`statuses_wire`).
+  preloaded_statuses : Option[(ImmArray[(String, String, String)], String)]
   reply_ch : Channel[Result[String, String]]
 }
 
+// What the actor read of `profile_status`, as a job carries it to the pool's thread: each row's two values as JSON text.
+fn statuses_wire(read : (Map[String, (base_codec::Json, base_codec::Json)], String)) -> (ImmArray[(String, String, String)], String) {
+  let (m, sig) = read
+  let out : Array[(String, String, String)] = []
+  for k in m.keys() {
+    match m.get(k) { Some((a, b)) => out.push((k, base_codec::json_stringify(a), base_codec::json_stringify(b))); None => () }
+  }
+  (out.take_imm(), sig)
+}
+
+fn statuses_of(wire : (ImmArray[(String, String, String)], String)) -> (Map[String, (base_codec::Json, base_codec::Json)], String) {
+  let (rows, sig) = wire
+  let m : Map[String, (base_codec::Json, base_codec::Json)] = Map::new()
+  for r in rows {
+    let parse = fn(t : String) -> base_codec::Json { match base_codec::json_parse(t) { Ok(v) => v; Err(_) => base_codec::json_null() } }
+    m.set(r.0, (parse(r.1), parse(r.2)))
+  }
+  (m, sig)
+}
+
 fn CommaCapabilitiesJob::run(self : CommaCapabilitiesJob, w : World) -> Unit {
-  let _ = self.reply_ch.send(Ok(comma_capabilities_reply(w, self.data, self.cws, self.index_kept, self.owner_active_ms, preloaded_statuses=self.preloaded_statuses)))
+  let preloaded = match self.preloaded_statuses { Some(p) => Some(statuses_of(p)); None => None }
+  let _ = self.reply_ch.send(Ok(comma_capabilities_reply(w, self.data, self.cws, self.index_kept, self.owner_active_ms, preloaded_statuses=preloaded)))
 }
 
 pub fn comma_capabilities_reply(
@@ -747,7 +768,7 @@ fn handle_comma_rpc(
             cws: cws,
             index_kept: index_kept,
             owner_active_ms: owner_active,
-            preloaded_statuses: preloaded,
+            preloaded_statuses: match preloaded { Some(p) => Some(statuses_wire(p)); None => None },
             reply_ch: rpc.reply,
           })) {
             let _ = rpc.reply.send(Err("station busy"))
