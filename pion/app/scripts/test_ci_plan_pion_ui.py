@@ -2,6 +2,7 @@
 """Unit tests for `pion/app/scripts/ci_plan_pion_ui.py`."""
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -904,7 +905,10 @@ def _code_of(block: str) -> str:
 PATH_TOKEN = re.compile(r"(?<![\w./-])((?:\.github|scripts|pion|client|cloud|station|bin|shared|web)/[\w./@-]*[\w@-]|\.node-version)")
 
 
+@functools.lru_cache(maxsize=None)
 def _toml(d: str):
+    # (cached: the manifests are the checkout's, read the same thousands of times across the job-input tests; its
+    # readers only read what it returns)
     import tomllib
     try:
         with open(os.path.join(REPO_ROOT, d, "pion.toml"), "rb") as f:
@@ -3294,5 +3298,49 @@ class MainPushTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(mock_sleep.call_count, 0)
 
+_ALL_TESTS: list[unittest.TestCase] = []
+
+
+def _run_in(share: list[int]) -> tuple[int, int, int, str]:
+    """A worker's share of the tests (their places in _ALL_TESTS, forked), run as unittest runs them (the module's
+    fixtures around them), in a process of its own: each test chdirs and sets the environment."""
+    import io
+    out = io.StringIO()
+    r = unittest.TextTestRunner(stream=out, verbosity=0).run(unittest.TestSuite(_ALL_TESTS[i] for i in share))
+    return r.testsRun, len(r.failures) + len(r.errors), len(r.skipped), out.getvalue()
+
+
+def _main_parallel() -> int:
+    """Every test, a few processes at a time: almost all of their time is waiting on the git each one runs, two
+    thousand processes in all (unittest.main's one at a time took 10 s of plan's and check-linux's checks)."""
+    import multiprocessing
+    import time as _time
+    tests = _ALL_TESTS
+    todo = [unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])]
+    while todo:
+        for t in todo.pop(0):
+            (todo if isinstance(t, unittest.TestSuite) else tests).append(t)
+    n = max(1, min(4, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)))
+    shares = [list(range(i, len(tests), n)) for i in range(n)]
+    started = _time.monotonic()
+    with multiprocessing.get_context("fork").Pool(n) as pool:
+        results = pool.map(_run_in, [s for s in shares if s])
+    ran = sum(r[0] for r in results)
+    bad = sum(r[1] for r in results)
+    for r in results:
+        if r[1]:
+            sys.stderr.write(r[3])
+    if ran != len(tests):
+        sys.stderr.write(f"ran {ran} of {len(tests)} tests\n")
+        bad += 1
+    skipped = sum(r[2] for r in results)
+    sys.stderr.write(f"Ran {ran} tests in {_time.monotonic() - started:.3f}s ({n} processes)"
+                     f"{f', {skipped} skipped' if skipped else ''}\n\n{'FAILED' if bad else 'OK'}\n")
+    return 1 if bad else 0
+
+
 if __name__ == "__main__":
-    unittest.main()
+    # (arguments, a test named or unittest's flags: unittest.main's own run)
+    if len(sys.argv) > 1 or sys.platform == "win32":
+        unittest.main()
+    sys.exit(_main_parallel())

@@ -905,7 +905,7 @@ test("scripts/check.sh does not duplicate root test/**/*.test.ts steps when pnpm
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { scripts?: { test?: string } };
   assert.match(
     pkg.scripts?.test ?? "",
-    /node --test\b.*test\/\*\*\/\*\.test\.ts/,
+    /node (--test\b|test\/run-files\.mjs\b).*test\/\*\*\/\*\.test\.ts/,
     "root pnpm test must cover test/**/*.test.ts for scripts/check.sh tests_ran deduplication to remain sound",
   );
   const check = readFileSync(join(root, "scripts/check.sh"), "utf8");
