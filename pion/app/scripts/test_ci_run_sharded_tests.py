@@ -19,7 +19,7 @@ Verifies:
 10. `--fps 60,120` parses positive ints, rejects invalid values (exit 2), and passes
     `MBUI_TEST_FPS` per pass into `run_chunk` (both batch and isolated fallback).
 11. `--weights-file` LPT sharding, heavy-singleton isolation, invalid weight rejection.
-12. `--save-testbin` / `--reuse-testbin` round-trip and fail-closed metadata checks.
+12. Build-only and normal save/reuse round-trips and fail-closed metadata checks.
 13. The testbin comes from `pionc test --release --no-run --json -o <tmp>/testbin` (a stand-in
     `pionc`): its env reaches the testbin, and a failed build, non-JSON output, `ok` not true,
     zero or two binaries, a binary elsewhere or not executable, or a test list out of order exits 2.
@@ -36,6 +36,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unittest
 
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -382,6 +383,28 @@ def main() -> int:
         print("PASS 11/12: --weights-file LPT sharding, heavy-singleton isolation, and invalid weight rejection")
 
         # 12) --save-testbin and --reuse-testbin round-trip + fail-closed mismatch/exclusivity checks
+        build = [exact_pkg, "--shard", "1/1", "--build-only"]
+        built_bin = os.path.join(tmp, "built.testbin")
+        save = ["--save-testbin", built_bin]
+        reuse = ["--reuse-testbin", built_bin]
+        for flags, message in [([], "requires --save-testbin"), (save + reuse, "mutually exclusive")]:
+            invalid = run_runner(build + flags, env)
+            if invalid.returncode != 2 or message not in invalid.stderr:
+                sys.stderr.write(f"CASE 12-build flags {flags} FAILED: {invalid.stderr}\n")
+                return 1
+        # The package includes a test that panics. Building must run none of them.
+        built = run_runner(build + save, env)
+        if built.returncode != 0 or "passed=" in built.stdout:
+            sys.stderr.write(f"CASE 12-build FAILED:\n{built.stdout}\n{built.stderr}\n")
+            return 1
+        reused = run_runner(
+            [exact_pkg, "--shard", "1/1", "--include-file", "beta_test.pion"] + reuse,
+            dict(env, PIONC="must-not-rebuild"),
+        )
+        if reused.returncode != 0 or "passed=1" not in reused.stdout:
+            sys.stderr.write(f"CASE 12-build-reuse FAILED:\n{reused.stdout}\n{reused.stderr}\n")
+            return 1
+
         saved_bin = os.path.join(tmp, "saved", "exact.testbin")
         r12_save = run_runner(
             [exact_pkg, "--shard", "1/1", "--include-file", "alpha_test.pion", "--save-testbin", saved_bin],
@@ -640,6 +663,11 @@ def main() -> int:
 
     print("OK: all 14 ci_run_sharded_tests.py self-tests passed")
     return 0
+
+
+class ShardedRunnerTests(unittest.TestCase):
+    def test_runner(self) -> None:
+        self.assertEqual(main(), 0)
 
 
 if __name__ == "__main__":

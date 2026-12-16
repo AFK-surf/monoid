@@ -69,9 +69,8 @@ fn cpa_on(tree : view::Tree, rect : (Double, Double, Double, Double)) -> Array[v
     let whole = (d.x - x).abs() <= 0.5 && (d.y - y).abs() <= 0.5 && (d.w - w).abs() <= 0.5 && (d.h - h).abs() <= 0.5
     // (a press's ripples are cut by a clear box round it as large as it: its corner is theirs; their discs inside it not
     // looked at, being cut)
-    let ripples = tree.source_of(d.id).0 == "ui/src/controls/press_look_node.pion"
     d.alpha > 0.0 && d.words == "" && inside && dmath_min(d.w, d.h) >= 12.0 && d.w >= w * 0.6 && d.h >= h * 0.6 &&
-    (if ripples { whole } else { d.ground != 0L || d.edge.0 > 0.0 })
+    (if tree.source_of(d.id).0 == "ui/src/controls/press_look_node.pion" { whole } else { d.ground != 0L || d.edge.0 > 0.0 })
   })
 }
 
@@ -126,7 +125,6 @@ fn comma_press_faults(t : ui::Tester, at : String, done : collections::OrderedMa
     // (the pointer on it: what it shows only then, a row's keys, looked at too)
     t.move_to(x + w / 2.0, y + h / 2.0)
     t.run_for(160.0)
-    for d in cpa_on(tree, s.rect) { shapes.push(d) }
     for k in keys_in(s.rect) {
       if queued.get(here(k)) is Option::None {
         queued.set(here(k), true)
@@ -138,6 +136,7 @@ fn comma_press_faults(t : ui::Tester, at : String, done : collections::OrderedMa
       t.run_for(60.0)
       continue
     }
+    for d in cpa_on(tree, s.rect) { shapes.push(d) }
     done.set(kind, true)
     // (held down)
     t.touch_at(0, x + w / 2.0, y + h / 2.0, t.time())
