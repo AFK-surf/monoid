@@ -46,13 +46,15 @@ fn post_session_notice_in_tx(db : sql_db::Db, said : String, key : String, words
 // 1000 pending handed tokens and mark only those `(thread, n, apart, session)` rows delivered, returning whether
 // any captured row was actually marked. Not of an archived session, whose messages wait for it to come back.
 // `upto`: only what came no later than it (a thread's `-stop`: what waited as it came; hub.ts `deliver` stops as each
-// message is delivered, so one after it was never there to let go).
-fn drop_pending(db : sql_db::Db, key : String, at : Int64, upto~ : Option[station_store::HandedBound] = None) -> Result[Bool,sql_db::SqlError] {
+// message is delivered, so one after it was never there to let go). What it has yet to take after it is told to
+// `owner`'s members (`session-pending`), or a device would show its messages waiting for the agent.
+fn drop_pending(db : sql_db::Db, key : String, at : Int64, upto~ : Option[station_store::HandedBound] = None, owner~ : Option[TurnOwner] = None) -> Result[Bool,sql_db::SqlError] {
   let k = base_codec::json_str(key)
   match db.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL",[k])? { Some(_) => (); None => return Ok(false) }
   let handed = station_store::pending_handed_db(db, key, limit=1000, upto=upto)?
   if handed.is_empty() { return Ok(false) }
-  let marked = station_store::mark_handed_delivered_db(db, key, handed, at)?
+  let (marked, left) = station_store::mark_handed_delivered_with_pending_db(db, key, handed, at)?
+  match (owner, left) { (Some(o), Some(n)) => told_session_pending(o, key, n); _ => () }
   Ok(marked > 0)
 }
 
@@ -133,7 +135,7 @@ fn stop_session_at(
   }
   if stop_suspended_auth_turn(db, owner, key, now_ms) {
     let _ = stop_waiting_session(db, owner, key)
-    let _ = match drop_pending(db, key, now_ms, upto=upto) { Ok(b) => b; Err(e) => return Err((500, e.message)) }
+    let _ = match drop_pending(db, key, now_ms, upto=upto, owner=Some(owner)) { Ok(b) => b; Err(e) => return Err((500, e.message)) }
     let _ = owner.failed_input.remove(key)
     post_notice()?
     return Ok(())
@@ -146,7 +148,7 @@ fn stop_session_at(
   match owner.active.get(key) {
     Some(run) => {
       let _ = stop_waiting_session(db, owner, key)
-      let _ = match drop_pending(db, key, now_ms, upto=upto) { Ok(b) => b; Err(e) => return Err((500, e.message)) }
+      let _ = match drop_pending(db, key, now_ms, upto=upto, owner=Some(owner)) { Ok(b) => b; Err(e) => return Err((500, e.message)) }
       let _ = owner.failed_input.remove(key)
       let _ = owner.nudging.remove(key)
       owner.failover.tools.reset_restarts(key)
@@ -184,7 +186,7 @@ fn stop_session_at(
         Some(failed_mark) if !stopped_wait && !stopped_tools_retry && !warming && !held => pending_newest_for(db, owner, key)? == Some(failed_mark)
         _ => false
       }
-      let dropped = if keep_failed_retry { false } else { match drop_pending(db, key, now_ms, upto=upto) { Ok(b) => b; Err(e) => return Err((500, e.message)) } }
+      let dropped = if keep_failed_retry { false } else { match drop_pending(db, key, now_ms, upto=upto, owner=Some(owner)) { Ok(b) => b; Err(e) => return Err((500, e.message)) } }
       if !keep_failed_retry { let _ = owner.failed_input.remove(key) }
       let _ = owner.nudging.remove(key)
       owner.failover.tools.reset_restarts(key)

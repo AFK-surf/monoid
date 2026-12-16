@@ -1757,20 +1757,59 @@ pub fn mark_handed_delivered_db(
   now_ms : Int64,
 ) -> Result[Int, sql_db::SqlError] {
   if handed.length() == 0 { return Ok(0) }
+  with_write_tx(db, "st_mark_handed_delivered", fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    mark_handed_rows(t, session, handed, now_ms)
+  })
+}
+
+/// `mark_handed_delivered_db` with what `session` has yet to take after it, counted in the same transaction
+/// (store.ts `markDelivered`'s `{ type: "session", key, pending }`); none counted where nothing was handed.
+pub fn mark_handed_delivered_with_pending_db(
+  db : sql_db::Db,
+  session : String,
+  handed : Array[HandedToken],
+  now_ms : Int64,
+) -> Result[(Int, Option[Int64]), sql_db::SqlError] {
+  if handed.length() == 0 { return Ok((0, None)) }
+  with_write_tx(db, "st_mark_handed_delivered", fn(t : sql_db::Db) -> Result[(Int, Option[Int64]), sql_db::SqlError] {
+    let marked = mark_handed_rows(t, session, handed, now_ms)?
+    Ok((marked, Some(count_pending_in_tx(t, session)?)))
+  })
+}
+
+fn mark_handed_rows(t : sql_db::Db, session : String, handed : Array[HandedToken], now_ms : Int64) -> Result[Int, sql_db::SqlError] {
   let now = sql_db::int64_to_json(now_ms)
   let s = base_codec::json_str(session)
-  with_write_tx(db, "st_mark_handed_delivered", fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
-    let mut marked = 0
-    for h in handed {
-      let sql = if h.apart {
-        "UPDATE letter_deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3 AND session = ?4 AND delivered_at IS NULL"
-      } else {
-        "UPDATE deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3 AND session = ?4 AND delivered_at IS NULL"
-      }
-      marked += t.run(sql, [now, sql_db::int64_to_json(h.thread), sql_db::int64_to_json(h.n), s])?
+  let mut marked = 0
+  for h in handed {
+    let sql = if h.apart {
+      "UPDATE letter_deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3 AND session = ?4 AND delivered_at IS NULL"
+    } else {
+      "UPDATE deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3 AND session = ?4 AND delivered_at IS NULL"
     }
-    Ok(marked)
-  })
+    marked += t.run(sql, [now, sql_db::int64_to_json(h.thread), sql_db::int64_to_json(h.n), s])?
+  }
+  Ok(marked)
+}
+
+pub let PENDING_COUNT_SQL : String =
+"SELECT (SELECT COUNT(*) FROM deliveries INDEXED BY deliveries_pending WHERE session = ?1 AND delivered_at IS NULL) + " +
+"(SELECT COUNT(*) FROM letter_deliveries WHERE session = ?1 AND delivered_at IS NULL) AS n"
+
+/// How many messages and letters `session` has yet to take (store.ts `markDelivered`'s `pending`, the same SQL), read
+/// on `t`, the transaction that marked what it took, so what is told is what that transaction left.
+/// A store made by `core_schema_ddl` alone (no `letter_deliveries`, no store.ts migration) counts its deliveries.
+pub fn count_pending_in_tx(t : sql_db::Db, session : String) -> Result[Int64, sql_db::SqlError] {
+  let s = [base_codec::json_str(session)]
+  let row = match t.first(PENDING_COUNT_SQL, s) {
+    Ok(r) => r
+    Err(e) if e.message.contains("no such table: letter_deliveries") => t.first("SELECT COUNT(*) AS n FROM deliveries INDEXED BY deliveries_pending WHERE session = ?1 AND delivered_at IS NULL", s)?
+    Err(e) => return Err(e)
+  }
+  match row {
+    Some(r) => Ok(row_i64(r, "n"))
+    None => Ok(0L)
+  }
 }
 
 // ── Viewer Marks (`reads`, `hidden_chats`, `muted_chats`, `kept_chats`, `dismissed`, `pins`) ──
