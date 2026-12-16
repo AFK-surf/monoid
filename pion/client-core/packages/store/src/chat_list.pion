@@ -1444,3 +1444,20 @@ pub fn chat_last_active_at(db : sql::Sql, station : String, named : String, thre
     _ => None
   }
 }
+
+// A present active row shadows the archived row even if its client key is NULL.
+pub fn sql_chat_client_key_by_id(archived : Int) -> String {
+  "SELECT client_key FROM chat WHERE station = ?1 AND archived = " + archived.to_string() + " AND id = ?2"
+}
+
+pub fn chat_client_key_by_id(db : sql::Sql, station : String, id : String) -> sql::SqlResult[Option[String]] {
+  let params = [sql::SqlParam::Text(station), sql::SqlParam::Text(id)]
+  for archived in [0, 1] {
+    match row_typed(db, sql_chat_client_key_by_id(archived), params, fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
+      sql::SqlResult::Ok(Some(value)) => return sql::SqlResult::Ok(value)
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  sql::SqlResult::Ok(None)
+}
