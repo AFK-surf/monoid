@@ -35,6 +35,23 @@ int main(void) {
   setenv("INVAR_WINDOW", "new", 1);
   pion_env_renamed_carry();
   CHECK(!strcmp(getenv("INVAR_WINDOW"), "new"), "the new name kept over the old\n");
+  // given empty (a launcher starting the app's own window), it is given: the old one inherited never stands in for it
+  setenv("INVAR_WINDOW", "", 1);
+  pion_env_renamed_carry();
+  CHECK(getenv("INVAR_WINDOW") && !*getenv("INVAR_WINDOW"), "an empty INVAR_WINDOW kept: %s\n", getenv("INVAR_WINDOW"));
+  CHECK(sqn_open_wait_ms() == 5000, "the app's own window, INVAR_WINDOW given empty, waits: %d\n", (int)sqn_open_wait_ms());
+  // however many other old names the environment holds before it, the window's is carried
+  unsetenv("INVAR_WINDOW");
+  unsetenv("MBUI_WINDOW");
+  for (int i = 0; i < 100; i++) {
+    char k[32];
+    snprintf(k, sizeof k, "MBUI_UNUSED_%d", i);
+    setenv(k, "a", 1);
+  }
+  setenv("MBUI_WINDOW", "chat", 1);
+  pion_env_renamed_carry();
+  CHECK(getenv("INVAR_WINDOW") && !strcmp(getenv("INVAR_WINDOW"), "chat"), "carried past 100 other old names: %s\n", getenv("INVAR_WINDOW") ? getenv("INVAR_WINDOW") : "(unset)");
+  CHECK(!getenv("INVAR_UNUSED_0"), "a name the app does not read is not carried\n");
   if (failed) return 1;
   puts("sql_native_os_test: ok");
   return 0;

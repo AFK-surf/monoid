@@ -64,7 +64,7 @@ test("rule 5: this machine's paths, through every symlink spelling, become place
   const root = mkdtempSync(join(tmpdir(), "trace-test-"));
   try {
     const home = join(root, "home"), session = join(home, "sessions/c-1"), checkout = join(session, "w"), work = join(session, "e2e-local");
-    const station = join(root, "tmp/mbui-e2e-1000");
+    const station = join(root, "tmp/stillfail-e2e-1000");
     for (const d of [checkout, work, station]) mkdirSync(d, { recursive: true });
     symlinkSync(work, join(root, "work-link"));
     const mappings = pathMappings({ checkout, work: join(root, "work-link"), station, home });

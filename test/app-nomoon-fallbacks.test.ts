@@ -63,7 +63,7 @@ export STILLFAIL_IN_WIN_SH=1 INVAR_BUILD=9999 STILLFAIL_VARIANT="$1"
 . "$2/scripts/win.sh"
 [ -z "\${STILLFAIL_REAL_MOON:-}" ] || { echo "unexpected STILLFAIL_REAL_MOON=\$STILLFAIL_REAL_MOON" >&2; exit 2; }
 variant
-node -e 'process.stdout.write(JSON.stringify({id:process.argv[1],name:process.argv[2],exe:process.argv[3],dir:process.argv[4],company:process.argv[5],schemes:process.argv[6],extra:process.argv[7]}))' "$id" "$name" "$exe" "$dir" "$company" "$schemes" "$extra"`,
+node -e 'process.stdout.write(JSON.stringify({id:process.argv[1],name:process.argv[2],exe:process.argv[3],dir:process.argv[4],company:process.argv[5],schemes:process.argv[6],extra:process.argv[7],appEnv:process.argv[8],stubEnv:process.argv[9]}))' "$id" "$name" "$exe" "$dir" "$company" "$schemes" "$extra" "$(app_env_lines 9999)" "$(stub_env_lines 9999)"`,
         "_",
         variantName,
         appDir,
@@ -78,6 +78,8 @@ node -e 'process.stdout.write(JSON.stringify({id:process.argv[1],name:process.ar
       company: string;
       schemes: string;
       extra: string;
+      appEnv: string;
+      stubEnv: string;
     };
 
     const expectedExtraLines = [
@@ -95,6 +97,16 @@ node -e 'process.stdout.write(JSON.stringify({id:process.argv[1],name:process.ar
     assert.equal(win.company, expectedCompany, `${variantName}.company`);
     assert.equal(win.schemes, mac.schemes.split(" ").filter(Boolean).join(","), `${variantName}.schemes`);
     assert.equal(win.extra, expectedExtraLines.join("\n"), `${variantName}.extra`);
+    // the program's and the stub's RCDATA "INVAR_ENV" read back as the pinned Invar's host reads it (KEY=VALUE lines,
+    // win_app.c's INVAR_APP_VERSION the version people read)
+    for (const [what, text] of [["app", win.appEnv], ["stub", win.stubEnv]] as const) {
+      const env = new Map(text.split("\n").filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
+      assert.equal(env.get("INVAR_APP_VERSION"), "0.1.9999", `${variantName} ${what}: INVAR_APP_VERSION`);
+      assert.equal(env.get("INVAR_BUILD"), "9999", `${variantName} ${what}: INVAR_BUILD`);
+      assert.equal(env.get("INVAR_APP_ID"), mac.id, `${variantName} ${what}: INVAR_APP_ID`);
+      assert.equal(env.get("INVAR_APP_NAME"), mac.name, `${variantName} ${what}: INVAR_APP_NAME`);
+      assert.ok(![...env.keys()].some((k) => k.endsWith("_APP_VERSION") && k !== "INVAR_APP_VERSION"), `${variantName} ${what}: ${text}`);
+    }
   }
 
   assert.throws(

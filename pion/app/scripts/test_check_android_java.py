@@ -104,7 +104,7 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
         '                <action android:name="android.intent.action.MAIN" />\n'
         '            </intent-filter>\n'
         '        </activity>\n'
-        '        <meta-data android:name="dev.mbui.env" android:value="${appEnv}" />\n'
+        '        <meta-data android:name="dev.invar.env" android:value="${appEnv}" />\n'
         '    </application>\n'
         '</manifest>\n',
         encoding="utf-8",

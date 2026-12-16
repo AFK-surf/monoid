@@ -197,12 +197,9 @@ const fs = require("fs"), path = require("path");
 const [android, out, invarJava, stillfailCore] = process.argv.slice(2);
 const rel = p => path.relative(out, path.resolve(android, p));
 const cfg = JSON.parse(fs.readFileSync(path.join(android, "apk.json"), "utf8"));
-// (dev.mbui.env, .ground, .edge said again for invar's MainActivity, which reads dev.invar.*; the app's own Java reads
-// dev.mbui.env as before)
-let man = fs.readFileSync(path.resolve(android, cfg.manifest), "utf8").replace(
-  /^(\s*)(<meta-data android:name="dev\.mbui\.(env|ground|edge)"[^>]*\/>)$/gm,
-  (m, sp, tag) => `${m}\n${sp}${tag.replace('"dev.mbui.', '"dev.invar.')}`);
-if (!man.includes('"dev.invar.env"')) throw new Error("android-pion.sh: the manifest has no dev.mbui.env");
+// (its env, ground and edge under the names invar's MainActivity and the app's Push read: dev.invar.*)
+let man = fs.readFileSync(path.resolve(android, cfg.manifest), "utf8");
+if (!man.includes('"dev.invar.env"')) throw new Error("android-pion.sh: the manifest has no dev.invar.env");
 // Its components named whole: the app's own Java's (dev.mbui, as before), else invar's host's (dev.invar).
 const appJava = path.join(android, "app/src/main/java/dev/mbui");
 const whole = name => {

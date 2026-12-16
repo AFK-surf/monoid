@@ -743,9 +743,10 @@ int main(void) {
     setenv("STILLFAIL_CORE_DATA", "/srv/core", 1);
     pion_env_renamed_carry();
     CHECK(pion_core_posix_data_dir(dir, sizeof dir) == 0 && !strcmp(dir, "/srv/core"), "STILLFAIL_CORE_DATA kept: %s\n", dir);
+    // given empty, it is given: never the old name's in its place (as Invar's readers fall back only where it is unset)
     setenv("STILLFAIL_CORE_DATA", "", 1);
     pion_env_renamed_carry();
-    CHECK(pion_core_posix_data_dir(dir, sizeof dir) == 0 && !strcmp(dir, "/srv/old"), "an empty one taken as unset: %s\n", dir);
+    CHECK(getenv("STILLFAIL_CORE_DATA") && !*getenv("STILLFAIL_CORE_DATA"), "an empty one given kept: %s\n", getenv("STILLFAIL_CORE_DATA"));
     unsetenv("MBUI_CORE_DATA");
     unsetenv("STILLFAIL_CORE_DATA");
     setenv("MBUI_UPDATE_FEED", "linux/mbui", 1);

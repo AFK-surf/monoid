@@ -47,7 +47,7 @@ public final class StillfailApp extends Application {
      * database opened and its first answers ready while the system makes the activity and lays the window out, none of
      * it on the drawing thread. The app takes it as its own as it starts (as one a push started: android_core.c
      * mb_core_start), unless the run gives the app another still.fail cloud or channel than the build's (its manifest's
-     * dev.mbui.env, which this one was given: the test hooks' env), which has the app start its own. A process started
+     * dev.invar.env, which this one was given: the test hooks' env), which has the app start its own. A process started
      * for anything else (a push, a service, the accessibility service) starts one as its activity is made, if it is.
      */
     private void coreAhead() {
