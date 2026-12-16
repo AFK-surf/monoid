@@ -585,3 +585,17 @@ test "prewarm layout key follows the Comma appearance" {
   sf::set_comma_look(saved)
   if plain == comma { panic("same prewarm key for both appearances") }
 }
+
+///|
+test "prewarm layout key follows the native sidebar" {
+  let on = sf::native_bars.on.get()
+  let side = sf::native_bars.side.get()
+  sf::native_bars.on.set(true)
+  sf::native_bars.side.set(0.0)
+  let upright = chat_prewarm_layout(351.0, 1.0)
+  sf::native_bars.side.set(48.0)
+  let beside = chat_prewarm_layout(351.0, 1.0)
+  sf::native_bars.side.set(side)
+  sf::native_bars.on.set(on)
+  if upright == beside { panic("same prewarm key with the native bar beside the chat") }
+}

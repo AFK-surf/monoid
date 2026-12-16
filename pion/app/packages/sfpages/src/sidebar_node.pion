@@ -459,7 +459,15 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
       }
     }
     out
+  }, same=fn(a, b) {
+    a.length() == b.length() && collections::ordered_map_keys_iter(a).all(fn(k) { collections::ordered_map_contains_mapkey(b, k) })
   }, loc="src/sfpages/sidebar_node.pion@stillfail")
+  let pinned : signals::KeyedList[String, Bool] = signals::keyed_list(same=fn(a, b) { a == b })
+  if arc {
+    v.reacts(fn() { pin_rows.get() }, fn(pins) {
+      pinned.reset(collections::ordered_map_keys_iter(pins).collect(), pins)
+    })
+  }
   // (the group a line of the list is of, by its key, "" none: where a chat dragged over it would go; read as the drag
   // goes, never bound)
   let line_group = fn(k : String) -> String {
@@ -554,7 +562,12 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
       Some(vw) => vw.grouped
       Option::None => false
     }
-  }, loc="src/sfpages/sidebar_node.mbt:511:20-516:5@stillfail")
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/sidebar_node.mbt:511:20-516:5@stillfail")
+  let show_project_badge = signals::computed(fn(_) {
+    sfbase::workspace_projects_on(src, id) &&
+    !is_grouped.get() &&
+    sfbase::project_filter_of(id) == sfbase::ProjectFilter::All
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/sidebar_node.pion@stillfail")
   let arm_curtain = fn(next_collapsed : (String) -> Bool) {
     let cur_days = signals::untracked(days)
     let mlines = signals::untracked(fn() { motion.lines(day_lines.get()) })
@@ -709,16 +722,15 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
   let keys = fn() { column.get().0 }
   // (grouped by folder: the lines shown under a folder's heading, each with whether it is its last shown (an open chat
   // kept in a closed folder its last): folder_tree's; read only where the list is so grouped)
-  let folder_kids = signals::computed(fn(_) {
-    if pane_grouped {
-      let pins = pin_rows.get()
-      folder_kids_of(column.get().0, is_pin=fn(k) { collections::ordered_map_contains_mapkey(pins, k) })
-    } else {
-      collections::ordered_map_new()
-    }
-  }, loc="src/sfpages/sidebar_node.pion@stillfail")
+  let folder_kids : signals::KeyedList[String, Bool] = signals::keyed_list(same=fn(a, b) { a == b })
+  if pane_grouped {
+    v.reacts(fn() { (column.get().0, pin_rows.get()) }, fn(at) {
+      let kids = folder_kids_of(at.0, is_pin=fn(k) { collections::ordered_map_contains_mapkey(at.1, k) })
+      folder_kids.reset(collections::ordered_map_keys_iter(kids).collect(), kids)
+    })
+  }
   let kid_of = fn(k : String) -> Option[Bool] {
-    if pane_grouped { collections::ordered_map_get_mapkey(folder_kids.get(), k) } else { Option::None }
+    if pane_grouped { folder_kids.get(k) } else { Option::None }
   }
   // Both est_by and the scrollbar follow changes to the font scale and theme.
   let step = fn() {
@@ -1051,17 +1063,13 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     // (gone from the list: its line closing its room where it was (the list's `goes`), drawn as it was; archived from
     // it, its line kept, the row's own node showing its tray there, till that is over and its room closes so)
     let show_proj : Option[() -> Bool] = if signals::untracked(fn() { sfbase::workspace_projects_on(src, id) }) {
-      Some(fn() {
-        sfbase::workspace_projects_on(src, id) &&
-        !collections::opt_map_or(read().0, false, fn(vw) { vw.grouped }) &&
-        sfbase::project_filter_of(id) == sfbase::ProjectFilter::All
-      })
+      Some(fn() { show_project_badge.get() })
     } else {
       Option::None
     }
     // (a mouse's row dragged into a folder: folder_drag's)
     // (a line each where the list says so: the list made again as that changes, its lane's key: chats_node's)
-    chat_row_node(line, src, tips, item, signals::untracked(lead), on, frame.at, stint, list_ground=frame.ground, more=true, kept=fn() { motion.kept_line(key()) }, show_project?=show_proj, compact=fn() { sfbase::list_compact(src) }, top_pin?=if arc { Some(fn() { collections::ordered_map_contains_mapkey(pin_rows.get(), key()) }) } else { Option::None }, in_folder?=if pane_grouped { Some(fn() { kid_of(key()) is Some(_) }) } else { Option::None }, drags=fn(slot) {
+    chat_row_node(line, src, tips, item, signals::untracked(lead), on, frame.at, stint, list_ground=frame.ground, more=true, kept=fn() { motion.kept_line(key()) }, show_project?=show_proj, compact=fn() { sfbase::list_compact(src) }, top_pin?=if arc { Some(fn() { pinned.get(key()) is Some(_) }) } else { Option::None }, in_folder?=if pane_grouped { Some(fn() { kid_of(key()) is Some(_) }) } else { Option::None }, drags=fn(slot) {
       fdrag_source_node(slot, src, id, item, fn() { arc && is_grouped_now(read) && motion.gone_item(signals::untracked(key)) is Option::None }, line_group, v, scroll, at=frame.at)
     })
     |> ignore
