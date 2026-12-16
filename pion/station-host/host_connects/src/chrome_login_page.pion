@@ -333,11 +333,11 @@ fn ChromeHost::drop_login_tab(self : ChromeHost, w : World, key : String, home :
     if home != "" {
       if let Ok(doc) = chrome_cdp_call(w,chrome,"Storage.getCookies",params) {
         let passkeys : Array[base_codec::Json] = []
-        let records = tab.passkeys.lock()
-        for id in records.keys() {
-          if let Ok(key) = base_codec::json_parse(records[id]) { passkeys.push(key) }
-        }
-        tab.passkeys.unlock()
+        tab.passkeys.with_lock(fn(records) {
+          for id in records.keys() {
+            if let Ok(key) = base_codec::json_parse(records[id]) { passkeys.push(key) }
+          }
+        })
         let state = ChromeLoginState::{cookies:chrome_login_cookies(login_rows(doc,"cookies")),passkeys}
         state.save(home)
       }
@@ -404,9 +404,9 @@ fn ChromeHost::login_page(self : ChromeHost, w : World, s : Scope, ask : LoginPa
     let target = tab_string(page,"targetId")
     if !valid_chrome_target(target) { return Err("Chrome did not open the sign-in page") }
     let passkeys : Mutex[Map[String,String]] = Mutex::new(Map::new())
-    let records = passkeys.lock()
-    for kept in kept.passkeys { records.set(tab_string(kept,"credentialId"),base_codec::json_stringify(kept)) }
-    passkeys.unlock()
+    passkeys.with_lock(fn(records) {
+      for kept in kept.passkeys { records.set(tab_string(kept,"credentialId"),base_codec::json_stringify(kept)) }
+    })
     let ready : Channel[Result[Unit,String]] = Channel::new(1)
     let stop = host_runtime::CancelToken::new()
     let url = ask.url

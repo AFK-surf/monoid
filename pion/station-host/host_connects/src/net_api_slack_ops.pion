@@ -537,15 +537,12 @@ let SLACK_STATUS_UPGRADE_HOOK : Mutex[Array[(World, String, String, host_runtime
 /// Registers the `host_sessions` callback invoked when `agents.sessions.setStatus` returns
 /// `not_authorized` or Slack reconcile checks for manifest upgrades.
 pub fn register_slack_status_upgrade_hook(cb : (World, String, String, host_runtime::CancelToken) -> Result[Bool, String]) -> Unit {
-  let slot = SLACK_STATUS_UPGRADE_HOOK.lock()
-  slot.clear(); slot.push(cb)
-  SLACK_STATUS_UPGRADE_HOOK.unlock()
+  SLACK_STATUS_UPGRADE_HOOK.with_lock(fn(slot) { slot.clear(); slot.push(cb) })
 }
 
 fn invoke_slack_status_upgrade_hook(w : World, data : String, connect_id : String, stop : host_runtime::CancelToken) -> Result[Bool, String] {
-  let slot = SLACK_STATUS_UPGRADE_HOOK.lock()
-  let cb_opt = if slot.length() > 0 { Some(slot[0]) } else { None }
-  SLACK_STATUS_UPGRADE_HOOK.unlock()
+  let mut cb_opt : Option[(World, String, String, host_runtime::CancelToken) -> Result[Bool, String]] = None
+  SLACK_STATUS_UPGRADE_HOOK.with_lock(fn(slot) { if slot.length() > 0 { cb_opt = Some(slot[0]) } })
   match cb_opt { Some(cb) => cb(w, data, connect_id, stop); None => Err("no upgrade hook") }
 }
 

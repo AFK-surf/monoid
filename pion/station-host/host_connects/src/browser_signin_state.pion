@@ -28,10 +28,10 @@ pub fn ConnectsHandle::capture_signin_state(self : ConnectsHandle, w : World, se
 }
 
 fn kept_site_passkeys(held : Mutex[Map[String,String]]) -> Array[base_codec::Json] {
-  let local = held.lock()
   let records : Array[String] = []
-  for id in local.keys() { records.push(local[id]) }
-  held.unlock()
+  held.with_lock(fn(local) {
+    for id in local.keys() { records.push(local[id]) }
+  })
   let keys : Array[base_codec::Json] = []
   for raw in records { if let Ok(key) = base_codec::json_parse(raw) { keys.push(key) } }
   keys

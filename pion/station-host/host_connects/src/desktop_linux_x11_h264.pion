@@ -244,12 +244,11 @@ fn linux_x11_take_raw(
   until_us : Int64,
 ) -> Result[Option[(Bytes, Int64)], String] {
   while !host_runtime::cancelled(stop) {
-    let st = slot.lock()
-    let got = st.latest
-    if got.is_some() { st.latest = None }
-    let ended = st.ended
-    let err = st.err
-    slot.unlock()
+    let (got, ended, err) = slot.with_lock(fn(st) {
+      let got = st.latest
+      if got.is_some() { st.latest = None }
+      (got, st.ended, st.err)
+    })
     if let Some((raw_str, ts)) = got { return Ok(Some((raw_str.to_bytes(), ts))) }
     if ended { return Err(if err != "" { err } else { "X11 capture ended" }) }
     let left = (until_us - clock_monotonic_us() + 999L) / 1000L

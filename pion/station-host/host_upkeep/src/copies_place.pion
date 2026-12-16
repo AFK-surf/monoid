@@ -290,24 +290,35 @@ struct KeptLeaves {
 let KEPT_LEAVES : Mutex[KeptLeaves] = Mutex::new(KeptLeaves::{leaves:Map::new(),chunks:0,reads:0})
 let KEPT_LEAF_CHUNKS_MOST : Int = 500000
 
+// A copy whose chunks are its own.
+fn KeptLeaf::copied(self : KeptLeaf) -> KeptLeaf {
+  let chunks : Map[String,Int64] = Map::new()
+  for k in self.chunks.keys() { chunks.set(k, self.chunks[k]) }
+  KeptLeaf::{ ..self, chunks }
+}
+
 fn kept_leaf(lh : String) -> Option[KeptLeaf] {
-  let c = KEPT_LEAVES.lock()
-  let got = c.leaves.get(lh)
-  KEPT_LEAVES.unlock()
+  // (copied out under the lock: the kept chunks never leave it)
+  let mut got : Option[KeptLeaf] = None
+  KEPT_LEAVES.with_lock(fn(c) {
+    if let Some(leaf) = c.leaves.get(lh) { got = Some(leaf.copied()) }
+  })
   got
 }
 
-fn keep_leaf(lh : String, leaf : KeptLeaf) -> Unit {
-  let c = KEPT_LEAVES.lock()
-  c.reads += 1
-  match c.leaves.get(lh) { Some(old) => c.chunks -= old.chunks.length(); None => () }
-  if c.chunks + leaf.chunks.length() > KEPT_LEAF_CHUNKS_MOST {
-    c.leaves.clear()
-    c.chunks = 0
-  }
-  c.leaves.set(lh, leaf)
-  c.chunks += leaf.chunks.length()
-  KEPT_LEAVES.unlock()
+fn keep_leaf(lh : String, read : KeptLeaf) -> Unit {
+  // (the cache keeps its own copy: the one read stays the reader's)
+  let leaf = read.copied()
+  KEPT_LEAVES.with_lock(fn(c) {
+    c.reads += 1
+    match c.leaves.get(lh) { Some(old) => c.chunks -= old.chunks.length(); None => () }
+    if c.chunks + leaf.chunks.length() > KEPT_LEAF_CHUNKS_MOST {
+      c.leaves.clear()
+      c.chunks = 0
+    }
+    c.leaves.set(lh, leaf)
+    c.chunks += leaf.chunks.length()
+  })
 }
 
 fn kept_leaf_reads() -> Int {

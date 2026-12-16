@@ -95,19 +95,23 @@ fn S3Backup::heads(self : S3Backup, heads : base_codec::Json, urgent : Bool = fa
   allow : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let text = base_codec::json_stringify(base_codec::json_obj([("heads",heads),("stamps",stamps)]))
-  let slot = self.pending.lock()
-  if self.closed.load() != 0 || !allow() { self.pending.unlock(); return }
-  let force = urgent || slot.length() > 1
-  slot.clear()
-  if force { slot.push("urgent") }
-  slot.push(text)
-  self.pending.unlock()
+  let kept = self.pending.with_lock(fn(slot) {
+    if self.closed.load() != 0 || !allow() {
+      false
+    } else {
+      let force = urgent || slot.length() > 1
+      slot.clear()
+      if force { slot.push("urgent") }
+      slot.push(text)
+      true
+    }
+  })
+  if !kept { return }
   self.notify()
 }
 
 fn S3Backup::reconfigure(self : S3Backup) -> Unit {
-  host_runtime::cancel(self.running.lock()[0])
-  self.running.unlock()
+  self.running.with_lock(fn(running) { host_runtime::cancel(running[0]) })
   self.notify()
 }
 
@@ -153,11 +157,11 @@ fn s3_status(to : Int64, at : Option[Int64], failure : Option[S3Failure]) -> sta
 
 pub fn CopiesHandle::s3_settings(self : CopiesHandle, w : World, data : String, ws : String) -> base_codec::Json {
   let config = station_replica::read_backup_config(read_json(w,data + "/config.json").unwrap_or(base_codec::json_null()))
-  let statuses = self.s3.status.lock()
-  let view = station_replica::build_backup_view(config, [], fn(id : String) -> station_replica::S3TargetStatus {
-    statuses.get(ws + "\n" + id).unwrap_or(s3_status(0L, None, None))
+  let view = self.s3.status.with_lock(fn(statuses) {
+    station_replica::build_backup_view(config, [], fn(id : String) -> station_replica::S3TargetStatus {
+      statuses.get(ws + "\n" + id).unwrap_or(s3_status(0L, None, None))
+    })
   })
-  self.s3.status.unlock()
   s3_settings_json(view,config.s3)
 }
 
@@ -170,8 +174,7 @@ fn s3_settings_json(view : station_replica::BackupView,targets : Array[station_r
 }
 
 fn S3Backup::record(self : S3Backup, slot : String, state : S3Keeping, failure : Option[S3Failure]) -> Unit {
-  self.status.lock().set(slot, s3_status(state.to, state.at, failure))
-  self.status.unlock()
+  self.status.with_lock(fn(status) { status.set(slot, s3_status(state.to, state.at, failure)) })
 }
 
 let S3_LEVEL_MIN_MS : Int64 = 60000L
@@ -213,11 +216,12 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
       stop
     })
     let closing = self.closed.load() != 0
-    let pending = self.pending.lock()
-    let heads = pending.pop()
-    let forced = pending.length() > 0
-    pending.clear()
-    self.pending.unlock()
+    let (heads, forced) = self.pending.with_lock(fn(pending) {
+      let heads = pending.pop()
+      let forced = pending.length() > 0
+      pending.clear()
+      (heads, forced)
+    })
     match heads {
       Some(text) => head_text = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
       None => ()

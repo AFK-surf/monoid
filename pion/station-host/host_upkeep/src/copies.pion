@@ -230,7 +230,7 @@ pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mes
       let got = host_runtime::recv_trim_idle(trimmed_idle, fn() -> Option[host_mesh::PeerReply] { h.answers.recv() }, fn(ms : Int64) -> Result[Option[host_mesh::PeerReply], Unit] { h.answers.recv_timeout(ms) })
       trimmed_idle = got.1
       match got.0 {
-        Some(r) => { h.replies.lock().push(r); h.replies.unlock(); h.ring() }
+        Some(r) => { h.replies.with_lock(fn(replies) { replies.push(r) }); h.ring() }
         None => break
       }
     }
@@ -369,11 +369,11 @@ fn Copies::run(self : Copies, w : World) -> Unit {
       continue
     }
     if self.stop.load() != 0 { break }
-    let replies = self.handle.replies.lock()
     let answered : Array[host_mesh::PeerReply] = []
-    for r in replies { answered.push(r) }
-    replies.clear()
-    self.handle.replies.unlock()
+    self.handle.replies.with_lock(fn(replies) {
+      for r in replies { answered.push(r) }
+      replies.clear()
+    })
     if self.handle.roster_dirty.load() != 0 {
       self.handle.roster_dirty.store(0)
       self.rosters_changed(w)

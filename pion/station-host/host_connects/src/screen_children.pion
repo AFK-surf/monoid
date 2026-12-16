@@ -11,10 +11,11 @@ fn ScreenViews::child_opened(self : ScreenViews, parent : String, child : String
 }
 
 fn ScreenView::take_children(self : ScreenView) -> Array[String] {
-  let children = self.children.lock()
-  let pending = children.copy()
-  children.clear()
-  self.children.unlock()
+  let pending : Array[String] = []
+  self.children.with_lock(fn(children) {
+    for c in children { pending.push(c) }
+    children.clear()
+  })
   pending
 }
 

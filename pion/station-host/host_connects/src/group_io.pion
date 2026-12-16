@@ -215,17 +215,17 @@ pub fn GroupBridge::register_worker(
   stop : host_runtime::CancelToken,
   ended : Channel[Bool],
 ) -> Unit {
-  let ms = self.worker_stops.lock(); ms.set(connect_id, stop); self.worker_stops.unlock()
-  let me = self.worker_ended.lock(); me.set(connect_id, ended); self.worker_ended.unlock()
-  let m = self.workers.lock(); m.set(connect_id, ch); self.workers.unlock()
+  self.worker_stops.with_lock(fn(ms) { ms.set(connect_id, stop) })
+  self.worker_ended.with_lock(fn(me) { me.set(connect_id, ended) })
+  self.workers.with_lock(fn(m) { m.set(connect_id, ch) })
 }
 
 // P1-6: clear stop/ended maps first while `has_worker` is still true, then atomically remove
 // the worker and close its outbound channel under the same lock so no caller can enqueue late
 // and a respawned worker's `ended` channel can never be clobbered.
 pub fn GroupBridge::close_and_unregister_worker(self : GroupBridge, connect_id : String) -> Unit {
-  let ms = self.worker_stops.lock(); let _ = ms.remove(connect_id); self.worker_stops.unlock()
-  let me = self.worker_ended.lock(); let _ = me.remove(connect_id); self.worker_ended.unlock()
+  self.worker_stops.with_lock(fn(ms) { let _ = ms.remove(connect_id) })
+  self.worker_ended.with_lock(fn(me) { let _ = me.remove(connect_id) })
   self.workers.with_lock(fn(m) {
     let ch_opt = m.get(connect_id)
     let _ = m.remove(connect_id)

@@ -287,8 +287,7 @@ pub fn DriveTransfers::open(dir : String, now : Int64) -> DriveTransfers {
       None => ()
     }
   }
-  t.records.lock().restore(ids, latest)
-  t.records.unlock()
+  t.records.with_lock(fn(m) { m.restore(ids, latest) })
   t
 }
 
@@ -341,33 +340,31 @@ fn TransferRecords::save(self : TransferRecords, dir : String, t : DriveTransfer
 // (lock order, everywhere: `records`, then `running`, then `stopping`)
 fn DriveTransfers::keep(self : DriveTransfers, t : DriveTransfer, stopped : Bool) -> Bool {
   let text = transfer_record(t)
-  let m = self.records.lock()
-  let stale = self.stopping.with_lock(fn(s) {
-    let stale = !stopped && s.get(t.id) == Some(true)
-    stale
+  let kept = self.records.with_lock(fn(m) {
+    let stale = self.stopping.with_lock(fn(s) {
+      let stale = !stopped && s.get(t.id) == Some(true)
+      stale
+    })
+    if !stale { m.save(self.dir, t, text, false) }
+    !stale
   })
-  if stale {
-    self.records.unlock()
-    return false
-  }
-  m.save(self.dir, t, text, false)
-  self.records.unlock()
+  if !kept { return false }
   self.tell(t)
   true
 }
 
 // Told to the asker's streams, in order.
 fn DriveTransfers::tell(self : DriveTransfers, t : DriveTransfer) -> Unit {
-  let told = self.told.lock()
-  // (untold for long, only the latest of each is kept: the members' streams keep no more of it)
-  if told.length() >= TOLD_MOST {
-    let latest : Map[String, String] = Map::new()
-    for x in told { latest.set(x.split("\u{0}")[0], x) }
-    told.clear()
-    for id in latest.keys() { match latest.get(id) { Some(x) => told.push(x); None => () } }
-  }
-  told.push(t.id + "\u{0}" + t.by + "\u{0}" + base_codec::json_stringify(transfer_shown(t)))
-  self.told.unlock()
+  self.told.with_lock(fn(told) {
+    // (untold for long, only the latest of each is kept: the members' streams keep no more of it)
+    if told.length() >= TOLD_MOST {
+      let latest : Map[String, String] = Map::new()
+      for x in told { latest.set(x.split("\u{0}")[0], x) }
+      told.clear()
+      for id in latest.keys() { match latest.get(id) { Some(x) => told.push(x); None => () } }
+    }
+    told.push(t.id + "\u{0}" + t.by + "\u{0}" + base_codec::json_stringify(transfer_shown(t)))
+  })
   let wake = self.told_wake.load()
   if wake != 0 { sth_push_sys(wake.to_int64(), ptr_null(), 0L) }
 }
@@ -387,8 +384,7 @@ pub fn DriveTransfers::take_told(self : DriveTransfers) -> Array[(String, String
 
 // The asker's transfers, newest first.
 pub fn DriveTransfers::list(self : DriveTransfers, by : String) -> Array[DriveTransfer] {
-  let texts = self.records.lock().texts(by)
-  self.records.unlock()
+  let texts = self.records.with_lock(fn(m) { m.texts(by) })
   let out : Array[DriveTransfer] = []
   for s in texts {
     match transfer_parse(s) { Some(t) if t.by == by => out.push(t); _ => () }
@@ -423,42 +419,57 @@ fn TransferRecords::mine(self : TransferRecords, by : String, id : String) -> Op
 pub fn DriveTransfers::cancel(self : DriveTransfers, by : String, id : String, now : Int64) -> Result[DriveTransfer, DriveErr] {
   // (read, told to stop and kept in one hold of `records`: the runner's `next` takes one under the same hold, so a
   // transfer is either taken to run before it is cancelled, and told to stop, or never taken)
-  let m = self.records.lock()
-  let t = match m.mine(by, id) {
-    Some(x) => x
-    _ => { self.records.unlock(); return Err(d_err(404, "not_found", "no such transfer")) }
-  }
-  if transfer_ended(t.state) { self.records.unlock(); return Ok(t) }
-  self.running.with_lock(fn(r) {
-    if r.get(id) == Some(true) {
-      self.stopping.with_lock(fn(st) {
-        st.set(id, true)
-      })
+  // (the transfer found, and whether it was cancelled now)
+  let (found, changed) = self.records.with_lock(fn(m) {
+    match m.mine(by, id) {
+      None => (None, false)
+      Some(t) => {
+        if transfer_ended(t.state) {
+          (Some(t), false)
+        } else {
+          self.running.with_lock(fn(r) {
+            if r.get(id) == Some(true) {
+              self.stopping.with_lock(fn(st) {
+                st.set(id, true)
+              })
+            }
+          })
+          t.state = "cancelled"
+          t.ended_at = Some(now)
+          m.save(self.dir, t, transfer_record(t), false)
+          (Some(t), true)
+        }
+      }
     }
   })
-  t.state = "cancelled"
-  t.ended_at = Some(now)
-  m.save(self.dir, t, transfer_record(t), false)
-  self.records.unlock()
-  self.tell(t)
+  let t = match found { Some(x) => x; None => return Err(d_err(404, "not_found", "no such transfer")) }
+  if changed { self.tell(t) }
   Ok(t)
 }
 
 // One that failed (its station away, say) taken up again where it was.
 pub fn DriveTransfers::retry(self : DriveTransfers, by : String, id : String) -> Result[DriveTransfer, DriveErr] {
   // Recheck and enqueue under the same lock as cancel. The failed run may still be leaving finished().
-  let m = self.records.lock()
-  let t = match m.mine(by, id) {
-    Some(x) => x
-    None => { self.records.unlock(); return Err(d_err(404, "not_found", "no such transfer")) }
-  }
-  if t.state != "failed" { self.records.unlock(); return Ok(t) }
-  t.state = if t.items.length() > 0 { "copying" } else { "queued" }
-  t.error = None
-  t.error_code = None
-  t.ended_at = None
-  m.save(self.dir, t, transfer_record(t), true)
-  self.records.unlock()
+  // (the transfer found, and whether it was taken up again now)
+  let (found, changed) = self.records.with_lock(fn(m) {
+    match m.mine(by, id) {
+      None => (None, false)
+      Some(t) => {
+        if t.state != "failed" {
+          (Some(t), false)
+        } else {
+          t.state = if t.items.length() > 0 { "copying" } else { "queued" }
+          t.error = None
+          t.error_code = None
+          t.ended_at = None
+          m.save(self.dir, t, transfer_record(t), true)
+          (Some(t), true)
+        }
+      }
+    }
+  })
+  let t = match found { Some(x) => x; None => return Err(d_err(404, "not_found", "no such transfer")) }
+  if !changed { return Ok(t) }
   self.tell(t)
   self.kick()
   Ok(t)
@@ -467,18 +478,25 @@ pub fn DriveTransfers::retry(self : DriveTransfers, by : String, id : String) ->
 // The oldest one to run (not ended, not failed), now running; None when there is none.
 fn DriveTransfers::next(self : DriveTransfers) -> Option[DriveTransfer] {
   // (chosen and marked running in one hold of `records`: see `cancel`)
-  let m = self.records.lock()
-  if m.ready.length() == 0 || self.is_closed() { self.records.unlock(); return None }
-  let r = self.running.lock()
-  if r.length() != 0 { self.running.unlock(); self.records.unlock(); return None }
-  let entry = m.ready[0]
-  let text = entry.text
-  m.remove_ready(entry)
-  r.set(entry.id, true)
-  self.running.unlock()
-  self.records.unlock()
+  let taken = self.records.with_lock(fn(m) {
+    if m.ready.length() == 0 || self.is_closed() {
+      None
+    } else {
+      self.running.with_lock(fn(r) {
+        if r.length() != 0 {
+          None
+        } else {
+          let entry = m.ready[0]
+          let text = entry.text
+          m.remove_ready(entry)
+          r.set(entry.id, true)
+          Some(text)
+        }
+      })
+    }
+  })
   // Only a parsed record or our own serialization can enter the queue.
-  transfer_parse(text)
+  match taken { Some(text) => transfer_parse(text); None => None }
 }
 
 fn DriveTransfers::finished(self : DriveTransfers, id : String) -> Unit {

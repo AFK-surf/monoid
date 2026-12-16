@@ -51,21 +51,22 @@ fn cloud_is_restoring(key : String) -> Bool {
 /// Asks the cloud archive thread to read an evicted attachment directly without writing to disk.
 pub fn cloud_attachment_ask(key : String, name : String, cancel : host_runtime::CancelToken, preview : Bool = false) -> Result[Option[(String,Bool)], String] {
   let reply : Channel[Result[Option[(String,Bool)], String]] = Channel::new(1)
-  let wakes = CLOUD_BACK_WAKE.lock()
-  let wake = if wakes.length() > 0 { Some(wakes[0]) } else { None }
   let mut taken = false
-  match wake {
-    Some(_) => {
-      CLOUD_ATT_ASKS.with_lock(fn(asks) {
-        if asks.length() < CLOUD_ASKS_MOST {
-          asks.push(CloudAttachmentAsk::{ key: key, name: name, preview:preview,reply: reply })
-          taken = true
-        }
-      })
+  let wake = CLOUD_BACK_WAKE.with_lock(fn(wakes) {
+    let wake = if wakes.length() > 0 { Some(wakes[0]) } else { None }
+    match wake {
+      Some(_) => {
+        CLOUD_ATT_ASKS.with_lock(fn(asks) {
+          if asks.length() < CLOUD_ASKS_MOST {
+            asks.push(CloudAttachmentAsk::{ key: key, name: name, preview:preview,reply: reply })
+            taken = true
+          }
+        })
+      }
+      None => ()
     }
-    None => ()
-  }
-  CLOUD_BACK_WAKE.unlock()
+    wake
+  })
   match wake {
     Some(c) => if taken { let _ = c.send(true) } else { return Err("the cloud archive is busy: try again") }
     None => return Err("this conversation is in its cloud archive, which this station does not read now")
@@ -147,21 +148,22 @@ pub fn cloud_away(data : String, keys : Array[String]) -> Bool {
 /// that thread (a test, a rig), the read stays refused.
 pub fn cloud_back_ask(threads : Array[Int64], sessions : Array[String], whole : Bool, cancel : host_runtime::CancelToken, replay_key : String = "",deleted_set : Array[String] = []) -> Result[Unit, String] {
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  let wakes = CLOUD_BACK_WAKE.lock()
-  let wake = if wakes.length() > 0 { Some(wakes[0]) } else { None }
   let mut taken = false
-  match wake {
-    Some(_) => {
-      let asks = CLOUD_BACK_ASKS.lock()
-      if asks.length() < CLOUD_ASKS_MOST {
-        asks.push(CloudBackAsk::{ deleted_set:deleted_set,replay_key:replay_key, threads: threads, sessions: sessions, whole: whole, reply: reply })
-        taken = true
+  let wake = CLOUD_BACK_WAKE.with_lock(fn(wakes) {
+    let wake = if wakes.length() > 0 { Some(wakes[0]) } else { None }
+    match wake {
+      Some(_) => {
+        CLOUD_BACK_ASKS.with_lock(fn(asks) {
+          if asks.length() < CLOUD_ASKS_MOST {
+            asks.push(CloudBackAsk::{ deleted_set:deleted_set,replay_key:replay_key, threads: threads, sessions: sessions, whole: whole, reply: reply })
+            taken = true
+          }
+        })
       }
-      CLOUD_BACK_ASKS.unlock()
+      None => ()
     }
-    None => ()
-  }
-  CLOUD_BACK_WAKE.unlock()
+    wake
+  })
   match wake {
     Some(c) => if taken { let _ = c.send(true) } else { return Err("the cloud archive is busy: try again") }
     None => return Err("this conversation is in its cloud archive, which this station does not read now")
@@ -241,11 +243,11 @@ fn drain_cloud_asks(
   let skip_anchor = archive.active_anchor
   let is_recovering = archive.recovering
   let mut did = false
-  let asks = CLOUD_BACK_ASKS.lock()
   let taken : Array[CloudBackAsk] = []
-  for ask in asks { taken.push(ask) }
-  asks.clear()
-  CLOUD_BACK_ASKS.unlock()
+  CLOUD_BACK_ASKS.with_lock(fn(asks) {
+    for ask in asks { taken.push(ask) }
+    asks.clear()
+  })
   let deferred : Array[CloudBackAsk] = []
   for ask in taken {
     if ask_should_defer(data, ask.threads, ask.sessions, skip_anchor, is_recovering) {
@@ -256,15 +258,15 @@ fn drain_cloud_asks(
     let _ = ask.reply.send(cloud_back_answer(w, stop, data, origin, ask, Some(archive)))
   }
   if deferred.length() > 0 {
-    let q = CLOUD_BACK_ASKS.lock()
-    for ask in deferred { q.push(ask) }
-    CLOUD_BACK_ASKS.unlock()
+    CLOUD_BACK_ASKS.with_lock(fn(q) {
+      for ask in deferred { q.push(ask) }
+    })
   }
-  let aasks = CLOUD_ATT_ASKS.lock()
   let ataken : Array[CloudAttachmentAsk] = []
-  for ask in aasks { ataken.push(ask) }
-  aasks.clear()
-  CLOUD_ATT_ASKS.unlock()
+  CLOUD_ATT_ASKS.with_lock(fn(aasks) {
+    for ask in aasks { ataken.push(ask) }
+    aasks.clear()
+  })
   let adeferred : Array[CloudAttachmentAsk] = []
   for ask in ataken {
     if ask_should_defer(data, [], [ask.key], skip_anchor, is_recovering) {

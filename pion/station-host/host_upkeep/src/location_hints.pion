@@ -14,10 +14,7 @@ pub fn remember_codex_rollout(home : String, id : String, path : String) -> Opti
   if home == "" || id == "" || path == "" { return None }
   let sessions_dir = home + "/sessions"
   let resolved = station_sys::realpath(sessions_dir)
-  let finder = LOCATION_HINTS.lock()
-  let res = finder.remember_codex_rollout(home, id, path, resolved_sessions_dir=resolved)
-  LOCATION_HINTS.unlock()
-  res
+  LOCATION_HINTS.with_lock(fn(finder) { finder.remember_codex_rollout(home, id, path, resolved_sessions_dir=resolved) })
 }
 
 pub fn snapshot_location_hints(
@@ -25,15 +22,12 @@ pub fn snapshot_location_hints(
   profiles : Array[(String, String)],
   sources : Array[locate::Source],
 ) -> locate::HintSnapshot {
-  let finder = LOCATION_HINTS.lock()
-  let snap = finder.snapshot_hints(data, profiles, sources)
-  LOCATION_HINTS.unlock()
-  snap
+  // (the snapshot is made of fresh containers: none of the finder's own leaves the lock)
+  let mut snap : Option[locate::HintSnapshot] = None
+  LOCATION_HINTS.with_lock(fn(finder) { snap = Some(finder.snapshot_hints(data, profiles, sources)) })
+  match snap { Some(s) => s; None => panic("the location hints were not read") }
 }
 
 pub fn merge_location_hints(snapshot : locate::HintSnapshot, found : base_codec::Json) -> Bool {
-  let finder = LOCATION_HINTS.lock()
-  let ok = snapshot.merge(finder, found)
-  LOCATION_HINTS.unlock()
-  ok
+  LOCATION_HINTS.with_lock(fn(finder) { snapshot.merge(finder, found) })
 }

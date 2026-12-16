@@ -260,6 +260,28 @@ struct FileSearchCached {
   result : Option[base_codec::Json]
 }
 
+// A copy sharing no container with `self` (what is kept never leaves its lock).
+fn FileSearchCached::copied(self : FileSearchCached) -> FileSearchCached {
+  FileSearchCached::{ at: self.at, result: match self.result { Some(j) => Some(json_copied(j)); None => None } }
+}
+
+// A deep copy: what is kept under a lock and what leaves it share no container.
+fn json_copied(j : base_codec::Json) -> base_codec::Json {
+  match j {
+    Arr(xs) => {
+      let out : Array[base_codec::Json] = []
+      for x in xs { out.push(json_copied(x)) }
+      base_codec::Json::Arr(out)
+    }
+    Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for kv in fs { out.push((kv.0, json_copied(kv.1))) }
+      base_codec::Json::Obj(out)
+    }
+    other => other
+  }
+}
+
 struct FileSearchInFlight {
   id : Int
   typist : String
@@ -334,41 +356,41 @@ fn FileSearchState::release_slot_locked(s : FileSearchSlots) -> (Array[Channel[B
 fn FileSearchState::cancel_queued_waiters(self : FileSearchState, ids : Array[Int]) -> Unit {
   if ids.length() == 0 { return }
   let wakes : Array[Channel[Bool]] = []
-  let s = self.slots.lock()
-  let kept : Array[FileSearchWaiter] = []
-  for w in s.queue {
-    if ids.contains(w.id) && w.state == 0 {
-      w.state = 2
-      wakes.push(w.wake)
-    } else {
-      kept.push(w)
+  self.slots.with_lock(fn(s) {
+    let kept : Array[FileSearchWaiter] = []
+    for w in s.queue {
+      if ids.contains(w.id) && w.state == 0 {
+        w.state = 2
+        wakes.push(w.wake)
+      } else {
+        kept.push(w)
+      }
     }
-  }
-  s.queue.clear()
-  for k in kept { s.queue.push(k) }
-  self.slots.unlock()
+    s.queue.clear()
+    for k in kept { s.queue.push(k) }
+  })
   for ch in wakes { let _ = ch.send(false) }
 }
 
 fn FileSearchState::withdraw_waiter(self : FileSearchState, waiter : FileSearchWaiter) -> Unit {
   let mut dropped : Array[Channel[Bool]] = []
   let mut granted : Option[Channel[Bool]] = None
-  let s = self.slots.lock()
-  if waiter.state == 0 {
-    waiter.state = 2
-    let kept : Array[FileSearchWaiter] = []
-    for w in s.queue {
-      if w.id != waiter.id { kept.push(w) }
+  self.slots.with_lock(fn(s) {
+    if waiter.state == 0 {
+      waiter.state = 2
+      let kept : Array[FileSearchWaiter] = []
+      for w in s.queue {
+        if w.id != waiter.id { kept.push(w) }
+      }
+      s.queue.clear()
+      for k in kept { s.queue.push(k) }
+    } else if waiter.state == 1 {
+      waiter.state = 2
+      let (d, g) = FileSearchState::release_slot_locked(s)
+      for ch in d { dropped.push(ch) }
+      granted = g
     }
-    s.queue.clear()
-    for k in kept { s.queue.push(k) }
-  } else if waiter.state == 1 {
-    waiter.state = 2
-    let (d, g) = FileSearchState::release_slot_locked(s)
-    dropped = d
-    granted = g
-  }
-  self.slots.unlock()
+  })
   for ch in dropped { let _ = ch.send(false) }
   match granted {
     Some(ch) => { let _ = ch.send(true) }
@@ -382,22 +404,26 @@ fn FileSearchState::try_acquire_or_enqueue(
   stop : host_runtime::CancelToken,
   turn_tok : host_runtime::CancelToken,
 ) -> Option[FileSearchWaiter] {
-  let s = self.slots.lock()
-  if host_runtime::cancelled(stop) || host_runtime::cancelled(turn_tok) {
-    self.slots.unlock()
+  // (0 cancelled, 1 a slot taken, 2 queued as `waiter`)
+  let wake : Channel[Bool] = Channel::new(1)
+  let waiter = FileSearchWaiter::{ id: turn_id, wake: wake, stop: stop, turn_tok: turn_tok, state: 0 }
+  let outcome = self.slots.with_lock(fn(s) {
+    if host_runtime::cancelled(stop) || host_runtime::cancelled(turn_tok) {
+      0
+    } else if s.running < FILE_SEARCH_AT_ONCE {
+      s.running += 1
+      1
+    } else {
+      s.queue.push(waiter)
+      2
+    }
+  })
+  if outcome == 0 {
     let dead : Channel[Bool] = Channel::new(1)
     let _ = dead.send(false)
     return Some(FileSearchWaiter::{ id: turn_id, wake: dead, stop: stop, turn_tok: turn_tok, state: 2 })
   }
-  if s.running < FILE_SEARCH_AT_ONCE {
-    s.running += 1
-    self.slots.unlock()
-    return None
-  }
-  let wake : Channel[Bool] = Channel::new(1)
-  let waiter = FileSearchWaiter::{ id: turn_id, wake: wake, stop: stop, turn_tok: turn_tok, state: 0 }
-  s.queue.push(waiter)
-  self.slots.unlock()
+  if outcome == 1 { return None }
   Some(waiter)
 }
 
@@ -413,7 +439,6 @@ fn FileSearchState::acquire_slot(
   match self.try_acquire_or_enqueue(turn_id, stop, turn_tok) {
     None => true
     Some(waiter) => {
-      if waiter.state == 2 { return false }
       while true {
         if host_runtime::cancelled(stop) || host_runtime::cancelled(turn_tok) || now() >= deadline_ms {
           self.withdraw_waiter(waiter)
@@ -443,9 +468,13 @@ fn FileSearchState::acquire_slot(
 }
 
 fn FileSearchState::release_slot(self : FileSearchState) -> Unit {
-  let s = self.slots.lock()
-  let (dropped, granted) = FileSearchState::release_slot_locked(s)
-  self.slots.unlock()
+  let dropped : Array[Channel[Bool]] = []
+  let mut granted : Option[Channel[Bool]] = None
+  self.slots.with_lock(fn(s) {
+    let (d, g) = FileSearchState::release_slot_locked(s)
+    for ch in d { dropped.push(ch) }
+    granted = g
+  })
   for ch in dropped { let _ = ch.send(false) }
   match granted {
     Some(ch) => { let _ = ch.send(true) }
@@ -584,14 +613,15 @@ fn file_search_query(
     base_codec::json_arr(protect_json),
   ]))
   let t_now = now()
-  let f_map = state.found.lock()
-  let stale_f : Array[String] = []
-  for k in f_map.keys() {
-    if t_now - f_map[k].at > FILE_SEARCH_ASKED_AGAIN_MS { stale_f.push(k) }
-  }
-  for k in stale_f { let _ = f_map.remove(k) }
-  let kept_opt = f_map.get(key)
-  state.found.unlock()
+  let mut kept_opt : Option[FileSearchCached] = None
+  state.found.with_lock(fn(f_map) {
+    let stale_f : Array[String] = []
+    for k in f_map.keys() {
+      if t_now - f_map[k].at > FILE_SEARCH_ASKED_AGAIN_MS { stale_f.push(k) }
+    }
+    for k in stale_f { let _ = f_map.remove(k) }
+    kept_opt = match f_map.get(key) { Some(kept) => Some(kept.copied()); None => None }
+  })
 
   let guessed = state.asked.with_lock(fn(a_map) {
     let stale_a : Array[String] = []
@@ -793,9 +823,8 @@ fn file_search_query(
 
   state.end_typing(turn_id)
   if res.is_some() {
-    let f2 = state.found.lock()
-    f2.set(key, FileSearchCached::{ at: t_now, result: res })
-    state.found.unlock()
+    let kept = FileSearchCached::{ at: t_now, result: res }.copied()
+    state.found.with_lock(fn(f2) { f2.set(key, kept) })
   }
   res
 }

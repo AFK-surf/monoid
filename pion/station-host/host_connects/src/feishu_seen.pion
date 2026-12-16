@@ -45,21 +45,21 @@ pub fn FeishuSeenTracker::conversations(self : FeishuSeenTracker) -> Array[(Stri
 // Runs `step` on the holds with `chat`'s position as the file has it, then writes the position it left if that moved.
 // A file that cannot be read is never written over: the holds change, the position stays as it was.
 fn FeishuSeenTracker::with_chat(self : FeishuSeenTracker, chat : String, step : (station_connects::FeishuThreadsState) -> Unit) -> Unit {
-  let st = self.holds.lock()
-  let kept = match feishu_threads_part(self.data, self.connect) { Ok(part) => Ok(feishu_seen_kept(part, chat)); Err(e) => Err(e) }
-  match kept {
-    Ok(Some(at)) => st.set_seen(self.connect, chat, at)
-    _ => ()
-  }
-  step(st)
-  let safe = st.seen_of(self.connect, chat)
-  let moved = match kept {
-    Ok(Some(at)) => at != safe
-    Ok(None) => safe > 0L
-    Err(_) => false
-  }
-  if moved { let _ = feishu_threads_put(self.data, self.connect, "seen", chat, base_codec::json_int64(safe)) }
-  self.holds.unlock()
+  self.holds.with_lock(fn(st) {
+    let kept = match feishu_threads_part(self.data, self.connect) { Ok(part) => Ok(feishu_seen_kept(part, chat)); Err(e) => Err(e) }
+    match kept {
+      Ok(Some(at)) => st.set_seen(self.connect, chat, at)
+      _ => ()
+    }
+    step(st)
+    let safe = st.seen_of(self.connect, chat)
+    let moved = match kept {
+      Ok(Some(at)) => at != safe
+      Ok(None) => safe > 0L
+      Err(_) => false
+    }
+    if moved { let _ = feishu_threads_put(self.data, self.connect, "seen", chat, base_codec::json_int64(safe)) }
+  })
 }
 
 // Message `message` said at `when_ms` is being handed on: the position held before it (none for one with no time).

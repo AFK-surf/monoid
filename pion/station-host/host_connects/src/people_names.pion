@@ -37,19 +37,19 @@ pub fn PeopleNames::known(self : PeopleNames, connect : String, user : String) -
 
 pub fn PeopleNames::learn(self : PeopleNames, connect : String, user : String, name : String) -> Unit {
   if connect == "" || user == "" || name == "" { return }
-  let all = self.names.lock()
-  match all.get(connect) {
-    Some(m) => {
-      if m.length() >= PEOPLE_PER_CONNECT && !m.contains(user) { m.clear() }
-      m.set(user, name)
+  self.names.with_lock(fn(all) {
+    match all.get(connect) {
+      Some(m) => {
+        if m.length() >= PEOPLE_PER_CONNECT && !m.contains(user) { m.clear() }
+        m.set(user, name)
+      }
+      None => {
+        let m : Map[String, String] = Map::new()
+        m.set(user, name)
+        all.set(connect, m)
+      }
     }
-    None => {
-      let m : Map[String, String] = Map::new()
-      m.set(user, name)
-      all.set(connect, m)
-    }
-  }
-  self.names.unlock()
+  })
 }
 
 // A connection of `connect` begun: what it learned before is let go (`profile`'s names are its surface's).

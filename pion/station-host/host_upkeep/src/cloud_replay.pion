@@ -21,9 +21,7 @@ fn replay_database(db : sql_db::Db) -> Result[String, String] {
 pub fn bind_cloud_replay(db : sql_db::Db, send : (station_store::CloudReplay) -> Bool) -> Result[() -> Unit, String] {
   let path = replay_database(db)?
   if path == "" { return Err("Session cleanup requires a station database.") }
-  let handlers = REPLAY_HANDLERS.lock()
-  handlers.set(path, ReplayHandler::{send:send,turns:Map::new()})
-  REPLAY_HANDLERS.unlock()
+  REPLAY_HANDLERS.with_lock(fn(handlers) { handlers.set(path, ReplayHandler::{send:send,turns:Map::new()}) })
   Ok(fn() -> Unit {
     REPLAY_HANDLERS.with_lock(fn(current) {
       let _ = current.remove(path)
@@ -55,27 +53,32 @@ fn replay_start(database : String, domain : String, count : Int) -> Int {
 }
 
 fn submit_cloud_replay(r : station_store::CloudReplay) -> Result[Unit, String] {
-  let handlers = REPLAY_HANDLERS.lock()
-  let send = match handlers.get(r.database) {
-    Some(f) => f.send
-    None => { REPLAY_HANDLERS.unlock(); return Err("Session cleanup is unavailable.") }
-  }
-  let ok = ACTIVE_REPLAYS.with_lock(fn(active) {
-    let id = replay_id(r)
-    let mut ok = true
-    let mut held = active.contains(id)
-    for other in active.keys() {
-      let item = active[other]
-      if item.database == r.database && item.ws == r.ws && item.group == r.group { held = true }
+  // (None: no handler; else whether it was taken)
+  let answer = REPLAY_HANDLERS.with_lock(fn(handlers) {
+    match handlers.get(r.database) {
+      None => None
+      Some(f) => {
+        let send = f.send
+        let ok = ACTIVE_REPLAYS.with_lock(fn(active) {
+          let id = replay_id(r)
+          let mut ok = true
+          let mut held = active.contains(id)
+          for other in active.keys() {
+            let item = active[other]
+            if item.database == r.database && item.ws == r.ws && item.group == r.group { held = true }
+          }
+          if !held && active.length() < 8 {
+            active.set(id, r)
+            ok = send(r)
+            if !ok { let _ = active.remove(id) }
+          }
+          ok
+        })
+        Some(ok)
+      }
     }
-    if !held && active.length() < 8 {
-      active.set(id, r)
-      ok = send(r)
-      if !ok { let _ = active.remove(id) }
-    }
-    ok
   })
-  REPLAY_HANDLERS.unlock()
+  let ok = match answer { Some(ok) => ok; None => return Err("Session cleanup is unavailable.") }
   if ok { Ok(()) } else { Err("Session cleanup is busy. Retry backup replay.") }
 }
 
@@ -103,16 +106,16 @@ fn cloud_replay_busy(database : String, ws : String, binding : String, origin : 
 fn pending_cloud_replay(db : sql_db::Db, ws : String, binding : String, origin : String,
   key : String) -> Option[station_store::CloudReplay] {
   let database = match replay_database(db) { Ok(path) => path; Err(_) => return None }
-  let active = ACTIVE_REPLAYS.lock()
   let candidates : Array[station_store::CloudReplay] = []
-  for id in active.keys() {
-    if let Some(r) = active.get(id) {
-      if r.database == database && r.ws == ws && r.target_scope == binding && r.origin == origin && r.key == key {
-        candidates.push(r)
+  ACTIVE_REPLAYS.with_lock(fn(active) {
+    for id in active.keys() {
+      if let Some(r) = active.get(id) {
+        if r.database == database && r.ws == ws && r.target_scope == binding && r.origin == origin && r.key == key {
+          candidates.push(r)
+        }
       }
     }
-  }
-  ACTIVE_REPLAYS.unlock()
+  })
   for r in candidates {
     if delete_routes_current(Some(r.routes)) && station_store::cloud_replay_matches(db, r).unwrap_or(false) { return Some(r) }
   }

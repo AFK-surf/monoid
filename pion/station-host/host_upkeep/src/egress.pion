@@ -126,17 +126,17 @@ pub fn EgressLook::now(self : EgressLook) -> Option[Egress] {
 /// Claims a background lookup slot if never checked or `EGRESS_EVERY_MS` (30m) has elapsed.
 /// Returns `true` when the caller should run `run_started_until()` asynchronously off the request thread.
 pub fn EgressLook::start_if_due(self : EgressLook, now_ms : Int64) -> Bool {
-  let st = self.state.lock()
-  let due = !st.looked || (now_ms - st.last_look_ms) >= EGRESS_EVERY_MS
-  if !due || st.looking {
-    self.state.unlock()
-    return false
-  }
-  st.looking = true
-  st.last_look_ms = now_ms
-  st.looked = true
-  self.state.unlock()
-  true
+  self.state.with_lock(fn(st) {
+    let due = !st.looked || (now_ms - st.last_look_ms) >= EGRESS_EVERY_MS
+    if !due || st.looking {
+      false
+    } else {
+      st.looking = true
+      st.last_look_ms = now_ms
+      st.looked = true
+      true
+    }
+  })
 }
 
 /// Completes a lookup claimed by `start_if_due`, given up as `wake` (a stop's descriptor, -1 for none) says; a failed
@@ -168,14 +168,16 @@ pub fn EgressLook::run_started_until(self : EgressLook, w : World, stop : host_r
 
 /// Runs one lookup at a time, given up as `wake` says; a failed lookup retains the last-good reading.
 pub fn EgressLook::look(self : EgressLook, wake : Int) -> Unit {
-  let st = self.state.lock()
-  if st.looking {
-    self.state.unlock()
-    return
-  }
-  st.looking = true
-  st.looked = true
-  self.state.unlock()
+  let started = self.state.with_lock(fn(st) {
+    if st.looking {
+      false
+    } else {
+      st.looking = true
+      st.looked = true
+      true
+    }
+  })
+  if !started { return }
 
   let res = (self.ask)(wake)
 

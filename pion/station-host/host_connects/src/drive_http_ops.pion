@@ -630,10 +630,11 @@ fn drive_upload_lock_key(path : String) -> String {
 }
 
 fn with_drive_upload_lock[T](key : String, work : () -> T) -> T {
-  let locks = DRIVE_UPLOAD_LOCKS.lock()
-  let (mu, refs) = match locks.get(key) { Some(slot) => slot; None => (Mutex::new(()), 0) }
-  locks.set(key, (mu, refs + 1))
-  DRIVE_UPLOAD_LOCKS.unlock()
+  let mu = DRIVE_UPLOAD_LOCKS.with_lock(fn(locks) {
+    let (mu, refs) = match locks.get(key) { Some(slot) => slot; None => (Mutex::new(()), 0) }
+    locks.set(key, (mu, refs + 1))
+    mu
+  })
 
   let _ = mu.lock()
   let result = work()

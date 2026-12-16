@@ -154,53 +154,51 @@ fn slack_upgrade_key_of(cfg : base_codec::Json, connect_id : String, bot_uid : S
 }
 
 fn SlackUpgradeTracker::claim(self : SlackUpgradeTracker, connect_id : String, key : String) -> SlackUpgradeSlot {
-  let inflight = self.in_flight.lock()
-  let done = self.done_key.lock()
-  match inflight.get(connect_id) {
-    Some(waiters) => {
-      let ch : Channel[Result[Bool, String]] = Channel::new(1)
-      waiters.push(ch)
-      self.done_key.unlock()
-      self.in_flight.unlock()
-      return WaitDone(ch)
-    }
-    None => ()
-  }
-  if done.get(connect_id) == Some(key) {
-    self.done_key.unlock()
-    self.in_flight.unlock()
-    return AlreadyDone
-  }
-  inflight.set(connect_id, [])
-  self.done_key.unlock()
-  self.in_flight.unlock()
-  RunNow
+  self.in_flight.with_lock(fn(inflight) {
+    self.done_key.with_lock(fn(done) {
+      match inflight.get(connect_id) {
+        Some(waiters) => {
+          let ch : Channel[Result[Bool, String]] = Channel::new(1)
+          waiters.push(ch)
+          WaitDone(ch)
+        }
+        None => {
+          if done.get(connect_id) == Some(key) {
+            AlreadyDone
+          } else {
+            inflight.set(connect_id, [])
+            RunNow
+          }
+        }
+      }
+    })
+  })
 }
 
 // Takes the slot only when no attempt is in flight and `key` is not done yet, leaving no waiter behind
 // (a background attempt that finds one running or done does nothing).
 fn SlackUpgradeTracker::claim_if_idle(self : SlackUpgradeTracker, connect_id : String, key : String) -> Bool {
-  let inflight = self.in_flight.lock()
-  let done = self.done_key.lock()
-  if inflight.contains(connect_id) || done.get(connect_id) == Some(key) {
-    self.done_key.unlock()
-    self.in_flight.unlock()
-    return false
-  }
-  inflight.set(connect_id, [])
-  self.done_key.unlock()
-  self.in_flight.unlock()
-  true
+  self.in_flight.with_lock(fn(inflight) {
+    self.done_key.with_lock(fn(done) {
+      if inflight.contains(connect_id) || done.get(connect_id) == Some(key) {
+        false
+      } else {
+        inflight.set(connect_id, [])
+        true
+      }
+    })
+  })
 }
 
 fn SlackUpgradeTracker::finish(self : SlackUpgradeTracker, connect_id : String, key : String, res : Result[Bool, String]) -> Unit {
-  let inflight = self.in_flight.lock()
-  let done = self.done_key.lock()
-  let waiters = match inflight.get(connect_id) { Some(ws) => ws; None => [] }
-  let _ = inflight.remove(connect_id)
-  if res.is_ok() { done.set(connect_id, key) }
-  self.done_key.unlock()
-  self.in_flight.unlock()
+  let waiters : Array[Channel[Result[Bool, String]]] = []
+  self.in_flight.with_lock(fn(inflight) {
+    self.done_key.with_lock(fn(done) {
+      match inflight.get(connect_id) { Some(ws) => { for ch in ws { waiters.push(ch) } }; None => () }
+      let _ = inflight.remove(connect_id)
+      if res.is_ok() { done.set(connect_id, key) }
+    })
+  })
   for ch in waiters { let _ = ch.send(res) }
 }
 

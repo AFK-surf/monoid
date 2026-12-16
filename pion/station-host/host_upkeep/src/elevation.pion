@@ -299,15 +299,20 @@ pub fn elevation_restart_script(run_dir : String, data : String, app : String, t
 /// Validates and stages `PUT /elevation`, writing scripts and `run/elevation.json` (`step: "asking"`).
 /// Returns `Ok((apply_path, elevate_uac))` on success, or `Err(key)` where `key` is `"busy"|"notAdmin"|"notInstalled"`.
 pub fn ElevationDoor::begin_change(self : ElevationDoor, now : Int64, on : Bool) -> Result[(String, Bool), String] {
-  let cell = self.state.lock()
-  let st = cell[0]
-  let busy = st.changing || match st.kept { Some(k) => k.step != ""; None => false }
-  let can = st.elevated || st.admin
-  let elevated = st.elevated
-  if busy { self.state.unlock(); return Err("busy") }
-  if !can { self.state.unlock(); return Err("notAdmin") }
-  cell[0] = ElevationSnap::{ ..st, changing: true }
-  self.state.unlock()
+  let begun = self.state.with_lock(fn(cell) {
+    let st = cell[0]
+    let busy = st.changing || match st.kept { Some(k) => k.step != ""; None => false }
+    let can = st.elevated || st.admin
+    if busy {
+      Err("busy")
+    } else if !can {
+      Err("notAdmin")
+    } else {
+      cell[0] = ElevationSnap::{ ..st, changing: true }
+      Ok(st.elevated)
+    }
+  })
+  let elevated = begun?
   let run_dir = elev_join(self.data, "run")
   let hidden = elev_join(elev_join(elev_join(self.app, "mesh"), "target"), elev_join("release", "stillfail-station-w.exe"))
   if !elev_exists(hidden) {
@@ -355,13 +360,19 @@ pub fn ElevationDoor::begin_change(self : ElevationDoor, now : Int64, on : Bool)
 /// Rolls back a staged `step: "asking"` state (e.g. when worker enqueue fails or the station stops before UAC runs).
 pub fn ElevationDoor::rollback_asking(self : ElevationDoor) -> Unit {
   let state_path = elev_join(elev_join(self.data, "run"), "elevation.json")
-  let cell = self.state.lock()
-  let st = cell[0]
-  let is_asking = match st.kept { Some(k) => k.step == "asking"; None => false }
-  if !is_asking { self.state.unlock(); return }
-  let restore = st.prev_kept
-  cell[0] = ElevationSnap::{ ..st, kept: restore, prev_kept: None, made: st.made + 1L, changing: false }
-  self.state.unlock()
+  // (None: not asking, nothing to roll back; else what is restored)
+  let rolled = self.state.with_lock(fn(cell) {
+    let st = cell[0]
+    let is_asking = match st.kept { Some(k) => k.step == "asking"; None => false }
+    if !is_asking {
+      None
+    } else {
+      let restore = st.prev_kept
+      cell[0] = ElevationSnap::{ ..st, kept: restore, prev_kept: None, made: st.made + 1L, changing: false }
+      Some(restore)
+    }
+  })
+  let restore = match rolled { Some(r) => r; None => return }
   match restore {
     Some(prev) => { let _ = elev_write_str(state_path, elev_kept_json(prev)) }
     None => { let _ = station_sys::unlink(state_path) }
@@ -373,16 +384,19 @@ fn ElevationDoor::settle_ask_exit(self : ElevationDoor, now_ms : Int64, on : Boo
   if exit_code == 0 { return true }
   let reason = if exit_code == -1 { "unanswered" } else if exit_code == 4 { "declined" } else { "error" }
   self.reload()
-  let cell = self.state.lock()
-  let st = cell[0]
-  let still_asking = match st.kept { Some(k) => k.step == "asking"; None => false }
-  if still_asking {
-    let next = ElevationKept::{ want: on, at: now_ms, step: "", failed: reason, message: "" }
-    cell[0] = ElevationSnap::{ ..st, kept: Some(next), made: st.made + 1L }
-    self.state.unlock()
+  let settled = self.state.with_lock(fn(cell) {
+    let st = cell[0]
+    let still_asking = match st.kept { Some(k) => k.step == "asking"; None => false }
+    if still_asking {
+      let next = ElevationKept::{ want: on, at: now_ms, step: "", failed: reason, message: "" }
+      cell[0] = ElevationSnap::{ ..st, kept: Some(next), made: st.made + 1L }
+      Some(next)
+    } else {
+      None
+    }
+  })
+  if let Some(next) = settled {
     let _ = elev_write_str(elev_join(elev_join(self.data, "run"), "elevation.json"), elev_kept_json(next))
-  } else {
-    self.state.unlock()
   }
   false
 }
@@ -425,7 +439,7 @@ pub fn ElevationDoor::finish_change(self : ElevationDoor, w : World, stop : host
     }
     if done {
       let c = match proc::child_wait(w, child) { Ok(Exited(n)) => n; _ => 5 }
-      let m = code_cell.lock(); m[0] = c; code_cell.unlock()
+      code_cell.with_lock(fn(m) { m[0] = c })
     }
     Ok(())
   })
