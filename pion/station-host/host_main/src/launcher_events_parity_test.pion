@@ -159,6 +159,29 @@ test "parity(launcher-events): field whitelist, hung diagnostics, and level fall
   }
 }
 
+test "parity(launcher-events): engine circuit breaker fields are kept and the rest filtered" {
+  let ev = match launcher_event_of("{\"at\":9,\"kind\":\"engine_circuit_breaker_tripped\",\"level\":\"error\",\"reason\":\"pion crashed 3 times in 600s\",\"pionVersion\":\"0.2.0\",\"fallbackEngine\":\"node\",\"fallbackPionVersion\":\"0.1.9\",\"pionStamp\":\"stamp\",\"crashes\":[{\"atMs\":1,\"how\":\"signal 9\",\"pid\":7}],\"home\":\"/Users/someone\",\"token\":\"secret\"}") {
+    Some(e) => e
+    None => panic("expected breaker event")
+  }
+  le_assert(ev.level == "error" && ev.kind == "engine_circuit_breaker_tripped", "level/kind")
+  match ev.fields {
+    Obj(kvs) => le_assert(kvs.length() == 6, "breaker has exact 6 whitelisted fields, got " + kvs.length().to_string())
+    _ => panic("expected breaker object")
+  }
+  le_assert(station_common::json_str_field(ev.fields, "kind") == Some("engine_circuit_breaker_tripped"), "kind")
+  le_assert(station_common::json_int64_field(ev.fields, "at") == Some(9L), "at")
+  le_assert(station_common::json_str_field(ev.fields, "reason") == Some("pion crashed 3 times in 600s"), "reason")
+  le_assert(station_common::json_str_field(ev.fields, "pionVersion") == Some("0.2.0"), "pionVersion")
+  le_assert(station_common::json_str_field(ev.fields, "fallbackEngine") == Some("node"), "fallbackEngine")
+  le_assert(station_common::json_str_field(ev.fields, "fallbackPionVersion") == Some("0.1.9"), "fallbackPionVersion")
+  le_assert(base_codec::json_get(ev.fields, "pionStamp") is None, "pionStamp filtered")
+  le_assert(base_codec::json_get(ev.fields, "crashes") is None, "crashes filtered")
+  le_assert(base_codec::json_get(ev.fields, "home") is None, "home filtered")
+  le_assert(base_codec::json_get(ev.fields, "token") is None, "token filtered")
+  le_assert(base_codec::json_get(ev.fields, "level") is None, "level stripped")
+}
+
 test "parity(launcher-events): record_node_crash and report_node_crash once, 4000-char cap, whitelist, and invalid cleanup" {
   let data = le_tmp("crash")
 

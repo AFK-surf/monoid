@@ -58,6 +58,15 @@ test("only the launcher's own fields are said", () => {
   assert.deepEqual(event, { level: "error", kind: "node_crashed", fields: { at: 5, kind: "node_crashed", pid: 7, how: "was ended by signal 9", taken: true, failures: 0 } });
 });
 
+test("the engine circuit breaker's own fields are said, nothing else of it", () => {
+  const tripped = { at: 9, kind: "engine_circuit_breaker_tripped", level: "error", reason: "pion crashed 3 times in 600s", pionVersion: "0.2.0", fallbackEngine: "node", fallbackPionVersion: "0.1.9", pionStamp: "stamp", crashes: [{ atMs: 1, how: "signal 9", pid: 7 }], home: "/Users/someone", token: "secret" };
+  assert.deepEqual(launcherEventOf(JSON.stringify(tripped)), {
+    level: "error",
+    kind: "engine_circuit_breaker_tripped",
+    fields: { kind: "engine_circuit_breaker_tripped", at: 9, reason: "pion crashed 3 times in 600s", pionVersion: "0.2.0", fallbackEngine: "node", fallbackPionVersion: "0.1.9" },
+  });
+});
+
 test("hung diagnostics fields pass through while unknown fields stay filtered", () => {
   const diag = {
     ...HUNG,
