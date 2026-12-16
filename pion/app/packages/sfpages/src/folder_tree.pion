@@ -51,6 +51,11 @@ pub fn folder_kid_in(at : sf::ListAt) -> Double {
 }
 
 ///|
+fn folder_end_room(at : sf::ListAt, two_lines : Bool) -> Double {
+  (if at == sf::ListAt::Whole { folder_kid_foot_whole } else { folder_kid_foot }) + (if two_lines { folder_kid_foot_two } else { 0.0 })
+}
+
+///|
 /// A line of a list standing `at`, under a folder's heading or not (`kid`: whether it is its folder's last; None not
 /// under one); `row`: a chat's row (across the whole screen indented in its own words, the row as wide as the screen);
 /// `two_lines`: its rows two lines high, roomy within, so a folder's last one is the more apart from the next folder.
@@ -63,7 +68,7 @@ pub fn folder_line_style(at : sf::ListAt, kid : Option[Bool], row : Bool, two_li
         sf::ListAt::Whole => if row { 0.0 } else { folder_kid_in_whole }
         _ => sf::list_line_in(at) + folder_kid_in(at)
       }
-      let pb = if !last { 0.0 } else { (if at == sf::ListAt::Whole { folder_kid_foot_whole } else { folder_kid_foot }) + (if row && two_lines { folder_kid_foot_two } else { 0.0 }) }
+      let pb = if !last { 0.0 } else { folder_end_room(at, row && two_lines) }
       base.then(ui::style(pl=sf::room_of(indent), pb=sf::room_of(pb)))
     }
   }

@@ -1636,12 +1636,16 @@ test "archiving the active chat inside a collapsed project group keeps its undo 
 }
 
 ///|
-/// A project group as the core says it under `core_def`/`core_x` (its collapsed set): a collapsed group has no rows and
+/// A project group as the core says it under `core_def`/`core_x` (its collapsed set): a closed group may keep one chat and
 /// says `collapsed`; an open one shows `n` of its `count`.
-fn hg_group(proj : String, title : String, count : Int, n : Int, collapsed : Bool) -> codec::Json {
-  match m3_group(proj, title, proj, count, if collapsed { 0 } else { n }) {
+fn hg_group(proj : String, title : String, count : Int, n : Int, collapsed : Bool, kept? : Int) -> codec::Json {
+  let group = m3_group(proj, title, proj, count, if collapsed && kept is None { 0 } else { n })
+  match group {
     codec::Json::Object(o) => {
-      if collapsed { o.set("collapsed", codec::Json::True) }
+      if collapsed {
+        o.set("collapsed", codec::Json::True)
+        if kept is Some(i) { o.set("items", codec::Json::Array([settings::items(Some(group), "items")[i]])) }
+      }
       codec::Json::Object(o)
     }
     other => other
@@ -1650,7 +1654,7 @@ fn hg_group(proj : String, title : String, count : Int, n : Int, collapsed : Boo
 
 ///|
 /// A grouped sidebar over a core that answers only as `core_def`/`core_x` change, with the pointer on it through `hovered`.
-fn hg_tester(ws : String, core_def : signals::Signal[Bool], core_x : signals::Signal[Array[String]], hovered : signals::Signal[Bool], mid_count : Int, arc~ : Bool = false, menus~ : Bool = false) -> (ui::Tester, sfbase::Source) {
+fn hg_tester(ws : String, core_def : signals::Signal[Bool], core_x : signals::Signal[Array[String]], hovered : signals::Signal[Bool], mid_count : Int, arc~ : Bool = false, menus~ : Bool = false, kept? : Int, remaining~ : Int = 0) -> (ui::Tester, sfbase::Source) {
   let is_closed = fn(k : String) -> Bool { core_def.get() != core_x.get().contains(k) }
   let base_src = proj_test_source(fn(name, params) {
     if name == "prefs" {
@@ -1659,7 +1663,7 @@ fn hg_tester(ws : String, core_def : signals::Signal[Bool], core_x : signals::Si
       Some(codec::Json::Object(collections::ordered_map_from_array([("features", settings::obj([("arcSidebar", if arc { codec::Json::True } else { codec::Json::False })])), ("listGroups", codec::Json::Object(collections::ordered_map_from_array([(ws, codec::Json::String("project"))]))), ("groupCollapsed", codec::Json::Object(collections::ordered_map_from_array([(ws, codec::Json::String(raw))])))])))
     } else if name == "chats" {
       if collections::ordered_map_get_mapkey(params, "groupBy") == Some(codec::Json::String(if arc { "arc" } else { "project" })) {
-        let groups = [hg_group("top", "T", 2, 2, is_closed("project:top")), hg_group("mid", "M", mid_count, if arc { mid_count } else { 2 }, is_closed("project:mid")), hg_group("low", "L", 2, 2, is_closed("project:low"))]
+        let groups = [hg_group("top", "T", 2, 2, is_closed("project:top")), hg_group("mid", "M", mid_count + remaining, if arc { mid_count } else { 2 }, is_closed("project:mid"), kept?=kept), hg_group("low", "L", 2, 2, is_closed("project:low"))]
         Some(codec::Json::Object(collections::ordered_map_from_array([("stations", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/s1")), ("state", codec::Json::String("online"))]))])), ("leading", codec::Json::String("agents")), ("projects", codec::Json::True), ("projectsWritable", codec::Json::True), ("days", codec::Json::Array([])), ("groups", codec::Json::Array(groups))])))
       } else {
         Some(codec::Json::Object(collections::ordered_map_from_array([("projects", codec::Json::True), ("projectsWritable", codec::Json::True), ("days", codec::Json::Array([]))])))
@@ -1684,7 +1688,7 @@ fn hg_tester(ws : String, core_def : signals::Signal[Bool], core_x : signals::Si
       after: fn(_, _) { [] },
       others: [],
       shown: fn() { 0 },
-      at: .Side,
+      at: if kept is Some(_) { .Whole } else { .Side },
       watched: fn() { true },
       section_rows: fn() { (2, 2) },
       section_chrome_bottom: fn() { 0.0 },
@@ -1696,7 +1700,7 @@ fn hg_tester(ws : String, core_def : signals::Signal[Bool], core_x : signals::Si
     }, loc="src/sfpages/projects_wbtest_test.pion@stillfail")
     |> ignore
     if menus { sf::presented_nodes(root) }
-  }, w=320.0, h=900.0, platform=0, scale=2.0, loc="src/sfpages/projects_wbtest_test.pion@stillfail")
+  }, w=320.0, h=900.0, platform=if kept is Some(_) { 2 } else { 0 }, scale=2.0, loc="src/sfpages/projects_wbtest_test.pion@stillfail")
   (t, base_src)
 }
 
@@ -1903,6 +1907,146 @@ test "Arc curtain: a second press cancels a late answer" {
 ///|
 test "Arc curtain: reduced motion places late rows immediately" {
   arc_curtain_probe(3, reduced=true)
+}
+
+///|
+fn arc_retained_chat(active : Bool, remaining~ : Int = 0) -> Unit {
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let ws = "ws-arc-retained"
+  let kept = if active { 1 } else { 13 }
+  let label = "M Chat " + kept.to_string()
+  if active {
+    sfbase::nav_over_home([sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws/s1", session: "c-mid1", title: label, station_name: "S1" })])
+  }
+  let closed = signals::signal(["project:mid"])
+  let (t, src) = hg_tester(ws, signals::signal(false), closed, signals::signal(false), if active { 3 } else { 35 }, arc=true, kept=kept, remaining=remaining)
+  t.run_for(ui::move_most_ms)
+  let y = fn(label : String) {
+    for w in t.words() {
+      if w.0 == label && w.5 > 0.5 { return w.2 }
+    }
+    panic("missing " + label)
+  }
+  let anchor = y("mid")
+  let below = y("low")
+  let press = collections::opt_unwrap(t.find("mid"))
+  let original = if active { y(label) } else { 0.0 }
+  let unchanged = fn() {
+    if active && y(label) != original { panic("the open chat moved while waiting") }
+    if (!active && t.find(label) is Some(_)) || y("low") != below || y("mid") != anchor {
+      panic("a retained chat moved the next folder before the open snapshot")
+    }
+  }
+  unchanged()
+  t.tap(press.0, press.1)
+  if sfbase::group_collapsed(src, ws, "project:mid") { panic("press did not open the folder") }
+  unchanged()
+  t.run_for(90.0)
+  unchanged()
+  closed.set([])
+  t.draw()
+  if !active {
+    let words = t.words()
+    for i in kept..<35 {
+      let later = "M Chat " + i.to_string()
+      if collections::arr_iter(words).any(fn(w) { w.0 == later && w.5 > 0.0 }) {
+        panic("a later row appeared ahead of the curtain: " + later)
+      }
+    }
+  }
+  if y("mid") != anchor || y("low") < below { panic("the opening moved its heading or the next folder up") }
+  t.run_for(ui::move_most_ms)
+  let first = y("M Chat 0")
+  let second = y("M Chat 1")
+  if first <= anchor || second <= first || y("mid") != anchor { panic("folder opened out of order") }
+  t.frame()
+  if y("M Chat 0") != first || y("M Chat 1") != second { panic("rows moved after opening") }
+  if active {
+    let opened = y("low")
+    t.tap(press.0, press.1)
+    if !sfbase::group_collapsed(src, ws, "project:mid") || y("low") > opened || y("mid") != anchor {
+      panic("closing pushed the next folder down or moved the heading")
+    }
+    closed.set(["project:mid"])
+    t.draw()
+    if y("low") > opened { panic("the folded snapshot pushed the next folder down") }
+    t.run_for(ui::move_most_ms)
+    unchanged()
+    t.tap(press.0, press.1)
+    closed.set([])
+    t.draw()
+    let period = ui::frame_period_default
+    let opening = t.sample_frames(4.0 * period, step=period, fn(_, _) { y("low") })
+    let part = opening[4].1
+    let step = (part - opening[3].1).abs()
+    t.tap(press.0, press.1)
+    if (y("low") - part).abs() > 0.5 { panic("the next heading jumped on reversal") }
+    t.run_for(period)
+    if (y("low") - part).abs() > step + 1.0 { panic("the next heading jumped after reversal") }
+    closed.set(["project:mid"])
+    t.run_for(ui::move_most_ms)
+    unchanged()
+  }
+  t.dispose()
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+}
+
+///|
+test "Arc curtain: a retained chat outside this window waits for its folder" {
+  arc_retained_chat(false)
+}
+
+///|
+test "Arc curtain: the active chat stays in place while waiting for its folder" {
+  arc_retained_chat(true)
+}
+
+///|
+test "Arc curtain: the gap after the active chat changes smoothly with a load-more row" {
+  arc_retained_chat(true, remaining=2)
+}
+
+///|
+test "Arc curtain: opening around the active fourteenth chat keeps the tail behind the curtain" {
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let ws = "ws-arc-active-long"
+  let label = "M Chat 13"
+  sfbase::nav_over_home([sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws/s1", session: "c-mid13", title: label, station_name: "S1" })])
+  let closed = signals::signal(["project:mid"])
+  let (t, src) = hg_tester(ws, signals::signal(false), closed, signals::signal(false), 35, arc=true, kept=13)
+  t.run_for(ui::move_most_ms)
+  let press = collections::opt_unwrap(t.find("mid"))
+  let active = collections::opt_unwrap(t.find(label))
+  let below = collections::opt_unwrap(t.find("low"))
+  t.tap(press.0, press.1)
+  t.run_for(90.0)
+  if sfbase::group_collapsed(src, ws, "project:mid") || t.find(label) != Some(active) || t.find("low") != Some(below) {
+    panic("the active row and next heading must stay put while waiting")
+  }
+  closed.set([])
+  t.draw()
+  let first = t.words()
+  if !collections::arr_iter(first).any(fn(w) { w.0 == label && w.5 > 0.5 }) { panic("lost the active chat") }
+  for i in 14..<35 {
+    let later = "M Chat " + i.to_string()
+    if collections::arr_iter(first).any(fn(w) { w.0 == later && w.5 > 0.0 }) {
+      panic("a later row appeared ahead of the curtain: " + later)
+    }
+  }
+  t.run_for(ui::move_most_ms)
+  if t.find("M Chat 0") is None || t.find("M Chat 1") is None { panic("missing first rows") }
+  t.dispose()
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
 }
 
 ///|
