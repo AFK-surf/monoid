@@ -233,6 +233,53 @@ class UndoneParityTest(unittest.TestCase):
         self._assert_same(base, "index", 1, msg_no_revert)
         self._assert_same(base, "index", 0, msg_with_revert)
 
+    def test_blobless_clone_fetches_once(self) -> None:
+        # A blobless clone (CI's plan job) gets every blob the diffs read in one fetch, not one for each main commit's
+        # diff, and finds what a whole clone finds.
+        self._write("a.txt", "one\n")
+        self._write("b.txt", "uno\n")
+        self._commit("init")
+        for word in ("two", "three", "four"):
+            with open(os.path.join(self.repo, "a.txt"), "a", encoding="utf-8") as f:
+                f.write(word + "\n")
+            with open(os.path.join(self.repo, "b.txt"), "a", encoding="utf-8") as f:
+                f.write(word + "\n")
+            self._commit(f"main: add {word}")
+        base = _git(self.repo, "rev-parse", "HEAD").strip()
+        self._write("a.txt", "one\ntwo\nthree\n")
+        self._write("c.txt", "new\n")
+        branch = self._commit("branch: squashed onto an older main")
+        _git(self.repo, "config", "uploadpack.allowFilter", "true")
+        _git(self.repo, "config", "uploadpack.allowAnySHA1InWant", "true")
+        clone = tempfile.mkdtemp(prefix="undone-test-clone-", dir=_tmp_base())
+        try:
+            _git(clone, "clone", "-q", "--no-checkout", "--filter=blob:none", f"file://{self.repo}", ".")
+            trace = os.path.join(clone, ".git", "trace")
+            r = subprocess.run(
+                [sys.executable, os.path.join(REPO_ROOT, "scripts", "undone.py"), base, branch],
+                cwd=clone,
+                env=_clean_git_env({"GIT_TRACE": trace}),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            whole = subprocess.run(
+                [sys.executable, os.path.join(REPO_ROOT, "scripts", "undone.py"), base, branch],
+                cwd=self.repo,
+                env=_clean_git_env(),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertEqual(r.stdout, whole.stdout)
+            self.assertIn("main: add four", r.stdout)
+            with open(trace, encoding="utf-8") as f:
+                fetches = [line for line in f if "built-in: git fetch " in line]
+            self.assertEqual(len(fetches), 1, "".join(fetches))
+        finally:
+            shutil.rmtree(clone, ignore_errors=True)
+
     def test_real_repo_history_parity(self) -> None:
         if not os.path.exists(os.path.join(REPO_ROOT, ".git")):
             self.skipTest("no .git in repo root")
