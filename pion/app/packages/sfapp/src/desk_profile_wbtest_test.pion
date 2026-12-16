@@ -982,3 +982,91 @@ test "profiles list account name and plan tag share the same typographic baselin
     }
   }
 }
+
+///|
+test "wide: empty profiles place guides to stations when no station exists and restores add flow once a station arrives" {
+  new_run()
+  let base = sffixture::fixture("settings")
+  let stations_mode : signals::Signal[Int] = signals::signal(0) // 0 = loading (None), 1 = empty ([]), 2 = one online station
+  let empty_profiles = codec::Json::Object(collections::ordered_map_from_array([
+    ("items", codec::Json::Array([])),
+    ("offers", codec::Json::Array([])),
+    ("manages", codec::Json::True),
+    ("wait", codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("failing", codec::Json::Array([]))]))),
+  ]))
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let r = base.topic(name, params).get().snapshot()
+    if name == "profiles" {
+      sfbase::Topic::{ ..r, value: Some(empty_profiles), version: r.version + 1 }
+    } else if name == "stations" {
+      match stations_mode.get() {
+        0 => sfbase::Topic::{ ..r, value: Option::None, version: r.version + 1 }
+        1 => sfbase::Topic::{ ..r, value: Some(codec::Json::Array([])), version: r.version + 2 }
+        _ => r
+      }
+    } else {
+      r
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/desk_profile_wbtest_test.pion:930:11-930:100@stillfail")
+  sfbase::app.nav.replace(.Place("profiles"))
+  t.draw()
+  // While stations are still loading, do not prematurely claim there are no stations.
+  if !(t.find("先添加一台 Station") is Option::None) { panic("unexpected no-station prompt while stations topic is loading") }
+  if !(t.find("前往 Station") is Option::None) { panic("unexpected go-to-stations button while stations topic is loading") }
+
+  // Once stations topic resolves to empty, guide the user to Stations with a working primary action.
+  stations_mode.set(1)
+  t.draw()
+  if !(t.find("先添加一台 Station") is Some(_)) { panic("missing stationFirst title when 0 stations exist") }
+  if !(t.find("前往 Station") is Some(_)) { panic("missing go-to-stations button when 0 stations exist") }
+  let wide_faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt:37") })
+  if !(wide_faults == []) { panic("wide profiles empty-stations audit faults: \{repr_array(collections::arr_map(wide_faults, fn(x) { utf16::debug_quote(x) }))}") }
+  if !(t.corner_faults() == []) { panic("wide profiles empty-stations corner faults") }
+
+  // Clicking 前往 Station switches to the Stations place.
+  t.click(.Button, label="前往 Station")
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() == .Place("stations")) { panic("clicking 前往 Station should navigate to Place(stations)") }
+
+  // Once a station exists, returning to Profile restores the normal add-first-profile flow.
+  stations_mode.set(2)
+  sfbase::app.nav.replace(.Place("profiles"))
+  t.draw()
+  if !(t.find("添加第一个 Profile") is Some(_)) { panic("missing addFirst title once stations exist") }
+  if !(t.find("添加 Profile") is Some(_)) { panic("missing add profile button once an online station exists") }
+}
+
+///|
+test "narrow: empty profiles place guides to stations when no station exists" {
+  for cfg in [(390.0, 844.0), (320.0, 568.0)] {
+    new_run()
+    let base = sffixture::fixture("settings")
+    let empty_profiles = codec::Json::Object(collections::ordered_map_from_array([
+      ("items", codec::Json::Array([])),
+      ("offers", codec::Json::Array([])),
+      ("manages", codec::Json::True),
+      ("wait", codec::Json::Object(collections::ordered_map_from_array([("reading", codec::Json::False), ("failing", codec::Json::Array([]))]))),
+    ]))
+    let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      let r = base.topic(name, params).get().snapshot()
+      if name == "profiles" {
+        sfbase::Topic::{ ..r, value: Some(empty_profiles), version: r.version + 1 }
+      } else if name == "stations" {
+        sfbase::Topic::{ ..r, value: Some(codec::Json::Array([])), version: r.version + 1 }
+      } else {
+        r
+      }
+    } }
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=cfg.0, h=cfg.1, platform=2, loc="src/sfapp/desk_profile_wbtest_test.pion:979:13-979:100@stillfail")
+    sfbase::app.nav.replace(.Place("profiles"))
+    t.draw()
+    if !(t.find("暂无 Profile") is Some(_)) { panic("missing empty profiles row on narrow screen") }
+    if !(t.find("前往 Station") is Some(_)) { panic("missing 前往 Station row on narrow screen when 0 stations exist") }
+    if !(t.audit() == []) { panic("narrow profiles empty-stations audit faults: \{repr_array(collections::arr_map(t.audit(), fn(x) { utf16::debug_quote(x) }))}") }
+    if !(t.corner_faults() == []) { panic("narrow profiles empty-stations corner faults") }
+    t.tap_text("前往 Station")
+    t.run_for(ui::move_most_ms)
+    if !(sfbase::app.nav.top() == .Place("stations")) { panic("tapping 前往 Station on narrow screen should navigate to Place(stations)") }
+  }
+}
