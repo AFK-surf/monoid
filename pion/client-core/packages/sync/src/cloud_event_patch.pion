@@ -37,11 +37,16 @@ pub fn ClientCore::cloud_list_patch(self : ClientCore, sub : String, event : bas
     }
     _ => return None
   }
+  let full_entry = base_codec::json_get(entry, "role").is_some() &&
+  base_codec::json_get(entry, "created_at").is_some() &&
+  base_codec::json_get(entry, "stations").is_some() &&
+  base_codec::json_get(entry, "members").is_some()
   let items = present::cj_arr(me, "workspaces")
   for i in 0..<items.length() {
     if j_str(items[i], "id") == ws {
       let next = items.copy()
-      next[i] = cloud_patch_fields(items[i], entry)
+      // Cloud pushes a full WorkspaceSummary where cleared optional fields are omitted.
+      next[i] = if full_entry { entry } else { cloud_patch_fields(items[i], entry) }
       return match parse_cloud_me_strict(j_set_field(me, "workspaces", base_codec::json_arr(next))) {
         Ok(parsed) if parsed.sub == sub => Some((ws, parsed))
         _ => None
