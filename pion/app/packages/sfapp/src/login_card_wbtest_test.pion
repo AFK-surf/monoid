@@ -886,28 +886,34 @@ test "auto-close tab: stale loopback open callback after paste login B is ignore
 }
 
 ///|
+/// Restores global `core` channel handlers and `sfbase::share_over` after each posted-path test so sibling tests in the
+/// same OS process never observe stale local closures or dirty state.
+fn login_posted_end() -> Unit {
+  core::serve_end()
+  sfbase::share_over.set(false)
+  ui::on_message("core", core::receive)
+  ui::on_message_said("core", core::receive_said)
+}
+
+///|
 /// Mounts the real `core` + `hostapi::system_channel` posted-message pipeline over a login card so tests can drive
 /// paused Android (`app_state(false, false, awake=false)`) delivery via `t.post(...)` and `t.deliver_posted()` without
-/// ever stepping frames.
+/// ever stepping frames. Keeps the real module-installed `sfbase::system_said` handler untouched.
 fn login_posted_setup(
   order : Array[String],
-  sys_seen : Array[String],
   core_recv_seen : Array[String],
 ) -> (ui::Tester, Int) {
   new_run()
-  ui::on_message(hostapi::system_channel, fn(msg, _) {
-    sys_seen.push(msg)
-    order.push("system:" + msg)
-  })
   ui::on_message("core", fn(msg, bytes) {
     core_recv_seen.push(msg)
     order.push("core_recv:" + msg)
     core::receive(msg, bytes)
   })
   ui::on_message_said("core", fn(msg, bytes) {
+    let over_before = sfbase::share_over.get()
     let taken = core::receive_said(msg, bytes)
     if taken {
-      order.push("core_said")
+      order.push("core_said:over=" + over_before.to_string())
     }
     taken
   })
@@ -951,8 +957,8 @@ fn login_posted_setup(
   t.frame()
   if !(t.opened().contains("https://github.com/login/posted")) { panic("expected posted login url to open") }
   if !(t.tabs_closed() == 0) { panic("expected 0 tabs closed before done") }
+  sfbase::share_over.set(false)
   order.clear()
-  sys_seen.clear()
   core_recv_seen.clear()
   (t, sub.id)
 }
@@ -960,73 +966,82 @@ fn login_posted_setup(
 ///|
 test "auto-close tab: paused posted path delivers system then machineLogin done in separate batches without frame" {
   let order : Array[String] = []
-  let sys_seen : Array[String] = []
   let core_recv_seen : Array[String] = []
-  let (t, sub_id) = login_posted_setup(order, sys_seen, core_recv_seen)
+  let (t, sub_id) = login_posted_setup(order, core_recv_seen)
   let done_frame = "{\"id\":\{sub_id},\"value\":" + login_done_json("login-1").stringify() + "}"
   t.app_state(false, false, awake=false)
-  t.post(hostapi::system_channel, "{\"network\":true}")
+  t.post(hostapi::system_channel, "{\"over\":true}")
   t.deliver_posted()
-  if !(t.tabs_closed() == 0) { panic("expected 0 tabs closed before core done frame") }
+  if !(t.tabs_closed() == 0) {
+    login_posted_end()
+    panic("expected 0 tabs closed before core done frame")
+  }
   t.post("core", done_frame)
   t.deliver_posted()
-  core::serve_end()
-  if !(sys_seen == ["{\"network\":true}"]) { panic("expected queued system message drained in FIFO order before core done") }
-  if !(t.tabs_closed() == 1) { panic("expected 1 tab closed without frame/resume, got \{t.tabs_closed()}") }
-  if !(order == ["system:{\"network\":true}", "core_said"]) { panic("expected strict FIFO order, got " + order.join(",")) }
+  let over_after = sfbase::share_over.get()
+  let closed = t.tabs_closed()
+  login_posted_end()
+  if !over_after { panic("expected queued system message drained via real sfbase::system_said before core done") }
+  if !(closed == 1) { panic("expected 1 tab closed without frame/resume, got \{closed}") }
+  if !(order == ["core_said:over=true"]) { panic("expected strict FIFO order (system before core_said), got " + order.join(",")) }
 }
 
 ///|
 test "auto-close tab: paused posted path delivers system and machineLogin done in one batch without frame" {
   let order : Array[String] = []
-  let sys_seen : Array[String] = []
   let core_recv_seen : Array[String] = []
-  let (t, sub_id) = login_posted_setup(order, sys_seen, core_recv_seen)
+  let (t, sub_id) = login_posted_setup(order, core_recv_seen)
   let done_frame = "{\"id\":\{sub_id},\"value\":" + login_done_json("login-1").stringify() + "}"
   t.app_state(false, false, awake=false)
-  t.post(hostapi::system_channel, "{\"network\":true}")
+  t.post(hostapi::system_channel, "{\"over\":true}")
   t.post("core", done_frame)
   t.deliver_posted()
-  core::serve_end()
-  if !(sys_seen == ["{\"network\":true}"]) { panic("expected system message delivered in same batch") }
-  if !(t.tabs_closed() == 1) { panic("expected 1 tab closed in single paused batch without frame, got \{t.tabs_closed()}") }
-  if !(order == ["system:{\"network\":true}", "core_said"]) { panic("expected FIFO system before core_said, got " + order.join(",")) }
+  let over_after = sfbase::share_over.get()
+  let closed = t.tabs_closed()
+  login_posted_end()
+  if !over_after { panic("expected system message delivered via real sfbase::system_said in same batch") }
+  if !(closed == 1) { panic("expected 1 tab closed in single paused batch without frame, got \{closed}") }
+  if !(order == ["core_said:over=true"]) { panic("expected FIFO system before core_said, got " + order.join(",")) }
 }
 
 ///|
 test "auto-close tab: paused posted path delivers receive_said=false control frame before machineLogin done without frame" {
   let order : Array[String] = []
-  let sys_seen : Array[String] = []
   let core_recv_seen : Array[String] = []
-  let (t, sub_id) = login_posted_setup(order, sys_seen, core_recv_seen)
+  let (t, sub_id) = login_posted_setup(order, core_recv_seen)
   let ctrl_frame = "{\"clocked\":12345}"
   let done_frame = "{\"id\":\{sub_id},\"value\":" + login_done_json("login-1").stringify() + "}"
   t.app_state(false, false, awake=false)
   t.post("core", ctrl_frame)
   t.post("core", done_frame)
   t.deliver_posted()
-  core::serve_end()
+  let closed = t.tabs_closed()
+  login_posted_end()
   if !(core_recv_seen == [ctrl_frame]) { panic("expected clocked control frame delivered via core::receive, got " + core_recv_seen.join(",")) }
-  if !(t.tabs_closed() == 1) { panic("expected 1 tab closed after control frame without frame, got \{t.tabs_closed()}") }
-  if !(order == ["core_recv:" + ctrl_frame, "core_said"]) { panic("expected FIFO control frame before core_said, got " + order.join(",")) }
+  if !(closed == 1) { panic("expected 1 tab closed after control frame without frame, got \{closed}") }
+  if !(order == ["core_recv:" + ctrl_frame, "core_said:over=false"]) { panic("expected FIFO control frame before core_said, got " + order.join(",")) }
 }
 
 ///|
 test "auto-close tab: awake-to-paused transition drains buffered system + machineLogin done automatically without extra deliver or frame" {
   let order : Array[String] = []
-  let sys_seen : Array[String] = []
   let core_recv_seen : Array[String] = []
-  let (t, sub_id) = login_posted_setup(order, sys_seen, core_recv_seen)
+  let (t, sub_id) = login_posted_setup(order, core_recv_seen)
   let done_frame = "{\"id\":\{sub_id},\"value\":" + login_done_json("login-1").stringify() + "}"
   // While awake, system + core:done are posted and deliver_posted() runs before any frame: system blocks said until paused/frame.
-  t.post(hostapi::system_channel, "{\"network\":true}")
+  t.post(hostapi::system_channel, "{\"over\":true}")
   t.post("core", done_frame)
   t.deliver_posted()
-  if !(t.tabs_closed() == 0) { panic("expected awake buffered system message to hold core done until frame or pause, got \{t.tabs_closed()}") }
+  if !(t.tabs_closed() == 0) {
+    login_posted_end()
+    panic("expected awake buffered system message to hold core done until frame or pause, got \{t.tabs_closed()}")
+  }
   // Transitioning to paused (awake=false) must drain the blocked queue immediately without another deliver_posted() or frame().
   t.app_state(false, false, awake=false)
-  core::serve_end()
-  if !(sys_seen == ["{\"network\":true}"]) { panic("expected buffered system message drained on pause") }
-  if !(t.tabs_closed() == 1) { panic("expected 1 tab closed immediately on awake->paused transition, got \{t.tabs_closed()}") }
-  if !(order == ["system:{\"network\":true}", "core_said"]) { panic("expected FIFO drain on pause, got " + order.join(",")) }
+  let over_after = sfbase::share_over.get()
+  let closed = t.tabs_closed()
+  login_posted_end()
+  if !over_after { panic("expected buffered system message drained via real sfbase::system_said on pause") }
+  if !(closed == 1) { panic("expected 1 tab closed immediately on awake->paused transition, got \{closed}") }
+  if !(order == ["core_said:over=true"]) { panic("expected FIFO drain on pause, got " + order.join(",")) }
 }
