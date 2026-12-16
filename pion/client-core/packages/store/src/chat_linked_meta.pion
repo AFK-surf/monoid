@@ -134,6 +134,79 @@ pub fn read_linked_meta_many(db : sql::Sql, targets : Array[(String, String)]) -
   }
 }
 
+/// The most targets of one station `read_linked_meta_bounded` holds of it whole: of one keeping more, none.
+pub let LINKED_META_STATION_MOST : Int = 64
+
+/// `read_linked_meta_bounded`'s statement: each station of `?1` (JSON) its first `LINKED_META_STATION_MOST + 1`
+/// targets by its key (bounded by its 65th `req_id`, none where it keeps fewer: a text is below any blob), led by 1;
+/// then the targets `?2` (`[[station, req_id], …]`) by their key, led by 0.
+pub fn sql_chat_linked_meta_bounded() -> String {
+  "SELECT 1, k.value, m.req_id, m.found, m.archived, m.id, m.title, m.thread, m.archived_mark, m.json, m.fetched_at, m.provisional FROM json_each(?1) AS k CROSS JOIN chat_linked_meta AS m WHERE m.station = k.value AND m.req_id <= coalesce((SELECT s.req_id FROM chat_linked_meta AS s WHERE s.station = k.value ORDER BY s.req_id LIMIT 1 OFFSET 64), x'') UNION ALL SELECT 0, m.station, m.req_id, m.found, m.archived, m.id, m.title, m.thread, m.archived_mark, m.json, m.fetched_at, m.provisional FROM json_each(?2) AS k CROSS JOIN chat_linked_meta AS m WHERE m.station = json_extract(k.value, '$[0]') AND m.req_id = json_extract(k.value, '$[1]')"
+}
+
+/// What `read_linked_meta_bounded` read: each station asked whole (`stations`: its targets by `req_id` where it keeps at
+/// most `LINKED_META_STATION_MOST`, none where more), and the targets asked by key (`targets`, by
+/// `station + "\u{1}" + req_id`, those it keeps alone).
+pub struct LinkedMetaBounded {
+  pub stations : Map[String, Option[Map[String, ChatLinkedMeta]]]
+  pub targets : Map[String, ChatLinkedMeta]
+}
+
+fn linked_meta_row(r : sql::SqlRow) -> ChatLinkedMeta {
+  ChatLinkedMeta::{
+    found: r.col_int(3) != 0,
+    archived: r.col_int(4) != 0,
+    id: r.col_text(5),
+    title: r.col_opt_text(6),
+    thread: linked_thread(r, 7),
+    marked: r.col_int(8) != 0,
+    json: r.col_opt_text(9),
+    fetched_at: r.col_int64(10),
+    provisional: r.col_int(11) != 0,
+  }
+}
+
+/// `stations` read whole where each keeps few targets, and `targets` by key, in one statement; none where the table is
+/// not made.
+pub fn read_linked_meta_bounded(db : sql::Sql, stations : Array[String], targets : Array[(String, String)]) -> sql::SqlResult[LinkedMetaBounded] {
+  let whole : Map[String, Map[String, ChatLinkedMeta]] = Map::new()
+  let out = LinkedMetaBounded::{ stations: Map::new(), targets: Map::new() }
+  if (stations.length() == 0 && targets.length() == 0) || !db.verified_tables.contains(CHAT_LINKED_META) {
+    return sql::SqlResult::Ok(out)
+  }
+  let names : Array[base_codec::Json] = []
+  for st in stations {
+    if whole.contains(st) { continue }
+    whole.set(st, Map::new())
+    names.push(base_codec::json_str(st))
+  }
+  let pairs : Array[base_codec::Json] = []
+  for t in targets {
+    pairs.push(base_codec::json_arr([base_codec::json_str(t.0), base_codec::json_str(t.1)]))
+  }
+  match db.query_each(sql_chat_linked_meta_bounded(), [
+    sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(names))), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs))),
+  ], fn(r : sql::SqlRow) -> Bool {
+    if r.col_int(0) != 0 {
+      match whole.get(r.col_text(1)) {
+        Some(of) => of.set(r.col_text(2), linked_meta_row(r))
+        None => ()
+      }
+    } else {
+      out.targets.set(r.col_text(1) + "\u{1}" + r.col_text(2), linked_meta_row(r))
+    }
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  for st in whole.keys() {
+    let of = whole.get(st).unwrap_or(Map::new())
+    out.stations.set(st, if of.length() > LINKED_META_STATION_MOST { None } else { Some(of) })
+  }
+  sql::SqlResult::Ok(out)
+}
+
 /// Puts what `station`'s target `req_id` names over what was kept of it: the station's answer, found or none, or what
 /// a list let go of.
 pub fn put_linked_meta_in_burst(b : sql::Burst, station : String, req_id : String, m : ChatLinkedMeta) -> sql::SqlResult[Int] {

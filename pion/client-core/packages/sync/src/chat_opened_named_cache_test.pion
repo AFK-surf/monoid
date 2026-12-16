@@ -335,7 +335,10 @@ test "chat_opened single station reads the same columns and searches primary key
     onc_must(onc_read(db, one, p, columns_only=columns) == first && s.ran.length() == before, "including negative hit")
   }
   for stmt in [store::sql_moved_stations_for_station(), store::sql_chat_opened_named_station()] {
-    let rows = mt_rows_p(db, "EXPLAIN QUERY PLAN " + stmt, [base_codec::json_str("ws/a"), base_codec::json_str("[\"sub-0\"]")])
+    let params = [base_codec::json_str("ws/a"), base_codec::json_str("[\"sub-0\"]")]
+    // (whether an archived one's record is read: its third)
+    if stmt == store::sql_chat_opened_named_station() { params.push(base_codec::json_int(0)) }
+    let rows = mt_rows_p(db, "EXPLAIN QUERY PLAN " + stmt, params)
     let mut searches = 0
     let mut probe = false
     for row in rows {

@@ -119,7 +119,8 @@ test "chat_opened_incremental: moved read once and held, a second list reads non
   let from = s.ran.length()
   let first = core.chat_opened(CO_ST, oi_parent(items), "zh")
   oi_must(first.length() == OI_N, "all shown")
-  oi_must(co_ran(s, from, "WITH RECURSIVE opened_path(") == 1, "moved walked once, by key")
+  // (its station held whole in one statement of at most 65 rows, none of its chats walked by key)
+  oi_must(co_ran(s, from, store::sql_moved_station_snapshots()) == 1 && co_ran(s, from, "WITH RECURSIVE opened_path(") == 0, "moved read once, by station")
   oi_must(co_ran(s, from, store::sql_moved_all_bounded()) == 0, "moved never read whole")
   // (another list, of the same `moved`: none of it read)
   let half : Array[base_codec::Json] = []
@@ -134,7 +135,8 @@ test "chat_opened_incremental: moved read once and held, a second list reads non
   }
   let from3 = s.ran.length()
   let moved = core.chat_opened(CO_ST, oi_parent(items), "zh")
-  oi_must(co_ran(s, from3, "WITH RECURSIVE opened_path(") == 1 && co_ran(s, from3, store::sql_moved_all_bounded()) == 0, "a move walks moved again once")
+  // (its station read whole again; the one moved, whose walk reaches a station not held, walked by key)
+  oi_must(co_ran(s, from3, store::sql_moved_station_snapshots()) == 1 && co_ran(s, from3, "WITH RECURSIVE opened_path(") == 1 && co_ran(s, from3, store::sql_moved_all_bounded()) == 0, "a move reads moved again once")
   let mut seen = false
   for item in moved {
     if j_str(item, "session") == "sub-3" {
@@ -148,7 +150,7 @@ test "chat_opened_incremental: moved read once and held, a second list reads non
   let _ = core.chat_opened(CO_ST, oi_parent(items), "zh")
   oi_must(core.moved_cache.valid, "held")
   core.clear_account_scoped_runtime_state()
-  oi_must(!core.moved_cache.valid && core.moved_cache.resolved.length() == 0, "let go of with the account")
+  oi_must(!core.moved_cache.valid && core.moved_cache.resolved.length() == 0 && core.moved_cache.stations.length() == 0, "let go of with the account")
   // (a handle held read-only asks the walk as before)
   core.db.set_read_only(true)
   let from4 = s.ran.length()
@@ -272,8 +274,8 @@ test "chat_opened_incremental: a title or led changed in place reads nothing; on
   more.push(oi_item(OI_N, "新的", false))
   let from3 = s.ran.length()
   let fourth = core.chat_opened(CO_ST, oi_parent(more), "zh")
-  // (the one appended never asked: its walk alone, by key, never the whole table)
-  oi_must(co_ran(s, from3, "WITH RECURSIVE opened_path(") == 1 && co_ran(s, from3, store::sql_moved_all_bounded()) == 0 && co_ran(s, from3, "FROM workspace") == 0, "appended: its walk alone, no workspace")
+  // (the one appended never asked: of its station held whole, nothing asked of moved, never the whole table)
+  oi_must(co_ran(s, from3, "WITH RECURSIVE opened_path(") == 0 && co_ran(s, from3, store::sql_moved_station_snapshots()) == 0 && co_ran(s, from3, store::sql_moved_all_bounded()) == 0 && co_ran(s, from3, "FROM workspace") == 0, "appended: nothing of moved, no workspace")
   oi_must(s.ran.length() - from3 <= 4 && co_ran(s, from3, store::sql_chat_named_many()) <= 1, "appended: one target read: " + oi_ran(s, from3))
   oi_must(fourth.length() == OI_N + 1, "appended shown")
   oi_must(oi_text(fourth) == oi_cold(core, oi_parent(more)), "appended: as made cold")

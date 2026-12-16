@@ -806,7 +806,7 @@ test "an empty search in a non-UTC zone does not reread SQLite at the minute" {
 }
 
 fn b6m_moved_sql(q : String) -> Bool {
-  q.contains("WITH RECURSIVE opened_path(") || q.starts_with("SELECT station, session, there_station FROM moved WHERE station >= ''")
+  q.contains("WITH RECURSIVE opened_path(") || q.starts_with("SELECT station, session, there_station FROM moved WHERE station >= ''") || q == store::sql_moved_station_snapshots()
 }
 
 fn b6m_named_many_sql(q : String) -> Bool {
