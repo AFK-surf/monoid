@@ -267,6 +267,8 @@ fn preset_picker_row_node(parent : view::View, name : () -> String, summary : ()
       if action is Some(_) {
         btn.radius(.Is(sf::look_corner(split_corner)), loc="src/sfpages/presets.pion@stillfail") |> ignore
       }
+      // (a row in its panel's corner, the first or the last: concentric with it in Comma's look)
+      sf::comma_concentric_node(btn, loc="src/sfpages/presets.pion@stillfail")
       btn.grow(.Is(1.0), loc="src/sfpages/presets.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/presets.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/presets.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/presets.pion@stillfail") |> ignore
       sf::hover_ground_node(btn, extra=highlighted)
       sf::rippled_node(btn, press, sf::look_corner(split_corner), name, loc="src/sfpages/presets.pion@stillfail")
@@ -514,6 +516,8 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
               on_commit()
             }, fn(btn) {
               sf::style_node(btn, fn() { preset_panel_clear_btn() }, in_row=true, loc="src/sfpages/presets.pion@stillfail")
+              // (in its panel's top right corner: concentric with it in Comma's look)
+              sf::comma_concentric_node(btn, loc="src/sfpages/presets.pion@stillfail")
               btn.shrink(.Is(0.0), loc="src/sfpages/presets.pion@stillfail") |> ignore
               sf::hover_ground_node(btn)
               sf::words_node(btn, fn() { sf::t("web-main.preset.none") }, fn() { preset_panel_clear_words }, loc="src/sfpages/presets.pion@stillfail") |> ignore
@@ -749,6 +753,8 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
         preset_dialog(src, w, address, "", signals::untracked(stations))
       }, fn(btn) {
         sf::style_node(btn, fn() { preset_foot_btn().then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/presets.pion@stillfail")
+        // (at its panel's foot corner: concentric with it in Comma's look)
+        sf::comma_concentric_node(btn, loc="src/sfpages/presets.pion@stillfail")
         btn.shrink(.Is(1.0), loc="src/sfpages/presets.pion@stillfail").max_width(.Is(Option::None), within=true, loc="src/sfpages/presets.pion@stillfail") |> ignore
         sf::hover_ground_node(btn)
         sf::icon_node(btn, "plus", 15.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/presets.pion@stillfail") |> ignore
@@ -770,6 +776,8 @@ fn preset_panel(src : sfbase::Source, w : sfbase::Workspace, address : String, v
         }
       }, fn(btn) {
         sf::style_node(btn, fn() { preset_foot_btn().then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/presets.pion@stillfail")
+        // (at its panel's foot corner: concentric with it in Comma's look)
+        sf::comma_concentric_node(btn, loc="src/sfpages/presets.pion@stillfail")
         btn.shrink(.Is(1.0), loc="src/sfpages/presets.pion@stillfail").max_width(.Is(Option::None), within=true, loc="src/sfpages/presets.pion@stillfail") |> ignore
         sf::hover_ground_node(btn)
         sf::icon_node(btn, "users", 15.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/presets.pion@stillfail") |> ignore
@@ -1687,6 +1695,8 @@ fn preset_row(v : view::View, lead : (view::View) -> Unit, title : () -> String,
 
   let look = fn(r : view::View) {
     sf::style_node(r, fn() { preset_row_at().then(sf::panel_row_in_node(r)) }, loc="src/sfpages/presets.pion@stillfail")
+    // (a row in its panel's corner, the first or the last: concentric with it in Comma's look)
+    sf::comma_concentric_node(r, loc="src/sfpages/presets.pion@stillfail")
     if press is Some(_) {
       sf::hover_ground_node(r)
       if opens {

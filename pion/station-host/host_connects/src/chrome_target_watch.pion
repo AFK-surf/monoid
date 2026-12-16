@@ -75,14 +75,14 @@ fn run_chrome_target_watch(w : World, address : String, stop : host_runtime::Can
 
 fn UserBrowserScreens::at_target(self : UserBrowserScreens, target : String) -> Option[UserBrowserTab] {
   if target == "" { return None }
-  let rows = self.tabs.lock()
-  let mut found = None
-  for key in rows.keys() {
-    let tab = rows[key]
-    if tab.target == target { found = Some(tab); break }
-  }
-  self.tabs.unlock()
-  found
+  self.tabs.with_lock(fn(rows) {
+    let mut found : Option[UserBrowserTab] = None
+    for key in rows.keys() {
+      let tab = rows[key]
+      if tab.target == target { found = Some(tab); break }
+    }
+    found
+  })
 }
 
 fn chrome_target_url(raw : String, fallback : String) -> String {
@@ -133,8 +133,7 @@ fn BrowserManager::chrome_target_notice(self : BrowserManager, w : World, addres
       let _ = chrome.known_targets.remove(id)
       if let Some(tab) = chrome.users.at_target(id) {
         if tab.popup {
-          chrome.users.tabs.lock().remove(tab.id)
-          chrome.users.tabs.unlock()
+          chrome.users.tabs.with_lock(fn(rows) { let _ = rows.remove(tab.id) })
         } else {
           let _ = chrome.put_user(UserBrowserTab::{..tab,target:""})
         }
@@ -147,8 +146,7 @@ fn BrowserManager::chrome_target_notice(self : BrowserManager, w : World, addres
       let _ = chrome.known_targets.remove(id)
       if let Some(tab) = chrome.users.at_target(id) {
         if tab.popup {
-          chrome.users.tabs.lock().remove(tab.id)
-          chrome.users.tabs.unlock()
+          chrome.users.tabs.with_lock(fn(rows) { let _ = rows.remove(tab.id) })
         } else {
           let _ = chrome.put_user(UserBrowserTab::{..tab,target:""})
         }

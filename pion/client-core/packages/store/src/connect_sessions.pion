@@ -10,10 +10,10 @@ let CONNECT_ORDER : String = "CASE WHEN json_type(summary, '$.lastActiveAt') IN 
 pub let CONNECT_LATEST : String = "SELECT summary FROM session INDEXED BY session_connect_active WHERE station = ? AND " + CONNECT_LISTED + " AND " + CONNECT_OWNER + " = ? ORDER BY " + CONNECT_ORDER + " LIMIT 12"
 let CONNECT_INDEX : String = "CREATE INDEX IF NOT EXISTS session_connect_active ON session(station, " + CONNECT_OWNER + ", " + CONNECT_ORDER + ", key) WHERE " + CONNECT_LISTED
 
-let CONNECT_SCHEMA : String = "SELECT name, CASE WHEN name = 'chat_marks' AND instr(sql, 'coalesce(led, 0) = 0') > 0 THEN 'match' END FROM sqlite_master WHERE (type = 'index' AND name IN (?, ?, ?, 'chat_marks')) OR (type = 'table' AND name IN ('session_connect_running','session_connect_running_fill','chat_marks_row')) OR (type = 'trigger' AND name IN ('session_connect_put','session_connect_drop','session_connect_set','chat_marks_row_drop_ins','chat_marks_row_drop_upd','chat_marks_row_drop_del'))"
+let CONNECT_SCHEMA : String = "SELECT name, CASE WHEN name = 'chat_marks' AND instr(sql, 'coalesce(led, 0) = 0') > 0 THEN 'match' END FROM sqlite_master WHERE (type = 'index' AND name IN (?, ?, ?, 'chat_marks')) OR (type = 'table' AND name IN ('session_connect_active_row','session_connect_active_fill','session_connect_running','session_connect_running_fill','chat_marks_row')) OR (type = 'trigger' AND name IN ('session_connect_active_put','session_connect_active_drop','session_connect_active_set','session_connect_put','session_connect_drop','session_connect_set','chat_marks_row_drop_ins','chat_marks_row_drop_upd','chat_marks_row_drop_del'))"
 
-fn connect_ready(names : Map[String, Bool]) -> Bool {
-  !names.contains("session_connect_running_fill") && names.contains(SESSION_CONNECT_ACTIVE) && names.contains("session_connect_running") && names.contains("session_connect_put") &&
+fn connect_running_ready(names : Map[String, Bool]) -> Bool {
+  !names.contains("session_connect_running_fill") && names.contains("session_connect_running") && names.contains("session_connect_put") &&
   names.contains("session_connect_drop") && names.contains("session_connect_set")
 }
 
@@ -68,10 +68,15 @@ pub fn maint_connect_running(db : sql::Sql, b : Option[sql::Budget], n : Int) ->
 
 /// Use the full list until both independent tasks have committed.
 pub fn connect_page_rows(db : sql::Sql, st : String, id : String, current : Option[String]) -> Option[(Array[base_codec::Json], Option[base_codec::Json], Int)] {
-  if id == "" || !db.verified_tables.contains(SESSION_CONNECT_ACTIVE) || !db.verified_tables.contains("session_connect_running") { return None }
+  if id == "" || !db.verified_tables.contains("session_connect_running") { return None }
+  let latest = if db.verified_tables.contains(SESSION_CONNECT_ACTIVE) {
+    CONNECT_LATEST
+  } else if db.verified_tables.contains("session_connect_active_row") {
+    CONNECT_LATEST_ROW
+  } else { return None }
   let own : Array[base_codec::Json] = []
   let params = tr_params_typed(st, id)
-  match db.query_each(CONNECT_LATEST, params, fn(r : sql::SqlRow) -> Bool {
+  match db.query_each(latest, params, fn(r : sql::SqlRow) -> Bool {
     match parsed_opt(r.col_opt_text(0)) { Some(v) => own.push(v); None => () }
     true
   }) {

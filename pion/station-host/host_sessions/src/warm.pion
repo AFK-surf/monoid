@@ -119,7 +119,7 @@ fn evict_all_idle(w : World, owner : TurnOwner) -> Int {
   evict_idle_and_model_servers(w, owner, evicted)
 }
 
-let AGY_CATALOG_RETRY_MS : Array[Int] = [1000, 2000, 4000]
+let AGY_CATALOG_RETRY_MS : ImmArray[Int] = [1000, 2000, 4000]
 
 fn parse_retry_ms_token(raw : String) -> Option[Int] {
   let s = raw.trim()
@@ -144,19 +144,19 @@ fn agy_catalog_retry_ms(said : Option[String]) -> Array[Int] {
   match said {
     Some(raw) => {
       let trimmed = raw.trim()
-      if trimmed == "" { return AGY_CATALOG_RETRY_MS }
+      if trimmed == "" { return AGY_CATALOG_RETRY_MS.to_array() }
       let parts = trimmed.split(",")
-      if parts.length() != AGY_CATALOG_RETRY_MS.length() { return AGY_CATALOG_RETRY_MS }
+      if parts.length() != AGY_CATALOG_RETRY_MS.length() { return AGY_CATALOG_RETRY_MS.to_array() }
       let out : Array[Int] = []
       for p in parts {
         match parse_retry_ms_token(p) {
           Some(n) => out.push(n)
-          None => return AGY_CATALOG_RETRY_MS
+          None => return AGY_CATALOG_RETRY_MS.to_array()
         }
       }
       out
     }
-    None => AGY_CATALOG_RETRY_MS
+    None => AGY_CATALOG_RETRY_MS.to_array()
   }
 }
 
@@ -206,7 +206,7 @@ fn run_agy_spawn_retries(
   run_attempt : (Int, WarmTurn, station_drivers::DriverLaunchSpec, Bool) -> (WarmSessionResult, Bool),
   probe_no_catalog : () -> Option[String],
   sep~ : String = "",
-  retry_ms~ : Array[Int] = AGY_CATALOG_RETRY_MS,
+  retry_ms~ : Array[Int] = AGY_CATALOG_RETRY_MS.to_array(),
 ) -> (Result[Unit,String], Bool, WarmTurn) {
   let max_attempts = if spec.runtime is Agy { retry_ms.length() + 1 } else { 1 }
   let mut attempt = 0

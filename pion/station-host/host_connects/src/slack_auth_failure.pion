@@ -88,9 +88,7 @@ fn slack_auth_test_loop(
         match base_codec::json_parse(body) {
           Ok(j) if j_bool(j, "ok", false) => {
             slack_set_bot_id(connect_id, j_str(j, "bot_id"))
-            let seen = SLACK_SEEN.lock()
-            seen.set(connect_id, (j_str(j, "url"), j_str(j, "user_id")))
-            SLACK_SEEN.unlock()
+            SLACK_SEEN.with_lock(fn(seen) { seen.set(connect_id, (j_str(j, "url"), j_str(j, "user_id"))) })
             return Some((j_str(j, "team_id"), j_str(j, "team"), j_str(j, "user_id"), j_str(j, "user"), backoff))
           }
           _ => {

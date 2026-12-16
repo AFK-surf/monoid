@@ -967,8 +967,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(CommitShared(req)) => {
                 if req.claimed.fetch_add(1) == 0 {
                   let job = req.job
-                  let result = start_delete_local_session_at(Some(w),clock_now_ms(w),db,jobs,owner,job.key,connects,passwords,copies,devices=devices,retention=job.retention,replay=job.replay,prepared=Some(req.uploads.lock()),remoting=Some(remoting))
-                  req.uploads.unlock()
+                  let now = clock_now_ms(w)
+                  let result = req.uploads.with_lock(fn(uploads) {
+                    start_delete_local_session_at(Some(w),now,db,jobs,owner,job.key,connects,passwords,copies,devices=devices,retention=job.retention,replay=job.replay,prepared=Some(uploads),remoting=Some(remoting))
+                  })
                   let _ = req.answer.send(result)
                 }
               }

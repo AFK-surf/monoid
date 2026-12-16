@@ -117,10 +117,10 @@ fn config_logs_enabled(data : String) -> Bool {
 pub fn LogExportHandle::set_logs_enabled(self : LogExportHandle, enabled : Bool) -> Unit {
   self.logs_enabled.store(if enabled { 1 } else { 0 })
   if !enabled {
-    let _ = self.waiting.lock()
-    self.waiting.set([])
-    self.dropped.store(0)
-    self.waiting.unlock()
+    self.waiting.with_lock(fn(_) {
+      self.waiting.set([])
+      self.dropped.store(0)
+    })
   }
 }
 
@@ -324,34 +324,36 @@ fn drain_handle_with(
       Some(id) => id
       None => return true
     }
-    let q = h.waiting.lock()
-    if q.length() == 0 {
-      h.waiting.unlock()
-      return true
-    }
-    let take = if q.length() < LOG_MAX_BATCH { q.length() } else { LOG_MAX_BATCH }
     let batch : Array[QueuedLogLine] = []
-    let rest : Array[QueuedLogLine] = []
-    for i in 0..<q.length() {
-      if i < take { batch.push(q[i]) } else { rest.push(q[i]) }
-    }
-    let batch_dropped = h.dropped.load()
-    h.dropped.store(0)
-    h.waiting.set(rest)
-    h.waiting.unlock()
+    let batch_dropped = h.waiting.with_lock(fn(q) {
+      let take = if q.length() < LOG_MAX_BATCH { q.length() } else { LOG_MAX_BATCH }
+      let rest : Array[QueuedLogLine] = []
+      for i in 0..<q.length() {
+        if i < take { batch.push(q[i]) } else { rest.push(q[i]) }
+      }
+      if take == 0 {
+        0
+      } else {
+        let batch_dropped = h.dropped.load()
+        h.dropped.store(0)
+        h.waiting.set(rest)
+        batch_dropped
+      }
+    })
+    if batch.length() == 0 { return true }
 
     let now = now_ms()
     let timeout_ms = if mono_deadline_ms > 0L {
       let left = mono_deadline_ms - (clock_monotonic_us() / 1000L)
       if left <= 0L {
-        let q2 = h.waiting.lock()
-        let merged : Array[QueuedLogLine] = []
-        for l in batch { merged.push(l) }
-        for l in q2 { merged.push(l) }
-        let (nw, nd) = trim_queued_logs(merged, h.dropped.load() + batch_dropped)
-        h.waiting.set(nw)
-        h.dropped.store(nd)
-        h.waiting.unlock()
+        h.waiting.with_lock(fn(q2) {
+          let merged : Array[QueuedLogLine] = []
+          for l in batch { merged.push(l) }
+          for l in q2 { merged.push(l) }
+          let (nw, nd) = trim_queued_logs(merged, h.dropped.load() + batch_dropped)
+          h.waiting.set(nw)
+          h.dropped.store(nd)
+        })
         return false
       }
       if left > 30000L { 30000 } else { left.to_int() }
@@ -380,14 +382,14 @@ fn drain_handle_with(
         return false
       }
       LogSendResult::Retryable(err) => {
-        let q2 = h.waiting.lock()
-        let merged : Array[QueuedLogLine] = []
-        for l in batch { merged.push(l) }
-        for l in q2 { merged.push(l) }
-        let (nw, nd) = trim_queued_logs(merged, h.dropped.load() + batch_dropped)
-        h.waiting.set(nw)
-        h.dropped.store(nd)
-        h.waiting.unlock()
+        h.waiting.with_lock(fn(q2) {
+          let merged : Array[QueuedLogLine] = []
+          for l in batch { merged.push(l) }
+          for l in q2 { merged.push(l) }
+          let (nw, nd) = trim_queued_logs(merged, h.dropped.load() + batch_dropped)
+          h.waiting.set(nw)
+          h.dropped.store(nd)
+        })
         say_not_sent(h, now_ms(), err)
         return false
       }
@@ -496,16 +498,14 @@ pub fn LogExportHandle::start(
 pub fn LogExportHandle::add(self : LogExportHandle, line : LogLine) -> Unit {
   if self.closed.load() != 0 || self.logs_enabled.load() == 0 { return }
   let q = to_queued_line(line)
-  let buf = self.waiting.lock()
-  if self.closed.load() != 0 {
-    self.waiting.unlock()
-    return
-  }
-  buf.push(q)
-  let (nw, nd) = trim_queued_logs(buf, self.dropped.load())
-  self.waiting.set(nw)
-  self.dropped.store(nd)
-  self.waiting.unlock()
+  self.waiting.with_lock(fn(buf) {
+    if self.closed.load() == 0 {
+      buf.push(q)
+      let (nw, nd) = trim_queued_logs(buf, self.dropped.load())
+      self.waiting.set(nw)
+      self.dropped.store(nd)
+    }
+  })
 }
 
 pub fn LogExportHandle::flush_async(self : LogExportHandle) -> Channel[Bool] {

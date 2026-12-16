@@ -2247,3 +2247,33 @@ test "agentClickModel off: a message's picture takes no press of its own, its na
   wide_bar_click_at(t, name)
   if wide_bar_picker_open(t) { panic("off: the name pressed, no picker") }
 }
+
+///|
+test "agentClickModel on a phone keeps the model and stop separate" {
+  for comma in [false, true, false] {
+    sf::set_comma_look(comma)
+    for style in [review_bar_key(), review_bar_key_on()] {
+      if style.base.radius != Some(if comma { ui::Radius::Exact(6.0) } else { .Full }) { panic("phone review bar radius") }
+    }
+  }
+  for status in ["idle", "running", "queued"] {
+    let calls : Array[Made] = []
+    let t = wide_bar_at(calls, w=390.0, h=844.0, platform=1, over=wide_bar_both(wide_bar_click_model(true), wide_bar_agent_status(status)))
+    let agents = wide_bar_agent_halves(t)
+    let stops = wide_bar_stops(t)
+    if agents.length() != 1 { panic("missing phone agent: " + t.semantics_dump()) }
+    let a = agents[0]
+    if status == "idle" {
+      if !stops.is_empty() { panic("idle agent has a stop") }
+      wide_bar_click_at(t, a)
+      if !wide_bar_picker_open(t) || wide_bar_any_card(t) { panic("expected the model picker: " + t.semantics_dump()) }
+    } else {
+      if stops.length() != 1 { panic("expected one phone stop: " + t.semantics_dump()) }
+      let s = stops[0]
+      if s.0 < a.0 + a.2 || s.0 + s.2 > 390.0 || s.3 != a.3 { panic("stop outside the capsule") }
+      wide_bar_click_at(t, s)
+      let stopped = collections::arr_filter(calls, fn(c) { c.name == "session.stop" })
+      if stopped.length() != 1 || settings::text(Some(stopped[0].params), "key") != "s-c1" || wide_bar_picker_open(t) { panic("stop must only stop s-c1") }
+    }
+  }
+}

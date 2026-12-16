@@ -260,7 +260,7 @@ pub struct HookRan {
 /// only for a plugin granted `chats.meta`.
 pub fn PluginTools::hook(self : PluginTools, ws : String, policy : reg::SafeModePolicy, e : HookEvent, title : () -> Option[String], env : CallEnv) -> Array[HookRan] {
   let out : Array[HookRan] = []
-  if !proto::HOOK_EVENTS.contains(e.event) {
+  if !base_codec::string_in(proto::HOOK_EVENTS, e.event) {
     return out
   }
   let deadline = (env.clock)() + CALL_DEADLINE_MS

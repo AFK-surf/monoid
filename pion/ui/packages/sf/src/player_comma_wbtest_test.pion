@@ -37,6 +37,10 @@ test "Comma player keeps the timeline, groups controls and keeps untitled video 
         let scrim = collections::arr_iter(boxes).any(fn(b) { b.bg == 0x00000099L && b.w == w })
         csh_fail(fails, !scrim, at + " untitled scrim")
         let facts = seen_said(t, "640×360")
+        if comma && facts.length() == 1 {
+          let x = facts[0].1
+          csh_fail(fails, collections::arr_iter(boxes).any(fn(b) { b.y < 40.0 && b.x < x && b.x + b.w > x && b.h == 32.0 && b.radius == 8.0 && b.bg != 0L && b.border_w == 0.5 }), at + " metadata surface")
+        }
         csh_fail(fails, facts.length() == 1 && facts[0].0.contains("·") != comma && facts[0].0.contains("2:45") != comma, at + " metadata")
       }
       if !comma {
@@ -53,9 +57,14 @@ test "Comma player keeps the timeline, groups controls and keeps untitled video 
   let next = desk.get(.Button, label="web-pages.drive.player.next").rect
   let back = desk.get(.Button, label="web-pages.drive.player.back15").rect
   csh_fail(fails, prev.0 < pause.0 && pause.0 < next.0 && next.0 < back.0, "episode order")
-  csh_fail(fails, collections::arr_iter(desk.boxes_held()).any(fn(b) { b.bg == 0x00000099L && b.w == 1280.0 }), "named scrim")
+  csh_fail(fails, !collections::arr_iter(desk.boxes_held()).any(fn(b) { b.bg == 0x00000099L && b.w == 1280.0 }), "named video has no scrim")
+  let titles = seen_said(desk, "E2.mp4")
+  csh_fail(fails, titles.length() > 0 && collections::arr_iter(desk.boxes_held()).any(fn(b) { b.y < 40.0 && b.x < titles[0].1 && b.x + b.w > titles[0].1 && b.h == 32.0 && b.radius == 8.0 && b.bg != 0L && b.border_w == 0.5 }), "named video title surface")
   for fault in comma_margins_faults(desk, "desktop episodes") { fails.push(fault) }
   set_comma_look(false)
+  let apple = player_tester(false, "clip.mp4", [], [], [], pin=pinned(2000.0), comma=false, named=true, use_sf_theme=true)
+  apple.draw()
+  csh_fail(fails, collections::arr_iter(apple.boxes_held()).any(fn(b) { b.bg == 0x00000099L && b.w == 1280.0 }), "Apple named video keeps the scrim")
   let phone = player_tester(true, "E2.mp4", ["E1.mp4", "E2.mp4", "E3.mp4"], [], [], window=(390.0, 844.0, 2), subtitled=true, pin=pinned(2000.0), comma=true, use_sf_theme=true)
   phone.host_says_finger(Some(true))
   phone.draw()

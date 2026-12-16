@@ -177,7 +177,7 @@ EXE=${RERECORD_EXE:-$A/out/pion-ui/linux-rerecord/stillfail}
 [ -x "$EXE" ] || die "no $EXE (scripts/linux.sh build, STILLFAIL_RERECORD=1)"
 
 export E2E_WORK="${E2E_WORK:-$(cd "$ROOT/.." && pwd)/e2e-local}"
-export E2E_STATION="${E2E_STATION:-/tmp/mbui-e2e-$(id -u)}"
+export E2E_STATION="${E2E_STATION:-/tmp/stillfail-e2e-$(id -u)}"
 down() { [ -n "${E2E_KEEP:-}" ] || bash "$ROOT/scripts/e2e-local.sh" down > /dev/null 2>&1; }
 # (everything up is this script's while it runs, and down as it ends, however it ends)
 trap down EXIT

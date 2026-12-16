@@ -87,7 +87,7 @@ let typed_views_on : signals::Ref[Bool] = signals::ref_new(false)
 
 /// The typed views that came on the bus, each with the value made of what it said beside its rows (`typed_of`):
 /// newest last; those of a value a subscription holds kept, the others let go of past `typed_kept_most`.
-let typed_heads : Array[(codec::Json, core_bus::TypedView)] = []
+let typed_heads : Array[(codec::Json, core_bus::TypedView, Option[ChatSizes])] = []
 
 /// How many typed views no subscription holds are kept: those taken off the bus whose message is on its way to the
 /// subscription (left for the frame, `parsed_left`). What a list shows as kept keeps its own (sfbase's last_said).

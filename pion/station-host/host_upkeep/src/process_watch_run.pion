@@ -228,19 +228,19 @@ pub fn ProcessWatchHandle::next_oom_notice(self : ProcessWatchHandle) -> Option[
 }
 
 fn ProcessWatchHandle::push_oom_kill(self : ProcessWatchHandle, kill : KmsgKill) -> Unit {
-  let q = self.oom_kills.lock()
-  if self.stopped.load() != 0 || q.length() >= self.most { self.oom_kills.unlock(); return }
-  q.push((kill.usec, kill.pid, kill.name))
-  self.oom_kills.unlock()
+  let kept = self.oom_kills.with_lock(fn(q) {
+    if self.stopped.load() != 0 || q.length() >= self.most { false } else { q.push((kill.usec, kill.pid, kill.name)); true }
+  })
+  if !kept { return }
   if self.woken.fetch_add(1) == 0 { let _ = self.wake.send(true) }
 }
 
 fn ProcessWatchHandle::take_oom_kills(self : ProcessWatchHandle) -> Array[KmsgKill] {
-  let q = self.oom_kills.lock()
   let out : Array[KmsgKill] = []
-  for k in q { out.push(KmsgKill::{ usec: k.0, pid: k.1, name: k.2 }) }
-  q.clear()
-  self.oom_kills.unlock()
+  self.oom_kills.with_lock(fn(q) {
+    for k in q { out.push(KmsgKill::{ usec: k.0, pid: k.1, name: k.2 }) }
+    q.clear()
+  })
   out
 }
 
@@ -298,10 +298,10 @@ fn watch_refused(done : host_http::Pending) -> Unit {
 
 // A page asks: answered with the snapshot once the looks it wakes have been made (at once if they are going).
 pub fn ProcessWatchHandle::want(self : ProcessWatchHandle, done : host_http::Pending) -> Unit {
-  let q = self.queue.lock()
-  if self.stopped.load() != 0 || q.length() >= self.most { self.queue.unlock(); watch_refused(done); return }
-  q.push(done)
-  self.queue.unlock()
+  let kept = self.queue.with_lock(fn(q) {
+    if self.stopped.load() != 0 || q.length() >= self.most { false } else { q.push(done); true }
+  })
+  if !kept { watch_refused(done); return }
   // (only the sender that finds `woken` at nought sends, into a channel of one the thread empties before it clears
   // `woken`: no send waits)
   if self.woken.fetch_add(1) == 0 { let _ = self.wake.send(true) }
@@ -311,33 +311,34 @@ pub fn ProcessWatchHandle::want(self : ProcessWatchHandle, done : host_http::Pen
 /// chat's`, the watch stopped). Waits for the thread, never for the process to go.
 pub fn ProcessWatchHandle::end(self : ProcessWatchHandle, pid : Int, session : String) -> Result[String, String] {
   let reply : Channel[Result[String, String]] = Channel::new(1)
-  let q = self.ends.lock()
-  if self.stopped.load() != 0 || q.length() >= self.most { self.ends.unlock(); return Err("the station is stopping or busy: ask again") }
-  q.push((pid, session, reply))
-  self.ends.unlock()
+  let kept = self.ends.with_lock(fn(q) {
+    if self.stopped.load() != 0 || q.length() >= self.most { false } else { q.push((pid, session, reply)); true }
+  })
+  if !kept { return Err("the station is stopping or busy: ask again") }
   if self.woken.fetch_add(1) == 0 { let _ = self.wake.send(true) }
   match reply.recv_timeout(30000L) { Ok(Some(r)) => r; _ => Err("the station is stopping or busy: ask again") }
 }
 
 fn ProcessWatchHandle::take_ends(self : ProcessWatchHandle) -> Array[(Int, String, Channel[Result[String, String]])] {
-  let q = self.ends.lock()
   let out : Array[(Int, String, Channel[Result[String, String]])] = []
-  for e in q { out.push(e) }
-  q.clear()
-  self.ends.unlock()
+  self.ends.with_lock(fn(q) {
+    for e in q { out.push(e) }
+    q.clear()
+  })
   out
 }
 
 // What was asked since the thread last took it; with `stop`, the watch stopped too (nothing taken after).
 fn ProcessWatchHandle::take(self : ProcessWatchHandle, stop : Bool) -> Array[host_http::Pending] {
-  let q = self.queue.lock()
   let out : Array[host_http::Pending] = []
-  // (once stopped, nothing more looked at for any ask: those left are refused at the end)
-  if !stop && self.stopped.load() != 0 { self.queue.unlock(); return out }
-  if stop { self.stopped.store(1) }
-  for d in q { out.push(d) }
-  q.clear()
-  self.queue.unlock()
+  self.queue.with_lock(fn(q) {
+    // (once stopped, nothing more looked at for any ask: those left are refused at the end)
+    if stop || self.stopped.load() == 0 {
+      if stop { self.stopped.store(1) }
+      for d in q { out.push(d) }
+      q.clear()
+    }
+  })
   out
 }
 
@@ -363,11 +364,11 @@ pub fn ProcessWatchHandle::stop(self : ProcessWatchHandle) -> Unit {
 
 // Subscribe to continuous resource snapshots (`GET /resources` SSE): returns an unbounded channel receiving each look's JSON.
 pub fn ProcessWatchHandle::follow(self : ProcessWatchHandle, id : Int64) -> Option[Channel[String]] {
-  let f = self.followers.lock()
-  if self.stopped.load() != 0 || f.length() >= self.most { self.followers.unlock(); return None }
   let ch : Channel[String] = Channel::new(0)
-  f.set(id, ch)
-  self.followers.unlock()
+  let kept = self.followers.with_lock(fn(f) {
+    if self.stopped.load() != 0 || f.length() >= self.most { false } else { f.set(id, ch); true }
+  })
+  if !kept { return None }
   if self.woken.fetch_add(1) == 0 { let _ = self.wake.send(true) }
   Some(ch)
 }
@@ -391,11 +392,12 @@ fn ProcessWatchHandle::has_followers(self : ProcessWatchHandle) -> Bool {
 }
 
 fn ProcessWatchHandle::notify_followers(self : ProcessWatchHandle, watch : ProcessWatch) -> Unit {
-  let f = self.followers.lock()
-  if f.length() == 0 { self.followers.unlock(); return }
-  let text = base_codec::json_stringify(watch.snapshot())
-  for k in f.keys() { match f.get(k) { Some(ch) => { let _ = ch.send(text) }; None => () } }
-  self.followers.unlock()
+  self.followers.with_lock(fn(f) {
+    if f.length() > 0 {
+      let text = base_codec::json_stringify(watch.snapshot())
+      for k in f.keys() { match f.get(k) { Some(ch) => { let _ = ch.send(text) }; None => () } }
+    }
+  })
 }
 
 // The looks' timing (watch.ts `want`): `due` the next look (-1: none going); those waiting are answered after it.
@@ -809,16 +811,15 @@ fn resolve_session_by_proc_cwd(data : String, alive_pids : Array[Int]) -> Option
   if alive_pids.length() == 0 { return None }
   let db = match sql_db::Db::attach(data + "/stillfail.db") { Ok(d) => d; Err(_) => return None }
   let cache = {
-    let m = PROC_CWD_ARCHIVED_CACHE.lock()
-    let c = match m.get(data) {
-      Some(existing) => existing
-      None => {
-        let created = ArchivedDirCache::new()
-        m.set(data, created)
-        created
+    // (a cache is a handle of its own lock, shared by design)
+    let created = ArchivedDirCache::new()
+    let mut c = created
+    PROC_CWD_ARCHIVED_CACHE.with_lock(fn(m) {
+      match m.get(data) {
+        Some(existing) => c = existing
+        None => m.set(data, created)
       }
-    }
-    PROC_CWD_ARCHIVED_CACHE.unlock()
+    })
     c
   }
   let mut found : Option[String] = None

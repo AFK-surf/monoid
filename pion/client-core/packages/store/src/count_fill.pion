@@ -4,6 +4,7 @@ import "base_codec"
 enum CountSource {
   Running
   ConnectRunning
+  ConnectActive
   Tags
   Workspace
 }
@@ -11,6 +12,7 @@ enum CountSource {
 fn CountSource::defs(self : CountSource, filling : Bool) -> Array[(String, String)] {
   match self {
     CountSource::ConnectRunning => connect_running_defs(filling)
+    CountSource::ConnectActive => connect_active_defs(filling)
     CountSource::Running => run_count_defs(filling)
     CountSource::Tags => tag_count_defs(filling)
     CountSource::Workspace => workspace_count_defs(filling)
@@ -21,6 +23,7 @@ fn CountSource::defs(self : CountSource, filling : Bool) -> Array[(String, Strin
 fn count_step(db : sql::Sql, n : Int, source : CountSource) -> sql::SqlResult[Bool] {
   let (keys, cursor, table, slots, first) = match source {
     CountSource::ConnectRunning => ("station, key", "session_connect_running_fill", "session", "?, ?", "station")
+    CountSource::ConnectActive => ("station, key", "session_connect_active_fill", "session", "?, ?", "station")
     CountSource::Running => ("station, archived, id", "chat_running_counts_fill", "chat", "?, ?, ?", "station")
     CountSource::Tags => ("tag, archived, station, id", "chat_tag_counts_fill", "chat_tag", "?, ?, ?, ?", "tag")
     CountSource::Workspace => (CHAT_WS_KEYS, "chat_ws_counts_fill", "chat_counts", "?,?,?,?,?,?,?", "station")
@@ -39,6 +42,7 @@ fn count_step(db : sql::Sql, n : Int, source : CountSource) -> sql::SqlResult[Bo
   if rows.length() > 0 {
     let put = match source {
       CountSource::ConnectRunning => connect_count_page(page)
+      CountSource::ConnectActive => connect_active_page(page)
       CountSource::Workspace => if params.length() == 1 { CHAT_WS_FIRST } else { CHAT_WS_NEXT }
       CountSource::Running =>
       "INSERT INTO chat_running_counts SELECT station, 1 FROM (SELECT station, archived, id, state" + page + ") WHERE archived=0 AND state IS 'run' AND id<>'' ON CONFLICT DO UPDATE SET n=n+1"
@@ -82,7 +86,7 @@ fn maint_counts(db : sql::Sql, b : Option[sql::Budget], n : Int, source : CountS
   match step {
     MaintStepped::More(false) => {
       let name = source.defs(false)[0].0
-      db.verified_tables.remove(name + "_fill")
+      db.verified_tables.remove(source.defs(true)[0].0)
       db.verified_tables.set(name, true)
     }
     _ => ()

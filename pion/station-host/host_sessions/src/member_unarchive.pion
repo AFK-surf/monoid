@@ -22,19 +22,21 @@ let RESTORE_WAITERS : Mutex[Map[String,Array[Channel[Result[Unit,String]]]]] = M
 let LAST_LOCAL_CONFIGS : Mutex[Map[String,base_codec::Json]] = Mutex::new(Map::new())
 
 fn settle_restore_state(key : String, result : Result[Unit,String]) -> Option[String] {
-  let left = RESTORES.lock()
-  let err_out = match result {
-    Ok(_) => { let _ = left.remove(key); None }
-    Err(e) => {
-      left.set(key,"restoring the archived workspace: " + e)
-      Some(e)
+  let waiters : Array[Channel[Result[Unit,String]]] = []
+  let err_out = RESTORES.with_lock(fn(left) {
+    let err_out = match result {
+      Ok(_) => { let _ = left.remove(key); None }
+      Err(e) => {
+        left.set(key,"restoring the archived workspace: " + e)
+        Some(e)
+      }
     }
-  }
-  let wm = RESTORE_WAITERS.lock()
-  let waiters = match wm.get(key) { Some(ws) => ws; None => [] }
-  let _ = wm.remove(key)
-  RESTORE_WAITERS.unlock()
-  RESTORES.unlock()
+    RESTORE_WAITERS.with_lock(fn(wm) {
+      if let Some(ws) = wm.get(key) { for ch in ws { waiters.push(ch) } }
+      let _ = wm.remove(key)
+    })
+    err_out
+  })
   for ch in waiters { let _ = ch.send(result) }
   err_out
 }
@@ -49,19 +51,17 @@ enum RestoreBarrier {
 // `begin_restore` (which holds the room lease and emits `Request::Release`), never starts a
 // lease-less restore on its own.
 fn try_enter_restore_barrier(key : String) -> RestoreBarrier {
-  let held = RESTORES.lock()
-  if held.get(key) == Some("") {
-    let ch : Channel[Result[Unit,String]] = Channel::new(1)
-    let wm = RESTORE_WAITERS.lock()
-    let ws = match wm.get(key) { Some(xs) => xs; None => [] }
-    ws.push(ch)
-    wm.set(key, ws)
-    RESTORE_WAITERS.unlock()
-    RESTORES.unlock()
-    return RestoreBarrier::Wait(ch)
-  }
-  RESTORES.unlock()
-  RestoreBarrier::Ready
+  RESTORES.with_lock(fn(held) {
+    if held.get(key) == Some("") {
+      let ch : Channel[Result[Unit,String]] = Channel::new(1)
+      RESTORE_WAITERS.with_lock(fn(wm) {
+        let ws = match wm.get(key) { Some(xs) => xs; None => [] }
+        ws.push(ch)
+        wm.set(key, ws)
+      })
+      RestoreBarrier::Wait(ch)
+    } else { RestoreBarrier::Ready }
+  })
 }
 
 /// Barrier ensuring any in-flight cold workspace restore finishes before
@@ -88,10 +88,10 @@ fn wait_session_restore(stop : host_runtime::CancelToken, key : String, on_wait~
 // session's room (whoever holds it now, a maintenance pass packing it, a command in it, let go first), told back to
 // the actor by `Release`, which hands the session what waited for it.
 fn begin_restore(w : World, s : Scope, owner : TurnOwner, key : String) -> Unit {
-  let held = RESTORES.lock()
-  if held.get(key) == Some("") { RESTORES.unlock(); return }
-  held.set(key,"")
-  RESTORES.unlock()
+  let started = RESTORES.with_lock(fn(held) {
+    if held.get(key) == Some("") { false } else { held.set(key,""); true }
+  })
+  if !started { return }
   let rooms = owner.rooms
   let data = owner.data
   let stop = owner.stop
@@ -206,15 +206,16 @@ fn read_local_connect_config(_w : Option[World], data : String, connect_id : Str
       Ok((base_codec::json_null(), base_codec::json_null()))
     }
     Ok(Some(cfg)) => {
-      let cache = LAST_LOCAL_CONFIGS.lock()
-      cache.set(data, cfg)
-      LAST_LOCAL_CONFIGS.unlock()
+      LAST_LOCAL_CONFIGS.with_lock(fn(cache) {
+        cache.set(data, cfg)
+      })
       Ok((cfg, local_connect_desc(cfg, connect_id)))
     }
     Err(e) => {
-      let cache = LAST_LOCAL_CONFIGS.lock()
-      let prev = cache.get(data)
-      LAST_LOCAL_CONFIGS.unlock()
+      let mut prev : Option[base_codec::Json] = None
+      LAST_LOCAL_CONFIGS.with_lock(fn(cache) {
+        prev = cache.get(data)
+      })
       match prev {
         Some(cfg) => Ok((cfg, local_connect_desc(cfg, connect_id)))
         None => Err(e)

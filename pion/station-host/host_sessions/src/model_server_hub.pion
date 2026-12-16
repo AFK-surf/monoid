@@ -329,10 +329,10 @@ fn ms_refresh_snapshot(ms : ModelServers, snap_lock : Mutex[ModelServersSnapBook
       external: e.external,
     }))
   }
-  let book = snap_lock.lock()
-  book.by_id.clear()
-  for kv in next { book.by_id.set(kv.0, kv.1) }
-  snap_lock.unlock()
+  snap_lock.with_lock(fn(book) {
+    book.by_id.clear()
+    for kv in next { book.by_id.set(kv.0, kv.1) }
+  })
 }
 
 /// Synchronously loads persisted `at` ports from `<data>/run/model-servers.json` into the initial snapshot
@@ -340,20 +340,20 @@ fn ms_refresh_snapshot(ms : ModelServers, snap_lock : Mutex[ModelServersSnapBook
 fn ms_seed_initial_at_ports(data : String, snap_lock : Mutex[ModelServersSnapBook]) -> Unit {
   let (_, given) = read_model_server_ports(data)
   if given.length() == 0 { return }
-  let book = snap_lock.lock()
-  for id in given.keys() {
-    let port = given[id]
-    book.by_id.set(id, ServerSnap::{
-      state: "cold",
-      error_key: "",
-      error_args: [],
-      running: None,
-      address: Some(server_address(port)),
-      offered: false,
-      external: false,
-    })
-  }
-  snap_lock.unlock()
+  snap_lock.with_lock(fn(book) {
+    for id in given.keys() {
+      let port = given[id]
+      book.by_id.set(id, ServerSnap::{
+        state: "cold",
+        error_key: "",
+        error_args: [],
+        running: None,
+        address: Some(server_address(port)),
+        offered: false,
+        external: false,
+      })
+    }
+  })
 }
 
 /// Starts the dedicated `ModelServers` actor thread on `s` using `host_runtime::Reactor` (zero polling).
@@ -712,12 +712,13 @@ fn ModelServersHandle::address(self : ModelServersHandle, id : String) -> Option
 }
 
 fn ModelServersHandle::view_json(self : ModelServersHandle, id : String, lang : String) -> base_codec::Json {
-  let b = self.snap.lock()
-  let res = match b.by_id.get(id) {
-    Some(sn) => ms_snap_view_json(sn, lang)
-    None => base_codec::json_obj([("state", base_codec::json_str("cold"))])
-  }
-  self.snap.unlock()
+  let res = self.snap.with_lock(fn(b) {
+    let res = match b.by_id.get(id) {
+      Some(sn) => ms_snap_view_json(sn, lang)
+      None => base_codec::json_obj([("state", base_codec::json_str("cold"))])
+    }
+    res
+  })
   res
 }
 

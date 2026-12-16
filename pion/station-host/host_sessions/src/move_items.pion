@@ -15,7 +15,7 @@ import "station_sys"
 // told by `move.told` and given again to an ask of it again; a clone is answered at once and its end told by
 // `move.repo.made`. Its own threads, beside the mover's: nothing here waits on the sessions actor but a job's start.
 
-let MOVE_ITEMS_SERVED : Array[String] = ["move.repo.", "move.setting.put", "move.setting.back", "move.job.", "move.sizes"]
+let MOVE_ITEMS_SERVED : ImmArray[String] = ["move.repo.", "move.setting.put", "move.setting.back", "move.job.", "move.sizes"]
 // Where a bundle's bytes are written as they come (repos.ts: `<data>/move/in/repos`).
 let MOVE_REPOS_SPOOL : String = "move/in/spool"
 // told.ts TOLD_EVERY_MS: how often a step under way tells its asker it still works.
@@ -80,7 +80,7 @@ pub fn MoveItems::start(w : World, s : Scope, data : String, plane : host_mesh::
       }
     })
   }
-  let _ = plane.serve(MOVE_ITEMS_SERVED, base_codec::json_obj([]), m.peers, 0L, spooled=["move.repo.bundle"], spool_dir=MOVE_REPOS_SPOOL)
+  let _ = plane.serve(MOVE_ITEMS_SERVED.to_array(), base_codec::json_obj([]), m.peers, 0L, spooled=["move.repo.bundle"], spool_dir=MOVE_REPOS_SPOOL)
   m
 }
 
@@ -104,13 +104,15 @@ fn MoveItems::answer(self : MoveItems, w : World, s : Scope, data : String, plan
     "move.repo.have" => Some(Ok(host_upkeep::move_repo_have(w, data, request)))
     "move.repo.make" => {
       if url == "" { return Some(Err("no remote named")) }
-      let c = self.clones.lock()
-      let cloning = c.get(url) == Some(true)
-      if !cloning && host_upkeep::repo_clone_of(w, data, url).is_none() { c.set(url, true) } else if !cloning {
-        self.clones.unlock()
+      let (cloning, exists) = self.clones.with_lock(fn(c) {
+        let cloning = c.get(url) == Some(true)
+        let exists = !cloning && host_upkeep::repo_clone_of(w, data, url).is_some()
+        if !cloning && !exists { c.set(url, true) }
+        (cloning, exists)
+      })
+      if exists {
         return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("made", base_codec::json_bool(host_upkeep::repo_made_here(w, data, url)))])))
       }
-      self.clones.unlock()
       if cloning { return Some(Ok(base_codec::json_obj([("cloning", base_codec::json_bool(true))]))) }
       // (answered at once: the clone goes on by itself, and its end is told to the station that asked)
       let peer = req.peer

@@ -139,7 +139,7 @@ fn pace_read_cache_clear() -> Unit {
 }
 
 fn pace_snap_of(s : PaceReadState) -> PaceReadSnap {
-  PaceReadSnap::{ version: s.version, quotas: s.quotas, spend: s.spend, speed_quarters: s.speed_quarters, cache_hours: s.cache_hours, cache_quarters: s.cache_quarters }
+  PaceReadSnap::{ version: s.version, quotas: s.quotas.copy(), spend: s.spend.copy(), speed_quarters: s.speed_quarters.copy(), cache_hours: s.cache_hours.copy(), cache_quarters: s.cache_quarters.copy() }
 }
 
 /// The sessions actor's look (one `PRAGMA data_version` on its own connection, no table read): the version kept of
@@ -249,7 +249,7 @@ fn pace_read_speed(db : sql_db::Db, has_15m : Bool, has_scope_totals : Bool, spe
 }
 
 /// The cache statistic's columns `usage_cache_read` gives, in `PACE_CACHE_OF_METRICS`' order.
-let PACE_CACHE_READ_COLUMNS : Array[String] = ["total_in", "cache_read", "cont", "drop_count", "drop_hot", "drop_ttl", "drop_switch", "expected_tok", "lost_tok", "lost_1h", "lost_5m", "lost_in"]
+let PACE_CACHE_READ_COLUMNS : ImmArray[String] = ["total_in", "cache_read", "cont", "drop_count", "drop_hot", "drop_ttl", "drop_switch", "expected_tok", "lost_tok", "lost_1h", "lost_5m", "lost_in"]
 
 fn pace_read_cache_rows(db : sql_db::Db, hours : Bool, from_quarter : Int64) -> Result[Array[PaceCacheRow], String] {
   let rows = match builders_usage::usage_cache_read(db, hours, from_quarter) { Ok(r) => r; Err(e) => return Err(e.message) }
@@ -493,16 +493,17 @@ fn pace_read_commit(book : PaceReadBook, data : String, plan : PaceReadPlan, f :
 
 /// The one refresh at a time of `data`'s: its lock, made as first asked for.
 fn pace_read_flight(data : String) -> Mutex[Int] {
-  let book = PACE_READ_CACHE.lock()
-  let m = match book.flights.get(data) {
-    Some(m) => m
-    None => {
-      let m : Mutex[Int] = Mutex::new(0)
-      book.flights.set(data, m)
-      m
+  let m = PACE_READ_CACHE.with_lock(fn(book) {
+    let m = match book.flights.get(data) {
+      Some(m) => m
+      None => {
+        let m : Mutex[Int] = Mutex::new(0)
+        book.flights.set(data, m)
+        m
+      }
     }
-  }
-  PACE_READ_CACHE.unlock()
+    m
+  })
   m
 }
 
@@ -518,27 +519,26 @@ fn pace_read_ensure(data : String, now : Int64, dv : Int64, open : () -> Result[
 }
 
 fn pace_read_ensure_held(data : String, now : Int64, dv : Int64, open : () -> Result[sql_db::Db, String], close : (sql_db::Db) -> Unit) -> Result[PaceReadSnap, String] {
-  let book = PACE_READ_CACHE.lock()
-  let prev = book.states.get(data)
-  let plan = pace_read_plan(prev, now, dv)
-  let (prev_quotas, prev_flags) = match prev {
-    Some(s) => (s.quotas, Some((s.has_15m, s.has_scope_totals, s.has_cache)))
-    None => ([], None)
-  }
-  if !plan.reads() {
-    let snap = match prev {
+  let mut prev_quotas : Array[PaceQuotaRow] = []
+  let mut cached : Option[PaceReadSnap] = None
+  let (plan, prev_flags) = PACE_READ_CACHE.with_lock(fn(book) {
+    let prev = book.states.get(data)
+    let plan = pace_read_plan(prev, now, dv)
+    let flags = match prev {
       Some(s) => {
-        book.tick += 1L
-        s.used = book.tick
-        Some(pace_snap_of(s))
+        if plan.reads() { prev_quotas = s.quotas.copy() } else {
+          book.tick += 1L
+          s.used = book.tick
+          cached = Some(pace_snap_of(s))
+        }
+        Some((s.has_15m, s.has_scope_totals, s.has_cache))
       }
       None => None
     }
-    PACE_READ_CACHE.unlock()
-    return match snap { Some(s) => Ok(s); None => Err("nothing kept") }
-  }
-  book.muts.set(data, [])
-  PACE_READ_CACHE.unlock()
+    if plan.reads() { book.muts.set(data, []) }
+    (plan, flags)
+  })
+  if !plan.reads() { return match cached { Some(s) => Ok(s); None => Err("nothing kept") } }
   let fetched = match open() {
     Ok(db) => {
       let r = pace_in_snapshot(db, fn() -> Result[PaceFetched, String] { pace_read_fetch(db, plan, prev_quotas, prev_flags) })
@@ -547,14 +547,15 @@ fn pace_read_ensure_held(data : String, now : Int64, dv : Int64, open : () -> Re
     }
     Err(e) => Err(e)
   }
-  let book2 = PACE_READ_CACHE.lock()
-  let muts = book2.muts.get(data).unwrap_or([])
-  book2.muts.remove(data)
-  let out = match fetched {
-    Ok(f) => Ok(pace_snap_of(pace_read_commit(book2, data, plan, f, muts, now, dv)))
-    Err(e) => Err(e)
-  }
-  PACE_READ_CACHE.unlock()
+  let mut out : Result[PaceReadSnap, String] = Err("nothing kept")
+  PACE_READ_CACHE.with_lock(fn(book2) {
+    let muts = book2.muts.get(data).unwrap_or([])
+    book2.muts.remove(data)
+    out = match fetched {
+      Ok(f) => Ok(pace_snap_of(pace_read_commit(book2, data, plan, f, muts, now, dv)))
+      Err(e) => Err(e)
+    }
+  })
   out
 }
 
@@ -570,23 +571,23 @@ fn pace_read_note_quota_delete(data : String, profile : String) -> Unit {
 }
 
 fn pace_read_note(data : String, m : PaceQuotaMut) -> Unit {
-  let book = PACE_READ_CACHE.lock()
-  match book.muts.get(data) {
-    Some(list) => list.push(m)
-    None => ()
-  }
-  match book.states.get(data) {
-    Some(s) => {
-      let next = pace_quota_apply(s.quotas, m, s.quota_hour - PACE_HOURS_WINDOW)
-      if !pace_quotas_same(s.quotas, next) {
-        s.quotas = next
-        s.version = book.next_version
-        book.next_version += 1L
-      }
+  PACE_READ_CACHE.with_lock(fn(book) {
+    match book.muts.get(data) {
+      Some(list) => list.push(m)
+      None => ()
     }
-    None => ()
-  }
-  PACE_READ_CACHE.unlock()
+    match book.states.get(data) {
+      Some(s) => {
+        let next = pace_quota_apply(s.quotas, m, s.quota_hour - PACE_HOURS_WINDOW)
+        if !pace_quotas_same(s.quotas, next) {
+          s.quotas = next
+          s.version = book.next_version
+          book.next_version += 1L
+        }
+      }
+      None => ()
+    }
+  })
 }
 
 /// The cache rows of allowed profiles the viewer sees (`ws`, the home one's '' where `home`) from `from` on, added

@@ -1,6 +1,5 @@
 import "collections"
 import "hostapi"
-import "pixels"
 import "sf"
 import "sfbase"
 import "sfpages"
@@ -307,6 +306,7 @@ fn context_menu_slots(v : view::View, wid : Int) -> Unit {
   // (复制图片: the image's pixels read, then onto the clipboard as a picture)
   v.show(at_once=true, fn() { context_copying.v.get() != "" && context.window == wid }, fn(p) {
     let image = context_copying.v.untracked()
+    ui::log("copy-image: start source=context-menu key=\{image}")
     let pixels = ui::tree_image_pixels(p, image, sfpages::image_copy_px)
     let state = fn() {
       match pixels() {
@@ -319,11 +319,9 @@ fn context_menu_slots(v : view::View, wid : Int) -> Unit {
       if s == 0 {
         return
       }
-      match signals::untracked(pixels) {
-        Some(ui::ImagePixels::PixelsRead(w, h, rgba)) => ui::clipboard_set_png(pixels::png(w, h, sfpages::unpremultiplied(rgba)))
-        _ => ()
-      }
+      let res = signals::untracked(pixels)
       context_copying.v.set("")
+      sfpages::finish_copy_image_pixels("context-menu", image, res)
     })
   }, loc="src/sfdesk/context_menu.pion@stillfail")
 }

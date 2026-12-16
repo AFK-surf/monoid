@@ -473,7 +473,13 @@ fn InboxKeptHeld::dependencies(self : InboxKeptHeld, ws : String) -> InboxKeptDe
     guard inbox_kept_ask(ws, key) is Some(ask) else { continue }
     deps.depend(key, ask.0, if ask.2 is None { ask.1 } else { "" }, ask.2)
     match one.item {
-      Some(item) => deps.depend(key, present::cj_string(item, "station").unwrap_or(""), present::cj_string(item, "session").unwrap_or(""), cm_opt_int(item, "thread"))
+      Some(item) => {
+        let st = present::cj_string(item, "station").unwrap_or("")
+        let thread = cm_opt_int(item, "thread")
+        deps.depend(key, st, present::cj_string(item, "session").unwrap_or(""), thread)
+        // Older JSON can omit the thread that the unread update selects by column.
+        if thread is None { inbox_dep_add(deps.dep_threads, st + "\u{1}", key) }
+      }
       None => ()
     }
     match one.moved_dep {
@@ -492,19 +498,24 @@ fn InboxKeptHeld::dirty(self : InboxKeptHeld, keys : Option[Array[String]]) -> U
   }
 }
 
-fn InboxMemo::advance_kept_over_chat_writes(self : InboxMemo, db : sql::Sql, st : String, rows : Array[RowTold], archived : ArchivedTold, before : Int64, after : Int64) -> Unit {
+fn InboxMemo::advance_kept_over_chat_writes(self : InboxMemo, db : sql::Sql, st : String, rows : Array[RowTold], archived : ArchivedTold, before : Int64, after : Int64, unread : Option[Map[Int, Bool]] = None) -> Unit {
   if after <= before || db.table_generation("chat") != after { return }
   for ws in self.kept.keys() {
     guard self.kept.get(ws) is Some(h) else { continue }
     if h.db_id != db.id || h.chat_gen != before { continue }
-    let deps = h.dependencies(ws)
     h.chat_gen = after
+    if rows.length() == 0 && !archived.touched && unread is None { continue }
+    let deps = h.dependencies(ws)
     if !deps.dep_all_by_station.contains(st) { continue }
     if archived.touched && archived.all {
       h.dirty(deps.dep_all_by_station.get(st))
       continue
     }
     let prefix = st + "\u{1}"
+    if unread is Some(threads) {
+      h.dirty(deps.dep_threads.get(prefix))
+      for thread in threads.keys() { h.dirty(deps.dep_threads.get(prefix + thread.to_string())) }
+    }
     if archived.touched {
       for k in archived.keys {
         h.dirty(deps.dep_ids.get(prefix + k))
@@ -538,7 +549,10 @@ fn InboxMemo::advance_kept_over_unread(self : InboxMemo, db : sql::Sql, st : Str
     if c.changed > 0 || c.legacy > 0 {
       let deps = h.dependencies(ws)
       match thread {
-        Some(n) => h.dirty(deps.dep_threads.get(st + "\u{1}" + n.to_string()))
+        Some(n) => {
+          h.dirty(deps.dep_threads.get(st + "\u{1}"))
+          h.dirty(deps.dep_threads.get(st + "\u{1}" + n.to_string()))
+        }
         None => h.dirty(deps.dep_all_by_station.get(st))
       }
     }

@@ -86,7 +86,7 @@ fn MockEnv::transport(self : MockEnv) -> builders_core::MuxTransport {
     },
     write_stdout_frame: fn(_head : Array[(String, base_codec::Json)], _body : Bytes) -> Bool { true },
     now_ms: fn() -> Int64 { self.now },
-    wall_ms: fn() -> Int64 { 1700000000000.to_int64() },
+    wall_ms: fn() -> Int64 { 1700000000000L },
     wait: fn(_ms : Int64) -> Option[host_shim::HostEvent] {
       if self.event_head < self.events.length() {
         let ev = self.events[self.event_head]

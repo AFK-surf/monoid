@@ -1697,6 +1697,7 @@ let words_keys : String =
 "android-misc.personal.restart.confirmGo\u{1e}" +
 "android-misc.personal.restart.confirmLead\u{1e}" +
 "android-misc.personal.restart.confirmRetry\u{1e}" +
+"android-misc.personal.restart.confirmRigs\u{1e}" +
 "android-misc.personal.restart.confirmTitle\u{1e}" +
 "android-misc.personal.restart.confirmVault\u{1e}" +
 "android-misc.personal.restart.confirmWorkspaces\u{1e}" +
@@ -4217,10 +4218,11 @@ let en_packed : String =
 "Reset\u{1e}" +
 "Continue only if your other devices are really lost or unusable. This cannot be undone.\u{1e}" +
 "Try my other devices first\u{1e}" +
+"Your tasks-only stations must be removed in Settings › Stations and bound again on those machines\u{1e}" +
 "Reset your trusted devices?\u{1e}" +
 "Your personal vault can be opened again only with its 24 recovery words\u{1e}" +
 "Every workspace with security mode on needs an admin to remove you and add you again; where you are the only owner, security mode must be reset on its stations\u{1e}" +
-"After resetting, only this device can approve computer tasks, phone debugging and new devices or use your vault. Approve other devices and debugging grants again. Reopen your personal vault with your recovery words.\u{1e}" +
+"After resetting, only this device can approve computer tasks, phone debugging and new devices or use your vault. Approve other devices and debugging grants again, remove and rebind your tasks-only stations, and reopen your personal vault with your recovery words.\u{1e}" +
 "{n} chats' grants need confirming\u{1e}" +
 "From before the update: confirm once and the phone lends again\u{1e}" +
 "To confirm\u{1e}" +
@@ -5108,7 +5110,7 @@ let en_packed : String =
 "Auto\u{1e}" +
 "Online\u{1e}" +
 "; \u{1e}" +
-"Choosing “My other devices are all gone” makes this device your only trusted device; workspaces with security mode on will need to remove and re-add you first, and your other devices will need to be approved again.\u{1e}" +
+"Choosing “My other devices are all gone” makes this device your only trusted device; workspaces with security mode on will need to remove and re-add you first, your tasks-only stations will need to be removed and bound again, and your other devices will need to be approved again.\u{1e}" +
 "Admin\u{1e}" +
 "Beta\u{1e}" +
 "Free\u{1e}" +
@@ -6478,7 +6480,7 @@ let en_packed : String =
 "{n} vaults recovered\u{1f}{n} vault recovered\u{1e}" +
 "These words open none of your vaults\u{1e}" +
 "Waiting for you\u{1e}" +
-"Makes this your only trusted device; others need re-approval and vaults need recovery words.\u{1e}" +
+"Makes this your only trusted device; others need re-approval, tasks-only stations need to be removed and bound again, and vaults need recovery words.\u{1e}" +
 "An earlier version left it in plain text on {station}, where agents can read it without approval. Once it is encrypted into your vault, only your devices can decrypt it, and agents need your approval each time they use it.\u{1e}" +
 "This library was left in plain text by an earlier version: its secrets are stored in plain text on the station, where agents can read them without approval\u{1e}" +
 "Not encrypted\u{1e}" +
@@ -6725,10 +6727,11 @@ let ja_packed : String =
 "リセットする\u{1e}" +
 "他のデバイスをすべて紛失した、または使用できない場合にのみ続行してください。この操作は取り消せません。\u{1e}" +
 "先に他のデバイスへ再試行\u{1e}" +
+"あなたが所有するタスク専用の station は、「設定 › Station」から削除してから各マシンで再バインドする必要があります\u{1e}" +
 "信頼済みデバイスをリセットしますか？\u{1e}" +
 "個人のキー保管庫を再び開くには、24 語の復元コードが必要です\u{1e}" +
 "セキュリティモードがオンのすべてのワークスペースで、管理者があなたを一度削除して再追加する必要があります。オーナーがあなただけの場合は、station 上でセキュリティモードをリセットする必要があります\u{1e}" +
-"リセット後はこの端末だけがパソコンのタスク、スマホのデバッグ、新しいデバイスの承認と保管庫の利用ができます。ほかの端末とデバッグの許可は再承認し、個人用保管庫は復旧コードで開いてください。\u{1e}" +
+"リセット後はこの端末だけがパソコンのタスク、スマホのデバッグ、新しいデバイスの承認と保管庫の利用ができます。ほかの端末とデバッグの許可は再承認し、タスク専用の station は削除して再バインドし、個人用保管庫は復旧コードで開いてください。\u{1e}" +
 "{n} 件のチャットの許可に確認が必要です\u{1e}" +
 "アップデート前に承認された許可です。一度確認するとスマートフォンの貸し出しが再開されます\u{1e}" +
 "確認待ち\u{1e}" +
@@ -7616,7 +7619,7 @@ let ja_packed : String =
 "自動割り当て\u{1e}" +
 "オンライン\u{1e}" +
 "；\u{1e}" +
-"「他のデバイスがすべて手元にない」を選ぶと、このデバイスが唯一の信頼済みデバイスになります。セキュリティモードがオンのワークスペースでは一度あなたを削除して再追加する必要があり、他のデバイスも再承認が必要になります。\u{1e}" +
+"「他のデバイスがすべて手元にない」を選ぶと、このデバイスが唯一の信頼済みデバイスになります。セキュリティモードがオンのワークスペースでは一度あなたを削除して再追加する必要があり、所有するタスク専用の station は削除して再バインドし、他のデバイスも再承認が必要になります。\u{1e}" +
 "管理者\u{1e}" +
 "ベータ版\u{1e}" +
 "無料\u{1e}" +
@@ -8986,7 +8989,7 @@ let ja_packed : String =
 "{n} 個のキー保管庫を復元しました\u{1f}{n} 個のキー保管庫を復元しました\u{1e}" +
 "一致するキー保管庫が見つかりませんでした\u{1e}" +
 "承認待ち\u{1e}" +
-"このデバイスが唯一の信頼済みデバイスになります。他のデバイスは再承認が必要になり、既存のキー保管庫はリカバリーフレーズで復元する必要があります。\u{1e}" +
+"このデバイスが唯一の信頼済みデバイスになります。他のデバイスは再承認、タスク専用の station は削除して再バインド、既存のキー保管庫はリカバリーフレーズでの復元が必要です。\u{1e}" +
 "以前のバージョンで平文のまま {station} 上に残された項目で、agent は承認なしで直接読み取れます。キー保管庫に暗号化すると、あなたのデバイスのみが復号でき、agent が使用するたびに承認が必要になります。\u{1e}" +
 "このライブラリは以前のバージョンで平文のまま残されたものです。シークレットは station 上に平文で保存され、agent が承認なしで直接読み取れます\u{1e}" +
 "未暗号化\u{1e}" +
@@ -9233,10 +9236,11 @@ let ko_packed : String =
 "재설정\u{1e}" +
 "다른 기기를 모두 분실했거나 사용할 수 없는 경우에만 계속하세요. 이 작업은 되돌릴 수 없습니다.\u{1e}" +
 "먼저 다른 기기에 다시 시도\u{1e}" +
+"본인 소유의 작업 전용 station은 ‘설정 › Station’에서 먼저 제거한 뒤 해당 머신에서 다시 바인딩해야 합니다\u{1e}" +
 "신뢰할 수 있는 기기를 재설정할까요?\u{1e}" +
 "개인 키 보관함은 24개 단어의 복구 코드로만 다시 열 수 있습니다\u{1e}" +
 "보안 모드가 켜진 모든 워크스페이스에서 관리자가 회원님을 제외했다가 다시 추가해야 합니다. owner가 회원님뿐이라면 station에서 보안 모드를 재설정해야 합니다\u{1e}" +
-"재설정 후 이 기기만 컴퓨터 작업, 휴대폰 디버깅, 새 기기를 승인하고 보관함을 사용할 수 있습니다. 다른 기기와 디버깅 권한은 다시 승인하고 개인 보관함은 복구 코드로 여세요.\u{1e}" +
+"재설정 후 이 기기만 컴퓨터 작업, 휴대폰 디버깅, 새 기기를 승인하고 보관함을 사용할 수 있습니다. 다른 기기와 디버깅 권한은 다시 승인하고, 작업 전용 station은 제거 후 다시 바인딩하며, 개인 보관함은 복구 코드로 여세요.\u{1e}" +
 "대화 {n}개의 권한 확인 필요\u{1e}" +
 "업데이트 전에 승인된 권한입니다. 한 번 확인하면 휴대폰 대여가 계속됩니다\u{1e}" +
 "확인 대기\u{1e}" +
@@ -10124,7 +10128,7 @@ let ko_packed : String =
 "자동 배정\u{1e}" +
 "온라인\u{1e}" +
 "; \u{1e}" +
-"'다른 기기가 모두 없습니다'를 선택하면 이 기기가 유일한 신뢰할 수 있는 기기가 됩니다. 보안 모드가 켜진 워크스페이스에서는 회원님을 제외했다가 다시 추가해야 하며, 다른 기기도 다시 승인을 받아야 합니다.\u{1e}" +
+"'다른 기기가 모두 없습니다'를 선택하면 이 기기가 유일한 신뢰할 수 있는 기기가 됩니다. 보안 모드가 켜진 워크스페이스에서는 회원님을 제외했다가 다시 추가해야 하며, 본인 소유의 작업 전용 station은 제거 후 다시 바인딩하고 다른 기기도 다시 승인을 받아야 합니다.\u{1e}" +
 "관리자\u{1e}" +
 "베타\u{1e}" +
 "무료\u{1e}" +
@@ -11494,7 +11498,7 @@ let ko_packed : String =
 "키 보관함 {n}개 복구됨\u{1f}키 보관함 {n}개 복구됨\u{1e}" +
 "일치하는 키 보관함이 없습니다\u{1e}" +
 "승인 대기\u{1e}" +
-"이 기기가 유일한 신뢰할 수 있는 기기가 됩니다. 다른 기기는 다시 승인해야 하며, 기존 키 보관함은 복구 코드로 복구해야 합니다.\u{1e}" +
+"이 기기가 유일한 신뢰할 수 있는 기기가 됩니다. 다른 기기는 다시 승인하고, 작업 전용 station은 제거 후 다시 바인딩하며, 기존 키 보관함은 복구 코드로 복구해야 합니다.\u{1e}" +
 "이전 버전에서 {station}에 평문으로 남은 항목이며 agent가 승인 없이 직접 읽을 수 있습니다. 키 보관함에 암호화하면 내 기기에서만 복호화할 수 있고, agent가 사용할 때마다 승인이 필요합니다.\u{1e}" +
 "이 라이브러리는 이전 버전에서 평문으로 남은 것입니다. 시크릿이 station에 평문으로 저장되어 agent가 승인 없이 직접 읽을 수 있습니다\u{1e}" +
 "암호화 안 됨\u{1e}" +
@@ -11741,10 +11745,11 @@ let zh_packed : String =
 "确认重置\u{1e}" +
 "只在你的其它设备确实都丢失或无法使用时继续。此操作无法撤销。\u{1e}" +
 "先重试连接旧设备\u{1e}" +
+"你名下只执行任务的 station 需在「设置 › Station」中先移除，再在该机器上重新绑定\u{1e}" +
 "重置受信任设备？\u{1e}" +
 "你的个人密钥库需要用 24 个单词的恢复码才能重新打开\u{1e}" +
 "每个已开启安全模式的 workspace 都需要管理员先将你移出再重新添加；只有你一位 owner 时，需在 station 上重置安全模式\u{1e}" +
-"重设后，仅本机能批准电脑任务和手机调试、使用密钥库和批准新设备。其他设备和原有调试授权需重新批准，个人密钥库需用恢复码打开。\u{1e}" +
+"重设后，仅本机能批准电脑任务和手机调试、使用密钥库和批准新设备。其他设备和原有调试授权需重新批准，只执行任务的 station 需移除后重新绑定，个人密钥库需用恢复码打开。\u{1e}" +
 "{n} 个对话的授权需要确认\u{1e}" +
 "更新前批的授权，确认一次后手机继续出借\u{1e}" +
 "待确认\u{1e}" +
@@ -12632,7 +12637,7 @@ let zh_packed : String =
 "自动分配\u{1e}" +
 "在线\u{1e}" +
 "；\u{1e}" +
-"选「我的其它设备都不在了」后，这台设备会成为你唯一的受信任设备；已开启安全模式的 workspace 需先将你移出再重新添加，你的其它设备也需重新获批。\u{1e}" +
+"选「我的其它设备都不在了」后，这台设备会成为你唯一的受信任设备；已开启安全模式的 workspace 需先将你移出再重新添加，你名下只执行任务的 station 需移除后重新绑定，你的其它设备也需重新获批。\u{1e}" +
 "管理员\u{1e}" +
 "测试版\u{1e}" +
 "免费版\u{1e}" +
@@ -14002,7 +14007,7 @@ let zh_packed : String =
 "已恢复 {n} 个库\u{1f}已恢复 {n} 个库\u{1e}" +
 "恢复码不匹配任何库\u{1e}" +
 "待批准\u{1e}" +
-"此设备将成为唯一受信任设备；其他设备需重批，已有密钥库需用恢复码恢复。\u{1e}" +
+"此设备将成为唯一受信任设备；其他设备需重批，只执行任务的 station 需移除后重新绑定，已有密钥库需用恢复码恢复。\u{1e}" +
 "这是早期版本留下的明文条目，保存在 {station} 上，agent 可绕过批准直接读取。加密进密钥库后，仅你的设备能解密，agent 每次使用都需经你批准。\u{1e}" +
 "此库是早期版本留下的明文库：其中的密钥以明文保存在 station 上，agent 可绕过批准直接读取\u{1e}" +
 "未加密\u{1e}" +
@@ -14249,10 +14254,11 @@ let zh_tw_packed : String =
 "確認重設\u{1e}" +
 "只在你的其他裝置確實都遺失或無法使用時繼續。此操作無法復原。\u{1e}" +
 "先重試連線舊裝置\u{1e}" +
+"你名下只執行任務的 station 需在「設定 › Station」中先移除，再在該機器上重新綁定\u{1e}" +
 "重設受信任裝置？\u{1e}" +
 "你的個人金鑰庫需要用 24 個單字的復原碼才能重新開啟\u{1e}" +
 "每個已開啟安全模式的 workspace 都需要管理員先將你移出再重新新增；只有你一位 owner 時，需在 station 上重設安全模式\u{1e}" +
-"重設後，只有本機能核准電腦任務和手機偵錯、使用金鑰庫和核准新裝置。其他裝置和原有偵錯授權需重新核准，個人金鑰庫需用復原碼開啟。\u{1e}" +
+"重設後，只有本機能核准電腦任務和手機偵錯、使用金鑰庫和核准新裝置。其他裝置和原有偵錯授權需重新核准，只執行任務的 station 需移除後重新綁定，個人金鑰庫需用復原碼開啟。\u{1e}" +
 "{n} 個對話的授權需要確認\u{1e}" +
 "更新前核准的授權，確認一次後手機繼續出借\u{1e}" +
 "待確認\u{1e}" +
@@ -15140,7 +15146,7 @@ let zh_tw_packed : String =
 "自動分配\u{1e}" +
 "線上\u{1e}" +
 "；\u{1e}" +
-"選「我的其他裝置都不在了」後，這台裝置會成為你唯一的受信任裝置；已開啟安全模式的 workspace 需先將你移出再重新新增，你的其他裝置也需重新獲得核准。\u{1e}" +
+"選「我的其他裝置都不在了」後，這台裝置會成為你唯一的受信任裝置；已開啟安全模式的 workspace 需先將你移出再重新新增，你名下只執行任務的 station 需移除後重新綁定，你的其他裝置也需重新獲得核准。\u{1e}" +
 "管理員\u{1e}" +
 "測試版\u{1e}" +
 "免費版\u{1e}" +
@@ -16510,7 +16516,7 @@ let zh_tw_packed : String =
 "已復原 {n} 個金鑰庫\u{1f}已復原 {n} 個金鑰庫\u{1e}" +
 "復原碼與任何金鑰庫皆不相符\u{1e}" +
 "待核准\u{1e}" +
-"此裝置將成為唯一受信任裝置；其他裝置需重新核准，現有金鑰庫需用復原碼復原。\u{1e}" +
+"此裝置將成為唯一受信任裝置；其他裝置需重新核准，只執行任務的 station 需移除後重新綁定，現有金鑰庫需用復原碼復原。\u{1e}" +
 "這是早期版本留下的明文項目，儲存在 {station} 上，agent 可繞過核准直接讀取。加密進金鑰庫後，僅你的裝置能解密，agent 每次使用都需經你核准。\u{1e}" +
 "此庫是早期版本留下的明文庫：其中的金鑰以明文儲存在 station 上，agent 可繞過核准直接讀取\u{1e}" +
 "未加密\u{1e}" +

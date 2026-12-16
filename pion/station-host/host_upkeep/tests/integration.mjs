@@ -46,6 +46,31 @@ const run = (root, ...args) => runBinary(args, { ...process.env, TMPDIR: root },
 
 describe("host_upkeep integration", { concurrency: 3 }, () => {
 
+// Schedule the longest suites first (LPT) so concurrency=3 never ends with a single heavy test tail.
+test("live CopiesHandle actor: bounded export writes, DISK_LOW failover, offline catch-up/handover, clean stop, and 12k-message streaming RSS", async (t) => {
+  const root = await sandbox(t);
+  const { stderr } = await runBinary(["copies-live", root], { ...process.env, TMPDIR: root }, 90000);
+  assert.doesNotMatch(stderr, /an export failed|the export not told/, "CopiesHandle::stop must suppress false export failure warnings");
+});
+
+// (station/test/chat-handover-let-be.test.ts's cases: a chat's letting be of its restart cut-off goes with it)
+test("handover: a chat let be as a restart cut it off is let be there, of the same turn; a hand-over cut before it was counted takes it out there, or puts back the one there before", async (t) => {
+  for (const name of ["let-be", "let-be-cut", "let-be-cut-before"]) {
+    const root = await sandbox(t);
+    await run(root, "handover", root, name);
+  }
+});
+
+test("handover-wave7: usage-synced.json checkpoint/paged sync/forwarding and 30 vs 300 bounded A->B->A", async (t) => {
+  await runBinary(["w7-handover-usage", await sandbox(t)], { ...process.env, TMPDIR: await sandbox(t) }, 60000);
+  await runBinary(["w7-handover-bounded", await sandbox(t)], { ...process.env, TMPDIR: await sandbox(t) }, 60000);
+});
+
+test("handover: placings flush before returning, flush failure rolls back cleanly, and mid-handover receiver reboot drops and retries whole", async (t) => {
+  const data = await realpath(await sandbox(t));
+  await run(data, "handover", data, "w7b-handover-flush");
+});
+
 test("patrol workers open their databases together and report startup errors", async (t) => {
   const root = await sandbox(t);
   await runBinary(["patrol-start", root], { ...process.env, TMPDIR: root }, 10000);
@@ -69,20 +94,6 @@ ${fail ? "exit 1" : 'echo "$STILLFAIL_SHELL_MARK$HOME"'}
 test("the copies kept of other stations: heads only over what is here, files by hash, a corrupt head keeps every file", async (t) => {
   const root = await sandbox(t);
   await run(root, "copies", root);
-});
-
-test("live CopiesHandle actor: bounded export writes, DISK_LOW failover, offline catch-up/handover, clean stop, and 12k-message streaming RSS", async (t) => {
-  const root = await sandbox(t);
-  const { stderr } = await runBinary(["copies-live", root], { ...process.env, TMPDIR: root }, 90000);
-  assert.doesNotMatch(stderr, /an export failed|the export not told/, "CopiesHandle::stop must suppress false export failure warnings");
-});
-
-// (station/test/chat-handover-let-be.test.ts's cases: a chat's letting be of its restart cut-off goes with it)
-test("handover: a chat let be as a restart cut it off is let be there, of the same turn; a hand-over cut before it was counted takes it out there, or puts back the one there before", async (t) => {
-  for (const name of ["let-be", "let-be-cut", "let-be-cut-before"]) {
-    const root = await sandbox(t);
-    await run(root, "handover", root, name);
-  }
 });
 
 test("handover: share.borrow failure rollback, lent_undo reclaim, and 3-hop borrowed-profile guard", async (t) => {
@@ -268,6 +279,9 @@ test("sixteen concurrent handoffs change one row and restart recovers it", async
 // mesh admitted (host_upkeep handover_in.pion `answer_from`): shown there whole and once; cut in the middle or refused
 // there for want of a writable inbox, nothing of it kept there and the chat in sight here; forged requests refused.
 for (const [name, what] of [
+  ["machine-login-shell", "a chat on this machine's own login goes on where its CLI is only on the PATH its user's shell sets"],
+  ["machine-login-fnm", "a chat on this machine's own login goes on where its shell's PATH is a link gone once the shell ends"],
+  ["machine-login-zsh", "a chat on this machine's own login goes on where zsh's PATH, not split on IFS, is a link gone once it ends"],
   ["ok", "a chat handed over is shown there once, its files there, said gone and out of sight here"],
   ["replay", "a rows page asked again after its answer was lost is not put in twice"],
   ["rows-cut", "a hand-over cut while its rows go leaves nothing there and the chat here"],
@@ -305,9 +319,6 @@ for (const [name, what] of [
   ["connect-plugin-hand", "a connect plugin's connect given to another station or taken over: one station holds it at most at every step, and a holder that answers keeps it"],
   ["connect-feishu-threads", "a Feishu connect moved takes where its chats' words go with it, gone here once taken there, one term on each move; an unreadable file on either side or a login it lacks refuses it, never written over; one from before (or proving the hand-over without saying it takes the part) leaves it here"],
   ["lend-recover", "a lend begun as the station stopped is put right by what it changed; a chat's line taken off where the chat is here"],
-  ["machine-login-shell", "a chat on this machine's own login goes on where its CLI is only on the PATH its user's shell sets"],
-  ["machine-login-fnm", "a chat on this machine's own login goes on where its shell's PATH is a link gone once the shell ends"],
-  ["machine-login-zsh", "a chat on this machine's own login goes on where zsh's PATH, not split on IFS, is a link gone once it ends"],
   ["move-accounts-machines", "a plan asking after both of this machine's logins is answered from one reading of both"],
   ["machine-logins-start", "the station's own reading of its logins is made at once, and a question before it ends waits for it"],
   ["machine-logins-parallel", "this machine's Claude Code and Codex are read at once, and their reading kept"],
@@ -391,11 +402,6 @@ test("handover: history=without skips transcripts on both move and move.back whi
 test("handover: two-agent conversation moves together A -> B -> A preserving conv anchor and members_of", async (t) => {
   const data = await realpath(await sandbox(t));
   await run(data, "handover", data, "w7b-handover-conversation");
-});
-
-test("handover: placings flush before returning, flush failure rolls back cleanly, and mid-handover receiver reboot drops and retries whole", async (t) => {
-  const data = await realpath(await sandbox(t));
-  await run(data, "handover", data, "w7b-handover-flush");
 });
 
 test("handover: A->B->A file diffing, NULL-ts edits, live-key collision refusal, usage replay, and O(1) jobs.log append", async (t) => {
@@ -895,10 +901,5 @@ test("start_forewarn_patrol periodically emits relay conflict warnings and sweep
 test("run_archive_upkeep_if_due sweeps superseded runtime_sessions segments via runtime_sessions_page", async (t) => {
   const root = await sandbox(t);
   await run(root, "archive-upkeep-left-segments", root);
-});
-
-test("handover-wave7: usage-synced.json checkpoint/paged sync/forwarding and 30 vs 300 bounded A->B->A", async (t) => {
-  await runBinary(["w7-handover-usage", await sandbox(t)], { ...process.env, TMPDIR: await sandbox(t) }, 60000);
-  await runBinary(["w7-handover-bounded", await sandbox(t)], { ...process.env, TMPDIR: await sandbox(t) }, 60000);
 });
 });

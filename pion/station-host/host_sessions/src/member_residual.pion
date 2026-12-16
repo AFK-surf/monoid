@@ -15,7 +15,7 @@ import "station_jobs"
 // - `POST /station/restart` (P1-7: reuses production launcher control_fd)
 // - `POST /station/cloud-origin`
 
-let MEMBER_SEARCH_ALLOWED : Array[String] = ["chat", "message", "job", "file"]
+let MEMBER_SEARCH_ALLOWED : ImmArray[String] = ["chat", "message", "job", "file"]
 
 // P1-8: Restrict member search kinds strictly to PEOPLE = ["chat", "message", "job", "file"]
 // (matching station/src/api/routes/search.ts:17,51). Omitted kinds defaults to PEOPLE;
@@ -28,7 +28,7 @@ fn member_search_kinds(kinds_raw : String) -> Array[String] {
   let out : Array[String] = []
   for raw in trimmed.split(",") {
     let k = raw.trim()
-    if k != "" && MEMBER_SEARCH_ALLOWED.contains(k) && !out.contains(k) {
+    if k != "" && base_codec::string_in(MEMBER_SEARCH_ALLOWED, k) && !out.contains(k) {
       out.push(k)
     }
   }

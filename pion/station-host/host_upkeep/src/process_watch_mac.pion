@@ -77,13 +77,12 @@ pub fn AppBundles::check_deferred(
     Some(b) => b
     None => return false
   }
-  let map = self.known.lock()
-  if let Some(v) = map.get(bundle) {
-    self.known.unlock()
-    return v
-  }
-  map.set(bundle, false)
-  self.known.unlock()
+  let seen = self.known.with_lock(fn(map) {
+    let seen = map.get(bundle)
+    if seen.is_none() { map.set(bundle, false) }
+    seen
+  })
+  if let Some(v) = seen { return v }
   let known = self.known
   schedule(bundle + "/Contents/Info.plist", fn(plist : String) -> Unit {
     known.with_lock(fn(m) {

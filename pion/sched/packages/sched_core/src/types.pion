@@ -1055,3 +1055,12 @@ pub fn taints_json(ts : Array[Taint]) -> form::Json {
   }
   form::Json::Arr(out)
 }
+
+fn has_choice(xs : ImmArray[String], s : String) -> Bool {
+  for x in xs {
+    if x == s {
+      return true
+    }
+  }
+  false
+}

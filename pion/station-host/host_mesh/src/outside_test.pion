@@ -164,7 +164,7 @@ test "outside: no station of another workspace is heard for plugin.*, in any wor
       outside_ck(!outside_admits(store, OUT_ME, true, "w1", "st-x", m, bytes, OUT_SECS), m + " refused to an outsider")
       outside_ck(!outside_admits(store, OUT_ME, true, "w1", "st-far", m, bytes, OUT_SECS), m + " refused to another workspace's mate")
     }
-    outside_ck(!OUTSIDE_METHODS.contains(m), m + " is not open to other workspaces")
+    outside_ck(!base_codec::string_in(OUTSIDE_METHODS, m), m + " is not open to other workspaces")
   }
 }
 

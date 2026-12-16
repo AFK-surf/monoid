@@ -68,9 +68,9 @@ fn ManagedMcp::submit_refresh(self : ManagedMcp, versions : PeerVersions, ws : S
         Tell(_, hash) => self.changed_told(ws, peer, false, false, 0L, pk, hash)
         _ => {
           // No remote failure. Make the next tools listing eligible immediately.
-          let attempts = self.peer_last_attempt.lock()
-          let _ = attempts.remove(pk)
-          self.peer_last_attempt.unlock()
+          self.peer_last_attempt.with_lock(fn(attempts) {
+            let _ = attempts.remove(pk)
+          })
         }
       }
     }
@@ -80,18 +80,18 @@ fn ManagedMcp::submit_refresh(self : ManagedMcp, versions : PeerVersions, ws : S
 
 fn ManagedMcp::queue_digest(self : ManagedMcp, ws : String, peer : String, name : String, now : Int64, force : Bool) -> Unit {
   let key = peer_sync_key(ws, peer)
-  let versions = self.versions.lock()
-  let cooldown = self.peer_synced.with_lock(fn(synced) {
-    let cooldown = if synced.contains(key) { SYNCED_REVALIDATE_MS } else { RESYNC_COOLDOWN_MS }
-    cooldown
+  self.versions.with_lock(fn(versions) {
+    let cooldown = self.peer_synced.with_lock(fn(synced) {
+      let cooldown = if synced.contains(key) { SYNCED_REVALIDATE_MS } else { RESYNC_COOLDOWN_MS }
+      cooldown
+    })
+    let due = self.peer_last_attempt.with_lock(fn(attempts) {
+      let due = force || (match attempts.get(key) { Some(ts) => now - ts >= cooldown; None => true })
+      if due { attempts.set(key, now) }
+      due
+    })
+    if due { let _ = self.submit_refresh(versions, ws, peer, PeerOperation::Digest(name)) }
   })
-  let due = self.peer_last_attempt.with_lock(fn(attempts) {
-    let due = force || (match attempts.get(key) { Some(ts) => now - ts >= cooldown; None => true })
-    if due { attempts.set(key, now) }
-    due
-  })
-  if due { let _ = self.submit_refresh(versions, ws, peer, PeerOperation::Digest(name)) }
-  self.versions.unlock()
 }
 
 fn ManagedMcp::current_refresh(self : ManagedMcp, job : PeerWork, commit : () -> Unit) -> Bool {

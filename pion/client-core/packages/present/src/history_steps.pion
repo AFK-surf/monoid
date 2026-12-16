@@ -186,7 +186,11 @@ fn hs_path_key(k : String) -> Bool {
 
 /// `history.ts` `hint`: the words beside a step's name (its command, its file, what it searched for).
 pub fn hist_hint(text : String, tool : String) -> String {
-  let (unwrapped_tool, parsed) = unwrap_mcp_call(tool, act_args(text))
+  hs_hint(text, unwrap_mcp_call(tool, act_args(text)))
+}
+
+fn hs_hint(text : String, pair : (String, Option[base_codec::Json])) -> String {
+  let (unwrapped_tool, parsed) = pair
   let name = tool_name(unwrapped_tool)
   if name.ends_with(" on Web") {
     let q = match hs_arg_str(parsed, "query") {
@@ -279,7 +283,10 @@ pub fn hist_hint(text : String, tool : String) -> String {
 
 /// `history.ts` `describe`: what a call says it does (its `description`, `toolSummary` or `summary`).
 pub fn hist_describe(text : String) -> Option[String] {
-  let a = act_args(text)
+  hs_description(act_args(text))
+}
+
+fn hs_description(a : Option[base_codec::Json]) -> Option[String] {
   let d = match hs_arg_str(a, "description") {
     Some(v) => v
     None =>
@@ -296,7 +303,10 @@ pub fn hist_describe(text : String) -> Option[String] {
 
 /// `history.ts` `fileOf`: the file a call reads or writes.
 pub fn hist_file_of(text : String, tool : String) -> Option[String] {
-  let a = act_args(text)
+  hs_file(act_args(text), tool)
+}
+
+fn hs_file(a : Option[base_codec::Json], tool : String) -> Option[String] {
   for k in ["file_path", "target_file", "path", "Path", "notebook_path"] {
     match hs_arg_str(a, k) {
       Some(v) => if v.length() > 0 { return Some(clean_path(v)) }
@@ -314,7 +324,10 @@ pub fn hist_file_of(text : String, tool : String) -> Option[String] {
 
 /// `history.ts` `lineRangeOf`: the lines a read reads.
 pub fn hist_line_range(text : String) -> Option[(Double, Double)] {
-  let a = act_args(text)
+  hs_range(act_args(text))
+}
+
+fn hs_range(a : Option[base_codec::Json]) -> Option[(Double, Double)] {
   if a.is_none() {
     return None
   }
@@ -343,7 +356,11 @@ let g_hs_bash_name : regex::Regex = ts_re("^(?:cd|git|pnpm|npm|node|cargo|python
 
 /// `history.ts` `stepName`: a step's name as the history shows it.
 pub fn hist_step_name(tool : String, text : String) -> String {
-  let (unwrapped_tool, a) = unwrap_mcp_call(tool, act_args(text))
+  hs_step_name(unwrap_mcp_call(tool, act_args(text)))
+}
+
+fn hs_step_name(pair : (String, Option[base_codec::Json])) -> String {
+  let (unwrapped_tool, a) = pair
   let name = tool_name(unwrapped_tool)
   if name.ends_with(" on Web") {
     return "WebSearch"
@@ -441,10 +458,14 @@ let g_hs_loop : regex::Regex = ts_re("(?-u:\\b)(?:for|while)" + TS_S + "*\\(|\\.
 /// `history.ts` `pair`: each call with its result, a result by its call's id wherever that call stands, else the latest
 /// call before it with none yet; a script's lone call (or its posts and marks) taking the script's place.
 pub fn hist_pair(timeline : Array[base_codec::Json]) -> (Array[HistStep], Array[Int]) {
+  pair_from(timeline, 0, HistoryRead::new(timeline))
+}
+
+fn pair_from(timeline : Array[base_codec::Json], start : Int, read : HistoryRead) -> (Array[HistStep], Array[Int]) {
   let steps : Array[HistStep] = []
   let step_at : Array[Int] = []
   let by_call : Map[String, Int] = Map::new()
-  for i in 0..<timeline.length() {
+  for i in start..<timeline.length() {
     let e = timeline[i]
     if hw_s(e, "kind") != "tool_call" || hw_str(e, "kind").is_none() {
       step_at.push(-1)
@@ -459,11 +480,11 @@ pub fn hist_pair(timeline : Array[base_codec::Json]) -> (Array[HistStep], Array[
     }
   }
   let mut last : Option[Int] = None
-  for i in 0..<timeline.length() {
+  for i in start..<timeline.length() {
     let e = timeline[i]
     let kind = hw_s(e, "kind")
     if kind == "tool_call" {
-      last = Some(step_at[i])
+      last = Some(step_at[i - start])
     } else if kind == "tool_result" {
       let step = match hw_str(e, "callId") {
         Some(cid) => by_call.get(cid)
@@ -487,7 +508,7 @@ pub fn hist_pair(timeline : Array[base_codec::Json]) -> (Array[HistStep], Array[
       continue
     }
     let call_text = hw_s(e, "text")
-    if act_args(call_text).is_some() {
+    if read.call(st.call).raw.is_some() {
       continue
     }
     let prefix = cid + "#"
@@ -529,8 +550,7 @@ pub fn hist_pair(timeline : Array[base_codec::Json]) -> (Array[HistStep], Array[
       // A script can span many groups. Keep the first spelling order separately from map order.
       let seen : Map[String, Bool] = Map::new()
       for k in inner {
-        let c = timeline[steps[k].call]
-        let n = hist_step_name(hw_s(c, "tool"), hw_s(c, "text"))
+        let n = hs_step_name(read.call(steps[k].call).pair)
         if seen.get(n).is_none() {
           seen.set(n, true)
           names.push(n)
@@ -558,6 +578,7 @@ fn HeldPosts::find_resends(
   steps : Array[HistStep],
   step_at : Array[Int],
   sends : Array[(Int, String)],
+  start : Int,
 ) -> Unit {
   let mut remaining = sends.length()
   if remaining == 0 { return }
@@ -567,7 +588,7 @@ fn HeldPosts::find_resends(
       remaining -= 1
       let id = sends[remaining].1
       if self.sent.get(id) == Some(false) {
-        let st = steps[step_at[j]]
+        let st = steps[step_at[j - start]]
         match st.result {
           Some(r) if hist_failed(timeline, st) || g_hi_not_posted_any.is_match(hw_s(timeline[r], "text")) => ()
           _ => self.sent.set(id, true)
@@ -710,6 +731,19 @@ pub fn hist_group(
   md_of : (String) -> (base_codec::Json, String),
   lang : String,
 ) -> base_codec::Json {
+  group_read(timeline, steps, rows, base, known, md_of, lang, HistoryRead::new(timeline))
+}
+
+fn group_read(
+  timeline : Array[base_codec::Json],
+  steps : Array[HistStep],
+  rows : Array[HistRow],
+  base : Int,
+  known : ActKnown,
+  md_of : (String) -> (base_codec::Json, String),
+  lang : String,
+  read : HistoryRead,
+) -> base_codec::Json {
   let members : Array[Int] = []
   let thinking : Array[Int] = []
   for r in rows {
@@ -726,10 +760,10 @@ pub fn hist_group(
   for m in members {
     let call = steps[m].call
     let kind = match steps[m].script_count {
-      Some(n) => if n >= 2 { "other" } else { kind_of(tool(call), act_args(text(call))) }
-      None => kind_of(tool(call), act_args(text(call)))
+      Some(n) => if n >= 2 { "other" } else { kind_of(tool(call), read.call(call).raw) }
+      None => kind_of(tool(call), read.call(call).raw)
     }
-    let file = if kind == "read" || kind == "edit" { hist_file_of(text(call), tool(call)) } else { None }
+    let file = if kind == "read" || kind == "edit" { hs_file(read.call(call).raw, tool(call)) } else { None }
     let mut at = -1
     for i in 0..<counts.length() {
       if counts[i].0 == kind && at < 0 {
@@ -839,7 +873,7 @@ pub fn hist_group(
   }
   let thought = fn(i : Int) -> (String, base_codec::Json, String) {
     let raw = text(i)
-    let c = clean_thought_text(raw)
+    let c = read.thought(i)
     let cleaned = if c.length() > 0 { c } else { raw }
     let (md, first) = md_of(cleaned)
     (cleaned, md, first)
@@ -865,12 +899,13 @@ pub fn hist_group(
     }
     let call_text = text(st.call)
     let call_tool = tool(st.call)
-    let name = hist_step_name(call_tool, call_text)
-    let mut said = match told(call_tool, call_text, known, lang) {
+    let parsed = read.call(st.call)
+    let name = hs_step_name(parsed.pair)
+    let mut said = match told_call(parsed.name, parsed.pair.1, known, lang) {
       Some(s) => Some(s)
-      None => hist_describe(call_text)
+      None => hs_description(parsed.raw)
     }
-    let mut step_hint = hist_hint(call_text, call_tool)
+    let mut step_hint = hs_hint(call_text, parsed.pair)
     if said.is_none() {
       match st.script_count {
         Some(n) =>
@@ -887,12 +922,12 @@ pub fn hist_group(
       }
     }
     if said.is_none() && (name == "Read" || name == "Edit" || name == "Write") {
-      match hist_file_of(call_text, call_tool) {
+      match hs_file(parsed.raw, call_tool) {
         Some(file) => {
           let slash = hw_last_index(file, "/")
           let base_name = if slash >= 0 { file.slice(slash + 1, file.length()) } else { file }
           let dir_name = if slash > 0 { file.slice(0, slash) } else { "" }
-          let range = if name == "Read" { hist_line_range(call_text) } else { None }
+          let range = if name == "Read" { hs_range(parsed.raw) } else { None }
           said = Some(
             match range {
               Some((a, b)) => i18n::tr(lang, "core-logic.history.read.range", args=[("name", base_name), ("a", hw_int(a)), ("b", hw_int(b))])
@@ -906,7 +941,7 @@ pub fn hist_group(
     }
     let mut enriched = call_text
     if known.agents_known {
-      match act_args(call_text) {
+      match parsed.raw {
         Some(a) => {
           let mut raw_target : Option[String] = None
           for k in ["to", "recipient", "Recipient", "agent_id", "agentId", "conversationId", "chat"] {
@@ -973,12 +1008,12 @@ pub fn hist_group(
     if st.result.is_none() || failed_of(st) {
       return None
     }
-    let call_text = text(st.call)
+    let parsed = read.call(st.call)
     let call_tool = tool(st.call)
-    if hist_step_name(call_tool, call_text) != want || hist_describe(call_text).is_some() {
+    if hs_step_name(parsed.pair) != want || hs_description(parsed.raw).is_some() {
       return None
     }
-    hist_file_of(call_text, call_tool)
+    hs_file(parsed.raw, call_tool)
   }
   let run_took = fn(run : Array[Int]) -> Double {
     let mut total = 0.0
@@ -1038,7 +1073,7 @@ pub fn hist_group(
     let mut min_start : Option[Double] = None
     let mut max_end : Option[Double] = None
     for m in run {
-      match hist_line_range(text(steps[m].call)) {
+      match hs_range(read.call(steps[m].call).raw) {
         Some((a, b)) => {
           min_start = Some(match min_start { Some(x) => if a < x { a } else { x }; None => a })
           max_end = Some(match max_end { Some(x) => if b > x { b } else { x }; None => b })
@@ -1076,7 +1111,7 @@ pub fn hist_group(
       base_codec::json_obj([("old_string", base_codec::json_str(o)), ("new_string", base_codec::json_str(n))])
     }
     for m in run {
-      let a = match act_args(text(steps[m].call)) { Some(x) => x; None => continue }
+      let a = match read.call(steps[m].call).raw { Some(x) => x; None => continue }
       match hs_arg(a, "edits") {
         Some(base_codec::Json::Arr(es)) => {
           for e in es {

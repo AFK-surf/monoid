@@ -31,16 +31,16 @@ pub fn CopiesHandle::end_deletion(self : CopiesHandle) -> Unit {
 }
 
 pub fn CopiesHandle::begin_deletion_drain(self : CopiesHandle, until_us : Int64 = 0L) -> Option[Channel[Result[Unit, String]]] {
-  let _ = self.deleting.lock()
-  if !self.deletions_open() {
-    self.deleting.unlock()
-    return None
-  }
-  let _ = self.deletion_until_us.lock()
-  self.deletion_until_us.set(until_us)
-  self.deletion_until_us.unlock()
-  self.stop.store(COPIES_DRAINING)
-  self.deleting.unlock()
+  let open = self.deleting.with_lock(fn(_) {
+    if !self.deletions_open() {
+      false
+    } else {
+      self.deletion_until_us.set(until_us)
+      self.stop.store(COPIES_DRAINING)
+      true
+    }
+  })
+  if !open { return None }
   self.ring()
   Some(self.deletion_drained)
 }
@@ -54,10 +54,11 @@ fn CopiesHandle::deletion_drain_ready(self : CopiesHandle) -> Option[Channel[Res
 }
 
 fn CopiesHandle::take_said(self : CopiesHandle) -> Array[String] {
-  let said = self.said.lock()
-  let items = said.copy()
-  said.clear()
-  self.said.unlock()
+  let items : Array[String] = []
+  self.said.with_lock(fn(said) {
+    for s in said { items.push(s) }
+    said.clear()
+  })
   items
 }
 

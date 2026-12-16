@@ -58,16 +58,16 @@ fn MoveHandle::back_ended(self : MoveHandle, w : World, lang : host_upkeep::Word
   }
   let at = step_at(req.peer,told)
   self.set(at,base_codec::json_obj(ended))
-  let m = self.state.lock()
-  let order = match m.get("told-ended") { Some(t) => match base_codec::json_parse(t) { Ok(j) => strs_of(j); Err(_) => [] }; None => [] }
-  let kept : Array[String] = []
-  for k in order { if k != at { kept.push(k) } }
-  kept.push(at)
-  let drop = if kept.length() > ENDED_MOST { kept.length() - ENDED_MOST } else { 0 }
-  let left : Array[String] = []
-  for i in 0..<kept.length() { if i < drop { let _ = m.remove(kept[i]) } else { left.push(kept[i]) } }
-  m.set("told-ended",base_codec::json_stringify(station_common::json_str_arr(left)))
-  self.state.unlock()
+  self.state.with_lock(fn(m) {
+    let order = match m.get("told-ended") { Some(t) => match base_codec::json_parse(t) { Ok(j) => strs_of(j); Err(_) => [] }; None => [] }
+    let kept : Array[String] = []
+    for k in order { if k != at { kept.push(k) } }
+    kept.push(at)
+    let drop = if kept.length() > ENDED_MOST { kept.length() - ENDED_MOST } else { 0 }
+    let left : Array[String] = []
+    for i in 0..<kept.length() { if i < drop { let _ = m.remove(kept[i]) } else { left.push(kept[i]) } }
+    m.set("told-ended",base_codec::json_stringify(station_common::json_str_arr(left)))
+  })
   // (one told end lost: the asker asks again past its silence, and is given this end)
   match ask_station(lang,plane,req.workspace,req.peer,base_codec::json_obj(tell),None) { Err(e) => io_eprintln(w,"move: the end of a step not told yet: " + e); Ok(_) => () }
 }
@@ -95,10 +95,10 @@ fn MoveHandle::heard_told(self : MoveHandle, req : host_mesh::PeerRequest) -> Un
 fn MoveHandle::ask_step(self : MoveHandle, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, told : String) -> Result[base_codec::Json,String] {
   let ch : Channel[String] = Channel::new(16)
   let at = step_at(peer,told)
-  let m = self.waiting.lock()
-  m.set(at,ch)
-  self.waiting.unlock()
-  let forget = fn() -> Unit { let m = self.waiting.lock(); let _ = m.remove(at); self.waiting.unlock() }
+  self.waiting.with_lock(fn(m) {
+    m.set(at,ch)
+  })
+  let forget = fn() -> Unit { self.waiting.with_lock(fn(m) { let _ = m.remove(at) }) }
   let mut asking = true
   while true {
     if asking {
@@ -151,11 +151,12 @@ fn MoveHandle::note(self : MoveHandle, k : String, v : String) -> Unit {
 
 // What the peers' thread left, looked at: what was lent for each chat shown here, and each login a borrower is done with.
 fn MoveHandle::pending_now(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request]) -> Unit {
-  let m = self.pending.lock()
-  let all : Array[(String,String)] = []
-  for k in m.keys() { if k != "nudged" { all.push((k,m[k])) } }
-  m.clear()
-  self.pending.unlock()
+  let all = self.pending.with_lock(fn(m) {
+    let all : Array[(String,String)] = []
+    for k in m.keys() { if k != "nudged" { all.push((k,m[k])) } }
+    m.clear()
+    all
+  })
   let (_,home) = here_of(plane)
   for kv in all {
     let (k,v) = kv
@@ -275,15 +276,15 @@ fn MoveHandle::tool_ended(self : MoveHandle, w : World, lang : host_upkeep::Word
   }
   let at = step_at(peer,told)
   self.set(at,base_codec::json_obj(ended))
-  let m = self.state.lock()
-  let order = match m.get("told-ended") { Some(t) => match base_codec::json_parse(t) { Ok(j) => strs_of(j); Err(_) => [] }; None => [] }
-  let kept : Array[String] = []
-  for k in order { if k != at { kept.push(k) } }
-  kept.push(at)
-  let drop = if kept.length() > ENDED_MOST { kept.length() - ENDED_MOST } else { 0 }
-  let left : Array[String] = []
-  for i in 0..<kept.length() { if i < drop { let _ = m.remove(kept[i]) } else { left.push(kept[i]) } }
-  m.set("told-ended",base_codec::json_stringify(station_common::json_str_arr(left)))
-  self.state.unlock()
+  self.state.with_lock(fn(m) {
+    let order = match m.get("told-ended") { Some(t) => match base_codec::json_parse(t) { Ok(j) => strs_of(j); Err(_) => [] }; None => [] }
+    let kept : Array[String] = []
+    for k in order { if k != at { kept.push(k) } }
+    kept.push(at)
+    let drop = if kept.length() > ENDED_MOST { kept.length() - ENDED_MOST } else { 0 }
+    let left : Array[String] = []
+    for i in 0..<kept.length() { if i < drop { let _ = m.remove(kept[i]) } else { left.push(kept[i]) } }
+    m.set("told-ended",base_codec::json_stringify(station_common::json_str_arr(left)))
+  })
   match ask_station(lang,plane,ws,peer,base_codec::json_obj(tell),None) { Err(e) => io_eprintln(w,"move: the end of a tool step not told yet: " + e); Ok(_) => () }
 }

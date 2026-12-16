@@ -25,7 +25,7 @@ let THREAD_WAITS_MOST : Int = 16
 
 // What a thread waits in when it waits on its event loop or a timer (`/proc/<pid>/task/<tid>/wchan`): counted, never
 // named. A lock's or channel's wait (futex), a pipe's or a socket's read stay named: a part stuck there is what to find.
-let IDLE_WAITS : Array[String] = [
+let IDLE_WAITS : ImmArray[String] = [
   "ep_poll", "do_epoll_wait", "poll_schedule_timeout", "do_select", "do_sys_poll", "hrtimer_nanosleep", "do_nanosleep",
   "wait_woken", "inotify_read", "inet_csk_accept",
 ]

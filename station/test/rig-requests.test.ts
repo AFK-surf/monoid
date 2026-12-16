@@ -157,6 +157,22 @@ test("approved while the rig is away, the grant waits here and is brought when t
   assert.equal(await w.requests.decide("pat", second.id, WS, w.grant(second), null), null);
   assert.deepEqual([w.requests.get(second.id)!.status, w.requests.get(second.id)!.why], ["denied", "这台 station 拒绝了这份授权：signed by a key that is not on this rig's person's own lock"]);
   assert.match(w.told.at(-1)!, /was refused \(这台 station 拒绝了这份授权/);
+
+  // Malformed chain refusal stays on generic station.rig.refused (must not be misclassified as reset mismatch).
+  const third = await w.requests.ask("s2", RIG, WS, "a malformed chain", undefined);
+  w.rigAnswers({ refuses: "the lock brought is malformed" });
+  assert.equal(await w.requests.decide("pat", third.id, WS, w.grant(third), null), null);
+  assert.deepEqual([w.requests.get(third.id)!.status, w.requests.get(third.id)!.why], ["denied", "这台 station 拒绝了这份授权：the lock brought is malformed"]);
+
+  // Pinned personal-lock genesis mismatch (after resetting trusted devices) gives actionable localized guidance.
+  const fourth = await w.requests.ask("s2", RIG, WS, "after trusted reset", undefined);
+  w.rigAnswers({ refuses: "the lock brought is not the one this rig's person pinned on it" });
+  assert.equal(await w.requests.decide("pat", fourth.id, WS, w.grant(fourth), null), null);
+  assert.deepEqual([w.requests.get(fourth.id)!.status, w.requests.get(fourth.id)!.why], [
+    "denied",
+    "这台 station 仍绑定在你重置前的受信任设备记录上，无法接受当前设备的授权：请在「设置 › Station」中将其移除，再点「添加 Station → 只执行任务」在该机器上重新绑定",
+  ]);
+  assert.match(w.told.at(-1)!, /was refused \(这台 station 仍绑定在你重置前的受信任设备记录上/);
 });
 
 test("refused, taken back, handed back, and ended with its chat", async () => {

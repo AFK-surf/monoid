@@ -110,6 +110,9 @@ pub fn entry_min_rows(e : Entry) -> Int {
   }
   let text = e.text
   let n = text.length()
+  // At seven lines with files or eleven without, even the trimmed prefix costs six rows.
+  let cap = if e.files > 0 { 7 } else { 11 }
+  let mut remaining = (cap - 1) * 100
   let mut lines = 0
   // (the line's units so far, where its first unit not white space begins, where its last one ends)
   let mut at = 0
@@ -121,6 +124,8 @@ pub fn entry_min_rows(e : Entry) -> Int {
       let length = if lead < 0 { 0 } else { tail - lead }
       if length > 0 {
         lines += 1 + length / 100
+        if lines >= cap { return 6 }
+        remaining = (cap - lines - 1) * 100
       }
       at = 0
       lead = -1
@@ -134,6 +139,7 @@ pub fn entry_min_rows(e : Entry) -> Int {
       if b0 != 0x20 && (b0 < 0x09 || b0 > 0x0D) {
         if lead < 0 { lead = at }
         tail = at + 1
+        if tail - lead >= remaining { return 6 }
       }
       at += 1
       i += 1
@@ -144,6 +150,7 @@ pub fn entry_min_rows(e : Entry) -> Int {
     if (step & 7) == 4 || !is_js_space(step >> 3) {
       if lead < 0 { lead = at }
       tail = at + units
+      if tail - lead >= remaining { return 6 }
     }
     at += units
     i += step & 7

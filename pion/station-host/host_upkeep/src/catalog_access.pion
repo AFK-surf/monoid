@@ -44,17 +44,17 @@ let CATALOG_WRITER_SEQ : AtomicInt = AtomicInt::new(0)
 let catalog_wait_cancelled : String = "Backup catalog wait cancelled"
 
 fn catalog_write_release(key : String) -> Unit {
-  let m = CATALOG_WRITERS.lock()
-  match m.get(key) {
-    Some(q) if q.length() > 0 => {
-      let rest : Array[(Int, Channel[Bool])] = []
-      for i in 1..<q.length() { rest.push(q[i]) }
-      m.set(key, rest)
-      let _ = q[0].1.send(true)
+  CATALOG_WRITERS.with_lock(fn(m) {
+    match m.get(key) {
+      Some(q) if q.length() > 0 => {
+        let rest : Array[(Int, Channel[Bool])] = []
+        for i in 1..<q.length() { rest.push(q[i]) }
+        m.set(key, rest)
+        let _ = q[0].1.send(true)
+      }
+      _ => { let _ = m.remove(key) }
     }
-    _ => { let _ = m.remove(key) }
-  }
-  CATALOG_WRITERS.unlock()
+  })
 }
 
 /// Keys of fences a writer holds or waits for (tests: none is left behind).
@@ -74,28 +74,28 @@ pub fn with_catalog_write_lock[T](t : station_replica::NormalizedS3Target, ws : 
   let key = delete_target_scope(t) + "\n" + ws + "\n" + origin
   let id = CATALOG_WRITER_SEQ.fetch_add(1)
   let turn : Channel[Bool] = Channel::new(1)
-  let m = CATALOG_WRITERS.lock()
-  let first = match m.get(key) {
-    Some(q) => { q.push((id, turn)); false }
-    None => { m.set(key, []); true }
-  }
-  CATALOG_WRITERS.unlock()
+  let first = CATALOG_WRITERS.with_lock(fn(m) {
+    match m.get(key) {
+      Some(q) => { q.push((id, turn)); false }
+      None => { m.set(key, []); true }
+    }
+  })
   if !first {
     while true {
       // timer: a stop is told by a flag alone; a waiter looks at it every 50 ms so it never holds a stop up.
       match turn.recv_timeout(50L) { Ok(_) => break; Err(_) => () }
       if !is_stopping() { continue }
-      let w = CATALOG_WRITERS.lock()
       let mut queued = false
-      match w.get(key) {
-        Some(q) => {
-          let rest : Array[(Int, Channel[Bool])] = []
-          for e in q { if e.0 == id { queued = true } else { rest.push(e) } }
-          if queued { w.set(key, rest) }
+      CATALOG_WRITERS.with_lock(fn(w) {
+        match w.get(key) {
+          Some(q) => {
+            let rest : Array[(Int, Channel[Bool])] = []
+            for e in q { if e.0 == id { queued = true } else { rest.push(e) } }
+            if queued { w.set(key, rest) }
+          }
+          None => ()
         }
-        None => ()
-      }
-      CATALOG_WRITERS.unlock()
+      })
       // (handed the turn as it stopped: hand it on at once)
       if !queued { catalog_write_release(key) }
       return Err(catalog_wait_cancelled)

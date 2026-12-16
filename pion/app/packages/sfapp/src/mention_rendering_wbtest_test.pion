@@ -6,7 +6,6 @@ import "settings"
 import "sf"
 import "sfbase"
 import "sffixture"
-import "sfpages"
 import "signals"
 import "ui"
 import "utf16"
@@ -569,8 +568,7 @@ test "mention_s11: a changed attachment requires a visible fresh confirmation be
   if named(calls, "chat.outsideShare").length() != 1 || named(calls, "chat.send").length() != 1 || sfbase::outside_asking(key).is_some() {
     panic("only the second confirmation should share and send once")
   }
-  // Same text + same attachment count (1 file replaced by another -> core bumps contentRev 1 -> 2):
-  // immutable OutsideAsk.content_rev detects stale immediately and aborts on confirm with 0 share / 0 send.
+  // An unrelated topic revision does not change the confirmed words.
   let raw2 = sffixture::fixture("chat")
   let calls2 : Array[Made] = []
   let ver2 : Array[Int] = [1]
@@ -632,10 +630,9 @@ test "mention_s11: a changed attachment requires a visible fresh confirmation be
   topic2.set(Some(make_v2(2, 2, "b.txt")))
   t2.frame()
   sfbase::outside_yes(src2, ask)
-  if !(sfbase::outside_asking("ws1/st1:s-rep") is Some(_) && named(calls2, "chat.outsideRefs").length() == 2 &&
-    named(calls2, "chat.outsideShare").length() == 0 &&
-    sent2[0] == 0) {
-    panic("replaced attachment with same count must abort stale OutsideAsk with 0 share and 0 send")
+  let first_share = named(calls2, "chat.outsideShare")
+  if first_share.length() != 1 || settings::text(Some(first_share[0].params), "text") != ser {
+    panic("revision change blocked sharing the confirmed text")
   }
   let key2 = "ws1/st1:s-rep"
   let confirm = fn() {
@@ -644,42 +641,26 @@ test "mention_s11: a changed attachment requires a visible fresh confirmation be
       None => panic("missing fresh confirmation")
     }
   }
-  let changed = mention_obj([("code", codec::Json::String("draft_changed"))])
-  confirm()
-  let notice = sfbase::app.toast.get().n
-  (named(calls2, "chat.outsideShare")[0].done)(Err(changed))
-  sfbase::outside_yes(src2, ask)
-  if sfbase::outside_asking(key2).is_some() || named(calls2, "chat.outsideRefs").length() != 2 || sent2[0] != 0 ||
-  sfbase::app.toast.get().n == notice || sfbase::toast_words() != sf::t("web-main.outside.changed") {
-    panic("draft_changed before the topic must close and warn without rechecking stale content")
-  }
-  ver2[0] += 1
-  topic2.set(Some(make_v2(3, 3, "c.txt")))
-  t2.frame()
+  (first_share[0].done)(Ok(mention_obj([])))
+  if sent2[0] != 1 { panic("expected one send") }
+  sfbase::outside_gone(ask)
+  sent2[0] = 0
+  calls2.clear()
   sfbase::send_sharing(src2, key2, "ws1/st1", ser, fn(_) { sent2[0] += 1 })
-  confirm()
-  ver2[0] += 1
-  topic2.set(Some(make_v2(4, 4, "d.txt")))
-  t2.frame()
-  (named(calls2, "chat.outsideShare")[1].done)(Err(changed))
-  if sfbase::outside_asking(key2).is_none() || named(calls2, "chat.outsideRefs").length() != 4 || sent2[0] != 0 {
-    panic("draft_changed after a new topic must ask again exactly once")
-  }
   empty.v = true
-  ver2[0] += 1
-  topic2.set(Some(make_v2(5, 5, "e.txt")))
-  t2.frame()
+  let w2 = sfbase::writing(src2, key2)
+  sfbase::refs_put(key2, w2.field, ser + " edited")
   confirm()
-  if sfbase::outside_asking(key2).is_some() || named(calls2, "chat.outsideRefs").length() != 5 || sent2[0] != 0 {
+  if sfbase::outside_asking(key2).is_some() || named(calls2, "chat.outsideRefs").length() != 2 || sent2[0] != 0 {
     panic("no chats on recheck must close without sending")
   }
   empty.v = false
-  let w2 = sfbase::writing(src2, key2)
+  sfbase::refs_put(key2, w2.field, ser)
   sfbase::send_sharing(src2, key2, "ws1/st1", ser, fn(_) { sent2[0] += 1 })
   sfbase::writing_recalled.insert(key2)
   confirm()
   sfbase::writing_recalled.remove(key2)
-  if sfbase::outside_asking(key2).is_some() || named(calls2, "chat.outsideRefs").length() != 6 || sent2[0] != 0 {
+  if sfbase::outside_asking(key2).is_some() || named(calls2, "chat.outsideRefs").length() != 3 || sent2[0] != 0 {
     panic("recall mode changed while asking, cannot reuse send")
   }
   for replacement in ["local", ""] {
@@ -689,7 +670,7 @@ test "mention_s11: a changed attachment requires a visible fresh confirmation be
     confirm()
     if sfbase::outside_asking(key2).is_some() || sent2[0] != 0 { panic("removed mention must not send") }
   }
-  if named(calls2, "chat.outsideRefs").length() != 8 || named(calls2, "chat.outsideShare").length() != 2 {
+  if named(calls2, "chat.outsideRefs").length() != 5 || !named(calls2, "chat.outsideShare").is_empty() {
     panic("removed mentions must not issue another lookup or share")
   }
   // Keep the IME composition active until the stale confirmation reads the new draft.
@@ -707,8 +688,8 @@ test "mention_s11: a changed attachment requires a visible fresh confirmation be
   let committed = ser + " 约明天"
   let writes = named(calls2, "composer.text")
   if writes.length() != 1 || settings::text(Some(writes[0].params), "text") != committed ||
-  w2.field.composing() || w2.text.get() != committed || named(calls2, "chat.outsideRefs").length() != 1 {
-    panic("recheck must write the composition and wait for its reply")
+  w2.field.composing() || w2.text.get() != committed || named(calls2, "chat.outsideRefs").length() != 2 {
+    panic("recheck must use the committed composition immediately")
   }
   (writes[0].done)(Ok(mention_obj([
     ("version", codec::Json::Number(5.0, Option::None)),
@@ -721,12 +702,11 @@ test "mention_s11: a changed attachment requires a visible fresh confirmation be
     panic("recheck must ask about the committed text without sharing or sending")
   }
   guard sfbase::outside_asking(key2) is Some(current) else { panic("missing confirmation after composition") }
-  if current.draft_id != "d-rep" || current.content_rev != 6.0 { panic("confirmation kept the pre-IME revision") }
   confirm()
   let shares = named(calls2, "chat.outsideShare")
   if shares.length() != 1 || settings::text(Some(shares[0].params), "text") != committed ||
-  settings::number(Some(shares[0].params), "contentRev") != 6.0 {
-    panic("share must use the acknowledged text and revision")
+  settings::field(Some(shares[0].params), "contentRev").is_some() {
+    panic("share must use the confirmed words alone")
   }
   (shares[0].done)(Ok(mention_obj([])))
   if sent2[0] != 1 { panic("expected one send after explicit confirmation") }
@@ -881,9 +861,8 @@ test "mention_s11: pasting outside mention and sending immediately while compose
   if !(held_text.length() == 1) {
     panic("composer_submit issued duplicate composer.text: \{held_text.length()}")
   }
-  // send_sharing waits for in-flight composer.text to settle before creating immutable OutsideAsk / chat.outsideRefs
-  if !(held_refs.length() == 0) {
-    panic("expected 0 chat.outsideRefs while composer.text is still in flight, got \{held_refs.length()}")
+  if held_refs.length() != 1 {
+    panic("reference lookup waited for text acknowledgement")
   }
   // In-flight composer.text now answers with bumped contentRev=2 and echoes the same text
   composer_ver.v += 1
@@ -919,15 +898,14 @@ test "mention_s11: pasting outside mention and sending immediately while compose
   if !(t.find("分享对话") is Some(_)) {
     panic("expected 分享对话 dialog open")
   }
-  // Confirm -> chat.outsideShare receives updated contentRev=2 and succeeds in one shot
   t.tap_text("分享并发送")
   t.frame()
   if !(held_share.length() == 1) {
     panic("expected 1 chat.outsideShare call, got \{held_share.length()}")
   }
   let share_calls = named(calls, "chat.outsideShare")
-  if !(settings::number(Some(share_calls[0].params), "contentRev").to_int() == 2) {
-    panic("expected chat.outsideShare to carry updated contentRev=2, got: " + share_calls[0].params.stringify())
+  if settings::text(Some(share_calls[0].params), "text") != ser || settings::field(Some(share_calls[0].params), "contentRev").is_some() {
+    panic("share must carry the displayed text without a revision")
   }
   (held_share[0])(Ok(codec::Json::Object(collections::ordered_map_new())))
   t.frame()
@@ -970,10 +948,9 @@ test "mention_s11: multi-line recall with @mention preserves upstream caret affi
 }
 
 ///|
-test "mention_s11: recall recheck sends edited text B instead of stale A, and local fast-path arms draftId/contentRev" {
+test "mention_s11: editing the field during reference lookup cancels that send" {
   let calls : Array[Made] = []
   let held_refs : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
-  let take_count : Array[Int] = [0]
   let raw = sffixture::fixture("chat")
   let src = sfbase::Source::{
     ..raw,
@@ -981,21 +958,6 @@ test "mention_s11: recall recheck sends edited text B instead of stale A, and lo
       calls.push(Made::{ name, params, bytes: Option::None, done })
       match name {
         "chat.outsideRefs" => held_refs.push(done)
-        "composer.take" => {
-          take_count[0] += 1
-          if take_count[0] == 1 {
-            done(Err(codec::Json::Object(collections::ordered_map_from_array([
-              ("code", codec::Json::String("draft_changed")),
-              ("message", codec::Json::String("draft changed")),
-            ]))))
-          } else {
-            done(Ok(codec::Json::Object(collections::ordered_map_from_array([
-              ("text", codec::Json::String(settings::text(Some(params), "text"))),
-              ("attachments", codec::Json::Array([])),
-              ("quotes", codec::Json::Array([])),
-            ]))))
-          }
-        }
         _ => (raw.call)(name, params, done)
       }
     },
@@ -1021,306 +983,7 @@ test "mention_s11: recall recheck sends edited text B instead of stale A, and lo
   if !(sent_confirmed.is_empty() && sfbase::outside_asking(key) is Option::None) {
     panic("editing during chat.outsideRefs wait must abort without sending stale A or unsubmitted B: " + sent_confirmed.join(","))
   }
-  // Part B: draft_changed aborts send (0 auto-resend), adopts core's pushed composer topic, and only sends when user
-  // submits again — covering BOTH (B1) same draftId + new contentRev and (B2) new draftId + same contentRev,
-  // Part C takes immediately when a text update is pending and omits the old revision.
-  let fast_key = "ws1/st1:s-c2"
-  let core_draft_id : Array[String] = ["d-fast"]
-  let core_rev : Array[Int] = [2]
-  let core_text : Array[String] = ["核心更新后"]
-  let take_ok : Array[Int] = [0]
-  let held_fast_text : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
-  let fast_ver : Array[Int] = [1]
-  let extra_files : Array[codec::Json] = []
-  let extra_quotes : Array[codec::Json] = []
-  let make_composer_json = fn(ver : Int, did : String, rev : Int, text : String) -> codec::Json {
-    codec::Json::Object(collections::ordered_map_from_array([
-      ("text", codec::Json::String(text)),
-      ("rev", codec::Json::Number(ver.to_double(), Option::None)),
-      ("version", codec::Json::Number(ver.to_double(), Option::None)),
-      ("draftId", codec::Json::String(did)),
-      ("contentRev", codec::Json::Number(rev.to_double(), Option::None)),
-      ("encoding", codec::Json::Number(1.0, Option::None)),
-      ("quotes", codec::Json::Array(collections::arr_map(extra_quotes, fn(q) { q }))),
-      ("files", codec::Json::Array(collections::arr_map(extra_files, fn(f) { f }))),
-      ("ready", codec::Json::True),
-    ]))
-  }
-  let fast_topic_val = signals::signal(Some(make_composer_json(1, "d-fast", 1, "普通文本")))
-  let fast_calls : Array[Made] = []
-  let fast_src = sfbase::Source::{
-    ..raw,
-    topic_read: fn(name, params) {
-      if name == "composer" && settings::text(Some(codec::Json::Object(params)), "key") == fast_key {
-        sfbase::Topic::{ value: fast_topic_val.get(), error: Option::None, version: fast_ver[0] }
-      } else {
-        (raw.topic_read)(name, params)
-      }
-    },
-    call: fn(name, params, done) {
-      fast_calls.push(Made::{ name, params, bytes: Option::None, done })
-      match name {
-        "draft.get" => done(Ok(codec::Json::Object(collections::ordered_map_new())))
-        "composer.text" => held_fast_text.push(done)
-        "composer.take" => {
-          let got_id = settings::text(Some(params), "draftId")
-          let got_rev = settings::number(Some(params), "contentRev").to_int()
-          let by_value = settings::field(Some(params), "expectedFiles").is_some()
-          let changed = if by_value {
-            (settings::field(Some(params), "text").is_none() && settings::text(Some(params), "expectedText") != core_text[0]) ||
-            settings::items(Some(params), "expectedFiles").length() != extra_files.length() ||
-            settings::items(Some(params), "expectedQuotes").length() != extra_quotes.length()
-          } else { got_rev != core_rev[0] }
-          if got_id != core_draft_id[0] || changed {
-            // Core guarantees pushing latest composer topic on draft_changed
-            fast_ver[0] += 1
-            let version = if by_value && extra_files.is_empty() { fast_ver[0] - 1 } else { fast_ver[0] }
-            fast_topic_val.set(Some(make_composer_json(version, core_draft_id[0], core_rev[0], core_text[0])))
-            done(Err(codec::Json::Object(collections::ordered_map_from_array([
-              ("code", codec::Json::String("draft_changed")),
-              ("message", codec::Json::String("draft changed")),
-            ]))))
-          } else {
-            take_ok[0] += 1
-            done(Ok(codec::Json::Object(collections::ordered_map_from_array([
-              ("text", codec::Json::String(core_text[0])),
-              ("attachments", codec::Json::Array([])),
-              ("quotes", codec::Json::Array([])),
-            ]))))
-          }
-        }
-        _ => (raw.call)(name, params, done)
-      }
-    },
-  }
-  let t2 = ui::Tester::tree(fn(root : view::View) {
-    let w2 = sfbase::writing(fast_src, fast_key)
-    let _ = ui::field(root, w2.field, label="composer-fast")
-    root.reacts(fn() { w2.text.get() }, fn(_) { })
-  }, w=400.0, h=200.0, loc="src/sfapp/mention_rendering_wbtest_test.pion:600:1-600:1@stillfail")
-  t2.frame()
-  let w2 = sfbase::writing(fast_src, fast_key)
-  // Case B1: same draftId, new contentRev (1 -> 2): first take fails draft_changed, 0 auto-resend, adopts new draft!
-  sfbase::send_sharing(fast_src, fast_key, "ws1/st1", "普通文本", fn(_) {
-    sfbase::writing_take(fast_src, w2, fn(_) { })
-  })
-  t2.frame()
-  let takes_b1 = named(fast_calls, "composer.take")
-  if !(takes_b1.length() == 1 && take_ok[0] == 0 && w2.field.text() == "核心更新后") {
-    panic("draft_changed must abort without auto-resend and adopt new draft: takes=\{takes_b1.length()} ok=\{take_ok[0]} field=\{w2.field.text()}")
-  }
-  // User sees updated draft and submits again -> succeeds once with contentRev=2
-  sfbase::send_sharing(fast_src, fast_key, "ws1/st1", "核心更新后", fn(_) {
-    sfbase::writing_take(fast_src, w2, fn(_) { })
-  })
-  t2.frame()
-  let takes_b1_after = named(fast_calls, "composer.take")
-  if !(takes_b1_after.length() == 2 && settings::number(Some(takes_b1_after[1].params), "contentRev").to_int() == 2 && take_ok[0] == 1) {
-    panic("expected user retry to succeed once at rev=2, got len=\{takes_b1_after.length()} ok=\{take_ok[0]}")
-  }
-  // Case B2: new draftId ("d-reborn"), SAME contentRev (2 == 2): aborts, adopts new draftId, user retry succeeds once
-  core_draft_id[0] = "d-reborn"
-  core_rev[0] = 2
-  core_text[0] = "重启后新草稿"
-  sfbase::refs_put(fast_key, w2.field, "核心更新后")
-  sfbase::send_sharing(fast_src, fast_key, "ws1/st1", "核心更新后", fn(_) {
-    sfbase::writing_take(fast_src, w2, fn(_) { })
-  })
-  t2.frame()
-  if !(named(fast_calls, "composer.take").length() == 3 && take_ok[0] == 1 && w2.field.text() == "重启后新草稿") {
-    panic("new draftId draft_changed must abort without auto-resend and adopt new draft")
-  }
-  sfbase::send_sharing(fast_src, fast_key, "ws1/st1", "重启后新草稿", fn(_) {
-    sfbase::writing_take(fast_src, w2, fn(_) { })
-  })
-  t2.frame()
-  let takes_b2 = named(fast_calls, "composer.take")
-  if !(takes_b2.length() == 4 &&
-    settings::text(Some(takes_b2[3].params), "draftId") == "d-reborn" &&
-    settings::number(Some(takes_b2[3].params), "contentRev").to_int() == 2 &&
-    take_ok[0] == 2) {
-    panic("expected user retry with (d-reborn, rev=2) to succeed once, got len=\{takes_b2.length()} ok=\{take_ok[0]}")
-  }
-  // Part C: in_flight_text > 0 fast-path queues take immediately after composer.text without guarding an obsolete revision
-  core_rev[0] = 3
-  core_text[0] = "新输入"
-  sfbase::refs_put(fast_key, w2.field, "新输入")
-  sfbase::writing_text(fast_src, w2, "新输入")
-  sfbase::send_sharing(fast_src, fast_key, "ws1/st1", "新输入", fn(_) {
-    sfbase::writing_take(fast_src, w2, fn(_) { })
-  })
-  if !(named(fast_calls, "composer.take").length() == 5) {
-    panic("fast path waited for composer.text")
-  }
-  (held_fast_text[0])(Ok(codec::Json::Object(collections::ordered_map_from_array([
-    ("version", codec::Json::Number(5.0, Option::None)),
-    ("draftId", codec::Json::String("d-reborn")),
-    ("contentRev", codec::Json::Number(3.0, Option::None)),
-  ]))))
-  let takes_after = named(fast_calls, "composer.take")
-  if !(takes_after.length() == 5 &&
-    settings::text(Some(takes_after[4].params), "draftId") == "d-reborn" &&
-    settings::text(Some(takes_after[4].params), "expectedText") == "新输入" &&
-    settings::field(Some(takes_after[4].params), "expectedFiles") is Some(codec::Json::Array(fs)) && fs.is_empty() &&
-    settings::field(Some(takes_after[4].params), "expectedQuotes") is Some(codec::Json::Array(qs)) && qs.is_empty() &&
-    settings::field(Some(takes_after[4].params), "contentRev").is_none() &&
-    take_ok[0] == 3) {
-    panic("expected one take guarded by value, got \{takes_after.length()} ok=\{take_ok[0]}")
-  }
-  // A failed text write leaves the same rev, draftId and contentRev. A later send races another window's files.
-  fast_ver[0] = 6
-  core_text[0] = "已保存"
-  fast_topic_val.set(Some(make_composer_json(6, "d-reborn", 3, core_text[0])))
-  t2.frame()
-  let notices : Array[String] = []
-  let delivered : Array[codec::Json] = []
-  let submit = fn() {
-    sfbase::send_sharing(fast_src, fast_key, "ws1/st1", w2.field.text(), fn(_) {
-      sfbase::writing_take(fast_src, w2, on_error=fn(msg) { notices.push(msg) }, fn(res) {
-        if res is Some(v) { delivered.push(v) }
-      })
-    })
-  }
-  for i in 0..<2 {
-    let edit = if i == 0 { "未保存" } else { "已写入" }
-    sfbase::refs_put(fast_key, w2.field, edit)
-    sfbase::writing_text(fast_src, w2, edit)
-    if i == 1 {
-      core_text[0] = edit
-      core_rev[0] = 5
-      extra_files.push(mention_obj([
-        ("id", codec::Json::String("added")),
-        ("name", codec::Json::String("new.txt")),
-        ("ref", mention_obj([("mode", codec::Json::String("path"))])),
-      ]))
-      extra_quotes.push(mention_obj([
-        ("id", codec::Json::String("q")),
-        ("comment", codec::Json::String("note")),
-        ("own", mention_obj([("id", codec::Json::String("pic"))])),
-      ]))
-    }
-    let probes = named(fast_calls, "draft.get").length()
-    submit()
-    if notices.length() != i + 1 || notices[i] != sf::t("web-main.outside.changed") ||
-    named(fast_calls, "draft.get").length() != probes + 1 || delivered.length() != i {
-      panic("the pending send must stop, explain the change and request the draft")
-    }
-    if i == 0 {
-      (held_fast_text[1])(Err(mention_obj([("code", codec::Json::String("sql_error"))])))
-    } else {
-      (held_fast_text[2])(Ok(make_composer_json(7, "d-reborn", 4, edit)))
-    }
-    t2.frame()
-    if w2.field.text() != core_text[0] || w2.text.untracked() != core_text[0] ||
-    w2.files.untracked().length() != i || w2.quotes.untracked().length() != i {
-      panic("the field, files and quotes must follow the core after refusal")
-    }
-    submit()
-    t2.frame()
-    if delivered.length() != i + 1 { panic("only an explicit retry can send the reviewed draft") }
-  }
-  // Recall uses its own words but still checks the visible files and quotes.
-  fast_ver[0] += 1
-  fast_topic_val.set(Some(make_composer_json(fast_ver[0], "d-reborn", 5, "draft")))
-  t2.frame()
-  sfbase::writing_text(fast_src, w2, "edit")
-  sfbase::send_sharing(fast_src, fast_key, "ws1/st1", "history", fn(confirmed) {
-    sfbase::writing_take(fast_src, w2, words=confirmed, fn(_) { })
-  })
-  let history_takes = named(fast_calls, "composer.take")
-  let history_params = Some(history_takes[history_takes.length() - 1].params)
-  let files = settings::items(history_params, "expectedFiles")
-  let quotes = settings::items(history_params, "expectedQuotes")
-  if settings::field(history_params, "expectedText").is_some() || settings::text(history_params, "text") != "history" ||
-  files.length() != 1 || settings::text(Some(files[0]), "id") != "added" || settings::text(Some(files[0]), "mode") != "path" ||
-  quotes.length() != 1 || settings::text(Some(quotes[0]), "id") != "q" || settings::text(Some(quotes[0]), "comment") != "note" ||
-  settings::text(Some(quotes[0]), "ownId") != "pic" {
-    panic("recall must guard the files and quotes alone")
-  }
-  (held_fast_text[3])(Ok(make_composer_json(10, "d-reborn", 6, "edit")))
-  extra_files.clear()
-  extra_quotes.clear()
-  // Part D (R5): recall send of A when another window adds attachment new.txt to draft D (rev=2):
-  // take(text=A, rev=1) fails draft_changed -> 0 chat.send (neither new.txt nor D is sent unreviewed),
-  // and draft D + new.txt are preserved!
-  let recall_key = "ws1/st1:s-c3"
-  let recall_ver : Array[Int] = [1]
-  let recall_topic = signals::signal(Some(make_composer_json(1, "d-unsent", 1, "未发草稿D")))
-  let recall_calls : Array[Made] = []
-  let recall_src = sfbase::Source::{
-    ..raw,
-    topic_read: fn(name, params) {
-      if name == "composer" && settings::text(Some(codec::Json::Object(params)), "key") == recall_key {
-        sfbase::Topic::{ value: recall_topic.get(), error: Option::None, version: recall_ver[0] }
-      } else {
-        (raw.topic_read)(name, params)
-      }
-    },
-    call: fn(name, params, done) {
-      recall_calls.push(Made::{ name, params, bytes: Option::None, done })
-      match name {
-        "composer.take" => {
-          let got_rev = settings::number(Some(params), "contentRev").to_int()
-          if got_rev != 2 {
-            recall_ver[0] += 1
-            recall_topic.set(Some(codec::Json::Object(collections::ordered_map_from_array([
-              ("text", codec::Json::String("未发草稿D")),
-              ("rev", codec::Json::Number(2.0, Option::None)),
-              ("version", codec::Json::Number(2.0, Option::None)),
-              ("draftId", codec::Json::String("d-unsent")),
-              ("contentRev", codec::Json::Number(2.0, Option::None)),
-              ("encoding", codec::Json::Number(1.0, Option::None)),
-              ("quotes", codec::Json::Array([])),
-              ("files", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
-                ("id", codec::Json::String("f-new")),
-                ("name", codec::Json::String("new.txt")),
-              ]))])),
-              ("ready", codec::Json::True),
-            ]))))
-            done(Err(codec::Json::Object(collections::ordered_map_from_array([
-              ("code", codec::Json::String("draft_changed")),
-              ("message", codec::Json::String("draft D gained attachment new.txt")),
-            ]))))
-          } else {
-            done(Ok(codec::Json::Object(collections::ordered_map_from_array([
-              ("text", codec::Json::String(settings::text(Some(params), "text"))),
-              ("attachments", codec::Json::Array([])),
-              ("quotes", codec::Json::Array([])),
-            ]))))
-          }
-        }
-        _ => (raw.call)(name, params, done)
-      }
-    },
-  }
-  let t3 = ui::Tester::tree(fn(root : view::View) {
-    let w3 = sfbase::writing(recall_src, recall_key)
-    let _ = ui::field(root, w3.field, label="composer-recall-d")
-    root.reacts(fn() { w3.text.get() }, fn(_) { })
-  }, w=400.0, h=200.0, loc="src/sfapp/mention_rendering_wbtest_test.pion:710:1-710:1@stillfail")
-  t3.frame()
-  let w3 = sfbase::writing(recall_src, recall_key)
-  let hist_a = "历史消息A"
-  let sent_texts : Array[String] = []
-  sfbase::send_sharing(recall_src, recall_key, "ws1/st1", hist_a, fn(confirmed) {
-    sfbase::writing_take(recall_src, w3, words=confirmed, fn(res) {
-      match res {
-        Some(v) => sent_texts.push(settings::text(Some(v), "text"))
-        Option::None => ()
-      }
-    })
-  })
-  t3.frame()
-  let r_takes = named(recall_calls, "composer.take")
-  if !(r_takes.length() == 1 &&
-    settings::number(Some(r_takes[0].params), "contentRev").to_int() == 1 &&
-    sent_texts.is_empty() &&
-    named(recall_calls, "chat.send").length() == 0) {
-    panic("recall draft_changed must abort with 0 send (never auto-send new.txt or D): takes=\{r_takes.length()} sent=\{sent_texts.length()}")
-  }
-  if !(w3.text.untracked() == "未发草稿D" && w3.files.untracked().length() == 1) {
-    panic("recall draft_changed must preserve draft D and adopt new.txt, got text=\{w3.text.untracked()} files=\{w3.files.untracked().length()}")
-  }
+  if !named(calls, "composer.take").is_empty() { panic("took an edited draft") }
 }
 
 ///|
@@ -1395,8 +1058,7 @@ test "mention_s11: clearing or escaping recalled outside message during chat.out
   if !(sfbase::outside_asking(key) is Option::None && sent_count[0] == 0 && named(calls, "chat.send").length() == 0) {
     panic("clearing field to empty during chat.outsideRefs wait must abort with 0 dialog and 0 send")
   }
-  // Also verify: draft D has in-flight composer.text -> ↑ recall A and submit (parks on_text_settled) ->
-  // Esc back to D before composer.text settles -> release composer.text -> 0 outsideRefs, 0 take, 0 send!
+  // Reference lookup starts during a text write. Escape still cancels the original send.
   new_run()
   sf::set_words(sfbase::fill)
   let calls_esc : Array[Made] = []
@@ -1426,6 +1088,7 @@ test "mention_s11: clearing or escaping recalled outside message during chat.out
       calls_esc.push(Made::{ name, params, bytes: Option::None, done })
       match name {
         "composer.text" => held_esc_text.push(done)
+        "chat.outsideRefs" => ()
         "chat.said.mine" =>
         done(Ok(codec::Json::Object(collections::ordered_map_from_array([
           ("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
@@ -1453,7 +1116,7 @@ test "mention_s11: clearing or escaping recalled outside message during chat.out
   if !(held_esc_text.length() >= 1) {
     panic("expected in-flight composer.text for draft D")
   }
-  // ↑ recall A and press Enter -> parks on_text_settled waiting for composer.text
+  // Recall and submit while the draft write is pending.
   recall_up(t_esc)
   t_esc.enter()
   t_esc.frame()
@@ -1464,7 +1127,7 @@ test "mention_s11: clearing or escaping recalled outside message during chat.out
   if !(f_esc.text() == "未发草稿D") {
     panic("expected Esc to restore draft D before composer.text settles, got: " + f_esc.text())
   }
-  // Release all held composer.text replies -> on_text_settled sees recall/text changed and aborts cleanly!
+  // Release the older replies after leaving history.
   let mut rev_n = 2.0
   for cb in held_esc_text {
     cb(Ok(codec::Json::Object(collections::ordered_map_from_array([
@@ -1475,15 +1138,18 @@ test "mention_s11: clearing or escaping recalled outside message during chat.out
     rev_n += 1.0
   }
   t_esc.frame()
-  if !(named(calls_esc, "chat.outsideRefs").length() == 0 &&
+  let lookups = named(calls_esc, "chat.outsideRefs")
+  if lookups.length() != 1 { panic("expected immediate lookup") }
+  (lookups[0].done)(Ok(mention_obj([("chats", codec::Json::Array([]))])))
+  if !(named(calls_esc, "chat.outsideShare").length() == 0 &&
     named(calls_esc, "composer.take").length() == 0 &&
     named(calls_esc, "chat.send").length() == 0) {
-    panic("Esc from recall during in-flight composer.text must abort with 0 outsideRefs/take/send")
+    panic("Escape must cancel the pending send")
   }
 }
 
 ///|
-test "mention_s11: board card with @mention and attachment saved via arm_take=false leaves no dangling take_expect on board_start" {
+test "mention_s11: board card with a mention and attachment is taken only at dispatch" {
   let calls : Array[Made] = []
   let raw = sffixture::fixture("board")
   let wkey = sfbase::board_file_key("ws1", "bd-attach-1")
@@ -1516,21 +1182,15 @@ test "mention_s11: board card with @mention and attachment saved via arm_take=fa
         "board.drafts" | "newChat.create" | "chat.send" =>
         done(Ok(codec::Json::Object(collections::ordered_map_new())))
         "composer.take" => {
-          if settings::text(Some(params), "draftId") != "" {
-            done(Err(codec::Json::Object(collections::ordered_map_from_array([
-              ("code", codec::Json::String("draft_changed")),
-              ("message", codec::Json::String("stale board take_expect")),
-            ]))))
-          } else {
-            done(Ok(codec::Json::Object(collections::ordered_map_from_array([
-              ("text", codec::Json::String("")),
-              ("attachments", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
-                ("name", codec::Json::String("a.png")),
-                ("path", codec::Json::String("/u/a.png")),
-              ]))])),
-              ("quotes", codec::Json::Array([])),
-            ]))))
-          }
+          if settings::field(Some(params), "draftId").is_some() { panic("unexpected board draft guard") }
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([
+            ("text", codec::Json::String("")),
+            ("attachments", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
+              ("name", codec::Json::String("a.png")),
+              ("path", codec::Json::String("/u/a.png")),
+            ]))])),
+            ("quotes", codec::Json::Array([])),
+          ]))))
         }
         _ => (raw.call)(name, params, done)
       }
@@ -1546,21 +1206,19 @@ test "mention_s11: board card with @mention and attachment saved via arm_take=fa
   let ser = "带图任务 [首页](https://app.still.fail/w/ws1/s/st1/chats/c2)"
   sfbase::refs_put(wkey, w.field, ser)
   let add_invocations : Array[Int] = [0]
-  // Board save path passes arm_take=false (no composer.take on save)
   sfbase::send_sharing(src, wkey, "ws1/st1", ser, fn(confirmed) {
     add_invocations[0] += 1
     sfbase::board_draft_add(src, "ws1", confirmed, "ws1/st1", "Willow", id="bd-attach-1", files=[sfbase::BoardFile::{ id: "f-b1", name: "a.png" }]) |> ignore
-  }, arm_take=false)
+  })
   if !(add_invocations[0] == 1) {
     panic("expected 1 board save invocation, got \{add_invocations[0]}")
   }
-  // Dispatching the saved board card calls writing_take -> must NOT see any dangling take_expect!
   let d = sfbase::BoardDraft::{ id: "bd-attach-1", title: ser, station: "ws1/st1", station_name: "Willow", files: [sfbase::BoardFile::{ id: "f-b1", name: "a.png" }], encoding: 1 }
   sfbase::board_start(src, "ws1", d)
   let takes = named(calls, "composer.take")
   let sends = named(calls, "chat.send")
   if !(takes.length() == 1 && sends.length() == 1 && add_invocations[0] == 1) {
-    panic("board_start must take+send once without dangling take_expect re-invoking board_add: takes=\{takes.length()} sends=\{sends.length()} adds=\{add_invocations[0]}")
+    panic("board_start must take+send once: takes=\{takes.length()} sends=\{sends.length()} adds=\{add_invocations[0]}")
   }
   if !(settings::text(Some(takes[0].params), "draftId") == "" && settings::text(Some(sends[0].params), "text") == ser && settings::flag(Some(sends[0].params), "serialized")) {
     panic("unexpected board_start take/send params: " + takes[0].params.stringify() + " / " + sends[0].params.stringify())
@@ -1872,7 +1530,7 @@ test "mention_s11: outsideRefs failure aborts sending and releases the ask" {
       if name != "chat.outsideRefs" { panic("unexpected call " + name) }
       done(Err(mention_obj([("code", codec::Json::String(code)), ("message", codec::Json::String("检查失败 " + code))])))
     })
-    sfbase::send_sharing(src, key, "ws1/st1", "[标题](https://app.still.fail/w/ws2/s/st9/chats/s-p1)", fn(_) { sent.v += 1 }, arm_take=false, recheck=code == "unknown_call")
+    sfbase::send_sharing(src, key, "ws1/st1", "[标题](https://app.still.fail/w/ws2/s/st9/chats/s-p1)", fn(_) { sent.v += 1 }, recheck=code == "unknown_call")
     if sent.v != 0 || sfbase::outside_asking(key).is_some() || !sfbase::toast_words().contains("检查失败 " + code) {
       panic("outsideRefs failure: " + sfbase::toast_words())
     }
@@ -2605,7 +2263,7 @@ test "a bare link of another workspace pasted and sent while its words are on th
   if r.held_text.length() != 1 || bare_paste_shown(t) != url { panic("the words on their way, the link as pasted: " + bare_paste_shown(t)) }
   t.enter()
   t.frame()
-  if r.held_refs.length() != 0 { panic("what it refers to asked only once its words are in") }
+  if r.held_refs.length() != 1 { panic("lookup waited for the text reply") }
   // (the link's chat read now, after the send was taken)
   r.row_held.set(false)
   t.frame()
@@ -2671,7 +2329,7 @@ fn mention_restart(scenario : String) -> Unit {
   let text = if outside { "[Plan](https://app.still.fail/w/ws2/s/st9/chats/s-p1)" } else { "draft" }
   let editing = deferred || scenario == "pending"
   let visible = if editing { "edit " + text } else { text }
-  let caught_up = signals::ref_new(false)
+
   let generation = signals::ref_new(1)
   let fresh = signals::ref_new(true)
   let calls : Array[Made] = []
@@ -2687,12 +2345,12 @@ fn mention_restart(scenario : String) -> Unit {
         [mention_obj([("id", codec::Json::String("new-file"))])]
       } else { [] }
       let draft = mention_obj([
-        ("text", codec::Json::String(if caught_up.v { visible } else { text })),
+        ("text", codec::Json::String(text)),
         ("files", codec::Json::Array(files)),
         ("rev", codec::Json::Number(1.0, Option::None)),
-        ("version", codec::Json::Number(if caught_up.v { 2.0 } else { 1.0 }, Option::None)),
+        ("version", codec::Json::Number(1.0, Option::None)),
         ("draftId", codec::Json::String(if current && scenario == "downgrade" { "" } else { "d" })),
-        ("contentRev", codec::Json::Number(if caught_up.v { 1.0 } else if current { 0.0 } else { 7.0 }, Option::None)),
+        ("contentRev", codec::Json::Number(if current { 0.0 } else { 7.0 }, Option::None)),
         ("encoding", codec::Json::Number(if scenario == "migration" { 0.0 } else { 1.0 }, Option::None)),
       ])
       sfbase::Topic::{ value: Some(draft), error: Option::None, version: 1 }
@@ -2704,12 +2362,6 @@ fn mention_restart(scenario : String) -> Unit {
         "chat.outsideShare" => done(Ok(mention_obj([])))
         "composer.take" => {
           let stored = if changed { "other" } else { visible }
-          if settings::field(Some(params), "contentRev") is Some(codec::Json::Number(rev, _)) {
-            if rev != (if caught_up.v { 1.0 } else { 0.0 }) { panic("old core revision") }
-          } else if settings::text(Some(params), "expectedText") != stored {
-            done(Err(mention_obj([("code", codec::Json::String("draft_changed"))])))
-            return
-          }
           done(Ok(mention_obj([("text", codec::Json::String(stored))])))
         }
         "composer.text" => ()
@@ -2750,52 +2402,26 @@ fn mention_restart(scenario : String) -> Unit {
     guard sfbase::outside_asking(key) is Some(ask) else { panic("missing confirmation") }
     generation.v = 2
     fresh.v = deferred
-    if deferred && (ask.draft_id != "" || ask.content_rev >= 0.0) { panic("unexpected revision before adoption") }
-    sfbase::outside_yes(src, ask)
-    if may {
-      if !ask.open.get() || !named(calls, "chat.outsideShare").is_empty() || !named(calls, "composer.take").is_empty() {
-        panic("confirmation must wait for a checked share")
-      }
+    if scenario == "attachment" || scenario == "downgrade" {
       fresh.v = true
-      caught_up.v = deferred
       sfbase::writing(src, key) |> ignore
-      sfbase::outside_yes(src, ask)
-      if scenario == "attachment" {
-        if ask.open.get() || !named(calls, "chat.outsideShare").is_empty() || !named(calls, "composer.take").is_empty() {
-          panic("a new attachment must invalidate confirmation")
-        }
-        return
-      }
     }
+    sfbase::outside_yes(src, ask)
+    if ask.open.get() { panic("confirmation blocked by restart") }
   }
   let shares = named(calls, "chat.outsideShare")
   let takes = named(calls, "composer.take")
   if takes.length() != 1 { panic(scenario + ": expected one take") }
   if may {
-    if shares.length() != 1 { panic("expected one share") }
-    if scenario == "downgrade" {
-      for field in ["draftKey", "draftId", "contentRev"] {
-        if settings::field(Some(shares[0].params), field).is_some() { panic("legacy share included " + field) }
-      }
-      if accepted.v != 1 { panic("legacy share blocked") }
-      return
+    if shares.length() != 1 || settings::text(Some(shares[0].params), "text") != visible { panic("expected one share of confirmed text") }
+    for field in ["draftKey", "draftId", "contentRev"] {
+      if settings::field(Some(shares[0].params), field).is_some() { panic("share included " + field) }
     }
-    for p in [shares[0].params, takes[0].params] {
-      if settings::text(Some(p), "draftId") != "d" || settings::field(Some(p), "contentRev") != Some(codec::Json::Number(if deferred { 1.0 } else { 0.0 }, Option::None)) {
-        panic("share and take must use the new revision")
-      }
-    }
-  } else {
-    let p = Some(takes[0].params)
-    if !shares.is_empty() || settings::field(p, "draftId").is_some() || settings::field(p, "contentRev").is_some() ||
-    settings::text(p, "expectedText") != visible ||
-    settings::field(p, "expectedFiles") != Some(codec::Json::Array([])) || settings::field(p, "expectedQuotes") != Some(codec::Json::Array([])) {
-      panic(scenario + ": expected a value check only")
-    }
+  } else if !shares.is_empty() { panic("unexpected share") }
+  for field in ["draftId", "contentRev", "expectedText", "expectedFiles", "expectedQuotes"] {
+    if settings::field(Some(takes[0].params), field).is_some() { panic("unexpected take guard " + field) }
   }
-  if changed {
-    if accepted.v != 0 || refused.v != 1 { panic("changed draft was taken") }
-  } else if accepted.v != 1 || refused.v != 0 {
+  if accepted.v != 1 || refused.v != 0 {
     panic(scenario + ": unchanged draft was refused")
   }
   if editing && !settled {
@@ -2805,28 +2431,28 @@ fn mention_restart(scenario : String) -> Unit {
   }
 }
 
-test "a restarted core checks the visible draft before taking it" {
+test "a restarted core takes the draft without waiting for a revision" {
   for scenario in ["plain", "changed", "pending", "migration"] { mention_restart(scenario) }
 }
 
-test "a restarted core takes an outside reference by value when no share is needed" {
+test "a restarted core takes an outside reference when no share is needed" {
   mention_restart("confirm")
 }
 
-test "a restart during confirmation requires a fresh revision for sharing and taking" {
+test "a restart during confirmation allows sharing and taking immediately" {
   mention_restart("share")
 }
 
-test "a fresh topic deferred by a pending edit checks the visible draft before and after acknowledgement" {
+test "a deferred topic permits taking before and after acknowledgement" {
   for scenario in ["deferred pending", "deferred changed", "deferred settled"] { mention_restart(scenario) }
 }
 
-test "outside confirmation after acknowledgement checks content and waits for a revision to share" {
+test "outside confirmation after acknowledgement shares without waiting for a revision" {
   mention_restart("deferred confirm")
   mention_restart("deferred share")
 }
 
-test "an attachment added across a restart invalidates the old confirmation" {
+test "an attachment topic across a restart preserves the confirmed words" {
   mention_restart("attachment")
 }
 

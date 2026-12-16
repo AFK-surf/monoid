@@ -663,9 +663,7 @@ fn header_of(head : String, name : String) -> String {
 
 fn HttpMcp::send(self : HttpMcp, w : World, method : String, body : String, timeout_ms : Int64, stop : host_runtime::CancelToken) -> Result[HttpAnswer, String] {
   let lines = StringBuilder()
-  let sid = self.session.lock()
-  let session = sid.get("id").unwrap_or("")
-  self.session.unlock()
+  let session = self.session.with_lock(fn(sid) { sid.get("id").unwrap_or("") })
   let own : Array[(String, String)] = [("accept", "application/json, text/event-stream"), ("content-type", "application/json")]
   for h in server_config_of(self.cfg_raw).headers { own.push(h) }
   if session != "" { own.push(("mcp-session-id", session)) }
@@ -691,7 +689,7 @@ fn HttpMcp::send(self : HttpMcp, w : World, method : String, body : String, time
   ptr_free(raw)
   let head = all.slice(0, head_len).to_string()
   let sid_now = header_of(head, "mcp-session-id")
-  if sid_now != "" { let held = self.session.lock(); held.set("id", sid_now); self.session.unlock() }
+  if sid_now != "" { self.session.with_lock(fn(held) { held.set("id", sid_now) }) }
   Ok(HttpAnswer::{ status: status, head: head, body: all.slice(head_len, head_len + body_len).to_string() })
 }
 

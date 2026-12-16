@@ -239,6 +239,7 @@ fn ClientCore::wire_station_hooks(
       }
     }
     self.handle_chat_peek_sse_invalidate(station, sessions, threads, is_removal)
+    if is_removal { self.linked_meta_asks.note_dropped(station) }
     if is_removal && threads.length() > 0 { self.refresh_removed_chat_pages(station, threads) }
   })
   events.set_marks_applied_hook(fn(
@@ -405,7 +406,7 @@ fn ClientCore::wire_station_hooks(
     if archived.touched { self.rows_memo.forget_fleet_archive(st) }
     self.opened_chats_committed(st, rows, before_gen, after_gen, archived, span)
   }
-  events.on_rows_untracked = fn(st : String, span : Option[(Int64, Int64)], named : Option[Array[RowTold]], observed : Option[(Int64, Int64)]) -> Unit {
+  events.on_rows_untracked = fn(st : String, span : Option[(Int64, Int64)], unread : Option[UnreadTold], observed : Option[(Int64, Int64)]) -> Unit {
     told.unsure = true
     self.rows_memo.count_commit(span, rows_complete=false)
     self.rows_memo.invalidate_station(st)
@@ -413,6 +414,15 @@ fn ClientCore::wire_station_hooks(
     // where the rest changed only their `unread` and `tone`)
     match span {
       Some(db_span) => {
+        let named = match unread {
+          Some(u) => {
+            if !u.archived.all {
+              self.inbox_memo.advance_kept_over_chat_writes(self.db, st, u.rows, u.archived, db_span.0, db_span.1, unread=u.threads)
+            }
+            if u.archived.touched { None } else { Some(u.rows) }
+          }
+          None => None
+        }
         let keys = match named { Some(rows) => opened_touched_keys(rows); None => Map::new() }
         let agent = self.db.table_generation("chat_agent")
         self.job_chats_memo.advance_over_chat_writes(self.db, st, keys, db_span.0, db_span.1, agent, agent, rows=named.unwrap_or([]), drop_station_all=named.is_none())

@@ -21,6 +21,8 @@ on:
     branches: [main]
     paths:
       - "client/shell/**"
+      - "!client/shell/src/**/*tests.rs"
+      - "!client/shell/**/*.md"
       - "client/Cargo.toml"
       - "client/Cargo.lock"
       - "client/iroh-wasm/**"

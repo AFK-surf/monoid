@@ -9,7 +9,7 @@ import "station_jobs"
 // (`pickRuntimeAndProfile`, `inferRuntimeForModel`) and the reasoning level it may take (`resolveAllowedEffort`); the
 // target's fingerprint kept in the session's `meta_json` so a session converges only when its target changed.
 
-let CMFT_EFFORTS : Array[String] = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+let CMFT_EFFORTS : ImmArray[String] = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 let CMFT_APPLIED_TARGET_SIG_KEY : String = "_applied_target_sig"
 // The tier a session of a connect's automatic run started on (model_tiers.pion), kept as Node keeps it.
 let CMFT_AUTO_TIER_KEY : String = "_auto_tier"
@@ -40,7 +40,7 @@ struct CmftPick {
 
 fn cmft_normalize_effort(raw : String) -> Option[String] {
   let t = station_common::ascii_lower(raw.trim())
-  if CMFT_EFFORTS.contains(t) { Some(t) } else { None }
+  if base_codec::string_in(CMFT_EFFORTS, t) { Some(t) } else { None }
 }
 
 /// `isCmftWorker`: as `metadata.role` says, else by the thread key (`cmft:worker:…`).

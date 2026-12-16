@@ -23,7 +23,11 @@ let comma_round_kept : Array[(String, String, Bool, String)] = [
   ("stillfail/src/sfpages/model_triple.pion", "", false, "ai-input: rounded-full chips"),
   ("ui/src/controls/page_node.pion", "stillfail/src/sfpages/new_chat_node.pion", false, "ai-input: rounded-full chips"),
   ("ui/src/controls/press_look_node.pion", "stillfail/src/sfpages/new_chat_node.pion", false, "ai-input: rounded-full chips"),
-  ("ui/src/controls/corner_remove_node.pion", "", true, "ai-input attachment close: rounded-full"),
+  // (a ✕ hung over a card's corner, by who hangs it: the composer's attachments' and its quote's, ai-input's
+  // attachment close; a shared chat's pictures' ✕ and ＋ the same badge over a picture's corner)
+  ("ui/src/controls/corner_remove_node.pion", "stillfail/src/sfpages/composer_node.pion", true, "ai-input attachment close: rounded-full"),
+  ("ui/src/controls/corner_remove_node.pion", "ui/src/controls/quote_card_node.pion", true, "ai-input attachment close: rounded-full"),
+  ("ui/src/controls/corner_remove_node.pion", "stillfail/src/sfpages/publish.pion", true, "a picture's corner badge, as ai-input's attachment close"),
   // (the capsules over a chat's composer: ai-input's toolbar chips)
   ("stillfail/src/sfapp/chat_bar_node.pion", "", false, "phone floating glass bar"),
   ("", "stillfail/src/sfapp/chat_bar_node.pion", false, "phone floating glass bar"),
@@ -116,10 +120,12 @@ fn comma_press_faults(t : ui::Tester, at : String, done : collections::OrderedMa
     i = i + 1
     let (x, y, w, h) = s.rect
     let tree = collections::opt_unwrap(ui::view_tree())
-    // (one of a kind looked at once in the sweep: the same label, size and maker on another screen is the same key)
+    // (one of a kind looked at once in the sweep: the same label, size, maker and caller on another screen is the same
+    // key)
     let at_rest = cpa_on(tree, s.rect)
-    let maker = if at_rest.length() > 0 { tree.source_of(at_rest[0].id).0 } else { "" }
-    let kind = "\{s.label}|\{w}x\{h}|\{maker}"
+    let (maker, caller) = if at_rest.length() > 0 { tree.source_of(at_rest[0].id) } else { ("", "") }
+    // (by what draws it and who asked for it: one helper's key for two callers two keys)
+    let kind = "\{s.label}|\{w}x\{h}|\{maker}|\{caller}"
     let shapes : Array[view::Drawn] = []
     for d in at_rest { shapes.push(d) }
     // (the pointer on it: what it shows only then, a row's keys, looked at too)

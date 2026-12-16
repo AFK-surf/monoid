@@ -876,10 +876,12 @@ test "Comma project, tag and add triggers share a 6pt hover" {
 test "Comma editors and mark controls keep their corners when the look changes" {
   for comma in [true, false] {
     sf::set_comma_look(comma)
-    for control in [go_field_box(), code_field_box(), triple_small(), triple_style(), new_capsule_in_row(), new_capsule_in_row_marked(), mark_mode_bar()] {
+    for control in [go_field_box(), code_field_box(), triple_small(), triple_style(), new_capsule_in_row(), new_capsule_in_row_marked()] {
       if control.base.radius != Some(if comma { ui::Radius::Exact(8.0) } else { .Full }) { panic("unexpected control radius") }
     }
     if rename_look().base.radius != Some(if comma { ui::Radius::Exact(6.0) } else { .Full }) { panic("unexpected rename radius") }
+    // (the marking bar round its put pill 3 in, concentric with it: 8 + 3)
+    if mark_mode_bar().base.radius != Some(if comma { ui::Radius::Exact(11.0) } else { .Full }) { panic("unexpected marking bar radius") }
     for glass in [glass_chooser_marked_box(), glass_chooser_box()] {
       if glass.base.radius != Some(ui::Radius::Full) { panic("floating chooser lost its glass capsule") }
     }

@@ -166,6 +166,7 @@ pub fn live_topic_value(
   stations : Array[(String, String)],
   lang : String,
   activity_base : Option[ActivityTimeline] = None,
+  include_activity : Bool = true,
   offset_min : Int = 0,
 ) -> base_codec::Json {
   let told = match view { Some(v) => v.told.unwrap_or(0); None => 0 }
@@ -227,12 +228,14 @@ pub fn live_topic_value(
         Some(p) => put("plan", p)
         None => ()
       }
-      let live_obj = base_codec::json_obj(fields)
-      let act = match activity_base {
-        Some(base) => history_activity_with(live_obj, base, lang, offset_min=offset_min)
-        None => history_activity(live_obj, stations, lang, offset_min=offset_min)
+      if include_activity {
+        let live_obj = base_codec::json_obj(fields)
+        let act = match activity_base {
+          Some(base) => history_activity_with(live_obj, base, lang, offset_min=offset_min)
+          None => history_activity(live_obj, stations, lang, offset_min=offset_min)
+        }
+        put("activity", act)
       }
-      put("activity", act)
     }
     None => ()
   }

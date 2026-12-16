@@ -668,7 +668,5 @@ fn XShares::list_borrowed(self : XShares) -> Unit {
   self.dirty = false
   let now : Map[String, String] = Map::new()
   for ws in self.world.workspaces() { now.set(ws, self.borrowed_json(ws)) }
-  let _ = self.listed_now.lock()
-  self.listed_now.set(now)
-  self.listed_now.unlock()
+  self.listed_now.update(fn(_) { now })
 }

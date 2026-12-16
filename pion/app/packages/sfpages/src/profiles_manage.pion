@@ -1552,7 +1552,8 @@ fn pm_narrow_head_block(b : view::View, all_selected : () -> Bool, on_toggle_all
             sf::t("web-pages.profiles.batch.all")
           }
         }, disabled=disabled, loc="src/sfpages/profiles_manage.pion@stillfail")
-        |> ignore
+        // (in its card's top left corner: concentric with it in Comma's look)
+        |> sf::comma_concentric_node(loc="src/sfpages/profiles_manage.pion@stillfail")
       }, loc="src/sfpages/profiles_manage.pion@stillfail")
       |> ignore
       let sort_col_btn = fn(parent : view::View, col_key : String, lbl : () -> String, grow_col : Bool) {
@@ -1564,7 +1565,8 @@ fn pm_narrow_head_block(b : view::View, all_selected : () -> Bool, on_toggle_all
             wrap.shrink(.Is(0.0), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
           }
           sf::sort_head_button_node(wrap, lbl, col_key, fn() { sort_state.get() }, on_sort, align=if grow_col { .Start } else { .End }, loc="src/sfpages/profiles_manage.pion@stillfail")
-          |> ignore
+          // (the last in its card's top right corner: concentric with it in Comma's look)
+          |> sf::comma_concentric_node(loc="src/sfpages/profiles_manage.pion@stillfail")
         }, loc="src/sfpages/profiles_manage.pion@stillfail")
         |> ignore
       }

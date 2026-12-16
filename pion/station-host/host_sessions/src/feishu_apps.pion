@@ -116,16 +116,16 @@ fn Registrations::has_pending(self : Registrations, id : String) -> Bool {
 }
 
 fn Registrations::pending_ids(self : Registrations) -> Array[String] {
-  let m = self.pending.lock()
-  let ids = m.keys()
-  self.pending.unlock()
+  let ids = self.pending.with_lock(fn(m) {
+    m.keys()
+  })
   ids
 }
 
 fn Registrations::set_pending(self : Registrations, id : String, app : base_codec::Json, domain : String) -> Unit {
-  let m = self.pending.lock()
-  m.set(id,base_codec::json_stringify(base_codec::json_obj([("app",app),("domain",base_codec::json_str(domain))])))
-  self.pending.unlock()
+  self.pending.with_lock(fn(m) {
+    m.set(id,base_codec::json_stringify(base_codec::json_obj([("app",app),("domain",base_codec::json_str(domain))])))
+  })
 }
 
 fn Registrations::flush_pending(self : Registrations, w : World, id : String) -> Bool {

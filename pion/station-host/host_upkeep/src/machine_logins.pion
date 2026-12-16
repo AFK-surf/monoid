@@ -101,21 +101,22 @@ pub fn MachineLogins::signed_in(self : MachineLogins, w : World, runtime : Strin
 // one begun now) waited for once, WAIT_MOST_MS at most, a login still not known left out (taken as signed in).
 pub fn MachineLogins::snapshot(self : MachineLogins, w : World) -> Map[String,Bool] {
   let now = clock_now_ms(w)
-  let k = self.known.lock()
-  let have = k.contains("claude") && k.contains("codex")
-  let at = match k.get("at") { Some(t) => match sql_db::parse_int64_strict(t) { Some(n) => n; None => 0L }; None => 0L }
-  let reading = k.contains("reading")
-  // (none read yet: put among who waits for the reading under way, in one step with what was looked at)
-  let waiter : Option[Channel[Bool]] = if have { None } else {
-    let ch : Channel[Bool] = Channel::new(1)
-    self.waiters.with_lock(fn(ws) {
-      ws.push(ch)
-    })
-    Some(ch)
-  }
-  let begun = !reading && (!have || now - at >= FRESH_MS)
-  if begun { k.set("reading","1") }
-  self.known.unlock()
+  let (waiter, begun) = self.known.with_lock(fn(k) {
+    let have = k.contains("claude") && k.contains("codex")
+    let at = match k.get("at") { Some(t) => match sql_db::parse_int64_strict(t) { Some(n) => n; None => 0L }; None => 0L }
+    let reading = k.contains("reading")
+    // (none read yet: put among who waits for the reading under way, in one step with what was looked at)
+    let waiter : Option[Channel[Bool]] = if have { None } else {
+      let ch : Channel[Bool] = Channel::new(1)
+      self.waiters.with_lock(fn(ws) {
+        ws.push(ch)
+      })
+      Some(ch)
+    }
+    let begun = !reading && (!have || now - at >= FRESH_MS)
+    if begun { k.set("reading","1") }
+    (waiter, begun)
+  })
   if begun { match self.asks { Some(ch) => { let _ = ch.send(true) }; None => self.read(w) } }
   match waiter { Some(ch) => { let _ = ch.recv_timeout(WAIT_MOST_MS) }; None => () }
   let out : Map[String,Bool] = Map::new()
@@ -327,20 +328,21 @@ fn claude_creds_usable_for(w : World, t : host_runtime::CancelToken, os : String
 // Last machine logins reading for `GET /admin-api/overview` (non-blocking; triggers background refresh if stale).
 pub fn MachineLogins::overview_json(self : MachineLogins, w : World) -> Array[base_codec::Json] {
   let now = clock_now_ms(w)
-  let k = self.known.lock()
-  let have = k.contains("info:claude") || k.contains("info:codex")
-  let at = match k.get("at") { Some(t) => match sql_db::parse_int64_strict(t) { Some(n) => n; None => 0L }; None => 0L }
-  let reading = k.contains("reading")
-  let begun = !reading && (!have || now - at >= FRESH_MS)
-  if begun { k.set("reading","1") }
   let raw_list : Array[String] = []
-  for r in MACHINE_RUNTIMES {
-    match k.get("info:" + r) {
-      Some(s) => raw_list.push(s)
-      None => ()
+  let begun = self.known.with_lock(fn(k) {
+    let have = k.contains("info:claude") || k.contains("info:codex")
+    let at = match k.get("at") { Some(t) => match sql_db::parse_int64_strict(t) { Some(n) => n; None => 0L }; None => 0L }
+    let reading = k.contains("reading")
+    let begun = !reading && (!have || now - at >= FRESH_MS)
+    if begun { k.set("reading","1") }
+    for r in MACHINE_RUNTIMES {
+      match k.get("info:" + r) {
+        Some(s) => raw_list.push(s)
+        None => ()
+      }
     }
-  }
-  self.known.unlock()
+    begun
+  })
   if begun { match self.asks { Some(ch) => { let _ = ch.send(true) }; None => self.read(w) } }
   let out : Array[base_codec::Json] = []
   for s in raw_list { match base_codec::json_parse(s) { Ok(j) => out.push(j); Err(_) => () } }
@@ -361,14 +363,14 @@ pub fn MachineLogins::refresh_now(self : MachineLogins, w : World) -> Array[base
   if !reading { match self.asks { Some(ask_ch) => { let _ = ask_ch.send(true) }; None => self.read(w) } }
   let _ = ch.recv_timeout(WAIT_MOST_MS)
   let out : Array[base_codec::Json] = []
-  let k2 = self.known.lock()
-  for r in MACHINE_RUNTIMES {
-    match k2.get("info:" + r) {
-      Some(s) => match base_codec::json_parse(s) { Ok(j) => out.push(j); Err(_) => () }
-      None => ()
+  self.known.with_lock(fn(k2) {
+    for r in MACHINE_RUNTIMES {
+      match k2.get("info:" + r) {
+        Some(s) => match base_codec::json_parse(s) { Ok(j) => out.push(j); Err(_) => () }
+        None => ()
+      }
     }
-  }
-  self.known.unlock()
+  })
   out
 }
 
@@ -535,36 +537,38 @@ fn MachineLogins::shell_path(self : MachineLogins, w : World, login : Bool) -> O
 
 fn MachineLogins::shell_path_with(self : MachineLogins, login : Bool, now : Int64, probe : () -> String) -> Option[String] {
   let k = if login { "1" } else { "0" }
-  let b = self.known.lock()
-  let kept = match (b.get("shell:" + k),b.get("shell-at:" + k)) { (Some(p),Some(at)) => match sql_db::parse_int64_strict(at) { Some(t) if now - t < SHELL_KEEP_MS => Some(p); _ => None }; _ => None }
-  if let Some(p) = kept {
-    self.known.unlock()
-    return if p == "" { None } else { Some(p) }
-  }
-  let active = self.shell_waiters.lock()
-  match active.get(k) {
-    Some(waiters) => {
-      let ch : Channel[String] = Channel::new(1)
-      waiters.push(ch)
-      self.shell_waiters.unlock()
-      self.known.unlock()
-      return match ch.recv() { Some(p) if p != "" => Some(p); _ => None }
+  // (kept: the path kept; else one asked already to wait on, or none and this one asks)
+  let mut kept : Option[String] = None
+  let mut waiting : Option[Channel[String]] = None
+  self.known.with_lock(fn(b) {
+    kept = match (b.get("shell:" + k),b.get("shell-at:" + k)) { (Some(p),Some(at)) => match sql_db::parse_int64_strict(at) { Some(t) if now - t < SHELL_KEEP_MS => Some(p); _ => None }; _ => None }
+    if kept.is_none() {
+      self.shell_waiters.with_lock(fn(active) {
+        match active.get(k) {
+          Some(waiters) => {
+            let ch : Channel[String] = Channel::new(1)
+            waiters.push(ch)
+            waiting = Some(ch)
+          }
+          None => active.set(k, [])
+        }
+      })
     }
-    None => active.set(k, [])
-  }
-  self.shell_waiters.unlock()
-  self.known.unlock()
+  })
+  if let Some(p) = kept { return if p == "" { None } else { Some(p) } }
+  if let Some(ch) = waiting { return match ch.recv() { Some(p) if p != "" => Some(p); _ => None } }
   // A failed, cancelled or timed out command also publishes a result (the empty path).
   let found = probe()
-  let b2 = self.known.lock()
-  b2.set("shell:" + k,found)
-  b2.set("shell-at:" + k,now.to_string())
-  let flights = self.shell_waiters.lock()
-  let waiting = flights.get(k).unwrap_or([])
-  let _ = flights.remove(k)
-  self.shell_waiters.unlock()
-  self.known.unlock()
-  for ch in waiting { let _ = ch.send(found) }
+  let woken : Array[Channel[String]] = []
+  self.known.with_lock(fn(b2) {
+    b2.set("shell:" + k,found)
+    b2.set("shell-at:" + k,now.to_string())
+    self.shell_waiters.with_lock(fn(flights) {
+      for ch in flights.get(k).unwrap_or([]) { woken.push(ch) }
+      let _ = flights.remove(k)
+    })
+  })
+  for ch in woken { let _ = ch.send(found) }
   if found == "" { None } else { Some(found) }
 }
 

@@ -196,19 +196,19 @@ pub fn UpdatesDoor::is_held(self : UpdatesDoor) -> Bool {
 /// What the pages show now, said in `lang` (with the station's brand).
 pub fn UpdatesDoor::view(self : UpdatesDoor, w : World, data : String, lang : String) -> base_codec::Json {
   let words = config_lang(w, data).in_lang(lang)
-  let lines = self.lines.lock()
   let out : Array[base_codec::Json] = []
-  for l in lines { out.push(l.json(words)) }
-  self.lines.unlock()
+  self.lines.with_lock(fn(lines) {
+    for l in lines { out.push(l.json(words)) }
+  })
   base_codec::json_arr(out)
 }
 
 /// Snapshot of the current software lines without requiring a World/language lookup.
 pub fn UpdatesDoor::lines_snapshot(self : UpdatesDoor) -> Array[SoftwareLine] {
-  let lines = self.lines.lock()
   let out : Array[SoftwareLine] = []
-  for l in lines { out.push(l) }
-  self.lines.unlock()
+  self.lines.with_lock(fn(lines) {
+    for l in lines { out.push(l) }
+  })
   out
 }
 

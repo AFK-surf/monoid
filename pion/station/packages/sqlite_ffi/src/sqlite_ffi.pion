@@ -1,6 +1,13 @@
 // Direct SQLite FFI wrapper calling `sqlite3_*` exported by `libstillfail_shell.a`
 // through generation-checked C handle tables (`packages/sqlite_ffi/native/station_sqlite.c`).
 
+extern "C" fn stq_disable_memstatus() -> Int
+
+/// Call before SQLite initializes and before starting threads.
+pub fn disable_memstatus() -> Int {
+  stq_disable_memstatus()
+}
+
 extern "C" fn stq_open(path : Ptr, flags : Int, busy_timeout_ms : Int) -> Int64
 extern "C" fn stq_close(db : Int64) -> Int
 extern "C" fn stq_table_use(what : Int) -> Int64

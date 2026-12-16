@@ -128,6 +128,10 @@ struct RuntimeSession {
   mut origin : String
   mut session_gen : Int64
   mut login_gen : Int64
+  /// An account was signed out here (`auth.signOut`): the next `auth.begin` asks the identity provider which account
+  /// (`prompt=select_account`), once, even with no account left; kept on the device's session (`slot_dev`), in
+  /// memory alone.
+  mut select_account_next : Bool
   mut active_account_gen : Int64
   mut bearer_gen : Int64
   mut stopped : Bool
@@ -658,6 +662,7 @@ fn new_runtime_session(
     origin: origin,
     session_gen: 1L,
     login_gen: 1L,
+    select_account_next: false,
     active_account_gen: 1L,
     bearer_gen: 1L,
     stopped: false,

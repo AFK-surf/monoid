@@ -34,10 +34,10 @@ static void measure_reply(const char *json, int64_t len) {
 }
 
 void pion_rt_test_enqueue(const char *json, int64_t len) {
+    // (read before it is queued: a chat's subscription may not be the queue's last, `queue_locked`)
+    int64_t at = mono_now_ns();
     mb_core_send(json, (size_t)len, NULL, 0);
-    pthread_mutex_lock(&g_lock);
-    if (!sample_us[0] && g_tail) sample_us[0] = g_tail->queued_ns / 1000;
-    pthread_mutex_unlock(&g_lock);
+    if (!sample_us[0]) sample_us[0] = at / 1000;
 }
 
 static void sample_send(const char *json, size_t len, const uint8_t *bytes, size_t blen, void *ctx) {
@@ -87,4 +87,12 @@ void pion_rt_test_run_queue(int32_t id, const char *send, int64_t len) {
 int64_t pion_rt_test_sample_us(int32_t i) {
     if (i < 0 || i >= 3) return 0;
     return sample_us[i];
+}
+
+// Let the app's messages queue before the worker runs (`pion_rt_test_run_queue` takes them as a burst).
+void pion_rt_test_queue_open(void) {
+    ensure_cond_init();
+    pthread_mutex_lock(&g_lock);
+    g_started = 1;
+    pthread_mutex_unlock(&g_lock);
 }

@@ -62,9 +62,10 @@ fn CodexRun::on(link : RunnerSocket, followed : Array[(CodexTurn,String)], stale
 
 // A turn the process before left under way on its thread: nothing written, its end read on (its thread loaded there with
 // settings not known here: let go and opened again before its next turn).
-fn codex_follow(state : CodexState, run : CodexRun, t : CodexTurn, remote : String) -> Unit {
+fn codex_follow(state : CodexState, run : CodexRun, t : CodexTurn, remote : String, now_ms~ : () -> Int64 = codex_diag_now_ms) -> Unit {
   let input = t.input
-  state.turns.set(input.key, ThreadTurn::{request:t,turn_id:remote,cancel_at:-1L,interrupt_sent:run.interrupts.get(input.turn) is Some(SentSwitch),thread_id:input.resume,restarting:false,fresh:false})
+  let now = now_ms()
+  state.turns.set(input.key, ThreadTurn::{request:t,turn_id:remote,cancel_at:-1L,interrupt_sent:run.interrupts.get(input.turn) is Some(SentSwitch),thread_id:input.resume,restarting:false,fresh:false,started_ms:now,first_output_ms:-1L,last_event_ms:now,retry_count:0,last_retry_error:""})
   state.loaded.set(input.key, (input.resume, ""))
   run.from.set(input.key, FROM_BEFORE)
   run.prompted.set(input.turn, true)
@@ -103,7 +104,7 @@ fn codex_from_now(run : CodexRun) -> Int64 {
 
 // As it is let go for the station's stop: the turns whose prompts it was given, out of its state (their sessions and
 // turns), to go on in it for the next process.
-fn codex_hand_over(account : AccountRunner, state : CodexState, run : CodexRun, write : (String) -> Result[Unit,String]) -> Array[(String,String,String,Bool)] {
+fn codex_hand_over(account : AccountRunner, state : CodexState, run : CodexRun, write : (String) -> Result[Unit,String], on_log~ : (String) -> Unit = codex_diag_noop) -> Array[(String,String,String,Bool)] {
   let out : Array[(String,String,String,Bool)] = []
   if !host_runtime::cancelled(account.leave) { return out }
   for key in state.turns.keys() {
@@ -114,7 +115,7 @@ fn codex_hand_over(account : AccountRunner, state : CodexState, run : CodexRun, 
       let turn = t.request.input.turn
       let inherited = run.interrupts.get(turn)
       let stopping = host_runtime::cancelled(t.request.stop) || inherited is Some(WaitingForId)
-      if stopping { let _ = codex_interrupt(write, state, t) }
+      if stopping { let _ = codex_interrupt(write, state, t, on_log~) }
       // A followed turn with no inherited stop can have received its first switch here. Conversely,
       // a legacy stop provides no evidence that the previous process had not yet seen turn/started.
       let pending = stopping && !(inherited is Some(LegacyStop))
@@ -129,8 +130,9 @@ fn codex_hand_over(account : AccountRunner, state : CodexState, run : CodexRun, 
 // The app-server on `link` the profile's until it ends or is let go: left running where a turn goes on in it, else ended.
 fn codex_hosted(w : World, account : AccountRunner, state : CodexState, first : Option[CodexTurn], link : RunnerSocket, run : CodexRun) -> (Result[Unit,String], Bool) {
   let io = link_io(w, link)
-  let result = codex_actor_loop_on(io, account, state, first, run)
-  let handed = codex_hand_over(account, state, run, io.write)
+  let on_log = fn(msg : String) -> Unit { io_eprintln(w, msg) }
+  let result = codex_actor_loop_on(io, account, state, first, run, on_log~)
+  let handed = codex_hand_over(account, state, run, io.write, on_log~)
   // (an idle one is ended: the next station would end one no turn is on as nobody's, hub.ts `endOrphans`)
   let left = handed.length() > 0
   if left { link.leave(w) } else { let _ = link.close(w) }

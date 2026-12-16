@@ -84,9 +84,7 @@ fn context_passkeys(contexts : Mutex[Map[String,Mutex[Map[String,String]]]], con
 fn ChromeHost::forget_site_context(self : ChromeHost, session : String, dispose : (ChromeProcess, String) -> Unit) -> Unit {
   if let Some(context) = self.contexts.get(session) {
     self.contexts.remove(session)
-    let state = self.site_passkeys.lock()
-    state.remove(context)
-    self.site_passkeys.unlock()
+    self.site_passkeys.with_lock(fn(state) { state.remove(context) })
     if let Some(p) = self.running() {
       dispose(p, context)
       if let Ok(ledger) = browser_grant_ledger(self.data) {
@@ -199,15 +197,16 @@ fn site_key_event(socket : SiteKeySocket, tabs : Map[String,SiteKeyTab], context
 
 fn share_site_key(socket : SiteKeySocket, tabs : Map[String,SiteKeyTab], keys : Mutex[Map[String,String]], sid : String, context : String, key : base_codec::Json) -> Unit {
   let raw = base_codec::json_stringify(key)
-  let set = keys.lock()
   let id = tab_string(key,"credentialId")
-  let old = set.get(id)
-  let count = match old {
-    Some(text) => match base_codec::json_parse(text) { Ok(doc) => site_key_count(doc); Err(_) => -1.0 }
-    None => -1.0
-  }
-  if site_key_count(key) >= count { set.set(id,raw) }
-  keys.unlock()
+  let old = keys.with_lock(fn(set) {
+    let old = set.get(id)
+    let count = match old {
+      Some(text) => match base_codec::json_parse(text) { Ok(doc) => site_key_count(doc); Err(_) => -1.0 }
+      None => -1.0
+    }
+    if site_key_count(key) >= count { set.set(id,raw) }
+    old
+  })
   if old.is_some() { return }
   for other in tabs.keys() {
     let tab = tabs[other]

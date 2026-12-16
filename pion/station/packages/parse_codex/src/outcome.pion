@@ -209,7 +209,7 @@ pub fn classify_error(info : Option[js_json::JValue], message : String) -> Strin
   reason
 }
 
-let tool_servers : Array[String] = ["stillfail"]
+let tool_servers : ImmArray[String] = ["stillfail"]
 
 /// What a notification says of the station's tools being out of reach (codex.ts `codexToolsLost`).
 pub fn tools_lost(method : String, params : js_json::JValue) -> Option[Array[Int]] {

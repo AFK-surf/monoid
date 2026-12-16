@@ -49,26 +49,26 @@ pub let MAX_CONCURRENT_OPS : Int64 = 16L
 pub let DEFAULT_CONCURRENT_OPS : Int64 = 4L
 pub let MAX_KV_BYTES : Int64 = 16777216L
 
-pub let VIEW_SLOTS : Array[String] = ["message_card", "sidebar_applet", "main_page", "settings_panel"]
+pub let VIEW_SLOTS : ImmArray[String] = ["message_card", "sidebar_applet", "main_page", "settings_panel"]
 /// Built-in rail icon names a plugin view may declare (`ViewContrib.icon`).
-pub let VIEW_ICONS : Array[String] = [
+pub let VIEW_ICONS : ImmArray[String] = [
   "boxes", "chart", "watch", "terminal", "folder", "file", "monitor", "server", "plug", "quota", "star", "bell", "list",
 ]
 /// File extensions a `main_page` view may ask the host to render via `capabilities.uiFiles`.
-pub let UI_FILE_EXTS : Array[String] = [".html", ".htm", ".md", ".markdown", ".mbui"]
-pub let HOOK_EVENTS : Array[String] = [
+pub let UI_FILE_EXTS : ImmArray[String] = [".html", ".htm", ".md", ".markdown", ".mbui"]
+pub let HOOK_EVENTS : ImmArray[String] = [
   "chat.created", "chat.state_changed", "turn.started", "turn.completed", "job.ended", "card.answered",
 ]
-pub let WORKSPACE_READ : Array[String] = ["projects", "chats.meta", "members.public", "stations.meta"]
-pub let PROVIDER_KINDS : Array[String] = ["credentials", "signal", "stt"]
+pub let WORKSPACE_READ : ImmArray[String] = ["projects", "chats.meta", "members.public", "stations.meta"]
+pub let PROVIDER_KINDS : ImmArray[String] = ["credentials", "signal", "stt"]
 /// How a speech-to-text provider takes audio: as it is spoken (`stream`) or the whole recording once (`batch`).
-pub let STT_MODES : Array[String] = ["stream", "batch"]
+pub let STT_MODES : ImmArray[String] = ["stream", "batch"]
 /// The audio encodings a speech-to-text provider may say it takes.
-pub let STT_FORMATS : Array[String] = ["pcm_s16le", "wav", "ogg/opus", "webm/opus", "mp4", "m4a", "mp3", "flac"]
+pub let STT_FORMATS : ImmArray[String] = ["pcm_s16le", "wav", "ogg/opus", "webm/opus", "mp4", "m4a", "mp3", "flac"]
 /// Longest recording a speech-to-text provider may say it takes, and what one saying none takes.
 pub let MAX_STT_DURATION_SEC : Int64 = 3600L
 pub let DEFAULT_STT_DURATION_SEC : Int64 = 300L
-pub let WASM_FEATURES : Array[String] = ["core1", "bulk", "signext", "satftoi"]
+pub let WASM_FEATURES : ImmArray[String] = ["core1", "bulk", "signext", "satftoi"]
 /// Most extension points this build does not know one manifest may name (`Manifest::unknown_points`).
 pub let MAX_UNKNOWN_POINTS : Int = 16
 
@@ -259,7 +259,7 @@ pub fn issue_json(i : Issue) -> Json {
   obj([("path", js(i.path)), ("code", js(i.code)), ("message", js(i.message))])
 }
 
-fn contains_str(xs : Array[String], x : String) -> Bool {
+fn contains_str(xs : ImmArray[String], x : String) -> Bool {
   for y in xs {
     if y == x {
       return true
@@ -276,7 +276,7 @@ fn jp(path : String, key : String) -> String {
   }
 }
 
-fn check_keys(v : V, j : Json, path : String, allowed : Array[String]) -> Bool {
+fn check_keys(v : V, j : Json, path : String, allowed : ImmArray[String]) -> Bool {
   match j {
     Json::Obj(fields) => {
       for f in fields {
@@ -1337,7 +1337,7 @@ pub fn parse_manifest(text : String) -> Result[Manifest, Array[Issue]] {
 
 pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
   let v = V::{ issues: [] }
-  let top = [
+  let top : ImmArray[String] = [
     "schema", "id", "version", "name", "summary", "abi", "wasm", "contributes", "capabilities", "limits", "apiVersions",
   ]
   if !check_keys(v, j, "", top) {

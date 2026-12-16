@@ -24,7 +24,7 @@ pub let MAX_TRANSCRIPT_SEGMENT : Int64 = 1000000L
 pub let MAX_STT_BATCH_AUDIO : Int = 655360
 
 /// Address prefixes of the host's own conversations, which no external channel may resemble.
-pub let RESERVED_THREAD_PREFIXES : Array[String] = [
+pub let RESERVED_THREAD_PREFIXES : ImmArray[String] = [
   "CHAT/", "EMBER/", "SLACK/", "FEISHU/", "GROUP/", "WEIXIN/", "COMMA/", "PLUGIN:", "MEMBER:", "STATION:",
 ]
 

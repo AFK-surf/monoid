@@ -26,6 +26,7 @@ import { ScreenPeripherals } from "./screen-peripherals.ts";
 import { type KeptIn, ReferralClaimer } from "./referral.ts";
 import { isPageRevisit, stayedRoute } from "./boot-gate.ts";
 import { handedOn } from "../login/handed.ts";
+import { asksSelectAccount, markSelectAccount } from "../login/select-account.ts";
 
 declare const __BUILD__: string | null;
 // the app's words' face in a browser: the web's own Inter (its Latin, as the web's pages have it), not the whole face
@@ -214,6 +215,8 @@ function send(json: string, bytes: Uint8Array | null): void {
     return;
   }
   peripherals.fromApp(message);
+  // (an account signed out: the sign-in page asks which account next, even after a reload with none left)
+  if ((message as { call?: unknown } | null)?.call === "auth.signOut") markSelectAccount();
   worker.postMessage(prepareCoreMessage(message, bytes, driveHeld, (id) => (host() as (MbHost & MbHostFiles) | undefined)?.heldFile?.(id) ?? null));
 }
 
@@ -239,7 +242,9 @@ installWebReports();
   // Signing in is the web's sign-in page (web/src/login, no core: `url`, the core's own way there, is not taken), which
   // brings it back here (core/js.mbt `auth_return_to`) with the account for this page's core (handOver): to
   // the address whole, its fragment too (an invitation's token).
-  signIn: (_url: string) => {
+  signIn: (url: string) => {
+    // (the core's own address is not taken, but whether it asks which account is: adding one, or after a sign-out)
+    if (asksSelectAccount(url)) markSelectAccount();
     location.assign(signInFrom(location));
     return true;
   },

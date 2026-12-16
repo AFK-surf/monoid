@@ -1,20 +1,11 @@
-import "base_codec"
 import "effect"
 
-test "composer.take checks visible words, ordered files and quotes before consuming the draft" {
+test "composer.take ignores obsolete identity and manifest fields from older clients" {
   let core = ch_core(effect::Runtime::new(), ChStation::new())
   let key = ch_st("st1") + ":manifest"
   let start = "{\"key\":\"" + key + "\""
-  let wrote = ch_ok(core, 1, "composer.text", start + ",\"text\":\"draft\"}")
-  let did = ch_s(wrote, "draftId")
-  let identity = ",\"draftId\":\"" + did + "\""
-  let text = ",\"expectedText\":\"draft\""
-  let plain = "{\"id\":\"a\"}"
-  let path = "{\"id\":\"b\",\"mode\":\"path\"}"
-  let q = "{\"id\":\"q\",\"comment\":\"note\",\"ownId\":\"pic\"}"
-  let files = ",\"expectedFiles\":[" + plain + "," + path + "]"
-  let quotes = ",\"expectedQuotes\":[" + q + "]"
-  let full = identity + text + files + quotes
+  let _ = ch_ok(core, 1, "composer.text", start + ",\"text\":\"draft\"}")
+  let full = ",\"draftId\":\"old\",\"contentRev\":0,\"expectedText\":\"old\",\"expectedFiles\":[],\"expectedQuotes\":[]"
   let manager = core.composers
   ch_must(manager.add_held_file(key, "a", "a.txt", 1L), "seed file")
   guard manager.try_state_for(key) is Some(s) else { panic("draft missing") }
@@ -24,63 +15,8 @@ test "composer.take checks visible words, ordered files and quotes before consum
   let pic = ComposerFile::{ ..a, id: "pic", quote: Some("q") }
   s.files = [a, pic, b]
   s.quotes = [ComposerQuote::{ id: "q", author: "Lin", text: "quoted", comment: "note", ts: None, role: None, mark: None }]
-  let mut tells = 0
-  manager.on_tell = fn(keys) { if keys.contains(key) { tells += 1 } }
-  let mut call_id = 2
-  let refuse = fn(extra : String, code : String) {
-    call_id += 1
-    let before = base_codec::json_stringify(manager.value(key))
-    let n = tells
-    guard ch_call(core, call_id, "composer.take", start + extra + "}") is Some(reply) else { panic("missing reply") }
-    guard base_codec::json_get(reply, "error") is Some(e) else { panic("took draft for " + extra) }
-    ch_must(ch_s(e, "code") == code, extra + ": " + base_codec::json_stringify(reply))
-    ch_must(tells == n + (if code == "draft_changed" { 1 } else { 0 }), "topic push for " + extra)
-    ch_must(s.taken.is_none() && before == base_codec::json_stringify(manager.value(key)), "draft changed for " + extra)
-  }
-  for extra in [
-    ",\"expectedFiles\":[" + plain + "]",
-    ",\"expectedFiles\":[" + plain + "," + path + "," + plain + "]",
-    ",\"expectedFiles\":[" + path + "," + plain + "]",
-    ",\"expectedFiles\":[" + plain + ",{\"id\":\"b\",\"mode\":\"file\"}]",
-    ",\"expectedFiles\":[" + plain + ",{\"id\":\"b\"}]",
-    ",\"expectedQuotes\":[]",
-    ",\"expectedQuotes\":[" + q + ",{\"id\":\"other\",\"comment\":\"\"}]",
-    ",\"expectedQuotes\":[{\"id\":\"q\",\"comment\":\"other\",\"ownId\":\"pic\"}]",
-    ",\"expectedQuotes\":[{\"id\":\"q\",\"comment\":\"note\"}]",
-    ",\"expectedQuotes\":[{\"id\":\"q\",\"comment\":\"note\",\"ownId\":\"other\"}]",
-    ",\"expectedText\":\"other\"" + files + quotes,
-    ",\"draftId\":\"sent\"" + text + files + quotes,
-    full + ",\"contentRev\":999",
-    ",\"text\":\"history\",\"expectedFiles\":[]" + quotes,
-    ",\"text\":\"history\",\"expectedQuotes\":[]" + files,
-  ] {
-    refuse(extra, "draft_changed")
-  }
-  s.files = [a, b]
-  refuse(full, "draft_changed")
-  for owner in ["q", "orphan"] {
-    s.files = [a, pic, b, ComposerFile::{ ..pic, id: "extra", quote: Some(owner) }]
-    for extra in [files, quotes, full] {
-      refuse(extra, "draft_changed")
-    }
-  }
-  s.files = [a, pic, b]
-  // Null is invalid even for optional fields. Only an absent key omits a check.
-  for extra in [
-    ",\"expectedText\":null",
-    ",\"expectedText\":42",
-    ",\"expectedFiles\":{}",
-    ",\"expectedFiles\":[{}]",
-    ",\"expectedFiles\":[{\"id\":\"a\",\"mode\":null}]",
-    ",\"expectedQuotes\":false",
-    ",\"expectedQuotes\":[{\"comment\":\"note\"}]",
-    ",\"expectedQuotes\":[{\"id\":\"q\"}]",
-    ",\"expectedQuotes\":[{\"id\":\"q\",\"comment\":\"note\",\"ownId\":1}]",
-  ] {
-    refuse(extra, "invalid_params")
-  }
   let _ = ch_ok(core, 100, "composer.take", start + full + "}")
-  ch_must(s.text == "" && s.files.length() == 0 && s.quotes.length() == 0 && s.taken.is_some(), "matching take")
+  ch_must(s.text == "" && s.files.length() == 0 && s.quotes.length() == 0 && s.taken.is_some(), "took current draft")
   let _ = ch_ok(core, 101, "composer.text", start + ",\"text\":\"edited\"}")
   let history = ch_ok(core, 102, "composer.take", start + ",\"text\":\"history\",\"expectedFiles\":[],\"expectedQuotes\":[]}")
   ch_must(ch_s(history, "text") == "history" && s.text == "edited", "recall keeps the edited draft")
@@ -88,7 +24,7 @@ test "composer.take checks visible words, ordered files and quotes before consum
   ch_must(ch_s(legacy, "text") == "edited", "legacy take")
 }
 
-test "composer.take refuses a file the board would add after the manifest check" {
+test "composer.take includes board files even with an old empty manifest" {
   let rt = effect::Runtime::new()
   let core = bp_core(rt, CarryStation::new())
   let key = "new:" + OPS_WS + ":board:d1"
@@ -100,8 +36,6 @@ test "composer.take refuses a file the board would add after the manifest check"
   let _ = bp_call(core, 2, "board.drafts", "{\"workspace\":\"" + OPS_WS + "\",\"drafts\":[{\"id\":\"d1\",\"title\":\"x\",\"station\":\"" + station + "\",\"files\":[{\"id\":\"f1\",\"name\":\"a.png\"}]}]}")
   guard core.composers.try_state_for(key) is Some(s) else { panic("board draft missing") }
   s.files = []
-  let denied = bp_call(core, 3, "composer.take", start + ",\"expectedFiles\":[]}")
-  ch_must(denied.contains("draft_changed") && s.files.length() == 0 && s.taken.is_none() && !core.board_staged.contains("f1"), denied)
-  let legacy = bp_call(core, 4, "composer.take", start + "}")
+  let legacy = bp_call(core, 3, "composer.take", start + ",\"expectedFiles\":[]}")
   ch_must(legacy.contains("ok") && core.board_staged.contains("f1"), legacy)
 }

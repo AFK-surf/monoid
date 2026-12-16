@@ -662,44 +662,44 @@ fn DesktopHelper::ensure_with(
   quit : () -> Unit,
   launch : (String) -> Result[Unit, String],
 ) -> Result[Unit, String] {
-  let attempt = self.launching.lock()
-  let inst = self.installed.lock()
-  let now = self.now_ms()
-  let result = if inst[0] != "" {
-    if hello() {
-      Ok(())
-    } else if !force && now - attempt[0] < HELPER_LAUNCH_BACKOFF_MS {
-      Err("still.fail Helper did not answer")
-    } else {
-      attempt[0] = now
-      launch(inst[0])
-    }
-  } else {
-    match install() {
-      Err(e) => {
-        attempt[0] = now
-        Err(e)
-      }
-      Ok(installed) => {
-        inst[0] = installed.path
-        let up = hello()
-        if up && installed.replaced {
-          quit()
-          attempt[0] = now
-          launch(installed.path)
-        } else if up {
+  let result = self.launching.with_lock(fn(attempt) {
+    self.installed.with_lock(fn(inst) {
+      let now = self.now_ms()
+      if inst[0] != "" {
+        if hello() {
           Ok(())
         } else if !force && now - attempt[0] < HELPER_LAUNCH_BACKOFF_MS {
           Err("still.fail Helper did not answer")
         } else {
           attempt[0] = now
-          launch(installed.path)
+          launch(inst[0])
+        }
+      } else {
+        match install() {
+          Err(e) => {
+            attempt[0] = now
+            Err(e)
+          }
+          Ok(installed) => {
+            inst[0] = installed.path
+            let up = hello()
+            if up && installed.replaced {
+              quit()
+              attempt[0] = now
+              launch(installed.path)
+            } else if up {
+              Ok(())
+            } else if !force && now - attempt[0] < HELPER_LAUNCH_BACKOFF_MS {
+              Err("still.fail Helper did not answer")
+            } else {
+              attempt[0] = now
+              launch(installed.path)
+            }
+          }
         }
       }
-    }
-  }
-  self.installed.unlock()
-  self.launching.unlock()
+    })
+  })
   result
 }
 

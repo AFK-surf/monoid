@@ -61,10 +61,12 @@ fn remote_connect_download_bytes_with(
 
 fn finish_remote_dl_flight(flight_key : String, res : Result[String, String]) -> Unit {
   if flight_key == "" { return }
-  let m = REMOTE_DL_FLIGHTS.lock()
-  let waiters = match m.get(flight_key) { Some(ws) => ws; None => [] }
-  let _ = m.remove(flight_key)
-  REMOTE_DL_FLIGHTS.unlock()
+  let waiters : Array[Channel[Result[String, String]]] = []
+  REMOTE_DL_FLIGHTS.with_lock(fn(m) {
+    let batch = match m.get(flight_key) { Some(ws) => ws; None => [] }
+    let _ = m.remove(flight_key)
+    for item in batch { waiters.push(item) }
+  })
   for ch in waiters { let _ = ch.send(res) }
 }
 
@@ -171,17 +173,17 @@ fn remote_or_local_download_inbound_files(
         let flight_key = if fid != "" { dl_scope + "\u{0}" + fid } else { "" }
         let mut waiter_ch : Option[Channel[Result[String, String]]] = None
         if flight_key != "" {
-          let fm = REMOTE_DL_FLIGHTS.lock()
-          match fm.get(flight_key) {
-            Some(ws) => {
-              let ch : Channel[Result[String, String]] = Channel::new(1)
-              ws.push(ch)
-              fm.set(flight_key, ws)
-              waiter_ch = Some(ch)
+          REMOTE_DL_FLIGHTS.with_lock(fn(fm) {
+            match fm.get(flight_key) {
+              Some(ws) => {
+                let ch : Channel[Result[String, String]] = Channel::new(1)
+                ws.push(ch)
+                fm.set(flight_key, ws)
+                waiter_ch = Some(ch)
+              }
+              None => fm.set(flight_key, [])
             }
-            None => fm.set(flight_key, [])
-          }
-          REMOTE_DL_FLIGHTS.unlock()
+          })
         }
         match waiter_ch {
           Some(ch) => {

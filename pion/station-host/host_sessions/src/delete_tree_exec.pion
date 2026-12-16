@@ -72,9 +72,12 @@ fn handle_cascade_commit_shared(
 ) -> Unit {
   if req.claimed.fetch_add(1) != 0 { return }
   let job = req.job
-  let map = owner.rooms.cascades.lock()
-  let state = map.get(job.op_id)
-  owner.rooms.cascades.unlock()
+  // Only the sessions actor commits replies, steps a cascade and drains it at shutdown.
+  // It needs the same progress record after each reply. Release the registry before database work.
+  let mut state : Option[CascadeDeleteState] = None
+  owner.rooms.cascades.with_lock(fn(map) {
+    state = map.get(job.op_id)
+  })
   let res : Result[Unit, String] = match state {
     None => Err("cascade gone")
     Some(st) => {
@@ -87,32 +90,33 @@ fn handle_cascade_commit_shared(
           Err("shared prepare failed")
         }
         Some(mu) => {
-          let uploads = mu.lock()
-          let extra_check : Option[(sql_db::Db) -> Bool] = if job.is_root {
-            None
-          } else {
-            let mut found : Option[CascadeTarget] = None
-            for t in st.subchats { if t.key == key { found = Some(t); break } }
-            match found {
-              Some(t) => Some(fn(tx : sql_db::Db) -> Bool { verify_target_parent_chain_in(tx, t, st.root, st.skipped_keys) })
-              None => None
+          let r = mu.with_lock(fn(uploads) {
+            let extra_check : Option[(sql_db::Db) -> Bool] = if job.is_root {
+              None
+            } else {
+              let mut found : Option[CascadeTarget] = None
+              for t in st.subchats { if t.key == key { found = Some(t); break } }
+              match found {
+                Some(t) => Some(fn(tx : sql_db::Db) -> Bool { verify_target_parent_chain_in(tx, t, st.root, st.skipped_keys) })
+                None => None
+              }
             }
-          }
-          let r = match start_delete_local_session_at(w, now, db, jobs, owner, key, connects, passwords, copies, devices=devices, prepared=Some(uploads), wake_cloud=false, remoting=remoting, may_delete_extra=extra_check) {
-            Ok(cleanup) => {
-              st.deleted.push(key)
-              st.cleanups.push(cleanup)
-              if let Some(rem) = remoting { rem.close_session(key) }
-              Ok(())
+            let r = match start_delete_local_session_at(w, now, db, jobs, owner, key, connects, passwords, copies, devices=devices, prepared=Some(uploads), wake_cloud=false, remoting=remoting, may_delete_extra=extra_check) {
+              Ok(cleanup) => {
+                st.deleted.push(key)
+                st.cleanups.push(cleanup)
+                if let Some(rem) = remoting { rem.close_session(key) }
+                Ok(())
+              }
+              Err(rep) => {
+                owner.rooms.clear_cascade_closing([key])
+                cascade_record_skip(st, key, "changed")
+                if job.is_root { st.root_kept = true }
+                Err(rep.body)
+              }
             }
-            Err(rep) => {
-              owner.rooms.clear_cascade_closing([key])
-              cascade_record_skip(st, key, "changed")
-              if job.is_root { st.root_kept = true }
-              Err(rep.body)
-            }
-          }
-          mu.unlock()
+            r
+          })
           r
         }
       }
@@ -186,12 +190,12 @@ fn cascade_delete_step_at(
   waits : Option[WaitPool] = None,
   remoting : Option[Remoting] = None,
 ) -> Unit {
-  let map = owner.rooms.cascades.lock()
-  let state = match map.get(op_id) {
+  let mut active : Option[CascadeDeleteState] = None
+  owner.rooms.cascades.with_lock(fn(map) { active = map.get(op_id) })
+  let state = match active {
     Some(s) => s
-    None => { owner.rooms.cascades.unlock(); return }
+    None => return
   }
-  owner.rooms.cascades.unlock()
 
   let eff_waits = match waits { Some(p) => Some(p); None => owner.failover.waits }
 
@@ -416,10 +420,11 @@ fn cascade_delete_step_at(
 }
 
 fn finish_cascade_delete_done(owner : TurnOwner, op_id : Int64, rep : host_http::Reply) -> Unit {
-  let map = owner.rooms.cascades.lock()
-  let state = map.get(op_id)
-  let _ = map.remove(op_id)
-  owner.rooms.cascades.unlock()
+  let mut state : Option[CascadeDeleteState] = None
+  owner.rooms.cascades.with_lock(fn(map) {
+    state = map.get(op_id)
+    let _ = map.remove(op_id)
+  })
   if let Some(s) = state {
     owner.rooms.clear_cascade_closing(s.closing_keys)
     s.waiter.answer(rep)

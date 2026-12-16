@@ -11,7 +11,7 @@ import "station_sys"
 // Kept strictly under `<data>/run/model-runners` so agent orphan sweeps never touch model servers.
 
 let MODEL_SERVER_START_SLACK_MS : Int64 = 5000L
-let MODEL_SERVER_RECONNECT_MS : Array[Int64] = [200L, 1000L, 5000L, 15000L]
+let MODEL_SERVER_RECONNECT_MS : ImmArray[Int64] = [200L, 1000L, 5000L, 15000L]
 
 fn model_runners_dir(data : String) -> String {
   data + "/run/model-runners"
@@ -191,17 +191,17 @@ struct SuperviseState {
 }
 
 fn mark_supervised_gone(st_lock : Mutex[SuperviseState]) -> Unit {
-  let st = st_lock.lock()
-  if st.is_gone {
-    st_lock.unlock()
-    return
-  }
-  st.is_gone = true
-  let exit_tok = st.exit_tok
   let cbs : Array[() -> Unit] = []
-  for cb in st.exit_callbacks { cbs.push(cb) }
-  st.exit_callbacks.clear()
-  st_lock.unlock()
+  let exited = st_lock.with_lock(fn(st) {
+    if st.is_gone { None } else {
+      st.is_gone = true
+      let exit_tok = st.exit_tok
+      for cb in st.exit_callbacks { cbs.push(cb) }
+      st.exit_callbacks.clear()
+      Some(exit_tok)
+    }
+  })
+  let exit_tok = match exited { Some(tok) => tok; None => return }
   host_runtime::cancel(exit_tok)
   for cb in cbs { cb() }
 }
@@ -266,14 +266,13 @@ fn supervise_with(spawn_fn : (() -> Unit) -> Unit, o : SupervisedDeps) -> Server
         if after_wait { return }
         let next = (o.connect)()
         if (next.opened)() {
-          let st = st_lock.lock()
-          if st.left || st.is_gone {
-            st_lock.unlock()
+          let attached = st_lock.with_lock(fn(st) {
+            if st.left || st.is_gone { false } else { st.link = next; true }
+          })
+          if !attached {
             (next.detach)()
             return
           }
-          st.link = next
-          st_lock.unlock()
           watched = next
           reconnected = true
         }
@@ -308,15 +307,14 @@ fn supervise_with(spawn_fn : (() -> Unit) -> Unit, o : SupervisedDeps) -> Server
     },
     on_exit: fn(cb : () -> Unit) -> Unit {
       let call_now = {
-        let st = st_lock.lock()
-        if st.is_gone {
-          st_lock.unlock()
-          true
-        } else {
-          st.exit_callbacks.push(cb)
-          st_lock.unlock()
-          false
-        }
+        st_lock.with_lock(fn(st) {
+          if st.is_gone {
+            true
+          } else {
+            st.exit_callbacks.push(cb)
+            false
+          }
+        })
       }
       if call_now { cb() }
     },
@@ -324,15 +322,13 @@ fn supervise_with(spawn_fn : (() -> Unit) -> Unit, o : SupervisedDeps) -> Server
       supervise_end_protocol(st_lock, o.alive, o.kill, wait_exit_up_to)
     },
     detach: fn() -> Unit {
-      let cur_link = {
-        let st = st_lock.lock()
+      let mut detach : () -> Unit = fn() -> Unit { () }
+      st_lock.with_lock(fn(st) {
         st.left = true
-        let l = st.link
-        st_lock.unlock()
-        l
-      }
+        detach = st.link.detach
+      })
       host_runtime::cancel(stop_tok)
-      (cur_link.detach)()
+      detach()
     },
     errors: o.errors,
   }
@@ -485,15 +481,13 @@ fn attach_model_runner(w : World, s : Scope, stop : host_runtime::CancelToken, i
                   Err(_) => break
                 }
               }
-              let (sk_opt, do_done) = {
-                let g = sk_guard.lock()
+              let mut sk_opt : Option[RunnerSocket] = None
+              let do_done = sk_guard.with_lock(fn(g) {
                 g.watch_exited = true
-                let sk = g.sock
+                sk_opt = g.sock
                 g.sock = None
-                let dd = g.want_done || exited_clean
-                sk_guard.unlock()
-                (sk, dd)
-              }
+                g.want_done || exited_clean
+              })
               match sk_opt {
                 Some(sk) => if do_done { close_runner_sock_done(w, sk) } else { sk.leave(w) }
                 None => ()
@@ -511,36 +505,26 @@ fn attach_model_runner(w : World, s : Scope, stop : host_runtime::CancelToken, i
               })
             },
             done: fn() -> Unit {
-              let sk_opt = {
-                let g = sk_guard.lock()
+              let mut sk_opt : Option[RunnerSocket] = None
+              sk_guard.with_lock(fn(g) {
                 g.want_done = true
                 if g.watch_exited {
-                  let sk = g.sock
+                  sk_opt = g.sock
                   g.sock = None
-                  sk_guard.unlock()
-                  sk
-                } else {
-                  sk_guard.unlock()
-                  None
                 }
-              }
+              })
               host_runtime::cancel(link_stop)
               match sk_opt { Some(sk) => close_runner_sock_done(w, sk); None => () }
             },
             detach: fn() -> Unit {
-              let sk_opt = {
-                let g = sk_guard.lock()
+              let mut sk_opt : Option[RunnerSocket] = None
+              sk_guard.with_lock(fn(g) {
                 g.want_detach = true
                 if g.watch_exited {
-                  let sk = g.sock
+                  sk_opt = g.sock
                   g.sock = None
-                  sk_guard.unlock()
-                  sk
-                } else {
-                  sk_guard.unlock()
-                  None
                 }
-              }
+              })
               host_runtime::cancel(link_stop)
               match sk_opt { Some(sk) => sk.leave(w); None => () }
             },
@@ -601,13 +585,9 @@ fn supervise_end_protocol(
   kill : (String) -> Unit,
   wait_exit_up_to : (Int64) -> Bool,
 ) -> Result[Unit, String] {
-  let cur_link = {
-    let st = st_lock.lock()
-    let l = st.link
-    st_lock.unlock()
-    l
-  }
-  (cur_link.signal)("TERM")
+  let mut signal : (String) -> Unit = fn(_) { () }
+  st_lock.with_lock(fn(st) { signal = st.link.signal })
+  signal("TERM")
   let _ = wait_exit_up_to(5000L)
   for sig in ["TERM", "KILL"] {
     let gone_now = {
@@ -633,16 +613,15 @@ fn supervise_end_protocol(
       }
     }
   }
-  let (final_gone, final_link) = {
-    let st = st_lock.lock()
-    let res = (st.is_gone, st.link)
-    st_lock.unlock()
-    res
-  }
+  let mut done : () -> Unit = fn() -> Unit { () }
+  let final_gone = st_lock.with_lock(fn(st) {
+    done = st.link.done
+    st.is_gone
+  })
   if !final_gone {
     return Err("the model server did not end")
   }
-  (final_link.done)()
+  done()
   Ok(())
 }
 

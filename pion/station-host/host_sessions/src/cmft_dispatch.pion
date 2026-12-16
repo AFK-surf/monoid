@@ -38,7 +38,7 @@ let CMFT_SCHEMA_SQL : String =
 "CREATE INDEX IF NOT EXISTS cloud_channel_inbound_chat ON cloud_channel_inbound (chat_key, at DESC);"
 
 // (the columns a table made before had not: added where missing, as `ensureTables` adds them)
-let CMFT_MIGRATE_SQLS : Array[String] = [
+let CMFT_MIGRATE_SQLS : ImmArray[String] = [
   "ALTER TABLE cloud_channel_sessions ADD COLUMN thread_key TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE cloud_channel_sessions ADD COLUMN transport TEXT NOT NULL DEFAULT 'station'",
   "ALTER TABLE cloud_channel_sessions ADD COLUMN connect_id TEXT NOT NULL DEFAULT ''",

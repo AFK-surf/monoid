@@ -139,6 +139,8 @@ fn TimelineScan::known(self : TimelineScan, stations : Array[(String, String)], 
 }
 
 pub struct HistoryMemo {
+  mut prefix : Option[HistoryPrefix]
+  mut shaped : Option[HistoryShape]
   mut signature : base_codec::Json
   mut items : Map[Int, HistoryShown]
   mut page : Option[HistoryPage]
@@ -153,6 +155,7 @@ pub struct HistoryMemo {
 
 pub fn HistoryMemo::new(fixed_markdown : Bool = false) -> HistoryMemo {
   HistoryMemo::{
+    prefix: None, shaped: None,
     signature: base_codec::Json::Null,
     items: Map::new(),
     held: None,
@@ -217,17 +220,18 @@ fn HistoryInputs::current(self : HistoryInputs, cx : HistoryContext, known : Opt
   true
 }
 
-fn history_deps(it : ItemAt, base : Int, timeline : Array[base_codec::Json], steps : Array[HistStep],
+fn history_deps(it : ItemAt, base : Int, read : HistoryRead, steps : Array[HistStep],
   unsent : (HistStep) -> Bool) -> Array[base_codec::Json] {
-  let deps = [base_codec::json_int(base), base_codec::json_int(it.first), base_codec::json_int(it.last)]
+  let timeline = read.timeline
+  let deps = [base_codec::json_int(base + it.first), base_codec::json_int(base + it.last)]
   let add_step = fn(st : HistStep) -> Unit {
-    deps.push(base_codec::json_int(st.call))
+    deps.push(base_codec::json_int(base + st.call))
     deps.push(timeline[st.call])
     match st.result {
-      Some(r) => { deps.push(base_codec::json_int(r)); deps.push(timeline[r]) }
+      Some(r) => { deps.push(base_codec::json_int(base + r)); deps.push(timeline[r]) }
       None => deps.push(base_codec::Json::Null)
     }
-    deps.push(base_codec::json_int(st.first_entry.unwrap_or(-1)))
+    deps.push(base_codec::json_int(match st.first_entry { Some(i) => base + i; None => -1 }))
     deps.push(base_codec::json_int(st.script_count.unwrap_or(-1)))
     deps.push(hi_opt(st.script_tools))
   }
@@ -237,7 +241,7 @@ fn history_deps(it : ItemAt, base : Int, timeline : Array[base_codec::Json], ste
       deps.push(base_codec::json_str("group"))
       for row in rows {
         match row {
-          HistRow::Thought(i) => { deps.push(base_codec::json_int(i)); deps.push(timeline[i]) }
+          HistRow::Thought(i) => { deps.push(base_codec::json_int(base + i)); deps.push(timeline[i]) }
           HistRow::Step(s) => add_step(steps[s])
         }
       }
@@ -246,7 +250,7 @@ fn history_deps(it : ItemAt, base : Int, timeline : Array[base_codec::Json], ste
     HistItem::Mark(mark, _, _, _) => {
       deps.push(timeline[it.first])
       if mark == "waiting" {
-        let end = hi_wait_end(timeline, it.first)
+        let end = hi_wait_end(read, it.first)
         deps.push(if end >= 0 { timeline[end] } else { base_codec::Json::Null })
       }
     }
@@ -271,6 +275,7 @@ fn HistoryMemo::take_page(self : HistoryMemo, held : Array[base_codec::Json], fr
     None => match self.held { Some(old) => hi_inputs_equal(old, held); None => false }
   }
   if !base_codec::json_eq(sig, self.signature) {
+    self.prefix = None
     self.items.clear()
   } else if self.from == from && self.day == day && unchanged {
     let mut same = true
@@ -282,6 +287,7 @@ fn HistoryMemo::take_page(self : HistoryMemo, held : Array[base_codec::Json], fr
     }
     if same { return self.page }
   }
+  if self.day != day || self.from != from { self.prefix = None }
   self.signature = sig
   self.from = from
   self.day = day

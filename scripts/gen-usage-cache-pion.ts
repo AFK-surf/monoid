@@ -34,7 +34,7 @@ export function pionSource(): string {
     + `\n/// Its numbers (\`CACHE_*\`).\n`
     + NUMBERS.map(([n, v]) => n.endsWith("_SESSIONS")
       ? `pub let USAGE_CACHE_${n} : Int = ${v}\n` : `pub let USAGE_CACHE_${n} : Int64 = ${v}L\n`).join("")
-    + `pub let USAGE_CACHE_TURN_RUNTIMES : Array[String] = [${uc.CACHE_TURN_RUNTIMES.map((r) => JSON.stringify(r)).join(", ")}]\n`;
+    + `pub let USAGE_CACHE_TURN_RUNTIMES : ImmArray[String] = [${uc.CACHE_TURN_RUNTIMES.map((r) => JSON.stringify(r)).join(", ")}]\n`;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

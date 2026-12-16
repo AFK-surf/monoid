@@ -23,15 +23,15 @@ fn edit_site_keys(socket : SiteKeySocket, tabs : Map[String,SiteKeyTab], context
       })
     }
     TakeKeys(sites) => {
-      let by_id = held.lock()
-      for id in by_id.keys() {
-        let raw = by_id[id]
-        let site = match base_codec::json_parse(raw) { Ok(key) => signin_hostname(tab_string(key,"rpId")); Err(_) => "" }
-        for host in sites {
-          if signin_host_on_site(site,host) { removed.push((id,raw)); let _ = by_id.remove(id); break }
+      held.with_lock(fn(by_id) {
+        for id in by_id.keys() {
+          let raw = by_id[id]
+          let site = match base_codec::json_parse(raw) { Ok(key) => signin_hostname(tab_string(key,"rpId")); Err(_) => "" }
+          for host in sites {
+            if signin_host_on_site(site,host) { removed.push((id,raw)); let _ = by_id.remove(id); break }
+          }
         }
-      }
-      held.unlock()
+      })
     }
   }
   for sid in tabs.keys() {

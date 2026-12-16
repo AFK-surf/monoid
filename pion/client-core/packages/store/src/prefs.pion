@@ -25,13 +25,26 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "screenBitrate" || f == "screenChroma444" || f == "screenGamepadMouse" || f == "screenHoldMenu" || f == "screenAutoFit" || f == "screenBrowserDesktop" ||
   f == "screenFps" || f == "screenCodec" || f == "screenMouse" || f == "screenKeyMap" || f == "screenKeepCtrl" || f == "driveViews" ||
   f == "filesTabs" || f == "remoteTabs" || f == "driveFavorites" ||
-  f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "workspaceOrder" || f == "workspacePinned" || f == "workspaceWindows" || f == "resume" || f == "invite" || f == "badge" ||
+  f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "workspaceOrder" || f == "workspacePinned" || f == "workspaceWindows" || f == "loneWindows" || f == "resume" || f == "invite" || f == "badge" ||
   f == "badgeKinds" || f == "reader" || f == "lockNotice" || f == "monoidHintDismissed" || f == "monoidMixedDismissed" || f == "rail" ||
   f == "rails" || f == "bars" || f == "barsBy" || f == "fonts" || f == "typography" ||
   f == "previewSizes" || f == "sidebars" || f == "trouble" || f == "jobsSeen" ||
   f == "failsGone" || f == "fillOff" || f == "fillMax" || f == "shareLook" ||
   f == "profileProviderGroups" || f == "cpuDial" || f == "sendKey" || f == "speechMode" || f == "speechPlugin" || f == "speechStation" || f == "speechPorts" || f == "speechConfig" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental" ||
   f == "reports"
+}
+
+// The desktop owns the page format. Validate the envelope on write, so an old
+// or damaged record cannot prevent changes to other device preferences.
+fn is_valid_lone_windows(value : base_codec::Json) -> Bool {
+  guard value is base_codec::Json::Arr(items) && items.length() <= 16 else { return false }
+  for item in items {
+    guard item is base_codec::Json::Obj(fields) && fields.length() == 3 else { return false }
+    guard base_codec::json_get(item, "workspace") is Some(base_codec::Json::Str(ws)) && ws != "" else { return false }
+    guard base_codec::json_get(item, "owner") is Some(base_codec::Json::Str(_)) else { return false }
+    guard base_codec::json_get(item, "what") is Some(base_codec::Json::Str(what)) && what != "" else { return false }
+  }
+  true
 }
 
 fn is_map_pref_field(f : String) -> Bool {
@@ -543,6 +556,9 @@ pub fn apply_prefs_patch(
       _ => false
     }
 
+    if field == "loneWindows" && !is_null && !is_valid_lone_windows(value) {
+      return Err("invalid:loneWindows")
+    }
     if field == "appearance" {
       match value {
         base_codec::Json::Null | base_codec::Json::Str("system") | base_codec::Json::Str("light") | base_codec::Json::Str("dark") => ()

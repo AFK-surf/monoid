@@ -1387,11 +1387,11 @@ pub fn ComposerManager::take(
   }
   // (`words`: a message of the history sent as shown, the draft's own words staying as they are)
   let taken = TakenDraft::{
-    text: match words { Some(w) => w; None => s.text },
+    text: match words { Some(w) => w; None => self.shown_text_of(key, s) },
     quotes: s.quotes,
     files: taken_files,
     id: self.ensure_id(s),
-    encoding: s.encoding,
+    encoding: if words.is_none() && s.encoding < DRAFT_ENCODING_SERIALIZED { DRAFT_ENCODING_SERIALIZED } else { s.encoding },
     kept: words.is_some(),
   }
   s.taken = Some(taken)

@@ -1,0 +1,223 @@
+// What a chat's links say of a chat no `chat` row holds (`chat_linked_meta`, this core's alone): an archived chat a
+// station told gone from its list (kept as it left it, `chat_archived_slim_from_json`), or read of the station by the
+// links that name it (`GET /chats?archived=1`, kept as `found` 0 where it named none). `chat` comes first: a target
+// found there never reads this. One kept as a list let it go is `provisional` (the station never said it is archived, not
+// deleted): shown at once and asked of the station as a page shows it, as one read more than `LINKED_META_REFRESH_MS`
+// ago is; the station's answer is put over what was kept, none over one found. A target read more than `LINKED_META_KEEP_MS` ago is let go of, `LINKED_META_TRIM` at
+// a time as more are written (read of the station again as a link names it); a chat deleted takes its targets with it
+// (`drop_linked_meta_in_burst`), a workspace dropped every one of its stations'.
+
+import "base_codec"
+import "sql"
+
+/// `chat_linked_meta`'s table and its name in `verified_tables`.
+pub let CHAT_LINKED_META : String = "chat_linked_meta"
+
+/// How long a target is kept after it was read (30 days).
+pub let LINKED_META_KEEP_MS : Int64 = 2592000000L
+
+/// The most targets let go of as one write is kept: a bounded step of the index of when each was read.
+pub let LINKED_META_TRIM : Int = 64
+
+/// How long a target a station named no chat for is taken as none before it is asked again.
+pub let LINKED_META_NONE_MS : Int64 = 300000L
+
+/// How long a target found is shown as read before the station is asked again (a day).
+pub let LINKED_META_REFRESH_MS : Int64 = 86400000L
+
+/// DDL for `chat_linked_meta`, by station and the id or session a link asks (`req_id`).
+pub fn sql_ensure_chat_linked_meta() -> String {
+  "CREATE TABLE IF NOT EXISTS chat_linked_meta (\n" +
+  "  station TEXT NOT NULL,\n" +
+  "  req_id TEXT NOT NULL,\n" +
+  "  found INTEGER NOT NULL,\n" +
+  "  archived INTEGER NOT NULL,\n" +
+  "  id TEXT NOT NULL,\n" +
+  "  title TEXT,\n" +
+  "  thread INTEGER,\n" +
+  "  archived_mark INTEGER NOT NULL,\n" +
+  "  json TEXT,\n" +
+  "  fetched_at INTEGER NOT NULL,\n" +
+  "  provisional INTEGER NOT NULL DEFAULT 0,\n" +
+  "  PRIMARY KEY (station, req_id)\n" +
+  ") WITHOUT ROWID;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_linked_meta_at ON chat_linked_meta (fetched_at);\n" +
+  "CREATE INDEX IF NOT EXISTS chat_linked_meta_id ON chat_linked_meta (station, id);\n" +
+  "CREATE INDEX IF NOT EXISTS chat_linked_meta_thread ON chat_linked_meta (station, thread) WHERE thread IS NOT NULL;"
+}
+
+/// Makes `chat_linked_meta`, and holds it read (`verified_tables`) once it stands.
+pub fn ensure_chat_linked_meta(db : sql::Sql) -> sql::SqlResult[Unit] {
+  match db.exec(sql_ensure_chat_linked_meta()) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      db.verified_tables.set(CHAT_LINKED_META, true)
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
+/// A target as `chat_linked_meta` keeps it: the chat it names (`found`), or none as of `fetched_at`.
+pub struct ChatLinkedMeta {
+  pub found : Bool
+  pub archived : Bool
+  pub id : String
+  pub title : Option[String]
+  pub thread : Option[Int]
+  pub marked : Bool
+  pub json : Option[String]
+  pub fetched_at : Int64
+  /// Kept as its station's list let it go, never answered by the station since.
+  pub provisional : Bool
+}
+
+/// A target found: an archived chat, marked so, its record as its links read it (`provisional`: as its list let it go).
+pub fn ChatLinkedMeta::archived_of(id : String, title : Option[String], thread : Option[Int], json : String, at : Int64, provisional~ : Bool = false) -> ChatLinkedMeta {
+  ChatLinkedMeta::{ found: true, archived: true, id, title, thread, marked: true, json: Some(json), fetched_at: at, provisional }
+}
+
+/// A target its station named no chat for, as of `at`.
+pub fn ChatLinkedMeta::none_at(at : Int64) -> ChatLinkedMeta {
+  ChatLinkedMeta::{ found: false, archived: false, id: "", title: None, thread: None, marked: false, json: None, fetched_at: at, provisional: false }
+}
+
+/// Whether a target is taken as known at `now`: one found, or one named none less than `LINKED_META_NONE_MS` ago.
+pub fn ChatLinkedMeta::known_at(self : ChatLinkedMeta, now : Int64) -> Bool {
+  self.found || (now >= self.fetched_at && now - self.fetched_at < LINKED_META_NONE_MS)
+}
+
+/// Whether a target found is asked of its station again as it is shown at `now`: kept as its list let it go, or read
+/// `LINKED_META_REFRESH_MS` ago or more.
+pub fn ChatLinkedMeta::checks_at(self : ChatLinkedMeta, now : Int64) -> Bool {
+  self.found && (self.provisional || now < self.fetched_at || now - self.fetched_at >= LINKED_META_REFRESH_MS)
+}
+
+fn linked_thread(r : sql::SqlRow, i : Int) -> Option[Int] {
+  match r.col_opt_int64(i) {
+    Some(n) if n >= 0L && n <= 2147483647L => Some(n.to_int())
+    _ => None
+  }
+}
+
+/// What `chat_linked_meta` keeps of the targets `?1` (`[[station, req_id], …]` as JSON), by its key alone.
+pub fn sql_chat_linked_meta_many() -> String {
+  "SELECT m.station, m.req_id, m.found, m.archived, m.id, m.title, m.thread, m.archived_mark, m.json, m.fetched_at, m.provisional FROM json_each(?1) AS k CROSS JOIN chat_linked_meta AS m WHERE m.station = json_extract(k.value, '$[0]') AND m.req_id = json_extract(k.value, '$[1]')"
+}
+
+/// The targets `chat_linked_meta` keeps of `targets`, by `station + "\u{1}" + req_id`, in one statement; none where
+/// the table is not made.
+pub fn read_linked_meta_many(db : sql::Sql, targets : Array[(String, String)]) -> sql::SqlResult[Map[String, ChatLinkedMeta]] {
+  let out : Map[String, ChatLinkedMeta] = Map::new()
+  if targets.length() == 0 || !db.verified_tables.contains(CHAT_LINKED_META) {
+    return sql::SqlResult::Ok(out)
+  }
+  let pairs : Array[base_codec::Json] = []
+  for t in targets {
+    pairs.push(base_codec::json_arr([base_codec::json_str(t.0), base_codec::json_str(t.1)]))
+  }
+  match db.query_each(sql_chat_linked_meta_many(), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))], fn(r : sql::SqlRow) -> Bool {
+    out.set(r.col_text(0) + "\u{1}" + r.col_text(1), ChatLinkedMeta::{
+      found: r.col_int(2) != 0,
+      archived: r.col_int(3) != 0,
+      id: r.col_text(4),
+      title: r.col_opt_text(5),
+      thread: linked_thread(r, 6),
+      marked: r.col_int(7) != 0,
+      json: r.col_opt_text(8),
+      fetched_at: r.col_int64(9),
+      provisional: r.col_int(10) != 0,
+    })
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+  }
+}
+
+/// Puts what `station`'s target `req_id` names over what was kept of it: the station's answer, found or none, or what
+/// a list let go of.
+pub fn put_linked_meta_in_burst(b : sql::Burst, station : String, req_id : String, m : ChatLinkedMeta) -> sql::SqlResult[Int] {
+  b.run_typed(
+    "INSERT OR REPLACE INTO chat_linked_meta (station, req_id, found, archived, id, title, thread, archived_mark, json, fetched_at, provisional) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+    [
+      sql::SqlParam::Text(station), sql::SqlParam::Text(req_id), sql::SqlParam::Int(if m.found { 1 } else { 0 }), sql::SqlParam::Int(if m.archived { 1 } else { 0 }),
+      sql::SqlParam::Text(m.id),
+      match m.title { Some(t) => sql::SqlParam::Text(t); None => sql::SqlParam::Null },
+      match m.thread { Some(t) => sql::SqlParam::Int(t); None => sql::SqlParam::Null },
+      sql::SqlParam::Int(if m.marked { 1 } else { 0 }),
+      match m.json { Some(j) => sql::SqlParam::Text(j); None => sql::SqlParam::Null },
+      sql::SqlParam::Int64(m.fetched_at), sql::SqlParam::Int(if m.provisional { 1 } else { 0 }),
+    ],
+  )
+}
+
+/// Lets go of at most `LINKED_META_TRIM` targets read more than `LINKED_META_KEEP_MS` before `now`, of the index of
+/// when each was read.
+pub fn trim_linked_meta_in_burst(b : sql::Burst, now : Int64) -> sql::SqlResult[Int] {
+  b.run_typed(
+    "DELETE FROM chat_linked_meta WHERE (station, req_id) IN (SELECT station, req_id FROM chat_linked_meta INDEXED BY chat_linked_meta_at WHERE fetched_at < ?1 LIMIT ?2)",
+    [sql::SqlParam::Int64(now - LINKED_META_KEEP_MS), sql::SqlParam::Int(LINKED_META_TRIM)],
+  )
+}
+
+/// The statements letting go of a deleted chat's targets, each by one key of an index: by the id or session it was
+/// asked by, and by the chat's id it was found to be.
+pub let LINKED_META_DROP_KEY : String = "DELETE FROM chat_linked_meta WHERE station = ?1 AND req_id = ?2"
+pub let LINKED_META_DROP_ID : String = "DELETE FROM chat_linked_meta INDEXED BY chat_linked_meta_id WHERE station = ?1 AND id = ?2"
+pub let LINKED_META_DROP_THREAD : String = "DELETE FROM chat_linked_meta INDEXED BY chat_linked_meta_thread WHERE station = ?1 AND thread = ?2 AND thread IS NOT NULL"
+
+/// Lets go of what `station` keeps of a chat deleted: its targets by `keys` (its id or session) and those found to be
+/// it, one key a statement.
+pub fn drop_linked_meta_in_burst(b : sql::Burst, station : String, keys : Array[String]) -> sql::SqlResult[Int] {
+  if keys.length() == 0 || !b.db.verified_tables.contains(CHAT_LINKED_META) {
+    return sql::SqlResult::Ok(0)
+  }
+  let mut n = 0
+  for k in keys {
+    for stmt in [LINKED_META_DROP_KEY, LINKED_META_DROP_ID] {
+      match b.run_typed(stmt, [sql::SqlParam::Text(station), sql::SqlParam::Text(k)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(c) => n += c
+      }
+    }
+  }
+  sql::SqlResult::Ok(n)
+}
+
+/// Keeps what an archived chat's row said as `station`'s list let it go (`id`, its `session`, its title, thread and
+/// record), by its id and its session, then trims what is kept. Nothing where the table is not made.
+pub fn keep_archived_linked_in_burst(
+  b : sql::Burst,
+  station : String,
+  id : String,
+  session : Option[String],
+  title : Option[String],
+  thread : Option[Int],
+  raw_json : String,
+  at : Int64,
+) -> sql::SqlResult[Unit] {
+  if !b.db.verified_tables.contains(CHAT_LINKED_META) || id.length() == 0 {
+    return sql::SqlResult::Ok(())
+  }
+  let m = ChatLinkedMeta::archived_of(id, title, thread, chat_archived_slim_json(raw_json), at, provisional=true)
+  let keys = [id]
+  match session { Some(s) if s.length() > 0 && s != id => keys.push(s); _ => () }
+  for k in keys {
+    match put_linked_meta_in_burst(b, station, k, m) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  match trim_linked_meta_in_burst(b, at) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
+/// Lets go of what `station` keeps of the chats of a thread deleted.
+pub fn drop_linked_thread_in_burst(b : sql::Burst, station : String, thread : Int) -> sql::SqlResult[Int] {
+  if !b.db.verified_tables.contains(CHAT_LINKED_META) {
+    return sql::SqlResult::Ok(0)
+  }
+  b.run_typed(LINKED_META_DROP_THREAD, [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)])
+}

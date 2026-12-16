@@ -278,6 +278,7 @@ fn new_slot_runtime_session(dev : RuntimeSession, db : sql::Sql, core : sync::Cl
     cloud: None,
     session_gen: 1L,
     login_gen: 1L,
+    select_account_next: false,
     active_account_gen: 1L,
     bearer_gen: 1L,
     stopped: false,

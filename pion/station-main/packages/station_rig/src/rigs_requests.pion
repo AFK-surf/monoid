@@ -561,7 +561,11 @@ pub fn RigRequests::apply_delivery(
           match now_r.status {
             RequestStatus::Granted => {
               if !now_r.delivered {
-                now_r.why = Some(station_ops::tr(station_ops::station_lang(), "station.rig.refused", [("said", msg)]))
+                now_r.why = Some(if msg.contains("not the one this rig's person pinned") {
+                  station_ops::tr(station_ops::station_lang(), "station.rig.refusedPinnedMismatch")
+                } else {
+                  station_ops::tr(station_ops::station_lang(), "station.rig.refused", [("said", msg)])
+                })
                 now_r.signed = None
                 now_r.signed_json = None
                 now_r.chain = None

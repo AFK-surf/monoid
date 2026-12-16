@@ -194,8 +194,9 @@ fn CmftMcpConn::send(self : CmftMcpConn, w : World, body : String, timeout_ms : 
   if host_runtime::cancelled(self.station_stop) { host_runtime::cancel(self.stop) }
   if host_runtime::cancelled(self.stop) { return Err("cancelled") }
   let headers : Array[(String, String)] = [("accept", "application/json, text/event-stream"), ("content-type", "application/json")]
-  for h in self.headers.lock() { headers.push(h) }
-  self.headers.unlock()
+  self.headers.with_lock(fn(items) {
+    for h in items { headers.push(h) }
+  })
   let sid = self.session_id.lock()
   self.session_id.unlock()
   if sid != "" { headers.push(("mcp-session-id", sid)) }
@@ -345,8 +346,9 @@ fn CmftMcpConn::close(self : CmftMcpConn, w : World) -> Unit {
   match self.sse { Some(s) => s.close(); None => () }
   if self.kind != "http" || sid == "" || host_runtime::cancelled(self.station_stop) { return }
   let headers : Array[(String, String)] = []
-  for h in self.headers.lock() { headers.push(h) }
-  self.headers.unlock()
+  self.headers.with_lock(fn(items) {
+    for h in items { headers.push(h) }
+  })
   headers.push(("mcp-session-id", sid))
   let _ = host_connects::http_request_cancel(w, self.station_stop, "DELETE", self.url, headers, "", 2000)
 }

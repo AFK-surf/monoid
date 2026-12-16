@@ -219,9 +219,9 @@ pub fn SseMcp::new(name : String, url : String, headers : Array[(String, String)
 }
 
 pub fn SseMcp::update_headers(self : SseMcp, headers : Array[(String, String)]) -> Unit {
-  let _ = self.headers.lock()
-  self.headers.set(headers)
-  self.headers.unlock()
+  self.headers.with_lock(fn(_) {
+    self.headers.set(headers)
+  })
 }
 
 pub fn SseMcp::is_closed(self : SseMcp) -> Bool {
@@ -263,8 +263,7 @@ fn SseMcp::format_headers(self : SseMcp, base : Array[(String, String)]) -> Resu
   let sb = StringBuilder()
   let all : Array[(String, String)] = []
   for h in base { all.push(h) }
-  for h in self.headers.lock() { all.push(h) }
-  self.headers.unlock()
+  self.headers.with_lock(fn(headers) { for h in headers { all.push(h) } })
   for h in all {
     let (k, v) = h
     if k.contains("\n") || v.contains("\n") || k.contains("\r") || v.contains("\r") {

@@ -356,7 +356,7 @@ def make():
             f"still.fail's mark (web/public/{name.replace('stillfail_', '').replace('_', '-')}.svg; design/brand/make.py)."))
     for v, where, night, comment in [
         ("stable", "main", "stable-dark", "Every app's but the debug build's: still.fail's black face (design/brand/icon-stable.svg); values-night's the white."),
-        ("debug", "debug", "debug", "The debug build (dev.mbui.demo) apart from the others on a launcher: grey."),
+        ("debug", "debug", "debug", "The debug build (fail.still.android.dev) apart from the others on a launcher: grey."),
         ("stable", "stable", "stable-dark", "The released app's (fail.still.android; design/brand/icon-stable.svg): the black face; values-night's the white."),
         ("beta", "beta", "beta-dark", "The beta app's (fail.still.android.beta; design/brand/icon-beta.svg): still.fail's face under the orange tape; values-night's the white."),
     ]:

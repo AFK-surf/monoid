@@ -126,7 +126,7 @@ fn name_opened_chat(t : sql_db::Db, key : String, thread : Int64, title : String
 let LED_TITLE_LONGEST : Int = 120
 
 // The white space JavaScript's `\s` takes beyond ASCII's.
-let LED_TITLE_SPACES : Array[String] = [
+let LED_TITLE_SPACES : ImmArray[String] = [
   "\u{00A0}", "\u{1680}", "\u{2000}", "\u{2001}", "\u{2002}", "\u{2003}", "\u{2004}", "\u{2005}", "\u{2006}", "\u{2007}",
   // non-ui: white space characters a title is cleaned of, matched on input
   "\u{2008}", "\u{2009}", "\u{200A}", "\u{2028}", "\u{2029}", "\u{202F}", "\u{205F}", "\u{3000}", "\u{FEFF}",

@@ -237,6 +237,11 @@ pub fn window_page_owner_of(s : String) -> Option[String] {
 /// whole window's viewer noted so (window_tab_viewing).
 pub fn window_page(s : String) -> Option[Page] {
   let v = match codec::parse_json(s) { Ok(x) => x, Err(_) => return Option::None }
+  window_page_read(v, true)
+}
+
+///|
+fn window_page_read(v : codec::Json, apply_viewer : Bool) -> Option[Page] {
   guard v is codec::Json::Object(m) else { return Option::None }
   match collections::ordered_map_get_mapkey(m, "screen") {
     Some(codec::Json::Object(at)) => {
@@ -265,7 +270,7 @@ pub fn window_page(s : String) -> Option[Page] {
         let title = match collections::ordered_map_get_mapkey(at, "chatTitle") { Some(.String(t)) => t; _ => "" }
         let f = TabFull::{ chat: ChatRef::{ station: station, session: session, title: title, station_name: "" }, tab: tab }
         // (one from the whole window's viewer: given back there, window_tab_viewing)
-        if collections::ordered_map_get_mapkey(at, "viewer") == Some(codec::Json::True) {
+        if apply_viewer && collections::ordered_map_get_mapkey(at, "viewer") == Some(codec::Json::True) {
           tab_windows_viewing.set(window_key(.SideTab(f)).unwrap_or(""), true)
         }
         Some(.SideTab(f))
@@ -401,6 +406,7 @@ pub fn open_window(p : Page, notice? : Bool, floating? : Bool, at_cursor? : Bool
           window_shell_inherit(wid, p)
           windows_open.set(key, .Here(wid))
           windows_here_set(wid, p, owner=owner)
+          if notice.unwrap_or(false) { windows_here_notice.set(wid, true) }
           if floating.unwrap_or(false) { chat_window_set_floating(wid, true) }
           windows_here_told(p, wid)
           windows_here_changed()
@@ -678,12 +684,14 @@ fn windows_here_set(wid : Int, p : Page, owner? : String) -> Unit {
 ///|
 fn windows_here_remove(wid : Int) -> Unit {
   windows_here_count(wid, -1)
+  windows_here_notice.remove(wid)
   windows_here_show.remove(wid)
   windows_here_owner.remove(wid)
 }
 
 ///|
 fn windows_here_reset() -> Unit {
+  windows_here_notice.clear()
   windows_here_show.clear()
   windows_here_owner.clear()
   windows_here_screens.clear()

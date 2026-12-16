@@ -17,8 +17,8 @@
 # through its import), these Java sources and resources (invar's first, then the MoonBit app's and this app's over them), the app's
 # manifest with its components named whole (still.fail's dev.mbui.*, the host's dev.invar.*; each of the host's
 # activities under its old name too, dev.mbui.<name>, an <activity-alias> carrying its intent filters, so the launcher's
-# icon, links and shares an installed app had keep reaching it) and its dev.mbui.* meta-data said again as invar's
-# MainActivity reads them (dev.invar.*), and R8 rules keeping dev.invar.** beside dev.mbui.**. Repacked by the app's Delta (dev.mbui.Delta)
+# icon, links and shares an installed app had keep reaching it) and its meta-data under the names invar's MainActivity
+# reads (dev.invar.*), and R8 rules keeping dev.invar.** beside dev.mbui.**. Repacked by the app's Delta (dev.mbui.Delta)
 # (scripts/apk), the deflater installed apps apply deltas with and invar's the same, so a release's deltas to it apply.
 #
 #   STILLFAIL_CORE  pion alone (the default; anything else refused)
@@ -191,18 +191,15 @@ fi
 { cat android/app/proguard-rules.pro; grep 'dev\.mbui\.\*\*' android/app/proguard-rules.pro | sed 's/dev\.mbui\.\*\*/dev.invar.**/g'; } \
   > "$OUT/proguard-rules.pro"
 ! grep -n 'com\.facebook\.' "$OUT/proguard-rules.pro" || { echo "android-pion.sh: the R8 rules keep Hermes's Java" >&2; exit 1; }
-grep -q 'dev\.invar\.\*\*' "$OUT/proguard-rules.pro" || { echo "android-pion.sh: the R8 rules keep nothing of dev.mbui.**" >&2; exit 1; }
+grep -q 'dev\.invar\.\*\*' "$OUT/proguard-rules.pro" || { echo "android-pion.sh: the R8 rules keep nothing of dev.invar.**" >&2; exit 1; }
 node - "$A/android" "$OUT" "$INVAR/android/app/src/main/java/dev/invar" "$STILLFAIL_CORE" << 'NODE'
 const fs = require("fs"), path = require("path");
 const [android, out, invarJava, stillfailCore] = process.argv.slice(2);
 const rel = p => path.relative(out, path.resolve(android, p));
 const cfg = JSON.parse(fs.readFileSync(path.join(android, "apk.json"), "utf8"));
-// (dev.mbui.env, .ground, .edge said again for invar's MainActivity, which reads dev.invar.*; the app's own Java reads
-// dev.mbui.env as before)
-let man = fs.readFileSync(path.resolve(android, cfg.manifest), "utf8").replace(
-  /^(\s*)(<meta-data android:name="dev\.mbui\.(env|ground|edge)"[^>]*\/>)$/gm,
-  (m, sp, tag) => `${m}\n${sp}${tag.replace('"dev.mbui.', '"dev.invar.')}`);
-if (!man.includes('"dev.invar.env"')) throw new Error("android-pion.sh: the manifest has no dev.mbui.env");
+// (its env, ground and edge under the names invar's MainActivity and the app's Push read: dev.invar.*)
+let man = fs.readFileSync(path.resolve(android, cfg.manifest), "utf8");
+if (!man.includes('"dev.invar.env"')) throw new Error("android-pion.sh: the manifest has no dev.invar.env");
 // Its components named whole: the app's own Java's (dev.mbui, as before), else invar's host's (dev.invar).
 const appJava = path.join(android, "app/src/main/java/dev/mbui");
 const whole = name => {

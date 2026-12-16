@@ -65,32 +65,34 @@ fn NotifyMailbox::new() -> NotifyMailbox { NotifyMailbox::{ here: "", wss: [], p
 // What the keeper tells: this station's id, the workspaces it is a full station of now, and each one's delta, put
 // with the newer telling's generation under one lock, so no older telling takes half of it.
 fn notify_mailbox_put_all(mailbox : Mutex[NotifyMailbox], current : AtomicInt, here : String, wss : Array[String], batch : Array[(String, PeerNotifyPending, Option[String])]) -> Int {
-  let m = mailbox.lock()
-  m.here = here
-  m.wss = wss
-  for b in batch {
-    let (ws, told, active) = b
-    match m.pending.get(ws) {
-      Some(d) => { d.told.merge(told); d.active = active }
-      None => m.pending.set(ws, WsNotifyDelta::{ told: told.copy(), active })
+  let gen = mailbox.with_lock(fn(m) {
+    m.here = here
+    m.wss = wss
+    for b in batch {
+      let (ws, told, active) = b
+      match m.pending.get(ws) {
+        Some(d) => { d.told.merge(told); d.active = active }
+        None => m.pending.set(ws, WsNotifyDelta::{ told: told.copy(), active })
+      }
     }
-  }
-  let gen = current.fetch_add(1) + 1
-  mailbox.unlock()
+    let gen = current.fetch_add(1) + 1
+    gen
+  })
   gen
 }
 
 // What the worker of telling `gen` takes: all of it, left empty; None (left as it is) once a newer telling was put.
 fn notify_mailbox_take(mailbox : Mutex[NotifyMailbox], current : AtomicInt, gen : Int) -> Option[(String, Array[String], Map[String, WsNotifyDelta])] {
-  let m = mailbox.lock()
-  if current.load() != gen {
-    mailbox.unlock()
-    return None
-  }
-  let got = (m.here, m.wss, m.pending)
-  m.pending = Map::new()
-  mailbox.unlock()
-  Some(got)
+  let mut taken : Option[(String, Array[String], Map[String, WsNotifyDelta])] = None
+  mailbox.with_lock(fn(m) {
+    if current.load() == gen {
+      let pending : Map[String, WsNotifyDelta] = Map::new()
+      for key in m.pending.keys() { pending.set(key, m.pending[key]) }
+      m.pending.clear()
+      taken = Some((m.here, m.wss.copy(), pending))
+    }
+  })
+  taken
 }
 
 // The `notices` worker's own (one worker: no lock): what each station of each workspace is still owed, and what a
@@ -135,7 +137,7 @@ fn notify_round(
   deltas : Map[String, WsNotifyDelta],
   current : AtomicInt,
   gen : Int,
-  retry_ms : Array[Int64],
+  retry_ms : ImmArray[Int64],
   lookup_roster : (String) -> Option[Array[String]],
   build_msg : (String, PeerNotifyPending, Option[String]) -> Option[String],
   send_all : (Array[NotifyTarget]) -> Array[Bool],

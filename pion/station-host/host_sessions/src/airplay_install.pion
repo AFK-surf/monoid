@@ -19,28 +19,25 @@ struct AirplayInstallJob {
 fn AirplayInstalls::new() -> AirplayInstalls { AirplayInstalls::{waiters:Mutex::new([])} }
 
 fn AirplayInstalls::submit(self : AirplayInstalls, pool : WaitPool, owner : TurnOwner, ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
-  let waiters = self.waiters.lock()
-  if waiters.length() >= 32 {
-    self.waiters.unlock()
-    return Some(said(503, "the station is busy; try again shortly"))
-  }
-  let start = waiters.length() == 0
-  waiters.push(ask)
-  if start && !pool.submit(AirplayInstall(AirplayInstallJob::{data:owner.data,stop:owner.stop,installs:self})) {
-    waiters.clear()
-    self.waiters.unlock()
-    return Some(said(503, "the station is busy; try again shortly"))
-  }
-  self.waiters.unlock()
-  None
+  let accepted = self.waiters.with_lock(fn(waiters) {
+    if waiters.length() >= 32 { false } else {
+      let start = waiters.length() == 0
+      waiters.push(ask)
+      if start && !pool.submit(AirplayInstall(AirplayInstallJob::{data:owner.data,stop:owner.stop,installs:self})) {
+        waiters.clear()
+        false
+      } else { true }
+    }
+  })
+  if accepted { None } else { Some(said(503, "the station is busy; try again shortly")) }
 }
 
 fn AirplayInstallJob::finish(self : AirplayInstallJob, response : host_http::Reply) -> Unit {
-  let pending = self.installs.waiters.lock()
   let asks : Array[host_mesh::MemberAsk] = []
-  for ask in pending { asks.push(ask) }
-  pending.clear()
-  self.installs.waiters.unlock()
+  self.installs.waiters.with_lock(fn(pending) {
+    for ask in pending { asks.push(ask) }
+    pending.clear()
+  })
   for ask in asks { ask.answer(response.status, "application/json", response.body) }
 }
 

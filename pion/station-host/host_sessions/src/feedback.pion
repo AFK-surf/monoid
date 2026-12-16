@@ -12,7 +12,7 @@ import "station_sys"
 // alone, sent signed (cloud/signed.ts `signedPost`) off the sessions actor's thread. The team's replies are never read here.
 
 // What a report is about, as still.fail cloud takes it (cloud/src/feedback.ts).
-let FEEDBACK_AREAS : Array[String] = ["station","web","android","desktop","slack","cloud","unknown"]
+let FEEDBACK_AREAS : ImmArray[String] = ["station","web","android","desktop","slack","cloud","unknown"]
 
 // Whether this station takes the tools (feedback/module.ts: `updates.channel() === "stable" && plane.spec().feedback`):
 // its channel as config.json, else its release's CHANNEL, says it (updates/versions.ts `channelFrom`), and its cloud
@@ -41,7 +41,7 @@ fn feedback_report(session : Map[String,base_codec::Json], args : base_codec::Js
   let title = text("title")
   let body = text("body")
   if title == "" || body == "" { return Err("title and body are required") }
-  let area = if FEEDBACK_AREAS.contains(text("area")) { text("area") } else { "unknown" }
+  let area = if base_codec::string_in(FEEDBACK_AREAS, text("area")) { text("area") } else { "unknown" }
   let key = text_column(session,"key")
   let digest = crypto::sha256((key + "\n" + title + "\n" + body).to_bytes())
   let id = base_codec::hex_encode(digest).slice(0,32)

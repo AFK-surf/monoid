@@ -20,7 +20,7 @@ import java.util.concurrent.TimeUnit;
  * Pushes, as still.fail's Android app has them: Firebase Cloud Messaging, set up by hand from the app's
  * resources rather than google-services.json. Each product's resource overlay names its Firebase project and its
  * stable and beta apps (still.fail's in res/values/push.xml, monoid's in src/monoid/res/values/push.xml). Other
- * packages have no Firebase app, so their pushes stay off and only local notices are shown. The device's token goes to Invar's host (dev.mbui.Notices.token),
+ * packages have no Firebase app, so their pushes stay off and only local notices are shown. The device's token goes to Invar's host (dev.invar.Notices.token),
  * which the app registers as the core's {@code notify} says (src/sfapp/notices.mbt push_sync: {@code push.register},
  * a new token registered again).
  */
@@ -112,7 +112,7 @@ final class Push {
 
     /**
      * What the app's environment says of `key`, as its activity sets it (MainActivity: the process's own, else the
-     * defaults its manifest's dev.mbui.env says): "" none. A push's process may have no activity yet. The process's own
+     * defaults its manifest's dev.invar.env says): "" none. A push's process may have no activity yet. The process's own
      * is read each time (the activity sets it as it is made); the manifest's is read once a process (manifestEnv).
      */
     static String env(Context c, String key) {
@@ -125,7 +125,7 @@ final class Push {
         return "";
     }
 
-    /** The manifest's dev.mbui.env, its `k=v` parts: read once (PackageManager's a call to the system each time). */
+    /** The manifest's dev.invar.env (an APK of before: dev.mbui.env), its `k=v` parts: read once (PackageManager's a call to the system each time). */
     private static volatile String[] manifestEnv;
 
     private static String[] manifestEnv(Context c) {
@@ -137,7 +137,8 @@ final class Push {
             try {
                 android.os.Bundle meta = c.getPackageManager()
                         .getApplicationInfo(c.getPackageName(), android.content.pm.PackageManager.GET_META_DATA).metaData;
-                String defaults = meta == null ? null : meta.getString("dev.mbui.env");
+                String defaults = meta == null ? null : meta.getString("dev.invar.env");
+                if (defaults == null && meta != null) defaults = meta.getString("dev.mbui.env");
                 if (defaults != null) got = defaults.split(";");
             } catch (Exception e) {
                 // (not kept: asked again next time)

@@ -82,30 +82,28 @@ fn moved_in_order(m : Map[String, Int]) -> Array[String] {
 fn CommaBridge::keep_moved(self : CommaBridge, said : base_codec::Json) -> Unit {
   // Repeated notices are idempotent until take_moved. Match the entire notice, including workspace and usage.
   let text = base_codec::json_stringify(said)
-  let m = self.index_moved.lock()
-  if m.contains(text) {
-    self.index_moved.unlock()
-    return
-  }
-  if m.length() >= INDEX_MOVED_MOST {
-    // (any chat moved; the stations whose spending changed are still said, each once: a build of every chat reads no
-    // station's usage)
-    let spent : Array[String] = []
-    let keep = fn(x : base_codec::Json) -> Unit {
-      if base_codec::json_get(x, "usage") is Some(base_codec::Json::Bool(true)) {
-        let one = base_codec::json_stringify(base_codec::json_obj([("ws", base_codec::json_get(x, "ws").unwrap_or(base_codec::json_str(""))), ("station", base_codec::json_get(x, "station").unwrap_or(base_codec::json_str(""))), ("threads", base_codec::json_arr([])), ("sessions", base_codec::json_arr([])), ("usage", base_codec::json_bool(true))]))
-        if !spent.contains(one) { spent.push(one) }
+  self.index_moved.with_lock(fn(m) {
+    if m.contains(text) {
+      ()
+    } else if m.length() >= INDEX_MOVED_MOST {
+      // (any chat moved; the stations whose spending changed are still said, each once: a build of every chat reads no
+      // station's usage)
+      let spent : Array[String] = []
+      let keep = fn(x : base_codec::Json) -> Unit {
+        if base_codec::json_get(x, "usage") is Some(base_codec::Json::Bool(true)) {
+          let one = base_codec::json_stringify(base_codec::json_obj([("ws", base_codec::json_get(x, "ws").unwrap_or(base_codec::json_str(""))), ("station", base_codec::json_get(x, "station").unwrap_or(base_codec::json_str(""))), ("threads", base_codec::json_arr([])), ("sessions", base_codec::json_arr([])), ("usage", base_codec::json_bool(true))]))
+          if !spent.contains(one) { spent.push(one) }
+        }
       }
+      for t in moved_in_order(m) { match base_codec::json_parse(t) { Ok(x) => keep(x); Err(_) => () } }
+      keep(said)
+      m.clear()
+      m.set("{\"all\":true}", 0)
+      for one in spent { m.set(one, m.length()) }
+    } else {
+      m.set(text, m.length())
     }
-    for t in moved_in_order(m) { match base_codec::json_parse(t) { Ok(x) => keep(x); Err(_) => () } }
-    keep(said)
-    m.clear()
-    m.set("{\"all\":true}", 0)
-    for one in spent { m.set(one, m.length()) }
-  } else {
-    m.set(text, m.length())
-  }
-  self.index_moved.unlock()
+  })
 }
 
 // What moved of this station's chats as the store tells it (store/rows.ts `StoreChange` rows, comma/module.ts
@@ -219,11 +217,11 @@ fn CommaBridge::moved_there(self : CommaBridge, ws : String, station : String, r
 
 // What moved, taken by the keeper (`keep_moved`'s, in order).
 pub fn CommaBridge::take_moved(self : CommaBridge) -> Array[String] {
-  let m = self.index_moved.lock()
-  let out = moved_in_order(m)
-  m.clear()
-  self.index_moved.unlock()
-  out
+  self.index_moved.with_lock(fn(m) {
+    let out = moved_in_order(m)
+    m.clear()
+    out
+  })
 }
 
 // The keeper taking the changes `nudge_index` told: those after it are told anew.

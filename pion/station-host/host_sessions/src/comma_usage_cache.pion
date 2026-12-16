@@ -25,7 +25,7 @@ let OUTFLOW_USAGE_CACHE_CAP : Int = 16
 let OUTFLOW_USAGE_CACHE_MAX_BYTES : Int = 8388608
 let USAGE_QUARTER_MS : Int64 = 900000L
 // The files `outflow_person` reads beside `config.json` (readops_usage outflow.pion `teams_with`, `outflow_person_with`).
-let USAGE_PEOPLE_FILES : Array[String] = [
+let USAGE_PEOPLE_FILES : ImmArray[String] = [
   "remote-connects.json", "slack-names.json", "feishu-names.json", "comma-names.json", "group-names.json",
   "weixin-names.json", "telegram-names.json",
 ]
