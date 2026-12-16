@@ -1010,15 +1010,15 @@ class JobInputsTest(unittest.TestCase):
         with open(os.path.join(REPO_ROOT, "scripts/native.ts"), encoding="utf-8") as fh:
             text = fh.read()
         def const(name: str) -> list[str]:
-            return json.loads(re.search(rf"^const {name} = (\[[^\]]*\]);$", text, re.M).group(1))
+            # Expand the array spreads before parsing strings. Git exclusions contain commas.
+            match = re.search(rf"^const {name} = \[([^\]]*)\];$", text, re.M)
+            self.assertIsNotNone(match, name)
+            body = re.sub(r"\.\.\.(\w+)", lambda m: json.dumps(const(m.group(1)))[1:-1], match.group(1))
+            return json.loads("[" + body.rstrip().removesuffix(",") + "]")
+
         block = re.search(r"^  shell: \{\n([\s\S]*?)^  \},?$", text, re.M).group(1)
-        listed = re.search(r"^    inputs: \[(.*)\],$", block, re.M).group(1)
-        inputs = []
-        for item in (x.strip() for x in listed.split(",")):
-            if item.startswith("..."):
-                inputs += const(item[3:])
-            else:
-                inputs.append(json.loads(item))
+        listed = re.search(r"^    inputs: (\w+),$", block, re.M).group(1)
+        inputs = [p for p in const(listed) if not p.startswith(":(exclude,")]
         self.assertIn("client/shell", inputs)
         for p in inputs:
             # (a file, or a file under a directory)

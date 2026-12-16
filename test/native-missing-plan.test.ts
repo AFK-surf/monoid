@@ -7,7 +7,7 @@ import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test, type TestContext } from "node:test";
 import {
-  defaults, inputsByGit, inputsIn, inputsOf, key, missingWanted, pair, partNames, pathspec, PION_GIT_EXTRAHEADER_KEY,
+  defaults, filesOf, inputsByGit, inputsIn, inputsOf, key, missingWanted, pair, partNames, pathspec, PION_GIT_EXTRAHEADER_KEY,
   pionGitAuthEnv, rustEnv, targetsOf, tree,
 } from "../scripts/native.ts";
 
@@ -15,6 +15,124 @@ import {
 // would per part, and one `missing` answers every list plan splits.
 
 const root = fileURLToPath(new URL("..", import.meta.url));
+
+function virtualKey(part: string, target: string, file: string, lock?: string) {
+  return key(part, pair([part, target])[1], (paths) => inputsIn({
+    root, staged: [[file, "changed"]], dirty: [], hashes: new Map(),
+  }, paths)!, lock);
+}
+
+test("only the Windows test archives depend on shell tests and no archive depends on documentation", () => {
+  const production = ["shell", "shell-station", "shell-apple", "shell-apple-station"];
+  const embedded = ["pion-reader", "station-pion"];
+  const suite = "shell-tests-win";
+  assert.equal(production.flatMap(targetsOf).length, 13);
+  assert.equal(embedded.flatMap(targetsOf).length, 10);
+  assert.deepEqual(targetsOf(suite), ["win32-x64", "win32-arm64"]);
+  for (const target of targetsOf(suite)) {
+    assert.deepEqual(filesOf(suite, target), ["tests"]);
+    assert.deepEqual(filesOf("shell", target), ["stillfail_shell.dll", "stillfail_shell.dll.lib"]);
+    assert.ok(defaults(true, false, false).some(([p, t]) => p === suite && t === target));
+  }
+  for (const part of [...production, ...embedded, suite]) for (const target of targetsOf(part)) {
+    const before = virtualKey(part, target, "unrelated");
+    for (const path of ["src/tests.rs", "src/station_fs_tests.rs", "src/nested/more_tests.rs", "tests/transport_contract.rs", "tests/data/file"]) {
+      assert.equal(virtualKey(part, target, "client/shell/" + path) !== before, part === suite, part + ":" + target + " " + path);
+    }
+    for (const file of ["client/shell/README.md", "client/shell/tests/guide.md"]) {
+      assert.equal(virtualKey(part, target, file), before, part + ":" + target + " " + file);
+    }
+    for (const file of ["client/shell/src/lib.rs", "client/shell/src/iroh_ops.rs", "libs/mesh-transport/src/lib.rs"]) {
+      assert.notEqual(virtualKey(part, target, file), before, part + ":" + target + " " + file);
+    }
+  }
+});
+
+test("the browser keys only the resolved lock graph and its sources", () => {
+  const lock = readFileSync(join(root, "client/Cargo.lock"), "utf8");
+  const wasm = (contents: string, file = "unrelated") => virtualKey("iroh-wasm", "wasm32", file, contents);
+  const before = wasm(lock);
+  assert.equal(wasm(lock, "client/Cargo.lock"), before);
+  for (const file of ["client/iroh-wasm/src/lib.rs", "libs/mesh-transport/src/lib.rs"]) assert.notEqual(wasm(lock, file), before);
+  for (const name of ["argon2", "image", "mesh-transport", "iroh"]) {
+    const changed = lock.replace('name = "' + name + '"\nversion = "', '$&9.');
+    assert.notEqual(changed, lock);
+    assert.equal(wasm(changed) !== before, name === "iroh" || name === "mesh-transport", name);
+  }
+
+  const graph = `version = 4
+[[package]]
+name = "stillfail-iroh-wasm"
+version = "1"
+dependencies = ["mesh"]
+[[package]]
+name = "mesh"
+version = "1"
+dependencies = ["leaf 1 (registry+a)"]
+[[package]]
+name = "leaf"
+version = "1"
+source = "registry+a"
+checksum = "abc"
+[[package]]
+name = "leaf"
+version = "1"
+source = "registry+b"
+checksum = "xyz"
+`;
+  assert.equal(wasm(lock + '\n[patch.unused]\nname = "other"\nversion = "1"\n'), before);
+  const last = graph.slice(0, graph.lastIndexOf("[[package]]"));
+  assert.equal(wasm(last + '\n[patch.unused]\ndependencies = ["unused"]\n'), wasm(last));
+  assert.equal(wasm(graph), wasm(graph.replace("xyz", "other")));
+  assert.notEqual(wasm(graph), wasm(graph.replace("abc", "other")));
+  assert.notEqual(wasm(graph), wasm(graph.replaceAll("registry+a", "registry+c")));
+  assert.throws(() => wasm(graph.replace("leaf 1 (registry+a)", "leaf 1")), /ambiguous/);
+  assert.throws(() => wasm(graph.replace("leaf 1 (registry+a)", "missing")), /missing/);
+});
+
+test("a sparse checkout keys browser iroh from the index but a deleted lockfile fails", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "native-sparse-lock-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, env, encoding: "utf8" });
+  const script = "scripts/native.ts", lock = "client/Cargo.lock";
+  const args = [script, "key", "iroh-wasm", "wasm32"];
+  const read = () => execFileSync(process.execPath, args, { cwd, env, encoding: "utf8" }).trim();
+  git("init", "-q");
+  for (const f of [script, lock, "client/Cargo.toml"]) {
+    mkdirSync(dirname(join(cwd, f)), { recursive: true });
+    writeFileSync(join(cwd, f), readFileSync(join(root, f)));
+  }
+  git("add", ".");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--no-gpg-sign", "-qm", "fixture");
+  const full = read();
+  git("sparse-checkout", "set", "--cone", "scripts");
+  assert.ok(!existsSync(join(cwd, lock)));
+  assert.equal(read(), full);
+  git("sparse-checkout", "disable");
+  const file = join(cwd, lock);
+  writeFileSync(file, readFileSync(file, "utf8").replace(/(name = "mesh-transport"\r?\nversion = ")/, "$&9."));
+  assert.notEqual(read(), full);
+  rmSync(file);
+  const deleted = spawnSync(process.execPath, args, { cwd, env, encoding: "utf8" });
+  assert.notEqual(deleted.status, 0);
+  assert.match(deleted.stderr, /ENOENT.*Cargo\.lock/);
+});
+
+test("shell test changes keep Rust checks and run Windows tests in the queue", () => {
+  for (const file of ["tests.rs", "station_fs_tests.rs"]) for (const event of ["pull_request", "merge_group", "push"]) {
+    const plan = execFileSync("bash", ["scripts/plan.sh"], {
+      cwd: root, encoding: "utf8", input: "client/shell/src/" + file + "\n",
+      env: { ...process.env, range: "", GITHUB_EVENT_NAME: event, GITHUB_REF: event === "push" ? "refs/heads/main" : "refs/heads/topic" },
+    });
+    assert.match(plan, /^check_rust=true$/m);
+    assert.match(plan, event === "pull_request" ? /^windows_natives=false$/m : /^windows_natives=true$/m);
+  }
+  const workflow = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
+  const job = workflow.split("\n  windows-natives:")[1]!.split(/\n  [\w-]+:/)[0]!;
+  assert.match(job, /fetch shell-tests-win \$\{\{ matrix.target \}\}/);
+  assert.match(job, /for t in "\$suite"\/tests\/\*\.exe;.*"\$t" --test-threads=2/);
+});
 
 test("every part's key off one listing of the checkout is git's own, file by file", () => {
   const listed = tree(root);

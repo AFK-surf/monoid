@@ -267,7 +267,7 @@ type Part = {
   env?: string;
   /// What goes into it, as git paths (by target when they differ); and how it is built, as data (both are in the key).
   inputs?: string[] | ((target: Target) => string[]);
-  recipe: (target: Target, of?: (paths: string[]) => [string, string][]) => unknown;
+  recipe: (target: Target, of?: (paths: string[]) => [string, string][], lock?: string) => unknown;
   /// Built with no Rust: the toolchain is not in its key. With its own zig: that one is (not ZIG).
   rust?: false;
   zig?: string;
@@ -643,6 +643,13 @@ function withGhosttyVt(part: Part): Part {
   };
 }
 
+const SHELL_SOURCES = ["client/shell", "libs/mesh-transport/src", "libs/mesh-transport/Cargo.toml", "client/Cargo.toml", "client/Cargo.lock", "vendor/libadb", ...VENDORED];
+const SHELL_INPUTS = [
+  ...SHELL_SOURCES,
+  ":(exclude,glob)client/shell/src/**/*tests.rs",
+  ":(exclude,glob)client/shell/tests/**",
+  ":(exclude,glob)client/shell/**/*.md",
+];
 const PARTS: Record<string, Part> = {
   "ghostty-vt": ghosttyVt(),
   // The station's iroh and image codecs, a Node addon ( §3); the core on Node (its tests,
@@ -739,8 +746,8 @@ const PARTS: Record<string, Part> = {
   "iroh-wasm": {
     files: () => ["stillfail_iroh_wasm.js", "stillfail_iroh_wasm.d.ts", "stillfail_iroh_wasm_bg.wasm", "stillfail_iroh_wasm_bg.wasm.d.ts"],
     targets: ["wasm32"],
-    inputs: ["client/iroh-wasm", "libs/mesh-transport/src", "libs/mesh-transport/Cargo.toml", "client/Cargo.toml", "client/Cargo.lock", ...VENDORED],
-    recipe: () => ({ script: "client/iroh-wasm/build.sh" }),
+    inputs: ["client/iroh-wasm", "libs/mesh-transport/src", "libs/mesh-transport/Cargo.toml", "client/Cargo.toml", ...VENDORED],
+    recipe: (_, __, lock) => ({ script: "client/iroh-wasm/build.sh", lock: wasmLock(lock ?? readClientLock()) }),
     build(_t, out) {
       const target = targetDir(join(ROOT, "client/target"), "iroh-wasm");
       rustTarget("wasm32-unknown-unknown");
@@ -752,22 +759,29 @@ const PARTS: Record<string, Part> = {
   // and the app's on Windows (MSVC's: a DLL and its import library, which the app links) and Linux (a shared
   // library the app links).
   shell: {
-    // Windows': with its tests, built beside it, for a Windows machine to run (CI's natives-win)
-    files: (t) => (WIN(t) ? ["stillfail_shell.dll", "stillfail_shell.dll.lib", "tests"] : ["libstillfail_shell.so"]),
+    files: (t) => (WIN(t) ? ["stillfail_shell.dll", "stillfail_shell.dll.lib"] : ["libstillfail_shell.so"]),
     targets: ["android-arm64", "win32-x64", "win32-arm64", "linux-x64", "linux-arm64"],
     msvc: true,
-    inputs: ["client/shell", "libs/mesh-transport/src", "libs/mesh-transport/Cargo.toml", "client/Cargo.toml", "client/Cargo.lock", "vendor/libadb", ...VENDORED],
+    inputs: SHELL_INPUTS,
     recipe: (t) =>
-      WIN(t) ? { cargo: shellTests(t), rustflags: SHELL_WIN_RUSTFLAGS, xwin: XWIN }
+      WIN(t) ? { cargo: shellWinBuild(t), rustflags: SHELL_WIN_RUSTFLAGS, xwin: XWIN }
       : LINUX(t) ? { cargo: shellLinux(t) }
       : { ndk: NDK, api: ANDROID_API, cargo: shellCommand(), rustflags: SHELL_RUSTFLAGS },
     build(t, out) {
       const target = targetDir(join(ROOT, "client/target"), "shell");
-      if (WIN(t)) return shellWin(t, out);
+      if (WIN(t)) return shellWin(t, out, false);
       if (LINUX(t)) return shellLinuxBuild(t, target, out);
       cargo(shellCommand(), join(ROOT, "client"), { CARGO_TARGET_DIR: target, ...ndkEnv() });
       copyFileSync(join(target, "aarch64-linux-android/release/libstillfail_shell.so"), join(out, "libstillfail_shell.so"));
     },
+  },
+  "shell-tests-win": {
+    files: () => ["tests"],
+    targets: ["win32-x64", "win32-arm64"],
+    msvc: true,
+    inputs: [...SHELL_SOURCES, "client/shell/tests", ":(exclude,glob)client/shell/**/*.md"],
+    recipe: (t) => ({ cargo: shellTests(t), rustflags: SHELL_WIN_RUSTFLAGS, xwin: XWIN }),
+    build: (t, out) => shellWin(t, out, true),
   },
   // The station's reader in Pion (pion/station/packages/smoke: station/test/reader-modes.ts), for every station: built with
   // the pinned pionc toolchain (pion/station/scripts/build.sh: zig for Linux and Windows, on a Mac or a Linux x86-64
@@ -856,7 +870,7 @@ const PARTS: Record<string, Part> = {
   "shell-station": {
     files: () => ["libstillfail_shell.a"],
     targets: ["linux-x64", "linux-arm64", "win32-x64", "win32-arm64"],
-    inputs: ["client/shell", "libs/mesh-transport/src", "libs/mesh-transport/Cargo.toml", "client/Cargo.toml", "client/Cargo.lock", "vendor/libadb", ...VENDORED],
+    inputs: SHELL_INPUTS,
     recipe: (t) => ({ cargo: shellStation(t) }),
     build(t, out) {
       const target = targetDir(join(ROOT, "client/target"), "shell-station");
@@ -872,7 +886,7 @@ const PARTS: Record<string, Part> = {
   "shell-apple": {
     files: () => ["libstillfail_shell.a", "libstillfail_shell.libs"],
     targets: ["darwin-arm64", "ios-arm64", "ios-sim-arm64"],
-    inputs: ["client/shell", "libs/mesh-transport/src", "libs/mesh-transport/Cargo.toml", "client/Cargo.toml", "client/Cargo.lock", "vendor/libadb", ...VENDORED],
+    inputs: SHELL_INPUTS,
     recipe: (t) => ({ cargo: shellApple(t), min: APPLE_MIN[t], c: appleCOldest(t) }),
     build(t, out) {
       const triple = APPLE_TRIPLES[t]!;
@@ -903,7 +917,7 @@ const PARTS: Record<string, Part> = {
     files: () => ["libstillfail_shell.a", "libstillfail_shell.libs"],
     targets: ["darwin-arm64"],
     publish: ["darwin-arm64"],
-    inputs: ["client/shell", "libs/mesh-transport/src", "libs/mesh-transport/Cargo.toml", "client/Cargo.toml", "client/Cargo.lock", "vendor/libadb", ...VENDORED],
+    inputs: SHELL_INPUTS,
     recipe: (t) => ({ cargo: shellAppleStation(t), min: APPLE_MIN[t], c: appleCOldest(t) }),
     build(t, out) {
       const triple = APPLE_TRIPLES[t]!;
@@ -1126,12 +1140,10 @@ function shellLinuxBuild(t: Target, target: string, out: string) {
   cargo(shellLinux(t), join(ROOT, "client"), { CARGO_TARGET_DIR: target });
   copyFileSync(join(target, TRIPLE(t), "release/libstillfail_shell.so"), join(out, "libstillfail_shell.so"));
 }
-/// The Windows shell: the crate's cdylib (a DLL with its import library, which the app links) and its tests, in one
-/// build, the tests' (whose library is the DLL: the crate has no dev-dependency to build what is below it with other
-/// features), not run (a Mac builds them; CI's Windows runs them). Two builds took 2 of the 8 minutes, 2026-10-23.
 /// Rust's target of each Windows one (MSVC's).
 const WIN_TRIPLES: Partial<Record<Target, string>> = { "win32-x64": "x86_64-pc-windows-msvc", "win32-arm64": "aarch64-pc-windows-msvc" };
 const WIN_TRIPLE = (t: Target): string => WIN_TRIPLES[t] ?? fail(`no Windows target for ${t}`);
+const shellWinBuild = (t: Target) => ["build", "--lib", "--release", "--locked", "-p", "stillfail-shell", "--target", WIN_TRIPLE(t), "--message-format=json-render-diagnostics"];
 const shellTests = (t: Target) => ["test", "--release", "--locked", "-p", "stillfail-shell", "--target", WIN_TRIPLE(t), "--no-run", "--message-format=json-render-diagnostics"];
 const SHELL_WIN_RUSTFLAGS = "-C target-feature=+crt-static";
 /// cargo-xwin, which cross-builds the Windows parts on a Mac with the Windows SDK and MSVC's CRT (Microsoft's, which it
@@ -1154,7 +1166,7 @@ function xwinEnv(): { XWIN_CACHE_DIR: string; PATH: string } {
 }
 /// The Windows shell and its tests, here: natively on Windows (ARM64's on an ARM64 machine, where its tests run), with
 /// cargo-xwin on a Mac.
-function shellWin(t: Target, out: string) {
+function shellWin(t: Target, out: string, tests: boolean) {
   const cross = osPlatform() === "darwin";
   if (!cross && host() !== t) throw new Error(`shell ${t} is built on a ${t} Windows machine (the prebuild workflow's), or cross on a Mac`);
   const triple = WIN_TRIPLE(t);
@@ -1162,24 +1174,24 @@ function shellWin(t: Target, out: string) {
   const target = cross ? join(BUILD(), t === "win32-x64" ? "target" : `target-${t}`) : targetDir(join(ROOT, "client/target"), t === "win32-x64" ? "shell" : `shell-${t}`);
   const env = { CARGO_TARGET_DIR: target, [`CARGO_TARGET_${triple.toUpperCase().replaceAll("-", "_")}_RUSTFLAGS`]: SHELL_WIN_RUSTFLAGS, ...(cross ? xwinEnv() : {}) };
   const xwin = (args: string[]) => (cross ? ["xwin", ...args] : args);
-  const tests = shellTests(t);
+  const args = tests ? shellTests(t) : shellWinBuild(t);
   // the library and the tests' executables, from cargo's own account of what it built
   rustTarget(triple);
-  const done = spawnSync("cargo", xwin(tests), { cwd: join(ROOT, "client"), env: rustEnv(env), encoding: "utf8", maxBuffer: 256 << 20, stdio: ["ignore", "pipe", "inherit"] });
-  if (done.status !== 0) throw new Error(`cargo ${xwin(tests).join(" ")}: exit ${done.status}`);
-  mkdirSync(join(out, "tests"));
+  const done = spawnSync("cargo", xwin(args), { cwd: join(ROOT, "client"), env: rustEnv(env), encoding: "utf8", maxBuffer: 256 << 20, stdio: ["ignore", "pipe", "inherit"] });
+  if (done.status !== 0) throw new Error(`cargo ${xwin(args).join(" ")}: exit ${done.status}`);
+  if (tests) mkdirSync(join(out, "tests"));
   for (const line of done.stdout.split("\n")) {
     if (!line.startsWith("{")) continue;
     const m = JSON.parse(line);
     if (m.reason !== "compiler-artifact") continue;
     // the library (not its tests): the DLL, and its import library beside it
     const dll = (m.filenames as string[]).find((f) => basename(f) === "stillfail_shell.dll");
-    if (!m.profile?.test && dll) for (const f of ["stillfail_shell.dll", "stillfail_shell.dll.lib"]) copyFileSync(join(dirname(dll), f), join(out, f));
-    if (!m.profile?.test || !m.executable) continue;
+    if (!tests && !m.profile?.test && dll) for (const f of ["stillfail_shell.dll", "stillfail_shell.dll.lib"]) copyFileSync(join(dirname(dll), f), join(out, f));
+    if (!tests || !m.profile?.test || !m.executable) continue;
     copyFileSync(m.executable, join(out, "tests", `${m.target.kind.includes("lib") ? "lib" : m.target.name}.exe`));
   }
-  if (!existsSync(join(out, "stillfail_shell.dll"))) throw new Error("the shell's DLL was not built");
-  if (readdirSync(join(out, "tests")).length === 0) throw new Error("the shell's tests were not built");
+  if (!tests && !existsSync(join(out, "stillfail_shell.dll"))) throw new Error("the shell's DLL was not built");
+  if (tests && readdirSync(join(out, "tests")).length === 0) throw new Error("the shell's tests were not built");
 }
 const P = (name: string): Part => PARTS[name] ?? fail(`no such part: ${name} (${Object.keys(PARTS).join(", ")})`);
 const inputsFor = (p: Part, t: Target): string[] => (typeof p.inputs === "function" ? p.inputs(t) : p.inputs ?? []);
@@ -1251,7 +1263,7 @@ export function inputsIn(t: Tree, paths: string[]): [string, string][] | null {
     unhashed.forEach((p, i) => t.hashes.set(p, hashes[i]!));
   }
   for (const p of present) files.set(p, t.hashes.get(p)!);
-  return settle(files);
+  return settle(files, paths);
 }
 /// inputs() asked of git with the pathspecs themselves: two processes a call.
 export function inputsByGit(paths: string[], root = ROOT): [string, string][] {
@@ -1269,12 +1281,16 @@ export function inputsByGit(paths: string[], root = ROOT): [string, string][] {
     const hashes = git(["hash-object", "--stdin-paths"], present.join("\n") + "\n", root).trim().split("\n");
     present.forEach((p, i) => files.set(p, hashes[i]!));
   }
-  return settle(files);
+  return settle(files, paths);
 }
-function settle(files: Map<string, string>): [string, string][] {
+function settle(files: Map<string, string>, paths: string[]): [string, string][] {
   // A crate's tests, benches and examples are not in what it builds: changed, it is the same part (a test-only change
   // built the launcher and runner again for three platforms on 2026-10-04).
-  for (const p of [...files.keys()]) if (/(^|\/)(tests|benches|examples)\//.test(p)) files.delete(p);
+  const shellTests = paths.includes("client/shell/tests");
+  for (const p of files.keys()) {
+    if (shellTests && p.startsWith("client/shell/tests/")) continue;
+    if (/(^|\/)(tests|benches|examples)\//.test(p)) files.delete(p);
+  }
   return [...files].sort(([a], [b]) => (a < b ? -1 : 1));
 }
 /// Whether a file is in the pathspecs as `git ls-files -- <paths>` takes them, for the two kinds the parts use: a file
@@ -1346,12 +1362,56 @@ function globRe(glob: string): RegExp | null {
   }
   return new RegExp(`^${re}$`);
 }
-export function key(part: string, target: Target, of: (paths: string[]) => [string, string][] = inputs): string {
+/// A sparse plan can omit the lockfile from disk. Only skip-worktree entries can use the index.
+function readClientLock(): string {
+  const path = "client/Cargo.lock";
+  const file = join(ROOT, path);
+  if (!existsSync(file) && git(["ls-files", "-v", "--", path]).trim() === "S " + path) {
+    return git(["show", ":" + path]);
+  }
+  return readFileSync(file, "utf8");
+}
+/// Cargo writes a dependency as a name, adding the version and then the source only to resolve ties.
+/// Hash the resolved edges so an unrelated crate with the same name cannot change this key.
+function wasmLock(lock: string): string {
+  type Package = { id: string; checksum: string; deps: string[] };
+  const index = new Map<string, Package | null>();
+  const blocks = lock.replaceAll("\r", "").split(/^\[\[package\]\]\n/m);
+  if (!/^version = 4$/m.test(blocks.shift()!)) throw new Error("expected Cargo.lock version 4");
+  for (const entry of blocks) {
+    const block = entry.split(/^\[/m, 1)[0]!;
+    const name = /^name = "([^"]+)"$/m.exec(block)?.[1];
+    const version = /^version = "([^"]+)"$/m.exec(block)?.[1];
+    const source = /^source = "([^"]+)"$/m.exec(block)?.[1] ?? "";
+    const checksum = /^checksum = "([^"]+)"$/m.exec(block)?.[1] ?? "";
+    if (!name || !version) throw new Error("invalid Cargo.lock package");
+    const qualified = name + " " + version;
+    const id = source ? qualified + " (" + source + ")" : qualified;
+    const list = /^dependencies = \[([^\]]*)\]/m.exec(block);
+    if (!list && /^dependencies/m.test(block)) throw new Error("invalid Cargo.lock dependencies for " + id);
+    const deps: string[] = list ? JSON.parse("[" + list[1]!.replace(/,\s*$/, "") + "]") : [];
+    const pkg = { id, checksum, deps };
+    for (const alias of new Set([name, qualified, id])) index.set(alias, index.has(alias) ? null : pkg);
+  }
+  const closure = new Map<string, string>();
+  function visit(dep: string): string {
+    const pkg = index.get(dep);
+    if (!pkg) throw new Error("missing or ambiguous Cargo.lock dependency: " + dep);
+    if (!closure.has(pkg.id)) {
+      closure.set(pkg.id, "");
+      closure.set(pkg.id, JSON.stringify([pkg.id, pkg.checksum, pkg.deps.map(visit).sort()]));
+    }
+    return pkg.id;
+  }
+  visit("stillfail-iroh-wasm");
+  return createHash("sha256").update(JSON.stringify([...closure.values()].sort())).digest("hex");
+}
+export function key(part: string, target: Target, of: (paths: string[]) => [string, string][] = inputs, lock?: string): string {
   const p = P(part);
   // (Windows on ARM64's station parts, cargo-zigbuild's and pionc's from Linux, have it too; its MSVC parts and the
   // prebuilt ghostty-vt, built elsewhere, never had it in their keys)
   const zig = target.startsWith("linux") || (target === "win32-x64" && !onWindows(part, target)) || (target === "win32-arm64" && !onWindows(part, target) && !p.prebuilt) ? (p.zig ?? ZIG) : undefined;
-  const what = { part, target, toolchain: p.rust === false ? undefined : TOOLCHAIN, zig, recipe: p.recipe(target, of), files: p.files(target), inputs: of(inputsFor(p, target)) };
+  const what = { part, target, toolchain: p.rust === false ? undefined : TOOLCHAIN, zig, recipe: p.recipe(target, of, lock), files: p.files(target), inputs: of(inputsFor(p, target)) };
   return createHash("sha256").update(JSON.stringify(what)).digest("hex").slice(0, 24);
 }
 const asset = (part: string, target: Target, k: string) => `${part}-${target}-${k}.tar.gz`;

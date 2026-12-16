@@ -271,7 +271,19 @@ test("existing targets' cache keys remain byte-for-byte identical to those at th
   assert.equal(show.status, 0, `scripts/native.ts at the merge base ${base}: ${show.stderr}`);
   const tmp = mkdtempSync(join(tmpdir(), "native-base-keys-"));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  const baseScript = keying(tmp, "native-base.ts", show.stdout);
+  // Apply only the shell test split to an older base. Readers embed the production shell key.
+  let source = show.stdout;
+  if (!source.includes('"shell-tests-win"')) {
+    const exclusions = [
+      ":(exclude,glob)client/shell/src/**/*tests.rs",
+      ":(exclude,glob)client/shell/tests/**",
+      ":(exclude,glob)client/shell/**/*.md",
+    ];
+    source = source.replaceAll('inputs: ["client/shell",', 'inputs: ["client/shell", ' + exclusions.map((p) => JSON.stringify(p)).join(", ") + ",")
+      .replace('"stillfail_shell.dll.lib", "tests"', '"stillfail_shell.dll.lib"')
+      .replace("cargo: shellTests(t)", 'cargo: ["build", "--lib", "--release", "--locked", "-p", "stillfail-shell", "--target", WIN_TRIPLE(t), "--message-format=json-render-diagnostics"]');
+  }
+  const baseScript = keying(tmp, "native-base.ts", source);
   // (the reader serves the usage summary pion/rules' usage_summary computes: where the merge base does not key it by that
   // package, its key is the base's inputs with that package added, every other input and its recipe the base's)
   const SUMMARY = [
@@ -285,7 +297,7 @@ test("existing targets' cache keys remain byte-for-byte identical to those at th
   if (!show.stdout.includes('"pion/rules/packages/usage_summary"')) {
     const list = /const PION_READER_INPUTS = \[\n[\s\S]*?\n\];/.exec(show.stdout)?.[0];
     assert.ok(list?.includes('  "pion/station/packages",\n'), "the merge base's PION_READER_INPUTS lists pion/station/packages");
-    readerScript = keying(tmp, "native-base-reader.ts", show.stdout.replace(list!, list!.replace('  "pion/station/packages",\n', '  "pion/station/packages",\n' + SUMMARY)));
+    readerScript = keying(tmp, "native-base-reader.ts", source.replace(list!, list!.replace('  "pion/station/packages",\n', '  "pion/station/packages",\n' + SUMMARY)));
   }
   // Only the Rust-to-Pion cutover changes the runner recipe. Keep the base's Ghostty wrapper and other keys.
   let runnerScript = baseScript;

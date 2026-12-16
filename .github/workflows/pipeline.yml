@@ -1246,7 +1246,7 @@ jobs:
   # The app's Windows shell (scripts/native.ts `msvc`) is prebuilt, by the prebuild workflow when asked
   # (.github/workflows/prebuild.yml) or on a Mac, and fetched by their keys; nothing else builds them. Here, on GitHub's
   # Windows (no runner of ours is), for a change to what it is made of: fetched (a key not there fails, saying
-  # to run the prebuild workflow), and the shell's tests, built with it, run where it runs: x64's on windows-2025,
+  # to run the prebuild workflow), and the shell's tests, fetched separately, run where it runs: x64's on windows-2025,
   # ARM64's on windows-11-arm.
   windows-natives:
     needs: plan
@@ -1274,15 +1274,16 @@ jobs:
       # to break off, 39431384793)
       - name: The Windows natives' keys
         id: native-keys
-        run: echo "key=natives-${{ matrix.target }}-$(node scripts/native.ts key shell ${{ matrix.target }})" >> "$GITHUB_OUTPUT"
+        run: echo "key=natives-${{ matrix.target }}-$(node scripts/native.ts key shell ${{ matrix.target }})-$(node scripts/native.ts key shell-tests-win ${{ matrix.target }})" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v6
         with:
           path: ~/AppData/Local/stillfail-native
           key: ${{ steps.native-keys.outputs.key }}
       - name: The Windows shell, prebuilt; its tests
         run: |
-          shell=$(node scripts/native.ts fetch shell ${{ matrix.target }})
-          for t in "$shell"/tests/*.exe; do echo "== $(basename "$t")"; "$t" --test-threads=2 || exit 1; done
+          node scripts/native.ts fetch shell ${{ matrix.target }}
+          suite=$(node scripts/native.ts fetch shell-tests-win ${{ matrix.target }})
+          for t in "$suite"/tests/*.exe; do echo "== $(basename "$t")"; "$t" --test-threads=2 || exit 1; done
 
   # The launcher's tests on Windows (station/native/launcher: its unit tests, and tests/windows.rs: an update whose
   # release has another launcher handed over to it under stillfail-station-w, run_windows.rs `renew`), on GitHub's
