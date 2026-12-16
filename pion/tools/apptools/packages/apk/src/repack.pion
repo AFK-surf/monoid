@@ -60,25 +60,23 @@ pub fn repack_manifest(
   }
   let perms = meta.permissions.copy()
   perms.extend(a.permissions)
-  Ok(
-    apply_manifest_overrides(text, ManifestOverrides::{
-      label: eff_label,
-      edge_to_edge: match a.edge_to_edge {
-        Some(b) => Some(b)
-        None => orig.edge_to_edge
-      },
-      ground: match a.ground {
-        Some(g) => Some(g)
-        None => orig.ground
-      },
-      env: match a.env {
-        Some(e) => Some(e)
-        None => orig.env
-      },
-      url_schemes: a.url_schemes,
-      permissions: dedup_strings(perms),
-    }),
-  )
+  apply_manifest_overrides(text, ManifestOverrides::{
+    label: eff_label,
+    edge_to_edge: match a.edge_to_edge {
+      Some(b) => Some(b)
+      None => orig.edge_to_edge
+    },
+    ground: match a.ground {
+      Some(g) => Some(g)
+      None => orig.ground
+    },
+    env: match a.env {
+      Some(e) => Some(e)
+      None => orig.env
+    },
+    url_schemes: a.url_schemes,
+    permissions: dedup_strings(perms),
+  })
 }
 
 /// `apk repack`.

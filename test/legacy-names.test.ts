@@ -85,6 +85,19 @@ test("the repository's list refuses new uses (the third review's probes), in fil
   assert.equal(leftIn(real, "pion/tools/apptools/packages/apk/src/build.pion", `join(home, ".cache/${N}-apk")`), false);
 });
 
+test("the repository's list refuses new uses (the fourth review's probes)", () => {
+  assert.equal(leftIn(real, "pion/app/packages/sfkept/src/00_init_order.pion", `#|["new-fixture","${N}"]`), true);
+  assert.equal(leftIn(real, "pion/ui/packages/sf_assets_data/src/math_glyphs.pion", `let probe = "${"A".repeat(40)}${N}"`), true);
+  assert.equal(leftIn(real, "pion/app/scripts/android-pion.sh", `echo lib${N}Unrelated`), true);
+  assert.equal(leftIn(real, "docs/releases/review-probe.md", `git show af89872290:apps/${N}/missing/${N}Probe`), true);
+  assert.equal(leftIn(real, ".github/actions/setup-mac/upkeep.sh", `echo '${N}-fresh.*'`), true);
+  // what each keeps stays kept
+  assert.equal(leftIn(real, "pion/app/packages/sfkept/src/00_init_order.pion", `#|["markdown","第一条来自 ${N} 的消息 064618",[["p",[[0,21]]]]]`), false);
+  assert.equal(leftIn(real, "pion/app/scripts/android-pion.sh", `! grep -n 'loadLibrary("${N}")\\|"lib${N}' "$OUT/java"`), false);
+  assert.equal(leftIn(real, "docs/new.md", `\`git show af89872290:apps/${N}/e2e/move.ts\``), false);
+  assert.equal(leftIn(real, ".github/actions/setup-mac/upkeep.sh", `    -name '${N}-core-smoke.*' -o \\`), false);
+});
+
 test("a rule naming several files keeps something in each, or the file it keeps nothing in is said", () => {
   const r = parseRules([`line a.ts,b.ts,c/*.ts "${N}"    # kept`].join("\n"));
   assert.equal(leftIn(r, "a.ts", `x = "${N}"`), false);
