@@ -99,7 +99,11 @@ pub fn fx_folders_mode(mode : String) -> Unit {
     fx_arc_top.set("ws1", ["title:盯着 CI，绿了告诉我", "project:board", "title:周报的模板", "project:design-review", "project:monoid"])
   }
   // (its rows a line each, their titles alone: prefs.listDisplay)
-  if mode == "projects-arc-compact" {
+  if mode.starts_with("projects-arc-order") {
+    let n = if mode == "projects-arc-order-long" { 198 } else { 16 }
+    for i in 0..<n { fx_chat_project.set("ws1/st1:s-queue" + i.to_string(), Some("board")) }
+  }
+  if mode == "projects-arc-compact" || mode.starts_with("projects-arc-order") {
     fx_list_display.v = "compact"
   }
   // (no new folder made by the stations: the moves into them never sent)

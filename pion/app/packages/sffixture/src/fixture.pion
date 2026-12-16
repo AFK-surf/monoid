@@ -841,6 +841,15 @@ fn fixture_days_head(f : Fixture) -> Array[codec::Json] {
     row("c4", "给设置页加一个深色模式开关", "ws1/st1", "40 分钟前", ({ let pairs : Array[(String, codec::Json)] = [("unread", codec::Json::True), ("tone", codec::Json::String("done")), ("stateText", codec::Json::String("做完了：开关和三处颜色都改好了")), ("stateLead", codec::Json::String("done")), ("stateRest", codec::Json::String("开关和三处颜色都改好了")), ("last", codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(6.0, Option::None))]))), ("agents", codec::Json::Array([agent("deepseek", "dsh")]))]; collections::ordered_map_from_array(pairs) })),
     row("c5", "盯着 CI，绿了告诉我", "ws1/st2", "1 小时前", ({ let pairs : Array[(String, codec::Json)] = [("stateText", codec::Json::String("监控中：每 5 分钟看一次主干的构建")), ("stateLead", codec::Json::String("watch")), ("stateRest", codec::Json::String("监控中：每 5 分钟看一次主干的构建")), ("stateAbout", codec::Json::Number(Double::from_bits(0x4028000000000000UL.reinterpret_as_int64()), Option::None)), ("watch", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("监控中：主干构建")), ("ask", codec::Json::String("「主干构建」仍在监控。归档会停止监控。"))])))]; collections::ordered_map_from_array(pairs) })),
   ]
+  if f.mode.starts_with("projects-arc-order") {
+    let titles = ["搜索结果的高亮", "项目封面配色", "列表分隔线", "本周迭代回顾", "同步离线改动", "窄屏导航", "安卓返回手势", "校对英文文案", "编辑成员权限", "预览分享链接", "归档入口", "批量导入数据", "平板横屏适配", "键盘快捷键", "深色模式对比度", "发布前检查"]
+    if f.mode == "projects-arc-order-long" {
+      for i in 0..<182 { titles.push("跟进反馈 " + i.to_string()) }
+    }
+    for i, title in titles {
+      today.push(row("queue" + i.to_string(), title, "ws1/st1", "1 小时前", collections::ordered_map_new()))
+    }
+  }
   // A station offering every row action, for both the list and the chat bar.
   let today = if f.mode == "projects-chat-more" || f.mode == "projects-row-menu" {
     collections::arr_map(today, fn(r) {
@@ -1840,7 +1849,17 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
         other => other
       }
     })
-    "chats" => collections::opt_map(fixture_chats(f, params), fn(v) { fx_decorate_chats(listed_chats(v), params, mode=f.mode) })
+    "chats" => collections::opt_map(fixture_chats(f, params), fn(v) {
+      let chats = fx_decorate_chats(listed_chats(v), params, mode=f.mode)
+      if f.mode.starts_with("projects-arc-order-page") && !f.windows.contains("project:board") {
+        for group in settings::items(Some(chats), "groups") {
+          if group is codec::Json::Object(g) && settings::text(Some(group), "key") == "project:board" {
+            g.set("items", codec::Json::Array(collections::array_slice_clamp(settings::items(Some(group), "items"), 0, 6)))
+          }
+        }
+      }
+      chats
+    })
     "projects" | "project" | "tags" => fx_projects_topic(name, params)
     // (one chat's whole row, of the same made-up chats: what the list's rows are cut from)
     // (one chat's whole row, of the same made-up chats: what the list's rows are cut from)
@@ -2885,6 +2904,10 @@ pub fn fixture(mode : String) -> sfbase::Source {
               _ => 0
             }
             fix_later(0.0, fn() {
+              if f.mode == "projects-arc-order-page" && settings::text(Some(params), "group") == "project:board" {
+                f.windows.set("project:board", rows)
+                f.changed()
+              }
               if rows > f.windows.get(key).unwrap_or(0) {
                 f.windows.set(key, rows)
                 f.changed()

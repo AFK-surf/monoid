@@ -736,6 +736,19 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         dmax(0.0, dmax(br, bl) - panel_card_in + 0.5)
       }
     }
+    let foot_inset = fn(even : Bool, arc : Double) -> Option[Double] {
+      let (br,bl) = sheet_foot_corners()
+      let r = dmax(br,bl)
+      let at = if comma_look() { r - comma_control_corner } else { paint::capsule_in(r,button_height()) }
+      let side = ui::Space::S5.px()
+      if even {
+        // A button can follow the pane corner concentrically. Keep clear of a display arc between ladder steps.
+        let clear = if r == pane_corner { arc } else { arc + panel_card_in }
+        Some(dmax(side,dmax(at,clear)))
+      } else if arc <= 0.0 && at >= 12.0 && (!comma_look() || at > side) {
+        Some(at)
+      } else { None }
+    }
     // (a sheet over it: floating, it steps back, as far up as that one's height makes it (push_of), its veil over it
     // as far as it has gone, on a Move as far as it goes; that one gone, back down from there, as the host's
     // (present_sheet). Docked across the window's foot (a tall one), or floating so tall the push would take its top
@@ -1800,18 +1813,13 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                           // (floating, its buttons concentric in its foot's corners: capsules standing in from them as far
                           // as makes them so; where the corners are too tight for that (a small screen corner), the foot's
                           // own room)
-                          let foot_r = {
-                            let (br, bl) = sheet_foot_corners()
-                            dmax(br, bl)
-                          }
-                          // (Comma's buttons, no capsules: their own corner concentric with the foot's, standing in as far
-                          // as that takes, where that is more than the foot's own room)
-                          let at = if comma_look() { foot_r - comma_control_corner } else { paint::capsule_in(foot_r, button_height()) }
-                          if sheet_float_arc_clear() <= 0.0 && (ft > 0.001 || ft_x > 0.001) && at >= 12.0 && (!comma_look() || at > 20.0) {
-                            let base_px = 20.0
-                            let base_pb = if x.ruled { 16.0 } else { 24.0 }
-                            let px = base_px + (at - base_px) * ft_x
-                            let pb = base_pb + (at - base_pb) * ft
+                          let side = ui::Space::S5.px()
+                          let bottom = if x.ruled { ui::Space::S4.px() } else { ui::Space::S6.px() }
+                          let arc = sheet_float_arc_clear()
+                          if (ft > 0.001 || ft_x > 0.001) && foot_inset(x.even_foot,arc) is Some(inset) {
+                            // The navigation spacer already contributes the arc clearance at the floating end.
+                            let px = side + (inset - side) * ft_x
+                            let pb = bottom + (inset - arc - bottom) * ft
                             base.then(ui::style(px=room(px), pb=room(pb)))
                           } else {
                             base
@@ -1820,6 +1828,10 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                         foot_stays(row, shows, own_height)
                         // (its buttons across it, each its share, in a thumb's reach: the host's sheet's foot_fills; where they have not the
                         // room each as wide as its words, a line each, as the old foot's flow and line_gap: ask_foot_lines)
+                        if x.even_foot {
+                          let edge = float_inset() + foot_inset(true,sheet_float_arc_clear()).unwrap_or(0.0)
+                          row.lends(foot_room_lent, row.window().0 - 2.0 * edge) |> ignore
+                        }
                         row.lends(foot_fills_lent, true).wraps(.Is(Some(ask_foot_lines())), loc="src/controls/sheet_node.pion@ui").wraps_at_least(.Is(true), loc="src/controls/sheet_node.pion@ui") |> ignore
                         f(row, close)
                       }, loc="src/controls/sheet_node.pion@ui")

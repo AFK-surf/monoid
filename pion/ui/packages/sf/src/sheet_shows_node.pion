@@ -89,6 +89,7 @@ fn sheet_nodes_panel(title : String, tall : Double, body : (view::View, () -> Un
     dock_first: false,
     focus: true,
     ruled: false,
+    even_foot: false,
     fade_out_together: false,
     form: false,
     popover: false,
@@ -340,8 +341,7 @@ fn sheet_menu_node(col : view::View, items : () -> Array[Option[MenuItem]], clos
       let qn = quick_n()
       let keys : Array[SheetRowKey] = []
       for let mut i = qn; i < all.length(); i = i + 1 {
-        let kind = if all[i] is Some(it) && !it.heading && it.sheet_value is Some(_) { 3 } else { menu_kind(all[i]) }
-        keys.push(SheetRowKey::{ idx: i, kind })
+        keys.push(SheetRowKey::{ idx: i, kind: menu_kind(all[i]) })
       }
       keys
     }, fn(k) { k }, fn(cell, k) {
@@ -375,14 +375,7 @@ fn sheet_menu_node(col : view::View, items : () -> Array[Option[MenuItem]], clos
         _ =>
         sheet_row_node(cell, fn() { item().label }, fn() { item().chosen == Some(true) }, fn() {
           take(signals::untracked(item))
-        }, hint?=if kind == 3 {
-          let value = signals::computed(fn(_) {
-            let it = item()
-            if it.sheet_value is Some(read) && !menu_disabled(it) { read() } else { "" }
-          })
-          cell.owns(fn() { value.dispose() }) |> ignore
-          Some(fn() { value.get() })
-        } else { None }, icon=fn() { item().icon }, choice_mark=fn() { item().mark }, danger=fn() { item().danger }, disabled=fn() { menu_disabled(item()) }, further=fn() { item().further }, loc="src/controls/sheet_shows_node.pion@ui")
+        }, icon=fn() { item().icon }, choice_mark=fn() { item().mark }, danger=fn() { item().danger }, disabled=fn() { menu_disabled(item()) }, further=fn() { item().further }, loc="src/controls/sheet_shows_node.pion@ui")
       }
     }, loc="src/controls/sheet_shows_node.pion@ui")
   }, loc="src/controls/sheet_shows_node.pion@ui")
@@ -514,10 +507,9 @@ fn sheet_pick_node(col : view::View, choices : Array[Choice], chosen : String, l
 /// column, flush with the sheet's sides (panel_row_in_node): its ground takes its shape from the sheet's, square (the
 /// corner rule's "one across its container").
 
-fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, press : () -> Unit, note? : String, value? : String, hint? : () -> String, icon? : () -> String, mark? : (view::View, Double) -> Unit, choice_mark? : () -> Option[ChoiceMark], danger? : () -> Bool, disabled? : () -> Bool, further? : () -> Bool, loc~ : String = "") -> Unit {
+fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, press : () -> Unit, note? : String, value? : String, icon? : () -> String, mark? : (view::View, Double) -> Unit, choice_mark? : () -> Option[ChoiceMark], danger? : () -> Bool, disabled? : () -> Bool, further? : () -> Bool, loc~ : String = "") -> Unit {
   let note = match note { Some(v) => v, None => "" }
   let value = match value { Some(v) => v, None => "" }
-  let hint_now = match hint { Some(read) => read, None => fn() { "" } }
   let icon = match icon { Some(v) => v, None => fn() { "" } }
   let danger = match danger { Some(v) => v, None => fn() { false } }
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
@@ -578,9 +570,7 @@ fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, pr
       // (its words as wide as they are, in the room the row leaves them, cut short where they have not the room: the
       // host's row's, its words' box growing, the words in it their own width)
       at.box(fn(w) {
-        w.row(.Is(true), loc="src/controls/sheet_shows_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/sheet_shows_node.pion@ui").grow(.Is(1.0), loc="src/controls/sheet_shows_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/sheet_shows_node.pion@ui") |> ignore
-        // Preserve the command's intrinsic width. Only the trailing hint yields space.
-        if hint is None { w.basis(.Is(Some(0.0)), loc="src/controls/sheet_shows_node.pion@ui") |> ignore }
+        w.row(.Is(true), loc="src/controls/sheet_shows_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/sheet_shows_node.pion@ui").grow(.Is(1.0), loc="src/controls/sheet_shows_node.pion@ui").basis(.Is(Some(0.0)), loc="src/controls/sheet_shows_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/sheet_shows_node.pion@ui") |> ignore
         words_node(w, label, fn() { th().items.name.then(sheet_row_words).then(ui::text_style(color=.Data(ink()))) }, loc="src/controls/sheet_shows_node.pion@ui")
         .shrink(.Is(1.0), loc="src/controls/sheet_shows_node.pion@ui")
         .min_width(.Is(Some(0.0)), loc="src/controls/sheet_shows_node.pion@ui")
@@ -588,12 +578,6 @@ fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, pr
       }, loc="src/controls/sheet_shows_node.pion@ui")
       |> ignore
       // (what it is at now, a word or two, at its end)
-      if hint is Some(_) {
-        at.show(fn() { hint_now() != "" }, at_once=true, fn(end) {
-          end.shrink(.Is(1.0), loc="src/controls/sheet_shows_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/sheet_shows_node.pion@ui") |> ignore
-          words_node(end, hint_now, fn() { pick_value.then(ui::text_style(w=.Cut)) }, loc="src/controls/sheet_shows_node.pion@ui") |> ignore
-        }, loc="src/controls/sheet_shows_node.pion@ui")
-      }
       if value != "" {
         words_node(at, fn() { value }, fn() { pick_value }, loc="src/controls/sheet_shows_node.pion@ui") |> ignore
       }
