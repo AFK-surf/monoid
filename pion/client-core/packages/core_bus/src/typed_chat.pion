@@ -341,7 +341,7 @@ pub fn typed_chat_msg(m : base_codec::Json) -> TypedChatMsg {
   read_msg(m, None)
 }
 
-fn read_msg(m : base_codec::Json, known : Option[MsgKey]) -> TypedChatMsg {
+fn read_msg(m : base_codec::Json, known : Option[MsgKey], cache : Option[ChatEmitCache] = None, md_key : String = "") -> TypedChatMsg {
   let key = match known { Some(k) => k; None => MsgKey::new() }
   let mut notice = base_codec::Json::Null
   let mut has_notice = false
@@ -407,20 +407,44 @@ fn read_msg(m : base_codec::Json, known : Option[MsgKey]) -> TypedChatMsg {
       if md_at >= 0 {
         let slices = !mine && !system && kind != "person" && text != ""
         let link = !has_notice && kind != "station" && kind != "ember" && kind != "stillfail" && !(words is base_codec::Json::Arr(_)) && kind != "person" && !mine
-        match md {
-          base_codec::Json::Arr(nodes) if slices || link => {
-            let scan = MdScan::{ looking: link, bytes: 0, pieces: 0 }
-            let v = if slices { scan.nodes(nodes, false) } else { scan.value(md) }
-            out[md_at] = ("md", v)
-            size += scan.bytes
-            if scan.pieces > 1 { md_slices = scan.pieces }
-            md_link = link && !scan.looking
+        // Reuse the short message key. Only unidentified messages need the full text.
+        // The mode and tree identity decide reuse even when two chats share a key.
+        let lookup = if md_key == "" { text } else { md_key }
+        let mode = match md {
+          base_codec::Json::Arr(nodes) if cache.is_some() && text != "" && nodes.length() > 0 =>
+          (if slices { 2 } else { 0 }) + (if link { 1 } else { 0 })
+          _ => -1
+        }
+        let prior = match cache { Some(c) if mode >= 0 && c.md_trees[mode].length() > 0 => c.md_trees[mode].get(lookup); _ => None }
+        match prior {
+          Some(entry) if physical_equal(entry.source, md) => {
+            out[md_at] = ("md", entry.bus)
+            size += entry.bytes
+            md_slices = entry.md_slices
+            md_link = entry.md_link
           }
           _ => {
-            let (v, n) = from_base_sized(md)
-            out[md_at] = ("md", v)
-            size += n
-            if slices { md_slices = -1 }
+            let before = size
+            match md {
+              base_codec::Json::Arr(nodes) if slices || link => {
+                let scan = MdScan::{ looking: link, bytes: 0, pieces: 0 }
+                let v = if slices { scan.nodes(nodes, false) } else { scan.value(md) }
+                out[md_at] = ("md", v)
+                size += scan.bytes
+                if scan.pieces > 1 { md_slices = scan.pieces }
+                md_link = link && !scan.looking
+              }
+              _ => {
+                let (v, n) = from_base_sized(md)
+                out[md_at] = ("md", v)
+                size += n
+                if slices { md_slices = -1 }
+              }
+            }
+            match cache {
+              Some(c) if mode >= 0 => c.md_put(mode, lookup, prior, CachedMd::{ source: md, bus: out[md_at].1, bytes: size - before, md_slices, md_link })
+              _ => ()
+            }
           }
         }
       }
@@ -500,6 +524,10 @@ let EMIT_CACHE_HEADS : Int = 64
 /// `EMIT_CACHE_MSGS` messages of `EMIT_CACHE_BYTES` together, the first read let go of first, and `EMIT_CACHE_HEADS`
 /// fields, all let go of past it. One session's (an account's) alone: let go of as its account or the bus changes.
 pub struct ChatEmitCache {
+  md_trees : Array[Map[String, CachedMd]]
+  mut md_order : Array[(Int, String)]
+  mut md_head : Int
+  mut md_bytes : Int
   msgs : Map[String, (base_codec::Json, TypedChatMsg)]
   mut msg_order : Array[String]
   mut msg_head : Int
@@ -509,11 +537,15 @@ pub struct ChatEmitCache {
 
 /// A cache of none read yet.
 pub fn ChatEmitCache::new() -> ChatEmitCache {
-  ChatEmitCache::{ msgs: Map::new(), msg_order: [], msg_head: 0, msg_bytes: 0, heads: Map::new() }
+  ChatEmitCache::{ md_trees: [Map::new(), Map::new(), Map::new(), Map::new()], md_order: [], md_head: 0, md_bytes: 0, msgs: Map::new(), msg_order: [], msg_head: 0, msg_bytes: 0, heads: Map::new() }
 }
 
 /// What it holds let go of.
 pub fn ChatEmitCache::clear(self : ChatEmitCache) -> Unit {
+  for trees in self.md_trees { trees.clear() }
+  self.md_order = []
+  self.md_head = 0
+  self.md_bytes = 0
   self.msgs.clear()
   self.msg_order = []
   self.msg_head = 0
@@ -652,7 +684,8 @@ pub fn typed_chat_from_base(j : base_codec::Json, chat_memo : ChatMemo, cache : 
                           match c.msg(ek, m) {
                             Some(made) => made
                             None => {
-                              let made = read_msg(m, Some(k))
+                              let md_key = if !(k.seq is base_codec::Json::Null) || k.outgoing != "" || k.ts != "" { ek } else { "" }
+                              let made = read_msg(m, Some(k), cache=cache, md_key=md_key)
                               c.put_msg(ek, m, made)
                               made
                             }

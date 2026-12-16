@@ -25,10 +25,10 @@ test "Markdown conflict boundaries account for the size of each preceding put" {
   let db = unwrap_s(sql::Sql::open(FakeDb::new().shell, "acct"))
   let sizes : Map[String, Int] = Map::new()
   let puts = [
-    MdPut::{ key: "x", of_: "7", json: "[]", at: 1L, replaces: None },
-    MdPut::{ key: "y", of_: "7", json: "[2]", at: 2L, replaces: Some("x") },
-    MdPut::{ key: "y", of_: "8", json: "[33]", at: 3L, replaces: None },
-    MdPut::{ key: "z", of_: "8", json: "[444]", at: 4L, replaces: Some("y") },
+    MdPut::{ key: "x", of_: "7", json: Some("[]"), tree: None, at: 1L, replaces: None },
+    MdPut::{ key: "y", of_: "7", json: Some("[2]"), tree: None, at: 2L, replaces: Some("x") },
+    MdPut::{ key: "y", of_: "8", json: Some("[33]"), tree: None, at: 3L, replaces: None },
+    MdPut::{ key: "z", of_: "8", json: Some("[444]"), tree: None, at: 4L, replaces: Some("y") },
   ]
   let total = unwrap_s(flush_md_puts_in_burst(sql::Burst::new(db), sql::SqlParam::Text(test_station()), puts, sizes, 0, true))
   cold_open_must(total == 5 && sizes.length() == 1 && sizes.get("z") == Some(5), "only the final key contributes")

@@ -97,9 +97,9 @@ fn md_write_segment(b : sql::Burst, station : sql::SqlParam, puts : Array[MdPut]
         params.push(station)
         params.push(sql::SqlParam::Text(p.key))
         params.push(sql::SqlParam::Text(p.of_))
-        params.push(sql::SqlParam::Int(p.json.length()))
+        params.push(sql::SqlParam::Int(p.resolve_json().length()))
         params.push(sql::SqlParam::Int64(p.at))
-        params.push(sql::SqlParam::Text(p.json))
+        params.push(sql::SqlParam::Text(p.resolve_json()))
       }
       match b.run_typed(chunk.1, params=params) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -131,14 +131,14 @@ fn flush_md_puts_in_burst(b : sql::Burst, station : sql::SqlParam, puts : Array[
         }
         None => ()
       }
-      let psize = p.json.length()
+      let psize = p.resolve_json().length()
       match b.run_typed(sql_md_put(), params=[
         station,
         sql::SqlParam::Text(p.key),
         sql::SqlParam::Text(p.of_),
         sql::SqlParam::Int(psize),
         sql::SqlParam::Int64(p.at),
-        sql::SqlParam::Text(p.json),
+        sql::SqlParam::Text(p.resolve_json()),
       ]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
@@ -167,7 +167,7 @@ fn flush_md_puts_in_burst(b : sql::Burst, station : sql::SqlParam, puts : Array[
         }
         _ => ()
       }
-      let bytes = p.json.length()
+      let bytes = p.resolve_json().length()
       size += bytes - sizes.get(p.key).unwrap_or(0)
       sizes.set(p.key, bytes)
       i += 1
