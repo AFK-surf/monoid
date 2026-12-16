@@ -4,7 +4,7 @@ import type { Env } from "../env";
 import type { MeshRelay } from "../mesh-relay-registry";
 import { ownRelay, type Relays } from "../relays";
 import type { AccountEvent, AdminList, InviteCodeView, LockHead, RigView, Role, StationEvent, StationMembershipItem, StationMembershipsEntry, StationView, WorkspaceOwnerView, WorkspaceView } from "../types";
-import { ROLES, fail, type AccountCaps, type AddedMail, type ChangedView, type Delivery, type Row } from "./types";
+import { ROLES, fail, type AccountCaps, type AddedMail, type ChangedView, type Delivery, type OutboxKind, type Row } from "./types";
 
 // Only the admin list spans workspaces. Keep the equality visible to SQLite so it can seek by (workspace, station).
 /** Of every workspace (null), of one, or of those listed (the console's page of them: one bound for any number). */
@@ -199,7 +199,7 @@ export class DirectoryDb {
     const scope = stationScope(workspace);
     const rows = this.rows(`SELECT m.workspace, m.station AS id, m.name, m.enrolled_at, m.enrolled_by AS owner, COALESCE(u.email, '') AS owner_email, COALESCE(u.name, '') AS owner_name, s.last_seen, s.version
       FROM station_members m LEFT JOIN stations s ON s.id = m.station LEFT JOIN users u ON u.sub = m.enrolled_by
-      WHERE m.rig = 1${scope.sql} ORDER BY m.enrolled_at, m.rowid`, ...scope.args);
+      WHERE m.rig = 1 AND m.access IS NOT 'oneway'${scope.sql} ORDER BY m.enrolled_at, m.rowid`, ...scope.args);
     return (typeof workspace !== "string" ? rows : rows.map(({ workspace: _, ...rig }) => rig)) as unknown as RigView[];
   }
 
@@ -229,9 +229,9 @@ export interface DirectoryHost {
   tellAll(event: AccountEvent, station: StationEvent | null, how?: { ephemeral?: boolean }): void;
   tellStations(event: StationEvent): void;
   sendPrimaryAccount(sub: string, event: AccountEvent): void;
-  deliver(kind: "account" | "station", key: string, body: Delivery, how?: { urgent?: boolean; always?: boolean }): void;
+  deliver(kind: OutboxKind, key: string, body: Delivery, how?: { urgent?: boolean; always?: boolean }): void;
   delivered(): Promise<void>;
-  send(kind: "account" | "station", key: string, body: Delivery): Promise<{ live: boolean }>;
+  send(kind: OutboxKind, key: string, body: Delivery): Promise<{ live: boolean }>;
   opened(kind: "account" | "station", key: string): number;
   presence(station: string): WebSocket[];
   sendState(station: string, urgent?: boolean): void;
@@ -254,7 +254,9 @@ export interface DirectoryHost {
   notifyStationPeers(workspace: string, skip?: Iterable<string>): void;
   view(sub: string, id: string, kept?: ChangedView | null, includeMemberships?: boolean): WorkspaceView;
   /** `force`: its serverless stations' records go with it (directory/l4es.ts `managedGuard`). */
-  removeWorkspace(id: string, force?: boolean): void;
+  removeWorkspace(id: string, force?: boolean, actor?: string): void;
+  orgWorkspaceDeletedTx(id: string, ws: string, name: string, actor: string): void;
+  orgWorkspaceRemoved(id: string): void;
   standard(sub: string): boolean;
   accountCaps(sub: string, admin: boolean): AccountCaps;
   activateReferral(invitee: string, station: string): string[];
@@ -299,4 +301,18 @@ export interface DirectoryHost {
   managedEnrolled(enrollment: string, station: string): void;
   managedWakeTarget(workspace: string, station: string): ReturnType<DirectoryCompute["wakeTarget"]>;
   stationHubFor(rows: ReadonlyArray<{ workspace: unknown; rig: unknown; hub_enabled: unknown }>): { url: string; workspaces: string[] } | null;
+  /** Hub on or off for a workspace (hub.ts `setWorkspaceHub`). */
+  setWorkspaceHub(workspace: string, enabled: boolean): void;
+  /** An org's enrollment token redeemed where no workspace's has its hash (directory/orgs.ts `redeemOrgEnrollment`). */
+  redeemOrgEnrollment(hash: string, station: string, version: string | null): { into: "workspace"; by: string; org: string; workspace: string; name: string } | { into: "inventory"; org: string; name: string } | null;
+  /** A station enrolled into a workspace by an org's token: the org's (directory/orgs.ts `orgEnrolled`). */
+  orgEnrolled(org: string, station: string, name: string, by: string): void;
+  /** An account signed in with an email added to orgs (directory/orgs.ts `joinOrgAdded`). */
+  joinOrgAdded(sub: string, email: string): void;
+  /** An account about to be deleted: refused while it is an org's last active owner (directory/orgs.ts `orgAccountGoing`). */
+  orgAccountGoing(sub: string): void;
+  /** An account deleted, inside its transaction: out of every org, the orgs it left (directory/orgs.ts `orgAccountGoneTx`). */
+  orgAccountGoneTx(sub: string, email: string | null): string[];
+  /** The orgs an account left told so (directory/orgs.ts `orgsTold`). */
+  orgsTold(orgs: string[]): void;
 }

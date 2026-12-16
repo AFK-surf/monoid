@@ -9,7 +9,7 @@ import { MAX_RELAYS, parseRelays, relays, relayUrls, sameUrl, WAY_KINDS, waysOf 
 import type { AccountEvent, Role, StationEvent } from "../types";
 import { DirectoryOutbox, type Target } from "./outbox";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { CLOSE, EVENTS_PROTOCOLS, LIST, MANAGERS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, sockets, type Attachment, type Delivery, type PersonLockAsk } from "./types";
+import { CLOSE, EVENTS_PROTOCOLS, LIST, MANAGERS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, sockets, type Attachment, type Delivery, type OutboxKind, type PersonLockAsk } from "./types";
 
 // ── notifications, deliveries, sockets, and presence ────────────────────
 
@@ -29,12 +29,12 @@ function eventMentionsKey(ev: Record<string, unknown>, key: string): boolean {
  * dispatch, including legacy queued rows): any `workspace` frame mentioning it is downgraded to a plain refresh hint.
  */
 function sanitizeAccountFrame(raw: string): string {
-  if (!raw.includes("station_memberships")) return raw;
+  if (!raw.includes("station_memberships") && !raw.includes("multi_workspace_warnings")) return raw;
   try {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return raw;
     const ev = parsed as Record<string, unknown>;
-    if (ev.type === "workspace" && typeof ev.id === "string" && eventMentionsKey(ev, "station_memberships")) {
+    if (ev.type === "workspace" && typeof ev.id === "string" && (eventMentionsKey(ev, "station_memberships") || eventMentionsKey(ev, "multi_workspace_warnings"))) {
       return JSON.stringify({ type: "workspace", id: ev.id });
     }
   } catch {
@@ -212,7 +212,7 @@ export class DirectorySockets {
   }
 
   /** `always`: whether or not it holds a socket (what its object keeps: an account's test channel, a station let go). */
-  deliver(kind: "account" | "station", key: string, body: Delivery, how: { urgent?: boolean; always?: boolean } = {}): void {
+  deliver(kind: OutboxKind, key: string, body: Delivery, how: { urgent?: boolean; always?: boolean } = {}): void {
     if (!how.always && !this.#db.one("SELECT 1 AS x FROM live WHERE kind = ? AND key = ?", kind, key)) return;
     this.#db.run("INSERT INTO outbox (kind, key, body) VALUES (?, ?, ?)", kind, key, JSON.stringify(body));
     this.#soon ??= Promise.resolve().then(() => {
@@ -260,7 +260,7 @@ export class DirectorySockets {
           const bodies = group.map((r) => JSON.parse(r.body as string) as Delivery);
           const beta = [...bodies].reverse().find((b) => b.beta !== undefined)?.beta;
           const rawFrames = bodies.flatMap((b) => b.frames ?? []);
-          const body: Delivery = {
+          const body: Delivery = kind === "org_audit" ? { audit: bodies.flatMap((b) => b.audit ?? []) } : {
             frames: kind === "account" ? this.#authorizeAccountFrames(key, rawFrames) : rawFrames,
             ...(beta === undefined ? {} : { beta }),
             // Tried again, a station is told its state too: what was told late is then followed by all of it as it is.
@@ -733,7 +733,7 @@ export class DirectorySockets {
       // (a `moved` it will not take, `handover_disabled`: answered with nothing, since its head said again would only have
       // the station put the same entries once more, for ever)
       await this.#host.appendLockInternal(workspace, body.entries).catch((error) => {
-        if (!(error instanceof Error && error.message === "handover_disabled")) this.sendState(station);
+        if (!(error instanceof Error && (error.message === "handover_disabled" || error.message === "org_managed_no_lock"))) this.sendState(station);
       });
     } else if (body.type === "person_lock.get") {
       const valid = this.authorizePersonLockAsks(station, message);

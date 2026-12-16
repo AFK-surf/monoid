@@ -5,7 +5,7 @@ import type { Lang } from "../i18n.ts";
 import { isIconUrl } from "../icons";
 import type { Shows } from "../noticeText";
 import { parseRelays } from "../relays";
-import type { AccountEvent, FeedbackReply, RigView, Role, ViewTold, WorkspaceView } from "../types";
+import type { AccountEvent, FeedbackReply, OrgAuditEvent, RigView, Role, ViewTold, WorkspaceView } from "../types";
 
 export type { Role };
 
@@ -41,6 +41,8 @@ export type Plan = keyof typeof PLANS;
 export type AccountCaps = { plan: Plan; workspaces: number; members: number; stations: number; rigs: number };
 /** What a workspace may hold: its own limits (`enterprise`, one the admin made for a company), or its creator's. */
 export type WorkspaceCaps = { plan: Plan | "enterprise"; members: number; stations: number; rigs: number };
+/** An org's pool, as a workspace of it is held to it (caps.ts workspaceCapsOf). */
+export type OrgCaps = { max_seats: number; max_stations: number; max_rigs: number };
 
 /** The events socket's subprotocols (api.ts socketToken). */
 export const EVENTS_PROTOCOLS = ["stillfail-events"] as const;
@@ -86,7 +88,9 @@ export const sockets = { where: (env: Env): "objects" | "primary" => (env.DIRECT
  * as it is as this is sent, null in no workspace now (it lets its socket go). It answers whether it holds a socket
  * (`live`).
  */
-export type Delivery = { frames?: string[]; beta?: boolean; state?: true; frame?: string | null };
+export type Delivery = { frames?: string[]; beta?: boolean; state?: true; frame?: string | null; audit?: OrgAuditEvent[] };
+/** Who an outbox delivers to: an account's object, a station's, or an org's audit log (org-audit.ts, `audit` alone). */
+export type OutboxKind = "account" | "station" | "org_audit";
 /** The longest wait before a delivery that failed is tried again (from 2 s, doubling). */
 export const OUTBOX_MAX_DELAY = 600;
 /** How many hours of its requests the directory keeps counted (adminLoad): a week, as the console's longest chart. */
@@ -148,6 +152,12 @@ for (const name of ["adminUsers", "setMayCreate", "adminPending", "setPending", 
   "adminKeys", "createAdminKey", "createScopedAdminKey", "revokeAdminKey", "verifyAdminKey",
   "adminHubConfig", "adminSetHubConfig", "adminRotateHubKey", "adminSetWorkspaceHub", "adminRotateHubWakeToken",
   "adminOverview", "adminLocks", "adminUsersPage", "adminWorkspacesPage", "adminInviteCodesPage", "adminUser", "adminWorkspace"]) FAMILIES[name] = "admin";
+for (const name of ["orgsOf", "org", "orgRead", "updateOrg", "orgWorkspaces", "createOrgWorkspace", "updateOrgWorkspace", "deleteOrgWorkspace", "adoptWorkspace", "joinWorkspaceSelf", "putWorkspaceMembers", "removeWorkspaceMember",
+  "orgMembers", "removeOrgAdded", "addOrgMembers", "updateOrgMember", "offboardMember", "orgStations", "claimStation", "updateOrgStation", "setStationBindings", "removeStationBinding", "removeOrgStation", "createOrgEnrollment",
+  "orgProvisionKeys", "createOrgProvisionKey", "revokeOrgProvisionKey"]) FAMILIES[name] = "workspaces";
+for (const name of ["adminCreateOrg", "adminListOrgs", "adminGetOrg", "adminUpdateOrg"]) FAMILIES[name] = "admin";
+FAMILIES.verifyOrgProvisionKey = "stations";
+FAMILIES.createOrgProvisionedEnrollment = "stations";
 FAMILIES.hubKeys = "me";
 FAMILIES.hubWakeTarget = "stations";
 FAMILIES.hubTokenContextForUser = "me";
@@ -230,7 +240,7 @@ export function cleanPicture(value: unknown, origins: string[]): string | null {
 
 /** What a workspace's view says alike to every member (directory.ts `#alike`), as kept to be told against.
  * `station_memberships` is deliberately excluded so it is never stored in `told`, diffed into pushed frames, or returned by mutations. */
-export type AlikeView = Omit<WorkspaceView, "role" | "rev" | "rigs" | "lock_requests" | "station_memberships"> & { rigs: RigView[] };
+export type AlikeView = Omit<WorkspaceView, "role" | "rev" | "rigs" | "lock_requests" | "station_memberships" | "multi_workspace_warnings"> & { rigs: RigView[] };
 
 /** Updated alike snapshot and told revision returned by `changed()` so callers can reuse them in `view()`. */
 export type ChangedView = { now: AlikeView; rev: number };
@@ -245,7 +255,7 @@ export function viewTold(before: AlikeView, now: AlikeView, manager: boolean): V
   const was = before as unknown as Record<string, unknown>;
   const is = now as unknown as Record<string, unknown>;
   for (const key of new Set([...Object.keys(was), ...Object.keys(is)])) {
-    if (key === "station_memberships" || (!manager && (key === "l4es" || key === "provision_keys")) || key in KEYED) continue;
+    if (key === "station_memberships" || key === "multi_workspace_warnings" || (!manager && (key === "l4es" || key === "provision_keys")) || key in KEYED) continue;
     if (!(key in is)) told.unset.push(key);
     else if (JSON.stringify(was[key]) !== JSON.stringify(is[key])) told.set[key] = is[key];
   }
