@@ -1,3 +1,4 @@
+import "comma_ui"
 import "collections"
 import "glass"
 import "headless"
@@ -70,7 +71,30 @@ fn icon_button_by(parent : view::View, icon : String, label : () -> String, pres
   let tip : signals::Ref[Option[TipHand]] = signals::ref_new(Option::None)
   // (its press's feel, told how big it is as the press goes down by the gesture: nothing read of its layout)
   let feel_of : signals::Ref[Option[motion::PressFeel]] = signals::ref_new(Option::None)
-  headless::button(made_for=loc, parent, label, press, disabled=disabled, hold=headless::Hold::new(ui::touch_slop(), ui::long_press_ms, fn() { ui::pointing() is .Finger }, on_hold=fn() { if tip.v is Some(h) { (h.hold)() } }, on_lift=fn() { if tip.v is Some(h) { (h.lift)() } }, on_cancel=fn() { if tip.v is Some(h) { (h.cancel)() } }, down=fn(d) { if feel_of.v is Some(f) { f.down(d) } }), fn(v, b) {
+  let hold_cfg = headless::Hold::new(ui::touch_slop(), ui::long_press_ms, fn() { ui::pointing() is .Finger }, on_hold=fn() { if tip.v is Some(h) { (h.hold)() } }, on_lift=fn() { if tip.v is Some(h) { (h.lift)() } }, on_cancel=fn() { if tip.v is Some(h) { (h.cancel)() } }, down=fn(d) { if feel_of.v is Some(f) { f.down(d) } })
+  let pad = (size - icon_size) / 2.0
+  let radius_for = fn(v : view::View) -> view::Live[Double] {
+    // (none where it has no ground: nothing of it is round to stand in a corner)
+    match linked {
+      _ if !grounded => .Is(0.0)
+      _ if radius is Some(r) => .By(r)
+      Some(f) => {
+        let own = icon_button_corner(v, size)
+        .By(fn() {
+          match f() {
+            Some(link) => link.radius(ui::tree_corner_roots_now())
+            Option::None => match own {
+              .Is(r) => r
+              .By(g) => g()
+            }
+          }
+        })
+      }
+      Option::None => icon_button_corner(v, size)
+    }
+  }
+  let comma = comma_look_set.untracked()
+  let content = fn(v : view::View, b : headless::Button) -> Unit {
     // (the hand on it: a pointer over it, a finger or the pointer held on it; the keyboard's focus shown on it. Pressed,
     // sunk a little and springing back as it is let go (@motion.press_feel); pressed where it was lit already (a
     // mouse's click under the pointer), its tint a step deeper too, where the hover alone had nothing left to show)
@@ -93,40 +117,24 @@ fn icon_button_by(parent : view::View, icon : String, label : () -> String, pres
         hand.shown(v) * (1.0 + press_more * pr)
       }
     }
-    let pad = (size - icon_size) / 2.0
     if in_pill {
       v.focus_ring(.Is(Some((-1.5, -1.5, 0L))), loc="src/controls/icon_button_node.pion@ui") |> ignore
     } else {
       v.focus_ring_theme(loc="src/controls/icon_button_node.pion@ui") |> ignore
     }
-    v
-    .width(.Is(Some(size)), loc="src/controls/icon_button_node.pion@ui")
-    .height(.Is(Some(size)), loc="src/controls/icon_button_node.pion@ui")
-    |> ignore
-    if in_back_bar {
-      v.lines_up(.Is(Some(.Middle)), loc="src/controls/icon_button_node.pion@ui").lies_along(.Is(.Middle), loc="src/controls/icon_button_node.pion@ui") |> ignore
-    } else {
-      v.padding(.Is((pad, pad, pad, pad)), loc="src/controls/icon_button_node.pion@ui") |> ignore
+    if !comma {
+      v
+      .width(.Is(Some(size)), loc="src/controls/icon_button_node.pion@ui")
+      .height(.Is(Some(size)), loc="src/controls/icon_button_node.pion@ui")
+      |> ignore
+      if in_back_bar {
+        v.lines_up(.Is(Some(.Middle)), loc="src/controls/icon_button_node.pion@ui").lies_along(.Is(.Middle), loc="src/controls/icon_button_node.pion@ui") |> ignore
+      } else {
+        v.padding(.Is((pad, pad, pad, pad)), loc="src/controls/icon_button_node.pion@ui") |> ignore
+      }
+      v.radius(radius_for(v), loc="src/controls/icon_button_node.pion@ui") |> ignore
     }
     v
-    // (none where it has no ground: nothing of it is round to stand in a corner)
-    .radius(match linked {
-      _ if !grounded => .Is(0.0)
-      _ if radius is Some(r) => .By(r)
-      Some(f) => {
-        let own = icon_button_corner(v, size)
-        .By(fn() {
-          match f() {
-            Some(link) => link.radius(ui::tree_corner_roots_now())
-            Option::None => match own {
-              .Is(r) => r
-              .By(g) => g()
-            }
-          }
-        })
-      }
-      Option::None => icon_button_corner(v, size)
-    }, loc="src/controls/icon_button_node.pion@ui")
     .alpha(.By(fn() { if disabled() { icon_button_disabled_alpha } else { 1.0 } }), loc="src/controls/icon_button_node.pion@ui")
     // (the page's hover, as a tint of the ink it sits with: icon_button's; none where it is `grounded=false`, the
     // hand shown by its icon's ink alone: one at a row's end in a card's corner, where no circle is concentric with it)
@@ -196,7 +204,16 @@ fn icon_button_by(parent : view::View, icon : String, label : () -> String, pres
       Some(t) => Some(tip_node(t, v, label, side=.Bottom, shortcut=shortcut))
       Option::None => Option::None
     }
-  }, loc="src/controls/icon_button_node.pion@ui")
+  }
+  if comma {
+    comma_ui::icon_button_control_node(parent, label, press, width=size, height=size,
+      padding=(pad, pad, pad, pad), radius_for=radius_for, disabled=disabled,
+      cursor=false, focus_ring=false, hold=hold_cfg, shell_row=false,
+      lines_up_middle=in_back_bar, center=in_back_bar, shrink_zero=false, padded=!in_back_bar,
+      loc=loc, content)
+  } else {
+    headless::button(made_for=loc, parent, label, press, disabled=disabled, hold=hold_cfg, content, loc="src/controls/icon_button_node.pion@ui")
+  }
 }
 
 ///|

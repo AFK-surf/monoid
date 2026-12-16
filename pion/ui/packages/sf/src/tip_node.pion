@@ -501,25 +501,25 @@ fn tip_look_node(t : view::View, anchor : view::NodeId, side : view::Side, label
   let tip_r = fn() { (node_sp(t, theme().text_size(.Meta).1) + 2.0 * py) / 2.0 }
   // (whether it says keys, as it is shown: a keyboard come or gone while it shows, so the next time it is)
   let keys = signals::untracked(fn() { key_caps(shortcut_keys(shortcut)) })
-  t
-  .beside(anchor, side=side, along=.Middle, offset=gap, at_pointer=at_pointer)
+  t.beside(anchor, side=side, along=.Middle, offset=gap, at_pointer=at_pointer) |> ignore
   // (with keys: its words as far from its start as a tip of words alone, its last cap tip_key_in from its top, end and
   // foot, concentric with its corners there)
-  .padding(.Is(if keys.is_empty() {
+  let pad = if keys.is_empty() {
     (px, py, px, py)
   } else if signals::untracked(fn() { label() }) == "" {
     (tip_key_in, tip_key_in, tip_key_in, tip_key_in)
   } else {
     (px, tip_key_in, tip_key_in, tip_key_in)
-  }), loc="src/controls/tip_node.mbt:496:3-510:4@ui")
-  .max_width(.Is(Some(tip_widest)), loc="src/controls/tip_node.mbt:496:3-511:35@ui")
-  |> ignore
+  }
   // (in Comma's look its tooltip: rounded-md, a surface's half-point line, shadow-xs; read as it is made, as Comma's
   // other looks are)
   let comma = comma_look_set.untracked()
   let surface = if comma {
-    comma_ui::host_surface_decorate(t, ground=panel_ground, radius=comma_control_corner, level=.Xs)
+    comma_ui::tooltip_surface_node(t, in_node=true, padding=pad, max_width=tip_widest, radius=comma_control_corner, ground=panel_ground, level=.Xs, points_off=false, fn(_) { () })
   } else {
+    t.padding(.Is(pad), loc="src/controls/tip_node.mbt:496:3-510:4@ui")
+    .max_width(.Is(Some(tip_widest)), loc="src/controls/tip_node.mbt:496:3-511:35@ui")
+    |> ignore
     glass::liquid_tooltip_surface_decorate(t, active=fn() { headless::tip_owns(owner) }, solid=panel_ground, shadow=glass_overlay_shadow, solid_edge=glass::liquid_overlay_solid_edge, panel=true).radius(.By(tip_r))
   }
   surface
