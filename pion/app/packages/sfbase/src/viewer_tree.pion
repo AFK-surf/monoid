@@ -2639,7 +2639,7 @@ fn Viewer::said_flying(self : Viewer) -> Unit {
 
 ///|
 /// The file viewer `v` plays as its player has it (Viewer::player_stage's): its name, size, type and facts; a film or
-/// a song; where it is (a draft's none); its 下载 the viewer's.
+/// a song; its 下载 the viewer's.
 fn Viewer::player_file(self : Viewer) -> sf::ViewerFile {
   let v = self
   sf::ViewerFile::{
@@ -2648,7 +2648,7 @@ fn Viewer::player_file(self : Viewer) -> sf::ViewerFile {
     mtime: 0.0,
     mime: v.mime,
     kind: if v.shown_kind() == Some(KAudio) { "audio" } else { "video" },
-    title: if v.file.path.starts_with("draft:") { "" } else { v.file.path },
+    title: "",
     key: "",
     bytes: Option::None,
     read: fn(_, _, done) { done(Err("")) },

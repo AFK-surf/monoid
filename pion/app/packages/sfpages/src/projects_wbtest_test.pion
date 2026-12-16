@@ -9,6 +9,7 @@ import "sffixture"
 import "signals"
 import "ui"
 import "utf16"
+import "view"
 
 // Line A unit & UI tests for PR 3 Chat Classification System:
 // - Grouped chats decode & collision-free keys (named project literally "已固定" vs pinned)
@@ -1649,7 +1650,7 @@ fn hg_group(proj : String, title : String, count : Int, n : Int, collapsed : Boo
 
 ///|
 /// A grouped sidebar over a core that answers only as `core_def`/`core_x` change, with the pointer on it through `hovered`.
-fn hg_tester(ws : String, core_def : signals::Signal[Bool], core_x : signals::Signal[Array[String]], hovered : signals::Signal[Bool], mid_count : Int, arc~ : Bool = false) -> (ui::Tester, sfbase::Source) {
+fn hg_tester(ws : String, core_def : signals::Signal[Bool], core_x : signals::Signal[Array[String]], hovered : signals::Signal[Bool], mid_count : Int, arc~ : Bool = false, menus~ : Bool = false) -> (ui::Tester, sfbase::Source) {
   let is_closed = fn(k : String) -> Bool { core_def.get() != core_x.get().contains(k) }
   let base_src = proj_test_source(fn(name, params) {
     if name == "prefs" {
@@ -1694,6 +1695,7 @@ fn hg_tester(ws : String, core_def : signals::Signal[Bool], core_x : signals::Si
       chats_lists_node(o, base_src, fn() { Some(ws_obj) }, frame, tips, fn() { 0 }, hovered=fn() { hovered.get() })
     }, loc="src/sfpages/projects_wbtest_test.pion@stillfail")
     |> ignore
+    if menus { sf::presented_nodes(root) }
   }, w=320.0, h=900.0, platform=0, scale=2.0, loc="src/sfpages/projects_wbtest_test.pion@stillfail")
   (t, base_src)
 }
@@ -1901,4 +1903,63 @@ test "Arc curtain: a second press cancels a late answer" {
 ///|
 test "Arc curtain: reduced motion places late rows immediately" {
   arc_curtain_probe(3, reduced=true)
+}
+
+///|
+test "Arc folder keeps both actions and its ground while the pointer enters More" {
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let (t, _) = hg_tester("ws-arc-menu", signals::signal(false), signals::signal([]), signals::signal(true), 3, arc=true, menus=true)
+  t.run_for(ui::move_most_ms)
+  let (x, y) = collections::opt_unwrap(t.find("mid"))
+  t.move_to(x, y)
+  t.run_for(ui::move_most_ms)
+  let more_label = sf::t("web-main.folders.more")
+  let plus_label = sf::t("web-main.folders.new_chat_in")
+  let actions = fn() { (t.all(.Button, label=more_label).length(), t.all(.Button, label=plus_label).length()) }
+  if actions() != (1, 1) { panic("missing folder actions on hover") }
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let heading = fn() -> view::View {
+    for d in tree.drawn() {
+      if d.ground == sf::theme().p.hover && d.w > 200.0 && y >= d.y && y < d.y + d.h {
+        return collections::opt_unwrap(tree.view_of(d.id))
+      }
+    }
+    panic("missing highlighted heading")
+  }
+  let row = heading()
+  // The modal menu hides the background from accessibility queries. Keep the two buttons by node id.
+  let action = fn(label : String) -> view::View {
+    let (x, y, w, h) = t.get(.Button, label=label).rect
+    for d in tree.drawn() {
+      if tree.holds(row.id(), d.id) && (d.x - x).abs() < 1.0 && (d.y - y).abs() < 1.0 && (d.w - w).abs() < 1.0 && (d.h - h).abs() < 1.0 {
+        return collections::opt_unwrap(tree.view_of(d.id))
+      }
+    }
+    panic("missing folder action " + label)
+  }
+  let plus = action(plus_label)
+  let key = action(more_label)
+  t.click(.Button, label=more_label)
+  t.run_for(ui::move_most_ms)
+  let (mx, my) = collections::opt_unwrap(t.find(sf::t("web-main.folders.rename")))
+  t.move_to(mx, my)
+  t.run_for(ui::move_most_ms)
+  if !key.opener_active() { panic("folder menu lost its opener") }
+  if !row.opener_active_in() { panic("folder lost its active child") }
+  if heading().id() != row.id() { panic("highlight moved to another folder") }
+  for button in [plus, key] {
+    if !button.alive() || !collections::arr_iter(tree.drawn()).any(fn(d) { d.id == button.id() && d.alpha > 0.0 && tree.group_alpha_of(d.id) > 0.0 && tree.holds(row.id(), d.id) }) {
+      panic("folder action disappeared during pointer transfer")
+    }
+  }
+  sf::close_all_presented()
+  t.run_for(ui::move_most_ms)
+  if key.opener_active() || row.opener_active_in() || sf::lit_in_node(row) || actions() != (0, 0) { panic("folder stayed active after dismissal") }
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
 }

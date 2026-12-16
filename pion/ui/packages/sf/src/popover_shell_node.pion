@@ -74,6 +74,7 @@ struct PillMorphState {
 
 /// The trigger registers its title and decorations as they are built. Motion bindings live only while open.
 struct PopoverTriggerLabels {
+  morphing : signals::Signal[Bool]
   rest_edge : () -> (Double, Int64)
   mut title : Option[view::View]
   mut chrome : Array[view::View]
@@ -83,7 +84,7 @@ struct PopoverTriggerLabels {
 let popover_labels_lent : view::Lent[PopoverTriggerLabels] = view::Lent::new()
 
 fn lend_popover_anchor(pill : view::View, rest_edge : () -> (Double, Int64)) -> Unit {
-  pill.lends(popover_labels_lent, PopoverTriggerLabels::{ title: None, chrome: [], rest_edge: rest_edge }) |> ignore
+  pill.lends(popover_labels_lent, PopoverTriggerLabels::{ morphing: signals::signal(false), title: None, chrome: [], rest_edge: rest_edge }) |> ignore
 }
 
 pub fn popover_morph_anchor_node(v : view::View) -> Unit {
@@ -526,6 +527,7 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
         comma_frame: None,
         eval_dark: false,
       }
+      if labels is Some(l) { l.morphing.set(pm.comma && pm.source_rect is Some(_)) }
       let eval_trig = fn() -> (Double, Bool, glass::LiquidMorphFrame) {
         let t = t_way.shown(trig.pill)
         let closing = is_closing.get()
@@ -778,6 +780,7 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
           return
         }
         restored.v = true
+        if labels is Some(l) { l.morphing.set(false) }
         trig.morph_cancel = None
         match cancel_close_delay.v {
           Some(c) => {

@@ -800,7 +800,7 @@ fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sf
         match seg.v {
           Some(g) => {
             let (x, y, w, h) = g.placed_window_now()
-            sfpages::open_session_model_picker(src, r, a.key, sf::Anchor::At(x, y, w, h), side=view::Side::Top)
+            sfpages::open_session_model_picker(src, r, a.key, sf::Anchor::At(x, y, w, h), side=view::Side::Top, opener=sf::Anchor::Node(g))
           }
           Option::None => ()
         }
