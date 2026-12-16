@@ -35,6 +35,10 @@ fn index_db_err(e : sql_db::SqlError) -> String { e.message }
 
 fn ix[T](r : Result[T, sql_db::SqlError]) -> Result[T, String] { match r { Ok(v) => Ok(v); Err(e) => Err(e.message) } }
 
+fn removed_rev_sql(n : String) -> String {
+  "CREATE INDEX IF NOT EXISTS " + n + "_removed_rev ON " + n + " (rev) WHERE removed = 1"
+}
+
 fn RevIndex::open(db : sql_db::Db, name : String) -> Result[RevIndex, String] {
   let has_all = match db.has_schema("table", "meta") {
     Ok(true) => match db.has_schema("table", name) {
@@ -50,6 +54,7 @@ fn RevIndex::open(db : sql_db::Db, name : String) -> Result[RevIndex, String] {
     ix(db.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"))?
     ix(db.exec("CREATE TABLE IF NOT EXISTS " + name + " (key TEXT PRIMARY KEY, source TEXT NOT NULL, kind TEXT NOT NULL, rev INTEGER NOT NULL, json TEXT NOT NULL, removed INTEGER NOT NULL DEFAULT 0)"))?
     ix(db.exec("CREATE INDEX IF NOT EXISTS " + name + "_rev ON " + name + " (rev)"))?
+    ix(db.exec(removed_rev_sql(name)))?
   }
   Ok(RevIndex::{ db: db, name: name, held: Map::new(), next_token: 1L, guarded: false })
 }
@@ -92,7 +97,28 @@ fn RevIndex::pruned(self : RevIndex) -> Int64 { meta_count(self.meta("pruned")) 
 fn RevIndex::guard_prunes(self : RevIndex) -> Bool {
   if self.guarded { return true }
   let n = self.name
-  match self.db.exec("CREATE TRIGGER IF NOT EXISTS " + n + "_pruned AFTER DELETE ON " + n + "\n      WHEN OLD.removed = 1 AND OLD.rev > COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = '" + n + ".pruned'), 0)\n      BEGIN\n        INSERT INTO meta (key, value) VALUES ('" + n + ".pruned', CAST(OLD.rev AS TEXT))\n          ON CONFLICT (key) DO UPDATE SET value = excluded.value;\n      END;") {
+  if (self.db.has_schema("trigger", n + "_pruned") is Ok(true)) &&
+  (self.db.has_schema("index", n + "_removed_rev") is Ok(true)) {
+    self.guarded = true
+    return true
+  }
+  match self.db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+    // Both indexes share the schema version. Neither DDL changes rowids, but an earlier VACUUM may have.
+    let before = stats_age_schema_version(t)?
+    let saved : Option[Int64] = if stats_age_is_installed(t)? {
+      match ix(t.first("SELECT schema_version FROM comma_stats_age_progress WHERE id = 1", []))? {
+        Some(r) => age_json_i64(sql_db::row_val(r, "schema_version"))
+        None => None
+      }
+    } else { None }
+    ix(t.exec("CREATE TRIGGER IF NOT EXISTS " + n + "_pruned AFTER DELETE ON " + n + "\n      WHEN OLD.removed = 1 AND OLD.rev > COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = '" + n + ".pruned'), 0)\n      BEGIN\n        INSERT INTO meta (key, value) VALUES ('" + n + ".pruned', CAST(OLD.rev AS TEXT))\n          ON CONFLICT (key) DO UPDATE SET value = excluded.value;\n      END;"))?
+    ix(t.exec(removed_rev_sql(n)))?
+    let after = stats_age_schema_version(t)?
+    if after != before && saved == Some(before) {
+      let _ = ix(t.run("UPDATE comma_stats_age_progress SET schema_version = ?1 WHERE id = 1", [sql_db::int64_to_json(after)]))?
+    }
+    Ok(())
+  }, index_db_err) {
     Ok(_) => { self.guarded = true; true }
     Err(_) => false
   }
