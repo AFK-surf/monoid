@@ -1,0 +1,280 @@
+// `parse_chat_for_list` against `parse_json_or_null`: every reader a list's row has of a record (its row, how it
+// stands, its sub-chats' words, 待处理's row and its words, answered or not, a chat begun here) says the very same of
+// either, of big coordinating records and of every text read otherwise.
+
+import "base_codec"
+
+fn clpt_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic("chat_listed_parse: " + what) }
+}
+
+fn clpt_brief() -> StationBrief {
+  StationBrief::{ address: "ws/st1", id: "st1", name: "st1", emoji: None, icon: None, online: true, updating: false, offline_text: None, reconnecting_text: None, running: 0 }
+}
+
+fn clpt_me() -> base_codec::Json {
+  base_codec::json_obj([("id", base_codec::json_str("lin@example.com")), ("email", base_codec::json_str("lin@example.com"))])
+}
+
+fn clpt_opt(s : Option[String]) -> String {
+  match s { Some(v) => "S" + v; None => "N" }
+}
+
+/// What 待处理 reads of a row, its words made as a list first names it.
+fn clpt_marked(r : Option[MarkedRow]) -> String {
+  match r {
+    None => "none"
+    Some(m) => {
+      let flags = [m.waits, m.system, m.mine, m.watch, m.unread, m.by_person, m.block, m.muted]
+      let sb = StringBuilder::new()
+      for f in flags { sb.write_string(if f { "1" } else { "0" }) }
+      let quick = match m.quick { Some(q) => q.labels.length().to_string(); None => "-" }
+      m.id + "|" + m.session + "|" + m.title + "|" + m.at.to_string() + "|" + (match m.thread { Some(t) => t.to_string(); None => "-" }) + "|" +
+      (match m.decision_seq { Some(t) => t.to_string(); None => "-" }) + "|" + (match m.last_seq { Some(t) => t.to_string(); None => "-" }) + "|" +
+      clpt_opt(m.tone) + "|" + clpt_opt(m.fallback_tone) + "|" + clpt_opt(m.failure) + "|" + clpt_opt(m.login) + "|" + clpt_opt(m.vault_request) + "|" +
+      quick + "|" + sb.to_string() + "|" + m.what_of("en")
+    }
+  }
+}
+
+fn clpt_without_opened(j : base_codec::Json) -> String {
+  base_codec::json_stringify(cl_without(j, ["opened"]))
+}
+
+/// Everything a list reads of `raw`, read of `parse` (the record as it was parsed for it).
+fn clpt_read(raw : String, parse : (String) -> base_codec::Json) -> Array[String] {
+  let j = parse(raw)
+  let out : Array[String] = []
+  out.push(clpt_opt(subchats_label(j, lang="en")))
+  out.push(if is_running_or_waiting_async(j) { "run" } else { "idle" })
+  for lang in ["en", "zh"] {
+    let (row, pin, last, arch, ck) = build_listed_chat(clpt_brief(), true, "c-1", j, None, 1000L, empty_change_overlay(), ViewerMarks::new("lin@example.com"), lang=lang)
+    out.push(base_codec::json_stringify(row) + (match pin { Some(p) => p.to_string(); None => "-" }) + last.to_string() + arch.to_string() + clpt_opt(ck))
+    let answered = build_listed_chat(clpt_brief(), false, "c-1", row_answered(j), None, 1000L, empty_change_overlay(), ViewerMarks::new("lin@example.com"), lang=lang).0
+    out.push(base_codec::json_stringify(answered))
+  }
+  out.push(base_codec::json_stringify(stage_fields(j, clpt_me())))
+  out
+}
+
+fn clpt_rep(s : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n { sb.write_string(s) }
+  sb.to_string()
+}
+
+fn clpt_same(raw : String, what : String) -> Unit {
+  let whole = parse_json_or_null(raw)
+  let listed = parse_chat_for_list(raw)
+  if whole is base_codec::Json::Null {
+    clpt_must(listed is base_codec::Json::Null, what + ": no JSON is none")
+    return
+  }
+  clpt_must(clpt_without_opened(whole) == clpt_without_opened(listed), what + ": the fields but opened")
+  let a = clpt_read(raw, parse_json_or_null)
+  let b = clpt_read(raw, parse_chat_for_list)
+  for i in 0..<a.length() { clpt_must(a[i] == b[i], what + ": read " + i.to_string() + "\n" + a[i] + "\n" + b[i]) }
+  for said in [false, true] {
+    for unread in [None, Some(0L), Some(1L)] {
+      // (its words made at once of the record parsed whole, and as a list first names it of the record as it is read)
+      let ra = clpt_marked(read_marked_row_parsed("ws/st1", "c-1", 5L, whole, raw, unread, clpt_me(), "en", true))
+      let rb = clpt_marked(read_marked_row("ws/st1", "c-1", 5L, raw, unread, clpt_me(), "en", said))
+      clpt_must(ra == rb, what + ": 待处理's row\n" + ra + "\n" + rb)
+      // (as `MarksMemo::marked_answered` read it before, and as it reads it now)
+      let was = base_codec::json_stringify(row_answered(parse_json_or_null(raw)))
+      let now = base_codec::json_stringify(row_answered(parse_chat_for_list(raw)))
+      let wa = clpt_marked(read_marked_row("ws/st1", "c-1", 5L, was, unread, clpt_me(), "en", said))
+      let wb = clpt_marked(read_marked_row("ws/st1", "c-1", 5L, now, unread, clpt_me(), "en", said))
+      clpt_must(wa == wb, what + ": 待处理's row answered\n" + wa + "\n" + wb)
+    }
+  }
+  clpt_must(no_turn_begun_of(raw) == no_turn_begun(whole), what + ": a turn begun")
+}
+
+/// A seeded draw, the same every run.
+struct ClptRng {
+  mut s : Int
+}
+
+fn ClptRng::next(self : ClptRng, n : Int) -> Int {
+  self.s = (self.s * 1103515245 + 12345) & 2147483647
+  (self.s >> 8) % n
+}
+
+fn clpt_bool(r : ClptRng) -> String {
+  match r.next(5) { 0 => "false"; 1 => "1"; 2 => "\"true\""; 3 => "null"; _ => "true" }
+}
+
+/// One `opened` item: mostly a sub-chat as a station tells it, with what a reader of `led`, `active` and `asks` must not
+/// be fooled by (those words in strings and nested values, keys told twice, values not `true`).
+fn clpt_item(r : ClptRng, i : Int, mode : Int) -> String {
+  let led = if mode == 1 { "true" } else if mode == 2 { "false" } else { clpt_bool(r) }
+  let active = if mode == 1 { "true" } else if mode == 2 { "true" } else { clpt_bool(r) }
+  let asks = if mode == 1 { "true" } else { clpt_bool(r) }
+  let id = "\"id\":\"c-" + i.to_string() + "\",\"station\":\"ws/st1\""
+  let title = match r.next(6) {
+    0 => "\"title\":\"\\\"led\\\":true,\\\"active\\\":true,\\\"asks\\\":true\""
+    1 => "\"title\":\"back\\\\slash \\u0020 \\n \\\"q\\\" 子会话 ✓ 🚀\""
+    2 => "\"title\":\"}]{[\""
+    _ => "\"title\":\"sub-chat " + i.to_string() + "\""
+  }
+  let nested = match r.next(5) {
+    0 => ",\"meta\":{\"led\":true,\"active\":true,\"asks\":true}"
+    1 => ",\"kids\":[{\"led\":true,\"active\":true},[true,{\"asks\":true}]]"
+    2 => ",\"n\":-1.5e3,\"z\":0,\"e\":[],\"o\":{}"
+    _ => ""
+  }
+  if mode == 0 && r.next(7) == 0 {
+    // (keys told twice: the last of each is what is read)
+    return "{" + id + ",\"led\":true,\"active\":true,\"asks\":true," + title + nested + ",\"led\":" + led + ",\"active\":" + active + ",\"asks\":" + asks + "}"
+  }
+  let ws = if r.next(4) == 0 { " \n\t" } else { "" }
+  "{" + ws + id + ws + "," + ws + "\"led\"" + ws + ":" + ws + led + ",\"active\":" + active + nested + ",\"asks\":" + asks + "," + title + ws + "}"
+}
+
+fn clpt_opened(r : ClptRng, n : Int, mode : Int) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("[")
+  for i in 0..<n {
+    if i > 0 { sb.write_string(if r.next(9) == 0 { " ,\n " } else { "," }) }
+    sb.write_string(clpt_item(r, i, mode))
+  }
+  sb.write_string("]")
+  sb.to_string()
+}
+
+/// A coordinating chat's record of `opened`, its agents idle (so what it leads says whether it runs) or not.
+fn clpt_record(opened : String, idle : Bool) -> String {
+  let agents = if idle { "[{\"key\":\"k1\",\"runtime\":\"claude\",\"status\":\"idle\"}]" } else { "[{\"key\":\"k1\",\"runtime\":\"claude\",\"status\":\"running\"}]" }
+  "{\"id\":\"c-1\",\"session\":\"c-1\",\"thread\":7,\"title\":\"Lead\",\"mine\":true,\"unread\":true,\"lastActiveAt\":900," +
+  "\"last\":{\"seq\":12,\"author\":\"k1\",\"authorKind\":\"agent\",\"text\":\"working\"},\"agents\":" + agents + ",\"opened\":" + opened +
+  ",\"card\":{\"seq\":11,\"message\":{\"author\":\"k1\"},\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}},\"pad\":\"" + clpt_rep("x", 2100) + "\"}"
+}
+
+test "chat_listed_parse: big records read the same, and their opened is counted where it stands" {
+  let r = ClptRng::{ s: 74 }
+  for n in [0, 1, 2, 3, 40, 600, 1500] {
+    for mode in [0, 1, 2] {
+      for idle in [true, false] {
+        let opened = clpt_opened(r, n, mode)
+        let raw = clpt_record(opened, idle)
+        clpt_same(raw, "n=" + n.to_string() + " mode=" + mode.to_string())
+        // (the fast way taken wherever its opened is big enough)
+        let whole = parse_json_or_null(raw)
+        let listed = parse_chat_for_list(raw)
+        let mut active = 0
+        for o in j_arr(whole, "opened") {
+          if j_bool(o, "led") && j_bool(o, "active") { active += 1 }
+        }
+        if mode == 1 && n > 0 {
+          // (what is read is what a list shows: its sub-chats asking, and the card waiting on them)
+          clpt_must(subchats_label(listed, lang="en").is_some(), "sub-chats said")
+          match read_marked_row("ws/st1", "c-1", 5L, raw, None, clpt_me(), "en", false) {
+            Some(m) => clpt_must(m.waits && m.what.is_none() && m.said_raw.length() > 0, "a card waits, its words made as listed")
+            None => clpt_must(false, "listed in 待处理")
+          }
+        }
+        if opened.length() >= 512 {
+          clpt_must(j_arr(listed, "opened").length() == active, "counted where it stands: n=" + n.to_string())
+        } else {
+          clpt_must(base_codec::json_eq(whole, listed), "a small opened parsed with its record")
+        }
+      }
+    }
+  }
+}
+
+test "chat_listed_parse: text read otherwise is parsed whole" {
+  let r = ClptRng::{ s: 13 }
+  let big = clpt_opened(r, 60, 0)
+  let pad = "\"pad\":\"" + clpt_rep("y", 2100) + "\""
+  let cases : Array[(String, String)] = [
+    ("escaped opened key", "{\"\\u006fpened\":" + big + ",\"agents\":[]," + pad + "}"),
+    ("escaped key beside opened", "{\"\\u0074hread\":3,\"opened\":" + big + "," + pad + "}"),
+    ("opened told twice", "{\"opened\":[],\"opened\":" + big + "," + pad + "}"),
+    ("opened told twice, big first", "{\"opened\":" + big + ",\"opened\":[{\"led\":true,\"active\":true}]," + pad + "}"),
+    ("escaped item key", "{\"opened\":[{\"\\u006ced\":true,\"active\":true,\"pad\":\"" + clpt_rep("z", 600) + "\"}]," + pad + "}"),
+    ("escaped item key among many", "{\"opened\":" + big.slice(0, big.length() - 1) + ",{\"led\":true,\"\\u0061ctive\":true}]," + pad + "}"),
+    ("opened null", "{\"opened\":null," + pad + "}"),
+    ("opened an object", "{\"opened\":{\"led\":true,\"active\":true,\"pad\":\"" + clpt_rep("z", 600) + "\"}," + pad + "}"),
+    ("not an object", "[" + big + "," + pad.slice(6, pad.length()) + "]"),
+    ("items of every kind", "{\"opened\":[null,1,\"x\",[],{},true,-0.5e-2,{\"led\":true,\"active\":true}," + big.slice(1, big.length()) + "," + pad + "}"),
+    ("non-bool values", "{\"opened\":[{\"led\":1,\"active\":true},{\"led\":\"true\",\"active\":true},{\"led\":true,\"active\":true,\"asks\":1}," + big.slice(1, big.length()) + "," + pad + "}"),
+    ("whitespace around all", " \n\t{ \"opened\" :\n " + big + " , " + pad + " }\n "),
+  ]
+  // (not JSON: cut short, a comma lost, a bad escape, a quote left open, a control byte, past the depth parsing takes,
+  // and text after the record)
+  let cut = clpt_record(big, true)
+  let at = cut.index_of("\"opened\":") + 300
+  cases.push(("cut short in opened", cut.slice(0, at)))
+  cases.push(("cut short at its end", cut.slice(0, cut.length() - 1)))
+  cases.push(("comma lost", cut.replace("},{", "}{")))
+  cases.push(("bad escape", cut.replace("\"id\":\"c-3\"", "\"id\":\"c-\\x3\"")))
+  cases.push(("bad unicode escape", cut.replace("\"id\":\"c-3\"", "\"id\":\"c-\\u00g3\"")))
+  cases.push(("quote left open", "{\"opened\":" + big.slice(0, big.length() - 2) + "]," + pad + "}"))
+  cases.push(("control byte", cut.replace("sub-chat", "sub\u{1}chat")))
+  cases.push(("bad number", cut.replace("\"station\"", "\"n\":01,\"station\"")))
+  cases.push(("bad word", cut.replace("\"station\"", "\"n\":tru,\"station\"")))
+  cases.push(("number out of range", cut.replace("\"station\"", "\"n\":1e999,\"station\"")))
+  cases.push(("numbers of every kind", cut.replace("\"station\"", "\"n\":[-0,0.0,-1.5E+3,12345678901234567890,9007199254740993,1e-400],\"station\"")))
+  cases.push(("a minus alone", cut.replace("\"station\"", "\"n\":-,\"station\"")))
+  cases.push(("a fraction cut", cut.replace("\"station\"", "\"n\":1.,\"station\"")))
+  cases.push(("an exponent cut", cut.replace("\"station\"", "\"n\":1e+,\"station\"")))
+  cases.push(("a word cut", cut.replace("\"station\"", "\"n\":nul,\"station\"")))
+  cases.push(("a trailing comma", cut.replace("}]", "},]")))
+  cases.push(("a key with no value", cut.replace("\"station\":", "\"station\",")))
+  cases.push(("a surrogate pair and a lone one", cut.replace("sub-chat", "\\ud83d\\ude80 \\ud800 x")))
+  cases.push(("a high surrogate before no hex", cut.replace("sub-chat", "\\ud800\\uzzzz")))
+  cases.push(("text after", cut + "x"))
+  cases.push(("two records", cut + cut))
+  cases.push(("deep in opened", "{\"opened\":[" + clpt_rep("[", 600) + clpt_rep("]", 600) + "," + big.slice(1, big.length()) + "," + pad + "}"))
+  cases.push(("deep within reach", "{\"opened\":[" + clpt_rep("[", 509) + clpt_rep("]", 509) + "," + big.slice(1, big.length()) + "," + pad + "}"))
+  cases.push(("deep at the edge", "{\"opened\":[" + clpt_rep("[", 510) + clpt_rep("]", 510) + "," + big.slice(1, big.length()) + "," + pad + "}"))
+  cases.push(("deep one past the edge", "{\"opened\":[" + clpt_rep("[", 511) + clpt_rep("]", 511) + "," + big.slice(1, big.length()) + "," + pad + "}"))
+  cases.push(("deep two past the edge", "{\"opened\":[" + clpt_rep("[", 512) + clpt_rep("]", 512) + "," + big.slice(1, big.length()) + "," + pad + "}"))
+  for c in cases { clpt_same(c.1, c.0) }
+  // (where the fast way must not be taken, it is not: the value made is `json_parse`'s whole)
+  for i in [0, 1, 2, 3, 4, 5, 6, 7, 8] {
+    clpt_must(base_codec::json_eq(parse_json_or_null(cases[i].1), parse_chat_for_list(cases[i].1)), "parsed whole: " + cases[i].0)
+  }
+}
+
+test "chat_listed_parse: a chat begun here reads its agents alone" {
+  let r = ClptRng::{ s: 5 }
+  let big = clpt_opened(r, 30, 0)
+  for raw in [clpt_record(big, true), clpt_record(big, false), "", "[]", "{}", "{\"agents\":[]}", "{\"agents\":[{\"key\":\"a\",\"status\":\"running\"}],\"agents\":[{\"key\":\"a\",\"status\":\"idle\"}]}",
+    "{\"\\u0061gents\":[{\"key\":\"a\",\"status\":\"idle\"}]}", "{\"agents\":[{\"key\":\"a\",\"status\":\"idle\"}],\"x\":tru}", "{\"agents\":[{\"key\":\"a\",\"status\":\"idle\"}]} x"] {
+    clpt_must(no_turn_begun_of(raw) == no_turn_begun(parse_json_or_null(raw)), "a turn begun: " + raw.slice(0, if raw.length() < 80 { raw.length() } else { 80 }))
+  }
+}
+
+test "chat_listed_parse: a record with a byte changed anywhere reads as it parses whole" {
+  let r = ClptRng::{ s: 2026 }
+  let base = clpt_record(clpt_opened(r, 24, 0), true)
+  let bytes = "\"\\{}[],:0123456789.eE+-tfnu x\u{1}"
+  let mut fast = 0
+  for k in 0..<600 {
+    let at = r.next(base.length())
+    let b = bytes.code_unit_at(r.next(bytes.length()))
+    let sb = StringBuilder::new()
+    sb.write_substring(base, 0, at)
+    match r.next(3) {
+      0 => { sb.write_byte(b.to_byte()); sb.write_substring(base, at + 1, base.length()) }
+      1 => { sb.write_byte(b.to_byte()); sb.write_substring(base, at, base.length()) }
+      _ => sb.write_substring(base, at + 1, base.length())
+    }
+    let raw = sb.to_string()
+    let whole = parse_json_or_null(raw)
+    let listed = parse_chat_for_list(raw)
+    let what = "change " + k.to_string() + " at " + at.to_string()
+    if whole is base_codec::Json::Null {
+      clpt_must(listed is base_codec::Json::Null, what + ": no JSON is none")
+      continue
+    }
+    if !base_codec::json_eq(whole, listed) { fast += 1 }
+    clpt_must(clpt_without_opened(whole) == clpt_without_opened(listed), what + ": the fields but opened")
+    clpt_must(subchats_label(whole, lang="en") == subchats_label(listed, lang="en"), what + ": its sub-chats")
+    clpt_must(is_running_or_waiting_async(whole) == is_running_or_waiting_async(listed), what + ": whether it runs")
+  }
+  clpt_must(fast > 100, "the fast way taken: " + fast.to_string())
+}

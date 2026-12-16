@@ -167,7 +167,8 @@ fn MarksMemo::marked_answered(self : MarksMemo, db : sql::Sql, station : String,
   unread : Option[Int64], me : base_codec::Json, lang : String, said : Bool) -> Option[MarkedRow] {
   match marked_asks(row) {
     Some((th, seq)) if answered_after(db, self, station, th, seq, false) =>
-    read_marked_row(station, id, last_active, base_codec::json_stringify(row_answered(parse_json_or_null(text))), unread, me, lang, said)
+    // (its record as a list reads it, `opened` counted where it stands, so what is written and read again is small)
+    read_marked_row(station, id, last_active, base_codec::json_stringify(row_answered(parse_chat_for_list(text))), unread, me, lang, said)
     _ => Some(row)
   }
 }
@@ -203,7 +204,7 @@ fn listed_ahead(selected : Array[(store::ChatWindowRow, Bool, String)], kept : M
     let (thread, seq) = match memo.rows.get(scoped_memo_key(workspace, wr.station, wr.id)) {
       Some(p) if p.raw_json.length() > 0 && (physical_equal(p.raw_json, raw_json_str) || p.raw_json == raw_json_str) => (p.thread, p.asked)
       _ => {
-        let raw = parse_json_or_null(raw_json_str)
+        let raw = parse_chat_for_list(raw_json_str)
         parsed.set(dk, raw)
         (j_opt_int(raw, "thread"), answerable_seq(raw))
       }

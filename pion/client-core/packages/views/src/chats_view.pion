@@ -1070,7 +1070,7 @@ pub fn project_chats(
         }
         let raw = match held {
           Some(_) => base_codec::Json::Null
-          None => match parsed.get(memo_key(wr.station, wr.id)) { Some(j) => j; None => parse_json_or_null(raw_json_str) }
+          None => match parsed.get(memo_key(wr.station, wr.id)) { Some(j) => j; None => parse_chat_for_list(raw_json_str) }
         }
         let session = match held { Some(p) => p.session; None => j_opt_str(raw, "session").unwrap_or(wr.id) }
         if moved_set.get(wr.station + "\u{01}" + session).is_some() {
@@ -1110,7 +1110,7 @@ pub fn project_chats(
 
         let made = fn() -> MemoEntry {
           memo.rows_made += 1
-          let raw = match held { Some(_) => parse_json_or_null(raw_json_str); None => raw }
+          let raw = match held { Some(_) => parse_chat_for_list(raw_json_str); None => raw }
           let raw = if row_answered_now { row_answered(raw) } else { raw }
           let (row_json, eff_pin, eff_last, eff_arch, ck) = build_listed_chat(
             st_brief,
