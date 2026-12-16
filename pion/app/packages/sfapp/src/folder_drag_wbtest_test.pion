@@ -157,3 +157,50 @@ test "folders: a drag across another chat keeps its archive button out of the wa
   if t.query(.Button, label="归档「" + name + "」") is Some(_) { panic("archive under the drag") }
   t.touch(3, tx, ty)
 }
+
+///|
+test "folders: the last chat of the selected project keeps its midpoint and the gap below it for drops" {
+  for mode in ["projects-arc", "projects-arc-compact"] {
+    let (t, src) = folder_desk(mode)
+    let first = "首页的列表改成按天分组"
+    let last = "Slack 里问的报销流程"
+    let pin = "周报的模板"
+    t.click(.Link, label=first)
+    t.run_for(ui::move_most_ms)
+    let (x, y) = collections::opt_unwrap(t.find(pin))
+    let (_, top, _, height) = t.get(.Link, label=last).rect
+    let gap = if sfbase::list_compact(src) { 4.0 } else { 8.0 }
+    let middle = top + height / 2.0 + gap / 4.0
+    let bottom = top + height + gap / 2.0
+    t.hold_drag(x, y, x, middle, steps=12)
+    guard sfpages::fdrag_seam_now() is Some((key, true)) else { panic("lost the upper half of the last row") }
+    t.hold_move(x, bottom)
+    if sfpages::fdrag_seam_now() != Some((key, false)) { panic("lost the gap below the last row") }
+    t.release(x, bottom)
+    t.run_for(ui::move_most_ms * 2.0)
+    if folder_titles(src, "board") != [first, last, pin] { panic("missed the end of board") }
+    t.dispose()
+  }
+}
+
+///|
+test "folders: a pin placed after the selected folder needs its real tail on screen" {
+  for long in [false, true] {
+    let (t, src) = folder_desk(if long { "projects-arc-order-long" } else { "projects-arc" })
+    let pin = "盯着 CI，绿了告诉我"
+    t.click(.Link, label=if long { "同步离线改动" } else { "首页的列表改成按天分组" })
+    t.run_for(ui::move_most_ms)
+    let before = folder_keys(src)
+    let (x, y) = collections::opt_unwrap(t.find(pin))
+    let (hx, hy) = collections::opt_unwrap(t.find("board"))
+    t.drag(x, y, hx, hy + 10.0, steps=12)
+    t.run_for(ui::move_most_ms * 2.0)
+    let after = folder_keys(src)
+    if long {
+      if after != before { panic("a mounted row stood in for the offscreen tail") }
+    } else if arc_place_of(src, pin) != collections::arr_search(after, "project:board").unwrap_or(-2) + 1 {
+      panic("missed the seam after board")
+    }
+    t.dispose()
+  }
+}

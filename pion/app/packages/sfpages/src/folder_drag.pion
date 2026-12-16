@@ -44,6 +44,7 @@ struct FDrag {
   // (where the list stands: how far in its folders' rows are, folder_tree's)
   mut frame : Option[ListsNodeFrame]
   mut tail : (String) -> String
+  mut extra : (String) -> Double
   mut revision : () -> Int
   mut spring_for : String
   mut spring_due : () -> Unit
@@ -68,6 +69,7 @@ fn fdrag_new() -> FDrag {
     scroll: Option::None,
     frame: Option::None,
     tail: fn(_) { "" },
+    extra: fn(_) { 0.0 },
     revision: fn() { 0 },
     spring_for: "",
     spring_due: fn() { },
@@ -113,6 +115,7 @@ pub fn fdrag_reset() -> Unit {
   fd().src = Option::None
   fd().frame = Option::None
   fd().tail = fn(_) { "" }
+  fd().extra = fn(_) { 0.0 }
   fd().revision = fn() { 0 }
   fd().scroll = Option::None
 }
@@ -141,6 +144,13 @@ fn fdrag_bounds(vp : view::View) -> (Double, Double, Double, Double) {
 }
 
 ///|
+/// The gap after a folder belongs to its last child even when drawn separately.
+fn fdrag_rect(key : String, line : view::View) -> (Double, Double, Double, Double) {
+  let (x, y, w, h) = line.placed_window_now()
+  (x, y, w, if h > 0.0 { h + (fd().extra)(key) } else { h })
+}
+
+///|
 /// The target under (x, y) in the window, of those placed there now.
 fn fdrag_at(x : Double, y : Double) -> Option[FTarget] {
   guard fd().scroll is Some((vp, _)) && vp.alive() else { return Option::None }
@@ -153,7 +163,7 @@ fn fdrag_at(x : Double, y : Double) -> Option[FTarget] {
     if !line.alive() || line.shown_nowhere() {
       continue
     }
-    let (rx, ry, rw, rh) = line.placed_window_now()
+    let (rx, ry, rw, rh) = fdrag_rect(k, line)
     if x >= rx && x < rx + rw && y >= ry && y < ry + rh {
       let g = (fd().group_of)(k)
       if g == "" { continue }
@@ -177,7 +187,7 @@ fn fdrag_line(key : String, above : Bool) -> Option[(Double, Double, Double)] {
   guard fd().scroll is Some((vp, _)) && vp.alive() else { return Option::None }
   let k = if !above && key.starts_with("h/project:") { signals::untracked(fn() { (fd().tail)(key) }) } else { key }
   guard collections::ordered_map_get_mapkey(fl().lines, k) is Some((line, _)) && line.alive() && !line.shown_nowhere() else { return Option::None }
-  let (x, y, w, h) = line.placed_window_now()
+  let (x, y, w, h) = fdrag_rect(k, line)
   let seam = if above { y } else { y + h }
   let (_, top, _, height) = fdrag_bounds(vp)
   if seam < top || seam > top + height || w <= 0.0 || h <= 0.0 { return Option::None }
@@ -325,7 +335,7 @@ fn fdrag_slot_of(t : Option[FTarget], y : Double) -> Option[(String, Bool)] {
     Some(t) if t.folder != "" && t.key.starts_with("r/") && !fdrag_held_key(t.key) =>
     match collections::ordered_map_get_mapkey(fl().lines, t.key) {
       Some((line, _)) if line.alive() => {
-        let (_, ry, _, rh) = line.placed_window_now()
+        let (_, ry, _, rh) = fdrag_rect(t.key, line)
         Some((t.key, y < ry + rh / 2.0))
       }
       _ => Option::None
@@ -584,7 +594,7 @@ fn fdrag_row(row : view::View, pickup : signals::Ref[Option[FPickup]], live : ()
 }
 
 ///|
-fn fdrag_pane(pane : view::View, pickup : signals::Ref[Option[FPickup]], src : sfbase::Source, ws : String, current : () -> Bool, group_of : (String) -> String, list : view::View, scroll : view::Scroll, frame : ListsNodeFrame, tail : () -> (String) -> String, revision : signals::Signal[Int]) -> Unit {
+fn fdrag_pane(pane : view::View, pickup : signals::Ref[Option[FPickup]], src : sfbase::Source, ws : String, current : () -> Bool, group_of : (String) -> String, list : view::View, scroll : view::Scroll, frame : ListsNodeFrame, tail : () -> (String) -> String, extra : (String) -> Double, revision : signals::Signal[Int]) -> Unit {
   let down : signals::Ref[Option[FPickup]] = signals::ref_new(Option::None)
   pane
   .claims(fn(dx, dy) {
@@ -606,6 +616,7 @@ fn fdrag_pane(pane : view::View, pickup : signals::Ref[Option[FPickup]], src : s
         fd().scroll = Some((list, scroll))
         fd().frame = Some(frame)
         fd().tail = tail()
+        fd().extra = extra
         fd().revision = fn() { revision.get() }
         if start.folder != "" {
           let (chats, _) = signals::untracked(fn() { sfbase::chats_of_query(src, ws, sfbase::active_list_query(src, ws)) })
