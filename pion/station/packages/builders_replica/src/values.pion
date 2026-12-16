@@ -32,6 +32,8 @@ extern "C" fn sfc_listing_stat(path : Ptr, out_len : Ptr) -> Ptr
 extern "C" fn sfc_open_read_reg(path : Ptr, out : Ptr) -> Int
 extern "C" fn sfc_pread(fd : Int, buf : Ptr, len : Int64, offset : Int64) -> Int64
 extern "C" fn sfc_free(p : Ptr) -> Unit
+extern "C" fn sfc_write_atomic_fsync(path : Ptr, data : Ptr, byte_len : Int64, mode : Int) -> Int
+extern "C" fn sfc_sync_dir(dir : Ptr) -> Int
 
 pub fn c_open(path : String, append : Bool) -> Int {
   let rc = sfc_open(path.as_cstr(), if append { 1 } else { 0 })
@@ -43,6 +45,22 @@ pub fn c_write(fd : Int, data : Bytes) -> Int {
   let len = data.length().to_int64()
   let rc = sfc_write(fd, bytes_data_ptr(data), len)
   let _ = data.length()
+  rc
+}
+
+/// `data` written to `path` whole, plain synced, renamed into place (`sfc_write_atomic_fsync`): 0, -1 failed, -2 on
+/// Windows (written another way). Its directory is synced once for a batch (`c_sync_dir`).
+pub fn c_write_atomic_fsync(path : String, data : Bytes, mode : Int) -> Int {
+  let rc = sfc_write_atomic_fsync(path.as_cstr(), bytes_data_ptr(data), data.length().to_int64(), mode)
+  let _ = path.length()
+  let _ = data.length()
+  rc
+}
+
+/// The directory `dir` synced (`sfc_sync_dir`, F_FULLFSYNC on macOS): 0, -1 failed, -2 on Windows.
+pub fn c_sync_dir(dir : String) -> Int {
+  let rc = sfc_sync_dir(dir.as_cstr())
+  let _ = dir.length()
   rc
 }
 

@@ -3,7 +3,9 @@
 // sfc_utimes (sub-second precision), sfc_nlink, sfc_link (0/2 error codes),
 // sfc_denied vs sfc_missing (follow=0/1, dangling symlink), sfc_dir_missing, sfc_dir_readable, sfc_lstat, sfc_listing,
 // sfc_listing_stat (each field against sfc_lstat's, more entries than one bulk batch, a directory read but not searched,
-// a file compressed on APFS), sfc_open_read_reg + sfc_pread (no link followed, the file opened read whatever takes its name).
+// a file compressed on APFS), sfc_open_read_reg + sfc_pread (no link followed, the file opened read whatever takes its name),
+// sfc_write_atomic_fsync (empty, large, over a file, from threads at once leaving no temporary file, failing in a
+// directory not there leaving nothing) and sfc_sync_dir (-1 for a directory it cannot open).
 
 #if !defined(_WIN32) && !defined(__APPLE__)
 #define _POSIX_C_SOURCE 200809L
@@ -28,7 +30,9 @@
     } while (0)
 
 #ifndef _WIN32
+#include <dirent.h>
 #include <errno.h>
+#include <pthread.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -119,6 +123,133 @@ static int check_listing_stat(const char *dir, int *stated) {
     sfc_free(plain);
     sfc_free(buf);
     return entries;
+}
+#endif
+
+#ifndef _WIN32
+// How many entries `dir` holds (not `.` and `..`).
+static int entries_in(const char *dir) {
+    DIR *d = opendir(dir);
+    REQUIRE(d != NULL);
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0) n++;
+    }
+    closedir(d);
+    return n;
+}
+
+// Whether the file at `path` holds exactly `len` bytes of `want`.
+static int holds(const char *path, const uint8_t *want, size_t len) {
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) return 0;
+    uint8_t *got = (uint8_t *)malloc(len + 1);
+    REQUIRE(got != NULL);
+    size_t n = fread(got, 1, len + 1, f);
+    fclose(f);
+    int same = n == len && (len == 0 || memcmp(got, want, len) == 0);
+    free(got);
+    return same;
+}
+
+typedef struct {
+    const char *path;
+    uint8_t fill;
+} atomic_writer_t;
+
+#define ATOMIC_BYTES 4096
+
+static void *atomic_writer(void *arg) {
+    atomic_writer_t *w = (atomic_writer_t *)arg;
+    uint8_t buf[ATOMIC_BYTES];
+    memset(buf, w->fill, sizeof buf);
+    for (int i = 0; i < 25; i++) REQUIRE(sfc_write_atomic_fsync(w->path, buf, sizeof buf, 0644) == 0);
+    return NULL;
+}
+
+static void test_write_atomic_fsync(const char *root) {
+    char dir[512];
+    char p[600];
+    snprintf(dir, sizeof dir, "%s/atomic", root);
+    REQUIRE(mkdir(dir, 0755) == 0);
+    snprintf(p, sizeof p, "%s/leaf", dir);
+
+    // Empty.
+    REQUIRE(sfc_write_atomic_fsync(p, NULL, 0, 0644) == 0);
+    REQUIRE(holds(p, (const uint8_t *)"", 0));
+    struct stat st;
+    REQUIRE(lstat(p, &st) == 0 && S_ISREG(st.st_mode) && (st.st_mode & 0777) == 0644);
+
+    // Large (past one write's usual reach), over the file there.
+    size_t big = (size_t)9 * 1024 * 1024 + 17;
+    uint8_t *data = (uint8_t *)malloc(big);
+    REQUIRE(data != NULL);
+    for (size_t i = 0; i < big; i++) data[i] = (uint8_t)(i * 31 + 7);
+    REQUIRE(sfc_write_atomic_fsync(p, data, (int64_t)big, 0600) == 0);
+    REQUIRE(holds(p, data, big));
+    REQUIRE(lstat(p, &st) == 0 && (st.st_mode & 0777) == 0600);
+    // Over it again, shorter: nothing of the longer is left.
+    REQUIRE(sfc_write_atomic_fsync(p, (const uint8_t *)"abc", 3, 0644) == 0);
+    REQUIRE(holds(p, (const uint8_t *)"abc", 3));
+    free(data);
+    REQUIRE(entries_in(dir) == 1);
+    REQUIRE(sfc_sync_dir(dir) == 0);
+
+    // Threads writing one path at once: each write whole, no temporary file left.
+    pthread_t th[4];
+    atomic_writer_t ws[4];
+    for (int i = 0; i < 4; i++) {
+        ws[i].path = p;
+        ws[i].fill = (uint8_t)('a' + i);
+        REQUIRE(pthread_create(&th[i], NULL, atomic_writer, &ws[i]) == 0);
+    }
+    for (int i = 0; i < 4; i++) REQUIRE(pthread_join(th[i], NULL) == 0);
+    REQUIRE(entries_in(dir) == 1);
+    uint8_t first = 0;
+    {
+        FILE *f = fopen(p, "rb");
+        REQUIRE(f != NULL && fread(&first, 1, 1, f) == 1);
+        fclose(f);
+    }
+    REQUIRE(first >= 'a' && first <= 'd');
+    uint8_t want[ATOMIC_BYTES];
+    memset(want, first, sizeof want);
+    REQUIRE(holds(p, want, sizeof want));
+
+    // A directory not there: -1, nothing made; nor where the path names a directory.
+    char gone[700];
+    snprintf(gone, sizeof gone, "%s/nope/leaf", dir);
+    REQUIRE(sfc_write_atomic_fsync(gone, (const uint8_t *)"x", 1, 0644) == -1);
+    char sub[700];
+    snprintf(sub, sizeof sub, "%s/sub", dir);
+    REQUIRE(mkdir(sub, 0755) == 0);
+    REQUIRE(sfc_write_atomic_fsync(sub, (const uint8_t *)"x", 1, 0644) == -1);
+    REQUIRE(entries_in(dir) == 2);
+    REQUIRE(entries_in(sub) == 0);
+    REQUIRE(sfc_write_atomic_fsync(NULL, (const uint8_t *)"x", 1, 0644) == -1);
+    REQUIRE(sfc_write_atomic_fsync(p, NULL, 1, 0644) == -1);
+    REQUIRE(sfc_write_atomic_fsync(p, (const uint8_t *)"x", -1, 0644) == -1);
+    REQUIRE(holds(p, want, sizeof want));
+
+    // sfc_sync_dir: a directory synced; nothing there or a file: -1.
+    REQUIRE(sfc_sync_dir(sub) == 0);
+    char nodir[700];
+    snprintf(nodir, sizeof nodir, "%s/nodir", dir);
+    REQUIRE(sfc_sync_dir(nodir) == -1);
+    REQUIRE(sfc_sync_dir(p) == -1);
+    REQUIRE(sfc_sync_dir(NULL) == -1);
+    // A directory that cannot be opened (EACCES): never taken as synced.
+    if (geteuid() != 0) {
+        REQUIRE(chmod(sub, 0) == 0);
+        REQUIRE(sfc_sync_dir(sub) == -1);
+        REQUIRE(chmod(sub, 0755) == 0);
+    }
+
+    REQUIRE(rmdir(sub) == 0);
+    REQUIRE(unlink(p) == 0);
+    REQUIRE(rmdir(dir) == 0);
+    printf("carry_fs_test: sfc_write_atomic_fsync and sfc_sync_dir\n");
 }
 #endif
 
@@ -697,6 +828,8 @@ int main(void) {
         REQUIRE(unlink(p_packed) == 0 && rmdir(p_cdir) == 0);
     }
 #endif
+
+    test_write_atomic_fsync(root);
 
     // Cleanup.
     REQUIRE(unlink(p_file) == 0);
