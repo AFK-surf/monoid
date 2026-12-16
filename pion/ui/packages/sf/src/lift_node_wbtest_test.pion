@@ -315,16 +315,22 @@ test "sheet menu keeps repeatable actions open and updates their disabled state"
   t.draw()
   let index = signals::signal(2)
   menu([
-    Some(menu_item_of("上移", fn() { index.set(index.get() - 1) }, stays_open=true, disabled_by=fn() { index.get() == 0 })),
+    Some(menu_item_of("上移", fn() { index.set(index.get() - 1) }, stays_open=true, sheet_value=fn() { "很长的相邻标题需要在剩下的空间内省略，不能影响动作或改变底栏高度" }, disabled_by=fn() { index.get() == 0 })),
     Some(menu_item_of("下移", fn() { index.set(index.get() + 1) }, stays_open=true, disabled_by=fn() { index.get() == 2 })),
   ], from=Beside::At(20.0, 600.0, 80.0, 40.0))
   let serial = last_presented()
   t.run_for(ui::move_most_ms)
+  let up = t.get(.Button, label="上移").rect
+  let down = t.get(.Button, label="下移").rect
+  let action = collections::opt_unwrap(collections::arr_iter(t.text_runs()).find_first(fn(r) { r.text == "上移" }))
+  let hint = collections::opt_unwrap(collections::arr_iter(t.text_runs()).find_first(fn(r) { r.text.starts_with("很长") }))
+  if !hint.text.ends_with("…") || hint.x0 <= action.x1 || hint.x1 > up.0 + up.2 || hint.top < up.1 || hint.bottom > up.1 + up.3 { panic("hint outside the action row: \{hint.text}") }
   for _ in 0..<2 {
     t.tap_text("上移")
     t.draw()
     if !presented_open_chain_of(serial) { panic("repeatable action closed its sheet") }
   }
+  if up != t.get(.Button, label="上移").rect || down != t.get(.Button, label="下移").rect || collections::arr_iter(t.text_runs()).any(fn(r) { r.text.starts_with("很长") }) { panic("disabled hint remained or rows moved") }
   if index.get() != 0 || !t.get(.Button, label="上移").disabled || t.get(.Button, label="下移").disabled { panic("stale disabled state") }
   close_presented_of(serial)
   t.run_for(ui::move_most_ms)

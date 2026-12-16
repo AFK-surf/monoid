@@ -347,7 +347,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
       }
     }), loc="src/sfdesk/side_node.pion@stillfail")
     |> ignore
-    sfpages::chats_lists_node(lists, src, workspace, frame, tips, fn() { 0 }, hovered=hovered, clip_inset=fn() {
+    sfpages::chats_lists_node(lists, src, workspace, frame, tips, fn() { 0 }, hovered=hovered, list_width=fn() { at().laid_w }, clip_inset=fn() {
       let (ti, fi, _, _) = clip_c.get()
       (ti, fi)
     }, sticky_docked=sticky_docked)

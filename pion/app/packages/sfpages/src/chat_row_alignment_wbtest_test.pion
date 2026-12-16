@@ -672,3 +672,40 @@ test "compact rows show one station update mark before the title until the stati
     if t.query(.Image, label="Updating") is Some(_) { panic("stale update mark") }
   }
 }
+
+///|
+test "folders: archiving takes the last model slot without moving a long title or its participants" {
+  for w in [236.0, 340.0] {
+    sfbase::reset()
+    reset()
+    sf::set_words(sfbase::fill)
+    let title = "设计评审 Design review for a long project name with three people and two models"
+    let people = collections::arr_map(["Lin", "Mo", "Kai"], fn(name) { sfbase::Person::{ id: name, email: "", name, display: name, picture: "", mine: false } })
+    let item = sfbase::ChatItem::{
+      ..sample_chat(0), title, people, people_text: "People", creator: "Mo",
+      agents: [sfbase::RowAgent::{ key: "a", maker: "anthropic", runtime: "claude", text: "Anthropic" }, sfbase::RowAgent::{ key: "b", maker: "openai", runtime: "codex", text: "OpenAI" }],
+    }
+    let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=w, h=200.0, platform=0, loc="src/sfpages/chat_row_alignment_wbtest_test.pion:340@stillfail")
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_row_alignment_wbtest_test.pion:343@stillfail") |> ignore }, loc="src/sfpages/chat_row_alignment_wbtest_test.pion:343@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      chat_row_node(root, sfbase::sample_source, tips, fn() { item }, "agents", fn() { false }, .Side, fn() { 0 }, compact=fn() { true }, row_width=fn() { w }, top_pin=fn() { false }) |> ignore
+    })
+    t.run_for(ui::move_most_ms)
+    let (x, y, _, h) = t.get(.Link, label=title).rect
+    let words = fn() { collections::arr_map(collections::arr_filter(t.words(), fn(v) { v.5 > 0.5 && v.2 >= y - 0.5 && v.2 + v.4 <= y + h + 0.5 }), fn(v) { (v.0, v.1, v.3) }) }
+    let describe = fn() { collections::arr_map(words(), fn(v) { "\{v.0} @\{v.1} w\{v.2}" }).join("|") }
+    let initial = describe()
+    let before = words()
+    if !collections::arr_iter(before).any(fn(v) { v.0.starts_with("设计") }) || before.length() < 2 { panic("missing title or participants") }
+    t.move_to(x + 50.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    if t.query(.Button, label=sf::t("web-main.chat.archiveNamed", args=[("title", title)])) is None { panic("missing archive") }
+    if words() != before { panic("hover changed the title or participants at \{w}: \{initial} -> \{describe()}") }
+    t.move_to(x + 50.0, y + h + 32.0)
+    t.run_for(ui::move_most_ms)
+    if words() != before { panic("leaving changed the title or participants") }
+    t.dispose()
+  }
+}
