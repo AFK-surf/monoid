@@ -1349,7 +1349,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
             line.sticky_section().ground(.By(frame.ground), loc="src/sfpages/sidebar_node.mbt:1278:15-1278:61@stillfail") |> ignore
             sticky_heading_rules_node(line, fn() { k }, top_edge_key, bot_edge_key)
           }
-          list_day_or_group_heading_node(line, src, id, fn() { utf16::exact_view(k, start=2) }, days, fn() { is_grouped.get() }, frame.at, tips, on_press_group_heading, push_alpha?=if pane_sticky && frame.at != .Whole { Some(push_alpha_of(fn() { k })) } else { Option::None }, docked=if pane_sticky { fn() { heading_docked(list_place, k) } } else { fn() { false } }, organizes=filter == "all" && arc, row_width=row_width, drags?=if arc { Some(fn(b, name, room) { fdrag_row(b, pickup, fn() { is_grouped_now(read) }, folder=name, room=room) }) } else { Option::None })
+          list_day_or_group_heading_node(line, src, id, fn() { utf16::exact_view(k, start=2) }, days, fn() { is_grouped.get() }, frame.at, tips, on_press_group_heading, push_alpha?=if pane_sticky && frame.at != .Whole { Some(push_alpha_of(fn() { k })) } else { Option::None }, docked=if pane_sticky { fn() { heading_docked(list_place, k) } } else { fn() { false } }, organizes=filter == "all" && arc, new_chat=true, row_width=row_width, drags?=if arc { Some(fn(b, name, room) { fdrag_row(b, pickup, fn() { is_grouped_now(read) }, folder=name, room=room) }) } else { Option::None })
         }
         _ if k.starts_with("sub/") => list_group_day_sub_heading_node(line, fn() { sub_heading_label(k) }, frame.at)
         // (a row of the list's, or one archived from it whose line is kept, its 撤销 there)
@@ -1392,7 +1392,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
             line.sticky_section().ground(.By(frame.ground), loc="src/sfpages/sidebar_node.mbt:1333:15-1333:61@stillfail") |> ignore
             sticky_heading_rules_node(line, key, top_edge_key, bot_edge_key)
           }
-          list_day_or_group_heading_node(line, src, id, fn() { utf16::exact_view(key(), start=2) }, days, fn() { is_grouped.get() }, frame.at, tips, on_press_group_heading, push_alpha?=if pane_sticky && frame.at != .Whole { Some(push_alpha_of(key)) } else { Option::None }, docked=if pane_sticky { fn() { heading_docked(list_place, key()) } } else { fn() { false } }, organizes=filter == "all" && arc, row_width=row_width, drags?=if arc { Some(fn(b, name, room) { fdrag_row(b, pickup, fn() { is_grouped_now(read) }, folder=name, room=room) }) } else { Option::None })
+          list_day_or_group_heading_node(line, src, id, fn() { utf16::exact_view(key(), start=2) }, days, fn() { is_grouped.get() }, frame.at, tips, on_press_group_heading, push_alpha?=if pane_sticky && frame.at != .Whole { Some(push_alpha_of(key)) } else { Option::None }, docked=if pane_sticky { fn() { heading_docked(list_place, key()) } } else { fn() { false } }, organizes=filter == "all" && arc, new_chat=true, row_width=row_width, drags?=if arc { Some(fn(b, name, room) { fdrag_row(b, pickup, fn() { is_grouped_now(read) }, folder=name, room=room) }) } else { Option::None })
         }
       } else if b.reused_kind() == Some(101) {
         // (a day under a project, its words as the key it is put back for says)

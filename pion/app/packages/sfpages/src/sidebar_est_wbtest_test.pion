@@ -270,3 +270,23 @@ test "a grouped list scrolled both ways says each day under a project as its key
   sfbase::reset()
   reset()
 }
+
+///|
+test "a sticky unclassified heading disables its new chat shortcut as it fades" {
+  sf::set_words(sfbase::fill)
+  let src = proj_test_source(fn(_, _) { Option::None })
+  for alpha in [1.0, 0.5] {
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+    }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let tips = sf::TipLayer::new(fn() { Option::None })
+      root.box(fn(line) {
+        list_day_or_group_heading_node(line, src, "ws-est", fn() { "unclassified" }, fn() { [] }, fn() { true }, .Side, tips, fn(_) { () }, new_chat=true, push_alpha=fn() { alpha })
+      }) |> ignore
+    }, w=288.0, h=100.0, platform=0)
+    t.run_for(ui::move_most_ms)
+    if t.get(.Button, label=sf::t("web-main.folders.new_chat")).disabled != (alpha < 0.999) { panic("shortcut at alpha \{alpha}") }
+  }
+}

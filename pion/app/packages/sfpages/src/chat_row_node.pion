@@ -625,7 +625,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         |> ignore
         // (in a row of its title alone, in its middle)
         if compact {
-          o.padding(.By(fn() { let inset = sf::dmax(0.0, (sf::list_row_compact_h(o) - row_key_side) / 2.0); (0.0, inset, if at == .Whole { sf::list_end_column(at) - row_key_side / 2.0 } else { inset }, 0.0) }), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+          o.padding(.By(fn() { let inset = sf::dmax(0.0, (sf::list_row_compact_h(o) - row_key_side) / 2.0); (0.0, inset, sf::list_end_column_compact(o, at) - row_key_side / 2.0, 0.0) }), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
         } else {
           o.padding(.Is((0.0, paint::capsule_in(sf::row_corner, row_key_side), sf::list_end_column(at) - row_key_side / 2.0, 0.0)), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
         }

@@ -181,7 +181,18 @@ pub fn folder_menu(src : sfbase::Source, ws : String, name : String, from~ : sf:
 ///|
 /// A new chat of workspace `ws` opened in folder `name`: its page shows the folder, and the chat is made in it.
 pub fn folder_new_chat(ws : String, name : String) -> Unit {
-  sfbase::set_new_chat_folder(ws, Some(name))
+  open_folder_draft(ws, Some(name))
+}
+
+///|
+/// Drop any folder selected by the previous draft before opening an unclassified chat.
+pub fn loose_new_chat(ws : String) -> Unit {
+  open_folder_draft(ws, Option::None)
+}
+
+///|
+fn open_folder_draft(ws : String, folder : Option[String]) -> Unit {
+  sfbase::set_new_chat_folder(ws, folder)
   sfbase::open_page(.NewChat)
   composer_take_focus(drafts=new_chat_drafts)
 }
