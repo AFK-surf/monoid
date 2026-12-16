@@ -543,6 +543,40 @@ fn station_part_missing(db : sql::Sql, stations : Array[String], column : String
   (missing, held)
 }
 
+/// Fill both hot columns only where neither is held. A missing column still takes its own overview fallback.
+pub fn preload_station_row_parts(db : sql::Sql, stations : Array[String]) -> Unit {
+  if stations.length() < 2 || !row_cache_trusted(db) || !db.verified_tables.contains("station_part") { return }
+  let (missing, held) = station_part_missing(db, stations, "row", false, Map::new())
+  if missing.length() < 2 { return }
+  let addresses : Array[base_codec::Json] = []
+  let cache = db.row_caches.get(station_part_val_cache(false))
+  for st in missing {
+    match (cache, held.get(st)) {
+      (Some((_, map)), Some((gen, stamp))) => match map.get(st + "\u{1}software") {
+        Some((Some(g), v)) if g == gen && v.starts_with(stamp) => continue
+        _ => ()
+      }
+      _ => ()
+    }
+    addresses.push(base_codec::json_str(st))
+  }
+  if addresses.length() < 2 { return }
+  let read = match rows_typed(db,
+    "SELECT p.address, p.row, p.software FROM json_each(?1) CROSS JOIN station_part AS p ON p.address = json_each.value",
+    [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(addresses)))],
+    fn(r : sql::SqlRow) -> (String, Option[String], Option[String]) { (r.col_text(0), r.col_opt_text(1), r.col_opt_text(2)) }) {
+    sql::SqlResult::Err(_) => return
+    sql::SqlResult::Ok(rows) => rows
+  }
+  for item in read {
+    let (st, row, software) = item
+    if held.get(st) is Some((gen, stamp)) {
+      if row is Some(t) { station_part_val_put(db, false, st + "\u{1}row", (Some(gen), stamp + "1" + t)) }
+      if software is Some(t) { station_part_val_put(db, false, st + "\u{1}software", (Some(gen), stamp + "1" + t)) }
+    }
+  }
+}
+
 /// Read the move targets' chat parts. A SQL null is a present row without an object.
 /// Only a missing row needs the original overview (including databases awaiting backfill).
 pub fn station_part_chat_for_ws(db : sql::Sql, ws : String, stations : Array[String]) -> sql::SqlResult[Map[String, String]] {

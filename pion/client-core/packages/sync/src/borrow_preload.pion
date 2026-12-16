@@ -157,27 +157,21 @@ fn ClientCore::preload_fits(self : ClientCore, stations : Array[String]) -> Bool
   true
 }
 
-/// Before the first new chat page builds station rows, fill the same per-row caches
-/// their point reads consult. Leave kept rows alone, including the rotating sample.
-fn ClientCore::preload_new_chat_rows(self : ClientCore, stations : Array[present::StationInfo], prefix : String) -> Bool {
-  if stations.length() < 2 || !self.db.verified_tables.contains("station_part") { return false }
-  self.sync_borrow_cache()
+/// Both lists use the same row caches. Do not preload a kept row, including the rotating sample.
+fn ClientCore::preload_station_rows(self : ClientCore, stations : Array[present::StationInfo], prefix : String) -> Bool {
+  if stations.length() < 2 || !workspace_db_trusted(self.db) { return false }
   let missing : Array[String] = []
-  let fits : Array[String] = []
   for s in stations {
     let st = s.address
     if self.overview_cache.station_rows.rows.contains(prefix + st + "\u{1}" + s.online.to_string()) { continue }
-    if !self.can_read_station(st) || !self.can_read_station_key(st, "chats:" + st) { continue }
-    missing.push(st)
-    if !self.overview_cache.fit_readable.contains(st) { fits.push(st) }
+    if self.can_read_station_key(st, "chats:" + st) { missing.push(st) }
   }
   if missing.length() < 2 { return false }
-  if fits.length() >= 2 && !self.preload_fits(fits) { return false }
-  for field in ["row", "software"] {
-    match store::station_part_batch(self.db, missing, field) {
-      sql::SqlResult::Ok(_) => ()
-      sql::SqlResult::Err(_) => return false
-    }
+  self.sync_borrow_cache()
+  let fits : Array[String] = []
+  for st in missing {
+    if !self.overview_cache.fit_readable.contains(st) { fits.push(st) }
   }
-  true
+  store::preload_station_row_parts(self.db, missing)
+  fits.length() < 2 || self.preload_fits(fits)
 }
