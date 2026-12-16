@@ -700,8 +700,9 @@ pub fn ActorsHost::close(self : ActorsHost) -> Unit {
   self.let_go_callbacks()
 }
 
-/// Once closed and the exit listeners told, drops every callback it keeps: they capture the sibling hosts and the
-/// session engine, which hold this host (and its transport's `on_frame` holds it too), cycles RC never frees.
+/// Once closed and the exit listeners told, drops every callback it keeps and every target: they capture the sibling
+/// hosts (`#live`, `#jobs`, `#remote` shells) and the session engine, which hold this host (and its transport's
+/// `on_frame` holds it too), cycles RC never frees.
 fn ActorsHost::let_go_callbacks(self : ActorsHost) -> Unit {
   self.on_changes = None
   self.on_actor_turn_change = None
@@ -711,6 +712,18 @@ fn ActorsHost::let_go_callbacks(self : ActorsHost) -> Unit {
   self.on_worker_exit_notify = None
   self.worker_exit_listeners.clear()
   self.db_epoch_listeners.clear()
+  self.targets.clear()
+  self.active_by_key.clear()
+  self.retired_by_key.clear()
+  self.retired_idle_order.clear()
+  self.retired_retain_if_idle.clear()
+  self.handle_owners.clear()
+  self.state_write_owners.clear()
+  self.state_write_records.clear()
+  self.provisional_deliveries.clear()
+  self.provisional_by_actor.clear()
+  self.pending_calls_by_actor.clear()
+  self.answering_by_actor.clear()
 }
 
 // ---------------------------------------------------------------------------

@@ -133,3 +133,29 @@ test "mcp-catalog.json is the bytes json_stringify gives its document, and a rel
   debug_assert(decls_text(m2.exposed_for_with_peers("ws-1", false, Map::new())) == decls_text(m1.exposed_for_with_peers("ws-1", false, Map::new())), "and read the same")
   cat_done(tmp)
 }
+
+test "a digest dropping a peer's last server forgets the peer, fetches what it names and writes no empty entry" {
+  let ta = cat_tool("ping", "{\"type\":\"object\",\"properties\":{}}")
+  let ha = tools_catalog_hash([ta])
+  for h in ["", "h2"] {
+    let tmp = cat_tmp("drop-last-" + h.length().to_string())
+    let m = snap_manager(tmp)
+    m.upsert_peer_server("ws-1", "aaaa1111", "Tokyo", "srv-a", ha, [ta])
+    m.mark_peer_unreachable("ws-1", "aaaa1111", 1000L)
+    let digest : Map[String, String] = Map::new()
+    digest.set("srv-b", h)
+    let to_fetch = m.reconcile_peer_digest("ws-1", "aaaa1111", "Tokyo", digest)
+    if h == "" {
+      debug_assert(to_fetch.length() == 0, "a server not yet loaded is not fetched")
+    } else {
+      debug_assert(to_fetch.length() == 1 && to_fetch[0] == ("srv-b", "h2"), "the new server is fetched")
+    }
+    debug_assert(m.peer_entries("ws-1").length() == 0, "no peer left without servers")
+    let raw = cat_file(tmp).unwrap_or("")
+    debug_assert(!raw.contains("\"ws-1\"") && !raw.contains("aaaa1111") && raw.contains("\"peers\":{}"), "no empty entry written: " + raw)
+    let edit = CatalogEdit::{ dirty: false }
+    m.mark_peer_unreachable("ws-1", "aaaa1111", 2000L, edit=Some(edit))
+    debug_assert(!edit.dirty, "a forgotten peer's failure changes nothing")
+    cat_done(tmp)
+  }
+}

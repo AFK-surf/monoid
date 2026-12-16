@@ -228,6 +228,7 @@ fn ManagedMcp::persist_catalog(self : ManagedMcp) -> Unit {
   let peer_texts : Array[(String, String)] = []
   for item in wss {
     let text = peer_catalog_text(item.1)
+    if text == "{}" { continue }
     let sz = text.to_bytes().length()
     if peer_bytes + sz > MAX_CATALOG_BYTES { continue }
     peer_bytes = peer_bytes + sz
@@ -535,7 +536,8 @@ fn ManagedMcp::reconcile_peer_digest(self : ManagedMcp, ws : String, peer_id : S
             changed = true
             let kept : Array[PeerServer] = []
             for srv in e.servers { if digest.contains(srv.name) { kept.push(srv) } }
-            if kept.length() == 0 && digest.length() == 0 {
+            // A peer keeps at least one server: with none left it is gone until a fetch brings one back.
+            if kept.length() == 0 {
               let _ = peers.remove(peer_id)
             } else {
               peers.set(peer_id, PeerEntry::{ ..e, name: peer_name, servers: kept.to_imm() })
