@@ -574,12 +574,14 @@ fn dialog_untitled_top() -> ui::Style {
 ///|
 /// Where its close button stands at its title's row's end: in its top right corner as far in as makes it concentric
 /// with `dialog_r` (`capsule_in(38, 36) = 20`).
-/// `drop`: how far further down it stands to be on its title's first line (head_line_drop).
-fn dialog_close_at(drop? : Double) -> ui::Style {
+/// `drop`: how far further down it stands to be on its title's first line (head_line_drop); `end`: how far in its end
+/// stands from the dialog's (dialog_corner_key_inset where not said).
+fn dialog_close_at(drop? : Double, end? : Double) -> ui::Style {
   let drop = match drop { Some(v) => v, None => 0.0 }
 
   let d = dialog_corner_key_inset()
-  ui::style(mt=room(d - dialog_pad + drop), mr=room(d - dialog_pad))
+  let end = match end { Some(v) => v, None => d }
+  ui::style(mt=room(d - dialog_pad + drop), mr=room(end - dialog_pad))
 }
 
 ///|
