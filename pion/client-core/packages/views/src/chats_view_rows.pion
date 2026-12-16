@@ -635,9 +635,17 @@ fn chat_row_made_here(entry : MemoEntry, going : Option[Map[Int, Bool]], made : 
   }
   if j_opt_str(row, "stage").is_some() { return row }
   match going {
-    Some(threads) if threads.contains(thread) && no_turn_begun(parse_json_or_null(entry.raw_json)) =>
+    Some(threads) if threads.contains(thread) && no_turn_begun_of(entry.raw_json) =>
     nv_set(nv_del(row, "archiveRead"), "stage", base_codec::json_str("run"))
     _ => row
+  }
+}
+
+/// `no_turn_begun` of a chat's record `text`, read of its `agents` alone: one that is no JSON object has none.
+fn no_turn_begun_of(text : String) -> Bool {
+  match base_codec::json_parse_fields(text, ["agents"]) {
+    Some(j) => no_turn_begun(j)
+    None => false
   }
 }
 

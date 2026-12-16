@@ -148,7 +148,12 @@ fn is_system_decision_card(card : base_codec::Json) -> Bool {
 /// may be listed (`marks_may_list`), else as a list first names it (`MarkedRow::what_of`).
 fn read_marked_row(station : String, id : String, last_active : Int64, text : String, unread_col : Option[Int64],
   me : base_codec::Json, lang : String, said : Bool) -> Option[MarkedRow] {
-  let raw = parse_json_or_null(text)
+  read_marked_row_parsed(station, id, last_active, parse_chat_for_list(text), text, unread_col, me, lang, said)
+}
+
+/// `read_marked_row` of `text` as it was parsed (`raw`).
+fn read_marked_row_parsed(station : String, id : String, last_active : Int64, raw : base_codec::Json, text : String,
+  unread_col : Option[Int64], me : base_codec::Json, lang : String, said : Bool) -> Option[MarkedRow] {
   if json_is_archived(raw) || is_led_subchat(raw) { return None }
   let agents = session_state::raw_sessions_of_row(raw)
   let mine = j_bool(raw, "mine")
@@ -240,7 +245,7 @@ fn MarkedRow::what_of(self : MarkedRow, lang : String) -> String {
   match self.what {
     Some(w) => w
     None => {
-      let raw = parse_json_or_null(self.said_raw)
+      let raw = parse_chat_for_list(self.said_raw)
       let held = match base_codec::json_get(raw, "unread") {
         Some(base_codec::Json::Bool(b)) if b == self.unread => raw
         _ => nv_set(raw, "unread", base_codec::json_bool(self.unread))
