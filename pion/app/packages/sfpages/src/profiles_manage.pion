@@ -363,13 +363,15 @@ fn pm_matches_status(r : codec::Json, filter : Int) -> Bool {
 }
 
 ///|
-/// Whether a row matches the selected sharing policy filter: 0=All, 1=Unshared, 2=Whitelist, 3=Manual.
+/// Whether a row matches the selected sharing policy filter: 0=All, 1=Unshared, 2=Whitelist, 3=Manual, 4=Monoid pool.
 fn pm_matches_share(r : codec::Json, filter : Int) -> Bool {
   let rv = Some(r)
+  let pooled = profile_row_is_pooled(rv)
   match filter {
-    1 => !settings::flag(rv, "shared")
-    2 => settings::flag(rv, "shared") && settings::flag(rv, "shareAuto")
-    3 => settings::flag(rv, "shared") && !settings::flag(rv, "shareAuto")
+    1 => !pooled && !settings::flag(rv, "shared")
+    2 => !pooled && settings::flag(rv, "shared") && settings::flag(rv, "shareAuto")
+    3 => !pooled && settings::flag(rv, "shared") && !settings::flag(rv, "shareAuto")
+    4 => pooled
     _ => true
   }
 }
@@ -1041,12 +1043,13 @@ pub fn profiles_manage_node(v : view::View, src : sfbase::Source, core : setting
             1 => sf::t("web-pages.profiles.sharing.filter.unshared")
             2 => sf::t("web-pages.profiles.sharing.filter.whitelist")
             3 => sf::t("web-pages.profiles.sharing.filter.custom")
+            4 => profile_pool_label()
             _ => sf::t("web-pages.profiles.manage.allSharing")
           }
         }
         sf::action_box_node(sh_wrap, sh_lbl, fn(at) {
           let cur = signals::untracked(fn() { share_filter.get() })
-          sf::menu([Some(sf::menu_item_of(sf::t("web-pages.profiles.manage.allSharing"), fn() { share_filter.set(0) }, checked=cur == 0),), Some(sf::menu_item_of(sf::t("web-pages.profiles.sharing.filter.unshared"), fn() { share_filter.set(1) }, checked=cur == 1),), Some(sf::menu_item_of(sf::t("web-pages.profiles.sharing.filter.whitelist"), fn() { share_filter.set(2) }, checked=cur == 2),), Some(sf::menu_item_of(sf::t("web-pages.profiles.sharing.filter.custom"), fn() { share_filter.set(3) }, checked=cur == 3),)], from=sf::Beside::Node(at))
+          sf::menu([Some(sf::menu_item_of(sf::t("web-pages.profiles.manage.allSharing"), fn() { share_filter.set(0) }, checked=cur == 0),), Some(sf::menu_item_of(sf::t("web-pages.profiles.sharing.filter.unshared"), fn() { share_filter.set(1) }, checked=cur == 1),), Some(sf::menu_item_of(sf::t("web-pages.profiles.sharing.filter.whitelist"), fn() { share_filter.set(2) }, checked=cur == 2),), Some(sf::menu_item_of(sf::t("web-pages.profiles.sharing.filter.custom"), fn() { share_filter.set(3) }, checked=cur == 3),), Some(sf::menu_item_of(profile_pool_label(), fn() { share_filter.set(4) }, checked=cur == 4),)], from=sf::Beside::Node(at))
         }, fn(btn) {
           sf::style_node(btn, fn() { pm_station_btn().then(ui::style(min_h=.Fixed(sf::button_height()))) }, in_row=true, loc="src/sfpages/profiles_manage.pion@stillfail")
           sf::hover_ground_node(btn)
