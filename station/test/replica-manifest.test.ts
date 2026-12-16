@@ -199,7 +199,7 @@ test("1. Canonical manifest codec, empty set, MoonBit/TS parity, compact IPC and
   const leaf00 = enc.leaves.get(enc.buckets["00"]!)!;
   assert.equal(leaf00.bytes.toString("utf8"), `{"v":1,"files":{"${h00a}":1,"${h00b}":2}}`);
 
-  // TS Exporter (head.json naming the manifest, `compactDiskHeads`) vs Pion's runner (IPC compact, head.json inline)
+  // TS Exporter (head.json naming the manifest, `compactDiskHeads`) vs Pion's runner (`--compact-disk-heads`: the same)
   const s = makeTranscriptStation("d72a-parity");
   const tsReplica = join(s.data, "replica-ts");
   const mbReplica = join(s.data, "replica-mb");
@@ -250,12 +250,14 @@ test("1. Canonical manifest codec, empty set, MoonBit/TS parity, compact IPC and
     const mbHead = mbPass.heads[HOME]!;
     assert.equal(mbHead.transcriptFiles, undefined, "Pion IPC head omits transcriptFiles");
     assert.ok(typeof mbHead.transcriptManifest === "string", "Pion IPC head carries transcriptManifest");
-    // (the station's runner, before head.json names manifests on disk too, `--compact-disk-heads`: inline there)
+    // The station's runner passes `--compact-disk-heads`: head.json names the manifest, as TS `compactDiskHeads` does.
     const mbDiskHead = JSON.parse(readFileSync(join(mbReplica, "own", HOME, mbHead.gen, "head.json"), "utf8")) as Head;
-    assert.equal(mbDiskHead.transcriptManifest, undefined, "Pion's runner keeps head.json inline");
-    assert.deepEqual(mbDiskHead.transcriptFiles, tsResolved);
+    assert.equal(mbDiskHead.transcriptManifest, mbHead.transcriptManifest, "Pion's head.json names the IPC head's manifest");
+    assert.equal(mbDiskHead.transcriptFiles, undefined, "Pion's head.json carries no inline transcriptFiles");
     assert.equal(mbHead.transcriptManifest, tsHead.transcriptManifest, "Pion and TS make the same manifest root");
     assert.deepEqual(await loadLocalTranscriptFiles(mbReplica, mbHead), tsResolved);
+    rmSync(join(mbReplica, "manifests"), { recursive: true, force: true });
+    await assert.rejects(() => loadLocalTranscriptFiles(mbReplica, mbHead), /names it alone/, "Pion's compact head.json never rebuilds");
   }
 });
 
