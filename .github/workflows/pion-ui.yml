@@ -576,31 +576,26 @@ jobs:
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
           T0="$(date +%s)"
-          # (the scripts' own tests beside pionc check, each its own log, all said whatever they end in)
-          python3 pion/app/scripts/test_ci_run_sharded_tests.py > "$RUNNER_TEMP/py_sharded.log" 2>&1 &
+          # (start the four script tests at nice -n 10 so they yield peak CPUs to pionc and overlap with Phase 2 instead of
+          # blocking Phase 2 behind a 20s wait barrier; each writes its own log and all 8 exit codes are asserted below)
+          nice -n 10 python3 pion/app/scripts/test_ci_run_sharded_tests.py > "$RUNNER_TEMP/py_sharded.log" 2>&1 &
           PID_PY_SHARDED=$!
-          python3 pion/app/scripts/test_ci_plan_pion_ui.py > "$RUNNER_TEMP/py_plan.log" 2>&1 &
+          nice -n 10 python3 pion/app/scripts/test_ci_plan_pion_ui.py > "$RUNNER_TEMP/py_plan.log" 2>&1 &
           PID_PY_PLAN=$!
-          python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_android_java.log" 2>&1 &
+          nice -n 10 python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_android_java.log" 2>&1 &
           PID_PY_JAVA=$!
-          ( set -e; python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py; python3 pion/app/scripts/test_check_shell_syntax.py; python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py ) > "$RUNNER_TEMP/py_git.log" 2>&1 &
+          nice -n 10 sh -ec 'python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py; python3 pion/app/scripts/test_check_shell_syntax.py; python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py' > "$RUNNER_TEMP/py_git.log" 2>&1 &
           PID_PY_GIT=$!
           RC_CHECK=0
           { "$PIONC" check --json pion/ui > "$RUNNER_TEMP/check_ui.json" && "$PIONC" check --json pion/app > "$RUNNER_TEMP/check_app.json"; } || RC_CHECK=$?
-          RC_PY_SHARDED=0; RC_PY_PLAN=0; RC_PY_JAVA=0; RC_PY_GIT=0
-          wait "$PID_PY_SHARDED" || RC_PY_SHARDED=$?
-          wait "$PID_PY_PLAN" || RC_PY_PLAN=$?
-          wait "$PID_PY_JAVA" || RC_PY_JAVA=$?
-          wait "$PID_PY_GIT" || RC_PY_GIT=$?
-          cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" 2>/dev/null || true
-          for f in sharded plan android_java git; do echo "== py_$f"; cat "$RUNNER_TEMP/py_$f.log"; done
-          test "$RC_CHECK" -eq 0
-          test "$RC_PY_SHARDED" -eq 0
-          test "$RC_PY_PLAN" -eq 0
-          test "$RC_PY_JAVA" -eq 0
-          test "$RC_PY_GIT" -eq 0
           T1="$(date +%s)"
-          echo "Phase pionc check (30 pkgs) + scripts' tests: $((T1 - T0))s"
+          echo "Phase pionc check (30 pkgs): $((T1 - T0))s"
+          if [ "$RC_CHECK" -ne 0 ]; then
+            kill "$PID_PY_SHARDED" "$PID_PY_PLAN" "$PID_PY_JAVA" "$PID_PY_GIT" 2>/dev/null || true
+            wait "$PID_PY_SHARDED" "$PID_PY_PLAN" "$PID_PY_JAVA" "$PID_PY_GIT" 2>/dev/null || true
+            cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" 2>/dev/null || true
+            exit "$RC_CHECK"
+          fi
           # (four at once, each its own log, all said whatever they end in: pion/ui's tests then its motion judge gates
           # (60fps + 120fps), the core app's tests, and the two wasm32 builds; the client core's own packages the web
           # runs are built to wasm32 in pion-client-core-contract, which every change to them runs on a pull request too)
@@ -631,16 +626,27 @@ jobs:
             -p sfdesk -p sf_smoke > "$RUNNER_TEMP/test_app.json" 2>&1 &
           PID_APP=$!
           RC_WASM_UI=0; RC_WASM_CORE=0; RC_UI=0; RC_APP=0
+          RC_PY_SHARDED=0; RC_PY_PLAN=0; RC_PY_JAVA=0; RC_PY_GIT=0
           wait "$PID_WASM_UI" || RC_WASM_UI=$?
           wait "$PID_WASM_CORE" || RC_WASM_CORE=$?
           wait "$PID_UI" || RC_UI=$?
           wait "$PID_APP" || RC_APP=$?
+          wait "$PID_PY_SHARDED" || RC_PY_SHARDED=$?
+          wait "$PID_PY_PLAN" || RC_PY_PLAN=$?
+          wait "$PID_PY_JAVA" || RC_PY_JAVA=$?
+          wait "$PID_PY_GIT" || RC_PY_GIT=$?
           T2="$(date +%s)"
-          echo "Phase test_ui+sf_motion | 13_core_app | wasm32 ui | wasm32 core: $((T2 - T1))s (step total: $((T2 - T0))s)"
+          echo "Phase test_ui+sf_motion | 13_core_app | wasm32 ui | wasm32 core + scripts' tests: $((T2 - T1))s (step total: $((T2 - T0))s)"
+          cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" 2>/dev/null || true
+          for f in sharded plan android_java git; do echo "== py_$f"; cat "$RUNNER_TEMP/py_$f.log" 2>/dev/null || echo "(none)"; done
           for f in test_ui.json sf_motion.log test_app.json wasm_ui.log wasm_core.log; do
             echo "== $f"
             cat "$RUNNER_TEMP/$f" 2>/dev/null || echo "(none)"
           done
+          test "$RC_PY_SHARDED" -eq 0
+          test "$RC_PY_PLAN" -eq 0
+          test "$RC_PY_JAVA" -eq 0
+          test "$RC_PY_GIT" -eq 0
           test "$RC_WASM_UI" -eq 0
           test "$RC_WASM_CORE" -eq 0
           test "$RC_UI" -eq 0

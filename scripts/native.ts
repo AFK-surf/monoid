@@ -267,7 +267,7 @@ type Part = {
   env?: string;
   /// What goes into it, as git paths (by target when they differ); and how it is built, as data (both are in the key).
   inputs?: string[] | ((target: Target) => string[]);
-  recipe: (target: Target) => unknown;
+  recipe: (target: Target, of?: (paths: string[]) => [string, string][]) => unknown;
   /// Built with no Rust: the toolchain is not in its key. With its own zig: that one is (not ZIG).
   rust?: false;
   zig?: string;
@@ -645,7 +645,7 @@ function withGhosttyVt(part: Part): Part {
   return {
     ...part,
     files: (t) => (t === "win32-arm64" ? [...part.files(t), dll] : part.files(t)),
-    recipe: (t) => ({ ...(part.recipe(t) as object), ...(linked(t) ? { ghosttyVt: key("ghostty-vt", t) } : {}), ...(t === "win32-arm64" ? { ghosttyVtDll: dll } : {}) }),
+    recipe: (t, of) => ({ ...(part.recipe(t, of) as object), ...(linked(t) ? { ghosttyVt: key("ghostty-vt", t, of) } : {}), ...(t === "win32-arm64" ? { ghosttyVtDll: dll } : {}) }),
     build(t, out) {
       const before = process.env.GHOSTTY_VT_DIR;
       const dir = linked(t) ? ensure("ghostty-vt", t) : null;
@@ -730,7 +730,7 @@ const PARTS: Record<string, Part> = {
     env: "STILLFAIL_PION_READER",
     rust: false,
     inputs: PION_READER_INPUTS,
-    recipe: (t) => ({ pion: "native release", shell: t === "darwin-arm64" ? key("shell-apple", t) : key("shell-station", t) }),
+    recipe: (t, of) => ({ pion: "native release", shell: t === "darwin-arm64" ? key("shell-apple", t, of) : key("shell-station", t, of) }),
     build(t, out) {
       const mac = osPlatform() === "darwin" && osArch() === "arm64";
       const linux = osPlatform() === "linux" && osArch() === "x64";
@@ -754,9 +754,9 @@ const PARTS: Record<string, Part> = {
     env: "STILLFAIL_STATION_PION",
     rust: false,
     inputs: STATION_HOST_INPUTS,
-    recipe: (t) => ({
+    recipe: (t, of) => ({
       pionStationHost: "native release",
-      shell: t === "darwin-arm64" ? key("shell-apple-station", t) : key("shell-station", t),
+      shell: t === "darwin-arm64" ? key("shell-apple-station", t, of) : key("shell-station", t, of),
     }),
     build(t, out) {
       const mac = osPlatform() === "darwin" && osArch() === "arm64";
@@ -1233,19 +1233,57 @@ function settle(files: Map<string, string>): [string, string][] {
 /// or a directory named as it is, and `:(exclude,glob)` with `*`, `?` and `**/` (git's wildmatch with WM_PATHNAME).
 /// Anything else (other magic, a wildcard in a plain path, `.`, `./`, a trailing slash, a class): null, for git.
 export function pathspec(paths: string[]): ((file: string) => boolean) | null {
-  const named: string[] = [], excluded: RegExp[] = [];
+  const namedExact = new Set<string>();
+  const prefixByFirst = new Map<string, string[]>();
+  const excludedByFirst = new Map<string, RegExp[]>();
+  const excludedAny: RegExp[] = [];
   for (const p of paths) {
     if (p.startsWith(":(exclude,glob)")) {
-      const re = globRe(p.slice(":(exclude,glob)".length));
+      const glob = p.slice(":(exclude,glob)".length);
+      const re = globRe(glob);
       if (!re) return null;
-      excluded.push(re);
+      const slash = glob.indexOf("/");
+      if (slash > 0 && !/[*?]/.test(glob.slice(0, slash))) {
+        const first = glob.slice(0, slash);
+        let list = excludedByFirst.get(first);
+        if (!list) { list = []; excludedByFirst.set(first, list); }
+        list.push(re);
+      } else {
+        excludedAny.push(re);
+      }
     } else if (!p || p.startsWith(":") || /[*?[\\]/.test(p) || p.endsWith("/") || p.startsWith("/")
       || p.split("/").some((s) => s === "" || s === "." || s === "..")) {
       return null;
-    } else named.push(p);
+    } else {
+      namedExact.add(p);
+      const slash = p.indexOf("/");
+      const first = slash < 0 ? p : p.slice(0, slash);
+      let list = prefixByFirst.get(first);
+      if (!list) { list = []; prefixByFirst.set(first, list); }
+      list.push(p + "/");
+    }
   }
-  if (named.length === 0) return null;
-  return (file) => named.some((p) => file === p || file.startsWith(p + "/")) && !excluded.some((re) => re.test(file));
+  if (namedExact.size === 0) return null;
+  return (file) => {
+    const slash = file.indexOf("/");
+    const first = slash < 0 ? file : file.slice(0, slash);
+    let ok = namedExact.has(file);
+    if (!ok && slash >= 0) {
+      const prefixes = prefixByFirst.get(first);
+      if (prefixes) {
+        for (let i = 0; i < prefixes.length; i++) {
+          if (file.startsWith(prefixes[i]!)) { ok = true; break; }
+        }
+      }
+    }
+    if (!ok) return false;
+    const byFirst = excludedByFirst.get(first);
+    if (byFirst) {
+      for (let i = 0; i < byFirst.length; i++) if (byFirst[i]!.test(file)) return false;
+    }
+    for (let i = 0; i < excludedAny.length; i++) if (excludedAny[i]!.test(file)) return false;
+    return true;
+  };
 }
 function globRe(glob: string): RegExp | null {
   if (!glob || /[[\\]/.test(glob) || glob.startsWith(":")) return null;
@@ -1265,7 +1303,7 @@ export function key(part: string, target: Target, of: (paths: string[]) => [stri
   // (Windows on ARM64's station parts, cargo-zigbuild's and pionc's from Linux, have it too; its MSVC parts and the
   // prebuilt ghostty-vt, built elsewhere, never had it in their keys)
   const zig = target.startsWith("linux") || (target === "win32-x64" && !onWindows(part, target)) || (target === "win32-arm64" && !onWindows(part, target) && !p.prebuilt) ? (p.zig ?? ZIG) : undefined;
-  const what = { part, target, toolchain: p.rust === false ? undefined : TOOLCHAIN, zig, recipe: p.recipe(target), files: p.files(target), inputs: of(inputsFor(p, target)) };
+  const what = { part, target, toolchain: p.rust === false ? undefined : TOOLCHAIN, zig, recipe: p.recipe(target, of), files: p.files(target), inputs: of(inputsFor(p, target)) };
   return createHash("sha256").update(JSON.stringify(what)).digest("hex").slice(0, 24);
 }
 const asset = (part: string, target: Target, k: string) => `${part}-${target}-${k}.tar.gz`;
