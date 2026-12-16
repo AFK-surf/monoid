@@ -119,7 +119,7 @@ fn wr_match(start : Int, end : Int, g1s : Int, g1e : Int, g2s : Int, g2e : Int) 
 
 // ── the patterns, each at one place of the part `[lo, hi)` it is run on ──
 
-/// `REF_LINK`: `[title](…/chats/… or …/o/<ws>/<st>/…)`.
+/// A chat or station mention, written as a Markdown link.
 fn wr_ref_link_at(u : Array[Int], s : Int, hi : Int) -> Option[WMatch] {
   if u[s] != 91 {
     return None
@@ -135,10 +135,18 @@ fn wr_ref_link_at(u : Array[Int], s : Int, hi : Int) -> Option[WMatch] {
   let q = t + 2
   let mut r = q
   while true {
-    // `/chats/`, else `/o/<a>/<b>/`
     let mut r2 = -1
     if wr_lit(u, r, hi, "/chats/") {
       r2 = r + 7
+    } else if wr_lit(u, r, hi, "/w/") {
+      let a = wr_run_not(u, r + 3, hi, true)
+      if a > 0 && wr_lit(u, r + 3 + a, hi, "/s/") {
+        let p = r + 6 + a
+        let b = wr_run_not(u, p, hi, true)
+        if b > 0 && p + b < hi && u[p + b] == 41 {
+          return Some(wr_match(s, p + b + 1, s + 1, t, q, p + b))
+        }
+      }
     } else if wr_lit(u, r, hi, "/o/") {
       let a = wr_run_not(u, r + 3, hi, true)
       if a >= 1 && r + 3 + a < hi && u[r + 3 + a] == 47 {
@@ -457,8 +465,12 @@ fn WRead::linked(self : WRead, lo : Int, hi : Int) -> Unit {
         self.placed.push(WPlaced::{ run: wr_run(words_str(self.u, m.start, m.end)), at: part.at })
       }
       Some(m) => {
-        let run = wr_linked_run(words_str(self.u, m.g1s, m.g1e), words_str(self.u, m.g2s, m.g2e), origin=self.origin)
-        if run.to.is_none() {
+        let href = words_str(self.u, m.g2s, m.g2e)
+        let run = wr_linked_run(words_str(self.u, m.g1s, m.g1e), href, origin=self.origin)
+        if is_station_ref(href, origin=self.origin) {
+          // Keep the @ styling and clickable label without requesting a chat preview.
+          self.placed.push(WPlaced::{ run: WRun::{ ..run, ref_: true }, at: part.at })
+        } else if run.to.is_none() {
           self.plain(part.at, part.end)
         } else {
           self.placed.push(WPlaced::{ run, at: part.at })

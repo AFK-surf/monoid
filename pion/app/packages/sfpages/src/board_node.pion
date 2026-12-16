@@ -2108,7 +2108,7 @@ fn draft_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, own :
           t.show(fn() { marked() }, at_once=true, fn(w) {
             sf::runs_node(w, fn() {
               collections::opt_map(d(), fn(d) {
-                sfbase::person_runs(d.title, Some(sfbase::serialized_words_runs(d.title)), sf::theme().p.accent, chat_agents=fn(h) { sfbase::refs_live_agents(src, h) })
+                sfbase::person_runs(d.title, Some(sfbase::serialized_words_runs(d.title)), sf::theme().p.accent, chat_agents=fn(h) { sfbase::refs_live_agents(src, h) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) })
               }).unwrap_or([])
             }, fn() { card_title_look }, loc="src/sfpages/board_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/board_node.pion@stillfail")
@@ -2559,7 +2559,7 @@ fn board_chat_card(row : view::View, src : sfbase::Source, tips : sf::TipLayer, 
             t.show(fn() { rich() is Some(_) }, at_once=true, fn(w) {
               sf::runs_node(w, fn() {
                 match rich() {
-                  Some(raw) => sfbase::person_runs(raw, Some(sfbase::serialized_words_runs(raw)), sf::theme().p.accent, chat_agents=fn(href) { sfbase::refs_live_agents(src, href) })
+                  Some(raw) => sfbase::person_runs(raw, Some(sfbase::serialized_words_runs(raw)), sf::theme().p.accent, chat_agents=fn(href) { sfbase::refs_live_agents(src, href) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) })
                   Option::None => []
                 }
               }, look, loc="src/sfpages/board_node.pion@stillfail") |> ignore

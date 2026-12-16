@@ -266,7 +266,7 @@ fn sent_elsewhere_body(v : view::View, src : sfbase::Source, here : MessageNodeH
   }, Some(fn(r) { elsewhere_route_node(r, s) }), fn(b) {
     // (its words in its body itself, as they are (none: nothing of them laid out); what is read in it starts there,
     // under its head line; what is picked of it of its key, its words alone)
-    let w = sf::markdown_node(b, fn() { s().text }, chat_agents=fn(h) { sfbase::refs_live_agents(src, h) }, size=fn() { body_size }, typography=fn() {
+    let w = sf::markdown_node(b, fn() { s().text }, chat_agents=fn(h) { sfbase::refs_live_agents(src, h) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) }, size=fn() { body_size }, typography=fn() {
       sf::MdTypography::{ ..sf::md_typography_default, prose_scale: sfbase::prose_text_scale(), code_scale: sfbase::code_text_scale(), line_scale: sfbase::prose_line_scale() }
     }, bleed=fn() { if here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } }, bleed_end=fn() { if here.picture is Some(_) { 0.0 } else { chat_table_bleed_end(src, (here.width)()) } }, on_link=fn(h) { sfbase::open_link(h) }, on_link_hold=Some(fn(href, rect) {
       let text = signals::untracked(fn() { s().text })

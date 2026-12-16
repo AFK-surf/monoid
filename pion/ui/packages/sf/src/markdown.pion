@@ -697,6 +697,31 @@ fn bare_chats(xs : Array[MdInline], out : Array[String]) -> Unit {
 }
 
 ///|
+/// Every non-bare station mention address in `xs`, each once, appended to `out`.
+fn station_links(xs : Array[MdInline], out : Array[String]) -> Unit {
+  let seen : Map[String, Bool] = Map::new()
+  for st in out {
+    seen.set(st, true)
+  }
+  station_links_seen(xs, out, seen)
+}
+
+///|
+fn station_links_seen(xs : Array[MdInline], out : Array[String], seen : Map[String, Bool]) -> Unit {
+  for x in xs {
+    match x {
+      MdInline::Link(_, _, to) =>
+      if !to.bare && to.station != "" && to.card == "" && !seen.contains(to.station) {
+        seen.set(to.station, true)
+        out.push(to.station)
+      }
+      .Emph(c) | .Strong(c) | .Strike(c) => station_links_seen(c, out, seen)
+      _ => ()
+    }
+  }
+}
+
+///|
 /// The web's own tones where the message's parts use them, on every screen (as Markdown.kt's webMuted, webSubtle,
 /// webLine).
 fn web() -> Palette {
@@ -799,8 +824,9 @@ fn emph_ink_for(block_ink : Int64) -> Int64 {
 /// draws upright in `emph_ink` (never slanted) while keeping `emph=true` so
 /// copied HTML preserves `<em>`; inline code and links keep their own colours
 /// upright.
-fn runs_of(xs : Array[MdInline], out : Array[text::Run], bold : Bool, emph : Bool, strike : Bool, link : String, accent : Int64, emph_ink : Int64, titles : collections::OrderedMap[String, String], services : collections::OrderedMap[String, ServiceInline], paths : Bool, agents? : collections::OrderedMap[String, Array[(String, String)]]) -> Unit {
+fn runs_of(xs : Array[MdInline], out : Array[text::Run], bold : Bool, emph : Bool, strike : Bool, link : String, accent : Int64, emph_ink : Int64, titles : collections::OrderedMap[String, String], services : collections::OrderedMap[String, ServiceInline], paths : Bool, agents? : collections::OrderedMap[String, Array[(String, String)]], stations? : collections::OrderedMap[String, (String, String, Bool)]) -> Unit {
   let agents = match agents { Some(x) => x, None => collections::ordered_map_new() }
+  let stations = match stations { Some(x) => x, None => collections::ordered_map_new() }
   let emph_color = if emph && link == "" { emph_ink } else { 0L }
   for x in xs {
     match x {
@@ -817,9 +843,9 @@ fn runs_of(xs : Array[MdInline], out : Array[text::Run], bold : Bool, emph : Boo
       // over it (the message's on_link_shown); else its words as code
       .FileRef(_, path, line, shown) if paths && link == "" => out.push(file_chip_run(path, line, shown, emph=emph))
       .FileRef(s, _, _, _) => out.push(text::span(s, code=true, bold=bold, emph=emph, strike=strike, link=link))
-      .Emph(c) => runs_of(c, out, bold, true, strike, link, accent, emph_ink, titles, services, paths, agents=agents)
-      .Strong(c) => runs_of(c, out, true, emph, strike, link, accent, emph_ink, titles, services, paths, agents=agents)
-      .Strike(c) => runs_of(c, out, bold, emph, true, link, accent, emph_ink, titles, services, paths, agents=agents)
+      .Emph(c) => runs_of(c, out, bold, true, strike, link, accent, emph_ink, titles, services, paths, agents=agents, stations=stations)
+      .Strong(c) => runs_of(c, out, true, emph, strike, link, accent, emph_ink, titles, services, paths, agents=agents, stations=stations)
+      .Strike(c) => runs_of(c, out, bold, emph, true, link, accent, emph_ink, titles, services, paths, agents=agents, stations=stations)
       MdInline::Link(href, c, to) if link == "" && to.card == "service" => {
         let words = md_plain(c)
         let info = collections::ordered_map_get_mapkey(services, href)
@@ -833,6 +859,14 @@ fn runs_of(xs : Array[MdInline], out : Array[text::Run], bold : Bool, emph : Boo
           Option::None => ("", false)
         }
         service_chip_runs(out, href, shown, status, stopped, bold=bold, emph=emph, strike=strike)
+      }
+      MdInline::Link(href, c, to) if link == "" && !to.bare && to.station != "" && to.card == "" => {
+        // A station mention leads with its device icon (falling back to `#` only when no icon/glyph assets exist).
+        let (emoji, icon, is_this) = collections::ordered_map_get_mapkey(stations, to.station).unwrap_or(("", "", false))
+        if !station_lead_runs(out, href, accent, emoji, icon, is_this, bold=bold, emph=emph, strike=strike) {
+          out.push(text::span("#", bold=bold, emph=emph, strike=strike, link=href, color=accent))
+        }
+        out.push(text::span(md_plain(c), bold=bold, emph=emph, strike=strike, link=href, color=accent))
       }
       MdInline::Link(href, c, to) if link == "" && to.chat => {
         // a reference to another chat: the marks of who made its agents' models (`agents`, as the message says them;
@@ -854,7 +888,7 @@ fn runs_of(xs : Array[MdInline], out : Array[text::Run], bold : Bool, emph : Boo
       MdInline::Link(href, _, to) if link == "" && collections::ordered_map_get_mapkey(titles, href) is Some(title) && to.bare =>
       out.push(text::span(title, bold=bold, emph=emph, strike=strike, link=href))
       MdInline::Link(href, c, to) => {
-        runs_of(c, out, bold, emph, strike, href, accent, emph_ink, titles, services, paths, agents=agents)
+        runs_of(c, out, bold, emph, strike, href, accent, emph_ink, titles, services, paths, agents=agents, stations=stations)
         if link == "" && is_external_web_link(href, to) {
           out.push(external_arrow_run(href, bold=bold, emph=emph, strike=strike))
         }

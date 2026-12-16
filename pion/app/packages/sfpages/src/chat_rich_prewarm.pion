@@ -138,6 +138,7 @@ fn chat_agent_prewarm_specs(src : sfbase::Source, here : MessageNodeHere, m : sf
     paths=m.by.agent != "",
     chat_title=chat_title_of(m),
     chat_agents=linked_agents_of(m),
+    station_mark=fn(st) { sfbase::station_mark_for(src, st) },
     from=collections::opt_map_or(piece, 0, fn(p) { p.from }),
     upto=collections::opt_map_or(piece, 1 << 30, fn(p) { p.upto }),
     rows=collections::opt_bind(piece, fn(p) { p.rows }),
@@ -162,7 +163,7 @@ fn chat_person_prewarm_specs(src : sfbase::Source, m : sfbase::Message, w : Doub
   } else { column }
   guard max_w > 0.0 else { return [] }
   let origin_x = if m.mine { Option::None } else { collections::opt_map(list_x, fn(lx) { lx + row_side(w) }) }
-  let runs = sfbase::person_runs(m.text, m.words, ref_ink, on_primary~, chat_title=chat_title_of(m), chat_agents=linked_agents_of(m), service_inline=fn(to) { sfbase::service_inline_of(src, to) })
+  let runs = sfbase::person_runs(m.text, m.words, ref_ink, on_primary~, chat_title=chat_title_of(m), chat_agents=linked_agents_of(m), station_mark=fn(st) { sfbase::station_mark_for(src, st) }, service_inline=fn(to) { sfbase::service_inline_of(src, to) })
   guard !runs.is_empty() else { return [] }
   let base = ui::style_words(sf::theme().t.words)
   let ps = sfbase::prose_text_scale()

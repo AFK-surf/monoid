@@ -387,12 +387,12 @@ pub fn md_of(md_store : store::MdStore, text : String, thread : Int, now_ms : In
   md_of_kept(md_store, text, thread, now_ms).0
 }
 
-fn md_has_chat_to(to : Option[base_codec::Json]) -> Bool {
+fn md_has_mention_to(to : Option[base_codec::Json]) -> Bool {
   match to {
     Some(j) =>
     match base_codec::json_get(j, "chat") {
       Some(base_codec::Json::Bool(true)) => true
-      _ => false
+      _ => base_codec::json_get(j, "station").is_some() && base_codec::json_get(j, "card").is_none()
     }
     None => false
   }
@@ -430,8 +430,8 @@ fn md_project_node(node : base_codec::Json, origin : String) -> (base_codec::Jso
       Some(base_codec::Json::Str(h)) => h
       _ => return (node, false)
     }
-    let next_to = link_to(href, origin~)
-    if md_has_chat_to(base_codec::json_get(attrs, "to")) == md_has_chat_to(next_to) {
+    let next_to = md_link_to(href, origin~)
+    if md_has_mention_to(base_codec::json_get(attrs, "to")) == md_has_mention_to(next_to) {
       return (node, false)
     }
     let next_fs : Array[(String, base_codec::Json)] = []

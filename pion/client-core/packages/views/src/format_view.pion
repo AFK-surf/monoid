@@ -7,6 +7,7 @@ import "base_codec"
 import "i18n"
 import "markdown"
 import "regex"
+import "words"
 
 let fv_day_ms : Int64 = 86400000.to_int64()
 let fv_min_ms : Int64 = 60000.to_int64()
@@ -174,10 +175,18 @@ pub fn format_relative_time(ms : Int64, now_ms : Int64, utc_offset_min : Int, la
 // Powered by `AFK-surf/pion-packages` `markdown-v0.6.0` (full CommonMark + GFM).
 // ---------------------------------------------------------------------------
 
+/// Markdown keeps a station address without turning it into a chat preview or a card.
+fn md_link_to(href : String, origin~ : String = "") -> Option[base_codec::Json] {
+  match words::station_of_ref(href, origin~) {
+    Some(station) => Some(base_codec::json_obj([("station", base_codec::json_str(station))]))
+    None => link_to(href, origin~)
+  }
+}
+
 /// A link's attributes with what it is to last, where it is to something the clients draw (`markdown.ts` `to`:
 /// `refLinks.ts` `linkTo`).
 fn md_link_attrs(af : Array[(String, base_codec::Json)], href : String) -> base_codec::Json {
-  match link_to(href) {
+  match md_link_to(href) {
     Some(to) => af.push(("to", to))
     None => ()
   }

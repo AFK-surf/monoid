@@ -188,3 +188,32 @@ test "words: odd and even escapes agree with parse_mentions" {
     mn_must(output.join("") == (if even { prefix + "title" } else { s }), "escaped text")
   }
 }
+
+test "station mention round trips in drafts without becoming a chat reference" {
+  let url = station_ref_link("https://app.still.fail/", "ws/st")
+  mn_must(url == "https://app.still.fail/w/ws/s/st", "station address")
+  let mark = "[字节 MacBook Pro](" + url + ")"
+  let shown = parse_mentions(mark)
+  mn_must(shown.text == "#字节 MacBook Pro" && shown.mentions.length() == 1, "station span")
+  mn_must(serialize_mentions(shown) == mark, "station link round trip")
+  let runs = words_runs_of(mark)
+  mn_must(runs.length() == 1 && runs[0].ref_ && runs[0].text == "字节 MacBook Pro" && runs[0].link == Some(url) && runs[0].to.is_none(), "sent station mention")
+  mn_must(mention_links_in(mark).is_empty(), "station cannot be shared as a chat")
+  for text in ["`" + mark + "`", "[other](https://example.org/w/ws/s/st)", "[page](" + url + "/profiles)", "[service](" + url + "?service=abc)"] {
+    mn_must(parse_mentions(text).mentions.is_empty(), "unexpected mention " + text)
+  }
+}
+
+test "station mention trigger respects code and word boundaries" {
+  mn_must(ref_at_pos("#", 1).is_none(), "chat-only field")
+  mn_must(ref_at_pos("#", 1, stations=true) == Some((0, "")), "bare hash")
+  mn_must(ref_at_pos("🌙 #家用", 6, stations=true) == Some((3, "家用")), "UTF-16 offset")
+  mn_must(ref_at_pos("@issue#12", 9, stations=true) == Some((0, "issue#12")), "chat with a number")
+  let closed = "```sh\n#Mac\n```\n#Mac"
+  mn_must(ref_at_pos(closed, 10, stations=true).is_none(), "inside closed fence")
+  mn_must(ref_at_pos(closed, words_units(closed).length(), stations=true).is_some(), "after closed fence")
+  mn_must(ref_at_pos("`type #Mac`", 10, stations=true).is_none(), "inline code")
+  for s in ["##", "##title", "# ", "word#Mac", "https://site/#Mac", "`#Mac", "```\n#Mac", "\\#Mac"] {
+    mn_must(ref_at_pos(s, words_units(s).length(), stations=true).is_none(), "plain text " + s)
+  }
+}

@@ -9,14 +9,14 @@ import "i18n"
 /// A reference's title is at most this many code points (`refs.ts` `TITLE`).
 let MENTION_TITLE_MAX : Int = 24
 
-/// A single mention span in the editor's shown text (UTF-16 offsets `[start, end)`, `text[start..end]` is `@title`).
+/// A single mention span in the editor's shown text (UTF-16 offsets `[start, end)`, `text[start..end]` is `@chat` or `#station`).
 pub struct MentionSpan {
   pub start : Int
   pub end : Int
   pub link : String
 }
 
-/// Editor-form draft: visible text (with `@title`) and its atomic mention spans in ascending non-overlapping order.
+/// Editor-form draft: visible text (with `@chat` or `#station`) and its atomic mention spans in ascending non-overlapping order.
 pub struct ShownDraft {
   pub text : String
   pub mentions : Array[MentionSpan]
@@ -162,8 +162,8 @@ pub fn encode_link_parens(href : String) -> String {
   sb.to_string()
 }
 
-/// A chat's page: under `base`, its station's pages, then the chat (`refs.ts` `link`).
-pub fn ref_link(base : String, station : String, id : String) -> String {
+/// The address in a station mention stays the same when its name changes.
+pub fn station_ref_link(base : String, station : String) -> String {
   let under = match station.index_of("/") {
     at if at >= 0 => "/w/" + station.slice(0, at) + "/s/" + station.slice(at + 1, station.length())
     _ => ""
@@ -172,7 +172,12 @@ pub fn ref_link(base : String, station : String, id : String) -> String {
   while b.ends_with("/") {
     b = b.slice(0, b.length() - 1)
   }
-  b + under + "/chats/" + encode_uri_component_str(id, encode_parens=true)
+  b + under
+}
+
+/// A chat's page under its station.
+pub fn ref_link(base : String, station : String, id : String) -> String {
+  station_ref_link(base, station) + "/chats/" + encode_uri_component_str(id, encode_parens=true)
 }
 
 /// Single link-identity resolver for mentions, cross-workspace checks, and deduplication:
@@ -215,7 +220,7 @@ fn mn_escaped(u : Array[Int], lo : Int, pos : Int) -> Bool {
   (k % 2) == 1
 }
 
-/// Parse non-code slice `u[lo..hi)` for unescaped `[title](chat_link)` mentions, appending to `sb` and `mentions`.
+/// Parse non-code slice `u[lo..hi)` for unescaped chat and station mentions, appending to `sb` and `mentions`.
 fn mn_parse_plain(u : Array[Int], lo : Int, hi : Int, sb : StringBuilder, shown_len : Array[Int], mentions : Array[MentionSpan], origin~ : String = "") -> Unit {
   let mut s = lo
   let mut plain_start = lo
@@ -224,7 +229,8 @@ fn mn_parse_plain(u : Array[Int], lo : Int, hi : Int, sb : StringBuilder, shown_
       match wr_ref_link_at(u, s, hi) {
         Some(m) => {
           let href = words_str(u, m.g2s, m.g2e)
-          if chat_link_id(href, origin~).is_some() {
+          let station = is_station_ref(href, origin~)
+          if station || chat_link_id(href, origin~).is_some() {
             if s > plain_start {
               sb.write_string(words_str(u, plain_start, s))
               shown_len[0] = shown_len[0] + (s - plain_start)
@@ -233,7 +239,7 @@ fn mn_parse_plain(u : Array[Int], lo : Int, hi : Int, sb : StringBuilder, shown_
             let start = shown_len[0]
             let title_u16 = m.g1e - m.g1s
             let end = start + 1 + title_u16
-            sb.write_string("@")
+            sb.write_string(if station { "#" } else { "@" })
             sb.write_string(title)
             shown_len[0] = end
             mentions.push(MentionSpan::{ start, end, link: href })
@@ -327,7 +333,7 @@ pub fn serialize_mentions(shown : ShownDraft) -> String {
     if sp.start > cursor {
       sb.write_string(words_str(u, cursor, sp.start))
     }
-    let title_start = if u[sp.start] == 64 && sp.start + 1 < sp.end { sp.start + 1 } else { sp.start }
+    let title_start = if (u[sp.start] == 64 || u[sp.start] == 35) && sp.start + 1 < sp.end { sp.start + 1 } else { sp.start }
     let title = words_str(u, title_start, sp.end)
     let href = encode_link_parens(sp.link)
     sb.write_string("[")
@@ -364,27 +370,28 @@ pub fn mention_links_in(serialized : String, origin~ : String = "") -> Array[(St
   out
 }
 
-/// Typed `@words` trigger at UTF-16 `caret` (`None` if not at `@` or inside a code block / inline code).
-pub fn ref_at_pos(text : String, caret : Int) -> Option[(Int, String)] {
+/// An @chat or (in the composer) #station query at the UTF-16 caret, outside code.
+/// Only a single mark at a word boundary opens the menu. A space ends a query, including a Markdown heading.
+pub fn ref_at_pos(text : String, caret : Int, stations~ : Bool = false) -> Option[(Int, String)] {
   let u = words_units(text)
   let n = u.length()
-  if caret < 0 || caret > n || in_code_at(text, caret) {
-    return None
-  }
+  if caret < 0 || caret > n { return None }
   let mut k = caret
   while k > 0 {
     let c = u[k - 1]
-    if words_space(c) || c == 64 || c == 91 || c == 93 || c == 40 || c == 41 {
-      break
-    }
+    if words_space(c) || c == 64 || c == 91 || c == 93 || c == 40 || c == 41 { break }
+    // A hash within a chat title is still searchable, as in @issue#12.
+    if stations && c == 35 && (k == 1 || words_space(u[k - 2])) { break }
     k -= 1
   }
-  if k == 0 || u[k - 1] != 64 || caret - k > 40 {
-    return None
-  }
-  if k - 1 > 0 && !words_space(u[k - 2]) {
-    return None
-  }
+  if k == 0 || caret - k > 40 || (k > 1 && !words_space(u[k - 2])) { return None }
+  let station = stations && u[k - 1] == 35
+  if !station && u[k - 1] != 64 { return None }
+  if station && k < caret && u[k] == 35 { return None }
+  // While typing a fenced block the closing line may not exist yet. Complete it
+  // only for the code check, leaving the draft and the offsets untouched.
+  let probe = if station && text.contains("```") { text + "\n```" } else { text }
+  if in_code_at(probe, caret) { return None }
   Some((k - 1, words_str(u, k, caret)))
 }
 

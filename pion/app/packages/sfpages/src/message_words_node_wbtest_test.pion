@@ -2293,3 +2293,30 @@ test "comma look: words said of one quote alone are what is copied of its messag
     panic("lifted \{lifted}")
   }
 }
+
+///|
+test "a sent station mention leads with its device icon in primary and non-primary bubbles" {
+  let url = "https://app.still.fail/w/ws1/s/st2"
+  let raw = "[Maple](" + url + ")"
+  let words = Some(sfbase::serialized_words_runs(raw))
+  let accent = sf::theme().p.accent
+  if sf::mention_monoid_drawing() is None { panic("missing chat mark in the test host") }
+  for primary in [true, false] {
+    let runs = sfbase::person_runs(raw, words, accent, on_primary=primary, station_mark=fn(_) { ("💻", "glyph:laptop:teal", false) })
+    if runs.length() != 2 || runs[0].drawing != sf::station_glyph_drawing("laptop") || runs[0].text != "" || runs[1].text != "Maple" {
+      panic("sent station mention must lead with its station device icon")
+    }
+    for run in runs {
+      if run.link != url || run.ground.is_some() != primary {
+        panic("station must keep its link and bubble styling")
+      }
+    }
+    let fallback = sfbase::person_runs(raw, words, accent, on_primary=primary)
+    if fallback.length() != 2 || fallback[0].drawing != sf::icon_inline_drawing("server") || fallback[1].text != "Maple" {
+      panic("station without custom mark must fall back to its server icon")
+    }
+    let chat = "[Maple](" + url + "/chats/s-c2)"
+    let other = sfbase::person_runs(chat, Some(sfbase::serialized_words_runs(chat)), accent, on_primary=primary)
+    if other.is_empty() || other[0].drawing.is_none() { panic("a chat still needs its mark") }
+  }
+}
