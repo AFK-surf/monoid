@@ -250,7 +250,7 @@ pub let viz_answer : String =
 
 // origin: chat_fixture.mbt:2790:5:1:1
 pub let widget_viz_answer : String =
-#|把内联 HTML 预览换成了原生 mbui 组件，零 WebView 开销，首帧直接算好高度：
+#|把内联 HTML 预览换成了原生 Pion 组件，零 WebView 开销，首帧直接算好高度：
 #|
 #|[发布与性能看板](release.mbui)
 
@@ -341,7 +341,7 @@ pub let fixture_viz_memory_widget : String =
 #|                  "subtitle": "skills/instrbench/SKILL.md · 在 Studio 上对比改前改后的指令数与布局次数",
 #|                  "open": false,
 #|                  "body": [
-#|                    { "type": "code", "text": "bash apps/mbui/scripts/instrbench.sh compare" }
+#|                    { "type": "code", "text": "bash pion/app/scripts/instrbench.sh compare" }
 #|                  ]
 #|                },
 #|                { "type": "divider" },
@@ -454,7 +454,7 @@ pub let fixture_viz_widget : String =
 #|  "root": {
 #|    "type": "card",
 #|    "title": "0.25.0 发布与性能看板",
-#|    "subtitle": "原生 mbui + Wasm 沙箱渲染",
+#|    "subtitle": "原生 Pion + Wasm 沙箱渲染",
 #|    "badge": "灰度 ${rollout_pct}%",
 #|    "badge_tone": "ok",
 #|    "children": [
@@ -517,7 +517,7 @@ pub let fixture_viz_widget : String =
 #|                  "nodes": [
 #|                    { "label": "Wasm 沙箱", "badge": "0.02 ms", "tone": "info" },
 #|                    { "label": "Signals", "badge": "第 ${runs} 轮", "tone": "accent" },
-#|                    { "label": "mbui 节点树", "badge": "GPU 直绘", "tone": "ok" }
+#|                    { "label": "Pion 节点树", "badge": "GPU 直绘", "tone": "ok" }
 #|                  ]
 #|                }
 #|              ]
@@ -575,7 +575,7 @@ pub let fixture_viz_widget : String =
 #|            "gap": 8,
 #|            "children": [
 #|              { "type": "badge", "label": "架构", "tone": "info" },
-#|              { "type": "text", "text": "多端共用一套 TS core 接口，组件圆角与间距遵循 mbui 阶梯" }
+#|              { "type": "text", "text": "多端共用一套 TS core 接口，组件圆角与间距遵循 Pion 阶梯" }
 #|            ]
 #|          }
 #|        ]
@@ -622,7 +622,7 @@ pub let fixture_viz_widget : String =
 pub let need_state : (String, String, String) = ("要你帮忙：在手机上试新列表", "need", "在手机上试新列表")
 
 // origin: chat_fixture.mbt:3798:5:33:33
-pub let working_step : String = "在 Willow 上跑整套检查：先编译 mbui 的原生测试，再逐个对比手机、平板和桌面三种宽度下的截图"
+pub let working_step : String = "在 Willow 上跑整套检查：先编译 Pion 的原生测试，再逐个对比手机、平板和桌面三种宽度下的截图"
 
 // origin: chat_fixture.mbt:3803:5:51:63
 pub let fix_working_now : signals::Ref[(String, String)] = signals::ref_new(("call:1", working_step))

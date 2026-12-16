@@ -498,7 +498,7 @@ jobs:
           path: |
             pion/app/out/win-updater
             ~/.cache/pion-station-toolchain
-          key: mbui-win-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          key: app-win-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
       - id: win-updater-check
         if: github.ref == 'refs/heads/main' && steps.plan.outputs.win_beta == 'true' && steps.win-updater-cache.outcome == 'success' && steps.win-updater-cache.outputs.cache-hit == 'true'
         run: |
@@ -3781,7 +3781,7 @@ jobs:
   # `pion/station/TOOLCHAIN` changed (`plan.outputs.mac_updater == 'true'`, <1% of commits), so a cold ~76 s
   # toolchain bootstrap + compile never eats `desktop-build`'s tight 5-minute (`JOB_END - 40`) bundling budget.
   # On the other ~99% of runs this job is skipped (saving a hosted `macos-26` slot and serial hop) and `desktop-build`
-  # restores `mbui-mac-updater-v2-*` inline from cache in ~2 s.
+  # restores `app-mac-updater-v2-*` inline from cache in ~2 s.
   desktop-updater-mac:
     needs: [plan]
     if: ${{ !cancelled() && !failure() && ((github.ref == 'refs/heads/main' && vars.MINI1 == 'off' && needs.plan.outputs.mac_beta == 'true') || needs.plan.outputs.release_smoke == 'true') && needs.plan.outputs.mac_updater == 'true' }}
@@ -3804,8 +3804,8 @@ jobs:
           path: |
             pion/app/out/mac/stillfail-updater-darwin-arm64
             ~/.cache/pion-station-toolchain
-          key: mbui-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
-          restore-keys: mbui-mac-updater-v2-
+          key: app-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          restore-keys: app-mac-updater-v2-
       - if: steps.updater-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6
         with:
@@ -3832,7 +3832,7 @@ jobs:
           path: |
             pion/app/out/mac/stillfail-updater-darwin-arm64
             ~/.cache/pion-station-toolchain
-          key: mbui-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          key: app-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-updater-mac-${{ github.sha }}
@@ -3912,7 +3912,7 @@ jobs:
           path: pion/app/out/mac/AppIcon-*
           key: app-mac-icon-beta-${{ hashFiles('pion/app/scripts/mac-icon.swift') }}
       # Take the prebuilt helper from `desktop-updater-mac` when updater/toolchain inputs changed; on the other ~99% of
-      # runs restore `mbui-mac-updater-v2-*` inline from cache (falling back to the prebuilt station toolchain cache if
+      # runs restore `app-mac-updater-v2-*` inline from cache (falling back to the prebuilt station toolchain cache if
       # evicted so an inline rebuild only compiles `pion/updater` in ~10 s). On Mini1 keep content-hashed binaries on
       # local disk across all runners (zero proxy download).
       - name: Ensure stillfail-updater (darwin-arm64, Mini1)
@@ -3951,8 +3951,8 @@ jobs:
           path: |
             pion/app/out/mac/stillfail-updater-darwin-arm64
             ~/.cache/pion-station-toolchain
-          key: mbui-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
-          restore-keys: mbui-mac-updater-v2-
+          key: app-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          restore-keys: app-mac-updater-v2-
       - if: runner.environment != 'self-hosted' && needs.desktop-updater-mac.result != 'success' && steps.updater-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6
         with:
@@ -3982,7 +3982,7 @@ jobs:
           path: |
             pion/app/out/mac/stillfail-updater-darwin-arm64
             ~/.cache/pion-station-toolchain
-          key: mbui-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          key: app-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
       # The pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui on hosted; ensure-pionc.sh
       # on Mini1's persistent disk, mirroring android and stable.yml), for mac-app.sh's link in the bundling step below.
       - name: The pure-Pion UI's pionc (Mini1)
@@ -4231,8 +4231,8 @@ jobs:
           path: |
             pion/app/out/win-updater
             ~/.cache/pion-station-toolchain
-          key: mbui-win-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
-          restore-keys: mbui-win-updater-v2-
+          key: app-win-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          restore-keys: app-win-updater-v2-
       - if: steps.updater-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6
         with:
@@ -4460,7 +4460,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: pion/app/out/setup-bare/setup-bare.exe
-          key: mbui-win-setup-bare-x64-v1-${{ hashFiles('pion/app/windows/setup.c', 'pion/app/native/station_uninstall.h', 'pion/app/native/station_with_app.h', 'pion/app/scripts/win.sh') }}
+          key: app-win-setup-bare-x64-v1-${{ hashFiles('pion/app/windows/setup.c', 'pion/app/native/station_uninstall.h', 'pion/app/native/station_with_app.h', 'pion/app/scripts/win.sh') }}
       - if: steps.setup-bare-cache.outputs.cache-hit == 'true'
         run: |
           touch pion/app/out/setup-bare/setup-bare.exe
@@ -4475,7 +4475,7 @@ jobs:
         continue-on-error: true
         with:
           path: pion/app/out/setup-bare/setup-bare.exe
-          key: mbui-win-setup-bare-x64-v1-${{ hashFiles('pion/app/windows/setup.c', 'pion/app/native/station_uninstall.h', 'pion/app/native/station_with_app.h', 'pion/app/scripts/win.sh') }}
+          key: app-win-setup-bare-x64-v1-${{ hashFiles('pion/app/windows/setup.c', 'pion/app/native/station_uninstall.h', 'pion/app/native/station_with_app.h', 'pion/app/scripts/win.sh') }}
       # (the build waited for till what follows it still fits before the job's end (JOB_END): the shell put beside it,
       # the installer packed, signed and its raw form zstd'd, its files put, 35 s; release.sh stopped by its own limit,
       # 25 s before the job's end, so the caches are saved after it: its files' put, the artifact and the caches ~18 s.
@@ -4711,7 +4711,7 @@ jobs:
           path: |
             pion/app/out/setup-bare/setup-bare.exe
             pion/app/out/setup-bare-arm64/setup-bare.exe
-          key: mbui-win-setup-bare-arm64-v1-${{ hashFiles('pion/app/windows/setup.c', 'pion/app/native/station_uninstall.h', 'pion/app/native/station_with_app.h', 'pion/app/scripts/win.sh', 'pion/app/scripts/win-compiler.sh') }}
+          key: app-win-setup-bare-arm64-v1-${{ hashFiles('pion/app/windows/setup.c', 'pion/app/native/station_uninstall.h', 'pion/app/native/station_with_app.h', 'pion/app/scripts/win.sh', 'pion/app/scripts/win-compiler.sh') }}
       - if: steps.setup-bare-cache.outputs.cache-hit == 'true'
         run: |
           touch pion/app/out/setup-bare/setup-bare.exe pion/app/out/setup-bare-arm64/setup-bare.exe
@@ -4728,7 +4728,7 @@ jobs:
           path: |
             pion/app/out/setup-bare/setup-bare.exe
             pion/app/out/setup-bare-arm64/setup-bare.exe
-          key: mbui-win-setup-bare-arm64-v1-${{ hashFiles('pion/app/windows/setup.c', 'pion/app/native/station_uninstall.h', 'pion/app/native/station_with_app.h', 'pion/app/scripts/win.sh', 'pion/app/scripts/win-compiler.sh') }}
+          key: app-win-setup-bare-arm64-v1-${{ hashFiles('pion/app/windows/setup.c', 'pion/app/native/station_uninstall.h', 'pion/app/native/station_with_app.h', 'pion/app/scripts/win.sh', 'pion/app/scripts/win-compiler.sh') }}
       - name: Build, pack and sign the beta Windows app for ARM64
         id: build
         env:

@@ -71,7 +71,6 @@ pub fn fix_preset(id : String, name : String, dirs : Array[String], instructions
 fn fix_repo(name : String) -> String {
   match name {
     "still.fail" => "github.com/AFK-surf/still.fail"
-    "mbui" => "github.com/AFK-surf/mbui"
     _ => "github.com/acme/" + name
   }
 }

@@ -523,7 +523,7 @@ test "a request on a device its person's trusted devices have not approved: 批�
 ///|
 test "settings' 共享调试: a grant the phone does not lend keeps its title whole, what it says clear of 收回" {
   let t = sfapptest::settings_tester("adb:", shows="settings-adb-unsigned", platform=2, loc="src/sfapp_pages_test/adb_test.mbt:506:11-506:77@stillfail")
-  let title = collections::opt_unwrap(t.rect_of("定时 · 每 15 分钟审 mbui 三条线"))
+  let title = collections::opt_unwrap(t.rect_of("定时 · 每 15 分钟审 Pion 三条线"))
   if !(title.2 > 200.0) { panic("assertion failed at adb_test.mbt:508: \{repr_tuple([dmath::format_double_shortest(title.0), dmath::format_double_shortest(title.1), dmath::format_double_shortest(title.2), dmath::format_double_shortest(title.3)])}") }
   let said = collections::arr_filter(t.words(), fn(w) { w.0 == "待确认" })
   let back = collections::arr_filter(t.words(), fn(w) { w.0 == "收回" })

@@ -55,7 +55,6 @@ static void test_path_checks(void) {
 
   check(sf_move_is_dev_build_path(@"/Users/dev/Library/Developer/Xcode/DerivedData/App/Monoid.app"), "DerivedData skipped");
   check(sf_move_is_dev_build_path(@"/Users/dev/monoid/pion/app/out/mac/monoid.app"), "pion/app/out skipped");
-  check(sf_move_is_dev_build_path(@"/Users/dev/monoid/apps/mbui/out/mac/still.fail.app"), "apps/mbui/out skipped");
   check(!sf_move_is_dev_build_path(@"/Users/alice/Downloads/monoid.app"), "Downloads not dev build");
   check(!sf_move_is_dev_build_path(@"/Volumes/Monoid/Monoid.app"), "Volumes not dev build");
 

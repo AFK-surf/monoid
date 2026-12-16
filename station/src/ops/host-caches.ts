@@ -265,14 +265,14 @@ export async function cleanDedicatedCaches(
   }
 
   const ciDir = join(home, "stillfail-ci");
-  const mbuiDir = join(ciDir, "mbui");
-  const mbcDir = join(mbuiDir, "mbc");
-  const [ciSt, mbuiSt, mbcSt] = await Promise.all([
+  const appCiDir = join(ciDir, "mbui");
+  const mbcDir = join(appCiDir, "mbc");
+  const [ciSt, appCiSt, mbcSt] = await Promise.all([
     verifyOwnedRealDir(ciDir, uid, homeSt.dev),
-    verifyOwnedRealDir(mbuiDir, uid, homeSt.dev),
+    verifyOwnedRealDir(appCiDir, uid, homeSt.dev),
     verifyOwnedRealDir(mbcDir, uid, homeSt.dev),
   ]);
-  if (ciSt === null || mbuiSt === null || mbcSt === null) {
+  if (ciSt === null || appCiSt === null || mbcSt === null) {
     return { mbcUnitsRemoved: 0, logicalBytesRemoved: 0, noGainBackoffTriggered: false };
   }
 

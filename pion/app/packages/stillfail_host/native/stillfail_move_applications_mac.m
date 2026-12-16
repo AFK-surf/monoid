@@ -124,7 +124,6 @@ static BOOL sf_move_is_dev_build_path(NSString *resolvedPath) {
   NSArray<NSString *> *markers = @[
     @"/DerivedData/",
     @"/pion/app/out/",
-    @"/apps/mbui/out/",
     @"/Contents/Developer/",
   ];
   for (NSString *m in markers) {

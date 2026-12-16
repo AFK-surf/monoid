@@ -101,7 +101,7 @@ decide() {
   mac_beta=false
   if has '^(pion/app/(macos|native|assets)/|pion/app/variants\.json$|client/(shell/|i18n/|Cargo\.(toml|lock)$)|libs/mesh-transport/|web/public/avatars/index\.json$|media/|vendor/|scripts/(release|mac-feeds)\.sh$|scripts/(native|delta|release-deltas|release-sign|release-included|changelog)\.ts$|shared/(release-(keys|signed)|delta)\.ts$|scripts/delta-fast\.c$|\.github/(release-desktop(-both)?\.sh|mac_signing\.py)$|pion/station/TOOLCHAIN$|pion/app/TOOLCHAIN(_SEED)?$|\.github/actions/pion-ui/)' || has_but '^(pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/(client-core|base|rules|sched)/(packages/|pion\.(toml|lock)$))' "$pion_beta_excl" || has_but '^(pion/updater/(packages/|scripts/build\.sh$|pion\.(toml|lock)$)|pion/base/packages/base_codec/)' '(_test\.(pion|c)$|/README\.md$)'; then mac_beta=true; fi
   # Prebuild the macOS Pion updater in its own job only when its inputs or station toolchain changed (<1% of commits);
-  # otherwise desktop-build restores mbui-mac-updater-v2-* inline from cache without spending a hosted macos-26 slot.
+  # otherwise desktop-build restores app-mac-updater-v2-* inline from cache without spending a hosted macos-26 slot.
   mac_updater=false
   if has '^pion/station/TOOLCHAIN$' || has_but '^(pion/updater/(packages/|scripts/build\.sh$|pion\.(toml|lock)$)|pion/base/packages/base_codec/)' '(_test\.(pion|c)$|/README\.md$)'; then mac_updater=true; fi
   # The beta Windows app: pion/app's in the Electron one's place (scripts/release.sh --beta desktop-win), released, as

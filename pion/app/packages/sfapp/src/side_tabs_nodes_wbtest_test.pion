@@ -90,17 +90,17 @@ test "中屏, 大屏: agent 往来 beside the chat, nodes: the chats written wit
   for win in side_tab_windows {
     let t = side_tab_at("chat-letters-side", win)
     if !(side_tab_faults(t) == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:70: " + win.0) }
-    if !(t.find("接手监督 mbui") is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:71: " + win.0) }
+    if !(t.find("接手监督 Pion") is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:71: " + win.0) }
     if !(t.find("3 条 · 5 分钟前") is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:72: " + win.0) }
     t.tap_text("BFT 备份尺寸分析")
     t.run_for(ui::move_most_ms)
-    if !(t.find("接手监督 mbui") is Option::None) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:75: \{win.0}: the list gone") }
+    if !(t.find("接手监督 Pion") is Option::None) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:75: \{win.0}: the list gone") }
     if !(t.find("BFT 备份尺寸分析") is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:76: \{win.0}: its title") }
     if !(t.find("补充一点：系统自带的 tar 能直接解 zstd") is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:77: \{win.0}: its letters") }
     if !(side_tab_faults(t) == []) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:78: \{win.0}: opened") }
     t.click(.Button, label=sf::t("web-main.letters.back"))
     t.run_for(ui::move_most_ms)
-    if !(t.find("接手监督 mbui") is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:81: \{win.0}: the list again") }
+    if !(t.find("接手监督 Pion") is Some(_)) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:81: \{win.0}: the list again") }
   }
 }
 
@@ -386,7 +386,7 @@ test "大屏: side_panel_node parks passive tabs (history/jobs/files/letters/thi
   if !(t.at_rest()) { panic("assertion failed at side_tabs_nodes_wbtest.mbt:373: at rest after cold opens") }
   if !(tree.due_count() == t.subtree_timeline_count(tree.root())) { panic("assert_eq failed at side_tabs_nodes_wbtest.mbt:374: 0 parked timers after cold opens") }
   // Hot-switch across all 5 passive tabs via side_front_pressed: body builds 0 nodes (at most tab_strip × toggle <= 6 nodes).
-  let checks : Array[(String, String, String)] = [("s-c1", "读了 src/ui/list.mbt 等 2 个文件，跑了测试", "后台任务"), ("files", "整个文件夹", "读了 src/ui/list.mbt 等 2 个文件，跑了测试"), ("letters", "接手监督 mbui", "整个文件夹"), ("things", "build.log", "接手监督 mbui"), ("jobs", "后台任务", "build.log")]
+  let checks : Array[(String, String, String)] = [("s-c1", "读了 src/ui/list.mbt 等 2 个文件，跑了测试", "后台任务"), ("files", "整个文件夹", "读了 src/ui/list.mbt 等 2 个文件，跑了测试"), ("letters", "接手监督 Pion", "整个文件夹"), ("things", "build.log", "接手监督 Pion"), ("jobs", "后台任务", "build.log")]
   for entry in checks {
     let (tab, visible_word, parked_word) = entry
     let (made, let_go) = side_kept_step(t, fn() { sfdesk::side_front_pressed(src, side_tab_chat, tab) })

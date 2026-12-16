@@ -245,7 +245,7 @@ jobs:
           file "$out"
           "$out" --version
 
-      # Keep hosted macos-26 `mbui-mac-updater-v2-*` warm on main even when `pipeline.yml`'s `desktop-build` runs on
+      # Keep hosted macos-26 `app-mac-updater-v2-*` warm on main even when `pipeline.yml`'s `desktop-build` runs on
       # Mini1 and skips `desktop-updater-mac`, so subsequent branch `release_smoke` runs hit cache instead of rebuilding.
       - name: Room for macOS updater cache save
         id: updater-save-room
@@ -255,7 +255,7 @@ jobs:
           if [ "$left" -ge 15 ]; then
             echo "ok=1" >> "$GITHUB_OUTPUT"
           else
-            echo "mbui-mac-updater-v2 not saved: ${left} s left"
+            echo "app-mac-updater-v2 not saved: ${left} s left"
           fi
 
       - if: github.ref == 'refs/heads/main' && steps.updater-save-room.outputs.ok == '1'
@@ -266,7 +266,7 @@ jobs:
           path: |
             pion/app/out/mac/stillfail-updater-darwin-arm64
             ~/.cache/pion-station-toolchain
-          key: mbui-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          key: app-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
