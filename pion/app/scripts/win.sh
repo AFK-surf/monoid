@@ -205,6 +205,24 @@ BEGIN
   END
 END
 RC
+  # monoid's app icons a person may pick (外观 › 应用图标, stillfail_app_icon_win.c), in monoid's programs alone: each
+  # windows/app-icons/<id>.ico an ICON from 101 on in icons.json's order, which RCDATA APPICONS lists (an id a line),
+  # so the installer carries nothing beside the program
+  case ${STILLFAIL_VARIANT:-preview} in
+    monoid | monoid-beta)
+      local k=101 ids
+      ids=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).icons.join(" "))' "$A/assets/app-icons/icons.json") || return 1
+      : > "$r/app-icons.txt"
+      for i in $ids; do
+        [ -f "$A/windows/app-icons/$i.ico" ] || { echo "win.sh: no windows/app-icons/$i.ico (pion/app/scripts/app-icons.py)" >&2; return 1; }
+        cp "$A/windows/app-icons/$i.ico" "$r/app-icon-$i.ico"
+        printf '%s ICON "app-icon-%s.ico"\n' "$k" "$i" >> "$r/app.rc"
+        printf '%s\n' "$i" >> "$r/app-icons.txt"
+        k=$((k + 1))
+      done
+      printf 'APPICONS RCDATA "app-icons.txt"\n' >> "$r/app.rc"
+      ;;
+  esac
   # (rc's options with -, not /: Git Bash hands /fo to Windows programs as a path)
   (cd "$r" && rc.exe -nologo -fo app.res app.rc) || return 1
   # (one name whatever is in it, the app's link flags the same from one build to the next)

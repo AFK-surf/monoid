@@ -6,9 +6,10 @@
 # kept as they are (made.json says of which masters; `--check` holds them to it with no image library):
 #   - the picker's thumbnails (sfapp_assets_native's app_icon_thumbs.pion and web/public/app-icons/NN-thumb.jpg:
 #     180 px JPEG, the app rounds them), and the two default faces' (00-stable, 00-beta: mac-icon.swift's);
-#   - Android's launcher art (android/app/src/app-icons/res/mipmap-xxxhdpi/app_icon_NN.webp: the 108 dp layer at
+#   - Android's launcher art (android/app/src/app-icons/res/drawable-xxxhdpi/app_icon_NN_art.webp: the 108 dp layer at
 #     432 px, the square on its middle 72 dp, its edges' pixels carried out to the layer's, so a launcher's mask shows
-#     it whole), each with its adaptive icon (mipmap-anydpi/app_icon_NN.xml);
+#     it whole), each with its adaptive icon (mipmap-anydpi/app_icon_NN.xml, the launcher's @mipmap/app_icon_NN, a
+#     name of its own so it never stands for itself);
 #   - Windows' (windows/app-icons/NN.ico: the square on Windows' grid, mac-icon.swift's `--ico`);
 #   - the web's tab icon (web/public/app-icons/NN.png: 64 px, rounded).
 # The Mac's and the iPhone's are made of the masters as their apps are built (mac-app.sh, ios.sh: sips and actool).
@@ -48,7 +49,7 @@ def made_files():
     out = [os.path.relpath(THUMBS_PION, ROOT), os.path.relpath(WEB_IDS, ROOT)]
     for i in IDS:
         out += [
-            os.path.relpath(os.path.join(ANDROID_RES, "mipmap-xxxhdpi", "app_icon_%s.webp" % i), ROOT),
+            os.path.relpath(os.path.join(ANDROID_RES, "drawable-xxxhdpi", "app_icon_%s_art.webp" % i), ROOT),
             os.path.relpath(os.path.join(ANDROID_RES, "mipmap-anydpi", "app_icon_%s.xml" % i), ROOT),
             os.path.relpath(os.path.join(WIN, "%s.ico" % i), ROOT),
             os.path.relpath(os.path.join(WEB, "%s.png" % i), ROOT),
@@ -172,7 +173,7 @@ def main():
                 "export const APP_ICON_IDS: readonly string[] = [\n" + "".join('  "%s",\n' % i for i in IDS) + "];\n")
 
     # Android: the 108 dp layer, the square on its middle 72 dp, its edges carried out
-    os.makedirs(os.path.join(ANDROID_RES, "mipmap-xxxhdpi"), exist_ok=True)
+    os.makedirs(os.path.join(ANDROID_RES, "drawable-xxxhdpi"), exist_ok=True)
     os.makedirs(os.path.join(ANDROID_RES, "mipmap-anydpi"), exist_ok=True)
     for i in IDS:
         art = masters[i].resize((288, 288), Image.LANCZOS)
@@ -188,13 +189,13 @@ def main():
             png = os.path.join(t, "a.png")
             layer.save(png)
             subprocess.run(["cwebp", "-quiet", "-q", "85", "-sharp_yuv", "-m", "6", "-metadata", "none", png, "-o",
-                            os.path.join(ANDROID_RES, "mipmap-xxxhdpi", "app_icon_%s.webp" % i)], check=True)
+                            os.path.join(ANDROID_RES, "drawable-xxxhdpi", "app_icon_%s_art.webp" % i)], check=True)
         with open(os.path.join(ANDROID_RES, "mipmap-anydpi", "app_icon_%s.xml" % i), "w") as f:
             f.write('<?xml version="1.0" encoding="utf-8"?>\n'
                     '<!-- monoid\'s app icon %s (外观 › 应用图标), its art made by scripts/app-icons.py: the whole of it on the\n'
                     '     layer\'s middle 72 dp, so the launcher\'s mask rounds it as the system rounds an icon. -->\n'
                     '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
-                    '    <background android:drawable="@mipmap/app_icon_%s" />\n'
+                    '    <background android:drawable="@drawable/app_icon_%s_art" />\n'
                     '    <foreground android:drawable="@android:color/transparent" />\n'
                     '</adaptive-icon>\n' % (i, i))
 
