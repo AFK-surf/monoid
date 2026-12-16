@@ -1,3 +1,4 @@
+import "comma_ui"
 import "collections"
 import "glass"
 import "signals"
@@ -266,11 +267,7 @@ fn quote_prose_node(parent : view::View, words : () -> String, style : () -> ui:
 fn comma_quote_tile_node(parent : view::View, tips : TipLayer, author : () -> String, words : () -> String, pin : () -> String, comment : () -> String, jumps : () -> Bool, jump : () -> Unit, pictured : () -> Bool, picture : (view::View) -> Unit, picture_width? : () -> Option[Double], loc~ : String = "") -> view::View {
   let has_head = fn() { !pictured() || pin() != "" || author() != "" || words() != "" }
   parent.box(made_for=loc, fn(card) {
-    card
-    .max_width(.Is(Some(comma_quote_tile_most)), loc="src/controls/quote_card_node.pion@ui")
-    .radius(.Is(comma_float_corner), loc="src/controls/quote_card_node.pion@ui")
-    .ground(.By(fn() { theme().p.raised }), loc="src/controls/quote_card_node.pion@ui")
-    .edge(.By(fn() { (0.5, theme().p.line) }), loc="src/controls/quote_card_node.pion@ui")
+    comma_ui::card_tile_decorate(card, ground=fn() { theme().p.raised }, edge_w=0.5, edge_color=fn() { theme().p.line }, radius=comma_float_corner, max_width=comma_quote_tile_most)
     // (all of it the pointer's, where it leads nowhere too (its words, what is said about it): a pointer on it is on its
     // message, never on what is behind it, the arrow kept)
     .points(.Is(true))

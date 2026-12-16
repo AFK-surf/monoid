@@ -239,3 +239,101 @@ test "a mounted Comma field and filter chip follow repeated look changes" {
   t.dispose()
   set_comma_look(saved)
 }
+
+///|
+test "tab_strip_node clears the mounted Comma pill on every return to Apple" {
+  let saved = comma_look_now()
+  let t = primitive_scene(true, .Wide, fn(root) {
+    root.row(.Is(true)) |> ignore
+    tab_strip_node(root, TabStripSpec::{
+      group_label: fn() { "Tabs" },
+      more_label: fn() { "More" },
+      tabs: fn() { ["A", "B"] },
+      front: fn() { "A" },
+      names: fn(k) { (k, "Close " + k) },
+      mark: fn(_, _, _) { },
+      on_select: fn(_) { },
+      on_close: fn(_) { },
+      on_move: fn(_, _) { },
+      on_menu: fn(_, _, _) { },
+      on_overflow: fn(_) { },
+      tips: TipLayer::new(fn() { Option::None }),
+      strip_h: 44.0,
+      panel_w: fn() { Some(552.0) },
+      words_front: toggle_chip_words,
+      words_lit: toggle_chip_words,
+      words_rest: toggle_chip_words,
+    })
+  })
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let pill = collections::opt_unwrap(collections::arr_iter(tree.drawn()).find_first(fn(d) { d.radius == comma_tab_corner && d.edge.0 == comma_control_edge_w && d.shadow.0 > 0.0 }))
+  for comma in [true, false, true, false] {
+    set_comma_look(comma)
+    t.run_for(ui::move_most_ms)
+    let d = collections::opt_unwrap(collections::arr_iter(tree.drawn()).find_first(fn(v) { v.id == pill.id }))
+    if comma {
+      if d.ground != theme().p.raised || d.edge != pill.edge || d.shadow != pill.shadow { panic("missing Comma tab decoration") }
+    } else if d.ground != ui::tree_theme().color(.Selected) || d.edge != (0.0, 0L) || d.shadow != (0.0, 0.0, 0L) {
+      panic("stale Comma tab decoration")
+    }
+  }
+  t.dispose()
+  set_comma_look(saved)
+}
+
+///|
+test "seg_node follows unequal columns at fixed width and after font scaling, then rests" {
+  let saved = comma_look_now()
+  let labels = signals::signal(["A", "Preview"])
+  let t = primitive_scene(true, .Wide, fn(root) {
+    seg_node(root, fn() { labels.get() }, fn() { 1 }, fn(_) { }, each_own=true) |> ignore
+  })
+  let check = fn() {
+    t.draw()
+    for _i in 0..<12 {
+      if !t.frame_as_host() { break }
+    }
+    if t.frame_requested() { panic("segmented control still requests frames") }
+    let (x, y, w, h) = seg_shown(t, .Radio)[1].rect
+    if !collections::arr_iter(t.drawn_rects()).any(fn(r) {
+      r.4 == theme().p.raised && (r.0 - x).abs() < 0.01 && (r.1 - y).abs() < 0.01 && (r.2 - w).abs() < 0.01 && (r.3 - h).abs() < 0.01
+    }) { panic("indicator missed its option") }
+    x
+  }
+  let before = check()
+  let width = seg_shown(t, .RadioGroup)[0].rect.2
+  labels.set(["Preview", "A"])
+  let swapped = check()
+  if swapped <= before || seg_shown(t, .RadioGroup)[0].rect.2 != width { panic("columns did not swap at fixed width") }
+  t.set_font_scale(2.0)
+  if check() <= swapped { panic("font scale did not widen the first column") }
+  t.dispose()
+  set_comma_look(saved)
+}
+
+///|
+test "send_button_node follows Comma ground and arrow ink when ready, hovered and disabled" {
+  let saved = comma_look_now()
+  let ready = signals::signal(true)
+  let t = primitive_scene(true, .Wide, fn(root) {
+    send_button_node(root, fn() { "Send" }, fn() { ready.get() }, fn() { false }, fn() { }) |> ignore
+  })
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let check = fn(able : Double, lit : Double) {
+    t.run_for(ui::move_most_ms)
+    let p = theme().p
+    let bg = comma_ui::send_button_ground(able, lit, primary=p.primary, primary_hover=p.primary_hover, disabled_bg=p.chip)
+    let ink = comma_ui::send_button_ink(able, active_ink=p.on_primary, disabled_ink=p.subtle)
+    if send_drawn_ground(t) != bg { panic("wrong send ground") }
+    let arrow = collections::opt_unwrap(collections::arr_iter(tree.drawn()).find_first(fn(d) { tree.drawn_name(d.id) == "/icon/arrow-up/" }))
+    if arrow.tint != ink { panic("wrong send ink") }
+  }
+  check(1.0, 0.0)
+  let (x, y, w, h) = t.get(.Button, label="Send").rect
+  t.move_to(x + w / 2.0, y + h / 2.0)
+  check(1.0, 1.0)
+  ready.set(false)
+  check(0.0, 0.0)
+  t.dispose()
+  set_comma_look(saved)
+}
