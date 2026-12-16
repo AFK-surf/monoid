@@ -434,11 +434,14 @@ fn ComposerManager::state_from_draft(self : ComposerManager, kept : base_codec::
   }
   s.recall = recall_of(base_codec::json_get(kept, "recallEdits"))
   s.encoding = composer_encoding_of(kept)
+  if s.id != "" && s.files.length() == 0 && s.quotes.length() == 0 {
+    s.content_rev = cm_opt_int(kept, "contentRev").unwrap_or(0)
+    s.version = cm_opt_int(kept, "version").unwrap_or(0)
+  }
   s
 }
 
-fn ComposerManager::draft_json(self : ComposerManager, s : ComposerState) -> base_codec::Json {
-  let _ = self.seq
+fn ComposerManager::draft_json(self : ComposerManager, s : ComposerState, storage : Bool = false) -> base_codec::Json {
   let quotes_j : Array[base_codec::Json] = []
   for i in 0..<s.quotes.length() {
     quotes_j.push(sent_quote_json(s.quotes[i], s.files, false))
@@ -494,6 +497,13 @@ fn ComposerManager::draft_json(self : ComposerManager, s : ComposerState) -> bas
   if waiting_j.length() > 0 { out.push(("waiting", base_codec::json_arr(waiting_j))) }
   if links_j.length() > 0 { out.push(("links", base_codec::json_arr(links_j))) }
   if paths_j.length() > 0 { out.push(("paths", base_codec::json_arr(paths_j))) }
+  // A page can outlive the core cache. Keep its send guard and snapshot version with
+  // the text. Files and quotes can lose transient data or get new IDs on reload.
+  if storage && s.files.length() == 0 && s.quotes.length() == 0 {
+    let _ = self.ensure_id(s)
+    out.push(("contentRev", base_codec::json_int(s.content_rev)))
+    out.push(("version", base_codec::json_int(s.version)))
+  }
   if s.id.length() > 0 { out.push(("id", base_codec::json_str(s.id))) }
   if s.encoding >= DRAFT_ENCODING_SERIALIZED { out.push(("encoding", base_codec::json_int(s.encoding))) }
   if s.recall.length() > 0 { out.push(("recallEdits", recall_json(s.recall))) }
@@ -519,7 +529,7 @@ fn ComposerManager::save_in_burst(self : ComposerManager, b : sql::Burst, key : 
           sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
         }
       } else {
-        let d = self.draft_json(s)
+        let d = self.draft_json(s, storage=true)
         match b.run(store::sql_draft_put(), params=[base_codec::json_str(st), base_codec::json_str(ch), base_codec::json_str(base_codec::json_stringify(d))]) {
           sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
@@ -548,7 +558,7 @@ fn ComposerManager::save(self : ComposerManager, key : String, s : ComposerState
         }
         store::delete_draft(self.db, st, ch)
       } else {
-        let d = self.draft_json(s)
+        let d = self.draft_json(s, storage=true)
         store::put_draft(self.db, st, ch, base_codec::json_stringify(d))
       }
       match written {
@@ -581,7 +591,7 @@ pub fn ComposerManager::persist_draft(self : ComposerManager, key : String) -> R
       let written = if blank {
         store::delete_draft(self.db, st, ch)
       } else {
-        let d = self.draft_json(s)
+        let d = self.draft_json(s, storage=true)
         store::put_draft(self.db, st, ch, base_codec::json_stringify(d))
       }
       match written {
