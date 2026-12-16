@@ -447,7 +447,7 @@ fn MemberEvents::first_told_ready(self : MemberEvents, viewer : host_mesh::Viewe
     first.write_string("id: " + self.log.at() + "\n\n")
     // Afresh: its device's overview is told whole to all its streams as it next is (events.ts `open`: `overviewMemo`
     // dropped), never a patch against what this one was never told.
-    let _ = self.told_overviews.remove(overview_key(viewer,lang))
+    self.remove_told_overview(overview_key(viewer,lang))
   }
   if resumes { match self.overview_on_resume(viewer,lang,since.unwrap_or(""),overview_of) { Some(frame) => first.write_string(frame); None => () } }
   (first.to_string(),resumes)
@@ -533,9 +533,9 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
       None => ()
     }
   }
-  self.told_overviews.clear()
+  self.clear_told_overviews()
   for key in next_told.keys() {
-    self.told_overviews.set(key, next_told[key])
+    self.set_told_overview(key, next_told[key])
   }
 }
 
@@ -649,7 +649,7 @@ fn MemberEvents::tick(self : MemberEvents, now : Int64) -> Unit {
   self.rates_quiet(now)
   if self.clients.length() == 0 && self.local_clients.length() == 0 && self.shared.pending_opens.is_empty() && self.shared.pending_local_opens.is_empty() && self.listened > 0L && now - self.listened >= host_http::EVENTS_KEPT_MS {
     self.log.clear()
-    self.told_overviews.clear()
+    self.clear_told_overviews()
     self.overviews.seqs.clear()
     self.reset_shared()
     self.listened = 0L

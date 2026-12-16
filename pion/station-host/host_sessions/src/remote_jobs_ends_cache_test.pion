@@ -569,3 +569,57 @@ test "jobs_ends probes both primary keys directly and saves at least a quarter o
   }
   rig.done()
 }
+
+fn rjc_text(n : Int) -> String {
+  let sb = StringBuilder::new()
+  let mut chunk = "y"
+  let mut left = n
+  while left > 0 {
+    if left % 2 == 1 { sb.write_string(chunk) }
+    left = left / 2
+    if left > 0 { chunk = chunk + chunk }
+  }
+  sb.to_string()
+}
+
+fn rjc_ended(text : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("state", base_codec::json_str("exited")),
+    ("endedAt", base_codec::json_int(5)),
+    ("notices", base_codec::json_arr([base_codec::json_obj([("text", base_codec::json_str(text))])])),
+  ])
+}
+
+// (an entry with one notice whose text is `n` bytes counts 32 + 16 + n)
+fn rjc_keep(desk : RemoteJobsEndsDesk, jobs : station_jobs::JobManager, id : String, text : String) -> Unit {
+  desk.settle_gens()
+  let w = JobsEndsWaiter::{ ids: [id], hits: Map::new(), with_notices: true, del_gen: desk.del_gen, notices_gen: desk.notices_gen, reply: fn(_ : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit { () } }
+  desk.keep_ended(jobs, w, base_codec::json_obj([(id, rjc_ended(text))]))
+}
+
+test "remote jobs ends cache: a notice's text counts its UTF-8 bytes" {
+  debug_assert(jobs_ends_notice_units(rjc_ended("abc")) == 32 + 16 + 3, "ASCII: a byte a letter")
+  // (中 is 3 bytes, 😀 4, é 2)
+  debug_assert(jobs_ends_notice_units(rjc_ended("\u{4E2D}")) == 32 + 16 + 3, "a CJK letter: 3")
+  debug_assert(jobs_ends_notice_units(rjc_ended("\u{1F600}")) == 32 + 16 + 4, "an emoji: 4")
+  debug_assert(jobs_ends_notice_units(rjc_ended("a\u{E9}\u{4E2D}\u{1F600}")) == 32 + 16 + 10, "mixed: 1 + 2 + 3 + 4")
+  debug_assert(jobs_ends_notice_units(base_codec::json_obj([("state", base_codec::json_str("exited"))])) == 32, "no notice: the entry alone")
+}
+
+test "remote jobs ends cache: kept again in its place at the full bound, the old counted no more; past it, cleared or not kept" {
+  let r = rjc_rig("units-full")
+  let room = TERMINAL_NOTICE_UNITS_MOST - 48
+  rjc_keep(r.desk, r.jobs, "a", rjc_text(room - 100))
+  debug_assert(r.desk.notice_units == TERMINAL_NOTICE_UNITS_MOST - 100 && r.desk.terminal_notices.length() == 1, "near full: " + r.desk.notice_units.to_string())
+  // (the same id at exactly the bound: what it was before taken off first, so it fits)
+  rjc_keep(r.desk, r.jobs, "a", rjc_text(room))
+  debug_assert(r.desk.notice_units == TERMINAL_NOTICE_UNITS_MOST && r.desk.terminal_notices.length() == 1, "full, kept in its place: " + r.desk.notice_units.to_string())
+  // (another past the bound: the rest cleared, it kept alone)
+  rjc_keep(r.desk, r.jobs, "b", "\u{4E2D}\u{1F600}")
+  debug_assert(r.desk.notice_units == 48 + 7 && r.desk.terminal_notices.length() == 1 && r.desk.terminal_notices.contains("b"), "cleared for it: " + r.desk.notice_units.to_string())
+  // (one alone past the bound: what was kept of it let go, nothing else)
+  rjc_keep(r.desk, r.jobs, "c", "x")
+  rjc_keep(r.desk, r.jobs, "b", rjc_text(room + 1))
+  debug_assert(r.desk.notice_units == 49 && r.desk.terminal_notices.length() == 1 && !r.desk.terminal_notices.contains("b"), "too big alone: " + r.desk.notice_units.to_string())
+  r.done()
+}

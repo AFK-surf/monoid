@@ -73,10 +73,6 @@ fn actor_sizes(remoting : Remoting, owner : TurnOwner, pools : Array[WaitPool]) 
   let mut held = 0
   for p in pools { held += p.held.load() }
   let (ends, noticed, units) = remoting.jobs_ends.live_sizes()
-  let mut overviews = 0
-  for k in remoting.events.told_overviews.keys() {
-    match remoting.events.told_overviews.get(k) { Some(v) => overviews += v.length(); None => () }
-  }
   ActorSizes::{
     jobs_in_memory: jobs,
     jobs_active: active,
@@ -96,6 +92,6 @@ fn actor_sizes(remoting : Remoting, owner : TurnOwner, pools : Array[WaitPool]) 
     remote_jobs_notices_entries: noticed,
     remote_jobs_notice_units: units,
     shared_events_rows: match remoting.events.shared.told { Some(m) => m.length(); None => 0 },
-    told_overviews_bytes: overviews,
+    told_overviews_bytes: remoting.events.overviews.told_bytes,
   }
 }
