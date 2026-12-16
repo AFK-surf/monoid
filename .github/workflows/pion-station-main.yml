@@ -301,6 +301,11 @@ jobs:
           # The way out stops what is still running with what it started, and removes unit_tmp once none is left to
           # write in it (pion/client-core/test/ci-node-tmp.sh --leave).
           trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_pnpm:-} ${p_shell:-} ${p_other:-} ${p_codec:-} ${p_fmt:-} ${p_test:-} ${p_bin:-} ${p_rss:-} ${p_cli:-} ${p_live:-} ${p_rig:-} ${p_peers:-} ${p_life:-} ${p_sm:-}' EXIT
+          # actions/checkout writes the files and the index within the same second, so git takes every file for racily
+          # clean and hashes it again on each `git ls-files -m` native.ts reads a part's inputs with (here and in
+          # launcher-install-guards-parity's keys: 3.5 of its 4 s on an idle fresh checkout, 23 s beside Phase 1). Its
+          # stat data taken once, they read the index alone. (It only speeds git up: a failure leaves things as they were.)
+          git update-index -q --refresh > /dev/null 2>&1 || true
           GH_TOKEN="$gh_token" bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
           # Phase 1 (fmt, codecgen, slab RSS, the workspace unit tests it runs, host_main's build) reads none of
           # runner, mesh, cli or launcher: only Phase 3's suites do (given as they start), so they are acquired and

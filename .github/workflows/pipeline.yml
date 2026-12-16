@@ -2704,7 +2704,9 @@ jobs:
           trap 'exit 143' TERM
           export TMPDIR="$job_tmp"
           # Non-host_sessions unit tests (host_sessions runs in station-host-macos-sessions; build & contracts in station-host-macos-build).
-          pionc test --json --exclude host_sessions pion/station-host & test_pid=$!
+          # --jobs 6 as there: host_upkeep, host_mesh and host_connects wait on files and sockets more than they compute,
+          # so the VM's 3 cores sit idle at the default 3 (all 2,770 pass at 6; 4 cores on Linux run no slower).
+          pionc test --json --exclude host_sessions pion/station-host --jobs 6 & test_pid=$!
           rc=0
           wait "$test_pid" || rc=$?
           test_pid=
