@@ -252,7 +252,7 @@ pub fn open_outline(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, 
   if !src.read_only {
     (src.call)("chat.bring", codec::Json::Object(outline_params(r, thread)), sfbase::answer_unread)
   }
-  sf::panel_nodes(sf::t("web-main.outline.title"), fn(v, close) { outline_body(v, src, r, thread, at, close, stint, keys) }, from=from, side=side, along=along, w=sf::confirm_w, tall=outline_tall, hugs=true)
+  sf::panel_nodes(sf::t("web-main.outline.title"), fn(v, close) { outline_body(v, src, r, thread, at, close, stint, keys) }, from=from, side=side, along=along, w=sf::confirm_w, tall=outline_tall, hugs=true, hugs_wide=true)
 }
 
 ///|
@@ -391,7 +391,8 @@ fn outline_rows_put(key : String, rows : collections::OrderedMap[Double, Outline
 }
 
 ///|
-/// How much of the window the outline is at most (a long chat's: what it holds scrolls in that).
+/// How much of the window the outline is at most (a long chat's: what it holds scrolls in that); a short chat's as
+/// tall as what it holds, beside what opened it too (`hugs_wide`), never a share left empty under its rows.
 // moved to 00_init_order.pion: outline_tall
 
 ///|
