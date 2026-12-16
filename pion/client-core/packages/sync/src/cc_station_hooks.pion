@@ -396,6 +396,7 @@ fn ClientCore::wire_station_hooks(
   // A workspace reset can replace the memo while the stream stays open.
   events.count_read = Some(fn(st : String) -> views::CountRead { self.rows_memo.count_read(st, !self.db.indexes_later.contains("chat_tag_row")) })
   events.rd.held = self.overview_readings
+  events.rd.on_written_alone = fn(st : String, table : String, before : Int64, after : Int64) -> Unit { self.carry_other_stations(st, table, before, after) }
   events.rd.on_changed = fn(st : String) -> Unit { self.overview_readings_changed(st) }
   events.on_opened_rows_committed = fn(st : String, rows : Array[RowTold], before_gen : Int64, after_gen : Int64, archived : ArchivedTold, span : (Int64, Int64)) -> Unit {
     // Apply the whole batch before a move or outbox callback can read the list again.
@@ -642,6 +643,19 @@ fn ClientCore::wire_station_hooks(
     self.queue_view_refresh(include)
     self.push_subs_changed_where(fn(t) { !protocol::evaluate_topic_policy(t).lazy_when_idle && include(t) })
   })
+}
+
+/// `table` written by station `st`'s burst alone, from `before` to `after` (`StationReadings::on_written_alone`): what
+/// every other station's live bursts hold of it (their `chat` rows, their viewer's marks) carried over it.
+fn ClientCore::carry_other_stations(self : ClientCore, st : String, table : String, before : Int64, after : Int64) -> Unit {
+  let all = [self.events]
+  for k in self.extra_events.keys() {
+    match self.extra_events.get(k) { Some(ev) => all.push(ev); None => () }
+  }
+  for ev in all {
+    if ev.station == st { continue }
+    if table == "chat" { ev.rd.hot_chats.advance_other_station(self.db, before, after) } else if table == "shared_mark" { ev.rd.marks_memo.advance_other_station(self.db, before, after) }
+  }
 }
 
 fn ClientCore::push_named_chat_row_topics(self : ClientCore, changed : Array[(String, String)]) -> Unit {

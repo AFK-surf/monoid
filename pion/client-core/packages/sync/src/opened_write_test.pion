@@ -51,9 +51,14 @@ test "opened targets stay warm over shared bursts only for existing records" {
   let _ = opened_read_one(core, "c1")
   core.flush_all_md_stores()
   let hot = core.events.rd.hot_chats
-  om_must(!hot.stands(core.db) && hot.has_opened_named(core.db, TS_ST), "named insert invalidates both caches")
+  // (a named chat written: the rows held stand, each one's opened flags read again alone as it is next taken)
+  let held_named = match hot.rows.get(hot_key(0, "c1")) { Some(h) => h.named_gen; None => -2L }
+  om_must(hot.stands(core.db) && hot.has_opened_named(core.db, TS_ST) && held_named != core.db.table_generation(store::CHAT_OPENED_NAMED), "named insert leaves rows held, their flags to read again")
   for n in [2, 3] {
+    let flags_at = s.ran.length()
     burst(n)
+    om_must(co_ran(s, flags_at, "SELECT EXISTS(SELECT 1 FROM chat_opened_named") == (if n == 2 { 2 } else { 0 }), "flags read again once " + n.to_string())
+    om_must(co_ran(s, flags_at, "LEFT JOIN chat_opened_named") == 0, "rows not read again " + n.to_string())
     let at = s.ran.length()
     let v = opened_read_one(core, "c1")
     om_must(s.ran.length() == at, "held across burst " + n.to_string())

@@ -5,6 +5,10 @@ import "store"
 let opened_flags : String = ",oi.found IS NOT NULL,os.found IS NOT NULL"
 let opened_joins : String = " LEFT JOIN chat_opened_named oi ON c.archived=0 AND oi.station=c.station AND oi.req_id=c.id AND oi.found=1 AND oi.archived=0 AND oi.id=c.id AND oi.json IS NOT NULL" +
 " LEFT JOIN chat_opened_named os ON c.archived=0 AND c.session IS NOT NULL AND c.session<>c.id AND os.station=c.station AND os.req_id=c.session AND os.found=1 AND os.archived=0 AND os.id=c.id AND os.json IS NOT NULL"
+/// `opened_flags` of one unarchived row of `?1` by its id (`?2`) and its session where that is not its id (`?3`, else
+/// NULL), read of `chat_opened_named` alone as `opened_joins` reads them.
+let opened_flags_one : String = "SELECT EXISTS(SELECT 1 FROM chat_opened_named WHERE station=?1 AND req_id=?2 AND found=1 AND archived=0 AND id=?2 AND json IS NOT NULL)," +
+"EXISTS(SELECT 1 FROM chat_opened_named WHERE station=?1 AND req_id=?3 AND found=1 AND archived=0 AND id=?2 AND json IS NOT NULL)"
 
 struct OpenedWrites {
   before : Int64

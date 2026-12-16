@@ -58,6 +58,9 @@ struct ChatExistingRow {
   target : Option[ChatTargetCols]
   mut parsed : Option[base_codec::Json]
   mut parse_tried : Bool
+  // (the few fields a put inherits or compares, read alone of `json` where it is not parsed whole: `prev_fields`)
+  mut fields : Option[base_codec::Json]
+  mut fields_tried : Bool
 }
 
 fn row_strict_double(r : sql::SqlRow, i : Int) -> Option[Option[Double]] {
@@ -199,6 +202,8 @@ fn read_chat_existing_row(r : sql::SqlRow, id : String, counted : views::CountRe
     target,
     parsed: None,
     parse_tried: false,
+    fields: None,
+    fields_tried: false,
   }
 }
 
@@ -215,7 +220,7 @@ fn ChatExistingRow::old_count(self : ChatExistingRow, read : views::CountRead) -
 
 /// A targeted update keeps creator. Compare the old record already parsed for the merge.
 fn ChatExistingRow::creator_unchanged(self : ChatExistingRow, merged : base_codec::Json) -> Bool {
-  let prev = match self.prev_json() { Some(doc) => doc; None => return false }
+  let prev = match self.prev_fields() { Some(doc) => doc; None => return false }
   match (base_codec::json_get(prev, "creator"), base_codec::json_get(merged, "creator")) {
     (None, None) => true
     (Some(a), Some(b)) => physical_equal(a, b) || base_codec::json_stringify(a) == base_codec::json_stringify(b)
@@ -234,6 +239,26 @@ fn ChatExistingRow::prev_json(self : ChatExistingRow) -> Option[base_codec::Json
   }
   self.parsed
 }
+
+/// The fields a put reads of its `chat.json` (`PREV_FIELDS`), as `prev_json` would answer them: its record parsed whole
+/// where it is already, else those fields alone of its text (the rest only checked, never built: a coordinating chat's
+/// `opened` runs to hundreds of KB). None where `prev_json` is none; text `json_parse_fields` does not take (not an
+/// object) is parsed whole, so a JSON value of another kind still answers as `prev_json` does.
+fn ChatExistingRow::prev_fields(self : ChatExistingRow) -> Option[base_codec::Json] {
+  if self.parse_tried { return self.parsed }
+  if !self.fields_tried {
+    self.fields_tried = true
+    self.fields = base_codec::json_parse_fields(self.json, PREV_FIELDS)
+  }
+  match self.fields {
+    Some(f) => Some(f)
+    None => self.prev_json()
+  }
+}
+
+/// What a put reads of the record it writes over beside its columns: the marks it inherits (`hidden`, `muted`,
+/// `kept`), its `creator` (`creator_unchanged`) and its `tags` (`chat_tags_match`).
+let PREV_FIELDS : Array[String] = ["hidden", "muted", "kept", "creator", "tags"]
 
 /// `chat_row_held` of it, of its `chat.json` parsed once.
 fn ChatExistingRow::held(self : ChatExistingRow) -> Option[base_codec::Json] {
