@@ -8,10 +8,13 @@ import "ui"
 import "ui_svg"
 import "view"
 
-fn text(n : view::View, s : String, color : Int64, role~ : comma_tokens::TypeRole = comma_tokens::type_small, weight~ : Int = comma_tokens::weight_regular, balance~ : Bool = false) -> Unit {
+let body_type : comma_tokens::TypeRole = comma_tokens::TypeRole::{size:14.0,line:20.0,tracking:0.0}
+let heading_type : comma_tokens::TypeRole = comma_tokens::TypeRole::{size:16.0,line:24.0,tracking:0.0}
+
+fn text(n : view::View, s : String, color : Int64, role~ : comma_tokens::TypeRole = body_type, weight~ : Int = comma_tokens::weight_regular) -> Unit {
   n.box(fn(t) {
     let look = comma_ui::words_in(role, weight=weight, wrap=true)
-    t.words(s, ink=color, look=view::WordsLook::{ ..look, balance }).words_tabular(Some(true)).min_width(0.0)
+    t.words(s, ink=color, look=look).words_tabular(Some(true)).min_width(0.0)
   })
 }
 
@@ -30,13 +33,6 @@ fn compact(n : view::View, body : (view::View) -> Unit) -> Unit {
   })
 }
 
-fn card(n : view::View, a : App, body : (view::View) -> Unit) -> Unit {
-  comma_ui::surface_node(n,fn(p) {
-    p.rigid().pad(if a.narrow { comma_tokens::space_xl } else { comma_tokens::space_2xl }).gap(comma_tokens::space_lg)
-    body(p)
-  })
-}
-
 fn locked(a : App) -> Bool {
   a.writing
 }
@@ -45,7 +41,7 @@ fn command(n : view::View, a : App, label : String, press : () -> Unit, primary~
   let style = if primary { comma_ui::Hierarchy::Primary } else if quiet || risk { comma_ui::Hierarchy::TertiaryGray } else { comma_ui::Hierarchy::SecondaryGray }
   let button = comma_ui::button_node(n,fn(){ label },press,hierarchy=style,size=comma_ui::Size::Xs,
     height=if a.narrow { 44.0 } else { comma_tokens::space_4xl },
-    disabled=fn(){ !enabled || (!always && locked(a)) },
+    disabled=fn(){ let _=a.redraw.get(); !enabled || (!always && locked(a)) },
     rest_ink?=if risk { Some(fn(){ comma_ui::colors().text_error_primary }) } else { None })
   if quiet { button.pad_xy(0.0, 0.0).lies_along(view::Lies::Start) }
 }
@@ -61,7 +57,7 @@ fn entry(n : view::View, a : App, field : ui::Field, label : String, secret~ : B
 fn option_row(n : view::View, a : App, label : String, on : () -> Bool, press : () -> Unit) -> Unit {
   let checked = signals::signal(on())
   let busy = signals::signal(a.busy)
-  n.reacts(fn() { let _ = a.redraw.get(); (on(), a.busy) }, fn(state) {
+  n.reacts(fn() { let _ = a.form_tick.get(); (on(), a.busy) }, fn(state) {
     checked.set(state.0)
     busy.set(state.1)
   }, at_start=false)
@@ -73,7 +69,7 @@ fn option_row(n : view::View, a : App, label : String, on : () -> Bool, press : 
 fn caution(n : view::View, s : String) -> Unit {
   let c = page_colors()
   compact(n,fn(r) {
-    r.lines_up(view::Along::Start).ground(c.utility_warning_50).radius(comma_tokens::radius_md).pad(comma_tokens::space_lg)
+    r.lines_up(view::Along::Start).ground(comma_ui::alpha(c.fg_warning_primary,0.10)).radius(comma_tokens::radius_md).pad(comma_tokens::space_lg)
     comma_ui::icon_node(r,comma_icons::outlined_exclamation_triangle,comma_tokens::space_xl,fn(){ c.fg_warning_primary }).margin((0.0,comma_tokens::space_xxs,0.0,0.0))
     r.box(fn(b){ b.fill(); text(b,s,c.utility_warning_700) })
   })

@@ -154,7 +154,7 @@ const page={
       "/v1/me":{email:"lin@example.com"},
       "/v1/orgs":{orgs:[org]},
       "/v1/orgs/org_demo":{...org,used:{seats:3},max:{seats:6}},
-      "/v1/orgs/org_demo/audit?limit=3":{events:[]},
+      "/v1/orgs/org_demo/audit?limit=8":{events:[]},
       "/v1/orgs/org_demo/workspaces":{workspaces:[]},
       "/v1/orgs/org_demo/members":{members:[]},
       "/v1/orgs/org_demo/stations":{stations:[]},
@@ -177,11 +177,11 @@ async function frames(n) {
 }
 await frames(16);
 assert.ok(host.presents>0);
-assert.ok(paths.includes("/v1/orgs/org_demo/audit?limit=3"),JSON.stringify(paths));
+assert.ok(paths.includes("/v1/orgs/org_demo/audit?limit=8"),JSON.stringify(paths));
 assert.ok(host.faces.some(f=>f.face===3));
 assert.ok(host.faces.some(f=>f.face===1));
-host.pointer(0,78,237,0);
-host.pointer(2,78,237,0);
+host.pointer(0,78,170,0);
+host.pointer(2,78,170,0);
 await frames(10);
 assert.ok(paths.includes("/v1/orgs/org_demo/workspaces"),JSON.stringify(paths));
 assert.equal(host.stops,0);

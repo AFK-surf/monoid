@@ -13,9 +13,10 @@ fn segments(n : view::View, a : App, title : String, keys : Array[String], label
     for i in 0..<keys.length() { if keys[i] == value { return i } }
     -1
   }
+  let updates=if a.dialog=="" {a.redraw}else{a.form_tick}
   let selected = signals::signal(index())
   let busy = signals::signal(a.busy)
-  n.reacts(fn() { let _ = a.redraw.get(); a.busy }, fn(value) { busy.set(value) }, at_start=false)
+  n.reacts(fn() { let _ = updates.get(); a.busy }, fn(value) { busy.set(value) }, at_start=false)
   n.box(fn(group) {
     group.rigid().points(fn() { !busy.get() }).alpha(fn() { if busy.get() { 0.5 } else { 1.0 } })
     let build = fn(row : view::View) -> Unit {
@@ -30,7 +31,7 @@ fn segments(n : view::View, a : App, title : String, keys : Array[String], label
     if !a.busy && i >= 0 && i < keys.length() && keys[i] != current() { choose(keys[i]) }
     if i != index() { selected.set(index()) }
   }, at_start=false)
-  n.reacts(fn() { let _ = a.redraw.get(); index() }, fn(i) { selected.set(i) }, at_start=false)
+  n.reacts(fn() { let _ = updates.get(); index() }, fn(i) { selected.set(i) }, at_start=false)
 }
 
 fn matrix(n : view::View, a : App) -> Unit {
@@ -40,25 +41,28 @@ fn matrix(n : view::View, a : App) -> Unit {
   for w in a.spaces {
     let id = str(w, "id")
     let access = fn() { str(binding(a, id), "access") }
-    text(n, str(w, "name"), c.text_primary, weight=comma_tokens::weight_medium)
-    let modes = if capable || access() == "oneway" { ["", "full", "oneway"] } else { ["", "full"] }
-    let labels : Array[String] = []
-    for mode in modes { labels.push(tr(a, if mode == "" { "unbound" } else { mode })) }
-    segments(n, a, str(w, "name"), modes, labels, access, fn(mode) {
-      if mode != "oneway" || capable { change_binding(a, id, mode, ["tasks"]) }
+    line(n,a,fn(row){
+      row.gap(4.0)
+      row.box(fn(name){if !a.narrow {name.fill()};text(name,str(w,"name"),c.text_primary,weight=500)})
+      let modes = if capable || access() == "oneway" { ["", "full", "oneway"] } else { ["", "full"] }
+      let labels : Array[String] = []
+      for mode in modes { labels.push(tr(a, if mode == "" { "unbound" } else { mode })) }
+      segments(row, a, str(w, "name"), modes, labels, access, fn(mode) {
+        if mode != "oneway" || capable { change_binding(a, id, mode, ["tasks"]) }
+      })
     })
-    n.show(fn() { let _ = a.redraw.get(); access() == "oneway" }, fn(group) {
-      group.gap(comma_tokens::space_sm)
+    n.show(fn() { let _ = a.form_tick.get(); access() == "oneway" }, fn(group) {
+      group.row(true).lines_up(view::Along::Middle).gap(12.0).wrap_on(line_gap=4.0)
       for key in ["tasks", "devices", "forward"] {
-        option_row(group, a, tr(a, key), fn() { has(caps_of(binding(a, id)), key) }, fn() {
+        option_row(group, a, tr(a,key), fn() { has(caps_of(binding(a, id)), key) }, fn() {
           change_binding(a, id, "oneway", toggle(caps_of(binding(a, id)), key))
         })
       }
     })
   }
   if external_count(a.item) > 0 { text(n, external_label(a, a.item).trim(), c.text_tertiary) }
-  text(n, tr(a, "boundary"), c.text_tertiary, role=comma_tokens::type_mini, balance=true)
-  n.show(fn() { let _ = a.redraw.get(); shared(a) }, fn(group) {
+  text(n, tr(a, "boundary"), c.text_tertiary, role=comma_tokens::type_mini)
+  n.show(fn() { let _ = a.form_tick.get(); shared(a) }, fn(group) {
     group.gap(comma_tokens::space_lg)
     caution(group, tr(a, "risk"))
     option_row(group, a, tr(a, "accept"), fn() { a.checked }, fn() { a.checked = !a.checked; draw(a) })
@@ -70,12 +74,13 @@ fn inventory_option(n : view::View, a : App, id : String, name : String) -> Unit
     let pick = fn() { if !a.busy { a.option = id; draw(a) } }
     let selected = signals::signal(a.option == id)
     let busy = signals::signal(a.busy)
-    row.reacts(fn() { let _ = a.redraw.get(); (a.option == id, a.busy) }, fn(state) {
+    row.reacts(fn() { let _ = a.form_tick.get(); (a.option == id, a.busy) }, fn(state) {
       selected.set(state.0)
       busy.set(state.1)
     }, at_start=false)
-    comma_ui::radio_node(row, fn() { selected.get() }, pick, fn() { name }, disabled=fn() { busy.get() })
-    text(row, name, page_colors().text_primary)
+    let radio=comma_ui::radio_node(row, fn() { selected.get() }, pick, fn() { name }, disabled=fn() { busy.get() })
+    radio.fill().row(true).lines_up(view::Along::Middle).gap(8.0).min_height(44.0)
+    radio.box(fn(label){label.fill();text(label, name, page_colors().text_primary)})
   })
 }
 
@@ -89,8 +94,16 @@ fn form(n : view::View, a : App) -> Unit {
   let c = page_colors()
   let key = a.dialog
   let label = str(a.item, "name")
-  if label != "" && key != "org" && key != "menu" { text(n, label, c.text_tertiary) }
-  if str(a.item, "email") != "" { text(n, str(a.item, "email"), c.text_primary) }
+  if key=="matrix" || key=="offboard" {
+    let _=n.box(fn(summary){
+      summary.rigid().pad(12.0).gap(4.0).ground(if a.dark {c.main_panel_bg}else{c.bg_secondary}).edge((0.5,c.border_primary)).radius(comma_tokens::radius_md)
+      if label!="" {text(summary,label,c.text_primary,weight=500)}
+      mono(summary,a,str(a.item,if key=="matrix" {"id"}else{"email"}))
+    })
+  } else {
+    if label != "" && key != "org" && key != "menu" && !has(["create","add","newKey","adopt","enroll"],key) { text(n, label, c.text_tertiary) }
+    if str(a.item, "email") != "" { text(n, str(a.item, "email"), c.text_primary) }
+  }
   match key {
     "password" => {
       entry(n, a, a.fields[0], tr(a, "email"))
@@ -110,10 +123,9 @@ fn form(n : view::View, a : App) -> Unit {
     _ => ()
   }
   choices(n, a)
-  n.show(fn() { let _ = a.redraw.get(); a.feedback != "" || a.error != "" }, fn(box) {
-    box.pick(fn() { let _ = a.redraw.get(); (a.feedback, a.error) }, fn(slot, _) {
+  n.show(fn() { let _ = a.form_tick.get(); a.error != "" }, fn(box) {
+    box.pick(fn() { let _ = a.form_tick.get(); a.error }, fn(slot, _) {
       slot.gap(comma_tokens::space_lg)
-      if a.feedback != "" { text(slot,a.feedback,c.text_tertiary) }
       if a.error != "" { caution(slot, a.error) }
     })
   })
@@ -151,7 +163,7 @@ fn choices(n : view::View, a : App) -> Unit {
             a.feedback = ""
             draw(a)
         })
-        n.pick(fn() { let _ = a.redraw.get(); a.option }, fn(slot, option) {
+        n.pick(fn() { let _ = a.form_tick.get(); a.option }, fn(slot, option) {
           let command = str(a.item, option)
           slot.gap(comma_tokens::space_lg)
           mono(slot, a, command)
@@ -181,9 +193,9 @@ fn choices(n : view::View, a : App) -> Unit {
       if key == "adoptConfirm" {
         text(n, tr(a, "managed"), c.text_tertiary)
         identity(n, a, str(a.item, "workspace"))
-        text(n, tr(a, "guests") + "  " + rows(a.item, "guests").length().to_string(), c.text_primary)
+        text(n, tr(a, "guests") + " " + rows(a.item, "guests").length().to_string(), c.text_primary)
         let count = rows(a.item, "shared_stations").length()
-        if count > 0 { caution(n, tr(a, "risk") + "  " + count.to_string()) }
+        if count > 0 { caution(n, tr(a, "risk") + " " + count.to_string()) }
       }
       if key == "claim" { caution(n, tr(a,"claimNote")) }
       if key == "offboard" {
@@ -193,7 +205,7 @@ fn choices(n : view::View, a : App) -> Unit {
             a.checked = false
             draw(a)
         })
-        caution(n, tr(a, "retain").replace("。", "。\n").trim())
+        n.pick(fn(){let _=a.form_tick.get();a.mode},fn(box,mode){caution(box,tr(a,if mode=="suspend" {"suspendNote"}else{"retain"}))})
         if rows(a.item,"workspaces").length()>0 { text(n,tr(a,"lose"),c.text_tertiary) }
         for w in rows(a.item, "workspaces") { text(n, str(w, "name"), c.text_primary) }
       }
@@ -211,8 +223,10 @@ fn dialog(n : view::View, a : App, layer : comma_ui::Layer, menus : comma_ui::La
   let read_only=has(["menu","events","once"],key)
   let risky=has(["delete","offboard","release","revoke","withdraw","remove"],key)
   let opened=signals::signal(true)
+  n.reacts(fn(){let _=a.redraw.get();a.dialog==key},fn(active){comma_ui::cause(fn(){opened.set(active)})},at_start=false)
   let dismiss=fn(){
     if !a.writing && a.dialog==key {
+      comma_ui::cause(fn(){opened.set(false)})
       close(a)
       if key=="once" { load_page(a) }
       draw(a)
@@ -221,10 +235,13 @@ fn dialog(n : view::View, a : App, layer : comma_ui::Layer, menus : comma_ui::La
   n.reacts(fn(){opened.get()},fn(on){ if !on { dismiss() } },at_start=false)
   let title=if key=="menu" { "title" } else if key=="once" { "copy" } else { key }
   comma_ui::dialog_node(layer,opened,fn(){tr(a,title)},owner=n,
-    width=if a.narrow { 358.0 } else { 524.0 },
+    width=if (key=="once" || key=="matrix") && !a.narrow {524.0}else{444.0},
     dismiss_while=fn(){ !a.writing },
     body=fn(group){
       group.takes_back(dismiss)
+      if a.dark {
+        match group.parent() { Some(panel)=>{let _=panel.radius(comma_tokens::radius_xl).ground(page_colors().bg_tertiary)}, None=>() }
+      }
       // Let input and checkbox shadows paint into the dialog gutter.
       let gutter = comma_tokens::space_xs
       comma_ui::scroll_area_node(group,fn(area){
@@ -234,14 +251,14 @@ fn dialog(n : view::View, a : App, layer : comma_ui::Layer, menus : comma_ui::La
     },
     actions=fn(row){
       if read_only {
-        comma_ui::dialog_action_node(row,fn(){tr(a,"close")},dismiss,disabled=fn() { let _ = a.redraw.get(); locked(a) })
+        comma_ui::dialog_action_node(row,fn(){tr(a,"close")},dismiss,shortcut=None,disabled=fn() { let _ = a.form_tick.get(); locked(a) }).min_height(if a.narrow {44.0}else{32.0})
       } else {
-        comma_ui::dialog_action_node(row,fn(){tr(a,"cancel")},dismiss,disabled=fn(){let _=a.redraw.get(); locked(a)})
+        comma_ui::dialog_action_node(row,fn(){tr(a,"cancel")},dismiss,shortcut=None,disabled=fn(){let _=a.form_tick.get(); locked(a)}).min_height(if a.narrow {44.0}else{32.0})
         comma_ui::dialog_action_node(row,fn(){
-          let _=a.redraw.get()
-          let label=if a.writing { "saving" } else if a.busy { "loading" } else if risky { key } else if key=="password" { "signin" } else if key=="adopt" { "preview" } else { "save" }
+          let _=a.form_tick.get()
+          let label=if a.writing { "saving" } else if a.busy { "loading" } else if key=="offboard" {if a.mode=="suspend" {"suspendNow"}else{"removeNow"}} else if risky { key } else if key=="password" { "signin" } else if key=="adopt" { "preview" } else { "save" }
           tr(a,label)
-        },fn(){ if allowed(a) {submit(a)} },disabled=fn(){let _=a.redraw.get(); !allowed(a)},hierarchy=if risky { comma_ui::Hierarchy::Destructive } else { comma_ui::Hierarchy::Primary })
+        },fn(){ if allowed(a) {submit(a)} },shortcut=None,disabled=fn(){let _=a.form_tick.get(); !allowed(a)},hierarchy=if risky { comma_ui::Hierarchy::Destructive } else { comma_ui::Hierarchy::Primary }).min_height(if a.narrow {44.0}else{32.0})
       }
   })
 }

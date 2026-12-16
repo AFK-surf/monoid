@@ -9,7 +9,7 @@ import "view"
 fn go(a : App, page : String, warnings~ : Bool = false) -> Unit {
   if a.writing { return }
   close(a)
-  a.scroll.put(0.0)
+  reset_view(a)
   a.page = page
   a.warnings = warnings
   load_page(a)
@@ -60,9 +60,11 @@ fn nav(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
   n.gap(comma_tokens::space_md)
   compact(n,fn(r) {
     mark(r, "M2 5h13v5H2z M9 14h13v5H9z M18 5h4v5h-4z M2 14h4v5H2z", c.fg_brand_primary, comma_tokens::space_2xl)
-    text(r,a.product,c.text_primary,role=comma_tokens::type_regular,weight=comma_tokens::weight_medium)
+    text(r,a.product,c.text_primary,role=body_type,weight=comma_tokens::weight_medium)
+    r.box(fn(g){g.fill()})
+    comma_ui::icon_button_node(r,comma_icons::outlined_square_behind_square_6,fn(){tr(a,"copy")+" ID"},fn(){copy_value(a,a.org)},size=if a.narrow {comma_ui::Size::Lg}else{comma_ui::Size::Xs})
   })
-  text(n,tr(a,"title"),c.text_tertiary,role=comma_tokens::type_mini)
+
   let names : Array[String] = []
   let mut at = -1
   for org in a.orgs {
@@ -74,13 +76,13 @@ fn nav(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
   n.reacts(fn(){selected.get()},fn(i){
     if !a.writing && i>=0 && i<a.orgs.length() { choose(a,str(a.orgs[i],"id"),"overview") }
   },at_start=false)
-  identity(n,a,a.org)
+
   comma_ui::divider_node(n)
   for key in pages {
     if str(a.info,"role")!="auditor" || key=="audit" {
-      let b=comma_ui::button_node(n,fn(){tr(a,key)},fn(){go(a,key)},leading=page_icon(key),size=if a.narrow { comma_ui::Size::Lg } else { comma_ui::Size::Sm },hierarchy=comma_ui::Hierarchy::TertiaryGray,disabled=fn(){locked(a)})
-      b.pad_xy(0.0, 0.0).lies_along(view::Lies::Start).gap(comma_tokens::space_lg)
-      if key==a.page { b.ground(c.bg_active) }
+      let b=comma_ui::button_node(n,fn(){tr(a,key)},fn(){go(a,key)},leading=page_icon(key),words=body_type,rest_ink=fn(){if key==a.page {c.text_primary}else{c.text_secondary}},size=if a.narrow { comma_ui::Size::Lg } else { comma_ui::Size::Sm },hierarchy=comma_ui::Hierarchy::TertiaryGray,disabled=fn(){locked(a)})
+      b.padding((0.0,0.0,12.0,0.0)).lies_along(view::Lies::Start).gap(comma_tokens::space_lg)
+      if key==a.page { b.ground(if a.dark {c.bg_secondary}else{c.sidebar_bg_selection}) }
     }
   }
   spacer(n,a)
@@ -109,81 +111,80 @@ fn opts(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
       a.dark=!a.dark
       route(a)
       draw(a)
-    },disabled=fn(){locked(a)})
+    },size=if a.narrow {comma_ui::Size::Lg}else{comma_ui::Size::Sm},disabled=fn(){locked(a)})
   })
+}
+
+fn reset_view(a : App) -> Unit {
+  a.detail=""
+  a.record=json("{}")
+  a.search=ui::Field::new()
+  a.role_filter=""
+  a.tab=""
+  a.filters_open=false
+  a.scroll.put(0.0)
 }
 
 fn landing(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
-  let c = page_colors()
-  n.fill().row(true).center().pad(comma_tokens::space_xl)
-  n.box(fn(b) {
-    b.fill().max_width(if a.narrow { 336.0 } else { 404.0 })
-    card(b, a, fn(p) {
-      text(p, a.product, c.text_brand_primary, role=comma_tokens::type_regular, weight=comma_tokens::weight_medium)
-      text(p, tr(a, "title"), c.text_primary, role=comma_tokens::type_title2, weight=comma_tokens::weight_medium)
-      text(p, tr(a, a.page), c.text_tertiary)
-      if a.page == "login" {
-        command(p, a, tr(a, "signin"), fn() { a.send(obj([("op", q("oauth")), ("id", q("oauth"))])) }, primary=true)
-        command(p, a, tr(a, "password"), fn() { open_dialog(a, "password", json("{}")) })
-      } else if a.page == "none" {
-        command(p, a, tr(a, "logout"), fn() { logout(a) }, always=true)
+  let c=page_colors()
+  n.fill().pad(16.0)
+  n.box(fn(center){
+    center.fill().row(true).center()
+    center.box(fn(p){
+      p.fill().max_width(360.0).gap(12.0)
+      compact(p,fn(b){
+        b.lies_along(view::Lies::Middle)
+        mark(b,"M2 5h13v5H2z M9 14h13v5H9z M18 5h4v5h-4z M2 14h4v5H2z",c.text_primary,20.0)
+        text(b,a.product,c.text_primary,role=heading_type,weight=500)
+        text(b,tr(a,"title"),c.text_secondary)
+      })
+      if a.page=="login" {
+        if a.dialog=="password" {
+          p.on_key_first(fn(k){if k.code==ui::key_escape && !a.writing {close(a);draw(a);true}else{false}})
+          entry(p,a,a.fields[0],tr(a,"email"))
+          entry(p,a,a.fields[1],tr(a,"password"),secret=true)
+          comma_ui::button_node(p,fn(){tr(a,"signin")},fn(){submit(a)},hierarchy=comma_ui::Hierarchy::Primary,disabled=fn(){let _=a.redraw.get(); !allowed(a)})
+          command(p,a,tr(a,"cancel"),fn(){close(a);draw(a)})
+        } else {
+          command(p,a,tr(a,"googleLogin"),fn(){a.send(obj([("op",q("oauth")),("id",q("oauth"))]))},primary=true)
+          command(p,a,tr(a,"passwordLogin"),fn(){open_dialog(a,"password",json("{}"));a.fields[0].focus()})
+        }
+      } else {
+        text(p,tr(a,a.page),c.text_secondary)
+        if a.page=="none" {command(p,a,tr(a,"logout"),fn(){logout(a)},always=true)}
       }
-      if a.busy && a.page != "loading" { text(p, tr(a, "loading"), c.text_tertiary) }
-      if a.error != "" {
-        caution(p, a.error)
-        if a.page == "loading" { command(p, a, tr(a, "retry"), fn() { start(a) }) }
-      }
-      opts(p, a, layer)
+      if a.error!="" {caution(p,a.error); if a.page=="loading" {command(p,a,tr(a,"retry"),fn(){start(a)})}}
     })
   })
+  n.box(fn(foot){foot.lined_up(view::Along::Middle).width(200.0);opts(foot,a,layer)})
 }
 
 fn body(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
-  let c = page_colors()
-  n.fill().row(!a.narrow).ground(c.bg_secondary)
-  if a.page == "login" || a.page == "none" || a.page == "loading" || a.org == "" {
-    landing(n, a, layer)
-    return
+  let c=page_colors()
+  n.fill().ground(if a.dark {c.bg_primary}else{c.bg_secondary})
+  if a.page=="login" || a.page=="none" || a.page=="loading" || a.org=="" {landing(n,a,layer);return}
+  n.row(true)
+  if !a.narrow {
+    n.pick(fn(){let _=a.redraw.get();a.writing},fn(side,_){
+      side.width(224.0).rigid().pad_xy(16.0,16.0)
+      nav(side,a,layer)
+    },at_once=true)
   }
-  if a.narrow {
-    n.pick(fn() { let _ = a.redraw.get(); a.writing }, fn(bar, _) {
-      bar.row(true).pad_xy(12.0, 6.0).ground(c.bg_primary).lines_up(view::Along::Middle)
-      comma_ui::icon_button_node(bar,comma_icons::outlined_bars_three_2,fn(){tr(a,"title")},fn(){open_dialog(a,"menu",a.info)},size=comma_ui::Size::Lg,disabled=fn(){locked(a)})
-      text(bar, str(a.info, "name"), c.text_primary, weight=comma_tokens::weight_medium)
-    })
-  } else {
-    n.pick(fn() { let _ = a.redraw.get(); a.writing }, fn(side, _) {
-      side.width(224.0).rigid().pad_xy(comma_tokens::space_xl, comma_tokens::space_3xl).ground(c.bg_primary)
-      nav(side, a, layer)
-    }, at_once=true)
-  }
-  comma_ui::scroll_area_node(n, fn(main) {
-    main.pad(if a.narrow { 16.0 } else { 36.0 }).gap(comma_tokens::space_2xl)
-    text(main, tr(a, a.page), c.text_primary, role=comma_tokens::type_title2, weight=comma_tokens::weight_medium)
-    if a.page == "audit" { audit_filters(main, a) }
-    main.pick(fn() { a.redraw.get() }, fn(section, _) {
-      section.gap(comma_tokens::space_2xl)
-      if a.busy { text(section, tr(a, if a.writing { "saving" } else { "loading" }), c.text_tertiary) }
-      if a.feedback != "" && a.dialog == "" { text(section, a.feedback, c.text_tertiary) }
-      if a.error != "" {
-        caution(section, a.error)
-        command(section, a, tr(a, "retry"), fn() { choose(a, a.org, a.page) })
-      }
-      if str(a.info, "role") != "" {
-        match a.page {
-          "overview" => overview(section, a)
-          "workspaces" => workspaces(section, a)
-          "members" => members(section, a)
-          "stations" => stations(section, a)
-          "audit" => audit_page(section, a)
-          _ => ()
-        }
-      }
-    })
-  }, scroll=a.scroll)
+  n.box(fn(surface){
+    surface.fill().min_width(0.0)
+    if !a.narrow {
+      surface.margin((8.0,8.0,8.0,8.0))
+      comma_ui::card_tile_decorate(surface,ground=fn(){if a.dark {c.main_panel_bg}else{c.bg_primary}},edge_color=fn(){c.border_primary},edge_w=comma_tokens::border_width_0_5,radius=comma_tokens::radius_xl)
+    } else {surface.ground(if a.dark {c.main_panel_bg}else{c.bg_primary})}
+    surface.clip()
+    workspace(surface,a,layer)
+  })
 }
 
 fn render(root : view::View, a : App) -> Unit {
+  // Organization-wide updates are shared by the shell, form controls and detail panel.
+  a.redraw.set_broadcast(true)
+  a.form_tick.set_broadcast(true)
   ui::set_motion_chosen(Some(a.reduce))
   root.reacts(fn() { let _ = a.redraw.get(); a.reduce }, fn(reduce) {
     ui::set_motion_chosen(Some(reduce))
@@ -199,17 +200,21 @@ fn render(root : view::View, a : App) -> Unit {
   let menus = comma_ui::Layer::new()
   comma_ui::layer_node(root, menus)
   menus.node().over_all(true)
+  let toast=comma_ui::Toaster::new()
+  comma_ui::toaster_node(menus,toast)
+  root.reacts(fn(){let _=a.redraw.get();a.feedback},fn(msg){if msg!="" {toast.show(msg,key="feedback")}})
   root.pick(fn() {
-    let rev = a.redraw.get()
-    let shell = if a.org == "" || a.page == "loading" || a.page == "none" { rev.to_string() } else { a.page + a.org + str(a.info, "name") + str(a.info, "role") }
-    (shell + a.product + a.lang + a.dark.to_string(), root.window_w() < 760.0)
+    let _ = a.redraw.get()
+    let shell = if a.page=="login" || a.org == "" || a.page == "loading" || a.page == "none" { a.page+a.dialog+a.error } else { a.page + a.org + str(a.info, "name") + str(a.info, "role") }
+    (shell + a.product + a.lang + a.dark.to_string(), root.window_w() < 760.0, root.window_w() < 1200.0)
   }, fn(n, state) {
     a.narrow = state.1
+    a.tight = state.2
     n.fill()
     n.box(fn(content) { body(content, a, layer) })
-    n.pick(fn() { let _ = a.redraw.get(); a.dialog }, fn(overlay, key) {
+    n.pick(fn() { let _ = a.redraw.get(); a.dialog_generation }, fn(overlay, _) {
       overlay.over(true)
-      if key != "" { dialog(overlay, a, layer, menus) }
+      if a.dialog != "" && a.dialog!="password" { dialog(overlay, a, layer, menus) }
     })
   })
 }

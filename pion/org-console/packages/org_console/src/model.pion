@@ -52,8 +52,16 @@ let policies : Array[String] = ["allow_member_create_ws", "allow_guests", "allow
 let roles : Array[String] = ["owner", "admin", "auditor", "member"]
 
 struct App {
+  mut tab : String
+  mut detail : String
+  mut record : codec::Json
+  mut search : ui::Field
+  mut role_filter : String
+  mut filters_open : Bool
+  mut dialog_generation : Int
   send : (String) -> Unit
   redraw : signals::Signal[Int]
+  form_tick : signals::Signal[Int]
   scroll : view::Scroll
   mut product : String
   mut writing : Bool
@@ -68,6 +76,7 @@ struct App {
   mut dark : Bool
   mut reduce : Bool
   mut narrow : Bool
+  mut tight : Bool
   mut demo_mode : Bool
   mut changed : String
   mut animate : Bool
@@ -81,6 +90,7 @@ struct App {
   mut members : Array[codec::Json]
   mut stations : Array[codec::Json]
   mut keys : Array[codec::Json]
+  mut recent : Array[codec::Json]
   mut events : Array[codec::Json]
   mut cursor : String
   mut applied_filters : Array[(String, String)]
@@ -97,7 +107,7 @@ struct App {
 }
 
 fn app(send : (String) -> Unit) -> App {
-  App::{send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, unclaimed: [], mode: "remove", option: "", flag: false, redraw: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, demo_mode: false, changed: "", animate: false, busy: false, error: "", page: "loading", org: "", orgs: [], info: json("{}"), spaces: [], members: [], stations: [], keys: [], events: [], cursor: "", applied_filters: [], filter: inputs(), warnings: false, dialog: "", item: json("{}"), checked: false, role: "member", fields: inputs(), bindings: [], selected: [], pending: fn(_) { () }}
+  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),role_filter:"",filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, unclaimed: [], mode: "remove", option: "", flag: false, redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, changed: "", animate: false, busy: false, error: "", page: "loading", org: "", orgs: [], info: json("{}"), spaces: [], members: [], stations: [], keys: [], recent: [], events: [], cursor: "", applied_filters: [], filter: inputs(), warnings: false, dialog: "", item: json("{}"), checked: false, role: "member", fields: inputs(), bindings: [], selected: [], pending: fn(_) { () }}
 }
 
 fn inputs() -> Array[ui::Field] {
@@ -106,7 +116,13 @@ fn inputs() -> Array[ui::Field] {
 
 fn tr(a : App, key : String) -> String { word(a.lang, key) }
 
-fn draw(a : App) -> Unit { a.redraw.set(a.redraw.get() + 1) }
+fn draw(a : App) -> Unit {
+  let tick=a.redraw.get()+1
+  a.redraw.set(tick)
+  // Clear the model immediately on dismiss. The leaving form keeps its last
+  // visual state until Comma releases it, without collapsing its rows.
+  if a.dialog!="" {a.form_tick.set(tick)}
+}
 
 fn close(a : App) -> Unit {
   a.feedback = ""
@@ -128,6 +144,7 @@ fn open_dialog(a : App, kind : String, item : codec::Json) -> Unit {
   close(a)
   a.animate = true
   a.dialog = kind
+  a.dialog_generation += 1
   a.item = item
   if kind == "rename" || kind == "stationDetails" {
     a.fields[0].set(str(item, "name"))
@@ -140,6 +157,7 @@ fn open_dialog(a : App, kind : String, item : codec::Json) -> Unit {
 }
 
 fn clear_org(a : App) -> Unit {
+  reset_view(a)
   a.changed = ""
   a.seq += 1
   a.pending = fn(_) { () }
@@ -151,6 +169,7 @@ fn clear_org(a : App) -> Unit {
   a.writing = false
   a.scroll.put(0.0)
   a.keys = []
+  a.recent = []
   a.events = []
   a.filter = inputs()
   a.applied_filters = []
@@ -226,8 +245,8 @@ fn api(a : App, suffix : String, done : (codec::Json) -> Unit) -> Unit {
 }
 
 fn audit(a : App, more : Bool, format : String) -> Unit {
-  let filters = if more {
-    if a.cursor == "" { return }
+  let filters = if more || format != "" {
+    if a.events.length() == 0 || more && a.cursor == "" { return }
     a.applied_filters.copy()
   } else {
     let filters = [("action", q(a.filter[0].text().trim())), ("actor", q(a.filter[1].text().trim()))]
@@ -240,10 +259,7 @@ fn audit(a : App, more : Bool, format : String) -> Unit {
         }
       }
     }
-    if format == "" {
-      a.applied_filters = filters.copy()
-      a.cursor = ""
-    }
+
     filters
   }
   if more { filters.push(("cursor", q(a.cursor))) }
@@ -251,8 +267,13 @@ fn audit(a : App, more : Bool, format : String) -> Unit {
   let suffix = if format == "" { "/audit" } else { "/audit/export" }
   ask(a, "api", [("path", q("/v1/orgs/" + a.org + suffix)), ("query", obj(filters)), ("format", q(format))], fn(data) {
     if format == "" {
-      if !more { a.events = [] }
-      for e in rows(data, "events") { a.events.push(e) }
+      let page = match get(data,"events") {
+        codec::Json::Array(items) => items
+        _ => { a.error=tr(a,"failed"); return }
+      }
+      // Publish rows, filters and continuation together, only after a successful read.
+      if !more { a.applied_filters = filters.copy(); a.events = page }
+      else { for e in page { a.events.push(e) } }
       a.cursor = str(data, "next_cursor")
     }
   })
@@ -264,7 +285,7 @@ fn load_page(a : App) -> Unit {
   match a.page {
     "overview" => api(a, "", fn(v) {
       a.info = v
-      ask(a, "api", [("path", q("/v1/orgs/" + a.org + "/audit")), ("query", obj([("limit", q("3"))]))], fn(data) { a.events = rows(data, "events") })
+      ask(a, "api", [("path", q("/v1/orgs/" + a.org + "/audit")), ("query", obj([("limit", q("8"))]))], fn(data) { a.recent = rows(data, "events") })
     })
     "workspaces" => api(a, "/workspaces", fn(v) { a.spaces = rows(v, "workspaces") })
     "members" => api(a, "/members", fn(v) {
@@ -294,7 +315,7 @@ fn choose(a : App, id : String, tab : String) -> Unit {
     if str(v, "role") == "auditor" { a.page = "audit" }
     if a.page == "overview" {
       route(a)
-      ask(a, "api", [("path", q("/v1/orgs/" + id + "/audit")), ("query", obj([("limit", q("3"))]))], fn(data) { a.events = rows(data, "events") })
+      ask(a, "api", [("path", q("/v1/orgs/" + id + "/audit")), ("query", obj([("limit", q("8"))]))], fn(data) { a.recent = rows(data, "events") })
     } else { load_page(a) }
   })
 }

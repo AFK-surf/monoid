@@ -1,0 +1,289 @@
+import "comma_tokens"
+import "comma_ui"
+import "comma_icons"
+import "signals"
+import "codec"
+import "view"
+
+fn title_of(a : App,kind : String,item : codec::Json) -> String {
+  if kind=="events" {
+    let key="action."+str(item,"action")
+    let name=tr(a,key)
+    return if name==key {str(item,"action")}else{name}
+  }
+  let name=str(item,if kind=="members" {"email"}else{"name"})
+  if name=="" {str(item,"id")}else{name}
+}
+
+fn summary(list : Array[codec::Json],field : String) -> String {
+  let len=list.length()
+  if len==0 {"—"}else{str(list[0],field)+(if len>1 {" +"+(len-1).to_string()}else{""})}
+}
+
+fn key_status(x : codec::Json, now : Double) -> String {
+  if str(x,"revoked_at")!="" { return "revoked" }
+  match get(x,"expires_at") {
+    codec::Json::Number(seconds,_) => if seconds<=now {"expired"}else{"valid"}
+    _ => "valid"
+  }
+}
+
+fn value_of(a : App,x : codec::Json,k : String) -> String {
+  match k {
+    "owner"=>summary(rows(x,"owners"),"email")
+    "workspaces"=>summary(rows(x,"workspaces"),"name")
+    "hub"=>tr(a,if str(x,"hub_enabled")=="true" {"on"}else{"off"})
+    "role"=>tr(a,str(x,"role"))
+    "status"=>tr(a,if section(a)=="keys" {key_status(x,ui::wall_ms()/1000.0)}else{str(x,k)})
+    "expires"=>if str(x,"expires_at")=="" {tr(a,"never")}else{timestamp(x,"expires_at")}
+    "ver"=>str(x,"version")
+    "activity"=>timestamp(x,"last_seen")
+    "time"=>timestamp(x,"created_at")
+    "actor"=>str(x,"actor_email")
+    "target"=>str(x,"target_label")
+    "bindings"=>{
+      let bs=rows(x,"bindings")
+      if bs.length()==0 { return tr(a,"noBindings") }
+      let mode=str(bs[0],"access")
+      for b in bs {
+        if str(b,"access")!=mode { return summary(bs,"workspace_name") }
+      }
+      summary(bs,"workspace_name")+" / "+tr(a,mode)
+    }
+    "name"|"email"|"action"|"station"|"workspace"=>title_of(a,section(a),x)
+    _=>str(x,k)
+  }
+}
+
+fn actions_for(a : App,kind : String,x : codec::Json) -> Array[String] {
+  if str(a.info,"role")=="auditor" {return []}
+  match kind {
+    "workspaces"=>["rename","arrange","join","delete"]
+    "members"=>if str(x,"sub")=="" {["withdraw"]}else if str(x,"role")=="owner" && str(a.info,"role")!="owner" {[]}else if str(x,"status")=="suspended" {["restore","role","offboard"]}else{["role","offboard"]}
+    "stations"=>["matrix","stationDetails","release"]
+    "pendingStations"=>["claim"]
+    "keys"=>if str(x,"revoked_at")=="" {["revoke"]}else{[]}
+    _=>[]
+  }
+}
+
+fn danger(key : String) -> Bool {has(["delete","offboard","withdraw","release","revoke","remove"],key)}
+
+fn inspect(a : App,x : codec::Json) -> Unit {
+  if a.writing {return}
+  a.record=x
+  a.detail=section(a)
+  draw(a)
+}
+
+fn row_menu(n : view::View,a : App,layer : comma_ui::Layer,x : codec::Json,name : String) -> Unit {
+  let open=signals::signal(false)
+  let kind=section(a)
+  let title=tr(a,"actions")+" "+name
+  let button=comma_ui::icon_button_node(n,comma_icons::outlined_dot_grid_1x_3_horizontal,fn(){title},fn(){open.set(!open.get())},disabled=fn(){a.busy})
+  comma_ui::menu_node(layer,button,open,fn(){
+    let items=[comma_ui::menu_item(tr(a,"details"),fn(){inspect(a,x)})]
+    for key in actions_for(a,kind,x) {
+      let label=match key {"role"=>"changeRole","rename"=>"editSpace","stationDetails"=>"editStation","matrix"=>"accessSetup",_=>key}
+      items.push(comma_ui::menu_item(tr(a,label),fn(){if !a.busy {open_dialog(a,key,x)}},danger=danger(key),divided=danger(key)))
+    }
+    items
+  },along=view::Along::End,width=212.0)
+}
+
+// One column definition drives both the header and every row. Flexible columns
+// share what remains after the numbers, dates and trailing actions.
+fn columns(a : App) -> Array[(String,Double)] {
+  // Secondary fields remain in the inspector at intermediate window sizes.
+  if a.tight {
+    match section(a) {
+      "workspaces"=>return [("workspace",0.0),("owner",0.0),("members",72.0)]
+      "members"=>return [("email",0.0),("role",104.0),("status",88.0)]
+      "stations"=>return [("station",0.0),("ver",68.0),("activity",156.0)]
+      "events"=>return [("action",0.0),("actor",0.0),("time",156.0)]
+      _=>()
+    }
+  }
+  match section(a) {
+    "workspaces"=>[("workspace",0.0),("owner",200.0),("members",72.0),("stations",72.0),("hub",96.0)]
+    "members"=>[("email",0.0),("role",96.0),("workspaces",220.0),("status",88.0)]
+    "stations"=>[("station",0.0),("ver",104.0),("activity",168.0),("bindings",220.0)]
+    "pendingStations"=>[("station",0.0),("id",0.0)]
+    "keys"=>[("name",0.0),("prefix",200.0),("status",100.0)]
+    _=>if a.page=="audit" {[("time",168.0),("action",0.0),("actor",0.0),("target",0.0)]}else{[("action",0.0),("actor",0.0),("target",0.0),("time",168.0)]}
+  }
+}
+
+fn single(n : view::View,s : String,ink : Int64,small~ : Bool=false,strong~ : Bool=false) -> Unit {
+  n.box(fn(t){
+    t.words(if s=="" {"—"}else{s},ink=ink,look=comma_ui::words_in(if small {comma_tokens::type_mini}else{body_type},weight=if strong {500}else{400},max_lines=1)).words_tabular(Some(true)).min_width(0.0)
+  })
+}
+
+fn cells(r : view::View,a : App,x : codec::Json,header : Bool) -> Unit {
+  let c=page_colors()
+  r.row(true).lines_up(view::Along::Middle).gap(12.0).fill().min_width(0.0)
+  for spec in columns(a) {
+    let k=spec.0
+    let date=k=="time" || k=="activity"
+    r.box(fn(col){
+      col.row(true).lines_up(view::Along::Middle).gap(4.0).min_width(0.0)
+      if spec.1==0.0 {col.fill()}else{col.width(spec.1).rigid()}
+      if k=="hub" {col.pad_xy(12.0,0.0)}
+      if k=="members" || k=="stations" {col.lies_along(view::Lies::End)}
+      if header {
+        single(col,if k=="id" {"ID"}else{tr(a,k)},c.text_tertiary,small=true)
+      } else {
+        let key=has(["action","workspace","email","name","station"],k)
+        if (k=="bindings" || a.tight && k=="station") && warned(x) {comma_ui::icon_node(col,comma_icons::outlined_exclamation_triangle,16.0,fn(){c.fg_warning_primary})}
+        single(col,value_of(a,x,k),if key {c.text_primary}else if k=="status" && str(x,"status")=="suspended" {c.utility_warning_700}else{c.text_secondary},small=date,strong=key)
+        if k=="station" && str(x,"isolated")=="true" {single(col,tr(a,"isolatedTag"),c.text_tertiary,small=true)}
+      }
+    })
+  }
+}
+
+fn table(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
+  let c=page_colors()
+  let kind=section(a)
+  let data : Array[codec::Json]=[]
+  let query=fold_query(a.search.text().trim())
+  for x in records(a) {
+    if kind=="stations" && a.warnings && !warned(x) {continue}
+    if kind=="members" && a.role_filter!="" && a.role_filter!=str(x,"role") {continue}
+    if query!="" && !fold_query(title_of(a,kind,x)+" "+str(x,"id")+" "+str(x,"prefix")).contains(query) {continue}
+    data.push(x)
+  }
+  n.box(fn(list){
+    list.rigid().pad_xy(if a.narrow {16.0}else{24.0},0.0)
+    let tail=if kind=="pendingStations" {140.0}else{40.0}
+    if !a.narrow {
+      compact(list,fn(h){h.height(32.0).gap(0.0);h.box(fn(cols){cells(cols,a,a.info,true)});h.box(fn(end){end.width(tail).rigid()})})
+      comma_ui::divider_node(list)
+    }
+    if data.length()==0 && !a.busy {list.box(fn(empty){empty.center().height(160.0);text(empty,tr(a,"empty"),c.text_tertiary)})}
+    for i in 0..<data.length() {
+      let x=data[i]
+      let name=title_of(a,kind,x)
+      if i>0 {comma_ui::divider_node(list)}
+      compact(list,fn(r){
+        r.height(if a.narrow {64.0}else{44.0}).gap(0.0)
+        if a.detail==kind && a.record.stringify()==x.stringify() {r.ground(c.bg_active)}
+        comma_ui::plain_button_node(r,fn(){name},fn(){inspect(a,x)},fn(b){
+          if a.narrow {
+            b.row(true).fill().lines_up(view::Along::Middle).height(64.0)
+            b.box(fn(stack){
+              stack.fill().gap(2.0)
+              single(stack,if kind=="stations" && str(x,"isolated")=="true" {name+" ("+tr(a,"isolatedTag")+")"}else{name},c.text_primary,strong=true)
+              compact(stack,fn(meta){
+                if kind=="stations" && warned(x) {comma_ui::icon_node(meta,comma_icons::outlined_exclamation_triangle,16.0,fn(){c.fg_warning_primary})}
+                let pair=match kind {"members"=>("role","status"),"stations"=>("ver","bindings"),"workspaces"=>("owner","hub"),"events"=>("actor","time"),"keys"=>("prefix","status"),_=>("id","workspaces")}
+                for k in [pair.0,pair.1] {single(meta,value_of(a,x,k),c.text_tertiary,small=true)}
+              })
+            })
+            comma_ui::icon_node(b,comma_icons::outlined_chevron_right_small,20.0,fn(){c.text_tertiary}).margin((0.0,0.0,0.0,22.0))
+          }else{b.height(44.0);cells(b,a,x,false)}
+        },disabled=fn(){a.writing})
+        if !a.narrow {
+          r.box(fn(end){
+            end.width(tail).center().rigid()
+            if kind=="events" {comma_ui::icon_node(end,comma_icons::outlined_chevron_right_small,16.0,fn(){c.text_tertiary})}
+            else if kind=="pendingStations" {action(end,a,"claim",x)}
+            else {row_menu(end,a,layer,x,name)}
+          })
+        }
+      })
+    }
+  })
+}
+
+fn prop(n : view::View,label : String,value : String) -> Unit {
+  let c=page_colors()
+  compact(n,fn(row){
+    row.box(fn(b){b.width(104.0);text(b,label,c.text_tertiary,role=comma_tokens::type_mini)})
+    row.box(fn(v){v.fill();text(v,if value=="" {"—"}else{value},c.text_primary)})
+  })
+}
+
+fn inspector(panel : view::View,a : App) -> Unit {
+  let c=page_colors()
+  let kind=a.detail
+  let back=fn(){if !a.writing {a.detail="";draw(a)}}
+  panel.ground(if a.dark {c.main_panel_bg}else{c.bg_primary}).row(true)
+  panel.takes_back(back).on_key(fn(k){if k.code==ui::key_escape && a.dialog=="" {back();true}else{false}})
+  if !a.narrow {comma_ui::divider_node(panel,vertical=true)}
+  panel.box(fn(col){
+    col.fill()
+    compact(col,fn(h){
+      h.height(48.0).pad_xy(16.0,0.0)
+      if a.narrow {comma_ui::icon_button_node(h,comma_icons::outlined_arrow_left,fn(){tr(a,"back")},back,size=comma_ui::Size::Lg)}
+      heading(h,tr(a,"details"))
+      gap(h)
+      if !a.narrow {comma_ui::close_button_node(h,fn(){tr(a,"close")},back)}
+    })
+    comma_ui::divider_node(col)
+    col.pick(fn(){let _=a.redraw.get();a.record.stringify()},fn(content,_){
+      let x=a.record
+      content.fill()
+      comma_ui::scroll_area_node(content,fn(p){
+        p.pad(16.0).gap(12.0)
+        if kind=="members" && str(x,"name")!="" {
+          heading(p,str(x,"name"))
+          text(p,title_of(a,kind,x),c.text_secondary)
+        } else {heading(p,title_of(a,kind,x))}
+        let id=str(x,"id")
+        if id!="" {
+          compact(p,fn(r){
+            r.box(fn(v){v.fill();mono(v,a,id)})
+            comma_ui::icon_button_node(r,comma_icons::outlined_square_behind_square_6,fn(){tr(a,"copy")},fn(){copy_value(a,id)},size=if a.narrow {comma_ui::Size::Lg}else{comma_ui::Size::Xs})
+          })
+        }
+        let fields=match kind {"workspaces"=>["members","stations","hub"],"stations"=>["ver","activity"],"keys"=>["prefix","status","expires"],"members"=>["role","status"],"events"=>["actor","target","time"],_=>[]}
+        for key in fields {prop(p,tr(a,key),value_of(a,x,key))}
+        if kind=="events" {mono(p,a,str(x,"action"));mono(p,a,str(x,"detail"))}
+        if kind=="stations" {
+          prop(p,tr(a,"isolation"),tr(a,if str(x,"isolated")=="true" {"isolatedTag"}else{"notMarked"}))
+          comma_ui::divider_node(p)
+          text(p,tr(a,"bindings"),c.text_primary,weight=500)
+          let bs=rows(x,"bindings")
+          if bs.length()==0 {text(p,tr(a,"noBindings"),c.text_tertiary)}
+          for b in bs {
+            prop(p,str(b,"workspace_name"),tr(a,str(b,"access")))
+            for cap in caps_of(b) {text(p,tr(a,cap),c.text_tertiary,role=comma_tokens::type_mini)}
+          }
+          if external_count(x)>0 {text(p,external_label(a,x),c.text_secondary)}
+          if warned(x) {caution(p,tr(a,"risk"))}
+        }
+        for owner in rows(x,"owners") {prop(p,tr(a,"owner"),str(owner,"email"))}
+        for w in rows(x,"workspaces") {
+          compact(p,fn(r){
+            r.lines_up(view::Along::Start)
+            r.box(fn(b){b.fill().pad_xy(0.0,if a.narrow {12.0}else{6.0});text(b,str(w,"name"),c.text_primary);if str(w,"role")!="" {text(b,tr(a,str(w,"role")),c.text_tertiary,role=comma_tokens::type_mini)}})
+            if kind=="members" && str(x,"sub")!="" {
+              action(r,a,"remove",json(obj([("id",q(str(w,"id"))),("name",q(str(w,"name"))),("email",q(str(x,"email"))),("sub",q(str(x,"sub")))])))
+            }
+          })
+        }
+        for key in actions_for(a,kind,x) {if !danger(key) {action(p,a,key,x)}}
+      })
+      for key in actions_for(a,kind,x) {
+        if danger(key) {comma_ui::divider_node(content);content.box(fn(foot){foot.rigid().pad(16.0);action(foot,a,key,x)})}
+      }
+    })
+  })
+}
+
+fn fold_query(s : String) -> String {
+  let value=StringBuilder::new()
+  let mut start=0
+  for i in 0..<s.length() {
+    let c=s.code_unit_at(i)
+    if c>=65 && c<=90 {
+      value.write_string(s.slice(start,i))
+      value.write_char((c+32).unsafe_to_char())
+      start=i+1
+    }
+  }
+  value.write_string(s.slice(start,s.length()))
+  value.to_string()
+}

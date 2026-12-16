@@ -20,7 +20,11 @@ fn write(a : App, method : String, path : String, body : String) -> Unit {
     close(a)
     if str(data, "key") != "" || str(data, "install") != "" {
       open_dialog(a, "once", data)
-    } else { load_page(a) }
+    } else {
+      a.detail = ""
+      a.feedback = tr(a,"saved")
+      if a.page=="audit" && a.tab=="policies" { api(a,"",fn(v){ a.info=v }) } else { load_page(a) }
+    }
   })
 }
 

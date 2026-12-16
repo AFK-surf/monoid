@@ -8,25 +8,62 @@ fn sample(page : String, dark : Bool) -> App {
   a.org = "org_8f3a0000000000000000002c9e"
   a.orgs = [json(obj([("id", q(a.org)), ("name", q("Acme Robotics"))])), json(obj([("id", q("org_next")), ("name", q("Studio North"))]))]
   a.page = page
-  a.info = json("{\"name\":\"Acme Robotics\",\"role\":\"owner\",\"used\":{\"seats\":32,\"workspaces\":2,\"stations\":1},\"max\":{\"seats\":48,\"workspaces\":12,\"stations\":20},\"multi_workspace_warnings\":1,\"allow_member_create_ws\":true,\"allow_external_xshare\":false,\"allow_byod_station\":false,\"allow_guests\":true,\"hub_default\":true}")
-  a.spaces = [json("{\"id\":\"ws1\",\"name\":\"Design studio\",\"members\":12,\"stations\":1,\"hub_enabled\":true,\"owners\":[{\"email\":\"lin@example.com\"}]}"), json("{\"id\":\"ws2\",\"name\":\"Engineering\",\"members\":24,\"stations\":1,\"hub_enabled\":true,\"owners\":[{\"email\":\"chen@example.com\"}]}")]
+  a.info = json("{\"name\":\"Acme Robotics\",\"role\":\"owner\",\"used\":{\"seats\":32,\"workspaces\":6,\"stations\":6},\"max\":{\"seats\":48,\"workspaces\":12,\"stations\":20},\"multi_workspace_warnings\":1,\"allow_member_create_ws\":true,\"allow_external_xshare\":false,\"allow_byod_station\":false,\"allow_guests\":true,\"hub_default\":true}")
+  a.spaces = [json("{\"id\":\"ws1\",\"name\":\"Design studio\",\"members\":12,\"stations\":1,\"hub_enabled\":true,\"owners\":[{\"email\":\"lin@example.com\"}]}"), json("{\"id\":\"ws2\",\"name\":\"Engineering\",\"members\":24,\"stations\":2,\"hub_enabled\":true,\"owners\":[{\"email\":\"chen@example.com\"}]}")]
   a.members = [json("{\"name\":\"Lin\",\"sub\":\"lin\",\"email\":\"lin@example.com\",\"role\":\"owner\",\"status\":\"active\",\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Design studio\",\"role\":\"owner\"}]}"), json("{\"name\":\"Chen\",\"sub\":\"chen\",\"email\":\"chen@example.com\",\"role\":\"member\",\"status\":\"active\",\"workspaces\":[{\"id\":\"ws2\",\"name\":\"Engineering\",\"role\":\"member\"}]}")]
   a.stations = [json("{\"id\":\"afc348000000000000005cef\",\"name\":\"acme-dev-01\",\"version\":\"1.0.2\",\"org_capable\":true,\"last_seen\":1797421000,\"bindings\":[{\"workspace\":\"ws1\",\"workspace_name\":\"Design studio\",\"access\":\"full\"},{\"workspace\":\"ws2\",\"workspace_name\":\"Engineering\",\"access\":\"full\"}],\"multi_workspace_warning\":{\"shared_count\":2,\"workspaces\":[{\"id\":\"ws1\"},{\"id\":\"ws2\"}]}}")]
   a.keys = [json("{\"id\":\"key1\",\"name\":\"Engineering fleet\",\"prefix\":\"sfopk_demo\"}")]
-  for kind in ["station.bindings_set", "workspace.create", "member.add"] {
-    a.events.push(json("{\"action\":\"org." + kind + "\",\"actor_email\":\"lin@example.com\",\"target_label\":\"Engineering\",\"created_at\":1797421000}"))
+  a.keys.push(json("{\"id\":\"key2\",\"name\":\"Lab deployments\",\"prefix\":\"sfopk_lab\",\"revoked_at\":1797300000}"))
+  a.keys.push(json("{\"id\":\"key3\",\"name\":\"Field trials\",\"prefix\":\"sfopk_field\",\"expires_at\":1767225600}"))
+  a.unclaimed=[json("{\"id\":\"st_spare_019\",\"name\":\"acme-spare-01\",\"workspaces\":[{\"name\":\"Engineering\"}]}")]
+  let teams=["Design studio","Engineering","Research","Operations","Field testing","Customer care"]
+  let people=["Lin","Chen","Alex","Maya","Jun","Kai","Noor","Sam"]
+  let mails=["lin","chen","alex","maya","jun","kai","noor","sam"]
+  for i in 2..<8 {
+    let j=if i<6 {i}else{i-5}
+    let email=mails[i]+"@example.com"
+    let id="ws"+(j+1).to_string()
+    let ws=obj([("id",q(id)),("name",q(teams[j])),("role",q("member"))])
+    a.members.push(json(obj([("name",q(people[i])),("email",q(email)),("sub",q(mails[i])),("role",q(if i==2 {"admin"}else if i==3 {"auditor"}else{"member"})),("status",q(if i==6 {"suspended"}else{"active"})),("workspaces",if i==6 {"[]"}else{"["+ws+"]"})])))
+    if i<6 {
+      a.spaces.push(json(obj([("id",q(id)),("name",q(teams[i])),("members",(18-i*2).to_string()),("stations","1"),("hub_enabled",(i!=4).to_string()),("owners","["+obj([("email",q(email))])+"]")])))
+    }
   }
+  let hosts=["acme-build-02","acme-lab-03","acme-ops-01","acme-field-04","acme-care-01"]
+  for i in 0..<5 {
+    let binding=obj([("workspace",q("ws"+(i+2).to_string())),("workspace_name",q(teams[i+1])),("access",q(if i==0 || i==3 {"oneway"}else{"full"})),("caps",if i==0 || i==3 {"[\"tasks\",\"forward\"]"}else{"[]"})])
+    a.stations.push(json(obj([("id",q("st_acme_000"+i.to_string())),("name",q(hosts[i])),("org_capable","true"),("version",q(if i<3 {"1.0.2"}else{"1.0.1"})),("last_seen",if i==4 {"null"}else{(1797420900-i*i*72000).to_string()}),("isolated",(i==1).to_string()),("bindings","["+binding+"]")])))
+  }
+  let events=["station.bindings_set","workspace.create","member.add","station.claim","provision_key.create","workspace.update","member.update","workspace.members_put"]
+  let targets=["acme-dev-01","Engineering","kai@example.com","acme-lab-03","Engineering fleet","Research","chen@example.com","Field testing"]
+  for i in 0..<events.length() {
+    a.events.push(json(obj([("action",q("org."+events[i])),("actor_email",q(if i%3==0 {"lin@example.com"}else{"alex@example.com"})),("target_label",q(targets[i])),("created_at",(1797421000-i*1720-i*i*60).to_string())])))
+  }
+  a.recent=a.events.copy()
   a
 }
 
 pub fn demo(root : view::View, page : String, dark : Bool, lang~ : String = "en") -> Unit {
   let a = sample(page, dark)
   a.lang = lang
+  if page=="oneway" {
+    a.page="stations"
+    open_dialog(a,"matrix",a.stations[0])
+    change_binding(a,"ws1","oneway",["tasks","forward"])
+  }
   if page == "bind" { a.page = "stations"; open_dialog(a, "matrix", a.stations[0]) }
   if page == "offboard" { a.page = "members"; open_dialog(a, "offboard", a.members[1]) }
+  if page=="stationDetail" {a.page="stations";inspect(a,a.stations[0])}
+  if page=="spaceDetail" {a.page="workspaces";inspect(a,a.spaces[0])}
+  if page=="memberDetail" {a.page="members";inspect(a,a.members[1])}
+  if page=="eventDetail" {a.page="audit";inspect(a,a.events[0])}
+  if page=="policies" {a.page="audit";a.tab=page}
+  if page=="pendingStations" || page=="keys" {a.page="stations";a.tab=page}
+  if page=="keyDetail" {a.page="stations";a.tab="keys";inspect(a,a.keys[2])}
+  if page=="enroll" {a.page="stations";open_dialog(a,"enroll",a.info)}
   render(root, a)
 }
 
 pub fn binding_script() -> String {
-  "wait 500\ntap =工作站\nwait 700\ntap 工作区访问权限\nwait 800\ntap =单向授权\nwait 800\ntap TCP 端口转发\nwait 800\ntap 我已了解共用此机的风险\nwait 900\ntap 取消\nwait 600\nexit"
+  "wait 500\ntap =查看风险\nwait 700\ntap =acme-dev-01\nwait 650\ntap =配置访问权限\nwait 800\ntap =单向授权\nwait 800\ntap TCP 端口转发\nwait 800\ntap 我已了解共用此机的风险\nwait 900\ntap 取消\nwait 600\nexit"
 }
