@@ -430,7 +430,7 @@ pub fn ClientCore::history_stream_resumed(
   st : String,
   restored : Bool = false,
 ) -> Unit {
-  if !self.station_read_open(st) {
+  if !self.history_can_start(st) {
     return
   }
   match self.station_sync(st) {
@@ -449,7 +449,7 @@ pub fn ClientCore::history_stream_resumed(
 /// A station's stream opened (`snapshot`): caught up on from now, its threads and sessions listed, and once either
 /// came, its history swept (`#historyStart`) and what is behind tallied (`#tally`). Its lane's lull ends the catching up.
 pub fn ClientCore::history_stream_opened(self : ClientCore, st : String) -> Unit {
-  if !self.station_read_open(st) {
+  if !self.history_can_start(st) {
     return
   }
   match self.station_sync(st) {
@@ -467,14 +467,8 @@ pub fn ClientCore::history_stream_opened(self : ClientCore, st : String) -> Unit
   // (which reading afresh of the station these lists are of: where the device is in its events is written down again
   // once they are read, `station_events_heard.pion`)
   let heard_epoch = match self.station_events(st) { Some(ev) => ev.heard_epoch(); None => 0 }
-  let heard = fn(list : String, ok : Bool) -> Unit {
-    match self.station_events(st) {
-      Some(ev) => if self.history_stands(st, f) { ev.heard_list_read(list, heard_epoch, ok) }
-      None => ()
-    }
-  }
   let listed = fn(ok : Bool) -> Unit {
-    if !self.history_stands(st, f) {
+    if !self.history_lists_stand(st, f) {
       return
     }
     let l = self.history_link(st)
@@ -494,10 +488,7 @@ pub fn ClientCore::history_stream_opened(self : ClientCore, st : String) -> Unit
     self.history_tally(st)
   }
   self.read_threads_list(st, f, turn, Some(heard_epoch), 0, listed)
-  self.sessions_read(st, done=Some(fn(ok : Bool) -> Unit {
-    heard("sessions", ok)
-    listed(ok)
-  }))
+  self.read_sessions_list(st, f, turn, heard_epoch, 0, listed)
 }
 
 /// `#historyStart`: a sweep of a station's history, prepared asynchronously on the station's lane in cooperative

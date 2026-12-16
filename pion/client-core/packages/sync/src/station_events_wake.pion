@@ -586,10 +586,20 @@ pub fn StationEvents::stream_no(self : StationEvents) -> Int {
   self.woke.stream
 }
 
+/// Logical connection epoch that survives quiet stream handovers (`probe_opened`)
+/// and advances whenever the connection ends or opens anew.
+pub fn StationEvents::live_epoch(self : StationEvents) -> Int64 {
+  self.handoff.live_epoch
+}
+
 /// A stream opened, a seamless handover too: numbered (`link.stream = ++streamsOpened`).
-fn StationEvents::stream_numbered(self : StationEvents) -> Unit {
+/// Only a non-handover stream opens a new logical connection (`live_epoch`).
+fn StationEvents::stream_numbered(self : StationEvents, handover : Bool = false) -> Unit {
   g_streams_opened[0] = g_streams_opened[0] + 1
   self.woke.stream = g_streams_opened[0]
+  if !handover {
+    self.handoff.live_epoch += 1L
+  }
 }
 
 /// Whether the event handed on now (`on_memory_event`) was told again as the stream resumed: what came while the device
@@ -865,8 +875,7 @@ fn StationEvents::run_health_watch_k(
           return
         }
         if next_up && self.link.state == "reconnecting" {
-          self.link.opened()
-          self.set_state(ConnectionState::Connected)
+          self.restore_connected()
           // (its link come back: what it was wanted for meanwhile asked now)
           self.reconcile_wants(rt)
         } else if !next_up && self.link.state == "online" {
@@ -1086,6 +1095,7 @@ fn StationEvents::drain_sse_burst_k(
   on_abort : () -> Unit,
   on_drained : () -> Unit,
   k : (effect::Exit[Unit]) -> Unit,
+  on_slice : () -> Unit = fn() -> Unit {},
 ) -> Unit {
   if aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
     pending_evs.clear()
@@ -1117,6 +1127,7 @@ fn StationEvents::drain_sse_burst_k(
           Ok(true) => {
             processed += 1
             burst_told[0] += 1
+            on_slice()
             if pending_head[0] < pending_evs.length() && is_waiting() {
               yielded_early = true
               break
@@ -1157,6 +1168,7 @@ fn StationEvents::drain_sse_burst_k(
         Ok(true) => {
           processed = take
           burst_told[0] += take
+          on_slice()
         }
         Ok(false) | Err(_) => {
           pending_evs.clear()
@@ -1199,7 +1211,7 @@ fn StationEvents::drain_sse_burst_k(
         }
         _ => self.drain_sse_burst_k(
           pending_evs, pending_head, stream_cap, hub_watched, stream_link_uid_box,
-          my_epoch, stream_account_epoch, aborted, burst_draining, burst_told, on_abort, on_drained, k,
+          my_epoch, stream_account_epoch, aborted, burst_draining, burst_told, on_abort, on_drained, k, on_slice=on_slice,
         )
       }
     })
@@ -1236,6 +1248,8 @@ pub fn StationEvents::start(self : StationEvents, rt : effect::Runtime) -> Unit 
 /// and bump `stream_epoch` so late callbacks from prior streams are discarded.
 pub fn StationEvents::reset_state(self : StationEvents, clear_disk : Bool = true) -> Unit {
   self.stream_epoch += 1L
+  self.end_live_stream()
+  self.handoff.restored_shared_pending = false
   self.clear_overview_fetch()
   self.woke.reads_confirmed.clear()
   self.woke.reads_asked.clear()
@@ -1303,6 +1317,7 @@ pub fn StationEvents::stop(self : StationEvents) -> Unit {
   self.stop_idle_watch()
   self.stop_health_watch()
   self.stream_epoch += 1L
+  self.end_live_stream()
   self.cancel_active_stream()
   match self.stream_fiber {
     Some(f) => {

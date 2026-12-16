@@ -425,6 +425,11 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   } else {
     coalesce_sse_burst_parsed(valid_events)
   }
+  let (real_missed, next_opening_missed) = classify_batch_missed(
+    told,
+    self.handoff.opening_missed_pending,
+    pending_last_event_id.is_some(),
+  )
   let burst_wrote = [false]
   let mirror_losses_before = self.mirror.soon_losses
   let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
@@ -721,11 +726,14 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
         let cb = self.on_read_told
         cb(th)
       }
+      self.handoff.opening_missed_pending = next_opening_missed
       if missed_flag[0] {
         self.woke.missed_in_stream = true
-        self.resync_needed += 1
-        let cb = self.on_missed
-        cb()
+        if real_missed {
+          self.resync_needed += 1
+          let cb = self.on_missed
+          cb()
+        }
       }
       if workload_flag[0] {
         let cb = self.on_workload_changed
@@ -888,6 +896,8 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let burst_fiber : Array[Option[effect::Fiber[Unit]]] = [None]
   let burst_told : Array[Int] = [0]
   let eof_pending : Array[Option[Bool]] = [None]
+  let pending_reconcile : Array[Bool] = [false]
+  let reconcile_target : Array[Int] = [-1]
   let stop_local_health = fn() -> Unit {
     match local_health[0] {
       Some(f) => {
@@ -906,6 +916,8 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     pending_head[0] = 0
     burst_draining[0] = false
     eof_pending[0] = None
+    pending_reconcile[0] = false
+    reconcile_target[0] = -1
     match burst_fiber[0] {
       Some(f) => {
         burst_fiber[0] = None
@@ -1053,20 +1065,22 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         self.woke.missed_in_stream = false
         emit_open_span(1, false, None)
         self.attempts = 0
-        self.stream_numbered()
+        self.stream_numbered(handover=self.handing_over)
         self.live_rates.clear()
         self.live_rates_supported = rates_supported[0]
         self.usage_days_supported = Some(usage_days[0])
         let was_online = self.link.state == "online"
+        let handed_over = self.handing_over
         if self.handing_over {
           // (taken over from a stream open and heard: the records are current, its link stays as it was)
           self.handing_over = false
+          self.handoff.opening_missed_pending = false
           self.last_stream_resumed = false
           if self.link.state != "online" {
-            self.link.opened()
-            self.set_state(ConnectionState::Connected)
+            self.restore_connected()
           }
         } else {
+          self.handoff.opening_missed_pending = sent_since && !stream_resumed[0]
           snapshotted[0] = !stream_resumed[0]
           self.last_stream_resumed = stream_resumed[0]
           if !was_online {
@@ -1078,10 +1092,9 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           on_conn()
           match self.woke.reports { Some(r) => r.fresh.opening.remove(self.station); None => () }
         }
-        if was_online { self.resume_overview_confirmation() }
-        // (its first round done: what it was wanted for meanwhile asked now, `reconcile_wants`)
-        self.handoff.first_done = true
-        self.reconcile_wants(rt)
+        if was_online || handed_over || self.handoff.overview_pending { self.resume_overview_confirmation() }
+        // Defer `first_done` + `reconcile_wants` until this chunk's SSE cursor has been applied.
+        pending_reconcile[0] = true
         let memory = self.on_memory_event
         memory("live-rates-opened", base_codec::Json::Null)
         // Start mesh healthChange watcher only when NOT via Hub (`link.ts:1043-1058`, `#10279`).
@@ -1103,10 +1116,18 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       } else if self.link.state == "reconnecting" {
         // Live SSE data arrived after mesh `healthChange(false)` marked the link reconnecting (`link.ts:1124-1129`):
         // restore Connected immediately without re-running initial snapshot / `on_connected`.
-        self.link.opened()
-        self.set_state(ConnectionState::Connected)
-        // (what it was wanted for meanwhile asked now)
-        self.reconcile_wants(rt)
+        self.restore_connected()
+        // (what it was wanted for meanwhile asked after this chunk updates the cursor)
+        pending_reconcile[0] = true
+      }
+      let maybe_reconcile = fn() -> Unit {
+        let ready = established[0] || (!has_build_header[0] && !saw_made[0])
+        if pending_reconcile[0] && ready && !aborted[0] && !self.stopped && self.stream_epoch == my_epoch && self.current_account_epoch() == stream_account_epoch {
+          pending_reconcile[0] = false
+          reconcile_target[0] = -1
+          self.handoff.first_done = true
+          self.reconcile_wants(rt)
+        }
       }
       match self.sse_fed(parser, chunk) {
         wire::FeedResult::Ok(raw_evs) => {
@@ -1157,12 +1178,16 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           let limit = if self.woke.burst_slice_limit > 0 { self.woke.burst_slice_limit } else { DEFAULT_EVENTS_BURST_SLICE }
           if !burst_draining[0] && !sse_chunk_needs_slicing(evs, limit) && self.woke.is_page_waiting.is_none() {
             match self.sse_applied(evs, stream_cap, expected_uid) {
-              Ok(true) => ()
+              Ok(true) => maybe_reconcile()
               Ok(false) | Err(_) => abort_stream()
             }
           } else {
+            let base_told = if burst_draining[0] { burst_told[0] } else { 0 }
             for i in 0..<evs.length() {
               pending_evs.push(evs[i])
+            }
+            if pending_reconcile[0] && reconcile_target[0] < 0 && (established[0] || (!has_build_header[0] && !saw_made[0])) {
+              reconcile_target[0] = base_told + (pending_evs.length() - pending_head[0])
             }
             if pending_evs.length() > self.woke.burst_max_queue_len {
               self.woke.burst_max_queue_len = pending_evs.length()
@@ -1170,27 +1195,32 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
             if !burst_draining[0] {
               burst_draining[0] = true
               burst_told[0] = 0
+              let on_slice = fn() -> Unit {
+                if pending_reconcile[0] && reconcile_target[0] >= 0 && burst_told[0] >= reconcile_target[0] {
+                  maybe_reconcile()
+                }
+              }
               let on_drained = fn() -> Unit {
                 match eof_pending[0] {
                   Some(reconnect) => {
                     eof_pending[0] = None
                     let _ = done_sig.succeed(reconnect)
                   }
-                  None => ()
+                  None => maybe_reconcile()
                 }
               }
               burst_fiber[0] = Some(
                 rt.fork_quiet_named("sse-burst:" + self.station, fn(bk : (effect::Exit[Unit]) -> Unit) -> Unit {
                   self.drain_sse_burst_k(
                     pending_evs, pending_head, stream_cap, hub_watched, stream_link_uid_box,
-                    my_epoch, stream_account_epoch, aborted, burst_draining, burst_told, abort_stream, on_drained, bk,
+                    my_epoch, stream_account_epoch, aborted, burst_draining, burst_told, abort_stream, on_drained, bk, on_slice=on_slice,
                   )
                 }),
               )
             }
           }
         }
-        wire::FeedResult::Err(_) => ()
+        wire::FeedResult::Err(_) => maybe_reconcile()
       }
     }
     let on_done = fn(ex : effect::Exit[Unit]) -> Unit {
@@ -1313,6 +1343,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       k(effect::Exit::Interrupted)
       return
     }
+    self.end_live_stream()
     self.cancel_marks_retry()
     self.stop_idle_watch()
     stop_local_health()
@@ -1462,35 +1493,4 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
 fn searched_event(name : String) -> Bool {
   name == "session" || name == "session-removed" || name == "thread" || name == "thread-removed" || name == "job" ||
   name == "job-removed"
-}
-
-fn sse_event_establishes_stream(
-  ev : wire::Event,
-  stream_resumed : Bool,
-  has_build_header : Bool,
-  has_replay_end : Bool,
-  saw_made : Bool,
-) -> Bool {
-  if stream_resumed {
-    if has_replay_end {
-      ev.name == "replay-end"
-    } else {
-      ev.name.length() > 0 || match ev.id {
-        Some(id) => id.length() > 0
-        None => false
-      }
-    }
-  } else {
-    match ev.id {
-      Some(ev_id) if ev_id.length() > 0 => true
-      _ =>
-      !has_build_header &&
-      !saw_made &&
-      ev.name.length() > 0 &&
-      ev.name != "made" &&
-      ev.name != "missed" &&
-      ev.name != "login-screen" &&
-      ev.name != "log"
-    }
-  }
 }

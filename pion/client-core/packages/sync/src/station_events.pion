@@ -1219,6 +1219,7 @@ pub fn StationEvents::pause_for_admission(self : StationEvents) -> Unit {
   self.clear_handover()
   self.drop_wait()
   self.stream_epoch += 1L
+  self.end_live_stream()
   self.cancel_active_stream()
   match self.stream_fiber {
     Some(f) => {
@@ -1248,6 +1249,7 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_entry_client_key = fn(_b : sql::Burst, _th : Int, _n : Int, _ck : String) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }
   self.on_chat_client_key = fn(_b : sql::Burst, _cid : String, _ck : String) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) }
   self.on_connected = fn() -> Unit { }
+  self.handoff.on_link_recovered = fn() -> Unit { }
   self.on_contact = fn() -> Unit { }
   self.on_lock_payload = fn(_j : base_codec::Json) -> Unit { }
   self.on_lock_apply = None

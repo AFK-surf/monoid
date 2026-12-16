@@ -46,6 +46,30 @@ struct StreamHandoff {
   // at the end of it (`ClientCore::settle_station_wants`); none: looked at at once
   mut wants_queue : Option[Array[String]]
   mut wants_queued : Bool
+  // logical connection lifetime epoch: survives quiet handovers (`probe_opened`), advances on genuine end or reset
+  mut live_epoch : Int64
+  // a quiet handover retired an in-flight or queued `GET /overview`; resume it once the replacement stream connects
+  mut overview_pending : Bool
+  // non-resumed stream sent `since=` and already triggered its opening snapshot (`on_connected`); suppress its redundant
+  // opening handshake `event: missed` without suppressing any later mid-stream `missed`
+  mut opening_missed_pending : Bool
+  // cold start restored cursor resumed on the stream, but its shared-list reconciliation has not committed yet
+  mut restored_shared_pending : Bool
+  // whether the last `/sessions` list failure was transient (5xx or transport) and eligible for bounded retry
+  mut sessions_retryable : Bool
+  // monotonic request id & active `(req_id, live_epoch, heard_epoch, waiters)` for in-flight `GET /sessions`
+  mut sessions_req_id : Int64
+  mut sessions_active : Option[(Int64, Int64, Int, Array[(Bool) -> Unit])]
+  // per-list retry generation counters so link-recovery retries supersede older backoff timers
+  mut threads_retry_gen : Int64
+  mut sessions_retry_gen : Int64
+  mut shared_retry_gen : Int64
+  // active in-flight `chats:<st>` confirm refresh `(req_id, live_epoch, heard_epoch)` and latest coalesced rerun demand
+  mut confirm_refresh_req_id : Int64
+  mut confirm_refresh_active : Option[(Int64, Int64, Int)]
+  mut confirm_refresh_rerun : Option[(Int64, Int)]
+  // invoked when the same live stream recovers from `Reconnecting` back to `Connected`
+  mut on_link_recovered : () -> Unit
 }
 
 fn StreamHandoff::new() -> StreamHandoff {
@@ -61,6 +85,103 @@ fn StreamHandoff::new() -> StreamHandoff {
     first_done: false,
     wants_queue: None,
     wants_queued: false,
+    live_epoch: 1L,
+    overview_pending: false,
+    opening_missed_pending: false,
+    restored_shared_pending: false,
+    sessions_retryable: false,
+    sessions_req_id: 0L,
+    sessions_active: None,
+    threads_retry_gen: 0L,
+    sessions_retry_gen: 0L,
+    shared_retry_gen: 0L,
+    confirm_refresh_req_id: 0L,
+    confirm_refresh_active: None,
+    confirm_refresh_rerun: None,
+    on_link_recovered: fn() -> Unit {},
+  }
+}
+
+/// Restore `Connected` on the current live stream after a `Reconnecting` blip and notify recovery hooks.
+fn StationEvents::restore_connected(self : StationEvents) -> Unit {
+  self.link.opened()
+  self.set_state(ConnectionState::Connected)
+  let cb = self.handoff.on_link_recovered
+  cb()
+}
+
+/// Advance the logical connection epoch and clear opening-handshake state when a stream ends or resets.
+fn StationEvents::end_live_stream(self : StationEvents) -> Unit {
+  self.handoff.live_epoch += 1L
+  self.handoff.opening_missed_pending = false
+  self.handoff.confirm_refresh_rerun = None
+  self.handoff.sessions_active = None
+}
+
+fn is_opening_handshake_event(name : String) -> Bool {
+  name == "made" || name == "login-screen" || name == "live" || name == "job-log" || name == "host"
+}
+
+/// Classify `missed` frames in a committed SSE batch against the opening handshake of a non-resumed stream.
+/// Returns `(saw_real_missed, next_opening_missed_pending)`.
+fn classify_batch_missed(
+  told : Array[Option[ParsedSseEvent]],
+  opening_missed_pending : Bool,
+  saw_id : Bool,
+) -> (Bool, Bool) {
+  let mut pending = opening_missed_pending
+  let mut real_missed = false
+  for i in 0..<told.length() {
+    match told[i] {
+      Some(item) => {
+        let name = item.ev.name
+        if name == "missed" {
+          if pending {
+            pending = false
+          } else {
+            real_missed = true
+          }
+        } else if !is_opening_handshake_event(name) {
+          pending = false
+        }
+      }
+      None => ()
+    }
+  }
+  if saw_id {
+    pending = false
+  }
+  (real_missed, pending)
+}
+
+fn sse_event_establishes_stream(
+  ev : wire::Event,
+  stream_resumed : Bool,
+  has_build_header : Bool,
+  has_replay_end : Bool,
+  saw_made : Bool,
+) -> Bool {
+  if stream_resumed {
+    if has_replay_end {
+      ev.name == "replay-end"
+    } else {
+      ev.name.length() > 0 || match ev.id {
+        Some(id) => id.length() > 0
+        None => false
+      }
+    }
+  } else {
+    match ev.id {
+      Some(ev_id) if ev_id.length() > 0 => true
+      _ =>
+      !has_build_header &&
+      !saw_made &&
+      ev.name.length() > 0 &&
+      ev.name != "made" &&
+      ev.name != "missed" &&
+      ev.name != "login-screen" &&
+      ev.name != "log"
+    }
   }
 }
 
@@ -341,6 +462,10 @@ fn StationEvents::probe_opened(self : StationEvents, rt : effect::Runtime, p : S
   self.handoff.tries = 0
   // (what the one open told up to now the new one tells again where it went on from it)
   self.handoff.skip_through = self.last_event_id
+  if self.overview_unread || self.overview_read_in_flight() {
+    self.handoff.overview_pending = true
+  }
+  self.handoff.opening_missed_pending = false
   self.stream_epoch += 1L
   p.epoch = self.stream_epoch
   self.cancel_active_stream()

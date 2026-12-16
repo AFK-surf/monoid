@@ -164,7 +164,7 @@ struct RevisionReads {
   changed : Map[Int, Int64]
   running : Map[Int, RevisionRead]
   mut stream : Int
-  mut checking_list : Option[Int]
+  mut checking_list : Option[Int64]
 }
 
 struct RevisionRead {
@@ -329,11 +329,11 @@ fn ClientCore::revision_due(self : ClientCore, ev : StationEvents, th : Int, inv
   let auth = self.auth.workspace_auth_gen(ev.workspace)
   let transport = sy.transport_epoch()
   let cred = sy.current_cred_epoch()
-  let stream = ev.stream_epoch
+  let live_epoch = ev.live_epoch()
   let (link, admitted) = sy.serving_link_identity()
   let current = fn() -> Bool {
     reads.running.get(th) is Some(live) && physical_equal(live, job) &&
-    self.account_epoch == account && ev.stream_epoch == stream && !ev.stopped &&
+    self.account_epoch == account && ev.live_epoch() == live_epoch && !ev.stopped &&
     sy.transport_epoch() == transport && sy.current_cred_epoch() == cred &&
     sy.is_admitted_for_commit(link, admitted, account) && self.auth.workspace_auth_gen(ev.workspace) == auth &&
     self.station_read_open(st)
@@ -447,17 +447,17 @@ let LEGACY_ATTACHMENT_LIST : String = "SELECT 1 FROM list WHERE station = ?1 AND
 fn ClientCore::check_legacy_attachment_list(self : ClientCore, st : String) -> Unit {
   guard self.station_events(st) is Some(ev) else { return }
   let link = self.history_link(st)
-  let stream = ev.stream_no()
+  let live_epoch = ev.live_epoch()
   let turn = link.lists_turn
   let f = self.history_fence(st, link.sweep)
   self.entry_later(fn() -> Unit {
-    if ev.stopped || ev.stream_no() != stream || !self.history_stands(st, f) ||
-    link.lists_turn != turn || link.lists_left > 0 || ev.revisions.checking_list == Some(stream) { return }
+    if ev.stopped || ev.live_epoch() != live_epoch || !self.history_stands(st, f) ||
+    link.lists_turn != turn || link.lists_left > 0 || ev.revisions.checking_list == Some(live_epoch) { return }
     guard ev.db.all(LEGACY_ATTACHMENT_LIST, params=[base_codec::json_str(st)]) is sql::SqlResult::Ok(rows) else { return }
     if rows.length() == 0 { return }
-    ev.revisions.checking_list = Some(stream)
+    ev.revisions.checking_list = Some(live_epoch)
     self.read_threads_list(st, f, turn, None, 0, fn(_ : Bool) -> Unit {
-      if ev.revisions.checking_list == Some(stream) { ev.revisions.checking_list = None }
+      if ev.revisions.checking_list == Some(live_epoch) { ev.revisions.checking_list = None }
     })
   })
 }

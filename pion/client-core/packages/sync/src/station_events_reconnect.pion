@@ -609,6 +609,7 @@ pub fn StationEvents::reconcile_wants(self : StationEvents, rt : effect::Runtime
   self.cancel_marks_retry()
   self.handoff_drop()
   self.stream_epoch += 1L
+  self.end_live_stream()
   self.cancel_active_stream()
   match self.stream_fiber {
     Some(f) => {
@@ -756,6 +757,7 @@ pub fn StationEvents::set_transport(
     self.stop()
   }
   self.stream_epoch += 1L
+  self.end_live_stream()
   self.serving_link_getter = None
   self.transport = transport
   self.attempts = 0

@@ -176,62 +176,7 @@ fn ClientCore::wire_station_hooks(
       local_outbox.reconcile_pending_chat_in_burst(b, cid, ck, station=Some(station))
     },
     fn() -> Unit {
-      local_outbox.set_online(true)
-      let resumed = events.last_stream_resumed()
-      let can_resume = resumed &&
-      self.is_station_admitted_for_pending(station) &&
-      !self.membership.has_pending_auth_confirm(target_ws) &&
-      !events.heard_needs_refresh()
-      if can_resume {
-        let was_restored = events.take_restored()
-        // (the same three `StationEvents::marks_read_cause` says, in its order, on the stream's span)
-        if was_restored || events.shared_viewer.is_none() || events.marks_pending {
-          self.schedule_marks_read(station, sync, [], [], true, at_once=true)
-        }
-        if was_restored {
-          self.read_shared_list(sync, events.heard_epoch())
-        }
-        // (its stream went on from where the device was: what changed of its locks meanwhile it tells again, so its
-        // lock is read again only where this run's read of it did not stand, views/lock.ts `resumed`)
-        if !self.lock_station_read_stands(station) && self.workspace_lock_read_wanted(target_ws, station) {
-          sync.schedule_lock_refresh(rt)
-        }
-        local_outbox.flush_station_offline(rt, station)
-        self.retry_failed_chat_peeks_for_station(station)
-        self.station_stream_opened(station, resumed=true, restored=was_restored)
-        self.client_reports.fresh.opening.remove(station)
-        if self.live {
-          self.fresh_link(station, resumed=Some(true))
-        }
-        return
-      }
-      // (its lists read afresh as the stream opens: where the device is written down again once they are, `snapshot`)
-      self.client_reports.begin_station_read(station)
-      let heard_epoch = events.heard_reading()
-      if self.is_station_admitted_for_pending(station) {
-        if self.membership.has_pending_auth_confirm(target_ws) {
-          self.ensure_confirmed_station_refresh(station, "chats:" + station)
-        } else {
-          self.schedule_marks_read(station, sync, [], [], true, at_once=true)
-          self.read_shared_list(sync, heard_epoch)
-          // (its overview read as a first round reads it, `sync.ts` `#first`: a stream opened afresh is told no overview
-          // until it changes; one kept is read again by its tag)
-          events.read_overview_again()
-        }
-      } else {
-        events.heard_list_read("chats", heard_epoch, false)
-        events.heard_list_read("marks", heard_epoch, false)
-      }
-      if self.workspace_lock_read_wanted(target_ws, station) {
-        sync.schedule_lock_refresh(rt)
-      }
-      local_outbox.flush_station_offline(rt, station)
-      self.retry_failed_chat_peeks_for_station(station)
-      self.station_stream_opened(station)
-      self.client_reports.fresh.opening.remove(station)
-      if self.live {
-        self.fresh_link(station, resumed=Some(false))
-      }
+      self.on_station_connected(station, target_ws, sync, events)
     },
     fn(lock_payload : base_codec::Json) -> Unit {
       if self.lock_event_settled(target_ws, lock_payload) {
@@ -273,6 +218,9 @@ fn ClientCore::wire_station_hooks(
     // (its stream missed what changed: read afresh, its lists, its history and its person's inbox as a stream opening reads them)
     self.station_stream_missed(station)
   })
+  events.handoff.on_link_recovered = fn() -> Unit {
+    self.recover_station_link(station, target_ws, sync, events)
+  }
   events.set_chat_peek_invalidate_hook(fn(
     sessions : Array[String],
     threads : Array[Int],
