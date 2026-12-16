@@ -170,7 +170,7 @@ fn marks_kept_build_item(
     None => return sql::SqlResult::Ok(None)
   }
   let raw = parse_json_or_null(r.json)
-  if j_bool(raw, "archived") || j_bool(raw, "muted") || is_led_subchat(raw) { return sql::SqlResult::Ok(None) }
+  if json_is_archived(raw) || j_bool(raw, "muted") || is_led_subchat(raw) { return sql::SqlResult::Ok(None) }
   let thread = j_opt_int(raw, "thread")
   let changing = match memo.changing_map(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

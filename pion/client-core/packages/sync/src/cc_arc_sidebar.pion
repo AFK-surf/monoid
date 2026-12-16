@@ -476,7 +476,7 @@ fn ClientCore::arc_key_live(self : ClientCore, ws : String) -> (String) -> Bool 
     let (db_pinned_at, db_last_active) = match store::get_chat_pinned_cols(self.db, station, row_id) { sql::SqlResult::Ok(Some(c)) => c; _ => (None, 0L) }
     let overlay = self.arc_overlay(station, row_id, row)
     if !arc_unclassified(row, overlay) { return false }
-    let archived = match overlay.archive_override { Some(b) => b; None => base_codec::json_get(row, "archived") is Some(base_codec::Json::Bool(true)) }
+    let archived = match overlay.archive_override { Some(b) => b; None => views::json_is_archived(row) }
     !archived && views::listed_pinned_at(row, db_pinned_at, db_last_active, self.viewer_marks.pins.get(station + ":" + row_id), overlay).is_some()
   }
 }

@@ -131,6 +131,7 @@ fn moved_overlay(ov : ChangingOverlay, session : String, source : Option[Int], d
     is_restore: ov.is_restore,
     restore_guard: ov.restore_guard,
     raw_json: ov.raw_json,
+    done_reconcile_epoch: ov.done_reconcile_epoch,
     done_rev: if restore_message_key(ov).is_some() { None } else { ov.done_rev },
     decision_seq: ov.decision_seq,
     held: ov.held,

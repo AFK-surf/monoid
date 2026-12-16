@@ -55,6 +55,7 @@ fn ClientCore::wire_station_hooks(
   let db = self.db
   let history = self.history
   sync.set_etag_cache(self.etag_cache)
+  events.woke.archive_outbox = Some(local_outbox)
   events.woke.parts = self.stream_parts
   events.on_entry_numbers = fn(before, after, numbers, removed) -> Unit {
     if db.is_read_only() { return }
@@ -968,18 +969,6 @@ fn push_unique_int_cc(xs : Array[Int], v : Int) -> Unit {
     }
   }
   xs.push(v)
-}
-
-fn str_arrays_equal_cc(a : Array[String], b : Array[String]) -> Bool {
-  if a.length() != b.length() {
-    return false
-  }
-  for i in 0..<a.length() {
-    if a[i] != b[i] {
-      return false
-    }
-  }
-  true
 }
 
 /// Coalesce concurrent `marksDirty` / `missed` requests per station into a single in-flight
