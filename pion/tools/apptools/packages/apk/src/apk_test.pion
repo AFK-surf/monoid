@@ -254,10 +254,22 @@ test "repack: an APK of before, its env said only under the old name, comes out 
   apk_must(out.contains("package=\"dev.example.app\""), out)
 }
 
-test "the cache's default directory, and the one before it moved from" {
+test "the cache's directory: $APK_CACHE where said, else the default, the one of before moved to it where it alone is" {
   let (now, before) = default_cache_dirs("/home/lin")
   apk_must(now == "/home/lin/.cache/stillfail-apk", now)
   apk_must(before.ends_with("-apk") && before != now, before)
+  // the old one alone: moved over
+  let (d1, m1) = cache_dir_plan(None, "/home/lin", false, true)
+  apk_must(d1 == now && m1 == Some(before), d1)
+  // both: the new one kept, the old one left
+  let (d2, m2) = cache_dir_plan(None, "/home/lin", true, true)
+  apk_must(d2 == now && m2 is None, d2)
+  // neither: the new one, nothing moved
+  let (d3, m3) = cache_dir_plan(None, "/home/lin", false, false)
+  apk_must(d3 == now && m3 is None, d3)
+  // $APK_CACHE said: it, whatever is at home
+  let (d4, m4) = cache_dir_plan(Some("/ci/apk"), "/home/lin", false, true)
+  apk_must(d4 == "/ci/apk" && m4 is None, d4)
 }
 
 test "resolve_manifest_path falls back to @app default when omitted or @app" {

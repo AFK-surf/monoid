@@ -137,18 +137,19 @@ const APP_FILES: [RegExp, string][] = [
   // its feed and the builds it names.
   [/^android\/mbui\/latest\.json$/, "application/json"],
   [/^android\/stillfail-mbui-[0-9]+\.apk$/, "application/vnd.android.package-archive"],
-  // and its macOS app (the MoonBit app's scripts/mac-app.sh): the same kind of feed, the zips it names
+  // and its macOS app (pion/app/scripts/mac-app.sh): the same kind of feed, the zips it names
   [/^mac\/mbui\/latest\.json$/, "application/json"],
   [/^mac\/stillfail-mbui-[0-9]+-arm64-mac\.zip$/, "application/zip"],
-  // and its Windows app (the MoonBit app's scripts/beta.sh win: its installer, signed; before 2026-10-26 the .exe with its DLLs
-  // and core.hbc, zipped)
+  // and its Windows app (pion/app/scripts/beta.sh win: its installer, signed; before 2026-10-26 the MoonBit app's .exe with
+  // its DLLs and core.hbc, zipped)
   // (and for ARM64: its own feed, win-arm64/mbui, its installers beside x64's)
   [/^win(-arm64)?\/mbui\/latest\.json$/, "application/json"],
   [/^win\/stillfail-mbui-[0-9]+-(x64|arm64)-win\.exe$/, "application/vnd.microsoft.portable-executable"],
   [/^win\/stillfail-mbui-[0-9]+-(x64|arm64)-win\.exe\.from-[0-9]+\.delta$/, "application/octet-stream"],
   [/^win\/stillfail-mbui-[0-9]+-(x64|arm64)-win\.exe\.raw\.zst$/, "application/zstd"],
   [/^win\/stillfail-mbui-[0-9]+-x64-win\.zip$/, "application/zip"],
-  // and its Linux app (the MoonBit app's scripts/beta.sh linux: the program with its engine, shell and core.hbc, and its installer),
+  // and its Linux app (pion/app/scripts/beta.sh linux: the program with the shell beside it, no engine or core.hbc
+  // (scripts/linux.sh), and its installer),
   // each machine's builds a feed of their own (x64's linux/mbui, arm64's linux-arm64/mbui)
   [/^linux(-arm64)?\/mbui\/latest\.json$/, "application/json"],
   [/^linux\/stillfail-mbui-[0-9]+-(x64|arm64)-linux\.tar\.gz$/, "application/gzip"],
