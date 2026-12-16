@@ -184,6 +184,7 @@ pub fn ClientCore::attach_station_transport(
       (Some(ev), Some(sy)) => {
         if ev.workspace == target_ws && sy.workspace == target_ws {
           reuse_existing = true
+          ev.woke.reports = Some(self.client_reports)
           let was_running = ev.is_running()
           sy.set_transport(transport)
           ev.set_transport(transport)
