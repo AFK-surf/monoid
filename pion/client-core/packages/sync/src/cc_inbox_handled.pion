@@ -53,6 +53,7 @@ fn ClientCore::inbox_handled_bind(self : ClientCore) -> Unit {
 /// Everything held in memory of system items handled let go of (the account let go of or another mounted).
 pub fn ClientCore::inbox_memo_reset_account(self : ClientCore) -> Unit {
   let m = self.inbox_memo
+  m.records.clear()
   m.handled.clear()
   m.handled_gone.clear()
   m.handled_pending.clear()

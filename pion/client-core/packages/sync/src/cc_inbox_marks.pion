@@ -907,7 +907,7 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
     None
   }
   match base {
-    Some(h) if physical_equal(h.state, state) => return h.items
+    Some(h) if physical_equal(h.state, state) && h.dirty_keys.length() == 0 => return h.items
     _ => ()
   }
   let keys = state.kept.keys()
@@ -918,7 +918,7 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
       Some(e) => {
         let had = match base {
           Some(h) => match h.per_key.get(key) {
-            Some(one) => one.at == e.at && one.seq == e.seq
+            Some(one) => !h.dirty_keys.contains(key) && one.at == e.at && one.seq == e.seq
             None => false
           }
           None => false
@@ -939,7 +939,7 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
   let read : Map[String, base_codec::Json] = Map::new()
   for r in resolved { read.set(r.0, r.1) }
   let per_key : Map[String, InboxKeptOne] = Map::new()
-  for e in entries { per_key.set(e.0, InboxKeptOne::{ at: e.1, seq: e.2, item: read.get(e.0) }) }
+  for e in entries { per_key.set(e.0, InboxKeptOne::{ moved_dep: None, at: e.1, seq: e.2, item: read.get(e.0) }) }
   let found : Array[(String, InboxKept, base_codec::Json)] = []
   for key in keys {
     match state.kept.get(key) {
@@ -949,8 +949,8 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
           None => {
             // (as it was read before: `entries` left it out only where it is held)
             let o = match base {
-              Some(h) => h.per_key.get(key).unwrap_or(InboxKeptOne::{ at: e.at, seq: e.seq, item: None })
-              None => InboxKeptOne::{ at: e.at, seq: e.seq, item: None }
+              Some(h) => h.per_key.get(key).unwrap_or(InboxKeptOne::{ moved_dep: None, at: e.at, seq: e.seq, item: None })
+              None => InboxKeptOne::{ moved_dep: None, at: e.at, seq: e.seq, item: None }
             }
             per_key.set(key, o)
             o
@@ -966,7 +966,13 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
   }
   let out = inbox_kept_won(found)
   if keep {
-    self.inbox_memo.kept.set(ws, InboxKeptHeld::{ db_id: db.id, state, lang: self.lang, chat_gen, moved_gen, changing_gen, station_names: st_names, items: out, per_key })
+    let h = InboxKeptHeld::{ db_id: db.id, state, lang: self.lang, chat_gen, moved_gen, changing_gen, station_names: st_names, items: out, per_key,
+      dirty_keys: Map::new(), deps: None }
+    if h.remember_moves(db, ws, entries) {
+      self.inbox_memo.kept.set(ws, h)
+    } else {
+      self.inbox_memo.kept.remove(ws)
+    }
   } else {
     self.inbox_memo.kept.remove(ws)
   }
