@@ -163,7 +163,7 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
               } else {
                 k.alpha(.By(shown), loc="src/sfpages/folder_heading_node.pion@stillfail").scale(.By(fn() { 0.88 + 0.12 * shown() }), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
               }
-              sf::icon_node(k, which.0, mark, .By(ink), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+              sf::icon_node(k, which.0, mark, .By(ink), weighed=true, loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
             }, loc="src/sfpages/folder_heading_node.pion@stillfail")
             |> ignore
           }
