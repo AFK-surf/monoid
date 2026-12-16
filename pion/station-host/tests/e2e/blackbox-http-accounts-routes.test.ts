@@ -1530,4 +1530,58 @@ test("blackbox HTTP: only a manager's manual profile check retries an unavailabl
     await s.close();
     await provider.close();
   }
+  await checkClaudeJev();
 });
+
+async function checkClaudeJev() {
+  const started = gate();
+  const release = gate();
+  let online = false;
+  const provider = await upstream(async ({ url }) => {
+    if (url.startsWith("/v1/models")) return [200, { data: [{ id: "jev-latest" }] }];
+    if (url !== "/v1/systemone") return [404, {}];
+    if (!online) return [503, {}];
+    started.open();
+    await release.opened;
+    const probabilities = { complete: 0.97, agent_work: 0.01, human_needed: 0.01, uncertain: 0.01 };
+    return [200, { answers: { decision: { type: "choice", probabilities } } }];
+  });
+  const s = await station({ profiles: [
+    { id: "sub", name: "Subscription", runtime: "claude", home: "homes/sub", access: { kind: "subscription" },
+      env: { JEV_API_KEY: "test-key", TYPESAFE_BASE_URL: `${provider.base}/v1` } },
+  ] }, { path: signInCommands(), env: { HOME: fresh("home"), STILLFAIL_ANTHROPIC_API: provider.base } });
+  try {
+    const home = join(s.data, "homes/sub");
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "fake-access", expiresAt: 4102444800000 } }));
+    const member = s.as("w1", "member");
+    const probes = () => provider.count((url) => url === "/v1/systemone");
+    const check = async (by: Ask, body: object) => {
+      const [status, reply] = await by("POST", "/profiles/sub/check", body);
+      assert.equal(status, 200);
+      assert.equal(reply.state, "ok");
+      return reply.decision.reason;
+    };
+    assert.equal(await check(s.owner, {}), "none_verified");
+    assert.equal(probes(), 1);
+    online = true;
+    assert.equal(await check(s.owner, {}), "none_verified");
+    assert.equal(await check(member, { byPerson: true, recheck: true }), "none_verified");
+    assert.equal(probes(), 1);
+    const retry = check(s.owner, { byPerson: true });
+    await started.opened;
+    const follower = check(member, {});
+    await s.view("sub", member);
+    release.open();
+    assert.deepEqual(await Promise.all([retry, follower]), ["found", "found"]);
+    assert.equal(probes(), 2);
+    assert.equal(await check(s.owner, {}), "found");
+    assert.deepEqual(await Promise.all([check(s.owner, { byPerson: true }), check(member, {})]), ["found", "found"]);
+    assert.equal((await s.view("sub")).check.decision.state, "ready");
+    assert.equal(probes(), 2);
+  } finally {
+    release.open();
+    await s.close();
+    await provider.close();
+  }
+}

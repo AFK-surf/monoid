@@ -18,7 +18,7 @@ enum ProfileWork {
   // A token pasted over profile `id`'s login (its home).
   GiveToken(String,String,String)
   // Profile `id`'s login checked (its home), its allowance asked after (a sign-in's); the login's generation as asked.
-  Check(String,String,Bool,Int64,String)
+  Check(String,String,Bool,Int64,String,String,Bool)
   // Both forms carry the previous check and permission to retry decision discovery separately from recheck.
   CheckAny(String,String,Bool,Int64,String,String,Bool)
   // Person-initiated check (`POST /profiles/:id/check` with `byPerson: true`): starts/retries served model servers.
@@ -211,10 +211,10 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit 
         Err(e) => self.refused(500,e)
       }
     }
-    Check(id,home,then,ticket,generation) => self.run_check(id,then,ticket,generation,fn() -> base_codec::Json {
+    Check(id,home,then,ticket,generation,prev_check_json,rediscover_decision) => self.run_check(id,then,ticket,generation,fn() -> base_codec::Json {
       let c0 = claude_subscription_check(w,self.stop,self.data,home)
       match config_profile(w,self.data,id) {
-        Some(prof) => attach_decision_to_check(w,self.stop,self.data,prof,c0)
+        Some(prof) => attach_decision_to_check(w,self.stop,self.data,prof,c0,prev_check_json=prev_check_json,rediscover=rediscover_decision)
         None => c0
       }
     })

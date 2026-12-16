@@ -472,7 +472,6 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
       if is_borrowed(p) && field(prop(p,"access"),"kind") == "subscription" {
         return Some(if self.submit_ask_host(id,true,Some(ask)) { None } else { Some(said_json(503,"the station is busy; try again shortly")) })
       }
-      if claude_subscription(p) && !(prop(p,"machine") is Bool(true)) { return Some(if self.check(w,id,home_of_profile(self.data,p),false,Some(ask)) { None } else { Some(said_json(503,"the station is busy; try again shortly")) }) }
       Some(self.ask_check(db,id,p,body,ask))
     }
     "quota" => {
@@ -730,7 +729,7 @@ fn ProfileDoor::after_sign_in(self : ProfileDoor, w : World, id : String) -> Uni
   match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::LoginUpdated(id)) }; None => () }
   match config_profile(w,self.data,id) {
     // (a Claude subscription's sign-in as its own check reads it; any other as its runtime's: `CheckAny`)
-    Some(p) if claude_subscription(p) && !(prop(p,"machine") is Bool(true)) => { let _ = self.check(w,id,home_of_profile(self.data,p),true,None) }
+    Some(p) if claude_subscription(p) && !(prop(p,"machine") is Bool(true)) => { let _ = self.check(id,home_of_profile(self.data,p),true,"") }
     Some(p) => {
       let _ = self.submit_check_any(id, base_codec::json_stringify(p), false, "", "", from="profiles_member:638")
     }
@@ -854,10 +853,9 @@ fn login_generation(w : World, home : String) -> String {
 fn ProfileDoor::check_generation(self : ProfileDoor, id : String) -> String { "gen:" + self.tokens.login_generation_of(id).to_string() }
 
 // Profile `id`'s login (in `home`) checked, its allowance asked after where `then`: whether the pool took it.
-fn ProfileDoor::check(self : ProfileDoor, w : World, id : String, home : String, then : Bool, ask : Option[host_mesh::MemberAsk]) -> Bool {
+fn ProfileDoor::check(self : ProfileDoor, id : String, home : String, then : Bool, prev_check_json : String) -> Bool {
   let (ticket,before) = self.tokens.begin_check(id)
-  let _ = w
-  if self.submit(Check(id,home,then,ticket,self.check_generation(id)),ask) { return true }
+  if self.submit(Check(id,home,then,ticket,self.check_generation(id),prev_check_json,false),None) { return true }
   self.tokens.undo_check(id,before)
   false
 }
@@ -1167,7 +1165,7 @@ fn ProfileDoor::probed_at(self : ProfileDoor, w_opt : Option[World], db : sql_db
   // (one that failed has its login checked: a token revoked says so there)
   let (check,_) = status_of(db,id)
   if kind == "failed" && (match check { Some(c) => field(c,"state") == "ok"; None => false }) {
-    match w_opt { Some(w) => { let _ = self.check(w,id,home_of_profile(self.data,p),false,None) }; None => () }
+    match w_opt { Some(_) => { let _ = self.check(id,home_of_profile(self.data,p),false,prev_check_opt_json(check)) }; None => () }
   }
   let q = match reading { Some(q) => q; None => self.not_told_at(w_opt,db,id,stored,now) }
   self.settle_lent_health_for(db, id, false, now)
