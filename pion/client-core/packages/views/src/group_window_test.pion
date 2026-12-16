@@ -83,3 +83,69 @@ test "manual keys use point lookups, retain ordinals and apply the same filters 
   }
   sh.dispose()
 }
+
+test "a grouped prefix survives move history only while no source row needs exclusion" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = cab_ok(store::open_account_db(sh.sh, "group-moves")).db
+  let raw = fn(id : String) -> String {
+    "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"title\":\"before\",\"project\":\"alpha\",\"lastActiveAt\":100}"
+  }
+  for i in 0..<8 {
+    let id = "c" + i.to_string()
+    gw_check(cab_ok(db.run("INSERT INTO chat(station,archived,id,session,ord,json,last_active,project) VALUES ('ws/s',0,?1,?1,?2,?3,100,'alpha')",
+      params=[base_codec::json_str(id), base_codec::json_int(i), base_codec::json_str(raw(id))])) == 1, "seed")
+  }
+  let add_move = fn(session : String) -> Unit {
+    gw_check(cab_ok(db.run("INSERT INTO moved(station,session,there_station) VALUES ('ws/s',?,'ws/t')", params=[base_codec::json_str(session)])) == 1, "move")
+  }
+  add_move("gone")
+  let memo = RowsMemo::new()
+  let filter = ChatFilter::{ ..chat_filter_none(), group_by_project: true }
+  let read = fn(m : RowsMemo, n : Int) -> sql::SqlResult[base_codec::Json] {
+    let rows : Map[String, Int] = Map::new()
+    rows.set("project:alpha", n)
+    let pg = group_paging_of("", Some(("ws/s", "c6")), rows, folder_order="{\"alpha\":[\"ws/s/c7\"]}")
+    project_chats(db, "ws", [b10a_co_brief("ws/s")], 101L, m, ViewerMarks::new("lin@example.com"), window_limit=8, filter~, paging=Some(pg))
+  }
+  let same = fn(n : Int, reuse : Bool, label : String) -> Unit {
+    sh.ran.clear()
+    sh.ran_steps.clear()
+    let kept = base_codec::json_stringify(cab_ok(read(memo, n)))
+    gw_check(sh.ran.contains(store::sql_chat_window_groups()) != reuse, label + " group read")
+    if reuse { gw_check(!sh.ran.contains(store::sql_chat_manual_rows()), label + " manual replay") }
+    gw_check(kept == base_codec::json_stringify(cab_ok(read(RowsMemo::new(), n))), label + " fresh")
+  }
+  same(5, false, "initial")
+  let list = memo.list_for(memo.list_keys[0])
+  gw_check(list.moved.contains(memo_key("ws/s", "gone")) && list.open_extra, "keep move and open chat")
+  same(4, true, "history")
+  add_move("another")
+  same(3, false, "added move")
+  gw_check(cab_ok(db.run("DELETE FROM moved WHERE session='another'")) == 1, "undo")
+  same(2, false, "removed move")
+  same(5, false, "grow")
+  db.indexes_later.set("chat_session", true)
+  same(4, false, "no checked index")
+  gw_check(list.group_window.is_none(), "no proof")
+  db.indexes_later.remove("chat_session")
+  same(5, false, "index ready")
+  add_move("c0")
+  same(4, false, "source remains")
+  gw_check(list.group_window.is_none(), "exclude listed source")
+  gw_check(cab_ok(db.run("DELETE FROM moved WHERE session='c0'")) == 1, "return")
+  same(5, false, "source returns")
+  let before = raw("c7")
+  let after = before.replace("before", "after")
+  let gen = db.table_generation("chat")
+  gw_check(cab_ok(db.run("UPDATE chat SET json=? WHERE id='c7'", params=[base_codec::json_str(after)])) == 1, "rename")
+  memo.count_commit(Some((gen, db.table_generation("chat"))))
+  vt_told(memo, "ws/s", "c7", Some(parse_json_or_null(before)), Some(parse_json_or_null(after)), prev_ord=7.0, next_ord=7.0)
+  gw_check(list.told_seen.length() == 1, "SSE row not yet consumed")
+  same(4, false, "SSE")
+  same(3, true, "SSE consumed")
+  sh.refuse.set("sql.all", "refused")
+  gw_check(read(memo, 5) is sql::SqlResult::Err(_) && list.group_window.is_none(), "discard failed growth")
+  sh.refuse.remove("sql.all")
+  same(5, false, "retry")
+  sh.dispose()
+}

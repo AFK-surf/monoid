@@ -16,25 +16,26 @@ struct ManualPrefix {
 
 struct GroupWindow {
   gen : Int64
+  moved_gen : Int64
   active : Map[String, GroupPrefix]
   stopped : Map[String, GroupPrefix]
   manual : Map[String, ManualPrefix]
 }
 
-fn GroupWindow::new(gen : Int64) -> GroupWindow {
-  GroupWindow::{ gen, active: Map::new(), stopped: Map::new(), manual: Map::new() }
+fn GroupWindow::new(gen : Int64, moved_gen : Int64) -> GroupWindow {
+  GroupWindow::{ gen, moved_gen, active: Map::new(), stopped: Map::new(), manual: Map::new() }
 }
 
 /// Detach before shape_for clears the old window. Nothing is installed
 /// until all the reads and projection of the new window have succeeded.
-fn ListReads::take_groups(self : ListReads, db : sql::Sql, gen : Int64, tag_gen : Int64, stations : Array[String], mine : Bool, hidden : Int, watching : Bool, f : store::ChatListFilter) -> Option[GroupWindow] {
+fn ListReads::take_groups(self : ListReads, db : sql::Sql, gen : Int64, moved_gen : Int64, tag_gen : Int64, stations : Array[String], mine : Bool, hidden : Int, watching : Bool, f : store::ChatListFilter) -> Option[GroupWindow] {
   let saved = self.group_window
   self.group_window = None
   guard saved is Some(old) else { return None }
   if old.gen != gen || gen < 0L || self.window_gen != gen || self.count_gen != gen ||
-  self.tag_gen != tag_gen || (f.tag.is_some() && tag_gen < 0L) || self.db_id != db.id ||
+  moved_gen < 0L || old.moved_gen != moved_gen || self.tag_gen != tag_gen || (f.tag.is_some() && tag_gen < 0L) || self.db_id != db.id ||
   self.window.is_none() || self.refill.is_some() || self.told_overflow || self.told_seen.length() > 0 ||
-  self.has_pending || self.has_changing || self.had_outbox || self.moved.length() > 0 || !reuse_trusted(db) { return None }
+  self.has_pending || self.has_changing || self.had_outbox || !reuse_trusted(db) { return None }
   guard self.made is Some(m) && physical_equal(m.db, db) else { return None }
   guard self.query is Some(q) else { return None }
   let was = self.filter
