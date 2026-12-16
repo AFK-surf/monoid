@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { globRegex, grepHits, leftIn, parseRules, pathLeft, unused } from "../scripts/legacy-names.ts";
+import { globRegex, grepHits, leftIn, parseRules, pathLeft, unused, unusedFiles } from "../scripts/legacy-names.ts";
 
 const N = ["m", "b", "u", "i"].join("");
 const U = N.toUpperCase();
@@ -42,6 +42,44 @@ test("the repository's list refuses new uses (the review's counter-examples)", (
   assert.equal(leftIn(real, "new.ts", `const topic = "x.${N}.internal"`), true);
   // a pointer at the retired sources by `git show` stays readable anywhere
   assert.equal(leftIn(real, "docs/new.md", `\`git show af89872290:apps/${N}/e2e/move.ts\``), false);
+});
+
+test("the repository's list refuses new uses (the second review's probes)", () => {
+  // a new line of release notes: only the notes as they were are kept
+  assert.equal(leftIn(real, "docs/releases/0.1.4655.md", `- 新功能：安卓正式版换成新版 app（${N}），从 0.1.4520 原地升级`), false);
+  assert.equal(leftIn(real, "docs/releases/0.1.9999.md", `- 新功能：${N} 回来了`), true);
+  assert.equal(leftIn(real, "docs/releases/0.1.4655.md", `- 又一行 ${N}`), true);
+  // a new file in the Android package's directory named after it
+  const pkg = `pion/app/android/app/src/main/java/dev/${N}`;
+  assert.equal(pathLeft(real, `${pkg}/CoreHost.java`), false);
+  assert.equal(pathLeft(real, `${pkg}/review-${N}.txt`), true);
+  assert.equal(pathLeft(real, `${pkg}/${N}/Inner.java`), true);
+  // a plain comment in a hand-written source whose recorded data lines keep it
+  const kept = "pion/app/packages/sfkept/src/00_init_order.pion";
+  assert.equal(leftIn(real, kept, `#|["markdown","第一条来自 ${N} 的消息 064618",[["p",[[0,21]]]]]`), false);
+  assert.equal(leftIn(real, kept, `// answers ${N} kept`), true);
+  // the skill names the Wasm module, nothing else of the name in backticks
+  const skill = "station/assets/skills/stillfail-viz.md";
+  assert.equal(leftIn(real, skill, `  - Capability-based host function allowlist (the host functions below, imported from module \`${N}\`, kept for`), false);
+  assert.equal(leftIn(real, skill, `Use the \`${N}\` framework.`), true);
+  // a recorded trace keeps what the run said, not anything else
+  assert.equal(leftIn(real, "pion/app/e2e/traces/new-chat.trace", `{"client":"still.fail ${N}","app":"android"}`), false);
+  assert.equal(leftIn(real, "pion/app/e2e/traces/new-chat.trace", `{"framework":"${N}"}`), true);
+  // the widget extension in a list of extensions, never a release channel or a path that only ends a group
+  assert.equal(leftIn(real, "station/src/store/rows.ts", `/\\.(?:${N}|html?)$/i`), false);
+  assert.equal(leftIn(real, "station/src/store/rows.ts", `(apps/${N})`), true);
+});
+
+test("a rule naming several files keeps something in each, or the file it keeps nothing in is said", () => {
+  const r = parseRules([`line a.ts,b.ts,c/*.ts "${N}"    # kept`].join("\n"));
+  assert.equal(leftIn(r, "a.ts", `x = "${N}"`), false);
+  assert.equal(leftIn(r, "c/d.ts", `x = "${N}"`), false);
+  assert.deepEqual(unused(r), []);
+  assert.deepEqual(unusedFiles(r), [[1, "b.ts"]]);
+});
+
+test("a path rule is a directory's, and only `<dir>/**`", () => {
+  assert.throws(() => parseRules(`path a/${N}/*.java    # why`), /not a rule/);
 });
 
 test("words that only join the letters across a camelCase boundary are not the name", () => {

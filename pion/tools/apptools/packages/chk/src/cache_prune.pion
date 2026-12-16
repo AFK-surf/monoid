@@ -410,7 +410,7 @@ pub fn is_image_version(s : String) -> Bool {
   true
 }
 
-/// A Linux runner's compiler in a key: cc and 12 hex digits (mbui-check.yml's IMG, of clang and the C headers it
+/// A Linux runner's compiler in a key: cc and 12 hex digits (the Linux unit stores' IMG, .github/AGENTS.md: of clang and the C headers it
 /// preprocesses)
 pub fn is_cc_tag(s : String) -> Bool {
   s.length() == 14 && s.starts_with("cc") && is_hex(s)

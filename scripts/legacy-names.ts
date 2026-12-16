@@ -6,9 +6,11 @@
 //   node scripts/legacy-names.ts          every tracked file's text and path
 //
 // The list's rules, one a line, each with its reason after `#`:
-//   line <globs> <regex>   the name where the regex matches it, in files the globs name (comma-separated)
-//   file <globs>           the name anywhere in files the globs name: recordings and generated data alone
-//   path <globs>           tracked paths the globs name (a directory the name is part of)
+//   line <globs> <regex>   the name where the regex matches it, in files the globs name (comma-separated): each file
+//                          a glob names whole (no `*`) must need the rule, so a group of files never hides one that
+//                          does not
+//   file <globs>           the name anywhere in files the globs name: generated data alone
+//   path <dir>/**          tracked paths under a directory the name is part of: the name only in <dir>, never past it
 // A glob's `**` is any depth, `*` any part of one path segment. Words that only join the letters across a camelCase
 // boundary (movedFromBuild, npmBuildsOf) are not the name. The list itself is not read for the name. A rule that keeps
 // nothing any more fails too, so the list only falls as the name goes.
@@ -18,7 +20,13 @@ import { readFileSync } from "node:fs";
 /// Each rule with the list's line it is on, and whether it kept anything (`used`): a rule that keeps nothing is refused,
 /// so the list falls as the name goes.
 export type Rule = { at: number; used: boolean };
-export type Rules = { lines: (Rule & { files: RegExp[]; re: RegExp })[]; files: (Rule & { re: RegExp })[]; paths: (Rule & { re: RegExp })[] };
+/// A glob of a line rule's, and whether it kept anything in a file it names (`whole`: the glob names one file).
+export type Glob = { re: RegExp; whole: string | null; used: boolean };
+export type Rules = {
+  lines: (Rule & { files: Glob[]; re: RegExp })[];
+  files: (Rule & { re: RegExp })[];
+  paths: (Rule & { re: RegExp; dir: string })[];
+};
 
 export const LIST = "scripts/legacy-names.allow";
 const NAME = /[mM][bB][uU][iI]/;
@@ -40,6 +48,8 @@ export function globRegex(glob: string): RegExp {
 }
 
 const globs = (list: string) => list.split(",").map(globRegex);
+const lineGlobs = (list: string): Glob[] =>
+  list.split(",").map((g) => ({ re: globRegex(g), whole: g.includes("*") ? null : g, used: false }));
 
 export function parseRules(text: string): Rules {
   const rules: Rules = { lines: [], files: [], paths: [] };
@@ -50,9 +60,10 @@ export function parseRules(text: string): Rules {
     if (hash < 0) throw new Error(`legacy-names.allow:${i + 1}: a rule without its reason (# why)`);
     const [kind, ...rest] = rule.split(/\s+/);
     const at = i + 1;
-    if (kind === "line" && rest.length === 2) rules.lines.push({ at, used: false, files: globs(rest[0]!), re: new RegExp(rest[1]!, "g") });
+    if (kind === "line" && rest.length === 2) rules.lines.push({ at, used: false, files: lineGlobs(rest[0]!), re: new RegExp(rest[1]!, "g") });
     else if (kind === "file" && rest.length === 1) rules.files.push(...globs(rest[0]!).map((re) => ({ at, used: false, re })));
-    else if (kind === "path" && rest.length === 1) rules.paths.push(...globs(rest[0]!).map((re) => ({ at, used: false, re })));
+    else if (kind === "path" && rest.length === 1 && /^[^*]+\/\*\*$/.test(rest[0]!))
+      rules.paths.push({ at, used: false, re: globRegex(rest[0]!), dir: rest[0]!.slice(0, -2) });
     else throw new Error(`legacy-names.allow:${i + 1}: not a rule: ${rule}`);
   });
   return rules;
@@ -65,9 +76,10 @@ export function leftIn(rules: Rules, file: string, text: string): boolean {
   if (whole) return !(whole.used = true);
   let rest = text.replace(JOINED, "");
   for (const r of rules.lines) {
-    if (!r.files.some((f) => f.test(file))) continue;
+    const g = r.files.find((f) => f.re.test(file));
+    if (!g) continue;
     const less = rest.replace(r.re, "");
-    if (less !== rest && NAME.test(rest.match(r.re)!.join(""))) r.used = true;
+    if (less !== rest && NAME.test(rest.match(r.re)!.join(""))) r.used = g.used = true;
     rest = less;
   }
   return NAME.test(rest);
@@ -76,13 +88,20 @@ export function leftIn(rules: Rules, file: string, text: string): boolean {
 export function pathLeft(rules: Rules, path: string): boolean {
   if (!NAME.test(path.replace(JOINED, ""))) return false;
   const kept = rules.paths.find((p) => p.re.test(path));
-  if (kept) kept.used = true;
-  return !kept;
+  if (!kept) return true;
+  kept.used = true;
+  // (the name in the directory the rule names, not again past it: a file or directory named after it there is new)
+  return NAME.test(path.slice(kept.dir.length).replace(JOINED, ""));
 }
 
 /// The list's lines whose rules kept nothing.
 export function unused(rules: Rules): number[] {
   return [...new Set([...rules.lines, ...rules.files, ...rules.paths].filter((r) => !r.used).map((r) => r.at))].sort((a, b) => a - b);
+}
+
+/// The files a line rule that kept something names whole but kept nothing in, with the rule's line.
+export function unusedFiles(rules: Rules): [number, string][] {
+  return rules.lines.filter((r) => r.used).flatMap((r) => r.files.filter((g) => g.whole && !g.used).map((g): [number, string] => [r.at, g.whole!]));
 }
 
 /// `git grep -z -n` output read as (file, line, text): the file and the line number each end in NUL, the text in a
@@ -118,6 +137,7 @@ function main() {
     if (path && pathLeft(rules, path)) found.push(`${path}: its path`);
   }
   for (const at of unused(rules)) found.push(`${LIST}:${at}: keeps nothing now: drop it`);
+  for (const [at, file] of unusedFiles(rules)) found.push(`${LIST}:${at}: keeps nothing in ${file}: take it out of the rule`);
   if (found.length) {
     console.error(found.join("\n"));
     console.error(

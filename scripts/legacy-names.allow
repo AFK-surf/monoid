@@ -2,7 +2,7 @@
 # A rule that keeps an old name beside its new one for a while names the day it may go.
 
 # What installed apps, released files, URLs and attached widgets read
-line .github/actions/setup-mac/upkeep.sh,client/i18n/catalog/en/web-pages.json (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the widget file's extension (`release.mbui`), in chats people attached them to
+line client/i18n/catalog/en/web-pages.json (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the widget file's extension (`release.mbui`), in chats people attached them to
 line client/i18n/catalog/ja/web-pages.json,client/i18n/catalog/ko/web-pages.json (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
 line client/i18n/catalog/zh-TW/web-pages.json,client/i18n/catalog/zh/web-pages.json (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
 line pion/app/AGENTS.md (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
@@ -33,19 +33,17 @@ line pion/station/packages/readops_core/src/messages.pion (?<!\b(?:still|dev))\.
 line pion/tools/apptools/packages/apk/src/apk_test.pion,pion/tui/packages/surfaces/src/pages.pion (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
 line station/assets/skills/stillfail-show.md (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
 line station/assets/skills/stillfail-viz.md,station/test/hub-tools.test.ts (?<!\b(?:still|dev))\.(?i:mbui)\b(?!\.)    # the same
-line .github/workflows/preview.yml,cloud/deploy.py,cloud/src/index.ts,cloud/src/install.ts,cloud/src/releases.ts \bmbui(\||\))    # the widget extension in a list of extensions a regular expression takes
-line pion/app/packages/stillfail/src/main.pion,pion/app/scripts/android.sh,pion/app/scripts/beta.sh,pion/app/scripts/ios.sh,pion/app/scripts/mac-app.sh,pion/app/scripts/win.sh \bmbui(\||\))    # the same
-line pion/app/windows/setup.c,pion/client-core/packages/views/src/md_paths.pion,scripts/changelog.ts \bmbui(\||\))    # the same
-line station/src/store/rows.ts \bmbui(\||\))    # the same
+line pion/client-core/packages/views/src/md_paths.pion (?<=\||\(\?:)mbui(?=\||\))    # the same
+line station/src/store/rows.ts (?<=\||\(\?:)mbui(?=\||\))    # the same
 line pion/app/packages/sfbase/src/viz_wasm_vm.pion,pion/app/packages/sfbase/src/viz_wasm_vm_test.pion,station/assets/skills/stillfail-viz.md "mbui"    # the Wasm import module attached mini-programs import from
 line pion/app/packages/sfbase/src/viewer.pion,pion/app/packages/sfbase/src/viewer_frame.pion,pion/app/packages/sfbase/src/viz_widget_node.pion "mbui"    # a widget file's extension, and the key a widget's JSON is known by, in files people attached
 line pion/app/packages/sfbase/src/web_page.pion \["mbui",    # the iOS app's URL scheme, which links already out open
 line cloud/deploy.py,cloud/pack-web.ts,cloud/test/pack-web.test.ts,test/web-package.test.ts,web/vite.config.ts "mbui"    # the web app's build directory, served as /mbui/
-line pion/app/android/app/src/main/java/dev/mbui/CoreHost.java,pion/app/scripts/android-pion.sh,pion/app/scripts/test_check_android_java.py loadLibrary\("mbui"\)    # the MoonBit app's library load in the Java installed apps' classes keep, rewritten as staged and refused after
+line pion/app/scripts/android-pion.sh loadLibrary\("mbui"\)    # the MoonBit app's library load, which staging refuses to find in the app's Java
 line pion/app/packages/stillfail_host/native/stillfail_host_apple.m,pion/app/packages/stillfail_host/native/stillfail_reports_apple.m \?:\s@"mbui"    # the app's data folder where no bundle id is read, as installed apps kept it
 line station/test/reclaim-storage.test.ts "stillfail-ci",\s"mbui"    # the host build cache, as the test lays it out (to be renamed in its own change after 2026-12-23)
-line pion/app/AGENTS.md,pion/app/packages/sfbase/src/viz_wasm_vm.pion `mbui`    # the Wasm import module, as the skill and comments name it
-line pion/app/packages/sfbase/src/viz_wasm_vm_test.pion,station/assets/skills/stillfail-viz.md `mbui`    # the same
+line pion/app/AGENTS.md,pion/app/packages/sfbase/src/viz_wasm_vm.pion (?:named\sin\s|module\s)`mbui`|`mbui`(?=\s(?:host\simports?|imports|module's))    # the Wasm import module, as the skill and comments name it
+line pion/app/packages/sfbase/src/viz_wasm_vm_test.pion,station/assets/skills/stillfail-viz.md (?:named\sin\s|module\s)`mbui`|`mbui`(?=\s(?:host\simports?|imports|module's))    # the same
 line pion/app/packages/sfapp/src/viz_widget_wbtest_test.pion,pion/app/packages/sfbase/src/viz_wasm_vm.pion \bmbui\.(set_tree|set_state|follow_up|input_copy|log|fd_write)\b    # the Wasm import module's functions, as a mini-program calls them
 line pion/app/packages/sfbase/src/viz_wasm_vm_test.pion,station/assets/skills/stillfail-viz.md \bmbui\.(set_tree|set_state|follow_up|input_copy|log|fd_write)\b    # the same
 line pion/app/packages/sfapp/src/viz_widget_wbtest_test.pion,pion/app/packages/sfbase/src/viz_file.pion,pion/app/packages/sfbase/src/viz_wasm_vm.pion,pion/app/packages/sfbase/src/viz_wasm_vm_test.pion \bmbui_(init|event|update|render|alloc|state|tree_ptr|tree_len|set_tree|set_state|log|follow_up|input_len|input_copy|state_[gs]et_[a-z0-9]+)\b    # what a mini-program exports or imports by name
@@ -106,7 +104,7 @@ line test/pipeline-gates.test.ts,test/plan-paths.test.ts,test/release-deltas.tes
 line test/web-package.test.ts,test/web-sw-cache.test.ts,test/web-sw-delta.test.ts,web/AGENTS.md,web/build-assets.ts (?<!\b(?:apps|stillfail-ci))(?i:/mbui\b)    # the same
 line web/public/sw.js,web/src/app/boot.ts,web/src/app/link-handoff.ts,web/src/core/worker.ts,web/src/sw.js,web/vite.config.ts (?<!\b(?:apps|stillfail-ci))(?i:/mbui\b)    # the same
 line cloud/test/pack-web.test.ts "mbui/    # files of the web app's build directory, as tests lay it out
-line .github/workflows/preview.yml,cloud/src/releases.ts,cloud/test/beta.test.ts \b(android|mac|win|linux|win-arm64|linux-arm64|arm64)-mbui\b    # the preview channel's download links and release channel names
+line .github/workflows/preview.yml,cloud/src/index.ts,cloud/src/releases.ts,cloud/test/beta.test.ts \b(android|mac|win|linux|win-arm64|linux-arm64|arm64)-mbui\b    # the preview channel's download links and release channel names
 line cloud/test/releases.test.ts,docs/operations.md,pion/app/scripts/beta.sh \b(android|mac|win|linux|win-arm64|linux-arm64|arm64)-mbui\b    # the same
 line .github/workflows/preview.yml,cloud/src/install.ts,cloud/src/release-names.ts,cloud/test/beta.test.ts \bstillfail-mbui    # the preview channel's release files and its Windows install directory
 line cloud/test/install.test.ts,cloud/test/releases.test.ts,docs/operations.md,pion/app/scripts/beta.sh \bstillfail-mbui    # the same
@@ -115,6 +113,8 @@ line pion/client-core/packages/sync/src/b6e3_asks_move_jobs_comma_test.pion \bst
 line pion/updater/packages/updater_core/src/manifest_test.pion,pion/updater/scripts/test.sh \bstillfail-mbui    # the same
 line scripts/release-prune.ts,scripts/release-put.sh,test/release-deltas.test.ts,test/release-prune.test.ts \bstillfail-mbui    # the same
 line pion/app/linux/install.sh,pion/app/scripts/beta.sh,test/release-deltas.test.ts \bstill\.fail-mbui\b    # the folder inside the Linux preview tarball, which its deltas and installers expect
+line pion/app/packages/stillfail/src/main.pion,pion/app/scripts/mac-app.sh \b(?:android|mac)/mbui\b    # the preview channel's update feeds, which installed preview apps ask
+line cloud/src/releases.ts its\schannels\skeep\sthe\sname\smbui    # says the preview channel's names keep it
 line pion/app/e2e/win/setup.sh,pion/app/packages/sfcore/src/signin.pion,pion/app/windows/setup.c \bstill\.fail\smbui\b    # the name the MoonBit app gave its devices, kept in people's device lists and locks
 line pion/client-core/packages/core_runtime/native/core_secure_win.c \bstill\.fail\smbui\b    # the same
 line pion/client-core/packages/core_runtime/src/account_slots_runtime_test.pion \bstill\.fail\smbui\b    # the same
@@ -141,7 +141,7 @@ line .github/workflows/stable.yml old\sMBUI_\sname    # the same
 
 # Names whose old spelling is the point of the line
 line pion/app/ios/Info.plist <string>mbui</string>    # the iOS app's executable, which crash reports and the bundle name it
-line pion/app/scripts/android-pion.sh libmbui    # the same
+line pion/app/scripts/android-pion.sh libmbui    # the MoonBit app's Android library, whose place libinvar_android.so takes, and a load of it the staged Java is refused
 line pion/app/scripts/beta.sh \$part-mbui    # the preview channel's download links
 line pion/app/scripts/check-zero-hermes.sh libmbui_core    # the MoonBit app's core library a check refuses to find
 line scripts/crash-symbols.ts libmbui    # the library older Android releases' tombstones name
@@ -156,6 +156,7 @@ line .github/workflows/preview.yml name\smbui    # says the preview channel's fe
 line docs/operations.md 还叫\smbui    # the same
 line cloud/test/status.test.ts mbui-check\.yml    # the retired workflow whose tokens the cloud refuses now
 line .github/actions/setup-mac/upkeep.sh 'mbui-[a-z-]+\.\*'    # files the MoonBit app's runs left on self-hosted Macs, swept by name
+line .github/actions/setup-mac/upkeep.sh ~?/?\.mbui-ios-sim\.lock\b    # the self-hosted Macs' simulator lock the MoonBit app's ios-smoke.sh and libs/ui's host_contract.sh took (git show af89872290:apps/mbui/scripts/ios-smoke.sh): none here holds it now, but what else runs on those hosts was not checked
 
 # History
 line AGENTS.md naming\sapps/mbui,|apps/mbui/(src/)?<path>    # the root's paragraph on what a comment naming the retired MoonBit app's sources means
@@ -164,15 +165,15 @@ line test/changelog-entries.test.ts "apps/mbui/[^"]*"    # the same, tested with
 line pion/station/scripts/test_ci_plan_pion_station.py "apps/mbui/README\.md"    # a path from before, the planner tested to ignore
 line **/* git\sshow\s[0-9a-f]{7,40}\^?:apps/mbui/\S*    # a pointer at the retired MoonBit app's sources by `git show`, as the root AGENTS.md says
 line pion/tools/apptools/packages/chk/src/cache_prune.pion,pion/tools/apptools/packages/chk/src/cache_prune_test.pion (apt-)?mbui-[a-z0-9-]*    # Actions caches the MoonBit app's CI saved (and the updaters' and bare installer's before their rename), which the pruner still meets and lets go: its words and tests name them
-file docs/releases/**    # release notes as they were
+line docs/releases/0.1.4655.md 新版\sapp（mbui）    # release notes as they were
 path pion/app/android/app/src/main/java/dev/mbui/**    # the Android app's Java package
 path pion/app/android/delta/dev/mbui/**    # the delta repacker's class, which installed apps carry
 
 # Recordings: what a run recorded, read back as it was (no generator makes them again)
-file pion/app/e2e/traces/*.trace    # recorded flows: the app id, the chat text typed and seen, the env headers
-file pion/app/packages/sfkept/src/00_init_order.pion    # kept core answers the replays and fixtures read, keyed by the text asked
+line pion/app/e2e/traces/*.trace still\.fail\smbui|来自\smbui|/apps/mbui/out/    # recorded flows: the device name the app said, the chat text typed and seen, where a run of before kept its files
+line pion/app/packages/sfkept/src/00_init_order.pion ^#\|\[.*    # kept core answers the replays and fixtures read (its #| data lines), keyed by the text asked
 line pion/app/packages/sfreplay_flows/src/new_chat_test.pion,pion/app/packages/sfreplay_flows/src/send_text_test.pion 来自\smbui    # the text the recorded flows typed
-file pion/ui/packages/sf_assets_data/src/math_glyphs.pion    # base64 glyph outlines, where the letters fall by chance
+line pion/ui/packages/sf_assets_data/src/math_glyphs.pion "[A-Za-z0-9+/=]+"    # base64 glyph outlines, where the letters fall by chance
 
 # This guard
 
