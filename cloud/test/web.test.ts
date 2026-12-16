@@ -89,6 +89,7 @@ test("a Brotli GET reads only the packed wasm and keeps the app's headers", asyn
 
 test("core.wasm and the app's bridge .mjs files serve precompressed Brotli copies with full headers", async () => {
   const cases: [string, string, Uint8Array][] = [
+    ["/mbui/host_webgpu.js?b=abc", "text/javascript", new TextEncoder().encode("export const webgpu = 1;")],
     ["/mbui/core.wasm?b=abc", "application/wasm", Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0)],
     ["/mbui/stillfail_web.mjs?b=abc", "text/javascript", new TextEncoder().encode("export function bootStillfail() {}")],
     ["/mbui/pion_wasm_rt.mjs?b=abc", "text/javascript", new TextEncoder().encode("export const rt = 1;")],

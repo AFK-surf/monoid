@@ -88,6 +88,7 @@ KIND_SPEC: dict[str, dict[str, object]] = {
             "core.wasm",
             "pion_wasm_rt.mjs",
             "host.js",
+            "host_webgpu.js",
             "app.js",
         ),
     },
