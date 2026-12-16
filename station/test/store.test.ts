@@ -9,7 +9,7 @@ import { constants, DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { zstdDecompressSync } from "node:zlib";
 import {
-  ANY_RUNNING, AUTO, type AuthorKind, CARD_BEFORE, CLOSED_CARD_AFTER_POSTS, CLOSED_THREAD_SINCE, DELIVERY_INSERT_IF_ABSENT, DELIVERY_INSERT_IF_MEMBER, type EntryRow, HEARD_IN, IN_USE_SESSION_PATHS, JOBS_ENDS, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, type JobRow, LIVE_SESSIONS, LOGIN_CARDS, MODELS_USED_BY,
+  ANY_RUNNING, AUTO, type AuthorKind, CARD_BEFORE, CLOSED_CARD_AFTER_POSTS, CLOSED_THREAD_SINCE, DELIVERY_INSERT_IF_ABSENT, DELIVERY_INSERT_IF_MEMBER, type EntryRow, HEARD_IN, IN_USE_SESSION_PATHS, JOBS_ENDS, JOBS_ENDS_BEFORE_BACKFILL, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, type JobRow, LIVE_SESSIONS, LOGIN_CARDS, MODELS_USED_BY,
   MANUAL, MEMBER_JOIN_IF_NEEDED, MESSAGE_COUNT, type NewMessage, OPTIONS_BEFORE, PEOPLE_SAID_AFTER, POST_AFTER_FIRST, POST_AFTER_INDEXED, POST_BLOCKS_READY, ROUTER_WORKSPACE_MISMATCH, RUNNING_SESSIONS, SAID_SINCE, SCHEMA_VERSION, SESSION_JOBS, SESSION_OF_RUNTIME, SESSION_THREAD_BY_ID, STATS_OF, Store, type StoreChange, THREAD_INSERT_IF_ABSENT, UNREAD_COUNT, newMessage,
 } from "../src/store/store.ts";
 import { addClientColumn, addListState, firstDelivery, MERGED, SCHEMA } from "../src/store/schema.ts";
@@ -2590,9 +2590,15 @@ const endsRow = (id: string, state: string, endedAt: number | null) => ({
 
 test("jobsEnds reads state and endedAt from job_ends alone, by its key, leaving the caller's ids as they were", () => {
   const store = memory();
-  const plan = (store.db.prepare(`EXPLAIN QUERY PLAN ${JOBS_ENDS}`).all('["j1"]') as { detail: string }[]).map((r) => r.detail).join(" | ");
-  assert.match(plan, /SEARCH job_ends USING PRIMARY KEY \(id=\?\)/);
-  assert.doesNotMatch(plan, /SCAN (jobs|job_ends)\b/);
+  for (const [sql, key] of [
+    [JOBS_ENDS, "SEARCH job_ends USING PRIMARY KEY (id=?)"],
+    // jobs has a rowid, so SQLite names the index that backs its TEXT PRIMARY KEY.
+    [JOBS_ENDS_BEFORE_BACKFILL, "SEARCH jobs USING INDEX sqlite_autoindex_jobs_1 (id=?)"],
+  ] as const) {
+    const plan = store.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all('["j1"]').map((r) => r.detail).join(" | ");
+    assert.ok(plan.includes(key), plan);
+    assert.doesNotMatch(plan, /LIST SUBQUERY|TEMP B-TREE|SCAN (jobs|job_ends)\b/);
+  }
 
   assert.deepEqual(store.jobsEnds([]), {});
   store.insertJob(endsRow("run1", "running", null));

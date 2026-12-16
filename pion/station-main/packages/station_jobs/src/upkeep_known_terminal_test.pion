@@ -89,3 +89,23 @@ test "upkeep known_terminal: a failed lookup caches nothing and keeps every file
   }, known_terminal=Some(kt))
   debug_assert(r.collected.length() == 0 && (fs.lstat)("/data/jobs/logs/x.log").is_some() && kt.length() == 0, "nothing cached or removed")
 }
+
+test "upkeep visits distinct job ids in primary key order across batches" {
+  let (mfs, fs) = ukt_fs(1000L)
+  for i in 0..<(COLLECT_BATCH_SIZE + 1) {
+    let id = "j" + (COLLECT_BATCH_SIZE - i).to_string()
+    mfs.put_file("/data/jobs/logs/" + id + ".log", "x")
+    mfs.put_file("/data/jobs/exit/" + id, "0")
+  }
+  let asked : Array[String] = []
+  let sizes : Array[Int] = []
+  let _ = upkeep_files_with_ends(fs, "/data/jobs", [], [], 1000L, fn(ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] {
+    sizes.push(ids.length())
+    for id in ids { asked.push(id) }
+    Ok(Map::new())
+  })
+  debug_assert(sizes == [COLLECT_BATCH_SIZE, 1], "one lookup per id")
+  for i in 1..<asked.length() {
+    debug_assert(asked[i - 1] < asked[i], "strictly increasing job ids")
+  }
+}

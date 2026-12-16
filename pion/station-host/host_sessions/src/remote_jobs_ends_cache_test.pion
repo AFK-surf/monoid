@@ -425,7 +425,13 @@ fn rjc_jobs_ends_by_maps(db : sql_db::Db, ids : Array[base_codec::Json], ready :
     }
   }
   let out : Array[(String, base_codec::Json)] = []
-  for it in items {
+  // The old IN query returns key order. Compare the same values in first-request order.
+  let emitted : Map[String, Bool] = Map::new()
+  for requested in ids {
+    let id = match requested { base_codec::Json::Str(s) => s; _ => continue }
+    if emitted.contains(id) { continue }
+    let it = match at.get(id) { Some(k) => items[k]; None => continue }
+    emitted.set(id, true)
     let end = if with_notices {
       let ns : Array[base_codec::Json] = []
       match station_store::list_job_notices(db, it.0, newest=Some(20)) {
@@ -445,6 +451,11 @@ fn rjc_jobs_ends_by_maps(db : sql_db::Db, ids : Array[base_codec::Json], ready :
 
 test "readops_core jobs_ends: streamed rows answer as the map-a-row read did, byte for byte" {
   let rig = rjc_rig("stream", full=false)
+  let empty = base_codec::json_obj([("ids", base_codec::json_arr([])), ("withNotices", base_codec::json_bool(true))])
+  match readops_core::jobs_ends(rig.db, empty) {
+    Ok(v) => debug_assert(base_codec::json_stringify(v) == "{}", "empty batch")
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
   rig.insert("a", "exited", Some(10L))
   rig.insert("b", "running", None)
   rig.insert("c", "failed", Some(30L))
@@ -496,5 +507,65 @@ test "readops_core jobs_ends: streamed rows answer as the map-a-row read did, by
   }
   debug_assert(got == rjc_jobs_ends_by_maps(rig.db, ids, false, false), "complete = 0 reads jobs: " + got)
   debug_assert(got.contains("\"c\":{\"state\":\"failed\",\"endedAt\":30}"), "from jobs again: " + got)
+  rig.done()
+}
+
+test "jobs_ends probes both primary keys directly and saves at least a quarter of the VM steps" {
+  let rig = rjc_rig("plan")
+  let db = rig.db
+  let ids : Array[base_codec::Json] = []
+  for i in 0..<500 { ids.push(base_codec::json_str("j" + i.to_string())) }
+  let args = base_codec::json_obj([("ids", base_codec::json_arr(ids))])
+  let params = [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids)))]
+  for hits in [0, 500] {
+    if hits > 0 {
+      match db.run("INSERT INTO job_ends SELECT value, 'exited', 1 FROM json_each(?1)", params) {
+        Ok(_) => ()
+        Err(e) => panic(e.message)
+      }
+    }
+    let mut before = 0
+    db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _r : Int, vm : Int) -> Unit { before = vm }))
+    match db.all("SELECT id, state, ended_at FROM job_ends WHERE id IN (SELECT value FROM json_each(?1))", params) {
+      Ok(rows) => debug_assert(rows.length() == hits, "old lookup count")
+      Err(e) => panic(e.message)
+    }
+    db.set_query_observer(None)
+    for ready in [false, true] {
+      match db.run("UPDATE job_ends_meta SET complete = ?1", [base_codec::json_int(if ready { 1 } else { 0 })]) {
+        Ok(_) => ()
+        Err(e) => panic(e.message)
+      }
+      let mut lookup = ""
+      let mut after = 0
+      db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, vm : Int) -> Unit {
+        if sql.contains("json_each") {
+          lookup = sql
+          after = after + vm
+          if ready { debug_assert(rows == hits, "new lookup count") }
+        }
+      }))
+      match readops_core::jobs_ends(db, args) {
+        Ok(_) => ()
+        Err(e) => panic(readops_core::read_error_message(e))
+      }
+      db.set_query_observer(None)
+      let plan = match db.all("EXPLAIN QUERY PLAN " + lookup, params) {
+        Ok(rows) => rows
+        Err(e) => panic(e.message)
+      }
+      let expected = if ready { "SEARCH job_ends USING PRIMARY KEY (id=?)" } else { "SEARCH jobs USING INDEX sqlite_autoindex_jobs_1 (id=?)" }
+      let mut found = false
+      for row in plan {
+        let detail = match row.get("detail") { Some(base_codec::Json::Str(s)) => s; _ => panic("missing detail") }
+        if detail.contains(expected) { found = true }
+        debug_assert(!detail.contains("LIST SUBQUERY") && !detail.contains("TEMP B-TREE") && !detail.contains("SCAN job"), detail)
+      }
+      debug_assert(found, expected)
+      if ready {
+        debug_assert(after > 0 && after * 4 <= before * 3, "VM steps: " + before.to_string() + " to " + after.to_string())
+      }
+    }
+  }
   rig.done()
 }
