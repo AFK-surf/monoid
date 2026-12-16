@@ -30,7 +30,7 @@ asc_preflight
 printf %s "$IOS_DISTRIBUTION_P12_B64" | base64 --decode > "$T/certificate.p12"
 printf %s "$IOS_APP_PROFILE_B64" | base64 --decode > "$T/app.mobileprovision"
 printf %s "$IOS_SHARE_PROFILE_B64" | base64 --decode > "$T/share.mobileprovision"
-# Verify both profiles before building/importing any key. Exact IDs, not wildcard profiles.
+# Verify all profiles before building/importing any key. Exact IDs, not wildcard profiles.
 profile() {
   local kind=$1 bid=$2 p=$T/$1.plist expires i cert found=no
   security cms -D -i "$T/$kind.mobileprovision" > "$p"
@@ -44,7 +44,9 @@ profile() {
   # PlistBuddy handles entitlement keys containing dots without key-path ambiguity.
   /usr/libexec/PlistBuddy -x -c 'Print :Entitlements' "$p" > "$T/profile-entitlements.plist"
   plutil -convert json -o "$T/entitlements.json" "$T/profile-entitlements.plist"
-  jq -e --arg group "$IOS_APP_GROUP" '."com.apple.security.application-groups" | index($group) != null' "$T/entitlements.json" >/dev/null || fail "$kind profile lacks existing app group"
+  if [ "$kind" != activity ]; then
+    jq -e --arg group "$IOS_APP_GROUP" '."com.apple.security.application-groups" | index($group) != null' "$T/entitlements.json" >/dev/null || fail "$kind profile lacks existing app group"
+  fi
   expires=$(plutil -extract ExpirationDate raw "$p")
   [ "$(date -j -u -f '%Y-%m-%dT%H:%M:%SZ' "$expires" +%s)" -gt "$(date +%s)" ] || fail "$kind profile expired"
   i=0
@@ -62,21 +64,35 @@ profile() {
   else
     aps='{}'
   fi
-  jq -n --arg app "$IOS_TEAM_ID.$bid" --arg team "$IOS_TEAM_ID" --arg group "$IOS_APP_GROUP" --argjson aps "$aps" \
-    '{"application-identifier":$app,"com.apple.developer.team-identifier":$team,"com.apple.security.application-groups":[$group],"get-task-allow":false,"beta-reports-active":true} + $aps' > "$T/$kind.entitlements"
+  jq -n --arg app "$IOS_TEAM_ID.$bid" --arg team "$IOS_TEAM_ID" --arg group "$IOS_APP_GROUP" --arg kind "$kind" --argjson aps "$aps" \
+    '{"application-identifier":$app,"com.apple.developer.team-identifier":$team,"get-task-allow":false,"beta-reports-active":true} + $aps
+     + (if $kind == "activity" then {} else {"com.apple.security.application-groups":[$group]} end)' > "$T/$kind.entitlements"
   plutil -convert xml1 "$T/$kind.entitlements"
 }
 profile app "$IOS_BUNDLE_ID"
 profile share "$IOS_BUNDLE_ID.share"
+export STILLFAIL_IOS_ACTIVITY=0
+kinds=(app share)
+if [ -n "${IOS_ACTIVITY_PROFILE_B64:-}" ]; then
+  printf %s "$IOS_ACTIVITY_PROFILE_B64" | base64 --decode > "$T/activity.mobileprovision"
+  profile activity "$IOS_BUNDLE_ID.activity"
+  export STILLFAIL_IOS_ACTIVITY=1
+  kinds+=(activity)
+else
+  echo "::warning::No $IOS_BUNDLE_ID.activity profile. Building without Live Activities."
+fi
 export APP=stillfail STILLFAIL_IOS_SDK=iphoneos STILLFAIL_IOS_ID=$IOS_BUNDLE_ID STILLFAIL_IOS_PRODUCT=$RELEASE_PRODUCT
 export INVAR_BUILD=$RELEASE_BUILD STILLFAIL_IOS_BUILD=$RELEASE_BUILD STILLFAIL_IOS_VERSION=$RELEASE_VERSION SF_SRC=$PWD
 bash "$D/ios.sh" build
 APPDIR=$PWD/pion/app/out/ios-device/MBUI.app
 SHARE=$APPDIR/PlugIns/Share.appex
-for kind in app share; do
+ACTIVITY=$APPDIR/PlugIns/ChatActivity.appex
+for kind in "${kinds[@]}"; do
   bundle=$APPDIR; bid=$IOS_BUNDLE_ID
   if [ "$kind" = share ]; then bundle=$SHARE; bid=$bid.share; fi
+  if [ "$kind" = activity ]; then bundle=$ACTIVITY; bid=$bid.activity; fi
   for pair in "CFBundleIdentifier=$bid" "CFBundleName=$IOS_APP_NAME" "CFBundleDisplayName=$IOS_APP_NAME" "CFBundleVersion=$RELEASE_BUILD" "CFBundleShortVersionString=$RELEASE_VERSION" "InvarAppGroup=$IOS_APP_GROUP"; do
+    if [ "$kind" = activity ] && [ "${pair%%=*}" = InvarAppGroup ]; then continue; fi
     [ "$(/usr/libexec/PlistBuddy -c "Print :${pair%%=*}" "$bundle/Info.plist")" = "${pair#*=}" ] || fail "built $kind ${pair%%=*} mismatch"
   done
   cp "$T/$kind.mobileprovision" "$bundle/embedded.mobileprovision"
@@ -93,7 +109,7 @@ security import "$T/certificate.p12" -P "$IOS_DISTRIBUTION_P12_PASSWORD" -T /usr
 security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$password" "$KEYCHAIN" >/dev/null
 security find-identity -v -p codesigning "$KEYCHAIN" | grep -i "$IOS_SIGNING_SHA1.*Apple Distribution:" >/dev/null || fail 'not an available Apple Distribution identity'
 # Known native bundle layout: fail on unexpected nested code rather than silently omit signing it.
-[ "$(find "$APPDIR" -type d -name '*.appex' | wc -l | tr -d ' ')" = 1 ] || fail 'unexpected extensions'
+[ "$(find "$APPDIR" -type d -name '*.appex' | wc -l | tr -d ' ')" = "$((1 + STILLFAIL_IOS_ACTIVITY))" ] || fail 'unexpected extensions'
 [ "$(find "$APPDIR" -type d -name '*.framework' | wc -l | tr -d ' ')" = 0 ] || fail 'unexpected frameworks'
 # (the Pion core alone: nothing of Hermes)
 [ ! -e "$APPDIR/core.hbc" ] || fail 'unexpected core.hbc'

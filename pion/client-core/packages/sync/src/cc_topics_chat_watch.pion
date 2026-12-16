@@ -155,11 +155,13 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
     }
   }
   let mut route_known = true
+  let mut routed_session = session
   let mut dest = st
   // (where it moved, kept as its route before it is read there: its first change there is told to it)
   match store::resolve_chat_now(self.db, st, session) {
     sql::SqlResult::Ok(Some(loc)) => {
       dest = loc.station
+      routed_session = loc.session
       self.row_route(id, topic, Some(loc))
     }
     sql::SqlResult::Ok(None) => self.row_route(id, topic, None)
@@ -209,8 +211,16 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
   let keys : Array[String] = []
   if route_known { self.note_row_target(topic, dest, row) }
   let mut since = 0.0
-  for session in session_state::raw_sessions_of_row(raw) {
-    if session_state::badge_of_status(session_state::shown_status(session)) != Some("run") { continue }
+  // An alert can name any of a chat's agents. Keep one display row even when they finish
+  // independently. The app hashes these keys locally and never puts them on the Lock Screen.
+  let sessions = session_state::raw_sessions_of_row(raw)
+  let agents : Array[(String, base_codec::Json)] = []
+  for session in sessions {
+    let badge = session_state::badge_of_status(session_state::shown_status(session))
+    if (sessions.length() > 1 || session.key() != routed_session) && session.key() != "" {
+      agents.push((session.key(), base_codec::json_str(badge.unwrap_or("done"))))
+    }
+    if badge != Some("run") { continue }
     let agent = session.as_json()
     let t = watch_since(session)
     if t > 0.0 && (since == 0.0 || t < since) { since = t }
@@ -254,7 +264,18 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
   let private_text = fn(source : base_codec::Json, field : String) -> base_codec::Json {
     base_codec::json_str(if preview { present::cj_string(source, field).unwrap_or("") } else { "" })
   }
+  let ask = views::asked_of_row(raw)
+  let request = views::watch_request(row, ask)
+  let asked_at = match ask {
+    Some(ask) if request != "" => present::pt_u64(base_codec::json_get(present::cj_at(ask, "message"), "createdAt")).unwrap_or(0.0)
+    _ => 0.0
+  }
   Some(protocol::CoreEvent::Value(id, base_codec::json_obj([
+    ("station", base_codec::json_str(dest)),
+    ("session", base_codec::json_str(routed_session)),
+    ("agents", base_codec::json_obj(agents)),
+    ("requestKind", base_codec::json_str(request)),
+    ("requestAt", base_codec::json_num(asked_at)),
     ("authorized", base_codec::json_bool(true)),
     ("exists", base_codec::json_bool(true)),
     ("preview", base_codec::json_bool(preview)),

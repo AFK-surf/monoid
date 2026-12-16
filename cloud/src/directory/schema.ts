@@ -34,6 +34,12 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
       CREATE UNIQUE INDEX IF NOT EXISTS push_by_endpoint ON push (sub, endpoint);
       CREATE UNIQUE INDEX IF NOT EXISTS push_by_token ON push (sub, token);
       CREATE INDEX IF NOT EXISTS push_by_user ON push (sub, sid);
+      CREATE TABLE IF NOT EXISTS activity_push (sub TEXT NOT NULL, sid TEXT NOT NULL, workspace TEXT NOT NULL, expires INTEGER NOT NULL, token TEXT UNIQUE, snapshot TEXT NOT NULL, PRIMARY KEY (sub, sid));
+      CREATE INDEX IF NOT EXISTS activity_push_workspace ON activity_push (workspace, expires);
+      CREATE INDEX IF NOT EXISTS activity_push_expiry ON activity_push (expires);
+      CREATE TRIGGER IF NOT EXISTS activity_push_left AFTER DELETE ON members BEGIN
+        DELETE FROM activity_push WHERE workspace = OLD.workspace AND sub = OLD.sub;
+      END;
       CREATE TABLE IF NOT EXISTS feedback (id TEXT PRIMARY KEY, number INTEGER NOT NULL UNIQUE, key TEXT NOT NULL, channel TEXT NOT NULL, sender TEXT NOT NULL, station TEXT, workspace TEXT, account TEXT, title TEXT NOT NULL, body TEXT NOT NULL, area TEXT NOT NULL, reporter TEXT NOT NULL DEFAULT '', context TEXT, logs TEXT, status TEXT NOT NULL DEFAULT 'new', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
       CREATE UNIQUE INDEX IF NOT EXISTS feedback_by_key ON feedback (sender, key);
       CREATE INDEX IF NOT EXISTS feedback_by_sender ON feedback (sender, created_at);

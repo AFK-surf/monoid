@@ -475,6 +475,7 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
   } else if page is None && sfbase::chat_window_opens(r) {
     items.push(Some(sf::menu_item_of(sf::t("web-pages.chatWindow.open"), icon="external", fn() { sfbase::chat_window_open(src, r) |> ignore }),))
   }
+  sfbase::activity_menu(src, item, r, items)
   if sfbase::live_watch_supported() && !src.read_only && item.station != "" && item.session != "" {
     let watching = sfbase::live_watch_is(item.station, item.session)
     items.push(Some(sf::menu_item_of(sf::t(if watching { "android-misc.liveWatch.menu.stop" } else { "android-misc.liveWatch.menu.start" }), icon="watch", fn() {

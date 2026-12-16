@@ -181,7 +181,12 @@ async function workspace(h: Harness) {
   const alice = h.as(aliceTokens);
   const id = ((await (await alice("POST", "/v1/workspaces", { name: "Home" })).json()) as any).id as string;
   assert.equal((await alice("POST", `/v1/workspaces/${id}/members`, { role: "member", emails: ["bob@example.test"] })).status, 200);
-  const enrollment = (await (await alice("POST", `/v1/workspaces/${id}/enrollments`, { name: "willow" })).json()) as any;
+  const station = await enrollStation(h, aliceTokens, id, "willow");
+  return { id, station, aliceTokens, bobTokens };
+}
+
+async function enrollStation(h: Harness, owner: Awaited<ReturnType<Harness["login"]>>, id: string, name: string) {
+  const enrollment = (await (await h.as(owner)("POST", `/v1/workspaces/${id}/enrollments`, { name })).json()) as any;
   const station = await key();
   const response = await h.fetch("/v1/stations/enroll", {
     method: "POST",
@@ -189,7 +194,7 @@ async function workspace(h: Harness) {
     body: JSON.stringify({ token: enrollment.token, station: station.id, signature: await station.sign(`stillfail-station-enroll-v1:${h.origin}:${enrollment.token}:${station.id}`) }),
   });
   assert.equal(response.status, 200);
-  return { id, station, aliceTokens, bobTokens };
+  return station;
 }
 
 /** Sends notices as the station, signed (with another tag or prefix, or over another body, when a test says). */
@@ -857,6 +862,184 @@ test("a dismissal reaches an iPhone as a background push naming the chat; a brow
     assert.equal(toPhone[0]!.headers["apns-priority"], "5");
     assert.equal(toPhone[0]!.headers["apns-collapse-id"], undefined);
     assert.deepEqual(JSON.parse(new TextDecoder().decode(toPhone[0]!.body)), { aps: { "content-available": 1 }, type: "notice", workspace: id, station: station.id, session: "chat:c-1/x y", seq: "dismiss" });
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity: the signed Station batch updates a private snapshot, desktop answers clear waits, and the last event ends it", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const topic = "build.monoid.iphone";
+  const services = pushServices();
+  const h = await harness({ apns: JSON.stringify({ topic, keyId: "LA12345678", teamId: "TEAM123456", key: await exportPKCS8(privateKey) }), push: services.answer });
+  try {
+    const { id, station, aliceTokens, bobTokens } = await workspace(h);
+    const now = h.now() * 1000;
+    const a = "chat:c-" + "a".repeat(32), b = "local-id";
+    const tag = (path: string) => createHash("sha256").update(path).digest("hex");
+    const rows = [
+      { id: crypto.randomUUID(), number: 1, phase: "running", since: now - 1000, tag: tag(id + "/" + a), title: "discard" },
+      { id: crypto.randomUUID(), number: 2, phase: "running", since: now - 3000, tag: tag(id + "/" + station.id + "/" + b) },
+    ];
+    const device = "de".repeat(32), old = "aa".repeat(32), token = "bb".repeat(32), group = crypto.randomUUID();
+    const give = (token: string, revision: number, selection = rows) => ({
+      kind: "liveactivity", revision, workspace: id, registration: { group, app: topic, token, expires: now + 600_000, rows: selection },
+    });
+    assert.equal((await register(h, aliceTokens, "POST", give(old, now, [...rows, rows[0]!]))).status, 400, "a chat only once");
+    assert.equal((await register(h, aliceTokens, "POST", give(old, now))).status, 204);
+    assert.equal((await register(h, aliceTokens, "POST", give(token, now + 1))).status, 204);
+    assert.equal((await register(h, bobTokens, "POST", give(token, now + 2))).status, 403, "another session cannot take it");
+    assert.equal((await register(h, aliceTokens, "POST", give(old, now))).status, 204, "late rotation ignored");
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "apns", token: device })).status, 204);
+    const to = ["alice@example.test"];
+    const pushes = () => services.got.filter((r) => r.headers["apns-push-type"] === "liveactivity");
+    const snapshots = () => pushes().map((r) => JSON.parse(new TextDecoder().decode(r.body)).aps);
+    const block = notice(to, { session: a, kind: "block", requestKind: "reply", at: now + 10, text: "never send this" });
+    assert.equal((await notify(h, station, [block], { body: "altered" })).status, 401);
+    await notify(h, station, [notice(["bob@example.test"], { session: a, at: now + 4 }), notice(to, { session: "other", at: now + 5 })]);
+    assert.equal(pushes().length, 0);
+    await notify(h, station, [block, block]);
+    assert.equal(pushes().length, 1, "one snapshot per batch");
+    const first = pushes()[0]!;
+    assert.ok(first.url.endsWith(token));
+    assert.equal(first.headers["apns-topic"], topic + ".push-type.liveactivity");
+    assert.equal(first.headers["apns-priority"], "10");
+    assert.equal(snapshots()[0]["content-state"].version, now + 1);
+    assert.equal(snapshots()[0]["stale-date"], snapshots()[0].timestamp + 900);
+    assert.deepEqual(snapshots()[0]["content-state"].rows, [
+      { id: rows[0]!.id, number: 1, phase: "reply", since: now + 10 },
+      { id: rows[1]!.id, number: 2, phase: "running", since: now - 3000 },
+    ]);
+    assert.doesNotMatch(new TextDecoder().decode(first.body), /discard|never send|部署|title|chat:c-|tag|command|token/);
+    await notifyWhole(h, station, { notices: [], dismiss: [{ to, session: a, at: now + 11 }] });
+    assert.equal(pushes().length, 1, "read is not an answer");
+    await notifyWhole(h, station, { notices: [], dismiss: [{ to, session: a, at: now + 12, resumed: true }] });
+    assert.equal(snapshots()[1]["content-state"].rows[0].phase, "running");
+    assert.ok(snapshots()[1].timestamp > snapshots()[0].timestamp, "updates in the same second are ordered");
+    await notify(h, station, [block]);
+    assert.equal(pushes().length, 2, "late wait ignored");
+    await notify(h, station, [notice(to, { session: a, kind: "failed", at: now + 16 })]);
+    assert.equal(snapshots()[2].event, "update", "failure stays alongside other work");
+    await notify(h, station, [notice(to, { session: b, kind: "done", at: now + 17 })]);
+    const final = snapshots()[3];
+    assert.equal(final.event, "end");
+    assert.ok(final["dismissal-date"] <= final.timestamp + 60);
+    await register(h, aliceTokens, "POST", give(token, now + 30));
+    await notify(h, station, [notice(to, { session: b, kind: "approve", at: now + 32 })]);
+    assert.equal(pushes().length, 4, "finished groups cannot be restarted by delayed events");
+    assert.ok(services.got.some((r) => r.url.endsWith(device) && r.headers["apns-push-type"] === "alert"));
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity: cancellation, 410 and sign-out clear only the right session", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const h = await harness({ apns: JSON.stringify({ keyId: "LA12345679", teamId: "TEAM123456", key: await exportPKCS8(privateKey) }), push: services.answer });
+  try {
+    const { id, station, aliceTokens } = await workspace(h);
+    const now = h.now() * 1000, session = "a";
+    const token = "cd".repeat(32);
+    const rows = [{ id: crypto.randomUUID(), number: 1, phase: "running", since: now, tag: createHash("sha256").update(id + "/" + station.id + "/a").digest("hex") }];
+    const put = async (group: string, revision: number, clear = false) => {
+      const registration = { app: "fail.still.iphone", token, group, rows: clear ? [] : rows, expires: now + 60_000 };
+      assert.equal((await register(h, aliceTokens, "POST", { kind: "liveactivity", workspace: id, revision, registration })).status, 204);
+    };
+    const tell = (at: number, kind = "approve") => notify(h, station, [notice(["alice@example.test"], { session, kind, at })]);
+    const group = crypto.randomUUID();
+    await put(group, now);
+    await put(group, now + 1, true);
+    await put(group, now);
+    await tell(now + 2);
+    assert.equal(services.got.length, 0);
+    const gone = crypto.randomUUID();
+    await put(gone, now + 3);
+    services.gone.add("https://api.push.apple.com/3/device/" + token);
+    await tell(now + 4);
+    await put(gone, now + 5);
+    await tell(now + 5, "done");
+    assert.equal(services.got.length, 1);
+    await put(crypto.randomUUID(), now + 6);
+    const out = await h.fetch("/v1/auth/logout", { method: "POST", headers: { authorization: "Bearer " + aliceTokens.refresh_token, "content-type": "application/json" }, body: '{"all":false}' });
+    assert.equal(out.status, 200);
+    await tell(now + 7);
+    assert.equal(services.got.length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity: a handoff keeps the same chat, local keys stay local and revoking access stops updates", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const h = await harness({ apns: JSON.stringify({ keyId: "LA12345680", teamId: "TEAM123456", key: await exportPKCS8(privateKey) }), push: services.answer });
+  try {
+    const { id, station, aliceTokens, bobTokens } = await workspace(h);
+    const next = await enrollStation(h, aliceTokens, id, "maple");
+    const now = h.now() * 1000;
+    const globalKey = "chat:c-" + "e".repeat(32);
+    const rows = [globalKey, station.id + "/shared"].map((path, i) => ({
+      id: crypto.randomUUID(), number: i + 1, phase: "running", since: now - 2000,
+      tag: createHash("sha256").update(id + "/" + path).digest("hex"),
+    }));
+    const registration = { rows, app: "fail.still.iphone", group: crypto.randomUUID(), token: "fe".repeat(32), sandbox: true, expires: now + 100_000 };
+    const put = (revision: number, changes: Record<string, unknown> = {}) => register(h, bobTokens, "POST", {
+      kind: "liveactivity", workspace: id, revision, registration: { ...registration, ...changes },
+    });
+    assert.equal((await put(now, { sandbox: "true" })).status, 400);
+    assert.equal((await put(now, { app: "another.app" })).status, 503);
+    assert.equal((await put(now, { expires: now })).status, 400);
+    assert.equal((await put(now, { expires: now + 9 * 3600_000 })).status, 400);
+    assert.equal((await put(now)).status, 204);
+    const to = ["bob@example.test"];
+    const tell = (sender: Station, session: string, kind: string, at: number) =>
+      notify(h, sender, [notice(to, { kind, session, at: now + at })]);
+    const snapshot = (i: number) => JSON.parse(new TextDecoder().decode(services.got[i]!.body)).aps["content-state"];
+    await tell(next, "shared", "done", 1);
+    assert.equal(services.got.length, 0, "another Station cannot finish a local chat with the same key");
+    await tell(next, globalKey, "approve", 2);
+    assert.deepEqual(snapshot(0).rows.map((r: any) => r.phase), ["approval", "running"]);
+    assert.ok(services.got[0]!.url.startsWith("https://api.sandbox.push.apple.com/"));
+    await tell(station, "shared", "done", 3);
+    assert.equal(snapshot(1).rows.length, 1);
+    assert.equal((await put(now + 4, { token: "fa".repeat(32) })).status, 204);
+    await tell(station, "shared", "block", 5);
+    assert.equal(services.got.length, 2, "a stale registration cannot bring back a finished row");
+    await tell(next, globalKey, "block", 6);
+    assert.equal(snapshot(2).rows[0].phase, "attention", "do not guess the kind of an untyped card");
+    assert.equal(snapshot(2).rows[0].id, rows[0]!.id);
+    assert.equal((await h.as(aliceTokens)("DELETE", `/v1/workspaces/${id}/members/${bobTokens.subject}`)).status, 200);
+    await tell(next, globalKey, "done", 7);
+    assert.equal(services.got.length, 3);
+    assert.equal((await put(now + 8)).status, 403);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity: several agents share one row and the first agent to finish does not end it", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const h = await harness({ apns: JSON.stringify({ keyId: "LA12345681", teamId: "TEAM123456", key: await exportPKCS8(privateKey) }), push: services.answer });
+  try {
+    const { id, station, aliceTokens } = await workspace(h);
+    const now = h.now() * 1000;
+    const tag = (agent: string) => createHash("sha256").update(id + "/" + station.id + "/" + agent).digest("hex");
+    const row = { id: crypto.randomUUID(), number: 1, phase: "running", since: now, tag: tag("first"),
+      agents: { [tag("first")]: "running", [tag("second")]: "running" } };
+    const registration = { app: "fail.still.iphone", token: "ad".repeat(32), group: crypto.randomUUID(), expires: now + 600_000, rows: [row] };
+    assert.equal((await register(h, aliceTokens, "POST", { kind: "liveactivity", workspace: id, revision: now, registration })).status, 204);
+    const tell = (session: string, kind: string, at: number) =>
+      notify(h, station, [notice(["alice@example.test"], { session, kind, at: now + at, requestKind: "reply" })]);
+    await tell("second", "block", 1);
+    await tell("first", "done", 2);
+    assert.equal(services.got.length, 1, "no redundant push or premature end");
+    const snapshot = (i: number) => JSON.parse(new TextDecoder().decode(services.got[i]!.body)).aps;
+    assert.deepEqual(snapshot(0)["content-state"].rows, [{ id: row.id, number: 1, phase: "reply", since: now + 1 }]);
+    await tell("second", "done", 3);
+    assert.equal(snapshot(1).event, "end");
+    assert.equal(snapshot(1)["content-state"].rows[0].phase, "done");
   } finally {
     await h.close();
   }

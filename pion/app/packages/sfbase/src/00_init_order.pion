@@ -5499,6 +5499,9 @@ pub let sample_source : Source = Source::{ ..made_source(call=fn(_, _, _) { }), 
 // origin: source.mbt:1720:5:56:86
 pub let answer_unread : (Result[codec::Json, codec::Json]) -> Unit = settings::answer_unread
 
+// monoid-process-global: one iOS activity and its one pending tap, scoped by the native host
+let activity_bridge : ActivityBridge = ActivityBridge::{ items: signals::signal(None), tap: signals::signal(None), src: None }
+
 // Android watched-chat live notification state (live_watch.pion)
 let live_watch_state : signals::Signal[LiveWatchState] = signals::signal(live_watch_empty())
 let live_watch_texts_lang : signals::Ref[String] = signals::ref_new("")
@@ -5520,6 +5523,7 @@ let init_app_frame : Unit = {
   adb_texts_said()
   // watched-chat live notification state (LiveWatch.java); localized words are sent by live_watch_sync_texts() once
   // sf::set_words(sfbase::fill) is installed (never during package init before catalog tables are ready).
+  ui::on_message("chatActivity", fn(json, _) { activity_said(json) })
   ui::on_message("native:watch.state", fn(json, _) { live_watch_said(json) })
   ui::on_message("core_stalled", fn(text, _) { core_stalled.set(text == "true") })
   // this machine's station changed, as its host posts it (stillfail_host's station_snap.h: it looks on a thread of its
@@ -6972,6 +6976,17 @@ let words_keys : String =
 "web-main.history.thinking\u{1e}" +
 "web-main.history.tool.web\u{1e}" +
 "web-main.history.unsent\u{1e}" +
+"web-main.island.chat\u{1e}" +
+"web-main.island.disabled\u{1e}" +
+"web-main.island.following\u{1e}" +
+"web-main.island.gone\u{1e}" +
+"web-main.island.hide\u{1e}" +
+"web-main.island.limit\u{1e}" +
+"web-main.island.show\u{1e}" +
+"web-main.island.start\u{1e}" +
+"web-main.island.started\u{1e}" +
+"web-main.island.stop\u{1e}" +
+"web-main.island.unavailable\u{1e}" +
 "web-main.jobs.chip\u{1e}" +
 "web-main.jobs.inPanel\u{1e}" +
 "web-main.jobs.jobs\u{1e}" +
@@ -12455,6 +12470,17 @@ let en_packed : String =
 "Thinking\u{1e}" +
 "Web\u{1e}" +
 "Not sent: a new message came first\u{1e}" +
+"Chat {n}\u{1e}" +
+"Turn on Live Activities in iOS Settings.\u{1e}" +
+"Chats on the Lock Screen\u{1e}" +
+"This chat is no longer available.\u{1e}" +
+"Hide title on Lock Screen\u{1e}" +
+"You can follow up to 8 chats on the Lock Screen.\u{1e}" +
+"Show title when previews are on\u{1e}" +
+"Follow on Lock Screen\u{1e}" +
+"Following on Lock Screen\u{1e}" +
+"Stop following on Lock Screen\u{1e}" +
+"Couldn’t start the Live Activity.\u{1e}" +
 "Running {n}\u{1e}" +
 "Open in panel\u{1e}" +
 "Jobs\u{1e}" +
@@ -17926,6 +17952,17 @@ let ja_packed : String =
 "思考\u{1e}" +
 "Web\u{1e}" +
 "未送信：先に新着メッセージが届きました\u{1e}" +
+"チャット {n}\u{1e}" +
+"iOSの設定でライブアクティビティをオンにしてください。\u{1e}" +
+"ロック画面のチャット\u{1e}" +
+"このチャットは利用できません。\u{1e}" +
+"ロック画面でタイトルを隠す\u{1e}" +
+"ロック画面では最大8件のチャットをフォローできます。\u{1e}" +
+"プレビューがオンのときにタイトルを表示\u{1e}" +
+"ロック画面でフォロー\u{1e}" +
+"ロック画面でフォロー中\u{1e}" +
+"ロック画面でのフォローをやめる\u{1e}" +
+"ライブアクティビティを開始できませんでした。\u{1e}" +
 "実行中 {n}\u{1e}" +
 "パネルで開く\u{1e}" +
 "ジョブ\u{1e}" +
@@ -23397,6 +23434,17 @@ let ko_packed : String =
 "생각 중\u{1e}" +
 "웹\u{1e}" +
 "전송되지 않음: 새 메시지가 먼저 도착함\u{1e}" +
+"채팅 {n}\u{1e}" +
+"iOS 설정에서 실시간 현황을 켜세요.\u{1e}" +
+"잠금 화면에서 팔로우하는 채팅\u{1e}" +
+"이 채팅을 더 이상 열 수 없습니다.\u{1e}" +
+"잠금 화면에서 제목 가리기\u{1e}" +
+"잠금 화면에서 최대 8개 채팅을 팔로우할 수 있습니다.\u{1e}" +
+"미리보기가 켜져 있을 때 제목 표시\u{1e}" +
+"잠금 화면에서 팔로우\u{1e}" +
+"잠금 화면에서 팔로우 중\u{1e}" +
+"잠금 화면에서 팔로우 중단\u{1e}" +
+"실시간 현황을 시작할 수 없습니다.\u{1e}" +
 "실행 중 {n}\u{1e}" +
 "패널에서 열기\u{1e}" +
 "백그라운드 작업\u{1e}" +
@@ -28868,6 +28916,17 @@ let zh_packed : String =
 "思考\u{1e}" +
 "联网\u{1e}" +
 "未发送：新消息先到\u{1e}" +
+"会话 {n}\u{1e}" +
+"请在 iOS 设置中开启实时活动。\u{1e}" +
+"锁屏上关注的会话\u{1e}" +
+"此会话已不可用。\u{1e}" +
+"在锁屏上隐藏标题\u{1e}" +
+"锁屏上最多可以关注 8 个会话。\u{1e}" +
+"允许预览时在锁屏上显示标题\u{1e}" +
+"在锁屏上关注\u{1e}" +
+"已在锁屏上关注\u{1e}" +
+"停止在锁屏上关注\u{1e}" +
+"无法启动实时活动。\u{1e}" +
 "运行中 {n}\u{1e}" +
 "在侧栏查看\u{1e}" +
 "后台任务\u{1e}" +
@@ -34339,6 +34398,17 @@ let zh_tw_packed : String =
 "思考\u{1e}" +
 "連網\u{1e}" +
 "未傳送：新訊息先到\u{1e}" +
+"對話 {n}\u{1e}" +
+"請在 iOS 設定中開啟即時動態。\u{1e}" +
+"鎖定畫面上追蹤的對話\u{1e}" +
+"此對話已無法存取。\u{1e}" +
+"在鎖定畫面隱藏標題\u{1e}" +
+"鎖定畫面上最多可追蹤 8 個對話。\u{1e}" +
+"允許預覽時在鎖定畫面顯示標題\u{1e}" +
+"在鎖定畫面上追蹤\u{1e}" +
+"已在鎖定畫面上追蹤\u{1e}" +
+"停止在鎖定畫面上追蹤\u{1e}" +
+"無法啟動即時動態。\u{1e}" +
 "執行中 {n}\u{1e}" +
 "在側欄查看\u{1e}" +
 "背景任務\u{1e}" +

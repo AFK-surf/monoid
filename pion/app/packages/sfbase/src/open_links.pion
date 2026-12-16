@@ -105,6 +105,7 @@ fn links_later_said() -> Unit {
 ///|
 /// A link the system opened the app with (app_frame.mbt's system_said), kept for the frame to open (links_wait).
 pub fn link_opened_with(url : String) -> Unit {
+  if activity_send_url(url) { return }
   link_later.push(url)
   links_later_said()
 }

@@ -13,10 +13,13 @@ testflight_cleanup() {
 
 testflight_sign_bundles() {
   local bundle
-  for bundle in "$SHARE" "$APPDIR"; do
+  local bundles=("$SHARE")
+  if [ "${STILLFAIL_IOS_ACTIVITY:-0}" = 1 ]; then bundles+=("$ACTIVITY"); fi
+  for bundle in "${bundles[@]}" "$APPDIR"; do
     set -- --force --sign "$IOS_SIGNING_SHA1" --keychain "$KEYCHAIN" --generate-entitlement-der
     case "$bundle" in
       "$SHARE") set -- "$@" --entitlements "$T/share.entitlements" ;;
+      "$ACTIVITY") set -- "$@" --entitlements "$T/activity.entitlements" ;;
       "$APPDIR") set -- "$@" --entitlements "$T/app.entitlements" ;;
     esac
     codesign "$@" "$bundle"
@@ -41,13 +44,19 @@ testflight_package() {
     mkdir -p "$TESTFLIGHT_SYMBOLS_DIR"
     testflight_save_symbols "$APPDIR/mbui"
     testflight_save_symbols "$APPDIR/PlugIns/Share.appex/Share"
+    if [ "${STILLFAIL_IOS_ACTIVITY:-0}" = 1 ]; then
+      testflight_save_symbols "$APPDIR/PlugIns/ChatActivity.appex/ChatActivity"
+    fi
   fi
   APPDIR="$T/Payload/MBUI.app"
   local SHARE="$APPDIR/PlugIns/Share.appex"
+  local ACTIVITY="$APPDIR/PlugIns/ChatActivity.appex"
   mkdir "$T/Payload"
   cp -R "$1" "$APPDIR"
   # Keep the build's symbols for diagnostics. Strip only the upload copies, preserving dynamic exports.
-  strip -S -x "$APPDIR/mbui" "$SHARE/Share"
+  local binaries=("$APPDIR/mbui" "$SHARE/Share")
+  if [ "${STILLFAIL_IOS_ACTIVITY:-0}" = 1 ]; then binaries+=("$ACTIVITY/ChatActivity"); fi
+  strip -S -x "${binaries[@]}"
   testflight_sign_bundles
   (cd "$T" && zip -qry app.ipa Payload)
 }

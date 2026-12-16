@@ -104,3 +104,21 @@ test "the bell lists what the sidebar marks, by the same rule (marks.ts rowMade,
   let both = ca_marked("{\"thread\":7,\"mine\":true,\"creator\":{\"email\":\"lin@example.com\"},\"card\":" + ca_card("lin@example.com") + ",\"agents\":" + ca_agents("failed") + "}", false)
   ca_must(both.tone == Some("wait") && both.waits && both.decision_seq == Some(5) && both.failure.is_some(), "wait and failed: waits, failure named")
 }
+
+test "chatWatch: only a pending request for this viewer has a kind, regardless of its wording" {
+  for pair in [
+    ("{\"type\":\"options\",\"move\":{}}", "approval"),
+    ("{\"type\":\"options\",\"mcpServer\":{}}", "approval"),
+    ("{\"type\":\"options\",\"retire\":{\"kind\":\"start\"}}", "approval"),
+    ("{\"type\":\"options\"}", "reply"),
+    ("{\"type\":\"text\"}", "reply"),
+    ("{\"type\":\"unknown\"}", "attention"),
+  ] {
+    let card = "\"decision\":{\"seq\":7,\"text\":\"Approve?\",\"card\":" + pair.0 + "}"
+    let ask = asked_of_row(ca_json("{" + card + "}"))
+    ca_must(watch_request(ca_json("{\"tone\":\"wait\"}"), ask) == pair.1, pair.0)
+    ca_must(watch_request(ca_json("{\"tone\":\"busy\"}"), ask) == "", "not mine")
+  }
+  ca_must(watch_request(ca_json("{\"tone\":\"wait\",\"stateLead\":\"need\"}"), None) == "reply", "asked")
+  ca_must(watch_request(ca_json("{\"tone\":\"wait\"}"), None) == "attention", "unidentified")
+}

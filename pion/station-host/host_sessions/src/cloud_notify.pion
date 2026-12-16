@@ -47,6 +47,7 @@ struct CloudNotifier {
   mut gather_due_at : Option[Int64]
   // Whose phones were pushed which chats, and the dismissals waiting with their workspaces (cloud_notify_dismiss.pion).
   pushed : PushedRecently
+  requests : PushedRecently
   mut waiting_dismiss : Array[(String, base_codec::Json)]
 }
 
@@ -59,6 +60,7 @@ fn CloudNotifier::new(since_ms : Int64) -> CloudNotifier {
     head: 0,
     gather_due_at: None,
     pushed: PushedRecently::new(),
+    requests: PushedRecently::new(),
     waiting_dismiss: [],
   }
 }
@@ -108,6 +110,13 @@ fn cloud_notifier_apply_login_deadline(
     _ => return notice
   }
   let card = match base_codec::json_parse(card_raw) { Ok(j) => j; Err(_) => return notice }
+  if field(card, "type") == "text" || field(card, "type") == "options" {
+    let mut kind = "reply"
+    for k in ["move", "retire", "mcpServer"] {
+      if prop(card, k) is Obj(_) { kind = "approval" }
+    }
+    return with_key(notice, "requestKind", base_codec::json_str(kind))
+  }
   if field(card, "type") != "login" { return notice }
   let login_id = field(card, "login")
   if login_id == "" { return notice }
@@ -122,9 +131,26 @@ fn cloud_notifier_apply_login_deadline(
   with_key(notice, "text", base_codec::json_str(updated))
 }
 
-fn CloudNotifier::enqueue(self : CloudNotifier, notices : Array[base_codec::Json], now_ms : Int64) -> Unit {
+fn CloudNotifier::enqueue(self : CloudNotifier, notices : Array[base_codec::Json], now_ms : Int64, db : Option[sql_db::Db] = None) -> Unit {
   if notices.length() == 0 { return }
-  for n in notices { self.waiting.push(n) }
+  for n in notices {
+    if field(n, "kind") == "block" && cloud_notify_pushes_chat(n) {
+      let to : Array[String] = []
+      if prop(n, "to") is Arr(xs) {
+        for x in xs { if x is Str(email) { to.push(email) } }
+      }
+      let session = field(n, "session")
+      let mut ws = field(n, "ws")
+      if ws == "" && db is Some(store) {
+        match store.first("SELECT ws FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(session)]) {
+          Ok(Some(r)) => ws = text_column(r, "ws")
+          _ => ()
+        }
+      }
+      self.requests.pushed(ws, session, to, now_ms)
+    }
+    self.waiting.push(n)
+  }
   if self.gather_due_at is None {
     self.gather_due_at = Some(now_ms + NOTIFY_GATHER_MS)
   }
@@ -238,7 +264,7 @@ fn CloudNotifier::on_session_changed(
       for n in items {
         out.push(cloud_notifier_apply_login_deadline(db, n, now_ms, words, deadline_fn))
       }
-      self.enqueue(out, now_ms)
+      self.enqueue(out, now_ms, db=Some(db))
     }
     _ => ()
   }
@@ -265,7 +291,7 @@ fn CloudNotifier::on_thread_entries(
       for n in items {
         out.push(cloud_notifier_apply_login_deadline(db, n, now_ms, words, deadline_fn))
       }
-      self.enqueue(out, now_ms)
+      self.enqueue(out, now_ms, db=Some(db))
     }
     _ => ()
   }
@@ -437,7 +463,7 @@ fn cloud_notify_apply_ready(
       for n in items {
         out.push(cloud_notifier_apply_login_deadline(db, n, now_ms, words, deadline_fn))
       }
-      owner.failover.cloud_notifier.enqueue(out, now_ms)
+      owner.failover.cloud_notifier.enqueue(out, now_ms, db=Some(db))
     }
     _ => ()
   }
@@ -641,8 +667,9 @@ fn cloud_notify_tick(
   for item in batches { groups.push((item.0, item.1, [])) }
   if cloud_is_stillfail_plane(cloud) && !cloud_notifier_is_removed(cloud) {
     for d in dismissing {
-      if !cloud_has_membership(cloud, d.0) { continue }
-      let target : Option[String] = if d.0 == home { None } else { Some(d.0) }
+      let workspace = if d.0 == "" { home } else { d.0 }
+      if !cloud_has_membership(cloud, workspace) { continue }
+      let target : Option[String] = if workspace == home { None } else { Some(workspace) }
       let mut placed = false
       for g in groups {
         if g.0 == target {

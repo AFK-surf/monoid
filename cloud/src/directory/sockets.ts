@@ -1,7 +1,7 @@
 import { requiresOneway } from "../station-caps";
 import { parseCaps } from "./orgs";
 import type { Env } from "../env";
-import { denied, nowSeconds } from "../auth";
+import { clock, denied, nowSeconds } from "../auth";
 import { header } from "../compat";
 import { grantKeys, relayTokenFrame, verifyKeySignature } from "../grants";
 import { giveMembership, membershipDue } from "../membership";
@@ -350,6 +350,11 @@ export class DirectorySockets {
       }
       return sanitized;
     });
+  }
+
+  /** Expire a short-lived ActivityKit credential even if the phone never reconnects. */
+  activityExpiry(at: number): Promise<void> {
+    return this.#earlier(at);
   }
 
   /** The alarm at the next delivery due again, unless it is set sooner. */
@@ -843,6 +848,9 @@ export class DirectorySockets {
 
   async alarm(sweepFn: (now: number) => boolean): Promise<void> {
     try {
+      this.#db.run("DELETE FROM activity_push WHERE expires <= ?", clock.now());
+      const next = this.#db.rows("SELECT MIN(expires) AS at FROM activity_push")[0]?.at;
+      if (typeof next === "number") await this.activityExpiry(next);
       if (sweepFn(Date.now())) await this.#earlier(Date.now() + SILENT_MS);
       this.flush();
       await Promise.all(this.#sending.values());

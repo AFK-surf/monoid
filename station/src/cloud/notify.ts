@@ -24,7 +24,7 @@ export const PUSHED_TTL_MS = 24 * 60 * 60 * 1000;
 
 /// A chat read, archived or put aside on one device: its notifications taken off the person's other devices
 /// (`cloud/src/push.ts` `dismiss`, said apart from `notices` so a plane from before shows none of it).
-export type Dismiss = { to: string[]; session: string; at: number };
+export type Dismiss = { to: string[]; session: string; at: number; resumed?: true };
 
 /// The chats pushed to people lately, `(workspace, session)` to whom, least recently pushed first out: bounded
 /// (PUSHED_KEPT) and forgetting after PUSHED_TTL_MS. Kept in memory alone; a station started again asks nothing.
@@ -53,6 +53,13 @@ export class PushedRecently {
     if (!was.to.delete(email.toLowerCase())) return false;
     if (was.to.size === 0) this.kept.delete(key);
     return true;
+  }
+
+  takeAll(ws: string, session: string, at: number): string[] {
+    const key = ws + "\0" + session;
+    const was = this.kept.get(key);
+    this.kept.delete(key);
+    return was && at - was.at < PUSHED_TTL_MS ? [...was.to] : [];
   }
 
   get size(): number {
@@ -111,6 +118,9 @@ export class Notifier {
   private waitingDismiss: (Dismiss & { ws: string })[] = [];
   /// Whose phones were pushed which chats (`seen`).
   readonly pushedRecently = new PushedRecently();
+  // Reading a request clears ordinary notifications but does not answer it. Remember its
+  // recipients independently until the agent starts a new turn, even if they read it first.
+  private requests = new PushedRecently();
   /// A batch is being gathered (its wait is running).
   private gathering = false;
   /// Runs an effect as a fiber of the notifier's (the wait while a batch gathers): they end at `close`.
@@ -158,7 +168,18 @@ export class Notifier {
 
   /// A turn that ended since the last look: its chats hear how. Looked at here first, so most changes ask nothing.
   private sessionChanged(key: string) {
-    const ended = this.store.lastTurn(key)?.endedAt;
+    const turn = this.store.lastTurn(key);
+    if (turn && turn.endedAt === null && this.requests.size && this.cloud.provider() === "stillfail") {
+      const ws = this.store.sessionWs(key) ?? this.cloud.home();
+      if (ws) {
+        const to = this.requests.takeAll(ws, key, this.now());
+        if (to.length) {
+          this.waitingDismiss.push({ ws, to, session: key, at: turn.startedAt, resumed: true });
+          this.arm();
+        }
+      }
+    }
+    const ended = turn?.endedAt;
     if (typeof ended !== "number" || ended < this.since || this.ended.get(key) === ended) return;
     this.ended.set(key, ended);
     // A chat an agent leads (chat_create `for: "me"`) tells its leader how its turns end, not its people's phones: the
@@ -218,7 +239,11 @@ export class Notifier {
     } catch {
       return n;
     }
-    const c = card as { type?: unknown; login?: unknown; station?: unknown } | null;
+    const c = card as Record<string, unknown> | null;
+    if (c?.type === "options" || c?.type === "text") {
+      const approval = [c.move, c.retire, c.mcpServer].some((v) => v !== null && typeof v === "object" && !Array.isArray(v));
+      return { ...n, requestKind: approval ? "approval" : "reply" };
+    }
     if (c?.type !== "login" || typeof c.login !== "string" || c.station !== undefined) return n;
     const ends = this.deadline(c.login);
     if (ends === null) return n;
@@ -276,6 +301,11 @@ export class Notifier {
 
   private queue(notices: Notice[]) {
     if (notices.length === 0) return;
+    for (const n of notices) {
+      if (n.kind !== "block" || n.audience || !n.to.length || this.cloud.provider() !== "stillfail") continue;
+      const ws = n.ws ?? this.store.sessionWs(n.session) ?? this.cloud.home();
+      if (ws) this.requests.pushed(ws, n.session, n.to, this.now());
+    }
     this.waiting.push(...notices);
     this.arm();
   }

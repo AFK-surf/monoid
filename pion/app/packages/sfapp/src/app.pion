@@ -1039,6 +1039,17 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     // made read by the core, viewer_host.mbt)
     sf::set_viewer_host(viewer_host_of(src))
   }
+  if sfbase::activity_supported() {
+    host_reacts(root, wid, fn() {
+      match app_is(src) {
+        .SignedIn => sfbase::activity_scope(src, true)
+        .SignedOut => sfbase::activity_scope(src, false)
+        _ => ""
+      }
+    }, fn(message) { sfbase::activity_install(src, message) })
+    host_reacts(root, wid, fn() { sfbase::activity_snapshot(src) }, sfbase::activity_send)
+    host_reacts(root, wid, fn() { sfbase::activity_destination(src) }, fn(dest) { sfbase::activity_open(src, dest) })
+  }
   // Keep the prefs reader with the tree from its first read, including before the first frame is built.
   host_reacts(root, wid, fn() {
     let p = src.topic("prefs", collections::ordered_map_new()).get().value

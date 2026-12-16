@@ -122,6 +122,11 @@ export const CHAT_SHAPES: Record<string, Shape> = {
   ], { doc: "A row's last message: its line (`preview`)." }),
   ChatItem: struct(CHAT_ITEM, { doc: "An item of the sidebar, as its station puts it together for the viewer, and where it is (also what a search, the `@`\nmenu and a share's choice of a chat list: sfbase model.mbt chat_item reads them all). Its thread's Slack channel and\nteam (`origin`: `originText` says it), its people's and its starter's names, emails and how they came\n(`people[].name`, `via`, `shown.display`; `creator` but its id: the chat's page has its own) and whether it could go\nwith one tap whatever the viewer's hint (`archivable`) are the core's." }),
   ChatWatch: struct([
+    ["station", opt("String"), { doc: "Current route, only for a confirmed chat. Follows a handoff." }],
+    ["session", opt("String")],
+    ["requestKind", opt("String"), { doc: "The viewer's request only. Never inferred from message text." }],
+    ["requestAt", opt("i64"), { client: "I54" }],
+    ["agents", opt(map("String")), { doc: "Session keys and state codes for a group of agents. A watch counts the chat once." }],
     ["authorized", "bool"],
     ["exists", "bool"],
     ["preview", "bool"],
