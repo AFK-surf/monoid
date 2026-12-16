@@ -571,6 +571,10 @@ fn act_num_text(n : Double) -> String {
 /// `told`: a call of still.fail's own tools said in words rather than by its name; none for any other.
 pub fn told(tool : String, input : String, known : ActKnown, lang : String) -> Option[String] {
   let (name, parsed) = call_args(tool, input)
+  told_call(name, parsed, known, lang)
+}
+
+fn told_call(name : String, parsed : Option[base_codec::Json], known : ActKnown, lang : String) -> Option[String] {
   if name.ends_with(" on Web") {
     let q = match parsed {
       Some(a) =>
