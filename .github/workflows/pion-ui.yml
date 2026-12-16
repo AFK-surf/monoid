@@ -1523,8 +1523,6 @@ jobs:
               --include-name-substr "video's ‹ and ›" \
               --include-name-substr "video stays modal" \
               --include-name-substr "every key pressed is one shape at rest, lit and held" \
-              --include-name-substr "every key pressed on a phone is one shape" \
-              --include-name-substr "keeps the corner rule, what stands in a corner concentric" \
               --include-name-substr "marking bar holds" \
               --include-name-substr "concentric with what holds them" \
               --include-file comma_shapes_wbtest_test.pion \
@@ -2022,6 +2020,20 @@ jobs:
             --include-file reader_layout_wbtest_test.pion \
             --chunk-size 4 --jobs 4
           echo "Phase sfapp ui-motion (60+120fps, ${{ matrix.shard }}): $(( $(date +%s) - T0 ))s"
+
+      # (Comma's look's whole-app sweeps, too long for the smoke's one lane: the phone's press sweep and the corner rule on
+      # a desk and a phone, half of them on each shard, at the app's own frame rate)
+      - name: Run sfapp Comma-look sweeps (shard ${{ matrix.shard }})
+        run: |
+          set -euo pipefail
+          export STILLFAIL_APP_MOD="$PWD/pion/app"
+          T0="$(date +%s)"
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
+            --shard "${{ matrix.shard }}" \
+            --include-name-substr "every key pressed on a phone is one shape" \
+            --include-name-substr "keeps the corner rule, what stands in a corner concentric" \
+            --chunk-size 2 --jobs 4
+          echo "Phase sfapp Comma-look sweeps (${{ matrix.shard }}): $(( $(date +%s) - T0 ))s"
 
       - name: Warn if job exceeded 60s budget
         if: always()
