@@ -723,18 +723,26 @@ test "对话目录: on a page too narrow for the rail (a 1200 wide window) the r
 }
 
 ///|
-/// The outline beside the round button, as tall as what it holds (its title, its field, its rows) up to its share of
-/// the window (outline_tall), its foot at the button's: no room under the rows of a short chat; a long chat's that share,
-/// its rows scrolling in it.
-fn outline_hugs_foot(t : ui::Tester) -> (Double, Double) {
+/// The outline's rows (its buttons in its panel) whose words begin with one of `words`, where they are.
+fn outline_rows_saying(t : ui::Tester, words : Array[String]) -> Array[(Double, Double, Double, Double)] {
   let (px, py, pw, ph) = collections::opt_unwrap(outline_panel(t))
-  let inside = collections::arr_filter(t.text_runs(), fn(r) { r.x0 >= px && r.x1 <= px + pw && r.top >= py && r.bottom <= py + ph })
-  let foot = collections::arr_fold(inside, py, fn(a, r) { if r.bottom > a { r.bottom } else { a } })
-  (ph, py + ph - foot)
+  collections::arr_map(collections::arr_filter(t.semantics(), fn(s) {
+    s.role == .Button && s.rect.0 >= px && s.rect.1 >= py && s.rect.0 + s.rect.2 <= px + pw + 0.5 && s.rect.1 + s.rect.3 <= py + ph + 0.5 && collections::arr_iter(words).any(fn(w) { s.label.starts_with(w) })
+  }), fn(s) { s.rect })
 }
 
 ///|
-test "对话目录: beside the round button (an 860×664 window) as tall as what it holds, a long chat's its share; a search's rows in it, its foot where it was" {
+/// The short outline's two rows (seqs 2 and 4, its Claude's and 林's), both in its panel, and the room under the
+/// lower one to the panel's foot.
+fn outline_two_rows_under(t : ui::Tester) -> Double {
+  let rows = outline_rows_saying(t, ["好，我先把清单拆成九项", "同意换证书"])
+  if !(rows.length() == 2) { panic("assertion failed: the two rows in the panel, \{rows.length()} found") }
+  let (_, py, _, ph) = collections::opt_unwrap(outline_panel(t))
+  py + ph - collections::arr_fold(rows, 0.0, fn(a, r) { if r.1 + r.3 > a { r.1 + r.3 } else { a } })
+}
+
+///|
+test "对话目录: beside the round button (an 860×664 window) as tall as what it holds, a long chat's its share, its rows scrolling; more found, taller, its foot where it was" {
   let calls : Array[Made] = []
   // two said: the title, the field and the two rows, no room under them
   let few = match codec::parse_json("{\"days\":[{\"date\":\"2026-11-10\",\"day\":\"今天\",\"seqs\":[2,4]}],\"count\":2,\"others\":true,\"held\":2,\"of\":2,\"whole\":true}") {
@@ -747,27 +755,35 @@ test "对话目录: beside the round button (an 860×664 window) as tall as what
   let (fx, fy, fw, fh) = floats[0]
   t.tap(fx + fw / 2.0, fy + fh / 2.0)
   t.run_for(ui::move_most_ms)
-  let (ph, under) = outline_hugs_foot(t)
-  let (_, py, _, _) = collections::opt_unwrap(outline_panel(t))
-  if !(under <= 40.0) { panic("assertion failed: two rows' outline \{dmath::format_double_shortest(ph)} tall, \{dmath::format_double_shortest(under)} under its last row") }
-  if !(ph < 0.4 * 664.0) { panic("assertion failed: two rows' outline \{dmath::format_double_shortest(ph)} tall") }
+  let (_, py, _, ph) = collections::opt_unwrap(outline_panel(t))
+  let under = outline_two_rows_under(t)
+  if !(under <= sf::panel_pad + 0.5) { panic("assertion failed: two rows' outline \{dmath::format_double_shortest(ph)} tall, \{dmath::format_double_shortest(under)} under its last row") }
   if !((py + ph - (fy + fh)).abs() < 12.0) { panic("assertion failed: its foot at the button's") }
   if !(outline_faults(t) == []) { panic("assert_eq failed: faults \{outline_faults(t).join(", ")}") }
-  // a long chat: its share of the window, its rows scrolling in it
+  // a long chat: its share of the window, its rows scrolling in it (another row first, the last whole over its foot)
   let t = outline_tester(calls, w=860.0, h=664.0)
   let floats = collections::arr_filter(outline_buttons(t), fn(b) { !is_outline_rail(t, b) })
   let (fx, fy, fw, fh) = floats[0]
   t.tap(fx + fw / 2.0, fy + fh / 2.0)
   t.run_for(ui::move_most_ms)
-  let (_, _, _, long_h) = collections::opt_unwrap(outline_panel(t))
+  let (lx, ly, lw, long_h) = collections::opt_unwrap(outline_panel(t))
   if !(long_h >= 0.7 * 664.0 - 24.0 && long_h <= 0.7 * 664.0 + 0.5) { panic("assertion failed: a long chat's outline \{dmath::format_double_shortest(long_h)} tall") }
+  let rows_in = fn() { collections::arr_map(collections::arr_filter(t.semantics(), fn(s) { s.role == .Button && s.rect.0 >= lx && s.rect.2 > lw / 2.0 && s.rect.1 > ly + 60.0 && s.rect.1 < ly + long_h }), fn(s) { (s.label, s.rect) }) }
+  let before = rows_in()
+  t.wheel(lx + lw / 2.0, ly + long_h / 2.0, 100000.0)
+  t.run_for(ui::move_most_ms)
+  let after = rows_in()
+  if !(before.length() > 3 && after.length() > 3) { panic("assertion failed: rows in the long outline, \{before.length()} then \{after.length()}") }
+  let foot = collections::arr_fold(after, 0.0, fn(a, r) { if r.1.1 + r.1.3 > a { r.1.1 + r.1.3 } else { a } })
+  if !(foot <= ly + long_h - sf::panel_pad + 0.5) { panic("assertion failed: its last row's foot \{dmath::format_double_shortest(foot)}, the panel's \{dmath::format_double_shortest(ly + long_h)}") }
+  if !(after[0].0 != before[0].0) { panic("assertion failed: its rows did not scroll, \{after[0].0} first still") }
   // a short window: no taller than the room it has
   let t = outline_tester(calls, w=860.0, h=420.0)
   t.key(ui::key_of_char('g'), mods=ui::mod_cmd)
   t.run_for(ui::move_most_ms)
   let (_, sy, _, sh) = collections::opt_unwrap(outline_panel(t))
   if !(sy >= 8.0 - 0.5 && sh <= 0.7 * 420.0 + 0.5) { panic("assertion failed: a short window's outline at \{dmath::format_double_shortest(sy)}, \{dmath::format_double_shortest(sh)} tall") }
-  // the short chat's, looked in: what is found in it, its foot where it was; looked in no more, its rows again
+  // the short chat's, looked in: what is found (more than its two rows) taller, its foot where it was
   let t = outline_tester(calls, w=860.0, h=664.0, outline=signals::signal(Some(few)))
   t.key(ui::key_of_char('g'), mods=ui::mod_cmd)
   t.run_for(ui::move_most_ms)
@@ -776,9 +792,10 @@ test "对话目录: beside the round button (an 860×664 window) as tall as what
   t.run_for(sfpages::find_typing_ms)
   t.run_for(ui::move_most_ms)
   let (_, py1, _, ph1) = collections::opt_unwrap(outline_panel(t))
+  let found = collections::arr_filter(t.semantics(), fn(s) { s.role == .Button && s.label.contains("签名") && s.rect.1 >= py1 && s.rect.1 + s.rect.3 <= py1 + ph1 + 0.5 })
+  if !(found.length() >= 2) { panic("assertion failed: \{found.length()} found rows in it") }
+  if !(ph1 > ph0 && ph1 <= 0.7 * 664.0 + 0.5) { panic("assertion failed: found \{dmath::format_double_shortest(ph1)} tall, at first \{dmath::format_double_shortest(ph0)}") }
   if !((py1 + ph1 - (py0 + ph0)).abs() < 0.5) { panic("assertion failed: its foot moved looking") }
-  if !(ph1 <= 0.7 * 664.0 + 0.5) { panic("assertion failed: found \{dmath::format_double_shortest(ph1)} tall") }
-  if !(collections::arr_iter(t.text_runs()).any(fn(r) { r.text.contains("签名证书下周三过期") && r.top >= py1 && r.bottom <= py1 + ph1 })) { panic("assertion failed: what is found shows in it") }
   // words found nowhere: none of the rows, the panel down to its field, its foot where it was
   t.key(ui::key_code_backspace)
   t.key(ui::key_code_backspace)
@@ -786,14 +803,16 @@ test "对话目录: beside the round button (an 860×664 window) as tall as what
   t.run_for(sfpages::find_typing_ms)
   t.run_for(ui::move_most_ms)
   let (_, py3, _, ph3) = collections::opt_unwrap(outline_panel(t))
-  if !(ph3 < ph1 && ph3 < ph0) { panic("assertion failed: found nothing \{dmath::format_double_shortest(ph3)} tall, found \{dmath::format_double_shortest(ph1)}, at first \{dmath::format_double_shortest(ph0)}") }
+  if !(ph3 < ph0) { panic("assertion failed: found nothing \{dmath::format_double_shortest(ph3)} tall, at first \{dmath::format_double_shortest(ph0)}") }
   if !((py3 + ph3 - (py0 + ph0)).abs() < 0.5) { panic("assertion failed: its foot moved finding nothing") }
+  // emptied: its two rows again, as tall as at first, its foot where it was
   t.key(ui::key_code_backspace)
   t.key(ui::key_code_backspace)
   t.key(ui::key_code_backspace)
   t.run_for(ui::move_most_ms)
-  let (ph2, under2) = outline_hugs_foot(t)
-  if !(under2 <= 40.0 && ph2 < 0.4 * 664.0) { panic("assertion failed: back to its rows \{dmath::format_double_shortest(ph2)} tall, \{dmath::format_double_shortest(under2)} under them") }
+  let (_, py2, _, ph2) = collections::opt_unwrap(outline_panel(t))
+  if !((ph2 - ph0).abs() < 0.5 && (py2 + ph2 - (py0 + ph0)).abs() < 0.5) { panic("assertion failed: emptied \{dmath::format_double_shortest(ph2)} tall, at first \{dmath::format_double_shortest(ph0)}") }
+  if !(outline_two_rows_under(t) <= sf::panel_pad + 0.5) { panic("assertion failed: room under its rows emptied") }
 }
 
 ///|
