@@ -259,7 +259,7 @@ fn phone_foot_node(v : view::View, core : Core, station : String, card : () -> P
 
 ///|
 /// Its answer tray's row in Comma's look (phone_foot_node's, `comma`): how long at the start where it is chosen, and at
-/// the end 拒绝 then 允许 (or 去批准这台设备), each 16pt in and 72pt at least; none where neither can be pressed (a station
+/// the end 拒绝 then 允许 (or 去批准这台设备), with the shared action padding and minimum width; none where neither can be pressed (a station
 /// from before, its card's × the way out).
 fn phone_foot_comma(v : view::View, core : Core, station : String, card : () -> PhoneCard, how : () -> Unit, scope_ : () -> String, scopes : () -> Array[String], under : () -> Bool, pending : () -> Option[Bool], first : () -> Int, picks : () -> Bool) -> Unit {
   let key = fn() { "phone/" + card().request }
@@ -271,14 +271,14 @@ fn phone_foot_comma(v : view::View, core : Core, station : String, card : () -> 
     }
     act.pick(picks, fn(row, has_choice) {
       comma_ask_foot(row, if has_choice { Some(choice) } else { Option::None }, fn(g) {
-        sf::button_node(g, fn() { tr("android-settings.vault.act.deny") }, fn() { phone_decide(core, station, card, fn() { "" }, false) }, tone=.Plain, busy=fn() { pending() == Some(false) }, disabled=under, card_words=false, pad_x=16.0, min_width=72.0, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
+        sf::button_node(g, fn() { tr("android-settings.vault.act.deny") }, fn() { phone_decide(core, station, card, fn() { "" }, false) }, tone=.Plain, busy=fn() { pending() == Some(false) }, disabled=under, card_words=false, pad_x=comma_ask_btn_pad_x, min_width=comma_ask_btn_min_w, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
         |> ignore
         g.pick(fn() { first() == 0 }, fn(p, allow) {
           if allow {
-            sf::button_node(p, fn() { tr("android-settings.vault.act.allow") }, fn() { phone_decide(core, station, card, scope_, true) }, tone=.Primary, busy=fn() { pending() == Some(true) }, disabled=under, card_words=false, pad_x=16.0, min_width=72.0, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
+            sf::button_node(p, fn() { tr("android-settings.vault.act.allow") }, fn() { phone_decide(core, station, card, scope_, true) }, tone=.Primary, busy=fn() { pending() == Some(true) }, disabled=under, card_words=false, pad_x=comma_ask_btn_pad_x, min_width=comma_ask_btn_min_w, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
             |> ignore
           } else {
-            sf::button_node(p, fn() { tr("web-pages.security.trustGo") }, how, tone=.Primary, card_words=false, pad_x=16.0, min_width=72.0, loc="src/sfapp/settings/phone_ask_node.pion@stillfail") |> ignore
+            sf::button_node(p, fn() { tr("web-pages.security.trustGo") }, how, tone=.Primary, card_words=false, pad_x=comma_ask_btn_pad_x, min_width=comma_ask_btn_min_w, loc="src/sfapp/settings/phone_ask_node.pion@stillfail") |> ignore
           }
         }, loc="src/sfapp/settings/phone_ask_node.pion@stillfail")
       })

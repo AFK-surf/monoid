@@ -314,8 +314,8 @@ test "comma look: the card's title alone at its head; the row to tick, then how 
     if !((chooser.3 - 32.0).abs() <= 0.5 && (deny.3 - 32.0).abs() <= 0.5 && (allow.3 - 32.0).abs() <= 0.5) {
       panic("assertion failed at vault_cards_wbtest: \{at}: Comma xs foot controls 32pt high")
     }
-    if !(deny.2 >= 72.0 - 0.5 && allow.2 >= 72.0 - 0.5) {
-      panic("assertion failed at vault_cards_wbtest: \{at}: action buttons at least 72pt wide")
+    if !(deny.2 >= settings::comma_ask_btn_min_w - 0.5 && allow.2 >= settings::comma_ask_btn_min_w - 0.5) {
+      panic("assertion failed at vault_cards_wbtest: \{at}: action buttons at least 56pt wide")
     }
     if !((allow.0 - (deny.0 + deny.2) - 4.0).abs() <= 0.5) {
       panic("assertion failed at vault_cards_wbtest: \{at}: 4pt gap between 拒绝 and 允许")
@@ -1431,7 +1431,7 @@ test "Comma plugin, password and vault requests put their only refusal beside ap
     if denials.length() != 1 || approvals.length() != 1 { panic(mode + ": expected one refusal and one approval") }
     let (x, y, w, h) = denials[0].rect
     let (ax, ay, aw, ah) = approvals[0].rect
-    if x + w > ax || (y - ay).abs() > 0.5 || w < 72.0 || aw < 72.0 || h != 32.0 || ah != h {
+    if x + w > ax || (y - ay).abs() > 0.5 || w < settings::comma_ask_btn_min_w || aw < settings::comma_ask_btn_min_w || h != 32.0 || ah != h {
       panic("\{mode}: refusal (\{x}, \{y}, \{w}, \{h}), approval (\{ax}, \{ay}, \{aw}, \{ah}) must share a 32pt tray row")
     }
   }

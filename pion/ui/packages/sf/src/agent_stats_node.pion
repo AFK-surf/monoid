@@ -75,7 +75,11 @@ pub fn quiet_card_node(parent : view::View, rows : (view::View) -> Unit, last? :
           card
         }
       }, loc="src/controls/agent_stats_node.pion@ui")
-      k.radius(.Is(look_corner(quiet_card_corner)), loc="src/controls/agent_stats_node.pion@ui") |> ignore
+      let base = look_corner(quiet_card_corner)
+      k.radius(.Is(base), loc="src/controls/agent_stats_node.pion@ui") |> ignore
+      if k.lent(panel_in_lent) is Some(p) && p.foot_corner is Some(_) {
+        k.corners(.By(fn() { panel_card_foot_corners(k, base, last()) }), loc="src/controls/agent_stats_node.pion@ui") |> ignore
+      }
     }
     rows(k)
   }, loc="src/controls/agent_stats_node.pion@ui")

@@ -42,3 +42,16 @@ pub fn in_dialog_node(v : view::View) -> Bool {
     None => false
   }
 }
+
+///|
+/// Only the last card meets the sheet's lower arcs. Its upper corners keep the card's radius.
+fn panel_card_foot_corners(v : view::View, base : Double, is_last : Bool) -> Option[(Double, Double, Double, Double)] {
+  if is_last && v.lent(panel_in_lent) is Some(p) && p.foot_corner is Some(read) && read() is Some((br, bl)) {
+    let inner = fn(outer : Double) {
+      if outer > panel_card_in { dmax(corner_fit.least, outer - panel_card_in) } else { base }
+    }
+    Some((base, base, inner(br), inner(bl)))
+  } else {
+    Option::None
+  }
+}
