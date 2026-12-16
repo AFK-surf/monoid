@@ -585,6 +585,7 @@ pub fn project_chat(
   thread : Int,
   viewer_email : String,
   now_ms : Int64,
+  tag_changes : Array[TagChange] = [],
   rows : Int = 30,
   page_entries : Option[Array[(Int, base_codec::Json)]] = None,
   message_memo : Option[ChatMessages] = None,
@@ -1340,7 +1341,15 @@ pub fn project_chat(
     Some(_) => chat_doc
     None => thread_json
   }
-  push_chat_classified(out, classified, classify_overlay)
+  if tag_changes.length() == 0 {
+    push_chat_classified(out, classified, classify_overlay)
+  } else {
+    let fields : Array[(String, base_codec::Json)] = []
+    push_chat_classified(fields, classified, classify_overlay)
+    if shown_tags(base_codec::json_obj(fields), tag_changes, station) is base_codec::Json::Obj(shown) {
+      for pair in shown { out.push(pair) }
+    }
+  }
   push_opt_int(out, "firstEntry", oldest_opt)
   push_opt_int(out, "lastEntry", newest_opt)
   // The unread line (`attend.ts` `chat`'s `unreadLine`, as the chat opens): over the first message past what the viewer

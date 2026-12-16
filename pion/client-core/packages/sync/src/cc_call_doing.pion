@@ -5,7 +5,7 @@
 //
 // - `TrackInFlight`: under way from the press till its answer (`begin_call_doing` in `handle_call`, `finish_call` on
 //   every way a call is answered: at once, `reply_later`, the vault's answer, the runtime's `emit_reply`).
-// - `OptimisticFailOnly`: shown at once by its own engine (`cc_puts.pion`, `cc_ws_renames.pion`), so never under way
+// - `OptimisticFailOnly`: shown at once by its own engine (`cc_puts.pion`, `cc_ws_renames.pion`, `cc_tag_writes.pion`), so never under way
 //   here; refused, said failed for a moment (`doing_fail_brief`). One its engine does not take goes as any write.
 // - `Silent`: a read, this device's own, live input, or a quiet or heavy write (`doing_quiet`, `doing_is_heavy`).
 //
@@ -105,7 +105,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "slack.addConfigToken" | "slack.installed" | "slack.makeApp" | "slack.removeConfigToken" |
     "slack.tokens.verify" | "slack.verify" | "software.check" | "software.uninstall" | "software.update" |
     "software.updateAll" | "software.wait" | "station.dismissInterrupted" | "station.join" | "station.restart" |
-    "station.resumeInterrupted" | "station.switchToMonoid" | "tag.delete" | "tag.rename" | "telegram.cancelPairing" |
+    "station.resumeInterrupted" | "station.switchToMonoid" | "telegram.cancelPairing" |
     "telegram.createConnect" | "telegram.pair" | "telegram.setToken" | "telegram.verify" | "terminal.end" |
     "tools.setAccess" | "vault.acceptTofu" | "vault.addDevice" | "vault.addMember" | "vault.approve" |
     "vault.ask" | "vault.cancelJoin" | "vault.confirmRecovery" | "vault.create" | "vault.delete" |
@@ -121,7 +121,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "diagnostics.setLogs" | "drive.setRoots" | "network.setCongestion" | "profile.addModel" | "profile.delete" | "profile.put" |
     "profile.share" | "runtime.setEnabled" | "search.setPersonal" | "skill.share" | "slack.identity" |
     "software.auto" | "software.channel" | "workspace.rename" | "project.delete" | "project.merge" | "project.rename" | "project.updateInfo" |
-    "connect.delete" | "slack.dropApp" | "memory.delete" | "telegram.unbind" | "mcpServers.save" => Some(CallDoingPolicy::OptimisticFailOnly)
+    "connect.delete" | "slack.dropApp" | "memory.delete" | "telegram.unbind" | "mcpServers.save" | "tag.delete" | "tag.rename" => Some(CallDoingPolicy::OptimisticFailOnly)
     "adb.decide" | "adb.personalConfirm" | "adb.personalJoin" | "adb.personalOpen" | "adb.personalRemove" |
     "adb.personalRestart" | "adb.revoke" | "chat.send" | "connect.flow.go" | "connect.hubAdmin" |
     "lock.pair" | "lock.toggle" | "lockPrompt.deny" | "login.drop" | "newChat.create" |
@@ -144,6 +144,7 @@ fn call_doing_asked(name : String, params : base_codec::Json) -> Bool {
 /// How call `name` is shown on `doing` (`calls.ts` `counts`). An account's models set (`profile.put` of `models`) is
 /// no `put` (`cc_profile_models.pion`): under way as any write.
 pub fn call_doing_policy(name : String, params : base_codec::Json) -> CallDoingPolicy {
+  if name == "session.delete" && !j_bool(params, "cascade") { return CallDoingPolicy::OptimisticFailOnly }
   if is_profile_models_call(name, params) {
     return CallDoingPolicy::TrackInFlight
   }

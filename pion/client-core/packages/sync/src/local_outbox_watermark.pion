@@ -77,7 +77,7 @@ fn LocalOutbox::settle_reconciled(self : LocalOutbox, st : String, domain : Over
     let confirmed = if ov.done_watermark.is_some() {
       overlay_reconcile_domain(ov) == domain
     } else {
-      domain == OverlayDomain::Shared && is_archive_overlay(ov)
+      domain == OverlayDomain::Shared && (is_archive_overlay(ov) || (is_delete_overlay(ov) && !delete_overlay_still_kept(self.db, st, ov)))
     }
     if confirmed { drop_ids.push(ov.op_id) }
   }

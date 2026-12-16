@@ -479,6 +479,7 @@ fn ClientCore::answer_chat_view(
     false,
     host.viewer_email,
     host.now_ms,
+    tag_changes=self.tag_changes(self.membership.station_workspace(final_st)),
     moved_resolved=moved_proved_none,
     answered=self.answered_fn(),
     rows=window.rows,
@@ -1055,6 +1056,7 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
   self.prefetch_list_marks("archived", brief_addresses(briefs))
   match views::project_archive(
     self.db, ws_scope, briefs, self.choose_now(),
+    tag_changes=self.tag_changes(ws_scope),
     counts=self.rows_memo.archive_counts, search_cache=Some(self.rows_memo.archive_search), filters_cache=Some(self.rows_memo.archive_filters), query=q, limit=lim,
     offset_at=fn(at : Int64) -> Int { match self.utc_offset_at { Some(f) => f(at); None => self.utc_offset_min } },
     lang=self.lang, errors=errors,

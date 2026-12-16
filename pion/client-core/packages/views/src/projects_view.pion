@@ -729,7 +729,28 @@ pub fn ProjectRows::page(
 
 /// `tagSummary` of each station, summed by tag.
 pub fn tag_counts(db : sql::Sql, stations : Array[String], owner : Option[(RowsMemo, Int)] = None) -> sql::SqlResult[Map[String, Int]] {
-  let counts : Map[String, Int] = Map::new()
+  match tag_station_counts(db, stations, owner~) {
+    sql::SqlResult::Ok(each) => {
+      let counts : Map[String, Int] = Map::new()
+      for pair in each { add_tag_counts(counts, pair.1) }
+      sql::SqlResult::Ok(counts)
+    }
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// `counts` with each of `more` added to it.
+pub fn add_tag_counts(counts : Map[String, Int], more : Map[String, Int]) -> Unit {
+  for tag in more.keys() {
+    let n = more.get(tag).unwrap_or(0)
+    counts.set(tag, match counts.get(tag) { Some(c) => c + n; None => n })
+  }
+}
+
+/// `tagSummary` of each station, in their order: what a change asked of some of them alone is shown over (`sync`'s
+/// `cc_tag_writes.pion`).
+pub fn tag_station_counts(db : sql::Sql, stations : Array[String], owner : Option[(RowsMemo, Int)] = None) -> sql::SqlResult[Array[(String, Map[String, Int])]] {
+  let out : Array[(String, Map[String, Int])] = []
   let cache = match begin_summaries(db, stations, owner, true) { Some(c) => Some(c.tags); None => None }
   let query = if db.verified_tables.contains("chat_tag_counts") { sql_tag_counts_station() } else { sql_tag_summary() }
   for s in 0..<stations.length() {
@@ -737,6 +758,7 @@ pub fn tag_counts(db : sql::Sql, stations : Array[String], owner : Option[(RowsM
       sql::SqlResult::Ok(r) => r
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
+    let counts : Map[String, Int] = Map::new()
     for i in 0..<rows.length() {
       let tag = sql::col_text(rows[i], 0)
       let count = num_int(rows[i], 1)
@@ -744,8 +766,9 @@ pub fn tag_counts(db : sql::Sql, stations : Array[String], owner : Option[(RowsM
         counts.set(tag, match counts.get(tag) { Some(c) => c + count; None => count })
       }
     }
+    out.push((stations[s], counts))
   }
-  sql::SqlResult::Ok(counts)
+  sql::SqlResult::Ok(out)
 }
 
 /// The `tags` topic's value (`tagsView`).

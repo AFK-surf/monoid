@@ -138,6 +138,14 @@ fn ClientCore::evaluate_tags_topic(self : ClientCore, id : Int64, topic : protoc
   let ws_scope = topic_text(topic, "scope")
   match self.project_stations(ws_scope) {
     None => Some(self.projects_unread(id, ws_scope))
-    Some(stations) => topic_answer(id, views::project_tags(self.db, stations, self.project_pages, cursor=topic_text(topic, "cursor"), q=topic_text(topic, "q"), collate=Some(self.browse_collate), owner=Some((self.rows_memo, self.auth.auth_gen_of(topic)))))
+    Some(stations) =>
+    // (each station's apart, a tag renamed or taken off from here shown over those it was asked of: cc_tag_writes.pion)
+    match views::tag_station_counts(self.db, stations, owner=Some((self.rows_memo, self.auth.auth_gen_of(topic)))) {
+      sql::SqlResult::Ok(each) => {
+        let counts = self.tags_shown(ws_scope, each)
+        topic_answer(id, sql::SqlResult::Ok(views::tags_page(counts, stations, self.project_pages, topic_text(topic, "cursor"), topic_text(topic, "q"), collate=Some(self.browse_collate))))
+      }
+      sql::SqlResult::Err(e) => topic_answer(id, sql::SqlResult::Err(e))
+    }
   }
 }

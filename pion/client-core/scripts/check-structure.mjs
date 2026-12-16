@@ -66,7 +66,7 @@
 //
 // 10. What `cc_call_doing.pion` shows each write as (`call_doing_written`'s arms) is `write-classes.json` decided once
 //    more, read of the two alone: every `put`, `overlay`, `carried`, `outbox` and `server` write named exactly once and
-//    nothing else named; `OptimisticFailOnly` exactly the `put`s and the workspace rename and project overlays (shown at once by their own
+//    nothing else named; `OptimisticFailOnly` exactly the `put`s and the workspace rename, project and tag overlays (shown at once by their own
 //    engines); and none of those named again among the calls that are no write yet shown under way
 //    (`call_doing_asked`). A write added to `write-classes.json` fails until its policy is decided there.
 //
@@ -1335,7 +1335,7 @@ function checkCallDoing(classes, text) {
     const groups = kind === "server" ? Object.values(classes.server ?? {}) : [classes[kind] ?? []];
     for (const list of groups) for (const n of list) writes.set(n, kind);
   }
-  const optimistic = new Set([...(classes.put ?? []), ...(classes.overlay ?? []).filter((n) => n === "workspace.rename" || n.startsWith("project."))]);
+  const optimistic = new Set([...(classes.put ?? []), ...(classes.overlay ?? []).filter((n) => n === "workspace.rename" || n.startsWith("project.") || n.startsWith("tag."))]);
   const seen = new Map();
   for (const [n, what] of armsOf(written)) {
     const m = /^Some\(CallDoingPolicy::(\w+)\)$/.exec(what);
@@ -1347,7 +1347,7 @@ function checkCallDoing(classes, text) {
     seen.set(n, m[1]);
     if (!writes.has(n)) errors.push(`${CALL_DOING}: call_doing_written names \`${n}\`, no write of write-classes.json (${WRITE_KINDS.join(", ")})`);
     else if (optimistic.has(n) !== (m[1] === "OptimisticFailOnly")) {
-      errors.push(`${CALL_DOING}: \`${n}\` is \`${m[1]}\`; OptimisticFailOnly is the \`put\`s and workspace.rename and project overlays, each shown at once by its own engine`);
+      errors.push(`${CALL_DOING}: \`${n}\` is \`${m[1]}\`; OptimisticFailOnly is the \`put\`s and workspace.rename, project and tag overlays, each shown at once by its own engine`);
     }
   }
   for (const [n, kind] of writes) {
@@ -2458,10 +2458,10 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
       '    "c.pin" |\n    "s.go" => Some(CallDoingPolicy::TrackInFlight)\n    "a.put" | "workspace.rename" => Some(CallDoingPolicy::OptimisticFailOnly)\n    "c.send" | "s.read" => Some(CallDoingPolicy::Silent)',
       '    "r.get" | "x.y" => true',
     );
-    for (const op of ["project.updateInfo", "project.merge", "project.rename"]) {
+    for (const op of ["project.updateInfo", "project.merge", "project.rename", "tag.rename", "tag.delete"]) {
       const projects = { ...classes, overlay: [...classes.overlay, op] };
-      assert(checkCallDoing(projects, good.replace('"c.pin"', JSON.stringify(op) + ' | "c.pin"')).length === 1, "rule 10: tracking a project overlay in flight fails");
-      assert(checkCallDoing(projects, good.replace('"a.put"', JSON.stringify(op) + ' | "a.put"')).length === 0, "rule 10: a project overlay shows only failures");
+      assert(checkCallDoing(projects, good.replace('"c.pin"', JSON.stringify(op) + ' | "c.pin"')).length === 1, "rule 10: tracking a project or tag overlay in flight fails");
+      assert(checkCallDoing(projects, good.replace('"a.put"', JSON.stringify(op) + ' | "a.put"')).length === 0, "rule 10: a project or tag overlay shows only failures");
     }
     assert(checkCallDoing(classes, good).length === 0, "rule 10: every write decided once passes");
     assert(checkCallDoing({ ...classes, outbox: ["c.send", "c.new"] }, good).length === 1, "rule 10: a write left undecided fails");

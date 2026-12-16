@@ -183,7 +183,8 @@ test "tag.rename generation fence: workspace auth_gen change replies auth_stale 
   let _ = tg_answer_last(st2, "POST", "/tags/rename", 200, "{\"changed\":1,\"failed\":0}")
   let _ = rt.run_ready()
   let fenced = ch_later(core, 10)
-  ch_must(ch_text(fenced, ["error", "code"]) == "access_revoked", "workspace auth_gen bump -> gate_err: " + base_codec::json_stringify(fenced))
+  // (its lane let go of at the authorization's boundary, the call answered stale once: cc_tag_writes.pion)
+  ch_must(ch_text(fenced, ["error", "code"]) == "auth_stale", "workspace auth_gen bump -> auth_stale: " + base_codec::json_stringify(fenced))
 
   // 2. account_epoch advances while in flight -> silently dropped, no reply emitted.
   ch_must(ch_call(core, 11, "tag.delete", "{\"scope\":\"" + CH_WS + "\",\"from\":\"ui\"}").is_none(), "answered later")

@@ -613,7 +613,10 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
           let body_raw = base_codec::json_get(cj, "body")
           // (a classification a run before asked: its answer never came, the station's row stands; login/profile/credential
           // mutations never belong in SQLite `changing` and any legacy row is scrubbed on cold start)
-          if kind_s == "classify" || is_legacy_credential_change(kind_s, path_s, body_raw) {
+          // (a deletion for good never answered before the run ended is let go of, never sent again unasked: its row
+          // shows till its station says it went)
+          let unanswered_delete = kind_s == "session.delete" && !(base_codec::json_get(cj, "done") is Some(base_codec::Json::Obj(_)))
+          if kind_s == "classify" || unanswered_delete || is_legacy_credential_change(kind_s, path_s, body_raw) {
             let _ = self.write_changing(cr.station, cr.id, None)
             continue
           }
@@ -678,7 +681,7 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
               }
               ov.done_rev = Some(0)
             } else if ov.done && !restore {
-              if !is_archive_overlay(ov) || !archive_overlay_still_listed(self.db, cr.station, ov) {
+              if !overlay_row_pending(self.db, cr.station, ov) {
                 let _ = self.write_changing(cr.station, cr.id, None)
                 continue
               }
@@ -715,6 +718,15 @@ pub fn LocalOutbox::load_from_db(self : LocalOutbox) -> sql::SqlResult[Int] {
 
 pub fn LocalOutbox::set_online(self : LocalOutbox, online : Bool) -> Unit {
   self.online = online
+  if !online {
+    // Never let a delete waiting behind an archive run when the link comes back.
+    for ov in self.queued_overlays.values() {
+      if !ov.done && is_delete_overlay(ov) {
+        let _ = self.release_overlay_lane(ov.lane_key, self.station_epoch(ov.station), ov.op_id)
+        self.undo_overlay(ov, "offline", network_error_hint(ov.station), None)
+      }
+    }
+  }
 }
 
 fn LocalOutbox::failed_chat_sends(self : LocalOutbox) -> Map[String, Map[Int, String]] {
