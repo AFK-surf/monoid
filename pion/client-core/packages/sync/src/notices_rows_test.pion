@@ -222,7 +222,7 @@ test "notices: the account going, the workspace dropped or its permissions confi
   core.purge_workspace_memory(CH_WS, [ch_st("st1")])
   ch_must(nr_kinds(core) == "" && !core.notices.heard.knows(ch_st("st1"), None), "dropped")
   // a station not of its view: nothing
-  core.notices_rows_changed(ch_st("st9"), [RowTold::{ counts: None, id: "x", before: None, after: Some(nr_json(nr_row("x", 1, "", 9, true, "agent", "x"))) }], false)
+  core.notices_rows_changed(ch_st("st9"), [RowTold::{ opened: None, counts: None, id: "x", before: None, after: Some(nr_json(nr_row("x", 1, "", 9, true, "agent", "x"))) }], false)
   ch_must(nr_kinds(core) == "" && !core.notices.heard.knows(ch_st("st9"), None), "not kept in sync")
   // the account gone
   nr_listed(core, [nr_row("c1", 7, "", 7, true, "alice@example.com", "back"), nr_row("c2", 8, "run", 3, true, "agent", "on it")])

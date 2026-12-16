@@ -1,0 +1,35 @@
+import "base_codec"
+import "sql"
+
+pub fn chat_opened_slim_from_json(doc : base_codec::Json) -> String {
+  match doc {
+    base_codec::Json::Obj(fs) => {
+      let kept : Array[(String, base_codec::Json)] = []
+      for f in fs {
+        if OPENED_META_KEYS.contains(f.0) { kept.push(f) }
+      }
+      base_codec::json_stringify(base_codec::Json::Obj(kept))
+    }
+    _ => base_codec::json_stringify(doc)
+  }
+}
+
+// A listed chat found by its own id always wins named_before.
+pub fn rewrite_opened_named_id(b : sql::Burst, station : String, cid : String, title : Option[String], thread : Option[Int64], archived_mark : Int, mine : Int, slim_json : String) -> sql::SqlResult[Int] {
+  b.run_typed("INSERT OR REPLACE INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) VALUES (?1,?2,1,0,?2,?3,?4,?5,?6,?7)", [
+    sql::SqlParam::Text(station), sql::SqlParam::Text(cid),
+    match title { Some(t) => sql::SqlParam::Text(t); None => sql::SqlParam::Null },
+    match thread { Some(t) => sql::SqlParam::Int64(t); None => sql::SqlParam::Null },
+    sql::SqlParam::Int(archived_mark), sql::SqlParam::Int(mine), sql::SqlParam::Text(slim_json),
+  ])
+}
+
+// Only a unique candidate may be kept by session. Both checks need just index keys.
+pub fn rewrite_opened_named_session(b : sql::Burst, station : String, req_sess : String, cid : String, title : Option[String], thread : Option[Int64], archived_mark : Int, mine : Int, slim_json : String) -> sql::SqlResult[Int] {
+  b.run_typed("INSERT OR REPLACE INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) SELECT ?1,?2,1,0,?3,?4,?5,?6,?7,?8 WHERE NOT EXISTS (SELECT 1 FROM chat WHERE station=?1 AND archived IN (0,1) AND id=?2) AND NOT EXISTS (SELECT 1 FROM chat WHERE station=?1 AND session=?2 AND (archived<>0 OR id<>?3))", [
+    sql::SqlParam::Text(station), sql::SqlParam::Text(req_sess), sql::SqlParam::Text(cid),
+    match title { Some(t) => sql::SqlParam::Text(t); None => sql::SqlParam::Null },
+    match thread { Some(t) => sql::SqlParam::Int64(t); None => sql::SqlParam::Null },
+    sql::SqlParam::Int(archived_mark), sql::SqlParam::Int(mine), sql::SqlParam::Text(slim_json),
+  ])
+}

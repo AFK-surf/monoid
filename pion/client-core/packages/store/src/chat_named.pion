@@ -93,14 +93,8 @@ let OPENED_META_KEYS : Array[String] = ["id", "title", "thread", "state", "unrea
 /// A chat's record (`chat.json`) with what its opened list reads alone, each field as the record is read (`json_parse`)
 /// and in its place; one that is not an object, or not JSON, as it came.
 pub fn chat_opened_slim_json(raw_json : String) -> String {
-  match base_codec::json_parse(raw_json) {
-    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
-      let kept : Array[(String, base_codec::Json)] = []
-      for f in fs {
-        if OPENED_META_KEYS.contains(f.0) { kept.push(f) }
-      }
-      base_codec::json_stringify(base_codec::Json::Obj(kept))
-    }
+  match base_codec::json_parse_fields(raw_json, OPENED_META_KEYS) {
+    Some(doc) => base_codec::json_stringify(doc)
     _ => raw_json
   }
 }
@@ -251,11 +245,14 @@ pub fn OpenedMetaPending::advance_over_chat_writes(
   gen_before : Int64,
   gen_after : Int64,
   drop_station_all : Bool = false,
+  named_gen_before : Int64 = -1L,
+  named_gen_after : Int64 = -1L,
+  rewritten : Array[(String, ChatNamed)] = [],
 ) -> Unit {
   if gen_before < 0L || gen_after <= gen_before || db.table_generation("chat") != gen_after {
     return
   }
-  self.cache_advance(db, station, touched_keys, gen_before, gen_after, drop_station_all)
+  self.cache_advance(db, station, touched_keys, gen_before, gen_after, drop_station_all, named_gen_before, named_gen_after, rewritten)
   for f in self.fills {
     if !physical_equal(f.db, db) || f.gen != gen_before {
       continue
@@ -285,10 +282,15 @@ fn OpenedMetaPending::cache_advance(
   gen_before : Int64,
   gen_after : Int64,
   drop_station_all : Bool,
+  named_gen_before : Int64,
+  named_gen_after : Int64,
+  rewritten : Array[(String, ChatNamed)],
 ) -> Unit {
+  let now = db.table_generation(CHAT_OPENED_NAMED)
+  let tracked = named_gen_before >= 0L && named_gen_after >= named_gen_before && now == named_gen_after && self.cache_named_gen == named_gen_before
   let stood = match self.cache_db {
     Some(d) => physical_equal(d, db) && self.cache_chat_gen == gen_before &&
-    self.cache_named_gen == db.table_generation(CHAT_OPENED_NAMED) && self.cache_losses == db.soon_rollback_count()
+    (tracked || self.cache_named_gen == now) && self.cache_losses == db.soon_rollback_count()
     None => false
   }
   if !stood {
@@ -310,6 +312,10 @@ fn OpenedMetaPending::cache_advance(
     for k in gone {
       let _ = self.cache.remove(k)
     }
+  }
+  if tracked && !drop_station_all {
+    for pair in rewritten { self.cache_put(station + "\u{1}" + pair.0, Some(pair.1)) }
+    self.cache_named_gen = named_gen_after
   }
   self.cache_chat_gen = gen_after
 }
