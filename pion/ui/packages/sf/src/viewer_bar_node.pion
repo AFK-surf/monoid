@@ -105,6 +105,7 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
       }
     })
     let b = room.box(fn(b) {
+      let video = fn() { comma_look_now() && viewer_bar_backdrop(b) == DarkScrim }
       let bar_over = fn() { window_keys_bar_over_now() }
       b
       .alpha(.By(fn() { (1.0 - gone.shown(b)) * shown(b) }), loc="src/controls/viewer_bar_node.pion@ui")
@@ -178,8 +179,8 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
               m.box(fn(l) {
                 l
                 .words(.By(meta), loc="src/controls/viewer_bar_node.pion@ui")
-                .words_look(.By(fn() { bar_words(.Ui, .L6, 600) }), loc="src/controls/viewer_bar_node.pion@ui")
-                .ink(.By(fn() { ink().ink }), loc="src/controls/viewer_bar_node.pion@ui")
+                .words_look(.By(fn() { if video() { comma_player_words(400) } else { bar_words(.Ui, .L6, 600) } }), loc="src/controls/viewer_bar_node.pion@ui")
+                .ink(.By(fn() { if video() { 0xDFE0E2CCL } else { ink().ink } }), loc="src/controls/viewer_bar_node.pion@ui")
                 .says(.By(fn() { Some(view::said(view::Role::Text, label=meta())) }), loc="src/controls/viewer_bar_node.pion@ui")
                 |> ignore
               }, loc="src/controls/viewer_bar_node.pion@ui")
@@ -202,7 +203,7 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
               m.box(fn(n) {
                 n
                 .words(.By(name), loc="src/controls/viewer_bar_node.pion@ui")
-                .words_look(.By(fn() { bar_words(.Ui, .L6, 600) }), loc="src/controls/viewer_bar_node.pion@ui")
+                .words_look(.By(fn() { bar_words(.Ui, .L6, if video() { 500 } else { 600 }) }), loc="src/controls/viewer_bar_node.pion@ui")
                 .cuts(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
                 .allow_ellipsis(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
                 .cut_middle(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
@@ -216,13 +217,13 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
               m.show(at_once=true, fn() { meta() != "" }, fn(l) {
                 l
                 .words(.By(meta), loc="src/controls/viewer_bar_node.pion@ui")
-                .words_look(.By(fn() { bar_words(.Caption, .L4, 400) }), loc="src/controls/viewer_bar_node.pion@ui")
+                .words_look(.By(fn() { if video() { comma_player_words(400) } else { bar_words(.Caption, .L4, 400) } }), loc="src/controls/viewer_bar_node.pion@ui")
                 .cuts(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
                 .allow_ellipsis(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
                 // keep short status badges (e.g. "控制", "1 / 5") intact while name middle-truncates first
                 .shrink(.By(fn() { if utf16::len(meta()) <= 6 { 0.0 } else { 1.0 } }), loc="src/controls/viewer_bar_node.pion@ui")
                 .min_width(.Is(Some(0.0)), loc="src/controls/viewer_bar_node.pion@ui")
-                .ink(.By(fn() { ink().muted }), loc="src/controls/viewer_bar_node.pion@ui")
+                .ink(.By(fn() { if video() { 0xDFE0E2CCL } else { ink().muted } }), loc="src/controls/viewer_bar_node.pion@ui")
                 .says(.By(fn() { Some(view::said(view::Role::Text, label=meta())) }), loc="src/controls/viewer_bar_node.pion@ui")
                 |> ignore
               }, loc="src/controls/viewer_bar_node.pion@ui")
@@ -272,8 +273,12 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
             .fits(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
             .keeps_held(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
             |> ignore
-            glass::liquid_capsule_decorate(pill, glass=fn(_) { viewer_bar_pill_glass(ink()) }, shadow=glass_control_shadow, solid_edge=fn() { viewer_bar_pill_solid_edge(ink()) })
-            |> ignore
+            if comma_look_now() && pill.lent(player_bar_lent).unwrap_or(false) {
+              comma_player_surface(pill, fn() { viewer_bar_backdrop(pill) == DarkScrim })
+            } else {
+              glass::liquid_capsule_decorate(pill, glass=fn(_) { viewer_bar_pill_glass(ink()) }, shadow=glass_control_shadow, solid_edge=fn() { viewer_bar_pill_solid_edge(ink()) })
+              |> ignore
+            }
             corner_card_node(pill, pill_corner, inset=fn() { viewer_tools_pad })
             pill.lends(viewer_tools_pill_lent, true) |> ignore
             // (one hover ground for its tools, going from the one the hand left to the next: RovingHover)
@@ -501,8 +506,12 @@ fn back_node(parent : view::View, words : () -> String, ink : () -> ViewerInk, w
       .radius(.By(bar_back_corner), loc="src/controls/viewer_bar_node.pion@ui")
       .shrink(.Is(0.0), loc="src/controls/viewer_bar_node.pion@ui")
       |> ignore
-      glass::liquid_capsule_decorate(group, glass=fn(_) { viewer_bar_pill_glass(ink()) }, shadow=glass_control_shadow, solid_edge=fn() { viewer_bar_pill_solid_edge(ink()) }, clips=true)
-      |> ignore
+      if comma_look_now() && group.lent(player_bar_lent).unwrap_or(false) {
+        comma_player_surface(group, fn() { viewer_bar_backdrop(group) == DarkScrim })
+      } else {
+        glass::liquid_capsule_decorate(group, glass=fn(_) { viewer_bar_pill_glass(ink()) }, shadow=glass_control_shadow, solid_edge=fn() { viewer_bar_pill_solid_edge(ink()) }, clips=true)
+        |> ignore
+      }
       corner_card_node(group, bar_back_corner, inset=fn() { viewer_tools_pad })
       headless::button(group, words, fn(_) { went() }, hold=hold(), fn(v, b) {
         watched(v)

@@ -53,7 +53,7 @@ fn film(name : String, kind? : String, facts? : FileFacts) -> ViewerFile {
 /// `subtitled`, a subtitle beside it the folder names (read as nothing); `keyed`: hosted in a node of the window's
 /// tree under the player's keymap (player_bindings), as the app hosts it, its keys its actions; else no keymap over it;
 /// `pin`, how it stands pinned from its first frame (as a fixture's).
-fn player_tester(narrow : Bool, name : String, list : Array[String], gone : Array[String], backs : Array[Int], kind? : String, facts? : FileFacts, window? : (Double, Double, Int), subtitled? : Bool, keyed? : Bool, pin? : player::MediaStatus, dark? : Bool, use_sf_theme? : Bool, opening? : Bool, copy_video? : () -> Unit) -> ui::Tester {
+fn player_tester(narrow : Bool, name : String, list : Array[String], gone : Array[String], backs : Array[Int], kind? : String, facts? : FileFacts, window? : (Double, Double, Int), subtitled? : Bool, keyed? : Bool, pin? : player::MediaStatus, dark? : Bool, use_sf_theme? : Bool, opening? : Bool, copy_video? : () -> Unit, comma? : Bool, named? : Bool) -> ui::Tester {
   let kind = match kind { Some(v) => v, None => "video" }
   let facts = match facts { Some(v) => v, None => no_facts }
   let subtitled = match subtitled { Some(v) => v, None => false }
@@ -84,13 +84,14 @@ fn player_tester(narrow : Bool, name : String, list : Array[String], gone : Arra
     panic("abort: fail at player_wbtest.mbt: opening said")
   }
   let build = fn(root : view::View) {
+    if comma is Some(look) { set_comma_look(look) }
     if keyed {
       root.keymap(.Is(view::Keymap::new(player_bindings()))) |> ignore
     }
     root.box(fn(n) {
       n.grow(.Is(1.0), loc="src/controls/player_wbtest.mbt:89:7-89:22@ui") |> ignore
       let m = player_opened(n, "k", file, fn() { siblings })
-      player_node(n, m, file, fn() { n.window() }, copy_video?=copy_video, back_label=fn() { "影片" }, on_back=fn() { backs.push(1) }, still=fn() { "" }, flying=fn() { false }, going=fn() { false }, move_beside=fn() { Option::None }, list=fn() { playlist_for(file, siblings) }, on_go=fn(n) { gone.push(n) }, loc="src/controls/player_wbtest.mbt:91:7-104:8@ui")
+      player_node(n, m, file, fn() { n.window() }, copy_video?=copy_video, named?=named, back_label=fn() { "影片" }, on_back=fn() { backs.push(1) }, still=fn() { "" }, flying=fn() { false }, going=fn() { false }, move_beside=fn() { Option::None }, list=fn() { playlist_for(file, siblings) }, on_go=fn(n) { gone.push(n) }, loc="src/controls/player_wbtest.mbt:91:7-104:8@ui")
       |> ignore
     }, loc="src/controls/player_wbtest.mbt:88:5-106:7@ui")
     |> ignore
