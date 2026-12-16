@@ -3141,6 +3141,27 @@ jobs:
             | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
+          python pion/app/scripts/win_git_cache.py keys >> "$GITHUB_OUTPUT"
+
+      - name: Restore the locked Invar trees and WebView2 SDK
+        id: invar
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion/win-invar
+          key: pion-ui-git-win-invar-v1-${{ steps.pin.outputs.invar }}
+
+      - name: Prepare Invar while the remaining caches restore
+        if: steps.invar.outputs.cache-hit != 'true'
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -n "${PION_TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            export GIT_CONFIG_VALUE_0
+          fi
+          python pion/app/scripts/win_git_cache.py start "$(cygpath -w "$BASH")"
 
       - name: Restore pinned Windows Pion toolchain
         id: toolchain-cache
@@ -3154,9 +3175,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-win-v3-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-win-deps-v1-${{ steps.pin.outputs.deps }}
           restore-keys: |
-            pion-ui-git-win-v3-
+            pion-ui-git-win-deps-v1-
 
       - name: Restore Pion CAS
         id: cas-cache
@@ -3189,19 +3210,9 @@ jobs:
           fi
           . .github/ensure-win-unzip.sh
           if [ -n "${PION_TOKEN:-}" ]; then
-            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
-            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
-          fi
-          # With no git checkouts kept, make invar's (whole, as pionc makes them: native) and WebView2's SDK while the
-          # toolchain builds; pionc fetches the rest once it is built (pion-packages' revs cut to what their locked
-          # packages read: `sparse/<rev>` and its `.ro` seal).
-          GIT_ROOT="$HOME/.cache/pion/git"
-          CHECKOUT_PIDS=""
-          if [ "${{ steps.git-cache.outputs.cache-hit }}" != "true" ] || [ ! -d "$GIT_ROOT/checkouts" ]; then
-            T_G0="$(date +%s)"
-            bash pion/app/scripts/pion_git_checkouts.sh --repo https://github.com/AFK-surf/invar.git --webview2 pion/app/pion.lock \
-              "$GIT_ROOT" "$RUNNER_TEMP/git-mirrors" pion/app/pion.lock pion/ui/pion.lock &
-            CHECKOUT_PIDS="$!"
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            export GIT_CONFIG_VALUE_0
           fi
           PREFIX="$HOME/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}"
           if [ ! -x "$PREFIX/bin/pionc.exe" ]; then
@@ -3226,11 +3237,16 @@ jobs:
             sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
             echo "Phase Windows pionc toolchain build: $(( $(date +%s) - T_B0 ))s"
           fi
-          for pid in $CHECKOUT_PIDS; do wait "$pid"; done
-          if [ -n "${T_G0:-}" ]; then
+          T_G0="$(date +%s)"
+          if [ "${{ steps.invar.outputs.cache-hit }}" = true ]; then
+            python pion/app/scripts/win_git_cache.py publish
+          else
+            python pion/app/scripts/win_git_cache.py join
+          fi
+          if [ "${{ steps.invar.outputs.cache-hit }}" != true ] || [ "${{ steps.git-cache.outputs.cache-hit }}" != true ]; then
             "$PREFIX/bin/pionc.exe" fetch --locked pion/app > /dev/null
             "$PREFIX/bin/pionc.exe" fetch --locked pion/ui > /dev/null
-            echo "Phase Windows pion git checkouts: $(( $(date +%s) - T_G0 ))s ($(du -sh "$GIT_ROOT" 2>/dev/null | cut -f1), $(find "$GIT_ROOT/checkouts" "$GIT_ROOT/sparse" -type f 2>/dev/null | wc -l | tr -d ' ') files)"
+            echo "Phase Windows publish and locked fetch: $(( $(date +%s) - T_G0 ))s"
           fi
           "$PREFIX/bin/pionc.exe" --version
           {
@@ -3254,14 +3270,24 @@ jobs:
       # at the job's limit still keeps it)
       - name: Verify Pion git checkouts before saving (main / workflow_dispatch)
         id: git-verify
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true'
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && (steps.invar.outputs.cache-hit != 'true' || steps.git-cache.outputs.cache-hit != 'true')
         run: |
           if python3 pion/app/scripts/prune_pion_git_cache.py --cache-dir ~/.cache/pion/git pion/ui/pion.lock pion/app/pion.lock &&
             "$PIONC" fetch --locked --offline pion/app > /dev/null && "$PIONC" fetch --locked --offline pion/ui > /dev/null; then
+            python pion/app/scripts/win_git_cache.py split
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
             echo "::warning title=pion-ui-git-win checkouts unverified::skipping their cache save"
           fi
+
+      - name: Save the locked Invar trees and WebView2 SDK
+        if: steps.git-verify.outputs.ok == 'true' && steps.invar.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion/win-invar
+          key: pion-ui-git-win-invar-v1-${{ steps.pin.outputs.invar }}
 
       - name: Save Pion git checkouts (main / workflow_dispatch)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true' && steps.git-verify.outputs.ok == 'true'
@@ -3270,7 +3296,11 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-win-v3-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-win-deps-v1-${{ steps.pin.outputs.deps }}
+
+      - name: Return the verified Invar trees to pionc
+        if: steps.git-verify.outputs.ok == 'true'
+        run: python pion/app/scripts/win_git_cache.py publish
 
       - name: Build Windows x64 stillfail_host (clang, x86_64-pc-windows-msvc), check symbols and link
         id: build
@@ -3314,7 +3344,10 @@ jobs:
             export STILLFAIL_EXPORT_PREBUILT_DIR="$RUNNER_TEMP/mq-win-x64-src"
           fi
           RC_HOST=0
-          timeout "$(LEFT)" sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows" || RC_HOST=$?
+          export STILLFAIL_WIN_DIAG=1
+          left="$(LEFT)"
+          echo "Phase Windows check-native-host LEFT=${left}s"
+          timeout "$left" sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows" || RC_HOST=$?
           # (check-native-host.sh windows links the Pion core's library whole, as win.sh's link-stillfail.sh does, over the
           # shell's stub: lld-link leaves no symbol unresolved)
           if [ "$RC_HOST" -ne 0 ]; then
@@ -3511,6 +3544,27 @@ jobs:
             | sha256sum | cut -c1-16)"
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
+          python pion/app/scripts/win_git_cache.py keys >> "$GITHUB_OUTPUT"
+
+      - name: Restore the locked Invar trees and WebView2 SDK
+        id: invar
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion/win-invar
+          key: pion-ui-git-win-invar-v1-${{ steps.pin.outputs.invar }}
+
+      - name: Prepare Invar while the remaining caches restore
+        if: steps.invar.outputs.cache-hit != 'true'
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -n "${PION_TOKEN:-}" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            export GIT_CONFIG_VALUE_0
+          fi
+          python pion/app/scripts/win_git_cache.py start "$(cygpath -w "$BASH")"
 
       - name: Restore pinned Windows Pion toolchain
         id: toolchain-cache
@@ -3524,9 +3578,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-win-v3-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-win-deps-v1-${{ steps.pin.outputs.deps }}
           restore-keys: |
-            pion-ui-git-win-v3-
+            pion-ui-git-win-deps-v1-
 
       - name: Restore Pion CAS
         id: cas-cache
@@ -3557,19 +3611,9 @@ jobs:
           fi
           . .github/ensure-win-unzip.sh
           if [ -n "${PION_TOKEN:-}" ]; then
-            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
-            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
-          fi
-          # With no git checkouts kept, make invar's (whole, as pionc makes them: native) and WebView2's SDK while the
-          # toolchain builds; pionc fetches the rest once it is built (pion-packages' revs cut to what their locked
-          # packages read: `sparse/<rev>` and its `.ro` seal).
-          GIT_ROOT="$HOME/.cache/pion/git"
-          CHECKOUT_PIDS=""
-          if [ "${{ steps.git-cache.outputs.cache-hit }}" != "true" ] || [ ! -d "$GIT_ROOT/checkouts" ]; then
-            T_G0="$(date +%s)"
-            bash pion/app/scripts/pion_git_checkouts.sh --repo https://github.com/AFK-surf/invar.git --webview2 pion/app/pion.lock \
-              "$GIT_ROOT" "$RUNNER_TEMP/git-mirrors" pion/app/pion.lock pion/ui/pion.lock &
-            CHECKOUT_PIDS="$!"
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            export GIT_CONFIG_VALUE_0
           fi
           PREFIX="$HOME/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}"
           if [ ! -x "$PREFIX/bin/pionc.exe" ]; then
@@ -3594,11 +3638,16 @@ jobs:
             sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
             echo "Phase Windows pionc toolchain build: $(( $(date +%s) - T_B0 ))s"
           fi
-          for pid in $CHECKOUT_PIDS; do wait "$pid"; done
-          if [ -n "${T_G0:-}" ]; then
+          T_G0="$(date +%s)"
+          if [ "${{ steps.invar.outputs.cache-hit }}" = true ]; then
+            python pion/app/scripts/win_git_cache.py publish
+          else
+            python pion/app/scripts/win_git_cache.py join
+          fi
+          if [ "${{ steps.invar.outputs.cache-hit }}" != true ] || [ "${{ steps.git-cache.outputs.cache-hit }}" != true ]; then
             "$PREFIX/bin/pionc.exe" fetch --locked pion/app > /dev/null
             "$PREFIX/bin/pionc.exe" fetch --locked pion/ui > /dev/null
-            echo "Phase Windows pion git checkouts: $(( $(date +%s) - T_G0 ))s ($(du -sh "$GIT_ROOT" 2>/dev/null | cut -f1), $(find "$GIT_ROOT/checkouts" "$GIT_ROOT/sparse" -type f 2>/dev/null | wc -l | tr -d ' ') files)"
+            echo "Phase Windows publish and locked fetch: $(( $(date +%s) - T_G0 ))s"
           fi
           "$PREFIX/bin/pionc.exe" --version
           {
@@ -3688,7 +3737,10 @@ jobs:
             export STILLFAIL_EXPORT_PREBUILT_DIR="$RUNNER_TEMP/mq-win-arm64-src"
           fi
           RC_HOST=0
-          timeout "$(LEFT)" sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows-arm64" || RC_HOST=$?
+          export STILLFAIL_WIN_DIAG=1
+          left="$(LEFT)"
+          echo "Phase Windows check-native-host LEFT=${left}s"
+          timeout "$left" sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows-arm64" || RC_HOST=$?
           RC_NATIVE_1=0; RC_NATIVE_2=0; RC_NATIVE_3=0
           if [ "$RC_HOST" -eq 124 ]; then
             kill "$PID_NATIVE_1" "$PID_NATIVE_2" "$PID_NATIVE_3" 2>/dev/null || true
