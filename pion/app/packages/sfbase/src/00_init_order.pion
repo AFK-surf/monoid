@@ -5268,8 +5268,9 @@ pub let body_header : String = "x-stillfail-body"
 // origin: service_link.mbt:23:5:1:1
 pub let page_bridge_js : String =
 #|(() => {
-#|  if (window.StillFailPreviewNative || !window.mbuiHost) return;
-#|  const say = (m) => window.mbuiHost.post(JSON.stringify(m));
+#|  const host = window.invarHost;
+#|  if (window.StillFailPreviewNative || !host) return;
+#|  const say = (m) => host.post(JSON.stringify(m));
 #|  const top = window === window.top;
 #|  if (top) say({ p: "page" });
 #|  let port = null;
@@ -39199,7 +39200,7 @@ let viz_mono_faces : String = "ui-monospace, SFMono-Regular, Menlo, monospace"
 pub let viz_cdns : String = "https://cdnjs.cloudflare.com https://esm.sh https://cdn.jsdelivr.net https://unpkg.com"
 
 // origin: viz_file.mbt:170:5:30:30
-pub let viz_relay : String = "addEventListener(\"message\",function(e){if(e.source===window&&e.data&&e.data.vizMessage&&e.data.type!==\"theme\"){try{mbuiHost.post(JSON.stringify(e.data))}catch(_){}}});"
+pub let viz_relay : String = "addEventListener(\"message\",function(e){if(e.source===window&&e.data&&e.data.vizMessage&&e.data.type!==\"theme\"){try{window.invarHost.post(JSON.stringify(e.data))}catch(_){}}});"
 
 // origin: viz_file.mbt:353:5:44:63
 pub let viz_loads : collections::OrderedMap[String, VizLoad] = collections::ordered_map_new()

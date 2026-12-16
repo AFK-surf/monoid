@@ -9,7 +9,7 @@ import "view"
 // Tests for `bar_pill_group_node`: single-layer iOS 26 / macOS 26 liquid glass (`kind == 6`, zero nested glass),
 // tight outside-only `glass_control_shadow()` (`shadow_outside == true`), exact concentric corners for both 34pt `round_key_node`
 // (`height=40, pad=3`) and 32pt `icon_button_node` (`height=36, pad=2`), 40pt standalone circle (`height=40, pad=0`),
-// `MBUI_GLASS=solid` degradation (`panel_ground()` + `control_edge_w` `panel_edge()`, 0 glass instances), and clean
+// `INVAR_GLASS=solid` degradation (`panel_ground()` + `control_edge_w` `panel_edge()`, 0 glass instances), and clean
 // `Tester::audit()` in both Light and Dark themes.
 
 ///|
@@ -267,7 +267,7 @@ test "window_keys_node: one 104x36 liquid glass pill, its outside shadow, no rul
         let rule = collections::arr_filter(t.drawn_rects(), fn(r) { r.2 <= 1.5 && r.3 >= 10.0 && r.1 < 50.0 })
         if !(rule.length() == 0) { panic("assert_eq failed at bar_pill_group_node_wbtest.mbt:277: \{at}: a rule \{repr_array(collections::arr_map(rule, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), (x.4).to_string()]) }))}") }
         if !((t.corner_faults(), t.audit()) == ([], [])) { panic("assert_eq failed at bar_pill_group_node_wbtest.mbt:278: \{at}") }
-        // MBUI_GLASS=solid: the panel's ground and hairline edge, no glass
+        // INVAR_GLASS=solid: the panel's ground and hairline edge, no glass
         let (ts, _) = window_keys_tester(w, corner, whole, dark, true)
         let solid_glass = ts.drawn_glass().length()
         let ground = over(panel_ground(), alpha(window_keys_glass_tint(), 0.24))

@@ -334,12 +334,12 @@ for platform in $platforms; do
       exe="$product${beta:+-beta}-0.1.$build-$arch-win.exe"
       # (STILLFAIL_WIN_BUILT, <variant>:<build>: the app built so already, the shell and ghostty-vt.dll put beside it
       # (CI's desktop-win, its build begun in the background before this): not built again)
-      [ "${STILLFAIL_WIN_BUILT:-}" = "$variant:$build" ] || STILLFAIL_WIN_ARCH=$arch STILLFAIL_VARIANT=$variant MBUI_BUILD=$build bash "$root/pion/app/scripts/win.sh" build
+      [ "${STILLFAIL_WIN_BUILT:-}" = "$variant:$build" ] || STILLFAIL_WIN_ARCH=$arch STILLFAIL_VARIANT=$variant INVAR_BUILD=$build bash "$root/pion/app/scripts/win.sh" build
       setup_out=$root/pion/app/out/setup
       [ "$arch" = x64 ] || setup_out=$root/pion/app/out/setup-$arch
       # (its raw form written as it is packed, from the files as read: win.sh setup's STILLFAIL_SETUP_RAW; setup takes
       # out/setup away first, so no raw form of before is left there)
-      STILLFAIL_WIN_ARCH=$arch STILLFAIL_SETUP_OUT=$setup_out STILLFAIL_VARIANT=$variant MBUI_BUILD=$build STILLFAIL_SETUP_NAME=$exe STILLFAIL_SETUP_RAW="$setup_out/$exe.raw" bash "$root/pion/app/scripts/win.sh" setup
+      STILLFAIL_WIN_ARCH=$arch STILLFAIL_SETUP_OUT=$setup_out STILLFAIL_VARIANT=$variant INVAR_BUILD=$build STILLFAIL_SETUP_NAME=$exe STILLFAIL_SETUP_RAW="$setup_out/$exe.raw" bash "$root/pion/app/scripts/win.sh" setup
       # what is in it checked before anything is uploaded: the app it replaces (its id, its program), its build
       grep -qx "APP_ID=$id" "$setup_out/setup.env" && grep -qx "EXE=$program" "$setup_out/setup.env" &&
         grep -qx "VERSION=0.1.$build" "$setup_out/setup.env" || { echo "release.sh: $exe is not $id 0.1.$build: not released" >&2; cat "$setup_out/setup.env" >&2; exit 1; }

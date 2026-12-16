@@ -354,7 +354,7 @@ test "a notice gone to lights a full-width band across the list behind its pill"
 test "with motion reduced, a message gone to is lit whole for its flash's time, then not: no fade" {
   let calls : Array[Made] = []
   let sys = fake_system()
-  let t = notify_core(calls, sys, env=[("MBUI_REDUCE_MOTION", "1")])
+  let t = notify_core(calls, sys, env=[("INVAR_REDUCE_MOTION", "1")])
   sys.opened.set("/o/ws1/st1/s-c2?message=2\n2")
   t.draw()
   t.run_for(ui::move_most_ms)

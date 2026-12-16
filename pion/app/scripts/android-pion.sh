@@ -7,8 +7,8 @@
 # (dev.invar.*, its android/app/src/main/java and jzlib). still.fail's own Java (android/app/src/main/java: StillfailApp,
 # CoreHost, Reports, Crashes, BarTiming, Push, Adb*, ...) stays in its own package, dev.mbui, as in the MoonBit app's APK, and
 # reaches invar's host through its public API (dev.invar.Host, MainActivity, Native, Natives, NativeViews, Notices,
-# Keeps, Picks, Loopback): each file built with `import dev.invar.*;` after its package line, and CoreHost loading the
-# JNI library invar's Native loads (libinvar_android.so) in the MoonBit app's libmbui.so's place; nothing else of it changed. So an
+# Keeps, Picks, Loopback): each file built with `import dev.invar.*;` after its package line, CoreHost loading the JNI
+# library invar's Native loads (libinvar_android.so, where the MoonBit app's was libmbui.so); nothing else of it changed. So an
 # installed APK of the MoonBit app's updates to this one in place: its classes, keys, files, Keystore aliases and preferences the
 # app's as before. The JNI library is the UI's library, the Pion core, Pion's runtime and
 # packages/stillfail_host/native/stillfail_host_android.c (still.fail's dev.mbui.CoreHost natives), linked by
@@ -22,7 +22,7 @@
 # (scripts/apk), the deflater installed apps apply deltas with and invar's the same, so a release's deltas to it apply.
 #
 #   STILLFAIL_CORE  pion alone (the default; anything else refused)
-#   VARIANT  android/apk.json's variant (default debug); MBUI_BUILD its number (default 1)
+#   VARIANT  android/apk.json's variant (default debug); INVAR_BUILD its number (default 1)
 #   STILLFAIL_SYMBOLS=<file>: libinvar_android.so's function symbols written there, as the MoonBit app's scripts/android.sh writes
 #            libmbui.so's (still.fail's release keeps them: scripts/crash-symbols.ts)
 #   PIONC, PION_RT_SRC, ANDROID_NDK_HOME: as pion/app/scripts/link-stillfail.sh takes them
@@ -94,7 +94,7 @@ for f in android/app/src/main/java/dev/mbui/*.java; do
   [ ! -e "$OUT/java/dev/invar/$n" ] || { echo "android-pion.sh: $n is both invar's and the app's" >&2; exit 1; }
   sed -e 's/^package dev\.mbui;$/package dev.mbui;\
 \
-import dev.invar.*;/' -e 's/System\.loadLibrary("mbui");/System.loadLibrary("invar_android");/' "$f" > "$OUT/java/dev/mbui/$n"
+import dev.invar.*;/' "$f" > "$OUT/java/dev/mbui/$n"
   # (the app carries neither Hermes nor fbjni: none of its Java may load them)
   awk '!/^[[:space:]]*\/\// && /com\.facebook\.|NativeLoader|loadLibrary\("fbjni"\)/ { print FILENAME ":" NR ":" $0; found=1 } END { exit found }' "$OUT/java/dev/mbui/$n" \
     || { echo "android-pion.sh: $n references Hermes's Java (com.facebook, NativeLoader or fbjni)" >&2; exit 1; }
@@ -251,7 +251,7 @@ if [ "$STAGE_ONLY" = 1 ]; then
   exit 0
 fi
 T2=$(now)
-n=${MBUI_BUILD:-1}
+n=${INVAR_BUILD:-1}
 rm -f "$APK_FILE"
 "$D/platform/apk" build "$OUT/apk.json" --variant "$VARIANT" --version-code "$n" --version-name "0.1.$n" \
   --abi arm64-v8a --out "$APK_FILE"

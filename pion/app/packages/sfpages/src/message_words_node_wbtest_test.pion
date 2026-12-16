@@ -699,7 +699,7 @@ test "mine_said_node embedded quote and file resize cleanly from 760 to 390" {
 }
 
 ///|
-test "mine_said_node bubble stays one tailed opaque rect on every glass material and under MBUI_GLASS=solid" {
+test "mine_said_node bubble stays one tailed opaque rect on every glass material and under INVAR_GLASS=solid" {
   let t = said_new_row(760.0, fn() { said_msg(mine=true) })
   t.run_for(ui::move_most_ms)
   let at_rest = mine_grounds(t)
@@ -712,7 +712,7 @@ test "mine_said_node bubble stays one tailed opaque rect on every glass material
   ui::set_glass_material(.Liquid)
   ui::set_glass_solid(Some(true))
   t.draw()
-  if !(mine_grounds(t) == at_rest) { panic("assert_eq failed at message_words_node_wbtest.mbt:773: MBUI_GLASS=solid: the same bubble") }
+  if !(mine_grounds(t) == at_rest) { panic("assert_eq failed at message_words_node_wbtest.mbt:773: INVAR_GLASS=solid: the same bubble") }
   if !(at_rest.length() == 1) { panic("assert_eq failed at message_words_node_wbtest.mbt:774") }
   if !(at_rest[0].4 == -1.0) { panic("assert_eq failed at message_words_node_wbtest.mbt:775: outgoing tail slot 23 == -1.0") }
   let faults = said_audit(t, 0)

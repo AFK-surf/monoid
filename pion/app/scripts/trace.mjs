@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // A flow's trace made and looked at (scripts/rerecord.sh runs it):
 //
-//   trace.mjs make LOG NAME     a scripted run's log (the app's CORETRACE and TEXTREC lines: MBUI_CORE_TRACE=1,
-//                               MBUI_TEXT_RECORD=1) made e2e/traces/NAME.trace, which a Tester gives again
+//   trace.mjs make LOG NAME     a scripted run's log (the app's CORETRACE and TEXTREC lines: INVAR_CORE_TRACE=1,
+//                               INVAR_TEXT_RECORD=1) made e2e/traces/NAME.trace, which a Tester gives again
 //                               (packages/core/src/replay.pion, packages/sfreplay). Never written unless the result
 //                               passes the privacy check below; the destination is replaced whole or not at all.
 //   trace.mjs diff OLD NEW      what a re-recording changed, at a glance: the app's asks (calls, subscriptions, their
@@ -592,7 +592,7 @@ function main(argv) {
       // (RERECORD_RECORDED: what rerecord.sh says of where it records, JSON)
       const recorded = process.env.RERECORD_RECORDED ? JSON.parse(process.env.RERECORD_RECORDED) : null;
       const lines = makeLines(readFileSync(log, "utf8"), { mappings, logPath: resolve(log), maxBytes, recorded });
-      if (!lines.length) die(`no CORETRACE lines in ${log} (was the run's app given MBUI_CORE_TRACE=1?)`);
+      if (!lines.length) die(`no CORETRACE lines in ${log} (was the run's app given INVAR_CORE_TRACE=1?)`);
       const text = lines.join("\n") + "\n";
       if (holdsLocal(text, { mappings, hostname: hostName(), privateTerms: privateTerms() })) die(`${name}: the recording holds this machine's paths, name or station: not written`);
       const dest = join(app, "e2e/traces", `${name}.trace`);

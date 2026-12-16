@@ -1,7 +1,7 @@
 {"settings":{"w":390.0,"h":844.0,"scale":2,"platform":2,"pointing":1,"utc":0,"motion":0,"glass":0,"dark":0,"inset":0,"ime":0,"copy":0,"font":1,"from":"replay"}}
 {"step":"peer create 从栏上归档 085454 post:都弄好了 085454"}
 {"step":"wait-chat 从栏上归档 085454"}
-{"env":{"STILLFAIL_APP_CLOUD":"http://127.0.0.1:28840","STILLFAIL_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794231767}","MBUI_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/01-bar_archive/downloads"}}
+{"env":{"STILLFAIL_APP_CLOUD":"http://127.0.0.1:28840","STILLFAIL_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794231767}","INVAR_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/01-bar_archive/downloads"}}
 {"host":{"localStation":null}}
 {"out":{"id":1,"call":"client.device","params":{"client":"still.fail mbui","app":"android","model":""}},"w":1794231472737.291}
 {"out":{"id":2,"subscribe":{"topic":"prefs"},"keyed":true},"w":1794231472737.535}
@@ -14,7 +14,7 @@
 {"out":{"id":6,"subscribe":{"topic":"downloads"},"keyed":true},"w":1794231472811.853}
 {"step":"# written by scripts/rerecord.sh from its test (src/sfreplay/emit.mbt): not edited by hand","w":1794231472817.514}
 {"step":"timeout 90000","w":1794231472817.533}
-{"step":"#env MBUI_PLATFORM=android","w":1794231472817.537}
+{"step":"#env INVAR_PLATFORM=android","w":1794231472817.537}
 {"step":"answered client.device","w":1794231472817.549}
 {"in":{"id":4,"value":[{"account":{"sub":"alice","email":"alice@example.test","name":"Name of alice","picture":"https://example.test/p.png"},"workspaces":[{"id":"01M708EXAKNXH00C9MCHM2D1NK","name":"Dev","role":"owner","created_at":1794231465,"stations":1,"members":1,"relays":[],"time":{"created_at":{"past":true,"at":1794231465000,"ago":"刚刚","full":"11/9 22:37:45","until":"1 分钟内"}}}],"invitations":[],"relay_url":"http://127.0.0.1:28800","loaded":true,"beta":true}]},"w":1794231472817.713}
 {"in":{"id":5,"value":{"items":[],"lines":[]}},"w":1794231472817.736}

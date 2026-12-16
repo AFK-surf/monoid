@@ -1,4 +1,4 @@
-{"env":{"STILLFAIL_APP_CLOUD":"http://127.0.0.1:18787","STILLFAIL_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1795195507}","MBUI_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/02-share/downloads","STILLFAIL_PLACES_BAR":"1","STILLFAIL_DEVICES":"1","STILLFAIL_STATION_ROWS":"1","STILLFAIL_HAVE_SAME":"1","STILLFAIL_OUTLINE":"1","STILLFAIL_CONNECT_ROWS":"1","STILLFAIL_KEEP_CHAT":"1","STILLFAIL_CHAT_ROW":"1","STILLFAIL_CHATS_WINDOW":"1","STILLFAIL_MARKS_ONE":"1","STILLFAIL_PROFILE_ROWS":"1","STILLFAIL_HOME_SAME":"1","STILLFAIL_SWITCH_AHEAD":"1","STILLFAIL_STATION_UPDATES":"1","STILLFAIL_STATION_MOVE":"1","STILLFAIL_TERMINALS":"1","STILLFAIL_AGENT_RATES":"1","STILLFAIL_SWR_VIEWS":"1","STILLFAIL_OPEN_WHOLE":"1","STILLFAIL_PAGE_PICTURES":"1","STILLFAIL_START_PAGE":"1"}}
+{"env":{"STILLFAIL_APP_CLOUD":"http://127.0.0.1:18787","STILLFAIL_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1795195507}","INVAR_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/02-share/downloads","STILLFAIL_PLACES_BAR":"1","STILLFAIL_DEVICES":"1","STILLFAIL_STATION_ROWS":"1","STILLFAIL_HAVE_SAME":"1","STILLFAIL_OUTLINE":"1","STILLFAIL_CONNECT_ROWS":"1","STILLFAIL_KEEP_CHAT":"1","STILLFAIL_CHAT_ROW":"1","STILLFAIL_CHATS_WINDOW":"1","STILLFAIL_MARKS_ONE":"1","STILLFAIL_PROFILE_ROWS":"1","STILLFAIL_HOME_SAME":"1","STILLFAIL_SWITCH_AHEAD":"1","STILLFAIL_STATION_UPDATES":"1","STILLFAIL_STATION_MOVE":"1","STILLFAIL_TERMINALS":"1","STILLFAIL_AGENT_RATES":"1","STILLFAIL_SWR_VIEWS":"1","STILLFAIL_OPEN_WHOLE":"1","STILLFAIL_PAGE_PICTURES":"1","STILLFAIL_START_PAGE":"1"}}
 {"host":{"localStation":null}}
 {"out":{"id":1,"call":"client.device","params":{"client":"still.fail mbui","app":"android","model":""}},"w":1795195211236.076}
 {"out":{"id":2,"subscribe":{"topic":"prefs"},"keyed":true},"w":1795195211236.391}
@@ -44,8 +44,8 @@
 {"out":{"id":5,"unsubscribe":true},"w":1795195211356.386}
 {"step":"# written by scripts/rerecord.sh from its test (src/sfreplay/emit.mbt): not edited by hand","w":1795195211356.395}
 {"step":"timeout 90000","w":1795195211356.398}
-{"step":"#env MBUI_PLATFORM=android","w":1795195211356.4}
-{"step":"#env MBUI_SHARE_TEXT=https://www.youtube.com/watch?v=e2e105609","w":1795195211356.402}
+{"step":"#env INVAR_PLATFORM=android","w":1795195211356.4}
+{"step":"#env INVAR_SHARE_TEXT=https://www.youtube.com/watch?v=e2e105609","w":1795195211356.402}
 {"step":"#env STILLFAIL_SHARE_TITLE=列表视频105609","w":1795195211356.404}
 {"step":"until 发到","w":1795195211356.406}
 {"in":{"id":14,"value":{"workspaces":{"01M7WZHWX2EB9ZNZBW66D8KMQE":{"alert":0,"unread":1,"tone":"done","label":"1 个有新消息","badge":1,"workspaceName":"Dev","items":[{"kind":"done","workspace":"01M7WZHWX2EB9ZNZBW66D8KMQE","station":"01M7WZHWX2EB9ZNZBW66D8KMQE/b13a66d11a9d1bc772bb50ab139c6de1c3bb0678ca94a4a11900c749b2170852","stationName":"willow","session":"chat:c-ddccc390d943d6ba3fb20434346eb014","thread":1,"title":"端到端测试的对话","what":"","seq":2,"at":1795195207451}],"mineTone":"done"}},"badge":1,"badgeKinds":{"on":true,"wait":true,"failed":true,"done":true,"message":true,"services":true}}},"w":1795195211357.088}

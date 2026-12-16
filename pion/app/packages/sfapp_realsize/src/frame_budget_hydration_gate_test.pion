@@ -109,7 +109,7 @@ fn p4c2_open_realsize(
     corners_held=false,
     words_over_held=false,
     keeps_sources=false,
-    env=[("STILLFAIL_LOCALE", "zh"), ("MBUI_REDUCE_MOTION", "1")],
+    env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1")],
     begun=fn() {
       if budget_ms > 0.0 {
         ui::set_frame_work_budget(budget_ms, max_bytes=256 * 1024)

@@ -910,7 +910,7 @@ fn player_is_picture_ink(k : MediaInk) -> Bool {
 /// Single-layer iOS 27 Liquid Glass recipe for floating player controls and status overlays:
 /// uses adaptive `@glass.liquid_viewer_dark_glass` over video pictures (`player_is_picture_ink(k)`)
 /// and `@glass.liquid_floating_glass` over audio stages, keeping `ink().ground` as the
-/// `MBUI_GLASS=solid` fallback.
+/// `INVAR_GLASS=solid` fallback.
 fn player_surface_glass(ink : () -> MediaInk, spot : Option[(Double, Double)]) -> paint::Glass {
   let k = ink()
   if player_is_picture_ink(k) {
@@ -922,7 +922,7 @@ fn player_surface_glass(ink : () -> MediaInk, spot : Option[(Double, Double)]) -
 }
 
 ///|
-/// 0.5pt hairline border used when `MBUI_GLASS=solid` degrades floating player surfaces to solid.
+/// 0.5pt hairline border used when `INVAR_GLASS=solid` degrades floating player surfaces to solid.
 fn player_solid_edge(ink : () -> MediaInk) -> (Double, Int64) {
   if player_is_picture_ink(ink()) {
     (control_edge_w, media_dark_edge)

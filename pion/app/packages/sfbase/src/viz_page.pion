@@ -17,7 +17,7 @@ import "view"
 // (as --e-*), the same CSP (scripts and styles from a few public CDNs, no requests of its own). It is as tall as its
 // content (the bridge says), keeps what the widget asks to keep (widget.setState, on the station, given back by
 // widget.state as it loads), and puts what it asks to send (sendFollowUpMessage, on a tap) in the chat's composer for
-// the person to send. What the bridge posts to its own window is relayed to the app (`mbuiHost.post`): none of it is
+// the person to send. What the bridge posts to its own window is relayed to the app (`invarHost.post`): none of it is
 // trusted, a field that is not what it should be is let go.
 
 // ── the page itself ────────────────────────────────────────────────────

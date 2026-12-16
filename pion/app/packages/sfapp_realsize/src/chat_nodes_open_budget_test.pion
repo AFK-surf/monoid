@@ -200,7 +200,7 @@ fn chat_nodes_open_measured(win : (String, Double, Double, Int), after? : (ui::T
       }
     }
   }
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), env=[("STILLFAIL_LOCALE", "zh"), ("MBUI_REDUCE_MOTION", "1")], loc="src/sfapp_realsize/chat_nodes_open_budget_test.mbt:359:11-367:4@stillfail")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1")], loc="src/sfapp_realsize/chat_nodes_open_budget_test.mbt:359:11-367:4@stillfail")
   t.run_for(sfapptest::squeeze_opening)
   t.frame()
   let cold = chat_nodes_heaviest(0)

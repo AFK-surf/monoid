@@ -1655,14 +1655,14 @@ fn reader_sheet_note(r : Reading) -> String {
 
 ///|
 /// Single-layer liquid glass for a phone reader's floating top bar and search-hit capsules,
-/// preserving the paper's opaque solid fallback under `MBUI_GLASS=solid`.
+/// preserving the paper's opaque solid fallback under `INVAR_GLASS=solid`.
 fn narrow_pill_glass(p : ReaderPaper) -> paint::Glass {
   glass::liquid_bar_pill_glass(solid=over(p.ground, alpha(p.raised, desk_glass_share)), sharing=true, adaptive=true)
 }
 
 ///|
 /// Single-layer liquid glass for a phone reader's floating bottom control panel,
-/// preserving the paper's opaque solid fallback under `MBUI_GLASS=solid`.
+/// preserving the paper's opaque solid fallback under `INVAR_GLASS=solid`.
 fn narrow_panel_glass(p : ReaderPaper) -> paint::Glass {
   glass::liquid_panel_glass(solid=over(p.ground, alpha(p.raised, desk_glass_share)))
 }

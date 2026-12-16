@@ -162,7 +162,7 @@ test "a frame left for the frame by receive_said, and one that waited for a drag
   let s = client.subscribe("profileFlow", params=params)
   if !receive_said(bw_mark("{\"id\":\{s.id},\"value\":{\"n\":0}" + tail), Option::None) { panic("first") }
   client.call("profile.flow.edit", params=codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws/st1"))])), on_done=fn(_) { }) |> ignore
-  // (counted from here, perf's record kept as MBUI_PROBE keeps it)
+  // (counted from here, perf's record kept as INVAR_PROBE keeps it)
   probe_env.v = 1
   perf_ins.clear()
   parsed_said() |> ignore

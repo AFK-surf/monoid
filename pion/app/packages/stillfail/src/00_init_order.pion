@@ -24,7 +24,7 @@ let dumped : collections::OrderedMap[String, Int] = collections::ordered_map_new
 
 // origin: main.mbt:31:1:19:19
 // (the process's own environment too: the host in place as package lets are made is a no-op one)
-let dump : Bool = ui::env("MBUI_CORE_DUMP") == "1" || hostapi::process_env("MBUI_CORE_DUMP") == "1"
+let dump : Bool = ui::env("INVAR_CORE_DUMP") == "1" || hostapi::process_env("INVAR_CORE_DUMP") == "1"
 
 // origin: main.mbt:35:1:23:23
 let call_log : Bool = ui::env("STILLFAIL_CALL_LOG") == "1" || hostapi::process_env("STILLFAIL_CALL_LOG") == "1"

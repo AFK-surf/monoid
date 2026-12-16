@@ -63,10 +63,10 @@ pub fn monoid_hint_target(platform : Int, test_channel : Bool, update_feed : Str
 
 ///|
 /// The cloud's address for links this build gives out: on the test channel's own app (youdid.wtf, monoid.zone:
-/// STILLFAIL_APP_BETA=1 and MBUI_OWN=1), its own host so opening a link opens the test app.
+/// STILLFAIL_APP_BETA=1 and INVAR_OWN=1), its own host so opening a link opens the test app.
 pub fn link_origin() -> String {
   let cloud = cloud_origin()
-  if ui::env("STILLFAIL_APP_BETA") == "1" && ui::env("MBUI_OWN") == "1" {
+  if ui::env("STILLFAIL_APP_BETA") == "1" && ui::env("INVAR_OWN") == "1" {
     if cloud == "https://app.still.fail" {
       return "https://app.youdid.wtf"
     }

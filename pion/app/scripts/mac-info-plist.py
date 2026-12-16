@@ -40,7 +40,7 @@ p = {
     "LSMinimumSystemVersion": e["MINOS"] or "13.0",
     "LSApplicationCategoryType": "public.app-category.developer-tools",
     "NSPrincipalClass": "NSApplication",
-    "MBUIUpdaterHelper": "Contents/Helpers/stillfail-updater",
+    "InvarUpdaterHelper": "Contents/Helpers/stillfail-updater",
     "NSHighResolutionCapable": True,
     "NSSupportsAutomaticGraphicsSwitching": True,
     # the core reaches stations on the local network directly when it can (as still.fail's desktop app says it)
@@ -54,7 +54,7 @@ p = {
 }
 # where its newer builds come from (STILLFAIL_UPDATE_FEED; the host installs them: invar host's mac_app.m Updates),
 # the feed beta.sh mac publishes; built in still.fail's desktop app's place, still.fail's own (the device named as that
-# app named it: MBUI_OWN), a core on the test channel a beta's (STILLFAIL_APP_BETA); monoid's cloud,
+# app named it: INVAR_OWN), a core on the test channel a beta's (STILLFAIL_APP_BETA); monoid's cloud,
 # product and station label from pion/app/variants.json (ENV_KV). The system gives these to the app opened from the
 # Finder, the Dock or `open`.
 env = p["LSEnvironment"] = {"STILLFAIL_UPDATE_FEED": e["FEED"]}

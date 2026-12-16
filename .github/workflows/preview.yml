@@ -417,7 +417,7 @@ jobs:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
           chmod +x "$RUNNER_TEMP/updater/stillfail-updater-linux-${{ matrix.arch }}"
-          MBUI_UPDATER_BIN="$RUNNER_TEMP/updater/stillfail-updater-linux-${{ matrix.arch }}" bash pion/app/scripts/beta.sh linux
+          INVAR_UPDATER_BIN="$RUNNER_TEMP/updater/stillfail-updater-linux-${{ matrix.arch }}" bash pion/app/scripts/beta.sh linux
       # (its deltas given 25 s at most, and what leaves 45 s of the job after them: the put and its checks ~12 s)
       - name: Put it, check it, then its feed
         if: github.ref == 'refs/heads/main'
@@ -695,7 +695,7 @@ jobs:
         with:
           name: preview-updater-${{ github.sha }}
           path: ${{ runner.temp }}/updater
-      - run: echo "MBUI_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-x64.exe" >> "$GITHUB_ENV"
+      - run: echo "INVAR_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-x64.exe" >> "$GITHUB_ENV"
       - uses: ./.github/actions/msvc
       # (the Windows shell, which win.sh links, in the native cache, as a run before fetched them, as
       # pipeline.yml's desktop-win: a download is not every run's to break off, 39431384793)
@@ -766,7 +766,7 @@ jobs:
         id: started
         run: |
           B=$RUNNER_TEMP/build; mkdir -p "$B"
-          nohup bash -c 'MBUI_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$(git rev-list --count HEAD)" > /dev/null 2>&1 &
+          nohup bash -c 'INVAR_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$(git rev-list --count HEAD)" > /dev/null 2>&1 &
           # (its Windows process, for taskkill to stop all it runs (pionc, qbe, clang) where it is cut: below)
           cat "/proc/$!/winpid" > "$B/winpid" 2>/dev/null || true
       # (the installer's own program by its exact sources, shared with pipeline.yml's desktop-win; checked every run by
@@ -1036,13 +1036,13 @@ jobs:
         with:
           name: preview-updater-${{ github.sha }}
           path: ${{ runner.temp }}/updater
-      - run: echo "MBUI_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-arm64.exe" >> "$GITHUB_ENV"
+      - run: echo "INVAR_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-arm64.exe" >> "$GITHUB_ENV"
       # (in the background, as the windows job's: the installer's programs made beside it)
       - name: Build (the Windows app, ARM64), started
         id: started
         run: |
           B=$RUNNER_TEMP/build; mkdir -p "$B"
-          nohup bash -c 'MBUI_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$(git rev-list --count HEAD)" > /dev/null 2>&1 &
+          nohup bash -c 'INVAR_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$(git rev-list --count HEAD)" > /dev/null 2>&1 &
           cat "/proc/$!/winpid" > "$B/winpid" 2>/dev/null || true
       # x64 + arm64 setup-bare.exe by exact source hash (shared with pipeline.yml's desktop-win-arm64; win-compiler.sh
       # holds arm64_env; the runner image's MSVC is checked every run by check_crt and check_machine in win.sh setup)

@@ -68,27 +68,38 @@ test("hasWebgpu checks navigator.gpu.requestAdapter synchronously without invoki
 
 test("wantsWebgpu and hasSupportedGraphics match host.js backend selection and short-circuit on WebGL 2", () => {
   assert.equal(wantsWebgpu(""), false);
-  assert.equal(wantsWebgpu("?MBUI_WEB_BACKEND=webgl2"), false);
-  assert.equal(wantsWebgpu("?MBUI_WEB_BACKEND=auto"), false);
+  assert.equal(wantsWebgpu("?INVAR_WEB_BACKEND=webgl2"), false);
+  assert.equal(wantsWebgpu("?INVAR_WEB_BACKEND=auto"), false);
+  assert.equal(wantsWebgpu("?INVAR_WEB_BACKEND=webgpu"), true);
+  assert.equal(wantsWebgpu("?foo=1&INVAR_WEB_BACKEND=%20WebGPU%20"), true);
+  // a link from before the rename still says the old name; where both are given, the new one decides, as host.js's
+  // env reads them (an empty new one too)
   assert.equal(wantsWebgpu("?MBUI_WEB_BACKEND=webgpu"), true);
-  assert.equal(wantsWebgpu("?foo=1&MBUI_WEB_BACKEND=%20WebGPU%20"), true);
+  assert.equal(wantsWebgpu("?INVAR_WEB_BACKEND=webgl2&MBUI_WEB_BACKEND=webgpu"), false);
+  assert.equal(wantsWebgpu("?MBUI_WEB_BACKEND=webgl2&INVAR_WEB_BACKEND=webgpu"), true);
+  assert.equal(wantsWebgpu("?INVAR_WEB_BACKEND=&MBUI_WEB_BACKEND=webgpu"), false);
 
   let gpuChecks = 0;
   const checkGpu = () => { gpuChecks++; return true; };
 
   // WebGL 2 present: short-circuits without touching WebGPU
-  assert.equal(hasSupportedGraphics("?MBUI_WEB_BACKEND=webgpu", () => true, checkGpu), true);
+  assert.equal(hasSupportedGraphics("?INVAR_WEB_BACKEND=webgpu", () => true, checkGpu), true);
   assert.equal(gpuChecks, 0);
 
   // WebGL 2 absent, default / webgl2: rejects without touching WebGPU
   assert.equal(hasSupportedGraphics("", () => false, checkGpu), false);
-  assert.equal(hasSupportedGraphics("?MBUI_WEB_BACKEND=webgl2", () => false, checkGpu), false);
+  assert.equal(hasSupportedGraphics("?INVAR_WEB_BACKEND=webgl2", () => false, checkGpu), false);
   assert.equal(gpuChecks, 0);
 
   // WebGL 2 absent, explicit webgpu: checks WebGPU
-  assert.equal(hasSupportedGraphics("?MBUI_WEB_BACKEND=webgpu", () => false, checkGpu), true);
+  assert.equal(hasSupportedGraphics("?INVAR_WEB_BACKEND=webgpu", () => false, checkGpu), true);
   assert.equal(gpuChecks, 1);
-  assert.equal(hasSupportedGraphics("?MBUI_WEB_BACKEND=webgpu", () => false, () => false), false);
+  assert.equal(hasSupportedGraphics("?INVAR_WEB_BACKEND=webgpu", () => false, () => false), false);
+
+  // the three ways a WebGPU-only browser may be asked: the new name, the old one, and both disagreeing
+  assert.equal(hasSupportedGraphics("?INVAR_WEB_BACKEND=webgpu", () => false, () => true), true);
+  assert.equal(hasSupportedGraphics("?MBUI_WEB_BACKEND=webgpu", () => false, () => true), true);
+  assert.equal(hasSupportedGraphics("?INVAR_WEB_BACKEND=webgl2&MBUI_WEB_BACKEND=webgpu", () => false, () => true), false);
 });
 
 const UA = {

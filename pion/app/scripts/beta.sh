@@ -213,7 +213,7 @@ build() {
   local syms=
   case $variant in stable|beta) syms=$RELEASE_DIR/android/app-$variant.syms.xz ;; esac
   local r=0
-  env APP=stillfail VARIANT=$variant SF_SRC="$REPO" MBUI_BUILD=$n \
+  env APP=stillfail VARIANT=$variant SF_SRC="$REPO" INVAR_BUILD=$n \
     STILLFAIL_CORE=pion STILLFAIL_SYMBOLS="$syms" bash "$WORK/scripts/android.sh" build 2>&1 | tee "$C/build.log" || r=$?
   [ -z "${ANDROID_DEBUG_KEYSTORE_B64:-}" ] || rm -rf "$ANDROID_USER_HOME"
   [ $r = 0 ] || exit $r
@@ -237,12 +237,12 @@ mac() {
   case $variant in stable|beta|monoid|monoid-beta) ;; *) echo "beta: mac: STILLFAIL_VARIANT is stable, beta, monoid or monoid-beta, not '$variant'" >&2; exit 1 ;; esac
   n=$(build_number)
   rm -rf "$RELEASE_DIR/mac" && mkdir -p "$RELEASE_DIR/mac"
-  env MBUI_BUILD=$n SF_SRC="$REPO" STILLFAIL_SIGN_AFTER_BUILD=1 bash "$WORK/scripts/mac-app.sh" build 2>&1 \
+  env INVAR_BUILD=$n SF_SRC="$REPO" STILLFAIL_SIGN_AFTER_BUILD=1 bash "$WORK/scripts/mac-app.sh" build 2>&1 \
     | tee "$C/mac-build.log"
   tb=$(secs $t0)
   sign=(python3 "$REPO/.github/mac_signing.py" run --)
   [ -z "${MAC_SIGN_IDENTITY:-}" ] || sign=()
-  MBUI_BUILD=$n SF_SRC="$REPO" "${sign[@]}" bash "$WORK/scripts/mac-app.sh" sign 2>&1 | tee "$C/mac-sign.log"
+  INVAR_BUILD=$n SF_SRC="$REPO" "${sign[@]}" bash "$WORK/scripts/mac-app.sh" sign 2>&1 | tee "$C/mac-sign.log"
   # (mac-app.sh's: out/mac, or STILLFAIL_MAC_OUT)
   local macout=${STILLFAIL_MAC_OUT:-$WORK/out/mac}
   macout=${macout%/}
@@ -329,8 +329,8 @@ linux() {
   cp "$exe" "$stage/stillfail"
   cp "$dir"/lib*.so* "$A/linux/install.sh" "$stage/"
   echo "$core" > "$stage/CORE"
-  # Bundle `stillfail-updater` (linux-x64 / linux-arm64): prefer CI-prebuilt `MBUI_UPDATER_BIN`, else build via Pion.
-  local updater_bin="${MBUI_UPDATER_BIN:-}"
+  # Bundle `stillfail-updater` (linux-x64 / linux-arm64): prefer CI-prebuilt `INVAR_UPDATER_BIN`, else build via Pion.
+  local updater_bin="${INVAR_UPDATER_BIN:-}"
   if [ -z "$updater_bin" ] || [ ! -x "$updater_bin" ]; then
     local cached_updater="$C/linux-updater/stillfail-updater-linux-$arch"
     mkdir -p "$C/linux-updater"

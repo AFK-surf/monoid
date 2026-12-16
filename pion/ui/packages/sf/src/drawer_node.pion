@@ -82,7 +82,7 @@ pub fn DrawerSpec::default() -> DrawerSpec {
 /// Built once as nodes with `@headless.drawer` (focus management, Escape, `takes_back`, outside-press close,
 /// 1:1 horizontal drag-to-dismiss, rubber-band over-pull, and reverse-fling guard), single-layer `glass_sheet()`
 /// with `.shadow_outside(Is(true))` (degrading cleanly to `panel_ground()` + 1pt `panel_edge()` under
-/// `MBUI_GLASS=solid`), continuous scrim fading, and velocity-continuous `drawer_slide_spring` settle (the slide is a
+/// `INVAR_GLASS=solid`), continuous scrim fading, and velocity-continuous `drawer_slide_spring` settle (the slide is a
 /// 0..1 fraction of the travel, so the spring settles to 0.001 of it rather than `@motion.move_damped`'s 0.5).
 
 pub fn drawer_node(parent : view::View, open : () -> Bool, label : () -> String, on_close : () -> Unit, body : (view::View) -> Unit, spec? : DrawerSpec, loc~ : String = "") -> Unit {

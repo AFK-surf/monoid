@@ -419,7 +419,7 @@ test "a visualization's document: a fragment in the stylesheet with its tokens a
   if !(doc.contains("--e-line:#f3f5f820")) { panic("assertion failed at viz_wbtest.mbt:432: expected true") }
   if !(doc.contains("{\"widgetState\":{\"a\":\"\\u003cb>\"}}")) { panic("assertion failed at viz_wbtest.mbt:433: expected true") }
   if !(doc.contains(":root:root{background:#f7f6f3}")) { panic("assertion failed at viz_wbtest.mbt:434: expected true") }
-  if !(doc.contains("mbuiHost.post")) { panic("assertion failed at viz_wbtest.mbt:435: expected true") }
+  if !(doc.contains("window.invarHost.post")) { panic("assertion failed at viz_wbtest.mbt:435: expected true") }
   if !(doc.ends_with("<body><p>hi</p></body></html>")) { panic("assertion failed at viz_wbtest.mbt:436: expected true") }
   if !(sfbase::viz_is_fragment("<div>x</div>")) { panic("assertion failed at viz_wbtest.mbt:437: expected true") }
   if sfbase::viz_is_fragment("<!DOCTYPE html><p>x") { panic("assertion failed at viz_wbtest.mbt:438: expected false") }

@@ -179,8 +179,8 @@ def build_and_find_testbin(
     out_bin = os.path.join(tmp_dir, "testbin")
     env = os.environ.copy()
     # Linking runs no test; keep motion judge and FPS sweeps out of the build's environment.
-    env.pop("MBUI_TEST_MOTION", None)
-    env.pop("MBUI_TEST_FPS", None)
+    env.pop("INVAR_TEST_MOTION", None)
+    env.pop("INVAR_TEST_FPS", None)
     r = subprocess.run(
         [pionc, "test", "--release", "--no-run", "--json", "-o", out_bin, pkg_dir],
         capture_output=True,
@@ -574,12 +574,12 @@ def main() -> int:
     ap.add_argument(
         "--fps",
         default=None,
-        help="Optional comma-separated MBUI_TEST_FPS values (e.g. 60,120) run across one shared worker pool on one linked testbin",
+        help="Optional comma-separated INVAR_TEST_FPS values (e.g. 60,120) run across one shared worker pool on one linked testbin",
     )
     ap.add_argument(
         "--motion-fps",
         default=None,
-        help="Optional comma-separated MBUI_TEST_FPS values (e.g. 60,120) for an additional MBUI_TEST_MOTION=judge pass scheduled in the same worker pool on the same linked testbin",
+        help="Optional comma-separated INVAR_TEST_FPS values (e.g. 60,120) for an additional INVAR_TEST_MOTION=judge pass scheduled in the same worker pool on the same linked testbin",
     )
     ap.add_argument("--motion-shard", default=None, help="1-indexed k/N for --motion-fps (default 1/1)")
     ap.add_argument("--motion-include-file", action="append", default=[])
@@ -782,10 +782,10 @@ def main() -> int:
             e = os.environ.copy()
             e.update(bin_env)
             if motion_fps_passes and fps is None:
-                e.pop("MBUI_TEST_MOTION", None)
-                e.pop("MBUI_TEST_FPS", None)
+                e.pop("INVAR_TEST_MOTION", None)
+                e.pop("INVAR_TEST_FPS", None)
             if fps is not None:
-                e["MBUI_TEST_FPS"] = str(fps)
+                e["INVAR_TEST_FPS"] = str(fps)
             fps_tag = f" [{fps}fps]" if fps is not None else ""
             if has_normal_weights:
                 fps_scale = (float(fps) / normal_fps_sum) if (fps is not None and normal_fps_sum > 0.0) else 1.0
@@ -798,8 +798,8 @@ def main() -> int:
                 continue
             e = os.environ.copy()
             e.update(bin_env)
-            e["MBUI_TEST_MOTION"] = "judge"
-            e["MBUI_TEST_FPS"] = str(mfps)
+            e["INVAR_TEST_MOTION"] = "judge"
+            e["INVAR_TEST_FPS"] = str(mfps)
             if has_motion_weights:
                 m_scale = float(mfps) / motion_fps_sum if motion_fps_sum > 0.0 else 1.0
             elif has_normal_weights:

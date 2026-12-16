@@ -7,7 +7,7 @@ import "view"
 ///|
 test "spokes as nodes: turning step by step, each step woken for; held at the first while motion is reduced, nothing woken for them" {
   for reduced in [false, true] {
-    let env = if reduced { [("MBUI_REDUCE_MOTION", "1")] } else { [] }
+    let env = if reduced { [("INVAR_REDUCE_MOTION", "1")] } else { [] }
     let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=200.0, h=200.0, platform=2, env=env, loc="src/controls/marks_node_wbtest.mbt:5:13-5:94@ui")
     ui::set_view_app(fn(root) { spokes_node(root, 16.0, fn() { 0xF5B800FFL }, loc="src/controls/marks_node_wbtest.mbt:6:33-6:78@ui") |> ignore })
     t.frame()
@@ -152,7 +152,7 @@ test "reduced motion preserves the held and continuously moving chat decorations
     },
   ]
   for i in 0..<make.length() {
-    let t = ui::Tester::tree(make[i], w=160.0, h=160.0, time=0.0, env=[("MBUI_REDUCE_MOTION", "1")])
+    let t = ui::Tester::tree(make[i], w=160.0, h=160.0, time=0.0, env=[("INVAR_REDUCE_MOTION", "1")])
     t.frame_at(500.0)
     let before = t.drawn_instances()
     let held = i == 0 || i == 1 || i == 6 || i == 7 || i == 8 || i == 9

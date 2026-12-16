@@ -107,7 +107,7 @@ let chat_nodes_open_budget : collections::OrderedMap[String, (Int, Int, Int, Int
   // liquid glass capsule of their own (sfapp chat_bar_node's pill), each with its padding by its neighbours; before it
   // (1025, 26, 661, 81, 1014))
   // Budget-raise: Android warm-DB Starting->Stacked now renders first_splash_node's transient 3-node hollow-eye zoom-through handoff (+3 made, +1 let_go, +5 laid; before it (1027, 26, 662, 81, 1015))
-  // Budget-raise: invar#573 immediately unmounts leaving View::show/pick nodes under MBUI_REDUCE_MOTION=1 (+5 let_go on frame 0 instead of lingering; made 1030->1029, laid 667->664, measured 81->80, bindings 1015->1010)
+  // Budget-raise: invar#573 immediately unmounts leaving View::show/pick nodes under INVAR_REDUCE_MOTION=1 (+5 let_go on frame 0 instead of lingering; made 1030->1029, laid 667->664, measured 81->80, bindings 1015->1010)
   // (2026-12-08: Home's search key on a phone (sfapp home_node), its button and icon made, bound and measured under
   // the chat as it opens over Home; before it (1037, 32, 670, 82, 1018))
   // (2026-12-10: each page of the narrow stack made in a node of its own that puts it by as another comes to rest over it (sfapp covered_parked): the chat and Home each made with it, laid out with it)
@@ -124,7 +124,7 @@ let chat_nodes_open_budget : collections::OrderedMap[String, (Int, Int, Int, Int
   // (10 bindings more on a phone, 2026-11-28..29: the bottom bar's overflow menu morph, single-element lens/indicator
   // and per-slot lens zoom bindings on Home when a chat opens over it (+8), plus +2 from main's merged chat bubble
   // changes; made/let_go/laid/measured all within prior bar; before it 183)
-  // Budget-raise: invar#573 immediately unmounts phone bottom bar (93 nodes) under MBUI_REDUCE_MOTION=1 when Chat opens over Home instead of keeping it alive across a leave timer (+93 let_go in the transition frame; made 4->1, laid 62->50, bindings 193->141)
+  // Budget-raise: invar#573 immediately unmounts phone bottom bar (93 nodes) under INVAR_REDUCE_MOTION=1 when Chat opens over Home instead of keeping it alive across a leave timer (+93 let_go in the transition frame; made 4->1, laid 62->50, bindings 193->141)
   // (2026-12-10: each page of the narrow stack made in a node of its own that puts it by as another comes to rest over it (sfapp covered_parked): the chat and Home each made with it, laid out with it)
   "phone again", (1, 96, 52, 0, 144)), (// (2026-12-07: the real chat's last post a vault item's card still asked of the viewer, 忽略 under it now as under any card asked (sfpages message_decision_node's card_asks): its box, button and words made, bound and measured, and the rows over it a row's height lower as it is scrolled up to; before it (1, 96, 50, 0, 141))
   // (+4 made, +8 laid, +8 bindings, 2026-11-20: #7607's new chat choreography and #7608's hover grounds on the page

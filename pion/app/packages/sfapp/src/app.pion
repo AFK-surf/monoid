@@ -79,7 +79,7 @@ pub fn reset() -> Unit {
   share_in.shared.set(Option::None)
   share_in.files.set([])
   share_in.raised.set(false)
-  // (taken: a Tester never reads the machine's MBUI_SHARE_TEXT)
+  // (taken: a Tester never reads the machine's INVAR_SHARE_TEXT)
   share_in.env_taken.set(true)
   share_in.searching.set(false)
   share_in.choosing.set(false)
@@ -3284,7 +3284,7 @@ fn wide_reset() -> Unit {
 /// desktop's give a finger no way to its menu (粘贴 on a field held, its caret's handle tapped), as a finger has none to
 /// right-click.
 pub fn host_setup() -> Unit {
-  // (a desktop playing a phone's system, MBUI_PLATFORM=android or ios (a trace recorded again: scripts/rerecord.sh),
+  // (a desktop playing a phone's system, INVAR_PLATFORM=android or ios (a trace recorded again: scripts/rerecord.sh),
   // has a phone's window: no buttons of its own in the app's top row, its whole area the page's)
   let phone = ui::platform() == 1 || ui::platform() == 2
   hostapi::window_setup(360.0, 560.0, 1280.0, 820.0, inset=!phone)

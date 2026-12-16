@@ -19,7 +19,7 @@ import "utf16"
 // The environment's say, read once at `start`:
 // - STILLFAIL_CORE_SIGNIN=1 presses 登录 once the accounts are read (scripted runs; with STILLFAIL_AUTH_DRY=1 the browser
 //   session is made but not opened).
-// - MBUI_AUTH_BEGIN=1 prints the login page's URL (AUTH_URL …), whose end is a loopback address that page on another
+// - INVAR_AUTH_BEGIN=1 prints the login page's URL (AUTH_URL …), whose end is a loopback address that page on another
 //   device (the person's phone, this Mac's screen being locked) can't open: the person sends back the address it shows,
 //   and STILLFAIL_AUTH_COMPLETE=<that URL> finishes the sign-in (AUTH_DONE … or AUTH_FAILED …). Both runs on the same
 //   STILLFAIL_CORE_DATA: the core keeps the sign-in it began there.
@@ -137,7 +137,7 @@ pub fn begin() -> Unit {
   state.auto = ui::env("STILLFAIL_CORE_SIGNIN") == "1"
   state.web_auto = ui::platform() == 4
   state.login = ui::env("STILLFAIL_AUTH_LOGIN") == "1"
-  state.by_hand = if ui::env("MBUI_AUTH_BEGIN") == "1" {
+  state.by_hand = if ui::env("INVAR_AUTH_BEGIN") == "1" {
     "begin"
   } else {
     ui::env("STILLFAIL_AUTH_COMPLETE")
@@ -151,7 +151,7 @@ pub fn begin() -> Unit {
 /// takes the place of the model or system, so people can tell their devices apart.
 fn tell_device() -> Unit {
   let facts : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-  if ui::env("MBUI_OWN") != "1" {
+  if ui::env("INVAR_OWN") != "1" {
     facts.set("client", codec::Json::String("still.fail mbui"))
   }
   match ui::platform() {

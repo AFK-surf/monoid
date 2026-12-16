@@ -9,7 +9,7 @@ import "view"
 
 // Unified anchored popover shell and placement-side helper for overlays anchored beside a trigger
 // (`menu_node`, `panel_node`, `pick_node`, `hover_panel_node`): single-layer iOS 27 liquid glass (`glass_menu()`),
-// automatic solid fallback (`panel_ground()` + 1 pt `panel_edge()`) when `MBUI_GLASS=solid`, outside-only
+// automatic solid fallback (`panel_ground()` + 1 pt `panel_edge()`) when `INVAR_GLASS=solid`, outside-only
 // `glass_overlay_shadow()` (`shadow_outside(Is(true))` so outer shadows never bleed inside glass), `r_menu` corner
 // radius, clipping, `FromBeside` pop motion, and `ground_node` input boundary.
 //
@@ -414,7 +414,7 @@ fn popover_content_motion(p : view::View, node : view::View, fallback : () -> Do
 /// - Branch A (liquid glass `bar_pill_group_node` trigger): lends `pill_morph_lent` driving 1:1 iOS 27.0
 ///   `LiquidMorphPhysics` (trigger pill recoil, impact compression, horizontal splash, Blob A/B SDF fusion, and
 ///   `holds_leaving=true` sentinel through `610ms` close settle; 0 new cold-start bindings).
-/// - Non-pill buttons, `1×1` point anchors, and `MBUI_GLASS=solid`: no-op, preserving original `FromBeside` (`0.97..1.0`).
+/// - Non-pill buttons, `1×1` point anchors, and `INVAR_GLASS=solid`: no-op, preserving original `FromBeside` (`0.97..1.0`).
 
 pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : () -> ui::Look, side? : view::Side, along? : view::Along, offset? : Double, start_open? : (() -> Unit) -> Unit, loc~ : String = "") -> Unit {
   let side = match side { Some(v2) => v2, None => .Bottom }
