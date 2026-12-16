@@ -142,7 +142,7 @@ fn SimulatorLogFeed::record(self : SimulatorLogFeed, line : String) -> Unit {
 fn follow_simulator_logs(w : World, stop : host_runtime::CancelToken, feed : SimulatorLogFeed) -> Unit {
   if host_runtime::cancelled(stop) || host_runtime::cancelled(feed.stop) { return }
   let argv = [SIMCTL,"spawn",feed.udid,"log","stream","--style","ndjson","--level","debug","--predicate",LOG_PREDICATE]
-  let options = proc::SpawnOptions::{cwd:"",env_set:Map::new(),env_unset:[],clear_env:false}
+  let options = proc::spawn_options()
   let _ = host_runtime::with_child(w,argv,options,fn(child : proc::Child) -> Result[Unit,String] {
     proc::child_close_stdin(w,child)
     let carry = wire::Carry::new()

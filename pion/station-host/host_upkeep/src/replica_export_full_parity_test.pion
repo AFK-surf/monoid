@@ -218,11 +218,12 @@ test "replica-export-bounded: main-thread write statement count and non-zero vm_
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
     accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), hand_backoff_sets: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), peer_manifest: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
-  let s_lock = handle.said.lock()
-  let msgs : Array[String] = []
-  for m in s_lock { msgs.push(m) }
-  s_lock.clear()
-  handle.said.unlock()
+  let msgs = handle.said.with_lock(fn(s_lock) {
+    let msgs : Array[String] = []
+    for m in s_lock { msgs.push(m) }
+    s_lock.clear()
+    msgs.to_imm()
+  })
   debug_assert(msgs.length() == 1 && msgs[0].starts_with("t"), "handle.said queued 1 tagged JSON array notification")
   c.told(msgs[0].slice(1, msgs[0].length()), 1000L)
   debug_assert(c.told_sessions.length() == 1 && c.told_sessions[0] == "chat:one", "Copies::told ingested session change")

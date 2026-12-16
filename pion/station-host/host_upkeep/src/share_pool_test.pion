@@ -375,17 +375,13 @@ test "a local session ending on an account lent only to a pool tells its targets
   sharing.state.hosted.set(share, [("version", base_codec::json_int(1)), ("told", base_codec::json_obj([]))])
   let profile = base_codec::json_obj([("id", base_codec::json_str("max")), ("maxConcurrentSessions", base_codec::json_int(1))])
   // A session here holds the one slot: C is refused as full.
-  let m = sharing.local_active.lock()
-  m.set("max", 1)
-  sharing.local_active.unlock()
+  sharing.local_active.with_lock(fn(m) { m.set("max", 1) })
   match sharing.handle_slot_claim(100000L, SP_C, share, profile, base_codec::json_obj([("session", base_codec::json_str("s1"))]), as_ws="cust-ws") {
     Ok(v) => debug_assert(jtrue(v, "capped"), "full")
     Err(e) => panic(e)
   }
   // It ends.
-  let m2 = sharing.local_active.lock()
-  m2.set("max", 0)
-  sharing.local_active.unlock()
+  sharing.local_active.with_lock(fn(m2) { m2.set("max", 0) })
   sharing.asks.clear()
   sharing.local_active_changed(100001L)
   debug_assert(ss_pushed(sharing, share, SP_C) == ["0:1"], "C told the slot opened")

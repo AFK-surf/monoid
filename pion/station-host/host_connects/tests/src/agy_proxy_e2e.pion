@@ -375,11 +375,7 @@ fn test_agy_proxy_stall_ladder_deterministic(w : World, root : String) -> Result
     }
 
     let read_signals = fn() -> Array[host_sessions::AgyProxySignal] {
-      let arr = sink.lock()
-      let copy : Array[host_sessions::AgyProxySignal] = []
-      for item in arr { copy.push(item) }
-      sink.unlock()
-      copy
+      sink.with_lock(fn(arr) { arr.to_imm() }).to_array()
     }
 
     let fail_now = fn(msg : String) -> Unit {

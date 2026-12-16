@@ -233,9 +233,7 @@ test "parity(model-servers): hub waits/ready/moved/evict/byPerson and non-hardco
   debug_assert(model_server_users_of(owner, "portato") == 1, "P1-1: adopted left runner counted as active user before settled()")
   debug_assert(model_server_endpoint_for_session(owner, "chat:adopted") == Some("http://127.0.0.1:41234"), "P1-2: adopt_left_turns resolves real at address")
   let adopted_count = {
-    let b = ms_snap.lock()
-    let c = b.user_counts.get("portato").unwrap_or(0)
-    ms_snap.unlock()
+    let c = ms_snap.with_lock(fn(b) { b.user_counts.get("portato").unwrap_or(0) })
     c
   }
   debug_assert(adopted_count == 1, "P1-1: user_counts synced to ModelServersHandle before settled()")

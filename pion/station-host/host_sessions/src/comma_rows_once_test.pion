@@ -39,8 +39,7 @@ test "comma-keyed: unrelated store writes move no chat and a counted batch wakes
     let _ = watch.drain(None, counter, bridge)
     sched_must(watch.seen == db.total_changes() && bridge.take_moved().length() == 0 && bridge.index_fast.load() == 0, sql)
   }
-  counter.usage_ready.lock().push("a")
-  counter.usage_ready.unlock()
+  counter.usage_ready.with_lock(fn(items) { items.push("a") })
   sched_must(watch.drain(None, counter, bridge) == ["a"] && bridge.index_usage.load() == 1 && bridge.take_moved().length() == 0, "usage only")
   db.close()
 }

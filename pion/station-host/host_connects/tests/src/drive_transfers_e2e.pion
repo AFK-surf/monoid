@@ -311,7 +311,7 @@ fn dt_cancel_listing(w : World, at : String, move_files : Bool) -> Result[Unit, 
       if path == "dst" && held.fetch_add(1) == 0 {
         for x in ts.list("a@x") { if x.state == "walking" { let _ = ts.cancel("a@x", x.id, DT_NOW) } }
         match ts.start(dt_spec(None, None, s.root, "src", ["next.txt"], s.root, "dst", []), DT_NOW) {
-          Ok(n) => { let m = next.lock(); m.set("id", n.id); next.unlock() }
+          Ok(n) => { next.with_lock(fn(m) { m.set("id", n.id) }) }
           Err(_) => ()
         }
       }
@@ -320,9 +320,7 @@ fn dt_cancel_listing(w : World, at : String, move_files : Bool) -> Result[Unit, 
   }))
   let t = dt_start(ts, dt_spec(None, None, s.root, "src", ["f.txt"], s.root, "dst", [("f.txt", "replace")], move_files=move_files))
   ts.run_pending(w, place)
-  let m = next.lock()
-  let next_id = m.get("id").unwrap_or("")
-  next.unlock()
+  let next_id = next.with_lock(fn(m) { m.get("id").unwrap_or("") })
   want(ts.get(t.id).unwrap_or(t).state == "cancelled", "cancel listing: " + dt_state(ts, t.id))?
   want(dt_read(w, s.root + "/dst/f.txt") == "old" && dt_read(w, s.root + "/src/f.txt") == "new", "cancel listing: the destination and source left alone")?
   want(dt_state(ts, next_id) == "done" && dt_read(w, s.root + "/dst/next.txt") == "next", "cancel listing: the next one runs: " + dt_state(ts, next_id))?

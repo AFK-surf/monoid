@@ -137,7 +137,7 @@ fn DevicePairActor::request(self : DevicePairActor, method : String, params : ba
       let python = match env.ready_python { Some(p) => p; None => return Err(missing_pyatv(env)) }
       let child = match proc::child_spawn(self.w,[python,"-u",self.script],proc::spawn_options()) {
         Ok(child) => child
-        Err(e) => return Err(pair_error("worker_failed",e))
+        Err(e) => return Err(pair_error("worker_failed",e.to_string()))
       }
       self.worker = Some(child)
       child

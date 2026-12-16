@@ -3,11 +3,12 @@
    (`--holder`, this program too), the turn's write to it blocked on the full pipe; ending the tree from another thread
    ends that process and unblocks the write. Built with std/proc's proc_win.c of
    pion.lock's revision (its directory given by -I), and run on Windows (pipeline.yml's ui-windows) or under Wine:
-   x86_64-w64-mingw32-gcc -std=c11 -O1 -I<pion>/std/proc/csrc -o tree_win_test.exe tree_win_test.c -lws2_32 -ladvapi32 */
+   x86_64-w64-mingw32-gcc -std=c11 -O1 -I<pion>/std/proc/csrc -I<pion>/std/ioerr/csrc -o tree_win_test.exe tree_win_test.c -lws2_32 -ladvapi32 */
+#define HOST_STANDALONE_TEST
 #include "sock_fin.c"
 #include "proc_win.c"
 
-static void *child;
+static int64_t child;
 static volatile LONG let_go;
 
 static DWORD WINAPI writer(LPVOID arg) {
@@ -59,9 +60,9 @@ int main(int argc, char **argv) {
     snprintf(file, sizeof file, "%s.holder-%lu", self, (unsigned long)GetCurrentProcessId());
     const char *args[] = { self, "--leader", file };
     char error[256] = "";
-    child = pion_proc_spawn(args, 3, NULL, NULL, NULL, 0, NULL, 0, 0, error, (int32_t)sizeof error);
-    expect(child != NULL, "started as std/proc starts a child");
-    if (!child) { printf("  %s\n", error); return 1; }
+    child = pion_proc_spawn(args, 3, NULL, NULL, NULL, 0, NULL, 0, 0, 0, error, (int32_t)sizeof error);
+    expect(child != 0, "started as std/proc starts a child");
+    if (!child) { printf("  %.*s\n", (int)sizeof error - 16, error + 16); return 1; }
     int pid = pion_proc_pid(child);
     /* (as the host takes it: after the spawn returned, the child perhaps already gone) */
     int64_t tree = host_tree_open(child, pid);

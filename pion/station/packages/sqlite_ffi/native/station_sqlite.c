@@ -37,11 +37,44 @@ static void stq_lock(stq_lock_t *l) { AcquireSRWLockExclusive(l); }
 static void stq_unlock(stq_lock_t *l) { ReleaseSRWLockExclusive(l); }
 #else
 #include <pthread.h>
+#include <sys/stat.h>
 typedef pthread_mutex_t stq_lock_t;
 #define STQ_LOCK_INIT PTHREAD_MUTEX_INITIALIZER
 static void stq_lock(stq_lock_t *l) { pthread_mutex_lock(l); }
 static void stq_unlock(stq_lock_t *l) { pthread_mutex_unlock(l); }
 #endif
+
+int32_t stq_file_id(const char *path, int64_t *out_dev, int64_t *out_ino) {
+#ifdef _WIN32
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (!n) return 0;
+    WCHAR *wide = malloc((size_t)n * sizeof(*wide));
+    if (!wide) return 0;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, n)) {
+        free(wide);
+        return 0;
+    }
+    HANDLE h = CreateFileW(wide, FILE_READ_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    free(wide);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    BY_HANDLE_FILE_INFORMATION info;
+    BOOL ok = GetFileInformationByHandle(h, &info);
+    CloseHandle(h);
+    if (!ok || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+    uint64_t ino = ((uint64_t)info.nFileIndexHigh << 32) | info.nFileIndexLow;
+    if (!ino) return 0;
+    *out_dev = info.dwVolumeSerialNumber;
+    *out_ino = (int64_t)ino;
+#else
+    struct stat st;
+    if (stat(path, &st) || !S_ISREG(st.st_mode) || !st.st_ino) return 0;
+    *out_dev = (int64_t)st.st_dev;
+    *out_ino = (int64_t)st.st_ino;
+#endif
+    return 1;
+}
 
 typedef struct sqlite3 sqlite3;
 typedef struct sqlite3_stmt sqlite3_stmt;

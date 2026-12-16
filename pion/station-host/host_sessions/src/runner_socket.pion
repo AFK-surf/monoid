@@ -106,7 +106,7 @@ fn runner_attach_ex(w : World, child : proc::Child, stop : host_runtime::CancelT
     }
     let read_res = match proc::child_read_stdout_timeout(w,child,8192,100) {
       Ok(v) => v
-      Err(e) => return AttachOutcome::TimedOut(e)
+      Err(e) => return AttachOutcome::TimedOut(e.to_string())
     }
     match read_res {
       Timeout => ()

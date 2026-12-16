@@ -92,7 +92,7 @@ pub fn sign_adb_auth_token(
       let _ = proc::child_kill_tree(w, child)
       let _ = proc::child_wait(w, child)
       proc::child_close(w, child)
-      return Err(e)
+      return Err(e.to_string())
     }
   }
   proc::child_close_stdin(w, child)
@@ -241,7 +241,7 @@ fn run_adb_stls_fallback(
   let opts = proc::SpawnOptions::{ ..proc::spawn_options(), env_set: env_set, clear_env: false }
   let srv_child = match proc::child_spawn(w, move srv_argv, opts) {
     Ok(c) => c
-    Err(e) => { cleanup_private_adb_dir(priv_dir, sock_path); return Err(e) }
+    Err(e) => { cleanup_private_adb_dir(priv_dir, sock_path); return Err(e.to_string()) }
   }
   proc::child_close_stdin(w, srv_child)
   let srv_pid = srv_child.pid

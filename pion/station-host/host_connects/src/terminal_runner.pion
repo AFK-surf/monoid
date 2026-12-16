@@ -424,7 +424,7 @@ fn spawn_term_runner(
 fn read_term_runner_ready(w : World, argv : Array[String], options : proc::SpawnOptions) -> Result[((String, Int, Int), Bool), String] {
   let child = match proc::child_spawn(w, move argv, move options) {
     Ok(c) => c
-    Err(e) => return Err("cannot spawn stillfail-runner: " + e)
+    Err(e) => return Err("cannot spawn stillfail-runner: " + e.to_string())
   }
   let mut buf = ""
   let mut socket_path = ""

@@ -136,7 +136,7 @@ fn notify(w : World, words : Array[String]) -> Int {
     match os::stdin_read_all_bytes(w) {
       Ok(b) => b.to_string()
       Err(e) => {
-        io_eprintln(w, "stillfail-job notify: could not read stdin: " + e)
+        io_eprintln(w, "stillfail-job notify: could not read stdin: " + e.to_string())
         return 1
       }
     }
@@ -293,7 +293,7 @@ fn run_supervised(w : World, cmd : Array[String]) -> Int {
   match proc::child_spawn_inherit(w, argv, proc::spawn_options()) {
     Ok(child) => supervise(w, child)
     Err(e) => {
-      io_eprintln(w, "stillfail-job: " + cmd[0] + ": " + e)
+      io_eprintln(w, "stillfail-job: " + cmd[0] + ": " + e.to_string())
       127
     }
   }
@@ -308,7 +308,7 @@ fn with_screen(w : World, how : String, cmd : Array[String]) -> Int {
   // (told to stop while waiting or running: the command ended and the screen given back before this process ends)
   match os::install_terminate_handler(w) {
     Ok(_) => ()
-    Err(e) => io_eprintln(w, "stillfail-job " + how + ": " + e)
+    Err(e) => io_eprintln(w, "stillfail-job " + how + ": " + e.to_string())
   }
   let url = env_or_empty(w, "STILLFAIL_JOB_SCREEN")
   if url.length() == 0 {

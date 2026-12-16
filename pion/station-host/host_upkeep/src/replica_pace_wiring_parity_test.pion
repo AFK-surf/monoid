@@ -208,10 +208,10 @@ test "S3 coalesces until the first deadline and drains on shutdown" {
     let h = station_replica::head_to_json(test_head(to,[S3_BATCH],Map::new()))
     worker.heads(base_codec::json_obj([("w1",h)]))
   }
-  let pending = worker.pending.lock()
-  debug_assert(pending.length() == 1,"only one pending export")
-  let newest = jget(jget(json_of(pending[0]),"heads"),"w1")
-  worker.pending.unlock()
+  let newest = worker.pending.with_lock(fn(pending) {
+    debug_assert(pending.length() == 1,"only one pending export")
+    jget(jget(json_of(pending[0]),"heads"),"w1")
+  })
   debug_assert(match station_replica::as_head(newest) { Some(h) => h.to == 13L; None => false },"keep the latest head")
   brd_rm_rf(dir)
 }

@@ -185,8 +185,7 @@ test "former Live root waits for the first transcript sweep before publishing" {
     debug_assert(!jtrue(jget(ask,"told"),"noTranscripts"),"scan requested")
     Ok(base_codec::json_obj([("heads",heads),("more",base_codec::json_bool(true))]))
   },fn(why){panic(why)},stamps=stamps)
-  let pending = copies.handle.s3.pending.lock().length()
-  copies.handle.s3.pending.unlock()
+  let pending = copies.handle.s3.pending.with_lock(fn(items) { items.length() })
   debug_assert(step.is_some() && pending == 0,"A pending sweep cannot publish a successor head")
   let _ = remove_tree_under_root(parent,data)
 }

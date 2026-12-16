@@ -218,10 +218,10 @@ test "parity(open-stuck): stop aborts opening runner on 1st stop, cancels stuck 
   osr_insert_pending(db, 5, "cap-queued-msg")
   let mark_cap = match pending_newest_for(db, owner, "s-open") { Ok(Some(m)) => m; _ => panic("expected mark_cap") }
   owner.failed_input.set("s-open", mark_cap)
-  let cq = owner.failover.cap_queue.state.lock()
-  cq.order.push("s-open")
-  cq.queued.set("s-open", CapPausedInfo::{ profile_id: "cc", profile_name: "Sub A", active: 1, cap: 1, protection: false, newest: mark_cap, turn: "", offered: false, choice: None })
-  owner.failover.cap_queue.state.unlock()
+  owner.failover.cap_queue.state.with_lock(fn(cq) {
+    cq.order.push("s-open")
+    cq.queued.set("s-open", CapPausedInfo::{ profile_id: "cc", profile_name: "Sub A", active: 1, cap: 1, protection: false, newest: mark_cap, turn: "", offered: false, choice: None })
+  })
   debug_assert(owner.failover.cap_queue.is_queued("s-open"), "cap_queue holds s-open before stop")
   notices[0] = 0
   debug_assert(stop_session_at(db, owner, "s-open", jobs, 2850L, post).is_ok(), "stop cap-queued session")

@@ -340,9 +340,7 @@ test "claude login: an auto-resume kept for its login comes back to its own entr
   let asked : Array[String] = []
   // (a move waiting for the session to be free)
   let told : Channel[Bool] = Channel::new(1)
-  let m = owner.rooms.turn_waiters.lock()
-  m.set("s-open", [(1L, told)])
-  owner.rooms.turn_waiters.unlock()
+  owner.rooms.turn_waiters.with_lock(fn(m) { m.set("s-open", [(1L, told)]) })
   replay_parked_with(owner, "cc", fn(_m : host_runtime::Mailbox[String]) -> Unit { () }, fn(p : Parked) -> Unit {
     match p {
       ParkedResume(key, ResumeAfterRestart(turn, tid)) => { asked.push(key + ":" + turn + ":" + tid.to_string()); entry(false) }

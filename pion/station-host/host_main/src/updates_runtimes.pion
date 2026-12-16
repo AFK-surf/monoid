@@ -625,7 +625,7 @@ fn Updates::run_codex_repair(self : Updates, w : World, s : Scope, found : Found
 fn run_lines(w : World, stop : host_runtime::CancelToken, plan : How, path : String, extra : Array[(String, String)], limit_ms : Int64, on_line : (String) -> Unit) -> (Bool, String, Int) {
   let os = station_sys::os_name()
   let cwd = run_lines_cwd(os, env_get(w, "TMPDIR"), env_get(w, "TEMP"), env_get(w, "TMP"), station_sys::tmpdir())
-  let opts = proc::SpawnOptions::{ cwd: cwd, env_set: Map::new(), env_unset: [], clear_env: false }
+  let opts = proc::SpawnOptions::{ ..proc::spawn_options(), cwd }
   for kv in extra { opts.env_set.set(kv.0, kv.1) }
   opts.env_set.set("PATH", run_lines_path_for(plan, path, os))
   let argv = [plan.program]

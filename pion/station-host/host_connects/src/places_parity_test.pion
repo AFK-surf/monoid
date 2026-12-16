@@ -151,10 +151,11 @@ test "parity(places): ~/.stillfail own-data symlink exemption, child probe timeo
     Err(e) => debug_assert(e.reason == "timeout" && e.message.starts_with("Couldn't check " + doc_dir + " within 1 seconds. macOS protects this folder"), "timeout msg: " + e.message)
     Ok(_) => panic("expected timeout")
   }
-  let pids = hung_places.started_pids.lock()
-  let pid_count = pids.length()
-  let first_pid = if pid_count > 0 { pids[0] } else { 0 }
-  hung_places.started_pids.unlock()
+  let (pid_count, first_pid) = hung_places.started_pids.with_lock(fn(pids) {
+    let pid_count = pids.length()
+    let first_pid = if pid_count > 0 { pids[0] } else { 0 }
+    (pid_count, first_pid)
+  })
   debug_assert(pid_count == 1 && first_pid > 0, "hung probe spawned 1 child")
   let kill_rc = station_sys::proc_kill(first_pid, 0, false)
   debug_assert(station_sys::proc_kill_is_esrch(kill_rc), "timed-out child process was killed (ESRCH)")

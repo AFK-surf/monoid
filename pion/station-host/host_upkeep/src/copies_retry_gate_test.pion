@@ -145,7 +145,7 @@ test "retry gate: at most RETRY_GATE_MOST entries, the soonest due going first, 
   debug_assert(reread.get("ws\nstation:3", "", RG_T0) is Some(_), "the rest kept")
   let later = RG_T0 + RETRY_GATE_KEPT_MS + 60000L
   let _ = gate.note_failure(RG_PEER, "", later)
-  debug_assert(RetryGate::load(data, later).entries.lock().length() == 1, "only the new one left")
+  debug_assert(RetryGate::load(data, later).entries.with_lock(fn(entries) { entries.length() }) == 1, "only the new one left")
   let _ = remove_tree_under_root(parent, data)
 }
 

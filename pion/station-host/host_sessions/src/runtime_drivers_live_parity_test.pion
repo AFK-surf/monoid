@@ -34,20 +34,18 @@ fn rdl_push_ev(id : Int64, out : RdlEv) -> Unit {
   })
 }
 
-// The event is taken out of its queue before the lock is let go of, so it no longer aliases the locked map
-// (`with_lock` may not return a non-`Send` value).
 fn rdl_pop_ev(id : Int64) -> Option[RdlEv] {
-  let m = rdl_sys_queues.lock()
   let mut first : Option[RdlEv] = None
-  match m.get(id) {
-    Some(q) if q.length() > 0 => {
-      first = Some(q[0])
-      for i in 1..<q.length() { q[i - 1] = q[i] }
-      let _ = q.pop()
+  rdl_sys_queues.with_lock(fn(m) {
+    match m.get(id) {
+      Some(q) if q.length() > 0 => {
+        first = Some(q[0])
+        for i in 1..<q.length() { q[i - 1] = q[i] }
+        let _ = q.pop()
+      }
+      _ => ()
     }
-    _ => ()
-  }
-  rdl_sys_queues.unlock(m)
+  })
   first
 }
 

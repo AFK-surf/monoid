@@ -97,9 +97,7 @@ fn test_mcp_device_use_station_use_and_cancel(w : World) -> Unit {
                       while true {
                         let fd = tcp_accept_nb(w, mock_l)
                         if fd < 0 { break }
-                        let arr = held_fds.lock()
-                        arr.push(fd)
-                        held_fds.unlock()
+                        held_fds.with_lock(fn(arr) { arr.push(fd) })
                       }
                     }
                     _ => ()
@@ -113,9 +111,7 @@ fn test_mcp_device_use_station_use_and_cancel(w : World) -> Unit {
         }
         Err(_) => ()
       }
-      let arr = held_fds.lock()
-      for fd in arr { tcp_close(w, fd) }
-      held_fds.unlock()
+      held_fds.with_lock(fn(arr) { for fd in arr { tcp_close(w, fd) } })
       tcp_close(w, mock_l)
     })
 

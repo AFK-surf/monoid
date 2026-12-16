@@ -43,10 +43,11 @@ test "managed MCP view, catalog persistence, and peer sync preserve 512 cap and 
   let m = snap_manager(tmp)
   m.load_catalog()
 
-  let snaps = m.local_snapshots.lock()
-  let (exact_raw, exact_trunc) = snaps.get("exact").unwrap_or(("[]", true))
-  let (over_raw, over_trunc) = snaps.get("over").unwrap_or(("[]", false))
-  m.local_snapshots.unlock()
+  let (exact_raw, exact_trunc, over_raw, over_trunc) = m.local_snapshots.with_lock(fn(snaps) {
+    let (exact_raw, exact_trunc) = snaps.get("exact").unwrap_or(("[]", true))
+    let (over_raw, over_trunc) = snaps.get("over").unwrap_or(("[]", false))
+    (exact_raw, exact_trunc, over_raw, over_trunc)
+  })
   debug_assert(tools_of_json(exact_raw).length() == 512 && !exact_trunc, "exact 512 tools not truncated")
   debug_assert(tools_of_json(over_raw).length() == 512 && over_trunc, "513 tools capped to 512 and marked truncated")
 
@@ -54,20 +55,21 @@ test "managed MCP view, catalog persistence, and peer sync preserve 512 cap and 
   m.persist_catalog()
   let m2 = snap_manager(tmp)
   m2.load_catalog()
-  let snaps2 = m2.local_snapshots.lock()
-  let (_, exact_trunc2) = snaps2.get("exact").unwrap_or(("[]", true))
-  let (over_raw2, over_trunc2) = snaps2.get("over").unwrap_or(("[]", false))
-  m2.local_snapshots.unlock()
+  let (exact_trunc2, over_raw2, over_trunc2) = m2.local_snapshots.with_lock(fn(snaps2) {
+    let (_, exact_trunc2) = snaps2.get("exact").unwrap_or(("[]", true))
+    let (over_raw2, over_trunc2) = snaps2.get("over").unwrap_or(("[]", false))
+    (exact_trunc2, over_raw2, over_trunc2)
+  })
   debug_assert(!exact_trunc2, "exact 512 stays non-truncated after round-trip")
   debug_assert(tools_of_json(over_raw2).length() == 512 && over_trunc2, "truncated flag survives round-trip")
 
   // `view_of` and `shared_list` expose `toolsTruncated`.
   let cfg_exact = station_tools::normalize_server_entry(mcp_json("{\"command\":\"fake\",\"shared\":true}"))
   let cfg_over = station_tools::normalize_server_entry(mcp_json("{\"command\":\"fake\",\"shared\":true}"))
-  let held = m2.slots.lock()
-  held.set("exact", Slot::{ name: "exact", cfg_raw: "{\"command\":\"fake\",\"shared\":true}", workspace: None, enabled: true, shared: true, key: "k1", status: "ready", tools_raw: exact_raw, tools_truncated: false, error: None, failures: 0, connected_at: 0L, gen: 1, retry_at: 0L, stdio: None, http: None, sse: None })
-  held.set("over", Slot::{ name: "over", cfg_raw: "{\"command\":\"fake\",\"shared\":true}", workspace: None, enabled: true, shared: true, key: "k2", status: "ready", tools_raw: over_raw2, tools_truncated: true, error: None, failures: 0, connected_at: 0L, gen: 1, retry_at: 0L, stdio: None, http: None, sse: None })
-  m2.slots.unlock()
+  m2.slots.with_lock(fn(held) {
+    held.set("exact", Slot::{ name: "exact", cfg_raw: "{\"command\":\"fake\",\"shared\":true}", workspace: None, enabled: true, shared: true, key: "k1", status: "ready", tools_raw: exact_raw, tools_truncated: false, error: None, failures: 0, connected_at: 0L, gen: 1, retry_at: 0L, stdio: None, http: None, sse: None })
+    held.set("over", Slot::{ name: "over", cfg_raw: "{\"command\":\"fake\",\"shared\":true}", workspace: None, enabled: true, shared: true, key: "k2", status: "ready", tools_raw: over_raw2, tools_truncated: true, error: None, failures: 0, connected_at: 0L, gen: 1, retry_at: 0L, stdio: None, http: None, sse: None })
+  })
 
   let views = m2.view_of([("exact", cfg_exact), ("over", cfg_over)])
   debug_assert(views.length() == 2, "two views")

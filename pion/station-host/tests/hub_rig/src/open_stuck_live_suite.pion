@@ -87,7 +87,7 @@ fn suite_open_stuck_actor_live(w : World) -> Unit {
           proc::child_close(w, child)
           passed
         }
-        Err(e) => panic("spawn gated open-stuck-actor-live failed: " + e)
+        Err(e) => panic("spawn gated open-stuck-actor-live failed: " + e.to_string())
       }
       let out_text = match station_sys::read_file_strict(child_log) { Ok(b) => b.to_string(); Err(_) => "" }
       let _ = (station_jobs::sys_fs().remove_dir_all)(data)

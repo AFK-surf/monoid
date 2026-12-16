@@ -43,9 +43,7 @@ fn ch_to(book : SchedShadow, kept : SchedPolicy, input : base_codec::Json, key :
 
 fn ch_held(book : SchedShadow, ws : String = "w1") -> Array[ChatHold] {
   let m = book.chats_of(ws)
-  let out = m.lock().holds.copy()
-  m.unlock()
-  out
+  m.with_lock(fn(items) { items.holds.to_imm() }).to_array()
 }
 
 fn ch_main(n : Int) -> String { "{\"labels\":{\"role\":\"main\"},\"maxSessions\":8,\"activeSessions\":" + n.to_string() + "}" }
@@ -94,8 +92,7 @@ test "chat holds: what the word has counted since is never taken twice, and neve
     sched_must(ch_to(book, kept, at(6)) == "station-main", c.0 + ": 6 of 8")
     // (the station now says the chat: 7 of 8 and nothing held on top of it)
     let m = book.chats_of("w1")
-    let seen = m.lock().held_input("", at(7), CH_NOW)
-    m.unlock()
+    let seen = m.with_lock(fn(items) { items.held_input("", at(7), CH_NOW) })
     sched_must(base_codec::json_stringify(seen) == base_codec::json_stringify(at(7)), c.0 + ": counted once: " + base_codec::json_stringify(seen))
     sched_must(ch_to(book, kept, at(7)) == "station-main" && ch_to(book, kept, at(7)) == "station-standby", c.0 + ": 7 of 8, then full")
     // (held at 5, then 7 said by sessions of others: the next takes the last, the one after it spills, never 9 of 8)

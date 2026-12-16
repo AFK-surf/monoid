@@ -43,41 +43,42 @@ test "parity(slack): per-thread serial queue drains locally in FIFO order withou
   let cid = "sl-ser-" + host_shim::wall_ms().to_string()
   let key = slack_thread_serial_key(cid, "C1", "1.1")
   let before_count = slack_thread_serial_count()
-  let st = SLACK_THREAD_SERIAL.lock()
-  st.next_gen = st.next_gen + 1L
-  let g_work = st.next_gen
-  st.next_gen = st.next_gen + 1L
-  let g_clear = st.next_gen
-  st.next_gen = st.next_gen + 1L
-  let g_stands = st.next_gen
-  let clear_job = LocalSlackLiveJob::{
-    data: "",
-    local: cid,
-    workspace: "ws1",
-    stands: None,
-    ch: "C1",
-    tts: "1.1",
-    action: SlackLiveAction::Working("", None),
-    gen: g_clear,
-  }
-  let stands_job = LocalSlackLiveJob::{
-    data: "",
-    local: cid,
-    workspace: "ws1",
-    stands: None,
-    ch: "C1",
-    tts: "1.1",
-    action: SlackLiveAction::StandsAt("done", ""),
-    gen: g_stands,
-  }
-  st.threads.set(key, SlackThreadQueue::{
-    running: true,
-    latest_gen: g_stands,
-    latest_working_start_gen: g_work,
-    head: 0,
-    queue: [clear_job, stands_job],
+  let (g_work, g_clear, g_stands) = SLACK_THREAD_SERIAL.with_lock(fn(st) {
+    st.next_gen = st.next_gen + 1L
+    let g_work = st.next_gen
+    st.next_gen = st.next_gen + 1L
+    let g_clear = st.next_gen
+    st.next_gen = st.next_gen + 1L
+    let g_stands = st.next_gen
+    let clear_job = LocalSlackLiveJob::{
+      data: "",
+      local: cid,
+      workspace: "ws1",
+      stands: None,
+      ch: "C1",
+      tts: "1.1",
+      action: SlackLiveAction::Working("", None),
+      gen: g_clear,
+    }
+    let stands_job = LocalSlackLiveJob::{
+      data: "",
+      local: cid,
+      workspace: "ws1",
+      stands: None,
+      ch: "C1",
+      tts: "1.1",
+      action: SlackLiveAction::StandsAt("done", ""),
+      gen: g_stands,
+    }
+    st.threads.set(key, SlackThreadQueue::{
+      running: true,
+      latest_gen: g_stands,
+      latest_working_start_gen: g_work,
+      head: 0,
+      queue: [clear_job, stands_job],
+    })
+    (g_work, g_clear, g_stands)
   })
-  SLACK_THREAD_SERIAL.unlock()
 
   let (latest_gen, latest_work_start) = slack_thread_serial_gens(key)
   debug_assert(g_work < latest_gen, "stale Working(working) is superseded by later clear/standsAt")

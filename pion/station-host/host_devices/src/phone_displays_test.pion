@@ -745,7 +745,7 @@ test "parity(adb-displays): revoke cleanup runs am stack remove over station adb
   debug_assert(self_pid != grant_srv.pid && self_pid != phone_srv.pid && grant_srv.pid != phone_srv.pid, "3 distinct PIDs")
   let cfg = DevicesConfig::{ db_path: ":memory:", home_workspace: "ws-rev", self_pid: self_pid }
   let spids : Mutex[Map[String, Int]] = Mutex::new(Map::new())
-  let sm = spids.lock(); sm.set("g-rev", grant_srv.pid); spids.unlock()
+  spids.with_lock(fn(sm) { sm.set("g-rev", grant_srv.pid) })
   // 1) Live grant + allow_station_closing=true: runner PID (self_pid, ppid != self_pid) MUST go to tunnel_tokens!
   let user_tunnel_tok = match admit_grant_door_holders(cfg, store, doors, spids, true, 1800000001000L, "g-rev", "ws-rev", self_pid.to_string(), [self_pid]) {
     Ok(t) => t

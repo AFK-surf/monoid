@@ -10,7 +10,7 @@
 //
 // What one connection read whole is shared with the others of the process on the same file (`SHARED_SCHEMA`), under
 // the cookie it was read under: a connection opened for a moment then asks nothing of `sqlite_master` while the cookie
-// stays. A file is told apart by what the host says of it (`set_schema_file_id`: its device and inode) with the path it
+// stays. A file is told apart by its device and inode (`set_schema_file_id_mode`) with the path it
 // was opened by; none said, nothing is shared. Every value kept there is a `Map`, `Array`, `String` or `Int64` made by
 // the thread putting it (`schema_own_str`): the runtime freezes those whole as they are shared.
 
@@ -51,8 +51,14 @@ let SHARED_SCHEMA_MOST : Int = 16
 /// The key of an entry's cookie in `SHARED_SCHEMA`, beside its `type:name`s (no type begins with NUL).
 let SCHEMA_META_COOKIE : String = "\u{0}cookie"
 
-/// What tells a file apart (`set_schema_file_id`): none or one.
-let SHARED_SCHEMA_FILE_ID : Mutex[Array[(String) -> Option[String]]] = Mutex::new([])
+/// Stat uses the file's device and inode. Fixed lets tests simulate inode reuse.
+pub enum SchemaFileIdMode {
+  Disabled
+  Stat
+  Fixed(String)
+}
+
+let SHARED_SCHEMA_FILE_ID : Mutex[SchemaFileIdMode] = Mutex::new(SchemaFileIdMode::Disabled)
 
 /// The clock of `SHARED_SCHEMA_USED`.
 let SHARED_SCHEMA_TICK : Mutex[Array[Int64]] = Mutex::new([0L])
@@ -64,15 +70,8 @@ let SHARED_SCHEMA_USED : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
 /// `SCHEMA_META_COOKIE`. Locked before `SHARED_SCHEMA_USED`, that before `SHARED_SCHEMA_TICK`.
 let SHARED_SCHEMA : Mutex[Map[String, Map[String, Int64]]] = Mutex::new(Map::new())
 
-/// What tells the file at a path apart (a host's device and inode), or none to share nothing between connections.
-pub fn set_schema_file_id(reader : Option[(String) -> Option[String]]) -> Unit {
-  SHARED_SCHEMA_FILE_ID.with_lock(fn(slot : Array[(String) -> Option[String]]) -> Unit {
-    slot.clear()
-    match reader {
-      Some(f) => slot.push(f)
-      None => ()
-    }
-  })
+pub fn set_schema_file_id_mode(mode : SchemaFileIdMode) -> Unit {
+  SHARED_SCHEMA_FILE_ID.set(mode)
 }
 
 /// Lets go of everything shared.
@@ -92,15 +91,19 @@ fn schema_own_str(s : String) -> String {
 }
 
 /// What this connection's file is shared under: none for a mock, `:memory:` or a URI (its file not told by a path), or
-/// where no file is told apart. The host is asked under its own lock alone (a closure cannot leave it), no other held.
+/// where no file is told apart. Read the file identity outside the lock.
 fn Db::schema_file_key(self : Db) -> Option[String] {
   let path = self.path
   if path == "" || path == ":memory:" || path.starts_with("file:") {
     return None
   }
-  let fid = SHARED_SCHEMA_FILE_ID.with_lock(fn(slot : Array[(String) -> Option[String]]) -> Option[String] {
-    if slot.length() > 0 { (slot[0])(path) } else { None }
-  })
+  let mode = SHARED_SCHEMA_FILE_ID.lock()
+  SHARED_SCHEMA_FILE_ID.unlock()
+  let fid = match mode {
+    Disabled => None
+    Stat => sqlite_ffi::file_id(path)
+    Fixed(id) => Some(id)
+  }
   match fid {
     Some(id) if id != "" => Some(id + "\u{0}" + path)
     _ => None

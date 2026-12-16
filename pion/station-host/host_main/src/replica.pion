@@ -112,7 +112,7 @@ fn close_exporter_child(w : World, worker : proc::Child, pid : AtomicInt) -> Res
   let exit = proc::child_wait(w,worker)
   proc::child_close(w,worker)
   match exit {
-    Err(e) => Err("replica exporter wait failed: " + e)
+    Err(e) => Err("replica exporter wait failed: " + e.to_string())
     Ok(Exited(0)) => closed
     Ok(_) => {
       closed?

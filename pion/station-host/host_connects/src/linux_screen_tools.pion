@@ -202,7 +202,7 @@ fn linux_run_group_command(
           Ok(Eof) => stdout_eof = true
           Ok(Timeout) => ()
           Err(e) => {
-            failed = Some(e)
+            failed = Some(e.to_string())
             tree.kill()
             break
           }
@@ -222,7 +222,7 @@ fn linux_run_group_command(
           Ok(Eof) => stderr_eof = true
           Ok(Timeout) => ()
           Err(e) => {
-            failed = Some(e)
+            failed = Some(e.to_string())
             tree.kill()
             break
           }
@@ -231,13 +231,13 @@ fn linux_run_group_command(
     }
     if failed.is_none() {
       // Wait for real exit inside scope while the cancel/timeout watcher still guards the process group.
-      waited = Some(proc::child_wait(w, child))
+      waited = Some(match proc::child_wait(w, child) { Ok(st) => Ok(st); Err(e) => Err(e.to_string()) })
     }
     host_runtime::cancel(done_tok)
   })
   if failed.is_some() || host_runtime::cancelled(stop) {
     let _ = proc::child_kill_tree(w, child)
-    if waited.is_none() { waited = Some(proc::child_wait(w, child)) }
+    if waited.is_none() { waited = Some(match proc::child_wait(w, child) { Ok(st) => Ok(st); Err(e) => Err(e.to_string()) }) }
     // Ensure every descendant in the process group has exited (ESRCH) before returning to stage cleanup.
     let pg_deadline = clock_monotonic_us() + 500000L
     if hc_pgrp_gone(child.pid) == 0 {

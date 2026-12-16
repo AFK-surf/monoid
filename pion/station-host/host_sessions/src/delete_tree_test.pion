@@ -364,9 +364,7 @@ test "delete_tree: full WaitPool returns 503 with zero writes, usage wait pauses
     waiter: CascadeWaiter::Local(host_http::Pending::waiting(ch_u)),
     budget_ms: INLINE_FS_BUDGET_MS,
   }
-  let m_u = owner.rooms.cascades.lock()
-  m_u.set(op_u, st_u)
-  owner.rooms.cascades.unlock()
+  owner.rooms.cascades.with_lock(fn(m_u) { m_u.set(op_u, st_u) })
   owner.rooms.set_cascade_usage_wait("child", op_u)
   wake_cascade_usage_wait(owner, "child")
   debug_assert(st_u.usage_flushed.contains("child"), "wake_cascade_usage_wait marks usage_flushed")
@@ -374,9 +372,7 @@ test "delete_tree: full WaitPool returns 503 with zero writes, usage wait pauses
     Ok(Some(Request::CascadeDeleteStep(id))) => debug_assert(id == op_u, "wake_cascade_usage_wait posts CascadeDeleteStep")
     _ => panic("expected CascadeDeleteStep from wake_cascade_usage_wait")
   }
-  let m_u2 = owner.rooms.cascades.lock()
-  let _ = m_u2.remove(op_u)
-  owner.rooms.cascades.unlock()
+  owner.rooms.cascades.with_lock(fn(m_u2) { let _ = m_u2.remove(op_u) })
 
   // shared_state == Ok(true) schedules CascadeSharedUploads on owner.failover.waits and commits cleanly.
   let prev_routes = host_upkeep::cloud_delete_routes()
@@ -480,9 +476,7 @@ test "delete_tree: keepRoot, handed-over parent stub, boomerang child, maxDepth/
     waiter: CascadeWaiter::Local(host_http::Pending::waiting(ch_stop)), budget_ms: INLINE_FS_BUDGET_MS,
   }
   let _ = owner.rooms.mark_cascade_closing("k-close")
-  let mc = owner.rooms.cascades.lock()
-  mc.set(999L, st_stop)
-  owner.rooms.cascades.unlock()
+  owner.rooms.cascades.with_lock(fn(mc) { mc.set(999L, st_stop) })
   owner.rooms.set_cascade_usage_wait("k-close", 999L)
   let drained = owner.rooms.drain_cascades_stopping()
   debug_assert(drained.length() == 1, "drain_cascades_stopping returned waiter")

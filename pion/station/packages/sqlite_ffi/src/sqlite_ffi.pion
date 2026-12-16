@@ -1,6 +1,23 @@
 // Direct SQLite FFI wrapper calling `sqlite3_*` exported by `libstillfail_shell.a`
 // through generation-checked C handle tables (`packages/sqlite_ffi/native/station_sqlite.c`).
 
+extern "C" fn stq_file_id(path : Ptr, dev : Ptr, ino : Ptr) -> Int
+
+pub fn file_id(path : String) -> Option[String] {
+  if path == "" || path.contains("\u{0}") { return None }
+  let out = ptr_alloc(16L)
+  let ok = stq_file_id(path.as_cstr(), out, ptr_offset(out, 8L))
+  let _ = path.length()
+  if ok == 0 {
+    ptr_free(out)
+    return None
+  }
+  let dev = ptr_read_i64(out, 0L)
+  let ino = ptr_read_i64(out, 8L)
+  ptr_free(out)
+  Some("file:" + dev.to_string() + ":" + ino.to_string())
+}
+
 extern "C" fn stq_disable_memstatus() -> Int
 
 /// Call before SQLite initializes and before starting threads.

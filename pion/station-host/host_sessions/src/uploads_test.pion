@@ -160,14 +160,10 @@ test "upload parts: per-id lock refcounting and multi-id isolation leave zero le
   let _ = m2.lock()
   m2.unlock()
   book.release_id_lock(id_a)
-  let locks_mid = book.locks.lock()
-  let still_held = locks_mid.contains(id_a)
-  book.locks.unlock()
+  let still_held = book.locks.with_lock(fn(locks_mid) { locks_mid.contains(id_a) })
   debug_assert(still_held, "lock stays while second waiter holds ref")
   book.release_id_lock(id_a)
-  let locks_after = book.locks.lock()
-  let count_after = locks_after.length()
-  book.locks.unlock()
+  let count_after = book.locks.with_lock(fn(locks_after) { locks_after.length() })
   debug_assert(count_after == 0, "lock map empty after final release")
 
   // Interleaved uploads for two distinct ids do not interfere and leave zero locks behind.
@@ -181,9 +177,7 @@ test "upload parts: per-id lock refcounting and multi-id isolation leave zero le
   let pa = match base_codec::json_get(base_codec::json_get(ja, "file").unwrap_or(base_codec::json_null()), "path") { Some(Str(p)) => p; _ => panic("pa") }
   let pb = match base_codec::json_get(base_codec::json_get(jb, "file").unwrap_or(base_codec::json_null()), "path") { Some(Str(p)) => p; _ => panic("pb") }
   debug_assert(read_text_strict(pa) == "aaaaAAAA" && read_text_strict(pb) == "bbbBBB", "isolated contents")
-  let locks_end = book.locks.lock()
-  let end_len = locks_end.length()
-  book.locks.unlock()
+  let end_len = book.locks.with_lock(fn(locks_end) { locks_end.length() })
   debug_assert(end_len == 0, "no leaked locks after save_part")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

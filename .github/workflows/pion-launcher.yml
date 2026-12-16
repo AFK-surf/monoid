@@ -64,6 +64,12 @@ jobs:
             ~/.cache/pion-station-zig/0.16.0
             ~/.cache/zig
           key: pion-launcher-zig-0.16.0
+      - name: Restore shared Zig
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.tool_cache }}/zig-0.16.0
+          key: zig-linux-x64-0.16.0-zb-0.24.1
+
       - name: Restore Pion git checkouts
         uses: actions/cache/restore@v6
         with:
@@ -88,6 +94,8 @@ jobs:
           PION_REQUIRE_PINNED: "1"
         run: |
           set -euo pipefail
+          zig="$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0/zig"
+          if [ -x "$zig" ]; then export ZIG_BIN="$zig"; fi
           eval "$(sh pion/station/scripts/ensure-pionc.sh --print-env)"
           p=pion/launcher
           pionc fmt --check "$p"

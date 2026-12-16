@@ -199,9 +199,7 @@ test "parity(feishu): group_notify_live dispatches local Feishu connect to remot
   let wkey = "feishu-work:\nfs_loc\noc_loc\nom_root_loc"
   let _ = feishu_work_stage_pending(wkey, "pending", "")
   feishu_work_cancel_pending(wkey, drop_gen=true)
-  let gm = FEISHU_WORK_GEN.lock()
-  let leaked = gm.contains(wkey)
-  FEISHU_WORK_GEN.unlock()
+  let leaked = FEISHU_WORK_GEN.with_lock(fn(gm) { gm.contains(wkey) })
   debug_assert(!leaked, "FEISHU_WORK_GEN must be removed on drop_gen=true")
   st.close()
 }
