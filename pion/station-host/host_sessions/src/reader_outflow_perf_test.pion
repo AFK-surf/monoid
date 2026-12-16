@@ -848,7 +848,12 @@ test "reader-outflow-perf: batch members seek each thread once and keep SQLite j
   let reference = objects(1)
   rop_assert(reference.contains("\"thread\":50") && fast(1) == reference, "single thread parity: " + reference)
   let queries : Array[(String, Array[base_codec::Json], Int)] = []
+  let lookups : Array[(String, Array[base_codec::Json])] = []
   db.set_query_observer(Some(fn(sql : String, params : Array[base_codec::Json], count : Int, vm : Int) -> Unit {
+    if sql.contains("CROSS JOIN threads t") || sql.contains("CROSS JOIN sessions s") {
+      rop_assert(count == 50, "expected one row per distinct key: " + sql)
+      lookups.push((sql, params))
+    }
     if sql.contains("CROSS JOIN thread_sessions ts") {
       rop_assert(count == 53, "duplicate thread or missing member: " + count.to_string())
       queries.push((sql, params, vm))
@@ -858,6 +863,13 @@ test "reader-outflow-perf: batch members seek each thread once and keep SQLite j
   let other = objects(50)
   db.set_query_observer(None)
   rop_assert(page == other && !page.contains("_rowid"), "batch parity: " + rop_first_diff(page, other))
+  rop_assert(lookups.length() == 4, "one thread and one session lookup per batch")
+  for lookup in lookups {
+    let (sql, params) = lookup
+    let plan = rpl_plan(db, sql, params)
+    let seek = if sql.contains("CROSS JOIN threads t") { "SEARCH t USING INTEGER PRIMARY KEY" } else { "SEARCH s USING INDEX sqlite_autoindex_sessions_1" }
+    rop_assert(plan.contains("SCAN j VIRTUAL TABLE") && plan.contains(seek) && !plan.contains("LIST SUBQUERY") && !plan.contains("TEMP B-TREE"), plan)
+  }
   rop_assert(queries.length() == 2, "one member query per batch")
   for query in queries {
     let (sql, params, vm) = query
