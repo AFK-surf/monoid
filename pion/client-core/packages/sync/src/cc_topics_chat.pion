@@ -672,6 +672,11 @@ fn ClientCore::overview_parts_forget(self : ClientCore, gone : (String) -> Bool)
     if gone(k.split("\u{1}")[0]) { keys.push(k) }
   }
   for k in keys { let _ = self.overview_parts.remove(k) }
+  let profiles : Array[String] = []
+  for k in self.chat_profiles.keys() {
+    match self.chat_profiles.get(k) { Some((st, _, _)) if gone(st) => profiles.push(k); _ => () }
+  }
+  for k in profiles { let _ = self.chat_profiles.remove(k) }
   let order = self.overview_parts_order
   let kept : Array[String] = []
   for st in order { if !gone(st) { kept.push(st) } }
@@ -721,7 +726,7 @@ fn ClientCore::chat_profile_reader(self : ClientCore, station : String, part : b
     match profiles.get(id) {
       Some(profile) => profile
       None => {
-        let profile = self.profile_shown(station, store::station_view_part(self.db, station, "profiles", profile=Some(id)))
+        let profile = self.profile_shown(station, self.chat_profile_parsed(station, id))
         profiles.set(id, profile)
         profile
       }
@@ -732,6 +737,8 @@ fn ClientCore::chat_profile_reader(self : ClientCore, station : String, part : b
 enum AttentionOf {
   Pair(base_codec::Json, base_codec::Json)
   Text(String)
+  /// The agent's session, its station's part and its own profile (`attention_made_at_parts`).
+  Parts(base_codec::Json, base_codec::Json, Option[base_codec::Json])
 }
 
 /// When a chat's agent's attention was made (`views.ts` `agent`, called as the chat's view is made, reading
@@ -775,11 +782,15 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost,
     overview_parts: fn(session : session_state::RawSession, connect : Option[String]) -> Array[(String, base_codec::Json)] {
       let raw = session.as_json()
       let from = self.spent_begin()
-      let overview = match present::cj_string(raw, "profile") {
-        Some(id) if present::cj_is_obj(part) => present::cj_with(part, "profiles", base_codec::json_arr([profile(id)]))
-        _ => part
+      let own = match present::cj_string(raw, "profile") {
+        Some(id) if present::cj_is_obj(part) => Some(profile(id))
+        _ => None
       }
-      let made = self.attention_made_at(station, raw, overview, c.now)
+      let overview = match own {
+        Some(p) => present::cj_with(part, "profiles", base_codec::json_arr([p]))
+        None => part
+      }
+      let made = self.attention_made_at_parts(station, raw, part, own, overview, c.now)
       self.attention_asked.set(present::cj_text(raw, "key").unwrap_or(""), AttentionAsked::{ station, raw, overview, connect })
       let parts = present::chat_agent_overview_parts(overview, raw, connect, c, profile_by_id=Some(profile), attention_now=Some(made))
       self.spent_end("chat.project.agents", from)

@@ -389,6 +389,14 @@ fn ClientCore::evaluate_connects_topic(self : ClientCore, id : Int64, topic : pr
     Some(s) => s
     None => return Some(protocol::CoreEvent::Waiting(id))
   }
+  // (every readable station's part kept read in one statement, as a station's rows are: each read after asks none)
+  if store::row_cache_trusted(self.db) {
+    let readable : Array[String] = []
+    for s in infos {
+      if self.can_read_station(s.address) && self.can_read_station_key(s.address, "chats:" + s.address) { readable.push(s.address) }
+    }
+    if readable.length() >= 2 { let _ = store::station_part_batch(self.db, readable, "connects") }
+  }
   let stations : Array[present::ConnectsStation] = []
   for s in infos {
     if !self.can_read_station(s.address) {
