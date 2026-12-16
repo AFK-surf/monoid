@@ -1245,6 +1245,7 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
     None
   }
   let start_dirty = self.woke.overview_dirty_gen
+  let start_inline = self.woke.overview_kept_inline
   let hdrs : Array[(String, String)] = [("accept", "application/json")]
   match held_tag {
     Some(tag) => hdrs.push(("if-none-match", tag))
@@ -1299,6 +1300,13 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
         self.overview_fetch = None
         self.overview_refused = None
         self.overview_answered(read.seq)
+        self.read_overview_unread()
+      }
+      // (a write's answer carried its overview while this was out: what this read says is older, never written over it;
+      // read again in its place, answered as that one is)
+      effect::Exit::Succeeded(reply) if reply.status >= 200 && reply.status < 300 && self.woke.overview_kept_inline != start_inline => {
+        self.overview_fetch = None
+        self.overview_unread = true
         self.read_overview_unread()
       }
       effect::Exit::Succeeded(reply) if reply.status >= 200 && reply.status < 300 => {
@@ -1392,6 +1400,7 @@ fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String,
     self.write_overview(b, base_codec::Json::Obj(fs), events, overview_tag=overview_tag)
   }) {
     sql::SqlResult::Ok(n) => {
+      self.woke.overview_commit_gen += 1
       match applied {
         Some(seq) if clean && seq > self.overview_read_done => self.overview_read_done = seq
         _ => ()

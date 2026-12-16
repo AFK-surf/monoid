@@ -57,6 +57,13 @@ let PUT_PATHS : Int = 4
 /// taken out; once it says so, as it says it (its own progress shown).
 let PUT_BEGUN : Int = 5
 
+/// The station says no item of that `id` in its list (the item deleted): till then the item is shown as none, wherever
+/// its list is read. Its one field is `PUT_ITEM_GONE`, written into no object.
+let PUT_REMOVED : Int = 6
+
+/// `PUT_REMOVED`'s one field: no field of any object a station says.
+let PUT_ITEM_GONE : String = "\u{4}removed"
+
 /// What a thing said of its run before, never shown beside a run begun here.
 let PUT_BEGUN_CLEARS : Array[String] = ["percent", "progress", "message"]
 
@@ -171,7 +178,7 @@ fn put_root(name : String, params : base_codec::Json, fields : Array[(String, St
 let PUT_OPS : Array[String] = [
   "profile.put", "profile.share", "connect.put", "runtime.setEnabled", "search.setPersonal", "diagnostics.setLogs",
   "autoChats.save", "archiving.save", "context.setAfresh", "network.setCongestion", "software.channel", "software.auto",
-  "automaticDecisions.save", "slack.identity", "profile.addModel", "drive.setRoots", "skill.share",
+  "automaticDecisions.save", "slack.identity", "profile.addModel", "drive.setRoots", "skill.share", "profile.delete",
 ]
 
 /// Field `f` of a thing, given the strings `PUT_HAS` asks it to have, each apart: `models` and `gpt-x` make
@@ -246,6 +253,20 @@ fn begun_plan(name : String, params : base_codec::Json, lang : String, shown : (
   Some(PutPlan::{ at, sets: [PutSet::{ field: "state", value: base_codec::json_obj(fields), how: PUT_BEGUN }] })
 }
 
+/// The item of its station's overview write `name` (of `PUT_OPS`) with `params` writes, whatever it shows of it: a write
+/// that shows nothing still goes behind the writes of that item on their way (`call_put`). None where it names none.
+fn put_op_target(name : String, params : base_codec::Json) -> Option[PutAt] {
+  let list = match name {
+    "profile.put" | "profile.delete" | "profile.share" | "profile.addModel" => "profiles"
+    "connect.put" => "connects"
+    _ => return None
+  }
+  match present::cj_text(params, "id") {
+    Some(id) if id.length() > 0 => Some(PutAt::Item(list, id))
+    _ => None
+  }
+}
+
 /// What write `name` with `params` sets of its station's overview, where it is shown at once; `shown` reads a thing as
 /// it is shown now (for a write that says what it sets only of what is there).
 fn put_plan(name : String, params : base_codec::Json, shown : (PutAt) -> base_codec::Json) -> Option[PutPlan] {
@@ -258,6 +279,24 @@ fn put_plan(name : String, params : base_codec::Json, shown : (PutAt) -> base_co
         (Some(id), Some(sets)) if id.length() > 0 => Some(PutPlan::{ at: PutAt::Item("profiles", id), sets })
         _ => None
       }
+    }
+    // (a profile of the station's own deleted: one shown, neither a copy shared from another station nor one gone
+    // already; any other is the station's to refuse)
+    "profile.delete" => {
+      let id = match present::cj_text(params, "id") {
+        Some(id) if id.length() > 0 => id
+        _ => return None
+      }
+      let at = PutAt::Item("profiles", id)
+      let cur = shown(at)
+      let copy = match present::cj_get(cur, "sharedFrom") {
+        None | Some(base_codec::Json::Null) => false
+        _ => true
+      }
+      if !present::cj_is_obj(cur) || copy || present::cj_text(present::cj_at(cur, "share"), "role") == Some("user") {
+        return None
+      }
+      Some(PutPlan::{ at, sets: [PutSet::{ field: PUT_ITEM_GONE, value: base_codec::Json::Null, how: PUT_REMOVED }] })
     }
     "search.setPersonal" => put_root("search", params, [("personal", "b")], true)
     "diagnostics.setLogs" => put_root("diagnostics", params, [("logs", "b")], true)

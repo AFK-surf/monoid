@@ -1019,6 +1019,32 @@ fn ClientCore::pc_account_again(
     }
   }
   let item = present::account_item(stations, key, list, self.lang, self.cloud_origin)
+  let ord_by : Map[String, Int] = Map::new()
+  for m in members {
+    ord_by.set(pc_row_key(m.address, m.pid), m.ord)
+  }
+  let member_ranks = present::account_member_ranks(stations, list, self.lang, self.cloud_origin)
+  let existing_ranks = match store::pc_ranks_of(self.db, ws, key) {
+    sql::SqlResult::Ok(m) => m
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  let rank_batch = store::PcBatch::new()
+  for i in 0..<list.length() {
+    let addr = list[i].0.station
+    let pid = present::account_pid(list[i].1)
+    let rk = member_ranks[i]
+    let ord = ord_by.get(pc_row_key(addr, pid)).unwrap_or(0)
+    if existing_ranks.get(addr + "\n" + pid) != Some((rk, ord)) {
+      match store::pc_put_rank(b, ws, key, addr, pid, rk, ord, Some(rank_batch)) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+  }
+  match rank_batch.flush(b) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
   let (rank, mid, title16) = present::account_order(item)
   let rep_address = present::cj_string(item, "station").unwrap_or(members[0].address)
   let rep_pid = present::account_pid(present::cj_at(item, "profile"))
@@ -1116,6 +1142,10 @@ fn ClientCore::pc_account_list(self : ClientCore, roster : PcRoster, members : A
         sql::SqlResult::Err(e) => return Err(e)
       }
       let p = if shown { self.profile_shown(m.address, raw) } else { raw }
+      // (one shown deleted is no member of its account: `profile_removed`)
+      if p is base_codec::Json::Null {
+        continue
+      }
       (p, pc_listed_row(p, self.lang))
     }
     let s = match station_of(rs) {
@@ -1335,4 +1365,31 @@ fn ClientCore::pc_link_differs(self : ClientCore, st : String) -> Bool {
     }
     _ => true
   }
+}
+
+/// Whether `ws`'s kept accounts index (`pc_*`) is active and still behind `station` (dirty or regrouping):
+/// schedules `pc_settle_soon(ws)` when returning `true` so `PUT_REMOVED` tombstones held for `pc_*` always converge.
+fn ClientCore::pc_awaiting_station(self : ClientCore, ws : String, station : String) -> Bool {
+  let has_index = self.pc.built.get(ws).is_some() || self.pc.building.get(ws).is_some() || match store::pc_view_of(self.db, ws) {
+    sql::SqlResult::Ok(Some(_)) => true
+    _ => false
+  }
+  if !has_index || self.pc.unkept.get(ws).is_some() {
+    return false
+  }
+  let roster = match self.pc_roster(ws) {
+    Some(r) => r
+    None => return false
+  }
+  if !self.pc_confirmed(ws, roster) {
+    return false
+  }
+  let dirty = self.pc.regroup_left.get(ws).is_some() || match store::pc_station_dirty(self.db, station) {
+    sql::SqlResult::Ok(true) => true
+    _ => false
+  }
+  if dirty {
+    self.pc_settle_soon(ws)
+  }
+  dirty
 }
