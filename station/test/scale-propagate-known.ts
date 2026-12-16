@@ -13,9 +13,9 @@ export const KNOWN_RUN: Record<string, number> = {
   "a message, propagated | station | 2416fa2576982eaa | calls": 6,
   "a message, propagated | station | 2416fa2576982eaa | steps": 1035,
   "a message, propagated | station | 2416fa2576982eaa | stepsMax": 1387,
-  "a message, propagated | station | 6749e1dcf039d100 | calls": 6,
-  "a message, propagated | station | 6749e1dcf039d100 | steps": 64519,
-  "a message, propagated | station | 6749e1dcf039d100 | stepsMax": 86018,
+  "a message, propagated | station | 89d671b747fec5c3 | calls": 6,
+  "a message, propagated | station | 89d671b747fec5c3 | steps": 9013,
+  "a message, propagated | station | 89d671b747fec5c3 | stepsMax": 12012,
   "a message, propagated | station | 6da49407294bc3d9 | steps": 6020,
   "a message, propagated | station | 6da49407294bc3d9 | stepsMax": 6020,
   "a message, propagated | station | 6de94eeaba6c66d1 | calls": 7,
@@ -51,9 +51,9 @@ export const KNOWN_TEN: Record<string, number> = {
   "a message, propagated | station | 2416fa2576982eaa | calls": 15,
   "a message, propagated | station | 2416fa2576982eaa | steps": 1381,
   "a message, propagated | station | 2416fa2576982eaa | stepsMax": 1387,
-  "a message, propagated | station | 6749e1dcf039d100 | calls": 15,
-  "a message, propagated | station | 6749e1dcf039d100 | steps": 86019,
-  "a message, propagated | station | 6749e1dcf039d100 | stepsMax": 86019,
+  "a message, propagated | station | 89d671b747fec5c3 | calls": 15,
+  "a message, propagated | station | 89d671b747fec5c3 | steps": 12013,
+  "a message, propagated | station | 89d671b747fec5c3 | stepsMax": 12013,
   "a message, propagated | station | 6da49407294bc3d9 | steps": 6020,
   "a message, propagated | station | 6da49407294bc3d9 | stepsMax": 6020,
   "a message, propagated | station | 6de94eeaba6c66d1 | calls": 16,
@@ -93,8 +93,8 @@ export const WHY: Record<string, string> = {
     "Part of outflowChats, read again whole after a chat moves: the Comma statistics' fast rebuild (stats.ts, a second after the change) and each peer's read its whole 31-day window, this station's chats in it a page of 1000 at a time, so its runs and steps grow with the chats in the window while the change is one message. Mender: the monitoring line, moving the Comma statistics to an incremental read (the outflowChats profile's fix 2); until it lands this is known.",
   "2416fa2576982eaa":
     "Part of outflowChats, read again whole after a chat moves: the Comma statistics' fast rebuild (stats.ts, a second after the change) and each peer's read its whole 31-day window, this station's chats in it a page of 1000 at a time, so its runs and steps grow with the chats in the window while the change is one message. Mender: the monitoring line, moving the Comma statistics to an incremental read (the outflowChats profile's fix 2); until it lands this is known.",
-  "6749e1dcf039d100":
-    "Part of outflowChats, read again whole after a chat moves: the Comma statistics' fast rebuild (stats.ts, a second after the change) and each peer's read its whole 31-day window, this station's chats in it a page of 1000 at a time, so its runs and steps grow with the chats in the window while the change is one message. Mender: the monitoring line, moving the Comma statistics to an incremental read (the outflowChats profile's fix 2); until it lands this is known.",
+  "89d671b747fec5c3":
+    "outflowChats' one walk of a page's chats along thread_people's key (up to 1000 chats, 4 rows a chat and 65 more at most), in place of the recursive top 64 a chat (6749e1dcf039d100, 64,519 steps at three times the station). The Comma statistics rebuild and peer reads still cover the full 31-day window after one message. Mender: the monitoring line, moving the Comma statistics to an incremental read (the outflowChats profile's fix 2); until it lands this is known.",
   "6da49407294bc3d9":
     "Part of outflowChats, read again whole after a chat moves: the Comma statistics' fast rebuild (stats.ts, a second after the change) and each peer's read its whole 31-day window, this station's chats in it a page of 1000 at a time, so its runs and steps grow with the chats in the window while the change is one message. Mender: the monitoring line, moving the Comma statistics to an incremental read (the outflowChats profile's fix 2); until it lands this is known.",
   "6de94eeaba6c66d1":

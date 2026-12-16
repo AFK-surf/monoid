@@ -734,7 +734,8 @@ test "reader-outflow-perf: paired reads lookup and wide thread_people early-stop
       if sql.contains("CROSS JOIN reads r") {
         reads_vm = reads_vm + vm
       }
-      if sql.contains("top_p(thread, author, rn)") {
+      // (every read of the page's `thread_people` rows but the `slack:` authors past row 64)
+      if sql.contains("thread_people") && !sql.contains("'slack:'") {
         people_vm = people_vm + vm
       }
     }),
@@ -747,8 +748,9 @@ test "reader-outflow-perf: paired reads lookup and wide thread_people early-stop
   rop_assert(fast_out.contains("\"wide-c\""), "expected wide-c router connect")
   // Paired (viewer, thread) seek takes ~1,400 VM steps for 101 pairs vs >64,000 for Cartesian IN x IN.
   rop_assert(reads_vm > 0 && reads_vm < 8000, "paired reads lookup must stay linear (<8000 VM steps for 101 pairs), got " + reads_vm.to_string())
-  // Recursive keyset top-64 stops at 64 rows on the 2,048-author thread (~8,000 VM steps total vs >70,000 window scan).
-  rop_assert(people_vm > 0 && people_vm < 30000, "wide thread_people must early-stop at 64 rows (<30000 VM steps), got " + people_vm.to_string())
+  // The walk stops at its limit (469 rows) inside the 2,048-author thread and the capped read stops at 64 rows there
+  // (~7,900 steps in all vs >70,000 for a window scan).
+  rop_assert(people_vm > 0 && people_vm < 12000, "wide thread_people must early-stop at 64 rows (<12000 VM steps), got " + people_vm.to_string())
 
   db.close()
   host_native::release_shell()
