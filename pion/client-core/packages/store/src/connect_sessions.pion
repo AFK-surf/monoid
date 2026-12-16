@@ -29,7 +29,13 @@ fn connect_ids(row : String) -> String {
   "json_each(json_insert(CASE WHEN json_type(" + s + ", '$.boundTo') = 'array' THEN json_extract(" + s + ", '$.boundTo') ELSE '[]' END, '$[#]', json_extract(" + s + ", '$.connect'))) AS j"
 }
 
-fn connect_running_defs(filling : Bool) -> Array[(String, String)] {
+// Both sides can have a NULL process. Compare the inputs, including the JSON fallback,
+// only if at least one side counts. Multi-path extraction keeps numbers distinct from text.
+fn connect_running_fields(row : String) -> String {
+  "json_extract(" + active_summary(row) + ",'$.connect','$.boundTo','$.process')"
+}
+
+fn connect_running_defs(filling : Bool, prior~ : Bool = false) -> Array[(String, String)] {
   let name = if filling { "session_connect_running_fill" } else { "session_connect" }
   let counted = fn(r : String) -> String {
     if filling {
@@ -42,7 +48,12 @@ fn connect_running_defs(filling : Bool) -> Array[(String, String)] {
   let remove = " WHERE " + was + " AND station = old.station AND connect_id IN (SELECT j.value FROM " + connect_ids("old") + " WHERE " + ids + ")"
   let drop = "UPDATE session_connect_running SET n = n - 1" + remove + "; DELETE FROM session_connect_running" + remove + " AND n <= 0;"
   let add = "INSERT INTO session_connect_running SELECT DISTINCT new.station, j.value, 1 FROM " + connect_ids("new") + " WHERE " + now + " AND " + ids + " ON CONFLICT(station, connect_id) DO UPDATE SET n = n + 1;"
-  // Preserve the steady DDL on upgrade. Only the prefix depends on the key.
+  // The fill also depends on the key and the cursor. Keep its triggers unchanged.
+  let active = "(" + was + ") OR (" + now + ")"
+  let changed = if filling || prior { active } else {
+    "(" + active + ") AND (old.station IS NOT new.station OR old.listed IS NOT new.listed OR old.process IS NOT new.process OR old.connect IS NOT new.connect OR " +
+    connect_running_fields("old") + " IS NOT " + connect_running_fields("new") + ")"
+  }
   let columns = if filling { "station, key, listed, process, connect, summary" } else { "station, listed, process, connect, summary" }
   let table = if filling {
     (name, "CREATE TABLE IF NOT EXISTS session_connect_running_fill (k INTEGER PRIMARY KEY CHECK(k=1), station TEXT, key TEXT) WITHOUT ROWID")
@@ -53,8 +64,12 @@ fn connect_running_defs(filling : Bool) -> Array[(String, String)] {
     table,
     (name + "_put", "CREATE TRIGGER IF NOT EXISTS " + name + "_put AFTER INSERT ON session WHEN " + now + " BEGIN " + add + " END"),
     (name + "_drop", "CREATE TRIGGER IF NOT EXISTS " + name + "_drop AFTER DELETE ON session WHEN " + was + " BEGIN " + drop + " END"),
-    (name + "_set", "CREATE TRIGGER IF NOT EXISTS " + name + "_set AFTER UPDATE OF " + columns + " ON session WHEN (" + was + ") OR (" + now + ") BEGIN " + drop + add + " END"),
+    (name + "_set", "CREATE TRIGGER IF NOT EXISTS " + name + "_set AFTER UPDATE OF " + columns + " ON session WHEN " + changed + " BEGIN " + drop + add + " END"),
   ]
+}
+
+fn connect_running_prior_set_ddl() -> String {
+  connect_running_defs(false, prior=true)[3].1.replace(" IF NOT EXISTS", "")
 }
 
 fn connect_count_page(page : String) -> String {

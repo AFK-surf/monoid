@@ -452,7 +452,7 @@ pub fn ensure_session_detail(db : sql::Sql) -> sql::SqlResult[Unit] {
       sql::SqlResult::Ok(_) => ()
     }
     let had : Map[String, String] = Map::new()
-    match b.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'session'") {
+    match b.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'session' AND name GLOB 'session_detail_sync_*'") {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rows) => {
         for r in rows {
