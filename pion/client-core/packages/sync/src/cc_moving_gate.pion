@@ -143,7 +143,11 @@ fn ClientCore::moving_now(self : ClientCore, station : String, part : base_codec
   let ws = moving_ws_of(station)
   let named = fn(id : String) -> String { self.chat_station_name(ws + "/" + id) }
   match views::moving_of(present::cj_get(part, "chats").unwrap_or(base_codec::Json::Null), keys, named, lang, offline=check == "offline", checking=check == "checking", brief=brief) {
-    Some(m) => return Some(m)
+    Some(m) => {
+      if brief || check != "" { return Some(m) }
+      let role = self.choose_role(ws)
+      return Some(present::cj_with(m, "canMove", base_codec::json_bool(role == "owner" || role == "admin")))
+    }
     None => ()
   }
   match self.move_asked_of(station, keys) {
@@ -274,6 +278,7 @@ fn ClientCore::moving_job_owner(self : ClientCore, runner : String, id : String)
 /// The gate (`movingRefusal`): call `name` with `params` (aimed where its chat is now) refused, its chat going to another
 /// station now and the call a write; none where it goes on.
 fn ClientCore::moving_gate(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  if name == "move.pause" || name == "move.resume" || name == "move.stop" { return None }
   if call_doing_written(name).is_none() {
     return None
   }

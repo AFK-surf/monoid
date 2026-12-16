@@ -896,6 +896,12 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
     let body = p_pick_into([("from", base_codec::json_str(from))], params, ["module", "item", "all"])
     return make_station_op(params, "POST", "/move/back", Some(body), OpEffect::Move)
   }
+  if op == "move.pause" {
+    return make_station_op(params, "POST", "/move/pause", Some(base_codec::json_obj([])), OpEffect::Move)
+  }
+  if op == "move.resume" {
+    return make_station_op(params, "POST", "/move/resume", Some(base_codec::json_obj([])), OpEffect::Move)
+  }
   if op == "move.stop" {
     return make_station_op(params, "POST", "/move/stop", Some(base_codec::json_obj([])), OpEffect::Move)
   }

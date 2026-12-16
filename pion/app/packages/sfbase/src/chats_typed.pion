@@ -117,7 +117,7 @@ pub fn chat_item_from_typed(t : core_bus::TypedChatItem) -> ChatItem {
     deletable: t.deletable,
     has_opened: t.has_opened,
     moving: match t.moving {
-      Some(m) => Some(ChatMoving::{
+      Some(m) => Some(ChatMoving::{ can_move: false, can_pause: false, paused: false, stopping: false,
         to: m.to,
         text: m.text,
         held: m.held,

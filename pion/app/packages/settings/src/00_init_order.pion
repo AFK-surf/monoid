@@ -2632,6 +2632,7 @@ let words_keys : String =
 "core-views.move.state.cannot\u{1e}" +
 "core-views.move.state.failed\u{1e}" +
 "core-views.move.state.moving\u{1e}" +
+"core-views.move.state.paused\u{1e}" +
 "core-views.move.state.stopped\u{1e}" +
 "core-views.move.state.there\u{1e}" +
 "core-views.move.summary.failed\u{1e}" +
@@ -5153,6 +5154,7 @@ let en_packed : String =
 "Can't move\u{1e}" +
 "Failed\u{1e}" +
 "Moving\u{1e}" +
+"Paused\u{1e}" +
 "Stopped · waiting for “{what}”\u{1e}" +
 "Moved\u{1e}" +
 "{n} failed\u{1f}1 failed\u{1e}" +
@@ -7662,6 +7664,7 @@ let ja_packed : String =
 "移行不可\u{1e}" +
 "失敗\u{1e}" +
 "移行中\u{1e}" +
+"一時停止中\u{1e}" +
 "停止中 · 「{what}」待ち\u{1e}" +
 "移行済み\u{1e}" +
 "{n} 件失敗\u{1e}" +
@@ -10171,6 +10174,7 @@ let ko_packed : String =
 "이전 불가\u{1e}" +
 "실패\u{1e}" +
 "이전 중\u{1e}" +
+"일시 정지됨\u{1e}" +
 "중지됨 · ‘{what}’ 대기 중\u{1e}" +
 "이전됨\u{1e}" +
 "{n}개 실패\u{1e}" +
@@ -12680,6 +12684,7 @@ let zh_packed : String =
 "无法迁移\u{1e}" +
 "失败\u{1e}" +
 "迁移中\u{1e}" +
+"已暂停\u{1e}" +
 "已停 · 等「{what}」\u{1e}" +
 "已迁移\u{1e}" +
 "{n} 项失败\u{1e}" +
@@ -15189,6 +15194,7 @@ let zh_tw_packed : String =
 "無法遷移\u{1e}" +
 "失敗\u{1e}" +
 "遷移中\u{1e}" +
+"已暫停\u{1e}" +
 "已停 · 等「{what}」\u{1e}" +
 "已遷移\u{1e}" +
 "{n} 項失敗\u{1e}" +

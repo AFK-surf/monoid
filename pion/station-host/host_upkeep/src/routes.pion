@@ -167,7 +167,7 @@ fn HeldMovePlans::page_counted(self : HeldMovePlans, key : String, ws : String, 
                   if moving_waits != "" {
                     copy.push(("waits", base_codec::json_str(moving_waits)))
                   }
-                  page.push(base_codec::json_obj(copy))
+                  page.push(moving_row(copy,moving))
                 }
                 _ => page.push(item)
               }
@@ -235,7 +235,7 @@ pub fn move_view_live(ws : String,read : MoveRead,plan : MoveSnapshot,moving : b
             if moving_waits != "" {
               copy.push(("waits",base_codec::json_str(moving_waits)))
             }
-            page.push(base_codec::json_obj(copy))
+            page.push(moving_row(copy,moving))
           }
           _ => page.push(item)
         }
@@ -352,4 +352,12 @@ fn UpkeepRoutes::dispatch(self : UpkeepRoutes,w : World,t : host_runtime::Cancel
       Ok(base_codec::json_stringify(base_codec::json_arr(versions)))
     }
   }
+}
+
+// Keep the item and header on the same live snapshot, including on a held plan.
+fn moving_row(fields : Array[(String,base_codec::Json)], moving : base_codec::Json) -> base_codec::Json {
+  if jget(moving,"paused") is Bool(true) { base_codec::json_obj_set(fields,"paused",base_codec::json_bool(true)) }
+  let progress = jget(moving,"progress")
+  if progress is Obj(_) { base_codec::json_obj_set(fields,"progress",progress) }
+  base_codec::json_obj(fields)
 }

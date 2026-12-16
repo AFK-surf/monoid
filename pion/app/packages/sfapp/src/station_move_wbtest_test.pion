@@ -265,7 +265,8 @@ test "a module with something moving opens by itself: what moves now over it, ea
     if !(move_said(t, "聊天 · 修复登录后首页闪白 · 12 MB / 40 MB")) { panic("assertion failed at station_move_wbtest.mbt:245: \{dmath::format_double_shortest(w)}: " + move_all_words(t)) }
     let now = move_at(t, "聊天 · 修复登录后首页闪白 · 12 MB / 40 MB")
     let stop = move_at(t, "停止")
-    if !((stop.1 + stop.3 / 2.0 - (now.1 + now.3 / 2.0)).abs() <= 2.0) { panic("assertion failed at station_move_wbtest.mbt:248: \{dmath::format_double_shortest(w)}: 停止 on its line") }
+    let pause = move_at(t, "暂停")
+    if pause.1 < now.1 + now.3 || stop.0 <= pause.0 || (pause.1 - stop.1).abs() > 2.0 { panic("expected 暂停 and 停止 together below the transfer details") }
     move_scroll(t, 500.0, x=w - 200.0)
     move_audit(t, "\{dmath::format_double_shortest(w)}")
     let states = [
@@ -289,7 +290,7 @@ test "a module with something moving opens by itself: what moves now over it, ea
       if !(t.find(why) is Some(_)) { panic("assertion failed at station_move_wbtest.mbt:269: \{dmath::format_double_shortest(w)}: \{why}: " + move_all_words(t)) }
     }
     if !(move_said(t, "草稿")) { panic("assertion failed at station_move_wbtest.mbt:271: expected true") }
-    // (while it runs 停止 is the only action: no 全部迁移, no module's or item's 迁移, 迁回 or 重试, nothing to choose
+    // (while it runs only the current transfer has actions: no 全部迁移, no module's or item's 迁移, 迁回 or 重试, nothing to choose
     // where it goes)
     for x in ["全部迁移", "迁移", "迁回", "重试"] {
       if !(!move_said(t, x)) { panic("assertion failed at station_move_wbtest.mbt:275: \{dmath::format_double_shortest(w)}: \{x} while a turn runs: " + move_all_words(t)) }
@@ -936,7 +937,9 @@ fn check_remote_move(cold : Bool) -> Unit {
 
   let check = fn(station : String) {
     if sfbase::chat_move_asked("ws1/st1", "s-c1") { panic("unexpected local ask") }
-    let cap = collections::arr_iter(t.semantics()).find_first(fn(g) { g.role == .Button && !g.hidden && g.rect.1 > 400.0 && g.label == station + " · Claude" })
+    let buttons = collections::arr_filter(t.semantics(), fn(g) { g.role == .Button && !g.hidden && g.rect.1 > 400.0 })
+    guard collections::arr_iter(buttons).find_first(fn(g) { g.label == "Claude" }) is Some(_) else { panic("missing Claude") }
+    let cap = collections::arr_iter(buttons).find_first(fn(g) { g.label == station })
     guard cap is Some(button) else { panic("missing station button for " + station) }
     if bar_words_inks(t, station, button.rect).is_empty() { panic("station name not drawn in its button") }
     let field = collections::opt_unwrap(collections::arr_iter(t.semantics()).find_first(fn(s) { s.role == .TextField && s.value == words }))
@@ -1018,4 +1021,41 @@ test "remote Cedar without local ask when the page holds its row after the compo
   sfbase::let_go(src, "late-row")
   sfbase::let_go(src, sfbase::chat_scope(r.station, r.session))
   sffixture::fix_clock.v = Option::None
+}
+
+///|
+test "station move: pausing keeps the bytes on the active item and resuming restores both controls" {
+  let calls : Array[Made] = []
+  let t = move_tester(calls, "settings-station-move-chats")
+  move_press(t, "暂停")
+  t.run_for(ui::move_most_ms)
+  move_audit(t, "paused")
+  if !move_said(t, "文件传输已暂停") || !move_said(t, "已暂停 · 12 MB / 40 MB") { panic(move_all_words(t)) }
+  move_press(t, "继续")
+  t.run_for(ui::move_most_ms)
+  if !move_said(t, "暂停") || !move_said(t, "迁移中 · 12 MB / 40 MB") { panic(move_all_words(t)) }
+  for op in ["move.pause", "move.resume"] {
+    if collections::arr_map(move_calls(calls, op), fn(p) { settings::text(Some(p), "station") }) != ["ws1/st1"] { panic(op) }
+  }
+}
+
+///|
+test "chat move: members have no controls, held transfers explain why pause cannot be pressed" {
+  for mode in ["chat-moving-member", "chat-moving-held", "chat-moving-paused"] {
+    let calls : Array[Made] = []
+    let t = wide_tester(calls, mode=mode, w=390.0, h=844.0, platform=2)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if mode == "chat-moving-member" {
+      if t.find("暂停") is Some(_) || t.find("停止") is Some(_) { panic(move_all_words(t)) }
+    } else if mode == "chat-moving-held" {
+      if t.find("最终切换中，无法暂停") is None { panic(move_all_words(t)) }
+      t.try_click(.Button, label="暂停") |> ignore
+      if move_calls(calls, "move.pause").length() != 0 { panic("held") }
+    } else {
+      if t.find("12 MB / 40 MB") is None { panic(move_all_words(t)) }
+      t.click(.Button, label="继续")
+      if move_calls(calls, "move.resume").length() != 1 { panic("resume") }
+    }
+  }
 }

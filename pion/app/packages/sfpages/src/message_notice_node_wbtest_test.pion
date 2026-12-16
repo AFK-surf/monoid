@@ -982,7 +982,7 @@ test "queued notice disables both actions offline, read only or while either cal
 test "queued notice refuses either press as a move starts, disables both actions and restores them after the move" {
   let m = nt_msg(words="排队中", again=true, reassign=true)
   let chat = nt_view()
-  let moving = sfbase::ChatView::{ ..chat, moving: Some(sfbase::ChatMoving::{ to: "Cedar", text: "Moving", held: false, detail: "", progress: Option::None }) }
+  let moving = sfbase::ChatView::{ ..chat, moving: Some(sfbase::ChatMoving::{ can_move: false, can_pause: false, paused: false, stopping: false, to: "Cedar", text: "Moving", held: false, detail: "", progress: Option::None }) }
   for pair in [("重试", "session.retry"), ("换账号", "session.reassign")] {
     let (label, call) = pair
     let calls : Array[(String, codec::Json)] = []

@@ -112,7 +112,7 @@ export type HandoverStage = "begin" | "gather" | "lacking" | "put" | "place" | "
 /// A chat handing over from here now, as the overview's `move.chats` says it (`moving`).
 export type MovingChat = {
   sessions: string[]; ws: string; to: string; toName: string; held: boolean;
-  stage?: HandoverStage; progress?: { done: number; total: number; unit: "bytes" | "files" }; stopping?: true;
+  stage?: HandoverStage; progress?: { done: number; total: number; unit: "bytes" | "files" }; stopping?: true; paused?: true;
 };
 export type Out = {
   id: string; keys: string[]; to: string; toName: string; ws: string; at: number; step: OutStep; stage?: HandoverStage; error: string | null;
@@ -143,6 +143,9 @@ export type Out = {
   /// Whether the chat is held: not while its files go a first time, the chat working (`handOver`); none said: held
   /// (one from before there were two passes).
   held?: boolean;
+  paused?: true;
+  pausedBy?: string | null;
+  switching?: true;
   /// The move it is part of was asked to stop: given up at its next step, until it is gone (`abandon`).
   abandoned?: boolean;
   /// Who asked the move to stop (a person's email or an agent's session key), when known.
@@ -700,6 +703,7 @@ export class Handover {
 
   async close(): Promise<void> {
     this.#closed = true;
+    for (const o of this.#active.values()) this.#wake(o);
     for (const stop of this.#draining.values()) stop();
     for (const letGo of this.#inHeld.values()) letGo();
     this.#inHeld.clear();
@@ -829,6 +833,7 @@ export class Handover {
           : undefined;
       out.push({
         sessions: [...o.keys], ws: o.ws, to: o.to, toName: o.toName, held: o.held === true,
+        ...(o.paused ? { paused: true as const } : {}),
         ...(o.stage !== undefined ? { stage: o.stage } : {}), ...(progress !== undefined ? { progress } : {}), ...(o.abandoned === true ? { stopping: true as const } : {}),
       });
     }
@@ -864,12 +869,66 @@ export class Handover {
 
   // ── the station it leaves ──
 
+  // Only a live sender can wait. No resolver or paused turn is reconstructed on restart.
+  #waiters = new Map<Out, () => void>();
+
+  #outFor(key: string): Out | undefined {
+    return [...this.#active.values()].find((o) => o.keys.includes(key));
+  }
+
+  canPause(key: string): boolean {
+    const o = this.#outFor(key);
+    return !this.#closed && o?.step === "files" && o.held === false && !o.switching && !o.abandoned;
+  }
+
+  paused(key: string): boolean {
+    return this.#outFor(key)?.paused === true;
+  }
+
+  switching(key: string): boolean {
+    return this.#outFor(key)?.switching === true;
+  }
+
+  movingHeld(key: string): boolean {
+    return this.#outFor(key)?.held === true;
+  }
+
+  pause(key: string, by: string | null): boolean {
+    const o = this.#outFor(key);
+    if (!o || !this.canPause(key)) return false;
+    if (!o.paused) {
+      o.paused = true;
+      o.pausedBy = by;
+    }
+    return true;
+  }
+
+  resume(key: string): boolean {
+    const o = this.#outFor(key);
+    if (!o?.paused) return false;
+    this.#wake(o);
+    return true;
+  }
+
+  #wake(o: Out): void {
+    delete o.paused;
+    delete o.pausedBy;
+    this.#waiters.get(o)?.();
+    this.#waiters.delete(o);
+  }
+
+  async #pauseGate(o: Out): Promise<void> {
+    while (o.paused) await new Promise<void>((resolve) => this.#waiters.set(o, resolve));
+    this.#given(o);
+  }
+
   /// The move under way asked to stop: each hand-over not gone yet gives up at its next step, undone as a failure there
   /// is (the chat goes on here); one gone completes.
   abandon(by?: string | null): void {
     for (const o of this.#everyOut("abandon")) {
       if (o.step !== "files" && o.step !== "held" && o.step !== "rows") continue;
       o.abandoned = true;
+      this.#wake(o);
       this.#draining.get(o.id)?.();
       if (by !== undefined && (o.abandonedBy === undefined || o.abandonedBy === null)) o.abandonedBy = by;
       // (a step there waited on, its placing or its pruning, is let go now: a stop never waits for work that grows with
@@ -1131,6 +1190,7 @@ export class Handover {
         }
         this.#mark(o, "first");
         await this.#files(o, begun, opts.progress, false);
+        if (o.paused) await this.#pauseGate(o);
         // Already admitted messages (including files and the reader's own writes) must have
         // reached the store before checking for a turn and taking the final, held copy.
         const writes = this.#d.store.chatWrites.drained(keys);
@@ -1144,7 +1204,10 @@ export class Handover {
           if (opts.wait !== true) throw new Said(whyCode("inTurn", { chat: this.#chatName(k) }));
           await this.#drain(o, deadline(), k);
         }
+        while (o.paused) await this.#pauseGate(o);
         this.#given(o);
+        // Close admission synchronously before the first hold yields.
+        o.switching = true;
       } catch (e) {
         const error = this.#stageError(o, e);
         if (this.#closed) throw new Refused(tr(stationLang(), "station.move.stoppedMidway", { station: name || to.slice(0, 12) }));
@@ -1154,6 +1217,7 @@ export class Handover {
       this.#mark(o, "hold");
       for (const k of keys) await this.#d.hub.holdChat(k, `moving to ${name || to.slice(0, 8)}`);
       o.held = true;
+      delete o.switching;
       // (held is past its turn: never said paused and waiting for the turn at once)
       if (o.stage === "turn") delete o.stage;
       this.#d.overviewChanged?.();
@@ -1255,6 +1319,8 @@ export class Handover {
         const lacking = new Set<string>(Array.isArray(answer?.lacking) ? answer.lacking : hashes);
         // (what it had no time to read there, asked again alone, until each was looked at: it is said lacking meanwhile)
         for (let rest = uncheckedOf(answer); rest.length > 0; ) {
+          while (o.paused) await this.#pauseGate(o);
+          this.#given(o);
           const of = new Set(rest);
           const again = await ask({ method: "handover.lacking", hashes: rest, files: asked.filter((f) => of.has(f.hash)) });
           const said = new Set<string>(Array.isArray(again?.lacking) ? again.lacking : rest);
@@ -1285,11 +1351,13 @@ export class Handover {
       most: d.lackMost ?? LACK_MOST,
       // (what it lacks there asked first only where all of it might not fit: else no more is asked than it sends)
       ...(held || typeof begun?.free !== "number" || begun.free - whole >= HEADROOM ? {} : { adds: fits }),
+      pauseGate: () => o.paused ? this.#pauseGate(o) : undefined,
       stopping: () => this.#closed || o.abandoned === true,
       total: (bytes) => void (held || (o.total = bytes, o.done = 0, progress?.({ done: 0, total: bytes, unit: "bytes" }), d.changed?.(o.id))),
       done: (bytes) => void (held || (o.done += bytes, progress?.({ done: o.done, total: o.total, unit: "bytes" }), d.changed?.(o.id))),
     }, held, [], true).catch((e) => Promise.reject(carryWords(e)));
     this.#given(o);
+    while (o.paused) await this.#pauseGate(o);
     if (carry === null) throw new Said(whyCode("stopping"));
     // (placed there by itself, told back as it goes and as it ends: a placing of minutes waits on no request's answer)
     this.#at(o, "place");

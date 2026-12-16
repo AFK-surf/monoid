@@ -437,6 +437,10 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["time", opt(map("SaidAt")), { doc: "When it was said, in words (`createdAt`)." }],
   ], { doc: "A chat's last message as its page's info says it: when." }),
   ChatMoving: struct([
+    ["paused", opt("bool")], // The first file pass is paused. Keep its progress visible.
+    ["stopping", opt("bool")], // The sender is stopping the move.
+    ["canMove", opt("bool")], // The viewer can manage this move.
+    ["canPause", opt("bool")], // The current transfer stage allows a pause.
     ["to", "String", { said: true, doc: "The station it goes to, by its name." }],
     ["text", "String", { said: true, doc: "What its composer says in its place: where it goes, and that nothing is sent till it is there." }],
     ["held", "bool", { doc: "Its agent stopped for the last of it to go (the pause of seconds): before, the chat still works there." }],
