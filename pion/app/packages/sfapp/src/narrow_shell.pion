@@ -75,8 +75,7 @@ fn shell_is(src : sfbase::Source, width : Double) -> ShellIs {
 ///|
 /// The narrow shell (above), in node `v`.
 fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
-  // (on the window's ground, as the old view whole is (app_state_tree's): what no page covers, a page sliding, shows it)
-  v.ground(.By(fn() { sf::theme().p.bg }), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
+  // nav_view paints each page. When a page slides, set_clear in app.pion supplies the same background underneath.
   // the window's top dragging it where nothing over it takes the press, as a way in's (entry_tree)
   v.show(fn() { ui::window_inset_now() }, fn(o) {
     o.over(.Is(true), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
