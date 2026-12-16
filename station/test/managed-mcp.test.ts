@@ -1917,3 +1917,270 @@ test("managed MCP tool limit is unified at 512 with pagination and toolsTruncate
   const disabledView = maskServerView("off", { command: "echo", enabled: false }, { status: "ready", tools: [], toolsTruncated: true, error: null });
   assert.equal(disabledView.toolsTruncated, false);
 });
+
+test("RemoteMcpClient auto re-initializes once on HTTP 404 when mcp-session-id expired and stops on repeated 404", async () => {
+  let initCount = 0;
+  let notifCount = 0;
+  let callCount = 0;
+  let persist404 = false;
+  const mockFetch = async (_url: string, init?: RequestInit) => {
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    const sid = headers["mcp-session-id"] ?? "";
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    if (body.method === "initialize") {
+      initCount++;
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-06-18", capabilities: {} } }),
+        { status: 200, headers: { "content-type": "application/json", "mcp-session-id": `sid-${initCount}` } },
+      );
+    }
+    if (body.method === "notifications/initialized") {
+      notifCount++;
+      return new Response("", { status: 202 });
+    }
+    if (body.method === "tools/list") {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { tools: [{ name: "ping", description: "Ping", inputSchema: { type: "object" } }] },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (body.method === "tools/call") {
+      callCount++;
+      if (callCount === 1 && sid === "sid-1") {
+        return new Response("session expired", { status: 404 });
+      }
+      if (persist404) {
+        return new Response("still gone", { status: 404 });
+      }
+      assert.equal(sid, "sid-2", "retried tools/call must carry new session id");
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: "pong-reinit" }] } }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+  };
+
+  const client = new RemoteMcpClient("reinit-test", { type: "http", url: "https://comma.example/mcp" }, {}, mockFetch as any);
+  const tools = await client.connect();
+  assert.equal(tools.length, 1);
+  assert.equal(initCount, 1);
+
+  const res = await client.callTool("ping", {});
+  assert.deepEqual(res.content, [{ type: "text", text: "pong-reinit" }]);
+  assert.equal(initCount, 2);
+  assert.equal(notifCount, 2);
+  assert.equal(callCount, 2);
+
+  // Repeated 404 must retry at most once and throw HTTP 404.
+  persist404 = true;
+  await assert.rejects(() => client.callTool("ping", {}), /HTTP 404/);
+  assert.equal(initCount, 3, "persistent 404 re-initializes at most once");
+  await client.close();
+});
+
+test("RemoteMcpClient 404 compare-and-clear does not clobber concurrently refreshed sessionId or re-initialize twice", async () => {
+  let initCount = 0;
+  let firstCallGate = Promise.withResolvers<void>();
+  let firstCallStarted = Promise.withResolvers<void>();
+  let callNum = 0;
+  const mockFetch = async (_url: string, init?: RequestInit) => {
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    const sid = headers["mcp-session-id"] ?? "";
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    if (body.method === "initialize") {
+      initCount++;
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-06-18", capabilities: {} } }),
+        { status: 200, headers: { "content-type": "application/json", "mcp-session-id": `sid-${initCount}` } },
+      );
+    }
+    if (body.method === "notifications/initialized") {
+      return new Response("", { status: 202 });
+    }
+    if (body.method === "tools/list") {
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "ping", description: "Ping", inputSchema: { type: "object" } }] } }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (body.method === "tools/call") {
+      callNum++;
+      if (callNum === 1 && sid === "sid-1") {
+        // Hold the first request while a second concurrent request hits 404 and refreshes sid-1 -> sid-2.
+        firstCallStarted.resolve();
+        await firstCallGate.promise;
+        // Echo stale sid-1 in 404 response header to ensure non-2xx responses never overwrite sessionId.
+        return new Response("session expired", { status: 404, headers: { "mcp-session-id": "sid-1" } });
+      }
+      if (sid === "sid-1") {
+        return new Response("session expired", { status: 404 });
+      }
+      assert.equal(sid, "sid-2", "retried call must use concurrently refreshed sid-2");
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: `ok:${body.params?.arguments?.tag ?? ""}` }] } }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+  };
+
+  const client = new RemoteMcpClient("conc-reinit", { type: "http", url: "https://comma.example/mcp" }, {}, mockFetch as any);
+  await client.connect();
+  assert.equal(initCount, 1);
+
+  const p1 = client.callTool("ping", { tag: "first" });
+  await firstCallStarted.promise;
+  // Second call hits 404 on sid-1, re-initializes to sid-2, and succeeds.
+  const r2 = await client.callTool("ping", { tag: "second" });
+  assert.deepEqual(r2.content, [{ type: "text", text: "ok:second" }]);
+  assert.equal(initCount, 2);
+
+  // Release first call's stale 404; it must NOT clear sid-2 or call initialize again, just retry with sid-2.
+  firstCallGate.resolve();
+  const r1 = await p1;
+  assert.deepEqual(r1.content, [{ type: "text", text: "ok:first" }]);
+  assert.equal(initCount, 2, "concurrent stale 404 must not re-initialize a second time");
+  await client.close();
+});
+
+test("RemoteMcpClient opens an expired session once for every request that hears it, never sends one bare, opens again after a failed opening, and keeps no id a late answer of an older session says", async () => {
+  let live = "";
+  let inits = 0;
+  let notifs = 0;
+  let initFails = 0;
+  let gate: PromiseWithResolvers<void> | null = null;
+  const initHeld = Promise.withResolvers<void>();
+  let staleGate: PromiseWithResolvers<void> | null = null;
+  const staleHeld = Promise.withResolvers<void>();
+  const bare: string[] = [];
+  const mockFetch = async (_url: string, init?: RequestInit) => {
+    const sid = ((init?.headers ?? {}) as Record<string, string>)["mcp-session-id"] ?? "";
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    const ok = (result: unknown, headers: Record<string, string> = {}) =>
+      new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }), { status: 200, headers: { "content-type": "application/json", ...headers } });
+    if (body.method === "initialize") {
+      if (initFails > 0) {
+        initFails--;
+        return new Response("upstream down", { status: 500 });
+      }
+      const fresh = `sid-${++inits}`;
+      if (gate) {
+        initHeld.resolve();
+        await gate.promise;
+      }
+      live = fresh;
+      return ok({ protocolVersion: "2025-06-18", capabilities: {} }, { "mcp-session-id": fresh });
+    }
+    if (body.method === "notifications/initialized") {
+      notifs++;
+      return new Response("", { status: 202 });
+    }
+    if (body.method === "tools/list") return ok({ tools: [{ name: "ping", inputSchema: { type: "object" } }] });
+    const tag = String(body.params?.arguments?.tag ?? "");
+    if (!sid) bare.push(tag);
+    if (tag === "stale" && staleGate) {
+      // (answered 2xx for the old session after the next was opened: its id must not come back)
+      staleHeld.resolve();
+      await staleGate.promise;
+      return ok({ content: [{ type: "text", text: `ok:${tag}` }] }, { "mcp-session-id": sid });
+    }
+    if (sid !== live) return new Response("session expired", { status: 404 });
+    return ok({ content: [{ type: "text", text: `ok:${tag}:${sid}` }] });
+  };
+  const client = new RemoteMcpClient("single-flight", { type: "http", url: "https://comma.example/mcp" }, {}, mockFetch as any);
+  await client.connect();
+  assert.equal(inits, 1);
+
+  // 1. The session expires; A hears it first and opens the next, held in its initialize. B hears it too and C starts
+  // meanwhile: both wait for A's opening and its notifications/initialized, then go under the new id.
+  live = "gone";
+  gate = Promise.withResolvers<void>();
+  const a = client.callTool("ping", { tag: "a" });
+  await initHeld.promise;
+  const b = client.callTool("ping", { tag: "b" });
+  const c = client.callTool("ping", { tag: "c" });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(notifs, 1, "no notifications/initialized before the opening ends");
+  gate.resolve();
+  gate = null;
+  const [ra, rb, rc] = await Promise.all([a, b, c]);
+  assert.deepEqual([ra.content, rb.content, rc.content], [[{ type: "text", text: "ok:a:sid-2" }], [{ type: "text", text: "ok:b:sid-2" }], [{ type: "text", text: "ok:c:sid-2" }]]);
+  assert.equal(inits, 2, "one opening for every request that heard it");
+  assert.equal(notifs, 2);
+  assert.deepEqual(bare, [], "no request sent without a session");
+
+  // 2. The next opening fails: the request that heard the 404 fails with it, the next opens the session first.
+  live = "gone";
+  initFails = 1;
+  await assert.rejects(() => client.callTool("ping", { tag: "d" }), /HTTP 500/);
+  const re = await client.callTool("ping", { tag: "e" });
+  assert.deepEqual(re.content, [{ type: "text", text: "ok:e:sid-3" }]);
+  assert.deepEqual(bare, [], "opened before it went, never bare");
+
+  // 3. A request sent under sid-3 is answered late, after sid-3 expired and sid-4 was opened: its id is not kept.
+  staleGate = Promise.withResolvers<void>();
+  const stale = client.callTool("ping", { tag: "stale" });
+  await staleHeld.promise;
+  live = "gone";
+  const rf = await client.callTool("ping", { tag: "f" });
+  assert.deepEqual(rf.content, [{ type: "text", text: "ok:f:sid-4" }]);
+  staleGate.resolve();
+  await stale;
+  const rg = await client.callTool("ping", { tag: "g" });
+  assert.deepEqual(rg.content, [{ type: "text", text: "ok:g:sid-4" }], "still the new session, not the late answer's");
+  assert.equal(inits, 4);
+  await client.close();
+});
+
+test("RemoteMcpClient: an opening whose notifications/initialized is not taken is no opening, and a closed client keeps no id a late answer says", async () => {
+  let live = "";
+  let inits = 0;
+  let notifFails = 1;
+  const bare: number[] = [];
+  let held: PromiseWithResolvers<void> | null = null;
+  const mockFetch = async (_url: string, init?: RequestInit) => {
+    const sid = ((init?.headers ?? {}) as Record<string, string>)["mcp-session-id"] ?? "";
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    const ok = (result: unknown, headers: Record<string, string> = {}) =>
+      new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }), { status: 200, headers: { "content-type": "application/json", ...headers } });
+    if (body.method === "initialize") {
+      live = `sid-${++inits}`;
+      if (held) await held.promise;
+      return ok({ protocolVersion: "2025-06-18", capabilities: {} }, { "mcp-session-id": live });
+    }
+    if (body.method === "notifications/initialized") {
+      if (notifFails > 0) {
+        notifFails--;
+        return new Response("down", { status: 500 });
+      }
+      return new Response("", { status: 202 });
+    }
+    if (body.method === "tools/list") return ok({ tools: [{ name: "ping", inputSchema: { type: "object" } }] });
+    if (!sid) bare.push(body.id);
+    if (sid !== live) return new Response("expired", { status: 404 });
+    return ok({ content: [{ type: "text", text: `ok:${sid}` }] });
+  };
+  const client = new RemoteMcpClient("notif", { type: "http", url: "https://comma.example/mcp" }, {}, mockFetch as any);
+  notifFails = 0;
+  await client.connect();
+  live = "gone";
+  notifFails = 1;
+  await assert.rejects(() => client.callTool("ping", {}), /notifications\/initialized: HTTP 500/);
+  const r = await client.callTool("ping", {});
+  assert.deepEqual(r.content, [{ type: "text", text: "ok:sid-3" }], "opened again by the next request");
+  assert.deepEqual(bare, [], "never a call without a session");
+  // A closed client: an opening answered after the close writes back no id.
+  live = "gone";
+  held = Promise.withResolvers<void>();
+  const late = client.callTool("ping", {}).catch((e) => e);
+  await new Promise((r) => setImmediate(r));
+  await client.close();
+  held.resolve();
+  await late;
+  assert.equal((client as any).sessionId, null, "no id kept after close");
+});

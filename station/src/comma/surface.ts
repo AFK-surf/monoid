@@ -485,6 +485,8 @@ export type CommaTaskPeers = {
 
 export type CommaCmftBridge = {
   dispatch(connectId: string, serverUrl: string, workspace: string | null, params: Json): Promise<Json>;
+  /// Comma reached this connect again: the `cmft.usage` reports it could not take before, sent now, in order.
+  flushPendingUsage?(connectId: string): void;
 };
 
 export type CommaIndexes = Pick<CommaStats, "stats" | "tasks" | "start">;
@@ -583,8 +585,7 @@ export class CommaSurface extends ConnectedSurface {
   /// Sends a JSON-RPC notification frame (`cmft.usage`, `cmft.draft`, etc.) over the active Comma socket.
   sendNotification(method: string, params: Json): boolean {
     if (this.socket_ === null || !this.inScope()) return false;
-    this.send({ type: "notification", method, params });
-    return true;
+    return this.send({ type: "notification", method, params });
   }
 
   protected async identify(): Promise<BotIdentity> {
@@ -645,6 +646,7 @@ export class CommaSurface extends ConnectedSurface {
           this.onMcp(parsedMcp ? { name: parsedMcp.name, workspace: this.ofWorkspace, cfg: parsedMcp.cfg } : null);
         }
         this.sendMetadata(true);
+        if (this.inScope()) this.cmft?.flushPendingUsage?.(this.id);
         if (this.stopWorkspaceMeta === null && this.onWorkspaceMetaChange !== null) {
           this.stopWorkspaceMeta = this.onWorkspaceMetaChange(() => {
             if (this.socket_ === null || !this.inScope()) return;
@@ -750,11 +752,16 @@ export class CommaSurface extends ConnectedSurface {
     this.send(frame);
   }
 
-  private send(frame: Json) {
+  /// Whether the frame went to Comma's socket: one not open, or a send that threw, did not (a report kept to send again).
+  private send(frame: Json): boolean {
+    const socket = this.socket_;
+    if (socket === null || socket.readyState !== 1) return false;
     try {
-      this.socket_?.send(JSON.stringify(frame));
+      socket.send(JSON.stringify(frame));
+      return true;
     } catch (error) {
       log.warn("comma", "a frame to Comma was not sent", { connect: this.id, error: (error as Error).message });
+      return false;
     }
   }
 

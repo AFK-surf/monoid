@@ -340,7 +340,19 @@ export type SessionToolsSnapshot = {
   shadowedServers?: ReadonlySet<string>;
   /// The station's own tools this session is neither declared nor let call (`HOST_CHAT_TOOLS` for a host-isolated one).
   withheld?: ReadonlySet<string>;
+  /// Session servers still opening once the request waited its own while for them: a call of one is to be asked
+  /// again, never `unknown tool` (one that failed, or a tool it does not have, still is).
+  connecting?: ReadonlySet<string>;
+  /// The session's own servers could not be read: which are its own is not known, so an ask of a server is to be asked
+  /// again, never answered by a global one of that name.
+  unreadable?: boolean;
+  /// Unread too, whether the session is host-isolated (`mcp_only`): nothing of `/mcp` answered for it meanwhile.
+  modeUnknown?: boolean;
 };
+
+const UNREADABLE = "the session's MCP servers could not be read; try again shortly";
+
+const stillConnecting = (server: string) => ({ content: [{ type: "text", text: `MCP server ${server} is still connecting; retry shortly` }], isError: true });
 
 export class McpEndpoint {
   /// The tools as they are now: the agents' own and the station's parts' (parts.ts), which say theirs as they are made.
@@ -361,7 +373,8 @@ export class McpEndpoint {
   /// `dynamicTools`' servers.
   private dynamicMounts?: (session: string) => readonly string[];
   private resolveDynamicTool?: (session: string, name: string, server?: string) => Promise<Tool | undefined> | Tool | undefined;
-  private sessionTools?: (session: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot;
+  /// With `server` (`/mcp/x/<server>`), only that session server's opening is waited on.
+  private sessionTools?: (session: string, server?: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot;
   /// The station's own tools a session is withheld, read at once (comma/cmft.ts `withheldFor`): `/mcp/core` needs
   /// nothing else of `sessionTools`, whose session servers' handshake it must not wait on.
   private withheldFor?: (session: string) => ReadonlySet<string> | undefined;
@@ -377,7 +390,7 @@ export class McpEndpoint {
       dynamicTools?: (session: string, server?: string) => Promise<readonly Tool[]>;
       dynamicMounts?: (session: string) => readonly string[];
       resolveDynamicTool?: (session: string, name: string, server?: string) => Promise<Tool | undefined> | Tool | undefined;
-      sessionTools?: (session: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot;
+      sessionTools?: (session: string, server?: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot;
       withheldFor?: (session: string) => ReadonlySet<string> | undefined;
     },
   ) {
@@ -396,7 +409,7 @@ export class McpEndpoint {
 
   /// Installs or clears the per-session isolated MCP tool provider (e.g. CMFT v2 `session_mcp`) and what it withholds.
   setSessionTools(
-    provider: ((session: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot) | undefined,
+    provider: ((session: string, server?: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot) | undefined,
     withheldFor?: (session: string) => ReadonlySet<string> | undefined,
   ): void {
     this.sessionTools = provider;
@@ -412,10 +425,10 @@ export class McpEndpoint {
     return { tools: [], withheld: (await this.readSessionTools(session)).withheld };
   }
 
-  private async readSessionTools(session: string): Promise<SessionToolsSnapshot> {
+  private async readSessionTools(session: string, server?: string): Promise<SessionToolsSnapshot> {
     if (!this.sessionTools) return { tools: [] };
     try {
-      return await this.sessionTools(session);
+      return await this.sessionTools(session, server);
     } catch {
       return { tools: [] };
     }
@@ -561,7 +574,8 @@ export class McpEndpoint {
           return reply({ result: { tools: this.fit(session, await this.coreTools(session, await this.coreScoped(session))).tools } });
         }
         if (scope.kind === "server") {
-          const scoped = await this.readSessionTools(session);
+          const scoped = await this.readSessionTools(session, scope.server);
+          if (scoped.unreadable) return reply({ error: { code: -32603, message: UNREADABLE } });
           const serverTools = await this.toolsForServer(session, scope.server, scoped);
           const out: Declared[] = serverTools.map((t) => ({
             name: serverLocalName(t, scope.server),
@@ -574,21 +588,25 @@ export class McpEndpoint {
           this.dynamicTools ? this.dynamicTools(session).catch(() => []) : Promise.resolve([]),
           this.readSessionTools(session),
         ]);
+        if (scoped.modeUnknown) return reply({ error: { code: -32603, message: UNREADABLE } });
         return reply({ result: { tools: this.listed(session, extra, scoped) } });
       }
       case "tools/call": {
         this.heardBy.set(session, this.heard(session) + 1);
         let name = typeof params?.name === "string" ? params.name : "";
         let given = params?.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments) ? params.arguments : {};
-        const scoped = scope.kind === "core" ? await this.coreScoped(session) : await this.readSessionTools(session);
+        const scoped =
+          scope.kind === "core" ? await this.coreScoped(session) : await this.readSessionTools(session, scope.kind === "server" ? scope.server : undefined);
         // One left undeclared, called through INDIRECT: its description and parameters, or its run as any call's; no
         // name, the list of them (its declaration may name none, `indirectTool`).
         let reached: Tool | undefined;
         let tool: Tool | undefined;
+        if (scoped.unreadable && (scoped.modeUnknown || scope.kind === "server" || name.includes("__"))) return reply({ result: { content: [{ type: "text", text: UNREADABLE }], isError: true } });
         if (scope.kind === "server") {
           const full = `${scope.server}__${name}`;
           const own = this.sessionServerOf(scoped, scope.server);
           if (own !== undefined) {
+            if (scoped.connecting?.has(own)) return reply({ result: stillConnecting(own) });
             const sessServerTools = scoped.tools.filter((t) => t.mcpServer === own);
             tool = sessServerTools.find((t) => serverLocalName(t, own) === name || t.name === `${own}__${name}` || t.name === name);
           } else {
@@ -635,6 +653,13 @@ export class McpEndpoint {
               const lines = all.filter((t) => !HIDDEN.includes(t.name)).map((t) => `${t.name}: ${firstSentence(t.description)}`);
               return reply({ result: { content: [{ type: "text", text: lines.join("\n") }] } });
             }
+            // (a server's tool reached indirectly is held as a direct call is, before any global one of its name is
+            // found: its session's servers unread, or it still opening)
+            if (typeof given.name === "string" && given.name.includes("__")) {
+              if (scoped.unreadable) return reply({ result: { content: [{ type: "text", text: UNREADABLE }], isError: true } });
+              const srv = given.name.slice(0, given.name.indexOf("__"));
+              if (scoped.connecting?.has(srv)) return reply({ result: stillConnecting(srv) });
+            }
             let named = typeof given.name === "string" ? all.find((t) => t.name === given.name) : undefined;
             if (
               !named &&
@@ -667,7 +692,12 @@ export class McpEndpoint {
             }
           }
         }
-        if (!tool) return reply({ error: { code: -32602, message: `unknown tool ${name}` } });
+        if (!tool) {
+          const sep = name.indexOf("__");
+          const server = sep > 0 ? name.slice(0, sep) : "";
+          if (scope.kind !== "server" && server !== "" && scoped.connecting?.has(server)) return reply({ result: stillConnecting(server) });
+          return reply({ error: { code: -32602, message: `unknown tool ${name}` } });
+        }
         if (OUTWARD.includes(name) || tool.outward === true) {
           const why = this.gate?.(session);
           if (why !== undefined) {

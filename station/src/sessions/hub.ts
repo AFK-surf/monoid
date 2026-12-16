@@ -659,6 +659,7 @@ export class Hub {
   private taskMemoryReader: ((key: string) => CommaMemory | null) | null = null;
   private extraInstructionsReader: ((key: string) => string) | null = null;
   private hostIsolatedReader: ((key: string) => boolean) | null = null;
+  private handoverReopenReader: ((key: string) => boolean) | null = null;
 
   /// Installs the persistent Comma task-memory lookup (`comma/module.ts`), surviving socket reconnects.
   setTaskMemory(reader: ((key: string) => CommaMemory | null) | null): void {
@@ -673,6 +674,12 @@ export class Hub {
   /// Installs the lookup of which sessions are host-isolated (CMFT `mcp_only`, actor.ts `SessionDeps.hostIsolated`).
   setHostIsolated(reader: ((key: string) => boolean) | null): void {
     this.hostIsolatedReader = reader;
+  }
+
+  /// Installs the lookup of which sessions' processes are not to serve their next turn after a handover (a CMFT server
+  /// listed to it with no tools, `comma/cmft.ts` `handoverReopen`): said `stale` and `restart` in their snapshots.
+  setHandoverReopen(reader: ((key: string) => boolean) | null): void {
+    this.handoverReopenReader = reader;
   }
 
   /// Signals a live actor that its session configuration or instructions changed (`restart`: reopen process cleanly).
@@ -1382,9 +1389,10 @@ export class Hub {
     let handed: Handover;
     let text: string;
     try {
-      sessions = (await Promise.all(taking)).map((s) =>
-        s.notices.length > 0 ? { ...s, notices: s.notices.map(redactPasswordNoticeForHandover) } : s,
-      );
+      sessions = (await Promise.all(taking)).map((s) => {
+        const told = s.notices.length > 0 ? { ...s, notices: s.notices.map(redactPasswordNoticeForHandover) } : s;
+        return told.agent !== null && this.handoverReopenReader?.(told.key) ? { ...told, stale: true, restart: true } : told;
+      });
       const snapped = new Map(sessions.map((s) => [s.key, s]));
       for (const key of this.abortedHandoverOpens) {
         const row = this.store.getSession(key);

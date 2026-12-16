@@ -2680,6 +2680,7 @@ test("R10 P1-1..P1-4: real CommaSurface pre-send vs in-flight closed, real Slack
       // Attach fake live socket that answers with seq=101
       let dropOnSend = false;
       (surface as any).socket_ = {
+        readyState: 1,
         send: (raw: string) => {
           const f = JSON.parse(raw);
           sentFrames.push(f);
@@ -2708,6 +2709,7 @@ test("R10 P1-1..P1-4: real CommaSurface pre-send vs in-flight closed, real Slack
       assert.equal(r.store.getPendingProposalOutbox(commaT.id, sC, "comma-mid")?.sending, true, "in-flight closed() must keep sending=1");
       dropOnSend = false;
       (surface as any).socket_ = {
+        readyState: 1,
         send: (raw: string) => {
           sentFrames.push(JSON.parse(raw));
         },
@@ -4132,6 +4134,7 @@ test("R15 final 3 precision fixes: V1 marker ID extraction across encodings, V1-
       let cmPostCount = 0;
       let cmPostedText = "";
       (cmSurface as any).socket_ = {
+        readyState: 1,
         send: (raw: string) => {
           const f = JSON.parse(raw);
           if (f.method === "task.post") {

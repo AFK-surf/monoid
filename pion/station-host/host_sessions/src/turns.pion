@@ -413,6 +413,9 @@ fn claude_mcp_servers_for(w : World, db : sql_db::Db, owner : TurnOwner, row : M
     Some(m) => m.managed.exposed_server_names_for(w, optional(text_column(row, "ws")).unwrap_or(home_workspace(w, owner.data).unwrap_or("")))
     None => []
   }
+  if key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) && !owner.cmft.mounted(key) && !owner.cmft.hydrated_empty.contains(key) {
+    let _ = cmft_hydrate_from_db(db, owner, key, owner.mono_ms())
+  }
   claude_mounts(owner.cmft.shadowed_servers(key), managed)
 }
 

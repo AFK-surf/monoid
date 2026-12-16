@@ -540,8 +540,9 @@ fn restore_wait_row(owner : TurnOwner, row : Map[String, base_codec::Json], now_
 // Delay in ms until the next unheld waiting timer fires, or -1 if none is armed/unheld.
 // Held sessions are skipped here so workspace maintenance does not busy-spin at 0 ms; `Release(key)` fires them at once.
 fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
-  // (and CMFT sessions' held turns and drafts' heartbeats: cmft_state.pion, cmft_turns.pion)
-  let mut best = owner.cmft.delay(now_mono_ms)
+  // (and CMFT drafts' heartbeats: cmft_turns.pion; its held turns and parked asks the actor's loop waits for itself,
+  // as it settles them once a round: actor.pion)
+  let mut best = -1L
   let beat = cmft_turns_delay(owner, now_mono_ms)
   if beat >= 0L && (best < 0L || beat < best) { best = beat }
   // (and sessions held for their tier until their deadline: model_tiers.pion)
@@ -676,9 +677,7 @@ fn defer_due_waiting_if_blocked(owner : TurnOwner, key : String, secs : Int64, n
 fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64) -> Unit {
   let _ = poll_mid_turn_waits(db, owner, now_mono_ms, home=fn() -> String { home_workspace(w, owner.data).unwrap_or("") }, now_wall_ms=owner.wall_ms(w))
   fire_due_tools_retry(w, s, e, db, owner, now_mono_ms)
-  let mut freed = owner.cmft.settle(w, now_mono_ms)
-  for rkey in owner.cmft.take_reopen() { cmft_reopen(owner, rkey) }
-  if cmft_turns_tick(w, db, owner, now_mono_ms) { freed = true }
+  let mut freed = cmft_turns_tick(w, db, owner, now_mono_ms)
   if tiers_expired(w, owner, now_mono_ms) { freed = true }
   if freed { match deliver_pending(w, s, e, db, owner) { Err(err) => io_eprintln(w, err); _ => () } }
   // (a start that failed for a while, made again with what waited on it: net_retry.pion)

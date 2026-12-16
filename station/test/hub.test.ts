@@ -2197,6 +2197,33 @@ test("claude auth's retry budget and whom the turn is for survive a handover", a
   await r.close();
 });
 
+test("a session the CMFT runtime owes a reopen is handed over stale and restart; none named, none said", async () => {
+  const r = new Rig();
+  await r.accept(message());
+  await settle();
+  const asked: string[] = [];
+  r.hub.setHandoverReopen((key) => {
+    asked.push(key);
+    return true;
+  });
+  const handed = await r.hub.handOver();
+  const live = handed.sessions.filter((s) => s.agent !== null);
+  assert.ok(live.length > 0, "a process handed over");
+  for (const s of live) {
+    assert.equal(s.stale, true, s.key);
+    assert.equal(s.restart, true, s.key);
+  }
+  for (const s of handed.sessions.filter((s) => s.agent === null)) assert.notEqual(s.stale, true, `${s.key}: no process, nothing said`);
+  assert.ok(asked.length > 0);
+  await r.close();
+  const plain = new Rig();
+  await plain.accept(message());
+  await settle();
+  const none = await plain.hub.handOver();
+  assert.ok(none.sessions.every((s) => s.stale !== true), "no reader: nothing said");
+  await plain.close();
+});
+
 test("messages that arrive while a turn cannot take them go in the next turn", async () => {
   const r = new Rig();
   const m = message();
