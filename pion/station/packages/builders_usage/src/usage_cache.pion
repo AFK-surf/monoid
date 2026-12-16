@@ -941,36 +941,42 @@ pub fn usage_cache_read(db : sql_db::Db, hours : Bool, from_quarter : Int64) -> 
     return Ok([])
   }
   let (noted, made) = usage_cache_dirty(db, from_quarter)?
-  let kept = db.all(if hours { USAGE_CACHE_HOURS_READ } else { USAGE_CACHE_QUARTERS_READ }, [base_codec::json_int64(from_quarter), usage_cache_noted_arg(made)])?
-  if noted.length() == 0 {
-    return Ok(kept)
-  }
+  usage_cache_with_dirty(db, hours, from_quarter, noted, made)
+}
+
+/// Pace reads two windows with the same set of sessions made in memory.
+pub fn usage_cache_with_dirty(db : sql_db::Db, hours : Bool, from_quarter : Int64, noted : Array[UsageCacheRow], made : Array[String]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+  let skip : Map[String, Bool] = Map::new()
+  for session in made { skip.set(session, true) }
   let keys : Array[String] = []
   let heads : Map[String, (Int64, String, String, String, String, Int64)] = Map::new()
   let sums : Map[String, Array[Int64]] = Map::new()
-  for r in kept {
-    let head = (uc_i64(r, "at"), uc_str(r, "scope"), uc_str(r, "profile"), uc_str(r, "runtime"), uc_str(r, "model"), uc_i64(r, "fast"))
-    let k = uc_order_key(head.0, head.1, head.2, head.3, head.4, head.5)
-    keys.push(k)
-    heads.set(k, head)
-    let v : Array[Int64] = []
-    for name in UC_SUMMED {
-      v.push(uc_i64(r, name))
-    }
-    sums.set(k, v)
-  }
-  for r in noted {
-    if r.quarter < from_quarter || r.profile == "" || r.m[0] <= 0L {
-      continue
-    }
-    let at = if hours { uc_floor_div(r.quarter, 4L) } else { r.quarter }
-    let k = uc_order_key(at, r.ws, r.profile, r.runtime, r.model, r.fast)
+  // Adjacent quarters often share a bucket. Avoid rebuilding its sort key on every row.
+  let mut last = (0L, "", "", "", "", 0L)
+  let mut values : Array[Int64] = []
+  let group = fn(q : Int64, ws : String, profile : String, runtime : String, model : String, fast : Int64) -> Array[Int64] {
+    let at = if hours { uc_floor_div(q, 4L) } else { q }
+    if values.length() > 0 && last.0 == at && last.1 == ws && last.2 == profile && last.3 == runtime && last.4 == model && last.5 == fast { return values }
+    last = (at, ws, profile, runtime, model, fast)
+    let k = uc_order_key(at, ws, profile, runtime, model, fast)
     if !heads.contains(k) {
       keys.push(k)
-      heads.set(k, (at, r.ws, r.profile, r.runtime, r.model, r.fast))
+      heads.set(k, last)
       sums.set(k, [0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L])
     }
-    let v = sums[k]
+    values = sums[k]
+    values
+  }
+  let _ = db.each_row(USAGE_CACHE_RAW_READ, [base_codec::json_int64(from_quarter)], fn(cur : sql_db::RowCursor) -> Unit {
+    if made.length() > 0 && skip.contains(cur.str(2)) { return }
+    let v = group(cur.raw_i64(0), cur.str(1), cur.str(3), cur.str(4), cur.str(5), cur.raw_i64(6))
+    for i in 0..<UC_SUMMED.length() {
+      v[i] = v[i] + cur.raw_i64(i + 7)
+    }
+  })?
+  for r in noted {
+    if r.quarter < from_quarter || r.profile == "" || r.m[0] <= 0L { continue }
+    let v = group(r.quarter, r.ws, r.profile, r.runtime, r.model, r.fast)
     for i in 0..<UC_SUMMED.length() {
       v[i] = v[i] + r.m[i + 1]
     }

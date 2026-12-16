@@ -213,6 +213,14 @@ fn pace_read_quotas(db : sql_db::Db, from_hour : Int64, prev : Array[PaceQuotaRo
 
 fn pace_read_spend(db : sql_db::Db, has_15m : Bool, has_scope_totals : Bool, from_hour : Int64) -> Result[Array[PaceSpendRow], String] {
   let out : Array[PaceSpendRow] = []
+  if has_15m && has_scope_totals {
+    let rows = match readops_core::read_spend_hours(db, from_hour) { Ok(rows) => rows; Err(e) => return Err(readops_core::read_error_message(e)) }
+    for r in rows {
+      out.push(PaceSpendRow::{ hour: r.hour, profile: r.profile, runtime: r.runtime, model: r.model, fast: r.fast, inp: r.sums[1], cr: r.sums[2], cw: r.sums[3], cwl: r.sums[4], outp: r.sums[5], gm: r.sums[6], go: r.sums[7] })
+    }
+    pace_sort_spend(out)
+    return Ok(out)
+  }
   let arg = if has_15m { from_hour * 4L } else { from_hour * PACE_HOUR_MS }
   match db.each_row(pace_spend_sql(has_15m, has_scope_totals), [sql_db::int64_to_json(arg)], fn(cur : sql_db::RowCursor) -> Unit {
     out.push(PaceSpendRow::{
@@ -244,6 +252,10 @@ let PACE_CACHE_READ_COLUMNS : Array[String] = ["total_in", "cache_read", "cont",
 
 fn pace_read_cache_rows(db : sql_db::Db, hours : Bool, from_quarter : Int64) -> Result[Array[PaceCacheRow], String] {
   let rows = match builders_usage::usage_cache_read(db, hours, from_quarter) { Ok(r) => r; Err(e) => return Err(e.message) }
+  Ok(pace_cache_rows_of(rows))
+}
+
+fn pace_cache_rows_of(rows : Array[Map[String, base_codec::Json]]) -> Array[PaceCacheRow] {
   let out : Array[PaceCacheRow] = []
   for r in rows {
     let m : Array[Int64] = []
@@ -252,7 +264,7 @@ fn pace_read_cache_rows(db : sql_db::Db, hours : Bool, from_quarter : Int64) -> 
     }
     out.push(PaceCacheRow::{ at: sql_int64_col(r, "at"), ws: text_column(r, "scope"), profile: text_column(r, "profile"), runtime: text_column(r, "runtime"), model: text_column(r, "model"), fast: sql_int64_col(r, "fast"), m: m })
   }
-  Ok(out)
+  out
 }
 
 /// What `plan` reads, in one snapshot of the store (the caller's): a change of which usage tables there are reads all

@@ -16,8 +16,14 @@
 //
 // What the 37 tables before it kept (usage_detail*, usage_minute*, usage_day_quarters, usage_quarters, usage_compact*,
 // usage_summary*, usage_history*) is dropped once the station before has gone (store/usage-retire.ts).
-import type { UsageGroup } from "./usage.ts";
 import type { DatabaseSync } from "node:sqlite";
+
+/// The calls of one day (in the asker's time zone) for one thread, person, profile and model, added up.
+export type UsageGroup = {
+  day: string; session: string; thread: number | null; person: string | null; profile: string | null; runtime: string;
+  model: string | null; fast: boolean; calls: number; input: number; cacheRead: number; cacheWrite: number;
+  cacheWriteLong: number; output: number;
+};
 
 export const QUARTER_MS = 900_000;
 /// gen_ms and gen_output: how long the calls whose time it took is known took (ms) and what they wrote (the usage
