@@ -8,6 +8,7 @@
 // request names kept as they are handled (`inbox_auto_keep_chat_by_session`).
 
 import "base_codec"
+import "session_state"
 import "present"
 import "sql"
 import "store"
@@ -219,7 +220,7 @@ fn ClientCore::inbox_auto_keep_chat(
     None => j_bool(raw, "unread")
   }
   let has_wait = views::undecided_of_row(raw).length() > 0
-  let has_state = match store::row_state(present::cj_arr(raw, "agents")) {
+  let has_state = match session_state::row_state(session_state::raw_sessions_of_row(raw)) {
     Some("block") | Some("failed") => true
     _ => false
   }

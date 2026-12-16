@@ -6,6 +6,7 @@
 import "base_codec"
 import "effect"
 import "present"
+import "protocol"
 import "sql"
 import "wire"
 
@@ -214,4 +215,47 @@ fn ljc_overview_told(core : ClientCore, doc : String) -> Unit {
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(e) => panic("overview: " + e.to_string())
   }
+}
+
+test "longJobs: its members compared as kept, with no text made of them: the same reused, one moved made again" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let core = ljc_core(rt, LJC_TWO)
+  ljc_chat(core, "st1", "own", 1, true, LJC_LIN)
+  ljc_chat(core, "st1", "theirs", 2, true, LJC_TEAMMATE)
+  ljc_jobs(core, [("j-own", "own"), ("j-theirs", "theirs")])
+  let topic = protocol::Topic::{ name: "longJobs", params: [("scope", base_codec::json_str(CH_WS))] }
+  let read = fn() -> base_codec::Json {
+    match core.evaluate_long_jobs_topic(1L, topic) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => v
+      _ => panic("expected long jobs")
+    }
+  }
+  let put = fn(members : String) -> Unit {
+    let doc = "{\"id\":\"" + CH_WS + "\",\"role\":\"member\",\"members\":" + members +
+    ",\"stations\":[{\"id\":\"st1\",\"name\":\"alpha\",\"online\":true},{\"id\":\"st2\",\"name\":\"beta\",\"online\":true}]}"
+    let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(doc), base_codec::json_int64(rt.now())])
+  }
+  let first = read()
+  ljc_must(ljc_split(first) == ("j-own", "j-theirs"), "two members: another's job apart: " + base_codec::json_stringify(first))
+  // (what the view holds to says the stations alone: the members are its input, never written into it)
+  match core.made.entries.get("out\u{1}" + protocol::topic_key(topic)) {
+    Some(e) => ljc_must(!e.holds.contains("lin@example.com"), "no members' text held: " + e.holds)
+    None => panic("nothing made")
+  }
+  rt.advance(100)
+  ljc_must(physical_equal(first, read()), "the same members: the view reused")
+  // (the record written again, its members the same: parsed anew, compared as kept, reused)
+  put(LJC_TWO)
+  rt.advance(100)
+  ljc_must(physical_equal(first, read()), "the same members parsed again: reused")
+  // (one member's name moved: made again, as its text would have said)
+  put("[{\"sub\":\"u-lin\",\"email\":\"lin@example.com\",\"name\":\"Lin\",\"role\":\"member\"},{\"sub\":\"u-kai\",\"email\":\"teammate@example.com\",\"name\":\"Kai K\",\"role\":\"member\"}]")
+  rt.advance(100)
+  let renamed = read()
+  ljc_must(!physical_equal(first, renamed), "a member moved: made again")
+  // (the viewer alone: every job the viewer's)
+  put("[{\"sub\":\"u-lin\",\"email\":\"lin@example.com\",\"name\":\"Lin\",\"role\":\"member\"}]")
+  rt.advance(100)
+  ljc_must(ljc_split(read()) == ("j-own,j-theirs", ""), "one member: every job the viewer's")
 }

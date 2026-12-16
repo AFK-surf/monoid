@@ -1171,7 +1171,7 @@ exec "${realNode}" "$@"
 test("acquire-pipeline-natives.sh builds missing linux-x64 launcher locally on branches without waiting on gh", { skip: process.platform === "win32" }, (t) => {
   const dir = mkdtempSync(join(tmpdir(), "acquire-branch-launcher-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const bin = join(dir, "bin"), out = join(dir, "out"), targetDir = join(dir, "cargo-target"), logFile = join(dir, "calls.log");
+  const bin = join(dir, "bin"), out = join(dir, "out"), logFile = join(dir, "calls.log");
   mkdirSync(bin, { recursive: true });
   const realNode = process.execPath;
   writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
@@ -1188,25 +1188,27 @@ exec "${realNode}" "$@"
   writeFileSync(join(bin, "uname"), `#!/usr/bin/env bash
 if [ "$1" = "-s" ]; then echo Linux; elif [ "$1" = "-m" ]; then echo x86_64; else echo Linux; fi
 `);
-  writeFileSync(join(bin, "cargo"), `#!/usr/bin/env bash
-echo "cargo:$*" >> "${logFile}"
-mkdir -p "${targetDir}/debug"
-printf '#!/bin/sh\necho stillfail-station-test\n' > "${targetDir}/debug/stillfail-station"
-chmod +x "${targetDir}/debug/stillfail-station"
+  mkdirSync(join(dir, "pion/launcher/scripts"), { recursive: true });
+  writeFileSync(join(dir, "pion/launcher/scripts/build.sh"), `set -e
+[[ "$PION_REQUIRE_PINNED" == 1 && "$LAUNCHER_HOST_CC" == 1 && "$1" == linux-x64 ]]
+[[ -z "$PIONC$ZIG_BIN$LAUNCHER_OPT" ]]
+[[ "$PION_TOKEN" == fixture && "$GIT_CONFIG_KEY_0" == http.https://github.com/.extraheader ]]
+echo "launcher:$1" >> "${logFile}"
+printf launcher > "$2"
 `);
   writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash
 echo "gh:$*" >> "${logFile}"
 exit 99
 `);
-  for (const name of ["node", "uname", "cargo", "gh"]) chmodSync(join(bin, name), 0o755);
+  for (const name of ["node", "uname", "gh"]) chmodSync(join(bin, name), 0o755);
   const run = spawnSync("bash", [join(root, "scripts/acquire-pipeline-natives.sh"), "linux-x64", "70", out, "launcher", "mesh"], {
-    cwd: root,
+    cwd: dir,
     encoding: "utf8",
     env: {
       ...process.env,
       PATH: `${bin}:${process.env.PATH}`,
-      CARGO_TARGET_DIR: targetDir,
-      JOB_END: String(Math.floor(Date.now() / 1000) + 180),
+      PIONC: "bad", ZIG_BIN: "bad", LAUNCHER_OPT: "bad", PION_TOKEN: "fixture",
+      JOB_END: "1",
       GITHUB_REF: "refs/pull/10968/merge",
       GITHUB_SHA: "deadbeef",
       GITHUB_REPOSITORY: "AFK-surf/monoid",
@@ -1215,7 +1217,7 @@ exit 99
   assert.equal(run.status, 0, run.stderr + run.stdout);
   const calls = readFileSync(logFile, "utf8").trim().split("\n");
   assert.equal(calls.length, 1, calls.join("\n"));
-  assert.match(calls[0]!, /^cargo:build --locked --manifest-path station\/native\/launcher\/Cargo\.toml --bin stillfail-station$/);
+  assert.equal(calls[0], "launcher:linux-x64");
   const archive = join(out, "launcher-linux-x64-abcdef0123456789abcdef01.tar.gz");
   const list = spawnSync("tar", ["-tzf", archive], { encoding: "utf8" });
   assert.equal(list.status, 0, list.stderr);
@@ -1306,7 +1308,7 @@ printf pion > "$2"
 test("acquire-pipeline-natives.sh on main builds missing linux-x64 launcher immediately without polling", { skip: process.platform === "win32" }, (t) => {
   const dir = mkdtempSync(join(tmpdir(), "acquire-main-fallback-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const bin = join(dir, "bin"), out = join(dir, "out"), targetDir = join(dir, "cargo-target"), logFile = join(dir, "calls.log");
+  const bin = join(dir, "bin"), out = join(dir, "out"), logFile = join(dir, "calls.log");
   mkdirSync(bin, { recursive: true });
   const realNode = process.execPath;
   writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
@@ -1316,7 +1318,7 @@ if [ "$1" = "scripts/native.ts" ] && [ "$2" = "key" ]; then
 fi
 if [ "$1" = "scripts/native.ts" ] && [ "$2" = "missing" ]; then
   echo "missing:$*" >> "${logFile}"
-  echo "launcher:linux-x64 runner:linux-x64"
+  echo "launcher:linux-x64"
   exit 0
 fi
 exec "${realNode}" "$@"
@@ -1324,25 +1326,23 @@ exec "${realNode}" "$@"
   writeFileSync(join(bin, "uname"), `#!/usr/bin/env bash
 if [ "$1" = "-s" ]; then echo Linux; elif [ "$1" = "-m" ]; then echo x86_64; else echo Linux; fi
 `);
-  writeFileSync(join(bin, "cargo"), `#!/usr/bin/env bash
-echo "cargo:$*" >> "${logFile}"
-if [[ "$*" == *"launcher/Cargo.toml"* ]]; then
-  mkdir -p "${targetDir}/debug"
-  printf '#!/bin/sh\necho launcher\n' > "${targetDir}/debug/stillfail-station"
-  chmod +x "${targetDir}/debug/stillfail-station"
-else
-  exit 1
-fi
+  mkdirSync(join(dir, "pion/launcher/scripts"), { recursive: true });
+  writeFileSync(join(dir, "pion/launcher/scripts/build.sh"), `set -e
+[[ "$PION_REQUIRE_PINNED" == 1 && "$LAUNCHER_HOST_CC" == 1 && "$1" == linux-x64 ]]
+[[ -z "$PIONC$ZIG_BIN$LAUNCHER_OPT" ]]
+[[ "$PION_TOKEN" == fixture && "$GIT_CONFIG_KEY_0" == http.https://github.com/.extraheader ]]
+echo "launcher:$1" >> "${logFile}"
+printf launcher > "$2"
 `);
-  for (const name of ["node", "uname", "cargo"]) chmodSync(join(bin, name), 0o755);
+  for (const name of ["node", "uname"]) chmodSync(join(bin, name), 0o755);
   const run = spawnSync("bash", [join(root, "scripts/acquire-pipeline-natives.sh"), "linux-x64", "70", out, "launcher"], {
-    cwd: root,
+    cwd: dir,
     encoding: "utf8",
     env: {
       ...process.env,
       PATH: `${bin}:${process.env.PATH}`,
-      CARGO_TARGET_DIR: targetDir,
-      JOB_END: String(Math.floor(Date.now() / 1000) + 180),
+      PIONC: "bad", ZIG_BIN: "bad", LAUNCHER_OPT: "bad", PION_TOKEN: "fixture",
+      JOB_END: "1",
       GITHUB_REF: "refs/heads/main",
       ACQUIRE_POLL_SLEEP: "60",
     },
@@ -1351,7 +1351,7 @@ fi
   const calls = readFileSync(logFile, "utf8").trim().split("\n");
   assert.equal(calls.length, 2, calls.join("\n"));
   assert.match(calls[0]!, /^missing:scripts\/native\.ts missing launcher:linux-x64$/);
-  assert.match(calls[1]!, /launcher\/Cargo\.toml/);
+  assert.equal(calls[1], "launcher:linux-x64");
   const list = spawnSync("tar", ["-tzf", join(out, "launcher-linux-x64-launcher-0123456789abcdef.tar.gz")], { encoding: "utf8" });
   assert.equal(list.status, 0, list.stderr);
   assert.deepEqual(list.stdout.trim().split("\n"), ["stillfail-station"]);
@@ -1445,6 +1445,35 @@ test("main-natives-linux.yml push paths are exactly the published --linux --mac 
   );
 });
 
+test("pion-station-main runs launcher guards for either launcher's files on PRs and the merge queue", { skip: process.platform === "win32" }, (t) => {
+  const workflow = readFileSync(join(root, ".github/workflows/pion-station-main.yml"), "utf8");
+  const emit = /^ {10}emit_plan\(\) \{[\s\S]*?^ {10}\}$/m.exec(workflow);
+  assert.ok(emit, "workflow defines emit_plan");
+  const script = emit[0].replace(/^ {10}/gm, "") + `
+    plan="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --nul "$@" < "$CHANGED")"
+    emit_plan "$plan" "" "$CHANGED"
+  `;
+  const dir = mkdtempSync(join(tmpdir(), "launcher-guards-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const changed = join(dir, "changed.z"), output = join(dir, "output");
+  for (const args of [["--pr"], []]) {
+    for (const [path, expected] of [
+      ["pion/launcher/launcher/src/engine.pion", true],
+      ["station/native/launcher/src/main.rs", true],
+      ["pion/launcher-other/src/main.pion", false],
+    ] as const) {
+      writeFileSync(changed, path + "\0");
+      writeFileSync(output, "");
+      execFileSync("bash", ["-euo", "pipefail", "-c", script, "--", ...args], {
+        cwd: root, env: { ...process.env, CHANGED: changed, GITHUB_OUTPUT: output },
+      });
+      const lines = readFileSync(output, "utf8").split("\n");
+      assert.ok(lines.includes("test_harness=false"), "exercise the path filter without a forced harness");
+      assert.ok(lines.includes(`launcher_guards=${expected}`), `${args[0] ?? "merge_group"}: ${path}`);
+    }
+  }
+});
+
 // The Linux host jobs link shell-station alone: every other native part (runner, mesh, cli, launcher, archive-rs, the
 // client shell, the relay) is the suites' and is acquired and ensured from an inbox of its own beside the builds, as
 // station-host-e2e's are, and read only once that subshell ended (`at "natives ready"`).
@@ -1459,7 +1488,7 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
     "station-host-token": ["shell", "runner", "mesh", "launcher", "iroh-relay"],
   };
   const buildsHost = new Set(["station-host", "station-host-sessions", "station-host-upkeep"]);
-  const hasPionToken = new Set(["station-host", "station-host-sessions", "station-host-upkeep", "station-host-token"]);
+  const hasPionToken = new Set(["station-host", "station-host-sessions", "station-host-upkeep", "station-host-token", "station-host-engines", "station-host-rows-parity"]);
   for (const [job, parts] of Object.entries(jobs)) {
     const start = mainPion.indexOf(`\n  ${job}:\n`);
     assert.ok(start >= 0, `missing ${job} job`);
@@ -1468,8 +1497,8 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
     const other = /\n(\s+)\(\n\s+set -euo pipefail\n\s+export GH_TOKEN="\$gh_token"( PION_TOKEN="\$pion_token")?\n\s+bash scripts\/acquire-pipeline-natives\.sh linux-x64 70 "\$RUNNER_TEMP\/natives-other" [^\n]+\n\s+mkdir -p "\$RUNNER_TEMP\/natives-other"\n\s+STILLFAIL_NATIVE_INBOX="\$RUNNER_TEMP\/natives-other" \\\n\s+node scripts\/native\.ts ensure ([^>\n]+)> "\$RUNNER_TEMP\/natives-other\.log" 2>&1\n\1\)(?: & p_other=\$!| 9>&-\n\s+st=\$\?\n\s+printf 'other %d\\n' "\$st" >&9\n\s+exit "\$st"\n\s+\) & p_other=\$!)/.exec(body);
     assert.ok(other, `${job}: its other natives are ensured in a subshell of their own (inbox natives-other)`);
     assert.deepEqual(other[3]!.trim().split(/\s+/).sort(), parts.map((p) => `${p}:linux-x64`).sort(), `${job}: the parts it ensures beside the build`);
-    // (the natives' subshell alone gets PION_TOKEN, and only where it may build the cli from Pion)
-    assert.equal(Boolean(other[2]), parts.includes("cli"), `${job}: PION_TOKEN goes to its natives only for a cli`);
+    // (the natives' subshell alone gets PION_TOKEN, and only where it may build a CLI or launcher from Pion)
+    assert.equal(Boolean(other[2]), parts.includes("cli") || parts.includes("launcher"), `${job}: PION_TOKEN goes to its natives only for a CLI or launcher`);
     // The step's tokens are taken into unexported variables before anything starts, and handed on by name alone.
     const expectedTokenLine = hasPionToken.has(job)
       ? "\n          gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}\n          unset GH_TOKEN PION_TOKEN\n"
@@ -2165,7 +2194,7 @@ test("pion-station-main token, engines, and rows-parity jobs reuse multi-call st
   assert.match(portAcq, /\blauncher\b/, `station-host-portable must acquire launcher in parallel: ${portAcq}`);
   assert.match(portBody, /STILLFAIL_NATIVE_INBOX="\$RUNNER_TEMP\/natives-e2e"[\s\\]*\n?\s*node scripts\/native\.ts fetch launcher/, "station-host-portable must fetch launcher from natives-e2e inbox");
   // station-host runs launcher-install-guards-parity.test.ts, so it must acquire/ensure launcher even on branches
-  // that modify station/native/launcher (where the new key is not yet published).
+  // that modify pion/launcher (where the new key is not yet published).
   const hostStart = mainPion.indexOf("\n  station-host:\n");
   assert.ok(hostStart >= 0, "missing station-host job");
   const hostRest = mainPion.slice(hostStart + 16);
@@ -2422,9 +2451,9 @@ test("pionGitAuthEnv: given to the Pion builders' build scripts alone, never to 
   const src = readFileSync(join(root, "scripts/native.ts"), "utf8");
   const calls = [...src.matchAll(/run\("bash", \[join\(ROOT, "([^"]+)"\)[^\n]*\{ env: pionGitAuthEnv\(env\) \}\);/g)].map((m) => m[1]);
   assert.deepEqual(calls.sort(), [
-    "pion/cli/scripts/build.sh", "pion/runner/scripts/build.sh", "pion/station-host/scripts/build.sh", "pion/station/scripts/build.sh",
+    "pion/cli/scripts/build.sh", "pion/launcher/scripts/build.sh", "pion/runner/scripts/build.sh", "pion/station-host/scripts/build.sh", "pion/station/scripts/build.sh",
   ]);
-  assert.equal(src.match(/pionGitAuthEnv\(/g)!.length, 5, "the definition and the four Pion builders' calls");
+  assert.equal(src.match(/pionGitAuthEnv\(/g)!.length, 6, "the definition and the five Pion builders' calls");
 });
 
 test("rustEnv: Cargo and its build.rs never get PION_TOKEN, whatever else the process has", () => {

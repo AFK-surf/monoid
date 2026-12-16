@@ -33,3 +33,51 @@ test "long jobs sort stably, preserve field order and group each job once" {
   }
   if keys.join(",") != "queued=q,services=s,watches=w,jobs=ab,jobs=o" { panic(keys.join(",")) }
 }
+
+test "long jobs: the bell lit by a job not seen, as many seen as there are, by key or by scan alike" {
+  let jobs_of = fn(st : Int) -> Array[base_codec::Json] {
+    let out : Array[base_codec::Json] = []
+    for i in 0..<10 {
+      out.push(base_codec::json_obj([
+        ("id", base_codec::json_str("j" + st.to_string() + "-" + i.to_string())),
+        ("startedAt", base_codec::json_int(1000)),
+        ("state", base_codec::json_str("running")),
+      ]))
+    }
+    out
+  }
+  let stations : Array[(String, Option[String], Array[base_codec::Json])] = []
+  for st in 0..<8 { stations.push(("ws/st" + st.to_string(), Some("st" + st.to_string()), jobs_of(st))) }
+  let clock = PresentClock::{ now: 100000000L, offset_min: 0, lang: "en", origin: "" }
+  let ids_of = fn(v : base_codec::Json) -> Array[String] {
+    let out : Array[String] = []
+    for j in cj_arr(v, "ids") {
+      match j { base_codec::Json::Str(s) => out.push(s); _ => () }
+    }
+    out
+  }
+  let all_ids = ids_of(long_jobs(stations, clock, bell_on=false))
+  if all_ids.length() != 80 { panic("80 jobs named: " + all_ids.length().to_string()) }
+  let lit = fn(seen : Array[String], bell : Bool) -> Bool {
+    let v = long_jobs(stations, clock, bell_on=bell, seen_ids=seen)
+    if ids_of(v) != all_ids { panic("the same ids in the same order whatever is seen") }
+    cj_true(v, "lit")
+  }
+  // (each seen, among 120 more: by key)
+  let seen_all : Array[String] = []
+  for i in 0..<120 { seen_all.push("ws/gone/" + i.to_string()) }
+  for id in all_ids { seen_all.push(id) }
+  if lit(seen_all, true) { panic("every job seen: no bell") }
+  if lit(seen_all, false) { panic("the bell off") }
+  // (one not seen, the last asked or the first)
+  let last_unseen : Array[String] = []
+  for s in seen_all { if s != all_ids[79] { last_unseen.push(s) } }
+  if !lit(last_unseen, true) { panic("the last job unseen lights it") }
+  let first_unseen : Array[String] = []
+  for s in seen_all { if s != all_ids[0] { first_unseen.push(s) } }
+  if !lit(first_unseen, true) { panic("the first job unseen lights it") }
+  // (a few seen: by scan, the same answers)
+  if !lit([all_ids[0], all_ids[1], all_ids[2], all_ids[3]], true) { panic("four seen of 80: lit") }
+  if !lit([], true) { panic("none seen: lit") }
+  if lit([all_ids[0]], false) { panic("the bell off, a few seen") }
+}

@@ -53,6 +53,9 @@ const cases: [string, boolean, boolean][] = [
   ["pion/runner/packages/stillfail_runner/src/main.pion", true, true],
   ["pion/runner/scripts/build.sh", true, true],
   ["pion/runner/tests/native.c", false, false],
+  ["pion/launcher/launcher/src/main.pion", true, true],
+  ["pion/launcher/scripts/build.sh", true, true],
+  ["pion/launcher/tests/native.c", false, false],
   ["station/native/runner/src/main.rs", true, true],
   ["station/native/mesh/src/lib.rs", true, true],
   ["client/shell/src/lib.rs", true, true],
@@ -708,7 +711,7 @@ test("station-host-sessions and macOS station-host shards split unit/sessions/bu
     assert.equal(out.station_host_sessions, "false", `${p} skips station_host_sessions`);
   }
   // External dependency production code triggers all 3 macOS shards + station_host_sessions.
-  for (const path of ["pion/station-main/packages/station_cli/src/cli.pion", "pion/runner/packages/stillfail_runner/src/main.pion"]) {
+  for (const path of ["pion/station-main/packages/station_cli/src/cli.pion", "pion/runner/packages/stillfail_runner/src/main.pion", "pion/launcher/launcher/src/main.pion"]) {
     const out = runPlan(path, { GITHUB_EVENT_NAME: "merge_group" });
     assert.equal(out.station_host_macos, "true");
     assert.equal(out.station_host_macos_unit, "true");

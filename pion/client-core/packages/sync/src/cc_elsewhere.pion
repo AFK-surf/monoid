@@ -9,6 +9,7 @@
 import "base_codec"
 import "effect"
 import "present"
+import "session_state"
 import "protocol"
 import "sql"
 import "store"
@@ -213,10 +214,10 @@ pub fn slack_read_item(i : Int, e : base_codec::Json) -> store::SlackRead {
 }
 
 /// The wire agent only carries its connect's display name. Recover the Slack identity from the held overview.
-fn chat_connect_bots(agents : Array[base_codec::Json], overview : base_codec::Json) -> Array[(String, String)] {
+fn chat_connect_bots(agents : Array[views::ShownChatAgent], overview : base_codec::Json) -> Array[(String, String)] {
   let ids : Map[String, Bool] = Map::new()
   for agent in agents {
-    let session = present::cj_at(agent, "session")
+    let session = present::cj_at(agent.as_json(), "session")
     match present::cj_string(session, "connect") { Some(id) => ids.set(id, true); None => () }
   }
   let out : Array[(String, String)] = []
@@ -737,8 +738,8 @@ pub fn ClientCore::sent_elsewhere_of(
   self : ClientCore,
   st : String,
   ident : String,
-  shown : Array[base_codec::Json],
-  raws : Array[base_codec::Json],
+  shown : Array[views::ShownChatAgent],
+  raws : Array[session_state::RawSession],
   own : Option[String],
   messages : Array[base_codec::Json],
   more : Bool,
@@ -760,12 +761,11 @@ pub fn ClientCore::sent_elsewhere_of(
   let key_ids : Array[(String, Array[Int])] = []
   let keys : Array[String] = []
   for a in shown {
-    match present::hw_str(present::hw_at(a, "session"), "key") { Some(k) => keys.push(k); None => () }
+    match present::hw_str(present::hw_at(a.as_json(), "session"), "key") { Some(k) => keys.push(k); None => () }
   }
   let probes = store::elsewhere_probes_many(self.db, st, keys, own.is_some(), present::is_own_surface)
   for i in 0..<shown.length() {
-    let a = shown[i]
-    let session = present::hw_at(a, "session")
+    let session = present::hw_at(shown[i].as_json(), "session")
     let key = match present::hw_str(session, "key") { Some(k) => k; None => continue }
     all.push((st, key))
     let probe = probes.get(key).unwrap_or(store::ElsewhereProbe::{ has_detail: false, heard: false, thread_ids: [] })
@@ -785,7 +785,7 @@ pub fn ClientCore::sent_elsewhere_of(
     if said.length() == 0 {
       continue
     }
-    let raw = if i < raws.length() { raws[i] } else { base_codec::Json::Null }
+    let raw = if i < raws.length() { raws[i].as_json() } else { base_codec::Json::Null }
     let with_people = match base_codec::json_get(raw, "participants") {
       Some(p) => present::cj_with(session, "participants", p)
       None => session
@@ -829,8 +829,8 @@ pub fn ClientCore::elsewhere_reads(
   ident : String,
   lang : String,
   overview : base_codec::Json,
-) -> (Array[base_codec::Json], Array[base_codec::Json], Option[String], Array[base_codec::Json], Bool, Bool) -> Array[base_codec::Json] {
-  fn(shown : Array[base_codec::Json], raws : Array[base_codec::Json], own : Option[String], messages : Array[base_codec::Json], more : Bool, newer : Bool) -> Array[base_codec::Json] {
+) -> (Array[views::ShownChatAgent], Array[session_state::RawSession], Option[String], Array[base_codec::Json], Bool, Bool) -> Array[base_codec::Json] {
+  fn(shown : Array[views::ShownChatAgent], raws : Array[session_state::RawSession], own : Option[String], messages : Array[base_codec::Json], more : Bool, newer : Bool) -> Array[base_codec::Json] {
     let from = self.spent_begin()
     let out = self.sent_elsewhere_of(st, ident, shown, raws, own, messages, more, newer, lang, overview)
     self.spent_end("chat.project.elsewhere", from)
@@ -839,6 +839,6 @@ pub fn ClientCore::elsewhere_reads(
 }
 
 /// The `views` reads with what the chat's agents said elsewhere.
-pub fn with_elsewhere(r : views::ChatReads, f : (Array[base_codec::Json], Array[base_codec::Json], Option[String], Array[base_codec::Json], Bool, Bool) -> Array[base_codec::Json]) -> views::ChatReads {
+pub fn with_elsewhere(r : views::ChatReads, f : (Array[views::ShownChatAgent], Array[session_state::RawSession], Option[String], Array[base_codec::Json], Bool, Bool) -> Array[base_codec::Json]) -> views::ChatReads {
   views::ChatReads::{ ..r, elsewhere: f }
 }

@@ -1061,7 +1061,7 @@ fn ClientCore::answer_collected_chat_jobs(
   authoritative : Bool,
   summary : Bool,
 ) -> protocol::CoreEvent {
-  match views::collect_chat_jobs(self.db, station, thread, open_jobs, session=session, authoritative_jobs=authoritative) {
+  match views::collect_chat_jobs(self.db, station, thread, open_jobs, session=session, authoritative_jobs=authoritative, summary=summary) {
     sql::SqlResult::Ok(jobs) => {
       let clock = self.station_clock()
       let (value, next) = present::chat_jobs_of(jobs, clock, summary=summary)

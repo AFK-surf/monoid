@@ -50,9 +50,17 @@ fn open_ports(w : World, c : Config, port : Int, named : Bool, own : Bool) -> Re
     io_eprintln(w, if english { "Another still.fail station is running on this data directory (" + c.data + "); only one station can run on a data directory on one machine" } else { "另一个 still.fail station 正在运行这个数据目录（" + c.data + "）；同一台机器上的一个数据目录只能运行一个 station" })
     return Err(3)
   }
-  if lock < 0 || station(w, c, "run").kind == "" {
-    io_eprintln(w, "failed to lock or select a station engine")
+  if lock < 0 {
+    io_eprintln(w, "failed to lock the station data directory")
     return Err(1)
+  }
+  // Only the launch itself reports the engine choice.
+  match select_station(w, c, "run", false) {
+    Ok(_) => ()
+    Err(reason) => {
+      io_eprintln(w, reason)
+      return Err(1)
+    }
   }
   let mcp = listen(w, c, false, m, explicit, own, english)
   if mcp < 0 { return Err(1) }

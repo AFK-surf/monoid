@@ -33,7 +33,6 @@ on:
       - "libs/mesh-transport/src/**"
       - "libs/mesh-transport/Cargo.toml"
       - "station/native/helper/**"
-      - "station/native/launcher/**"
       - "station/native/mesh/**"
       - "station/native/rescue/**"
       - "pion/runner/packages/**"
@@ -66,6 +65,15 @@ on:
       - "pion/station/packages/**"
       - "pion/station-main/**"
       - "pion/station-host/**"
+      - "pion/launcher/launcher/**"
+      - "pion/launcher/pion.toml"
+      - "pion/launcher/pion.lock"
+      - "pion/launcher/scripts/build.sh"
+      - "!pion/launcher/launcher/**/*_test.pion"
+      - "!pion/launcher/launcher/**/*_test.c"
+      - "!pion/launcher/launcher/**/AGENTS.md"
+      - "!pion/launcher/launcher/**/CLAUDE.md"
+      - "!pion/launcher/launcher/**/README.md"
       - "pion/cli/**"
       - "pion/rules/packages/**"
       - "pion/sched/pion.toml"
@@ -324,13 +332,14 @@ jobs:
             vendor
             pion/cli
             pion/runner
+            pion/launcher
             pion/station/scripts
             pion/station/packages/host_shim/native
       - uses: ./.github/actions/node
       - uses: ./.github/actions/setup-native-linux
         with:
           parts: ${{ matrix.parts }}
-      - if: contains(matrix.parts, 'runner:')
+      - if: contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
@@ -527,7 +536,7 @@ jobs:
             ~/.cargo/git
           key: native-cargo-reg-v2-client-mac-${{ hashFiles('client/Cargo.lock') }}
           restore-keys: native-cargo-reg-v2-client-mac-
-      - if: runner.environment != 'self-hosted' && contains(needs.plan.outputs.missing_mac_list, 'runner:')
+      - if: runner.environment != 'self-hosted' && (contains(needs.plan.outputs.missing_mac_list, 'runner:') || contains(needs.plan.outputs.missing_mac_list, 'launcher:'))
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain

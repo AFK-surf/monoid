@@ -2,6 +2,7 @@
 // (`client/core-ts/src/chat-stage.ts`, `decisions.ts`, `present.ts`).
 import "base_codec"
 import "i18n"
+import "session_state"
 import "store"
 
 // ---------------------------------------------------------------------------
@@ -253,46 +254,6 @@ pub fn decision_for_viewer(row : base_codec::Json, me : base_codec::Json) -> Opt
   }
 }
 
-pub fn has_active_watch(agents : Array[base_codec::Json]) -> Bool {
-  store::has_active_watch(agents)
-}
-
-pub fn session_ending(s : base_codec::Json) -> Option[String] {
-  store::session_ending(s)
-}
-
-fn failed_start(s : base_codec::Json) -> Bool {
-  store::failed_start(s)
-}
-
-pub fn session_status(s : base_codec::Json) -> String {
-  store::session_status(s)
-}
-
-fn is_session_waiting(s : base_codec::Json) -> Bool {
-  store::is_session_waiting(s)
-}
-
-fn is_session_watching(s : base_codec::Json) -> Bool {
-  store::is_session_watching(s)
-}
-
-pub fn shown_status(s : base_codec::Json) -> String {
-  store::shown_status(s)
-}
-
-fn badge_of_status(status : String) -> Option[String] {
-  store::badge_of_status(status)
-}
-
-pub fn row_state(agents : Array[base_codec::Json]) -> Option[String] {
-  store::row_state(agents)
-}
-
-pub fn session_waiting(s : base_codec::Json) -> Bool {
-  is_session_waiting(s)
-}
-
 fn opt_str_is_cv(o : Option[String], s : String) -> Bool {
   match o {
     Some(x) => x == s
@@ -323,7 +284,7 @@ pub fn started_by(row : base_codec::Json, me : base_codec::Json) -> Bool {
 
 /// `chat-stage.ts failedForViewer(row, me)`.
 pub fn failed_for_viewer(row : base_codec::Json, me : base_codec::Json) -> Bool {
-  j_bool(row, "mine") && opt_str_is_cv(row_state(j_arr(row, "agents")), "failed") && started_by(row, me)
+  j_bool(row, "mine") && opt_str_is_cv(session_state::row_state(session_state::raw_sessions_of_row(row)), "failed") && started_by(row, me)
 }
 
 /// `decisions.ts letGo(row)`: the viewer let go of what it asks (its card, or what its agent needs a person for).
@@ -414,13 +375,13 @@ pub fn is_running_or_waiting_async(row : base_codec::Json) -> Bool {
   if j_bool(row, "pending") {
     return true
   }
-  let agents = j_arr(row, "agents")
+  let agents = session_state::raw_sessions_of_row(row)
   if agents.length() == 0 {
     return true
   }
   for i in 0..<agents.length() {
-    let s = session_status(agents[i])
-    if s == "running" || s == "queued" || j_bool(agents[i], "waitingAsync") {
+    let s = session_state::session_status(agents[i])
+    if s == "running" || s == "queued" || j_bool(agents[i].as_json(), "waitingAsync") {
       return true
     }
   }
@@ -429,12 +390,12 @@ pub fn is_running_or_waiting_async(row : base_codec::Json) -> Bool {
 
 /// `chat-stage.ts noTurnBegun(row)`.
 pub fn no_turn_begun(row : base_codec::Json) -> Bool {
-  let agents = j_arr(row, "agents")
+  let agents = session_state::raw_sessions_of_row(row)
   if agents.length() == 0 {
     return false
   }
   for i in 0..<agents.length() {
-    if session_status(agents[i]) != "idle" {
+    if session_state::session_status(agents[i]) != "idle" {
       return false
     }
   }
@@ -451,12 +412,12 @@ fn is_pinned_row(row : base_codec::Json) -> Bool {
 
 /// `present.ts ended(row)`.
 pub fn ended_row(row : base_codec::Json) -> Bool {
-  let agents = j_arr(row, "agents")
+  let agents = session_state::raw_sessions_of_row(row)
   if agents.length() == 0 {
     return false
   }
   for i in 0..<agents.length() {
-    if shown_status(agents[i]) != "final" {
+    if session_state::shown_status(agents[i]) != "final" {
       return false
     }
   }
@@ -495,7 +456,7 @@ pub fn board_stage_of(
   if needs_viewer(row, me, gone=gone, failure_id=failure_id, unsent_opt=unsent_opt) {
     return "wait"
   }
-  if has_active_watch(j_arr(row, "agents")) {
+  if session_state::has_active_watch(session_state::raw_sessions_of_row(row)) {
     return "watch"
   }
   if is_running_or_waiting_async(row) || has_open_ask_for_others(row, me) {
@@ -611,11 +572,11 @@ fn push_classified(out : Array[(String, base_codec::Json)], raw : base_codec::Js
 }
 
 /// `present.ts` `rowWatch`: watch names only on the whole row or chat.
-fn row_watch(agents : Array[base_codec::Json], lang : String) -> Option[base_codec::Json] {
+fn row_watch(agents : Array[session_state::RawSession], lang : String) -> Option[base_codec::Json] {
   let names : Array[String] = []
   let quoted : Array[String] = []
   for agent in agents {
-    let watch = base_codec::json_get(agent, "watch").unwrap_or(base_codec::Json::Null)
+    let watch = base_codec::json_get(agent.as_json(), "watch").unwrap_or(base_codec::Json::Null)
     for name in j_arr(watch, "names") {
       match name {
         base_codec::Json::Str(text) => {

@@ -10,13 +10,40 @@ let SHARED_OUTFLOW_CHATS_GEN : AtomicInt = AtomicInt::new(0)
 
 pub fn outflow_chats_write_gen() -> Int { SHARED_OUTFLOW_CHATS_GEN.load() }
 
-fn bump_outflow_chats_write_gen() -> Unit {
+let SHARED_MESH_ANNOUNCEMENTS_GEN : AtomicInt = AtomicInt::new(0)
+
+pub fn mesh_announcements_write_gen() -> Int { SHARED_MESH_ANNOUNCEMENTS_GEN.load() }
+
+fn bump_all_shared_writes() -> Unit {
   let _ = SHARED_OUTFLOW_CHATS_GEN.fetch_add(1)
+  let _ = SHARED_MESH_ANNOUNCEMENTS_GEN.fetch_add(1)
 }
 
 // Exclude a table only if neither it nor its triggers can change an outflowChats answer.
 fn is_non_outflow_chats_table(tbl : String) -> Bool {
   match tbl {
+    "ws_records" => true
+    "inbox_state" => true
+    "cloud_archives" => true
+    "pending_cards" => true
+    "scheduling_policy" => true
+    "mesh_relay_registrations" => true
+    "device_builds" => true
+    "device_builds_since" => true
+    "model_stars" => true
+    "progress_prefs" => true
+    "workspace_settings" => true
+    "preset_projects" => true
+    "archive_suggestions" => true
+    "archive_policy" => true
+    "archive_verdicts" => true
+    "decision_checks" => true
+    "signin_asks" => true
+    "cap_admitted" => true
+    "restate_guard" => true
+    "active_thread_index" => true
+    "usage_quarter_totals" => true
+    "usage_15m_replace" => true
     "jobs" => true
     "job_ends" => true
     "job_notices" => true
@@ -44,10 +71,20 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
   }
 }
 
-fn Db::flush_outflow_chats_write(self : Db) -> Unit {
-  if self.pending_outflow_chats_write && self.raw.autocommit() {
+fn Db::flush_shared_writes(self : Db) -> Unit {
+  if self.pending_outflow_chats_write || self.pending_mesh_announcements_write {
+    if self.raw.autocommit() { self.publish_shared_writes() }
+  }
+}
+
+fn Db::publish_shared_writes(self : Db) -> Unit {
+  if self.pending_outflow_chats_write {
     self.pending_outflow_chats_write = false
-    bump_outflow_chats_write_gen()
+    let _ = SHARED_OUTFLOW_CHATS_GEN.fetch_add(1)
+  }
+  if self.pending_mesh_announcements_write {
+    self.pending_mesh_announcements_write = false
+    let _ = SHARED_MESH_ANNOUNCEMENTS_GEN.fetch_add(1)
   }
 }
 
@@ -63,6 +100,7 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
   if reads_only {
     if is_tx_word(sql) && !is_tx_control_sql(sql) {
       self.pending_outflow_chats_write = true
+      self.pending_mesh_announcements_write = true
       self.any_table_gen = self.any_table_gen + 1L
     }
     return
@@ -73,11 +111,13 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
   match sql_write_target_table(sql) {
     Some(tbl) => {
       self.table_gens.set(tbl, self.table_gens.get(tbl).unwrap_or(0L) + 1L)
+      if tbl == "mesh_announcements" { self.pending_mesh_announcements_write = true }
       if !is_non_outflow_chats_table(tbl) { self.pending_outflow_chats_write = true }
     }
     None => {
       self.any_table_gen = self.any_table_gen + 1L
       self.pending_outflow_chats_write = true
+      self.pending_mesh_announcements_write = true
     }
   }
 }

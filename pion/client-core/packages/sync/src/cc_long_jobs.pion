@@ -287,9 +287,9 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
   // members among it, or as it is asked again at its next deadline (`#againIn`); in any minute, `present.ts` `NO_TICK`)
   let input = LongJobsInput::{
     jobs: open_list, screens: screens_list, terminals: terminals_list, bell_on, seen_ids, every,
-    origin: clock.origin, owners: ran_from_read,
+    origin: clock.origin, owners: ran_from_read, members,
   }
-  let res = self.made_long_jobs(topic_key, clock, input, ran_from_of, self.long_jobs_said(members, briefs), fn(c : present::PresentClock) -> base_codec::Json {
+  let res = self.made_long_jobs(topic_key, clock, input, ran_from_of, self.long_jobs_said(briefs), fn(c : present::PresentClock) -> base_codec::Json {
     present::long_jobs(
       open_list,
       c,
@@ -316,6 +316,18 @@ struct LongJobsInput {
   every : Bool
   origin : String
   owners : Map[String, Option[present::JobFrom]]
+  // (the workspace's members as its record lists them: one that moved makes the view again, as its words would)
+  members : Array[base_codec::Json]
+}
+
+/// Whether `xs` and `ys` are written as the same JSON text, item by item (`json_text_same`), with no list made of them.
+fn json_items_text_same(xs : Array[base_codec::Json], ys : Array[base_codec::Json]) -> Bool {
+  if physical_equal(xs, ys) { return true }
+  if xs.length() != ys.length() { return false }
+  for i in 0..<xs.length() {
+    if !json_text_same(xs[i], ys[i]) { return false }
+  }
+  true
 }
 
 fn same_job_owner(a : Option[present::JobFrom], b : Option[present::JobFrom]) -> Bool {
@@ -341,9 +353,8 @@ fn LongJobsInput::same(self : LongJobsInput, other : LongJobsInput, owner : (Str
     let a = self.jobs[i]
     let b = other.jobs[i]
     if a.0 != b.0 || a.1 != b.1 || self.screens[i].own != other.screens[i].own ||
-    !json_text_same(base_codec::json_arr(a.2), base_codec::json_arr(b.2)) ||
-    !json_text_same(base_codec::json_arr(self.screens[i].screens), base_codec::json_arr(other.screens[i].screens)) ||
-    !json_text_same(base_codec::json_arr(self.terminals[i].terminals), base_codec::json_arr(other.terminals[i].terminals)) { return false }
+    !json_items_text_same(a.2, b.2) || !json_items_text_same(self.screens[i].screens, other.screens[i].screens) ||
+    !json_items_text_same(self.terminals[i].terminals, other.terminals[i].terminals) { return false }
   }
   // Identical inputs at the old clock ask for the same sessions. Read their current answers, including misses.
   for session in self.owners.keys() {
@@ -379,7 +390,7 @@ fn ClientCore::made_long_jobs(
   }
   match self.made.entries.get(at) {
     Some(e) if !self.station_usage.long_jobs_again && e.holds == holds => match e.of {
-      MadeOf::LongJobs(old, raw, shaped) => {
+      MadeOf::LongJobs(old, raw, shaped) if json_items_text_same(old.members, input.members) => {
         if old.same(input, owner) { return shaped }
         if e.at != clock.now && old.running(e.at) == input.running(e.at) {
           let prior = make(present::PresentClock::{ ..clock, now: e.at })
@@ -419,14 +430,14 @@ fn long_jobs_members_by_display(members : Array[base_codec::Json], out : Map[Str
   }
 }
 
-/// What the long jobs' view reads beyond what it makes: the workspace's members, and how often each station up's chats
-/// were told changed (`views.ts` `longJobs`' `chatsOfJobs`, reading `listed(station, "chats")`).
-fn ClientCore::long_jobs_said(self : ClientCore, members : Array[base_codec::Json], briefs : Array[views::StationBrief]) -> String {
+/// What the long jobs' view reads beyond what it makes and its members (`LongJobsInput`): how often each station up's
+/// chats were told changed (`views.ts` `longJobs`' `chatsOfJobs`, reading `listed(station, "chats")`).
+fn ClientCore::long_jobs_said(self : ClientCore, briefs : Array[views::StationBrief]) -> String {
   let moved : Array[String] = []
   for b in briefs {
     if b.online { moved.push(b.address + "=" + self.chat_rows_moved.get(b.address).unwrap_or(0L).to_string()) }
   }
-  base_codec::json_stringify(base_codec::json_arr(members)) + "\u{1}" + moved.join(",")
+  moved.join(",")
 }
 
 /// Where a `longJobs` subscription's next moment is kept: its workspace, and apart from it 后台任务's (`every`).

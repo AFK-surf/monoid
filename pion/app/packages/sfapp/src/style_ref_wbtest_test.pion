@@ -172,17 +172,18 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // (the settings' account avatar's 45.5, 192 -> 53.5, 190), a button's or a tag's line up and down; every other instance
   // where it was, the narrow station pages' to the byte.
   // invar 657903d1 (nav_stack View::moved_by) removes one float32 ULP of rounding from 20 narrow station bar x positions.
+  // Invar 2467d6f2 repacks narrow A8 atlas tiles. Only kind 11 UV slots 12 and 13 change.
   // The shorter archive label changes the settings list and the sidebar drawn beside its pages.
   inspect_eq((out.to_string()).to_string(), (
-    #|settings narrow 40079:37f47e12
-    #|station narrow 76941:85313ccb
-    #|me-reading narrow 33770:e227389
+    #|settings narrow 40077:2012da37
+    #|station narrow 76943:bc5c3afb
+    #|me-reading narrow 33770:d1aa4ed0
     #|settings wide 57516:479c3891
     #|station wide 85532:e93343fb
     #|me-reading wide 51290:b456e34f
-    #|settings-dark narrow 40072:1f4b45ee
-    #|station-dark narrow 76649:14e8d7c4
-    #|me-reading-dark narrow 33847:a4d031f0
+    #|settings-dark narrow 40070:59c8b987
+    #|station-dark narrow 76651:d48c277a
+    #|me-reading-dark narrow 33847:32099df9
     #|settings-dark wide 57116:1c25fb8c
     #|station-dark wide 84959:431210c8
     #|me-reading-dark wide 51021:b089ee27

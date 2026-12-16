@@ -211,7 +211,7 @@ fn mk_rewritten_page(count : Int, all_kept : Bool = false) -> (Array[String], Ar
   }))
   let reads = ChatReads::{
     ..ChatReads::none(),
-    expand_mentions: fn(text : String, _ : Array[base_codec::Json]) -> String { text + " (expanded)" },
+    expand_mentions: fn(text : String, _ : Array[ShownChatAgent]) -> String { text + " (expanded)" },
   }
   let page : Array[(Int, base_codec::Json)] = []
   for i in 0..<count {

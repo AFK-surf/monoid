@@ -668,7 +668,7 @@ const PION_TOKEN_ENV = "PION_TOKEN: ${{ secrets.PION_TOKEN }}";
 const ensureSteps = (block: string) => block.split(/^(?=      - )/m).filter((s) => /node scripts\/native\.ts ensure/.test(s));
 const jobNames = (text: string) => [...text.matchAll(/^  ([\w-]+):\n/gm)].map((m) => m[1]!);
 
-test("natives: every job that may build pion-reader, station-pion or cli gives its ensure PION_TOKEN", () => {
+test("natives: every job that may build pion-reader, station-pion, launcher or cli gives its ensure PION_TOKEN", () => {
   // (a cold pion.lock checkout of the private darkskygit/precomp2 is refused anonymously with HTTP 403: run 49125458235)
   const builders: Record<string, [string, string[]]> = {
     "pipeline.yml": [pipeline, [
@@ -1031,6 +1031,7 @@ test("sparse checkouts include local actions and the modules their jobs run", ()
 
   const missing = new Set<string>();
   const runnerInputs = inputsByGit(inputsOf("runner"));
+  const launcherInputs = inputsByGit(inputsOf("launcher"));
   const inputs = new Map<string, string[]>();
   function dependencies(file: string) {
     if (inputs.has(file)) return inputs.get(file)!;
@@ -1119,8 +1120,8 @@ test("sparse checkouts include local actions and the modules their jobs run", ()
           if (line.includes("sparse-checkout disable")) { dirs = []; break; }
           // The acquisition script can build these parts locally when the artifact is absent.
           if (line.includes("scripts/acquire-pipeline-natives.sh linux-x64")) {
-            if (/\blauncher\b/.test(line)) visit("station/native/launcher/Cargo.toml");
             if (/\brunner\b/.test(line)) for (const [path] of runnerInputs) visit(path);
+            if (/\blauncher\b/.test(line)) for (const [path] of launcherInputs) visit(path);
           }
           const cwd = line.match(/\bcd\s+([\w./-]+)\s*&&/)?.[1] ?? step["working-directory"] ?? ".";
           const shell = line.matchAll(/\b(?:bash|sh)\s+(?:-[\w-]+\s+)*["']?([\w./-]+\.sh)\b/g);

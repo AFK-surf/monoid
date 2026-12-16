@@ -1,0 +1,30 @@
+import "base_codec"
+
+test "station accounts preserve ties, per-model quotas, efforts and current selection" {
+  let profile = rbj("{\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-sol\",\"gpt-6-astra\"],\"priority\":1,\"quota\":{\"state\":\"ok\",\"windows\":[],\"scoped\":[{\"scope\":\"astra\",\"usedPercent\":100,\"resetsAt\":180000}]},\"check\":{\"modelEfforts\":{\"codex\":{\"gpt-6-sol\":[\"low\",\"high\"]}}}}")
+  let key = fn(id : String) -> base_codec::Json { cj_with(profile, "id", base_codec::json_str(id)) }
+  let z = key("z")
+  let a = key("a")
+  let sub = cj_with(key("sub"), "access", rbj("{\"kind\":\"subscription\"}"))
+  let login = cj_with(key("login"), "access", rbj("{\"login\":true}"))
+  let ov = base_codec::json_obj([("profiles", base_codec::json_arr([z, sub, a, login]))])
+  let sorted = [sub, login, z, a]
+  for lang in ["en", "zh"] {
+    for now in [119999L, 120000L] {
+      let options = station_models(ov, now, lang)
+      rb_must(options.length() == 2, "both models")
+      for option in options {
+        let m = cj_string(option, "model")
+        let expected = profile_lines(sorted, "codex", m, None, now, lang)
+        let lines = cj_arr(cj_at(option, "accounts"), "codex")
+        rb_must(base_codec::json_stringify(base_codec::json_arr(lines)) == base_codec::json_stringify(base_codec::json_arr(expected)), "stable order and model allowance")
+        rb_must(cj_eq(cj_at(cj_at(option, "efforts"), "codex"), ch_str_arr(common_efforts(sorted, "codex", m))), "common efforts")
+        let active = profile_lines(sorted, "codex", m, Some("z"), now, lang)
+        rb_must(cj_true(active[2], "current") && cj_false(lines[2], "current"), "current is local")
+      }
+      for thin in station_models(ov, now, lang, include_accounts=false) {
+        rb_must(cj_arr(cj_at(thin, "accounts"), "codex").length() == 0, "accounts omitted")
+      }
+    }
+  }
+}

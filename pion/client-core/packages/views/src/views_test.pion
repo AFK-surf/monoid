@@ -7,6 +7,7 @@
 // - `project_workspaces`, `project_workspace`, `project_stations`, `project_accounts`, `project_vaults` conform stripping
 
 import "base_codec"
+import "session_state"
 import "effect"
 import "i18n"
 import "protocol"
@@ -1432,7 +1433,7 @@ fn vt_told(memo : RowsMemo, station : String, id : String, before : Option[base_
       Some(d) => Some(ListCountRow::{
         ord, pinned_at: row_pinned_at(d), session: j_opt_str_any(d, "session"), thread: j_opt_int64(d, "thread"), project: j_opt_str_any(d, "project"), unread: j_bool(d, "unread"),
         mine: j_bool(d, "mine"), hidden: j_bool(d, "hidden"), led: is_led_subchat(d),
-        watched: store::has_active_watch(j_arr(d, "agents")), latest: row_last_active(d),
+        watched: session_state::has_active_watch(session_state::raw_sessions_of_row(d)), latest: row_last_active(d),
         run: false, waiting: false, old_tags: None, group_run: false, ask: false, done: false, alert: false, active: row_pinned_at(d).is_some(),
       })
     }

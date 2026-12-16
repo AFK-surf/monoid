@@ -3,6 +3,7 @@
 // SQLite (`sqlite_shell`).
 
 import "base_codec"
+import "views"
 import "effect"
 import "sql"
 import "sqlite_shell"
@@ -41,8 +42,8 @@ fn ems_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) 
 
 /// Agents `a0..a<n-1>`: each a kept session, its detail of four kinds in turn (a Slack thread it is a member of, a
 /// detail with no summary in it and a listed summary that connects Slack, one heard nowhere else, none kept).
-fn ems_agents(db : sql::Sql, n : Int) -> Array[base_codec::Json] {
-  let shown : Array[base_codec::Json] = []
+fn ems_agents(db : sql::Sql, n : Int) -> Array[views::ShownChatAgent] {
+  let shown : Array[views::ShownChatAgent] = []
   for i in 0..<n {
     let key = "a" + i.to_string()
     let kind = i % 4
@@ -74,7 +75,7 @@ fn ems_agents(db : sql::Sql, n : Int) -> Array[base_codec::Json] {
       ))
       let _ = ems_ok(db.run_typed("INSERT INTO thread_member (station, session, thread) VALUES (?, ?, ?)", params=[sql::SqlParam::Text(EMS_ST), sql::SqlParam::Text(key), sql::SqlParam::Int(t)]))
     }
-    shown.push(base_codec::json_obj([("session", base_codec::json_obj([("key", base_codec::json_str(key))]))]))
+    shown.push(views::shown_chat_agent(base_codec::json_obj([("session", base_codec::json_obj([("key", base_codec::json_str(key))]))])))
   }
   shown
 }
@@ -86,10 +87,10 @@ fn ems_pairs(p : Array[(String, String)]) -> String {
 }
 
 /// What `sent_elsewhere_of` notes a chat reads, as each agent's detail and listed summary read alone tell it.
-fn ems_heard_alone(core : ClientCore, shown : Array[base_codec::Json]) -> String {
+fn ems_heard_alone(core : ClientCore, shown : Array[views::ShownChatAgent]) -> String {
   let reads : Array[(String, String)] = []
   for a in shown {
-    let key = match base_codec::json_get(a, "session") {
+    let key = match base_codec::json_get(a.as_json(), "session") {
       Some(s) => match base_codec::json_get(s, "key") { Some(base_codec::Json::Str(k)) => k; _ => continue }
       None => continue
     }
@@ -105,9 +106,9 @@ test "a chat's agents' details are read together: the same agents heard, stateme
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = ems_core(rt, s, "acct-ems")
   let ran_of = fn(n : Int, own : Option[String]) -> (Int, String, String) {
-    let all_shown : Array[base_codec::Json] = []
+    let all_shown : Array[views::ShownChatAgent] = []
     for i in 0..<n {
-      all_shown.push(base_codec::json_obj([("session", base_codec::json_obj([("key", base_codec::json_str("a" + i.to_string()))]))]))
+      all_shown.push(views::shown_chat_agent(base_codec::json_obj([("session", base_codec::json_obj([("key", base_codec::json_str("a" + i.to_string()))]))])))
     }
     let ident = "chat-" + n.to_string() + (if own.is_some() { "-own" } else { "" })
     // (read twice: the first asks the station for those with no detail kept, refused here)

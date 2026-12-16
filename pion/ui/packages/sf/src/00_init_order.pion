@@ -8839,11 +8839,6 @@ fn window_keys_pill_h() -> Double {
 // origin: window_keys.mbt:57:1:32:32
 let window_keys_gap : Double = 2.0
 
-// origin: window_keys.pion: Comma's window bar's divider before its keys, and its room each side
-let window_keys_rule_w : Double = 1.0
-
-let window_keys_rule_room : Double = ui::Space::S1.px()
-
 // Whether the window in place has 移回主窗口 in the pill of its own buttons (window_keys_node's `dock`), kept apart for
 // each window and captured by a reactive context hook so cross-window ticks (e.g. a secondary window's bar re-evaluating
 // while window 0 is active) always read the owning window's docked signal (`window_keys_w`).

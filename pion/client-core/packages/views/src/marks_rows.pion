@@ -1,4 +1,5 @@
 import "base_codec"
+import "session_state"
 import "sql"
 import "store"
 
@@ -148,13 +149,13 @@ fn read_marked_row(station : String, id : String, last_active : Int64, text : St
   me : base_codec::Json, lang : String, said : Bool) -> Option[MarkedRow] {
   let raw = parse_json_or_null(text)
   if j_bool(raw, "archived") || is_led_subchat(raw) { return None }
-  let agents = j_arr(raw, "agents")
+  let agents = session_state::raw_sessions_of_row(raw)
   let mine = j_bool(raw, "mine")
   let unread = match unread_col {
     Some(v) => v != 0L
     None => j_bool(raw, "unread")
   }
-  let state = row_state(agents)
+  let state = session_state::row_state(agents)
   // (one rule with the sidebar's mark: `attention`, of its record with its unread as kept; what it is with what it
   // asks left out, `marks.ts` `rowTone`, says its failure while a card of theirs waits too)
   let held = match base_codec::json_get(raw, "unread") {
@@ -198,7 +199,7 @@ fn read_marked_row(station : String, id : String, last_active : Int64, text : St
     id, session: j_opt_str(raw, "session").unwrap_or(id), change_thread: marks_change_thread(raw, thread), title: chat_row_title_opt(raw, lang).unwrap_or(""),
     at: j_opt_int64(raw, "lastActiveAt").unwrap_or(last_active), thread,
     decision_seq: j_opt_int(decision.unwrap_or(base_codec::Json::Null), "seq"), last_seq: j_opt_int(last, "seq"),
-    login, quick, waits, system, mine, watch: has_active_watch(agents), unread,
+    login, quick, waits, system, mine, watch: session_state::has_active_watch(agents), unread,
     by_person: unread && marks_said_by_person(raw), tone, fallback_tone,
     failure: if failed { Some(failure_key_of(station, raw)) } else { None }, what, said_raw,
     block: mine && state == Some("block"), muted,
@@ -224,9 +225,9 @@ fn marks_may_list(waits : Bool, muted : Bool, tone : Option[String], fallback_to
 
 /// Its state line as its list says it, its agents presented as the chats view has them (`marks.ts` `stateText`), of its
 /// record with its unread as kept (`held`).
-fn marks_state_what(held : base_codec::Json, agents : Array[base_codec::Json], lang : String) -> String {
+fn marks_state_what(held : base_codec::Json, agents : Array[session_state::RawSession], lang : String) -> String {
   let stated : Array[base_codec::Json] = []
-  for a in agents { stated.push(agent_stated(a, lang)) }
+  for a in agents { stated.push(agent_stated(a, lang).as_json()) }
   match row_state_line(nv_set(held, "agents", base_codec::json_arr(stated)), lang) {
     Some(l) => l.what
     None => ""
@@ -243,7 +244,7 @@ fn MarkedRow::what_of(self : MarkedRow, lang : String) -> String {
         Some(base_codec::Json::Bool(b)) if b == self.unread => raw
         _ => nv_set(raw, "unread", base_codec::json_bool(self.unread))
       }
-      let w = marks_state_what(held, j_arr(raw, "agents"), lang)
+      let w = marks_state_what(held, session_state::raw_sessions_of_row(raw), lang)
       self.what = Some(w)
       self.said_raw = ""
       w

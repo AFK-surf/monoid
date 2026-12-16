@@ -7,6 +7,7 @@
 
 import "base_codec"
 import "i18n"
+import "session_state"
 import "sql"
 import "store"
 
@@ -800,7 +801,7 @@ pub fn project_chat(
     Some(tr) => parse_json_or_null(tr.json)
     None => base_codec::json_null()
   }
-  let (chat_agents_raw, chat_agents_jobs) : (Array[base_codec::Json], Array[Option[Array[base_codec::Json]]]) = match thread_rec {
+  let (chat_agents_raw, chat_agents_jobs) : (Array[session_state::RawSession], Array[Option[Array[base_codec::Json]]]) = match thread_rec {
     Some(_) => chat_agents_raw_many(db, station, thread_member_keys(thread_json), chat_doc)
     None => ([], [])
   }
@@ -814,11 +815,11 @@ pub fn project_chat(
     let cards = store::session_agent_cards_many(db, station, keys)
     for r in agents {
       let key = j_str(r, "key")
-      chat_agents_raw.push(r)
+      chat_agents_raw.push(session_state::raw_session(r))
       chat_agents_jobs.push(match cards.get(key) { Some(c) => c.session_jobs; None => None })
     }
   }
-  let chat_agents_out : Array[base_codec::Json] = []
+  let chat_agents_out : Array[ShownChatAgent] = []
   let row_connect = j_opt_str_any(chat_doc, "connect")
   for ai in 0..<chat_agents_raw.length() {
     chat_agents_out.push(chat_agent_shown(chat_agents_raw[ai], row_connect, reads, lang=lang, jobs=chat_agents_jobs[ai], now=now_ms.to_double()))
@@ -833,12 +834,12 @@ pub fn project_chat(
   }
   let message_agents : Map[String, (String, String, Option[String])] = Map::new()
   for i in 0..<chat_agents_out.length() {
-    let session = base_codec::json_get(chat_agents_out[i], "session").unwrap_or(base_codec::json_null())
-    let key = j_str(session, "key")
+    let shown = chat_agents_out[i]
+    let key = shown.key()
     if key.length() > 0 && message_agents.get(key).is_none() {
       // The renderer has a runtime label for old summaries even where the station did not say the runtime.
-      let runtime = j_str(chat_agents_raw[i], "runtime")
-      message_agents.set(key, (j_str(session, "agentText"), runtime, j_opt_str(session, "model")))
+      let runtime = j_str(chat_agents_raw[i].as_json(), "runtime")
+      message_agents.set(key, (shown.agent_text(), runtime, shown.model()))
     }
   }
 
@@ -896,7 +897,7 @@ pub fn project_chat(
   // Match `views.ts:5786`: read `pending` from the live session summaries (`chat_agents_raw`),
   // updated immediately by `session-pending`/`session`, rather than waiting for delayed `chat-shared`.
   for a in chat_agents_raw {
-    let waiting = j_opt_int(a, "pending").unwrap_or(0)
+    let waiting = j_opt_int(a.as_json(), "pending").unwrap_or(0)
     if waiting > waiting_count { waiting_count = waiting }
   }
   let mut pos = raw_entries.length()
@@ -1338,7 +1339,7 @@ pub fn project_chat(
     ("title", base_codec::json_str(title)),
     ("cc", base_codec::json_arr([])),
     ("people", base_codec::json_arr(chat_people_out)),
-    ("agents", base_codec::json_arr(chat_agents_out)),
+    ("agents", base_codec::json_arr(shown_chat_agents_json(chat_agents_out))),
     ("elsewhere", base_codec::json_arr(elsewhere)),
     ("outbox", base_codec::json_arr(outbox_out)),
     ("screens", base_codec::json_arr([])),
