@@ -30,9 +30,12 @@ export const countsTable = `CREATE TABLE IF NOT EXISTS chat_counts (
 const keys = ["station", "project", "project_null", "mine", "hidden", "watched", "unread"];
 const metrics = ["n", "run", "group_run", "asks", "done", "alert", "waiting", "active"];
 const listed = (r) => `${r}.archived = 0 AND coalesce(${r}.led, 0) = 0`;
+const flags = (prefix) => [
+  `coalesce(${prefix}mine = 1, 0)`, `(coalesce(${prefix}hidden, 0) = 1)`,
+  `coalesce(${prefix}watched = 1, 0)`, `coalesce(${prefix}unread = 1, 0)`,
+];
 const bucket = (r) => [
-  `${r}.station`, `coalesce(${r}.project, '')`, `(${r}.project IS NULL)`, `coalesce(${r}.mine = 1, 0)`,
-  `(coalesce(${r}.hidden, 0) = 1)`, `coalesce(${r}.watched = 1, 0)`, `coalesce(${r}.unread = 1, 0)`,
+  `${r}.station`, `coalesce(${r}.project, '')`, `(${r}.project IS NULL)`, ...flags(`${r}.`),
 ];
 const values = (r) => [
   "1", `(${r}.state IS 'run')`, `(CASE WHEN ${r}.state IS NOT NULL THEN ${r}.state IS 'run' ELSE coalesce(${r}.running, 0) = 1 END)`,
@@ -123,7 +126,10 @@ const wsAdd = `ON CONFLICT DO UPDATE SET ${wsMetrics.map(m => `${m}=${m}+exclude
 const wsColumns = cols => cols.map(k => `${k} ${k === "project" ? "TEXT" : "INTEGER"} NOT NULL`).join(",");
 const wsTable = `CREATE TABLE IF NOT EXISTS chat_ws_counts(ws TEXT NOT NULL,${wsColumns([...wsKey,...wsMetrics])},PRIMARY KEY(ws,${wsKey})) WITHOUT ROWID`;
 const wsCursor = `CREATE TABLE IF NOT EXISTS chat_ws_counts_fill(k INTEGER PRIMARY KEY CHECK(k=1),station TEXT NOT NULL,${wsColumns(wsKey)}) WITHOUT ROWID`;
-const wsIndex = `CREATE INDEX IF NOT EXISTS chat_ws_group ON chat (${workspace("station")},project,last_active DESC,mine,hidden,watched,unread,station,archived,led) WHERE archived = 0 AND coalesce(led, 0) = 0`;
+// Seek the newest row in each matching bucket. Unary + removes INTEGER affinity from
+// the bucket key so SQLite can use all four expression keys without a sort.
+const wsFlags = flags("l.").map((expr, i) => `${expr} = +b.${keys[i + 3]}`).join(" AND ");
+const wsIndex = `CREATE INDEX IF NOT EXISTS chat_ws_group ON chat (${workspace("station")},project,${flags("")},last_active DESC) WHERE archived = 0 AND coalesce(led, 0) = 0`;
 const wsRefill = lower => `INSERT INTO chat_ws_counts SELECT ${workspace("station")},${wsKey},${wsMetrics} FROM (SELECT ${keys},${wsMetrics}
   FROM chat_counts WHERE ${lower} ORDER BY ${keys} LIMIT ?) WHERE instr(station,'/')>1 ${wsAdd}`;
 function wsTriggers(fill) {
@@ -151,9 +157,9 @@ export const workspaceCounts = {
   CHAT_WS_NEXT: wsRefill(`(${keys}) > (${keys.map(() => "?")})`),
   ...Object.fromEntries([...wsTriggers(false), ...wsTriggers(true)]),
   CHAT_WS_GROUPS: `SELECT b.project,sum(b.n),sum(b.group_run),sum(b.asks),sum(b.done),
-    (SELECT l.last_active FROM chat AS l INDEXED BY chat_ws_group
+    MAX((SELECT l.last_active FROM chat AS l INDEXED BY chat_ws_group
       WHERE ${workspace("l.station")} = ?1 AND ${listed("l")} AND l.project IS ${project}
-        AND ${visible("l")} ORDER BY l.last_active DESC LIMIT 1),
+        AND ${wsFlags} ORDER BY l.last_active DESC LIMIT 1)),
     sum(b.alert),sum(CASE WHEN b.mine = 1 AND b.unread = 1 THEN b.n ELSE b.active END)
     FROM chat_ws_counts AS b WHERE ${matching(false, true)} GROUP BY b.project,b.project_null`,
 };
