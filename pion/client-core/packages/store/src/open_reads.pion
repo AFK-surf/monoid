@@ -83,9 +83,8 @@ pub fn get_moved_session_by_thread(db : sql::Sql, station : String, thread : Int
   }
 }
 
-/// Read only the jobs of a held session, without opening its turns or thread records. What its statement answered
-/// (its `jobs` text, or none) is kept by `session`'s generation and `session_detail`'s beside it: `session_detail`
-/// is written apart, and by `session`'s triggers, which move `session`'s.
+/// Keep the jobs text until a write changes the session, its snapshot or
+/// the separate jobs row. Either parent can delete jobs through a trigger.
 pub fn session_jobs(db : sql::Sql, st : String, key : String) -> Option[Array[base_codec::Json]] {
   let raw = match session_jobs_text(db, st, key) {
     Some(t) => t
@@ -104,7 +103,7 @@ fn session_jobs_text(db : sql::Sql, st : String, key : String) -> Option[String]
     match db.row_caches.get(CACHE_SESSION_JOBS) {
       Some((gen, map)) if gen == db.table_generation("session") =>
       match map.get(entry) {
-        Some((Some(detail_gen), kept)) if detail_gen == db.table_generation("session_detail") =>
+        Some((Some(detail_gen), kept)) if detail_gen == jobs_generation(db) =>
         return if kept.starts_with("1") { Some(kept.slice(1, kept.length())) } else { None }
         _ => ()
       }
@@ -112,8 +111,10 @@ fn session_jobs_text(db : sql::Sql, st : String, key : String) -> Option[String]
     }
   }
   let session_gen = db.table_generation("session")
-  let detail_gen = db.table_generation("session_detail")
-  let q = if has_session_detail(db) {
+  let detail_gen = jobs_generation(db)
+  let q = if has_session_detail_jobs(db) {
+    "SELECT COALESCE((" + JOBS_LOOKUP + "), (SELECT json_extract(COALESCE(sd.detail,s.detail), '$.jobs') FROM session s LEFT JOIN session_detail sd ON sd.station=s.station AND sd.key=s.key WHERE s.station=?1 AND s.key=?2 AND json_valid(COALESCE(sd.detail,s.detail))))"
+  } else if has_session_detail(db) {
     "SELECT json_extract(COALESCE(sd.detail, s.detail), '$.jobs') FROM session s LEFT JOIN session_detail sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ? AND s.key = ? AND json_valid(COALESCE(sd.detail, s.detail))"
   } else {
     "SELECT json_extract(detail, '$.jobs') FROM session WHERE station = ? AND key = ? AND json_valid(detail)"
@@ -124,7 +125,7 @@ fn session_jobs_text(db : sql::Sql, st : String, key : String) -> Option[String]
     sql::SqlResult::Err(_) => return None
   }
   if trusted && !db.is_closed() && db.table_generation("session") == session_gen &&
-  db.table_generation("session_detail") == detail_gen {
+  jobs_generation(db) == detail_gen {
     let map = match db.row_caches.get(CACHE_SESSION_JOBS) {
       Some((gen, m)) if gen == session_gen => m
       _ => Map::new()
