@@ -89,12 +89,12 @@ fn ActorTurns::note(self : ActorTurns, ran : Array[sql_db::RanPrint], whole : Bo
 /// GET /status `readLane`'s account of the actor's connection.
 fn ActorTurns::fields(self : ActorTurns) -> Array[(String, base_codec::Json)] {
   let named : Array[base_codec::Json] = []
-  let prints = self.read_prints.lock()
-  for fp in prints.keys() {
-    let e = prints[fp]
-    named.push(base_codec::json_obj([("fp", base_codec::json_str(fp)), ("text", base_codec::json_str(e.0)), ("calls", base_codec::json_int(e.1))]))
-  }
-  self.read_prints.unlock()
+  self.read_prints.with_lock(fn(prints) {
+    for fp in prints.keys() {
+      let e = prints[fp]
+      named.push(base_codec::json_obj([("fp", base_codec::json_str(fp)), ("text", base_codec::json_str(e.0)), ("calls", base_codec::json_int(e.1))]))
+    }
+  })
   let gate : Array[base_codec::Json] = []
   for fp in self.gate_prints { gate.push(base_codec::json_str(fp)) }
   [

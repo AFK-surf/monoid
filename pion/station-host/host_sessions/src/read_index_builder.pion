@@ -198,35 +198,35 @@ fn ReadIndexBuilder::enqueue_keys(self : ReadIndexBuilder, keys : Array[String])
   if keys.length() == 0 {
     return
   }
-  let p = self.pending.lock()
-  let bg = self.bg_keys.lock()
-  let q = self.session_up_queue.lock()
-  let sq = self.said_queue.lock()
-  let sc = self.said_cancelled.lock()
-  for k in keys {
-    if !p.contains(k) {
-      p.set(k, false)
-      if is_rr_prefix_key(k) {
-        if !q.contains(k) { q.push(k) }
-      } else if k.starts_with(KEY_SAID_PREFIX) {
-        if !sq.contains(k) { sq.push(k) }
-      }
-    } else {
-      p.set(k, true)
-    }
-    if k.starts_with(KEY_SAID_PREFIX) {
-      match sql_db::parse_int64_strict(k.slice(KEY_SAID_PREFIX.length(), k.length())) {
-        Some(tid) => remove_int64_from(sc, tid)
-        None => ()
-      }
-    }
-    bg.set(k, true)
-  }
-  self.said_cancelled.unlock()
-  self.said_queue.unlock()
-  self.session_up_queue.unlock()
-  self.bg_keys.unlock()
-  self.pending.unlock()
+  self.pending.with_lock(fn(p) {
+    self.bg_keys.with_lock(fn(bg) {
+      self.session_up_queue.with_lock(fn(q) {
+        self.said_queue.with_lock(fn(sq) {
+          self.said_cancelled.with_lock(fn(sc) {
+            for k in keys {
+              if !p.contains(k) {
+                p.set(k, false)
+                if is_rr_prefix_key(k) {
+                  if !q.contains(k) { q.push(k) }
+                } else if k.starts_with(KEY_SAID_PREFIX) {
+                  if !sq.contains(k) { sq.push(k) }
+                }
+              } else {
+                p.set(k, true)
+              }
+              if k.starts_with(KEY_SAID_PREFIX) {
+                match sql_db::parse_int64_strict(k.slice(KEY_SAID_PREFIX.length(), k.length())) {
+                  Some(tid) => remove_int64_from(sc, tid)
+                  None => ()
+                }
+              }
+              bg.set(k, true)
+            }
+          })
+        })
+      })
+    })
+  })
   self.wake_now()
 }
 
@@ -286,61 +286,47 @@ pub fn ReadIndexBuilder::try_register_waiter(
   if host_runtime::cancelled(cancel) {
     return None
   }
-  let p = self.pending.lock()
-  let ws_map = self.waiters.lock()
-  let q = self.session_up_queue.lock()
-  let sq = self.said_queue.lock()
-  let sc = self.said_cancelled.lock()
-  let fatal = self.fatal_error.lock()
-  if host_runtime::cancelled(self.stop) || host_runtime::cancelled(self.parent_stop) {
-    self.fatal_error.unlock()
-    self.said_cancelled.unlock()
-    self.said_queue.unlock()
-    self.session_up_queue.unlock()
-    self.waiters.unlock()
-    self.pending.unlock()
-    return None
-  }
-  match fatal {
-    Some(err_msg) => {
-      self.fatal_error.unlock()
-      self.said_cancelled.unlock()
-      self.said_queue.unlock()
-      self.session_up_queue.unlock()
-      self.waiters.unlock()
-      self.pending.unlock()
-      let ch : Channel[Result[Unit, String]] = Channel::new(1)
-      let _ = ch.send(Err(err_msg))
-      return Some(ch)
-    }
-    None => ()
-  }
   let ch : Channel[Result[Unit, String]] = Channel::new(1)
-  if !p.contains(key) {
-    p.set(key, false)
-    if is_rr_prefix_key(key) {
-      if !q.contains(key) { q.push(key) }
-    } else if key.starts_with(KEY_SAID_PREFIX) {
-      if !sq.contains(key) { sq.push(key) }
-    }
-  } else {
-    p.set(key, true)
+  let (fatal, stopped) = self.pending.with_lock(fn(p) {
+    self.waiters.with_lock(fn(ws_map) {
+      self.session_up_queue.with_lock(fn(q) {
+        self.said_queue.with_lock(fn(sq) {
+          self.said_cancelled.with_lock(fn(sc) {
+            let fatal = self.fatal_error.lock()
+            let stopped = host_runtime::cancelled(self.stop) || host_runtime::cancelled(self.parent_stop)
+            if !stopped && fatal.is_none() {
+              if !p.contains(key) {
+                p.set(key, false)
+                if is_rr_prefix_key(key) {
+                  if !q.contains(key) { q.push(key) }
+                } else if key.starts_with(KEY_SAID_PREFIX) {
+                  if !sq.contains(key) { sq.push(key) }
+                }
+              } else {
+                p.set(key, true)
+              }
+              if key.starts_with(KEY_SAID_PREFIX) {
+                match sql_db::parse_int64_strict(key.slice(KEY_SAID_PREFIX.length(), key.length())) {
+                  Some(tid) => remove_int64_from(sc, tid)
+                  None => ()
+                }
+              }
+              let list = ws_map.get(key).unwrap_or([])
+              list.push(IndexWaiter::{ cancel: cancel, done: ch })
+              ws_map.set(key, list)
+            }
+            self.fatal_error.unlock()
+            (fatal, stopped)
+          })
+        })
+      })
+    })
+  })
+  if stopped { return None }
+  if let Some(err_msg) = fatal {
+    let _ = ch.send(Err(err_msg))
+    return Some(ch)
   }
-  if key.starts_with(KEY_SAID_PREFIX) {
-    match sql_db::parse_int64_strict(key.slice(KEY_SAID_PREFIX.length(), key.length())) {
-      Some(tid) => remove_int64_from(sc, tid)
-      None => ()
-    }
-  }
-  let list = ws_map.get(key).unwrap_or([])
-  list.push(IndexWaiter::{ cancel: cancel, done: ch })
-  ws_map.set(key, list)
-  self.fatal_error.unlock()
-  self.said_cancelled.unlock()
-  self.said_queue.unlock()
-  self.session_up_queue.unlock()
-  self.waiters.unlock()
-  self.pending.unlock()
   self.wake_now()
   Some(ch)
 }
@@ -402,34 +388,34 @@ pub fn ReadIndexBuilder::wait_key(
 
 fn ReadIndexBuilder::prune_cancelled_key(self : ReadIndexBuilder, key : String) -> Unit {
   let mut need_wake = false
-  let p = self.pending.lock()
-  let bg = self.bg_keys.lock()
-  let ws_map = self.waiters.lock()
-  match ws_map.get(key) {
-    Some(ws) => {
-      let alive : Array[IndexWaiter] = []
-      for waiter in ws {
-        if !host_runtime::cancelled(waiter.cancel) {
-          alive.push(waiter)
-        }
-      }
-      if alive.length() == 0 {
-        let _ = ws_map.remove(key)
-        if !bg.contains(key) {
-          let _ = p.remove(key)
-          if self.drop_said_scan_for_key(key) {
-            need_wake = true
+  self.pending.with_lock(fn(p) {
+    self.bg_keys.with_lock(fn(bg) {
+      self.waiters.with_lock(fn(ws_map) {
+        match ws_map.get(key) {
+          Some(ws) => {
+            let alive : Array[IndexWaiter] = []
+            for waiter in ws {
+              if !host_runtime::cancelled(waiter.cancel) {
+                alive.push(waiter)
+              }
+            }
+            if alive.length() == 0 {
+              let _ = ws_map.remove(key)
+              if !bg.contains(key) {
+                let _ = p.remove(key)
+                if self.drop_said_scan_for_key(key) {
+                  need_wake = true
+                }
+              }
+            } else {
+              ws_map.set(key, alive)
+            }
           }
+          None => ()
         }
-      } else {
-        ws_map.set(key, alive)
-      }
-    }
-    None => ()
-  }
-  self.waiters.unlock()
-  self.bg_keys.unlock()
-  self.pending.unlock()
+      })
+    })
+  })
   if need_wake {
     self.wake_now()
   }
@@ -496,139 +482,138 @@ fn pick_rr_key(p : Map[String, Bool], q : Array[String], prefix : String) -> Opt
 }
 
 fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
-  let p = self.pending.lock()
-  let bg = self.bg_keys.lock()
-  let ws_map = self.waiters.lock()
-  let q = self.session_up_queue.lock()
-  let sq = self.said_queue.lock()
-  let keys : Array[String] = []
-  for k in ws_map.keys() { keys.push(k) }
-  for k in keys {
-    match ws_map.get(k) {
-      Some(ws) => {
-        let alive : Array[IndexWaiter] = []
-        for waiter in ws {
-          if !host_runtime::cancelled(waiter.cancel) {
-            alive.push(waiter)
-          }
-        }
-        if alive.length() == 0 {
-          let _ = ws_map.remove(k)
-          if !bg.contains(k) {
-            let _ = p.remove(k)
-            let _ = self.drop_said_scan_for_key(k)
-          }
-        } else {
-          ws_map.set(k, alive)
-        }
-      }
-      None => ()
-    }
-  }
-  if self.handover_open.load() == 0 {
-    self.said_queue.unlock()
-    self.session_up_queue.unlock()
-    self.waiters.unlock()
-    self.bg_keys.unlock()
-    self.pending.unlock()
-    return ReadIndexWork::NoneWork
-  }
-  let work = if p.contains(KEY_READ_INDEXES) {
-    ReadIndexWork::ReadIndexes
-  } else if p.contains(KEY_SESSION_LIST) {
-    ReadIndexWork::SessionList
-  } else if p.contains(KEY_ARCHIVE_MARKS) {
-    ReadIndexWork::ArchiveMarks
-  } else if p.contains(KEY_SESSION_BINDINGS) {
-    ReadIndexWork::SessionBindings
-  } else if p.contains(KEY_WORKSPACE_UP) {
-    ReadIndexWork::WorkspaceUp
-  } else if let Some(pk) = pick_rr_key(p, q, KEY_CC_SESSION_PREFIX) {
-    ReadIndexWork::CcSession(pk.slice(KEY_CC_SESSION_PREFIX.length(), pk.length()))
-  } else if let Some(pk) = pick_rr_key(p, q, KEY_JOB_NAME_FIRST_PREFIX) {
-    job_name_first_work(pk)
-  } else {
-    match pick_rr_key(p, q, KEY_SESSION_PREFIX) {
-      Some(pk) => ReadIndexWork::SessionUp(pk.slice(KEY_SESSION_PREFIX.length(), pk.length()))
-      None => match pick_rr_key(p, sq, KEY_SAID_PREFIX) {
-        Some(pk) => match sql_db::parse_int64_strict(pk.slice(KEY_SAID_PREFIX.length(), pk.length())) {
-          Some(tid) => ReadIndexWork::Said(tid)
-          None => {
-            let _ = p.remove(pk)
-            ReadIndexWork::NoneWork
-          }
-        }
-        None => match pick_rr_key(p, q, KEY_CARD_POSTS_PREFIX) {
-          Some(pk) => match sql_db::parse_int64_strict(pk.slice(KEY_CARD_POSTS_PREFIX.length(), pk.length())) {
-            Some(tid) => ReadIndexWork::CardPosts(tid)
-            None => { let _ = p.remove(pk); ReadIndexWork::NoneWork }
-          }
-          None => match pick_rr_key(p, q, KEY_CHAT_PREFIX) {
-            Some(pk) => ReadIndexWork::SessionChat(pk.slice(KEY_CHAT_PREFIX.length(), pk.length()))
-            None => match pick_rr_key(p, q, KEY_LATEST_THREAD_PREFIX) {
-              Some(pk) => ReadIndexWork::LatestThread(pk.slice(KEY_LATEST_THREAD_PREFIX.length(), pk.length()))
-              None => match pick_rr_key(p, q, KEY_ARCHIVE_LAST_PREFIX) {
-                Some(pk) => match sql_db::parse_int64_strict(pk.slice(KEY_ARCHIVE_LAST_PREFIX.length(), pk.length())) {
-                  Some(tid) => ReadIndexWork::ArchiveLast(tid)
-                  None => { let _ = p.remove(pk); ReadIndexWork::NoneWork }
-                }
-                None => match pick_rr_key(p, q, KEY_PAGE_LETTERS_PREFIX) {
-                  Some(pk) => match sql_db::parse_int64_strict(pk.slice(KEY_PAGE_LETTERS_PREFIX.length(), pk.length())) {
-                    Some(tid) => ReadIndexWork::PageLetters(tid)
-                    None => { let _ = p.remove(pk); ReadIndexWork::NoneWork }
+  self.pending.with_lock(fn(p) {
+    self.bg_keys.with_lock(fn(bg) {
+      self.waiters.with_lock(fn(ws_map) {
+        self.session_up_queue.with_lock(fn(q) {
+          self.said_queue.with_lock(fn(sq) {
+            let keys : Array[String] = []
+            for k in ws_map.keys() { keys.push(k) }
+            for k in keys {
+              match ws_map.get(k) {
+                Some(ws) => {
+                  let alive : Array[IndexWaiter] = []
+                  for waiter in ws {
+                    if !host_runtime::cancelled(waiter.cancel) {
+                      alive.push(waiter)
+                    }
                   }
-                  None => match pick_rr_key(p, q, KEY_CLOSED_CARDS_PREFIX) {
-                    Some(pk) => match sql_db::parse_int64_strict(pk.slice(KEY_CLOSED_CARDS_PREFIX.length(), pk.length())) {
-                      Some(tid) => ReadIndexWork::ClosedCards(tid)
+                  if alive.length() == 0 {
+                    let _ = ws_map.remove(k)
+                    if !bg.contains(k) {
+                      let _ = p.remove(k)
+                      let _ = self.drop_said_scan_for_key(k)
+                    }
+                  } else {
+                    ws_map.set(k, alive)
+                  }
+                }
+                None => ()
+              }
+            }
+            let work = if self.handover_open.load() == 0 {
+              ReadIndexWork::NoneWork
+            } else if p.contains(KEY_READ_INDEXES) {
+              ReadIndexWork::ReadIndexes
+            } else if p.contains(KEY_SESSION_LIST) {
+              ReadIndexWork::SessionList
+            } else if p.contains(KEY_ARCHIVE_MARKS) {
+              ReadIndexWork::ArchiveMarks
+            } else if p.contains(KEY_SESSION_BINDINGS) {
+              ReadIndexWork::SessionBindings
+            } else if p.contains(KEY_WORKSPACE_UP) {
+              ReadIndexWork::WorkspaceUp
+            } else if let Some(pk) = pick_rr_key(p, q, KEY_CC_SESSION_PREFIX) {
+              ReadIndexWork::CcSession(pk.slice(KEY_CC_SESSION_PREFIX.length(), pk.length()))
+            } else if let Some(pk) = pick_rr_key(p, q, KEY_JOB_NAME_FIRST_PREFIX) {
+              job_name_first_work(pk)
+            } else {
+              match pick_rr_key(p, q, KEY_SESSION_PREFIX) {
+                Some(pk) => ReadIndexWork::SessionUp(pk.slice(KEY_SESSION_PREFIX.length(), pk.length()))
+                None => match pick_rr_key(p, sq, KEY_SAID_PREFIX) {
+                  Some(pk) => match sql_db::parse_int64_strict(pk.slice(KEY_SAID_PREFIX.length(), pk.length())) {
+                    Some(tid) => ReadIndexWork::Said(tid)
+                    None => {
+                      let _ = p.remove(pk)
+                      ReadIndexWork::NoneWork
+                    }
+                  }
+                  None => match pick_rr_key(p, q, KEY_CARD_POSTS_PREFIX) {
+                    Some(pk) => match sql_db::parse_int64_strict(pk.slice(KEY_CARD_POSTS_PREFIX.length(), pk.length())) {
+                      Some(tid) => ReadIndexWork::CardPosts(tid)
                       None => { let _ = p.remove(pk); ReadIndexWork::NoneWork }
                     }
-                    None => match pick_rr_key(p, q, KEY_PEOPLE_SINCE_PREFIX) {
-                      Some(pk) => match sql_db::parse_int64_strict(pk.slice(KEY_PEOPLE_SINCE_PREFIX.length(), pk.length())) {
-                        Some(tid) => ReadIndexWork::PeopleSince(tid)
-                        None => { let _ = p.remove(pk); ReadIndexWork::NoneWork }
-                      }
-                      None => match pick_rr_key(p, q, KEY_RECENT_CHAT_PREFIX) {
-                        Some(pk) => ReadIndexWork::RecentChat(pk.slice(KEY_RECENT_CHAT_PREFIX.length(), pk.length()))
-                        None => match pick_rr_key(p, q, KEY_TURN_COUNTS_PREFIX) {
-                          Some(pk) => ReadIndexWork::TurnCounts(pk.slice(KEY_TURN_COUNTS_PREFIX.length(), pk.length()))
-                          None => match pick_rr_key(p, q, KEY_OUTFLOW_CHATS_PREFIX) {
-                            Some(pk) => ReadIndexWork::OutflowChats(pk.slice(KEY_OUTFLOW_CHATS_PREFIX.length(), pk.length()))
-                            None => if p.contains(KEY_CHAT_SHARE) && ws_map.contains(KEY_CHAT_SHARE) {
-                              ReadIndexWork::ChatShare
-                            } else if p.contains(KEY_LEGACY_SAID) && ws_map.contains(KEY_LEGACY_SAID) {
-                              ReadIndexWork::LegacySaid
-                            } else if p.contains(KEY_SESSION_DIR) {
-                              ReadIndexWork::SessionDir
-                            } else if p.contains(KEY_PROCESS_JOBS) {
-                              ReadIndexWork::ProcessJobs
-                            } else if p.contains(KEY_SANDBOX_NAMES) {
-                              ReadIndexWork::SandboxNames
-                            } else if self.fg_writes.load() > 0 {
-                              ReadIndexWork::NoneWork
-                            } else if p.contains(KEY_JOB_ENDS) {
-                              ReadIndexWork::JobEnds
-                            } else if p.contains(KEY_JOB_ENDED_TIME) {
-                              ReadIndexWork::JobEndedTime
-                            } else if p.contains(KEY_JOB_WORKLOAD_ENDED) {
-                              ReadIndexWork::JobWorkloadEnded
-                            } else if p.contains(KEY_TURN_WORKLOAD_ENDED) {
-                              ReadIndexWork::TurnWorkloadEnded
-                            } else if p.contains(KEY_WORKSPACE_ACTIVITY) {
-                              ReadIndexWork::WorkspaceActivity
-                            } else if p.contains(KEY_AWAKE_WAITS) {
-                              ReadIndexWork::AwakeWaits
-                            } else {
-                              match pick_legacy_lookup_work(p, self.legacy_lookup_turn) {
-                                ReadIndexWork::NoneWork => if p.contains(KEY_CHAT_SHARE) {
-                                  ReadIndexWork::ChatShare
-                                } else if p.contains(KEY_SEARCH_SCOPE) {
-                                  ReadIndexWork::SearchScope
-                                } else if p.contains(KEY_SESSION_LIST_AUDIT) {
-                                  ReadIndexWork::SessionListAudit
-                                } else {
-                                  ReadIndexWork::NoneWork
+                    None => match pick_rr_key(p, q, KEY_CHAT_PREFIX) {
+                      Some(pk) => ReadIndexWork::SessionChat(pk.slice(KEY_CHAT_PREFIX.length(), pk.length()))
+                      None => match pick_rr_key(p, q, KEY_LATEST_THREAD_PREFIX) {
+                        Some(pk) => ReadIndexWork::LatestThread(pk.slice(KEY_LATEST_THREAD_PREFIX.length(), pk.length()))
+                        None => match pick_rr_key(p, q, KEY_ARCHIVE_LAST_PREFIX) {
+                          Some(pk) => match sql_db::parse_int64_strict(pk.slice(KEY_ARCHIVE_LAST_PREFIX.length(), pk.length())) {
+                            Some(tid) => ReadIndexWork::ArchiveLast(tid)
+                            None => { let _ = p.remove(pk); ReadIndexWork::NoneWork }
+                          }
+                          None => match pick_rr_key(p, q, KEY_PAGE_LETTERS_PREFIX) {
+                            Some(pk) => match sql_db::parse_int64_strict(pk.slice(KEY_PAGE_LETTERS_PREFIX.length(), pk.length())) {
+                              Some(tid) => ReadIndexWork::PageLetters(tid)
+                              None => { let _ = p.remove(pk); ReadIndexWork::NoneWork }
+                            }
+                            None => match pick_rr_key(p, q, KEY_CLOSED_CARDS_PREFIX) {
+                              Some(pk) => match sql_db::parse_int64_strict(pk.slice(KEY_CLOSED_CARDS_PREFIX.length(), pk.length())) {
+                                Some(tid) => ReadIndexWork::ClosedCards(tid)
+                                None => { let _ = p.remove(pk); ReadIndexWork::NoneWork }
+                              }
+                              None => match pick_rr_key(p, q, KEY_PEOPLE_SINCE_PREFIX) {
+                                Some(pk) => match sql_db::parse_int64_strict(pk.slice(KEY_PEOPLE_SINCE_PREFIX.length(), pk.length())) {
+                                  Some(tid) => ReadIndexWork::PeopleSince(tid)
+                                  None => { let _ = p.remove(pk); ReadIndexWork::NoneWork }
                                 }
-                                lw => lw
+                                None => match pick_rr_key(p, q, KEY_RECENT_CHAT_PREFIX) {
+                                  Some(pk) => ReadIndexWork::RecentChat(pk.slice(KEY_RECENT_CHAT_PREFIX.length(), pk.length()))
+                                  None => match pick_rr_key(p, q, KEY_TURN_COUNTS_PREFIX) {
+                                    Some(pk) => ReadIndexWork::TurnCounts(pk.slice(KEY_TURN_COUNTS_PREFIX.length(), pk.length()))
+                                    None => match pick_rr_key(p, q, KEY_OUTFLOW_CHATS_PREFIX) {
+                                      Some(pk) => ReadIndexWork::OutflowChats(pk.slice(KEY_OUTFLOW_CHATS_PREFIX.length(), pk.length()))
+                                      None => if p.contains(KEY_CHAT_SHARE) && ws_map.contains(KEY_CHAT_SHARE) {
+                                        ReadIndexWork::ChatShare
+                                      } else if p.contains(KEY_LEGACY_SAID) && ws_map.contains(KEY_LEGACY_SAID) {
+                                        ReadIndexWork::LegacySaid
+                                      } else if p.contains(KEY_SESSION_DIR) {
+                                        ReadIndexWork::SessionDir
+                                      } else if p.contains(KEY_PROCESS_JOBS) {
+                                        ReadIndexWork::ProcessJobs
+                                      } else if p.contains(KEY_SANDBOX_NAMES) {
+                                        ReadIndexWork::SandboxNames
+                                      } else if self.fg_writes.load() > 0 {
+                                        ReadIndexWork::NoneWork
+                                      } else if p.contains(KEY_JOB_ENDS) {
+                                        ReadIndexWork::JobEnds
+                                      } else if p.contains(KEY_JOB_ENDED_TIME) {
+                                        ReadIndexWork::JobEndedTime
+                                      } else if p.contains(KEY_JOB_WORKLOAD_ENDED) {
+                                        ReadIndexWork::JobWorkloadEnded
+                                      } else if p.contains(KEY_TURN_WORKLOAD_ENDED) {
+                                        ReadIndexWork::TurnWorkloadEnded
+                                      } else if p.contains(KEY_WORKSPACE_ACTIVITY) {
+                                        ReadIndexWork::WorkspaceActivity
+                                      } else if p.contains(KEY_AWAKE_WAITS) {
+                                        ReadIndexWork::AwakeWaits
+                                      } else {
+                                        match pick_legacy_lookup_work(p, self.legacy_lookup_turn) {
+                                          ReadIndexWork::NoneWork => if p.contains(KEY_CHAT_SHARE) {
+                                            ReadIndexWork::ChatShare
+                                          } else if p.contains(KEY_SEARCH_SCOPE) {
+                                            ReadIndexWork::SearchScope
+                                          } else if p.contains(KEY_SESSION_LIST_AUDIT) {
+                                            ReadIndexWork::SessionListAudit
+                                          } else {
+                                            ReadIndexWork::NoneWork
+                                          }
+                                          lw => lw
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
                               }
                             }
                           }
@@ -639,17 +624,12 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
                 }
               }
             }
-          }
-        }
-      }
-    }
-  }
-  self.said_queue.unlock()
-  self.session_up_queue.unlock()
-  self.waiters.unlock()
-  self.bg_keys.unlock()
-  self.pending.unlock()
-  work
+            work
+          })
+        })
+      })
+    })
+  })
 }
 
 fn ReadIndexBuilder::finish_work(self : ReadIndexBuilder, work : ReadIndexWork) -> Unit {
@@ -659,21 +639,23 @@ fn ReadIndexBuilder::finish_work(self : ReadIndexBuilder, work : ReadIndexWork) 
 fn ReadIndexBuilder::finish_work_with(self : ReadIndexBuilder, work : ReadIndexWork, result : Result[Unit, String]) -> Unit {
   let k = work_key(work)
   if k == "" { return }
-  let p = self.pending.lock()
-  let bg = self.bg_keys.lock()
-  let ws_map = self.waiters.lock()
-  let rerun = result.is_ok() && p.get(k).unwrap_or(false)
-  if rerun {
-    p.set(k, false)
-  } else {
-    let _ = p.remove(k)
-    let _ = bg.remove(k)
-  }
-  let ws = ws_map.get(k).unwrap_or([])
-  let _ = ws_map.remove(k)
-  self.waiters.unlock()
-  self.bg_keys.unlock()
-  self.pending.unlock()
+  let ws : Array[IndexWaiter] = []
+  let rerun = self.pending.with_lock(fn(p) {
+    self.bg_keys.with_lock(fn(bg) {
+      self.waiters.with_lock(fn(ws_map) {
+        let rerun = result.is_ok() && p.get(k).unwrap_or(false)
+        if rerun {
+          p.set(k, false)
+        } else {
+          let _ = p.remove(k)
+          let _ = bg.remove(k)
+        }
+        for waiter in ws_map.get(k).unwrap_or([]) { ws.push(waiter) }
+        let _ = ws_map.remove(k)
+        rerun
+      })
+    })
+  })
   if rerun { self.wake_now() }
   for waiter in ws {
     let _ = waiter.done.send(result)

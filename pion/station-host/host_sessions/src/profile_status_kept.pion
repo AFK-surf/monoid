@@ -41,38 +41,39 @@ fn profile_status_try_cached(db : sql_db::Db) -> Option[Array[(String, String, S
   let dv = match db.data_version() { Ok(v) => v; Err(_) => return None }
   let tg = db.table_generation("profile_status")
   let id = db.id()
-  let book = PROFILE_STATUS_KEPT.lock()
-  let out = match book.kept.get(id) {
-    Some(e) if e.data_version == dv && e.table_gen == tg => {
-      book.tick += 1L
-      book.kept.set(id, ProfileStatusKept::{ ..e, tick: book.tick })
-      Some(profile_status_rows_copy(e.rows))
+  let mut out : Option[Array[(String, String, String)]] = None
+  PROFILE_STATUS_KEPT.with_lock(fn(book) {
+    out = match book.kept.get(id) {
+      Some(e) if e.data_version == dv && e.table_gen == tg => {
+        book.tick += 1L
+        book.kept.set(id, ProfileStatusKept::{ ..e, tick: book.tick })
+        Some(profile_status_rows_copy(e.rows))
+      }
+      _ => None
     }
-    _ => None
-  }
-  PROFILE_STATUS_KEPT.unlock()
+  })
   out
 }
 
 fn profile_status_keep(id : Int64, dv : Int64, tg : Int64, rows : Array[(String, String, String)]) -> Unit {
   let owned = profile_status_rows_copy(rows)
-  let book = PROFILE_STATUS_KEPT.lock()
-  if !book.kept.contains(id) && book.kept.length() >= PROFILE_STATUS_KEPT_MOST {
-    let mut oldest : Option[(Int64, Int64)] = None
-    for k in book.kept.keys() {
-      match book.kept.get(k) {
-        Some(e) => match oldest {
-          Some((_, at)) if at <= e.tick => ()
-          _ => oldest = Some((k, e.tick))
+  PROFILE_STATUS_KEPT.with_lock(fn(book) {
+    if !book.kept.contains(id) && book.kept.length() >= PROFILE_STATUS_KEPT_MOST {
+      let mut oldest : Option[(Int64, Int64)] = None
+      for k in book.kept.keys() {
+        match book.kept.get(k) {
+          Some(e) => match oldest {
+            Some((_, at)) if at <= e.tick => ()
+            _ => oldest = Some((k, e.tick))
+          }
+          None => ()
         }
-        None => ()
       }
+      match oldest { Some((k, _)) => book.kept.remove(k); None => () }
     }
-    match oldest { Some((k, _)) => book.kept.remove(k); None => () }
-  }
-  book.tick += 1L
-  book.kept.set(id, ProfileStatusKept::{ data_version: dv, table_gen: tg, rows: owned, tick: book.tick })
-  PROFILE_STATUS_KEPT.unlock()
+    book.tick += 1L
+    book.kept.set(id, ProfileStatusKept::{ data_version: dv, table_gen: tg, rows: owned, tick: book.tick })
+  })
 }
 
 /// Every row of `profile_status` (`profile, check_json, quota_json`): kept of this connection where it still stands,

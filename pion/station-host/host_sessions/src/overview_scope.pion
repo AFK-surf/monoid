@@ -504,10 +504,11 @@ fn consume_undelivered_session_counts(
 
 /// Retries non-blocking delivery of a queued completion notice into the registered sink mailbox once slots free up.
 fn flush_session_counts_done(db_path : String) -> Bool {
-  let st = SESSION_COUNTS_SINKS.lock()
-  let pending = st.undelivered.get(db_path)
-  let sink = st.sinks.get(db_path)
-  SESSION_COUNTS_SINKS.unlock()
+  let (pending, sink) = SESSION_COUNTS_SINKS.with_lock(fn(st) {
+    let pending = st.undelivered.get(db_path)
+    let sink = st.sinks.get(db_path)
+    (pending, sink)
+  })
   match (pending, sink) {
     (Some(err), Some(box)) => deliver_session_counts_try(db_path, box, err)
     _ => false

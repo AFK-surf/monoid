@@ -55,10 +55,11 @@ fn MessagePrepJob::complete(self : MessagePrepJob, res : Result[String, String])
 }
 
 fn finish_message_prep(req_id : Int64, res : Result[String, String]) -> Unit {
-  let m = MESSAGE_PREP_WAITERS.lock()
-  let cb = m.get(req_id)
-  if cb.is_some() { let _ = m.remove(req_id) }
-  MESSAGE_PREP_WAITERS.unlock()
+  let mut cb : Option[(Result[String, String]) -> Unit] = None
+  MESSAGE_PREP_WAITERS.with_lock(fn(m) {
+    cb = m.get(req_id)
+    if cb.is_some() { let _ = m.remove(req_id) }
+  })
   match cb {
     Some(f) => f(res)
     None => ()
@@ -81,11 +82,11 @@ fn submit_message_prep(
   let files = if busy { "" } else { message_video_files(db, owner.data, tid, prop(parsed, "attachments")) }
   if cards.is_none() && files == "" { return false }
   let id = MESSAGE_PREP_NEXT_ID.fetch_add(1).to_int64()
-  let m = MESSAGE_PREP_WAITERS.lock()
-  m.set(id, fn(result : Result[String, String]) -> Unit {
-    if host_runtime::cancelled(owner.stop) || host_runtime::cancelled(cancel) { on_done(Err("cancelled")) } else { on_done(result) }
+  MESSAGE_PREP_WAITERS.with_lock(fn(m) {
+    m.set(id, fn(result : Result[String, String]) -> Unit {
+      if host_runtime::cancelled(owner.stop) || host_runtime::cancelled(cancel) { on_done(Err("cancelled")) } else { on_done(result) }
+    })
   })
-  MESSAGE_PREP_WAITERS.unlock()
   let job = Job::PrepareMessage(MessagePrepJob::{
     data: owner.data,
     cards, files, flight: pool.poster_flight, deadline: clock_monotonic_us() + POST_VIDEO_US,

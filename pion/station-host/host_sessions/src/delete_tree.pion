@@ -593,9 +593,9 @@ fn delete_cascade_start_at(
     waiter: waiter,
     budget_ms: budget_ms,
   }
-  let map = owner.rooms.cascades.lock()
-  map.set(op_id, state)
-  owner.rooms.cascades.unlock()
+  owner.rooms.cascades.with_lock(fn(map) {
+    map.set(op_id, state)
+  })
   cascade_delete_step_at(w, now, db, jobs, owner, op_id, connects, passwords, copies, devices=devices, waits=waits, remoting=remoting)
   None
 }

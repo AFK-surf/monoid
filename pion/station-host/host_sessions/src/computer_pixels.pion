@@ -227,20 +227,21 @@ fn computer_other_viewers(views : Option[host_connects::ScreenViews], screen : S
 
 fn ComputerPixelsJob::run(self : ComputerPixelsJob, w : World) -> Unit {
   let args = match base_codec::json_parse(self.args) { Ok(args) => args; Err(_) => base_codec::json_null() }
-  let _ = self.operating.lock()
-  let acting = self.action != "wait" && self.action != "screenshot"
-  let acted = if self.screen.starts_with("browser:") {
-    self.act(w,args)
-  } else {
-    match self.views {
-      Some(views) => match computer_pixels_gate(views,self.computer_views,self.session,self.screen,self.name,acting,clock_now_ms(w),expected_epoch=self.call_epoch) {
-        Err(e) => Err(e)
-        Ok((vid,gen)) => self.act(w,args,initial_view_id=vid,initial_gen=gen)
+  let acted = self.operating.with_lock(fn(_) {
+    let acting = self.action != "wait" && self.action != "screenshot"
+    let acted = if self.screen.starts_with("browser:") {
+      self.act(w,args)
+    } else {
+      match self.views {
+        Some(views) => match computer_pixels_gate(views,self.computer_views,self.session,self.screen,self.name,acting,clock_now_ms(w),expected_epoch=self.call_epoch) {
+          Err(e) => Err(e)
+          Ok((vid,gen)) => self.act(w,args,initial_view_id=vid,initial_gen=gen)
+        }
+        None => self.act(w,args)
       }
-      None => self.act(w,args)
     }
-  }
-  self.operating.unlock()
+    acted
+  })
   let result = match acted {
     Ok((said,Some(frame),raw_title)) => {
       let dims = frame.width.to_string()+"×"+frame.height.to_string()

@@ -133,31 +133,32 @@ pub fn StatusProcesses::note_session_removed(self : StatusProcesses, key : Strin
 }
 
 pub fn StatusProcesses::drain_waiting_changes(self : StatusProcesses) -> (Bool, Array[String], Array[String]) {
-  let w = self.waiting.lock()
-  let mut reset = false
-  let dirty : Array[String] = []
-  let removed : Array[String] = []
-  for item in w {
-    if item.0 == 0 {
-      reset = true
-    } else if item.0 == 1 {
-      dirty.push(item.1)
-    } else if item.0 == 2 {
-      removed.push(item.1)
+  let (reset, dirty, removed) = self.waiting.with_lock(fn(w) {
+    let mut reset = false
+    let dirty : Array[String] = []
+    let removed : Array[String] = []
+    for item in w {
+      if item.0 == 0 {
+        reset = true
+      } else if item.0 == 1 {
+        dirty.push(item.1)
+      } else if item.0 == 2 {
+        removed.push(item.1)
+      }
     }
-  }
-  w.clear()
-  self.waiting.unlock()
+    w.clear()
+    (reset, dirty, removed)
+  })
   (reset, dirty, removed)
 }
 
 pub fn StatusProcesses::snapshot(self : StatusProcesses) -> Array[(String, String)] {
-  let cur = self.inner.lock()
   let out : Array[(String, String)] = []
-  for item in cur {
-    out.push(item)
-  }
-  self.inner.unlock()
+  self.inner.with_lock(fn(cur) {
+    for item in cur {
+      out.push(item)
+    }
+  })
   out
 }
 

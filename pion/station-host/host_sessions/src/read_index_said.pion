@@ -104,22 +104,20 @@ fn ReadIndexBuilder::drain_cancelled_said(
   scans : Map[Int64, builders_requested::SaidScan],
   on_err : Option[(String, String) -> Unit] = None,
 ) -> Result[Bool, builders_core::StepError] {
-  let p = self.pending.lock()
-  let sc = self.said_cancelled.lock()
-  if sc.length() == 0 {
-    self.said_cancelled.unlock()
-    self.pending.unlock()
-    return Ok(false)
-  }
   let tids : Array[Int64] = []
-  for tid in sc {
-    if !p.contains(said_key(tid)) {
-      tids.push(tid)
-    }
-  }
-  sc.clear()
-  self.said_cancelled.unlock()
-  self.pending.unlock()
+  let empty = self.pending.with_lock(fn(p) {
+    self.said_cancelled.with_lock(fn(sc) {
+      let empty = sc.length() == 0
+      for tid in sc {
+        if !p.contains(said_key(tid)) {
+          tids.push(tid)
+        }
+      }
+      sc.clear()
+      empty
+    })
+  })
+  if empty { return Ok(false) }
   let retry : Array[Int64] = []
   let mut busy_err : Option[sql_db::SqlError] = None
   let mut did_work = false

@@ -324,17 +324,17 @@ fn remote_email_note_miss(connect : String, user : String, expected_gen : Int64,
 
 fn remote_meta_note_route(data : String, local : String) -> Unit {
   if data == "" || local == "" { return }
-  let m = REMOTE_META_KNOWN_ROUTES.lock()
-  let set = match m.get(data) {
-    Some(s) => s
-    None => {
-      let s : Map[String, Bool] = Map::new()
-      m.set(data, s)
-      s
+  REMOTE_META_KNOWN_ROUTES.with_lock(fn(m) {
+    let set = match m.get(data) {
+      Some(s) => s
+      None => {
+        let s : Map[String, Bool] = Map::new()
+        m.set(data, s)
+        s
+      }
     }
-  }
-  set.set(local, true)
-  REMOTE_META_KNOWN_ROUTES.unlock()
+    set.set(local, true)
+  })
 }
 
 fn remote_meta_drop_route(data : String, local : String) -> Unit {
@@ -358,9 +358,9 @@ fn remote_meta_sync_routes_from_json(data : String, kept : base_codec::Json) -> 
     }
     _ => ()
   }
-  let m = REMOTE_META_KNOWN_ROUTES.lock()
-  m.set(data, next)
-  REMOTE_META_KNOWN_ROUTES.unlock()
+  REMOTE_META_KNOWN_ROUTES.with_lock(fn(m) {
+    m.set(data, next)
+  })
 }
 
 fn remote_meta_is_known_route(data : String, local : String) -> Bool {
@@ -395,9 +395,9 @@ fn remote_meta_take_redeliver(data : String) -> Bool {
 fn remote_meta_bind_runtime(data : String, pool : WaitPool, plane : Option[host_mesh::PlaneInbox]) -> Unit {
   if data == "" { return }
   remote_meta_sync_routes_from_json(data, remote_connects_kept(data))
-  let m = REMOTE_META_RUNTIMES.lock()
-  m.set(data, RemoteMetaRuntime::{ pool: pool, plane: plane })
-  REMOTE_META_RUNTIMES.unlock()
+  REMOTE_META_RUNTIMES.with_lock(fn(m) {
+    m.set(data, RemoteMetaRuntime::{ pool: pool, plane: plane })
+  })
 }
 
 fn remote_meta_unbind_runtime(data : String) -> Unit {
@@ -415,9 +415,10 @@ fn remote_meta_unbind_runtime(data : String) -> Unit {
 
 fn remote_meta_runtime_of(data : String) -> Option[RemoteMetaRuntime] {
   if data == "" { return None }
-  let m = REMOTE_META_RUNTIMES.lock()
-  let r = m.get(data)
-  REMOTE_META_RUNTIMES.unlock()
+  let mut r : Option[RemoteMetaRuntime] = None
+  REMOTE_META_RUNTIMES.with_lock(fn(m) {
+    r = m.get(data)
+  })
   r
 }
 
@@ -522,44 +523,42 @@ fn remote_meta_cache_store_entry(c : RemoteMetaCache, op : String, arg : String,
 
 fn remote_meta_cache_put(local : String, op : String, arg : String, value : String) -> Unit {
   if op == "userEmail" { return station_store::platform_email_put(local, arg, value) }
-  let m = REMOTE_META_CACHES.lock()
-  let c = match m.get(local) {
-    Some(existing) => existing
-    None => {
-      let created = RemoteMetaCache::new()
-      m.set(local, created)
-      created
+  REMOTE_META_CACHES.with_lock(fn(m) {
+    let c = match m.get(local) {
+      Some(existing) => existing
+      None => {
+        let created = RemoteMetaCache::new()
+        m.set(local, created)
+        created
+      }
     }
-  }
-  remote_meta_cache_store_entry(c, op, arg, value)
-  REMOTE_META_CACHES.unlock()
+    remote_meta_cache_store_entry(c, op, arg, value)
+  })
 }
 
 fn remote_meta_cache_put_checked(local : String, expected_gen : Int64, op : String, arg : String, value : String) -> Bool {
-  let g = REMOTE_META_GENERATIONS.lock()
-  let cur_gen = g.get(local).unwrap_or(0L)
-  if cur_gen != expected_gen {
-    REMOTE_META_GENERATIONS.unlock()
-    return false
-  }
-  if op == "userEmail" {
-    station_store::platform_email_put(local, arg, value)
-    REMOTE_META_GENERATIONS.unlock()
-    return true
-  }
-  let m = REMOTE_META_CACHES.lock()
-  let c = match m.get(local) {
-    Some(existing) => existing
-    None => {
-      let created = RemoteMetaCache::new()
-      m.set(local, created)
-      created
+  REMOTE_META_GENERATIONS.with_lock(fn(g) {
+    let cur_gen = g.get(local).unwrap_or(0L)
+    if cur_gen != expected_gen {
+      false
+    } else if op == "userEmail" {
+      station_store::platform_email_put(local, arg, value)
+      true
+    } else {
+      REMOTE_META_CACHES.with_lock(fn(m) {
+        let c = match m.get(local) {
+          Some(existing) => existing
+          None => {
+            let created = RemoteMetaCache::new()
+            m.set(local, created)
+            created
+          }
+        }
+        remote_meta_cache_store_entry(c, op, arg, value)
+      })
+      true
     }
-  }
-  remote_meta_cache_store_entry(c, op, arg, value)
-  REMOTE_META_CACHES.unlock()
-  REMOTE_META_GENERATIONS.unlock()
-  true
+  })
 }
 
 fn remote_meta_cache_get_user_name(local : String, user : String) -> Option[String] {

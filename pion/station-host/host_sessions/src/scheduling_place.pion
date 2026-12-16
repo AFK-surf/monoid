@@ -153,13 +153,14 @@ fn SchedPlaceJob::run_with(self : SchedPlaceJob, request : base_codec::Json, plu
   let world = fn(given : base_codec::Json) -> base_codec::Json { sched_fair_world(sched_projected(given,runtime=field(request,"runtime")),self.kept.policy(),input,self.ws,request) }
   let r = if mode == "enforce" {
     let book = self.shadow.chats_of(self.ws)
-    let chats = book.lock()
-    let r = sched_place_answer(self.kept,world(chats.held_input(key,input,self.now_ms)),request,self.now_ms,plugins~)
-    let decision = prop(j(r.body),"decision")
-    if r.status == 200 && field(decision,"action") == "admit_now" {
-      chats.hold(key,field(prop(decision,"selected"),"targetId"),field(prop(decision,"selected"),"accountId"),input,self.now_ms)
-    }
-    book.unlock()
+    let r = book.with_lock(fn(chats) {
+      let r = sched_place_answer(self.kept,world(chats.held_input(key,input,self.now_ms)),request,self.now_ms,plugins~)
+      let decision = prop(j(r.body),"decision")
+      if r.status == 200 && field(decision,"action") == "admit_now" {
+        chats.hold(key,field(prop(decision,"selected"),"targetId"),field(prop(decision,"selected"),"accountId"),input,self.now_ms)
+      }
+      r
+    })
     r
   } else {
     let judged = world(input)

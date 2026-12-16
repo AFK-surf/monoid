@@ -232,33 +232,34 @@ pub fn MoveHandle::exchange_directory_with_clock(self : MoveHandle, w : World, d
   let now_ms = fn() -> Int64 { match fake_clock { Some(c) => c.load().to_int64(); None => clock_now_ms(w) } }
   let deadline = now_ms() + ms
   while true {
-    let m = self.exchanging.lock()
-    let mut notify_waiter : Option[Channel[Bool]] = None
-    let waiting = match m.get(peer) {
-      Some(ws) => {
-        let ch : Channel[Int] = Channel::new(1)
-        ws.push(ch)
-        m.set(peer,ws)
-        self.exchanging_waiter.with_lock(fn(wm) {
-          notify_waiter = wm.get(peer)
-          if notify_waiter.is_some() { let _ = wm.remove(peer) }
-        })
-        Some(ch)
-      }
-      None => {
-        m.set(peer,[])
-        match on_waiter {
-          Some(wch) => {
-            self.exchanging_waiter.with_lock(fn(wm) {
-              wm.set(peer,wch)
-            })
-          }
-          None => ()
+    let (notify_waiter, waiting) = self.exchanging.with_lock(fn(m) {
+      let mut notify_waiter : Option[Channel[Bool]] = None
+      let waiting = match m.get(peer) {
+        Some(ws) => {
+          let ch : Channel[Int] = Channel::new(1)
+          ws.push(ch)
+          m.set(peer,ws)
+          self.exchanging_waiter.with_lock(fn(wm) {
+            notify_waiter = wm.get(peer)
+            if notify_waiter.is_some() { let _ = wm.remove(peer) }
+          })
+          Some(ch)
         }
-        None
+        None => {
+          m.set(peer,[])
+          match on_waiter {
+            Some(wch) => {
+              self.exchanging_waiter.with_lock(fn(wm) {
+                wm.set(peer,wch)
+              })
+            }
+            None => ()
+          }
+          None
+        }
       }
-    }
-    self.exchanging.unlock()
+      (notify_waiter, waiting)
+    })
     match notify_waiter { Some(wch) => { let _ = wch.send(true) }; None => () }
     // (one under way waited for no longer than one page of it: not had whole, and asked again)
     match waiting {
@@ -287,13 +288,15 @@ pub fn MoveHandle::exchange_directory_with_clock(self : MoveHandle, w : World, d
     // Update retry state BEFORE releasing `self.exchanging` and waking coalesced waiters so an
     // earlier failed background exchange cannot overwrite a subsequent foreground retry's `whole=true`.
     self.exchanged_at(now_ms(),peer,whole)
-    let m = self.exchanging.lock()
-    let told = m.get(peer).unwrap_or([])
-    let _ = m.remove(peer)
-    self.exchanging_waiter.with_lock(fn(wm) {
-      let _ = wm.remove(peer)
+    let told : Array[Channel[Int]] = []
+    self.exchanging.with_lock(fn(m) {
+      let batch = m.get(peer).unwrap_or([])
+      let _ = m.remove(peer)
+      self.exchanging_waiter.with_lock(fn(wm) {
+        let _ = wm.remove(peer)
+      })
+      for item in batch { told.push(item) }
     })
-    self.exchanging.unlock()
     for ch in told { let _ = ch.send(code) }
     return whole
   }
@@ -356,10 +359,11 @@ fn MoveHandle::exchanged_at(self : MoveHandle, now : Int64, peer : String, whole
 
 // The stations whose retry is due asked again (on the turns' thread): when the next is due, or -1 for none.
 fn MoveHandle::retries_due_with(self : MoveHandle, now : Int64, exchange : (String) -> Unit) -> Int64 {
-  let m = self.state.lock()
-  let peers : Array[String] = []
-  for k in m.keys() { if k.starts_with("retry:") { peers.push(k.slice(6,k.length())) } }
-  self.state.unlock()
+  let peers = self.state.with_lock(fn(m) {
+    let peers : Array[String] = []
+    for k in m.keys() { if k.starts_with("retry:") { peers.push(k.slice(6,k.length())) } }
+    peers
+  })
   let mut next = -1L
   for p in peers {
     let at = match prop(self.get("retry:" + p),"at") { Num(n,_) => n.to_int64(); _ => continue }

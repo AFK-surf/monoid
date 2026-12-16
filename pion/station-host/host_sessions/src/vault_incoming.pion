@@ -141,8 +141,7 @@ fn run_incoming_vault(
   let request = match base_codec::json_parse(job.raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
   let id = field(request,"id")
   let key = sent_key(job.workspace,job.peer,id)
-  let held = match sent.lock().get(key) { Some(s) => s.until; None => Mutex::new(0L) }
-  sent.unlock()
+  let held = sent.with_lock(fn(pending) { match pending.get(key) { Some(s) => s.until; None => Mutex::new(0L) } })
   match plane {
     Some(p) => {
       let tell = fn(method : String, extra : Array[(String,base_codec::Json)]) -> Result[host_mesh::PeerAnswer,String] {
@@ -238,17 +237,18 @@ fn execute_incoming_vault(
 // Returns `true` and removes `key` iff the capture is still active (never revoked), so a concurrent
 // `vault.revoke` after this returns `Err("no such command")`; returns `false` if already revoked.
 fn claim_capture_delivery(sent : Mutex[Map[String, Sent]], key : String, now_sec : Int64) -> Bool {
-  let pending = sent.lock()
-  let ok = match pending.get(key) {
-    Some(s) => {
-      let end = s.until.lock()
-      s.until.unlock()
-      let _ = pending.remove(key)
-      end > now_sec
+  let ok = sent.with_lock(fn(pending) {
+    let ok = match pending.get(key) {
+      Some(s) => {
+        let end = s.until.lock()
+        s.until.unlock()
+        let _ = pending.remove(key)
+        end > now_sec
+      }
+      None => false
     }
-    None => false
-  }
-  sent.unlock()
+    ok
+  })
   ok
 }
 

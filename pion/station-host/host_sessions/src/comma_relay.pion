@@ -233,9 +233,9 @@ fn comma_task_here(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
   }
   if op == "task.posted_file" {
     let missing = fn(why : String) -> Result[base_codec::Json, String] { Ok(base_codec::json_obj([("missing", base_codec::json_str(why))])) }
-    let m = RELAYED_POSTING.lock()
-    let entry = m.get(local + "\n" + field(params, "key"))
-    RELAYED_POSTING.unlock()
+    let entry = RELAYED_POSTING.with_lock(fn(m) {
+      m.get(local + "\n" + field(params, "key"))
+    })
     let files = match entry { Some((t, fs)) if t == task => fs; _ => return missing("no such post") }
     let index = match relay_count(params, "index") { Some(i) => i.to_int(); None => return missing("no such post") }
     for f in files {

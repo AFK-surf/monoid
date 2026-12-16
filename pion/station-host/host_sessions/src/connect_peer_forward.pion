@@ -480,26 +480,27 @@ fn feishu_quoted_inflight_key(ws : String, connect_id : String, channel : String
 }
 
 fn feishu_quoted_try_begin_inflight(key : String, ev : host_connects::ConnectInboundEvent) -> Bool {
-  let m = FEISHU_QUOTED_INFLIGHT.lock()
-  match m.get(key) {
-    Some(waiters) => {
-      waiters.push(ev)
-      FEISHU_QUOTED_INFLIGHT.unlock()
-      false
+  FEISHU_QUOTED_INFLIGHT.with_lock(fn(m) {
+    match m.get(key) {
+      Some(waiters) => {
+        waiters.push(ev)
+        false
+      }
+      None => {
+        m.set(key, [])
+        true
+      }
     }
-    None => {
-      m.set(key, [])
-      FEISHU_QUOTED_INFLIGHT.unlock()
-      true
-    }
-  }
+  })
 }
 
 fn feishu_quoted_finish_inflight(key : String) -> Array[host_connects::ConnectInboundEvent] {
-  let m = FEISHU_QUOTED_INFLIGHT.lock()
-  let waiters = m.get(key).unwrap_or([])
-  let _ = m.remove(key)
-  FEISHU_QUOTED_INFLIGHT.unlock()
+  let waiters : Array[host_connects::ConnectInboundEvent] = []
+  FEISHU_QUOTED_INFLIGHT.with_lock(fn(m) {
+    let batch = m.get(key).unwrap_or([])
+    let _ = m.remove(key)
+    for item in batch { waiters.push(item) }
+  })
   waiters
 }
 
@@ -1048,11 +1049,12 @@ fn slack_call_stands_at(
   let key = slack_stands_key(local, ch, tts)
   let (my_gen, was) = match stands {
     Some(mu) => {
-      let m = mu.lock()
-      let was = slack_lines(m.get(key).unwrap_or(""), 4)
-      let g1 = base_codec::parse_int64_str(was[0]).unwrap_or(0L) + 1L
-      m.set(key, g1.to_string())
-      mu.unlock()
+      let (was, g1) = mu.with_lock(fn(m) {
+        let was = slack_lines(m.get(key).unwrap_or(""), 4)
+        let g1 = base_codec::parse_int64_str(was[0]).unwrap_or(0L) + 1L
+        m.set(key, g1.to_string())
+        (was, g1)
+      })
       (g1, was)
     }
     None => (0L, [""])

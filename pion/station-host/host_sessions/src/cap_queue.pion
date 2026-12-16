@@ -52,9 +52,11 @@ fn CapQueue::is_queued(self : CapQueue, key : String) -> Bool {
 }
 
 fn CapQueue::get(self : CapQueue, key : String) -> Option[CapPausedInfo] {
-  let st = self.state.lock()
-  let out = st.queued.get(key)
-  self.state.unlock()
+  // Only the sessions actor changes the entry's choice. It must see the same choice on the next grant.
+  let mut out : Option[CapPausedInfo] = None
+  self.state.with_lock(fn(st) {
+    out = st.queued.get(key)
+  })
   out
 }
 
@@ -151,10 +153,11 @@ fn cap_paused_notice_payload(words : host_upkeep::Words, info : CapPausedInfo) -
 
 // Restoring a validated click installs just the existing pause, never a new notice.
 fn CapQueue::enqueue(self : CapQueue, key : String, info : CapPausedInfo) -> Bool {
-  let st = self.state.lock()
-  let add = !st.queued.contains(key) && !st.forced.contains(key)
-  if add { st.order.push(key); st.queued.set(key, info) }
-  self.state.unlock()
+  let add = self.state.with_lock(fn(st) {
+    let add = !st.queued.contains(key) && !st.forced.contains(key)
+    if add { st.order.push(key); st.queued.set(key, info) }
+    add
+  })
   add
 }
 
@@ -179,9 +182,9 @@ fn CapQueue::enqueue_and_notice(
   ) {
     Ok(Some(r)) if text_column(r, "outcome") == "failed" && text_column(r, "detail") == "other: session_cap" && (text_column(r, "profile") == info.profile_id || text_column(r, "profile") == "") => {
       let restored = cap_restored_pause(db, key, info.profile_id, r)
-      let st = self.state.lock()
-      st.queued.set(key, restored)
-      self.state.unlock()
+      self.state.with_lock(fn(st) {
+        st.queued.set(key, restored)
+      })
       return Ok(false)
     }
     _ => ()

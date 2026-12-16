@@ -83,9 +83,9 @@ fn handle_connect_bots(
     }
     _ => ()
   }
-  let m = told_bots.lock()
-  m.set(peer, bots)
-  told_bots.unlock()
+  told_bots.with_lock(fn(m) {
+    m.set(peer, bots)
+  })
   Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
 }
 
@@ -213,27 +213,27 @@ fn claim_connect_upload_files(
 ) -> Result[(Array[(String, String, Int64)], Array[String]), String] {
   let items = values(files_json)
   if items.length() == 0 { return Ok(([], [])) }
-  let m = uploads.lock()
-  let claimed : Array[(String, String, Int64)] = []
-  let dirs : Array[String] = []
-  let keys : Array[String] = []
-  for item in items {
-    let p = field(item, "path")
-    let rec = match m.get(p) {
-      Some(r) if r.owner == owner => r
-      _ => {
-        uploads.unlock()
-        return Err("that file did not come here")
+  uploads.with_lock(fn(m) {
+    let claimed : Array[(String, String, Int64)] = []
+    let dirs : Array[String] = []
+    let keys : Array[String] = []
+    let mut valid = true
+    for item in items {
+      let p = field(item, "path")
+      let rec = match m.get(p) {
+        Some(r) if r.owner == owner => r
+        _ => { valid = false; break }
       }
+      let name = optional(field(item, "name")).unwrap_or(connect_upload_basename(p))
+      claimed.push((p, name, rec.size))
+      if !dirs.contains(rec.dir) { dirs.push(rec.dir) }
+      keys.push(p)
     }
-    let name = optional(field(item, "name")).unwrap_or(connect_upload_basename(p))
-    claimed.push((p, name, rec.size))
-    if !dirs.contains(rec.dir) { dirs.push(rec.dir) }
-    keys.push(p)
-  }
-  for k in keys { let _ = m.remove(k) }
-  uploads.unlock()
-  Ok((claimed, dirs))
+    if valid {
+      for k in keys { let _ = m.remove(k) }
+      Ok((claimed, dirs))
+    } else { Err("that file did not come here") }
+  })
 }
 
 fn cleanup_connect_upload_dirs(dirs : Array[String]) -> Unit {

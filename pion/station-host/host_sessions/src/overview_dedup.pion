@@ -85,30 +85,29 @@ fn decode_memory_map(raw : String) -> Map[Int, Int64] {
 }
 
 fn ProcessMemoryDedup::begin(self : ProcessMemoryDedup, data_scope : String, pgids_key : String, now_ms : Int64) -> DedupStart {
-  let st = self.state.lock()
-  match st.kept.get(data_scope) {
-    Some(k) if k.pgids_key == pgids_key && now_ms - k.at < OVERVIEW_MEMORY_KEPT_MS => {
-      let cached = k.encoded
-      self.state.unlock()
-      return DedupStart::Hit(cached)
+  self.state.with_lock(fn(st) {
+    match st.kept.get(data_scope) {
+      Some(k) if k.pgids_key == pgids_key && now_ms - k.at < OVERVIEW_MEMORY_KEPT_MS => {
+        DedupStart::Hit(k.encoded)
+      }
+      _ => {
+        let flight_key = data_scope + "\u{0000}" + pgids_key
+        match st.in_flight.get(flight_key) {
+          Some(f) => {
+            let ch : Channel[Result[String, String]] = Channel::new(1)
+            f.waiters.push(ch)
+            DedupStart::Wait(ch)
+          }
+          None => {
+            let tok = st.next_token
+            st.next_token += 1L
+            st.in_flight.set(flight_key, InFlightMemoryEntry::{ token: tok, pgids_key: pgids_key, waiters: [] })
+            DedupStart::Lead(tok)
+          }
+        }
+      }
     }
-    _ => ()
-  }
-  let flight_key = data_scope + "\u{0000}" + pgids_key
-  match st.in_flight.get(flight_key) {
-    Some(f) => {
-      let ch : Channel[Result[String, String]] = Channel::new(1)
-      f.waiters.push(ch)
-      self.state.unlock()
-      return DedupStart::Wait(ch)
-    }
-    None => ()
-  }
-  let tok = st.next_token
-  st.next_token += 1L
-  st.in_flight.set(flight_key, InFlightMemoryEntry::{ token: tok, pgids_key: pgids_key, waiters: [] })
-  self.state.unlock()
-  DedupStart::Lead(tok)
+  })
 }
 
 fn ProcessMemoryDedup::finish(

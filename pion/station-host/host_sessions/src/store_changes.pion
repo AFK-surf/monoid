@@ -28,29 +28,29 @@ fn store_change_key(c : base_codec::Json) -> String {
 /// `rows` (a JSON array of changes) kept, each change not kept already.
 pub fn PendingStoreChanges::push(self : PendingStoreChanges, rows : String) -> Unit {
   let items = match base_codec::json_parse(rows) { Ok(base_codec::Json::Arr(xs)) => xs; _ => return }
-  let kept = self.kept.lock()
-  let seen = self.seen.lock()
-  for c in items {
-    let k = store_change_key(c)
-    if seen.contains(k) { continue }
-    seen.set(k, true)
-    kept.push(base_codec::json_stringify(c))
-  }
-  self.seen.unlock()
-  self.kept.unlock()
+  self.kept.with_lock(fn(kept) {
+    self.seen.with_lock(fn(seen) {
+      for c in items {
+        let k = store_change_key(c)
+        if seen.contains(k) { continue }
+        seen.set(k, true)
+        kept.push(base_codec::json_stringify(c))
+      }
+    })
+  })
 }
 
 /// What is kept, taken (none kept: empty).
 pub fn PendingStoreChanges::take(self : PendingStoreChanges) -> Array[base_codec::Json] {
-  let kept = self.kept.lock()
-  let seen = self.seen.lock()
-  let out : Array[base_codec::Json] = []
-  for c in kept { match base_codec::json_parse(c) { Ok(j) => out.push(j); Err(_) => () } }
-  kept.clear()
-  seen.clear()
-  self.seen.unlock()
-  self.kept.unlock()
-  out
+  self.kept.with_lock(fn(kept) {
+    self.seen.with_lock(fn(seen) {
+      let out : Array[base_codec::Json] = []
+      for c in kept { match base_codec::json_parse(c) { Ok(j) => out.push(j); Err(_) => () } }
+      kept.clear()
+      seen.clear()
+      out
+    })
+  })
 }
 
 /// `rows` kept, then the actor woken (`Request::StoreChanged`, `wake`): with its mailbox full the request is refused, but

@@ -818,31 +818,33 @@ fn remote_connects_here(data : String) -> base_codec::Json {
 }
 
 fn stands_get(stands : Option[Mutex[Map[String, String]]], key : String) -> String {
-  match stands { Some(mu) => { let m = mu.lock(); let v = m.get(key).unwrap_or(""); mu.unlock(); v }; None => "" }
+  match stands { Some(mu) => mu.with_lock(fn(m) { m.get(key).unwrap_or("") }); None => "" }
 }
 
 fn stands_set(stands : Option[Mutex[Map[String, String]]], key : String, v : String) -> Unit {
-  match stands { Some(mu) => { let m = mu.lock(); if v == "" { let _ = m.remove(key) } else { m.set(key, v) }; mu.unlock() }; None => () }
+  match stands { Some(mu) => { mu.with_lock(fn(m) { if v == "" { let _ = m.remove(key) } else { m.set(key, v) } }) }; None => () }
 }
 
 let FEISHU_THREAD_GATES : Mutex[Map[String, Mutex[Array[Int64]]]] = Mutex::new(Map::new())
 
 fn feishu_thread_acquire(wkey : String) -> (Mutex[Array[Int64]], Int64, Int64) {
-  let m = FEISHU_THREAD_GATES.lock()
-  let gate = match m.get(wkey) {
-    Some(g) => g
-    None => {
-      let g = Mutex::new([0L, 0L])
-      m.set(wkey, g)
-      g
+  let (gate, my, cur) = FEISHU_THREAD_GATES.with_lock(fn(m) {
+    let gate = match m.get(wkey) {
+      Some(g) => g
+      None => {
+        let g = Mutex::new([0L, 0L])
+        m.set(wkey, g)
+        g
+      }
     }
-  }
-  let arr = gate.lock()
-  let my = arr[0]
-  arr[0] = my + 1L
-  let cur = arr[1]
-  gate.unlock()
-  FEISHU_THREAD_GATES.unlock()
+    let (my, cur) = gate.with_lock(fn(arr) {
+      let my = arr[0]
+      arr[0] = my + 1L
+      let cur = arr[1]
+      (my, cur)
+    })
+    (gate, my, cur)
+  })
   (gate, my, cur)
 }
 
@@ -859,14 +861,14 @@ fn feishu_thread_enter(w : World, wkey : String) -> (Mutex[Array[Int64]], Int64)
 }
 
 fn feishu_thread_leave(wkey : String, gate : Mutex[Array[Int64]], my : Int64) -> Unit {
-  let m = FEISHU_THREAD_GATES.lock()
-  let idle = gate.with_lock(fn(arr) {
-    arr[1] = my + 1L
-    let idle = arr[1] == arr[0]
-    idle
+  FEISHU_THREAD_GATES.with_lock(fn(m) {
+    let idle = gate.with_lock(fn(arr) {
+      arr[1] = my + 1L
+      let idle = arr[1] == arr[0]
+      idle
+    })
+    if idle { let _ = m.remove(wkey) }
   })
-  if idle { let _ = m.remove(wkey) }
-  FEISHU_THREAD_GATES.unlock()
 }
 
 fn feishu_work_parse(raw : String) -> (String, String, Int, Int64, String, Int64) {
@@ -924,20 +926,22 @@ fn feishu_work_cancel_pending(wkey : String, drop_gen : Bool = false) -> Unit {
 }
 
 fn feishu_work_stage_pending(wkey : String, status_text : String, page_url : String) -> (Bool, Int64) {
-  let gm = FEISHU_WORK_GEN.lock()
-  let cur_gen = gm.get(wkey).unwrap_or(0L)
-  let pm = FEISHU_WORK_PENDING.lock()
-  let already = pm.contains(wkey)
-  let gen = if already {
-    cur_gen
-  } else {
-    let ng = cur_gen + 1L
-    gm.set(wkey, ng)
-    ng
-  }
-  pm.set(wkey, (gen, status_text, page_url))
-  FEISHU_WORK_PENDING.unlock()
-  FEISHU_WORK_GEN.unlock()
+  let (already, gen) = FEISHU_WORK_GEN.with_lock(fn(gm) {
+    let cur_gen = gm.get(wkey).unwrap_or(0L)
+    let (already, gen) = FEISHU_WORK_PENDING.with_lock(fn(pm) {
+      let already = pm.contains(wkey)
+      let gen = if already {
+        cur_gen
+      } else {
+        let ng = cur_gen + 1L
+        gm.set(wkey, ng)
+        ng
+      }
+      pm.set(wkey, (gen, status_text, page_url))
+      (already, gen)
+    })
+    (already, gen)
+  })
   (!already, gen)
 }
 
