@@ -5,6 +5,9 @@
 // or enqueue events for the owning loop under the same lock.
 
 #if !defined(_WIN32) && !defined(__APPLE__)
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 #endif
 #ifdef __APPLE__
@@ -1652,3 +1655,5 @@ void sth_sha256_hex(const uint8_t *data, int64_t len, char *out_hex) {
     }
     out_hex[64] = '\0';
 }
+
+#include "station_dedup.h"

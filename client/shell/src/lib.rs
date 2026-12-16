@@ -19,10 +19,6 @@ use serde_json::{Value, json};
 #[cfg(any(target_os = "android", feature = "station"))]
 mod adb;
 mod crypto;
-// CoW extent deduplication (`fs.dedup`) and workspace archives (`tar.*`): a station's, and the Mac's station reader
-// links the apps' shell (`shell-apple`, scripts/native.ts `pion-reader`), so only the phones leave them out.
-#[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
-mod dedup;
 mod ffi;
 mod fs_ops;
 mod handles;
@@ -68,12 +64,6 @@ use net::{HttpResponse, Listener, SocketClose, SocketRead, SocketWrite, WsBounds
 use screen_tap::Tell;
 use tls::tls_config;
 use zstd_ops::Unzstd;
-
-/// What `fs.dedup` holds to be cancelled by (`fs.dedup_cancel`): none can be where dedup is not built.
-#[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
-type DedupReg = dedup::CancelRegistration;
-#[cfg(not(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test)))]
-type DedupReg = std::convert::Infallible;
 
 /// An answer: JSON, and bytes where the operation has them.
 pub(crate) struct Answer {
@@ -309,38 +299,7 @@ impl Inner {
         answer.await.map_err(|_| "the disk thread is gone".to_string())?
     }
 
-    #[allow(dead_code)]
     pub(crate) async fn run(self: &Arc<Self>, op: &str, a: Value, bytes: Option<Vec<u8>>) -> Done {
-        self.run_with_dedup(op, a, bytes, None).await
-    }
-
-    pub(crate) async fn run_with_dedup(
-        self: &Arc<Self>,
-        op: &str,
-        a: Value,
-        bytes: Option<Vec<u8>>,
-        dedup_reg: Option<DedupReg>,
-    ) -> Done {
-        #[cfg(not(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test)))]
-        let _ = dedup_reg;
-        #[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
-        if op == "fs.dedup" {
-            let value = tokio::task::spawn_blocking(move || match dedup_reg {
-                Some(reg) => {
-                    let res = dedup::run_json_with_cancel(&a, reg.flag());
-                    drop(reg);
-                    res
-                }
-                None => dedup::run_json(&a),
-            })
-            .await
-            .map_err(err)??;
-            return Ok(Answer::json(value));
-        }
-        #[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
-        if op == "fs.dedup_cancel" {
-            return Ok(Answer::json(dedup::cancel_json(&a)?));
-        }
         match op {
             "tcp.close" => {
                 // Signal cancellation before removing the handle so any in-flight `tcp.read` / `tcp.write`
@@ -518,14 +477,6 @@ impl Inner {
             let pending = self.fetches.lock().unwrap().remove(&id_of(a)?);
             return Ok(json!(pending.is_some_and(|cancel| cancel.send(()).is_ok())));
         }
-        #[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
-        if op == "fs.dedup" {
-            return dedup::run_json(a);
-        }
-        #[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
-        if op == "fs.dedup_cancel" {
-            return dedup::cancel_json(a);
-        }
         if let Some(value) = self.run_fs_sync(op, a)? {
             return Ok(value);
         }
@@ -605,7 +556,7 @@ impl Shell {
         let inner = self.inner.clone();
         let args = match parse_args_json(json) {
             Ok(args) => args,
-            // Refused before any registration (fetch cancel, dedup), answered on a runtime thread like any other call.
+            // Refused before any registration (fetch cancel), answered on a runtime thread like any other call.
             Err(error) => {
                 self.runtime.spawn(async move {
                     let error = error.into_bytes();
@@ -626,30 +577,18 @@ impl Shell {
         } else {
             None
         };
-        // Register `fs.dedup` cancel handles and apply `fs.dedup_cancel` synchronously on the
-        // caller thread BEFORE spawning onto tokio/blocking workers so a foreground preemption
-        // can never miss a queued or not-yet-started dedup round.
-        #[cfg(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test))]
-        let (dedup_reg, sync_dedup_cancel) = (
-            (op == "fs.dedup").then(|| dedup::register_cancel(&dedup::session_key_from_json(&args))),
-            (op == "fs.dedup_cancel").then(|| dedup::cancel_json(&args).map(Answer::json)),
-        );
-        #[cfg(not(any(feature = "station", not(any(target_os = "ios", target_os = "android")), test)))]
-        let (dedup_reg, sync_dedup_cancel): (Option<DedupReg>, Option<Done>) = (None, None);
         counted(&op, true);
         self.runtime.spawn(async move {
-            let done = if let Some(res) = sync_dedup_cancel {
-                res
-            } else if let Some(cancelled) = cancelled {
+            let done = if let Some(cancelled) = cancelled {
                 let done = tokio::select! {
                     biased;
                     _ = cancelled => Err("cancelled".into()),
-                    done = inner.run_with_dedup(&op, args, bytes, dedup_reg) => done,
+                    done = inner.run(&op, args, bytes) => done,
                 };
                 inner.fetches.lock().unwrap().remove(&id);
                 done
             } else {
-                inner.run_with_dedup(&op, args, bytes, dedup_reg).await
+                inner.run(&op, args, bytes).await
             };
             counted(&op, false);
             let (json, error, bytes) = match done {

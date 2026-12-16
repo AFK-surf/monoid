@@ -634,6 +634,64 @@ static void test_read_file_slice(void) {
     assert(b == NULL && n == -1);
 }
 
+extern int64_t sth_dd_register(const char *, int);
+extern void sth_dd_finish(int64_t);
+extern int sth_dd_cancel(const char *, int, int);
+extern int sth_dd_stopped(int64_t);
+
+static void *registration_task(void *unused) {
+    (void)unused;
+    for (int i = 0; i < 500; ++i) {
+        int64_t token = sth_dd_register("busy", 4);
+        assert(sth_dd_cancel("busy", 4, 0) >= 1);
+        assert(sth_dd_stopped(token));
+        sth_dd_finish(token);
+    }
+    return NULL;
+}
+
+static void test_dedup_registration(void) {
+    int64_t a = sth_dd_register("ws:a", 4), b = sth_dd_register("ws:a", 4);
+    int64_t other = sth_dd_register("ws:b", 4);
+    assert(sth_dd_cancel("ws:a", 4, 0) == 2);
+    assert(sth_dd_stopped(a) && sth_dd_stopped(b) && !sth_dd_stopped(other));
+    sth_dd_finish(b);
+    int64_t next = sth_dd_register("ws:a", 4);
+    sth_dd_finish(a);
+    assert(!sth_dd_stopped(next) && sth_dd_cancel("", 0, 1) == 2);
+    assert(sth_dd_stopped(next) && sth_dd_stopped(other));
+    sth_dd_finish(other);
+    sth_dd_finish(next);
+    pthread_t threads[8];
+    for (int i = 0; i < 8; ++i) assert(!pthread_create(&threads[i], NULL, registration_task, NULL));
+    for (int i = 0; i < 8; ++i) assert(!pthread_join(threads[i], NULL));
+    assert(!sth_dd_cancel("", 0, 1));
+}
+
+#ifdef __linux__
+extern int sth_dd_hash(int, uint8_t *, uint8_t *, int64_t, int64_t);
+
+static void test_hash_resume(const uint8_t *data, int64_t n, const char *want) {
+    FILE *f = tmpfile();
+    assert(f && fwrite(data, 1, (size_t)n, f) == (size_t)n);
+    rewind(f);
+    uint8_t *buf = malloc(262144), state[32];
+    assert(buf);
+    int64_t off = 0;
+    do {
+        assert(lseek(fileno(f), off, SEEK_SET) == off);
+        int got = sth_dd_hash(fileno(f), buf, state, off, n);
+        assert(got >= 0 && (got || n == 0));
+        off += got;
+    } while (off < n);
+    char digest[65];
+    for (int i = 0; i < 32; ++i) snprintf(digest + 2*i, 3, "%02x", state[i]);
+    assert(!strcmp(digest, want));
+    free(buf);
+    fclose(f);
+}
+#endif
+
 static void test_sha256_hex(void) {
     char hex[65];
     sth_sha256_hex((const uint8_t *)"abc", 3, hex);
@@ -655,6 +713,9 @@ static void test_sha256_hex(void) {
     if (buf == NULL) { abort(); }
     for (int64_t i = 0; i < 1000000; i++) { buf[i] = (uint8_t)((i * 7 + 3) & 0xff); }
     for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+#ifdef __linux__
+        test_hash_resume(buf, cases[c].n, cases[c].want);
+#endif
         sth_sha256_hex(buf, cases[c].n, hex);
         if (strcmp(hex, cases[c].want) != 0) { fprintf(stderr, "sha256 of %lld bytes = %s\n", (long long)cases[c].n, hex); abort(); }
     }
@@ -762,6 +823,7 @@ int main(void) {
     sth_malloc_trim();
     test_malloc_stats();
     test_read_file_slice();
+    test_dedup_registration();
     test_sha256_hex();
     printf("host_shim_test: ALL PASSED\n");
     return 0;
