@@ -480,8 +480,10 @@ test "a page opened over the chat on a wide window (its tab over the whole windo
   let full = opened_views(t, 3)
   let top = full[full.length() - 1]
   if !(view_rect(t, top) is Some(_)) { panic("assertion failed at viz_wbtest.mbt:495: expected true") }
-  // the chat's page still painted under the one opened over it: the host told to stack that one over it
-  if !(view_rect(t, page) is Some(_)) { panic("assertion failed at viz_wbtest.mbt:497: " + t.views().join("\n")) }
+  // Invar b94eb0cc stops reference paints from re-syncing the host, so once the full-window opaque
+  // tab_full cover is at rest on frame 2, the occluded chat inline view stays hidden while `top`
+  // remains shown and stacked over it.
+  if !(view_rect(t, page) is Option::None) { panic("assertion failed at viz_wbtest.mbt:497: " + t.views().join("\n")) }
   let raises = collections::arr_filter(t.views(), fn(l) { l.starts_with("raise ") })
   if !(collections::arr_last(raises) == Some("raise \{top}")) { panic("assert_eq failed at viz_wbtest.mbt:499: " + t.views().join("\n")) }
   let raised_page = collections::arr_search(raises, "raise \{page}")
