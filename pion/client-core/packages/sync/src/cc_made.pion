@@ -13,6 +13,7 @@ enum MadeOf {
   Json(base_codec::Json)
   ChatPage(base_codec::Json)
   Pick(String, base_codec::Json)
+  LongJobs(LongJobsInput, base_codec::Json, base_codec::Json)
 }
 
 fn made_of_equal(a : MadeOf, b : MadeOf) -> Bool {

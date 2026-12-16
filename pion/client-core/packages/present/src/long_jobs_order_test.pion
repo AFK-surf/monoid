@@ -1,0 +1,35 @@
+import "base_codec"
+
+test "long jobs sort stably, preserve field order and group each job once" {
+  let mk = fn(id : String, start : Int) -> base_codec::Json {
+    base_codec::json_obj([("id", base_codec::json_str(id)), ("startedAt", base_codec::json_int(start)), ("state", base_codec::json_str("running"))])
+  }
+  let a = mk("a", 2)
+  let b = mk("b", 2)
+  let c = mk("c", -1)
+  let d = cj_without(mk("d", 1), "startedAt")
+  let xs = [a, c, b, d, mk("e", 1)]
+  jb_sort_oldest(xs)
+  let ids : Array[String] = []
+  for x in xs { ids.push(jb_str(x, "id")) }
+  if ids.join("") != "cdeab" { panic("stable start order") }
+  let dup = base_codec::json_obj([("a", a), ("b", b), ("a", c)])
+  let changed = job_with_fields(dup, [("a", d), ("c", a)])
+  if base_codec::json_stringify(changed) != base_codec::json_stringify(cj_with(cj_with(dup, "a", d), "c", a)) { panic("replace in place") }
+  let yes = base_codec::json_bool(true)
+  let service = cj_with(cj_with(mk("s", 3), "watch", yes), "port", base_codec::json_int(80))
+  let watch = cj_with(mk("w", 4), "watch", yes)
+  let queued = cj_with(mk("q", 5), "queued", yes)
+  let other = cj_with(mk("o", 6), "mine", base_codec::json_bool(false))
+  let clock = PresentClock::{ now: 10000L, offset_min: 0, lang: "en", origin: "" }
+  let view = long_jobs([("ws/a", None, [a, service, b, queued, other, watch])], clock, every=true)
+  let keys : Array[String] = []
+  for name in ["groups", "otherGroups"] {
+    for g in cj_arr(view, name) {
+      let jobs : Array[String] = []
+      for j in cj_arr(g, "jobs") { jobs.push(jb_str(j, "id")) }
+      keys.push(jb_str(g, "key") + "=" + jobs.join(""))
+    }
+  }
+  if keys.join(",") != "queued=q,services=s,watches=w,jobs=ab,jobs=o" { panic(keys.join(",")) }
+}
