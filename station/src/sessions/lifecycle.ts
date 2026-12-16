@@ -436,12 +436,12 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
 /// over (`afresh`, null: as the station is set) is read as its next turn starts: its process goes on.
 /// `now` (a person's change from the app): a turn under way when its runtime, model, effort or speed changed is
 /// stopped and taken up again on the new run at once (GO_ON_AFTER_SWITCH), as the person who changed it waits on it.
-export async function configure(hub: Hub, key: string, change: SessionChange, lang: Lang = stationLang(), now = false) {
+export async function configure(hub: Hub, key: string, change: SessionChange, lang: Lang = stationLang(), now = false, by?: string) {
   const { afresh, ...rest } = change;
   if (afresh !== undefined) {
     if (!hub.store.getSession(key)) throw new Error(`unknown session ${key}`);
     hub.store.setSessionAfresh(key, afresh);
-    log.info("hub", "going on afresh once its cache is over set", { session: key, afresh: afresh ?? "station's" });
+    log.info("hub", "going on afresh once its cache is over set", { session: key, afresh: afresh ?? "station's", ...(by ? { by } : {}) });
     if (Object.keys(rest).length === 0) return;
   }
   const { row, runtime, model, effort, profile, profiles, pinned, repick } = hub.accounts.change(key, change, lang);
@@ -500,7 +500,16 @@ export async function configure(hub: Hub, key: string, change: SessionChange, la
   if (recapped && over) await hub.actor(hub.store.getSession(key) ?? row).compactToCap();
   const hadWakeWork = (hub.store.getSession(key)?.running ?? false) || hub.store.hasPending(key);
   const released = (await hub.onSessionConfigured?.(key)) === true;
-  log.info("hub", "session changed", { session: key, profile: hub.store.getSession(key)?.profile ?? "", model, effort, context: hub.store.getSession(key)?.context ?? "" });
+  const current = hub.store.getSession(key);
+  log.info("hub", "session changed", {
+    session: key,
+    profile: current?.profile ?? "",
+    pinned: current?.profilePinned ?? false,
+    model,
+    effort,
+    context: current?.context ?? "",
+    ...(by ? { by } : {}),
+  });
   // Its last turn stopped at the allowance, or waits to be tried again on a model at capacity or one it could not reach:
   // changed, it goes on by itself (at once).
   const last = hub.store.lastTurn(key);

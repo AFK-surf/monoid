@@ -134,6 +134,41 @@ struct ConfigureEffect {
   after : RunShown
   updated : Bool
   afresh_only : Bool
+  by : String
+  afresh : Option[base_codec::Json]
+}
+
+fn session_configured_log(key : String, eff : ConfigureEffect) -> Option[(String, Array[(String, base_codec::Json)])] {
+  if eff.afresh_only {
+    let afresh_val = match eff.afresh {
+      Some(Bool(b)) => base_codec::json_bool(b)
+      _ => base_codec::json_str("station's")
+    }
+    let fields : Array[(String, base_codec::Json)] = [
+      ("session", base_codec::json_str(key)),
+      ("afresh", afresh_val),
+    ]
+    if eff.by != "" { fields.push(("by", base_codec::json_str(eff.by))) }
+    return Some(("going on afresh once its cache is over set", fields))
+  }
+  if !eff.updated { return None }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("session", base_codec::json_str(key)),
+    ("profile", base_codec::json_str(eff.after.profile)),
+    ("pinned", base_codec::json_bool(eff.after.pinned)),
+    ("model", match eff.after.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }),
+    ("effort", match eff.after.effort { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),
+    ("context", match eff.after.context { Some(c) => sql_db::int64_to_json(c); None => base_codec::json_str("") }),
+  ]
+  if eff.by != "" { fields.push(("by", base_codec::json_str(eff.by))) }
+  Some(("session changed", fields))
+}
+
+fn emit_session_configured_log(w : World, key : String, eff : ConfigureEffect) -> Unit {
+  match session_configured_log(key, eff) {
+    Some((msg, fields)) => host_upkeep::station_log_info(w, "hub", msg, fields)
+    None => ()
+  }
 }
 
 fn RunShown::empty() -> RunShown {
@@ -318,7 +353,10 @@ fn after_session_configured_with(
   on_resume~ : Option[(Map[String, base_codec::Json], Int64, String) -> Bool] = None,
 ) -> Unit {
   if !eff.updated {
-    if eff.afresh_only { told_session(owner, key) }
+    if eff.afresh_only {
+      told_session(owner, key)
+      match w_opt { Some(w) => emit_session_configured_log(w, key, eff); None => () }
+    }
     return
   }
   let ran_anew = run_shown_changed(eff.before, eff.after)
@@ -377,6 +415,7 @@ fn after_session_configured_with(
       Err(_) => ()
     }
   }
+  match w_opt { Some(w) => emit_session_configured_log(w, key, eff); None => () }
   if released_delivered_self || owner.active.contains(key) || has_suspended_turn(owner, key) || owner.rooms.held(key) || moving_here(owner, key) {
     return
   }

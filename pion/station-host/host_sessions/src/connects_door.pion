@@ -453,7 +453,7 @@ fn apply_connect_edit(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   // (an automatic run's decision model one the station verified now for the connect's workspace: model_tiers.pion)
   let asker = Asker::{..given,decision_models:decision_model_ids(w,db,data,optional(field(existing,"workspace"))),profile_checks:profile_checks_from_db(db)}
   update_connect(w,data,asker,cid,input,expected=expected,local=local)?
-  match sync_single_session_bind(w,s,engine,db,owner,data,cid,prop(existing,"bind")) {
+  match sync_single_session_bind(w,s,engine,db,owner,data,cid,prop(existing,"bind"),by=asker.id()) {
     Err((st,msg)) => { restore_connect_entry(w,data,cid,existing); return Err(refusal(st,msg)) }
     Ok(_) => ()
   }
@@ -481,7 +481,7 @@ fn restore_connect_entry(w : World, data : String, cid : String, prev : base_cod
 // When an existing single-session connect's `bind` changes in this PUT, propagate ONLY the changed bind fields
 // to its bound session and surface any failure to the caller (1:1 with Node `api/routes/connects.ts:296-320`).
 // Unchanged bind fields (e.g. an unrelated edit like `requireMention`) never overwrite session overrides.
-fn sync_single_session_bind(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, data : String, cid : String, old_bind : base_codec::Json) -> Result[Unit,(Int,String)] {
+fn sync_single_session_bind(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, data : String, cid : String, old_bind : base_codec::Json, by~ : String = "") -> Result[Unit,(Int,String)] {
   let cfg = base_codec::json_obj(read_config_obj(w,data))
   let mut next = base_codec::json_null()
   for c in connects_of(cfg) { if field(c,"id") == cid { next = c; break } }
@@ -519,7 +519,7 @@ fn sync_single_session_bind(w : World, s : Scope, engine : SessionEngine, db : s
   if run.length() == 0 { return Ok(()) }
   // (a run its session cannot take refuses the edit, as connects.ts `save` refuses what `accounts.change` throws: 400;
   // the store failing to write it is the station's, 500, as `configure` failing after the save is)
-  match configure_settings(w,s,engine,db,owner,bound,base_codec::json_obj(run),now_switch=false) {
+  match configure_settings(w,s,engine,db,owner,bound,base_codec::json_obj(run),now_switch=false,by=by) {
     Ok(_) => Ok(())
     Err(e) => Err((if e.code == -1 { 400 } else { 500 },e.message))
   }

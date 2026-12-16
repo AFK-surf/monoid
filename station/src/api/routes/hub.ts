@@ -854,7 +854,7 @@ export const routes = (tools: Tools): Route[] => {
               }
               // The most context it runs with: null gives it the model's whole window.
               if ("context" in i) change.context = await as(400, () => contextAsked(i.context, r.lang));
-              await as(400, () => configure(a.hub, key, change, r.lang, true));
+              await as(400, () => configure(a.hub, key, change, r.lang, true, r.viewer.email));
               // With the profile it runs on now (picked again: the one picked).
               return ok({ ok: true, profile: a.hub.store.getSession(key)?.profile ?? null });
             }

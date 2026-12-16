@@ -381,13 +381,15 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("POST",4) if key != "" && parts[3] == "evict" => { evict_idle(owner,key); reply(200,"{\"ok\":true}") }
     ("POST",4) if key != "" && parts[3] == "compact" => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e.text()) }
     ("POST",4) if key != "" && parts[3] == "retry" => match retry_failed(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
-    ("POST", 4) if key != "" && parts[3] == "settings" =>
-    match configure_settings_db(Some(w), db, owner, key, ask.json(), clock_now_ms(w)) {
-      Ok((v, eff)) => {
-        after_session_configured(w, s, engine, db, owner, key, eff, now_switch=true)
-        reply(200, base_codec::json_stringify(v))
+    ("POST", 4) if key != "" && parts[3] == "settings" => {
+      let by = if viewer.email != "" { viewer.email } else { viewer.sub }
+      match configure_settings_db(Some(w), db, owner, key, ask.json(), clock_now_ms(w), by=by) {
+        Ok((v, eff)) => {
+          after_session_configured(w, s, engine, db, owner, key, eff, now_switch=true)
+          reply(200, base_codec::json_stringify(v))
+        }
+        Err(e) => settings_refused(e.message, ask.json())
       }
-      Err(e) => settings_refused(e.message, ask.json())
     }
     // (read by the reader's own readops, its window as asked: `member_read`)
     ("GET",4) if thread != "" && parts[3] == "entries" => { record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace); read_later(owner,ask,LaneAsked::Route(path,query,None),wait=read_wait_of(path,query)) }

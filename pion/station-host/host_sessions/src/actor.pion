@@ -1212,7 +1212,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   CloseCard(id,body) => close_card(w,db,id,body,"local",owner=Some(owner),hooks=Some(engine.hooks),read=Some(remoting.events))
                   SetTitle(id,body) => set_thread_title(db,remoting,id,body)
                   Settings(key,body) => match base_codec::json_parse(body) {
-                    Ok(args) => match configure_settings_db(Some(w),db,owner,key,args,clock_now_ms(w)) {
+                    Ok(args) => match configure_settings_db(Some(w),db,owner,key,args,clock_now_ms(w),by="local") {
                       Ok((v,eff)) => {
                         after_session_configured(w,s,engine,db,owner,key,eff,now_switch=true)
                         reply(200,base_codec::json_stringify(v))
