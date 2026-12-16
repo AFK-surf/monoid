@@ -469,6 +469,17 @@ test "doing_public_params: preserves UI locator keys and call-scoped option/titl
   ch_must(dec_filtered.contains("\"option\":\"approve\"") && !dec_filtered.contains("drop-title"), "decision.answer keeps option alone: " + dec_filtered)
   let ren_filtered = base_codec::json_stringify(doing_public_params("chat.rename", ddt_obj("{\"station\":\"ws1/st1\",\"session\":\"s1\",\"title\":\"New Name\",\"option\":\"drop-opt\"}")))
   ch_must(ren_filtered.contains("\"title\":\"New Name\"") && !ren_filtered.contains("drop-opt"), "chat.rename keeps title alone: " + ren_filtered)
+  // Call-scoped keys: copies.restore keeps the copy (origin, gen), process.end its pid; other calls drop them.
+  let restore_filtered = base_codec::json_stringify(doing_public_params("copies.restore", ddt_obj("{\"station\":\"ws1/st1\",\"origin\":\"ws1/st2\",\"gen\":\"g7\",\"fromS3\":\"drop-s3\"}")))
+  ch_must(restore_filtered.contains("\"origin\":\"ws1/st2\"") && restore_filtered.contains("\"gen\":\"g7\"") && !restore_filtered.contains("drop-s3"), "copies.restore keeps its copy alone: " + restore_filtered)
+  let other_filtered = base_codec::json_stringify(doing_public_params("copies.retire", ddt_obj("{\"station\":\"ws1/st1\",\"origin\":\"drop-origin\",\"gen\":\"drop-gen\",\"pid\":7}")))
+  ch_must(!other_filtered.contains("drop-origin") && !other_filtered.contains("drop-gen") && !other_filtered.contains("pid"), "other calls drop origin, gen and pid: " + other_filtered)
+  // process.end: a numeric pid is said as its words, so the row it ends is matched by (station, session, pid) alone.
+  core.begin_call_doing(802L, "process.end", ddt_obj("{\"station\":\"ws1/st1\",\"session\":\"s1\",\"pid\":4242}"))
+  core.call_doing_said(802L)
+  let end_run = drain_doing()
+  ch_must(matches_row(end_run, "process.end", "running", [("station", "ws1/st1"), ("session", "s1"), ("pid", "4242")]), "process.end running matches its pid: " + base_codec::json_stringify(end_run))
+  ch_must(!matches_row(end_run, "process.end", "running", [("station", "ws1/st1"), ("session", "s1"), ("pid", "4243")]), "process.end running does not match another pid")
 }
 
 test "DoingTracker never keeps a Telegram bot token, and the allow list drops it first" {

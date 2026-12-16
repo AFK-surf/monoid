@@ -411,7 +411,12 @@ fn remote_line_row_node(line : view::View, src : sfbase::Source, ws : () -> Stri
       .lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_launcher_node.pion@stillfail")
       .padding(.By(fn() { (0.0, 0.0, rkeys_end(), 0.0) }), loc="src/sfpages/remote_launcher_node.pion@stillfail")
       |> ignore
-      sf::icon_button_node(o, "close", fn() { remote_close_label(item()) + " " + item().title }, fn() { remote_row_close(src, signals::untracked(ws), signals::untracked(item)) }, tips=tips, size=row_key_side, icon_size=row_icon, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+      // (its end on its way: a ring in the ×'s place)
+      let doing = fn() { remote_row_doing(src, item()) }
+      o.show(doing, fn(s) { sf::spinner_node(remote_ring_box(s), size=row_icon, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
+      o.show(fn() { !doing() }, fn(k) {
+        sf::icon_button_node(k, "close", fn() { remote_close_label(item()) + " " + item().title }, fn() { remote_row_close(src, signals::untracked(ws), signals::untracked(item)) }, tips=tips, size=row_key_side, icon_size=row_icon, disabled=doing, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/remote_launcher_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
   }, loc="src/sfpages/remote_launcher_node.pion@stillfail")
   |> ignore

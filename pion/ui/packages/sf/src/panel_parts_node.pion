@@ -342,16 +342,22 @@ pub fn panel_popover_note_node(parent : view::View, words : () -> String, loc~ :
 /// not its `panel` one: its icon 16 with no column, 8 from its words). `last`: whether it is the last of what its panel
 /// holds, at its foot (in a drawer, panel_row_last_node's: its ground's foot corners concentric with the drawer's).
 /// `note_cut`: its label kept whole and its note taking the room left, at the row's end, cut short on one line where
-/// it has not the room (a value of any length beside a fixed name).
+/// it has not the room (a value of any length beside a fixed name). `busy`: what it set going is on its way, a ring at
+/// its end meanwhile.
 
-pub fn panel_row_node(parent : view::View, label : () -> String, press : () -> Unit, icon? : () -> String, note? : () -> String, end? : String, danger? : Bool, plain? : Bool, last? : () -> Bool, note_cut? : Bool, loc~ : String = "") -> Unit {
+pub fn panel_row_node(parent : view::View, label : () -> String, press : () -> Unit, icon? : () -> String, note? : () -> String, end? : String, danger? : Bool, plain? : Bool, last? : () -> Bool, note_cut? : Bool, busy? : () -> Bool, loc~ : String = "") -> Unit {
   let icon = match icon { Some(v) => v, None => fn() { "" } }
   let note = match note { Some(v) => v, None => fn() { "" } }
   let end = match end { Some(v) => v, None => "" }
   let danger = match danger { Some(v) => v, None => false }
   let plain = match plain { Some(v) => v, None => false }
+  // (what it set going on its way: a ring at its end, as its end's icon is)
+  let made : Option[(view::View) -> Unit] = match busy {
+    Some(b) => Some(fn(r : view::View) { r.show(b, fn(s) { spinner_node(s, size=panel_end_icon, loc="src/controls/panel_parts_node.pion@ui") |> ignore }, loc="src/controls/panel_parts_node.pion@ui") |> ignore })
+    None => None
+  }
 
-  panel_row_by(loc=loc, parent, label, fn(_) { press() }, icon, note, end, danger, plain=plain, last?=last, note_cut?=note_cut)
+  panel_row_by(loc=loc, parent, label, fn(_) { press() }, icon, note, end, danger, plain=plain, last?=last, note_cut?=note_cut, made?=made)
 }
 
 ///|

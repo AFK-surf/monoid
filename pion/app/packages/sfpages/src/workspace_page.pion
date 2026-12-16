@@ -228,7 +228,7 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
         settings::confirm(sf::t("android-settings.workspace.leaveTitle"), sf::t("android-settings.workspace.leaveText"), sf::t("android-settings.workspace.leave"), danger=true, facts=[(sf::t("common.confirmFact.workspace"), name)], fn() {
           ws_gone(core, ws, sf::t("android-settings.workspace.leaveWhat"), "workspace.removeMember", settings::obj([("workspace", settings::str(ws)), ("member", settings::str(sub)), ("account", settings::str(sub))]), sf::t("android-settings.workspace.left"))
         })
-      }, danger=true, chevron=false, loc="src/sfpages/workspace_page.pion@stillfail")
+      }, danger=true, chevron=false, busy=fn() { settings::is_doing(core, ["workspace.removeMember"], [("workspace", ws()), ("member", here().sub)]) }, loc="src/sfpages/workspace_page.pion@stillfail")
       g.show(fn() { role() == "owner" }, fn(o) {
         sf::link_row_node(o, fn() { sf::t("android-settings.workspace.delete") }, fn() {
           let v = signals::untracked(view)
@@ -238,7 +238,7 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
           settings::confirm(sf::t("android-settings.workspace.deleteTitle"), sf::t("android-settings.workspace.deleteText", args=[("n", settings::items(v, "stations").length().to_string()), ("app", sf::product())]), sf::t("android-settings.workspace.delete"), danger=true, facts=[(sf::t("common.confirmFact.workspace"), name)], fn() {
             ws_gone(core, ws, sf::t("android-settings.workspace.deleteWhat"), "workspace.delete", settings::obj([("workspace", settings::str(ws)), ("account", settings::str(sub))]), sf::t("android-settings.workspace.deleted"))
           })
-        }, danger=true, chevron=false, loc="src/sfpages/workspace_page.pion@stillfail")
+        }, danger=true, chevron=false, busy=fn() { settings::is_doing(core, ["workspace.delete"], [("workspace", settings::text(view(), "id"))]) }, loc="src/sfpages/workspace_page.pion@stillfail")
       }, loc="src/sfpages/workspace_page.pion@stillfail")
     }, loc="src/sfpages/workspace_page.pion@stillfail")
   }

@@ -2524,7 +2524,7 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
               } else {
                 settings::text(p(), "modelsText")
               }
-            }, loc="src/sfpages/accounts.pion@stillfail")
+            }, busy=fn() { settings::is_doing(core, ["profile.fusion"], [("station", address), ("id", id)]) }, loc="src/sfpages/accounts.pion@stillfail")
           }, loc="src/sfpages/accounts.pion@stillfail")
           g.show(at_once=true, fn() { !profile_copy(p()) && machine() }, fn(m_row) {
             let runtime = fn() { settings::runtime_label(settings::text(p(), "runtime")) }

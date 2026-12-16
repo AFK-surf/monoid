@@ -316,7 +316,7 @@ fn station_move_to_node(b : view::View, core : settings::Core, address : String,
               } else {
                 sf::button_node(a, fn() { sf::t("web-pages.stations.move.all") }, fn() {
                   station_move_all_confirm(core, address, signals::untracked(v), false)
-                }, tone=.Primary, loc="src/sfpages/station_move_node.pion@stillfail")
+                }, tone=.Primary, busy=fn() { settings::is_doing(core, ["move.start", "move.back"], [("station", address)]) }, loc="src/sfpages/station_move_node.pion@stillfail")
                 |> ignore
               }
             }, loc="src/sfpages/station_move_node.pion@stillfail")

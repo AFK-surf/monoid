@@ -722,6 +722,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     let said = settings::text(s(), "id")
     if said != "" { said } else { sess.terminal_id }
   }
+  // (its end on its way, as the station is asked: a ring by the bar's ⋯, 结束会话 not offered again meanwhile)
+  let ending = fn() { sfbase::core_doing(src, ["terminal.end"], [("station", at.station), ("terminal", cur_terminal_id())]) }
   let switch_page = fn(next : sfbase::Page) {
     match on_switch_page {
       Some(sw) => sw(next)
@@ -1107,7 +1109,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
           }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         // (结束终端 the panel's last where it shows; else 复制当前目录)
-        let ends = fn() { may() && !ended() && cur_terminal_id() != "" && !cur_terminal_id().starts_with("new") }
+        let ends = fn() { may() && !ended() && !ending() && cur_terminal_id() != "" && !cur_terminal_id().starts_with("new") }
         sf::panel_row_node(g, fn() { sf::t("web-pages.terminal.copyScreen") }, fn() {
           let txt = match kept.v {
             Some(t) => t.text()
@@ -1125,7 +1127,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         g.show(ends, fn(e) {
           sf::panel_rule_node(e, loc="src/sfpages/terminal_view_node.pion@stillfail")
           sf::panel_row_node(e, fn() { sf::t("web-pages.terminal.end") }, fn() {
-            if sfbase::is_window_switching_away(v, station_ws) || !signals::untracked(may_act) {
+            if sfbase::is_window_switching_away(v, station_ws) || !signals::untracked(may_act) || signals::untracked(ending) {
               return
             }
             let id = signals::untracked(cur_terminal_id)
@@ -1133,7 +1135,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             if !collections::arr_iter(settings::items(tr.value, "terminals")).any(fn(x) { settings::text(Some(x), "id") == id && !settings::flag(Some(x), "ended") }) {
               return
             }
-            (src.call)("terminal.end", settings::obj([("station", settings::str(at.station)), ("terminal", settings::str(id))]), sfbase::answer_unread)
+            (src.call)("terminal.end", settings::obj([("station", settings::str(at.station)), ("terminal", settings::str(id))]), failed_said(sf::t("web-pages.terminal.endWhat")))
             done()
           }, icon=fn() { "close" }, danger=true, last=fn() { true }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         }, loc="src/sfpages/terminal_view_node.pion@stillfail")
@@ -1256,6 +1258,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             |> ignore
           }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         }
+        doing_mark_node(bar, ending, fn() { sfbase::core_failed(src, ["terminal.end"], [("station", at.station), ("terminal", cur_terminal_id())]) }, tips?=tips)
         let more_btn = signals::ref_new(bar)
         let mb = sf::icon_button_node(bar, "more", fn() { sf::t("web-pages.screen.panel") }, fn() { open_center_panel(.Node(more_btn.v)) }, tips?=tips, size=sf::bar_key_side(), linked?=linked, loc="src/sfpages/terminal_view_node.pion@stillfail")
         more_btn.v = mb

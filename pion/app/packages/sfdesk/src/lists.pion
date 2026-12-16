@@ -164,8 +164,14 @@ fn foot_live_node(line : view::View, src : sfbase::Source) -> Unit {
   }, loc="src/sfdesk/lists.pion@stillfail")
   |> ignore
   // (the one's ×, always there: nothing else closes it here)
-  line.show(fn() { rows().length() == 1 }, fn(x) {
-    sf::icon_button_node(x, "close", fn() { sfpages::remote_live_end_label(rows) }, fn() { sfpages::remote_live_end_one(src, rows) }, size=ui::Space::S8.px(), icon_size=foot_live_close_icon, loc="src/sfdesk/lists.pion@stillfail") |> ignore
+  // (its end on its way: a ring in the ×'s place, as wide)
+  let ending_doing = fn() { sfpages::remote_live_ending(src, rows) }
+  line.show(ending_doing, fn(x) {
+    x.width(.Is(Some(ui::Space::S8.px())), loc="src/sfdesk/lists.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/lists.pion@stillfail") |> ignore
+    sf::spinner_node(x, size=foot_live_close_icon, loc="src/sfdesk/lists.pion@stillfail") |> ignore
+  }, loc="src/sfdesk/lists.pion@stillfail")
+  line.show(fn() { rows().length() == 1 && !ending_doing() }, fn(x) {
+    sf::icon_button_node(x, "close", fn() { sfpages::remote_live_end_label(rows) }, fn() { sfpages::remote_live_end_one(src, rows) }, size=ui::Space::S8.px(), icon_size=foot_live_close_icon, disabled=ending_doing, loc="src/sfdesk/lists.pion@stillfail") |> ignore
   }, loc="src/sfdesk/lists.pion@stillfail")
   line.owns(fn() {
     if shown.v > 0 {
