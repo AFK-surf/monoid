@@ -861,8 +861,12 @@ pub fn maint_session_detail_pending(db : sql::Sql) -> Bool {
 
 fn session_detail_migrate_step_in(db : sql::Sql, n : Int) -> sql::SqlResult[Bool] {
   let limit = if n < 1 { 1 } else { n }
-  let rows = match db.all(
-    "SELECT station, key, detail FROM session WHERE station >= '' AND detail IS NOT NULL ORDER BY station, key LIMIT ?",
+  let q = if has_session_detail_jobs(db) {
+    "SELECT s.station, s.key, s.detail, sdj.jobs FROM session s LEFT JOIN session_detail_jobs sdj ON sdj.station=s.station AND sdj.key=s.key WHERE s.station >= '' AND s.detail IS NOT NULL ORDER BY s.station, s.key LIMIT ?"
+  } else {
+    "SELECT station, key, detail FROM session WHERE station >= '' AND detail IS NOT NULL ORDER BY station, key LIMIT ?"
+  }
+  let rows = match db.all(q,
     params=[base_codec::json_int(limit)],
   ) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -888,6 +892,14 @@ fn session_detail_migrate_step_in(db : sql::Sql, n : Int) -> sql::SqlResult[Bool
     ) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
+    }
+    // The insert trigger discarded the overlay. Restore it in this step.
+    match sql::col_opt_text(r, 3) {
+      Some(jobs) => match db.run_typed(JOBS_INSERT, params=jobs_params(st, key, jobs)) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+      None => ()
     }
   }
   sql::SqlResult::Ok(rows.length() >= limit)
