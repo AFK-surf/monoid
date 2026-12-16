@@ -1421,7 +1421,7 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
             Option::None
           }
         }
-        let hovered_is = press.selected(hovered_idx)
+        let wave = press.keyed_by(fn() { rail_wave(hovered_idx()) }, fn(pair) { pair.0 })
         let hovered_seq = fn() -> Double {
           match hovered_idx() {
             Some(i) =>
@@ -1434,6 +1434,8 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         }
         let panel_held : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
         let panel_held_ver : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+        // A day gap can keep the panel open, but only a tick can open it.
+        let panel_open : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
         let hand = sf::hover_panel_node(tips, press, sf::t("web-main.outline.title"), fn(col, close) {
           let cv = signals::untracked(view)
           guard cv.thread is Some(th) && signals::untracked(fn() { said.get() }) is Some((_, seqs, _)) else { return }
@@ -1451,13 +1453,14 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         }, held=fn() {
           panel_held_ver.get() |> ignore
           (panel_held.v)()
-        }, pointed=fn() { press.pointed_in() && pointed_day() == "" }, loc="src/sfpages/chat_jump_node.pion@stillfail")
+        }, pointed=fn() { press.pointed_in() && (pointed_day() == "" || (panel_open.v)()) }, loc="src/sfpages/chat_jump_node.pion@stillfail")
+        panel_open.v = hand.open
         hover_close.v = hand.close
         // (by the press pointed at, not `within`: that marks the press as only pointing (View::points), which takes its
         // presses, its tap gesture and its hand cursor away; beside the pointer, as far left of it as the longest tick
         // reaches in from the press's right and a little more, so from wherever in the press the pointer is it covers
         // no tick)
-        sf::tip_node(tips, press, pointed_day, side=.Left, gap=rail_day_tip_gap, at_pointer=true) |> ignore
+        sf::tip_node(tips, press, fn() { if (hand.open)() { "" } else { pointed_day() } }, side=.Left, gap=rail_day_tip_gap, at_pointer=true) |> ignore
         let closer_id = rail_hover_register(hand.close)
         let foot_key = composer_node_key(press, r.station + ":" + r.session)
         press
@@ -1508,22 +1511,39 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
           row.box(fn(room) {
             sf::style_node(room, fn() { tick_room() }, loc="src/sfpages/chat_jump_node.pion@stillfail")
             room.box(fn(line) {
+              let way = motion::Way::new(0.0)
+              line.reacts(fn() {
+                let target = match wave.get(idx) { Some(pair) => pair.1, None => 0.0 }
+                (target, ui::reduced_motion() || !ui::app_visible())
+              }, fn(state) {
+                let (target, instant) = state
+                if instant {
+                  way.put(target, loc="src/sfpages/chat_jump_node.pion@stillfail")
+                } else {
+                  way.go(target, sf::comma_spring_unit(), at=line.cause_at(), loc="src/sfpages/chat_jump_node.pion@stillfail")
+                }
+              })
+              let weight = fn() { way.shown_on(line) }
               line
               .width(.By(fn() {
                 let tk = t.get()
-                Some(if tk.reader {
-                  tick_long
-                } else if hovered_is(idx) {
-                  tick_hover_w(tk.turn)
-                } else {
-                  tick_w(tk.turn)
-                },)
+                let base = if tk.reader { tick_long } else { tick_w(tk.turn) }
+                Some(base + (tick_peak - base) * weight())
               }), loc="src/sfpages/chat_jump_node.pion@stillfail")
               .height(.Is(Some(tick_thick)), loc="src/sfpages/chat_jump_node.pion@stillfail")
               .radius(.Is(tick_thick / 2.0), loc="src/sfpages/chat_jump_node.pion@stillfail")
               .ground(.By(fn() {
-                let tk = t.get()
-                ui::tree_theme().color(if tk.reader { .Fg } else if hovered_is(idx) { .Muted } else { .Line })
+                let theme = ui::tree_theme()
+                let w = weight()
+                if t.get().reader {
+                  theme.color(.Fg)
+                } else if w <= 0.0 {
+                  theme.color(.Line)
+                } else if w <= 0.6 {
+                  sf::mix(theme.color(.Muted), w / 0.6, theme.color(.Line))
+                } else {
+                  sf::mix(theme.color(.Fg), (w - 0.6) * 1.5, theme.color(.Muted))
+                }
               }), loc="src/sfpages/chat_jump_node.pion@stillfail")
               |> ignore
             }, loc="src/sfpages/chat_jump_node.pion@stillfail")
@@ -1558,7 +1578,7 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
 // moved to 00_init_order.pion: rail_day_dot
 
 ///|
-/// How far left of the pointer a day's tip stands: past the longest tick (tick_long, rail_pad in from the press's
+/// How far left of the pointer a day's tip stands: past the longest tick (tick_peak, rail_pad in from the press's
 /// right) and S1 more, so it covers none of the rail's ticks.
 // moved to 00_init_order.pion: rail_day_tip_gap
 

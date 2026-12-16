@@ -6436,6 +6436,7 @@ let tick_most : Double = 14.0
 
 // origin: outline.mbt:991:1:26:26
 let tick_long : Double = 20.0
+let tick_peak : Double = 24.0
 
 // origin: outline.mbt:1002:1:24:24
 let tick_steps : Int = 5
@@ -6444,7 +6445,7 @@ let tick_steps : Int = 5
 let rail_pad : ui::Space = .S2
 
 // origin: chat_jump_node.mbt:1476:1:33:33
-let rail_day_tip_gap : Double = tick_long + rail_pad.px() + ui::Space::px(.S1)
+let rail_day_tip_gap : Double = tick_peak + rail_pad.px() + ui::Space::px(.S1)
 
 // origin: chat_jump_node.mbt:1482:1:35:35
 fn chat_rail_press() -> ui::Style {
