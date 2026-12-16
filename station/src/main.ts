@@ -88,7 +88,7 @@ import { longestWaits } from "./ops/waits.ts";
 import { takeQueries } from "./store/timed.ts";
 import { platform } from "./platform/index.ts";
 import { MbProcess } from "./read/mb-reader.ts";
-import { readerTelemetry } from "./read/reader-telemetry.ts";
+import { createTelemetryFlusher, readerTelemetry } from "./read/reader-telemetry.ts";
 import { keepRunnerIn } from "./platform/processes.ts";
 import { becomeOther } from "./ops/restart.ts";
 import { MixedRigLive, RigLive, RigMeshLive } from "./rig/main.ts";
@@ -319,6 +319,8 @@ function run() {
   let healthSaid = true;
   // The samples' timers (one says the heartbeat), stopped as the process stops.
   const timers: (() => void)[] = [];
+  // Each window's reader engine summaries, the last one said as the process stops.
+  const telemetryFlusher = createTelemetryFlusher(readerTelemetry, (summary) => log.info("readers", "engine summary", summary));
   const running = Effect.gen(function* () {
     const up = yield* Up;
     yield* SubscriptionRef.set(up, true);
@@ -589,13 +591,7 @@ function run() {
       });
     }));
     const telemetryMs = Math.max(1_000, Number(process.env.STILLFAIL_TELEMETRY_MS) || 600_000);
-    timers.push(wall.every(telemetryMs, () => { // timer: a sample of this machine (reader engine telemetry summary)
-      void rssNow().then(() => {
-        for (const summary of readerTelemetry.flushWindow(wall.now())) {
-          log.info("readers", "engine summary", summary);
-        }
-      });
-    }));
+    timers.push(wall.every(telemetryMs, () => telemetryFlusher.onTick(rssNow))); // timer: a sample of this machine (reader engine telemetry summary)
     return yield* Effect.never;
   });
   const main = asRig ? running.pipe(Effect.provide(rigStation)) : running.pipe(Effect.provide(station));
@@ -608,6 +604,8 @@ function run() {
     healthSaid = false;
     // No more heartbeats or samples while it stops: the launcher may have closed the channel already.
     timers.splice(0).forEach((stopTimer) => stopTimer());
+    // The window not yet full is said now, before the log shuts down.
+    telemetryFlusher.stop();
     log.info("station", "stopping", { why });
     process.exitCode = exitCode;
     retire(false);

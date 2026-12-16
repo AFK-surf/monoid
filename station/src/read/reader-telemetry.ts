@@ -445,5 +445,40 @@ export class ReaderTelemetry {
   }
 }
 
+/// Says each window's summaries on a timer tick and, as the station stops, the window not yet
+/// full (a handover restarts often; without it each restart lost what its last window held).
+/// `onTick` first awaits `beforeFlush` (the RSS sample); a tick still awaiting it once `stop`
+/// has said the tail says nothing more, so no second, near-empty summary follows.
+export function createTelemetryFlusher(
+  telemetry: ReaderTelemetry,
+  emit: (summary: EngineModeSummary) => void,
+  now: () => number = () => wall.now(),
+): { onTick(beforeFlush: () => Promise<unknown>): void; stop(): void } {
+  let stopped = false;
+  const flush = () => {
+    for (const summary of telemetry.flushWindow(now())) emit(summary);
+  };
+  return {
+    onTick(beforeFlush) {
+      let sampled: Promise<unknown>;
+      try {
+        sampled = beforeFlush();
+      } catch {
+        sampled = Promise.resolve();
+      }
+      void sampled
+        .catch(() => undefined)
+        .then(() => {
+          if (!stopped) flush();
+        });
+    },
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      flush();
+    },
+  };
+}
+
 /// Process-wide reader telemetry singleton used by `MbProcess`, `Readers`, builders, and `main.ts`.
 export const readerTelemetry = new ReaderTelemetry();
