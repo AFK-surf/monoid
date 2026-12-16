@@ -51,7 +51,9 @@ export type AccountBrowsersOptions = {
   dir: string;
   screens?: Screens & { changed?(): void };
   /// How a Chrome is had (a test's own); none: the machine's, on `profile`.
-  chrome?: (o: { dir: string; profile: string }) => ChromeHost;
+  chrome?: (o: { dir: string; profile: string; binary?: string; headless?: boolean }) => ChromeHost;
+  /// Resolved browser launch settings (`binary`, `headless`), evaluated per start so config changes take effect on the next sign-in.
+  browser?: () => { binary?: string; headless?: boolean };
   clock?: Clock.Clock;
   later?: (ms: number, f: () => void) => () => void;
   most?: number;
@@ -258,7 +260,14 @@ export class AccountBrowsers {
   #start(real: string, profile: string, given: string, generation: string, pool: boolean, workspace: string | null): Instance {
     const seq = ++this.#seq;
     const run = this.#runOf(real);
-    const chrome = this.#o.chrome?.({ dir: run, profile }) ?? chromeHost({ dir: run, profile, extraArgs: ACCOUNT_CHROME_ARGS });
+    const settings = this.#o.browser?.();
+    const chromeOpts = {
+      dir: run,
+      profile,
+      ...(settings?.binary !== undefined ? { binary: settings.binary } : {}),
+      ...(settings?.headless !== undefined ? { headless: settings.headless } : {}),
+    };
+    const chrome = this.#o.chrome?.(chromeOpts) ?? chromeHost({ ...chromeOpts, extraArgs: ACCOUNT_CHROME_ARGS });
     const inst: Instance = {
       seq, home: real, given, generation, profile, run, pool, workspace, closing: null, keysLoaded: false, unkept: false,
       browser: null as unknown as StationBrowser,

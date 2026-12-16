@@ -210,7 +210,7 @@ fn ChromeHost::account_login_page(self : ChromeHost, w : World, s : Scope, ask :
   if self.accounts.length() >= ACCOUNT_BROWSERS_MOST { return Err("too many accounts are signing in on this station at once: finish or cancel one, then try again") }
   let config = chrome_browser_setting(self.data)
   let binary = match chrome_binary(w,config) { Some(b) => b; None => return Err("No Chrome browser is available on this station") }
-  let headless = station_common::json_bool_field(config,"headless").unwrap_or(true)
+  let headless = chrome_headless(w,config)
   let args = chrome_arguments(profile,headless)
   for arg in ACCOUNT_CHROME_ARGS { args.push(arg) }
   let left = AtomicInt::new(0)
@@ -274,7 +274,7 @@ fn ChromeHost::account_ready(self : ChromeHost, w : World, s : Scope, acct : Acc
 /// A sign-in tab in `acct`'s default context, its passkeys and its callback watched as the station's sign-in tabs' are.
 fn ChromeHost::account_tab(self : ChromeHost, w : World, s : Scope, acct : AccountChrome, url : String) -> Result[String,String] {
   let page = chrome_cdp_call(w,acct.process,"Target.createTarget",base_codec::json_obj([
-    input_word("url","about:blank"),input_word("browserContextId",acct.context),("background",base_codec::json_bool(true)),
+    input_word("url","about:blank"),input_word("browserContextId",acct.context),("newWindow",base_codec::json_bool(true)),("background",base_codec::json_bool(true)),
   ]))?
   let target = tab_string(page,"targetId")
   if !valid_chrome_target(target) { return Err("Chrome did not open the sign-in page") }
