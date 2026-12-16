@@ -388,6 +388,7 @@ fn StationEvents::tell_row(self : StationEvents, id : String, before : Option[ba
 }
 
 fn StationEvents::clear_row_callbacks(self : StationEvents) -> Unit {
+  self.woke.archive_outbox = None
   self.on_rows_changed = fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit { }
   self.on_rows_untracked = fn(_st : String, _span : Option[(Int64, Int64)], _named : Option[Array[RowTold]], _observed : Option[(Int64, Int64)]) -> Unit { }
   self.on_rows_archived = fn(_st : String, _proj : Bool, _tags : Bool) -> Unit { }

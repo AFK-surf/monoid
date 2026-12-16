@@ -448,7 +448,7 @@ pub fn project_chat_by_params(
           match chat_record_for_session_any(db, eff_station, sess) {
             Some(rec) => {
               let rec_j = parse_json_or_null(rec.json)
-              eff_archived = rec.archived != 0 || j_bool(rec_j, "archived")
+              eff_archived = rec.archived != 0 || json_is_archived(rec_j)
               if eff_meta.is_none() {
                 eff_meta = Some(rec_j)
               }
@@ -623,7 +623,7 @@ pub fn project_chat_by_params(
           chat_agents_out.push(chat_agent_shown(raw, row_connect, reads, lang=lang, now=now_ms.to_double()))
         }
       }
-      eff_archived = eff_archived || j_bool(chat_doc, "archived")
+      eff_archived = eff_archived || json_is_archived(chat_doc)
       // Check optimistic `changing` archive and rename overlays for unchatted session/anchor (`views.ts:6238-6240`).
       let mut rename_ov : Option[String] = None
       match store::list_changing_for_station(db, eff_station) {

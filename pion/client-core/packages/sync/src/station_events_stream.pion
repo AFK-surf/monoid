@@ -8,13 +8,6 @@ import "shell"
 import "store"
 import "wire"
 
-fn push_unique_str(xs : Array[String], seen : Map[String, Bool], v : String) -> Unit {
-  if v.length() > 0 && seen.get(v).is_none() {
-    seen.set(v, true)
-    xs.push(v)
-  }
-}
-
 /// Apply a real `GET /chats?marks=1&own=1` payload atomically into SQLite `shared_mark`
 /// (and patch matching `chat`/`thread` rows in the same `sql::Burst` transaction),
 /// then invoke `on_marks_applied` so `ClientCore::viewer_marks` stays synchronized and
@@ -58,6 +51,7 @@ pub fn StationEvents::apply_marks_to_db(
   let muted_known = shared_field(payload, "muted") is base_codec::Json::Arr(_)
   let affected : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
+  let staged_archive_epoch = self.woke.staged_archive_epoch
   let staged_delta_reading = self.woke.staged_delta_reading
   let staged_ids : Array[String] = []
   let staged_first = [false]
@@ -322,6 +316,9 @@ pub fn StationEvents::apply_marks_to_db(
       let cb = self.on_marks_applied
       cb(payload, is_whole, affected, scoped_sessions, scoped_threads)
       self.publish_changed_rows(affected, staged_first[0])
+      if !refetch && (ready.is_some() || ready_delta.is_some()) {
+        self.archive_read_committed(staged_archive_epoch)
+      }
       if is_whole && !refetch && !self.shared_list_read {
         self.shared_events.clear()
       }

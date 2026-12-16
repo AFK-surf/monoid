@@ -70,7 +70,7 @@ fn marks_unsent_raw_of(rec : Option[store::ChatRecord], th : Int) -> MarksUnsent
     None => base_codec::Json::Null
   }
   let id = match rec { Some(r) => r.id; None => "" }
-  let raw_live = rec.is_some() && !j_bool(raw, "archived") && !is_led_subchat(raw)
+  let raw_live = rec.is_some() && !json_is_archived(raw) && !is_led_subchat(raw)
   MarksUnsentRaw::{
     id,
     session: j_opt_str(raw, "session").unwrap_or(id),

@@ -195,7 +195,7 @@ fn ClientCore::inbox_auto_keep_chat(
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(_) => return
   }
-  if j_bool(raw, "archived") || j_bool(raw, "muted") || views::is_led_subchat(raw) {
+  if views::json_is_archived(raw) || j_bool(raw, "muted") || views::is_led_subchat(raw) {
     return
   }
   let key = if rec.id.length() > 0 {

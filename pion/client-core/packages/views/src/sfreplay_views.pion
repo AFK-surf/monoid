@@ -164,7 +164,7 @@ pub fn project_chat_row_of_record(
   changing : Option[(Map[String, ChatChangeOverlay], Map[Int, ChatChangeOverlay])] = None,
   has_draft : Option[Bool] = None,
 ) -> sql::SqlResult[(base_codec::Json, base_codec::Json)] {
-  if j_bool(raw, "archived") {
+  if json_is_archived(raw) {
     return sql::SqlResult::Ok((base_codec::Json::Null, raw))
   }
   // Load and apply local `changing` overlays (rename / pin / archive) just like `project_chats` (`changing`: those of
@@ -455,13 +455,7 @@ pub fn project_chat_peek_raw(
     lang=lang,
     fails_gone~,
   )
-  let raw_archived = match base_codec::json_get(raw, "archived") {
-    Some(base_codec::Json::Bool(true)) => true
-    Some(base_codec::Json::Obj(_)) => true
-    Some(base_codec::Json::Num(v, _)) => v != 0.0
-    _ => false
-  }
-  let is_archived = rec_archived != 0 || eff_archived || raw_archived
+  let is_archived = rec_archived != 0 || eff_archived || json_is_archived(raw)
   let extra : Array[(String, base_codec::Json)] = match row_j {
     base_codec::Json::Obj(fs) => {
       let copy : Array[(String, base_codec::Json)] = []

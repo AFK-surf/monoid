@@ -148,7 +148,7 @@ fn is_system_decision_card(card : base_codec::Json) -> Bool {
 fn read_marked_row(station : String, id : String, last_active : Int64, text : String, unread_col : Option[Int64],
   me : base_codec::Json, lang : String, said : Bool) -> Option[MarkedRow] {
   let raw = parse_json_or_null(text)
-  if j_bool(raw, "archived") || is_led_subchat(raw) { return None }
+  if json_is_archived(raw) || is_led_subchat(raw) { return None }
   let agents = session_state::raw_sessions_of_row(raw)
   let mine = j_bool(raw, "mine")
   let unread = match unread_col {

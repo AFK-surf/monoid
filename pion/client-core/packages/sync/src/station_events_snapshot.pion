@@ -775,6 +775,7 @@ pub fn StationEvents::apply_snapshot(
   snapshot : base_codec::Json,
   shared_fence : Option[String] = None,
   shared_tag : Option[(String, String)] = None,
+  archive_epoch : Option[Int] = None,
 ) -> sql::SqlResult[Int] {
   let changed_chats : Array[String] = []
   let added_entries : Array[(Int, store::Entry, Option[String])] = []
@@ -1007,10 +1008,13 @@ pub fn StationEvents::apply_snapshot(
       match shared_fence {
         Some(fence) if waiting => {
           self.staged_shared = Some(StagedShared::{ rows: chats_arr, reading: self.heard_epoch(), fence })
+          self.clear_staged_delta()
+          self.woke.staged_archive_epoch = archive_epoch
           self.woke.staged_shared_tag = shared_tag
         }
         Some(_) if reconcile => {
           self.shared_refetch = false
+          self.clear_staged_delta()
           self.staged_shared = None
           self.woke.staged_shared_tag = None
           self.shared_events.clear()
@@ -1018,6 +1022,7 @@ pub fn StationEvents::apply_snapshot(
         _ => ()
       }
       self.publish_changed_rows(changed_chats, first[0])
+      if reconcile { self.archive_read_committed(archive_epoch) }
       for i in 0..<added_entries.length() {
         let (th, entry, ck) = added_entries[i]
         (self.on_entry_written)(th, entry.n)
@@ -1276,6 +1281,7 @@ pub fn StationEvents::apply_shared_changed_delta(
   gone_ids : Array[String],
   shared_fence : Option[String] = None,
   shared_tag : Option[(String, String)] = None,
+  archive_epoch : Option[Int] = None,
 ) -> sql::SqlResult[Int] {
   let waiting = self.marks_pending || self.shared_viewer.is_none()
   if waiting {
@@ -1285,6 +1291,7 @@ pub fn StationEvents::apply_shared_changed_delta(
     self.woke.staged_delta_gone = gone_ids
     self.woke.staged_delta_fence = shared_fence.unwrap_or("")
     self.woke.staged_delta_reading = self.heard_epoch()
+    self.woke.staged_archive_epoch = archive_epoch
     self.woke.staged_delta_tag = shared_tag
     return sql::SqlResult::Ok(changed_rows.length() + gone_ids.length())
   }
@@ -1320,7 +1327,22 @@ pub fn StationEvents::apply_shared_changed_delta(
       self.shared_events.clear()
       self.clear_staged_delta()
       self.publish_changed_rows(affected, false)
+      self.archive_read_committed(archive_epoch)
       sql::SqlResult::Ok(n)
     }
+  }
+}
+
+fn StationEvents::archive_read_epoch(self : StationEvents) -> Option[Int] {
+  match self.woke.archive_outbox {
+    Some(box) => Some(box.current_archive_reconcile_epoch())
+    None => None
+  }
+}
+
+fn StationEvents::archive_read_committed(self : StationEvents, epoch : Option[Int]) -> Unit {
+  match (self.woke.archive_outbox, epoch) {
+    (Some(box), Some(start)) => box.settle_archive_reconciled(self.station, start)
+    _ => ()
   }
 }

@@ -90,6 +90,7 @@ pub struct ChangingOverlay {
   pub is_restore : Bool
   pub mut restore_guard : Bool
   pub mut raw_json : String
+  pub mut done_reconcile_epoch : Int
   pub mut done_rev : Option[Int]
   /// The card a `decision.dismiss` / `decision.close` names, read once as it is made or loaded.
   pub decision_seq : Option[Int]
@@ -160,6 +161,7 @@ pub struct LocalOutbox {
   mut on_moved_reply : (String, String) -> Unit
   mut move_draft : (String, String, String) -> Bool
   station_rows_revs : Map[String, Int]
+  mut archive_reconcile_epoch : Int
   archive_rows : Map[String, base_codec::Json]
   archive_rows_order : Array[String]
   mut pending_load_failed : Bool
@@ -277,6 +279,7 @@ pub fn LocalOutbox::new(
     on_moved_reply: fn(_station : String, _session : String) -> Unit {},
     move_draft: fn(_origin : String, _dest : String, _session : String) -> Bool { false },
     station_rows_revs: Map::new(),
+    archive_reconcile_epoch: 0,
     archive_rows: Map::new(),
     archive_rows_order: [],
     pending_load_failed: true,
@@ -614,14 +617,12 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
               Some(v) => Some(v)
             }
             // A confirmed restore still guards its row until this station confirms the shared list.
-            let restore = base_codec::json_get(cj, "restore").is_some() || proto_str(cj, "sendAfterRestore").is_some()
+            let restore = base_codec::json_get(cj, "restore").is_some() || proto_str(cj, "sendAfterRestore").is_some() ||
+            kind_s == "chat.unarchive" || ((kind_s == "chat.archive" || kind_s == "archive") &&
+              (method_s == "DELETE" || j_opt_bool(cj, "archived") == Some(false)))
             let done = match base_codec::json_get(cj, "done") {
               Some(base_codec::Json::Bool(false)) | Some(base_codec::Json::Null) => None
               other => other
-            }
-            if done.is_some() && !restore {
-              let _ = self.write_changing(cr.station, cr.id, None)
-              continue
             }
             let cid = j_str(cj, "chat")
             let rsess = j_opt_str(cj, "session")
@@ -633,7 +634,7 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
               Some(th) => "t:" + th.to_string()
               None => rsess.unwrap_or(cid)
             }
-            self.queue_overlay(ChangingOverlay::{
+            let ov = ChangingOverlay::{
               order: 0L,
               station: cr.station,
               op_id: cr.id,
@@ -654,12 +655,22 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
               is_restore: restore,
               restore_guard: j_bool(cj, "restoreGuard"),
               raw_json: raw,
+              done_reconcile_epoch: 0,
               done_rev: match done { Some(j) => Some(proto_int(j, "rev").unwrap_or(0)); None => None },
               decision_seq: decision_overlay_seq_of(kind_s, raw),
               held: j_bool(cj, "held"),
               releasing: false,
               on_done: None,
-            })
+            }
+            if ov.done && !restore {
+              if !is_archive_overlay(ov) || !archive_overlay_still_listed(self.db, cr.station, ov) {
+                let _ = self.write_changing(cr.station, cr.id, None)
+                continue
+              }
+              // Station row revisions restart at zero. The first removal can have the old ACK's revision.
+              ov.done_rev = Some(0)
+            }
+            self.queue_overlay(ov)
           }
         }
         base_codec::JsonParseResult::Err(_) => ()

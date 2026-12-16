@@ -903,6 +903,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
         let start_link_uid_box : Array[Int] = [0]
         let start_admitted_box : Array[Int64] = [0L]
         let start_acct_box : Array[Int64] = [0L]
+        let archive_epoch : Array[Option[Int]] = [None]
         let is_delta_reply : Array[Bool] = [false]
         let delta_changed_box : Array[Array[base_codec::Json]] = [[]]
         let delta_gone_box : Array[Array[String]] = [[]]
@@ -975,6 +976,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
           let req_fn = self.transport.request_k
           let fetch_whole = fn() -> Unit {
             is_delta_reply[0] = false
+            archive_epoch[0] = self.events.archive_read_epoch()
             req_fn("GET", "/chats?shared=1", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
               if self.transport_epoch != enqueue_epoch {
                 fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
@@ -1031,6 +1033,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
                   fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
                   return
                 }
+                archive_epoch[0] = self.events.archive_read_epoch()
                 req_fn("POST", "/changed/shared", [("content-type", "application/json"), ("stillfail-reads", "1")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
                   if self.transport_epoch != enqueue_epoch || self.events.stopped {
                     fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
@@ -1175,6 +1178,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
           }
           match saved_check_tag {
             Some((check_etag, check_scope)) => {
+              archive_epoch[0] = self.events.archive_read_epoch()
               req_fn("GET", "/chats?shared=1&check=1", [("if-none-match", check_etag), ("stillfail-reads", "1")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
                 if self.transport_epoch != enqueue_epoch || self.events.stopped {
                   fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
@@ -1263,7 +1267,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
             None
           }
           if is_delta_reply[0] {
-            match self.events.apply_shared_changed_delta(delta_changed_box[0], delta_gone_box[0], shared_fence=Some(fence[0]), shared_tag=final_shared_tag) {
+            match self.events.apply_shared_changed_delta(delta_changed_box[0], delta_gone_box[0], shared_fence=Some(fence[0]), shared_tag=final_shared_tag, archive_epoch=archive_epoch[0]) {
               sql::SqlResult::Err(e) => Err(e.to_string())
               sql::SqlResult::Ok(n) => {
                 self.pending_refresh.remove(key)
@@ -1278,7 +1282,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
             if !is_valid_chats_snapshot_payload(j) {
               return Err("malformed_chats_snapshot")
             }
-            match self.events.apply_snapshot(j, shared_fence=Some(fence[0]), shared_tag=final_shared_tag) {
+            match self.events.apply_snapshot(j, shared_fence=Some(fence[0]), shared_tag=final_shared_tag, archive_epoch=archive_epoch[0]) {
               sql::SqlResult::Err(e) => Err(e.to_string())
               sql::SqlResult::Ok(n) => {
                 self.pending_refresh.remove(key)

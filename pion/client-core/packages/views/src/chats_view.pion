@@ -374,7 +374,7 @@ fn build_listed_chat(
   // Archived state
   let is_archived = match overlay.archive_override {
     Some(b) => b
-    None => j_bool(raw, "archived")
+    None => json_is_archived(raw)
   }
 
   // Viewer-only marks: unread, mine, hidden
@@ -1440,4 +1440,14 @@ pub fn project_chats(
     if expiry > now_ms && (list.expires == 0L || expiry < list.expires) { list.expires = expiry }
   }
   sql::SqlResult::Ok(list_with_header(body,stations,list,lang,syncing,out_working,members=marks.members.length()))
+}
+
+/// Shared rows carry archive metadata, older rows carry a flag.
+pub fn json_is_archived(raw : base_codec::Json) -> Bool {
+  match base_codec::json_get(raw, "archived") {
+    Some(base_codec::Json::Bool(b)) => b
+    Some(base_codec::Json::Num(v, _)) => v != 0.0
+    Some(base_codec::Json::Obj(_)) => true
+    _ => false
+  }
 }

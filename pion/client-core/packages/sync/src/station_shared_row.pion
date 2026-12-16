@@ -280,6 +280,7 @@ fn StationEvents::clear_shared_reconciliation(self : StationEvents) -> Unit {
   self.shared_list_read = false
   self.shared_refetch = false
   self.staged_shared = None
+  self.woke.staged_archive_epoch = None
   self.woke.staged_shared_tag = None
   self.shared_events.clear()
   self.marks_reads.clear()
@@ -295,6 +296,25 @@ fn StationEvents::put_shared_meta(self : StationEvents, b : sql::Burst, viewer :
     params=[sql::SqlParam::Text(self.station), sql::SqlParam::Text(viewer.me), sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(selves))), sql::SqlParam::Text(self.shared_lang), sql::SqlParam::Int(if viewer.hidden_known { 1 } else { 0 }), sql::SqlParam::Int(if viewer.muted_known { 1 } else { 0 })]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
+fn str_arrays_equal_cc(a : Array[String], b : Array[String]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+fn push_unique_str(xs : Array[String], seen : Map[String, Bool], v : String) -> Unit {
+  if v.length() > 0 && seen.get(v).is_none() {
+    seen.set(v, true)
+    xs.push(v)
   }
 }
 

@@ -1324,7 +1324,7 @@ pub fn project_chat(
 
   let eff_archived_bool = match chat_row_ov.archive_override {
     Some(ab) => ab
-    None => archived_row || j_bool(chat_doc, "archived") || match thread_rec {
+    None => archived_row || json_is_archived(chat_doc) || match thread_rec {
       Some(_) => match base_codec::json_get(thread_json, "hiddenAt") {
         Some(base_codec::Json::Num(_, _)) => true
         _ => false
