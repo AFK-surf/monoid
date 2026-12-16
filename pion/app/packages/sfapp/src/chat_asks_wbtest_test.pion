@@ -224,7 +224,7 @@ fn card_and_context(t : ui::Tester) -> (Bool, Bool) {
 ///|
 test "an agent's context a step further in from its card (the presenters' step, 2026-11-10): Escape and back are back to the card, nothing done" {
   // (it used to stand over the card, Escape closing it alone; the card closes for it now, a step further in: the
-  // presenters' rule, apps/mbui/AGENTS.md 弹层里往里走)
+  // presenters' rule, the MoonBit app's AGENTS.md 弹层里往里走)
   for screen in [(2, false), (0, false), (0, true)] {
     let about = "platform \{screen.0}, wide \{screen.1}"
     for how in ["escape", "back", "back key"] {

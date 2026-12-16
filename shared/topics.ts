@@ -64,7 +64,7 @@ export const TOPICS = {
   tags: { scope: S, cursor: ["string", "skip"], q: ["string", "skip"] },
   // One chat's row whole (ChatItem), as the list made it before its rows were what they draw (ListedChat): what a row
   // offers only as it is pressed, held, swiped or pointed at (its menu, its swipe's question, its time), asked as that
-  // begins and held while it is open (apps/mbui sfbase rows.mbt `whole_row`). Null where the station lists no such chat.
+  // begins and held while it is open (sfbase rows.mbt `whole_row`). Null where the station lists no such chat.
   chatRow: { station: S, session: S },
   // Compact watched-chat projection for native background live notifications (emitted while unseen).
   chatWatch: { station: S, session: S },

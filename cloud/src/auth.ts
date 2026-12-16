@@ -98,7 +98,7 @@ export const validId = (value: unknown): value is string => typeof value === "st
 // The beta apps (fail.still.android.beta, fail.still.desktop.beta: 「youdid.wtf」; monoid.zone) come back on a scheme of their own.
 export const APP_REDIRECTS = ["stillfail://auth/callback", "stillfail-beta://auth/callback", "monoid://auth/callback", "monoid-beta://auth/callback"];
 /**
- * The Android apps' own: each build comes back on its package (apps/mbui WebAuth, its manifest's
+ * The Android apps' own: each build comes back on its package (the app's WebAuth, its manifest's
  * `${applicationId}://auth`), so the stable, beta and dev apps installed side by side never take each other's.
  */
 const ANDROID_REDIRECT = /^(fail\.still\.android|build\.monoid\.android)(\.beta|\.dev)?:\/\/auth\/callback$/;

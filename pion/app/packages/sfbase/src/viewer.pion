@@ -16,7 +16,7 @@ import "view"
 
 // A file of a chat opened over the whole screen (still.fail apps/android chat/screens/FilePreview.kt, VideoViewer.kt,
 // FileKinds.kt kindOf, ChatFiles.kt FileData; web/src/FilePreview.tsx): images to zoom (a double tap, the bar's − and
-// +, the wheel) and pan (mbui's @motion.Zoom); videos played by the system's player (a native view over the
+// +, the wheel) and pan (Invar's @motion.Zoom); videos played by the system's player (a native view over the
 // canvas, src/ui/native.mbt), its bytes read through the core a part at a time (`station.file.part`); PDFs drawn by the
 // system page by page; HTML in a page of its own (a native web view: its scripts on, nothing of the app's reachable);
 // Markdown rendered; CSV as a table; code and text as they are. Anything else says it cannot be shown and offers the
@@ -630,7 +630,7 @@ fn route_way(from : (Double, Double, Double, Double), clear : Option[(Double, Do
 /// How the viewer's picture flies from a thumbnail of a chat's page made as nodes and back into it (View::shared's
 /// `route`, said here, the app's: the user, 2026-11-17, 「应该让使用的地方去控制飞行轨迹和高度（层级）」): out from under
 /// the chat's bar or composer at its own size first, as far as route_lift says, what of it is seen meanwhile no more
-/// than what they leave clear (mbui's Tree::stays_bounds), then grown to where the viewer shows it, over all of the
+/// than what they leave clear (Invar's Tree::stays_bounds), then grown to where the viewer shows it, over all of the
 /// page; one Move as long as all of it is far, the going out its share by how far it goes, the one handed to the other
 /// (route_handed) so that nothing stops or sets off in a step where they meet. What is seen of the thumbnail opened as
 /// it grows. `window`: the window's size. With it, how far what goes with the flight it is told of is at each moment

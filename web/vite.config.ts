@@ -53,7 +53,7 @@ export default defineConfig(({ command, mode }) => {
         },
       },
       // The app's page is the built index.html, what every page of the app's answers with (the Worker's
-      // single-page-application fallback): the app drawn by mbui (mbui.html), as every device runs it. The web's own
+      // single-page-application fallback): the app drawn by Invar (mbui.html), as every device runs it. The web's own
       // React pages (index.html) become web.html, which src/web.ts serves at the few pages the app has none of yet.
       {
         name: "stillfail-app-page",
@@ -98,7 +98,7 @@ export default defineConfig(({ command, mode }) => {
       emptyOutDir: true,
       target: "es2022",
       rollupOptions: {
-        // still.fail's app drawn by mbui (mbui.html: src/mbui/core.ts) beside the web's own pages, on the same core
+        // still.fail's app drawn by Invar (mbui.html: src/mbui/core.ts) beside the web's own pages, on the same core
         ...(consoleBuild ? {} : { input: { main: here("index.html"), mbui: here("mbui.html") } }),
         output: {
           // Scripts that come in as files (pdf.js's worker) keep their .mjs, and a module

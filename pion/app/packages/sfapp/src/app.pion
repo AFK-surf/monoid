@@ -25,7 +25,7 @@ import "view"
 // moved to 00_init_order.pion: reset_by_hand
 
 ///|
-/// Every Tester starts from the app as at the start (mbui's on_reset), whatever ran before it in the process: what is
+/// Every Tester starts from the app as at the start (Invar's on_reset), whatever ran before it in the process: what is
 /// kept here from one Tester to the next would be an input the test does not give.
 // moved to 00_init_order.pion: init_app
 
@@ -897,7 +897,7 @@ pub fn app_looks_told(root : view::View, src : sfbase::Source, words_set? : Bool
 }
 
 ///|
-/// The window as a tree made once (mbui's view_host.mbt, the way there's 4: from the outside in): the
+/// The window as a tree made once (Invar's ui/view_host.pion, the way there's 4: from the outside in): the
 /// state the app is in (app_is) a node picked by it, made as it comes and let go as it goes, the app in that state an old
 /// view in it, built the old way on the window's ground (`view` the old frame around it: what every state shares, the
 /// theme, the window's sides, the layers over it).

@@ -6,7 +6,7 @@ import android.app.Application;
 import android.os.Bundle;
 
 /**
- * still.fail mbui's process, before its activity (mbui's MainActivity, the host's): what still.fail's Android app sets
+ * still.fail's process, before its activity (Invar's MainActivity, the host's): what still.fail's Android app sets
  * going in its MainActivity.onCreate. A crash's exception kept (Crashes), the core started where the process is
  * started for the app's activity (coreAhead), the native heap watched (MemoryWatch), the bar's switches timed from the
  * finger lifted (BarTiming), 共享调试's native calls put (AdbShare), the push token asked for (Push).

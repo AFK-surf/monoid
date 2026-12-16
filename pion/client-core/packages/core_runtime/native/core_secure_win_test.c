@@ -9,7 +9,7 @@
 //   3. a sealed file there that does not open (no sealed file at all, cut short, changed, its outer `user` byte
 //      changed, a directory, its key not had from `Local State`) fails the call, never none; one kept with the other
 //      `user` is none.
-// clang -O2 -Wall -Wextra -Werror -I apps/mbui/src/host -I pion/base/packages/shell/native core_secure_win_test.c
+// clang -O2 -Wall -Wextra -Werror -I host -I pion/base/packages/shell/native core_secure_win_test.c
 //   -lcrypt32 -lbcrypt -lshell32 -lole32 -loleaut32 -luser32 -lruntimeobject
 static void (*before_write_back)(void);
 #define CORE_SECURE_BEFORE_WRITE_BACK(sdir, key, user) \

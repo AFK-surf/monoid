@@ -634,7 +634,7 @@ fn upgrade_update(core : settings::Core, station : String, sending : signals::Si
 ///|
 /// 以下改动还没有生效, as the page's list's blocks (`out`, after what is there): its heading, then each change this
 /// device made that no station took yet (the core's `pending`, oldest first, of the workspace's lock and the person's
-/// own alike) a block of its own by its id, a row a piece of the section's card (a block is a row: apps/mbui/AGENTS.md),
+/// own alike) a block of its own by its id, a row a piece of the section's card (a block is a row: the MoonBit app's AGENTS.md),
 /// so one going leaves the others where they are; none while there are none.
 fn pending_keys(l : Option[codec::Json], out : Array[String]) -> Unit {
   let rows = settings::items(l, "pending")

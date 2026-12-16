@@ -1,6 +1,6 @@
 #!/bin/sh
 # The Windows app's feeds for an installer of it (pion/app/windows/setup.c), as scripts/mac-feeds.sh writes the Mac
-# app's: mbui's own updater's, an AppRelease (versionCode, versionName, its file under /releases/, sha256, size)
+# app's: its own updater's, an AppRelease (versionCode, versionName, its file under /releases/, sha256, size)
 # carrying the installer's signed words (`signed`: its .sig, scripts/release-sign.ts file; the core offers the build
 # only as they say it: client/core-ts src/app-release.ts), and, given a name for it, electron-updater's (version, the
 # file's sha512 and size, as electron-builder writes it), which moves an installed desktop app (Electron's) over to it

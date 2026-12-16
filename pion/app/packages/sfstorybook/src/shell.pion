@@ -389,9 +389,9 @@ fn overview_node(page : view::View, all : Array[Story], chosen : signals::Signal
     if brand == "" {
       "still.fail 的界面都由这些部件拼成（libs/ui/src/controls）。最前面是设计基石：色板、字阶、同心圆角、光影与动效；之后每个部件一页：它的各种状态、可调参数的 Playground、示例代码和 API。按 ⌘K 跳到任意一页。"
     } else if sf::language() == "en" {
-      "Production components built with mbui (libs/ui/src/controls). Design foundations, interactive playgrounds, and API examples. Press ⌘K to jump to any story."
+      "Production components built on Invar (pion/ui's sf). Design foundations, interactive playgrounds, and API examples. Press ⌘K to jump to any story."
     } else {
-      "基于 mbui 构建的生产级组件库（libs/ui/src/controls）。涵盖设计基石、可调参数 Playground 与 API 示例。按 ⌘K 快速跳转任意组件页。"
+      "基于 Invar 构建的生产级组件库（pion/ui 的 sf）。涵盖设计基石、可调参数 Playground 与 API 示例。按 ⌘K 快速跳转任意组件页。"
     }
   }, fn() { sf::lead }, loc="src/sfstorybook/shell.mbt:456:3-468:4@stillfail")
   |> ignore

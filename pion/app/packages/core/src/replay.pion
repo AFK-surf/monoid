@@ -288,8 +288,8 @@ pub fn Replay::parse(log : String) -> Replay {
             }
             Option::None => ()
           }
-          // (a step's line with the run's clock: mbui's trace_steps; a live run's own, #before's, have none)
-          // (a step's line with the run's clock: mbui's trace_steps; a live run's own, #before's, have none)
+          // (a step's line with the run's clock: Invar's trace_steps; a live run's own, #before's, have none)
+          // (a step's line with the run's clock: Invar's trace_steps; a live run's own, #before's, have none)
           (Some(String(line)), Some(.Number(wall, _))) =>
           match step_of(line) {
             Some(step) =>
@@ -716,7 +716,7 @@ pub fn Replay::host(self : Replay, said : (String) -> Unit) -> Unit {
 }
 
 ///|
-/// A scripted run's step as its trace keeps it (`{"step":LINE,"w":…}`: mbui's trace_steps, the line as its script had
+/// A scripted run's step as its trace keeps it (`{"step":LINE,"w":…}`: Invar's trace_steps, the line as its script had
 /// it), as a test says it (Flow's emitted line), `now ` aside; None for what a test says only as it writes a script
 /// (`answered`, `wait`) or never (`timeout`, a `shot`, a comment). What came after a step in the run waits for the
 /// test to have said it (Replay::step_taken): a player's state its host told once the run was past `until 0:02 /` is
@@ -2098,7 +2098,7 @@ pub fn Replay::env(self : Replay) -> Array[(String, String)] {
 }
 
 ///|
-/// What the run's host gave its frames as it began (`{"settings":{…}}`: mbui's @ui.trace_settings), for a replay's
+/// What the run's host gave its frames as it began (`{"settings":{…}}`: Invar's @ui.trace_settings), for a replay's
 /// Tester to be made by it; None where its trace does not say (Flow::start refuses it).
 pub fn Replay::settings(self : Replay) -> Option[codec::Json] {
   self.run_settings

@@ -1,7 +1,7 @@
-// Pure-Pion Wasm32 core bridge (`apps/mbui/src/core/js.mbt` parity).
+// Pure-Pion Wasm32 core bridge (`core/js.mbt` parity).
 // The engine's side in a browser is the page's `globalThis.__mbcore` (still.fail's `web/src/mbui/core.ts`, the web's
 // core worker behind it), reached through `pion_rt.mb_core_web_*` imports that `pion/app/web/pion_mbcore_bridge.mjs`
-// supplies; what the worker says back is posted on mbui's queue channel "core" (`globalThis.__mbhost.post`), taken by
+// supplies; what the worker says back is posted on Invar's queue channel "core" (`globalThis.__mbhost.post`), taken by
 // `host_web` as a frame begins. A page without `__mbcore` (headless runs, tests) answers `start` false, as js.mbt does.
 // Zero native `pion_mbc_*` imports (`.github/workflows/pion-ui.yml` gate).
 

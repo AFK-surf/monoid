@@ -57,7 +57,7 @@ MAX_PION_WORKFLOW_SLOTS = {
 # on a shared Mac (2026-11-13: cut at 5 twice on mini1-2, 3m48s on mini1-3); the stable Mac app's, its build and notary with no warm build
 # (2026-11-12: 4m59s; 2026-11-13: cut at 5); the side run's station part, its simulators one at a time; the iOS app's of
 # a run by hand or the day's, the Linux packages' too, and the Mac and Windows apps' builds of a run by hand, compiling
-# what main's store has none of whole (2026-11-13: cut at 5 after mbui moved), and Windows on ARM64's app as the x64
+# what main's store has none of whole (2026-11-13: cut at 5 after the MoonBit app moved), and Windows on ARM64's app as the x64
 # one's (its builds of a run by hand, its beta's and stable's: a store of its own, with none of its units at first); and
 # the SOC 2 CodeQL scan (security-checks.yml, daily or by hand: 9m57s measured, 15 for margin)
 LONGER = {

@@ -336,7 +336,7 @@ test "the whole window with the window's buttons in the app's top row (a Mac's):
   t.frame()
   t.run_for(ui::move_most_ms)
   if !(sfbase::tab_full.get() is Option::Some(_)) { panic("assertion failed at viz_wbtest.mbt:349: its tab over the whole window") }
-  // (the host's buttons: 16 from the window's left, 54 across: mbui's mac_app.m; the bar's words over the page's, at
+  // (the host's buttons: 16 from the window's left, 54 across: Invar's mac_app.m; the bar's words over the page's, at
   // its top)
   let bar = collections::arr_filter(t.words(), fn(w) { w.2 < 45.0 })
   let name = collections::arr_filter(bar, fn(w) { w.0 == "release.html" })

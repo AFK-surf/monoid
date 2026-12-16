@@ -1270,7 +1270,7 @@ test "wide: synchronous read-only pick.set rejection keeps scope radio and resti
 
 ///|
 test "wide: usualMost and keep_check keep model panel width steady across parameter toggles and combo selection" {
-  // Core computes `usualMost` for every option; MBUI measures `usualMost`, reserves combo check room (`keep_check`),
+  // Core computes `usualMost` for every option; the app measures `usualMost`, reserves combo check room (`keep_check`),
   // and keeps the panel's x/width steady in both first-level and All models views.
   for lang in ["zh", "en"] {
     for scale in [1.0, 1.3] {

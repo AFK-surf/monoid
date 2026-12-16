@@ -1,4 +1,4 @@
-// still.fail's `secure.*` for the Pion core on Linux (core_secure.h), as apps/mbui/src/host/linux_core.c keeps them:
+// still.fail's `secure.*` for the Pion core on Linux (core_secure.h), as host/linux_core.c keeps them:
 // in the desktop's Secret Service (libsecret: GNOME Keyring, KWallet) where one answers, each value a secret of its
 // own under fail.still.mbui.core.dir {dir, key, user}, or under linux_core.c's schema fail.still.mbui.core {key, user}
 // where linux_core.c kept it in its default directory (`kr_slot_for`);

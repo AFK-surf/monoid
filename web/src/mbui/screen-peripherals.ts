@@ -1,7 +1,7 @@
-// What a screen's view takes of this browser's own devices while the app drives it (apps/mbui sfpages' screen.mbt): the
+// What a screen's view takes of this browser's own devices while the app drives it (sfpages' screen.mbt): the
 // person's microphone into the screen's virtual one (`screen.mic`), game controllers (`screen.input` `gamepad`), the
 // pointer held by an app there (Pointer Lock: `screen.input` moves with `relative`) and, in full screen, the keys the
-// browser would take for itself (Keyboard Lock). The app's mbui draws on a canvas and has no reach to these: this page
+// browser would take for itself (Keyboard Lock). The app draws on a canvas and has no reach to these: this page
 // reads what the app and its core say to each other (core.ts `send`, `toApp`) to know which views drive what, and
 // tells the core itself, under ids of its own.
 //

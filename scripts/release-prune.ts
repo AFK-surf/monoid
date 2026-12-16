@@ -11,7 +11,7 @@
 // station's archives kept under their own names (station/archive/<channel>/…) while their channel's feed names them,
 // as its build, a base of its deltas or a release a station may go back to (its `earlier`), or are newer than it, and
 // its deltas while it offers them. The web archives
-// the beta Electron app took without a new app (made until 2026-10-26, when that app was moved to mbui's): the one its
+// the beta Electron app took without a new app (made until 2026-10-26, when that app was moved to Invar's): the one its
 // feed names, any newer, and the newest 5. What a station's job staged (staged/<when>-<commit>/: scripts/release-put.sh
 // --stage) and no put took back and deleted: after two days. An Android release's native symbols (symbols/android/…:
 // scripts/release.sh, read by scripts/crash-symbols.ts) once older than 30 days by the time the bucket says it was put
@@ -104,7 +104,7 @@ const older = (a: string, b: string) => {
 /** An installer's group (its name without the version), version, and what it is beside an installer. */
 const installer = (key: string) => {
   const m = key.match(INSTALLER);
-  // (still.fail mbui's, android/stillfail-mbui-<n>.apk, kept as a beta's)
+  // (still.fail preview's, android/stillfail-mbui-<n>.apk, kept as a beta's)
   return m ? { group: m[1]! + m[3]!, version: m[2]!, beta: m[1]!.endsWith("beta-") || m[1]!.endsWith("mbui-"), extra: m[4] ?? "" } : null;
 };
 

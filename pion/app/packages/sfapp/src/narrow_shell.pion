@@ -8,7 +8,7 @@ import "signals"
 import "ui"
 import "view"
 
-// Signed in with a workspace in view, laid out Small: the shell as nodes of the window's tree (mbui's view package,
+// Signed in with a workspace in view, laid out Small: the shell as nodes of the window's tree (Invar's view package,
 // the way there's 4), made once and changed as the app's state does, the pages and what floats over
 // them old views (islands) in it:
 //
@@ -18,7 +18,7 @@ import "view"
 //     waits) is its own (view_in);
 //   - the pages: the stack (app.nav) a node, each page on it a node of its own made as it is put on and let go as it
 //     leaves (what it made forgotten), the page in it built while it shows (an island), where it is drawn bound to its
-//     slide, which sets out at its cause's moment, once the core has given what the page shows (mbui's nav_view.mbt);
+//     slide, which sets out at its cause's moment, once the core has given what the page shows (Invar's nav/nav_view.pion);
 //   - over them, the bottom bar (bar_glass_node, bar_node.mbt) and what is open over the pages, nodes too (the
 //     presenters and the loupe over all of it: app_tree's).
 //

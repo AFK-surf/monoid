@@ -66,7 +66,7 @@ test "a place's page: from under its frosted top bar, scrolled on under it, not 
   }
   if !(y0 > 24.0 + 50.0) { panic("assertion failed at place_top_wbtest.mbt:68: expected true") }
   // scrolled 60: the cards go on under the bar; pressed on its glass (beside the title, on none of the bar's buttons)
-  // it is the bar's, what is under it out of sight there (mbui's Node::covers: the page made once as nodes); pressed
+  // it is the bar's, what is under it out of sight there (Invar's Node::covers: the page made once as nodes); pressed
   // under the bar, the first card's (Willow's), which opens its station
   t.move_to(195.0, 300.0)
   t.wheel(195.0, 300.0, 60.0)

@@ -1634,7 +1634,7 @@ fn job_press(src : sfbase::Source, r : sfbase::ChatRef, j : Option[codec::Json],
 ///|
 /// A job's row (job_row's, as a node: JobInfoRow) in `k`, the job as `job` has it now: its dot on its name's line, what
 /// it is up to under it, its chevron; an over one's name stepped back to the muted grey, not faded (at 55% its words
-/// were 2.3 to 1: mbui ui/contrast.mbt). Pressed, `press`.
+/// were 2.3 to 1: Invar's ui/contrast.pion). Pressed, `press`.
 fn job_row_node(k : view::View, job : () -> Option[codec::Json], press : () -> Unit) -> Unit {
   sf::quiet_row_node(k, fn() { settings::text(job(), "name") }, look=job_row_look(), press=press, fn(row) {
     // (its dot and its chevron each down the middle of its name's first line, at the system's size of words)

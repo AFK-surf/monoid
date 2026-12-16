@@ -246,7 +246,7 @@ const keyBy = (script: string, part: string, target: string) => execFileSync(pro
 
 // The station's parts, readers and shells of every target (Windows on ARM64's station parts are new targets beside
 // them, the keys of those before stay theirs). station-pion is the station host on every platform, its own inputs and
-// recipe; not the engine's (its sources moved to client/hermes-host/engine with apps/mbui, its key changed once there).
+// recipe; not the engine's (its sources moved to client/hermes-host/engine with the MoonBit app, its key changed once there).
 // A change that means to change one of these keys says so here, by what it brings in that its base lacks (the base's
 // text without it, the head's with it), and holds the key to that one difference.
 const STATION = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"];

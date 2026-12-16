@@ -1,7 +1,7 @@
-// still.fail's app (apps/mbui, the same one every device runs) in a browser: mbui's web host (libs/ui/web/host.js)
+// still.fail's app (`pion/app`, the same one every device runs) in a browser: Invar's web host (invar's web/host.js)
 // draws it on a canvas, and the core it talks to is this page's, the web's own worker (src/core/worker.ts), given to it
 // as `globalThis.__mbcore` (mbui/core's js.mbt). What the app says is a message's JSON and maybe bytes beside it, as
-// on the native hosts (src/core/core_native.c there); what the worker says back goes to mbui's queue on the channel
+// on the native hosts (src/core/core_native.c there); what the worker says back goes to Invar's queue on the channel
 // "core" (the host's `post`), its bytes beside its JSON.
 import { BUILT_AT } from "../core/built.ts";
 import { workerPage } from "../core/worker-page.ts";
@@ -29,7 +29,7 @@ import { handedOn } from "../login/handed.ts";
 
 declare const __BUILD__: string | null;
 // the app's words' face in a browser: the web's own Inter (its Latin, as the web's pages have it), not the whole face
-// the native hosts carry (apps/mbui src/sfbase/inter_face_js.mbt)
+// the native hosts carry (src/sfbase/inter_face_js.mbt)
 import { SpeechInput } from "./speech.ts";
 import interLatin from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url";
 
@@ -292,7 +292,7 @@ startWorker();
 /// The accounts signed in on the sign-in page since are handed to the core (startWorker) before the app asks who is
 /// signed in: the app waits for that (`handOver`, below).
 
-/// The files the app carries (fonts, the formulas' outlines: apps/mbui's tools/assets), fetched beside its script and
+/// The files the app carries (fonts, the formulas' outlines: the MoonBit app's tools/assets), fetched beside its script and
 /// given to it as `globalThis.__mbassets`: the face its words start in before it runs, the rest once it runs (read as
 /// they are drawn: code, a formula, the share card), the page drawn again as each comes. One
 /// that does not come is left out: the app draws in the system's faces where its own is missing.
@@ -462,7 +462,7 @@ interface MbHostPush {
 /// Pushes while no page of the app is open, through the service worker (/sw.js) as the web's
 /// pages had them (src/notify.ts syncPush): once the browser lets the page notify, this browser's subscription to the
 /// cloud's key, given to the app as its push token (`web`), which registers it with the accounts as its `notify` says
-/// (apps/mbui sfbase/notices.mbt push_sync); one that failed on the way is tried again online (push.ts). A push's
+/// (sfbase/notices.mbt push_sync); one that failed on the way is tried again online (push.ts). A push's
 /// notification clicked opens its chat in the app.
 const pushes = new PushSubscriber({
   allowed: () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window && Notification.permission === "granted" && host() !== undefined,
@@ -625,7 +625,7 @@ const hostCalls = (host() as { appCalls?: { tell?(name: string, arg: string): vo
   },
 };
 
-/// The page's address as a link the app was opened with (mbui's system channel, `{"link": url}`: a chat's
+/// The page's address as a link the app was opened with (Invar's system channel, `{"link": url}`: a chat's
 /// /w/…/chats/… or /o/… page, or /w/…/login/…, as the app takes one the system opens it with), as it loads; the app's
 /// own page names nothing. The link takes the place of where the app starts (`led`: no entry added for it, so a page
 /// loaded again does not grow the tab's history). A link opened from another app in a desktop browser can also open

@@ -7,7 +7,7 @@
  *     Hermes): `pion/client-core` (`core_runtime` + `core_pion.c` + `shell_pion.c` + Rust `libstillfail_shell`),
  *     `pion_mbc_attach_pion_core`.
  *   - `invar/packages/host` (`mb_post`, `mb_post_drop`, and routed media/auth hooks).
- *   - `host_tell` reports: `stillfail_reports_{apple.m,win.c,android.c}` (Linux has none, as `apps/mbui`).
+ *   - `host_tell` reports: `stillfail_reports_{apple.m,win.c,android.c}` (Linux has none, as the MoonBit app had none).
  */
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -207,7 +207,7 @@ static void host_mkdir_p(const char *path) {
     free(buf);
 }
 
-/* Linux and other POSIX desktops: where `apps/mbui/src/host/linux_core.c` keeps the TypeScript core's files
+/* Linux and other POSIX desktops: where `host/linux_core.c` keeps the TypeScript core's files
  * (`$MBUI_CORE_DATA`, else `<user data dir>/fail.still.mbui/core`: `core_data_dir.h`), so this core opens the accounts,
  * databases and keyring items the app kept. */
 static const char *host_posix_data_dir(void) {

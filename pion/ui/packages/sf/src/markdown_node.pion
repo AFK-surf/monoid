@@ -182,7 +182,7 @@ pub fn markdown_node(parent : view::View, text : () -> String, tree? : () -> Opt
     if one_line_by is Some(closed) {
       // (its first block's words one node, on one line cut short while `closed`, broken into lines and the rest of its
       // blocks under them while not: the same words broken anew at another width, never one copy for another, so on a
-      // way they are drawn at their size and cut, not drawn smaller and grown back (mbui's grown_cut_of))
+      // way they are drawn at their size and cut, not drawn smaller and grown back (Invar's grown_cut_of))
       md_words_node(col, md, fn() { first_words(blocks()) }, md.size, 0, one_line=closed, loc="src/controls/markdown_node.pion@ui")
       col.show(fn() { !closed() && blocks().length() > 1 }, fn(rest) {
         md_blocks_node(rest, md, blocks, false, range=Some((1, 1 << 30)), loc="src/controls/markdown_node.pion@ui")

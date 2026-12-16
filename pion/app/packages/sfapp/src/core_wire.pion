@@ -3,8 +3,8 @@ import "sf"
 import "sfbase"
 
 ///|
-/// Production Core client wiring shared by `apps/mbui/src/stillfail/main.mbt` and
-/// `apps/mbui/src/sfcoldstart`: topic sensitivity policies, kept-value sanitization,
+/// Production Core client wiring shared by `stillfail/main.mbt` and
+/// `sfcoldstart`: topic sensitivity policies, kept-value sanitization,
 /// auth-boundary cache invalidation, and kept/prefetch hooks.
 pub fn wire_core_client(client : core::Client, src : sfbase::Source) -> () -> Unit {
   client.sensitive(sfbase::topic_policy_sensitive)
@@ -45,8 +45,8 @@ pub fn wire_core_client(client : core::Client, src : sfbase::Source) -> () -> Un
 }
 
 ///|
-/// Shared `@core` topic/lifecycle `Source` wiring used by `apps/mbui/src/stillfail/main.mbt`
-/// and `apps/mbui/src/sfcoldstart`: routes topic reads, keyed lookups, waits, generations,
+/// Shared `@core` topic/lifecycle `Source` wiring used by `stillfail/main.mbt`
+/// and `sfcoldstart`: routes topic reads, keyed lookups, waits, generations,
 /// fatal state, leave/release/refresh, and default calls through the production `@core`
 /// singleton (`@core.follow_topic`, `@core.keyed_of`, `@core.fatal`, `@core.call`).
 pub fn core_base_source() -> sfbase::Source {

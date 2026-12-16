@@ -120,7 +120,7 @@ fn appearance_setting(v : view::View, core : settings::Core, key : String, me : 
       let cur = now()
       collections::arr_search_by(options, fn(o) { o.0 == cur }).unwrap_or(0)
     }, fn(i) {
-      // another theme picked: it spreads from where it was picked (mbui reveal.mbt); one drawn as the window is now
+      // another theme picked: it spreads from where it was picked (Invar's ui/reveal.pion); one drawn as the window is now
       // (the one shown picked again, 跟随系统 where the system's is the one shown) spreads nothing and lets go of none
       // spreading
       if key == "theme" {
@@ -182,8 +182,8 @@ fn appearance_setting(v : view::View, core : settings::Core, key : String, me : 
     // the faces chosen, opening their page (a chat as they set it and their list are a page's own, on every screen)
     "fonts" =>
     sf::card_link_node(v, fn() { sf::t("web-pages.appearance.fonts.title") }, fn() { fonts_said(prefs()) }, fn() { (core.push)(.Fonts) }, note=fn() { sf::t("web-pages.appearance.fonts.description") }, loc="src/sfpages/appearance.pion@stillfail")
-    // what every glass surface is made of (@ui.GlassMaterial, drawn so by mbui): liquid glass, frosted glass, solid
-    // what every glass surface is made of (@ui.GlassMaterial, drawn so by mbui): liquid glass, frosted glass, solid
+    // what every glass surface is made of (@ui.GlassMaterial, drawn so by Invar): liquid glass, frosted glass, solid
+    // what every glass surface is made of (@ui.GlassMaterial, drawn so by Invar): liquid glass, frosted glass, solid
     "glass" =>
     choice("web-pages.appearance.glass.title", "web-pages.appearance.glass.description", [("", "web-pages.appearance.glass.liquid"), ("frosted", "web-pages.appearance.glass.frosted"), ("solid", "web-pages.appearance.glass.solid")], fn() { sfbase::glass_chosen(settings::pref(core, "glass"), settings::pref(core, "glassFrost")) })
     "motion" =>

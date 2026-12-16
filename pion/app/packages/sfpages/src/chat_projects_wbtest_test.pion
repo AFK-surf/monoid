@@ -7,7 +7,7 @@ import "sffixture"
 import "signals"
 import "ui"
 
-// Track B tests for PR 3 (`apps/mbui` chat classification UI):
+// Track B tests for PR 3 (the app's chat classification UI):
 // 1. Pending proposal renders strictly 2 buttons (`创建` + `编辑`) on the same row at `320×568 @ 1.3×`, zero overflow/audit faults.
 // 2. `chat_body_shape` returns `None` when `projects_on && proposal is Some(_)`; multi-slice long message renders proposal ONCE (last slice).
 // 3. Proposal actions: `创建` -> `action:"accept", entryN`; `编辑` panel top-level rename+create (`accept`+`name`),

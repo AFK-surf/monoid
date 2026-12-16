@@ -201,7 +201,7 @@ pub fn contrast_wrong(at : String, faults : Array[String]) -> Option[String] {
   if faults.length() > 0 {
 
     Some("\{at}: \{faults.length()} drawn too faint to be read or seen on what they lie on (words and icons in the theme's " +
-      "inks, what has nothing in it in its line; mbui ui/contrast.mbt)\n  " +
+      "inks, what has nothing in it in its line; Invar's ui/contrast.pion)\n  " +
       faults.join("\n  "),)
   } else { Option::None }
 }

@@ -900,7 +900,7 @@ fn tab_keys_node(r : view::View, src : Source, vw : Viewer, ink : () -> sf::View
       |> ignore
     }, loc="src/sfbase/viewer_tab.pion@stillfail")
   }
-  // 预览 / 源码: a table's, a page's, an mbui widget's, once read (the library's segmented choice, what it chooses told:
+  // 预览 / 源码: a table's, a page's, a `.mbui` widget's, once read (the library's segmented choice, what it chooses told:
   // Viewer::set_source)
   let sourced = fn() { vw.bytes.get() is Some(_) && vf_has_source(vw) }
   slot(tab_keys_drop_source, sourced, fn() {

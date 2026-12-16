@@ -1,6 +1,6 @@
 // mbui.html's script: what the page does is decided before anything of the app is fetched (boot-gate.ts: a link
 // handed to the desktop app, the sign-in page for a browser nobody is signed in on, WebGL 2 asked: gpu.ts says why).
-// Where the app is what the person gets, the app's host page (core.ts: its core's worker, mbui's host, the app) as ever;
+// Where the app is what the person gets, the app's host page (core.ts: its core's worker, Invar's host, the app) as ever;
 // a link going to the desktop app, or offered there, says so in its place (handoff-page.ts); where WebGL 2 is not
 // given, how to turn graphics acceleration on, in place of a white page (gpu-page.ts).
 import { BETA } from "../channel.ts";

@@ -1103,7 +1103,7 @@ static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wa
     goto done;
   }
 
-  // First-time migration from ANY legacy flat install (pre-slot mbui OR Electron `resources\`): COPY (never move!)
+  // First-time migration from ANY legacy flat install (pre-slot MoonBit app OR Electron `resources\`): COPY (never move!)
   // the existing working install into `releases\<legacy_build>\` BEFORE calling `stage-slot --prev-build <lb>` so
   // (1) if `stage-slot` fails, the original root install stays 100% untouched and runnable, and (2) if the first
   // slot build crashes on launch, `launch-slot` automatically rolls back and relaunches the preserved legacy app.
@@ -1228,7 +1228,7 @@ static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wa
     goto done;
   }
 
-  // Seamless migration from legacy flat installs (Electron or pre-slot mbui): stop old processes and move
+  // Seamless migration from legacy flat installs (Electron or pre-slot MoonBit app): stop old processes and move
   // flat files aside into `.legacy-<pid>\` while keeping `releases\` untouched. If placing root files fails,
   // restore the legacy flat files back into `install_dir` so the installation stays runnable.
   wchar_t legacy_dir[MAX_PATH * 2] = L"";

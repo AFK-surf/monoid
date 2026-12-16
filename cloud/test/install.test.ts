@@ -87,11 +87,11 @@ test("the releases bucket serves the station's releases and the apps' builds, an
   assert.equal(releaseType("desktop/stillfail-0.1.1092-arm64-mac.dmg"), "application/x-apple-diskimage");
   assert.equal(releaseType("desktop/monoid-beta-0.1.1092-arm64-mac.dmg"), "application/x-apple-diskimage");
   assert.equal(releaseType("desktop/stillfail-0.1.1092-arm64-mac.zip.blockmap"), "application/octet-stream");
-  // The Mac app's own updater's feeds (mbui's, in the Electron app's place), naming the zips above.
+  // The Mac app's own updater's feeds (the app's, in the Electron app's place), naming the zips above.
   assert.equal(releaseType("mac/latest.json"), "application/json");
   assert.equal(releaseType("mac/beta/latest.json"), "application/json");
   assert.equal(releaseType("mac/other/latest.json"), null);
-  // and the Windows one's (mbui's, the beta's first), naming the installers below.
+  // and the Windows one's (the app's, the beta's first), naming the installers below.
   assert.equal(releaseType("win/latest.json"), "application/json");
   assert.equal(releaseType("win/beta/latest.json"), "application/json");
   assert.equal(releaseType("win/other/latest.json"), null);

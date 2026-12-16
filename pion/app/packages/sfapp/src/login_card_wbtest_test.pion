@@ -255,7 +255,7 @@ test "a login code sent (完成, or the keyboard's Done) lets go of the keyboard
 }
 
 ///|
-test "the chat scrolled while a login card's code field has the keyboard: the keyboard goes (mbui: a finger scrolling a list)" {
+test "the chat scrolled while a login card's code field has the keyboard: the keyboard goes (Invar: a finger scrolling a list)" {
   let calls : Array[Made] = []
   let t = with_logins(login_core(calls, login_of([("step", codec::Json::String("open")), ("paste", codec::Json::True), ("url", codec::Json::String("https://app.devin.ai/login"))]), pointing=.Finger))
   t.tap_text("粘贴登录码")

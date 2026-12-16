@@ -1,8 +1,8 @@
 // Pure-Pion native bridge for `pion/app/packages/core` (zero MoonBit, zero Hermes).
 //
-// Connects transpiled `apps/mbui/src/core` (`native.pion`) directly to any registered
+// Connects transpiled `core` (`native.pion`) directly to any registered
 // `pion_mbc_engine` (in production: `pion/client-core/packages/core_runtime` exporting
-// `apps/mbui/src/host/core_api.h` + `invar/packages/host` `mb_post`/`mb_post_drop`).
+// `host/core_api.h` + `invar/packages/host` `mb_post`/`mb_post_drop`).
 // Because Pion strings are UTF-8 slices `(ptr, len)`, no UTF-16 transcoding is needed.
 // Nothing here aborts when memory runs out: a start says the core's `{"fatal": "out of memory"}` (the app starts it
 // again), a browser session's end is said with a fixed-size answer, and the scheme falls back to the app's own.
