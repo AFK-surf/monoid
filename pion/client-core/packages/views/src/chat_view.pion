@@ -822,7 +822,7 @@ pub fn project_chat(
   let chat_agents_out : Array[ShownChatAgent] = []
   let row_connect = j_opt_str_any(chat_doc, "connect")
   for ai in 0..<chat_agents_raw.length() {
-    chat_agents_out.push(chat_agent_shown(chat_agents_raw[ai], row_connect, reads, lang=lang, jobs=chat_agents_jobs[ai], now=now_ms.to_double()))
+    chat_agents_out.push(chat_agent_shown(chat_agents_raw[ai], row_connect, reads, lang=lang, jobs=chat_agents_jobs[ai]))
   }
   let thread_agents = match thread_rec {
     Some(_) => j_arr(thread_json, "sessions")

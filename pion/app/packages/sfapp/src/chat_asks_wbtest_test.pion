@@ -127,6 +127,18 @@ test "an agent's context: how often its runtime session compacted it said over w
 }
 
 ///|
+test "an agent compacted often: no count on its capsule in the chat's bar, its card still saying how often and offering to start afresh" {
+  for wide in [false, true] {
+    let calls : Array[Made] = []
+    let t = decide_core(calls, "chat-agent-compacted-red", wide=wide)
+    let words = collections::arr_map(t.words(), fn(w) { w.0 })
+    if collections::arr_any(words, fn(w) { w.contains("×") }) { panic("wide=\{wide}: a count on the capsule: \{repr_array(collections::arr_map(words, fn(e) { utf16::debug_quote(e) }))}") }
+    if !(t.find("上下文已压缩 12 次（近 3 小时 6 次）") is Some(_)) { panic("wide=\{wide}: the card's note: \{repr_array(collections::arr_map(words, fn(e) { utf16::debug_quote(e) }))}") }
+    if !(t.find(sf::t("web-main.chat.afresh")) is Some(_)) { panic("wide=\{wide}: the note offers to start afresh") }
+  }
+}
+
+///|
 /// The fixture's agent card (decide_core's `chat-agent-unsaid`, its context compactable and clearable) on a window of
 /// `platform`, 390×844, or 1200×800 where `wide`; its context's tile pressed, the panel come to rest (with `rest`, else
 /// at the frame it opened in).

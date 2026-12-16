@@ -502,17 +502,22 @@ pub struct CompactionMetrics {
   pub recent : Int
   pub avg_minutes : Option[Double]
   pub level : Option[String]
-  pub badge : Option[String]
 }
 
 let COMPACTION_RECENT_MS : Double = 10800000.0
 
-/// Compaction count, 3-hour recent frequency, average interval, and tension level (`amber` / `red`) for a session.
-pub fn compaction_metrics(session : base_codec::Json, now : Double) -> CompactionMetrics {
-  let total : Int = match base_codec::json_get(session, "compactions") {
+/// How many times a session's runtime session compacted its context (`compactions`), 0 where none: what the chat's
+/// session says, without reading its times as the agent card's `compaction_metrics` does.
+pub fn compaction_total(session : base_codec::Json) -> Int {
+  match base_codec::json_get(session, "compactions") {
     Some(base_codec::Json::Num(n, _)) if n > 0.0 => (n + 0.5).floor().to_int()
     _ => 0
   }
+}
+
+/// Compaction count, 3-hour recent frequency, average interval, and tension level (`amber` / `red`) for a session.
+pub fn compaction_metrics(session : base_codec::Json, now : Double) -> CompactionMetrics {
+  let total = compaction_total(session)
   let times : Array[Double] = []
   match base_codec::json_get(session, "compactionTimes") {
     Some(base_codec::Json::Arr(items)) => {
@@ -561,14 +566,7 @@ pub fn compaction_metrics(session : base_codec::Json, now : Double) -> Compactio
   } else {
     None
   }
-  let badge : Option[String] = match level {
-    Some(_) => {
-      let shown = if total > 0 { total } else { recent }
-      Some(shown.to_string() + "×")
-    }
-    None => None
-  }
-  CompactionMetrics::{ total: total, recent: recent, avg_minutes: avg_minutes, level: level, badge: badge }
+  CompactionMetrics::{ total: total, recent: recent, avg_minutes: avg_minutes, level: level }
 }
 
 /// A session as the clients show it (`Session`): its status in words, its turn cut to a `TurnSummary`. Never a
@@ -581,7 +579,7 @@ pub fn ShownSession::as_json(self : ShownSession) -> base_codec::Json {
   self.json
 }
 
-pub fn session_shown(session : session_state::RawSession, connect : Option[String], env : ChatReads, lang : String = "zh", now~ : Double) -> ShownSession {
+pub fn session_shown(session : session_state::RawSession, connect : Option[String], env : ChatReads, lang : String = "zh") -> ShownSession {
   let (text, tone, lead, rest) = status_of(session, lang)
   let raw = session.as_json()
   let runtime = match ca_str(raw, "runtime") {
@@ -646,7 +644,7 @@ pub fn session_shown(session : session_state::RawSession, connect : Option[Strin
     Some(p) => p
     None => base_codec::json_int(0)
   }
-  let cm = compaction_metrics(raw, now)
+  let compactions = compaction_total(raw)
   ShownSession::{ json: ca_obj([
     ("key", base_codec::json_str(key)),
     ("conv", ca_opt_str(ca_str(raw, "conv"))),
@@ -692,9 +690,7 @@ pub fn session_shown(session : session_state::RawSession, connect : Option[Strin
     // (going on afresh keeps the work, so a station that offers it does so whenever there is a context; one from
     // before offers none, its afresh being a clear: present.ts `canAfresh`)
     ("canAfresh", if has_action("afresh") && ca_str(raw, "runtimeSessionId").is_some() { base_codec::json_bool(true) } else { base_codec::json_null() }),
-    ("compactions", if cm.total > 0 { base_codec::json_int(cm.total) } else { base_codec::json_null() }),
-    ("compactionLevel", ca_opt_str(cm.level)),
-    ("compactionBadge", ca_opt_str(cm.badge)),
+    ("compactions", if compactions > 0 { base_codec::json_int(compactions) } else { base_codec::json_null() }),
     ("time", ca_times(base_codec::json_get(raw, "time"))),
     ("chat", ca_opt(ca_i64(raw, "chat"))),
     ("description", ca_opt_str(ca_str(raw, "description"))),
@@ -803,8 +799,8 @@ pub fn ShownChatAgent::at_work(self : ShownChatAgent) -> Bool {
 }
 
 /// A chat's agent as its page reads it (`ChatAgent`), of the agent its row lists (`raw`) and the row's `connect`.
-pub fn chat_agent_shown(raw : session_state::RawSession, connect : Option[String], env : ChatReads, lang : String = "zh", jobs : Option[Array[base_codec::Json]] = None, now~ : Double) -> ShownChatAgent {
-  let session = session_shown(raw, connect, env, lang=lang, now=now)
+pub fn chat_agent_shown(raw : session_state::RawSession, connect : Option[String], env : ChatReads, lang : String = "zh", jobs : Option[Array[base_codec::Json]] = None) -> ShownChatAgent {
+  let session = session_shown(raw, connect, env, lang=lang)
   let status = session_state::shown_status(raw)
   let raw_json = raw.as_json()
   // (its running turn's start: its last turn not ended)

@@ -25,7 +25,7 @@ test "chat_end_state keeps watch footer when view.agents carries shaped TurnSumm
   let raw = pst_parse(
     #|{"key":"k1","runtime":"agy","model":"gemini-4-neon","process":"cold","pending":0,"watch":{"names":["periodic-reflect"],"since":1000,"at":2000},"lastTurn":{"id":"t1","kind":"input","outcome":"completed","declared":"waiting","ending":"waiting","waitSeconds":60,"waitFor":"next review","waitWatch":true,"startedAt":1500,"endedAt":2500}}
   )
-  let shown = views::chat_agent_shown(session_state::raw_session(raw), None, views::ChatReads::none(), lang="zh", now=3000.0)
+  let shown = views::chat_agent_shown(session_state::raw_session(raw), None, views::ChatReads::none(), lang="zh")
   // Confirm the shaped ChatAgent omitted lastTurn.endedAt (matching TurnSummary) while marking status idle + statusLead watch.
   if shown.status() != "idle" { panic("expected watching ChatAgent status=idle") }
   if hw_str(hw_at(shown.as_json(), "session"), "statusLead") != Some("watch") { panic("expected watching statusLead=watch") }
@@ -42,7 +42,7 @@ test "chat_end_state omits wait footer for non-watch waiting and when waitWatch 
   let raw = pst_parse(
     #|{"key":"k1","runtime":"agy","process":"cold","pending":0,"watch":{"names":["ci"],"since":1000,"at":2000},"lastTurn":{"id":"t1","kind":"input","outcome":"completed","declared":"waiting","ending":"waiting","waitSeconds":60,"waitFor":"CI","waitWatch":false,"startedAt":1500,"endedAt":2500}}
   )
-  let shown = views::chat_agent_shown(session_state::raw_session(raw), None, views::ChatReads::none(), lang="zh", now=3000.0)
+  let shown = views::chat_agent_shown(session_state::raw_session(raw), None, views::ChatReads::none(), lang="zh")
   if views::shown_agent_at_work(shown) { panic("waiting agent must not be treated as actively at work") }
   let out = chat_end_state(ces_view([shown]), ces_row([raw]), "zh")
   if hw_str(out, "stateLead").is_some() || hw_str(out, "stateText").is_some() {
@@ -57,7 +57,7 @@ test "chat_end_state suppresses stale footer without turning an open-turn non-ru
   let active_raw = pst_parse(
     #|{"key":"k1","runtime":"agy","process":"warm","pending":0,"lastTurn":{"id":"t2","kind":"input","outcome":null,"declared":null,"startedAt":2600,"endedAt":null}}
   )
-  let shown = views::chat_agent_shown(session_state::raw_session(active_raw), None, views::ChatReads::none(), lang="zh", now=3000.0)
+  let shown = views::chat_agent_shown(session_state::raw_session(active_raw), None, views::ChatReads::none(), lang="zh")
   if !views::shown_agent_at_work(shown) { panic("open-turn agent must be treated as at work") }
   let out = chat_end_state(ces_view([shown]), ces_row([row_agent]), "zh")
   if hw_str(out, "stateLead").is_some() || hw_str(out, "stateText").is_some() {
@@ -72,7 +72,7 @@ test "chat_end_state hides dismissed need when that agent is actively working ag
   let active_raw = pst_parse(
     #|{"key":"k1","runtime":"claude","process":"running","pending":0,"lastTurn":{"id":"t2","kind":"input","outcome":null,"declared":null,"startedAt":2100,"endedAt":null}}
   )
-  let shown = views::chat_agent_shown(session_state::raw_session(active_raw), None, views::ChatReads::none(), lang="en", now=3000.0)
+  let shown = views::chat_agent_shown(session_state::raw_session(active_raw), None, views::ChatReads::none(), lang="en")
   let row = op_with(
     ces_row([row_agent]),
     "need",

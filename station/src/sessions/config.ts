@@ -3,7 +3,7 @@
 // edits apply to the next decision. A profile stays config.json's object (the drivers read its access, env, model…),
 // its home made absolute and what parse_config derives added: name, runtimes, models, backgroundOnMessage.
 import { isAbsolute, join } from "node:path";
-import { afreshThreshold } from "../../../shared/cache-policy.ts";
+import { afreshAfterCompactions, afreshThreshold } from "../../../shared/cache-policy.ts";
 import { claudeVersionKey } from "../../../shared/shapes/model-key.ts";
 import { contextDefaultOf, CONTEXT_RUNTIMES } from "./context-cap.ts";
 import { agyBaseModel } from "../agents/agy.ts";
@@ -197,7 +197,7 @@ export type HubConfig = {
   /// rather than left for a person, once: one cut off again on that way is left for them (hub.ts `recover`,
   /// routes/context.ts). Off unless set.
   resumeAfterCrash: boolean;
-  /// Automatically start afresh on the next idle turn once compactions reach this count; 0 disables it (routes/context.ts).
+  /// Automatically start afresh on the next idle turn once compactions reach this count (8 by default); 0 turns it off (routes/context.ts).
   afreshAfterCompactions: number;
 };
 
@@ -534,7 +534,7 @@ export function hubConfig(
     afreshAbove: afreshThreshold(raw?.afreshAbove),
     agyColdAfterHour: raw?.agyColdAfterHour === true,
     resumeAfterCrash: raw?.resumeAfterCrash === true,
-    afreshAfterCompactions: typeof raw?.afreshAfterCompactions === "number" && Number.isInteger(raw.afreshAfterCompactions) && raw.afreshAfterCompactions >= 0 && raw.afreshAfterCompactions <= 2147483647 ? raw.afreshAfterCompactions : 0,
+    afreshAfterCompactions: afreshAfterCompactions(raw?.afreshAfterCompactions),
   };
 }
 

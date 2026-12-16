@@ -607,7 +607,7 @@ pub fn project_chat_by_params(
               Some(c) => Some(c)
               None => row_connect
             }
-            chat_agents_out.push(chat_agent_shown(raw, connect_hint, reads, lang=lang, jobs=match card { Some(c) => c.session_jobs; None => None }, now=now_ms.to_double()))
+            chat_agents_out.push(chat_agent_shown(raw, connect_hint, reads, lang=lang, jobs=match card { Some(c) => c.session_jobs; None => None }))
             match base_codec::json_get(ra, "archivedAt") {
               Some(base_codec::Json::Num(_, _)) | Some(base_codec::Json::Str(_)) => eff_archived = true
               _ => ()
@@ -620,7 +620,7 @@ pub fn project_chat_by_params(
         for ai in 0..<row_agents_raw.length() {
           let raw = session_state::raw_session(row_agents_raw[ai])
           chat_agents_raw.push(raw)
-          chat_agents_out.push(chat_agent_shown(raw, row_connect, reads, lang=lang, now=now_ms.to_double()))
+          chat_agents_out.push(chat_agent_shown(raw, row_connect, reads, lang=lang))
         }
       }
       eff_archived = eff_archived || json_is_archived(chat_doc)

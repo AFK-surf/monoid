@@ -481,40 +481,6 @@ pub fn usage_tiles_node(parent : view::View, card : () -> Option[codec::Json], t
 }
 
 ///|
-/// Compact compaction-tension pill shown inside a chat bar agent capsule only when `level` is `"amber"` or `"red"`.
-/// Hidden with zero layout footprint in normal state.
-pub fn compaction_pill_node(parent : view::View, level : () -> String, badge : () -> String) -> Unit {
-  parent.show(at_once=true, fn() {
-    let lvl = level()
-    (lvl == "amber" || lvl == "red") && badge() != ""
-  }, fn(pill) {
-    pill
-    .row(.Is(true), loc="src/sfpages/hover.pion@stillfail")
-    .shrink(.Is(0.0), loc="src/sfpages/hover.pion@stillfail")
-    .gap(.Is(3.0), loc="src/sfpages/hover.pion@stillfail")
-    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/hover.pion@stillfail")
-    .lies_along(.Is(.Middle), loc="src/sfpages/hover.pion@stillfail")
-    |> ignore
-    pill.box(fn(dot) {
-      dot
-      .width(.Is(Some(5.0)), loc="src/sfpages/hover.pion@stillfail")
-      .height(.Is(Some(5.0)), loc="src/sfpages/hover.pion@stillfail")
-      .radius(.Is(2.5), loc="src/sfpages/hover.pion@stillfail")
-      .ground(.By(fn() {
-        let p = sf::theme().p
-        if level() == "red" { p.red } else { p.warn_ink }
-      }), loc="src/sfpages/hover.pion@stillfail")
-      |> ignore
-    }, loc="src/sfpages/hover.pion@stillfail")
-    |> ignore
-    sf::words_node(pill, badge, fn() {
-      if level() == "red" { compaction_pill_red } else { compaction_pill_amber }
-    }, loc="src/sfpages/hover.pion@stillfail")
-    |> ignore
-  }, loc="src/sfpages/hover.pion@stillfail")
-}
-
-///|
 /// The size a figure is drawn at in node `v` (agent_tiles_fit_size's): the largest of its steps (16 down for one longer
 /// than 6, else 20 down) whose figure is narrower than `room` at the system's size of words; 10 at the least.
 fn usage_figure_fit(v : view::View, figure : String, room : Double) -> Double {
