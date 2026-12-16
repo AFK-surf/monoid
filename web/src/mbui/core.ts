@@ -18,7 +18,8 @@ import { CoreWorker } from "./core-worker.ts";
 import { PushSubscriber } from "./push.ts";
 import { pageLife } from "./page-life.ts";
 import { DriveHeld, prepareCoreMessage } from "./drive-held.ts";
-import { appFile, appVersion, appWasmHash, bootChannelDone, bootFailed, bootGoesWithFirstFrame, bootMarkOut, bootProgress, bootWaits, fetchOptionalAsset } from "./boot.ts";
+import { appFile, appVersion, appWasmHash, bootChannelDone, bootFailed, bootGoesWithFirstFrame, bootGone, bootGuidePending, bootGuideShown, bootIsTerminal, bootMarkOut, bootProgress, bootWaits, fetchOptionalAsset } from "./boot.ts";
+import { hasWebgl2 } from "./gpu.ts";
 import { createHostBackendTracker, type HostBackendLike } from "./host-backend.ts";
 import { retryBoot, retryUrl, waitBounded } from "./boot-fetch.ts";
 import { ScreenPeripherals } from "./screen-peripherals.ts";
@@ -97,10 +98,27 @@ function hearErrors(): void {
     backendTracker.onBackendEvent(event);
   });
   addEventListener("invar:fatal", (event: Event) => {
+    const detail = (event as CustomEvent<{ backend?: unknown }>).detail;
     backendTracker.onFatalEvent(event, {
       firstFrameDrawn,
       reportFatal: (text) => reportClientError(WEB_FATAL, text),
-      onBootFailed: () => bootFailed(),
+      onBootFailed: () => {
+        stop();
+        // Default WebGL 2 fatal events may omit `backend: "none"`, so probe real WebGL 2 only on this cold fatal path.
+        const noBackend = detail?.backend === "none" || !hasWebgl2(() => document.createElement("canvas"));
+        if (noBackend) {
+          bootGuidePending();
+          void retryBoot(() => import("./gpu-page.ts"))
+            .then((page) => {
+              page.showGpuGuide();
+              bootGuideShown();
+              bootGone();
+            })
+            .catch(() => bootFailed({ force: true }));
+          return;
+        }
+        bootFailed();
+      },
     });
   });
   addEventListener("error", (event: ErrorEvent) => {
@@ -280,15 +298,83 @@ startWorker();
 /// that does not come is left out: the app draws in the system's faces where its own is missing.
 const assets: Record<string, Uint8Array> = {};
 (globalThis as { __mbassets?: Record<string, Uint8Array> }).__mbassets = assets;
-const fetchCarried = async (name: string, url = appFile(`assets/${name}`)) => {
-  const bytes = await fetchOptionalAsset(url);
-  if (bytes !== null) assets[name] = bytes;
+const fetchCarried = async (name: string, url = appFile(`assets/${name}`), timeoutMs = 0): Promise<boolean> => {
+  const bytes = await fetchOptionalAsset(url, timeoutMs);
+  if (bytes === null || bytes.length === 0) return false;
+  if (name.endsWith(".gz") && (bytes.length < 2 || bytes[0] !== 0x1f || bytes[1] !== 0x8b)) return false;
+  assets[name] = bytes;
+  return true;
 };
 const starting = fetchCarried("inter.woff2", interLatin);
 await load(appFile("host.js"));
 backendTracker.seedFromHost(host() as HostBackendLike | undefined);
-// mbui.html's mark while the app comes, taken away with the app's first frame (boot.ts)
-bootGoesWithFirstFrame(host() as never, () => { firstFrameDrawn = true; });
+const DEFERRED_CARRIED = ["jetbrains_mono.ttf", "math_glyphs.gz", "share_400.gz", "share_600.gz"] as const;
+const DEFERRED_RETRY_COOLDOWN_MS = 2000;
+let deferredScheduled = false;
+const deferredLoaded = new Set<string>();
+const deferredInFlight = new Set<string>();
+const deferredFailedAt = new Map<string, number>();
+let unbindDeferred: (() => void) | null = null;
+function loadDeferredCarriedNow(forceRetry = false): void {
+  if (deferredLoaded.size === DEFERRED_CARRIED.length) {
+    unbindDeferred?.();
+    return;
+  }
+  const now = Date.now();
+  for (const name of DEFERRED_CARRIED) {
+    if (deferredLoaded.has(name) || deferredInFlight.has(name)) continue;
+    const failedAt = deferredFailedAt.get(name);
+    if (!forceRetry && failedAt !== undefined && now - failedAt < DEFERRED_RETRY_COOLDOWN_MS) continue;
+    deferredInFlight.add(name);
+    void fetchCarried(name, undefined, 15_000)
+      .then((ok) => {
+        if (ok) {
+          deferredLoaded.add(name);
+          deferredFailedAt.delete(name);
+          (host() as { requestFrame?(): void } | undefined)?.requestFrame?.();
+          if (deferredLoaded.size === DEFERRED_CARRIED.length) unbindDeferred?.();
+        } else {
+          deferredFailedAt.set(name, Date.now());
+          if (name === "share_400.gz" || name === "share_600.gz") {
+            (host() as { post?(ch: string, data: string): void } | undefined)?.post?.("asset:share_failed", "");
+          }
+        }
+      })
+      .finally(() => {
+        deferredInFlight.delete(name);
+      });
+  }
+}
+function scheduleDeferredCarried(): void {
+  if (deferredScheduled) return;
+  deferredScheduled = true;
+  const onInteract = () => loadDeferredCarriedNow(false);
+  const onOnline = () => loadDeferredCarriedNow(true);
+  if (typeof addEventListener === "function") {
+    addEventListener("pointerdown", onInteract, { capture: true, passive: true });
+    addEventListener("keydown", onInteract, { capture: true, passive: true });
+    addEventListener("online", onOnline);
+    unbindDeferred = () => {
+      if (typeof removeEventListener !== "function") return;
+      removeEventListener("pointerdown", onInteract, true);
+      removeEventListener("keydown", onInteract, true);
+      removeEventListener("online", onOnline);
+      unbindDeferred = null;
+    };
+  }
+  const ric = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+  if (typeof ric === "function") {
+    ric(onInteract, { timeout: 1500 });
+  } else {
+    // timer: defer non-critical fonts/glyphs until after first frame settles
+    setTimeout(onInteract, 1500);
+  }
+}
+// mbui.html's mark while the app comes, taken away only while both the first frame and a live worker are ready (boot.ts)
+bootGoesWithFirstFrame(host() as never, () => {
+  firstFrameDrawn = true;
+  scheduleDeferredCarried();
+}, { isReady: () => cores.isReady, onReady: (cb) => cores.onReady(cb) });
 // where a web service's page is shown (cloud/src/preview.ts, the host's site view)
 (host() as { siteFrame?: string } | undefined)!.siteFrame = `${PREVIEW_ORIGIN}/_stillfail/frame`;
 // what /share was given, for the app to take (share.ts), said before the app runs
@@ -304,10 +390,28 @@ async function prepareMain(): Promise<void> {
     void starting.then(() => (host() as { requestFrame?(): void } | undefined)?.requestFrame?.());
   }
   await cores.handOver;
-  await cores.ready;
-  referral.want();
-  await bootMarkOut();
-  bootWaits({ showProgress: false });
+  // Let main() and GPU pipeline setup overlap with Worker core.wasm boot (worker.ts queues early messages).
+  // Keep #boot progress and 15s stall recovery active until a live worker signals ready.
+  const onFirstWorkerReady = async () => {
+    if (bootIsTerminal()) return;
+    referral.want();
+    if (firstFrameDrawn && cores.isReady) {
+      void bootMarkOut();
+      return;
+    }
+    await bootMarkOut();
+    if ((!firstFrameDrawn || !cores.isReady) && !bootIsTerminal()) {
+      bootWaits({ showProgress: false });
+    }
+  };
+  if (cores.isReady) {
+    void onFirstWorkerReady();
+  } else {
+    const off = cores.onReady(() => {
+      off();
+      void onFirstWorkerReady();
+    });
+  }
 }
 let ready: Promise<void> | undefined;
 const beforeRun = () => (ready ??= prepareMain());
@@ -346,8 +450,6 @@ void navigator.serviceWorker?.register("/sw.js").then(async (reg) => {
   }
   target?.postMessage(payload);
 }).catch(() => undefined);
-for (const name of ["jetbrains_mono.ttf", "math_glyphs.gz", "share_400.gz", "share_600.gz"])
-  void fetchCarried(name).then(() => (host() as { requestFrame?(): void } | undefined)?.requestFrame?.());
 
 /// The host's say of pushes (web/host.js: H.pushToken, H.pushService, H.noticeTapped).
 interface MbHostPush {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { bootText, browserOf, chineseFor, guideFor, hasGraphics, hasSupportedGraphics, hasWebgl2, hasWebgpu, langFor, splitBold, wantsWebgpu, type Lang } from "../web/src/mbui/gpu.ts";
+import { bootText, browserOf, chineseFor, guideFor, hasGraphics, hasSupportedGraphics, hasWebgl2, hasWebgl2Api, hasWebgpu, langFor, splitBold, wantsWebgpu, type Lang } from "../web/src/mbui/gpu.ts";
 
 const LANGS: Lang[] = ["zh", "zh-TW", "en", "ja", "ko"];
 /** The word each language's Retry button says (common.json's, web-login.json's), which every way ends on. */
@@ -35,6 +35,13 @@ test("the probe asks a canvas of its own, never the app's, and lets its context 
   assert.equal(made[0]!.lost(), 1);
   // the app's canvas is asked nothing: mbui's host asks it first, with its own attributes (host.js setupGL)
   assert.deepEqual(app.asked, []);
+});
+
+test("hasWebgl2Api checks WebGL2RenderingContext without creating a canvas or GL context", () => {
+  assert.equal(hasWebgl2Api({ WebGL2RenderingContext: function WebGL2RenderingContext() {} }), true);
+  assert.equal(hasWebgl2Api({}), false);
+  assert.equal(hasWebgl2Api(null), false);
+  assert.equal(hasWebgl2Api({ get WebGL2RenderingContext(): never { throw new Error("blocked"); } }), false);
 });
 
 test("no WebGL 2, or a canvas that throws, is no WebGL 2", () => {

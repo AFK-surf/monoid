@@ -559,7 +559,7 @@ test("only the app path hints all critical boot files and never waits for a link
 });
 
 // Run the page from its first font request through the app script, with a separate promise for each wait.
-function startPage(standalone = false, waitFont?: (p: Promise<unknown>, ms: number) => Promise<boolean>) {
+function startPage(standalone = false, waitFont?: (p: Promise<unknown>, ms: number) => Promise<boolean>, opts?: { terminal?: () => boolean; firstFrame?: () => boolean }) {
   const start = CORE_TS.indexOf("const starting = fetchCarried(");
   const end = CORE_TS.indexOf("void navigator.serviceWorker?.register", start);
   const startWorker = CORE_TS.slice(CORE_TS.indexOf("function startWorker()"), CORE_TS.indexOf("function start():"));
@@ -574,16 +574,21 @@ function startPage(standalone = false, waitFont?: (p: Promise<unknown>, ms: numb
   const calls: string[] = [];
   const hooks: { __mbBeforeRun?: () => Promise<void>; __mbappBoot?: (p: Promise<unknown>) => void } = {};
   const reports: [string, string][] = [];
-  const control: { startWorker?: () => void } = {};
-  const script = `${startWorker.replaceAll("import.meta.url", "pageUrl")}\ncontrol.startWorker = startWorker;\nstartWorker();\n(async () => { ${CORE_TS.slice(start, end)} })()`;
+  const control: { startWorker?: () => void; setFirstFrame?: (v: boolean) => void } = {};
+  const script = `${startWorker.replaceAll("import.meta.url", "pageUrl")}\ncontrol.startWorker = startWorker;\ncontrol.setFirstFrame = (v) => { firstFrameDrawn = v; };\nstartWorker();\n(async () => { ${CORE_TS.slice(start, end)} })()`;
   let receiveCore: ((data: unknown) => void) | undefined;
   let workerReady: (() => void) | undefined;
+  let onFirstPresented: (() => void) | undefined;
   const boot = vm.runInNewContext(stripTypeScriptTypes(script), {
-    globalThis: hooks, interLatin: "font", fetchCarried: () => font.promise, appFile: (name: string) => name,
+    globalThis: hooks, interLatin: "font", fetchCarried: async () => { await font.promise; return true; }, appFile: (name: string) => name,
     waitBounded: waitFont ?? (async (p: Promise<unknown>) => { await p; return true; }),
     thrownText, isNoise, WEB_FATAL, reportClientError: (source: string, message: string) => reports.push([source, message]),
-    host: () => ({ requestFrame: () => calls.push("redraw"), post() {} }), bootGoesWithFirstFrame() {}, backendTracker: { seedFromHost() {} }, PREVIEW_ORIGIN: "", takeShare() {},
-    URL, pageUrl: import.meta.url, workerName: "test-core", Worker, control, firstFrameDrawn: false, navigator: {},
+    host: () => ({ requestFrame: () => calls.push("redraw"), post() {} }),
+    bootGoesWithFirstFrame: (_h: unknown, onP?: () => void) => { onFirstPresented = onP; },
+    bootIsTerminal: () => opts?.terminal?.() ?? false,
+    backendTracker: { seedFromHost() {} }, PREVIEW_ORIGIN: "", takeShare() {},
+    URL, pageUrl: import.meta.url, workerName: "test-core", Worker, control, firstFrameDrawn: opts?.firstFrame?.() ?? false, navigator: {},
+    setTimeout: () => 0,
     errors: { flush() {} }, errorPost() {}, bootFailed: () => calls.push("failed"),
     toApp: (data: unknown, worker: Worker) => core.heard(data, worker),
     workerPage: (worker: Worker, receive: (data: unknown) => void, _progress: unknown, onReady: () => void) => {
@@ -596,9 +601,12 @@ function startPage(standalone = false, waitFont?: (p: Promise<unknown>, ms: numb
       start: (make: () => Worker) => core.start(make),
       markReady: (worker: Worker) => core.markReady(worker),
       ended: (worker: Worker) => core.ended(worker),
+      stop: () => core.stop(),
       get current() { return core.current; },
       get handOver() { calls.push("accounts"); return accounts.promise; },
       get ready() { calls.push("ready"); return core.ready; },
+      get isReady() { return core.isReady; },
+      onReady: (cb: () => void) => core.onReady(cb),
     },
     referral: { reset() {}, want() { calls.push("claim"); } },
     bootMarkOut: () => { calls.push("fade"); return fade.promise; },
@@ -617,10 +625,11 @@ function startPage(standalone = false, waitFont?: (p: Promise<unknown>, ms: numb
   return { font, accounts, core, fade, calls, boot, hooks, reports,
     workerReady: () => workerReady!(),
     workerFatal: () => receiveCore!({ fatal: "core failed to start" }),
+    firstFrame: () => { control.setFirstFrame?.(true); onFirstPresented?.(); },
   };
 }
 
-test("the app starts to load early and main waits for the font, handover, core readiness and mark", async () => {
+test("the app starts to load early, overlaps main with worker readiness, and runs fade/claim on live worker ready", async () => {
   const settled = () => new Promise<void>((done) => setImmediate(done));
   for (const standalone of [false, true]) {
     const page = startPage(standalone);
@@ -630,14 +639,15 @@ test("the app starts to load early and main waits for the font, handover, core r
     await settled();
     assert.deepEqual(page.calls, ["host.js", "app.js", "accounts"]);
     page.accounts.resolve();
-    await settled();
-    assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "ready"]);
+    await page.boot;
+    assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", ...(standalone ? [] : ["main"])]);
     page.workerReady();
     await settled();
-    assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "ready", "core done", "claim", "fade"]);
+    // await bootMarkOut() pauses before bootWaits({ showProgress: false }) so progress fades smoothly
+    assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", ...(standalone ? [] : ["main"]), "core done", "claim", "fade"]);
     page.fade.resolve();
-    await page.boot;
-    assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "ready", "core done", "claim", "fade", "wait", ...(standalone ? [] : ["main"])]);
+    await settled();
+    assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", ...(standalone ? [] : ["main"]), "core done", "claim", "fade", "wait"]);
     assert.deepEqual(page.hooks, {});
     assert.deepEqual(page.reports, []);
   }
@@ -656,21 +666,28 @@ test("a failed handover rejects boot and removes the hooks before main", async (
 });
 
 for (const failure of ["fatal", "ended"] as const) {
-  test(`core startup ${failure} leaves main free to start another worker`, async () => {
+  test(`core startup ${failure} leaves main free to start another worker without prematurely firing ready callbacks`, async () => {
+    const settled = () => new Promise<void>((done) => setImmediate(done));
     const page = startPage();
     const failedWorker = page.core.current!;
     if (failure === "fatal") page.workerFatal();
     else failedWorker.onerror!({ message: "worker could not load" });
     await page.core.ready;
     assert.equal(page.core.current, null);
+    assert.equal(page.core.isReady, false);
     assert.deepEqual(page.calls, ["host.js", "app.js"]);
     page.font.resolve();
     page.accounts.resolve();
     page.fade.resolve();
     await page.boot;
-    assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "ready", "claim", "fade", "wait", "main"]);
+    // Worker #1 failed -> main starts Worker #2, but claim/fade/wait must NOT fire yet!
+    assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "main"]);
     assert.ok(page.core.current);
     assert.notEqual(page.core.current, failedWorker);
+    // Only when Worker #2 actually becomes ready do claim/fade/wait run
+    page.workerReady();
+    await settled();
+    assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "main", "core done", "claim", "fade", "wait"]);
     assert.deepEqual(page.hooks, {});
   });
 }
@@ -686,18 +703,549 @@ test("core.ts prepareMain does not block main when inter.woff2 exceeds 1500ms an
   assert.equal(capturedMs, 1500);
   assert.deepEqual(page.calls, ["host.js", "app.js", "accounts"]);
   page.accounts.resolve();
-  await settled();
-  page.workerReady();
-  await settled();
   page.fade.resolve();
   await page.boot;
-  assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "ready", "core done", "claim", "fade", "wait", "main"]);
+  page.workerReady();
+  await settled();
+  assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "main", "core done", "claim", "fade", "wait"]);
   page.font.resolve();
   await settled();
-  assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "ready", "core done", "claim", "fade", "wait", "main", "redraw"]);
+  assert.deepEqual(page.calls, ["host.js", "app.js", "accounts", "main", "core done", "claim", "fade", "wait", "redraw"]);
+});
+
+test("firstReady late arrival skips bootMarkOut/bootWaits when terminal, and skips bootWaits when firstFrameDrawn is already true (background tab)", async () => {
+  const settled = () => new Promise<void>((done) => setImmediate(done));
+  // Case 1: terminal state (bootFailed or bootGuideShown) already active before firstReady settles
+  let terminal = false;
+  const p1 = startPage(false, undefined, { terminal: () => terminal });
+  p1.font.resolve();
+  p1.accounts.resolve();
+  p1.fade.resolve();
+  await p1.boot;
+  terminal = true;
+  p1.workerReady();
+  await settled();
+  assert.equal(p1.calls.includes("claim"), false, "terminal boot must not claim referral on late firstReady");
+  assert.equal(p1.calls.includes("fade"), false, "terminal boot must not fade mark on late firstReady");
+  assert.equal(p1.calls.includes("wait"), false, "terminal boot must not re-arm bootWaits on late firstReady");
+
+  // Case 2: firstFrameDrawn already true (e.g. background tab where rAF is paused) before firstReady settles
+  const p2 = startPage(false);
+  p2.font.resolve();
+  p2.accounts.resolve();
+  p2.fade.resolve();
+  await p2.boot;
+  p2.firstFrame();
+  p2.workerReady();
+  await settled();
+  assert.equal(p2.calls.includes("claim"), true);
+  assert.equal(p2.calls.includes("fade"), true);
+  assert.equal(p2.calls.includes("wait"), false, "must not re-arm 15s stall timer once firstFrameDrawn is already true");
+});
+
+test("bootGoesWithFirstFrame keeps #boot and 15s stall recovery alive while worker ready gate is pending, then removes #boot once both settle", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const boot = new BootElement();
+  const body = new BootElement();
+  body.append(boot);
+  const rafs: (() => void)[] = [];
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevNav = globalThis.navigator;
+  const prevLoc = globalThis.location;
+  const prevProg = (globalThis as Record<string, unknown>).__mbBootProgress;
+  const prevDone = (globalThis as Record<string, unknown>).__mbBootChannelDone;
+  Object.assign(globalThis, {
+    document: {
+      body,
+      visibilityState: "visible",
+      documentElement: { hasAttribute: () => true },
+      getElementById: (id: string) => (id === "boot" && body.children.includes(boot) ? boot : null),
+      createElement: () => new BootElement(),
+    },
+    window: { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout },
+    requestAnimationFrame: (cb: () => void) => { rafs.push(cb); return rafs.length; },
+    location: { hostname: "app.still.fail", reload() {} },
+  });
+  Object.defineProperty(globalThis, "navigator", { value: { language: "en" }, configurable: true });
+
+  const mod = await import("../web/src/mbui/boot.ts") as typeof import("../web/src/mbui/boot.ts");
+  t.after(() => {
+    mod.bootHide();
+    Object.assign(globalThis, { document: prevDoc, window: prevWin, requestAnimationFrame: prevRaf, location: prevLoc });
+    Object.defineProperty(globalThis, "navigator", { value: prevNav, configurable: true });
+    if (prevProg === undefined) delete (globalThis as Record<string, unknown>).__mbBootProgress;
+    else (globalThis as Record<string, unknown>).__mbBootProgress = prevProg;
+    if (prevDone === undefined) delete (globalThis as Record<string, unknown>).__mbBootChannelDone;
+    else (globalThis as Record<string, unknown>).__mbBootChannelDone = prevDone;
+  });
+  const core = new CoreWorker<{ postMessage(m: unknown): void; terminate(): void }>();
+  const gate = { isReady: () => core.isReady, onReady: (cb: () => void) => core.onReady(cb) };
+  const w1 = core.start(() => ({ postMessage() {}, terminate() {} }))!;
+  let presented = 0;
+  let notifyFirst: (() => void) | undefined;
+  mod.bootWaits();
+  mod.bootGoesWithFirstFrame({ addOnFirstPresented: (cb) => { notifyFirst = cb; }, present() {} }, () => { presented++; }, gate);
+
+  // Case A: Worker A marks ready, then dies BEFORE firstFrame, and Worker B starts & hangs
+  core.markReady(w1);
+  assert.equal(core.isReady, true);
+  core.ended(w1);
+  assert.equal(core.isReady, false);
+  const w2 = core.start(() => ({ postMessage() {}, terminate() {} }))!;
+  notifyFirst!();
+  assert.equal(presented, 1);
+  assert.equal(rafs.length, 0, "must not remove #boot when worker #1 died after ready and worker #2 is pending");
+  assert.equal(body.children.includes(boot), true, "#boot must remain mounted while worker #2 is pending");
+
+  // Case B: Worker #2 marks ready (scheduling rAF), then dies BEFORE rAF runs, and Worker #3 starts & hangs
+  core.markReady(w2);
+  assert.equal(rafs.length, 1);
+  core.ended(w2);
+  const w3 = core.start(() => ({ postMessage() {}, terminate() {} }))!;
+  rafs.shift()!();
+  assert.equal(body.children.includes(boot), true, "groundOff must abort before clearWait if live worker died before rAF");
+
+  // 15s stall timer must STILL be alive and fire .again while Worker #3 hangs
+  t.mock.timers.tick(15_000);
+  assert.ok(boot.querySelector(".again"), "15s stall reload button must appear when worker #3 hangs");
+
+  // Once worker #3 actually becomes ready, rAF lifts #boot
+  core.markReady(w3);
+  assert.equal(rafs.length, 1);
+  rafs.shift()!();
+  assert.equal(body.children.includes(boot), false, "#boot must be removed once both first frame and live worker are ready");
+});
+
+test("groundOff re-arms 15s stall recovery if the live worker dies during the 160ms fade window", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const boot = new BootElement();
+  const body = new BootElement();
+  body.append(boot);
+  const rafs: (() => void)[] = [];
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevNav = globalThis.navigator;
+  const prevLoc = globalThis.location;
+  const prevProg = (globalThis as Record<string, unknown>).__mbBootProgress;
+  const prevDone = (globalThis as Record<string, unknown>).__mbBootChannelDone;
+  Object.assign(globalThis, {
+    document: {
+      body,
+      visibilityState: "visible",
+      documentElement: { hasAttribute: () => false },
+      getElementById: (id: string) => (id === "boot" && body.children.includes(boot) ? boot : null),
+      createElement: () => new BootElement(),
+    },
+    window: { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout },
+    requestAnimationFrame: (cb: () => void) => { rafs.push(cb); return rafs.length; },
+    location: { hostname: "app.still.fail", reload() {} },
+  });
+  Object.defineProperty(globalThis, "navigator", { value: { language: "en" }, configurable: true });
+
+  const mod = await import("../web/src/mbui/boot.ts") as typeof import("../web/src/mbui/boot.ts");
+  t.after(() => {
+    mod.bootHide();
+    Object.assign(globalThis, { document: prevDoc, window: prevWin, requestAnimationFrame: prevRaf, location: prevLoc });
+    Object.defineProperty(globalThis, "navigator", { value: prevNav, configurable: true });
+    if (prevProg === undefined) delete (globalThis as Record<string, unknown>).__mbBootProgress;
+    else (globalThis as Record<string, unknown>).__mbBootProgress = prevProg;
+    if (prevDone === undefined) delete (globalThis as Record<string, unknown>).__mbBootChannelDone;
+    else (globalThis as Record<string, unknown>).__mbBootChannelDone = prevDone;
+  });
+
+  const core = new CoreWorker<{ postMessage(m: unknown): void; terminate(): void }>();
+  const gate = { isReady: () => core.isReady, onReady: (cb: () => void) => core.onReady(cb) };
+  const w1 = core.start(() => ({ postMessage() {}, terminate() {} }))!;
+  let notifyFirst: (() => void) | undefined;
+  mod.bootWaits();
+  mod.bootGoesWithFirstFrame({ addOnFirstPresented: (cb) => { notifyFirst = cb; }, present() {} }, undefined, gate);
+
+  // Worker #1 ready + first frame -> rAF starts 160ms fade
+  core.markReady(w1);
+  notifyFirst!();
+  assert.equal(rafs.length, 1);
+  rafs.shift()!();
+  assert.equal(boot.classList.contains("gone"), true);
+
+  // 50ms into the 160ms fade, Worker #1 dies and Worker #2 starts but hangs
+  t.mock.timers.tick(50);
+  core.ended(w1);
+  const w2 = core.start(() => ({ postMessage() {}, terminate() {} }))!;
+
+  // 160ms fade timer completes -> must keep #boot, remove .gone, and re-arm 15s stall recovery
+  t.mock.timers.tick(160);
+  assert.equal(body.children.includes(boot), true, "#boot must remain in DOM when worker died during fade");
+  assert.equal(boot.classList.contains("gone"), false, ".gone class must be removed when fade aborts");
+
+  // Advancing 15s must surface .again reload button
+  t.mock.timers.tick(15_000);
+  assert.ok(boot.querySelector(".again"), "15s stall reload button must appear after fade-abort re-arm");
+
+  // Once Worker #2 becomes ready, rAF + 160ms fade cleanly removes #boot
+  core.markReady(w2);
+  assert.equal(rafs.length, 1);
+  rafs.shift()!();
+  t.mock.timers.tick(160);
+  assert.equal(body.children.includes(boot), false, "#boot must be removed once Worker #2 is ready and fade finishes");
+});
+
+test("groundOff re-arms 15s stall recovery when first frame + bootMarkOut cleared waiting and worker dies before rAF", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const boot = new BootElement();
+  const body = new BootElement();
+  body.append(boot);
+  const rafs: (() => void)[] = [];
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevNav = globalThis.navigator;
+  const prevLoc = globalThis.location;
+  const prevProg = (globalThis as Record<string, unknown>).__mbBootProgress;
+  const prevDone = (globalThis as Record<string, unknown>).__mbBootChannelDone;
+  Object.assign(globalThis, {
+    document: {
+      body,
+      visibilityState: "visible",
+      documentElement: { hasAttribute: () => false },
+      getElementById: (id: string) => (id === "boot" && body.children.includes(boot) ? boot : null),
+      createElement: () => new BootElement(),
+    },
+    window: { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout },
+    requestAnimationFrame: (cb: () => void) => { rafs.push(cb); return rafs.length; },
+    location: { hostname: "app.still.fail", reload() {} },
+  });
+  Object.defineProperty(globalThis, "navigator", { value: { language: "en" }, configurable: true });
+
+  const mod = await import("../web/src/mbui/boot.ts") as typeof import("../web/src/mbui/boot.ts");
+  t.after(() => {
+    mod.bootHide();
+    Object.assign(globalThis, { document: prevDoc, window: prevWin, requestAnimationFrame: prevRaf, location: prevLoc });
+    Object.defineProperty(globalThis, "navigator", { value: prevNav, configurable: true });
+    if (prevProg === undefined) delete (globalThis as Record<string, unknown>).__mbBootProgress;
+    else (globalThis as Record<string, unknown>).__mbBootProgress = prevProg;
+    if (prevDone === undefined) delete (globalThis as Record<string, unknown>).__mbBootChannelDone;
+    else (globalThis as Record<string, unknown>).__mbBootChannelDone = prevDone;
+  });
+
+  const core = new CoreWorker<{ postMessage(m: unknown): void; terminate(): void }>();
+  const gate = { isReady: () => core.isReady, onReady: (cb: () => void) => core.onReady(cb) };
+  const w1 = core.start(() => ({ postMessage() {}, terminate() {} }))!;
+  let notifyFirst: (() => void) | undefined;
+  mod.bootWaits();
+  mod.bootGoesWithFirstFrame({ addOnFirstPresented: (cb) => { notifyFirst = cb; }, present() {} }, undefined, gate);
+
+  // First frame arrives first, then Worker #1 becomes ready (scheduling rAF) and bootMarkOut() clears waiting
+  notifyFirst!();
+  assert.equal(rafs.length, 0);
+  core.markReady(w1);
+  assert.equal(rafs.length, 1);
+  await mod.bootMarkOut();
+
+  // Before rAF(groundOff) runs, Worker #1 dies and Worker #2 starts but hangs
+  core.ended(w1);
+  const w2 = core.start(() => ({ postMessage() {}, terminate() {} }))!;
+
+  // rAF runs groundOff -> !readyGate.isReady() && waiting === 0 -> re-arms 15s stall recovery
+  rafs.shift()!();
+  assert.equal(body.children.includes(boot), true, "#boot must remain in DOM when worker died before rAF");
+  assert.equal(boot.querySelector(".again"), null);
+  t.mock.timers.tick(15_000);
+  assert.ok(boot.querySelector(".again"), "15s stall reload button must appear after groundOff entry re-arm");
+
+  // Once Worker #2 becomes ready, rAF + 160ms fade cleanly removes #boot
+  core.markReady(w2);
+  assert.equal(rafs.length, 1);
+  rafs.shift()!();
+  t.mock.timers.tick(160);
+  assert.equal(body.children.includes(boot), false, "#boot must be removed once Worker #2 is ready and fade finishes");
+});
+
+test("bootGuidePending blocks trailing bootFailed() during cold-start import, restores #boot + 15s stall recovery after first frame, and allows force fallback", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const boot = new BootElement();
+  const body = new BootElement();
+  body.append(boot);
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevLoc = globalThis.location;
+  const prevNav = globalThis.navigator;
+  const prevProg = (globalThis as Record<string, unknown>).__mbBootProgress;
+  const prevDone = (globalThis as Record<string, unknown>).__mbBootChannelDone;
+  Object.assign(globalThis, {
+    document: {
+      body,
+      visibilityState: "visible",
+      documentElement: { hasAttribute: () => true },
+      getElementById: (id: string) => (id === "boot" ? (body.children.find((c) => c === boot || c.id === "boot") ?? null) : null),
+      createElement: () => new BootElement(),
+    },
+    window: { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout },
+    location: { hostname: "app.still.fail", reload() {} },
+  });
+  Object.defineProperty(globalThis, "navigator", { value: { language: "en" }, configurable: true });
+
+  const mod = await import("../web/src/mbui/boot.ts") as typeof import("../web/src/mbui/boot.ts");
+  t.after(() => {
+    mod.bootHide();
+    Object.assign(globalThis, { document: prevDoc, window: prevWin, location: prevLoc });
+    Object.defineProperty(globalThis, "navigator", { value: prevNav, configurable: true });
+    if (prevProg === undefined) delete (globalThis as Record<string, unknown>).__mbBootProgress;
+    else (globalThis as Record<string, unknown>).__mbBootProgress = prevProg;
+    if (prevDone === undefined) delete (globalThis as Record<string, unknown>).__mbBootChannelDone;
+    else (globalThis as Record<string, unknown>).__mbBootChannelDone = prevDone;
+  });
+
+  // Cold-start pending guide: blocks ordinary bootFailed() (2 microtasks later) while keeping 15s stall recovery alive
+  mod.bootWaits();
+  mod.bootGuidePending();
+  assert.equal(mod.bootIsTerminal(), true);
+  await Promise.resolve();
+  await Promise.resolve();
+  mod.bootFailed();
+  assert.equal(boot.querySelector(".again"), null, "ordinary bootFailed() must not flash crash UI during bootGuidePending");
+  t.mock.timers.tick(15_000);
+  assert.ok(boot.querySelector(".again"), "15s stall recovery must remain alive if gpu-page import hangs");
+
+  // Guide mounts -> bootGuideShown + bootGone
+  mod.bootGuideShown();
+  mod.bootGone();
+  assert.equal(body.children.length, 0);
+  mod.bootFailed();
+  assert.equal(body.children.length, 0, "ordinary bootFailed() stays blocked after bootGuideShown");
+  await mod.bootMarkOut();
+
+  // Runtime post-first-frame fatal (when #boot was already removed from DOM): bootGuidePending restores #boot & 15s stall timer
+  mod.bootWaits();
+  mod.bootGone();
+  assert.equal(body.children.length, 0);
+  mod.bootGuidePending();
+  assert.equal(body.children.length, 1, "bootGuidePending must restore #boot if already removed");
+  assert.equal(mod.bootIsTerminal(), true);
+  t.mock.timers.tick(15_000);
+  assert.ok(body.children[0]!.querySelector(".again"), "restored #boot must offer 15s stall reload if gpu-page import hangs");
+
+  // Explicit force fallback still works
+  mod.bootGone();
+  mod.bootFailed({ force: true });
+  assert.equal(body.children.length, 1);
+  assert.equal(mod.bootIsTerminal(), true);
+});
+
+test("core.ts defers non-critical carried assets with carryAssets getter/setter, keeps retryable listeners while in-flight, respects cooldown vs online retry, and unbinds once all loaded", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 10_000 });
+  assert.ok(CORE_TS.includes('detail?.backend === "none" || !hasWebgl2('), "invar:fatal must probe real WebGL2 when backend is omitted");
+  assert.ok(CORE_TS.includes("stop();") && CORE_TS.includes("bootGuidePending();") && CORE_TS.includes(".catch(() => bootFailed({ force: true }))"), "invar:fatal must call stop(), bootGuidePending(), and catch sync showGpuGuide throws");
+  assert.ok(!CORE_TS.includes("name in assets"), "must not use `name in assets` which is always true under carryAssets()");
+  const mbuiHtml = readFileSync(new URL("../web/mbui.html", import.meta.url), "utf8");
+  assert.match(mbuiHtml, /<textarea[^>]*id="ime"[^>]*aria-label=/, "#ime textarea must have an accessible label");
+  const robots = readFileSync(new URL("../web/public/robots.txt", import.meta.url), "utf8");
+  assert.match(robots, /^User-agent:\s*\*\nAllow:\s*\/\s*$/m, "web/public/robots.txt must allow crawling on prod");
+
+  // Simulate real carryAssets() pre-defined getter/setter where `name in assets` is ALWAYS true even before bytes arrive
+  const assets: Record<string, Uint8Array | undefined> = {};
+  for (const name of ["jetbrains_mono.ttf", "math_glyphs.gz", "share_400.gz", "share_600.gz"]) {
+    let held: Uint8Array | undefined;
+    Object.defineProperty(assets, name, {
+      configurable: true,
+      enumerable: true,
+      get: () => held,
+      set: (v: Uint8Array | undefined) => { held = v; },
+    });
+  }
+  assert.equal("math_glyphs.gz" in assets, true);
+
+  const start = CORE_TS.indexOf("const DEFERRED_CARRIED =");
+  const end = CORE_TS.indexOf("// mbui.html's mark while the app comes", start);
+  assert.ok(start > 0 && end > start);
+  const fetched: string[] = [];
+  let mathPending = Promise.withResolvers<boolean>();
+  let mathAttempt = 0;
+  let redraws = 0;
+  let idleCb: (() => void) | undefined;
+  const listeners = new Map<string, Set<() => void>>();
+  const globals: { requestIdleCallback?: (cb: () => void) => number } = {
+    requestIdleCallback: (cb: () => void) => { idleCb = cb; return 1; },
+  };
+  const posted: Array<[string, string]> = [];
+  const timeouts: Array<[string, number | undefined]> = [];
+  const runDeferred = vm.runInNewContext(
+    `${stripTypeScriptTypes(CORE_TS.slice(start, end))}\n({ scheduleDeferredCarried, loadDeferredCarriedNow })`,
+    {
+      Date,
+      assets,
+      globalThis: globals,
+      host: () => ({
+        requestFrame: () => { redraws++; },
+        post: (ch: string, data: string) => { posted.push([ch, data]); },
+      }),
+      addEventListener: (ev: string, fn: () => void) => {
+        if (!listeners.has(ev)) listeners.set(ev, new Set());
+        listeners.get(ev)!.add(fn);
+      },
+      removeEventListener: (ev: string, fn: () => void) => {
+        listeners.get(ev)?.delete(fn);
+      },
+      fetchCarried: async (name: string, _url?: string, timeoutMs?: number): Promise<boolean> => {
+        fetched.push(name);
+        timeouts.push([name, timeoutMs]);
+        if (name === "math_glyphs.gz") {
+          mathAttempt++;
+          if (mathAttempt === 1) return mathPending.promise;
+          assets[name] = Uint8Array.of(1);
+          return true;
+        }
+        if (name === "share_400.gz" && posted.length === 0) {
+          return false;
+        }
+        assets[name] = Uint8Array.of(1);
+        return true;
+      },
+    },
+  ) as { scheduleDeferredCarried(): void; loadDeferredCarriedNow(forceRetry?: boolean): void };
+
+  assert.deepEqual(fetched, [], "zero deferred fetches before first frame");
+  runDeferred.scheduleDeferredCarried();
+  runDeferred.scheduleDeferredCarried();
+  assert.deepEqual(fetched, [], "scheduling alone must not fetch synchronously");
+  assert.equal(listeners.get("pointerdown")?.size, 1);
+  assert.equal(listeners.get("keydown")?.size, 1);
+  assert.equal(listeners.get("online")?.size, 1);
+  assert.equal(typeof idleCb, "function");
+
+  // First interaction triggers all 4; math_glyphs is still in flight, share_400 fails once and notifies asset:share_failed
+  for (const fn of listeners.get("pointerdown")!) fn();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(fetched, ["jetbrains_mono.ttf", "math_glyphs.gz", "share_400.gz", "share_600.gz"]);
+  assert.ok(timeouts.every(([, ms]) => ms === 15_000), "deferred carried assets must pass 15s timeout");
+  assert.deepEqual(posted, [["asset:share_failed", ""]], "failed share font must post asset:share_failed to unlock export");
+  assert.equal(redraws, 2);
+
+  // Another click while math_glyphs is still in-flight must not exhaust the listener or double-fetch (share_400 is in cooldown)
+  for (const fn of listeners.get("pointerdown")!) fn();
+  assert.equal(listeners.get("pointerdown")?.size, 1, "listener must stay bound while assets are still incomplete");
+  assert.equal(fetched.length, 4);
+
+  // math_glyphs fails (returns false) — must NOT be marked loaded even though `"math_glyphs.gz" in assets` is true
+  mathPending.resolve(false);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(listeners.get("pointerdown")?.size, 1);
+
+  // Immediate click within 2000ms cooldown does not spam retry
+  for (const fn of listeners.get("pointerdown")!) fn();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(fetched.length, 4, "cooldown suppresses immediate pointerdown spam");
+
+  // `online` event bypasses cooldown and retries ONLY the failed math_glyphs.gz and share_400.gz, then unbinds all listeners
+  for (const fn of listeners.get("online")!) fn();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(fetched, ["jetbrains_mono.ttf", "math_glyphs.gz", "share_400.gz", "share_600.gz", "math_glyphs.gz", "share_400.gz"]);
+  assert.equal(redraws, 4);
+  assert.equal(listeners.get("pointerdown")?.size, 0, "pointerdown unbound once all deferred assets loaded");
+  assert.equal(listeners.get("keydown")?.size, 0, "keydown unbound once all deferred assets loaded");
+  assert.equal(listeners.get("online")?.size, 0, "online unbound once all deferred assets loaded");
+});
+
+test("invar:fatal calls stop() (cores + peripherals), sets bootGuidePending synchronously, and catches sync showGpuGuide throws", async () => {
+  const start = CORE_TS.indexOf("function hearErrors(): void {");
+  const end = CORE_TS.indexOf("/// What worker `from` says", start);
+  const stopFnStart = CORE_TS.indexOf("function stop(): void {");
+  const stopFnEnd = CORE_TS.indexOf("\n}\n", stopFnStart) + 3;
+  assert.ok(start > 0 && end > start && stopFnStart > 0 && stopFnEnd > stopFnStart);
+  const src = `${stripTypeScriptTypes(CORE_TS.slice(stopFnStart, stopFnEnd))}\n${stripTypeScriptTypes(CORE_TS.slice(start, end)).replace('import("./gpu-page.ts")', "importGpuPage()")}`;
+
+  const runFatalCase = async (mode: "pending" | "sync-throw" | "ok") => {
+    const events: string[] = [];
+    const handlers = new Map<string, (ev: unknown) => void>();
+    const gpuImport = Promise.withResolvers<{ showGpuGuide(): void }>();
+    vm.runInNewContext(`${src}\nhearErrors();`, {
+      errorsHeard: false,
+      firstFrameDrawn: false,
+      WEB_FATAL: "web_fatal",
+      thrownText,
+      isNoise,
+      reportClientError: () => {},
+      document: { createElement: () => ({}) },
+      hasWebgl2: () => false,
+      driveHeld: { clear: () => events.push("driveHeld.clear") },
+      peripherals: { stop: () => events.push("peripherals.stop") },
+      cores: { stop: () => events.push("cores.stop") },
+      bootGuidePending: () => events.push("bootGuidePending"),
+      bootGuideShown: () => events.push("bootGuideShown"),
+      bootGone: () => events.push("bootGone"),
+      bootFailed: (opts?: { force?: boolean }) => events.push(opts?.force ? "bootFailed:force" : "bootFailed"),
+      retryBoot: <T>(fn: () => Promise<T>) => fn(),
+      importGpuPage: () => gpuImport.promise,
+      backendTracker: {
+        onBackendEvent() {},
+        onFatalEvent(_ev: unknown, hooks: { onBootFailed(): void }) { hooks.onBootFailed(); },
+      },
+      addEventListener: (name: string, fn: (ev: unknown) => void) => handlers.set(name, fn),
+    });
+    // Default WebGL2 fatal event has NO `backend` field in detail
+    handlers.get("invar:fatal")!({ detail: { error: "webgl2 context null" } });
+    await new Promise((r) => setImmediate(r));
+    if (mode === "pending") {
+      assert.deepEqual(events, ["driveHeld.clear", "peripherals.stop", "cores.stop", "bootGuidePending"]);
+      return;
+    }
+    if (mode === "sync-throw") {
+      gpuImport.resolve({ showGpuGuide() { throw new Error("dom unavailable"); } });
+      await new Promise((r) => setImmediate(r));
+      assert.deepEqual(events, ["driveHeld.clear", "peripherals.stop", "cores.stop", "bootGuidePending", "bootFailed:force"]);
+      return;
+    }
+    gpuImport.resolve({ showGpuGuide() { events.push("showGpuGuide"); } });
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(events, ["driveHeld.clear", "peripherals.stop", "cores.stop", "bootGuidePending", "showGpuGuide", "bootGuideShown", "bootGone"]);
+  };
+
+  await runFatalCase("pending");
+  await runFatalCase("sync-throw");
+  await runFatalCase("ok");
+});
+
+test("fetchOptionalAsset aborts and returns null on explicit 15s timeout, leaves default untimed, and fetchCarried rejects non-gzip .gz payloads", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const prevFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = prevFetch; });
+  let slowResolve: ((res: Response) => void) | undefined;
+  globalThis.fetch = ((url: unknown, init?: RequestInit) => new Promise((resolve, reject) => {
+    if (String(url).includes("inter.woff2")) slowResolve = resolve;
+    init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+  })) as unknown as typeof fetch;
+
+  const { fetchOptionalAsset } = await import("../web/src/mbui/boot.ts");
+  const timed = fetchOptionalAsset("/mbui/assets/math_glyphs.gz", 15_000);
+  const untimed = fetchOptionalAsset("/mbui/assets/inter.woff2");
+  t.mock.timers.tick(15_000);
+  assert.equal(await timed, null, "stalled deferred fetchOptionalAsset must abort and return null after 15s");
+  slowResolve!(new Response(Uint8Array.of(0x77, 0x4f, 0x46, 0x32), { status: 200 }));
+  assert.deepEqual(await untimed, Uint8Array.of(0x77, 0x4f, 0x46, 0x32), "default timeoutMs=0 must not abort slow inter.woff2");
+
+  // Verify core.ts fetchCarried rejects non-gzip magic bytes for *.gz
+  const fcStart = CORE_TS.indexOf("const fetchCarried =");
+  const fcEnd = CORE_TS.indexOf("const starting =", fcStart);
+  assert.ok(fcStart > 0 && fcEnd > fcStart);
+  const assets: Record<string, Uint8Array> = {};
+  const fetchCarried = vm.runInNewContext(
+    `${stripTypeScriptTypes(CORE_TS.slice(fcStart, fcEnd))}\nfetchCarried`,
+    {
+      assets,
+      appFile: (n: string) => `/mbui/${n}`,
+      fetchOptionalAsset: async (url: string) => url.includes("bad") ? Uint8Array.of(0x3c, 0x21, 0x64) : Uint8Array.of(0x1f, 0x8b, 0x08),
+    },
+  ) as (name: string, url?: string, timeoutMs?: number) => Promise<boolean>;
+  assert.equal(await fetchCarried("math_glyphs.gz", "/mbui/assets/bad.gz"), false, "non-gzip magic must return false");
+  assert.equal("math_glyphs.gz" in assets, false);
+  assert.equal(await fetchCarried("math_glyphs.gz", "/mbui/assets/good.gz"), true, "valid gzip magic must return true");
+  assert.deepEqual(assets["math_glyphs.gz"], Uint8Array.of(0x1f, 0x8b, 0x08));
 });
 
 class BootElement extends EventTarget {
+  id = "";
   className = "";
   style: Record<string, string> = {};
   textContent = "";
@@ -727,6 +1275,10 @@ class BootElement extends EventTarget {
       node.#parent = this;
       this.children.push(node);
     }
+  }
+  appendChild(node: BootElement) {
+    this.append(node);
+    return node;
   }
   remove() {
     if (this.#parent) this.#parent.children = this.#parent.children.filter((child) => child !== this);
@@ -1363,7 +1915,7 @@ test("WASM SHA-256 hashes flow from appFile/preloadApp into app.js wasmUrl and c
 
   // First-visit SW registration when controller and reg.active are initially null waits for serviceWorker.ready
   const swStart = CORE_TS.indexOf("void navigator.serviceWorker?.register");
-  const swEnd = CORE_TS.indexOf("for (const name of", swStart);
+  const swEnd = CORE_TS.indexOf("/// The host's say of pushes", swStart);
   assert.ok(swStart > 0 && swEnd > swStart);
   const posted: unknown[] = [];
   const ready = Promise.withResolvers<{ active: { postMessage: (m: unknown) => void } }>();

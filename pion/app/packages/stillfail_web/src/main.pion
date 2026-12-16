@@ -40,10 +40,7 @@ fn install_web_assets() -> Unit {
   store.install()
   ui::on_message("asset:jetbrains_mono.ttf", fn(_, b) {
     match b {
-      Some(bytes) => {
-        store.provide_code_face(bytes)
-        sf::give_faces()
-      }
+      Some(bytes) => store.provide_code_face(bytes)
       None => ()
     }
   })
@@ -70,7 +67,10 @@ fn install_web_assets() -> Unit {
     match b {
       Some(bytes) => {
         carried.regular = bytes
-        sfbase::register_share_files(fn() { share_files_of(carried) })
+        if carried.regular.length() > 0 && carried.semibold.length() > 0 {
+          sfbase::register_share_files(fn() { share_files_of(carried) })
+          ignore(sfbase::share_face_given())
+        }
         hostapi::request_frame()
       }
       None => ()
@@ -80,11 +80,18 @@ fn install_web_assets() -> Unit {
     match b {
       Some(bytes) => {
         carried.semibold = bytes
-        sfbase::register_share_files(fn() { share_files_of(carried) })
+        if carried.regular.length() > 0 && carried.semibold.length() > 0 {
+          sfbase::register_share_files(fn() { share_files_of(carried) })
+          ignore(sfbase::share_face_given())
+        }
         hostapi::request_frame()
       }
       None => ()
     }
+  })
+  ui::on_message("asset:share_failed", fn(_, _) {
+    sfbase::mark_share_files_failed()
+    hostapi::request_frame()
   })
 }
 
