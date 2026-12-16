@@ -543,6 +543,8 @@ fn ClientCore::station_stream_opened(
   restored : Bool = false,
 ) -> Unit {
   self.station_contact(st).heard(self.choose_now(), self.rt, self.station_contact_due)
+  // (its inbox owed from now where its stream went on from a cursor a run before kept, till a carry settles)
+  if restored { self.inbox_mark_needed(st) }
   self.downloads_station_back(st)
   if resumed { self.archive_tune(st) } else { self.archive_changed(st) }
   self.fill_station_back(st)
@@ -590,16 +592,17 @@ fn ClientCore::station_stream_opened(
     self.history_stream_opened(st)
   }
   // (background reconnect fan-out held to `RECONNECT_BG_BUDGET` bytes across stations, three cold at once)
-  self.start_reconnect_bg(st, resumed)
+  self.start_reconnect_bg(st, resumed, restored=restored)
 }
 
-fn ClientCore::start_reconnect_bg(self : ClientCore, st : String, resumed : Bool) -> Unit {
+fn ClientCore::start_reconnect_bg(self : ClientCore, st : String, resumed : Bool, restored : Bool = false) -> Unit {
+  // (what one queued still owes goes with whichever takes the place, one in front of the person too)
+  let (resumed, restored) = match self.reconnect_bg_queued.get(st) {
+    Some(prev) => (prev.0 && resumed, prev.1 || restored)
+    None => (resumed, restored)
+  }
   if !self.reconnect_bg_slots.take(st, front=self.focus_shows_station(st)) {
-    let next_resumed = match self.reconnect_bg_queued.get(st) {
-      Some(prev) => prev && resumed
-      None => resumed
-    }
-    self.reconnect_bg_queued.set(st, next_resumed)
+    self.reconnect_bg_queued.set(st, (resumed, restored))
     return
   }
   self.reconnect_bg_queued.remove(st)
@@ -608,7 +611,7 @@ fn ClientCore::start_reconnect_bg(self : ClientCore, st : String, resumed : Bool
   self.reconnect_bg_scopes.set(st, bg)
   let prev_active = self.active_reconnect_bg
   self.active_reconnect_bg = Some(bg)
-  self.run_reconnect_bg_block(st, resumed)
+  self.run_reconnect_bg_block(st, resumed, restored=restored)
   self.active_reconnect_bg = prev_active
   self.reconnect_bg_step_done(bg)
 }
@@ -636,10 +639,10 @@ fn ClientCore::reconnect_bg_pump(self : ClientCore) -> Unit {
   let mut turn = self.reconnect_bg_slots.turns()
   while turn.length() > 0 {
     for st in turn {
-      let resumed = self.reconnect_bg_queued.get(st).unwrap_or(false)
+      let (resumed, restored) = self.reconnect_bg_queued.get(st).unwrap_or((false, false))
       self.reconnect_bg_queued.remove(st)
       if self.station_read_open(st) && self.station_transport_of(st).is_some() {
-        self.start_reconnect_bg(st, resumed)
+        self.start_reconnect_bg(st, resumed, restored=restored)
       }
       self.reconnect_bg_slots.settle(st)
     }
@@ -719,7 +722,7 @@ fn ClientCore::reconnect_bg_clear(self : ClientCore) -> Unit {
   self.reconnect_bg_slots.clear()
 }
 
-fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : Bool) -> Unit {
+fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : Bool, restored : Bool = false) -> Unit {
   if !resumed { self.drive_transfers_stream_opened(st) }
   self.projects_info_station_back(st)
   self.plugins_stream_opened(st)
@@ -729,7 +732,9 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
   if !resumed || self.progress_owed_to(st) {
     self.progress_carry(st)
   }
-  if !resumed || self.inbox_owed_to(st) {
+  // (and its inbox where its stream went on from a cursor a run before kept: an event it told then may have been
+  // passed as heard before it was taken)
+  if !resumed || restored || self.inbox_owed_to(st) {
     self.inbox_carry(st)
   }
   if !resumed || self.board_owed_to(st) {
@@ -812,6 +817,13 @@ fn ClientCore::run_reconnect_bg_block(self : ClientCore, st : String, resumed : 
   if self.adb_owner_at(st).is_some() {
     self.adb_read_grants_k(st, fn() -> Unit { () })
   }
+}
+
+/// A station's stream that missed what changed (`missed`): its history read again as a stream opening reads it, and its
+/// person's inbox (`inboxState`), whose event it may have missed too.
+fn ClientCore::station_stream_missed(self : ClientCore, station : String) -> Unit {
+  self.history_stream_opened(station)
+  self.inbox_carry(station)
 }
 
 /// What a station told of what it holds in memory alone (`station/sync.ts` `#event`), as its stream's drain hands it.

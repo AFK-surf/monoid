@@ -229,7 +229,7 @@ pub struct ClientCore {
   /// Cross-station background reconnect read slots by bytes (`read_slots.pion`, `RECONNECT_BG_BUDGET`).
   pub reconnect_bg_slots : ReadSlots
   reconnect_bg_scopes : Map[String, ReconnectBgScope]
-  reconnect_bg_queued : Map[String, Bool]
+  reconnect_bg_queued : Map[String, (Bool, Bool)]
   mut reconnect_bg_seq : Int64
   mut active_reconnect_bg : Option[ReconnectBgScope]
   /// Cross-station archived-chat page read slots by bytes (`read_slots.pion`, `ARCHIVE_BUDGET`).
@@ -335,6 +335,11 @@ pub struct ClientCore {
   mut inbox_wake_at : Option[Int64]
   /// What the inbox's overlay on `workspaceMarks` made last, held in memory alone (`cc_inbox_memo.pion`).
   inbox_memo : InboxMemo
+  /// Each station's inbox carry asked last (`ws/id`) and the last that settled: a carry asked again while one is out is
+  /// owed till the latest settles, so a late answer to an older one never clears it (`cc_inbox_state.pion`).
+  mut inbox_carry_seq : Int64
+  inbox_carry_wanted : Map[String, Int64]
+  inbox_carry_settled : Map[String, Int64]
   /// The files of board drafts going up now, by id: one at a time (`views/board-drafts.ts` `#going`).
   board_going : Map[String, Bool]
   /// Whether this device's push registration was given to the cloud (`attend.ts` `#pushing`): a notice then shows on a
@@ -819,6 +824,9 @@ pub fn ClientCore::new(
     inbox_wake_gen: 0L,
     inbox_wake_at: None,
     inbox_memo: InboxMemo::new(),
+    inbox_carry_seq: 0L,
+    inbox_carry_wanted: Map::new(),
+    inbox_carry_settled: Map::new(),
     board_going: Map::new(),
     push_pushing: false,
     push_gen: 0L,

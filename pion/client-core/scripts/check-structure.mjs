@@ -126,6 +126,11 @@
 //    few whose feedback is elsewhere (the page shown at once, the row it acts on) are each in `R18_ELSEWHERE`, by their
 //    file and words, with where; it only falls (`R18_ELSEWHERE_MOST`), and an entry no control has fails.
 //
+// 19. Every event `ClientCore::station_memory_told` (`packages/sync/src/cc_station_reads.pion`) takes by its name
+//    (`name == "…"`) is one `is_memory_event` (`packages/sync/src/station_events.pion`) hands it, but those the stream
+//    makes itself and hands it otherwise (`MEMORY_MADE`): an event taken there and not let through is dropped on the
+//    stream unseen. Each of `MEMORY_MADE` is one it takes, or its entry goes.
+//
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
 import fs from "node:fs";
@@ -217,6 +222,16 @@ const PROTOCOL_SRC = "packages/protocol/src/protocol.pion";
 const NEVER_SERVED = [[/\/messages\/.*\/edit/, "edit-route"], [/\/cards\/.*\/answer/, "card-answer-route"], [/\/events\?after=/, "events-after-param"]];
 // Rule 16: the one source that may say what a chat no one named is called.
 const TITLES_SRC = "packages/views/src/titles_view.pion";
+// Rule 19: the events the stream makes itself and hands `station_memory_told` past `is_memory_event`, each with where.
+const MEMORY_MADE = {
+  "moves-current": "station_events_stream.pion: a burst that made a move current",
+  "overview-pace": "overview_replay.pion: an overview whose pace moved",
+  "chat-moved": "station_events_stream.pion: a move kept (`keep_moved_event`) as it commits",
+  "session-came": "station_events_stream.pion: a session come from another station",
+  "live-rates-opened": "station_events_stream.pion: a stream opened, its live rates asked again",
+};
+const MEMORY_TOLD = { file: "packages/sync/src/cc_station_reads.pion", fn: "ClientCore::station_memory_told" };
+const MEMORY_GATE = { file: "packages/sync/src/station_events.pion", fn: "is_memory_event" };
 // Rule 18: the controls, what names a write on its way, the words of a control beside the one that acts, and the
 // controls whose feedback is elsewhere (`<package>/src/<file>#<its words' key>`: where), which only fall.
 const R18_CONTROLS = ["button_node", "action_box_node", "icon_button_node", "text_action_node"];
@@ -1329,6 +1344,31 @@ function checkSessionTopics(text) {
   return [`${PROTOCOL_SRC}: the topics addressed to a session are ${JSON.stringify(got)}, not ${JSON.stringify(SESSION_TOPICS)} (SESSION_TOPICS): decide a topic added or taken away there too`];
 }
 
+/// Rule 19: the names `name == "…"` (or `"…" == name`) compares in function `fn` of `text` (its comments aside, never
+/// another value's `.name`), or null where none is.
+function namesCompared(text, fn) {
+  const body = fnBodyOf(withoutLineComments(text), fn);
+  if (body === null) return null;
+  return new Set([...body.matchAll(/(?<![.\w])name\s*==\s*"([^"]+)"|"([^"]+)"\s*==\s*name(?![.\w])/g)].map((m) => m[1] ?? m[2]));
+}
+
+/// Rule 19: each event `station_memory_told` (`toldText`) takes that `is_memory_event` (`gateText`) lets through to it
+/// nowhere, and each of `made` it takes not.
+function checkMemoryEvents(toldText, gateText, made = MEMORY_MADE) {
+  const told = namesCompared(toldText, MEMORY_TOLD.fn);
+  const gate = namesCompared(gateText, MEMORY_GATE.fn);
+  if (told === null) return [`${MEMORY_TOLD.file}: \`${MEMORY_TOLD.fn}\` not found`];
+  if (gate === null) return [`${MEMORY_GATE.file}: \`${MEMORY_GATE.fn}\` not found`];
+  const errors = [];
+  for (const n of told) {
+    if (!gate.has(n) && !Object.hasOwn(made, n)) errors.push(`${MEMORY_GATE.file}: \`${MEMORY_GATE.fn}\` lets no "${n}" through, which \`${MEMORY_TOLD.fn}\` takes: the stream drops it unseen (add it there, or to MEMORY_MADE where the stream makes it itself)`);
+  }
+  for (const n of Object.keys(made)) {
+    if (!told.has(n)) errors.push(`check-structure.mjs: MEMORY_MADE's "${n}" is taken by \`${MEMORY_TOLD.fn}\` nowhere: take it out`);
+  }
+  return errors;
+}
+
 /// Rule 15: every `.pion`, `.c` and `.h` file under `base`, by its path under it.
 function routedSources(base = root) {
   const out = [];
@@ -1969,6 +2009,30 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(errors.length === 2 && errors.every((e) => e.includes("must be covered")), "rule 17: removing author breaks both reads");
     assert(checkOutlinePlans(() => "").length === 1, "rule 17: missing SQL fails");
   }
+  {
+    const told = (...names) => `pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : String, data : Json) -> Unit {\n${names.map((n, i) => `  ${i ? "} else if" : "if"} name == "${n}" {\n    f()\n`).join("")}  }\n}\n`;
+    const gate = (...names) => `fn is_memory_event(name : String) -> Bool {\n  ${names.map((n) => `name == "${n}"`).join(" ||\n  ")} ||\n  is_vault_event(name)\n}\n`;
+    const made = { "chat-moved": "made" };
+    assert(checkMemoryEvents(told("stars", "inboxState", "chat-moved"), gate("stars", "inboxState"), made).length === 0, "rule 19: every event taken let through, or made by the stream, passes");
+    const missing = checkMemoryEvents(told("stars", "inboxState", "chat-moved"), gate("stars"), made);
+    assert(missing.length === 1 && missing[0].includes('"inboxState"'), "rule 19: an event taken and not let through fails");
+    assert(checkMemoryEvents(told("stars", "inboxState", "chat-moved"), gate("stars") + '// name == "inboxState"\n', made).length === 1, "rule 19: a comment lets nothing through");
+    const spread = 'pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : String, data : Json) -> Unit {\n  if name == "stars" {\n    f()\n  } else if\n    // (moved: name == "presets")\n    name ==\n    "chat-moved" {\n    g()\n  }\n}\n';
+    assert(checkMemoryEvents(spread, gate("stars"), made).length === 0, "rule 19: over lines, a comment's name taken as none");
+    assert(checkMemoryEvents(told("stars").replace('name == "stars"', 'row.name == "bogus" || name == "stars"'), gate("stars"), {}).length === 0, "rule 19: another value's .name is not the event's");
+    const reversed = told("stars").replace('name == "stars"', '"inboxState" == name');
+    assert(checkMemoryEvents(reversed, gate("stars"), {}).some((e) => e.includes('"inboxState"')), "rule 19: \"x\" == name is compared too");
+    assert(checkMemoryEvents(reversed, gate("inboxState"), {}).length === 0, "rule 19: \"x\" == name let through passes");
+    assert(checkMemoryEvents(told("constructor"), gate("stars"), {}).length === 1, "rule 19: a name MEMORY_MADE inherits is not made");
+    const dead = checkMemoryEvents(told("stars"), gate("stars"), made);
+    assert(dead.length === 1 && dead[0].includes("MEMORY_MADE's \"chat-moved\""), "rule 19: a made event taken nowhere fails");
+    assert(checkMemoryEvents("", gate("stars"), made).length === 1 && checkMemoryEvents(told("stars"), "", {}).length === 1, "rule 19: a function not found fails");
+    const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
+    assert(checkMemoryEvents(read(MEMORY_TOLD.file), read(MEMORY_GATE.file)).length === 0, "rule 19: the sources as they stand pass");
+    const without = read(MEMORY_GATE.file).replace(/(?<![.\w])name\s*==\s*"inboxState"\s*\|\|/, "");
+    assert(without !== read(MEMORY_GATE.file), "rule 19: inboxState taken out of is_memory_event");
+    assert(checkMemoryEvents(read(MEMORY_TOLD.file), without).some((e) => e.includes('"inboxState"')), "rule 19: inboxState left out of is_memory_event fails");
+  }
   console.log("check-structure self-test: ok");
 }
 
@@ -2020,11 +2084,12 @@ if (process.argv.includes("--self-test")) {
     ...checkChatTitles(files, read),
     ...checkOutlinePlans(read),
     ...checkControlsShowWrites(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8"), classes),
+    ...checkMemoryEvents(read(MEMORY_TOLD.file), read(MEMORY_GATE.file)),
   ];
   if (errors.length > 0) {
     console.error(errors.join("\n"));
     process.exit(1);
   }
   const listed = Object.keys(OVER).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it`);
 }
