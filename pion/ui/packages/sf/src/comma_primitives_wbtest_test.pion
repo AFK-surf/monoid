@@ -214,3 +214,28 @@ test "Comma dock keeps its base and the search field keeps its own rim" {
   }
   set_comma_look(saved)
 }
+
+///|
+test "a mounted Comma field and filter chip follow repeated look changes" {
+  let saved = comma_look_now()
+  let t = primitive_scene(true, Look::Wide, fn(root) {
+    input_node(root, ui::Field::new(), solid=true) |> ignore
+    filter_toggle_chip_node(root, fn() { "Active" }, fn() { true }, fn() { }) |> ignore
+  })
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let held = tree.bindings_held()
+  for comma in [true, false, true, false, true] {
+    set_comma_look(comma)
+    t.run_for(ui::move_most_ms)
+    let drawn = tree.drawn()
+    let field = collections::opt_unwrap(collections::arr_iter(drawn).find_first(fn(d) { d.w > 124.0 && d.edge.0 > 0.0 }))
+    if (field.shadow.0 > 0.0) != comma { panic("stale field shadow") }
+    let chip = collections::opt_unwrap(collections::arr_iter(drawn).find_first(fn(d) { d.w <= 124.0 && d.edge.0 > 0.0 }))
+    let p = theme().p
+    let edge = if comma { (comma_control_edge_w, p.line_strong) } else { (control_edge_w, alpha(p.accent, 0.35)) }
+    if chip.edge != edge || (chip.radius == comma_menu_row_corner) != comma { panic("stale filter chip") }
+    if comma && tree.bindings_held() != held { panic("look change added bindings") }
+  }
+  t.dispose()
+  set_comma_look(saved)
+}
