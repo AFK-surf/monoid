@@ -5532,8 +5532,11 @@ let init_app_frame : Unit = {
 }
 
 // app_icon_choice.pion: what the host said it offers, as last read; the icon asked and not answered; the thumbnails
+// monoid-process-global: the app's icon is the process's (its host's), one for every window
 let app_icon_said_now : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+// monoid-process-global: one change asked of the host at a time, whichever window asked it
 let app_icon_asking : signals::Signal[Option[String]] = signals::signal(Option::None)
+// monoid-process-global: where the build's thumbnails are, registered once as the app starts
 let app_icon_thumbs : signals::Ref[(String) -> String] = signals::ref_new(fn(_) { "" })
 
 // origin: source_owner.mbt:32:1:61:73
