@@ -1,0 +1,72 @@
+// A partial index enumerates only marked chats. SQLite otherwise favors chat_listed,
+// which includes every live chat, even when only one has a mark.
+import "sql"
+import "store"
+import "base_codec"
+
+let MARKS_JOIN : String = "chat AS c INDEXED BY chat_marks LEFT JOIN chat_marks_row AS m ON m.station = c.station AND m.id = c.id"
+let MARKS_FILTER : String = "c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)"
+pub let MARKS_MANY : String = "SELECT c.station, c.id, m.last_active, m.json, m.unread FROM json_each(?) AS s CROSS JOIN " + MARKS_JOIN + " WHERE c.station = s.value AND " + MARKS_FILTER
+pub let MARKS_ONE : String = "SELECT c.id, m.last_active, m.json, m.unread FROM " + MARKS_JOIN + " WHERE c.station = ? AND " + MARKS_FILTER
+pub let MARKS_MISSES : String = "SELECT j.key, c.last_active, c.json, c.unread FROM json_each(?) AS j CROSS JOIN chat AS c ON c.station = json_extract(j.value, '$[0]') AND c.archived = 0 AND c.id = json_extract(j.value, '$[1]')"
+
+pub fn MarksMemo::flush_marks_rows(self : MarksMemo, db : sql::Sql) -> sql::SqlResult[Int] {
+  self.marks_pending.flush(db)
+}
+
+// Keep the index order even when hits and misses alternate. The second read addresses
+// each missing record by its full primary key and puts it back in its original slot.
+fn MarksMemo::cold_rows(self : MarksMemo, db : sql::Sql, arg : String, many : Bool) -> Option[Array[(String, String, Int64, String, Option[Int64])]] {
+  if !db.verified_tables.contains(store::CHAT_MARKS_ROW) || !db.verified_tables.contains("chat_marks") || db.indexes_later.contains("chat_marks") { return None }
+  let rows : Array[(String, String, Int64, String, Option[Int64])] = []
+  let missing : Array[base_codec::Json] = []
+  let slots : Array[Int] = []
+  let offset = if many { 1 } else { 0 }
+  let stmt = if many { MARKS_MANY } else { MARKS_ONE }
+  match db.query_each(stmt, [sql::SqlParam::Text(arg)], fn(r : sql::SqlRow) -> Bool {
+    let st = if many { r.col_text(0) } else { arg }
+    let id = r.col_text(offset)
+    match r.col_opt_text(offset + 2) {
+      Some(raw) => rows.push((st, id, r.col_int64(offset + 1), raw, r.col_opt_int64(offset + 3)))
+      None => {
+        slots.push(rows.length())
+        missing.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_str(id)]))
+        rows.push((st, id, 0L, "", None))
+      }
+    }
+    true
+  }) {
+    sql::SqlResult::Err(e) => {
+      if e.message.contains("no such index") || e.message.contains("cannot use index") || e.message.contains("no query solution") {
+        db.verified_tables.remove("chat_marks")
+      }
+      return None
+    }
+    _ => ()
+  }
+  if slots.length() == 0 { return Some(rows) }
+  let gen = db.table_generation("chat")
+  let losses = db.soon_rollback_count()
+  let params = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(missing)))]
+  let found = [0]
+  match db.query_each(MARKS_MISSES, params, fn(r : sql::SqlRow) -> Bool {
+    let slot = slots[r.col_int(0)]
+    let row = rows[slot]
+    let raw = r.col_text(2)
+    let text = if db.is_read_only() { raw } else { store::chat_marks_slim_json(raw) }
+    rows[slot] = (row.0, row.1, r.col_int64(1), text, r.col_opt_int64(3))
+    found[0] += 1
+    true
+  }) {
+    sql::SqlResult::Err(_) => return None
+    _ => ()
+  }
+  if found[0] != slots.length() || gen != db.table_generation("chat") || losses != db.soon_rollback_count() { return None }
+  if !db.is_read_only() {
+    for slot in slots {
+      let row = rows[slot]
+      self.marks_pending.hold(db, row.0, row.1, row.2, row.4, row.3)
+    }
+  }
+  Some(rows)
+}

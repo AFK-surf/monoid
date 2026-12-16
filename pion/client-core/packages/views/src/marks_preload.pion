@@ -131,14 +131,18 @@ fn MarksMemo::read_cold_stations(self : MarksMemo, db : sql::Sql, cold : Array[S
   me : base_codec::Json, lang : String) -> sql::SqlResult[Unit] {
   let addrs : Array[base_codec::Json] = []
   for st in cold { addrs.push(base_codec::json_str(st)) }
-  let held = match store::rows_typed(db,
-    "SELECT c.station, c.id, c.last_active, c.json, c.unread FROM json_each(?) AS s CROSS JOIN chat c ON c.station = s.value WHERE c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)",
-    [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(addrs)))],
-    fn(r : sql::SqlRow) -> (String, String, Int64, String, Option[Int64]) {
-      (r.col_text(0), r.col_text(1), r.col_int64(2), r.col_text(3), r.col_opt_int64(4))
-  }) {
-    sql::SqlResult::Ok(rows) => rows
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  let arg = base_codec::json_stringify(base_codec::json_arr(addrs))
+  let held = match self.cold_rows(db, arg, true) {
+    Some(rows) => rows
+    None => match store::rows_typed(db,
+      "SELECT c.station, c.id, c.last_active, c.json, c.unread FROM json_each(?) AS s CROSS JOIN chat c ON c.station = s.value WHERE c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)",
+      [sql::SqlParam::Text(arg)],
+      fn(r : sql::SqlRow) -> (String, String, Int64, String, Option[Int64]) {
+        (r.col_text(0), r.col_text(1), r.col_int64(2), r.col_text(3), r.col_opt_int64(4))
+    }) {
+      sql::SqlResult::Ok(rows) => rows
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
   }
   let made : Map[String, MarksStation] = Map::new()
   for st in cold { made.set(st, MarksStation::new()) }
