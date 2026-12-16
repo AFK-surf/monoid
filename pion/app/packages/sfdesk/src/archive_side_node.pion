@@ -8,7 +8,6 @@ import "sfbase"
 import "sfpages"
 import "signals"
 import "ui"
-import "utf16"
 import "view"
 
 // 已归档 as one of the chats' lists (still.fail web/src/pages/Archive.tsx ArchiveRows, ArchivePage; Archive.css.ts) made
@@ -203,7 +202,9 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
   let scroll = view::Scroll::list()
   l.grow(.Is(1.0), loc="src/sfdesk/archive_side_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/archive_side_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/archive_side_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
   // (its bar along its right, clear of what is over its top and at its foot: the band, the foot's band)
-  l.scrolls_window(scroll, keys, est=signals::untracked(fn() { sf::theme().chat_list.row_h }), bar=ui::tree_scroll_bar(), top_covered=top, bar_clear=fn() { (top(), foot()) }, near_foot=(1.0, more, fn() { archive_side.limit.set(archive_side.limit.untracked() + archive_side_page) }), reused=fn(k) {
+  let place : view::ListPlace[String] = view::ListPlace::new()
+  l.reacts(fn() { (archive_side.q.get(), archive_side.project.get(), archive_side.tag.get()) }, at_start=false, fn(_) { place.bring("top") })
+  l.scrolls_window(scroll, keys, place=place, est=signals::untracked(fn() { sf::theme().chat_list.row_h }), bar=ui::tree_scroll_bar(), top_covered=top, bar_clear=fn() { (top(), foot()) }, near_foot=(1.0, more, fn() { archive_side.limit.set(archive_side.limit.untracked() + archive_side_page) }), reused=fn(k) {
     match collections::ordered_map_get_mapkey(lines.untracked().1, k) {
       Some(ArchiveLine::Row(_, _)) => Some(0)
       Some(.Day(_)) => Some(1)
@@ -319,8 +320,7 @@ fn archive_search_side_node(line : view::View, at : sf::ListAt, gap : () -> Bool
   let own = ui::Field::new(text=archive_side.q.untracked())
   line.box(fn(o) {
     sf::style_node(o, fn() { if gap() { arch_field_box() } else { arch_field_alone() } }, loc="src/sfdesk/archive_side_node.pion@stillfail")
-    o.reacts(fn() { own.text() }, fn(w) {
-      let q = utf16::trim(w, chars=" \t\n")
+    sfpages::archive_debounce(o, own, fn(q) {
       if q != archive_side.q.untracked() {
         archive_side.q.set(q)
         archive_side.limit.set(archive_side_page)

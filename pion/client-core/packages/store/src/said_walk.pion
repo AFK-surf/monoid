@@ -83,6 +83,7 @@ let SAID_START : Int64 = 2147483648L
 
 /// A search of what was said walked in parts: where it is, and the best it found so far.
 pub struct SaidWalk {
+  project : Option[String]
   stations : Array[String]
   exact_j : sql::SqlParam
   ik_j : sql::SqlParam
@@ -114,7 +115,7 @@ pub struct SaidWalk {
 /// A walk of `stations` for `words` (as `search_listed_messages` takes them), finding the best `limit`. Reads nothing.
 pub fn said_walk(
   stations : Array[String], words : Array[String], exclude : String, limit : Int,
-  exclude_led : Bool = false,
+  exclude_led : Bool = false, project : Option[String] = None,
   post_filter : Option[(String) -> Bool] = None,
   char_groups : Array[Array[String]] = [],
 ) -> SaidWalk {
@@ -131,13 +132,14 @@ pub fn said_walk(
   }
   let has_groups = terms.needs_post && terms.unicode_cased && char_groups.length() > 0
   let extra_where = if exclude_led { " AND json_type(c.json, '$.opener.led') IS NOT 'true'" } else { "" }
-  let match_sql = said_match_sql(extra_where, terms.exact.length(), terms.needs_post, terms.needs_post && terms.unicode_cased, has_groups)
+  let scoped = if project.is_some() { extra_where + " AND coalesce(c.project, '') = ?11" } else { extra_where }
+  let match_sql = said_match_sql(scoped, terms.exact.length(), terms.needs_post, terms.needs_post && terms.unicode_cased, has_groups)
   SaidWalk::{
     stations: unique,
     exact_j: search_words_json(terms.exact),
     ik_j: search_words_json(terms.ik),
     groups_j: if has_groups { search_char_groups_json(char_groups) } else { sql::SqlParam::Text("[]") },
-    exclude, exclude_led,
+    exclude, exclude_led, project,
     post_filter: if terms.needs_post { post_filter } else { None },
     limit,
     part_sql: sql_said_part_with(match_sql, terms.needs_post, false),
@@ -154,7 +156,7 @@ pub fn said_walk(
 pub fn SaidWalk::fresh(self : SaidWalk) -> SaidWalk {
   SaidWalk::{
     stations: self.stations, exact_j: self.exact_j, ik_j: self.ik_j, groups_j: self.groups_j,
-    exclude: self.exclude, exclude_led: self.exclude_led, post_filter: self.post_filter,
+    project: self.project, exclude: self.exclude, exclude_led: self.exclude_led, post_filter: self.post_filter,
     limit: self.limit, part_sql: self.part_sql, recent_sql: self.recent_sql, earlier_sql: self.earlier_sql, again_sql: self.again_sql,
     station_at: 0, before_thread: SAID_START, before_seq: 0,
     time_index: None, fallback: false, before_at: None, prefix: [],
@@ -196,6 +198,13 @@ pub fn SaidWalk::step(self : SaidWalk, db : sql::Sql, rows : Int) -> sql::SqlRes
   ]
   if self.post_filter.is_none() {
     params.push(sql::SqlParam::Int(self.limit))
+  }
+  match self.project {
+    Some(name) => {
+      if params.length() < 10 { params.push(sql::SqlParam::Null) }
+      params.push(sql::SqlParam::Text(name))
+    }
+    None => ()
   }
   let stmt = if !recent { self.part_sql } else if self.before_at.is_some() { self.earlier_sql } else { self.recent_sql }
   // (each row's columns as the walk reads them: its text only where it is looked at again)
@@ -344,10 +353,18 @@ fn SaidWalk::again(
   for m in found {
     keys.push(base_codec::json_arr([base_codec::json_str(m.0), base_codec::json_int(m.1), base_codec::json_int(m.2)]))
   }
-  let rows = match rows_typed(db, self.again_sql, [
+  let params = [
     sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys))), sql::SqlParam::Null, sql::SqlParam::Null,
     self.exact_j, self.ik_j, self.groups_j, sql::SqlParam::Text(self.exclude),
-  ], fn(r : sql::SqlRow) -> (Int, Option[Int64], Int64, Option[String]) { (r.col_int(0), r.col_opt_int64(1), r.col_int64(2), r.col_opt_text(3)) }) {
+  ]
+  match self.project {
+    Some(name) => {
+      for _ in 0..<3 { params.push(sql::SqlParam::Null) }
+      params.push(sql::SqlParam::Text(name))
+    }
+    None => ()
+  }
+  let rows = match rows_typed(db, self.again_sql, params, fn(r : sql::SqlRow) -> (Int, Option[Int64], Int64, Option[String]) { (r.col_int(0), r.col_opt_int64(1), r.col_int64(2), r.col_opt_text(3)) }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(r) => r
   }

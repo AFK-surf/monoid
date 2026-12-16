@@ -9195,6 +9195,7 @@ pub let search_field_taken : signals::Ref[(view::View) -> Bool] = signals::ref_n
 
 // origin: search.mbt:32:1:23:23
 let search : Search = Search::{
+  before_open: fn() { },
   open: false,
   leaving: false,
   from: 0.0,
@@ -9249,10 +9250,10 @@ fn search_field_line() -> ui::Style {
 let search_field_words : ui::TextStyle = ui::text_style(color=.Muted)
 
 // origin: search.mbt:255:1:37:37
-let search_cancel : ui::TextStyle = ui::text_style(size=.Title, color=ui::Color::Link, wrap=false)
+let search_cancel : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false)
 
 /// 取消 in a column beside a page: the column's words' size.
-let search_cancel_beside : ui::TextStyle = ui::text_style(size=.Ui, color=ui::Color::Link, wrap=false)
+let search_cancel_beside : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false)
 
 // origin: search.mbt:510:1:31:31
 let search_bar_top : Double = 8.0
@@ -18166,8 +18167,8 @@ let finder : Finder = Finder::{
   chosen_shown: false,
   field: ui::Field::new(),
   query: "",
-  kept: signals::signal(Option::None),
-  kept_of: signals::signal((-1, "", ""), same=fn(a, b) { a == b }),
+  kept: signals::signal(Option::None, same=fn(_, _) { false }),
+  kept_of: (-1, finder_default_key()),
   failed: signals::signal(false, same=fn(a, b) { a == b }),
   asked: signals::signal("", same=fn(a, b) { a == b }),
   listed: sf::LiveArray::new(),
@@ -18176,7 +18177,18 @@ let finder : Finder = Finder::{
   lines: signals::signal_ref([]),
   picks: signals::signal([]),
   keyed: signals::signal(0, same=fn(a, b) { a == b }),
-  to_top: signals::signal(0, same=fn(a, b) { a == b }),
+  archived: signals::signal(true),
+  only_here: signals::signal(false),
+  station: signals::signal(""),
+  project: signals::signal(Option::None),
+  released: signals::signal(false),
+  open_gen: signals::signal(0),
+  pending_reset: Option::None,
+  pointer_lock: false,
+  pointer: (0.0, 0.0),
+  several: false,
+  commands_on: false,
+  labels: [],
   held: Option::None,
   idle_order: [],
 }
@@ -18196,12 +18208,12 @@ let name_cut_node : ui::TextStyle = ui::text_style(wrap=false, w=.Cut)
 
 // origin: switcher.mbt:1317:1:28:28
 fn said_hug() -> ui::Style {
-  css_kept("w=Hug")
+  css_kept("w=Hug gap=S2")
 }
 
 // origin: switcher.mbt:1322:1:31:31
 fn said_joined() -> ui::Style {
-  css_kept("w=Hug gap=S0")
+  css_kept("w=Hug gap=S2_5")
 }
 
 // origin: switcher.mbt:1327:1:38:38
