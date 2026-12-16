@@ -1209,6 +1209,8 @@ fn settings_row_node(v : view::View, core : settings::Core, here : () -> setting
   let row = fn() { row_now.get() }
   let said = fn(f : (SettingsRow) -> String) { fn() { collections::opt_map(row(), f).unwrap_or("") } }
   let shown = signals::untracked(row)
+  let comma = sf::comma_look_now()
+  let identity = collections::opt_map(shown, fn(r) { !(r.lead is Icon(_)) }).unwrap_or(false)
   let lead : sf::RowLead = match collections::opt_map(shown, fn(r) { r.lead }) {
     Some(Icon(name)) => .LeadIcon(name)
     Some(SettingsLead::Person) =>
@@ -1218,7 +1220,10 @@ fn settings_row_node(v : view::View, core : settings::Core, here : () -> setting
         if p == "" { "" } else { (core.picture)(p, stint()) }
       }, sf::identity_mark, loc="src/sfpages/settings_list.pion@stillfail")
     })
-    Some(Space(_, _)) => .LeadTile(fn(l) { settings_space_node(l, row, stint) })
+    Some(Space(_, _)) => {
+      let mark = fn(l : view::View) { settings_space_node(l, row, stint) }
+      if comma { .LeadMade(mark) } else { .LeadTile(mark) }
+    }
     None => .NoLead
   }
   sf::link_row_node(v, said(fn(r) { r.title }), fn() {
@@ -1226,7 +1231,7 @@ fn settings_row_node(v : view::View, core : settings::Core, here : () -> setting
       Some(r) => settings_search_chose(r, open)
       None => ()
     }
-  }, value=said(fn(r) { if r.key.starts_with("find/") { "" } else { r.value } }), value_bad=fn() { collections::opt_map(row(), fn(r) { r.bad }).unwrap_or(false) }, value_dot=fn() { collections::opt_map(row(), fn(r) { r.dot }).unwrap_or(false) }, note=said(fn(r) { r.line }), strong=collections::opt_map(shown, fn(r) { !(r.lead is Icon(_)) }).unwrap_or(false), note_cut=collections::opt_map(shown, fn(r) { r.lead is Space(_, _) }).unwrap_or(false), lead=lead, loc="src/sfpages/settings_list.pion@stillfail")
+  }, value=said(fn(r) { if r.key.starts_with("find/") { "" } else { r.value } }), value_bad=fn() { collections::opt_map(row(), fn(r) { r.bad }).unwrap_or(false) }, value_dot=fn() { collections::opt_map(row(), fn(r) { r.dot }).unwrap_or(false) }, note=said(fn(r) { r.line }), strong=identity, face=comma && identity, note_cut=collections::opt_map(shown, fn(r) { r.lead is Space(_, _) }).unwrap_or(false), lead=lead, loc="src/sfpages/settings_list.pion@stillfail")
 }
 
 ///|
@@ -1250,14 +1255,15 @@ fn settings_space_node(parent : view::View, row : () -> Option[SettingsRow], sti
     .width(.By(side), loc="src/sfpages/settings_list.pion@stillfail")
     .height(.By(side), loc="src/sfpages/settings_list.pion@stillfail")
     .radius(.By(fn() { if sf::comma_look_now() { sf::comma_control_corner } else { ui::tree_theme().corner(sf::small_radius) } }), loc="src/sfpages/settings_list.pion@stillfail")
-    // The lead tile sits 8 pt inside the row. Its corner is 8 pt in a Comma card and the theme's small radius elsewhere.
+    // Comma rows have 16 pt of padding. Pictures have a transparent ground (0L).
+    // The chip behind an emoji, glyph or initial keeps its 8 pt corner.
     .clips(.Is(true), loc="src/sfpages/settings_list.pion@stillfail")
     .row(.Is(true), loc="src/sfpages/settings_list.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/settings_list.pion@stillfail")
     .lies_along(.Is(.Middle), loc="src/sfpages/settings_list.pion@stillfail")
     .ground(.By(fn() {
       let p = sf::theme().p
-      if picture() { p.card } else { p.chip }
+      if !picture() { p.chip } else if sf::comma_look_now() { 0L } else { p.card }
     }), loc="src/sfpages/settings_list.pion@stillfail")
     |> ignore
     let ink = fn() { sf::theme().p.text }
