@@ -1,3 +1,4 @@
+import "comma_ui"
 import "glass"
 import "headless"
 import "ui"
@@ -25,9 +26,8 @@ pub fn float_pill_group_node(parent : view::View, body : (view::View) -> Unit, w
   if comma_look_set.untracked() {
     return parent.box(made_for=loc, fn(g) {
       let py = dmax(0.0, pad - float_pill_gap / 2.0)
-      g.width(.Is(Some(width))).padding(.Is((pad, py, pad, py))).shrink(.Is(0.0)).lines_up(.Is(Some(.Middle)))
-      .radius(.Is(comma_group_corner)).ground(.By(fn() { theme().p.raised }))
-      .edge(.By(fn() { (comma_control_edge_w, theme().p.line) })).shadow(.By(comma_shadow_xs)).shadow_outside(.Is(true)) |> ignore
+      g.width(.Is(Some(width))).padding(.Is((pad, py, pad, py))).shrink(.Is(0.0)).lines_up(.Is(Some(.Middle))) |> ignore
+      comma_ui::toolbar_surface_decorate(g, radius=comma_group_corner, ground=fn() { theme().p.raised }, edge_w=comma_control_edge_w, edge_color=fn() { theme().p.line }) |> ignore
       corner_card_node(g, fn() { comma_group_corner }, inset=fn() { pad })
       body(g)
     }, loc=loc)

@@ -1,3 +1,4 @@
+import "comma_ui"
 import "headless"
 import "motion"
 import "signals"
@@ -43,20 +44,15 @@ pub fn chooser_button_node(parent : view::View, words : () -> String, choices : 
     .padding(.Is((padx, 2.0, padx, 2.0)), loc="src/controls/chooser_button_node.pion@ui")
     .lies_along(.Is(.Middle), loc="src/controls/chooser_button_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/chooser_button_node.pion@ui")
-    .radius(.Is(if comma_made { comma_control_corner } else { 1.0e6 }), loc="src/controls/chooser_button_node.pion@ui")
-    .ground(.By(fn() {
-      let t = theme()
-      if comma_made && comma_look() {
-        mix(if t.dark { t.p.raised } else { t.p.paper }, hand.shown(v), t.p.canvas)
-      } else {
-        alpha(t.p.hover, hand.shown(v))
-      }
-    }), loc="src/controls/chooser_button_node.pion@ui")
     |> ignore
     if comma_made {
-      v
-      .edge(.By(fn() { surface_outline(width=comma_control_edge_w) }), loc="src/controls/chooser_button_node.pion@ui")
-      .shadow(.By(fn() { control_shadow() }), loc="src/controls/chooser_button_node.pion@ui")
+      comma_ui::chooser_trigger_decorate(v, fn() { hand.shown(v) }, radius=comma_control_corner, rest=fn() { theme().p.canvas }, lit_bg=fn() {
+        let t = theme()
+        if t.dark { t.p.raised } else { t.p.paper }
+      }, edge_w=comma_control_edge_w, edge_color=fn() { theme().p.line }) |> ignore
+    } else {
+      v.radius(.Is(1.0e6), loc="src/controls/chooser_button_node.pion@ui")
+      .ground(.By(fn() { alpha(theme().p.hover, hand.shown(v)) }), loc="src/controls/chooser_button_node.pion@ui")
       |> ignore
     }
     menu.keys(v, fn() { true }, fn() {

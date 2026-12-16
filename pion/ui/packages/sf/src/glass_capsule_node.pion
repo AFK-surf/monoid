@@ -1,3 +1,4 @@
+import "comma_ui"
 import "glass"
 import "view"
 
@@ -42,5 +43,5 @@ pub fn glass_capsule_node(b : view::View, min_height? : Option[Double], radius? 
   }, tint=match tint {
     Some(f) => fn() { Some(f()) }
     Option::None => fn() { Option::None }
-  }, shadow=glass_control_shadow, solid_edge=fn() { (if comma_made && comma_look() { 1.0 } else { control_edge_w }, if dark { media_dark_edge } else { theme().p.line }) }, trigger=trigger)
+  }, shadow=glass_control_shadow, solid_edge=fn() { if comma_made && comma_look() { comma_ui::surface_hairline(edge_w=1.0, color=fn() { if dark { media_dark_edge } else { theme().p.line } }) } else { (control_edge_w, if dark { media_dark_edge } else { theme().p.line }) } }, trigger=trigger)
 }

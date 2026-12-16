@@ -1,3 +1,4 @@
+import "comma_ui"
 import "headless"
 import "motion"
 import "paint"
@@ -81,7 +82,7 @@ fn comma_card_ground_node(v : view::View, on : () -> Bool, tone : () -> CardTone
       Error => (alpha(t.p.red, if t.dark { 0.45 } else { 0.35 }), t.p.red)
       _ => (t.p.line, over(t.p.line, alpha(t.p.text, if t.dark { 0.5 } else { 0.55 })))
     }
-    (comma_surface_edge_w, over(rest, alpha(open, o)))
+    comma_ui::surface_hairline(edge_w=comma_surface_edge_w, color=fn() { over(rest, alpha(open, o)) })
   }), loc="src/controls/nav_item_node.pion@ui")
   .edge_dashed(.By(fn() { tone() is CardTone::Off }), loc="src/controls/nav_item_node.pion@ui")
   |> ignore

@@ -19,7 +19,7 @@ import "view"
 /// 1pt hairline border for floating liquid glass overlays degraded to opaque solid under `INVAR_GLASS=solid`.
 pub fn overlay_solid_edge() -> (Double, Int64) {
   let (width, color) = glass::liquid_overlay_solid_edge()
-  (if comma_look_set.untracked() { comma_surface_edge_w } else { width }, color)
+  if comma_look_set.untracked() { comma_ui::surface_hairline(edge_w=comma_surface_edge_w, color=fn() { color }) } else { (width, color) }
 }
 
 ///|

@@ -3224,7 +3224,7 @@ pub fn settings_card_shell_node(v : view::View) -> Unit {
   v
   .radius(.By(page_card_corner), loc="src/controls/tokens.pion@ui")
   .ground(.By(fn() { if comma_made { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/tokens.pion@ui")
-  .edge(.By(fn() { if comma_made { (comma_surface_edge_w, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/tokens.pion@ui")
+  .edge(.By(fn() { if comma_made { comma_ui::surface_hairline(edge_w=comma_surface_edge_w, color=fn() { theme().p.line }) } else { (0.0, 0L) } }), loc="src/controls/tokens.pion@ui")
   |> ignore
 }
 
@@ -3309,7 +3309,7 @@ pub fn control_corner_live(fallback : () -> Double) -> Double {
 
 ///|
 pub fn surface_outline(width~ : Double = comma_surface_edge_w) -> (Double, Int64) {
-  if comma_look() { (width, theme().p.line) } else { (0.0, 0L) }
+  if comma_look() { comma_ui::surface_hairline(edge_w=width, color=fn() { theme().p.line }) } else { (0.0, 0L) }
 }
 
 ///|
