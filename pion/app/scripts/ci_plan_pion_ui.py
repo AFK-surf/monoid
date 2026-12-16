@@ -1110,6 +1110,8 @@ MAX_SKIP_REUSE_DEPTH = 16
 MG_RUNS_LOOKED_AT = 16
 ANCESTOR_MG_DEPTH = 12
 SCHEDULE_CACHE_MAX_AGE_S = 5 * 86400
+# Refresh foundational high-fanout source changes after 10 minutes so back-to-back merges coalesce.
+FOUNDATIONAL_CACHE_SEED_MAX_AGE_S = 600
 # Refresh after 30 minutes so source changes do not pile up in one cold rebuild.
 SOFT_CACHE_SEED_MAX_AGE_S = 1800
 # Maximum age of a prior attempt-1 push:main run trusted to keep main caches warm when the latest baseline failed on an unrelated job.
@@ -1148,14 +1150,26 @@ MAIN_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
         "pion/plugin_sdk/pion.lock",
         "pion/plugin_registry/pion.lock",
         "pion/station/pion.lock",
-        # High-fanout foundational packages whose non-test source edits invalidate most
-        # client-core CAS entries; refresh main's CAS immediately rather than waiting 30m.
-        "pion/base/",
+    }),
+}
+
+# High-fanout foundational non-test source directories whose edits invalidate most client-core
+# CAS entries; throttled to at most one refresh per `FOUNDATIONAL_CACHE_SEED_MAX_AGE_S` (10m)
+# when a recent `push: main` already warmed `client_core_test` (fail-open if unverified).
+MAIN_FOUNDATIONAL_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
+    "client_core_test": frozenset({
+        "pion/base/packages/base_codec/",
+        "pion/base/packages/mesh/",
+        "pion/base/packages/net/",
+        "pion/base/packages/prop/",
+        "pion/base/packages/shell/",
+        "pion/base/packages/shell_native/",
+        "pion/base/packages/sql/",
+        "pion/base/packages/wire/",
         "pion/rules/",
         "pion/station/packages/sqlite_ffi/",
         "pion/client-core/packages/store/",
         "pion/client-core/packages/protocol/",
-        "pion/client-core/packages/views/",
     }),
 }
 
@@ -1177,7 +1191,7 @@ MAIN_SOFT_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
 # (as `git diff -- <path>` takes them: a directory names every file under it)
 _ALL_CACHE_SEED_PATHS = tuple(sorted({
     p.rstrip("/")
-    for seed_map in (MAIN_CACHE_SEED_INPUTS, MAIN_SOFT_CACHE_SEED_INPUTS)
+    for seed_map in (MAIN_CACHE_SEED_INPUTS, MAIN_FOUNDATIONAL_CACHE_SEED_INPUTS, MAIN_SOFT_CACHE_SEED_INPUTS)
     for ps in seed_map.values()
     for p in ps
 }))
@@ -1455,7 +1469,7 @@ def _cache_seed_dirty(paths: list[str],
                       seed_map: dict[str, frozenset[str]] = MAIN_CACHE_SEED_INPUTS,
                       *, exclude_tests: bool | None = None) -> dict[str, str]:
     if exclude_tests is None:
-        exclude_tests = seed_map is MAIN_CACHE_SEED_INPUTS
+        exclude_tests = seed_map in (MAIN_CACHE_SEED_INPUTS, MAIN_FOUNDATIONAL_CACHE_SEED_INPUTS)
     dirty: dict[str, str] = {}
     for p in paths:
         if not p:
@@ -1510,9 +1524,10 @@ def _prior_main_cache_state(
     `group`'s cache-writing jobs.
 
     Returns:
-      - `("clean", rid, age_s, None)` if no hard or soft seed input changed since `rid`
+      - `("clean", rid, age_s, None)` if no hard, foundational, or soft seed input changed since `rid`
+      - `("foundational_throttled", rid, age_s, path)` if a foundational seed input changed and `age_s < FOUNDATIONAL_CACHE_SEED_MAX_AGE_S`
       - `("soft_throttled", rid, age_s, path)` if only a soft seed input changed and `age_s < SOFT_CACHE_SEED_MAX_AGE_S`
-      - `("dirty", rid, age_s, path)` if a hard seed input changed, or a soft seed input changed with `age_s >= SOFT_CACHE_SEED_MAX_AGE_S`
+      - `("dirty", rid, age_s, path)` if a hard seed input changed, or a foundational/soft seed input exceeded its freshness window
       - `None` if no matching prior run exists or verification fails/times out (caller fails open).
     """
     for r in prior_cands[:MAIN_RUNS_LOOKED_AT]:
@@ -1546,6 +1561,11 @@ def _prior_main_cache_state(
         hard = _cache_seed_dirty(prior_paths)
         if group in hard:
             return ("dirty", rid, age, hard[group])
+        foundational = _cache_seed_dirty(prior_paths, MAIN_FOUNDATIONAL_CACHE_SEED_INPUTS)
+        if group in foundational:
+            if age >= FOUNDATIONAL_CACHE_SEED_MAX_AGE_S:
+                return ("dirty", rid, age, foundational[group])
+            return ("foundational_throttled", rid, age, foundational[group])
         soft = _cache_seed_dirty(prior_paths, MAIN_SOFT_CACHE_SEED_INPUTS)
         if group in soft:
             if age >= SOFT_CACHE_SEED_MAX_AGE_S:
@@ -1671,6 +1691,10 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                             log(f"{g}: main cache still clean (warmed in prior main run {prior_rid} "
                                 f"{int(prior_age)}s ago, skipped in baseline run {base['id']})")
                             continue
+                        if kind == "foundational_throttled":
+                            log(f"{g}: foundational main cache drift after {ascii(dirty_path)} throttled "
+                                f"(warmed in prior main run {prior_rid} {int(prior_age)}s ago < {FOUNDATIONAL_CACHE_SEED_MAX_AGE_S}s)")
+                            continue
                         if kind == "soft_throttled":
                             log(f"{g}: soft main cache drift after {ascii(dirty_path)} throttled "
                                 f"(warmed in prior main run {prior_rid} {int(prior_age)}s ago < {SOFT_CACHE_SEED_MAX_AGE_S}s)")
@@ -1678,9 +1702,28 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                         cache_seed_dirty[g] = f"after {ascii(dirty_path)} changed"
                         continue
                 cache_seed_dirty[g] = f"(baseline run {base['id']} did not finish {g})"
+            foundational_throttled: set[str] = set()
+            foundational_dirty = _cache_seed_dirty(paths, MAIN_FOUNDATIONAL_CACHE_SEED_INPUTS)
+            for g, p in foundational_dirty.items():
+                if g in cache_seed_dirty:
+                    continue
+                warmed = (
+                    _recently_warmed_on_main(
+                        g, raw_runs, repo, run_id, run_number, base, api_jobs, jobs_of,
+                        now, deadline, max_age_s=FOUNDATIONAL_CACHE_SEED_MAX_AGE_S,
+                    )
+                    if mg_cands else None
+                )
+                if warmed is not None:
+                    warmed_rid, warmed_age = warmed
+                    foundational_throttled.add(g)
+                    log(f"{g}: foundational main cache drift after {ascii(p)} throttled "
+                        f"(warmed in main run {warmed_rid} {int(warmed_age)}s ago < {FOUNDATIONAL_CACHE_SEED_MAX_AGE_S}s)")
+                else:
+                    cache_seed_dirty[g] = f"after {ascii(p)} changed"
             soft_dirty = _cache_seed_dirty(paths, MAIN_SOFT_CACHE_SEED_INPUTS)
             for g, p in soft_dirty.items():
-                if g in cache_seed_dirty:
+                if g in cache_seed_dirty or g in foundational_throttled:
                     continue
                 warmed = (
                     _recently_warmed_on_main(g, raw_runs, repo, run_id, run_number, base, api_jobs, jobs_of, now, deadline)
@@ -1716,6 +1759,7 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                 cache_seed_dirty = {g: "(main's history cannot be read)" for g in MAIN_CACHE_SEED_INPUTS}
             else:
                 merged_seed = _cache_seed_dirty(recent_seed, MAIN_SOFT_CACHE_SEED_INPUTS)
+                merged_seed.update(_cache_seed_dirty(recent_seed, MAIN_FOUNDATIONAL_CACHE_SEED_INPUTS))
                 merged_seed.update(_cache_seed_dirty(recent_seed, MAIN_CACHE_SEED_INPUTS))
                 cache_seed_dirty = {g: f"after {ascii(p)} changed" for g, p in merged_seed.items()}
         else:
