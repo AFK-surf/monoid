@@ -20,6 +20,7 @@ fn ct_must(cond : Bool, msg : String) -> Unit {
 /// What crossed read into the app's JSON (core's bus_json_to_codec, for these tests' values: no number past 2^53).
 fn ctw_codec(j : core_bus::BusJson) -> codec::Json {
   match j {
+    core_bus::BusJson::RawJson(s, _) => match codec::parse_json(s) { Ok(v) => v; Err(e) => panic(e) }
     core_bus::BusJson::Null => codec::Json::Null
     core_bus::BusJson::Bool(b) => if b { codec::Json::True } else { codec::Json::False }
     core_bus::BusJson::Num(d, _) => if d != d || d - d != 0.0 { codec::Json::Null } else { codec::Json::Number(if d == 0.0 { 0.0 } else { d }, Option::None) }

@@ -142,7 +142,8 @@ fn emit_typed(sess : RuntimeSession, sub : RuntimeSub, v : base_codec::Json, cha
     return false
   }
   let view = if sub.topic.name == "chat" {
-    let snap = core_bus::typed_chat_from_base(v, sub.chat_memo, cache=Some(sess.chat_emit_cache))
+    let trees = sess.core.md_store.trees()
+    let snap = core_bus::typed_chat_from_base(v, sub.chat_memo, cache=Some(sess.chat_emit_cache), md_raw=Some(fn(text : String, md : base_codec::Json) -> Option[String] { trees.raw_if_same(text, md) }))
     let same = changed && (match sub.last_typed_chat { Some(was) => core_bus::typed_chat_same(was, snap); None => false })
     sub.last_typed_chat = Some(snap)
     if same {

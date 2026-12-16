@@ -863,6 +863,12 @@ pub fn typed_chats_same(a : TypedChatsView, b : TypedChatsView) -> Bool {
 /// Whether two values say the same JSON.
 pub fn bus_json_equal(a : BusJson, b : BusJson) -> Bool {
   match (a, b) {
+    (BusJson::RawJson(x, _), BusJson::RawJson(y, _)) if x == y => true
+    (BusJson::RawJson(s, _), other) | (other, BusJson::RawJson(s, _)) =>
+    match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(j) => bus_json_equal(from_base(j), other)
+      _ => false
+    }
     (BusJson::Null, BusJson::Null) => true
     (BusJson::Bool(x), BusJson::Bool(y)) => x == y
     (BusJson::Num(x, rx), BusJson::Num(y, ry)) => rx == ry && (x == y || (x != x && y != y))
