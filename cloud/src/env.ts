@@ -94,6 +94,10 @@ export interface Env {
   GOOGLE_CLIENT_ID: string;
   /** Its secret; another provider's public client (PKCE alone) has none. */
   GOOGLE_CLIENT_SECRET: string;
+  AFK_OIDC_ISSUER?: string;
+  AFK_OIDC_CLIENT_ID?: string;
+  AFK_OIDC_CLIENT_SECRET?: string;
+  AFK_OIDC_NAME?: string;
   /** Sign in with Apple (apple.ts): the Services ID (web OAuth client_id), Apple Developer Team ID, Key ID and .p8 PEM private key. Unset: no Apple sign-in. */
   APPLE_CLIENT_ID?: string;
   APPLE_TEAM_ID?: string;
