@@ -82,6 +82,8 @@ struct WritingState {
   mut core_sync : CoreSync
   mut pending_before_adopt : Option[String]
   mut probe_in_flight : Bool
+  // A restart can clear the current revision before the new snapshot is adopted.
+  mut revisioned : Bool
   mut draft_id : String
   mut content_rev : Double
   mut encoding : Int
@@ -305,6 +307,7 @@ fn writing_cached(src : Source, key : String) -> Writing {
         core_sync: .Synced,
         pending_before_adopt: Option::None,
         probe_in_flight: false,
+        revisioned: false,
         draft_id: "",
         content_rev: -1.0,
         encoding: 1,
@@ -421,9 +424,18 @@ pub fn writing(src : Source, key : String) -> Writing {
 }
 
 ///|
+fn writing_same_generation(src : Source, key : String, w : WritingState) -> Bool {
+  let params = collections::ordered_map_from_array([("key", codec::Json::String(key))])
+  let (generation, _) = (src.generation)("composer", params)
+  w.generation == generation
+}
+
+///|
 /// The core's value shown, unless the page has done something it has not answered yet; its own words (a new `rev`:
 /// read back, taken, put back, carried on) into the field.
 fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], version : Int, generation : Int, fresh : Bool, composing : Bool) -> Option[String] {
+  let d_id = settings::text(v, "draftId")
+  if d_id != "" { w.revisioned = true }
   if w.generation != generation {
     // A restarting client keeps the old value visible until the new core answers. Do not count that old revision as
     // the new core's: its first value can have the same revision but different contents.
@@ -432,6 +444,8 @@ fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], versio
     }
     // A new core has its own composer version and revision sequence.
     w.generation = generation
+    w.draft_id = ""
+    w.content_rev = -1.0
     w.acked = 0.0
     w.acked_draft_id = ""
     w.acked_content_rev = -1.0
@@ -444,7 +458,6 @@ fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], versio
     w.adopted = -1
   }
   guard v is Some(codec::Json::Object(_)) else { return Option::None }
-  let d_id = settings::text(v, "draftId")
   if w.core_sync != .Synced || w.pending.get() > 0 || settings::number(v, "version") < w.acked ||
   (d_id != "" && d_id == w.acked_draft_id && settings::number(v, "contentRev") < w.acked_content_rev) ||
   (w.adopted == version && (composing || w.composing_base is Option::None)) {
@@ -564,6 +577,7 @@ fn writing_ack(w : WritingState, a : codec::Json) -> Unit {
   let version = settings::number(Some(a), "version")
   if version > w.acked { w.acked = version }
   let id = settings::text(Some(a), "draftId")
+  if id != "" { w.revisioned = true }
   guard id != "" && settings::field(Some(a), "contentRev") is Some(codec::Json::Number(rev, _)) else { return }
   if id != w.acked_draft_id || rev > w.acked_content_rev {
     w.acked_draft_id = id
@@ -1256,6 +1270,25 @@ fn mark_core_desynced(w : Writing, kept : Option[(String, Array[codec::Json], Ar
 }
 
 ///|
+fn writing_manifest(params : collections::OrderedMap[String, codec::Json], files : Array[codec::Json], quotes : Array[codec::Json]) -> Unit {
+  params.set("expectedFiles", codec::Json::Array(collections::arr_map(files, fn(f) {
+    let item = collections::ordered_map_from_array([("id", codec::Json::String(settings::text(Some(f), "id")))])
+    let mode = settings::text(settings::field(Some(f), "ref"), "mode")
+    if mode != "" { item.set("mode", codec::Json::String(mode)) }
+    codec::Json::Object(item)
+  })))
+  params.set("expectedQuotes", codec::Json::Array(collections::arr_map(quotes, fn(q) {
+    let item = collections::ordered_map_from_array([
+      ("id", codec::Json::String(settings::text(Some(q), "id"))),
+      ("comment", codec::Json::String(settings::text(Some(q), "comment"))),
+    ])
+    let own = settings::text(settings::field(Some(q), "own"), "id")
+    if own != "" { item.set("ownId", codec::Json::String(own)) }
+    codec::Json::Object(item)
+  })))
+}
+
+///|
 /// What is written taken away to be sent (`composer.take`): the draft empty at once; `done` gets what the core took,
 /// as it goes (its words with the links and the paths named after them, the files that are up, the quotes, those still
 /// going up), sent as it says: its files as they were when it took them, not as this page last drew them. `station`:
@@ -1356,21 +1389,7 @@ pub fn writing_take(src : Source, w : Writing, station? : String, words? : Strin
       Some(TakeExpect::Manifest(did)) => {
         if did != "" { params.set("draftId", codec::Json::String(did)) }
         if !kept_words { params.set("expectedText", codec::Json::String(snap.0)) }
-        params.set("expectedFiles", codec::Json::Array(collections::arr_map(snap.2, fn(f) {
-          let item = collections::ordered_map_from_array([("id", codec::Json::String(settings::text(Some(f), "id")))])
-          let mode = settings::text(settings::field(Some(f), "ref"), "mode")
-          if mode != "" { item.set("mode", codec::Json::String(mode)) }
-          codec::Json::Object(item)
-        })))
-        params.set("expectedQuotes", codec::Json::Array(collections::arr_map(snap.1, fn(q) {
-          let item = collections::ordered_map_from_array([
-            ("id", codec::Json::String(settings::text(Some(q), "id"))),
-            ("comment", codec::Json::String(settings::text(Some(q), "comment"))),
-          ])
-          let own = settings::text(settings::field(Some(q), "own"), "id")
-          if own != "" { item.set("ownId", codec::Json::String(own)) }
-          codec::Json::Object(item)
-        })))
+        writing_manifest(params, snap.2, snap.1)
       }
       Option::None => ()
     }
@@ -1382,7 +1401,8 @@ pub fn writing_take(src : Source, w : Writing, station? : String, words? : Strin
     })
   }
   let run_take = fn() {
-    if !kept_words && w.state.legacy_unedited && w.state.draft_id != "" && w.state.content_rev >= 0.0 {
+    if !kept_words && w.state.legacy_unedited && w.state.draft_id != "" && w.state.content_rev >= 0.0 &&
+    writing_same_generation(src, w.key, w.state) {
       if src.read_only {
         toast_later(read_only_words)
         done(Option::None)
