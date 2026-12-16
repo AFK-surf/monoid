@@ -993,10 +993,14 @@ fn vault_asked_node(v : view::View, ask : () -> Asked, full_command : Bool, requ
     }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
     |> ignore
     // (under a credential's hero, its reason the card's body: apart from the kicker and name over it, in the words' ink,
-    // the notes after it quiet)
+    // the notes after it quiet; a hero as the head's pick has it, a card's kind never changing under it)
     w.show(fn() { vault_asked_notes_text(ask(), request()) != "" }, fn(s) {
-      s.margin(.By(fn() { if vault_hero(ask()) { vault_hero_body_room } else { (0.0, 0.0, 0.0, 0.0) } }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
-      sf::words_node(s, fn() { vault_asked_notes_text(ask(), request()) }, fn() { if vault_hero(ask()) { vault_hero_reason } else { sf::ask_note } }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
+      let hero = signals::untracked(fn() { vault_hero(ask()) })
+      if hero {
+        s.margin(.Is(vault_hero_body_room), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
+      }
+      let words = if hero { vault_hero_reason } else { sf::ask_note }
+      sf::words_node(s, fn() { vault_asked_notes_text(ask(), request()) }, fn() { words }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
     }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
     // (what signing in lets agents do, and that it stays theirs: the card's how it is given, in the person's words)
     w.show(fn() { ask().oauth != "" }, fn(s) { vault_oauth_gives_node(s, ask) }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
@@ -1027,7 +1031,9 @@ fn vault_asked_node(v : view::View, ask : () -> Asked, full_command : Bool, requ
       vault_runs_node(p, fn() { collections::arr_last(describe_about_lines(ask())).unwrap_or([]) }, ask_describe_words) |> ignore
     }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
     w.show(fn() { ask().how_text != "" && !ask().describe && !ask().remove && ask().oauth == "" }, fn(s) {
-      s.margin(.By(fn() { if vault_hero(ask()) { vault_hero_note_room } else { (0.0, 0.0, 0.0, 0.0) } }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
+      if signals::untracked(fn() { vault_hero(ask()) }) {
+        s.margin(.Is(vault_hero_note_room), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
+      }
       sf::words_node(s, fn() { ask().how_text }, fn() { sf::ask_note }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
     }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
     w.show(fn() { vault_odd_runs(ask(), request(), chosen?=collections::opt_map(chosen, fn(c) { c() })).length() > 0 }, fn(s) {
