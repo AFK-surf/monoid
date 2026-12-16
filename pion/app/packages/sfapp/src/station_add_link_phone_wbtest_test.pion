@@ -1,0 +1,12 @@
+import "collections"
+
+///|
+test "phone first station reuse link stays readable at large system text sizes" {
+  let t = screen_in("settings-first-station", ("phone", 360.0, 740.0, 2, ""), "en", font_scale=2.0)
+  let text = "Add one from another workspace"
+  let faults = collections::arr_filter(t.squeeze_faults(), fn(f) {
+    f.contains("「Add one from another") && (f.contains("cut short") || f.contains("cut off") || f.contains("cut to 0 characters"))
+  })
+  if !faults.is_empty() { panic(faults.join("\n")) }
+  if t.find(text) is Option::None { panic("The full label should be present") }
+}
