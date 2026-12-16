@@ -671,13 +671,12 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
   let groups = signals::computed(fn(was : Option[(Array[String], collections::OrderedMap[String, Array[String]], Int, Int)]) {
     let (over, under) = ends.get()
     let order = msgs.keys()
-    let msg_ks : Array[(Array[String], Bool)] = Array::with_capacity(order.length())
     chunks.v = chat_key_chunks(chunks.v, order, keys_of)
-    for chunk in chunks.v {
-      msg_ks.extend(chunk.rows.get())
-    }
+    // Read every chunk before checking owners, even if the first chunk changed.
+    let blocks = collections::arr_map(chunks.v, fn(chunk) { chunk.rows.get() })
     // (a message gone: its rows' computeds let go before assembling out, so msg_owner reflects order alone)
-    if part_keys.length() > order.length() || parts.length() > order.length() {
+    let evict = part_keys.length() > order.length() || parts.length() > order.length()
+    if evict {
       let here : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
       for mk in order {
         here.set(mk, true)
@@ -739,6 +738,12 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
         })
       }
     }
+    if !evict && changed.is_empty() && was is Some((prev_ks, prev_gm, prev_ver, _)) &&
+    prev_gm.is_empty() && previous_rows.v.length() == prev_ks.length() {
+      if chat_insert_rows(blocks, over.keys, under.keys, msg_owner, prev_ks, previous_rows.v) is Some(next) {
+        return (next, prev_gm, prev_ver, owner_ver.v)
+      }
+    }
     let group_map : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
     let out : Array[String] = Array::with_capacity(order.length())
     let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_with_capacity_str(order.length())
@@ -750,36 +755,41 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
     }
     let mut run_key = ""
     let mut run_mks : Array[String] = []
-    for i, mk in order {
-      let (ks, foldable) = msg_ks[i]
-      for k in ks {
-        if k == "line" || k.starts_with("s:") {
-          run_key = ""
-          run_mks = []
-          if !collections::ordered_map_contains_mapkey(seen, k) {
-            seen.set(k, true)
-            out.push(k)
-          }
-        } else if foldable {
-          if run_mks.length() > 0 {
-            run_mks.push(mk)
-            if run_mks.length() == 2 {
-              group_map.set(run_key, run_mks)
-            }
-          } else {
-            run_key = k
-            run_mks = [mk]
+    let mut at = 0
+    for block in blocks {
+      for row in block {
+        let mk = order[at]
+        at += 1
+        let (ks, foldable) = row
+        for k in ks {
+          if k == "line" || k.starts_with("s:") {
+            run_key = ""
+            run_mks = []
             if !collections::ordered_map_contains_mapkey(seen, k) {
               seen.set(k, true)
               out.push(k)
             }
-          }
-        } else {
-          run_key = ""
-          run_mks = []
-          if !collections::ordered_map_contains_mapkey(seen, k) {
-            seen.set(k, true)
-            out.push(k)
+          } else if foldable {
+            if run_mks.length() > 0 {
+              run_mks.push(mk)
+              if run_mks.length() == 2 {
+                group_map.set(run_key, run_mks)
+              }
+            } else {
+              run_key = k
+              run_mks = [mk]
+              if !collections::ordered_map_contains_mapkey(seen, k) {
+                seen.set(k, true)
+                out.push(k)
+              }
+            }
+          } else {
+            run_key = ""
+            run_mks = []
+            if !collections::ordered_map_contains_mapkey(seen, k) {
+              seen.set(k, true)
+              out.push(k)
+            }
           }
         }
       }
@@ -1258,6 +1268,44 @@ fn chat_body_answered(v : sfbase::ChatView, msgs : sfbase::ChatMessages, still :
 struct ChatKeyChunk {
   keys : Array[String]
   rows : signals::Computed[Array[(Array[String], Bool)]]
+}
+
+///|
+/// Reuse the set only when all old keys occur once in order. Check the
+/// complete candidate before adding to it, so a failed check leaves it intact.
+fn chat_insert_rows(blocks : Array[Array[(Array[String], Bool)]], over : Array[String], under : Array[String], owners : collections::OrderedMap[String, String], prev : Array[String], seen : collections::OrderedMap[String, Bool]) -> Option[Array[String]] {
+  let out : Array[String] = Array::with_capacity(prev.length() + 64)
+  for k in over {
+    if !collections::ordered_map_contains_mapkey(owners, k) { out.push(k) }
+  }
+  for block in blocks {
+    for row in block {
+      let (ks, foldable) = row
+      if foldable || ks.length() != 1 { return None }
+      let k = ks[0]
+      if k == "line" || k.starts_with("s:") { return None }
+      out.push(k)
+    }
+  }
+  for k in under {
+    if !collections::ordered_map_contains_mapkey(owners, k) { out.push(k) }
+  }
+  if out.length() <= prev.length() { return None }
+  let added : collections::OrderedMap[String, Bool] = collections::ordered_map_with_capacity_str(out.length() - prev.length())
+  let mut i = 0
+  for k in out {
+    if i < prev.length() && (physical_equal(k, prev[i]) || k == prev[i]) {
+      i += 1
+    } else {
+      if collections::ordered_map_contains_mapkey(seen, k) || collections::ordered_map_contains_mapkey(added, k) { return None }
+      added.set(k, true)
+    }
+  }
+  if i != prev.length() { return None }
+  for k in added.keys() {
+    seen.set(k, true)
+  }
+  Some(out)
 }
 
 ///|

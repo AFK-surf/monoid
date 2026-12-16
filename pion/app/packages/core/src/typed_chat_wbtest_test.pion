@@ -184,6 +184,27 @@ test "typed chat tails and edits match a fresh reset including first-wins keys" 
   check([edit,b,c], "changed prefix")
   check([a,b,c], "streaming")
   check([d,a,b,c], "prepend")
+  let before = list.peek_keys()
+  let page : Array[base_codec::Json] = []
+  for i in 0..<40 {
+    page.push(tcw_msg(i - 40, "older"))
+  }
+  page.extend([d,a,b,c])
+  check(page, "page")
+  if before != ["[4,null]", "[1,null]", "[2,null]", "[3,null]"] { panic("mutated old order") }
+  let tail = page.copy()
+  for i in 5..<15 {
+    tail.push(tcw_msg(i, "newer"))
+  }
+  check(tail, "long tail")
+  check([a,b,c], "remove page")
+  check([edit,a,b,c], "prepend collides with retained key")
+  check([d,edit,a,b,c], "old duplicate")
+  check([a,b,c], "unique again")
+  check([d,tcw_msg(4,"duplicate"),a,b,c], "duplicate within page")
+  check([a,b,c], "restore")
+  check([d,edit,b,c], "prepend with replacement")
+  check([a,d,b,edit,c], "prepend with reorder")
   check([], "clear")
   tcw_off()
   serve_end()

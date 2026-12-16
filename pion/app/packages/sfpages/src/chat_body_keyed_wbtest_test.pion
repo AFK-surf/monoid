@@ -1098,3 +1098,29 @@ test "arrival kinds survive growth and are pruned on replacement or deletion" {
   chat_prune_arrivals(kinds,Some(replaced),["older"])
   if !kinds.is_empty() { panic("deleted") }
 }
+
+///|
+test "row insertion commits seen keys only after the complete old order matches" {
+  let owners : collections::OrderedMap[String, String] = collections::ordered_map_new()
+  let prev = ["older", "a", "b", "out"]
+  let seen = collections::ordered_map_from_array([("older", true), ("a", true), ("b", true), ("out", true)])
+  let reject = fn(rows : Array[(Array[String], Bool)]) {
+    if chat_insert_rows([rows], ["older"], ["out"], owners, prev, seen) is Some(_) {
+      panic("accepted invalid insertion")
+    }
+    if seen.keys() != prev { panic("partial insertion changed the seen keys") }
+  }
+  reject([(["x"], false), (["b"], false), (["a"], false)])
+  reject([(["x"], false), (["y"], false), (["a"], false)])
+  reject([(["x"], false), (["x"], false), (["a"], false), (["b"], false)])
+  reject([(["a"], false), (["b"], false), (["a"], false)])
+  reject([(["x"], true), (["a"], false), (["b"], false)])
+  reject([(["line", "x"], false), (["a"], false), (["b"], false)])
+  reject([(["s:x"], false), (["a"], false), (["b"], false)])
+  let blocks = [[(["x"], false), (["a"], false)], [(["b"], false), (["y"], false)]]
+  let next = chat_insert_rows(blocks, ["older"], ["out"], owners, prev, seen)
+  if next != Some(["older", "x", "a", "b", "y", "out"]) || seen.length() != 6 {
+    panic("lost an end or an inserted key")
+  }
+  if prev != ["older", "a", "b", "out"] { panic("mutated previous keys") }
+}
