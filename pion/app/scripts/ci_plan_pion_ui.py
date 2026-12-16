@@ -874,6 +874,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/delta-fast.c",
     "scripts/download-artifact-test.sh",
     "scripts/download-artifact.sh",
+    "scripts/e2e-local-sparse.test.mjs",
     "scripts/e2e-local.sh",
     "scripts/features-check.ts",
     "scripts/fonts.py",
@@ -960,6 +961,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/web-words.allow",
     "scripts/win-feeds.sh",
     "scripts/with-timeout-test.sh",
+    "scripts/workflow-guards.test.mjs",
 })
 
 

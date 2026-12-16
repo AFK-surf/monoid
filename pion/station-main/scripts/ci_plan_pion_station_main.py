@@ -1143,6 +1143,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/crash-symbols.ts",
     "scripts/download-artifact-test.sh",
     "scripts/download-artifact.sh",
+    "scripts/e2e-local-sparse.test.mjs",
     "scripts/e2e-local.sh",
     "scripts/features-check.ts",
     "scripts/fonts.py",
@@ -1218,6 +1219,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/web-words.allow",
     "scripts/win-feeds.sh",
     "scripts/with-timeout-test.sh",
+    "scripts/workflow-guards.test.mjs",
 })
 
 # Client-only `shared/*.ts` files with zero references in station/pion-station (guarded by anti-drift test).
