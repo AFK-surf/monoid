@@ -122,7 +122,7 @@ pub struct ReorderPrev {
 /// before chat `before`, else after `after`, else first (`at`: "first"); taken out of folder `remove_from`'s order
 /// (where it stood there told back: ReorderPrev); `aliases` the other keys it was said by, let go of. Refused, why said.
 /// `top`: among the Arc sidebar's top instead (`moved`, `before`, `after` its `pin:` and `project:` keys: arc_pin_key).
-pub fn project_reorder(src : Source, ws : String, moved : String, folder? : String, at? : String, before? : String, after? : String, remove_from? : String, aliases? : Array[String], top~ : Bool = false, on_done? : (Result[Option[ReorderPrev], String]) -> Unit) -> Unit {
+pub fn project_reorder(src : Source, ws : String, moved : String, folder? : String, at? : String, before? : String, after? : String, remove_from? : String, aliases? : Array[String], top~ : Bool = false, automatic~ : Bool = false, on_done? : (Result[Option[ReorderPrev], String]) -> Unit) -> Unit {
   let on_done = on_done.unwrap_or(fn(_) { })
   let fields : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws)), ("move", codec::Json::String(moved))]
   let text = fn(k : String, v : Option[String]) {
@@ -137,6 +137,7 @@ pub fn project_reorder(src : Source, ws : String, moved : String, folder? : Stri
   } else {
     text("folder", folder)
   }
+  if automatic { fields.push(("automatic", codec::Json::True)) }
   text("at", at)
   text("before", before)
   text("after", after)

@@ -279,6 +279,7 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
     ["/threads/" + thread + "/muted", { muted: true }, "muted"],
     ["/sessions/batch/pin", {}, "pin"],
     ["/stars", { stars: { model: { rev: 1, at: 10, on: true } } }, "stars"],
+    ["/sidebar-order", { orders: { top: { keys: ["pin:s/a"], rev: 1, at: 10 } } }, "sidebarOrder"],
     ["/board/drafts", { drafts: [{ id: "draft", owner: "user-lin", rev: 1, gone: true, updatedAt: 1 }] }, "boardDrafts"],
   ] as const;
   for (const [i, [path, body, event]] of writes.entries()) {
@@ -291,10 +292,10 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
     await given("private " + event, () => text(1).includes("event: " + event), detail);
   }
   for (const [, , event] of writes) assert.ok(!text(2).includes("event: " + event));
-  send({ id: 16, kind: "OPEN", workspace: "w1", station: station.id, flags: FLAG_FIN,
+  send({ id: 17, kind: "OPEN", workspace: "w1", station: station.id, flags: FLAG_FIN,
     meta: { method: "PUT", path: "/admin/api/threads/" + thread + "/read", headers: [], credential: cam, sse: false },
     body: Buffer.from('{"n":2}') });
-  const viewerWrite = await head(16);
+  const viewerWrite = await head(17);
   assert.ok(viewerWrite.kind === "RES" && viewerWrite.meta.status === 200);
   await given("viewer read mark", () => text(2).includes("cam@example.com"), detail);
   assert.ok(!text(1).includes("cam@example.com"));

@@ -288,15 +288,7 @@ fn ClientCore::arc_top_for_write(self : ClientCore, ws : String) -> Result[Array
 /// where it is more than may be kept or could not be written.
 fn ClientCore::keep_arc_top(self : ClientCore, ws : String, next : Option[Array[String]]) -> Bool {
   let list = match next { Some(l) => l; None => return true }
-  let written = match views::arc_top_written(list) { Some(w) => w; None => return false }
-  let done = if written.length() == 0 { store::delete_workspace_pref(self.db, ws, ARC_TOP_PREF) } else { store::put_workspace_pref(self.db, ws, ARC_TOP_PREF, written) }
-  match done {
-    sql::SqlResult::Ok(_) => {
-      self.chats_grouped_said_again(ws)
-      true
-    }
-    sql::SqlResult::Err(_) => false
-  }
+  self.sidebar_edit(ws, None, Some(list), []) is Ok(_)
 }
 
 /// What `chat.pin` did to its workspace's top (`ArcPinWas`): the key it is kept under (`key`, of its `keys`), whether it
@@ -494,6 +486,6 @@ fn ClientCore::call_arc_reorder(self : ClientCore, id : Int64, ask : views::Reor
     Ok(m) => m
     Err(field) => return refused(field)
   }
-  if !self.keep_arc_top(ws, Some(list)) { return refused("top") }
+  if self.sidebar_edit(ws, None, Some(list), ["top"]) is Err(_) { return refused("top") }
   Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true)), ("prev", prev)]), None))
 }
