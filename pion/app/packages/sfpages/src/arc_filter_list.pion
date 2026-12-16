@@ -25,17 +25,22 @@ fn arc_filter_lead(row : view::View, icon : () -> String, title : () -> String, 
 }
 
 ///|
+/// The clear target reaches 22pt past its center, the visible cross only 4.5pt.
+let arc_filter_outset : Double = 17.5
+
+///|
 /// Keep the clear button beside the link so that it never opens the picker.
 fn arc_filter_row(col : view::View, icon : () -> String, title : () -> String, open : () -> Unit, value? : () -> String, active? : () -> Bool, clear? : (String, () -> Unit), action? : Bool) -> Unit {
   let active = active.unwrap_or(fn() { false })
   let action = action.unwrap_or(false)
   col.box(fn(line) {
     line.row(.Is(true)).lines_up(.Is(Some(.Middle))) |> ignore
-    line.width_share(.Is(1.0)) |> ignore
+    line.margin(.Is((-arc_filter_outset, 0.0, -arc_filter_outset, 0.0))) |> ignore
     let said = fn() { match value { Some(words) => title() + ", " + words(); None => title() } }
     sf::panel_content_row_node(line, said, fn(_) { open() }, fn(row) {
       sf::concentric_radius_node(row, fn() { sf::quiet_row_corner }, loc="src/sfpages/arc_filter_list.pion@stillfail")
       row.grow(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))).focus_ring_theme() |> ignore
+      row.padding(.Is((arc_filter_outset, 0.0, 8.0, 0.0))) |> ignore
       row.min_height(.Is(Some(48.0))).lies_along(.Is(.Middle)) |> ignore
       row.box(fn(content) {
         content.width_share(.Is(1.0)) |> ignore
@@ -52,7 +57,8 @@ fn arc_filter_row(col : view::View, icon : () -> String, title : () -> String, o
         }
         if !action {
           content.show(at_once=true, fn() { !active() }, fn(end) {
-            end.width(.Is(Some(32.0))).padding(.Is((2.5, 0.0, 14.5, 0.0))) |> ignore
+            // The chevron reaches 3.25pt past center on the same edge.
+            end.width(.Is(Some(32.0))).padding(.Is((11.75, 0.0, 5.25, 0.0))) |> ignore
             sf::first_line_node(end, .Ui, fn(arrow) {
               sf::icon_node(arrow, "chevron-right", 15.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfpages/arc_filter_list.pion@stillfail") |> ignore
             }, loc="src/sfpages/arc_filter_list.pion@stillfail") |> ignore
@@ -145,7 +151,10 @@ fn arc_filter_list(col : view::View, src : sfbase::Source, ws : String, scope_no
     arc_filter_choice(from, along, "web-main.folders.display", display, mode, fn(k) { sfbase::set_list_compact(src, k == "compact") })
   }, value=fn() { chosen(display, mode()) })
   let can_collapse = fn() { sfbase::project_filter_of(ws) == .All && sfbase::has_grouped_collapse_hook(ws) }
-  sf::reveal_part_node(col, can_collapse, fn(slot) {
+  // The reveal clips to its own bounds, including the row's press tint.
+  sf::reveal_part_node(col, can_collapse, look=fn(_) {
+    ui::style(mx=sf::room_of(-arc_filter_outset), px=sf::room_of(arc_filter_outset))
+  }, fn(slot) {
     slot.presses(.By(can_collapse)).in_use(.By(can_collapse)).hides(.By(fn() { !can_collapse() }), loc="src/sfpages/arc_filter_list.pion@stillfail") |> ignore
     slot.width_share(.Is(1.0)) |> ignore
     let collapsed = fn() { sfbase::grouped_collapse_all_collapsed(src, ws) }

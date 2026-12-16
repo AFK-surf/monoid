@@ -75,10 +75,17 @@ test "Arc filter on a phone opens only the chosen picker and clears only list fi
     let r = button(label)
     if r.2 < 44.0 || r.3 < 48.0 || r.1 + r.3 > 800.0 { panic(label) }
   }
-  arc_filter_alignment(t, "范围", "全部会话", 308.0)
-  arc_filter_alignment(t, "显示模式", "简洁", 308.0)
+  arc_filter_alignment(t, "范围", "全部会话")
+  arc_filter_alignment(t, "显示模式", "简洁")
+  arc_filter_alignment(t, "项目", "全部")
+  arc_filter_alignment(t, "标签", "全部")
+  arc_filter_alignment(t, "等我处理", "")
+  arc_filter_alignment(t, "已归档", "")
   let first = button("范围, 全部会话")
-  choose("范围, 全部会话")
+  let collapse = button("全部收起")
+  if first.0 != collapse.0 || first.2 != collapse.2 { panic("action press bounds") }
+  t.tap(first.0 + first.2 - 1.0, first.1 + first.3 / 2.0)
+  t.run_for(ui::move_most_ms)
   choose("我参与的")
   root()
   if sfbase::filter_of(src, "ws1") != "mine" || t.query(.Button, label="清除筛选") is Some(_) { panic("scope alone") }
@@ -106,8 +113,9 @@ test "Arc filter on a phone opens only the chosen picker and clears only list fi
   }
   if sfbase::project_filter_of("ws1") != .Named("Breeze") || sfbase::tag_filter_of("ws1") != Some("dev") { panic("both filters") }
   if t.query(.Button, label="全部收起") is Some(_) { panic("collapse remains accessible") }
+  arc_filter_alignment(t, "项目", "Breeze", clear=true)
+  arc_filter_alignment(t, "标签", "#dev", clear=true)
   let cross = button("清除项目筛选")
-  if cross.2 < 44.0 || cross.3 < 44.0 || (cross.0 + cross.2 / 2.0 - 308.0).abs() > 0.5 { panic("clear target") }
   let y = cross.1 + cross.3 / 2.0
   t.tap(cross.0 - 1.0, y)
   t.run_for(ui::move_most_ms)
@@ -122,7 +130,10 @@ test "Arc filter on a phone opens only the chosen picker and clears only list fi
   choose("未归类")
   root()
   if sfbase::project_filter_of("ws1") != .Unclassified { panic("unclassified") }
-  choose("清除标签筛选")
+  let tag = button("清除标签筛选")
+  t.tap(tag.0 + tag.2 - 1.0, tag.1 + tag.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  root()
   if sfbase::tag_filter_of("ws1").is_some() || sfbase::project_filter_of("ws1") != .Unclassified { panic("tag clear") }
   choose("标签, 全部")
   choose("#dev")
@@ -150,26 +161,38 @@ test "Arc filter on a phone opens only the chosen picker and clears only list fi
   sf::set_comma_look(false)
 }
 
-fn arc_filter_alignment(t : ui::Tester, title : String, value : String, axis : Double) -> Unit {
-  let row = t.get(.Button, label=title + ", " + value).rect
+fn arc_filter_alignment(t : ui::Tester, title : String, value : String, clear~ : Bool = false) -> Unit {
+  let row = t.get(.Button, label=if value == "" { title } else { title + ", " + value }).rect
+  let sw = t.get(.Switch, label="仅看未读").rect
+  let edge = sw.0 + sw.2
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let icon = if clear { "/icon/close/" } else { "/icon/chevron-right/" }
+  let d = collections::opt_unwrap(collections::arr_iter(tree.drawn()).find_first(fn(d) {
+    tree.drawn_name(d.id) == icon && d.y >= row.1 && d.y < row.1 + row.3 && d.alpha > 0.5
+  }))
+  // Rightmost stroke on the 24-unit icon grid, including the round cap.
+  let ink = d.x + d.w * (if clear { 18.5 } else { 17.172 }) / 24.0
+  if (ink - edge).abs() > 1.0 { panic("trailing ink " + title) }
+  let right = if clear {
+    let cross = t.get(.Button, label="清除" + title + "筛选").rect
+    if cross.2 < 44.0 || cross.3 < 44.0 || (row.0 + row.2 - cross.0).abs() > 0.5 { panic("clear target") }
+    cross.0 + cross.2
+  } else {
+    if row.0 + row.2 < ink { panic("arrow outside picker") }
+    row.0 + row.2
+  }
+  if (row.0 + right - t.size().0).abs() > 1.0 { panic("asymmetric press " + title) }
+  if value == "" { return }
   let word = fn(s : String) {
     collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(w) {
       w.0 == s && w.2 >= row.1 && w.2 < row.1 + row.3 && w.5 > 0.5
     }))
   }
-  let tree = collections::opt_unwrap(ui::view_tree())
   let drop = signals::untracked(fn() { sf::baseline_drop(tree.root(), .Ui, .Meta) })
   let primary = word(title)
   let secondary = word(value)
   if (secondary.2 - primary.2 - drop).abs() > 0.5 { panic("baseline " + title) }
-  if (secondary.1 + secondary.3 - (axis - 22.0)).abs() > 0.5 { panic("value edge " + title) }
-  for d in tree.drawn() {
-    if tree.drawn_name(d.id) == "/icon/chevron-right/" && d.y >= row.1 && d.y < row.1 + row.3 && d.alpha > 0.5 {
-      if (d.x + d.w / 2.0 - axis).abs() > 0.5 { panic("chevron axis") }
-      return
-    }
-  }
-  panic("missing chevron")
+  if (secondary.1 + secondary.3 - (right - 44.0 - 8.0)).abs() > 0.5 { panic("value edge " + title) }
 }
 
 test "Arc filter values keep the full accessible name on a dark narrow phone at 1.3x" {
@@ -182,8 +205,8 @@ test "Arc filter values keep the full accessible name on a dark narrow phone at 
   t.run_for(first_page_ms + ui::move_most_ms)
   t.click(.Button, label="筛选会话：全部")
   t.run_for(ui::move_most_ms)
-  arc_filter_alignment(t, "显示模式", "简洁", 274.0)
-  arc_filter_alignment(t, "范围", "全部会话", 274.0)
+  arc_filter_alignment(t, "显示模式", "简洁")
+  arc_filter_alignment(t, "范围", "全部会话")
   for pair in [("项目", long_name), ("标签", "#" + long_name)] {
     t.click(.Button, label=pair.0 + ", 全部")
     t.run_for(ui::move_most_ms)
