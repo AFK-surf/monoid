@@ -3,10 +3,13 @@
  "put": [
   "archiving.save",
   "autoChats.save",
+  "connect.delete",
   "connect.put",
   "context.setAfresh",
   "diagnostics.setLogs",
   "drive.setRoots",
+  "mcpServers.save",
+  "memory.delete",
   "network.setCongestion",
   "profile.addModel",
   "profile.delete",
@@ -15,9 +18,11 @@
   "runtime.setEnabled",
   "search.setPersonal",
   "skill.share",
+  "slack.dropApp",
   "slack.identity",
   "software.auto",
-  "software.channel"
+  "software.channel",
+  "telegram.unbind"
  ],
  "watermark": [
   "chat.read"
@@ -198,7 +203,6 @@
    "machineLogin.browser",
    "machineLogin.cancel",
    "machineLogin.code",
-   "mcpServers.save",
    "pick.borrow",
    "profile.add",
    "profile.cancelLogin",
@@ -245,14 +249,10 @@
   "it removes what cannot be brought back: it is gone only once its station or the cloud says so": [
    "account.removePicture",
    "auth.deleteAccount",
-   "connect.delete",
    "drive.remove",
-   "memory.delete",
    "preset.cloneDrop",
    "process.end",
    "session.delete",
-   "slack.dropApp",
-   "telegram.unbind",
    "vault.delete",
    "vault.deleteItem",
    "workspace.delete",

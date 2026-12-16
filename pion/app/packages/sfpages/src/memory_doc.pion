@@ -103,25 +103,26 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
   let deleting = signals::signal(false)
   let deletable = fn() { !edit.editing.get() && !deleting.get() && own_skill() && writable() }
   let conflicts = MemoryConflicts::new()
-  // 删除: asked first, its name and that it goes from every station of the workspace said; done, back to the list
+  // 删除: asked first, its name and that it goes from every station of the workspace said; then back to the list at
+  // once, the core showing it gone there as it is asked (`cc_put_specs.pion`), back again and said why if refused
   let delete_skill = fn() {
     sf::confirm(sf::t("web-main.memory.delete.title"), sf::t("web-main.memory.delete.words"), sf::t("web-main.memory.delete.action"), fn() {
-      // (once at a time; its answer for a page still there: gone back from meanwhile, nothing more)
+      // (once: the page left as it is asked)
       guard !deleting.untracked() else { return }
       deleting.set(true)
       let params : Array[(String, codec::Json)] = [("station", settings::str(address)), ("path", settings::str("skills/" + skill))]
       (core.call)("memory.delete", codec::Json::Object(collections::ordered_map_from_array(params)), fn(res) {
-        deleting.set(false)
+        if v.alive() {
+          deleting.set(false)
+        }
         match res {
-          Ok(_) => {
-            (core.say)(sf::t("web-main.memory.delete.done"))
-            if v.alive() {
-              on_back()
-            }
-          }
+          Ok(_) => (core.say)(sf::t("web-main.memory.delete.done"))
           Err(e) => (core.say)(sf::t("web-main.memory.delete.failed", args=[("error", settings::text(Some(e), "message"))]))
         }
       })
+      if v.alive() {
+        on_back()
+      }
     }, danger=true, facts=[(sf::t("web-main.memory.create.name"), skill)])
   }
   let start = fn() {

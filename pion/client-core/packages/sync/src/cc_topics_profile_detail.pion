@@ -257,7 +257,12 @@ fn ClientCore::pd_station_head(self : ClientCore, ws : String, rs : PcRosterStat
     match u {
       base_codec::Json::Str(cid) =>
       match store::pc_connect_of(self.db, rs.address, cid) {
-        sql::SqlResult::Ok(Some(row)) => connects.push(present::present_connect(pc_parse(row), self.lang))
+        // (as shown while a write of it is on its way: none where it is shown deleted)
+        sql::SqlResult::Ok(Some(row)) =>
+        match self.put_item_shown(rs.address, "connects", pc_parse(row)) {
+          base_codec::Json::Null => ()
+          c => connects.push(present::present_connect(c, self.lang))
+        }
         _ => ()
       }
       _ => ()
