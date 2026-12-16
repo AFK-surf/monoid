@@ -111,6 +111,7 @@ export const RigLive = (control: Control) =>
 
       let memoryHolding = () => false;
       const jobs = new Jobs({
+        waitForNotifyUrl: true,
         store, data,
         machine: {
           ...liveMachine,
@@ -253,6 +254,7 @@ export const RigLive = (control: Control) =>
         else if (cloud.removed()) await jobs.stopAll("the rig was removed from its workspace");
       };
       yield* Effect.forkScoped(Effect.promise(() => start().catch((e) => {
+        jobs.releaseNotifyWait();
         log.error("rig", "the rig did not start", { error: (e as Error).message });
         control.failed(`the rig did not start: ${(e as Error).message}`);
       })));
