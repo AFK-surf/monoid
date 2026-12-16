@@ -361,7 +361,7 @@ fn install_bytes(fs : FsPort, bytes : Bytes, dst : String, tag : String) -> Bool
   false
 }
 
-let job_install_seq : Array[Int] = [0]
+let job_install_seq : AtomicInt = AtomicInt::new(0)
 
 /// Installs `stillfail-job` into `<jobs_dir>/bin` from the station's `stillfail-cli` at `cli` (processes.ts
 /// `installJobCli`): the native command itself on macOS and Linux; on Windows `stillfail-job.exe` and, for Git Bash,
@@ -387,8 +387,7 @@ pub fn install_job_command(jobs_dir : String, fs : FsPort, cli : String, windows
     }
     None => ()
   }
-  let seq = job_install_seq[0] + 1
-  job_install_seq[0] = seq
+  let seq = job_install_seq.fetch_add(1) + 1
   let tag = ((fs.now_ms)()).to_string() + "." + seq.to_string()
   let path = nodepath::join(fs.sep, [bin_dir, JOB_COMMAND_NAME])
   if !windows {

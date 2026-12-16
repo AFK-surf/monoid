@@ -4,7 +4,7 @@ import "host_upkeep"
 import "station_common"
 import "station_sys"
 
-pub let DESKTOP_GRANTS : Array[String] = ["capture", "control", "documents", "desktop", "downloads", "removable", "network", "localNetwork"]
+pub let DESKTOP_GRANTS : ImmArray[String] = ["capture", "control", "documents", "desktop", "downloads", "removable", "network", "localNetwork"]
 let HELPER_GRANTS_AGAIN_MS : Int64 = 180000L
 let HELPER_GRANTS_FRESH_MS : Int64 = 2000L
 let HELPER_GRANTS_SHOWN_MS : Int64 = 30000L
@@ -338,7 +338,7 @@ fn DesktopHelper::request_grant_with(
   lan_state : (base_codec::Json) -> String,
   open_local_network : (String) -> Result[Unit, String],
 ) -> Result[HelperGrantOutcome, String] {
-  if !DESKTOP_GRANTS.contains(grant) { return Err("station.permissions.unknown") }
+  if !base_codec::string_in(DESKTOP_GRANTS, grant) { return Err("station.permissions.unknown") }
   if !self.grants_folders_enabled() && grant != "capture" && grant != "control" && grant != "localNetwork" {
     return Err("station.permissions.unknown")
   }

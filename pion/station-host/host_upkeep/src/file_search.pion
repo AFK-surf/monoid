@@ -14,7 +14,7 @@ let FILE_SEARCH_ASKED_AGAIN_MS : Int64 = 60000L
 let FILE_SEARCH_ASKED_AGAIN_GUESS_MS : Int64 = 20000L
 
 let FILE_SEARCH_PROTECTED_TOP : Array[String] = ["Documents", "Desktop", "Downloads"]
-let FILE_SEARCH_APPS : Array[String] = ["/Applications", "/System/Applications"]
+let FILE_SEARCH_APPS : ImmArray[String] = ["/Applications", "/System/Applications"]
 let FILE_SEARCH_PERSONAL : Array[String] = [
   "Library/Mail",
   "Library/Messages",
@@ -255,30 +255,16 @@ pub struct FileSearchHelper {
   pub search : (String, String, Int, Array[String]) -> Array[String]
 }
 
+// A search's answer kept as JSON text (a `Json` is never kept under a lock other threads take).
 struct FileSearchCached {
   at : Int64
-  result : Option[base_codec::Json]
+  result : Option[String]
 }
 
-// A copy sharing no container with `self` (what is kept never leaves its lock).
-fn FileSearchCached::copied(self : FileSearchCached) -> FileSearchCached {
-  FileSearchCached::{ at: self.at, result: match self.result { Some(j) => Some(json_copied(j)); None => None } }
-}
-
-// A deep copy: what is kept under a lock and what leaves it share no container.
-fn json_copied(j : base_codec::Json) -> base_codec::Json {
-  match j {
-    Arr(xs) => {
-      let out : Array[base_codec::Json] = []
-      for x in xs { out.push(json_copied(x)) }
-      base_codec::Json::Arr(out)
-    }
-    Obj(fs) => {
-      let out : Array[(String, base_codec::Json)] = []
-      for kv in fs { out.push((kv.0, json_copied(kv.1))) }
-      base_codec::Json::Obj(out)
-    }
-    other => other
+fn FileSearchCached::answer(self : FileSearchCached) -> Option[base_codec::Json] {
+  match self.result {
+    Some(text) => match base_codec::json_parse(text) { Ok(j) => Some(j); Err(_) => None }
+    None => None
   }
 }
 
@@ -620,7 +606,7 @@ fn file_search_query(
       if t_now - f_map[k].at > FILE_SEARCH_ASKED_AGAIN_MS { stale_f.push(k) }
     }
     for k in stale_f { let _ = f_map.remove(k) }
-    kept_opt = match f_map.get(key) { Some(kept) => Some(kept.copied()); None => None }
+    kept_opt = match f_map.get(key) { Some(kept) => Some(kept); None => None }
   })
 
   let guessed = state.asked.with_lock(fn(a_map) {
@@ -647,8 +633,8 @@ fn file_search_query(
   match kept_opt {
     Some(kept) => {
       let age = t_now - kept.at
-      if (age <= FILE_SEARCH_KEPT_MS || (asker.again && age <= FILE_SEARCH_ASKED_AGAIN_MS) || (guessed && age <= FILE_SEARCH_ASKED_AGAIN_GUESS_MS)) && !file_search_cached_has_protected(kept.result, protect, norm_protect) {
-        return kept.result
+      if (age <= FILE_SEARCH_KEPT_MS || (asker.again && age <= FILE_SEARCH_ASKED_AGAIN_MS) || (guessed && age <= FILE_SEARCH_ASKED_AGAIN_GUESS_MS)) && !file_search_cached_has_protected(kept.answer(), protect, norm_protect) {
+        return kept.answer()
       }
     }
     None => ()
@@ -704,7 +690,7 @@ fn file_search_query(
               Some(sq) => { for p in run_spot(sq, [home], 100, turn_tok) { raw_paths.push(p) } }
               None => ()
             }
-            for p in run_spot(name_q, FILE_SEARCH_APPS, 50, turn_tok) { raw_paths.push(p) }
+            for p in run_spot(name_q, FILE_SEARCH_APPS.to_array(), 50, turn_tok) { raw_paths.push(p) }
           } else if open_pinned.length() > 0 {
             for p in run_spot(said_q.unwrap_or(name_q), open_pinned, 1000, turn_tok) { raw_paths.push(p) }
           }
@@ -823,7 +809,7 @@ fn file_search_query(
 
   state.end_typing(turn_id)
   if res.is_some() {
-    let kept = FileSearchCached::{ at: t_now, result: res }.copied()
+    let kept = FileSearchCached::{ at: t_now, result: match res { Some(j) => Some(base_codec::json_stringify(j)); None => None } }
     state.found.with_lock(fn(f2) { f2.set(key, kept) })
   }
   res

@@ -91,51 +91,34 @@ pub fn connect_workspace(item : base_codec::Json) -> String {
   if raw_ws != "" { raw_ws } else { j_str(item, "ws").trim() }
 }
 
+// What the cache keeps of a config.json's connects: each connect's item as text, its `connects_of_config` read again
+// from that (a `Json` is never kept under a lock other threads take), and the first of each `kind\u{00}id`.
 struct CachedConnects {
   stamp : String
-  list : Array[LiveConnectConfig]
-  by_kind_id : Map[String, LiveConnectConfig]
+  items : Array[String]
+  by_kind_id : Map[String, Int]
 }
 
 let CONNECTS_CACHE : Mutex[Map[String, CachedConnects]] = Mutex::new(Map::new())
 
-// A copy sharing no container with `self` (what the cache keeps never leaves its lock).
-fn LiveConnectConfig::copied(self : LiveConnectConfig) -> LiveConnectConfig {
-  let stations = match self.starts_on_stations { Some(xs) => Some(xs.copy()); None => None }
-  LiveConnectConfig::{
-    ..self,
-    bind_json: json_copied(self.bind_json),
-    group_relays: self.group_relays.copy(),
-    group_ips: self.group_ips.copy(),
-    telegram_users: self.telegram_users.copy(),
-    starts_on_stations: stations,
+// The connect of a kept item, read as it was when kept.
+fn cached_connect(item : String, include_empty_id : Bool) -> Option[LiveConnectConfig] {
+  match base_codec::json_parse(item) {
+    Ok(j) => {
+      let one = connects_of_config(base_codec::json_obj([("connects", base_codec::json_arr([j]))]), include_empty_id=include_empty_id)
+      if one.length() > 0 { Some(one[0]) } else { None }
+    }
+    Err(_) => None
   }
 }
 
-// A deep copy: what is kept under a lock and what leaves it share no container.
-fn json_copied(j : base_codec::Json) -> base_codec::Json {
-  match j {
-    Arr(xs) => {
-      let out : Array[base_codec::Json] = []
-      for x in xs { out.push(json_copied(x)) }
-      base_codec::Json::Arr(out)
-    }
-    Obj(fs) => {
-      let out : Array[(String, base_codec::Json)] = []
-      for kv in fs { out.push((kv.0, json_copied(kv.1))) }
-      base_codec::Json::Obj(out)
-    }
-    other => other
-  }
-}
-
-// The connects of `data`'s config.json, handed to `read`, which keeps only copies of what it reads: under the cache's
-// lock for a hit, else before the read one is kept.
+// The connects of `data`'s config.json, handed to `read` as kept: from the cache under its lock for a hit, else as
+// read now, kept after.
 fn load_connects_cached(data : String, include_empty_id : Bool, read : (CachedConnects) -> Unit) -> Result[Unit, String] {
   let snap = match host_native::config_snapshot(data) {
     Ok(s) => s
     Err(station_sys::StrictReadErr::NotFound) => {
-      read(CachedConnects::{ stamp: "", list: [], by_kind_id: Map::new() })
+      read(CachedConnects::{ stamp: "", items: [], by_kind_id: Map::new() })
       return Ok(())
     }
     Err(_) => return Err("cannot read config.json")
@@ -153,18 +136,27 @@ fn load_connects_cached(data : String, include_empty_id : Bool, read : (CachedCo
     })
     if hit { return Ok(()) }
   }
-  let list = match base_codec::json_parse(snap.raw) {
-    Ok(j) => connects_of_config(j, include_empty_id=include_empty_id)
+  let cfg = match base_codec::json_parse(snap.raw) {
+    Ok(j) => j
     Err(e) => return Err("invalid config.json: " + e)
   }
-  let by_kind_id : Map[String, LiveConnectConfig] = Map::new()
-  for c in list {
-    let k = c.kind + "\u{00}" + c.id
-    if !by_kind_id.contains(k) {
-      by_kind_id.set(k, c)
+  let items : Array[String] = []
+  let by_kind_id : Map[String, Int] = Map::new()
+  match base_codec::json_get(cfg, "connects") {
+    Some(Arr(xs)) => {
+      for item in xs {
+        let one = connects_of_config(base_codec::json_obj([("connects", base_codec::json_arr([item]))]), include_empty_id=include_empty_id)
+        if one.length() == 0 { continue }
+        let k = one[0].kind + "\u{00}" + one[0].id
+        if !by_kind_id.contains(k) {
+          by_kind_id.set(k, items.length())
+        }
+        items.push(base_codec::json_stringify(item))
+      }
     }
+    _ => ()
   }
-  let entry = CachedConnects::{ stamp: snap.stamp, list: list, by_kind_id: by_kind_id }
+  let entry = CachedConnects::{ stamp: snap.stamp, items: items, by_kind_id: by_kind_id }
   read(entry)
   if snap.stamp != "" && snap.raw.length() <= 1048576 {
     CONNECTS_CACHE.with_lock(fn(slots) {
@@ -178,18 +170,25 @@ fn load_connects_cached(data : String, include_empty_id : Bool, read : (CachedCo
 /// Reads connects from `<data>/config.json`, distinguishing `ENOENT` (`Ok([])`) from non-`ENOENT`
 /// I/O, permission, or JSON parse errors (`Err(...)`) so callers can fail closed.
 pub fn read_connects_config_path_strict(data : String, include_empty_id : Bool = false) -> Result[Array[LiveConnectConfig], String] {
+  let items : Array[String] = []
+  load_connects_cached(data, include_empty_id, fn(entry) { for it in entry.items { items.push(it) } })?
   let out : Array[LiveConnectConfig] = []
-  load_connects_cached(data, include_empty_id, fn(entry) { for c in entry.list { out.push(c.copied()) } })?
+  for it in items {
+    match cached_connect(it, include_empty_id) { Some(c) => out.push(c); None => () }
+  }
   Ok(out)
 }
 
 /// O(1) indexed lookup for the first connect matching `(kind, id)` in `<data>/config.json`.
 pub fn find_connect_by_kind_id_strict(data : String, kind : String, id : String) -> Result[Option[LiveConnectConfig], String] {
-  let mut found : Option[LiveConnectConfig] = None
+  let mut found : Option[String] = None
   load_connects_cached(data, false, fn(entry) {
-    found = match entry.by_kind_id.get(kind + "\u{00}" + id) { Some(c) => Some(c.copied()); None => None }
+    found = match entry.by_kind_id.get(kind + "\u{00}" + id) { Some(i) => Some(entry.items[i]); None => None }
   })?
-  Ok(found)
+  match found {
+    Some(it) => Ok(cached_connect(it, false))
+    None => Ok(None)
+  }
 }
 
 /// The connects configuration `cfg` names.

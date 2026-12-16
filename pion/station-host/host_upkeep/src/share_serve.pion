@@ -188,7 +188,7 @@ fn Sharing::describe_auto(self : Sharing, peer : String, ws : String, counted : 
   self.auto_describing.set(peer,[])
   self.sel.describing(peer)
   let req_gen = self.auto_peers_gen.get(peer).unwrap_or(0L)
-  let fields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("describe")),("caps", MODEL_POLICY_CAPS)]
+  let fields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("describe")),("caps", model_policy_caps())]
   if ws != "" { fields.push(("workspace",base_codec::json_str(ws))) }
   self.ask(peer,if ws == "" { None } else { Some(ws) },base_codec::json_obj(fields),AutoDescribe(peer,counted,req_gen))
 }
