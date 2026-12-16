@@ -415,13 +415,22 @@ jobs:
           ) &
           PID_STATIC_C=$!
           (
-            set -eu
+            set -euo pipefail
+            access_pids=""
             for repo in pion pion-packages invar; do
-              if ! GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code "https://github.com/AFK-surf/${repo}.git" HEAD >/dev/null 2>&1; then
-                echo "::error::Cannot reach https://github.com/AFK-surf/${repo}.git (check PION_TOKEN secret scope)."
-                exit 1
-              fi
+              (
+                if ! GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code "https://github.com/AFK-surf/${repo}.git" HEAD >/dev/null 2>&1; then
+                  echo "::error::Cannot reach https://github.com/AFK-surf/${repo}.git (check PION_TOKEN secret scope)."
+                  exit 1
+                fi
+              ) &
+              access_pids="$access_pids $!"
             done
+            rc_acc=0
+            for pid in $access_pids; do
+              wait "$pid" || rc_acc=1
+            done
+            exit "$rc_acc"
           ) &
           PID_ACCESS=$!
           PID_BUILD=""
@@ -589,9 +598,21 @@ jobs:
           nice -n 10 sh -ec 'python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py; python3 pion/app/scripts/test_check_shell_syntax.py; python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py' > "$RUNNER_TEMP/py_git.log" 2>&1 &
           PID_PY_GIT=$!
           RC_CHECK=0
-          { "$PIONC" check --json pion/ui > "$RUNNER_TEMP/check_ui.json" && "$PIONC" check --json pion/app > "$RUNNER_TEMP/check_app.json"; } || RC_CHECK=$?
+          T_CHK_UI=0
+          T_CHK_APP=0
+          if "$PIONC" check --json pion/ui > "$RUNNER_TEMP/check_ui.json"; then
+            T_CHK_UI=$(( $(date +%s) - T0 ))
+            T_APP0="$(date +%s)"
+            if "$PIONC" check --json pion/app > "$RUNNER_TEMP/check_app.json"; then
+              T_CHK_APP=$(( $(date +%s) - T_APP0 ))
+            else
+              RC_CHECK=$?
+            fi
+          else
+            RC_CHECK=$?
+          fi
           T1="$(date +%s)"
-          echo "Phase pionc check (30 pkgs): $((T1 - T0))s"
+          echo "Phase pionc check (30 pkgs): $((T1 - T0))s (ui: ${T_CHK_UI}s, app: ${T_CHK_APP}s)"
           if [ "$RC_CHECK" -ne 0 ]; then
             kill "$PID_PY_SHARDED" "$PID_PY_PLAN" "$PID_PY_JAVA" "$PID_PY_GIT" 2>/dev/null || true
             wait "$PID_PY_SHARDED" "$PID_PY_PLAN" "$PID_PY_JAVA" "$PID_PY_GIT" 2>/dev/null || true
@@ -601,13 +622,25 @@ jobs:
           # (four at once, each its own log, all said whatever they end in: pion/ui's tests then its motion judge gates
           # (60fps + 120fps), the core app's tests, and the two wasm32 builds; the client core's own packages the web
           # runs are built to wasm32 in pion-client-core-contract, which every change to them runs on a pull request too)
-          "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" > "$RUNNER_TEMP/wasm_ui.log" 2>&1 &
+          (
+            set -euo pipefail
+            t="$(date +%s)"
+            "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm"
+            echo "wasm_ui: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_wasm_ui.txt"
+          ) > "$RUNNER_TEMP/wasm_ui.log" 2>&1 &
           PID_WASM_UI=$!
-          "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm" > "$RUNNER_TEMP/wasm_core.log" 2>&1 &
+          (
+            set -euo pipefail
+            t="$(date +%s)"
+            "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm"
+            echo "wasm_core: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_wasm_core.txt"
+          ) > "$RUNNER_TEMP/wasm_core.log" 2>&1 &
           PID_WASM_CORE=$!
           (
             set -euo pipefail
+            t="$(date +%s)"
             "$PIONC" test --release --json pion/ui > "$RUNNER_TEMP/test_ui.json"
+            tu="$(date +%s)"
             env -u STILLFAIL_APP_MOD INVAR_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/ui/packages/sf \
               --shard 1/1 \
               --fps 60,120 \
@@ -620,12 +653,19 @@ jobs:
               --include-file progress_node_wbtest_test.pion \
               --include-file-substr switch_node_wbtest \
               --chunk-size 4 --jobs 4 > "$RUNNER_TEMP/sf_motion.log" 2>&1
+            tm="$(date +%s)"
+            echo "test_ui: $((tu - t))s, sf_motion: $((tm - tu))s (total: $((tm - t))s)" > "$RUNNER_TEMP/time_ui.txt"
           ) &
           PID_UI=$!
-          "$PIONC" test --release --json pion/app \
-            -p core -p sfscreens -p sfapp_assets_native -p sfcore -p sfbase \
-            -p app_state -p settings -p sfgraphic -p sfnoel -p sffixture -p sfreplay \
-            -p sfdesk -p sf_smoke > "$RUNNER_TEMP/test_app.json" 2>&1 &
+          (
+            set -euo pipefail
+            t="$(date +%s)"
+            "$PIONC" test --release --json pion/app \
+              -p core -p sfscreens -p sfapp_assets_native -p sfcore -p sfbase \
+              -p app_state -p settings -p sfgraphic -p sfnoel -p sffixture -p sfreplay \
+              -p sfdesk -p sf_smoke
+            echo "13_core_app: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_app.txt"
+          ) > "$RUNNER_TEMP/test_app.json" 2>&1 &
           PID_APP=$!
           RC_WASM_UI=0; RC_WASM_CORE=0; RC_UI=0; RC_APP=0
           RC_PY_SHARDED=0; RC_PY_PLAN=0; RC_PY_JAVA=0; RC_PY_GIT=0
@@ -639,6 +679,7 @@ jobs:
           wait "$PID_PY_GIT" || RC_PY_GIT=$?
           T2="$(date +%s)"
           echo "Phase test_ui+sf_motion | 13_core_app | wasm32 ui | wasm32 core + scripts' tests: $((T2 - T1))s (step total: $((T2 - T0))s)"
+          echo "Phase 2 lanes: $(cat "$RUNNER_TEMP/time_ui.txt" "$RUNNER_TEMP/time_app.txt" "$RUNNER_TEMP/time_wasm_ui.txt" "$RUNNER_TEMP/time_wasm_core.txt" 2>/dev/null | paste -sd ', ' -)"
           cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" 2>/dev/null || true
           for f in sharded plan android_java git; do echo "== py_$f"; cat "$RUNNER_TEMP/py_$f.log" 2>/dev/null || echo "(none)"; done
           for f in test_ui.json sf_motion.log test_app.json wasm_ui.log wasm_core.log; do
@@ -923,18 +964,6 @@ jobs:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
           key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
 
-      - name: Detect fast linker (lld/gold)
-        run: |
-          for ld_name in lld gold; do
-            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
-              rm -f "$RUNNER_TEMP/ld_probe"
-              printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
-              chmod +x "$RUNNER_TEMP/cc-fast"
-              echo "CC=$RUNNER_TEMP/cc-fast" >> "$GITHUB_ENV"
-              break
-            fi
-          done
-
       # The release wasm goes through binaryen's wasm-opt -Oz (pionc runs it when it finds one: PION_WASM_OPT) and the
       # JS glue through esbuild --minify, as invar's own web build ships them (invar#340). The runner has neither:
       # without wasm-opt the wasm is ~6 MB larger raw, so build-stillfail.sh refuses a release web build lacking one.
@@ -1028,8 +1057,14 @@ jobs:
         id: build
         run: |
           set -euo pipefail
-          "$PIONC" fetch pion/app >/dev/null
-          "$PIONC" fetch pion/client-core >/dev/null
+          "$PIONC" fetch pion/app >/dev/null &
+          PID_FETCH_APP=$!
+          "$PIONC" fetch pion/client-core >/dev/null &
+          PID_FETCH_CORE=$!
+          RC_FETCH=0
+          wait "$PID_FETCH_APP" || RC_FETCH=1
+          wait "$PID_FETCH_CORE" || RC_FETCH=1
+          test "$RC_FETCH" -eq 0
           T0="$(date +%s)"
           # (peak RSS of the cold wasm32 build: pion#273's streamed per-function compile keeps it far under the runner's 7 GB)
           if [ -x /usr/bin/time ]; then
@@ -1039,15 +1074,6 @@ jobs:
             STILLFAIL_NO_PDF_WASM=1 sh pion/app/scripts/build-stillfail.sh web "$RUNNER_TEMP/web"
           fi
           T1="$(date +%s)"
-          node pion/app/scripts/test-stillfail-web.mjs "$RUNNER_TEMP/web"
-          T2="$(date +%s)"
-          # What the bundle weighs as served: each file raw and gzip -9, the JS also brotli -11 (index.html aside). The
-          # wasm's brotli -11 takes ~30 s of the job's three minutes on this runner: measure it off CI.
-          ( cd "$RUNNER_TEMP/web" && for f in stillfail_web.wasm *.js *.mjs; do
-              br=-
-              case "$f" in *.wasm) ;; *) if command -v brotli >/dev/null; then br="$(brotli -q 11 -c "$f" | wc -c)"; fi ;; esac
-              printf '%-24s raw %10d  gz9 %10d  br11 %10s\n' "$f" "$(wc -c < "$f")" "$(gzip -9 -c "$f" | wc -c)" "$br"
-            done )
           # Keep 2 MiB below the Cloudflare Pages limit for each file.
           for wasm in "$RUNNER_TEMP/web/stillfail_web.wasm" "$RUNNER_TEMP/web/core.wasm"; do
             size=$(stat -c %s "$wasm")
@@ -1056,22 +1082,83 @@ jobs:
               exit 1
             fi
           done
-          echo "Phase build-stillfail.sh web: $((T1 - T0))s, test-stillfail-web.mjs: $((T2 - T1))s"
+          # Run test-stillfail-web.mjs, the gzip/brotli size table, and read-only merge_group packing
+          # in parallel: all three only read $RUNNER_TEMP/web.
+          (
+            set -euo pipefail
+            tt="$(date +%s)"
+            node pion/app/scripts/test-stillfail-web.mjs "$RUNNER_TEMP/web"
+            echo "test-stillfail-web.mjs: $(( $(date +%s) - tt ))s"
+          ) > "$RUNNER_TEMP/web-test.log" 2>&1 &
+          PID_WEB_TEST=$!
+          (
+            set -euo pipefail
+            # What the bundle weighs as served: each file raw and gzip -9, the JS also brotli -11 (index.html aside). The
+            # wasm's brotli -11 takes ~30 s of the job's three minutes on this runner: measure it off CI.
+            rows_dir="$RUNNER_TEMP/web-size-rows"
+            rm -rf "$rows_dir" && mkdir -p "$rows_dir"
+            cd "$RUNNER_TEMP/web"
+            i=0
+            row_pids=""
+            for f in stillfail_web.wasm *.js *.mjs; do
+              idx="$i"
+              i=$((i + 1))
+              (
+                set -euo pipefail
+                br=-
+                case "$f" in *.wasm) ;; *) if command -v brotli >/dev/null; then br="$(brotli -q 11 -c "$f" | wc -c)"; fi ;; esac
+                printf '%-24s raw %10d  gz9 %10d  br11 %10s\n' "$f" "$(wc -c < "$f")" "$(gzip -9 -c "$f" | wc -c)" "$br" > "$rows_dir/$(printf '%04d' "$idx")"
+              ) &
+              row_pids="$row_pids $!"
+            done
+            rc_rows=0
+            for pid in $row_pids; do
+              wait "$pid" || rc_rows=1
+            done
+            test "$rc_rows" -eq 0
+            for row in "$rows_dir"/*; do
+              cat "$row"
+            done
+          ) > "$RUNNER_TEMP/web-sizes.log" 2>&1 &
+          PID_WEB_SIZES=$!
+          PID_MQ_PACK=""
           if [ "${{ github.event_name }}" = "merge_group" ]; then
             left=$(( JOB_END - $(date +%s) ))
             if [ "$left" -ge 20 ]; then
-              tree_id="$(git rev-parse 'HEAD^{tree}')"
-              python3 pion/app/scripts/ci_mq_artifact.py pack \
-                --kind web \
-                --tree-id "$tree_id" \
-                --pion-sha "${{ steps.pin.outputs.pion_sha }}" \
-                --src-dir "$RUNNER_TEMP/web" \
-                --out-dir "$RUNNER_TEMP/mq-web-pack" \
-                --github-output "$GITHUB_OUTPUT"
-              echo "mq_upload=true" >> "$GITHUB_OUTPUT"
+              (
+                set -euo pipefail
+                tree_id="$(git rev-parse 'HEAD^{tree}')"
+                python3 pion/app/scripts/ci_mq_artifact.py pack \
+                  --kind web \
+                  --tree-id "$tree_id" \
+                  --pion-sha "${{ steps.pin.outputs.pion_sha }}" \
+                  --src-dir "$RUNNER_TEMP/web" \
+                  --out-dir "$RUNNER_TEMP/mq-web-pack" \
+                  --github-output "$RUNNER_TEMP/mq-web-pack.out"
+                echo "mq_upload=true" >> "$RUNNER_TEMP/mq-web-pack.out"
+              ) > "$RUNNER_TEMP/mq-web-pack.log" 2>&1 &
+              PID_MQ_PACK=$!
             else
               echo "Skipping merge_group web artifact upload (${left}s left, 20s reserve required)"
             fi
+          fi
+          RC_WEB_TEST=0; RC_WEB_SIZES=0; RC_MQ_PACK=0
+          wait "$PID_WEB_TEST" || RC_WEB_TEST=$?
+          wait "$PID_WEB_SIZES" || RC_WEB_SIZES=$?
+          if [ -n "$PID_MQ_PACK" ]; then
+            wait "$PID_MQ_PACK" || RC_MQ_PACK=$?
+          fi
+          T2="$(date +%s)"
+          cat "$RUNNER_TEMP/web-test.log" "$RUNNER_TEMP/web-sizes.log" 2>/dev/null || true
+          if [ -n "$PID_MQ_PACK" ]; then
+            cat "$RUNNER_TEMP/mq-web-pack.log" 2>/dev/null || true
+          fi
+          echo "Phase build-stillfail.sh web: $((T1 - T0))s, post-build (test || sizes || mq-pack): $((T2 - T1))s"
+          test "$RC_WEB_TEST" -eq 0
+          test "$RC_WEB_SIZES" -eq 0
+          test "$RC_MQ_PACK" -eq 0
+          if [ -n "$PID_MQ_PACK" ] && [ -f "$RUNNER_TEMP/mq-web-pack.out" ]; then
+            cat "$RUNNER_TEMP/mq-web-pack.out" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Upload merge_group Web build artifact
@@ -4300,17 +4387,17 @@ jobs:
           fi
           # Start the 5 client-core wasm32 package builds at T0 (no dependency on core_gate), split across two
           # lanes (sync warms views/present before linking them in parallel; vault/passwords run alongside) at lower
-          # CPU priority so core_gate and live-contract keep priority at T0.
+          # CPU priority (nice -n 10) so core_gate, core_gate_alloc (nice -n 2), and live-contract keep priority at T0.
           (
             set -euo pipefail
             TW="$(date +%s)"
             (
               set -euo pipefail
-              nice -n 5 "$PIONC" build --target wasm32 "pion/client-core/packages/sync" -o "$RUNNER_TEMP/client_core_sync.wasm"
+              nice -n 10 "$PIONC" build --target wasm32 "pion/client-core/packages/sync" -o "$RUNNER_TEMP/client_core_sync.wasm"
               rc_sv=0
-              nice -n 5 "$PIONC" build --target wasm32 "pion/client-core/packages/views" -o "$RUNNER_TEMP/client_core_views.wasm" &
+              nice -n 10 "$PIONC" build --target wasm32 "pion/client-core/packages/views" -o "$RUNNER_TEMP/client_core_views.wasm" &
               PID_W_VIEWS=$!
-              nice -n 5 "$PIONC" build --target wasm32 "pion/client-core/packages/present" -o "$RUNNER_TEMP/client_core_present.wasm" &
+              nice -n 10 "$PIONC" build --target wasm32 "pion/client-core/packages/present" -o "$RUNNER_TEMP/client_core_present.wasm" &
               PID_W_PRESENT=$!
               wait "$PID_W_VIEWS" || rc_sv=1
               wait "$PID_W_PRESENT" || rc_sv=1
@@ -4319,8 +4406,8 @@ jobs:
             PID_W_MAIN=$!
             (
               set -euo pipefail
-              nice -n 5 "$PIONC" build --target wasm32 "pion/client-core/packages/vault" -o "$RUNNER_TEMP/client_core_vault.wasm"
-              nice -n 5 "$PIONC" build --target wasm32 "pion/client-core/packages/passwords" -o "$RUNNER_TEMP/client_core_passwords.wasm"
+              nice -n 10 "$PIONC" build --target wasm32 "pion/client-core/packages/vault" -o "$RUNNER_TEMP/client_core_vault.wasm"
+              nice -n 10 "$PIONC" build --target wasm32 "pion/client-core/packages/passwords" -o "$RUNNER_TEMP/client_core_passwords.wasm"
             ) &
             PID_W_CRYPTO=$!
             rc_w=0
@@ -4331,12 +4418,20 @@ jobs:
             echo "Phase client-core wasm32 (5 pkgs): $(( $(date +%s) - TW ))s"
           ) > "$RUNNER_TEMP/wasm.log" 2>&1 &
           PID_WASM=$!
-          # Build one core_gate beside the live contract, then fan out its three deterministic lanes in parallel:
-          # (1) 3-scale view-work (counts SQL/wire work only, no wall-clock thresholds),
-          # (2) core_gate_alloc build + pc-scale (counts SQL/wire/allocations only, no wall-clock thresholds),
-          # (3) sfreplay-audit + tofu vectors.
+          # Build core_gate (nice 0) and core_gate_alloc (nice -n 2, independent --profile=alloc key) in parallel
+          # beside the live contract, then fan out the three deterministic lanes as soon as their inputs are ready:
+          # (1) 3-scale view-work (after core_gate; counts SQL/wire work only, no wall-clock thresholds),
+          # (2) sfreplay-audit + tofu vectors (after core_gate),
+          # (3) pc-scale (after both core_gate and core_gate_alloc; counts SQL/wire/allocations only).
           (
             set -euo pipefail
+            (
+              set -euo pipefail
+              TA="$(date +%s)"
+              env -u PION_RT_LIB nice -n 2 "$PIONC" build --release --profile=alloc -o "$RUNNER_TEMP/core_gate_alloc" pion/client-core/packages/core_gate
+              echo "core_gate_alloc: $(( $(date +%s) - TA ))s"
+            ) > "$RUNNER_TEMP/stateful.log" 2>&1 &
+            PID_ALLOC_BUILD=$!
             T1="$(date +%s)"
             "$PIONC" build --release -o "$RUNNER_TEMP/core_gate" pion/client-core/packages/core_gate
             export PION_CORE_GATE_BIN="$RUNNER_TEMP/core_gate"
@@ -4355,22 +4450,6 @@ jobs:
             PID_VIEWWORK=$!
             (
               set -euo pipefail
-              TA="$(date +%s)"
-              env -u PION_RT_LIB "$PIONC" build --release --profile=alloc -o "$RUNNER_TEMP/core_gate_alloc" pion/client-core/packages/core_gate
-              echo "core_gate_alloc: $(( $(date +%s) - TA ))s"
-              export PION_CORE_GATE_ALLOC_BIN="$RUNNER_TEMP/core_gate_alloc"
-              scale_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
-              if [ -n "$scale_tmp" ]; then
-                trap 'rm -rf "$scale_tmp" 2>/dev/null || true' EXIT
-                export TMPDIR="$scale_tmp"
-              fi
-              echo "Scale gate TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp}"
-              TIMEFORMAT="Account and station scale gate: %3R s"
-              time "$RUNNER_TEMP/core_gate" pc-scale "$PWD"
-            ) > "$RUNNER_TEMP/stateful.log" 2>&1 &
-            PID_SCALE=$!
-            (
-              set -euo pipefail
               # (the SQLite scratch files of the suites on a tmpfs, as the scale gate's: on a disk each commit waits on
               # its fsync)
               parity_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
@@ -4387,8 +4466,23 @@ jobs:
             ) > "$RUNNER_TEMP/parity.log" 2>&1 &
             PID_PARITY=$!
             rc=0
+            if wait "$PID_ALLOC_BUILD"; then
+              (
+                set -euo pipefail
+                export PION_CORE_GATE_ALLOC_BIN="$RUNNER_TEMP/core_gate_alloc"
+                scale_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
+                if [ -n "$scale_tmp" ]; then
+                  trap 'rm -rf "$scale_tmp" 2>/dev/null || true' EXIT
+                  export TMPDIR="$scale_tmp"
+                fi
+                echo "Scale gate TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp}"
+                TIMEFORMAT="Account and station scale gate: %3R s"
+                time "$RUNNER_TEMP/core_gate" pc-scale "$PWD"
+              ) >> "$RUNNER_TEMP/stateful.log" 2>&1 || rc=1
+            else
+              rc=1
+            fi
             wait "$PID_VIEWWORK" || rc=1
-            wait "$PID_SCALE" || rc=1
             wait "$PID_PARITY" || rc=1
             exit "$rc"
           ) > "$RUNNER_TEMP/beside.log" 2>&1 &

@@ -242,6 +242,7 @@ case "$PLATFORM" in
     # none goes on writing into $OUT once it has.
     WASM_LOGS="$(mktemp -d "${TMPDIR:-/tmp}/build-stillfail-web.XXXXXX")"
     WASM_JOBS=""
+    GVT_PID=""
     PDF_BUILT=0
     wasm_exit() {
       wasm_rc=$?
@@ -249,6 +250,9 @@ case "$PLATFORM" in
       for wasm_job_entry in $WASM_JOBS; do
         wait "${wasm_job_entry##*:}" 2>/dev/null || true
       done
+      if [ -n "${GVT_PID:-}" ]; then
+        wait "$GVT_PID" 2>/dev/null || true
+      fi
       rm -rf "$WASM_LOGS"
       exit "$wasm_rc"
     }
@@ -400,13 +404,31 @@ case "$PLATFORM" in
         wasm_job pdf-worker.wasm env PIONC="$PIONC_BIN" PION_WASM_OPT="$PDF_WASM_OPT" sh "$FOLIO_WORKER_DIR/build.sh" "$OUT"
       fi
     fi
+    # The page's terminals: invar's host.js fetches ghostty-vt.wasm beside itself as a terminal first opens, and
+    # without it opens one that closes at once (scripts/native.ts's ghostty-vt wasm32; GHOSTTY_VT_WASM another one).
+    # Fetch in parallel with the wasm32 builds when not serialized.
+    GVT_WASM="${GHOSTTY_VT_WASM:-}"
+    if [ -z "$GVT_WASM" ] && [ "${STILLFAIL_WEB_SERIAL:-0}" != "1" ]; then
+      (
+        if GVT_DIR="$(node "$REPO_ROOT/scripts/native.ts" fetch ghostty-vt wasm32)"; then
+          printf '%s\n' "$GVT_DIR/bin/ghostty-vt.wasm" > "$WASM_LOGS/ghostty-vt.path"
+        fi
+      ) > "$WASM_LOGS/ghostty-vt.log" 2>&1 &
+      GVT_PID=$!
+    fi
     wasm_jobs_wait
     [ "${STILLFAIL_NO_CORE_WASM:-0}" = "1" ] || chmod u+w "$OUT/core.wasm"
     [ "$PDF_BUILT" = 0 ] || chmod u+w "$OUT/pdf-worker.wasm"
-    # The page's terminals: invar's host.js fetches ghostty-vt.wasm beside itself as a terminal first opens, and
-    # without it opens one that closes at once (scripts/native.ts's ghostty-vt wasm32; GHOSTTY_VT_WASM another one).
-    GVT_WASM="${GHOSTTY_VT_WASM:-}"
-    if [ -z "$GVT_WASM" ] && GVT_DIR="$(node "$REPO_ROOT/scripts/native.ts" fetch ghostty-vt wasm32)"; then
+    if [ -n "$GVT_PID" ]; then
+      wait "$GVT_PID" || true
+      GVT_PID=""
+      if [ -s "$WASM_LOGS/ghostty-vt.log" ]; then
+        cat "$WASM_LOGS/ghostty-vt.log"
+      fi
+      if [ -f "$WASM_LOGS/ghostty-vt.path" ]; then
+        IFS= read -r GVT_WASM < "$WASM_LOGS/ghostty-vt.path" || true
+      fi
+    elif [ -z "$GVT_WASM" ] && GVT_DIR="$(node "$REPO_ROOT/scripts/native.ts" fetch ghostty-vt wasm32)"; then
       GVT_WASM="$GVT_DIR/bin/ghostty-vt.wasm"
     fi
     if [ -n "$GVT_WASM" ] && [ -f "$GVT_WASM" ]; then
