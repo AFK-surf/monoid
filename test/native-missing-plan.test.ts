@@ -1607,7 +1607,8 @@ test("pion-station-main runs launcher guards for either launcher's files on PRs 
   const workflow = readFileSync(join(root, ".github/workflows/pion-station-main.yml"), "utf8");
   const emit = /^ {10}emit_plan\(\) \{[\s\S]*?^ {10}\}$/m.exec(workflow);
   assert.ok(emit, "workflow defines emit_plan");
-  const script = emit[0].replace(/^ {10}/gm, "") + `
+  // (the planner's own tests, which emit_plan waits for in the workflow, are not what this exercises)
+  const script = "plan_tests_passed() { :; }\n" + emit[0].replace(/^ {10}/gm, "") + `
     plan="$(python3 pion/station-main/scripts/ci_plan_pion_station_main.py --nul "$@" < "$CHANGED")"
     emit_plan "$plan" "" "$CHANGED"
   `;

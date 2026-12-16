@@ -1932,7 +1932,21 @@ jobs:
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
-          PION_STATION_SPARSE_PLAN=1 python3 -B pion/station-main/scripts/test_ci_plan_pion_station_main.py
+          # (the planner's own tests beside the history fetch and the plan, not before them: emit_plan waits for them,
+          # and a failure prints their whole log and fails the step before any plan is written)
+          PLAN_TEST_LOG="$RUNNER_TEMP/test_ci_plan.log"
+          PION_STATION_SPARSE_PLAN=1 python3 -B pion/station-main/scripts/test_ci_plan_pion_station_main.py > "$PLAN_TEST_LOG" 2>&1 &
+          PLAN_TEST_PID=$!
+          plan_tests_passed() {
+            local rc=0
+            wait "$PLAN_TEST_PID" || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              cat "$PLAN_TEST_LOG"
+              echo "::error::test_ci_plan_pion_station_main.py failed (exit $rc)"
+              exit 1
+            fi
+            tail -n 3 "$PLAN_TEST_LOG"
+          }
           validate_plan() {
             python3 - "$1" <<'PY'
           import json, sys
@@ -1965,6 +1979,7 @@ jobs:
             local out="$1"
             local force_guards="${2:-}"
             local changed_z="${3:-}"
+            plan_tests_passed
             printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
             local guards="false"
             if [ "$force_guards" = "true" ] || printf '%s\n' "$out" | grep -qx 'test_harness=true' || { [ -z "$changed_z" ] && printf '%s\n' "$out" | grep -v '^host_linux_bin_cache=' | grep -q '=true$'; }; then
@@ -2074,7 +2089,12 @@ jobs:
         if: steps.plan.outputs.main_unit == 'true' || steps.plan.outputs.c_shims == 'true' || steps.plan.outputs.test_harness == 'true' || steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_upkeep == 'true' || steps.plan.outputs.host_engines == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_portable_arm64 == 'true' || steps.plan.outputs.host_rows_parity == 'true' || steps.plan.outputs.host_linux_bin_cache == 'true'
         run: |
           set -euo pipefail
-          git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 sparse-checkout disable
+          # (what this job's own steps read, not the whole tree: `sparse-checkout disable` fetched all of the blobless
+          # checkout's files, 25 s of it; whole directories, so hashFiles over pion/station*, pion/rules and pion/base
+          # (actions/pion-cas's keys) and the anti-drift grep below see every file they saw before)
+          git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 sparse-checkout add \
+            /station/src/ /station/test/ /pion/station/ /pion/station-main/ /pion/station-host/ /pion/station-test-harness/ \
+            /pion/base/ /pion/rules/ /pion/tools/codecgen/ /pion/sched/packages/sched_core/ /client/i18n/ /shared/ /package.json /.node-version
           python3 -B pion/station-main/scripts/test_ci_plan_pion_station_main.py -k test_ignored_shared_client_and_github_files_anti_drift
 
       - if: steps.plan.outputs.main_unit == 'true' || steps.plan.outputs.test_harness == 'true' || steps.plan.outputs.host_unit == 'true' || steps.plan.outputs.host_upkeep == 'true' || steps.plan.outputs.host_portable_x64 == 'true' || steps.plan.outputs.host_portable_arm64 == 'true' || steps.plan.outputs.host_e2e == 'true' || steps.plan.outputs.host_token == 'true' || steps.plan.outputs.host_engines == 'true' || steps.plan.outputs.host_rows_parity == 'true' || steps.plan.outputs.host_linux_bin_cache == 'true'
@@ -2194,14 +2214,33 @@ jobs:
           SYS_C="pion/station-main/packages/station_sys/native/station_sys.c"
           TEST_C="pion/station-main/packages/station_sys/native/station_sys_test.c"
 
-          cc -std=c11 -O2 -Wall -Wextra -Werror "$HOST_C" "$SYS_C" "$TEST_C" -lpthread -lutil -o "$WORK/test_plain"
-          "$WORK/test_plain"
-
-          cc -std=c11 -O1 -g -fno-omit-frame-pointer -Wall -Wextra -Werror -fsanitize=address,undefined "$HOST_C" "$SYS_C" "$TEST_C" -lpthread -lutil -o "$WORK/test_asan"
-          ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 "$WORK/test_asan"
-
-          cc -std=c11 -O1 -g -fno-omit-frame-pointer -Wall -Wextra -Werror -fsanitize=thread "$HOST_C" "$SYS_C" "$TEST_C" -lpthread -lutil -o "$WORK/test_tsan"
-          TSAN_OPTIONS=halt_on_error=1 "$WORK/test_tsan"
+          # (the three builds at once, each its own programs and log, every exit code asserted)
+          (
+            set -euo pipefail
+            cc -std=c11 -O2 -Wall -Wextra -Werror "$HOST_C" "$SYS_C" "$TEST_C" -lpthread -lutil -o "$WORK/test_plain"
+            "$WORK/test_plain"
+          ) > "$WORK/plain.log" 2>&1 &
+          PID_PLAIN=$!
+          (
+            set -euo pipefail
+            cc -std=c11 -O1 -g -fno-omit-frame-pointer -Wall -Wextra -Werror -fsanitize=address,undefined "$HOST_C" "$SYS_C" "$TEST_C" -lpthread -lutil -o "$WORK/test_asan"
+            ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 "$WORK/test_asan"
+          ) > "$WORK/asan.log" 2>&1 &
+          PID_ASAN=$!
+          (
+            set -euo pipefail
+            cc -std=c11 -O1 -g -fno-omit-frame-pointer -Wall -Wextra -Werror -fsanitize=thread "$HOST_C" "$SYS_C" "$TEST_C" -lpthread -lutil -o "$WORK/test_tsan"
+            TSAN_OPTIONS=halt_on_error=1 "$WORK/test_tsan"
+          ) > "$WORK/tsan.log" 2>&1 &
+          PID_TSAN=$!
+          RC_PLAIN=0; RC_ASAN=0; RC_TSAN=0
+          wait "$PID_PLAIN" || RC_PLAIN=$?
+          wait "$PID_ASAN" || RC_ASAN=$?
+          wait "$PID_TSAN" || RC_TSAN=$?
+          for v in plain asan tsan; do echo "== station_sys C11 $v"; cat "$WORK/$v.log"; done
+          test "$RC_PLAIN" -eq 0
+          test "$RC_ASAN" -eq 0
+          test "$RC_TSAN" -eq 0
 
       - name: Warn if job exceeded 60s budget
         if: always()
