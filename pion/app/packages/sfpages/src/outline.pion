@@ -1051,10 +1051,23 @@ pub fn rail_fits(w : Double) -> Bool {
 // moved to 00_init_order.pion: tick_long
 
 ///|
-/// How long a hovered non-reader tick of a turn of `turn` messages is: noticeably longer than its resting width,
-/// capped at `tick_long`.
-fn tick_hover_w(turn : Int) -> Double {
-  sf::dmin(tick_long, sf::dmax(tick_w(turn) + 4.0, 16.0))
+/// Only the seven ticks around the pointer have targets. A day gap clears them all.
+fn rail_wave(hovered : Option[Int]) -> Array[(Int, Double)] {
+  guard hovered is Some(h) else { return [] }
+  let wave : Array[(Int, Double)] = []
+  for i in 0..<7 {
+    let index = h + i - 3
+    if index >= 0 {
+      let weight = match i {
+        3 => 1.0
+        2 | 4 => 0.62
+        1 | 5 => 0.26
+        _ => 0.08
+      }
+      wave.push((index, weight))
+    }
+  }
+  wave
 }
 
 ///|
