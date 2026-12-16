@@ -112,12 +112,17 @@ if [ ! -f "$ASSETS/AppIcon.appiconset/icon.png" ]; then
     > "$ASSETS/Paper.colorset/Contents.json"
   swift "$D/mac-icon.swift" --ios "$ASSETS/AppIcon.appiconset/icon.png" > /dev/null
   swift "$D/mac-icon.swift" --ios stable-dark "$ASSETS/AppIcon.appiconset/icon-dark.png" > /dev/null
+  # (each at the Home Screen's sizes alone, the iPhone's and the iPad's: an alternate has no App Store icon, and a
+  # 1024-pixel one is kept whole in Assets.car, 22 MB for ten)
   for id in $ICON_IDS; do
-    mkdir -p "$ASSETS/AppIcon$id.appiconset"
-    echo '{"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' \
-      > "$ASSETS/AppIcon$id.appiconset/Contents.json"
-    sips -s format png -Z 1024 "$ICONS_DIR/$id.webp" --out "$ASSETS/AppIcon$id.appiconset/icon.png" > /dev/null ||
-      { echo "ios.sh: the app icon $id could not be made of $ICONS_DIR/$id.webp" >&2; exit 1; }
+    set=$ASSETS/AppIcon$id.appiconset
+    mkdir -p "$set"
+    echo '{"images":[{"filename":"120.png","idiom":"iphone","scale":"2x","size":"60x60"},{"filename":"180.png","idiom":"iphone","scale":"3x","size":"60x60"},{"filename":"152.png","idiom":"ipad","scale":"2x","size":"76x76"},{"filename":"167.png","idiom":"ipad","scale":"2x","size":"83.5x83.5"}],"info":{"author":"xcode","version":1}}' \
+      > "$set/Contents.json"
+    for px in 120 152 167 180; do
+      sips -s format png -Z $px "$ICONS_DIR/$id.webp" --out "$set/$px.png" > /dev/null ||
+        { echo "ios.sh: the app icon $id could not be made of $ICONS_DIR/$id.webp" >&2; exit 1; }
+    done
   done
 fi
 ALTERNATES=()
