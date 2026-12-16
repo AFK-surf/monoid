@@ -41,9 +41,24 @@ fn StationEvents::apply_sse_entries(
   pending_events : Array[CoreEvent],
   replaced : Array[(Int, Int)],
   entry_writes : Array[Int],
+  merged : Bool = false,
 ) -> sql::SqlResult[Int] {
   let batch = entries.length() > 1
-  let existing = if batch {
+  // Merged events have consecutive numbers. Compare their held prefix before
+  // starting a transaction so an identical replay can still defer its cursor.
+  let existing = if merged {
+    let rows : Map[Int, String] = Map::new()
+    let lo = j_int(entries[0], "n")
+    let top = j_int(entries[entries.length() - 1], "n")
+    let hi = if existing_last < 0 || existing_last > top { top } else { existing_last }
+    if lo <= hi {
+      match store::log_range(b.db, "entry", self.station, id, lo, hi) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(pairs) => { for pair in pairs { rows.set(pair.0, pair.1) } }
+      }
+    }
+    Some(rows)
+  } else if batch {
     match sse_held(b, self.station, id, entries, existing_last) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(h) => Some(h)
@@ -90,6 +105,11 @@ fn StationEvents::apply_sse_entries(
     }
     if batch {
       pending.push((self.station, id, n, raw, sources))
+    } else if existing_last < 0 || n <= existing_last {
+      match put_entries_in_burst(b, [(self.station, id, n, raw, sources)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(writes) => entry_writes[0] += writes
+      }
     } else {
       if put_entry(b, self.station, id, n, raw, sources) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       entry_writes[0] += 1
