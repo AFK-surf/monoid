@@ -1,0 +1,23 @@
+import "base_codec"
+
+test "opened fields match full parsing byte for byte, including skipped values" {
+  let large = "[" + repeat_str("{\"key\":\"a\",\"session\":\"b\",\"agents\":[true,false,null,1.2e-3]},", 1024) + "{}]"
+  let at_limit = repeat_str("[", 511) + "0" + repeat_str("]", 511)
+  for raw in [
+    " {\"opened\":" + large + ",\"id\":\"🪐\",\"title\":\"a\\u0000b\",\"agents\":[1.2345678901234567,-0,9007199254740993]} \n",
+    "{\"x\":1,\"id\":1,\"title\":\"中文\",\"x\":false,\"\\u0069d\":2,\"thread\":-0,\"need\":1.2345678901234567,\"last\":9007199254740993}",
+    "{\"\\u0069d\":\"a\",\"x\":\"\\uD83D\\uDE00\\n\\r\\t\\b\\f\\/\\\\\\\"\"}",
+    "{\"id\":1,\"x\":" + at_limit + "}", "{\"id\":1,\"x\":[" + at_limit + "]}",
+    "{\"id\":1,\"card\":[" + at_limit + "]}", " { } ", "{\"ignored\":null}", "null", "[1]", "42", "\"x\"", "{id:1}", "{\"x\":1,}", "{\"id\":1} trailing",
+  ] {
+    let expected = match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(doc) if doc is base_codec::Json::Obj(_) => chat_opened_slim_from_json(doc)
+      _ => raw
+    }
+    if chat_opened_slim_json(raw) != expected { panic("opened field mismatch") }
+  }
+  for bad in ["01", "-", "1.", "+1", "1e", "1e+", "[0,]", "{\"a\":true,}", "[}", "\"\\u12g4\"", "\"\\q\"", "\"\u{1}\"", "tru", "false!", "nul", "[1 2]", "{\"a\" 1}"] {
+    let raw = "{\"id\":2,\"opened\":" + bad + "}"
+    if chat_opened_slim_json(raw) != raw { panic("accepted invalid skipped value " + bad) }
+  }
+}

@@ -41,7 +41,7 @@ fn cow_read(core : ClientCore, kind : String) -> String {
   match kind {
     "notices" => {
       let row = nr_json(nr_row("a", 1, "", 9, true, "U1", "hello"))
-      core.notices_rows_changed(DL_ST, [RowTold::{ counts: None, id: "a", before: None, after: Some(row) }], false)
+      core.notices_rows_changed(DL_ST, [RowTold::{ opened: None, counts: None, id: "a", before: None, after: Some(row) }], false)
       base_codec::json_stringify(views::notices_in_order(core.notices_items(None), core.lang))
     }
     "viewer" => {

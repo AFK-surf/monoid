@@ -29,7 +29,7 @@ fn ig_marks(core : ClientCore) -> String {
 }
 
 fn ig_told(core : ClientCore, before : String, after : String, first : Bool) -> Unit {
-  core.notices_rows_changed(pcs_address(1), [RowTold::{ counts: None, id: "x", before: if before.length() > 0 { Some(nr_json(before)) } else { None }, after: Some(nr_json(after)) }], first)
+  core.notices_rows_changed(pcs_address(1), [RowTold::{ opened: None, counts: None, id: "x", before: if before.length() > 0 { Some(nr_json(before)) } else { None }, after: Some(nr_json(after)) }], first)
 }
 
 test "ingress: a chat whose notice is heard is kept in 待处理 at once, in one write; none at a first read, with the inbox off or the workspace not heard of" {

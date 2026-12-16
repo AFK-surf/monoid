@@ -141,6 +141,7 @@ fn upsert_chat_in_burst(b : sql::Burst, station : String, payload : base_codec::
 
 /// A chat row that changed in a burst (`db/collection.ts` `RowChange`): as it was and as it is (none: not there).
 pub struct RowTold {
+  mut opened : Option[OpenedWrites]
   id : String
   before : Option[base_codec::Json]
   mut after : Option[base_codec::Json]
@@ -149,6 +150,7 @@ pub struct RowTold {
 
 /// A row as `upsert_chat_change_in_burst` wrote it: its id, whether archived, whether it changed, and the row before and after.
 struct ChatPut {
+  opened : Option[OpenedWrites]
   id : String
   archived : Bool
   changed : Bool
@@ -331,7 +333,7 @@ fn StationEvents::note_chat_put(self : StationEvents, put : ChatPut) -> Unit {
     if tc { self.rows_told_archived_tags = true }
   }
   if put.changed && !put.archived {
-    self.tell_row(put.id, put.before, Some(put.after), put.counts)
+    self.tell_row(put.id, put.before, Some(put.after), put.counts, opened=put.opened)
   }
 }
 
@@ -366,10 +368,11 @@ fn StationEvents::note_unread_cleared(self : StationEvents, c : store::ChatUnrea
 }
 
 /// `#tellChat`: a sidebar row changed, put with what this burst changed already (its first `before`, its last `after`).
-fn StationEvents::tell_row(self : StationEvents, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json], counts : Option[views::ListCountDelta]) -> Unit {
+fn StationEvents::tell_row(self : StationEvents, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json], counts : Option[views::ListCountDelta], opened : Option[OpenedWrites] = None) -> Unit {
   match self.rows_told_at.get(id) {
     Some(i) => {
       let row = self.rows_told[i]
+      row.opened = opened
       row.after = after
       row.counts = match (row.counts, counts) {
         (Some(a), Some(b)) => Some(views::ListCountDelta::{ old: a.old, next: b.next })
@@ -378,7 +381,7 @@ fn StationEvents::tell_row(self : StationEvents, id : String, before : Option[ba
     }
     None => {
       self.rows_told_at.set(id, self.rows_told.length())
-      self.rows_told.push(RowTold::{ id, before, after, counts })
+      self.rows_told.push(RowTold::{ opened, id, before, after, counts })
     }
   }
 }
@@ -558,17 +561,22 @@ fn chats_listed_in_burst(b : sql::Burst, station : String) -> sql::SqlResult[Boo
 
 /// The row of `station`'s `chat` a put writes over, read alone (`counted` its old count columns, `count_active`'s):
 /// with its kept key where it is listed and kept.
-fn read_chat_alone(db : sql::Sql, station : String, archived : Int, cid : String, counted : views::CountRead) -> sql::SqlResult[Option[ChatExistingRow]] {
+fn read_chat_alone(db : sql::Sql, station : String, archived : Int, cid : String, counted : views::CountRead, hot : Option[HotChatRows] = None) -> sql::SqlResult[Option[ChatExistingRow]] {
   let count_active = !(counted is views::CountRead::Skip)
-  let read = if archived == 0 && db.verified_tables.contains("chat_row") {
-    "SELECT c.ord,c.unread,c.mine,c.pinned_at,c.running,c.tone,c.asks,c.desk,c.json,r.key" + count_columns(counted) + chat_target_columns_c + " FROM chat c LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id WHERE c.station=? AND c.archived=? AND c.id=?"
+  let kept = archived == 0 && db.verified_tables.contains("chat_row")
+  let opened = archived == 0 && (match hot {
+    Some(h) => h.has_opened_named(db, station)
+    None => db.verified_tables.contains(store::CHAT_OPENED_NAMED)
+  })
+  let read = if kept || opened {
+    "SELECT c.ord,c.unread,c.mine,c.pinned_at,c.running,c.tone,c.asks,c.desk,c.json," + (if kept { "r.key" } else { "NULL" }) + count_columns(counted) + chat_target_columns_c + (if opened { opened_flags } else { "" }) + " FROM chat c" + (if kept { " LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id" } else { "" }) + (if opened { opened_joins } else { "" }) + " WHERE c.station=? AND c.archived=? AND c.id=?"
   } else if count_active {
     "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL" + count_columns(counted) + chat_target_columns + " FROM chat c WHERE station = ? AND archived = ? AND id = ?"
   } else {
     "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL" + chat_target_columns + " FROM chat WHERE station = ? AND archived = ? AND id = ?"
   }
   store::row_typed(db, read, [sql::SqlParam::Text(station), sql::SqlParam::Int(archived), sql::SqlParam::Text(cid)], fn(r : sql::SqlRow) -> ChatExistingRow {
-    read_chat_existing_row(r, cid, counted, 0, 8, 9, 10)
+    read_chat_existing_row(r, cid, counted, 0, 8, 9, 10, opened=opened)
   })
 }
 
@@ -606,7 +614,7 @@ fn upsert_chat_change_in_burst(
       }
       match held {
         Some(row) => row
-        None => match read_chat_alone(b.db, station, archived, cid, counted) {
+        None => match read_chat_alone(b.db, station, archived, cid, counted, hot=hot) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(found) => found
         }
@@ -789,7 +797,9 @@ fn finish_chat_change(
     None => false
   }
   // (what `chat` and `chat_row` had been written as this put began, for the rows held across bursts)
-  let gens = (b.db.table_generation("chat"), b.db.table_generation("chat_row"), b.db.table_generation("chat_tag"))
+  let gens = if hot.is_some() {
+    (b.db.table_generation("chat"), b.db.table_generation("chat_row"), b.db.table_generation("chat_tag"), b.db.table_generation(store::CHAT_OPENED_NAMED))
+  } else { (0L, 0L, 0L, 0L) }
   if same_row {
     let mut changed = false
     let mut chat_writes = 0
@@ -825,11 +835,11 @@ fn finish_chat_change(
     match hot {
       Some(h) => {
         let keep = chat_writes == 0 && (!count_active || !count_reads_tags(need_counts) || chat_tags_match(existing, need_counts))
-        h.settle(b.db, gens, chat_writes, 0, archived, cid, if keep { existing } else { None })
+        h.settle(b.db, gens, 0, chat_writes, 0, archived, cid, if keep { existing } else { None })
       }
       None => ()
     }
-    return sql::SqlResult::Ok(ChatPut::{ id: cid, archived: archived != 0, changed, chat_writes, before, after, counts })
+    return sql::SqlResult::Ok(ChatPut::{ opened: None, id: cid, archived: archived != 0, changed, chat_writes, before, after, counts })
   }
   let before = match existing { Some(r) => r.held(); None => None }
   let old = match existing { Some(r) if count_active => r.old_count(need_counts); _ => None }
@@ -887,6 +897,14 @@ fn finish_chat_change(
           _ => ()
         }
       }
+      let opened = match existing {
+        Some(r) if writes > 0 && archived == 0 && (r.opened_id_kept || r.opened_sess_kept.is_some()) && b.db.verified_tables.contains(store::CHAT_OPENED_NAMED) =>
+        match write_opened_targets(b, station, cid, r, merged, clean, session, thread, mine) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(v) => v
+        }
+        _ => None
+      }
       match hot {
         Some(h) => {
           let written = if writes == 1 {
@@ -894,15 +912,15 @@ fn finish_chat_change(
             // `rewrite_kept_chat`, under the key it was read with)
             let kept_key = if kept_wrote { match existing { Some(r) => r.kept_key; None => None } } else { Some("") }
             let counted = if count_active { need_counts } else { views::CountRead::Skip }
-            chat_row_written(existing, cid, counted, merged, raw, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, state, watched, waiting, kept_key, clean)
+            chat_row_written(existing, cid, counted, merged, raw, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, state, watched, waiting, kept_key, clean, opened)
           } else {
             None
           }
-          h.settle(b.db, gens, 1, if kept_wrote { 1 } else { 0 }, archived, cid, written)
+          h.settle(b.db, gens, match opened { Some(w) => w.statements; None => 0 }, 1, if kept_wrote { 1 } else { 0 }, archived, cid, written)
         }
         None => ()
       }
-      sql::SqlResult::Ok(ChatPut::{ id: cid, archived: archived != 0, changed: writes > 0, chat_writes: 1, before, after, counts })
+      sql::SqlResult::Ok(ChatPut::{ opened, id: cid, archived: archived != 0, changed: writes > 0, chat_writes: 1, before, after, counts })
     }
   }
 }

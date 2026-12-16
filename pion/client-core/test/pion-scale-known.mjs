@@ -28,11 +28,10 @@ export const KNOWN_TEN = {
 };
 
 export const GROWS_RUN = {
-  "chats grouped | chats | 3156fb59ece8568d | new": 32,
-  "chats grouped | chats | eace2cbe49ab9fcc | steps": 1278,
-  "chats grouped | chats | eace2cbe49ab9fcc | stepsMax": 1278,
-  "chats grouped | stations | eace2cbe49ab9fcc | steps": 1278,
-  "chats grouped | stations | eace2cbe49ab9fcc | stepsMax": 1278,
+  "chats grouped | chats | 967896b2b77edf30 | steps": 1216,
+  "chats grouped | chats | 967896b2b77edf30 | stepsMax": 1216,
+  "chats grouped | stations | 967896b2b77edf30 | steps": 1216,
+  "chats grouped | stations | 967896b2b77edf30 | stepsMax": 1216,
 };
 
 export const FULLSCAN = {};
@@ -45,8 +44,6 @@ export const WHY = {
     "Whether a station's overview is readable as fitted (station_fit). otherPresets at fifty stations reads one station's fit again, which it does not at five: the stations' answer it lists them by (overview_fit.pion `choose_stations_answer`, cc_choose.pion `choose_rows`) keeps each station's row by its `row_versions`, and one of fifty moved after it was kept (inferred from the source, not traced); once, not growing past it. Mender: the Pion core line.",
   "ecdcf16cd4c9ccef":
     "Fleet checks the active time range once per authorized station on first read. Mender: the database performance line.",
-  "3156fb59ece8568d":
-    "One chat_row in the 3× grouped window cannot supply the payload. Fetching that chat by key costs 32 steps. Only the 26 visible rows can need a fallback. Mender: the Pion core line.",
   "41bdb986ac5e58ef":
     "Every station of the workspace read by its address range for a profile: a run's steps grow with the stations faster than the profile's output (57 → 417 for × 4.94), under the bar at three times. Mender: the database performance line.",
   "9b5c994343b63ef7":
@@ -57,6 +54,6 @@ export const WHY = {
     "Per-station brief and kept profile row read for fleet (`kept_stations_for_profiles`, the workspace's key range by `station_kind_addr_confirmed`, the brief kept beside each overview, the meta and revision kept before each row's text, the profiles' part asked only where none is kept), linear in station count only (no per-profile json_each). Mender: the database performance line, ordering it by what core.held shows in use.",
   "a8d3780a0d8bd51c":
     "Read the kept tag counts once per authorized station. Calls grow with the number of stations in the workspace. Mender: the database performance line.",
-  "eace2cbe49ab9fcc":
-    "With Arc folders first, earlier chat lists have warmed 14 of the 26 visible rows in memo.rows at 1×. Reading the other 12 costs 606 steps. At 3× the first folder fills the window with 26 cold rows, costing 1278 steps (30 + 48 per row). The window caps the read at 26 for any number of chats or stations. Mender: the Pion core line.",
+  "967896b2b77edf30":
+    "With Arc folders first, earlier chat lists have warmed 14 of the 26 visible rows in memo.rows at 1×. Reading the other 12 costs 572 steps. At 3× the first folder fills the window with 26 rows outside the memo, costing 1216 steps (20 + 46 per row). The window caps the read at 26 for any number of chats or stations. Mender: the Pion core line.",
 };

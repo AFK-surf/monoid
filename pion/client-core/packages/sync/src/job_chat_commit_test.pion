@@ -84,7 +84,7 @@ fn jc_put(core : ClientCore, doc : base_codec::Json) -> Unit {
   let before = core.db.table_generation("chat")
   let put = ctu_upsert(core, OR_ST, doc)
   let after = core.db.table_generation("chat")
-  let row = RowTold::{ id: put.id, before: put.before, after: Some(put.after), counts: put.counts }
+  let row = RowTold::{ opened: None, id: put.id, before: put.before, after: Some(put.after), counts: put.counts }
   core.opened_chats_committed(OR_ST, [row], before, after, ArchivedTold::{ touched: put.archived, all: false, keys: [] }, (before, after))
 }
 

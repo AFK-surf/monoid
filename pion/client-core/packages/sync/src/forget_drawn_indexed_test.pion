@@ -231,7 +231,7 @@ test "forget drawn indexed: writes no row told names read the sessions kept" {
   fdi_must(!page.draw.lineage.holds("ws/a\u{1}sub-25") && !page.draw.opened.holds("ws/a\u{1}sub-25"), "let go of")
   // (rows told name only some, or a write untold or archived came between: none known)
   let told = ToldSessions::new()
-  let row = RowTold::{ id: "a", before: Some(base_codec::json_obj([("session", base_codec::json_str("s-old"))])), after: Some(base_codec::json_obj([("session", base_codec::json_str("s-new"))])), counts: None }
+  let row = RowTold::{ opened: None, id: "a", before: Some(base_codec::json_obj([("session", base_codec::json_str("s-old"))])), after: Some(base_codec::json_obj([("session", base_codec::json_str("s-new"))])), counts: None }
   told.note(row)
   fdi_must(told.take(["a", "b"]).is_none(), "b not told")
   told.note(row)

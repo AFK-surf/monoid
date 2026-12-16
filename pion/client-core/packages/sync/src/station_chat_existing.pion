@@ -50,6 +50,8 @@ struct ChatExistingRow {
   asks : Int
   desk : Int
   json : String
+  opened_id_kept : Bool
+  opened_sess_kept : Option[String]
   kept_key : Option[String]
   count_shape : Int
   count_old : Option[views::ListCountRow]
@@ -143,8 +145,8 @@ fn old_count_typed(r : sql::SqlRow, id : String, read : views::CountRead, lead :
 /// A held row as `r` reads it: `ord .. desk` from `lead`, `json` at `json_at`, the kept key at `key_at`, the old count
 /// columns of `counted` from `at` (where the JSON row of it has them at 10, the columns between left out), the 17
 /// target columns last.
-fn read_chat_existing_row(r : sql::SqlRow, id : String, counted : views::CountRead, lead : Int, json_at : Int, key_at : Int, at : Int) -> ChatExistingRow {
-  let width = r.col_count()
+fn read_chat_existing_row(r : sql::SqlRow, id : String, counted : views::CountRead, lead : Int, json_at : Int, key_at : Int, at : Int, opened : Bool = false) -> ChatExistingRow {
+  let width = r.col_count() - (if opened { 2 } else { 0 })
   let n = width - (at - 10)
   let count_old = old_count_typed(r, id, counted, lead, at, n)
   let target = if n >= 27 {
@@ -189,6 +191,8 @@ fn read_chat_existing_row(r : sql::SqlRow, id : String, counted : views::CountRe
     asks: r.col_int(lead + 6),
     desk: r.col_int(lead + 7),
     json: r.col_text(json_at),
+    opened_id_kept: opened && r.col_int(width) != 0,
+    opened_sess_kept: if opened && r.col_int(width + 1) != 0 { r.col_opt_text(width - 15) } else { None },
     kept_key: if n > 9 { Some(r.col_text(key_at)) } else { None },
     count_shape: if count_old.is_some() { count_shape(counted) } else { -1 },
     count_old,

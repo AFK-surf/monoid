@@ -375,7 +375,8 @@ fn ClientCore::opened_chats_committed(
   if archived_all {
     self.opened_meta.advance_over_chat_writes(self.db, station, Map::new(), span.0, span.1, drop_station_all=true)
   } else {
-    self.opened_meta.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1)
+    let (before, after, rewritten) = committed_opened(rows, archived)
+    self.opened_meta.advance_over_chat_writes(self.db, station, touched_keys, span.0, span.1, named_gen_before=before, named_gen_after=after, rewritten~)
   }
   self.advance_opened_lists(station, touched_keys, archived_all, span, (gen_before, gen_after), span.1 - span.0)
 }
