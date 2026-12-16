@@ -280,13 +280,13 @@ export class HubConnectSurface extends RemoteSurface {
     this.#link = link;
   }
 
-  protected override async uploadFiles(files: Attachment[], channel: string): Promise<unknown[]> {
+  protected override async uploadFiles(files: Attachment[], channel: string, threadTs?: string): Promise<unknown[]> {
     const refs: unknown[] = [];
     for (const file of files) {
       const { size } = await stat(file.path);
       if (size > CONNECTOR_FILE_MAX) throw new Error("The Hub connector file exceeds 50 MB");
       const { meta } = await this.#link().connectorStreams.open(this.described.workspace, this.known.id, "upload",
-        [{ name: file.name, mime: mime(file.name), size, channel }], fileBytes(file.path, 0, size));
+        [{ name: file.name, mime: mime(file.name), size, channel, ...(this.described.kind === "feishu" && threadTs ? { threadTs } : {}) }], fileBytes(file.path, 0, size));
       if (typeof meta.error === "string") throw new Error(meta.error);
       refs.push(meta);
     }

@@ -296,7 +296,7 @@ fn feishu_take_frame(
   let kind = j_str(hdr, "event_type")
   if kind == "card.action.trigger" {
     let words = host_upkeep::config_lang(w, link.data_dir)
-    return Some(feishu_run_card_action(cfg, hdr, env, link.inbound, words=Some(words)))
+    return Some(feishu_run_card_action(link.data_dir, cfg, hdr, env, link.inbound, words=Some(words)))
   }
   if kind != "im.message.receive_v1" { return Some(None) }
   let ev = base_codec::json_get(env, "event").unwrap_or(base_codec::json_null())

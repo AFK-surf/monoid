@@ -1539,3 +1539,55 @@ test("hub: chat_post to a Feishu user in flat DM mode (directThreads off) never 
     await rig.close();
   }
 });
+
+for (const p2p of [true, false]) test(`surface: a new flat ${p2p ? "DM" : "group"} rejects its previous conversation`, async () => {
+  const r = await surfaceRig();
+  try {
+    const channel = "oc_g";
+    const old = { channel, threadTs: "om_a" };
+    r.fake.message({ chat: channel, id: "om_a", text: "start", at: true, p2p });
+    await r.fake.until("first", () => r.events.length === 1);
+    r.fake.message({ chat: channel, id: "om_b", text: p2p ? "/new" : "新会话", at: true, p2p });
+    await r.fake.until("second", () => r.events.length === 2);
+    assert.equal(r.threads.current("fs", channel), "om_b");
+    const before = r.fake.seen.length;
+    r.surface.working(old, "om_a", "working", null);
+    await settle();
+    await assert.rejects(r.surface.post({ channel, threadTs: "omt_unknown" }, "unknown", []), /no longer bound/);
+    await assert.rejects(r.surface.post(old, markNotice("quota exhausted"), []), /no longer bound/);
+    await assert.rejects(r.surface.post({ ...old, replyTo: "om_b" }, "reply", []), /no longer bound/);
+    await assert.rejects(r.surface.post(old, "", [{ path: "missing", name: "old.txt", size: 1 }]), /no longer bound/);
+    await assert.rejects(r.surface.post(old, "ask", [], { type: "text" }), /no longer bound/);
+    for (const value of [{ sf: "answer", l: "yes" }, { sf: "cap_action", a: "retry", k: "old" }]) {
+      const frame = r.fake.event("card.action.trigger", { operator: { open_id: "ou_ada" }, action: { tag: "button", value: { ...value, t: "om_a" } }, context: { open_message_id: "om_old", open_chat_id: channel } }, value.sf);
+      await r.fake.until("callback acknowledged", () => r.fake.ack(frame) !== undefined);
+      assert.deepEqual(JSON.parse(Buffer.from(r.fake.ack(frame).data, "base64").toString()).toast, { type: "info", content: tr(stationLang(), "station.card.endedClosed") });
+    }
+    assert.equal(r.events.length, 2);
+    assert.equal(r.fake.seen.length, before);
+    await r.surface.post({ channel, threadTs: "om_b" }, "current", []);
+    r.threads.heardTopic("fs", "om_topic", "om_topic");
+    await r.surface.post({ channel, threadTs: "om_topic" }, "topic", []);
+    assert.equal(r.fake.calls("POST", "/open-apis/im/v1/messages").length, 1);
+    assert.equal(r.fake.calls("POST", "/open-apis/im/v1/messages/om_topic/reply").length, 1);
+  } finally {
+    await r.close();
+  }
+});
+
+test("surface: an open working card can finish after a new flat conversation begins", async () => {
+  const r = await surfaceRig();
+  try {
+    const old = { channel: "oc_g", threadTs: "om_a" };
+    r.fake.message({ id: "om_a", text: "start", at: true });
+    await r.fake.until("first", () => r.events.length === 1);
+    r.surface.working(old, "om_a", "working", null);
+    await r.fake.until("open", () => r.fake.calls("POST", "/open-apis/im/v1/messages").length === 1);
+    r.threads.begin("fs", old.channel, "om_b");
+    r.surface.working(old, "om_a", "", null);
+    await r.fake.until("done", () => r.fake.calls("PUT", /^\/open-apis\/cardkit\/v1\/cards\//).length === 1);
+    assert.equal(r.fake.calls("POST", "/open-apis/im/v1/messages").length, 1);
+  } finally {
+    await r.close();
+  }
+});

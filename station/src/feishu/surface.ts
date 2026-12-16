@@ -407,6 +407,7 @@ export class FeishuSurface extends ConnectedSurface {
     const lang = stationLang();
     const said = typeof value.l === "string" ? value.l : text(a.form?.answer).trim();
     if (said === "") return { toast: { type: "warning", content: tr(lang, "station.feishu.answerEmpty") } };
+    if (this.threads.superseded(this.connect, a.chat, thread)) return { toast: { type: "info", content: tr(lang, "station.card.endedClosed") } };
     if (asked?.answered) return { toast: { type: "info", content: tr(lang, "station.feishu.answeredBefore") } };
     this.wasCalled(`card-${a.event}`);
     await handler({ type: "message", message: { channel: a.chat, threadTs: thread, ts: `card-${a.event}`, user: a.user, text: said, addressed: true } });
@@ -436,6 +437,7 @@ export class FeishuSurface extends ConnectedSurface {
         card: { type: "raw", data: endedCard(asked?.text ?? "", stale, "grey") },
       };
     };
+    if (this.threads.superseded(this.connect, a.chat, thread)) return { toast: { type: "info", content: tr(lang, "station.card.endedClosed") } };
     if (asked?.answered) return staleReply();
     try {
       await handler({ type: "capAction", channel: a.chat, threadTs: thread, ts: a.message || `card-${a.event}`, user: a.user, action, session, turn });
@@ -457,9 +459,14 @@ export class FeishuSurface extends ConnectedSurface {
     };
   }
 
+  private checkBinding(thread: ThreadRef) {
+    if (this.threads.superseded(this.connect, thread.channel, thread.threadTs)) throw new Error("Feishu chat is no longer bound to this conversation");
+  }
+
   /// Posts a message where the thread is: under the message the agent answers (`replyTo`) in its thread, a topic's or a
   /// thread's reply in it, else in the chat. Its message id.
   private async send(thread: ThreadRef, msgType: string, content: string): Promise<string> {
+    this.checkBinding(thread);
     const root = thread.replyTo ?? this.threads.topicRoot(this.connect, thread.threadTs);
     const answer =
       root !== null
@@ -499,6 +506,7 @@ export class FeishuSurface extends ConnectedSurface {
   /// of its own. Every file is uploaded before anything is sent, so a file that fails leaves no words posted alone. The
   /// first message's id stands for the whole.
   async post(thread: ThreadRef, message: string, files: Attachment[], card?: Json | null): Promise<string> {
+    this.checkBinding(thread);
     const lang = stationLang();
     const question = card && (card.type === "options" || card.type === "text" || card.type === "capChoice") ? card : null;
     const cardJson = question ? (question.type === "capChoice" ? capChoiceCard(message, question, thread.threadTs, lang) : questionCard(message, question, thread.threadTs, lang)) : null;
@@ -874,6 +882,6 @@ export class FeishuSurface extends ConnectedSurface {
   }
 
   protected statusLine(thread: ThreadRef) {
-    return new FeishuStatus({ api: (method, path, body) => this.client.api(method, path, body), send: (type, content) => this.send(thread, type, content), called: (ts) => this.called.has(ts), heard: (ts) => this.said.has(ts) }, this.run);
+    return new FeishuStatus({ superseded: () => this.threads.superseded(this.connect, thread.channel, thread.threadTs), api: (method, path, body) => this.client.api(method, path, body), send: (type, content) => this.send(thread, type, content), called: (ts) => this.called.has(ts), heard: (ts) => this.said.has(ts) }, this.run);
   }
 }

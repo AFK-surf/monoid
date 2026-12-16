@@ -670,7 +670,7 @@ fn remote_connect_post(stop : host_runtime::CancelToken, plane : Option[host_mes
     }
   }
   if station == station_mesh::HUB_PEER {
-    return Some(hub_connect_post(stop, p, data, route_ws, local, channel, thread_ts, text, card, root_dir, rel_files))
+    return Some(hub_connect_post(stop, p, data, route_ws, local, channel, thread_ts, text, card, root_dir, rel_files, field(d, "kind")))
   }
   let staged : Array[base_codec::Json] = []
   for rf in rel_files {
@@ -984,7 +984,7 @@ fn feishu_working_dispatch(
   let cur = stands_get(stands, wkey)
   if cur == "" {
     let has_trigger = match mts { Some(t) if t != "" => true; _ => false }
-    if !has_trigger {
+    if !has_trigger || host_connects::feishu_check_binding(data, local, ch, tts).is_err() {
       feishu_thread_leave(wkey, gate, ticket)
       return
     }

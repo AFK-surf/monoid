@@ -264,7 +264,7 @@ export class RemoteSurface implements ChatSurface {
   }
 
   /// Each file sent to the connect's station as the bytes after a call of its own: the files as that station keeps them.
-  protected async uploadFiles(files: Attachment[], _channel: string): Promise<unknown[]> {
+  protected async uploadFiles(files: Attachment[], _channel: string, _threadTs?: string): Promise<unknown[]> {
     const there: Attachment[] = [];
     for (const file of files) {
       const size = (await stat(file.path)).size;
@@ -277,7 +277,7 @@ export class RemoteSurface implements ChatSurface {
 
   /// Its files go first, and the post names them as that station keeps them.
   async post(thread: ThreadRef, message: string, files: Attachment[], card?: Json | null): Promise<string> {
-    const there = await this.uploadFiles(files, thread.channel);
+    const there = await this.uploadFiles(files, thread.channel, thread.threadTs);
     return String(await this.call("post", [thread, message, there, card ?? null]));
   }
 
