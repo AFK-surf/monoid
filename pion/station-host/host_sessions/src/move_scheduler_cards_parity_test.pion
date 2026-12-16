@@ -14,7 +14,7 @@ import "station_sys"
 //    disk-persisted `chat-failures.json` across restarts, and `turns_at_start` single-chat cut recording.
 
 fn move_cards_tmp(tag : String) -> String {
-  let dir = "/tmp/pion-move-cards-" + tag + "-" + host_upkeep::random_hex(4)
+  let dir = station_sys::tmpdir() + "/pion-move-cards-" + tag + "-" + host_upkeep::random_hex(4)
   let _ = station_sys::mkdir_p(dir)
   dir
 }

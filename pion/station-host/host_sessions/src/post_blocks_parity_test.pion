@@ -150,7 +150,7 @@ test "parity(post-blocks): install without scan, suffix-only batching, recursive
   }
 
   // 3) Concurrent WAL writer modifying old rows between steps reconciles to exact oracle.
-  let root = "/tmp/pb-wal-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
+  let root = station_sys::tmpdir() + "/pb-wal-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
   let _ = station_sys::mkdir_p(root)
   let path = root + "/old.db"
   let db1 = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -348,7 +348,7 @@ test "parity(post-after-batch): single-scan dedup, before=ts ordering, apart-let
   debug_assert(letter_said.contains("ts=\"letter\">") && !letter_said.contains("before="), "apart letter has no before=")
   db.close()
 
-  let root = "/tmp/pb-snap-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
+  let root = station_sys::tmpdir() + "/pb-snap-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
   let _ = station_sys::mkdir_p(root)
   let path = root + "/stillfail.db"
   let s1 = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -387,7 +387,7 @@ test "parity(post-after-batch): single-scan dedup, before=ts ordering, apart-let
 }
 
 test "parity(post-block-builder): fail-open v13 upgrade, background PostBlockCoordinator, end-of-thread fast path, and snapshot" {
-  let root = "/tmp/pb-builder-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
+  let root = station_sys::tmpdir() + "/pb-builder-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
   let _ = station_sys::mkdir_p(root)
   let path = root + "/station.db"
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }

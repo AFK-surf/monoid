@@ -26,7 +26,7 @@ fn rop_first_diff(a : String, b : String) -> String {
 }
 
 test "reader-outflow-perf: outflow_chats_json matches outflow_chats byte-for-byte with O(1) queries across all edge cases" {
-  let base = "/tmp/host-sessions-rop-chats-" + clock_monotonic_us().to_string()
+  let base = station_sys::tmpdir() + "/host-sessions-rop-chats-" + clock_monotonic_us().to_string()
   rop_assert(station_sys::mkdir_p(base), "mkdir")
   rop_assert(host_native::acquire_shell(base), "acquire_shell")
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -484,7 +484,7 @@ test "reader-outflow-perf: outflow_chats_json matches outflow_chats byte-for-byt
 }
 
 test "reader-outflow-perf: outflow_usage_json matches outflow_usage byte-for-byte across tz, fast, models, and empty span" {
-  let base = "/tmp/host-sessions-rop-usage-" + clock_monotonic_us().to_string()
+  let base = station_sys::tmpdir() + "/host-sessions-rop-usage-" + clock_monotonic_us().to_string()
   rop_assert(station_sys::mkdir_p(base), "mkdir")
   rop_assert(host_native::acquire_shell(base), "acquire_shell")
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -585,7 +585,7 @@ test "reader-outflow-perf: sql_db write_json_num and RowCursor double/is_truthy 
 }
 
 test "reader-outflow-perf: unready merged edit index falls back to first_text (title & 503 pending parity)" {
-  let base = "/tmp/host-sessions-rop-unready-" + clock_monotonic_us().to_string()
+  let base = station_sys::tmpdir() + "/host-sessions-rop-unready-" + clock_monotonic_us().to_string()
   rop_assert(station_sys::mkdir_p(base), "mkdir")
   rop_assert(host_native::acquire_shell(base), "acquire_shell")
   let client = builders_core::ShellClient::new()
@@ -664,7 +664,7 @@ test "reader-outflow-perf: unready merged edit index falls back to first_text (t
 }
 
 test "reader-outflow-perf: paired reads lookup and wide thread_people early-stop keep VM steps linear" {
-  let base = "/tmp/host-sessions-rop-vm-" + clock_monotonic_us().to_string()
+  let base = station_sys::tmpdir() + "/host-sessions-rop-vm-" + clock_monotonic_us().to_string()
   rop_assert(station_sys::mkdir_p(base), "mkdir")
   rop_assert(host_native::acquire_shell(base), "acquire_shell")
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -772,7 +772,7 @@ fn rop_seed_chats(db : sql_db::Db, first : Int, n : Int) -> Unit {
 }
 
 test "reader-outflow-perf: a keyed outflowChats reads as many statements and rows for 2 chats of 40 as of 400" {
-  let base = "/tmp/host-sessions-rop-keyed-" + clock_monotonic_us().to_string()
+  let base = station_sys::tmpdir() + "/host-sessions-rop-keyed-" + clock_monotonic_us().to_string()
   rop_assert(station_sys::mkdir_p(base), "mkdir")
   rop_assert(host_native::acquire_shell(base), "acquire_shell")
   let client = builders_core::ShellClient::new()

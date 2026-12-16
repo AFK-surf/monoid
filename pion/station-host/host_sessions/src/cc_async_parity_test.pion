@@ -126,7 +126,7 @@ test "parity(cc): spoken destination outranks 20 newer empty destinations inside
 }
 
 test "parity(feishu-quoted): cross-station connect.event forward carries quotedText and quotedFiles" {
-  let base = "/tmp/stillfail-test-fq-fwd-" + clock_monotonic_us().to_string()
+  let base = station_sys::tmpdir() + "/stillfail-test-fq-fwd-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(base), "mkdir base")
   let cfg = "{\"connects\":[{\"id\":\"fs\",\"kind\":\"feishu\",\"workspace\":\"ws1\",\"mode\":\"routed\",\"feishu\":{\"appId\":\"cli_f\",\"appSecret\":\"sec_f\",\"domain\":\"feishu\",\"botOpenId\":\"ou_bot\"},\"bind\":{\"runtime\":\"claude\",\"profile\":\"cc\"}}]}"
   debug_assert(station_sys::write_file_atomic(base + "/config.json", cfg.to_bytes()), "write config")
@@ -171,7 +171,7 @@ test "parity(feishu-quoted): cross-station connect.event forward carries quotedT
 }
 
 test "parity(feishu): group_notify_live dispatches local Feishu connect to remote_live callback" {
-  let base = "/tmp/stillfail-test-local-feishu-live-" + clock_monotonic_us().to_string()
+  let base = station_sys::tmpdir() + "/stillfail-test-local-feishu-live-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(base), "mkdir base")
   let cfg = "{\"lang\":\"zh\",\"connects\":[{\"id\":\"fs_loc\",\"kind\":\"feishu\",\"workspace\":\"ws1\",\"feishu\":{\"appId\":\"cli_l\",\"appSecret\":\"sec_l\",\"domain\":\"feishu\"},\"bind\":{\"runtime\":\"claude\",\"profile\":\"cc\"}}]}"
   debug_assert(station_sys::write_file_atomic(base + "/config.json", cfg.to_bytes()), "write config")

@@ -3,7 +3,7 @@
 // zero `.tmp.` leftovers, missing maker fallback, and missing video fallback.
 
 test "parity(posters-waits): single-flight dedup, cache hit, clean temp files, and missing maker/video fallback" {
-  let root = "/tmp/poster-parity-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
+  let root = station_sys::tmpdir() + "/poster-parity-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
   let thumbs = root + "/thumbs"
   let _ = station_sys::mkdir_p(root)
   let video = root + "/film.mp4"

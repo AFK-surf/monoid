@@ -318,7 +318,7 @@ test "legacy-letter-recovery parity: headed_from and pre-letter DB migration via
   lpl_must(t3 == "Plain Title" && l3 == None, "headed_from plain title")
 
   // Real SQLite migration on a pre-letter entries table (no letter column) in an isolated per-test directory
-  let dir = "/tmp/pion-legacy-letter-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  let dir = station_sys::tmpdir() + "/pion-legacy-letter-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   lpl_must(station_sys::mkdir_p(dir), "mkdir_p temp dir")
   let path = dir + "/stillfail.db"
   let base = match station_store::Store::open(path) {

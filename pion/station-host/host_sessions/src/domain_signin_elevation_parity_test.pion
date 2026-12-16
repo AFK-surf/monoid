@@ -8,7 +8,7 @@ import "station_store"
 import "station_sys"
 
 test "domain(signin-outcome-outbox): reissued card queues on replacement, rolls back on outbox failure, and cross-connection WAL takeover preserves previous edit" {
-  let dir = "/tmp/sf-signin-dom-" + station_sys::random_hex(6).unwrap_or("1")
+  let dir = station_sys::tmpdir() + "/sf-signin-dom-" + station_sys::random_hex(6).unwrap_or("1")
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
 
@@ -87,7 +87,7 @@ test "domain(signin-outcome-outbox): reissued card queues on replacement, rolls 
 }
 
 test "domain(signin-save-index & builder): 5000-row same-status rowid seek and 130-row interrupted multi-batch restart resume" {
-  let dir = "/tmp/sf-signin-idx-" + station_sys::random_hex(6).unwrap_or("2")
+  let dir = station_sys::tmpdir() + "/sf-signin-idx-" + station_sys::random_hex(6).unwrap_or("2")
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
 

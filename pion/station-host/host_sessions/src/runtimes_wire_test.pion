@@ -131,7 +131,7 @@ test "bridge outcome mapping preserves model_unsupported failover, redacts secre
 }
 
 test "pre-spawn launch preparation for dsh, cursor, copilot, and pi" {
-  let root = "/tmp/host-sessions-rt-wire-" + station_sys::random_hex(6).unwrap_or("test")
+  let root = station_sys::tmpdir() + "/host-sessions-rt-wire-" + station_sys::random_hex(6).unwrap_or("test")
   let home = root + "/home"
   let _ = station_sys::mkdir_p(home)
   let skey = "chat:c-wire-test"
@@ -219,7 +219,7 @@ test "pre-spawn launch preparation for dsh, cursor, copilot, and pi" {
 }
 
 test "legacy Node workspace preservation and fail-closed cross-workspace isolation" {
-  let root = "/tmp/host-sessions-legacy-ws-" + station_sys::random_hex(6).unwrap_or("test")
+  let root = station_sys::tmpdir() + "/host-sessions-legacy-ws-" + station_sys::random_hex(6).unwrap_or("test")
   let legacy_ws = root + "/sessions/chat/c-legacy-agy/workspace"
   let other_ws = root + "/sessions/chat/c-other-ws/workspace"
   let outside_dir = root + "/outside"

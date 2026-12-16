@@ -5,7 +5,7 @@ import "station_store"
 import "station_sys"
 
 test "telegram(working): group_notify_live gives a Telegram thread's status to the live callback" {
-  let base = "/tmp/stillfail-test-telegram-live-" + clock_monotonic_us().to_string()
+  let base = station_sys::tmpdir() + "/stillfail-test-telegram-live-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(base), "mkdir base")
   let st = match station_store::Store::open(base + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   debug_assert(st.db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s_tg','tgc','thread','claude','cc','/w/t','ws1','tok',1,1)").is_ok(), "seed session")

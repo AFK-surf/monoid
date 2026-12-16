@@ -120,7 +120,7 @@ test "pending-delivery EQP: HAS_PENDING_MESSAGE_SQL and HAS_PENDING_LETTER_SQL b
 }
 
 test "accounts-models host catalog parity: catalog_sees_images_for feeds Pi and DSH Pi-route launches" {
-  let dir = "/tmp/sf-cat-vis-" + station_sys::random_hex(6).unwrap_or("t")
+  let dir = station_sys::tmpdir() + "/sf-cat-vis-" + station_sys::random_hex(6).unwrap_or("t")
   let _ = station_sys::mkdir_p(dir)
   let cat_path = dir + "/model-catalog.json"
 

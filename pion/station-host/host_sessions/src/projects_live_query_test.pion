@@ -141,7 +141,7 @@ fn plq_check_all(db : sql_db::Db, what : String, ws : String) -> Unit {
 }
 
 test "projects-live-query: one seek of the live sessions answers as the threads scan did" {
-  let root = "/tmp/sf-plq-" + station_sys::random_hex(6).unwrap_or("x")
+  let root = station_sys::tmpdir() + "/sf-plq-" + station_sys::random_hex(6).unwrap_or("x")
   let _ = station_sys::mkdir_p(root)
   let db = plq_db(root + "/stillfail.db")
   let ws = "ws-a"

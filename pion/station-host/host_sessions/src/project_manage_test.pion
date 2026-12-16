@@ -38,7 +38,7 @@ fn noop_find_history(_surf : String, _conn : String, _ch : String, _tts : String
 }
 
 test "proposals resolve, project rename/merge, project_manage actions and preset clones" {
-  let root = "/tmp/sf-pm-test-" + station_sys::random_hex(6).unwrap_or("x")
+  let root = station_sys::tmpdir() + "/sf-pm-test-" + station_sys::random_hex(6).unwrap_or("x")
   let home = root + "/agent"
   let _ = station_sys::mkdir_p(home)
   let db = test_pm_db(root + "/stillfail.db")
@@ -162,7 +162,7 @@ test "proposals resolve, project rename/merge, project_manage actions and preset
 }
 
 test "P1-1: clone_rm_rf unlinks symlink to external directory without deleting target files" {
-  let root = "/tmp/sf-p1-1-symlink-" + station_sys::random_hex(6).unwrap_or("x")
+  let root = station_sys::tmpdir() + "/sf-p1-1-symlink-" + station_sys::random_hex(6).unwrap_or("x")
   let outside = root + "/outside"
   let cloning = root + "/.cloning-evil"
   let _ = station_sys::mkdir_p(outside)
@@ -177,7 +177,7 @@ test "P1-1: clone_rm_rf unlinks symlink to external directory without deleting t
 }
 
 test "P1-2 & P2-1/P2-2: external channel proposal outbox, missing-cred NotSent, echo (>50 msgs) & history cursor reconciliation" {
-  let root = "/tmp/sf-p1-2-ext-" + station_sys::random_hex(6).unwrap_or("x")
+  let root = station_sys::tmpdir() + "/sf-p1-2-ext-" + station_sys::random_hex(6).unwrap_or("x")
   let _ = station_sys::mkdir_p(root)
   let db = test_pm_db(root + "/stillfail.db")
   let events = open_member_events(root,db,None)
@@ -281,7 +281,7 @@ test "P1-2 & P2-1/P2-2: external channel proposal outbox, missing-cred NotSent, 
 }
 
 test "P1-4: resolve fails closed on DB error checking unsynced accept instead of overwriting" {
-  let root = "/tmp/sf-p1-4-failclosed-" + station_sys::random_hex(6).unwrap_or("x")
+  let root = station_sys::tmpdir() + "/sf-p1-4-failclosed-" + station_sys::random_hex(6).unwrap_or("x")
   let home = root + "/agent"
   let _ = station_sys::mkdir_p(home)
   let db = test_pm_db(root + "/stillfail.db")
@@ -295,7 +295,7 @@ test "P1-4: resolve fails closed on DB error checking unsynced accept instead of
 }
 
 test "P1-3 & P1-5: KeyedLocks serializes renames (X->Z vs Y->Z) and proposes across independent DB connections" {
-  let root = "/tmp/sf-p1-35-conc-" + station_sys::random_hex(6).unwrap_or("x")
+  let root = station_sys::tmpdir() + "/sf-p1-35-conc-" + station_sys::random_hex(6).unwrap_or("x")
   let home = root + "/agent"
   let _ = station_sys::mkdir_p(home)
   let db_path = root + "/stillfail.db"
@@ -332,7 +332,7 @@ test "P1-3 & P1-5: KeyedLocks serializes renames (X->Z vs Y->Z) and proposes acr
 }
 
 test "R4 P1/P2-1/P2-2: Feishu topicRoot, own-identity history binding (Slack/Feishu/Group), and Feishu topic & Group recovery" {
-  let root = "/tmp/sf-r4-hist-" + station_sys::random_hex(6).unwrap_or("x")
+  let root = station_sys::tmpdir() + "/sf-r4-hist-" + station_sys::random_hex(6).unwrap_or("x")
   let _ = station_sys::mkdir_p(root)
 
   // P1: feishu_topic_root resolves omt_ topic to its root message, and returns None for normal chat threads.
@@ -373,7 +373,7 @@ test "R4 P1/P2-1/P2-2: Feishu topicRoot, own-identity history binding (Slack/Fei
 }
 
 test "parity(projects-classification): format_workspace_projects_delta enforces <=1 KiB truncation, ellipsis, tag reserve, and delta tracking" {
-  let root = "/tmp/sf-proj-hdr-" + station_sys::random_hex(6).unwrap_or("x")
+  let root = station_sys::tmpdir() + "/sf-proj-hdr-" + station_sys::random_hex(6).unwrap_or("x")
   let _ = station_sys::mkdir_p(root)
   let db = test_pm_db(root + "/stillfail.db")
   // Seed 60 long project names + 2 tags so full list exceeds 1 KiB.

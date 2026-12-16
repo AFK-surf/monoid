@@ -8,7 +8,7 @@ import "station_store"
 import "station_sys"
 
 test "R13 P1-1/P1-2/P2-1: disk runners truth, hold_for_move/Moved detach, cancel-drain SpawnedOutcome, and unreadable runners dir fail-closed" {
-  let dir = "/tmp/sf-warm-handoff-" + host_shim::wall_ms().to_string()
+  let dir = station_sys::tmpdir() + "/sf-warm-handoff-" + host_shim::wall_ms().to_string()
   let runners = station_drivers::runners_dir(dir, "/")
   let _ = station_sys::mkdir_p(runners)
   let _ = station_sys::mkdir_p(dir + "/rig")
@@ -145,7 +145,7 @@ test "R13 P1-1/P1-2/P2-1: disk runners truth, hold_for_move/Moved detach, cancel
 }
 
 test "P1-2: end_cut_off_in_db preserves closed card about_n and promotes declared to final while retryable cut-off binds notice" {
-  let dir = "/tmp/sf-cut-off-card-" + host_shim::wall_ms().to_string()
+  let dir = station_sys::tmpdir() + "/sf-cut-off-card-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   match station_store::init_schema(db, 1) { Ok(_) => (); Err(e) => panic(e.message) }
@@ -197,7 +197,7 @@ test "P1-2: end_cut_off_in_db preserves closed card about_n and promotes declare
 }
 
 test "P2-4 & P2-5: member_status reads presence online, enforces 7-day waiting window, and excludes pending deliveries" {
-  let dir = "/tmp/sf-member-status-" + host_shim::wall_ms().to_string()
+  let dir = station_sys::tmpdir() + "/sf-member-status-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir + "/run")
   let _ = station_sys::write_file_atomic(dir + "/run/presence.json", "{\"online\":true,\"at\":1000}".to_bytes())
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -223,7 +223,7 @@ test "P2-4 & P2-5: member_status reads presence online, enforces 7-day waiting w
 }
 
 test "R4 P1: attachment-only member_message_entry matches stored GET entries attachments" {
-  let dir = "/tmp/sf-att-entry-" + host_shim::wall_ms().to_string()
+  let dir = station_sys::tmpdir() + "/sf-att-entry-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   match station_store::init_schema(db, 1) { Ok(_) => (); Err(e) => panic(e.message) }
@@ -262,7 +262,7 @@ test "R4 P1: attachment-only member_message_entry matches stored GET entries att
 }
 
 test "P0-4: open_local persists speed/fast/context/tui/session_creators and writes .stillfail-preset.json for preset and presetCopy" {
-  let dir = "/tmp/sf-open-local-opts-" + host_shim::wall_ms().to_string()
+  let dir = station_sys::tmpdir() + "/sf-open-local-opts-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   match station_store::init_schema(db, 1) { Ok(_) => (); Err(e) => panic(e.message) }

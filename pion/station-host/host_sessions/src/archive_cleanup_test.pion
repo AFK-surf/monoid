@@ -7,7 +7,7 @@ import "station_store"
 import "station_sys"
 
 test "archive cleanup releases the pending box and held grant after the store withdraws them" {
-  let dir = "/tmp/sf-archive-cleanup-"+station_sys::random_hex(6).unwrap_or("1")
+  let dir = station_sys::tmpdir() + "/sf-archive-cleanup-"+station_sys::random_hex(6).unwrap_or("1")
   let _ = station_sys::mkdir_p(dir)
   let path = dir+"/stillfail.db"
   let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }

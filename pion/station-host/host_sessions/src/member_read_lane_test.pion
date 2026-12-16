@@ -141,7 +141,7 @@ test "read lane: bring_on takes at most its steps and its clock's 200 ms inline,
 }
 
 test "read lane: bring_on held off by another writer leaves the rest to the builder, the read not ready" {
-  let dir = "/tmp/read-lane-held-" + host_shim::pid().to_string()
+  let dir = station_sys::tmpdir() + "/read-lane-held-" + host_shim::pid().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir")
   let file = dir + "/stillfail.db"
   let seeded = mrl_unlisted_db(file=file)
@@ -198,7 +198,7 @@ test "read lane: a store in memory is refused, never read some other way" {
 }
 
 test "read lane: an actor's read is kept till its ask is answered, handed to the queue its wait says, refused busy when full" {
-  let dir = "/tmp/read-lane-kept-" + host_shim::pid().to_string()
+  let dir = station_sys::tmpdir() + "/read-lane-kept-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_p(dir)
   let owner = wt_test_owner(dir)
   let inbox = host_mesh::PlaneInbox::new()
@@ -274,7 +274,7 @@ test "read lane: what the actor's connection ran serving a read is told by the m
 }
 
 test "read lane: once its stop word is said a lane's connections start nothing, the writer bring_on opens too" {
-  let dir = "/tmp/read-lane-stop-" + host_shim::pid().to_string()
+  let dir = station_sys::tmpdir() + "/read-lane-stop-" + host_shim::pid().to_string()
   debug_assert(station_sys::mkdir_p(dir), "mkdir")
   let file = dir + "/stillfail.db"
   let seeded = mrl_unlisted_db(file=file)

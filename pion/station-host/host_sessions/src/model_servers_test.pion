@@ -117,7 +117,7 @@ test "model_servers: strict timeout bounds probe against stalled loopback socket
 }
 
 test "model_catalog: read_saved_catalog_etag restores persisted ETag from model-catalog.json" {
-  let dir = "/tmp/pion-model-catalog-test-" + (clock_monotonic_us() & 0xFFFFFFL).to_string()
+  let dir = station_sys::tmpdir() + "/pion-model-catalog-test-" + (clock_monotonic_us() & 0xFFFFFFL).to_string()
   let _ = station_sys::mkdir_mode(dir, 448)
   debug_assert(read_saved_catalog_etag(dir) == "", "missing catalog returns empty ETag")
   let cat = "{\"etag\":\"\\\"m-42\\\"\",\"models\":{\"m-1\":{}}}\n"

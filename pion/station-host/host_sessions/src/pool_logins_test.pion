@@ -73,7 +73,7 @@ fn plt_keys(j : base_codec::Json) -> String {
 }
 
 fn plt_root(name : String) -> String {
-  let root = "/tmp/sf-pool-login-" + name + "-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  let root = station_sys::tmpdir() + "/sf-pool-login-" + name + "-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(root + "/homes"), "mkdir root")
   let profiles = "[{\"id\":\"lin-example-com\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/lin-example-com\"},"
   + "{\"id\":\"borrowed\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true,\"host\":\"h\"}},"
