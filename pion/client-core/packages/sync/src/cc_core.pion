@@ -463,8 +463,7 @@ pub struct ClientCore {
   mut extra_indexed : Bool
   // windows moved by the person (`chat.older` …, cc_calls_chat_pages.pion), by `<station>:t:<thread>`
   chat_pages : Map[String, ChatPage]
-  chat_places : Map[String, Option[(Int, Option[Double])]]
-  chat_place_order : Array[String]
+  chat_places : ChatPlaces
   former_places_reading : Map[String, Array[Bool]]
   mut former_place_host : Option[FormerPlaceHost]
   chat_sub_snapshots : Map[Int64, ChatSubSnapshot]
@@ -910,8 +909,7 @@ pub fn ClientCore::new(
     runtime_holders: Map::new(),
     extra_indexed: false,
     chat_pages: Map::new(),
-    chat_places: Map::new(),
-    chat_place_order: [],
+    chat_places: ChatPlaces::{ seen: Map::new(), order: [], workspaces: Map::new() },
     former_places_reading: Map::new(),
     former_place_host: None,
     chat_sub_snapshots: Map::new(),

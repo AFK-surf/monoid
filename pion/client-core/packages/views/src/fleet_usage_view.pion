@@ -825,6 +825,7 @@ pub fn collect_chat_jobs(
   session : Option[String] = None,
   authoritative_jobs : Bool = false,
   summary : Bool = false,
+  preloaded_target : Option[(String, Option[String], Array[String])] = None,
 ) -> sql::SqlResult[Array[base_codec::Json]] {
   let collected : Array[base_codec::Json] = []
   let seen_ids : Map[String, String] = Map::new()
@@ -832,7 +833,11 @@ pub fn collect_chat_jobs(
   let trusted = store::row_cache_trusted(db) && !db.is_closed()
   let mut indexed = false
   let target = if trusted {
-    match store::chat_jobs_target_by_thread(db, station, thread) {
+    let selected = match preloaded_target {
+      Some(t) => sql::SqlResult::Ok(Some(t))
+      None => store::chat_jobs_target_by_thread(db, station, thread)
+    }
+    match selected {
       sql::SqlResult::Ok(Some(row)) if summary || row.2.length() <= 1 => {
         indexed = true
         sql::SqlResult::Ok(Some(row))

@@ -414,6 +414,7 @@ pub fn ClientCore::effective_read_position(
   station : String,
   thread : Int,
   thread_read : Option[Option[Int]] = None,
+  held : Option[ChatOpenHeld] = None,
 ) -> Option[Int] {
   // (its summary's `read` as the caller read it just now, else read here)
   let db_read : Option[Int] = match thread_read {
@@ -428,7 +429,13 @@ pub fn ClientCore::effective_read_position(
   let has_confirmed = self.read_recovery.confirmed_reads.get(mk).is_some()
   // (whether it is shared asked only where it decides: its marks loaded and no read of it confirmed)
   let marks_loaded = self.read_recovery.marks_loaded.get(station) == Some(true)
-  let has_shared = marks_loaded && !has_confirmed && (store::get_chat_id_by_thread(self.db, station, thread) is sql::SqlResult::Ok(Some(_)))
+  let has_shared = marks_loaded && !has_confirmed && match held {
+    Some(h) if !self.db.is_closed() && store::row_cache_trusted(self.db) => match store::open_chat_record(self.db, station, thread, h.active) {
+      sql::SqlResult::Ok(row) => row.is_some()
+      _ => store::get_chat_id_by_thread(self.db, station, thread) is sql::SqlResult::Ok(Some(_))
+    }
+    _ => store::get_chat_id_by_thread(self.db, station, thread) is sql::SqlResult::Ok(Some(_))
+  }
   if marks_loaded && (has_shared || has_confirmed) {
     let confirmed = match self.read_recovery.confirmed_reads.get(mk) {
       Some(c) => c

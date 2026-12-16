@@ -603,7 +603,7 @@ pub fn ClientCore::prepare_chat_open_sync(
   let span_max = self.held_entry_max_from(st, th, held_max)
   let has_span = span_max > 0
   let latest = latest_of(summary_rec, held_max)
-  let eff_read = self.effective_read_position(st, th, thread_read=Some(match summary_rec { Some(r) => r.read; None => None }))
+  let eff_read = self.effective_read_position(st, th, held~, thread_read=Some(match summary_rec { Some(r) => r.read; None => None }))
   let summary_unread = match summary_rec {
     Some(r) => r.unread.unwrap_or(0)
     None => 0

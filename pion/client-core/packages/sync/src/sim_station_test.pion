@@ -1561,11 +1561,12 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         None => ()
       }
     }
-  } else if stmt == "SELECT thread, json FROM outbox WHERE station = ?" {
+  } else if stmt == "SELECT thread, json FROM outbox WHERE station = ?" || stmt == store::sql_outbox_probe() {
     let st = p_str(p, 0)
     let prefix = st + ":"
     let ks = self.outbox_rows.keys()
     for i in 0..<ks.length() {
+      if stmt == store::sql_outbox_probe() && rows.length() >= 65 { break }
       let k = ks[i]
       if k.starts_with(prefix) {
         let th_s = k.slice(prefix.length(), k.length())
@@ -2248,7 +2249,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       }
       _ => ()
     }
-  } else if stmt == store::sql_pref_prefix() {
+  } else if stmt == store::sql_pref_prefix() || stmt == store::sql_pref_prefix() + " LIMIT 513" {
     let ws_prefix = p_str(p, 0) + ":"
     let lo = p_str(p, 1)
     let hi = p_str(p, 2)
@@ -2264,6 +2265,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     }
     matched.sort()
     for key_only in matched {
+      if stmt != store::sql_pref_prefix() && rows.length() >= 513 { break }
       match self.prefs.get(ws_prefix + key_only) {
         Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(key_only), base_codec::json_str(j)]))
         None => ()

@@ -502,6 +502,7 @@ fn ClientCore::answer_chat_view(
     held_thread=held.last_thread(),
     out_thread=Some(held.thread),
     out_thread_chat=Some(held.chat),
+    active_chat=Some(held.active),
     md_store_for=Some(fn(target_st : String) -> store::MdStore { self.md_store_for(target_st) }),
   )
   self.spent_end("chat.project", project_from)

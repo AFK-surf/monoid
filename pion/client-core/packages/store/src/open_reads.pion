@@ -43,8 +43,54 @@ pub fn read_thread(db : sql::Sql, station : String, thread : Int, held : Option[
   }
 }
 
-/// Read local unsent outbox overlay for `(station, thread)`: kept as read, present or not, till `outbox` is written.
+// Station markers and rows are evicted together. A marker without a tag means
+// the probe reached its limit, so only point reads are safe for this station.
+pub fn sql_outbox_probe() -> String {
+  "SELECT thread, json FROM outbox WHERE station = ? LIMIT 65"
+}
+
+fn station_outbox(db : sql::Sql, station : String, thread : Int) -> Option[Option[String]] {
+  if db.is_closed() || !row_cache_trusted(db) { return None }
+  let gen = db.table_generation("outbox")
+  let cache = "outbox_stations"
+  let rows = match db.row_caches.get(cache) {
+    Some((g, m)) if g == gen => m
+    _ => Map::new()
+  }
+  let marker = "s" + station
+  let key = fn(th : Int) -> String { th.to_string() + ":" + station }
+  if !rows.contains(marker) {
+    let batch = match rows_typed(db, sql_outbox_probe(), [sql::SqlParam::Text(station)], fn(r : sql::SqlRow) -> (Int64, String) {
+      (r.col_int64(0), r.col_text(1))
+    }) {
+      sql::SqlResult::Ok(v) => v
+      _ => return None
+    }
+    if db.is_closed() || !row_cache_trusted(db) || db.table_generation("outbox") != gen { return None }
+    if rows.length() + batch.length() + 1 > ROW_CACHE_MAX { rows.clear() }
+    if batch.length() > 64 {
+      rows.set(marker, (None, ""))
+    } else {
+      for pair in batch {
+        if pair.0.to_int().to_int64() == pair.0 { rows.set(key(pair.0.to_int()), (Some(0L), pair.1)) }
+      }
+      rows.set(marker, (Some(0L), ""))
+    }
+    db.row_caches.set(cache, (gen, rows))
+  }
+  match rows.get(marker) {
+    Some((Some(_), _)) => Some(match rows.get(key(thread)) { Some((_, j)) => Some(j); None => None })
+    _ => None
+  }
+}
+
+/// Read small outboxes once per station. Larger ones retain the per-thread cache.
 pub fn get_outbox(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[OutboxRow]] {
+  match station_outbox(db, station, thread) {
+    Some(Some(json)) => return sql::SqlResult::Ok(Some(OutboxRow::{ station, thread, json }))
+    Some(None) => return sql::SqlResult::Ok(None)
+    None => ()
+  }
   let key = open_reads_key(station, thread.to_string())
   match row_cache_get_opt_str(db, CACHE_OUTBOX, "outbox", key) {
     Some(Some(json)) => return sql::SqlResult::Ok(Some(OutboxRow::{ station, thread, json }))

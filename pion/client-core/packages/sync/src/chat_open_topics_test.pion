@@ -157,6 +157,27 @@ test "open topics: chat jobs share agent cards and preserve first agent on a col
   let value = present::chat_jobs_of(chosen, clock, summary=true).0
   ts_must(chosen.length() == 1 && j_int(value, "backgroundCount") == 1 && !j_bool(value, "hasServices"), "z wins over a")
   ts_must(co_ran(sh, conflict, store::sql_chat_by_thread()) == 1 && co_ran(sh, conflict, "JOIN session_detail") == 1, "collision reuses cards")
+  // Compare the preloaded selector with a fresh document read, including
+  // a duplicate job whose winning agent differs from the index order.
+  for summary in [true, false] {
+    for key in ["id", "sess"] {
+      let topic = protocol::Topic::{ name: "chatJobs", params: [
+        ("station", base_codec::json_str(st)), ("session", base_codec::json_str(key)), ("summary", base_codec::json_bool(summary)),
+      ] }
+      let answer = fn() -> String {
+        match core.evaluate_chat_jobs_topic(33L, topic) {
+          Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+          _ => panic("missing jobs")
+        }
+      }
+      let from = sh.ran.length()
+      let indexed = answer()
+      ts_must(co_ran(sh, from, store::sql_jobs_active(true)) == 1 && co_ran(sh, from, store::sql_jobs_thread()) == 0, "reuse active target")
+      db.set_read_only(true)
+      ts_must(indexed == answer(), "cold document parity")
+      db.set_read_only(false)
+    }
+  }
   mt_run(db, "INSERT OR REPLACE INTO meta(key,value) VALUES (?,'1')", params=[base_codec::json_str(store::CHAT_REMAKE)])
   mt_run(db, "DELETE FROM chat_agent")
   let rebuilding = sh.ran.length()
