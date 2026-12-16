@@ -566,7 +566,7 @@ fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol
         return
       }
     }
-    protocol::CoreRequest::Call(id, call_name, params, _) => {
+    protocol::CoreRequest::Call(id, call_name, params, bytes) => {
       if handle_comma_call(sess, id, call_name, params) {
         let _ = drain_and_emit(sess)
         return
@@ -575,6 +575,19 @@ fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol
         // Unify `login_gen` lifecycle: every new `auth.begin` or `auth.cancel` immediately
         // invalidates any in-flight `auth.complete` (token exchange, DB staging, or accounts write)!
         sess.login_gen += 1L
+      }
+      if call_name == "auth.begin" && sync::auth_begin_params(params).is_ok() {
+        match params {
+          base_codec::Json::Obj(fields) => {
+            dispatch_to_core(sess, protocol::CoreRequest::Call(id, "auth.begin", auth_begin_asked(sess, fields), bytes))
+            match sess.core.login_flow.pending_oauth() {
+              Some((st, ver, redir, ret)) => persist_pending_login(sess, st, ver, redir, ret)
+              None => ()
+            }
+            return
+          }
+          _ => ()
+        }
       }
       if call_name == "cloud.sync" {
         handle_cloud_sync_call(sess, id, params)
@@ -632,6 +645,25 @@ fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol
     protocol::CoreRequest::Call(_, "auth.cancel", _, _) => clear_persisted_login(sess)
     _ => ()
   }
+}
+
+/// `auth.begin`'s `params` (`fields`) as the core is asked them: `select_account: true` where an account is signed in
+/// here (adding another) or, with none left, one was signed out since (`select_account_next`, taken by that sign-in
+/// alone), so the identity provider asks which account; a first sign-in is asked as it came, one click fewer.
+fn auth_begin_asked(sess : RuntimeSession, fields : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  let dev = slot_dev(sess)
+  if dev.accounts.length() == 0 {
+    if !dev.select_account_next {
+      return base_codec::json_obj(fields)
+    }
+    dev.select_account_next = false
+  }
+  let asked : Array[(String, base_codec::Json)] = []
+  for f in fields {
+    asked.push(f)
+  }
+  base_codec::json_obj_set(asked, "select_account", base_codec::json_bool(true))
+  base_codec::json_obj(asked)
 }
 
 /// Stop the Pion `ClientCore`, `CloudSync`, all `MeshStationTransport` instances,

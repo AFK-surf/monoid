@@ -65,7 +65,13 @@ fn ClientCore::call_auth_begin(self : ClientCore, req : protocol::CoreRequest, i
       message: i18n::tr(self.lang, "core-logic.accounts.login.failed"),
     }))
   }
-  let url = self.login_flow.begin_oauth(origin, state_tok, verifier, redirect_uri, return_to, device_name)
+  // (`select_account: true`: the identity provider asks which account, `core_runtime` saying so for adding one or
+  // signing in after a sign-out)
+  let select_account = match base_codec::json_get(params, "select_account") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+  let url = self.login_flow.begin_oauth(origin, state_tok, verifier, redirect_uri, return_to, device_name, select_account=select_account)
   // NEVER expose PKCE `verifier`!
   return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
     ("url", base_codec::json_str(url)),
