@@ -224,7 +224,28 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
   }
   let clock = present::PresentClock::{ now: host.now_ms, offset_min: host.utc_offset_min, lang: host.lang, origin: self.cloud_origin }
   let safe_guard = self.choose_guard(ws)
-  let owner = self.choose_role(ws) == "owner"
+  let role = self.choose_role(ws)
+  let owner = role == "owner"
+  let mut enrolled : Option[Map[String, Bool]] = None
+  let mine = fn(id : String) -> Bool {
+    if owner || role == "admin" { return true }
+    if self.viewer_sub.length() == 0 { return false }
+    match enrolled {
+      Some(by_id) => by_id.get(id).unwrap_or(false)
+      None => {
+        // Match station_mine's first entry and workspace read gate. No index for an all-hit pass.
+        let by_id : Map[String, Bool] = Map::new()
+        for entry in self.choose_ws_stations(ws) {
+          match cj_string(entry, "id") {
+            Some(key) if !by_id.contains(key) => by_id.set(key, cj_string(entry, "enrolled_by") == Some(self.viewer_sub))
+            _ => ()
+          }
+        }
+        enrolled = Some(by_id)
+        by_id.get(id).unwrap_or(false)
+      }
+    }
+  }
   let in_beta = self.station_in_beta()
   let whole = self.rows_whole(ws, host, owner, in_beta)
   let mut joined = false
@@ -236,7 +257,8 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
   let homes = if joined { self.station_homes_cached(ws) } else { Map::new() }
   let rows : Array[base_codec::Json] = []
   let ws_prefix = ws + "\u{1}"
-  let preloaded = trusted && self.choose.runs_bound.is_some() && self.preload_new_chat_rows(stations, ws_prefix)
+  self.preload_hosts(stations)
+  let preloaded = self.preload_station_rows(stations, ws_prefix)
   // (one making in `ROWS_SAMPLED` per workspace holds a rotating station's row kept to it made again; every row, under `rows_shadow`)
   let ws_kept = memo.kept_by_ws.get(ws).unwrap_or(0) + 1
   memo.kept_by_ws.set(ws, ws_kept)
@@ -252,7 +274,7 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
       continue
     }
     let (state, _, cause) = self.station_link_of(address)
-    let (host_shaped, host_unreadable, way) = self.host_page_parts(address)
+    let (host_shaped, host_unreadable, way, shown_host) = self.host_row_parts(address)
     let host_none = present::cj_none(host_shaped)
     let online = s.online
     let version = match s.version { base_codec::Json::Str(v) => Some(v); _ => None }
@@ -263,7 +285,6 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
     let key = ws_prefix + address + "\u{1}" + online.to_string()
     let info = rows_info(s)
     let link = state + "\u{1}" + cause.unwrap_or("\u{2}") + "\u{1}" + link_message.unwrap_or("\u{2}")
-    let shown_host = host_row_said(host_shaped)
     let row_version = self.overview_cache.row_versions.get(address).unwrap_or(0L)
     let minute = rows_clock(s, host.now_ms, host.utc_offset_min, host.lang)
     let now = host.now_ms
@@ -287,7 +308,7 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
       self.overview_cache.station_rows_made += 1
       let mut read_err = false
       // A rotating check must read the actual row, even when the choice has cached its fit.
-      let cached = if use_batch { self.overview_cache.fit_readable.get(address) } else { None }
+      let cached = if use_batch && self.can_read_station_key(address, "chats:" + address) { self.overview_cache.fit_readable.get(address) } else { None }
       let fit = match cached {
         Some(v) => v
         None => match self.overview_readable_result(address) {
@@ -328,7 +349,7 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
         link_retrying: false,
         link_old: None,
         safe_mode_block,
-        mine: self.station_mine(ws, s.id),
+        mine: mine(s.id),
         in_beta,
         home,
         host: host_shaped,
