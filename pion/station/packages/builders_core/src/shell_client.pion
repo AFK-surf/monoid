@@ -658,7 +658,8 @@ pub fn ShellClient::read_bytes_slice(
   zstd : Bool = false,
   exact : Bool = false,
 ) -> Result[Option[Bytes], ShellError] {
-  if self.is_local() && direct_slice_allowed(path, from, zstd) {
+  // Routing only affects asynchronous waits. The synchronous fallback also reads locally.
+  if direct_slice_allowed(path, from, zstd) {
     match host_shim::read_file_slice(path, from, length) {
       host_shim::FileSlice::Ok(b) => return checked_slice(b, length, exact)
       host_shim::FileSlice::Missing => return Ok(None)
