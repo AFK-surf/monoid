@@ -338,3 +338,150 @@ test "batch management labels pool accounts as Monoid-provided and keeps ordinar
     }
   }
 }
+
+///|
+test "batch management sharing filter includes Monoid-provided category and excludes pool rows from manual" {
+  sf::set_words(sfbase::fill)
+  let unshared_row = pool_test_with(
+    pl_test_quota_account("sub:claude:solo@example.com", "claude", "Claude", "solo@example.com", "Pro", 90.0, 90.0),
+    [("station", settings::str("ws1/st1")), ("shared", codec::Json::False), ("canBatchShare", codec::Json::True)],
+  )
+  let whitelist_row = pool_test_with(
+    pl_test_quota_account("sub:claude:wl@example.com", "claude", "Claude", "wl@example.com", "Ultra", 85.0, 80.0),
+    [("station", settings::str("ws1/st1")), ("shared", codec::Json::True), ("shareAuto", codec::Json::True), ("canBatchShare", codec::Json::True)],
+  )
+  let manual_row = pool_test_with(
+    pl_test_quota_account("sub:claude:ana.dev@example.com", "claude", "Claude", "ana.dev@example.com", "Ultra", 75.0, 70.0),
+    [("station", settings::str("ws1/st1")), ("shared", codec::Json::True), ("shareAuto", codec::Json::False), ("canBatchShare", codec::Json::True)],
+  )
+  let pool_row = pool_test_with(
+    pl_test_quota_account("pool:sh-pool-1", "claude", "Claude", "lin@example.com", "Ultra", 100.0, 100.0),
+    [
+      ("station", settings::str("ws1/st1")),
+      ("shared", codec::Json::True),
+      ("shareAuto", codec::Json::False),
+      ("canBatchShare", codec::Json::False),
+      ("batchShareWhy", settings::str("borrowed")),
+    ],
+  )
+  let borrow_row = pool_test_with(
+    pl_test_quota_account("sub:claude:bob@example.com", "claude", "Claude", "bob@example.com", "Ultra", 80.0, 70.0),
+    [
+      ("station", settings::str("ws1/st1")),
+      ("shared", codec::Json::True),
+      ("shareAuto", codec::Json::False),
+      ("canBatchShare", codec::Json::False),
+      ("batchShareWhy", settings::str("borrowed")),
+    ],
+  )
+
+  if !pm_matches_share(pool_row, 0) || pm_matches_share(pool_row, 1) || pm_matches_share(pool_row, 2) || pm_matches_share(pool_row, 3) || !pm_matches_share(pool_row, 4) {
+    panic("workspace pool row must match only All and Monoid-provided share filters")
+  }
+  if !pm_matches_share(unshared_row, 1) || pm_matches_share(unshared_row, 4) {
+    panic("unshared row must not match Monoid-provided filter")
+  }
+  if !pm_matches_share(whitelist_row, 2) || pm_matches_share(whitelist_row, 4) {
+    panic("whitelist row must not match Monoid-provided filter")
+  }
+  if !pm_matches_share(manual_row, 3) || pm_matches_share(manual_row, 4) {
+    panic("manual row must match Manual and not Monoid-provided filter")
+  }
+  if !pm_matches_share(borrow_row, 3) || pm_matches_share(borrow_row, 4) {
+    panic("ordinary borrowed row must not match Monoid-provided filter")
+  }
+
+  let manual_profile = pool_test_with(settings::field(Some(manual_row), "profile").unwrap_or(codec::Json::Null), [
+    ("id", settings::str("p-manual")),
+    ("enabled", codec::Json::True),
+    ("serves", codec::Json::True),
+    ("group", settings::str("claude")),
+    ("groupTitle", settings::str("Claude")),
+    ("share", pool_test_json("{\"id\":\"sh-own-1\",\"role\":\"host\",\"host\":\"st1\",\"allowAuto\":false,\"allow\":[\"st2\"]}")),
+  ])
+  let pool_profile = pool_test_with(settings::field(Some(pool_row), "profile").unwrap_or(codec::Json::Null), [
+    ("id", settings::str("p-pool")),
+    ("enabled", codec::Json::True),
+    ("serves", codec::Json::True),
+    ("group", settings::str("claude")),
+    ("groupTitle", settings::str("Claude")),
+    ("share", pool_test_json("{\"id\":\"sh-pool-1\",\"role\":\"user\",\"origin\":\"pool\",\"host\":\"remote\",\"reachable\":true}")),
+  ])
+  let borrow_profile = pool_test_with(settings::field(Some(borrow_row), "profile").unwrap_or(codec::Json::Null), [
+    ("id", settings::str("p-borrow")),
+    ("enabled", codec::Json::True),
+    ("serves", codec::Json::True),
+    ("group", settings::str("claude")),
+    ("groupTitle", settings::str("Claude")),
+    ("share", pool_test_json("{\"id\":\"sh-borrow-1\",\"role\":\"user\",\"host\":\"st2\",\"reachable\":true}")),
+  ])
+  let station_full = pool_test_json("{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"overview\":{\"sharing\":true,\"profiles\":[]},\"profileGroups\":[{\"group\":\"claude\",\"title\":\"Claude\",\"profiles\":[\"p-manual\",\"p-pool\",\"p-borrow\"]}]}")
+  let station_full = pool_test_with(station_full, [
+    ("overview", settings::obj([
+      ("sharing", codec::Json::True),
+      ("profiles", codec::Json::Array([manual_profile, pool_profile, borrow_profile])),
+    ])),
+  ])
+  let station_pool_row = profiles_batch_row("ws1/st1", pool_profile, settings::field(Some(station_full), "overview"), Some(station_full), group="claude", group_title="Claude")
+  if pm_matches_share(station_pool_row, 3) || !pm_matches_share(station_pool_row, 4) {
+    panic("station pool row must match Monoid-provided filter and not Manual")
+  }
+
+  let profiles_val = settings::obj([
+    ("items", codec::Json::Array([manual_row, pool_row, borrow_row])),
+    ("manages", codec::Json::True),
+    ("wait", settings::obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)])),
+  ])
+  let stations_val = codec::Json::Array([station_full])
+  let cases = [
+    ("", 1100.0, 0),
+    ("", 390.0, 2),
+    ("ws1/st1", 1100.0, 0),
+  ]
+  for c in cases {
+    let (only, width, platform) = c
+    let t = setting_tester(.ProfilesManage(only), width, platform=platform, h=844.0, over_pages=fn(s) {
+      sfbase::Source::{ ..s, topic_read: fn(name, params) {
+        let r = (s.topic_read)(name, params)
+        match name {
+          "profiles" => sfbase::Topic::{ ..r, value: Some(profiles_val) }
+          "stations" => sfbase::Topic::{ ..r, value: Some(stations_val) }
+          "station" => sfbase::Topic::{ ..r, value: Some(station_full) }
+          _ => r
+        }
+      } }
+    })
+    let tag = "filter only=" + only + " w=" + width.to_string()
+    t.click(.Button, label="全部共享")
+    presented_in(t)
+    let menu_item = t.all(.MenuItemCheckbox, label="Monoid 下发")
+    if menu_item.is_empty() {
+      panic(tag + ": sharing filter menu must include Monoid 下发")
+    }
+    t.click(.MenuItemCheckbox, label="Monoid 下发")
+    t.run_for(ui::move_most_ms)
+    if t.find("lin@example.com") is None || t.find("ana.dev@example.com") is Some(_) || t.find("bob@example.com") is Some(_) {
+      panic(tag + ": Monoid 下发 filter must show only pool accounts")
+    }
+    sf::set_language(Some("en"))
+    t.draw()
+    let en_btn = !t.all(.Button, label="Provided by Monoid").is_empty()
+    sf::set_language(None)
+    t.draw()
+    if !en_btn {
+      panic(tag + ": selected pool filter button did not localize to English")
+    }
+
+    t.click(.Button, label="Monoid 下发")
+    presented_in(t)
+    t.click(.MenuItemCheckbox, label="手动")
+    t.run_for(ui::move_most_ms)
+    if t.find("ana.dev@example.com") is None || t.find("bob@example.com") is None || t.find("lin@example.com") is Some(_) {
+      panic(tag + ": Manual filter must exclude pool accounts")
+    }
+    let layout_faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("under 4.5") })
+    if layout_faults != [] {
+      panic(tag + " layout audit: " + layout_faults.join("; "))
+    }
+  }
+}
