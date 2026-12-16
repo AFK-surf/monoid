@@ -956,6 +956,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
           start_admitted_box[0] = sadm
           start_acct_box[0] = self.current_account_epoch()
           fence[0] = self.shared_read_fence()
+          self.events.cancel_shared_slice()
           // The fresh response supersedes events told before this request began.
           self.events.shared_events.clear()
           self.events.shared_list_read_gen += 1L
@@ -1305,35 +1306,55 @@ pub fn SyncScheduler::fetch_snapshot_k(
             }
           }
         }
-        match self.auth {
-          Some(tracker) => {
-            guarded_read_k(
-              tracker,
-              self.workspace,
-              fn(_cap : WorkspaceCapability, io_done : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-                do_fetch_io(io_done)
-              },
-              fn(cap : WorkspaceCapability, j : base_codec::Json) -> Result[Int, String] {
-                apply_json(cap.auth_gen.to_int64(), j)
-              },
-              on_attempt_done,
-              on_exhausted_stale=Some(fn() -> Unit {
-                if self.transport_epoch == enqueue_epoch {
-                  self.pending_refresh.set(key, true)
-                }
-              }),
-            )
+        let apply_reply = fn(cap_gen : Int64, j : base_codec::Json) -> Unit {
+          if is_delta_reply[0] && !self.events.marks_pending &&
+          delta_changed_box[0].length() + delta_gone_box[0].length() > SHARED_DELTA_SLICE_ROWS {
+            if let Some(viewer) = self.events.shared_viewer {
+              self.start_shared_slice(SharedDeltaSlice::{
+                rows: delta_changed_box[0], gone: delta_gone_box[0], viewer, key, cap_gen,
+                epoch: enqueue_epoch, cred: enqueue_cred_epoch, link: start_link_uid_box[0],
+                admitted: start_admitted_box[0], account: start_acct_box[0], fence: fence[0],
+                read_gen: read_gen[0], dirty: start_shared_dirty_box[0], tag: shared_tag_box[0],
+                archive: archive_epoch[0], losses: self.events.db.soon_rollback_count(),
+                touched: Map::new(), affected: [], count: 0, events: [], queued: Map::new(), done: on_attempt_done,
+              })
+              return
+            }
           }
-          None =>
-          do_fetch_io(fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+          match apply_json(cap_gen, j) {
+            Ok(n) => on_attempt_done(effect::Exit::Succeeded(n))
+            Err(msg) => on_attempt_done(effect::Exit::Failed(effect::EffectError::Custom(msg)))
+          }
+        }
+        match self.auth {
+          Some(tracker) =>
+          guarded_read_k(
+            tracker,
+            self.workspace,
+            fn(_cap : WorkspaceCapability, io_done : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+              do_fetch_io(io_done)
+            },
+            fn(cap : WorkspaceCapability, j : base_codec::Json) -> Result[(Int64, base_codec::Json), String] {
+              Ok((cap.auth_gen.to_int64(), j))
+            },
+            fn(ex : effect::Exit[(Int64, base_codec::Json)]) -> Unit {
+              match ex {
+                effect::Exit::Interrupted => on_attempt_done(effect::Exit::Interrupted)
+                effect::Exit::Failed(e) => on_attempt_done(effect::Exit::Failed(e))
+                effect::Exit::Succeeded(pair) => apply_reply(pair.0, pair.1)
+              }
+            },
+            on_exhausted_stale=Some(fn() -> Unit {
+              if self.transport_epoch == enqueue_epoch {
+                self.pending_refresh.set(key, true)
+              }
+            }),
+          )
+          None => do_fetch_io(fn(ex : effect::Exit[base_codec::Json]) -> Unit {
             match ex {
               effect::Exit::Interrupted => on_attempt_done(effect::Exit::Interrupted)
               effect::Exit::Failed(e) => on_attempt_done(effect::Exit::Failed(e))
-              effect::Exit::Succeeded(j) =>
-              match apply_json(self.current_auth_gen(), j) {
-                Ok(n) => on_attempt_done(effect::Exit::Succeeded(n))
-                Err(msg) => on_attempt_done(effect::Exit::Failed(effect::EffectError::Custom(msg)))
-              }
+              effect::Exit::Succeeded(j) => apply_reply(self.current_auth_gen(), j)
             }
           })
         }

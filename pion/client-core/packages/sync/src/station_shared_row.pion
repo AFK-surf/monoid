@@ -276,6 +276,7 @@ fn StationEvents::hold_shared_rows(self : StationEvents) -> Bool {
 }
 
 fn StationEvents::clear_shared_reconciliation(self : StationEvents) -> Unit {
+  self.cancel_shared_slice()
   self.cancel_marks_retry()
   self.shared_epoch += 1L
   self.shared_viewer = None
@@ -530,6 +531,7 @@ fn shared_row_place(row : base_codec::Json) -> Option[Double] {
 /// `hot`: a live burst's, its row read through those held across bursts (`HotChatRows`).
 fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Burst, payload : base_codec::Json, held_marks : Option[Map[String, String]] = None, viewer : Option[SharedViewer] = None, known : Option[ChatRowsKnown] = None, hot : Bool = false) -> sql::SqlResult[ChatPut] {
   let hot = if hot { Some(self.rd.hot_chats) } else { None }
+  if self.woke.shared_slice_touched.is_some() { self.touch_shared_slice(j_str(payload, "id")) }
   // Some old fixtures and stations send viewer-shaped rows under the shared event name.
   if !is_shared_chat_row(payload) {
     return upsert_chat_change_in_burst(b, self.station, payload, self.kept_docs, known~, need_counts=self.old_columns(), hot~, texts=Some(self.rd.hot_chats.texts))
@@ -1225,6 +1227,7 @@ fn StationEvents::drop_unlisted_shared_in_burst(
 }
 
 fn StationEvents::drop_shared_row_in_burst(self : StationEvents, b : sql::Burst, id : String, changed : Array[String]) -> sql::SqlResult[Unit] {
+  self.touch_shared_slice(id)
   let key = base_codec::json_str(id)
   let params = [sql::SqlParam::Text(self.station), sql::SqlParam::Text(id)]
   match b.run_typed("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", params=params) {

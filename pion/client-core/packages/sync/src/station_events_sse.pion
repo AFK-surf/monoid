@@ -306,6 +306,7 @@ fn StationEvents::apply_sse_session_removed(
     sidecar_ids.push(key)
   }
   for ci in 0..<sidecar_ids.length() {
+    self.touch_shared_slice(sidecar_ids[ci])
     match b.run_typed("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", params=[
       sql::SqlParam::Text(self.station),
       sql::SqlParam::Text(sidecar_ids[ci]),
@@ -398,6 +399,7 @@ fn StationEvents::apply_sse_thread_removed(
     sql::SqlResult::Ok(crows) => {
       for ci in 0..<crows.length() {
         let cid = crows[ci]
+        self.touch_shared_slice(cid)
         changed_chats.push(cid)
         if cid.length() > 0 {
           match b.run_typed("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", params=[

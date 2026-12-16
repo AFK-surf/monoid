@@ -323,6 +323,7 @@ fn StationEvents::old_columns(self : StationEvents) -> views::CountRead {
 /// Record a tracked `chat` upsert in the active burst: accounts for the SQL `chat` write statement
 /// and notifies `tell_row` only when an unarchived row actually changed in SQLite.
 fn StationEvents::note_chat_put(self : StationEvents, put : ChatPut) -> Unit {
+  self.touch_shared_slice(put.id)
   self.rows_told_chat_writes += put.chat_writes.to_int64()
   if put.archived && (put.changed || put.chat_writes > 0) {
     self.rows_told_archived.touched = true
@@ -388,6 +389,7 @@ fn StationEvents::note_unread_cleared(self : StationEvents, c : store::ChatUnrea
 
 /// `#tellChat`: a sidebar row changed, put with what this burst changed already (its first `before`, its last `after`).
 fn StationEvents::tell_row(self : StationEvents, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json], counts : Option[views::ListCountDelta], opened : Option[OpenedWrites] = None) -> Unit {
+  self.touch_shared_slice(id)
   match self.rows_told_at.get(id) {
     Some(i) => {
       let row = self.rows_told[i]

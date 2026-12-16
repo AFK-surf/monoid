@@ -265,6 +265,7 @@ fn ClientCore::aim_moved_call(self : ClientCore, params : base_codec::Json) -> b
 }
 
 fn ClientCore::chat_move_changed(self : ClientCore, st : String, session : String, dest : Option[store::MovedTo], prior_thread : Option[Int], batch : Option[(String, Option[Int], Bool) -> Unit] = None) -> Unit {
+  if let Some(ev) = self.station_events(st) { ev.touch_shared_slice(session) }
   self.page_move_changed(st, session, prior_thread, match dest { Some(to) => to.thread; None => None })
   // All three sources (the stream, a move list and incoming rows) have committed the route.
   if dest.is_some() { self.move_asked_let_go(st, session) }
@@ -336,6 +337,7 @@ fn StationEvents::keep_moved_event(self : StationEvents, b : sql::Burst, payload
   match store::put_moved_in_burst(b, self.station, session, dest) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
+      self.touch_shared_slice(session)
       self.note_untracked_chat_write(self.db.table_generation("chat") - before)
       let thread = match prior_thread { Some(th) => base_codec::json_int(th); None => base_codec::Json::Null }
       sql::SqlResult::Ok(Some(j_set_field(payload, "priorThread", thread)))

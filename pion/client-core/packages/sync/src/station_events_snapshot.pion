@@ -799,6 +799,7 @@ pub fn StationEvents::apply_snapshot(
   shared_tag : Option[(String, String)] = None,
   archive_epoch : Option[Int] = None,
 ) -> sql::SqlResult[Int] {
+  self.cancel_shared_slice()
   let changed_chats : Array[String] = []
   let added_entries : Array[(Int, store::Entry, Option[String])] = []
   let entry_writes = [0]
@@ -1082,6 +1083,7 @@ fn StationEvents::drop_one_shared_in_burst(
   changed : Array[String],
 ) -> sql::SqlResult[Unit] {
   let key = base_codec::json_str(id)
+  self.touch_shared_slice(id)
   let st = sql::SqlParam::Text(self.station)
   match b.run_typed("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", params=[st, sql::SqlParam::Text(id)]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -1116,12 +1118,14 @@ fn StationEvents::apply_shared_delta_in_burst(
   gone_ids : Array[String],
   viewer : SharedViewer,
   affected : Array[String],
+  concurrent : Option[Map[String, Option[base_codec::Json]]] = None,
 ) -> sql::SqlResult[Int] {
+  let events = concurrent.unwrap_or(self.shared_events)
   let seen : Map[String, Bool] = Map::new()
   let mut count = 0
   for i in 0..<gone_ids.length() {
     let gid = gone_ids[i]
-    match self.shared_events.get(gid) {
+    match events.get(gid) {
       Some(Some(_)) => continue
       _ => ()
     }
@@ -1135,8 +1139,8 @@ fn StationEvents::apply_shared_delta_in_burst(
   }
   // (the rows they will be written over, read once for all of them)
   let candidates : Array[base_codec::Json] = changed_rows.copy()
-  for id in self.shared_events.keys() {
-    match self.shared_events.get(id) {
+  for id in events.keys() {
+    match events.get(id) {
       Some(Some(r)) => candidates.push(r)
       _ => ()
     }
@@ -1149,7 +1153,7 @@ fn StationEvents::apply_shared_delta_in_burst(
   for i in 0..<changed_rows.length() {
     let row = changed_rows[i]
     let cid = j_str(row, "id")
-    match self.shared_events.get(cid) {
+    match events.get(cid) {
       Some(None) => {
         known.forget()
         match self.drop_one_shared_in_burst(b, cid, affected) {
@@ -1215,11 +1219,11 @@ fn StationEvents::apply_shared_delta_in_burst(
       }
     }
   }
-  for id in self.shared_events.keys() {
+  for id in events.keys() {
     if seen.get(id).is_some() {
       continue
     }
-    match self.shared_events.get(id) {
+    match events.get(id) {
       Some(Some(row)) => {
         self.woke.shared_delta_projected += 1
         let marks = match held_marks.get(b, self.station, row) {
@@ -1307,6 +1311,7 @@ pub fn StationEvents::apply_shared_changed_delta(
   shared_tag : Option[(String, String)] = None,
   archive_epoch : Option[Int] = None,
 ) -> sql::SqlResult[Int] {
+  self.cancel_shared_slice()
   let waiting = self.marks_pending || self.shared_viewer.is_none()
   if waiting {
     self.staged_shared = None
