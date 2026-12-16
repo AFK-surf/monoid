@@ -333,7 +333,7 @@ case "$PLATFORM" in
       fi
       put_js "$CORE_WASM_RT" "$OUT/pion_wasm_rt.mjs"
     fi
-    for f in host.js pion_host_bridge.mjs pion_wasm_rt_web.mjs; do
+    for f in host.js host_webgpu.js pion_host_bridge.mjs pion_wasm_rt_web.mjs; do
       if [ ! -f "$INVAR_WEB_DIR/$f" ]; then
         echo "build-stillfail.sh: $INVAR_WEB_DIR/$f not found (set INVAR_WEB_DIR to the pinned invar checkout's web/)" >&2
         exit 1
@@ -409,7 +409,7 @@ case "$PLATFORM" in
     [ -z "$ESBUILD_BIN" ] || JS_HOW="minified"
     CORE_WASM_MSG=""
     [ "${STILLFAIL_NO_CORE_WASM:-0}" = "1" ] || CORE_WASM_MSG="core.wasm + pion_wasm_rt.mjs + "
-    echo "Built pure-Pion web bundle: $OUT (stillfail_web.wasm + ${CORE_WASM_MSG}ghostty-vt.wasm + Invar host.js/pion_host_bridge.mjs/pion_wasm_rt_web.mjs + pion_mbcore_bridge.mjs/stillfail_web.mjs/pdf_provider.mjs/pdf_worker.mjs/app.js/index.html; JS $JS_HOW)"
+    echo "Built pure-Pion web bundle: $OUT (stillfail_web.wasm + ${CORE_WASM_MSG}ghostty-vt.wasm + Invar host.js/host_webgpu.js/pion_host_bridge.mjs/pion_wasm_rt_web.mjs + pion_mbcore_bridge.mjs/stillfail_web.mjs/pdf_provider.mjs/pdf_worker.mjs/app.js/index.html; JS $JS_HOW)"
     ;;
 
   *)

@@ -445,6 +445,33 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
     self.prefs.set(param_text(p, 0) + "\u{1}" + param_text(p, 1), param_text(p, 2))
   } else if stmt == "DELETE FROM workspace_pref WHERE workspace = ? AND key = ?" {
     self.prefs.remove(param_text(p, 0) + "\u{1}" + param_text(p, 1))
+  } else if stmt == "SELECT f.address, f.readable FROM json_each(?1) AS a CROSS JOIN station_fit f ON f.address = a.value AND f.shapes = ?2" ||
+  stmt == "SELECT station.address, station.json FROM json_each(?1) CROSS JOIN station ON station.address = json_each.value AND station.kind = ?2" ||
+  stmt == "SELECT p.address, p.row, p.software FROM json_each(?1) CROSS JOIN station_part AS p ON p.address = json_each.value" {
+    match base_codec::json_parse(param_text(p, 0)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(addresses)) => {
+        for cell in addresses {
+          if cell is base_codec::Json::Str(addr) {
+            if stmt.starts_with("SELECT f.address") {
+              if self.station_fits.get(addr + "\u{1}" + param_text(p, 1)) is Some(v) {
+                rows.push(base_codec::json_arr([cell, base_codec::json_int(v)]))
+              }
+            } else if stmt.starts_with("SELECT station.address") {
+              let kind = param_text(p, 1)
+              let doc = if kind == "overview" { self.overviews.get(addr) } else { self.station_docs.get(addr + "\u{1}" + kind) }
+              if doc is Some(j) {
+                rows.push(base_codec::json_arr([cell, base_codec::json_str(j)]))
+              }
+            } else if self.overviews.get(addr) is Some(text) && base_codec::json_parse(text) is base_codec::JsonParseResult::Ok(doc) {
+              // The point reader below models both columns with the whole overview.
+              let part = base_codec::json_str(base_codec::json_stringify(doc))
+              rows.push(base_codec::json_arr([cell, part, part]))
+            }
+          }
+        }
+      }
+      _ => ()
+    }
   } else if stmt.contains(" IS NOT NULL, ") && stmt.contains(" FROM station_part") {
     match self.overviews.get(param_text(p, 0)) {
       Some(text) => match base_codec::json_parse(text) {

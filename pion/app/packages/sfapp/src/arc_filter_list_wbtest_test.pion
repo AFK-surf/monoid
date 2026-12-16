@@ -1,0 +1,204 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sfpages"
+import "signals"
+import "ui"
+import "utf16"
+
+fn arc_filter_rows(names : Array[String]) -> Array[codec::Json] {
+  collections::arr_map(names, fn(n) {
+    settings::obj([("name", codec::Json::String(n)), ("chatCount", codec::Json::Number(3.0, Option::None))])
+  })
+}
+
+fn arc_filter_audit(t : ui::Tester) -> Unit {
+  let faults = collections::arr_filter(t.audit(), fn(f) {
+    f.contains("choice_row_node.pion") || f.contains("arc_filter_list.pion") || f.contains("sidebar.pion") || f.contains("small_panel_node.pion")
+  })
+  if faults != [] { panic(repr_array(faults)) }
+}
+
+// The fixture reads the look at creation, after Tester has installed its environment.
+fn arc_filter_source(projects : Array[String], tags : Array[String], subs : collections::OrderedMap[String, Bool]) -> () -> sfbase::Source {
+  let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(None)
+  fn() {
+    match kept.v {
+      Some(src) => src
+      None => {
+        let mode = "projects-arc-compact"
+        (sfbase::made().projects)(mode)
+        let src = fp_app_source(mode, arc_filter_rows(projects), arc_filter_rows(tags), subs)
+        open_fixture_over(mode, src)
+        kept.v = Some(src)
+        src
+      }
+    }
+  }
+}
+
+test "Arc filter on a phone opens only the chosen picker and clears only list filters" {
+  new_run()
+  let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let made = arc_filter_source(["Aurora", "Breeze", "Orbit", "Luna", "Mosaic", "旅行计划", "Seven"], ["art", "dev", "design", "docs", "plan", "home", "later"], subs)
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=360.0, h=800.0, platform=2, pointing=.Finger, native=.Finger, scale=3.0, env=[("MBUI_LOOK", "comma")], loc="src/sfapp/arc_filter_list_wbtest_test.pion:29@stillfail")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  if !sf::comma_look_now() { panic("expected Comma") }
+  t.click(.Button, label="筛选会话：全部")
+  t.run_for(ui::move_most_ms)
+  let src = made()
+  let root = fn() {
+    if sf::panel_depth() != 1 || !sfpages::filter_menu_open() || subs.length() != 0 { panic("expected just the filter list, without candidate leases") }
+    arc_filter_audit(t)
+  }
+  let button = fn(s : String) { t.get(.Button, label=s).rect }
+  let choose = fn(s : String) {
+    t.click(.Button, label=s)
+    t.run_for(ui::move_most_ms)
+  }
+  let back = fn() {
+    t.key(ui::key_escape)
+    t.run_for(ui::move_most_ms)
+  }
+  let check_one = fn(name : String) {
+    let r = button(name)
+    let tree = collections::opt_unwrap(ui::view_tree())
+    let checks = collections::arr_filter(tree.drawn(), fn(d) {
+      tree.drawn_name(d.id) == "/icon/check/" && d.alpha > 0.5 && d.w == 14.0
+    })
+    if checks.length() != 1 || checks[0].y < r.1 || checks[0].y + checks[0].h > r.1 + r.3 { panic("expected one check beside " + name) }
+  }
+  root()
+  for label in ["范围, 全部会话", "项目, 全部", "标签, 全部", "显示模式, 简洁", "全部收起", "等我处理", "已归档"] {
+    let r = button(label)
+    if r.2 < 44.0 || r.3 < 48.0 || r.1 + r.3 > 800.0 { panic(label) }
+  }
+  arc_filter_alignment(t, "范围", "全部会话", 308.0)
+  arc_filter_alignment(t, "显示模式", "简洁", 308.0)
+  let first = button("范围, 全部会话")
+  choose("范围, 全部会话")
+  choose("我参与的")
+  root()
+  if sfbase::filter_of(src, "ws1") != "mine" || t.query(.Button, label="清除筛选") is Some(_) { panic("scope alone") }
+  choose(if sfbase::list_compact(src) { "显示模式, 简洁" } else { "显示模式, 标准" })
+  choose("标准")
+  root()
+  if sfbase::list_compact(src) || first != button("范围, 我参与的") { panic("standard") }
+  choose(if sfbase::list_compact(src) { "显示模式, 简洁" } else { "显示模式, 标准" })
+  choose("简洁")
+  if !sfbase::list_compact(src) || first != button("范围, 我参与的") { panic("compact") }
+  choose("全部收起")
+  choose("全部展开")
+  for pair in [("项目", "Breeze"), ("标签", "#dev")] {
+    choose(pair.0 + ", 全部")
+    if sf::panel_depth() != 2 || subs.length() != 1 { panic(pair.0) }
+    let before = button(pair.1)
+    choose(pair.1)
+    root()
+    choose(pair.0 + ", " + pair.1)
+    // Only the selected candidate has a trailing check.
+    check_one(pair.1)
+    if before != button(pair.1) { panic("candidate moved") }
+    back()
+    root()
+  }
+  if sfbase::project_filter_of("ws1") != .Named("Breeze") || sfbase::tag_filter_of("ws1") != Some("dev") { panic("both filters") }
+  if t.query(.Button, label="全部收起") is Some(_) { panic("collapse remains accessible") }
+  let cross = button("清除项目筛选")
+  if cross.2 < 44.0 || cross.3 < 44.0 || (cross.0 + cross.2 / 2.0 - 308.0).abs() > 0.5 { panic("clear target") }
+  let y = cross.1 + cross.3 / 2.0
+  t.tap(cross.0 - 1.0, y)
+  t.run_for(ui::move_most_ms)
+  check_one("Breeze")
+  back()
+  t.tap(cross.0 + 1.0, y)
+  t.frame()
+  if sfbase::project_filter_of("ws1") != .All || sfbase::tag_filter_of("ws1") != Some("dev") || sf::panel_depth() != 1 { panic("clear hit the link") }
+  let r = button("项目, 全部")
+  t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  choose("未归类")
+  root()
+  if sfbase::project_filter_of("ws1") != .Unclassified { panic("unclassified") }
+  choose("清除标签筛选")
+  if sfbase::tag_filter_of("ws1").is_some() || sfbase::project_filter_of("ws1") != .Unclassified { panic("tag clear") }
+  choose("标签, 全部")
+  choose("#dev")
+  let sw = t.get(.Switch, label="仅看未读").rect
+  for delta in [(0.0, -21.9), (0.0, 21.9), (-21.9, 0.0), (21.9, 0.0)] {
+    let before = sfbase::unread_filter_of("ws1")
+    t.tap(sw.0 + sw.2 / 2.0 + delta.0, sw.1 + sw.3 / 2.0 + delta.1)
+    t.run_for(ui::move_most_ms)
+    if sfbase::unread_filter_of("ws1") == before { panic("switch edge") }
+  }
+  t.click(.Switch, label="仅看未读")
+  t.run_for(ui::move_most_ms)
+  if !sfbase::unread_filter_of("ws1") { panic("unread") }
+  choose("清除筛选")
+  root()
+  if sfbase::has_active_list_filters("ws1") || sfbase::filter_of(src, "ws1") != "mine" || !sfbase::list_compact(src) { panic("clear boundary") }
+  if first != button("范围, 我参与的") || t.query(.Button, label="清除筛选") is Some(_) { panic("clear moved the list") }
+  back()
+  if subs.length() != 0 || sfpages::filter_menu_open() { panic("leases") }
+  choose("筛选会话：我参与的")
+  root()
+  back()
+  if subs.length() != 0 || sfpages::filter_menu_open() { panic("leases after reopening") }
+  ui::set_pointing(None)
+  sf::set_comma_look(false)
+}
+
+fn arc_filter_alignment(t : ui::Tester, title : String, value : String, axis : Double) -> Unit {
+  let row = t.get(.Button, label=title + ", " + value).rect
+  let word = fn(s : String) {
+    collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(w) {
+      w.0 == s && w.2 >= row.1 && w.2 < row.1 + row.3 && w.5 > 0.5
+    }))
+  }
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let drop = signals::untracked(fn() { sf::baseline_drop(tree.root(), .Ui, .Meta) })
+  let primary = word(title)
+  let secondary = word(value)
+  if (secondary.2 - primary.2 - drop).abs() > 0.5 { panic("baseline " + title) }
+  if (secondary.1 + secondary.3 - (axis - 22.0)).abs() > 0.5 { panic("value edge " + title) }
+  for d in tree.drawn() {
+    if tree.drawn_name(d.id) == "/icon/chevron-right/" && d.y >= row.1 && d.y < row.1 + row.3 && d.alpha > 0.5 {
+      if (d.x + d.w / 2.0 - axis).abs() > 0.5 { panic("chevron axis") }
+      return
+    }
+  }
+  panic("missing chevron")
+}
+
+test "Arc filter values keep the full accessible name on a dark narrow phone at 1.3x" {
+  new_run()
+  let subs : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+  let long_name = utf16::str_repeat("LongName", 10)
+  let made = arc_filter_source([long_name, "Breeze"], [long_name, "dev"], subs)
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=320.0, h=640.0, platform=2, pointing=.Finger, native=.Finger, dark=true, env=[("MBUI_DARK", "1"), ("MBUI_LOOK", "comma")], loc="src/sfapp/arc_filter_list_wbtest_test.pion:180@stillfail")
+  t.set_font_scale(1.3)
+  t.run_for(first_page_ms + ui::move_most_ms)
+  t.click(.Button, label="筛选会话：全部")
+  t.run_for(ui::move_most_ms)
+  arc_filter_alignment(t, "显示模式", "简洁", 274.0)
+  arc_filter_alignment(t, "范围", "全部会话", 274.0)
+  for pair in [("项目", long_name), ("标签", "#" + long_name)] {
+    t.click(.Button, label=pair.0 + ", 全部")
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label=pair.1)
+    t.run_for(ui::move_most_ms)
+    if t.query(.Button, label=pair.0 + ", " + pair.1) is None { panic("truncated spoken value") }
+  }
+  arc_filter_audit(t)
+  t.click(.Button, label="清除筛选")
+  t.run_for(ui::move_most_ms)
+  if sfbase::has_active_list_filters("ws1") { panic("clear") }
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  if subs.length() != 0 { panic("leases") }
+  t.set_font_scale(1.0)
+  ui::set_pointing(None)
+  sf::set_comma_look(false)
+}

@@ -19,6 +19,32 @@ import "view"
 // way back (service_page_node, preview_file_page_node), a chat's side panel its tab (service_tab_node, file_tab_node).
 
 ///|
+/// The side panel and the window's reload handler must agree on which tabs show a site.
+pub fn tab_service(tab : String) -> Option[String] {
+  guard tab.starts_with("service:") else { return Option::None }
+  Some(utf16::exact_view(tab, start=utf16::len("service:")))
+}
+
+///|
+pub fn tab_file(tab : String) -> Option[(String, String, String)] {
+  guard tab.starts_with("file:") else { return Option::None }
+  guard codec::parse_json(utf16::exact_view(tab, start=utf16::len("file:"))) is Ok(.Array(xs)) && xs.length() == 3 else { return Option::None }
+  match (xs[0], xs[1], xs[2]) {
+    (.String(session), .String(path), .String(name)) if !sfbase::is_mbui_viz(name) && !sfbase::is_mbui_viz(path) => Some((session, path, name))
+    _ => Option::None
+  }
+}
+
+///|
+pub fn tab_job(tab : String) -> Option[String] {
+  match (tab_service(tab), tab_file(tab)) {
+    (Some(job), _) => Some(job)
+    (_, Some((session, path, _))) => Some("file:" + session + "\n" + path)
+    _ => Option::None
+  }
+}
+
+///|
 /// The job a service's view shows as the core says it: the port its page is on, its name, whether it is being started
 /// again and how often it was, its chat's agent (marks go into that chat: none, nothing to mark for).
 
@@ -63,6 +89,7 @@ pub fn service_view_node(parent : view::View, src : sfbase::Source, station : St
   })
   let fixed = file is Some(_)
   parent.box(made_for=loc, fn(v) {
+    service_shown_by(v, p, site)
     v.grow(.Is(1.0), loc="src/sfpages/service_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/service_node.pion@stillfail") |> ignore
     // the job as it changes: up again after a restart, the page loads anew
     v.reacts(now, fn(n) {
