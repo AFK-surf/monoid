@@ -205,16 +205,20 @@ fn empty_composer_state() -> ComposerState {
 }
 
 fn ComposerManager::resolve_at(self : ComposerManager, key : String) -> Option[(String, String)] {
+  self.draft_route(key).0
+}
+
+// Keep the original address on failure, but let a later draft read retry it.
+fn ComposerManager::draft_route(self : ComposerManager, key : String) -> (Option[(String, String)], Bool) {
   let at = match draft_at_key(key) {
     Some(pair) => pair
-    None => return None
+    None => return (None, false)
   }
-  if at.1 == "new" {
-    return Some(at)
-  }
+  if at.1 == "new" { return (Some(at), true) }
   match store::resolve_chat_now(self.db, at.0, at.1) {
-    sql::SqlResult::Ok(Some(loc)) => Some((loc.station, at.1))
-    _ => Some(at)
+    sql::SqlResult::Ok(Some(loc)) => (Some((loc.station, at.1)), true)
+    sql::SqlResult::Ok(None) => (Some(at), true)
+    sql::SqlResult::Err(_) => (Some(at), false)
   }
 }
 
@@ -670,9 +674,9 @@ fn ComposerManager::project_value(self : ComposerManager, key : String, s : Comp
 /// readable draft state exists (SQLite SELECT failure on a cold key) so topic subscriptions wait instead of emitting
 /// a fabricated blank view.
 pub fn ComposerManager::try_value(self : ComposerManager, key : String) -> Option[base_codec::Json] {
-  let keys = self.alias_keys(key)
+  let (keys, resolved) = self.alias_keys_resolved(key)
   let canon = keys[0]
-  match self.try_state_for(key, allow_uncommitted=true) {
+  match self.try_state_for_keys(keys, resolved, allow_uncommitted=true) {
     Some(s) => {
       if self.unseen_read_err.contains(canon) {
         let _ = self.unseen_read_err.remove(canon)
@@ -700,9 +704,9 @@ pub fn ComposerManager::value(self : ComposerManager, key : String) -> base_code
 /// surface `sql_error` instead of mistaking an unreadable draft for an empty one.
 pub fn ComposerManager::try_read_draft(self : ComposerManager, station : String, chat : String, allow_uncommitted : Bool = false) -> Option[base_codec::Json] {
   let key = draft_key_for(station, chat)
-  let keys = self.alias_keys(key)
+  let (keys, resolved) = self.alias_keys_resolved(key)
   let canon = keys[0]
-  let s = match self.try_state_for(key, allow_uncommitted=allow_uncommitted) {
+  let s = match self.try_state_for_keys(keys, resolved, allow_uncommitted=allow_uncommitted) {
     Some(s) => s
     None => {
       self.unseen_read_err.set(canon, true)

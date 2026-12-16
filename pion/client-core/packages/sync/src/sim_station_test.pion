@@ -891,6 +891,18 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
       }
       _ => ()
     }
+  } else if stmt == store::sql_chat_client_key_by_id(0) || stmt == store::sql_chat_client_key_by_id(1) {
+    let key = p_str(p, 0) + (if stmt == store::sql_chat_client_key_by_id(0) { ":0:" } else { ":1:" }) + p_str(p, 1)
+    if self.chats.get(key) is Some(c) {
+      let ck = match self.chat_columns.get(key) {
+        Some(cols) => cols.client_key
+        None => match base_codec::json_parse(c.json) {
+          base_codec::JsonParseResult::Ok(j) => j_opt_str(j, "clientKey")
+          _ => None
+        }
+      }
+      rows.push(base_codec::json_arr([match ck { Some(k) => base_codec::json_str(k); None => base_codec::Json::Null }]))
+    }
   } else if stmt == store::sql_chat_by_key() {
     let key = p_str(p, 0) + ":" + p_int(p, 1).to_string() + ":" + p_str(p, 2)
     match self.chats.get(key) {

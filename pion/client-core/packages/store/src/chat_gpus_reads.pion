@@ -121,3 +121,28 @@ pub fn sql_chat_thread_by_session() -> String {
 pub fn sql_chat_thread_by_agent() -> String {
   "SELECT c.thread, c.ord, c.id FROM chat_agent AS a JOIN chat AS c ON c.station = a.station AND c.archived = a.archived AND c.id = a.id WHERE a.station = ? AND a.session = ? AND a.archived = 0"
 }
+
+// chat_agent_row covers session, but does not preserve the document's agent order.
+// A missing index or an unfinished rebuild sends the caller back to the document.
+pub fn chat_jobs_target_by_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[(String, Option[String], Array[String])]] {
+  let (id, session) = match chat_active_id_session_by_thread(db, station, thread) {
+    sql::SqlResult::Ok(Some(row)) => row
+    sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(None)
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  match get_meta(db, CHAT_REMAKE) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(_)) => return sql::SqlResult::Err(shell::ShellError::{ message: "chat_agent rebuild pending" })
+    _ => ()
+  }
+  let keys : Array[String] = []
+  match db.query_each("SELECT session FROM chat_agent INDEXED BY chat_agent_row WHERE station = ? AND archived = 0 AND id = ?",
+    [sql::SqlParam::Text(station), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> Bool {
+      let key = r.col_text(0)
+      if key != "" { keys.push(key) }
+      true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(Some((id, session, keys)))
+  }
+}
