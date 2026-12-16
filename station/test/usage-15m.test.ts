@@ -15,7 +15,8 @@ import { test } from "node:test";
 import { makeStore, remoteRunsSince, usageGroups } from "./reference/store.ts";
 import { configProfiles, usage, usageHistory } from "./reference/usage.ts";
 import { Store } from "../src/store/store.ts";
-import { installUsage15m, usage15mQuery } from "../src/store/usage-15m.ts";
+import { usageGroupOf, usageGroups as storeUsageGroups } from "../src/store/usage.ts";
+import { installUsage15m, usage15mGroups, usage15mQuery } from "../src/store/usage-15m.ts";
 import { USAGE_CACHE_DROP_OLD } from "../src/store/usage-cache.ts";
 import { fillUsage15mStep } from "./reference/backfill/usage-retire.ts";
 import { drainUsageChats } from "../src/usage/module.ts";
@@ -425,5 +426,30 @@ test("the quarters a read takes are grouped once and kept in that order", () => 
         assert.ok(plan.includes("USE TEMP B-TREE FOR GROUP BY"), plan.join(" | "));
         assert.ok(!plan.some((d) => d.includes("FOR ORDER BY")), `no second sort: ${plan.join(" | ")}`);
       }
+  } finally { store.close(); }
+});
+
+test("streamed usage matches the grouped query across midnight, leap years and binary sort order", () => {
+  const store = Store.open(":memory:");
+  try {
+    session(store, "work", "W");
+    session(store, "home", null);
+    const insert = store.db.prepare(`INSERT INTO usage ${COLUMNS} VALUES (?,?,?,?,?,?,'codex',?,?,1,2,3,4,5,1)`);
+    const fields = [null, "", "a:b", "Ｚ", "😀"];
+    const times = [-2_220_001, -2_220_000, -900_001, -1, 0, 999, 900_001];
+    const viewers = [null, { workspace: "W", home: true }, { workspace: "W", home: false }];
+    for (const t of [Date.UTC(1900, 2, 1), 0, Date.UTC(2000, 1, 29), Date.UTC(2024, 1, 29)]) {
+      for (let i = 0; i < 70; i++) {
+        insert.run(`${t}:${i}`, t + times[i % 7], i % 3 === 0 ? "home" : "work", [null, 0, -2, 3][i % 4],
+          fields[i % 5], fields[Math.floor(i / 5) % 5], fields[Math.floor(i / 10) % 5], i % 3);
+      }
+      const spans = [[t, t], [t - 1, t + 1000], [t + 1, t + 1000], [t - 3_000_001, t + 900_002], [t - 4 * Q, t + 2 * Q], [t, I64_MAX]] as const;
+      for (const v of viewers) for (const offset of [0, 480, -300, 330, 345, 37]) for (const [from, to] of spans) {
+        const q = usage15mQuery(BigInt(from), BigInt(to), BigInt(offset), v);
+        const want = q ? store.db.prepare(q.sql).all(...q.args).map(usageGroupOf) : [];
+        assert.equal(JSON.stringify(usage15mGroups(store.db, BigInt(from), BigInt(to), BigInt(offset), v)), JSON.stringify(want));
+        if (!v && typeof to === "number") assert.deepEqual(storeUsageGroups(store.db, from, to, offset), want);
+      }
+    }
   } finally { store.close(); }
 });
