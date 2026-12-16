@@ -1190,13 +1190,10 @@ jobs:
           $timer = [Diagnostics.Stopwatch]::StartNew()
           $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA) | Where-Object { $_ }
           if ($paths.Count -gt 0) {
-            try {
-              Add-MpPreference -ExclusionPath $paths -ErrorAction Stop
-              "Defender path exclusions configured in $($timer.ElapsedMilliseconds) ms"
-            } catch {
-              # The Defender service can be stopped on the runner (0x800106ba).
-              Write-Warning "Defender path exclusions unavailable after $($timer.ElapsedMilliseconds) ms. $_"
-            }
+            # The Defender service can be stopped on the runner (0x800106ba).
+            $exclusions = "configured"
+            try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $exclusions = "unavailable"; Write-Warning "Defender path exclusions unavailable after $($timer.ElapsedMilliseconds) ms. $_" }
+            if ($exclusions -eq "configured") { "Defender path exclusions configured in $($timer.ElapsedMilliseconds) ms" }
           }
       - uses: actions/checkout@v7
         with:
