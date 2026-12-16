@@ -51,7 +51,7 @@ test "compaction_metrics: normal, amber, and red thresholds match TS core" {
 
   // 0 compactions
   let m0 = views::compaction_metrics(base_codec::json_obj([]), now)
-  if m0.total != 0 || m0.recent != 0 || m0.level.is_some() || m0.badge.is_some() {
+  if m0.total != 0 || m0.recent != 0 || m0.level.is_some() {
     panic("expected zero compaction metrics")
   }
 
@@ -61,7 +61,7 @@ test "compaction_metrics: normal, amber, and red thresholds match TS core" {
     ("compactionTimes", base_codec::json_arr([base_codec::json_num(now - 5.0 * hour), base_codec::json_num(now - 30.0 * min)])),
   ])
   let m2 = views::compaction_metrics(s2, now)
-  if m2.total != 2 || m2.recent != 1 || m2.level.is_some() || m2.badge.is_some() {
+  if m2.total != 2 || m2.recent != 1 || m2.level.is_some() {
     panic("expected normal metrics for 2 compactions / 1 recent")
   }
 
@@ -71,14 +71,14 @@ test "compaction_metrics: normal, amber, and red thresholds match TS core" {
     ("compactionTimes", base_codec::json_arr([base_codec::json_num(now - 90.0 * min), base_codec::json_num(now - 60.0 * min), base_codec::json_num(now - 30.0 * min)])),
   ])
   let m3 = views::compaction_metrics(s3, now)
-  if m3.level != Some("amber") || m3.badge != Some("3×") || m3.avg_minutes != Some(30.0) {
+  if m3.level != Some("amber") || m3.avg_minutes != Some(30.0) {
     panic("expected amber level for 3 recent compactions")
   }
 
   // Red by total >= 10
   let s10 = base_codec::json_obj([("compactions", base_codec::json_int(10))])
   let m10 = views::compaction_metrics(s10, now)
-  if m10.level != Some("red") || m10.badge != Some("10×") {
+  if m10.level != Some("red") {
     panic("expected red level for 10 total compactions")
   }
 
@@ -94,7 +94,7 @@ test "compaction_metrics: normal, amber, and red thresholds match TS core" {
     ])),
   ])
   let m5 = views::compaction_metrics(s5, now)
-  if m5.level != Some("red") || m5.recent != 5 || m5.badge != Some("5×") {
+  if m5.level != Some("red") || m5.recent != 5 {
     panic("expected red level for 5 recent compactions")
   }
 }
@@ -140,13 +140,17 @@ test "agent_card and session_shown project compaction metrics and handoff attent
     panic("expected the en compaction attention to say its counts alone")
   }
 
-  // session_shown exposes compactionLevel + compactionBadge only when tense
-  let shown_amber = views::session_shown(ag_amber.session, None, views::ChatReads::none(), lang="zh", now=now).as_json()
-  if br_str(shown_amber, "compactionLevel") != Some("amber") || br_str(shown_amber, "compactionBadge") != Some("6×") {
-    panic("expected compactionLevel=amber and compactionBadge=6× on session_shown")
+  // session_shown says how often it compacted, but no tension level or badge for the chat bar's capsule: those live on
+  // the agent card alone
+  let shown_amber = views::session_shown(ag_amber.session, None, views::ChatReads::none(), lang="zh").as_json()
+  if br_num(shown_amber, "compactions") != Some(6.0) {
+    panic("expected compactions=6 on session_shown")
   }
-  let shown_zero = views::session_shown(cm_make_agent(None, []).session, None, views::ChatReads::none(), lang="zh", now=now).as_json()
-  if br_str(shown_zero, "compactionLevel").is_some() || br_str(shown_zero, "compactionBadge").is_some() {
-    panic("expected no compactionLevel/badge on zero-compaction session")
+  if base_codec::json_get(shown_amber, "compactionLevel").is_some() || base_codec::json_get(shown_amber, "compactionBadge").is_some() {
+    panic("expected no compactionLevel/compactionBadge on session_shown")
+  }
+  let shown_zero = views::session_shown(cm_make_agent(None, []).session, None, views::ChatReads::none(), lang="zh").as_json()
+  if base_codec::json_get(shown_zero, "compactionLevel").is_some() || base_codec::json_get(shown_zero, "compactionBadge").is_some() {
+    panic("expected no compactionLevel/compactionBadge on zero-compaction session")
   }
 }

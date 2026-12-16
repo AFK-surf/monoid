@@ -15,7 +15,7 @@ fn sca_must(ok : Bool, why : String) -> Unit {
 }
 
 fn sca_shown(text : String) -> ShownChatAgent {
-  chat_agent_shown(sca_raw(text), None, ChatReads::none(), lang="en", now=3000.0)
+  chat_agent_shown(sca_raw(text), None, ChatReads::none(), lang="en")
 }
 
 test "a shown agent at work as its session whole said, its turn cut to a summary" {
