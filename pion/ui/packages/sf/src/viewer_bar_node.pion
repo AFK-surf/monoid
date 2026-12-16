@@ -139,7 +139,7 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
       b.box(fn(s) { s.height(.By(fn() { Some(top()) }), loc="src/controls/viewer_bar_node.pion@ui") |> ignore }, loc="src/controls/viewer_bar_node.pion@ui") |> ignore
       let left_edge = fn() {
         bar_start_in() +
-        (if viewer_keys_left_now() { viewer_buttons_w + ui::Space::px(.S4) } else { 0.0 })
+        (if viewer_keys_left_now() { viewer_buttons_room() + ui::Space::px(.S4) } else { 0.0 })
       }
       let right_edge = fn() { bar_end_in(width()) }
       b.box(fn(row) {
@@ -153,7 +153,7 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
         }), loc="src/controls/viewer_bar_node.pion@ui")
         |> ignore
         // clear of the window's buttons at its left, the system's (not in full screen)
-        row.show(viewer_keys_left_now, fn(k) { k.width(.Is(Some(viewer_buttons_w)), loc="src/controls/viewer_bar_node.pion@ui") |> ignore }, loc="src/controls/viewer_bar_node.pion@ui")
+        row.show(viewer_keys_left_now, fn(k) { k.width(.By(fn() { Some(viewer_buttons_room()) }), loc="src/controls/viewer_bar_node.pion@ui") |> ignore }, loc="src/controls/viewer_bar_node.pion@ui")
         // left cluster: circular 36pt back button + either a frameless counter (images) or frameless left-aligned title
         row.box(fn(start) {
           start
@@ -349,6 +349,16 @@ fn bar_end_in(w : Double) -> Double {
 /// stood under them would be its close button's place (a press meant for it closing the window).
 fn viewer_keys_left_now() -> Bool {
   ui::window_keys_left_now() || (ui::platform() == 0 && !ui::window_inset_now() && ui::full_screen())
+}
+
+///|
+/// The room the bar leaves the system's window buttons at its left (viewer_keys_left_now): viewer_buttons_w, so the way
+/// back stands as far in window points at every content zoom as at 100%. The system places its buttons in the window's
+/// points, the bar is laid out in content points (window points over the zoom): at 50% the way back would stand at 50
+/// window points, under the buttons. A zoom over 100% keeps viewer_buttons_w (more room in window points already).
+fn viewer_buttons_room() -> Double {
+  let around = bar_start_in() + ui::Space::px(.S4)
+  dmax(viewer_buttons_w, ui::window_points_to_content_now(around + viewer_buttons_w) - around)
 }
 
 ///|

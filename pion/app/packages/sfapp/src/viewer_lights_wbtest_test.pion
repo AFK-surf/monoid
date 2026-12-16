@@ -147,3 +147,82 @@ test "Esc closes whatever is opened over the whole window, in the window and fil
   }
   if fails.length() > 0 { panic("Esc: " + fails.join("; ")) }
 }
+
+///|
+/// The window's zoom made `zoom` as a person makes it (⌘- from 100%: 90, 80, 75, 67, 50), as the app keeps it in its
+/// prefs; back to 100% with ⌘0.
+fn lights_zoom(t : ui::Tester, zoom : Double) -> Unit {
+  t.key(ui::key_of_char('0'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  let presses = if zoom == 0.5 { 5 } else if zoom == 0.8 { 2 } else { 0 }
+  for _ in 0..<presses {
+    t.key(ui::key_of_char('-'), mods=ui::mod_cmd)
+  }
+  t.run_for(ui::move_most_ms)
+  if ui::window_zoom() != zoom { panic("the window's zoom \{ui::window_zoom()}, not \{zoom}") }
+}
+
+///|
+/// The way back's left edge in the window's points, the system's (`x` in the bar's content points, at the zoom drawn).
+fn lights_window_x(x : Double) -> Double {
+  x * ui::window_zoom()
+}
+
+///|
+test "on a Mac a file's way back stands 16 clear of the window's buttons in the window's points at every zoom" {
+  let fails : Array[String] = []
+  for comma in [true, false] {
+    for zoom in [0.5, 0.8, 1.0] {
+      for full in [false, true] {
+        let t = lights_tester("chat-preview-image", 1280.0, 0, comma, full)
+        lights_zoom(t, zoom)
+        let at = "zoom \{zoom} comma \{comma} full screen \{full}"
+        if !lights_open("chat-preview-image") { fails.push("\{at}: not open") }
+        match lights_back_x(t) {
+          Some(x) => {
+            let wx = lights_window_x(x)
+            if wx < mac_lights_end(full) + 16.0 {
+              fails.push("\{at}: the way back at \{wx} window points, the buttons' end at \{mac_lights_end(full)}")
+            }
+            // (at 100% where it stood before: 100, its key 2 into its group in Comma's look)
+            if zoom == 1.0 && x != (if comma { 102.0 } else { 100.0 }) { fails.push("\{at}: the way back moved at 100%, at \{x}") }
+          }
+          Option::None => fails.push("\{at}: no way back")
+        }
+        lights_zoom(t, 1.0)
+        sf::set_comma_look(false)
+      }
+    }
+  }
+  if fails.length() > 0 { panic("way back beside the Mac's buttons, zoomed: " + fails.join("; ")) }
+}
+
+///|
+test "on a Mac a file kept open as the window fills the screen and leaves it: its way back clear of the buttons each time" {
+  let fails : Array[String] = []
+  for comma in [true, false] {
+    for zoom in [0.8, 1.0] {
+      let t = lights_tester("chat-preview-image", 1280.0, 0, comma, false)
+      lights_zoom(t, zoom)
+      for full in [true, false] {
+        // (as a Mac's host has it: the buttons leave the app's top row as the window fills the screen, back as it leaves)
+        t.set_window_inset(!full)
+        t.ctx().set_full_screen(full)
+        t.frame()
+        t.run_for(1000.0)
+        let at = "zoom \{zoom} comma \{comma} full screen \{full}"
+        if !lights_open("chat-preview-image") { fails.push("\{at}: closed as the window changed") }
+        match lights_back_x(t) {
+          Some(x) =>
+          if lights_window_x(x) < mac_lights_end(full) + 16.0 {
+            fails.push("\{at}: the way back at \{lights_window_x(x)} window points, the buttons' end at \{mac_lights_end(full)}")
+          }
+          Option::None => fails.push("\{at}: no way back")
+        }
+      }
+      lights_zoom(t, 1.0)
+      sf::set_comma_look(false)
+    }
+  }
+  if fails.length() > 0 { panic("way back as the window fills the screen: " + fails.join("; ")) }
+}

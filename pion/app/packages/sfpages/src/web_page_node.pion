@@ -796,7 +796,7 @@ fn web_find_bar_node(parent : view::View, s : sfbase::WebSession, tips : sf::Tip
     // (in Comma's look a field's, rounded-md)
     .radius(.Is(sf::capsule_control_corner()))
     .ground(.By(fn() { sf::theme().p.card }))
-    .edge(.By(fn() { (sf::control_edge_now(), sf::theme().p.line) }))
+    .edge(.By(fn() { (web_find_edge, sf::theme().p.line) }))
     |> ignore
     sf::icon_node(card, "search", sf::theme().bars.icon, .By(fn() { sf::theme().p.muted })) |> ignore
     card.box(fn(w) {
@@ -838,6 +838,11 @@ fn web_find_bar_node(parent : view::View, s : sfbase::WebSession, tips : sf::Tip
 ///|
 /// How wide the find bar is, where the page has the room (narrower on a narrow phone's).
 let web_find_w : Double = 320.0
+
+///|
+/// The find bar's edge, a point wide in both looks: a control's in Comma's look, the bar's own in still.fail's (wider than
+/// its controls' control_edge_w).
+let web_find_edge : Double = 1.0
 
 ///|
 /// No browser's view holds the page (none on this host, a sign-in ended): said so in `parent`, with what opens it in
