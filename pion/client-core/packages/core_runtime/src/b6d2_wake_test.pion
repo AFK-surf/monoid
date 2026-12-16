@@ -31,6 +31,7 @@ test "load.wake_http_fanout: a resumed stream only requests visible data after f
       else if path == "/git-identities" { "{\"me\":{}}" }
       else if path == "/presets/kept" || path == "/presets/others" { "{\"records\":[]}" }
       else if path == "/stars" { "{\"stars\":{}}" }
+      else if path == "/sidebar-order" { "{\"orders\":{}}" }
       else { "{}" }
       k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
     },
@@ -58,6 +59,9 @@ test "load.wake_http_fanout: a resumed stream only requests visible data after f
   rw_must(paths.contains("/chats?shared=1") && paths.contains("/threads?archived=0&page="), "cold snapshot: " + paths.join(","))
   h.rt.advance(31000)
   let after = paths.length()
+  let mut order_reads = 0
+  for path in paths { if path == "/sidebar-order" { order_reads += 1 } }
+  rw_must(order_reads == 1, "one cold sidebar order read: " + paths.join(","))
   let cloud_from = h.held.length()
   send(h, sess, "{\"id\":200,\"call\":\"client.wake\",\"params\":{\"away\":40000}}")
   // A connection that drops just after wake is reopened without the retry backoff.
@@ -74,7 +78,10 @@ test "load.wake_http_fanout: a resumed stream only requests visible data after f
   let forbidden = ["/rigs", "/devices", "/screens", "/terminals", "/drive/transfers", "/machine-logins"]
   for p in paths { rw_must(!forbidden.contains(p.split("?")[0]), "unshown resource: " + p) }
   rw_must(paths.contains("/passwords/requests"), "initial password snapshot read")
-  for i in after..<paths.length() { rw_must(paths[i] != "/passwords/requests", "password snapshot already loaded") }
+  for i in after..<paths.length() {
+    rw_must(paths[i] != "/passwords/requests", "password snapshot already loaded")
+    rw_must(paths[i] != "/sidebar-order", "sidebar order already loaded: " + paths.join(","))
+  }
   rw_must(paths.length() - after <= 3, "station fanout plus one file peek: " + paths.join(","))
   let mut cloud = 0
   for i in cloud_from..<h.held.length() {
