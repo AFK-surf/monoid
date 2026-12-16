@@ -828,7 +828,11 @@ test "sfreplay_p1: chatRow overlays & menu rules, chat.place DB persistence & re
   // 5. `markdown` + `md_kept` cache
   let md1 = sf_call_ok(core, 44L, "markdown", base_codec::json_obj([("text", base_codec::json_str("# Hello **world**"))]))
   sfreplay_p1_must(base_codec::json_get(md1, "md").is_some(), "markdown returns md AST")
-  let _ = core.md_store.flush_turn()
+  match core.md_store.flush_turn() {
+    sql::SqlResult::Err(e) => panic(e.to_string())
+    sql::SqlResult::Ok(wrote) => sfreplay_p1_must(wrote, "flushed markdown")
+  }
+  core.md_store.clear()
   sfreplay_p1_must(core.md_store.has(store::md_key("# Hello **world**")), "md_kept cached parsed markdown")
   // `code.ink`: a code block's colours as `highlight.ts` writes them, null for plain text, `code` and `lang` asked for
   let ink1 = sf_call_ok(core, 51L, "code.ink", base_codec::json_obj([("code", base_codec::json_str("const x = 1")), ("lang", base_codec::json_str("ts"))]))

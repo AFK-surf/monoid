@@ -65,6 +65,10 @@ pub fn MdTrees::has(self : MdTrees, text : String) -> Bool {
 /// Keep `text`'s tree, its JSON `json_units` UTF-16 units long (`remember`), letting the least recently taken go past
 /// the bound (down to three quarters of it at once, so a full memory sorts its trees once in many puts, not each put).
 pub fn MdTrees::put(self : MdTrees, text : String, tree : base_codec::Json, json_units : Int) -> Unit {
+  self.put_sized(text, tree, utf16_len(text), json_units)
+}
+
+pub fn MdTrees::put_sized(self : MdTrees, text : String, tree : base_codec::Json, text_units : Int, json_units : Int) -> Unit {
   match self.kept.get(text) {
     Some(old) => {
       self.by_use.remove(old.used)
@@ -73,7 +77,7 @@ pub fn MdTrees::put(self : MdTrees, text : String, tree : base_codec::Json, json
     }
     None => ()
   }
-  let cost = utf16_len(text) + json_units
+  let cost = text_units + json_units
   self.tick += 1L
   self.kept.set(text, MdTreeKept::{ tree, cost, used: self.tick })
   self.by_use.set(self.tick, text)

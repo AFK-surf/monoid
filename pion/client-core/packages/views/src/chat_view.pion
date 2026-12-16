@@ -543,11 +543,12 @@ pub fn md_of_kept(md_store : store::MdStore, text : String, thread : Int, now_ms
   }
   let from = store::md_now_us()
   let parsed_md = parse_md_ast(text)
-  md_store.read_afresh(store::utf16_len(text))
-  let json = base_codec::json_stringify(parsed_md)
-  md_store.note_fresh(store::md_now_us() - from, json.length())
-  md_store.put_prepared(md_k, json, "t:" + thread.to_string(), now_ms)
-  trees.put(text, parsed_md, store::utf16_len(json))
+  let text_units = store::utf16_len(text)
+  md_store.read_afresh(text_units)
+  let (json_bytes, json_units) = store::md_json_size_hint(parsed_md)
+  md_store.note_fresh(store::md_now_us() - from, json_bytes)
+  md_store.put_prepared_tree(md_k, parsed_md, "t:" + thread.to_string(), now_ms)
+  trees.put_sized(text, parsed_md, text_units, json_units)
   (parsed_md, false)
 }
 

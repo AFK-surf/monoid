@@ -343,7 +343,8 @@ pub struct Kept {
 struct MdPut {
   of_ : String
   key : String
-  json : String
+  mut json : Option[String]
+  tree : Option[base_codec::Json]
   at : Int64
   replaces : Option[String]
 }
@@ -649,7 +650,7 @@ pub fn MdStores::flush_stations(self : MdStores, stations : Array[String], allow
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
     let mut wrote = false
     for i in 0..<pending_stores.length() {
-      match pending_stores[i].flush_in_burst(b, allow_evict=allow_evict && i == last_idx) {
+      match pending_stores[i].flush_owned(b, true, allow_evict=allow_evict && i == last_idx) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(w) => if w { wrote = true }
       }
@@ -662,6 +663,7 @@ pub fn MdStores::flush_stations(self : MdStores, stations : Array[String], allow
       self.budget.evicting = false
       for i in 0..<pending_stores.length() {
         pending_stores[i].kept_there = kept_before[i]
+        pending_stores[i].read.clear()
       }
     }
     sql::SqlResult::Ok(_) => {
@@ -1102,7 +1104,7 @@ pub fn MdStore::older_kept(self : MdStore, key : String) -> Option[String] {
 pub fn MdStore::get(self : MdStore, key : String, now : Int64) -> Option[String] {
   self.drain_evicted()
   match self.puts.get(key) {
-    Some(p) => return Some(p.json)
+    Some(p) => return Some(p.resolve_json())
     None => ()
   }
   let found = match self.read.get(key) {
@@ -1124,39 +1126,6 @@ pub fn MdStore::get(self : MdStore, key : String, now : Int64) -> Option[String]
     self.pending_now()
   }
   Some(k.json)
-}
-
-pub fn MdStore::put_prepared(
-  self : MdStore,
-  key : String,
-  json : String,
-  of_ : String,
-  at : Int64,
-  replaces : Option[String] = None,
-) -> Unit {
-  if self.puts.get(key).is_none() {
-    self.put_order.push(key)
-  }
-  self.puts.set(key, MdPut::{ of_: of_, key: key, json: json, at: at, replaces: replaces })
-  match self.older_readings {
-    Some(rs) => if !key.starts_with(MD_READING_DOT) {
-      match parse_md_reading_prefix(key) {
-        Some(v) => md_reading_noted(rs, v)
-        None => ()
-      }
-    }
-    None => ()
-  }
-  self.touches.remove(key)
-  match replaces {
-    Some(r) => {
-      self.puts.remove(r)
-      self.read.set(r, None)
-    }
-    None => ()
-  }
-  self.read.set(key, Some(Kept::{ used: at, json: json }))
-  self.pending_now()
 }
 
 fn log_use_key(kind : String, id : String) -> String {
@@ -1218,6 +1187,11 @@ fn read_sizes_of(b : sql::Burst, station : sql::SqlParam, keys : Array[String]) 
 /// bounded eviction page (`md_evict_page()`) and leaves `self.budget.evicting` set until size
 /// falls to `md_kept_most() * md_kept_to_percent() / 100`.
 pub fn MdStore::flush_in_burst(self : MdStore, b : sql::Burst, allow_evict : Bool = true) -> sql::SqlResult[Bool] {
+  // External transactions can roll back after we return. Leave the next read to SQLite.
+  self.flush_owned(b, false, allow_evict=allow_evict)
+}
+
+fn MdStore::flush_owned(self : MdStore, b : sql::Burst, cache_reads : Bool, allow_evict : Bool = true) -> sql::SqlResult[Bool] {
   self.drain_evicted()
   self.asked_later = false
   let do_evict = allow_evict && self.budget.evicting
@@ -1247,6 +1221,11 @@ pub fn MdStore::flush_in_burst(self : MdStore, b : sql::Burst, allow_evict : Boo
     let pk = self.put_order[i]
     match self.puts.get(pk) {
       Some(pv) => {
+        if cache_reads {
+          self.read.set(pk, Some(Kept::{ used: pv.at, json: pv.resolve_json() }))
+        } else {
+          self.read.remove(pk)
+        }
         puts.push(pv)
         put_keys.set(pk, true)
       }
@@ -1458,11 +1437,12 @@ pub fn MdStore::flush_turn(self : MdStore, burst : Option[sql::Burst] = None, al
     None => sql::Burst::new(self.db)
   }
   let res = b_inst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
-    self.flush_in_burst(b, allow_evict=allow_evict)
+    self.flush_owned(b, true, allow_evict=allow_evict)
   })
   match res {
     sql::SqlResult::Err(_) => {
       self.kept_there = kept_before
+      self.read.clear()
       self.budget.size = None
       self.budget.evicting = false
     }
