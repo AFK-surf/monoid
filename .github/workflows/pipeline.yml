@@ -4522,12 +4522,18 @@ jobs:
           [ "$(cat "$B/status")" = 0 ] || exit 1
           bash pion/app/scripts/win.sh put
           MBUI_WIN_BUILT="beta:$(cat "$B/build")" bash scripts/with-timeout.sh @$((JOB_END - 25)) sh scripts/release.sh --beta desktop-win
+          echo "WIN_BUILD_SECONDS=$(( $(date +%s) - JOB_BEGAN ))" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/packages/desktop"
+          mv "$RELEASE_DIR"/desktop/*.exe* "$RUNNER_TEMP/packages/desktop/"
+      # Upload the feeds first. After a failed upload, a new signature would conflict with an immutable installer in R2.
+      - uses: actions/upload-artifact@v7
+        with: { name: "release-desktop-win-${{ github.sha }}", path: "${{ runner.temp }}/release", retention-days: 7, overwrite: true }
       # Its files put (named by its version, nothing points at them until put writes the feeds), beside monoid's beta
       # Windows app (build.monoid.desktop.beta): the same program, linked again with its own resources (its id, name and
       # environment: pion/app/scripts/win.sh), nothing compiled again; put by monoid-desktop-win once the check passed.
       # The put is the network's ~7 s and monoid's the CPU's ~30, one after the other until 2026-11-20, as android's.
-      # Neither writes where the other reads: the put reads and empties $RUNNER_TEMP/release alone (release.sh copied the
-      # installer there), monoid's is made in $RUNNER_TEMP/monoid and pion/app/out/setup; each without the other's
+      # Neither writes where the other reads: the put reads and empties $RUNNER_TEMP/packages alone.
+      # Monoid's is made in $RUNNER_TEMP/monoid and pion/app/out/setup; each without the other's
       # secret. Only while the job's 5 minutes leave room for it: it never holds still.fail's release back. 3b0992b9's
       # job was 304 s with it, stopped at its 5 minutes, and the release with it (43054413565, 2026-11-11): left out,
       # monoid's Windows app comes with the next release. Either failing fails the step, as before.
@@ -4540,7 +4546,7 @@ jobs:
         run: |
           monoid=""
           if [ "$MONOID_CI" = on ]; then
-            used=$(( $(date +%s) - JOB_BEGAN ))
+            used=$WIN_BUILD_SECONDS
             if [ "$used" -gt 220 ]; then
               echo "::warning::monoid's beta Windows app left for the next release: this job has used ${used} s of its 300"
             else
@@ -4551,7 +4557,7 @@ jobs:
           fi
           failed=""
           put_rc=0
-          (unset RELEASE_SIGNING_KEY; sh scripts/release-put.sh --files "$RUNNER_TEMP/release") || put_rc=$?
+          (unset RELEASE_SIGNING_KEY; sh scripts/release-put.sh --files "$RUNNER_TEMP/packages") || put_rc=$?
           [ "$put_rc" = 0 ] || echo "::error::still.fail's beta Windows app's files were not put"
           if [ -n "$monoid" ]; then
             if wait "$monoid"; then
@@ -4562,15 +4568,13 @@ jobs:
             fi
           fi
           [ "$put_rc" = 0 ] && [ -z "$failed" ]
-      - uses: actions/upload-artifact@v7
-        with: { name: "release-desktop-win-${{ github.sha }}", path: "${{ runner.temp }}/release", retention-days: 7 }
       # (not uploaded, left for the next release, monoid-desktop-win skipped, as android's)
       - if: steps.monoid.outputs.packed == '1'
         id: monoid-upload
         uses: actions/upload-artifact@v7
         continue-on-error: true
         timeout-minutes: 1
-        with: { name: "monoid-desktop-win-${{ github.sha }}", path: "${{ runner.temp }}/monoid", retention-days: 1 }
+        with: { name: "monoid-desktop-win-${{ github.sha }}", path: "${{ runner.temp }}/monoid", retention-days: 1, overwrite: true }
       # (main's caches, however the build ended, last: after the release is put, never holding it back: what a cut build
       # left running (pionc, qbe, clang, lld-link) stopped before the CAS is tarred, below)
       - name: What a cut build left running, stopped
@@ -4765,6 +4769,12 @@ jobs:
           [ "$(cat "$B/status")" = 0 ] || exit 1
           bash pion/app/scripts/win.sh put
           MBUI_WIN_BUILT="beta:$(cat "$B/build")" bash scripts/with-timeout.sh @$((JOB_END - 25)) sh scripts/release.sh --beta desktop-win-arm64
+          echo "WIN_BUILD_SECONDS=$(( $(date +%s) - JOB_BEGAN ))" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/packages/desktop"
+          mv "$RELEASE_DIR"/desktop/*.exe* "$RUNNER_TEMP/packages/desktop/"
+      # Upload the feeds first. After a failed upload, a new signature would conflict with an immutable installer in R2.
+      - uses: actions/upload-artifact@v7
+        with: { name: "release-desktop-win-arm64-${{ github.sha }}", path: "${{ runner.temp }}/release", retention-days: 7, overwrite: true }
       - name: Put its files, and pack and sign monoid's beta Windows app for ARM64 from the same build
         id: monoid
         env:
@@ -4773,12 +4783,12 @@ jobs:
           MONOID_CI: ${{ vars.MONOID_CI }}
         run: |
           monoid=""
-          if [ "$MONOID_CI" = on ] && [ $(( $(date +%s) - JOB_BEGAN )) -le 220 ]; then
+          if [ "$MONOID_CI" = on ] && [ "$WIN_BUILD_SECONDS" -le 220 ]; then
             (unset CLOUDFLARE_API_TOKEN; RELEASE_DIR="$RUNNER_TEMP/monoid" sh scripts/release.sh --product monoid --beta desktop-win-arm64) > "$RUNNER_TEMP/monoid.log" 2>&1 &
             monoid=$!
           elif [ "$MONOID_CI" = on ]; then echo "::warning::monoid's beta Windows app for ARM64 left for the next release"; fi
           put_rc=0
-          (unset RELEASE_SIGNING_KEY; sh scripts/release-put.sh --files "$RUNNER_TEMP/release") || put_rc=$?
+          (unset RELEASE_SIGNING_KEY; sh scripts/release-put.sh --files "$RUNNER_TEMP/packages") || put_rc=$?
           [ "$put_rc" = 0 ] || echo "::error::still.fail's beta Windows app for ARM64's files were not put"
           failed=""
           if [ -n "$monoid" ]; then
@@ -4786,14 +4796,12 @@ jobs:
             else cat "$RUNNER_TEMP/monoid.log"; echo "::error::monoid's beta Windows app for ARM64 was not packed"; failed=1; fi
           fi
           [ "$put_rc" = 0 ] && [ -z "$failed" ]
-      - uses: actions/upload-artifact@v7
-        with: { name: "release-desktop-win-arm64-${{ github.sha }}", path: "${{ runner.temp }}/release", retention-days: 7 }
       - if: steps.monoid.outputs.packed == '1'
         id: monoid-upload
         uses: actions/upload-artifact@v7
         continue-on-error: true
         timeout-minutes: 1
-        with: { name: "monoid-desktop-win-arm64-${{ github.sha }}", path: "${{ runner.temp }}/monoid", retention-days: 1 }
+        with: { name: "monoid-desktop-win-arm64-${{ github.sha }}", path: "${{ runner.temp }}/monoid", retention-days: 1, overwrite: true }
       # (what a cut build left running (pionc, qbe, clang, lld-link) stopped before the CAS is tarred, below)
       - name: A cut build, stopped
         if: always() && steps.started.outcome == 'success' && steps.build.outcome != 'success'

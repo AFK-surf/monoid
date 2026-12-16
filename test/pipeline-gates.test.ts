@@ -858,6 +858,22 @@ test("pion-station-main: every Linux station-host job and pipeline's host compil
 // The app's page (mbui-web) and the browser's iroh are the web app's alone: an admin, preview, site-beta or status
 // deploy goes without them, but a planned web app never goes without its page (fail-closed).
 const stepsOf = (block: string) => block.split(/^(?=      - )/m).slice(1);
+
+for (const job of ["desktop-win", "desktop-win-arm64"]) {
+  test(`${job}: upload the feeds before the immutable put and replace artifacts on reruns`, () => {
+    const steps = stepsOf(jobBlock(pipeline, job));
+    const build = steps.findIndex((s) => /^        id: build$/m.test(s));
+    const put = steps.findIndex((s) => s.includes("sh scripts/release-put.sh --files"));
+    const upload = steps.findIndex((s) => s.includes(`name: "release-${job}-` + '${{ github.sha }}"'));
+    assert.ok(build >= 0 && upload > build, "upload the signed release after the build");
+    assert.ok(put > upload, "upload the run artifact before release-put.sh --files");
+    assert.match(steps[upload]!, /^      - uses: actions\/upload-artifact@v7$/m);
+    assert.match(steps[upload]!, /, overwrite: true[ ,}]/, "replace the release artifact on reruns");
+    const monoid = steps.find((s) => s.includes("id: monoid-upload"));
+    assert.match(monoid ?? "", /, overwrite: true[ ,}]/, "replace the optional Monoid artifact on reruns");
+  });
+}
+
 const stepIfOf = (step: string) => step.match(/^ {6}- if: (.+)$|^ {8}if: (.+)$/m)?.slice(1).find(Boolean);
 function stepRuns(cond: string | undefined, outputs: Record<string, string>, steps: Record<string, string> = {}) {
   if (!cond) return true;
