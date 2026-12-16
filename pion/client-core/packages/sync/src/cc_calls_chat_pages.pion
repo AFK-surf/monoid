@@ -51,12 +51,14 @@ struct ChatPage {
   /// Its known end, what it showed and its station's stream when its tail was last looked at for it (`chat_tail_mend`):
   /// looked at once for each, so a tail the station cannot give costs no statement each time it is shown.
   mut mend_seen : (Int, Int, Int)
+  /// Last card checked on this page, by message, station stream and transport.
+  mut card_seen : (Int, Int, String)
 }
 
 fn chat_page_key(station : String, thread : Int) -> String { station + "\u{01}" + thread.to_string() }
 
 fn ChatPage::new(weighted : Bool) -> ChatPage {
-  ChatPage::{ first: None, last: None, has_gap: false, at: None, at_offset: None, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0) }
+  ChatPage::{ first: None, last: None, has_gap: false, at: None, at_offset: None, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, "") }
 }
 
 fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int, weighted : Bool, held : Option[ChatOpenHeld] = None) -> ChatPage {
@@ -82,7 +84,7 @@ fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int,
           while i > 0 && held[i - 1] == held[i] - 1 { i -= 1 }
           let to = if latest - n < CHAT_PAGE { latest } else { n + CHAT_PAGE - 1 }
           self.md_store_for(station).note_opened("entry", thread.to_string(), self.rt.now())
-          page = ChatPage::{ first: Some(held[i]), last: if to < latest { Some(to) } else { None }, has_gap: false, at, at_offset, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0) }
+          page = ChatPage::{ first: Some(held[i]), last: if to < latest { Some(to) } else { None }, has_gap: false, at, at_offset, weighted, draw: DrawReads::new(), messages: views::ChatMessages::new(), tail_changed: false, older: ChatOlder::Ready(0), entries: None, jump_gen: 0, older_gen: 0, calls: [], known_end: 0, mend_seen: (0, 0, 0), card_seen: (0, 0, "") }
         }
       }
     }

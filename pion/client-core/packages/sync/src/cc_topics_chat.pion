@@ -512,7 +512,10 @@ fn ClientCore::answer_chat_view(
     sql::SqlResult::Ok(j0) => {
       // (a tail its view names past what it shows, mended: `cc_chat_gap.pion`)
       let row = if shown_row.length() > 0 { Some(shown_row[0]) } else { None }
-      if projection.for_sub && eff_th is Some(th) { self.chat_tail_mend(final_st, th, page, chat_view_frontier(th, j0, row), usable, held=Some(held)) }
+      if projection.for_sub && eff_th is Some(th) {
+        self.chat_tail_mend(final_st, th, page, chat_view_frontier(th, j0, row), usable, held=Some(held))
+        if usable && row is Some(r) { self.chat_card_mend(final_st, th, page, j0, r) }
+      }
       // (what its agents said elsewhere put under the messages they followed, the viewer's close together: `drawn`)
       let listed = if listed_rows.length() == 1 { Some(listed_rows[0]) } else { None }
       let first_items : Array[base_codec::Json] = []

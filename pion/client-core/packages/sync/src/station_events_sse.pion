@@ -664,37 +664,7 @@ fn StationEvents::apply_one_sse_event_untimed(
     return self.apply_sse_thread_removed(b, payload, changed_chats)
   }
   if ev_name == "chat-shared" {
-    let cid = match j_opt_str(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
-    let marks = if is_shared_chat_row(payload) {
-      match held_marks {
-        Some(cache) => match cache.get(b, self.station, payload) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(m) => m
-        }
-        None => None
-      }
-    } else { None }
-    match self.upsert_chat_shared_in_burst(b, payload, held_marks=marks, hot=true) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(put) => {
-        self.note_chat_put(put)
-        if !put.changed {
-          return sql::SqlResult::Ok(0)
-        }
-        self.woke.shared_dirty_gen += 1
-        match self.drop_shared_tag_in_burst(b) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
-        }
-        changed_chats.push(cid)
-        let cb = self.on_chat_client_key
-        match cb(b, cid, j_opt_str(payload, "clientKey").unwrap_or("")) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
-        }
-        return sql::SqlResult::Ok(1)
-      }
-    }
+    return self.apply_shared_row(b, payload, changed_chats, held_marks, true)
   }
   if ev_name == "chat-shared-removed" {
     let cid = match j_opt_str(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
@@ -1454,6 +1424,48 @@ fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String,
       self.readings_batch_ended(false)
       self.tell_readings(false)
       self.clear_overview_baselines()
+    }
+  }
+}
+
+/// One shared row from the stream or a scoped read. Neither source advances the cursor here.
+fn StationEvents::apply_shared_row(
+  self : StationEvents,
+  b : sql::Burst,
+  payload : base_codec::Json,
+  changed_chats : Array[String],
+  held_marks : Option[HeldMarksCache],
+  hot : Bool,
+) -> sql::SqlResult[Int] {
+  let cid = match j_opt_str(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
+  let marks = if is_shared_chat_row(payload) {
+    match held_marks {
+      Some(cache) => match cache.get(b, self.station, payload) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(m) => m
+      }
+      None => None
+    }
+  } else { None }
+  match self.upsert_chat_shared_in_burst(b, payload, held_marks=marks, hot~) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(put) => {
+      self.note_chat_put(put)
+      if !put.changed {
+        return sql::SqlResult::Ok(0)
+      }
+      self.woke.shared_dirty_gen += 1
+      match self.drop_shared_tag_in_burst(b) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      changed_chats.push(cid)
+      let cb = self.on_chat_client_key
+      match cb(b, cid, j_opt_str(payload, "clientKey").unwrap_or("")) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      return sql::SqlResult::Ok(1)
     }
   }
 }
