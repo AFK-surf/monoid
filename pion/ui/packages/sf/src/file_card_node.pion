@@ -29,11 +29,83 @@ pub fn file_card_node(parent : view::View, tips : TipLayer, name : () -> String,
   let pill = match pill { Some(v) => v, None => false }
   let is_comma_pill = pill && !embedded && comma_look_now()
 
+  let actions = fn(card : view::View) -> Unit {
+    card.says(.By(fn() { Some(view::said(.Group, label=name())) }), loc="src/controls/file_card_node.pion@ui") |> ignore
+    // (its name whole by it while what it says shows cut short: file_card's tip)
+    tip_node(tips, card, name, repeats=true) |> ignore
+    match menu {
+      // (right clicked, its menu where the pointer is; held by a finger, there, felt, the press the menu's: lifting it
+      // opens nothing. A mouse's button held is a press as long as any: file_menu's, menu_asked's)
+      Some(menu_at) =>
+      menu_presses_node(card, fn() { if open() { on_press(FileCardPress::Open) } }, fn(x, y, _) { if open() { menu_at(x, y) } })
+      Option::None => card_presses_node(card, fn() { on_press(FileCardPress::Open) }, open)
+    }
+  }
+  let buttons = fn(card : view::View) -> Unit {
+    card.show(retry, fn(e) {
+      card_end_node(e, tips, "refresh", fn() {
+        if retry_label() != "" {
+          retry_label()
+        } else {
+          t("web-main.composer.retryUpload")
+        }
+      }, fn() { on_press(.Retry) }, loc="src/controls/file_card_node.pion@ui")
+    }, loc="src/controls/file_card_node.pion@ui")
+    card.show(remove, fn(e) {
+      card_end_node(e, tips, "close", fn() {
+        if remove_label() != "" {
+          remove_label()
+        } else {
+          t("web-main.file.remove", args=[("name", name())])
+        }
+      }, fn() { on_press(.Remove) }, loc="src/controls/file_card_node.pion@ui")
+    }, loc="src/controls/file_card_node.pion@ui")
+  }
+  if is_comma_pill {
+    return comma_ui::attachment_pill_node(parent, loc=loc,
+      ground=fn() { theme().p.sidebar }, edge_color=fn() { theme().p.line },
+      icon_ground=fn() { theme().p.hover },
+      before_icon=fn(card) {
+        hover_ground_node(card, on=open)
+        actions(card)
+      },
+      icon=fn(m) {
+        let pill_mark = fn(d : view::View) {
+          icon_node(d, "file", 14.0, .By(fn() { if failed() { theme().p.red } else { theme().p.muted } }), name_now=fn() {
+            file_mark(name())
+          }, loc="src/controls/file_card_node.pion@ui")
+          |> ignore
+        }
+        // (going up: the ring in its mark's place, in the same 20 square, so the pill is as tall and as wide going up
+        // as once it is up, nothing of it moving as it lands)
+        match pending {
+          Option::None => pill_mark(m)
+          Some(going_up) =>
+          m.pick(fn() { going_up() && !failed() }, at_once=true, fn(d, going) {
+            if going {
+              upload_spinner_node(d, progress, size=14.0, loc="src/controls/file_card_node.pion@ui") |> ignore
+            } else {
+              pill_mark(d)
+            }
+          }, loc="src/controls/file_card_node.pion@ui")
+        }
+      }, fn(card) {
+        words_node(card, name, fn() {
+          ui::text_style(size=.Caption, color=.Fg, leading=.L4, wrap=false, w=.Cut)
+        }, loc="src/controls/file_card_node.pion@ui")
+        .shrink(.Is(1.0), loc="src/controls/file_card_node.pion@ui")
+        .cut_middle(.Is(true))
+        |> ignore
+        card.show(at_once=true, fn() { meta() != "" }, fn(sm) {
+          sm.shrink(.Is(0.0), loc="src/controls/file_card_node.pion@ui") |> ignore
+          words_node(sm, meta, fn() { if failed() { card_failed } else { card_meta } }, loc="src/controls/file_card_node.pion@ui")
+          |> ignore
+        }, loc="src/controls/file_card_node.pion@ui")
+        buttons(card)
+    })
+  }
   parent.box(made_for=loc, fn(card) {
-    if is_comma_pill {
-      comma_ui::attachment_pill_decorate(card, ground=fn() { theme().p.sidebar }, edge_color=fn() { theme().p.line }) |> ignore
-      hover_ground_node(card, on=open)
-    } else if embedded {
+    if embedded {
       style_node(card, fn() {
         if retry() || remove() {
           card_box_embedded_end()
@@ -59,110 +131,45 @@ pub fn file_card_node(parent : view::View, tips : TipLayer, name : () -> String,
       }
       hover_ground_node(card, on=open)
     }
-    card.says(.By(fn() { Some(view::said(.Group, label=name())) }), loc="src/controls/file_card_node.pion@ui") |> ignore
-    // (its name whole by it while what it says shows cut short: file_card's tip)
-    tip_node(tips, card, name, repeats=true) |> ignore
-    match menu {
-      // (right clicked, its menu where the pointer is; held by a finger, there, felt, the press the menu's: lifting it
-      // opens nothing. A mouse's button held is a press as long as any: file_menu's, menu_asked's)
-      // (right clicked, its menu where the pointer is; held by a finger, there, felt, the press the menu's: lifting it
-      // opens nothing. A mouse's button held is a press as long as any: file_menu's, menu_asked's)
-      Some(menu_at) =>
-      menu_presses_node(card, fn() { if open() { on_press(FileCardPress::Open) } }, fn(x, y, _) { if open() { menu_at(x, y) } })
-      Option::None => card_presses_node(card, fn() { on_press(FileCardPress::Open) }, open)
-    }
-    if is_comma_pill {
-      card.box(fn(m) {
-        comma_ui::attachment_pill_icon_box_decorate(m, ground=fn() { theme().p.hover }) |> ignore
-        let pill_mark = fn(d : view::View) {
-          icon_node(d, "file", 14.0, .By(fn() { if failed() { theme().p.red } else { theme().p.muted } }), name_now=fn() {
-            file_mark(name())
-          }, loc="src/controls/file_card_node.pion@ui")
-          |> ignore
-        }
-        // (going up: the ring in its mark's place, in the same 20 square, so the pill is as tall and as wide going up
-        // as once it is up, nothing of it moving as it lands)
-        match pending {
-          Option::None => pill_mark(m)
-          Some(going_up) =>
-          m.pick(fn() { going_up() && !failed() }, at_once=true, fn(d, going) {
-            if going {
-              upload_spinner_node(d, progress, size=14.0, loc="src/controls/file_card_node.pion@ui") |> ignore
-            } else {
-              pill_mark(d)
-            }
-          }, loc="src/controls/file_card_node.pion@ui")
-        }
-      }, loc="src/controls/file_card_node.pion@ui")
-      |> ignore
-      words_node(card, name, fn() {
-        ui::text_style(size=.Caption, color=.Fg, leading=.L4, wrap=false, w=.Cut)
-      }, loc="src/controls/file_card_node.pion@ui")
-      .shrink(.Is(1.0), loc="src/controls/file_card_node.pion@ui")
-      .cut_middle(.Is(true))
-      |> ignore
-      card.show(at_once=true, fn() { meta() != "" }, fn(sm) {
-        sm.shrink(.Is(0.0), loc="src/controls/file_card_node.pion@ui") |> ignore
-        words_node(sm, meta, fn() { if failed() { card_failed } else { card_meta } }, loc="src/controls/file_card_node.pion@ui")
+    actions(card)
+    // (its mark, 24, on the first line's middle: with mb = meta line height in an ACenter capsule, its centre is
+    // (H - L_meta)/2, identical to the first line's centre (H - (L_name + L_meta))/2 + L_name/2 at every font scale
+    // with zero extra nodes or bindings; going up, the ring in its place)
+    card.box(fn(m) {
+      style_node(m, fn() {
+        m.words_redone() |> ignore
+        let th = ui::tree_theme()
+        let meta_h = th.leading(.L4).unwrap_or(th.text_size(.Caption).1)
+        card_mark.then(ui::style(mb=room(node_sp(m, meta_h))))
+      }, in_row=true, loc="src/controls/file_card_node.pion@ui")
+      let mark = fn(mark : view::View) {
+        icon_node(mark, "file", card_mark_size, .By(fn() { if failed() { theme().p.red } else { theme().p.muted } }), name_now=fn() {
+          file_mark(name())
+        }, loc="src/controls/file_card_node.pion@ui")
         |> ignore
-      }, loc="src/controls/file_card_node.pion@ui")
-    } else {
-      // (its mark, 24, on the first line's middle: with mb = meta line height in an ACenter capsule, its centre is
-      // (H - L_meta)/2, identical to the first line's centre (H - (L_name + L_meta))/2 + L_name/2 at every font scale
-      // with zero extra nodes or bindings; going up, the ring in its place)
-      card.box(fn(m) {
-        style_node(m, fn() {
-          m.words_redone() |> ignore
-          let th = ui::tree_theme()
-          let meta_h = th.leading(.L4).unwrap_or(th.text_size(.Caption).1)
-          card_mark.then(ui::style(mb=room(node_sp(m, meta_h))))
-        }, in_row=true, loc="src/controls/file_card_node.pion@ui")
-        let mark = fn(mark : view::View) {
-          icon_node(mark, "file", card_mark_size, .By(fn() { if failed() { theme().p.red } else { theme().p.muted } }), name_now=fn() {
-            file_mark(name())
-          }, loc="src/controls/file_card_node.pion@ui")
-          |> ignore
-        }
-        match pending {
-          Option::None => mark(m)
-          Some(going_up) =>
-          m.pick(fn() { going_up() && !failed() }, at_once=true, fn(d, going) {
-            if going {
-              upload_spinner_node(d, progress, size=tile_going_spinner, loc="src/controls/file_card_node.pion@ui")
-              |> ignore
-            } else {
-              mark(d)
-            }
-          }, loc="src/controls/file_card_node.pion@ui")
-        }
-      }, loc="src/controls/file_card_node.pion@ui")
-      |> ignore
-      // (as wide as what it says, cut short where the card is at its widest)
-      card.box(fn(w) {
-        style_node(w, fn() { card_words_hug() }, in_row=true, loc="src/controls/file_card_node.pion@ui")
-        file_name_node(w, name, loc="src/controls/file_card_node.pion@ui")
-        words_node(w, meta, fn() { if failed() { card_failed } else { card_meta } }, loc="src/controls/file_card_node.pion@ui") |> ignore
-      }, loc="src/controls/file_card_node.pion@ui")
-      |> ignore
-    }
-    card.show(retry, fn(e) {
-      card_end_node(e, tips, "refresh", fn() {
-        if retry_label() != "" {
-          retry_label()
-        } else {
-          t("web-main.composer.retryUpload")
-        }
-      }, fn() { on_press(.Retry) }, loc="src/controls/file_card_node.pion@ui")
+      }
+      match pending {
+        Option::None => mark(m)
+        Some(going_up) =>
+        m.pick(fn() { going_up() && !failed() }, at_once=true, fn(d, going) {
+          if going {
+            upload_spinner_node(d, progress, size=tile_going_spinner, loc="src/controls/file_card_node.pion@ui")
+            |> ignore
+          } else {
+            mark(d)
+          }
+        }, loc="src/controls/file_card_node.pion@ui")
+      }
     }, loc="src/controls/file_card_node.pion@ui")
-    card.show(remove, fn(e) {
-      card_end_node(e, tips, "close", fn() {
-        if remove_label() != "" {
-          remove_label()
-        } else {
-          t("web-main.file.remove", args=[("name", name())])
-        }
-      }, fn() { on_press(.Remove) }, loc="src/controls/file_card_node.pion@ui")
+    |> ignore
+    // (as wide as what it says, cut short where the card is at its widest)
+    card.box(fn(w) {
+      style_node(w, fn() { card_words_hug() }, in_row=true, loc="src/controls/file_card_node.pion@ui")
+      file_name_node(w, name, loc="src/controls/file_card_node.pion@ui")
+      words_node(w, meta, fn() { if failed() { card_failed } else { card_meta } }, loc="src/controls/file_card_node.pion@ui") |> ignore
     }, loc="src/controls/file_card_node.pion@ui")
+    |> ignore
+    buttons(card)
   }, loc="src/controls/file_card_node.pion@ui")
 }
 
