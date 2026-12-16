@@ -370,9 +370,9 @@ fn handle_open_phone_reverse_tunnel(
   link_parent_cancel(w, s, Some(ph.token), child_tok)
   link_parent_cancel(w, s, caller_cancel, child_tok)
   prune_cancelled_tunnel_tokens(ph.tunnel_tokens)
-  let tlist = ph.tunnel_tokens.lock()
-  tlist.push((if is_internal { "" } else { own_str(grant_id) }, if is_internal { "" } else { own_str(session_key) }, child_tok))
-  ph.tunnel_tokens.unlock()
+  ph.tunnel_tokens.with_lock(fn(tlist) {
+    tlist.push((if is_internal { "" } else { own_str(grant_id) }, if is_internal { "" } else { own_str(session_key) }, child_tok))
+  })
   let ready : Channel[Result[Unit, String]] = Channel::new(1)
   let msg = ReverseTunnelHandoff::{
     kind: own_str(kind),

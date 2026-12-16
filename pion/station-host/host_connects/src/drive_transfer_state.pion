@@ -256,9 +256,10 @@ extern "C" fn sth_push_sys(id : Int64, bytes : Ptr, length : Int64) -> Unit
 let DRIVE_TRANSFERS_OPEN : Mutex[Map[String, DriveTransfers]] = Mutex::new(Map::new())
 
 pub fn drive_transfers_of(data : String) -> Option[DriveTransfers] {
-  let m = DRIVE_TRANSFERS_OPEN.lock()
-  let t = m.get(data)
-  DRIVE_TRANSFERS_OPEN.unlock()
+  let t = DRIVE_TRANSFERS_OPEN.with_lock(fn(m) {
+    let t = m.get(data)
+    t
+  })
   t
 }
 
@@ -294,9 +295,9 @@ pub fn DriveTransfers::open(dir : String, now : Int64) -> DriveTransfers {
 // Opened for a data directory and known as its transfers to the members' streams.
 pub fn DriveTransfers::open_for(data : String, now : Int64) -> DriveTransfers {
   let t = DriveTransfers::open(data + "/drive-transfers", now)
-  let m = DRIVE_TRANSFERS_OPEN.lock()
-  m.set(data, t)
-  DRIVE_TRANSFERS_OPEN.unlock()
+  DRIVE_TRANSFERS_OPEN.with_lock(fn(m) {
+    m.set(data, t)
+  })
   t
 }
 
@@ -313,9 +314,10 @@ pub fn DriveTransfers::close(self : DriveTransfers) -> Unit {
 pub fn DriveTransfers::is_closed(self : DriveTransfers) -> Bool { self.closed.load() != 0 }
 
 pub fn DriveTransfers::get(self : DriveTransfers, id : String) -> Option[DriveTransfer] {
-  let m = self.records.lock()
-  let text = match m.all.get(id) { Some(entry) => Some(entry.text); None => None }
-  self.records.unlock()
+  let text = self.records.with_lock(fn(m) {
+    let text = match m.all.get(id) { Some(entry) => Some(entry.text); None => None }
+    text
+  })
   match text { Some(s) => transfer_parse(s); None => None }
 }
 
@@ -340,9 +342,10 @@ fn TransferRecords::save(self : TransferRecords, dir : String, t : DriveTransfer
 fn DriveTransfers::keep(self : DriveTransfers, t : DriveTransfer, stopped : Bool) -> Bool {
   let text = transfer_record(t)
   let m = self.records.lock()
-  let s = self.stopping.lock()
-  let stale = !stopped && s.get(t.id) == Some(true)
-  self.stopping.unlock()
+  let stale = self.stopping.with_lock(fn(s) {
+    let stale = !stopped && s.get(t.id) == Some(true)
+    stale
+  })
   if stale {
     self.records.unlock()
     return false
@@ -372,13 +375,13 @@ fn DriveTransfers::tell(self : DriveTransfers, t : DriveTransfer) -> Unit {
 // What is still to be told (`email`, `transfer` as shown, `id`), in order, taken.
 pub fn DriveTransfers::take_told(self : DriveTransfers) -> Array[(String, String, String)] {
   let out : Array[(String, String, String)] = []
-  let told = self.told.lock()
-  for v in told {
-    let parts = v.split("\u{0}")
-    if parts.length() >= 3 { out.push((parts[1], v.slice(parts[0].length() + parts[1].length() + 2, v.length()), parts[0])) }
-  }
-  told.clear()
-  self.told.unlock()
+  self.told.with_lock(fn(told) {
+    for v in told {
+      let parts = v.split("\u{0}")
+      if parts.length() >= 3 { out.push((parts[1], v.slice(parts[0].length() + parts[1].length() + 2, v.length()), parts[0])) }
+    }
+    told.clear()
+  })
   out
 }
 
@@ -426,13 +429,13 @@ pub fn DriveTransfers::cancel(self : DriveTransfers, by : String, id : String, n
     _ => { self.records.unlock(); return Err(d_err(404, "not_found", "no such transfer")) }
   }
   if transfer_ended(t.state) { self.records.unlock(); return Ok(t) }
-  let r = self.running.lock()
-  if r.get(id) == Some(true) {
-    let st = self.stopping.lock()
-    st.set(id, true)
-    self.stopping.unlock()
-  }
-  self.running.unlock()
+  self.running.with_lock(fn(r) {
+    if r.get(id) == Some(true) {
+      self.stopping.with_lock(fn(st) {
+        st.set(id, true)
+      })
+    }
+  })
   t.state = "cancelled"
   t.ended_at = Some(now)
   m.save(self.dir, t, transfer_record(t), false)
@@ -479,26 +482,28 @@ fn DriveTransfers::next(self : DriveTransfers) -> Option[DriveTransfer] {
 }
 
 fn DriveTransfers::finished(self : DriveTransfers, id : String) -> Unit {
-  let r = self.running.lock()
-  let _ = r.remove(id)
-  self.running.unlock()
-  let s = self.stopping.lock()
-  let _ = s.remove(id)
-  self.stopping.unlock()
+  self.running.with_lock(fn(r) {
+    let _ = r.remove(id)
+  })
+  self.stopping.with_lock(fn(s) {
+    let _ = s.remove(id)
+  })
 }
 
 fn DriveTransfers::stopped(self : DriveTransfers, id : String) -> Bool {
   if self.is_closed() { return true }
-  let s = self.stopping.lock()
-  let stop = s.get(id) == Some(true)
-  self.stopping.unlock()
+  let stop = self.stopping.with_lock(fn(s) {
+    let stop = s.get(id) == Some(true)
+    stop
+  })
   stop
 }
 
 // Whether one runs or waits to (a member's stream is then told as it goes).
 pub fn DriveTransfers::busy(self : DriveTransfers) -> Bool {
-  let r = self.running.lock()
-  let n = r.length()
-  self.running.unlock()
+  let n = self.running.with_lock(fn(r) {
+    let n = r.length()
+    n
+  })
   n > 0 || self.woken.load() > 0
 }

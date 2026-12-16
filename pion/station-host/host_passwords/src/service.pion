@@ -714,9 +714,10 @@ pub fn PasswordsService::run(
     Ok(r) => r
     Err(e) => return Err(e)
   }
-  let f = rsa512_refused.lock()
-  let refused_rsa512 = f[0]
-  rsa512_refused.unlock()
+  let refused_rsa512 = rsa512_refused.with_lock(fn(f) {
+    let refused_rsa512 = f[0]
+    refused_rsa512
+  })
   let status_str = if ran.timed_out {
     "timed out"
   } else if ran.signal != "" {

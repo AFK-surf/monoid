@@ -172,10 +172,11 @@ fn MoveHandle::set_moving_waits(self : MoveHandle, waits : Option[String]) -> Un
 }
 
 fn MoveHandle::cancel_turn_wait(self : MoveHandle) -> Unit {
-  let m = self.turn_wait_ch.lock()
-  let ch = m.get("ch")
-  let _ = m.remove("ch")
-  self.turn_wait_ch.unlock()
+  let ch = self.turn_wait_ch.with_lock(fn(m) {
+    let ch = m.get("ch")
+    let _ = m.remove("ch")
+    ch
+  })
   match ch { Some(c) => { let _ = c.send(false) }; None => () }
 }
 
@@ -228,14 +229,14 @@ fn MoveHandle::hold_all_for_move_with(
       self.set_moving_waits(None)
       return Err(late())
     }
-    let m = self.turn_wait_ch.lock()
-    m.set("ch", wch)
-    self.turn_wait_ch.unlock()
+    self.turn_wait_ch.with_lock(fn(m) {
+      m.set("ch", wch)
+    })
     // Re-check stopping AFTER registering wch to close the cancel race window.
     if self.stopping() {
-      let m2 = self.turn_wait_ch.lock()
-      let _ = m2.remove("ch")
-      self.turn_wait_ch.unlock()
+      self.turn_wait_ch.with_lock(fn(m2) {
+        let _ = m2.remove("ch")
+      })
       prune_waiter(k, wid)
       self.set_moving_waits(None)
       return Err(move_words(lang, "station.move.why.stopping", []))
@@ -244,9 +245,9 @@ fn MoveHandle::hold_all_for_move_with(
     self.shown.waiting_for(k,turn)
     // timer: one deadline across turns and writes, including wakeups that need another wait
     let waited = wch.recv_timeout(rem)
-    let m2 = self.turn_wait_ch.lock()
-    let _ = m2.remove("ch")
-    self.turn_wait_ch.unlock()
+    self.turn_wait_ch.with_lock(fn(m2) {
+      let _ = m2.remove("ch")
+    })
     self.set_moving_waits(None)
     match waited {
       Ok(Some(true)) if !self.stopping() => ()

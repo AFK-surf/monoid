@@ -108,9 +108,10 @@ fn Registrations::new(data : String) -> Registrations {
 }
 
 fn Registrations::has_pending(self : Registrations, id : String) -> Bool {
-  let m = self.pending.lock()
-  let has = m.contains(id)
-  self.pending.unlock()
+  let has = self.pending.with_lock(fn(m) {
+    let has = m.contains(id)
+    has
+  })
   has
 }
 
@@ -133,9 +134,10 @@ fn Registrations::flush_pending(self : Registrations, w : World, id : String) ->
 
 fn Registrations::flush_pending_with(self : Registrations, id : String, warn : (String) -> Unit) -> Bool {
   let _ = self.lock.lock()
-  let pm = self.pending.lock()
-  let raw = pm.get(id)
-  self.pending.unlock()
+  let raw = self.pending.with_lock(fn(pm) {
+    let raw = pm.get(id)
+    raw
+  })
   let kept = match raw {
     Some(s) => match base_codec::json_parse(s) { Ok(j) => j; Err(_) => { self.lock.unlock(); return false } }
     None => { self.lock.unlock(); return false }
@@ -153,9 +155,9 @@ fn Registrations::flush_pending_with(self : Registrations, id : String, warn : (
         all[at] = if field(kept,"domain") == "" { done } else { with_key(done,"domain",prop(kept,"domain")) }
         match self.write(all) {
           Ok(_) => {
-            let pm2 = self.pending.lock()
-            let _ = pm2.remove(id)
-            self.pending.unlock()
+            self.pending.with_lock(fn(pm2) {
+              let _ = pm2.remove(id)
+            })
             true
           }
           Err(e) => { warn("feishu: registration not stored; retrying: " + e); false }

@@ -19,16 +19,18 @@ pub fn BrowserManager::tabs_info(self : BrowserManager, session : String) -> Arr
 }
 
 fn FarviewTabProc::current_title(self : FarviewTabProc) -> String {
-  let state = self.latest_page.lock()
-  let title = state.title
-  self.latest_page.unlock()
+  let title = self.latest_page.with_lock(fn(state) {
+    let title = state.title
+    title
+  })
   title
 }
 
 fn FarviewTabProc::address(self : FarviewTabProc) -> String {
-  let state = self.latest_page.lock()
-  let live = state.url
-  self.latest_page.unlock()
+  let live = self.latest_page.with_lock(fn(state) {
+    let live = state.url
+    live
+  })
   if live != "" { return live }
   match station_sys::read_file_under_nofollow_capped(self.tab_dir,"url",16384L) {
     Ok(text) if text.to_string().trim() != "" => text.to_string().trim()

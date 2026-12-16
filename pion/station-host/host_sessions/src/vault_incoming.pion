@@ -53,12 +53,13 @@ fn receive_incoming_vault(
       Ok(base_codec::json_obj(caps))
     }
     "vault.revoke" => {
-      let pending = sent.lock()
-      let found = match pending.get(key) {
-        Some(s) => { revoke(s.until); true }
-        None => false
-      }
-      sent.unlock()
+      let found = sent.with_lock(fn(pending) {
+        let found = match pending.get(key) {
+          Some(s) => { revoke(s.until); true }
+          None => false
+        }
+        found
+      })
       if found {
         Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))]))
       } else {
@@ -67,16 +68,17 @@ fn receive_incoming_vault(
     }
     "vault.capture" => {
       match incoming_capture_refusal(request) { Some(why) => return Err(why); None => () }
-      let pending = sent.lock()
-      let room = if pending.contains(key) {
-        Err("that command runs here already")
-      } else if rig && pending.length() >= 8 {
-        Err("this rig runs as many grant commands as it can; try again shortly")
-      } else {
-        pending.set(key, Sent::{ until: Mutex::new(9007199254740991L) })
-        Ok(())
-      }
-      sent.unlock()
+      let room = sent.with_lock(fn(pending) {
+        let room = if pending.contains(key) {
+          Err("that command runs here already")
+        } else if rig && pending.length() >= 8 {
+          Err("this rig runs as many grant commands as it can; try again shortly")
+        } else {
+          pending.set(key, Sent::{ until: Mutex::new(9007199254740991L) })
+          Ok(())
+        }
+        room
+      })
       room?
       let job = IncomingGrant::{ authorize: authorize, peer: peer, workspace: ws, raw: base_codec::json_stringify(request), work: work(field(request, "session")) }
       if !submit(job) {
@@ -99,16 +101,17 @@ fn receive_incoming_vault(
         _ => return Err("invalid grant expiry")
       }
       if until <= clock_now_ms(w)/1000L { return Err("the grant expired") }
-      let pending = sent.lock()
-      let room = if pending.contains(key) {
-        Err("that command runs here already")
-      } else if rig && pending.length() >= 8 {
-        Err("this rig runs as many grant commands as it can; try again shortly")
-      } else {
-        pending.set(key,Sent::{until:Mutex::new(until)})
-        Ok(())
-      }
-      sent.unlock()
+      let room = sent.with_lock(fn(pending) {
+        let room = if pending.contains(key) {
+          Err("that command runs here already")
+        } else if rig && pending.length() >= 8 {
+          Err("this rig runs as many grant commands as it can; try again shortly")
+        } else {
+          pending.set(key,Sent::{until:Mutex::new(until)})
+          Ok(())
+        }
+        room
+      })
       room?
       let job = IncomingGrant::{authorize:authorize,peer:peer,workspace:ws,raw:base_codec::json_stringify(request),work:work(field(request,"session"))}
       if !submit(job) {
@@ -122,9 +125,9 @@ fn receive_incoming_vault(
 }
 
 fn forget_incoming(sent : Mutex[Map[String,Sent]], key : String) -> Unit {
-  let pending = sent.lock()
-  let _ = pending.remove(key)
-  sent.unlock()
+  sent.with_lock(fn(pending) {
+    let _ = pending.remove(key)
+  })
 }
 
 fn run_incoming_vault(

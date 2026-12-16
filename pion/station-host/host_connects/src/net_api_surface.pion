@@ -382,9 +382,10 @@ fn feishu_resolve_open_id(base : String, app_id : String, tok : String, target :
   if email == "" { return Err("no Feishu user found for empty email") }
   let cache_key = base + "\n" + app_id + "\n" + email
   let cached : Option[String] = {
-    let g = FEISHU_EMAIL_CACHE.lock()
-    let v = g.get(cache_key)
-    FEISHU_EMAIL_CACHE.unlock()
+    let v = FEISHU_EMAIL_CACHE.with_lock(fn(g) {
+      let v = g.get(cache_key)
+      v
+    })
     v
   }
   match cached {
@@ -405,9 +406,9 @@ fn feishu_resolve_open_id(base : String, app_id : String, tok : String, target :
         if http::ascii_lower(j_str(u, "email")) == email {
           let uid = j_str(u, "user_id")
           if uid != "" {
-            let g = FEISHU_EMAIL_CACHE.lock()
-            g.set(cache_key, uid)
-            FEISHU_EMAIL_CACHE.unlock()
+            FEISHU_EMAIL_CACHE.with_lock(fn(g) {
+              g.set(cache_key, uid)
+            })
             return Ok(uid)
           }
         }
@@ -437,9 +438,10 @@ pub fn feishu_user_of(
   if email_key != "" {
     let cache_key = base + "\n" + cfg.feishu_app_id + "\n" + email_key
     let cached : Option[String] = {
-      let g = FEISHU_EMAIL_CACHE.lock()
-      let v = g.get(cache_key)
-      FEISHU_EMAIL_CACHE.unlock()
+      let v = FEISHU_EMAIL_CACHE.with_lock(fn(g) {
+        let v = g.get(cache_key)
+        v
+      })
       v
     }
     match cached {

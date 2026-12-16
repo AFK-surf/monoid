@@ -154,10 +154,11 @@ fn expire_archived_step(
   if waits.empty_inflight.load() != 0 { return None }
   if waits.empty_finished.load() != 0 {
     waits.empty_finished.store(0)
-    let p = waits.archive.lock()
-    let step = p.step
-    p.step = None
-    waits.archive.unlock()
+    let step = waits.archive.with_lock(fn(p) {
+      let step = p.step
+      p.step = None
+      step
+    })
     match step {
       Some(Done(due)) => return due
       Some(Retry) => return Some(now + ARCHIVE_RETRY_MS)
@@ -166,9 +167,9 @@ fn expire_archived_step(
   }
   let age = (days() * 86400000.0).to_int64()
   if age <= 0L {
-    let p = waits.archive.lock()
-    p.scan = None
-    waits.archive.unlock()
+    waits.archive.with_lock(fn(p) {
+      p.scan = None
+    })
     return None
   }
   if waits.try_submit_archive(owner, now, age) { None } else { Some(now + ARCHIVE_RETRY_MS) }

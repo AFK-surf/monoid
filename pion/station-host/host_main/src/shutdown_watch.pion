@@ -41,9 +41,9 @@ fn ShutdownTracker::new() -> ShutdownTracker {
 }
 
 fn ShutdownTracker::enter(self : ShutdownTracker, name : String) -> Unit {
-  let running = self.running.lock()
-  running.set(name, true)
-  self.running.unlock()
+  self.running.with_lock(fn(running) {
+    running.set(name, true)
+  })
 }
 
 // The stop begun at `at_us`, unless it was said to have begun before.
@@ -61,9 +61,9 @@ fn ShutdownTracker::shutdown_at(self : ShutdownTracker) -> Int64 {
 
 // `name` ended at `now_us`: how long after the stop began, in milliseconds, where that is `OWNER_SLOW_MS` or more.
 fn ShutdownTracker::left(self : ShutdownTracker, name : String, now_us : Int64) -> Option[Int64] {
-  let running = self.running.lock()
-  let _ = running.remove(name)
-  self.running.unlock()
+  self.running.with_lock(fn(running) {
+    let _ = running.remove(name)
+  })
   let at = self.shutdown_at()
   if at <= 0L { return None }
   let ms = (now_us - at) / 1000L

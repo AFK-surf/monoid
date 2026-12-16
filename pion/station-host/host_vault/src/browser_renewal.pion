@@ -23,13 +23,14 @@ pub fn VaultActor::take_browser_changes(self : VaultActor) -> Array[VaultTold] {
 pub fn VaultActor::grants_changed(self : VaultActor, ws : String) -> Unit {
   let key = "vault-grants-changed\x00" + ws
   let to = base_codec::json_stringify(base_codec::json_obj([("workspace", text(ws))]))
-  let changes = self.browser_changes.lock()
-  let wake = changes.length() == 0
-  if changes.length() >= 256 && !changes.contains(key) {
-    let _ = changes.remove(changes.keys()[0])
-  }
-  changes.set(key, ("vault-grants-changed", "{}", to, key))
-  self.browser_changes.unlock()
+  let wake = self.browser_changes.with_lock(fn(changes) {
+    let wake = changes.length() == 0
+    if changes.length() >= 256 && !changes.contains(key) {
+      let _ = changes.remove(changes.keys()[0])
+    }
+    changes.set(key, ("vault-grants-changed", "{}", to, key))
+    wake
+  })
   if wake { sth_push_sys(1L, ptr_null(), 0L) }
 }
 

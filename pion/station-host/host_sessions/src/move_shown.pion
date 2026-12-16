@@ -202,9 +202,9 @@ fn MovingOut::waiting_for(self : MovingOut, key : String, turn : Bool) -> Unit {
 }
 
 fn MovingOut::released_chat(self : MovingOut, c : MovingChat) -> Unit {
-  let m = self.released.lock()
-  for k in c.sessions { m.set(k,true) }
-  self.released.unlock()
+  self.released.with_lock(fn(m) {
+    for k in c.sessions { m.set(k,true) }
+  })
 }
 
 fn MovingOut::take_released(self : MovingOut) -> Array[String] {

@@ -114,13 +114,14 @@ pub fn SttInbox::put(self : SttInbox, it : SttItem) -> Bool {
     _ => false
   }
   let n = item_bytes(it)
-  let q = self.items.lock()
-  let ok = self.closed.load() == 0 && (must || (q.length() < STT_INBOX_MOST && self.bytes.load() + n <= STT_INBOX_BYTES))
-  if ok {
-    q.push(it)
-    self.bytes.store(self.bytes.load() + n)
-  }
-  self.items.unlock()
+  let ok = self.items.with_lock(fn(q) {
+    let ok = self.closed.load() == 0 && (must || (q.length() < STT_INBOX_MOST && self.bytes.load() + n <= STT_INBOX_BYTES))
+    if ok {
+      q.push(it)
+      self.bytes.store(self.bytes.load() + n)
+    }
+    ok
+  })
   if ok {
     self.wake.notify()
   }
@@ -146,10 +147,10 @@ pub fn SttInbox::nudge(self : SttInbox) -> Unit {
 }
 
 pub fn SttInbox::close(self : SttInbox) -> Unit {
-  let q = self.items.lock()
-  self.closed.store(1)
-  q.clear()
-  self.items.unlock()
+  self.items.with_lock(fn(q) {
+    self.closed.store(1)
+    q.clear()
+  })
   self.wake.close()
 }
 

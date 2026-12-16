@@ -82,9 +82,10 @@ fn strs_of(j : base_codec::Json) -> Array[String] {
 // one nothing waits on any more answered all the same.
 fn MoveHandle::heard_told(self : MoveHandle, req : host_mesh::PeerRequest) -> Unit {
   let told = match base_codec::json_parse(req.request) { Ok(j) => field(j,"told"); Err(_) => "" }
-  let m = self.waiting.lock()
-  let ch = m.get(step_at(req.peer,told))
-  self.waiting.unlock()
+  let ch = self.waiting.with_lock(fn(m) {
+    let ch = m.get(step_at(req.peer,told))
+    ch
+  })
   match ch { Some(c) => { let _ = c.send(req.request) }; None => () }
   req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(true))]),None)))
 }
@@ -139,11 +140,12 @@ fn MoveHandle::hand_end(self : MoveHandle, data : String, key : String, to : Str
 
 // Left for the turns' thread to look at (`pending`), at once if nothing is on its way to it; the peers' thread never waits.
 fn MoveHandle::note(self : MoveHandle, k : String, v : String) -> Unit {
-  let m = self.pending.lock()
-  m.set(k,v)
-  let nudge = !m.contains("nudged")
-  if nudge { m.set("nudged","1") }
-  self.pending.unlock()
+  let nudge = self.pending.with_lock(fn(m) {
+    m.set(k,v)
+    let nudge = !m.contains("nudged")
+    if nudge { m.set("nudged","1") }
+    nudge
+  })
   if nudge { let _ = self.turns.send(Pending) }
 }
 

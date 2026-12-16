@@ -274,16 +274,17 @@ fn VaultActor::take_back(self : VaultActor, db : sql_db::Db, l : Listed, by : St
     }
   } else {
     let key = held_key(l.ws, l.id)
-    let entries = self.held.lock()
-    let had = match entries.get(key) {
-      Some(Granted(g, _, _)) => {
-        let _ = entries.remove(key)
-        self.unindex_held_grant(key, g.session)
-        true
+    let had = self.held.with_lock(fn(entries) {
+      let had = match entries.get(key) {
+        Some(Granted(g, _, _)) => {
+          let _ = entries.remove(key)
+          self.unindex_held_grant(key, g.session)
+          true
+        }
+        _ => false
       }
-      _ => false
-    }
-    self.held.unlock()
+      had
+    })
     if !had { return }
   }
   taken.push(l.id)
@@ -292,13 +293,14 @@ fn VaultActor::take_back(self : VaultActor, db : sql_db::Db, l : Listed, by : St
 
 fn VaultActor::take_pool(self : VaultActor, l : Listed) -> Bool {
   let _ = self.held.lock()
-  let pool = self.handover.pool.lock()
-  let key = pool_key(l.ws, l.lease.vault, l.lease.item, l.lease.signer, l.lease.mode)
-  let had = match pool.get(key) {
-    Some(p) if p.id == l.id => { let _ = pool.remove(key); true }
-    _ => false
-  }
-  self.handover.pool.unlock()
+  let had = self.handover.pool.with_lock(fn(pool) {
+    let key = pool_key(l.ws, l.lease.vault, l.lease.item, l.lease.signer, l.lease.mode)
+    let had = match pool.get(key) {
+      Some(p) if p.id == l.id => { let _ = pool.remove(key); true }
+      _ => false
+    }
+    had
+  })
   self.held.unlock()
   had
 }
@@ -443,9 +445,10 @@ fn VaultActor::changed_grant_any(self : VaultActor, db : sql_db::Db, ws : String
   match self.changed_grant(db, ws, v, id, false, true, now) {
     Err(e) if e.status == 404 => {
       // (held for a vault's: the encrypted route's, as Node's keeper finds it before who may see it)
-      let entries = self.held.lock()
-      let locked = entries.get(held_key(ws, id)) is Some(Granted(_, _, _))
-      self.held.unlock()
+      let locked = self.held.with_lock(fn(entries) {
+        let locked = entries.get(held_key(ws, id)) is Some(Granted(_, _, _))
+        locked
+      })
       if locked { Err(refusal(400, "vault_invalid", "an encrypted vault's grant is changed by a device's signature: POST vault/grants/revoke or vault/grants/amend")) } else { Err(e) }
     }
     other => other
@@ -512,13 +515,14 @@ fn VaultActor::amend_listed(self : VaultActor, db : sql_db::Db, l : Listed, to_s
     }
   } else if l.pool {
     let _ = self.held.lock()
-    let pool = self.handover.pool.lock()
-    let key = pool_key(l.ws, g.vault, g.item, g.signer, g.mode)
-    let ok = match pool.get(key) {
-      Some(p) if p.id == l.id => { pool.set(key, Pooled::{ ..p, lease: next, until }); true }
-      _ => false
-    }
-    self.handover.pool.unlock()
+    let ok = self.handover.pool.with_lock(fn(pool) {
+      let key = pool_key(l.ws, g.vault, g.item, g.signer, g.mode)
+      let ok = match pool.get(key) {
+        Some(p) if p.id == l.id => { pool.set(key, Pooled::{ ..p, lease: next, until }); true }
+        _ => false
+      }
+      ok
+    })
     self.held.unlock()
     if !ok { return Some(grant_gone()) }
   } else {

@@ -152,12 +152,13 @@ fn comma_models_cache_key(data : String, eff_ws : String) -> String {
 }
 
 fn comma_models_build_count(data : String, eff_ws : String = "") -> Int {
-  let mc = COMMA_MODELS_CACHE.lock()
-  let n = match mc.get(comma_models_cache_key(data, eff_ws)) {
-    Some(e) => e.builds
-    None => 0
-  }
-  COMMA_MODELS_CACHE.unlock()
+  let n = COMMA_MODELS_CACHE.with_lock(fn(mc) {
+    let n = match mc.get(comma_models_cache_key(data, eff_ws)) {
+      Some(e) => e.builds
+      None => 0
+    }
+    n
+  })
   n
 }
 

@@ -320,9 +320,10 @@ fn colab_expiry_iso(expires_in : Option[Double], now_ms : Int64) -> Option[Strin
 let COLAB_AUTH_LOCK : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
 
 fn colab_auth_gen(home : String) -> Int64 {
-  let gens = COLAB_AUTH_LOCK.lock()
-  let g = gens.get(home).unwrap_or(0L)
-  COLAB_AUTH_LOCK.unlock()
+  let g = COLAB_AUTH_LOCK.with_lock(fn(gens) {
+    let g = gens.get(home).unwrap_or(0L)
+    g
+  })
   g
 }
 

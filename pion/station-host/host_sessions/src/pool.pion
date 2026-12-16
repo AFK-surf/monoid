@@ -122,9 +122,9 @@ pub struct PlaceCheckJob {
 }
 
 fn PlaceCheckJob::deliver(self : PlaceCheckJob, reason : String, msg : String) -> Unit {
-  let q = self.place_done.lock()
-  q.push((self.token, reason, msg))
-  self.place_done.unlock()
+  self.place_done.with_lock(fn(q) {
+    q.push((self.token, reason, msg))
+  })
   let _ = self.box.try_send(Request::PlaceDrain)
   wake()
 }

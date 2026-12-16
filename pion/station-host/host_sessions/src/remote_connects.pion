@@ -851,19 +851,20 @@ fn feishu_thread_enter(w : World, wkey : String) -> (Mutex[Array[Int64]], Int64)
   let mut cur = cur0
   while cur != my {
     sleep_ms(w, 5)
-    let a2 = gate.lock()
-    cur = a2[1]
-    gate.unlock()
+    gate.with_lock(fn(a2) {
+      cur = a2[1]
+    })
   }
   (gate, my)
 }
 
 fn feishu_thread_leave(wkey : String, gate : Mutex[Array[Int64]], my : Int64) -> Unit {
   let m = FEISHU_THREAD_GATES.lock()
-  let arr = gate.lock()
-  arr[1] = my + 1L
-  let idle = arr[1] == arr[0]
-  gate.unlock()
+  let idle = gate.with_lock(fn(arr) {
+    arr[1] = my + 1L
+    let idle = arr[1] == arr[0]
+    idle
+  })
   if idle { let _ = m.remove(wkey) }
   FEISHU_THREAD_GATES.unlock()
 }
@@ -909,17 +910,17 @@ let FEISHU_WORK_PENDING : Mutex[Map[String, (Int64, String, String)]] = Mutex::n
 let FEISHU_WORK_GEN : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
 
 fn feishu_work_cancel_pending(wkey : String, drop_gen : Bool = false) -> Unit {
-  let gm = FEISHU_WORK_GEN.lock()
-  if drop_gen {
-    let _ = gm.remove(wkey)
-  } else {
-    let next = gm.get(wkey).unwrap_or(0L) + 1L
-    gm.set(wkey, next)
-  }
-  FEISHU_WORK_GEN.unlock()
-  let pm = FEISHU_WORK_PENDING.lock()
-  let _ = pm.remove(wkey)
-  FEISHU_WORK_PENDING.unlock()
+  FEISHU_WORK_GEN.with_lock(fn(gm) {
+    if drop_gen {
+      let _ = gm.remove(wkey)
+    } else {
+      let next = gm.get(wkey).unwrap_or(0L) + 1L
+      gm.set(wkey, next)
+    }
+  })
+  FEISHU_WORK_PENDING.with_lock(fn(pm) {
+    let _ = pm.remove(wkey)
+  })
 }
 
 fn feishu_work_stage_pending(wkey : String, status_text : String, page_url : String) -> (Bool, Int64) {
@@ -941,15 +942,16 @@ fn feishu_work_stage_pending(wkey : String, status_text : String, page_url : Str
 }
 
 fn feishu_work_take_pending(wkey : String, expected_gen : Int64) -> Option[(String, String)] {
-  let pm = FEISHU_WORK_PENDING.lock()
-  let out = match pm.get(wkey) {
-    Some((g, st, pu)) if g == expected_gen => {
-      let _ = pm.remove(wkey)
-      Some((st, pu))
+  let out = FEISHU_WORK_PENDING.with_lock(fn(pm) {
+    let out = match pm.get(wkey) {
+      Some((g, st, pu)) if g == expected_gen => {
+        let _ = pm.remove(wkey)
+        Some((st, pu))
+      }
+      _ => None
     }
-    _ => None
-  }
-  FEISHU_WORK_PENDING.unlock()
+    out
+  })
   out
 }
 

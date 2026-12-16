@@ -59,15 +59,16 @@ fn capture_elsewhere_on(
 ) -> Result[String, String] {
   let id = "x_" + host_vault::ulid(host_shim::wall_ms())
   let done : Channel[String] = Channel::new(1)
-  let away = away_map.lock()
-  let stopping = stopped.load() != 0
-  if !stopping { away.set(id, Away::{ station: peer_id, ws: ws, session: session, done: done, remote: None }) }
-  away_map.unlock()
+  let stopping = away_map.with_lock(fn(away) {
+    let stopping = stopped.load() != 0
+    if !stopping { away.set(id, Away::{ station: peer_id, ws: ws, session: session, done: done, remote: None }) }
+    stopping
+  })
   if stopping { return Err("the station is stopping: run it again once it is back") }
   let forget = fn() -> Unit {
-    let m = away_map.lock()
-    let _ = m.remove(id)
-    away_map.unlock()
+    away_map.with_lock(fn(m) {
+      let _ = m.remove(id)
+    })
   }
   let req = base_codec::json_obj([
     ("method", base_codec::json_str("vault.capture")),

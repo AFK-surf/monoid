@@ -42,10 +42,11 @@ fn PreviewPool::new(max_concurrent : Int) -> PreviewPool {
 }
 
 fn PreviewPool::gone(self : PreviewPool, token : Int64) -> Unit {
-  let m = self.active.lock()
-  let slot = m.get(token)
-  let _ = m.remove(token)
-  self.active.unlock()
+  let slot = self.active.with_lock(fn(m) {
+    let slot = m.get(token)
+    let _ = m.remove(token)
+    slot
+  })
   match slot {
     Some(sl) => {
       host_runtime::cancel(sl.cancel)
@@ -56,9 +57,10 @@ fn PreviewPool::gone(self : PreviewPool, token : Int64) -> Unit {
 }
 
 fn PreviewPool::ready(self : PreviewPool, token : Int64) -> Unit {
-  let m = self.active.lock()
-  let slot = m.get(token)
-  self.active.unlock()
+  let slot = self.active.with_lock(fn(m) {
+    let slot = m.get(token)
+    slot
+  })
   match slot {
     Some(sl) => { let _ = sl.ready.send(true) }
     None => ()
@@ -81,10 +83,11 @@ fn PreviewPool::stop(self : PreviewPool) -> Unit {
 }
 
 fn PreviewPool::release(self : PreviewPool, token : Int64) -> Unit {
-  let m = self.active.lock()
-  let slot = m.get(token)
-  let _ = m.remove(token)
-  self.active.unlock()
+  let slot = self.active.with_lock(fn(m) {
+    let slot = m.get(token)
+    let _ = m.remove(token)
+    slot
+  })
   match slot {
     Some(sl) => sl.ready.close()
     None => ()

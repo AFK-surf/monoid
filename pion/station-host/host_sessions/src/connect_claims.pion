@@ -61,10 +61,11 @@ fn ask_within(plane : host_mesh::PlaneInbox, ws : String, peer : String, request
 // syncs can never prevent an old holder from yielding before starting local connects.
 fn MoveHandle::ask_directory(self : MoveHandle, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, ms : Int64, background : Bool = true) -> Option[base_codec::Json] {
   if background {
-    let held = self.unanswered.lock()
-    let still = match held.get(peer) { Some(q) => match q.try_recv() { Err(_) => true; _ => false }; None => false }
-    if !still { let _ = held.remove(peer) }
-    self.unanswered.unlock()
+    let still = self.unanswered.with_lock(fn(held) {
+      let still = match held.get(peer) { Some(q) => match q.try_recv() { Err(_) => true; _ => false }; None => false }
+      if !still { let _ = held.remove(peer) }
+      still
+    })
     if still { return None }
   }
   let queue = host_mesh::ReplyQueue::new(1)
@@ -77,9 +78,9 @@ fn MoveHandle::ask_directory(self : MoveHandle, plane : host_mesh::PlaneInbox, w
     Ok(Some(r)) => match r.result { Ok(a) => Some(a.json()); Err(_) => None }
     Ok(None) => None
     Err(_) => {
-      let held = self.unanswered.lock()
-      held.set(peer,queue)
-      self.unanswered.unlock()
+      self.unanswered.with_lock(fn(held) {
+        held.set(peer,queue)
+      })
       None
     }
   }
@@ -238,19 +239,19 @@ pub fn MoveHandle::exchange_directory_with_clock(self : MoveHandle, w : World, d
         let ch : Channel[Int] = Channel::new(1)
         ws.push(ch)
         m.set(peer,ws)
-        let wm = self.exchanging_waiter.lock()
-        notify_waiter = wm.get(peer)
-        if notify_waiter.is_some() { let _ = wm.remove(peer) }
-        self.exchanging_waiter.unlock()
+        self.exchanging_waiter.with_lock(fn(wm) {
+          notify_waiter = wm.get(peer)
+          if notify_waiter.is_some() { let _ = wm.remove(peer) }
+        })
         Some(ch)
       }
       None => {
         m.set(peer,[])
         match on_waiter {
           Some(wch) => {
-            let wm = self.exchanging_waiter.lock()
-            wm.set(peer,wch)
-            self.exchanging_waiter.unlock()
+            self.exchanging_waiter.with_lock(fn(wm) {
+              wm.set(peer,wch)
+            })
           }
           None => ()
         }
@@ -289,9 +290,9 @@ pub fn MoveHandle::exchange_directory_with_clock(self : MoveHandle, w : World, d
     let m = self.exchanging.lock()
     let told = m.get(peer).unwrap_or([])
     let _ = m.remove(peer)
-    let wm = self.exchanging_waiter.lock()
-    let _ = wm.remove(peer)
-    self.exchanging_waiter.unlock()
+    self.exchanging_waiter.with_lock(fn(wm) {
+      let _ = wm.remove(peer)
+    })
     self.exchanging.unlock()
     for ch in told { let _ = ch.send(code) }
     return whole

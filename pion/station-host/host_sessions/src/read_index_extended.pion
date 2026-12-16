@@ -314,11 +314,11 @@ fn work_key(work : ReadIndexWork) -> String {
 
 fn ReadIndexBuilder::begin_work_key(self : ReadIndexBuilder, k : String) -> Unit {
   if k == "" { return }
-  let p = self.pending.lock()
-  if p.contains(k) {
-    p.set(k, false)
-  }
-  self.pending.unlock()
+  self.pending.with_lock(fn(p) {
+    if p.contains(k) {
+      p.set(k, false)
+    }
+  })
 }
 
 fn prepare_chat_share_index(data : String) -> Unit {
@@ -601,34 +601,34 @@ pub fn ReadIndexBuilder::stop(self : ReadIndexBuilder) -> Unit {
   self.clear_active_if_self()
   unregister_search_index_enqueuer_for(self.db_path)
   host_runtime::cancel(self.stop)
-  let p = self.pending.lock()
-  let bg = self.bg_keys.lock()
-  let ws_map = self.waiters.lock()
-  let q = self.session_up_queue.lock()
-  let sq = self.said_queue.lock()
-  let sc = self.said_cancelled.lock()
-  p.clear()
-  bg.clear()
-  q.clear()
-  sq.clear()
-  sc.clear()
-  for k in ws_map.keys() {
-    match ws_map.get(k) {
-      Some(ws) => {
-        for waiter in ws {
-          let _ = waiter.done.send(Err("station stopping"))
-        }
-      }
-      None => ()
-    }
-  }
-  ws_map.clear()
-  self.said_cancelled.unlock()
-  self.said_queue.unlock()
-  self.session_up_queue.unlock()
-  self.waiters.unlock()
-  self.bg_keys.unlock()
-  self.pending.unlock()
+  self.pending.with_lock(fn(p) {
+    self.bg_keys.with_lock(fn(bg) {
+      self.waiters.with_lock(fn(ws_map) {
+        self.session_up_queue.with_lock(fn(q) {
+          self.said_queue.with_lock(fn(sq) {
+            self.said_cancelled.with_lock(fn(sc) {
+              p.clear()
+              bg.clear()
+              q.clear()
+              sq.clear()
+              sc.clear()
+              for k in ws_map.keys() {
+                match ws_map.get(k) {
+                  Some(ws) => {
+                    for waiter in ws {
+                      let _ = waiter.done.send(Err("station stopping"))
+                    }
+                  }
+                  None => ()
+                }
+              }
+              ws_map.clear()
+            })
+          })
+        })
+      })
+    })
+  })
   self.wake.close()
   flush_archived_job_stops_on_stop(self.db_path)
 }

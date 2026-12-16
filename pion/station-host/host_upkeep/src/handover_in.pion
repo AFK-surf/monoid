@@ -46,18 +46,19 @@ pub struct HandIns {
 }
 
 fn HandIns::hold_update(self : HandIns, id : String) -> Unit {
-  let held = self.update_holds.lock()
-  if !held.contains(id) {
-    held.set(id, host_runtime::UpdateHold::acquire())
-  }
-  self.update_holds.unlock()
+  self.update_holds.with_lock(fn(held) {
+    if !held.contains(id) {
+      held.set(id, host_runtime::UpdateHold::acquire())
+    }
+  })
 }
 
 fn HandIns::release_update(self : HandIns, id : String) -> Unit {
-  let held = self.update_holds.lock()
-  let h = held.get(id)
-  let _ = held.remove(id)
-  self.update_holds.unlock()
+  let h = self.update_holds.with_lock(fn(held) {
+    let h = held.get(id)
+    let _ = held.remove(id)
+    h
+  })
   match h {
     Some(hold) => hold.release()
     None => ()

@@ -51,9 +51,9 @@ let SEARCH_COOLDOWN : SearchCooldownState = SearchCooldownState::new()
 
 fn SearchCooldownState::clear(self : SearchCooldownState, peer : String) -> Unit {
   if peer == "" { return }
-  let m = self.until.lock()
-  let _ = m.remove(peer)
-  self.until.unlock()
+  self.until.with_lock(fn(m) {
+    let _ = m.remove(peer)
+  })
 }
 
 fn search_peer_heard(peer : String) -> Unit {
@@ -66,19 +66,20 @@ fn SearchCooldownState::in_cooldown(
   now_ms : Int64,
   is_connected : (String) -> Bool,
 ) -> Bool {
-  let m = self.until.lock()
-  let res = match m.get(peer) {
-    None => false
-    Some(until) => {
-      if until <= now_ms || is_connected(peer) {
-        let _ = m.remove(peer)
-        false
-      } else {
-        true
+  let res = self.until.with_lock(fn(m) {
+    let res = match m.get(peer) {
+      None => false
+      Some(until) => {
+        if until <= now_ms || is_connected(peer) {
+          let _ = m.remove(peer)
+          false
+        } else {
+          true
+        }
       }
     }
-  }
-  self.until.unlock()
+    res
+  })
   res
 }
 
@@ -96,9 +97,9 @@ fn SearchCooldownState::on_outcome(
     Transient(_) => ()
     Failed(_) => {
       if fanout && cooldown_ms > 0L && !is_connected(peer) {
-        let m = self.until.lock()
-        m.set(peer, now_ms + cooldown_ms)
-        self.until.unlock()
+        self.until.with_lock(fn(m) {
+          m.set(peer, now_ms + cooldown_ms)
+        })
       }
     }
   }

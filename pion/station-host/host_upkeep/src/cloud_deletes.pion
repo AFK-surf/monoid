@@ -45,9 +45,10 @@ fn cloud_delete_group_settled(data : String, group : String) -> Unit {
 }
 
 pub fn cloud_delete_routes() -> Option[station_store::DeleteRoutes] {
-  let all = DELETE_ROUTES.lock()
-  let r = if all.length() == 0 { None } else { Some(all[0]) }
-  DELETE_ROUTES.unlock()
+  let r = DELETE_ROUTES.with_lock(fn(all) {
+    let r = if all.length() == 0 { None } else { Some(all[0]) }
+    r
+  })
   r
 }
 
@@ -85,10 +86,10 @@ pub fn refresh_delete_routes(w : World, data : String, origin : String = "", sta
 }
 
 pub fn publish_delete_routes(routes : Option[station_store::DeleteRoutes]) -> Unit {
-  let all = DELETE_ROUTES.lock()
-  all.clear()
-  if let Some(r) = routes { all.push(r) }
-  DELETE_ROUTES.unlock()
+  DELETE_ROUTES.with_lock(fn(all) {
+    all.clear()
+    if let Some(r) = routes { all.push(r) }
+  })
 }
 
 pub fn delete_routes_current(snapshot : Option[station_store::DeleteRoutes]) -> Bool {
@@ -152,14 +153,16 @@ pub fn run_cloud_deletes(w : World, data : String, origin : String, stop : host_
 let MANUAL_WAKE : Mutex[Array[Bool]] = Mutex::new([])
 
 fn wake_manual_compaction() -> Unit {
-  let wakes = CLOUD_BACK_WAKE.lock()
-  let wake = if wakes.length() == 0 { None } else { Some(wakes[0]) }
-  CLOUD_BACK_WAKE.unlock()
+  let wake = CLOUD_BACK_WAKE.with_lock(fn(wakes) {
+    let wake = if wakes.length() == 0 { None } else { Some(wakes[0]) }
+    wake
+  })
   if let Some(c) = wake {
-    let flags = MANUAL_WAKE.lock()
-    let notify = flags.length() == 0
-    if notify { flags.push(true) }
-    MANUAL_WAKE.unlock()
+    let notify = MANUAL_WAKE.with_lock(fn(flags) {
+      let notify = flags.length() == 0
+      if notify { flags.push(true) }
+      notify
+    })
     if notify { let _ = c.send(true) }
   }
 }
@@ -178,9 +181,10 @@ pub fn request_compaction(data : String, workspace : String) -> Result[Unit, (In
   let busy = (503, "The backup service is not ready. Try again.")
   let routes = match cloud_delete_routes() { Some(v) => v; None => return Err(busy) }
   if routes.destinations == "[]" { return Err((409, "Configure an S3 target before cleanup.")) }
-  let wakes = CLOUD_BACK_WAKE.lock()
-  let ready = wakes.length() > 0
-  CLOUD_BACK_WAKE.unlock()
+  let ready = CLOUD_BACK_WAKE.with_lock(fn(wakes) {
+    let ready = wakes.length() > 0
+    ready
+  })
   if !ready || DELETE_SETTINGS.load() != 0 { return Err(busy) }
   let db = match sql_db::Db::attach(data + "/stillfail.db", 5000) { Ok(d) => d; Err(_) => return Err(busy) }
   let result = db.run(
@@ -229,10 +233,11 @@ fn manual_compactions(db : sql_db::Db, archive : CloudArchive) -> Result[Unit,St
 }
 
 fn take_manual_wake() -> Bool {
-  let flags = MANUAL_WAKE.lock()
-  let ready = flags.length() > 0
-  flags.clear()
-  MANUAL_WAKE.unlock()
+  let ready = MANUAL_WAKE.with_lock(fn(flags) {
+    let ready = flags.length() > 0
+    flags.clear()
+    ready
+  })
   ready
 }
 

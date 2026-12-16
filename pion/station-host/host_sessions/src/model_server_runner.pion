@@ -226,9 +226,10 @@ fn supervise_with(spawn_fn : (() -> Unit) -> Unit, o : SupervisedDeps) -> Server
     while true {
       let exited_ev = (watched.wait_event)()
       let (stop_now, cur_gone) = {
-        let st = st_lock.lock()
-        let res = (st.left || st.is_gone, st.is_gone)
-        st_lock.unlock()
+        let res = st_lock.with_lock(fn(st) {
+          let res = (st.left || st.is_gone, st.is_gone)
+          res
+        })
         res
       }
       if stop_now || cur_gone { return }
@@ -241,9 +242,10 @@ fn supervise_with(spawn_fn : (() -> Unit) -> Unit, o : SupervisedDeps) -> Server
       let mut reconnected = false
       while !reconnected {
         let done_check = {
-          let st = st_lock.lock()
-          let d = st.left || st.is_gone
-          st_lock.unlock()
+          let d = st_lock.with_lock(fn(st) {
+            let d = st.left || st.is_gone
+            d
+          })
           d
         }
         if done_check { return }
@@ -255,9 +257,10 @@ fn supervise_with(spawn_fn : (() -> Unit) -> Unit, o : SupervisedDeps) -> Server
         (o.wait_or_exit)(MODEL_SERVER_RECONNECT_MS[idx], stop_tok)
         n = n + 1
         let after_wait = {
-          let st = st_lock.lock()
-          let d = st.left || st.is_gone
-          st_lock.unlock()
+          let d = st_lock.with_lock(fn(st) {
+            let d = st.left || st.is_gone
+            d
+          })
           d
         }
         if after_wait { return }
@@ -280,24 +283,27 @@ fn supervise_with(spawn_fn : (() -> Unit) -> Unit, o : SupervisedDeps) -> Server
   spawn_fn(watch_loop)
   let wait_exit_up_to = fn(ms : Int64) -> Bool {
     let already = {
-      let st = st_lock.lock()
-      let g = st.is_gone
-      st_lock.unlock()
+      let g = st_lock.with_lock(fn(st) {
+        let g = st.is_gone
+        g
+      })
       g
     }
     if already { return true }
     (o.wait_or_exit)(ms, exit_tok)
-    let st = st_lock.lock()
-    let g = st.is_gone
-    st_lock.unlock()
+    let g = st_lock.with_lock(fn(st) {
+      let g = st.is_gone
+      g
+    })
     g
   }
   ServerProcess::{
     gen: next_server_proc_gen(),
     is_exited: fn() -> Bool {
-      let st = st_lock.lock()
-      let g = st.is_gone
-      st_lock.unlock()
+      let g = st_lock.with_lock(fn(st) {
+        let g = st.is_gone
+        g
+      })
       g
     },
     on_exit: fn(cb : () -> Unit) -> Unit {
@@ -471,9 +477,9 @@ fn attach_model_runner(w : World, s : Scope, stop : host_runtime::CancelToken, i
                   Ok(AgentOutput::Idle) => continue
                   Ok(AgentOutput::Out(b)) => sock.consumed(b.length().to_int64())
                   Ok(AgentOutput::ErrorStream(b)) => {
-                    let e = err_lock.lock()
-                    e[0] = append_server_error_tail(e[0], b.to_string())
-                    err_lock.unlock()
+                    err_lock.with_lock(fn(e) {
+                      e[0] = append_server_error_tail(e[0], b.to_string())
+                    })
                   }
                   Ok(AgentOutput::Closed) => { exited_clean = true; break }
                   Err(_) => break
@@ -495,14 +501,14 @@ fn attach_model_runner(w : World, s : Scope, stop : host_runtime::CancelToken, i
               exited_clean
             },
             signal: fn(sig : String) -> Unit {
-              let g = sk_guard.lock()
-              match g.sock {
-                Some(sk) => {
-                  let _ = sk.send(RunnerCommand::{ op: "signal", signal: Some(sig), group: Some(true) }.to_json() + "\n")
+              sk_guard.with_lock(fn(g) {
+                match g.sock {
+                  Some(sk) => {
+                    let _ = sk.send(RunnerCommand::{ op: "signal", signal: Some(sig), group: Some(true) }.to_json() + "\n")
+                  }
+                  None => ()
                 }
-                None => ()
-              }
-              sk_guard.unlock()
+              })
             },
             done: fn() -> Unit {
               let sk_opt = {
@@ -550,9 +556,10 @@ fn attach_model_runner(w : World, s : Scope, stop : host_runtime::CancelToken, i
     },
     wait_or_exit: wait_or_exit,
     errors: fn() -> String {
-      let e = err_lock.lock()
-      let s_out = e[0]
-      err_lock.unlock()
+      let s_out = err_lock.with_lock(fn(e) {
+        let s_out = e[0]
+        s_out
+      })
       s_out
     },
   })
@@ -604,9 +611,10 @@ fn supervise_end_protocol(
   let _ = wait_exit_up_to(5000L)
   for sig in ["TERM", "KILL"] {
     let gone_now = {
-      let st = st_lock.lock()
-      let g = st.is_gone
-      st_lock.unlock()
+      let g = st_lock.with_lock(fn(st) {
+        let g = st.is_gone
+        g
+      })
       g
     }
     if gone_now { break }

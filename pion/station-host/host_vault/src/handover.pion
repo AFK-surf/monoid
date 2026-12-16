@@ -217,12 +217,13 @@ fn split_held_key(key : String) -> (String, String) {
 /// Strictly O(1) in other sessions (`keeper.ts` `holds`).
 fn VaultActor::holds_session(self : VaultActor, session : String) -> Bool {
   if session == "" { return false }
-  let by = self.handover.by_session.lock()
-  let has = match by.get(session) {
-    Some(xs) => xs.length() > 0
-    None => false
-  }
-  self.handover.by_session.unlock()
+  let has = self.handover.by_session.with_lock(fn(by) {
+    let has = match by.get(session) {
+      Some(xs) => xs.length() > 0
+      None => false
+    }
+    has
+  })
   has
 }
 
@@ -244,22 +245,22 @@ fn VaultActor::held_for_session(self : VaultActor, session : String, now : Int64
   if snap.length() == 0 { return [] }
   let out : Array[String] = []
   let expired : Array[String] = []
-  let entries = self.held.lock()
-  for k in snap {
-    match entries.get(k) {
-      Some(Granted(g, until, uses)) if g.session == session => {
-        if until <= now {
-          let _ = entries.remove(k)
-          expired.push(k)
-        } else if !(g.once && uses != 0) {
-          let (_, id) = split_held_key(k)
-          out.push(id)
+  self.held.with_lock(fn(entries) {
+    for k in snap {
+      match entries.get(k) {
+        Some(Granted(g, until, uses)) if g.session == session => {
+          if until <= now {
+            let _ = entries.remove(k)
+            expired.push(k)
+          } else if !(g.once && uses != 0) {
+            let (_, id) = split_held_key(k)
+            out.push(id)
+          }
         }
+        _ => expired.push(k)
       }
-      _ => expired.push(k)
     }
-  }
-  self.held.unlock()
+  })
   for k in expired {
     self.unindex_held_grant(k, session)
   }
@@ -611,24 +612,24 @@ fn VaultActor::recheck_locked(
     Err(_) => {
       // Fail closed: cannot read sessions/vaults state, so drop ordinary held grants in scope while leaving `pool` intact.
       let evicted : Array[(String, String)] = []
-      let entries = self.held.lock()
-      let keys : Array[String] = []
-      for k in entries.keys() { keys.push(k) }
-      for k in keys {
-        match entries.get(k) {
-          Some(Granted(g, _, _)) => {
-            let (ws, _) = split_held_key(k)
-            match ws_filter {
-              Some(w) if w != ws && w != g.cross_ws => continue
-              _ => ()
+      self.held.with_lock(fn(entries) {
+        let keys : Array[String] = []
+        for k in entries.keys() { keys.push(k) }
+        for k in keys {
+          match entries.get(k) {
+            Some(Granted(g, _, _)) => {
+              let (ws, _) = split_held_key(k)
+              match ws_filter {
+                Some(w) if w != ws && w != g.cross_ws => continue
+                _ => ()
+              }
+              let _ = entries.remove(k)
+              evicted.push((k, g.session))
             }
-            let _ = entries.remove(k)
-            evicted.push((k, g.session))
+            _ => ()
           }
-          _ => ()
         }
-      }
-      self.held.unlock()
+      })
       for pair in evicted {
         self.unindex_held_grant(pair.0, pair.1)
       }
@@ -992,19 +993,19 @@ fn VaultActor::reconcile_carried_saves_in_db(
       Ok(rec) => {
         // Snapshot unscoped staged payloads before running per-row SQLite queries (never hold self.unsaved across DB I/O).
         let unscoped_raw : Map[String, String] = Map::new()
-        let staged_snap = self.unsaved.lock()
-        for row in rec.rows {
-          if !unscoped_ids.contains(row.id) { continue }
-          let unscoped_key = unsaved_key("", row.id)
-          match staged_snap.get(unscoped_key) {
-            Some(v) => {
-              let (_, raw_fields) = unsaved_unpack(v)
-              unscoped_raw.set(row.id, raw_fields)
+        self.unsaved.with_lock(fn(staged_snap) {
+          for row in rec.rows {
+            if !unscoped_ids.contains(row.id) { continue }
+            let unscoped_key = unsaved_key("", row.id)
+            match staged_snap.get(unscoped_key) {
+              Some(v) => {
+                let (_, raw_fields) = unsaved_unpack(v)
+                unscoped_raw.set(row.id, raw_fields)
+              }
+              None => ()
             }
-            None => ()
           }
-        }
-        self.unsaved.unlock()
+        })
 
         let promoted : Array[(String, String, String)] = []
         for row in rec.rows {
@@ -1029,18 +1030,18 @@ fn VaultActor::reconcile_carried_saves_in_db(
         }
 
         if promoted.length() > 0 {
-          let staged = self.unsaved.lock()
-          for item in promoted {
-            let (scoped_key, packed, ukey) = item
-            if !staged.contains(scoped_key) {
-              staged.set(scoped_key, packed)
+          self.unsaved.with_lock(fn(staged) {
+            for item in promoted {
+              let (scoped_key, packed, ukey) = item
+              if !staged.contains(scoped_key) {
+                staged.set(scoped_key, packed)
+              }
+              let (_, uid) = split_unsaved_key(ukey)
+              if !unscoped_err.contains(uid) {
+                let _ = staged.remove(ukey)
+              }
             }
-            let (_, uid) = split_unsaved_key(ukey)
-            if !unscoped_err.contains(uid) {
-              let _ = staged.remove(ukey)
-            }
-          }
-          self.unsaved.unlock()
+          })
         }
       }
     }
@@ -1048,10 +1049,10 @@ fn VaultActor::reconcile_carried_saves_in_db(
 
   // 2. Snapshot carried_saves in deterministic sorted ID order (re-queuing any item that hits a transient error).
   let ids : Array[String] = []
-  let pending_reconcile = self.handover.carried_saves.lock()
-  for id in pending_reconcile { ids.push(id) }
-  pending_reconcile.clear()
-  self.handover.carried_saves.unlock()
+  self.handover.carried_saves.with_lock(fn(pending_reconcile) {
+    for id in pending_reconcile { ids.push(id) }
+    pending_reconcile.clear()
+  })
   if ids.length() == 0 { return 0 }
   ids.sort()
 
@@ -1066,15 +1067,15 @@ fn VaultActor::reconcile_carried_saves_in_db(
     }
     // Collect matching scoped entries in self.unsaved for `req_id`.
     let targets : Array[(String, String, String)] = []
-    let staged = self.unsaved.lock()
-    for key in staged.keys() {
-      let (k_ws, k_id) = split_unsaved_key(key)
-      if k_id == req_id && k_ws != "" {
-        let (owner, raw_fields) = unsaved_unpack(staged.get(key).unwrap_or(""))
-        if owner != "" { targets.push((k_ws, owner, raw_fields)) }
+    self.unsaved.with_lock(fn(staged) {
+      for key in staged.keys() {
+        let (k_ws, k_id) = split_unsaved_key(key)
+        if k_id == req_id && k_ws != "" {
+          let (owner, raw_fields) = unsaved_unpack(staged.get(key).unwrap_or(""))
+          if owner != "" { targets.push((k_ws, owner, raw_fields)) }
+        }
       }
-    }
-    self.unsaved.unlock()
+    })
 
     let mut found_pending = false
     let mut explicitly_settled = false
@@ -1152,28 +1153,28 @@ fn VaultActor::reconcile_carried_saves_in_db(
       if unscoped_ids.contains(req_id) { keep_unscoped.set(req_id, true) }
     } else if !found_pending && explicitly_settled {
       // Forget carried save ONLY when explicitly confirmed settled (never on missing/late-written row or SQL error).
-      let staged2 = self.unsaved.lock()
-      let drop_keys : Array[String] = []
-      for key in staged2.keys() {
-        let (_, k_id) = split_unsaved_key(key)
-        if k_id == req_id { drop_keys.push(key) }
-      }
-      for dk in drop_keys { let _ = staged2.remove(dk) }
-      self.unsaved.unlock()
+      self.unsaved.with_lock(fn(staged2) {
+        let drop_keys : Array[String] = []
+        for key in staged2.keys() {
+          let (_, k_id) = split_unsaved_key(key)
+          if k_id == req_id { drop_keys.push(key) }
+        }
+        for dk in drop_keys { let _ = staged2.remove(dk) }
+      })
 
-      let entries = self.held.lock()
-      let box_keys : Array[String] = []
-      for k in entries.keys() {
-        let (_, k_id) = split_held_key(k)
-        if k_id == req_id {
-          match entries.get(k) {
-            Some(Pending(_, _)) => box_keys.push(k)
-            _ => ()
+      self.held.with_lock(fn(entries) {
+        let box_keys : Array[String] = []
+        for k in entries.keys() {
+          let (_, k_id) = split_held_key(k)
+          if k_id == req_id {
+            match entries.get(k) {
+              Some(Pending(_, _)) => box_keys.push(k)
+              _ => ()
+            }
           }
         }
-      }
-      for bk in box_keys { let _ = entries.remove(bk) }
-      self.held.unlock()
+        for bk in box_keys { let _ = entries.remove(bk) }
+      })
     } else if !found_pending && !explicitly_settled {
       // Late-written request row not yet visible: keep staged secret & unscoped marker intact for boxed_in_db / retry.
       retry_ids.push(req_id)
@@ -1181,18 +1182,18 @@ fn VaultActor::reconcile_carried_saves_in_db(
     }
   }
 
-  let unscoped2 = self.handover.unscoped_saves.lock()
-  for id in ids {
-    if !keep_unscoped.contains(id) { let _ = unscoped2.remove(id) }
-  }
-  self.handover.unscoped_saves.unlock()
+  self.handover.unscoped_saves.with_lock(fn(unscoped2) {
+    for id in ids {
+      if !keep_unscoped.contains(id) { let _ = unscoped2.remove(id) }
+    }
+  })
 
   if retry_ids.length() > 0 {
-    let pending2 = self.handover.carried_saves.lock()
-    for id in retry_ids {
-      if !pending2.contains(id) { pending2.push(id) }
-    }
-    self.handover.carried_saves.unlock()
+    self.handover.carried_saves.with_lock(fn(pending2) {
+      for id in retry_ids {
+        if !pending2.contains(id) { pending2.push(id) }
+      }
+    })
   }
   reconciled
 }
@@ -1210,9 +1211,10 @@ fn VaultActor::reconcile_carried_saves_with_retry(
   let attempts = if max_attempts < 1 { 1 } else { max_attempts }
   for attempt in 0..<attempts {
     total += self.reconcile_carried_saves_in_db(db, lock_for, on_told=on_told)
-    let pending = self.handover.carried_saves.lock()
-    let remaining = pending.length()
-    self.handover.carried_saves.unlock()
+    let remaining = self.handover.carried_saves.with_lock(fn(pending) {
+      let remaining = pending.length()
+      remaining
+    })
     if remaining == 0 {
       break
     }

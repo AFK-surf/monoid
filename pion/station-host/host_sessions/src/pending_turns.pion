@@ -788,10 +788,11 @@ fn start_legacy_edits_prep(
   box : host_runtime::Mailbox[Request],
 ) -> Unit {
   if db_path == "" { return }
-  let active = LEGACY_EDITS_PREP_RUNNING.lock()
-  let already = active.contains(db_path)
-  if !already { active.set(db_path, true) }
-  LEGACY_EDITS_PREP_RUNNING.unlock()
+  let already = LEGACY_EDITS_PREP_RUNNING.with_lock(fn(active) {
+    let already = active.contains(db_path)
+    if !already { active.set(db_path, true) }
+    already
+  })
   if already { return }
   spawn(s, fn() -> Unit {
     run_legacy_edits_prep(
@@ -800,9 +801,9 @@ fn start_legacy_edits_prep(
       fn(ms : Int) -> Unit { sleep_ms(w, ms) },
       fn() -> Unit { notify_legacy_edits_ready(box) },
     )
-    let done = LEGACY_EDITS_PREP_RUNNING.lock()
-    let _ = done.remove(db_path)
-    LEGACY_EDITS_PREP_RUNNING.unlock()
+    LEGACY_EDITS_PREP_RUNNING.with_lock(fn(done) {
+      let _ = done.remove(db_path)
+    })
   })
 }
 

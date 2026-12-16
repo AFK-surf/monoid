@@ -122,19 +122,17 @@ fn strict_snapshot(
   // Under churn fall back to a strict read with its original error classification.
   for _ in 0..<2 {
     let before = match snapshot_stamp(path, generation, probe) { Some(s) => s; None => break }
-    let slots = SNAPSHOTS.lock()
-    let cached = slots.get(key)
-    SNAPSHOTS.unlock()
+    let cached = SNAPSHOTS.with_lock(fn(slots) { slots.get(key) })
     match cached { Some(slot) if slot.stamp == before => return Ok(slot.value); _ => () }
     let raw_text = read()?.to_string()
     match snapshot_stamp(path, generation, probe) {
       Some(after) if after == before => {
         if raw_text.length() <= 1048576 {
           let value = project_snapshot(raw_text, stamp=before)
-          let next = SNAPSHOTS.lock()
-          if next.length() >= 16 && next.get(key).is_none() { next.clear() }
-          next.set(key, SnapshotSlot::{ stamp: before, value: value })
-          SNAPSHOTS.unlock()
+          SNAPSHOTS.with_lock(fn(next) {
+            if next.length() >= 16 && next.get(key).is_none() { next.clear() }
+            next.set(key, SnapshotSlot::{ stamp: before, value: value })
+          })
           return Ok(value)
         }
         return Ok(project_snapshot(raw_text, stamp=""))

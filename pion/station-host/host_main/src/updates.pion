@@ -122,9 +122,9 @@ struct StartedUpdate { version : String; from : Option[String]; at : Int64 }
 struct Works { done : Mutex[Array[Work]] }
 
 fn Works::put(self : Works, door : host_upkeep::UpdatesDoor, work : Work) -> Unit {
-  let d = self.done.lock()
-  d.push(work)
-  self.done.unlock()
+  self.done.with_lock(fn(d) {
+    d.push(work)
+  })
   door.wake()
 }
 

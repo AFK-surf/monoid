@@ -132,16 +132,18 @@ fn cached_mounts_soon(
   }
   let now = clock_monotonic_us() / 1000L
   if !force {
-    let at = at_slot.lock()
-    let fresh = now - at[0] <= HELPER_MOUNTS_FRESH_MS
-    at_slot.unlock()
+    let fresh = at_slot.with_lock(fn(at) {
+      let fresh = now - at[0] <= HELPER_MOUNTS_FRESH_MS
+      fresh
+    })
     if fresh { return snap() }
   }
   let imap = flight_slot.lock()
   if !force {
-    let at2 = at_slot.lock()
-    let fresh2 = (clock_monotonic_us() / 1000L) - at2[0] <= HELPER_MOUNTS_FRESH_MS
-    at_slot.unlock()
+    let fresh2 = at_slot.with_lock(fn(at2) {
+      let fresh2 = (clock_monotonic_us() / 1000L) - at2[0] <= HELPER_MOUNTS_FRESH_MS
+      fresh2
+    })
     if fresh2 {
       flight_slot.unlock()
       return snap()
@@ -168,9 +170,9 @@ fn cached_mounts_soon(
     mounts_slot.set(ms)
     mounts_slot.unlock()
   }
-  let at3 = at_slot.lock()
-  at3[0] = done_at
-  at_slot.unlock()
+  at_slot.with_lock(fn(at3) {
+    at3[0] = done_at
+  })
   let wake = imap2.get("mounts").unwrap_or([])
   imap2.remove("mounts")
   flight_slot.unlock()
@@ -408,9 +410,9 @@ fn places_probe_dir_isolated(
   ptr_free(out_buf)
   ptr_free(pid_ptr)
   if pid > 0 {
-    let pids = started_pids.lock()
-    pids.push(pid)
-    started_pids.unlock()
+    started_pids.with_lock(fn(pids) {
+      pids.push(pid)
+    })
   }
   if rc == -2 { return Err("timeout") }
   if rc < 0 { return Err("probe failed") }
@@ -435,9 +437,9 @@ fn places_probe_copy_isolated(
   ptr_free(out_buf)
   ptr_free(pid_ptr)
   if pid > 0 {
-    let pids = started_pids.lock()
-    pids.push(pid)
-    started_pids.unlock()
+    started_pids.with_lock(fn(pids) {
+      pids.push(pid)
+    })
   }
   if rc == -2 { return Err("timeout") }
   if rc < 0 { return Err("probe failed") }

@@ -81,9 +81,9 @@ fn PeerConnectBotsBroadcast::run(self : PeerConnectBotsBroadcast, _w : World) ->
   }
   // Match Node workspace.ts:687 `.catch(() => this.botsTold.delete(ws))`: retry on next event if any peer failed.
   if failed {
-    let m = self.bots_told.lock()
-    let _ = m.remove(self.workspace)
-    self.bots_told.unlock()
+    self.bots_told.with_lock(fn(m) {
+      let _ = m.remove(self.workspace)
+    })
   }
 }
 
@@ -142,14 +142,15 @@ fn maybe_broadcast_connect_bots(
   if ws == "" || here == "" { return }
   let bots = collect_local_workspace_bots(data, home_ws, connects, ws)
   let sig = bots.join("\n")
-  let m = remoting.bots_told.lock()
-  let prev = m.get(ws)
-  let skip = match prev {
-    Some(old) => old == sig
-    None => bots.length() == 0
-  }
-  if !skip { m.set(ws, sig) }
-  remoting.bots_told.unlock()
+  let skip = remoting.bots_told.with_lock(fn(m) {
+    let prev = m.get(ws)
+    let skip = match prev {
+      Some(old) => old == sig
+      None => bots.length() == 0
+    }
+    if !skip { m.set(ws, sig) }
+    skip
+  })
   if skip { return }
   if !connect_pool.submit(Job::PeerConnectBots(PeerConnectBotsBroadcast::{
     plane: p,
@@ -159,9 +160,9 @@ fn maybe_broadcast_connect_bots(
     bots,
     bots_told: remoting.bots_told,
   })) {
-    let m2 = remoting.bots_told.lock()
-    let _ = m2.remove(ws)
-    remoting.bots_told.unlock()
+    remoting.bots_told.with_lock(fn(m2) {
+      let _ = m2.remove(ws)
+    })
   }
 }
 
@@ -1076,11 +1077,12 @@ fn slack_call_stands_at(
   let line = station_connects::slack_stands_text(kind, optional(field(st_arg, "words")), lang=slack_lang_code(host_upkeep::config_lang(w, data))).replace("\n", " ")
   let ours = match stands {
     Some(mu) => {
-      let m = mu.lock()
-      let cur = slack_lines(m.get(key).unwrap_or(""), 4)
-      let is_ours = base_codec::parse_int64_str(cur[0]).unwrap_or(0L) == my_gen
-      if is_ours { m.set(key, my_gen.to_string() + "\n" + ts + "\n" + line + "\n" + text) }
-      mu.unlock()
+      let is_ours = mu.with_lock(fn(m) {
+        let cur = slack_lines(m.get(key).unwrap_or(""), 4)
+        let is_ours = base_codec::parse_int64_str(cur[0]).unwrap_or(0L) == my_gen
+        if is_ours { m.set(key, my_gen.to_string() + "\n" + ts + "\n" + line + "\n" + text) }
+        is_ours
+      })
       is_ours
     }
     None => true

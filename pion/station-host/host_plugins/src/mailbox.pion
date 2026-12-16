@@ -142,13 +142,13 @@ pub fn SyncBox::new() -> SyncBox {
 
 /// An ask settled here, to be told its chat's devices and agent by whoever takes `next_settled`.
 pub fn SyncBox::settled(self : SyncBox, s : SettledAsk) -> Unit {
-  let q = self.settled_q.lock()
-  if q.length() < MAX_SETTLED {
-    q.push(s)
-  } else {
-    let _ = self.settled_lost.fetch_add(1)
-  }
-  self.settled_q.unlock()
+  self.settled_q.with_lock(fn(q) {
+    if q.length() < MAX_SETTLED {
+      q.push(s)
+    } else {
+      let _ = self.settled_lost.fetch_add(1)
+    }
+  })
   self.settled_wake.notify()
 }
 
@@ -251,28 +251,29 @@ fn bytes_of(st : Map[String, Item]) -> Int {
 }
 
 pub fn SyncBox::rosters(self : SyncBox) -> Unit {
-  let st = self.state.lock()
-  st.set("rosters", Item::Mark)
-  self.state.unlock()
+  self.state.with_lock(fn(st) {
+    st.set("rosters", Item::Mark)
+  })
   self.wake.notify()
 }
 
 /// Whether the rosters changed since last asked (asked by the thread that marks the workspaces `dirty`).
 pub fn SyncBox::take_rosters(self : SyncBox) -> Bool {
-  let st = self.state.lock()
-  let was = st.contains("rosters")
-  let _ = st.remove("rosters")
-  self.state.unlock()
+  let was = self.state.with_lock(fn(st) {
+    let was = st.contains("rosters")
+    let _ = st.remove("rosters")
+    was
+  })
   was
 }
 
 /// Each of `wss` to be looked at with every station of it.
 pub fn SyncBox::mark_dirty(self : SyncBox, wss : Array[String]) -> Unit {
-  let st = self.state.lock()
-  for ws in wss {
-    st.set("d:" + ws, Item::Mark)
-  }
-  self.state.unlock()
+  self.state.with_lock(fn(st) {
+    for ws in wss {
+      st.set("d:" + ws, Item::Mark)
+    }
+  })
   self.wake.notify()
 }
 
@@ -336,20 +337,20 @@ pub fn SyncBox::local(self : SyncBox, ws : String, l : Local) -> Bool {
 /// however many, for the thread that holds `ws` to write them (`flush_traps`). Never refused: what waits is the plugins'
 /// latest state there, not a queue that could be cut short.
 pub fn SyncBox::traps_due(self : SyncBox, ws : String) -> Unit {
-  let st = self.state.lock()
-  st.set("t:" + ws, Item::Mark)
-  self.state.unlock()
+  self.state.with_lock(fn(st) {
+    st.set("t:" + ws, Item::Mark)
+  })
   self.wake.notify()
 }
 
 /// Says the plugins' runs of `ws` could not be written now (`flush_traps` false): taken again `RETRY_FIRST_MS` after
 /// `now_ms`, unless a new run says so sooner (`traps_due`).
 pub fn SyncBox::traps_retry(self : SyncBox, ws : String, now_ms : Int64) -> Unit {
-  let st = self.state.lock()
-  if !st.contains("t:" + ws) {
-    st.set("t:" + ws, Item::Due(Retry::{ wait: RETRY_FIRST_MS, due: now_ms + RETRY_FIRST_MS }))
-  }
-  self.state.unlock()
+  self.state.with_lock(fn(st) {
+    if !st.contains("t:" + ws) {
+      st.set("t:" + ws, Item::Due(Retry::{ wait: RETRY_FIRST_MS, due: now_ms + RETRY_FIRST_MS }))
+    }
+  })
   self.wake.notify()
 }
 
@@ -450,20 +451,21 @@ pub fn SyncBox::claim_on(self : SyncBox, now_ms : Int64, on_mesh : Bool) -> Opti
 
 /// A claimed workspace done: another thread may take it (and is woken for what waits).
 pub fn SyncBox::release(self : SyncBox, ws : String) -> Unit {
-  let st = self.state.lock()
-  let _ = st.remove("f:" + ws)
-  self.state.unlock()
+  self.state.with_lock(fn(st) {
+    let _ = st.remove("f:" + ws)
+  })
   self.wake.notify()
 }
 
 /// An exchange with `peer` worked: no longer due; whether its failure had been said (to say it works again).
 pub fn SyncBox::worked(self : SyncBox, ws : String, peer : String) -> Bool {
   let k = pair_key(ws, peer)
-  let st = self.state.lock()
-  let _ = st.remove("r:" + k)
-  let was = st.contains("s:" + k)
-  let _ = st.remove("s:" + k)
-  self.state.unlock()
+  let was = self.state.with_lock(fn(st) {
+    let _ = st.remove("r:" + k)
+    let was = st.contains("s:" + k)
+    let _ = st.remove("s:" + k)
+    was
+  })
   was
 }
 

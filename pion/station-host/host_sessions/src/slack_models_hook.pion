@@ -137,19 +137,20 @@ fn slack_thread_serial_key(local : String, ch : String, tts : String) -> String 
 }
 
 fn slack_thread_serial_gens(key : String) -> (Int64, Int64) {
-  let st = SLACK_THREAD_SERIAL.lock()
-  let res = match st.threads.get(key) {
-    Some(s) => (s.latest_gen, s.latest_working_start_gen)
-    None => (0L, 0L)
-  }
-  SLACK_THREAD_SERIAL.unlock()
+  let res = SLACK_THREAD_SERIAL.with_lock(fn(st) {
+    let res = match st.threads.get(key) {
+      Some(s) => (s.latest_gen, s.latest_working_start_gen)
+      None => (0L, 0L)
+    }
+    res
+  })
   res
 }
 
 fn slack_thread_serial_clear(key : String) -> Unit {
-  let st = SLACK_THREAD_SERIAL.lock()
-  st.threads.remove(key)
-  SLACK_THREAD_SERIAL.unlock()
+  SLACK_THREAD_SERIAL.with_lock(fn(st) {
+    st.threads.remove(key)
+  })
 }
 
 fn slack_thread_serial_pop_next(key : String) -> Option[LocalSlackLiveJob] {
@@ -170,9 +171,10 @@ fn slack_thread_serial_pop_next(key : String) -> Option[LocalSlackLiveJob] {
 }
 
 fn slack_thread_serial_count() -> Int {
-  let st = SLACK_THREAD_SERIAL.lock()
-  let n = st.threads.length()
-  SLACK_THREAD_SERIAL.unlock()
+  let n = SLACK_THREAD_SERIAL.with_lock(fn(st) {
+    let n = st.threads.length()
+    n
+  })
   n
 }
 

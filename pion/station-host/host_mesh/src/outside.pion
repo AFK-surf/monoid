@@ -63,13 +63,15 @@ pub fn Reaches::set(self : Reaches, pairs : Array[(String, String)]) -> Bool {
 }
 
 pub fn Reaches::has(self : Reaches, station : String, ws : String) -> Bool {
-  let pairs = self.pairs.lock()
-  let found = pairs.get(reach_key(station, ws)).unwrap_or(false)
-  self.pairs.unlock()
+  let found = self.pairs.with_lock(fn(pairs) {
+    let found = pairs.get(reach_key(station, ws)).unwrap_or(false)
+    found
+  })
   if found { return true }
-  let pool = self.pool.lock()
-  let pooled = pool.get(reach_key(station, ws)).unwrap_or(false)
-  self.pool.unlock()
+  let pooled = self.pool.with_lock(fn(pool) {
+    let pooled = pool.get(reach_key(station, ws)).unwrap_or(false)
+    pooled
+  })
   pooled
 }
 
@@ -103,9 +105,10 @@ pub fn Reaches::set_owed(self : Reaches, pairs : Array[(String, String)]) -> Uni
 
 pub fn Reaches::can_dial(self : Reaches, station : String, ws : String) -> Bool {
   if self.has(station, ws) { return true }
-  let owed = self.owed.lock()
-  let found = owed.get(reach_key(station, ws)).unwrap_or(false)
-  self.owed.unlock()
+  let found = self.owed.with_lock(fn(owed) {
+    let found = owed.get(reach_key(station, ws)).unwrap_or(false)
+    found
+  })
   found
 }
 
@@ -126,9 +129,10 @@ pub fn Reaches::set_read_grants(self : Reaches, grants : Array[(String, String, 
 }
 
 pub fn Reaches::can_read(self : Reaches, peer : String, as_ws : String, chat : String) -> Bool {
-  let grants = self.read_grants.lock()
-  let found = grants.get(read_grant_key(peer, as_ws, chat)).unwrap_or(false)
-  self.read_grants.unlock()
+  let found = self.read_grants.with_lock(fn(grants) {
+    let found = grants.get(read_grant_key(peer, as_ws, chat)).unwrap_or(false)
+    found
+  })
   found
 }
 
@@ -160,12 +164,13 @@ pub fn Reaches::set_put_grants(self : Reaches, grants : Array[(String, String, S
 }
 
 pub fn Reaches::can_put(self : Reaches, peer : String, as_ws : String, target_ws : String, to : String, now_ms : Int64) -> Bool {
-  let grants = self.put_grants.lock()
-  let allowed = match grants.get(put_grant_key(peer, as_ws, target_ws, to)) {
-    Some(exp) => exp == 0L || now_ms < exp
-    None => false
-  }
-  self.put_grants.unlock()
+  let allowed = self.put_grants.with_lock(fn(grants) {
+    let allowed = match grants.get(put_grant_key(peer, as_ws, target_ws, to)) {
+      Some(exp) => exp == 0L || now_ms < exp
+      None => false
+    }
+    allowed
+  })
   allowed
 }
 

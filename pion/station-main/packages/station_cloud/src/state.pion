@@ -26,17 +26,17 @@ let OFF_LOGS_MAX : Int = 4
 let HOME_WS_STATE : Mutex[Map[String, (String, Int64)]] = Mutex::new(Map::new())
 
 fn note_in_mem_home_ws(data : String, ws : String, disk_gen : Int64) -> Int64 {
-  let m = HOME_WS_STATE.lock()
-  let next = match m.get(data) {
-    Some((prev_ws, prev_gen)) => {
-      let base = if disk_gen > prev_gen { disk_gen } else { prev_gen }
-      if prev_ws != ws && disk_gen <= prev_gen { base + 1L } else { base }
+  HOME_WS_STATE.with_lock(fn(m) {
+    let next = match m.get(data) {
+      Some((prev_ws, prev_gen)) => {
+        let base = if disk_gen > prev_gen { disk_gen } else { prev_gen }
+        if prev_ws != ws && disk_gen <= prev_gen { base + 1L } else { base }
+      }
+      None => disk_gen
     }
-    None => disk_gen
-  }
-  m.set(data, (ws, next))
-  HOME_WS_STATE.unlock()
-  next
+    m.set(data, (ws, next))
+    next
+  })
 }
 
 // Install the host's read-only projection at startup. Other embeddings keep
@@ -44,9 +44,7 @@ fn note_in_mem_home_ws(data : String, ws : String, disk_gen : Int64) -> Int64 {
 let HOME_GEN_READER : Mutex[Option[(String) -> Int64]] = Mutex::new(None)
 
 pub fn set_home_gen_reader(reader : Option[(String) -> Int64]) -> Unit {
-  let _ = HOME_GEN_READER.lock()
-  HOME_GEN_READER.set(reader)
-  HOME_GEN_READER.unlock()
+  HOME_GEN_READER.update(fn(_) { reader })
 }
 
 pub fn disk_home_gen(j : base_codec::Json) -> Int64 {
@@ -61,9 +59,13 @@ fn read_cloud_home_gen_disk(data : String, fs : Option[CloudFs]) -> Int64 {
   let raw = match fs {
     Some(io) => match (io.read_text)(path) { Ok(text) => text; Err(_) => None }
     None => {
-      let reader = HOME_GEN_READER.lock()
-      HOME_GEN_READER.unlock()
-      match reader { Some(f) => return f(path); None => station_ops::read_text_strict(path) }
+      // The installed reader may take the snapshot lock. It must never reenter this reader.
+      match HOME_GEN_READER.with_lock(fn(reader) {
+        match reader { Some(f) => Some(f(path)); None => None }
+      }) {
+        Some(g) => return g
+        None => station_ops::read_text_strict(path)
+      }
     }
   }
   match raw {
@@ -82,12 +84,12 @@ fn sync_station_brand(state : Option[CloudState]) -> Unit {
 
 pub fn home_workspace_gen(data : String, fs : Option[CloudFs] = None) -> Int64 {
   let disk_gen = read_cloud_home_gen_disk(data, fs)
-  let m = HOME_WS_STATE.lock()
-  let mem_gen = match m.get(data) {
-    Some((_, g)) => g
-    None => 0L
-  }
-  HOME_WS_STATE.unlock()
+  let mem_gen = HOME_WS_STATE.with_lock(fn(m) {
+    match m.get(data) {
+      Some((_, g)) => g
+      None => 0L
+    }
+  })
   if disk_gen > mem_gen { disk_gen } else { mem_gen }
 }
 

@@ -81,25 +81,28 @@ fn ManagedMcp::submit_refresh(self : ManagedMcp, versions : PeerVersions, ws : S
 fn ManagedMcp::queue_digest(self : ManagedMcp, ws : String, peer : String, name : String, now : Int64, force : Bool) -> Unit {
   let key = peer_sync_key(ws, peer)
   let versions = self.versions.lock()
-  let synced = self.peer_synced.lock()
-  let cooldown = if synced.contains(key) { SYNCED_REVALIDATE_MS } else { RESYNC_COOLDOWN_MS }
-  self.peer_synced.unlock()
-  let attempts = self.peer_last_attempt.lock()
-  let due = force || (match attempts.get(key) { Some(ts) => now - ts >= cooldown; None => true })
-  if due { attempts.set(key, now) }
-  self.peer_last_attempt.unlock()
+  let cooldown = self.peer_synced.with_lock(fn(synced) {
+    let cooldown = if synced.contains(key) { SYNCED_REVALIDATE_MS } else { RESYNC_COOLDOWN_MS }
+    cooldown
+  })
+  let due = self.peer_last_attempt.with_lock(fn(attempts) {
+    let due = force || (match attempts.get(key) { Some(ts) => now - ts >= cooldown; None => true })
+    if due { attempts.set(key, now) }
+    due
+  })
   if due { let _ = self.submit_refresh(versions, ws, peer, PeerOperation::Digest(name)) }
   self.versions.unlock()
 }
 
 fn ManagedMcp::current_refresh(self : ManagedMcp, job : PeerWork, commit : () -> Unit) -> Bool {
-  let versions = self.versions.lock()
-  let current = self.running.load() != 0 && (match versions.latest.get(job.key) {
-    Some(stamp) => job.ticket >= stamp.generation && job.ticket <= stamp.last
-    None => false
+  let current = self.versions.with_lock(fn(versions) {
+    let current = self.running.load() != 0 && (match versions.latest.get(job.key) {
+      Some(stamp) => job.ticket >= stamp.generation && job.ticket <= stamp.last
+      None => false
+    })
+    if current { commit() }
+    current
   })
-  if current { commit() }
-  self.versions.unlock()
   current
 }
 
@@ -108,15 +111,16 @@ fn ManagedMcp::do_peer_work(self : ManagedMcp, w : World, job : PeerWork) -> Uni
   let peer = job.peer
   let now = clock_now_ms(w)
   let edit = CatalogEdit::{ dirty: false }
-  let state = self.versions.lock()
-  let start = match state.latest.get(job.key) {
-    Some(stamp) if job.ticket >= stamp.generation && job.ticket <= stamp.last => {
-      if stamp.queued_pull { state.latest.set(job.key, PeerStamp::{ ..stamp, queued_pull: false }) }
-      true
+  let start = self.versions.with_lock(fn(state) {
+    let start = match state.latest.get(job.key) {
+      Some(stamp) if job.ticket >= stamp.generation && job.ticket <= stamp.last => {
+        if stamp.queued_pull { state.latest.set(job.key, PeerStamp::{ ..stamp, queued_pull: false }) }
+        true
+      }
+      _ => false
     }
-    _ => false
-  }
-  self.versions.unlock()
+    start
+  })
   if start && self.running.load() != 0 {
     match job.op {
       Digest(name) => self.sync_peer(job, name, now, edit)
@@ -132,12 +136,12 @@ fn ManagedMcp::do_peer_work(self : ManagedMcp, w : World, job : PeerWork) -> Uni
       }
     }
   }
-  let versions = self.versions.lock()
-  match versions.latest.get(job.key) {
-    Some(stamp) if stamp.last == job.ticket => { let _ = versions.latest.remove(job.key) }
-    _ => ()
-  }
-  self.versions.unlock()
+  self.versions.with_lock(fn(versions) {
+    match versions.latest.get(job.key) {
+      Some(stamp) if stamp.last == job.ticket => { let _ = versions.latest.remove(job.key) }
+      _ => ()
+    }
+  })
   if edit.dirty { self.persist_catalog() }
 }
 
@@ -152,13 +156,13 @@ fn ManagedMcp::forget_refreshes(self : ManagedMcp, versions : PeerVersions, gone
     let prefix = if k.starts_with("in:") { 3 } else { 4 }
     if remove(k.slice(prefix, k.length())) { let _ = versions.latest.remove(k) }
   }
-  let ps = self.peer_synced.lock()
-  for k in ps.keys() { if remove(k) { let _ = ps.remove(k) } }
-  self.peer_synced.unlock()
-  let pa = self.peer_last_attempt.lock()
-  for k in pa.keys() { if remove(k) { let _ = pa.remove(k) } }
-  self.peer_last_attempt.unlock()
-  let lb = self.last_broadcast.lock()
-  for k in lb.keys() { if remove(k) { let _ = lb.remove(k) } }
-  self.last_broadcast.unlock()
+  self.peer_synced.with_lock(fn(ps) {
+    for k in ps.keys() { if remove(k) { let _ = ps.remove(k) } }
+  })
+  self.peer_last_attempt.with_lock(fn(pa) {
+    for k in pa.keys() { if remove(k) { let _ = pa.remove(k) } }
+  })
+  self.last_broadcast.with_lock(fn(lb) {
+    for k in lb.keys() { if remove(k) { let _ = lb.remove(k) } }
+  })
 }

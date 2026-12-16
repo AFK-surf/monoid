@@ -38,21 +38,22 @@ let CLOUD_RECOVER_AGAIN_MS : Int64 = 600000L
 /// Conversations currently being deleted (blocks/cancels in-flight `#seal`/`#evict`).
 let CLOUD_DELETING : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
 pub fn cloud_deleting_begin(anchor : String) -> Unit {
-  let m = CLOUD_DELETING.lock()
-  m.set(anchor, true)
-  CLOUD_DELETING.unlock()
+  CLOUD_DELETING.with_lock(fn(m) {
+    m.set(anchor, true)
+  })
 }
 
 pub fn cloud_deleting_end(anchor : String) -> Unit {
-  let m = CLOUD_DELETING.lock()
-  let _ = m.remove(anchor)
-  CLOUD_DELETING.unlock()
+  CLOUD_DELETING.with_lock(fn(m) {
+    let _ = m.remove(anchor)
+  })
 }
 
 fn cloud_is_deleting(anchor : String) -> Bool {
-  let m = CLOUD_DELETING.lock()
-  let v = m.contains(anchor)
-  CLOUD_DELETING.unlock()
+  let v = CLOUD_DELETING.with_lock(fn(m) {
+    let v = m.contains(anchor)
+    v
+  })
   v
 }
 

@@ -270,10 +270,11 @@ fn VaultRuns::elsewhere(self : VaultRuns, w : World, ws : String, session : Stri
   let until = match self.door.used(w,remote,foreground=true) { Some(t) => t; None => return Err("this grant ran out or was taken back: ask again") }
   let id = "x_" + host_vault::ulid(host_shim::wall_ms())
   let done : Channel[String] = Channel::new(1)
-  let away = self.away.lock()
-  let stopping = self.stopped.load() != 0
-  if !stopping { away.set(id,Away::{station:remote.station,ws:ws,session:session,done:done,remote:Some(remote)}) }
-  self.away.unlock()
+  let stopping = self.away.with_lock(fn(away) {
+    let stopping = self.stopped.load() != 0
+    if !stopping { away.set(id,Away::{station:remote.station,ws:ws,session:session,done:done,remote:Some(remote)}) }
+    stopping
+  })
   if stopping { return Err("the station is stopping: run it again once it is back") }
   let request = match base_codec::json_parse(remote.request) { Ok(Obj(fields)) => fields; _ => { self.forget(id); return Err("the grant's command could not be sent") } }
   for kv in [("method",base_codec::json_str("vault.run")),("workspace",base_codec::json_str(ws)),("session",base_codec::json_str(session)),("id",base_codec::json_str(id)),("expires",base_codec::json_int64(until))] {
@@ -301,10 +302,10 @@ fn VaultRuns::stop(self : VaultRuns) -> Unit {
 }
 
 fn close_all(away : Mutex[Map[String,Away]]) -> Unit {
-  let held = away.lock()
-  for id in held.keys() { held[id].done.close() }
-  held.clear()
-  away.unlock()
+  away.with_lock(fn(held) {
+    for id in held.keys() { held[id].done.close() }
+    held.clear()
+  })
 }
 
 // A session archived (or gone): the grants it sent with commands to other stations taken back there (secrets.ts,
@@ -343,9 +344,9 @@ fn VaultRuns::revoked_away(self : VaultRuns, ws : String, ids : Array[String]) -
 }
 
 fn VaultRuns::forget(self : VaultRuns, id : String) -> Unit {
-  let away = self.away.lock()
-  let _ = away.remove(id)
-  self.away.unlock()
+  self.away.with_lock(fn(away) {
+    let _ = away.remove(id)
+  })
 }
 
 // A `vault.` request of another station of the workspace, on the sessions actor: answered at once (a command to
@@ -377,10 +378,11 @@ fn VaultRuns::heard(self : VaultRuns, w : World, pool : WaitPool, peer : String,
 
 // The command sent as `id`, when `peer` is the station it went to (taken out of those waiting with `take`).
 fn taken_from(away : Mutex[Map[String,Away]], id : String, peer : String, ws : String, take : Bool) -> Option[Away] {
-  let held = away.lock()
-  let found = match held.get(id) { Some(a) if a.station == peer && a.ws == ws => Some(a); _ => None }
-  if take && found.is_some() { let _ = held.remove(id) }
-  away.unlock()
+  let found = away.with_lock(fn(held) {
+    let found = match held.get(id) { Some(a) if a.station == peer && a.ws == ws => Some(a); _ => None }
+    if take && found.is_some() { let _ = held.remove(id) }
+    found
+  })
   found
 }
 

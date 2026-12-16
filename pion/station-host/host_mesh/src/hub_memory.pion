@@ -72,9 +72,10 @@ pub fn HubMemoryBridge::new() -> HubMemoryBridge {
 pub fn hub_peer_id() -> String { station_mesh::HUB_PEER }
 
 pub fn PlaneInbox::hub_carries_ws(self : PlaneInbox, ws : String) -> Bool {
-  let list = self.busy.memory.carried.lock()
-  let found = list.contains(ws)
-  self.busy.memory.carried.unlock()
+  let found = self.busy.memory.carried.with_lock(fn(list) {
+    let found = list.contains(ws)
+    found
+  })
   found
 }
 

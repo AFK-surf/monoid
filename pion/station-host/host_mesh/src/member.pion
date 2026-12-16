@@ -178,16 +178,17 @@ pub fn MemberQueue::try_take(self : MemberQueue) -> Option[MemberNote] {
       let _ = self.queued.fetch_add(-1)
       match n {
         Told(_, _, _, key) => {
-          let keys = self.told_keys.lock()
-          let _ = keys.remove(key)
-          self.told_keys.unlock()
+          self.told_keys.with_lock(fn(keys) {
+            let _ = keys.remove(key)
+          })
           Some(n)
         }
         ToldTo(_, _, _, key) if key != "" => {
-          let latest = self.told_to_latest.lock()
-          let cur = latest.get(key)
-          let _ = latest.remove(key)
-          self.told_to_latest.unlock()
+          let cur = self.told_to_latest.with_lock(fn(latest) {
+            let cur = latest.get(key)
+            let _ = latest.remove(key)
+            cur
+          })
           match cur {
             Some((name, data, to_j)) => Some(MemberNote::ToldTo(name, data, to_j, key))
             None => Some(n)
@@ -216,10 +217,11 @@ pub fn MemberQueue::put(self : MemberQueue, note : MemberNote) -> Bool {
       told_key = Some(key)
     }
     ToldTo(name, data, to_j, key) if key != "" => {
-      let latest = self.told_to_latest.lock()
-      let already = latest.contains(key)
-      latest.set(key, (name, data, to_j))
-      self.told_to_latest.unlock()
+      let already = self.told_to_latest.with_lock(fn(latest) {
+        let already = latest.contains(key)
+        latest.set(key, (name, data, to_j))
+        already
+      })
       if already {
         // Coalesced keeping latest payload: already queued untaken, skip redundant slot and wake.
         return false
@@ -235,17 +237,17 @@ pub fn MemberQueue::put(self : MemberQueue, note : MemberNote) -> Bool {
     let _ = self.queued.fetch_add(-1)
     match told_key {
       Some(key) => {
-        let keys = self.told_keys.lock()
-        let _ = keys.remove(key)
-        self.told_keys.unlock()
+        self.told_keys.with_lock(fn(keys) {
+          let _ = keys.remove(key)
+        })
       }
       None => ()
     }
     match told_to_key {
       Some(key) => {
-        let latest = self.told_to_latest.lock()
-        let _ = latest.remove(key)
-        self.told_to_latest.unlock()
+        self.told_to_latest.with_lock(fn(latest) {
+          let _ = latest.remove(key)
+        })
       }
       None => ()
     }

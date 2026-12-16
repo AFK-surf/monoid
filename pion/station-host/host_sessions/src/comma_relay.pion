@@ -294,14 +294,14 @@ fn comma_relayed_cmd(w : World, plane : Option[host_mesh::PlaneInbox], stop : ho
         let farr : Array[base_codec::Json] = []
         for f in files { farr.push(base_codec::json_obj([("index", base_codec::json_int(f.index)), ("name", base_codec::json_str(f.name)), ("size", base_codec::json_num(f.size.to_double()))])) }
         pf.push(("files", base_codec::json_arr(farr)))
-        let m = RELAYED_POSTING.lock()
-        m.set(slot, (task, files))
-        RELAYED_POSTING.unlock()
+        RELAYED_POSTING.with_lock(fn(m) {
+          m.set(slot, (task, files))
+        })
       }
       let res = back(ws, "task.post", base_codec::json_obj(pf))
-      let m = RELAYED_POSTING.lock()
-      let _ = m.remove(slot)
-      RELAYED_POSTING.unlock()
+      RELAYED_POSTING.with_lock(fn(m) {
+        let _ = m.remove(slot)
+      })
       let _ = reply.send(match res {
         Ok(j) => match relay_count(j, "seq") { Some(_) => Ok(base_codec::json_stringify(j)); None => Err("Comma answered without the Message's seq") }
         Err(e) => Err(e)

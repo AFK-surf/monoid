@@ -27,17 +27,18 @@ let TITLE_REVISIONS : Mutex[Map[Int64,Int]] = Mutex::new(Map::new())
 let TITLE_ASKED : Mutex[Map[Int64,String]] = Mutex::new(Map::new())
 
 fn title_revision(thread : Int64) -> Int {
-  let m = TITLE_REVISIONS.lock()
-  let n = m.get(thread).unwrap_or(0)
-  TITLE_REVISIONS.unlock()
+  let n = TITLE_REVISIONS.with_lock(fn(m) {
+    let n = m.get(thread).unwrap_or(0)
+    n
+  })
   n
 }
 
 // A person named the chat (admin.pion's title, store.ts `setThreadTitle`): a generated title asked before is not kept.
 fn retitled(thread : Int64) -> Unit {
-  let m = TITLE_REVISIONS.lock()
-  m.set(thread,m.get(thread).unwrap_or(0) + 1)
-  TITLE_REVISIONS.unlock()
+  TITLE_REVISIONS.with_lock(fn(m) {
+    m.set(thread,m.get(thread).unwrap_or(0) + 1)
+  })
 }
 
 enum InferKind {
@@ -115,9 +116,9 @@ fn member_infer(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, 
   if pool.submit(Infer(job)) { return None }
   match before {
     Some(was) => {
-      let m = TITLE_ASKED.lock()
-      match was { Some(id) => m.set(thread,id); None => { let _ = m.remove(thread) } }
-      TITLE_ASKED.unlock()
+      TITLE_ASKED.with_lock(fn(m) {
+        match was { Some(id) => m.set(thread,id); None => { let _ = m.remove(thread) } }
+      })
     }
     None => ()
   }
@@ -138,27 +139,29 @@ fn said_text(v : base_codec::Json) -> String {
 fn new_id_plain() -> String { fresh_id() }
 
 fn register_title_ask(thread : Int64, id : String) -> Option[String] {
-  let m = TITLE_ASKED.lock()
-  let was = m.get(thread)
-  m.set(thread, id)
-  TITLE_ASKED.unlock()
+  let was = TITLE_ASKED.with_lock(fn(m) {
+    let was = m.get(thread)
+    m.set(thread, id)
+    was
+  })
   was
 }
 
 fn release_title_ask(thread : Int64, id : String) -> Unit {
-  let asked = TITLE_ASKED.lock()
-  if asked.get(thread) == Some(id) { let _ = asked.remove(thread) }
-  TITLE_ASKED.unlock()
+  TITLE_ASKED.with_lock(fn(asked) {
+    if asked.get(thread) == Some(id) { let _ = asked.remove(thread) }
+  })
 }
 
 // Atomically arbitrates and persists a generated title if `id` is still the latest request
 // and `title_revision(thread)` has not advanced since the request began.
 // Returns `Ok(true)` if persisted, `Ok(false)` if superseded/retitled/deleted (`changed`), or `Err(msg)` on SQL error.
 fn apply_generated_title(db : sql_db::Db, thread : Int64, title : String, revision : Int, id : String) -> Result[Bool, String] {
-  let asked = TITLE_ASKED.lock()
-  let latest = asked.get(thread) == Some(id)
-  if latest { let _ = asked.remove(thread) }
-  TITLE_ASKED.unlock()
+  let latest = TITLE_ASKED.with_lock(fn(asked) {
+    let latest = asked.get(thread) == Some(id)
+    if latest { let _ = asked.remove(thread) }
+    latest
+  })
   let there = match db.first("SELECT 1 AS x FROM threads WHERE id=?1", [sql_db::int64_to_json(thread)]) { Ok(Some(_)) => true; _ => false }
   if !latest || title_revision(thread) != revision || !there {
     return Ok(false)

@@ -75,11 +75,11 @@ fn CloudArchive::drain_delete_queue(self : CloudArchive, db : sql_db::Db,limit :
         Err(e) => { blocked.set(job.chain,e); let _ = station_store::cloud_delete_queue_fail(db,job.id,e) }
       }
     }
-    let held = archive_busy.lock()
-    let active = held[self.cfg.data]
-    for job in jobs { let _ = active.remove(job.chain) }
-    if active.length()==0 { let _ = held.remove(self.cfg.data) }
-    archive_busy.unlock()
+    archive_busy.with_lock(fn(held) {
+      let active = held[self.cfg.data]
+      for job in jobs { let _ = active.remove(job.chain) }
+      if active.length()==0 { let _ = held.remove(self.cfg.data) }
+    })
     cloud_delete_group_settled(self.cfg.data,group)
     match result { Err(e) => (self.cfg.log_warn)("Archive deletion deferred: "+e); Ok(_) => wake_manual_compaction() }
   }

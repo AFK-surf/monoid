@@ -28,23 +28,24 @@ let REPO_MADE_WAITERS : Mutex[Map[String, Channel[Result[Unit, String]]]] = Mute
 
 fn repo_made_register(url : String) -> Channel[Result[Unit, String]] {
   let ch : Channel[Result[Unit, String]] = Channel::new(1)
-  let m = REPO_MADE_WAITERS.lock()
-  m.set(url, ch)
-  REPO_MADE_WAITERS.unlock()
+  REPO_MADE_WAITERS.with_lock(fn(m) {
+    m.set(url, ch)
+  })
   ch
 }
 
 fn repo_made_unregister(url : String) -> Unit {
-  let m = REPO_MADE_WAITERS.lock()
-  let _ = m.remove(url)
-  REPO_MADE_WAITERS.unlock()
+  REPO_MADE_WAITERS.with_lock(fn(m) {
+    let _ = m.remove(url)
+  })
 }
 
 fn repo_made_notify(url : String, err : String) -> Unit {
-  let m = REPO_MADE_WAITERS.lock()
-  let ch = m.get(url)
-  if ch.is_some() { let _ = m.remove(url) }
-  REPO_MADE_WAITERS.unlock()
+  let ch = REPO_MADE_WAITERS.with_lock(fn(m) {
+    let ch = m.get(url)
+    if ch.is_some() { let _ = m.remove(url) }
+    ch
+  })
   match ch {
     Some(c) => { let _ = c.send(if err == "" { Ok(()) } else { Err(err) }) }
     None => ()
@@ -125,9 +126,9 @@ fn MoveItems::answer(self : MoveItems, w : World, s : Scope, data : String, plan
             made.push(("said", base_codec::json_bool(said)))
           }
         }
-        let c2 = self.clones.lock()
-        let _ = c2.remove(url)
-        self.clones.unlock()
+        self.clones.with_lock(fn(c2) {
+          let _ = c2.remove(url)
+        })
         let _ = ask_station(lang, plane, ws, peer, base_codec::json_obj(made), None)
       })
       Some(Ok(base_codec::json_obj([("cloning", base_codec::json_bool(true))])))
@@ -204,10 +205,11 @@ fn tell_end(quit : Channel[Bool], plane : host_mesh::PlaneInbox, ws : String, pe
 fn MoveItems::run_step(self : MoveItems, w : World, s : Scope, data : String, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, peer : String, ws : String, told : String, work : StepWork) -> (Result[base_codec::Json, String], Bool) {
   let at = peer + "\n" + told
   let under = base_codec::json_obj([("under", base_codec::json_bool(true)), ("told", base_codec::json_str(told))])
-  let m = self.steps.lock()
-  let was = m.get(at)
-  if was.is_none() { m.set(at, "running") }
-  self.steps.unlock()
+  let was = self.steps.with_lock(fn(m) {
+    let was = m.get(at)
+    if was.is_none() { m.set(at, "running") }
+    was
+  })
   match was {
     Some("running") => return (Ok(under), false)
     Some(text) => {
@@ -243,18 +245,18 @@ fn MoveItems::run_step(self : MoveItems, w : World, s : Scope, data : String, la
 }
 
 fn MoveItems::step_ended(self : MoveItems, at : String, end : String) -> Unit {
-  let m = self.steps.lock()
-  m.set(at, end)
-  let e = self.ended.lock()
-  e.push(at)
-  if e.length() > STEPS_ENDED_MOST {
-    let kept : Array[String] = []
-    for i in 0..<e.length() { if i < e.length() - STEPS_ENDED_MOST { let _ = m.remove(e[i]) } else { kept.push(e[i]) } }
-    e.clear()
-    for k in kept { e.push(k) }
-  }
-  self.ended.unlock()
-  self.steps.unlock()
+  self.steps.with_lock(fn(m) {
+    m.set(at, end)
+    self.ended.with_lock(fn(e) {
+      e.push(at)
+      if e.length() > STEPS_ENDED_MOST {
+        let kept : Array[String] = []
+        for i in 0..<e.length() { if i < e.length() - STEPS_ENDED_MOST { let _ = m.remove(e[i]) } else { kept.push(e[i]) } }
+        e.clear()
+        for k in kept { e.push(k) }
+      }
+    })
+  })
 }
 
 // An answer of the sessions actor's to `command`, waited for (the actor owns the jobs).

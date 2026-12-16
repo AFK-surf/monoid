@@ -51,9 +51,9 @@ pub fn HeldMovePlans::new() -> HeldMovePlans {
 }
 
 pub fn HeldMovePlans::clear(self : HeldMovePlans) -> Unit {
-  let m = self.entries.lock()
-  m.clear()
-  self.entries.unlock()
+  self.entries.with_lock(fn(m) {
+    m.clear()
+  })
 }
 
 pub fn HeldMovePlans::set(self : HeldMovePlans, key : String, plan : MoveSnapshot) -> Unit {

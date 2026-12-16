@@ -122,22 +122,22 @@ fn ProcessMemoryDedup::finish(
   let flight_key = data_scope + "\u{0000}" + pgids_key
   let waiters : Array[Channel[Result[String, String]]] = []
   {
-    let st = self.state.lock()
-    match st.in_flight.get(flight_key) {
-      Some(f) if f.token == token => {
-        for ch in f.waiters { waiters.push(ch) }
-        let _ = st.in_flight.remove(flight_key)
-        match res {
-          Ok(raw) => {
-            let keep_ok = match st.kept.get(data_scope) { Some(prev) => token >= prev.token; None => true }
-            if keep_ok { st.kept.set(data_scope, KeptMemoryEntry::{ token: token, at: now_ms, pgids_key: pgids_key, encoded: raw }) }
+    self.state.with_lock(fn(st) {
+      match st.in_flight.get(flight_key) {
+        Some(f) if f.token == token => {
+          for ch in f.waiters { waiters.push(ch) }
+          let _ = st.in_flight.remove(flight_key)
+          match res {
+            Ok(raw) => {
+              let keep_ok = match st.kept.get(data_scope) { Some(prev) => token >= prev.token; None => true }
+              if keep_ok { st.kept.set(data_scope, KeptMemoryEntry::{ token: token, at: now_ms, pgids_key: pgids_key, encoded: raw }) }
+            }
+            Err(_) => ()
           }
-          Err(_) => ()
         }
+        _ => ()
       }
-      _ => ()
-    }
-    self.state.unlock()
+    })
   }
   for ch in waiters {
     let _ = ch.send(res)

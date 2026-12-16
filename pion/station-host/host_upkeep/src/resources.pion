@@ -214,9 +214,10 @@ pub fn WorkspaceReader::new() -> WorkspaceReader {
 }
 
 fn WorkspaceReader::kept(self : WorkspaceReader) -> Int {
-  let es = self.entries.lock()
-  let n = es.length()
-  self.entries.unlock()
+  let n = self.entries.with_lock(fn(es) {
+    let n = es.length()
+    n
+  })
   n
 }
 
@@ -289,65 +290,66 @@ fn WorkspaceReader::next_walk(self : WorkspaceReader) -> Option[(String, Int64)]
   if self.closed.load() != 0 { return None }
   let es = self.entries.lock()
   let q = self.queue.lock()
-  let run = self.running.lock()
-  let mut out : Option[(String, Int64)] = None
-  if run.length() == 0 {
-    match q.pop() {
-      Some(path) =>
-      match es.get(path) {
-        Some(raw) => match decode_reader_entry(raw) {
-          Some(e) => {
-            es.set(path, encode_reader_entry(ReaderEntry::{ ..e, queued: false, measuring: true }))
-            run.push(path)
-            out = Some((path, e.stop_after))
+  let out = self.running.with_lock(fn(run) {
+    let mut out : Option[(String, Int64)] = None
+    if run.length() == 0 {
+      match q.pop() {
+        Some(path) =>
+        match es.get(path) {
+          Some(raw) => match decode_reader_entry(raw) {
+            Some(e) => {
+              es.set(path, encode_reader_entry(ReaderEntry::{ ..e, queued: false, measuring: true }))
+              run.push(path)
+              out = Some((path, e.stop_after))
+            }
+            None => ()
           }
           None => ()
         }
         None => ()
       }
-      None => ()
     }
-  }
-  self.running.unlock()
+    out
+  })
   self.queue.unlock()
   self.entries.unlock()
   out
 }
 
 fn WorkspaceReader::finish_walk(self : WorkspaceReader, path : String, bytes : Int64, complete : Bool, now : Int64, truncated : Bool = false) -> Unit {
-  let es = self.entries.lock()
-  let run = self.running.lock()
-  if run.length() > 0 && run[0] == path { run.clear() }
-  match es.get(path) {
-    Some(raw) => match decode_reader_entry(raw) {
-      Some(e) => {
-        if self.closed.load() == 0 {
-          es.set(path, encode_reader_entry(ReaderEntry::{ ..e, measuring: false, truncated: truncated, has_reading: true, bytes: bytes, complete: complete, at: now }))
-        } else {
-          es.set(path, encode_reader_entry(ReaderEntry::{ ..e, measuring: false }))
+  self.entries.with_lock(fn(es) {
+    self.running.with_lock(fn(run) {
+      if run.length() > 0 && run[0] == path { run.clear() }
+      match es.get(path) {
+        Some(raw) => match decode_reader_entry(raw) {
+          Some(e) => {
+            if self.closed.load() == 0 {
+              es.set(path, encode_reader_entry(ReaderEntry::{ ..e, measuring: false, truncated: truncated, has_reading: true, bytes: bytes, complete: complete, at: now }))
+            } else {
+              es.set(path, encode_reader_entry(ReaderEntry::{ ..e, measuring: false }))
+            }
+          }
+          None => ()
         }
+        None => ()
       }
-      None => ()
-    }
-    None => ()
-  }
-  self.running.unlock()
-  self.entries.unlock()
+    })
+  })
 }
 
 fn WorkspaceReader::abort_walk(self : WorkspaceReader, path : String) -> Unit {
-  let es = self.entries.lock()
-  let run = self.running.lock()
-  if run.length() > 0 && run[0] == path { run.clear() }
-  match es.get(path) {
-    Some(raw) => match decode_reader_entry(raw) {
-      Some(e) => es.set(path, encode_reader_entry(ReaderEntry::{ ..e, measuring: false }))
-      None => ()
-    }
-    None => ()
-  }
-  self.running.unlock()
-  self.entries.unlock()
+  self.entries.with_lock(fn(es) {
+    self.running.with_lock(fn(run) {
+      if run.length() > 0 && run[0] == path { run.clear() }
+      match es.get(path) {
+        Some(raw) => match decode_reader_entry(raw) {
+          Some(e) => es.set(path, encode_reader_entry(ReaderEntry::{ ..e, measuring: false }))
+          None => ()
+        }
+        None => ()
+      }
+    })
+  })
 }
 
 pub struct WorkspaceWatch { data : String; gate : Mutex[Bool]; reader : WorkspaceReader }

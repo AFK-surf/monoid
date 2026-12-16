@@ -50,9 +50,9 @@ struct RemoteTreeJob {
 }
 
 fn RemoteTreeJob::deliver(self : RemoteTreeJob, res : Result[Int64, String]) -> Unit {
-  let q = self.done.lock()
-  q.push((self.token, res))
-  self.done.unlock()
+  self.done.with_lock(fn(q) {
+    q.push((self.token, res))
+  })
   let _ = self.box.try_send(Request::PlaceDrain)
   wake()
 }

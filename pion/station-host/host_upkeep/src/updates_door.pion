@@ -214,10 +214,10 @@ pub fn UpdatesDoor::lines_snapshot(self : UpdatesDoor) -> Array[SoftwareLine] {
 
 /// The actor's: the lines as they are now, and the overview told once.
 pub fn UpdatesDoor::show(self : UpdatesDoor, lines : Array[SoftwareLine]) -> Unit {
-  let held = self.lines.lock()
-  held.clear()
-  for l in lines { held.push(l) }
-  self.lines.unlock()
+  self.lines.with_lock(fn(held) {
+    held.clear()
+    for l in lines { held.push(l) }
+  })
   if self.told.fetch_add(1) == 0 { let _ = self.changes.send(true) }
 }
 

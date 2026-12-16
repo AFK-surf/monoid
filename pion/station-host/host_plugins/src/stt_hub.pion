@@ -35,12 +35,13 @@ pub fn SttEvents::new() -> SttEvents {
 /// Keeps `ev` for the actor; past `STT_EVENTS_MOST` waiting, a partial transcript is dropped (a later one of its
 /// segment says more), never a final one or an end.
 pub fn SttEvents::push(self : SttEvents, ev : SttEvent) -> Unit {
-  let q = self.items.lock()
-  let keep = q.length() < STT_EVENTS_MOST || ev.kind != "transcript" || ev.final_
-  if keep {
-    q.push(ev)
-  }
-  self.items.unlock()
+  let keep = self.items.with_lock(fn(q) {
+    let keep = q.length() < STT_EVENTS_MOST || ev.kind != "transcript" || ev.final_
+    if keep {
+      q.push(ev)
+    }
+    keep
+  })
   if keep {
     self.wake.notify()
   }
@@ -106,9 +107,9 @@ pub fn SttHub::begin(self : SttHub, ask : SttAsk, reply : host_mesh::MemberAsk, 
     Err(stt_refusal(409, "taken", "that session id is in use"))
   } else {
     slots.set(id, SttSlot::{ id, ask, inbox: SttInbox::new(), reply })
-    let q = self.queue.lock()
-    q.push(id)
-    self.queue.unlock()
+    self.queue.with_lock(fn(q) {
+      q.push(id)
+    })
     Ok(id)
   }
   self.state.unlock()
@@ -181,16 +182,17 @@ pub fn SttHub::take(self : SttHub) -> Option[SttSlot] {
 
 /// Session `id` ran to its end: let go of.
 pub fn SttHub::done(self : SttHub, id : String) -> Unit {
-  let slots = self.state.lock()
-  let _ = slots.remove(id)
-  self.state.unlock()
+  self.state.with_lock(fn(slots) {
+    let _ = slots.remove(id)
+  })
 }
 
 /// Sessions under way or waiting.
 pub fn SttHub::count(self : SttHub) -> Int {
-  let slots = self.state.lock()
-  let n = slots.length()
-  self.state.unlock()
+  let n = self.state.with_lock(fn(slots) {
+    let n = slots.length()
+    n
+  })
   n
 }
 

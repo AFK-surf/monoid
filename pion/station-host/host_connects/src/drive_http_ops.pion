@@ -639,12 +639,12 @@ fn with_drive_upload_lock[T](key : String, work : () -> T) -> T {
   let result = work()
   mu.unlock()
 
-  let locks = DRIVE_UPLOAD_LOCKS.lock()
-  match locks.get(key) {
-    Some((mu, refs)) if refs > 1 => locks.set(key, (mu, refs - 1))
-    _ => { let _ = locks.remove(key) }
-  }
-  DRIVE_UPLOAD_LOCKS.unlock()
+  DRIVE_UPLOAD_LOCKS.with_lock(fn(locks) {
+    match locks.get(key) {
+      Some((mu, refs)) if refs > 1 => locks.set(key, (mu, refs - 1))
+      _ => { let _ = locks.remove(key) }
+    }
+  })
   result
 }
 

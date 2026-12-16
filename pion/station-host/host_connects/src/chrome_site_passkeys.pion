@@ -74,9 +74,10 @@ fn ChromeHost::edit_keys(self : ChromeHost, context : String, edit : SiteKeyEdit
 }
 
 fn context_passkeys(contexts : Mutex[Map[String,Mutex[Map[String,String]]]], context : String) -> Option[Mutex[Map[String,String]]] {
-  let state = contexts.lock()
-  let keys = state.get(context)
-  contexts.unlock()
+  let keys = contexts.with_lock(fn(state) {
+    let keys = state.get(context)
+    keys
+  })
   keys
 }
 

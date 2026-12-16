@@ -74,17 +74,18 @@ struct SkillHeadCache {
 let SKILL_HEAD_CACHE : Mutex[SkillHeadCache] = Mutex::new(SkillHeadCache::{ entries: [], reads: 0, hits: 0 })
 
 fn skill_head_cache_reset_for_test() -> Unit {
-  let c = SKILL_HEAD_CACHE.lock()
-  c.entries.clear()
-  c.reads = 0
-  c.hits = 0
-  SKILL_HEAD_CACHE.unlock()
+  SKILL_HEAD_CACHE.with_lock(fn(c) {
+    c.entries.clear()
+    c.reads = 0
+    c.hits = 0
+  })
 }
 
 fn skill_head_cache_stats_for_test() -> (Int, Int, Int) {
-  let c = SKILL_HEAD_CACHE.lock()
-  let out = (c.reads, c.hits, c.entries.length())
-  SKILL_HEAD_CACHE.unlock()
+  let out = SKILL_HEAD_CACHE.with_lock(fn(c) {
+    let out = (c.reads, c.hits, c.entries.length())
+    out
+  })
   out
 }
 

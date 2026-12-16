@@ -353,9 +353,10 @@ fn execute_search_http(
   let cache_key = search_cache_key(req.typist, req.query, req.viewer, req.limit)
   let now = clock_now_ms(w)
   if req.again && only_files && req.typist != "" {
-    let m = search_cache.lock()
-    let cached = m.get(cache_key)
-    search_cache.unlock()
+    let cached = search_cache.with_lock(fn(m) {
+      let cached = m.get(cache_key)
+      cached
+    })
     match cached {
       Some((ts, body)) if now - ts < 5000L => return host_http::Reply::{ status: 200, body: body }
       _ => ()
@@ -384,9 +385,9 @@ fn execute_search_http(
   match res {
     Ok(body) => {
       if only_files && req.typist != "" {
-        let m = search_cache.lock()
-        m.set(cache_key, (now, body))
-        search_cache.unlock()
+        search_cache.with_lock(fn(m) {
+          m.set(cache_key, (now, body))
+        })
       }
       host_http::Reply::{ status: 200, body: body }
     }

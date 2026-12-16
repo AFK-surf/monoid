@@ -191,10 +191,10 @@ fn linux_x11_capture_loop(
   let capture = match proc::child_spawn(w, cap_args, linux_desktop_options(env_map)) {
     Ok(c) => c
     Err(e) => {
-      let st = slot.lock()
-      st.ended = true
-      st.err = e
-      slot.unlock()
+      slot.with_lock(fn(st) {
+        st.ended = true
+        st.err = e
+      })
       return
     }
   }
@@ -217,9 +217,9 @@ fn linux_x11_capture_loop(
           if built == raw_size {
             let done_frame = building.to_string()
             let ts = clock_monotonic_us()
-            let st = slot.lock()
-            st.latest = Some((done_frame, ts))
-            slot.unlock()
+            slot.with_lock(fn(st) {
+              st.latest = Some((done_frame, ts))
+            })
             building = Bytes::new(raw_size)
             built = 0
           }
@@ -230,10 +230,10 @@ fn linux_x11_capture_loop(
       Err(e) => { end_err = e; break }
     }
   }
-  let st = slot.lock()
-  st.ended = true
-  st.err = end_err
-  slot.unlock()
+  slot.with_lock(fn(st) {
+    st.ended = true
+    st.err = end_err
+  })
   linux_x11_kill_child(w, capture)
 }
 

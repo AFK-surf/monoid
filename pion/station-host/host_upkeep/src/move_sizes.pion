@@ -106,9 +106,9 @@ pub fn MoveSizes::open(data : String) -> MoveSizes {
 }
 
 pub fn MoveSizes::set_quiet(self : MoveSizes, on : Bool) -> Unit {
-  let m = self.state.lock()
-  if on { m.set("quiet", "1") } else { let _ = m.remove("quiet") }
-  self.state.unlock()
+  self.state.with_lock(fn(m) {
+    if on { m.set("quiet", "1") } else { let _ = m.remove("quiet") }
+  })
 }
 
 fn parse_size_line(raw : String) -> Option[base_codec::Json] {
@@ -472,9 +472,9 @@ fn MoveSizes::history_of(self : MoveSizes, db_path : String, home : String, ws :
     return if any { Some(sum) } else { None }
   }
   let mut needs_settle = false
-  let m0 = self.state.lock()
-  for k in matched { if m0.contains("s:" + k) || !m0.contains("l:" + k) { needs_settle = true; break } }
-  self.state.unlock()
+  self.state.with_lock(fn(m0) {
+    for k in matched { if m0.contains("s:" + k) || !m0.contains("l:" + k) { needs_settle = true; break } }
+  })
   if needs_settle { self.settle(db_path) }
   let m = self.state.lock()
   let mut sum = 0.0

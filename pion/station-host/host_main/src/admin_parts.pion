@@ -407,16 +407,17 @@ fn register_admin_parts(
       let arr = match base_codec::json_parse(raw) { Ok(Arr(xs)) if xs.length() >= 1 => xs; _ => return parts_err(400, "invalid args") }
       let prof = arr[0]
       let pid = station_common::json_str_field(prof, "id").unwrap_or("")
-      let m = fp_cache.lock()
-      let cached = m.get(pid)
-      fp_cache.unlock()
+      let cached = fp_cache.with_lock(fn(m) {
+        let cached = m.get(pid)
+        cached
+      })
       match cached {
         Some(fp) => parts_json_ok(base_codec::json_str(fp))
         None => {
           let fp = compute_profile_fp(w, data, prof)
-          let m2 = fp_cache.lock()
-          m2.set(pid, fp)
-          fp_cache.unlock()
+          fp_cache.with_lock(fn(m2) {
+            m2.set(pid, fp)
+          })
           parts_json_ok(base_codec::json_str(fp))
         }
       }
@@ -429,9 +430,9 @@ fn register_admin_parts(
       let prof = arr[0]
       let pid = station_common::json_str_field(prof, "id").unwrap_or("")
       let fp = compute_profile_fp(w, data, prof)
-      let m = fp_cache.lock()
-      m.set(pid, fp)
-      fp_cache.unlock()
+      fp_cache.with_lock(fn(m) {
+        m.set(pid, fp)
+      })
       parts_json_ok(base_codec::json_obj([("fingerprint", base_codec::json_str(fp))]))
     })
   }))

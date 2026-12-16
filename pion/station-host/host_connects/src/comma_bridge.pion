@@ -4,43 +4,45 @@ import "js_json"
 
 // CommaBridge sends requests to workers and keeps changes for the index keeper.
 pub fn CommaBridge::set_auth_failed(self : CommaBridge, connect_id : String, sig : String) -> Unit {
-  let m = self.auth_failed.lock()
-  m.set(connect_id, sig)
-  self.auth_failed.unlock()
+  self.auth_failed.with_lock(fn(m) {
+    m.set(connect_id, sig)
+  })
 }
 
 pub fn CommaBridge::clear_auth_failed(self : CommaBridge, connect_id : String) -> Unit {
-  let m = self.auth_failed.lock()
-  let _ = m.remove(connect_id)
-  self.auth_failed.unlock()
+  self.auth_failed.with_lock(fn(m) {
+    let _ = m.remove(connect_id)
+  })
 }
 
 pub fn CommaBridge::is_auth_failed(self : CommaBridge, connect_id : String, sig : String) -> Bool {
-  let m = self.auth_failed.lock()
-  let matched = match m.get(connect_id) {
-    Some(prev) => prev == sig
-    None => false
-  }
-  self.auth_failed.unlock()
+  let matched = self.auth_failed.with_lock(fn(m) {
+    let matched = match m.get(connect_id) {
+      Some(prev) => prev == sig
+      None => false
+    }
+    matched
+  })
   matched
 }
 
 pub fn CommaBridge::register_worker(self : CommaBridge, connect_id : String, ch : Channel[CommaOutboundCmd]) -> Unit {
-  let m = self.workers.lock()
-  m.set(connect_id, ch)
-  self.workers.unlock()
+  self.workers.with_lock(fn(m) {
+    m.set(connect_id, ch)
+  })
 }
 
 pub fn CommaBridge::unregister_worker(self : CommaBridge, connect_id : String) -> Unit {
-  let m = self.workers.lock()
-  let _ = m.remove(connect_id)
-  self.workers.unlock()
+  self.workers.with_lock(fn(m) {
+    let _ = m.remove(connect_id)
+  })
 }
 
 pub fn CommaBridge::has_worker(self : CommaBridge, connect_id : String) -> Bool {
-  let m = self.workers.lock()
-  let ok = m.get(connect_id).is_some()
-  self.workers.unlock()
+  let ok = self.workers.with_lock(fn(m) {
+    let ok = m.get(connect_id).is_some()
+    ok
+  })
   ok
 }
 
@@ -49,9 +51,10 @@ pub fn CommaBridge::reconcile_connects(self : CommaBridge) -> Unit {
 }
 
 pub fn CommaBridge::send_outbound(self : CommaBridge, connect_id : String, cmd : CommaOutboundCmd) -> Result[Unit, String] {
-  let m = self.workers.lock()
-  let ch_opt = m.get(connect_id)
-  self.workers.unlock()
+  let ch_opt = self.workers.with_lock(fn(m) {
+    let ch_opt = m.get(connect_id)
+    ch_opt
+  })
   match ch_opt {
     Some(ch) => if ch.send(move cmd) { Ok(()) } else { Err("comma connect " + connect_id + " is closed") }
     None if connect_id.contains("@") => if self.relayed_out.send(CommaRelayedOut::{ connect_id: connect_id, cmd: move cmd }) { Ok(()) } else { Err("comma connect " + connect_id + " is closed") }

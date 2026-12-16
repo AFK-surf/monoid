@@ -131,11 +131,11 @@ struct PaceFetched {
 }
 
 fn pace_read_cache_clear() -> Unit {
-  let book = PACE_READ_CACHE.lock()
-  book.states.clear()
-  book.flights.clear()
-  book.muts.clear()
-  PACE_READ_CACHE.unlock()
+  PACE_READ_CACHE.with_lock(fn(book) {
+    book.states.clear()
+    book.flights.clear()
+    book.muts.clear()
+  })
 }
 
 fn pace_snap_of(s : PaceReadState) -> PaceReadSnap {
@@ -149,12 +149,13 @@ fn pace_read_actor_version(data : String, db : sql_db::Db, now : Int64) -> (Opti
   let dv = match stats_age_data_version(db) { Ok(v) => v; Err(_) => -1L }
   let minute = now / 60000L
   let now_hour = now / PACE_HOUR_MS
-  let book = PACE_READ_CACHE.lock()
-  let out = match book.states.get(data) {
-    Some(s) if dv >= 0L && s.spend_minute == minute && s.quota_hour == now_hour && s.last_data_version == dv => Some(s.version)
-    _ => None
-  }
-  PACE_READ_CACHE.unlock()
+  let out = PACE_READ_CACHE.with_lock(fn(book) {
+    let out = match book.states.get(data) {
+      Some(s) if dv >= 0L && s.spend_minute == minute && s.quota_hour == now_hour && s.last_data_version == dv => Some(s.version)
+      _ => None
+    }
+    out
+  })
   (out, dv)
 }
 

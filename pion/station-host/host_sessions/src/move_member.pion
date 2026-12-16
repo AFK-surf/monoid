@@ -8,15 +8,16 @@ import "sql_db"
 import "station_common"
 
 fn MovingOut::includes_session(self : MovingOut, key : String) -> Bool {
-  let m = self.chats.lock()
-  let mut found = false
-  for id in m.keys() {
-    match m.get(id) {
-      Some(c) if c.sessions.contains(key) => { found = true; break }
-      _ => ()
+  let found = self.chats.with_lock(fn(m) {
+    let mut found = false
+    for id in m.keys() {
+      match m.get(id) {
+        Some(c) if c.sessions.contains(key) => { found = true; break }
+        _ => ()
+      }
     }
-  }
-  self.chats.unlock()
+    found
+  })
   found
 }
 

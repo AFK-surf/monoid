@@ -289,9 +289,10 @@ fn save_request_needs_held(r : base_codec::Json) -> Bool {
 pub fn VaultDoor::is_save_lost(self : VaultDoor, ws : String, id : String, body : base_codec::Json) -> Bool {
   if !save_request_needs_held(body) { return false }
   if self.actor.handover.previous_gone.load() == 0 { return false }
-  let staged = self.actor.unsaved.lock()
-  let held = staged.contains(unsaved_key(ws, id)) || staged.contains(unsaved_key("", id))
-  self.actor.unsaved.unlock()
+  let held = self.actor.unsaved.with_lock(fn(staged) {
+    let held = staged.contains(unsaved_key(ws, id)) || staged.contains(unsaved_key("", id))
+    held
+  })
   !held
 }
 

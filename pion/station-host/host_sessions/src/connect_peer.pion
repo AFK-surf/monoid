@@ -93,15 +93,16 @@ fn handle_connect_bots(
 /// (Node `sessions/hub.ts:2906-2911`).
 fn is_told_bot_notice(told_bots : Mutex[Map[String, Array[String]]], user : String, text : String) -> Bool {
   if user == "" || !text.trim().ends_with(NOTICE_MARK) { return false }
-  let m = told_bots.lock()
-  let mut matched = false
-  for peer in m.keys() {
-    match m.get(peer) {
-      Some(bots) if bots.contains(user) => { matched = true; break }
-      _ => ()
+  let matched = told_bots.with_lock(fn(m) {
+    let mut matched = false
+    for peer in m.keys() {
+      match m.get(peer) {
+        Some(bots) if bots.contains(user) => { matched = true; break }
+        _ => ()
+      }
     }
-  }
-  told_bots.unlock()
+    matched
+  })
   matched
 }
 
@@ -360,9 +361,9 @@ fn execute_connect_call(
           }
         }
       }
-      let m = uploads.lock()
-      m.set(path, ConnectUploadRecord::{ owner, dir, size })
-      uploads.unlock()
+      uploads.with_lock(fn(m) {
+        m.set(path, ConnectUploadRecord::{ owner, dir, size })
+      })
       Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_obj([("path", base_codec::json_str(path))]))]), None))
     }
     "post" => {

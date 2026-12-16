@@ -23,19 +23,20 @@ import "sql_db"
 let ACTIVE_READ_CANCEL : Mutex[Array[host_runtime::CancelToken]] = Mutex::new([])
 
 pub fn set_active_read_cancel(tok : Option[host_runtime::CancelToken]) -> Unit {
-  let cur = ACTIVE_READ_CANCEL.lock()
-  cur.clear()
-  match tok {
-    Some(t) => cur.push(t)
-    None => ()
-  }
-  ACTIVE_READ_CANCEL.unlock()
+  ACTIVE_READ_CANCEL.with_lock(fn(cur) {
+    cur.clear()
+    match tok {
+      Some(t) => cur.push(t)
+      None => ()
+    }
+  })
 }
 
 fn active_read_cancel() -> host_runtime::CancelToken {
-  let cur = ACTIVE_READ_CANCEL.lock()
-  let out = if cur.length() > 0 { cur[0] } else { host_runtime::CancelToken::new() }
-  ACTIVE_READ_CANCEL.unlock()
+  let out = ACTIVE_READ_CANCEL.with_lock(fn(cur) {
+    let out = if cur.length() > 0 { cur[0] } else { host_runtime::CancelToken::new() }
+    out
+  })
   out
 }
 

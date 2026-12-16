@@ -77,9 +77,10 @@ let OVERVIEW_BUILT_AT_CACHE : Mutex[Map[String, Option[Int64]]] = Mutex::new(Map
 fn release_built_at(assets : String) -> Option[Int64] {
   if assets == "" { return None }
   let cached : Option[Option[Int64]] = {
-    let m = OVERVIEW_BUILT_AT_CACHE.lock()
-    let v = m.get(assets)
-    OVERVIEW_BUILT_AT_CACHE.unlock()
+    let v = OVERVIEW_BUILT_AT_CACHE.with_lock(fn(m) {
+      let v = m.get(assets)
+      v
+    })
     v
   }
   match cached {
@@ -91,9 +92,9 @@ fn release_built_at(assets : String) -> Option[Int64] {
     Ok(Some(raw)) => station_ops::parse_built_at(raw)
     _ => None
   }
-  let m = OVERVIEW_BUILT_AT_CACHE.lock()
-  m.set(assets, found)
-  OVERVIEW_BUILT_AT_CACHE.unlock()
+  OVERVIEW_BUILT_AT_CACHE.with_lock(fn(m) {
+    m.set(assets, found)
+  })
   found
 }
 

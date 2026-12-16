@@ -282,13 +282,13 @@ pub fn VaultDoor::cancel_request(
   if res.is_ok() {
     let rid = request_id.trim()
     unsaved_drop(Some(self.actor.unsaved), caller.workspace, rid)
-    let entries = self.actor.held.lock()
-    let k = held_key(caller.workspace, rid)
-    match entries.get(k) {
-      Some(Pending(_, _)) => { let _ = entries.remove(k) }
-      _ => ()
-    }
-    self.actor.held.unlock()
+    self.actor.held.with_lock(fn(entries) {
+      let k = held_key(caller.workspace, rid)
+      match entries.get(k) {
+        Some(Pending(_, _)) => { let _ = entries.remove(k) }
+        _ => ()
+      }
+    })
   }
   res
 }

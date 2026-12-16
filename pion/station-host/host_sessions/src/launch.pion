@@ -61,16 +61,17 @@ fn runner_exe_dir_candidates(w : World, name : String) -> Array[String] {
 
 fn cached_posix_runner(w : World, assets : String) -> RunnerSourceState {
   let key = env_get(w, "STILLFAIL_RUNNER").unwrap_or("") + "\u{0}" + assets
-  let m = POSIX_RUNNER_CACHE.lock()
-  let hit = m.get(key)
-  POSIX_RUNNER_CACHE.unlock()
+  let hit = POSIX_RUNNER_CACHE.with_lock(fn(m) {
+    let hit = m.get(key)
+    hit
+  })
   let found = match hit {
     Some(v) => v
     None => {
       let v = raw_runner_binary(w, assets)
-      let m2 = POSIX_RUNNER_CACHE.lock()
-      m2.set(key, v)
-      POSIX_RUNNER_CACHE.unlock()
+      POSIX_RUNNER_CACHE.with_lock(fn(m2) {
+        m2.set(key, v)
+      })
       v
     }
   }

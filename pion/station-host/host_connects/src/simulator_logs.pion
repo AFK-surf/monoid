@@ -50,12 +50,12 @@ pub fn SimulatorDebug::clone(self : SimulatorDebug) -> SimulatorDebug {
 }
 
 fn SimulatorDebug::forget_logs(self : SimulatorDebug, udid : String) -> Unit {
-  let book = self.feeds.lock()
-  if let Some(feed) = book.get(udid) {
-    book.remove(udid)
-    host_runtime::cancel(feed.stop)
-  }
-  self.feeds.unlock()
+  self.feeds.with_lock(fn(book) {
+    if let Some(feed) = book.get(udid) {
+      book.remove(udid)
+      host_runtime::cancel(feed.stop)
+    }
+  })
 }
 
 fn SimulatorDebug::read(self : SimulatorDebug, udid : String, after : Int64) -> Result[String,String] {
@@ -131,11 +131,11 @@ fn decode_simulator_log(line : String) -> Option[SimulatorLogLine] {
 fn SimulatorLogFeed::record(self : SimulatorLogFeed, line : String) -> Unit {
   if let Some(decoded) = decode_simulator_log(line) {
     let held = self.state.lock()
-    let ring = self.lines.lock()
-    if ring.length() < LOGS_HELD { ring.push(decoded) }
-    else { ring[(held.next%LOGS_HELD.to_int64()).to_int()] = decoded }
-    self.state.set(SimulatorLogState::{..held,next:held.next+1L})
-    self.lines.unlock()
+    self.lines.with_lock(fn(ring) {
+      if ring.length() < LOGS_HELD { ring.push(decoded) }
+      else { ring[(held.next%LOGS_HELD.to_int64()).to_int()] = decoded }
+      self.state.set(SimulatorLogState::{..held,next:held.next+1L})
+    })
     self.state.unlock()
   }
 }

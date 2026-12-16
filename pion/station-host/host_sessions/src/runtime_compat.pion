@@ -760,9 +760,10 @@ fn project_sse_piece(compat : RuntimeCompat, text : String) -> String {
 }
 
 fn sse_cache_parses() -> Int {
-  let c = SSE_FRAME_CACHE.lock()
-  let n = c.parses
-  SSE_FRAME_CACHE.unlock()
+  let n = SSE_FRAME_CACHE.with_lock(fn(c) {
+    let n = c.parses
+    n
+  })
   n
 }
 

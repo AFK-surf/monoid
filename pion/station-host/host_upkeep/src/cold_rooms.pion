@@ -246,24 +246,25 @@ fn ColdPackQueue::acquire_cancellable(self : ColdPackQueue, t : host_runtime::Ca
 }
 
 fn ColdPackQueue::cancel_pack(self : ColdPackQueue, key : String) -> Bool {
-  let q = self.queue.lock()
-  let mut cancelled_any = false
-  if q.length() > 1 {
-    let active = q[0]
-    let kept : Array[(String, Option[Channel[Bool]])] = [active]
-    for i in 1..<q.length() {
-      let w = q[i]
-      if w.0 == key {
-        if let Some(ch) = w.1 { let _ = ch.send(false) }
-        cancelled_any = true
-      } else {
-        kept.push(w)
+  let cancelled_any = self.queue.with_lock(fn(q) {
+    let mut cancelled_any = false
+    if q.length() > 1 {
+      let active = q[0]
+      let kept : Array[(String, Option[Channel[Bool]])] = [active]
+      for i in 1..<q.length() {
+        let w = q[i]
+        if w.0 == key {
+          if let Some(ch) = w.1 { let _ = ch.send(false) }
+          cancelled_any = true
+        } else {
+          kept.push(w)
+        }
       }
+      q.clear()
+      for w in kept { q.push(w) }
     }
-    q.clear()
-    for w in kept { q.push(w) }
-  }
-  self.queue.unlock()
+    cancelled_any
+  })
   cancelled_any
 }
 

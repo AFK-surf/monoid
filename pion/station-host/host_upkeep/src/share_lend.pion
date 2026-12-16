@@ -628,9 +628,9 @@ fn Lending::mar_ready(self : Lending, id : String, expires : Int64, now : Int64)
 fn Sharing::mar_keep(self : Sharing,w : Option[World],now : Int64) -> Unit {
   self.lending.mar_due = -1L
   let ids : Array[String] = []
-  let active = self.local_active.lock()
-  for id in active.keys() { if active[id] > 0 { ids.push(id) } }
-  self.local_active.unlock()
+  self.local_active.with_lock(fn(active) {
+    for id in active.keys() { if active[id] > 0 { ids.push(id) } }
+  })
   for id in self.lending.mar_retry.keys() {
     if !ids.contains(id) { let _ = self.lending.mar_retry.remove(id) }
   }

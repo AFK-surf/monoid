@@ -64,16 +64,17 @@ pub fn configured_roots_from_cfg(cfg : base_codec::Json, viewer : DriveViewer) -
 }
 
 pub fn DriveHttpState::cached_root_state(self : DriveHttpState, path : String) -> Option[String] {
-  let m = self.helper_root_states.lock()
-  let v = m.get(path)
-  self.helper_root_states.unlock()
+  let v = self.helper_root_states.with_lock(fn(m) {
+    let v = m.get(path)
+    v
+  })
   v
 }
 
 pub fn DriveHttpState::set_cached_root_state(self : DriveHttpState, path : String, state : String) -> Unit {
-  let m = self.helper_root_states.lock()
-  m.set(path, state)
-  self.helper_root_states.unlock()
+  self.helper_root_states.with_lock(fn(m) {
+    m.set(path, state)
+  })
 }
 
 /// Off-actor refresh of configured root states into `DriveHttpState.helper_root_states` (works on Linux, macOS, Windows).

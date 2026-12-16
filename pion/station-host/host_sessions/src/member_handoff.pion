@@ -24,21 +24,22 @@ let HANDOFFS : Mutex[Array[(String, String)]] = Mutex::new([])
 fn handoff_err(status : Int, why : String) -> host_http::Reply { said(status, why) }
 
 fn kept_handoff(k : String) -> Option[String] {
-  let m = HANDOFFS.lock()
-  let mut out : Option[String] = None
-  for kv in m { if kv.0 == k { out = Some(kv.1) } }
-  HANDOFFS.unlock()
+  let out = HANDOFFS.with_lock(fn(m) {
+    let mut out : Option[String] = None
+    for kv in m { if kv.0 == k { out = Some(kv.1) } }
+    out
+  })
   out
 }
 
 fn keep_handoff(k : String, v : String) -> Unit {
-  let m = HANDOFFS.lock()
-  let next : Array[(String, String)] = []
-  for kv in m { if kv.0 != k { next.push(kv) } }
-  next.push((k, v))
-  m.clear()
-  for i in 0..<next.length() { if i >= next.length() - HANDOFFS_KEPT { m.push(next[i]) } }
-  HANDOFFS.unlock()
+  HANDOFFS.with_lock(fn(m) {
+    let next : Array[(String, String)] = []
+    for kv in m { if kv.0 != k { next.push(kv) } }
+    next.push((k, v))
+    m.clear()
+    for i in 0..<next.length() { if i >= next.length() - HANDOFFS_KEPT { m.push(next[i]) } }
+  })
 }
 
 // What a body names, trimmed and cut to 200 (copies.ts `named`), None where nothing.

@@ -20,9 +20,10 @@ fn keep_updates_door(door : Option[host_upkeep::UpdatesDoor]) -> Unit {
 
 /// The overview's `updates` (updates.ts `get` in the station's language); None where this host has no updates.
 fn updates_view(w : World, data : String) -> Option[base_codec::Json] {
-  let held = UPDATES_SEEN.lock()
-  let door = if held.length() > 0 { Some(held[0]) } else { None }
-  UPDATES_SEEN.unlock()
+  let door = UPDATES_SEEN.with_lock(fn(held) {
+    let door = if held.length() > 0 { Some(held[0]) } else { None }
+    door
+  })
   match door { Some(d) => Some(d.view(w, data, "")); None => None }
 }
 

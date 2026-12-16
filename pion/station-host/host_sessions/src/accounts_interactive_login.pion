@@ -100,35 +100,38 @@ let LOGIN_BROWSER_WAIT_MS : Int64 = 15000L
 // Microsecond in-memory attempt to cancel before commit. Returns `true` if cancelled (actor may schedule
 // off-actor home cleanup), or `false` if worker already entered `Committing`.
 fn LoginCommitGate::try_cancel(self : LoginCommitGate) -> Bool {
-  let st = self.mu.lock()
-  let ok = if st[0] == 0 {
-    st[0] = 1
-    true
-  } else {
-    st[0] == 1
-  }
-  self.mu.unlock()
+  let ok = self.mu.with_lock(fn(st) {
+    let ok = if st[0] == 0 {
+      st[0] = 1
+      true
+    } else {
+      st[0] == 1
+    }
+    ok
+  })
   ok
 }
 
 // Microsecond in-memory attempt by `LoginFinish` worker to claim commit ownership before touching disk.
 fn LoginCommitGate::try_begin_commit(self : LoginCommitGate, cancel : host_runtime::CancelToken) -> Bool {
-  let st = self.mu.lock()
-  let ok = if st[0] == 0 && !host_runtime::cancelled(cancel) {
-    st[0] = 2
-    true
-  } else {
-    if st[0] == 0 { st[0] = 1 }
-    false
-  }
-  self.mu.unlock()
+  let ok = self.mu.with_lock(fn(st) {
+    let ok = if st[0] == 0 && !host_runtime::cancelled(cancel) {
+      st[0] = 2
+      true
+    } else {
+      if st[0] == 0 { st[0] = 1 }
+      false
+    }
+    ok
+  })
   ok
 }
 
 fn LoginCommitGate::is_committed(self : LoginCommitGate) -> Bool {
-  let st = self.mu.lock()
-  let yes = st[0] == 2
-  self.mu.unlock()
+  let yes = self.mu.with_lock(fn(st) {
+    let yes = st[0] == 2
+    yes
+  })
   yes
 }
 

@@ -95,9 +95,10 @@ fn VaultDoor::socket_command(self : VaultDoor,w : World,grant : RunGrant,cmd : S
   let _ = fs_remove(w,dir + "/ca.pem")
   let _ = vault_remove_directory(dir.as_cstr())
   let res = result.recv().unwrap_or(Err("grant command stopped"))
-  let f = rsa512_refused.lock()
-  let refused = f[0]
-  rsa512_refused.unlock()
+  let refused = rsa512_refused.with_lock(fn(f) {
+    let refused = f[0]
+    refused
+  })
   match res {
     Ok(r) if refused => {
       let hint = "SSH agent refused rsa-sha2-512 on this Pion station. Retry with -o PubkeyAcceptedAlgorithms=rsa-sha2-256 (or an Ed25519 key)."

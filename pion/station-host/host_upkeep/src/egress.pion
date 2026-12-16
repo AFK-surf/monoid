@@ -116,9 +116,10 @@ pub fn EgressLook::trace_at(url : String) -> EgressLook {
 }
 
 pub fn EgressLook::now(self : EgressLook) -> Option[Egress] {
-  let st = self.state.lock()
-  let out = st.seen
-  self.state.unlock()
+  let out = self.state.with_lock(fn(st) {
+    let out = st.seen
+    out
+  })
   out
 }
 
@@ -142,13 +143,13 @@ pub fn EgressLook::start_if_due(self : EgressLook, now_ms : Int64) -> Bool {
 /// lookup retains the last-good reading.
 pub fn EgressLook::run_started(self : EgressLook, wake : Int) -> Unit {
   let res = (self.ask)(wake)
-  let st = self.state.lock()
-  match res {
-    Ok(body) => st.seen = egress_of(body)
-    Err(_) => ()
-  }
-  st.looking = false
-  self.state.unlock()
+  self.state.with_lock(fn(st) {
+    match res {
+      Ok(body) => st.seen = egress_of(body)
+      Err(_) => ()
+    }
+    st.looking = false
+  })
 }
 
 /// `run_started` until `stop`: a station stopping never waits on Cloudflare's answer.
@@ -156,9 +157,9 @@ pub fn EgressLook::run_started_until(self : EgressLook, w : World, stop : host_r
   let wake = if host_runtime::cancelled(stop) { -1 } else { host_runtime::subscribe(stop) }
   if wake < 0 {
     // (stopping, or no descriptor to stop it by: not asked, the claim let go)
-    let st = self.state.lock()
-    st.looking = false
-    self.state.unlock()
+    self.state.with_lock(fn(st) {
+      st.looking = false
+    })
     return
   }
   self.run_started(wake)
@@ -178,13 +179,13 @@ pub fn EgressLook::look(self : EgressLook, wake : Int) -> Unit {
 
   let res = (self.ask)(wake)
 
-  let st2 = self.state.lock()
-  match res {
-    Ok(body) => st2.seen = egress_of(body)
-    Err(_) => ()
-  }
-  st2.looking = false
-  self.state.unlock()
+  self.state.with_lock(fn(st2) {
+    match res {
+      Ok(body) => st2.seen = egress_of(body)
+      Err(_) => ()
+    }
+    st2.looking = false
+  })
 }
 
 /// The station's own look (services.ts `new Host(..., new EgressLook())`): followed from the start, read by every host

@@ -44,9 +44,10 @@ pub fn GpuSampleCache::new() -> GpuSampleCache {
 }
 
 pub fn GpuSampleCache::cached_json(self : GpuSampleCache) -> String {
-  let st = self.state.lock()
-  let out = if st.has_cached { st.cached } else { "null" }
-  self.state.unlock()
+  let out = self.state.with_lock(fn(st) {
+    let out = if st.has_cached { st.cached } else { "null" }
+    out
+  })
   out
 }
 
@@ -59,11 +60,11 @@ pub fn GpuSampleCache::cached(self : GpuSampleCache) -> base_codec::Json {
 
 fn GpuSampleCache::seed_cached(self : GpuSampleCache, value : base_codec::Json, at : Int64) -> Unit {
   let raw = base_codec::json_stringify(value)
-  let st = self.state.lock()
-  st.cached = raw
-  st.cached_at = at
-  st.has_cached = true
-  self.state.unlock()
+  self.state.with_lock(fn(st) {
+    st.cached = raw
+    st.cached_at = at
+    st.has_cached = true
+  })
 }
 
 pub fn GpuSampleCache::begin_read(self : GpuSampleCache, now_ms : Int64) -> GpuReadStep {

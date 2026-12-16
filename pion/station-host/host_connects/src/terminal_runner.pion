@@ -839,13 +839,13 @@ pub fn TerminalEventsQueue::new() -> TerminalEventsQueue {
 
 pub fn TerminalEventsQueue::push(self : TerminalEventsQueue, workspace : String, body : String) -> Unit {
   if workspace == "" { return }
-  let m = self.pending.lock()
-  m.set(own_str(workspace), own_str(body))
-  if self.notified.load() == 0 {
-    self.notified.store(1)
-    let _ = self.wake.send(())
-  }
-  self.pending.unlock()
+  self.pending.with_lock(fn(m) {
+    m.set(own_str(workspace), own_str(body))
+    if self.notified.load() == 0 {
+      self.notified.store(1)
+      let _ = self.wake.send(())
+    }
+  })
 }
 
 pub fn TerminalEventsQueue::wait(self : TerminalEventsQueue) -> Option[Unit] {
@@ -858,12 +858,12 @@ pub fn TerminalEventsQueue::wait_timeout(self : TerminalEventsQueue, ms : Int64)
 
 pub fn TerminalEventsQueue::drain(self : TerminalEventsQueue) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
-  let m = self.pending.lock()
-  for k in m.keys() { match m.get(k) { Some(v) => out.push((own_str(k), own_str(v))), None => () } }
-  m.clear()
-  let _ = self.wake.try_recv()
-  self.notified.store(0)
-  self.pending.unlock()
+  self.pending.with_lock(fn(m) {
+    for k in m.keys() { match m.get(k) { Some(v) => out.push((own_str(k), own_str(v))), None => () } }
+    m.clear()
+    let _ = self.wake.try_recv()
+    self.notified.store(0)
+  })
   out
 }
 

@@ -124,9 +124,9 @@ fn put_stale(db : sql_db::Db, kept : Array[(String, KeptWrite)], now : Int64) ->
 fn OnceBook::due_by(self : OnceBook, first : Int64) -> Unit {
   if first < 0L { return }
   let _ = self.slots.lock()
-  let a = self.ages.lock()
-  if a.due < 0L || first + ONCE_KEEP_MS < a.due { a.due = first + ONCE_KEEP_MS }
-  self.ages.unlock()
+  self.ages.with_lock(fn(a) {
+    if a.due < 0L || first + ONCE_KEEP_MS < a.due { a.due = first + ONCE_KEEP_MS }
+  })
   self.slots.unlock()
 }
 
@@ -141,17 +141,17 @@ pub fn OnceBook::recover(self : OnceBook, db : sql_db::Db, now : Int64) -> Optio
     Ok(_) => {
       self.sweep_due_from(db, now)
       let _ = self.slots.lock()
-      let a = self.ages.lock()
-      a.ready = true
-      self.ages.unlock()
+      self.ages.with_lock(fn(a) {
+        a.ready = true
+      })
       self.slots.unlock()
       said
     }
     Err(e) => {
       let _ = self.slots.lock()
-      let a = self.ages.lock()
-      a.due = now + KEPT_SENDS_SWEEP_BACKOFF_MS
-      self.ages.unlock()
+      self.ages.with_lock(fn(a) {
+        a.due = now + KEPT_SENDS_SWEEP_BACKOFF_MS
+      })
       self.slots.unlock()
       Some(e)
     }
@@ -170,10 +170,10 @@ fn OnceBook::recover_store(self : OnceBook, db : sql_db::Db, now : Int64) -> Res
     match put_stale(db, sends, now) { Ok(_) => (); Err(e) => return Err("the kept sends file is not in the store yet: " + e) }
     let _ = station_sys::unlink(kept_sends_file(self.data))
     let _ = self.slots.lock()
-    let a2 = self.ages.lock()
-    a2.file_sends = []
-    a2.file_read = false
-    self.ages.unlock()
+    self.ages.with_lock(fn(a2) {
+      a2.file_sends = []
+      a2.file_read = false
+    })
     self.slots.unlock()
   }
   let mut lo = now - ONCE_KEEP_MS + 1L
@@ -214,9 +214,9 @@ fn OnceBook::sweep_due_from(self : OnceBook, db : sql_db::Db, now : Int64) -> Un
     Err(_) => now + KEPT_SENDS_SWEEP_BACKOFF_MS
   }
   let _ = self.slots.lock()
-  let a = self.ages.lock()
-  a.due = due
-  self.ages.unlock()
+  self.ages.with_lock(fn(a) {
+    a.due = due
+  })
   self.slots.unlock()
 }
 
@@ -243,9 +243,9 @@ pub fn OnceBook::sweep(self : OnceBook, db : sql_db::Db, now : Int64) -> Int64 {
         Ok(_) => self.sweep_due_from(db, now)
         Err(_) => {
           let _ = self.slots.lock()
-          let a2 = self.ages.lock()
-          a2.due = now + KEPT_SENDS_SWEEP_BACKOFF_MS
-          self.ages.unlock()
+          self.ages.with_lock(fn(a2) {
+            a2.due = now + KEPT_SENDS_SWEEP_BACKOFF_MS
+          })
           self.slots.unlock()
         }
       }

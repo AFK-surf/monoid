@@ -143,9 +143,9 @@ fn register_admin_handover(
         _ => ()
       }
       let snap : Array[String] = []
-      let list = kept_sends.lock()
-      for raw in list { snap.push(raw) }
-      kept_sends.unlock()
+      kept_sends.with_lock(fn(list) {
+        for raw in list { snap.push(raw) }
+      })
       let out : Array[base_codec::Json] = []
       for raw in snap {
         match base_codec::json_parse(raw) {

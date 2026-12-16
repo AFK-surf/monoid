@@ -199,43 +199,45 @@ fn part_have_json(have : Int64) -> String {
 }
 
 fn UploadPartsBook::acquire_id_lock(self : UploadPartsBook, id : String) -> Mutex[Unit] {
-  let locks = self.locks.lock()
-  let slot = match locks.get(id) {
-    Some(existing) => UploadIdSlot::{ mu: existing.mu, refs: existing.refs + 1 }
-    None => UploadIdSlot::{ mu: Mutex::new(()), refs: 1 }
-  }
-  locks.set(id, slot)
-  let m = slot.mu
-  self.locks.unlock()
+  let m = self.locks.with_lock(fn(locks) {
+    let slot = match locks.get(id) {
+      Some(existing) => UploadIdSlot::{ mu: existing.mu, refs: existing.refs + 1 }
+      None => UploadIdSlot::{ mu: Mutex::new(()), refs: 1 }
+    }
+    locks.set(id, slot)
+    let m = slot.mu
+    m
+  })
   m
 }
 
 fn UploadPartsBook::release_id_lock(self : UploadPartsBook, id : String) -> Unit {
-  let locks = self.locks.lock()
-  match locks.get(id) {
-    Some(existing) if existing.refs > 1 => locks.set(id, UploadIdSlot::{ mu: existing.mu, refs: existing.refs - 1 })
-    _ => { let _ = locks.remove(id) }
-  }
-  self.locks.unlock()
+  self.locks.with_lock(fn(locks) {
+    match locks.get(id) {
+      Some(existing) if existing.refs > 1 => locks.set(id, UploadIdSlot::{ mu: existing.mu, refs: existing.refs - 1 })
+      _ => { let _ = locks.remove(id) }
+    }
+  })
 }
 
 fn UploadPartsBook::check_assembled(self : UploadPartsBook, id : String, now : Int64) -> Option[AssembledUpload] {
-  let assembled = self.assembled.lock()
-  for k in assembled.keys() {
-    match assembled.get(k) {
-      Some(v) if now - v.at > ASSEMBLED_KEEP_MS => { let _ = assembled.remove(k) }
-      _ => ()
+  let hit = self.assembled.with_lock(fn(assembled) {
+    for k in assembled.keys() {
+      match assembled.get(k) {
+        Some(v) if now - v.at > ASSEMBLED_KEEP_MS => { let _ = assembled.remove(k) }
+        _ => ()
+      }
     }
-  }
-  let hit = assembled.get(id)
-  self.assembled.unlock()
+    let hit = assembled.get(id)
+    hit
+  })
   hit
 }
 
 fn UploadPartsBook::record_assembled(self : UploadPartsBook, id : String, now : Int64, name : String, path : String, size : Int64) -> Unit {
-  let assembled = self.assembled.lock()
-  assembled.set(id, AssembledUpload::{ at: now, name: name, path: path, size: size })
-  self.assembled.unlock()
+  self.assembled.with_lock(fn(assembled) {
+    assembled.set(id, AssembledUpload::{ at: now, name: name, path: path, size: size })
+  })
 }
 
 fn UploadPartsBook::record_known(self : UploadPartsBook, dir_real : String, sha256 : String, path : String) -> Unit {
@@ -244,23 +246,24 @@ fn UploadPartsBook::record_known(self : UploadPartsBook, dir_real : String, sha2
     None => return
   }
   let key = dir_real + "\u{0}" + sha256
-  let contents = self.contents.lock()
-  let _ = contents.remove(key)
-  contents.set(key, KnownUpload::{ path: path, size: fs.size, mtime_ms: fs.mtime_ms })
-  if contents.length() > CONTENTS_KEEP {
-    for old in contents.keys() {
-      if contents.length() <= CONTENTS_KEEP { break }
-      let _ = contents.remove(old)
+  self.contents.with_lock(fn(contents) {
+    let _ = contents.remove(key)
+    contents.set(key, KnownUpload::{ path: path, size: fs.size, mtime_ms: fs.mtime_ms })
+    if contents.length() > CONTENTS_KEEP {
+      for old in contents.keys() {
+        if contents.length() <= CONTENTS_KEEP { break }
+        let _ = contents.remove(old)
+      }
     }
-  }
-  self.contents.unlock()
+  })
 }
 
 fn UploadPartsBook::kept_known(self : UploadPartsBook, dir_real : String, sha256 : String, size : Int64) -> Option[String] {
   let key = dir_real + "\u{0}" + sha256
-  let contents = self.contents.lock()
-  let entry = contents.get(key)
-  self.contents.unlock()
+  let entry = self.contents.with_lock(fn(contents) {
+    let entry = contents.get(key)
+    entry
+  })
   let e = match entry { Some(x) => x; None => return None }
   let valid = match station_sys::stat_raw(e.path) {
     Some(raw) => match station_jobs::parse_lstat_str(raw) {
@@ -272,9 +275,9 @@ fn UploadPartsBook::kept_known(self : UploadPartsBook, dir_real : String, sha256
   if valid {
     Some(e.path)
   } else {
-    let contents2 = self.contents.lock()
-    let _ = contents2.remove(key)
-    self.contents.unlock()
+    self.contents.with_lock(fn(contents2) {
+      let _ = contents2.remove(key)
+    })
     None
   }
 }

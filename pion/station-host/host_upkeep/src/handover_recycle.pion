@@ -189,36 +189,38 @@ fn HandIns::note_ended(self : HandIns, id : String, origin : String, ws : String
 // Initial `(origin, ws, id)` set for `SpoolGate::reset` after `HandIns::settle`, zero extra disk I/O.
 pub fn HandIns::taking_snapshot(self : HandIns) -> Array[(String, String, String)] {
   let out : Array[(String, String, String)] = []
-  let idx = self.in_index.lock()
-  for id in idx.taking.keys() {
-    let (o, ws) = idx.taking[id]
-    out.push((o, ws, id))
-  }
-  self.in_index.unlock()
+  self.in_index.with_lock(fn(idx) {
+    for id in idx.taking.keys() {
+      let (o, ws) = idx.taking[id]
+      out.push((o, ws, id))
+    }
+  })
   out
 }
 
 // Incremental `(origin, ws, id, taking)` deltas since the last drain for O(1) `SpoolGate::set` updates.
 pub fn HandIns::drain_gate_updates(self : HandIns) -> Array[(String, String, String, Bool)] {
   let out : Array[(String, String, String, Bool)] = []
-  let idx = self.in_index.lock()
-  for u in idx.gate_deltas { out.push(u) }
-  idx.gate_deltas.clear()
-  self.in_index.unlock()
+  self.in_index.with_lock(fn(idx) {
+    for u in idx.gate_deltas { out.push(u) }
+    idx.gate_deltas.clear()
+  })
   out
 }
 
 pub fn HandIns::disk_reads_count(self : HandIns) -> Int {
-  let idx = self.in_index.lock()
-  let n = idx.disk_reads
-  self.in_index.unlock()
+  let n = self.in_index.with_lock(fn(idx) {
+    let n = idx.disk_reads
+    n
+  })
   n
 }
 
 pub fn HandIns::dir_scans_count(self : HandIns) -> Int {
-  let idx = self.in_index.lock()
-  let n = idx.dir_scans
-  self.in_index.unlock()
+  let n = self.in_index.with_lock(fn(idx) {
+    let n = idx.dir_scans
+    n
+  })
   n
 }
 
@@ -254,20 +256,20 @@ fn HandIns::recycle_one_shown(self : HandIns, w : World, id : String, meta : bas
 fn HandIns::recycle_for_keys(self : HandIns, w : World, newer : Array[String]) -> Unit {
   self.ensure_indexed(w)
   let candidates : Array[String] = []
-  let idx = self.in_index.lock()
-  for k in newer {
-    match idx.shown_by_key.get(k) {
-      Some(ids) => { for id in ids { if !candidates.contains(id) { candidates.push(id) } } }
-      None => ()
+  self.in_index.with_lock(fn(idx) {
+    for k in newer {
+      match idx.shown_by_key.get(k) {
+        Some(ids) => { for id in ids { if !candidates.contains(id) { candidates.push(id) } } }
+        None => ()
+      }
     }
-  }
-  self.in_index.unlock()
+  })
   if candidates.length() == 0 { return }
   let slot = RecycleDb::{ db: None }
   for id in candidates {
-    let idx2 = self.in_index.lock()
-    idx2.disk_reads = idx2.disk_reads + 1
-    self.in_index.unlock()
+    self.in_index.with_lock(fn(idx2) {
+      idx2.disk_reads = idx2.disk_reads + 1
+    })
     let meta = match meta_of(w, self.data, id) { Ok(Some(m)) if jstr(m, "step") == "shown" => m; _ => continue }
     let _ = self.recycle_one_shown(w, id, meta, newer, slot)
   }

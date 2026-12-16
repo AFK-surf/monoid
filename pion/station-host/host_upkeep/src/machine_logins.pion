@@ -60,9 +60,9 @@ pub fn MachineLogins::start(w : World, s : Scope) -> MachineLogins {
   let ch : Channel[Bool] = Channel::new(1)
   let m = MachineLogins::made(Some(ch))
   spawn(s,fn() -> Unit { while true { match ch.recv() { Some(_) => m.read(w); None => break } } })
-  let k = m.known.lock()
-  k.set("reading","1")
-  m.known.unlock()
+  m.known.with_lock(fn(k) {
+    k.set("reading","1")
+  })
   let _ = ch.send(true)
   m
 }
@@ -75,19 +75,20 @@ pub fn MachineLogins::stop(self : MachineLogins) -> Unit {
 // `tell` is told as each reading ends, and at once where one already has (the first may end before anyone asks): never
 // waited on (a latch coalesces what its taker has not taken yet).
 pub fn MachineLogins::on_read(self : MachineLogins, tell : host_mesh::RosterLatch) -> Unit {
-  let k = self.known.lock()
-  let t = self.told.lock()
-  t.push(tell)
-  self.told.unlock()
-  if k.contains("at") { tell.notify() }
-  self.known.unlock()
+  self.known.with_lock(fn(k) {
+    self.told.with_lock(fn(t) {
+      t.push(tell)
+    })
+    if k.contains("at") { tell.notify() }
+  })
 }
 
 // How many times `cli` was started.
 pub fn MachineLogins::runs_of(self : MachineLogins, cli : String) -> Int {
-  let r = self.runs.lock()
-  let n = r.get(cli).unwrap_or(0)
-  self.runs.unlock()
+  let n = self.runs.with_lock(fn(r) {
+    let n = r.get(cli).unwrap_or(0)
+    n
+  })
   n
 }
 
@@ -107,9 +108,9 @@ pub fn MachineLogins::snapshot(self : MachineLogins, w : World) -> Map[String,Bo
   // (none read yet: put among who waits for the reading under way, in one step with what was looked at)
   let waiter : Option[Channel[Bool]] = if have { None } else {
     let ch : Channel[Bool] = Channel::new(1)
-    let ws = self.waiters.lock()
-    ws.push(ch)
-    self.waiters.unlock()
+    self.waiters.with_lock(fn(ws) {
+      ws.push(ch)
+    })
     Some(ch)
   }
   let begun = !reading && (!have || now - at >= FRESH_MS)
@@ -118,9 +119,9 @@ pub fn MachineLogins::snapshot(self : MachineLogins, w : World) -> Map[String,Bo
   if begun { match self.asks { Some(ch) => { let _ = ch.send(true) }; None => self.read(w) } }
   match waiter { Some(ch) => { let _ = ch.recv_timeout(WAIT_MOST_MS) }; None => () }
   let out : Map[String,Bool] = Map::new()
-  let k2 = self.known.lock()
-  for r in MACHINE_RUNTIMES { match k2.get(r) { Some(v) => out.set(r,v == "true"); None => () } }
-  self.known.unlock()
+  self.known.with_lock(fn(k2) {
+    for r in MACHINE_RUNTIMES { match k2.get(r) { Some(v) => out.set(r,v == "true"); None => () } }
+  })
   out
 }
 
@@ -132,34 +133,34 @@ fn MachineLogins::read(self : MachineLogins, w : World) -> Unit {
     for runtime in MACHINE_RUNTIMES {
       spawn(s,fn() -> Unit {
         let (v, info_json) = self.probe_detail(w,runtime)
-        let o = out.lock()
-        o.set(runtime,v)
-        out.unlock()
-        let inf = infos.lock()
-        inf.set(runtime,info_json)
-        infos.unlock()
+        out.with_lock(fn(o) {
+          o.set(runtime,v)
+        })
+        infos.with_lock(fn(inf) {
+          inf.set(runtime,info_json)
+        })
       })
     }
   })
-  let o = out.lock()
-  let inf = infos.lock()
-  let k = self.known.lock()
-  for runtime in MACHINE_RUNTIMES {
-    k.set(runtime,if o.get(runtime) == Some(true) { "true" } else { "false" })
-    match inf.get(runtime) { Some(s) => k.set("info:" + runtime, s); None => () }
-  }
-  k.set("at",clock_now_ms(w).to_string())
-  let _ = k.remove("reading")
-  let ws = self.waiters.lock()
-  for ch in ws { let _ = ch.send(true) }
-  ws.clear()
-  self.waiters.unlock()
-  let t = self.told.lock()
-  for l in t { l.notify() }
-  self.told.unlock()
-  self.known.unlock()
-  infos.unlock()
-  out.unlock()
+  out.with_lock(fn(o) {
+    infos.with_lock(fn(inf) {
+      self.known.with_lock(fn(k) {
+        for runtime in MACHINE_RUNTIMES {
+          k.set(runtime,if o.get(runtime) == Some(true) { "true" } else { "false" })
+          match inf.get(runtime) { Some(s) => k.set("info:" + runtime, s); None => () }
+        }
+        k.set("at",clock_now_ms(w).to_string())
+        let _ = k.remove("reading")
+        self.waiters.with_lock(fn(ws) {
+          for ch in ws { let _ = ch.send(true) }
+          ws.clear()
+        })
+        self.told.with_lock(fn(t) {
+          for l in t { l.notify() }
+        })
+      })
+    })
+  })
 }
 
 fn machine_login_json(
@@ -349,13 +350,14 @@ pub fn MachineLogins::overview_json(self : MachineLogins, w : World) -> Array[ba
 // Refreshes machine logins now (waiting for any in-flight reading) and returns the fresh entries.
 pub fn MachineLogins::refresh_now(self : MachineLogins, w : World) -> Array[base_codec::Json] {
   let ch : Channel[Bool] = Channel::new(1)
-  let k = self.known.lock()
-  let reading = k.contains("reading")
-  let ws = self.waiters.lock()
-  ws.push(ch)
-  self.waiters.unlock()
-  if !reading { k.set("reading","1") }
-  self.known.unlock()
+  let reading = self.known.with_lock(fn(k) {
+    let reading = k.contains("reading")
+    self.waiters.with_lock(fn(ws) {
+      ws.push(ch)
+    })
+    if !reading { k.set("reading","1") }
+    reading
+  })
   if !reading { match self.asks { Some(ask_ch) => { let _ = ask_ch.send(true) }; None => self.read(w) } }
   let _ = ch.recv_timeout(WAIT_MOST_MS)
   let out : Array[base_codec::Json] = []
@@ -383,9 +385,9 @@ fn runtime_cli_name(runtime : String) -> (String, String) {
 fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String) -> (Bool, String) {
   let (cli, label) = runtime_cli_name(runtime)
   let path = match self.path_for(w,cli) { Some(p) => p; None => return (false, machine_login_json(runtime, false, false, None, None, false, label + " is not installed")) }
-  let r = self.runs.lock()
-  r.set(runtime,r.get(runtime).unwrap_or(0) + 1)
-  self.runs.unlock()
+  self.runs.with_lock(fn(r) {
+    r.set(runtime,r.get(runtime).unwrap_or(0) + 1)
+  })
   let t = self.stopping
   let home = user_home(w)
   if runtime == "claude" {
