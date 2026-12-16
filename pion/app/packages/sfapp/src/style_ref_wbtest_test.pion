@@ -77,6 +77,7 @@ test "styles: the lock's waiting page, every state, drawn as before" {
   // and the narrow waiting page's 3× Metal picture the same to the byte as a30f124e's in light and dark.
   // invar 45554b7c and words_optical_ink: a single-line button's words centred by their glyphs' ink, its glyphs 1 device
   // px lower (521.5 -> 522 on the narrow waiting page); every other instance where it was, the checking pages' to the byte.
+  // invar 1427771f (Ctx::blink_look) keeps the hidden Android caret at zero alpha at 500 ms (+141 bytes).
   inspect_eq((out.to_string()).to_string(), (
     #|waiting narrow 20438:e47bbf1c
     #|waiting wide 14772:f1c6a7ed
@@ -86,17 +87,17 @@ test "styles: the lock's waiting page, every state, drawn as before" {
     #|finding wide 23956:b1e413b3
     #|finding-dark narrow 29674:1dd5b5d3
     #|finding-dark wide 23901:ef3463db
-    #|code narrow 20206:e55b4c68
+    #|code narrow 20347:9c90b41c
     #|code wide 14749:25519e4a
-    #|code-dark narrow 20083:86a4e66d
+    #|code-dark narrow 20224:24d8db2f
     #|code-dark wide 14644:7fbae399
-    #|wrong narrow 20849:a668e96
+    #|wrong narrow 20990:f6993e1
     #|wrong wide 15210:5c316979
-    #|wrong-dark narrow 20681:6961c22f
+    #|wrong-dark narrow 20822:d7804096
     #|wrong-dark wide 15060:e79818c4
-    #|checking narrow 26998:b79b7b7f
+    #|checking narrow 27139:541624db
     #|checking wide 21927:c7e22e5b
-    #|checking-dark narrow 26960:6e1be0ad
+    #|checking-dark narrow 27101:5a644e47
     #|checking-dark wide 21907:b798a0a5
     #|none narrow 23839:8682b350
     #|none wide 17281:570471d6
@@ -170,15 +171,16 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // invar 45554b7c and words_optical_ink: an avatar's, a tile's and a mark's initial centred both ways by its glyphs' ink
   // (the settings' account avatar's 45.5, 192 -> 53.5, 190), a button's or a tag's line up and down; every other instance
   // where it was, the narrow station pages' to the byte.
+  // invar 657903d1 (nav_stack View::moved_by) removes one float32 ULP of rounding from 20 narrow station bar x positions.
   inspect_eq((out.to_string()).to_string(), (
     #|settings narrow 41138:8fe56110
-    #|station narrow 76960:6ce77550
+    #|station narrow 76940:c7faa2ee
     #|me-reading narrow 33768:dd6cf6b7
     #|settings wide 58171:ac85b7a4
     #|station wide 86272:a24019fd
     #|me-reading wide 51948:3315982
     #|settings-dark narrow 41121:63d0628c
-    #|station-dark narrow 76668:177e857b
+    #|station-dark narrow 76648:44c467f
     #|me-reading-dark narrow 33845:4307698a
     #|settings-dark wide 57762:613d0ec7
     #|station-dark wide 85692:16e52c86
