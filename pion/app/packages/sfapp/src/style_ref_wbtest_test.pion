@@ -180,14 +180,15 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // The shorter archive label changes the settings list and the sidebar drawn beside its pages.
   // Removing narrow_shell's duplicate full-screen ground drops only instance 0 (201 bytes in light, 205 in dark).
   // All other instance lines and the entire wide draw lists match byte for byte.
+  // Invar 515cee39 only repacks A8 atlas u/v origins (slots 12 and 13) for 32 kind 11 icons in narrow settings per theme.
   inspect_eq((out.to_string()).to_string(), (
-    #|settings narrow 39876:1aad28d7
+    #|settings narrow 39860:ded00bdb
     #|station narrow 76742:da1addb
     #|me-reading narrow 33569:95dbfd30
     #|settings wide 57516:479c3891
     #|station wide 85532:e93343fb
     #|me-reading wide 51290:b456e34f
-    #|settings-dark narrow 39865:49754a5f
+    #|settings-dark narrow 39849:d5cbf871
     #|station-dark narrow 76446:35de0702
     #|me-reading-dark narrow 33642:646aa201
     #|settings-dark wide 57116:1c25fb8c
