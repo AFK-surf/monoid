@@ -430,8 +430,13 @@ fn register_copilot_door(routes : host_http::Routes, data : String, share : host
     }
     let cl = req.head.content_length().unwrap_or(0L)
     let chunked = req.head.is_chunked()
-    host_http::HijackDecision::Accept(fn(hw : World, fd : Int, leftover : Bytes, stop : host_runtime::CancelToken) -> Unit {
-      handle_copilot_hijack(hw, fd, leftover, stop, data, share, method, parsed, bearer, hdrs, cl, chunked)
+    let headers = hdrs.to_imm()
+    host_http::HijackDecision::Accept(fn(workers : Scope, conn : host_http::HijackConn) -> Unit {
+      spawn(workers, fn() -> Unit {
+        conn.serve(fn(hw : World, fd : Int, leftover : Bytes, stop : host_runtime::CancelToken) -> Unit {
+          handle_copilot_hijack(hw, fd, leftover, stop, data, share, method, parsed, bearer, headers.to_array(), cl, chunked)
+        })
+      })
     })
   }))
 }

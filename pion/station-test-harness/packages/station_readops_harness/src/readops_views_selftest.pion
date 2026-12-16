@@ -1816,7 +1816,7 @@ fn rv_entry_range_checks(db : sql_db::Db) -> Result[Int, String] {
             [
               base_codec::json_int(t), base_codec::json_int(n), base_codec::json_str("F" + n.to_string() + "_" + f.to_string()),
               base_codec::json_str("f" + f.to_string() + ".png"), base_codec::json_int(100 + f), base_codec::json_int(2 - f),
-              if f == 1 { base_codec::json_int(1700000000000) } else { base_codec::json_null() },
+              if f == 1 { base_codec::json_int64(1700000000000L) } else { base_codec::json_null() },
               base_codec::json_int(10 * f), base_codec::json_int(20 * f),
               if f == 2 { base_codec::json_null() } else { base_codec::json_str("up" + n.to_string() + "_" + f.to_string()) },
             ],

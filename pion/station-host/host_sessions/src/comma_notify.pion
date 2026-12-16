@@ -263,7 +263,7 @@ fn notify_message(ws : String, told : PeerNotifyPending, active : Option[String]
   match active { Some(a) => match base_codec::json_parse(a) { Ok(j) => { fields.push(("active", j)); active_said = true }; Err(_) => () }; None => () }
   if !told.moved.whole {
     let nums : Array[Int64] = []
-    for k in told.moved.threads.keys() { match told.moved.threads[k] { Num(d, _) => nums.push(d.to_int64()); _ => () } }
+    for k in told.moved.threads.keys() { nums.push(told.moved.threads[k].0.to_int64()) }
     nums.sort()
     let threads : Array[base_codec::Json] = []
     for t in nums { threads.push(base_codec::json_int64(t)) }
@@ -288,7 +288,7 @@ fn notify_moved_of(keys : Option[base_codec::Json]) -> ChatsMoved {
   let m = ChatsMoved::new()
   match keys {
     Some(k) => {
-      match prop(k, "threads") { Arr(ts) => { for t in ts { m.threads.set(base_codec::json_stringify(t), t) } }; _ => () }
+      match prop(k, "threads") { Arr(ts) => { for t in ts { if t is Num(n, raw) { m.threads.set(base_codec::json_stringify(t), (n, raw)) } } }; _ => () }
       match prop(k, "sessions") { Arr(ks) => { for s in ks { match s { Str(key) => m.sessions.set(key, true); _ => () } } }; _ => () }
     }
     None => m.take_whole()

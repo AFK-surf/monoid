@@ -170,8 +170,10 @@ pub fn ManagedMcp::start(w : World, s : Scope, data : String, plane : Option[hos
   let refresh = match plane {
     None => None
     Some(_) => Some(host_runtime::WorkerPool::start(s, 8, 2 * host_mesh::PEER_QUEUED_MOST,
-      fn(_i : Int) -> (PeerWork, host_runtime::CancelToken) -> Unit {
-        fn(job : PeerWork, _stop : host_runtime::CancelToken) -> Unit { base.do_peer_work(w, job) }
+      fn(scope_ : Scope, _i : Int, worker : host_runtime::WorkerPool[PeerWork]) -> Unit {
+        spawn(scope_, fn() -> Unit {
+          worker.run_worker(fn(job : PeerWork, _stop : host_runtime::CancelToken) -> Unit { base.do_peer_work(w, job) })
+        })
       },
     ))
   }

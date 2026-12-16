@@ -87,10 +87,12 @@ fn idle_trim_pool_contract(w : World) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
     let pool : host_runtime::WorkerPool[Int] = host_runtime::WorkerPool::start(
       s, 1, 2,
-      fn(_i : Int) -> (Int, host_runtime::CancelToken) -> Unit {
-        fn(job : Int, _stop : host_runtime::CancelToken) -> Unit {
-          if job == 1 { let _ = filled.send(idle_trim_fill_medium()) } else { let _ = barrier.send(job) }
-        }
+      fn(scope_ : Scope, _i : Int, worker : host_runtime::WorkerPool[Int]) -> Unit {
+        spawn(scope_, fn() -> Unit {
+          worker.run_worker(fn(job : Int, _stop : host_runtime::CancelToken) -> Unit {
+            if job == 1 { let _ = filled.send(idle_trim_fill_medium()) } else { let _ = barrier.send(job) }
+          })
+        })
       },
       // (long enough that the trim below comes while the worker is in its one timed wait)
       idle_trim_wait_ms=200L,

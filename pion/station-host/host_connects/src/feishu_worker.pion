@@ -397,11 +397,11 @@ pub fn run_feishu_worker(
     scope(w, fn(conn_scope : Scope) -> Unit {
       let alive = feishu_ws_ping(ws, service)
       if alive {
-        let c = cfg
+        let c = cfg.snapshot()
         let l = link
         let bot_now = FeishuBot::open_id_now(bot)
         spawn(conn_scope, fn() -> Unit {
-          feishu_catch_up(w, move l, move c, bot_now, reads)
+          feishu_catch_up(w, move l, c.local(), bot_now, reads)
         })
       }
       while alive && !host_runtime::cancelled(stop) {

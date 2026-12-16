@@ -1,15 +1,7 @@
-test "a home generation reader can replace itself and read again" {
-  let mut original : Option[(String) -> Int64] = None
-  HOME_GEN_READER.with_lock(fn(reader) { original = reader })
-  set_home_gen_reader(Some(fn(_ : String) -> Int64 {
-    set_home_gen_reader(Some(fn(_ : String) -> Int64 { 22L }))
-    reader_value("second")
-  }))
-  let got = reader_value("first")
-  set_home_gen_reader(original)
-  if got != 22L { panic("expected the replacement reader") }
-}
-
-fn reader_value(path : String) -> Int64 {
-  match installed_home_gen(path) { Some(g) => g; None => -1L }
+test "home generation reads combine the disk and memory without publishing the projection" {
+  let data = "test:projected-home-generation"
+  let _ = note_in_mem_home_ws(data, "first", 14L)
+  debug_assert(merged_home_gen(data, 10L) == 14L, "memory is newer")
+  debug_assert(merged_home_gen(data, 22L) == 22L, "disk is newer")
+  debug_assert(merged_home_gen(data, 0L) == 14L, "read did not publish")
 }

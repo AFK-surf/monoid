@@ -36,6 +36,22 @@ struct Client {
   mut cancel : Option[host_runtime::CancelToken]
 }
 
+// The route starts its worker with concrete captures. Run the body there so
+// early returns always release the descriptor and the admission slot together.
+pub struct HijackConn {
+  w : World
+  fd : Int
+  initial : ImmArray[Byte]
+  token : host_runtime::CancelToken
+  active : AtomicInt
+}
+
+pub fn HijackConn::serve(self : HijackConn, body : (World, Int, Bytes, host_runtime::CancelToken) -> Unit) -> Unit {
+  body(self.w, self.fd, host_runtime::local_bytes(self.initial), self.token)
+  tcp_close(self.w, self.fd)
+  let _ = self.active.fetch_add(-1)
+}
+
 let max_hijacks : Int = 64
 // How long a client has to send its request, and an answer to send anything more (Node keeps no limit on a reply's
 // writes, only on a request's headers: an answer given late by a `Later` handler is sent whole however late it came).
@@ -122,13 +138,7 @@ fn Server::answer(self : Server, w : World, workers : Scope, fd : Int, c : Clien
           return false
         }
         self.detach_client(w, fd)
-        let tok = self.token
-        let active = self.active_hijacks
-        spawn(workers, fn() -> Unit {
-          (move handler)(w, fd, move leftover, tok)
-          tcp_close(w, fd)
-          let _ = active.fetch_add(-1)
-        })
+        handler(workers, HijackConn::{ w, fd, initial: host_runtime::shared_bytes(leftover), token: self.token, active: self.active_hijacks })
         return true
       }
     }

@@ -54,10 +54,18 @@ test "station_rules_bridge ML-DSA-87 key parsing, shell_verifier routing, defaul
   pqb_assert(!sig_valid_with(bad_json, hash, [], "app.still.fail", false, Some(sv)), "non-canonical trailing bits must be rejected")
   pqb_assert(record_sig_valid_with(sig_json, "stillfail-vault-box/1", "{}", Some(sv)), "record_sig_valid_with must verify ML-DSA-87")
 
-  // Process-wide default verifier fallback when verify_fn=None
-  set_mldsa87_verifier(Some(fn(pk : Bytes, sig : Bytes, _m : Bytes) -> Bool {
-    pk.length() == 2592 && sig.length() == 4627
-  }))
-  pqb_assert(record_sig_valid_with(sig_json, "stillfail-vault-box/1", "{}", None), "default verifier fallback must verify ML-DSA-87")
+  let ch : Channel[MlDsa87VerifyReq] = Channel::new(1)
+  set_mldsa87_verifier(Some(ch))
+  let reply : Channel[Bool] = Channel::new(1)
+  let msg = Bytes::new(2)
+  msg[1] = (255).to_byte()
+  pqb_assert(submit_mldsa87(Bytes::new(2592), Bytes::new(4627), msg, reply), "submit default verification")
+  msg[1] = (0).to_byte()
+  let req = match ch.recv() { Some(r) => r; None => panic("missing request") }
+  pqb_assert(req.key.length() == 2592 && req.signature.length() == 4627 && req.message[1] == (255).to_byte(), "binary snapshot")
+  let _ = req.reply.send(true)
+  pqb_assert(reply.recv() == Some(true), "request-specific reply")
+  ch.close()
+  pqb_assert(!record_sig_valid_with(sig_json, "stillfail-vault-box/1", "{}", None), "closed verifier fails shut")
   set_mldsa87_verifier(None)
 }

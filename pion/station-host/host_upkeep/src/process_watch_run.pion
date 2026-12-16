@@ -1027,11 +1027,10 @@ fn seen_now(
   for p in table { if p.pid == ppid && ppid > 1 && program_of(p.command).starts_with("stillfail") { station.push(ppid) } }
   let is_app = match (app_bundles, io_scope) {
     (Some(bundles), Some(io_s)) if station_sys::os_name() == "darwin" => fn(cmd : String) -> Bool {
-      bundles.check_deferred(cmd, fn(path : String, on_ready : (String) -> Unit) -> Unit {
+      bundles.check_bundle(cmd, fn(path : String, bundle : String) -> Unit {
         spawn(io_s, fn() -> Unit {
-          let cb = move on_ready
           if let Ok(b) = station_sys::read_file_strict(path) {
-            cb(b.to_string())
+            bundles.loaded(bundle, b.to_string())
           }
         })
       })

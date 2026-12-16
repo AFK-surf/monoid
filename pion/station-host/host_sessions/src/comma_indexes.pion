@@ -11,7 +11,6 @@ import "js_json"
 import "readops_core"
 import "readops_usage"
 import "sql_db"
-import "station_cloud"
 import "station_ops"
 import "station_store"
 import "station_sys"
@@ -83,7 +82,7 @@ struct WsIndex {
 // What moved of one station's chats (stats.ts `Moved`): those chats (by their id's text) and the chats of those
 // sessions, or any of them (`whole`).
 struct ChatsMoved {
-  threads : Map[String, base_codec::Json]
+  threads : Map[String, (Double, String)]
   sessions : Map[String, Bool]
   mut whole : Bool
 }
@@ -112,7 +111,7 @@ fn moved_note(moved : Map[String, ChatsMoved], said : base_codec::Json, spent : 
   if prop(said, "whole") is Bool(true) { m.take_whole(); return false }
   if prop(said, "threads") is Arr(ts) {
     for t in ts {
-      if t is Num(_, _) { m.threads.set(base_codec::json_stringify(t), t) }
+      if t is Num(n, raw) { m.threads.set(base_codec::json_stringify(t), (n, raw)) }
       if m.over_limit() { m.take_whole(); return false }
     }
   }
@@ -165,7 +164,7 @@ fn moved_json(moved : Map[String, ChatsMoved]) -> String {
     let m = moved[at]
     if m.whole { fields.push((at, base_codec::json_obj([("whole", base_codec::json_bool(true))]))); continue }
     let threads : Array[base_codec::Json] = []
-    for k in m.threads.keys() { threads.push(m.threads[k]) }
+    for k in m.threads.keys() { let (n, raw) = m.threads[k]; threads.push(base_codec::Json::Num(n, raw)) }
     let sessions : Array[base_codec::Json] = []
     for k in m.sessions.keys() { sessions.push(base_codec::json_str(k)) }
     fields.push((at, base_codec::json_obj([("threads", base_codec::json_arr(threads)), ("sessions", base_codec::json_arr(sessions))])))
@@ -511,7 +510,7 @@ fn comma_build_scope_still_valid_ver(
   stopping : AtomicInt,
 ) -> Bool {
   if stopping.load() != 0 { return false }
-  field(cloud_of(data), "workspace") == initial_home && station_cloud::home_workspace_gen(data) == initial_ver
+  field(cloud_of(data), "workspace") == initial_home && host_native::home_workspace_gen(data) == initial_ver
 }
 
 // `usage`: every station's usage was read; else the usage of those `stations` give alone (stats.ts `spentBy`), a usage
@@ -575,7 +574,7 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
   let cloud = cloud_of(data)
   let here = field(cloud, "station")
   let initial_home = field(cloud, "workspace")
-  let initial_ver = station_cloud::home_workspace_gen(data)
+  let initial_ver = host_native::home_workspace_gen(data)
   let is_home = initial_home == ws
   let still_valid = fn() -> Bool { comma_build_scope_still_valid_ver(data, initial_home, initial_ver, stopping) }
   let of = base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(is_home))])
@@ -655,7 +654,7 @@ fn comma_build_moved(w : World, data : String, plane : Option[host_mesh::PlaneIn
   let cloud = cloud_of(data)
   let here = field(cloud, "station")
   let initial_home = field(cloud, "workspace")
-  let initial_ver = station_cloud::home_workspace_gen(data)
+  let initial_ver = host_native::home_workspace_gen(data)
   let still_valid = fn() -> Bool { comma_build_scope_still_valid_ver(data, initial_home, initial_ver, stopping) }
   let of = base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(initial_home == ws))])
   let from = comma_build_from(now, BUILD_SPAN_MS)
@@ -981,21 +980,25 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
   // One builder, one running and one waiting build: a build holds every station's rows of the workspace, so two at
   // once hold two. All further changes stay merged by workspace on the keeper until their next try.
   let builds : host_runtime::WorkerPool[IndexBuild] = host_runtime::WorkerPool::start(s, COMMA_BUILDERS, 2 * COMMA_BUILDERS,
-    fn(i : Int) -> (IndexBuild, host_runtime::CancelToken) -> Unit {
+    fn(scope_ : Scope, i : Int, worker : host_runtime::WorkerPool[IndexBuild]) -> Unit {
       let pool = if plane.is_some() { Some(readers[i]) } else { None }
-      fn(b : IndexBuild, _stop : host_runtime::CancelToken) -> Unit {
-        index_build(w, data, plane, bridge, stopping, busy_ms, b, pool)
-      }
+      spawn(scope_, fn() -> Unit {
+        worker.run_worker(fn(b : IndexBuild, _stop : host_runtime::CancelToken) -> Unit {
+          index_build(w, data, plane, bridge, stopping, busy_ms, b, pool)
+        })
+      })
     },
   )
   let notices = match plane {
     Some(p) => Some(host_runtime::WorkerPool::start(s, 1, 1,
-      fn(_i : Int) -> (IndexNotice, host_runtime::CancelToken) -> Unit {
-        // (the one worker's own: what each station did not take)
-        let tracker = PeerNotifyTracker::new()
-        fn(job : IndexNotice, stop : host_runtime::CancelToken) -> Unit {
-          index_notice(w, p, job, current, mailbox, tracker, stop)
-        }
+      fn(scope_ : Scope, _i : Int, worker : host_runtime::WorkerPool[IndexNotice]) -> Unit {
+        spawn(scope_, fn() -> Unit {
+          // (the one worker's own: what each station did not take)
+          let tracker = PeerNotifyTracker::new()
+          worker.run_worker(fn(job : IndexNotice, stop : host_runtime::CancelToken) -> Unit {
+            index_notice(w, p, job, current, mailbox, tracker, stop)
+          })
+        })
       },
     ))
     None => None

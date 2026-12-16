@@ -348,7 +348,7 @@ fn[T] with_linux_x11_h264_frames(
 ) -> Result[Option[T], String] {
   let opts = linux_desktop_options(pair.env)
   let raw_size = out_w * out_h * 3 / 2
-  let cap_args = linux_x11_capture_args(pair, screen_w, screen_h, out_w, out_h, fps, display)
+  let cap_args = linux_x11_capture_args(pair, screen_w, screen_h, out_w, out_h, fps, display).to_imm()
   let cap_env : Array[(String, String)] = []
   for k in pair.env.keys() { cap_env.push((k, pair.env[k])) }
   let raw_bps = if options.bitrate > 0 { options.bitrate } else { 1500000 }
@@ -360,7 +360,7 @@ fn[T] with_linux_x11_h264_frames(
 
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
-      linux_x11_capture_loop(w, cap_stop, move cap_args, move cap_env, raw_size, slot)
+      linux_x11_capture_loop(w, cap_stop, cap_args.to_array(), move cap_env, raw_size, slot)
     })
     let flv = LinuxFlvParser::new()
     let mut sent_config = false
