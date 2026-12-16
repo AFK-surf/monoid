@@ -236,6 +236,39 @@ pub fn present_overview(value : base_codec::Json, c : PresentClock, station : Op
   present_overview_inner(value, c, station, false)
 }
 
+fn overview_updates(us : Array[base_codec::Json], c : PresentClock) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<us.length() {
+    let u = if cj_string(us[i], "id") == Some("station") { cj_with(us[i], "name", base_codec::json_str("Station")) } else { us[i] }
+    out.push(present_software(u, c.lang))
+  }
+  base_codec::json_arr(out)
+}
+
+/// The caller has checked the whole overview. Keep its clock, but walk only the requested field.
+pub fn readable_station_part(raw : base_codec::Json, part : String, c : PresentClock) -> base_codec::Json {
+  let value = match part {
+    "updates" => match cj_get(raw, part) {
+      Some(base_codec::Json::Arr(us)) => overview_updates(us, c)
+      None => base_codec::json_arr([]) // Overview defaults this field.
+      _ => base_codec::Json::Null
+    }
+    "copies" => present_copies(cj_at(raw, part), c).unwrap_or(base_codec::Json::Null)
+    "logins" => cj_at(raw, part)
+    "machineLogins" => match cj_get(raw, part) {
+      Some(base_codec::Json::Arr(ls)) if ls.length() > 0 => {
+        let profiles = cj_arr(raw, "profiles")
+        base_codec::json_arr(logins_offered_inner(ls, profiles, true))
+      }
+      Some(v) => v
+      None => if cj_is_obj(raw) { base_codec::json_arr([]) } else { base_codec::Json::Null }
+    }
+    _ => return base_codec::Json::Null
+  }
+  let shown = present_times(base_codec::json_obj([(part, value)]), c)
+  station_part_from_shown(shown, part, c)
+}
+
 fn present_overview_inner(value : base_codec::Json, c : PresentClock, station : Option[String], fit_only : Bool) -> base_codec::Json {
   let mut v = value
   let permissions = match station {
@@ -294,20 +327,18 @@ fn present_overview_inner(value : base_codec::Json, c : PresentClock, station : 
   }
   match cj_get(v, "updates") {
     Some(base_codec::Json::Arr(us)) => {
-      let out : Array[base_codec::Json] = []
-      for i in 0..<us.length() {
-        let u = if cj_string(us[i], "id") == Some("station") { cj_with(us[i], "name", base_codec::json_str("Station")) } else { us[i] }
-        out.push(present_software(u, c.lang))
-      }
-      v = cj_with(v, "updates", base_codec::json_arr(out))
+      v = cj_with(v, "updates", overview_updates(us, c))
     }
     _ => ()
   }
   let profiles = match cj_get(v, "profiles") {
     Some(base_codec::Json::Arr(ps)) => {
+      let catalogs = if !fit_only && ps.length() >= 2 {
+        Some(ProfileCatalogs::{ entries: Map::new(), makers: Map::new(), names: Map::new() })
+      } else { None }
       let shown : Array[base_codec::Json] = Array::with_capacity(ps.length())
       for i in 0..<ps.length() {
-        shown.push(if fit_only { present_profile_for_fit(ps[i], c.lang) } else { present_profile(ps[i], c.lang) })
+        shown.push(if fit_only { present_profile_for_fit(ps[i], c.lang) } else { present_profile_core(ps[i], c.lang, true, catalogs~) })
       }
       let final_ps = if fit_only { shown } else { ps_stable_sort(shown, ps_profile_order) }
       v = cj_with(v, "profiles", base_codec::json_arr(final_ps))

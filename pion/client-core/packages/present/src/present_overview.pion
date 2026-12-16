@@ -351,18 +351,27 @@ pub fn present_software(u : base_codec::Json, lang : String) -> base_codec::Json
 
 /// `loginsOffered`: a station's own logins, each with whether it is offered as a profile and its plan in words.
 pub fn logins_offered(logins : Array[base_codec::Json], profiles : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  logins_offered_inner(logins, profiles, false)
+}
+
+fn logins_offered_inner(logins : Array[base_codec::Json], profiles : Array[base_codec::Json], raw : Bool) -> Array[base_codec::Json] {
   let subscriptions : Array[(base_codec::Json, String)] = []
   let taken : Array[base_codec::Json] = []
   for i in 0..<profiles.length() {
     let p = profiles[i]
+    // present_profile_core normalizes the first runtime, including when a key occurs twice.
+    let runtime = match cj_get(p, "runtime") {
+      Some(base_codec::Json::Str(r)) if raw && r == "" => Some(base_codec::Json::Null)
+      other => other
+    }
     if cj_string(cj_at(p, "access"), "kind") == Some("subscription") {
-      match (cj_get(p, "runtime"), cj_string(p, "email")) {
+      match (runtime, cj_string(p, "email")) {
         (Some(r), Some(e)) => if e.trim().length() > 0 { subscriptions.push((r, mn_lower(e.trim()))) }
         _ => ()
       }
     }
     if cj_true(p, "machine") {
-      match cj_get(p, "runtime") {
+      match runtime {
         Some(r) => taken.push(r)
         None => ()
       }

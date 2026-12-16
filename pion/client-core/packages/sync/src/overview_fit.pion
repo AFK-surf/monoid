@@ -263,9 +263,12 @@ pub fn project_borrow_overview(raw : base_codec::Json) -> base_codec::Json {
 struct OverviewProfiledShown {
   raw : base_codec::Json
   minute : Int64
+  offset_min : Int
   lang : String
   origin : String
   shown : base_codec::Json
+  parts : Map[String, base_codec::Json]
+  mut used : Int64
 }
 
 /// Per-core in-memory overview & projection cache + work counters (`data.ts` `#docCache` & `work.ts`).
@@ -302,7 +305,7 @@ pub struct OverviewCache {
   profiled_shown : Map[String, OverviewProfiledShown]
   /// Each station's overview decorated whole, as last made (`overview_full_shown.pion`).
   full_shown : Map[String, OverviewFullShown]
-  /// A count of the takings of `full_shown`, which says which was taken least lately (`OverviewFullShown::used`).
+  /// A count of the takings of full and profiled overviews, which says which was taken least lately (`OverviewFullShown::used`).
   mut full_shown_tick : Int64
   // The last station table versions for which every changed lender was removed.
   mut borrow_accounted : String
@@ -1000,21 +1003,53 @@ fn ClientCore::overview_connects_of(self : ClientCore, station : String) -> Arra
   }
 }
 
-/// Shared profiled overview decoration for `stationPart(profiles)` and `stationPart(machineLogins)`.
-fn ClientCore::profiled_overview_shown(self : ClientCore, station : String, raw : base_codec::Json, c : present::PresentClock) -> base_codec::Json {
+/// Only a request for profiles needs the model catalog. Both fields can use it once it exists.
+fn ClientCore::profiled_overview_part(self : ClientCore, station : String, raw : base_codec::Json, part : String, c : present::PresentClock) -> base_codec::Json {
   let minute = c.now / 60000L
-  match self.overview_cache.profiled_shown.get(station) {
-    Some(entry) if entry.minute == minute && entry.lang == c.lang && entry.origin == c.origin => {
+  let cache = self.overview_cache
+  let kept = cache.profiled_shown
+  match kept.get(station) {
+    Some(entry) if entry.minute == minute && entry.offset_min == c.offset_min && entry.lang == c.lang && entry.origin == c.origin => {
       if physical_equal(entry.raw, raw) || present::cj_eq(entry.raw, raw) {
-        return entry.shown
+        cache.full_shown_tick += 1L
+        entry.used = cache.full_shown_tick
+        return entry.part(part, c)
       }
     }
     _ => ()
   }
-  self.overview_cache.profiled_parts_decorated += 1
+  if part == "machineLogins" {
+    return present::readable_station_part(raw, part, c)
+  }
+  kept.remove(station)
+  if kept.length() >= FULL_SHOWN_MOST {
+    let mut oldest = station
+    let mut tick = cache.full_shown_tick + 1L
+    for key in kept.keys() {
+      match kept.get(key) {
+        Some(e) if e.used < tick => { oldest = key; tick = e.used }
+        _ => ()
+      }
+    }
+    kept.remove(oldest)
+  }
+  cache.profiled_parts_decorated += 1
+  cache.full_shown_tick += 1L
   let shown = present::decorate_overview(raw, c, Some(station))
-  self.overview_cache.profiled_shown.set(station, OverviewProfiledShown::{ raw, minute, lang: c.lang, origin: c.origin, shown })
-  shown
+  let entry = OverviewProfiledShown::{ raw, minute, offset_min: c.offset_min, lang: c.lang, origin: c.origin, shown, parts: Map::new(), used: cache.full_shown_tick }
+  kept.set(station, entry)
+  entry.part(part, c)
+}
+
+fn OverviewProfiledShown::part(self : OverviewProfiledShown, part : String, c : present::PresentClock) -> base_codec::Json {
+  match self.parts.get(part) {
+    Some(v) => v
+    None => {
+      let v = present::station_part_from_shown(self.shown, part, c)
+      if part == "profiles" || part == "machineLogins" { self.parts.set(part, v) }
+      v
+    }
+  }
 }
 
 fn keep_overview_fit_value_in_burst(b : sql::Burst, station : String, fit : Bool) -> sql::SqlResult[Int] {
