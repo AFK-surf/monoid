@@ -513,7 +513,7 @@ jobs:
           python3 pion/org-console/scripts/words.py --check
           "$PIONC" fmt --check pion/org-console
           "$PIONC" check --json pion/org-console
-          "$PIONC" test --release --json pion/org-console
+          "$PIONC" test --release --json pion/org-console/packages/org_console
 
       - name: Fetch Pion git dependencies, check formatting & core app calls
         id: git-prune
