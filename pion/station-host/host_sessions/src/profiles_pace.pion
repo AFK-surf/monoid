@@ -466,12 +466,24 @@ fn build_profile_pace_v1_in(db : sql_db::Db, data : String, viewer : host_mesh::
 
     // 2. Batch spend hours + speed hours (1 SQL: prefer `usage_15m`, fallback to `usage`).
     let (has_15m, has_scope_totals) = pace_spend_schema(db)
-    let spend_arg = if has_15m { from_qtr } else { since_ms }
-    let _ = db.each_row(pace_spend_sql(has_15m, has_scope_totals), [sql_db::int64_to_json(spend_arg)], fn(cur : sql_db::RowCursor) -> Unit {
-      let pid = cur.str(1)
-      if !allowed.contains(pid) { return }
-      acc.spend(models, allowed, pid, cur.i64(0, 0L), cur.str(2), cur.str(3), cur.i64(4, 0L), cur.i64(6, 0L), cur.i64(7, 0L), cur.i64(8, 0L), cur.i64(9, 0L), cur.i64(10, 0L), cur.i64(11, 0L), cur.i64(12, 0L))
-    })
+    if has_15m && has_scope_totals {
+      match readops_core::read_spend_hours(db, from_hour) {
+        Ok(rows) => {
+          for r in rows {
+            if !allowed.contains(r.profile) { continue }
+            acc.spend(models, allowed, r.profile, r.hour, r.runtime, r.model, r.fast, r.sums[1], r.sums[2], r.sums[3], r.sums[4], r.sums[5], r.sums[6], r.sums[7])
+          }
+        }
+        Err(_) => ()
+      }
+    } else {
+      let spend_arg = if has_15m { from_qtr } else { since_ms }
+      let _ = db.each_row(pace_spend_sql(has_15m, has_scope_totals), [sql_db::int64_to_json(spend_arg)], fn(cur : sql_db::RowCursor) -> Unit {
+        let pid = cur.str(1)
+        if !allowed.contains(pid) { return }
+        acc.spend(models, allowed, pid, cur.i64(0, 0L), cur.str(2), cur.str(3), cur.i64(4, 0L), cur.i64(6, 0L), cur.i64(7, 0L), cur.i64(8, 0L), cur.i64(9, 0L), cur.i64(10, 0L), cur.i64(11, 0L), cur.i64(12, 0L))
+      })
+    }
 
     // 3. Batch 15-minute quarter speed buckets (1 SQL: last 8 hours from `usage_15m`, fallback to `usage`).
     let speed_qtr_arg = if has_15m { speed_qtr_from } else { speed_qtr_from * PACE_QUARTER_MS }
@@ -486,16 +498,15 @@ fn build_profile_pace_v1_in(db : sql_db::Db, data : String, viewer : host_mesh::
     if has_cache {
       let (cache_noted, cache_made) = match builders_usage::usage_cache_dirty(db, from_qtr) { Ok(d) => d; Err(_) => ([], []) }
       let cache_ws_text = if viewer.workspace != "" { viewer.workspace } else { seen.home }
-      let cache_ws = base_codec::json_str(cache_ws_text)
-      let cache_home = sql_db::int64_to_json(if viewer.home { 1L } else { 0L })
-      let cache_noted_arg = builders_usage::usage_cache_noted_arg(cache_made)
-      match db.all(PACE_CACHE_HOURS_BATCH_SQL, [sql_db::int64_to_json(from_qtr), cache_ws, cache_home, cache_noted_arg]) {
-        Ok(rows) => pace_cache_add(models, acc.cache_hours, pace_cache_merged_batch(rows, cache_noted, allowed, cache_ws_text, viewer.home, from_qtr, true))
-        Err(_) => ()
-      }
-      match db.all(PACE_CACHE_QUARTERS_BATCH_SQL, [sql_db::int64_to_json(speed_qtr_from), cache_ws, cache_home, cache_noted_arg]) {
-        Ok(rows) => pace_cache_add(models, acc.cache_quarters, pace_cache_merged_batch(rows, cache_noted, allowed, cache_ws_text, viewer.home, speed_qtr_from, false))
-        Err(_) => ()
+      for hours in [true, false] {
+        let from = if hours { from_qtr } else { speed_qtr_from }
+        match builders_usage::usage_cache_with_dirty(db, hours, from, cache_noted, cache_made) {
+          Ok(rows) => {
+            let visible = pace_cached_cache_rows(pace_cache_rows_of(rows), allowed, cache_ws_text, viewer.home, if hours { from_hour } else { from })
+            pace_cache_add(models, if hours { acc.cache_hours } else { acc.cache_quarters }, visible)
+          }
+          Err(_) => ()
+        }
       }
     }
   }

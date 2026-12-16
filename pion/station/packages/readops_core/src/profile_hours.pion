@@ -8,6 +8,63 @@ import "sql_db"
 pub let QUOTA_HOURS_READ_SQL : String = "WITH RECURSIVE profiles(profile) AS (SELECT MIN(profile) FROM profile_quota_hours UNION ALL SELECT (SELECT MIN(profile) FROM profile_quota_hours WHERE profile > p.profile) FROM profiles p WHERE p.profile IS NOT NULL) SELECT q.profile, q.hour, q.at, q.windows_json FROM profiles p CROSS JOIN profile_quota_hours q WHERE p.profile IS NOT NULL AND q.profile = p.profile AND q.hour >= ?1"
 pub let SPEND_HOURS_READ_SQL : String = "SELECT (CASE WHEN u.quarter >= 0 THEN u.quarter / 4 ELSE (u.quarter - 3) / 4 END) AS hour, u.profile, u.runtime, u.model, u.fast, SUM(u.calls) AS calls, SUM(u.input) AS input, SUM(u.cache_read) AS cache_read, SUM(u.cache_write) AS cache_write, SUM(u.cache_write_long) AS cache_write_long, SUM(u.output) AS output, SUM(u.gen_ms) AS gen_ms, SUM(u.gen_output) AS gen_output FROM usage_scope_totals s CROSS JOIN usage_15m u WHERE u.scope = s.scope AND u.quarter >= ?1 AND u.profile <> '' AND u.calls > 0 GROUP BY 1, 2, 3, 4, 5 ORDER BY u.profile, hour"
 pub let SPEED_QUARTERS_READ_SQL : String = "SELECT u.quarter, u.profile, u.model, SUM(u.gen_ms) AS gen_ms, SUM(u.gen_output) AS gen_output FROM usage_scope_totals s CROSS JOIN usage_15m u WHERE u.scope = s.scope AND u.quarter >= ?1 AND u.profile <> '' AND u.model <> '' AND u.gen_ms > 0 GROUP BY 1, 2, 3 ORDER BY u.quarter, u.profile, u.model"
+pub let SPEND_HOURS_RAW_SQL : String = "SELECT u.quarter, u.profile, u.runtime, u.model, u.fast, u.calls, u.input, u.cache_read, u.cache_write, u.cache_write_long, u.output, u.gen_ms, u.gen_output FROM usage_scope_totals s CROSS JOIN usage_15m u WHERE u.scope = s.scope AND u.quarter >= ?1 AND u.profile <> '' AND u.calls > 0"
+
+pub struct SpendHourRow {
+  pub hour : Int64
+  pub profile : String
+  pub runtime : String
+  pub model : String
+  pub fast : Int64
+  pub sums : Array[Int64]
+}
+
+/// SQLite sorts the groups by profile and hour, keeping the remaining GROUP BY keys in binary order.
+pub fn read_spend_hours(db : sql_db::Db, from_hour : Int64) -> Result[Array[SpendHourRow], ReadError] {
+  let rows : Array[SpendHourRow] = []
+  let groups : Map[String, Array[Int64]] = Map::new()
+  // The primary key puts consecutive quarters of a scope next to one another.
+  let mut previous : Option[SpendHourRow] = None
+  match db.each_row(SPEND_HOURS_RAW_SQL, [base_codec::json_int64(from_hour * 4L)], fn(cur : sql_db::RowCursor) -> Unit {
+    let q = cur.raw_i64(0)
+    let hour = if q >= 0L { q / 4L } else { (q - 3L) / 4L }
+    let profile = cur.str(1)
+    let runtime = cur.str(2)
+    let model = cur.str(3)
+    let fast = cur.raw_i64(4)
+    let sums = match previous {
+      Some(r) if r.hour == hour && r.profile == profile && r.runtime == runtime && r.model == model && r.fast == fast => r.sums
+      _ => {
+        let key = hour.to_string() + ":" + fast.to_string() + ":" + profile.length().to_string() + ":" + profile + runtime.length().to_string() + ":" + runtime + model
+        match groups.get(key) {
+          Some(v) => v
+          None => {
+            let v = [0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L]
+            groups.set(key, v)
+            let row = SpendHourRow::{ hour: hour, profile: profile, runtime: runtime, model: model, fast: fast, sums: v }
+            rows.push(row)
+            previous = Some(row)
+            v
+          }
+        }
+      }
+    }
+    for i in 0..<8 {
+      sums[i] = sums[i] + cur.raw_i64(i + 5)
+    }
+  }) {
+    Ok(_) => ()
+    Err(e) => return Err(ReadError::Sql(e))
+  }
+  Ok(stable_sort(rows, fn(a : SpendHourRow, b : SpendHourRow) -> Int {
+    if a.profile != b.profile { return if a.profile < b.profile { -1 } else { 1 } }
+    if a.hour != b.hour { return if a.hour < b.hour { -1 } else { 1 } }
+    if a.runtime != b.runtime { return if a.runtime < b.runtime { -1 } else { 1 } }
+    if a.model != b.model { return if a.model < b.model { -1 } else { 1 } }
+    if a.fast < b.fast { -1 } else if a.fast > b.fast { 1 } else { 0 }
+  }))
+}
+
 /// `profile-hours.ts` `readCacheBuckets` (builders_usage `usage_cache_read`: what is kept, and the sessions still
 /// noted made in memory), each row as `cacheBucketOf` says it (none where the statistic is not there yet).
 pub fn read_cache_buckets(db : sql_db::Db, hours : Bool, from_quarter : Int64) -> Result[base_codec::Json, ReadError] {
@@ -118,38 +175,35 @@ pub fn profile_hours_json(db : sql_db::Db, args : base_codec::Json) -> Result[St
       if !first_section { sb.write_byte(44 as Byte) }
       first_section = false
       sb.write_string("\"spend\":[")
-      let mut first_row = true
-      match db.each_row(SPEND_HOURS_READ_SQL, [base_codec::json_int64(from_hour * 4L)], fn(cur : sql_db::RowCursor) -> Unit {
-        if !first_row { sb.write_byte(44 as Byte) }
-        first_row = false
+      let rows = read_spend_hours(db, from_hour)?
+      for i in 0..<rows.length() {
+        let r = rows[i]
+        if i > 0 { sb.write_byte(44 as Byte) }
         sb.write_string("{\"hour\":")
-        cur.write_json(sb, 0)
+        sql_db::write_i64(sb, r.hour)
         sb.write_string(",\"profile\":")
-        cur.write_json(sb, 1)
+        sql_db::write_json_str(sb, r.profile)
         sb.write_string(",\"runtime\":")
-        cur.write_json(sb, 2)
+        sql_db::write_json_str(sb, r.runtime)
         sb.write_string(",\"model\":")
-        cur.write_json_nonempty_or_null(sb, 3)
-        sb.write_string(if cur.is_one(4) { ",\"fast\":true,\"calls\":" } else { ",\"fast\":false,\"calls\":" })
-        cur.write_json(sb, 5)
+        if r.model == "" { sb.write_string("null") } else { sql_db::write_json_str(sb, r.model) }
+        sb.write_string(if r.fast == 1L { ",\"fast\":true,\"calls\":" } else { ",\"fast\":false,\"calls\":" })
+        sql_db::write_i64(sb, r.sums[0])
         sb.write_string(",\"input\":")
-        cur.write_json(sb, 6)
+        sql_db::write_i64(sb, r.sums[1])
         sb.write_string(",\"cacheRead\":")
-        cur.write_json(sb, 7)
+        sql_db::write_i64(sb, r.sums[2])
         sb.write_string(",\"cacheWrite\":")
-        cur.write_json(sb, 8)
+        sql_db::write_i64(sb, r.sums[3])
         sb.write_string(",\"cacheWriteLong\":")
-        cur.write_json(sb, 9)
+        sql_db::write_i64(sb, r.sums[4])
         sb.write_string(",\"output\":")
-        cur.write_json(sb, 10)
+        sql_db::write_i64(sb, r.sums[5])
         sb.write_string(",\"genMs\":")
-        cur.write_json(sb, 11)
+        sql_db::write_i64(sb, r.sums[6])
         sb.write_string(",\"genOutput\":")
-        cur.write_json(sb, 12)
+        sql_db::write_i64(sb, r.sums[7])
         sb.write_byte(125 as Byte)
-      }) {
-        Ok(_) => ()
-        Err(e) => return Err(ReadError::Sql(e))
       }
       sb.write_byte(93 as Byte)
     }
@@ -228,13 +282,11 @@ pub fn profile_hours(db : sql_db::Db, args : base_codec::Json) -> Result[base_co
   }
   match int_arg_opt(args, "spendFromHour") {
     Some(from_hour) => {
-      let rows = match db.all_rows(SPEND_HOURS_READ_SQL, [base_codec::json_int64(from_hour * 4L)]) { Ok(r) => r, Err(e) => return Err(ReadError::Sql(e)) }
+      let rows = read_spend_hours(db, from_hour)?
       let arr : Array[base_codec::Json] = []
-      for i in 0..<rows.length() {
-        let r = rows[i]
-        let model = match ph_col(r, 3) { base_codec::Json::Str("") | base_codec::Json::Null => base_codec::json_null(), v => v }
-        let fast = match ph_col(r, 4) { base_codec::Json::Num(n, _) => n == 1.0, _ => false }
-        arr.push(base_codec::json_obj([("hour", ph_col(r, 0)), ("profile", ph_col(r, 1)), ("runtime", ph_col(r, 2)), ("model", model), ("fast", base_codec::json_bool(fast)), ("calls", ph_col(r, 5)), ("input", ph_col(r, 6)), ("cacheRead", ph_col(r, 7)), ("cacheWrite", ph_col(r, 8)), ("cacheWriteLong", ph_col(r, 9)), ("output", ph_col(r, 10)), ("genMs", ph_col(r, 11)), ("genOutput", ph_col(r, 12))]))
+      for r in rows {
+        let model = if r.model == "" { base_codec::json_null() } else { base_codec::json_str(r.model) }
+        arr.push(base_codec::json_obj([("hour", base_codec::json_int64(r.hour)), ("profile", base_codec::json_str(r.profile)), ("runtime", base_codec::json_str(r.runtime)), ("model", model), ("fast", base_codec::json_bool(r.fast == 1L)), ("calls", base_codec::json_int64(r.sums[0])), ("input", base_codec::json_int64(r.sums[1])), ("cacheRead", base_codec::json_int64(r.sums[2])), ("cacheWrite", base_codec::json_int64(r.sums[3])), ("cacheWriteLong", base_codec::json_int64(r.sums[4])), ("output", base_codec::json_int64(r.sums[5])), ("genMs", base_codec::json_int64(r.sums[6])), ("genOutput", base_codec::json_int64(r.sums[7]))]))
       }
       out.push(("spend", base_codec::json_arr(arr)))
     }

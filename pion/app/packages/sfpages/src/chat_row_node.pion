@@ -48,7 +48,8 @@ fn row_line_kind(item : sfbase::ChatItem) -> Option[String] {
 /// before it, in a row as high as that line and room round it (sf's list_row_compact_h): nothing under it, nothing at
 /// its end but 归档 pointed at. `in_folder`: whether it is under a folder's heading (a list grouped by folder): its words
 /// one step past the folder's name. A top pin reserves the mark column without that step.
-pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, item : () -> sfbase::ChatItem, lead : String, on : () -> Bool, at : sf::ListAt, stint : () -> Int, list_ground? : () -> Int64, more? : Bool, kept? : () -> Bool, show_project? : () -> Bool, drags? : (view::View) -> Unit, compact? : () -> Bool, in_folder? : () -> Bool, top_pin? : () -> Bool) -> view::View {
+pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, item : () -> sfbase::ChatItem, lead : String, on : () -> Bool, at : sf::ListAt, stint : () -> Int, list_ground? : () -> Int64, more? : Bool, kept? : () -> Bool, show_project? : () -> Bool, drags? : (view::View) -> Unit, compact? : () -> Bool, in_folder? : () -> Bool, row_width~ : () -> Double = fn() { 0.0 }, top_pin? : () -> Bool) -> view::View {
+  let arc = top_pin is Some(_)
   let compact = match compact { Some(c) => signals::untracked(c), None => false }
   let list_ground = match list_ground { Some(v2) => v2, None => fn() { sf::theme().p.bg } }
   let more = match more { Some(v2) => v2, None => false }
@@ -206,7 +207,9 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
     let tray = Tray::new()
     // (a mouse's: pointed at in its slot, its 归档 key there too, beside the row in what its tray is made in)
     let hover_in = if finger { row } else { holder }
-    let hover = fn() { !finger && (sf::lit_in_node(hover_in) || menu_on()) }
+    let hoverable = fn() { !finger && (!arc || !fdrag_holding()) }
+    let pointed = fn() { hoverable() && sf::lit_in_node(hover_in) }
+    let hover = fn() { hoverable() && (sf::lit_in_node(hover_in) || menu_on()) }
     // (said by its whole row: shown once that is answered, held meanwhile by what reads it here)
     let shows_time = fn() { (hover() || held.get() || (finger && menu_on())) && sfbase::whole_answered(src, item()) }
     let archive_key = fn() { !finger && menu_ok() && !row_moving(item()) && hover() && !renaming() && !tray.parked.get() }
@@ -221,7 +224,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
     let pressed = motion::NodeWay::new(0.0)
     let off = tray.off
     let hand = if !finger {
-      motion::hover_fade_keyed(row, key, fn() { sf::lit_in_node(hover_in) }, duration_ms=sf::dur_ms, loc="src/sfpages/chat_row_node.pion@stillfail")
+      motion::hover_fade_keyed(row, key, pointed, duration_ms=if arc { 80.0 } else { sf::dur_ms }, loc="src/sfpages/chat_row_node.pion@stillfail")
     } else {
       fn() { 0.0 }
     }
@@ -256,7 +259,10 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         if h <= 0.0 && o <= 0.0 {
           0L
         } else {
-          sf::over(sf::alpha(p.hover, h * (1.0 - o)), sf::alpha(p.selected, o))
+          let light = arc && !t().dark
+          let hovered = if light { sf::alpha(p.text, 0.032) } else { p.hover }
+          let selected = if light { sf::alpha(p.text, 0.10) } else { p.selected }
+          sf::over(sf::alpha(hovered, h * (1.0 - o)), sf::alpha(selected, o))
         }
       }
     }
@@ -275,7 +281,17 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       })
       _ => Option::None
     }
-    sf::list_row_node(row, at, ground=ground, high=true, compact=compact, indent?=indent, end_room=fn() { if archive_key() { sf::row_keys_room(1) } else { 0.0 } }, corner?=if at != .Whole && !compact {
+    let swap = compact && arc && !finger
+    let key_room = fn() {
+      if swap {
+        if row_aside_shows(item(), lead) { 0.0 } else { sf::row_keys_room(1) }
+      } else if archive_key() {
+        sf::row_keys_room(1)
+      } else {
+        0.0
+      }
+    }
+    sf::list_row_node(row, at, ground=ground, high=true, compact=compact, indent?=indent, end_room=key_room, corner?=if at != .Whole && !compact {
       Some(fn(k : view::View) { row_aside_node(k, src, tips, item, lead, face_ground, stint) })
     } else {
       Option::None
@@ -375,9 +391,17 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       // nodes. Each key denotes a fixed drawing, with its label and ink bound live.
       // (a line each: at its end who is in it, as a row of two shows it in its corner, but while 归档 is offered there)
       if compact {
-        h.show(fn() { !renaming() && !archive_key() && row_aside_shows(item(), lead) }, along_row=true, fn(a) {
+        h.show(fn() { !renaming() && (swap || !archive_key()) && row_aside_shows(item(), lead) }, along_row=true, fn(a) {
           a.shrink(.Is(0.0), loc="src/sfpages/chat_row_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
-          row_aside_node(a, src, tips, item, lead, face_ground, stint)
+          // Only the last mark yields its place to the archive button. Neither state changes layout.
+          let crowded = fn() {
+            let it = item()
+            if !arc || it.people.length() < 3 { return false }
+            let w = row_width()
+            // Reserve 152pt in total for the title and the columns on either side of it.
+            w > 0.0 && w - row_aside_w_node(row, it, lead) < 152.0
+          }
+          row_aside_node(a, src, tips, item, lead, face_ground, stint, replace?=if swap { Some(archive_key) } else { None }, crowded?=if arc { Some(crowded) } else { None })
         }, loc="src/sfpages/chat_row_node.pion@stillfail")
         return
       }
@@ -630,7 +654,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
     }
     // (a pointer come to rest over it: its whole row asked for its time, its 归档 and its menu; gone, let go of)
     if !finger {
-      row.reacts(fn() { sf::lit_in_node(hover_in) }, fn(h) {
+      row.reacts(pointed, fn(h) {
         hovering.v = h
         if h {
           ask_whole()

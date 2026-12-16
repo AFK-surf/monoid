@@ -94,7 +94,7 @@ function buildPion(dir) {
   const H = [`-I${path.join(repoRoot, "pion/client-core/packages/core_abi/native")}`, `-I${path.join(repoRoot, "pion/app/native")}`];
   const cc = (src, out, flags = []) => execFileSync("cc", ["-O2", ...flags, "-c", path.join(repoRoot, src), "-o", path.join(dir, out)], { cwd: repoRoot, stdio: "pipe" });
   execFileSync(pc, ["build", "--release", "--no-main", "--emit-staticlib", path.join(dir, "libcore_runtime.a"), "pion/client-core/packages/core_runtime_direct"], { cwd: repoRoot, stdio: "pipe" });
-  execFileSync("cc", ["-O2", `-I${rt}`, "-c", path.join(rt, "pion_rt.c"), "-o", path.join(dir, "pion_rt.o")], { stdio: "pipe" });
+  execFileSync("cc", ["-O2", `-I${rt}`, "-DPION_RT_WITH_MATH", "-c", path.join(rt, "pion_rt.c"), "-o", path.join(dir, "pion_rt.o")], { stdio: "pipe" });
   cc("pion/base/packages/shell/native/shell_pion.c", "shell_pion.o");
   cc("pion/client-core/packages/core_abi/native/core_pion.c", "core_pion.o", [...H, `-I${rt}`]);
   cc("pion/client-core/packages/core_runtime/native/core_runtime_bridge.c", "bridge.o", H);

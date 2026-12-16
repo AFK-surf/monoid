@@ -36,7 +36,7 @@ fi
 
 cc -O2 -c \
   -I"$PION_RT_DIR" \
-  "$PION_RT_DIR/pion_rt.c" \
+  -DPION_RT_WITH_MATH "$PION_RT_DIR/pion_rt.c" \
   -o "$OUT_DIR/pion_rt.o"
 
 cc -O2 -Wall -Wextra -Werror -c \

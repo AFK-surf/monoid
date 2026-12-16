@@ -49,7 +49,7 @@ pub struct NodePart {
 /// The chats' lists of the workspace in view (`workspace`) in node `v`, as `frame` says: the track the filter slides,
 /// a list's width a step (the theme's slide), the lists on it each its whole width. Tips in `tips`, pictures asked for
 /// on `stint`.
-pub fn chats_lists_node(v : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], frame : ListsNodeFrame, tips : sf::TipLayer, stint : () -> Int, hovered~ : () -> Bool = fn() { false }, keep_rows? : () -> Bool, clip_inset? : () -> (Double, Double), sticky_docked? : signals::Signal[(Bool, Bool)]) -> Unit {
+pub fn chats_lists_node(v : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], frame : ListsNodeFrame, tips : sf::TipLayer, stint : () -> Int, hovered~ : () -> Bool = fn() { false }, list_width? : () -> Double, keep_rows? : () -> Bool, clip_inset? : () -> (Double, Double), sticky_docked? : signals::Signal[(Bool, Bool)]) -> Unit {
   let keep_rows = match keep_rows { Some(x) => x, None => fn() { false } }
 
   // (as large as what holds it gives it: over all of it, its frame's)
@@ -224,11 +224,28 @@ pub fn chats_lists_node(v : view::View, src : sfbase::Source, workspace : () -> 
         l.grow(.Is(1.0), loc="src/sfpages/sidebar_node.mbt:227:9-227:24@stillfail").shrink(.Is(1.0), loc="src/sfpages/sidebar_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar_node.mbt:227:9-227:50@stillfail") |> ignore
         if i < list_filters.length() {
           let lane_sd = if i < lane_docked.length() { Some(lane_docked[i]) } else { None }
-          chats_pane_node(l, src, id, list_filters[i], key, frame, fn() { (frame.shown)() == i }, tips, stint, keep_rows, hovered, sticky_docked?=lane_sd)
+          chats_pane_node(l, lane, src, id, list_filters[i], key, frame, fn() { (frame.shown)() == i }, tips, stint, keep_rows, hovered, list_width?=list_width, sticky_docked?=lane_sd)
         } else {
           (frame.others[i - list_filters.length()])(l)
         }
       }, loc="src/sfpages/sidebar_node.mbt:226:7-234:9@stillfail")
+      if i == 0 && signals::untracked(fn() { sfbase::arc_sidebar_on(src) }) {
+        let result_live = fn() {
+          let toast = sfbase::app.toast.get()
+          toast.n == og().result.get() && toast.words != ""
+        }
+        lane.reacts(result_live, fn(live) {
+          if !live && og().ws.untracked() == id { og().target.set("") }
+        }, at_start=false)
+        lane.show(at_once=true, fn() { og().ws.get() == id && og().target.get() != "" && result_live() }, fn(slot) {
+          slot.lies_along(.Is(.End), loc="src/sfpages/sidebar_node.pion@stillfail").over(.Is(true), loc="src/sfpages/sidebar_node.pion@stillfail").lines_up(.Is(Some(.End)), loc="src/sfpages/sidebar_node.pion@stillfail").padding(.By(fn() { (8.0, 0.0, 8.0, (frame.foot)() + 8.0) }), loc="src/sfpages/sidebar_node.pion@stillfail") |> ignore
+          sf::float_button_node(slot, "folder", fn() { sf::t("web-main.feedback.open") + " " + og().target.get() }, fn() {
+            let target = og().target.untracked()
+            og().target.set("")
+            og().reveal.set(target)
+          }, tips=tips, loc="src/sfpages/sidebar_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/sidebar_node.pion@stillfail")
+      }
     }, loc="src/sfpages/sidebar_node.mbt:203:5-235:7@stillfail")
   }, loc="src/sfpages/sidebar_node.mbt:81:3-236:5@stillfail")
   // (a chat dragged into a folder: what shows of it over the lists)
@@ -292,12 +309,14 @@ fn active_row_key_in(cur_days : Array[sfbase::ChatDay], cur_open : Option[sfbase
 }
 
 ///|
-fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : String, key : String, frame : ListsNodeFrame, current : () -> Bool, tips : sf::TipLayer, stint : () -> Int, keep_rows : () -> Bool, hovered : () -> Bool, sticky_docked? : signals::Signal[(Bool, Bool)]) -> Unit {
+fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id : String, filter : String, key : String, frame : ListsNodeFrame, current : () -> Bool, tips : sf::TipLayer, stint : () -> Int, keep_rows : () -> Bool, hovered : () -> Bool, list_width? : () -> Double, sticky_docked? : signals::Signal[(Bool, Bool)]) -> Unit {
   let query = fn() { sfbase::pane_list_query(src, id, filter) }
   let pane_grouped = signals::untracked(fn() { sfbase::query_grouped(query()) })
   // (the Arc sidebar (实验性功能's arcSidebar): its pinned chats and folders mixed at its top, what folders offer (a
   // folder made, the tidy-up, a chat dragged into one) its alone; the list grouped by project as it was otherwise)
   let arc = signals::untracked(fn() { query().group_by == "arc" })
+  // Use the same input as the column itself. The row contents must never set their own width budget.
+  let row_width = fn() { collections::opt_map_or(list_width, 0.0, fn(w) { w() - 2.0 * sf::list_line_in(frame.at) }) }
   let pane_sticky = pane_grouped && !arc
   let read = fn() { sfbase::chats_of_query(src, id, query()) }
   let scroll = list_scroll(key)
@@ -502,22 +521,16 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     for p in (frame.before)(filter, view) {
       out.push("part/" + p.key)
     }
-    // (what folders offer where the list is not grouped by them, to a finger, or where no chat is left unclassified (a
-    // mouse's are on the unclassified's heading); none while the tidy-up's card, which stands in its place, is open)
+    // Keep creation available even when the workspace has no projects or pins yet.
     if filter == "all" && arc {
-      let organizing = organize_shown(id)
-      // (its top: a folder or a pinned chat above what is not sorted yet)
-      let has_top = fn(vw : sfbase::ChatsView) { collections::arr_iter(vw.days).any(fn(d) { d.group_kind == "project" || d.group_kind == "pin" }) }
       match view {
-        // (to a mouse, with a top to show: those offers at the top's own section's heading)
-        Some(vw) if !organizing && folders_writable(src, id) && (ui::pointing() is .Finger || !has_top(vw)) => out.push("fbar")
-        _ => ()
-      }
-      if organizing {
-        out.push("organize")
-      }
-      match view {
-        Some(vw) if vw.grouped && !(ui::pointing() is .Finger) && folders_writable(src, id) && has_top(vw) => out.push("fsec")
+        Some(vw) if folders_writable(src, id) => {
+          if ui::pointing() is .Finger || (vw.grouped && folder_has_top(vw.days)) {
+            out.push("fsec")
+          } else {
+            out.push("fbar")
+          }
+        }
         _ => ()
       }
     }
@@ -720,6 +733,31 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
   let kid_of = fn(k : String) -> Option[Bool] {
     if pane_grouped { collections::ordered_map_get_mapkey(folder_kids.get(), k) } else { Option::None }
   }
+  // The last row of a block can be outside the mounted slice. Never use the last mounted child as its end.
+  let drag_tail = fn() -> (String) -> String {
+    let drag_keys : signals::Ref[Array[String]] = signals::ref_new([])
+    let drag_tails : collections::OrderedMap[String, String] = collections::ordered_map_new()
+    fn(heading : String) -> String {
+      let now = keys()
+      if !physical_equal(drag_keys.v, now) {
+        drag_keys.v = now
+        drag_tails.clear()
+        let mut group = ""
+        for k in now {
+          if k.starts_with("h/project:") {
+            group = k
+            drag_tails.set(group, k)
+          } else if group != "" && kid_of(k) == Some(true) {
+            drag_tails.set(group, k)
+            group = ""
+          }
+        }
+      }
+      collections::ordered_map_get_mapkey(drag_tails, heading).unwrap_or("")
+    }
+  }
+  let pickup : signals::Ref[Option[FPickup]] = signals::ref_new(Option::None)
+  if arc { fdrag_pane(lane, pickup, src, id, current, line_group, v, scroll, frame, drag_tail, revision) }
   // Both est_by and the scrollbar follow changes to the font scale and theme.
   let step = fn() {
     if sfbase::list_compact(src) {
@@ -1061,8 +1099,8 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
     }
     // (a mouse's row dragged into a folder: folder_drag's)
     // (a line each where the list says so: the list made again as that changes, its lane's key: chats_node's)
-    chat_row_node(line, src, tips, item, signals::untracked(lead), on, frame.at, stint, list_ground=frame.ground, more=true, kept=fn() { motion.kept_line(key()) }, show_project?=show_proj, compact=fn() { sfbase::list_compact(src) }, top_pin?=if arc { Some(fn() { collections::ordered_map_contains_mapkey(pin_rows.get(), key()) }) } else { Option::None }, in_folder?=if pane_grouped { Some(fn() { kid_of(key()) is Some(_) }) } else { Option::None }, drags=fn(slot) {
-      fdrag_source_node(slot, src, id, item, fn() { arc && is_grouped_now(read) && motion.gone_item(signals::untracked(key)) is Option::None }, line_group, v, scroll, at=frame.at)
+    chat_row_node(line, src, tips, item, signals::untracked(lead), on, frame.at, stint, list_ground=frame.ground, more=true, kept=fn() { motion.kept_line(key()) }, show_project?=show_proj, compact=fn() { sfbase::list_compact(src) }, row_width=row_width, top_pin?=if arc { Some(fn() { collections::ordered_map_contains_mapkey(pin_rows.get(), key()) }) } else { Option::None }, in_folder?=if pane_grouped { Some(fn() { kid_of(key()) is Some(_) }) } else { Option::None }, drags=fn(slot) {
+      if arc { fdrag_row(slot, pickup, fn() { is_grouped_now(read) && motion.gone_item(key()) is Option::None }, item=item) }
     })
     |> ignore
   }
@@ -1113,32 +1151,44 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
       section_chrome_node(host, read_chrome, frame, days, fn() { is_grouped.get() }, list_place, top_edge_key, bot_edge_key, top_push_key, top_push_by, bot_push_key, bot_push_by, sticky_docked?=sticky_docked)
     })
   }
-  // (the tidy-up's card asked for or its plan come: brought to the list's top, under what covers it, once laid out)
-  v.reacts(fn() { og().bring.get() }, fn(_) {
-    if signals::untracked(current) && signals::untracked(fn() { organize_shown(id) }) {
-      ui::after_frame(fn() {
-        if v.alive() {
-          list_place.bring("organize", glide=true)
-        }
-      })
-    }
-  }, at_start=false)
-  // (a tidy-up at rest: the list glides back to its first line, its first folder and chat whole under what covers it)
-  v.reacts(fn() { og().top.get() }, fn(_) {
-    if signals::untracked(current) {
-      match collections::arr_iter(signals::untracked(keys)).find_first(fn(k) { k == "fbar" || k == "fsec" || day_line(k) }) {
-        Some(k) => list_place.bring(k, glide=true)
-        Option::None => ()
+  if arc && filter == "all" {
+    let organizer = og()
+    v.owns(fn() {
+      match organizer.list.v {
+        Some((list, _)) if physical_equal(list, v) => organizer.list.v = Option::None
+        _ => ()
       }
-    }
-  }, at_start=false)
+    }) |> ignore
+    v.reacts(fn() { current() && organize_shown(id) && og().stage.get() is .Asking }, fn(asking) {
+      if asking { og().list.v = Some((v, list_place)) }
+    })
+    v.reacts(fn() { current() }, fn(here) {
+      if !here && organize_shown(id) && og().stage.untracked() is .Asking { organize_close() }
+    }, at_start=false)
+    list_place.on_sight(fn(_) {
+      let target = og().target.untracked()
+      if target != "" && og().ws.untracked() == id && flip_visible("h/project:" + target) { og().target.set("") }
+    })
+    v.reacts(fn() { og().reveal.get() }, fn(name) {
+      if name != "" && signals::untracked(current) && og().ws.untracked() == id {
+        list_place.bring("h/project:" + name, glide=!signals::untracked(ui::reduced_motion))
+        og().reveal.set("")
+      }
+    }, at_start=false)
+  }
   let on_press_group_heading = fn(gk : String) {
     match list_place.section_state("h/" + gk) {
       view::SectionState::Above | view::SectionState::Below => list_place.bring_section("h/" + gk, glide=true)
       .Flow | .Active => on_toggle_collapse(gk)
     }
   }
-  v.scrolls_window(scroll, keys, est_by=step, est_of=fn(k) { est_kept.of(k) }, heights_version=fn() { est_kept.version() }, bar=ui::tree_scroll_bar(), bar_items=bar_items, top_covered=frame.top, bar_clear=fn() { ((frame.top)(), (frame.foot)()) }, place=list_place, comes=fn(k) {
+  v.scrolls_window(scroll, keys, est_by=step, est_of=fn(k) {
+    if arc && ui::pointing() is .Finger && k.starts_with("fempty/project:") && folders_writable(src, id) {
+      Some(folder_head_touch_least + (if frame.at == .Whole { folder_kid_foot_whole } else { folder_kid_foot }))
+    } else {
+      est_kept.of(k)
+    }
+  }, heights_version=fn() { est_kept.version() }, bar=ui::tree_scroll_bar(), bar_items=bar_items, top_covered=frame.top, bar_clear=fn() { ((frame.top)(), (frame.foot)()) }, place=list_place, comes=fn(k) {
     if motion.comes(k) || kept_moving(k) {
       true
     } else {
@@ -1151,7 +1201,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
       }
     }
   }, goes=fn(k) {
-    if motion.goes(k) || kept_moving(k) || k.starts_with("part/") || (k == "organize" && !flip_armed()) || k == "fbar" || k == "fsec" {
+    if motion.goes(k) || kept_moving(k) || k.starts_with("part/") || k == "fbar" || k == "fsec" {
       true
     } else {
       match curtain_plan.v {
@@ -1226,10 +1276,9 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
         }
         "wait" => list_waiting_node(line, src, read, frame.at, tips, stint)
         "fbar" => folders_bar_node(line, src, id, frame.at)
-        "fsec" => folder_section_node(line, src, id, frame.at, tips)
-        "organize" => organize_card_node(line, src, id, frame.at)
+        "fsec" => folder_section_node(line, src, id, frame.at, tips, days, fn() { is_grouped.get() })
         _ if k.starts_with("fempty/") => {
-          folder_none_node(line, frame.at)
+          folder_none_node(line, frame.at, src, id, row_width, if arc && k.starts_with("fempty/project:") { utf16::exact_view(k, start=15) } else { "" })
         }
         "empty" => list_empty_node(line, src, id, read, filter, frame.at, unread=fn() { query().unread })
         _ if k.starts_with("gmore/") => {
@@ -1300,7 +1349,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
             line.sticky_section().ground(.By(frame.ground), loc="src/sfpages/sidebar_node.mbt:1278:15-1278:61@stillfail") |> ignore
             sticky_heading_rules_node(line, fn() { k }, top_edge_key, bot_edge_key)
           }
-          list_day_or_group_heading_node(line, src, id, fn() { utf16::exact_view(k, start=2) }, days, fn() { is_grouped.get() }, frame.at, tips, on_press_group_heading, push_alpha?=if pane_sticky && frame.at != .Whole { Some(push_alpha_of(fn() { k })) } else { Option::None }, docked=if pane_sticky { fn() { heading_docked(list_place, k) } } else { fn() { false } }, organizes=filter == "all" && arc, drags?=if arc { Some(fn(b, name) { fdrag_folder_source_node(b, src, id, name, fn() { is_grouped_now(read) }, line_group, v, scroll, at=frame.at) }) } else { Option::None })
+          list_day_or_group_heading_node(line, src, id, fn() { utf16::exact_view(k, start=2) }, days, fn() { is_grouped.get() }, frame.at, tips, on_press_group_heading, push_alpha?=if pane_sticky && frame.at != .Whole { Some(push_alpha_of(fn() { k })) } else { Option::None }, docked=if pane_sticky { fn() { heading_docked(list_place, k) } } else { fn() { false } }, organizes=filter == "all" && arc, row_width=row_width, drags?=if arc { Some(fn(b, name, room) { fdrag_row(b, pickup, fn() { is_grouped_now(read) }, folder=name, room=room) }) } else { Option::None })
         }
         _ if k.starts_with("sub/") => list_group_day_sub_heading_node(line, fn() { sub_heading_label(k) }, frame.at)
         // (a row of the list's, or one archived from it whose line is kept, its 撤销 there)
@@ -1343,7 +1392,7 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
             line.sticky_section().ground(.By(frame.ground), loc="src/sfpages/sidebar_node.mbt:1333:15-1333:61@stillfail") |> ignore
             sticky_heading_rules_node(line, key, top_edge_key, bot_edge_key)
           }
-          list_day_or_group_heading_node(line, src, id, fn() { utf16::exact_view(key(), start=2) }, days, fn() { is_grouped.get() }, frame.at, tips, on_press_group_heading, push_alpha?=if pane_sticky && frame.at != .Whole { Some(push_alpha_of(key)) } else { Option::None }, docked=if pane_sticky { fn() { heading_docked(list_place, key()) } } else { fn() { false } }, organizes=filter == "all" && arc, drags?=if arc { Some(fn(b, name) { fdrag_folder_source_node(b, src, id, name, fn() { is_grouped_now(read) }, line_group, v, scroll, at=frame.at) }) } else { Option::None })
+          list_day_or_group_heading_node(line, src, id, fn() { utf16::exact_view(key(), start=2) }, days, fn() { is_grouped.get() }, frame.at, tips, on_press_group_heading, push_alpha?=if pane_sticky && frame.at != .Whole { Some(push_alpha_of(key)) } else { Option::None }, docked=if pane_sticky { fn() { heading_docked(list_place, key()) } } else { fn() { false } }, organizes=filter == "all" && arc, row_width=row_width, drags?=if arc { Some(fn(b, name, room) { fdrag_row(b, pickup, fn() { is_grouped_now(read) }, folder=name, room=room) }) } else { Option::None })
         }
       } else if b.reused_kind() == Some(101) {
         // (a day under a project, its words as the key it is put back for says)

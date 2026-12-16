@@ -1,0 +1,159 @@
+///|
+test "folders: sorting past a closed heading never opens it" {
+  for title in ["monoid", "周报的模板"] {
+    let (t, src) = folder_desk("projects-arc")
+    let group = "project:board"
+    sfbase::set_group_collapsed(src, "ws1", group, true)
+    t.run_for(ui::move_most_ms)
+    let (x, y) = collections::opt_unwrap(t.find(title))
+    let (hx, hy) = collections::opt_unwrap(t.find("board"))
+    t.hold_drag(x, y, hx, hy - 10.0, steps=12)
+    if !sfpages::fdrag_active() { panic("drag did not start") }
+    if title == "周报的模板" {
+      t.hold_move(hx, hy)
+      t.run_for(200.0)
+      t.hold_move(hx, hy - 10.0)
+    }
+    t.run_for(600.0)
+    if !sfbase::group_collapsed(src, "ws1", group) { panic("sorting opened board for \{title}") }
+    t.release(hx, hy - 10.0)
+  }
+}
+
+///|
+test "folders: leaving a spring-open folder restores it before release" {
+  let (t, src) = folder_desk("projects-arc")
+  let group = "project:board"
+  sfbase::set_group_collapsed(src, "ws1", group, true)
+  t.run_for(ui::move_most_ms)
+  let (x, y) = collections::opt_unwrap(t.find("周报的模板"))
+  let (hx, hy) = collections::opt_unwrap(t.find("board"))
+  t.hold_drag(x, y, hx, hy, steps=12)
+  t.run_for(600.0)
+  if sfbase::group_collapsed(src, "ws1", group) { panic("no spring open") }
+  t.hold_move(600.0, hy)
+  if !sfbase::group_collapsed(src, "ws1", group) { panic("left board open") }
+  t.release(600.0, hy)
+  if arc_place_of(src, "周报的模板") < 0 { panic("lost pin") }
+}
+
+///|
+test "folders: rejected classification keeps the original pin and closes the preview" {
+  new_run()
+  let base = fixture_app("projects-arc")
+  let refused = signals::ref_new(false)
+  let reordered = signals::ref_new(false)
+  let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "project.reorder" { reordered.v = true }
+    if name == "chat.classify" {
+      refused.v = true
+      done(Err(settings::obj([("message", codec::Json::String("refused"))])))
+    } else {
+      (base.call)(name, params, done)
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/folder_drag_wbtest_test.pion:55@stillfail")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let group = "project:board"
+  let title = "周报的模板"
+  sfbase::set_group_collapsed(src, "ws1", group, true)
+  t.run_for(ui::move_most_ms)
+  let start = arc_place_of(src, title)
+  let (x, y) = collections::opt_unwrap(t.find(title))
+  let (hx, hy) = collections::opt_unwrap(t.find("board"))
+  t.hold_drag(x, y, hx, hy, steps=12)
+  t.run_for(600.0)
+  t.release(hx, hy)
+  t.run_for(ui::move_most_ms)
+  if !refused.v || !sfbase::group_collapsed(src, "ws1", group) || !sffixture::fx_arc_pins.is_empty() || arc_place_of(src, title) != start { panic("refused drop changed pin or collapse") }
+  refused.v = false
+  let filed = "整理发布清单"
+  let (cx, cy) = collections::opt_unwrap(t.find(filed))
+  let (px, py) = collections::opt_unwrap(t.find("盯着 CI，绿了告诉我"))
+  t.hold_drag(cx, cy, px, py, steps=12)
+  if sfpages::fdrag_said() != "移出项目并固定" { panic("missing change of project and pin") }
+  t.release(px, py)
+  t.run_for(ui::move_most_ms)
+  if !refused.v || reordered.v || !sffixture::fx_arc_pins.is_empty() || folder_of_title(src, filed) != "monoid" { panic("refused top drop changed order or pin") }
+}
+
+///|
+test "folders: edge scrolling updates the drop under a stationary pointer" {
+  for blank in [false, true] {
+    new_run()
+    let src = fixture_app("projects-arc")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=300.0, platform=0, loc="src/sfapp/folder_drag_wbtest_test.pion:85@stillfail")
+    t.run_for(first_page_ms + ui::move_most_ms)
+    let title = "盯着 CI，绿了告诉我"
+    let (x, y) = collections::opt_unwrap(t.find(title))
+    let edge = 276.0
+    t.hold_drag(x, y, x, edge, steps=10)
+    let first = sfpages::fdrag_over_group()
+    t.run_for(if blank { 4000.0 } else { 2200.0 })
+    if !sfpages::fdrag_active() { panic("lost drag when source scrolled away") }
+    let last = sfpages::fdrag_over_group()
+    if blank {
+      if last != "" || sfpages::fdrag_seam_now() is Some(_) { panic("unexpected footer preview") }
+      t.release(x, edge)
+      t.run_for(ui::move_most_ms)
+      if arc_place_of(src, title) != 0 || !sffixture::fx_arc_pins.is_empty() || !sffixture::fx_classifies.is_empty() { panic("drop in blank footer changed the list") }
+      continue
+    }
+    if first == last || last != "unclassified" { panic("edge target \{first} -> \{last}, held \{sfpages::fdrag_active()}") }
+    t.release(x, edge)
+    t.run_for(ui::move_most_ms)
+    if arc_place_of(src, title) >= 0 || folder_of_title(src, title) != "" { panic("did not drop into the previewed group") }
+  }
+}
+
+///|
+test "folders: cancelling over a preview closes it without moving the chat" {
+  let (t, src) = folder_desk("projects-arc")
+  let group = "project:design-review"
+  sfbase::set_group_collapsed(src, "ws1", group, true)
+  t.run_for(ui::move_most_ms)
+  let title = "首页的列表改成按天分组"
+  let (x, y) = collections::opt_unwrap(t.find(title))
+  let (hx, hy) = collections::opt_unwrap(t.find("design-review"))
+  t.hold_drag(x, y, hx, hy, steps=12)
+  t.run_for(600.0)
+  if sfbase::group_collapsed(src, "ws1", group) { panic("preview did not open") }
+  t.touch(3, hx, hy)
+  t.draw()
+  if sfpages::fdrag_active() || !sfbase::group_collapsed(src, "ws1", group) || folder_of_title(src, title) != "board" { panic("cancelled drop") }
+}
+
+///|
+test "folders: sidebar keys and the blank footer cannot start a drag" {
+  let (t, _) = folder_desk("projects-arc-compact")
+  let (x, y) = collections::opt_unwrap(t.find("monoid"))
+  t.move_to(x, y)
+  t.run_for(ui::move_most_ms)
+  let (px, py, _, ph) = t.get(.Button, label="在项目内新建对话").rect
+  t.hold_drag(px + 1.0, py + ph / 2.0, px - 4.0, py + ph / 2.0, steps=5)
+  if sfpages::fdrag_active() { panic("the left edge of the add button started a drag") }
+  t.touch(3, x, y)
+  t.move_to(x, y)
+  t.run_for(ui::move_most_ms)
+  let (bx, by, bw, bh) = t.get(.Button, label="更多项目操作").rect
+  t.hold_drag(bx + bw / 2.0, by + bh / 2.0, x, y, steps=8)
+  if sfpages::fdrag_active() { panic("more button started a drag") }
+  t.touch(3, x, y)
+  t.draw()
+  t.hold_drag(x, 780.0, x, y, steps=8)
+  if sfpages::fdrag_active() { panic("footer started a drag") }
+  t.touch(3, x, y)
+}
+
+///|
+test "folders: a drag across another chat keeps its archive button out of the way" {
+  let (t, _) = folder_desk("projects-arc-compact")
+  let (x, y) = collections::opt_unwrap(t.find("周报的模板"))
+  let name = "Slack 里问的报销流程"
+  let (tx, ty) = collections::opt_unwrap(t.find(name))
+  t.hold_drag(x, y, tx, ty, steps=8)
+  t.run_for(ui::move_most_ms)
+  if !sfpages::fdrag_active() { panic("drag did not start") }
+  if t.query(.Button, label="归档「" + name + "」") is Some(_) { panic("archive under the drag") }
+  t.touch(3, tx, ty)
+}
