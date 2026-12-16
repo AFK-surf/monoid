@@ -107,7 +107,7 @@ let json_run_min : Int = 4
 // On a byte that needs no escape (anything but `"`, `\` and bytes below 0x20, so multi-byte
 // UTF-8 passes through), scans ahead in a tight loop to the end of its run `[i, j)` and copies
 // the run at once; escape-dense text pays one short scan per run instead of a call per byte.
-fn write_json_string(sb : StringBuilder, s : String) -> Unit {
+pub fn json_write_string_to(sb : StringBuilder, s : String) -> Unit {
   sb.write_byte(34 as Byte) // '"'
   let n = s.length()
   let mut i = 0
@@ -178,11 +178,27 @@ pub fn json_num_repr(n : Double, repr : String) -> String {
   }
 }
 
+/// Append a value without materializing its text separately.
+pub fn json_write_to(sb : StringBuilder, j : Json) -> Unit {
+  write_json(sb, j)
+}
+
+/// Keep the magnitude negative so even Int64's minimum fits. At most 19 digits.
+fn write_json_digits(sb : StringBuilder, v : Int64) -> Unit {
+  let q = v / 10L
+  if q != 0L { write_json_digits(sb, q) }
+  sb.write_byte((48 - (v - q * 10L).to_int()) as Byte)
+}
+
+fn write_json_int64(sb : StringBuilder, v : Int64) -> Unit {
+  if v < 0L { sb.write_byte(45 as Byte) }
+  write_json_digits(sb, if v > 0L { -v } else { v })
+}
+
 fn write_json(sb : StringBuilder, j : Json) -> Unit {
   match j {
     Json::Null => sb.write_string("null")
     Json::Bool(b) => sb.write_string(if b { "true" } else { "false" })
-    // (as `json_num_repr` says it, written in place: `write_string(iv.to_string())` makes no string of its own)
     Json::Num(n, repr) =>
     if repr.length() > 0 {
       sb.write_string(repr)
@@ -191,11 +207,11 @@ fn write_json(sb : StringBuilder, j : Json) -> Unit {
     } else if n == 0.0 {
       sb.write_byte(48 as Byte)
     } else if n >= JSON_SAFE_INT_MIN_F64 && n <= JSON_SAFE_INT_MAX_F64 && n.to_int64().to_double() == n {
-      sb.write_string(n.to_int64().to_string())
+      write_json_int64(sb, n.to_int64())
     } else {
       sb.write_string(n.to_string())
     }
-    Json::Str(s) => write_json_string(sb, s)
+    Json::Str(s) => json_write_string_to(sb, s)
     Json::Arr(items) => {
       sb.write_byte(91 as Byte) // '['
       for i in 0..<items.length() {
@@ -213,7 +229,7 @@ fn write_json(sb : StringBuilder, j : Json) -> Unit {
           sb.write_byte(44 as Byte)
         }
         let (k, v) = fields[i]
-        write_json_string(sb, k)
+        json_write_string_to(sb, k)
         sb.write_byte(58 as Byte) // ':'
         write_json(sb, v)
       }

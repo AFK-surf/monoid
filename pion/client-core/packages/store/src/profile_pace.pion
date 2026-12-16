@@ -60,13 +60,24 @@ pub fn get_profile_pace(db : sql::Sql, st : String) -> sql::SqlResult[Option[Pro
 /// Every station's kept pace of workspace `ws` in one read (`address` between `ws/` and `ws0`, the table's key), by
 /// address: the place of a workspace's accounts asks all of them at once, never a statement a station.
 pub fn get_workspace_profile_paces(db : sql::Sql, ws : String) -> sql::SqlResult[Map[String, ProfilePaceRow]] {
+  if ws.length() == 0 { return sql::SqlResult::Ok(Map::new()) }
+  query_profile_paces(db, "SELECT address, etag, rev, from_hour, max_hour, max_quarter, body, updated_at FROM profile_pace WHERE address >= ? AND address < ?", [sql::SqlParam::Text(ws + "/"), sql::SqlParam::Text(ws + "0")])
+}
+
+/// Drive the join from the keys even after ANALYZE. A station outside this set may have a megabyte body.
+pub let PROFILE_PACES_FOR : String = "SELECT p.address, p.etag, p.rev, p.from_hour, p.max_hour, p.max_quarter, p.body, p.updated_at FROM json_each(?) AS k CROSS JOIN profile_pace AS p ON p.address = k.value"
+
+pub fn get_profile_paces_for(db : sql::Sql, addresses : Array[String]) -> sql::SqlResult[Map[String, ProfilePaceRow]] {
+  if addresses.length() == 0 { return sql::SqlResult::Ok(Map::new()) }
+  let keys : Array[base_codec::Json] = []
+  for a in addresses { keys.push(base_codec::json_str(a)) }
+  query_profile_paces(db, PROFILE_PACES_FOR, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))])
+}
+
+fn query_profile_paces(db : sql::Sql, stmt : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Map[String, ProfilePaceRow]] {
   let out : Map[String, ProfilePaceRow] = Map::new()
-  if ws.length() == 0 || !has_profile_pace_table(db) {
-    return sql::SqlResult::Ok(out)
-  }
-  match db.query_each(
-    "SELECT address, etag, rev, from_hour, max_hour, max_quarter, body, updated_at FROM profile_pace WHERE address >= ? AND address < ?",
-    [sql::SqlParam::Text(ws + "/"), sql::SqlParam::Text(ws + "0")],
+  if !has_profile_pace_table(db) { return sql::SqlResult::Ok(out) }
+  match db.query_each(stmt, params,
     fn(r : sql::SqlRow) -> Bool {
       out.set(r.col_text(0), ProfilePaceRow::{
         etag: r.col_text(1),
