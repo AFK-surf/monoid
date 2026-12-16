@@ -721,7 +721,7 @@ fn ClientCore::evaluate_chat_letters_topic(self : ClientCore, id : Int64, topic 
     Ok(c) => c
     Err(ev) => return Some(ev)
   }
-  let view = match self.page_chat_view(id, st, th) {
+  let view = match self.page_chat_head(id, st, th, false) {
     Some(v) => v
     None => return Some(protocol::CoreEvent::Waiting(id))
   }
@@ -758,7 +758,7 @@ fn ClientCore::page_shaped(self : ClientCore, topic : protocol::Topic, ty : Stri
 /// all of it is here; none until its chat and its entries are. Of its entries alone (`page_things_merged`), never its
 /// letters.
 fn ClientCore::page_things(self : ClientCore, id : Int64, st : String, th : Int, images : Bool) -> Option[(base_codec::Json, ThingsDrawn, Bool, base_codec::Json)] {
-  let view = match self.page_chat_view(id, st, th) {
+  let view = match self.page_chat_head(id, st, th, images) {
     Some(v) => v
     None => return None
   }
