@@ -997,3 +997,84 @@ test "member events: the bytes of the overviews told follow each set, overwrite,
   debug_assert(ev.overviews.told_bytes == 0 && ev.told_overviews.length() == 0, "cleared")
   db.close()
 }
+
+test "thread events share one workspace read across viewers and unrelated writes" {
+  let dir = scratch("events-thread-ws")
+  let db = events_db(dir)
+  let ev = open_member_events(dir, db, None)
+  let home = viewer_of("w1", true, "member")
+  let joined = viewer_of("w2", false, "viewer")
+  let target = sees("thread", base_codec::json_int(2))
+  let ran = w15c_ran(db, fn() {
+    for i in 0..<50 {
+      debug_assert(ev.reaches(joined, "zh", target), "joined")
+      debug_assert(!ev.reaches(home, "zh", target), "home")
+      ds_must(db.run("INSERT INTO entries(thread,n,kind,author_kind,author,at) VALUES(2,?1,'message','person','a',1)", [base_codec::json_int(i + 1)]).is_ok(), "entry")
+      ds_must(db.run("INSERT INTO turns(id,session_key,kind,started_at) VALUES(?1,'there','chat',1)", [base_codec::json_str(i.to_string())]).is_ok(), "turn")
+      ds_must(db.run("UPDATE jobs SET started_at=?1 WHERE id='j1'", [base_codec::json_int(i)]).is_ok(), "job")
+    }
+  })
+  debug_assert(w15c_calls(ran, "FROM thread_sessions t JOIN sessions") == 1, "one join" + w15c_list(ran))
+  ev.changed([to([("type", base_codec::json_str("thread")), ("id", base_codec::json_int(2))])])
+  debug_assert(w15c_ran(db, fn() { debug_assert(ev.reaches(joined, "zh", target), "still joined") }).length() == 0, "ordinary messages keep the cache")
+  db.close()
+}
+
+test "member event joins follow local and committed peer writes and explicit invalidation" {
+  let dir = scratch("events-join-ws")
+  let db = events_db(dir)
+  let ev = open_member_events(dir, db, None)
+  let home = viewer_of("w1", true, "member")
+  let joined = viewer_of("w2", false, "viewer")
+  let thread = sees("thread", base_codec::json_int(2))
+  let job = sees("job", base_codec::json_str("j1"))
+  let check = fn(target : base_codec::Json, w1 : Bool, w2 : Bool) -> Unit {
+    debug_assert(ev.reaches(home, "zh", target) == w1 && ev.reaches(joined, "zh", target) == w2, "visibility " + base_codec::json_stringify(target))
+  }
+  check(thread, false, true)
+  check(job, false, true)
+  let tg = sql_db::thread_ws_write_gen()
+  let jg = sql_db::job_ws_write_gen()
+  let attach = fn() -> sql_db::Db { match sql_db::Db::attach(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) } }
+  let reader = attach()
+  ds_must(reader.first("SELECT ws FROM sessions", []).is_ok(), "read")
+  reader.close()
+  debug_assert(tg == sql_db::thread_ws_write_gen() && jg == sql_db::job_ws_write_gen(), "attach and close publish nothing")
+  ds_must(db.run("UPDATE sessions SET ws='w1' WHERE key='there'", []).is_ok(), "move")
+  check(thread, true, false)
+  check(job, true, false)
+  let writer = attach()
+  let before = sql_db::thread_ws_write_gen()
+  let moved = writer.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("UPDATE sessions SET ws='w2' WHERE key='there'", [])?
+    debug_assert(before == sql_db::thread_ws_write_gen(), "not yet committed")
+    Ok(())
+  })
+  ds_must(moved.is_ok(), "peer commit")
+  check(thread, false, true)
+  check(job, false, true)
+  ds_must(writer.run("DELETE FROM thread_sessions WHERE thread=2", []).is_ok(), "unbind")
+  check(thread, true, false)
+  ds_must(writer.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'there','chat',1)", []).is_ok(), "bind")
+  check(thread, false, true)
+  ds_must(writer.run("UPDATE jobs SET session_key='home' WHERE id='j1'", []).is_ok(), "move job")
+  check(job, true, false)
+  ds_must(writer.run("DELETE FROM jobs WHERE id='j1'", []).is_ok(), "delete job")
+  check(job, false, false)
+  writer.close()
+  let refill = fn() -> Unit {
+    let ran = w15c_ran(db, fn() { check(thread, false, true); check(job, false, false) })
+    debug_assert(w15c_total(ran) == 2, "both targets read once" + w15c_list(ran))
+  }
+  ev.invalidate_session_ws("there")
+  refill()
+  ev.invalidate_all_session_ws()
+  refill()
+  ev.changed([to([("type", base_codec::json_str("threadRemoved")), ("id", base_codec::json_int(2))])])
+  refill()
+  ds_must(db.exec("DROP TABLE thread_sessions; DROP TABLE jobs").is_ok(), "remove tables")
+  check(thread, false, false)
+  check(job, false, false)
+  debug_assert(ev.samples.thread_ws.length() == 0 && ev.samples.job_ws.length() == 0, "errors leave both caches empty")
+  db.close()
+}
