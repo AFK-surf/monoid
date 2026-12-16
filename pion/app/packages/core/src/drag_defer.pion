@@ -14,7 +14,7 @@ import "signals"
 // What waits is let go of, never taken, where its subscription's authorization, connection or core changes
 // (Client::invalidate_scope_inner, restarted, refresh_topic, stop): it was the old one's. The app back in front waits
 // the same way for a moment (defer_wire_for), so its first frames and entry motion lay out no backlog of whole values,
-// taken in one batch as that moment ends. Nothing waits before the
+// taken in slices as that moment ends. Nothing waits before the
 // core's handshake, while a conversation is recorded or given again, in the background, or where the app set no timer
 // (set_drag_flush_scheduler).
 
@@ -89,6 +89,16 @@ fn Client::drag_deferred_of(self : Client, id : Int) -> Bool {
     Some(s) => s.drag_later is Some(_)
     Option::None => false
   }
+}
+
+///|
+fn Client::take_one_drag_deferred(self : Client) -> Option[(Int, Array[LaterItem])] {
+  while self.drag_deferred_ids.length() > 0 {
+    let id = collections::arr_remove(self.drag_deferred_ids, 0)
+    let items = self.take_sub_drag_deferred(id)
+    if items.length() > 0 { return Some((id, items)) }
+  }
+  Option::None
 }
 
 ///|
@@ -247,7 +257,7 @@ fn drag_moving(now : Double) -> Bool {
 
 ///|
 /// The app's next `ms` kept quiet (the app back in front, its first frames and entry motion): what the core says of a
-/// topic already shown waits as it does while a finger drags, taken in one batch as the time is up (drag_flush_tick).
+/// topic already shown waits as it does while a finger drags, taken in slices as the time is up (drag_flush_tick).
 /// A first answer, a call's, an error and a value with bytes are taken as they come; so is everything where the app
 /// set no timer (set_drag_flush_scheduler). A finger's drag counts nothing of it (drag_moving).
 pub fn defer_wire_for(ms : Double) -> Unit {
@@ -303,8 +313,18 @@ fn drag_defer_try(text : String, bytes : Option[Bytes]) -> Bool {
   }
   client.reset_drag_age_if_empty()
   let now = decode_now_ms()
-  if !(drag_moving(now) || drag_quiet(now)) || drag_cap_hit(now) {
+  if drag_cap_hit(now) {
     flush_drag_deferred()
+    return false
+  }
+  // A new message between slices must not drain unrelated subscriptions.
+  if !(drag_moving(now) || drag_quiet(now)) {
+    if client.has_drag_deferred() {
+      drag_barrier(text)
+      if client.has_drag_deferred() && !drag_flush_scheduled.v {
+        schedule_drag_flush_in(0)
+      }
+    }
     return false
   }
   if bytes is Option::None {
@@ -356,9 +376,9 @@ fn drag_barrier(text : String) -> Unit {
 
 ///|
 /// Client::take reads the base named in the answer, even if the subscription no longer names it.
-/// Check the decoded message once before dispatch. A deferred update already has its own value.
+/// Check the decoded message once before dispatch. Detach each base before following its own dependencies.
 fn drag_delta_base(msg : codec::Json) -> Unit {
-  guard !drag_flushing.v && client.has_drag_deferred() && msg is codec::Json::Object(m) else { return }
+  guard client.has_drag_deferred() && msg is codec::Json::Object(m) else { return }
   if collections::ordered_map_get_mapkey(m, "from") is Some(codec::Json::Number(f, _)) && collections::ordered_map_contains_mapkey(m, "delta") {
     flush_sub_drag_deferred(f.to_int())
   }
@@ -400,8 +420,9 @@ fn drag_take(all : Array[(Int, Array[LaterItem])]) -> Unit {
   if all.length() == 0 {
     return
   }
+  let nested = drag_flushing.v
   drag_flushing.v = true
-  signals::start_batch()
+  if !nested { signals::start_batch() }
   for entry in all {
     let (id, items) = entry
     for k, item in items {
@@ -417,8 +438,8 @@ fn drag_take(all : Array[(Int, Array[LaterItem])]) -> Unit {
       }
     }
   }
-  signals::end_batch()
-  drag_flushing.v = false
+  if !nested { signals::end_batch() }
+  drag_flushing.v = nested
 }
 
 ///|
@@ -463,11 +484,39 @@ pub fn drag_flush_tick() -> Unit {
   if !drag_foreground() {
     wire_defer_until.v = -1.0
     flush_drag_deferred()
-  } else if (drag_moving(now) || drag_quiet(now)) && !drag_cap_hit(now) {
+  } else if drag_cap_hit(now) || drag_flush_scheduler.v is Option::None {
+    flush_drag_deferred()
+  } else if drag_moving(now) || drag_quiet(now) {
     schedule_drag_flush(now)
   } else {
-    flush_drag_deferred()
+    flush_drag_deferred_slice()
   }
+}
+
+///|
+let drag_flush_slice_budget_ms : Double = 4.0
+
+///|
+let drag_flush_next_ms : Int = 8
+
+///|
+/// Always finish one subscription and its bases before checking the time.
+fn flush_drag_deferred_slice() -> Unit {
+  let start = decode_now_ms()
+  while client.take_one_drag_deferred() is Some(entry) {
+    drag_take([entry])
+    if !client.has_drag_deferred() { break }
+    let now = decode_now_ms()
+    if drag_moving(now) || drag_quiet(now) {
+      schedule_drag_flush(now)
+      return
+    }
+    if now - start >= drag_flush_slice_budget_ms {
+      schedule_drag_flush_in(drag_flush_next_ms)
+      return
+    }
+  }
+  drag_defer_since.v = -1.0
 }
 
 ///|

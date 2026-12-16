@@ -255,6 +255,7 @@ enum NoticeEnd {
 /// A notice's pill (system_notice's `pill`) in `v`: round on the neutral ground (a failure's, the danger's), rounded less
 /// open; pressed, open or closed; its words, what it ends in, and open, what failed said of it.
 fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, open : () -> Bool, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], across : view::View, width : () -> Double) -> Unit {
+  let row = chat_row_view(v, here)
   let failed = fn() { m().notice_failed }
   let ink = fn() -> ui::Color { if failed() { .Danger } else if sf::comma_look() { .Muted } else { .Fg } }
   let offer : signals::Computed[NoticeEnd] = signals::computed(fn(_) {
@@ -312,7 +313,7 @@ fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
           }
           Software => {
             let sw = fn() { m().notice_software.unwrap_or(no_notice_software) }
-            notice_action_node(e, fn() { sw().action }, ink, fn() { software_notice_busy(src, (here.view)().offline, here.station, sw()) }, strut=strut, fn() { software_notice_act(src, (here.view)().offline, here.station, signals::untracked(sw)) })
+            notice_action_node(e, fn() { sw().action }, ink, fn() { software_notice_busy(src, (row.offline)(), here.station, sw()) }, strut=strut, fn() { software_notice_act(src, (row.offline)(), here.station, signals::untracked(sw)) })
           }
           Act(action, thread, seq, layout) => {
             let session = action.session
@@ -320,7 +321,7 @@ fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
             let key = "notice/" + here.station + "/" + session
             let calls = if has_second { [action.call, action.second_call] } else { [action.call] }
             let busy = fn() {
-              src.read_only || (here.view)().offline || here_moving(here) || sfbase::doing(key) || sfbase::core_doing(src, calls, [("station", here.station), ("key", session)]) || (has_second && action.second_session != session && sfbase::core_doing(src, [action.second_call], [("station", here.station), ("key", action.second_session)]))
+              src.read_only || (row.offline)() || (row.moving)() || sfbase::doing(key) || sfbase::core_doing(src, calls, [("station", here.station), ("key", session)]) || (has_second && action.second_session != session && sfbase::core_doing(src, [action.second_call], [("station", here.station), ("key", action.second_session)]))
             }
             let button = fn(label : String, call : String, sess : String, dot : Bool) {
               sf::notice_end_action_node(e, fn() { label }, failed, busy, strut=strut, dot=dot, wrap=layout == .Stacked, feedback=has_second, fn() {
@@ -514,6 +515,7 @@ fn notice_action_node(v : view::View, action : () -> String, ink : () -> ui::Col
 /// A failure sent to the still.fail team (report_action's) in `v`: · 上报, asked first, saying what goes; what it was
 /// filed as said once sent; not offered while it goes.
 fn notice_report_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, ink : () -> ui::Color, strut? : () -> Double) -> Unit {
+  let row = chat_row_view(v, here)
   let strut = match strut { Some(x) => x, None => fn() { 0.0 } }
 
   let action = fn() { sf::t("common.report.action") }
@@ -521,7 +523,7 @@ fn notice_report_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
     let now = m()
     [("station", here.station), ("thread", now.thread.to_int().to_string()), ("seq", now.notice_last_seq.to_int().to_string())]
   }
-  notice_action_node(v, action, ink, fn() { here_moving(here) || sfbase::core_doing(src, ["chat.report"], on()) }, strut=strut, fn() {
+  notice_action_node(v, action, ink, fn() { (row.moving)() || sfbase::core_doing(src, ["chat.report"], on()) }, strut=strut, fn() {
     guard !here_moving_refused(here) else { return }
     let now = signals::untracked(m)
     let said = signals::untracked(action)
