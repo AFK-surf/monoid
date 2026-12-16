@@ -36,6 +36,7 @@ import { routes as progressRoutes } from "./routes/progress.ts";
 import { routes as inboxStateRoutes } from "./routes/inbox-state.ts";
 import { routes as workspaceSettingsRoutes } from "./routes/workspace-settings.ts";
 import { routes as starRoutes } from "./routes/stars.ts";
+import { routes as sidebarOrderRoutes } from "./routes/sidebar-order.ts";
 import { routes as boardRoutes } from "./routes/board.ts";
 import { routes as diagnosticsSettings } from "./routes/diagnostics.ts";
 import { routes as drive } from "./routes/drive.ts";
@@ -771,6 +772,7 @@ export function agentsRoutes(agents: AgentsParts, deps: { store?: Store; events?
     ...(agents.config && agents.managedMcp ? mcpServersRoutes({ config: agents.config, managedMcp: agents.managedMcp, changed: () => deps.events?.overviewChanged() }) : []),
     ...(agents.hub ? presetRoutes({ presets: agents.hub.presets, reposDir: () => agents.hub.reposDir(), index: agents.hub.repoIndex, clones: agents.hub.clones, changed: () => deps.events?.presetsChanged() }) : []),
     ...(agents.hub ? starRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("stars", { workspace: ws }, `stars\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }) }) : []),
+    ...(agents.hub ? sidebarOrderRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("sidebarOrder", { workspace: ws }, `sidebarOrder\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }) }) : []),
     ...(agents.hub ? progressRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("progress", { workspace: ws }, `progress\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }) }) : []),
     ...(agents.hub ? inboxStateRoutes({ kept: agents.hub.store, told: (ws, sub) => deps.events?.tell("inboxState", { workspace: ws }, `inboxState\0${ws}\0${sub}`, { workspace: ws, subs: [sub] }), now: () => liveClock.currentTimeMillisUnsafe(), aside: (session, email) => agents.hub?.chatSeen?.({ session }, email), self: () => agents.place()?.station ?? null }) : []),
     ...(agents.hub ? workspaceSettingsRoutes({ kept: agents.hub.store, told: (ws) => deps.events?.tell("workspaceSettings", { workspace: ws }, `workspaceSettings\0${ws}`, { workspace: ws }) }) : []),

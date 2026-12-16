@@ -25,6 +25,7 @@
 - Cap kept deletions per owner using `goneKept` (`shared/preset-records.ts`, grouping ownerless deletions together). `Presets.carry` ignores PUTs whose deletions would drop immediately so deletions do not loop. Include ownerless deletions in every `GET /presets/kept` so the creator's device claims them.
 - Agents see all presets on the station (`chat_create`). People see their own by default and others on demand (`GET /presets/others`). That is a UI filter, not a permission boundary.
 - A person's drafts of the board's 待派发 are carried the same way (`station/src/sessions/board-drafts.ts`, the rule `shared/board-drafts.ts`; `GET` and `PUT /board/drafts`), their files kept only by the station each draft is to run on and given to that person's devices alone (`GET /board/files`).
+- A device carries only sidebar groups reordered after upgrade (`GET` and `PUT /sidebar-order`, `shared/sidebar-order.ts`, Pion `ws_records`). Use the viewer's workspace and sub for the row and event. An offline first edit has revision 1 and its edit time even if another device already wrote. Never advance either value on reconnect or overwrite an unreadable row.
 - How a person's agents are asked for progress (设置 › 进度汇报, `GET` and `PUT /progress`, `shared/progress-prefs.ts`) is carried the same way, to every workspace of theirs. It goes by who started the session (`Store.progressOf`), read as a silent wait is woken (and between tool calls during a long turn when `duringTurn` is enabled), and never wakes a session itself.
 
 ## Profiles following the workspace's whitelist

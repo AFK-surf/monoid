@@ -973,6 +973,21 @@ test "folders: a chat put in another folder with its place in one ask, refused t
   if folder_of_title(src, x) != "monoid" { panic("still in monoid") }
 }
 ///|
+test "folders: a new chat by a folder's + goes first automatically" {
+  let (t, _) = folder_desk("projects-arc")
+  let (bx, by) = collections::opt_unwrap(t.find("board"))
+  t.move_to(bx, by)
+  t.run_for(100.0)
+  t.click(.Button, label="在项目内新建对话")
+  t.run_for(ui::move_most_ms)
+  t.type_text("把发布说明写一下")
+  t.run_for(50.0)
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms * 2.0)
+  if sffixture::fx_reorders.length() != 1 || !settings::flag(Some(sffixture::fx_reorders[0]), "automatic") { panic("expected one automatic placement") }
+}
+
+///|
 test "folders: a new chat by a folder's + that is refused leaves the folder's order as it was" {
   new_run()
   let base = fixture_app("projects-arc")

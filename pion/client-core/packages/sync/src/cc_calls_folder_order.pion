@@ -1,6 +1,6 @@
 // A chat put in its place in a folder by hand (`project.reorder`), 1:1 with `client/core-ts/src/views/projects.ts`
 // `handlers.projects`' `reorder`: kept in the account's own database as the workspace's `choice:folderOrder` pref
-// (`views::reordered`), never the device's prefs nor a station's; the workspace's grouped lists said again. A folder
+// (`views::reordered`), with personal versions in sidebarOrder; the workspace's grouped lists said again. A folder
 // renamed, merged or let go of takes its order along (`folder_order_renamed`, `folder_order_dropped`).
 
 import "base_codec"
@@ -76,22 +76,7 @@ fn ClientCore::keep_folder_order(self : ClientCore, ws : String, next : Option[v
 /// (`sql_error`).
 fn ClientCore::keep_folder_order_r(self : ClientCore, ws : String, next : Option[views::FolderOrders]) -> Result[Unit, protocol::CoreError] {
   let orders = match next { Some(o) => o; None => return Ok(()) }
-  let written = match views::folder_order_written(orders) {
-    Some(w) => w
-    None => return Err(invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", "folder")])))
-  }
-  let done = if written.length() == 0 {
-    store::delete_workspace_pref(self.db, ws, FOLDER_ORDER_PREF)
-  } else {
-    store::put_workspace_pref(self.db, ws, FOLDER_ORDER_PREF, written)
-  }
-  match done {
-    sql::SqlResult::Ok(_) => {
-      self.chats_grouped_said_again(ws)
-      Ok(())
-    }
-    sql::SqlResult::Err(e) => Err(protocol::CoreError::{ code: "sql_error", message: e.to_string() })
-  }
+  self.sidebar_edit(ws, Some(orders), None, [])
 }
 
 /// `project.reorder`: answered at once (`{ok: true, prev?}`), or refused `invalid_params`.
@@ -111,7 +96,11 @@ fn ClientCore::call_folder_reorder(self : ClientCore, id : Int64, params : base_
     Ok(made) => made
     Err(field) => return refused(field)
   }
-  match self.keep_folder_order_r(ws, Some(orders)) {
+  let groups : Array[String] = []
+  if !(base_codec::json_get(params, "automatic") is Some(base_codec::Json::Bool(true))) {
+    for name in [ask.folder, ask.remove_from] { if name != "" { groups.push("folder:" + name) } }
+  }
+  match self.sidebar_edit(ws, Some(orders), None, groups) {
     Ok(_) => ()
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
   }
@@ -131,7 +120,11 @@ fn ClientCore::call_folder_reorder(self : ClientCore, id : Int64, params : base_
 /// order goes with it.
 fn ClientCore::folder_order_renamed(self : ClientCore, ws : String, from : String, to : String) -> Unit {
   match self.folder_orders_for_write(ws) {
-    Ok(kept) => { let _ = self.keep_folder_order(ws, views::folder_order_renamed(kept, from, to)) }
+    Ok(kept) => {
+      if views::folder_order_renamed(kept, from, to) is Some(next) {
+        let _ = self.sidebar_edit(ws, Some(next), None, [], rename=Some((from, to)))
+      }
+    }
     Err(_) => ()
   }
   // (and its place at the Arc sidebar's top: where it was, under its new name; let go of where it is merged into one
@@ -274,7 +267,7 @@ struct FolderMoved {
 /// put back left as it is), one write for all; nothing written where nothing changed. Gives each where it was by hand in
 /// its folder before (`prevOrder`: None where it was in no order there). What could not be read or written here never
 /// fails what its station took.
-fn ClientCore::folder_order_filed_all(self : ClientCore, ws : String, moved : Array[FolderMoved]) -> Array[Option[base_codec::Json]] {
+fn ClientCore::folder_order_filed_all(self : ClientCore, ws : String, moved : Array[FolderMoved], manual~ : Array[String] = []) -> Array[Option[base_codec::Json]] {
   let prevs : Array[Option[base_codec::Json]] = []
   for _ in moved { prevs.push(None) }
   if moved.length() == 0 { return prevs }
@@ -355,6 +348,6 @@ fn ClientCore::folder_order_filed_all(self : ClientCore, ws : String, moved : Ar
       }
     }
   }
-  if changed { let _ = self.keep_folder_order(ws, Some(orders)) }
+  if changed || manual.length() > 0 { let _ = self.sidebar_edit(ws, Some(orders), None, manual) }
   prevs
 }

@@ -550,6 +550,10 @@ CREATE TABLE IF NOT EXISTS device_builds_since (
   one INTEGER PRIMARY KEY CHECK (one = 1),
   at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sidebar_orders (
+  ws TEXT NOT NULL, sub TEXT NOT NULL, orders TEXT NOT NULL, PRIMARY KEY (ws, sub)
+);
+
 -- The models a person starred in a workspace, as their devices carry them (api/routes/stars.ts; the stars as JSON,
 -- the Stars of preset-records.ts, the core's): one row a person (their sub) a workspace, read by its key.
 CREATE TABLE IF NOT EXISTS model_stars (

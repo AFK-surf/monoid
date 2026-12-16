@@ -256,6 +256,7 @@ fn open_schema_db(path : String, now_ms : Int64) -> Result[Option[String], Strin
     let _ = db.exec(station_store::PROFILE_SPENT_DDL)
     // (per-person inbox triage state (station_store core_ddl, host_sessions `inbox_state.pion`): on a store from before it)
     let _ = db.exec(station_store::INBOX_STATE_DDL)
+    let _ = db.exec(station_store::SIDEBAR_ORDERS_DDL)
     // (members' keyed sends' answers (station_store core_ddl, host_mesh `member_once_store`): on a store from before it)
     let _ = db.exec(station_store::KEPT_SENDS_DDL)
     let _ = host_sessions::install_site_signin_save_index(db)

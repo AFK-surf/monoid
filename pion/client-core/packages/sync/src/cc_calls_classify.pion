@@ -160,6 +160,10 @@ struct ClassifyPlace {
   // its station refuses this)
   prev_in_target : Option[(Option[String], Option[String])]
   // (moved by hand meanwhile, `project.reorder`: left where it was put)
+  // Keep previews local. A second move in the same folder waits for the last answer.
+  mut pending : Bool
+  mut manual : Bool
+  mut reread : Bool
   mut touched : Bool
 }
 
@@ -194,7 +198,7 @@ fn ClientCore::classify_place(self : ClientCore, st : String, thread : Int, para
     Ok(made) => made
     Err(field) => return Err(refused(field))
   }
-  Ok(ClassifyPlace::{ ws, folder, orders, gone, prev_in_target, touched: false })
+  Ok(ClassifyPlace::{ ws, folder, orders, gone, prev_in_target, pending: true, manual: false, reread: false, touched: false })
 }
 
 /// A `place` whose classification its station refused, its own `changing` let go of first (`classifyUnplaced`: that
@@ -304,7 +308,7 @@ fn ClientCore::classify_one_k(self : ClientCore, st : String, thread : Int64, gi
         k(Err(protocol::CoreError::{ code: "sql_error", message: "changing not written" }))
         return
       }
-      match self.keep_folder_order_r(p.ws, Some(p.orders)) {
+      match self.sidebar_commit(p.ws, Some(p.orders), None, None) {
         Ok(_) => ()
         Err(e) => {
           self.classify_settle(cid, change, false)
@@ -327,7 +331,13 @@ fn ClientCore::classify_one_k(self : ClientCore, st : String, thread : Int64, gi
     match r {
       Err((e, _, _)) => {
         self.classify_settle(cid, change, false)
-        match place { Some(p) => self.classify_unplaced(p); None => () }
+        if let Some(p) = place {
+          self.classify_unplaced(p)
+          p.pending = false
+          if p.manual && self.folder_orders_for_write(p.ws) is Ok(latest) {
+            let _ = self.sidebar_edit(p.ws, Some(latest), None, ["folder:" + p.folder])
+          } else if p.reread { self.sidebar_carry_all(p.ws, None) }
+        }
         k(Err(e))
       }
       Ok(res) => {
@@ -347,7 +357,13 @@ fn ClientCore::classify_one_k(self : ClientCore, st : String, thread : Int64, gi
         // (put in a folder, or in none: it holds no place by hand in another)
         match base_codec::json_obj_get(given, "project") {
           Some(_) => {
-            let _ = self.folder_order_filed_all(station_workspace_prefix(st), [FolderMoved::{ station: st, thread: thread.to_int(), project, prev_project: "", restore: None }])
+            let manual : Array[String] = []
+            if let Some(p) = place {
+              p.pending = false
+              if p.folder == project || p.manual { manual.push("folder:" + p.folder) }
+            }
+            let _ = self.folder_order_filed_all(station_workspace_prefix(st), [FolderMoved::{ station: st, thread: thread.to_int(), project, prev_project: "", restore: None }], manual~)
+            if place is Some(p) && p.reread && manual.length() == 0 { self.sidebar_carry_all(p.ws, None) }
           }
           None => ()
         }

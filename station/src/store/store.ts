@@ -1606,6 +1606,15 @@ export class Store {
     this.#run("INSERT INTO device_builds (id, build, at) VALUES (?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET build = excluded.build, at = excluded.at", id, build, at);
   }
 
+  sidebarOrders(ws: string, sub: string): string | null {
+    const row = this.#one("SELECT orders FROM sidebar_orders WHERE ws = ?1 AND sub = ?2 LIMIT 1", ws, sub);
+    return row == null ? null : String(row.orders);
+  }
+
+  putSidebarOrders(ws: string, sub: string, orders: string): void {
+    this.#run("INSERT INTO sidebar_orders (ws, sub, orders) VALUES (?1, ?2, ?3) ON CONFLICT (ws, sub) DO UPDATE SET orders = excluded.orders", ws, sub, orders);
+  }
+
   /// The models `sub` starred in workspace `ws` as kept (api/routes/stars.ts), as JSON; null before any.
   modelStars(ws: string, sub: string): string | null {
     const row = this.#one("SELECT stars FROM model_stars WHERE ws = ?1 AND sub = ?2", ws, sub);
