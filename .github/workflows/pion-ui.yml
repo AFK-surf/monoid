@@ -276,6 +276,8 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
+          # shared/ops.ts & shared/shapes: check-structure.mjs's rule 7 reads the operations' contracts, rule 8 the clients' runtime words
+          # scripts/native.ts: test_ci_plan_pion_ui.py reads the native shell's inputs the live contract links
           sparse-checkout: |
             .github
             pion/ui
@@ -287,11 +289,9 @@ jobs:
             pion/base
             pion/rules
             client/shell/src
-            # (check-structure.mjs's rule 7 reads the operations' contracts, rule 8 the clients' runtime words)
             shared/ops.ts
             shared/shapes
             bin/stillfail.ps1
-            # (test_ci_plan_pion_ui.py reads the native shell's inputs the live contract links)
             scripts/native.ts
 
       - name: Test the Windows jobs' read-ahead (.github/win-warm.py)
@@ -1500,6 +1500,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
+          # pion/plugin_sdk/{packages/plugin_proto,examples/sched_vn_affinity}: what the scheduler's sched_plugin loads and its test plugins are built from
           sparse-checkout: |
             .github
             pion/app/TOOLCHAIN
@@ -1509,7 +1510,6 @@ jobs:
             pion/base
             pion/rules
             pion/sched
-            # (what the scheduler's sched_plugin loads and its test plugins are built from)
             pion/plugin_sdk/packages/plugin_proto
             pion/plugin_sdk/examples/sched_vn_affinity
 
@@ -4132,16 +4132,18 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
+          # pion/station/packages/sqlite_ffi: the station's SQLite bridge the core's real-SQLite tests link (`sqlite_shell`)
+          # pion/rules: for the CAS key too, which hashes these as pion-client-core-test's does
+          # station/src/mesh/ws-records-routes.ts & pion/station-host/host_mesh/src/ws_records_plane.pion: a workspace's records' routes the contract pins, both stations'
+          # pion/app/{packages,e2e/traces,e2e/tapes}: the app's sources and recordings `sfreplay-audit` replays and counts the core's topics against
           sparse-checkout: |
             .github
             .node-version
             pion/client-core
-            # (the station's SQLite bridge the core's real-SQLite tests link: `sqlite_shell`)
             pion/station/packages/sqlite_ffi
             pion/plugin_registry/packages/plugin_registry
             pion/base
             pion/rules
-            # (pion/rules for the CAS key too, which hashes these as pion-client-core-test's does)
             pion/plugin_sdk/packages/plugin_proto
             pion/app/scripts
             cloud/src
@@ -4157,14 +4159,12 @@ jobs:
             pion/station-host/host_sessions/src/scheduling_door.pion
             pion/station-host/host_plugins/src/install.pion
             pion/station-host/host_plugins/src/asks.pion
-            # (a workspace's records' routes the contract pins, both stations')
             station/src/mesh/ws-records-routes.ts
             pion/station-host/host_mesh/src/ws_records_plane.pion
             client/i18n
             shared
             web/public/avatars
             scripts
-            # (the app's sources and recordings `sfreplay-audit` replays and counts the core's topics against)
             pion/app/packages
             pion/app/e2e/traces
             pion/app/e2e/tapes
