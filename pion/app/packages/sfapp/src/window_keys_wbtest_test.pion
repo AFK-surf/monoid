@@ -1185,6 +1185,14 @@ test "in Comma's look a viewer's floating bar's keys are a bar's keys: 28, radiu
       // (the floating bar's: its glass groups, drawn last over the page's own bar)
       let glass = collections::arr_filter(boxes, fn(b) { b.glass && b.y < sf::wide_bar_h() && b.h > 20.0 && b.h < 50.0 })
       if glass.length() == 0 { fails.push("\{at}: no floating bar") }
+      // (on Windows its way back as far in from the window's left as under its top, the window's keys' at the right)
+      if pf == 3 && glass.length() > 0 {
+        let mut first = glass[0]
+        for g in glass {
+          if g.x < first.x { first = g }
+        }
+        if (first.x - first.y).abs() > 0.01 { fails.push("\{at}: the way back \{first.x} in from the left, \{first.y} under the top") }
+      }
       for g in glass {
         if g.h != sf::bar_group_h() || g.radius != sf::comma_control_corner { fails.push("\{at}: a group \{g.w}x\{g.h} round by \{g.radius}") }
         if (g.y + g.h / 2.0 - line).abs() > 0.5 { fails.push("\{at}: a group's middle \{g.y + g.h / 2.0}, the keys' line \{line}") }

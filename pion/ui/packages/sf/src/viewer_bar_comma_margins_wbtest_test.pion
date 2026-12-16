@@ -1,0 +1,94 @@
+import "collections"
+import "ui"
+
+// The viewer's bar in Comma's look stands its way back and its tools' pill as far in from the window's sides as they
+// stand under its top (bar_keys_top less viewer_tools_pad: 4.5), as the window's keys stand from its other corner,
+// where the window's corner is less round than half of them (Windows 11's 8, square, full screen); past a Mac's 16
+// (window_corner_past: 28) as before. At rest and with the way back under the hand, every corner and the audit clean.
+
+///|
+/// A Comma-look Tester of the viewer's bar (a way back and a tools' pill of one tool) on `platform`, its window
+/// `corner` round, `inset` as said.
+fn comma_margins_tester(platform : Int, corner : Double, inset : Bool) -> ui::Tester {
+  let ink : ViewerInk = ViewerInk::{
+    ground: 0xF7F7FAFFL,
+    ink: 0x111111FFL,
+    muted: 0x666666FFL,
+    line: 0xE0E0E4FFL,
+    hover: 0x2427E70FL,
+    chosen: 0x2427E71FL,
+  }
+  presenters_reset()
+  let t = ui::Tester::new(fn(_c) { }, w=1280.0, h=800.0, window_corner=corner, platform=platform, corners_held=false, loc="src/controls/viewer_bar_comma_margins_wbtest.pion:tester@ui")
+  t.set_window_inset(inset)
+  set_comma_look(true)
+  ui::set_view_app(fn(root) {
+    // (the look set as the tree is made: a Tester puts it back as it starts. The root square and the theme the app's, so
+    // the window's corner rule holds the bar's corners to the window's, its ladder said, as in the app)
+    set_comma_look(true)
+    root.ground(.By(fn() { theme().p.bg }), loc="src/controls/viewer_bar_comma_margins_wbtest.pion:tester@ui") |> ignore
+    let tips = TipLayer::new(fn() { Some(root) })
+    viewer_bar_node(root, fn() { "整理发布清单" }, fn() { "a.png" }, fn() { "18 KB" }, fn() { "" }, fn() { false }, fn(_) { 1.0 }, fn() { 0.0 }, fn() { 1280.0 }, fn() { ink }, fn(row, tool_corner) {
+      tool_node(row, fn() { ToolSaid::{ icon: "download", label: "Download", on: false, disabled: false } }, fn() { ink }, tool_corner, fn() { }, tip=tips, loc="src/controls/viewer_bar_comma_margins_wbtest.pion:tester@ui")
+      |> ignore
+    }, fn() { }, tips, loc="src/controls/viewer_bar_comma_margins_wbtest.pion:tester@ui")
+    |> ignore
+  }, theme=ui_theme_now)
+  t.draw()
+  t
+}
+
+///|
+/// What is wrong with the tester's corners and audit now, said in `at`'s words; none where all is clean.
+fn comma_margins_faults(t : ui::Tester, at : String) -> Array[String] {
+  let fails : Array[String] = []
+  if t.corner_faults().length() > 0 { fails.push("\{at}: corner faults: \{t.corner_faults().join("; ")}") }
+  if t.lit_all_faults().length() > 0 { fails.push("\{at}: \{t.lit_all_faults().length()} lit corner faults") }
+  if t.audit().length() > 0 { fails.push("\{at}: \{t.audit().length()} audit faults") }
+  fails
+}
+
+///|
+test "in Comma's look the viewer's bar stands its way back and its tools' pill as far in from the window's sides as under its top where the window's corner is less round than half of them, past a Mac's 16, every corner clean" {
+  let fails : Array[String] = []
+  // (platform, window corner, inset; how far in the way back stands from the left, -1 where the system's keys are
+  // there before it (a Mac's, Linux's inset); how far in the tools' pill stands from the right, -1 where the window's
+  // keys are the app's there. -2: as far as under the bar's top)
+  let top = -2.0
+  for c in [(3, 8.0, true, top, -1.0), (3, 8.0, false, top, -1.0), (3, 0.0, true, top, -1.0), (2, 0.0, false, top, -1.0), (0, 0.0, false, top, top), (0, 16.0, true, -1.0, 28.0), (0, 16.0, false, 28.0, 28.0)] {
+    let (platform, corner, inset, want_back, want_tools) = c
+    let at = "platform=\{platform} corner=\{corner} inset=\{inset}"
+    let t = comma_margins_tester(platform, corner, inset)
+    let edge = bar_keys_top() - viewer_tools_pad
+    if (edge - 4.5).abs() > 0.01 { fails.push("\{at}: the bar's top edge \{edge}, want 4.5") }
+    let (bx, by, bw, bh) = t.get(.Button, label="整理发布清单").rect
+    if !(bw == 28.0 && bh == 28.0) { fails.push("\{at}: way back's key \{bw}x\{bh}") }
+    // (the key stands viewer_tools_pad in its group: the group at the bar's top edge)
+    let (bx, by) = (bx - viewer_tools_pad, by - viewer_tools_pad)
+    if (by - edge).abs() > 0.01 { fails.push("\{at}: way back's top \{by}, want \{edge}") }
+    if want_back == -1.0 {
+      if bx < 60.0 { fails.push("\{at}: way back at \{bx}, among the system's keys") }
+    } else {
+      let want = if want_back == top { edge } else { want_back }
+      if (bx - want).abs() > 0.01 { fails.push("\{at}: way back's left \{bx}, want \{want} (its top \{by})") }
+    }
+    if want_tools != -1.0 {
+      let want = if want_tools == top { edge } else { want_tools }
+      let pills = collections::arr_filter(t.drawn_glass_corners(), fn(g) { g.3 >= 30.0 && g.3 <= 40.0 && g.0 > 640.0 })
+      if pills.length() != 1 {
+        fails.push("\{at}: \{pills.length()} tools' pills at the right")
+      } else {
+        let p = pills[0]
+        let right = 1280.0 - (p.0 + p.2)
+        if (right - want).abs() > 0.01 || (p.1 - edge).abs() > 0.01 { fails.push("\{at}: tools' pill right \{right}, top \{p.1}, want \{want} and \{edge}") }
+      }
+    }
+    for f in comma_margins_faults(t, "\{at} at rest") { fails.push(f) }
+    t.move_to(bx + viewer_tools_pad + bw / 2.0, by + viewer_tools_pad + bh / 2.0)
+    t.frame()
+    t.frame()
+    for f in comma_margins_faults(t, "\{at} the way back under the hand") { fails.push(f) }
+    set_comma_look(false)
+  }
+  if fails.length() > 0 { panic("comma viewer bar margins: " + fails.join("\n")) }
+}
