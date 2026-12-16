@@ -156,15 +156,16 @@ test "incremental kept aliases track thread, session and the hidden destination 
   iki_put(core, 1, "threadRow", "t", 18, extra=",\"muted\":true")
   let _ = iki_check(core, widths, [1], "thread")
   iki_put(core, 2, "target", "gone", 20)
-  kio_must(iki_check(core, widths, [1,1], "arrival").contains("T target"), "new target")
+  // marks_kept_rows batches destination lookups too. An id hit skips the session lookup.
+  kio_must(iki_check(core, widths, [1,1,1,1], "arrival").contains("T target"), "new target")
   iki_put(core, 2, "target", "gone", 20, extra=",\"muted\":true")
-  kio_must(!iki_check(core, widths, [1,1], "mute").contains("T target"), "hidden")
+  kio_must(!iki_check(core, widths, [1,1,1,1], "mute").contains("T target"), "hidden")
   iki_put(core, 2, "target", "gone", 20)
-  kio_must(iki_check(core, widths, [1,1], "unmute").contains("T target"), "visible again")
+  kio_must(iki_check(core, widths, [1,1,1,1], "unmute").contains("T target"), "visible again")
   iki_put(core, 2, "earlier", "gone", 21, ord=0.5)
-  kio_must(iki_check(core, widths, [1,1], "order").contains("T earlier"), "first by order")
+  kio_must(iki_check(core, widths, [1,1,1,1], "order").contains("T earlier"), "first by order")
   iki_put(core, 2, "gone", "new", 22)
-  kio_must(iki_check(core, widths, [1,1], "shadow").contains("T gone"), "id wins")
+  kio_must(iki_check(core, widths, [1,1,1], "shadow").contains("T gone"), "id wins")
   s.dispose()
 }
 
