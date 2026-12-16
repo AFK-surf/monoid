@@ -231,6 +231,7 @@ fn open_schema_db(path : String, now_ms : Int64) -> Result[Option[String], Strin
     let _ = station_store::ensure_job_ran_at_column(db)
     let _ = station_store::ensure_turn_seq_columns(db)
     let _ = station_store::ensure_thread_project_rev_column(db)
+    let _ = station_store::ensure_thread_auto_project_column(db)
     match db.exec(station_store::SESSION_COMPACTIONS_DDL) {
       Ok(_) => ()
       Err(e) =>

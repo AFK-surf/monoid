@@ -128,6 +128,11 @@ fn fx_arc_item(item : codec::Json, idx : Int) -> codec::Json {
   let thread = (700 + idx).to_double()
   out.set("thread", codec::Json::Number(thread, Option::None))
   let station = settings::text(Some(item), "station")
+  let key = station + ":" + settings::text(Some(item), "session")
+  if fx_arc_pin_titles.contains(settings::text(Some(item), "title")) && !collections::ordered_map_contains_mapkey(fx_chat_project, key) {
+    fx_chat_project.set(key, Option::None)
+    out.remove("project")
+  }
   fx_arc_sessions.set(station + ":" + thread.to_int().to_string(), settings::text(Some(item), "session"))
   match settings::field(Some(item), "project") {
     Some(codec::Json::String(p)) if p != "" && collections::ordered_set_contains_mapkey(fx_arc_gone, p) => out.remove("project")
@@ -453,10 +458,10 @@ fn fx_arc_top_of(ws : String) -> Array[String] {
 fn fx_arc_pin_row(item : codec::Json) -> codec::Json {
   guard fx_arc_on.v && item is codec::Json::Object(m) else { return item }
   let key = settings::text(Some(item), "station") + ":" + settings::text(Some(item), "session")
-  fx_arc_ids.set(key, settings::text(Some(item), "id"))
+  fx_arc_ids.set(key, (settings::text(Some(item), "id"), settings::text(Some(item), "project")))
   let pinned = match collections::ordered_map_get_mapkey(fx_arc_pinned, key) {
     Some(p) => p
-    Option::None => fx_arc_pin_titles.contains(settings::text(Some(item), "title")) || settings::flag(Some(item), "pinned")
+    Option::None => (!fx_arc_zero.v && settings::text(Some(item), "title") == "首页的列表改成按天分组") || fx_arc_pin_titles.contains(settings::text(Some(item), "title")) || settings::flag(Some(item), "pinned")
   }
   let out = m.copy()
   out.set("pinned", if pinned { codec::Json::True } else { codec::Json::False })
@@ -494,7 +499,7 @@ fn fx_arc_groups(days : Array[codec::Json], params : collections::OrderedMap[Str
     guard d is codec::Json::Object(dm) else { continue }
     let rest : Array[codec::Json] = []
     for item in settings::items(Some(d), "items") {
-      if settings::flag(Some(item), "pinned") { pins.push(item) } else { rest.push(item) }
+      if settings::flag(Some(item), "pinned") && settings::text(Some(item), "project") == "" { pins.push(item) } else { rest.push(item) }
     }
     if !rest.is_empty() {
       let dm2 = dm.copy()
@@ -554,9 +559,11 @@ fn fx_arc_pin_call(params : codec::Json) -> Unit {
   let pinned = settings::flag(s, "pinned")
   fx_arc_pinned.set(key, pinned)
   let ws = collections::arr_map(station.split("/"), fn(x) { x.to_string() })[0]
-  let pk = "pin:" + station + "/" + collections::ordered_map_get_mapkey(fx_arc_ids, key).unwrap_or(settings::text(s, "session"))
+  let (id, project) = collections::ordered_map_get_mapkey(fx_arc_ids, key).unwrap_or((settings::text(s, "session"), ""))
+  let pk = "pin:" + station + "/" + id
   let rest = collections::arr_filter(fx_arc_top_of(ws), fn(k) { k != pk })
-  fx_arc_top.set(ws, if pinned { collections::arr_concat([pk], rest) } else { rest })
+  let loose = project == ""
+  fx_arc_top.set(ws, if pinned && loose { collections::arr_concat([pk], rest) } else { rest })
   fx_arc_pins.push(params)
 }
 

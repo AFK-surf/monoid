@@ -388,6 +388,9 @@ test "parity(projects-classification): format_workspace_projects_delta enforces 
     let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'s-hdr','chat',1000)", [base_codec::json_int(tid)])
   }
   let owner = wt_test_owner(root)
+  debug_assert(db.exec("UPDATE threads SET home='s-hdr', auto_project=0 WHERE id=100").is_ok(), "manual chat")
+  debug_assert(format_workspace_projects_delta(db, owner, "s-hdr", "w1", Ok(Some("w1"))).is_none(), "no automatic classification header")
+  debug_assert(db.exec("UPDATE threads SET auto_project=1 WHERE id=100").is_ok(), "automatic chat")
   let first = match format_workspace_projects_delta(db, owner, "s-hdr", "w1", Ok(Some("w1"))) {
     Some(v) => v
     None => panic("expected truncated <workspace-projects> header")

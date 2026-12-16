@@ -4472,6 +4472,7 @@ export class Hub {
       homeWorkspace: () => this.homeWorkspace(),
       starterEmail: (key) => this.#askStarterEmail(key),
       gitIdentity: (person, key) => resolveSessionGitIdentity(this.config().dataDir, this.wsOf(key ?? null), person),
+      autoProject: (key) => this.store.sessionAutoProject(key),
       untoldProjects: (key) => formatWorkspaceProjectsDelta(this, key, this.projectsTold),
       // (a Comma-managed chat is told Comma's memory, not the workspace's folders, as its projects: actor.ts handedWithChoices)
       folderInstructions: async (key) => (this.commaMemory(key) !== null ? "" : (await sessionFolderInstructions(this, key)).text),

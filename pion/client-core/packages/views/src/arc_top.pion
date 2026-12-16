@@ -1,5 +1,5 @@
 // The top of a workspace's Arc sidebar (`groupBy: "arc"`, the experimental `arcSidebar`), 1:1 with
-// `client/core-ts/src/views/arc-top.ts`: its pinned chats and its folders in one order put by hand, kept in the
+// `client/core-ts/src/views/arc-top.ts`: its unclassified pins and its folders in one order put by hand, kept in the
 // account's own database (its `choice:arcTopOrder` pref, as the folders' order is) as `["pin:<station>/<id>",
 // "project:<name>", ...]`. A chat pinned goes first (`chat.pin`), one unpinned leaves it; `project.reorder` with `top`
 // moves one among the others; a folder renamed, merged or let go of takes its place along. What the list shows
@@ -187,11 +187,12 @@ pub fn arc_group_order(by_name : Array[String], top : Array[String]) -> Array[St
   out
 }
 
-/// `rows` with the pinned taken out (an Arc sidebar's: each a group of its own, `withoutPinned`), and `totals` with
+/// `rows` with unclassified pins taken out (an Arc sidebar's: each a group of its own, `withoutPinned`), and `totals` with
 /// each of `pins` taken out of its group (`takeRowFromGroupTotals`: its latest activity left).
 fn arc_without_pinned(rows : Array[DayRow], totals : Map[String, GroupCounts], pins : Array[base_codec::Json]) -> Array[DayRow] {
   for row in pins {
-    match totals.get(group_key_of_row(row)) {
+    if group_key_of_row(row) != "unclassified" { continue }
+    match totals.get("unclassified") {
       Some(g) => {
         let (running, alert, asks, unread) = row_group_flags(row, None, None)
         let less = fn(n : Int, by : Bool) -> Int { if by && n > 0 { n - 1 } else { n } }
@@ -206,7 +207,7 @@ fn arc_without_pinned(rows : Array[DayRow], totals : Map[String, GroupCounts], p
     }
   }
   let out : Array[DayRow] = []
-  for r in rows { if !j_bool(r.row, "pinned") { out.push(r) } }
+  for r in rows { if !j_bool(r.row, "pinned") || group_key_of_row(r.row) != "unclassified" { out.push(r) } }
   out
 }
 
@@ -217,6 +218,7 @@ fn arc_read(pg : GroupPaging, pins : Option[Array[base_codec::Json]], window : I
   pg.extra = Map::new()
   for row in rows {
     let k = group_key_of_row(row)
+    if k != "unclassified" { continue }
     pg.extra.set(k, pg.extra.get(k).unwrap_or(0) + 1)
   }
   window
@@ -283,7 +285,7 @@ pub fn arc_paged(groups : Array[base_codec::Json], first : Int, more : Int) -> (
   (out, past)
 }
 
-/// An Arc list's rows as its groups are made of them: its pinned out of their folders, counted there no more
+/// An Arc list's rows as its groups are made of them: its top pins out of unclassified, counted there no more
 /// (`arc_without_pinned`), each folder's rows as many as it shows of its own again.
 fn arc_shown(rows : Array[DayRow], totals : Map[String, GroupCounts], paging : Option[GroupPaging], pins : Option[Array[base_codec::Json]]) -> Array[DayRow] {
   match paging { Some(pg) => pg.extra = Map::new(); None => () }

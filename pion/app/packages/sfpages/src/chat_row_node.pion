@@ -47,8 +47,8 @@ fn row_line_kind(item : sfbase::ChatItem) -> Option[String] {
 /// row's node. `compact` (as it is as the row is made: its list made again as it changes): its title alone, its mark
 /// before it, in a row as high as that line and room round it (sf's list_row_compact_h): nothing under it, nothing at
 /// its end but 归档 pointed at. `in_folder`: whether it is under a folder's heading (a list grouped by folder): its words
-/// where the folder's name is, its mark beside them where the folder's mark is, the row as wide as ever.
-pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, item : () -> sfbase::ChatItem, lead : String, on : () -> Bool, at : sf::ListAt, stint : () -> Int, list_ground? : () -> Int64, more? : Bool, kept? : () -> Bool, show_project? : () -> Bool, drags? : (view::View) -> Unit, compact? : () -> Bool, in_folder? : () -> Bool) -> view::View {
+/// one step past the folder's name. A top pin reserves the mark column without that step.
+pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLayer, item : () -> sfbase::ChatItem, lead : String, on : () -> Bool, at : sf::ListAt, stint : () -> Int, list_ground? : () -> Int64, more? : Bool, kept? : () -> Bool, show_project? : () -> Bool, drags? : (view::View) -> Unit, compact? : () -> Bool, in_folder? : () -> Bool, top_pin? : () -> Bool) -> view::View {
   let compact = match compact { Some(c) => signals::untracked(c), None => false }
   let list_ground = match list_ground { Some(v2) => v2, None => fn() { sf::theme().p.bg } }
   let more = match more { Some(v2) => v2, None => false }
@@ -129,9 +129,10 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         } else {
           row_last
         }
-      } else if more && compact {
+      } else if compact && at != .Whole {
         // (a line each: a hair under it, a pointer's ground apart from the next's)
-        sf::list_row_slot(at).then(compact_row_apart)
+        let base = sf::list_row_slot(at).then(compact_side_corners())
+        if more { base.then(compact_row_apart) } else { base }
       } else if more {
         sf::list_row_slot(at).then(ui::style(mb?=sf::list_more(at).base.pb))
       } else {
@@ -262,14 +263,15 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
     // whole screen at its second line's end; the row pointed at says when instead)
     let cornered = fn() { at != .Whole && !shows_time() && row_aside_shows(item(), lead) }
     let face_ground = fn() { sf::over(list_ground(), if lifted() > 0.0 { t().p.raised } else { ground() }) }
-    // (two lines under a folder's heading: both where the folder's name is, its mark out in the folder's mark's column;
-    // a line each has that column already)
-    let kid = match in_folder {
-      Some(f) if !compact => f
-      _ => fn() { false }
-    }
+    // Indent the content once. Compact rows keep their mark column inside it.
+    let kid = in_folder.unwrap_or(fn() { false })
+    // Two-line rows draw both marks in the space before their words.
+    let mark_column = fn() { kid() || (top_pin is Some(pin) && pin()) }
     let indent = match in_folder {
-      Some(_) if !compact => Some(fn() { if kid() { folder_row_in } else { 0.0 } })
+      Some(_) => Some(fn() {
+        let step = if kid() { folder_row_in } else { 0.0 }
+        if !compact && mark_column() { step + folder_row_in } else { step }
+      })
       _ => Option::None
     }
     sf::list_row_node(row, at, ground=ground, high=true, compact=compact, indent?=indent, end_room=fn() { if archive_key() { sf::row_keys_room(1) } else { 0.0 } }, corner?=if at != .Whole && !compact {
@@ -289,7 +291,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
       }
       if compact {
         // (a line each: its mark's column there whether it has one or not, so every title of a folder starts in one
-        // line, where the folder's name does)
+        // line, one step past the folder's name)
         h.box(fn(col) {
           // (a finger's line 8 from its mark (the theme's), a pointer's 6: the title where it is either way, the mark's
           // middle where a folder's mark's is)
@@ -299,7 +301,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
           col.width(.Is(Some(compact_mark_w)), loc="src/sfpages/chat_row_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/chat_row_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_row_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           // (no second line here: its ring breathes as its own)
           col.show(fn() { tone() != "" && !renaming() }, fn(m) { chat_mark_node(m, tone, echoed=fn() { false }) }, loc="src/sfpages/chat_row_node.pion@stillfail")
-          // (no mark of its own: what its second line would lead with (watched, waiting, asking, done, archived) in its
+          // (no mark of its own: what its second line would lead with (watched, waiting, asking, archived) in its
           // place, as that line has it)
           let lead_now = fn() {
             let x = item()
@@ -307,7 +309,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
               ""
             } else {
               match sfbase::row_lead(x) {
-                "watch" | "wait" | "need" | "done" | "archive" => sfbase::row_lead(x)
+                "watch" | "wait" | "need" | "archive" => sfbase::row_lead(x)
                 _ => ""
               }
             }
@@ -319,8 +321,8 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         |> ignore
       } else {
         h.show(fn() { tone() != "" && !renaming() }, along_row=true, fn(m) {
-          // (under a folder's heading: out before its words, in the folder's mark's column, taking none of the line)
-          sf::style_node(m, fn() { if !kid() { mark_slot() } else if finger { folder_row_mark_finger } else { folder_row_mark } }, in_row=true, loc="src/sfpages/chat_row_node.pion@stillfail")
+          // (under a folder's heading: out before its words, in the reserved mark column, taking none of the line)
+          sf::style_node(m, fn() { if !mark_column() { mark_slot() } else if finger { folder_row_mark_finger } else { folder_row_mark } }, in_row=true, loc="src/sfpages/chat_row_node.pion@stillfail")
           // (its second line led by the waiting arc says it waits already: the ring beside the title stands still, unread)
           chat_mark_node(m, tone, echoed~)
         }, loc="src/sfpages/chat_row_node.pion@stillfail")
@@ -468,7 +470,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
           match kind {
             Some(which) => {
               state_at.v = Some(s)
-              state_line_content(s, which, tips, text, state_lead, prefix, fn() { item().state_rest }, fn() { item().unsent && moving() is Option::None }, fill_w=false, out_mark=kid)
+              state_line_content(s, which, tips, text, state_lead, prefix, fn() { item().state_rest }, fn() { item().unsent && moving() is Option::None }, fill_w=false, out_mark=mark_column)
             }
             Option::None => sf::styled_words(s, fn() { item().last.unwrap_or("") }, fn() { t().chat_list.last }) |> ignore
           }
@@ -1318,4 +1320,9 @@ pub fn swipe_release_of(i : sfbase::ChatItem) -> SwipeRelease {
   } else {
     SwipeRelease::Away
   }
+}
+
+/// Short desktop rows share a smaller corner with folder headings.
+fn compact_side_corners() -> ui::Style {
+  ui::style(radius=.Exact(if sf::comma_look_now() { sf::comma_control_corner } else { sf::small_corner }))
 }

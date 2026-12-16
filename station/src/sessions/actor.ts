@@ -242,6 +242,7 @@ export type SessionDeps = {
   moveOn?(): boolean;
   /// Whether workspace project classification is active on this station (on by default since 2026-12-04; tests may opt out).
   projectsOn?(): boolean;
+  autoProject?(key: string): boolean;
   /// The workspace of a session that says none of its own.
   homeWorkspace?(): string | null;
   /// The email of who started the session on a platform (Slack, Feishu), where the platform shares it.
@@ -636,7 +637,7 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     const cm = deps.commaMemory?.(key) ?? null;
     const extra = deps.extraInstructions?.(key)?.trim() ?? "";
     if (wasCleared && row.cwd && !isolatedOf(deps, key)) {
-      const baseInstr = sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm) + (await folderBlock(deps, key));
+      const baseInstr = sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm, deps.autoProject?.(key)) + (await folderBlock(deps, key));
       base.instructions = extra === "" ? baseInstr : `${baseInstr}\n\n${extra}`;
     }
     // A runtime started where the station may not read exits at once with nothing to say why (macOS privacy protection
@@ -740,7 +741,7 @@ export async function promptFor(deps: SessionDeps, key: string, now: number, han
   const cm = deps.commaMemory?.(key) ?? null;
   const isolated = isolatedOf(deps, key);
   // A session begun in a terminal and continued here: its first turn here says so, with how still.fail works.
-  const continued = row && row.cwd && !isolated && !store.hasTurns(key) ? continuedHere(sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), await deps.linkSkills(row, await person()), deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, await person(), cm) + (await folderBlock(deps, key))) : null;
+  const continued = row && row.cwd && !isolated && !store.hasTurns(key) ? continuedHere(sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), await deps.linkSkills(row, await person()), deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, await person(), cm, deps.autoProject?.(key)) + (await folderBlock(deps, key))) : null;
   let prompt = lost ? `${(await deps.resumeLost?.(key)) ?? resumeLost(key, [])}\n\n${handed}` : handed;
   if (stopped !== null) prompt = `${stopped}\n\n${prompt}`;
   // Gone on in a new conversation, or compacted: in a long chat, told to read back what people said in it.
@@ -760,7 +761,7 @@ export async function promptFor(deps: SessionDeps, key: string, now: number, han
         const preset = row.cwd ? null : await presetCopyOf(row.workspace);
         const memory = await deps.linkSkills(row, await person());
         const folder = await folderBlock(deps, key);
-        await writeFile(full, sessionInstructions(row.workspace, row.cwd ?? null, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, projectsOn, await person(), cm) + folder + (preset ? presetInstructions(preset) : ""));
+        await writeFile(full, sessionInstructions(row.workspace, row.cwd ?? null, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, projectsOn, await person(), cm, deps.autoProject?.(key)) + folder + (preset ? presetInstructions(preset) : ""));
       } catch {}
     }
     store.setToldNotes(key, nextTold(told, { projectsOn }));
@@ -998,7 +999,7 @@ async function folderBlock(deps: Pick<SessionDeps, "folderInstructions">, key: s
 }
 
 /// `memory`: its workspace's memory as `linkSkills` gave it. `person`: who it is for (`personOf`).
-export async function openOptions(row: any, profile: Profile & { spelling?(model: string): string | null }, deps: Pick<SessionDeps, "mcpUrl" | "mcpServersFor" | "reposDir" | "memoryPath" | "siteInstructions" | "extraInstructions" | "hostIsolated" | "ownName" | "moveOn" | "projectsOn" | "commaMemory" | "gitIdentity" | "folderInstructions">, memory: string, person = ""): Promise<OpenOptions> {
+export async function openOptions(row: any, profile: Profile & { spelling?(model: string): string | null }, deps: Pick<SessionDeps, "mcpUrl" | "mcpServersFor" | "reposDir" | "memoryPath" | "siteInstructions" | "extraInstructions" | "hostIsolated" | "ownName" | "moveOn" | "projectsOn" | "commaMemory" | "gitIdentity" | "folderInstructions" | "autoProject">, memory: string, person = ""): Promise<OpenOptions> {
   const cm = deps.commaMemory?.(row.key) ?? null;
   const extra = deps.extraInstructions?.(row.key)?.trim() ?? "";
   const skills = row.cwd ? undefined : join(dirname(deps.memoryPath(row.key)), "skills");
@@ -1025,7 +1026,7 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
   // (a session continued from a terminal keeps the system prompt it began with, but for its folder's prompt: told it
   // nowhere else, its first look at its folder taken as told)
   const folder = isolated ? "" : await folderBlock(deps, row.key);
-  const baseInstructions = isolated ? isolatedSessionInstructions(row.workspace, deps.reposDir(), deps.ownName?.() ?? "", platform.os) : row.cwd ? folder.slice(2) : sessionInstructions(row.workspace, null, deps.reposDir(), deps.memoryPath(row.key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm) + folder + (preset ? presetInstructions(preset) : "");
+  const baseInstructions = isolated ? isolatedSessionInstructions(row.workspace, deps.reposDir(), deps.ownName?.() ?? "", platform.os) : row.cwd ? folder.slice(2) : sessionInstructions(row.workspace, null, deps.reposDir(), deps.memoryPath(row.key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm, deps.autoProject?.(row.key)) + folder + (preset ? presetInstructions(preset) : "");
   return {
     key: row.key,
     profile,

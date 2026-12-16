@@ -550,3 +550,10 @@ test("formatInbound and formatHistory emit bot attribute for external fromBot me
   const hist = ts.formatHistory([extBotMsg], "slack:T1", "C1/1700000001.000000", "self", new Map([["U_EXT_BOT", "OtherBot"]]));
   assert.ok(hist.includes('from="OtherBot (U_EXT_BOT)" bot'), hist);
 });
+
+test("manual project choice keeps project tools available only on request", () => {
+  const rules = (projects: boolean) => ts.sessionInstructions("/w", null, "/repos", "/memory", "", "", "", true, projects, "", null, false);
+  assert.ok(rules(true).includes(ts.PROJECTS_MANUAL_BLOCK));
+  assert.ok(!rules(true).includes("silently classify"));
+  assert.ok(!rules(false).includes(ts.PROJECTS_MANUAL_BLOCK));
+});

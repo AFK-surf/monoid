@@ -1826,8 +1826,7 @@ test "Home's list: two new chats arriving back-to-back while the first is still 
 }
 
 ///|
-/// On 小屏 a project group's header lines up with its chats: its folder's mark at its start where their marks are, its
-/// name after it where their words are; no count while it is open (not a time heading's 20 in on both sides).
+/// On 小屏 a child mark lines up with the project name. The child title starts one column later.
 test "home grouped by project: group headers line up with their chat rows" {
   let src = fixture_app("projects-grouped")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/home_wbtest.mbt:1867:11-1867:100@stillfail")
@@ -1836,9 +1835,8 @@ test "home grouped by project: group headers line up with their chat rows" {
   let at = fn(s : String) { collections::opt_unwrap(collections::arr_iter(words).find_first(fn(w) { w.0 == s })) }
   let head = at("board")
   let title = at("和 Ana 一起看新版的引导页")
-  // (its folder's mark, then its name; its chats under it, their words where its name is, their marks where its mark is)
   if !(head.1 == sf::phone_row_in.px() + 14.0 + 6.0) { panic("its name past its mark: \{head.1}") }
-  if !(title.1 == head.1) { panic("assert_eq failed at home_wbtest.mbt:1873: \{head.1} vs \{title.1}") }
+  if !(title.1 == head.1 + 20.0) { panic("expected a 20pt indent: \{head.1} vs \{title.1}") }
   // (the unclassified's chats at the list's start, under no folder)
   let loose = at("盯着 CI，绿了告诉我")
   if !(loose.1 == sf::phone_row_in.px()) { panic("the unclassified's at the start: \{loose.1}") }

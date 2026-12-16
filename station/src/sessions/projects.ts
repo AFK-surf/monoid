@@ -782,6 +782,7 @@ export async function formatWorkspaceProjectsDelta(
   const unseenTags = sortedTags.filter((t) => !state.tags.has(t));
   const includeTags = unseenTags.length > 0;
   if (unseen.length === 0 && !includeTags) return null;
+  if (!hub.store.sessionAutoProject(key)) return null;
 
   const seen = sortedAll.filter((n) => state.names.has(n));
   const ordered = [...unseen, ...seen];

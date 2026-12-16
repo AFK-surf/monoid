@@ -20,7 +20,8 @@ test("sessionFolder reads by index, without a sort, however many threads the ses
     }
     store.db.exec("COMMIT");
     assert.equal(store.sessionFolder(key), "Ops");
-    for (const sql of [HOME, FIRST]) {
+    assert.equal(store.sessionAutoProject(key), true);
+    for (const sql of [HOME, FIRST, "SELECT auto_project FROM threads WHERE home = COALESCE((SELECT NULLIF(conv, '') FROM sessions WHERE key = ?1), ?1) ORDER BY id LIMIT 1"]) {
       const plan = (store.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(key) as { detail: string }[]).map((r) => r.detail);
       assert.ok(!plan.some((d) => /^SCAN (threads|t|ts)\b/.test(d) && !/USING/.test(d)), `${sql}: ${plan.join(" | ")}`);
       assert.ok(!plan.some((d) => /TEMP B-TREE/.test(d)), `${sql}: ${plan.join(" | ")}`);
