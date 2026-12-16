@@ -26,7 +26,7 @@ import "sql_db"
 struct ThreadMsgState {
   id : base_codec::Json
   row : Map[String, base_codec::Json]
-  sessions : Array[Map[String, base_codec::Json]]
+  sessions : Array[ThreadMember]
   ws : Option[String]
   archived : Bool
   surface : String
@@ -487,8 +487,8 @@ fn ReadingStepper::message_doc(self : ReadingStepper, db : sql_db::Db, st : Thre
           Ok(None) => {
             let mut fallback : Option[String] = None
             for si in 0..<st.sessions.length() {
-              if json_val_eq(row_field(st.sessions[si], "key"), author) {
-                fallback = json_text_of(row_field(st.sessions[si], "runtime"))
+              if json_val_eq(st.sessions[si].key, author) {
+                fallback = st.sessions[si].runtime
                 break
               }
             }
