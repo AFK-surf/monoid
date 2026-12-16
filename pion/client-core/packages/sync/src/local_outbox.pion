@@ -90,6 +90,8 @@ pub struct ChangingOverlay {
   pub is_restore : Bool
   pub mut restore_guard : Bool
   pub mut raw_json : String
+  pub mut done_watermark : Option[String]
+  mut superseded : Bool
   pub mut done_reconcile_epoch : Int
   pub mut done_rev : Option[Int]
   /// The card a `decision.dismiss` / `decision.close` names, read once as it is made or loaded.
@@ -161,7 +163,8 @@ pub struct LocalOutbox {
   mut on_moved_reply : (String, String) -> Unit
   mut move_draft : (String, String, String) -> Bool
   station_rows_revs : Map[String, Int]
-  mut archive_reconcile_epoch : Int
+  committed_cursors : Map[String, String]
+  mut reconcile_epoch : Int
   archive_rows : Map[String, base_codec::Json]
   archive_rows_order : Array[String]
   mut pending_load_failed : Bool
@@ -279,7 +282,8 @@ pub fn LocalOutbox::new(
     on_moved_reply: fn(_station : String, _session : String) -> Unit {},
     move_draft: fn(_origin : String, _dest : String, _session : String) -> Bool { false },
     station_rows_revs: Map::new(),
-    archive_reconcile_epoch: 0,
+    committed_cursors: Map::new(),
+    reconcile_epoch: 0,
     archive_rows: Map::new(),
     archive_rows_order: [],
     pending_load_failed: true,
@@ -346,6 +350,7 @@ pub fn LocalOutbox::switch_db(self : LocalOutbox, new_db : sql::Sql) -> Unit {
   self.in_flight_pending.clear()
   self.refusal_dirty.clear()
   self.in_flight_overlays.clear()
+  self.committed_cursors.clear()
   self.station_rows_revs.clear()
   self.archive_rows.clear()
   self.archive_rows_order.clear()
@@ -441,6 +446,7 @@ pub fn LocalOutbox::clear_station(self : LocalOutbox, station : String) -> Unit 
   self.in_flight_pending.forget(station)
   self.refusal_dirty.forget(station)
   self.in_flight_overlays.forget(station)
+  self.committed_cursors.remove(station)
   self.station_rows_revs.remove(station)
   let aks = self.archive_rows.keys()
   for i in 0..<aks.length() {
@@ -655,6 +661,8 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
               is_restore: restore,
               restore_guard: j_bool(cj, "restoreGuard"),
               raw_json: raw,
+              done_watermark: match done { Some(j) if is_chat_row_changing_op(kind_s) => valid_watermark(j_opt_str(j, "at")); _ => None },
+              superseded: false,
               done_reconcile_epoch: 0,
               done_rev: match done { Some(j) => Some(proto_int(j, "rev").unwrap_or(0)); None => None },
               decision_seq: decision_overlay_seq_of(kind_s, raw),
@@ -662,7 +670,14 @@ fn LocalOutbox::load_pending_and_changing(self : LocalOutbox) -> Unit {
               releasing: false,
               on_done: None,
             }
-            if ov.done && !restore {
+            if let Some(wm) = ov.done_watermark {
+              if self.already_committed(cr.station, wm) {
+                self.forget_restored_row(ov)
+                let _ = self.write_changing(cr.station, cr.id, None)
+                continue
+              }
+              ov.done_rev = Some(0)
+            } else if ov.done && !restore {
               if !is_archive_overlay(ov) || !archive_overlay_still_listed(self.db, cr.station, ov) {
                 let _ = self.write_changing(cr.station, cr.id, None)
                 continue

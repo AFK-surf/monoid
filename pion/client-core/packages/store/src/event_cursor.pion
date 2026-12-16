@@ -434,3 +434,7 @@ pub fn heard_put(db : sql::Sql, workspace : String, address : String, id : Strin
 pub fn heard_forget(db : sql::Sql, workspace : String, address : String) -> sql::SqlResult[Unit] {
   delete_workspace_pref(db, workspace, heard_pref_key(address))
 }
+
+pub fn cursor_valid(id : String) -> Bool {
+  cursor_parse(id).is_some()
+}

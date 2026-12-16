@@ -317,6 +317,7 @@ fn StationEvents::replay_reset_from_sqlite(self : StationEvents) -> Unit {
   self.woke.auth_rotate_streak = 0
   self.woke.may_hurry = true
   self.woke.missed_in_stream = false
+  self.woke.replay_ended_head = None
   self.link.forget()
   let persisted = store::heard_read(self.db, self.workspace, self.heard_address())
   let c = store::EventCursor::new(persisted)
@@ -324,6 +325,10 @@ fn StationEvents::replay_reset_from_sqlite(self : StationEvents) -> Unit {
     self.last_event_id = c.since()
   }
   self.cursor = c
+  if let Some(box) = self.woke.archive_outbox {
+    box.committed_cursors.remove(self.station)
+    if let Some(id) = c.since() { box.seed_committed_cursor(self.station, id) }
+  }
   match self.woke.on_sql_replay {
     Some(cb) => cb()
     None => ()

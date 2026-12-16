@@ -4109,3 +4109,41 @@ test("a chat let go to the cloud archive (quiet) is not told chat-changed, its s
   assert.deepEqual(theirs.got.filter((e) => e.event === "chat-changed").map((e) => e.data), [{ thread: 4 }], "not quiet: told");
   await theirs.close();
 });
+
+test("a shared watermark waits through the right read and fails open on a lost baseline", async () => {
+  const { events, change, readers, rows } = setup(testClock().clock);
+  assert.equal(events.eventHead(), null);
+  assert.equal(await events.whenSharedFlushed(), null);
+  const stream = await opened(events);
+  const read = readers.read;
+  const first = Promise.withResolvers<void>();
+  const second = Promise.withResolvers<void>();
+  const gates = [first, second];
+  readers.read = async (op: string, args: unknown) => {
+    const text = await read(op, args);
+    if (op === "sharedOf") await gates.shift()!.promise;
+    return text;
+  };
+  const write = (title: string) => {
+    rows["a@x"] = [{ id: "1", title }];
+    change({ type: "thread", id: 1, entries: [] });
+    return events.whenSharedFlushed();
+  };
+  const a = write("A");
+  await settle();
+  let answered = false;
+  const b = write("B").then((at) => { answered = true; return at; });
+  first.resolve();
+  const at = await given(a, "first diff");
+  await settle();
+  assert.equal(answered, false);
+  assert.equal(at, stream.got.find((f) => f.event === "chat-shared" && f.data.title === "A")?.id);
+  second.resolve();
+  const next = await given(b, "second diff");
+  await settle();
+  assert.equal(next, stream.got.find((f) => f.event === "chat-shared" && f.data.title === "B")?.id);
+  assert.equal(await given(events.whenSharedFlushed(), "no-op"), next);
+  readers.read = async () => { throw new Error("reader failed"); };
+  assert.equal(await given(write("C"), "failed diff"), null);
+  await stream.close();
+});

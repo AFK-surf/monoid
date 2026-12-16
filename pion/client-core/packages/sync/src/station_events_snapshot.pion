@@ -1022,7 +1022,7 @@ pub fn StationEvents::apply_snapshot(
         _ => ()
       }
       self.publish_changed_rows(changed_chats, first[0])
-      if reconcile { self.archive_read_committed(archive_epoch) }
+      if reconcile { self.read_committed(OverlayDomain::Shared, archive_epoch) }
       for i in 0..<added_entries.length() {
         let (th, entry, ck) = added_entries[i]
         (self.on_entry_written)(th, entry.n)
@@ -1327,22 +1327,8 @@ pub fn StationEvents::apply_shared_changed_delta(
       self.shared_events.clear()
       self.clear_staged_delta()
       self.publish_changed_rows(affected, false)
-      self.archive_read_committed(archive_epoch)
+      self.read_committed(OverlayDomain::Shared, archive_epoch)
       sql::SqlResult::Ok(n)
     }
-  }
-}
-
-fn StationEvents::archive_read_epoch(self : StationEvents) -> Option[Int] {
-  match self.woke.archive_outbox {
-    Some(box) => Some(box.current_archive_reconcile_epoch())
-    None => None
-  }
-}
-
-fn StationEvents::archive_read_committed(self : StationEvents, epoch : Option[Int]) -> Unit {
-  match (self.woke.archive_outbox, epoch) {
-    (Some(box), Some(start)) => box.settle_archive_reconciled(self.station, start)
-    _ => ()
   }
 }

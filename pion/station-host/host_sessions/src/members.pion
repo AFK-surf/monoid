@@ -77,10 +77,29 @@ fn path_of(ask : host_mesh::MemberAsk) -> String {
 // handed on once what an archived session forwarded closed was told the plane: `drain_archived`, in order). A keyed
 // write's answer is kept by `member_once.pion` as it is given, whichever.
 fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], ask : host_mesh::MemberAsk, passwords : Option[host_passwords::PasswordsService] = None, control_fd : Int = -1, app : String = "", updates : Option[host_upkeep::UpdatesDoor] = None, previews : Option[PreviewPool] = None, etag_out : Option[Array[String]] = None, lengths : Option[TranscriptLengthsGatherer] = None) -> Option[host_http::Reply] {
+  let parts = if ask.method == "GET" { [] } else { path_of(ask).split("/") }
+  let action = if parts.length() == 4 && (parts[1] == "sessions" || parts[1] == "threads") { parts[3] } else { "" }
   match member_request_now(w,s,engine,db,jobs,owner,pool,remoting,devices,connects,moves,ask,passwords=passwords,control_fd=control_fd,app=app,updates=updates,previews=previews,etag_out=etag_out,lengths=lengths) {
     Some(r) if is_later(r) => {
       drain_archived(w,db,owner,remoting,passwords,connects,devices=devices)
-      hand_reads(owner.data)
+      if action == "archive" || action == "title" {
+        remoting.events.hand_shared_reads(owner.data)
+      } else {
+        hand_reads(owner.data)
+      }
+      None
+    }
+    Some(r) if r.status == 200 && (action == "title" || action == "closed-card") => {
+      drain_archived(w,db,owner,remoting,passwords,connects,devices=devices)
+      if owner.inbox_changed {
+        owner.inbox_changed = false
+        match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+      }
+      remoting.events.after_shared_flushed(fn(at) { answer_json_with_event(ask, r, at) })
+      None
+    }
+    Some(r) if r.status == 200 && ["pin", "hidden", "muted", "keep", "dismissed"].contains(action) => {
+      answer_json_with_event(ask, r, remoting.events.event_head())
       None
     }
     other => other
