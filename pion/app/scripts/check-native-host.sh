@@ -171,7 +171,7 @@ case "$PLATFORM" in
       mb_post mb_host_run mb_host_web_auth mb_host_web_auth_take_pending mb_host_app_scheme mb_stream_route_take mb_stream_route_acks mb_stream_route_acks_wait \
       bsh_start bsh_random
 
-    "$NDK_CC" -O2 -fPIC -c "$RT_SRC" -o "$OUT_DIR/pion_rt.o"
+    "$NDK_CC" -O2 -fPIC -DPION_RT_WITH_MATH -c "$RT_SRC" -o "$OUT_DIR/pion_rt.o"
     "$BIN/llvm-ar" rcs "$OUT_DIR/libpionrt.a" "$OUT_DIR/pion_rt.o"
     write_shell_stub "$OUT_DIR/sf_shell_stub.c"
     "$NDK_CC" -O2 -fPIC -shared -o "$OUT_DIR/libstillfail_shell.so" "$OUT_DIR/sf_shell_stub.c"
@@ -264,7 +264,7 @@ print(next(p["dir"] for p in json.load(sys.stdin)["packages"] if p["name"] == "h
     write_shell_stub "$OUT_DIR/sf_shell_stub.c"
     (
       # shellcheck disable=SC2086 # RT_FLAGS may hold multiple compiler flags
-      "$CC" $RT_FLAGS -c "$RT_SRC" -o "$OUT_DIR/pion_rt.obj"
+      "$CC" $RT_FLAGS -DPION_RT_WITH_MATH -c "$RT_SRC" -o "$OUT_DIR/pion_rt.obj"
       "$CC" -O0 -c "$OUT_DIR/sf_shell_stub.c" -o "$OUT_DIR/sf_shell_stub.obj"
     ) > "$OUT_DIR/rt_compile.log" 2>&1 &
     PID_RT=$!

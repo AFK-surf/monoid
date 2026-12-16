@@ -344,7 +344,7 @@ async function buildLiveContractDriver() {
   } else {
     ccJobs.push(["pion/client-core/packages/core_runtime/native/core_secure_posix.c", strict]);
   }
-  ccJobs.push([path.join(pionRtDir, "pion_rt.c"), [`-I${pionRtDir}`]]);
+  ccJobs.push([path.join(pionRtDir, "pion_rt.c"), ["-DPION_RT_WITH_MATH", `-I${pionRtDir}`]]);
   const objs = ccJobs.map(([src]) => path.join(buildDir, `${path.basename(src)}.o`));
   await Promise.all([
     execFileAsync(pioncBin, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime_direct"], { cwd: repoRoot, maxBuffer: 16 * 1024 * 1024 }),
