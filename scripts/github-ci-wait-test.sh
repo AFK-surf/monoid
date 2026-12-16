@@ -36,6 +36,11 @@ chmod +x "$T/count/gh"
 # else 200 and none).
 cat > "$T/bin/gh" <<'EOF'
 #!/bin/bash
+# (a case with no clock is cut by its calls: past 300 it waits on, whatever the machine's speed)
+if [ ! -f "$S/clock" ]; then
+  c=$(($(cat "$S/ghcalls" 2>/dev/null || echo 0) + 1)); echo "$c" > "$S/ghcalls"
+  [ "$c" -le 300 ] || : > "$S/cut"
+fi
 n=$(cat "$S/n" 2>/dev/null || echo 0)
 serve() {
   local f=$S/$n.$1
@@ -70,15 +75,17 @@ echo "gh: not stood in for: $*" >&2
 exit 1
 EOF
 chmod +x "$T/bin/gh"
-# A clock that only sleeping moves, where a case sets one ($S/clock, seconds): date +%s says it, and sleep adds to it
-# (each sleep written in $S/slept).
+# A clock that only sleeping moves, where a case sets one ($S/clock, seconds, from $S/clock0): date +%s says it, and
+# sleep adds to it (each sleep written in $S/slept); past two days of it the case is cut, as waiting on.
 real_sleep=$(command -v sleep)
 real_date=$(command -v date)
 cat > "$T/bin/sleep" <<EOF
 #!/bin/bash
 [ -f "\$S/clock" ] || exec $real_sleep "\$@"
 echo "\$1" >> "\$S/slept"
-echo \$((\$(cat "\$S/clock") + \${1%%.*})) > "\$S/clock"
+now=\$((\$(cat "\$S/clock") + \${1%%.*}))
+echo "\$now" > "\$S/clock"
+[ "\$now" -le \$((\$(cat "\$S/clock0") + 172800)) ] || : > "\$S/cut"
 EOF
 cat > "$T/bin/date" <<EOF
 #!/bin/bash
@@ -117,14 +124,21 @@ RUNNING='[{"name":"pipeline","status":"in_progress","conclusion":"","url":"u"}]'
 DONE='[{"name":"pipeline","status":"completed","conclusion":"success","url":"u"}]'
 
 # Runs the script given with its arguments, CI_WAIT_EVERY, RUN_WAIT_EVERY and MQ_WAIT_EVERY 0 (no wait between looks), 3 looks in a
-# row unread ending it (CI_WAIT_UNREAD, RUN_WAIT_UNREAD, MQ_WAIT_UNREAD), cut in 5 s (142: perl's own status, its process group killed)
-# where it would wait on.
+# row unread ending it (CI_WAIT_UNREAD, RUN_WAIT_UNREAD, MQ_WAIT_UNREAD), cut where it would wait on (142: perl's own
+# status, its process group killed): by its clock past two days, or with none past 300 calls of gh ($S/cut), never by
+# how long it took, which is the machine's (a case cut in 5 s of it failed on a busy runner). 120 s of the wall clock
+# is a hang (143), not waiting on.
 run() {
   S=$S PATH="$T/bin:$PATH" CI_WAIT_EVERY=${EVERY:-0} RUN_WAIT_EVERY=${EVERY:-0} MQ_WAIT_EVERY=${EVERY:-0} \
-    CI_WAIT_UNREAD=3 RUN_WAIT_UNREAD=3 MQ_WAIT_UNREAD=3 perl -e '
+    CI_WAIT_UNREAD=3 RUN_WAIT_UNREAD=3 MQ_WAIT_UNREAD=3 perl -MPOSIX=:sys_wait_h -MTime::HiRes=sleep -e '
     my $pid = fork // die; if (!$pid) { setpgrp; exec @ARGV or die }
-    $SIG{ALRM} = sub { kill "KILL", -$pid; waitpid $pid, 0; exit 142 }; alarm 5;
-    waitpid $pid, 0; exit($? >> 8)' bash "$@" > "$W/out" 2>&1
+    my ($cut, $hang) = ("$ENV{S}/cut", time + 120);
+    while (1) {
+      if (waitpid($pid, WNOHANG) == $pid) { exit(-e $cut ? 142 : $? >> 8) }
+      if (-e $cut) { kill "KILL", -$pid; waitpid $pid, 0; exit 142 }
+      if (time > $hang) { kill "KILL", -$pid; waitpid $pid, 0; exit 143 }
+      sleep 0.01;
+    }' bash "$@" > "$W/out" 2>&1
 }
 # ends <exit code> <name of the case> <script and arguments...>
 ends() {
@@ -138,7 +152,7 @@ said() { grep -qF -- "$2" "$W/out" || { cat "$W/out" >&2; fail "$1: did not say 
 not_said() { ! grep -qF -- "$2" "$W/out" || { cat "$W/out" >&2; fail "$1: said '$2'"; }; }
 ci() { ends "$1" "ci-wait: $2" "$D/ci-wait.sh" 5 o/r; }
 T0=$(jq -n '"2026-12-11T02:00:00Z" | fromdate')
-clocked() { fresh; echo "$T0" > "$S/clock"; }
+clocked() { fresh; echo "$T0" > "$S/clock"; echo "$T0" > "$S/clock0"; }
 slept() { # <name> <seconds slept, in order>
   [ "$(tr '\n' ' ' < "$S/slept" 2>/dev/null)" = "$2 " ] || { cat "$W/out" >&2; fail "$1: slept $(tr '\n' ' ' < "$S/slept" 2>/dev/null)not $2"; }
 }
