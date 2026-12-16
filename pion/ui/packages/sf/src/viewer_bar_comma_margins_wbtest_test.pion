@@ -9,7 +9,7 @@ import "ui"
 ///|
 /// A Comma-look Tester of the viewer's bar (a way back and a tools' pill of one tool) on `platform`, its window
 /// `corner` round, `inset` as said.
-fn comma_margins_tester(platform : Int, corner : Double, inset : Bool) -> ui::Tester {
+fn comma_margins_tester(platform : Int, corner : Double, inset : Bool, full : Bool) -> ui::Tester {
   let ink : ViewerInk = ViewerInk::{
     ground: 0xF7F7FAFFL,
     ink: 0x111111FFL,
@@ -21,6 +21,7 @@ fn comma_margins_tester(platform : Int, corner : Double, inset : Bool) -> ui::Te
   presenters_reset()
   let t = ui::Tester::new(fn(_c) { }, w=1280.0, h=800.0, window_corner=corner, platform=platform, corners_held=false, loc="src/controls/viewer_bar_comma_margins_wbtest.pion:tester@ui")
   t.set_window_inset(inset)
+  t.ctx().set_full_screen(full)
   set_comma_look(true)
   ui::set_view_app(fn(root) {
     // (the look set as the tree is made: a Tester puts it back as it starts. The root square and the theme the app's, so
@@ -51,14 +52,22 @@ fn comma_margins_faults(t : ui::Tester, at : String) -> Array[String] {
 ///|
 test "in Comma's look the viewer's bar stands its way back and its tools' pill as far in from the window's sides as under its top where the window's corner is less round than half of them, past a Mac's 16, every corner clean" {
   let fails : Array[String] = []
-  // (platform, window corner, inset; how far in the way back stands from the left, -1 where the system's keys are
-  // there before it (a Mac's, Linux's inset); how far in the tools' pill stands from the right, -1 where the window's
-  // keys are the app's there. -2: as far as under the bar's top)
+  // Platform, corner, inset, full screen, back inset, tools inset. A negative one for back puts close
+  // after the tools. A negative one for tools leaves room for the app's window controls on the right.
   let top = -2.0
-  for c in [(3, 8.0, true, top, -1.0), (3, 8.0, false, top, -1.0), (3, 0.0, true, top, -1.0), (2, 0.0, false, top, -1.0), (0, 0.0, false, top, top), (0, 16.0, true, -1.0, 28.0), (0, 16.0, false, 28.0, 28.0)] {
-    let (platform, corner, inset, want_back, want_tools) = c
-    let at = "platform=\{platform} corner=\{corner} inset=\{inset}"
-    let t = comma_margins_tester(platform, corner, inset)
+  for c in [
+    (3, 8.0, true, false, top, -1.0),
+    (3, 8.0, false, false, top, -1.0),
+    (3, 0.0, true, false, top, -1.0),
+    (2, 0.0, false, false, top, -1.0),
+    (0, 0.0, false, false, top, top),
+    (0, 0.0, false, true, -1.0, top),
+    (0, 16.0, true, false, -1.0, 28.0),
+    (0, 16.0, false, false, 28.0, 28.0),
+  ] {
+    let (platform, corner, inset, full, want_back, want_tools) = c
+    let at = "platform=\{platform} corner=\{corner} inset=\{inset} full=\{full}"
+    let t = comma_margins_tester(platform, corner, inset, full)
     let edge = bar_keys_top() - viewer_tools_pad
     if (edge - 4.5).abs() > 0.01 { fails.push("\{at}: the bar's top edge \{edge}, want 4.5") }
     let (bx, by, bw, bh) = t.get(.Button, label="整理发布清单").rect
@@ -67,14 +76,17 @@ test "in Comma's look the viewer's bar stands its way back and its tools' pill a
     let (bx, by) = (bx - viewer_tools_pad, by - viewer_tools_pad)
     if (by - edge).abs() > 0.01 { fails.push("\{at}: way back's top \{by}, want \{edge}") }
     if want_back == -1.0 {
-      if bx < 60.0 { fails.push("\{at}: way back at \{bx}, among the system's keys") }
+      let right = 1280.0 - bx - bw - 2.0 * viewer_tools_pad
+      let want = if want_tools == top { edge } else { want_tools }
+      if (right - want).abs() > 0.01 { fails.push("\{at}: close right \{right}, want \{want}") }
     } else {
       let want = if want_back == top { edge } else { want_back }
       if (bx - want).abs() > 0.01 { fails.push("\{at}: way back's left \{bx}, want \{want} (its top \{by})") }
     }
     if want_tools != -1.0 {
-      let want = if want_tools == top { edge } else { want_tools }
-      let pills = collections::arr_filter(t.drawn_glass_corners(), fn(g) { g.3 >= 30.0 && g.3 <= 40.0 && g.0 > 640.0 })
+      let outer = if want_tools == top { edge } else { want_tools }
+      let want = if want_back == -1.0 { outer + bw + 2.0 * viewer_tools_pad + ui::Space::px(.S2) } else { outer }
+      let pills = collections::arr_filter(t.drawn_glass_corners(), fn(g) { g.3 >= 30.0 && g.3 <= 40.0 && g.0 > 640.0 && (g.0 - bx).abs() > 0.01 })
       if pills.length() != 1 {
         fails.push("\{at}: \{pills.length()} tools' pills at the right")
       } else {
