@@ -86,6 +86,12 @@ test "a rolling cache's kind" {
   k("natives-shell-apple-darwin-arm64-f4c138fb22fd25afa10653dc", "Some(natives-shell-apple-darwin-arm64)")
   k(h24 + "-" + h24, "Some(" + h24 + ")")
   k("mbui-ios-build-39731343052-1", "Some(mbui-ios-build)")
+  // the updaters' and the bare installer's caches, renamed: the old keys still read as kinds of their own, pruned as
+  // before on branches, main's newest kept till GitHub lets it go a week after no job reads it
+  k("mbui-win-updater-v2-0123456789abcdef0123456789abcdef", "Some(mbui-win-updater-v2)")
+  k("app-win-updater-v2-0123456789abcdef0123456789abcdef", "Some(app-win-updater-v2)")
+  k("mbui-win-setup-bare-arm64-v1-0123456789abcdef", "Some(mbui-win-setup-bare-arm64-v1)")
+  k("app-win-setup-bare-arm64-v1-0123456789abcdef", "Some(app-win-setup-bare-arm64-v1)")
   // the scale gate's corpus (pion/client-core/test/pion-scale-corpus.mjs --key): main's newest kept, the one before
   // it pruned
   k("pion-scale-corpus-v1-00de59052be45cd955e9b633", "Some(pion-scale-corpus-v1)")

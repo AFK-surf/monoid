@@ -205,7 +205,7 @@ build() {
   # every still.fail Android release's key (the debug keystore $ANDROID_USER_HOME holds, as the Android Gradle plugin's
   # signingConfigs.debug had it: platform/apk signs with it)
   if [ -n "${ANDROID_DEBUG_KEYSTORE_B64:-}" ]; then
-    export ANDROID_USER_HOME=$(mktemp -d "${RUNNER_TEMP:-/tmp}/mbui-key.XXXXXX")
+    export ANDROID_USER_HOME=$(mktemp -d "${RUNNER_TEMP:-/tmp}/release-key.XXXXXX")
     printf '%s' "$ANDROID_DEBUG_KEYSTORE_B64" | base64 -d > "$ANDROID_USER_HOME/debug.keystore"
   fi
   # still.fail's own app's libinvar_android.so function symbols beside its APK, android/app-<variant>.syms.xz

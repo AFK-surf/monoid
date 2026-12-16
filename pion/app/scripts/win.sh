@@ -76,8 +76,8 @@ app_dlls() {
 # environment beyond those
 variant() {
   local v=${STILLFAIL_VARIANT:-preview} meta kv feed
-  local MBUI_APP_ID MBUI_APP_NAME STILLFAIL_EXECUTABLE STILLFAIL_APP_VERSION MBUI_BUILD STILLFAIL_VARIANT \
-    STILLFAIL_RUNTIME STILLFAIL_MODULE_DIR STILLFAIL_ENTRY MBUI_SCHEMES STILLFAIL_UPDATE_FEED STILLFAIL_UPDATE_CHANNEL \
+  local VARIANT_APP_ID VARIANT_APP_NAME STILLFAIL_EXECUTABLE STILLFAIL_APP_VERSION STILLFAIL_VARIANT \
+    STILLFAIL_RUNTIME STILLFAIL_MODULE_DIR STILLFAIL_ENTRY VARIANT_SCHEMES STILLFAIL_UPDATE_FEED STILLFAIL_UPDATE_CHANNEL \
     STILLFAIL_ENV_KV STILLFAIL_MAC_MIN_VERSION STILLFAIL_WIN_INSTALL_DIR STILLFAIL_WIN_COMPANY
   # (variants.json read with node as its packager read it: the variant deep-merged over the top level, matching mac-app.sh's
   # python3)
@@ -108,10 +108,10 @@ const obj = (k) => (isObj(m[k]) ? m[k] : {});
 const env = obj("env");
 const quote = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
 for (const [k, x] of [
-  ["MBUI_APP_ID", m.appId ?? ""],
-  ["MBUI_APP_NAME", m.name ?? ""],
+  ["VARIANT_APP_ID", m.appId ?? ""],
+  ["VARIANT_APP_NAME", m.name ?? ""],
   ["STILLFAIL_EXECUTABLE", m.executable ?? ""],
-  ["MBUI_SCHEMES", Array.isArray(m.urlSchemes) ? m.urlSchemes.join(",") : ""],
+  ["VARIANT_SCHEMES", Array.isArray(m.urlSchemes) ? m.urlSchemes.join(",") : ""],
   ["STILLFAIL_UPDATE_FEED", obj("updater").feed ?? ""],
   ["STILLFAIL_ENV_KV", Object.keys(env).sort().map((ek) => `${ek}=${env[ek]}`).join(";")],
   ["STILLFAIL_MAC_MIN_VERSION", obj("macos").minVersion ?? "13.0"],
@@ -129,13 +129,13 @@ JS
   rm -f "$meta_js"
   meta=${meta//$'\r'/}
   eval "$meta"
-  id=$MBUI_APP_ID
-  name=$MBUI_APP_NAME
+  id=$VARIANT_APP_ID
+  name=$VARIANT_APP_NAME
   exe=$STILLFAIL_EXECUTABLE
   [ "$v" != preview ] || exe=stillfail
   dir=$STILLFAIL_WIN_INSTALL_DIR
   company=$STILLFAIL_WIN_COMPANY
-  schemes=$MBUI_SCHEMES
+  schemes=$VARIANT_SCHEMES
   # (ARM64's its own: win-arm64, win-arm64/beta, win-arm64/mbui, never x64's)
   feed=${STILLFAIL_UPDATE_FEED/#mac/win}
   [ "$ARCH" = x64 ] || feed=${STILLFAIL_UPDATE_FEED/#mac/win-$ARCH}

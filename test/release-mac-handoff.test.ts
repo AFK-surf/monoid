@@ -303,12 +303,12 @@ test("desktop-build routes main to Mini1 with R2 --hand and desktop supports --u
   }
 
   // Hosted branch release_smoke stays warm after main updates updater/toolchain: pion-updater.yml macos publishes the
-  // exact same mbui-mac-updater-v2-* key (minos=12.0) on refs/heads/main when pipeline.yml skips desktop-updater-mac.
+  // exact same app-mac-updater-v2-* key (minos=12.0) on refs/heads/main when pipeline.yml skips desktop-updater-mac.
   const pionUpdater = readFileSync(join(root, ".github/workflows/pion-updater.yml"), "utf8");
-  const updaterKeyInPipeline = desktopBuild.match(/key: (mbui-mac-updater-v2-\$\{\{ hashFiles\([^)]+\) \}\})/)?.[1];
-  const updaterKeyInPionUpdater = pionUpdater.match(/key: (mbui-mac-updater-v2-\$\{\{ hashFiles\([^)]+\) \}\})/)?.[1];
-  assert.ok(updaterKeyInPipeline && updaterKeyInPionUpdater, "mbui-mac-updater-v2 cache key present in both workflows");
-  assert.equal(updaterKeyInPionUpdater, updaterKeyInPipeline, "pion-updater.yml saves the exact mbui-mac-updater-v2 key restored by hosted desktop-build");
+  const updaterKeyInPipeline = desktopBuild.match(/key: (app-mac-updater-v2-\$\{\{ hashFiles\([^)]+\) \}\})/)?.[1];
+  const updaterKeyInPionUpdater = pionUpdater.match(/key: (app-mac-updater-v2-\$\{\{ hashFiles\([^)]+\) \}\})/)?.[1];
+  assert.ok(updaterKeyInPipeline && updaterKeyInPionUpdater, "app-mac-updater-v2 cache key present in both workflows");
+  assert.equal(updaterKeyInPionUpdater, updaterKeyInPipeline, "pion-updater.yml saves the exact app-mac-updater-v2 key restored by hosted desktop-build");
   assert.match(pionUpdater, /MACOSX_DEPLOYMENT_TARGET=12\.0 bash pion\/updater\/scripts\/build\.sh darwin-arm64/);
   assert.match(pionUpdater, /\[ "\$minos" = "12\.0" \]/);
   assert.match(pionUpdater, /pion\/app\/out\/mac\/stillfail-updater-darwin-arm64/);

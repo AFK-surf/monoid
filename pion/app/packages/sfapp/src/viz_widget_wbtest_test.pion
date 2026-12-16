@@ -30,7 +30,7 @@ test "a placed .mbui file with embedded Wasm renders natively in its message on 
   if !(t.find("首帧布局耗时") is Some(_)) { panic("assertion failed at viz_widget_wbtest.mbt:18: stat card rendered") }
   if !(t.find("各端每日构建通过次数") is Some(_)) { panic("assertion failed at viz_widget_wbtest.mbt:19: bar chart rendered") }
   if !(t.find("灰度 100%") is Some(_)) { panic("assertion failed at viz_widget_wbtest.mbt:20: initial Wasm mbui_update computed rollout_pct=100") }
-  if !(t.find("mbui 节点树") is Some(_)) { panic("assertion failed at viz_widget_wbtest.mbt:21: flow diagram rendered") }
+  if !(t.find("Pion 节点树") is Some(_)) { panic("assertion failed at viz_widget_wbtest.mbt:21: flow diagram rendered") }
   if !(widget_viz_faults(t) == []) { panic("assert_eq failed at viz_widget_wbtest.mbt:22") }
 }
 
@@ -288,7 +288,7 @@ test "a .mbui widget's words are picked with the mouse in its message, a table's
     t.ctx().selected_text()
   }
   // a title, a stat's words, a pill's, a chart's
-  for words in ["原生 mbui + Wasm 沙箱渲染", "单组件内存", "同步直出", "灰度 100%", "各端每日构建通过次数"] {
+  for words in ["原生 Pion + Wasm 沙箱渲染", "单组件内存", "同步直出", "灰度 100%", "各端每日构建通过次数"] {
     if !(pick(words, words) == words) { panic("assert_eq failed at viz_widget_wbtest.mbt:304") }
   }
   // pressed: nothing picked, and a drag's press on a tab, a button or a details' head begins none

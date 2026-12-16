@@ -5923,7 +5923,7 @@ fn fx_adb_share() -> codec::Json {
     // a grant from before the person's own lock: signed by no device on it, so the phone
     // lends nothing on it; no reason given, and its station not lent yet
     "unsigned" =>
-    obj([("sharing", codec::Json::False), ("phase", str("idle")), ("on", codec::Json::True), ("tunnels", codec::Json::Number(0.0, Option::None)), ("toConfirm", codec::Json::Number(1.0, Option::None)), ("grants", codec::Json::Array([obj([("station", str("ws1/st1")), ("id", str("p-u-1")), ("session", str("s-c1")), ("chatTitle", str("定时 · 每 15 分钟审 mbui 三条线")), ("status", str("granted")), ("scope", str("chat")), ("held", codec::Json::False)])]))])
+    obj([("sharing", codec::Json::False), ("phase", str("idle")), ("on", codec::Json::True), ("tunnels", codec::Json::Number(0.0, Option::None)), ("toConfirm", codec::Json::Number(1.0, Option::None)), ("grants", codec::Json::Array([obj([("station", str("ws1/st1")), ("id", str("p-u-1")), ("session", str("s-c1")), ("chatTitle", str("定时 · 每 15 分钟审 Pion 三条线")), ("status", str("granted")), ("scope", str("chat")), ("held", codec::Json::False)])]))])
     // settings' 共享调试, its switch on: two chats granted it, one asking; lent to both their stations, Willow's adb
     // holding the phone and the other's waiting to be paired
     // settings' 共享调试, its switch on: two chats granted it, one asking; lent to both their stations, Willow's adb

@@ -43,8 +43,8 @@ case ${STILLFAIL_UI:-pion} in pion) ;; *) echo "mac-app.sh: the UI is pion's alo
 STILLFAIL_CORE=${STILLFAIL_CORE:-pion}
 [ "$STILLFAIL_CORE" = pion ] || { echo "mac-app.sh: STILLFAIL_CORE is pion alone, not $STILLFAIL_CORE" >&2; exit 1; }
 load_variant() {
-  local meta meta_py MBUI_APP_ID MBUI_APP_NAME STILLFAIL_EXECUTABLE STILLFAIL_APP_VERSION MBUI_BUILD STILLFAIL_VARIANT \
-    STILLFAIL_RUNTIME STILLFAIL_MODULE_DIR STILLFAIL_ENTRY MBUI_SCHEMES STILLFAIL_UPDATE_FEED STILLFAIL_UPDATE_CHANNEL \
+  local meta meta_py VARIANT_APP_ID VARIANT_APP_NAME STILLFAIL_EXECUTABLE STILLFAIL_APP_VERSION STILLFAIL_VARIANT \
+    STILLFAIL_RUNTIME STILLFAIL_MODULE_DIR STILLFAIL_ENTRY VARIANT_SCHEMES STILLFAIL_UPDATE_FEED STILLFAIL_UPDATE_CHANNEL \
     STILLFAIL_ENV_KV STILLFAIL_MAC_MIN_VERSION STILLFAIL_WIN_INSTALL_DIR STILLFAIL_WIN_COMPANY
   # (variants.json read as its packager read it: the variant deep-merged over the top level, the same defaults, env sorted
   # into k=v;k=v, schemes joined by commas, for the fields read below; the program in a file of its own, as macOS's bash
@@ -68,10 +68,10 @@ def obj(k):
     return m.get(k) or {}
 env = m.get("env") or {}
 for k, x in [
-    ("MBUI_APP_ID", m.get("appId", "")),
-    ("MBUI_APP_NAME", m.get("name", "")),
+    ("VARIANT_APP_ID", m.get("appId", "")),
+    ("VARIANT_APP_NAME", m.get("name", "")),
     ("STILLFAIL_EXECUTABLE", m.get("executable", "")),
-    ("MBUI_SCHEMES", ",".join(m.get("urlSchemes") or [])),
+    ("VARIANT_SCHEMES", ",".join(m.get("urlSchemes") or [])),
     ("STILLFAIL_UPDATE_FEED", obj("updater").get("feed", "")),
     ("STILLFAIL_ENV_KV", ";".join(f"{k}={env[k]}" for k in sorted(env))),
     ("STILLFAIL_MAC_MIN_VERSION", obj("macos").get("minVersion", "13.0")),
@@ -86,8 +86,8 @@ PY
   }
   rm -f "$meta_py"
   eval "$meta"
-  ID=$MBUI_APP_ID
-  NAME=$MBUI_APP_NAME
+  ID=$VARIANT_APP_ID
+  NAME=$VARIANT_APP_NAME
   # its program: built in the Electron app's place, named as that app's is (its name): the Electron app's updater
   # (Squirrel.Mac) names the bundle it puts in place after the new one's program, and would leave the app renamed
   EXE=$STILLFAIL_EXECUTABLE
@@ -98,8 +98,8 @@ PY
   OWN=
   case ";$ENV_KV;" in *";MBUI_OWN=1;"*) OWN=1 ;; esac
   SCHEMES=()
-  if [ -n "$MBUI_SCHEMES" ]; then
-    IFS=, read -r -a SCHEMES <<< "$MBUI_SCHEMES"
+  if [ -n "$VARIANT_SCHEMES" ]; then
+    IFS=, read -r -a SCHEMES <<< "$VARIANT_SCHEMES"
   fi
 }
 # (sourced with STILLFAIL_IN_MAC_APP_SH=1, test/app-nomoon-fallbacks.test.ts: load_variant alone, nothing built)
@@ -328,70 +328,10 @@ fi
 MINOS=$(otool -l "$BIN" | awk '/LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" && m == "" { m = $2 } END { print m }')
 [ "$MINOS" = "$MACOSX_DEPLOYMENT_TARGET" ] || { echo "mac-app.sh: linked for macOS $MINOS, not $MACOSX_DEPLOYMENT_TARGET" >&2; exit 1; }
 PLIST=$APPDIR/Contents/Info.plist
-# The updater replaces an installed bundle in place, preserving its old filename and its Dock links. Finder uses the
-# localized display name only when the unlocalized one matches that filename. Keep the old name in the plist solely
-# for that match; both newly downloaded and existing bundles display the new name in every supported localization.
-if [ "$VARIANT" = mbui ]; then
-  DISPLAY="still.fail mbui"
-  for locale in en zh-Hans zh_CN zh-Hant zh_TW ja ko; do
-    mkdir -p "$APPDIR/Contents/Resources/$locale.lproj"
-    printf '"CFBundleName" = "%s";\n"CFBundleDisplayName" = "%s";\n' "$NAME" "$NAME" \
-      > "$APPDIR/Contents/Resources/$locale.lproj/InfoPlist.strings"
-  done
-else
-  DISPLAY=$NAME
-fi
-# The Info.plist written in one go: plutil's 30-odd inserts, each its own process reading and writing the file, were
-# 2-3 s of the Mac app's job.
+# Info.plist and each language's InfoPlist.strings (mac-info-plist.py, tested by test/mac-info-plist.test.ts).
 rm -f "$PLIST"
-ID=$ID NAME=$NAME DISPLAY=$DISPLAY EXE=$EXE N=$N MINOS=$MINOS FEED=$FEED ENV_KV=$ENV_KV \
-  python3 - "$PLIST" "${SCHEMES[@]}" <<'PY'
-import os, plistlib, sys
-e = os.environ
-p = {
-    "CFBundleIdentifier": e["ID"],
-    "CFBundleName": e["NAME"],
-    "CFBundleDisplayName": e["DISPLAY"],
-    "CFBundleExecutable": e["EXE"],
-    "CFBundleIconFile": "AppIcon",
-    "CFBundleIconName": "AppIcon",
-    "CFBundlePackageType": "APPL",
-    "CFBundleInfoDictionaryVersion": "6.0",
-    "CFBundleShortVersionString": "0.1." + e["N"],
-    "CFBundleVersion": e["N"],
-    "CFBundleDevelopmentRegion": "zh_CN",
-    "LSMinimumSystemVersion": e["MINOS"] or "13.0",
-    "LSApplicationCategoryType": "public.app-category.developer-tools",
-    "NSPrincipalClass": "NSApplication",
-    "MBUIUpdaterHelper": "Contents/Helpers/stillfail-updater",
-    "NSHighResolutionCapable": True,
-    "NSSupportsAutomaticGraphicsSwitching": True,
-    # the core reaches stations on the local network directly when it can (as still.fail's desktop app says it)
-    "NSLocalNetworkUsageDescription": e["NAME"] + " connects straight to your stations on the local network when it can.",
-    # a remote screen's 麦克风: this Mac's microphone shared into the screen's virtual one while an app there records it
-    # (without it the system ends an app that opens the microphone)
-    # and what is said into the composer while its microphone is held (voice input: sfbase's speech_input.pion), turned
-    # into words by the system's own dictation where that is the way chosen
-    "NSMicrophoneUsageDescription": e["NAME"] + " hears what you say into the composer while you hold the microphone, and shares your microphone with a remote screen you control while you turn it on.",
-    "NSSpeechRecognitionUsageDescription": e["NAME"] + " turns what you say into text in the composer, on your Mac, while you hold the microphone.",
-}
-# where its newer builds come from (STILLFAIL_UPDATE_FEED; the host installs them: invar host's mac_app.m Updates),
-# the feed beta.sh mac publishes; built in still.fail's desktop app's place, still.fail's own (the device named as that
-# app named it: MBUI_OWN), a core on the test channel a beta's (STILLFAIL_APP_BETA); monoid's cloud,
-# product and station label from pion/app/variants.json (ENV_KV). The system gives these to the app opened from the
-# Finder, the Dock or `open`.
-env = p["LSEnvironment"] = {"STILLFAIL_UPDATE_FEED": e["FEED"]}
-for item in e.get("ENV_KV", "").split(";"):
-    if "=" in item:
-        k, v = item.split("=", 1)
-        if k != "STILLFAIL_STATION_NAME":
-            env[k] = v
-# the links that open it (stillfail://o/…, as still.fail's desktop app takes them: mac_app.m, then sfapp's links)
-if sys.argv[2:]:
-    p["CFBundleURLTypes"] = [{"CFBundleURLName": e["NAME"], "CFBundleURLSchemes": sys.argv[2:]}]
-with open(sys.argv[1], "wb") as f:
-    plistlib.dump(p, f, fmt=plistlib.FMT_XML)
-PY
+ID=$ID NAME=$NAME VARIANT=$VARIANT EXE=$EXE N=$N MINOS=$MINOS FEED=$FEED ENV_KV=$ENV_KV \
+  python3 "$D/mac-info-plist.py" "$APPDIR" "${SCHEMES[@]}"
 plutil -lint "$PLIST" > /dev/null
 # the Pion core's app: nothing of Hermes in the bundle, its program loading and naming none
 core_of_bundle "$APPDIR" || exit 1
