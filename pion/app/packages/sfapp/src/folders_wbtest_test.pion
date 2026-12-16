@@ -1502,7 +1502,8 @@ test "folders: the top mixed by a mouse: a folder put among the pinned, a pinned
 
 ///|
 test "folders: section actions share the end column and folder actions stay to its left" {
-  let (t, _) = folder_desk("projects-arc")
+  let (t, src) = folder_desk("projects-arc")
+  if sfbase::list_compact(src) || sf::list_end_column(.Side) != 18.0 { panic("expected the two-line desktop column") }
   let mid = fn(r : (Double, Double, Double, Double)) { r.0 + r.2 / 2.0 }
   let add = mid(collections::opt_unwrap(t.query(.Button, label="新建项目")).rect)
   let org = collections::opt_unwrap(t.query(.Button, label="一键整理")).rect
@@ -1513,7 +1514,7 @@ test "folders: section actions share the end column and folder actions stay to i
   let more = mid(collections::opt_unwrap(t.query(.Button, label="更多项目操作")).rect)
   // (a chat's row: its end column's middle as far in from its end as the list says)
   let (rx, _, rw, _) = t.get(.Link, label="首页的列表改成按天分组").rect
-  let col = rx + rw - 14.0
+  let col = rx + rw - sf::list_end_column(.Side)
   if (more + 30.0 - col).abs() > 0.5 { panic("hover action inset") }
   if (add - mid(plus)).abs() > 0.5 || (mid(plus) - col).abs() > 0.5 { panic("unclassified + outside the end column") }
   if (mid(plus) - mid(org) - 26.0).abs() > 0.5 || org.0 + org.2 > plus.0 { panic("organize must sit 26pt left of +") }
@@ -1524,7 +1525,7 @@ test "folders: section actions share the end column and folder actions stay to i
 test "folders: the open and closed chevrons share the end column, also while the hover actions show" {
   let (t, src) = folder_desk("projects-arc")
   let (rx, _, rw, _) = t.get(.Link, label="首页的列表改成按天分组").rect
-  let column = rx + rw - 14.0
+  let column = rx + rw - sf::list_end_column(.Side)
   let arrow = fn(name : String, closed : Bool) {
     let (_, y) = collections::opt_unwrap(t.find(name))
     collections::arr_iter(t.drawn_instances()).any(fn(i) {

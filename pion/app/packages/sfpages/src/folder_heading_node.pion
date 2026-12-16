@@ -23,7 +23,7 @@ import "view"
 /// The header is a pressable row over its chats, so it lines up with them, not with a time heading (20 in on both sides
 /// across the whole screen): its name as far in as their titles (`@sf.list_row_in`), its chevron centred in the column
 /// their last marks stand in (`@sf.list_end_column`).
-fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : String, gkey : () -> String, days : () -> Array[sfbase::ChatDay], grouped : () -> Bool, at : sf::ListAt, tips : sf::TipLayer, on_toggle_collapse : (String) -> Unit, push_alpha? : () -> Double, docked? : () -> Bool, organizes~ : Bool = false, new_chat~ : Bool = false, row_width~ : () -> Double = fn() { 0.0 }, drags? : (view::View, () -> String, () -> Double) -> Unit) -> Unit {
+fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : String, gkey : () -> String, days : () -> Array[sfbase::ChatDay], grouped : () -> Bool, at : sf::ListAt, tips : sf::TipLayer, on_toggle_collapse : (String) -> Unit, push_alpha? : () -> Double, docked? : () -> Bool, organizes~ : Bool = false, new_chat~ : Bool = false, compact~ : () -> Bool = fn() { false }, row_width~ : () -> Double = fn() { 0.0 }, drags? : (view::View, () -> String, () -> Double) -> Unit) -> Unit {
   let docked = docked.unwrap_or(fn() { false })
   // (its group as the list has it, or as it last had it while it leaves: what it shows kept as it goes)
   let day_now = signals::computed(fn(was : Option[Option[sfbase::ChatDay]]) {
@@ -78,6 +78,8 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
       let mark = if touch { 18.0 } else { folder_mark }
       let dot_side = if touch { 8.0 } else { 6.0 }
       let ring = if touch { 1.5 } else { proj_mark_ring }
+      let end_col = fn(row : view::View) { if compact() { sf::list_end_column_compact(row, at) } else { sf::list_end_column(at) } }
+      let end_in = fn(row : view::View, mark : Double) { if compact() { sf::list_end_column_compact_in(row, mark, at) } else { sf::list_end_column_in(mark, at) } }
       let end_w = fn() { if loose_plus() { folder_act_btn } else if loose_offers() { action_size } else if folder() != "" && folders_writable(src, ws) && !finger() { folder_act_btn } else if touch { 14.0 } else { group_chevron } }
       let contents = fn(row : view::View) {
         let arc = drags is Some(_)
@@ -91,7 +93,8 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
           .then(sf::list_row_in(at))
           // (its keys' column where its end holds them (a mouse's, where folders may be changed): their marks' middle in
           // the rows' end column, as the folders' section's + is)
-          .then(sf::list_end_column_compact_in(row, end_w(), at))
+          // In a two-line list outside Arc, the hover buttons replace the chevron. Match the 2pt vertical inset.
+          .then(if !arc && at != .Whole && !compact() && actions() && offers() { ui::style(pr=sf::room_of(compact_row_gap)) } else { end_in(row, end_w()) })
           // (the unclassified's quiet heading, never lit, square: its 一键整理 at its end stands in no corner of it)
           .then(if loose() { folder_loose_head_at } else if at != .Whole { compact_side_corners() } else { ui::style() })
           .then(if at != .Whole && !loose() { compact_row_apart } else { ui::style() })
@@ -180,14 +183,14 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
           } else {
             0.0
           }
-          folder_plus_fits(row, at, row_width(), label(), marks)
+          folder_plus_fits(row, at, row_width(), label(), marks, compact())
         }, loc="src/sfpages/folder_heading_node.pion@stillfail")
         row.owns(fn() { both.dispose() }) |> ignore
         let plus = fn() { both.get() }
         let actions_width = fn() { if plus() { folder_act_btn * 2.0 + 2.0 } else { folder_act_btn } }
         // Include the chevron, the gap and the full width of the keys in the drag exclusion.
         match drags {
-          Some(f) => f(row, folder, fn() { sf::list_end_column_compact(row, at) + end_w() / 2.0 + folder_head_gap + actions_width() })
+          Some(f) => f(row, folder, fn() { end_col(row) + end_w() / 2.0 + folder_head_gap + actions_width() })
           Option::None => ()
         }
         let quiet_end = fn() { collapsed() && (arc || !actions() || !offers()) }
@@ -296,10 +299,10 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
 
 ///|
 /// The heading and its empty row must agree about the shortcut to create a chat.
-fn folder_plus_fits(row : view::View, at : sf::ListAt, w : Double, title : String, marks : Double) -> Bool {
+fn folder_plus_fits(row : view::View, at : sf::ListAt, w : Double, title : String, marks : Double, compact : Bool) -> Bool {
   if w <= 0.0 { return true }
   let size = sf::node_sp(row, ui::tree_theme().text_size(.Ui).0)
-  let end = sf::list_end_column_compact(row, at) + folder_act_btn / 2.0
+  let end = (if compact { sf::list_end_column_compact(row, at) } else { sf::list_end_column(at) }) + folder_act_btn / 2.0
   let fixed = sf::list_row_start(at) + folder_mark + 4.0 * folder_head_gap + 2.0 * folder_act_btn + 2.0 + end
   ui::text_advance(title, size=size, weight=500) <= w - fixed - marks
 }
@@ -309,7 +312,7 @@ fn folder_plus_fits(row : view::View, at : sf::ListAt, w : Double, title : Strin
 fn folder_none_node(line : view::View, at : sf::ListAt, src : sfbase::Source, ws : String, row_width : () -> Double, name : String) -> Unit {
   if name != "" {
     let touch = ui::pointing() is .Finger
-    line.pick(fn() { folders_writable(src, ws) && (touch || !folder_plus_fits(line, at, row_width(), name, 0.0)) }, fn(slot, create) {
+    line.pick(fn() { folders_writable(src, ws) && (touch || !folder_plus_fits(line, at, row_width(), name, 0.0, sfbase::list_compact(src))) }, fn(slot, create) {
       if !create {
         folder_hint_node(slot, at)
       } else {
