@@ -669,6 +669,68 @@ static void test_dedup_registration(void) {
 }
 
 #ifdef __linux__
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+extern int sth_dd_root(const char *, int64_t *);
+extern int64_t sth_dd_free(const char *);
+extern DIR *sth_dd_dir(const char *, const char *, int64_t, int64_t *);
+extern void sth_dd_end(DIR *);
+extern int sth_dd_file(int, const char *, int64_t, int64_t, int64_t, int64_t, int64_t, int, int64_t);
+
+static int open_fixture(int root, const char *rel, struct stat *s) {
+    return sth_dd_file(root, rel, s->st_dev, s->st_ino, s->st_size,
+                       s->st_mtim.tv_sec, s->st_mtim.tv_nsec, 0, 0);
+}
+
+static void test_dedup_paths(void) {
+    char tmp[] = "/tmp/sth-dd-XXXXXX";
+    int cwd = open(".", O_DIRECTORY | O_RDONLY);
+    assert(cwd >= 0 && mkdtemp(tmp) && !chdir(tmp));
+    assert(!mkdir("parent", 0700) && !symlink("parent", "through"));
+    const char *root = "through/root";
+    assert(!mkdir(root, 0700) && !mkdir("parent/root/sub", 0700));
+    int f = open("parent/root/sub/file", O_CREAT | O_EXCL | O_WRONLY, 0600);
+    struct stat s;
+    assert(f >= 0 && !fstat(f, &s));
+    close(f);
+    int64_t meta[2], cursor[3] = {0};
+    int fd = sth_dd_root(root, meta);
+    assert(fd >= 0 && meta[0] == (int64_t)s.st_dev && sth_dd_free(root) >= 0);
+    DIR *dir = sth_dd_dir(root, "sub", meta[0], cursor);
+    assert(dir);
+    sth_dd_end(dir);
+    f = open_fixture(fd, "sub/file", &s);
+    assert(f >= 0);
+    close(f);
+    const char *dirs[] = {"sub/../sub", "sub/.", "/sub"};
+    const char *files[] = {"sub/../sub/file", "sub/./file", "/sub/file"};
+    for (size_t i = 0; i < 3; ++i) {
+        errno = 0;
+        assert(!sth_dd_dir(root, dirs[i], meta[0], cursor) && errno == EINVAL);
+        errno = 0;
+        assert(open_fixture(fd, files[i], &s) < 0 && errno == EINVAL);
+    }
+    close(fd);
+    assert(!symlink(root, "alias"));
+    const char *links[] = {"alias", "alias/", "alias/.", "alias/./", "alias///././"};
+    for (size_t i = 0; i < sizeof(links) / sizeof(*links); ++i) {
+        assert(sth_dd_root(links[i], meta) < 0 && meta[0] == ELOOP && !meta[1]);
+        assert(sth_dd_free(links[i]) < 0);
+    }
+    assert(!symlink("missing", "dangling") && !symlink("parent/root/sub/file", "regular"));
+    const char *skip[] = {"missing", "dangling", "regular", "parent/root/sub/file"};
+    for (size_t i = 0; i < sizeof(skip) / sizeof(*skip); ++i) {
+        meta[0] = meta[1] = 1;
+        assert(sth_dd_root(skip[i], meta) < 0 && !meta[0] && !meta[1]);
+    }
+    assert(!unlink("dangling") && !unlink("regular") && !unlink("alias") && !unlink("through"));
+    assert(!unlink("parent/root/sub/file") && !rmdir("parent/root/sub") && !rmdir("parent/root"));
+    assert(!rmdir("parent") && !fchdir(cwd) && !rmdir(tmp));
+    close(cwd);
+}
+
 extern int sth_dd_hash(int, uint8_t *, uint8_t *, int64_t, int64_t);
 
 static void test_hash_resume(const uint8_t *data, int64_t n, const char *want) {
@@ -809,6 +871,9 @@ static void test_job_memory_limit(void) {
 }
 
 int main(void) {
+#ifdef __linux__
+    test_dedup_paths();
+#endif
     test_job_memory_limit();
     test_stdin_backpressure_strict_cap();
     test_sth_stop_preserves_stdin_and_eof();
@@ -828,5 +893,3 @@ int main(void) {
     printf("host_shim_test: ALL PASSED\n");
     return 0;
 }
-
-#include "station_zstd_no_shell.h"

@@ -2,7 +2,7 @@
 // cursor. No DIR, fd or pointer into the readdir buffer survives a yield.
 import "host_shim"
 
-extern "C" fn sth_dd_dir(path : Ptr, dev : Int64, cursor : Ptr) -> Ptr
+extern "C" fn sth_dd_dir(root : Ptr, rel : Ptr, dev : Int64, cursor : Ptr) -> Ptr
 extern "C" fn sth_dd_end(dir : Ptr) -> Unit
 extern "C" fn sth_dd_next(dir : Ptr, dev : Int64, low : Int64, high : Int64, cursor : Ptr, meta : Ptr, name : Ptr) -> Int
 extern "C" fn sth_dd_file(root : Int, path : Ptr, dev : Int64, ino : Int64, size : Int64, sec : Int64, ns : Int64, writeable : Int, offset : Int64) -> Int
@@ -135,8 +135,7 @@ fn DedupSession::walk(self : DedupSession, l : DedupLimits, r : DedupReport) -> 
       return
     }
     let root = self.roots[d.root]
-    let path = if d.rel == "" { root.path } else { root.path + "/" + d.rel }
-    let dir = sth_dd_dir(path.as_cstr(), root.dev, bytes_data_ptr(d.cursor))
+    let dir = sth_dd_dir(root.path.as_cstr(), d.rel.as_cstr(), root.dev, bytes_data_ptr(d.cursor))
     if ptr_is_null(dir) { let _ = self.dirs.pop(); continue }
     let mut ended = false
     while self.total < l.total && r.scanned < l.walk && !r.pause(l) {

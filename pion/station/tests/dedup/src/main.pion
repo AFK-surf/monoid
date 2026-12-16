@@ -115,8 +115,14 @@ fn main(world : World) -> Unit {
     fixture_replace()
     let replaced = call(tr, "{\"root\":\"resume\"}")
     check(phase(replaced) == "done" && count(replaced, "matchedBytes") == 0L, replaced)
-    let alias = call(tr, "{\"root\":\"alias/.\"}")
-    check(count(alias, "scanned") == 0L, alias)
+    check_rounds(tr, "{\"root\":\"through/root\"}", 131072L, 1, 3L)
+    for path in ["alias", "alias/", "alias/.", "alias/./"] {
+      let alias = call(tr, "{\"root\":\"" + path + "\"}")
+      check(count(alias, "scanned") == 0L && phase(alias) == "error", alias)
+      check(sessions_core::text_of(alias, "reason").starts_with("probe root failed: errno="), alias)
+    }
+    let missing = call(tr, "{\"root\":\"missing\"}")
+    check(phase(missing) == "done" && count(missing, "scanned") == 0L && sessions_core::field_of(missing, "reason") is Null, missing)
     check_rounds(tr, "{\"root\":\"big\",\"maxDedupBytes\":16777216}", 209715200L, 14, 2L)
     let empty = call(tr, "{\"roots\":[],\"root\":\"small\"}")
     check(phase(empty) == "done" && count(empty, "scanned") == 0L && sessions_core::field_of(empty, "freeBeforeBytes") is Null, empty)
