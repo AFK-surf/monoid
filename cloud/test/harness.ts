@@ -65,7 +65,7 @@ export async function harness(
     /** Sign in with Apple (apple.ts): its keys and endpoints mocked deterministically; `appleRevokeFail` makes /auth/revoke return 500. */
     apple?: boolean;
     afk?: boolean;
-    afkDiscoveryStatus?: () => number;
+    afkDiscovery?: () => number | "wrong-issuer";
     appleRevokeFail?: boolean;
     /** LOGIN_LIMIT_TIMES: the sign-ins an address may start, times this (env.ts). */
     loginLimitTimes?: number;
@@ -297,8 +297,9 @@ export async function harness(
         }
         if (options.afk && url.origin === "https://afk.example.test") {
           if (url.pathname === "/.well-known/openid-configuration") {
-            const status = options.afkDiscoveryStatus?.() ?? 200;
-            return MFResponse.json({ issuer: url.origin, authorization_endpoint: url.origin + "/authorize", token_endpoint: url.origin + "/token", jwks_uri: url.origin + "/keys" }, { status });
+            const status = options.afkDiscovery?.() ?? 200;
+            const issuer = status === "wrong-issuer" ? "https://other.example.test" : url.origin;
+            return MFResponse.json({ issuer, authorization_endpoint: url.origin + "/authorize", token_endpoint: url.origin + "/token", jwks_uri: url.origin + "/keys" }, { status: typeof status === "number" ? status : 200 });
           }
           if (url.pathname === "/keys") return MFResponse.json({ keys: [publicJwk] });
           if (url.pathname === "/token") {

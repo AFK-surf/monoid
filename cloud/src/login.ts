@@ -40,7 +40,9 @@ type Attempt = {
    * Google or Apple; posted: Apple's form_post stored, waiting for the same-site GET with the login cookie. */
   phase: "waiting" | "choosing" | "code" | "started" | "posted" | "callback" | "complete" | "used" | "cancelled";
   device?: boolean;
-  /** Signing in with Apple (apple.ts) rather than Google. */
+  /** The caller can ask AFK to show the account chooser. */
+  afkPrompt?: "select_account";
+  /** The selected identity provider. Google is the default. */
   provider?: "apple" | "afk";
   /** What Apple posted back, kept for the callback's GET: its code (none when cancelled) and the one-time name. */
   posted?: { code?: string; name: string };
@@ -197,8 +199,12 @@ export class LoginAttempt extends DurableObject<Env> {
     return redirect(url.toString(), cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC));
   }
   private async afk(id: string, attempt: Attempt, browser: string): Promise<Response> {
-    const url = await afkAuthorizeUrl(this.#env, id, attempt.googleVerifier, attempt.nonce, this.#env.PUBLIC_ORIGIN);
-    return redirect(url, cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC));
+    const origin = this.#env.PUBLIC_ORIGIN;
+    const url = await afkAuthorizeUrl(this.#env, id, attempt.googleVerifier, attempt.nonce, origin, attempt.afkPrompt);
+    return redirect(url, cookie(origin, id, browser, LOGIN_TTL_SEC));
+  }
+  private afkUnavailable(lang: Lang): string {
+    return tr(lang, "cloud.login.afk.unavailable", { name: this.#env.AFK_OIDC_NAME || "AFK" });
   }
   private apple(id: string, attempt: Attempt, browser: string): Response {
     return redirect(appleAuthorizeUrl(this.#env, id, attempt.nonce, this.#env.PUBLIC_ORIGIN), cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC));
@@ -320,9 +326,28 @@ export class LoginAttempt extends DurableObject<Env> {
         lang: requestLang(request),
         ...(provider ? { provider } : {}),
       };
+      if (provider !== "apple" && new URL(request.url).searchParams.get("prompt") === "select_account") {
+        attempt.afkPrompt = "select_account";
+      }
+      // Save a direct AFK attempt only once the browser has a redirect or a form it can use.
+      let response: Response | undefined;
+      if (provider === "afk") {
+        try {
+          response = await this.afk(id, attempt, browser);
+        } catch {
+          const message = this.afkUnavailable(attempt.lang!);
+          attempt.phase = "choosing";
+          delete attempt.provider;
+          try {
+            response = await this.choosePage(attempt.lang!, id, attempt, browser, "", message);
+          } catch {
+            return reply({ error: "afk_login_unavailable", message }, 503);
+          }
+        }
+      }
       this.ctx.storage.kv.put("attempt", attempt);
       await this.ctx.storage.setAlarm(attempt.expires * 1000);
-      if (provider === "afk") return this.afk(id, attempt, browser);
+      if (response) return response;
       if (provider === "apple") return this.apple(id, attempt, browser);
       // Without email codes or Apple, straight to Google, as before there was another way.
       return choosing ? this.choosePage(attempt.lang!, id, attempt, browser) : this.google(id, attempt, browser);
@@ -691,7 +716,7 @@ export class LoginAttempt extends DurableObject<Env> {
         try {
           response = await this.afk(id, attempt, browser);
         } catch {
-          return this.choosePage(lang, id, attempt, browser, "", tr(lang, "cloud.login.afk.unavailable", { name: this.#env.AFK_OIDC_NAME || "AFK" }));
+          return this.choosePage(lang, id, attempt, browser, "", this.afkUnavailable(lang));
         }
         delete attempt.posted;
         delete attempt.pendingApple;
