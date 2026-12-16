@@ -1,6 +1,10 @@
 // Deterministic pure unit tests for the pure-Pion Antigravity upstream CONNECT proxy (`agy_proxy_core.pion`).
 // Live loopback TCP, fake-clock stall ladder, and CLI wrapper drain/SIGKILL tests run in `host_connects/tests`.
 
+import "host_runtime"
+import "net"
+import "station_sys"
+
 test "agy proxy: exact verified version gate and CLI argument parsing" {
   debug_assert(agy_proxy_version_supported("1.5.20"), "1.5.20 supported")
   debug_assert(agy_proxy_version_supported("1.5.20\n"), "1.5.20 with newline supported")
@@ -314,4 +318,75 @@ test "AgyPostExitDrain drains queued events past idle deadline and flags truncat
   // 5. Downstream write failure immediately marks truncated=true.
   let d5 = AgyPostExitDrain::new()
   debug_assert(d5.on_output(100L, false) && d5.truncated, "failed stdout/stderr write marks truncated immediately")
+}
+
+test "agy proxy: the tunnel handler drops a paused pair on EV_ERR but preserves the reverse stream on FIN" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen")
+  let pair = fn() -> (Int, Int) {
+    let peer = tcp_connect(w, "127.0.0.1", tcp_local_port(w, lfd))
+    debug_assert(peer >= 0, "connect")
+    let fd = tcp_accept(w, lfd)
+    debug_assert(fd >= 0 && tcp_set_nonblock(w, fd, true), "accept")
+    (fd, peer)
+  }
+  let opened : Result[host_runtime::Reactor[ProxySource], String] = host_runtime::Reactor::open(w, host_runtime::CancelToken::new())
+  let mailbox : Result[host_runtime::Mailbox[ProxyMsg], String] = host_runtime::Mailbox::new(1)
+  let st = ProxyServerState::{
+    w: w, cfg: match AgyProxyConfig::production("") { Ok(v) => v; Err(e) => panic(e) },
+    own_port: 0, expected_auth: "",
+    reactor: match opened { Ok(v) => v; Err(e) => panic(e) },
+    inbox: match mailbox { Ok(v) => v; Err(e) => panic(e) },
+    backoff: AgyStreamBackoff::new(rand_unit=fn() -> Double { 0.5 }),
+    conns: Map::new(), next_conn_id: 1, signal_seq: 0,
+    dns_inflight: AtomicInt::new(0), resets_atomic: AtomicInt::new(0), pending_atomic: AtomicInt::new(0),
+    armed_stalls_atomic: AtomicInt::new(0), active_conns_atomic: AtomicInt::new(0), paused_halves_atomic: AtomicInt::new(0),
+  }
+  let ready = fn() -> Unit {
+    let events = match st.reactor.wait(w, 1000) { Ok(batch) => batch; Err(e) => panic(e) }
+    debug_assert(events.length() > 0 && events[0] is Source(_, _), "expected socket readiness")
+  }
+  for reset in [true, false] {
+    let (client, reader) = pair()
+    let (up, writer) = pair()
+    let conn = ProxyConn::{
+      id: 1, stage: ConnStage::Tunneling, client: ProxyHalf::new(client), upstream: Some(ProxyHalf::new(up)),
+      header_buf: "", pipelined_head: "", target_host: "", target_port: 0, target_canonical: "",
+      dial_ips: [], dial_idx: 0, deadline_ms: None, tracker: None,
+    }
+    debug_assert(st.reactor.add(w, client, ProxySource::Client(1), net::EV_READ), "register client")
+    debug_assert(st.reactor.add(w, up, ProxySource::Upstream(1), net::EV_READ), "register upstream")
+    st.conns.set(1, conn)
+    conn.client.paused = reset
+    debug_assert(st.update_tunnel_interest(conn), "interest")
+    st.sync_counters()
+    debug_assert(st.active_conns_atomic.load() == 1 && st.paused_halves_atomic.load() == (if reset { 1 } else { 0 }), "live pair")
+    if reset {
+      st.handle_tunnel_io(1, false, net::EV_ERR)
+    } else {
+      let _ = host_runtime::shutdown_write(writer)
+      ready()
+      st.handle_tunnel_io(1, false, net::EV_READ)
+      debug_assert(conn.client.finished && st.active_conns_atomic.load() == 1, "one FIN keeps the tunnel")
+      debug_assert(tcp_write(w, reader, "R") == 1, "reverse write")
+      ready()
+      st.handle_tunnel_io(1, true, net::EV_READ)
+      debug_assert(st.reactor.add(w, writer, ProxySource::Upstream(2), net::EV_READ), "watch reverse stream")
+      ready()
+      debug_assert(tcp_set_nonblock(w, writer, true) && tcp_read(w, writer, 1) == "R", "reverse relay")
+      st.reactor.remove(w, writer)
+      let _ = host_runtime::shutdown_write(reader)
+      ready()
+      st.handle_tunnel_io(1, true, net::EV_READ)
+    }
+    debug_assert(st.conns.length() == 0 && st.active_conns_atomic.load() == 0 && st.paused_halves_atomic.load() == 0, "pair removed")
+    debug_assert(tcp_local_port(w, client) < 0 && tcp_local_port(w, up) < 0, "both descriptors closed")
+    tcp_close(w, reader)
+    tcp_close(w, writer)
+  }
+  st.inbox.stop()
+  st.inbox.release(w)
+  st.reactor.close(w)
+  tcp_close(w, lfd)
 }

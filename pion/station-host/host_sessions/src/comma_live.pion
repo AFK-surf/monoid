@@ -163,7 +163,10 @@ fn comma_models_build_count(data : String, eff_ws : String = "") -> Int {
 
 fn comma_models_to_json(m : Map[String, Array[String]]) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = []
-  for rt in m.keys() {
+  // The worker compares frame bytes. A cache hit copies the map and can change its iteration order.
+  let runtimes = m.keys()
+  runtimes.sort()
+  for rt in runtimes {
     let arr : Array[base_codec::Json] = []
     for model in m[rt] { arr.push(base_codec::json_str(model)) }
     fields.push((rt, base_codec::json_arr(arr)))
