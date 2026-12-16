@@ -259,7 +259,11 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
     let name = fn() { if apart() { w().name + " · " + sf::t("web-pages.chatWindow.inWindow") } else { w().name } }
     // (the account it is of under its name only where the list holds more than one: one account's own name on every
     // row says nothing, a row each taller for it)
-    let account = fn() { if accounts_many() { w().email } else { "" } }
+    let account = fn() {
+      let email = if accounts_many() { w().email } else { "" }
+      let org = sfbase::workspace_org_name(id)
+      if org == "" { email } else { settings::join([org, email], " · ") }
+    }
     sfbase::workspace_row_node(b, name, account, checked=in_use, lead=fn(l) { ws_mark_node(l, w) }, after=fn(r) { ws_mark_counts_node(r, fn() { if in_use() { codec::Json::Null } else { settings::field(marks(), id).unwrap_or(codec::Json::Null) } }) }, end=fn(r) { ws_pin_node(r, src, id, fn() { held.get() is Some(_) }) }, lit=lit, pick, loc="src/sfpages/workspace.pion@stillfail")
   }
   // (narrow or touch anchored popovers keep the title; bottom sheets draw their own title, and desktop mouse popovers

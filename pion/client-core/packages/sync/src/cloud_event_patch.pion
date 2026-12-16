@@ -105,7 +105,7 @@ fn cloud_drop_fields(value : base_codec::Json, gone : Array[String]) -> base_cod
   let kept : Array[(String, base_codec::Json)] = []
   if value is base_codec::Json::Obj(fields) {
     for field in fields {
-      if field.0 == "station_memberships" || !gone.contains(field.0) {
+      if field.0 == "station_memberships" || field.0 == "multi_workspace_warnings" || !gone.contains(field.0) {
         kept.push(field)
       }
     }
@@ -149,7 +149,7 @@ pub fn ClientCore::cloud_workspace_patch(self : ClientCore, sub : String, ws : S
   }
   if current != before { return None }
   let fields = base_codec::json_get(event, "set").unwrap_or(base_codec::Json::Null)
-  let mut view = cloud_patch_fields(held, fields, skip=["station_memberships"])
+  let mut view = cloud_patch_fields(held, fields, skip=["station_memberships", "multi_workspace_warnings"])
   view = cloud_drop_fields(view, cloud_patch_names(present::cj_arr(event, "unset")))
   for pair in [("members", "sub"), ("stations", "id"), ("rigs", "id"), ("invitations", "id"), ("added", "email")] {
     let (list, key) = pair

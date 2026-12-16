@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "hostapi"
 import "settings"
+import "signals"
 import "utf16"
 
 // What Home shows, read from the core's views (client/core-ts src/shapes/schema.ts: ChatsView, ChatDay, ChatItem,
@@ -682,6 +683,17 @@ pub fn workspaces_of(v : Option[codec::Json]) -> (Array[Workspace], Bool, Bool) 
 
 ///|
 // kept across runs: cleared in reset
+// monoid-process-global: Organization names belong to workspace IDs across all windows of the account.
+let workspace_org_known : collections::OrderedMap[String, String] = collections::ordered_map_new()
+
+// monoid-process-global: Invalidates readers across windows when only the organization changed.
+let workspace_org_version : signals::Signal[Int] = signals::signal(0)
+
+pub fn workspace_org_name(ws : String) -> String {
+  let _ = workspace_org_version.get()
+  collections::ordered_map_get_mapkey(workspace_org_known, ws).unwrap_or("")
+}
+
 /// Station counts last seen per workspace ID in `workspaces` payloads, kept in a side table so `Workspace` fields stay
 /// unchanged while Home's top bar knows before `chats` arrives whether the filter button will show.
 // moved to 00_init_order.pion: workspace_stations_known
@@ -696,6 +708,8 @@ pub fn workspace_stations_hint(ws : String) -> Int {
 /// Every account's workspaces as workspaces_of says them, read out of the `workspaces` value.
 fn workspaces_read(v : Option[codec::Json]) -> (Array[Workspace], Bool, Bool) {
   let all : Array[Workspace] = []
+  let seen : Map[String, Bool] = Map::new()
+  let mut org_changed = false
   let mut answered = true
   let mut invited = false
   match v {
@@ -711,14 +725,13 @@ fn workspaces_read(v : Option[codec::Json]) -> (Array[Workspace], Bool, Bool) {
       let email = settings::text(settings::field(s, "account"), "email")
       for w in settings::items(s, "workspaces") {
         let id = settings::text(Some(w), "id")
-        let mut seen_ws = false
-        for x in all {
-          if x.id == id {
-            seen_ws = true
-            break
+        if id != "" && seen.get(id).is_none() {
+          seen.set(id, true)
+          let org = settings::text(settings::field(Some(w), "org"), "name")
+          if collections::ordered_map_get_mapkey(workspace_org_known, id).unwrap_or("") != org {
+            if org == "" { workspace_org_known.remove(id) } else { workspace_org_known.set(id, org) }
+            org_changed = true
           }
-        }
-        if id != "" && !seen_ws {
           workspace_stations_known.set(id, count(Some(w), "stations"))
           all.push(Workspace::{
             id: id,
@@ -732,6 +745,14 @@ fn workspaces_read(v : Option[codec::Json]) -> (Array[Workspace], Bool, Bool) {
     } }
     _ => answered = false
   }
+  if answered {
+    let stale = collections::ordered_map_keys_iter(workspace_org_known).filter(fn(id) { seen.get(id).is_none() }).collect()
+    for id in stale {
+      workspace_org_known.remove(id)
+      org_changed = true
+    }
+  }
+  if org_changed { workspace_org_version.set(workspace_org_version.untracked() + 1) }
   (all, answered, invited)
 }
 

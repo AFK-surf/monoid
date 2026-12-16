@@ -687,8 +687,13 @@ pub fn ClientCore::commit_cloud_workspace(
     let _ = self.membership.bind_station_checked(ws.id, ws.stations[i].id)
   }
   let eff_now = if now_ms > 0L { now_ms } else { self.rt.now() }
-  let raw_json = base_codec::json_stringify(ws.raw)
-  let kept_goes = full_read || !(merged_role_opt == Some("owner") || merged_role_opt == Some("admin"))
+  let manages = merged_role_opt == Some("owner") || merged_role_opt == Some("admin")
+  let raw_json = base_codec::json_stringify(if manages || !present::cj_in(ws.raw, "multi_workspace_warnings") {
+    ws.raw
+  } else {
+    j_without_keys(ws.raw, ["multi_workspace_warnings"])
+  })
+  let kept_goes = full_read || !manages
   let burst = sql::Burst::new(self.db)
   let gone_stations : Array[String] = []
   let clean : Array[Map[String, Bool]] = []
@@ -1149,28 +1154,23 @@ pub fn ClientCore::took_cloud_write(
     }
   }
   let manages = role == "owner" || role == "admin"
-  let kept = if manages {
-    match held {
-      Some(h) => base_codec::json_get(h, "station_memberships")
-      None => None
-    }
-  } else {
-    None
-  }
+  let read_only = ["station_memberships", "multi_workspace_warnings"]
   let fields : Array[(String, base_codec::Json)] = []
   match view {
     base_codec::Json::Obj(fs) => {
-      for i in 0..<fs.length() {
-        if fs[i].0 != "station_memberships" {
-          fields.push(fs[i])
-        }
+      for field in fs {
+        if !read_only.contains(field.0) { fields.push(field) }
       }
     }
     _ => return Err("malformed workspace: root must be object")
   }
-  match kept {
-    Some(sm) => fields.push(("station_memberships", sm))
-    None => ()
+  if manages && held is Some(h) {
+    for key in read_only {
+      match base_codec::json_get(h, key) {
+        Some(value) => fields.push((key, value))
+        None => ()
+      }
+    }
   }
   let w = match parse_cloud_workspace_strict(base_codec::json_obj(fields), f.ws) {
     Err(msg) => return Err(msg)

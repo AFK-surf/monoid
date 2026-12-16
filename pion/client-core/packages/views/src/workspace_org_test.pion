@@ -1,0 +1,14 @@
+import "base_codec"
+
+test "workspace summaries prefer the account organization and fall back to detail" {
+  let plain = parse_json_or_null("{}")
+  let org = parse_json_or_null("{\"org\":{\"id\":\"acme\",\"name\":\"Acme\"}}")
+  let older = parse_json_or_null("{\"org\":{\"id\":\"old\",\"name\":\"Old\"}}")
+  let name = fn(primary : base_codec::Json, detail : base_codec::Json) {
+    let item = project_workspace_summary_item("ws", primary, Some(detail))
+    j_str(base_codec::json_get(item, "org").unwrap_or(base_codec::Json::Null), "name")
+  }
+  assert_eq(name(org, older), "Acme")
+  assert_eq(name(plain, org), "Acme")
+  assert_eq(name(plain, plain), "")
+}

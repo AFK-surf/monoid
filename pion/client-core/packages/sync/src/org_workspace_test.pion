@@ -1,0 +1,64 @@
+import "base_codec"
+import "effect"
+import "store"
+import "sql"
+
+test "manager warnings survive writes and deltas until a full workspace read or downgrade" {
+  let key = "multi_workspace_warnings"
+  let warnings = base_codec::json_arr([base_codec::json_obj([("station", base_codec::json_str(LW_ST))])])
+  let (core, _) = cso_core(effect::Runtime::new(), "org-warnings", j_set_field(cso_view(None, 1), key, warnings))
+  let check = fn(present : Bool) {
+    match store::get_workspace(core.db, LW_WS) {
+      sql::SqlResult::Ok(Some(row)) => cso_must(row.json.contains(key) == present, row.json)
+      _ => panic("missing workspace")
+    }
+  }
+  check(true)
+  let event = base_codec::json_obj([
+    ("rev", base_codec::json_arr([base_codec::json_int(1), base_codec::json_int(2)])),
+    ("set", base_codec::json_obj([(key, base_codec::json_arr([]))])),
+    ("unset", base_codec::json_arr([base_codec::json_str(key)])),
+  ])
+  cso_must(core.cloud_workspace_patch("u-alice", LW_WS, event, 100L) == Some(true), "delta")
+  check(true)
+  let write = core.cloud_write_fence("/v1/workspaces/" + LW_WS)
+  cso_must(core.took_cloud_write(write, cso_view(None, 3)) is Ok(true), "workspace write")
+  check(true)
+  cso_commit(core, cso_view(None, 4), core.membership.next_cloud_seq())
+  check(false)
+  let member = j_set_field(cso_view(None, 5), "role", base_codec::json_str("member"))
+  cso_commit(core, j_set_field(member, key, warnings), core.membership.next_cloud_seq())
+  check(false)
+}
+
+test "me and detail synchronize organization names and me demotion clears manager fields" {
+  let org = fn(name : String) { base_codec::json_obj([("id", base_codec::json_str("acme")), ("name", base_codec::json_str(name))]) }
+  let name = fn(v : base_codec::Json) { j_str(base_codec::json_get(v, "org").unwrap_or(base_codec::json_null()), "name") }
+  let summary = base_codec::json_obj([("role", base_codec::json_str("member")), ("org", org("New"))])
+  let keys = ["provision_keys", "l4es", "multi_workspace_warnings", "station_memberships"]
+  let mut detail = j_set_field(cso_view(None, 1), "org", org("Old"))
+  for key in keys { detail = j_set_field(detail, key, base_codec::json_arr([])) }
+  let merged = merge_me_summary_into_workspace_row(Some(detail), summary)
+  for key in keys { cso_must(base_codec::json_get(merged, key).is_none(), key) }
+  cso_must(name(merged) == "New", "me renamed")
+  cso_must(name(merge_workspace_summary_with_detail(summary, detail, None)) == "Old", "detail renamed")
+  cso_must(name(synthesize_workspace_summary_from_detail(LW_WS, detail, None)) == "Old", "detail first")
+  cso_must(name(merge_me_summary_into_workspace_row(Some(detail), base_codec::json_obj([]))) == "", "no organization")
+}
+
+test "mixed station memberships show only identified workspaces without external owner data" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mb_core(rt, st, true)
+  mb_me(core, "owner")
+  mb_workspace(core, 1, mb_cloud_list("Hidden Lab") +
+    ",\"multi_workspace_warnings\":[{\"station\":\"st1\",\"shared_count\":3,\"workspaces\":[{\"id\":\"" +
+    OPS_WS + "\",\"name\":\"W\"},{\"name\":\"Hidden Lab\"},{\"id\":\"studio\",\"name\":\"Studio\"}]}]")
+  let _ = mb_value(core, 1, OPS_WS + "/st1")
+  let _ = rt.run_ready()
+  sr_answer(st, "GET /workspaces", 200, "{\"workspaces\":[{\"workspace\":\"outside\",\"workspaceName\":\"External\"},{\"workspace\":\"studio\",\"workspaceName\":\"Studio\"}],\"canJoin\":true}")
+  let _ = rt.run_ready()
+  let got = mb_value(core, 2, OPS_WS + "/st1")
+  mb_must(got.contains("\"stationWorkspaces\":[{\"workspace\":\"studio\"") && !got.contains("outside") && !got.contains("External"), got)
+  mb_must(got.contains("Studio") && !got.contains("Hidden Lab") && !got.contains("bob@example.com") && !got.contains("Carol") && !got.contains("carol@example.com"), got)
+}

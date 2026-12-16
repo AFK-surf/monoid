@@ -329,7 +329,7 @@ export class DirectoryOrgs {
       for (const [column, value] of Object.entries(policy)) this.#db.run(`UPDATE orgs SET ${column} = ? WHERE id = ?`, value, id);
       this.#audit(id, sub, "org.update", { kind: "org", id, label: name ?? (row.name as string) }, { ...(name !== undefined ? { name } : {}), ...Object.fromEntries(Object.entries(policy).map(([k, v]) => [k, v === 1])) });
     });
-    if (name !== undefined) for (const w of this.#db.rows("SELECT id FROM workspaces WHERE org = ?", id)) this.#host.tell(this.#db.members(w.id as string), LIST);
+    if (name !== undefined) for (const w of this.#db.rows("SELECT id FROM workspaces WHERE org = ?", id)) this.#host.changed(w.id as string, true, [], null, "none");
     this.#pushPolicy(id);
     this.#told(id, "overview");
     return this.#view(this.#org(id), "owner");

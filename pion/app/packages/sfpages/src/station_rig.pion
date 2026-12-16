@@ -41,6 +41,7 @@ fn rig_station_node(v : view::View, core : settings::Core, here : () -> settings
   sf::page_node(v, fn() { settings::text(rig(), "name") }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, lead=fn() { settings::rig_whose(rig()) + " · " + settings::rig_state(rig()) }, actions=fn(a) { rig_rename_node(a, core, here, rig, id, tips) }, // (its devices' own section once it has any; adding one is in its more's rows: rig_more_node)
     // (who may use it only once it has a row: its person's own waiting for its code has none yet)
     fn() {
+      if settings::text(rig(), "managed") == "org" { return ["org"] }
       let keys = ["mode"]
       let rigs = (core.topic)("rigs", collections::ordered_map_from_array([("workspace", settings::str(here().workspace))])).get().value
       if settings::flag(rig(), "mine") && settings::suggest_second_device(here().sub, settings::number(rigs, "ownDeviceCount").to_int()) {
@@ -60,6 +61,20 @@ fn rig_station_node(v : view::View, core : settings::Core, here : () -> settings
     }, fn(b, key) {
       match key {
         "second-device" => settings::second_device_node(b, core, fn() { here().sub })
+        "org" => sf::group_node(b, fn(g) {
+          sf::link_row_node(g, fn() { sf::t("web-pages.rigs.mode.org") }, fn() {}, goes=false, chevron=false, loc="src/sfpages/station_rig.pion@stillfail")
+          for cap in ["tasks", "devices", "forward"] {
+            g.show(fn() { settings::items(rig(), "caps").contains(codec::Json::String(cap)) }, fn(o) {
+              sf::link_row_node(o, fn() {
+                match cap {
+                  "tasks" => sf::t("web-pages.rigs.capTasks")
+                  "devices" => sf::t("web-pages.rigs.capDevices")
+                  _ => sf::t("web-pages.rigs.capForward")
+                }
+              }, fn() {}, lead=.LeadIcon("check"), goes=false, chevron=false, loc="src/sfpages/station_rig.pion@stillfail")
+            }, loc="src/sfpages/station_rig.pion@stillfail")
+          }
+        }, loc="src/sfpages/station_rig.pion@stillfail")
         "mode" => rig_mode_node(b, core, here, rig, id)
         "use" => rig_use_node(b, core, here, rig, id, tips)
         // its devices: attached by its person, as they sign it
@@ -79,7 +94,7 @@ fn rig_station_node(v : view::View, core : settings::Core, here : () -> settings
 fn rig_rename_node(a : view::View, core : settings::Core, here : () -> settings::Here, rig : () -> Option[codec::Json], id : String, tips : sf::TipLayer) -> Unit {
   let on = fn() { [("station", id)] }
   let going = fn() { settings::is_doing(core, ["workspace.renameStation"], on()) }
-  let may = fn() { settings::flag(rig(), "mine") || rig_manager(core, here()) }
+  let may = fn() { settings::text(rig(), "managed") != "org" && (settings::flag(rig(), "mine") || rig_manager(core, here())) }
   if sf::look_node(a) is .Wide {
     let failed = fn() { settings::failed_of(core, ["workspace.renameStation"], on()) }
     a.show(fn() { may() && (going() || failed() is Some(_)) }, fn(m) { doing_mark_node(m, going, failed, tips=tips) }, loc="src/sfpages/station_rig.pion@stillfail")

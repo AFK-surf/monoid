@@ -796,6 +796,8 @@ pub fn fixture_json(json : String) -> sfbase::Source {
       "chat" => sfbase::open_chat(r)
       "history" => sfbase::app.nav.push(sfbase::Page::History(r, settings::text(Some(p), "key"), Option::None))
       "settings" => sfbase::open_setting(match settings::text(Some(p), "key") { "" => "home"; k => k })
+      // Film tapes can open a second fixture over the same source to exercise split settings panes.
+      "fixture" => open_fixture_over(settings::text(Some(p), "key"), src)
       "mode" => open_mode(settings::text(Some(p), "key"))
       _ => ()
     }

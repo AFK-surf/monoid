@@ -126,10 +126,13 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   // who may reach what: security mode where the workspace has it (still.fail's always; taken out only where the core
   // says there is none, so the rows under it never move up a row while looked at), and the vault
   let access : Array[SettingsRow] = []
-  if lock is None || settings::flag(lock, "available") {
+  let managed = security_org_name(w, here.workspace) != "" && !settings::flag(lock, "locked")
+  if managed || lock is None || settings::flag(lock, "available") {
     let attention = sfbase::count(lock, "attention")
     let reverify = settings::flag(lock, "locked") && settings::text(lock, "replacedGenesis") != ""
-    let said = if lock is None {
+    let said = if managed {
+      sf::t("web-pages.security.orgManaged")
+    } else if lock is None {
       ""
     } else if !settings::flag(lock, "locked") {
       sf::t("web-mobile.settings.securityOff")
@@ -531,6 +534,8 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       let lock = (core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(here.workspace))]; collections::ordered_map_from_array(pairs) })).get().value
       if settings::flag(lock, "locked") {
         [("my-devices", sf::t("web-pages.security.myDevices"), .Security, "受信任设备 我的设备 本机 续期 移除 trusted my device"), ("other-members", sf::t("web-pages.security.otherMembers"), .Security, "其他成员 成员设备 member device"), ("turn-off", sf::t("web-pages.security.turnOff"), .Security, "关闭安全模式 停用 turn off disable")]
+      } else if security_org_name(settings::workspace_view(core, here).value, here.workspace) != "" {
+        [("signing", sf::t("web-pages.security.trustedDevices"), .Security, "受信任设备 签名设备 trusted signing device")]
       } else {
         [("turn-on", sf::t("web-pages.security.turnOn"), .SecurityOpen, "开启安全模式 启用 turn on enable"), ("signing", sf::t("web-pages.security.trustedDevices"), .Security, "受信任设备 签名设备 trusted signing device")]
       }
