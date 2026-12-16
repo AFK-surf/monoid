@@ -25,8 +25,8 @@ activity_bundle() {
   cp -R ios/activity/*.lproj "$ACTIVITY/"
   local catalog="$OUT/Activity.xcassets" icon="$OUT/Activity.xcassets/ChatMark.imageset"
   mkdir -p "$icon"
-  # The Island is black even in Light Mode. Use the product's light face for dark surfaces.
-  sips -Z 96 "$ASSETS/AppIcon.appiconset/icon-dark.png" --out "$icon/ChatMark.png" >/dev/null
+  # Use the dark-ground official product icon so it blends naturally into the black Island and matches the Home Screen icon.
+  sips -Z 96 "$ASSETS/AppIcon.appiconset/icon.png" --out "$icon/ChatMark.png" >/dev/null
   printf '%s\n' '{"images":[{"idiom":"universal","filename":"ChatMark.png","scale":"3x"}],"info":{"author":"xcode","version":1}}' > "$icon/Contents.json"
   xcrun actool --compile "$ACTIVITY" --platform "$IOS_SDK" --minimum-deployment-target 17.0 \
     --target-device iphone --target-device ipad --errors --warnings "$catalog" > "$OUT/activity-assets.log" 2>&1 ||
