@@ -118,8 +118,8 @@ pub fn fixture_station_terminals(offered : Bool) -> Unit {
 }
 
 ///|
-/// Its overview's `features` (station/src/features.ts): terminals and moving, both graduated (`GRADUATED_SAID`), and
-/// the scheduling policy where the made-up workspace's stations serve it (`fx_sched_on`).
+/// Its overview's `features` (station_features.pion): terminals, moving and plugins, all graduated (`GRADUATED_SAID`),
+/// and the scheduling policy where the made-up workspace's stations serve it (`fx_sched_on`).
 fn fx_station_features() -> codec::Json {
   let out : Array[codec::Json] = []
   if fx_sched_on.v {
@@ -131,6 +131,7 @@ fn fx_station_features() -> codec::Json {
   if fx_move.offered {
     out.push(codec::Json::String("stationMove"))
   }
+  out.push(codec::Json::String("plugins"))
   codec::Json::Array(out)
 }
 
