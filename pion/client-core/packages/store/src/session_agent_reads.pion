@@ -1,7 +1,8 @@
 // What a session's agent card and its checks read of it, without the threads `session_detail` puts with its detail:
 // its detail as kept and its summary in one statement (`session_agent_rows_many`, for a chat's agents at once),
-// whether a detail is kept (`session_detail_exists`) and its detail's own `session` (`session_detail_session`). Each
+// whether a detail is kept (`session_detail_exists`) and its detail's own `session` (`session_detail_session`). Each of these
 // answers as `session_detail` would of the parts it reads, and reads no `thread_member` or `thread` row.
+// Thread and outline readers below fetch only the fields needed to resolve their threads.
 
 import "base_codec"
 import "sql"
@@ -359,4 +360,64 @@ pub fn session_agent_cards_many(db : sql::Sql, st : String, keys : Array[String]
     db.row_caches.set(CACHE_SESSION_AGENT_CARD, (gen, map))
   }
   out
+}
+
+// A detail contributes threads only if it is an object. Use the same depth
+// limit as session_detail_exists. SQLite reads the first duplicate key, so
+// check possible duplicates at the top level and let the codec read the last.
+// Neither a literal record separator nor a leading ! can occur in JSON.
+let DETAIL_SOURCE : String = " FROM session AS s LEFT JOIN session_detail AS sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ?1 AND s.key = ?2)"
+let DETAIL_CHECK : String = "CASE WHEN json_valid(d) THEN CASE WHEN substr(ltrim(d, char(9,10,13,32)),1,1) = '{' THEN CASE " +
+"WHEN (d GLOB '*\"threadIds\"*\"threadIds\"*' OR d GLOB '*\\u*') AND EXISTS(SELECT 1 FROM json_each(d) WHERE key='threadIds' LIMIT 1 OFFSET 1) THEN '!'||d "
+let DETAIL_IDS : String = "coalesce(d -> '$.threadIds','[]')"
+let DETAIL_THREADS : String = "SELECT " + DETAIL_CHECK + "ELSE " + DETAIL_IDS +
+" END END END FROM (SELECT coalesce(sd.detail,s.detail) AS d" + DETAIL_SOURCE
+let DETAIL_OUTLINE : String = "SELECT sm," + DETAIL_CHECK +
+"WHEN (d GLOB '*\"session\"*\"session\"*' OR d GLOB '*\\u*') AND EXISTS(SELECT 1 FROM json_each(d) WHERE key='session' LIMIT 1 OFFSET 1) THEN '!'||d " +
+"ELSE " + DETAIL_IDS + "||char(30)||coalesce(d -> '$.session','null') END END END FROM (SELECT s.summary AS sm, coalesce(sd.detail,s.detail) AS d" + DETAIL_SOURCE
+
+pub fn sql_session_detail_threads_of(has_sd : Bool) -> String {
+  if has_sd { DETAIL_THREADS } else { "SELECT detail FROM session WHERE station = ? AND key = ?" }
+}
+
+pub fn sql_session_detail_session_and_threads(has_sd : Bool) -> String {
+  if has_sd { DETAIL_OUTLINE } else { "SELECT summary, detail FROM session WHERE station = ? AND key = ?" }
+}
+
+fn detail_projection(db : sql::Sql, st : String, key : String, outline : Bool) -> Option[(base_codec::Json, Array[base_codec::Json])] {
+  let split = has_session_detail(db)
+  let q = if outline { sql_session_detail_session_and_threads(split) } else { sql_session_detail_threads_of(split) }
+  let (summary, raw) = match row_typed(db, q, tr_params_typed(st, key), fn(r : sql::SqlRow) -> (Option[String], Option[String]) {
+    if outline { (r.col_opt_text(0), r.col_opt_text(1)) } else { (None, r.col_opt_text(0)) }
+  }) {
+    sql::SqlResult::Ok(Some((sm, Some(text)))) => (sm, text)
+    _ => return None
+  }
+  let mut session = parsed_opt(summary)
+  let ids = if !split || raw.starts_with("!") {
+    let text = if split { raw.slice(1, raw.length()) } else { raw }
+    let d = match parsed_opt(Some(text)) {
+      Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+      _ => return None
+    }
+    if outline && session.is_none() { session = base_codec::json_get(d, "session") }
+    card_array(base_codec::json_get(d, "threadIds")).unwrap_or([])
+  } else {
+    let end = if outline { raw.index_of("\u{1e}") } else { raw.length() }
+    if end < 0 { return None }
+    if outline && session.is_none() { session = parsed_opt(Some(raw.slice(end + 1, raw.length()))) }
+    let text = if outline { raw.slice(0, end) } else { raw }
+    if text == "[]" { [] } else { card_array(parsed_opt(Some(text))).unwrap_or([]) }
+  }
+  Some((session.unwrap_or(base_codec::Json::Null), session_detail_threads(db, st, key, ids)))
+}
+
+/// The threads of a held detail, including membership and current marks.
+pub fn session_detail_threads_of(db : sql::Sql, st : String, key : String) -> Option[Array[base_codec::Json]] {
+  match detail_projection(db, st, key, false) { Some((_, threads)) => Some(threads); None => None }
+}
+
+/// The two fields of session_detail that an outline reads.
+pub fn session_detail_session_and_threads(db : sql::Sql, st : String, key : String) -> Option[(base_codec::Json, Array[base_codec::Json])] {
+  detail_projection(db, st, key, true)
 }

@@ -303,3 +303,64 @@ test "agent cards cache only successful reads across both table generations" {
   db.close()
   s.dispose()
 }
+
+test "thread and outline projections match session_detail including marks, order and repeated keys" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  let db = sar_ok(store::open_account_db(sh.sh, "project-threads")).db
+  let st = "ws/a"
+  let keys = sar_cases(db, st)
+  for id in [1, 2, 3] { sar_thread(db, st, id) }
+  let pad = StringBuilder::new()
+  for _ in 0..<12000 { pad.write_string("中文🙂") }
+  let large = "{\"threadIds\":[2,3,2],\"session\":{\"key\":\"held\"},\"turns\":[\"" + pad.to_string() + "\"]}"
+  let details = [
+    large, "\t\n\r {\"session\":true,\"threadIds\":false,\"threads\":[1]}",
+    "{\"threadIds\":[1],\"threadIds\":[2],\"session\":1,\"session\":2}",
+    "{\"threadIds\":true,\"thr\\u0065adIds\":[3],\"s\\u0065ssion\":1,\"session\":2}",
+    "{\"\\u0074hreadIds\":[3],\"\\u0073ession\":{\"name\":\"\\u001e\"}}",
+    "{\"nested\":{\"threadIds\":[],\"session\":1},\"threadIds\":[null,1.5,2],\"session\":false}",
+  ]
+  for i in 0..<details.length() {
+    for summary in ["", "{bad", "null", "{\"key\":\"summary\"}"] {
+      let key = i.to_string() + summary
+      keys.push(key)
+      sar_session(db, st, key, 1, if summary == "" { None } else { Some(summary) }, Some(details[i]), Some(details[i]))
+    }
+  }
+  for k in keys { sar_member(db, st, k, 1) }
+  for split in [true, false] {
+    db.verified_tables.set("session_detail", split)
+    for k in keys {
+      let old = store::session_detail(db, st, k)
+      let threads = store::session_detail_threads_of(db, st, k)
+      let both = store::session_detail_session_and_threads(db, st, k)
+      match (old, threads, both) {
+        (None, None, None) => ()
+        (Some(d), Some(ts), Some((session, other))) => {
+          let expected = sar_text(base_codec::json_get(d, "threads"))
+          let sm = base_codec::json_get(d, "session").unwrap_or(base_codec::Json::Null)
+          sar_must(base_codec::json_stringify(session) == base_codec::json_stringify(sm), "summary " + k)
+          sar_must(base_codec::json_stringify(base_codec::json_arr(ts)) == expected, "threads " + k)
+          sar_must(base_codec::json_stringify(base_codec::json_arr(other)) == expected, "outline threads " + k)
+        }
+        _ => panic("detail presence " + k)
+      }
+    }
+    for q in [store::sql_session_detail_threads_of(split), store::sql_session_detail_session_and_threads(split)] {
+      let params = [base_codec::json_str(st), base_codec::json_str("0")]
+      let mut searches = 0
+      for row in sar_ok(db.all("EXPLAIN QUERY PLAN " + q, params=params)) {
+        let plan = sql::col_text(row, 3)
+        sar_must(!plan.contains("TEMP B-TREE") && (!plan.contains("SCAN ") || plan.contains("SCAN json_each VIRTUAL TABLE")), plan)
+        if plan.starts_with("SEARCH ") && plan.contains("(station=? AND key=?)") { searches += 1 }
+      }
+      sar_must(searches == (if split { 2 } else { 1 }), "point reads")
+      if split {
+        let rows = sar_ok(db.all(q, params=params))
+        let text = sql::col_text(rows[0], rows[0].length() - 1)
+        sar_must(text.starts_with("[2,3,2]") && text.length() < 64, "no turns transferred")
+      }
+    }
+  }
+  sh.dispose()
+}

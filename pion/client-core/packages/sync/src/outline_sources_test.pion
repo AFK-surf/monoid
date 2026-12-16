@@ -71,7 +71,7 @@ test "outline rows and search share sources per agent only within the call" {
   }
   let start = sh.ran.length()
   let source_of = core.outline_sources(st, base_codec::Json::Null)
-  let detail = "SELECT COALESCE(sd.detail, s.detail) FROM session s LEFT JOIN session_detail sd ON sd.station = s.station AND sd.key = s.key WHERE s.station = ? AND s.key = ?"
+  let detail = store::sql_session_detail_session_and_threads(true)
   ch_must(pcs_asked(sh, start, sh.ran.length(), detail) == 0, "lazy session reads")
   for key in ["a", "b", "a", "b"] {
     let source = source_of(key)

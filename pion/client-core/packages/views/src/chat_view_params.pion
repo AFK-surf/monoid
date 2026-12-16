@@ -107,9 +107,8 @@ fn is_own_surface(surface : String) -> Bool {
 }
 
 fn own_thread_from_detail(db : sql::Sql, station : String, key : String) -> Option[Int] {
-  match store::session_detail(db, station, key) {
-    Some(det) => {
-      let ths = j_arr(det, "threads")
+  match store::session_detail_threads_of(db, station, key) {
+    Some(ths) => {
       for i in 0..<ths.length() {
         let surf = j_str(ths[i], "surface")
         if is_own_surface(surf) {
