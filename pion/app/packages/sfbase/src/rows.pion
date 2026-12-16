@@ -349,7 +349,7 @@ pub let GROUP_EXPAND_STEP : Int = 20
 /// them not shown, pressed to show more: the group told it shows a step more (GROUP_EXPAND_STEP) and the list's window as
 /// many more than all it holds (`total_held`), or what it was told already, so that the groups after it keep the rows
 /// they show (the core pages the window group by group, `views.ts` `GroupPaging`). Asked once for each step.
-pub fn chats_expand_group_query(src : Source, scope_ : String, q : ListQuery, gkey : String, group_loaded : Int, total_held : Int, more : Int) -> Unit {
+pub fn chats_expand_group_query(src : Source, scope_ : String, q : ListQuery, gkey : String, group_loaded : Int, total_held : Int, more : Int, retry? : Bool) -> Unit {
   if more <= 0 || gkey == "" {
     return
   }
@@ -357,7 +357,7 @@ pub fn chats_expand_group_query(src : Source, scope_ : String, q : ListQuery, gk
   let key = list_window_key(params)
   let gk = key + "\u{2}" + gkey
   let group_rows = group_loaded + GROUP_EXPAND_STEP
-  if group_rows <= collections::ordered_map_get_mapkey(group_windows_asked, gk).unwrap_or(0) {
+  if !retry.unwrap_or(false) && group_rows <= collections::ordered_map_get_mapkey(group_windows_asked, gk).unwrap_or(0) {
     return
   }
   group_windows_asked.set(gk, group_rows)

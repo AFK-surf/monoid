@@ -754,6 +754,8 @@ test "folders: a finger's menu puts a chat up and down among its folder's" {
   t.run_for(ui::move_most_ms)
   t.tap_text("分类")
   t.run_for(ui::move_most_ms)
+  t.tap_text("排序")
+  t.run_for(ui::move_most_ms)
   let check = fn(up_off : Bool) {
     let up = t.get(.Button, label="上移")
     let down = t.get(.Button, label="下移")
@@ -797,25 +799,25 @@ test "folders: two moves from the same sheet reach the first position" {
   t.run_for(ui::move_most_ms)
   t.tap_text("分类")
   t.run_for(ui::move_most_ms)
+  t.tap_text("排序")
+  t.run_for(ui::move_most_ms)
   let rect = t.get(.Button, label="上移").rect
   let down = t.get(.Button, label="下移").rect
-  let neighbor = fn(label : String, expected : String) {
-    let (x, y, w, h) = t.get(.Button, label=label).rect
-    let mut shown = ""
-    for r in t.text_runs() {
-      if r.top >= y && r.bottom <= y + h && r.x0 > x + 90.0 && r.x0 < x + w { shown = shown + r.text }
+  let check = fn(titles : Array[String]) {
+    let mut top = -1.0
+    for label in titles {
+      let (_, y, _, h) = t.get(.Button, label=label).rect
+      if y <= top || y + h > rect.1 { panic("wrong neighbor or covered row: " + label) }
+      top = y
     }
-    if shown != expected { panic("wrong neighbor for \{label}: [\{shown}] expected [\{expected}]") }
   }
-  neighbor("上移", first[1])
-  neighbor("下移", "")
-  for i, expected in [[first[0], first[2], first[1]], [first[2], first[0], first[1]]] {
+  check(first)
+  for expected in [[first[0], first[2], first[1]], [first[2], first[0], first[1]]] {
     t.tap_text("上移")
     t.run_for(ui::move_most_ms * 2.0)
     if folder_titles(src, "board") != expected { panic("wrong order after repeated action") }
     if t.get(.Button, label="上移").rect != rect || t.get(.Button, label="下移").rect != down { panic("repeated action moved") }
-    neighbor("上移", if i == 0 { first[0] } else { "" })
-    neighbor("下移", first[1 - i])
+    check(expected)
   }
   if !t.get(.Button, label="上移").disabled || t.get(.Button, label="下移").disabled { panic("wrong actions at top") }
 }
@@ -929,6 +931,8 @@ test "folders: put in order within a filtered list, the chats it hides left wher
       t.touch(2, dx, dy)
       t.run_for(ui::move_most_ms)
       t.tap_text("分类")
+      t.run_for(ui::move_most_ms)
+      t.tap_text("排序")
       t.run_for(ui::move_most_ms)
       t.tap_text("上移")
     } else {
@@ -1675,7 +1679,7 @@ fn folder_compact_scene(phone~ : Bool = true, look~ : String = "comma") -> ui::T
 ///|
 test "folders: changing menu pages at 3x keeps the sheet height steady" {
   let t = folder_compact_scene()
-  let logs = t.drive("wait 600\nhold 700 Slack 里问的报销流程\nwait 600\ntap 分类\nwait 600\ntap 上移\nwait 700")
+  let logs = t.drive("wait 600\nhold 700 Slack 里问的报销流程\nwait 600\ntap 分类\nwait 600\ntap 排序\nwait 600\ntap 上移\nwait 700")
   ignore(logs)
   if !t.get(.Button, label="上移").disabled { panic("up still enabled") }
 }

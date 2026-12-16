@@ -155,8 +155,9 @@ pub fn confirm_folder_delete(src : sfbase::Source, ws : String, name : String, f
 ///|
 /// What a folder's `···` offers (its header's, desktop's on hover, a finger's always): a chat made in it, its prompt
 /// edited, renamed, the list filtered to it alone, and let go of (asked first).
-pub fn folder_menu(src : sfbase::Source, ws : String, name : String, from~ : sf::Beside, at~ : sf::Anchor) -> Unit {
-  sf::menu([Some(sf::menu_item_of(sf::t("web-main.folders.new_chat"), icon="compose", fn() { folder_new_chat(ws, name) })), Some(sf::menu_item_of(sf::t("web-main.folders.edit_prompt"), icon="file-text", fn() {
+pub fn folder_menu(src : sfbase::Source, ws : String, name : String, from~ : sf::Beside, at~ : sf::Anchor, order_from? : () -> (String) -> Unit) -> Unit {
+  let key = "project:" + name
+  let items : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("web-main.folders.new_chat"), icon="compose", fn() { folder_new_chat(ws, name) })), Some(sf::menu_item_of(sf::t("web-main.folders.edit_prompt"), icon="file-text", fn() {
     open_folder_editor(src, ws, Some(name), from=at)
   })), Some(sf::menu_item_of(sf::t("web-main.folders.change_icon"), icon="star", fn() {
     open_folder_icon_pick(src, ws, name)
@@ -171,11 +172,17 @@ pub fn folder_menu(src : sfbase::Source, ws : String, name : String, from~ : sf:
         })
       }
     }, value=name, placeholder=sf::t("web-pages.projects.rename_placeholder"))
-  })), Some(sf::menu_item_of(sf::t("web-main.folders.only_this"), icon="filter", fn() {
+  }))]
+  if folder_top_offered(src, ws, key) {
+    items.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.sort"), icon="list", further=true, fn() {
+      folder_sort(src, ws, "", key, order_from.unwrap_or(fn() { fn(_) { } }))
+    })))
+  }
+  sf::menu(collections::arr_concat(items, [Some(sf::menu_item_of(sf::t("web-main.folders.only_this"), icon="filter", fn() {
     sfbase::set_project_filter(ws, .Named(name))
   })), Some(sf::menu_item_of(sf::t("web-main.folders.new"), icon="folder-plus", fn() { open_folder_editor(src, ws, Option::None, from=at) })), Some(sf::menu_item_of(sf::t("web-main.folders.delete"), icon="trash", danger=true, fn() {
     confirm_folder_delete(src, ws, name, from=at)
-  }))], from=from)
+  }))]), from=from)
 }
 
 ///|

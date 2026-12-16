@@ -2210,7 +2210,7 @@ let menu_none : MenuItem = MenuItem::{
   icon: "",
   mark: Option::None,
   danger: false,
-  disabled: true, disabled_by: Option::None, sheet_value: Option::None, stays_open: false,
+  disabled: true, disabled_by: Option::None, stays_open: false,
   chosen: Option::None,
   checkbox: false,
   heading: false,
@@ -4411,6 +4411,9 @@ let tree_as_sheet : collections::OrderedMap[Int, Bool] = collections::ordered_ma
 let window_tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
 
 // origin: presented_node.mbt:554:1:42:42
+let foot_room_lent : view::Lent[Double] = view::Lent::new()
+
+///|
 let foot_fills_lent : view::Lent[Bool] = view::Lent::new()
 
 // origin: presented_rest.mbt:10:1:58:77
