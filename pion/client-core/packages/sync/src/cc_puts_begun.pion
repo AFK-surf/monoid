@@ -255,6 +255,9 @@ fn ClientCore::puts_begun_waiting(self : ClientCore, st : String, up_to : Int, r
             // (a confirmed deletion `state == 1` is never dropped on a failed confirmation GET; only an unknown
             // outcome `state == 2` is released so it cannot hide an item forever)
             if release { x.state == 2 } else { x.state != 0 }
+          } else if xs.length() > 1 {
+            // (one asked after others of it not yet known waits on that read alone: `puts_known`)
+            x.state != 0
           } else {
             false
           }

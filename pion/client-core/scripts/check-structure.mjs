@@ -260,11 +260,10 @@ const R18_MENU_OWED = {
   "sfpages/src/hub_connect.pion#connect.hubReconnect": "said only as answered",
   "sfpages/src/hub_connect.pion#connect.hubUpsert": "said only as answered",
   "sfpages/src/hub_connect.pion#connect.hubDelete": "said only as answered",
-  "sfpages/src/station_mcp_node.pion#mcpServers.save": "said only as answered",
   "sfpages/src/station_mcp_node.pion#mcpServers.reload": "said only as answered",
   "sfpages/src/station_page.pion#station.restart": "said only as answered",
 };
-const R18_MENU_OWED_MOST = 7;
+const R18_MENU_OWED_MOST = 6;
 const NEW_CHAT_KEY = '"core-views.new_chat"';
 // Rule 16: the sources that read a station row's `named` (what it is called) and put the row in words.
 const NAMED_READERS = ["packages/views/src/titles_view.pion", "packages/views/src/station_row_norm.pion"];
