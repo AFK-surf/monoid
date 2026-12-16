@@ -13,7 +13,7 @@ use iroh::Endpoint;
 use iroh::endpoint::Connection;
 use serde_json::{Value, json};
 
-// The phone's own adb (`adb.*`): of the apps only Android's links it (and libadb, RSA and ring with it), the station
+// The phone's own adb (`adb.*`): of the apps only Android's links it (and libadb with RSA, on aws-lc-rs), the station
 // beside its Android TV identity; elsewhere those ops are refused (net.rs). Its tests run with `--features station`, so
 // a test build of the apps' shell (Windows': its DLL) links no more than the app does.
 #[cfg(any(target_os = "android", feature = "station"))]

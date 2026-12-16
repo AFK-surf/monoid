@@ -11,6 +11,13 @@ the same.
   with `renameat2(RENAME_NOREPLACE)` there, so the complete key appears atomically without overwriting an existing
   identity that may already be trusted. Other platforms keep upstream's hard-link publication. `src/keys/cert.rs` also
   builds the Android TV Remote v2 client identity and reads the paired TV's RSA key using the same X.509 library.
+  Its rustls runs on aws-lc-rs, not ring (Cargo.toml, src/tls/config.rs, tests/tls.rs, tests/tls_device/tls_device.rs):
+  the provider the rest of client/ links, so Android's app and the station carry one TLS crypto library.
+  `TlsClientConfig::adb` keeps ring's classical key exchange group order (X25519, P-256, P-384) and initial X25519 key
+  share (signature schemes additionally advertise AWS-LC's P-521 and ML-DSA); the tests' device offers X25519 and P-256
+  alone, so it takes the host's X25519 share as adbd's BoringSSL does. AWS-LC accepts an identity key with public
+  exponent 3 (ring refused below 65537); adb's keys use 65537. `curve25519-dalek` is bumped from 4 to 5 (Cargo.toml) to
+  share one copy with iroh's `ed25519-dalek`.
 
 - **PermissionFlow** (Swift, EYHN/PermissionFlow at 9b02967, as Cue's Computer Use pins it; only SystemSettingsKit and
   PermissionFlow; station/native/screen uses it for its permission window)
@@ -80,7 +87,9 @@ the same.
   and UDP route lookup, reusing `iface.default` from `get_state()`) instead of out-of-process WMI/COM
   (`Win32_IP4RouteTable`). Under Windows WMI/memory pressure, `WMIConnection::new()` / `Win32_IP4RouteTable` hung for
   10–33+ minutes across every `iroh::Endpoint::bind()` (`bindStation`, `Scopes::configure`, `keep::probe`, `keep::hold`),
-  and returned `"0.0.0.0"` rather than the adapter GUID key stored in `State.interfaces`.
+  and returned `"0.0.0.0"` rather than the adapter GUID key stored in `State.interfaces`. On Linux and Android
+  (`Cargo.toml`), the netlink crates are aligned to upstream 0.20.0 (`netlink-packet-core 0.9`, `netlink-packet-route
+  0.33`, `netlink-proto 0.13`, `netlink-sys 0.9`, matching `netdev 0.46`) so only one copy is linked.
 
 - **noq-udp 1.3.0** (src/linux.rs): no UDP segmentation offload (GSO) on Android, each datagram sent on its own. An
   Android emulator's network accepts a segmented burst and drops all of it; QUIC on a direct path then got nothing
