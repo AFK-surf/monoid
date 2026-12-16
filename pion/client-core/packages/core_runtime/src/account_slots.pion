@@ -59,6 +59,7 @@ struct WaitingCall {
 
 /// The slots of the accounts signed in here and what the device holds once for them.
 struct SlotSet {
+  wake : DeviceWake
   /// The slot the app's calls reach first (`g_session[0]`).
   mut primary : Option[RuntimeSession]
   /// The other accounts' slots, opened.
@@ -111,6 +112,7 @@ let CALLS_KEPT : Int = 256
 
 fn SlotSet::new() -> SlotSet {
   SlotSet::{
+    wake: DeviceWake::new(),
     primary: None,
     others: [],
     deferred: [],
@@ -244,6 +246,8 @@ fn slots_mounted(sess : RuntimeSession) -> Bool {
 /// A new slot's session on `core` (signed out, its `:memory:` database `db`), sharing what the device has once with
 /// `dev`'s.
 fn new_slot_runtime_session(dev : RuntimeSession, db : sql::Sql, core : sync::ClientCore) -> RuntimeSession {
+  // A drain already in progress captured the slots before this one existed.
+  if dev.slots.wake.draining { dev.slots.wake.opened = true }
   core.router.set_unseen_later(true)
   RuntimeSession::{
     ..dev,

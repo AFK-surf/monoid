@@ -344,12 +344,40 @@ fn frame_refreshes_left(slots : Array[RuntimeSession]) -> Bool {
 fn drain_and_emit(sess : RuntimeSession, whole : Option[Array[String]] = None, call : Option[CallRefresh] = None, yield_first : Bool = false) -> Option[Int64] {
   let steps = sess.telemetry.steps
   if steps.own_mark < 0L {
-    return drain_turn(sess, whole, call=call, yield_first=yield_first)
+    let wake = sess.slots.wake
+    // A callback can finish inside another callback's tick. Only the outer drain drives the runtime.
+    // A message with refresh arguments still needs its frame synchronously.
+    if wake.draining {
+      if whole.is_none() && call.is_none() && !yield_first {
+        wake.pending = true
+        return Some(sess.sh.rt.now())
+      }
+      return drain_turn(sess, whole, all_slots(sess), call=call, yield_first=yield_first, frame_only=true)
+    }
+    let outer = wake.started
+    if outer < 0L { wake.started = pion_core_mono_us() }
+    wake.draining = true
+    wake.opened = false
+    wake.pending = false
+    let slots = all_slots(sess)
+    let due = drain_turn(sess, whole, slots, call=call, yield_first=yield_first)
+    wake.draining = false
+    wake.started = outer
+    // The last tasks may have opened an account or dirtied a frame already visited.
+    if wake.opened || frame_refreshes_left(slots) { wake.pending = true }
+    if wake.pending { return Some(sess.sh.rt.now()) }
+    for s in slots {
+      if !s.stopped && s.live_sync_enabled && s.core.outbox.waiting() > 0 {
+        wake.pending = true
+        return Some(sess.sh.rt.now())
+      }
+    }
+    return due
   }
   // (inside an app's message: its drain a step of its own too, `drain_in:<the message's step>`, so a message that
   // held the thread says whether its own work or its drain did)
   let from = pion_core_mono_us()
-  let due = drain_turn(sess, whole, call=call, yield_first=yield_first)
+  let due = drain_turn(sess, whole, all_slots(sess), call=call, yield_first=yield_first)
   steps.note_part("drain_in", steps.taking, from, pion_core_mono_us())
   // (a route its own tasks told is the message's, no step of a wake's)
   let _ = answering_of(slot_dev(sess))
@@ -384,27 +412,31 @@ fn sub_gives_way(req : protocol::CoreRequest) -> Bool {
 /// into one wake while `app_waits() == false`, so UI frames flush promptly and `core.held` stays bounded.
 let WAKE_SLICE_US : Int64 = 32000L
 
-fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]], call : Option[CallRefresh] = None, yield_first : Bool = false) -> Option[Int64] {
+fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]], slots : Array[RuntimeSession], call : Option[CallRefresh] = None, yield_first : Bool = false, frame_only : Bool = false) -> Option[Int64] {
   // (one shell for every account's slot: what it answered may be any slot's, each slot's frame drained after it)
   let dev = slot_dev(sess)
-  let slots = all_slots(dev)
   let epochs : Array[Int64] = []
   for s in slots {
     epochs.push(s.core.account_epoch)
   }
   let steps = sess.telemetry.steps
   let own = steps.own_mark
-  let wake_from = if own < 0L { pion_core_mono_us() } else { -1L }
+  let wake = dev.slots.wake
+  let wake_from = if own < 0L { wake.started } else { -1L }
   let wake_yielded : Array[Bool] = [false]
   let shell_due = if own >= 0L {
     // (an app's message being taken: what it set going finished, as the TypeScript core finishes a call's own work
     // before the next message; the shell's answers and the work waiting before it left to a wake)
     let _ = dev.sh.rt.run_ready_from(own)
     dev.sh.rt.next_timer()
+  } else if frame_only {
+    dev.sh.rt.next_timer()
   } else {
     wake_turn(dev, steps, wake_from, wake_yielded)
   }
-  let next_due = telemetry_turn_noted(dev, steps, shell_due, wake_spent(own, wake_from, wake_yielded))
+  let next_due = if frame_only { shell_due } else { telemetry_turn_noted(dev, steps, shell_due, wake_spent(own, wake_from, wake_yielded)) }
+  // This pass consumes notifications up to the frame. A callback during or after it needs another pass.
+  if own < 0L && !frame_only { wake.pending = false }
   let mut drained = false
   let frame_from = pion_core_mono_us()
   for i in 0..<slots.length() {
@@ -416,8 +448,10 @@ fn drain_turn(sess : RuntimeSession, whole : Option[Array[String]], call : Optio
     }
   }
   steps.note_part("frame", "", frame_from, pion_core_mono_us())
+  if drained && wake.upkeep > 0 { wake.more = true }
   // (topics a frame said again left for a later turn, the app's messages first: that turn comes at once after them)
-  let next_due = if frame_refreshes_left(slots) { earlier_due(next_due, Some(dev.sh.rt.now())) } else { next_due }
+  if frame_only { return next_due }
+  let next_due = if own >= 0L && frame_refreshes_left(slots) { earlier_due(next_due, Some(dev.sh.rt.now())) } else { next_due }
   if !drained && slots.length() == 1 {
     return next_due
   }
@@ -463,8 +497,12 @@ fn wake_turn(dev : RuntimeSession, steps : CoreSteps, wake_from : Int64, wake_yi
   let rt = dev.sh.rt
   while true {
     let from = pion_core_mono_us()
+    if from - wake_from >= WAKE_SLICE_US {
+      wake_yielded[0] = true
+      return Some(rt.now())
+    }
     let shell_took = dev.sh.pump_one()
-    let secure_took = secure_drain_one()
+    let secure_took = (!shell_took || pion_core_mono_us() - wake_from < WAKE_SLICE_US) && secure_drain_one()
     if shell_took || secure_took {
       // (taking an answer readies what waits for it, whose task tells it, its route said as it runs: `tick_noted`;
       // what is told at once, `secure.*`'s, is said here)
@@ -477,7 +515,7 @@ fn wake_turn(dev : RuntimeSession, steps : CoreSteps, wake_from : Int64, wake_yi
       }
     }
     // (none told: a task at least runs, so a wake always moves the work on however many messages keep coming)
-    if !tick_noted(dev, steps, wake_from) {
+    if !tick_noted(dev, steps, wake_from) || pion_core_mono_us() - wake_from >= WAKE_SLICE_US {
       wake_yielded[0] = true
       return Some(rt.now())
     }
