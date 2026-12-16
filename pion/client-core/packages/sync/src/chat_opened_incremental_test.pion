@@ -163,13 +163,14 @@ test "chat_opened_incremental: one sub-chat archived reads that one alone; anoth
   let s = sqlite_shell::SqliteShell::new(rt)
   let (core, items) = oi_open(rt, s, "acct-oi-archived")
   let parent = oi_parent(items)
-  let first = core.chat_opened(CO_ST, parent, "zh")
+  // A second read keeps opened_meta even after the parent and move caches are cleared.
   let cold_from = s.ran.length()
   let cold_steps_from = s.ran_steps.length()
-  oi_must(oi_text(first) == oi_cold(core, parent), "as made cold")
+  let first = core.chat_opened(CO_ST, parent, "zh")
   let mut cold_steps = 0L
   for i in cold_steps_from..<s.ran_steps.length() { cold_steps += s.ran_steps[i] }
   oi_must(s.ran.length() > cold_from, "a cold list reads")
+  oi_must(oi_text(first) == oi_cold(core, parent), "as made cold")
   // (archived sub-9 renamed on its station: the archived row written told by its id and session)
   match core.events.apply_snapshot(base_codec::json_arr([oi_sub(9, "归档了 9", true)])) {
     sql::SqlResult::Err(e) => panic("archive: " + e.to_string())

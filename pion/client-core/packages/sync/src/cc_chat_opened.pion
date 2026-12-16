@@ -35,7 +35,7 @@ struct OpenedKeptEntry {
 let OPENED_PARSED_MAX : Int = 2048
 
 struct OpenedKeptState {
-  parsed_slim : Map[String, (String, base_codec::Json)]
+  parsed_slim : Map[String, (String, base_codec::Json, Option[(String, present::OpenedRowView)])]
   parsed_order : Array[String]
   mut parsed_head : Int
   entries : Map[String, OpenedKeptEntry]
@@ -66,7 +66,7 @@ fn OpenedKeptState::clear_parsed(self : OpenedKeptState) -> Unit {
 fn OpenedKeptState::parsed(self : OpenedKeptState, tk : String, j : String) -> Option[base_codec::Json] {
   let old = self.parsed_slim.get(tk)
   match old {
-    Some((text, v)) if text == j => return Some(v)
+    Some((text, v, _)) if text == j => return Some(v)
     _ => ()
   }
   let parsed = match base_codec::json_parse(j) {
@@ -82,8 +82,35 @@ fn OpenedKeptState::parsed(self : OpenedKeptState, tk : String, j : String) -> O
       self.parsed_order.push(tk)
     }
   }
-  self.parsed_slim.set(tk, (j, parsed))
+  self.parsed_slim.set(tk, (j, parsed, None))
   Some(parsed)
+}
+
+// The parsed value identifies the exact raw text accepted by parsed(). Keep only its latest language.
+fn OpenedKeptState::projection(self : OpenedKeptState, tk : String, row : base_codec::Json, ctx : present::OpenedItemCtx) -> present::OpenedRowView {
+  match self.parsed_slim.get(tk) {
+    Some((text, parsed, cached)) if physical_equal(row, parsed) => {
+      match cached {
+        Some((lang, view)) if lang == ctx.lang => return view
+        _ => ()
+      }
+      let view = present::opened_row_view(row, ctx)
+      self.parsed_slim.set(tk, (text, parsed, Some((ctx.lang, view))))
+      view
+    }
+    _ => present::opened_row_view(row, ctx)
+  }
+}
+
+fn OpenedKeptState::shaped_item(
+  self : OpenedKeptState, tk : String, o : base_codec::Json, at : String, session : String,
+  found : Option[present::OpenedFound], place : Option[present::OpenedPlace], ctx : present::OpenedItemCtx,
+) -> (base_codec::Json, Int) {
+  let cached = match found {
+    Some(f) => match f.row { Some(r) => Some(self.projection(tk, r, ctx)); None => None }
+    None => None
+  }
+  present::opened_item_shaped_ctx(o, at, session, found, place, ctx, cached)
 }
 
 fn OpenedKeptState::drop_key(self : OpenedKeptState, key : String) -> Unit {
@@ -610,13 +637,14 @@ fn ClientCore::chat_opened_cached(
             let tk = pair.0 + "\u{1}" + pair.1
             entry.dep_targets.set(self.drawn_named_seq, tk, fresh.get(tk))
           }
+          let ctx = present::OpenedItemCtx::of(lang)
           for idx in dirty_indices {
             let (o, at, session) = entry.asked[idx]
             let tk = at + "\u{1}" + session
             let hit = if self.can_read_station(at) { fresh.get(tk) } else { None }
             let f = kept.opened_found_of(tk, hit)
             let place = entry.places.get(at).unwrap_or(None)
-            let (shaped, rank) = present::opened_item_shaped(o, at, session, f, place, lang)
+            let (shaped, rank) = kept.shaped_item(tk, o, at, session, f, place, ctx)
             entry.items_by_idx[idx] = shaped
             entry.ranks_by_idx[idx] = rank
           }
@@ -821,13 +849,14 @@ fn ClientCore::chat_opened_cached(
                 let tk = pair.0 + "\u{1}" + pair.1
                 entry.dep_targets.set(self.drawn_named_seq, tk, fresh.get(tk))
               }
+              let ctx = present::OpenedItemCtx::of(lang)
               for idx in dirty_indices {
                 let (o, at, session) = entry.asked[idx]
                 let tk = at + "\u{1}" + session
                 let hit = if self.can_read_station(at) { fresh.get(tk) } else { None }
                 let f = kept.opened_found_of(tk, hit)
                 let place = entry.places.get(at).unwrap_or(None)
-                let (shaped, rank) = present::opened_item_shaped(o, at, session, f, place, lang)
+                let (shaped, rank) = kept.shaped_item(tk, o, at, session, f, place, ctx)
                 entry.items_by_idx[idx] = shaped
                 entry.ranks_by_idx[idx] = rank
               }
@@ -841,7 +870,7 @@ fn ClientCore::chat_opened_cached(
                 let (o, at, session) = entry.asked[idx]
                 let tk = at + "\u{1}" + session
                 let hit = if self.can_read_station(at) { entry.dep_targets.get(tk).unwrap_or(None) } else { None }
-                let (shaped, rank) = present::opened_item_shaped(o, at, session, kept.opened_found_of(tk, hit), entry.places.get(at).unwrap_or(None), lang)
+                let (shaped, rank) = kept.shaped_item(tk, o, at, session, kept.opened_found_of(tk, hit), entry.places.get(at).unwrap_or(None), ctx)
                 entry.items_by_idx[idx] = shaped
                 entry.ranks_by_idx[idx] = rank
               }
@@ -851,7 +880,7 @@ fn ClientCore::chat_opened_cached(
                 let hit = if self.can_read_station(at) { fresh.get(tk) } else { None }
                 let f = kept.opened_found_of(tk, hit)
                 let place = entry.places.get(at).unwrap_or(None)
-                let (shaped, rank) = present::opened_item_shaped(o, at, session, f, place, lang)
+                let (shaped, rank) = kept.shaped_item(tk, o, at, session, f, place, ctx)
                 entry.asked.push(item)
                 entry.items_by_idx.push(shaped)
                 entry.ranks_by_idx.push(rank)
@@ -1053,13 +1082,20 @@ pub fn ClientCore::chat_opened_entries(
     let (o, named, session) = asked[i]
     let at = moved.get(named + "\u{1}" + session).unwrap_or(named)
     asked[i] = (o, at, session)
-    let can_read = self.can_read_station(at)
+    let previous = auth_seen.get(at)
+    let can_read = match previous {
+      Some(allowed) => allowed
+      None => {
+        let allowed = self.can_read_station(at)
+        auth_seen.set(at, allowed)
+        allowed
+      }
+    }
     match deps {
       Some(d) => {
         d.asked.push((o, at, session))
         d.dep_stations.set(at, true)
-        if !auth_seen.contains(at) {
-          auth_seen.set(at, true)
+        if previous.is_none() {
           let aws = choose_scope_of(at)
           d.dep_station_auth.push((
             at,
@@ -1133,6 +1169,7 @@ pub fn ClientCore::chat_opened_entries(
     }
     res
   }
+  let ctx = present::OpenedItemCtx::of(lang)
   for idx in 0..<asked.length() {
     let (o, at, session) = asked[idx]
     let tk = at + "\u{1}" + session
@@ -1144,7 +1181,7 @@ pub fn ClientCore::chat_opened_entries(
     let f = self.opened_kept.opened_found_of(tk, hit)
     match deps {
       Some(d) => {
-        let (item, rank) = present::opened_item_shaped(o, at, session, f, place_of(at), lang)
+        let (item, rank) = self.opened_kept.shaped_item(tk, o, at, session, f, place_of(at), ctx)
         d.items.push(item)
         d.ranks.push(rank)
         continue

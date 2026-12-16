@@ -228,6 +228,6 @@ test "cold draw shares linked chats with the opened list before a flush" {
   core.opened_meta.clear()
   let from = s.ran.length()
   let value = core.with_opened(drawn, CO_ST, Some(7), Some("parent-0"), "en", draw=Some(memo))
-  dns_must(base_codec::json_stringify(value).contains("sub-0") && co_ran(s, from, store::sql_chat_named_many()) == 0 && co_ran(s, from, store::sql_chat_opened_named_many()) == 0, "all shared without the store cache")
+  dns_must(base_codec::json_stringify(value).contains("sub-0") && co_ran(s, from, store::sql_chat_named_many()) == 0 && co_ran(s, from, store::sql_chat_opened_named_many()) + co_ran(s, from, store::sql_chat_opened_named_station()) == 0, "all shared without the store cache")
   s.dispose()
 }
