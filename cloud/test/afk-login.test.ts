@@ -5,9 +5,10 @@ import { harness } from "./harness.ts";
 
 type Cloud = Awaited<ReturnType<typeof harness>>;
 const callback = "http://127.0.0.1:32145/oauth/callback";
-async function start(h: Cloud, provider = "afk", headers = {}) {
+async function start(h: Cloud, provider = "afk", headers = {}, prompt?: string) {
   const state = randomSecret(), verifier = randomSecret();
   const query = new URLSearchParams({ state, redirect_uri: callback, code_challenge: await digest(verifier), code_challenge_method: "S256" });
+  if (prompt) query.set("prompt", prompt);
   const response = await h.fetch(`/v1/auth/${provider}/start?${query}`, { redirect: "manual", headers });
   return { response, verifier, state };
 }
@@ -164,15 +165,10 @@ test("AFK binds the existing Google admin and refuses to bind a second AFK ident
 
 test("a failed AFK discovery is cached and the same login can continue with Google", async t => {
   let requests = 0;
-  const h = await harness({ afk: true, afkDiscoveryStatus: () => { requests++; return 503; } });
+  const h = await harness({ afk: true, afkDiscovery: () => { requests++; return 503; } });
   t.after(() => h.close());
   const { response } = await start(h, "google", { "accept-language": "en" });
-  const page = await response.text();
-  const action = /action="(\/v1\/auth\/login\/[A-Za-z0-9_-]+)"/.exec(page)![1]!;
-  const cookie = response.headers.get("set-cookie")!.split(";")[0]!;
-  const post = (via: string) => h.fetch(action, { method: "POST", redirect: "manual",
-    headers: { cookie, origin: h.origin, "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ csrf: cookie.split("=")[1]!, via }).toString() });
+  const post = await chooser(h, response);
   const retry = await post("afk");
   assert.equal(retry.status, 200);
   assert.match(await retry.text(), /AFK is unavailable/);
@@ -181,3 +177,56 @@ test("a failed AFK discovery is cached and the same login can continue with Goog
   assert.equal(google.status, 302);
   assert.equal(new URL(google.headers.get("location")!).origin, "https://accounts.google.com");
 });
+
+async function chooser(h: Cloud, response: Awaited<ReturnType<Cloud["fetch"]>>) {
+  assert.equal(response.status, 200);
+  const page = await response.text();
+  const action = /action="(\/v1\/auth\/login\/[A-Za-z0-9_-]+)"/.exec(page)![1]!;
+  const cookie = response.headers.get("set-cookie")!.split(";")[0]!;
+  return (via: string) => h.fetch(action, { method: "POST", redirect: "manual",
+    headers: { cookie, origin: h.origin, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ csrf: cookie.split("=")[1]!, via }).toString() });
+}
+
+for (const failure of [503, "network", "wrong-issuer"] as const) {
+  test(`direct AFK sign-in can continue with Google after discovery fails (${failure})`, async t => {
+    const h = await harness({ afk: true, afkDiscovery: () => {
+      if (failure === "network") throw new Error("offline");
+      return failure;
+    } });
+    t.after(() => h.close());
+    const { response } = await start(h, "afk", { "accept-language": "en" });
+    assert.match(await response.clone().text(), /AFK is unavailable/);
+    const post = await chooser(h, response);
+    const google = await post("google");
+    assert.equal(google.status, 302);
+    assert.equal(new URL(google.headers.get("location")!).origin, "https://accounts.google.com");
+  });
+}
+
+test("an AFK-only site gives a retryable error when discovery fails", async t => {
+  const h = await harness({ afk: true, noGoogle: true, afkDiscovery: () => 503 });
+  t.after(() => h.close());
+  const { response } = await start(h, "afk", { "accept-language": "en" });
+  const page = await response.clone().text();
+  assert.match(page, /AFK is unavailable/);
+  assert.match(page, /value="afk"/);
+  assert.doesNotMatch(page, /value="google"/);
+  const post = await chooser(h, response);
+  const retry = await post("afk");
+  assert.equal(retry.status, 200);
+  assert.match(await retry.text(), /AFK is unavailable/);
+});
+
+for (const provider of ["afk", "google"]) {
+  test(`${provider}/start accepts only the explicit AFK account selection prompt`, async t => {
+    const h = await harness({ afk: true });
+    t.after(() => h.close());
+    for (const prompt of [undefined, "select_account", "evil", "none"]) {
+      const { response } = await start(h, provider, {}, prompt);
+      const next = provider === "afk" ? response : await (await chooser(h, response))("afk");
+      assert.equal(next.status, 302);
+      assert.equal(new URL(next.headers.get("location")!).searchParams.get("prompt"), prompt === "select_account" ? prompt : null);
+    }
+  });
+}

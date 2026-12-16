@@ -48,10 +48,11 @@ export async function afkProvider(env: Env): Promise<Provider> {
   }
 }
 
-export async function afkAuthorizeUrl(env: Env, state: string, verifier: string, nonce: string, origin: string): Promise<string> {
+export async function afkAuthorizeUrl(env: Env, state: string, verifier: string, nonce: string, origin: string, prompt?: "select_account"): Promise<string> {
   const url = new URL((await afkProvider(env)).authorization);
   for (const [k, v] of Object.entries({ client_id: afkConfig(env)!.client, redirect_uri: `${origin}/v1/auth/afk/callback`,
     response_type: "code", scope: "openid email profile", state, nonce, code_challenge_method: "S256", code_challenge: await digest(verifier) })) url.searchParams.set(k, v);
+  if (prompt === "select_account") url.searchParams.set("prompt", prompt);
   return url.href;
 }
 
