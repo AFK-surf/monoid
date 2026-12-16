@@ -72,3 +72,20 @@ test "workload kept bounds: the process's book tells its bytes as they change" {
   quiet.put("q\u{0}a", "1:1", 1L, "t", "123")
   debug_assert(host_runtime::live_count(host_runtime::Live::WorkloadCacheBytes) == b0, "a test's own book tells nothing")
 }
+
+test "workload kept bounds: an answer read as of an older counter, kept after a newer one, is not kept over it" {
+  let book = WorkloadKeptBook::new(false)
+  book.put("/data/one\u{0}v1\u{0}w", "5:5", 1L, "new", "newer")
+  book.put("/data/one\u{0}v1\u{0}w", "3:3", 1L, "old", "old")
+  debug_assert(book.kept.length() == 1 && book.total_bytes == 5, "the newer kept alone: " + book.total_bytes.to_string())
+  match book.get("/data/one\u{0}v1\u{0}w", "5:5", 1L) {
+    Some((etag, body)) => debug_assert(etag == "new" && body == "newer", "the newer answered")
+    None => panic("the newer let go")
+  }
+  book.put("/data/one\u{0}v2\u{0}w", "4:4", 1L, "old2", "abc")
+  debug_assert(book.kept.length() == 1 && book.total_bytes == 5, "nor under another key of the store")
+  book.put("/data/two\u{0}v1\u{0}w", "1:1", 1L, "t", "xy")
+  debug_assert(book.kept.length() == 2 && book.total_bytes == 7, "another store's kept")
+  book.put("/data/one\u{0}v3\u{0}w", "6:4", 1L, "t", "q")
+  debug_assert(book.kept.length() == 3 && book.total_bytes == 8, "a counter not behind in both parts: kept")
+}

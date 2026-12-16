@@ -25,7 +25,8 @@ struct RemoteJobsEndsJob {
 // (`station_store` `job_cache_gens.pion`), each dropping what was kept. Bounded: cleared whole once full.
 let TERMINAL_ENDS_MOST : Int = 16384
 let TERMINAL_NOTICES_MOST : Int = 8192
-// (the notices' text kept, in UTF-16 units: a notice holds up to 4000)
+// (what the notices kept count as `jobs_ends_notice_units` counts them: their text in UTF-8 bytes, as Pion's
+// `String::length` counts it, with 32 an entry and 16 a notice beside)
 let TERMINAL_NOTICE_UNITS_MOST : Int = 8388608
 
 // An ended job's end as the store read it: `{state, endedAt}` said again from it byte for byte (`endedAt` with the

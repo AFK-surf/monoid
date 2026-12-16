@@ -282,3 +282,46 @@ test "sse omissions: a project rename off the actor keeps what it tells for the 
   tc_must(cct_seen(nudged) == "{\"type\":\"thread\",\"id\":7} {\"type\":\"thread\",\"id\":8}", cct_seen(nudged))
   db.close()
 }
+
+fn soe_count(told : Array[host_http::Logged], name : String) -> Int {
+  let mut n = 0
+  for e in told { if e.text.starts_with("event: " + name + "\n") || e.text.contains("\nevent: " + name + "\n") { n = n + 1 } }
+  n
+}
+
+test "sse omissions: a proposal resolved is told once as changed, on the actor and off it" {
+  let (tmp, db, _, _) = tc_chat(["first"])
+  let nudged : Array[base_codec::Json] = []
+  let ev = cct_events(db, nudged)
+  let tid = sql_db::int64_to_json(7L)
+  // (on the actor: one `chat-changed`, no `thread` frame with no entries)
+  let at = ev.log.at()
+  emit_proposal_resolved(ev, tid)
+  let told = ev.log.after(at)
+  tc_must(soe_count(told, "chat-changed") == 1, "one chat-changed: " + told.length().to_string())
+  tc_must(soe_count(told, "thread") == 0, "no empty thread frame")
+  tc_must(cct_seen(nudged) == "{\"type\":\"thread\",\"id\":7}", cct_seen(nudged))
+  // (off the actor: kept, nothing told on this thread, then handed on as one changed row)
+  nudged.clear()
+  let at2 = ev.log.at()
+  let later = EventsLater::new()
+  emit_proposal_resolved(ev, tid, later=Some(later))
+  tc_must(ev.log.after(at2).length() == 0 && nudged.length() == 0, "nothing told on this thread")
+  let owner = wt_test_owner(tmp)
+  later.hand(owner.box)
+  let mut tells = 0
+  let mut rows = ""
+  for _ in 0..<4 {
+    match owner.box.try_recv() {
+      Ok(Some(Request::Told(_, _, _, _))) => tells = tells + 1
+      Ok(Some(Request::SharesChanged(raw))) => rows = raw
+      _ => ()
+    }
+  }
+  tc_must(tells == 0, "no event kept beside the change: " + tells.to_string())
+  tc_must(rows == "[{\"type\":\"thread\",\"id\":7}]", rows)
+  ev.changed([comma_thread_row(tid)])
+  let told2 = ev.log.after(at2)
+  tc_must(soe_count(told2, "chat-changed") == 1 && soe_count(told2, "thread") == 0, "the actor tells it once")
+  db.close()
+}

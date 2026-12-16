@@ -5,7 +5,8 @@
 // read dispatched; the read lane keeps each answer it reads (`LaneAfter::Workload`). At most `WORKLOAD_KEPT_MOST`, the
 // one kept longest ago going first, and their bodies at most `WORKLOAD_KEPT_MAX_BYTES` in all (one past it alone is not
 // kept). The change counter only grows, so what was kept of a store (the key's part up to its first NUL) as of another
-// counter behind the one it is asked or kept as of is never answered again: it goes then.
+// counter behind the one it is asked or kept as of is never answered again: it goes then, and one read as of a
+// counter behind what its store has kept (a read that ended after a newer one) is not kept.
 
 import "host_runtime"
 import "sql_db"
@@ -97,6 +98,19 @@ fn WorkloadKeptBook::drop_stale(self : WorkloadKeptBook, key : String, sig : Str
   for k in gone { self.drop_key(k) }
 }
 
+// Whether something of `key`'s store is kept as of a counter `sig` is behind: an answer read before it, kept after it,
+// would never be answered again, so it is not kept over it.
+fn WorkloadKeptBook::has_newer_sig(self : WorkloadKeptBook, key : String, sig : String) -> Bool {
+  let store = match workload_store_of(key) { Some(p) => p; None => return false }
+  for k in self.kept.keys() {
+    match self.kept.get(k) {
+      Some(e) if k.starts_with(store) && workload_sig_behind(sig, e.sig) => return true
+      _ => ()
+    }
+  }
+  false
+}
+
 fn WorkloadKeptBook::tell(self : WorkloadKeptBook) -> Unit {
   match self.told_bytes { Some(t) => t.set(self.total_bytes); None => () }
 }
@@ -113,9 +127,13 @@ fn WorkloadKeptBook::get(self : WorkloadKeptBook, key : String, sig : String, as
 }
 
 /// An answer of `key` read as of `sig` and `as_of` kept, the ones kept longest ago let go of past the most or the
-/// bytes; one past the bytes alone is not kept.
+/// bytes; one past the bytes alone is not kept, nor one read as of a counter behind what its store has kept.
 fn WorkloadKeptBook::put(self : WorkloadKeptBook, key : String, sig : String, as_of : Int64, etag : String, body : String) -> Unit {
   self.drop_stale(key, sig)
+  if self.has_newer_sig(key, sig) {
+    self.tell()
+    return
+  }
   self.drop_key(key)
   let size = body.length()
   if size <= WORKLOAD_KEPT_MAX_BYTES {
