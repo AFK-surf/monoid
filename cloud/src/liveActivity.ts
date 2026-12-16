@@ -10,9 +10,13 @@ interface LiveRow {
   phase: Phase;
   since: number;
 }
+interface AgentState {
+  phase: Phase;
+  at: number;
+}
 interface Selection extends LiveRow {
   tag: string;
-  agents?: Record<string, Phase>;
+  agents?: Record<string, AgentState>;
   at: number;
 }
 export interface LiveRegistration {
@@ -66,12 +70,12 @@ export function liveRegistration(input: Record<string, unknown>, now: number): L
         !phases.includes(row.phase) || !millis(row.since, now + 60_000) ||
         typeof row.tag !== "string" || !/^[a-f0-9]{64}$/.test(row.tag) ||
         rows.some((prev) => prev.id === row.id || prev.tag === row.tag || prev.number === row.number)) return null;
-    const agents: Record<string, Phase> = {};
+    const agents: Record<string, AgentState> = {};
     if (row.agents !== undefined) {
       if (!row.agents || typeof row.agents !== "object" || Array.isArray(row.agents) || Object.keys(row.agents).length > 32) return null;
       for (const [tag, phase] of Object.entries(row.agents)) {
         if (!/^[a-f0-9]{64}$/.test(tag) || !phases.includes(phase as Phase)) return null;
-        agents[tag] = phase as Phase;
+        agents[tag] = { phase: phase as Phase, at: revision };
       }
     }
     const tags = Object.keys(agents);
@@ -135,6 +139,10 @@ export function saveActivity(db: DirectoryDb, sub: string, sid: string, reg: Liv
         Object.assign(row, previous);
       } else if (previous.phase === row.phase) {
         row.at = previous.at;
+        for (const [tag, agent] of Object.entries(row.agents ?? {})) {
+          const oldAgent = previous.agents?.[tag];
+          if (oldAgent?.phase === agent.phase) agent.at = oldAgent.at;
+        }
       }
       return true;
     });
@@ -148,8 +156,8 @@ export function saveActivity(db: DirectoryDb, sub: string, sid: string, reg: Liv
 // agent finishes. A pending decision stays ahead of concurrent work on another agent.
 function aggregate(row: Selection, change: LiveChange): Phase {
   if (!row.agents) return change.phase;
-  row.agents[change.tag] = change.phase;
-  const active = Object.values(row.agents);
+  row.agents[change.tag] = { phase: change.phase, at: change.at };
+  const active = Object.values(row.agents).map((agent) => agent.phase);
   for (const phase of ["approval", "reply", "attention", "running", "failed", "unavailable"] as const) {
     if (active.includes(phase)) return phase;
   }
@@ -186,9 +194,12 @@ export function activityPushes(db: DirectoryDb, station: string, workspace: stri
     const ordered = byViewer.get(t.email_lower as string) ?? [];
     for (const change of ordered.sort((a, b) => a.at - b.at)) {
       const row = state.rows.find((r) => r.tag === change.tag || r.agents?.[change.tag] !== undefined);
-      if (!row || change.at < row.at || row.phase === "done" || row.phase === "failed") continue;
+      if (!row || row.phase === "done" || row.phase === "failed") continue;
+      // Batches for different agents can arrive out of order. Only a later event for
+      // this agent can make its completion obsolete.
+      if (change.at < (row.agents?.[change.tag]?.at ?? row.at)) continue;
       const phase = aggregate(row, change);
-      row.at = change.at;
+      row.at = Math.max(row.at, change.at);
       touched = true;
       if (row.phase === phase) continue;
       if (phase !== "running" || row.phase !== "unavailable") urgent = true;

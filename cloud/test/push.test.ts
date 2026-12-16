@@ -1032,12 +1032,15 @@ test("Live Activity: several agents share one row and the first agent to finish 
     assert.equal((await register(h, aliceTokens, "POST", { kind: "liveactivity", workspace: id, revision: now, registration })).status, 204);
     const tell = (session: string, kind: string, at: number) =>
       notify(h, station, [notice(["alice@example.test"], { session, kind, at: now + at, requestKind: "reply" })]);
-    await tell("second", "block", 1);
-    await tell("first", "done", 2);
-    assert.equal(services.got.length, 1, "no redundant push or premature end");
+    await tell("second", "block", 10);
+    // Two signed batches may arrive in reverse order. A newer request on one agent
+    // must not hide the other agent's earlier completion, or the chat never ends.
+    await tell("first", "done", 9);
+    await tell("second", "done", 8);
+    assert.equal(services.got.length, 1, "ignore the older outcome only for the same agent");
     const snapshot = (i: number) => JSON.parse(new TextDecoder().decode(services.got[i]!.body)).aps;
-    assert.deepEqual(snapshot(0)["content-state"].rows, [{ id: row.id, number: 1, phase: "reply", since: now + 1 }]);
-    await tell("second", "done", 3);
+    assert.deepEqual(snapshot(0)["content-state"].rows, [{ id: row.id, number: 1, phase: "reply", since: now + 10 }]);
+    await tell("second", "done", 11);
     assert.equal(snapshot(1).event, "end");
     assert.equal(snapshot(1)["content-state"].rows[0].phase, "done");
   } finally {
