@@ -184,7 +184,7 @@ fn timed_out_said(e : effect::EffectError) -> effect::EffectError {
 }
 
 /// The keys a failed opening is said in (`failed(key)`), told apart on a span by its bounded `cause`.
-let CONNECT_FAILED_KEYS : Array[String] = ["all_off", "no_answer", "closed", "unreached", "cut"]
+let CONNECT_FAILED_KEYS : ImmArray[String] = ["all_off", "no_answer", "closed", "unreached", "cut"]
 
 /// Which of `CONNECT_FAILED_KEYS` the mesh's own words `message` say, in either language; None of any other words.
 fn failed_key_of(message : String) -> Option[String] {

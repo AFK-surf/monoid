@@ -249,7 +249,7 @@ fn pace_read_speed(db : sql_db::Db, has_15m : Bool, has_scope_totals : Bool, spe
 }
 
 /// The cache statistic's columns `usage_cache_read` gives, in `PACE_CACHE_OF_METRICS`' order.
-let PACE_CACHE_READ_COLUMNS : Array[String] = ["total_in", "cache_read", "cont", "drop_count", "drop_hot", "drop_ttl", "drop_switch", "expected_tok", "lost_tok", "lost_1h", "lost_5m", "lost_in"]
+let PACE_CACHE_READ_COLUMNS : ImmArray[String] = ["total_in", "cache_read", "cont", "drop_count", "drop_hot", "drop_ttl", "drop_switch", "expected_tok", "lost_tok", "lost_1h", "lost_5m", "lost_in"]
 
 fn pace_read_cache_rows(db : sql_db::Db, hours : Bool, from_quarter : Int64) -> Result[Array[PaceCacheRow], String] {
   let rows = match builders_usage::usage_cache_read(db, hours, from_quarter) { Ok(r) => r; Err(e) => return Err(e.message) }

@@ -16,7 +16,7 @@ fn rc_json(s : String) -> base_codec::Json {
 }
 
 fn rc_modern_headers() -> String {
-  "{\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.join(",") + "\",\"stillfail-profile-services\":\"1\"}"
+  "{\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.to_array().join(",") + "\",\"stillfail-profile-services\":\"1\"}"
 }
 
 fn rc_sample_overview() -> String {
@@ -209,7 +209,7 @@ test "parity(runtime-compat): OnceBook caches canonical response and projects pe
   let mut writes = 0
   let ov_json = rc_json(rc_sample_overview())
   let modern_hdr_with_key = fn(key : String) -> String {
-    "{\"idempotency-key\":\"" + key + "\",\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.join(",") + "\",\"stillfail-profile-services\":\"1\"}"
+    "{\"idempotency-key\":\"" + key + "\",\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.to_array().join(",") + "\",\"stillfail-profile-services\":\"1\"}"
   }
   let legacy_hdr_with_key = fn(key : String) -> String {
     "{\"idempotency-key\":\"" + key + "\"}"
@@ -327,7 +327,7 @@ test "parity(runtime-compat): POST /changed/sessions digest refresh filters orde
     lock_base: None,
     lock_proof: None,
   }
-  let modern_hdr = "{\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.join(",") + "\",\"stillfail-profile-services\":\"1\"}"
+  let modern_hdr = "{\"stillfail-runtimes\":\"" + KNOWN_RUNTIME_KINDS.to_array().join(",") + "\",\"stillfail-profile-services\":\"1\"}"
   let legacy_hdr = "{}"
 
   // First fetch with modern headers and empty held to get exact canonical session rows & compute digests.

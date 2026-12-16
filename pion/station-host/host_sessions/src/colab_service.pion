@@ -21,7 +21,7 @@ let COLAB_XSSI_PREFIX : String = ")]}'\n"
 let COLAB_REFRESH_MARGIN_MS : Int64 = 60000L
 let COLAB_FETCH_TIMEOUT_MS : Int = 20000
 
-let COLAB_SCOPES : Array[String] = [
+let COLAB_SCOPES : ImmArray[String] = [
   "openid",
   "https://www.googleapis.com/auth/userinfo.profile",
   "https://www.googleapis.com/auth/userinfo.email",
@@ -224,7 +224,7 @@ fn colab_authorize_url(urls : ColabUrls, state : String, code_challenge : String
     ("response_type", "code"),
     ("redirect_uri", COLAB_REDIRECT_URI),
     ("client_id", COLAB_CLIENT_ID),
-    ("scope", COLAB_SCOPES.join(" ")),
+    ("scope", COLAB_SCOPES.to_array().join(" ")),
     ("access_type", "offline"),
     ("prompt", "consent"),
     ("token_usage", "remote"),

@@ -43,7 +43,7 @@ let UNREAD_RETRY_MAX_ATTEMPTS : Int = 6
 // Chats a read takes at once (peer.ts CHATS_PAGE).
 let CHATS_PAGE : Int = 1000
 // How a failed `comma.changed` is told again (peer.ts PEER_CHANGE_RETRY_MS).
-let PEER_CHANGE_RETRY_MS : Array[Int64] = [2000L, 5000L, 15000L]
+let PEER_CHANGE_RETRY_MS : ImmArray[Int64] = [2000L, 5000L, 15000L]
 
 struct WsIndex {
   db : sql_db::Db

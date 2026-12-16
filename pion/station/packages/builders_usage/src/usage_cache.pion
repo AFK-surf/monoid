@@ -26,7 +26,7 @@ pub struct UsageCacheRow {
 }
 
 /// The columns a read gives past its key, in `CACHE_METRICS`' order from `calls` on.
-let UC_SUMMED : Array[String] = ["calls", "total_in", "cache_read", "cont", "drop_count", "drop_hot", "drop_ttl", "drop_switch", "expected_tok", "lost_tok", "lost_1h", "lost_5m", "lost_in"]
+let UC_SUMMED : ImmArray[String] = ["calls", "total_in", "cache_read", "cont", "drop_count", "drop_hot", "drop_ttl", "drop_switch", "expected_tok", "lost_tok", "lost_1h", "lost_5m", "lost_in"]
 
 fn uc_i64(row : Map[String, base_codec::Json], name : String) -> Int64 {
   match row.get(name) {
@@ -196,7 +196,7 @@ pub fn usage_cache_of_session(db : sql_db::Db, session : String, from_ms : Int64
     let same_model = has_last && model == last_model
     let same_runtime = has_last && runtime == last_runtime
     let key = if same_model { last_model_key } else { cached_model_key(model) }
-    let turn = if same_runtime { last_is_turn } else { USAGE_CACHE_TURN_RUNTIMES.contains(runtime) }
+    let turn = if same_runtime { last_is_turn } else { base_codec::string_in(USAGE_CACHE_TURN_RUNTIMES, runtime) }
     let m = if has_last && quarter == last_quarter && fast == last_fast && same_runtime && same_model && profile == last_profile {
       last_m
     } else {

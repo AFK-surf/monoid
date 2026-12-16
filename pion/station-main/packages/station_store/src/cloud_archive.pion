@@ -187,7 +187,15 @@ pub fn cloud_thread_anchor(db : sql_db::Db, thread : Int64) -> Result[Option[Str
 }
 
 /// The tables a cloud archive writes back: what eviction let go (store/cloud-archive.ts `RESTORED_TABLES`).
-pub let CLOUD_RESTORED_TABLES : Array[String] = ["entries", "letters", "turns"]
+pub struct RestoredTables {
+  names : ImmArray[String]
+}
+
+pub fn RestoredTables::contains(self : RestoredTables, table : String) -> Bool {
+  base_codec::string_in(self.names, table)
+}
+
+pub let CLOUD_RESTORED_TABLES : RestoredTables = RestoredTables::{ names: ["entries", "letters", "turns"] }
 
 /// Rows of a cloud archive put back where they were (`INSERT OR IGNORE`), in one transaction, the cards waiting in
 /// `threads` left as they were (store/cloud-archive.ts `cloudRestoreInTx`).

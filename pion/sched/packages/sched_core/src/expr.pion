@@ -23,8 +23,8 @@ pub let cel_max_string : Int = 4096
 pub let cel_max_list : Int = 512
 
 ///| The roots a constraint may read; a pool's `expr` reads only `target` and `nowMs`.
-pub let cel_roots : Array[String] = ["target", "account", "req", "nowMs"]
-pub let cel_pool_roots : Array[String] = ["target", "nowMs"]
+pub let cel_roots : ImmArray[String] = ["target", "account", "req", "nowMs"]
+pub let cel_pool_roots : ImmArray[String] = ["target", "nowMs"]
 
 pub struct CelError {
   code : String
@@ -687,7 +687,7 @@ fn ta_obj(t : Int) -> Bool {
 ///| Compiles and statically checks a constraint: known roots and functions, operand types where they are known,
 ///| and a boolean (or not yet known) result.
 pub fn cel_check(src : String) -> Result[Program, CelError] {
-  cel_check_roots(src, cel_roots)
+  cel_check_roots(src, cel_roots.to_array())
 }
 
 ///| `cel_check` over a narrower set of roots.
@@ -1111,7 +1111,7 @@ pub fn cel_holds(src : String, env : Array[(String, form::Json)]) -> Result[Bool
     i = i + 1
   }
   if roots.length() == 0 {
-    roots = cel_roots
+    roots = cel_roots.to_array()
   }
   let p = match cel_check_roots(src, roots) {
     Ok(p) => p

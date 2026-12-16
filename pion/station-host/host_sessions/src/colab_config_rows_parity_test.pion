@@ -144,12 +144,12 @@ test "parity(colab-service): scope rejection, atomic 0600 tightening, write erro
         if refresh_invalid_grant {
           return Ok((400, "{\"error\":\"invalid_grant\",\"error_description\":\"Token has been expired or revoked.\"}"))
         }
-        return Ok((200, "{\"access_token\":\"ya29.refreshed-token\",\"expires_in\":3600,\"scope\":\"" + COLAB_SCOPES.join(" ") + "\"}"))
+        return Ok((200, "{\"access_token\":\"ya29.refreshed-token\",\"expires_in\":3600,\"scope\":\"" + COLAB_SCOPES.to_array().join(" ") + "\"}"))
       }
       if partial_scope {
         return Ok((200, "{\"access_token\":\"ya29.initial-token\",\"refresh_token\":\"1//refresh-token\",\"expires_in\":3600,\"scope\":\"openid https://www.googleapis.com/auth/userinfo.email\"}"))
       }
-      return Ok((200, "{\"access_token\":\"ya29.initial-token\",\"refresh_token\":\"1//refresh-token\",\"expires_in\":3600,\"scope\":\"" + COLAB_SCOPES.join(" ") + "\"}"))
+      return Ok((200, "{\"access_token\":\"ya29.initial-token\",\"refresh_token\":\"1//refresh-token\",\"expires_in\":3600,\"scope\":\"" + COLAB_SCOPES.to_array().join(" ") + "\"}"))
     }
     if method == "GET" && target.ends_with("/userinfo") {
       return Ok((200, "{\"email\":\"colab-user@example.com\"}"))

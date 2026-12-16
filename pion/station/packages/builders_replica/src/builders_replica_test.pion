@@ -743,7 +743,7 @@ test "sort_strings_utf16 sorts as the stable merge sort, by bytes only where tha
   let ref : Array[String] = []
   let mut seed = 7
   for _ in 0..<2000 {
-    seed = (seed * 1103515245 + 12345) % 2147483648
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff
     let p = "/data/transcripts/claude/p" + (seed % 97).to_string() + "/s" + (seed % 1009).to_string() + ".jsonl"
     many.push(p)
     ref.push(p)

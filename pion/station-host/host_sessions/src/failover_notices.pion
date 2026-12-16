@@ -18,7 +18,7 @@ fn is_rate_limit_failure(fail_kind : TurnFailKind, msg : String) -> Bool {
 
 // The reasons a failed turn's `detail` begins with (`<reason>: <message>`, sessions_actors `actor_run_turn.pion`),
 // as the cores' `failureText` and `station_sessions` `is_failed_again` / `is_failed_continue` read them.
-let FAILURE_DETAIL_REASONS : Array[String] = ["auth", "refused", "blocked", "denied", "rate_limit", "overloaded", "network", "context", "model", "model_unsupported", "exited", "other", "limit"]
+let FAILURE_DETAIL_REASONS : ImmArray[String] = ["auth", "refused", "blocked", "denied", "rate_limit", "overloaded", "network", "context", "model", "model_unsupported", "exited", "other", "limit"]
 
 // A failed turn's `detail` as the Node station keeps it (sessions_actors `actor_run_turn.pion`): `<reason>: <message>`.
 // One its runtime ended (`ran`) leads with its failure's kind, else what the message says (`station_drivers::failure_of`,
@@ -27,7 +27,7 @@ let FAILURE_DETAIL_REASONS : Array[String] = ["auth", "refused", "blocked", "den
 // led by a reason is kept as it came.
 fn failure_detail(fail_kind : TurnFailKind, msg : String, ran~ : Bool = true) -> String {
   let colon = msg.index_of(":")
-  if colon > 0 && FAILURE_DETAIL_REASONS.contains(msg.slice(0, colon)) { return msg }
+  if colon > 0 && base_codec::string_in(FAILURE_DETAIL_REASONS, msg.slice(0, colon)) { return msg }
   let reason = if is_rate_limit_failure(fail_kind, msg) {
     "rate_limit"
   } else if !ran {

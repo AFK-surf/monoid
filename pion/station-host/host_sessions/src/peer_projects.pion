@@ -263,8 +263,8 @@ fn classify_one_in_tx(db : sql_db::Db, cloud : base_codec::Json, ws : String, as
   Ok(base_codec::json_obj([("updated",base_codec::json_bool(changed)),("thread",id),("project",project),("projectLocked",base_codec::json_bool(locked)),("tags",tag_array)]))
 }
 
-let CLASSIFICATION_FIELDS : Array[String] = ["project","tags","tags_add","tags_remove"]
-let CHAT_SETTING_FIELDS : Array[String] = ["runtime","model","effort","profile","profiles","fast","speed","context","repick","preset"]
+let CLASSIFICATION_FIELDS : ImmArray[String] = ["project","tags","tags_add","tags_remove"]
+let CHAT_SETTING_FIELDS : ImmArray[String] = ["runtime","model","effort","profile","profiles","fast","speed","context","repick","preset"]
 
 fn has_classification(args : base_codec::Json) -> Bool {
   for key in CLASSIFICATION_FIELDS { if base_codec::json_get(args,key).is_some() { return true } }

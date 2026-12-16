@@ -6,7 +6,7 @@ import "station_sessions"
 import "station_store"
 
 // What chat_configure changes of a chat's runs (chat-configure.ts `MODEL_CHANGE_KEYS`).
-let MODEL_CHANGE_KEYS : Array[String] = ["profile","runtime","model","effort","speed","fast","context","preset","repick"]
+let MODEL_CHANGE_KEYS : ImmArray[String] = ["profile","runtime","model","effort","speed","fast","context","preset","repick"]
 // Picks the login a chat runs on for (runtime, model, the login named or "").
 // `run` chooses the login of a runtime for a model (its id named, else any this workspace may run on: peer_profile);
 // `runtimes` says the runtimes the workspace's logins run a model on (chat-configure.ts `applyHere`'s `matching`).

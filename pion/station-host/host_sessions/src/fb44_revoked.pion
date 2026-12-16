@@ -333,7 +333,7 @@ fn is_open_auth_error(err : String) -> Bool {
 // A Kimi sign-in the station could not make current (`plan`'s `station.profile.kimiSignInAgain`): a start refused on it
 // is one whose login is over here, as on any other runtime, and is said in whichever of the five languages the station
 // keeps (accounts/index.ts `keyReady`).
-let KIMI_SIGN_IN_AGAIN_LANGS : Array[station_ops::Lang] = [
+let KIMI_SIGN_IN_AGAIN_LANGS : ImmArray[station_ops::Lang] = [
   station_ops::Lang::Zh, station_ops::Lang::ZhTw, station_ops::Lang::En, station_ops::Lang::Ja, station_ops::Lang::Ko,
 ]
 

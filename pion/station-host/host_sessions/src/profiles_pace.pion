@@ -139,11 +139,11 @@ let PACE_CACHE_SUMS : String = "SUM(total_in) AS ti, SUM(cache_read) AS cr, SUM(
 let PACE_CACHE_HOURS_SQL : String = "SELECT (CASE WHEN quarter >= 0 THEN quarter / 4 ELSE (quarter - 3) / 4 END) AS at, runtime AS rt, model AS m, fast, " + PACE_CACHE_SUMS + " FROM usage_cache_15m WHERE (scope=?3 OR (?4=1 AND scope='')) AND quarter>=?2 AND profile=?1 AND model<>'' AND records>0 AND session NOT IN (SELECT value FROM json_each(?5)) GROUP BY 1, 2, 3, 4"
 let PACE_CACHE_HOURS_BATCH_SQL : String = "SELECT (CASE WHEN quarter >= 0 THEN quarter / 4 ELSE (quarter - 3) / 4 END) AS at, profile, runtime AS rt, model AS m, fast, " + PACE_CACHE_SUMS + " FROM usage_cache_15m WHERE (scope=?2 OR (?3=1 AND scope='')) AND quarter>=?1 AND profile<>'' AND model<>'' AND records>0 AND session NOT IN (SELECT value FROM json_each(?4)) GROUP BY 1, 2, 3, 4, 5"
 let PACE_CACHE_QUARTERS_BATCH_SQL : String = "SELECT quarter AS at, profile, runtime AS rt, model AS m, fast, " + PACE_CACHE_SUMS + " FROM usage_cache_15m WHERE (scope=?2 OR (?3=1 AND scope='')) AND quarter>=?1 AND profile<>'' AND model<>'' AND records>0 AND session NOT IN (SELECT value FROM json_each(?4)) GROUP BY 1, 2, 3, 4, 5"
-let PACE_CACHE_COUNTS : Array[(String, String)] = [("totalIn", "ti"), ("cacheRead", "cr"), ("cont", "ct"), ("drop", "dr"), ("dropHot", "dh"), ("dropTtl", "dt"), ("dropSwitch", "ds"), ("expTok", "ex"), ("lostTok", "lt")]
+let PACE_CACHE_COUNTS : ImmArray[(String, String)] = [("totalIn", "ti"), ("cacheRead", "cr"), ("cont", "ct"), ("drop", "dr"), ("dropHot", "dh"), ("dropTtl", "dt"), ("dropSwitch", "ds"), ("expTok", "ex"), ("lostTok", "lt")]
 
 /// The columns a cache row says (`PACE_CACHE_SUMS`) of a noted session's row's metrics (builders_usage
 /// `UsageCacheRow.m`, in `CACHE_METRICS`' order).
-let PACE_CACHE_OF_METRICS : Array[(String, Int)] = [("ti", 2), ("cr", 3), ("ct", 4), ("dr", 5), ("dh", 6), ("dt", 7), ("ds", 8), ("ex", 9), ("lt", 10), ("l1", 11), ("l5", 12), ("li", 13)]
+let PACE_CACHE_OF_METRICS : ImmArray[(String, Int)] = [("ti", 2), ("cr", 3), ("ct", 4), ("dr", 5), ("dh", 6), ("dt", 7), ("ds", 8), ("ex", 9), ("lt", 10), ("l1", 11), ("l5", 12), ("li", 13)]
 
 /// Batch cache rows across all allowed profiles as were every noted session made again (profile-hours.ts `readCacheBuckets`):
 /// those read of what is kept, and the noted sessions' rows of allowed profiles the viewer sees (`ws`, the home one's '' where `home`)
@@ -637,7 +637,7 @@ fn pace_h16(v : base_codec::Json) -> String {
   base_codec::hex_encode(crypto::sha256(base_codec::json_stringify(v).to_bytes())).slice(0, 16)
 }
 
-let PACE_SECTIONS : Array[String] = ["fromHour", "speedHours", "speedQuarters", "cacheHours", "cacheQuarters"]
+let PACE_SECTIONS : ImmArray[String] = ["fromHour", "speedHours", "speedQuarters", "cacheHours", "cacheQuarters"]
 
 /// A v2 answer's rev (pace.ts `hashPaceV2`'s word, kept here in the rev itself: this host keeps nothing between
 /// requests): its whole content's hash, then each section's and each profile's, so a `sinceRev` says what it held.

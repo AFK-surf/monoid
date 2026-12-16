@@ -422,7 +422,7 @@ fn SchedShadow::replay_lines(self : SchedShadow, ws : String, mark : String, pol
 
 // What a constraint may not read for its policy's samples to be said: a person, an account's or profile's id, the
 // request's key or the repository it would find cached (or `req`/`account` by index, which could be any of them).
-let SAMPLE_UNSAID : Array[String] = ["requester","profileId","currentAccountId","cacheRepo","req.key","req[","account.id","account["]
+let SAMPLE_UNSAID : ImmArray[String] = ["requester","profileId","currentAccountId","cacheRepo","req.key","req[","account.id","account["]
 
 // Whether a constraint of `policy` reads what a sample says by pseudonym alone (`SAMPLE_UNSAID`).
 fn sched_names_people(policy : base_codec::Json) -> Bool {

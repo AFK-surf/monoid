@@ -92,7 +92,7 @@ fn XShares::moved_error(self : XShares, handed : station_store::HandedChat, chat
 fn XShares::outside(self : XShares, req : host_mesh::PeerRequest, request : base_codec::Json, method : String) -> Unit {
   let here = if req.workspace == "" { self.home() } else { req.workspace }
   if method == "xshare.changed" { self.changed(req, request, here); return }
-  if !host_mesh::OUTSIDE_METHODS.contains(method) {
+  if !base_codec::string_in(host_mesh::OUTSIDE_METHODS, method) {
     xs_refuse(req, method + " is not open to other workspaces: only reading and writing in the chats shared with them")
     return
   }

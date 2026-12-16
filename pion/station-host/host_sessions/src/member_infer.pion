@@ -20,7 +20,7 @@ let INTENT_ATTEMPTS : Int = 3
 // selection-intent.ts `CHOSEN_TIMEOUT_MS`: the chosen model's one attempt is given this long at most (within the
 // request's own deadline), then the automatic tiers have what is left.
 let CHOSEN_TIMEOUT_US : Int64 = 15000000L
-let SMALL_MODEL_HINTS : Array[String] = ["haiku","luna","hydrogen","flash","mini","nano","lite"]
+let SMALL_MODEL_HINTS : ImmArray[String] = ["haiku","luna","hydrogen","flash","mini","nano","lite"]
 
 // Each chat's title revision (store.ts `titleRevision`: raised as a person names it) and its latest title request.
 let TITLE_REVISIONS : Mutex[Map[Int64,Int]] = Mutex::new(Map::new())
@@ -346,13 +346,13 @@ struct Candidate {
   chosen : Bool
 }
 
-let CHOSEN_RUNTIMES : Array[String] = ["claude","codex","agy","dsh"]
+let CHOSEN_RUNTIMES : ImmArray[String] = ["claude","codex","agy","dsh"]
 
 // selection-intent.ts `chosenModel`: the asker's runtime and model when both are given and valid (a runtime of the
 // four, a model `^[A-Za-z0-9][A-Za-z0-9._:/@\[\]+-]{0,199}$`: ASCII alone, never a leading `-` or a shell's
 // metacharacter, as it is given to a CLI as `--model <m>`); else none, the automatic tiers alone.
 fn chosen_model(runtime : String, model : String) -> Option[(String,String)] {
-  if !CHOSEN_RUNTIMES.contains(runtime) { return None }
+  if !base_codec::string_in(CHOSEN_RUNTIMES, runtime) { return None }
   let b = model.to_bytes()
   if b.length() == 0 || b.length() > 200 { return None }
   for i in 0..<b.length() {

@@ -7,7 +7,7 @@ import "nodepath"
 import "station_ops"
 import "station_sys"
 
-let BUILTIN_SKILL_NAMES : Array[String] = [
+let BUILTIN_SKILL_NAMES : ImmArray[String] = [
   "stillfail-chats",
   "stillfail-jobs",
   "stillfail-show",
@@ -24,8 +24,8 @@ let BUILTIN_SKILL_NAMES : Array[String] = [
 
 let FEEDBACK_SKILL_NAME : String = "stillfail-feedback"
 let MOVE_SKILL_NAME : String = "stillfail-move"
-let RETIRED_SKILL_NAMES : Array[String] = ["stillfail-retire"]
-let SESSION_SKILL_HOMES : Array[String] = [".claude/skills", ".agents/skills"]
+let RETIRED_SKILL_NAMES : ImmArray[String] = ["stillfail-retire"]
+let SESSION_SKILL_HOMES : ImmArray[String] = [".claude/skills", ".agents/skills"]
 
 fn is_symlink_path(path : String) -> Bool {
   match station_sys::lstat_raw(path) {

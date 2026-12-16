@@ -9,7 +9,7 @@ import "station_sys"
 // finalize queue, Kiro menu/link parsers, macOS Kiro auth-home isolation, and Claude `--claudeai --email`
 // / ANSI OSC stripping helpers (`station/src/accounts/login.ts`).
 
-let KIRO_SIGN_IN_FILES : Array[String] = ["data.sqlite3", "data.sqlite3-wal", "data.sqlite3-shm"]
+let KIRO_SIGN_IN_FILES : ImmArray[String] = ["data.sqlite3", "data.sqlite3-wal", "data.sqlite3-shm"]
 
 struct KiroPendingFinalize {
   gen : Int64

@@ -20,7 +20,7 @@ let SCHED_PLACE_BODY_MOST : Int = 65536
 
 // What of a member's request pion/sched takes: what names the chat to place, never what would loosen the policy
 // for it (tolerations, a station or account named or left out) nor who asked (the viewer, `requester`).
-let SCHED_PLACE_FIELDS : Array[String] = ["key","source","connectId","presetId","project","channel","runtime","model"]
+let SCHED_PLACE_FIELDS : ImmArray[String] = ["key","source","connectId","presetId","project","channel","runtime","model"]
 
 // Whether workspace `ws` keeps a scheduling policy in force (members' overviews say it: `schedulingEnforced`, so a
 // new chat by automatic assignment is asked of a station though none took itself on the allowlist). One that cannot be
