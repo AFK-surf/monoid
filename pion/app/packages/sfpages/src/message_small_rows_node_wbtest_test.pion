@@ -226,26 +226,40 @@ test "正在发送 shows sending_shows_ms after it was sent, not before; a line 
 }
 
 ///|
+fn progress_arcs(t : ui::Tester) -> (Int, Double, Double) {
+  let arcs = collections::arr_filter(t.drawn_instances(), fn(i) { i[5] == 10.0 && i[6] == 2.0 })
+  if arcs.is_empty() { return (0, 0.0, 0.0) }
+  let byte = fn(v : Double) { (v * 255.0 + 0.5).to_int64() & 0xFFL }
+  let accent = sf::theme().p.accent
+  let ink = collections::arr_filter(arcs, fn(i) {
+    ((byte(i[8]) << 24) | (byte(i[9]) << 16) | (byte(i[10]) << 8) | byte(i[11])) == accent
+  })
+  if ink.length() != 1 { panic("expected exactly one accent arc") }
+  let arc = ink[0]
+  // The instance stores sine and cosine of the half sweep.
+  (arcs.length(), arc[32], 2.0 * dmath::atan2(arc[14], arc[15]))
+}
+
+///|
 test "a ring filling as what it waits on comes: none known, the spinner's quarter turning; known, the accent from its top as far round, told anew drawn there over progress_ms" {
   let coming : signals::Signal[Option[Double]] = signals::signal(Option::None)
   let t = small_rows_new(390.0, fn(v, _) { sf::progress_spinner_node(v, fn() { coming.get() }, loc="src/sfpages/message_small_rows_node_wbtest.mbt:229:44-229:95@stillfail") |> ignore })
-  let arc = fn() {
-    let accent = sf::theme().p.accent
-    collections::arr_filter(t.drawn_lines(), fn(l) { l.5 == accent }).length()
-  }
+  let pi = 3.141592653589793
+  let arc = fn() { progress_arcs(t).2 }
   t.run_for(ui::move_most_ms)
-  if !(arc() > 0) { panic("assertion failed at message_small_rows_node_wbtest.mbt:235: expected true") }
+  if (arc() - 0.5 * pi).abs() > 0.001 { panic("expected a spinning quarter") }
   // known: there at once
   coming.set(Some(0.25))
   t.draw()
   let a = arc()
-  if !(a > 0) { panic("assertion failed at message_small_rows_node_wbtest.mbt:240: expected true") }
+  if (a - 0.5 * pi).abs() > 0.001 { panic("expected a quarter turn at 25%") }
   // told anew: on its way there, then as far round as three quarters
   coming.set(Some(0.75))
   t.run_for(motion::progress_ms / 2.0)
   let mid = arc()
   t.run_for(motion::progress_ms)
   let end = arc()
+  if (end - 1.5 * pi).abs() > 0.001 { panic("expected three quarters at 75%") }
   if !(a < mid && mid < end) { panic("assertion failed at message_small_rows_node_wbtest.mbt:247: \{a} \{mid} \{end}") }
   if !(t.audit() == []) { panic("assert_eq failed at message_small_rows_node_wbtest.mbt:248") }
 }
@@ -303,24 +317,22 @@ test "sending line: upload confirmation turns until the message is sent" {
       sending_line_node(s, fn() { "正在发送" }, fn() { part.get() }, fn() { since }, fn() { false }) |> ignore
     }, loc="src/sfpages/message_small_rows_node_wbtest_test.pion@stillfail")
   })
-  let ring = fn() {
-    let lines = collections::arr_filter(t.drawn_instances(), fn(i) { i[5] == 10.0 })
-    (lines.length(), collections::opt_map_or(collections::arr_get(lines, 0), 0.0, fn(i) { i[32] }))
-  }
+  let ring = fn() { progress_arcs(t) }
+  let quarter = 0.5 * 3.141592653589793
   t.run_for(sending_shows_ms + ui::move_most_ms)
   let partial = ring()
   t.frame_at(t.time() + 300.0)
   if t.get(.ProgressBar).range != Some((0.0, 0.4, 1.0)) { panic("expected the uploaded fraction") }
-  if partial.0 == 0 || ring() != partial { panic("the partial ring should stay still") }
+  if partial.0 != 2 || ring() != partial { panic("the partial ring should stay still") }
   // The station confirms the file, then the message itself is still on its way.
   for progress in [Some(1.0), None] {
     part.set(progress)
     t.draw()
-    let (n, a) = ring()
+    let (n, a, sweep) = ring()
     t.frame_at(t.time() + 300.0)
-    let (m, b) = ring()
+    let (m, b, turned) = ring()
     if t.get(.ProgressBar).range != None { panic("expected indeterminate progress") }
-    if n == 0 || n >= partial.0 || n != m || a == b { panic("expected a turning quarter while waiting") }
+    if n != 2 || m != 2 || a == b || sweep >= partial.2 || (sweep - quarter).abs() > 0.001 || turned != sweep { panic("expected a turning quarter while waiting") }
   }
   sending.set(false)
   t.run_for(ui::move_most_ms)

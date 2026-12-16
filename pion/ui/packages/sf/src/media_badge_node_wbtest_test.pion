@@ -120,9 +120,14 @@ test "media_ring_node: smooth SDF border track and round-capped arc line ease sm
   })
   t.draw()
   if !(t.drawn_lines().length() == 0) { panic("assert_eq failed at media_badge_node_wbtest.mbt:131: at 0%: no arc line yet (track is SDF border)") }
-  part.set(0.5)
+  part.set(0.96)
   t.run_for(motion::progress_ms)
-  if !(t.drawn_lines().length() > 0) { panic("assertion failed at media_badge_node_wbtest.mbt:134: at 50%: round-capped arc line drawn") }
+  let arcs = t.drawn_arcs()
+  if arcs.length() != 1 || t.drawn_lines().length() != 1 { panic("expected one media progress arc") }
+  let a = arcs[0]
+  if (a.2 - 5.2).abs() > 0.001 || (a.4 - 0.96 * spin_pi).abs() > 0.001 || (a.5 - 1.6).abs() > 0.001 || a.6 != white {
+    panic("wrong media arc at 96%")
+  }
   let ring_audit = t.audit()
   if !(ring_audit == []) { panic("assert_eq failed at media_badge_node_wbtest.mbt:136: ring audit=\{repr_array(collections::arr_map(ring_audit, fn(x) { utf16::debug_quote(x) }))}") }
 }

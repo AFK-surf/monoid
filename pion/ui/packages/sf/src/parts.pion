@@ -1240,10 +1240,7 @@ pub fn waiting_page_node(parent : view::View, mark : String, title : () -> Strin
 pub fn coming_mark_node(parent : view::View, coming : () -> Double, size : Double, color : () -> Int64, loc~ : String = "") -> Unit {
   let stroke = icon_stroke * size / 24.0
   let side = size * coming_ring / 24.0 + stroke
-  let pi = 3.141592653589793
-  let mid = side / 2.0
-  let r = mid - stroke / 2.0
-  let ring = paint::arc(mid, mid, r, from=0.0, sweep=2.0 * pi)
+  let ring = SpinRing::new(side, stroke)
   let part = fn() {
     let k = coming()
     if k < 0.0 {
@@ -1264,13 +1261,7 @@ pub fn coming_mark_node(parent : view::View, coming : () -> Double, size : Doubl
       .width(.Is(Some(side)), loc="src/controls/parts.pion@ui")
       .height(.Is(Some(side)), loc="src/controls/parts.pion@ui")
       .lines(.By(fn() {
-        let t = theme()
-        let shown = way.shown(m)
-        let lines = [paint::line(ring, width=stroke, color=t.p.line_strong)]
-        if shown > 0.0 {
-          lines.push(paint::line(paint::arc(mid, mid, r, from=-0.5 * pi, sweep=shown * 2.0 * pi), width=stroke, color=t.p.accent))
-        }
-        lines
+        ring.come_lines(way.shown(m), theme().p)
       }), loc="src/controls/parts.pion@ui")
       |> ignore
     }, loc="src/controls/parts.pion@ui")
