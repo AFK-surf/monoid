@@ -188,7 +188,7 @@ test "大屏: peeking liquid-glass sidebar drops tinted scrim, fades list edges,
   let audit_scrolled = collections::arr_filter(t.audit(), fn(f) { !f.starts_with("apart:") })
   if !(audit_scrolled == []) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:176: scrolled peeking glass sidebar audit: \{repr_array(collections::arr_map(audit_scrolled, fn(x) { utf16::debug_quote(x) }))}") }
 
-  // 5. Under MBUI_GLASS=solid, peeking drawer degrades cleanly: zero glass, zero list fade, opaque rail badge rings.
+  // 5. Under INVAR_GLASS=solid, peeking drawer degrades cleanly: zero glass, zero list fade, opaque rail badge rings.
   let ts = wide_tester([], mode="chat", window_inset=true)
   with_glass_solid(true, fn() {
     ts.draw()

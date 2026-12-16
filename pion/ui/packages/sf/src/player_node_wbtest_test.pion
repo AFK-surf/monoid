@@ -6,7 +6,7 @@ import "ui"
 // Tests for single-layer iOS 27 Liquid Glass floating surfaces in `player_node.mbt`:
 // 1. Non-embedded desktop & phone video players use `ViewerDark` (`@glass.liquid_viewer_dark_glass`)
 //    with outside-only `glass_control_shadow()`, zero extra solid ground fills on the glass shell,
-//    and degrade cleanly to `media_dark_ground` + hairline edge under `MBUI_GLASS=solid`.
+//    and degrade cleanly to `media_dark_ground` + hairline edge under `INVAR_GLASS=solid`.
 // 2. Non-embedded audio players use theme-adaptive `Floating` (`@glass.liquid_floating_glass`).
 // 3. Auto-hidden / dismissed player controls emit zero hidden glass instances and zero shadows.
 // 4. Failed and ended cards (`night_card_node`) use liquid glass with `glass_overlay_shadow()`.
@@ -52,7 +52,7 @@ fn liquid_blurs(t : ui::Tester) -> Array[Double] {
 }
 
 ///|
-test "player_node video controls use adaptive ViewerDark glass in both light and dark modes, degrading cleanly under MBUI_GLASS=solid" {
+test "player_node video controls use adaptive ViewerDark glass in both light and dark modes, degrading cleanly under INVAR_GLASS=solid" {
   for narrow in [false, true] {
     for dark in [false, true] {
       let t = player_glass_tester(narrow, "video", dark, false)
@@ -289,7 +289,7 @@ test "player_node fluid scrubber timeline and volume: 5pt rest, 7.5pt hover, 10p
     }
   }
   // reduced_motion(): held as without it (10pt, 0 extra glass), only its swell at once
-  let tr = player_glass_tester(false, "video", true, false, pin=pinned(3000.0), env=[("MBUI_REDUCE_MOTION", "1")])
+  let tr = player_glass_tester(false, "video", true, false, pin=pinned(3000.0), env=[("INVAR_REDUCE_MOTION", "1")])
   let rest_glass_r = tr.drawn_glass().length()
   for label in ["web-pages.drive.player.position", "web-pages.drive.player.volume"] {
     let sl = tr.get(.Slider, label=label).rect

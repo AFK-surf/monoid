@@ -9,7 +9,7 @@ import "view"
 // switched from the bar's 环境 panel (the size of words, the current input, the language), and a part's states side by
 // side in a grid (state_matrix_node), each under its name, so that a state broken at 2× words or in English is seen
 // beside the others. What is chosen holds for the whole run, as the system's own settings would; STILLFAIL_FONT_SCALE,
-// MBUI_POINTING and STILLFAIL_APP_LANG choose it as the page starts (an offscreen run of the page at each: scripts/story-diff.sh).
+// INVAR_POINTING and STILLFAIL_APP_LANG choose it as the page starts (an offscreen run of the page at each: scripts/story-diff.sh).
 
 ///|
 /// The sizes of words the panel offers.
@@ -54,7 +54,7 @@ struct Env {
 }
 
 ///|
-/// The workbench's settings as the page starts: as STILLFAIL_FONT_SCALE (a number), MBUI_POINTING (mouse, finger) and
+/// The workbench's settings as the page starts: as STILLFAIL_FONT_SCALE (a number), INVAR_POINTING (mouse, finger) and
 /// STILLFAIL_APP_LANG (zh, en) say, each left as it is where unset.
 fn env_started() -> Env {
   let raw_scale = ui::env("STILLFAIL_FONT_SCALE")
@@ -62,7 +62,7 @@ fn env_started() -> Env {
   if scale > 0.0 {
     ui::set_font_scale(Some(scale))
   }
-  let hand = match ui::env("MBUI_POINTING") {
+  let hand = match ui::env("INVAR_POINTING") {
     "mouse" => 1
     "finger" => 2
     _ => 0

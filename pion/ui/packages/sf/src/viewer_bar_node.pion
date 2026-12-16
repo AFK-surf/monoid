@@ -461,7 +461,7 @@ fn viewer_bar_pill_glass(k : ViewerInk, spot? : Option[(Double, Double)]) -> pai
 }
 
 ///|
-/// 0.5pt hairline border for `viewer_bar_node` capsules under `MBUI_GLASS=solid`, matching dark
+/// 0.5pt hairline border for `viewer_bar_node` capsules under `INVAR_GLASS=solid`, matching dark
 /// media grounds even when the app theme itself is Light.
 fn viewer_bar_pill_solid_edge(k : ViewerInk) -> (Double, Int64) {
   if viewer_bar_pill_is_dark(k) {

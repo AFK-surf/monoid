@@ -239,7 +239,7 @@ pub fn Flow::start(trace : String, seed? : UInt, drop? : Array[String], w? : Dou
   said("width", w_said, w)
   said("height", h_said, h)
   said("platform", collections::opt_map(platform_said, fn(p) { p.to_double() }), platform.to_double())
-  emit_start(seed, w, h, if platform == 2 { collections::arr_concat(env, [("MBUI_PLATFORM", "android")]) } else { env })
+  emit_start(seed, w, h, if platform == 2 { collections::arr_concat(env, [("INVAR_PLATFORM", "android")]) } else { env })
   // what the core says taken as the app takes it on a device (sfcore.start's listen: through Invar's queue, what changes
   // only signals as it comes)
   sfcore::listen(sfapp::core_taking())
@@ -2245,7 +2245,7 @@ pub fn Flow::shrinks(self : Flow, what : String, to~ : Double, ease~ : ui::Ease,
 }
 
 ///|
-/// Files shared in from another app before anything else (macOS: MBUI_SHARE_FILES, the run's files dir's; Android:
+/// Files shared in from another app before anything else (macOS: INVAR_SHARE_FILES, the run's files dir's; Android:
 /// the first staged in the app's own provider and sent as ACTION_SEND), their bytes the run's (what it sent of each:
 /// Replay::sent_bytes), as Tester::share_in gives them.
 pub fn Flow::share_files(self : Flow, names : Array[String]) -> Unit {
@@ -2255,7 +2255,7 @@ pub fn Flow::share_files(self : Flow, names : Array[String]) -> Unit {
   emit("#before android-stage " + names[0])
   emit("#android-intent -a android.intent.action.SEND -t " + (if names[0].ends_with(".pdf") { "application/pdf" } else { "image/jpeg" }) +
     " --eu android.intent.extra.STREAM content://{PKG}.shared/" + names[0])
-  emit("#env MBUI_SHARE_FILES=" + collections::arr_map(names, fn(n) { "{FILES}/" + n }).join("|"))
+  emit("#env INVAR_SHARE_FILES=" + collections::arr_map(names, fn(n) { "{FILES}/" + n }).join("|"))
   let files = []
   for n in names {
     // (handed to the core whole: composer.add; a run from before, its parts: station.upload.part)
@@ -2276,14 +2276,14 @@ pub fn Flow::share_files(self : Flow, names : Array[String]) -> Unit {
 
 ///|
 /// Another app shares `text` (a link) titled `title` into the app (the Tester's share_in; a scripted run's
-/// MBUI_SHARE_TEXT and STILLFAIL_SHARE_TITLE, `#env` lines its run starts the app with), taken by the frame after.
+/// INVAR_SHARE_TEXT and STILLFAIL_SHARE_TITLE, `#env` lines its run starts the app with), taken by the frame after.
 pub fn Flow::share_in(self : Flow, text : String, title? : String) -> Unit {
   let title = match title { Some(x) => x, None => "" }
 
   if pace_split.v != "" {
     return
   }
-  emit("#env MBUI_SHARE_TEXT=" + text)
+  emit("#env INVAR_SHARE_TEXT=" + text)
   if title != "" {
     emit("#env STILLFAIL_SHARE_TITLE=" + title)
   }

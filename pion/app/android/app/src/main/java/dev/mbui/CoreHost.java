@@ -50,9 +50,9 @@ final class CoreHost {
         } catch (Exception e) {
             Host.log("device model: " + e);
         }
-        // (the app's library, src/host/android_core.c in it: loaded already where the app runs, not where a push
+        // (the app's library, libinvar_android, its natives in it: loaded already where the app runs, not where a push
         // started the process)
-        System.loadLibrary("mbui");
+        System.loadLibrary("invar_android");
     }
 
     /**

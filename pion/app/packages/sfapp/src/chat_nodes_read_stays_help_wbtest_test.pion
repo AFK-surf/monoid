@@ -224,7 +224,7 @@ fn rs_rest(t : ui::Tester, ms : Double) -> Unit {
 /// `ms` gone by with nothing looked at on the way, in one step at any rate as at the default: a frame at each moment a
 /// held answer of the core's comes due on the way (rs_due: what the outside says, told at its moment) and one at its
 /// end, none between; what the app said was due on the way (a wake, a motion's end) is done by that frame, where it is
-/// the same however many frames were drawn on the way. rs_rest at a rate (MBUI_TEST_FPS) draws the rate's frames on
+/// the same however many frames were drawn on the way. rs_rest at a rate (INVAR_TEST_FPS) draws the rate's frames on
 /// its way while the app asks for frames: as anything moves (the page's slide in, a read up's glide) and as it only
 /// waits for a wake (the scroll bar's hiding after a read up, the composer's let go as the page opens: Ctx::at_rest),
 /// at 120 a second some 3000 of the composer's 7100 frames, none of them looked at. (An opening and a read up at a

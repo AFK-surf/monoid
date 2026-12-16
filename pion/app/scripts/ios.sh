@@ -3,7 +3,7 @@
 # link-stillfail.sh with the core's Rust shell's .a alone (scripts/core.sh shell-apple: the simulator's
 # aarch64-apple-ios-sim, a device's aarch64-apple-ios), packed as still.fail's (ios/Info.plist), with its share extension
 # (ios/ios_share.m as PlugIns/Share.appex: what another app shares, kept for the app in the app group the two share,
-# group.<its id>, MBUIAppGroup in both Info.plists) and its asset catalog: no engine, no framework, no core.hbc, nothing
+# group.<its id>, InvarAppGroup in both Info.plists) and its asset catalog: no engine, no framework, no core.hbc, nothing
 # of Hermes, held to that by check-zero-hermes.sh. Its files are where the Hermes core kept its (Application
 # Support/<its id>/core: stillfail_host_apple.m), so an installed app's data, sign-in and keys stay put.
 #   scripts/ios.sh [build]
@@ -147,7 +147,7 @@ plutil -replace CFBundleIdentifier -string $BID.share $EXT/Info.plist
 for k in CFBundleVersion CFBundleShortVersionString; do
   plutil -replace $k -string "$(/usr/libexec/PlistBuddy -c "Print :$k" $APPDIR/Info.plist)" $EXT/Info.plist
 done
-for p in $APPDIR/Info.plist $EXT/Info.plist; do plutil -replace MBUIAppGroup -string group.$BID $p; done
+for p in $APPDIR/Info.plist $EXT/Info.plist; do plutil -replace InvarAppGroup -string group.$BID $p; done
 [ $IOS_SDK != iphoneos ] || bash "$D/platform/ios-metadata.sh" "$APPDIR/Info.plist" "$EXT/Info.plist"
 . "$D/ios-bundle.sh"
 app_bundle

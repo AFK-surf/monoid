@@ -43,7 +43,7 @@ fn emit_start(seed : UInt, w : Double, h : Double, env : Array[(String, String)]
   }
   let s = ["# written by scripts/rerecord.sh from its test (src/sfreplay/emit.mbt): not edited by hand", "timeout 90000"]
   if w != 390.0 || h != 844.0 {
-    s.push("#env MBUI_WIN=\{w.to_int()}x\{h.to_int()}")
+    s.push("#env INVAR_WIN=\{w.to_int()}x\{h.to_int()}")
   }
   for kv in env {
     s.push("#env \{kv.0}=\{kv.1}")

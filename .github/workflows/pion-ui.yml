@@ -606,7 +606,7 @@ jobs:
           (
             set -euo pipefail
             "$PIONC" test --release --json pion/ui > "$RUNNER_TEMP/test_ui.json"
-            env -u STILLFAIL_APP_MOD MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/ui/packages/sf \
+            env -u STILLFAIL_APP_MOD INVAR_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/ui/packages/sf \
               --shard 1/1 \
               --fps 60,120 \
               --include-file-substr button_reshape \
@@ -1885,7 +1885,7 @@ jobs:
           export STILLFAIL_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
-          MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
+          INVAR_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
             --shard "${{ matrix.shard }}" \
             --fps 60,120 \
             --weights-file pion/app/scripts/ui-motion-weights.json \
@@ -2033,7 +2033,7 @@ jobs:
           export STILLFAIL_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
-          MBUI_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test \
+          INVAR_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp_pages_test \
             --shard "1/1" \
             --fps 60,120 \
             --weights-file pion/app/scripts/pages-motion-weights.json \
@@ -2233,7 +2233,7 @@ jobs:
       - name: Run sfreplay_flows graduated motion judge at 60 & 120 fps (2/2)
         if: github.event_name != 'schedule'
         env:
-          MBUI_TEST_MOTION: "judge"
+          INVAR_TEST_MOTION: "judge"
         run: sh pion/app/scripts/ci_run_replay_motion.sh 2/2
 
       - name: Warn if job exceeded 60s budget
@@ -3961,6 +3961,9 @@ jobs:
             node pion/client-core/scripts/core-perf-bench.mjs --self-test
             cc -O2 -Wall -Wextra -Werror pion/client-core/packages/core_runtime/native/core_secure_posix_test.c -lpthread -o "$RUNNER_TEMP/core_secure_posix_test"
             "$RUNNER_TEMP/core_secure_posix_test"
+            # sql_native_os.c's wait as a window of the app's own opens, under the name Invar starts it with
+            cc -O2 -Wall -Wextra -Werror pion/client-core/packages/sql_native/native/sql_native_os_test.c -o "$RUNNER_TEMP/sql_native_os_test"
+            "$RUNNER_TEMP/sql_native_os_test"
             # core_secure_android.c over a made-up JavaVM and CoreHost (the image's JDK jni.h), under ASan and UBSan
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
               pion/client-core/packages/core_runtime/native/core_secure_android_test.c -lpthread -o "$RUNNER_TEMP/core_secure_android_test"

@@ -16,7 +16,7 @@ import "view"
 // closes it with what it was given (nothing told).
 
 ///|
-/// 1pt hairline border for floating liquid glass overlays degraded to opaque solid under `MBUI_GLASS=solid`.
+/// 1pt hairline border for floating liquid glass overlays degraded to opaque solid under `INVAR_GLASS=solid`.
 pub fn overlay_solid_edge() -> (Double, Int64) {
   let (width, color) = glass::liquid_overlay_solid_edge()
   (if comma_look_set.untracked() { comma_surface_edge_w } else { width }, color)
@@ -25,7 +25,7 @@ pub fn overlay_solid_edge() -> (Double, Int64) {
 ///|
 /// Decorates an existing modal dialog container node `v` in place (zero wrapper nodes) with the unified liquid dialog
 /// glass (`@glass.liquid_dialog_glass`: 50% tint, `blur=14`, the same in light and dark; its secondary words keep
-/// >= 4.5:1 by `dialog_lead`'s dark ink), outside-only `glass_overlay_shadow`, and `MBUI_GLASS=solid` `panel_edge()`
+/// >= 4.5:1 by `dialog_lead`'s dark ink), outside-only `glass_overlay_shadow`, and `INVAR_GLASS=solid` `panel_edge()`
 /// hairline fallback.
 pub fn dialog_surface_decorate(v : view::View, edge_w? : Double, clips? : Bool) -> view::View {
   let edge_w = match edge_w { Some(x) => x, None => surface_edge_w() }

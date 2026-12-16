@@ -87,7 +87,7 @@ pub fn web_page_node(v : view::View, at : sfbase::WebPageAt, way : WebPageIn, ba
   |> ignore
   let p : sfbase::Page = .WebPage(at)
   // (its view made again where it was let go of: its page come back to by the app's history, forward; a window of its
-  // own started with it alone, MBUI_WINDOW's. Never in a window of this run its view was handed to: let go of there, it
+  // own started with it alone, INVAR_WINDOW's. Never in a window of this run its view was handed to: let go of there, it
   // is not made again; nor one of a sign-in that ended: sfbase's web_session)
   let wid = ui::current_window_id()
   if way != WebPageIn::Lone || wid == 0 {

@@ -1381,7 +1381,7 @@ static size_t sf_win_capture_thread_frames(DWORD tid, sf_win_frame *out, size_t 
 #include <knownfolders.h>
 
 // `invar/packages/host` (`native/win_life.h`; `native/win.h` declares them beside MoonBit-ABI calls): NAME as the
-// process's environment, else the program's own RCDATA "MBUI_ENV", has it (NULL: neither); the app's id ("": none)
+// process's environment, else the program's own RCDATA "INVAR_ENV", has it (NULL: neither); the app's id ("": none)
 // and its name.
 const wchar_t *mb_win_env(const wchar_t *name);
 const wchar_t *mb_win_app_id(void);
@@ -1424,10 +1424,10 @@ static char sf_detail_hang_at[25];
 static char sf_crash_json_static[8192];
 static char sf_wd_json_static[8192];
 
-// still.fail's desktop app's own data (its userData, %APPDATA%\<the app's name>) when built as that app (MBUI_OWN=1),
+// still.fail's desktop app's own data (its userData, %APPDATA%\<the app's name>) when built as that app (INVAR_OWN=1),
 // else NULL.
 static WCHAR *sf_win_desktop_app_data(void) {
-  const wchar_t *own = mb_win_env(L"MBUI_OWN"), *name = mb_win_app_name();
+  const wchar_t *own = mb_win_env(L"INVAR_OWN"), *name = mb_win_app_name();
   if (!own || wcscmp(own, L"1") != 0 || !name || !*name) return NULL;
   PWSTR roaming = NULL;
   if (SHGetKnownFolderPath(&FOLDERID_RoamingAppData, 0, NULL, &roaming) != S_OK) return NULL;
@@ -1438,7 +1438,7 @@ static WCHAR *sf_win_desktop_app_data(void) {
   return dir;
 }
 
-// App data directory beside `core/`: `sf_win_desktop_app_data()` when MBUI_OWN=1, else `%LOCALAPPDATA%\<app_id>`.
+// App data directory beside `core/`: `sf_win_desktop_app_data()` when INVAR_OWN=1, else `%LOCALAPPDATA%\<app_id>`.
 static WCHAR *sf_win_reports_dir(void) {
   WCHAR *d = sf_win_desktop_app_data();
   if (d) return d;

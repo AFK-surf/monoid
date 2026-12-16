@@ -1418,7 +1418,7 @@ fn menu_danger_ink() -> Int64 {
 
 ///|
 /// Warning ink inside an inline menu confirmation level: darkened slightly in light mode and lifted in dark mode so
-/// contrast stays >= 4.5:1 over light glass, dark glass, and solid surfaces (`MBUI_GLASS=solid`).
+/// contrast stays >= 4.5:1 over light glass, dark glass, and solid surfaces (`INVAR_GLASS=solid`).
 fn menu_confirm_warning_ink() -> Int64 {
   if library_theme().dark {
     ui::tree_theme().color(.Over(ui::Color::Danger, .A(.Fg, .O25)))

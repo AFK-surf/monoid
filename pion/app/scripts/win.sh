@@ -17,14 +17,14 @@
 #   scripts/win.sh setup-bare        the installer's own program alone (out/setup-bare), which setup packs the app with
 #   scripts/win.sh reports-build     the reports' test for ARM64 and x64 (out/reports-arm64), run on ARM64 Windows
 # Its identity (as mac-app.sh's Info.plist has the Mac app's), in the program's resources: its icon
-# (windows/AppIcon-<mac-icon.swift's hash>.ico: that script draws it on a Mac, `--ico`), its version (0.1.<MBUI_BUILD>,
-# else the commits in still.fail's history), its name, and its own environment (RCDATA MBUI_ENV, which the host reads as
-# what the process's environment does not say): MBUI_APP_ID, MBUI_APP_NAME, MBUI_SCHEMES, MBUI_OWN, STILLFAIL_APP_BETA.
+# (windows/AppIcon-<mac-icon.swift's hash>.ico: that script draws it on a Mac, `--ico`), its version (0.1.<INVAR_BUILD>,
+# else the commits in still.fail's history), its name, and its own environment (RCDATA INVAR_ENV, which the host reads as
+# what the process's environment does not say): INVAR_APP_ID, INVAR_APP_NAME, INVAR_SCHEMES, INVAR_OWN, STILLFAIL_APP_BETA.
 # STILLFAIL_VARIANT, which app it is built as (as mac-app.sh's): preview (the default) still.fail preview, an app beside
 # still.fail's desktop app (fail.still.mbui, the test channel's, no links of that app's); stable and beta still.fail's
 # desktop app itself, to take its place (apps/desktop/package.json, build.sh): its id (fail.still.desktop, .beta: its
 # AppUserModelID, its pinned shortcuts'), its name (still.fail, youdid.wtf: its userData, %APPDATA%\<name>, whose data,
-# sign-in and sealed keys it takes: stillfail_host_win_dir.h, core_secure_win.c), its links (stillfail, stillfail-beta), MBUI_OWN; the
+# sign-in and sealed keys it takes: stillfail_host_win_dir.h, core_secure_win.c), its links (stillfail, stillfail-beta), INVAR_OWN; the
 # beta's core a beta's.
 # STILLFAIL_WIN_ARCH=arm64: the app for Windows on ARM64, cross-built on x64 Windows, for aarch64-pc-windows-msvc (pionc's
 # arm64_win) into out/pion-ui/windows-arm64 with win32-arm64's shell: CC and CXX a clang that targets it by
@@ -154,27 +154,27 @@ $kv" ;;
 }
 # res: the app's resources (out/win-res/app.res), linked into it (STILLFAIL_WIN_RES)
 res() {
-  local n=${MBUI_BUILD:-$(git -C "$SF_SRC" rev-list --count HEAD 2>/dev/null || echo 1)}
+  local n=${INVAR_BUILD:-$(git -C "$SF_SRC" rev-list --count HEAD 2>/dev/null || echo 1)}
   local icon=$A/windows/AppIcon-$(sha256sum "$AD/mac-icon.swift" | cut -c1-12).ico
   [ -f "$icon" ] || { echo "win.sh: no $icon (scripts/mac-icon.swift changed: swift scripts/mac-icon.swift --ico $icon, on a Mac)" >&2; return 1; }
   local id name exe dir company schemes extra env_lines r=$A/out/win-res
   variant || return 1
   rm -rf "$r" && mkdir -p "$r"
   cp "$icon" "$r/app.ico"
-  env_lines="MBUI_APP_ID=$id
-MBUI_APP_NAME=$name
+  env_lines="INVAR_APP_ID=$id
+INVAR_APP_NAME=$name
 STILLFAIL_APP_VERSION=0.1.$n
-MBUI_BUILD=$n"
+INVAR_BUILD=$n"
   [ -z "$schemes" ] || env_lines="$env_lines
-MBUI_SCHEMES=$schemes"
+INVAR_SCHEMES=$schemes"
   env_lines="$env_lines
 $extra"
   env_lines="$env_lines
-MBUI_URL_SCHEMES=${MBUI_URL_SCHEMES:-comma,comma-staging,comma-dev,slack}"
+INVAR_URL_SCHEMES=${INVAR_URL_SCHEMES:-comma,comma-staging,comma-dev,slack}"
   printf '%s\n' "$env_lines" > "$r/app.env"
   cat > "$r/app.rc" <<RC
 1 ICON "app.ico"
-MBUI_ENV RCDATA "app.env"
+INVAR_ENV RCDATA "app.env"
 1 VERSIONINFO
  FILEVERSION 0,1,$n,0
  PRODUCTVERSION 0,1,$n,0
@@ -386,7 +386,7 @@ win_sign_pe() {
 }
 
 setup() {
-  local n=${MBUI_BUILD:-$(git -C "$SF_SRC" rev-list --count HEAD 2>/dev/null || echo 1)} id name exe dir company schemes extra
+  local n=${INVAR_BUILD:-$(git -C "$SF_SRC" rev-list --count HEAD 2>/dev/null || echo 1)} id name exe dir company schemes extra
   variant || return 1
   local built out=${STILLFAIL_SETUP_OUT:-$A/$SETUP_OUT} bare=$A/out/setup-bare/setup-bare.exe stub=()
   built=$(built_dir)
@@ -396,18 +396,18 @@ setup() {
   # (ARM64's installer: its own program, packed by x64's, which runs here)
   [ "$ARCH" = x64 ] || { bare=$A/out/setup-bare-$ARCH/setup-bare.exe; stub=(--stub "$(cygpath -w "$bare")"); }
   # Build dedicated resources (`stub.res`) for the thin GUI stub launcher (`_launcher_stub.exe`) without touching
-  # `$built/stillfail.exe`, giving Start Menu/Desktop shortcuts the exact app icon, FILEVERSION, and MBUI_ENV.
+  # `$built/stillfail.exe`, giving Start Menu/Desktop shortcuts the exact app icon, FILEVERSION, and INVAR_ENV.
   local icon=$A/windows/AppIcon-$(sha256sum "$AD/mac-icon.swift" | cut -c1-12).ico
   [ -f "$icon" ] || { echo "win.sh: no $icon" >&2; return 1; }
   local stub_obj=$out/stub-obj
   mkdir -p "$stub_obj"
   cp "$icon" "$stub_obj/app.ico"
   write_asinvoker_manifest "$stub_obj/asinvoker.manifest"
-  printf 'MBUI_APP_ID=%s\nMBUI_APP_NAME=%s\nSTILLFAIL_APP_VERSION=0.1.%s\nMBUI_BUILD=%s\n' "$id" "$name" "$n" "$n" > "$stub_obj/stub.env"
+  printf 'INVAR_APP_ID=%s\nINVAR_APP_NAME=%s\nSTILLFAIL_APP_VERSION=0.1.%s\nINVAR_BUILD=%s\n' "$id" "$name" "$n" "$n" > "$stub_obj/stub.env"
   cat > "$stub_obj/stub.rc" <<RC
 1 ICON "app.ico"
 1 24 "asinvoker.manifest"
-MBUI_ENV RCDATA "stub.env"
+INVAR_ENV RCDATA "stub.env"
 1 VERSIONINFO
  FILEVERSION 0,1,$n,0
  PRODUCTVERSION 0,1,$n,0
@@ -447,10 +447,10 @@ RC
       -Fe"$(cygpath -w "$out/files/_launcher_stub.exe")" -Fo"$(cygpath -w "$stub_obj/")" > "$stub_obj/build.log" 2>&1) ||
       { cat "$stub_obj/build.log"; return 1; }
   fi
-  # Resolve `stillfail-updater.exe` (`win32-$ARCH`): prefer CI-prebuilt `MBUI_UPDATER_BIN`, else local cached output,
+  # Resolve `stillfail-updater.exe` (`win32-$ARCH`): prefer CI-prebuilt `INVAR_UPDATER_BIN`, else local cached output,
   # else build via `pion/updater/scripts/build.sh win32-$ARCH`.
   local updater_target="win32-$ARCH"
-  local updater_bin="${MBUI_UPDATER_BIN:-}"
+  local updater_bin="${INVAR_UPDATER_BIN:-}"
   if [ -z "$updater_bin" ] || [ ! -f "$updater_bin" ]; then
     local cached_updater="$A/out/win-updater/stillfail-updater-$updater_target.exe"
     if [ -f "$cached_updater" ]; then

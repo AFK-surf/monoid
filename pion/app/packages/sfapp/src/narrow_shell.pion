@@ -992,7 +992,7 @@ fn place_top_bar_node(v : view::View, title : () -> String, actions : () -> Opti
 ///|
 /// Progressive blur soft scroll-edge backdrop for floating-pill narrow top bars (iOS 26 UIScrollEdgeEffect.soft):
 /// blurs and veils scrolled content progressively over the lower `fade_h` pt down to `base_h`, degrading to a
-/// solid `p.bg` alpha fade under `MBUI_GLASS=solid`.
+/// solid `p.bg` alpha fade under `INVAR_GLASS=solid`.
 fn narrow_bar_scrim_node(parent : view::View, base_h : (view::View) -> Double, fade_h : (view::View) -> Double) -> Unit {
   sf::top_scroll_edge_node(parent, base_h, fade_h, bg=fn() { sf::theme().p.bg }, shield=true, loc="src/sfapp/narrow_shell.pion@stillfail")
   |> ignore

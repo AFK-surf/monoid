@@ -666,7 +666,7 @@ test "a Windows window's buttons in one liquid glass pill: 104 by 36 round them,
               let rule = collections::arr_filter(t.drawn_rects(), fn(r) { r.2 <= 1.5 && r.3 >= 10.0 && r.1 < 50.0 && r.0 > gx - 20.0 })
               if !(rule.length() == 0) { panic("assert_eq failed at window_keys_wbtest.mbt:566: \{at}: a rule \{repr_array(collections::arr_map(rule, fn(x) { repr_tuple([dmath::format_double_shortest(x.0), dmath::format_double_shortest(x.1), dmath::format_double_shortest(x.2), dmath::format_double_shortest(x.3), (x.4).to_string()]) }))}") }
               if !(window_keys_faults(t) == []) { panic("assert_eq failed at window_keys_wbtest.mbt:567: " + at) }
-              // MBUI_GLASS=solid: the panel's ground and edge, no glass round them
+              // INVAR_GLASS=solid: the panel's ground and edge, no glass round them
               ui::set_glass_solid(Some(true))
               t.frame()
               let solid = window_keys_pill(t)

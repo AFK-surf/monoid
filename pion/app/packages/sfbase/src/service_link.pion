@@ -11,7 +11,7 @@ import "utf16"
 // the app's that gives it there what the Android app's JavascriptInterface (StillFailPreviewNative) gives it: its
 // WebSockets carried through the core (preview.socket), its requests' bodies left here before they go (stash), its top
 // page's fetch() answered here piece by piece as the station sends it (its port), what marking it picks (marked).
-// Every call of the page's a message to the app (mbuiHost.post), in the order made; what the app says back a script it
+// Every call of the page's a message to the app (invarHost.post), in the order made; what the app says back a script it
 // runs in the page (NativeView::script). Nothing the page says is trusted: any script in it may say anything.
 
 ///|
@@ -23,7 +23,7 @@ import "utf16"
 // moved to 00_init_order.pion: body_header
 
 ///|
-/// First in page.js as served here: StillFailPreviewNative made of the page's way to the app (`mbuiHost.post`), each
+/// First in page.js as served here: StillFailPreviewNative made of the page's way to the app (`invarHost.post`), each
 /// call a message in the order made; none answers but fetchPort (a channel of the page's own: what the page says on it
 /// goes to the app, what the app says back comes by `__appPort`) and fetchBytes (false: bytes go as base64). The top
 /// page says first that it is a new page (`p: "page"`): what the page before had open goes with it.

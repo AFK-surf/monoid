@@ -17,7 +17,7 @@
 #                                           which holds the signing lock only for this)
 # The oldest macOS it runs on: still.fail's desktop app's (Electron's: 12.0), MACOSX_DEPLOYMENT_TARGET for clang and
 # cargo alike, and its Info.plist's LSMinimumSystemVersion; an object built for a newer one fails the build.
-# MBUI_BUILD: the build's number (default git rev-list --count HEAD of still.fail). The core's one part is
+# INVAR_BUILD: the build's number (default git rev-list --count HEAD of still.fail). The core's one part is
 # scripts/core.sh's shell-apple: the shell as still.fail's natives have it for its sources.
 set -eo pipefail
 # (a command that fails with nothing said, said by where it was: main 199e1d03's desktop stopped between the build and
@@ -28,7 +28,7 @@ D="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$A"
 now() { python3 -c 'import time;print(time.time())'; }
 secs() { python3 -c "print(f'{$(now)-$1:.1f}')"; }
-N=${MBUI_BUILD:-$(git -C "$SF_SRC" rev-list --count HEAD 2>/dev/null || echo 1)}
+N=${INVAR_BUILD:-$(git -C "$SF_SRC" rev-list --count HEAD 2>/dev/null || echo 1)}
 # STILLFAIL_VARIANT, which app it is built as (as Android's apk.json variants are): preview (the default) still.fail preview, an app
 # beside still.fail's desktop app (fail.still.mbui, its feed mac/mbui); stable and beta still.fail's desktop app itself,
 # to take its place: Electron's ids, names and links (apps/desktop/package.json, build.sh), so that app's updater takes
@@ -96,7 +96,7 @@ PY
   ENV_KV=$STILLFAIL_ENV_KV
   MAC_MIN_VERSION=$STILLFAIL_MAC_MIN_VERSION
   OWN=
-  case ";$ENV_KV;" in *";MBUI_OWN=1;"*) OWN=1 ;; esac
+  case ";$ENV_KV;" in *";INVAR_OWN=1;"*) OWN=1 ;; esac
   SCHEMES=()
   if [ -n "$VARIANT_SCHEMES" ]; then
     IFS=, read -r -a SCHEMES <<< "$VARIANT_SCHEMES"
@@ -267,9 +267,9 @@ else
   strip -S -x "$APPDIR/Contents/MacOS/$EXE"
   # Bundled crash-safe Pion updater helper (pion/updater -> Contents/Helpers/stillfail-updater), cached by input hash.
   # CI restores the helper inline in `desktop-build` (or prebuilds it in `desktop-updater-mac` when updater or
-  # station-toolchain inputs change) and passes `MBUI_UPDATER_BIN` to skip local hashing.
-  if [ -n "${MBUI_UPDATER_BIN:-}" ] && [ -x "$MBUI_UPDATER_BIN" ]; then
-    UPDATER_BIN="$MBUI_UPDATER_BIN"
+  # station-toolchain inputs change) and passes `INVAR_UPDATER_BIN` to skip local hashing.
+  if [ -n "${INVAR_UPDATER_BIN:-}" ] && [ -x "$INVAR_UPDATER_BIN" ]; then
+    UPDATER_BIN="$INVAR_UPDATER_BIN"
   else
     UPDATER_HASH=$({
       printf '%s\n' "$MACOSX_DEPLOYMENT_TARGET"

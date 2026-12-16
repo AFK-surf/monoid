@@ -116,7 +116,7 @@ fn main() -> Unit {
   // `ui::fake_op` / `fake_autofill` / `fake_decode_bytes_after`.
   let native_env = host::native_host().env
   let arg = fn(name : String) -> String { native_env(name) }
-  match arg("MBUI_POINTING") {
+  match arg("INVAR_POINTING") {
     "finger" => ui::set_pointing(Some(ui::Pointing::Finger))
     "mouse" => ui::set_pointing(Some(ui::Pointing::Mouse))
     _ => ()
@@ -212,7 +212,7 @@ fn main() -> Unit {
     }
   }
 
-  let (w, h) = parse_win(arg("MBUI_WIN"))
+  let (w, h) = parse_win(arg("INVAR_WIN"))
   let scale = match parse_double_opt(arg("STILLFAIL_FILM_SCALE")) {
     Some(v) => if v > 0.0 { v } else { 2.0 }
     None => 2.0

@@ -371,7 +371,7 @@ PION_LOG="$OUT/pion-smoke.log"
 : > "$PION_LOG"
 PION_PID=$(
   unset STILLFAIL_CORE_RUNTIME STILLFAIL_APP_BETA
-  MBUI_NO_SINGLE_INSTANCE=1 STILLFAIL_CORE_DATA="$(w "$PION_DATA")" \
+  INVAR_NO_SINGLE_INSTANCE=1 STILLFAIL_CORE_DATA="$(w "$PION_DATA")" \
     node -e '
       const fs = require("node:fs");
       const { spawn } = require("node:child_process");

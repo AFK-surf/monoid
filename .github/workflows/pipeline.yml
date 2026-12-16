@@ -4003,11 +4003,11 @@ jobs:
       - name: Bundle the beta Mac app for signing
         id: bundle
         env:
-          MBUI_BUILD: ${{ needs.plan.outputs.build_number }}
+          INVAR_BUILD: ${{ needs.plan.outputs.build_number }}
         run: |
           set -eu
-          case "$MBUI_BUILD" in ''|*[!0-9]*|0*) echo "::error::desktop-build: missing/invalid plan.outputs.build_number: '$MBUI_BUILD'"; exit 1 ;; esac
-          STILLFAIL_VARIANT=beta STILLFAIL_SIGN_AFTER_BUILD=1 MBUI_UPDATER_BIN="$GITHUB_WORKSPACE/pion/app/out/mac/stillfail-updater-darwin-arm64" \
+          case "$INVAR_BUILD" in ''|*[!0-9]*|0*) echo "::error::desktop-build: missing/invalid plan.outputs.build_number: '$INVAR_BUILD'"; exit 1 ;; esac
+          STILLFAIL_VARIANT=beta STILLFAIL_SIGN_AFTER_BUILD=1 INVAR_UPDATER_BIN="$GITHUB_WORKSPACE/pion/app/out/mac/stillfail-updater-darwin-arm64" \
             bash scripts/with-timeout.sh @$((JOB_END - 40)) bash pion/app/scripts/mac-app.sh build
           exe=pion/app/out/mac/youdid.wtf.app/Contents/MacOS/youdid.wtf
           # (the pure-Pion UI's: Pion's runtime in it, none of MoonBit's generated code; the engine's own
@@ -4384,7 +4384,7 @@ jobs:
         with:
           name: desktop-updater-win-${{ github.sha }}
           path: ${{ runner.temp }}/updater
-      - run: echo "MBUI_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-x64.exe" >> "$GITHUB_ENV"
+      - run: echo "INVAR_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-x64.exe" >> "$GITHUB_ENV"
       - uses: ./.github/actions/msvc
       - name: The Windows natives' keys
         id: native-keys
@@ -4423,7 +4423,7 @@ jobs:
             } >> "$GITHUB_ENV"
           fi
       # The beta app built in the background from here on, as the
-      # release builds it (STILLFAIL_VARIANT, MBUI_BUILD: release.sh takes it as built, STILLFAIL_WIN_BUILT); "Build, pack and sign"
+      # release builds it (STILLFAIL_VARIANT, INVAR_BUILD: release.sh takes it as built, STILLFAIL_WIN_BUILT); "Build, pack and sign"
       # waits for it. The pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui; main's falls
       # back to pion-ui.yml's pion-app-host-windows', which builds the same library), and Visual Studio's own clang, whose
       # MSVC STL alone it takes, for the UI's C and C++ and lld-link (win.sh's link, pion/app/scripts/win.sh)
@@ -4450,7 +4450,7 @@ jobs:
           build=$STILLFAIL_BUILD
           B=$RUNNER_TEMP/build; mkdir -p "$B"
           printf '%s' "$build" > "$B/build"
-          nohup bash -c 'STILLFAIL_VARIANT=beta MBUI_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$build" > /dev/null 2>&1 &
+          nohup bash -c 'STILLFAIL_VARIANT=beta INVAR_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$build" > /dev/null 2>&1 &
           # (its Windows process, for taskkill to stop all it runs (pionc, qbe, clang) where it is cut: below)
           cat "/proc/$!/winpid" > "$B/winpid" 2>/dev/null || true
       # Cache the compiled setup-bare.exe by exact source hash (shared with preview.yml's windows job); intentionally
@@ -4467,7 +4467,7 @@ jobs:
           echo "win.sh: setup-bare (x64) restored from cache"
       - name: The installer's own program
         run: |
-          export MBUI_BUILD="$STILLFAIL_BUILD"
+          export INVAR_BUILD="$STILLFAIL_BUILD"
           bash pion/app/scripts/win.sh setup-bare
       - if: github.ref == 'refs/heads/main' && steps.setup-bare-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -4692,7 +4692,7 @@ jobs:
         with:
           name: desktop-updater-win-${{ github.sha }}
           path: ${{ runner.temp }}/updater
-      - run: echo "MBUI_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-arm64.exe" >> "$GITHUB_ENV"
+      - run: echo "INVAR_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-arm64.exe" >> "$GITHUB_ENV"
       - run: touch "$RUNNER_TEMP/start"
       - name: Build (the beta Windows app for ARM64), started
         id: started
@@ -4700,7 +4700,7 @@ jobs:
           case "${STILLFAIL_BUILD:-}" in ''|*[!0-9]*|0*) echo "::error::desktop-win-arm64: missing/invalid STILLFAIL_BUILD: '${STILLFAIL_BUILD:-}'"; exit 1 ;; esac
           B=$RUNNER_TEMP/build; mkdir -p "$B"
           printf '%s' "$STILLFAIL_BUILD" > "$B/build"
-          nohup bash -c 'STILLFAIL_VARIANT=beta MBUI_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$STILLFAIL_BUILD" > /dev/null 2>&1 &
+          nohup bash -c 'STILLFAIL_VARIANT=beta INVAR_BUILD="$1" bash pion/app/scripts/win.sh build > "$0/log" 2>&1; echo $? > "$0/status"' "$B" "$STILLFAIL_BUILD" > /dev/null 2>&1 &
           cat "/proc/$!/winpid" > "$B/winpid" 2>/dev/null || true
       # Cache compiled x64 + arm64 setup-bare.exe by exact source hash (shared with preview.yml's windows-arm64; includes
       # win-compiler.sh where arm64_env lives; intentionally omits runner image/MSVC version, checked every run by
@@ -4718,7 +4718,7 @@ jobs:
           echo "win.sh: setup-bare (x64 + arm64) restored from cache"
       - name: The installer's two programs
         run: |
-          export MBUI_BUILD="$STILLFAIL_BUILD"
+          export INVAR_BUILD="$STILLFAIL_BUILD"
           bash pion/app/scripts/win.sh setup-bare
       - if: github.ref == 'refs/heads/main' && steps.setup-bare-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6

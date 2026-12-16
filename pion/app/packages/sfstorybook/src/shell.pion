@@ -71,7 +71,7 @@ fn stories_made(root : view::View, first : String) -> Unit {
   // (the library's words, the app's catalog's: what its parts say themselves, 取消 and the like)
   sf::set_words(sfbase::fill)
   ui::set_tree_theme(sf::ui_theme_now)
-  // (the workbench's size of words, input and language, as STILLFAIL_FONT_SCALE, MBUI_POINTING and STILLFAIL_APP_LANG say: matrix.mbt)
+  // (the workbench's size of words, input and language, as STILLFAIL_FONT_SCALE, INVAR_POINTING and STILLFAIL_APP_LANG say: matrix.mbt)
   let env = env_started()
   let tips = sf::TipLayer::new(fn() { Some(root) })
   let all = collections::arr_concat(collections::arr_concat(collections::arr_concat(foundations(), motion_stories(tips)), stories(tips, layer=fn() { Some(root) })), workbench_stories(env))

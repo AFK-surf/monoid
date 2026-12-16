@@ -69,7 +69,7 @@ test("rule 5: this machine's paths, through every symlink spelling, become place
     symlinkSync(work, join(root, "work-link"));
     const mappings = pathMappings({ checkout, work: join(root, "work-link"), station, home });
     const ev = {
-      env: { MBUI_DOWNLOADS_DIR: `${checkout}/pion/app/out/e2e/linux/07/downloads` },
+      env: { INVAR_DOWNLOADS_DIR: `${checkout}/pion/app/out/e2e/linux/07/downloads` },
       in: {
         id: 1,
         value: {
@@ -83,7 +83,7 @@ test("rule 5: this machine's paths, through every symlink spelling, become place
     };
     const [line, text] = makeLines([`CORETRACE ${JSON.stringify(ev)}`, `TEXTREC ${JSON.stringify({ s: [15, 400, 0, `${home}/x`], r: [0, 1] })}`, `TEXTREC {"m":[15,400,0],"r":[1]}`].join("\n"), { mappings });
     const got = JSON.parse(line);
-    assert.equal(got.env.MBUI_DOWNLOADS_DIR, "/test-worktree/pion/app/out/e2e/linux/07/downloads");
+    assert.equal(got.env.INVAR_DOWNLOADS_DIR, "/test-worktree/pion/app/out/e2e/linux/07/downloads");
     assert.equal(got.in.value.root, "/test-station/home");
     assert.deepEqual(got.in.value.files, ["/test-e2e/files/e2e-photo.jpg", "/test-e2e/run/x"]);
     assert.equal(got.in.value.tool, "/test-workspace/invar/x");

@@ -63,11 +63,14 @@ export function hasWebgpu(
   }
 }
 
-/** Whether `search` explicitly opts into the WebGPU backend (matches host.js `requestedBackend()`). */
+/** Whether `search` explicitly opts into the WebGPU backend (matches host.js `requestedBackend()`): `INVAR_WEB_BACKEND`,
+ *  else, where an address does not give it at all, the name it had before (`MBUI_WEB_BACKEND`), as host.js's `env`
+ *  reads it, so a link from before still boots what it asked for (the old name may go after 2026-12-24). */
 export function wantsWebgpu(search: string): boolean {
   if (!search) return false;
   try {
-    const raw = new URLSearchParams(search).get("MBUI_WEB_BACKEND");
+    const q = new URLSearchParams(search);
+    const raw = q.get("INVAR_WEB_BACKEND") ?? q.get("MBUI_WEB_BACKEND");
     return (raw ?? "").trim().toLowerCase() === "webgpu";
   } catch {
     return false;

@@ -704,7 +704,7 @@ EOF
   mkdir -p "$T17"
   cp -a "$T15/Old.app" "$T17/TargetGraceOk.app"
   cp -a "$T15/Target1.app" "$T17/NewGraceOk.app"
-  # Spawn a transient process inside TargetGraceOk.app that exits after ~0.4s (simulating MBUI_WINDOW_OF child)
+  # Spawn a transient process inside TargetGraceOk.app that exits after ~0.4s (simulating INVAR_WINDOW_OF child)
   cat > "$T17/transient.c" <<EOF
 #include <unistd.h>
 int main(void) { usleep(800000); return 0; }
@@ -867,7 +867,7 @@ if [ "$(uname -s)" = "Linux" ] && [ -f "$ROOT/pion/app/linux/install.sh" ]; then
   XDG_DATA_HOME="$XDG_TEST" sh "$T19/pkg201/install.sh" >/dev/null
   grep -q '"phase":"staged"' "$XDG_TEST/fail.still.mbui/updater/state.json"
   [ -d "$XDG_TEST/fail.still.mbui/releases/199" ]
-  grep -q 'export MBUI_APP_ID=' "$XDG_TEST/fail.still.mbui/app/stillfail"
+  grep -q 'export INVAR_APP_ID=' "$XDG_TEST/fail.still.mbui/app/stillfail"
   env -i PATH="$PATH" HOME="$HOME" "$XDG_TEST/fail.still.mbui/app/stillfail"
   grep -q '"phase":"committed"' "$XDG_TEST/fail.still.mbui/updater/state.json"
   grep -q '"currentBuild":201' "$XDG_TEST/fail.still.mbui/updater/state.json"

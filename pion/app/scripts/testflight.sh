@@ -69,14 +69,14 @@ profile() {
 profile app "$IOS_BUNDLE_ID"
 profile share "$IOS_BUNDLE_ID.share"
 export APP=stillfail STILLFAIL_IOS_SDK=iphoneos STILLFAIL_IOS_ID=$IOS_BUNDLE_ID STILLFAIL_IOS_PRODUCT=$RELEASE_PRODUCT
-export MBUI_BUILD=$RELEASE_BUILD STILLFAIL_IOS_BUILD=$RELEASE_BUILD STILLFAIL_IOS_VERSION=$RELEASE_VERSION SF_SRC=$PWD
+export INVAR_BUILD=$RELEASE_BUILD STILLFAIL_IOS_BUILD=$RELEASE_BUILD STILLFAIL_IOS_VERSION=$RELEASE_VERSION SF_SRC=$PWD
 bash "$D/ios.sh" build
 APPDIR=$PWD/pion/app/out/ios-device/MBUI.app
 SHARE=$APPDIR/PlugIns/Share.appex
 for kind in app share; do
   bundle=$APPDIR; bid=$IOS_BUNDLE_ID
   if [ "$kind" = share ]; then bundle=$SHARE; bid=$bid.share; fi
-  for pair in "CFBundleIdentifier=$bid" "CFBundleName=$IOS_APP_NAME" "CFBundleDisplayName=$IOS_APP_NAME" "CFBundleVersion=$RELEASE_BUILD" "CFBundleShortVersionString=$RELEASE_VERSION" "MBUIAppGroup=$IOS_APP_GROUP"; do
+  for pair in "CFBundleIdentifier=$bid" "CFBundleName=$IOS_APP_NAME" "CFBundleDisplayName=$IOS_APP_NAME" "CFBundleVersion=$RELEASE_BUILD" "CFBundleShortVersionString=$RELEASE_VERSION" "InvarAppGroup=$IOS_APP_GROUP"; do
     [ "$(/usr/libexec/PlistBuddy -c "Print :${pair%%=*}" "$bundle/Info.plist")" = "${pair#*=}" ] || fail "built $kind ${pair%%=*} mismatch"
   done
   cp "$T/$kind.mobileprovision" "$bundle/embedded.mobileprovision"

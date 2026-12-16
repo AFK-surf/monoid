@@ -19,7 +19,7 @@ import "view"
 //    - Post-close (`>= 620ms`): menu unmounts cleanly, trigger pill returns to resting `y` and `w` with `merge == 0.0`.
 // 2. Non-pill plain button anchor (80×36): scales into button (`< 0.65` mid-exit) without stacking an extra glass droplet.
 // 3. Context menu 1×1 point anchor (`at_point`): never emits a bridge and keeps `0.97..1.0` scale.
-// 4. `MBUI_GLASS=solid` fallback: 0 `kind == 6` instances throughout entrance, rest, and exit, with clean audit.
+// 4. `INVAR_GLASS=solid` fallback: 0 `kind == 6` instances throughout entrance, rest, and exit, with clean audit.
 
 ///|
 // moved to 00_init_order_test.pion: bridge_test_settle_ms
@@ -342,7 +342,7 @@ test "1x1 point anchor context menu never emits a capillary bridge and keeps 0.9
 }
 
 ///|
-test "MBUI_GLASS=solid emits zero liquid glass instances across pill menu entrance, rest, and exit" {
+test "INVAR_GLASS=solid emits zero liquid glass instances across pill menu entrance, rest, and exit" {
   let cleanup = fn() -> Unit {
     {
       ui::set_glass_solid(Option::None)
@@ -995,7 +995,7 @@ fn reduce_case(env : Array[(String, String)]) -> (ui::Tester, signals::Ref[Optio
 }
 
 ///|
-test "MBUI_REDUCE_MOTION=1 opens a pill's panel where and as it opens otherwise, only at once" {
+test "INVAR_REDUCE_MOTION=1 opens a pill's panel where and as it opens otherwise, only at once" {
   let cleanup = fn() -> Unit {
     {
       ui::set_glass_solid(Option::None)
@@ -1016,7 +1016,7 @@ test "MBUI_REDUCE_MOTION=1 opens a pill's panel where and as it opens otherwise,
 
       let glass_at_rest = t.drawn_glass().length()
       // (motion reduced: the same panel in the same place in the frame it opens, nothing left to move)
-      let (r, info_ref) = reduce_case([("MBUI_REDUCE_MOTION", "1")])
+      let (r, info_ref) = reduce_case([("INVAR_REDUCE_MOTION", "1")])
       if !(r.drawn_glass().length() == 1) { panic("assert_eq failed at popover_bridge_wbtest.mbt:1015: 1 resting pill before open") }
       let (ix, iy, iw, ih) = collections::opt_unwrap(info_ref.v).placed_window_now()
       r.press_at(ix + iw * 0.5, iy + ih * 0.5)

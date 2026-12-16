@@ -6,7 +6,7 @@ import "ui"
 
 // Tests for `drawer_node` (iOS 26 floating liquid-glass side drawer) and upgraded `glass_sheet()`:
 // Leading/Trailing layout, open/close, slow drag snap-back, threshold & fling dismiss, rubber-band clamp (<= 16pt),
-// Escape / scrim outside tap / takes_back dismissal, MBUI_GLASS=solid degradation, zero t.audit() warnings,
+// Escape / scrim outside tap / takes_back dismissal, INVAR_GLASS=solid degradation, zero t.audit() warnings,
 // 60/120/24/7 fps invariance against the slide spring's closed form, and 60fps frame-by-frame open, below-threshold
 // snap-back and close (no frame jumps, off-screen before unmounting).
 
@@ -345,7 +345,7 @@ test "drawer_surface_decorate gates glass, shadow, and solid-mode hairline by ac
   t.draw()
   let glass = t.drawn_glass()
   if !((glass.length(), collections::arr_filter(glass, fn(g) { g.4 == 6 }).length(), outside_shadows(t)) == (1, 1, [glass_overlay_shadow()])) { panic("assert_eq failed at drawer_node_wbtest.mbt:246") }
-  // Active in MBUI_GLASS=solid mode: zero glass, zero outside shadow
+  // Active in INVAR_GLASS=solid mode: zero glass, zero outside shadow
   ui::set_glass_solid(Some(true))
   t.draw()
   if !((t.drawn_glass().length(), outside_shadows(t)) == (0, [])) { panic("assert_eq failed at drawer_node_wbtest.mbt:250") }

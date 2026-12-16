@@ -133,10 +133,10 @@ pub fn start(data_dir? : String, cloud? : String, beta? : Bool) -> Bool {
 
 ///|
 /// The core's bus on for the core about to start (`core_bus::enable`), where it runs in this process: its frames come
-/// as values from then on. Not while the host keeps the run's tape (MBUI_DRAW_LOG=1), whose MSG lines are the
+/// as values from then on. Not while the host keeps the run's tape (INVAR_DRAW_LOG=1), whose MSG lines are the
 /// messages' text: a marker kept there would read as nothing as it is given again.
 fn bus_on() -> Unit {
-  if bus_supported() && hostapi::env("MBUI_DRAW_LOG") != "1" {
+  if bus_supported() && hostapi::env("INVAR_DRAW_LOG") != "1" {
     // (views typed where the app reads them so, and nothing keeps the messages' text: a run's trace)
     core_bus_gen.v = core_bus::enable(typed=typed_views_on.v && tracer.v is Option::None)
   } else {
@@ -158,7 +158,7 @@ fn bus_off() -> Unit {
 /// Whether the views the core may hand this app typed (the `chats` list, a `chat`) come so from the next start on:
 /// their value then holds what the list says beside its rows, or the chat beside its messages, alone, and the rows are
 /// read of `typed_of` (sfbase's), the messages of `typed_messages_beside`. Not for
-/// an app that prints or keeps the values' text (MBUI_CORE_DUMP, a run's trace, MBUI_DRAW_LOG: those take JSON), nor
+/// an app that prints or keeps the values' text (INVAR_CORE_DUMP, a run's trace, INVAR_DRAW_LOG: those take JSON), nor
 /// one that reads the list's JSON itself (the TUI).
 pub fn typed_views(on : Bool) -> Unit {
   typed_views_on.v = on
@@ -875,10 +875,10 @@ pub fn set_decode_foreground(check : () -> Bool) -> Unit {
 
 ///|
 /// Whether what goes between the app and the core is counted: while the device's performance record is kept, or with
-/// MBUI_PROBE=1 (Invar's probe, which says perf_said's line on the log: a Mac's, which keeps no record).
+/// INVAR_PROBE=1 (Invar's probe, which says perf_said's line on the log: a Mac's, which keeps no record).
 fn perf_counts() -> Bool {
   if probe_env.v < 0 {
-    { let r = probe_env; r.v = (if hostapi::env("MBUI_PROBE") == "1" { 1 } else { 0 }) }
+    { let r = probe_env; r.v = (if hostapi::env("INVAR_PROBE") == "1" { 1 } else { 0 }) }
   }
   probe_env.v == 1 || hostapi::perf_recording()
 }

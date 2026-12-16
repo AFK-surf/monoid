@@ -21,7 +21,7 @@ import "utf16"
 // nodes made, let go, laid out, words measured (Tester::tree_frames, a device's FrameDone counts) and why the frame was
 // built (Tester::built_why), then the most of them, the peak, as a row of the gate would be written
 // (`"<event>": (made, let_go, laid, measured),`). Its frames are a host's, `period` apart (Tester::set_frame_period):
-// each test walks them at 60 and at 120 a second itself, whatever MBUI_TEST_FPS says. Motion as a phone has it (not
+// each test walks them at 60 and at 120 a second itself, whatever INVAR_TEST_FPS says. Motion as a phone has it (not
 // reduced, as the sweep's are) unless said; how what moves goes is not judged here (it counts work, as the sweep does).
 // A place of the bar switched to and Home switched back to are held (2026-11-12, as places came to be kept): the first
 // visit of a place made as nodes makes it, Home come back to makes nothing and lays out only the stack's few (6), what
@@ -65,7 +65,7 @@ fn home_again_open(tag : String, period : Double, reduced? : Bool, checks? : Boo
       }
     }
   }
-  let t = ui::Tester::new(fn(x) { sfapp::view(x, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), corners_held=false, words_over_held=false, env=collections::arr_concat([("STILLFAIL_LOCALE", "zh")], (if reduced { [("MBUI_REDUCE_MOTION", "1")] } else { [] })), loc="src/sfapp_realsize/home_again_test.mbt:56:11-66:4@stillfail")
+  let t = ui::Tester::new(fn(x) { sfapp::view(x, made()) }, tree=fn(root) { sfapp::app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=sfapptest::test_window_corner(platform), corners_held=false, words_over_held=false, env=collections::arr_concat([("STILLFAIL_LOCALE", "zh")], (if reduced { [("INVAR_REDUCE_MOTION", "1")] } else { [] })), loc="src/sfapp_realsize/home_again_test.mbt:56:11-66:4@stillfail")
   t.motion_unjudged(true)
   if !checks {
     t.check_looks(false)

@@ -59,7 +59,7 @@ node -e 'process.stdout.write(JSON.stringify({id:process.argv[1],name:process.ar
       [
         "-c",
         `set -euo pipefail
-export STILLFAIL_IN_WIN_SH=1 MBUI_BUILD=9999 STILLFAIL_VARIANT="$1"
+export STILLFAIL_IN_WIN_SH=1 INVAR_BUILD=9999 STILLFAIL_VARIANT="$1"
 . "$2/scripts/win.sh"
 [ -z "\${STILLFAIL_REAL_MOON:-}" ] || { echo "unexpected STILLFAIL_REAL_MOON=\$STILLFAIL_REAL_MOON" >&2; exit 2; }
 variant

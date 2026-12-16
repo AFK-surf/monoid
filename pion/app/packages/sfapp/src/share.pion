@@ -15,7 +15,7 @@ import "view"
 //
 // In: what another app shares into still.fail (Android's share sheet: ACTION_SEND of a link, some text or files,
 // ACTION_SEND_MULTIPLE of files, iOS's share extension's as the app next comes to the front, @ui.shared_in;
-// MBUI_SHARE_TEXT and STILLFAIL_SHARE_TITLE for scripted runs, the host's MBUI_SHARE_FILES on macOS and iOS) opens one
+// INVAR_SHARE_TEXT and STILLFAIL_SHARE_TITLE for scripted runs, the host's INVAR_SHARE_FILES on macOS and iOS) opens one
 // sheet: what is shared at its top (its title, the app's subject or its first line; a link's mark or text's), 发到
 // the chats it can go to (the core's `shareIn` view: the one a thing from the same site went to last first, saying so;
 // 搜索 from six chats), 新 chat last (then which station,
@@ -224,7 +224,7 @@ fn share_in_frame(c : ui::Ctx, src : sfbase::Source) -> Unit {
       share_in.env_taken.set(true)
     } else if !share_in.env_taken.get() {
       share_in.env_taken.set(true)
-      let words = ui::env("MBUI_SHARE_TEXT")
+      let words = ui::env("INVAR_SHARE_TEXT")
       if words != "" {
         let title = ui::env("STILLFAIL_SHARE_TITLE")
 

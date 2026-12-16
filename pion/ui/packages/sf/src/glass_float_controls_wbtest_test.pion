@@ -9,7 +9,7 @@ import "view"
 // 1. Default liquid glass mode in Light & Dark: exactly 1 `kind == 6` glass surface (single-layer, zero nesting),
 //    outside-only float shadow (`shadow_outside == true`), zero extra solid ground fill rects on the control, and clean
 //    `Tester::audit()`.
-// 2. `MBUI_GLASS=solid` (`@ui.set_glass_solid(Some(true))`) fallback mode in Light & Dark: 0 glass instances, opaque
+// 2. `INVAR_GLASS=solid` (`@ui.set_glass_solid(Some(true))`) fallback mode in Light & Dark: 0 glass instances, opaque
 //    fallback fill (`panel_ground()` for the pick bar, `glass_floating().solid` for the round button: the capsules'
 //    over the composer), 0.5pt `control_edge_w` hairline `theme().p.line` border, and clean `Tester::audit()`.
 // 3. The round button's glass is the composer-top capsules' (`glass_floating()`): its liquid instance's blur, tint,
@@ -46,7 +46,7 @@ fn float_control_tester(kind : String, dark : Bool, solid : Bool) -> ui::Tester 
 }
 
 ///|
-test "pick_bar_node and float_button_node use single-layer liquid glass with shadow_outside and degrade cleanly under MBUI_GLASS=solid" {
+test "pick_bar_node and float_button_node use single-layer liquid glass with shadow_outside and degrade cleanly under INVAR_GLASS=solid" {
   for kind in ["pick_bar", "float_button"] {
     for dark in [false, true] {
       // 1. Default liquid glass mode
@@ -92,7 +92,7 @@ test "pick_bar_node and float_button_node use single-layer liquid glass with sha
       let glass_audits = t.audit()
       if !((kind, dark, glass.length(), liquid_count, outside_shadow, has_shell_solid_fill, glass_edges.length(), glass_audits) == (kind, dark, 1, 1, true, false, 0, [])) { panic("assert_eq failed at glass_float_controls_wbtest.mbt:100") }
 
-      // 2. Solid fallback mode (`MBUI_GLASS=solid`)
+      // 2. Solid fallback mode (`INVAR_GLASS=solid`)
       let ts = float_control_tester(kind, dark, true)
       let solid_glass_count = ts.drawn_glass().length()
       let has_solid_ground = collections::arr_iter(ts.drawn_rects()).any(fn(r) { r.4 == expected_solid })
@@ -139,7 +139,7 @@ fn float_pill_tester(dark : Bool, solid : Bool, platform : Int, pressed : signal
 }
 
 ///|
-test "float_pill_group_node: one capsule of glass_floating() liquid glass round three float_pill_item_node buttons, concentric, each pressed alone, lit where pressed; solid under MBUI_GLASS=solid" {
+test "float_pill_group_node: one capsule of glass_floating() liquid glass round three float_pill_item_node buttons, concentric, each pressed alone, lit where pressed; solid under INVAR_GLASS=solid" {
   for dark in [false, true] {
     for platform in [0, 2] {
       let at = "dark=\{dark} platform=\{platform}"
@@ -252,7 +252,7 @@ test "page_card_node glass=true decorates both layered=true and layered=false wi
       let liquid_count = collections::arr_filter(glass, fn(g) { g.4 == 6 }).length()
       if !((at, host_seen.v, glass.length(), liquid_count, has_outside_shadow(t), t.corner_faults(), t.audit()) == (at, true, 1, 1, true, [], [])) { panic("assert_eq failed at glass_float_controls_wbtest.mbt:284") }
 
-      // MBUI_GLASS=solid fallback: 0 glass + 1pt overlay_solid_edge + panel_ground
+      // INVAR_GLASS=solid fallback: 0 glass + 1pt overlay_solid_edge + panel_ground
       presenters_reset()
       let ts = ui::Tester::new(fn(_c) { }, w=500.0, h=400.0, dark=dark, platform=0, loc="src/controls/glass_float_controls_wbtest.mbt:291:16-291:81@ui")
       set_dark(Some(dark))

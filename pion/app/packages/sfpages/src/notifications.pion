@@ -480,9 +480,9 @@ fn notify_preview_node(b : view::View, core : settings::Core, here : () -> setti
 
 ///|
 /// The app's own icon as the system draws it (its launcher icon, src/sf's drawables): still.fail's or youdid.wtf's
-/// where the app is still.fail's own (MBUI_OWN), else still.fail preview's.
+/// where the app is still.fail's own (INVAR_OWN), else still.fail preview's.
 fn app_icon_name() -> String {
-  if ui::env("MBUI_OWN") != "1" {
+  if ui::env("INVAR_OWN") != "1" {
     "launcher_icon"
   } else if ui::env("STILLFAIL_APP_BETA") == "1" {
     "launcher_icon_beta"

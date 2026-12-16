@@ -312,7 +312,7 @@ fn fs_elsewhere_read_journey(seed : Int) -> Option[String] {
 /// it comes, once and in order, never an unread line over any of them nor one gone and back, and read as it comes (the
 /// station's read mark up to the last while the chat stays open); left and opened again, no unread line over them.
 /// With motion (as a person keeps it by default) a message said live comes in moving and is seen whole once in; with
-/// motion reduced (`MBUI_REDUCE_MOTION`) it comes at once, and is seen whole in the frame it comes.
+/// motion reduced (`INVAR_REDUCE_MOTION`) it comes at once, and is seen whole in the frame it comes.
 fn fs_live_journey(seed : Int, motion : Bool) -> Option[String] {
   let journey = if motion { "live" } else { "live_reduced" }
   let fs = Fs::new(seed, motion=motion)

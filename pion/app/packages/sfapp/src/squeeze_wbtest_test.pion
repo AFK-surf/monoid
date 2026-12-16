@@ -72,7 +72,7 @@ fn screen_in(mode : String, win : (String, Double, Double, Int, String), lang : 
     }
   }
   let made_at = if moves_held { screen_here(loc="src/sfapp/squeeze_wbtest.mbt:73:33-73:46@stillfail") } else { loc }
-  let env = [("STILLFAIL_LOCALE", lang), ("MBUI_REDUCE_MOTION", "1")]
+  let env = [("STILLFAIL_LOCALE", lang), ("INVAR_REDUCE_MOTION", "1")]
   if dark { env.push(("STILLFAIL_DARK", "1")) }
   if comma { env.push(("STILLFAIL_LOOK", "comma")) }
   let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=platform, window_corner=test_window_corner(platform), window_inset=window_inset, corners_held=false, words_over_held=moves_held, keeps_sources=comma, env=env, loc=made_at)

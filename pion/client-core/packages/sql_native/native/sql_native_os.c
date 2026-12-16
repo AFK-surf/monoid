@@ -152,14 +152,14 @@ int32_t sqn_unlink_if_exists(const char *path) {
 #endif
 }
 
-// How long (ms) an account's database is waited for as it opens: none in a window of the app's own (`MBUI_WINDOW`
+// How long (ms) an account's database is waited for as it opens: none in a window of the app's own (`INVAR_WINDOW`
 // set), which holds them all as long as it runs; else as long as a statement waits.
 int32_t sqn_open_wait_ms(void) {
 #ifdef _WIN32
     wchar_t w[2];
-    return GetEnvironmentVariableW(L"MBUI_WINDOW", w, 2) > 0 ? 0 : 5000;
+    return GetEnvironmentVariableW(L"INVAR_WINDOW", w, 2) > 0 ? 0 : 5000;
 #else
-    const char *w = getenv("MBUI_WINDOW");
+    const char *w = getenv("INVAR_WINDOW");
     return w != NULL && w[0] != '\0' ? 0 : 5000;
 #endif
 }

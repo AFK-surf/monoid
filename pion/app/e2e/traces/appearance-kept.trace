@@ -1,7 +1,7 @@
 {"settings":{"w":390.0,"h":844.0,"scale":2,"platform":2,"pointing":1,"utc":0,"motion":0,"glass":0,"dark":0,"inset":0,"ime":0,"copy":0,"font":1,"from":"replay"}}
 {"start":"signal-appearance-snapshot-v2"}
 {"step":"drive-seed 133847"}
-{"env":{"STILLFAIL_APP_CLOUD":"http://127.0.0.1:28840","STILLFAIL_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794116632}","MBUI_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/01-appearance_kept/downloads"}}
+{"env":{"STILLFAIL_APP_CLOUD":"http://127.0.0.1:28840","STILLFAIL_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794116632}","INVAR_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/01-appearance_kept/downloads"}}
 {"host":{"localStation":null}}
 {"out":{"id":1,"call":"client.device","params":{"client":"still.fail mbui","app":"android","model":""}},"w":1794116355336.928}
 {"out":{"id":2,"subscribe":{"topic":"prefs"},"keyed":true},"w":1794116355337.388}
@@ -14,7 +14,7 @@
 {"out":{"id":6,"subscribe":{"topic":"downloads"},"keyed":true},"w":1794116355460.344}
 {"step":"# written by scripts/rerecord.sh from its test (src/sfreplay/emit.mbt): not edited by hand","w":1794116355473.287}
 {"step":"timeout 90000","w":1794116355473.308}
-{"step":"#env MBUI_PLATFORM=android","w":1794116355473.314}
+{"step":"#env INVAR_PLATFORM=android","w":1794116355473.314}
 {"step":"answered client.device","w":1794116355473.318}
 {"in":{"id":4,"value":[{"account":{"sub":"alice","email":"alice@example.test","name":"Name of alice","picture":"https://example.test/p.png"},"workspaces":[{"id":"01M6WTN8VP4RM54MSPN2N70NPG","name":"Dev","role":"owner","created_at":1794116330,"stations":1,"members":1,"relays":[],"time":{"created_at":{"past":true,"at":1794116330000,"ago":"刚刚","full":"11/8 13:38:50","until":"1 分钟内"}}}],"invitations":[],"relay_url":"http://127.0.0.1:28838","loaded":true,"beta":true}]},"w":1794116355480.453}
 {"in":{"id":5,"value":{"items":[],"lines":[]}},"w":1794116355480.496}

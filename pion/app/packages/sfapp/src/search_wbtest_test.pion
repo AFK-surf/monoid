@@ -422,7 +422,7 @@ test "with a mouse too, the sidebar's list starts past its search; scrolled up i
 }
 
 ///|
-test "小屏: tucked home search emits zero hidden glass, pulled-down search and open search bar emit single-layer liquid glass, and MBUI_GLASS=solid degrades cleanly" {
+test "小屏: tucked home search emits zero hidden glass, pulled-down search and open search bar emit single-layer liquid glass, and INVAR_GLASS=solid degrades cleanly" {
   for solid in [false, true] {
     let t = tester("home")
     ui::set_glass_solid(if solid { Some(true) } else { Option::None })

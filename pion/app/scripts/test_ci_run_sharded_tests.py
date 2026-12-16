@@ -17,15 +17,15 @@ Verifies:
    exit 1 (NEVER shift onto the adjacent passing test).
 9. Allowlisted known-fail tests run in 1-test chunks, never splitting normal batches.
 10. `--fps 60,120` parses positive ints, rejects invalid values (exit 2), and passes
-    `MBUI_TEST_FPS` per pass into `run_chunk` (both batch and isolated fallback).
+    `INVAR_TEST_FPS` per pass into `run_chunk` (both batch and isolated fallback).
 11. `--weights-file` LPT sharding, heavy-singleton isolation, invalid weight rejection.
 12. Build-only and normal save/reuse round-trips and fail-closed metadata checks.
 13. The testbin comes from `pionc test --release --no-run --json -o <tmp>/testbin` (a stand-in
     `pionc`): its env reaches the testbin, and a failed build, non-JSON output, `ok` not true,
     zero or two binaries, a binary elsewhere or not executable, or a test list out of order exits 2.
 14. Unified single-pool `--motion-fps` mode: runs normal + motion 60/120fps in one worker pool on
-    one linked testbin, strips `MBUI_TEST_MOTION`/`MBUI_TEST_FPS` from normal pass, passes
-    `MBUI_TEST_MOTION=judge` + `MBUI_TEST_FPS=<fps>` to motion passes, attributes motion-only
+    one linked testbin, strips `INVAR_TEST_MOTION`/`INVAR_TEST_FPS` from normal pass, passes
+    `INVAR_TEST_MOTION=judge` + `INVAR_TEST_FPS=<fps>` to motion passes, attributes motion-only
     failures with `[motion <fps>fps]`, honors `--motion-known-fail-file` and `--motion-shard`,
     and rejects invalid `--motion-*` flags (exit 2).
 """
@@ -309,7 +309,7 @@ def main() -> int:
             return 1
         print("PASS 9/12: known-fail tests isolated into 1-test chunks without splitting normal batches")
 
-        # 10) --fps parsing, CLI validation (exit 2), and per-pass MBUI_TEST_FPS env propagation
+        # 10) --fps parsing, CLI validation (exit 2), and per-pass INVAR_TEST_FPS env propagation
         if runner_mod.parse_fps_list(None) != [None] or runner_mod.parse_fps_list("60, 120") != [60, 120]:
             sys.stderr.write("CASE 10 FAILED: parse_fps_list mismatch\n")
             return 1
@@ -330,7 +330,7 @@ def main() -> int:
             "import os, sys",
             "tok = sys.argv[2]",
             "ids = sys.argv[3:]",
-            "fps = os.environ.get('MBUI_TEST_FPS', '')",
+            "fps = os.environ.get('INVAR_TEST_FPS', '')",
             "if fps != '120':",
             "    print(f'wrong fps={fps}', file=sys.stderr)",
             "    sys.exit(1)",
@@ -339,12 +339,12 @@ def main() -> int:
             "    print(tok)",
         ]) + "\n")
         os.chmod(fake_bin, 0o755)
-        res_ok = runner_mod.run_chunk(fake_bin, [(0, "t0"), (1, "t1")], env=dict(os.environ, MBUI_TEST_FPS="120"))
-        res_bad = runner_mod.run_chunk(fake_bin, [(0, "t0"), (1, "t1")], env=dict(os.environ, MBUI_TEST_FPS="60"))
+        res_ok = runner_mod.run_chunk(fake_bin, [(0, "t0"), (1, "t1")], env=dict(os.environ, INVAR_TEST_FPS="120"))
+        res_bad = runner_mod.run_chunk(fake_bin, [(0, "t0"), (1, "t1")], env=dict(os.environ, INVAR_TEST_FPS="60"))
         if [(n, ok) for n, ok, _, _ in res_ok] != [("t0", True), ("t1", True)] or [(n, ok) for n, ok, _, _ in res_bad] != [("t0", False), ("t1", False)] or "wrong fps=60" not in res_bad[0][3]:
             sys.stderr.write(f"CASE 10 FAILED: res_ok={res_ok} res_bad={res_bad}\n")
             return 1
-        print("PASS 10/12: --fps parses/validates and propagates MBUI_TEST_FPS per pass (batch & fallback)")
+        print("PASS 10/12: --fps parses/validates and propagates INVAR_TEST_FPS per pass (batch & fallback)")
 
         # 11) --weights-file LPT partitioning (exact disjoint union), heavy-singleton isolation, and invalid weight rejection
         w_file = os.path.join(tmp, "weights.json")
@@ -479,7 +479,7 @@ def main() -> int:
             "mode = os.environ['STUB_MODE']",
             "if args[:5] != ['test', '--release', '--no-run', '--json', '-o'] or len(args) != 7:",
             "    print(f'unexpected pionc args {args}', file=sys.stderr); sys.exit(9)",
-            "if 'MBUI_TEST_MOTION' in os.environ or 'MBUI_TEST_FPS' in os.environ:",
+            "if 'INVAR_TEST_MOTION' in os.environ or 'INVAR_TEST_FPS' in os.environ:",
             "    print('motion/fps env leaked into the build', file=sys.stderr); sys.exit(9)",
             "out = args[5]",
             "if mode == 'rc':",
@@ -507,7 +507,7 @@ def main() -> int:
             "print(json.dumps({'ok': mode != 'notok', 'no_run': True, 'binaries': bins}))",
         ]) + "\n")
         os.chmod(stub_pionc, 0o755)
-        stub_env = dict(env, PIONC=stub_pionc, MBUI_TEST_MOTION="judge")
+        stub_env = dict(env, PIONC=stub_pionc, INVAR_TEST_MOTION="judge")
         r13_ok = run_runner(
             [exact_pkg, "--shard", "1/1", "--include-file", "alpha_test.pion", "--fps", "60,120"],
             dict(stub_env, STUB_MODE="ok"),
@@ -560,8 +560,8 @@ def main() -> int:
             "    'import os, sys',",
             "    'tok = sys.argv[2]',",
             "    'ids = [int(x) for x in sys.argv[3:]]',",
-            "    'motion = os.environ.get(\"MBUI_TEST_MOTION\", \"\")',",
-            "    'fps = os.environ.get(\"MBUI_TEST_FPS\", \"\")',",
+            "    'motion = os.environ.get(\"INVAR_TEST_MOTION\", \"\")',",
+            "    'fps = os.environ.get(\"INVAR_TEST_FPS\", \"\")',",
             "    'fail_fps = os.environ.get(\"STUB_FAIL_MOTION_FPS\", \"\")',",
             "    'if motion == \"\":',",
             "    '    if fps != \"\":',",
@@ -582,8 +582,8 @@ def main() -> int:
             "print(json.dumps({'ok': True, 'no_run': True, 'binaries': [entry]}))",
         ]) + "\n")
         os.chmod(motion_stub_pionc, 0o755)
-        # Deliberately set ambient MBUI_TEST_MOTION=judge & MBUI_TEST_FPS=99 to verify normal pass strips them!
-        m_env = dict(env, PIONC=motion_stub_pionc, MBUI_TEST_MOTION="judge", MBUI_TEST_FPS="99")
+        # Deliberately set ambient INVAR_TEST_MOTION=judge & INVAR_TEST_FPS=99 to verify normal pass strips them!
+        m_env = dict(env, PIONC=motion_stub_pionc, INVAR_TEST_MOTION="judge", INVAR_TEST_FPS="99")
         r14_ok = run_runner(
             [
                 exact_pkg,

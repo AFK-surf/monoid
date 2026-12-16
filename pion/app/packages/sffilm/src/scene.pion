@@ -82,8 +82,8 @@ pub fn source(arg : (String) -> String) -> () -> sfbase::Source {
             None => ()
           }
         }
-        if arg("MBUI_WINDOW") != "" {
-          let w = arg("MBUI_WINDOW")
+        if arg("INVAR_WINDOW") != "" {
+          let w = arg("INVAR_WINDOW")
           sfbase::lone_page.v = sfbase::window_page(w)
           sfbase::set_startup_window_owner(sfbase::window_page_owner_of(w))
         }

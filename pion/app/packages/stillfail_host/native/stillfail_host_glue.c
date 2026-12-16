@@ -266,7 +266,7 @@ static void host_posix_init_env(void) {
 #include <shlobj.h>
 #include "stillfail_host_win_dir.h"
 
-/* invar's Windows host (`win_life.h`): the app's identity and its own environment (its resources' RCDATA MBUI_ENV
+/* invar's Windows host (`win_life.h`): the app's identity and its own environment (its resources' RCDATA INVAR_ENV
  * over the process's), as the Hermes core's `win_core.c` read them. */
 extern const wchar_t *mb_win_app_id(void);
 extern const wchar_t *mb_win_app_name(void);
@@ -314,7 +314,7 @@ static const char *host_win_data_dir(void) {
         return cached;
     }
     char *core_data = host_win_utf8(_wgetenv(L"STILLFAIL_CORE_DATA"));
-    char *own = host_win_utf8(mb_win_env(L"MBUI_OWN"));
+    char *own = host_win_utf8(mb_win_env(L"INVAR_OWN"));
     char *name = host_win_utf8(mb_win_app_name());
     char *id = host_win_utf8(mb_win_app_id());
     char *roaming = host_win_known_folder(&host_win_roaming);
@@ -375,7 +375,7 @@ static const char *stillfail_host_data_dir(void) {
 /* Run before `main()` (single-threaded, before any `pion_pkg_*_init_consts()` or `host::install()`):
  * carry the environment's old names to their new ones (`env_renamed.h`), then populate default `STILLFAIL_LOCALE` /
  * `STILLFAIL_DEVICE_NAME` / `STILLFAIL_DEVICE_MODEL` with zero `setenv` race.
- * Startup `STILLFAIL_READONLY` / `STILLFAIL_CALL_LOG` / `MBUI_CORE_DUMP` reads are handled natively by
+ * Startup `STILLFAIL_READONLY` / `STILLFAIL_CALL_LOG` / `INVAR_CORE_DUMP` reads are handled natively by
  * `invar/packages/hostapi` (`startup_default_host()` -> `halt::get_env`). */
 __attribute__((constructor)) static void stillfail_host_pre_init(void) {
     pion_env_renamed_carry();

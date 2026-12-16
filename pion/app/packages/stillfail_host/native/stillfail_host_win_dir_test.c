@@ -60,7 +60,7 @@ int main(void) {
   sf_win_dir_parts empty_id = {NULL, NULL, NULL, "", ROAMING, LOCAL};
   expect(&empty_id, "C:\\Users\\林\\AppData\\Local\\fail.still.mbui\\core");
 
-  /* MBUI_OWN only as "1", with a name and a roaming folder; else the app's own place, as win_core.c falls back. */
+  /* INVAR_OWN only as "1", with a name and a roaming folder; else the app's own place, as win_core.c falls back. */
   const char *not_own[] = {"0", "", "true", "11", " 1"};
   for (size_t i = 0; i < sizeof not_own / sizeof not_own[0]; i++) {
     sf_win_dir_parts p = {NULL, not_own[i], "still.fail", "fail.still.desktop", ROAMING, LOCAL};

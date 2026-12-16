@@ -176,7 +176,7 @@ fn drawer_glass_ground() -> Int64 {
 
 ///|
 /// Whether the sidebar's top/foot bands paint the progressive tinted scroll-edge scrim: true on opaque sidebars
-/// (docked open, Medium tape, or `MBUI_GLASS=solid`), false on the translucent peeking liquid-glass drawer
+/// (docked open, Medium tape, or `INVAR_GLASS=solid`), false on the translucent peeking liquid-glass drawer
 /// (matching `dock_node`'s `at().glass > 0.001` glass condition).
 fn side_glass_scrim_active(a : SideAt, v : view::View) -> Bool {
   a.tape || v.glass_solid() || a.glass <= 0.001

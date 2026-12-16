@@ -582,6 +582,41 @@ def check_zero_facebook(stage_dir: Path, cfg: dict) -> None:
         raise GateError("the staged app carries Hermes's Java:\n  " + "\n  ".join(bad))
 
 
+# The colours Invar's host reads by name that the app gives its own of: its notifications' (Notices.java,
+# LoginService.java: R.color.invar_notice).
+APP_COLOURS = ("invar_notice",)
+
+
+def res_colours(res_dir: Path) -> dict[str, str]:
+    """The `<color>`s a resource directory's values say, by name."""
+    out: dict[str, str] = {}
+    for xml in sorted(res_dir.glob("values*/*.xml")):
+        for name, value in re.findall(r'<color\s+name="([^"]+)"\s*>\s*([^<\s]+)\s*</color>', xml.read_text(encoding="utf-8")):
+            out[name] = value
+    return out
+
+
+def check_app_colours(stage_dir: Path, cfg: dict, variant: dict) -> None:
+    """Each colour of APP_COLOURS is one Invar's resources declare, and the app's own resources (linked after
+    Invar's: the last said wins) give it: an override under another name than the one Invar reads builds and is never
+    seen (the notifications then take Invar's grey)."""
+    dirs = [(stage_dir / r).resolve() for r in (*(cfg.get("res") or ()), *(variant.get("res") or ()))]
+    invar = [d for d in dirs if d.name == "res-invar"]
+    if not invar:
+        raise GateError("the staged resources have no res-invar")
+    declared = res_colours(invar[0])
+    bad: list[str] = []
+    for name in APP_COLOURS:
+        if name not in declared:
+            bad.append(f"{name}: Invar's resources declare no such colour")
+            continue
+        said = [d for d in dirs if d.name != "res-invar" and name in res_colours(d)]
+        if not said:
+            bad.append(f"{name}: none of the app's resources gives it (Invar's {declared[name]} shows)")
+    if bad:
+        raise GateError("the app's colours Invar reads:\n  " + "\n  ".join(bad))
+
+
 # What a staged Java source uses (its code, comments aside) and the `<queries>` intent action it needs.
 QUERIED_FOR = ((re.compile(r"\bSpeechRecognizer\b"), "android.speech.RecognitionService"),)
 
@@ -641,6 +676,7 @@ def run_gate(args: argparse.Namespace) -> None:
         if args.variant not in variants:
             raise GateError(f"variant {args.variant!r} not in {primary_dir / 'apk.json'}")
         variant = variants[args.variant]
+        check_app_colours(primary_dir, primary_cfg, variant)
         app_id = (variant.get("applicationId") or primary_cfg.get("applicationId") or "") + (
             variant.get("applicationIdSuffix") or ""
         )

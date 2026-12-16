@@ -141,7 +141,7 @@ fn kept_within(kept : Bool, away : Double, back : Double, then : Double) -> (Arr
 
 ///|
 test "bar places kept: Home switched away from and back within its way in shows that way where the clock has it, at every rate of frames" {
-  // (the rate the run's frames are drawn at is MBUI_TEST_FPS's: the same at 60, 120, 24 and 7 a second)
+  // (the rate the run's frames are drawn at is INVAR_TEST_FPS's: the same at 60, 120, 24 and 7 a second)
   let kept = kept_within(true, 50.0, 40.0, 70.0)
   let anew = kept_within(false, 50.0, 40.0, 70.0)
   if !(kept == anew) { panic("assert_eq failed at bar_places_kept_test.mbt:148") }

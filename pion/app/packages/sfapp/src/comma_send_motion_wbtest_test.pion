@@ -150,7 +150,7 @@ fn csm_bubbles_at(t : ui::Tester, x : Double, y : Double) -> Array[(Double, Doub
 fn csm_send(text : String, w? : Double, h? : Double, fps? : Double, deliver? : Double, answer? : Double, keyboard? : Bool, watch? : Double, steady_from? : Double, comma? : Bool, prep? : (sfbase::Source, ui::Tester) -> Unit, said? : String, stable? : Bool, platform? : Int, check_looks? : Bool, after? : (ui::Tester) -> Unit, steady_words? : Array[String], track? : String, part_words? : String) -> CommaSendProbe {
   let w = w.unwrap_or(390.0)
   let h = h.unwrap_or(844.0)
-  // (at the run's own rate where it runs at one and none is asked: MBUI_TEST_FPS)
+  // (at the run's own rate where it runs at one and none is asked: INVAR_TEST_FPS)
   let at_own_rate = fps is Option::None && ui::test_at_a_rate()
   let fps = fps.unwrap_or(60.0)
   let deliver = deliver.unwrap_or(0.0)

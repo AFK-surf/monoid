@@ -1,6 +1,6 @@
 // The iOS app's share extension (the system's share sheet: "Share.appex" in the app's PlugIns, built by scripts/ios.sh
-// when the app names one: MBUI_IOS_SHARE_PLIST). What another app shares (words, a link, pictures and files) is kept
-// for the app in the inbox the two share (their app group's container, its Info.plist's MBUIAppGroup:
+// when the app names one: INVAR_IOS_SHARE_PLIST). What another app shares (words, a link, pictures and files) is kept
+// for the app in the inbox the two share (their app group's container, its Info.plist's InvarAppGroup:
 // share-inbox/<when>/, share.json written last), and the person is told to open the app, which takes it the next
 // time it comes to the front (ios_app.m's shared_in) and shows it as Android's app shows what is shared to it. A share
 // extension cannot open its app itself; it says so in the app's own words, in the person's language (its
@@ -34,10 +34,10 @@ static NSString *words(NSString *key, NSString *otherwise) {
   return [s stringByReplacingOccurrencesOfString:@"still.fail" withString:name];
 }
 
-// the app's page ground, light and dark (its Info.plist's MBUIGround, "#RRGGBB,#RRGGBB", as the app's own), else the
+// the app's page ground, light and dark (its Info.plist's InvarGround, "#RRGGBB,#RRGGBB", as the app's own), else the
 // system's
 static UIColor *ground(void) {
-  NSString *g = setting(@"MBUIGround", @"");
+  NSString *g = setting(@"InvarGround", @"");
   NSArray<NSString *> *two = [g componentsSeparatedByString:@","];
   if (two.count != 2) return UIColor.systemBackgroundColor;
   unsigned light = 0, dark = 0;
@@ -141,7 +141,7 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
 // What is shared, into the inbox: its words (an item's text, a link's address after them, a title), its files (each
 // attachment that is neither, by its own name); share.json last, so the app never takes half of one.
 - (void)take {
-  NSString *group = setting(@"MBUIAppGroup", @"");
+  NSString *group = setting(@"InvarAppGroup", @"");
   NSURL *box = group.length ? [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group] : nil;
   if (!box) {
     NSLog(@"share: no container for the app group %@", group);
