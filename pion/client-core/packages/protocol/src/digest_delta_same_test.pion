@@ -942,3 +942,61 @@ fn ref_imul32(a : Int64, b : Int64) -> Int64 {
   let mid = ((a_lo * b_hi + a_hi * b_lo) & mask16) << 16
   (lo + mid) & mask32
 }
+
+test "longJobs: both groups key their jobs, fall back for duplicates and recover on the next edit" {
+  let spec = spec_for_topic("longJobs")
+  ft_must(spec.is_some(), "longJobs spec")
+  let row = fn(st : String, id : String) -> base_codec::Json {
+    base_codec::json_obj([("station", ft_str(st)), ("id", ft_str(id)), ("command", ft_str(dg_words(1)))])
+  }
+  let a = row("s", "j")
+  let b = row("t", "j")
+  let group = fn(jobs : Array[base_codec::Json]) -> base_codec::Json {
+    base_codec::json_obj([("key", ft_str("services")), ("jobs", base_codec::json_arr(jobs))])
+  }
+  for side in ["groups", "otherGroups"] {
+    let view = fn(groups : Array[base_codec::Json]) -> base_codec::Json {
+      base_codec::json_obj([(side, base_codec::json_arr(groups))])
+    }
+    let full = view([group([a, b])])
+    let small = view([group([b])])
+    let work = DiffWork::new()
+    let reference = DiffWork::new()
+    let check = fn(x : base_codec::Json, y : base_codec::Json) -> Unit {
+      de_diff_same(work, reference, x, y, spec, side)
+      ft_must(json_equal(apply_keyed(x, diff_keyed(x, y, spec)), y), side)
+    }
+    let missing = base_codec::json_obj([("id", ft_str("j"))])
+    let no_id = base_codec::json_obj([("station", ft_str("s"))])
+    let v = row("s", "view:/")
+    for bad in [view([group([a, a])]), view([group([v, v])]), view([group([a]), group([b])]),
+      view([group([missing, no_id, row("", "")])]), view([group([missing, missing, no_id, no_id])])] {
+      check(full, bad)
+      check(bad, full)
+      check(full, small)
+      check(small, full)
+    }
+    let ops = dg_said(diff_keyed(full, small, spec))
+    ft_must(ops.contains("\"patch\":\"services\"") && ops.contains("\"drop\":[\"s\",\"j\"]") && !ops.contains("command"), ops)
+    let topic = Topic::{ name: "longJobs", params: [("scope", ft_str("ws"))] }
+    let from = Some((1L, ft_base(topic, true, Some(full), 1L, 0L)))
+    ft_must(ft_is_from(first_event(2L, topic, true, small, None, None, from, 1L, 0L), 1L), "from")
+    ft_must(first_event(2L, topic, false, small, None, None, from, 1L, 0L).is_none(), "plain ignores from")
+    if side == "otherGroups" {
+      let gone = base_codec::json_obj([])
+      check(full, gone)
+      check(gone, full)
+    }
+    match first_event(2L, topic, true, small, Some(value_token(full)), Some(full), None, 1L, 0L) {
+      Some(CoreEvent::Delta(_, kept, None, true)) => ft_must(dg_said(kept) == ops, "keyed have")
+      _ => panic("longJobs changed since have")
+    }
+    ft_must(json_equal(apply(full, diff(full, small)), small), "plain drop")
+    for keyed in [true, false] {
+      match first_event(2L, topic, keyed, full, Some(value_token(full)), Some(full), None, 1L, 0L) {
+        Some(CoreEvent::Same(_)) => ()
+        _ => panic("longJobs have")
+      }
+    }
+  }
+}

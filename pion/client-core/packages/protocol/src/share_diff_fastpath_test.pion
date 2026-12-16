@@ -572,3 +572,36 @@ test "share_node keeps old's nodes where nothing changed and counts its work as 
     _ => sdf_must(false, "items")
   }
 }
+
+test "short keyed ranges keep the last duplicate and count the same work as the index" {
+  let row = fn(id : base_codec::Json) -> base_codec::Json {
+    base_codec::json_obj([("id", id)])
+  }
+  let first = row(base_codec::json_int(7))
+  let last = row(base_codec::json_int(7))
+  let missing = base_codec::json_obj([])
+  let flag = row(base_codec::json_bool(true))
+  let nested = row(base_codec::json_arr([base_codec::json_str("x")]))
+  let old = base_codec::json_arr([missing, first, flag, last, nested])
+  let moved = base_codec::json_arr([csw_copy(nested), csw_copy(first), row(base_codec::Json::Null), csw_copy(flag)])
+  let spec = Some(KeyedSpec::{ key: ["station", "id"], item: None, fields: [] })
+  let empty = base_codec::json_arr([])
+  for item in [(old, moved), (empty, old), (old, empty)] {
+    let (prev, next) = item
+    let wa = ShareWork::new()
+    let wb = ShareWork::new()
+    let a = csw_before(prev, prev, next, spec, wa)
+    let b = share_node(prev, prev, next, spec, wb)
+    let known : Array[base_codec::Json] = []
+    csw_collect(prev, known)
+    csw_collect(next, known)
+    sdf_must(csw_said(a, known) == csw_said(b, known) && json_equal(b, next), "same nodes")
+    sdf_must(wa.same == wb.same && wa.shared == wb.shared, "same work")
+  }
+  match share_node(old, old, moved, spec, ShareWork::new()) {
+    base_codec::Json::Arr(xs) => sdf_must(physical_equal(xs[1], last) && !physical_equal(xs[1], first), "last duplicate")
+    _ => sdf_must(false, "expected rows")
+  }
+  let nan = row(sdf_num(0.0 / 0.0))
+  sdf_must(share_same_key(missing, nan, ["id"]) && share_same_key(nan, missing, ["id"]), "null number token")
+}

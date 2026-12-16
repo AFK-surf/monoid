@@ -62,3 +62,37 @@ test "longJobs keeps the shaped tree at the old clock and follows remote owners,
   ljf_must(!core.made.entries.contains(key), "release the projection with its clock")
   core.db.close()
 }
+
+test "longJobs: a different input order or a job invisible at the old clock cannot disprove that clock" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let core = ljf_core(rt, sqlite_shell::SqliteShell::new(rt), "long-order", 1)
+  let start = rt.now()
+  let a = ljf_job("a", "a", start - 3L * LJF_HR)
+  let b = ljf_job("b", "b", start - 2L * LJF_HR)
+  let young = ljf_job("y", "y", start - LJF_HR + 10L)
+  let topic = protocol::Topic::{ name: "longJobs", params: [("scope", base_codec::json_str(CH_WS))] }
+  let read = fn(jobs : Array[base_codec::Json]) -> MadeEntry {
+    ljf_jobs(core, ch_st("st0"), jobs)
+    let _ = core.evaluate_long_jobs_topic(1L, topic)
+    match core.made.entries.get("out\u{1}" + protocol::topic_key(topic)) {
+      Some(e) => e
+      None => panic("missing longJobs")
+    }
+  }
+  let first = read([a, b])
+  rt.advance(100)
+  let moved = read([b, a, young])
+  ljf_must(first.at == start && moved.at == start, "order and a newly eligible job keep the old clock")
+  let renamed = present::cj_with(a, "name", base_codec::json_str("renamed"))
+  let changed = read([b, renamed, young])
+  ljf_must(changed.at == rt.now(), "name survives the projection")
+  match (first.of, moved.of, changed.of) {
+    (MadeOf::LongJobs(x, _, _), MadeOf::LongJobs(y, _, _), MadeOf::LongJobs(z, _, _)) => {
+      ljf_must(x.may_match(y, start), "a move is not a proof")
+      ljf_must(!y.may_match(z, start), "a lost name proves a change")
+    }
+    _ => panic("missing longJobs inputs")
+  }
+  core.db.close()
+}
