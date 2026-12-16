@@ -258,6 +258,20 @@ fn TransientSim::respond(
     }
     return Some(Ok(base_codec::json_null()))
   }
+  if f == "store.failureNoticeCandidate" {
+    let thread = self.thread_of(key)
+    match self.entries.get(thread) {
+      Some(entries) if entries.length() > 0 && self.notices.length() > 0 => {
+        let (n, text) = entries[entries.length() - 1]
+        let (session, previous, code) = self.notices[self.notices.length() - 1]
+        if session == key && text == previous {
+          return Some(Ok(base_codec::json_obj([("thread",sessions_core::jint(thread)),("n",sessions_core::jint(n)),("ts",sessions_core::jstr(n.to_string())),("text",sessions_core::jstr(text)),("key",sessions_core::jstr(code))])))
+        }
+      }
+      _ => ()
+    }
+    return Some(Ok(base_codec::json_null()))
+  }
   if f == "store.lastTurn" {
     return Some(Ok(self.last_turn_json(arg_str(0))))
   }

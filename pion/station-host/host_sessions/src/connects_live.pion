@@ -211,6 +211,7 @@ fn handle_connect_inbound_in_db(
   let ws_json = match target_ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
   if ev.kind == "slack-edit" { return edit_inbound_in_db(db, now, ev, target_ws_str, home_ws_str, on_rows~) }
   if ev.kind == "slack-own-notice" || ev.kind == "slack-bot-notice" { return reconcile_inbound_own_notice(db, ev, now, own_bots, cfg_json) }
+  if ev.from_bot && ev.text.trim().ends_with(station_connects::NOTICE_MARK) { return Ok(false) }
   let mut moved_thread = 0L
   let fresh : Array[Int64] = []
   let res = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
@@ -280,7 +281,7 @@ fn handle_connect_inbound_in_db(
         // so inbound messages never cross connects or workspaces, and prefer an active
         // (left_at IS NULL) session over a departed one (aligned with hub.ts:1776).
         let joined = t.first(
-          "SELECT m.session, m.left_at, s.archived_by, s.archived_at FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.connect=?2 AND (?3='' OR COALESCE(s.ws,?4)=?3) ORDER BY CASE WHEN m.left_at IS NULL THEN 0 ELSE 1 END, m.joined_at DESC, m.rowid DESC LIMIT 1",
+          "SELECT m.session, m.left_at, s.archived_by, s.archived_at, s.running FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.connect=?2 AND (?3='' OR COALESCE(s.ws,?4)=?3) ORDER BY CASE WHEN m.left_at IS NULL THEN 0 ELSE 1 END, m.joined_at DESC, m.rowid DESC LIMIT 1",
           [
             sql_db::int64_to_json(tid),
             base_codec::json_str(ev.connect_id),
@@ -331,6 +332,14 @@ fn handle_connect_inbound_in_db(
               if !matches_null(sql_db::row_val(jrow, "left_at")) {
                 if !ev.is_mention { return Ok(false) }
                 let _ = t.run("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)])?
+              }
+            }
+            let direct = ev.is_mention || (single && prop(hub_description, "requireMention") is Bool(false) && !ev.from_bot)
+            if !record_only && !direct && thread_command(ev.text).is_none() && station_store::json_i64(sql_db::row_val(jrow, "running")) == Some(0L) {
+              let last = t.first("SELECT outcome,detail FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM turns WHERE session_key=?1 AND ended_at IS NULL) ORDER BY started_at DESC,rowid DESC LIMIT 1", [base_codec::json_str(target_key)])?
+              match last {
+                Some(r) => record_only = text_column(r, "outcome") == "failed" && (ev.from_bot || text_column(r, "detail").starts_with("rate_limit:"))
+                None => ()
               }
             }
           }

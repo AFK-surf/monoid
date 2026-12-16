@@ -27,7 +27,7 @@ import {
   type MessageRow, type NewMessage, type NewSession, type Opened, type PendingMessage, type Handed, type HandedChat, type Letter, type AuthorKind, type ProcessRow, type ProfileStatus,
   type SessionBusy, type SessionRow, type SessionStats, type SessionThread, type StoreChange, type ThreadRow, type ThreadSummary,
   type CardChoice, type TurnFor, AUTOMATED_PERSON, AUTOMATED_TURN_KINDS, type TurnRow, type TurnSummary, type WidgetModel, type InWorkspace, type ProjectProposal, AUTO, XSHARE_IDLE_MS, I64_MAX, MANUAL, STATION_AUTHOR, STILLFAIL_SURFACE, ownName, attachment, handedWs,
-  byBytes, cardOf, entryColumns, jsonList, letterEntry, letterMessage, mergeEntries, mergeProposalOutcome, normalizeProject, normalizeTags, optionsCard, parseThreadTags, parsed, proposalOf, stored, takeChars, toEntry, toJob, toMembership,
+  byBytes, cardOf, withNoticeCode, entryColumns, jsonList, letterEntry, letterMessage, mergeEntries, mergeProposalOutcome, normalizeProject, normalizeTags, optionsCard, parseThreadTags, parsed, proposalOf, stored, takeChars, toEntry, toJob, toMembership,
   LAST_MESSAGE, LEGACY_LAST_MESSAGE, LEGACY_MESSAGES_BEFORE, MESSAGES_BEFORE, MESSAGE_PAGE_ENTRIES, isLetter, liveShare, shareLive, toChatShare, toMessage, toOpened, toSession, toSessionThread, toThread, toTurnSummary, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, LAST_JOBS_OF, LIVE_ON_PROFILE, LIVE_PROFILE_OF_SESSION, LIVE_WITNESSES_ON_PROFILES, SESSION_JOBS, SESSION_JOBS_DEFAULT_LIMIT, SESSION_JOBS_MAX_LIMIT, SESSION_JOBS_PAGE, ALL_JOBS_PAGE, CARD_BEFORE, OPTIONS_BEFORE, SESSION_OF_RUNTIME, PEOPLE_AT, LED_CHILDREN,
 } from "./rows.ts";
 import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addDefaultHidden, addProgressLastPost, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, addReadBack, renameOwnChats } from "./schema.ts";
@@ -192,6 +192,12 @@ export const HAS_RUN_IN_CONTEXT = `SELECT 1 FROM sessions s
 export const FAILED_TURN_NEAR = `SELECT * FROM turns INDEXED BY turns_by_end
   WHERE session_key = ?1 AND ended_at >= ?2 AND ended_at <= ?3 AND outcome = 'failed'
   ORDER BY ABS(ended_at - ?4), started_at, rowid LIMIT 1`;
+export const PREVIOUS_FAILURE_NOTICE = `SELECT e.n, e.ts, e.text, e.notice
+  FROM (SELECT outcome, about_thread, about_n FROM turns
+    WHERE session_key = ?1 AND id != ?2 AND ended_at IS NOT NULL
+    ORDER BY started_at DESC, rowid DESC LIMIT 1) AS prev
+  JOIN entries AS e ON e.thread = prev.about_thread AND e.n = prev.about_n
+  WHERE prev.outcome = 'failed' AND e.thread = ?3 AND e.n > 0 AND e.author_kind = 'station'`;
 export const RUNTIME_SESSION_ROWS = "SELECT id, runtime, profile, at, rowid FROM runtime_sessions WHERE session_key = ?";
 
 function sqlOrder(a: unknown, b: unknown): number {
@@ -6519,6 +6525,20 @@ export class Store {
   lastTurn(session: string): TurnSummary | null {
     const r = this.#one("SELECT * FROM turns WHERE session_key = ? ORDER BY started_at DESC, rowid DESC LIMIT 1", session);
     return r ? toTurnSummary(r) : null;
+  }
+
+  // endTurn already recorded this failure. A message turn may reuse the station's last
+  // words, while a retry follows the previous ended turn's anchor across intervening chat.
+  failureNoticeCandidate(session: string, turn: string) {
+    const current = this.latestTurn(session);
+    const thread = this.latestThread(session)?.thread.id;
+    if (current?.id !== turn || current.summary.outcome !== "failed" || thread === undefined) return null;
+    if (current.summary.kind === "message" || current.summary.kind === "input") {
+      const last = this.entriesBefore(thread, null, 1).at(-1);
+      return last?.authorKind === STATION_AUTHOR ? { thread, n: last.n, ts: last.ts, text: last.text, key: last.noticeCode?.key } : null;
+    }
+    const row = this.#one(PREVIOUS_FAILURE_NOTICE, session, turn, thread);
+    return row ? { thread, n: Number(row.n), ts: String(row.ts), text: String(row.text), key: withNoticeCode(row.notice).noticeCode?.key } : null;
   }
 
   /// The latest Slack stop for this session and bot in a thread, and the turn it was aimed at (null if none ran).

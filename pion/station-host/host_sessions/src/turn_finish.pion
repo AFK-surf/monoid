@@ -68,7 +68,7 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
     Some(msg) => {
       let said_in = match (words, w_opt) { (Some(ws), _) => Some(ws); (None, Some(world)) if data != "" => Some(host_upkeep::config_lang(world, data)); _ => None }
       let (text, coded) = failed_turn_notice_payload(msg, words=said_in, kind=fail_kind)
-      let _ = turn_notice_at(db, key, turn, text, now_ms, notice=Some(coded), owner=owner, w_opt=w_opt, data=data)
+      let _ = post_failure_notice_at(db, key, turn, row, text, coded, now_ms, owner, w_opt, data)
     }
     None => ()
   }

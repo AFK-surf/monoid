@@ -4,6 +4,7 @@ import "host_connects"
 import "host_mesh"
 import "host_runtime"
 import "sql_db"
+import "station_connects"
 import "station_mesh"
 import "station_sys"
 
@@ -237,7 +238,9 @@ fn remote_inbound(local : String, workspace : String, surface : String, kind : S
   match field(event, "type") {
     "message" => {
       let m = prop(event, "message")
-      let addressed = prop(m, "addressed") is Bool(true) || !require_mention
+      let from_bot = prop(m, "fromBot") is Bool(true)
+      if from_bot && field(m, "text").trim().ends_with(station_connects::NOTICE_MARK) { return Ok(None) }
+      let addressed = prop(m, "addressed") is Bool(true) || (!require_mention && !from_bot)
       let files_json = match prop(m, "files") {
         Arr(fs) if fs.length() > 0 => base_codec::json_stringify(base_codec::json_arr(fs))
         _ => ""
@@ -249,7 +252,7 @@ fn remote_inbound(local : String, workspace : String, surface : String, kind : S
         thread_ts: optional(field(m, "threadTs")).unwrap_or(field(m, "ts")), message_ts: field(m, "ts"), author: field(m, "user"),
         text: field(m, "text"), is_mention: addressed, bind_runtime, bind_profile, explicit_runtime: explicit_rt, explicit_model: explicit_m, attachments: None, ack: None, files_json,
         quoted: field(m, "quoted"),
-        from_bot: false,
+        from_bot,
       }))
     }
     "changed" => Ok(Some(host_connects::ConnectInboundEvent::{

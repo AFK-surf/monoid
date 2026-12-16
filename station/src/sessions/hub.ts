@@ -2385,7 +2385,15 @@ export class Hub {
     // A message seen by a second connect is already delivered to the thread; only a session it brings in lacks it, and
     // those restored with it. The thread itself archived by hand, no one is given it.
     const everyone = restored || (fresh && (wanted || !threadHiddenByHand));
-    const targets = everyone ? this.store.threadSessions(thread.id).map((m) => m.session) : wanted ? [key] : [];
+    let targets = everyone ? this.store.threadSessions(thread.id).map((m) => m.session) : wanted ? [key] : [];
+    const direct = message.addressed || (single && !connect.requireMention && !fromBot);
+    if (!direct && threadCommand(words) === null) {
+      targets = targets.filter((session) => {
+        const last = this.store.lastTurn(session);
+        return last?.outcome !== "failed" || last.endedAt === null || this.store.getSession(session)?.running === true
+          || !(fromBot || last.detail?.startsWith("rate_limit:"));
+      });
+    }
     // Deliver any proactive cross-session notes inserted into this Feishu thread before the person replied (FB-87).
     if (targets.length > 0 && thread.surface.startsWith("feishu:")) this.store.deliverUndeliveredIncomingLetters(thread.id, targets);
     // Its own words, never the quote's: a quoted `-stop` is no command.
@@ -3667,10 +3675,10 @@ export class Hub {
   /// `connect.bots`, told as they change), by station.
   readonly toldBots = new Map<string, Set<string>>();
 
-  /// A station's own notice (chat.ts `NOTICE_MARK`) from a bot of any connect this station knows of the workspace's: its
-  /// own connects', those of other stations it learnt (their surfaces here), and those the other stations told it.
+  /// A marked notice from a platform bot. Connect bot IDs also identify notices on surfaces that omit fromBot.
   private stationNotice(config: HubConfig, message: InboundMessage): boolean {
     if (!isNotice(message.text)) return false;
+    if (message.fromBot === true) return true;
     if (config.connects.some((c) => (this.chatOf(c.id)?.botUserId() ?? "") === message.user && message.user !== "")) return true;
     for (const bots of this.toldBots.values()) if (bots.has(message.user)) return true;
     return false;
