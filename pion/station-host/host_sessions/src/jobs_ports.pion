@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_shim"
+import "nodepath"
 import "station_jobs"
 import "station_sessions_host"
 import "station_store"
@@ -558,7 +559,7 @@ fn Remoting::new_job(self : Remoting, args : Array[base_codec::Json], reply : (R
   let j = station_jobs::JobRecord::{
     id:id,session:arg_str(args,0),name:name,command:arg_str(args,2),cwd:match arg_str(args,3) { "" => self.data; c => c },
     port:match arg(args,4) { Num(n,_) => Some(n.to_int()); _ => None },token:token,state:station_jobs::JobState::Running,
-    pgid:None,start_time_ms:None,exit_code:None,started_at:now,ended_at:None,restarts:0,log_path:self.jobs.jobs_dir+"/logs/"+id+".log",
+    pgid:None,start_time_ms:None,exit_code:None,started_at:now,ended_at:None,restarts:0,log_path:nodepath::join(self.jobs.fs.sep,[self.jobs.jobs_dir,"logs",id+".log"]),
     watch:(match arg(args,5) { Bool(b) => b; _ => false }),queued:queued,screen:flag("screen"),small:flag("small"),
     ran_at:None,notices:[],next_restart_at:None,stop_deadline_at:None,
   }
@@ -696,7 +697,7 @@ fn Remoting::spawn_job(self : Remoting, id : String, restarted : Bool, extra : b
   let base_fence = if is_remote_sandbox { None } else { self.jobs.ensure_fence() }
   let fence = job_fence_of(base_fence,self.jobs.asks,id,is_remote_sandbox)
   let opts = station_sys::SpawnOptions::{program:"/bin/sh",args:station_jobs::lasting_job_args_under(fence,cmd,exit,j.log_path,windows=station_sys::os_name() == "win32"),env:Some(env),cwd:j.cwd,new_pgid:true,strip_malloc_space_efficient:true,pipe_stdin:false,pipe_stdout:false,pipe_stderr:false}
-  match station_sys::proc_spawn(event,opts) {
+  match (self.jobs.backend.spawn_proc)(event,opts) {
     Err(e) => reply(Err(rpc_err("spawn job failed: "+e)))
     Ok(child) => {
       let now = remote_now()

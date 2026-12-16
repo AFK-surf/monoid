@@ -3981,3 +3981,86 @@ test "FB-188: relaunch discards stale pre-boot 143 exit files and relaunches non
     None => panic("missing remote_stale_143")
   }
 }
+
+test "build_env on Windows matches Path/port/stillfail_* case-insensitively without duplicating PATH" {
+  let mfs = MemFs::new()
+  let base_fs = mfs.to_port()
+  let win_fs = FsPort::{ ..base_fs, sep: "\\" }
+  let (backend, _, _, _) = make_test_backend([
+    "Path=C:\\Program Files\\nodejs;C:\\Windows\\System32",
+    "PATH=C:\\duplicate\\should_be_dropped",
+    "port=9999",
+    "stillfail_job_id=stale",
+    "STILLFAIL_PEER_HTTP=http://stale",
+    "HOME=C:\\Users\\alice",
+  ])
+  let jm = JobManager::new(
+    "C:\\data",
+    win_fs,
+    backend,
+    "http://127.0.0.1:4750/jobs/notify",
+    fn(_s : String, _t : String) -> Unit {},
+    fn(_j : JobRecord) -> Unit {},
+  )
+  let rec = JobRecord::{
+    id: "job_win1",
+    session: "chat:s1",
+    name: "svc",
+    command: "node app.js",
+    cwd: "C:\\work",
+    port: Some(18765),
+    token: "tok1",
+    state: JobState::Running,
+    pgid: None,
+    start_time_ms: None,
+    exit_code: None,
+    started_at: 1L,
+    ended_at: None,
+    restarts: 0,
+    log_path: "C:\\data\\jobs\\logs\\job_win1.log",
+    watch: false,
+    queued: false,
+    screen: false,
+    small: false,
+    ran_at: None,
+    notices: [],
+    next_restart_at: None,
+    stop_deadline_at: None,
+  }
+  let env = jm.build_env(rec)
+  let mut path_count = 0
+  let mut got_path = ""
+  let mut port_count = 0
+  let mut got_port = ""
+  let mut job_id_count = 0
+  for i in 0..<env.length() {
+    let e = env[i]
+    let eq = e.index_of("=")
+    if eq > 0 {
+      let kl = station_common::ascii_lower(station_common::slice_bytes_str(e.to_bytes(), 0, eq))
+      if kl == "path" {
+        path_count = path_count + 1
+        got_path = e
+      } else if kl == "port" {
+        port_count = port_count + 1
+        got_port = e
+      } else if kl == "stillfail_job_id" {
+        job_id_count = job_id_count + 1
+      }
+    }
+  }
+  expect(path_count == 1, "exactly one PATH entry on Windows, got " + path_count.to_string())
+  expect(got_path == "PATH=C:\\data\\jobs\\bin;C:\\Program Files\\nodejs;C:\\Windows\\System32", "PATH keeps Windows Path entries with ; separator: " + got_path)
+  expect(port_count == 1 && got_port == "PORT=18765", "port= replaced by PORT=18765: " + got_port)
+  expect(job_id_count == 1, "stale stillfail_job_id stripped")
+
+  // Missing PATH on Windows uses bin_dir alone without POSIX /usr/local/bin fallback.
+  let (empty_backend, _, _, _) = make_test_backend(["HOME=C:\\Users\\alice"])
+  let jm2 = JobManager::new("C:\\data", win_fs, empty_backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
+  let env2 = jm2.build_env(rec)
+  let mut got_path2 = ""
+  for i in 0..<env2.length() {
+    if station_common::str_has_prefix(env2[i], "PATH=") { got_path2 = env2[i] }
+  }
+  expect(got_path2 == "PATH=C:\\data\\jobs\\bin", "Windows missing-PATH fallback omits POSIX dirs: " + got_path2)
+}
