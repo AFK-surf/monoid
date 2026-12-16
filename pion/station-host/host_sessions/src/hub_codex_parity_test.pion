@@ -45,6 +45,11 @@ fn hc_make_turn(
     thread_id: thread_id,
     restarting: restarting,
     fresh: false,
+    started_ms: 0L,
+    first_output_ms: -1L,
+    last_event_ms: 0L,
+    retry_count: 0,
+    last_retry_error: "",
   }
 }
 
