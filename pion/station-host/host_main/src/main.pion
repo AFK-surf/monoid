@@ -611,9 +611,10 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       }
       tracker.leave(w, "memory_projects")
     })
+    let moves = host_sessions::MoveHandle::start(w,owners,data,plane,sessions,share=Some(share))
     // (the station's and its runtimes' updates, their changes told to the overview's readers)
     let updates = host_upkeep::UpdatesDoor::new()
-    let release_said = start_updates(w,owners,data,app,updates,plane,token)
+    let release_said = start_updates(w,owners,data,app,updates,plane,token,moves.logins)
     control.updates = Some(updates)
     spawn(owners, fn() -> Unit { tracker.enter("updates_changes"); while updates.next_change() { if sessions.try_send(host_sessions::Request::PublishOverview) { host_sessions::wake() } }; tracker.leave(w, "updates_changes") })
     let export_cmds = exporter.cmds
@@ -627,7 +628,6 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       }
       tracker.leave(w, "exports_forward")
     })
-    let moves = host_sessions::MoveHandle::start(w,owners,data,plane,sessions,share=Some(share))
     // (chats shared with other workspaces and from them: xshare.pion)
     let xshare = host_sessions::XshareHandle::start(w,owners,data,plane,sessions)
     // (the repositories, settings, jobs and sizes a move carries, as the station taking them answers)

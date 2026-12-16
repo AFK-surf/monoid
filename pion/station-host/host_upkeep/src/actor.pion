@@ -153,8 +153,9 @@ pub fn start_patrol(
   // cancels the sibling without cancelling the station.
   let token = host_runtime::CancelToken::any(stop, host_runtime::CancelToken::new())
   let dedicated = DedicatedCacheState::new()
-  for disk in [false, true] {
-    let ready : Channel[Result[Unit, String]] = Channel::new(1)
+  let workers = [false, true]
+  let ready : Channel[Result[Unit, String]] = Channel::new(workers.length())
+  for disk in workers {
     let p = make()
     let world = machine(w, data)
     spawn(s, fn() -> Unit {
@@ -195,12 +196,16 @@ pub fn start_patrol(
       poll.close(w)
       db.close()
     })
+  }
+  // Both workers can open their own connections at once. Drain both replies even on failure.
+  let mut result : Result[Unit, String] = Ok(())
+  for _ in workers {
     match ready.recv().unwrap_or(Err("upkeep patrol failed to start")) {
-      Err(e) => { host_runtime::cancel(token); return Err(e) }
+      Err(e) => if result.is_ok() { host_runtime::cancel(token); result = Err(e) }
       Ok(_) => ()
     }
   }
-  Ok(())
+  result
 }
 
 pub fn UpkeepHandle::start_colab_patrol(self : UpkeepHandle, w : World, s : Scope, data : String, cp : ColabPatrol) -> Result[Unit, String] {

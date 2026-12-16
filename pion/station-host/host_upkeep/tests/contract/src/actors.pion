@@ -80,3 +80,60 @@ fn follow_peer_with(w : World,t : host_runtime::CancelToken,port : Int) -> Resul
     if result == "current" { Ok(()) } else { Err("peer disconnected") }
   })
 }
+
+fn shell_flight(w : World, expected : String) -> Unit {
+  let logins = host_upkeep::MachineLogins::new()
+  let ready : Channel[Bool] = Channel::new(10)
+  let start : Channel[Bool] = Channel::new(10)
+  let results : Channel[String] = Channel::new(10)
+  scope(w, fn(s : Scope) -> Unit {
+    for _ in 0..<10 {
+      spawn(s, fn() -> Unit {
+        let _ = ready.send(true)
+        let _ = start.recv()
+        let _ = results.send(logins.command_path(w, "flight-cli"))
+      })
+    }
+    for _ in 0..<10 { let _ = ready.recv() }
+    for _ in 0..<10 { let _ = start.send(true) }
+    for _ in 0..<10 { debug_assert(results.recv() == Some(expected), "each worker gets the same PATH") }
+  })
+}
+
+fn patrol_start(w : World, root : String) -> Result[Unit, String] {
+  let path = root + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => return Err(e.message) }
+  db.close()
+  for database in [path, root] {
+    let stop = host_runtime::CancelToken::new()
+    let opened = AtomicInt::new(0)
+    let both : Channel[Bool] = Channel::new(1)
+    scope(w, fn(s : Scope) -> Unit {
+      let result = host_upkeep::start_patrol(w, s, root, database, Mutex::new(0), stop, fn() -> host_upkeep::Patrol {
+        host_upkeep::Patrol::{
+          sessions: None, jobs: fn() -> Unit { () },
+          remote: fn(_task : host_upkeep::RemoteMaintenance) -> Unit { () },
+          error: fn(_e : String) -> Unit { () },
+        }
+      }, machine=fn(_w : World, _data : String) -> host_upkeep::PatrolWorld {
+        host_upkeep::PatrolWorld::{
+          now: fn() -> Int64 { 0L },
+          disk: fn() -> Option[(Int64, Int64)] { None },
+          mono_now: fn() -> Int64 {
+            // The first worker cannot report ready until the second has opened its connection.
+            match opened.fetch_add(1) {
+              0 => { let _ = both.recv() }
+              1 => { let _ = both.send(true) }
+              _ => ()
+            }
+            0L
+          },
+        }
+      })
+      debug_assert(result.is_ok() == (database == path), "an unreadable database fails startup")
+      debug_assert(!host_runtime::cancelled(stop), "a failed patrol leaves the station running")
+      host_runtime::cancel(stop)
+    })
+  }
+  Ok(())
+}
