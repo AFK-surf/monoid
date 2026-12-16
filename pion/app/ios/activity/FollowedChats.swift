@@ -50,6 +50,20 @@ struct FollowedChats: Codable, Equatable {
         self.account == account && self.workspace == workspace && now < expires
     }
 
+    // These routes stay inside the app. A final result can still open the full list
+    // after the active selection (and its watchers) have gone away.
+    var items: [[String: Any]] {
+        targets.map { ["id": $0.id, "number": $0.number, "station": $0.station, "session": $0.session, "titles": $0.titles] }
+    }
+
+    func tap(_ key: String, account: String, workspace: String, now: Int64) -> [String: Any]? {
+        guard matches(account: account, workspace: workspace, now: now) else { return nil }
+        if key == group { return ["event": "list", "group": group, "items": items] }
+        guard let target = targets.first(where: { $0.id == key }) else { return nil }
+        return ["event": "open", "id": key, "account": account, "workspace": workspace,
+                "station": target.station, "session": target.session]
+    }
+
     func index(_ station: String, _ session: String) -> Int? {
         targets.firstIndex { $0.station == station && $0.session == session }
     }

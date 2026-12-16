@@ -33,6 +33,7 @@ private final class ChatActivityHost {
     private var sandbox = false
     private var pendingUpdate: Task<Void, Never>?
     private var pendingURL: String?
+    private var launchRoutes: FollowedChats?
     private var pushToken: String?
     private var lastRegistration: Data?
     private var revision: Int64 = 0
@@ -62,14 +63,13 @@ private final class ChatActivityHost {
 
     private func publish(_ notice: String? = nil) {
         var event: [String: Any] = ["event": "selection", "group": selection?.group ?? "",
-                                    "items": selection?.targets.map {
-            ["id": $0.id, "number": $0.number, "station": $0.station, "session": $0.session, "titles": $0.titles] as [String: Any]
-        } ?? []]
+                                    "items": selection?.items ?? []]
         if let notice { event["notice"] = notice }
         post(event)
     }
 
     private func save(_ value: FollowedChats?) {
+        launchRoutes = nil
         selection = value
         if let value {
             UserDefaults.standard.set(try? JSONEncoder().encode(value), forKey: routesKey)
@@ -154,6 +154,12 @@ private final class ChatActivityHost {
             }
             if current == nil && saved?.restorable(account: account, workspace: workspace, now: now, live: nil) != true {
                 save(nil)
+                // A remote end can remove the activity before iOS launches the app for its last tap.
+                // Keep a one-minute lookup in memory only. Never restore a dismissed subscription.
+                if var routes = saved, !routes.ended, routes.matches(account: account, workspace: workspace, now: now) {
+                    routes.end(now: now)
+                    launchRoutes = routes
+                }
             }
         }
         publish()
@@ -163,16 +169,10 @@ private final class ChatActivityHost {
     private func open(_ raw: String) {
         guard let url = URL(string: raw), url.scheme == scheme, url.host == "follow" else { return }
         guard let scope else { pendingURL = raw; return }
-        guard let value = saved(), value.matches(account: scope.account, workspace: scope.workspace, now: now)
+        guard let routes = saved() ?? launchRoutes,
+              let event = routes.tap(url.lastPathComponent, account: scope.account, workspace: scope.workspace, now: now)
         else { return }
-        let key = url.lastPathComponent
-        if key == value.group {
-            if current != nil { post(["event": "list", "group": key]) }
-            return
-        }
-        guard let target = value.targets.first(where: { $0.id == key }) else { return }
-        post(["event": "open", "id": key, "account": value.account, "workspace": value.workspace,
-              "station": target.station, "session": target.session])
+        post(event)
     }
 
     private func toggle(_ account: String, _ workspace: String, _ station: String, _ session: String, titles: Bool) {

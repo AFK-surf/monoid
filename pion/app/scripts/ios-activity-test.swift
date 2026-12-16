@@ -75,6 +75,17 @@ import Foundation
         precondition(!chats.restorable(account: "alice", workspace: "ws", now: 100, live: nil))
         precondition(chats.restorable(account: "alice", workspace: "ws", now: 100, live: "one"))
         chats.end(now: 100)
+        let group = chats.tap("one", account: "alice", workspace: "ws", now: 101)
+        precondition(group?["event"] as? String == "list")
+        let items = group?["items"] as! [[String: Any]]
+        precondition(items.count == FollowedChats.limit && items[2]["title"] == nil)
+        let third = items[2]["id"] as! String
+        let opened = chats.tap(third, account: "alice", workspace: "ws", now: 60_099)
+        precondition(opened?["session"] as? String == chats.targets[2].session)
+        precondition(chats.tap("one", account: "bob", workspace: "ws", now: 101) == nil)
+        precondition(chats.tap(third, account: "alice", workspace: "other", now: 101) == nil)
+        precondition(chats.tap("one", account: "alice", workspace: "ws", now: 60_100) == nil)
+        precondition(chats.tap(third, account: "alice", workspace: "ws", now: 60_100) == nil)
         precondition(chats.restorable(account: "alice", workspace: "ws", now: 60_099, live: nil))
         precondition(!chats.restorable(account: "alice", workspace: "ws", now: 60_100, live: nil))
         print("Live Activity state, handoff, privacy and lifecycle passed")

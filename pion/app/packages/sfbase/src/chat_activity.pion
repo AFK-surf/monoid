@@ -143,9 +143,9 @@ pub fn activity_open(src : Source, dest : Option[(String, String)]) -> Unit {
   }
 }
 
-fn activity_list(group : String) -> Unit {
-  let selection = activity_bridge.items.get()
-  if group == "" || settings::text(selection, "group") != group { return }
+// Use the scoped routes for the tapped card. Its active watchers have already stopped on completion.
+fn activity_list(selection : Option[codec::Json]) -> Unit {
+  if settings::text(selection, "group") == "" { return }
   let items : Array[Option[sf::MenuItem]] = []
   for item in settings::items(selection, "items") {
     let n = settings::number(Some(item), "number").to_int().to_string()
@@ -182,7 +182,7 @@ fn activity_said(json : String) -> Unit {
       }
     }
     "open" => activity_bridge.tap.set(event)
-    "list" => activity_list(settings::text(event, "group"))
+    "list" => activity_list(event)
     "register" => {
       if activity_bridge.src is Some(src) && event is Some(e) {
         let revision = settings::number(event, "revision")
