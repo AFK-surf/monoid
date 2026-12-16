@@ -83,12 +83,6 @@ fn row_menu_open(item : sfbase::ChatItem) -> Bool {
 }
 
 ///|
-/// Whether `item`'s row should stay lifted for its finger menu (open, or replaced in place by another open sheet).
-fn row_menu_lifting(item : sfbase::ChatItem) -> Bool {
-  rows.menu_for == sfbase::row_name(item) && sf::presented_open_chain_of(rows.menu_serial)
-}
-
-///|
 /// What its station has not answered yet of a chat's pin, rename or archive (the core's `doing`, Sidebar.tsx
 /// useDoingState, mobile/Home.tsx useDoing): under way, or why it failed a moment ago.
 fn row_busy(src : sfbase::Source, item : sfbase::ChatItem) -> Bool {
@@ -459,11 +453,12 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
       Some(sf::menu_item_of(sf::t("web-main.chat.setTags"), icon="filter", further=true, submenu_panel=fn(body, close) { draw_row_tag_picker(body, close, src, item) }, fn() { open_row_tag_picker(src, item, from=anchor()) })),
     ]
     // (a finger's way to put it in order among its folder's chats, as a mouse drags it there: up, down, as it stands)
-    if !sf::pointer_rests() && folder_move_offered(src, item, -1) {
-      organize.push(Some(sf::menu_item_of(sf::t("web-main.folders.move_up"), icon="arrow-up", fn() { folder_move(src, item, -1) })))
-    }
-    if !sf::pointer_rests() && folder_move_offered(src, item, 1) {
-      organize.push(Some(sf::menu_item_of(sf::t("web-main.folders.move_down"), icon="arrow-down", fn() { folder_move(src, item, 1) })))
+    if !sf::pointer_rests() && signals::untracked(fn() { folder_place_of(src, item).1.length() > 1 }) {
+      for by in [-1, 1] {
+        let label = if by < 0 { "web-main.folders.move_up" } else { "web-main.folders.move_down" }
+        organize.push(Some(sf::menu_item_of(sf::t(label), icon=if by < 0 { "arrow-up" } else { "arrow-down" }, stays_open=true,
+          disabled_by=fn() { !folder_move_offered(src, item, by) }, fn() { folder_move(src, item, by) })))
+      }
     }
     group("web-main.chat.organize", "folder", organize)
   }
