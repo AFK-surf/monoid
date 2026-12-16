@@ -75,6 +75,7 @@ pub enum ShareMsg {
   // config as `parse_pool_config` normalized it).
   PoolState(host_http::Pending)
   PoolConfig(String,host_http::Pending)
+  PoolProfileOpsApplied(String)
   // Manager routes for workspace trusted pool hosts (`GET/PUT/DELETE /pool/hosts`).
   PoolHostsList(String,host_http::Pending)
   PoolHostsPut(String,String,host_http::Pending)
@@ -280,6 +281,10 @@ fn take_peer_if_live(req : host_mesh::PeerRequest) -> Option[host_mesh::PeerRequ
 
 pub fn ShareHandle::send(self : ShareHandle, msg : ShareMsg) -> Bool { self.input.send(move msg) }
 
+pub fn ShareHandle::pool_profile_ops_applied(self : ShareHandle, ids : Array[String]) -> Unit {
+  if ids.length() > 0 { let _ = self.send(ShareMsg::PoolProfileOpsApplied(ids.join("\n"))) }
+}
+
 fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
   self.pass(w)
   while true {
@@ -340,6 +345,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Ok(Some(SkillChanged(key))) => self.skill_changed(w,key)
       Ok(Some(PoolState(done))) => self.pool_asked(w,None,done)
       Ok(Some(PoolConfig(text,done))) => self.pool_asked(w,Some(text),done)
+      Ok(Some(PoolProfileOpsApplied(joined))) => self.record_applied_profile_ops(w,joined.split("\n"))
       Ok(Some(PoolHostsList(as_ws,done))) => { let _ = done.send(self.pool_hosts_get_reply(as_ws)) }
       Ok(Some(PoolHostsPut(as_ws,body,done))) => { let _ = done.send(self.put_pool_host(w,as_ws,body)) }
       Ok(Some(PoolHostsDelete(as_ws,st,done))) => { let _ = done.send(self.delete_pool_host(w,as_ws,st)) }

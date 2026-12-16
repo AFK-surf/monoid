@@ -2319,7 +2319,7 @@ export class Accounts {
         }
       }
       try {
-        await this.check(id);
+        await this.check(id, stationLang(), false, false, false, false, true);
       } catch (e) {
         log.warn("accounts", "check after sign-in failed", { profile: id, error: (e as Error).message });
       }
@@ -2330,7 +2330,7 @@ export class Accounts {
         this.logins.clearFinished(id, loginStartedAt);
       }
       // A reading started before the new sign-in must finish before its own is asked.
-      await this.readQuota(id, true);
+      await this.readQuota(id, true, false, { allowDisabled: true });
     });
   }
 
@@ -2700,16 +2700,16 @@ export class Accounts {
   /// `recheck`: asked again after a runtime on it was refused (profiles.ts `CheckOptions.recheck`).
   /// `rediscover`: what the profile can decide with is probed again (POST /automatic-decisions/refresh), not kept.
   /// `anew`: a person asked for it (`keepCheck`).
-  async check(id: string, lang: Lang = stationLang(), recheck = false, stands = false, rediscover = false, anew = false): Promise<ProfileCheck> {
-    const result = await this.#check(id, lang, recheck, stands, rediscover, anew);
+  async check(id: string, lang: Lang = stationLang(), recheck = false, stands = false, rediscover = false, anew = false, allowDisabled = false): Promise<ProfileCheck> {
+    const result = await this.#check(id, lang, recheck, stands, rediscover, anew, allowDisabled);
     if (!stands && this.#pendingStatusWrites.has(id)) this.flushStatusWrites(true);
     return result;
   }
 
-  async #check(id: string, lang: Lang, recheck: boolean, stands: boolean, rediscover: boolean, anew: boolean): Promise<ProfileCheck> {
+  async #check(id: string, lang: Lang, recheck: boolean, stands: boolean, rediscover: boolean, anew: boolean, allowDisabled = false): Promise<ProfileCheck> {
     const profile = this.profile(id);
     if (!profile) throw new Refusal(404, `unknown profile ${id}`);
-    if (profile.enabled === false) throw new Refusal(409, tr(lang, "station.profile.disabled", { profile: profile.name }));
+    if (profile.enabled === false && !allowDisabled) throw new Refusal(409, tr(lang, "station.profile.disabled", { profile: profile.name }));
     const kind = accessKind(profile);
     if (borrowed(profile) && kind === "subscription" && this.deps.shared) return this.checkBorrowed(profile, lang, stands, anew);
     // Signed in to Kimi: asked with its current token (renewed first where due), none once signed out.
@@ -3202,7 +3202,7 @@ export class Accounts {
     id: string,
     afterReset: boolean,
     manual = false,
-    opts?: { stands?: boolean; out?: { unanswered?: boolean } },
+    opts?: { stands?: boolean; out?: { unanswered?: boolean }; allowDisabled?: boolean },
   ): Promise<ProfileQuota | null> {
     const busy = this.quotaBusy.get(id);
     if (busy && !afterReset) return Promise.resolve(this.quotas.get(id) ?? null);
@@ -3211,7 +3211,7 @@ export class Accounts {
     const read = (async () => {
       if (busy) await busy;
       // (asked because it changed, a reset used or signed in anew: what was read before is not what stands)
-      return this.askQuota(id, stands, manual, opts?.out);
+      return this.askQuota(id, stands, manual, opts?.out, opts?.allowDisabled === true);
     })();
     const done: Promise<void> = read.then(
       () => {},
@@ -3225,10 +3225,10 @@ export class Accounts {
   }
 
   /// `stands`: whether the allowance read before stands where this question gets no answer. `manual`: a person asks it.
-  private async askQuota(id: string, stands: boolean, manual = false, out?: { unanswered?: boolean }): Promise<ProfileQuota | null> {
+  private async askQuota(id: string, stands: boolean, manual = false, out?: { unanswered?: boolean }, allowDisabled = false): Promise<ProfileQuota | null> {
     const profile = this.profile(id);
     if (!profile) throw new Refusal(404, `unknown profile ${id}`);
-    if (profile.enabled === false) {
+    if (profile.enabled === false && !allowDisabled) {
       this.quotaUnanswered.delete(id);
       return this.quotas.get(id) ?? null;
     }

@@ -81,13 +81,13 @@ pub struct ShareEventState {
   borrow_unavailable : Map[String, Bool]
   host_recovered : Map[String, Bool]
   status_asks : Array[(String, Bool, String, host_mesh::PeerRequest)]
-  // The account pool's sign-ins (share_pool_login.pion): whether this station is a pool now, each config's `login`
-  // handed on, and the sign-in as the sessions actor says it, with when it ended (-1: under way).
+  // The account pool's sign-ins (share_pool_login.pion): whether this station is a pool now, each config's `login` /
+  // `logins` + `profile_ops` handed on, and the sign-ins as the sessions actor says them (each with ended_at, -1 while under way).
   mut pool_is : Bool
   mut pool_left_gen : Int64
   pool_ops : Array[PoolConfigOp]
-  mut pool_said : String
-  mut pool_said_ended : Int64
+  mut pool_said_entries : Array[(String, Int64)]
+  pool_applied_ops : Array[String]
 }
 
 // Non-blocking coalescing queue from Sharing actor to sessions actor (prevents bidirectional channel deadlock).
@@ -106,8 +106,8 @@ pub fn ShareEventQueue::new() -> ShareEventQueue {
       pool_is: false,
       pool_left_gen: 0L,
       pool_ops: [],
-      pool_said: "",
-      pool_said_ended: -1L,
+      pool_said_entries: [],
+      pool_applied_ops: [],
     }),
   }
 }

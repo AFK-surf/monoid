@@ -21,7 +21,7 @@ struct ChromeHost {
   mut process : Option[ChromeProcess]
   contexts : Map[String,String]
   login_tabs : Map[String,ChromeLoginTab]
-  mut pool_browser : Option[PoolBrowserHandle]
+  pool_browsers : Map[String,PoolBrowserHandle]
   mut site_auth : Option[ChromeSiteAuthenticator]
   mut site_passkeys : Mutex[Map[String,Mutex[Map[String,String]]]]
   mut target_watch : Option[ChromeTargetWatch]
@@ -37,7 +37,7 @@ struct ChromeHost {
 }
 
 fn ChromeHost::new(data : String, users : UserBrowserScreens, stopping : host_runtime::CancelToken) -> ChromeHost {
-  ChromeHost::{data,process:None,contexts:Map::new(),login_tabs:Map::new(),pool_browser:None,site_auth:None,site_passkeys:Mutex::new(Map::new()),target_watch:None,known_targets:Map::new(),popup_seq:0,last_use_kept:0L,user_idle:Map::new(),users,stopping,accounts:Map::new(),account_seq:0}
+  ChromeHost::{data,process:None,contexts:Map::new(),login_tabs:Map::new(),pool_browsers:Map::new(),site_auth:None,site_passkeys:Mutex::new(Map::new()),target_watch:None,known_targets:Map::new(),popup_seq:0,last_use_kept:0L,user_idle:Map::new(),users,stopping,accounts:Map::new(),account_seq:0}
 }
 
 fn ChromeHost::running(self : ChromeHost) -> Option[ChromeProcess] {
@@ -53,8 +53,8 @@ fn ChromeHost::stop(self : ChromeHost) -> Unit {
 }
 
 fn ChromeHost::release_process(self : ChromeHost, handover : Bool) -> Unit {
-  if let Some(browser) = self.pool_browser { browser.end("cancelled") }
-  self.pool_browser = None
+  for id in self.pool_browsers.keys() { self.pool_browsers[id].end("cancelled") }
+  self.pool_browsers.clear()
   if let Some(process) = self.process {
     host_runtime::cancel(process.stop)
     match process.child {

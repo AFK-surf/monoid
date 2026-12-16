@@ -82,9 +82,9 @@ import { MemoryProgram, MemoryProgramStopped } from "./memory-mb.ts";
 import { allowedIn, samePoolCopy, sameWorkspaceSet } from "../sessions/config.ts";
 import { type Lang, Said, isLang, stationLang, tr } from "../ops/i18n.ts";
 import { CodedRefusal, type NoticeCode, code, unitsCut } from "../ops/notice-code.ts";
-import { clipped, emptyPool, hostRecordNewer, hostsOf, isZone, legacyHostsOf, POOL_GONE_SETTLED, POOL_HEARD_MOST, POOL_TARGETS_MOST, poolCapped, PoolNotKept, isShareId, isStationId, isWorkspaceId, parsePoolConfig, POOL_CONSUMER_ASKS, POOL_HOST_TELLS, type PoolConfig, type PoolHost, type PoolHostRecord, type PoolHostRecords, PoolConfigError, type PoolKept, poolHealth, quotaSummary, readHostRecords, readPoolKept, hostRecordMessage, hostRecordSigned, POOL_CONSOLES_MOST, POOL_DEFAULT_OWNER, POOL_HOSTS_MOST, POOL_RECORD_AHEAD_MS, workspaceCounts, namedTold, type PoolTarget, poolStateWithin, type SaidTarget, targetKey, targetOf, targetsSaid } from "./pool.ts";
+import { clipped, emptyPool, hostRecordNewer, hostsOf, isZone, legacyHostsOf, POOL_APPLIED_OPS_STATE_MOST, POOL_GONE_SETTLED, POOL_HEARD_MOST, POOL_PROFILE_OPS_KEPT, POOL_TARGETS_MOST, poolCapped, PoolNotKept, isShareId, isStationId, isWorkspaceId, parsePoolConfig, POOL_CONSUMER_ASKS, POOL_HOST_TELLS, type PoolConfig, type PoolHost, type PoolHostRecord, type PoolHostRecords, PoolConfigError, type PoolKept, type PoolProfileOp, poolHealth, quotaSummary, readHostRecords, readPoolKept, hostRecordMessage, hostRecordSigned, POOL_CONSOLES_MOST, POOL_DEFAULT_OWNER, POOL_HOSTS_MOST, POOL_RECORD_AHEAD_MS, workspaceCounts, namedTold, type PoolTarget, poolStateWithin, type SaidTarget, targetKey, targetOf, targetsSaid } from "./pool.ts";
 import { ultraOf } from "../accounts/ultra.ts";
-import { POOL_LOGINS_FILE, type PoolLoginDeps, PoolLogins } from "./pool-login.ts";
+import { POOL_LOGIN_SLOTS, POOL_LOGINS_FILE, type PoolLoginDeps, type PoolLoginDirective, PoolLogins } from "./pool-login.ts";
 import { verifyMembership } from "../mesh/credential.ts";
 
 type Json = any;
@@ -229,6 +229,8 @@ export type SharingDeps = {
   poolHealth?: (profileId: string) => { check: Json; quota: Json };
   /// The accounts' sign-ins a pool station's console drives (pool-login.ts; none: no pool sign-in here).
   poolLogins?: Omit<PoolLoginDeps, "isPool" | "now" | "profile" | "file">;
+  /// Applies a console `profile_ops` patch (name / enabled) to a local owned non-machine profile via Accounts.
+  applyPoolProfileOp?: (profileId: string, patch: { name?: string; enabled?: boolean }) => Promise<void>;
 };
 
 /// `dir`: of a skill, its directory's device and inode (`dev:ino`), by which it is found again once renamed.
@@ -444,7 +446,7 @@ export function poolMeet(before: PoolKept, next: PoolKept, home: string | null, 
   const paused = before.paused || next.paused;
   const borrowBlocked = before.role === "pool" || next.role === "pool" || before.borrowBlocked === true;
   const role = next.role === before.role ? next.role : "none";
-  return { revision: before.revision, role, leases, hosts: hostsOf({ role, records, local, paused, borrowBlocked }, home), told: next.told, owed: next.owed, heard: next.heard, records, local, paused, owned: before.owned, ...(borrowBlocked ? { borrowBlocked } : {}), ...(before.legacyHosts !== undefined ? { legacyHosts: before.legacyHosts } : {}) };
+  return { revision: before.revision, role, leases, hosts: hostsOf({ role, records, local, paused, borrowBlocked }, home), told: next.told, owed: next.owed, heard: next.heard, records, local, paused, owned: before.owned, applied_profile_ops: before.applied_profile_ops, ...(borrowBlocked ? { borrowBlocked } : {}), ...(before.legacyHosts !== undefined ? { legacyHosts: before.legacyHosts } : {}) };
 }
 
 class TooLarge extends Error {}
@@ -4604,19 +4606,19 @@ export class Sharing {
   async putPoolConfig(given: PoolConfig): Promise<Json> {
     if (given.role === "pool") await this.notePoolLogins();
     // (one at a time: a put of an older revision that waited never goes over one taken meanwhile)
-    let login: PoolConfig["login"];
+    let logins: PoolLoginDirective[] | undefined;
     let gen: number | undefined;
     let pool: boolean | undefined;
     try {
       await this.poolSerial(async () => {
         const stale = given.revision < this.pool.revision;
         await this.putPoolConfigNow(given);
-        if (!stale) login = given.login;
+        if (!stale) logins = given.logins ?? (given.login !== undefined ? [given.login] : undefined);
         gen = this.poolLeftGen;
         pool = this.pool.role === "pool";
       });
     } finally {
-      await this.poolLogins?.configured(login, gen, pool);
+      await this.poolLogins?.configured(logins, gen, pool);
     }
     return this.poolState();
   }
@@ -4706,7 +4708,18 @@ export class Sharing {
     // workspace's), it borrows from none of its workspace's consoles' record, the other stations going on.
     const local: PoolHost[] = given.role === "consumer" ? given.trusted_hosts.map((h) => ({ station: h.station, workspace: h.workspace, name: h.name ?? "", source: "local" as const, ...(h.consumer_workspace !== undefined ? { consumerWorkspace: h.consumer_workspace } : {}) })) : [];
     const paused = given.revision > 0 && given.role === "none" && given.workspace_trusted_hosts === undefined;
-    const next: PoolKept = { revision: given.revision, role: given.role, leases, hosts: hostsOf({ role: given.role, records, local, paused }, home), told, owed, heard: before.heard, records, local, paused, owned, ...(before.legacyHosts !== undefined ? { legacyHosts: before.legacyHosts } : {}) };
+    const prevApplied = Array.isArray(before.applied_profile_ops) ? before.applied_profile_ops : [];
+    const appliedSet = new Set(prevApplied);
+    const pendingOps: PoolProfileOp[] = [];
+    if (given.role === "pool" && Array.isArray(given.profile_ops)) {
+      for (const op of given.profile_ops) {
+        if (!appliedSet.has(op.id)) {
+          appliedSet.add(op.id);
+          pendingOps.push(op);
+        }
+      }
+    }
+    const next: PoolKept = { revision: given.revision, role: given.role, leases, hosts: hostsOf({ role: given.role, records, local, paused }, home), told, owed, heard: before.heard, records, local, paused, owned, applied_profile_ops: prevApplied, ...(before.legacyHosts !== undefined ? { legacyHosts: before.legacyHosts } : {}) };
     // Kept before it is said taken: one not written stands only as far as it takes away (what both allow, its gones
     // owed), its revision not confirmed (500), so a station started again never lends what was taken back here.
     let kept = true;
@@ -4717,6 +4730,22 @@ export class Sharing {
       log.warn("share", "the account pool's config not written; only what it takes away stands", { error: (error as Error).message });
     }
     this.pool = kept ? next : poolMeet(before, next, home, (ws, owner, r) => this.signedRecord(ws, "console", owner, r.at, r.hosts));
+    if (kept && pendingOps.length > 0) {
+      const settled: string[] = [];
+      for (const op of pendingOps) {
+        if (await this.applyPoolProfileOpOnce(op)) settled.push(op.id);
+      }
+      if (settled.length > 0) {
+        const nextApplied = [...prevApplied, ...settled].slice(-POOL_PROFILE_OPS_KEPT);
+        const updated: PoolKept = { ...this.pool, applied_profile_ops: nextApplied };
+        try {
+          await this.keepPool(updated);
+          this.pool = updated;
+        } catch (error) {
+          log.warn("share", "the account pool's applied_profile_ops not written", { error: (error as Error).message });
+        }
+      }
+    }
     if (before.role === "pool" && this.pool.role !== "pool") {
       this.poolLeftGen++;
       this.poolLogins?.roleLost();
@@ -4731,6 +4760,50 @@ export class Sharing {
     log.info("share", "the account pool's config put", { revision: given.revision, role: given.role, leases: leases.length, hosts: local.length, revoked: revoked.length, kept });
     void this.reconcile();
     if (!kept) throw new PoolNotKept();
+  }
+
+  private async applyPoolProfileOpOnce(op: PoolProfileOp): Promise<boolean> {
+    const p = this.profiles().find((x) => isObject(x) && x.id === op.profile_id);
+    if (!isObject(p)) {
+      log.warn("share", "ignoring pool profile_op for unknown profile", { op: op.id, profile: op.profile_id });
+      return true;
+    }
+    if (isObject(p.share) && p.share.borrowed === true) {
+      log.warn("share", "ignoring pool profile_op for borrowed profile", { op: op.id, profile: op.profile_id });
+      return true;
+    }
+    if (p.machine === true) {
+      log.warn("share", "ignoring pool profile_op for machine profile", { op: op.id, profile: op.profile_id });
+      return true;
+    }
+    const patch: { name?: string; enabled?: boolean } = {};
+    if (op.name !== undefined) patch.name = op.name;
+    if (op.enabled !== undefined) patch.enabled = op.enabled;
+    try {
+      if (this.deps.applyPoolProfileOp !== undefined) {
+        await this.deps.applyPoolProfileOp(op.profile_id, patch);
+      } else {
+        await this.deps.config.updateSoon((raw) => {
+          const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
+          const target = list.find((x) => isObject(x) && x.id === op.profile_id);
+          if (!isObject(target) || (isObject(target.share) && target.share.borrowed === true) || target.machine === true) return;
+          const wasEnabled = target.enabled !== false;
+          if (patch.name !== undefined) target.name = patch.name;
+          if (patch.enabled === false) {
+            target.enabled = false;
+            delete target.withheld;
+          } else if (patch.enabled === true) {
+            delete target.enabled;
+            if (!wasEnabled) delete target.withheld;
+          }
+          raw.profiles = list;
+        });
+      }
+      return true;
+    } catch (error) {
+      log.warn("share", "pool profile_op failed", { op: op.id, profile: op.profile_id, error: (error as Error).message });
+      return false;
+    }
   }
 
   /// A pool station's sign-ins looked at as it becomes one and every POOL_KEEP_MS while it is, none otherwise.
@@ -4871,13 +4944,19 @@ export class Sharing {
     const c = this.deps.cloud.state;
     const workspace = typeof c?.workspace === "string" && c.workspace !== "" && c.removed_at === undefined ? c.workspace : null;
     const name = workspace && typeof c?.workspace_name === "string" ? c.workspace_name.trim() : "";
+    const loginsList = this.poolLogins?.saidAll() ?? [];
     const out = {
       supported: true,
       // (this station borrows from a pool too; a Pion station says false)
       consumer_supported: true,
       // (a lease may name a whole workspace, `station: "*"` with its `scope`: share/pool.ts)
       workspace_targets_supported: true,
-      ...(this.pool.role === "pool" ? { browser_supported: true } : {}),
+      ...(this.pool.role === "pool" ? {
+        browser_supported: true,
+        account_ops_supported: true,
+        applied_profile_ops: (this.pool.applied_profile_ops ?? []).slice(-POOL_APPLIED_OPS_STATE_MOST),
+        ...(this.poolLogins !== null ? { login_slots: POOL_LOGIN_SLOTS } : {}),
+      } : {}),
       revision: this.pool.revision,
       role: this.pool.role,
       station: typeof c?.station === "string" ? c.station : null,
@@ -4889,8 +4968,9 @@ export class Sharing {
       borrowed_leases: poolCapped(borrowed, () => 0),
       ...(cappedRevocations.length > 0 ? { pending_revocations: cappedRevocations } : {}),
       error: null,
-      // (the console's sign-in on this pool station, as pool-login.ts says it: never a credential)
-      login: this.poolLogins?.said() ?? null,
+      // (the console's sign-ins on this pool station, as pool-login.ts says them: never a credential)
+      login: loginsList[0] ?? null,
+      logins: loginsList,
     };
     // (within POOL_STATE_BUDGET, every account and count kept: pool.ts `poolStateWithin`)
     poolStateWithin(out, zoneSaid);

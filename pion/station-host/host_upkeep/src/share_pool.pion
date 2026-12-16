@@ -13,6 +13,10 @@ import "station_common"
 // (`supported: false`, `error`), never taken for a consumer that borrows.
 
 let POOL_NOT_KEPT : String = "the pool config could not be kept; what it takes away stands, the rest is not taken"
+pub let POOL_PROFILE_OPS_MOST : Int = 64
+pub let POOL_PROFILE_OPS_KEPT : Int = 256
+pub let POOL_PROFILE_NAME_MOST : Int = 200
+pub let POOL_APPLIED_OPS_STATE_MOST : Int = 64
 
 fn pool_code(s : String, i : Int) -> Int { s.code_unit_at(i) }
 
@@ -134,9 +138,30 @@ fn pool_array(j : base_codec::Json, k : String) -> Array[base_codec::Json] { mat
 pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
   let body = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => return Err("the pool config is not JSON") }
   match body { Obj(_) => (); _ => return Err("the pool config is a JSON object") }
-  pool_only(body, ["revision", "role", "leases", "trusted_hosts", "workspace_trusted_hosts", "workspace_trusted_hosts_owner", "login"], "pool config")?
-  // (the console's sign-in on this pool station as it wants it now, never kept with the rest: share_pool_login.pion)
-  let login = match jget(body, "login") { Null => None; v => Some(parse_pool_login_directive(v)?) }
+  pool_only(body, ["revision", "role", "leases", "trusted_hosts", "workspace_trusted_hosts", "workspace_trusted_hosts_owner", "login", "logins", "profile_ops"], "pool config")?
+  let has_login = !(jget(body, "login") is Null)
+  let has_logins = !(jget(body, "logins") is Null)
+  if has_login && has_logins { return Err("give login or logins, not both") }
+  // (the console's sign-ins on this pool station as it wants them now, never kept with the rest: share_pool_login.pion)
+  let login = if has_login { Some(parse_pool_login_directive(jget(body, "login"))?) } else { None }
+  let logins : Option[Array[PoolLoginAsk]] = if has_logins {
+    match jget(body, "logins") {
+      Arr(items) if items.length() <= POOL_LOGIN_DIRECTIVES_MOST => {
+        let parsed : Array[PoolLoginAsk] = []
+        let seen_ids : Array[String] = []
+        for item in items {
+          let d = parse_pool_login_directive(item)?
+          if seen_ids.contains(d.id) { return Err("logins: duplicate id " + d.id) }
+          seen_ids.push(d.id)
+          parsed.push(d)
+        }
+        Some(parsed)
+      }
+      _ => return Err("logins must be an array of at most " + POOL_LOGIN_DIRECTIVES_MOST.to_string())
+    }
+  } else {
+    None
+  }
   let owner_ok = match jget(body, "workspace_trusted_hosts_owner") { Null => true; Str(o) => o.length() >= 1 && o.length() <= 64; _ => false }
   if !owner_ok { return Err("workspace_trusted_hosts_owner must be a string of 1 to 64 characters") }
   let revision = match jget(body, "revision") {
@@ -238,6 +263,56 @@ pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
     _ => return Err("workspace_trusted_hosts must be an array of at most 64")
   }
   match login { Some(a) => out.push(("login", pool_login_ask_json(a))); None => () }
+  match logins {
+    Some(xs) => {
+      let arr : Array[base_codec::Json] = []
+      for a in xs { arr.push(pool_login_ask_json(a)) }
+      out.push(("logins", base_codec::json_arr(arr)))
+    }
+    None => ()
+  }
+  match jget(body, "profile_ops") {
+    Null => ()
+    Arr(raw_ops) => {
+      if raw_ops.length() > POOL_PROFILE_OPS_MOST { return Err("profile_ops must be an array of at most " + POOL_PROFILE_OPS_MOST.to_string()) }
+      if role != "pool" && raw_ops.length() > 0 { return Err("profile_ops are only for a pool station") }
+      let ops_out : Array[base_codec::Json] = []
+      let seen_op_ids : Array[String] = []
+      for raw_op in raw_ops {
+        match raw_op { Obj(_) => (); _ => return Err("a profile_op is an object") }
+        pool_only(raw_op, ["id", "profile_id", "name", "enabled"], "profile_op")?
+        let op_id = match jget(raw_op, "id") { Str(s) if pl_is_id(s, false) => s; _ => return Err("profile_op: id must be an id of at most 128 characters") }
+        if seen_op_ids.contains(op_id) { return Err("profile_op: duplicate id " + op_id) }
+        seen_op_ids.push(op_id)
+        let pid = match jget(raw_op, "profile_id") { Str(s) if pool_is_id(s, true) => s; _ => return Err("profile_op: profile_id must be a profile id") }
+        let has_name = base_codec::json_get(raw_op, "name").is_some()
+        let has_enabled = base_codec::json_get(raw_op, "enabled").is_some()
+        if !has_name && !has_enabled { return Err("profile_op: give name or enabled") }
+        let op_fields : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(op_id)), ("profile_id", base_codec::json_str(pid))]
+        if has_name {
+          match base_codec::json_get(raw_op, "name") {
+            Some(Str(s)) => {
+              let trimmed = jscase::trim(s)
+              if trimmed == "" || station_common::truncate_utf16(trimmed, POOL_PROFILE_NAME_MOST) != trimmed {
+                return Err("profile_op: name must be a string of 1 to " + POOL_PROFILE_NAME_MOST.to_string() + " characters")
+              }
+              op_fields.push(("name", base_codec::json_str(trimmed)))
+            }
+            _ => return Err("profile_op: name must be a string of 1 to " + POOL_PROFILE_NAME_MOST.to_string() + " characters")
+          }
+        }
+        if has_enabled {
+          match base_codec::json_get(raw_op, "enabled") {
+            Some(Bool(b)) => op_fields.push(("enabled", base_codec::json_bool(b)))
+            _ => return Err("profile_op: enabled must be a boolean")
+          }
+        }
+        ops_out.push(base_codec::json_obj(op_fields))
+      }
+      out.push(("profile_ops", base_codec::json_arr(ops_out)))
+    }
+    _ => return Err("profile_ops must be an array of at most " + POOL_PROFILE_OPS_MOST.to_string())
+  }
   Ok(base_codec::json_obj(out))
 }
 
@@ -295,11 +370,32 @@ fn pool_keep_legacy(pool : base_codec::Json, hosts : Array[base_codec::Json]) ->
   if hosts.length() > 0 { base_codec::json_obj_set(obj_fields(pool), "legacyHosts", base_codec::json_arr(hosts)) } else { remove_key(obj_fields(pool), "legacyHosts") }
 }
 
+fn pool_applied_ops_of(pool : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  for id in json_strings(jget(pool, "applied_profile_ops")) {
+    if pl_is_id(id, false) && !out.contains(id) { out.push(id) }
+  }
+  if out.length() > POOL_PROFILE_OPS_KEPT {
+    let trimmed : Array[String] = []
+    for i in (out.length() - POOL_PROFILE_OPS_KEPT)..<out.length() { trimmed.push(out[i]) }
+    return trimmed
+  }
+  out
+}
+
+fn pool_applied_ops_tail(ops : Array[String], limit : Int) -> Array[String] {
+  if ops.length() <= limit { return ops }
+  let out : Array[String] = []
+  for i in (ops.length() - limit)..<ops.length() { out.push(ops[i]) }
+  out
+}
+
 fn pool_empty() -> base_codec::Json {
   base_codec::json_obj([
     ("revision", base_codec::json_int(0)), ("role", base_codec::json_str("none")), ("leases", base_codec::json_arr([])),
     ("hosts", base_codec::json_arr([])), ("told", base_codec::json_obj([])), ("owed", base_codec::json_obj([])),
     ("heard", base_codec::json_obj([])), ("records", base_codec::json_obj([])), ("local", base_codec::json_arr([])), ("paused", base_codec::json_bool(false)),
+    ("applied_profile_ops", base_codec::json_arr([])),
   ])
 }
 
@@ -504,12 +600,26 @@ fn Sharing::put_pool_config(self : Sharing, w : Option[World], given : base_code
     recorded.push(ws)
   }
   let paused = jget(given, "revision") is Num(n, _) && n > 0.0 && role == "none" && jget(given, "workspace_trusted_hosts") is Null
+  let prev_applied = self.pool_applied_ops_merged()
+  let pending_ops : Array[base_codec::Json] = []
+  if role == "pool" {
+    let seen = prev_applied.copy()
+    for op in pool_array(given, "profile_ops") {
+      let op_id = jstr(op, "id")
+      if op_id != "" && !seen.contains(op_id) {
+        seen.push(op_id)
+        pending_ops.push(op)
+      }
+    }
+  }
+  let capped_applied = pool_applied_ops_tail(prev_applied, POOL_PROFILE_OPS_KEPT)
   let next = base_codec::json_obj([
     ("revision", jget(given, "revision")), ("role", base_codec::json_str(role)), ("leases", base_codec::json_arr(leases)),
     ("hosts", base_codec::json_arr([])), ("told", pool_clone(jget(self.pool, "told"))),
     ("owed", pool_clone(jget(self.pool, "owed"))), ("heard", pool_clone(jget(self.pool, "heard"))),
     ("records", records), ("local", base_codec::json_arr([])), ("owned", owned),
     ("paused", base_codec::json_bool(paused)),
+    ("applied_profile_ops", station_common::json_str_arr(capped_applied)),
   ])
   pool_keep_legacy(next, pool_legacy_of(self.pool, home))
   // (a target taken off, named or of a whole workspace: owed a `gone`, refused from now, its slots let go)
@@ -557,6 +667,10 @@ fn Sharing::put_pool_config(self : Sharing, w : Option[World], given : base_code
   // revision not confirmed (500), so a station started again never lends what was taken back here.
   let kept = self.write_pool(w, next)
   self.pool = if kept { next } else { self.pool_meet_resign(self.pool, next, home) }
+  if kept && pending_ops.length() > 0 && self.lending.events.is_none() {
+    let settled = self.apply_pool_profile_ops_disk(w, pending_ops)
+    if settled.length() > 0 { self.record_applied_profile_ops(w, settled) }
+  }
   self.pool_reach()
   if kept {
     self.pool_hosts_changed(w, recorded)
@@ -568,6 +682,80 @@ fn Sharing::put_pool_config(self : Sharing, w : Option[World], given : base_code
   self.pass(w)
   if !kept { return Err(POOL_NOT_KEPT) }
   Ok(self.pool_state(w))
+}
+
+fn Sharing::pool_applied_ops_merged(self : Sharing) -> Array[String] {
+  let out = pool_applied_ops_of(self.pool)
+  match self.lending.events {
+    Some(q) => {
+      for id in q.applied_profile_ops() {
+        if id != "" && !out.contains(id) { out.push(id) }
+      }
+    }
+    None => ()
+  }
+  pool_applied_ops_tail(out, POOL_PROFILE_OPS_KEPT)
+}
+
+fn Sharing::record_applied_profile_ops(self : Sharing, w : Option[World], ids : Array[String]) -> Unit {
+  if ids.length() == 0 { return }
+  let merged = pool_applied_ops_of(self.pool)
+  let mut added = false
+  for id in ids {
+    if id != "" && !merged.contains(id) {
+      merged.push(id)
+      added = true
+    }
+  }
+  if !added { return }
+  let capped = pool_applied_ops_tail(merged, POOL_PROFILE_OPS_KEPT)
+  let next_pool = pool_clone(self.pool)
+  base_codec::json_obj_set(obj_fields(next_pool), "applied_profile_ops", station_common::json_str_arr(capped))
+  if !self.write_pool(w, next_pool) { return }
+  self.pool = next_pool
+  match self.lending.events { Some(q) => q.add_applied_profile_ops(ids); None => () }
+}
+
+fn Sharing::apply_pool_profile_ops_disk(self : Sharing, w : Option[World], ops : Array[base_codec::Json]) -> Array[String] {
+  let settled : Array[String] = []
+  let world = match w { Some(x) => x; None => return settled }
+  for op in ops {
+    let op_id = jstr(op, "id")
+    let pid = jstr(op, "profile_id")
+    if pid == "" { continue }
+    let has_name = base_codec::json_get(op, "name").is_some()
+    let has_enabled = base_codec::json_get(op, "enabled").is_some()
+    let res = update_config(world, self.data, fn(fields : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+      let mut changed = false
+      let next_ps : Array[base_codec::Json] = []
+      match base_codec::json_get(base_codec::json_obj(fields), "profiles") {
+        Some(Arr(ps)) => {
+          for p in ps {
+            if jstr(p, "id") == pid && !borrowed_profile(p) && !(jget(p, "machine") is Bool(true)) {
+              let pfs = obj_fields(p).copy()
+              let was_enabled = !(jget(p, "enabled") is Bool(false))
+              if has_name { base_codec::json_obj_set(pfs, "name", jget(op, "name")); changed = true }
+              if has_enabled {
+                match jget(op, "enabled") {
+                  Bool(false) => { base_codec::json_obj_set(pfs, "enabled", base_codec::json_bool(false)); remove_key(pfs, "withheld"); changed = true }
+                  Bool(true) => { remove_key(pfs, "enabled"); if !was_enabled { remove_key(pfs, "withheld") }; changed = true }
+                  _ => ()
+                }
+              }
+              next_ps.push(base_codec::json_obj(pfs))
+            } else {
+              next_ps.push(p)
+            }
+          }
+        }
+        _ => ()
+      }
+      if changed { base_codec::json_obj_set(fields, "profiles", base_codec::json_arr(next_ps)) }
+      Ok(changed)
+    })
+    if res.is_ok() && op_id != "" { settled.push(op_id) }
+  }
+  settled
 }
 
 fn Sharing::write_pool(self : Sharing, w : Option[World], pool : base_codec::Json) -> Bool {
@@ -613,6 +801,7 @@ fn pool_meet(before : base_codec::Json, next : base_codec::Json) -> base_codec::
     ("leases", base_codec::json_arr(leases)), ("hosts", base_codec::json_arr(hosts)), ("told", jget(next, "told")), ("owed", jget(next, "owed")),
     ("heard", jget(next, "heard")), ("records", jget(next, "records")), ("local", jget(next, "local")), ("owned", jget(before, "owned")),
     ("paused", base_codec::json_bool(jtrue(before, "paused") || jtrue(next, "paused"))),
+    ("applied_profile_ops", station_common::json_str_arr(pool_applied_ops_of(before))),
   ])
   pool_keep_legacy(out, pool_array(next, "legacyHosts"))
   // (nothing borrowed where either is a pool or one before was, until a config is written: index.ts `poolMeet`)
@@ -749,10 +938,16 @@ fn Sharing::pool_state(self : Sharing, w : Option[World], reserve~ : Bool = fals
     ("origin", if origin == "" { base_codec::json_null() } else { base_codec::json_str(origin) }),
     ("accounts", base_codec::json_arr(pool_capped(accounts))), ("trusted_hosts", base_codec::json_arr(trusted)), ("borrowed_leases", base_codec::json_arr(borrowed)),
     ("error", base_codec::json_null()),
-    // (the console's sign-in on this pool station, as the sessions actor said it: never a credential)
+    // (the console's sign-ins on this pool station, as the sessions actor said them: never a credential)
     ("login", if reserve { base_codec::json_str(pool_room_mark()) } else { self.pool_login_now() }),
+    ("logins", if reserve { base_codec::json_arr([]) } else { self.pool_logins_now() }),
   ])
-  if role == "pool" { base_codec::json_obj_set(obj_fields(out), "browser_supported", base_codec::json_bool(true)) }
+  if role == "pool" {
+    base_codec::json_obj_set(obj_fields(out), "browser_supported", base_codec::json_bool(true))
+    base_codec::json_obj_set(obj_fields(out), "account_ops_supported", base_codec::json_bool(true))
+    base_codec::json_obj_set(obj_fields(out), "applied_profile_ops", station_common::json_str_arr(pool_applied_ops_tail(self.pool_applied_ops_merged(), POOL_APPLIED_OPS_STATE_MOST)))
+    base_codec::json_obj_set(obj_fields(out), "login_slots", base_codec::json_int(POOL_LOGIN_SLOTS))
+  }
   let name = jscase::trim(self.rosters.home_name)
   if home != "" && name != "" { base_codec::json_obj_set(obj_fields(out), "workspace_name", base_codec::json_str(station_common::truncate_utf16(name, 200))) }
   let rev_by : Map[String, base_codec::Json] = Map::new()
@@ -985,12 +1180,34 @@ fn Sharing::pool_asked(self : Sharing, w : Option[World], config : Option[String
         // (its `login` handed on unless the put was of an older revision; whatever came of the put, the sessions actor
         // told in turn, so a station out of the pool's role ends the sign-in under way: index.ts `putPoolConfig`)
         let stale = match (jget(cfg, "revision"), jget(self.pool, "revision")) { (Num(a, _), Num(b, _)) => a < b; _ => false }
+        let before_applied = self.pool_applied_ops_merged()
+        let pending_ops : Array[base_codec::Json] = []
+        if !stale && jstr(cfg, "role") == "pool" {
+          let seen_ops = before_applied.copy()
+          for op in pool_array(cfg, "profile_ops") {
+            let op_id = jstr(op, "id")
+            if op_id != "" && !seen_ops.contains(op_id) {
+              seen_ops.push(op_id)
+              pending_ops.push(op)
+            }
+          }
+        }
         let got = self.put_pool_config(w, cfg)
-        let login = match (got, jget(cfg, "login")) { (Ok(_), Obj(f)) if !stale => base_codec::json_stringify(base_codec::json_obj(f)); _ => "" }
-        // (its answer the sessions actor's once it acted on the login, so it says what the put did, within the budget with
-        // room kept for that login: index.ts `putPoolConfig`)
+        let login = match got {
+          Ok(_) if !stale => match jget(cfg, "logins") {
+            Arr(xs) => base_codec::json_stringify(base_codec::json_arr(xs))
+            _ => match jget(cfg, "login") { Obj(f) => base_codec::json_stringify(base_codec::json_obj(f)); _ => "" }
+          }
+          _ => ""
+        }
+        let ops_json = match got {
+          Ok(_) if !stale && pending_ops.length() > 0 => base_codec::json_stringify(base_codec::json_arr(pending_ops))
+          _ => ""
+        }
+        // (its answer the sessions actor's once it acted on the logins & profile_ops, so it says what the put did,
+        // within the budget with room kept for logins: index.ts `putPoolConfig`)
         let state = match got { Ok(_) => base_codec::json_stringify(self.pool_state(w, reserve=true)); Err(_) => "" }
-        let given = self.pool_configured(login, state, match got { Ok(_) => Some(done); Err(_) => None })
+        let given = self.pool_configured(login, ops_json, state, match got { Ok(_) => Some(done); Err(_) => None })
         match got {
           Ok(v) => if !given { let _ = done.send(reply_json(200, v)) }
           Err(e) => { let _ = done.send(reply_json(if e == POOL_NOT_KEPT { 500 } else { 400 }, base_codec::json_obj([("error", base_codec::json_str(e))]))) }
