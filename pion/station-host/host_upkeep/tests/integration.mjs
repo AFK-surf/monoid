@@ -44,9 +44,11 @@ const runBinary = (args, env, timeout) => new Promise((resolve, reject) => {
 });
 const run = (root, ...args) => runBinary(args, { ...process.env, TMPDIR: root }, 60000);
 
-describe("host_upkeep integration", { concurrency: 3 }, () => {
+// (four at a time on Linux's 4-vCPU runners, where most of a case's time is its binary's disk and child-process waits:
+// 20% less wall than three on a 4-core box, every case passing; three elsewhere, macOS's hosted runners having three)
+describe("host_upkeep integration", { concurrency: process.platform === "linux" ? 4 : 3 }, () => {
 
-// Schedule the longest suites first (LPT) so concurrency=3 never ends with a single heavy test tail.
+// Schedule the longest suites first (LPT) so the last cases never end with a single heavy test tail.
 test("live CopiesHandle actor: bounded export writes, DISK_LOW failover, offline catch-up/handover, clean stop, and 12k-message streaming RSS", async (t) => {
   const root = await sandbox(t);
   const { stderr } = await runBinary(["copies-live", root], { ...process.env, TMPDIR: root }, 90000);
@@ -61,9 +63,13 @@ test("handover: a chat let be as a restart cut it off is let be there, of the sa
   }
 });
 
-test("handover-wave7: usage-synced.json checkpoint/paged sync/forwarding and 30 vs 300 bounded A->B->A", async (t) => {
-  await runBinary(["w7-handover-usage", await sandbox(t)], { ...process.env, TMPDIR: await sandbox(t) }, 60000);
+// (the two halves share nothing, each its own sandboxes: run apart, they overlap rather than queue one after the other)
+test("handover-wave7: 30 vs 300 bounded A->B->A", async (t) => {
   await runBinary(["w7-handover-bounded", await sandbox(t)], { ...process.env, TMPDIR: await sandbox(t) }, 60000);
+});
+
+test("handover-wave7: usage-synced.json checkpoint/paged sync/forwarding", async (t) => {
+  await runBinary(["w7-handover-usage", await sandbox(t)], { ...process.env, TMPDIR: await sandbox(t) }, 60000);
 });
 
 test("handover: placings flush before returning, flush failure rolls back cleanly, and mid-handover receiver reboot drops and retries whole", async (t) => {
