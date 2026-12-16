@@ -478,6 +478,7 @@ class Loopback {
     this.server = http.createServer((req, res) => this.#take(req, res));
     this.server.on("connection", (socket) => {
       this.sockets.add(socket);
+      socket.on("error", () => {});
       socket.on("close", () => this.sockets.delete(socket));
     });
     this.server.on("upgrade", (req, socket) => this.#upgrade(req, socket));
@@ -1164,7 +1165,7 @@ async function browse(url) {
   return { status: res.status, query: location ? new URL(location).search : null };
 }
 
-describe("live contract", { concurrency: 3 }, () => {
+describe("live contract", { concurrency: 6 }, () => {
 before(buildLiveContractDriver);
 
 after(() => {

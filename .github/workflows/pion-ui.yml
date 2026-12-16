@@ -4261,9 +4261,47 @@ jobs:
         run: |
           set -euo pipefail
           T0="$(date +%s)"
-          # Build one core_gate for both lanes beside the live contract (no packages installed: none of it needs any).
-          # One lane runs the 3-scale view work, then the account and station scale gate; the other the app's
-          # recordings replayed (sfreplay-audit) and the vectors.
+          contract_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
+          if [ -n "$contract_tmp" ]; then
+            trap 'rm -rf "$contract_tmp" 2>/dev/null || true' EXIT
+          fi
+          # Start the 5 client-core wasm32 package builds at T0 (no dependency on core_gate), split across two
+          # lanes (sync warms views/present before linking them in parallel; vault/passwords run alongside) at lower
+          # CPU priority so core_gate and live-contract keep priority at T0.
+          (
+            set -euo pipefail
+            TW="$(date +%s)"
+            (
+              set -euo pipefail
+              nice -n 5 "$PIONC" build --target wasm32 "pion/client-core/packages/sync" -o "$RUNNER_TEMP/client_core_sync.wasm"
+              rc_sv=0
+              nice -n 5 "$PIONC" build --target wasm32 "pion/client-core/packages/views" -o "$RUNNER_TEMP/client_core_views.wasm" &
+              PID_W_VIEWS=$!
+              nice -n 5 "$PIONC" build --target wasm32 "pion/client-core/packages/present" -o "$RUNNER_TEMP/client_core_present.wasm" &
+              PID_W_PRESENT=$!
+              wait "$PID_W_VIEWS" || rc_sv=1
+              wait "$PID_W_PRESENT" || rc_sv=1
+              exit "$rc_sv"
+            ) &
+            PID_W_MAIN=$!
+            (
+              set -euo pipefail
+              nice -n 5 "$PIONC" build --target wasm32 "pion/client-core/packages/vault" -o "$RUNNER_TEMP/client_core_vault.wasm"
+              nice -n 5 "$PIONC" build --target wasm32 "pion/client-core/packages/passwords" -o "$RUNNER_TEMP/client_core_passwords.wasm"
+            ) &
+            PID_W_CRYPTO=$!
+            rc_w=0
+            wait "$PID_W_MAIN" || rc_w=1
+            wait "$PID_W_CRYPTO" || rc_w=1
+            [ "$rc_w" -eq 0 ] || exit "$rc_w"
+            ls -lh "$RUNNER_TEMP"/client_core_*.wasm
+            echo "Phase client-core wasm32 (5 pkgs): $(( $(date +%s) - TW ))s"
+          ) > "$RUNNER_TEMP/wasm.log" 2>&1 &
+          PID_WASM=$!
+          # Build one core_gate beside the live contract, then fan out its three deterministic lanes in parallel:
+          # (1) 3-scale view-work (counts SQL/wire work only, no wall-clock thresholds),
+          # (2) core_gate_alloc build + pc-scale (counts SQL/wire/allocations only, no wall-clock thresholds),
+          # (3) sfreplay-audit + tofu vectors.
           (
             set -euo pipefail
             T1="$(date +%s)"
@@ -4272,33 +4310,21 @@ jobs:
             echo "core_gate: $(( $(date +%s) - T1 ))s"
             (
               set -euo pipefail
-              # (the client core's own packages the web runs, each alone to wasm32, as `pion/client-core/AGENTS.md` asks:
-              # here, where every change to them runs on a pull request, and pion-ui-check keeps the app's core and pion/ui.
-              # Beside view-work, and waited for before the scale gate's own build)
-              (
-                set -euo pipefail
-                TW="$(date +%s)"
-                for p in sync views present vault passwords; do
-                  "$PIONC" build --target wasm32 "pion/client-core/packages/$p" -o "$RUNNER_TEMP/client_core_$p.wasm"
-                done
-                ls -lh "$RUNNER_TEMP"/client_core_*.wasm
-                echo "Phase client-core wasm32 (5 pkgs): $(( $(date +%s) - TW ))s"
-              ) > "$RUNNER_TEMP/wasm.log" 2>&1 &
-              PID_WASM=$!
-              # (a test that fails first still lets the wasm32 builds end, so wasm.log below says all of theirs)
-              trap 'wait "$PID_WASM" 2>/dev/null || true' EXIT
-              # (the 3-scale view-work, moved here from pion-client-core-test's native lane, whose four CPUs its builds
-              # and other gates fill: on this release core_gate)
+              vw_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
+              if [ -n "$vw_tmp" ]; then
+                trap 'rm -rf "$vw_tmp" 2>/dev/null || true' EXIT
+                export TMPDIR="$vw_tmp"
+              fi
               T5="$(date +%s)"
               "$RUNNER_TEMP/core_gate" view-work "$PWD"
               echo "3-scale view work: $(( $(date +%s) - T5 ))s"
-              # (the scale gate's --profile=alloc build starts only once the wasm32 builds ended; a failed one still
-              # lets the gate run and say how it ended, and fails this lane after it)
-              RC_WASM=0
-              wait "$PID_WASM" || RC_WASM=$?
-              trap - EXIT
-              echo "client-core wasm32 ended: $RC_WASM"
+            ) > "$RUNNER_TEMP/viewwork.log" 2>&1 &
+            PID_VIEWWORK=$!
+            (
+              set -euo pipefail
+              TA="$(date +%s)"
               env -u PION_RT_LIB "$PIONC" build --release --profile=alloc -o "$RUNNER_TEMP/core_gate_alloc" pion/client-core/packages/core_gate
+              echo "core_gate_alloc: $(( $(date +%s) - TA ))s"
               export PION_CORE_GATE_ALLOC_BIN="$RUNNER_TEMP/core_gate_alloc"
               scale_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
               if [ -n "$scale_tmp" ]; then
@@ -4308,9 +4334,8 @@ jobs:
               echo "Scale gate TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp}"
               TIMEFORMAT="Account and station scale gate: %3R s"
               time "$RUNNER_TEMP/core_gate" pc-scale "$PWD"
-              [ "$RC_WASM" -eq 0 ] || { echo "client-core wasm32 failed ($RC_WASM): wasm.log"; exit "$RC_WASM"; }
             ) > "$RUNNER_TEMP/stateful.log" 2>&1 &
-            PID_STATEFUL=$!
+            PID_SCALE=$!
             (
               set -euo pipefail
               # (the SQLite scratch files of the suites on a tmpfs, as the scale gate's: on a disk each commit waits on
@@ -4329,18 +4354,25 @@ jobs:
             ) > "$RUNNER_TEMP/parity.log" 2>&1 &
             PID_PARITY=$!
             rc=0
-            wait "$PID_STATEFUL" || rc=1
+            wait "$PID_VIEWWORK" || rc=1
+            wait "$PID_SCALE" || rc=1
             wait "$PID_PARITY" || rc=1
             exit "$rc"
           ) > "$RUNNER_TEMP/beside.log" 2>&1 &
           PID_BESIDE=$!
           # (a failed contract still waits for what runs beside it, so each says how it ended and when)
           rc=0
-          node --test --test-timeout=60000 pion/client-core/test/live-contract-cloud-station.test.mjs || rc=$?
+          if [ -n "$contract_tmp" ]; then
+            TMPDIR="$contract_tmp" node --test --test-timeout=60000 pion/client-core/test/live-contract-cloud-station.test.mjs || rc=$?
+          else
+            node --test --test-timeout=60000 pion/client-core/test/live-contract-cloud-station.test.mjs || rc=$?
+          fi
           echo "Live contract: $(( $(date +%s) - T0 ))s"
           wait "$PID_BESIDE" || rc=1
           echo "Beside the contract: $(( $(date +%s) - T0 ))s"
-          cat "$RUNNER_TEMP/beside.log" "$RUNNER_TEMP/wasm.log" "$RUNNER_TEMP/stateful.log" "$RUNNER_TEMP/parity.log" 2>/dev/null || true
+          wait "$PID_WASM" || rc=1
+          echo "client-core wasm32 ended: $(( $(date +%s) - T0 ))s"
+          cat "$RUNNER_TEMP/beside.log" "$RUNNER_TEMP/wasm.log" "$RUNNER_TEMP/viewwork.log" "$RUNNER_TEMP/stateful.log" "$RUNNER_TEMP/parity.log" 2>/dev/null || true
           exit "$rc"
 
       - name: Warn if job exceeded 60s budget
