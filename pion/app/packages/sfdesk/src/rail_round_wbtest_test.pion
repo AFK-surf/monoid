@@ -106,9 +106,14 @@ test "Comma rail keys and filter keep their corners across tape, bar and full sc
           if k.corners_said() != (6.0, 6.0, 6.0, 6.0) || k.corners_drawn() != (6.0, 6.0, 6.0, 6.0) {
             panic("Comma rail ground changed corner")
           }
-          let bar_corner = match sf::closed_bar_of(rail_closed_ground_in) { .Own(r) => r, _ => -1.0 }
+          // (the closed bar concentric with the window's corner it stands its ground's room from: rounded-xl where the
+          // window is square)
+          let bar_ok = match sf::closed_bar_of(rail_closed_ground_in) {
+            .Follow(.Window, inset, alone) => inset == rail_closed_ground_in && alone == 12.0
+            _ => false
+          }
           let filter_corner = match filter_bar_link() { .Own(r) => r, _ => -1.0 }
-          if bar_corner != 12.0 || filter_corner != 6.0 {
+          if !bar_ok || filter_corner != 6.0 {
             panic("Comma floating bar or filter changed corner")
           }
         }

@@ -91,7 +91,8 @@ pub fn choice_row_node(parent : view::View, label : () -> String, chosen : () ->
         if card {
           if comma_look_now() {
             let (pad, outer) = list_card_in(parent)
-            look_concentric(outer, pad)
+            // (never less than the corner rule's least, as concentric_fit keeps what stands in a card's corner)
+            dmax(look_concentric(outer, pad), signals::untracked(tree_corner_least))
           } else if parent.lent(panel_in_lent) is Some(p) && !p.small { look_concentric(dialog_card_corner, corner_inset) } else { look_concentric(card_corner, corner_inset) }
         } else if in_panel is Some(_) || at.sides > 0.5 {
           panel_row_corner(at, out)

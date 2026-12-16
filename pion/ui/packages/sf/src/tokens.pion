@@ -2972,7 +2972,9 @@ pub fn closed_bar_corner(ground_in : Double) -> ui::Radius {
 ///|
 /// The same as a link.
 pub fn closed_bar_of(ground_in : Double) -> paint::CornerOf {
-  if comma_look_set.untracked() { return .Own(comma_float_corner) }
+  // (in Comma's look concentric with the window's corner it stands `ground_in` from, as far round as rounded-xl where
+  // the window is square)
+  if comma_look_set.untracked() { return .Follow(.Window, ground_in, comma_float_corner) }
   window_follow(ground_in + rail_ground_side / 2.0)
 }
 
@@ -3255,6 +3257,18 @@ pub fn settings_rows_rule_node(card : view::View, side : Double) -> Unit {
 /// What a card that draws the lines between its rows itself (settings_rows_rule_node) lends what is made on it: a row
 /// rule a page puts in by hand there (card_rule_node) draws none, so no line is drawn twice.
 let rows_ruled_lent : view::Lent[Bool] = view::Lent::new()
+
+///|
+/// A web page's marking bar's corner (sfpages' mark_mode_bar): a capsule in still.fail's look.
+pub fn mark_bar_radius() -> ui::Radius {
+  // (its put pill a control at its end, mark_bar_end in: in Comma's look the bar round it concentric, as a capsule in
+  // a capsule is in still.fail's)
+  if comma_look_set.untracked() {
+    .Exact(paint::concentric_out(comma_control_corner, paint::capsule_in(mark_bar_side / 2.0, mark_put_side, room=mark_bar_side / 2.0)))
+  } else {
+    .Full
+  }
+}
 
 ///|
 /// The style radius for a capsule control. Keep Full for the native style resolver.

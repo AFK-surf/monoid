@@ -101,7 +101,8 @@ pub fn segmented_height() -> Double {
   if look() is .Narrow {
     segmented_narrow_h
   } else {
-    segmented_h + 2.0 * segmented_pad
+    // (its pad round its options as seg_node lays it: Comma's 2)
+    segmented_h + 2.0 * (if comma_look_set.untracked() { 2.0 } else { segmented_pad })
   }
 }
 

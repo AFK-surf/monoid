@@ -1767,7 +1767,9 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
         }
       })
     }, each_own=true, loc="src/sfpages/model_triple.pion@stillfail")
-    |> ignore
+    // (in its panel's top left corner, a control's corner kept (its thumb concentric with it): standing where it is
+    // concentric with the panel's in Comma's look)
+    |> sf::comma_concentric_at_node(sf::comma_control_corner, loc="src/sfpages/model_triple.pion@stillfail")
   }
   // beside what opened it, its title (and its search) over the models (heads_itself); the choice of whose models in
   // the title's place where another station could lend some
@@ -2406,7 +2408,8 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
         })
       }
     }, tone=.Primary, disabled=fn() { !settings::flag(settings::field(v(), "borrow"), "allowed") }, loc="src/sfpages/model_triple.pion@stillfail")
-    |> ignore
+    // (at its panel's foot corner: concentric with it in Comma's look)
+    |> sf::comma_concentric_node(loc="src/sfpages/model_triple.pion@stillfail")
   }, loc="src/sfpages/model_triple.pion@stillfail")
 
 }
