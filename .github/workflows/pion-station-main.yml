@@ -1441,6 +1441,7 @@ jobs:
         with:
           name: pion-host-x11
           packages: ffmpeg xdotool xvfb
+          background: 'true'
       - uses: ./.github/actions/node
       - id: pion-cas
         uses: ./.github/actions/pion-cas
@@ -1562,6 +1563,14 @@ jobs:
           rc=0
           if wait "$p_bhc"; then
             p_bhc=""
+            t_apt0=$(date +%s)
+            while [ ! -f "$RUNNER_TEMP/apt-pion-host-x11.rc" ]; do sleep 0.2; done
+            apt_rc=$(cat "$RUNNER_TEMP/apt-pion-host-x11.rc" 2>/dev/null || echo 1)
+            echo "Phase wait apt (pion-host-x11): $(( $(date +%s) - t_apt0 ))s (exit $apt_rc)"
+            if [ "$apt_rc" -ne 0 ]; then
+              cat "$RUNNER_TEMP/apt-pion-host-x11.log" 2>/dev/null || true
+              exit "$apt_rc"
+            fi
             (
               set -euo pipefail
               rc_hc=0

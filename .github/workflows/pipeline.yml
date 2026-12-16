@@ -164,15 +164,32 @@ jobs:
           STILLFAIL_NO_PREP: '1'
         run: |
           set -euo pipefail
+          p_stable="" p_changelog="" p_undone="" p_check=""
           if [ "${{ steps.plan.outputs.check_base }}" = "false" ]; then
-            python3 -m unittest discover -s .github -p 'test_stable_plan.py'
             base=$(git merge-base HEAD origin/main)
-            node scripts/changelog.ts --refuse "$base..HEAD"
-            sh scripts/undone.sh "$base" HEAD
+            python3 -m unittest discover -s .github -p 'test_stable_plan.py' > "$RUNNER_TEMP/plan-guard-stable.log" 2>&1 & p_stable=$!
+            node scripts/changelog.ts --refuse "$base..HEAD" > "$RUNNER_TEMP/plan-guard-changelog.log" 2>&1 & p_changelog=$!
+            sh scripts/undone.sh "$base" HEAD > "$RUNNER_TEMP/plan-guard-undone.log" 2>&1 & p_undone=$!
           fi
           if [ "${{ steps.plan.outputs.check_linux }}" = "false" ]; then
-            sh scripts/check.sh full "${{ steps.plan.outputs.range }}"
+            sh scripts/check.sh full "${{ steps.plan.outputs.range }}" > "$RUNNER_TEMP/plan-guard-check.log" 2>&1 & p_check=$!
           fi
+          failed=0
+          collect() {
+            local name="$1" pid="$2" log="$3" rc=0
+            [ -n "$pid" ] || return 0
+            wait "$pid" || rc=$?
+            if [ -s "$log" ]; then
+              echo "=== $name (exit $rc) ==="
+              cat "$log"
+            fi
+            [ "$rc" -eq 0 ] || failed=1
+          }
+          collect stable-plan "$p_stable" "$RUNNER_TEMP/plan-guard-stable.log"
+          collect changelog "$p_changelog" "$RUNNER_TEMP/plan-guard-changelog.log"
+          collect undone "$p_undone" "$RUNNER_TEMP/plan-guard-undone.log"
+          collect check-ts "$p_check" "$RUNNER_TEMP/plan-guard-check.log"
+          exit "$failed"
       # Whether the natives jobs have anything to do: a part this run uses that the release native-artifacts lacks (the
       # keys are the sources' hashes: scripts/native.ts). None, and they are skipped. A branch's Apple parts only where
       # a job of its uses them (check-mac, mac-build: station, desktop-build: release_smoke): a part main had not yet
