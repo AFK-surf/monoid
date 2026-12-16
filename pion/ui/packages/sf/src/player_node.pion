@@ -1914,6 +1914,7 @@ fn desk_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, tit
       let facts = fn() {
         let s = pn.status()
         let f = if picture() { film_facts(file.facts, s, pn.frames()) } else { "" }
+        // non-ui: ideographic space layout spacer
         if comma_look_now() { joined([pn.pl.which(), f, file_size(file.size)], "　　") } else { joined([pn.pl.which(), file_size(file.size), f], " · ") }
       }
       viewer_bar_watch_back(b, fn(v) { pn.watch_focus(v) })

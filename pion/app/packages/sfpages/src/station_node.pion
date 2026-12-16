@@ -1482,7 +1482,7 @@ fn station_system_node(b : view::View, core : settings::Core, address : String, 
   let screen_service = fn() { settings::field(settings::field(s(), "overview"), "screenService") }
   let auto_chats = fn() { settings::field(settings::field(s(), "overview"), "autoChats") }
   let has_search = fn() { search() is Some(codec::Json::Object(_)) && settings::text(search(), "files") == "spotlight" }
-  st_section_node(b, fn() { "运行设置" }, fn(sec) {
+  st_section_node(b, fn() { sf::t("web-pages.stations.page.runSettings") }, fn(sec) {
     sf::group_node(sec, fn(g) {
       g.show(fn() { auto_chats() is Some(codec::Json::Object(_)) }, fn(ac) {
         st_switch_node(ac, core, address, fn() { sf::t("web-pages.stations.autoChats.label") }, fn() { settings::flag(auto_chats(), "enabled") }, fn() { sf::t("web-pages.stations.autoChats.line") }, "autoChats.save", "enabled", fn() { sf::t("web-pages.stations.autoChats.what") }, fn() { online() && settings::flag(auto_chats(), "canEdit") && manager })
@@ -1612,7 +1612,7 @@ fn login_tool_row_node(row : view::View, station : String, name : String, tool :
   let said = fn() {
     let chat = match settings::text(tool(), "chatTitle") {
       "" => ""
-      title => "「" + title + "」"
+      title => sf::t("core-views.quoted", args=[("text", title)])
     }
     settings::join(collections::arr_filter([settings::text(tool(), "summaryText"), chat], fn(w) { w != "" }), " · ")
   }
@@ -1638,7 +1638,7 @@ fn login_try_row_node(row : view::View, l : () -> Option[codec::Json]) -> Unit {
   }, value_bad=fn() { settings::text(l(), "state") == "failed" }, note=fn() {
     match settings::text(l(), "chatTitle") {
       "" => ""
-      title => "「" + title + "」"
+      title => sf::t("core-views.quoted", args=[("text", title)])
     }
   }, goes=false, lead=.LeadMade(fn(m) { sf::style_node(m, fn() { lg_no_mark() }, loc="src/sfpages/station_node.pion@stillfail") }), loc="src/sfpages/station_node.pion@stillfail")
 }
@@ -1971,7 +1971,7 @@ fn station_context_node(b : view::View, core : settings::Core, address : String,
               let shown : Array[String] = []
               if on() { shown.push(sf::t("web-pages.stations.context.afreshOthers", args=[("runtime", settings::runtime_label("claude"))])) }
               if agy() { shown.push(settings::runtime_label("agy")) }
-              if shown.length() == 0 { sf::t("web-pages.stations.context.off") } else { settings::join(shown, match sf::language() { "zh" | "zh-TW" | "ja" => "、"; _ => ", " }) }
+              if shown.length() == 0 { sf::t("web-pages.stations.context.off") } else { settings::join(shown, sf::t("web-main.list.separator")) }
             }, note=note, folds=fn() { afresh_open.get() }, loc="src/sfpages/station_node.pion:afresh-runtimes@stillfail")
             gr.show(fn() { afresh_open.get() }, fn(ed) {
               // (Claude Code's switch is every runtime's but Antigravity CLI's, which has its own)
@@ -2452,10 +2452,7 @@ fn software_auto_when(v : Option[codec::Json]) -> Array[String] {
 fn software_override_auto_note(v : Option[codec::Json]) -> String {
   let when = software_auto_when(v)
   if when.length() > 0 {
-    let sep = match sf::language() {
-      "zh" | "zh-TW" | "ja" => "、"
-      _ => ", "
-    }
+    let sep = sf::t("web-main.list.separator")
     sf::t("web-main.versions.autoWhen", args=[("conditions", when.join(sep))])
   } else if settings::flag(v, "autoHeld") {
     sf::t("web-main.versions.overrideHeld")

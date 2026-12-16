@@ -727,7 +727,7 @@ fn nc_telegram_token_node(k : view::View, core : settings::Core, f : NcFlow, tg 
     f.telegram_token.set(kept)
   }
   sf::field_node(k, fn() { sf::t("web-pages.connect.telegram.token") }, hint=fn() { sf::t("web-pages.connect.telegram.tokenHint") }, error=fn() {
-    let said = collections::arr_iter(settings::strings(tg(), "errors")).fold(init="", fn(a, e) { if a == "" { e } else { a + "；" + e } })
+    let said = collections::arr_iter(settings::strings(tg(), "errors")).fold(init="", fn(a, e) { if a == "" { e } else { a + sf::t("web-pages.connect.errorSep") + e } })
     if said != "" {
       said
     } else {
@@ -1009,7 +1009,7 @@ fn nc_feishu_app_node(k : view::View, core : settings::Core, f : NcFlow, fe : ()
   }
   sf::field_node(k, fn() { "App ID" }, fn(m) { sf::input_node(m, f.app_id, placeholder="cli_…", label="App ID") |> ignore }, loc="src/sfpages/new_connect.pion@stillfail")
   k.reacts(at_start=false, fn() { f.app_id.text() }, fn(typed) { nc_edit(core, f, settings::obj([("feishu", settings::obj([("appId", settings::str(typed))]))])) })
-  sf::field_node(k, fn() { "App Secret" }, error=fn() { collections::arr_iter(settings::strings(fe(), "errors")).fold(init="", fn(a, e) { if a == "" { e } else { a + "；" + e } }) }, fn(m) { sf::input_node(m, f.app_secret, secret=true, label="App Secret") |> ignore }, loc="src/sfpages/new_connect.pion@stillfail")
+  sf::field_node(k, fn() { "App Secret" }, error=fn() { collections::arr_iter(settings::strings(fe(), "errors")).fold(init="", fn(a, e) { if a == "" { e } else { a + sf::t("web-pages.connect.errorSep") + e } }) }, fn(m) { sf::input_node(m, f.app_secret, secret=true, label="App Secret") |> ignore }, loc="src/sfpages/new_connect.pion@stillfail")
   k.reacts(at_start=false, fn() { f.app_secret.text() }, fn(typed) { nc_edit(core, f, settings::obj([("feishu", settings::obj([("appSecret", settings::str(typed))]))])) })
   sf::switch_row_node(k, fn() { sf::t("web-pages.connect.feishu.lark") }, lark, fn(now) { nc_edit(core, f, settings::obj([("feishu", settings::obj([("lark", (if now { codec::Json::True } else { codec::Json::False }))]))])) }, note=fn() { sf::t("web-pages.connect.feishu.larkNote") }, in_words=true, loc="src/sfpages/new_connect.pion@stillfail")
   let verified = fn() {

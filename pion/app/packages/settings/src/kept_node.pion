@@ -542,7 +542,7 @@ fn kept_file_row_node(g : view::View, core : Core, station : String, fv : () -> 
       fill("android-settings.files.meta", [("size", size_words(bytes)), ("opened", since_words((core.now)(), number(fv(), "opened")))])
     }
   }, goes=false, control=fn(t) {
-    sf::icon_button_node(t, "trash", fn() { tr("android-settings.files.clear.action") + "「" + text(fv(), "name") + "」" }, fn() {
+    sf::icon_button_node(t, "trash", fn() { fill("android-settings.files.clear.actionOn", [("name", text(fv(), "name"))]) }, fn() {
       match signals::untracked(fv) {
         Some(f) => kept_file_clear(core, signals::untracked(at), f)
         Option::None => ()

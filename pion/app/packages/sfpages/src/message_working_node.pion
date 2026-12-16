@@ -217,7 +217,7 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
           }
           sf::dmax(room.width() - start - stop - clock_w.get(), 0.0)
         }
-        sf::action_box_node(area, fn() { a().who + "：" + said().words }, fn(_) {
+        sf::action_box_node(area, fn() { sf::t("web-main.activity.whoSays", args=[("who", a().who), ("words", said().words)]) }, fn(_) {
           sfbase::open_detail(src, message_node_ref(here), signals::untracked(a).key)
         }, fn(line) {
           sf::style_node(line, fn() { if message_inline(here) { activity_line_narrow() } else { activity_line() } }, in_row=true, loc="src/sfpages/message_working_node.pion@stillfail")

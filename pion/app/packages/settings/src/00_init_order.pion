@@ -516,6 +516,7 @@ pub let fonts_at : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a =
 pub let fonts_script_at : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
 
 // origin: glyphs.mbt:8:1:52:52
+// non-ui: the icon picker's search words (matched on input, never shown)
 let glyph_list : Array[(String, String, String)] = [("desktop", "🖥️", "desktop 台式机 显示器"), ("laptop", "💻", "laptop 笔记本"), ("window", "🪟", "window 窗口"), ("mini", "🗄️", "mini 小主机"), ("phone", "📱", "phone 手机"), ("macos", "🍏", "macos 苹果 系统"), ("windows", "🪟", "windows 微软 系统"), ("linux", "🐧", "linux 企鹅 系统"), ("terminal", "⌨️", "terminal 终端 命令行"), ("code", "🧑‍💻", "code 代码"), ("branch", "🌿", "branch 分支"), ("merge", "🔀", "merge 合并"), ("bug", "🐛", "bug 虫子 测试"), ("hammer", "🔨", "hammer 锤子 构建"), ("package", "📦", "package 包裹 发版"), ("database", "💾", "database 数据库"), ("layers", "🧊", "layers 层 虚拟机 容器"), ("chip", "🧠", "chip 芯片 算力"), ("network", "🌐", "network 网络"), ("shield", "🛡️", "shield 盾 安全"), ("lock", "🔒", "lock 锁"), ("robot", "🤖", "robot 机器人"), ("keyboard", "⌨️", "keyboard 键盘"), ("mouse", "🖱️", "mouse 鼠标"), ("gamepad", "🎮", "gamepad 手柄"), ("headphones", "🎧", "headphones 耳机"), ("camera", "📷", "camera 相机"), ("printer", "🖨️", "printer 打印机"), ("tv", "📺", "tv 电视"), ("watch", "⌚", "watch 手表"), ("tablet", "📲", "tablet 平板"), ("wifi", "📶", "wifi 无线"), ("battery", "🔋", "battery 电池"), ("plug", "🔌", "plug 插头"), ("floppy", "💽", "floppy 软盘"), ("folder", "📁", "folder 文件夹"), ("document", "📄", "document 文档"), ("inbox", "📥", "inbox 收件箱"), ("mail", "✉️", "mail 信"), ("calendar", "📅", "calendar 日历"), ("clock", "🕒", "clock 钟"), ("bookmark", "🔖", "bookmark 书签"), ("tag", "🏷️", "tag 标签"), ("flag", "🚩", "flag 旗"), ("pin", "📌", "pin 图钉"), ("link", "🔗", "link 链接"), ("magnifier", "🔍", "magnifier 放大镜"), ("bulb", "💡", "bulb 灯泡"), ("wrench", "🔧", "wrench 扳手"), ("screwdriver", "🪛", "screwdriver 螺丝刀"), ("ruler", "📏", "ruler 尺子"), ("pencil", "✏️", "pencil 铅笔"), ("brush", "🖌️", "brush 画笔"), ("palette", "🎨", "palette 调色板"), ("scissors", "✂️", "scissors 剪刀"), ("paperclip", "📎", "paperclip 回形针"), ("compass", "🧭", "compass 指南针"), ("map", "🗺️", "map 地图"), ("globe", "🌍", "globe 地球"), ("target", "🎯", "target 靶子"), ("trophy", "🏆", "trophy 奖杯"), ("medal", "🏅", "medal 奖牌"), ("crown", "🤴", "crown 皇冠"), ("gift", "🎁", "gift 礼物"), ("puzzle", "🧩", "puzzle 拼图"), ("calculator", "🧮", "calculator 计算器"), ("chart", "📊", "chart 图表"), ("cube", "🧱", "cube 方块"), ("atom", "⚛️", "atom 原子"), ("dna", "🧬", "dna 基因"), ("microscope", "🔬", "microscope 显微镜"), ("telescope", "🔭", "telescope 望远镜"), ("satellite", "🛰️", "satellite 卫星"), ("antenna", "📡", "antenna 天线"), ("home", "🏠", "home 家 房子"), ("tower", "🏢", "tower 大楼"), ("lighthouse", "🗼", "lighthouse 灯塔"), ("camp", "⛺", "camp 帐篷 营地"), ("rocket", "🚀", "rocket 火箭"), ("cloud", "☁️", "cloud 云"), ("lightning", "⚡", "lightning 闪电"), ("fire", "🔥", "fire 火"), ("moon", "🌙", "moon 月亮"), ("sun", "☀️", "sun 太阳"), ("rain", "🌧️", "rain 雨"), ("snow", "❄️", "snow 雪花"), ("wind", "💨", "wind 风"), ("pine", "🌲", "pine 松树"), ("wave", "🌊", "wave 海浪"), ("mountain", "🏔️", "mountain 山"), ("volcano", "🌋", "volcano 火山"), ("planet", "🪐", "planet 行星 土星"), ("star", "⭐", "star 星星"), ("flask", "🧪", "flask 烧瓶 实验"), ("tools", "🛠️", "tools 工具"), ("penguin", "🐧", "penguin 企鹅"), ("whale", "🐳", "whale 鲸鱼"), ("crab", "🦀", "crab 螃蟹"), ("octopus", "🐙", "octopus 章鱼"), ("cat", "🐱", "cat 猫"), ("fox", "🦊", "fox 狐狸"), ("rabbit", "🐰", "rabbit 兔子"), ("snail", "🐌", "snail 蜗牛"), ("apple", "🍎", "apple 苹果"), ("orange", "🍊", "orange 橙子"), ("lemon", "🍋", "lemon 柠檬"), ("grapes", "🍇", "grapes 葡萄"), ("cherries", "🍒", "cherries 樱桃"), ("pear", "🍐", "pear 梨"), ("mushroom", "🍄", "mushroom 蘑菇"), ("cactus", "🌵", "cactus 仙人掌"), ("coffee", "☕", "coffee 咖啡"), ("teapot", "🫖", "teapot 茶壶"), ("key", "🔑", "key 钥匙"), ("magnet", "🧲", "magnet 磁铁"), ("diamond", "💎", "diamond 钻石"), ("ghost", "👻", "ghost 幽灵"), ("fish", "🐟", "fish 鱼"), ("turtle", "🐢", "turtle 乌龟"), ("dog", "🐶", "dog 狗"), ("panda", "🐼", "panda 熊猫"), ("frog", "🐸", "frog 青蛙"), ("owl", "🦉", "owl 猫头鹰"), ("bee", "🐝", "bee 蜜蜂"), ("butterfly", "🦋", "butterfly 蝴蝶"), ("bear", "🐻", "bear 熊"), ("duck", "🦆", "duck 鸭子"), ("dragon", "🐉", "dragon 龙"), ("dinosaur", "🦖", "dinosaur 恐龙"), ("bird", "🐦", "bird 鸟"), ("elephant", "🐘", "elephant 大象"), ("snake", "🐍", "snake 蛇"), ("spider", "🕷️", "spider 蜘蛛"), ("sheep", "🐑", "sheep 羊"), ("pig", "🐷", "pig 猪"), ("cow", "🐮", "cow 牛"), ("horse", "🐎", "horse 马"), ("monkey", "🐵", "monkey 猴子"), ("lion", "🦁", "lion 狮子"), ("wolf", "🐺", "wolf 狼"), ("deer", "🦌", "deer 鹿"), ("hedgehog", "🦔", "hedgehog 刺猬"), ("bat", "🦇", "bat 蝙蝠"), ("shark", "🦈", "shark 鲨鱼"), ("dolphin", "🐬", "dolphin 海豚"), ("jellyfish", "🪼", "jellyfish 水母"), ("shell", "🐚", "shell 贝壳"), ("ladybug", "🐞", "ladybug 瓢虫"), ("ant", "🐜", "ant 蚂蚁"), ("mouse-animal", "🐭", "mouse animal 老鼠"), ("chick", "🐥", "chick 小鸡"), ("leaf", "🍃", "leaf 叶子"), ("flower", "🌸", "flower 花"), ("tulip", "🌷", "tulip 郁金香"), ("clover", "🍀", "clover 四叶草"), ("palm", "🌴", "palm 棕榈"), ("tree", "🌳", "tree 树"), ("seedling", "🌱", "seedling 幼苗"), ("rainbow", "🌈", "rainbow 彩虹"), ("storm", "⛈️", "storm 雷雨"), ("tornado", "🌪️", "tornado 龙卷风"), ("comet", "☄️", "comet 彗星"), ("drop", "💧", "drop 水滴"), ("feather", "🪶", "feather 羽毛"), ("paw", "🐾", "paw 爪印"), ("bone", "🦴", "bone 骨头"), ("egg", "🥚", "egg 蛋"), ("pizza", "🍕", "pizza 披萨"), ("burger", "🍔", "burger 汉堡"), ("donut", "🍩", "donut 甜甜圈"), ("cake", "🍰", "cake 蛋糕"), ("cupcake", "🧁", "cupcake 纸杯蛋糕"), ("cookie", "🍪", "cookie 饼干"), ("bread", "🍞", "bread 面包"), ("croissant", "🥐", "croissant 可颂"), ("cheese", "🧀", "cheese 奶酪"), ("carrot", "🥕", "carrot 胡萝卜"), ("corn", "🌽", "corn 玉米"), ("chili", "🌶️", "chili 辣椒"), ("avocado", "🥑", "avocado 牛油果"), ("watermelon", "🍉", "watermelon 西瓜"), ("strawberry", "🍓", "strawberry 草莓"), ("banana", "🍌", "banana 香蕉"), ("peach", "🍑", "peach 桃子"), ("pineapple", "🍍", "pineapple 菠萝"), ("ice-cream", "🍦", "ice cream 冰淇淋"), ("candy", "🍬", "candy 糖果"), ("lollipop", "🍭", "lollipop 棒棒糖"), ("popcorn", "🍿", "popcorn 爆米花"), ("noodles", "🍜", "noodles 面条"), ("sushi", "🍣", "sushi 寿司"), ("rice", "🍚", "rice 米饭"), ("taco", "🌮", "taco 塔可"), ("hotdog", "🌭", "hotdog 热狗"), ("beer", "🍺", "beer 啤酒"), ("wine", "🍷", "wine 红酒"), ("cocktail", "🍸", "cocktail 鸡尾酒"), ("milk", "🥛", "milk 牛奶"), ("soda", "🥤", "soda 汽水"), ("chair", "🪑", "chair 椅子"), ("sofa", "🛋️", "sofa 沙发"), ("bed", "🛏️", "bed 床"), ("lamp", "🪔", "lamp 台灯"), ("door", "🚪", "door 门"), ("bathtub", "🛁", "bathtub 浴缸"), ("umbrella", "☂️", "umbrella 伞"), ("backpack", "🎒", "backpack 背包"), ("glasses", "👓", "glasses 眼镜"), ("hat", "🎩", "hat 帽子"), ("shirt", "👕", "shirt 衣服"), ("shoe", "👟", "shoe 鞋"), ("ring", "💍", "ring 戒指"), ("balloon", "🎈", "balloon 气球"), ("candle", "🕯️", "candle 蜡烛"), ("book", "📖", "book 书"), ("books", "📚", "books 一摞书"), ("newspaper", "📰", "newspaper 报纸"), ("car", "🚗", "car 汽车"), ("taxi", "🚕", "taxi 出租车"), ("bus", "🚌", "bus 公交车"), ("truck", "🚚", "truck 卡车"), ("train", "🚂", "train 火车"), ("metro", "🚇", "metro 地铁"), ("bike", "🚲", "bike 自行车"), ("scooter", "🛴", "scooter 滑板车"), ("motorcycle", "🏍️", "motorcycle 摩托车"), ("plane", "✈️", "plane 飞机"), ("helicopter", "🚁", "helicopter 直升机"), ("sailboat", "⛵", "sailboat 帆船"), ("ship", "🚢", "ship 轮船"), ("ufo", "🛸", "ufo 飞碟"), ("parachute", "🪂", "parachute 降落伞"), ("anchor", "⚓", "anchor 锚"), ("traffic-light", "🚦", "traffic light 红绿灯"), ("fuel", "⛽", "fuel 加油站"), ("factory", "🏭", "factory 工厂"), ("castle", "🏯", "castle 城堡"), ("bridge", "🌉", "bridge 桥"), ("island", "🏝️", "island 小岛"), ("torii", "⛩️", "torii 鸟居"), ("ferris-wheel", "🎡", "ferris wheel 摩天轮"), ("school", "🏫", "school 学校"), ("bank", "🏦", "bank 银行"), ("shop", "🏪", "shop 商店"), ("barn", "🛖", "barn 小屋"), ("pyramid", "🔺", "pyramid 金字塔"), ("guitar", "🎸", "guitar 吉他"), ("piano", "🎹", "piano 钢琴"), ("drum", "🥁", "drum 鼓"), ("trumpet", "🎺", "trumpet 小号"), ("microphone", "🎤", "microphone 麦克风"), ("music", "🎵", "music 音符"), ("film", "🎬", "film 电影"), ("ticket", "🎫", "ticket 票"), ("joystick", "🕹️", "joystick 摇杆"), ("kite", "🪁", "kite 风筝"), ("soccer", "⚽", "soccer 足球"), ("basketball", "🏀", "basketball 篮球"), ("tennis", "🎾", "tennis 网球"), ("bowling", "🎳", "bowling 保龄球"), ("yin-yang", "☯️", "yin yang 阴阳"), ("peace", "☮️", "peace 和平"), ("skull", "💀", "skull 骷髅"), ("alien", "👽", "alien 外星人"), ("bomb", "💣", "bomb 炸弹"), ("sword", "⚔️", "sword 剑"), ("wand", "🪄", "wand 魔杖"), ("crystal-ball", "🔮", "crystal ball 水晶球"), ("sparkles", "✨", "sparkles 闪光"), ("dice-1", "🎲", "dice 1 骰子 1"), ("dice-2", "🎲", "dice 2 骰子 2"), ("dice-3", "🎲", "dice 3 骰子 3"), ("dice-4", "🎲", "dice 4 骰子 4"), ("dice-5", "🎲", "dice 5 骰子 5"), ("dice-6", "🎲", "dice 6 骰子 6"), ("chess-pawn", "♟️", "chess pawn 棋子 兵"), ("chess-knight", "🐴", "chess knight 棋子 马"), ("chess-bishop", "⛪", "chess bishop 棋子 象"), ("chess-rook", "🏰", "chess rook 棋子 车"), ("chess-queen", "👸", "chess queen 棋子 后"), ("chess-king", "👑", "chess king 棋子 王"), ("suit-spade", "♠️", "suit spade 花色 黑桃"), ("suit-heart", "♥️", "suit heart 花色 红桃 心"), ("suit-diamond", "♦️", "suit diamond 花色 方块"), ("suit-club", "♣️", "suit club 花色 梅花"), ("moon-new", "🌑", "moon new 月相 新月"), ("moon-crescent", "🌒", "moon crescent 月相 蛾眉月"), ("moon-half", "🌓", "moon half 月相 半月"), ("moon-gibbous", "🌔", "moon gibbous 月相 凸月"), ("moon-full", "🌕", "moon full 月相 满月"), ("zodiac-aries", "♈", "zodiac aries 白羊座"), ("zodiac-taurus", "♉", "zodiac taurus 金牛座"), ("zodiac-gemini", "♊", "zodiac gemini 双子座"), ("zodiac-cancer", "♋", "zodiac cancer 巨蟹座"), ("zodiac-leo", "♌", "zodiac leo 狮子座"), ("zodiac-virgo", "♍", "zodiac virgo 处女座"), ("zodiac-libra", "♎", "zodiac libra 天秤座"), ("zodiac-scorpio", "♏", "zodiac scorpio 天蝎座"), ("zodiac-sagittarius", "♐", "zodiac sagittarius 射手座"), ("zodiac-capricorn", "♑", "zodiac capricorn 摩羯座"), ("zodiac-aquarius", "♒", "zodiac aquarius 水瓶座"), ("zodiac-pisces", "♓", "zodiac pisces 双鱼座"), ("digit-0", "🔢", "digit 0 0"), ("digit-1", "🔢", "digit 1 1"), ("digit-2", "🔢", "digit 2 2"), ("digit-3", "🔢", "digit 3 3"), ("digit-4", "🔢", "digit 4 4"), ("digit-5", "🔢", "digit 5 5"), ("digit-6", "🔢", "digit 6 6"), ("digit-7", "🔢", "digit 7 7"), ("digit-8", "🔢", "digit 8 8"), ("digit-9", "🔢", "digit 9 9"), ("shape-triangle", "🔼", "shape triangle 三角"), ("shape-square", "⬜", "shape square 方"), ("shape-pentagon", "⭐", "shape pentagon 五边形"), ("shape-hexagon", "🔷", "shape hexagon 六边形"), ("shape-octagon", "🛑", "shape octagon 八边形")]
 
 // origin: home.mbt:18:1:44:44
@@ -1861,6 +1862,7 @@ let words_keys : String =
 "android-settings.files.chat.both\u{1e}" +
 "android-settings.files.chatFiles\u{1e}" +
 "android-settings.files.clear.action\u{1e}" +
+"android-settings.files.clear.actionOn\u{1e}" +
 "android-settings.files.clearAll\u{1e}" +
 "android-settings.files.clearAll.text\u{1e}" +
 "android-settings.files.clearAll.title\u{1e}" +
@@ -3020,6 +3022,7 @@ let words_keys : String =
 "web-pages.devices.androidTv.remotePinPlaceholder\u{1e}" +
 "web-pages.devices.androidTv.rescan\u{1e}" +
 "web-pages.devices.androidTv.scanning\u{1e}" +
+"web-pages.devices.androidTv.short\u{1e}" +
 "web-pages.devices.ask.title\u{1e}" +
 "web-pages.devices.baud\u{1e}" +
 "web-pages.devices.baudHint\u{1e}" +
@@ -3037,6 +3040,7 @@ let words_keys : String =
 "web-pages.devices.kindNote.android_tv\u{1e}" +
 "web-pages.devices.kindNote.serial\u{1e}" +
 "web-pages.devices.kindNote.tcp\u{1e}" +
+"web-pages.devices.kindWithProtos\u{1e}" +
 "web-pages.devices.label.kind\u{1e}" +
 "web-pages.devices.label.owner\u{1e}" +
 "web-pages.devices.label.station\u{1e}" +
@@ -4383,6 +4387,7 @@ let en_packed : String =
 "Messages {size} · {n} files {files}\u{1e}" +
 "Files opened in chats\u{1e}" +
 "Delete\u{1e}" +
+"Delete “{name}”\u{1e}" +
 "Clear all\u{1e}" +
 "Deletes {size} of chat history and files stored on this phone. They download again when opened.\u{1e}" +
 "Clear all?\u{1e}" +
@@ -5542,6 +5547,7 @@ let en_packed : String =
 "6-char code (e.g. A3F19C)\u{1e}" +
 "Scan again\u{1e}" +
 "Scanning LAN for Android TV devices…\u{1e}" +
+"Android TV\u{1e}" +
 "Allow this chat's agent to use the device “{device}” (on the station “{name}”)?\u{1e}" +
 "Baud rate\u{1e}" +
 "Left empty: 115200\u{1e}" +
@@ -5559,6 +5565,7 @@ let en_packed : String =
 "Android TV, Google TV, or Android TV box on the LAN with Remote v2 control and ADB debugging\u{1e}" +
 "A serial port on this machine: a dev board, a microcontroller\u{1e}" +
 "Reached at an address and port: a camera, a router, a printer, a Raspberry Pi\u{1e}" +
+"{kind} ({protos})\u{1e}" +
 "Kind\u{1e}" +
 "Owner\u{1e}" +
 "Attached to\u{1e}" +
@@ -6893,6 +6900,7 @@ let ja_packed : String =
 "メッセージ {size} ・ {n} 個のファイル {files}\u{1e}" +
 "チャットで開いたファイル\u{1e}" +
 "削除\u{1e}" +
+"「{name}」を削除\u{1e}" +
 "すべて消去\u{1e}" +
 "このデバイスに保存されている {size} のチャット履歴とファイルを削除します。再度開くとダウンロードし直されます。\u{1e}" +
 "すべて消去しますか？\u{1e}" +
@@ -8052,6 +8060,7 @@ let ja_packed : String =
 "6 桁のコード（例：A3F19C）\u{1e}" +
 "再スキャン\u{1e}" +
 "LAN 内の Android TV デバイスをスキャン中…\u{1e}" +
+"Android TV\u{1e}" +
 "このチャットの agent にデバイス「{device}」（station「{name}」上）の使用を許可しますか？\u{1e}" +
 "ボーレート\u{1e}" +
 "空欄の場合は 115200\u{1e}" +
@@ -8069,6 +8078,7 @@ let ja_packed : String =
 "同一 LAN 内の Android TV、Google TV、または Android TV ボックス（Remote v2 リモコン操作と ADB デバッグ・スクリーンショットに対応）\u{1e}" +
 "このマシンに接続されたシリアルポート：開発ボード、マイコン\u{1e}" +
 "アドレスとポートで接続：カメラ、ルーター、プリンター、Raspberry Pi\u{1e}" +
+"{kind}（{protos}）\u{1e}" +
 "種類\u{1e}" +
 "所有者\u{1e}" +
 "接続先\u{1e}" +
@@ -9403,6 +9413,7 @@ let ko_packed : String =
 "메시지 {size} · 파일 {n}개 {files}\u{1e}" +
 "대화에서 연 파일\u{1e}" +
 "삭제\u{1e}" +
+"“{name}” 삭제\u{1e}" +
 "모두 지우기\u{1e}" +
 "이 기기에 저장된 대화 기록과 파일 {size}를 삭제합니다. 다시 열면 새로 다운로드됩니다.\u{1e}" +
 "모두 지우시겠습니까?\u{1e}" +
@@ -10562,6 +10573,7 @@ let ko_packed : String =
 "6자리 코드 (예: A3F19C)\u{1e}" +
 "다시 검색\u{1e}" +
 "LAN에서 Android TV 기기 검색 중…\u{1e}" +
+"Android TV\u{1e}" +
 "이 대화의 agent가 기기 \"{device}\"(station \"{name}\")를 사용하도록 허용할까요?\u{1e}" +
 "보드레이트\u{1e}" +
 "비워 두면 115200\u{1e}" +
@@ -10579,6 +10591,7 @@ let ko_packed : String =
 "같은 LAN의 Android TV, Google TV 또는 Android TV 셋톱박스로 Remote v2 제어 및 ADB 디버깅 스크린샷 지원\u{1e}" +
 "이 머신에 연결된 시리얼 포트: 개발 보드, 마이크로컨트롤러\u{1e}" +
 "주소와 포트로 연결: 카메라, 라우터, 프린터, Raspberry Pi\u{1e}" +
+"{kind} ({protos})\u{1e}" +
 "유형\u{1e}" +
 "소유자\u{1e}" +
 "연결된 곳\u{1e}" +
@@ -11913,6 +11926,7 @@ let zh_packed : String =
 "消息 {size} · {n} 个文件 {files}\u{1e}" +
 "对话里打开的文件\u{1e}" +
 "删除\u{1e}" +
+"删除「{name}」\u{1e}" +
 "全部清除\u{1e}" +
 "删除此设备上存储的 {size} 聊天记录和文件，再次打开时会重新下载。\u{1e}" +
 "全部清除？\u{1e}" +
@@ -13072,6 +13086,7 @@ let zh_packed : String =
 "6 位配对码（如 A3F19C）\u{1e}" +
 "重新扫描\u{1e}" +
 "正在扫描局域网内的安卓电视与盒子…\u{1e}" +
+"安卓电视\u{1e}" +
 "允许这个对话的 agent 使用设备「{device}」（在 station「{name}」上）？\u{1e}" +
 "波特率\u{1e}" +
 "不填就是 115200\u{1e}" +
@@ -13089,6 +13104,7 @@ let zh_packed : String =
 "同一局域网内的 Android TV、Google TV 或安卓电视盒子，支持 Remote v2 遥控与 ADB 调试截屏\u{1e}" +
 "插在这台机器上的串口：开发板、单片机\u{1e}" +
 "用地址和端口连接：摄像头、路由器、打印机、树莓派\u{1e}" +
+"{kind}（{protos}）\u{1e}" +
 "类型\u{1e}" +
 "所有者\u{1e}" +
 "接在\u{1e}" +
@@ -14423,6 +14439,7 @@ let zh_tw_packed : String =
 "訊息 {size} · {n} 個檔案 {files}\u{1e}" +
 "對話裡開啟的檔案\u{1e}" +
 "刪除\u{1e}" +
+"刪除「{name}」\u{1e}" +
 "全部清除\u{1e}" +
 "刪除此裝置上儲存的 {size} 聊天紀錄和檔案，再次開啟時會重新下載。\u{1e}" +
 "全部清除？\u{1e}" +
@@ -15582,6 +15599,7 @@ let zh_tw_packed : String =
 "6 位配對碼（如 A3F19C）\u{1e}" +
 "重新掃描\u{1e}" +
 "正在掃描區域網路內的 Android 電視與電視盒…\u{1e}" +
+"Android 電視\u{1e}" +
 "允許這個對話的 agent 使用裝置「{device}」（在 station「{name}」上）？\u{1e}" +
 "鮑率\u{1e}" +
 "不填就是 115200\u{1e}" +
@@ -15599,6 +15617,7 @@ let zh_tw_packed : String =
 "同一區域網路內的 Android TV、Google TV 或 Android 電視盒，支援 Remote v2 遙控與 ADB 偵錯截圖\u{1e}" +
 "插在這台機器上的序列埠：開發板、單晶片\u{1e}" +
 "以位址和連接埠連線：攝影機、路由器、印表機、樹莓派\u{1e}" +
+"{kind}（{protos}）\u{1e}" +
 "類型\u{1e}" +
 "擁有者\u{1e}" +
 "接在\u{1e}" +

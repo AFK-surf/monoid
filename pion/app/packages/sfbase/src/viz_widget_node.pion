@@ -347,6 +347,14 @@ fn viz_parse_num(s : String, fallback : Double) -> Double {
 }
 
 ///|
+fn viz_json_given(obj : collections::OrderedMap[String, codec::Json], key : String) -> Bool {
+  match collections::ordered_map_get_mapkey(obj, key) {
+    Some(codec::Json::String(_)) | Some(codec::Json::Number(_, _)) | Some(codec::Json::True) | Some(codec::Json::False) => true
+    _ => false
+  }
+}
+
+///|
 fn viz_json_str(obj : collections::OrderedMap[String, codec::Json], key : String, fallback : String) -> String {
   match collections::ordered_map_get_mapkey(obj, key) {
     Some(codec::Json::String(s)) => s
@@ -2259,14 +2267,17 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
           let def_open = viz_json_bool(obj, "open", false)
           let sig = viz_state_sig(store, state_key, (if def_open { codec::Json::True } else { codec::Json::False }))
           let open = fn() { viz_json_truthy(sig.get()) }
-          let title = viz_json_str(obj, "title", viz_json_str(obj, "label", "详情"))
+          let title = viz_json_str(obj, "title", viz_json_str(obj, "label", ""))
+          // (said as it is drawn, so a change of language reaches it)
+          let title_given = viz_json_given(obj, "title") || viz_json_given(obj, "label")
+          let title_said = fn() { if title_given { title } else { sf::t("web-pages.viz.detailsTitle") } }
           let subtitle = viz_json_str(obj, "subtitle", viz_json_str(obj, "note", ""))
           let children = viz_children_of(obj)
           let head_style = if in_card { viz_details_head_in_card() } else { viz_details_head() }
           parent.box(fn(col) {
             sf::style_node(col, fn() { viz_w_full() }, in_row=in_row, loc="src/sfbase/viz_widget_node.pion@stillfail")
             let label_fn = fn() {
-              let lbl = viz_interp(store, title)
+              let lbl = viz_interp(store, title_said())
               let note = viz_interp(store, subtitle)
               if note == "" { lbl } else { lbl + "\n" + note }
             }
@@ -2282,7 +2293,7 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
               head.box(fn(titles) {
                 sf::style_node(titles, fn() { viz_col_s0_5().then(ui::style(w=sf::grow, min_w=viz_zero_len)) }, in_row=true, loc="src/sfbase/viz_widget_node.pion@stillfail")
                 titles.box(fn(w) {
-                  sf::words_node(w, fn() { viz_interp(store, title) }, fn() { sf::body.then(sf::strong) }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
+                  sf::words_node(w, fn() { viz_interp(store, title_said()) }, fn() { sf::body.then(sf::strong) }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
                 }, loc="src/sfbase/viz_widget_node.pion@stillfail")
                 |> ignore
                 if subtitle != "" {
@@ -2325,10 +2336,12 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
           |> ignore
         }
         "button" => {
-          let label = viz_json_str(obj, "label", viz_json_str(obj, "text", "操作"))
+          let label = viz_json_str(obj, "label", viz_json_str(obj, "text", ""))
+          let label_given = viz_json_given(obj, "label") || viz_json_given(obj, "text")
+          let label_said = fn() { if label_given { label } else { sf::t("web-pages.viz.buttonLabel") } }
           let tone = viz_btn_tone(viz_json_str(obj, "variant", viz_json_str(obj, "tone", "secondary")))
           let icon = viz_json_str(obj, "icon", "")
-          sf::button_node(parent, fn() { viz_interp(store, label) }, fn() { viz_run_action(store, hears, obj, chat?=chat) }, tone=tone, icon=icon, loc="src/sfbase/viz_widget_node.pion@stillfail")
+          sf::button_node(parent, fn() { viz_interp(store, label_said()) }, fn() { viz_run_action(store, hears, obj, chat?=chat) }, tone=tone, icon=icon, loc="src/sfbase/viz_widget_node.pion@stillfail")
           |> ignore
         }
         "chart" => {

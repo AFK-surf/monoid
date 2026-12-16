@@ -647,7 +647,7 @@ fn ws_ways_panel(core : settings::Core, here : settings::Here, from : sf::Anchor
     let ours_on = fn() { collections::arr_iter(ours_ways()).all(fn(w) { settings::flag(Some(w), "on") }) }
     let ours_note = fn() {
       if !manager() {
-        collections::arr_filter(collections::arr_map(ours_ways(), fn(w) { settings::text(Some(w), "name") }), fn(n) { n != "" }).join("、")
+        collections::arr_filter(collections::arr_map(ours_ways(), fn(w) { settings::text(Some(w), "name") }), fn(n) { n != "" }).join(sf::t("web-main.list.separator"))
       } else if relays().is_empty() && ours_on() {
         sf::t("android-settings.ways.oursNeedOwn")
       } else {
