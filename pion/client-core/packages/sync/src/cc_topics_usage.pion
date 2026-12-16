@@ -192,19 +192,24 @@ fn ClientCore::collect_usage_sources(
     }
   }
   let mem_hits : Map[String, UsageDocCached] = Map::new()
-  let batch_rollups : Map[String, String] = Map::new()
-  let has_local_usage : Map[String, Bool] = Map::new()
+  let mut batch_rollups : Map[String, String] = Map::new()
+  let mut has_local_usage : Map[String, Bool] = Map::new()
   let mut rollup_key_opt : Option[String] = None
   match rollup_day {
     Some((rday, roff)) => {
       let rkey = present::usage_rollup_key(roff, days=rollup_days)
       rollup_key_opt = Some(rkey)
+      let check_local = self.can_backfill_usage_rollup(rkey)
       let db_fetch_addrs : Array[String] = []
       for i in 0..<briefs.length() {
         let b = briefs[i]
         let on = b.online
         let allowed = scope_ok && self.can_read_station_key(b.address, "chats:" + b.address)
         if !allowed || (online_only_values && !on) || self.usage_error_now(b.address).is_some() {
+          continue
+        }
+        if can_trust_gen && check_local && self.usage_memo.absent_usage.contains(b.address) && !self.usage_memo.is_rollup_fallback(b.address, roff, rday) {
+          self.usage_memo.remember_absent(b.address)
           continue
         }
         let mut hit_in_mem = false
@@ -222,19 +227,10 @@ fn ClientCore::collect_usage_sources(
         }
       }
       if db_fetch_addrs.length() > 0 {
-        match store::get_usage_rollups_batch(self.db, db_fetch_addrs, rkey) {
-          sql::SqlResult::Ok(m) => {
-            for k in m.keys() {
-              match m.get(k) {
-                Some(v) => batch_rollups.set(k, v)
-                None => ()
-              }
-            }
-          }
-          _ => ()
-        }
-        match store::usage_summaries(self.db, db_fetch_addrs) {
+        let mut summaries_ok = false
+        match store::usage_summaries(self.db, db_fetch_addrs, ws=ws_scope) {
           sql::SqlResult::Ok(summaries) => {
+            summaries_ok = true
             for st in summaries.keys() {
               let summary = cctu_parse_or_null(summaries.get(st).unwrap_or(""))
               let rollup = present::cj_at(summary, "rollup")
@@ -246,23 +242,23 @@ fn ClientCore::collect_usage_sources(
           }
           _ => ()
         }
-        if self.can_backfill_usage_rollup(rkey) {
-          let check_local_addrs : Array[String] = []
-          for a in db_fetch_addrs {
-            if !mem_hits.contains(a) && !batch_rollups.contains(a) && !self.usage_memo.is_rollup_fallback(a, roff, rday) {
-              check_local_addrs.push(a)
-            }
-          }
-          if check_local_addrs.length() > 0 {
-            match store::stations_with_usage(self.db, check_local_addrs) {
-              sql::SqlResult::Ok(m) => {
-                for k in m.keys() {
-                  has_local_usage.set(k, true)
+        let need_rollup_addrs : Array[String] = []
+        for a in db_fetch_addrs {
+          if !mem_hits.contains(a) { need_rollup_addrs.push(a) }
+        }
+        match store::usage_rollups_with_local_batch(self.db, need_rollup_addrs, rkey, check_local) {
+          sql::SqlResult::Ok((rollups, local)) => {
+            batch_rollups = rollups
+            has_local_usage = local
+            if can_trust_gen && check_local && summaries_ok {
+              for a in need_rollup_addrs {
+                if !rollups.contains(a) && !local.contains(a) && !self.usage_memo.is_rollup_fallback(a, roff, rday) {
+                  self.usage_memo.remember_absent(a)
                 }
               }
-              _ => ()
             }
           }
+          sql::SqlResult::Err(_) => ()
         }
       }
     }
