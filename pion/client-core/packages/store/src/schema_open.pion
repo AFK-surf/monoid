@@ -205,6 +205,16 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
   } else {
     db.verified_tables.set(CHAT_LINKED_META, true)
   }
+  if db.verified_tables.contains(CHAT_OPENED_NAMED) {
+    if missing([CHAT_OPENED_PACK, "chat_opened_pack_at", "chat_opened_edge", "chat_opened_edge_parent", "chat_opened_edge_dirty", "chat_opened_pack_edge_del", "chat_opened_pack_edge_ins", "chat_opened_pack_edge_upd", "chat_opened_pack_moved_ins", "chat_opened_pack_moved_upd", "chat_opened_pack_moved_del"]) {
+      match db.exec(sql_ensure_chat_opened_pack()) {
+        sql::SqlResult::Ok(_) => db.verified_tables.set(CHAT_OPENED_PACK, true)
+        _ => ()
+      }
+    } else {
+      db.verified_tables.set(CHAT_OPENED_PACK, true)
+    }
+  }
   if marks_row_ready(names) { db.verified_tables.set(CHAT_MARKS_ROW, true) } else { ensure_chat_marks_row(db) }
   if station_triggers.get("chat_marks") == Some("match") { db.verified_tables.set("chat_marks", true) }
   if missing(["session_detail", "session_detail_sync_ins", "session_detail_sync_upd", "session_detail_sync_del"]) {

@@ -6,12 +6,13 @@
 // where that workspace may be read; shown as `present`'s `opened_item` says and in `opened_ordered`'s order. Memoized
 // by `(lang, brand, station, opened entries signature)` (LRU max 16) so parent streaming updates and parent row edits
 // leaving `opened` intact cost zero SQLite queries and preserve the exact `opened` array reference; a sub-chat's title
-// or `led` changed in place in the parent's row costs none either, and chats appended or written (an archived one too)
+// or `led` changed in place reuses a held record or reads it after restoring a pack. Chats appended or written
 // read those alone.
 
 let OPENED_KEPT_MAX : Int = 16
 
 struct OpenedKeptEntry {
+  from_pack : Bool
   mut id : Int64
   station : String
   parent_key : String
@@ -589,6 +590,7 @@ fn ClientCore::chat_opened_cached(
         if entry.dirty_targets.length() == 0 {
           self.opened_kept.touch(key)
           match draw {
+            Some(d) if entry.from_pack => clear_pack_draw(d)
             Some(d) => {
               if d.opened_cache_id != entry.id {
                 d.opened = NamedFacts::copy_of(entry.dep_targets, self.drawn_named_seq)
@@ -667,7 +669,9 @@ fn ClientCore::chat_opened_cached(
           self.opened_kept.next_id += 1L
           entry.id = self.opened_kept.next_id
           self.opened_kept.touch(key)
+          self.queue_opened_pack(entry, parent_id, lang, brand_name)
           match draw {
+            Some(d) if entry.from_pack => clear_pack_draw(d)
             Some(d) => {
               if d.opened_cache_id == old_id && d.opened_chat_gen == cur_chat_gen {
                 match patched_map[0] {
@@ -699,13 +703,20 @@ fn ClientCore::chat_opened_cached(
       prev_opt = Some((entry.items, entry.items_json))
     }
     None => if parent_key.length() > 0 {
+      let loaded = if raw.length() >= OPENED_PACK_MIN && prior.is_none() && self.db.verified_tables.contains(store::CHAT_OPENED_PACK) {
+        self.timed_part("chat.opened", fn() -> Option[OpenedKeptEntry] {
+          self.read_opened_pack(station, parent_key, pack_key(station, parent_id, lang, brand_name), raw, raw_sigs, cur_chat_gen, cur_moved_gen, cur_ws_gen)
+        })
+      } else { None }
+      let source = match loaded { Some(e) => Some(e); None => prior }
       match previous {
-        Some(prev_key) if prev_key != key => match prior {
+        _ if loaded.is_some() || previous != Some(key) => match source {
           Some(entry) if self.opened_entry_valid(entry, cur_chat_gen, cur_moved_gen, cur_ws_gen) && opened_can_incremental_update(entry.raw_prefix, raw_sigs) => {
             // Incremental path (a title or `led` changed in place, 400 -> 401 sub-chats appended, or both): query
             // SQLite only for the appended tail and dirty targets, re-project only the items whose entry changed, and
             // reuse the other prior shaped items + ranks in O(N) bucket reassembly.
             // (the chats whose title or `led` changed in place, by their place among those asked)
+            let refresh = entry.dirty_targets.length() > 0 || entry.raw_prefix.length() != raw.length()
             let meta_changed : Array[Int] = []
             let mut asked_at = 0
             for i in 0..<entry.raw_prefix.length() {
@@ -715,6 +726,8 @@ fn ClientCore::chat_opened_cached(
               if cur.2 != old.2 || cur.3 != old.3 {
                 meta_changed.push(asked_at)
                 let (_, at, session) = entry.asked[asked_at]
+                // The pack keeps identities for invalidation, never the records used to project a changed item.
+                if entry.from_pack { entry.dirty_targets.set(at + "\u{1}" + session, true) }
                 entry.asked[asked_at] = (raw[i], at, session)
               }
               asked_at += 1
@@ -902,11 +915,13 @@ fn ClientCore::chat_opened_cached(
             })
             if !patch_failed[0] {
               let old_id = entry.id
-              self.opened_kept.drop_key(prev_key)
+              match previous { Some(prev_key) => self.opened_kept.drop_key(prev_key); None => () }
+              if refresh || meta_changed.length() > 0 { self.queue_opened_pack(entry, parent_id, lang, brand_name) }
               self.opened_kept.next_id += 1L
               entry.id = self.opened_kept.next_id
               self.opened_kept.put(key, entry)
               match draw {
+                Some(d) if entry.from_pack => clear_pack_draw(d)
                 Some(d) => {
                   if d.opened_cache_id == old_id && d.opened_chat_gen == cur_chat_gen {
                     match patched_map[0] {
@@ -974,6 +989,7 @@ fn ClientCore::chat_opened_cached(
     let id = self.opened_kept.next_id
     let entry = OpenedKeptEntry::{
       id,
+      from_pack: false,
       station,
       parent_key,
       raw_prefix: raw_sigs,
@@ -993,6 +1009,7 @@ fn ClientCore::chat_opened_cached(
       items_json: next_json,
     }
     self.opened_kept.put(key, entry)
+    self.queue_opened_pack(entry, parent_id, lang, brand_name)
     match draw {
       Some(d) => {
         d.opened_cache_id = id

@@ -4,6 +4,7 @@ import "base_codec"
 import "outbox"
 import "protocol"
 import "sql"
+import "store"
 import "views"
 
 fn ClientCore::collect_attached_stations_for_workspace(self : ClientCore, ws : String) -> Array[String] {
@@ -163,6 +164,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.linked_meta_asks.kept.clear()
   self.file_kept_cache.clear()
   self.opened_kept_forget_workspace(ws, stations)
+  self.opened_pack.forget(ws, stations)
   self.forget_chat_pages_for_stations(ws + "/", station_set, soh_prefixes)
   for k in self.pending_drawn_pages_by_station.keys() {
     if of_ws(k) {
@@ -408,6 +410,12 @@ fn ClientCore::drop_workspace_locked(
 
   let burst = sql::Burst::new(self.db)
   let tx_res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    if self.db.verified_tables.contains(store::CHAT_OPENED_PACK) {
+      match drop_opened_packs(b, ws, stations) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
     match run_drop_plan_in_burst(b, plan) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
