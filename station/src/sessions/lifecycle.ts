@@ -1291,14 +1291,13 @@ export const AUTO_ARCHIVE_CONTINUE_MS = 5_000;
 /// auto-archiving off): what is idle but not done by now is not on a clock, so it is looked at again after a while.
 /// A session heard only in Slack goes after slackArchiveMs even when stopped at a block: nobody answers it from here.
 /// The autoArchiveKeep most lately active conversations of each workspace never go this way
-/// (`recentConversations`). With autoArchiveReviewed, the rest goes only once the archive review recommended each of its
-/// chats. Of a session, its recent chats (store `recentSessionThreads`) are what is looked at, as the review looks at them,
-/// however many it joined.
+/// (`recentConversations`). Of a session, its recent chats (store `recentSessionThreads`) are what is looked at, however
+/// many it joined.
 export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: number) => void, prepareBindings?: () => void,
   prepareJobs?: (session: string) => void, prepareMarks?: () => void, prepareLast?: (thread: number) => void,
   look?: ArchiveLook, limit = Infinity): number | null {
   const { store } = hub;
-  const { autoArchiveMs: after, slackArchiveMs, autoArchiveReviewed, autoArchiveKeep, automaticDecisions } = hub.config();
+  const { autoArchiveMs: after, slackArchiveMs, autoArchiveKeep } = hub.config();
   if (after <= 0 && slackArchiveMs <= 0) return null;
   let next: number | null = null;
   const idle = (at: (number | null | undefined)[], wait = after) => {
@@ -1366,8 +1365,6 @@ export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: numb
   let marks: ReturnType<typeof store.archiveMarks> | null = null;
   const pinned = (key: string) => (marks ??= store.archiveMarks()).pinned(key);
   const kept = (thread: number) => (marks ??= store.archiveMarks()).kept(thread);
-  // Where only what the archive review recommended goes (`autoArchiveReviewed`): none while the review is off.
-  const recommended = (thread: number) => !autoArchiveReviewed || (automaticDecisions.completion.enabled && store.archiveSuggested(thread));
   // Those the look found idle long enough, with what the reader read of each (null: its index not built yet).
   const lookPassed = new Map<string, { row: SessionRow; convMembers?: string[] }>();
   for (const { row: s, quiet, quietLong, facts: f } of look?.sessions ?? []) {
@@ -1384,7 +1381,6 @@ export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: numb
     const done = quiet && !busyNow;
     const lingering = slack && quietLong && !workingNow;
     if (!done && !lingering) continue;
-    if (!lingering && !threads.every((t) => recommended(t.thread.id))) continue;
     if (threads.some((t) => f.kept!.includes(t.thread.id) || unread(t.thread, () => [s.lastActiveAt, s.shownAt]))) continue;
     lookPassed.set(s.key, { row: s, convMembers: f.convMembers });
   }
@@ -1418,7 +1414,6 @@ export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: numb
     const done = quiet && !busy(s.key);
     const lingering = slack && quietLong && !working(s.key);
     if (!done && !lingering) continue;
-    if (!lingering && !threads.every((t) => recommended(t.thread.id))) continue;
     if (threads.some((t) => kept(t.thread.id) || unread(t.thread, () => [s.lastActiveAt, s.shownAt]))) continue;
     livePassed.set(s.key, s);
   }
@@ -1449,7 +1444,7 @@ export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: numb
         said ??= store.lastMessageAtForArchive(t.id);
         return said.known ? [t.createdAt, said.at, t.shownAt] : null;
       };
-      if (unread(t, quietSince) || !recommended(t.id)) continue;
+      if (unread(t, quietSince)) continue;
       if (store.threadSessions(t.id).some((m) => pinned(m.session) || busy(m.session))) continue;
       if (archived >= limit) { more = true; break; }
       log.info("hub", "archiving an idle chat", { thread: t.id });

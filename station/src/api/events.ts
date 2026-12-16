@@ -2256,7 +2256,6 @@ export class Events {
         break;
       }
       case "processes":
-      case "decisionChecks":
         this.overviewSoon(change.type);
         break;
     }

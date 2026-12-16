@@ -63,7 +63,6 @@ import type { DeliveryCardState, InWorkspace, PendingMessage } from "../store/ro
 import { comingWs, handedWs, sees, STATION_AUTHOR } from "../store/rows.ts";
 import { CapActionStale, isNotice, markNotice, passedEvents, sessionKey } from "./chat.ts";
 import { runChanged, runShown } from "./run-change.ts";
-import type { PolicyChecks } from "./archive-policy.ts";
 import type { ChatListFilter, RecentChatList } from "../store/chat-list.ts";
 import { AccountCapError, Accounts, capChoiceNotice, overageCreditsCode, type RunOn } from "./accounts.ts";
 import type { SlotClaimResult } from "../share/index.ts";
@@ -587,9 +586,6 @@ export class Hub {
   /// How a session's skills are linked where it runs before its process opens; none: on the disk (actor.ts
   /// `linkSkills`). A test's hub, whose sessions run nowhere, links none.
   skillsLinker: ((row: SessionRow, person: string) => Promise<string>) | null = null;
-  /// What a week's checks say of a workspace's chats, counted by the readers (null: on the main thread, as the store is
-  /// still preparing their lookups); none (tests): counted here.
-  policyChecks: ((since: number, viewer: InWorkspace) => Promise<PolicyChecks | null>) | null = null;
   /// Check whether a chat's opener wrote among its latest messages without reading their edits.
   openedChatSaid: ((thread: number, author: string, agentOnly: boolean) => Promise<boolean>) | null = null;
   /// Read a chat_history page and its optional before-message boundary off the station thread.
@@ -605,8 +601,6 @@ export class Hub {
   deliveryCardState: ((thread: number, n: number, signal?: AbortSignal) => Promise<DeliveryCardState | null>) | null = null;
   /// A session's undelivered messages and letters, merged by a reader.
   pendingDeliveries: ((key: string, signal?: AbortSignal) => Promise<PendingMessage[]>) | null = null;
-  /// Read the pending post and its card for the background archive review.
-  reviewPendingCard: ((thread: number) => Promise<[MessageRow, Json] | null>) | null = null;
   /// Prepare an old session's up-job lookup before its archived actor stops its jobs.
   prepareSessionUpJobs: ((session: string) => Promise<void>) | null = null;
   /// The station's logins (logins/module.ts sets it): the page a Slack login card opens for one (null: no card there,
@@ -1224,6 +1218,11 @@ export class Hub {
     if (row === null || this.heldChats.has(key) || this.holdsNow.size > 0 || !this.online(row) || !this.inAWorkspace(key)) return;
     if (row.running) void this.actor(row).recover();
     else if (this.store.hasPending(key)) void this.actor(row).kick();
+    else {
+      const last = this.store.lastTurn(key);
+      if (last?.outcome === "failed" && last.detail?.startsWith("rate_limit:")) void this.actor(row).takeRefill();
+      else if (last?.declared === "waiting") void this.actor(row).takeWait();
+    }
   }
 
   /// Whether session `key` is in a turn now.

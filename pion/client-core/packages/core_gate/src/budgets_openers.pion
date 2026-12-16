@@ -246,7 +246,7 @@ fn budget_archive_hints(g : Budgets,world : World) -> Result[Unit,String] {
   let unrelated = d.advance_frames(0)?
   ba_eq(ji(ba_len(unrelated)),ji(0),"a workspace preference does not change the existing list")?
   ba_eq(d.window_reads(),jarr([]),"the unrelated pref did not read the listed rows")?
-  for item_value in [jarr([js("off"),ba_absent()]),jarr([js("reviewed"),ba_absent()]),jarr([js("done"),jb(true)])] {
+  for item_value in [jarr([js("off"),ba_absent()]),jarr([js("reviewed"),jb(true)]),jarr([js("done"),jb(true)])] {
     let tuple1 = item_value
     let archive_hint = ba_at(tuple1,0)
     let offered = ba_at(tuple1,1)

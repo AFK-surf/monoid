@@ -335,7 +335,7 @@ test "parity(conversation-archive): manual archive_chat_at and automatic autoarc
   told_threads.clear()
   told_sessions.clear()
   events.log.clear()
-  let _ = autoarchive_pass_core(db, jobs, owner, 1.0, false, 10L * 86400000L, fn() -> Unit {})
+  let _ = autoarchive_pass_core(db, jobs, owner, 1.0, 10L * 86400000L, fn() -> Unit {})
   check_archive_notifications("autoarchive")
   db.close()
   cc_deep_rm_dir(dir)

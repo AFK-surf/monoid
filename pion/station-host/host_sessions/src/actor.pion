@@ -549,12 +549,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           )
         }
         let auto_iv = archive_interval.get(host_upkeep::config_generation(), station_sys::stat_raw(config_file), fn() -> Double {
-          let (days, _) = autoarchive_config(w, data)
-          days
+          autoarchive_config(w, data)
         })
         if serving && auto_iv > 0L && now_tick >= auto_next_at {
-          let (auto_days, auto_reviewed) = autoarchive_config(w, data)
-          if auto_days > 0.0 && !auto_reviewed {
+          let auto_days = autoarchive_config(w, data)
+          if auto_days > 0.0 {
             auto_timer.fire(db, jobs, owner, auto_days, now_tick, fn(c : host_runtime::CancelToken) -> Bool {
               enqueue_autoarchive_prep_with_cancel(db, c)
             })
@@ -909,7 +908,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   expire_archived_workspaces(w, db, jobs, owner, data, now_serve, expire_cursor, waits),
                 )
                 publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation)
-                maybe_trigger_decisions_sweep(w, db, owner, waits, ops.decisions_sweep)
                 match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
                 fire_due_waiting(w,s,engine,db,owner,owner.mono_ms())
               }
@@ -1014,7 +1012,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   if is_borrowed(p) && field(prop(p, "access"), "kind") == "subscription" {
                     let _ = profiles.submit_ask_host(pid, false, None)
                   } else if claude_subscription(p) && !(prop(p, "machine") is Bool(true)) {
-                    let _ = profiles.check(w, pid, home_of_profile(data, p), false, None)
+                    let _ = profiles.check(pid, home_of_profile(data, p), false, prev_check_json_of(db, pid))
                   } else {
                     let _ = profiles.submit_check_any(pid, base_codec::json_stringify(p), false, "", prev_check_json_of(db, pid), from="actor:846")
                   }
@@ -1119,7 +1117,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     match admin_list_chats_async(db,jobs,waits,done) { Some(r) => r; None => continue }
                   }
                   PutArchiving(body) => admin_put_archiving(w,data,body)
-                  PutDecisionPolicy(ws, body) => admin_put_decision_policy(w,db,data,ws,body)
                   GetOverview(_) => match admin_get_overview_or_park(w,data,overview_for,profiles.pending_overviews,done,owner.mono_ms()) {
                     Some(rep) => rep
                     None => continue
@@ -1312,7 +1309,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   }
                 }
               }
-              Some(Decisions(done)) => { if apply_decisions_done(w,db,data,done,overview_for,profiles.pending_overviews,on_rows=owner_rows_sink(owner)) { publish() } }
               Some(SiteSigninFilled(result)) => site_signin_filled(w,db,owner,result)
               Some(SiteSigninFound(value)) => site_signin_found(w,db,owner,value,stop,connect_pool,plane)
               Some(ReplaySiteSignins) => { signins.at = 0L; card_worker.wake(owner.wall_ms(w)) }
@@ -1346,6 +1342,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let _ = handle_compacted(db,owner,key,turn,now_ms=now_ms)
               }
               Some(StationNotice(key,text)) => remoting.notify(key,text)
+              Some(MoveResult(ws,home,raw)) => {
+                if accept_move_result(db,owner,ws,home,raw,owner.wall_ms(w)) { remoting.notified = true }
+              }
               Some(TellFixed) => if !waits.submit(Job::TellFixed(stop,data,Some(box))) { io_eprintln(w,"feedback: fixed bug reports skipped: wait pool busy") }
               Some(RemoteJobNotice(job_id,text)) => match record_remote_job_notice(db,jobs,job_id,text,clock_now_ms(w)) {
                 Ok(_) => ()

@@ -315,7 +315,7 @@ pub fn ClientCore::overview_readings_changed(self : ClientCore, st : String) -> 
     }
     if t.name == "stationPart" {
       let part = topic_text(t, "part")
-      return part != "profiles" && part != "machineLogins" && part != "archiving" && part != "automaticDecisions" && part != "connects"
+      return part != "profiles" && part != "machineLogins" && part != "archiving" && part != "connects"
     }
     true
   }

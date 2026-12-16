@@ -29,8 +29,6 @@ export const KNOWN_RUN: Record<string, number> = {
   "chatMarks | station | 680cde19871eaf8e | stepsMax": 776,
   "chatMarks | station | 9d40629f0f79431b | steps": 776,
   "chatMarks | station | 9d40629f0f79431b | stepsMax": 776,
-  "chatMarks | station | ae0497b08333943b | steps": 2733,
-  "chatMarks | station | ae0497b08333943b | stepsMax": 2733,
   "chatMarks | station | d7e18ac7d395aa3c | steps": 1367,
   "chatMarks | station | d7e18ac7d395aa3c | stepsMax": 1367,
   "chatMarks | station | f674a9fce8e713e4 | steps": 3318,
@@ -82,8 +80,6 @@ export const KNOWN_TEN: Record<string, number> = {
   "chatMarks | station | 680cde19871eaf8e | stepsMax": 2526,
   "chatMarks | station | 9d40629f0f79431b | steps": 2526,
   "chatMarks | station | 9d40629f0f79431b | stepsMax": 2526,
-  "chatMarks | station | ae0497b08333943b | steps": 9033,
-  "chatMarks | station | ae0497b08333943b | stepsMax": 9033,
   "chatMarks | station | d7e18ac7d395aa3c | steps": 4517,
   "chatMarks | station | d7e18ac7d395aa3c | stepsMax": 4517,
   "chatMarks | station | f674a9fce8e713e4 | steps": 11018,
@@ -192,8 +188,6 @@ export const WHY: Record<string, string> = {
     "Reads entries, page whole (a full scan). Mender: the database performance line, ordering it by what core.held shows in use.",
   "ade3d86c9f7aedc3":
     "Scans thread_state once and looks up each row in merged by thread and said_n. In chats archived it is the archive read whole for cores from before its pages (`GET /chats?archived=1` without `page`, the old contract): the archive is most of the station, so a scan is its cheapest plan; current cores read it a page at a time. Mender: the station line, taking the read out with its old cores once OLDEST_CORE passes them.",
-  "ae0497b08333943b":
-    "Its steps a run grow with the station (archive_suggestions, json_each, archive_verdicts). Mender: the database performance line, ordering it by what core.held shows in use.",
   "867cc0924f3ede2c":
     "searchChatList's scan: each chat in scope once, its narrow keys and its title words, latest and first words (merged), in no order and with no members, the matched ordered in memory. A search matches the words of every chat, so it reads threads and merged whole (a full scan); its steps a run grow with the station. Mender: the database performance line, with an index of the words searched.",
   "0b50e3cfe3d60dc6":

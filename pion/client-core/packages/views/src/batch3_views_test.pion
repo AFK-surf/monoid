@@ -475,9 +475,10 @@ test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(_) => panic("settings failed")
   }
-  assert_opt_eq(j_opt_int(st_j, "decisionsOn"), Some(1))
-  assert(!j_bool(st_j, "hintNoReview"))
-  assert_eq(j_str(st_j, "hintReviewText"), "")
+  // (the workspace's settings say no archive review: it is gone)
+  assert(j_opt_int(st_j, "decisionsOn") is None)
+  assert(base_codec::json_get(st_j, "hintNoReview") is None)
+  assert_opt_eq(j_opt_int(st_j, "progressMinutes"), Some(10))
 
   let upd_j = match project_station_updates(db, "ws-1", now_ms) {
     sql::SqlResult::Ok(v) => v

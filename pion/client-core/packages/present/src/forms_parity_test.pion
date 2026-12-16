@@ -331,48 +331,6 @@ test "forms parity: profile_grok says what the TypeScript core says" {
   )
 }
 
-test "forms parity: decision says what the TypeScript core says" {
-  fp_check(
-    "decision",
-    "{\"name\":\"decision\",\"kind\":\"decision\",\"overview\":{\"automaticDecisions\":{\"settings\":{\"completion\":{\"enabled\":true,\"model\":\"gpt-6-astra\"}},\"models\":[{\"id\":\"gpt-6-astra\",\"name\":\"GPT-6 Astra\"},{\"id\":\"claude-opus-5-5\"},{\"id\":\"gemini-4-neon\",\"name\":\"Neon\"},{\"name\":\"no id\"}],\"policy\":{\"text\":\"Archive done chats\",\"options\":[{\"id\":\"o-a\",\"name\":\"Done\",\"rubric\":\"finished\",\"archive\":true},{\"name\":\"Keep\",\"rubric\":\"ongoing\",\"archive\":false}]}},\"modelMakers\":{\"gemini-4-neon\":{\"maker\":\"google\",\"makerName\":\"Google\"}}},\"steps\":[{},{\"pickOpen\":true},{\"pickModel\":\"gemini-4-neon\"},{\"pickConfirm\":true},{\"enabled\":false}]}",
-    [
-      "20590176e77fb3ad2518eb4d9d3b32b97b7ffc298cd94da4c881c604b5540c3c",
-      "20590176e77fb3ad2518eb4d9d3b32b97b7ffc298cd94da4c881c604b5540c3c",
-      "ded7e5d39a39b8739375b9fb39a955c38b5e842d49f5d01341f6ecaedba6fe9a",
-      "20590176e77fb3ad2518eb4d9d3b32b97b7ffc298cd94da4c881c604b5540c3c",
-      "ded7e5d39a39b8739375b9fb39a955c38b5e842d49f5d01341f6ecaedba6fe9a",
-      "20590176e77fb3ad2518eb4d9d3b32b97b7ffc298cd94da4c881c604b5540c3c",
-      "30579f36e22ad282c1797f18aa1f1bac47100b239cf67b68289a9ea000d26ac8",
-      "67c7195d1390b79033e6dfc3f231bc05258cdd69bb0d4e1f027134af77eba466",
-      "6cb85c2a29aa68dd2ee50f00ba5dad636ac9acd1e6d41cc21a700559a57c6bc1",
-      "268bfe04e4fb0606f3965d5bc035cc535437d534dcc0faea626ce1b9643ee648",
-      "06599415a0b0e1c9f232d21f32670371f17f3d0e561b06f4ed9197f88ca16d83",
-      "9efd51d0559cff287282c4362f401fc9dc530383d581fff4105cb6151cc4821f",
-      "7000bfe345dd6d4335c08397b27c9d1f32583df3ed81fae513cd0604bfb30846",
-      "ded7e5d39a39b8739375b9fb39a955c38b5e842d49f5d01341f6ecaedba6fe9a",
-    ],
-  )
-}
-
-test "forms parity: policy says what the TypeScript core says" {
-  fp_check(
-    "policy",
-    "{\"name\":\"policy\",\"kind\":\"policy\",\"overview\":{\"automaticDecisions\":{\"settings\":{\"completion\":{\"enabled\":true,\"model\":\"gpt-6-astra\"}},\"models\":[{\"id\":\"gpt-6-astra\",\"name\":\"GPT-6 Astra\"},{\"id\":\"claude-opus-5-5\"},{\"id\":\"gemini-4-neon\",\"name\":\"Neon\"},{\"name\":\"no id\"}],\"policy\":{\"text\":\"Archive done chats\",\"options\":[{\"id\":\"o-a\",\"name\":\"Done\",\"rubric\":\"finished\",\"archive\":true},{\"name\":\"Keep\",\"rubric\":\"ongoing\",\"archive\":false}]}},\"modelMakers\":{\"gemini-4-neon\":{\"maker\":\"google\",\"makerName\":\"Google\"}}},\"steps\":[{},{\"policy\":\"New words\"},{\"add\":true},{\"option\":\"o2\",\"name\":\"Later\",\"rubric\":\"r\"},{\"option\":\"o0\",\"archive\":false},{\"remove\":\"o1\"},{\"reset\":true}]}",
-    [
-      "1b41021ed385f28af64494379d693091be56fe84060ec5370cf549949218edab",
-      "1b41021ed385f28af64494379d693091be56fe84060ec5370cf549949218edab",
-      "f085d10ab06f1f7a8a55b66b98797e3c1f10bbcfe9b58e66708bbbd3449456cd",
-      "e78c6abba1d24c5369040cdc12fdf2268418641e7695361c246422174102c01b",
-      "205773d569e3da900c19b79b36795f5954c44f887098ab258874ca79bf008072",
-      "62e1c6e8095458ff0f9ad0314a2c00696d94a789416f5ff411c3c6a4e0b34fe7",
-      "c4390bf1e9d7970a12a431f14577c6c1c7829923896a70d3fbae4c4335d48f3a",
-      "b93e1f3256dfc1c1e707263b146ab3a35b3bd395a125859165eb7af28def59bd",
-      "8b8921bd157341a4052f80a209c8476542a3e8d34351a51657a4dd87b1577c55",
-      "b93e1f3256dfc1c1e707263b146ab3a35b3bd395a125859165eb7af28def59bd",
-    ],
-  )
-}
-
 test "forms parity: flow_main says what the TypeScript core says" {
   fp_check(
     "flow_main",

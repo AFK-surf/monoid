@@ -44,7 +44,7 @@ pub fn filter_pill_node(parent : view::View, words : () -> String, open : (view:
     let btn_lit : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
     let btn_focused : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
     headless::button(pill, words, fn(_) { open(pill) }, fn(btn, b) {
-      btn_lit.v = fn() { b.hovered() || b.pressed() || b.focus_shown() }
+      btn_lit.v = fn() { pill.opener_active() || b.hovered() || b.pressed() || b.focus_shown() }
       btn_focused.v = fn() { b.focus_shown() }
       style_node(btn, fn() { if clears() { filter_pill_button_cleared() } else { filter_pill_button() } }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
       btn.shrink(.Is(1.0), loc="src/controls/filter_pill_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.pion@ui") |> ignore
@@ -262,11 +262,11 @@ pub fn count_chip_node(parent : view::View, label : () -> String, choose : (view
   match chosen {
     Some(now) =>
     headless::choice(made_for=loc, parent, .Button, said, now, choose, fn(chip, c) {
-      body(chip, fn() { c.hovered() || c.pressed() || c.focus_shown() })
+      body(chip, fn() { c.open() || c.hovered() || c.pressed() || c.focus_shown() })
     }, loc="src/controls/filter_pill_node.pion@ui")
     Option::None =>
     headless::button(made_for=loc, parent, said, choose, fn(chip, b) {
-      body(chip, fn() { b.hovered() || b.pressed() || b.focus_shown() })
+      body(chip, fn() { b.open() || b.hovered() || b.pressed() || b.focus_shown() })
     }, loc="src/controls/filter_pill_node.pion@ui")
   }
 }
@@ -321,14 +321,14 @@ pub fn filter_toggle_chip_node(parent : view::View, label : () -> String, on : (
         }
       }), loc="src/controls/filter_pill_node.pion@ui")
       |> ignore
-      hover_ground_node(pill, on=fn() { !on() }, lit=Some(fn() { b.hovered() || b.pressed() || b.focus_shown() }))
+      hover_ground_node(pill, on=fn() { !on() }, lit=Some(fn() { b.open() || b.hovered() || b.pressed() || b.focus_shown() }))
       motion::press_feel(chip, hovers=false, loc="src/controls/filter_pill_node.pion@ui") |> ignore
       words_node(pill, label, fn() { if on() { toggle_chip_words_on } else { count_chip_words } }, loc="src/controls/filter_pill_node.pion@ui")
       .words_optical_ink(.Is(true), loc="src/controls/filter_pill_node.pion@ui")
       .ink(.By(fn() {
         let p = theme().p
         if comma_look() {
-          if on() || b.hovered() { p.text } else { p.muted }
+          if on() || b.open() || b.hovered() { p.text } else { p.muted }
         } else {
           let k = on_w.shown(pill)
           if k <= 0.0 {

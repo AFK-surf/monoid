@@ -14,7 +14,6 @@ export const ASKED: Record<string, Record<string, unknown> & { topic: string }> 
   "stations": { topic: "stations", scope: "ws" },
   "station": { topic: "station", scope: "ws", station },
   "stationPart archiving": { topic: "stationPart", scope: "ws", station, part: "archiving" },
-  "stationPart automaticDecisions": { topic: "stationPart", scope: "ws", station, part: "automaticDecisions" },
   "stationPart profiles": { topic: "stationPart", scope: "ws", station, part: "profiles" },
   "stationPart machineLogins": { topic: "stationPart", scope: "ws", station, part: "machineLogins" },
   "stationPart logins": { topic: "stationPart", scope: "ws", station, part: "logins" },

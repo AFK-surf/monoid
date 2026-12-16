@@ -738,52 +738,6 @@
         "Windows-host-only process-tree kill, named-pipe SSH agent transport, and Windows registry saved-PATH query; Node-only .cmd wrapper generation (cmdPath) and .cmd shim unshimming (readShim/unshim) are not used by Pion's native binary launcher and were not kept as dead code"
       ],
       "notes": "Kept partial honestly: all Pion-applicable production paths (posix_shell cache, unified PATHEXT find_command, win32 SSH setup, lock-brief chunked/total-deadline ElasticMemoryReader, C..Z drives, live os_proc_cwd, --user-data-dir handover) are wired and verified with zero dead code; Windows-host-only and Node-.cmd-only behaviors remain partial."
-    },
-    {
-      "ts_file": "station/test/policy-checks-bounded.test.ts",
-      "status": "ported_new",
-      "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/parity_p_pending_test.pion",
-          "test": "parity(policy-decisions-scope & policy-checks-bounded): LATEST_DECISIONS_SCOPED_SQL uses decision_checks_lately and isolates workspace"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/decisions_test.pion",
-          "test": "dec_query_recent_and_summary filters workspace inside SQL before LIMIT 30"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/pending_policy_parity_test.pion",
-          "test": "parity(policy-checks-bounded): 100 vs 1000 chats caps each option at 20 chats and keeps payload size bounded (< 400B delta)"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/bounded_pages_policy_parity_test.pion",
-          "test": "parity(policy-checks-bounded): readops_core::policy_checks_json_str matches main-thread dec_query_recent_and_summary exactly"
-        }
-      ],
-      "bugs_fixed": [],
-      "missing_assertions": [],
-      "notes": "Promoted to ported_new: exact deepEqual parity verified between readops_core::policy_checks_json_str and main-thread dec_query_recent_and_summary across 100 and 1000 chats (home=false & home=true), 20-chat-per-option cap, and < 400B payload growth."
-    },
-    {
-      "ts_file": "station/test/policy-decisions-bounded.test.ts",
-      "status": "ported_new",
-      "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/decisions_test.pion",
-          "test": "dec_gather_undecided_page paginates past 200 sessions and propagates SQL errors"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/pending_policy_parity_test.pion",
-          "test": "parity(policy-decisions-bounded): 100 vs 1000 unrelated checks stays O(1) via decision_checks_session, mode before global scan, and 64-bit id isolation"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/bounded_pages_policy_parity_test.pion",
-          "test": "parity(policy-decisions-bounded): fallback branch selection, workspace moves/deletes, and dropped-index handling"
-        }
-      ],
-      "bugs_fixed": [],
-      "missing_assertions": [],
-      "notes": "Promoted to ported_new: 100 vs 1000 unrelated-check vm_steps & fullscan invariance, EXPLAIN QUERY PLAN (SCAN mode before global scan, sessions_by_connect, decision_checks_session), 64-bit ID isolation, exact use_global branch selection across all 7 scenarios, workspace moves/deletes vs whole-station view, and dropped-index fail-closed + main-thread fallback verified."
     }
   ]
 }

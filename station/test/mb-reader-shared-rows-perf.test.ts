@@ -41,7 +41,6 @@ test("D68 bulk readops matches TS reference 0-diff across all edge cases", { ski
       { id: "team-a", kind: "slack", slack: { botName: "BotA", team: { id: "TA", name: "Team A" } } },
       { id: "fs", kind: "feishu", feishu: { tenant: { name: "FeishuCo" } } },
     ],
-    automaticDecisions: { completion: { enabled: true } },
   }));
   writeFileSync(join(data, "slack-names.json"), JSON.stringify({
     "u:TA:U1": { person: { name: "Alice", email: "alice@x", picture: "https://p/a.png" } },

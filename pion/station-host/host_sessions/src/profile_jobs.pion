@@ -18,11 +18,11 @@ enum ProfileWork {
   // A token pasted over profile `id`'s login (its home).
   GiveToken(String,String,String)
   // Profile `id`'s login checked (its home), its allowance asked after (a sign-in's); the login's generation as asked.
-  Check(String,String,Bool,Int64,String)
-  // Any profile checked across all runtimes/access kinds: id, profile JSON, recheck, ticket, generation.
-  CheckAny(String,String,Bool,Int64,String,String)
+  Check(String,String,Bool,Int64,String,String,Bool)
+  // Both forms carry the previous check and permission to retry decision discovery separately from recheck.
+  CheckAny(String,String,Bool,Int64,String,String,Bool)
   // Person-initiated check (`POST /profiles/:id/check` with `byPerson: true`): starts/retries served model servers.
-  CheckAnyByPerson(String,String,Bool,Int64,String,String)
+  CheckAnyByPerson(String,String,Bool,Int64,String,String,Bool)
   // Any profile's quota probed across all runtimes/access kinds: id, profile JSON, ticket, logical login generation.
   QuotaAny(String,String,Int64,Int64)
   // Redeem one rate-limit reset (`POST /profiles/:id/reset-quota`): id, profile JSON, idempotency key, kind.
@@ -152,7 +152,7 @@ fn ProfileJob::run_check(self : ProfileJob, id : String, then : Bool, ticket : I
   self.told(Checked(self.ask,id,base_codec::json_stringify(c),then,ticket,generation,""))
 }
 
-fn ProfileJob::run_check_any(self : ProfileJob, w : World, id : String, profile_json : String, recheck : Bool, ticket : Int64, generation : String, prev_check_json : String, by_person : Bool, assets~ : String = "") -> Unit {
+fn ProfileJob::run_check_any(self : ProfileJob, w : World, id : String, profile_json : String, recheck : Bool, ticket : Int64, generation : String, prev_check_json : String, by_person : Bool, rediscover_decision~ : Bool, assets~ : String = "") -> Unit {
   let prof = if profile_json == "" {
     match config_profile(w,self.data,id) {
       Some(p) => p
@@ -170,7 +170,7 @@ fn ProfileJob::run_check_any(self : ProfileJob, w : World, id : String, profile_
     match base_codec::json_parse(prev_check_json) { Ok(j) => Some(j); Err(_) => None }
   }
   let (check0,quota0) = check_profile_with_quota_person(w,self.stop,self.data,prof,recheck,by_person,share=self.share,assets=assets,prev_check=prev_check_opt,keep_models_on_codex_err=false)
-  let check = attach_decision_to_check(w,self.stop,self.data,prof,check0,prev_check_json=prev_check_json,rediscover=recheck)
+  let check = attach_decision_to_check(w,self.stop,self.data,prof,check0,prev_check_json=prev_check_json,rediscover=rediscover_decision)
   let rt = field(prof,"runtime")
   let is_quota_rt = rt == "claude" || rt == "codex" || rt == "agy" || rt == "cursor" || rt == "grok"
   let is_sub = field(prop(prof, "access"), "kind") == "subscription"
@@ -211,9 +211,15 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit 
         Err(e) => self.refused(500,e)
       }
     }
-    Check(id,home,then,ticket,generation) => self.run_check(id,then,ticket,generation,fn() -> base_codec::Json { claude_subscription_check(w,self.stop,self.data,home) })
-    CheckAny(id,profile_json,recheck,ticket,generation,prev_check_json) => self.run_check_any(w,id,profile_json,recheck,ticket,generation,prev_check_json,false,assets=assets)
-    CheckAnyByPerson(id,profile_json,recheck,ticket,generation,prev_check_json) => self.run_check_any(w,id,profile_json,recheck,ticket,generation,prev_check_json,true,assets=assets)
+    Check(id,home,then,ticket,generation,prev_check_json,rediscover_decision) => self.run_check(id,then,ticket,generation,fn() -> base_codec::Json {
+      let c0 = claude_subscription_check(w,self.stop,self.data,home)
+      match config_profile(w,self.data,id) {
+        Some(prof) => attach_decision_to_check(w,self.stop,self.data,prof,c0,prev_check_json=prev_check_json,rediscover=rediscover_decision)
+        None => c0
+      }
+    })
+    CheckAny(id,profile_json,recheck,ticket,generation,prev_check_json,rediscover_decision) => self.run_check_any(w,id,profile_json,recheck,ticket,generation,prev_check_json,false,rediscover_decision=rediscover_decision,assets=assets)
+    CheckAnyByPerson(id,profile_json,recheck,ticket,generation,prev_check_json,rediscover_decision) => self.run_check_any(w,id,profile_json,recheck,ticket,generation,prev_check_json,true,rediscover_decision=rediscover_decision,assets=assets)
     QuotaAny(id,profile_json,ticket,login_gen) => {
       let prof = match base_codec::json_parse(profile_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
       self.told(QuotaChecked(self.ask,id,base_codec::json_stringify(check_quota_full(w,self.stop,self.data,prof)),ticket,login_gen))

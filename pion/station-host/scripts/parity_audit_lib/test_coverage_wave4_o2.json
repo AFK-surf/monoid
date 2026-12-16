@@ -469,17 +469,15 @@
       "notes": "Ported in outflow_overview_parity_test.pion; fixed archived/empty-string connect counting and preserved empty-string connect id in overview config reader."
     },
     {
-      "ts_file": "station/test/overview-decisions-dedup.test.ts",
+      "ts_file": "station/test/overview-memory-dedup.test.ts",
       "status": "ported_new",
       "pion_tests": [
-        {"file": "pion/station-host/tests/e2e/blackbox-http-decisions-scope.test.ts", "test": "blackbox HTTP: automatic-decisions policy validation, workspace scoping (including deleted sessions on home), and concurrent overview isolation"},
-        {"file": "pion/station-host/host_sessions/src/overview_decisions_dedup_parity_test.pion", "test": "parity(overview-decisions-dedup): concurrent managers coalesce in-flight policy checks, isolate scopes/members, propagate errors, and invalidate on stamp change"},
-        {"file": "pion/station-host/host_sessions/src/overview_decisions_dedup_parity_test.pion", "test": "parity(overview-decisions-dedup): 5s process groupMemory dedup coalesces concurrent measurements and refreshes after 5000ms"},
-        {"file": "pion/station-host/host_sessions/src/overview_decisions_dedup_parity_test.pion", "test": "parity(overview-decisions-dedup): overview_decisions_stamp tracks real decision_checks, archive_policy, and decisionModels on SQLite"}
+        {"file": "pion/station-host/host_sessions/src/overview_memory_dedup_parity_test.pion", "test": "parity(overview-memory-dedup): 5s process groupMemory dedup coalesces concurrent measurements and refreshes after 5000ms"},
+        {"file": "pion/station-host/tests/e2e/ops-members.test.ts", "test": "the archive review is gone: its routes are unknown, an app from before still saves archiving, and host_15m workload flush works end-to-end"}
       ],
-      "bugs_fixed": ["pion/station-host/host_sessions/src/{overview_dedup,overview_admin}.pion: added DecisionsDedup (single-flight + 60s stamp-keyed cache with independent JSON copies & error propagation) and ProcessMemoryDedup (single-flight + 5s TTL groupMemory cache) wired into build_overview_json."],
+      "bugs_fixed": [],
       "missing_assertions": [],
-      "notes": "Promoted to ported_new: live concurrent GET /overview isolation in blackbox-http-decisions-scope.test.ts plus deterministic in-flight policy check coalescing, scope/member isolation, failure propagation, stamp invalidation, and 5s process groupMemory dedup verified in overview_decisions_dedup_parity_test.pion."
+      "notes": "ProcessMemoryDedup (single-flight + 5s TTL groupMemory cache) in overview_dedup.pion; the overview's archive review gone (no automaticDecisions, archiving.reviewed false) checked on the real binary in ops-members."
     },
     {
       "ts_file": "station/test/packed-builder.test.ts",

@@ -473,7 +473,7 @@ pub fn listed_row_stood(
   match thread { Some(th) => read.push(("thread", base_codec::json_int(th))); None => () }
   read.push(("unread", base_codec::json_bool(unread)))
   if pinned { read.push(("pinned", base_codec::json_bool(true))) }
-  for k in ["mine", "need", "creator", "opener", "archiveReminderDismissed", "archiveReviewed", "archiveRecommended"] {
+  for k in ["mine", "need", "creator", "opener", "archiveReminderDismissed"] {
     match base_codec::json_get(cards, k) { Some(v) => read.push((k, v)); None => () }
   }
   read.push(("agents", base_codec::json_arr(stated)))
@@ -515,9 +515,8 @@ pub fn listed_row_stood(
     None => ()
   }
   let stood_row = base_codec::json_obj(stood)
-  // (`archivingOf`: offered to archive as the viewer's `archiveHint` says)
-  let settled = archive_hint != "off" && archivable_row(stood_row) &&
-  (archive_hint != "reviewed" || (j_bool(stood_row, "archiveReviewed") && j_bool(stood_row, "archiveRecommended")))
+  // (`archivingOf`: offered to archive as the viewer's `archiveHint` says; `reviewed`, a device's from before, as `done`)
+  let settled = archive_hint != "off" && archivable_row(stood_row)
   let fields : Array[(String, base_codec::Json)] = []
   state_line_fields(line_for_viewer(row_state_line(stood_row, lang), cards, me, members, lang), fields)
   // (its stage as the failures the viewer let go of `station`'s chats leave it, `goneIn`: read only where some are)

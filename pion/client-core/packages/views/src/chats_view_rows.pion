@@ -435,10 +435,9 @@ pub fn archivable_row(
   unread : Option[Bool] = None,
   pinned : Option[Bool] = None,
 ) -> Bool {
-  if unread.unwrap_or(j_bool(row, "unread")) || pinned.unwrap_or(is_pinned_row(row)) || j_bool(row, "archiveReminderDismissed") || !ended_row(row) {
-    return false
-  }
-  !j_bool(row, "archiveReviewed") || j_bool(row, "archiveRecommended")
+  // (a station from before may still say what its archive review found, `archiveReviewed`/`archiveRecommended`: gone
+  // with it, never read)
+  !(unread.unwrap_or(j_bool(row, "unread")) || pinned.unwrap_or(is_pinned_row(row)) || j_bool(row, "archiveReminderDismissed") || !ended_row(row))
 }
 
 /// `chat-stage.ts archiveRead(row, me)`.

@@ -742,7 +742,7 @@ fn backup_row_node(v : view::View, core : settings::Core, stint : () -> Int, s :
   let settings_line = fn() { settings::text(settings::field(view(), "backup"), "settingsSummary") }
   let status_line = fn() {
     if !settings::flag(s(), "online") {
-      sf::t("web-pages.automaticDecisions.offline")
+      sf::t("common.stationOffline")
     } else {
       match view() {
         c if (match c { Some(codec::Json::Object(_)) => true, _ => false }) => {
@@ -1027,7 +1027,7 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
             } else {
               said_row_node(r, fn() {
                 if !online() {
-                  sf::t("web-pages.automaticDecisions.offline")
+                  sf::t("common.stationOffline")
                 } else if !(settings::field(s(), "overview") is Some(codec::Json::Object(_))) {
                   sf::t("common.connecting")
                 } else {

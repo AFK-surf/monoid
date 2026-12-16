@@ -245,13 +245,13 @@ fn tape_bar_short_of_keys(mode : String, last : String, w : Double) -> Double {
 }
 
 ///|
-test "a Windows window laid out Medium: a settings page's bar made as nodes ends as far before the window's buttons as a chat's bar (连接, 用量, 归档建议)" {
+test "a Windows window laid out Medium: a settings page's bar made as nodes ends as far before the window's buttons as a chat's bar (连接, 用量, 归档)" {
   // (the window's corner its tree's as the bar's node binds its end, not the old views' read where none builds: its
   // last stood against their rule)
   for w in [720.0, 600.0] {
     // (打开侧栏 sits inside a 2pt-padded liquid glass capsule, so compare the capsule's outer right edge)
     let chat = tape_bar_short_of_keys("chat", "打开侧栏", w) - 2.0
-    for page in [("settings-connects", "添加连接"), ("settings-usage", "7 天 30 天 累计"), ("settings-completion", "重新发现模型")] {
+    for page in [("settings-connects", "添加连接"), ("settings-usage", "7 天 30 天 累计")] {
       let short = tape_bar_short_of_keys(page.0, page.1, w)
       if !((short - chat).abs() < 1.0e-9) { panic("assertion failed at window_keys_wbtest.mbt:198: \{page.0} at \{dmath::format_double_shortest(w)}: \{page.1} ends \{dmath::format_double_shortest(short)} before minimize, a chat's bar's last \{dmath::format_double_shortest(chat)}") }
     }
@@ -973,11 +973,11 @@ test "window_keys_faults: board and board_beside on Large Windows" {
 
 ///|
 test "window_keys_faults: Large narrow pane (880x800) settings sub-page aligns back bar and clears window keys" {
-  let t = wk_mode_tester("settings-completion", w=880.0, h=800.0, loc="src/sfapp/window_keys_wbtest.mbt:829:11-829:66@stillfail")
+  let t = wk_mode_tester("settings-archiving:ws1/st1", w=880.0, h=800.0, loc="src/sfapp/window_keys_wbtest.mbt:829:11-829:66@stillfail")
   t.run_for(ui::move_most_ms)
   // Verify the pushed settings sub-page rendered in Narrow look with its back bar and zero window-keys faults
-  if !(t.find("归档建议") is Some(_)) { panic("assertion failed at window_keys_wbtest.mbt:832: expected true") }
-  assert_no_wk_faults(t, "880x800 settings-completion")
+  if !(t.find("自动归档") is Some(_)) { panic("assertion failed at window_keys_wbtest.mbt:832: expected true") }
+  assert_no_wk_faults(t, "880x800 settings-archiving:ws1/st1")
 }
 
 ///|

@@ -202,8 +202,7 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   if ui::platform() != 4 || settings::experimental_on(core, "plugins") || sfbase::speech_can().native {
     work_rows.push(settings_row(.Plugins, "plugins", "boxes", sf::t("web-pages.plugins.title"), words="插件 外掛 plugins extensions bitwarden vaultwarden"))
   }
-  // (自动决策 is 归档's: its one decision, whether a chat is done, is what archiving and its hint go by)
-  work_rows.push(settings_row(.Archiving, "archiving", "archive", sf::t("web-pages.archiving.titleWithDecisions"), words=settings_words_archiving + " " + sf::t("web-pages.automaticDecisions.title") + " " + settings_words_decisions))
+  work_rows.push(settings_row(.Archiving, "archiving", "archive", sf::t("web-pages.archiving.title"), words=settings_words_archiving))
   work_rows.push(settings_row(.Backup, "backup", "disk", sf::t("web-pages.backup.title"), words=settings_words_backup))
   work_rows.push(settings_row(.Usage, "usage", "chart", sf::t("android-settings.home.usage"), words=settings_words_usage))
   parts.push(SettingsPart::{ key: "work", heading: sf::t("web-pages.settings.group.work"), rows: work_rows })
@@ -327,7 +326,6 @@ pub fn settings_row_of(r : settings::Route) -> settings::Route {
     .Profile(_, _) | .NewProfile(_) | .ProfileAccount(_) | .ProfilesOverview | .ProfilesManage(_) => .Profiles("")
     .Connects(_) | .Connect(_, _) => .Connects("")
     .Memory(_) | .MemoryDoc(_, _, _) => .Memories
-    .AutoDecisions | .AutoCompletion | .AutoPolicy(_) => .Archiving
     .StationArchiving(_) => .Archiving
     .StationBackup(_) => .Backup
     .UsagePrices(_) => .Usage
@@ -590,7 +588,7 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
     "profiles" =>
     [("quota", sf::t("android-settings.quota.title"), .ProfilesOverview, "额度 配额 用量池 速率 概览 allowance quota pool overview"), ("manage", sf::t("web-pages.profiles.sharing.title"), .ProfilesManage(""), "批量管理 共享 迁移 刷新额度 删除 batch manage share move refresh delete"), ("add", sf::t("android-misc.bar.action.profiles"), .Profiles(""), "添加账号 添加 Profile 登录 Claude Codex Gemini OpenAI Anthropic API")]
     "archiving" =>
-    [("suggest", sf::t("web-pages.appearance.archive.title"), .Archiving, "提示归档 做完就提示 按模型判断 archive hint suggest"), ("automatic", sf::t("web-pages.archiving.auto.title"), .Archiving, "自动归档 空闲天数 Slack 归档 idle days auto archive"), ("completion", sf::t("web-pages.automaticDecisions.completion"), .AutoCompletion, "归档建议 归档策略 完成判断 模型判断 自动决策 archive policy completion automatic decisions")]
+    [("suggest", sf::t("web-pages.appearance.archive.title"), .Archiving, "提示归档 做完就提示 archive hint suggest"), ("automatic", sf::t("web-pages.archiving.auto.title"), .Archiving, "自动归档 空闲天数 Slack 归档 idle days auto archive")]
     "backup" =>
     [("batch", sf::t("web-pages.backup.batch.title"), .Backup, "统一备份设置 批量应用 自动互备 备份方式 unified backup mode"), ("s3", sf::t("web-pages.stations.copies.s3Heading"), .Backup, "R2 S3 Cloudflare 对象存储 加密密钥 恢复密钥 object storage")]
     "usage" => [("prices", sf::t("android-misc.usage.prices"), .UsagePrices(7), "价目表 模型单价 价格 计费 Token price rate model cost")]
@@ -753,7 +751,7 @@ fn settings_found(parts : Array[SettingsPart], core : settings::Core, here : set
       }
       let named = parent_matched && all_words
       for child in settings_search_children(row, core, here, wide) {
-        // (unless the words, read together, name it and not its row: 自动 归档 finds 自动归档 under 归档与自动决策,
+        // (unless the words, read together, name it and not its row: 自动 归档 finds 自动归档 under 归档,
         // where 归档 shows the row alone, as 通知 shows 通知, not 通知类别)
         let joined = words.join("")
         if named && child.route == row.route && !(utf16::to_lower(child.title).contains(joined) && !own_lower.contains(joined)) {
@@ -786,9 +784,6 @@ fn settings_found(parts : Array[SettingsPart], core : settings::Core, here : set
 
 ///|
 // moved to 00_init_order.pion: settings_words_profiles
-
-///|
-// moved to 00_init_order.pion: settings_words_decisions
 
 ///|
 // moved to 00_init_order.pion: settings_words_memory

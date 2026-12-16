@@ -22,7 +22,7 @@ import "view"
 /// Whether the hand is on `v` as the theme answers it: a mouse over it or pressing it, a finger pressing it; the
 /// keyboard's focus shown on it (what lights a row, a button: c.lit's).
 pub fn lit_node(v : view::View) -> Bool {
-  v.focus_shown() ||
+  v.opener_active() || v.focus_shown() ||
   (match ui::pointing() {
     .Mouse => v.pointed() || v.press_shown()
     .Finger => v.press_shown()
@@ -39,7 +39,7 @@ pub fn hovered_node(v : view::View) -> Bool {
 /// Whether the hand is on `v` or on what it holds (lit_node's, a mouse over any of it: as an old view's row is hovered
 /// by any of its parts, its keys among them).
 pub fn lit_in_node(v : view::View) -> Bool {
-  lit_node(v) || (ui::pointing() is .Mouse && v.pointed_in())
+  v.opener_active_in() || lit_node(v) || (ui::pointing() is .Mouse && v.pointed_in())
 }
 
 ///|
@@ -77,7 +77,7 @@ pub fn hover_ground_node(target : view::View, by? : view::View, on? : () -> Bool
 
   let src = by.unwrap_or(target)
   let lit_fn = lit.unwrap_or(fn() { lit_node(src) })
-  let active = fn() { on() && (lit_fn() || extra()) }
+  let active = fn() { on() && (src.opener_active() || lit_fn() || extra()) }
   let fade = motion::hover_fade(target, active, duration_ms=dur_ms, instant_off=fn() { ui::pointing() is .Finger }, loc="src/controls/page_node.pion@ui")
   target.ground_over(.By(fn() {
     // (read as it was before the fade, untracked: View::ground_over still learns it follows the hand and the focus,

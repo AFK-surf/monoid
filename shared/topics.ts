@@ -11,7 +11,7 @@ export type Spec = Record<string, readonly [Param, "req" | "def" | "opt" | "skip
 /// showing a line of every station reads (权限's archiving, 自动决策's policy of each, the profiles' page), or a page
 /// showing one part of a station that is not its own (关于's 本机 Station: its software, `updates`), not each
 /// station's whole page.
-export const STATION_PARTS: readonly string[] = ["archiving", "automaticDecisions", "profiles", "machineLogins", "logins", "updates", "copies"];
+export const STATION_PARTS: readonly string[] = ["archiving", "profiles", "machineLogins", "logins", "updates", "copies"];
 
 const S = ["string", "req"] as const;
 
@@ -166,8 +166,6 @@ export const TOPICS = {
   previewLoad: { station: S, port: ["u16", "req"] },
   slackTokens: { station: S, form: S },
   connectFlow: { station: S, form: S },
-  decisionForm: { station: S, form: S },
-  policyForm: { station: S, form: S },
   agentEnvForm: { station: S, form: S },
   profileFlow: { station: S, form: S },
   changelog: { news: ["bool", "skipFalse"], part: ["string", "skip"], limit: ["u32", "skip"] },

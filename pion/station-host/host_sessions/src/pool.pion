@@ -221,7 +221,6 @@ enum Job {
   ProjectManage(ProjectManageJob)
   LoginCallback(LoginCallbackJob)
   OpsAsked(OpsJob)
-  OpsSweep(OpsSweepJob)
   MemberSearch(MemberSearchJob)
   PeerOutflowRead(PeerOutflowReadJob)
   CommaRouterTitle(CommaRouterTitleJob)
@@ -532,7 +531,6 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(ProjectManage(job)) => job.run(w, stop_tok)
           Some(LoginCallback(job)) => job.run(w)
           Some(OpsAsked(job)) => job.run(w, assets=assets_dir)
-          Some(OpsSweep(job)) => job.run(w)
           Some(MemberSearch(job)) => job.run(w)
           Some(PeerOutflowRead(job)) => job.run(w)
           Some(CommaRouterTitle(job)) => job.run()
@@ -692,7 +690,6 @@ fn refuse_wait_job(job : Job) -> Unit {
       ElevationFinish(elev, _, _, _, _) => elev.rollback_asking()
       _ => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     }
-    OpsSweep(j) => { let _ = j.sweep.finish() }
     MemberSearch(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     PeerOutflowRead(j) => j.req.answer(Err("station stopping"))
     CommaRouterTitle(j) => { let _ = j.reply_ch.send(Err("station stopping")) }

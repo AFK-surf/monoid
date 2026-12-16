@@ -94,32 +94,6 @@ pub(crate) fn clone_file_rs(from: &str, to: &str, excl: bool) -> Result<i32, i32
     if rc > 0 { Ok(rc) } else { Err(rc) }
 }
 
-pub(crate) fn clone_file_only_rs(from: &str, to: &str, excl: bool) -> Result<(), i32> {
-    let (Ok(fc), Ok(tc)) = (std::ffi::CString::new(from), std::ffi::CString::new(to)) else {
-        return Err(-1);
-    };
-    let rc = unsafe { imp::sts_clone_file_only(fc.as_ptr(), tc.as_ptr(), i32::from(excl)) };
-    if rc == 1 { Ok(()) } else { Err(rc) }
-}
-
-pub(crate) fn flock_shared_nofollow_rs(path: &str) -> i64 {
-    let Ok(cs) = std::ffi::CString::new(path) else {
-        return -22;
-    };
-    unsafe { imp::sts_flock_shared_nofollow(cs.as_ptr()) }
-}
-
-pub(crate) fn flock_try_nofollow_rs(path: &str, create: bool) -> i64 {
-    let Ok(cs) = std::ffi::CString::new(path) else {
-        return -22;
-    };
-    unsafe { imp::sts_flock_try_nofollow(cs.as_ptr(), i32::from(create)) }
-}
-
-pub(crate) fn flock_unlock_rs(handle: i64) -> i32 {
-    unsafe { imp::sts_flock_unlock(handle) }
-}
-
 pub(crate) fn clone_verified_rs(
     donor_root: &str,
     donor_rel: &str,

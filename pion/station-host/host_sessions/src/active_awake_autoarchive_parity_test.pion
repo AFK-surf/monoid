@@ -407,7 +407,7 @@ test "autoarchive parity: autoarchive_pass skips pinned sessions via archive_pin
   let _ = jobs.load_from_store(j_busy)
 
   let now = 5L * 86400000L
-  autoarchive_pass_with_days(db, jobs, owner, 2.0, false, now)
+  autoarchive_pass_with_days(db, jobs, owner, 2.0, now)
 
   // pinned-s and busy-job-s stay unarchived; idle-s is archived with archived_by='auto'
   let archived_of = fn(k : String) -> Option[String] {
@@ -448,7 +448,7 @@ test "autoarchive parity: autoarchive_pass skips pinned sessions via archive_pin
     }).is_ok(),
     "seed 33 sessions and 32 pins",
   )
-  autoarchive_pass_with_days(db33, jobs33, owner33, 2.0, false, 5L * 86400000L)
+  autoarchive_pass_with_days(db33, jobs33, owner33, 2.0, 5L * 86400000L)
   debug_assert(aaa_count(db33, "SELECT COUNT(*) AS n FROM sessions WHERE key='s32' AND archived_by='auto'") == 1L, "eligible 33rd session must be archived without starvation")
   debug_assert(aaa_count(db33, "SELECT COUNT(*) AS n FROM sessions WHERE archived_by='auto'") == 1L, "none of the 32 pinned sessions archived")
   db33.close()
@@ -483,10 +483,10 @@ test "autoarchive parity: autoarchive_pass skips pinned sessions via archive_pin
     }).is_ok(),
     "seed 300 pins",
   )
-  autoarchive_pass_with_days(db_old, jobs_old, owner_old, 2.0, false, 5L * 86400000L)
+  autoarchive_pass_with_days(db_old, jobs_old, owner_old, 2.0, 5L * 86400000L)
   debug_assert(!archive_pin_index_ready(db_old), "round 1 bounded to 256 rows -> still unready")
   debug_assert(aaa_count(db_old, "SELECT COUNT(*) AS n FROM sessions WHERE key='elig' AND archived_by='auto'") == 0L, "round 1 defers autoarchive while backfilling")
-  autoarchive_pass_with_days(db_old, jobs_old, owner_old, 2.0, false, 5L * 86400000L)
+  autoarchive_pass_with_days(db_old, jobs_old, owner_old, 2.0, 5L * 86400000L)
   debug_assert(archive_pin_index_ready(db_old), "round 2 finishes 300-pin backfill")
   debug_assert(aaa_count(db_old, "SELECT COUNT(*) AS n FROM sessions WHERE key='elig' AND archived_by='auto'") == 1L, "round 2 archives eligible session once indexed")
   db_old.close()
@@ -532,7 +532,7 @@ test "R3 lock pin published before archive writes" {
   debug_assert(station_store::install_archive_mark_index(db).is_ok(), "ready reverse index")
   debug_assert(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at) VALUES('eligible','c','s','codex','p','/w','t',0,1,1)").is_ok(),"eligible session")
   debug_assert(r3arm((data+"/stillfail.db").as_cstr())==0, "writer pins and holds lock")
-  autoarchive_pass_with_days(db,jobs,owner,2.0,false,5L*86400000L)
+  autoarchive_pass_with_days(db,jobs,owner,2.0,5L*86400000L)
   debug_assert(r3finish()==1, "writer committed in SQLite busy handler before archive got lock")
   debug_assert(aaa_count(db,"SELECT COUNT(*) AS n FROM archive_pin_rows WHERE session='eligible'")==1L,"committed pin indexed")
   debug_assert(aaa_count(db,"SELECT COUNT(*) AS n FROM sessions WHERE key='eligible' AND archived_at IS NULL")==1L,"newly pinned session must remain live")
@@ -552,7 +552,7 @@ test "R7 parity: archive_pin_change/archive_keep_change retain row on UPDATE SET
     debug_assert(db.exec("INSERT INTO pins(viewer,session,at) VALUES('v1','p1',1)").is_ok(), "insert pin")
     debug_assert(db.exec("UPDATE pins SET rowid = 2000 WHERE session = 'p1'").is_ok(), "move pin rowid to empty slot")
     debug_assert(aaa_count(db, "SELECT COUNT(*) AS n FROM archive_pin_rows WHERE session='p1' AND position=2000") == 1L, "archive_pin_rows retains moved rowid")
-    autoarchive_pass_with_days(db, jobs, owner, 2.0, false, 5L * 86400000L)
+    autoarchive_pass_with_days(db, jobs, owner, 2.0, 5L * 86400000L)
     debug_assert(aaa_count(db, "SELECT COUNT(*) AS n FROM sessions WHERE key='p1' AND archived_at IS NULL") == 1L, "pinned session after rowid move must NOT be archived")
 
     debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(77,'chat','CHAT','77',1)").is_ok(), "seed thread")

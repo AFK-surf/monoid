@@ -29,8 +29,6 @@ let KEY_PEOPLE_SINCE_PREFIX : String = "ps:"
 let KEY_RECENT_CHAT_PREFIX : String = "rc:"
 let KEY_TURN_COUNTS_PREFIX : String = "tc:"
 let KEY_OUTFLOW_CHATS_PREFIX : String = "oc:"
-let KEY_DECISION_TIME : String = "\u{0}decision_time"
-let KEY_DECISION_SESSION : String = "\u{0}decision_session"
 let KEY_CHAT_SHARE : String = "\u{0}chat_share"
 
 fn outflow_chats_key(sc : String) -> String { KEY_OUTFLOW_CHATS_PREFIX + sc }
@@ -273,23 +271,6 @@ fn step_outflow_chats(db : sql_db::Db, sc : String) -> Result[Bool, builders_cor
   builders_index::outflow_step(db, sc, limit=64)
 }
 
-fn step_decision_time(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
-  builders_legacy::decision_time_step(db)
-}
-
-fn step_decision_session(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
-  match db.has_schema("index", "decision_checks_session") {
-    Ok(true) => return Ok(true)
-    Ok(false) => ()
-    Err(e) => return Err(builders_core::StepError::Sql(e))
-  }
-  match builders_legacy::decision_session_repair_step(db) {
-    Ok(true) => builders_legacy::decision_session_step(db)
-    Ok(false) => Ok(false)
-    Err(e) => Err(e)
-  }
-}
-
 fn work_key(work : ReadIndexWork) -> String {
   match work {
     SessionList => KEY_SESSION_LIST
@@ -311,7 +292,6 @@ fn work_key(work : ReadIndexWork) -> String {
     TurnWorkloadEnded => KEY_TURN_WORKLOAD_ENDED
     WorkspaceActivity => KEY_WORKSPACE_ACTIVITY
     AwakeWaits => KEY_AWAKE_WAITS
-    ArchivePolicy => KEY_ARCHIVE_POLICY
     LegacySaid => KEY_LEGACY_SAID
     LegacyAgent => KEY_LEGACY_AGENT
     LegacyLogin => KEY_LEGACY_LOGIN
@@ -324,8 +304,6 @@ fn work_key(work : ReadIndexWork) -> String {
     RecentChat(raw) => KEY_RECENT_CHAT_PREFIX + raw
     TurnCounts(s) => turn_counts_key(s)
     OutflowChats(sc) => outflow_chats_key(sc)
-    DecisionTime => KEY_DECISION_TIME
-    DecisionSession => KEY_DECISION_SESSION
     ChatShare => KEY_CHAT_SHARE
     ReadIndexes => KEY_READ_INDEXES
     CcSession(k) => KEY_CC_SESSION_PREFIX + k

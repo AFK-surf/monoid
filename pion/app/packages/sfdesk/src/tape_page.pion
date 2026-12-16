@@ -251,7 +251,7 @@ fn tape_bar_head(b : view::View, k : Int, made : Bool, tips : sf::TipLayer) -> U
 
 ///|
 /// The pages of the library's made once as nodes in the page's panel, in the place of their old view (nav_flat_view's
-/// `made`), by what each is: 关于, 记忆, 归档 and 自动决策, as the settings' list opens them; a station's own archiving, as 归档
+/// `made`), by what each is: 关于, 记忆, 归档, as the settings' list opens them; a station's own archiving, as 归档
 /// opens it; 更新日志 as 关于 opens it; 一台 station 的记忆 as 记忆 opens it. Each laid out by the page's width (the stack's
 /// in the panel at rest, as the tape lays it out now: page_node narrow or wide; narrow while that is not known); 关于,
 /// 记忆 and 更新日志 a right click in them copying what is picked. Under the tape's bar (tape_bar_head, from
@@ -514,10 +514,6 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       context_node(p)
       sfpages::memory_doc_node(p, core, here, address, skill, at, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, bar_actions=acts)
     })
-    .Setting(.AutoPolicy(st)) =>
-    made("auto-policy/" + st, fn(p, core, here, _stint, told, _acts) {
-      sfpages::policy_node(p, core, here, st, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
-    })
     .Setting(.Appearance) =>
     made("appearance", fn(p, core, _here, _stint, told, _acts) {
       sfpages::appearance_node(p, core, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
@@ -726,11 +722,6 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("connect/" + station + "/" + id, fn(p, core, here, stint, told, _acts) {
       sfpages::connect_node(p, src, core, here, station, id, on_back=core.pop, frame=fn() { tape_made_frame }, stint=stint, said=told, width=width, tips=tips)
     })
-    .Setting(.AutoCompletion) =>
-    made("auto-completion", fn(p, core, here, _stint, told, acts) {
-      context_node(p)
-      sfpages::completion_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips, bar_actions=acts)
-    })
     .Setting(.Usage) =>
     made("usage", fn(p, core, here, _stint, told, acts) {
       context_node(p)
@@ -750,10 +741,6 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     .Setting(.Progress) =>
     made("progress", fn(p, core, here, _stint, told, _acts) {
       sfpages::progress_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
-    })
-    .Setting(.AutoDecisions) =>
-    made("auto-decisions", fn(p, core, here, _stint, told, _acts) {
-      sfpages::decisions_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
     })
     // (by its station: another station's another page, not this one become it)
     // (by its station: another station's another page, not this one become it)

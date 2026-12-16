@@ -216,11 +216,11 @@ test "overview work: patch fit-check skips untouched valid fields and keeps edit
   pcs_must(present::cj_arr(trimmed, "processes").length() == 0, "untouched processes emptied")
   pcs_must(base_codec::json_get(trimmed, "automaticDecisions").is_none(), "untouched automaticDecisions skipped")
   pcs_must(base_codec::json_get(trimmed, "archiving").is_none(), "untouched archiving skipped")
-  // Editing archiving must keep both archiving and automaticDecisions (present_archiving reads automaticDecisions).
+  // Editing archiving keeps archiving alone (a station's automaticDecisions from before, read by nothing, skipped).
   let ed_arch : Map[String, Option[base_codec::Json]] = Map::new()
   ed_arch.set("archiving", Some(base_codec::json_obj([("enabled", base_codec::json_bool(true))])))
   let kept_arch = overview_for_fit_check(doc, true, true, None, Some(ed_arch))
-  pcs_must(base_codec::json_get(kept_arch, "automaticDecisions").is_some(), "automaticDecisions kept when archiving edited")
+  pcs_must(base_codec::json_get(kept_arch, "automaticDecisions").is_none(), "automaticDecisions skipped when archiving edited")
   pcs_must(base_codec::json_get(kept_arch, "archiving").is_some(), "edited archiving kept")
   // Malformed untouched field fails closed (returns full value).
   let bad_doc = present::cj_with(doc, "connects", base_codec::json_str("not-an-array"))
