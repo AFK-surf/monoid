@@ -611,6 +611,8 @@ export class Jobs {
     for (const sub of ["logs", "exit"] as const) {
       const dir = join(this.dir, sub);
       const names = await readdir(dir).catch(() => [] as string[]);
+      // Visit nearby job_ends keys together, even across batch boundaries.
+      names.sort();
       for (let offset = 0; offset < names.length; offset += COLLECT_BATCH_SIZE) {
         const end = Math.min(offset + COLLECT_BATCH_SIZE, names.length);
         if (offset > 0) {
