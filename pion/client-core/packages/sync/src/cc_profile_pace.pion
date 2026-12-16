@@ -15,6 +15,8 @@ pub let PACE_KEEP_MS : Int64 = 60000L
 let PACE_NOW_AT_HEADER : String = "x-stillfail-now-at"
 
 struct PaceHeld {
+  mut text_slices : PaceTextSlices
+  mut ordered : Bool
   /// Its pace as a station says it (canonical), `Null` none; where `lazy`, not made yet of `compact`, which is all
   /// that was read of what is kept (`pace_whole` makes it as one asks it whole).
   mut value : base_codec::Json
@@ -49,6 +51,8 @@ fn pace_held_of(value : base_codec::Json, gen : Int, etag : String = "", rev : S
     _ => (None, 0, 0, 0)
   }
   PaceHeld::{
+    text_slices: pace_empty_slices(),
+    ordered: true,
     value,
     lazy: false,
     compact,
@@ -251,6 +255,8 @@ fn ClientCore::read_kept_station_memory(self : ClientCore, st : String, key : St
 /// What is kept of a station's pace, as it is held: its canonical value (`Null` where `lazy` or none), whether it is
 /// still to be made of `compact`, `compact`, its etag, rev, bounds, and whether it is still the legacy row.
 struct PaceKept {
+  ordered : Bool
+  text_slices : PaceTextSlices
   value : base_codec::Json
   lazy : Bool
   compact : Option[base_codec::Json]
@@ -263,21 +269,23 @@ struct PaceKept {
 }
 
 fn pace_kept_none() -> PaceKept {
-  PaceKept::{ value: base_codec::Json::Null, lazy: false, compact: None, etag: "", rev: "", from_hour: 0, max_hour: 0, max_quarter: 0, has_legacy: false }
+  PaceKept::{ ordered: true, text_slices: pace_empty_slices(), value: base_codec::Json::Null, lazy: false, compact: None, etag: "", rev: "", from_hour: 0, max_hour: 0, max_quarter: 0, has_legacy: false }
 }
 
 /// A `profile_pace` row as it is held: its `compact=1` body kept as written, decoded only as it is asked whole (it
 /// decodes, `pace_compact_ok`); a canonical body (an older write) as it is. `None` where it is neither.
 fn pace_kept_of_row(row : store::ProfilePaceRow) -> Option[PaceKept] {
   match base_codec::json_parse(row.body) {
-    base_codec::JsonParseResult::Ok(parsed) =>
-    if pace_compact_ok(parsed) {
-      Some(PaceKept::{ value: base_codec::Json::Null, lazy: true, compact: Some(parsed), etag: row.etag, rev: row.rev, from_hour: row.from_hour, max_hour: row.max_hour, max_quarter: row.max_quarter, has_legacy: false })
-    } else {
-      match parsed {
+    base_codec::JsonParseResult::Ok(parsed) => match pace_inspect_cold(parsed) {
+      valid if !(valid is PaceInspect::Invalid) => {
+        let ordered = valid is PaceInspect::Canonical
+        let slices = pace_seed_raw_slices(row.body, parsed, merged=if ordered { Some(parsed) } else { None })
+        Some(PaceKept::{ ordered, text_slices: slices, value: base_codec::Json::Null, lazy: true, compact: Some(parsed), etag: row.etag, rev: row.rev, from_hour: row.from_hour, max_hour: row.max_hour, max_quarter: row.max_quarter, has_legacy: false })
+      }
+      _ => match parsed {
         base_codec::Json::Obj(_) => {
           let c = encode_pace_compact(parsed)
-          Some(PaceKept::{ value: parsed, lazy: false, compact: Some(c), etag: row.etag, rev: row.rev, from_hour: row.from_hour, max_hour: row.max_hour, max_quarter: row.max_quarter, has_legacy: false })
+          Some(PaceKept::{ ordered: true, text_slices: pace_empty_slices(), value: parsed, lazy: false, compact: Some(c), etag: row.etag, rev: row.rev, from_hour: row.from_hour, max_hour: row.max_hour, max_quarter: row.max_quarter, has_legacy: false })
         }
         _ => None
       }
@@ -291,7 +299,7 @@ fn pace_kept_of_row(row : store::ProfilePaceRow) -> Option[PaceKept] {
 /// never by the page that read it.
 fn pace_kept_of_legacy(legacy : base_codec::Json) -> PaceKept {
   match legacy {
-    base_codec::Json::Obj(_) => PaceKept::{ value: legacy, lazy: false, compact: None, etag: "", rev: "", from_hour: 0, max_hour: 0, max_quarter: 0, has_legacy: true }
+    base_codec::Json::Obj(_) => PaceKept::{ ordered: true, text_slices: pace_empty_slices(), value: legacy, lazy: false, compact: None, etag: "", rev: "", from_hour: 0, max_hour: 0, max_quarter: 0, has_legacy: true }
     _ => pace_kept_none()
   }
 }
@@ -314,6 +322,8 @@ fn ClientCore::read_kept_profile_pace(self : ClientCore, st : String) -> PaceKep
 
 fn pace_held_kept(kept : PaceKept, gen : Int) -> PaceHeld {
   PaceHeld::{
+    text_slices: kept.text_slices,
+    ordered: kept.ordered,
     value: kept.value,
     lazy: kept.lazy,
     compact: kept.compact,
@@ -405,7 +415,7 @@ fn ClientCore::pace_preload(self : ClientCore, ws : String, stations : Array[Str
   if missing.length() == 0 {
     return
   }
-  let rows = match store::get_workspace_profile_paces(self.db, ws) {
+  let rows = match store::get_profile_paces_for(self.db, missing) {
     sql::SqlResult::Ok(rows) => rows
     sql::SqlResult::Err(_) => return
   }
@@ -529,7 +539,7 @@ fn ClientCore::write_profile_pace_now(self : ClientCore, st : String, held : Pac
         held.from_hour,
         held.max_hour,
         held.max_quarter,
-        base_codec::json_stringify(compact),
+        pace_stringify_compact(compact, held.text_slices),
         now,
         drop_legacy=drop_legacy,
       ) {
@@ -793,11 +803,13 @@ fn pace_take_said(held : PaceHeld, has_prev : Bool, said : base_codec::Json, rev
     Some(v) => pace_int_opt(v) == Some(1)
     None => false
   }
+  let prefix_kept = [false]
+  let tail = said_compact && present::cj_true(said, "tail")
   let merged = if said_compact {
     let prev_c = if has_prev { pace_compact_of(held) } else { None }
     if present::cj_true(said, "tail") {
       match prev_c {
-        Some(c) => merge_pace_tail_compact(c, said, req_tail)
+        Some(c) => merge_pace_tail_compact(c, said, req_tail, prefix_kept=prefix_kept)
         None => PaceMerge::Refetch
       }
     } else {
@@ -813,12 +825,23 @@ fn pace_take_said(held : PaceHeld, has_prev : Bool, said : base_codec::Json, rev
         let c = if said_compact { value } else { encode_pace_compact(value) }
         held.value = if said_compact { base_codec::Json::Null } else { value }
         held.lazy = said_compact
-        let (fh, mh, mq) = pace_bounds(c)
+        // A cold compact row can be valid yet unsorted. A full merge establishes order.
+        held.ordered = !tail || held.ordered
+        let (fh, mh, mq) = if held.ordered { pace_bounds_canonical(c) } else { pace_bounds(c) }
         held.compact = Some(c)
         held.from_hour = fh
         held.max_hour = mh
         held.max_quarter = mq
         held.prefix_key = ""
+        if req_tail is Some(req) {
+          let fq = (fh + 184) * 4
+          let sh = if fh > mh - 1 { fh } else { mh - 1 }
+          let sq = if fq > mq - 1 { fq } else { mq - 1 }
+          if prefix_kept[0] && fh == req.from_hour && sh == req.since_hour && sq == req.since_quarter {
+            held.prefix_key = fh.to_string() + ":" + sh.to_string() + ":" + sq.to_string()
+            held.prefix_sha = req.prefix
+          }
+        }
       }
       Some((next_rev, changed))
     }
@@ -862,7 +885,7 @@ fn ClientCore::read_profile_pace_k(self : ClientCore, st : String, read : PaceRe
       let since_q = if from_q > held.max_quarter - 1 { from_q } else { held.max_quarter - 1 }
       let p_key = client_fh.to_string() + ":" + since_hr.to_string() + ":" + since_q.to_string()
       if held.prefix_key != p_key {
-        held.prefix_sha = pace_prefix_sha(compact, client_fh, since_hr, since_q)
+        held.prefix_sha = pace_prefix_sha_with_slices(compact, client_fh, since_hr, since_q, Some(held.text_slices))
         held.prefix_key = p_key
       }
       req_tail = Some(PaceTailReq::{ from_hour: client_fh, since_hour: since_hr, since_quarter: since_q, prefix: held.prefix_sha })
@@ -872,6 +895,7 @@ fn ClientCore::read_profile_pace_k(self : ClientCore, st : String, read : PaceRe
       path = "/profiles/pace?v=2&compact=1&sinceRev=" + encode_uri_component(rev)
     }
   }
+  let resp_raw = [""]
   let resp_etag : Array[String] = [""]
   let resp_now_at : Array[Option[Int64]] = [None]
   let sent_inm = inm.is_some()
@@ -925,6 +949,9 @@ fn ClientCore::read_profile_pace_k(self : ClientCore, st : String, read : PaceRe
           held.etag = next_etag
           held.rev = next_rev
           if changed {
+            if resp_raw[0].length() > 0 && !present::cj_true(said, "tail") && held.lazy {
+              held.text_slices = pace_seed_raw_slices(resp_raw[0], said, merged=held.compact, previous=Some(held.text_slices))
+            }
             self.keep_profile_pace(st, held)
             // (the overview's pools, made of every station's, made again once for a burst of stations' answers, as an
             // overview written makes them: `queue_view_refresh`; the rest, a station's own and the caches, at once)
@@ -940,6 +967,7 @@ fn ClientCore::read_profile_pace_k(self : ClientCore, st : String, read : PaceRe
     on_drop=finish,
     may=current,
     if_none_match=inm,
+    on_raw=Some(fn(raw : String) -> Unit { resp_raw[0] = raw }),
     on_headers=Some(fn(headers : Array[(String, String)]) -> Unit {
       match pace_header_of(headers, "etag") { Some(t) => resp_etag[0] = t; None => () }
       match pace_header_of(headers, PACE_NOW_AT_HEADER) {

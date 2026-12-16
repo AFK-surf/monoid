@@ -231,3 +231,37 @@ test "the legacy pace read by key reads nothing for no stations and only those a
   }
   core.stop()
 }
+
+test "compact preload probes only missing station keys and sees raw writes and rollback" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, _) = pow_open_on(rt, s, 3, 2)
+  for i in 1..<4 { ppc_keep(core, i, 2) }
+  let a = pow_address(1)
+  let b = pow_address(2)
+  let other = "other/st1"
+  match core.db.all("EXPLAIN QUERY PLAN " + store::PROFILE_PACES_FOR, params=[base_codec::json_str("[\"a\",\"b\"]")]) {
+    sql::SqlResult::Ok(rows) => {
+      let plan : Array[String] = []
+      for r in rows { plan.push(sql::col_text(r, 3)) }
+      let text = plan.join(" | ")
+      plt_must(text.contains("SEARCH p USING INDEX sqlite_autoindex_profile_pace_1 (address=?)") && !text.contains("SCAN p") && !text.contains("TEMP B-TREE"), text)
+    }
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  for addr in [other, plt_gone(1)] {
+    plt_must(core.db.run("INSERT INTO profile_pace SELECT ?,etag,rev,from_hour,max_hour,max_quarter,body,updated_at FROM profile_pace WHERE address=?", params=[base_codec::json_str(addr), base_codec::json_str(a)]) is sql::SqlResult::Ok(_), "raw row")
+  }
+  for stmt in ["UPDATE profile_pace SET rev='raw'", "BEGIN; UPDATE profile_pace SET rev='temporary'", "ROLLBACK"] {
+    plt_must(core.db.exec(stmt) is sql::SqlResult::Ok(_), stmt)
+    ppc_forget(core)
+    let warm = core.pace_held(a)
+    core.pace_preload(OPS_WS, [a, b, b, other])
+    plt_must(physical_equal(warm, core.pace_held(a)) && core.profile_pace.length() == 2, "exact set")
+    let alone = core.read_kept_profile_pace(b)
+    let held = core.pace_held(b)
+    plt_must(held.rev == alone.rev && held.rev == (if stmt.starts_with("BEGIN") { "temporary" } else { "raw" }), "transaction")
+    plt_must(pcm_text(pace_for_read(held)) == pcm_text(pace_for_read(pace_held_kept(alone, 0))), "same body")
+  }
+  core.stop()
+}

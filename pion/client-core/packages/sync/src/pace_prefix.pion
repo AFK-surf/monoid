@@ -1,0 +1,102 @@
+// Stream the exact wire prefix into one builder. An empty profile still contributes its id.
+import "base_codec"
+import "crypto"
+
+fn pace_in_prefix(row : base_codec::Json, lo : Int, hi : Int) -> Bool {
+  match row {
+    base_codec::Json::Arr(a) if a.length() > 0 => match pace_int_opt(a[0]) {
+      Some(h) => h >= lo && h < hi
+      None => false
+    }
+    _ => false
+  }
+}
+
+fn pace_has_prefix(list : base_codec::Json, lo : Int, hi : Int) -> Bool {
+  match list {
+    base_codec::Json::Arr(xs) => { for row in xs { if pace_in_prefix(row, lo, hi) { return true } } }
+    _ => ()
+  }
+  false
+}
+
+fn pace_all_prefix(list : base_codec::Json, lo : Int, hi : Int) -> Bool {
+  match list {
+    base_codec::Json::Arr(xs) => xs.length() == 0 || (pace_tuple_key(xs[0]) >= lo && pace_tuple_key(xs[xs.length() - 1]) < hi)
+    _ => false
+  }
+}
+
+fn pace_write_prefix(sb : StringBuilder, list : Option[base_codec::Json], lo : Int, hi : Int) -> Unit {
+  sb.write_byte(91 as Byte)
+  let mut comma = false
+  match list {
+    Some(base_codec::Json::Arr(xs)) => { for row in xs {
+      if pace_in_prefix(row, lo, hi) {
+        if comma { sb.write_byte(44 as Byte) }
+        base_codec::json_write_to(sb, row)
+        comma = true
+      }
+    } }
+    _ => ()
+  }
+  sb.write_byte(93 as Byte)
+}
+
+fn pace_prefix_sha(compact : base_codec::Json, from_hour : Int, since_hour : Int, since_quarter : Int) -> String {
+  pace_prefix_sha_with_slices(compact, from_hour, since_hour, since_quarter, None)
+}
+
+fn pace_prefix_sha_with_slices(compact : base_codec::Json, from_hour : Int, since_hour : Int, since_quarter : Int, slices : Option[PaceTextSlices]) -> String {
+  let fs = pace_fields(compact, "profiles").unwrap_or([])
+  let sorted = if pace_ordered(fs) { fs } else { pace_profiles_in_order(fs) }
+  let sb = StringBuilder::new()
+  sb.write_string("{\"fromHour\":")
+  sb.write_string(from_hour.to_string())
+  sb.write_string(",\"sinceHour\":")
+  sb.write_string(since_hour.to_string())
+  sb.write_string(",\"sinceQuarter\":")
+  sb.write_string(since_quarter.to_string())
+  sb.write_string(",\"ids\":[")
+  for i in 0..<sorted.length() {
+    if i > 0 { sb.write_byte(44 as Byte) }
+    base_codec::json_write_string_to(sb, sorted[i].0)
+  }
+  sb.write_string("],\"profiles\":{")
+  let mut comma = false
+  for f in sorted {
+    let pair = match f.1 { base_codec::Json::Arr(a) if a.length() == 2 => a; _ => continue }
+    if !pace_has_prefix(pair[0], from_hour, since_hour) && !pace_has_prefix(pair[1], from_hour, since_hour) { continue }
+    if comma { sb.write_byte(44 as Byte) }
+    comma = true
+    base_codec::json_write_string_to(sb, f.0)
+    sb.write_byte(58 as Byte)
+    if slices is Some(s) {
+      if pace_matching_text(s.profiles.get(f.0), f.1) is Some(t) {
+        if pace_all_prefix(pair[0], from_hour, since_hour) && pace_all_prefix(pair[1], from_hour, since_hour) {
+          sb.write_string(t)
+          continue
+        }
+      }
+    }
+    sb.write_byte(91 as Byte)
+    pace_write_prefix(sb, Some(pair[0]), from_hour, since_hour)
+    sb.write_byte(44 as Byte)
+    pace_write_prefix(sb, Some(pair[1]), from_hour, since_hour)
+    sb.write_byte(93 as Byte)
+  }
+  sb.write_byte(125 as Byte)
+  for i in 3..<7 {
+    let key = PACE_KEYS[i]
+    sb.write_string(",\"")
+    sb.write_string(key)
+    sb.write_string("\":")
+    if i == 4 || i == 6 {
+      pace_write_prefix(sb, base_codec::json_get(compact, key), (from_hour + 184) * 4, since_quarter)
+    } else {
+      pace_write_prefix(sb, base_codec::json_get(compact, key), from_hour, since_hour)
+    }
+  }
+  sb.write_byte(125 as Byte)
+  crypto::sha256_hex(sb.to_string().to_bytes()).slice(0, 16)
+}
