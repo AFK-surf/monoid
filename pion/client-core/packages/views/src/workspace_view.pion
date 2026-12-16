@@ -82,6 +82,20 @@ fn project_workspace_summary_item(
   push_opt_str(item, "emoji", emoji)
   push_opt_str(item, "icon", icon)
   push_opt_bool(item, "locked", locked)
+  let org = match base_codec::json_get(primary, "org") {
+    Some(value) => Some(value)
+    None => match detail {
+      Some(d) => base_codec::json_get(d, "org")
+      None => None
+    }
+  }
+  if org is Some(o) {
+    let id = j_str(o, "id")
+    let org_name = j_str(o, "name")
+    if id != "" && org_name != "" {
+      item.push(("org", base_codec::json_obj([("id", base_codec::json_str(id)), ("name", base_codec::json_str(org_name))])))
+    }
+  }
   base_codec::json_obj(item)
 }
 

@@ -903,3 +903,20 @@ test "stations overview with no machine up: no heads to sort by, only who is dow
     if !(faults.is_empty()) { panic(at + ": " + faults.join(" | ")) }
   }
 }
+
+test "shared station warnings never list external workspace names or IDs" {
+  let warning = so_obj([
+    ("station", settings::str("atlas")),
+    ("shared_count", codec::Json::Number(3.0, None)),
+    ("workspaces", codec::Json::Array([
+      so_obj([("id", settings::str("ws1")), ("name", settings::str("Studio"))]),
+      so_obj([("name", settings::str("Hidden"))]),
+      so_obj([("id", settings::str("")), ("name", settings::str("Secret"))]),
+    ])),
+  ])
+  if !so_mixed_stations([warning]).contains("atlas") { panic("external membership shown") }
+  let summary = so_warning_names([warning])
+  if summary != "Studio · " + sfbase::fill("web-pages.stations.orgExternal", [("count", "2")]) {
+    panic(summary)
+  }
+}

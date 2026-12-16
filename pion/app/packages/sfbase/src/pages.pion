@@ -1779,6 +1779,10 @@ pub fn reset() -> Unit {
   back_hold_reset()
   restart_interrupted_gone.clear(loc="src/sfbase/pages.pion@stillfail")
   workspace_stations_known.clear()
+  if !workspace_org_known.is_empty() {
+    workspace_org_known.clear()
+    workspace_org_version.set(workspace_org_version.untracked() + 1)
+  }
   workspaces_made.v = Option::None
   app.nav.clear_side_tables()
   app.nav = new_nav()

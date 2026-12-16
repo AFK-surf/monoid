@@ -244,7 +244,7 @@ fn rd_rig_rows(viewer : RigsViewer, view : base_codec::Json, said_all : Array[Ri
       }
     }
     let mine = match viewer.sub {
-      Some(sub) => rd_is(rd_get(l, "owner"), sub)
+      Some(sub) => rd_str(rd_get(l, "managed")) != "org" && rd_is(rd_get(l, "owner"), sub)
       None => false
     }
     let reached = match latest {
@@ -296,6 +296,12 @@ fn rd_rig_rows(viewer : RigsViewer, view : base_codec::Json, said_all : Array[Ri
       ("grants", base_codec::json_arr(grants)),
       ("requests", base_codec::json_arr(requests)),
     ]
+    if rd_str(rd_get(l, "managed")) == "org" {
+      row.push(("managed", base_codec::json_str("org")))
+      if rd_get(l, "caps") is Some(base_codec::Json::Arr(caps)) {
+        row.push(("caps", base_codec::json_arr(caps)))
+      }
+    }
     if !(host is base_codec::Json::Null) {
       row.push(("host", host))
     }

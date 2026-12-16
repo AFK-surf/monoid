@@ -57,6 +57,8 @@ export const DEVICE_SHAPES: Record<string, Shape> = {
     ["owner", "String", { doc: "Its person: the account that added it." }],
     ["ownerEmail", "String"],
     ["ownerName", "String", { said: true }],
+    ["managed", opt("String"), { doc: "org for a station managed by its organization." }],
+    ["caps", opt(vec("String")), { doc: "Capabilities granted to this workspace by the organization." }],
     ["mine", "bool", { doc: "Whether it is the viewer's own: they alone grant it, change it and take it out." }],
     ["code", "String", { doc: "Its security code, as the machine printed it when it joined (`rig.vouch`)." }],
     ["vouched", "bool", { doc: "Taken into the workspace: always outside security mode; there, once its person signed for it." }],

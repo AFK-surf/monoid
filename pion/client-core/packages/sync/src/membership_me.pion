@@ -59,6 +59,8 @@ fn merge_workspace_summary_with_detail(
         Some(n) => out.push((k, base_codec::json_int(n)))
         None => out.push((k, v))
       }
+    } else if k == "org" && has_detail {
+      ()
     } else if k == "emoji" {
       match det_emoji {
         Some(base_codec::Json::Str(e)) if e.length() > 0 => out.push((k, base_codec::json_str(e)))
@@ -94,6 +96,10 @@ fn merge_workspace_summary_with_detail(
       Some(base_codec::Json::Str(ic)) if ic.length() > 0 => out.push(("icon", base_codec::json_str(ic)))
       _ => ()
     }
+  }
+  match base_codec::json_get(detail_json, "org") {
+    Some(base_codec::Json::Obj(fs)) => out.push(("org", base_codec::json_obj(fs)))
+    _ => ()
   }
   base_codec::json_obj(out)
 }
@@ -152,12 +158,16 @@ fn synthesize_workspace_summary_from_detail(
     Some(base_codec::Json::Arr(xs)) => fields.push(("ways_off", base_codec::json_arr(xs)))
     _ => ()
   }
+  match base_codec::json_get(detail_json, "org") {
+    Some(base_codec::Json::Obj(fs)) => fields.push(("org", base_codec::json_obj(fs)))
+    _ => ()
+  }
   base_codec::json_obj(fields)
 }
 
 /// Merge a `/v1/me` workspace summary object into an existing `workspace` SQLite row (or return the
 /// summary object itself when no detail row exists yet). Preserves existing detail arrays (`stations`
-/// / `members` arrays and `rev`) while updating `name`, `role`, `emoji`, `icon`, `relays`, `ways_off`.
+/// / `members` arrays and `rev`) while updating `name`, `role`, `emoji`, `icon`, `org`, `relays`, `ways_off`.
 /// When demoted to non-manager (`role == "member"`), scrubs manager-only cached fields
 /// (`invitations: []`, `added: []`, `lock_requests: 0`) aligned 1:1 with `cloud/src/directory/workspaces.ts:428-429`.
 pub fn merge_me_summary_into_workspace_row(
@@ -192,7 +202,7 @@ pub fn merge_me_summary_into_workspace_row(
       out.push((k, base_codec::json_arr([])))
     } else if is_demoted_member && k == "lock_requests" {
       out.push((k, base_codec::json_int(0)))
-    } else if is_non_manager && (k == "provision_keys" || k == "l4es") {
+    } else if k == "org" || (is_non_manager && (k == "provision_keys" || k == "l4es" || k == "multi_workspace_warnings" || k == "station_memberships")) {
       ()
     } else if k == "emoji" {
       match me_emoji {
@@ -217,6 +227,10 @@ pub fn merge_me_summary_into_workspace_row(
     } else {
       out.push((k, v))
     }
+  }
+  match base_codec::json_get(me_ws_item, "org") {
+    Some(base_codec::Json::Obj(fs)) => out.push(("org", base_codec::json_obj(fs)))
+    _ => ()
   }
   if is_demoted_member {
     if seen.get("invitations").is_none() {

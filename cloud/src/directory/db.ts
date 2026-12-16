@@ -201,6 +201,9 @@ export class DirectoryDb {
     const changed = this.stationHasOrgOneway(station) !== (caps === "org-oneway");
     this.run("INSERT OR REPLACE INTO station_caps (station, caps, updated_at) VALUES (?, ?, ?)", station, caps, nowSeconds());
     if (!changed) return false;
+    for (const r of this.rows(`SELECT m.workspace FROM station_members m JOIN workspaces w ON w.id = m.workspace
+      JOIN org_stations os ON os.station = m.station AND os.org = w.org
+      WHERE m.station = ? AND m.access = 'oneway'`, station)) host.changed(r.workspace as string, false, [], null, "none");
     for (const r of this.rows(`SELECT DISTINCT p.station FROM station_members m JOIN station_members p ON p.workspace = m.workspace
       WHERE m.station = ? AND m.access = 'oneway' AND p.rig IS NULL AND p.access IS NOT 'oneway'`, station)) host.sendState(r.station as string, true);
     return true;
@@ -221,6 +224,22 @@ export class DirectoryDb {
       rigs.push(rig);
     }
     return rigs.length ? { rigs } : {};
+  }
+
+  orgOnewayRigViews(workspace: string): RigView[] {
+    const rigs: RigView[] = [];
+    for (const r of this.rows(`SELECT m.station, m.name, m.caps, m.enrolled_at, s.last_seen, s.version, o.id, o.name AS org_name FROM station_members m
+      JOIN stations s ON s.id = m.station JOIN org_stations os ON os.station = m.station
+      JOIN orgs o ON o.id = os.org AND o.status = 'active' JOIN station_caps c ON c.station = m.station AND c.caps = 'org-oneway'
+      JOIN workspaces w ON w.id = m.workspace AND w.org = o.id
+      WHERE m.workspace = ? AND m.access = 'oneway' ORDER BY m.enrolled_at, m.rowid`, workspace)) {
+      const caps = parseCaps(r.caps);
+      if (!caps.length) continue;
+      const rig = { id: r.station as string, name: r.name as string, owner: "org:" + r.id, owner_email: "", owner_name: r.org_name as string,
+        enrolled_at: r.enrolled_at as number, last_seen: r.last_seen as number | null, version: r.version as string | null, managed: "org" as const, caps };
+      rigs.push(rig);
+    }
+    return rigs;
   }
 
   /** The rigs of a workspace (of every workspace, grouped by the caller, without one), each with its person (who added it). */

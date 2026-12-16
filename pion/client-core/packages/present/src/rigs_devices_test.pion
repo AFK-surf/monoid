@@ -218,3 +218,13 @@ test "rigs: each rig's machine as it last said it to the station that heard it l
   let pm = rdt_list(partly, "meters")
   rdt_must(rdt_f(pm[0], "percent") == "0" && rdt_f(pm[1], "percent") == "0" && rdt_f(pm[2], "percent") == "0", "partly meters: " + rdt_s(partly))
 }
+
+test "only organization rigs carry managed and caps" {
+  let view = rdt_j("{\"rigs\":[{\"id\":\"box\",\"owner\":\"u-lin\",\"managed\":\"org\",\"caps\":[\"tasks\",\"devices\",\"forward\"]},{\"id\":\"mine\"}]}")
+  let rows = rdt_list(rigs_value(rdt_viewer(false), view, []), "rigs")
+  rdt_must(rdt_f(rows[0], "mine") == "false", rdt_s(view))
+  rdt_must(rdt_f(rows[0], "managed") == "\"org\"", rdt_s(view))
+  rdt_must(rdt_f(rows[0], "caps") == "[\"tasks\",\"devices\",\"forward\"]", rdt_s(view))
+  rdt_must(rdt_f(rows[1], "managed") == "absent", rdt_s(view))
+  rdt_must(rdt_f(rows[1], "caps") == "absent", rdt_s(view))
+}
