@@ -240,8 +240,14 @@ pub fn StationEvents::burst_max_queue_len(self : StationEvents) -> Int {
 fn StationEvents::parse_sse_event_for_ws(self : StationEvents, ev : wire::Event) -> Option[ParsedSseEvent] {
   if ev.name == "workload" { return Some(ParsedSseEvent::{ ev, payload: None }) }
   if ev.data.length() == 0 { return None }
+  // Count frames decoded, including an overview assembled from kept values and parsed slices.
   self.woke.sse_json_parses += 1
-  match base_codec::json_parse(ev.data) {
+  let sliced = if ev.name == "overview" { self.ots_read(ev.data) } else { None }
+  let parsed = match sliced {
+    Some(j) => base_codec::JsonParseResult::Ok(j)
+    None => base_codec::json_parse(ev.data)
+  }
+  match parsed {
     base_codec::JsonParseResult::Err(_) => None
     base_codec::JsonParseResult::Ok(j) => {
       if ev.name == "session" { return Some(ParsedSseEvent::{ ev, payload: Some(j) }) }

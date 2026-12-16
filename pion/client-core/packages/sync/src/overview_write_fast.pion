@@ -160,7 +160,15 @@ fn serialize_overview_fields(
   fs : Array[(String, base_codec::Json)],
   prev : Option[OverviewJsonKept],
   edited : Option[Map[String, Option[base_codec::Json]]],
+  raw : Option[String] = None,
 ) -> (String, Array[store::OverviewFieldText], Map[String, Int], Option[Array[store::OverviewProfileText]]) {
+  match (prev, raw) {
+    (None, Some(t)) => match ots_slice_canonical(t, fs) {
+      Some(result) => return result
+      None => ()
+    }
+    _ => ()
+  }
   let out : Array[store::OverviewFieldText] = []
   let index : Map[String, Int] = Map::new()
   let mut profiles : Option[Array[store::OverviewProfileText]] = None
@@ -211,6 +219,10 @@ fn serialize_overview_fields(
     index.set(k, out.length())
     out.push(field)
   }
+  (join_overview_fields(out, size), out, index, profiles)
+}
+
+fn join_overview_fields(out : Array[store::OverviewFieldText], size : Int) -> String {
   let sb = StringBuilder::with_capacity(size)
   sb.write_byte(123 as Byte) // '{'
   for i in 0..<out.length() {
@@ -222,7 +234,7 @@ fn serialize_overview_fields(
     sb.write_string(out[i].text)
   }
   sb.write_byte(125 as Byte) // '}'
-  (sb.to_string(), out, index, profiles)
+  sb.to_string()
 }
 
 /// What `next` says unlike `prev` (each key written otherwise, `None` for one taken off), whether its keys stand in
@@ -355,7 +367,7 @@ fn StationEvents::overview_whole_shortcut(
   }
   // (each field and profile told in the text kept of it taken as the one kept, no tree walked: `overview_text_slices.pion`)
   match (raw, self.overview_json_kept(b.db)) {
-    (Some(t), Some(kj)) => ots_share_told(t, prev_fs, next_fs, kj)
+    (Some(t), Some(kj)) if !ots_shared(prev_fs, next_fs) => ots_share_told(t, prev_fs, next_fs, kj)
     _ => ()
   }
   let (diff, order_same, twice, interned) = overview_text_diff(prev_fs, next_fs)
