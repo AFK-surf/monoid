@@ -40,7 +40,10 @@ fn install_web_assets() -> Unit {
   store.install()
   ui::on_message("asset:jetbrains_mono.ttf", fn(_, b) {
     match b {
-      Some(bytes) => store.provide_code_face(bytes)
+      Some(bytes) => {
+        store.provide_code_face(bytes)
+        sfbase::give_default_code_face_if_unset()
+      }
       None => ()
     }
   })

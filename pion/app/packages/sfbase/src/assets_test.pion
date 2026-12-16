@@ -2,6 +2,7 @@
 // Keeps `sfbase` decoupled from `sf_assets_native` while providing the vector strokes used by
 // `quota_chip_wbtest` and `sync_key_node_wbtest`.
 
+import "hostapi"
 import "sf"
 import "signals"
 
@@ -147,6 +148,28 @@ test "sfbase own_code_preview does not poison own_code_face when code_face is em
   check_sfbase_assets(ui::face_given(own_code_face), "arrived code_face marks own_code_face given")
   sf::reset_assets()
   faces_reset()
+  ignore(tt)
+}
+
+test "sfbase give_default_code_face_if_unset gives default before prefs and never overwrites a custom code face" {
+  let tt = ui::Tester::new(fn(_) { () }, w=320.0, h=200.0)
+  sf::reset_assets()
+  faces_reset()
+  // 1. Before prefs: empty code_face is a no-op; once bytes arrive, face_code is given immediately
+  give_default_code_face_if_unset()
+  check_sfbase_assets(!ui::face_given(hostapi::face_code), "empty code_face does not mark face_code given")
+  sf::register_faces(fn() { "TTF-DEFAULT".to_bytes() })
+  give_default_code_face_if_unset()
+  check_sfbase_assets(ui::face_given(hostapi::face_code), "arrived code_face gives face_code when unset")
+  // 2. When a custom code face is already loaded (faces_in[face_code] non-empty), late default arrival is a no-op
+  faces_reset()
+  ui::face_clear(hostapi::face_code)
+  faces_in[hostapi::face_code] = "custom-mono"
+  give_default_code_face_if_unset()
+  check_sfbase_assets(!ui::face_given(hostapi::face_code), "non-empty faces_in[face_code] blocks default code face overwrite")
+  sf::reset_assets()
+  faces_reset()
+  ui::face_clear(hostapi::face_code)
   ignore(tt)
 }
 
