@@ -145,8 +145,10 @@ fn PermissionJob::agent_result(self : PermissionJob, w : World, words : host_upk
       Err(_) => "still.fail Helper did not answer, so the grants are not known now."
     })
   }
-  if !host_connects::DESKTOP_GRANTS.contains(grant) {
-    return Err("no grant "+grant+" (there are: "+host_connects::DESKTOP_GRANTS.join(", ")+")")
+  if !base_codec::string_in(host_connects::DESKTOP_GRANTS, grant) {
+    let names : Array[String] = []
+    for g in host_connects::DESKTOP_GRANTS { names.push(g) }
+    return Err("no grant "+grant+" (there are: "+names.join(", ")+")")
   }
   let asked = match self.helper.request_grant(w,self.stop,grant,words,false) {
     Ok(outcome) => outcome

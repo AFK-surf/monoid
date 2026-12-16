@@ -712,7 +712,7 @@ fn Sharing::claim_borrowed_slot(self : Sharing, now : Int64, profile_id : String
   let fields : Array[(String, base_codec::Json)] = [
     ("method", base_codec::json_str("share.slotClaim")),
     ("id", base_codec::json_str(share_id)),
-    ("caps", MODEL_POLICY_CAPS),
+    ("caps", model_policy_caps()),
     ("policyFingerprint", base_codec::json_str(policy)),
     ("session", base_codec::json_str(session)),
   ]

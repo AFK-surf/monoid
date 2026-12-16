@@ -413,25 +413,37 @@ fn catalog_models_in(data : String) -> Option[base_codec::Json] {
   }
 }
 
-// The catalog watcher replaces the file atomically. Reuse the parsed snapshot until its file identity changes.
-let COLD_CATALOG : Mutex[Array[(String,String,Option[base_codec::Json])]] = Mutex::new([])
+// The catalog watcher replaces the file atomically. Reuse what was read (its models as JSON text, so no `Json` is kept
+// under a lock other threads take) until its file identity changes.
+struct ColdCatalog {
+  data : String
+  stamp : String
+  models : Option[String]
+}
+
+let COLD_CATALOG : Mutex[Array[ColdCatalog]] = Mutex::new([])
 
 fn cold_catalog_models(data : String) -> Option[base_codec::Json] {
   let stamp = match station_sys::stat_raw(data + "/model-catalog.json") { Some(s) => s; None => return None }
-  let mut cached : Option[Option[base_codec::Json]] = None
+  let mut cached : Option[Option[String]] = None
   COLD_CATALOG.with_lock(fn(saved) {
     for entry in saved {
-      if entry.0 == data && entry.1 == stamp { cached = Some(entry.2); break }
+      if entry.data == data && entry.stamp == stamp { cached = Some(entry.models); break }
     }
   })
-  if let Some(models) = cached { return models }
+  match cached {
+    Some(Some(text)) => match base_codec::json_parse(text) { Ok(j) => return Some(j); Err(_) => () }
+    Some(None) => return None
+    None => ()
+  }
   let models = catalog_models_in(data)
   // A transient read failure must not hide an unchanged catalog forever.
   if models.is_none() { return None }
+  let text = match models { Some(j) => Some(base_codec::json_stringify(j)); None => None }
   COLD_CATALOG.with_lock(fn(next) {
     // Keep the identity read before the file: a replacement during the read will invalidate it next time.
     next.clear()
-    next.push((data,stamp,models))
+    next.push(ColdCatalog::{ data: data, stamp: stamp, models: text })
   })
   models
 }

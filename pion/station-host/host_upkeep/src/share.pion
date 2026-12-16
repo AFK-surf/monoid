@@ -738,7 +738,7 @@ fn profile_policy_copy(data : String, share_id : String) -> Bool {
 }
 
 fn share_request(method : String, id : String) -> base_codec::Json {
-  base_codec::json_obj([("method",base_codec::json_str(method)),("id",base_codec::json_str(id)),("caps", MODEL_POLICY_CAPS)])
+  base_codec::json_obj([("method",base_codec::json_str(method)),("id",base_codec::json_str(id)),("caps", model_policy_caps())])
 }
 
 fn Sharing::auto_told_answered(self : Sharing, peer : String, result : Result[host_mesh::PeerAnswer, String]) -> Unit {

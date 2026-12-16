@@ -117,7 +117,7 @@ fn own_file(home : String, name : String) -> Option[String] {
 fn Sharing::move_host(self : Sharing, w : Option[World], profile : String, to : String, ws : String, reply : Channel[Result[(String,String),String]], restore_id : String, policy_checked~ : Bool = false) -> Unit {
   let fail = fn(e : String) -> Unit { let _ = reply.send(Err(e)) }
   let check_policy = fn() {
-    let request = base_codec::json_obj([("method",base_codec::json_str("describe")),("workspace",base_codec::json_str(ws)),("caps",MODEL_POLICY_CAPS)])
+    let request = base_codec::json_obj([("method",base_codec::json_str("describe")),("workspace",base_codec::json_str(ws)),("caps",model_policy_caps())])
     self.ask(to,Some(ws),request,TakePolicyDescribed(profile,to,ws,reply,restore_id))
   }
   // (one under way already: asked again as it was, to that station alone)

@@ -19,7 +19,8 @@ let RESTORES : Mutex[Map[String,String]] = Mutex::new(Map::new())
 // Waiters blocked on an in-flight restore for a session key (e.g. `chat_history {fetch}` across threads).
 let RESTORE_WAITERS : Mutex[Map[String,Array[Channel[Result[Unit,String]]]]] = Mutex::new(Map::new())
 // Last-known-good full `config.json` keyed by `data` dir (fail-closed on unreadable/corrupt/malformed config.json).
-let LAST_LOCAL_CONFIGS : Mutex[Map[String,base_codec::Json]] = Mutex::new(Map::new())
+// (each kept as JSON text: a `Json` is never kept under a lock other threads take)
+let LAST_LOCAL_CONFIGS : Mutex[Map[String,String]] = Mutex::new(Map::new())
 
 fn settle_restore_state(key : String, result : Result[Unit,String]) -> Option[String] {
   let waiters : Array[Channel[Result[Unit,String]]] = []
@@ -206,18 +207,22 @@ fn read_local_connect_config(_w : Option[World], data : String, connect_id : Str
       Ok((base_codec::json_null(), base_codec::json_null()))
     }
     Ok(Some(cfg)) => {
+      let text = base_codec::json_stringify(cfg)
       LAST_LOCAL_CONFIGS.with_lock(fn(cache) {
-        cache.set(data, cfg)
+        cache.set(data, text)
       })
       Ok((cfg, local_connect_desc(cfg, connect_id)))
     }
     Err(e) => {
-      let mut prev : Option[base_codec::Json] = None
+      let mut prev : Option[String] = None
       LAST_LOCAL_CONFIGS.with_lock(fn(cache) {
         prev = cache.get(data)
       })
       match prev {
-        Some(cfg) => Ok((cfg, local_connect_desc(cfg, connect_id)))
+        Some(text) => match base_codec::json_parse(text) {
+          Ok(cfg) => Ok((cfg, local_connect_desc(cfg, connect_id)))
+          Err(_) => Err(e)
+        }
         None => Err(e)
       }
     }
