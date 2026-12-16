@@ -151,7 +151,9 @@ on:
       - "station/test/mb-memory-merge.test.ts"
       - "station/test/mb-outflow-chats.test.ts"
       - "station/test/mb-packed.test.ts"
+      - "station/test/_mb-replica-helpers.ts"
       - "station/test/mb-replica-carry.test.ts"
+      - "station/test/mb-replica-fold.test.ts"
       - "station/test/mb-replica.test.ts"
       - "station/test/open-stuck.test.ts"
       - "station/test/pi.test.ts"
@@ -1257,7 +1259,9 @@ jobs:
 
           if ! DATA2_OUT="$(STILLFAIL_PION_READER="$BIN_PION" node --test --test-reporter=tap \
             station/test/mb-reader-usage-page.test.ts \
+            station/test/mb-reader-usage-page-en.test.ts \
             station/test/mb-reader-usage-page-compact.test.ts \
+            station/test/mb-reader-usage-page-compact-en.test.ts \
             station/test/mb-reader-outflow.test.ts \
             station/test/mb-reader-pages.test.ts \
             station/test/mb-reader-recent-chats.test.ts \
@@ -1520,6 +1524,7 @@ jobs:
             set -euo pipefail
             for suite in \
               station/test/mb-replica.test.ts \
+              station/test/mb-replica-fold.test.ts \
               station/test/replica-manifest.test.ts \
               station/test/mb-replica-carry.test.ts; do
               run_tap_suite "Forced Pion suite: $suite" \

@@ -7,8 +7,6 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { testPreload } from "../../scripts/share-stripped-tests.mjs";
 
-const preload = testPreload("station");
-
 function makeTestTmp() {
   if (process.env.STILLFAIL_TEST_TMP_BASE) return mkdtempSync(join(process.env.STILLFAIL_TEST_TMP_BASE, "sft-"));
   if (process.platform === "win32") return mkdtempSync(join(tmpdir(), "sft-"));
@@ -39,6 +37,9 @@ if (!process.env.STILLFAIL_TEST_TMP) {
   process.env.TMPDIR = process.env.TMP = process.env.TEMP = own;
   process.on("exit", () => rmSync(own, { recursive: true, force: true, maxRetries: 3 }));
 }
+
+// Create the stripped-module cache after TMPDIR points at /dev/shm so its ~1000 files stay in tmpfs.
+const preload = testPreload("station");
 
 const concurrency = process.env.STILLFAIL_NODE_TEST_JOBS
   ? Number(process.env.STILLFAIL_NODE_TEST_JOBS)
