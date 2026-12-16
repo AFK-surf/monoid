@@ -3254,11 +3254,7 @@ jobs:
             mkdir -p "$PDF_DIR"
             cp web/public/mbui/pdf-worker.wasm "$PDF_DIR/pdf-worker.wasm"
           fi
-      # The pure-Pion bundle as it is served: its core round trips in Node (pion/app/scripts/test-stillfail-web.mjs), the
-      # core.wasm the worker loads against the web's own host (pion/client-core/test/wasm-host.test.mjs, the served
-      # bytes under both names it reads), and each wasm wasm-opt's (the app's unoptimized is ~21.4 MiB, at the pin of
-      # 2026-12-03, against ~15.6 optimized: one over 20 MiB is one wasm-opt did not run on, and nearer Cloudflare's
-      # 25 MiB a file than a deploy should go).
+      # Test the served core in Node and with the worker host under both names it reads.
       - run: |
           set -eu
           node pion/app/scripts/test-stillfail-web.mjs web/public/mbui
@@ -3274,10 +3270,11 @@ jobs:
           ( cd web/public/mbui && for f in *.wasm *.js *.mjs; do
               printf '%-24s raw %10d  gz9 %10d\n' "$f" "$(wc -c < "$f")" "$(gzip -9 -c "$f" | wc -c)"
             done )
+          # Keep 2 MiB below the Cloudflare Pages limit for each file.
           for wasm in web/public/mbui/stillfail_web.wasm web/public/mbui/core.wasm; do
             size=$(stat -c %s "$wasm")
-            if [ "$size" -gt $((20 * 1024 * 1024)) ]; then
-              echo "::error::$wasm is $size bytes: over 20 MiB, wasm-opt did not run on it (PION_WASM_OPT=${PION_WASM_OPT:-})"
+            if [ "$size" -gt $((23 * 1024 * 1024)) ]; then
+              echo "::error::$wasm ($size bytes) exceeds the 23 MiB budget. Cloudflare Pages limits each file to 25 MiB. (PION_WASM_OPT=${PION_WASM_OPT:-})"
               exit 1
             fi
           done

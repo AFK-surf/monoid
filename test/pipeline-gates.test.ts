@@ -891,6 +891,29 @@ function stepRuns(cond: string | undefined, outputs: Record<string, string>, ste
 const nativesSteps = (block: string) => stepsOf(block).filter((s) => s.includes("uses: ./.github/actions/natives"));
 const pageSteps = (block: string) => stepsOf(block).filter((s) => s.includes("name: \"mbui-web-${{ github.sha }}\""));
 
+const pionUi = readFileSync(new URL("../.github/workflows/pion-ui.yml", import.meta.url), "utf8");
+for (const [file, workflow, job, dir] of [
+  ["pipeline.yml", pipeline, "mbui-web", "web/public/mbui"],
+  ["stable.yml", stable, "mbui-web", "web/public/mbui"],
+  ["pion-ui.yml", pionUi, "pion-app-web-build", "$RUNNER_TEMP/web"],
+] as const) {
+  test(`${file} / ${job} rejects either web Wasm file over 23 MiB`, () => {
+    const block = jobBlock(workflow, job);
+    const files = ["stillfail_web.wasm", "core.wasm"].map((name) =>
+      dir.startsWith("$") ? `"${dir}/${name}"` : `${dir}/${name}`);
+    const loop = block.match(/^          for wasm in .*; do\n([\s\S]*?)^          done$/m)?.[0];
+    assert.ok(loop);
+    const lines = loop.split("\n").map((line) => line.trim());
+    assert.deepEqual(lines.slice(0, 3), [
+      `for wasm in ${files.join(" ")}; do`,
+      'size=$(stat -c %s "$wasm")',
+      'if [ "$size" -gt $((23 * 1024 * 1024)) ]; then',
+    ]);
+    assert.deepEqual(lines.slice(-3), ["exit 1", "fi", "done"]);
+    if (workflow === pionUi) assert.ok(block.indexOf(loop) < block.indexOf("ci_mq_artifact.py pack"));
+  });
+}
+
 test("mbui-web runs on main only when the web app goes out (web_beta), not for any static part", () => {
   assert.equal(evalJob("mbui-web", {}, { outputs: { static: "true", web_beta: "false" } }), false);
   assert.equal(evalJob("mbui-web", {}, { outputs: { static: "true", web_beta: "true" } }), true);
