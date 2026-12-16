@@ -343,11 +343,8 @@ fn fill(text : String, args : Array[(String, String)]) -> String {
 
 let g_words_overlay : Map[String, Map[String, CatalogEntry]] = Map::new()
 let g_said_by : Array[(String) -> String] = []
-/// Each catalog key asked so far and its words, for every thread: empty until a key is first asked, and never a key the
-/// catalog lacks, so it holds at most the catalog's keys whatever is asked. The app's UI thread speaks (`tr`,
-/// `has_key`) beside the core's worker, so it is read and written under its lock alone and nothing it keeps is handed
-/// out of it: only a `Bool` or the catalog's own literal words leave the lock. The catalog is read outside the lock, so
-/// two threads first asking one key may both read it; the words kept first stay.
+/// The cache holds only known keys. Only immutable strings or a Bool leave the lock. Two threads can
+/// decode the same key outside the lock, and the first one to insert it wins.
 let G_CATALOG_CACHE : Mutex[Map[String, LangEntries]] = Mutex::new(Map::new())
 
 /// Keep `found` as `key`'s words unless another thread kept its own first.
@@ -398,8 +395,7 @@ fn pick_template(e : LangEntries, lang : Lang, is_one : Bool) -> String {
   }
 }
 
-/// The catalog's words for `key` in `lang` (`catalog_entries`), kept as first asked: a key asked again neither walks
-/// the catalog's arms nor makes its words again.
+/// The catalog's words for `key` in `lang` (`catalog_entries`), decoded once and cached across languages.
 fn lookup_catalog_template(lang : Lang, key : String, is_one : Bool) -> Option[String] {
   let held = G_CATALOG_CACHE.with_lock(fn(m : Map[String, LangEntries]) -> Option[String] {
     match m.get(key) {

@@ -35,7 +35,12 @@ export function closeOf(src, open) {
   const stack = [];
   for (let i = open; i < src.length; i++) {
     const c = src[i];
-    if (c === "/" && src[i + 1] === "/") { i = src.indexOf("\n", i); if (i < 0) return src.length; continue; }
+    // A Pion raw string runs to the end of its line, including any quotes and brackets.
+    if ((c === "#" && src[i + 1] === "|") || (c === "/" && src[i + 1] === "/")) {
+      i = src.indexOf("\n", i);
+      if (i < 0) return src.length;
+      continue;
+    }
     if (c === "/" && src[i + 1] === "*") { i = src.indexOf("*/", i + 2) + 1; continue; }
     if (c === '"' || c === "'" || c === "`") {
       // (a Rust lifetime `'a` is not a string: a quote followed by a word and no closing quote right after)
@@ -59,6 +64,11 @@ export function topLevelParts(text) {
   let start = 0;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
+    if (c === "#" && text[i + 1] === "|") {
+      i = text.indexOf("\n", i);
+      if (i < 0) break;
+      continue;
+    }
     if (c === '"' || c === "`" || (c === "'" && !/[A-Za-z_]/.test(text[i + 1] ?? ""))) {
       for (i++; i < text.length && text[i] !== c; i++) if (text[i] === "\\") i++;
       continue;
@@ -375,6 +385,14 @@ function sources() {
   const pion = pionFiles.flatMap((f) => pionCalls(f, read(f)));
   return { rust, pion };
 }
+
+test("Pion raw lines keep their quotes, brackets and commas out of the call syntax", () => {
+  const raw = '#|}, "unclosed\n  #|], (';
+  const call = `(first,\n  ${raw}\n, last)`;
+  assert.equal(closeOf(call + " next", 0), call.length);
+  assert.deepEqual(topLevelParts(call.slice(1, -1)), ["first", raw, "last"]);
+  assert.deepEqual(topLevelParts("first, " + raw), ["first", raw]);
+});
 
 test("the shell dispatches every network op the core sends, reading every field they send as they send it", () => {
   const s = sources();
