@@ -696,3 +696,41 @@ test "capsule_words_button_node in a bar's group of keys: its keys' side, its co
   set_comma_look(false)
   set_dark(Option::None)
 }
+
+///|
+test "window_keys_node: Comma keeps the raised surface and its keys concentric with or without a dock key" {
+  for corner in [0.0, 8.0] {
+    for dark in [false, true] {
+      for dock in [false, true] {
+        presenters_reset()
+        let t = ui::Tester::new(fn(_c) { }, w=1280.0, h=800.0, dark=dark, platform=3, window_corner=corner, window_inset=true, loc="src/controls/bar_pill_group_node_wbtest.pion:window@ui")
+        let stage = signals::signal(false)
+        set_words(fn(key, _) { key })
+        set_dark(Some(dark))
+        set_comma_look(true)
+        ui::set_view_app(fn(root) {
+          root.ground(.By(fn() { theme().p.bg })) |> ignore
+          window_keys_node(root, dark=fn() { stage.get() }, dock=fn() { if dock { Some(fn() { }) } else { None } }, dock_label=fn() { "dock" }, loc="src/controls/bar_pill_group_node_wbtest.pion:window@ui")
+        }, theme=ui_theme_now)
+        for picture in [false, true] {
+          stage.set(picture)
+          t.draw()
+          let at = "corner=\{corner} dark=\{dark} dock=\{dock} picture=\{picture}"
+          let w = if dock { 128.0 } else { 96.0 }
+          let bg = if dark { 0x26282BFFL } else if picture { 0x141518D9L } else { 0xFFFFFFFFL }
+          let (x, y, _, _) = window_key_rect(t, if dock { "dock" } else { "desktop.menu.minimize" })
+          if window_keys_w() != w { panic("\{at}: reserved \{window_keys_w()}, want \{w}") }
+          if !collections::arr_iter(t.drawn_rects()).any(fn(r) { r == (x - 2.0, y - 2.0, w, 32.0, bg) }) { panic("\{at}: missing background") }
+          if !collections::arr_iter(t.drawn_instances()).any(fn(a) {
+            a.length() > 15 && a[5] == 0.0 && a[0] == x - 2.0 && a[1] == y - 2.0 && a[2] == w && a[3] == 32.0 && a[4] == 8.0 && a[6] == 0.5 && a[15] > 0.0
+          }) { panic("\{at}: missing rounded outline") }
+          if collections::arr_iter(t.drawn_rects()).any(fn(r) { r.2 == 1.0 && r.3 == 16.0 }) { panic("\{at}: unexpected divider") }
+          let faults = comma_margins_faults(t, at)
+          if faults.length() > 0 { panic(faults.join("\n")) }
+        }
+      }
+    }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+}
