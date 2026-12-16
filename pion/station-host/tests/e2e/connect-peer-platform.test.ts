@@ -14,6 +14,7 @@ import { SlackSurface } from "../../../../station/src/slack/surface.ts";
 import { loginBlocks } from "../../../../station/src/slack/cards.ts";
 import { FeishuClient } from "../../../../station/src/feishu/web.ts";
 import { FeishuSurface } from "../../../../station/src/feishu/surface.ts";
+import { FeishuThreads } from "../../../../station/src/feishu/threads.ts";
 import { questionCard } from "../../../../station/src/feishu/cards.ts";
 import { LineReader, writeLine } from "./member-door.ts";
 import { closers, given, launch, plane, readJson, rows, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
@@ -495,7 +496,14 @@ test("final 7 peer RPCs + connect.moved: Slack/Feishu contracts, 1 GiB cap, uplo
   const apiBizErr = await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-home", origin: host.id }, op: "api", args: ["GET /open-apis/contact/v3/users/ou_absent", {}], whole: true });
   assert.match(String(apiBizErr.error ?? ""), /232001/);
   // R8 P1-2: Feishu options card button value passes real Node FeishuSurface.answered -> [["omt_review","Accept"]].
-  const localFs = Object.assign(Object.create(FeishuSurface.prototype), { client: new FeishuClient("cli_fixture", "fixture", "feishu", plat.origin), appId: "cli_fixture", botUserId: () => "", lines: new Map(), asked: new Map(), names: new Map(), knownPerson: () => null, wasCalled: () => {}, threads: { topicRoot: () => null } });
+  const localFs = new FeishuSurface({
+    connect: "fs-home",
+    appId: "cli_fixture",
+    appSecret: "fixture",
+    domain: "feishu",
+    client: new FeishuClient("cli_fixture", "fixture", "feishu", plat.origin),
+    threads: new FeishuThreads(join(host.data, "peer-reference-threads.json")),
+  });
   const beforeOpt = plat.calls.length;
   const optReceipt = await ask(peerEp, host.id, addr, "w1", { method: "connect.call", connect: { id: "fs-home", origin: host.id }, op: "post", args: [{ channel: "oc_fixture", threadTs: "omt_review", replyTo: "om_chosen" }, "Choose", [], { type: "options", options: [{ label: "Accept" }] }] });
   assert.equal(optReceipt.result?.result, "om_text");
