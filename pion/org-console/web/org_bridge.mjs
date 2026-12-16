@@ -12,11 +12,55 @@ export function bridge(page = globalThis) {
     catch { tab.removeItem(key); return null; }
   }
   let current = read(account), refreshing, generation = 0;
+  let socket, retry, delay=1000, selected="";
+  function stopEvents() {
+    const old=socket;
+    socket=undefined;
+    selected="";
+    page.clearTimeout?.(retry);
+    retry=undefined;
+    delay=1000;
+    old?.close();
+  }
+  function postChange(org,lists) {
+    page.__mbhost?.post?.("org",JSON.stringify({op:"orgEvent",org,lists}));
+  }
+  function subscribe(reconnecting=false) {
+    if (!page.WebSocket || !current || !selected || socket || retry!==undefined) return;
+    const url=new URL("/v1/events",location.origin);
+    url.protocol=url.protocol==="https:" ? "wss:" : "ws:";
+    const ws=socket=new page.WebSocket(url.href,["stillfail-events","stillfail-token."+current.access_token]);
+    ws.onmessage=({data})=>{
+      if (socket!==ws) return;
+      let event;
+      try { event=JSON.parse(data); } catch { return; }
+      if (event?.type==="org" && typeof event.id==="string" && Array.isArray(event.lists)) postChange(event.id,event.lists);
+    };
+    ws.onopen=()=>{
+      if (socket!==ws) return;
+      delay=1000;
+      if (reconnecting) postChange(selected,["overview","members","workspaces","stations","audit"]);
+    };
+    ws.onclose=()=>{
+      if (socket!==ws) return;
+      socket=undefined;
+      const epoch=generation;
+      // A browser hides the HTTP status of a failed upgrade. Reuse the API
+      // refresh path before retrying an expired access token.
+      retry=page.setTimeout(async()=>{
+        try { await dispatch({op:"api",path:"/v1/me"}); } catch {}
+        if (epoch!==generation) return;
+        retry=undefined;
+        subscribe(true);
+      },delay);
+      delay=Math.min(delay*2,30000);
+    };
+  }
   function save(tokens) {
     if (tokens && (!tokens.access_token || !tokens.refresh_token)) throw Error("invalid_session");
     current = tokens;
     if (tokens) tab.setItem(account,JSON.stringify(tokens));
-    else tab.removeItem(account);
+    else { stopEvents(); tab.removeItem(account); }
   }
   const send = (path,method,body,token) => page.fetch(path,{
     method, credentials:"include", redirect:"error", cache:"no-store",
@@ -56,7 +100,8 @@ export function bridge(page = globalThis) {
   }
   let navigating=false;
   page.addEventListener?.("pageshow",()=>{ navigating=false; });
-  return async function dispatch({op,path,method="GET",body,format,query}) {
+  return dispatch;
+  async function dispatch({op,path,method="GET",body,format,query}) {
     if (op==="start") {
       const result=await start();
       if (page.document) page.document.title = brand + " | " + name;
@@ -96,6 +141,8 @@ export function bridge(page = globalThis) {
       return {status:200,data:{}};
     }
     if (op==="route") {
+      if (body.org) { selected=body.org; subscribe(); }
+      else stopEvents();
       if (body.org) history.replaceState(null,"","/?"+new URLSearchParams({org:body.org,tab:body.tab}));
       prefs.setItem("org.lang",body.lang);
       prefs.setItem("org.dark",String(body.dark));

@@ -170,6 +170,23 @@ fn audit_filters(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
 
 fn workspace(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   n.pick(fn(){let _=a.redraw.get();(a.tab,a.filters_open,(a.stations.length(),a.unclaimed.length(),a.keys.length()),if a.page=="members" || a.page=="workspaces" {records(a).length()}else{0})},fn(top,_){top.rigid();toolbar(top,a,layer)})
+  n.pick(fn(){
+    let _=a.redraw.get()
+    let key=if section(a)=="policies" {"policies"} else {a.page}
+    if a.changed==key && !a.busy && a.dialog=="" {key} else {""}
+  },fn(bar,key){
+    bar.rigid()
+    if key!="" {
+      bar.box(fn(row){
+        row.pad_xy(if a.narrow {16.0} else {24.0},4.0)
+        row.box(fn(link){
+          link.margin((-8.0,0.0,0.0,0.0))
+          command(link,a,tr(a,if key=="audit" {"newEvents"} else {"reload"}),fn(){reload_current(a)},quiet=true)
+        })
+      })
+      comma_ui::divider_node(bar)
+    }
+  })
   n.pick(fn(){let _=a.redraw.get();(a.tab,a.warnings,a.seq,a.busy,a.stations.length(),str(a.info,"multi_workspace_warnings"))},fn(bar,_){
     bar.rigid()
     if a.page=="overview" || section(a)=="stations" {risk_bar(bar,a)}
