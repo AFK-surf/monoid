@@ -200,13 +200,13 @@ fn LegacyEditsCoordinator::has_waiters(self : LegacyEditsCoordinator) -> Bool {
 }
 
 fn LegacyEditsCoordinator::broadcast(self : LegacyEditsCoordinator, res : Result[Unit, String]) -> Unit {
-  let ws = self.waiters.lock()
   let copy : Array[LegacyEditsWaiter] = []
-  for item in ws {
-    copy.push(item)
-  }
-  ws.clear()
-  self.waiters.unlock()
+  self.waiters.with_lock(fn(ws) {
+    for item in ws {
+      copy.push(item)
+    }
+    ws.clear()
+  })
   for item in copy {
     let _ = item.ch.send(res)
   }

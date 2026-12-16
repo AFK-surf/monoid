@@ -8,10 +8,11 @@ import "host_upkeep"
 
 // Asks the turn under way for workspace `ws` to stop: false while none is or another workspace owns the turn.
 pub fn MoveHandle::stop_turn(self : MoveHandle, ws : String, by : String) -> Bool {
-  let m = self.state.lock()
-  let busy = m.get("busy") == Some("true") && m.get("turn_ws") == Some(ws)
-  if busy && !m.contains("stopping") { m.set("stopping",base_codec::json_stringify(base_codec::json_obj([("by",base_codec::json_str(by))]))) }
-  self.state.unlock()
+  let busy = self.state.with_lock(fn(m) {
+    let busy = m.get("busy") == Some("true") && m.get("turn_ws") == Some(ws)
+    if busy && !m.contains("stopping") { m.set("stopping",base_codec::json_stringify(base_codec::json_obj([("by",base_codec::json_str(by))]))) }
+    busy
+  })
   if busy {
     self.cancel_turn_wait()
     // (the chats said moving say it stops: told now)
@@ -32,12 +33,12 @@ fn MoveHandle::stopping(self : MoveHandle) -> Bool {
 // Releases the current turn slot (for Asked(req) or failed turn dispatch), clearing "moving", "stopping", "turn_ws", and "busy".
 fn MoveHandle::release_turn(self : MoveHandle) -> Unit {
   self.shown.forget_asked("")
-  let m = self.state.lock()
-  m.set("moving",base_codec::json_stringify(base_codec::json_null()))
-  let _ = m.remove("stopping")
-  let _ = m.remove("turn_ws")
-  let _ = m.remove("busy")
-  self.state.unlock()
+  self.state.with_lock(fn(m) {
+    m.set("moving",base_codec::json_stringify(base_codec::json_null()))
+    let _ = m.remove("stopping")
+    let _ = m.remove("turn_ws")
+    let _ = m.remove("busy")
+  })
   self.shown.tell()
 }
 

@@ -155,9 +155,9 @@ fn MoveHandle::get(self : MoveHandle, k : String) -> base_codec::Json {
 }
 
 fn MoveHandle::set(self : MoveHandle, k : String, v : base_codec::Json) -> Unit {
-  let m = self.state.lock()
-  m.set(k,base_codec::json_stringify(v))
-  self.state.unlock()
+  self.state.with_lock(fn(m) {
+    m.set(k,base_codec::json_stringify(v))
+  })
 }
 
 // Takes the one turn there is for workspace `ws`: false while another is under way.
@@ -249,7 +249,7 @@ let MOVE_SERVED : Array[String] = ["handover.", "retire.", "move.open", "move.ar
 pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], share : Option[host_upkeep::ShareHandle] = None) -> MoveHandle {
   let h = MoveHandle::{asks:Channel::new(64),peers:host_mesh::PeerQueue::new(),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::start(w,s),rosters:host_mesh::RosterLatch::new(),exchanging:Mutex::new(Map::new()),exchanging_waiter:Mutex::new(Map::new()),unanswered:Mutex::new(Map::new()),sizes:host_upkeep::MoveSizes::open(data),sizes_wake:host_mesh::RosterLatch::new(),usage_wake:host_mesh::RosterLatch::new(),usage_stop:AtomicInt::new(0),usage_pending:Mutex::new([]),held_plan:host_upkeep::HeldMovePlans::new(),stop_token:host_runtime::CancelToken::new(),once:host_mesh::OnceBook::new(data=data),move_off:AtomicInt::new(0),turn_wait_ch:Mutex::new(Map::new()),shown:MovingOut::new(actor=Some(box))}
   match h.once.take_up() { Some(e) => io_eprintln(w,e); None => () }
-  for kv in turns_at_start(data,clock_now_ms(w),move_words(host_upkeep::config_lang(w,data),"station.move.restarted",[])) { let (ws,l) = kv; let m = h.state.lock(); m.set("last:" + ws,base_codec::json_stringify(l)); h.state.unlock() }
+  for kv in turns_at_start(data,clock_now_ms(w),move_words(host_upkeep::config_lang(w,data),"station.move.restarted",[])) { let (ws,l) = kv; h.state.with_lock(fn(m) { m.set("last:" + ws,base_codec::json_stringify(l)) }) }
   spawn(s,fn() -> Unit { h.front(w,s,data,plane,box) })
   spawn(s,fn() -> Unit { h.turn_loop(w,data,plane,box) })
   h.start_usage_sync(w,s,data,plane)
@@ -714,13 +714,13 @@ fn MoveHandle::ended(self : MoveHandle, w : World, data : String, ws : String, h
   // asked of it let go first, so one asked of the next turn is never taken for its)
   self.held_plan.clear()
   self.shown.forget_asked(ws)
-  let m = self.state.lock()
-  m.set("last:" + ws,base_codec::json_stringify(last))
-  m.set("moving",base_codec::json_stringify(base_codec::json_null()))
-  let _ = m.remove("stopping")
-  let _ = m.remove("turn_ws")
-  let _ = m.remove("busy")
-  self.state.unlock()
+  self.state.with_lock(fn(m) {
+    m.set("last:" + ws,base_codec::json_stringify(last))
+    m.set("moving",base_codec::json_stringify(base_codec::json_null()))
+    let _ = m.remove("stopping")
+    let _ = m.remove("turn_ws")
+    let _ = m.remove("busy")
+  })
   // (its end told whatever moved: what failed of it is said to those who manage the station)
   self.shown.tell()
   match wait_done { Some(ch) => { let _ = ch.send(base_codec::json_stringify(last)) }; None => () }

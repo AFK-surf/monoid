@@ -104,13 +104,15 @@ fn MoveItems::answer(self : MoveItems, w : World, s : Scope, data : String, plan
     "move.repo.have" => Some(Ok(host_upkeep::move_repo_have(w, data, request)))
     "move.repo.make" => {
       if url == "" { return Some(Err("no remote named")) }
-      let c = self.clones.lock()
-      let cloning = c.get(url) == Some(true)
-      if !cloning && host_upkeep::repo_clone_of(w, data, url).is_none() { c.set(url, true) } else if !cloning {
-        self.clones.unlock()
+      let (cloning, exists) = self.clones.with_lock(fn(c) {
+        let cloning = c.get(url) == Some(true)
+        let exists = !cloning && host_upkeep::repo_clone_of(w, data, url).is_some()
+        if !cloning && !exists { c.set(url, true) }
+        (cloning, exists)
+      })
+      if exists {
         return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("made", base_codec::json_bool(host_upkeep::repo_made_here(w, data, url)))])))
       }
-      self.clones.unlock()
       if cloning { return Some(Ok(base_codec::json_obj([("cloning", base_codec::json_bool(true))]))) }
       // (answered at once: the clone goes on by itself, and its end is told to the station that asked)
       let peer = req.peer

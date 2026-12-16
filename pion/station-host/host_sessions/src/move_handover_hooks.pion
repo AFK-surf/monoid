@@ -36,17 +36,19 @@ fn handle_hold_all_or_wait(db : sql_db::Db, jobs : station_jobs::JobManager, own
     if turn != "" && key != turn { continue }
     let busy = turn != ""
     // Register under the same lock that the last completed write takes to wake us.
-    let m = owner.rooms.turn_waiters.lock()
-    if busy || owner.rooms.writing(key) {
-      let wid = owner.rooms.turn_waiter_seq.fetch_add(1).to_int64() + 1L
-      let wch : Channel[Bool] = Channel::new(2)
-      let arr = match m.get(key) { Some(xs) => xs; None => { let a : Array[(Int64, Channel[Bool])] = []; m.set(key, a); a } }
-      arr.push((wid, wch))
-      owner.rooms.turn_waiters.unlock()
+    let waiting = owner.rooms.turn_waiters.with_lock(fn(m) {
+      if busy || owner.rooms.writing(key) {
+        let wid = owner.rooms.turn_waiter_seq.fetch_add(1).to_int64() + 1L
+        let wch : Channel[Bool] = Channel::new(2)
+        let arr = match m.get(key) { Some(xs) => xs; None => { let a : Array[(Int64, Channel[Bool])] = []; m.set(key, a); a } }
+        arr.push((wid, wch))
+        Some((wid, wch))
+      } else { None }
+    })
+    if let Some((wid, wch)) = waiting {
       let _ = ch.send(if busy { HoldOutcome::WaitTurn(key, wid, wch) } else { HoldOutcome::WaitWrite(key, wid, wch) })
       return
     }
-    owner.rooms.turn_waiters.unlock()
   }
   let held : Array[String] = []
   for key in keys {
@@ -62,27 +64,25 @@ fn handle_hold_all_or_wait(db : sql_db::Db, jobs : station_jobs::JobManager, own
 }
 
 fn prune_turn_waiter(owner : TurnOwner, key : String, wid : Int64) -> Unit {
-  let m = owner.rooms.turn_waiters.lock()
-  match m.get(key) {
-    Some(xs) => {
-      let kept : Array[(Int64, Channel[Bool])] = []
-      for item in xs { if item.0 != wid { kept.push(item) } }
-      if kept.length() == 0 { let _ = m.remove(key) } else { m.set(key, kept) }
+  owner.rooms.turn_waiters.with_lock(fn(m) {
+    match m.get(key) {
+      Some(xs) => {
+        let kept : Array[(Int64, Channel[Bool])] = []
+        for item in xs { if item.0 != wid { kept.push(item) } }
+        if kept.length() == 0 { let _ = m.remove(key) } else { m.set(key, kept) }
+      }
+      None => ()
     }
-    None => ()
-  }
-  owner.rooms.turn_waiters.unlock()
+  })
 }
 
 fn wake_turn_waiters(owner : TurnOwner, key : String) -> Unit {
-  let m = owner.rooms.turn_waiters.lock()
-  let waiters = m.get(key)
-  let _ = m.remove(key)
-  owner.rooms.turn_waiters.unlock()
-  match waiters {
-    Some(xs) => { for item in xs { let _ = item.1.send(true) } }
-    None => ()
-  }
+  let waiters : Array[(Int64, Channel[Bool])] = []
+  owner.rooms.turn_waiters.with_lock(fn(m) {
+    if let Some(xs) = m.get(key) { for item in xs { waiters.push(item) } }
+    let _ = m.remove(key)
+  })
+  for item in waiters { let _ = item.1.send(true) }
 }
 
 fn handle_moved_keys(
@@ -155,20 +155,20 @@ fn MoveHandle::move_is_on(self : MoveHandle) -> Bool {
 }
 
 fn MoveHandle::set_moving_waits(self : MoveHandle, waits : Option[String]) -> Unit {
-  let m = self.state.lock()
-  match m.get("moving") {
-    Some(raw) => match base_codec::json_parse(raw) {
-      Ok(Obj(fs)) => {
-        let out : Array[(String, base_codec::Json)] = []
-        for kv in fs { if kv.0 != "waits" { out.push(kv) } }
-        match waits { Some(w) if w != "" => out.push(("waits", base_codec::json_str(w))); _ => () }
-        m.set("moving", base_codec::json_stringify(base_codec::json_obj(out)))
+  self.state.with_lock(fn(m) {
+    match m.get("moving") {
+      Some(raw) => match base_codec::json_parse(raw) {
+        Ok(Obj(fs)) => {
+          let out : Array[(String, base_codec::Json)] = []
+          for kv in fs { if kv.0 != "waits" { out.push(kv) } }
+          match waits { Some(w) if w != "" => out.push(("waits", base_codec::json_str(w))); _ => () }
+          m.set("moving", base_codec::json_stringify(base_codec::json_obj(out)))
+        }
+        _ => ()
       }
-      _ => ()
+      None => ()
     }
-    None => ()
-  }
-  self.state.unlock()
+  })
 }
 
 fn MoveHandle::cancel_turn_wait(self : MoveHandle) -> Unit {

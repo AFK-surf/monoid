@@ -66,19 +66,20 @@ pub fn fetch_dom0_mem_json_from(
 fn sample_elastic_mem_total(w : World, raw_total : Int64, stop : host_runtime::CancelToken) -> Int64 {
   if station_sys::os_name() != "linux" || raw_total <= 0L { return raw_total }
   let is_vm = {
-    let reader = HOST_ELASTIC_MEM.lock()
-    let v = reader.check_vm(fn() -> String {
-      match station_sys::read_file_strict("/proc/cmdline") { Ok(b) => b.to_string(); Err(_) => "" }
+    let v = HOST_ELASTIC_MEM.with_lock(fn(reader) {
+      let v = reader.check_vm(fn() -> String {
+        match station_sys::read_file_strict("/proc/cmdline") { Ok(b) => b.to_string(); Err(_) => "" }
+      })
+      v
     })
-    HOST_ELASTIC_MEM.unlock()
     v
   }
   if !is_vm { return raw_total }
   // Network I/O runs completely outside HOST_ELASTIC_MEM lock with a single 500 ms total deadline.
   let fetched = fetch_dom0_mem_json_from(w, "10.77.0.2", 7070, stop, budget_ms=500L)
-  let reader = HOST_ELASTIC_MEM.lock()
-  let ans = reader.finish_fetch(fetched, clock_now_ms(w))
-  HOST_ELASTIC_MEM.unlock()
+  let ans = HOST_ELASTIC_MEM.with_lock(fn(reader) {
+    reader.finish_fetch(fetched, clock_now_ms(w))
+  })
   station_ops::elastic_memory_total(raw_total, true, ans)
 }
 
@@ -431,10 +432,10 @@ fn member_host_json(w : World, stop : host_runtime::CancelToken, data : String, 
     Some(v) => v
     None => {
       let read = member_host_info(w, stop, data, plane=plane)
-      let k = HOST_INFO_KEPT.lock()
-      k.at = now
-      k.info = base_codec::json_stringify(read)
-      HOST_INFO_KEPT.unlock()
+      HOST_INFO_KEPT.with_lock(fn(k) {
+        k.at = now
+        k.info = base_codec::json_stringify(read)
+      })
       read
     }
   }
@@ -502,24 +503,25 @@ fn HostSampleFlight::new() -> HostSampleFlight {
 }
 
 fn HostSampleFlight::begin(self : HostSampleFlight) -> HostFlightStep {
-  let st = self.state.lock()
-  if st.inflight {
-    let ch : Channel[String] = Channel::new(1)
-    st.waiters.push(ch)
-    self.state.unlock()
-    return HostFlightStep::Wait(ch)
-  }
-  st.inflight = true
-  self.state.unlock()
-  HostFlightStep::Run
+  self.state.with_lock(fn(st) {
+    if st.inflight {
+      let ch : Channel[String] = Channel::new(1)
+      st.waiters.push(ch)
+      HostFlightStep::Wait(ch)
+    } else {
+      st.inflight = true
+      HostFlightStep::Run
+    }
+  })
 }
 
 fn HostSampleFlight::finish(self : HostSampleFlight, result : String) -> Unit {
-  let st = self.state.lock()
-  st.inflight = false
-  let ws = st.waiters
-  st.waiters = []
-  self.state.unlock()
+  let ws : Array[Channel[String]] = []
+  self.state.with_lock(fn(st) {
+    st.inflight = false
+    for item in st.waiters { ws.push(item) }
+    st.waiters.clear()
+  })
   for ch in ws {
     let _ = ch.send(result)
   }

@@ -427,33 +427,33 @@ enum WorkerStepOutcome {
 /// Fails and clears all currently registered waiters (used when the worker encounters a permanent
 /// non-BUSY attach error so no in-flight request can hang waiting for a future wake).
 fn ReadIndexBuilder::fail_all_waiters(self : ReadIndexBuilder, err_msg : String) -> Unit {
-  let p = self.pending.lock()
-  let bg = self.bg_keys.lock()
-  let ws_map = self.waiters.lock()
-  let q = self.session_up_queue.lock()
-  let sq = self.said_queue.lock()
-  let sc = self.said_cancelled.lock()
-  let _ = self.fatal_error.lock()
-  self.fatal_error.set(Some(err_msg))
   let all_waiters : Array[IndexWaiter] = []
-  for k in ws_map.keys() {
-    for w in ws_map.get(k).unwrap_or([]) {
-      all_waiters.push(w)
-    }
-  }
-  p.clear()
-  bg.clear()
-  ws_map.clear()
-  q.clear()
-  sq.clear()
-  sc.clear()
-  self.fatal_error.unlock()
-  self.said_cancelled.unlock()
-  self.said_queue.unlock()
-  self.session_up_queue.unlock()
-  self.waiters.unlock()
-  self.bg_keys.unlock()
-  self.pending.unlock()
+  self.pending.with_lock(fn(p) {
+    self.bg_keys.with_lock(fn(bg) {
+      self.waiters.with_lock(fn(ws_map) {
+        self.session_up_queue.with_lock(fn(q) {
+          self.said_queue.with_lock(fn(sq) {
+            self.said_cancelled.with_lock(fn(sc) {
+              let _ = self.fatal_error.lock()
+              self.fatal_error.set(Some(err_msg))
+              for k in ws_map.keys() {
+                for w in ws_map.get(k).unwrap_or([]) {
+                  all_waiters.push(w)
+                }
+              }
+              p.clear()
+              bg.clear()
+              ws_map.clear()
+              q.clear()
+              sq.clear()
+              sc.clear()
+              self.fatal_error.unlock()
+            })
+          })
+        })
+      })
+    })
+  })
   self.wake.close()
   for waiter in all_waiters {
     let _ = waiter.done.send(Err(err_msg))

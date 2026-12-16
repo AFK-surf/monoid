@@ -238,14 +238,15 @@ fn TranscriptLengthsReader::request(self : TranscriptLengthsReader, lengths : Tr
 }
 
 fn TranscriptLengthsReader::drain_pending(self : TranscriptLengthsReader, clear_wake~ : Bool = false) -> Array[(String, Int64)] {
-  let p = self.pending.lock()
-  let out : Array[(String, Int64)] = []
-  for k in p.items.keys() {
-    match p.items.get(k) { Some(v) => out.push((k, v)); None => () }
-    let _ = p.items.remove(k)
-  }
-  if clear_wake { p.wake_pending = false }
-  self.pending.unlock()
+  let out = self.pending.with_lock(fn(p) {
+    let out : Array[(String, Int64)] = []
+    for k in p.items.keys() {
+      match p.items.get(k) { Some(v) => out.push((k, v)); None => () }
+      let _ = p.items.remove(k)
+    }
+    if clear_wake { p.wake_pending = false }
+    out
+  })
   out
 }
 
@@ -313,16 +314,17 @@ fn TranscriptLengthsReader::flush_undelivered(self : TranscriptLengthsReader, bo
 
 /// Handover drain: apply any latest completed reads still waiting for mailbox space directly into `lengths` before flushing SQLite.
 fn TranscriptLengthsReader::drain_undelivered_into(self : TranscriptLengthsReader, lengths : TranscriptLengthsGatherer, db : sql_db::Db, now_mono : Int64) -> Unit {
-  let m = self.undelivered.lock()
-  let items : Array[(String, Int64, Int64)] = []
-  for session in m.keys() {
-    match m.get(session) {
-      Some((ver, n)) => items.push((session, ver, n))
-      None => ()
+  let items = self.undelivered.with_lock(fn(m) {
+    let items : Array[(String, Int64, Int64)] = []
+    for session in m.keys() {
+      match m.get(session) {
+        Some((ver, n)) => items.push((session, ver, n))
+        None => ()
+      }
+      let _ = m.remove(session)
     }
-    let _ = m.remove(session)
-  }
-  self.undelivered.unlock()
+    items
+  })
   for it in items {
     let _ = lengths.apply_read(db, it.0, it.1, it.2, now_mono)
   }

@@ -33,46 +33,49 @@ fn VaultStopBook::new() -> VaultStopBook {
 
 fn VaultStopBook::begin(self : VaultStopBook, session : String, tok : host_runtime::CancelToken) -> Int64 {
   let id = self.next_stop_id.fetch_add(1).to_int64()
-  let m = self.in_flight.lock()
-  match m.get(session) {
-    Some(xs) => xs.push((id, tok))
-    None => m.set(session, [(id, tok)])
-  }
-  self.in_flight.unlock()
+  self.in_flight.with_lock(fn(m) {
+    match m.get(session) {
+      Some(xs) => xs.push((id, tok))
+      None => m.set(session, [(id, tok)])
+    }
+  })
   id
 }
 
 fn VaultStopBook::end(self : VaultStopBook, session : String, id : Int64) -> Unit {
   if id <= 0L { return }
-  let m = self.in_flight.lock()
-  match m.get(session) {
-    Some(xs) => {
-      let kept : Array[(Int64, host_runtime::CancelToken)] = []
-      for item in xs { if item.0 != id { kept.push(item) } }
-      if kept.length() == 0 { let _ = m.remove(session) } else { m.set(session, kept) }
+  self.in_flight.with_lock(fn(m) {
+    match m.get(session) {
+      Some(xs) => {
+        let kept : Array[(Int64, host_runtime::CancelToken)] = []
+        for item in xs { if item.0 != id { kept.push(item) } }
+        if kept.length() == 0 { let _ = m.remove(session) } else { m.set(session, kept) }
+      }
+      None => ()
     }
-    None => ()
-  }
-  self.in_flight.unlock()
+  })
 }
 
 fn VaultStopBook::cancel_session(self : VaultStopBook, session : String) -> Int {
-  let m = self.in_flight.lock()
-  let toks = match m.get(session) {
-    Some(xs) => { let _ = m.remove(session); xs }
-    None => []
-  }
-  self.in_flight.unlock()
+  let toks : Array[(Int64,host_runtime::CancelToken)] = []
+  self.in_flight.with_lock(fn(m) {
+    let batch = match m.get(session) {
+      Some(xs) => { let _ = m.remove(session); xs }
+      None => []
+    }
+    for item in batch { toks.push(item) }
+  })
   for item in toks { host_runtime::cancel(item.1) }
   toks.length()
 }
 
 fn VaultStopBook::cancel_all(self : VaultStopBook) -> Unit {
-  let m = self.in_flight.lock()
-  let all : Array[host_runtime::CancelToken] = []
-  for k in m.keys() { for item in m[k] { all.push(item.1) } }
-  m.clear()
-  self.in_flight.unlock()
+  let all = self.in_flight.with_lock(fn(m) {
+    let all : Array[host_runtime::CancelToken] = []
+    for k in m.keys() { for item in m[k] { all.push(item.1) } }
+    m.clear()
+    all
+  })
   for t in all { host_runtime::cancel(t) }
 }
 
@@ -315,10 +318,11 @@ fn VaultRuns::archived(self : VaultRuns, session : String) -> Array[String] {
   let _ = self.cancel_session(session)
   let ended = self.door.end_session_workspaces(session)
   let plane = match self.plane { Some(p) => p; None => return ended }
-  let held = self.away.lock()
-  let told : Array[(String,String,String)] = []
-  for id in held.keys() { let a = held[id]; if a.session == session { told.push((a.ws,a.station,id)) } }
-  self.away.unlock()
+  let told = self.away.with_lock(fn(held) {
+    let told : Array[(String,String,String)] = []
+    for id in held.keys() { let a = held[id]; if a.session == session { told.push((a.ws,a.station,id)) } }
+    told
+  })
   for t in told {
     let (ws,station,id) = t
     let _ = plane.ask_to(Some(ws),station,base_codec::json_obj([("method",base_codec::json_str("vault.revoke")),("workspace",base_codec::json_str(ws)),("id",base_codec::json_str(id))]),None,host_mesh::Reply::{queue:host_mesh::ReplyQueue::new(1),token:0L,wake:0L},allow_rig=true)
@@ -330,13 +334,14 @@ fn VaultRuns::archived(self : VaultRuns, session : String) -> Array[String] {
 fn VaultRuns::revoked_away(self : VaultRuns, ws : String, ids : Array[String]) -> Unit {
   if ids.length() == 0 { return }
   let plane = match self.plane { Some(p) => p; None => return }
-  let held = self.away.lock()
-  let told : Array[(String,String)] = []
-  for id in held.keys() {
-    let a = held[id]
-    match a.remote { Some(r) if a.ws == ws && ids.contains(r.grant.grant_id()) => told.push((a.station,id)); _ => () }
-  }
-  self.away.unlock()
+  let told = self.away.with_lock(fn(held) {
+    let told : Array[(String,String)] = []
+    for id in held.keys() {
+      let a = held[id]
+      match a.remote { Some(r) if a.ws == ws && ids.contains(r.grant.grant_id()) => told.push((a.station,id)); _ => () }
+    }
+    told
+  })
   for t in told {
     let (station,id) = t
     let _ = plane.ask_to(Some(ws),station,base_codec::json_obj([("method",base_codec::json_str("vault.revoke")),("workspace",base_codec::json_str(ws)),("id",base_codec::json_str(id))]),None,host_mesh::Reply::{queue:host_mesh::ReplyQueue::new(1),token:0L,wake:0L},allow_rig=true)

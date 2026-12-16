@@ -13,7 +13,7 @@ let UPDATES_SEEN : Mutex[Array[host_upkeep::UpdatesDoor]] = Mutex::new([])
 
 fn keep_updates_door(door : Option[host_upkeep::UpdatesDoor]) -> Unit {
   match door {
-    Some(d) => { let held = UPDATES_SEEN.lock(); held.clear(); held.push(d); UPDATES_SEEN.unlock() }
+    Some(d) => { UPDATES_SEEN.with_lock(fn(held) { held.clear(); held.push(d) }) }
     None => ()
   }
 }

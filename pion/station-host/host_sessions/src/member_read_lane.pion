@@ -366,41 +366,41 @@ pub fn start_member_read_lane(w : World, s : Scope, data : String, cores : Int) 
 
 // The lane of its store from now on, in the place of one before it.
 fn register_lane(lane : MemberReadLane) -> Unit {
-  let all = MEMBER_READ_LANES.lock()
-  let kept : Array[MemberReadLane] = []
-  for l in all {
-    if l.path != lane.path { kept.push(l) }
-  }
-  all.clear()
-  for l in kept { all.push(l) }
-  all.push(lane)
-  MEMBER_READ_LANES.unlock()
+  MEMBER_READ_LANES.with_lock(fn(all) {
+    let kept : Array[MemberReadLane] = []
+    for l in all {
+      if l.path != lane.path { kept.push(l) }
+    }
+    all.clear()
+    for l in kept { all.push(l) }
+    all.push(lane)
+  })
 }
 
 /// The lane of `data`'s store, where one was started.
 pub fn member_read_lane_for(data : String) -> Option[MemberReadLane] {
   let want = canonical_db_path(data + "/stillfail.db")
-  let all = MEMBER_READ_LANES.lock()
   let mut out : Option[MemberReadLane] = None
-  for l in all {
-    if l.path == want { out = Some(l) }
-  }
-  MEMBER_READ_LANES.unlock()
+  MEMBER_READ_LANES.with_lock(fn(all) {
+    for l in all {
+      if l.path == want { out = Some(l) }
+    }
+  })
   out
 }
 
 /// Ends the lane of `data`'s store: what it holds still is refused, its threads end.
 pub fn stop_member_read_lane(data : String) -> Unit {
   let want = canonical_db_path(data + "/stillfail.db")
-  let all = MEMBER_READ_LANES.lock()
-  let kept : Array[MemberReadLane] = []
   let gone : Array[MemberReadLane] = []
-  for l in all {
-    if l.path == want { gone.push(l) } else { kept.push(l) }
-  }
-  all.clear()
-  for l in kept { all.push(l) }
-  MEMBER_READ_LANES.unlock()
+  MEMBER_READ_LANES.with_lock(fn(all) {
+    let kept : Array[MemberReadLane] = []
+    for l in all {
+      if l.path == want { gone.push(l) } else { kept.push(l) }
+    }
+    all.clear()
+    for l in kept { all.push(l) }
+  })
   for l in gone { l.close() }
 }
 
@@ -563,19 +563,16 @@ pub fn MemberReadLane::hold_next(self : MemberReadLane, entered : Channel[Bool],
 // (tests: the actor waiting for this ask's read is told it ran, `set_read_lane_inline`)
 fn MemberReadLane::ran(self : MemberReadLane, token : Option[Int64]) -> Unit {
   let t = match token { Some(t) => t; None => return }
-  let ws = self.waited.lock()
-  if ws.length() == 0 {
-    self.waited.unlock()
-    return
-  }
-  let mut found : Option[Channel[Bool]] = None
-  let kept : Array[(Int64, Channel[Bool])] = []
-  for x in ws {
-    if found.is_none() && x.0 == t { found = Some(x.1) } else { kept.push(x) }
-  }
-  ws.clear()
-  for x in kept { ws.push(x) }
-  self.waited.unlock()
+  let found = self.waited.with_lock(fn(ws) {
+    let mut found : Option[Channel[Bool]] = None
+    let kept : Array[(Int64, Channel[Bool])] = []
+    for x in ws {
+      if found.is_none() && x.0 == t { found = Some(x.1) } else { kept.push(x) }
+    }
+    ws.clear()
+    for x in kept { ws.push(x) }
+    found
+  })
   match found {
     Some(ch) => { let _ = ch.send(true) }
     None => ()
@@ -765,11 +762,11 @@ fn view_later(owner : TurnOwner, ask : host_mesh::MemberAsk, path : String, afte
 }
 
 fn keep_read(data : String, r : LaneRead) -> host_http::Reply {
-  let kept = READS_KEPT.lock()
-  let mine = match kept.get(data) { Some(a) => a; None => [] }
-  mine.push(r)
-  kept.set(data, mine)
-  READS_KEPT.unlock()
+  READS_KEPT.with_lock(fn(kept) {
+    let mine = match kept.get(data) { Some(a) => a; None => [] }
+    mine.push(r)
+    kept.set(data, mine)
+  })
   later_reply(data)
 }
 
@@ -830,10 +827,12 @@ pub fn set_read_lane_inline(data : String, on : Bool) -> Unit {
 
 /// Detach this request's reads before yielding so another request cannot hand them on.
 fn take_kept_reads(data : String) -> Array[LaneRead] {
-  let kept = READS_KEPT.lock()
-  let mine = match kept.get(data) { Some(a) => a; None => [] }
-  let _ = kept.remove(data)
-  READS_KEPT.unlock()
+  let mine : Array[LaneRead] = []
+  READS_KEPT.with_lock(fn(kept) {
+    let batch = match kept.get(data) { Some(a) => a; None => [] }
+    let _ = kept.remove(data)
+    for item in batch { mine.push(item) }
+  })
   mine
 }
 

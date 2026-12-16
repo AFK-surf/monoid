@@ -418,23 +418,21 @@ let COLD_CATALOG : Mutex[Array[(String,String,Option[base_codec::Json])]] = Mute
 
 fn cold_catalog_models(data : String) -> Option[base_codec::Json] {
   let stamp = match station_sys::stat_raw(data + "/model-catalog.json") { Some(s) => s; None => return None }
-  let saved = COLD_CATALOG.lock()
-  for entry in saved {
-    if entry.0 == data && entry.1 == stamp {
-      let models = entry.2
-      COLD_CATALOG.unlock()
-      return models
+  let mut cached : Option[Option[base_codec::Json]] = None
+  COLD_CATALOG.with_lock(fn(saved) {
+    for entry in saved {
+      if entry.0 == data && entry.1 == stamp { cached = Some(entry.2); break }
     }
-  }
-  COLD_CATALOG.unlock()
+  })
+  if let Some(models) = cached { return models }
   let models = catalog_models_in(data)
   // A transient read failure must not hide an unchanged catalog forever.
   if models.is_none() { return None }
-  let next = COLD_CATALOG.lock()
-  // Keep the identity read before the file: a replacement during the read will invalidate it next time.
-  next.clear()
-  next.push((data,stamp,models))
-  COLD_CATALOG.unlock()
+  COLD_CATALOG.with_lock(fn(next) {
+    // Keep the identity read before the file: a replacement during the read will invalidate it next time.
+    next.clear()
+    next.push((data,stamp,models))
+  })
   models
 }
 

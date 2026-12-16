@@ -34,11 +34,11 @@ fn UsageCounter::new() -> UsageCounter {
 }
 
 fn UsageCounter::take_counted(self : UsageCounter) -> Array[String] {
-  let q = self.usage_ready.lock()
   let out : Array[String] = []
-  for k in q { out.push(k) }
-  q.clear()
-  self.usage_ready.unlock()
+  self.usage_ready.with_lock(fn(q) {
+    for k in q { out.push(k) }
+    q.clear()
+  })
   out
 }
 
@@ -491,14 +491,15 @@ fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : 
   let kept_files = host_runtime::Told::new(host_runtime::Live::UsageCounterFiles)
   let mut first_sweep = true
   while self.wake.recv().is_some() && !host_runtime::cancelled(stop) {
-    let pending = self.pending.lock()
-    let keys = pending.keys()
-    let batch : Array[(String, Int64)] = []
-    for k in keys {
-      batch.push((k, pending[k]))
-      let _ = pending.remove(k)
-    }
-    self.pending.unlock()
+    let (keys, batch) = self.pending.with_lock(fn(pending) {
+      let keys = pending.keys()
+      let batch : Array[(String, Int64)] = []
+      for k in keys {
+        batch.push((k, pending[k]))
+        let _ = pending.remove(k)
+      }
+      (keys, batch)
+    })
     let homes : Array[base_codec::Json] = []
     match disk_json(w, data + "/config.json") { Ok(cfg) => match prop(cfg, "profiles") {
       Arr(ps) => { for p in ps { let h = field(p, "home"); if h != "" { homes.push(base_codec::json_str(if h.starts_with("/") { h } else { data + "/" + h })) } } }

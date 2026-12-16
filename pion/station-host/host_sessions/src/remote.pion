@@ -717,8 +717,9 @@ fn Remoting::tool(self : Remoting, name : String, session : String, args : base_
 fn Remoting::archived(self : Remoting, session : String) -> Unit {
   self.notices.clear(session)
   self.close_session(session)
-  let _ = self.computer_trees.lock().remove(session)
-  self.computer_trees.unlock()
+  self.computer_trees.with_lock(fn(items) {
+    let _ = items.remove(session)
+  })
   let _ = self.computer_views.close_session(session)
   let now = (self.now_fn)()
   match self.hosts { Some(h) => { let _ = h.remote.close_session(session, now, fn(_ : Result[base_codec::Json, String]) -> Unit { () }) }; None => () }

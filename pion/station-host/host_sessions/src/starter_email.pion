@@ -207,17 +207,18 @@ fn starter_email_waits_delay_ms(now_mono : Int64) -> Int64 {
 let STARTER_EMAIL_FIRED : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
 
 fn starter_email_waits_due(now_mono : Int64) -> Bool {
-  let w = STARTER_EMAIL_WAITS.lock()
-  let due = STARTER_EMAIL_FIRED.with_lock(fn(f) {
-    let mut due = false
-    for k in w.keys() {
-      match w.get(k) {
-        Some(u) if u <= now_mono && !f.contains(k) => { f.set(k, true); due = true }
-        _ => ()
+  let due = STARTER_EMAIL_WAITS.with_lock(fn(w) {
+    let due = STARTER_EMAIL_FIRED.with_lock(fn(f) {
+      let mut due = false
+      for k in w.keys() {
+        match w.get(k) {
+          Some(u) if u <= now_mono && !f.contains(k) => { f.set(k, true); due = true }
+          _ => ()
+        }
       }
-    }
+      due
+    })
     due
   })
-  STARTER_EMAIL_WAITS.unlock()
   due
 }

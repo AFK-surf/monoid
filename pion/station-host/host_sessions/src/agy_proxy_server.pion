@@ -320,10 +320,9 @@ fn ProxyServerState::emit_signal(self : ProxyServerState, event : String, level 
   let _ = agy_proxy_write_signal(self.cfg.state_dir, sig)
   match self.cfg.signal_sink {
     Some(mu) => {
-      let arr = mu.lock()
-      arr.push(sig)
-      mu.set(arr)
-      mu.unlock()
+      mu.with_lock(fn(arr) {
+        arr.push(sig)
+      })
     }
     None => ()
   }
