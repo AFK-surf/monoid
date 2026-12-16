@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +10,7 @@ import type { Hub } from "../src/sessions/hub.ts";
 import { chatList } from "../src/sessions/others.ts";
 import { pionBinary } from "../src/read/mb-reader.ts";
 import { readersOf } from "./reference.ts";
-import { type ChatListFilter, type RecentChatList, searchChats, RECENT_CHAT_LIST, SEARCH_SCAN_LIST, SEARCH_SCAN_LIST_KEYS, SEARCH_SCAN_LIST_WIDE } from "../src/store/chat-list.ts";
+import { type ChatListFilter, type RecentChatList, searchChats, searchScan, RECENT_CHAT_LIST, SEARCH_SCAN_LIST, SEARCH_SCAN_LIST_KEYS, SEARCH_SCAN_LIST_WIDE } from "../src/store/chat-list.ts";
 import { Store } from "../src/store/store.ts";
 
 for (const reader of [false, true]) test(`searching chats does not read people or other unused details (reader ${reader})`, async () => {
@@ -203,4 +204,132 @@ test("nonstandard page arguments keep the original search and its coercions", ()
       assert.deepEqual(seen, [f.archived !== undefined || f.project !== undefined ? SEARCH_SCAN_LIST_WIDE : SEARCH_SCAN_LIST_KEYS]);
     }
   } finally { store.close(); }
+});
+
+for (const reader of [false, true]) test(`chat filters agree with the original predicates (reader ${reader})`,
+  { skip: reader && !binary ? "the reader is not built here" : false }, async () => {
+  const data = mkdtempSync(join(tmpdir(), "chat-filters-"));
+  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+  const db = store.db;
+  const program = reader ? readersOf(data, binary) : null;
+  const ids = async (ws: string | null, query: string, filter: ChatListFilter) => {
+    const result: RecentChatList = program
+      ? JSON.parse(await program.read("searchChatList", { ws, home: "home", query, limit: 50, ...filter }, "en"))
+      : store.searchChatList(ws, "home", 50, query, filter);
+    assert.equal(result.total, result.threads.length);
+    return result.threads.map(t => t.thread.id);
+  };
+  try {
+    for (const key of ["live", "past", "away"]) {
+      store.insertSession({ key, connect: "ember", runtime: "claude", profile: "cc", workspace: "/work",
+        token: key, createdAt: 1, lastActiveAt: 1, ws: key === "away" ? "other" : "home" });
+    }
+    // TEXT affinity would turn the integer into a string before either predicate could read it.
+    db.exec(`UPDATE sessions SET archived_at=0 WHERE key='past';
+      DROP INDEX threads_project;
+      ALTER TABLE threads RENAME COLUMN project TO old_project;
+      ALTER TABLE threads ADD COLUMN project;
+      CREATE INDEX threads_project ON threads(project,id) WHERE project IS NOT NULL AND project != '';`);
+    for (const [i, home] of ["live", "missing", "past", null, "live", "past", "away"].entries()) {
+      const id = store.openThread("ember", "CHAT", String(i), "needle", null).id;
+      if (home && i !== 2 && i !== 1) store.joinThread(id, home, "ember");
+      db.prepare("UPDATE threads SET home=?, created_at=?, hidden_at=?, project=? WHERE id=?")
+        .run(home, id, i === 4 ? 0 : null, [null, "", null, "123", "target", "target", "target"][i]!, id);
+    }
+    db.exec("UPDATE threads SET project=123 WHERE id=3");
+    assert.equal(db.prepare("SELECT typeof(project) AS t FROM threads WHERE id=3").get()?.t, "integer");
+    for (const query of ["", "needle"]) {
+      assert.deepEqual(await ids(null, query, { archived: false }), [7, 4, 3, 2, 1]);
+      assert.deepEqual(await ids(null, query, { archived: true }), [6, 5]);
+      assert.deepEqual(await ids(null, query, { project: "" }), [3, 2, 1]);
+      assert.deepEqual(await ids(null, query, { project: "123" }), [4]);
+      for (const ws of [null, "home", "other"]) {
+        for (const project of [undefined, "", "123", "target"]) {
+          for (const archived of [undefined, false, true]) {
+            const args: (string | number | null)[] = [ws, "home"];
+            if (project !== undefined) args.push(project);
+            if (archived !== undefined) args.push(Number(archived));
+            const original = searchScan(false, false, project !== undefined, archived !== undefined);
+            const expected = db.prepare(original + " ORDER BY t.id DESC").all(...args).map(r => r.id);
+            assert.deepEqual(await ids(ws, query, { project, archived }), expected);
+          }
+        }
+      }
+    }
+    db.exec("DROP INDEX threads_project");
+    for (const query of ["", "needle"]) assert.deepEqual(await ids(null, query, { project: "target" }), [7, 6, 5]);
+    db.exec("ALTER TABLE threads RENAME COLUMN hidden_at TO old_hidden_at");
+    for (const query of ["", "needle"]) assert.deepEqual(await ids(null, query, { archived: false }), [7, 5, 4, 3, 2, 1]);
+    db.exec("ALTER TABLE threads RENAME COLUMN project TO missing_project");
+    for (const query of ["", "needle"]) assert.deepEqual(await ids(null, query, { project: "target" }), []);
+  } finally {
+    program?.close();
+    store.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("chat search seeks the project at 1x, 3x and 10x unrelated threads", () => {
+  const data = mkdtempSync(join(tmpdir(), "chat-project-"));
+  const path = join(data, "stillfail.db");
+  const store = Store.open(path, join(data, "archive"));
+  const db = store.db;
+  try {
+    const capture = (ws: string | null, query: string, filter: ChatListFilter) => {
+      const statements: string[] = [];
+      const observed = new Proxy(db, {
+        get(target, key) {
+          if (key === "prepare") return (sql: string) => { statements.push(sql); return target.prepare(sql); };
+          return Reflect.get(target, key, target);
+        },
+      });
+      searchChats(observed, ws, "home", 10, query, () => null, undefined, filter);
+      const sql = statements[0];
+      const params: (string | number | null)[] = ws !== null || query ? [ws, "home"] : [];
+      if (filter.project) params.push(filter.project);
+      if (!query) params.push(10, 0);
+      const plan = db.prepare("EXPLAIN QUERY PLAN " + sql).all(...params).map(row => String(row.detail));
+      if (filter.project) {
+        assert.ok(plan.includes("SEARCH t USING INDEX threads_project (project=?)"), plan.join("\n"));
+        assert.ok(!plan.some(line => /^SCAN t(\s|$)/.test(line)), plan.join("\n"));
+      } else {
+        assert.equal(plan.filter(line => line.startsWith("CORRELATED")).length, 2, plan.join("\n"));
+      }
+      return [sql, params];
+    };
+    capture(null, "", { archived: false });
+    const queries = [
+      capture(null, "", { project: "target" }),
+      capture("home", "", { project: "target", archived: false }),
+      capture(null, "target", { project: "target", archived: false }),
+    ];
+    // node:sqlite has no progress handler. Step the captured statements on the same file.
+    const samples = [100, 300, 1000].map(noise => {
+      db.prepare(`WITH RECURSIVE x(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM x WHERE i<?)
+        INSERT OR IGNORE INTO threads(id,surface,channel,thread_ts,created_at,title,project,hidden_at)
+        SELECT i,'ember','CHAT',i,i,'target',CASE WHEN i<=10 THEN 'target' ELSE 'other' END,CASE WHEN i>10 THEN 1 END FROM x`).run(noise + 10);
+      return JSON.parse(execFileSync("python3", ["-c", `
+import json, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+samples = []
+def step():
+    global steps
+    steps += 1
+for sql, args in json.load(sys.stdin):
+    db.execute(sql, args).fetchall()
+    steps = 0
+    db.set_progress_handler(step, 1)
+    rows = db.execute(sql, args).fetchall()
+    db.set_progress_handler(None, 0)
+    assert len(rows) == 10 and steps > 0
+    samples.append(steps)
+print(json.dumps(samples))
+`, path], { input: JSON.stringify(queries), encoding: "utf8" }));
+    });
+    assert.deepEqual(samples[1], samples[0]);
+    assert.deepEqual(samples[2], samples[0]);
+  } finally {
+    store.close();
+    rmSync(data, { recursive: true, force: true });
+  }
 });
