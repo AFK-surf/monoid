@@ -30,6 +30,15 @@ fn budget_archive_counts(g : Budgets, world : World) -> Result[Unit, String] {
   let _ = d.snapshot([ba_archived(d,5,"maple")])?
   d.log.clear()
   ensure(j_i(d.archive(11,jobj([]))?,"total") == 31,"updated total")?
+  let counted_top : Array[base_codec::Json] = []
+  for q in d.log {
+    if q.sql.contains("chat_station_archive_project_top") && q.sql.contains("GROUP BY coalesce(c.project, '')") { counted_top.push(jarr(q.params)) }
+  }
+  ba_eq(jarr(counted_top),jarr([jarr([js(BA_ST)])]),"stations counted top")?
+  ensure(j_i(d.archive(12,jobj([("subchats", jb(true))]))?,"total") == 31,"all total")?
+  let _ = d.snapshot([ba_archived(d,6,"maple")])?
+  d.log.clear()
+  ensure(j_i(d.archive(13,jobj([("subchats", jb(true))]))?,"total") == 32,"updated all total")?
   let counted : Array[base_codec::Json] = []
   for q in d.log {
     if q.sql.starts_with("SELECT count(*) FROM chat WHERE ") && q.sql.contains("archived = 1") { counted.push(jarr(q.params)) }
@@ -38,27 +47,28 @@ fn budget_archive_counts(g : Budgets, world : World) -> Result[Unit, String] {
   Ok(())
 }
 
-/// archive reads a newer read-only account without chat_station_archive
+/// archive reads a newer read-only account without chat_station_archive or _top indexes
 fn budget_future_archive(g : Budgets, world : World) -> Result[Unit, String] {
   let d = g.list(0,10)?
   d.put("INSERT INTO chat(station, archived, id, ord, archived_mark, archived_at, json) VALUES (?, 1, 'kept', 1, 1, ?, '{}')",[js(BA_ST),ji64(BA_NOW)])?
-  d.exec("DROP INDEX chat_station_archive; PRAGMA user_version = 1000")?
+  d.exec("DROP INDEX chat_station_archive; DROP INDEX chat_archive_top; DROP INDEX chat_station_archive_top; DROP INDEX chat_station_archive_project_top; DROP INDEX chat_tag_archive_top; PRAGMA user_version = 1000")?
   d.close()
   let future = ba_open(g.dir+"/account-"+g.serial.to_string(),["maple"],future=true)?
   g.dbs.push(future)
   ensure(future.count.writes == 0,"writes opening future account")?
   ba_total(future.archive(30,jobj([]))?,["kept"],1)?
+  ba_total(future.archive(31,jobj([("subchats", jb(true))]))?,["kept"],1)?
   ensure(future.count.writes == 0,"writes reading future archive")?
   Ok(())
 }
 
-fn ba_seek(d : BudgetDb,q : BudgetQuery) -> Result[Unit,String] {
+fn ba_seek(d : BudgetDb,q : BudgetQuery,idx : String = "chat_station_archive_top") -> Result[Unit,String] {
   for analyze in [false,true] {
     if analyze { d.gs.exec("ANALYZE")? }
     let lines = d.gs.plan(q.sql,q.params)?
     let mut seek = false
     for line in lines {
-      if ba_word(line,"chat_station_archive") && line.contains("(station=?") { seek = true }
+      if ba_word(line,idx) && line.contains("(station=?") { seek = true }
       ensure(!ba_lower(line).contains("temp b-tree"),line)?
     }
     ensure(seek,lines.join("\n"))?
@@ -89,6 +99,11 @@ fn budget_archive_ties(g : Budgets, world : World) -> Result[Unit, String] {
       }
     }
     ba_eq(jarr(windows),jarr([ba_seq(1,10)]),"tied archive")?
+    d.log.clear()
+    ensure(j_i(d.archive(31,jobj([("subchats", jb(true))]))?,"total") == size,"archive all size")?
+    for q in d.log {
+      if q.sql.starts_with(BA_WINDOW) { ba_seek(d,q,idx="chat_station_archive")? }
+    }
   }
   Ok(())
 }
@@ -116,6 +131,11 @@ fn budget_archive_search(g : Budgets, world : World) -> Result[Unit, String] {
     }
   }
   ensure(plans == 3,"search plans")?
+  d.log.clear()
+  ba_eq(ba_list(d.archive(35,jobj([("q", js("warp")), ("subchats", jb(true))]))?),ba_ids(["k-ascii-last"]),"warp all")?
+  for q in d.log {
+    if q.sql.starts_with(BA_WINDOW) && q.sql.contains("instr(lower(replace") { ba_seek(d,q,idx="chat_station_archive")? }
+  }
   ba_eq(ba_get(d.archive(34,jobj([("q", js(repeat_str("长",300)))]))?,"total"),ji(0),"long query")? // non-ui: search and wire fixture
   Ok(())
 }
@@ -153,12 +173,41 @@ fn budget_archive_filters(g : Budgets, world : World) -> Result[Unit, String] {
     if ba_archive_window(q.sql) && (q.sql.contains("chat_tag") || q.sql.contains("coalesce(c.project")) {
       let plan = d.gs.plan(q.sql,q.params)?.join("\n")
       ensure(!ba_lower(plan).contains("temp b-tree"),plan)?
-      if q.sql.contains("chat_tag_archive") { ensure(ba_word(plan,"chat_tag_archive"),plan)? }
-      else if q.sql.contains("coalesce(c.project, '') = ?") { ensure(ba_word(plan,"chat_station_archive_project"),plan)? }
+      if q.sql.contains("chat_tag_archive_top") { ensure(ba_word(plan,"chat_tag_archive_top"),plan)? }
+      else if q.sql.contains("coalesce(c.project, '') = ?") { ensure(ba_word(plan,"chat_station_archive_project_top"),plan)? }
       filtered += 1
     }
   }
   ensure(filtered >= 5,"filtered statement count")?
+  // Also verify subchats: true walks the full archive indexes with zero temp B-tree.
+  d.log.clear()
+  for i,sub in [jobj([("subchats", jb(true))]),jobj([("project", js("monoid")), ("subchats", jb(true))]),jobj([("tag", js("bug")), ("subchats", jb(true))])] {
+    let _ = d.archive(55+i,sub)?
+  }
+  let mut filtered_all = 0
+  for q in d.log {
+    if ba_archive_window(q.sql) && (q.sql.contains("chat_tag") || q.sql.contains("coalesce(c.project")) {
+      let plan = d.gs.plan(q.sql,q.params)?.join("\n")
+      ensure(!ba_lower(plan).contains("temp b-tree"),plan)?
+      if q.sql.contains("chat_tag_archive ") { ensure(ba_word(plan,"chat_tag_archive"),plan)? }
+      else if q.sql.contains("coalesce(c.project, '') = ?") { ensure(ba_word(plan,"chat_station_archive_project"),plan)? }
+      filtered_all += 1
+    }
+  }
+  ensure(filtered_all >= 2,"filtered all statement count")?
+  // Add a led subchat with its own project and verify filtersVersion matches archive.filters(subchats: true) and differs from default.
+  let sub_at = ji64(BA_NOW - 500L)
+  let sub_row = jobj([("title", js("Sub led")), ("project", js("sub-only")), ("opener", jobj([("led", jb(true))])), ("archived", jobj([("at", sub_at), ("by", js("manual"))]))])
+  d.put("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,led,json) VALUES (?,1,'sub-led',5,205,'sub-led','Sub led',1,?,'sub-only',1,?)",
+    [js(BA_ST),sub_at,js(encoded(sub_row))])?
+  d.core.stop()
+  d.core = sync::ClientCore::new("ws",BA_ST,d.rt,d.db,noop_transport(),fn() -> Unit {})
+  let v_top = d.archive(60,jobj([]))?
+  let f_top = d.filters(61,jobj([("limit", ji(50))]))?
+  let v_all = d.archive(62,jobj([("subchats", jb(true))]))?
+  let f_all = d.filters(63,jobj([("limit", ji(50)), ("subchats", jb(true))]))?
+  ensure(j_s(v_top,"filtersVersion") == j_s(f_top,"version") && j_s(v_top,"filtersVersion") != "","top filtersVersion")?
+  ensure(j_s(v_all,"filtersVersion") == j_s(f_all,"version") && j_s(v_all,"filtersVersion") != j_s(v_top,"filtersVersion"),"all filtersVersion differs")?
   for i in [0,1,3,6] {
     let v = d.archive(48,subs[i])?
     ba_eq(ba_get(v,"projects"),ba_ids(["monoid"]),"projects")?

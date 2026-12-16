@@ -500,7 +500,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
           collections::opt_map(workspace(), fn(w) { sfbase::workspace_projects_on(src, w.id) }).unwrap_or(false)
         }
         let archive_panel_on = fn() {
-          shown() == "archive" && collections::opt_map(workspace(), fn(w) { archive_side_has_filters(w.id) }).unwrap_or(false)
+          shown() == "archive"
         }
         let narrowed = fn() {
           match workspace() {
@@ -511,7 +511,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         sidebar_glass_node(k, "sidebar/filter", fn() {
           match workspace() {
             Some(w) => {
-              let summary = sfpages::filter_summary(src, w.id, shown(), archive_project=archive_side.project.get(), archive_tag=archive_side.tag.get())
+              let summary = sfpages::filter_summary(src, w.id, shown(), archive_project=archive_side.project.get(), archive_tag=archive_side.tag.get(), archive_include_subchats=archive_side.include_subchats.get())
               if summary != "" {
                 sf::t("web-main.filter.chats.named", args=[("named", summary)])
               } else {
@@ -550,7 +550,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         let tip_text = fn() {
           match workspace() {
             Some(w) => {
-              let summary = sfpages::filter_summary(src, w.id, shown(), archive_project=archive_side.project.get(), archive_tag=archive_side.tag.get())
+              let summary = sfpages::filter_summary(src, w.id, shown(), archive_project=archive_side.project.get(), archive_tag=archive_side.tag.get(), archive_include_subchats=archive_side.include_subchats.get())
               if summary != "" {
                 sf::t("web-main.filter.chats.named", args=[("named", summary)])
               } else {
@@ -565,7 +565,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         sf::action_box_node(k, fn() {
           match workspace() {
             Some(w) => {
-              let summary = sfpages::filter_summary(src, w.id, shown(), archive_project=archive_side.project.get(), archive_tag=archive_side.tag.get())
+              let summary = sfpages::filter_summary(src, w.id, shown(), archive_project=archive_side.project.get(), archive_tag=archive_side.tag.get(), archive_include_subchats=archive_side.include_subchats.get())
               if summary != "" {
                 sf::t("web-main.filter.chats.named", args=[("named", summary)])
               } else {

@@ -7,6 +7,8 @@ pub struct ArchiveStationFilters {
   pub mut rev : Int
   pub mut projects : Option[Array[(String, Int)]]
   pub mut tags : Option[Array[(String, Int)]]
+  pub mut top_projects : Option[Array[(String, Int)]]
+  pub mut top_tags : Option[Array[(String, Int)]]
 }
 
 /// Per-station archive filter stats cache with monotonic snapshot revision and independent project/tag invalidation.
@@ -25,14 +27,20 @@ pub fn ArchiveFiltersCache::get(self : ArchiveFiltersCache, station : String) ->
 
 pub fn ArchiveFiltersCache::invalidate_projects(self : ArchiveFiltersCache, station : String) -> Unit {
   match self.entries.get(station) {
-    Some(entry) => entry.projects = None
+    Some(entry) => {
+      entry.projects = None
+      entry.top_projects = None
+    }
     None => ()
   }
 }
 
 pub fn ArchiveFiltersCache::invalidate_tags(self : ArchiveFiltersCache, station : String) -> Unit {
   match self.entries.get(station) {
-    Some(entry) => entry.tags = None
+    Some(entry) => {
+      entry.tags = None
+      entry.top_tags = None
+    }
     None => ()
   }
 }
@@ -50,11 +58,44 @@ pub fn ArchiveFiltersCache::put(
   station : String,
   projects : Array[(String, Int)],
   tags : Array[(String, Int)],
+  include_subchats : Bool,
 ) -> ArchiveStationFilters {
   self.rev += 1
-  let entry = ArchiveStationFilters::{ rev: self.rev, projects: Some(projects), tags: Some(tags) }
-  self.entries.set(station, entry)
-  entry
+  match self.entries.get(station) {
+    Some(existing) => {
+      existing.rev = self.rev
+      if include_subchats {
+        existing.projects = Some(projects)
+        existing.tags = Some(tags)
+      } else {
+        existing.top_projects = Some(projects)
+        existing.top_tags = Some(tags)
+      }
+      existing
+    }
+    None => {
+      let entry = if include_subchats {
+        ArchiveStationFilters::{ rev: self.rev, projects: Some(projects), tags: Some(tags), top_projects: None, top_tags: None }
+      } else {
+        ArchiveStationFilters::{ rev: self.rev, projects: None, tags: None, top_projects: Some(projects), top_tags: Some(tags) }
+      }
+      self.entries.set(station, entry)
+      entry
+    }
+  }
+}
+
+fn archive_doc_led(doc : Option[base_codec::Json]) -> Bool {
+  match doc {
+    Some(d) => match base_codec::json_get(d, "opener") {
+      Some(op) => match base_codec::json_get(op, "led") {
+        Some(base_codec::Json::Bool(true)) => true
+        _ => false
+      }
+      None => false
+    }
+    None => false
+  }
 }
 
 fn archive_doc_marked(doc : Option[base_codec::Json]) -> Bool {
@@ -107,9 +148,10 @@ pub fn archive_filter_delta(before : Option[base_codec::Json], after : Option[ba
   if !b_arch && !a_arch {
     return (false, false)
   }
-  let projects_changed = b_arch != a_arch || archive_doc_project(before) != archive_doc_project(after)
+  let led_changed = b_arch && a_arch && archive_doc_led(before) != archive_doc_led(after)
+  let projects_changed = b_arch != a_arch || led_changed || archive_doc_project(before) != archive_doc_project(after)
   let b_tags = if b_arch { archive_doc_tags(before) } else { [] }
   let a_tags = if a_arch { archive_doc_tags(after) } else { [] }
-  let tags_changed = (b_tags.length() > 0 || a_tags.length() > 0) && (b_arch != a_arch || !archive_tags_same(b_tags, a_tags))
+  let tags_changed = (b_tags.length() > 0 || a_tags.length() > 0) && (b_arch != a_arch || led_changed || !archive_tags_same(b_tags, a_tags))
   (projects_changed, tags_changed)
 }

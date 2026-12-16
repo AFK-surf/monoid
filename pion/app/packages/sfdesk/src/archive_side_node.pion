@@ -48,13 +48,7 @@ fn archive_side_view(ws : String) -> Option[codec::Json] {
 ///|
 /// Whether the desktop archive sidebar has an active project or tag filter.
 fn archive_side_filtered() -> Bool {
-  sfpages::archive_filter_active(archive_side.project.get(), archive_side.tag.get())
-}
-
-///|
-/// Whether the desktop archive sidebar has filter candidates or an active filter for workspace `ws`.
-fn archive_side_has_filters(ws : String) -> Bool {
-  sfpages::archive_filter_has_candidates(archive_side_view(ws), archive_side.project.get(), archive_side.tag.get())
+  sfpages::archive_filter_active(archive_side.project.get(), archive_side.tag.get(), include_subchats=archive_side.include_subchats.get())
 }
 
 ///|
@@ -64,8 +58,9 @@ fn archive_side_filter(src : sfbase::Source, ws : String) -> sfpages::ArchiveFil
     value: fn() { archive_side_view(ws) },
     project: archive_side.project,
     tag: archive_side.tag,
+    include_subchats: archive_side.include_subchats,
     on_change: fn() { archive_side.limit.set(archive_side_page) },
-    call_filters: fn(q, off, lim, ver, done) { sfpages::archive_filters_ask(src.call, ws, q, off, lim, ver, done) },
+    call_filters: fn(q, off, lim, ver, done) { sfpages::archive_filters_ask(src.call, ws, q, off, lim, ver, done, include_subchats=archive_side.include_subchats.untracked()) },
   }
 }
 
@@ -80,6 +75,7 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
     if switched {
       archive_side.project.set(Option::None)
       archive_side.tag.set(Option::None)
+      archive_side.include_subchats.set(false)
       archive_side.limit.set(archive_side_page)
       archive_side.last = Option::None
       archive_side.last_ws = ""
@@ -95,7 +91,7 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
     if archive_side.q.get() != "" {
       p.set("q", codec::Json::String(archive_side.q.get()))
     }
-    sfpages::archive_filter_put(p, archive_side.project.get(), archive_side.tag.get())
+    sfpages::archive_filter_put(p, archive_side.project.get(), archive_side.tag.get(), include_subchats=archive_side.include_subchats.get())
     p
   }
   // (what it is filtered by, in a word: another is a list anew, as other words looked for are)
@@ -104,7 +100,7 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
       Some(name) => "p:" + name
       Option::None => ""
     }
-    p + "\u{1}" + archive_side.tag.untracked().unwrap_or("")
+    p + "\u{1}" + archive_side.tag.untracked().unwrap_or("") + "\u{1}" + (if archive_side.include_subchats.untracked() { "1" } else { "0" })
   }
   let topic = fn() { src.topic("archive", asked()).get() }
   // (what the core last answered: shown while what is asked now (other words, a page more) has not come)
@@ -203,7 +199,7 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
   l.grow(.Is(1.0), loc="src/sfdesk/archive_side_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/archive_side_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/archive_side_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
   // (its bar along its right, clear of what is over its top and at its foot: the band, the foot's band)
   let place : view::ListPlace[String] = view::ListPlace::new()
-  l.reacts(fn() { (archive_side.q.get(), archive_side.project.get(), archive_side.tag.get()) }, at_start=false, fn(_) { place.bring("top") })
+  l.reacts(fn() { (archive_side.q.get(), archive_side.project.get(), archive_side.tag.get(), archive_side.include_subchats.get()) }, at_start=false, fn(_) { place.bring("top") })
   l.scrolls_window(scroll, keys, place=place, est=signals::untracked(fn() { sf::theme().chat_list.row_h }), bar=ui::tree_scroll_bar(), top_covered=top, bar_clear=fn() { (top(), foot()) }, near_foot=(1.0, more, fn() { archive_side.limit.set(archive_side.limit.untracked() + archive_side_page) }), reused=fn(k) {
     match collections::ordered_map_get_mapkey(lines.untracked().1, k) {
       Some(ArchiveLine::Row(_, _)) => Some(0)
@@ -245,7 +241,7 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
           }
         })
         Some(ArchiveLine::Filter) =>
-        sfpages::archive_active_filter_bar_node(line, view, archive_side.project, archive_side.tag, fn() { archive_side.limit.set(archive_side_page) }, fn(q, off, lim, ver, done) { sfpages::archive_filters_ask(src.call, signals::untracked(ws), q, off, lim, ver, done) }, px=0.0, along=.Start)
+        sfpages::archive_active_filter_bar_node(line, view, archive_side.project, archive_side.tag, archive_side.include_subchats, fn() { archive_side.limit.set(archive_side_page) }, fn(q, off, lim, ver, done) { sfpages::archive_filters_ask(src.call, signals::untracked(ws), q, off, lim, ver, done, include_subchats=archive_side.include_subchats.untracked()) }, px=0.0, along=.Start)
         Some(.Failing(_)) =>
         side_said_node(line, true, fn() {
           match now() {

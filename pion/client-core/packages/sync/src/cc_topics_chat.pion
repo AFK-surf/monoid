@@ -1073,6 +1073,10 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
       Some(base_codec::Json::Str(t)) if t.length() > 0 => Some(t)
       _ => None
     },
+    include_subchats=match topic.param("subchats") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    },
   ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))

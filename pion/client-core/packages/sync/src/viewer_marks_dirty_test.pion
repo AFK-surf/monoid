@@ -56,7 +56,7 @@ test "viewer marks: cold 500, identical whole, one advance and one omission" {
   ch_must(ts_steps(s).1 == 4, "four reads cover 500 threads with overlapping flags")
   vmd_pending(core, expected)
   let _ = core.take_dirty_rows("", None)
-  let _ = core.rows_memo.archive_filters.put(st, [], [])
+  let _ = core.rows_memo.archive_filters.put(st, [], [], false)
   core.sync_viewer_marks_from_payload(st, whole, true, [], [], [])
   ch_must(ts_steps(s) == (0L, 0), "no post-commit SQL on replay")
   ch_must(core.rows_memo.archive_filters.get(st).is_some(), "replay keeps the memo")
@@ -126,7 +126,7 @@ test "viewer marks: scoped clears, raw affected rows and whole pin deletion" {
 test "viewer marks: failed point read widens the next matching drain even after an identical replay" {
   let (core, _, meter) = marks_flow(effect::Runtime::new())
   let st = ch_st("st1")
-  let _ = core.rows_memo.archive_filters.put(st, [], [])
+  let _ = core.rows_memo.archive_filters.put(st, [], [], false)
   let j = b6e1a_cc_parse("{\"reads\":{\"7\":3}}")
   meter.fail_once = VMD_POINT
   core.sync_viewer_marks_from_payload(st, j, true, [], [], [])
