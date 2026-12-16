@@ -2603,7 +2603,7 @@ jobs:
       - id: pion-cas
         if: runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
-        with: { slot: pipeline-station-host-macos }
+        with: { slot: pipeline-station-host-macos, seed: pipeline-station-host-macos-build }
       - name: Restore pinned host compiler
         if: runner.environment != 'self-hosted'
         uses: actions/cache@v6
