@@ -137,10 +137,10 @@ fn build_overview_fields(
   let cfg = match batch { Some(b) => b.cfg; None => base_codec::json_obj(read_config_obj(w, data)) }
   let arch_base = archiving_from_config(cfg)
   let arch_fields = match arch_base { Obj(fs) => fs; _ => [] }
-  base_codec::json_obj_set(arch_fields, "canEdit", base_codec::json_bool(match viewer { Some(v) => v.role == "owner" || v.role == "admin"; None => true }))
+  base_codec::json_obj_set(arch_fields, "canEdit", base_codec::json_bool(match viewer { Some(v) => v.manages(); None => true }))
   // (what is of the viewer's workspace alone: overview_scope.pion)
   let sight = scope_of(viewer)
-  let manages = match viewer { Some(v) => v.role == "owner" || v.role == "admin"; None => true }
+  let manages = match viewer { Some(v) => v.manages(); None => true }
   let seen_connects = scoped_connect_ids(cfg, sight)
   let (total_sessions, counts_map) = match scoped_session_counts(db, sight, seen_connects.keys()) {
     Ok(pair) => pair

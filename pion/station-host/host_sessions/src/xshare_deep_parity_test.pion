@@ -45,7 +45,7 @@ fn XMesh::add_node(self : XMesh, name : String, station_id : String, home : Stri
     names.set(ws, wname)
     peers.set(ws, ps)
   }
-  let world = XWorld::{ station: station_id, home: home, current: true, origin: "https://still.fail", names: names, peers: peers }
+  let world = XWorld::{ share_workspaces: None, station: station_id, home: home, current: true, origin: "https://still.fail", names: names, peers: peers }
   let x = XShares::{
     w: None, data: dir, plane: plane, box: box, answers: host_mesh::ReplyQueue::new(128), db: db, state: XState::new(), world: world,
     asks: Map::new(), trusts: Map::new(), next: 0L, round: false, outstanding: 0, again: false, pending: false, retry_at: -1L, retry_ms: XSHARE_RETRY_MS,

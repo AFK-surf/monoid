@@ -285,7 +285,7 @@ pub fn send_title_done(
   ws : String,
 ) -> Result[host_http::Reply, String] {
   let ch : Channel[host_http::Reply] = Channel::new(1)
-  let viewer = host_mesh::Viewer::{
+  let viewer = host_mesh::Viewer::{ managed_by_org: false,
     sub: "u1",
     email: "lin@example.com",
     name: "Lin",

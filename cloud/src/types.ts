@@ -416,6 +416,7 @@ export interface OrgMemberView {
 export interface OrgBindingView { workspace: string; workspace_name: string; access: "full" | "oneway"; caps?: OrgStationCap[] }
 
 export interface OrgStationView {
+  org_capable: boolean;
   id: string;
   name: string;
   org_enrolled_at: number | null;

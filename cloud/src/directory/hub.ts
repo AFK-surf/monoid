@@ -136,12 +136,12 @@ export class DirectoryHub {
   }
 
   /** Hub routing summary for a station's `state` frame (full memberships only; rigs never connect to Hub). */
-  stationHubFor(rows: ReadonlyArray<{ workspace: unknown; rig: unknown; hub_enabled: unknown }>): { url: string; workspaces: string[] } | null {
+  stationHubFor(rows: ReadonlyArray<{ workspace: unknown; rig: unknown; access?: unknown; hub_enabled: unknown }>): { url: string; workspaces: string[] } | null {
     const r = this.#routing();
     if (!r) return null;
     const workspaces: string[] = [];
     for (const row of rows) {
-      if (row.rig === 1) continue;
+      if (row.rig === 1 || row.access === "oneway") continue;
       if (r.mode === "all" || row.hub_enabled === 1) {
         const ws = row.workspace as string;
         if (ws && !workspaces.includes(ws)) workspaces.push(ws);

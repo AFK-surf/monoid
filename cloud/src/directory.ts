@@ -88,7 +88,7 @@ export class Directory extends DurableObject<Env> {
       send: (kind, key, body) => this.send(kind, key, body),
       opened: (kind, key) => this.#sockets.opened(kind, key),
       presence: (station) => this.#sockets.presence(station),
-      sendState: (station, urgent) => this.#sockets.sendState(station, urgent),
+      sendState: (station, urgent, capsChanged) => this.#sockets.sendState(station, urgent, capsChanged),
       disconnect: (station) => this.#sockets.disconnect(station),
       frame: (station) => this.#sockets.frame(station),
       said: (station, message, send) => this.#sockets.said(station, message, send),
@@ -497,8 +497,8 @@ export class Directory extends DurableObject<Env> {
     return this.#stations.createProvisionedEnrollment(keyHash, name);
   }
 
-  enroll(token: string, station: string, version: string | null, join = false, locks = false, rig = false): Promise<{ workspace: string; workspace_name: string; name: string; home: string; rig?: { owner: string; owner_email: string; owner_name: string } }> {
-    return this.#stations.enroll(token, station, version, join, locks, rig);
+  enroll(token: string, station: string, version: string | null, join = false, locks = false, rig = false, caps = ""): Promise<{ workspace: string; workspace_name: string; name: string; home: string; rig?: { owner: string; owner_email: string; owner_name: string } }> {
+    return this.#stations.enroll(token, station, version, join, locks, rig, caps);
   }
 
   updateStation(sub: string, workspace: string, station: string, input: { name?: unknown; emoji?: unknown; icon?: unknown }): WorkspaceView {
@@ -517,8 +517,8 @@ export class Directory extends DurableObject<Env> {
     return this.#stations.isStation(station);
   }
 
-  stationConnected(station: string, version: string | null): { frame: string | null; gen: number } {
-    return this.#stations.stationConnected(station, version);
+  stationConnected(station: string, version: string | null, caps = ""): { frame: string | null; gen: number } {
+    return this.#stations.stationConnected(station, version, caps);
   }
 
   stationState(station: string): string | null {

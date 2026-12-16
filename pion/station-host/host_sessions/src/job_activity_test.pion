@@ -73,6 +73,7 @@ test "job activity: rig_ grants distinguish sessions of one peer and the next pa
     reconcile_rig_jobs(jobs, fn(ws : String, peer : String, session : String) -> Bool {
       match rig_workspace_role(dir, ws) {
         WorkspaceRole::Full(_) => true
+        WorkspaceRole::OrgOneway(_, caps) => caps.contains("tasks")
         WorkspaceRole::Unknown(_) => false
         WorkspaceRole::Rig(station) => {
           grants.push(station + ":" + peer + ":" + session)
@@ -156,5 +157,34 @@ test "job catalog RPC keeps strict running thresholds and port replies across jo
   jobs.forget(["a"])
   debug_assert(at(80) is Null, "no port candidate")
   db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "organization grants work without personal approval and stop remote jobs on withdrawal" {
+  let dir = scratch("org-grant")
+  let jobs = activity_test_jobs(dir)
+  let path = dir + "/mesh/cloud.json"
+  let update = fn(cap : String) -> Unit {
+    ds_write(path, "{\"station\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"org\":{\"managed\":true,\"workspaces\":[\"w\"]},\"workspace\":\"home\",\"joined\":[{\"workspace\":\"w\",\"access\":\"oneway\",\"caps\":[\"" + cap + "\"]}]}")
+  }
+  let ask = fn(method : String) -> Result[Bool, String] {
+    check_rig_peer_gate(dir, None, "w", "peer", base_codec::json_obj([("method", base_codec::json_str(method))]))
+  }
+  update("tasks")
+  debug_assert(ask("task.prepare") is Ok(true) && ask("file.get") is Ok(true), "organization preauthorization")
+  debug_assert(ask("vault.run") is Err(_) && ask("rig.device") is Err(_), "unrelated permissions")
+  debug_assert(jobs.load_from_store(station_jobs::JobRecord::{ ..d8p_job_record("job", None, false), session: "remote:w:peer:chat", state: station_jobs::JobState::Queued }), "queued")
+  let stops : Array[String] = []
+  let check = fn() -> Unit {
+    reconcile_rig_jobs(jobs, fn(_ : String, _ : String, _ : String) -> Bool { ask("task.run") is Ok(true) }, fn(id : String) -> Unit { stops.push(id) })
+  }
+  check()
+  debug_assert(stops.length() == 0, "allowed")
+  update("devices")
+  check()
+  debug_assert(stops == ["job"] && ask("rig.describe") is Ok(true) && ask("vault.capture") is Err(_), "tasks removed")
+  ds_write(path, "{}")
+  check()
+  debug_assert(stops.length() == 2 && ask("rig.describe") is Err(_), "workspace removed")
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

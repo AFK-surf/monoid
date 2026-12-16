@@ -76,6 +76,8 @@ struct Served {
 // written to the stream, what the stream brings written to the socket, each side's end passed on to the other, a
 // failure on either ending both.
 struct Pump {
+  workspace : String
+  peer : String
   tcp : Int64
   stream : Int64
   conn : Int64
@@ -429,7 +431,7 @@ fn Plane::tunnel(self : Plane, ws : String, station : String, port : Int, local 
     if greet { let _=self.issue(shell_op("tcp.write",id_arg(tcp),Some(("no "+why+"\n").to_bytes()))) }
     if tcp>=0L { let _=self.issue(shell_op("tcp.close",id_arg(tcp),None)) }
   }
-  let peer=match eligible(store,ws,station,secs) { Some(p) => p; None => { refuse("station has no current admitted peer"); return } }
+  if !forward_allowed(store,ws,station,secs,false) { refuse("station has no current admitted peer"); return }
   if self.net.endpoint<0L { refuse("this station is not on the mesh yet; try again shortly"); return }
   let ips = collect_peer_ips(store, Some(ws), station, secs)
   let addr=self.dial_addr(ws,station,secs)
@@ -468,8 +470,8 @@ fn Plane::forward_ended(self : Plane, local : Int, why : String, mark_down : Boo
 }
 
 // Carries a connection's bytes both ways, `carry` (what came on the stream past its head) written first.
-fn Plane::pump(self : Plane, tcp : Int64, stream : Int64, conn : Int64, local : Int, carry : Bytes, served : Bool = false) -> Unit {
-  let p=Pump::{tcp:tcp,stream:stream,conn:conn,local:local,served:served,up:false,down:false,failed:""}
+fn Plane::pump(self : Plane, tcp : Int64, stream : Int64, conn : Int64, local : Int, carry : Bytes, workspace : String, peer : String, served : Bool = false) -> Unit {
+  let p=Pump::{workspace,peer,tcp:tcp,stream:stream,conn:conn,local:local,served:served,up:false,down:false,failed:""}
   self.fwd_issue(UpRead(p),shell_op("tcp.read",id_arg(tcp),None))
   if carry.length()>0 { self.fwd_issue(DownWrite(p),shell_op("tcp.write",id_arg(tcp),Some(carry))) } else { self.fwd_issue(DownRead(p),mesh_door::direct_istream_read(stream)) }
 }
@@ -643,7 +645,7 @@ fn Plane::tunnel_step(self : Plane, t : Tunnel, d : host_shim::ShellDone, handle
           }
           if t.tcp<0L { self.end_tunnel(t,"",now=now); return }
           if t.greet { let _=self.issue(shell_op("tcp.write",id_arg(t.tcp),Some("ok\n".to_bytes()))) }
-          self.pump(t.tcp,t.stream,t.conn,t.local,t.frame.body())
+          self.pump(t.tcp,t.stream,t.conn,t.local,t.frame.body(),t.workspace,t.peer)
         }
       }
     }
@@ -697,7 +699,7 @@ fn Plane::served_step(self : Plane, s : Served, d : host_shim::ShellDone, handle
         }
         _ => ()
       }
-      if eligible(self.client.store,ws,s.peer,secs).is_none() { self.refuse_served(s,403,"that station is not admitted to this workspace here"); return }
+      if !forward_allowed(self.client.store,ws,s.peer,secs,true) || (!tcp && eligible(self.client.store,ws,s.peer,secs).is_none()) { self.refuse_served(s,403,"that station is not admitted to this workspace here"); return }
       let port=match base_codec::json_get(head,"port") { Some(p) => station_mesh::parse_strict_port(p).unwrap_or(0); None => 0 }
       if port<1 { self.refuse_served(s,400,"port: 1 to 65535"); return }
       match self.reserved(port) { Some(why) => { self.refuse_served(s,403,why); return }; None => () }
@@ -730,7 +732,7 @@ fn Plane::served_step(self : Plane, s : Served, d : host_shim::ShellDone, handle
       s.stage=SAnswer
       self.fwd_issue(Serving(s),mesh_door::direct_istream_write(s.stream,head_line(status_line(200))))
     }
-    SAnswer => self.pump(s.tcp,s.stream,s.conn,0,s.frame.body(),served=true)
+    SAnswer => self.pump(s.tcp,s.stream,s.conn,0,s.frame.body(),served_workspace(s),s.peer,served=true)
     _ => ()
   }
 }
@@ -740,6 +742,7 @@ fn Plane::served_step(self : Plane, s : Served, d : host_shim::ShellDone, handle
 fn eligible_peer_http(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Option[base_codec::Json] {
   if !store.reached || !store.peers_current || store.removed() { return None }
   for m in store.memberships(secs.to_double()) {
+    if m.is_oneway() && (!store.managed_by_org() || m.rig.is_some() || !m.has_cap("devices")) { continue }
     if m.workspace != ws || waiting_for_lock(store, ws, secs) || (m.locked && store.chain(ws=Some(ws)).is_none()) { continue }
     for peer in m.peers {
       if station_common::json_str_field(peer, "id") == Some(id) { return Some(peer) }
@@ -754,4 +757,42 @@ fn Plane::refuse_served(self : Plane, s : Served, status : Int, why : String) ->
   let line=head_line(head)
   let all=station_common::bytes_concat_all([line,why.to_bytes()])
   self.fwd_issue(Serving(s),mesh_door::direct_istream_write(s.stream,all))
+}
+
+fn served_workspace(s : Served) -> String {
+  match s.frame.head { Some(h) => station_common::json_str_field(h, "workspace").unwrap_or(""); None => "" }
+}
+
+fn forward_allowed(store : station_cloud::CloudStore, ws : String, peer : String, secs : Int64, served : Bool) -> Bool {
+  if eligible(store, ws, peer, secs).is_some() { return true }
+  if served { org_oneway_forward_peer(store, ws, peer, secs) } else { org_forward_rig_peer(store, ws, peer, secs) }
+}
+
+// Each stream has its own workspace, even on a shared control connection.
+fn Plane::recheck_forwards(self : Plane, secs : Int64) -> Unit {
+  let store = self.client.store
+  if !store.peers_current && !store.removed() { return }
+  for id in self.forwards.calls.keys() {
+    match self.forwards.calls.get(id) {
+      Some(UpRead(p)) | Some(UpWrite(p)) | Some(DownRead(p)) | Some(DownWrite(p)) => {
+        if p.failed != "" || forward_allowed(store, p.workspace, p.peer, secs, p.served) { continue }
+        p.failed = "forward access withdrawn"
+        p.up = true
+        p.down = true
+        let _ = self.issue(mesh_door::direct_istream_reset(p.stream, 0))
+        self.pump_over(p)
+      }
+      Some(Serving(s)) if !s.gone && (s.stage is SOpen || s.stage is SAnswer) => {
+        if forward_allowed(store, served_workspace(s), s.peer, secs, true) { continue }
+        if s.stage is SOpen { s.gone = true } else { let _ = self.forwards.calls.remove(id) }
+        self.end_served(s)
+      }
+      Some(Tunneling(t)) if !t.gone => {
+        if forward_allowed(store, t.workspace, t.peer, secs, false) { continue }
+        if t.stage is TConnect && t.conn < 0L { t.gone = true } else { let _ = self.forwards.calls.remove(id) }
+        self.end_tunnel(t, "forward access withdrawn")
+      }
+      _ => ()
+    }
+  }
 }

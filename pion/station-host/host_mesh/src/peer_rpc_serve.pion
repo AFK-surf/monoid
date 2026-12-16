@@ -55,7 +55,7 @@ fn Plane::accepted(self : Plane,handle : Int64,now : Int64,secs : Int64) -> Unit
       let mut allowed=false
       if is_peer_http {
         for m in self.client.store.memberships(secs.to_double()) {
-          if eligible_peer_http(self.client.store,m.workspace,id,secs).is_some() { allowed=true; break }
+          if eligible_peer_http(self.client.store,m.workspace,id,secs).is_some() || org_oneway_forward_peer(self.client.store,m.workspace,id,secs) { allowed=true; break }
         }
       } else {
         for m in self.client.store.full_memberships(secs.to_double()) {
@@ -526,7 +526,7 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
   if peer_exchange_eligible(self.client.store,self.client.key.id,env.workspace,q.peer,secs,allow_off).is_none() {
     if eligible_rig_peer(self.client.store,env.workspace,q.peer,secs).is_some() {
       if rig_delegate_method(method) { self.reply(q,station_mesh::encode_peer_answer_err(RIG_CANNOT_DELEGATE,true),None); return }
-      if !is_rig_allowed_rpc_method(method) { self.reply(q,station_mesh::encode_peer_answer_err("method not allowed on rig: "+method,true),None); return }
+      if !restricted_method(self.client.store,env.workspace,secs,method) { self.reply(q,station_mesh::encode_peer_answer_err("method not allowed on rig: "+method,true),None); return }
       q.allow_rig=true
       if method=="rig.added" || method=="rig.proof" { q.bootstrap_peer=true }
       req_is_rig=true
@@ -537,7 +537,7 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
       q.allow_rig=true; q.bootstrap_peer=true; req_is_rig=true; req_bootstrap=true
     } else if rig_delegate_method(method) && rig_peer(self.client.store,env.workspace,q.peer,secs).is_some() {
       self.reply(q,station_mesh::encode_peer_answer_err(RIG_CANNOT_DELEGATE,true),None); return
-    } else if is_rig_outbound_notify(method) && rig_peer(self.client.store,env.workspace,q.peer,secs).is_some() {
+    } else if accepts_rig_notification(self.client.store,env.workspace,q.peer,method,secs) {
       q.allow_rig=true
     } else { self.outside_request(q,env,method,secs); return }
   }

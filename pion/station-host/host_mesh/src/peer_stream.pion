@@ -566,9 +566,9 @@ fn Plane::spool_decide(self : Plane, q : Exchange, secs : Int64) -> Option[Strin
     if eligible_rig_peer(self.client.store, env.workspace, q.peer, secs).is_none() {
       return Some("peer not admitted")
     }
-    let m = station_common::json_str_field(env.request, "method").unwrap_or("")
-    if !is_rig_allowed_rpc_method(m) {
-      return Some("method not allowed on rig: " + m)
+    q.method = asked
+    if !restricted_method(self.client.store, env.workspace, secs, asked) {
+      return Some("method not allowed on rig: " + asked)
     }
     q.allow_rig = true
   }
@@ -672,7 +672,7 @@ fn Plane::peer_exchanges_check(self : Plane, secs : Int64) -> Unit {
         store.removed() || (store.peers_current && peer_exchange_eligible(store, self.client.key.id, q.workspace, q.peer, secs, true).is_none())
       } else {
         let ws_gone = store.removed() || store.membership(q.workspace, secs.to_double()).is_none()
-        let peer_gone = store.peers_current && eligible(store, q.workspace, q.peer, secs).is_none() && !(q.allow_rig && (rig_peer(store, q.workspace, q.peer, secs).is_some() || eligible_rig_peer(store, q.workspace, q.peer, secs).is_some() || (q.bootstrap_peer && (bootstrap_rig_peer(store, q.workspace, q.peer, secs) || waiting_rig_peer(store, q.workspace, q.peer, secs).is_some()))))
+        let peer_gone = store.peers_current && eligible(store, q.workspace, q.peer, secs).is_none() && !rig_exchange_allowed(store, q, secs)
         ws_gone || peer_gone
       }
     } else {

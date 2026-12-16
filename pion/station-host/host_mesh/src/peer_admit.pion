@@ -47,13 +47,30 @@ fn moved_offered_peer(store : station_cloud::CloudStore, self_id : String, ws : 
 fn exchange_admitted(store : station_cloud::CloudStore, self_id : String, q : Exchange, secs : Int64) -> Bool {
   peer_exchange_eligible(store, self_id, q.workspace, q.peer, secs, q.allow_lock_off).is_some() ||
   (q.allow_moved_offered && moved_offered_peer(store, self_id, q.workspace, q.peer, secs).is_some()) ||
-  (q.allow_rig && (rig_peer(store, q.workspace, q.peer, secs).is_some() || eligible_rig_peer(store, q.workspace, q.peer, secs).is_some() || (q.bootstrap_peer && (bootstrap_rig_peer(store, q.workspace, q.peer, secs) || waiting_rig_peer(store, q.workspace, q.peer, secs).is_some()))))
+  rig_exchange_allowed(store, q, secs)
 }
 
-fn shared_rig_workspace(store : station_cloud::CloudStore, wanted : Option[String], id : String, secs : Int64) -> Option[String] {
+fn rig_exchange_allowed(store : station_cloud::CloudStore, q : Exchange, secs : Int64) -> Bool {
+  if !q.allow_rig { return false }
+  if rig_peer(store, q.workspace, q.peer, secs).is_some() { return true }
+  if eligible_rig_peer(store, q.workspace, q.peer, secs).is_some() {
+    return q.method == "" || store.rig_in(q.workspace).is_some() || restricted_method(store, q.workspace, secs, q.method)
+  }
+  q.bootstrap_peer && (bootstrap_rig_peer(store, q.workspace, q.peer, secs) || waiting_rig_peer(store, q.workspace, q.peer, secs).is_some())
+}
+
+fn may_notify(store : station_cloud::CloudStore, ws : String, method : String, secs : Int64) -> Bool {
+  match store.membership(ws, secs.to_double()) {
+    Some(m) if m.is_oneway() => method == "task.changed" && m.rig.is_none() && store.managed_by_org() && m.has_cap("tasks")
+    Some(m) => m.rig.is_some() && is_rig_outbound_notify(method)
+    None => false
+  }
+}
+
+fn shared_rig_workspace(store : station_cloud::CloudStore, method : String, wanted : Option[String], id : String, secs : Int64) -> Option[String] {
   match wanted { Some(ws) if ws != "" => return Some(ws); _ => () }
   for m in store.memberships(secs.to_double()) {
-    if eligible_rig_peer(store, m.workspace, id, secs).is_some() { return Some(m.workspace) }
+    if may_notify(store, m.workspace, method, secs) && eligible_rig_peer(store, m.workspace, id, secs).is_some() { return Some(m.workspace) }
   }
   None
 }
@@ -76,7 +93,7 @@ fn resolve_ask_target(store : station_cloud::CloudStore, self_id : String, wante
   let rig_notify = is_rig_outbound_notify(method)
   let ws = match shared_workspace(store, wanted, id, secs, allow_rig=allow_rig) {
     Some(ws) => ws
-    None => match if rig_notify { shared_rig_workspace(store, wanted, id, secs) } else { None } {
+    None => match if rig_notify { shared_rig_workspace(store, method, wanted, id, secs) } else { None } {
       Some(ws) => ws
       None => return Err("that station is not another station of this chat's workspace")
     }
@@ -94,7 +111,7 @@ fn resolve_ask_target(store : station_cloud::CloudStore, self_id : String, wante
       }
       let target = match via_rig {
         Some(p) => Some(p)
-        None => if rig_notify { eligible_rig_peer(store, ws, id, secs) } else { None }
+        None => if rig_notify && may_notify(store, ws, method, secs) { eligible_rig_peer(store, ws, id, secs) } else { None }
       }
       match target {
         Some(p) => Ok((ws, p, true, false))
@@ -132,7 +149,7 @@ fn waiting_rig_peer(store : station_cloud::CloudStore, ws : String, id : String,
 fn eligible_rig_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Option[base_codec::Json] {
   if !store.peers_current || store.removed() { return None }
   for m in store.memberships(secs.to_double()) {
-    if m.workspace != ws || m.rig.is_none() || waiting_for_lock(store, ws, secs) || (m.locked && store.chain(ws=Some(ws)).is_none()) { continue }
+    if m.workspace != ws || !m.is_restricted() || waiting_for_lock(store, ws, secs) || (m.locked && store.chain(ws=Some(ws)).is_none()) { continue }
     for peer in m.peers {
       if station_common::json_str_field(peer, "id") == Some(id) { return Some(peer) }
     }
@@ -173,4 +190,43 @@ fn PeerTransport::outsiders(self : PeerTransport) -> Int {
     match self.waiting.get(id) { Some(q) if q.outsider => n = n + 1; _ => () }
   }
   n
+}
+
+pub fn org_oneway_method(caps : Array[String], method : String) -> Bool {
+  let tasks = caps.contains("tasks")
+  let devices = caps.contains("devices")
+  if method == "describe" || method == "session.close" || method == "session.size" { return tasks || devices || caps.contains("forward") }
+  if method == "rig.describe" { return tasks || devices }
+  if method.starts_with("rig.") { return devices }
+  tasks && (method.starts_with("task.") || method.starts_with("sync.") || method == "file.put" || method == "file.get")
+}
+
+fn restricted_method(store : station_cloud::CloudStore, ws : String, secs : Int64, method : String) -> Bool {
+  match store.membership(ws, secs.to_double()) {
+    Some(m) if m.is_oneway() => store.managed_by_org() && m.rig.is_none() && org_oneway_method(m.caps, method)
+    Some(m) if m.rig.is_some() => is_rig_allowed_rpc_method(method)
+    _ => false
+  }
+}
+
+fn org_oneway_forward_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Bool {
+  if !store.managed_by_org() || !store.reached { return false }
+  match store.membership(ws, secs.to_double()) {
+    Some(m) if m.is_oneway() && m.has_cap("forward") && m.rig.is_none() => eligible_rig_peer(store, ws, id, secs).is_some()
+    _ => false
+  }
+}
+
+fn org_forward_rig_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Bool {
+  if !store.peers_current || store.removed() { return false }
+  let (rigs, _) = rigs_info_of(store, ws, secs)
+  for r in rigs { if r.id == id && r.managed == Some("org") && r.caps.contains("forward") { return true } }
+  false
+}
+
+fn accepts_rig_notification(store : station_cloud::CloudStore, ws : String, peer : String, method : String, secs : Int64) -> Bool {
+  if !is_rig_outbound_notify(method) || !store.peers_current || store.removed() { return false }
+  let (rigs, _) = rigs_info_of(store, ws, secs)
+  for r in rigs { if r.id == peer { return r.managed.is_none() || (r.managed == Some("org") && method == "task.changed" && r.caps.contains("tasks")) } }
+  false
 }

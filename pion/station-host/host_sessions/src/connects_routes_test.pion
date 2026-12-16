@@ -13,7 +13,7 @@ import "station_sys"
 fn jp(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(j) => j; Err(e) => panic(e) } }
 
 fn viewer_as(role : String, ws : String, home : Bool) -> host_mesh::Viewer {
-  host_mesh::Viewer::{sub:"s-kai",email:"kai@example.com",name:"Kai",role:role,workspace:ws,device:"d",home:home,lock_base:None,lock_proof:None}
+  host_mesh::Viewer::{ managed_by_org: false,sub:"s-kai",email:"kai@example.com",name:"Kai",role:role,workspace:ws,device:"d",home:home,lock_base:None,lock_proof:None}
 }
 
 fn en() -> host_upkeep::Words { host_upkeep::Words::{lang:station_ops::lang_of(Some("en")),product:station_ops::stillfail_product()} }

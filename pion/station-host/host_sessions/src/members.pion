@@ -164,8 +164,8 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   if path == "/move" || path == "/move/back" || path == "/move/stop" || path == "/moved" || path == "/retire" || path == "/retire/preview" || path == "/retire/again" {
     let m = match moves { Some(m) => m; None => return Some(said(404,"moving chats is not available on this station")) }
     // (what retiring would move, and retiring: the workspace's owners and admins alone, copies.ts)
-    if path.starts_with("/retire") && ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(coded(403,"only the workspace's owners and admins retire a station","station.refused.retire.managersOnly")) }
-    if ask.method == "POST" && ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(said(403,host_upkeep::config_lang(w,owner.data).tr("station.move.managersOnly",[]))) }
+    if path.starts_with("/retire") && !ask.viewer.manages() { return Some(coded(403,"only the workspace's owners and admins retire a station","station.refused.retire.managersOnly")) }
+    if ask.method == "POST" && !ask.viewer.manages() { return Some(said(403,host_upkeep::config_lang(w,owner.data).tr("station.move.managersOnly",[]))) }
     let job = MoveAsked(MemberMove::{moves:m,ask:ask,path:path,query:query})
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
   }
@@ -173,7 +173,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   // maintenance: connects/workspace.ts)
   if ask.method == "POST" && (path == "/connects/takeover" || path == "/connects/drain") {
     let m = match moves { Some(m) => m; None => return Some(said(404,"taking connects over is not available on this station")) }
-    if ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(coded(403,"only the workspace's owners and admins do that","station.refused.workspace.managersOnly")) }
+    if !ask.viewer.manages() { return Some(coded(403,"only the workspace's owners and admins do that","station.refused.workspace.managersOnly")) }
     let job = MoveAsked(MemberMove::{moves:m,ask:ask,path:path,query:query})
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
   }

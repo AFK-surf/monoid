@@ -319,7 +319,12 @@ fn handle_command(
       handle_revoke_station_use_remote(store, rig_reqs, request_id, workspace, owner, signed_opt, chain_opt, reply)
     }
     DeviceCommand::ResolveDeviceTunnel(workspace, station, device_id, reply) => {
-      let _ = reply.send(resolve_device_tunnel(store, rigs, workspace, station, device_id, fn() -> Result[Bool, RigTunnelError] { sqlite_workspace_is_rig(cfg.db_path, workspace) }))
+      let _ = reply.send(resolve_device_tunnel(store, rigs, workspace, station, device_id, fn() -> Result[DeviceScope, RigTunnelError] {
+        match device_roles(cfg.db_path) {
+          Some(raw) => device_scope_in(raw, workspace)
+          None => Err(device_tunnel_error(503, "cannot read the station's workspace roles"))
+        }
+      }))
     }
     DeviceCommand::ProbeRigTunnel(workspace, rig_id, station, session, device_id, reply) => {
       handle_probe_rig_tunnel(rigs, now_secs, workspace, rig_id, station, session, device_id, reply)

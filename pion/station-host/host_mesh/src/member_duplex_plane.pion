@@ -536,7 +536,7 @@ fn Plane::peer_duplex_open(
     closed: false,
   }
   self.members.duplex.set(token, d)
-  let peer_viewer = Viewer::{
+  let peer_viewer = Viewer::{ managed_by_org: false,
     sub: "",
     email: "",
     name: "",
@@ -621,7 +621,7 @@ fn Plane::peer_duplex_check(self : Plane, secs : Int64) -> Unit {
         still_member = true
       } else {
         for m in store.memberships(secs.to_double()) {
-          if eligible_peer_http(store, m.workspace, peer, secs).is_some() {
+          if eligible_peer_http(store, m.workspace, peer, secs).is_some() || org_oneway_forward_peer(store, m.workspace, peer, secs) {
             still_member = true
             break
           }

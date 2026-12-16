@@ -9,7 +9,7 @@ config	host_connects/src/live_connects.pion	start_live_connects	read_connects_co
 config	host_connects/src/slack_liveness.pion	slack_upgrade_key_for_data	config.json	path	1
 config	host_connects/src/slack_liveness.pion	slack_station_workspace	cloud.json	path	1
 config	host_connects/src/weixin_media.pion	weixin_recheck_live_binding	read_connects_config_path	path	1
-config	host_devices/src/device_tunnel.pion	sqlite_workspace_is_rig	cloud.json	path	1
+config	host_devices/src/device_tunnel.pion	device_roles	cloud.json	path	1
 config	host_devices/src/phone_link.pion	teardown_removed_workspace_phones_from_cloud	cloud.json	path	1
 config	host_devices/src/phone_link.pion	teardown_removed_workspace_phones_from_cloud	cloud_path	path	2
 config	host_devices/src/rig_cloud.pion	handle_sync_rigs_from_cloud	cloud.json	path	1
@@ -696,6 +696,7 @@ spawn	host_sessions/src/read_index_builder.pion	ReadIndexBuilder::start_with_gat
 spawn	host_sessions/src/rig_remoting.pion	run_rig_remoting	dev_ev.wait,Some	resident	1
 spawn	host_sessions/src/rig_remoting.pion	run_rig_remoting	fence_probe.resolve,requests.send	startup	1
 spawn	host_sessions/src/rig_remoting.pion	run_rig_remoting	inbox.recv,Some	resident	1
+spawn	host_sessions/src/rig_remoting.pion	run_rig_remoting	roster.wait,changed.store	resident	1
 spawn	host_sessions/src/rig_remoting.pion	spawn_rig_spool_checker_worker	ch.recv,Some	resident	1
 spawn	host_sessions/src/runner.pion	run_child_typed	host_runtime::Reactor::open,Err	resource	1
 spawn	host_sessions/src/sandbox_bridge.pion	run_sandbox_bridge	run_sandbox_port_forwarder	resource	1

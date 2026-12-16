@@ -406,6 +406,12 @@ fn make_station_rig_module(w : World, cfg : DevicesConfig, rigs : Map[String, Ri
     is_rig_workspace: fn(ws : String) -> Bool { find_rig_for_workspace(rigs, ws).is_some() },
     owner_meta: fn(ws : String) -> Option[station_rig::RigOwnerMeta] { read_rig_owner_meta(cloud_path, ws) },
     on_pending_lock: fn(ws : String, hash : String) -> Result[Unit, String] {
+      let raw = match device_roles(cfg.db_path) { Some(text) => text; None => return Err("cannot read workspace roles") }
+      let cloud = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return Err("invalid workspace roles") }
+      match base_codec::json_get(cloud, "org") {
+        None | Some(Null) => ()
+        _ => return Err("organization-managed stations do not support workspace locks")
+      }
       let target = if ws == cfg.home_workspace { data_dir + "/mesh/lock-pending.json" } else { data_dir + "/mesh/joined/" + ws + "/lock-pending.json" }
       if fs_exists(w, target) { return Ok(()) }
       let dir = parent_dir_of(target)
@@ -553,7 +559,7 @@ fn handle_rig_peer_rpc(
   let rig_opt = find_rig_for_workspace(rigs, workspace)
   match rig_opt {
     None => {
-      if method == "rig.describe" { let _ = reply.send(Ok("{}")) }
+      if method == "rig.describe" { let _ = reply.send(Ok(store.org_description(cfg.db_path, workspace).unwrap_or("{}"))) }
       else { let _ = reply.send(Err("this rig is of another workspace")) }
       return
     }

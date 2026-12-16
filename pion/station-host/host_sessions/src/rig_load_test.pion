@@ -31,3 +31,30 @@ test "rig_heard_load: what a rig last said of its load, an object alone" {
   rgl_must(rig_heard_load(rgl_j("{\"load\":[1]}")).is_none(), "an array")
   rgl_must(rig_heard_load(rgl_j("{\"rig\":{\"load\":{\"os\":\"x\"}}}")).is_none(), "the top level's alone, not the rig's")
 }
+
+test "station_use resolves managed stations before personal approvals" {
+  let roster = rgl_j("{\"rigs\":[{\"id\":\"a\",\"name\":\"Build\",\"managed\":\"org\",\"caps\":[\"tasks\"]},{\"id\":\"b\",\"managed\":\"org\",\"caps\":[\"devices\"]},{\"id\":\"c\"}]}")
+  let allowed = match org_station_use(roster, "build", None, false) { Some(j) => j; None => panic("missing task guidance") }
+  let denied = match org_station_use(roster, "b", None, false) { Some(j) => j; None => panic("missing refusal") }
+  rgl_must(base_codec::json_stringify(allowed).contains("station_task"), "preauthorized tasks")
+  rgl_must(prop(denied, "isError") is Bool(true), "no task capability")
+  for id in ["a", "b"] {
+    let dev = match org_station_use(roster, id, Some("screen"), false) { Some(j) => j; None => panic("missing device guidance") }
+    rgl_must((prop(dev, "isError") is Bool(true)) == (id == "a"), "devices scope")
+    let done = match org_station_use(roster, id, Some("screen"), true) { Some(j) => j; None => panic("missing release guidance") }
+    rgl_must(base_codec::json_stringify(done).contains("no personal release"), "no release")
+  }
+  rgl_must(org_station_use(roster, "c", None, false).is_none(), "personal approval unchanged")
+}
+
+test "scan completion uses both the saved viewer and current organization policy" {
+  let viewer = rgl_j("{\"role\":\"owner\",\"workspace\":\"w\"}")
+  let local = Some(rgl_j("{}"))
+  let a = scan_viewer_of(viewer, local)
+  let b = scan_viewer_of(viewer, Some(rgl_j("{\"org\":{\"managed\":true}}")))
+  let c = scan_viewer_of(rgl_j("{\"role\":\"owner\",\"managedByOrg\":true}"), local)
+  rgl_must(a.manages() && !b.manages() && !c.manages() && !scan_viewer_of(viewer, None).manages(), "scan authority")
+  rgl_must(profile_projection_key(Some(a)) != profile_projection_key(Some(b)), "profile rights")
+  rgl_must(member_overview_projection(a, "en") != member_overview_projection(b, "en"), "overview rights")
+  rgl_must(overview_key(a, "en") != overview_key(b, "en"), "overview replay")
+}

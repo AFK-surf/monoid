@@ -205,7 +205,7 @@ test "sched: whatever a member's world makes a sound plugin do as it runs, it is
 }
 
 fn an_ask(body : String) -> host_mesh::MemberAsk {
-  let v = host_mesh::Viewer::{ sub: "u", email: "u@example.com", name: "", role: "owner", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
+  let v = host_mesh::Viewer::{ managed_by_org: false, sub: "u", email: "u@example.com", name: "", role: "owner", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
   host_mesh::MemberAsk::new(v, "POST", "/plugins/install", "{\"x\":\"" + body + "\"}", body, 1L, host_mesh::PlaneInbox::new())
 }
 

@@ -7,7 +7,7 @@ import "station_sys"
 import "station_common"
 
 fn test_viewer(ws : String, sub : String, role : String, dev : String, base : Option[String] = None, proof : Option[String] = None) -> Viewer {
-  Viewer::{
+  Viewer::{ managed_by_org: false,
     sub: sub,
     email: sub + "@example.com",
     name: sub,

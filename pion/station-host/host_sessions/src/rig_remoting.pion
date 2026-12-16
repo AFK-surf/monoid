@@ -19,6 +19,7 @@ let RIG_SERVED : Array[String] = ["rig.", "task.", "sync.", "file.put", "file.ge
 pub enum WorkspaceRole {
   Full(String)
   Rig(String)
+  OrgOneway(String, Array[String])
   Unknown(String)
 }
 
@@ -61,7 +62,15 @@ fn classify_rig_field(raw : Option[base_codec::Json], station_id : String) -> Wo
   }
 }
 
-/// Fail-closed 3-state workspace role lookup from `<data>/mesh/cloud.json`.
+fn classify_binding(cloud : base_codec::Json, row : base_codec::Json, station : String) -> WorkspaceRole {
+  match host_devices::org_device_binding(cloud, row) {
+    Ok(Some(caps)) => WorkspaceRole::OrgOneway(station, caps)
+    Ok(None) => classify_rig_field(base_codec::json_get(row, "rig"), station)
+    Err(e) => WorkspaceRole::Unknown(e)
+  }
+}
+
+/// Fail-closed workspace role lookup from `<data>/mesh/cloud.json`.
 pub fn rig_workspace_role(data : String, ws : String) -> WorkspaceRole {
   if ws.length() == 0 {
     return WorkspaceRole::Unknown("empty workspace")
@@ -74,6 +83,8 @@ pub fn rig_workspace_role(data : String, ws : String) -> WorkspaceRole {
     base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
     _ => return WorkspaceRole::Unknown("invalid cloud.json")
   }
+  match base_codec::json_obj_get(fs, "removed_at") { None | Some(Null) => (); _ => return WorkspaceRole::Unknown("station removed") }
+  let cloud = base_codec::json_obj(fs)
   let station_id = match base_codec::json_obj_get(fs, "station") {
     Some(base_codec::Json::Str(s)) => s
     _ => ""
@@ -83,7 +94,7 @@ pub fn rig_workspace_role(data : String, ws : String) -> WorkspaceRole {
     _ => ""
   }
   if home_ws == ws {
-    return classify_rig_field(base_codec::json_obj_get(fs, "rig"), station_id)
+    return classify_binding(cloud, cloud, station_id)
   }
   match base_codec::json_obj_get(fs, "joined") {
     Some(base_codec::Json::Arr(items)) => {
@@ -95,7 +106,7 @@ pub fn rig_workspace_role(data : String, ws : String) -> WorkspaceRole {
               _ => ""
             }
             if jws == ws {
-              return classify_rig_field(base_codec::json_obj_get(jfs, "rig"), station_id)
+              return classify_binding(cloud, item, station_id)
             }
           }
           _ => ()
@@ -145,6 +156,10 @@ pub fn check_rig_peer_gate(
       if !allow_rig || method == "task.changed" || method == "rig.hello" || method == "rig.changed" ||
       method == "vault.used" || method == "vault.done" { return Ok(false) }
       sid
+    }
+    WorkspaceRole::OrgOneway(_, caps) => {
+      if !host_mesh::org_oneway_method(caps, method) { return Err("organization permission denied: " + method) }
+      return Ok(true)
     }
     WorkspaceRole::Rig(sid) => sid
   }
@@ -211,6 +226,7 @@ fn Remoting::reconcile_rig_revocations(self : Remoting, w : World) -> Unit {
       None => { let r = rig_workspace_role(self.data, ws); roles.set(ws, r); r }
     }
     match role {
+      WorkspaceRole::OrgOneway(_, caps) => caps.contains("tasks")
       WorkspaceRole::Full(_) => true
       WorkspaceRole::Unknown(_) => false
       WorkspaceRole::Rig(station_id) =>
@@ -261,6 +277,7 @@ fn spawn_rig_spool_checker_worker(
         None => break
         Some((ws, peer, session, ans)) => {
           let res = match rig_workspace_role(data, ws) {
+            WorkspaceRole::OrgOneway(_, caps) => if caps.contains("tasks") { Ok(()) } else { Err("organization permission denied") }
             WorkspaceRole::Unknown(why) => Err("cannot verify workspace role: " + why)
             WorkspaceRole::Full(sid) => check_rig_session_grant_auth(devs, sid, ws, peer, session, false)
             WorkspaceRole::Rig(sid) => check_rig_session_grant_auth(devs, sid, ws, peer, session, false)
@@ -484,6 +501,11 @@ pub fn run_rig_remoting(
         }
       })
     }
+    let roster = host_mesh::RosterLatch::new()
+    let changed = AtomicInt::new(0)
+    if plane.watch_rosters_latch(roster) {
+      spawn(s, fn() -> Unit { while roster.wait() { changed.store(1); wake() } })
+    }
     remoting.start_rig(Some(spool_gate))
     let _ = ready.send(true)
     if jobs.fence_pending {
@@ -508,7 +530,9 @@ pub fn run_rig_remoting(
       let had_dev_ev = dev_ev.drain().length() > 0
       // (a rig runs no agent's chat: nobody here to tell)
       let _ = dev_ev.drain_notices()
-      if had_dev_ev || (remoting.has_active_rig_jobs() && now - last_reconcile >= 250L) {
+      let roster_changed = changed.load() != 0
+      if roster_changed { changed.store(0) }
+      if roster_changed || had_dev_ev || (remoting.has_active_rig_jobs() && now - last_reconcile >= 250L) {
         last_reconcile = now
         remoting.reconcile_rig_revocations(w)
       }
@@ -565,6 +589,7 @@ pub fn run_rig_remoting(
     drain_rig_stopping(remoting, requests, upkeep_gate)
     commands.close()
     spool_ch.close()
+    roster.close()
     dev_ev.close()
     remoting.close()
     jobs.detach_all_for_handover()

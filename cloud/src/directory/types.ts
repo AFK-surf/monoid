@@ -72,7 +72,7 @@ export const LIST: AccountEvent = { type: "workspaces" };
 export const OPERATOR_KEPT_S = 7 * 24 * 60 * 60;
 /** The picture an account is shown with, of its row in users: the one it put up for itself (setOwnPicture), else its sign-in's. */
 export const SHOWN_PICTURE = "COALESCE(own_picture, picture)";
-export type Attachment = { station: string; at: number; dropped?: boolean; member?: MemberGiven; memberWant?: MemberWant } | { sub: string; sid?: string };
+export type Attachment = { station: string; caps?: string; at: number; dropped?: boolean; member?: MemberGiven; memberWant?: MemberWant } | { sub: string; sid?: string };
 
 /**
  * Where devices' events sockets and stations' presence sockets open, and who says whether a station is enrolled: their
@@ -88,7 +88,7 @@ export const sockets = { where: (env: Env): "objects" | "primary" => (env.DIRECT
  * as it is as this is sent, null in no workspace now (it lets its socket go). It answers whether it holds a socket
  * (`live`).
  */
-export type Delivery = { frames?: string[]; beta?: boolean; state?: true; frame?: string | null; audit?: OrgAuditEvent[] };
+export type Delivery = { frames?: string[]; beta?: boolean; state?: true; capsChanged?: true; frame?: string | null; audit?: OrgAuditEvent[] };
 /** Who an outbox delivers to: an account's object, a station's, or an org's audit log (org-audit.ts, `audit` alone). */
 export type OutboxKind = "account" | "station" | "org_audit";
 /** The longest wait before a delivery that failed is tried again (from 2 s, doubling). */

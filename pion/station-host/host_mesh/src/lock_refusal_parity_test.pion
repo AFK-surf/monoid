@@ -58,7 +58,7 @@ fn lrp_plane(store : station_cloud::CloudStore, seed : Bytes, st_id : String) ->
 }
 
 fn lrp_viewer(ws : String, sub : String, role : String, dev : String, home : Bool = true) -> Viewer {
-  Viewer::{
+  Viewer::{ managed_by_org: false,
     sub,
     email: sub + "@example.test",
     name: sub,

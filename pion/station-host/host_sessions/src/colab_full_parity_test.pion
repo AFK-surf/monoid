@@ -12,7 +12,7 @@ import "station_sys"
 import "url"
 
 fn colab_parity_viewer(role : String, ws : String) -> host_mesh::Viewer {
-  host_mesh::Viewer::{
+  host_mesh::Viewer::{ managed_by_org: false,
     sub: "u1",
     email: "owner@example.com",
     name: "Owner",

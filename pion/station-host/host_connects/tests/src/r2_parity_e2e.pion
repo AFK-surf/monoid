@@ -573,7 +573,7 @@ fn test_adb_grants_live_e2e(w : World, base : String) -> Result[Unit, String] {
       err_msg = Some("ag2 lease failed")
       db.close(); dev_svc.stop(); host_runtime::cancel(stop); return
     }
-    let viewer = host_mesh::Viewer::{ sub: "u1", email: "pat@example.com", name: "Pat", role: "owner", workspace: "ws-orig", device: "d1", home: true, lock_base: None, lock_proof: None }
+    let viewer = host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "pat@example.com", name: "Pat", role: "owner", workspace: "ws-orig", device: "d1", home: true, lock_base: None, lock_proof: None }
     let del_ask = host_mesh::MemberAsk::new(viewer, "DELETE", "/sessions/chat%3Aag2", "{\"stillfail-lang\":\"en\"}", "", 701L, plane)
     let _ = mq.put(host_mesh::MemberNote::Asked(del_ask))
     w7b_wake_mesh(mq_wid)

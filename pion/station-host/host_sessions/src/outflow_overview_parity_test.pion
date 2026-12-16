@@ -711,7 +711,7 @@ test "PendingOverviews::admit_write bounds detached_writes including parked keye
   let p = PendingOverviews::new()
   let book = host_mesh::OnceBook::new()
   let inbox = host_mesh::PlaneInbox::new()
-  let viewer = host_mesh::Viewer::{
+  let viewer = host_mesh::Viewer::{ managed_by_org: false,
     sub: "u1",
     email: "lin@example.com",
     name: "Lin",

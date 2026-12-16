@@ -147,7 +147,7 @@ fn xs_harness(name : String) -> (String, XShares, host_mesh::PlaneInbox, host_ru
   let names : Map[String, String] = Map::new()
   names.set("w1", "Home")
   names.set("w2", "Local2")
-  let world = XWorld::{ station: "st-here", home: "w1", current: true, origin: "https://still.fail", names: names, peers: peers }
+  let world = XWorld::{ share_workspaces: None, station: "st-here", home: "w1", current: true, origin: "https://still.fail", names: names, peers: peers }
   let x = XShares::{
     w: None, data: dir, plane: plane, box: box, answers: host_mesh::ReplyQueue::new(32), db: db, state: XState::new(), world: world,
     asks: Map::new(), trusts: Map::new(), next: 0L, round: false, outstanding: 0, again: false, pending: false, retry_at: -1L, retry_ms: XSHARE_RETRY_MS,
@@ -501,4 +501,62 @@ test "xshare: updating recipients with empty stations preserves existing workspa
     Err(e) => debug_assert(e.contains("stations"), "rejected empty stations for new workspace: " + e)
   }
   x.db.close()
+}
+
+test "organization policy blocks external share, add and trust but permits internal shares and stopping" {
+  let (_, x, _, _) = xs_harness("org-xshare")
+  xs_session(x.db, "chat", None, "lin@example.com")
+  let _ = xs_thread(x.db, "10.0", Some("chat"), ["chat"])
+  let who = XViewer::{ email: "lin@example.com", role: "owner", workspace: "w1", home: true }
+  let ext = "{\"workspace\":\"external\",\"station\":\"other\",\"stations\":[{\"id\":\"other\"}]}"
+  let inside = "{\"to\":[{\"workspace\":\"internal\",\"name\":\"Team\",\"stations\":[{\"id\":\"peer\",\"name\":\"Peer\"}]}]}"
+  x.world = XWorld::{ ..x.world, share_workspaces: Some(["w1", "internal"]) }
+  for page in [XPage::XShareChat(who, "chat", "{\"to\":[" + ext + "]}"), XPage::XShareChat(who, "chat", "{\"add\":" + ext + "}"), XPage::XTrustHost(who, ext)] {
+    let (status, body) = x.page(page)
+    debug_assert(status == 403 && body.contains("station.refused.xshare.orgDisabled"), body)
+  }
+  let (code, result) = x.page(XPage::XShareChat(who, "chat", inside))
+  debug_assert(code == 200 && x.read_grants().length() == 1, result)
+  x.world = XWorld::{ ..x.world, share_workspaces: Some(["w1"]) }
+  debug_assert(x.read_grants().length() == 0 && x.world.allowed_pairs(x.state.reach_pairs()).length() == 0, "cut grants")
+  debug_assert(x.page(XPage::XShareChat(who, "chat", "{\"to\":[]}")).0 == 200, "stop")
+  x.db.close()
+}
+
+test "organization policy excludes historical external hosts and settles trust requests" {
+  let (_, x, plane, _) = xs_harness("org-history")
+  x.world.peers.set("w1", [("st-here", "Here"), ("st-peer", "Peer")])
+  x.state.hosts.set("w1/st-peer/w-other", Host::{ workspace: "w-other", name: "Other", station_name: "p", as_ws: "w1" })
+  x.world = XWorld::{ ..x.world, share_workspaces: Some(["w1"]) }
+  x.round = true
+  x.outstanding = 2
+  x.ask_hosts()
+  debug_assert(x.outstanding == 2 && x.asks.length() == 0, "no stale list")
+  x.ask_trust("st-peer", "w1", "w-other", XListAfter("w1/st-peer/w-other", "w1", "st-peer", "w-other"))
+  debug_assert(x.outstanding == 1 && x.trusts.length() == 0 && x.asks.length() == 0, "blocked request settled")
+  let raw = "{\"workspace\":\"w1\",\"method\":\"session.message\",\"toWorkspace\":\"w-other\"}"
+  debug_assert(x.address("st-peer", raw).1 == "", "same peer cannot be addressed externally")
+  let key = "w1/st-peer/w-other/c-rem"
+  x.state.borrowed.set(key, Borrowed::{ workspace: "w-other", workspace_name: "Other", station: "st-peer", chat: "c-rem", title: "Remote", link: "link", write: false, version: 1L, as_ws: "w1" })
+  x.world = XWorld::{ ..x.world, share_workspaces: Some(["w-other"]) }
+  debug_assert(x.borrowed_json("w1") == "[]", "a removed recipient cannot read an internal host")
+  x.world = XWorld::{ ..x.world, share_workspaces: Some(["w1"]) }
+  let gone = host_mesh::PeerRequest::local("w1", "st-peer", "{\"method\":\"xshare.changed\",\"from\":\"w-other\",\"chat\":\"c-rem\",\"gone\":true}", plane)
+  x.serve(host_mesh::PeerRequest::{ ..gone, outside: true })
+  debug_assert(!x.state.borrowed.has(key), "cleanup remains available")
+  x.db.close()
+}
+
+test "xshare: explicit roster policy takes precedence and missing policy uses the local organization" {
+  let empty = base_codec::json_obj([])
+  let org = base_codec::json_obj([("managed", base_codec::json_bool(true)), ("workspaces", base_codec::json_arr([base_codec::json_str("local")]))])
+  let cloud = base_codec::json_obj([("org", org)])
+  let live = base_codec::json_obj([("share_workspaces", base_codec::json_arr([base_codec::json_str("live")]))])
+  debug_assert(share_workspaces_of(live, cloud) == Some(["live"]), "use the live list")
+  debug_assert(share_workspaces_of(base_codec::json_obj([("share_workspaces", base_codec::json_arr([]))]), cloud) == Some([]), "an empty list denies all")
+  debug_assert(share_workspaces_of(base_codec::json_obj([("share_workspaces", base_codec::json_null())]), cloud) == None, "explicit null permits external shares")
+  debug_assert(share_workspaces_of(empty, cloud) == Some(["local"]), "retain local restrictions without a roster policy")
+  debug_assert(share_workspaces_of(empty, empty) == None, "an unmanaged station needs no policy")
+  let open_org = base_codec::json_obj([("managed", base_codec::json_bool(true)), ("allow_external_xshare", base_codec::json_bool(true))])
+  debug_assert(share_workspaces_of(empty, base_codec::json_obj([("org", open_org)])) == None, "respect local permission for external shares")
 }

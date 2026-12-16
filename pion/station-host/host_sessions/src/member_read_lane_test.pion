@@ -202,7 +202,7 @@ test "read lane: an actor's read is kept till its ask is answered, handed to the
   let _ = station_sys::mkdir_p(dir)
   let owner = wt_test_owner(dir)
   let inbox = host_mesh::PlaneInbox::new()
-  let v = host_mesh::Viewer::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let v = host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
   let ask1 = host_mesh::MemberAsk::new(v, "GET", "/threads/1/entries?after=3", "{}", "", 1L, inbox)
   let r1 = read_later(owner, ask1, LaneAsked::Route("/threads/1/entries", "after=3", None), wait=read_wait_of("/threads/1/entries", "after=3"))
   debug_assert(is_later(r1) && r1.body == dir, "a kept read's reply is no answer")

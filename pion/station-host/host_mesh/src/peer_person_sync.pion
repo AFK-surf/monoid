@@ -128,7 +128,7 @@ fn rig_vouched_in_ws(store : station_cloud::CloudStore, ws : String, peer : Stri
   if peer == "" || peer == self_id { return false }
   for m in store.memberships(secs.to_double()) {
     if m.workspace != ws { continue }
-    if m.rig.is_some() { return false }
+    if m.is_restricted() { return false }
     match m.rigs {
       Some(rs) => {
         for r in rs {
@@ -154,7 +154,7 @@ fn vouched_rigs_in_ws(store : station_cloud::CloudStore, ws : String, ws_opt : O
   if store.locked(secs.to_double(), ws=ws_opt) is None { return out }
   for m in store.memberships(secs.to_double()) {
     if m.workspace != ws { continue }
-    if m.rig.is_some() { return out }
+    if m.is_restricted() { return out }
     match m.rigs {
       Some(rs) if rs.length() > 0 => {
         let (ls, word) = match rig_lock_of(store, ws, secs) { Some(l) => l; None => return out }
@@ -604,8 +604,8 @@ fn Plane::sync_persons_look(self : Plane, now : Int64, secs : Int64) -> Unit {
   let targets : Array[(String, Array[base_codec::Json])] = []
   match store.state {
     Some(st) if st.workspace != "" => {
-      targets.push((st.workspace, store.roster_peers(None)))
-      for j in st.joined { if j.workspace != st.workspace { targets.push((j.workspace, j.peers)) } }
+      if st.access != "oneway" { targets.push((st.workspace, store.roster_peers(None))) }
+      for j in st.joined { if j.access != "oneway" && j.workspace != st.workspace { targets.push((j.workspace, j.peers)) } }
     }
     _ => return
   }

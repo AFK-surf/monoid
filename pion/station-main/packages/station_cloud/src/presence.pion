@@ -826,6 +826,11 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
     let mut wrong_home = false
     match store.state {
       Some(st) => {
+        let mut pinned = locked
+        for j in st.joined {
+          if store.chain(ws=Some(j.workspace)).is_some() { pinned = true; break }
+        }
+        st.org = if pinned { None } else { parse_org(base_codec::json_get(body, "org")) }
         // Save existing local RigSelf per workspace
         let was_rig : Map[String, RigSelf] = Map::new()
         if st.workspace != "" {
@@ -971,6 +976,10 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
           _ => ()
         }
         // Preserve local RigSelf on home & joined; enforce two-signal rig gate on joined workspaces
+        if !wrong_home {
+          st.access = json_str_or(base_codec::json_get(body, "access"), "full")
+          st.caps = json_str_array(base_codec::json_get(body, "caps"))
+        }
         st.rig = was_rig.get(st.workspace)
         let prev_joined = st.joined
         let next_joined : Array[Joined] = []
@@ -986,7 +995,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
             match j_rig {
               Some(r) => {
                 next_joined.push(Joined::{
-                  workspace: j.workspace,
+                  access: j.access, caps: j.caps, workspace: j.workspace,
                   workspace_name: j.workspace_name,
                   workspace_emoji: j.workspace_emoji,
                   workspace_icon: j.workspace_icon,
@@ -1008,7 +1017,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                     }
                     if pending_match {
                       next_joined.push(Joined::{
-                        workspace: j.workspace,
+                        access: j.access, caps: j.caps, workspace: j.workspace,
                         workspace_name: j.workspace_name,
                         workspace_emoji: j.workspace_emoji,
                         workspace_icon: j.workspace_icon,
@@ -1026,7 +1035,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                   }
                   None => {
                     next_joined.push(Joined::{
-                      workspace: j.workspace,
+                      access: j.access, caps: j.caps, workspace: j.workspace,
                       workspace_name: j.workspace_name,
                       workspace_emoji: j.workspace_emoji,
                       workspace_icon: j.workspace_icon,
@@ -1127,7 +1136,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                   None => {
                     if st.full_pending.contains(j.workspace) {
                       st.joined[cji] = Joined::{
-                        workspace: j.workspace,
+                        access: j.access, caps: j.caps, workspace: j.workspace,
                         workspace_name: j.workspace_name,
                         workspace_emoji: j.workspace_emoji,
                         workspace_icon: j.workspace_icon,
@@ -1173,7 +1182,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
             Some(_) => None
           }
           st.joined[rji] = Joined::{
-            workspace: j.workspace,
+            access: j.access, caps: j.caps, workspace: j.workspace,
             workspace_name: j.workspace_name,
             workspace_emoji: j.workspace_emoji,
             workspace_icon: j.workspace_icon,
@@ -1279,7 +1288,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                       }
                       next.push(rev)
                       st.joined[ji] = Joined::{
-                        workspace: j.workspace,
+                        access: j.access, caps: j.caps, workspace: j.workspace,
                         workspace_name: j.workspace_name,
                         workspace_emoji: j.workspace_emoji,
                         workspace_icon: j.workspace_icon,

@@ -23,7 +23,7 @@ fn wsr_dir(tag : String) -> String {
 let WSR_WS : String = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
 
 fn wsr_viewer(role : String, email : String) -> Viewer {
-  Viewer::{ sub: "S1", email, name: "Ana", role, workspace: WSR_WS, device: "d", home: true, lock_base: None, lock_proof: None }
+  Viewer::{ managed_by_org: false, sub: "S1", email, name: "Ana", role, workspace: WSR_WS, device: "d", home: true, lock_base: None, lock_proof: None }
 }
 
 fn wsr_plane(fill : Int, peer_fill : Int, tag : String) -> Plane {
