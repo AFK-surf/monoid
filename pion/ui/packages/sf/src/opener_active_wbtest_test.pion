@@ -120,3 +120,32 @@ test "opener active: a point menu still owns the row after dispatch ends" {
     if v.opener_active() { panic("delayed menu did not release the row") }
   }
 }
+
+test "opener active: pointer release supplies the button for a menu at a rectangle" {
+  presenters_reset()
+  let t = ui::Tester::new(fn(_) { }, w=1280.0, h=800.0, platform=0)
+  t.host_says_finger(Some(false))
+  let made : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  ui::set_view_app(fn(root) {
+    root.box(fn(row) {
+      row.row(.Is(true)).padding(.Is((50.0, 50.0, 0.0, 0.0))).lines_up(.Is(Some(.Start))) |> ignore
+      made.v = Some(button_node(row, fn() { "Open" }, fn() {
+        menu([Some(menu_item_of("Inspect", fn() { }))], from=Beside::At(200.0, 120.0, 80.0, 40.0))
+      }, tone=.Ghost))
+    })
+    presented_nodes(root)
+  }, theme=ui_theme_now)
+  t.draw()
+  let v = collections::opt_unwrap(made.v)
+  let (x, y, w, h) = v.placed_window_now()
+  let (cx, cy) = (x + w / 2.0, y + h / 2.0)
+  t.touch_at(0, cx, cy, t.time())
+  t.draw()
+  if presenting() || v.opener_active() { panic("menu opened before release") }
+  t.touch_at(2, cx, cy, t.time())
+  t.draw()
+  if !presenting() || !v.opener_active() { panic("release lost the button") }
+  close_all_presented()
+  t.draw()
+  if presenting() || v.opener_active() { panic("closed menu kept its opener") }
+}

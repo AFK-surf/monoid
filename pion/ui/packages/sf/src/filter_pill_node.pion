@@ -26,77 +26,57 @@ pub fn filter_pill_node(parent : view::View, words : () -> String, open : (view:
   let clear_label = match clear_label { Some(x) => x, None => fn() { "" } }
 
   let clears = fn() { clear is Some(_) && picked() }
-  parent.box(made_for=loc, fn(pill) {
-    let picked_w = motion::NodeWay::new(if signals::untracked(picked) { 1.0 } else { 0.0 })
-    pill.reacts(picked, at_start=false, fn(on) { picked_w.go_ms(pill, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/filter_pill_node.pion@ui") })
-    style_node(pill, fn() { filter_pill() }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
-    pill.shrink(.Is(1.0), loc="src/controls/filter_pill_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.pion@ui") |> ignore
-    pill.ground(.By(fn() {
-      let p = picked_w.shown(pill)
-      let on_bg = ui::tree_theme().color(.Neutral)
-      if p <= 0.0 {
-        0L
-      } else if p >= 1.0 {
-        on_bg
+  let picked_w = motion::NodeWay::new(if signals::untracked(picked) { 1.0 } else { 0.0 })
+  let hot_w = motion::NodeWay::new(0.0)
+  let edge = fn() {
+    let p = hot_w.shown(parent)
+    if p <= 0.0 {
+      control_edge(hot=false)
+    } else if p >= 1.0 {
+      control_edge(hot=true)
+    } else {
+      (control_edge_now(), mix(control_edge(hot=true).1, p, control_edge(hot=false).1))
+    }
+  }
+  let body = fn(btn : view::View, b : headless::Button) {
+    let pill = collections::opt_unwrap(btn.parent())
+    let lit = fn() { pill.opener_active() || b.hovered() || b.pressed() || b.focus_shown() }
+    style_node(btn, fn() { if clears() { filter_pill_button_cleared() } else { filter_pill_button() } }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
+    btn.shrink(.Is(1.0), loc="src/controls/filter_pill_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.pion@ui") |> ignore
+    motion::press_feel(btn, hovers=false, loc="src/controls/filter_pill_node.pion@ui") |> ignore
+    match lead {
+      Some(f) => f(btn)
+      Option::None => ()
+    }
+    words_node(btn, words, fn() { filter_pill_words }, loc="src/controls/filter_pill_node.pion@ui")
+    .words_optical_ink(.Is(true), loc="src/controls/filter_pill_node.pion@ui")
+    .ink(.By(fn() {
+      let p = theme().p
+      let k = picked_w.shown(pill)
+      if k <= 0.0 {
+        p.muted
+      } else if k >= 1.0 {
+        p.text
       } else {
-        mix_seen(on_bg, p, 0L)
+        mix(p.text, k, p.muted)
       }
-    }), loc="src/controls/filter_pill_node.pion@ui") |> ignore
-    let btn_lit : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
-    let btn_focused : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
-    headless::button(pill, label.unwrap_or(words), fn(_) { open(pill) }, fn(btn, b) {
-      btn_lit.v = fn() { pill.opener_active() || b.hovered() || b.pressed() || b.focus_shown() }
-      btn_focused.v = fn() { b.focus_shown() }
-      style_node(btn, fn() { if clears() { filter_pill_button_cleared() } else { filter_pill_button() } }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
-      btn.shrink(.Is(1.0), loc="src/controls/filter_pill_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.pion@ui") |> ignore
-      motion::press_feel(btn, hovers=false, loc="src/controls/filter_pill_node.pion@ui") |> ignore
-      match lead {
-        Some(f) => f(btn)
-        Option::None => ()
-      }
-      words_node(btn, words, fn() { filter_pill_words }, loc="src/controls/filter_pill_node.pion@ui")
-      .words_optical_ink(.Is(true), loc="src/controls/filter_pill_node.pion@ui")
-      .ink(.By(fn() {
-        let p = theme().p
-        let k = picked_w.shown(pill)
-        if k <= 0.0 {
-          p.muted
-        } else if k >= 1.0 {
-          p.text
-        } else {
-          mix(p.text, k, p.muted)
-        }
-      }), loc="src/controls/filter_pill_node.pion@ui")
-      .shrink(.Is(1.0), loc="src/controls/filter_pill_node.pion@ui")
-      .min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.pion@ui")
-      .cuts(.Is(true), loc="src/controls/filter_pill_node.pion@ui")
-      .allow_ellipsis(.Is(true), loc="src/controls/filter_pill_node.pion@ui")
-      |> ignore
-      if chevron {
-        icon_node(btn, "chevron-down", filter_pill_chevron, .By(fn() { theme().p.muted }), loc="src/controls/filter_pill_node.pion@ui") |> ignore
-      }
-    }, loc="src/controls/filter_pill_node.pion@ui")
+    }), loc="src/controls/filter_pill_node.pion@ui")
+    .shrink(.Is(1.0), loc="src/controls/filter_pill_node.pion@ui")
+    .min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.pion@ui")
+    .cuts(.Is(true), loc="src/controls/filter_pill_node.pion@ui")
+    .allow_ellipsis(.Is(true), loc="src/controls/filter_pill_node.pion@ui")
     |> ignore
-    let lit = btn_lit.v
-    let focused = btn_focused.v
-    let hot_w = motion::NodeWay::new(if signals::untracked(lit) { 1.0 } else { 0.0 })
+    if chevron {
+      icon_node(btn, "chevron-down", filter_pill_chevron, .By(fn() { theme().p.muted }), loc="src/controls/filter_pill_node.pion@ui") |> ignore
+    }
+    if signals::untracked(lit) { hot_w.put(1.0) }
     pill.reacts(lit, at_start=false, fn(h) { hot_w.go_ms(pill, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/filter_pill_node.pion@ui") })
     // Highlight and edge-sharpen the whole outer capsule while the primary trigger is hovered/pressed/focused,
     // leaving the concentric × button with its own quiet circle hover so no nested pill-in-pill appears.
     hover_ground_node(pill, lit=Some(lit))
-    pill
-    .edge(.By(fn() {
-      let p = hot_w.shown(pill)
-      if p <= 0.0 {
-        control_edge(hot=false)
-      } else if p >= 1.0 {
-        control_edge(hot=true)
-      } else {
-        (control_edge_now(), mix(control_edge(hot=true).1, p, control_edge(hot=false).1))
-      }
-    }), loc="src/controls/filter_pill_node.pion@ui")
-    .ring(.By(fn() { if focused() { (-1.0, 0.0, 0L) } else { (0.0, 0.0, 0L) } }), loc="src/controls/filter_pill_node.pion@ui")
-    |> ignore
+    pill.ring(.By(fn() { if b.focus_shown() { (-1.0, 0.0, 0L) } else { (0.0, 0.0, 0L) } }), loc="src/controls/filter_pill_node.pion@ui") |> ignore
+  }
+  let clear_slot = fn(pill : view::View) {
     match clear {
       Some(f) =>
       pill.show(along_row=true, clears, fn(c) {
@@ -108,6 +88,39 @@ pub fn filter_pill_node(parent : view::View, words : () -> String, open : (view:
       }, loc="src/controls/filter_pill_node.pion@ui")
       Option::None => ()
     }
+  }
+  let size_pill = fn(pill : view::View) {
+    pill.reacts(picked, at_start=false, fn(on) { picked_w.go_ms(pill, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/filter_pill_node.pion@ui") })
+    style_node(pill, fn() { filter_pill() }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
+    pill.shrink(.Is(1.0), loc="src/controls/filter_pill_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.pion@ui") |> ignore
+  }
+  if comma_look_set.untracked() {
+    // The host draws the hover wash over the whole pill, including the clear slot.
+    let line = fn() { edge().1 }
+    let pill = comma_ui::filter_chip_node(parent, label.unwrap_or(words), fn() { picked_w.shown(parent) },
+      fn(btn) { open(collections::opt_unwrap(btn.parent())) }, hot=fn() { 0.0 },
+      ground=fn() { 0L }, selected_ground=fn() { ui::tree_theme().color(.Neutral) },
+      edge_color=line, selected_edge=line, edge_w=comma_control_edge_w, radius=comma_control_corner,
+      gap=6.0, focus_ring=false, loc=loc, body, clear=clear_slot)
+    size_pill(pill)
+    return pill
+  }
+  parent.box(made_for=loc, fn(pill) {
+    size_pill(pill)
+    pill.ground(.By(fn() {
+      let p = picked_w.shown(pill)
+      let on_bg = ui::tree_theme().color(.Neutral)
+      if p <= 0.0 {
+        0L
+      } else if p >= 1.0 {
+        on_bg
+      } else {
+        mix_seen(on_bg, p, 0L)
+      }
+    }), loc="src/controls/filter_pill_node.pion@ui") |> ignore
+    headless::button(pill, label.unwrap_or(words), fn(_) { open(pill) }, body, loc="src/controls/filter_pill_node.pion@ui") |> ignore
+    pill.edge(.By(edge), loc="src/controls/filter_pill_node.pion@ui") |> ignore
+    clear_slot(pill)
   }, loc="src/controls/filter_pill_node.pion@ui")
 }
 
