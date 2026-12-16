@@ -217,6 +217,24 @@ test "a last quiet card in a floating sheet above a gesture bar on round screens
       t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":24,\"left\":0,\"right\":0}}")
       open_it(t)
       t.run_for(ui::move_most_ms)
+      let sheets = collections::arr_filter(t.drawn_instances(), fn(d) {
+        (if comma { comma_sheet_surface_instance(d) } else { d[5] == 6.0 }) && d[0] > 0.0 && d[2] > 300.0 && d[3] > 100.0
+      })
+      if sheets.is_empty() { panic("missing sheet surface") }
+      let sheet = sheets[sheets.length() - 1]
+      let cards = collections::arr_filter(t.drawn_rect_corners(), fn(r) {
+        (r.0 - sheet[0] - panel_card_in).abs() < 0.5 && (r.2 + 2.0 * panel_card_in - sheet[2]).abs() < 0.5 && r.1 >= sheet[1] && r.3 > 40.0
+      })
+      if cards.is_empty() { panic("missing last card") }
+      let card = cards[cards.length() - 1]
+      let (tl, tr, br, bl) = card.5
+      let want = if comma { 12.0 } else { 22.0 }
+      for radius in [tl, tr, br, bl] {
+        if (radius - want).abs() > 0.001 { panic("screen \{screen}: card corner \{radius}, want \{want}") }
+      }
+      let gap = sheet[1] + sheet[3] - (card.1 + card.3)
+      let foot_r = dmax(sheet[38], sheet[39])
+      if gap < foot_r { panic("screen \{screen}: card gap \{gap}, foot radius \{foot_r}") }
       let faults = t.audit()
       if faults != [] { panic("screen \{screen}, comma \{comma}: " + faults.join("; ")) }
       set_comma_look(false)

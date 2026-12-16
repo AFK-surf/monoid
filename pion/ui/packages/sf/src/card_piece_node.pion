@@ -129,15 +129,7 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
       style_node(k, fn() {
         panel_card_ground().then(ui::style(px=room(corner_inset))).then(panel_card_out_node(k))
       }, loc="src/controls/card_piece_node.pion@ui")
-      k.grow(.Is(1.0), loc="src/controls/card_piece_node.pion@ui").min_height(.By(fn() { least(look_corner(dialog_card_corner)) }), loc="src/controls/card_piece_node.pion@ui").corners(.By(fn() {
-        let base = look_corner(dialog_card_corner)
-        if p.foot_corner is Some(_) && panel_card_foot_corners(k, base, foot()) is Some(c) {
-          let upper = if top() { base } else { 0.0 }
-          Some((upper, upper, c.2, c.3))
-        } else {
-          corners(base)
-        }
-      }), loc="src/controls/card_piece_node.pion@ui").lends(on_card_lent, true).lends(part_at, PartAt::{ ..at, list: at.look is Look::Wide, card: false })
+      k.grow(.Is(1.0), loc="src/controls/card_piece_node.pion@ui").min_height(.By(fn() { least(look_corner(dialog_card_corner)) }), loc="src/controls/card_piece_node.pion@ui").corners(.By(fn() { corners(look_corner(dialog_card_corner)) }), loc="src/controls/card_piece_node.pion@ui").lends(on_card_lent, true).lends(part_at, PartAt::{ ..at, list: at.look is Look::Wide, card: false })
       |> ignore
       // (what lies on it concentric with the card's corner, its rows the ladder's inset in)
       corner_card_node(k, fn() { look_corner(dialog_card_corner) }, inset=fn() { corner_inset })

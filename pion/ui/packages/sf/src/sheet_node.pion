@@ -727,11 +727,13 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
         sheet_bottom_corner(ui::display_corner_at(3), float_inset(), rest_foot, lifted),
       )
     }
-    let card_foot = fn(col : view::View) -> Option[() -> Option[(Double, Double)]] {
-      if signals::untracked(fn() { ui::display_corner_at(2) > 0.0 || ui::display_corner_at(3) > 0.0 }) {
-        Some(fn() { if sheet_float_t(col) > 0.001 { Some(sheet_foot_corners()) } else { Option::None } })
+    // Keep the last card above both bottom arcs. Allow half a point for rounding.
+    let sheet_float_arc_clear = fn() -> Double {
+      if layer.keyboard_inset() > 0.0 || ui::system_bars().bottom >= sheet_gesture_bar_max || (ui::display_corner_at(2) <= 0.0 && ui::display_corner_at(3) <= 0.0) {
+        0.0
       } else {
-        Option::None
+        let (br, bl) = sheet_foot_corners()
+        dmax(0.0, dmax(br, bl) - panel_card_in + 0.5)
       }
     }
     // (a sheet over it: floating, it steps back, as far up as that one's height makes it (push_of), its veil over it
@@ -1690,9 +1692,9 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                       // sheet_step's; a ruled-foot capped sheet keeps row sides with no extra bottom padding over the rule,
                       // while plain capped sheets use sheet_capped_room with sides=0.0)
                       if ruled_foot {
-                        panel_in_lend(col, .Narrow, sheet_panel_sides - sheet_row_sides, sides=sheet_row_sides, rows_out=dmax(0.0, sheet_row_sides - panel_card_in), round_foot=fn() { sheet_float_t(col) }, round_across=page_across, foot_corner?=card_foot(col))
+                        panel_in_lend(col, .Narrow, sheet_panel_sides - sheet_row_sides, sides=sheet_row_sides, rows_out=dmax(0.0, sheet_row_sides - panel_card_in), round_foot=fn() { sheet_float_t(col) }, round_across=page_across)
                       } else {
-                        panel_in_lend(col, .Narrow, sheet_panel_sides, sides=0.0, round_foot=fn() { sheet_float_t(col) }, round_across=page_across, foot_corner?=card_foot(col))
+                        panel_in_lend(col, .Narrow, sheet_panel_sides, sides=0.0, round_foot=fn() { sheet_float_t(col) }, round_across=page_across)
                       }
                       col.lends(sheet_win_lent, body_win_h) |> ignore
                       // (what it holds come to another height for a cause of its own: the sheet from as tall as it is
@@ -1741,11 +1743,11 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                         // sheet's rows leave of its words' in one a press opened, its rows out to its words' in one opened
                         // by nothing)
                         if own_sides {
-                          panel_in_lend(col, .Narrow, sheet_panel_sides, sides=0.0, round_foot=fn() { sheet_float_t(col) }, round_across=page_across, foot_corner?=card_foot(col))
+                          panel_in_lend(col, .Narrow, sheet_panel_sides, sides=0.0, round_foot=fn() { sheet_float_t(col) }, round_across=page_across)
                         } else if float_held {
-                          panel_in_lend(col, .Narrow, 0.0, sides=sheet_panel_sides, rows_out=0.0, round_foot=fn() { sheet_float_t(col) }, round_across=page_across, foot_corner?=card_foot(col))
+                          panel_in_lend(col, .Narrow, 0.0, sides=sheet_panel_sides, rows_out=0.0, round_foot=fn() { sheet_float_t(col) }, round_across=page_across)
                         } else {
-                          panel_in_lend(col, .Narrow, if pressed { sheet_panel_sides - sheet_row_sides } else { 0.0 }, sides=if pressed { sheet_row_sides } else { sheet_panel_sides }, rows_out=if float_plain { 0.0 } else { dmax(0.0, (if pressed { sheet_row_sides } else { sheet_panel_sides }) - panel_card_in) }, round_foot=fn() { sheet_float_t(col) }, round_across=page_across, foot_corner?=card_foot(col))
+                          panel_in_lend(col, .Narrow, if pressed { sheet_panel_sides - sheet_row_sides } else { 0.0 }, sides=if pressed { sheet_row_sides } else { sheet_panel_sides }, rows_out=if float_plain { 0.0 } else { dmax(0.0, (if pressed { sheet_row_sides } else { sheet_panel_sides }) - panel_card_in) }, round_foot=fn() { sheet_float_t(col) }, round_across=page_across)
                         }
                         col.lends(sheet_win_lent, body_win_h) |> ignore
                         // (what it holds come to another height for a cause of its own: panel_reshaped_node)
@@ -1801,7 +1803,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                           // (Comma's buttons, no capsules: their own corner concentric with the foot's, standing in as far
                           // as that takes, where that is more than the foot's own room)
                           let at = if comma_look() { foot_r - comma_control_corner } else { paint::capsule_in(foot_r, button_height()) }
-                          if (ft > 0.001 || ft_x > 0.001) && at >= 12.0 && (!comma_look() || at > 20.0) {
+                          if sheet_float_arc_clear() <= 0.0 && (ft > 0.001 || ft_x > 0.001) && at >= 12.0 && (!comma_look() || at > 20.0) {
                             let base_px = 20.0
                             let base_pb = if x.ruled { 16.0 } else { 24.0 }
                             let px = base_px + (at - base_px) * ft_x
@@ -1827,8 +1829,13 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
               made_with.v = false
             }, loc="src/controls/sheet_node.pion@ui")
             |> ignore
-            // (under it, the navigation bar's room: sheet_foot)
-            col.box(fn(nav) { nav.height(.By(fn() { Some(bars_under() * (1.0 - sheet_float_t(nav))) }), loc="src/controls/sheet_node.pion@ui") |> ignore }, loc="src/controls/sheet_node.pion@ui") |> ignore
+            // Reserve room for the navigation bar when docked and the screen corners when floating.
+            col.box(fn(nav) {
+              nav.height(.By(fn() {
+                let ft = sheet_float_t(nav)
+                Some(bars_under() * (1.0 - ft) + sheet_float_arc_clear() * ft)
+              }), loc="src/controls/sheet_node.pion@ui") |> ignore
+            }, loc="src/controls/sheet_node.pion@ui") |> ignore
           }, loc="src/controls/sheet_node.pion@ui")
           |> ignore
         }, loc="src/controls/sheet_node.pion@ui")

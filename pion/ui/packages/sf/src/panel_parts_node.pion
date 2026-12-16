@@ -28,7 +28,6 @@ struct PanelIn {
   round_foot : () -> Double
   round_across : () -> Double
   col : Option[view::View]
-  foot_corner : Option[() -> Option[(Double, Double)]]
   foot_room : Double
 }
 
@@ -41,7 +40,7 @@ struct PanelIn {
 /// words `words` in, its rows out `rows_out`, in a small panel where `small`, in a dialog in the middle of the window
 /// where `centred`, `clear` clear of an untitled dialog's close button, `foot_room` the room its presenter leaves under it
 /// before anything of its own (its foot's buttons' padding over them: panel_fades_past).
-fn panel_in_lend(col : view::View, look : Look, words : Double, sides~ : Double, rows_out? : Double, small? : Bool, centred? : Bool, clear? : Double, listed? : Bool, round_foot? : () -> Double, round_across? : () -> Double, foot_room? : Double, foot_corner? : () -> Option[(Double, Double)]) -> Unit {
+fn panel_in_lend(col : view::View, look : Look, words : Double, sides~ : Double, rows_out? : Double, small? : Bool, centred? : Bool, clear? : Double, listed? : Bool, round_foot? : () -> Double, round_across? : () -> Double, foot_room? : Double) -> Unit {
   let rows_out = match rows_out { Some(v) => v, None => 0.0 }
   let small = match small { Some(v) => v, None => false }
   let centred = match centred { Some(v) => v, None => false }
@@ -52,7 +51,7 @@ fn panel_in_lend(col : view::View, look : Look, words : Double, sides~ : Double,
   let foot_room = match foot_room { Some(v) => v, None => 0.0 }
 
   look_lent(col, look)
-  col.lends(panel_in_lent, PanelIn::{ words: words, sides: sides, rows_out: rows_out, small: small, centred: centred, clear: clear, listed: listed, round_foot: round_foot, round_across: round_across, col: Some(col), foot_room: foot_room, foot_corner })
+  col.lends(panel_in_lent, PanelIn::{ words: words, sides: sides, rows_out: rows_out, small: small, centred: centred, clear: clear, listed: listed, round_foot: round_foot, round_across: round_across, col: Some(col), foot_room: foot_room })
   |> ignore
 }
 
@@ -243,7 +242,6 @@ fn panel_in_of(v : view::View) -> PanelIn {
     round_across: fn() { 0.0 },
     col: Option::None,
     foot_room: 0.0,
-    foot_corner: Option::None,
   })
 }
 
