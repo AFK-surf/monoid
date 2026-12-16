@@ -526,3 +526,17 @@ test "markdown preview renders mermaid diagrams via mermaid.chart instead of raw
   sfbase::close_now()
   t.draw()
 }
+
+///|
+test "FB-166: viewer copies a PNG with <svg in its metadata" {
+  // A red pixel with a tEXt chunk containing Comment followed by NUL and <svg/>.
+  let png = collections::opt_unwrap(sfbase::viz_base64_decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADnRFWHRDb21tZW50ADxzdmcvPpSx1oUAAAANSURBVHicY/jPwPAfAAUAAf+JmT0dAAAAAElFTkSuQmCC"))
+  let (t, _, v) = preview_opened(sfbase::preview_small, true)
+  if v.previewed.get() || v.bytes.get() is Option::None { panic("expected the whole image") }
+  v.bytes.set(Some(png))
+  let writes = t.clipboard_writes()
+  if !v.ask_copy() { panic("viewer rejected a PNG with <svg in its metadata") }
+  if t.clipboard_writes() != writes + 1 || t.clipboard_image() != Some(png.length()) || v.copied != 1 {
+    panic("expected one PNG write and one copy confirmation")
+  }
+}

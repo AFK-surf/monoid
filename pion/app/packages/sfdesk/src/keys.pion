@@ -15,7 +15,7 @@ import "view"
 // window's keymap). What none of them takes the page in the pane answers itself.
 
 ///|
-/// The app's keys as actions of node `v` (the shell's, in every tier: mbui's view keymap.mbt), each done at its key's
+/// The app's keys as actions of node `v` (the shell's, in every tier: Invar's view/keymap.pion), each done at its key's
 /// moment (or its menu's item's: @settings.ask_action), the keys as the window's keymap has them (@settings.keymap_of).
 /// What is the wide frame's alone (the sidebar folded, the chat before or after in the list beside, a workspace by its
 /// place, the chat's side panel's Esc) passes the key on laid out Small; what opens something opens it where the shell
@@ -217,7 +217,7 @@ pub fn neighbour(src : sfbase::Source, w : sfbase::Workspace, way : Int) -> Unit
   }
   let rows : Array[sfbase::ChatItem] = []
   let key = sfbase::pane_scroll_key(src, w.id, sfbase::filter_of(src, w.id))
-  let grouped = sfbase::list_group_by(src, w.id) == "project"
+  let grouped = sfbase::query_grouped(sfbase::pane_list_query(src, w.id, sfbase::filter_of(src, w.id)))
   for d in collections::ordered_map_get_mapkey(sfbase::shown_days, key).unwrap_or([]) {
     if !grouped || !sfbase::group_collapsed(src, w.id, d.key) {
       rows.extend(d.items)

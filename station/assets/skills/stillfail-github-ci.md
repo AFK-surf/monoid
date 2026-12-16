@@ -1,6 +1,6 @@
 ---
 name: stillfail-github-ci
-description: "Wait for a GitHub pull request's checks or given workflow runs to finish (any repository): after pushing a PR, before merging, while a release or deploy runs. Use its scripts instead of writing a polling loop."
+description: "Wait for a GitHub pull request's checks, its merge queue, or given workflow runs to finish (any repository): after pushing a PR, before or after merging, while a release or deploy runs. Use its scripts instead of writing a polling loop."
 ---
 
 # Wait for GitHub CI
@@ -17,7 +17,14 @@ signed in (else use the login tool) and `jq`.
 - Known runs (a release, a deploy after merging): `bash <this skill>/run-wait.sh <owner/name> <run id> ...`, exits 1
   as soon as a job fails, 0 when every run succeeded, 2 when a run cannot be read at the first look or for about 10
   minutes in a row (`RUN_WAIT_UNREAD` looks).
-  Both scripts exit 2 without asking GitHub when a run id or PR number is not digits, or a repository not
+- A PR in a merge queue (after `gh pr merge <PR> --auto` or as the project queues): `bash <this skill>/mq-wait.sh <PR>
+  [owner/name]`. Exits 0 once it merged, printing its merge commit; 1 when it was closed without merging; 3 when it is
+  open but not in the queue (never queued, taken out, or `UNMERGEABLE`), printing when and why it was last taken out:
+  fix that and queue it again; 4 when it is still queued after `MQ_WAIT_MAX_SECS` (7200 s by default, 0 for no limit);
+  2 when the PR or repository is not there or GitHub cannot be read at the first look or for about 10 minutes in a row
+  (`MQ_WAIT_UNREAD` looks). Never write your own `while true` loop asking whether a PR merged: it does not see the PR
+  taken out of the queue, has no end, and spends the REST quota every session shares.
+  All three scripts exit 2 without asking GitHub when a run id or PR number is not digits, or a repository not
   `owner/name`. `gh api` writes the error body to stdout when it fails: check the exit code before using what it
   captured (`ids=$(gh api …) || …`), or the error's words become run ids.
 - Each look is one GraphQL query (REST only where GraphQL fails or cannot say it whole): the REST quota a token's

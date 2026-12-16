@@ -1229,31 +1229,6 @@ export function chatHistoryMessages(s: Store, thread: number, before: string | n
   } finally { s.db.exec("RELEASE chat_history_messages_read"); }
 }
 
-// ── the archive review ──
-
-/// Whether the decision recommended the thread for the archive as it stands now (its last entry then is its last now).
-/// Of `threads`, those the archive review suggested or judged (archive_suggestions, archive_verdicts): what
-/// `archiveSuggested` and `archiveVerdict` say anything of.
-export function reviewedThreads(s: Store, threads: number[]): number[] {
-  const list = JSON.stringify(threads);
-  return all(s, `SELECT thread FROM archive_suggestions WHERE thread IN (SELECT value FROM json_each(?1))
-    UNION SELECT thread FROM archive_verdicts WHERE thread IN (SELECT value FROM json_each(?1))`, list).map((r) => r.thread as number);
-}
-
-export function archiveSuggested(s: Store, thread: number): boolean {
-  const version = one(s, "SELECT version FROM archive_suggestions WHERE thread = ?", thread)?.version ?? null;
-  return version !== null && version === lastEntry(s, thread);
-}
-
-/// What the latest review found for the thread, while it stands as it was then: the option picked (`option`, `name`,
-/// `archive`) or the failure (`error`), and when.
-export function archiveVerdict(s: Store, thread: number): Json | null {
-  const r = one(s, "SELECT version, at, verdict FROM archive_verdicts WHERE thread = ?", thread);
-  if (!r || r.version !== lastEntry(s, thread)) return null;
-  const v = parsed(r.verdict);
-  return v && typeof v === "object" ? { ...v, at: r.at } : null;
-}
-
 // ── chats shared with other workspaces (chat_shares) ──
 
 // What a sidebar's items a change touched, or a chat, are read by: theirs alone, each by its key (`?`: a JSON list of

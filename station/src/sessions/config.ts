@@ -3,7 +3,7 @@
 // edits apply to the next decision. A profile stays config.json's object (the drivers read its access, env, model…),
 // its home made absolute and what parse_config derives added: name, runtimes, models, backgroundOnMessage.
 import { isAbsolute, join } from "node:path";
-import { afreshThreshold } from "../../../shared/cache-policy.ts";
+import { afreshAfterCompactions, afreshThreshold } from "../../../shared/cache-policy.ts";
 import { claudeVersionKey } from "../../../shared/shapes/model-key.ts";
 import { contextDefaultOf, CONTEXT_RUNTIMES } from "./context-cap.ts";
 import { agyBaseModel } from "../agents/agy.ts";
@@ -158,9 +158,6 @@ export type Connect = {
 export type DefaultVisibility = "show" | "hide" | "auto";
 export const defaultVisibilityOf = (v: unknown): DefaultVisibility | undefined => (v === "hide" || v === "auto" ? v : undefined);
 
-/// decision.rs `DecisionRule`: the completion review after all_done, and the model it asks.
-export type DecisionRule = { enabled: boolean; model: string | null };
-
 export type HubConfig = {
   dataDir: string;
   /// The home workspace's MEMORY.md and skills/, a joined workspace's in workspaces/<ws> (sessions/agent-home.ts).
@@ -173,7 +170,6 @@ export type HubConfig = {
   maxNudges: number;
   /// Whether an agent whose turn ends with its chat untitled is asked once to name it.
   askToName: boolean;
-  automaticDecisions: { completion: DecisionRule };
   /// Idle claude processes kept alive at most this long (when > 0) before they are evicted.
   warmMs: number;
   /// Maximum number of idle claude processes kept warm; any beyond this count are evicted immediately, oldest first.
@@ -186,9 +182,6 @@ export type HubConfig = {
   /// Sessions heard only in Slack idle this long are archived even when stopped at a block for someone (nobody sees
   /// those in the station's lists); 0: never.
   slackArchiveMs: number;
-  /// Only chats the archive review recommended are archived on their own (none while the review is off); Slack sessions
-  /// stopped at a block go after slackArchiveMs all the same.
-  autoArchiveReviewed: boolean;
   /// Sessions archived this long keep only the files sent in their chat, their history and transcripts: the rest of
   /// their workspace is removed (cold.ts `expire`); 0: never.
   archivedWorkspaceMs: number;
@@ -204,7 +197,7 @@ export type HubConfig = {
   /// rather than left for a person, once: one cut off again on that way is left for them (hub.ts `recover`,
   /// routes/context.ts). Off unless set.
   resumeAfterCrash: boolean;
-  /// Automatically start afresh on the next idle turn once compactions reach this count; 0 disables it (routes/context.ts).
+  /// Automatically start afresh on the next idle turn once compactions reach this count (8 by default); 0 turns it off (routes/context.ts).
   afreshAfterCompactions: number;
 };
 
@@ -523,7 +516,6 @@ export function hubConfig(
       ...(defaultVisibilityOf(c.defaultVisibility) !== undefined ? { defaultVisibility: defaultVisibilityOf(c.defaultVisibility) } : {}),
     };
   });
-  const completion = raw?.automaticDecisions?.completion ?? {};
   return {
     dataDir,
     agentHome: under(dataDir, str(raw?.agentHome) ?? "agent"),
@@ -532,19 +524,17 @@ export function hubConfig(
     disabledRuntimes,
     maxNudges: typeof raw?.maxNudges === "number" ? raw.maxNudges : 2,
     askToName: raw?.askToName !== false,
-    automaticDecisions: { completion: { enabled: completion.enabled === true, model: str(completion.model) ?? null } },
     warmMs: Math.trunc((typeof raw?.warmMinutes === "number" ? raw.warmMinutes : 30) * 60_000),
     maxWarmClaude: typeof raw?.maxWarmClaude === "number" ? raw.maxWarmClaude : 4,
     autoArchiveMs: Math.trunc(Math.max(0, typeof raw?.autoArchiveDays === "number" ? raw.autoArchiveDays : 1) * 86_400_000),
     autoArchiveKeep: typeof raw?.autoArchiveKeep === "number" && Number.isFinite(raw.autoArchiveKeep) ? Math.max(0, Math.trunc(raw.autoArchiveKeep)) : 20,
     slackArchiveMs: Math.trunc(Math.max(0, typeof raw?.slackArchiveDays === "number" ? raw.slackArchiveDays : 3) * 86_400_000),
-    autoArchiveReviewed: raw?.autoArchiveReviewed === true,
     archivedWorkspaceMs: Math.trunc(Math.max(0, typeof raw?.archivedWorkspaceDays === "number" ? raw.archivedWorkspaceDays : 7) * 86_400_000),
     afreshWhenCold: raw?.afreshWhenCold === true,
     afreshAbove: afreshThreshold(raw?.afreshAbove),
     agyColdAfterHour: raw?.agyColdAfterHour === true,
     resumeAfterCrash: raw?.resumeAfterCrash === true,
-    afreshAfterCompactions: typeof raw?.afreshAfterCompactions === "number" && Number.isInteger(raw.afreshAfterCompactions) && raw.afreshAfterCompactions >= 0 && raw.afreshAfterCompactions <= 2147483647 ? raw.afreshAfterCompactions : 0,
+    afreshAfterCompactions: afreshAfterCompactions(raw?.afreshAfterCompactions),
   };
 }
 

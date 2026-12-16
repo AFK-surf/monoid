@@ -326,7 +326,7 @@ fn ClientCore::joined(self : ClientCore, id : Int64, src : ClientCore, st : Stri
     ("workspaces", base_codec::json_arr(present::cj_arr(said, "workspaces"))),
     ("canJoin", base_codec::json_bool(present::cj_true(said, "canJoin"))),
   ])
-  let _ = store::put_workspace_pref(src.db, home, "memberships:" + st, base_codec::json_stringify(held))
+  let _ = src.put_workspace_pref_soon(home, "memberships:" + st, base_codec::json_stringify(held))
   src.push_memberships(st)
   // (listed in the workspace it joined: `cloudSync.refreshAll`, waited on before it is answered, so what the page
   // goes to next lists it)

@@ -456,6 +456,10 @@ pub let DEFAULT_HIDDEN_ASKED : String =
 "WHEN NEW.kind = 'message' AND (NEW.card IS NOT NULL OR NEW.options IS NOT NULL) BEGIN\n" +
 "  UPDATE threads SET default_hidden = 0 WHERE id = NEW.thread AND default_hidden = 1;\nEND;"
 
+// Skip malformed usage when SQLite builds or updates the index.
+let SESSION_USAGE_UNPRICED_INDEX : String =
+"CREATE INDEX IF NOT EXISTS session_usage_unpriced ON session_usage (session) WHERE json_valid(usage) AND json_extract(usage, '$.unpricedCalls') > 0;"
+
 fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   // Threads columns
   let thread_cols : Array[(String, String)] = [
@@ -465,8 +469,11 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     ("links", "TEXT"),
     ("project", "TEXT"),
     ("project_locked", "INTEGER NOT NULL DEFAULT 0"),
+    ("auto_project", "INTEGER NOT NULL DEFAULT 1"),
     ("tags", "TEXT"),
     ("default_hidden", "INTEGER NOT NULL DEFAULT 0"),
+    // (how often its project was written: one more each write, schema.ts `addProjectColumns`)
+    ("project_rev", "INTEGER NOT NULL DEFAULT 0"),
   ]
   for i in 0..<thread_cols.length() {
     let (col, kind) = thread_cols[i]
@@ -501,7 +508,6 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     ("sessions", "came_from", "TEXT"),
     ("sessions", "began_on", "TEXT"),
     ("sessions", "conv", "TEXT"),
-    ("archive_policy", "ws", "TEXT"),
     ("opened_chats", "opener_title", "TEXT"),
     ("opened_chats", "led", "INTEGER"),
     ("thread_sessions", "left_at", "INTEGER"),
@@ -582,6 +588,8 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     "CREATE INDEX IF NOT EXISTS sessions_conv_todo ON sessions (key) WHERE scope = 'thread' AND conv IS NULL;" +
     "CREATE INDEX IF NOT EXISTS sessions_conv_grouped ON sessions (conv, key) WHERE conv IS NOT NULL AND conv != key;" +
     "CREATE INDEX IF NOT EXISTS turns_by_end ON turns (session_key, ended_at);" +
+    "CREATE INDEX IF NOT EXISTS turns_by_session_thread ON turns (session_key, started_at) WHERE thread IS NOT NULL;" +
+    SESSION_USAGE_UNPRICED_INDEX +
     "CREATE INDEX IF NOT EXISTS turns_waiting ON turns (ended_at) WHERE declared IN ('block', 'need_help', 'need_human', 'need_decision');" +
     "CREATE INDEX IF NOT EXISTS sessions_put_away ON sessions (archived_at, key) WHERE archived_at IS NOT NULL;" +
     "CREATE INDEX IF NOT EXISTS threads_put_away ON threads (hidden_at, id) WHERE hidden_at IS NOT NULL;" +
@@ -591,8 +599,6 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
   )?;
   add_thread_sessions_joined_index(db)?
   add_effort_index(db)?
-  install_decision_check_indexes(db)?
-  install_archive_policy_index(db)?
   install_latest_thread_index(db)
 }
 

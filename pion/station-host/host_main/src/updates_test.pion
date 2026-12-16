@@ -273,6 +273,7 @@ test "override-replace parity: Updates::to_update_to_state holds override, gates
     until_at: -1L,
     last_setting: "",
     running: 0,
+    logins: host_upkeep::MachineLogins::new(),
     node_install_lock: Mutex::new(0),
     runtime_gen: Map::new(),
   }

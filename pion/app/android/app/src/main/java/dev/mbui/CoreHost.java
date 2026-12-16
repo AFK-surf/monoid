@@ -30,7 +30,7 @@ import javax.crypto.spec.GCMParameterSpec;
 
 /**
  * The still.fail core's calls only the app does (src/host/android_core.c, on the core's thread; the engine is
- * apps/mbui/engine, prebuilt as libstillfail_hermes.so): {@code secure.*}, {@code listen.*}, {@code picked.*}, answered
+ * the MoonBit app's engine, prebuilt as libstillfail_hermes.so): {@code secure.*}, {@code listen.*}, {@code picked.*}, answered
  * here on a thread of their own and handed to the engine's {@code sf_engine_complete}, which android_core.c binds to
  * {@link #complete}. What the core says goes to C, not through here. One per running core.
  */
@@ -162,7 +162,7 @@ final class CoreHost {
 
     void onApp(long id, String op, byte[] json, byte[] bytes) {
         if (op.startsWith("picked.")) {
-            // a file picked too big to be read whole (mbui's Picks.Held), read a part at a time as it goes up
+            // a file picked too big to be read whole (Invar's Picks.Held), read a part at a time as it goes up
             // (`composer.add` with `blob: {hostFile}`)
             pickedCalls.execute(() -> {
                 try {

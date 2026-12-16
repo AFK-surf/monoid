@@ -340,9 +340,9 @@ fn StationEventStream::with_client_trace(
       (t.open_k)(path, hs, head, reports.chunks_answering(path, reports.first_round_counted(st, path, on_chunk)), done)
     },
     open_live_k: match t.open_live_k {
-      Some(open) => Some(fn(path, headers, on_head, on_chunk, on_live, k) {
+      Some(open) => Some(fn(path, headers, on_head, on_chunk, on_live, on_fallback, k) {
         let (hs, head, done) = traced(path, headers, on_head, k)
-        open(path, hs, head, reports.chunks_answering(path, reports.first_round_counted(st, path, on_chunk)), on_live, done)
+        open(path, hs, head, reports.chunks_answering(path, reports.first_round_counted(st, path, on_chunk)), on_live, on_fallback, done)
       })
       None => None
     },

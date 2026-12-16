@@ -139,11 +139,12 @@ fn outbox_uploads_node(v : view::View, here : MessageNodeHere, out : () -> Optio
 /// core does it, red a moment where that failed (the core's doing, as it says it now), none pressed while one is done,
 /// 重试 not while the chat's station is not reached; 编辑 either way, and for one that failed otherwise too.
 fn outbox_unsent_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, o : () -> sfbase::Outgoing) -> Unit {
+  let row = chat_row_view(v, here)
   let on = fn() { [("station", here.station), ("id", o().id)] }
   let retrying = fn() { sfbase::core_doing(src, ["chat.retry"], on()) }
   let dropping = fn() { sfbase::core_doing(src, ["chat.discard"], on()) }
-  let busy = fn() { retrying() || dropping() || here_moving(here) }
-  let locked = fn() { (here.view)().offline }
+  let busy = fn() { retrying() || dropping() || (row.moving)() }
+  let locked = fn() { (row.offline)() }
   // (why it did not go, in its row's own words where the core says why: read on a touch screen too, where no pointer
   // brings a tip)
   let why = fn() {
@@ -207,8 +208,9 @@ fn outbox_unsent_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
 /// Beside what is held till its station is reached (outbox_take_back's, as nodes) in `v`: 编辑 (its words back in the
 /// composer, the entry dropped) and 删除, each pressed whether or not the station is reached, none while one is done.
 fn outbox_take_back_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, o : () -> sfbase::Outgoing) -> Unit {
+  let row = chat_row_view(v, here)
   let on = fn() { [("station", here.station), ("id", o().id)] }
-  let dropping = fn() { sfbase::core_doing(src, ["chat.discard"], on()) || here_moving(here) }
+  let dropping = fn() { sfbase::core_doing(src, ["chat.discard"], on()) || (row.moving)() }
   unsent_button_node(v, here.tips, "edit", sf::t("common.edit"), fn() { !dropping() }, fn() { false }, fn() { Option::None }, fn() {
     guard !here_moving_refused(here) else { return }
     let now = signals::untracked(o)

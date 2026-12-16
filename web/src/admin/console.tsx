@@ -40,6 +40,7 @@ const morePages = () => (fetched ??= fetchPages().catch((e: unknown) => { fetche
 /** The pages, made anew for each try (a page that failed to come is tried again only as asked: `round`). */
 const pagesOf = (_round: number) => ({
   RelaysPage: lazy(() => morePages().then((m) => ({ default: m.RelaysPage }))),
+  OrgsPage: lazy(() => morePages().then((m) => ({ default: m.OrgsPage }))),
   HubPage: lazy(() => morePages().then((m) => ({ default: m.HubPage }))),
   MetricsPage: lazy(() => morePages().then((m) => ({ default: m.MetricsPage }))),
 });
@@ -72,7 +73,7 @@ export function Console({ account }: { account: Account }) {
   const atIndex = location === "/";
   useEffect(() => { void morePages().catch(() => undefined); }, []);
   const [round, setRound] = useState(0);
-  const { RelaysPage, HubPage, MetricsPage } = useMemo(() => pagesOf(round), [round]);
+  const { OrgsPage, RelaysPage, HubPage, MetricsPage } = useMemo(() => pagesOf(round), [round]);
   const signOut = useSignOut();
   // (this console, one sign-in's: what was asked of it and outlives its page is done only while it is the one shown)
   const active = useMemo(() => ({ current: true }), []);
@@ -91,6 +92,7 @@ export function Console({ account }: { account: Account }) {
           <NavRow to="/overview"><Monitor {...ICON} />{t("web-pages.admin.overview")}</NavRow>
           <NavRow to="/users"><Users {...ICON} />{t("web-pages.admin.users")}</NavRow>
           <NavRow to="/workspaces"><Boxes {...ICON} />Workspace</NavRow>
+          <NavRow to="/orgs"><Users {...ICON} />{t("web-pages.admin.orgs")}</NavRow>
           <NavRow to="/codes"><Ticket {...ICON} />{t("web-pages.cloud.inviteCode")}</NavRow>
           <NavRow to="/feedback"><Said {...ICON} />{t("web-pages.admin.feedback")}</NavRow>
           <NavRow to="/relays"><Server {...ICON} />{t("web-pages.admin.relays")}</NavRow>
@@ -113,6 +115,7 @@ export function Console({ account }: { account: Account }) {
           <Route path="/codes"><ListPage account={account} list="invite-codes" /></Route>
           <Route path="/feedback/:id?"><ListPage account={account} list="feedback" /></Route>
           <Route path="/relays"><RelaysPage account={account} /></Route>
+          <Route path="/orgs"><OrgsPage account={account} /></Route>
           <Route path="/hub"><HubPage account={account} /></Route>
           <Route path="/metrics"><MetricsPage account={account} /></Route>
           <Route path="/keys"><ListPage account={account} list="keys" /></Route>

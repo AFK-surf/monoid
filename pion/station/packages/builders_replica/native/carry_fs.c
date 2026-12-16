@@ -526,6 +526,34 @@ int32_t sfc_file_fnv64(const char *path, uint64_t *out_hash) {
     return 0;
 }
 
+int32_t sfc_dir_stamp(const char *path, int64_t *out) {
+#ifdef _WIN32
+    (void)path;
+    (void)out;
+    return 0;
+#else
+    if (path == NULL || out == NULL) return 0;
+    struct stat st;
+    struct timespec now;
+    if (lstat(path, &st) != 0 || !S_ISDIR(st.st_mode) || clock_gettime(CLOCK_REALTIME, &now) != 0)
+        return 0;
+#ifdef __APPLE__
+    struct timespec m = st.st_mtimespec, c = st.st_ctimespec;
+#else
+    struct timespec m = st.st_mtim, c = st.st_ctim;
+#endif
+    out[0] = (int64_t)st.st_dev;
+    out[1] = (int64_t)st.st_ino;
+    out[2] = (int64_t)(uint32_t)st.st_mode;
+    out[3] = m.tv_sec;
+    out[4] = m.tv_nsec;
+    out[5] = c.tv_sec;
+    out[6] = c.tv_nsec;
+    out[7] = now.tv_sec;
+    return 1;
+#endif
+}
+
 int32_t sfc_lstat(const char *path, double *out) {
 #ifdef _WIN32
     (void)path;

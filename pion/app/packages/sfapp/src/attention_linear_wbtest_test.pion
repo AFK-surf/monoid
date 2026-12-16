@@ -415,3 +415,122 @@ test "attention_linear: opening a wait row also calls inbox.keep and floating dr
     panic("unexpected floating settings gear rect: " + gear.rect.0.to_string() + "," + gear.rect.1.to_string())
   }
 }
+
+fn inbox_no_faults(t : ui::Tester) -> Unit {
+  // The desktop resize handle deliberately straddles the pane boundary.
+  let faults = collections::arr_filter(t.audit(), fn(f) { !(f.contains("edge_node.mbt") && f.contains("pane_view.pion")) })
+  if faults != [] { panic(faults.join(" | ")) }
+  if t.corner_faults() != [] { panic(t.corner_faults().join(" | ")) }
+  if t.squeeze_faults() != [] { panic(t.squeeze_faults().join(" | ")) }
+}
+
+test "attention_return: settings categories preserve the inbox and its open chat" {
+  let t = linear_open([])
+  t.tap_text("Ana：第二屏的插画可以再小一点")
+  t.run_for(ui::move_most_ms)
+  let pages = sfbase::app.nav.pages().copy()
+  if !(pages[0] == .Place("attention") && sfbase::app.nav.top() is .Chat(_)) { panic("missing inbox chat") }
+  let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label="通知设置")).rect
+  t.tap(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() is .Setting(.Notifications)) { panic("missing notifications") }
+  sfdesk::open_settings_at(.General)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("返回收件箱")
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.pages() != pages || sfdesk::wide.settings_origin is Some(_) { panic("lost inbox stack") }
+  inbox_no_faults(t)
+}
+
+test "attention_return: phone notifications pop to the inbox" {
+  new_run()
+  let src = fixture_app("triage-linear")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/attention_linear_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let pages = sfbase::app.nav.pages().copy()
+  sfdesk::open_settings_at(.Notifications)
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() is .Setting(.Notifications)) { panic("missing notifications") }
+  t.back()
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.pages() != pages || t.query(.Button, label="清除已读（1）") is None { panic("lost phone inbox") }
+  inbox_no_faults(t)
+}
+
+test "attention_return: hover reads in place and retracts the check under a stationary pointer" {
+  for kind in ["done", "alert", "wait"] {
+    let first_read = signals::signal(false, same=fn(a, b) { a == b })
+    let (t, _) = ai_unread_after_system(["对话甲", "对话乙"], first_read, quick_kind=kind)
+    sfdesk::wide.attention_tab.set("all")
+    t.run_for(ui::move_most_ms)
+    let before = collections::opt_unwrap(t.find("对话甲的消息"))
+    t.move_to(before.0 + 5.0, before.1 + 4.0)
+    t.run_for(ui::move_most_ms)
+    let pages = sfbase::app.nav.pages().copy()
+    if t.query(.Button, label="移出收件箱") is Some(_) { panic("hover removes the chat") }
+    let (x, y, w, h) = collections::opt_unwrap(t.query(.Button, label="标为已读")).rect
+    t.tap(x + w / 2.0, y + h / 2.0)
+    if !first_read.get() { panic(kind + ": no chat.read") }
+    t.run_for(ui::move_most_ms)
+    if sfbase::app.nav.pages() != pages || t.find("对话甲的消息") != Some(before) { panic("read moved the row or opened a chat") }
+    if t.query(.Button, label="标为已读") is Some(_) { panic("stale check") }
+    inbox_no_faults(t)
+  }
+}
+
+/// A phone inbox with three kept chats before A and another between A and B.
+fn linear_review_phone(two : Bool) -> ui::Tester {
+  new_run()
+  let base = fixture_app("triage-linear")
+  let items : Array[codec::Json] = []
+  let s = fn(x : String) { codec::Json::String(x) }
+  let n = fn(x : Int) { codec::Json::Number(x.to_double(), None) }
+  let rows = ["已读一", "已读二", "已读三", "未读甲", "已读四", "未读乙", "已读五"]
+  for k, title in rows {
+    if !two && k >= 5 { break }
+    let session = if k == 3 { "s-c10" } else if k == 5 { "s-c4" } else { "kept-" + k.to_string() }
+    let fields = [
+      ("kind", s("done")), ("workspace", s("ws1")), ("station", s("ws1/st1")), ("stationName", s("Willow")),
+      ("session", s(session)), ("thread", n(30 + k)), ("seq", n(50 + k)), ("at", n(100 - k)),
+      ("title", s(title)), ("what", s(title + "的消息")),
+    ]
+    if k != 3 && k != 5 { fields.push(("read", codec::Json::True)) }
+    items.push(codec::Json::Object(collections::ordered_map_from_array(fields)))
+  }
+  let mark = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("unread", n(if two { 2 } else { 1 }))]))
+  let spaces = codec::Json::Object(collections::ordered_map_from_array([("ws1", mark)]))
+  let marks = codec::Json::Object(collections::ordered_map_from_array([("workspaces", spaces)]))
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "workspaceMarks" { return sfbase::Topic::{ value: Some(marks), error: None, version: 1 } }
+    (base.topic_read)(name, params)
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/attention_linear_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+test "attention_review_phone: skip kept rows before and between the two unread chats" {
+  let t = linear_review_phone(true)
+  t.tap_text("未读甲的消息")
+  t.run_for(ui::move_most_ms)
+  if sfbase::review_shown_at() != Some((1, 2)) || t.find("1 / 2") is None { panic("A must be first of two") }
+  t.tap_text("下一条")
+  t.run_for(ui::move_most_ms)
+  guard sfbase::app.nav.top() is .Chat(r) && r.session == "s-c4" else { panic("expected B") }
+  if sfbase::review_shown_at() != Some((2, 2)) || t.find("2 / 2") is None { panic("B must be last") }
+  t.tap_text("完成")
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() != .Place("attention") || sfbase::review_shown_at() is Some(_) { panic("expected the inbox") }
+  t.tap_text("已读二的消息")
+  t.run_for(ui::move_most_ms)
+  guard sfbase::app.nav.top() is .Chat(c) && c.session == "kept-1" else { panic("expected the kept chat") }
+  if sfbase::review_shown_at() is Some(_) || sfbase::review_stay() is Some(_) { panic("a kept chat restarted review") }
+}
+
+test "attention_review_phone: the only unread chat opens without review" {
+  let t = linear_review_phone(false)
+  t.tap_text("未读甲的消息")
+  t.run_for(ui::move_most_ms)
+  guard sfbase::app.nav.top() is .Chat(r) && r.session == "s-c10" else { panic("expected A") }
+  if sfbase::review_shown_at() is Some(_) || sfbase::review_stay() is Some(_) { panic("review for one unread chat") }
+}

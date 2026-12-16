@@ -194,7 +194,7 @@ fn recall_may(w : sfbase::Writing) -> Bool {
     Some((start, _, _)) if !sfbase::refs_closed(w.key, start) => return false
     _ => ()
   }
-  match sfbase::skills_at(w.key) {
+  match composer_skills_at(w) {
     Some((start, _)) if !sfbase::skills_closed(w.key, start) => return false
     _ => ()
   }
@@ -410,7 +410,7 @@ fn recall_escape(w : sfbase::Writing) -> Bool {
     Some((start, _, _)) if !sfbase::refs_closed(w.key, start) => return false
     _ => ()
   }
-  match sfbase::skills_at(w.key) {
+  match composer_skills_at(w) {
     Some((start, _)) if !sfbase::skills_closed(w.key, start) => return false
     _ => ()
   }

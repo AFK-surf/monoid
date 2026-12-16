@@ -17,7 +17,7 @@ fn orp_seed_runner(runners_dir : String, id : String, pid : Int) -> Unit {
 }
 
 test "parity(orphan-runners): take_up_left_from adopts live session runner, skips gone/archived/moved, and preserves terminals" {
-  let dir = "/tmp/sf-orphan-runners-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let dir = station_sys::tmpdir() + "/sf-orphan-runners-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   let runners_dir = station_drivers::runners_dir(dir, "/")
   debug_assert(station_sys::mkdir_p(runners_dir), "mkdir runners")
   let db = match sql_db::Db::create(dir + "/stillfail.db") {
@@ -82,7 +82,7 @@ test "parity(orphan-runners): take_up_left_from adopts live session runner, skip
 }
 
 test "parity(orphan-runners): live orphan child without socket is retained fail-closed and reaped after exit" {
-  let dir = "/tmp/sf-orphan-live-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let dir = station_sys::tmpdir() + "/sf-orphan-live-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   let runners_dir = station_drivers::runners_dir(dir, "/")
   debug_assert(station_sys::mkdir_p(runners_dir), "mkdir runners")
   let db = match sql_db::Db::create(dir + "/stillfail.db") {
@@ -145,7 +145,7 @@ test "parity(orphan-runners): live orphan child without socket is retained fail-
 }
 
 test "parity(runner-takeup-responsive): take_up_left_from fails closed when run/runners is a regular file (ENOTDIR)" {
-  let dir = "/tmp/sf-orphan-enotdir-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let dir = station_sys::tmpdir() + "/sf-orphan-enotdir-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(dir + "/run"), "mkdir run")
   let runners_file = station_drivers::runners_dir(dir, "/")
   debug_assert(station_sys::write_file_atomic(runners_file, "not-a-dir".to_bytes(), 384), "write regular file at run/runners")

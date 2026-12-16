@@ -1,6 +1,7 @@
-// Cloud `/v1/events` WebSocket lifecycle: level-triggered two-tier wake probing (5s short-wake
-// ping probe + suspect replacement dial with fallback probe), handshake wake interruption,
-// first-open failure callback, and exponential reconnect backoff (`1000ms..60000ms`).
+// Cloud `/v1/events` WebSocket lifecycle: level-triggered two-tier wake probing (RTT-adaptive
+// 5-15s short-wake ping probe, 5s on fast networks + suspect replacement dial with fallback probe),
+// handshake wake interruption, first-open failure callback, and exponential reconnect backoff
+// (`1000ms..60000ms`).
 
 import "effect"
 import "shell"
@@ -9,9 +10,10 @@ import "shell"
 /// including before its first heartbeat (`client/core-ts/src/sync/cloud.ts` `SOCKET_IDLE_MS`).
 pub let CLOUD_SOCKET_IDLE_MS : Int = 60000
 
-/// Short-wake liveness probe deadline (5s): after a check wake (`away ∈ [3s, 30s)`) or a failed
-/// suspect replacement dial, an immediate `"ping"` must observe an inbound frame within 5s or the
-/// socket is closed and reconnected immediately.
+/// Short-wake liveness probe baseline deadline (5s; scales with measured ping/pong RTT up to 15s):
+/// after a check wake (`away ∈ [3s, 30s)`) or a failed suspect replacement dial, an immediate
+/// `"ping"` must observe an inbound frame within the adaptive deadline or the socket is closed and
+/// reconnected immediately.
 pub let CLOUD_SOCKET_PROBE_MS : Int = 5000
 
 /// Level-triggered wake state shared between `CloudSync` and its active `/v1/events` WebSocket loop.
@@ -136,12 +138,21 @@ fn CloudWsWake::arm_check(self : CloudWsWake) -> effect::Deferred[Unit] {
   d
 }
 
+fn cloud_ws_effective_probe_ms(rtt_ms : Int64) -> Int {
+  let base = CLOUD_SOCKET_PROBE_MS.to_int64()
+  let scaled = rtt_ms * 4L
+  let v = if scaled > base { scaled } else { base }
+  if v > 15000L { 15000 } else { v.to_int() }
+}
+
 fn ws_read_loop_k(
   sh : shell::Shell,
   ws_id : Int64,
   last_heard_ms : Array[Int64],
   heard_seq : Array[Int64],
   heard_notify : Array[Option[effect::Deferred[Unit]]],
+  ping_sent_ms : Array[Int64],
+  last_rtt_ms : Array[Int64],
   on_event : (CloudEvent) -> Unit,
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
@@ -161,7 +172,8 @@ fn ws_read_loop_k(
         k(effect::Exit::Failed(e))
       }
       effect::Exit::Succeeded(msg) => {
-        last_heard_ms[0] = sh.rt.now()
+        let now = sh.rt.now()
+        last_heard_ms[0] = now
         heard_seq[0] += 1L
         match heard_notify[0] {
           Some(d) => {
@@ -172,14 +184,31 @@ fn ws_read_loop_k(
         }
         match msg {
           shell::WsMessage::Text(txt) => {
+            if txt == "pong" && ping_sent_ms[0] >= 0L {
+              let dt = now - ping_sent_ms[0]
+              if dt >= 1L && dt <= 10000L {
+                last_rtt_ms[0] = dt
+              }
+              ping_sent_ms[0] = -1L
+            }
             match parse_cloud_event(txt) {
               Some(ev) => on_event(ev)
               None => ()
             }
-            ws_read_loop_k(sh, ws_id, last_heard_ms, heard_seq, heard_notify, on_event, k)
+            ws_read_loop_k(sh, ws_id, last_heard_ms, heard_seq, heard_notify, ping_sent_ms, last_rtt_ms, on_event, k)
           }
-          shell::WsMessage::Ping | shell::WsMessage::Pong | shell::WsMessage::Binary(_) => {
-            ws_read_loop_k(sh, ws_id, last_heard_ms, heard_seq, heard_notify, on_event, k)
+          shell::WsMessage::Pong => {
+            if ping_sent_ms[0] >= 0L {
+              let dt = now - ping_sent_ms[0]
+              if dt >= 1L && dt <= 10000L {
+                last_rtt_ms[0] = dt
+              }
+              ping_sent_ms[0] = -1L
+            }
+            ws_read_loop_k(sh, ws_id, last_heard_ms, heard_seq, heard_notify, ping_sent_ms, last_rtt_ms, on_event, k)
+          }
+          shell::WsMessage::Ping | shell::WsMessage::Binary(_) => {
+            ws_read_loop_k(sh, ws_id, last_heard_ms, heard_seq, heard_notify, ping_sent_ms, last_rtt_ms, on_event, k)
           }
           shell::WsMessage::Close(_, _) => {
             sh.ws_close(ws_id)
@@ -239,6 +268,8 @@ fn cloud_ws_probe_watch_k(
   socket_done : Array[Bool],
   heard_seq : Array[Int64],
   heard_notify : Array[Option[effect::Deferred[Unit]]],
+  ping_sent_ms : Array[Int64],
+  last_rtt_ms : Array[Int64],
   on_dead : (String) -> Unit,
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
@@ -256,11 +287,15 @@ fn cloud_ws_probe_watch_k(
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
       _ => {
         let seq_before = heard_seq[0]
+        let probe_ms = cloud_ws_effective_probe_ms(last_rtt_ms[0])
         // 0 = alive (heard inbound), 1 = send_failed, 2 = timeout
         let outcome : effect::Deferred[Int] = effect::Deferred::new()
         let heard_def : effect::Deferred[Unit] = effect::Deferred::new()
         heard_notify[0] = Some(heard_def)
         let send_fiber = sh.rt.fork_quiet_named("cloud-ws-probe-send", fn(sfk : (effect::Exit[Unit]) -> Unit) -> Unit {
+          if ping_sent_ms[0] < 0L {
+            ping_sent_ms[0] = sh.rt.now()
+          }
           sh.ws_send_text_k(ws_id, "ping", fn(sent : effect::Exit[Unit]) -> Unit {
             match sent {
               effect::Exit::Failed(_) => { let _ = outcome.succeed(1) }
@@ -280,8 +315,8 @@ fn cloud_ws_probe_watch_k(
           })
         })
         let timer_fiber = sh.rt.fork_quiet_named("cloud-ws-probe-timer", fn(tfk : (effect::Exit[Unit]) -> Unit) -> Unit {
-          // timer: short-wake 5s liveness probe deadline (`CLOUD_SOCKET_PROBE_MS`), parallel with send + read.
-          effect::sleep_k(CLOUD_SOCKET_PROBE_MS, fn(sex : effect::Exit[Unit]) -> Unit {
+          // timer: RTT-adaptive short-wake liveness probe deadline (5 s on fast net, up to 15 s on high RTT).
+          effect::sleep_k(probe_ms, fn(sex : effect::Exit[Unit]) -> Unit {
             match sex {
               effect::Exit::Succeeded(_) => if heard_seq[0] != seq_before {
                 let _ = outcome.succeed(0)
@@ -305,7 +340,7 @@ fn cloud_ws_probe_watch_k(
           match oex {
             effect::Exit::Interrupted => k(effect::Exit::Interrupted)
             effect::Exit::Succeeded(0) => {
-              cloud_ws_probe_watch_k(sh, ws_id, ws_wake, run, socket_done, heard_seq, heard_notify, on_dead, k)
+              cloud_ws_probe_watch_k(sh, ws_id, ws_wake, run, socket_done, heard_seq, heard_notify, ping_sent_ms, last_rtt_ms, on_dead, k)
             }
             effect::Exit::Succeeded(1) => {
               on_dead("probe_send_failed")
@@ -501,6 +536,8 @@ fn watch_open_cloud_ws_k(
   let last_heard_ms : Array[Int64] = [opened_at]
   let heard_seq : Array[Int64] = [0L]
   let heard_notify : Array[Option[effect::Deferred[Unit]]] = [None]
+  let ping_sent_ms : Array[Int64] = [-1L]
+  let last_rtt_ms : Array[Int64] = [0L]
   let socket_done : Array[Bool] = [false]
   let ended_again : Array[Bool] = [false]
   let ended_msg : Array[String] = ["dropped"]
@@ -518,6 +555,9 @@ fn watch_open_cloud_ws_k(
           pk(effect::Exit::Interrupted)
           return
         }
+        if ping_sent_ms[0] < 0L {
+          ping_sent_ms[0] = sh.rt.now()
+        }
         sh.ws_send_text_k(ws_id, "ping", fn(sent : effect::Exit[Unit]) -> Unit {
           match sent {
             effect::Exit::Interrupted => pk(effect::Exit::Interrupted)
@@ -528,7 +568,7 @@ fn watch_open_cloud_ws_k(
     })
   })
   let read_fiber = sh.rt.fork_quiet_named("cloud-ws-read", fn(rk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    ws_read_loop_k(sh, ws_id, last_heard_ms, heard_seq, heard_notify, on_event, fn(rex : effect::Exit[Unit]) -> Unit {
+    ws_read_loop_k(sh, ws_id, last_heard_ms, heard_seq, heard_notify, ping_sent_ms, last_rtt_ms, on_event, fn(rex : effect::Exit[Unit]) -> Unit {
       if !socket_done[0] {
         socket_done[0] = true
         match rex {
@@ -576,6 +616,8 @@ fn watch_open_cloud_ws_k(
         socket_done,
         heard_seq,
         heard_notify,
+        ping_sent_ms,
+        last_rtt_ms,
         fn(reason : String) -> Unit {
           if !socket_done[0] {
             socket_done[0] = true

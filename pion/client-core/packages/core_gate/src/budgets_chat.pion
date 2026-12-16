@@ -22,7 +22,7 @@ fn ba_word(q : String,word : String) -> Bool {
   false
 }
 fn ba_table(q : String,table : String) -> Bool {
-  let lower = ba_lower(q)
+  let lower = ba_lower(gs_norm_ws(q))
   ba_word(lower,"from "+table) || ba_word(lower,"join "+table)
 }
 fn BudgetDb::entry(self : BudgetDb,th : Int,n : Int,msg : base_codec::Json) -> Result[Unit,String] {
@@ -285,7 +285,7 @@ fn ba_settings(d : BudgetDb,group : Array[String]) -> Result[Int,String] {
     let k = group[i]
     let topic = match k {
       "mine" => jobj([("topic", js("connects")), ("mine", jb(true)), ("scope", js("ws"))])
-      "archiving" | "automaticDecisions" => jobj([("topic", js("stationPart")), ("station", js(BA_ST)), ("scope", js("ws")), ("part", js(k))])
+      "archiving" => jobj([("topic", js("stationPart")), ("station", js(BA_ST)), ("scope", js("ws")), ("part", js(k))])
       "workspace" | "vaults" => jobj([("topic", js(k)), ("workspace", js("ws"))])
       "connect" => jobj([("topic", js("connect")), ("id", js("c")), ("station", js(BA_ST)), ("scope", js("ws"))])
       "usage" => jobj([("topic", js("usage")), ("scope", js("ws")), ("days", ji(7))])
@@ -305,7 +305,7 @@ fn budget_settings_reads(g : Budgets, world : World) -> Result[Unit, String] {
   let overview = jobj([("id", js("maple")), ("name", js("Maple")), ("online", jb(true)), ("ballast", js(large)), ("software", ba_software()), ("profiles", jarr([jobj([("id", js("p")), ("name", js("Profile")), ("runtime", js("claude"))])])), ("connects", jarr([jobj([("id", js("c")), ("kind", js("slack"))])])), ("automaticDecisions", jobj([("settings", jobj([]))])), ("archiving", jobj([]))])
   d.exec("INSERT INTO workspace(id,json) VALUES ('ws','{\"id\":\"ws\",\"name\":\"Example\",\"role\":\"owner\",\"stations\":[{\"id\":\"maple\",\"name\":\"Maple\"}]}')")?
   ba_overview(d,BA_ST,overview)?
-  let groups = [["workspace","stations","connects","vaults","profiles"],["stations","connects"],["mine"],["connect"],["stations"],["profiles"],["vaults"],["settings","automaticDecisions"],["settings","archiving"],["archive"],["stationUpdates"],["usage"]]
+  let groups = [["workspace","stations","connects","vaults","profiles"],["stations","connects"],["mine"],["connect"],["stations"],["profiles"],["vaults"],["settings","archiving"],["archive"],["stationUpdates"],["usage"]]
   let _ = ba_settings(d,groups[0])?
   let one : Array[Int] = []
   for span in [(0,12),(12,60)] {
@@ -386,13 +386,13 @@ fn budget_rebuild_list(g : Budgets, world : World) -> Result[Unit, String] {
 fn budget_legacy_rows(g : Budgets, world : World) -> Result[Unit, String] {
   let d = g.fresh()?
   let put = "INSERT INTO chat(station,id,archived,ord,last_active,mine,made,json) VALUES('ws/st',?,?,1,5,1,?,?)"
-  d.put(put,[js("unaffected"),ji(0),ji(-6),js(encoded(jobj([("title", js("Current"))])))])?
+  d.put(put,[js("unaffected"),ji(0),ji(-7),js(encoded(jobj([("title", js("Current"))])))])?
   d.exec("UPDATE chat SET title='Current',hidden=0,archived_mark=0,watched=0,waiting=0 WHERE id='unaffected'")?
   d.put(put,[js("new"),ji(0),base_codec::Json::Null,js(encoded(jobj([("title", js("New")), ("tags", jarr([js("current")])), ("agents", jarr([jobj([("key", js("agent")), ("process", js("running")), ("watch", jobj([("names", jarr([js("CI")]))]))])]))])))])?
   d.put(put,[js("hidden"),ji(0),ji(1),js(encoded(jobj([("title", js("Hidden")), ("hidden", jb(true))])))])?
   d.put(put,[js("archived"),ji(1),base_codec::Json::Null,js(encoded(jobj([("title", js("Old")), ("archived", jobj([("at", ji(9)), ("by", js("manual"))]))])))])?
   d.exec("DROP INDEX chat_unmade; CREATE INDEX chat_unmade ON chat (made) WHERE made IS NULL OR made NOT IN (1, -1)")?
-  ba_eq(jarr(d.gs.all("SELECT count(*) FROM chat WHERE made IS NULL OR made NOT IN (6, -6)",[])?),ba_json("[[3]]"),"unmade")?
+  ba_eq(jarr(d.gs.all("SELECT count(*) FROM chat WHERE made IS NULL OR made NOT IN (7, -7)",[])?),ba_json("[[3]]"),"unmade")?
   d.log.clear()
   let h = match store::open_account_db(ba_shell(d.rt,d.gs,d.log),"real",slack_read=Some(sync::slack_read_item)) { sql::SqlResult::Ok(h) => h; sql::SqlResult::Err(e) => return Err(e.message) }
   h.db.close()
@@ -401,12 +401,12 @@ fn budget_legacy_rows(g : Budgets, world : World) -> Result[Unit, String] {
     if item.sql.contains("SELECT rowid,") && item.sql.contains("json_extract(json, '$.agents')") {
       for row in item.rows {
         let r = as_arr(row)
-        if r.length() == 2 || (!protocol::json_equal(r[4],ji(6)) && !protocol::json_equal(r[4],ji(-6))) { repaired += 1 }
+        if r.length() == 2 || (!protocol::json_equal(r[4],ji(7)) && !protocol::json_equal(r[4],ji(-7))) { repaired += 1 }
       }
     }
   }
   ensure_eq_int(repaired,3,"repaired")?
-  ba_eq(jarr(d.gs.all("SELECT id,made,title,hidden,archived_mark,state,watched,waiting FROM chat ORDER BY id",[])?),ba_json("[[\"archived\",6,\"Old\",0,1,null,0,0],[\"hidden\",6,\"Hidden\",1,0,null,0,0],[\"new\",6,\"New\",0,0,\"run\",1,0],[\"unaffected\",-6,\"Current\",0,0,null,0,0]]"),"chat")?
+  ba_eq(jarr(d.gs.all("SELECT id,made,title,hidden,archived_mark,state,watched,waiting FROM chat ORDER BY id",[])?),ba_json("[[\"archived\",7,\"Old\",0,1,null,0,0],[\"hidden\",7,\"Hidden\",1,0,null,0,0],[\"new\",7,\"New\",0,0,\"run\",1,0],[\"unaffected\",-7,\"Current\",0,0,null,0,0]]"),"chat")?
   ba_eq(jarr(d.gs.all("SELECT session,id FROM chat_agent",[])?),ba_json("[[\"agent\",\"new\"]]"),"agent")?
   ba_eq(jarr(d.gs.all("SELECT tag,state,watched FROM chat_tag",[])?),ba_json("[[\"current\",\"run\",1]]"),"tag")?
   let (rt,db) = gate_account_db(d.gs,"real")?

@@ -1,4 +1,5 @@
 import { createRemoteJWKSet, EncryptJWT, jwtDecrypt, jwtVerify, SignJWT } from "jose";
+import { afkConfigured } from "./afk";
 import { appleConfigured } from "./apple";
 import { adminOrigins, betaOrigin, extraOauthOrigins, publicOrigins } from "./compat";
 import type { Env } from "./env";
@@ -98,7 +99,7 @@ export const validId = (value: unknown): value is string => typeof value === "st
 // The beta apps (fail.still.android.beta, fail.still.desktop.beta: 「youdid.wtf」; monoid.zone) come back on a scheme of their own.
 export const APP_REDIRECTS = ["stillfail://auth/callback", "stillfail-beta://auth/callback", "monoid://auth/callback", "monoid-beta://auth/callback"];
 /**
- * The Android apps' own: each build comes back on its package (apps/mbui WebAuth, its manifest's
+ * The Android apps' own: each build comes back on its package (the app's WebAuth, its manifest's
  * `${applicationId}://auth`), so the stable, beta and dev apps installed side by side never take each other's.
  */
 const ANDROID_REDIRECT = /^(fail\.still\.android|build\.monoid\.android)(\.beta|\.dev)?:\/\/auth\/callback$/;
@@ -133,7 +134,7 @@ export function bearerToken(request: Request): string | null {
 
 /** Whether anyone can sign in: through Google/OIDC, Sign in with Apple, or a code sent to an email (mail.ts). */
 export function authConfigured(env: Env): boolean {
-  return Boolean((providerConfigured(env) || appleConfigured(env) || (env.EMAIL && env.EMAIL_FROM)) && env.AUTH_SIGNING_KEY?.length >= 43 && env.PUBLIC_ORIGIN);
+  return Boolean((afkConfigured(env) || providerConfigured(env) || appleConfigured(env) || (env.EMAIL && env.EMAIL_FROM)) && env.AUTH_SIGNING_KEY?.length >= 43 && env.PUBLIC_ORIGIN);
 }
 
 export function reply(body: unknown, status = 200, headers: HeadersInit = {}): Response {

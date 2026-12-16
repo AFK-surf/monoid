@@ -508,7 +508,7 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
       let c1 = eqv_actor_counts(data)
       if c1.0 != c0.0 || c1.1 != c0.1 || c1.2 != c0.2 { wrong.push(name + ": the barrier ran statements on the actor's connection") }
       // A member of another workspace: told the session, thread or job is none for them, as before the lane.
-      let stranger = host_mesh::Viewer::{ sub: "u9", email: "kai@example.com", name: "Kai", role: "member", workspace: "ws9", device: "d9", home: false, lock_base: None, lock_proof: None }
+      let stranger = host_mesh::Viewer::{ managed_by_org: false, sub: "u9", email: "kai@example.com", name: "Kai", role: "member", workspace: "ws9", device: "d9", home: false, lock_base: None, lock_proof: None }
       for path in ["/sessions/s1", "/sessions/s1/transcript", "/threads/2/entries", "/threads/1", "/jobs/j1", "/jobs/j1/log"] {
         ask_as(stranger, "GET", path, hdrs, "", "unseen GET " + path)
       }

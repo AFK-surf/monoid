@@ -182,7 +182,7 @@ pub fn markdown_node(parent : view::View, text : () -> String, tree? : () -> Opt
     if one_line_by is Some(closed) {
       // (its first block's words one node, on one line cut short while `closed`, broken into lines and the rest of its
       // blocks under them while not: the same words broken anew at another width, never one copy for another, so on a
-      // way they are drawn at their size and cut, not drawn smaller and grown back (mbui's grown_cut_of))
+      // way they are drawn at their size and cut, not drawn smaller and grown back (Invar's grown_cut_of))
       md_words_node(col, md, fn() { first_words(blocks()) }, md.size, 0, one_line=closed, loc="src/controls/markdown_node.pion@ui")
       col.show(fn() { !closed() && blocks().length() > 1 }, fn(rest) {
         md_blocks_node(rest, md, blocks, false, range=Some((1, 1 << 30)), loc="src/controls/markdown_node.pion@ui")
@@ -2380,8 +2380,8 @@ pub let md_prewarm_most : Int = 24
 ///|
 /// What every block md_piece_prewarm_specs lays out ahead is drawn with: markdown_node's MdNode for words of `size`
 /// (0: the theme's body) in `typography`, its paths chips where `paths` (a message an agent said), nothing found, no
-/// link a card, no file placed, no screen or chat a title.
-fn md_prewarm_node(size : Double, typography : MdTypography, paths : Bool) -> MdNode {
+/// link a card, no file placed. Chat links use the supplied titles and agent marks.
+fn md_prewarm_node(size : Double, typography : MdTypography, paths : Bool, chat_title? : (String) -> Option[String], chat_agents? : (String) -> Array[(String, String)]) -> MdNode {
   let base = if size > 0.0 { size } else { theme().t.body }
   let ps = typography.prose_scale
   let sz = if ps == 1.0 { base } else { base * ps }
@@ -2406,8 +2406,8 @@ fn md_prewarm_node(size : Double, typography : MdTypography, paths : Bool) -> Md
     on_link_hold: Option::None,
     on_link_shown: Option::None,
     link_cards: Option::None,
-    chat_title: fn(_) { Option::None },
-    chat_agents: fn(_) { [] },
+    chat_title: chat_title.unwrap_or(fn(_) { Option::None }),
+    chat_agents: chat_agents.unwrap_or(fn(_) { [] }),
     code: fn(_) { Option::None },
     files: fn(_) { Option::None },
     places: false,
@@ -2427,9 +2427,9 @@ fn md_prewarm_node(size : Double, typography : MdTypography, paths : Bool) -> Md
 ///|
 /// Whether paragraph `xs` is drawn as words alone, its pieces the same however the message is drawn (md_paragraph_kind's
 /// 0, md_rich_runs with nothing told of its links): no image (placed beside its words, or alone), no lone link (a
-/// screen's card, a file placed), no bare link to a screen or a service (read as its title), no link to a chat (led by
-/// its agents' marks).
-fn md_prewarm_words_alone(xs : Array[MdInline]) -> Bool {
+/// screen's card, a file placed), no bare link to a screen or a service (read as its title). Chat links need the
+/// metadata used by the visible message.
+fn md_prewarm_words_alone(xs : Array[MdInline], allow_chats~ : Bool = false) -> Bool {
   let mut parts = 0
   let mut lone_link = false
   for x in xs {
@@ -2451,7 +2451,7 @@ fn md_prewarm_words_alone(xs : Array[MdInline]) -> Bool {
   inline_services(xs, services)
   // (a link to a chat, bare or not: led by its agents' marks, which only the message knows)
   let chats : Array[String] = []
-  chat_links(xs, chats)
+  if !allow_chats { chat_links(xs, chats) }
   screens.is_empty() && services.is_empty() && chats.is_empty()
 }
 
@@ -2470,6 +2470,13 @@ fn md_inlines_image(xs : Array[MdInline]) -> Bool {
 }
 
 ///|
+fn md_add_ox(ox : Option[Double], dx : Double) -> Option[Double] {
+  collections::opt_map(ox, fn(x) { x + dx })
+}
+
+///|
+/// Give the column's left edge in window points (origin_x) to warm glyphs at their drawn phase.
+/// Table cells have no known origin until layout measures the columns.
 /// The paragraphs of a message (`text` as the core read it, `tree`: a message's `md`; none where it is not read yet)
 /// as markdown_node draws them `max_w` wide (its column's width), to lay out ahead (ui::RichPrewarmer::submit): each
 /// paragraph's and heading's words (md_words_node's pieces, look and runs look) and each block of code's (code_block_node's,
@@ -2482,17 +2489,18 @@ fn md_inlines_image(xs : Array[MdInline]) -> Bool {
 /// words' face (View::words_face_said); a block of code whose language `code_drawn` says is drawn another way
 /// (markdown_node's `code`) left out. Math, images and lone links' cards are not given: laid out as they come, as ever.
 /// Read untracked, nothing made, kept or followed: called anywhere, a box made or none.
-pub fn md_piece_prewarm_specs(text : String, tree : Option[codec::Json], max_w~ : Double, size~ : Double = 0.0, typography? : MdTypography, scale~ : Double = 1.0, face~ : Int = 0, paths~ : Bool = false, from~ : Int = 0, upto~ : Int = 1 << 30, rows~ : Option[(Int, Int)] = Option::None, code_drawn? : (String) -> Bool, most~ : Int = md_prewarm_most) -> Array[ui::RichPrewarmSpec] {
+pub fn md_piece_prewarm_specs(text : String, tree : Option[codec::Json], max_w~ : Double, size~ : Double = 0.0, typography? : MdTypography, scale~ : Double = 1.0, face~ : Int = 0, paths~ : Bool = false, chat_title? : (String) -> Option[String], chat_agents? : (String) -> Array[(String, String)], from~ : Int = 0, upto~ : Int = 1 << 30, rows~ : Option[(Int, Int)] = Option::None, code_drawn? : (String) -> Bool, most~ : Int = md_prewarm_most, origin_x? : Double) -> Array[ui::RichPrewarmSpec] {
   let typography = typography.unwrap_or(md_typography_default)
   let code_drawn = code_drawn.unwrap_or(fn(_) { false })
   let out : Array[ui::RichPrewarmSpec] = []
   guard text != "" && tree is Some(_) && max_w > 0.0 && most > 0 else { return out }
   signals::untracked(fn() {
-    let md = md_prewarm_node(size, typography, paths)
+    let allow_chats = chat_title is Some(_) || chat_agents is Some(_)
+    let md = md_prewarm_node(size, typography, paths, chat_title?=chat_title, chat_agents?=chat_agents)
     let blocks = blocks_of(text, tree)
     // (a paragraph's words in `xs` as `md` reads them (a quote's in its muted ink), `size` and `weight`, `w` wide, as
     // md_words_node sets them)
-    let words = fn(md : MdNode, xs : Array[MdInline], size : Double, weight : Int, w : Double) {
+    let words = fn(md : MdNode, xs : Array[MdInline], size : Double, weight : Int, w : Double, ox : Option[Double]) {
       let runs = md_inlines_runs(md, xs, weight)
       if runs.is_empty() {
         return
@@ -2507,10 +2515,10 @@ pub fn md_piece_prewarm_specs(text : String, tree : Option[codec::Json], max_w~ 
       } else {
         view::RunsLook::{ ..rl, code_scale: rl.code_scale * cs, cjk: tc, code_cjk: cc }
       }
-      out.push(ui::RichPrewarmSpec::of_words(runs, max_w=w, look~, set=rl, scale~, face~))
+      out.push(ui::RichPrewarmSpec::of_words(runs, max_w=w, look~, set=rl, scale~, face~, origin_x?=ox))
     }
     // (a block of code's, as code_block_node sets it on its lines as written: no width to wrap in)
-    let code = fn(lang : String, source : String, colours : Option[String]) {
+    let code = fn(lang : String, source : String, colours : Option[String], ox : Option[Double]) {
       if source == "" || code_drawn(lang) {
         return
       }
@@ -2534,7 +2542,7 @@ pub fn md_piece_prewarm_specs(text : String, tree : Option[codec::Json], max_w~ 
         Some(cc) => view::RunsLook::{ ..view::runs_plain, code_cjk: Some(cc) }
         Option::None => view::runs_plain
       }
-      out.push(ui::RichPrewarmSpec::of_words(runs, max_w=1.0e9, look~, set=rl, scale~, kept=true, face~))
+      out.push(ui::RichPrewarmSpec::of_words(runs, max_w=1.0e9, look~, set=rl, scale~, kept=true, face~, origin_x?=md_add_ox(ox, 14.0)))
     }
     let full = fn() { out.length() >= most }
     // (a table's cells, each as table_frame_node sets it, its head's row (0) and its body's: on one line, as
@@ -2567,7 +2575,7 @@ pub fn md_piece_prewarm_specs(text : String, tree : Option[codec::Json], max_w~ 
     }
     let end = if upto < blocks.length() { upto } else { blocks.length() }
     for let mut i = if from > 0 { from } else { 0 }; i < end && !full(); i = i + 1 {
-      md_prewarm_block(md, blocks[i], max_w, rows, scale, full, words, code, table, fn(x) { out.push(x) })
+      md_prewarm_block(md, allow_chats, blocks[i], max_w, rows, scale, origin_x, full, words, code, table, fn(x) { out.push(x) })
     }
   })
   out
@@ -2580,7 +2588,7 @@ pub fn md_piece_prewarm_specs(text : String, tree : Option[codec::Json], max_w~ 
 /// one's and md_marker_gap at the node's size of words `scale`) and a task's box's room (task_room), a list in them a
 /// level deeper, an ordered list's numbers too (md_plain_look's); a table's cells (`table`). Of a quote's blocks, a list's
 /// items or a table's rows only `items` (from, up to, not) where it is a piece of them; nothing once `full`.
-fn md_prewarm_block(md : MdNode, b : MdBlock, w : Double, items : Option[(Int, Int)], scale : Double, full : () -> Bool, words : (MdNode, Array[MdInline], Double, Int, Double) -> Unit, code : (String, String, Option[String]) -> Unit, table : (MdNode, MdTable, Option[(Int, Int)]) -> Unit, put : (ui::RichPrewarmSpec) -> Unit) -> Unit {
+fn md_prewarm_block(md : MdNode, allow_chats : Bool, b : MdBlock, w : Double, items : Option[(Int, Int)], scale : Double, ox : Option[Double], full : () -> Bool, words : (MdNode, Array[MdInline], Double, Int, Double, Option[Double]) -> Unit, code : (String, String, Option[String], Option[Double]) -> Unit, table : (MdNode, MdTable, Option[(Int, Int)]) -> Unit, put : (ui::RichPrewarmSpec) -> Unit) -> Unit {
   guard w > 0.0 && !full() else { return }
   let s = (md.size)()
   let within = fn(i : Int) {
@@ -2590,12 +2598,12 @@ fn md_prewarm_block(md : MdNode, b : MdBlock, w : Double, items : Option[(Int, I
     }
   }
   match b {
-    .Paragraph(xs) => if md_prewarm_words_alone(xs) { words(md, xs, s, 0, w) }
+    .Paragraph(xs) => if md_prewarm_words_alone(xs, allow_chats~) { words(md, xs, s, 0, w, ox) }
     MdBlock::Heading(level, xs) => {
       let em = if level == 5 { 0.83 } else if level == 6 { 0.67 } else { 1.0 }
-      if md_prewarm_words_alone(xs) { words(md, xs, s * em, 700, w) }
+      if md_prewarm_words_alone(xs, allow_chats~) { words(md, xs, s * em, 700, w, ox) }
     }
-    .CodeBlock(lang, source, colours) => code(lang, source, colours)
+    .CodeBlock(lang, source, colours) => code(lang, source, colours, ox)
     MdBlock::Table(t) => table(md, t, items)
     MdBlock::Quote(bs) => {
       let quoted = MdNode::{ ..md, ink: fn() { web().muted } }
@@ -2605,7 +2613,7 @@ fn md_prewarm_block(md : MdNode, b : MdBlock, w : Double, items : Option[(Int, I
           break
         }
         if within(i) {
-          md_prewarm_block(quoted, x, qw, Option::None, scale, full, words, code, table, put)
+          md_prewarm_block(quoted, allow_chats, x, qw, Option::None, scale, md_add_ox(ox, md_quote_bar + md_quote_in), full, words, code, table, put)
         }
       }
     }
@@ -2624,11 +2632,13 @@ fn md_prewarm_block(md : MdNode, b : MdBlock, w : Double, items : Option[(Int, I
         }
         // (its number's words, on one line as md_list_node draws them)
         if l.ordered {
-          put(ui::RichPrewarmSpec::of_words([text::plain("\{l.start + i}.")], max_w=marker_w, look=md_plain_look(s, md_line(md, s)), scale~))
+          let number = "\{l.start + i}."
+          let num_ox = collections::opt_map(ox, fn(x) { x + marker_w - md_marker_gap - ui::text_advance(number, size=ui::sp_at(scale, s)) })
+          put(ui::RichPrewarmSpec::of_words([text::plain(number)], max_w=marker_w, look=md_plain_look(s, md_line(md, s)), scale~, origin_x?=num_ox))
         }
-        let iw = w - marker_w - (if l.has_task && it.task is Some(_) { ui::sp_at(scale, task_room) } else { 0.0 })
+        let indent = marker_w + (if l.has_task && it.task is Some(_) { ui::sp_at(scale, task_room) } else { 0.0 })
         for x in it.blocks {
-          md_prewarm_block(md, x, iw, Option::None, scale, full, words, code, table, put)
+          md_prewarm_block(md, allow_chats, x, w - indent, Option::None, scale, md_add_ox(ox, indent), full, words, code, table, put)
         }
       }
     }

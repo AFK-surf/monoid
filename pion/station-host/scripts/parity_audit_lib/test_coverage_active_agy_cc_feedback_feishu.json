@@ -133,6 +133,55 @@
     "notes": "Promoted to ported_new: ACP parsing, load-replay ghost guard, Verification Required auth failure, state-dir scoping, model catalog validation, actor deliver_pending_with -> turns.pion steerable -> live promptTakeover steer (BEFORE+AFTER live+transcript verified), acp_retune model switching & model_unsupported, warm snapshot handover & proxied HTTP MCP refusal, retry auth short-circuit, and agy_skills materialization / AGY_SKILL_BUDGET / agy_with_omitted_skills / live mid-turn steer refresh_agy_skill_links all verified. With agyFastReset, the 4-min AGY_STALL_MS watchdog's stall reopens the process and goes on (stall_resend / stall_retry, STALL_RETRY_MOST in a row, STALL_RETRY_TOTAL_MOST in all) and a borrowed sign-in run out mid-turn under a process open long enough reopens on one lent anew (auth_retry): host_sessions stall_reopen.pion."
   },
   {
+    "ts_file": "station/test/agy-lifecycle.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_sessions/src/acp_runtimes_test.pion",
+        "test": "only an Antigravity CLI turn follows a state directory, whatever another runtime's environment carries"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/acp_runtimes_test.pion",
+        "test": "Antigravity CLI opened returns model_unsupported when non-empty catalog omits requested model, but connection failed on empty catalog"
+      },
+      {
+        "file": "pion/station/packages/parse_acp/src/load_replay_test.pion",
+        "test": "parse_acp: agy session/load ghost replay discards staged kept lines and emits loadReplay once"
+      },
+      {
+        "file": "pion/station/packages/parse_acp/src/load_replay_test.pion",
+        "test": "parse_acp: agy Verification Required is classified as auth failure even under load_replay_guard"
+      },
+      {
+        "file": "pion/station/packages/parse_acp/src/cases_test.pion",
+        "test": "parse_acp: each line as the TypeScript read it"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/acp_batch3_live_parity_test.pion",
+        "test": "parity(agy): actor deliver_pending_with -> promptTakeover BEFORE+AFTER live+transcript, acp_retune, warm snapshot handover & proxied guard, retry auth short-circuit"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/agy_skills_parity_test.pion",
+        "test": "parity(agy): agy_skills materialization, AGY_SKILL_BUDGET fitting, agy_with_omitted_skills, and live acp_exchange steer refresh_agy_skill_links"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/all_runtimes_handover_test.pion",
+        "test": "an Antigravity CLI turn silent for four minutes on agyFastReset stalls to be reopened; elsewhere the fifteen-minute ceiling ends it"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/all_runtimes_handover_test.pion",
+        "test": "silent stalls reopen at most twice in a row and four times in all, a call's end between counting them in a row anew"
+      }
+    ],
+    "bugs_fixed": [
+      "host_sessions/src/acp.pion: added AGY promptTakeover mid-turn steering calling kept.write_events(kept.session.injected(sid, true, text)) before takeover so BEFORE+AFTER live output and transcript stay intact without premature end cancelled.",
+      "host_sessions/src/turns.pion: enabled steerable for Agy via is_steerable_runtime.",
+      "host_sessions/src/agy_skills.pion, launch.pion, acp.pion: implemented agy_skills (.agent/skills materialization with hard-linked SKILL.md, AGY_SKILL_BUDGET=20000 fitting, .venv exclusion, agy_with_omitted_skills instruction notice) and wired refresh_agy_skill_links before session/prompt and mid-turn promptTakeover steer."
+    ],
+    "missing_assertions": [],
+    "notes": "Second half (enterprise login, skills, hooks, Vertex fallback, proxy & handover) split out of station/test/agy.test.ts; Promoted to ported_new: ACP parsing, load-replay ghost guard, Verification Required auth failure, state-dir scoping, model catalog validation, actor deliver_pending_with -> turns.pion steerable -> live promptTakeover steer (BEFORE+AFTER live+transcript verified), acp_retune model switching & model_unsupported, warm snapshot handover & proxied HTTP MCP refusal, retry auth short-circuit, and agy_skills materialization / AGY_SKILL_BUDGET / agy_with_omitted_skills / live mid-turn steer refresh_agy_skill_links all verified. With agyFastReset, the 4-min AGY_STALL_MS watchdog's stall reopens the process and goes on (stall_resend / stall_retry, STALL_RETRY_MOST in a row, STALL_RETRY_TOTAL_MOST in all) and a borrowed sign-in run out mid-turn under a process open long enough reopens on one lent anew (auth_retry): host_sessions stall_reopen.pion."
+  },
+  {
     "ts_file": "station/test/agy-download.test.ts",
     "status": "ported_new",
     "pion_tests": [

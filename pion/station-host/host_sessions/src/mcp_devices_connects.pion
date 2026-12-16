@@ -62,6 +62,26 @@ fn handed_back_words(released : String) -> String {
   "Handed back: " + gone.join(", ") + ". What this chat ran there is stopped."
 }
 
+fn org_station_use(roster : base_codec::Json, target : String, device : Option[String], done : Bool) -> Option[base_codec::Json] {
+  let id = match resolve_station_use_from_roster(roster, target) { Ok(Some((id, _, _, _))) => id; _ => return None }
+  for r in values(prop(roster, "rigs")) {
+    if field(r, "id") != id || field(r, "managed") != "org" { continue }
+    if done { return Some(text_result("Organization access needs no personal release.", false)) }
+    let caps = station_common::json_str_list(r, "caps")
+    if device.is_some() {
+      if caps.contains("devices") {
+        return Some(text_result("Your organization has authorized access to this station's devices. Use the device directly. No approval card is needed.", false))
+      }
+      return Some(text_result("Ask an organization admin to grant devices access on this station.", true))
+    }
+    if caps.contains("tasks") {
+      return Some(text_result("Your organization has authorized one-way tasks on this station. Use station_task or station_file directly. No approval card is needed.", false))
+    }
+    return Some(text_result("Your organization has not granted tasks on this station. Ask an organization admin to grant tasks.", true))
+  }
+  None
+}
+
 fn resolve_station_use_from_roster(
   roster : base_codec::Json,
   target : String,
@@ -205,7 +225,7 @@ fn call_devices_or_connects_tool(
           None => ()
         }
       }
-      return Some(Some(handle_phone_use_mcp(w, db, svc, session, ws, args, box=Some(owner.box), on_rows=comma_sink(owner.comma_bridge))))
+      return Some(Some(handle_phone_use_mcp(w, db, svc, session, ws, args, box=Some(owner.box), on_rows=owner_rows_sink(owner))))
     }
     if name == "adb_devices" {
       return Some(Some(text_result(svc.list_phones_for_workspace_json(ws), false)))
@@ -263,6 +283,7 @@ fn call_devices_or_connects_tool(
         let rigs = svc.get_rigs(ws).unwrap_or("{\"rigs\":[]}")
         let attached = match registered_devices(db,ws) { Ok(rows) => base_codec::json_stringify(base_codec::json_arr(rows)); Err(e) => return Some(Some(text_result(e,true))) }
         let note = if attached == "[]" && phones == "[]" && rigs == "{\"rigs\":[]}" {
+          // non-ui: tool text an agent reads (the app's setting name)
           ",\"note\":\"No device is attached and no phone is currently connected. An Android phone with 共享调试 enabled connects only after approval and does not appear here beforehand: call device_use {reason} (or {device: \\\"<owner-email>\\\", reason}) to send an approval card.\""
         } else {
           ""
@@ -308,7 +329,8 @@ fn call_devices_or_connects_tool(
                   Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(_) => base_codec::json_null() }
                   _ => base_codec::json_null()
                 }
-                match move delegated_child {
+                let org_reply = org_station_use(roster_j, target, dev_opt, is_done)
+                if org_reply is Some(out) { out } else { match move delegated_child {
                   Some((cs, ch, ctitle, cws, open_rows)) => run_delegated_station_use_worker(p, move svc_async, said, roster_j, ws, session, target, is_done, dev_opt, raw_args, cs, ch, ctitle, cws, open_rows)
                   None => if is_done {
                     let rig_opt : Result[Option[String], String] = if target == "" {
@@ -342,7 +364,7 @@ fn call_devices_or_connects_tool(
                       }
                     }
                   }
-                }
+                } }
               }
               let rpc = RpcResult::{
                 jsonrpc: "2.0",

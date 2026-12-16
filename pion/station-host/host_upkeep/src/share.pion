@@ -75,6 +75,7 @@ pub enum ShareMsg {
   // config as `parse_pool_config` normalized it).
   PoolState(host_http::Pending)
   PoolConfig(String,host_http::Pending)
+  PoolProfileOpsApplied(String)
   // Manager routes for workspace trusted pool hosts (`GET/PUT/DELETE /pool/hosts`).
   PoolHostsList(String,host_http::Pending)
   PoolHostsPut(String,String,host_http::Pending)
@@ -229,8 +230,9 @@ struct Sharing {
 
 fn no_rosters() -> Rosters { Rosters::{known:false,station:"",home:"",home_name:"",removed:false,rig:false,of:Map::new(),workspaces:[],origin:"",grant_keys:base_codec::json_null(),membership_token:"",membership_expires_at:0L} }
 
-fn said_lang(w : Option[World], data : String, zh : String, en : String) -> String {
-  match sh_read_json(w,data + "/config.json") { Ok(cfg) => if jstr(cfg,"language").starts_with("en") { en } else { zh }; Err(_) => zh }
+// The language the station says its own words in (`config.json`'s, read where they are said).
+fn said_lang(w : Option[World], data : String) -> station_ops::Lang {
+  match sh_read_json(w,data + "/config.json") { Ok(cfg) => station_ops::lang_of(Some(jstr(cfg,"language"))); Err(_) => station_ops::lang_of(None) }
 }
 
 pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox) -> ShareHandle {
@@ -279,6 +281,10 @@ fn take_peer_if_live(req : host_mesh::PeerRequest) -> Option[host_mesh::PeerRequ
 }
 
 pub fn ShareHandle::send(self : ShareHandle, msg : ShareMsg) -> Bool { self.input.send(move msg) }
+
+pub fn ShareHandle::pool_profile_ops_applied(self : ShareHandle, ids : Array[String]) -> Unit {
+  if ids.length() > 0 { let _ = self.send(ShareMsg::PoolProfileOpsApplied(ids.join("\n"))) }
+}
 
 fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
   self.pass(w)
@@ -340,6 +346,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Ok(Some(SkillChanged(key))) => self.skill_changed(w,key)
       Ok(Some(PoolState(done))) => self.pool_asked(w,None,done)
       Ok(Some(PoolConfig(text,done))) => self.pool_asked(w,Some(text),done)
+      Ok(Some(PoolProfileOpsApplied(joined))) => self.record_applied_profile_ops(w,joined.split("\n"))
       Ok(Some(PoolHostsList(as_ws,done))) => { let _ = done.send(self.pool_hosts_get_reply(as_ws)) }
       Ok(Some(PoolHostsPut(as_ws,body,done))) => { let _ = done.send(self.put_pool_host(w,as_ws,body)) }
       Ok(Some(PoolHostsDelete(as_ws,st,done))) => { let _ = done.send(self.delete_pool_host(w,as_ws,st)) }

@@ -137,10 +137,10 @@ fn build_overview_fields(
   let cfg = match batch { Some(b) => b.cfg; None => base_codec::json_obj(read_config_obj(w, data)) }
   let arch_base = archiving_from_config(cfg)
   let arch_fields = match arch_base { Obj(fs) => fs; _ => [] }
-  base_codec::json_obj_set(arch_fields, "canEdit", base_codec::json_bool(match viewer { Some(v) => v.role == "owner" || v.role == "admin"; None => true }))
+  base_codec::json_obj_set(arch_fields, "canEdit", base_codec::json_bool(match viewer { Some(v) => v.manages(); None => true }))
   // (what is of the viewer's workspace alone: overview_scope.pion)
   let sight = scope_of(viewer)
-  let manages = match viewer { Some(v) => v.role == "owner" || v.role == "admin"; None => true }
+  let manages = match viewer { Some(v) => v.manages(); None => true }
   let seen_connects = scoped_connect_ids(cfg, sight)
   let (total_sessions, counts_map) = match scoped_session_counts(db, sight, seen_connects.keys()) {
     Ok(pair) => pair
@@ -260,10 +260,6 @@ fn build_overview_fields(
     ])),
     // (runtimes turned off on this station, config.json `disabledRuntimes`; its managers change it: PUT /runtimes)
     ("disabledRuntimes", disabled_runtimes_view(cfg)),
-    ("automaticDecisions", overview_decisions_view_cached(
-      db, data, viewer, cloud, match batch { Some(b) => b.decisions; None => OverviewDecisions::new(cfg) },
-      clock_now_ms(w), fn() -> Array[base_codec::Json] { dec_models_in(db, data, cfg, None, None, fn() -> Int64 { clock_now_ms(w) }, statuses=loaded_statuses) }, fn(msg : String) -> Unit { io_eprintln(w, msg) },
-    )),
     ("mesh", base_codec::json_obj([
       ("state", base_codec::json_str("running")),
       ("workspaceId", base_codec::json_str(ws_id)),
@@ -385,7 +381,6 @@ fn overview_batch(
   previous : Map[String, ProfileEmail],
 ) -> OverviewBatch {
   OverviewBatch::{
-    decisions: OverviewDecisions::new(cfg),
     cfg,
     cloud: read_cloud_doc(w, data),
     machines: match machine_logins { Some(ml) => ml.overview_json(w); None => [] },

@@ -14,7 +14,7 @@ import "ui"
 import "utf16"
 import "webpage"
 
-// still.fail in mbui: the core started (src/sfcore), signed out its sign-in page, signed in
+// still.fail on Invar: the core started (src/sfcore), signed out its sign-in page, signed in
 // Home (src/sfapp), over the account's own data. (The made-up chats are src/sffix's, never this app's.) A build with
 // no core (the web's) says so.
 //
@@ -260,7 +260,7 @@ fn main() -> Unit {
   // what the places open on, and the last few chats, are kept by the core's client as they are let go of, asked again
   // with their version; auth boundaries invalidate affected scopes
   sfapp::wire_core_client(core::client, core_source) |> ignore
-  // SVG pictures (a chat's .svg files) parsed and drawn by mbui's own SVG renderer into premultiplied MBRAWPRE bytes
+  // SVG pictures (a chat's .svg files) parsed and drawn by Invar's own SVG renderer into premultiplied MBRAWPRE bytes
   ui::set_vector_pictures_parsed(parse_svg_premul)
   // MBUI_PLATFORM=android: run as a phone's system has it (a test's trace recorded again on a Mac on the system its
   // Tester plays: scripts/rerecord.sh), and pointed at by a finger as a phone is; MBUI_POINTING=finger or mouse: pointed
@@ -371,7 +371,7 @@ fn main() -> Unit {
     // local cloud's in e2e); none by default, as this build ships apart from still.fail's own (its release elsewhere).
     // youdid.wtf's core (MBUI_BETA=1, still.fail's own: MBUI_OWN=1) asks the feed's beta, <feed>/beta, itself: its feed
     // is android, not android/beta (which asked android/beta/beta, a 404); an app of its own on the test channel
-    // (still.fail mbui's: MBUI_BETA=1 alone) asks its feed as named (android/mbui)
+    // (still.fail preview: MBUI_BETA=1 alone) asks its feed as named (android/mbui)
     match ui::env("MBUI_UPDATE_FEED") {
       "" => ()
       feed => {

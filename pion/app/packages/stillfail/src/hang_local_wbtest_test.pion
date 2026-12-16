@@ -509,6 +509,56 @@ fn attr_is(attrs : collections::OrderedMap[String, codec::Json], k : String, wan
 }
 
 ///|
+test "hang_summary_moved_laid_dominant_params reports each nonzero count under its own name" {
+  let names = ["mlo8_dom_tree", "mlo8_dom_glyph", "mlo8_dom_paint", "mlo8_dom_msgs", "mlo8_dom_other"]
+  let all : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_moved_laid_dominant_params(all, (1, 2, 3, 4, 5))
+  for i in 0..<names.length() {
+    attr_is(all, names[i], (i + 1).to_double())
+  }
+  let some : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_moved_laid_dominant_params(some, (0, 0, 3, 0, 0))
+  attr_is(some, "mlo8_dom_paint", 3.0)
+  if some.length() != 1 {
+    panic("zero dominant-work counts must be omitted")
+  }
+  let quiet = attrs_of(hang_summary_metric_params(sealed_summary(0, 0.0, []), 10.0))
+  for name in names {
+    if collections::ordered_map_get_mapkey(quiet, name) is Some(_) {
+      panic(name + " must be omitted in a quiet summary")
+    }
+  }
+}
+
+///|
+test "hang summary reports only positive full redraw counts under their own names" {
+  let names = ["dmg_whole_first", "dmg_whole_frame", "dmg_whole_known", "dmg_whole_diff", "dmg_whole_list", "dmg_whole_rebind", "dmg_whole_light", "dmg_whole_capture"]
+  let all : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_damage_whole_params(all, (1, 2, 3, 4, 5, 6, 7, 8))
+  for i in 0..<names.length() {
+    attr_is(all, names[i], (i + 1).to_double())
+  }
+  let zero : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_damage_whole_params(zero, (0, 0, 0, 0, 0, 0, 0, 0))
+  if zero.length() != 0 {
+    panic("an all-zero summary must omit every full redraw count")
+  }
+  let initial = attrs_of(hang_summary_metric_params(sealed_summary(0, 0.0, []), 10.0))
+  attr_is(initial, "dmg_whole_first", 1.0)
+  for i in 1..<names.length() {
+    if collections::ordered_map_get_mapkey(initial, names[i]) is Some(_) {
+      panic(names[i] + " must be omitted after the first presentation")
+    }
+  }
+  let some : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_damage_whole_params(some, (0, 0, 0, 0, 5, 0, 0, 0))
+  attr_is(some, "dmg_whole_list", 5.0)
+  if some.length() != 1 {
+    panic("zero full redraw counts must be omitted")
+  }
+}
+
+///|
 test "hang_summary_metric_params carries the screen's present stats, late vsyncs and moved totals of a real invar window" {
   let s = sealed_summary(3, 41.256, [
     present_sample_of(2, 3, 12.345, 25.004),
@@ -680,17 +730,14 @@ test "hang_summary_metric_params says Apple's presenting stages and the system, 
 }
 
 ///|
-test "hang_summary_metric_params says Android's window as it did before Apple's stages, to the byte, but for its worst frame's glyph time and glyph counts" {
-  // (what main said of this window before the stages were added: Android fills no stage, and its host says no system;
-  // since: the worst frame's glyph time, `worst_glyph_ms`, its CPU time unknown here and left out, and no GPU stage
-  // timed by this window's host, so none of them; since: what its glyphs came of, `worst_blocks_made` and
-  // `worst_glyphs_drawn`, and the one time its glyph atlas started over, `atlas_resets`)
+test "hang_summary_metric_params preserves Android's exact attributes including the first full redraw" {
+  // Android reports no Apple stages. The first presentation redraws the whole window.
   let s = sealed_summary(3, 41.256, [
     present_sample_of(2, 3, 12.345, 25.004),
     present_sample_of(1, 1, 30.0, 8.0),
   ])
   let j = codec::Json::Object(attrs_of(hang_summary_metric_params(s, 10.0, decode_ms=Some(3.456), wire=(37, 41_250, 12, 9_004), scale=(20, 230)))).stringify()
-  let before = "{\"shown_s\":0,\"hangs\":0,\"stalls\":0,\"frames\":6,\"late\":0,\"blocking\":0,\"moved_over_8\":0,\"moved_laid_over_8\":0,\"gpu_frames\":0,\"gpu_over_8\":0,\"gpu_over_16\":0,\"gpu_over_24\":0,\"gpu_dropped\":0,\"core_msgs\":37,\"core_bytes\":41250,\"moved_core_msgs\":12,\"moved_core_bytes\":9004,\"stations_bucket\":\"16+\",\"chats_bucket\":\"101-500\",\"max_ms\":10,\"gpu_max_ms\":0,\"core_decode_ms\":3.46,\"moved_frames\":0,\"moved_laid_frames\":0,\"late_vsync\":3,\"late_vsync_max_ms\":41.26,\"present_frames\":480,\"present_jank\":3,\"present_missed_beats\":6,\"active_frames\":360,\"active_jank\":3,\"active_low_hz\":24,\"true_gpu_frames\":480,\"true_gpu_over_8\":4,\"true_gpu_over_16\":1,\"true_gpu_max_ms\":30,\"present_miss_max_ms\":25,\"top_hz\":120,\"worst_frame_ms\":0,\"worst_tree_ms\":0,\"worst_msgs_ms\":0,\"worst_paint_ms\":0,\"worst_glyph_ms\":0,\"worst_blocks_made\":1,\"worst_glyphs_drawn\":5,\"atlas_resets\":1}"
+  let before = "{\"shown_s\":0,\"hangs\":0,\"stalls\":0,\"frames\":6,\"late\":0,\"blocking\":0,\"moved_over_8\":0,\"moved_laid_over_8\":0,\"gpu_frames\":0,\"gpu_over_8\":0,\"gpu_over_16\":0,\"gpu_over_24\":0,\"gpu_dropped\":0,\"core_msgs\":37,\"core_bytes\":41250,\"moved_core_msgs\":12,\"moved_core_bytes\":9004,\"stations_bucket\":\"16+\",\"chats_bucket\":\"101-500\",\"max_ms\":10,\"gpu_max_ms\":0,\"core_decode_ms\":3.46,\"moved_frames\":0,\"moved_laid_frames\":0,\"dmg_whole_first\":1,\"late_vsync\":3,\"late_vsync_max_ms\":41.26,\"present_frames\":480,\"present_jank\":3,\"present_missed_beats\":6,\"active_frames\":360,\"active_jank\":3,\"active_low_hz\":24,\"true_gpu_frames\":480,\"true_gpu_over_8\":4,\"true_gpu_over_16\":1,\"true_gpu_max_ms\":30,\"present_miss_max_ms\":25,\"top_hz\":120,\"worst_frame_ms\":0,\"worst_tree_ms\":0,\"worst_msgs_ms\":0,\"worst_paint_ms\":0,\"worst_glyph_ms\":0,\"worst_blocks_made\":1,\"worst_glyphs_drawn\":5,\"atlas_resets\":1}"
   if j != before {
     panic("Android's attributes changed: " + j)
   }
@@ -1048,6 +1095,100 @@ test "hang_summary_surface_part_params says the misses by reason, only the reaso
   if collections::ordered_map_get_mapkey(sattrs, "sp_miss_bad_rect") is Some(_) {
     panic("sp_miss_bad_rect not said: left out")
   }
+}
+
+///|
+test "surface diagnostics keep the two area counts together and omit empty buckets" {
+  let every : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let part : hostapi::SurfacePart = {
+    ..hostapi::SurfacePart::unknown(),
+    hits: 0,
+    pre_dirty_told: 1,
+    pre_dirty_whole: 2,
+    pre_dirty_n: 3,
+    pre_shift_warm: 4,
+    pre_canvas_ok: 5,
+    pre_pictures: 6,
+    pre_cut_on: 7,
+    pre_over_other: 8,
+    pre_settling: 9,
+    pre_oom: 10,
+    pre_glass_fail: 11,
+    pre_views: 12,
+    pre_size: 13,
+    pre_vhp: 14,
+    pre_stretched: 15,
+    pre_no_age: 16,
+    pre_parts_whole: 17,
+    cur_area_shift: 18,
+    cur_area_non_shift: 19,
+    cur_area_le_45: 20,
+    cur_area_45_70: 21,
+    cur_area_70_90: 22,
+    cur_area_gt_90: 23,
+    ab_mask: 24,
+  }
+  hang_summary_surface_part_params(every, part)
+  let keys = [
+    "sp_pre_dirty_told", "sp_pre_dirty_whole", "sp_pre_dirty_n", "sp_pre_shift_warm", "sp_pre_canvas_ok",
+    "sp_pre_pictures", "sp_pre_cut_on", "sp_pre_over_other", "sp_pre_settling", "sp_pre_oom",
+    "sp_pre_glass_fail", "sp_pre_views", "sp_pre_size", "sp_pre_vhp", "sp_pre_stretched",
+    "sp_pre_no_age", "sp_pre_parts_whole", "sp_cur_area_shift", "sp_cur_area_non_shift", "sp_cur_area_le_45",
+    "sp_cur_area_45_70", "sp_cur_area_70_90", "sp_cur_area_gt_90", "sp_ab_mask",
+  ]
+  for i in 0..<keys.length() {
+    attr_is(every, keys[i], (i + 1).to_double())
+  }
+  let unknown : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_surface_part_params(unknown, { ..part, hits: -1 })
+  if unknown.length() != 0 {
+    panic("unknown surface reported diagnostics")
+  }
+  let sparse : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  hang_summary_surface_part_params(sparse, {
+    ..hostapi::SurfacePart::unknown(),
+    hits: 1,
+    pre_dirty_whole: 0,
+    pre_settling: 2,
+    cur_area_shift: 0,
+    cur_area_non_shift: 1,
+    cur_area_le_45: 0,
+    cur_area_gt_90: 1,
+    ab_mask: 0,
+  })
+  attr_is(sparse, "sp_pre_settling", 2.0)
+  attr_is(sparse, "sp_cur_area_shift", 0.0)
+  attr_is(sparse, "sp_cur_area_non_shift", 1.0)
+  attr_is(sparse, "sp_cur_area_gt_90", 1.0)
+  attr_is(sparse, "sp_ab_mask", 0.0)
+  if sparse.length() != 6 {
+    panic("expected only hits and five diagnostics")
+  }
+  for count in [0, -1] {
+    let empty : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    hang_summary_surface_part_params(empty, { ..hostapi::SurfacePart::unknown(), hits: 0, cur_area_shift: count, cur_area_non_shift: count, cur_area_gt_90: 1 })
+    attr_is(empty, "sp_hits", 0.0)
+    if empty.length() != 1 {
+      panic("no area split or mask")
+    }
+  }
+}
+
+///|
+test "sealed_summary sums surface counts and keeps the latest known mask" {
+  let sample = present_sample_of(1, 2, 12.0, 16.7)
+  let first : hostapi::SurfacePart = { ..hostapi::SurfacePart::unknown(), hits: 1, pre_dirty_whole: 2, cur_area_shift: 1, cur_area_non_shift: 0, cur_area_le_45: 1, ab_mask: 3 }
+  let s = sealed_summary(0, 0.0, [
+    { ..sample, surface_part: first },
+    { ..sample, surface_part: { ..first, pre_dirty_whole: 3, cur_area_non_shift: 2, ab_mask: 5 } },
+    { ..sample, surface_part: { ..hostapi::SurfacePart::unknown(), hits: 1, ab_mask: -1 } },
+  ])
+  let attrs = attrs_of(hang_summary_metric_params(s, 10.0))
+  attr_is(attrs, "sp_pre_dirty_whole", 5.0)
+  attr_is(attrs, "sp_cur_area_shift", 2.0)
+  attr_is(attrs, "sp_cur_area_non_shift", 2.0)
+  attr_is(attrs, "sp_cur_area_le_45", 2.0)
+  attr_is(attrs, "sp_ab_mask", 5.0)
 }
 
 ///|

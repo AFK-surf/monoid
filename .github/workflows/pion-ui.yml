@@ -66,6 +66,7 @@ on:
       - "client/json.ts"
       - "client/whitespace.ts"
       - "client/i18n/**"
+      - "client/math/font.json"
       - "shared/**"
       - ".github/workflows/pion-ui.yml"
       - ".github/win-warm.py"
@@ -275,6 +276,8 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
+          # shared/ops.ts & shared/shapes: check-structure.mjs's rule 7 reads the operations' contracts, rule 8 the clients' runtime words
+          # scripts/native.ts: test_ci_plan_pion_ui.py reads the native shell's inputs the live contract links
           sparse-checkout: |
             .github
             pion/ui
@@ -286,11 +289,9 @@ jobs:
             pion/base
             pion/rules
             client/shell/src
-            # (check-structure.mjs's rule 7 reads the operations' contracts, rule 8 the clients' runtime words)
             shared/ops.ts
             shared/shapes
             bin/stillfail.ps1
-            # (test_ci_plan_pion_ui.py reads the native shell's inputs the live contract links)
             scripts/native.ts
 
       - name: Test the Windows jobs' read-ahead (.github/win-warm.py)
@@ -575,31 +576,26 @@ jobs:
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
           T0="$(date +%s)"
-          # (the scripts' own tests beside pionc check, each its own log, all said whatever they end in)
-          python3 pion/app/scripts/test_ci_run_sharded_tests.py > "$RUNNER_TEMP/py_sharded.log" 2>&1 &
+          # (start the four script tests at nice -n 10 so they yield peak CPUs to pionc and overlap with Phase 2 instead of
+          # blocking Phase 2 behind a 20s wait barrier; each writes its own log and all 8 exit codes are asserted below)
+          nice -n 10 python3 pion/app/scripts/test_ci_run_sharded_tests.py > "$RUNNER_TEMP/py_sharded.log" 2>&1 &
           PID_PY_SHARDED=$!
-          python3 pion/app/scripts/test_ci_plan_pion_ui.py > "$RUNNER_TEMP/py_plan.log" 2>&1 &
+          nice -n 10 python3 pion/app/scripts/test_ci_plan_pion_ui.py > "$RUNNER_TEMP/py_plan.log" 2>&1 &
           PID_PY_PLAN=$!
-          python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_android_java.log" 2>&1 &
+          nice -n 10 python3 pion/app/scripts/test_check_android_java.py > "$RUNNER_TEMP/py_android_java.log" 2>&1 &
           PID_PY_JAVA=$!
-          ( set -e; python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py; python3 pion/app/scripts/test_check_shell_syntax.py; python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py ) > "$RUNNER_TEMP/py_git.log" 2>&1 &
+          nice -n 10 sh -ec 'python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py; python3 pion/app/scripts/test_check_shell_syntax.py; python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py' > "$RUNNER_TEMP/py_git.log" 2>&1 &
           PID_PY_GIT=$!
           RC_CHECK=0
           { "$PIONC" check --json pion/ui > "$RUNNER_TEMP/check_ui.json" && "$PIONC" check --json pion/app > "$RUNNER_TEMP/check_app.json"; } || RC_CHECK=$?
-          RC_PY_SHARDED=0; RC_PY_PLAN=0; RC_PY_JAVA=0; RC_PY_GIT=0
-          wait "$PID_PY_SHARDED" || RC_PY_SHARDED=$?
-          wait "$PID_PY_PLAN" || RC_PY_PLAN=$?
-          wait "$PID_PY_JAVA" || RC_PY_JAVA=$?
-          wait "$PID_PY_GIT" || RC_PY_GIT=$?
-          cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" 2>/dev/null || true
-          for f in sharded plan android_java git; do echo "== py_$f"; cat "$RUNNER_TEMP/py_$f.log"; done
-          test "$RC_CHECK" -eq 0
-          test "$RC_PY_SHARDED" -eq 0
-          test "$RC_PY_PLAN" -eq 0
-          test "$RC_PY_JAVA" -eq 0
-          test "$RC_PY_GIT" -eq 0
           T1="$(date +%s)"
-          echo "Phase pionc check (30 pkgs) + scripts' tests: $((T1 - T0))s"
+          echo "Phase pionc check (30 pkgs): $((T1 - T0))s"
+          if [ "$RC_CHECK" -ne 0 ]; then
+            kill "$PID_PY_SHARDED" "$PID_PY_PLAN" "$PID_PY_JAVA" "$PID_PY_GIT" 2>/dev/null || true
+            wait "$PID_PY_SHARDED" "$PID_PY_PLAN" "$PID_PY_JAVA" "$PID_PY_GIT" 2>/dev/null || true
+            cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" 2>/dev/null || true
+            exit "$RC_CHECK"
+          fi
           # (four at once, each its own log, all said whatever they end in: pion/ui's tests then its motion judge gates
           # (60fps + 120fps), the core app's tests, and the two wasm32 builds; the client core's own packages the web
           # runs are built to wasm32 in pion-client-core-contract, which every change to them runs on a pull request too)
@@ -626,20 +622,31 @@ jobs:
           PID_UI=$!
           "$PIONC" test --release --json pion/app \
             -p core -p sfscreens -p sfapp_assets_native -p sfcore -p sfbase \
-            -p app_state -p settings -p sfgraphic -p sffixture -p sfreplay \
+            -p app_state -p settings -p sfgraphic -p sfnoel -p sffixture -p sfreplay \
             -p sfdesk -p sf_smoke > "$RUNNER_TEMP/test_app.json" 2>&1 &
           PID_APP=$!
           RC_WASM_UI=0; RC_WASM_CORE=0; RC_UI=0; RC_APP=0
+          RC_PY_SHARDED=0; RC_PY_PLAN=0; RC_PY_JAVA=0; RC_PY_GIT=0
           wait "$PID_WASM_UI" || RC_WASM_UI=$?
           wait "$PID_WASM_CORE" || RC_WASM_CORE=$?
           wait "$PID_UI" || RC_UI=$?
           wait "$PID_APP" || RC_APP=$?
+          wait "$PID_PY_SHARDED" || RC_PY_SHARDED=$?
+          wait "$PID_PY_PLAN" || RC_PY_PLAN=$?
+          wait "$PID_PY_JAVA" || RC_PY_JAVA=$?
+          wait "$PID_PY_GIT" || RC_PY_GIT=$?
           T2="$(date +%s)"
-          echo "Phase test_ui+sf_motion | 12_core_app | wasm32 ui | wasm32 core: $((T2 - T1))s (step total: $((T2 - T0))s)"
+          echo "Phase test_ui+sf_motion | 13_core_app | wasm32 ui | wasm32 core + scripts' tests: $((T2 - T1))s (step total: $((T2 - T0))s)"
+          cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" 2>/dev/null || true
+          for f in sharded plan android_java git; do echo "== py_$f"; cat "$RUNNER_TEMP/py_$f.log" 2>/dev/null || echo "(none)"; done
           for f in test_ui.json sf_motion.log test_app.json wasm_ui.log wasm_core.log; do
             echo "== $f"
             cat "$RUNNER_TEMP/$f" 2>/dev/null || echo "(none)"
           done
+          test "$RC_PY_SHARDED" -eq 0
+          test "$RC_PY_PLAN" -eq 0
+          test "$RC_PY_JAVA" -eq 0
+          test "$RC_PY_GIT" -eq 0
           test "$RC_WASM_UI" -eq 0
           test "$RC_WASM_CORE" -eq 0
           test "$RC_UI" -eq 0
@@ -1050,6 +1057,14 @@ jobs:
               case "$f" in *.wasm) ;; *) if command -v brotli >/dev/null; then br="$(brotli -q 11 -c "$f" | wc -c)"; fi ;; esac
               printf '%-24s raw %10d  gz9 %10d  br11 %10s\n' "$f" "$(wc -c < "$f")" "$(gzip -9 -c "$f" | wc -c)" "$br"
             done )
+          # Keep 2 MiB below the Cloudflare Pages limit for each file.
+          for wasm in "$RUNNER_TEMP/web/stillfail_web.wasm" "$RUNNER_TEMP/web/core.wasm"; do
+            size=$(stat -c %s "$wasm")
+            if [ "$size" -gt $((23 * 1024 * 1024)) ]; then
+              echo "::error::$wasm ($size bytes) exceeds the 23 MiB budget. Cloudflare Pages limits each file to 25 MiB. (PION_WASM_OPT=${PION_WASM_OPT:-})"
+              exit 1
+            fi
+          done
           echo "Phase build-stillfail.sh web: $((T1 - T0))s, test-stillfail-web.mjs: $((T2 - T1))s"
           if [ "${{ github.event_name }}" = "merge_group" ]; then
             left=$(( JOB_END - $(date +%s) ))
@@ -1414,11 +1429,13 @@ jobs:
           T0="$(date +%s)"
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
             --shard 1/1 \
+            --weights-file pion/app/scripts/sfapp-smoke-weights.json \
             --include-name-substr "picture coming pill" \
             --include-name-substr "settings-home" \
             --include-name-substr "video's still over its picture" \
             --include-name-substr "video's ‹ and ›" \
             --include-name-substr "video stays modal" \
+            --include-name-substr "every key pressed is one shape at rest, lit and held" \
             --include-file-substr notice_jump_wbtest \
             --include-file notice_beside_test.pion \
             --include-file notice_claim_test.pion \
@@ -1438,7 +1455,7 @@ jobs:
             --include-file style_ref_wbtest_test.pion \
             --include-file reader_layout_wbtest_test.pion \
             --include-file place_top_wbtest_test.pion \
-            --chunk-size 4 --jobs 4
+            --chunk-size 8 --jobs 4
           echo "Phase sfapp ui-craft (1/1): $(( $(date +%s) - T0 ))s"
 
       - name: Check sfapp cache save budget (main / workflow_dispatch)
@@ -1499,6 +1516,7 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
+          # pion/plugin_sdk/{packages/plugin_proto,examples/sched_vn_affinity}: what the scheduler's sched_plugin loads and its test plugins are built from
           sparse-checkout: |
             .github
             pion/app/TOOLCHAIN
@@ -1508,7 +1526,6 @@ jobs:
             pion/base
             pion/rules
             pion/sched
-            # (what the scheduler's sched_plugin loads and its test plugins are built from)
             pion/plugin_sdk/packages/plugin_proto
             pion/plugin_sdk/examples/sched_vn_affinity
 
@@ -2001,7 +2018,7 @@ jobs:
             pion-ui-git-v8-
 
       # (sfapp_pages_test's motion gates alone, saving no CAS: the pages tests' slot is the closest; sfreplay_flows' motion
-      # gates run in pion-app-realsize, whose sfapp_realsize builds the same app packages they link)
+      # gates split 1/2 in pion-app-replay-flows (reusing its compiled test binary) and 2/2 in pion-app-realsize)
       - name: Restore Pion CAS
         uses: actions/cache/restore@v6
         with:
@@ -2193,8 +2210,8 @@ jobs:
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
           rem=$(( ${JOB_END:-0} - $(date +%s) ))
-          # (the sfreplay_flows motion gates still run after the save, except on the cache-warm schedule: keep their ~60 s too)
-          min_rem=85
+          # Reserve 30 s for the replay shard and 25 s for the save and cleanup. Scheduled runs skip replay.
+          min_rem=55
           if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
             min_rem=25
           fi
@@ -2225,44 +2242,11 @@ jobs:
 
       # (after the save: its tests' objects stay out of the realsize slot; pack-ci drops SSA, test binaries and links,
       # keeping the native objects this job used within PION_CACHE_MAX_MB, so the app packages sfapp_realsize built are reused here)
-      - name: Run sfreplay_flows graduated motion judge at 60 & 120 fps (1/1)
+      - name: Run sfreplay_flows graduated motion judge at 60 & 120 fps (2/2)
         if: github.event_name != 'schedule'
         env:
           MBUI_TEST_MOTION: "judge"
-        run: |
-          set -euo pipefail
-          export MBUI_APP_MOD="$PWD/pion/app"
-          T0="$(date +%s)"
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
-            --shard 1/1 \
-            --fps 60,120 \
-            --weights-file pion/app/scripts/replay-motion-weights.json \
-            --include-file bar_going_down_test.pion \
-            --include-file drive_lend_test.pion \
-            --include-file glass_test.pion \
-            --include-file new_chat_test.pion \
-            --include-file open_link_test.pion \
-            --include-file paste_long_test.pion \
-            --include-file places_test.pion \
-            --include-file quote_test.pion \
-            --include-file wide_switcher_test.pion \
-            --include-file settings_vault_item_test.pion \
-            --include-file send_card_paced_test.pion \
-            --include-file send_text_test.pion \
-            --include-file service_page_test.pion \
-            --include-file settings_run_settings_test.pion \
-            --include-file settings_station_mark_test.pion \
-            --include-file share_new_chat_test.pion \
-            --include-file sheet_drag_test.pion \
-            --include-file sheets_sinking_test.pion \
-            --include-file station_rename_test.pion \
-            --include-file tapes_test.pion \
-            --include-file video_frames_test.pion \
-            --include-file viewer_test.pion \
-            --include-file wide_new_chat_test.pion \
-            --include-file wide_places_test.pion \
-            --chunk-size 1 --jobs 4
-          echo "Phase sfreplay_flows motion 60+120fps (1/1): $(( $(date +%s) - T0 ))s"
+        run: sh pion/app/scripts/ci_run_replay_motion.sh 2/2
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -2549,18 +2533,22 @@ jobs:
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Run full sfreplay_flows suite (1/1)
+      - name: Run full sfreplay_flows suite (1/1) + graduated motion judge (60 & 120 fps, 1/2)
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
-          T0="$(date +%s)"
-          # All 93/93 sfreplay_flows tests run and pass on every push (a flow whose page changed is recorded again:
+          # All 94/94 sfreplay_flows tests run and pass on every push (a flow whose page changed is recorded again:
           # pion/app/scripts/rerecord.sh, never pinned as known red).
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
-            --shard "1/1" \
-            --chunk-size 4 --jobs 4
-          echo "Phase sfreplay_flows (1/1): $(( $(date +%s) - T0 ))s"
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            sh pion/app/scripts/ci_run_replay_motion.sh 1/2 --with-normal
+          else
+            T0="$(date +%s)"
+            python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
+              --shard "1/1" \
+              --chunk-size 4 --jobs 4
+            echo "Phase sfreplay_flows (1/1): $(( $(date +%s) - T0 ))s"
+          fi
 
       - name: Check CAS save budget
         id: save-budget
@@ -2630,6 +2618,15 @@ jobs:
             pion/base
             pion/rules
             scripts
+
+      # Share preview.yml's warm mbui-linux-x64 .deb cache and unpack in the background on exact
+      # cache hits so dpkg overlaps with node setup, cache restores, toolchain setup, and Android gates.
+      - name: Install Linux host headers (GTK4/libsoup/epoxy)
+        uses: ./.github/actions/apt
+        with:
+          name: mbui-linux-x64
+          packages: libgtk-4-dev libepoxy-dev libsoup-3.0-dev libsecret-1-dev clang
+          background: 'true'
 
       # (Node at .node-version for scripts/native.ts: link-stillfail.sh fetches libghostty-vt with it, the web build ghostty-vt.wasm)
       - uses: ./.github/actions/node
@@ -2747,15 +2744,6 @@ jobs:
           echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
           "$PREFIX/bin/pionc" --version
 
-      # Share preview.yml's warm mbui-linux-x64 .deb cache so GTK4/libsoup/epoxy install offline
-      # in ~9s (with force-unsafe-io/nodoc and mirror failover on cold runs) instead of hitting
-      # Ubuntu mirrors on the 3-minute critical path (46925703015, 46946216974, 46947930386).
-      - name: Install Linux host headers (GTK4/libsoup/epoxy)
-        uses: ./.github/actions/apt
-        with:
-          name: mbui-linux-x64
-          packages: libgtk-4-dev libepoxy-dev libsoup-3.0-dev libsecret-1-dev clang
-
       - name: Build Linux sffilm executable & stillfail_host staticlib, and the Android arm64 host (Pion + C host codegen gate)
         id: build
         run: |
@@ -2764,6 +2752,21 @@ jobs:
           timeout 30 "$PIONC" fetch pion/app >/dev/null || timeout 30 "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
           echo "Phase pionc fetch pion/app: $((T0 - TF0))s"
+          # Prepare the CI-only `sf_shell_*` link stub and resolve libghostty-vt before waiting on
+          # the background apt unpack (neither depends on GTK4/epoxy headers).
+          sh pion/app/scripts/check-native-host.sh shell-stub "$RUNNER_TEMP/sf_shell_ci_stub.c"
+          cc -O2 -c "$RUNNER_TEMP/sf_shell_ci_stub.c" -o "$RUNNER_TEMP/sf_shell_ci_stub.o"
+          ar rcs "$RUNNER_TEMP/libstillfail_shell.a" "$RUNNER_TEMP/sf_shell_ci_stub.o"
+          GVT_DIR="$(node scripts/native.ts path ghostty-vt linux-x64 | tr -d '\r')"
+          TA0="$(date +%s)"
+          while [ ! -f "$RUNNER_TEMP/apt-mbui-linux-x64.rc" ]; do sleep 0.2; done
+          APT_RC="$(cat "$RUNNER_TEMP/apt-mbui-linux-x64.rc" 2>/dev/null || echo 1)"
+          echo "Phase wait apt (mbui-linux-x64): $(( $(date +%s) - TA0 ))s (exit $APT_RC)"
+          if [ "$APT_RC" -ne 0 ]; then
+            cat "$RUNNER_TEMP/apt-mbui-linux-x64.log" 2>/dev/null || true
+            exit "$APT_RC"
+          fi
+          T0="$(date +%s)"
           "$PIONC" build --release pion/app/packages/sffilm -o "$RUNNER_TEMP/sffilm_linux"
           TS1="$(date +%s)"
           echo "Phase sffilm Linux build: $((TS1 - T0))s"
@@ -2784,15 +2787,11 @@ jobs:
           # `MBUI_READONLY=1/0` startup env reads via `hostapi::startup_default_host()`, and
           # `local_station` native bridge parity are guarded on every push.
           # (the stand-in shell `check-native-host.sh` links the Android and Windows hosts over, `sqlite3_*` with it)
-          sh pion/app/scripts/check-native-host.sh shell-stub "$RUNNER_TEMP/sf_shell_ci_stub.c"
-          cc -O2 -c "$RUNNER_TEMP/sf_shell_ci_stub.c" -o "$RUNNER_TEMP/sf_shell_ci_stub.o"
-          ar rcs "$RUNNER_TEMP/libstillfail_shell.a" "$RUNNER_TEMP/sf_shell_ci_stub.o"
           LIBRARY_PATH="$RUNNER_TEMP" MBUI_READONLY=1 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
           LIBRARY_PATH="$RUNNER_TEMP" MBUI_READONLY=0 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
           echo "OK: verified sffilm_linux link, libstillfail_host_linux.a symbols, and Linux stillfail_host MBUI_READONLY=1/0 tests"
           # The Linux app's link (pion/app/scripts/linux.sh) and the app's terminals end to end (check-terminal.sh)
-          # use disjoint work dirs; resolve libghostty-vt once and run both in parallel.
-          GVT_DIR="$(node scripts/native.ts path ghostty-vt linux-x64 | tr -d '\r')"
+          # use disjoint work dirs; run both in parallel.
           mkdir -p "$RUNNER_TEMP/ui-link"
           (
             set -euo pipefail
@@ -3663,8 +3662,8 @@ jobs:
 
   # `pion/client-core`'s own checks: format, the workspace's tests, including `core_runtime`, as `--release` builds
   # (what ships; no package of `pion/client-core` calls `debug_assert`, which `check-structure.mjs` refuses, so a debug
-  # build would test nothing more there, and a test build type-checks every package of the workspace, `parity_cli` and
-  # the `#verify` kernels among them, so no `pionc check` runs beside it), the POSIX and Android `secure.*` natives
+  # build would test nothing more there, and a test build type-checks every package in the workspace, including
+  # the `#verify` kernels, so no `pionc check` runs beside it), the POSIX and Android `secure.*` natives
   # (Android's over a made-up JavaVM, under ASan and UBSan), the structure gate, and the perf, alloc, wire-budget and
   # b6e3 view suites. The natives run beside the client core. `pion/rules` and `pion/sched` (amd64 and arm64) are tested
   # in pion-rules-sched, which this group turns on too.
@@ -3685,25 +3684,27 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
+      # Sparse checkout includes:
+      # - pion/station/packages/sqlite_ffi (the station's SQLite bridge the core's real-SQLite tests link: `sqlite_shell`)
+      # - pion/app/packages (check-structure.mjs's rule 6 holds what it ships to ask what core_gate pc-scale holds)
+      # - scripts/with-timeout.sh (the deadline the test step runs under on main and dispatch)
       - uses: actions/checkout@v7
         with:
           sparse-checkout: |
             .github
             .node-version
             pion/client-core
-            # (the station's SQLite bridge the core's real-SQLite tests link: `sqlite_shell`)
             pion/station/packages/sqlite_ffi
             pion/plugin_registry/packages/plugin_registry
             pion/base
             pion/rules
             pion/plugin_sdk/packages/plugin_proto
-            # (the app's packages: check-structure.mjs's rule 6 holds what it ships to ask what core_gate pc-scale holds)
             pion/app/packages
             pion/app/scripts
             client/i18n
+            client/math
             shared
             pion/ui/packages/sf_assets_data
-            # (the deadline the test step runs under on main and dispatch)
             scripts/with-timeout.sh
 
       - uses: ./.github/actions/node
@@ -3790,7 +3791,7 @@ jobs:
       # Stands in for AFK-surf/pion's "cache progress after a cut" change (unindexed products adopted into the index,
       # `testmeta` written per task) until the pin includes it, then goes: pionc 57380b7a indexes a test pool's objects
       # and binaries only when the whole pool ends, so a cut round's finished ones are saved unindexed, and the next
-      # round's first other pionc to end (parity_cli's build, the rules' tests) sweeps them as orphans older than its
+      # round's first other pionc to end (core_gate's build, the rules' tests) sweeps them as orphans older than its
       # 10-minute grace before the pool probes them. Products are published by rename, so a file with a product's name
       # is whole; refreshed, the pool takes it (a probe needs the file, not its index row) and indexes it as it ends.
       # Each generation is refreshed once: only what is newer than the marker (what the last cut round published), and
@@ -3830,12 +3831,8 @@ jobs:
           set -euo pipefail
           # (a run that fails saves its CAS only when it wrote entries newer than this mark)
           [ -n "${CORE_TEST_DEADLINE:-}" ] || : > "$RUNNER_TEMP/cas-test-start"
-          # The node tests' scratch files (SQLite databases each test makes and deletes) in memory: on a disk each
-          # commit's fsyncs wait on it (some 20,000 a file; a schema suite 52 s and parity-b6d2-budgets 61 s on a
-          # colab-l4's disk, 10.5 s and 23.5 s on a tmpfs, the CPU the same). Taken once, by the step's first shell, only
-          # where /dev/shm has 1 GiB free (the most these files held in its first hosted run, sampled once a second:
-          # 269 MiB), a directory of its own is made there and a program runs from it (a test starts parity_cli from its
-          # TMPDIR); else TMPDIR stays as it was. The shell that made it, and only that one, removes it at the end
+          # Keep the native suites' temporary databases on tmpfs when it has room and can
+          # execute the alloc gate. Only the shell that made the directory removes it.
           node_tmp_made=""
           if [ -z "${CORE_TEST_NODE_TMP+set}" ]; then
             node_tmp_made="$(bash pion/client-core/test/ci-node-tmp.sh)"
@@ -3948,56 +3945,43 @@ jobs:
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
               pion/client-core/packages/core_runtime/native/core_secure_android_test.c -lpthread -o "$RUNNER_TEMP/core_secure_android_test"
             "$RUNNER_TEMP/core_secure_android_test"
-            # Native parity and the unit suites share the same release dependency objects.
-            export PION_PARITY_BIN="$RUNNER_TEMP/parity_cli"
+            # The native gates and the unit suites share the same release dependency objects.
+            # On a CAS miss, delay core_gate's build so [lane core] populates shared release
+            # objects first instead of compiling store/protocol/views/sync twice in parallel.
+            if [ "${{ steps.cas-cache.outputs.cache-hit }}" != "true" ]; then
+              sleep 25
+            fi
             (
               cd "$test_root"
-              TIMEFORMAT="parity_cli release build: %3R s"
-              time "$PIONC" build --release -o "$PION_PARITY_BIN" pion/client-core/packages/parity_cli
               TIMEFORMAT="core_gate release build: %3R s"
-              time "$PIONC" build --release -o "$RUNNER_TEMP/core_gate" pion/client-core/packages/core_gate
+              time nice -n 10 "$PIONC" build --release -o "$RUNNER_TEMP/core_gate" pion/client-core/packages/core_gate
             )
-            # Older suite helpers ask pionc to build parity_cli into their own temp directories.
-            # Give each helper a copy of the release binary. Forward the runtime fixture build as usual.
-            export PION_CI_COMPILER="$PIONC"
-            export PION_RT_LIB="${PION_RT_LIB:-$(dirname "$PIONC")/../lib/libpionrt.a}"
-            cat > "$RUNNER_TEMP/pionc-parity" <<'SH'
-          #!/usr/bin/env bash
-          set -euo pipefail
-          if [[ "$#" == 4 && "$1" == build && "$2" == -o && "$4" == pion/client-core/packages/parity_cli ]]; then
-            cp "$PION_PARITY_BIN" "$3"
-          else
-            exec "$PION_CI_COMPILER" "$@"
-          fi
-          SH
-            chmod +x "$RUNNER_TEMP/pionc-parity"
             # (what the hot steps allocate over the real-size pages, counted by the profiling runtime: ALLOC_BUDGET only
-            # falls; the wire budgets in their own file so they run in parallel. The live contract job runs the 3-scale
+            # falls; the wire budgets in their own process so they run in parallel. The live contract job runs the 3-scale
             # view work and the account and station scale gate off these four CPUs)
             [ -z "${CORE_TEST_NODE_TMP:-}" ] || export TMPDIR="$CORE_TEST_NODE_TMP"
             echo "node tests' TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp} ($(df -Pk "${TMPDIR:-/tmp}" 2>/dev/null | awk 'NR == 2 { print $4 }') KB free)"
             # (the store's plans and its reads at 1× and 3× the workspace, counted on the system's SQLite: KNOWN_* and
-            # GROWS only fall. Beside the Node suites, its own log, waited for after them)
+            # GROWS only fall. Beside the allocation suite, its own log, waited for after them)
             (
               TIMEFORMAT="core_gate perf: %3R s"
-              time "$RUNNER_TEMP/core_gate" perf "$PWD"
+              time nice -n 10 "$RUNNER_TEMP/core_gate" perf "$PWD"
             ) > "$RUNNER_TEMP/core_gate_perf.log" 2>&1 &
             PID_PERF=$!
             (
-              TIMEFORMAT="core_gate budgets-a: %3R s"
-              time "$RUNNER_TEMP/core_gate" budgets-a "$PWD"
-            ) > "$RUNNER_TEMP/core_gate_budgets_a.log" 2>&1 &
-            PID_BUDGETS_A=$!
+              TIMEFORMAT="core_gate budgets: %3R s"
+              time nice -n 10 "$RUNNER_TEMP/core_gate" budgets "$PWD"
+            ) > "$RUNNER_TEMP/core_gate_budgets.log" 2>&1 &
+            PID_BUDGETS=$!
             RC_NATIVE_SUITES=0
-            PIONC="$RUNNER_TEMP/pionc-parity" \
-              node --test --test-concurrency=3 \
+            PION_CORE_GATE_BIN="$RUNNER_TEMP/core_gate" node --test \
               --test-reporter=spec --test-reporter-destination=stdout \
               --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/native.tap" \
               pion/client-core/test/core-alloc-gate.test.mjs \
-              pion/client-core/test/parity-b6d2-budgets.test.mjs || RC_NATIVE_SUITES=$?
+              pion/client-core/test/math-drawing.test.mjs || RC_NATIVE_SUITES=$?
             wait "$PID_PERF" || { RC_NATIVE_SUITES=$?; echo "core_gate perf failed"; }
-            wait "$PID_BUDGETS_A" || { RC_NATIVE_SUITES=$?; echo "core_gate budgets-a failed"; }
-            cat "$RUNNER_TEMP/core_gate_perf.log" "$RUNNER_TEMP/core_gate_budgets_a.log"
+            wait "$PID_BUDGETS" || { RC_NATIVE_SUITES=$?; echo "core_gate budgets failed"; }
+            cat "$RUNNER_TEMP/core_gate_perf.log" "$RUNNER_TEMP/core_gate_budgets.log"
             exit "$RC_NATIVE_SUITES"
           ) > "$RUNNER_TEMP/native.log" 2>&1 &
           PID_NATIVE=$!
@@ -4009,10 +3993,14 @@ jobs:
             TIMEFORMAT="client-core format: %3R s"
             time "$PIONC" fmt --check pion/client-core
             cd "$test_root"
+            [ -z "${CORE_TEST_NODE_TMP:-}" ] || export TMPDIR="$CORE_TEST_NODE_TMP"
             TIMEFORMAT="client-core release tests: %3R s"
             # (every CPU: pionc builds and runs the packages' tests one at a time unless told; a cold CAS on 4 CPUs of a busy
             # machine took 281 s so and 137 s with --jobs 4: branches and main had this job cut at its 3 minutes)
-            time "$PIONC" test --release --jobs "$(nproc)" pion/client-core
+            # Keep glibc from repeatedly shrinking and growing the heap between tests. Each cycle
+            # calls brk and incurs minor page faults when the next test writes to the pages again.
+            time GLIBC_TUNABLES=glibc.malloc.top_pad=2097152:glibc.malloc.trim_threshold=8388608:glibc.malloc.mmap_threshold=8388608 \
+              "$PIONC" test --release --jobs "$(nproc)" pion/client-core
           ) &
           PID_CORE=$!
           RC=0
@@ -4160,20 +4148,23 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
+          # pion/station/packages/sqlite_ffi: the station's SQLite bridge the core's real-SQLite tests link (`sqlite_shell`)
+          # pion/rules: for the CAS key too, which hashes these as pion-client-core-test's does
+          # station/src/mesh/ws-records-routes.ts & pion/station-host/host_mesh/src/ws_records_plane.pion: a workspace's records' routes the contract pins, both stations'
+          # pion/app/{packages,e2e/traces,e2e/tapes}: the app's sources and recordings `sfreplay-audit` replays and counts the core's topics against
           sparse-checkout: |
             .github
             .node-version
             pion/client-core
-            # (the station's SQLite bridge the core's real-SQLite tests link: `sqlite_shell`)
             pion/station/packages/sqlite_ffi
             pion/plugin_registry/packages/plugin_registry
             pion/base
             pion/rules
-            # (pion/rules for the CAS key too, which hashes these as pion-client-core-test's does)
             pion/plugin_sdk/packages/plugin_proto
             pion/app/scripts
             cloud/src
             station/src/api
+            station/src/projects/organize.ts
             station/src/agents/runtime.ts
             station/src/read/runtime-view.ts
             station/src/ops
@@ -4181,16 +4172,15 @@ jobs:
             station/test/fixtures/vault-vectors.json
             pion/station-host/host_sessions/src/runtime_compat.pion
             pion/station-host/host_sessions/src/plugins_door.pion
+            pion/station-host/host_sessions/src/scheduling_door.pion
             pion/station-host/host_plugins/src/install.pion
             pion/station-host/host_plugins/src/asks.pion
-            # (a workspace's records' routes the contract pins, both stations')
             station/src/mesh/ws-records-routes.ts
             pion/station-host/host_mesh/src/ws_records_plane.pion
             client/i18n
             shared
             web/public/avatars
             scripts
-            # (the app's sources and recordings `sfreplay-audit` replays and counts the core's topics against)
             pion/app/packages
             pion/app/e2e/traces
             pion/app/e2e/tapes
@@ -4278,9 +4268,47 @@ jobs:
         run: |
           set -euo pipefail
           T0="$(date +%s)"
-          # Build one core_gate for both lanes beside the live contract (no packages installed: none of it needs any).
-          # One lane runs the 3-scale view work, then the account and station scale gate; the other the app's
-          # recordings replayed (sfreplay-audit) and the vectors.
+          contract_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
+          if [ -n "$contract_tmp" ]; then
+            trap 'rm -rf "$contract_tmp" 2>/dev/null || true' EXIT
+          fi
+          # Start the 5 client-core wasm32 package builds at T0 (no dependency on core_gate), split across two
+          # lanes (sync warms views/present before linking them in parallel; vault/passwords run alongside) at lower
+          # CPU priority so core_gate and live-contract keep priority at T0.
+          (
+            set -euo pipefail
+            TW="$(date +%s)"
+            (
+              set -euo pipefail
+              nice -n 5 "$PIONC" build --target wasm32 "pion/client-core/packages/sync" -o "$RUNNER_TEMP/client_core_sync.wasm"
+              rc_sv=0
+              nice -n 5 "$PIONC" build --target wasm32 "pion/client-core/packages/views" -o "$RUNNER_TEMP/client_core_views.wasm" &
+              PID_W_VIEWS=$!
+              nice -n 5 "$PIONC" build --target wasm32 "pion/client-core/packages/present" -o "$RUNNER_TEMP/client_core_present.wasm" &
+              PID_W_PRESENT=$!
+              wait "$PID_W_VIEWS" || rc_sv=1
+              wait "$PID_W_PRESENT" || rc_sv=1
+              exit "$rc_sv"
+            ) &
+            PID_W_MAIN=$!
+            (
+              set -euo pipefail
+              nice -n 5 "$PIONC" build --target wasm32 "pion/client-core/packages/vault" -o "$RUNNER_TEMP/client_core_vault.wasm"
+              nice -n 5 "$PIONC" build --target wasm32 "pion/client-core/packages/passwords" -o "$RUNNER_TEMP/client_core_passwords.wasm"
+            ) &
+            PID_W_CRYPTO=$!
+            rc_w=0
+            wait "$PID_W_MAIN" || rc_w=1
+            wait "$PID_W_CRYPTO" || rc_w=1
+            [ "$rc_w" -eq 0 ] || exit "$rc_w"
+            ls -lh "$RUNNER_TEMP"/client_core_*.wasm
+            echo "Phase client-core wasm32 (5 pkgs): $(( $(date +%s) - TW ))s"
+          ) > "$RUNNER_TEMP/wasm.log" 2>&1 &
+          PID_WASM=$!
+          # Build one core_gate beside the live contract, then fan out its three deterministic lanes in parallel:
+          # (1) 3-scale view-work (counts SQL/wire work only, no wall-clock thresholds),
+          # (2) core_gate_alloc build + pc-scale (counts SQL/wire/allocations only, no wall-clock thresholds),
+          # (3) sfreplay-audit + tofu vectors.
           (
             set -euo pipefail
             T1="$(date +%s)"
@@ -4289,33 +4317,21 @@ jobs:
             echo "core_gate: $(( $(date +%s) - T1 ))s"
             (
               set -euo pipefail
-              # (the client core's own packages the web runs, each alone to wasm32, as `pion/client-core/AGENTS.md` asks:
-              # here, where every change to them runs on a pull request, and pion-ui-check keeps the app's core and pion/ui.
-              # Beside view-work, and waited for before the scale gate's own build)
-              (
-                set -euo pipefail
-                TW="$(date +%s)"
-                for p in sync views present vault passwords; do
-                  "$PIONC" build --target wasm32 "pion/client-core/packages/$p" -o "$RUNNER_TEMP/client_core_$p.wasm"
-                done
-                ls -lh "$RUNNER_TEMP"/client_core_*.wasm
-                echo "Phase client-core wasm32 (5 pkgs): $(( $(date +%s) - TW ))s"
-              ) > "$RUNNER_TEMP/wasm.log" 2>&1 &
-              PID_WASM=$!
-              # (a test that fails first still lets the wasm32 builds end, so wasm.log below says all of theirs)
-              trap 'wait "$PID_WASM" 2>/dev/null || true' EXIT
-              # (the 3-scale view-work, moved here from pion-client-core-test's native lane, whose four CPUs its builds
-              # and other gates fill: on this release core_gate)
+              vw_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
+              if [ -n "$vw_tmp" ]; then
+                trap 'rm -rf "$vw_tmp" 2>/dev/null || true' EXIT
+                export TMPDIR="$vw_tmp"
+              fi
               T5="$(date +%s)"
               "$RUNNER_TEMP/core_gate" view-work "$PWD"
               echo "3-scale view work: $(( $(date +%s) - T5 ))s"
-              # (the scale gate's --profile=alloc build starts only once the wasm32 builds ended; a failed one still
-              # lets the gate run and say how it ended, and fails this lane after it)
-              RC_WASM=0
-              wait "$PID_WASM" || RC_WASM=$?
-              trap - EXIT
-              echo "client-core wasm32 ended: $RC_WASM"
+            ) > "$RUNNER_TEMP/viewwork.log" 2>&1 &
+            PID_VIEWWORK=$!
+            (
+              set -euo pipefail
+              TA="$(date +%s)"
               env -u PION_RT_LIB "$PIONC" build --release --profile=alloc -o "$RUNNER_TEMP/core_gate_alloc" pion/client-core/packages/core_gate
+              echo "core_gate_alloc: $(( $(date +%s) - TA ))s"
               export PION_CORE_GATE_ALLOC_BIN="$RUNNER_TEMP/core_gate_alloc"
               scale_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
               if [ -n "$scale_tmp" ]; then
@@ -4325,9 +4341,8 @@ jobs:
               echo "Scale gate TMPDIR: ${TMPDIR:-unset, os.tmpdir() /tmp}"
               TIMEFORMAT="Account and station scale gate: %3R s"
               time "$RUNNER_TEMP/core_gate" pc-scale "$PWD"
-              [ "$RC_WASM" -eq 0 ] || { echo "client-core wasm32 failed ($RC_WASM): wasm.log"; exit "$RC_WASM"; }
             ) > "$RUNNER_TEMP/stateful.log" 2>&1 &
-            PID_STATEFUL=$!
+            PID_SCALE=$!
             (
               set -euo pipefail
               # (the SQLite scratch files of the suites on a tmpfs, as the scale gate's: on a disk each commit waits on
@@ -4346,18 +4361,25 @@ jobs:
             ) > "$RUNNER_TEMP/parity.log" 2>&1 &
             PID_PARITY=$!
             rc=0
-            wait "$PID_STATEFUL" || rc=1
+            wait "$PID_VIEWWORK" || rc=1
+            wait "$PID_SCALE" || rc=1
             wait "$PID_PARITY" || rc=1
             exit "$rc"
           ) > "$RUNNER_TEMP/beside.log" 2>&1 &
           PID_BESIDE=$!
           # (a failed contract still waits for what runs beside it, so each says how it ended and when)
           rc=0
-          node --test --test-timeout=60000 pion/client-core/test/live-contract-cloud-station.test.mjs || rc=$?
+          if [ -n "$contract_tmp" ]; then
+            TMPDIR="$contract_tmp" node --test --test-timeout=60000 pion/client-core/test/live-contract-cloud-station.test.mjs || rc=$?
+          else
+            node --test --test-timeout=60000 pion/client-core/test/live-contract-cloud-station.test.mjs || rc=$?
+          fi
           echo "Live contract: $(( $(date +%s) - T0 ))s"
           wait "$PID_BESIDE" || rc=1
           echo "Beside the contract: $(( $(date +%s) - T0 ))s"
-          cat "$RUNNER_TEMP/beside.log" "$RUNNER_TEMP/wasm.log" "$RUNNER_TEMP/stateful.log" "$RUNNER_TEMP/parity.log" 2>/dev/null || true
+          wait "$PID_WASM" || rc=1
+          echo "client-core wasm32 ended: $(( $(date +%s) - T0 ))s"
+          cat "$RUNNER_TEMP/beside.log" "$RUNNER_TEMP/wasm.log" "$RUNNER_TEMP/viewwork.log" "$RUNNER_TEMP/stateful.log" "$RUNNER_TEMP/parity.log" 2>/dev/null || true
           exit "$rc"
 
       - name: Warn if job exceeded 60s budget

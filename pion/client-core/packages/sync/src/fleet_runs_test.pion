@@ -1,4 +1,6 @@
 // Compare the fleet projection with SQLite after each write and each trust boundary.
+import "base_codec"
+import "store"
 import "effect"
 import "protocol"
 import "sql"
@@ -18,14 +20,18 @@ test "fleet running ids follow complete commits and recheck missing facts" {
     let at = s.ran.length()
     memo.begin_fleet(core.db, allowed, 1)
     let ids = memo.fleet_running(core.db, TS_ST)
-    ts_must(co_ran(s, at, views::sql_fleet_running()) == reads, reason + " reads")
+    ts_must(co_ran(s, at, views::sql_fleet_count()) == reads, reason + " reads")
     let rows = mt_rows(core.db, "SELECT id FROM chat WHERE station='ws/a' AND archived=0 AND state IS 'run' AND id<>''")
-    ts_must(ids.length() == rows.length(), reason + " size")
-    for row in rows { ts_must(ids.contains(sql::col_text(row, 0)), reason + " id") }
+    ts_must(ids == rows.length(), reason + " size")
+    for row in rows { ts_must(memo.fleet_member(core.db, TS_ST, sql::col_text(row, 0)), reason + " id") }
   }
   mt_run(core.db, "INSERT INTO chat(station,id,archived,ord,json,state,running,hidden,mine) VALUES ('ws/a','x',0,0,'{}','run',0,1,0),('ws/a','',0,0,'{}','run',1,0,1),('ws/a','y',0,0,'{}',NULL,1,0,1),('ws/a','z',1,0,'{}','run',1,0,1)")
   check("cold", 1)
+  let member_at = s.ran.length()
   check("warm", 0)
+  ts_must(!memo.fleet_member(core.db, TS_ST, "y") && !memo.fleet_member(core.db, TS_ST, "y"), "negative member")
+  ts_must(!memo.fleet_member(core.db, TS_ST, ""), "empty id")
+  ts_must(co_ran(s, member_at, views::sql_fleet_member()) == 1, "only one new member read")
   let _ = memo.fleet_running(core.db, "ws/b")
   let events = core.events
   let run = wire::Event::{ name: "chat-shared", id: None, data: "{\"id\":\"a\",\"agents\":[{\"key\":\"a\",\"process\":\"running\"}]}" }
@@ -73,7 +79,7 @@ test "fleet running ids follow complete commits and recheck missing facts" {
   memo.count_commit(None)
   memo.begin_fleet(core.db, allowed, 1)
   s.refuse.set("sql.all", "refused")
-  ts_must(memo.fleet_running(core.db, TS_ST).length() == 0, "read failure")
+  ts_must(memo.fleet_running(core.db, TS_ST) == 0, "read failure")
   s.refuse.remove("sql.all")
   check("retry", 1)
   core.db.verified_tables.remove("station_fit")
@@ -87,7 +93,7 @@ test "fleet running ids follow complete commits and recheck missing facts" {
   s.dispose()
 }
 
-test "fleet running ids beyond the retained budget use the ordinary query" {
+test "fleet counts remain warm beyond the membership budget" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = ts_core(rt, s, "fleet-limit")
@@ -97,18 +103,188 @@ test "fleet running ids beyond the retained budget use the ordinary query" {
   let check = fn(size : Int, reads : Int) -> Unit {
     let at = s.ran.length()
     memo.begin_fleet(core.db, allowed, 1)
-    ts_must(memo.fleet_running(core.db, TS_ST).length() == size, "all members remain visible")
-    ts_must(co_ran(s, at, views::sql_fleet_running()) == reads, "retention at " + size.to_string())
+    ts_must(memo.fleet_running(core.db, TS_ST) == size, "all members remain visible")
+    ts_must(co_ran(s, at, views::sql_fleet_count()) == reads, "retention at " + size.to_string())
   }
   mt_run(core.db, "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<4096) INSERT INTO chat(station,id,archived,ord,json,state) SELECT 'ws/a','c'||n,0,0,'{}','run' FROM ids")
   check(4096, 1)
   check(4096, 0)
   let run = wire::Event::{ name: "chat-shared", id: None, data: "{\"id\":\"more\",\"agents\":[{\"key\":\"a\",\"process\":\"running\"}]}" }
   ts_must(core.events.apply_sse_batch([run]) is sql::SqlResult::Ok(_), "one more")
-  check(4097, 1)
-  check(4097, 1)
+  check(4097, 0)
+  check(4097, 0)
   mt_run(core.db, "DELETE FROM chat WHERE id='more'")
   check(4096, 1)
   check(4096, 0)
   s.dispose()
+}
+
+test "fleet time range uses a covering seek after a deferred upgrade" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = ts_core(rt, s, "fleet-index", fresh_schema=true).db
+  let check = fn() -> Unit {
+    let rows = mt_rows_p(db, "EXPLAIN QUERY PLAN " + views::sql_fleet_active_today(), [base_codec::json_str(TS_ST), base_codec::json_int(1), base_codec::json_int(2)])
+    let plan = sql::col_text(rows[0], 3)
+    ts_must(plan.contains("SEARCH c USING COVERING INDEX chat_station_active") && plan.contains("last_active>? AND last_active<?"), plan)
+  }
+  check()
+  mt_run(db, "INSERT INTO chat(station,id,archived,ord,json,last_active) VALUES ('ws/a','x',0,0,'{}',1)")
+  mt_run(db, "DROP INDEX chat_station_active")
+  ts_must(store::ensure_chat_tag(db, later=true) is sql::SqlResult::Ok(_), "upgrade")
+  ts_must(db.indexes_later.contains("chat_station_active"), "no index build on open")
+  let args = [base_codec::json_str(TS_ST), base_codec::json_int(1), base_codec::json_int(2)]
+  ts_must(mt_rows_p(db, views::sql_fleet_active_today(), args).length() == 1, "read before maintenance")
+  ts_must(store::ensure_chat_later_step(db, 0).is_some(), "build the missing index")
+  check()
+  s.dispose()
+}
+
+test "fleet day windows stay warm across tracked changes and lose only affected stations" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ts_core(rt, s, "fleet-days")
+  let memo = core.rows_memo
+  let allowed : Map[String, Bool] = Map::new()
+  allowed.set(TS_ST, true)
+  for i in 1..<20 { allowed.set("ws/b" + i.to_string(), true) }
+  let check = fn(reason : String, active : Bool, archives : Int, runs_q : Int, today_q : Int, days_q : Int) -> Unit {
+    let at = s.ran.length()
+    memo.begin_fleet(core.db, allowed, 1)
+    for st in allowed.keys() {
+      let _ = memo.fleet_running(core.db, st)
+      let hit = memo.fleet_active_today(core.db, st, 100L, 200L)
+      let days = memo.fleet_archived_days(core.db, st, 0L, 1L)
+      ts_must(hit == (st == TS_ST && active), reason + " active")
+      ts_must(days.length() == (if st == TS_ST { archives } else { 0 }), reason + " archive")
+      if days.length() > 0 { ts_must(days[0].0 == 0L && days[0].1 == 1, reason + " count") }
+    }
+    ts_must(co_ran(s, at, views::sql_fleet_count()) == runs_q, reason + " running reads")
+    ts_must(co_ran(s, at, views::sql_fleet_active_today()) == today_q, reason + " active reads")
+    ts_must(co_ran(s, at, views::sql_fleet_archived_days()) == days_q, reason + " archive reads")
+  }
+  let write = fn(t : Int, title : String) -> Unit {
+    let row = wire::Event::{ name: "chat-shared", id: None, data: "{\"id\":\"x\",\"lastActiveAt\":" + t.to_string() + ",\"title\":\"" + title + "\",\"agents\":[]}" }
+    ts_must(core.events.apply_sse_batch([row]) is sql::SqlResult::Ok(_), "tracked change")
+  }
+  write(90, "first")
+  check("cold", false, 0, 20, 20, 20)
+  check("warm", false, 0, 0, 0, 0)
+  write(90, "second")
+  check("old title", false, 0, 0, 0, 0)
+  write(100, "start")
+  check("inclusive start", true, 0, 0, 0, 0)
+  write(200, "end")
+  check("exclusive end", false, 0, 0, 1, 0)
+  write(150, "today")
+  check("today", true, 0, 0, 0, 0)
+  write(80, "earlier")
+  check("clock rollback", false, 0, 0, 1, 0)
+  let gone = wire::Event::{ name: "chat-shared-removed", id: None, data: "{\"id\":\"x\"}" }
+  write(150, "today")
+  ts_must(core.events.apply_sse_batch([gone]) is sql::SqlResult::Ok(_), "delete")
+  check("delete", false, 0, 0, 1, 1)
+  let archive = wire::Event::{ name: "chat-shared", id: None, data: "{\"id\":\"x\",\"archived\":{\"at\":150},\"agents\":[]}" }
+  // The committed generation is visible before the archive callback.
+  let notify = core.events.on_rows_archived
+  let mut saw_commit = false
+  core.events.on_rows_archived = fn(st : String, projects : Bool, tags : Bool) -> Unit {
+    check("before archive notification", false, 1, 0, 0, 1)
+    saw_commit = true
+    notify(st, projects, tags)
+  }
+  ts_must(core.events.apply_sse_batch([archive]) is sql::SqlResult::Ok(_), "archive")
+  core.events.on_rows_archived = notify
+  ts_must(saw_commit, "archive callback")
+  check("archived write", false, 1, 0, 0, 1)
+  let _ = memo.fleet_active_today(core.db, TS_ST, 200L, 300L)
+  check("day moved", false, 1, 0, 20, 0)
+  let _ = memo.fleet_archived_days(core.db, TS_ST, 60000L, 1L)
+  check("offset moved", false, 1, 0, 0, 20)
+  let _ = memo.fleet_archived_days(core.db, TS_ST, 0L, 200L)
+  check("archive start moved", false, 1, 0, 0, 20)
+  memo.invalidate_station(TS_ST)
+  check("station lost", false, 1, 1, 1, 1)
+  allowed.remove(TS_ST)
+  memo.begin_fleet(core.db, allowed, 1)
+  allowed.set(TS_ST, true)
+  check("revoked", false, 1, 1, 1, 1)
+  mt_run(core.db, "DELETE FROM chat WHERE archived=1")
+  check("generation gap", false, 0, 20, 20, 20)
+  memo.begin_fleet(core.db, allowed, 2)
+  check("authorization changed", false, 0, 20, 20, 20)
+  memo.invalidate_station(TS_ST)
+  s.refuse.set("sql.all", "refused")
+  let _ = memo.fleet_active_today(core.db, TS_ST, 100L, 200L)
+  let _ = memo.fleet_archived_days(core.db, TS_ST, 0L, 1L)
+  s.refuse.remove("sql.all")
+  check("failed queries not retained", false, 0, 1, 1, 1)
+  core.db.verified_tables.remove("station_fit")
+  check("untrusted", false, 0, 20, 20, 20)
+  check("still untrusted", false, 0, 20, 20, 20)
+  s.dispose()
+}
+
+test "fleet counts follow raw edits, led chats and resumable upgrades" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let open = fn(ready : Bool, readonly : Bool) -> sql::Sql {
+    let h = match store::open_account_db(sh.sh, "fleet-fill") {
+      sql::SqlResult::Err(e) => panic(e.message)
+      sql::SqlResult::Ok(handle) => handle
+    }
+    ts_must(h.read_only == readonly && h.db.verified_tables.contains("chat_running_counts") == ready, "running count readiness")
+    h.db
+  }
+  let memo = views::RowsMemo::new()
+  let check = fn(db : sql::Sql, n : Int) -> Unit {
+    ts_must(memo.fleet_running(db, "a") == n, "station count")
+    if db.verified_tables.contains("chat_running_counts") {
+      let expected = "SELECT station,count(*) FROM chat WHERE archived=0 AND state IS 'run' AND id<>'' GROUP BY station"
+      let actual = "SELECT station,n FROM chat_running_counts"
+      for diff in [expected + " EXCEPT " + actual, actual + " EXCEPT " + expected] {
+        ts_must(prb_count(db, "SELECT count(*) FROM (" + diff + ")") == 0, "all station counts")
+      }
+    }
+  }
+  let db = open(true, false)
+  prb_exec(db, "INSERT INTO chat(station,id,archived,ord,json,state,led,made) VALUES ('a','1',0,1,'{}',NULL,1,5),('a','2',0,2,'{}','run',0,5),('a','',0,3,'{}','run',0,5)")
+  check(db, 1)
+  prb_exec(db, "UPDATE chat SET state='run' WHERE id='1'")
+  check(db, 2)
+  prb_exec(db, "UPDATE chat SET station='b' WHERE id='1'")
+  check(db, 1)
+  prb_exec(db, "UPDATE chat SET archived=1 WHERE id='2'")
+  check(db, 0)
+  prb_exec(db, "DELETE FROM chat WHERE id=''; UPDATE chat SET station='a',archived=0")
+  check(db, 2)
+  prb_exec(db, "DROP TRIGGER chat_running_counts_set; DELETE FROM chat_running_counts")
+  db.close()
+  let old = open(false, false)
+  check(old, 2)
+  ts_must(prb_count(old, "SELECT count(*) FROM chat_running_counts") == 0, "no cold fill")
+  match store::maint_run_counts(old, None, 1) {
+    store::MaintStepped::More(true) => ()
+    _ => panic("first page")
+  }
+  prb_exec(old, "UPDATE chat SET id='3' WHERE id='1'; UPDATE chat SET id='0' WHERE id='2'; PRAGMA user_version=99")
+  old.close()
+  let ro = open(false, true)
+  check(ro, 2)
+  ro.close()
+  let raw = prb_open(sh, "fleet-fill")
+  prb_exec(raw, "PRAGMA user_version=1")
+  raw.close()
+  let resumed = open(false, false)
+  ts_must(prb_count(resumed, "SELECT n FROM chat_running_counts") == 1, "prefix survived")
+  match store::maint_run_counts(resumed, None, 2) {
+    store::MaintStepped::More(false) => ()
+    _ => panic("last page")
+  }
+  ts_must(resumed.verified_tables.contains("chat_running_counts"), "ready")
+  check(resumed, 2)
+  prb_exec(resumed, "UPDATE chat SET state=NULL WHERE id='3'")
+  check(resumed, 1)
+  prb_exec(resumed, "DELETE FROM chat")
+  check(resumed, 0)
+  sh.dispose()
 }

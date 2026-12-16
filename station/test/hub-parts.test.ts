@@ -67,8 +67,10 @@ test("sizes are read from each format's header", () => {
   assert.equal(sizeOf(Buffer.from("plain text")), null);
 });
 
-test("local links and images are delivered once; code and web links are kept", () => {
-  const dir = temp();
+test("local links and images are delivered once; code and web links are kept", (t) => {
+  // local_path() in native/mesh/src/local.rs checks known roots (/tmp/, /home/, ...), not /dev/shm/.
+  const dir = mkdtempSync(process.platform === "win32" ? join(tmpdir(), "hub-parts-") : "/tmp/hub-parts-");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "a report(1).txt");
   writeFileSync(path, "report");
   const text = `[报告](<${path}>) ![](<file://${path}>) [line](<${path}:12:3>)\n\`[example](/tmp/missing)\`\n\`\`\`md\n[x](/tmp/missing)\n\`\`\`\n[web](https://example.com/a) [chat](/o/ws/st/chat) [cdn](//example.com/a)`;
@@ -79,7 +81,6 @@ test("local links and images are delivered once; code and web links are kept", (
   assert.ok(result.includes("`[example](/tmp/missing)`\n```md\n[x](/tmp/missing)\n```"));
   assert.ok(result.endsWith("[web](https://example.com/a) [chat](/o/ws/st/chat) [cdn](//example.com/a)"));
   assert.equal(prepare(`[![preview](<${path}>)](<${path}>)`, paths, dir), "[![preview](<a%20report%281%29%2Etxt>)](<a%20report%281%29%2Etxt>)");
-  rmSync(dir, { recursive: true, force: true });
 });
 
 test("explicit files are reused, and missing or colliding files are refused", () => {

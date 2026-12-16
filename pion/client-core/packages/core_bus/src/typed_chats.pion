@@ -107,6 +107,8 @@ pub struct TypedChatItem {
   pub origin_thread : Option[Double]
   pub people_text : String
   pub pending : Bool
+  /// Whether no one named it yet (its `title` the new chat's words).
+  pub untitled : Bool
   pub settled : Bool
   pub swipe_archive : Bool
   pub watch_ask : Option[String]
@@ -155,6 +157,7 @@ pub struct TypedChatDay {
   pub label : String
   pub group_kind : String
   pub group_project : Option[String]
+  pub group_icon : String
   pub chat_count : Int
   pub running_count : Int
   pub alert_count : Int
@@ -388,7 +391,7 @@ fn tags_of(items : Array[base_codec::Json]) -> ImmArray[String] {
 }
 
 /// The fields of a row read (`row_key_name`): the row's own fields, each by its place among them.
-let ROW_KEYS : Int = 61
+let ROW_KEYS : Int = 62
 
 /// The name of field `k` of a row (`ROW_KEYS` of them).
 fn row_key_name(k : Int) -> String {
@@ -454,6 +457,7 @@ fn row_key_name(k : Int) -> String {
     58 => "project"
     59 => "projectLocked"
     60 => "tags"
+    61 => "untitled"
     _ => ""
   }
 }
@@ -611,6 +615,7 @@ fn typed_chat_item_in(r : RowFields) -> TypedChatItem {
     origin_thread: bnum_of(rf(r, 26)),
     people_text: jtext(rf(r, 27)),
     pending: jflag(rf(r, 28)),
+    untitled: jflag(rf(r, 61)),
     settled: jflag(rf(r, 29)),
     swipe_archive: jflag(rf(r, 30)) && moving is None,
     watch_ask: bopt_text(rf(r, 31), "ask"),
@@ -761,6 +766,7 @@ pub fn typed_chats_from_base(j : base_codec::Json, row_memo : Map[String, (base_
         label,
         group_kind: btext(gs, "kind"),
         group_project: bopt_text(gs, "project"),
+        group_icon: btext(gs, "icon"),
         chat_count: match bnum_of(bfield(gs, "chatCount")) { Some(n) => n.to_int(); None => rows.length() },
         running_count: bnumber(gs, "runningCount").to_int(),
         alert_count: bnumber(gs, "alertCount").to_int(),
@@ -781,6 +787,7 @@ pub fn typed_chats_from_base(j : base_codec::Json, row_memo : Map[String, (base_
         label,
         group_kind: "",
         group_project: None,
+        group_icon: "",
         chat_count: rows.length(),
         running_count: 0,
         alert_count: 0,
@@ -836,7 +843,7 @@ pub fn typed_chats_same(a : TypedChatsView, b : TypedChatsView) -> Bool {
     if x.items.length() != y.items.length() || x.key != y.key || x.label != y.label || x.group_kind != y.group_kind ||
     x.group_project != y.group_project || x.chat_count != y.chat_count || x.running_count != y.running_count ||
     x.alert_count != y.alert_count || x.asking_count != y.asking_count || x.unread_count != y.unread_count || x.collapsed != y.collapsed ||
-    x.day_breaks.length() != y.day_breaks.length() {
+    x.group_icon != y.group_icon || x.day_breaks.length() != y.day_breaks.length() {
       return false
     }
     for k in 0..<x.items.length() {
@@ -856,6 +863,12 @@ pub fn typed_chats_same(a : TypedChatsView, b : TypedChatsView) -> Bool {
 /// Whether two values say the same JSON.
 pub fn bus_json_equal(a : BusJson, b : BusJson) -> Bool {
   match (a, b) {
+    (BusJson::RawJson(x, _), BusJson::RawJson(y, _)) if x == y => true
+    (BusJson::RawJson(s, _), other) | (other, BusJson::RawJson(s, _)) =>
+    match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(j) => bus_json_equal(from_base(j), other)
+      _ => false
+    }
     (BusJson::Null, BusJson::Null) => true
     (BusJson::Bool(x), BusJson::Bool(y)) => x == y
     (BusJson::Num(x, rx), BusJson::Num(y, ry)) => rx == ry && (x == y || (x != x && y != y))

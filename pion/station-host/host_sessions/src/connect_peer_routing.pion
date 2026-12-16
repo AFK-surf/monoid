@@ -314,7 +314,7 @@ fn may_have_taken_peer_reply(rep : host_mesh::PeerReply) -> Bool {
 
 fn connect_event_forbids_stopping_retry(request : base_codec::Json) -> Bool {
   let ev_type = field(prop(request, "event"), "type")
-  ev_type == "loginCode" || ev_type == "slack-login-code"
+  ev_type == "loginCode" || ev_type == "slack-login-code" || ev_type == "capAction" || ev_type == "cap-action"
 }
 
 fn ask_connect_event_with_stopping_retry_with(
@@ -511,7 +511,7 @@ fn post_connect_route_notice_told(
   if kind == "slack" {
     let _ = host_connects::slack_post_message(w, data, connect_id, ws, home_ws, channel, thread_ts, marked)
   } else if kind == "feishu" {
-    let _ = host_connects::feishu_post_message(w, data, connect_id, ws, home_ws, channel, Some(thread_ts), marked, [], None)
+    let _ = host_connects::feishu_post_message(w, data, connect_id, ws, home_ws, channel, Some(thread_ts), marked, [], None, card_thread_ts=thread_ts)
   } else if kind == "group" {
     let _ = group_call_post(w, groups, connect_id, ws, channel, thread_ts, marked, [], None)
   } else if kind == "telegram" {

@@ -28,6 +28,7 @@ fn fst_rig(name : String) -> FstRig {
   let rt = effect::Runtime::new()
   rt.advance(10000)
   let s = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s, name)
   let db = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h.db
     sql::SqlResult::Err(e) => panic("focus soon: open: " + e.message)

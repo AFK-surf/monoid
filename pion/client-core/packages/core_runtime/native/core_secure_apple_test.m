@@ -1,6 +1,6 @@
 // core_secure_apple.m's own test (macOS), the file included whole so its statics are at hand, under a service of the
 // test's own (CORE_SECURE_SERVICE) so it never touches what an app kept:
-//   1. electron_sealed.h opens still.fail's desktop app's sealed files (apps/mbui/core/sealed_test.m's vectors: Node's
+//   1. electron_sealed.h opens still.fail's desktop app's sealed files (the MoonBit app's core/sealed_test.m's vectors: Node's
 //      crypto as Electron's safeStorage seals, PBKDF2-SHA1 "saltysalt" 1003, AES-128-CBC) to their value, and nothing
 //      asked with the other `user`, with the outer `user` byte changed, or with another password;
 //   2. MBUI_KEYS_IN_FILES=1: secure.set → get (the same bytes, a 0600 file named by the key's hex) → get as the
@@ -14,7 +14,7 @@
 //      Keychain lacks is taken from the desktop app's sealed file beside the data directory (its password in
 //      "<userData> Safe Storage") and kept in the Keychain again, read from there once the sealed file is gone, and
 //      none once deleted.
-// cc -Wall -Wextra -Werror -fobjc-arc -I apps/mbui/src/host core_secure_apple_test.m -framework Foundation
+// cc -Wall -Wextra -Werror -fobjc-arc -I host core_secure_apple_test.m -framework Foundation
 //    -framework Security -framework LocalAuthentication
 #define CORE_SECURE_SERVICE @"fail.still.pion.core.secure-test"
 // A delete made between a migration's read and its write-back, once, when a test arms it.

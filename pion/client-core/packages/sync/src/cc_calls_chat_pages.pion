@@ -73,7 +73,7 @@ fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int,
   let mut page = ChatPage::new(weighted)
   match at {
     Some(n) if n > 0 => {
-      let latest = self.chat_latest(station, thread)
+      let latest = self.chat_latest(station, thread, held=held)
       if n <= latest {
         let from = if n > CHAT_PAGE { n - CHAT_PAGE } else { 1 }
         let held = self.entry_window_numbers(station, thread, from, n, false)
@@ -92,14 +92,14 @@ fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int,
   page
 }
 
-fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : Int, rows : Int, now : Int64) -> sql::SqlResult[Array[(Int, base_codec::Json)]] {
+fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : Int, rows : Int, now : Int64, held : Option[ChatOpenHeld] = None) -> sql::SqlResult[Array[(Int, base_codec::Json)]] {
   match p.entries {
     Some(raw) if !p.tail_changed => return sql::SqlResult::Ok(raw)
     Some(raw) if raw.length() > 0 => {
       // Read only the new contiguous tail after the writer commits. A gap remains
       // visible until its missing entry comes in, even if a later entry came first.
       let first = raw[raw.length() - 1].0 + 1
-      match store::chat_entry_range(self.md_store_for(st), th, first, p.last.unwrap_or(2147483647)) {
+      match store::chat_entry_range(self.md_store_for(st), th, first, p.last.unwrap_or(2147483647), known_max=match held { Some(h) => h.last_entry_max(self.db, st, th); None => None }) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok((tail, gap)) => {
           let joined = raw.copy()
@@ -115,7 +115,7 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
   }
   let md = self.md_store_for(st)
   let result = match p.first {
-    Some(first) => match store::chat_entry_range(md, th, first, p.last.unwrap_or(2147483647)) {
+    Some(first) => match store::chat_entry_range(md, th, first, p.last.unwrap_or(2147483647), known_max=match held { Some(h) => h.last_entry_max(self.db, st, th); None => None }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok((raw, gap)) => {
         if raw.length() == 0 && gap && p.last.is_none() {
@@ -223,7 +223,7 @@ fn ClientCore::forget_chat_pages_for_stations(
 
 /// The chat's last entry (its summary's `last`), else the last held.
 fn ClientCore::chat_latest(self : ClientCore, station : String, thread : Int, held : Option[ChatOpenHeld] = None) -> Int {
-  let held_last = match store::log_max_n(self.db, "entry", station, thread) { sql::SqlResult::Ok(n) => n; _ => 0 }
+  let held_last = match held_entry_max_read(self.db, held, station, thread) { sql::SqlResult::Ok(n) => n; _ => 0 }
   latest_of(match held_thread_read(self.db, held, station, thread) { sql::SqlResult::Ok(t) => t.rec; _ => None }, held_last)
 }
 

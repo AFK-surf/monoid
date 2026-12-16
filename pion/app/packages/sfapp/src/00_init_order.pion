@@ -1344,7 +1344,7 @@ let job_stop_h : Double = 46.0
 
 // origin: sheets.mbt:2857:1:28:28
 fn job_stop() -> ui::Style {
-  style_kept("job_stop", fn() { ui::css("row w=Full radius=Full py=S2 gap=S1_5 align=ACenter justify=JCenter").then(ui::style(min_h=.Fixed(job_stop_h))) })
+  style_kept("job_stop", fn() { ui::css("row w=Full py=S2 gap=S1_5 align=ACenter justify=JCenter").then(ui::style(min_h=.Fixed(job_stop_h), radius=sf::word_key_radius())) })
 }
 
 // origin: sheets.mbt:2860:1:29:29

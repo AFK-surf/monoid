@@ -25,9 +25,9 @@ test "told to stop, 8 s enter budget starts on session_stop while 20 s total bud
 }
 
 test "sample_written and settle_sample_file preserve completed non-empty reports and unlink empty or failed ones" {
-  let empty = "/tmp/stillfail-sample-empty-" + host_shim::pid().to_string() + ".txt"
-  let full = "/tmp/stillfail-sample-full-" + host_shim::pid().to_string() + ".txt"
-  let failed = "/tmp/stillfail-sample-failed-" + host_shim::pid().to_string() + ".txt"
+  let empty = station_sys::tmpdir() + "/stillfail-sample-empty-" + host_shim::pid().to_string() + ".txt"
+  let full = station_sys::tmpdir() + "/stillfail-sample-full-" + host_shim::pid().to_string() + ".txt"
+  let failed = station_sys::tmpdir() + "/stillfail-sample-failed-" + host_shim::pid().to_string() + ".txt"
   debug_assert(station_sys::write_file_mode(empty, Bytes::new(0), 384, false), "create empty")
   debug_assert(station_sys::write_file_mode(full, "Call graph:\n".to_bytes(), 384, false), "create full")
   debug_assert(station_sys::write_file_mode(failed, "partial".to_bytes(), 384, false), "create failed")

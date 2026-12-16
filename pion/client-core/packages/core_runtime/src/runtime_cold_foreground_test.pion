@@ -22,7 +22,7 @@ fn cold_foreground(which : String) -> Unit {
       return Some(out)
     }
     if q.starts_with("SELECT n FROM entry") && q.contains("n <= ? ORDER BY n DESC LIMIT ?") ||
-      q.starts_with("SELECT i FROM transcript") && q.contains("BETWEEN ? AND ? ORDER BY i DESC") {
+    q.starts_with("SELECT i FROM transcript") && q.contains("BETWEEN ? AND ? ORDER BY i DESC") {
       let entry = q.starts_with("SELECT n")
       let high = sql::col_int(p, if entry { 2 } else { 3 })
       let low = if entry { high - sql::col_int(p, 3) + 1 } else { sql::col_int(p, 2) }

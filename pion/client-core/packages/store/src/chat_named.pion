@@ -12,6 +12,8 @@
 // write its triggers leave (a place alone) could change what it names: its one candidate, its listed chat by that id,
 // or none. A chat's links (`columns_only`) keep their listed ones too, of their columns alone (`json` none): the opened
 // list reads such a row as not kept and keeps its record over it, and a links' row put never takes a record kept away.
+// A record kept before its nested fields were cut (no `OPENED_SLIM_MARK`, longer than `OPENED_SLIM_AGAIN_ABOVE`) is shown
+// cut and held to be written so after the view as a fill is: no schema or table made again for it.
 // This core's alone: what it reads is what `chat` would give.
 
 import "base_codec"
@@ -27,6 +29,8 @@ pub struct ChatNamed {
   pub thread : Option[Int]
   pub archived : Bool
   pub mine : Bool
+  /// Its record's `creator` as the column gives it (`json_extract`), read by the jobs' reads alone (none elsewhere).
+  pub creator : Option[String]
 }
 
 /// Link candidates including thread and archive mark, by id and session. Each arm names what was asked by the column
@@ -37,9 +41,21 @@ pub fn sql_chat_named_many() -> String {
   "SELECT c.station, c.archived, c.id, c.id AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 1) AND c.id = json_extract(k.value, '$[1]') UNION ALL SELECT c.station, c.archived, c.id, c.session AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]') AND c.id <> c.session"
 }
 
-/// Job candidates only. An id that is also its own session was already found by the first arm.
+/// Keep the old read until the last page and both index replacements have committed.
+pub fn job_creator_ready(db : sql::Sql) -> Bool {
+  db.verified_tables.contains("chat_creator") && !db.indexes_later.contains("chat_named_id") && !db.indexes_later.contains("chat_session")
+}
+
+fn job_creator_sql(db : sql::Sql, stmt : String, creator : Bool) -> String {
+  if job_creator_ready(db) { return stmt }
+  let value = if creator { "json_extract(c.json, '$.creator')" } else { "NULL" }
+  stmt.replace(" INDEXED BY chat_named_id", "").replace(" INDEXED BY chat_session", "").replace("c.creator", value)
+}
+
+/// Job candidates only, each with its record's `creator` (whose the chat is, apart from who took part in it). An id
+/// that is also its own session was already found by the first arm.
 pub fn sql_chat_job_many() -> String {
-  "SELECT c.station, c.archived, c.id, c.id AS req_id, c.ord, c.title, c.mine FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 1) AND c.id = json_extract(k.value, '$[1]') UNION ALL SELECT c.station, c.archived, c.id, c.session AS req_id, c.ord, c.title, c.mine FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]') AND c.id <> c.session"
+  "SELECT c.station, c.archived, c.id, c.id AS req_id, c.ord, c.title, c.mine, c.creator FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 1) AND c.id = json_extract(k.value, '$[1]') UNION ALL SELECT c.station, c.archived, c.id, c.session AS req_id, c.ord, c.title, c.mine, c.creator FROM json_each(?1) AS k CROSS JOIN chat AS c INDEXED BY chat_session WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]') AND c.id <> c.session"
 }
 
 /// The records of chats by their keys, `?1` the keys `[[station, archived, id], …]` as JSON.
@@ -53,6 +69,11 @@ pub let CHAT_OPENED_NAMED : String = "chat_opened_named"
 /// What `chat_opened_named` keeps of the targets `?1` (`[[station, req_id], …]` as JSON), by its key alone.
 pub fn sql_chat_opened_named_many() -> String {
   "SELECT m.station, m.req_id, m.found, m.archived, m.id, m.title, m.thread, m.archived_mark, m.mine, m.json FROM json_each(?1) AS k CROSS JOIN chat_opened_named AS m WHERE m.station = json_extract(k.value, '$[0]') AND m.req_id = json_extract(k.value, '$[1]')"
+}
+
+/// One station and a flat list of sessions, both bound directly to the primary key.
+pub fn sql_chat_opened_named_station() -> String {
+  "SELECT m.station, m.req_id, m.found, m.archived, m.id, m.title, m.thread, m.archived_mark, m.mine, m.json FROM json_each(?2) AS k CROSS JOIN chat_opened_named AS m WHERE m.station = ?1 AND m.req_id = k.value"
 }
 
 /// A target found, kept after the view only where its chat still stands as it was read (its triggers drop it with any
@@ -71,20 +92,18 @@ pub fn sql_chat_opened_named_put_none() -> String {
 /// added here is in no row kept before: renaming the table (or emptying it as its triggers are made again) goes with it.
 let OPENED_META_KEYS : Array[String] = ["id", "title", "thread", "state", "unread", "agents", "card", "decision", "need", "last"]
 
-/// A chat's record (`chat.json`) with what its opened list reads alone, each field as the record is read (`json_parse`)
-/// and in its place; one that is not an object, or not JSON, as it came.
+/// A chat's record (`chat.json`) with what its opened list reads alone (`slim_opened_doc`), each field as the record is
+/// read (`json_parse`) and in its place; one that is not an object, or not JSON, as it came.
 pub fn chat_opened_slim_json(raw_json : String) -> String {
-  match base_codec::json_parse(raw_json) {
-    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
-      let kept : Array[(String, base_codec::Json)] = []
-      for f in fs {
-        if OPENED_META_KEYS.contains(f.0) { kept.push(f) }
-      }
-      base_codec::json_stringify(base_codec::Json::Obj(kept))
-    }
+  match base_codec::json_parse_fields(raw_json, OPENED_META_KEYS) {
+    Some(doc) => base_codec::json_stringify(slim_opened_doc(doc))
     _ => raw_json
   }
 }
+
+/// A kept record longer than this, made before `OPENED_SLIM_MARK`, is made again as it is read; one shorter is read as
+/// it is (what it costs to cut is more than it saves).
+pub let OPENED_SLIM_AGAIN_ABOVE : Int = 512
 
 /// The most targets held to be written to `chat_opened_named` at once: past it, those read wait for the next open.
 pub let OPENED_META_PENDING_MOST : Int = 1024
@@ -161,6 +180,15 @@ fn OpenedMetaPending::cache_settle(self : OpenedMetaPending, db : sql::Sql) -> U
   self.cache_losses = db.soon_rollback_count()
 }
 
+fn OpenedMetaPending::cache_fill(self : OpenedMetaPending, k : String, named : Option[ChatNamed]) -> Unit {
+  // (a links' row put keeps the record held of the same chat, as the put keeps it)
+  let v = match (named, self.cache.get(k)) {
+    (Some(n), Some(Some(w))) if n.json.is_none() && w.json.is_some() && w.id == n.id && w.archived == n.archived => Some(ChatNamed::{ ..n, json: w.json })
+    (named, _) => named
+  }
+  self.cache_put(k, v)
+}
+
 /// `k` held as `chat_opened_named` keeps it, the first held let go of where `OPENED_META_CACHE_MAX` are.
 fn OpenedMetaPending::cache_put(self : OpenedMetaPending, k : String, v : Option[ChatNamed]) -> Unit {
   if !self.cache.contains(k) {
@@ -195,6 +223,30 @@ fn OpenedMetaPending::cache_put(self : OpenedMetaPending, k : String, v : Option
   }
 }
 
+/// `req_id` of `station` held to be written as `named`, read of `db` while `chat` stood at `gen`: once, past
+/// `OPENED_META_PENDING_MOST` not at all; one held of a `chat` written since or of another database, or of the links
+/// without its record and read whole now, takes what is read now.
+fn OpenedMetaPending::hold_fill(self : OpenedMetaPending, db : sql::Sql, gen : Int64, station : String, req_id : String, named : Option[ChatNamed]) -> Unit {
+  let k = station + "\u{1}" + req_id
+  match self.seen.get(k) {
+    Some(i) => {
+      let was = self.fills[i]
+      if !physical_equal(was.db, db) || was.gen != gen {
+        self.fills[i] = OpenedMetaFill::{ db, gen, station, req_id, named }
+      } else {
+        match (was.named, named) {
+          (Some(w), Some(n)) if w.json.is_none() && n.json.is_some() => self.fills[i] = OpenedMetaFill::{ db, gen, station, req_id, named }
+          _ => ()
+        }
+      }
+    }
+    None => if self.fills.length() < OPENED_META_PENDING_MOST {
+      self.seen.set(k, self.fills.length())
+      self.fills.push(OpenedMetaFill::{ db, gen, station, req_id, named })
+    }
+  }
+}
+
 /// How many are held to be written.
 pub fn OpenedMetaPending::held(self : OpenedMetaPending) -> Int {
   self.fills.length()
@@ -223,11 +275,14 @@ pub fn OpenedMetaPending::advance_over_chat_writes(
   gen_before : Int64,
   gen_after : Int64,
   drop_station_all : Bool = false,
+  named_gen_before : Int64 = -1L,
+  named_gen_after : Int64 = -1L,
+  rewritten : Array[(String, ChatNamed)] = [],
 ) -> Unit {
   if gen_before < 0L || gen_after <= gen_before || db.table_generation("chat") != gen_after {
     return
   }
-  self.cache_advance(db, station, touched_keys, gen_before, gen_after, drop_station_all)
+  self.cache_advance(db, station, touched_keys, gen_before, gen_after, drop_station_all, named_gen_before, named_gen_after, rewritten)
   for f in self.fills {
     if !physical_equal(f.db, db) || f.gen != gen_before {
       continue
@@ -257,10 +312,15 @@ fn OpenedMetaPending::cache_advance(
   gen_before : Int64,
   gen_after : Int64,
   drop_station_all : Bool,
+  named_gen_before : Int64,
+  named_gen_after : Int64,
+  rewritten : Array[(String, ChatNamed)],
 ) -> Unit {
+  let now = db.table_generation(CHAT_OPENED_NAMED)
+  let tracked = named_gen_before >= 0L && named_gen_after >= named_gen_before && now == named_gen_after && self.cache_named_gen == named_gen_before
   let stood = match self.cache_db {
     Some(d) => physical_equal(d, db) && self.cache_chat_gen == gen_before &&
-    self.cache_named_gen == db.table_generation(CHAT_OPENED_NAMED) && self.cache_losses == db.soon_rollback_count()
+    (tracked || self.cache_named_gen == now) && self.cache_losses == db.soon_rollback_count()
     None => false
   }
   if !stood {
@@ -282,6 +342,10 @@ fn OpenedMetaPending::cache_advance(
     for k in gone {
       let _ = self.cache.remove(k)
     }
+  }
+  if tracked && !drop_station_all {
+    for pair in rewritten { self.cache_put(station + "\u{1}" + pair.0, Some(pair.1)) }
+    self.cache_named_gen = named_gen_after
   }
   self.cache_chat_gen = gen_after
 }
@@ -338,12 +402,7 @@ pub fn OpenedMetaPending::flush(self : OpenedMetaPending, db : sql::Sql) -> sql:
       if stood && n == now.length() && db.table_generation("chat") == gen && db.soon_rollback_count() == losses {
         for f in now {
           let k = f.station + "\u{1}" + f.req_id
-          // (a links' row put keeps the record held of the same chat, as the put keeps it)
-          let v = match (f.named, self.cache.get(k)) {
-            (Some(n), Some(Some(w))) if n.json.is_none() && w.json.is_some() && w.id == n.id && w.archived == n.archived => Some(ChatNamed::{ ..n, json: w.json })
-            (named, _) => named
-          }
-          self.cache_put(k, v)
+          self.cache_fill(k, f.named)
         }
         self.cache_named_gen = db.table_generation(CHAT_OPENED_NAMED)
       } else {
@@ -364,6 +423,7 @@ struct NamedCandidate {
   title : Option[String]
   thread : Option[Int]
   mine : Bool
+  creator : Option[String]
 }
 
 /// `namedBefore`: listed before archived, the one by the id asked before one by its session, by its place, by its id.
@@ -405,8 +465,8 @@ pub fn chat_named_many(
 }
 
 /// All stations' jobs in one statement, with just the columns JOB_CHAT_READS.named projects.
-pub fn chat_job_many(db : sql::Sql, targets : Array[(String, String)]) -> sql::SqlResult[Map[String, ChatNamed]] {
-  read_named_many(db, targets, false, true, true, None)
+pub fn chat_job_many(db : sql::Sql, targets : Array[(String, String)], creator~ : Bool = true) -> sql::SqlResult[Map[String, ChatNamed]] {
+  read_named_many(db, targets, false, true, true, None, creator=creator)
 }
 
 fn read_named_many(
@@ -416,6 +476,7 @@ fn read_named_many(
   columns_only : Bool,
   jobs : Bool,
   opened_meta : Option[OpenedMetaPending],
+  creator~ : Bool = true,
 ) -> sql::SqlResult[Map[String, ChatNamed]] {
   let out : Map[String, ChatNamed] = Map::new()
   let asked_pairs : Array[(String, String)] = []
@@ -435,7 +496,7 @@ fn read_named_many(
     Some(pending) if !jobs && !archived_records && db.verified_tables.contains(CHAT_OPENED_NAMED) => return read_opened_named(db, asked_pairs, columns_only, pending, out)
     _ => ()
   }
-  let read = match named_read(db, asked_pairs, archived_records, columns_only, jobs, opened_meta.is_some()) {
+  let read = match named_read(db, asked_pairs, archived_records, columns_only, jobs, opened_meta.is_some(), creator=creator) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(r) => r
   }
@@ -466,12 +527,13 @@ fn named_read(
   columns_only : Bool,
   jobs : Bool,
   slim : Bool,
+  creator~ : Bool = true,
 ) -> sql::SqlResult[NamedRead] {
   let pairs : Array[base_codec::Json] = []
   for t in asked_pairs {
     pairs.push(base_codec::json_arr([base_codec::json_str(t.0), base_codec::json_str(t.1)]))
   }
-  let stmt = if jobs { sql_chat_job_many() } else { sql_chat_named_many() }
+  let stmt = if jobs { job_creator_sql(db, sql_chat_job_many(), creator) } else { sql_chat_named_many() }
   let best : Map[String, NamedCandidate] = Map::new()
   let order : Array[String] = []
   let cands : Map[String, Int] = Map::new()
@@ -487,6 +549,7 @@ fn named_read(
       title: r.col_opt_text(5),
       thread: if jobs { None } else { named_thread(r, 6) },
       mine: r.col_int(if jobs { 6 } else { 8 }) != 0,
+      creator: if jobs { r.col_opt_text(7) } else { None },
     }
     let req = r.col_text(3)
     let k = c.station + "\u{1}" + req
@@ -552,10 +615,10 @@ fn named_record_key(f : NamedCandidate) -> String {
 /// A target's first candidate as `chatNamedMany` gives it: none where its record was to be read and is gone.
 fn named_of(f : NamedCandidate, records : Map[String, String], archived_records : Bool, columns_only : Bool) -> Option[ChatNamed] {
   if columns_only || (f.archived && !archived_records) {
-    return Some(ChatNamed::{ id: f.id, marked: f.marked, json: None, title: f.title, thread: f.thread, archived: f.archived, mine: f.mine })
+    return Some(ChatNamed::{ id: f.id, marked: f.marked, json: None, title: f.title, thread: f.thread, archived: f.archived, mine: f.mine, creator: f.creator })
   }
   match records.get(named_record_key(f)) {
-    Some(j) => Some(ChatNamed::{ id: f.id, marked: f.marked, json: Some(j), title: f.title, thread: f.thread, archived: f.archived, mine: f.mine })
+    Some(j) => Some(ChatNamed::{ id: f.id, marked: f.marked, json: Some(j), title: f.title, thread: f.thread, archived: f.archived, mine: f.mine, creator: f.creator })
     None => None
   }
 }
@@ -577,6 +640,19 @@ fn opened_named_take(k : String, kept : Option[ChatNamed], columns_only : Bool, 
   true
 }
 
+/// `n` with its record cut where it was kept before its nested fields were (no `OPENED_SLIM_MARK`, longer than
+/// `OPENED_SLIM_AGAIN_ABOVE`, listed); none where it needs no cut or comes out as it was (not an object, or not JSON:
+/// shown so, never written again).
+fn opened_named_try_slim(n : ChatNamed) -> Option[ChatNamed] {
+  match n.json {
+    Some(raw) if !n.archived && raw.length() > OPENED_SLIM_AGAIN_ABOVE && !chat_opened_slim_marked(raw) => {
+      let slim = chat_opened_slim_json(raw)
+      if chat_opened_slim_marked(slim) { Some(ChatNamed::{ ..n, json: Some(slim) }) } else { None }
+    }
+    _ => None
+  }
+}
+
 /// A chat's opened list, or its links (`columns_only`: their columns alone): each target as `chat_opened_named` keeps
 /// it, in one statement reading no row of `chat` (a listed one kept without its record is not kept for the opened
 /// list); only the rest read of `chat` (`named_read`), each held to be kept after the view where no write its triggers
@@ -595,26 +671,44 @@ fn read_opened_named(
   let hit_keys : Map[String, Bool] = Map::new()
   // (those held in memory as `chat_opened_named` keeps them, read as its row would be)
   pending.cache_settle(db)
-  let pairs : Array[base_codec::Json] = []
+  let pairs : Array[(String, String)] = []
+  // (kept rows made again as they are read: written after the view, as those read of `chat` are)
+  let again : Array[(String, String, ChatNamed)] = []
   for t in asked_pairs {
     let k = t.0 + "\u{1}" + t.1
     match pending.cache.get(k) {
-      Some(held) => if opened_named_take(k, held, columns_only, pending, out) {
-        hit_keys.set(k, true)
-        continue
+      Some(held) => {
+        // (held of the links' read, its record not cut yet: cut now, and held so)
+        let kept = match held {
+          Some(n) if !columns_only => match opened_named_try_slim(n) {
+            Some(cut) => {
+              again.push((t.0, t.1, cut))
+              pending.cache_put(k, Some(cut))
+              Some(cut)
+            }
+            None => held
+          }
+          _ => held
+        }
+        if opened_named_take(k, kept, columns_only, pending, out) {
+          hit_keys.set(k, true)
+          continue
+        }
       }
       None => ()
     }
-    pairs.push(base_codec::json_arr([base_codec::json_str(t.0), base_codec::json_str(t.1)]))
+    pairs.push(t)
   }
   if pairs.length() > 0 {
-    match db.query_each(sql_chat_opened_named_many(), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))], fn(r : sql::SqlRow) -> Bool {
+    let (single, params) = opened_key_params(pairs)
+    let stmt = if single { sql_chat_opened_named_station() } else { sql_chat_opened_named_many() }
+    match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
       let k = r.col_text(0) + "\u{1}" + r.col_text(1)
       if hit_keys.contains(k) {
         return true
       }
       let kept = if r.col_int(2) != 0 {
-        Some(ChatNamed::{
+        let n = ChatNamed::{
           id: r.col_text(4),
           marked: r.col_int(7) != 0,
           json: r.col_opt_text(9),
@@ -622,7 +716,16 @@ fn read_opened_named(
           thread: named_thread(r, 6),
           archived: r.col_int(3) != 0,
           mine: r.col_int(8) != 0,
-        })
+          creator: None,
+        }
+        // (a record kept before its nested fields were cut: shown cut, and kept so after the view)
+        match if columns_only { None } else { opened_named_try_slim(n) } {
+          Some(cut) => {
+            again.push((r.col_text(0), r.col_text(1), cut))
+            Some(cut)
+          }
+          None => Some(n)
+        }
       } else {
         None
       }
@@ -632,6 +735,12 @@ fn read_opened_named(
     }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
+    }
+  }
+  if fill {
+    for a in again {
+      let (station, req_id, named) = a
+      if hit_keys.contains(station + "\u{1}" + req_id) { pending.hold_fill(db, gen, station, req_id, Some(named)) }
     }
   }
   let missing : Array[(String, String)] = []
@@ -669,41 +778,24 @@ fn read_opened_named(
     if !fill {
       continue
     }
-    match pending.seen.get(k) {
-      // (held of the links, its record not, and read whole now: held whole)
-      Some(i) => {
-        let was = pending.fills[i]
-        if !physical_equal(was.db, db) || was.gen != gen {
-          // (held of a `chat` written since, or of another database: what is read now takes its place)
-          pending.fills[i] = OpenedMetaFill::{ db, gen, station, req_id, named }
-        } else {
-          match (was.named, named) {
-            (Some(w), Some(n)) if w.json.is_none() && n.json.is_some() => pending.fills[i] = OpenedMetaFill::{ db, gen, station, req_id, named }
-            _ => ()
-          }
-        }
-      }
-      None => if pending.fills.length() < OPENED_META_PENDING_MOST {
-        pending.seen.set(k, pending.fills.length())
-        pending.fills.push(OpenedMetaFill::{ db, gen, station, req_id, named })
-      }
-    }
+    if pending.cache_stands(db) { pending.cache_fill(k, named) }
+    pending.hold_fill(db, gen, station, req_id, named)
   }
   sql::SqlResult::Ok(out)
 }
 
 /// `agent`'s statement for many sessions at once, `?1` the pairs `[[station, session], …]` as JSON: every listed chat
-/// each is among the agents of (`chat_agent`), with its place, title and `mine`, of `chat_named_id`'s columns.
-/// `c.archived IN (0, 0)` (equivalent to `c.archived = a.archived` since `a.archived = 0`) makes SQLite without
-/// `ANALYZE` pick the covering index `chat_named_id` rather than looking up `chat` via its primary key.
+/// each is among the agents of (`chat_agent`), with its place, title and `mine`, of `chat_named_id`'s columns, and its
+/// record's `creator`.
+/// Pin the covering index. SQLite can otherwise choose the unique primary key after the upgrade.
 pub fn sql_chat_agent_many() -> String {
-  "SELECT a.station, a.session, c.id, c.ord, c.title, c.mine FROM json_each(?1) AS k CROSS JOIN chat_agent AS a CROSS JOIN chat AS c WHERE a.station = json_extract(k.value, '$[0]') AND a.session = json_extract(k.value, '$[1]') AND a.archived = 0 AND c.station = a.station AND c.archived IN (0, 0) AND c.id = a.id"
+  "SELECT a.station, a.session, c.id, c.ord, c.title, c.mine, c.creator FROM json_each(?1) AS k CROSS JOIN chat_agent AS a CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE a.station = json_extract(k.value, '$[0]') AND a.session = json_extract(k.value, '$[1]') AND a.archived = 0 AND c.station = a.station AND c.archived IN (0, 0) AND c.id = a.id"
 }
 
 /// The listed chat each `(station, session)` is among the agents of, the first by its place and then its id, as
 /// `agent` (`chat-reads.ts`) finds one's (`ORDER BY c.ord, c.id LIMIT 1`): by `station + "\u{1}" + session`, its
 /// columns alone (`json` none, `archived` false).
-pub fn chat_agent_many(db : sql::Sql, targets : Array[(String, String)]) -> sql::SqlResult[Map[String, ChatNamed]] {
+pub fn chat_agent_many(db : sql::Sql, targets : Array[(String, String)], creator~ : Bool = true) -> sql::SqlResult[Map[String, ChatNamed]] {
   let out : Map[String, ChatNamed] = Map::new()
   let pairs : Array[base_codec::Json] = []
   let asked : Map[String, Bool] = Map::new()
@@ -719,7 +811,7 @@ pub fn chat_agent_many(db : sql::Sql, targets : Array[(String, String)]) -> sql:
     return sql::SqlResult::Ok(out)
   }
   let places : Map[String, Double] = Map::new()
-  match db.query_each(sql_chat_agent_many(), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))], fn(r : sql::SqlRow) -> Bool {
+  match db.query_each(job_creator_sql(db, sql_chat_agent_many(), creator), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))], fn(r : sql::SqlRow) -> Bool {
     let k = r.col_text(0) + "\u{1}" + r.col_text(1)
     let id = r.col_text(2)
     let ord = r.col_double(3)
@@ -729,7 +821,7 @@ pub fn chat_agent_many(db : sql::Sql, targets : Array[(String, String)]) -> sql:
     }
     if first {
       places.set(k, ord)
-      out.set(k, ChatNamed::{ id, marked: false, json: None, title: r.col_opt_text(4), thread: None, archived: false, mine: r.col_int(5) != 0 })
+      out.set(k, ChatNamed::{ id, marked: false, json: None, title: r.col_opt_text(4), thread: None, archived: false, mine: r.col_int(5) != 0, creator: r.col_opt_text(6) })
     }
     true
   }) {

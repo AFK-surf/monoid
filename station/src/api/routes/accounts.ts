@@ -1,6 +1,6 @@
 // The accounts' part of the admin API (admin/mod.rs): profiles made, edited,
-// checked, signed in and deleted; allowances read and reset; sign-ins for new profiles; the automatic decisions'
-// settings. Edits answer with the overview, as the Rust station's do.
+// checked, signed in and deleted; allowances read and reset; sign-ins for new profiles; how chats are archived.
+// Edits answer with the overview, as the Rust station's do.
 import { type Request, type Answer, error, segment, ok, input, param, refusedAnswer, thrownRefusal } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { type Accounts, Refusal } from "../../accounts/index.ts";
@@ -10,7 +10,6 @@ import { PoolConfigError, PoolNotKept } from "../../share/pool.ts";
 import { type Viewer, managesStation } from "../../mesh/credential.ts";
 import { tr, type Lang } from "../../ops/i18n.ts";
 import { portableName } from "../../ops/paths.ts";
-import { savePolicy } from "../../sessions/archive-policy.ts";
 import { CodedRefusal } from "../../ops/notice-code.ts";
 
 /// Who may share: a workspace manager.
@@ -32,9 +31,6 @@ export type AccountsRouteDeps = {
   sharing?: Sharing;
   /// GET /overview's answer for the request's viewer, in its language: what edits answer with.
   overview(r: Request): Promise<unknown> | unknown;
-  /// Where a joined workspace's archive policy is kept (one each), and the review of the done
-  /// chats asked again once it changed. The home workspace's is the accounts'.
-  policies?: { store: Parameters<typeof savePolicy>[0]; review(): void };
 };
 
 
@@ -45,7 +41,7 @@ const idempotencyKey = (r: Request): string | undefined => {
 };
 
 
-export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteDeps): Route[] => {
+export const routes = ({ accounts, sharing, overview }: AccountsRouteDeps): Route[] => {
   /// Answered by the accounts, their refusals as `{error}` with their status; 503 while there are none.
   const answer = async (f: (a: Accounts) => Promise<Answer> | Answer): Promise<Answer> => {
     if (accounts === undefined) return error(503, "station starting");
@@ -57,21 +53,6 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
     }
   };
   const view = async (r: Request) => overview(r);
-  /// The archive policy of the joined workspace the viewer is in, changed by one of its owners or admins.
-  const joinedPolicy = (r: Request) => {
-    if (r.viewer.role !== "owner" && r.viewer.role !== "admin") throw new Refusal(403, tr(r.lang, "station.decisions.managersOnlyPolicy"));
-    if (policies === undefined) throw new Refusal(503, "station starting");
-    let changed: string | null;
-    try {
-      changed = savePolicy(policies.store, input(r), { kind: "person", email: r.viewer.email, name: r.viewer.name || null }, r.viewer.workspace, r.lang);
-    } catch (e) {
-      if (e instanceof Refusal) throw e;
-      throw new Refusal(400, (e as Error).message);
-    }
-    if (changed !== null) policies.review();
-  };
-  // The station's accounts are every workspace's it is in alike; the archive policy is each
-  // workspace's own.
   const route = (method: string, pattern: RegExp, handle: (r: Request, args: string[]) => Promise<Answer>): Route => ({ method, pattern, handle });
 
   return [
@@ -98,12 +79,6 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
     ),
     // A sign-in that makes a profile once it succeeds.
     route("POST", /^\/logins$/, (r) => answer(async (a) => ok(await a.newLogin(input(r), r.viewer, r.lang)))),
-    route("PUT", /^\/*automatic-decisions\/*$/, (r) =>
-      answer(async (a) => {
-        await a.putAutomaticDecisions(input(r), r.viewer, r.lang);
-        return ok(await view(r));
-      }),
-    ),
     route("PUT", /^\/*archiving\/*$/, (r) =>
       answer(async (a) => {
         await a.putArchiving(input(r), r.viewer, r.lang);
@@ -119,25 +94,6 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
     route("PUT", /^\/*runtimes\/*$/, (r) =>
       answer(async (a) => {
         await a.putDisabledRuntimes(input(r), r.viewer, r.lang);
-        return ok(await view(r));
-      }),
-    ),
-    route("PUT", /^\/*automatic-decisions\/+policy\/*$/, (r) =>
-      answer(async (a) => {
-        if (r.viewer.home === false) joinedPolicy(r);
-        else a.putArchivePolicy(input(r), r.viewer, r.lang);
-        return ok(await view(r));
-      }),
-    ),
-    route("POST", /^\/*automatic-decisions\/+review\/*$/, (r) =>
-      answer(async (a) => {
-        const queued = await a.reviewUndecided(r.viewer, r.lang);
-        return ok({ queued, overview: await view(r) });
-      }),
-    ),
-    route("POST", /^\/*automatic-decisions\/+refresh\/*$/, (r) =>
-      answer(async (a) => {
-        await a.refreshDecisionModels(r.viewer, r.lang);
         return ok(await view(r));
       }),
     ),

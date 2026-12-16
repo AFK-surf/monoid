@@ -105,6 +105,9 @@ let cellular_pending : signals::Ref[Option[Bool]] = signals::ref_new(Option::Non
 // monoid-process-global: the app's setter, said once as it starts, one for the process
 let on_shown : signals::Ref[Option[(Double) -> Unit]] = signals::ref_new(Option::None)
 
+// monoid-process-global: all windows share the core connection and its network wake
+let on_network : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
+
 // origin: app_frame.mbt:354:1:29:29
 let attention : Attention = Attention::{
   told: false,
@@ -4075,11 +4078,14 @@ let lc_cancel_side : Double = 24.0
 let lc_cancel_off : Double = paint::capsule_in(sf::card_corner, lc_cancel_side) - sf::corner_inset
 
 // origin: login_step_card_node.mbt:501:5:36:36
-pub let login_cancel : ui::Style = ui::css("w=S6 h=S6 radius=Full align=ACenter justify=JCenter hovered{bg=Hover}").then(ui::style(mt=sf::room_of(lc_cancel_off), mr=sf::room_of(lc_cancel_off)))
+pub fn login_cancel() -> ui::Style {
+  // (a key of an icon: in Comma's look rounded-sm)
+  style_kept("login_cancel", fn() { ui::css("w=S6 h=S6 align=ACenter justify=JCenter hovered{bg=Hover}").then(ui::style(radius=sf::icon_key_radius())).then(ui::style(mt=sf::room_of(lc_cancel_off), mr=sf::room_of(lc_cancel_off))) })
+}
 
 // origin: login_step_card_node.mbt:508:1:33:33
 fn lc_cancel_lit() -> ui::Style {
-  style_kept("lc_cancel_lit", fn() { login_cancel.then(ui::css("bg=Hover")) })
+  style_kept("lc_cancel_lit", fn() { login_cancel().then(ui::css("bg=Hover")) })
 }
 
 // origin: login_step_card_node.mbt:521:1:36:36
@@ -4666,7 +4672,7 @@ fn peek_file_foot() -> ui::Style {
 
 // origin: peek_cards_node.mbt:1109:1:33:33
 fn link_card_box() -> ui::Style {
-  style_kept("link_card_box", fn() { ui::style(row=true, w=sf::link_card_w, h=sf::file_capsule_h, pl=.S3_5, pr=sf::room_of(sf::file_capsule_words_end), gap=.S2, align=.ACenter, radius=.Full, bg=.Neutral) })
+  style_kept("link_card_box", fn() { ui::style(row=true, w=sf::link_card_w, h=sf::file_capsule_h, pl=.S3_5, pr=sf::room_of(sf::file_capsule_words_end), gap=.S2, align=.ACenter, radius=sf::word_key_radius(), bg=.Neutral) })
 }
 
 // origin: peek_cards_node.mbt:1124:1:38:38
@@ -5530,17 +5536,17 @@ let station_choice_chevron : Double = 12.0
 
 // origin: station_choice_node.mbt:119:1:38:38
 fn station_choice_box() -> ui::Style {
-  css_kept("row px=S1 py=S0_5 gap=S1_25 align=ACenter radius=Full")
+  style_kept("station_choice_box", fn() { ui::css("row px=S1 py=S0_5 gap=S1_25 align=ACenter").then(ui::style(radius=sf::word_key_radius())) })
 }
 
 // origin: station_choice_node.mbt:124:1:40:40
 fn station_choice_round() -> ui::Style {
-  css_kept("row px=S2 py=S0_5 gap=S1_25 align=ACenter radius=Full")
+  style_kept("station_choice_round", fn() { ui::css("row px=S2 py=S0_5 gap=S1_25 align=ACenter").then(ui::style(radius=sf::word_key_radius())) })
 }
 
 // origin: station_choice_node.mbt:130:1:42:42
 fn station_choice_chooser() -> ui::Style {
-  css_kept("row h=S7 px=S2 gap=S1_5 align=ACenter radius=Full")
+  style_kept("station_choice_chooser", fn() { ui::css("row h=S7 px=S2 gap=S1_5 align=ACenter").then(ui::style(radius=sf::word_key_radius())) })
 }
 
 // origin: station_choice_node.mbt:134:1:44:44
@@ -6323,6 +6329,7 @@ let words_keys : String =
 "android-settings.workspace.title\u{1e}" +
 "common.back\u{1e}" +
 "common.cancel\u{1e}" +
+"common.clearSearch\u{1e}" +
 "common.close\u{1e}" +
 "common.confirm\u{1e}" +
 "common.confirmFact.account\u{1e}" +
@@ -6397,6 +6404,7 @@ let words_keys : String =
 "common.search\u{1e}" +
 "common.sort.asc\u{1e}" +
 "common.sort.desc\u{1e}" +
+"common.stationOffline\u{1e}" +
 "common.stop\u{1e}" +
 "common.switchAccount\u{1e}" +
 "common.telemetry.note\u{1e}" +
@@ -6439,6 +6447,8 @@ let words_keys : String =
 "core-views.screen.kind.desktop\u{1e}" +
 "core-views.screen.kind.simulator\u{1e}" +
 "core-views.screen.watch\u{1e}" +
+"core-views.search.kind.member\u{1e}" +
+"core-views.search.kind.station\u{1e}" +
 "core-views.station.offline_short\u{1e}" +
 "core-views.terminal.gone\u{1e}" +
 "core-views.terminal.outdated\u{1e}" +
@@ -6874,6 +6884,65 @@ let words_keys : String =
 "web-main.find.placeholder\u{1e}" +
 "web-main.find.prev\u{1e}" +
 "web-main.fold\u{1e}" +
+"web-main.folders.add\u{1e}" +
+"web-main.folders.applied\u{1e}" +
+"web-main.folders.applied_partly\u{1e}" +
+"web-main.folders.apply\u{1e}" +
+"web-main.folders.cancel\u{1e}" +
+"web-main.folders.change_icon\u{1e}" +
+"web-main.folders.close\u{1e}" +
+"web-main.folders.create\u{1e}" +
+"web-main.folders.created\u{1e}" +
+"web-main.folders.delete\u{1e}" +
+"web-main.folders.delete_body\u{1e}" +
+"web-main.folders.delete_confirm\u{1e}" +
+"web-main.folders.deleted\u{1e}" +
+"web-main.folders.display\u{1e}" +
+"web-main.folders.display_compact\u{1e}" +
+"web-main.folders.display_standard\u{1e}" +
+"web-main.folders.drop_pin\u{1e}" +
+"web-main.folders.drop_to\u{1e}" +
+"web-main.folders.drop_unclassified\u{1e}" +
+"web-main.folders.edit_prompt\u{1e}" +
+"web-main.folders.empty_hint\u{1e}" +
+"web-main.folders.empty_hint_touch\u{1e}" +
+"web-main.folders.icon_label\u{1e}" +
+"web-main.folders.more\u{1e}" +
+"web-main.folders.move_down\u{1e}" +
+"web-main.folders.move_to\u{1e}" +
+"web-main.folders.move_up\u{1e}" +
+"web-main.folders.name_label\u{1e}" +
+"web-main.folders.name_placeholder\u{1e}" +
+"web-main.folders.new\u{1e}" +
+"web-main.folders.new_chat\u{1e}" +
+"web-main.folders.new_chat_in\u{1e}" +
+"web-main.folders.only_this\u{1e}" +
+"web-main.folders.organize\u{1e}" +
+"web-main.folders.organize_failed\u{1e}" +
+"web-main.folders.organize_none\u{1e}" +
+"web-main.folders.organize_unreached\u{1e}" +
+"web-main.folders.organizing\u{1e}" +
+"web-main.folders.preview_moves\u{1e}" +
+"web-main.folders.preview_new\u{1e}" +
+"web-main.folders.preview_remove\u{1e}" +
+"web-main.folders.preview_summary\u{1e}" +
+"web-main.folders.preview_title\u{1e}" +
+"web-main.folders.prompt_count\u{1e}" +
+"web-main.folders.prompt_hint\u{1e}" +
+"web-main.folders.prompt_label\u{1e}" +
+"web-main.folders.prompt_placeholder\u{1e}" +
+"web-main.folders.prompt_too_long\u{1e}" +
+"web-main.folders.rename\u{1e}" +
+"web-main.folders.retry\u{1e}" +
+"web-main.folders.save\u{1e}" +
+"web-main.folders.saved\u{1e}" +
+"web-main.folders.target_clear\u{1e}" +
+"web-main.folders.target_in\u{1e}" +
+"web-main.folders.undo\u{1e}" +
+"web-main.folders.view_folders\u{1e}" +
+"web-main.folders.view_switch\u{1e}" +
+"web-main.folders.view_time\u{1e}" +
+"web-main.folders.view_top\u{1e}" +
 "web-main.handoff.offer\u{1e}" +
 "web-main.handoff.open\u{1e}" +
 "web-main.handoff.opened\u{1e}" +
@@ -7127,6 +7196,17 @@ let words_keys : String =
 "web-main.newChat.thisMachine\u{1e}" +
 "web-main.newChat.title\u{1e}" +
 "web-main.newChat.visibleToAll\u{1e}" +
+"web-main.noel.blessingFormula\u{1e}" +
+"web-main.noel.blessingFull\u{1e}" +
+"web-main.noel.blessingTail\u{1e}" +
+"web-main.noel.captionSub\u{1e}" +
+"web-main.noel.hint\u{1e}" +
+"web-main.noel.hintCompact\u{1e}" +
+"web-main.noel.onlyYou\u{1e}" +
+"web-main.noel.plainOnly\u{1e}" +
+"web-main.noel.recallOnly\u{1e}" +
+"web-main.noel.returnWork\u{1e}" +
+"web-main.noel.starLabel\u{1e}" +
 "web-main.outline.back\u{1e}" +
 "web-main.outline.bringing\u{1e}" +
 "web-main.outline.count\u{1e}" +
@@ -7987,20 +8067,31 @@ let words_keys : String =
 "web-main.stations.shareTagline\u{1e}" +
 "web-main.status.done\u{1e}" +
 "web-main.status.waiting\u{1e}" +
+"web-main.switcher.actions\u{1e}" +
 "web-main.switcher.archived\u{1e}" +
 "web-main.switcher.back\u{1e}" +
 "web-main.switcher.chats\u{1e}" +
+"web-main.switcher.filterSummary\u{1e}" +
 "web-main.switcher.group.chat\u{1e}" +
 "web-main.switcher.group.global\u{1e}" +
 "web-main.switcher.group.settings\u{1e}" +
 "web-main.switcher.group.workspace\u{1e}" +
+"web-main.switcher.hideArchived\u{1e}" +
+"web-main.switcher.hintClear\u{1e}" +
+"web-main.switcher.hintMove\u{1e}" +
+"web-main.switcher.hintOpen\u{1e}" +
+"web-main.switcher.hintScope\u{1e}" +
+"web-main.switcher.jobs\u{1e}" +
 "web-main.switcher.messages\u{1e}" +
 "web-main.switcher.more\u{1e}" +
 "web-main.switcher.noMatch\u{1e}" +
 "web-main.switcher.none\u{1e}" +
+"web-main.switcher.onlyHere\u{1e}" +
 "web-main.switcher.outside\u{1e}" +
 "web-main.switcher.recent\u{1e}" +
 "web-main.switcher.search\u{1e}" +
+"web-main.switcher.stationScope\u{1e}" +
+"web-main.switcher.stationUnavailable\u{1e}" +
 "web-main.switcher.title\u{1e}" +
 "web-main.things.close\u{1e}" +
 "web-main.things.files\u{1e}" +
@@ -8147,11 +8238,7 @@ let words_keys : String =
 "web-pages.archive.restored\u{1e}" +
 "web-pages.archive.search\u{1e}" +
 "web-pages.archive.title\u{1e}" +
-"web-pages.archivePolicy.editOption\u{1e}" +
 "web-pages.archiving.title\u{1e}" +
-"web-pages.archiving.titleWithDecisions\u{1e}" +
-"web-pages.archiving.unavailable\u{1e}" +
-"web-pages.automaticDecisions.title\u{1e}" +
 "web-pages.backup.batch.acceptOff\u{1e}" +
 "web-pages.backup.batch.acceptOn\u{1e}" +
 "web-pages.backup.batch.apply\u{1e}" +
@@ -8953,6 +9040,8 @@ let words_keys : String =
 "web-pages.permissions.where.android\u{1e}" +
 "web-pages.permissions.where.ios\u{1e}" +
 "web-pages.permissions.where.linux\u{1e}" +
+"web-pages.plugins.ask.featureOffNote\u{1e}" +
+"web-pages.plugins.ask.featureOffTitle\u{1e}" +
 "web-pages.plugins.bitwarden.authApiKey\u{1e}" +
 "web-pages.plugins.bitwarden.authMode\u{1e}" +
 "web-pages.plugins.bitwarden.authPassword\u{1e}" +
@@ -10034,6 +10123,7 @@ let words_keys : String =
 "web-pages.settings.nav.about\u{1e}" +
 "web-pages.settings.nav.appearance\u{1e}" +
 "web-pages.settings.nav.backToChats\u{1e}" +
+"web-pages.settings.nav.backToInbox\u{1e}" +
 "web-pages.settings.nav.changelog\u{1e}" +
 "web-pages.settings.nav.client\u{1e}" +
 "web-pages.settings.nav.connects\u{1e}" +
@@ -11718,6 +11808,7 @@ let en_packed : String =
 "Workspace\u{1e}" +
 "Back\u{1e}" +
 "Cancel\u{1e}" +
+"Clear search\u{1e}" +
 "Close\u{1e}" +
 "OK\u{1e}" +
 "Account\u{1e}" +
@@ -11792,6 +11883,7 @@ let en_packed : String =
 "Search\u{1e}" +
 "ascending\u{1e}" +
 "descending\u{1e}" +
+"Station offline\u{1e}" +
 "Stop\u{1e}" +
 "Switch account\u{1e}" +
 "Never includes your chats.\u{1e}" +
@@ -11834,6 +11926,8 @@ let en_packed : String =
 "Desktop\u{1e}" +
 "iOS Simulator\u{1e}" +
 "View only\u{1e}" +
+"Members\u{1e}" +
+"Stations\u{1e}" +
 "Offline\u{1e}" +
 "This terminal has ended\u{1e}" +
 "Update this station to open a terminal\u{1e}" +
@@ -12269,6 +12363,65 @@ let en_packed : String =
 "Find in chat\u{1e}" +
 "Previous\u{1e}" +
 "Less\u{1e}" +
+"Project\u{1e}" +
+"Sorted {n} chats\u{1f}Sorted 1 chat\u{1e}" +
+"Sorted {n} chats; {m} could not be moved\u{1e}" +
+"Apply\u{1e}" +
+"Cancel\u{1e}" +
+"Change icon\u{1e}" +
+"Close\u{1e}" +
+"Create\u{1e}" +
+"Created project \"{name}\"\u{1e}" +
+"Delete project\u{1e}" +
+"Chats in \"{name}\" go back to Unclassified. The chats themselves are not deleted.\u{1e}" +
+"Delete\u{1e}" +
+"Deleted project \"{name}\"\u{1e}" +
+"Display\u{1e}" +
+"Compact\u{1e}" +
+"Standard\u{1e}" +
+"Remove from project and pin\u{1e}" +
+"Move to \"{name}\"\u{1e}" +
+"Move to Unclassified\u{1e}" +
+"Edit project prompt\u{1e}" +
+"Drag chats here, or click +\u{1e}" +
+"Long-press a chat and choose \"Move to project…\" to put it here\u{1e}" +
+"Icon\u{1e}" +
+"More project actions\u{1e}" +
+"Move down\u{1e}" +
+"Move to project…\u{1e}" +
+"Move up\u{1e}" +
+"Project name\u{1e}" +
+"Enter project name…\u{1e}" +
+"New project\u{1e}" +
+"New chat\u{1e}" +
+"New chat in project\u{1e}" +
+"Only this project\u{1e}" +
+"Tidy up\u{1e}" +
+"Could not plan a tidy-up just now. Try again in a moment.\u{1e}" +
+"Everything is already in a project. Nothing to tidy.\u{1e}" +
+"No station that can tidy up is online. Try again once one is.\u{1e}" +
+"Reading your chats to plan a tidy-up…\u{1e}" +
+"Move {n} chats\u{1f}Move 1 chat\u{1e}" +
+"New\u{1e}" +
+"Skip this project\u{1e}" +
+"{n} chats to sort, {m} new projects\u{1e}" +
+"Tidy-up plan\u{1e}" +
+"{n} / {max}\u{1e}" +
+"New chats in this project start with it; a chat moved in is told only what changed.\u{1e}" +
+"Project prompt (optional)\u{1e}" +
+"Tell the agent what these chats are about and what to follow…\u{1e}" +
+"A project prompt is at most {max} characters\u{1e}" +
+"Rename\u{1e}" +
+"Retry\u{1e}" +
+"Save\u{1e}" +
+"Saved\u{1e}" +
+"Not in a project\u{1e}" +
+"New chat goes in \"{name}\"\u{1e}" +
+"Undo\u{1e}" +
+"Projects\u{1e}" +
+"Switch between projects and time\u{1e}" +
+"Time\u{1e}" +
+"Pinned\u{1e}" +
 "This link can also open in the desktop app\u{1e}" +
 "Open in Desktop App\u{1e}" +
 "Handed to the desktop app\u{1e}" +
@@ -12522,6 +12675,17 @@ let en_packed : String =
 "this machine\u{1e}" +
 "New chat\u{1e}" +
 "Everyone in this workspace can read this chat. Keep credentials in Secrets\u{1e}" +
+"e ∘ you = you\u{1e}" +
+"e ∘ you = you. Merry Christmas, see you next year.\u{1e}" +
+". Merry Christmas, see you next year.\u{1e}" +
+"Ice crystals  ·  one Christmas tree\u{1e}" +
+"Drag to orbit  ·  Click to hang a light  ·  Esc to return\u{1e}" +
+"Drag to orbit · Tap to hang a light\u{1e}" +
+"Christmas Easter egg · Only visible to you\u{1e}" +
+"Use /noel alone in a composer with no attachments or quotes.\u{1e}" +
+"Press Esc to leave message history, then enter /noel alone.\u{1e}" +
+"Back to work  ↩\u{1e}" +
+"Christmas star\u{1e}" +
 "Back to where you were\u{1e}" +
 "Loading the rest of the chat\u{1e}" +
 "{n} found\u{1e}" +
@@ -13382,20 +13546,31 @@ let en_packed : String =
 "All in one, all is one.\u{1e}" +
 "Done\u{1e}" +
 "Waiting\u{1e}" +
+"Actions\u{1e}" +
 "Archived\u{1e}" +
 "All results\u{1e}" +
 "Chats\u{1e}" +
+"Filters: {named}\u{1e}" +
 "This chat\u{1e}" +
 "General\u{1e}" +
 "Settings\u{1e}" +
 "Switch workspace\u{1e}" +
+"Hide archived\u{1e}" +
+"Clear\u{1e}" +
+"Move\u{1e}" +
+"Open\u{1e}" +
+"Switch tab\u{1e}" +
+"Tasks\u{1e}" +
 "Messages\u{1e}" +
 "Show more\u{1e}" +
 "No results\u{1e}" +
 "No chats yet\u{1e}" +
+"This workspace only\u{1e}" +
 "In {name}\u{1e}" +
 "Recent chats\u{1e}" +
 "Search everything and actions\u{1e}" +
+"Limited to the selected station\u{1e}" +
+"Station unavailable\u{1e}" +
 "Switch chat\u{1e}" +
 "Close media, files and links\u{1e}" +
 "Files\u{1e}" +
@@ -13542,11 +13717,7 @@ let en_packed : String =
 "Restored to the list\u{1e}" +
 "Search archive\u{1e}" +
 "Archived\u{1e}" +
-"Edit option\u{1e}" +
 "Archive\u{1e}" +
-"Archive & decisions\u{1e}" +
-"{label} (unavailable)\u{1e}" +
-"Automatic decisions\u{1e}" +
 "Don't allow\u{1e}" +
 "Allow\u{1e}" +
 "Apply changes\u{1e}" +
@@ -14348,6 +14519,8 @@ let en_packed : String =
 "Settings → Apps → {name} → Notifications → Allow notifications\u{1e}" +
 "Settings → Notifications → {name} → Allow Notifications\u{1e}" +
 "System Settings → Notifications → {name}, turn notifications on (the place differs a little between desktops)\u{1e}" +
+"Turn on Workspace plugins in Settings › Experimental features to view and approve plugin requests on this device\u{1e}" +
+"Turn on Workspace plugins to review\u{1e}" +
 "Sign in with API Key\u{1e}" +
 "Sign-in method\u{1e}" +
 "Sign in with email & password\u{1e}" +
@@ -14949,7 +15122,7 @@ let en_packed : String =
 "Target project\u{1e}" +
 "Merge project\u{1e}" +
 "Project name\u{1e}" +
-"Project notes\u{1e}" +
+"Project prompt\u{1e}" +
 "Notes, scope, conventions, or goals…\u{1e}" +
 "Partial sync failure: {detail}\u{1e}" +
 "Add\u{1e}" +
@@ -15429,6 +15602,7 @@ let en_packed : String =
 "About\u{1e}" +
 "Appearance\u{1e}" +
 "Chats\u{1e}" +
+"Inbox\u{1e}" +
 "Changelog\u{1e}" +
 "Client\u{1e}" +
 "Connects\u{1e}" +
@@ -17101,6 +17275,7 @@ let ja_packed : String =
 "ワークスペース\u{1e}" +
 "戻る\u{1e}" +
 "キャンセル\u{1e}" +
+"検索をクリア\u{1e}" +
 "閉じる\u{1e}" +
 "OK\u{1e}" +
 "アカウント\u{1e}" +
@@ -17175,6 +17350,7 @@ let ja_packed : String =
 "検索\u{1e}" +
 "昇順\u{1e}" +
 "降順\u{1e}" +
+"station オフライン\u{1e}" +
 "停止\u{1e}" +
 "アカウント切替\u{1e}" +
 "チャットの内容は一切含まれません\u{1e}" +
@@ -17217,6 +17393,8 @@ let ja_packed : String =
 "デスクトップ\u{1e}" +
 "iOS シミュレータ\u{1e}" +
 "閲覧のみ\u{1e}" +
+"メンバー\u{1e}" +
+"Station\u{1e}" +
 "オフライン\u{1e}" +
 "このターミナルは終了しました\u{1e}" +
 "ターミナルを開くには、この station のアップデートが必要です\u{1e}" +
@@ -17652,6 +17830,65 @@ let ja_packed : String =
 "チャット内を検索\u{1e}" +
 "前へ\u{1e}" +
 "折りたたむ\u{1e}" +
+"プロジェクト\u{1e}" +
+"{n} 件のチャットを整理しました\u{1e}" +
+"{n} 件を整理しました。{m} 件は移動できませんでした\u{1e}" +
+"整理を適用\u{1e}" +
+"キャンセル\u{1e}" +
+"アイコンを変更\u{1e}" +
+"閉じる\u{1e}" +
+"作成\u{1e}" +
+"プロジェクト「{name}」を作成しました\u{1e}" +
+"プロジェクトを削除\u{1e}" +
+"「{name}」のチャットは未分類に戻ります。チャット自体は削除されません。\u{1e}" +
+"削除\u{1e}" +
+"プロジェクト「{name}」を削除しました\u{1e}" +
+"表示モード\u{1e}" +
+"コンパクト\u{1e}" +
+"標準\u{1e}" +
+"プロジェクトから外して固定\u{1e}" +
+"「{name}」へ移動\u{1e}" +
+"未分類へ移動\u{1e}" +
+"プロジェクトの Prompt を編集\u{1e}" +
+"ここへドラッグ、または + で作成\u{1e}" +
+"チャットを長押しして「プロジェクトへ移動…」を選ぶとここに入ります\u{1e}" +
+"アイコン\u{1e}" +
+"プロジェクトのその他の操作\u{1e}" +
+"下へ移動\u{1e}" +
+"プロジェクトへ移動…\u{1e}" +
+"上へ移動\u{1e}" +
+"プロジェクト名\u{1e}" +
+"プロジェクト名を入力…\u{1e}" +
+"新規プロジェクト\u{1e}" +
+"新規チャット\u{1e}" +
+"プロジェクト内で新規チャット\u{1e}" +
+"このプロジェクトのみ表示\u{1e}" +
+"ワンタップで整理\u{1e}" +
+"整理案を作成できませんでした。しばらくしてからもう一度お試しください\u{1e}" +
+"すべて分類済みです。整理するものはありません\u{1e}" +
+"整理できるオンラインの station がありません。オンラインになってから再試行してください\u{1e}" +
+"チャットを分析して整理案を作成中…\u{1e}" +
+"{n} 件のチャットを移動\u{1e}" +
+"新規\u{1e}" +
+"このプロジェクトは作成しない\u{1e}" +
+"{n} 件のチャットを整理し、{m} 個のプロジェクトを作成\u{1e}" +
+"整理の提案\u{1e}" +
+"{n} / {max}\u{1e}" +
+"このプロジェクトの新しいチャットは自動的にこれを引き継ぎます。移ってきたチャットには変更点だけを伝えます。\u{1e}" +
+"プロジェクトの Prompt（任意）\u{1e}" +
+"ここのチャットの目的や守るべきことを agent に伝えます…\u{1e}" +
+"プロジェクトの Prompt は最大 {max} 文字です\u{1e}" +
+"名前を変更\u{1e}" +
+"再試行\u{1e}" +
+"保存\u{1e}" +
+"保存しました\u{1e}" +
+"プロジェクトに入れない\u{1e}" +
+"新しいチャットは「{name}」に入ります\u{1e}" +
+"元に戻す\u{1e}" +
+"プロジェクト\u{1e}" +
+"プロジェクト表示と時間表示を切り替え\u{1e}" +
+"時間\u{1e}" +
+"ピン留め済み\u{1e}" +
 "このリンクはデスクトップアプリでも開けます\u{1e}" +
 "デスクトップアプリで開く\u{1e}" +
 "デスクトップアプリに渡しました\u{1e}" +
@@ -17905,6 +18142,17 @@ let ja_packed : String =
 "このマシン\u{1e}" +
 "新規チャット\u{1e}" +
 "このワークスペースのメンバー全員がこのチャットを読めます。機密情報は「シークレット」へ\u{1e}" +
+"e ∘ あなた = あなた\u{1e}" +
+"e ∘ あなた = あなた。メリークリスマス、また来年。\u{1e}" +
+"。メリークリスマス、また来年。\u{1e}" +
+"氷晶のきらめき  ·  一本のクリスマスツリー\u{1e}" +
+"ドラッグで回転  ·  クリックで灯りを飾る  ·  Esc で戻る\u{1e}" +
+"ドラッグで回転 · タップで飾る\u{1e}" +
+"クリスマス・イースターエッグ · あなただけに表示\u{1e}" +
+"添付や引用のない入力欄で /noel を単独で入力してください。\u{1e}" +
+"Esc で履歴表示を終了してから /noel を単独で入力してください。\u{1e}" +
+"仕事に戻る  ↩\u{1e}" +
+"クリスマスの星\u{1e}" +
 "元の位置に戻る\u{1e}" +
 "残りのメッセージを読み込み中\u{1e}" +
 "{n} 件\u{1e}" +
@@ -18765,20 +19013,31 @@ let ja_packed : String =
 "一は万物を生み、万物は一に帰す\u{1e}" +
 "完了\u{1e}" +
 "待機中\u{1e}" +
+"操作\u{1e}" +
 "アーカイブ済み\u{1e}" +
 "すべての結果\u{1e}" +
 "チャット\u{1e}" +
+"絞り込み：{named}\u{1e}" +
 "現在のチャット\u{1e}" +
 "一般\u{1e}" +
 "設定\u{1e}" +
 "ワークスペースを切り替え\u{1e}" +
+"アーカイブを除く\u{1e}" +
+"クリア\u{1e}" +
+"移動\u{1e}" +
+"開く\u{1e}" +
+"タブ切替\u{1e}" +
+"タスク\u{1e}" +
 "メッセージ\u{1e}" +
 "さらに表示\u{1e}" +
 "一致する結果がありません\u{1e}" +
 "チャットはまだありません\u{1e}" +
+"このワークスペースのみ\u{1e}" +
 "{name} から\u{1e}" +
 "最近のチャット\u{1e}" +
 "すべての内容と操作を検索\u{1e}" +
+"選択した Station に限定\u{1e}" +
+"利用できない Station\u{1e}" +
 "チャットを切り替え\u{1e}" +
 "メディア・ファイル・リンクを閉じる\u{1e}" +
 "ファイル\u{1e}" +
@@ -18925,11 +19184,7 @@ let ja_packed : String =
 "一覧に戻しました\u{1e}" +
 "アーカイブを検索\u{1e}" +
 "アーカイブ済み\u{1e}" +
-"オプションを編集\u{1e}" +
 "アーカイブ\u{1e}" +
-"アーカイブと自動判断\u{1e}" +
-"{label}（選択不可）\u{1e}" +
-"自動判断\u{1e}" +
 "許可しない\u{1e}" +
 "許可する\u{1e}" +
 "変更を適用\u{1e}" +
@@ -19731,6 +19986,8 @@ let ja_packed : String =
 "設定 → アプリ → {name} → 通知 → 通知を許可\u{1e}" +
 "設定 → 通知 → {name} → 通知を許可\u{1e}" +
 "システム設定 → 通知 → {name} で通知をオン（デスクトップ環境により場所が少し異なります）\u{1e}" +
+"「設定 › 実験的機能」で「ワークスペースのプラグイン」をオンにすると、このデバイスでプラグインの依頼を確認・承認できます\u{1e}" +
+"「ワークスペースのプラグイン」をオンにして承認する\u{1e}" +
 "API Key でサインイン\u{1e}" +
 "サインイン方法\u{1e}" +
 "メールとパスワードでサインイン\u{1e}" +
@@ -20332,7 +20589,7 @@ let ja_packed : String =
 "統合先プロジェクト\u{1e}" +
 "プロジェクトを統合\u{1e}" +
 "プロジェクト名\u{1e}" +
-"プロジェクトの説明\u{1e}" +
+"プロジェクト Prompt\u{1e}" +
 "背景、スコープ、規約、目標などを記録…\u{1e}" +
 "一部の station で同期に失敗しました：{detail}\u{1e}" +
 "追加\u{1e}" +
@@ -20812,6 +21069,7 @@ let ja_packed : String =
 "情報\u{1e}" +
 "外観\u{1e}" +
 "チャットに戻る\u{1e}" +
+"受信トレイに戻る\u{1e}" +
 "更新履歴\u{1e}" +
 "クライアント\u{1e}" +
 "接続\u{1e}" +
@@ -22484,6 +22742,7 @@ let ko_packed : String =
 "워크스페이스\u{1e}" +
 "뒤로\u{1e}" +
 "취소\u{1e}" +
+"검색 지우기\u{1e}" +
 "닫기\u{1e}" +
 "확인\u{1e}" +
 "계정\u{1e}" +
@@ -22558,6 +22817,7 @@ let ko_packed : String =
 "검색\u{1e}" +
 "오름차순\u{1e}" +
 "내림차순\u{1e}" +
+"station 오프라인\u{1e}" +
 "중지\u{1e}" +
 "계정 전환\u{1e}" +
 "대화 내용은 절대 포함되지 않습니다.\u{1e}" +
@@ -22600,6 +22860,8 @@ let ko_packed : String =
 "데스크톱\u{1e}" +
 "iOS 시뮬레이터\u{1e}" +
 "보기 전용\u{1e}" +
+"멤버\u{1e}" +
+"Station\u{1e}" +
 "오프라인\u{1e}" +
 "이 터미널이 종료되었습니다\u{1e}" +
 "터미널을 열려면 이 station을 업데이트하세요\u{1e}" +
@@ -23035,6 +23297,65 @@ let ko_packed : String =
 "대화에서 찾기\u{1e}" +
 "이전\u{1e}" +
 "접기\u{1e}" +
+"프로젝트\u{1e}" +
+"대화 {n}개를 정리했습니다\u{1e}" +
+"대화 {n}개를 정리했고 {m}개는 옮기지 못했습니다\u{1e}" +
+"정리 적용\u{1e}" +
+"취소\u{1e}" +
+"아이콘 변경\u{1e}" +
+"닫기\u{1e}" +
+"만들기\u{1e}" +
+"\"{name}\" 프로젝트를 만들었습니다\u{1e}" +
+"프로젝트 삭제\u{1e}" +
+"\"{name}\"의 대화는 미분류로 돌아가며, 대화 자체는 삭제되지 않습니다.\u{1e}" +
+"삭제\u{1e}" +
+"\"{name}\" 프로젝트를 삭제했습니다\u{1e}" +
+"표시 모드\u{1e}" +
+"간단히\u{1e}" +
+"표준\u{1e}" +
+"프로젝트에서 빼고 고정\u{1e}" +
+"\"{name}\"(으)로 이동\u{1e}" +
+"미분류로 이동\u{1e}" +
+"프로젝트 Prompt 편집\u{1e}" +
+"여기로 끌어오거나 + 로 새 대화\u{1e}" +
+"대화를 길게 누르고 \"프로젝트로 이동…\"을 선택해 여기에 넣으세요\u{1e}" +
+"아이콘\u{1e}" +
+"프로젝트 작업 더 보기\u{1e}" +
+"아래로 이동\u{1e}" +
+"프로젝트로 이동…\u{1e}" +
+"위로 이동\u{1e}" +
+"프로젝트 이름\u{1e}" +
+"프로젝트 이름 입력…\u{1e}" +
+"새 프로젝트\u{1e}" +
+"새 대화\u{1e}" +
+"프로젝트에서 새 대화\u{1e}" +
+"이 프로젝트만 보기\u{1e}" +
+"한 번에 정리\u{1e}" +
+"지금은 정리안을 만들지 못했습니다. 잠시 후 다시 시도하세요\u{1e}" +
+"모두 분류되어 있어 정리할 것이 없습니다\u{1e}" +
+"정리할 수 있는 온라인 station이 없습니다. 온라인이 되면 다시 시도하세요\u{1e}" +
+"대화를 분석해 정리안을 만드는 중…\u{1e}" +
+"대화 {n}개 이동\u{1e}" +
+"새로\u{1e}" +
+"이 프로젝트는 만들지 않기\u{1e}" +
+"대화 {n}개 정리, 새 프로젝트 {m}개\u{1e}" +
+"정리 제안\u{1e}" +
+"{n} / {max}\u{1e}" +
+"이 프로젝트의 새 대화는 자동으로 이 내용을 이어받고, 옮겨 온 대화에는 바뀐 점만 알려 줍니다.\u{1e}" +
+"프로젝트 Prompt (선택)\u{1e}" +
+"이 대화들이 무엇을 하는지, 무엇을 지켜야 하는지 agent에게 알려 주세요…\u{1e}" +
+"프로젝트 Prompt는 최대 {max}자입니다\u{1e}" +
+"이름 바꾸기\u{1e}" +
+"다시 시도\u{1e}" +
+"저장\u{1e}" +
+"저장했습니다\u{1e}" +
+"프로젝트에 넣지 않기\u{1e}" +
+"새 대화는 \"{name}\"에 들어갑니다\u{1e}" +
+"실행 취소\u{1e}" +
+"프로젝트\u{1e}" +
+"프로젝트 보기와 시간 보기 전환\u{1e}" +
+"시간\u{1e}" +
+"고정됨\u{1e}" +
 "이 링크는 데스크톱 앱에서도 열 수 있습니다\u{1e}" +
 "데스크톱 앱에서 열기\u{1e}" +
 "데스크톱 앱으로 넘겼습니다\u{1e}" +
@@ -23288,6 +23609,17 @@ let ko_packed : String =
 "이 기기\u{1e}" +
 "새 대화\u{1e}" +
 "이 워크스페이스의 모든 멤버가 이 대화를 볼 수 있습니다. 민감한 값은 ‘시크릿’에 보관하세요\u{1e}" +
+"e ∘ 당신 = 당신\u{1e}" +
+"e ∘ 당신 = 당신. 메리 크리스마스, 내년에 만나요.\u{1e}" +
+". 메리 크리스마스, 내년에 만나요.\u{1e}" +
+"얼음 결정  ·  한 그루의 크리스마스 트리\u{1e}" +
+"드래그로 둘러보기  ·  클릭으로 불빛 달기  ·  Esc 로 돌아가기\u{1e}" +
+"드래그로 둘러보기 · 탭하여 불빛 달기\u{1e}" +
+"크리스마스 이스터에그 · 나에게만 표시\u{1e}" +
+"첨부 파일이나 인용이 없는 입력창에서 /noel 을 단독으로 입력해 주세요.\u{1e}" +
+"Esc 를 눌러 메시지 기록에서 나온 뒤 /noel 을 단독으로 입력해 주세요.\u{1e}" +
+"작업으로 돌아가기  ↩\u{1e}" +
+"크리스마스 별\u{1e}" +
 "이전 위치로 돌아가기\u{1e}" +
 "나머지 메시지를 불러오는 중\u{1e}" +
 "{n}개\u{1e}" +
@@ -24148,20 +24480,31 @@ let ko_packed : String =
 "하나에서 만물로, 만물에서 하나로.\u{1e}" +
 "완료됨\u{1e}" +
 "대기 중\u{1e}" +
+"작업\u{1e}" +
 "보관됨\u{1e}" +
 "전체 결과\u{1e}" +
 "대화\u{1e}" +
+"필터: {named}\u{1e}" +
 "현재 대화\u{1e}" +
 "일반\u{1e}" +
 "설정\u{1e}" +
 "워크스페이스 전환\u{1e}" +
+"보관 제외\u{1e}" +
+"지우기\u{1e}" +
+"이동\u{1e}" +
+"열기\u{1e}" +
+"탭 전환\u{1e}" +
+"태스크\u{1e}" +
 "메시지\u{1e}" +
 "더 보기\u{1e}" +
 "검색 결과 없음\u{1e}" +
 "아직 대화가 없습니다\u{1e}" +
+"현재 워크스페이스만\u{1e}" +
 "{name}에서\u{1e}" +
 "최근 대화\u{1e}" +
 "모든 항목 및 작업 검색\u{1e}" +
+"선택한 Station으로 제한됨\u{1e}" +
+"사용할 수 없는 Station\u{1e}" +
 "대화 전환\u{1e}" +
 "미디어, 파일 및 링크 닫기\u{1e}" +
 "파일\u{1e}" +
@@ -24308,11 +24651,7 @@ let ko_packed : String =
 "목록으로 복원됨\u{1e}" +
 "보관함 검색\u{1e}" +
 "보관됨\u{1e}" +
-"옵션 편집\u{1e}" +
 "보관\u{1e}" +
-"보관 및 자동 결정\u{1e}" +
-"{label} (선택 불가)\u{1e}" +
-"자동 결정\u{1e}" +
 "허용 안 함\u{1e}" +
 "허용\u{1e}" +
 "변경 적용\u{1e}" +
@@ -25114,6 +25453,8 @@ let ko_packed : String =
 "설정 → 애플리케이션 → {name} → 알림 → 알림 허용\u{1e}" +
 "설정 → 알림 → {name} → 알림 허용\u{1e}" +
 "시스템 설정 → 알림 → {name}에서 알림 켜기(데스크톱 환경마다 위치가 조금 다릅니다)\u{1e}" +
+"「설정 › 실험적 기능」에서「워크스페이스 플러그인」을 켜면 이 기기에서 플러그인 요청을 확인하고 승인할 수 있습니다\u{1e}" +
+"「워크스페이스 플러그인」을 켜고 승인하기\u{1e}" +
 "API Key로 로그인\u{1e}" +
 "로그인 방식\u{1e}" +
 "이메일 및 비밀번호로 로그인\u{1e}" +
@@ -25715,7 +26056,7 @@ let ko_packed : String =
 "대상 프로젝트\u{1e}" +
 "프로젝트 병합\u{1e}" +
 "프로젝트 이름\u{1e}" +
-"프로젝트 설명\u{1e}" +
+"프로젝트 Prompt\u{1e}" +
 "배경, 범위, 규칙 또는 목표 기록…\u{1e}" +
 "일부 station 동기화 실패: {detail}\u{1e}" +
 "추가\u{1e}" +
@@ -26195,6 +26536,7 @@ let ko_packed : String =
 "정보\u{1e}" +
 "화면 스타일\u{1e}" +
 "대화 목록으로\u{1e}" +
+"받은편지함으로\u{1e}" +
 "변경 로그\u{1e}" +
 "클라이언트\u{1e}" +
 "연결\u{1e}" +
@@ -27867,6 +28209,7 @@ let zh_packed : String =
 "Workspace\u{1e}" +
 "返回\u{1e}" +
 "取消\u{1e}" +
+"清除搜索\u{1e}" +
 "关闭\u{1e}" +
 "好\u{1e}" +
 "账号\u{1e}" +
@@ -27941,6 +28284,7 @@ let zh_packed : String =
 "搜索\u{1e}" +
 "升序\u{1e}" +
 "降序\u{1e}" +
+"station 离线\u{1e}" +
 "停止\u{1e}" +
 "换账号\u{1e}" +
 "不会包含你的聊天内容\u{1e}" +
@@ -27983,6 +28327,8 @@ let zh_packed : String =
 "桌面\u{1e}" +
 "iOS 模拟器\u{1e}" +
 "只看\u{1e}" +
+"成员\u{1e}" +
+"Station\u{1e}" +
 "离线\u{1e}" +
 "此终端已结束\u{1e}" +
 "此 station 需要更新才能打开终端\u{1e}" +
@@ -28418,6 +28764,65 @@ let zh_packed : String =
 "在对话中查找\u{1e}" +
 "上一个\u{1e}" +
 "收起\u{1e}" +
+"项目\u{1e}" +
+"已整理 {n} 个对话\u{1e}" +
+"已整理 {n} 个对话，{m} 个没能移动\u{1e}" +
+"应用整理\u{1e}" +
+"取消\u{1e}" +
+"更改图标\u{1e}" +
+"关闭\u{1e}" +
+"创建\u{1e}" +
+"已新建项目「{name}」\u{1e}" +
+"删除项目\u{1e}" +
+"「{name}」里的对话会回到未归类，对话本身不会被删除。\u{1e}" +
+"删除\u{1e}" +
+"已删除项目「{name}」\u{1e}" +
+"显示模式\u{1e}" +
+"简洁\u{1e}" +
+"标准\u{1e}" +
+"移出项目并固定\u{1e}" +
+"移至「{name}」\u{1e}" +
+"移至未归类\u{1e}" +
+"编辑项目 Prompt\u{1e}" +
+"拖入对话，或点 + 新建\u{1e}" +
+"长按对话，选「移至项目…」放到这里\u{1e}" +
+"图标\u{1e}" +
+"更多项目操作\u{1e}" +
+"下移\u{1e}" +
+"移至项目…\u{1e}" +
+"上移\u{1e}" +
+"项目名称\u{1e}" +
+"输入项目名称…\u{1e}" +
+"新建项目\u{1e}" +
+"新建对话\u{1e}" +
+"在项目内新建对话\u{1e}" +
+"仅看此项目\u{1e}" +
+"一键整理\u{1e}" +
+"暂时没能生成整理方案，请稍后重试\u{1e}" +
+"对话都已归好类，暂时没有要整理的\u{1e}" +
+"现在没有能整理的在线 station，请等它上线后重试\u{1e}" +
+"正在分析对话并生成整理方案…\u{1e}" +
+"移动 {n} 个对话\u{1e}" +
+"新建\u{1e}" +
+"不新建这个项目\u{1e}" +
+"将整理 {n} 个对话，新建 {m} 个项目\u{1e}" +
+"整理建议\u{1e}" +
+"{n} / {max}\u{1e}" +
+"这个项目里的新对话会自动带上它；对话换进来时只补充告知变化。\u{1e}" +
+"项目 Prompt（可选）\u{1e}" +
+"告诉 agent 这里的对话在做什么、该遵守什么…\u{1e}" +
+"项目 Prompt 最多 {max} 个字符\u{1e}" +
+"重命名\u{1e}" +
+"重试\u{1e}" +
+"保存\u{1e}" +
+"已保存\u{1e}" +
+"不放进项目\u{1e}" +
+"新对话将放进「{name}」\u{1e}" +
+"撤销\u{1e}" +
+"项目\u{1e}" +
+"切换项目或时间视图\u{1e}" +
+"时间\u{1e}" +
+"已固定\u{1e}" +
 "此链接也可以在桌面应用中打开\u{1e}" +
 "在桌面应用中打开\u{1e}" +
 "已交给桌面应用打开\u{1e}" +
@@ -28671,6 +29076,17 @@ let zh_packed : String =
 "本机\u{1e}" +
 "新对话\u{1e}" +
 "工作区成员都能看到这个对话，敏感信息请存进「密钥」\u{1e}" +
+"e ∘ 你 = 你\u{1e}" +
+"e ∘ 你 = 你。圣诞快乐，明年见。\u{1e}" +
+"。圣诞快乐，明年见。\u{1e}" +
+"满屏冰晶  ·  一棵圣诞树\u{1e}" +
+"拖动  环绕          点击  挂上一颗          Esc  回到工作\u{1e}" +
+"拖动环绕 · 点击挂灯\u{1e}" +
+"圣诞彩蛋 · 仅自己可见\u{1e}" +
+"请在没有附件和引用的输入框里单独使用 /noel。\u{1e}" +
+"按 Esc 退出历史消息，再单独输入 /noel。\u{1e}" +
+"回到工作  ↩\u{1e}" +
+"圣诞小星\u{1e}" +
 "回到刚才的位置\u{1e}" +
 "正在读取其余消息\u{1e}" +
 "{n} 条\u{1e}" +
@@ -29531,20 +29947,31 @@ let zh_packed : String =
 "一生万物，万物归一\u{1e}" +
 "已完成\u{1e}" +
 "等待\u{1e}" +
+"操作\u{1e}" +
 "已归档\u{1e}" +
 "全部结果\u{1e}" +
 "对话\u{1e}" +
+"筛选：{named}\u{1e}" +
 "当前对话\u{1e}" +
 "通用\u{1e}" +
 "设置\u{1e}" +
 "切换工作区\u{1e}" +
+"不含已归档\u{1e}" +
+"清空\u{1e}" +
+"移动\u{1e}" +
+"打开\u{1e}" +
+"切换分类\u{1e}" +
+"任务\u{1e}" +
 "消息\u{1e}" +
 "查看更多\u{1e}" +
 "未找到结果\u{1e}" +
 "暂无对话\u{1e}" +
+"仅当前工作区\u{1e}" +
 "来自 {name}\u{1e}" +
 "最近对话\u{1e}" +
 "搜索全部内容和操作\u{1e}" +
+"已限定为所选 Station\u{1e}" +
+"Station（已失效）\u{1e}" +
 "切换对话\u{1e}" +
 "关闭图片、文件和链接\u{1e}" +
 "文件\u{1e}" +
@@ -29691,11 +30118,7 @@ let zh_packed : String =
 "已恢复到列表\u{1e}" +
 "搜索归档\u{1e}" +
 "已归档\u{1e}" +
-"编辑选项\u{1e}" +
 "归档\u{1e}" +
-"归档与自动决策\u{1e}" +
-"{label}（不可选）\u{1e}" +
-"自动决策\u{1e}" +
 "不允许\u{1e}" +
 "允许\u{1e}" +
 "应用修改\u{1e}" +
@@ -30497,6 +30920,8 @@ let zh_packed : String =
 "设置 → 应用 → {name} → 通知 → 允许通知\u{1e}" +
 "设置 → 通知 → {name} → 允许通知\u{1e}" +
 "系统设置 → 通知 → {name}，打开通知（各桌面环境位置略有不同）\u{1e}" +
+"在「设置 › 实验性功能」里开启「工作区插件」后，即可在这台设备上查看并审批插件请求\u{1e}" +
+"开启「工作区插件」以查看审批\u{1e}" +
 "使用 API Key 登录\u{1e}" +
 "登录方式\u{1e}" +
 "使用邮箱和密码登录\u{1e}" +
@@ -31098,7 +31523,7 @@ let zh_packed : String =
 "目标项目\u{1e}" +
 "合并项目\u{1e}" +
 "项目名称\u{1e}" +
-"项目说明\u{1e}" +
+"项目 Prompt\u{1e}" +
 "记录背景、范围、规范或目标…\u{1e}" +
 "部分站点同步失败：{detail}\u{1e}" +
 "添加\u{1e}" +
@@ -31578,6 +32003,7 @@ let zh_packed : String =
 "关于\u{1e}" +
 "外观\u{1e}" +
 "返回会话\u{1e}" +
+"返回收件箱\u{1e}" +
 "更新日志\u{1e}" +
 "客户端\u{1e}" +
 "连接\u{1e}" +
@@ -33250,6 +33676,7 @@ let zh_tw_packed : String =
 "Workspace\u{1e}" +
 "返回\u{1e}" +
 "取消\u{1e}" +
+"清除搜尋\u{1e}" +
 "關閉\u{1e}" +
 "好\u{1e}" +
 "帳號\u{1e}" +
@@ -33324,6 +33751,7 @@ let zh_tw_packed : String =
 "搜尋\u{1e}" +
 "遞增\u{1e}" +
 "遞減\u{1e}" +
+"station 離線\u{1e}" +
 "停止\u{1e}" +
 "換帳號\u{1e}" +
 "不會包含你的聊天內容\u{1e}" +
@@ -33366,6 +33794,8 @@ let zh_tw_packed : String =
 "桌面\u{1e}" +
 "iOS 模擬器\u{1e}" +
 "只看\u{1e}" +
+"成員\u{1e}" +
+"Station\u{1e}" +
 "離線\u{1e}" +
 "此終端機已結束\u{1e}" +
 "此 station 需要更新才能開啟終端機\u{1e}" +
@@ -33801,6 +34231,65 @@ let zh_tw_packed : String =
 "在對話中尋找\u{1e}" +
 "上一個\u{1e}" +
 "收起\u{1e}" +
+"專案\u{1e}" +
+"已整理 {n} 個對話\u{1e}" +
+"已整理 {n} 個對話，{m} 個沒能移動\u{1e}" +
+"套用整理\u{1e}" +
+"取消\u{1e}" +
+"更改圖示\u{1e}" +
+"關閉\u{1e}" +
+"建立\u{1e}" +
+"已新增專案「{name}」\u{1e}" +
+"刪除專案\u{1e}" +
+"「{name}」裡的對話會回到未歸類，對話本身不會被刪除。\u{1e}" +
+"刪除\u{1e}" +
+"已刪除專案「{name}」\u{1e}" +
+"顯示模式\u{1e}" +
+"簡潔\u{1e}" +
+"標準\u{1e}" +
+"移出專案並釘選\u{1e}" +
+"移至「{name}」\u{1e}" +
+"移至未歸類\u{1e}" +
+"編輯專案 Prompt\u{1e}" +
+"拖入對話，或點 + 新建\u{1e}" +
+"長按對話，選「移至專案…」放到這裡\u{1e}" +
+"圖示\u{1e}" +
+"更多專案操作\u{1e}" +
+"下移\u{1e}" +
+"移至專案…\u{1e}" +
+"上移\u{1e}" +
+"專案名稱\u{1e}" +
+"輸入專案名稱…\u{1e}" +
+"新增專案\u{1e}" +
+"新增對話\u{1e}" +
+"在專案內新增對話\u{1e}" +
+"僅看此專案\u{1e}" +
+"一鍵整理\u{1e}" +
+"暫時無法產生整理方案，請稍後重試\u{1e}" +
+"對話都已歸好類，暫時沒有要整理的\u{1e}" +
+"現在沒有能整理的線上 station，請等它上線後重試\u{1e}" +
+"正在分析對話並產生整理方案…\u{1e}" +
+"移動 {n} 個對話\u{1e}" +
+"新增\u{1e}" +
+"不新增這個專案\u{1e}" +
+"將整理 {n} 個對話，新增 {m} 個專案\u{1e}" +
+"整理建議\u{1e}" +
+"{n} / {max}\u{1e}" +
+"這個專案裡的新對話會自動帶上它；對話換進來時只補充告知變化。\u{1e}" +
+"專案 Prompt（選填）\u{1e}" +
+"告訴 agent 這裡的對話在做什麼、該遵守什麼…\u{1e}" +
+"專案 Prompt 最多 {max} 個字元\u{1e}" +
+"重新命名\u{1e}" +
+"重試\u{1e}" +
+"儲存\u{1e}" +
+"已儲存\u{1e}" +
+"不放進專案\u{1e}" +
+"新對話將放進「{name}」\u{1e}" +
+"復原\u{1e}" +
+"專案\u{1e}" +
+"切換專案或時間檢視\u{1e}" +
+"時間\u{1e}" +
+"已釘選\u{1e}" +
 "此連結也可以在桌面應用程式中開啟\u{1e}" +
 "在桌面應用程式中開啟\u{1e}" +
 "已交給桌面應用程式開啟\u{1e}" +
@@ -34054,6 +34543,17 @@ let zh_tw_packed : String =
 "本機\u{1e}" +
 "新對話\u{1e}" +
 "工作區成員都能看到這個對話，敏感資訊請存進「金鑰」\u{1e}" +
+"e ∘ 你 = 你\u{1e}" +
+"e ∘ 你 = 你。聖誕快樂，明年見。\u{1e}" +
+"。聖誕快樂，明年見。\u{1e}" +
+"滿屏冰晶  ·  一棵聖誕樹\u{1e}" +
+"拖曳  環繞          點擊  掛上一顆          Esc  回到工作\u{1e}" +
+"拖曳環繞 · 點擊掛燈\u{1e}" +
+"聖誕彩蛋 · 僅自己可見\u{1e}" +
+"請在沒有附件與引用的輸入框裡單獨使用 /noel。\u{1e}" +
+"按 Esc 退出歷史訊息，再單獨輸入 /noel。\u{1e}" +
+"回到工作  ↩\u{1e}" +
+"聖誕小星\u{1e}" +
 "回到剛才的位置\u{1e}" +
 "正在讀取其餘訊息\u{1e}" +
 "{n} 則\u{1e}" +
@@ -34914,20 +35414,31 @@ let zh_tw_packed : String =
 "一生萬物，萬物歸一\u{1e}" +
 "已完成\u{1e}" +
 "等待\u{1e}" +
+"操作\u{1e}" +
 "已封存\u{1e}" +
 "全部結果\u{1e}" +
 "對話\u{1e}" +
+"篩選：{named}\u{1e}" +
 "目前對話\u{1e}" +
 "一般\u{1e}" +
 "設定\u{1e}" +
 "切換工作區\u{1e}" +
+"不含已封存\u{1e}" +
+"清空\u{1e}" +
+"移動\u{1e}" +
+"開啟\u{1e}" +
+"切換分類\u{1e}" +
+"任務\u{1e}" +
 "訊息\u{1e}" +
 "查看更多\u{1e}" +
 "找不到結果\u{1e}" +
 "暫無對話\u{1e}" +
+"僅目前工作區\u{1e}" +
 "來自 {name}\u{1e}" +
 "最近對話\u{1e}" +
 "搜尋全部內容和操作\u{1e}" +
+"已限定為所選 Station\u{1e}" +
+"Station（已失效）\u{1e}" +
 "切換對話\u{1e}" +
 "關閉圖片、檔案和連結\u{1e}" +
 "檔案\u{1e}" +
@@ -35074,11 +35585,7 @@ let zh_tw_packed : String =
 "已還原到列表\u{1e}" +
 "搜尋封存\u{1e}" +
 "已封存\u{1e}" +
-"編輯選項\u{1e}" +
 "封存\u{1e}" +
-"封存與自動決策\u{1e}" +
-"{label}（不可選）\u{1e}" +
-"自動決策\u{1e}" +
 "不允許\u{1e}" +
 "允許\u{1e}" +
 "套用修改\u{1e}" +
@@ -35880,6 +36387,8 @@ let zh_tw_packed : String =
 "設定 → 應用程式 → {name} → 通知 → 允許通知\u{1e}" +
 "設定 → 通知 → {name} → 允許通知\u{1e}" +
 "系統設定 → 通知 → {name}，開啟通知（各桌面環境位置略有不同）\u{1e}" +
+"在「設定 › 實驗性功能」中開啟「工作區外掛」後，即可在這台裝置上查看並審批外掛請求\u{1e}" +
+"開啟「工作區外掛」以查看審批\u{1e}" +
 "改用 API Key 登入\u{1e}" +
 "登入方式\u{1e}" +
 "改用信箱與密碼登入\u{1e}" +
@@ -36481,7 +36990,7 @@ let zh_tw_packed : String =
 "目標專案\u{1e}" +
 "合併專案\u{1e}" +
 "專案名稱\u{1e}" +
-"專案說明\u{1e}" +
+"專案 Prompt\u{1e}" +
 "記錄背景、範圍、規範或目標…\u{1e}" +
 "部分站點同步失敗：{detail}\u{1e}" +
 "新增\u{1e}" +
@@ -36961,6 +37470,7 @@ let zh_tw_packed : String =
 "關於\u{1e}" +
 "外觀\u{1e}" +
 "返回對話\u{1e}" +
+"返回收件匣\u{1e}" +
 "更新日誌\u{1e}" +
 "用戶端\u{1e}" +
 "連線\u{1e}" +
@@ -38931,6 +39441,11 @@ pub let viz_ways : ui::Style = ui::css("row w=Full pt=S0_5 h=S6 gap=S0_5 justify
 
 // origin: viz_page.mbt:503:5:31:31
 pub let viz_way : ui::Style = ui::style(w=sf::viz_way_side, h=sf::viz_way_side, radius=.Full, align=.ACenter, justify=.JCenter)
+
+///|
+/// The corner viz_way's press is cut by in still.fail's look (its ground a disc, its press a rounded square inside it);
+/// in Comma's look its key's own, rounded-sm (icon_key_corner).
+pub let viz_way_press_corner : Double = 6.0
 
 // origin: viz_page.mbt:531:5:48:55
 pub let viz_full : ShellSignal[Option[VizFull]] = ShellSignal::new(signals::signal(Option::None))
@@ -40918,3 +41433,17 @@ let init_window_shell : Unit = {
     history_forward_said.v = spot_said_new()
   })
 }
+
+// origin: folders.pion
+pub let folder_prompt_most : Int = 4000
+
+// origin: folders.pion
+let new_chat_folder_now : signals::Signal[Option[(String, String)]] = signals::signal(Option::None, same=fn(a, b) { a == b })
+
+// origin: folder_order.pion
+// monoid-process-global: the device's prefs (listDisplay) said ahead of the core, one for every window as the prefs are
+let list_compact_said : signals::Ref[Option[(Bool, Int, Bool)]] = signals::ref_new(Option::None)
+
+// origin: folder_order.pion
+// monoid-process-global: the generations of list_compact_said
+let folder_order_gen : signals::Ref[Int] = signals::ref_new(0)

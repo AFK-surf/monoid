@@ -17,6 +17,7 @@ import {
   renameProjectInfo,
   stripInternalProjectInfo,
   updateProjectInfo,
+  type ProjectsInfoDoc,
 } from "../projects/info.ts";
 import {
   MAX_THREAD_TAGS,
@@ -27,6 +28,7 @@ import {
   normalizeProject,
   normalizeTags,
 } from "../store/rows.ts";
+import { type FolderTold, folderContextDelta, folderInstructionsOf, hasFolderPrompts } from "../projects/folder.ts";
 import type { Args } from "./args.ts";
 import { hasProposalMarker, isNotice, markNotice } from "./chat.ts";
 export { hasProposalMarker };
@@ -88,6 +90,8 @@ function resolveStationInRoster(roster: Json, ref: string, selfId: string): { id
 export type ProjectsToldState = {
   names: Set<string>;
   tags: Set<string>;
+  /// What it was last told of its own folder (`formatFolderContextDelta`).
+  folder?: FolderTold;
 };
 
 export type ClassificationInput = {
@@ -778,6 +782,7 @@ export async function formatWorkspaceProjectsDelta(
   const unseenTags = sortedTags.filter((t) => !state.tags.has(t));
   const includeTags = unseenTags.length > 0;
   if (unseen.length === 0 && !includeTags) return null;
+  if (!hub.store.sessionAutoProject(key)) return null;
 
   const seen = sortedAll.filter((n) => state.names.has(n));
   const ordered = [...unseen, ...seen];
@@ -833,6 +838,57 @@ export async function formatWorkspaceProjectsDelta(
       for (const t of emittedTags) cur.tags.add(t);
     },
   };
+}
+
+/// The folder of session `key` and what its agent is told of it (projects/folder.ts), "" for none or one without a
+/// prompt. `PROJECTS.jsonl` is read as `readProjectsInfoBestEffort` does.
+/// A workspace with no folder of a prompt says none without reading its chats (`hasFolderPrompts`), so a message's
+/// statements stay as they were where folders' prompts are not used.
+export async function sessionFolderInstructions(hub: Hub, key: string): Promise<{ name: string; text: string }> {
+  if (!hub.projectsOn()) return { name: "", text: "" };
+  const ws = hub.store.sessionWs(key) ?? hub.workspaces()[0] ?? null;
+  const doc = await projectsDocKept(projectsInfoPath(hub.config().agentHome, ws, hub.homeWorkspace()), () => readProjectsInfoBestEffort(hub.config().agentHome, ws, hub.homeWorkspace()));
+  if (!hasFolderPrompts(doc)) return { name: "", text: "" };
+  const name = hub.store.sessionFolder(key) ?? "";
+  return { name, text: name === "" ? "" : folderInstructionsOf(doc, name) };
+}
+
+/// Each `PROJECTS.jsonl` as last read, read again only as its size or time changes (one `stat` a message).
+const projectsDocs = new Map<string, { mtimeMs: number; size: number; doc: ProjectsInfoDoc }>();
+async function projectsDocKept(path: string, read: () => Promise<ProjectsInfoDoc>): Promise<ProjectsInfoDoc> {
+  const st = await stat(path).catch(() => null);
+  if (st === null) {
+    projectsDocs.delete(path);
+    return { projects: {} };
+  }
+  const kept = projectsDocs.get(path);
+  if (kept !== undefined && kept.mtimeMs === st.mtimeMs && kept.size === st.size) return kept.doc;
+  const doc = await read();
+  projectsDocs.set(path, { mtimeMs: st.mtimeMs, size: st.size, doc });
+  return doc;
+}
+
+/// The `<folder-context-changed>` head of the next message for session `key` where its folder or that folder's prompt
+/// changed since it was last told (projects/folder.ts `folderContextDelta`); null where nothing changed. Its first look
+/// takes what is now as told (`text` ""): its process opened with it in its instructions (`openOptions`). What is
+/// marked told is marked once the delivery went (`markTold`), a first look's too.
+export async function formatFolderContextDelta(
+  hub: Hub,
+  key: string,
+  toldMap: Map<string, ProjectsToldState>,
+): Promise<{ text: string; markTold: () => void } | null> {
+  const { name, text } = await sessionFolderInstructions(hub, key);
+  const delta = folderContextDelta(toldMap.get(key)?.folder, name, text);
+  if (delta === null) return null;
+  const markTold = () => {
+    let cur = toldMap.get(key);
+    if (!cur) {
+      cur = { names: new Set<string>(), tags: new Set<string>() };
+      toldMap.set(key, cur);
+    }
+    cur.folder = delta.now;
+  };
+  return { text: delta.text, markTold };
 }
 
 /// Resolves the target SessionThread for `project_manage(action="propose")`, enforcing membership and `leftAt === null`.

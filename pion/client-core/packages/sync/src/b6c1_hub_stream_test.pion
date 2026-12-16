@@ -75,7 +75,7 @@ test "b6c1 #10279-2: via==hub disables STREAM_IDLE_MS, mesh healthChange, and me
   }
   let hub_ev_stream = StationEventStream::{
     open_k: fn(_p, _h, _oh, _oc, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
-    open_live_k: Some(fn(_p, _h, on_headers, on_chunk, on_live, _k) -> Unit {
+    open_live_k: Some(fn(_p, _h, on_headers, on_chunk, on_live, _on_fallback, _k) -> Unit {
       open_count[0] = open_count[0] + 1
       on_live()
       on_headers([])
@@ -429,7 +429,7 @@ fn b6c1_established_told(name : String, via_hub : Bool, chunk : String) -> Int {
   let es = if via_hub {
     StationEventStream::{
       open_k: fn(_p, _h, _oh, _oc, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
-      open_live_k: Some(fn(_p, _h, on_headers, on_chunk, on_live, _k) -> Unit {
+      open_live_k: Some(fn(_p, _h, on_headers, on_chunk, on_live, _on_fallback, _k) -> Unit {
         on_live()
         open(on_headers, on_chunk)
       }),

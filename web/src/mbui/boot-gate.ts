@@ -16,6 +16,7 @@
 // Kept free of the DOM's globals (what it reads and does is handed in) so test/web-boot-gate.test.ts runs it in Node.
 import { signInFrom } from "../login/return-to.ts";
 import type { AuthProbeState } from "./auth-probe.ts";
+import { hasSupportedGraphics } from "./gpu.ts";
 import { LINK_OPENS_KEY, planLinkHandoff, STAY_IN_WEB_KEY } from "./link-handoff.ts";
 import { isNumbered } from "./page-history.ts";
 import { type KeptIn, taken } from "./referral.ts";
@@ -50,6 +51,10 @@ export interface BootPorts {
   probeAuth(): Promise<AuthProbeState>;
   hasWasmJspi(): boolean;
   hasWebgl2(): boolean;
+  /** Optional strict WebGL 2 context probe used on the signed-out branch so users with hardware acceleration
+   *  disabled see the GPU guide before being redirected to sign in, without stalling the signed-in app hot path. */
+  hasWebgl2Strict?: () => boolean;
+  hasWebgpu?(): boolean;
 }
 
 export type BootAction =
@@ -179,14 +184,21 @@ export function forgetStaleTabWorkspace(session: KeptIn | null): void {
 
 /** Step 2 (see the file's head), at `where`: `offerUrl` the desktop app's address where it may be offered. */
 export async function webStep(p: BootPorts, where: Where, offerUrl: string | null): Promise<BootAction> {
-  const unsupported = (): BootAction | null => (!p.hasWasmJspi() ? { kind: "jspi-guide" } : !p.hasWebgl2() ? { kind: "gpu-guide" } : null);
-  const app = (): BootAction => unsupported() ?? { kind: "boot-app" };
+  const hasGraphics = (checkWebgl2: () => boolean): boolean =>
+    hasSupportedGraphics(where.search, checkWebgl2, p.hasWebgpu ? () => p.hasWebgpu!() : undefined);
+  const unsupported = (strict = false): BootAction | null =>
+    !p.hasWasmJspi()
+      ? { kind: "jspi-guide" }
+      : !hasGraphics(() => (strict && p.hasWebgl2Strict ? p.hasWebgl2Strict() : p.hasWebgl2()))
+        ? { kind: "gpu-guide" }
+        : null;
+  const app = (): BootAction => unsupported(false) ?? { kind: "boot-app" };
   if (p.webdriver || isSharePopup(where.pathname, where.search)) return app();
   const auth = await p.probeAuth();
   if (auth !== "signed-out") return app();
   forgetStaleTabWorkspace(p.session);
   if (offerUrl !== null) return { kind: "offer-signed-out", offerUrl, routeKey: routeOf(where), where };
-  return unsupported() ?? { kind: "login", loginUrl: signInFrom(where) };
+  return unsupported(true) ?? { kind: "login", loginUrl: signInFrom(where) };
 }
 
 /** What the page does as it loads (see the file's head). */

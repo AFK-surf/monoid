@@ -243,6 +243,9 @@ export type ThreadRow = {
   projectLocked?: boolean;
   /// Up to 3 short tags (omitted when empty).
   tags?: string[];
+  /// How often its project was written (`threads.project_rev`; omitted when never): a device takes a later word on it
+  /// over an earlier one by it.
+  projectRev?: number;
   /// True when at least one unresolved platform file exists in `deferred_files` for this thread.
   hasDeferred?: boolean;
   /// True while its chat is let go to the cloud archive (`cloud_evicted_at`): a device leaves it there rather than read
@@ -488,16 +491,14 @@ export type StoreChange =
   | { type: "dismissed"; viewer: string; card?: { thread: number; n: number }; kept?: { thread: number; kept: boolean } }
   /// The recorded runtime processes changed.
   | { type: "processes" }
-  | { type: "decisionChecks" }
   /// A background job started, started again, ended or said something (its session changes as well).
   | { type: "job"; id: string }
   /// A job that was over was taken off its session's record.
   | { type: "jobRemoved"; id: string; session: string }
   /// What was written of a chat beside what is said in it, as written: a device that makes its sidebar itself puts it
-  /// in place (api/events.ts `chat-mark`). `archive`: the review's suggestion (the version it looked at; null: none
-  /// now) or what it found (`verdict`); `share`: who the chat is shared with now (none: no one); `opened`: a chat an
+  /// in place (api/events.ts `chat-mark`). `share`: who the chat is shared with now (none: no one); `opened`: a chat an
   /// agent opened from it.
-  | { type: "chatMark"; thread: number | null; session: string; archive?: { suggested?: number | null; verdict?: Json }; share?: { to: { workspace: string; name: string }[]; write: boolean }; opened?: Json }
+  | { type: "chatMark"; thread: number | null; session: string; share?: { to: { workspace: string; name: string }[]; write: boolean }; opened?: Json }
   /// Model calls were recorded (store/usage.ts), of these sessions; `from`, when the earliest of them was made (ms):
   /// what a page holding the usage reads again of it, from that day on.
   | { type: "usage"; sessions: string[]; from?: number; statisticsOnly?: boolean }
@@ -797,6 +798,7 @@ export function toThread(r: Json): ThreadRow {
     ...(typeof r.project === "string" ? { project: r.project } : {}),
     ...(r.project_locked === 1 ? { projectLocked: true } : {}),
     ...(tags !== undefined ? { tags } : {}),
+    ...(typeof r.project_rev === "number" && r.project_rev > 0 ? { projectRev: r.project_rev } : {}),
     ...(r.has_deferred === 1 ? { hasDeferred: true } : {}),
     ...(r.cloud_evicted_at != null ? { cloudEvicted: true } : {}),
   };

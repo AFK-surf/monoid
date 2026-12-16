@@ -211,7 +211,7 @@ fn codex_left_wanted(db : sql_db::Db, agents : Map[String,String], live~ : Array
     let host_profile = field(prop(agent, "host"), "profile")
     let actual = if host_profile != "" { host_profile } else { field(agent, "profile") }
     let profile = if codex_runner_matches(id, actual) { actual } else if codex_runner_matches(id, saved) { saved } else {
-      match db.first("SELECT profile FROM turns WHERE session_key=?1 AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1", [base_codec::json_str(key)]) {
+      match db.first("SELECT profile FROM turns WHERE session_key=?1 AND ended_at IS NULL ORDER BY +started_at DESC LIMIT 1", [base_codec::json_str(key)]) {
         Ok(Some(t)) if codex_runner_matches(id, text_column(t, "profile")) => text_column(t, "profile")
         _ => saved
       }

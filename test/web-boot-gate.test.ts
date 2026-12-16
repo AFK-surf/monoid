@@ -194,9 +194,9 @@ class Kept {
   removeItem(k: string) { this.items.delete(k); }
 }
 
-function page(url: string, o: { stayed?: string | null | undefined; ua?: string; auth?: "signed-in" | "signed-out" | "unknown"; gl?: boolean; jspi?: boolean; local?: Kept; session?: Kept; webdriver?: boolean; state?: unknown; nav?: string } = {}) {
+function page(url: string, o: { stayed?: string | null | undefined; ua?: string; auth?: "signed-in" | "signed-out" | "unknown"; gl?: boolean; gpu?: boolean; jspi?: boolean; local?: Kept; session?: Kept; webdriver?: boolean; state?: unknown; nav?: string } = {}) {
   const u = new URL(url);
-  const calls = { probe: 0, gl: 0, jspi: 0, replaced: [] as string[] };
+  const calls = { probe: 0, gl: 0, gpu: 0, jspi: 0, replaced: [] as string[] };
   const ports: BootPorts = {
     where: { href: u.href, hostname: u.hostname, pathname: u.pathname, search: u.search, hash: u.hash },
     replace: (to) => { calls.replaced.push(to); },
@@ -212,6 +212,7 @@ function page(url: string, o: { stayed?: string | null | undefined; ua?: string;
     probeAuth: async () => { calls.probe++; return o.auth ?? "signed-in"; },
     hasWasmJspi: () => { calls.jspi++; return o.jspi ?? true; },
     hasWebgl2: () => { calls.gl++; return o.gl ?? true; },
+    hasWebgpu: () => { calls.gpu++; return o.gpu ?? false; },
   };
   return { ports, calls };
 }
@@ -456,4 +457,63 @@ test("jspiGuideFor uses leadOther for mobile/unknown browsers instead of awkward
     assert.ok(jspiGuideFor(b, "zh", "monoid").lead.includes("当前浏览器还不支持"), ua);
     assert.ok(jspiGuideFor(b, "en", "monoid").lead.includes("This browser does not support it yet"), ua);
   }
+});
+
+test("boot gate allows WebGPU-only browsers only when MBUI_WEB_BACKEND=webgpu, skips WebGPU probe when WebGL 2 is present, and preserves query", async () => {
+  // WebGL 2 available: WebGPU probe is short-circuited
+  const withGl = page("https://app.still.fail/?MBUI_WEB_BACKEND=webgl2", { auth: "signed-in", gl: true, gpu: true });
+  assert.deepEqual(await decideBootAction(withGl.ports), { kind: "boot-app" });
+  assert.equal(withGl.calls.gl, 1);
+  assert.equal(withGl.calls.gpu, 0);
+  assert.deepEqual(withGl.calls.replaced, []);
+
+  // WebGPU-only browser without MBUI_WEB_BACKEND=webgpu (default or webgl2): host.js defaults to WebGL 2, so show gpu-guide
+  const gpuOnlyDefault = page("https://app.still.fail/", { auth: "signed-in", gl: false, gpu: true });
+  assert.deepEqual(await decideBootAction(gpuOnlyDefault.ports), { kind: "gpu-guide" });
+  assert.equal(gpuOnlyDefault.calls.gl, 1);
+  assert.equal(gpuOnlyDefault.calls.gpu, 0);
+
+  const gpuOnlyWebgl2 = page("https://app.still.fail/?MBUI_WEB_BACKEND=webgl2", { auth: "signed-in", gl: false, gpu: true });
+  assert.deepEqual(await decideBootAction(gpuOnlyWebgl2.ports), { kind: "gpu-guide" });
+  assert.equal(gpuOnlyWebgl2.calls.gl, 1);
+  assert.equal(gpuOnlyWebgl2.calls.gpu, 0);
+
+  // WebGPU-only browser with explicit MBUI_WEB_BACKEND=webgpu (case-insensitive): boots app and preserves login return_to
+  const gpuOnlySignedIn = page("https://app.still.fail/?MBUI_WEB_BACKEND=WebGPU", { auth: "signed-in", gl: false, gpu: true });
+  assert.deepEqual(await decideBootAction(gpuOnlySignedIn.ports), { kind: "boot-app" });
+  assert.equal(gpuOnlySignedIn.calls.gl, 1);
+  assert.equal(gpuOnlySignedIn.calls.gpu, 1);
+  assert.deepEqual(gpuOnlySignedIn.calls.replaced, []);
+
+  const gpuOnlySignedOut = page("https://app.still.fail/?MBUI_WEB_BACKEND=webgpu", { auth: "signed-out", gl: false, gpu: true });
+  assert.deepEqual(await decideBootAction(gpuOnlySignedOut.ports), {
+    kind: "login",
+    loginUrl: `/login?return_to=${encodeURIComponent("/?MBUI_WEB_BACKEND=webgpu")}`,
+  });
+
+  // Neither WebGL 2 nor WebGPU: shows gpu-guide even when WebGPU is requested
+  const neither = page("https://app.still.fail/?MBUI_WEB_BACKEND=webgpu", { auth: "signed-in", gl: false, gpu: false });
+  assert.deepEqual(await decideBootAction(neither.ports), { kind: "gpu-guide" });
+  assert.equal(neither.calls.gl, 1);
+  assert.equal(neither.calls.gpu, 1);
+});
+
+test("signed-out branch uses hasWebgl2Strict so GPU-disabled visitors see the guide before sign-in, while signed-in hot path skips strict GL context creation", async () => {
+  let strictCalls = 0;
+  const signedOut = page("https://app.still.fail/", { auth: "signed-out", gl: true });
+  const signedOutPorts: BootPorts = {
+    ...signedOut.ports,
+    hasWebgl2Strict: () => { strictCalls++; return false; },
+  };
+  assert.deepEqual(await decideBootAction(signedOutPorts), { kind: "gpu-guide" });
+  assert.equal(strictCalls, 1);
+
+  strictCalls = 0;
+  const signedIn = page("https://app.still.fail/", { auth: "signed-in", gl: true });
+  const signedInPorts: BootPorts = {
+    ...signedIn.ports,
+    hasWebgl2Strict: () => { strictCalls++; return false; },
+  };
+  assert.deepEqual(await decideBootAction(signedInPorts), { kind: "boot-app" });
+  assert.equal(strictCalls, 0, "signed-in app boot must not invoke synchronous WebGL2 context probe");
 });

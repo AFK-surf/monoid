@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -50,6 +50,12 @@ const cases: [string, boolean, boolean][] = [
   // (the helpers the host's generated codecs call, linked into it; the generator itself is not)
   ["pion/tools/codecgen/packages/codecgen_rt/src/codecgen_rt.pion", true, true],
   ["pion/tools/codecgen/pion.toml", true, true],
+  ["pion/runner/packages/stillfail_runner/src/main.pion", true, true],
+  ["pion/runner/scripts/build.sh", true, true],
+  ["pion/runner/tests/native.c", false, false],
+  ["pion/launcher/launcher/src/main.pion", true, true],
+  ["pion/launcher/scripts/build.sh", true, true],
+  ["pion/launcher/tests/native.c", false, false],
   ["station/native/runner/src/main.rs", true, true],
   ["station/native/mesh/src/lib.rs", true, true],
   ["client/shell/src/lib.rs", true, true],
@@ -222,20 +228,25 @@ test("each writable pionc CAS slot has one bounded save step after its restore",
   assert.match(action, /if \[ "\$GITHUB_REF" != refs\/heads\/main \]; then\n\s+echo "pion-cas: not saving on a branch/);
 });
 
-test("all station-host-e2e shards restore the same host CAS and only faults-0 on main saves it", () => {
+test("station-host-linux-bin builds the shared host once with slot station-host-e2e-faults-0 and downstream consumers drop pion-cas", () => {
   const workflow = readFileSync(join(root, ".github/workflows/pion-station-main.yml"), "utf8");
-  const job = workflow.split("\n  station-host-e2e:\n")[1]?.split(/\n  [\w-]+:\n/)[0];
-  assert.ok(job);
-  const shards = [...job.matchAll(/^          - shard: (\S+)$/gm)].map((m) => m[1]!);
-  assert.equal(shards.filter((shard) => shard.toLowerCase() === "faults-0").length, 1, "one writer in the matrix");
-  const steps = job.split(/\n(?= {6}- )/).filter((s) => s.includes("uses: ./.github/actions/pion-cas"));
+  const jobBlockOf = (name: string) => workflow.split(`\n  ${name}:\n`)[1]?.split(/\n  [\w-]+:\n/)[0];
+  const builder = jobBlockOf("station-host-linux-bin");
+  assert.ok(builder, "station-host-linux-bin job exists");
+  const steps = builder.split(/\n(?= {6}- )/).filter((s) => s.includes("uses: ./.github/actions/pion-cas"));
   assert.equal(steps.length, 2, "one restore and one save");
   const [restore, save] = steps;
   assert.ok(restore && save);
-  assert.doesNotMatch(restore, /^\s*(?:- )?if:/m, "every shard restores");
-  assert.match(restore, /^        with: \{ slot: station-host-e2e-faults-0, seed: station-host-engines \}$/m);
+  assert.doesNotMatch(restore, /^\s*(?:- )?if:/m, "builder always restores");
+  assert.match(restore, /^        with: \{ slot: station-host-e2e-faults-0, seed: station-host \}$/m);
   assert.match(save, /^        with: \{ mode: save, slot: station-host-e2e-faults-0, key: "\$\{\{ steps\.pion-cas\.outputs\.key \}\}", hit: "\$\{\{ steps\.pion-cas\.outputs\.hit \}\}" \}$/m);
-  assert.equal(save.split("\n")[0]?.trim(), "- if: always() && !cancelled() && github.ref == 'refs/heads/main' && matrix.shard == 'faults-0'");
+  assert.equal(save.split("\n")[0]?.trim(), "- if: always() && !cancelled() && github.ref == 'refs/heads/main'");
+  for (const consumer of ["station-host-e2e", "station-host-engines", "station-host-rows-parity"]) {
+    const block = jobBlockOf(consumer);
+    assert.ok(block, `${consumer} job exists`);
+    assert.doesNotMatch(block, /uses: \.\/\.github\/actions\/pion-cas/, `${consumer} must not restore or save pion-cas`);
+    assert.match(block, /uses: actions\/download-artifact@v8/, `${consumer} downloads the shared host binary`);
+  }
 });
 
 function casHash(yml: string, name: string) {
@@ -700,8 +711,8 @@ test("station-host-sessions and macOS station-host shards split unit/sessions/bu
     assert.equal(out.station_host_sessions, "false", `${p} skips station_host_sessions`);
   }
   // External dependency production code triggers all 3 macOS shards + station_host_sessions.
-  {
-    const out = runPlan("pion/station-main/packages/station_cli/src/cli.pion", { GITHUB_EVENT_NAME: "merge_group" });
+  for (const path of ["pion/station-main/packages/station_cli/src/cli.pion", "pion/runner/packages/stillfail_runner/src/main.pion", "pion/launcher/launcher/src/main.pion"]) {
+    const out = runPlan(path, { GITHUB_EVENT_NAME: "merge_group" });
     assert.equal(out.station_host_macos, "true");
     assert.equal(out.station_host_macos_unit, "true");
     assert.equal(out.station_host_macos_sessions, "true");
@@ -992,11 +1003,41 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
   assert.ok(pipelineTargets.length >= 6, `expected >= 6 pionc build targets in station-host-macos-build, got ${pipelineTargets.length}`);
   assert.deepEqual(warmerTargets, pipelineTargets, "macos-pion-cache.yml macos-build targets must match pipeline.yml");
 
-  // Verify the single fast test name used to compile & link host_sessions exists in source.
-  const filterMatch = warmer.match(/--package host_sessions --filter "([^"]+)"/);
-  assert.ok(filterMatch, "macos-pion-cache.yml defines host_sessions --filter test name");
-  const profileLogins = readFileSync(join(root, "pion/station-host/host_sessions/src/profile_logins.pion"), "utf8");
-  assert.ok(profileLogins.includes(`test "${filterMatch[1]}"`), `host_sessions warm filter test must exist: ${filterMatch[1]}`);
+  // GitHub scopes a manual release save to the branch. The pipeline must restore the same key and path.
+  const dispatch = "github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/')";
+  assert.ok(warmer.slice(0, warmer.indexOf("runs-on:")).includes(dispatch));
+  const save = warmer.split("- name: Save release branch Pion CAS")[1]!.split("\n      - ")[0]!;
+  assert.ok(save.includes(dispatch));
+  assert.ok(save.includes("steps.warm.outcome == 'success' && steps.pion-cas.outputs.hit != 'true'"));
+  assert.ok(save.includes("uses: actions/cache/save@v6"));
+  assert.ok(save.includes("path: ~/.cache/pion/cas"));
+  assert.ok(save.includes("key: ${{ steps.pion-cas.outputs.key }}"));
+
+  // A zero-match filter succeeds without linking a test binary.
+  const filters = [...warmer.matchAll(/^ +warm_package (\w+) "([^"]+)"/gm)];
+  assert.deepEqual(
+    filters.map((m) => m[1]).sort(),
+    [
+      "host_connects",
+      "host_devices",
+      "host_http",
+      "host_main",
+      "host_mesh",
+      "host_native",
+      "host_passwords",
+      "host_plugins",
+      "host_runtime",
+      "host_sessions",
+      "host_upkeep",
+      "host_vault",
+    ],
+  );
+  for (const [, pkg, filter] of filters) {
+    const src = join(root, "pion/station-host", pkg!, "src");
+    const names = readdirSync(src).filter((file) => file.endsWith(".pion")).flatMap((file) =>
+      [...readFileSync(join(src, file), "utf8").matchAll(/^test "([^"]+)"/gm)].map((m) => m[1]!));
+    assert.equal(names.filter((name) => name.includes(filter!)).length, 1, pkg);
+  }
 
   const out = plan(".github/workflows/macos-pion-cache.yml");
   assert.equal(out.station_tests, "false");
@@ -1132,7 +1173,7 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     "pion/plugin_sdk/packages/plugin_proto/src/wire_test.pion",
     "pion/plugin_registry/packages/plugin_registry/src/approval_test.pion",
     "pion/client-core/test/core-alloc-budget.txt",
-    "pion/client-core/test/parity-b6d2-budgets-support.mjs",
+    "pion/client-core/test/scale-rpc-support.mjs",
     "pion/client-core/test/pion-scale-known.mjs",
     ".github/workflows/pion-ui.yml",
     ".github/workflows/pion-station.yml",
@@ -1153,7 +1194,7 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
   }
   for (const p of [
     "pion/client-core/test/core-alloc-budget.txt",
-    "pion/client-core/test/parity-b6d2-budgets-support.mjs",
+    "pion/client-core/test/scale-rpc-support.mjs",
     "pion/client-core/packages/sql_native/native/sql_native_os.c",
     "pion/station-host/scripts/parity_audit_lib/test_coverage_main_drift.json",
     "pion/station/scripts/ci_plan_pion_station.py",
@@ -1616,9 +1657,9 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     assert.equal(pr.check_base, "true", `PR check_base must stay true after indirect tiering for ${p}`);
   }
 
-  // 8. Non-shipped Pion test/bench/CLI packages skip beta releases, tui, and cold_start while preserving shipped packages and parity_cli's pion_scale.
+  // 8. Non-shipped Pion test/bench/CLI packages skip beta releases, tui, and cold_start while preserving shipped packages and core_gate's pion_scale.
   for (const p of [
-    "pion/client-core/packages/parity_cli/src/main.pion",
+    "pion/client-core/packages/core_gate/src/main.pion",
     "pion/client-core/packages/alloc_gate/src/main.pion",
     "pion/app/packages/sfrealsize/src/a.pion",
     "pion/app/packages/sfstorybook/src/a.pion",
@@ -1633,11 +1674,11 @@ test("plan.sh tiers cold_start/bundle, skips noop check-base/check-linux with in
     assert.equal(runPlan([p]).cold_start, "false", `merge_group cold_start false for non-shipped ${p}`);
     assert.equal(runPlan([p], { GITHUB_EVENT_NAME: "pull_request" }).cold_start, "false", `PR cold_start false for non-shipped ${p}`);
   }
-  assert.equal(runPlan(["pion/client-core/packages/parity_cli/src/main.pion"]).pion_scale, "true", "merge_group pion_scale true for parity_cli");
+  assert.equal(runPlan(["pion/client-core/packages/core_gate/src/main.pion"]).pion_scale, "true", "merge_group pion_scale true for core_gate");
   assert.equal(
-    runPlan(["pion/client-core/packages/parity_cli/src/main.pion"], { GITHUB_EVENT_NAME: "pull_request" }).pion_scale,
+    runPlan(["pion/client-core/packages/core_gate/src/main.pion"], { GITHUB_EVENT_NAME: "pull_request" }).pion_scale,
     "false",
-    "PR pion_scale deferred to merge_group for parity_cli",
+    "PR pion_scale deferred to merge_group for core_gate",
   );
   for (const p of [
     "pion/client-core/packages/alloc_gate/src/main.pion",

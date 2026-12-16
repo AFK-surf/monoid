@@ -9,7 +9,7 @@ struct RecentLines {
   newest : Array[Int]
 }
 
-pub fn TimelineLog::card(self : TimelineLog, agent : base_codec::Json, fields : base_codec::Json,
+pub fn TimelineLog::card(self : TimelineLog, agent : CardAgent, fields : base_codec::Json,
   stations : Array[(String, String)], lang : String, now : Double = 0.0) -> base_codec::Json {
   let end = self.entries.length()
   for i in self.task_end..<end { tasks_of_entry(self.entries[i], self.tasks) }

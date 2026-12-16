@@ -149,7 +149,7 @@ test "a part's book keeps what it took up for the next process, and lets a write
 
 test "a request's key in one step: kept, waiting, or now under way; an old message's key gone first" {
   let once = MemberOnce::new()
-  let v = Viewer::{ sub: "u", email: "a@example.com", name: "", role: "member", workspace: "w1", home: true, device: "", lock_base: None, lock_proof: None }
+  let v = Viewer::{ managed_by_org: false, sub: "u", email: "a@example.com", name: "", role: "member", workspace: "w1", home: true, device: "", lock_base: None, lock_proof: None }
   let h = "{\"idempotency-key\":\"k\"}"
   let (s1, k1, w1) = once.take_slot(v, "POST", h, "/threads/7/messages", -1L, 1000L)
   debug_assert(s1 != "" && k1.is_none() && !w1, "the first: under way")
@@ -168,7 +168,7 @@ test "a request's key in one step: kept, waiting, or now under way; an old messa
 test "home and joined messages use Node's kept-sends workspace keys" {
   let dir = once_dir("workspace-keys")
   let file = kept_sends_file(dir)
-  let home = Viewer::{ sub: "u", email: "a@example.com", name: "", role: "member", workspace: "home", home: true, device: "", lock_base: None, lock_proof: None }
+  let home = Viewer::{ managed_by_org: false, sub: "u", email: "a@example.com", name: "", role: "member", workspace: "home", home: true, device: "", lock_base: None, lock_proof: None }
   let joined = Viewer::{ ..home, workspace: "joined", home: false }
   let once = MemberOnce::new(data=dir)
   let msg = "/threads/7/messages"

@@ -6,7 +6,7 @@ import "ui"
 import "view"
 
 // Signed in with a workspace in view, on the tape (laid out Medium with a sidebar to show: sfdesk's tape_holds): the
-// shell as nodes of the window's tree (mbui's view package, the way there's 4), made once, its panels
+// shell as nodes of the window's tree (Invar's view package, the way there's 4), made once, its panels
 // the tape's nodes (sfdesk's tape_view.mbt), what a page they hold that is not made as nodes yet an old view of its own:
 //
 //   - under all of it, the window's top dragging it (wide_top_node); what the old frame does in every tier before its
@@ -16,10 +16,9 @@ import "view"
 //   - over it, words picked let go by back first (pick_back_node) and what opens over the panels (sfdesk's
 //     overlays_node: the system's bars' mark, a right click's menu, the rail's, 待处理's panel), nodes of the tree's;
 //     the presenters told the app is under them by the old frame after its old views (view_in);
-//   - over all of it, the chat being shared as a picture, a visualization over the whole screen, a station's screen or
-//     terminal or a
-//     drive's text read, and an image opened: nodes of the tree's (sfpages' publish_layer_node, sfbase's
-//     viz_full_layer_node, wide_page, wide_viewer).
+//   - over all of it, a station's screen or terminal or a drive's text read (wide_page): nodes of the tree's; the chat
+//     shared as a picture, a visualization over the whole screen and an image opened are the window root's own layers
+//     (full_layers_node, app.pion), not this shell's.
 
 ///|
 /// The tape's shell (above), in node `v`.
@@ -141,18 +140,6 @@ fn wide_page(v : view::View, src : sfbase::Source) -> Unit {
       None => ()
     }
   }, loc="src/sfapp/tape_shell.pion@stillfail")
-}
-
-///|
-/// An image opened over the wide frame, over all of it (as narrow_shell's over its pages and bar): nodes of the
-/// tree's of its own (sfbase's viewer_tree.mbt), its stage the whole window but for the column of the system's bars
-/// down its trailing edge (an iPhone Duo's on its side: @sf.native_clear), followed; what is opened otherwise the old
-/// view's over the panels (sfdesk's overlays.mbt).
-fn wide_viewer(v : view::View, src : sfbase::Source) -> Unit {
-  sfbase::viewer_node(v, src, fn() {
-    let (w, h) = v.window()
-    (sf::dmax(0.0, w - sf::native_clear()), h)
-  })
 }
 
 ///|

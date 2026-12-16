@@ -9,6 +9,7 @@
 
 import "base_codec"
 import "i18n"
+import "session_state"
 import "protocol"
 import "sql"
 import "store"
@@ -320,7 +321,7 @@ fn ClientCore::with_chat_station(
       Some(base_codec::Json::Num(n, _)) => Some(n)
       _ => None
     }
-    let (cold, cold_in) = present::cache_cold(base_codec::json_arr(cold_agents(present::cj_arr(out, "agents"), row_agents)), host.now_ms.to_double(), present::cj_true(context, "afreshWhenCold"), above, lang, agy_hour=present::cj_true(context, "agyColdAfterHour"))
+    let (cold, cold_in) = present::cache_cold(cold_agents(views::shown_chat_agents_of_view(out), row_agents), host.now_ms.to_double(), present::cj_true(context, "afreshWhenCold"), above, lang, agy_hour=present::cj_true(context, "agyColdAfterHour"))
     match cold {
       base_codec::Json::Obj(_) => out = present::cj_with(out, "cacheCold", cold)
       _ => ()
@@ -354,10 +355,10 @@ fn link_shaped(link : base_codec::Json) -> base_codec::Json {
 
 /// A chat's agents as `cacheCold` reads them (`#rowAgent`'s, before they are shaped): each one's status as shown, its
 /// session the record its row keeps (by its key, else in the same place).
-fn cold_agents(shown : Array[base_codec::Json], row : Array[base_codec::Json]) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
+fn cold_agents(shown : Array[views::ShownChatAgent], row : Array[base_codec::Json]) -> Array[present::ColdAgent] {
+  let out : Array[present::ColdAgent] = []
   for i in 0..<shown.length() {
-    let key = cj_string(present::cj_get(shown[i], "session").unwrap_or(base_codec::Json::Null), "key")
+    let key = cj_string(present::cj_get(shown[i].as_json(), "session").unwrap_or(base_codec::Json::Null), "key")
     let mut session = base_codec::Json::Null
     for r in row {
       if key.is_some() && cj_string(r, "key") == key {
@@ -369,7 +370,7 @@ fn cold_agents(shown : Array[base_codec::Json], row : Array[base_codec::Json]) -
       base_codec::Json::Null => if key.is_none() && i < row.length() { session = row[i] }
       _ => ()
     }
-    out.push(base_codec::json_obj([("status", present::cj_get(shown[i], "status").unwrap_or(base_codec::Json::Null)), ("session", session)]))
+    out.push(present::ColdAgent::{ status: shown[i].status(), session: session_state::raw_session(session) })
   }
   out
 }
@@ -1031,6 +1032,8 @@ fn ClientCore::emit_pending_chat_view(
     online=self.chat_online(host, st),
     origin=self.cloud_origin,
     made_key=made_key,
+    // (named as its `chatRow` and `chatWatch` name it: what it was asked with, an ask's none)
+    title=if op.ask.is_none() { Some(op.title) } else { None },
   )
   Some(protocol::CoreEvent::Value(id, self.with_chat_station(view, st, Some(session_key), outbox_kept_of(queue), [], host, self.chat_overview(st)), None))
 }

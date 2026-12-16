@@ -17,6 +17,7 @@ import { NOTES_HEADER, noted } from "../src/tracing";
 import type { Env } from "../src/env";
 import type { MailMessage } from "../src/mail";
 export { LoginLimiter };
+export { OrgAudit } from "../src/index";
 
 /** Calls to an object that fail as Cloudflare's do when it moved the object, or says it is overloaded. */
 class Losing {
@@ -930,8 +931,8 @@ export class Station extends ProductionStation {
   letOpen() {
     this.#late.go();
   }
-  protected override connected(station: string, version: string | null) {
-    return this.#late.through(super.connected(station, version));
+  protected override connected(station: string, version: string | null, caps = "") {
+    return this.#late.through(super.connected(station, version, caps));
   }
   #lateState = new LateOpening();
   /** Its state read as a socket replaces one still open (`state`), held: `holdState`, `stateHeld`, `letState` as above. */

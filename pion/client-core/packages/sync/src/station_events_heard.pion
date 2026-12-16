@@ -85,7 +85,7 @@ fn StationEvents::mirror_sync_soon_losses(self : StationEvents) -> Unit {
     self.rd.kept = None
     self.rd.kept_profiles_part = None
     self.replay_reset_from_sqlite()
-    (self.on_rows_untracked)(self.station, None, None)
+    (self.on_rows_untracked)(self.station, None, None, None)
   }
 }
 
@@ -267,6 +267,7 @@ pub fn StationEvents::heard_restore(self : StationEvents) -> Unit {
         Some(s) => {
           self.cursor = c
           self.last_event_id = Some(s)
+          if let Some(box) = self.woke.archive_outbox { box.seed_committed_cursor(self.station, s) }
         }
         None => ()
       }
@@ -360,6 +361,7 @@ pub fn StationEvents::heard_list_read(self : StationEvents, list : String, epoch
       if left.length() == 0 {
         self.heard_readings.remove(epoch)
         self.heard_write(self.cursor.read())
+        self.notify_cursor_committed()
         match self.woke.reports {
           Some(r) => r.finish_station_read(self.station, epoch)
           None => ()
@@ -371,6 +373,7 @@ pub fn StationEvents::heard_list_read(self : StationEvents, list : String, epoch
   }
   if ok {
     self.heard_write(self.cursor.paid(list, epoch))
+    self.notify_cursor_committed()
   }
 }
 

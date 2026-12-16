@@ -305,6 +305,7 @@ fn open_checked_account_db(sh : shell::Shell, db_name : String) -> Result[(sql::
   let marks_sql = objects.get("chat_marks").unwrap_or("")
   if recent.contains("WHERE archived = 0") && objects.get("chat_client").is_some() &&
   marks_sql.contains("coalesce(led, 0) = 0") && !objects.get("chat_marked").is_some() {
+    acct.db.verified_tables.set("chat_marks", true)
     return Ok((acct.db, false))
   }
   // Ensure derived `chat` columns (`hidden`, `led`, `watched`) and covering `chat_recent` index exist.
@@ -599,7 +600,7 @@ fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : 
     }
   }
   match base_codec::json_get(effective_prefs, "lang") {
-    Some(base_codec::Json::Str(s)) => { sess.core.set_row_language(i18n::normalize_lang(s)) }
+    Some(base_codec::Json::Str(s)) => { sess.core.set_row_language(i18n::normalize_lang(s), reword=false) }
     _ => ()
   }
   // (mounted: the staging's hold let go, the pool keeping it as the account's; the `:memory:` one before it closed)

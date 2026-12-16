@@ -747,8 +747,14 @@ fn Slice1Router::refresh_sub_read(self : Slice1Router, sub : ActiveSub, read : (
       }
       match sub.last_value {
         Some(prev_val) => {
+          // Match share_node's root case before building the keyed spec and the work counters.
+          let source = sub.last_source.unwrap_or(prev_val)
+          if bytes.is_none() && same_source(prev_val, source, next_val) {
+            sub.last_source = Some(next_val)
+            return None
+          }
           let spec = if sub.keyed { spec_for_topic(sub.topic.name) } else { None }
-          let prior = SharedValue::{ source: sub.last_source.unwrap_or(prev_val), value: prev_val }
+          let prior = SharedValue::{ source, value: prev_val }
           let kept = prior.next(next_val, spec, ShareWork::new())
           sub.last_source = Some(kept.source)
           if physical_equal(prev_val, kept.value) { return None }

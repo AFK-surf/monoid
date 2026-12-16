@@ -1,4 +1,4 @@
-// The core's frames handed to the app's UI in the same process as values, never written as JSON and read again.
+// The core's frames handed to the app's UI in the same process as values, including already encoded Markdown where available.
 //
 // The core's worker (`core_runtime`'s `emit_core_event`) puts each subscription or call frame here (`send`) and posts
 // the app a short marker in its place (`"\u{1}<gen>:<seq>:<id>:<tag>"`, through `mb_core_emit` and the host's queue,
@@ -34,6 +34,8 @@ pub enum BusJson {
   Bool(Bool)
   Num(Double, String)
   Str(String)
+  // An unchanged Markdown array kept as validated JSON, with its unescaped bus length.
+  RawJson(String, Int)
   Arr(ImmArray[BusJson])
   Obj(ImmArray[(String, BusJson)])
 }

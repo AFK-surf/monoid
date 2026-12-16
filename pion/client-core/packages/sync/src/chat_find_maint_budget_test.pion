@@ -20,6 +20,7 @@ let CB_STATION : String = "ws-budget/maple"
 let CB_LETTERS : String = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 fn cb_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  seed_empty_account(s, name)
   let h = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("chat_find_maint_budget_test: open: " + e.message)
@@ -47,7 +48,7 @@ fn cb_fill(core : ClientCore, count : Int) -> Unit {
     let id = "c-" + n.to_string()
     let json = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + n.to_string() + ",\"title\":\"" + cb_title(n) +
     "\",\"agents\":[{\"key\":\"" + id + "\",\"runtime\":\"claude\"}],\"lastActiveAt\":" + (1000 + n).to_string() + "}"
-    match core.db.run(sql_chat_upsert(), params=[
+    match core.db.run(SIM_CHAT_UPSERT, params=[
       base_codec::json_str(CB_STATION), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(n),
       base_codec::json_int(n), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(1000 + n),
       base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),

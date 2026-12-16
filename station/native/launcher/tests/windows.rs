@@ -18,6 +18,14 @@ const BUILT: &str = env!("CARGO_BIN_EXE_stillfail-station");
 const BUILT_W: &str = env!("CARGO_BIN_EXE_stillfail-station-w");
 const IN_APP: &str = "mesh/target/release";
 
+fn launcher() -> String {
+    std::env::var("STILLFAIL_LAUNCHER_TEST_BIN").unwrap_or_else(|_| BUILT.to_owned())
+}
+
+fn wrapper() -> String {
+    std::env::var("STILLFAIL_LAUNCHER_TEST_BIN_W").unwrap_or_else(|_| BUILT_W.to_owned())
+}
+
 fn node() -> String {
     std::env::var("STILLFAIL_NODE").unwrap_or_else(|_| "node".to_string())
 }
@@ -35,11 +43,11 @@ fn release(app: &Path, extra: &[u8]) {
     std::fs::create_dir_all(app.join("station")).unwrap();
     std::fs::create_dir_all(app.join(IN_APP)).unwrap();
     std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/main.js"), app.join("station/main.js")).unwrap();
-    let mut launcher = std::fs::read(BUILT).unwrap();
+    let mut launcher = std::fs::read(launcher()).unwrap();
     // (bytes past a program's end are its own: another program to a hash, the same to Windows)
     launcher.extend_from_slice(extra);
     std::fs::write(app.join(IN_APP).join("stillfail-station.exe"), launcher).unwrap();
-    std::fs::copy(BUILT_W, app.join(IN_APP).join("stillfail-station-w.exe")).unwrap();
+    std::fs::copy(wrapper(), app.join(IN_APP).join("stillfail-station-w.exe")).unwrap();
 }
 
 impl Station {
@@ -152,7 +160,7 @@ fn an_update_with_another_launcher_hands_it_the_ports_the_node_and_the_lock_and_
     let wrapper = station.wrapper.as_mut().unwrap();
     assert!(wrapper.try_wait().unwrap().is_none(), "the task's process follows the new launcher");
     // The data directory's lock is the new one's: another launcher on it is refused.
-    let held = Command::new(BUILT)
+    let held = Command::new(launcher())
         .args(["run", "--app", station.app.to_str().unwrap(), "--data", station.data.to_str().unwrap(), "--port", "0"])
         .env("STILLFAIL_NODE", node())
         .stdin(Stdio::null())

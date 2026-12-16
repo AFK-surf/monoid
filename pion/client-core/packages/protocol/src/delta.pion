@@ -30,7 +30,7 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
     }
     let group_spec = KeyedSpec::{
       key: ["key"],
-      item: Some(spec_fields([("items", rows), ("dayBreaks", spec_items("label"))])),
+      item: Some(spec_fields([("items", rows), ("dayBreaks", KeyedSpec::{ key: ["at", "label"], item: None, fields: [] })])),
       fields: [],
     }
     return Some(spec_fields([("days", day_spec), ("groups", group_spec)]))

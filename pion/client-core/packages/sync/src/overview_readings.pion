@@ -271,6 +271,7 @@ fn StationEvents::readings_let_go(self : StationEvents) -> Unit {
 /// That transaction ends: rolled back (`committed` false), its readings as they were before it, whatever it moved of
 /// them (what its events said is said again as they are read again).
 fn StationEvents::readings_batch_ended(self : StationEvents, committed : Bool) -> Unit {
+  self.rd.end_hot_burst()
   if !committed {
     self.rd.prepared = None
     self.rd.kept = None
@@ -314,7 +315,7 @@ pub fn ClientCore::overview_readings_changed(self : ClientCore, st : String) -> 
     }
     if t.name == "stationPart" {
       let part = topic_text(t, "part")
-      return part != "profiles" && part != "machineLogins" && part != "archiving" && part != "automaticDecisions" && part != "connects"
+      return part != "profiles" && part != "machineLogins" && part != "archiving" && part != "connects"
     }
     true
   }

@@ -22,6 +22,8 @@ PION_WORKFLOWS = frozenset({
     "pion-station-main.yml",
     "pion-ui.yml",
     "pion-updater.yml",
+    "pion-launcher.yml",
+    "pion-runner.yml",
     "pion-tui.yml",
     "pion-plugin-sdk.yml",
     "pion-plugin-registry.yml",
@@ -41,8 +43,10 @@ MAX_PION_WORKFLOW_SLOTS = {
     "pion-tui.yml": 1,
     "pion-wasm-vm.yml": 1,
     "pion-updater.yml": 3,
+    "pion-launcher.yml": 4,
+    "pion-runner.yml": 4,
     "pion-station.yml": 11,       # 9 static (incl. pion-station-gate for merge_group/Ruleset) + 2 dynamic (gate-natives)
-    "pion-station-main.yml": 21,  # 19 static (incl. pion-station-main-gate for merge_group/Ruleset + temporary cutover gate station-host-rows-parity; drop back to 20 when Node is removed) + 2 dynamic (station-host-portable)
+    "pion-station-main.yml": 22,  # 20 static (incl. station-host-linux-bin single host builder + pion-station-main-gate + temporary cutover gate station-host-rows-parity; drop back to 21 when Node is removed) + 2 dynamic (station-host-portable)
     "pion-ui.yml": 19,            # 15 Linux work (ui-motion 4->3->2, +pion-rules-sched) + 1 plan + 3 Windows
 }
 # (workflow, job): minutes. prebuild's Windows shell (cold builds around
@@ -53,7 +57,7 @@ MAX_PION_WORKFLOW_SLOTS = {
 # on a shared Mac (2026-11-13: cut at 5 twice on mini1-2, 3m48s on mini1-3); the stable Mac app's, its build and notary with no warm build
 # (2026-11-12: 4m59s; 2026-11-13: cut at 5); the side run's station part, its simulators one at a time; the iOS app's of
 # a run by hand or the day's, the Linux packages' too, and the Mac and Windows apps' builds of a run by hand, compiling
-# what main's store has none of whole (2026-11-13: cut at 5 after mbui moved), and Windows on ARM64's app as the x64
+# what main's store has none of whole (2026-11-13: cut at 5 after the MoonBit app moved), and Windows on ARM64's app as the x64
 # one's (its builds of a run by hand, its beta's and stable's: a store of its own, with none of its units at first); and
 # the SOC 2 CodeQL scan (security-checks.yml, daily or by hand: 9m57s measured, 15 for margin)
 LONGER = {
@@ -84,6 +88,8 @@ LONGER = {
     ("stable.yml", "android"): 10,
     ("stable.yml", "desktop-build"): 10,
     ("stable.yml", "desktop"): 10,
+    # Two serial packWeb q11 runs (still.fail + monoid) on a cache miss plus upload retries (daily/manual release only).
+    ("stable.yml", "web"): 8,
     # main's beta station waiting on the natives pipeline.yml and main-natives-linux.yml publish (push to main only; blocks
     # no PR or merge): a cold publisher takes its whole 5 minutes plus the upload, so 5 cut the wait short (2026-12-13:
     # runs 49138085322, 49138992842). It ends at once once published, and within 30 s once no publisher is active.

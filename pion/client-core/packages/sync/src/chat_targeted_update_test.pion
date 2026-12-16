@@ -181,7 +181,7 @@ fn ctu_base_payload(
   base_codec::json_obj(fields)
 }
 
-test "targeted chat UPDATE: all 6 templates match full sql_chat_upsert 100% across chat, counts, tags, agents, find" {
+test "targeted chat UPDATE: original 6 templates match full sql_chat_upsert 100% across chat, counts, tags, agents, find" {
   let rt = effect::Runtime::new()
   let s_fast = sqlite_shell::SqliteShell::new(rt)
   let s_full = sqlite_shell::SqliteShell::new(rt)
@@ -220,7 +220,7 @@ test "targeted chat UPDATE: all 6 templates match full sql_chat_upsert 100% acro
   ctu_must(!ctu_has_insert_chat(stmts1), "template 1 must not INSERT INTO chat")
   ctu_must(ctu_snapshot_state(c_fast.db, st, 0, "c-1") == ctu_snapshot_state(c_full.db, st, 0, "c-1"), "template 1 parity")
 
-  // Template 2: json + last_active (also verifies made flips -6 -> 6).
+  // Template 2: json + last_active (also verifies made flips -7 -> 7).
   let p2 = ctu_base_payload(last_active=2000L, preview="active bumped", tags=["red", "blue"], agents=[idle_agent])
   let from2 = s_fast.ran.length()
   let _ = ctu_upsert(c_fast, st, p2)
@@ -282,19 +282,19 @@ test "targeted chat UPDATE: all 6 templates match full sql_chat_upsert 100% acro
   s_full.dispose()
 }
 
-test "targeted chat UPDATE: fallbacks (made!=6/-6, moved, status+unread, and all 17 stable columns)" {
+test "targeted chat UPDATE: status+unread and fallbacks (made!=7/-7, moved, and all 17 stable columns)" {
   let rt = effect::Runtime::new()
   let s_fast = sqlite_shell::SqliteShell::new(rt)
   let s_full = sqlite_shell::SqliteShell::new(rt)
-  let c_fast = ctu_core(rt, s_fast, "ctu-fb-fast")
-  let c_full = ctu_core(rt, s_full, "ctu-fb-full")
+  let c_fast = ts_core(rt, s_fast, "ctu-fb-fast", fresh_schema=true)
+  let c_full = ts_core(rt, s_full, "ctu-fb-full", fresh_schema=true)
   let st = TS_ST
 
   let base = ctu_base_payload()
   let _ = ctu_upsert(c_fast, st, base)
   let _ = ctu_force_full_upsert(c_full, st, base)
 
-  // 1) Legacy row with made = 0 must fall back to INSERT INTO chat and upgrade made -> 6.
+  // 1) Legacy row with made = 0 must fall back to INSERT INTO chat and upgrade made -> 7.
   let _ = c_fast.db.run("UPDATE chat SET made = 0 WHERE station = ? AND archived = 0 AND id = 'c-1'", params=[base_codec::json_str(st)])
   let _ = c_full.db.run("UPDATE chat SET made = 0 WHERE station = ? AND archived = 0 AND id = 'c-1'", params=[base_codec::json_str(st)])
   let from_leg = s_fast.ran.length()
@@ -305,13 +305,13 @@ test "targeted chat UPDATE: fallbacks (made!=6/-6, moved, status+unread, and all
   ctu_must(!ctu_has_any_targeted(stmts_leg), "made=0 must not use targeted UPDATE")
   ctu_must(ctu_snapshot_state(c_fast.db, st, 0, "c-1") == ctu_snapshot_state(c_full.db, st, 0, "c-1"), "made=0 fallback parity")
 
-  // 2) Simultaneous unread + status change (mine=true: unread=true flips tone->done) falls back to INSERT INTO chat.
+  // 2) Simultaneous unread + status change (mine=true: unread=true flips tone->done) uses the combined UPDATE.
   let from_both = s_fast.ran.length()
   let p_both = ctu_base_payload(preview="unread+tone", unread=Some(true))
   let _ = ctu_upsert(c_fast, st, p_both)
   let _ = ctu_force_full_upsert(c_full, st, p_both)
   let stmts_both = ctu_ran_slice(s_fast, from_both)
-  ctu_must(ctu_has_insert_chat(stmts_both), "status+unread must fall back to INSERT INTO chat")
+  ctu_must(ctu_has_stmt(stmts_both, sql_chat_update_json_status_unread) && !ctu_has_insert_chat(stmts_both), "status+unread targeted UPDATE")
   ctu_must(ctu_snapshot_state(c_fast.db, st, 0, "c-1") == ctu_snapshot_state(c_full.db, st, 0, "c-1"), "status+unread parity")
 
   // 3) Stable column changes must each fall back to INSERT INTO chat and match full upsert 100%.
@@ -380,12 +380,11 @@ test "targeted chat UPDATE: batch chat_rows_known_in_burst (Window & TagWindow +
   let rt = effect::Runtime::new()
   let s_fast = sqlite_shell::SqliteShell::new(rt)
   let s_full = sqlite_shell::SqliteShell::new(rt)
-  let c_fast = ctu_core(rt, s_fast, "ctu-batch-fast")
-  let c_full = ctu_core(rt, s_full, "ctu-batch-full")
-  // (the two statements' own steps: `chat_opened_named`'s triggers, a few steps a row on either, are held to their own
-  // bound in `chat_opened_named_test.pion`)
+  let c_fast = ts_core(rt, s_fast, "ctu-batch-fast", fresh_schema=true)
+  let c_full = ts_core(rt, s_full, "ctu-batch-full", fresh_schema=true)
+  // Isolate the two statements. Each sidecar's tests bound the cost of its triggers.
   for c in [c_fast, c_full] {
-    for t in ["chat_opened_named_drop_ins", "chat_opened_named_drop_upd", "chat_opened_named_drop_key", "chat_opened_named_drop_del"] {
+    for t in ["chat_opened_named_drop_ins", "chat_opened_named_drop_upd", "chat_opened_named_drop_key", "chat_opened_named_drop_del", "chat_marks_row_drop_ins", "chat_marks_row_drop_upd", "chat_marks_row_drop_del"] {
       match c.db.exec("DROP TRIGGER IF EXISTS " + t) {
         sql::SqlResult::Err(e) => panic("drop " + t + ": " + e.message)
         _ => ()

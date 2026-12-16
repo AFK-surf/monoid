@@ -21,7 +21,7 @@ struct ChromeHost {
   mut process : Option[ChromeProcess]
   contexts : Map[String,String]
   login_tabs : Map[String,ChromeLoginTab]
-  mut pool_browser : Option[PoolBrowserHandle]
+  pool_browsers : Map[String,PoolBrowserHandle]
   mut site_auth : Option[ChromeSiteAuthenticator]
   mut site_passkeys : Mutex[Map[String,Mutex[Map[String,String]]]]
   mut target_watch : Option[ChromeTargetWatch]
@@ -37,7 +37,7 @@ struct ChromeHost {
 }
 
 fn ChromeHost::new(data : String, users : UserBrowserScreens, stopping : host_runtime::CancelToken) -> ChromeHost {
-  ChromeHost::{data,process:None,contexts:Map::new(),login_tabs:Map::new(),pool_browser:None,site_auth:None,site_passkeys:Mutex::new(Map::new()),target_watch:None,known_targets:Map::new(),popup_seq:0,last_use_kept:0L,user_idle:Map::new(),users,stopping,accounts:Map::new(),account_seq:0}
+  ChromeHost::{data,process:None,contexts:Map::new(),login_tabs:Map::new(),pool_browsers:Map::new(),site_auth:None,site_passkeys:Mutex::new(Map::new()),target_watch:None,known_targets:Map::new(),popup_seq:0,last_use_kept:0L,user_idle:Map::new(),users,stopping,accounts:Map::new(),account_seq:0}
 }
 
 fn ChromeHost::running(self : ChromeHost) -> Option[ChromeProcess] {
@@ -53,8 +53,8 @@ fn ChromeHost::stop(self : ChromeHost) -> Unit {
 }
 
 fn ChromeHost::release_process(self : ChromeHost, handover : Bool) -> Unit {
-  if let Some(browser) = self.pool_browser { browser.end("cancelled") }
-  self.pool_browser = None
+  for id in self.pool_browsers.keys() { self.pool_browsers[id].end("cancelled") }
+  self.pool_browsers.clear()
   if let Some(process) = self.process {
     host_runtime::cancel(process.stop)
     match process.child {
@@ -115,7 +115,8 @@ fn win_join_path(root : String, rel : String) -> String {
 
 fn chrome_binary_for(os_name : String, config : base_codec::Json, get_env : (String) -> Option[String], exists : (String) -> Bool) -> Option[String] {
   if let Some(binary) = station_common::json_str_field(config,"binary") {
-    if binary.trim() != "" && exists(binary) { return Some(binary) }
+    let trimmed = binary.trim()
+    if trimmed != "" && exists(trimmed) { return Some(trimmed) }
   }
   if os_name == "win32" {
     let roots : Array[String] = []
@@ -159,6 +160,26 @@ fn chrome_binary(w : World, config : base_codec::Json) -> Option[String] {
   chrome_binary_for(station_sys::os_name(),config,fn(k : String) -> Option[String] { env_get(w,k) },fn(p : String) -> Bool { fs_exists(w,p) })
 }
 
+fn parse_headless_env(raw : String) -> Option[Bool] {
+  match station_common::ascii_lower(raw.trim()) {
+    "0" | "false" | "no" => Some(false)
+    "1" | "true" | "yes" => Some(true)
+    _ => None
+  }
+}
+
+fn chrome_headless_for(config : base_codec::Json, get_env : (String) -> Option[String]) -> Bool {
+  if let Some(v) = station_common::json_bool_field(config,"headless") { return v }
+  if let Some(raw) = get_env("STILLFAIL_BROWSER_HEADLESS") {
+    if let Some(v) = parse_headless_env(raw) { return v }
+  }
+  true
+}
+
+fn chrome_headless(w : World, config : base_codec::Json) -> Bool {
+  chrome_headless_for(config,fn(k : String) -> Option[String] { env_get(w,k) })
+}
+
 fn chrome_port_file(raw : String) -> Option[(Int,String)] {
   let lines = raw.split("\n")
   if lines.length() < 2 { return None }
@@ -189,7 +210,7 @@ fn chrome_arguments(profile : String, headless : Bool) -> Array[String] {
     "--disable-renderer-backgrounding","--disable-background-timer-throttling",
   ]
   let startup = if headless { ["--headless=new","--window-size=1280,900","--force-device-scale-factor=2","--screen-info={2880x1800}"] }
-  else { ["--no-startup-window"] }
+  else { ["--no-startup-window","--window-size=1280,900"] }
   for arg in startup { args.push(arg) }
   args
 }
@@ -204,7 +225,7 @@ fn ChromeHost::ensure(self : ChromeHost, w : World, _s : Scope) -> Result[Chrome
   self.stop()
   let config = chrome_browser_setting(self.data)
   let binary = match chrome_binary(w,config) { Some(b) => b; None => return Err("No Chrome browser is available on this station") }
-  let headless = station_common::json_bool_field(config,"headless").unwrap_or(true)
+  let headless = chrome_headless(w,config)
   let relative = "browser/profile"
   if station_sys::ensure_dir_mode_under_nofollow(self.data,relative).is_err() { return Err("cannot create the station's browser profile") }
   let profile = chrome_profile_path(self.data,station_sys::os_name())

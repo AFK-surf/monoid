@@ -172,3 +172,93 @@ test "dial_all_k: a way interrupted while the rest fail ends the race failed, ne
     _ => co_must(false, "every way interrupted still ends the race")
   }
 }
+
+fn co_waiter(net : SimNet, client : Mesh, peer : String) -> effect::Fiber[Link] {
+  let f = net.rt.fork_quiet(fn(k : (effect::Exit[Link]) -> Unit) -> Unit { client.link_k(peer, sim_creds("w"), k) })
+  let _ = net.rt.run_ready()
+  co_must(!f.is_done(), "the asker is waiting")
+  f
+}
+
+fn co_opening(client : Mesh, peer : String) -> Opening {
+  let place = Place::{ link_scope: "", peer }
+  match client.links.get(place.map_key()) {
+    Some(op) => op
+    None => panic("missing opening")
+  }
+}
+
+fn co_stopped(op : Opening, spans : Array[CoSpan]) -> Unit {
+  let connects = co_connects(spans)
+  co_must(connects.length() == 1 && co_said_cancelled(connects[0]), "the last asker cancelled the dial")
+  match op.first {
+    Some(f) => co_must(f.is_done(), "the dial stopped")
+    None => panic("missing dial")
+  }
+}
+
+test "d287 T1: the only asker stops and the next starts a new dial" {
+  let net = SimNet::new()
+  let _ = net.relay(sim_r1, 5000)
+  let spans : Array[CoSpan] = []
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1], trace=co_trace(spans))
+  let peer = server.device_id()
+  let f = co_waiter(net, client, peer)
+  net.rt.advance(50)
+  let old = co_opening(client, peer)
+  f.interrupt()
+  net.rt.advance(20)
+  co_stopped(old, spans)
+  let _ = co_waiter(net, client, peer)
+  co_must(co_opening(client, peer).uid != old.uid && co_connects(spans).length() == 2, "a new dial")
+  co_close(net, client, server)
+  co_must(co_said_cancelled(co_connects(spans)[0]), "the old span ended once")
+}
+
+test "d287 T2: a shared dial stops only when both askers stop" {
+  for both in [false, true] {
+    let net = SimNet::new()
+    let _ = net.relay(sim_r1, 100)
+    let spans : Array[CoSpan] = []
+    let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1], trace=co_trace(spans))
+    let peer = server.device_id()
+    let a = co_waiter(net, client, peer)
+    let op = co_opening(client, peer)
+    let b = co_waiter(net, client, peer)
+    a.interrupt()
+    net.rt.advance(20)
+    co_must(!op.done.is_done() && !b.is_done(), "the second asker still waits")
+    if both {
+      b.interrupt()
+      net.rt.advance(20)
+      co_stopped(op, spans)
+    } else {
+      net.rt.advance(3000)
+      match b.poll() {
+        Some(effect::Exit::Succeeded(_)) => ()
+        _ => panic("the second asker did not get the link")
+      }
+      let connects = co_connects(spans)
+      co_must(connects.length() == 1 && connects[0].ended == 1 && !connects[0].failed && !str_array_contains(connects[0].attrs, "cancelled=true"), "one successful dial")
+    }
+    co_close(net, client, server)
+  }
+}
+
+test "d287 T3: a background dial continues when its only joiner stops" {
+  let net = SimNet::new()
+  let _ = net.relay(sim_r1, 100)
+  let spans : Array[CoSpan] = []
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1], trace=co_trace(spans))
+  let peer = server.device_id()
+  let op = client.dial(Place::{ link_scope: "", peer }, sim_creds("w"), false, asker="again")
+  let f = co_waiter(net, client, peer)
+  f.interrupt()
+  net.rt.advance(20)
+  co_must(!op.done.is_done(), "the background dial continues")
+  net.rt.advance(3000)
+  co_must(client.current(peer).is_some() && co_opening(client, peer).uid == op.uid, "the background dial linked")
+  let connects = co_connects(spans)
+  co_must(connects.length() == 1 && connects[0].ended == 1 && !connects[0].failed, "one successful dial")
+  co_close(net, client, server)
+}

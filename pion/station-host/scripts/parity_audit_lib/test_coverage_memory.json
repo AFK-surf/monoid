@@ -266,6 +266,31 @@
     "notes": "Verified 24 deterministic seeded random 2..5-station worlds driving real production Memory + memory::answer with random offline/online toggles and sync order: settled byte-identical convergence, zero line loss in MEMORY.md and shared skills, unique station-tagged apart skills, zero .conflict- files left, and 0600 owner-only files preserved."
   },
   {
+    "ts_file": "station/test/memory-sync-random-2.test.ts",
+    "status": "ported_new",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_parity_test.pion",
+        "test": "memory-sync & history parity: rec_of validation, rec_descends, rec_after 16-cap, rec_newer, and Kept::word"
+      },
+      {
+        "file": "pion/station/packages/memory/src/memory_test.pion",
+        "test": "merge3: clean merge, conflict keeps newer first, delete vs edit, adjacent & condense & fence"
+      },
+      {
+        "file": "pion/station/packages/memory/src/memory_test.pion",
+        "test": "station_tag and conflict_path: unicode letters/digits and 40 UTF-16 code-unit cap"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/memory_sync_world_parity_test.pion",
+        "test": "wave2 memory-sync-random: 24 seeded random 2..5-station worlds converge with zero line loss and unique apart skills"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [],
+    "notes": "Second half of deterministic seeded random worlds (seeds 76..150) split out of station/test/memory-sync-random.test.ts; Verified 24 deterministic seeded random 2..5-station worlds driving real production Memory + memory::answer with random offline/online toggles and sync order: settled byte-identical convergence, zero line loss in MEMORY.md and shared skills, unique station-tagged apart skills, zero .conflict- files left, and 0600 owner-only files preserved."
+  },
+  {
     "ts_file": "station/test/memory-sync-upgrade.test.ts",
     "status": "ported_new",
     "pion_tests": [

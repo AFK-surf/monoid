@@ -87,6 +87,36 @@ test("a Brotli GET reads only the packed wasm and keeps the app's headers", asyn
   }
 });
 
+test("core.wasm and the app's bridge .mjs files serve precompressed Brotli copies with full headers", async () => {
+  const cases: [string, string, Uint8Array][] = [
+    ["/mbui/host_webgpu.js?b=abc", "text/javascript", new TextEncoder().encode("export const webgpu = 1;")],
+    ["/mbui/core.wasm?b=abc", "application/wasm", Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0)],
+    ["/mbui/stillfail_web.mjs?b=abc", "text/javascript", new TextEncoder().encode("export function bootStillfail() {}")],
+    ["/mbui/pion_wasm_rt.mjs?b=abc", "text/javascript", new TextEncoder().encode("export const rt = 1;")],
+    ["/mbui/pion_wasm_rt_web.mjs?b=abc", "text/javascript", new TextEncoder().encode("export const webRt = 1;")],
+    ["/mbui/pion_host_bridge.mjs?b=abc", "text/javascript", new TextEncoder().encode("export const host = 1;")],
+    ["/mbui/pion_mbcore_bridge.mjs?b=abc", "text/javascript", new TextEncoder().encode("export const mbcore = 1;")],
+    ["/mbui/pdf_provider.mjs?b=abc", "text/javascript", new TextEncoder().encode("export const pdf = 1;")],
+  ];
+  for (const [path, contentType, bytes] of cases) {
+    const seen: string[] = [];
+    const req = new Request(env.PUBLIC_ORIGIN + path, { headers: { "accept-encoding": "gzip, br" } });
+    const answer = await serveWeb(req, env, (r) => {
+      seen.push(new URL(r.url).pathname);
+      return new Response(brotliCompressSync(bytes), { headers: { "content-type": "application/octet-stream", "content-length": "99" } });
+    });
+    assert.deepEqual(seen, [new URL(env.PUBLIC_ORIGIN + path).pathname + ".br"], path);
+    assert.equal(answer.headers.get("content-type"), contentType, path);
+    assert.equal(answer.headers.get("content-encoding"), "br", path);
+    assert.equal(answer.headers.get("content-length"), null, path);
+    assert.match(answer.headers.get("vary") ?? "", /accept-encoding/i, path);
+    assert.match(answer.headers.get("cache-control") ?? "", /immutable/, path);
+    assert.match(answer.headers.get("cache-control") ?? "", /no-transform/, path);
+    assert.equal(answer.headers.get("x-content-type-options"), "nosniff", path);
+    assert.deepEqual(brotliDecompressSync(Buffer.from(await answer.arrayBuffer())), Buffer.from(bytes), path);
+  }
+});
+
 test("Brotli exclusions, ranges, preconditions and other methods use only the original", async () => {
   const cases: [string, Record<string, string>, string?][] = [
     ["GET", {}, "br;q=0, gzip"], ["GET", {}, ""], ["GET", { "accept-encoding": "gzip, br ; q=0.000" }],
@@ -119,6 +149,30 @@ test("a missing, encoded or HTML Brotli copy falls back to the original response
     assert.equal(answer.headers.get("content-encoding"), null);
     assert.equal(answer.headers.get("content-type"), "text/javascript");
     assert.equal(await answer.text(), "plain");
+  }
+  // A missing core.wasm.br that falls back to the SPA index.html must never be served as text/html.
+  const coreBytes = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
+  for (const origin of [env.PUBLIC_ORIGIN, env.BETA_ORIGIN]) {
+    const corePaths: string[] = [];
+    const coreAnswer = await serveWeb(
+      new Request(origin + "/mbui/core.wasm?b=1", { headers: { "accept-encoding": "br" } }),
+      env,
+      (r) => {
+        const path = new URL(r.url).pathname;
+        corePaths.push(path);
+        return path.endsWith(".br")
+          ? new Response("<!doctype html>", { headers: { "content-type": "text/html; charset=utf-8" } })
+          : new Response(coreBytes, { headers: { "content-type": "application/wasm" } });
+      },
+    );
+    assert.deepEqual(corePaths, ["/mbui/core.wasm.br", "/mbui/core.wasm"]);
+    assert.equal(coreAnswer.headers.get("content-type"), "application/wasm");
+    assert.equal(coreAnswer.headers.get("content-encoding"), null);
+    assert.match(coreAnswer.headers.get("vary") ?? "", /accept-encoding/i);
+    assert.match(coreAnswer.headers.get("cache-control") ?? "", /immutable/);
+    assert.doesNotMatch(coreAnswer.headers.get("cache-control") ?? "", /no-transform/);
+    assert.equal(coreAnswer.headers.get("x-robots-tag"), origin === env.BETA_ORIGIN ? "noindex, nofollow" : null);
+    assert.deepEqual(new Uint8Array(await coreAnswer.arrayBuffer()), coreBytes);
   }
 });
 

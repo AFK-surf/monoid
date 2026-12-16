@@ -301,8 +301,8 @@ fn test_wave7b_cc_async_e2e(w : World, base : String) -> Result[Unit, String] {
       if ready.recv() != Some(true) { return Err("host_sessions::run not ready") }
       let (mq_opt, _) = w7b_drain_plane_queues(w, plane)
       let (mq, mq_wid) = match mq_opt { Some(pair) => pair; None => return Err("missing MemberQueue from plane") }
-      let viewer_ada = host_mesh::Viewer::{ sub: "u1", email: "Ada@X.com", name: "Ada Lovelace", role: "member", workspace: "", device: "d1", home: true, lock_base: None, lock_proof: None }
-      let viewer_bo = host_mesh::Viewer::{ sub: "u2", email: "bo@x.com", name: "Bo", role: "member", workspace: "", device: "d2", home: true, lock_base: None, lock_proof: None }
+      let viewer_ada = host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "Ada@X.com", name: "Ada Lovelace", role: "member", workspace: "", device: "d1", home: true, lock_base: None, lock_proof: None }
+      let viewer_bo = host_mesh::Viewer::{ managed_by_org: false, sub: "u2", email: "bo@x.com", name: "Bo", role: "member", workspace: "", device: "d2", home: true, lock_base: None, lock_proof: None }
       let post_path = "/threads/" + chat_id.to_string() + "/messages"
       let hdrs = "{\"stillfail-lang\":\"en\"}"
 
@@ -607,6 +607,7 @@ fn test_wave7b_feishu_ws_and_surface_e2e(w : World, base : String) -> Result[Uni
   let _ = setenv("STILLFAIL_FEISHU_API".as_cstr(), origin.as_cstr(), 1)
 
   let card_puts : Mutex[Array[String]] = Mutex::new([])
+  let deliveries = AtomicInt::new(0)
   let card_deletes = AtomicInt::new(0)
   let batch_get_calls = AtomicInt::new(0)
   let batch_denied = AtomicInt::new(0)
@@ -678,6 +679,7 @@ fn test_wave7b_feishu_ws_and_surface_e2e(w : World, base : String) -> Result[Uni
         } else if target == "/callback/ws/endpoint" {
           w7b_http_send(w, cfd, 200, "{\"code\":0,\"data\":{\"URL\":\"" + ws_origin + "\"}}")
         } else if target == "/open-apis/cardkit/v1/cards" {
+          let _ = deliveries.fetch_add(1)
           w7b_http_send(w, cfd, 200, "{\"code\":0,\"data\":{\"card_id\":\"card_1\"}}")
         } else if method == "PUT" && target.starts_with("/open-apis/cardkit/v1/cards/") {
           let g = card_puts.lock()
@@ -688,6 +690,7 @@ fn test_wave7b_feishu_ws_and_surface_e2e(w : World, base : String) -> Result[Uni
           let _ = card_deletes.fetch_add(1)
           w7b_http_send(w, cfd, 200, "{\"code\":0,\"data\":{}}")
         } else if method == "POST" && target.starts_with("/open-apis/im/v1/messages") {
+          let _ = deliveries.fetch_add(1)
           if target.contains("receive_id_type=open_id") {
             w7b_http_send(w, cfd, 200, "{\"code\":0,\"data\":{\"message_id\":\"om_dm1\",\"chat_id\":\"oc_dmbob\"}}")
           } else if body.contains("oc_t") {
@@ -772,6 +775,7 @@ fn test_wave7b_feishu_ws_and_surface_e2e(w : World, base : String) -> Result[Uni
       ws_acks.unlock()
       if ack_n < 1 { return Err("expected protobuf WS ACK frame, got 0") }
 
+      host_connects::feishu_threads_begin(data, "fs", "oc_g", "om_a")?
       // B) Real 1s trailing-edge status-card flush through `connect.call` -> `remote_connects.pion::feishu_working_dispatch`!
       //    Send "正在运行命令…" ONCE within the first second (NO manual second send!), assert 0 PUTs at 150ms,
       //    then wait for the real 1s trailing-edge timer to auto-flush PUT sequence=1, then mark spoke + Done -> PUT sequence=2!
@@ -824,6 +828,19 @@ fn test_wave7b_feishu_ws_and_surface_e2e(w : World, base : String) -> Result[Uni
       if card_deletes.load() != 0 {
         return Err("spoken local MCP chat_post turn must not DELETE status card, got " + card_deletes.load().to_string())
       }
+      // A replacement cuts off old local posts, relayed notices (even with replyTo) and new status cards.
+      host_connects::feishu_threads_begin(data, "fs", "oc_g", "om_b")?
+      let before = deliveries.load()
+      let old = call_mcp("{\"to\":\"oc_g/om_a\",\"text\":\"old post\"}")?
+      if !old.contains("no longer bound") { return Err("old local post not refused: " + old) }
+      send_ccall("post", "[{\"channel\":\"oc_g\",\"threadTs\":\"om_a\",\"replyTo\":\"om_b\"},\"quota exhausted\",[],null]")
+      match w7b_await_peer_answered(w, plane) {
+        Err(e) if e.contains("no longer bound") => ()
+        _ => return Err("old peer post not refused")
+      }
+      send_ccall("working", "[{\"channel\":\"oc_g\",\"threadTs\":\"om_a\"},\"om_a\",\"working\",\"\"]")
+      w7b_await_peer_answered(w, plane)?
+      if deliveries.load() != before { return Err("old conversation reached Feishu") }
       // Silent turn (no chat_post) never recalls card via DELETE; it finalizes as Done via PUT (FB-145):
       send_ccall("working", "[{\"channel\":\"oc_g\",\"threadTs\":\"om_b\"},\"om_b\",\"正在运行命令…\",\"\"]")
       w7b_await_peer_answered(w, plane)?

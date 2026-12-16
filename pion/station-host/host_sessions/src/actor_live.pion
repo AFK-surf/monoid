@@ -19,6 +19,11 @@ struct ActorSizes {
   runners_warm : Int
   waiting_timers : Int
   wait_pool_held : Int
+  remote_jobs_ends_entries : Int
+  remote_jobs_notices_entries : Int
+  remote_jobs_notice_units : Int
+  shared_events_rows : Int
+  told_overviews_bytes : Int
 }
 
 struct ActorLive {
@@ -30,7 +35,9 @@ let ACTOR_LIVE_KINDS : ImmArray[host_runtime::Live] = [
   host_runtime::Live::RemoteSeenRooms, host_runtime::Live::RemotePendingReplies, host_runtime::Live::RemoteTaskProcs,
   host_runtime::Live::EventLogEntries, host_runtime::Live::EventLogSlots, host_runtime::Live::EventLogBytes,
   host_runtime::Live::EventStreams, host_runtime::Live::TurnsActive, host_runtime::Live::RunnersWarm,
-  host_runtime::Live::WaitingTimers, host_runtime::Live::WaitPoolHeld,
+  host_runtime::Live::WaitingTimers, host_runtime::Live::WaitPoolHeld, host_runtime::Live::RemoteJobsEndsEntries,
+  host_runtime::Live::RemoteJobsNoticesEntries, host_runtime::Live::RemoteJobsNoticeUnits, host_runtime::Live::SharedEventsRows,
+  host_runtime::Live::ToldOverviewsBytes,
 ]
 
 fn ActorLive::new() -> ActorLive {
@@ -44,7 +51,8 @@ fn ActorSizes::each(self : ActorSizes) -> Array[Int] {
   [
     self.jobs_in_memory, self.jobs_active, self.job_sandboxes, self.remote_seen_rooms, self.remote_pending_replies,
     self.remote_task_procs, self.event_log_entries, self.event_log_slots, self.event_log_bytes, self.event_streams,
-    self.turns_active, self.runners_warm, self.waiting_timers, self.wait_pool_held,
+    self.turns_active, self.runners_warm, self.waiting_timers, self.wait_pool_held, self.remote_jobs_ends_entries,
+    self.remote_jobs_notices_entries, self.remote_jobs_notice_units, self.shared_events_rows, self.told_overviews_bytes,
   ]
 }
 
@@ -64,6 +72,7 @@ fn actor_sizes(remoting : Remoting, owner : TurnOwner, pools : Array[WaitPool]) 
   let (entries, slots, bytes) = remoting.events.log.live_sizes()
   let mut held = 0
   for p in pools { held += p.held.load() }
+  let (ends, noticed, units) = remoting.jobs_ends.live_sizes()
   ActorSizes::{
     jobs_in_memory: jobs,
     jobs_active: active,
@@ -79,5 +88,10 @@ fn actor_sizes(remoting : Remoting, owner : TurnOwner, pools : Array[WaitPool]) 
     runners_warm: owner.warm.length(),
     waiting_timers: owner.waiting.length(),
     wait_pool_held: held,
+    remote_jobs_ends_entries: ends,
+    remote_jobs_notices_entries: noticed,
+    remote_jobs_notice_units: units,
+    shared_events_rows: match remoting.events.shared.told { Some(m) => m.length(); None => 0 },
+    told_overviews_bytes: remoting.events.overviews.told_bytes,
   }
 }

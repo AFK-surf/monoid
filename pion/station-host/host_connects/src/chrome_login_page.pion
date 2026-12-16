@@ -353,6 +353,9 @@ fn ChromeHost::sweep_login_tabs(self : ChromeHost, w : World) -> Unit {
     tab.life.home_at_end.unlock()
     if let Some(home) = home { self.drop_login_tab(w,key,home) }
   }
+  for id in self.pool_browsers.keys() {
+    if self.pool_browsers[id].is_closed() { let _ = self.pool_browsers.remove(id) }
+  }
 }
 
 fn ChromeHost::login_page(self : ChromeHost, w : World, s : Scope, ask : LoginPageAsk) -> Result[String,String] {
@@ -367,8 +370,8 @@ fn ChromeHost::login_page(self : ChromeHost, w : World, s : Scope, ask : LoginPa
       return Ok("browser:"+tab_string(data,"active"))
     }
     let browser = PoolBrowserHandle::new()?
-    if let Some(old) = self.pool_browser { old.end("replaced") }
-    self.pool_browser = Some(browser)
+    if let Some(old) = self.pool_browsers.get(ask.id) { old.end("replaced") }
+    self.pool_browsers.set(ask.id,browser)
     let _ = ask.life.pool.lock()
     ask.life.pool.set(Some(browser))
     ask.life.pool.unlock()
@@ -376,8 +379,9 @@ fn ChromeHost::login_page(self : ChromeHost, w : World, s : Scope, ask : LoginPa
     let ws = chrome.ws
     spawn(s,fn() -> Unit { run_pool_chrome(w,ws,ask,browser,ready) })
     return match ready.recv_timeout(30000L) {
-      Ok(Some(result)) => result
-      _ => { browser.end("error"); Err("the sign-in browser did not answer") }
+      Ok(Some(Ok(screen))) => Ok(screen)
+      Ok(Some(Err(e))) => { browser.end("error"); let _ = self.pool_browsers.remove(ask.id); Err(e) }
+      _ => { browser.end("error"); let _ = self.pool_browsers.remove(ask.id); Err("the sign-in browser did not answer") }
     }
   }
   if let Some(tab) = self.login_tabs.get(ask.id) {

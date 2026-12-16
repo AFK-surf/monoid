@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
@@ -165,6 +166,37 @@ test("blackbox HTTP: presets-carried (GET/PUT /presets/kept rev & gone conflict,
     assert.deepEqual(st3.json.stars["codex:gpt"], { on: false, rev: 1, at: 1 });
     // Other member sees empty stars.
     assert.deepEqual((await s.ask(s.member, "GET", "/stars")).json.stars, {});
+
+    // The member, not the workspace owner, owns their sidebar. A replay cannot restore a cleared group.
+    const move = { keys: ["s/1", "s/2"], rev: 4294967296, at: 12 };
+    const orders = { "folder:p": move };
+    const put = (body: unknown) => s.ask(s.member, "PUT", "/sidebar-order", body);
+    assert.deepEqual((await put({ orders })).json, { orders });
+    assert.deepEqual((await s.ask(s.owner, "GET", "/sidebar-order")).json, { orders: {} });
+    assert.equal((await put({ orders, owner: "user-lin" })).status, 400);
+    assert.equal((await put({ orders: { top: { ...move, keys: ["pin:s/2", "pin:s/2"] } } })).status, 400);
+    assert.deepEqual((await s.ask(s.member, "GET", "/sidebar-order")).json, { orders });
+    const cleared = { "folder:p": { ...move, keys: [] } };
+    assert.deepEqual((await put({ orders: cleared })).json, { orders: cleared });
+    assert.deepEqual((await put({ orders })).json, { orders: cleared });
+    const ties = { "folder:a": { ...move, keys: ["s/😀"] } };
+    const winner = { "folder:a": { ...move, keys: ["s/\ue000"] } };
+    await put({ orders: ties });
+    await put({ orders: winner });
+    assert.deepEqual((await put({ orders: ties })).json, { orders: { ...cleared, ...winner } });
+    const full = Object.fromEntries(Array.from({ length: 199 }, (_, i) => ["folder:" + i, move]));
+    assert.equal((await put({ orders: full })).status, 200);
+    assert.equal((await put({ orders: { "folder:extra": move } })).status, 400);
+    assert.deepEqual((await s.ask(s.member, "GET", "/sidebar-order")).json, { orders: { ...full, ...cleared, ...winner } });
+    const db = new DatabaseSync(join(s.a.data, "stillfail.db"), { timeout: 5000 });
+    try {
+      db.exec("UPDATE sidebar_orders SET orders='{' WHERE ws='w1' AND sub='user-kai'");
+      assert.equal((await s.ask(s.member, "GET", "/sidebar-order")).status, 500);
+      assert.equal((await put({ orders })).status, 500);
+      assert.equal(db.prepare("SELECT orders FROM sidebar_orders WHERE ws='w1' AND sub='user-kai'").get()?.orders, "{");
+    } finally {
+      db.close();
+    }
   } finally {
     await s.close();
   }

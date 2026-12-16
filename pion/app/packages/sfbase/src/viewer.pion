@@ -16,7 +16,7 @@ import "view"
 
 // A file of a chat opened over the whole screen (still.fail apps/android chat/screens/FilePreview.kt, VideoViewer.kt,
 // FileKinds.kt kindOf, ChatFiles.kt FileData; web/src/FilePreview.tsx): images to zoom (a double tap, the bar's − and
-// +, the wheel) and pan (mbui's @motion.Zoom); videos played by the system's player (a native view over the
+// +, the wheel) and pan (Invar's @motion.Zoom); videos played by the system's player (a native view over the
 // canvas, src/ui/native.mbt), its bytes read through the core a part at a time (`station.file.part`); PDFs drawn by the
 // system page by page; HTML in a page of its own (a native web view: its scripts on, nothing of the app's reachable);
 // Markdown rendered; CSV as a table; code and text as they are. Anything else says it cannot be shown and offers the
@@ -208,6 +208,8 @@ pub struct Viewer {
   pub got : signals::Signal[Option[(Double, Option[Double])]]
   pub error : signals::Signal[Option[String]]
   pub mut asked : Bool
+  // the system's foot band as last seen with no keyboard up (Viewer::foot_over)
+  pub mut foot_held : Double
   pub mut save_after : Bool
   pub mut share_after : Bool
   pub mut copy_after : Bool
@@ -628,7 +630,7 @@ fn route_way(from : (Double, Double, Double, Double), clear : Option[(Double, Do
 /// How the viewer's picture flies from a thumbnail of a chat's page made as nodes and back into it (View::shared's
 /// `route`, said here, the app's: the user, 2026-11-17, 「应该让使用的地方去控制飞行轨迹和高度（层级）」): out from under
 /// the chat's bar or composer at its own size first, as far as route_lift says, what of it is seen meanwhile no more
-/// than what they leave clear (mbui's Tree::stays_bounds), then grown to where the viewer shows it, over all of the
+/// than what they leave clear (Invar's Tree::stays_bounds), then grown to where the viewer shows it, over all of the
 /// page; one Move as long as all of it is far, the going out its share by how far it goes, the one handed to the other
 /// (route_handed) so that nothing stops or sets off in a step where they meet. What is seen of the thumbnail opened as
 /// it grows. `window`: the window's size. With it, how far what goes with the flight it is told of is at each moment
@@ -935,6 +937,7 @@ pub fn new_viewer(station : String, key : String, a : Attachment, drive : Option
     got: signals::signal(Option::None),
     error: signals::signal(Option::None),
     asked: false,
+    foot_held: 0.0,
     save_after: false,
     share_after: false,
     copy_after: false,
@@ -3414,14 +3417,15 @@ pub fn Viewer::read_near(self : Viewer, src : Source, before : Option[Viewer], a
 
 ///|
 /// Where a picture of (nw, nh) shows fitted on a stage of (bw, bh) (the viewer's fit: a margin round it, never
-/// enlarged).
-pub fn fitted_rect(nw : Double, nh : Double, bw : Double, bh : Double, bar? : Double) -> Option[(Double, Double, Double, Double)] {
+/// enlarged), clear of `bar` at its top and `foot` at its foot.
+pub fn fitted_rect(nw : Double, nh : Double, bw : Double, bh : Double, bar? : Double, foot? : Double) -> Option[(Double, Double, Double, Double)] {
   let bar = match bar { Some(v) => v, None => 0.0 }
+  let foot = match foot { Some(v) => v, None => 0.0 }
 
   // (a zoom of its own, told once and nothing moving on it: the same at any moment)
   let z = motion::Zoom::new()
   z.boxed(bw, bh, at=0.0)
-  z.under_bars(bar, 0.0, at=0.0)
+  z.under_bars(bar, foot, at=0.0)
   z.natural(nw, nh, at=0.0)
   z.rect_at(0.0)
 }
@@ -3468,6 +3472,8 @@ pub fn Viewer::go(self : Viewer, c : ui::Ctx, src : Source, dir : Int, velocity 
       n.awake = self.awake
       n.manual_hidden = false
       n.awake_said()
+      // (the foot band kept while a phone's browser says none for its keyboard: where this one rests, the next rests)
+      n.foot_held = self.foot_held
       viewer.set(Some(n))
       pv_strip.near.remove(n.thumb_id())
       // (its whole picture let go of once the strip no longer slides it out: pv_previews_gone)

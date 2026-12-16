@@ -911,6 +911,7 @@ pub fn run_any_scenario(name : String, opts : RunOptions) -> Option[(ScenarioRes
 }
 
 pub fn run_named_scenario(name : String, opts : RunOptions) -> Option[ScenarioResult] {
+  if name.starts_with("B5_recv_during_drag") { return run_b5_named(name, opts) }
   match name {
     "S1_mobile_home_scroll" => Some(run_s1_mobile_home_scroll(opts))
     "S1_mobile_home_scroll_grouped" => Some(run_s1_mobile_home_scroll_grouped(opts))

@@ -94,6 +94,8 @@ pub fn upgrade_wait_dialog(core : settings::Core, lock : () -> Option[codec::Jso
     }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
     |> ignore
   }, foot=fn(f, shut) {
+    // (pressed: it turns while what it asked is on its way; a station's own 更新 turns on its own row)
+    let all_asked = AllAsked::new()
     let show_auto = fn() {
       collections::arr_iter(listed()).any(fn(it) { settings::flag(Some(it), "canAuto") && !settings::flag(Some(it), "updating") }) || any_auto_busy()
     }
@@ -110,10 +112,8 @@ pub fn upgrade_wait_dialog(core : settings::Core, lock : () -> Option[codec::Jso
     f.pick(show_update, fn(e, can) {
       if can {
         sf::button_node(e, fn() { sf::t("web-pages.stationUpdates.updateAll") }, fn() {
-          for it in updatable() {
-            station_update_call(core, settings::text(Some(it), "station"))
-          }
-        }, tone=.Primary, disabled=fn() { updatable().is_empty() }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+          all_asked.update(core, collections::arr_map(updatable(), fn(it) { settings::text(Some(it), "station") }))
+        }, tone=.Primary, busy=fn() { all_asked.busy() }, disabled=fn() { updatable().is_empty() }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
         |> ignore
       } else {
         sf::button_node(e, fn() { sf::t("common.close") }, fn() { shut() }, loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore
@@ -129,7 +129,6 @@ pub fn upgrade_wait_dialog(core : settings::Core, lock : () -> Option[codec::Jso
 /// 自动更新 can be turned on from here, or 已开启自动更新; failed, what it said.
 fn upgrade_wait_row_node(row : view::View, core : settings::Core, it : () -> Option[codec::Json]) -> Unit {
   let station = settings::text(signals::untracked(it), "station")
-  let busy = fn() { station_update_busy(core, station) || station_auto_busy(core, station) }
   let auto_busy = fn() { station_auto_busy(core, station) }
   let updating = fn() { settings::flag(it(), "updating") }
   let online = fn() { !(settings::field(it(), "online") is Some(codec::Json::False)) }
@@ -152,21 +151,24 @@ fn upgrade_wait_row_node(row : view::View, core : settings::Core, it : () -> Opt
       }
     }, fn(act, which) {
       match which {
-        0 =>
-        act.pick(progress, fn(p, known) {
-          if known {
-            su_progress_node(p, fn() { Some(settings::number(it(), "percent") / 100.0) })
-          } else {
-            sf::first_line_node(p, .Ui, leading=.L6, fn(s) {
-              sf::spinner_node(s, size=sf::spinner_size, loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore
-            }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
-            |> ignore
-          }
-        }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+        0 => {
+          // (in the button's place and room: the row keeps its height as one turns into the other)
+          su_end_slot(act)
+          act.pick(progress, fn(p, known) {
+            if known {
+              su_progress_node(p, fn() { Some(settings::number(it(), "percent") / 100.0) })
+            } else {
+              sf::first_line_node(p, .Ui, leading=.L6, fn(s) {
+                sf::spinner_node(s, size=sf::spinner_size, loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore
+              }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+              |> ignore
+            }
+          }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
+        }
         1 => {
           su_end_button_box(act)
-          sf::button_node(act, fn() { sf::t(if failed() { "common.retry" } else { "web-main.versions.update" }) }, fn() { station_update_call(core, station) }, tone=.Plain, disabled=fn() {
-            busy() || !settings::flag(it(), "canUpdate")
+          sf::button_node(act, fn() { sf::t(if failed() { "common.retry" } else { "web-main.versions.update" }) }, fn() { station_update_call(core, station) }, tone=.Plain, busy=fn() { station_update_busy(core, station) }, disabled=fn() {
+            auto_busy() || !settings::flag(it(), "canUpdate")
           }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
           |> ignore
         }
@@ -188,7 +190,7 @@ fn upgrade_wait_row_node(row : view::View, core : settings::Core, it : () -> Opt
       meta.show(auto_shown, fn(a) {
         sf::style_node(a, fn() { sf::beside }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
         a.show(auto_busy, fn(spin) { sf::spinner_node(spin, size=sf::spinner_size, loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
-        sf::text_action_node(a, fn() { sf::t("web-pages.stationUpdates.autoUpdate") }, fn() { station_auto_call(core, station) }, style=fn() { if busy() { su_version } else { su_auto } }, disabled=busy, loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore
+        sf::text_action_node(a, fn() { sf::t("web-pages.stationUpdates.autoUpdate") }, fn() { station_auto_call(core, station) }, style=fn() { if station_update_busy(core, station) || auto_busy() { su_version } else { su_auto } }, disabled=fn() { station_update_busy(core, station) || auto_busy() }, loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore
       }, loc="src/sfpages/security_upgrade_wait.pion@stillfail")
       meta.show(auto_on, fn(a) {
         sf::words_node(a, fn() { sf::t("web-pages.security.returnLinearAutoOn") }, fn() { su_version }, loc="src/sfpages/security_upgrade_wait.pion@stillfail") |> ignore

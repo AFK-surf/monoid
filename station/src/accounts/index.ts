@@ -56,9 +56,7 @@ import { HOUR_MS, PACE_HOURS, SPEED_QUARTER_HOURS, type CacheBucket, type Profil
 import { joinPath } from "../ops/paths.ts";
 import { modelName } from "../ops/model-name.ts";
 import { titleOf } from "../read/views.ts";
-import { LEGACY_OPTIONS, policyFrom, savePolicy } from "../sessions/archive-policy.ts";
 import { Fibers, wall, within } from "../ops/fibers.ts";
-import { checkAutomaticDecisions } from "./check.ts";
 import { CONSOLE_FILE, type ConsoleLogin, consoleIn, readConsole, RenewRefused, renewToken, writeConsole } from "./console.ts";
 import { CURSOR, authFile as cursorAuthFile, cursorIn } from "./cursor.ts";
 import { KIMI_AUTH, kimiAuthBase, kimiDue, kimiLoginAuthBase, readKimi, renewKimiToken, writeKimi } from "./kimi.ts";
@@ -250,9 +248,6 @@ const KIMI_RENEW_EVERY_MS = 60_000;
 const PENDING_KEPT_MS = 15 * 60_000;
 /// Default active-session cap automatically applied to newly signed-in subscription profiles.
 export const DEFAULT_NEW_SUBSCRIPTION_MAX_CONCURRENT_SESSIONS = 8;
-/// The checks the policy page counts: of the last days, and the chats it names for each option at most.
-const POLICY_DAYS = 7;
-const POLICY_CHATS = 20;
 
 /// What the pages are refused, and with which status (admin/mod.rs `http_error`): the routes' own.
 export { Refusal };
@@ -283,8 +278,6 @@ export type AccountsDeps = {
   /// back to `store`.
   readProfileHours?: (req: ProfileHoursReadRequest, signal?: AbortSignal) => Promise<ProfileHoursReadResult>;
   /// The hub, whose account pool picks profiles by their checks and allowances (and knows which ran out lately).
-  /// Starts reviewing the done chats no decision has answered (review.ts): how many, or null without a usable model.
-  reviewUndecided?: () => number | null | Promise<number | null>;
   hub?: {
     accounts: {
       setHealth(health: (id: string) => ProfileHealth): void;
@@ -516,6 +509,7 @@ export class Accounts {
   #colabSyncChain: Promise<void> = Promise.resolve();
   private quotaBusy = new Map<string, Promise<void>>();
   /// The checks devices asked that are under way, by what was asked (`askedCheck`).
+  private readonly checksRediscovering = new Map<string, Promise<ProfileCheck>>();
   private checksAsked = new Map<string, Promise<ProfileCheck>>();
   /// The profiles whose allowance was last asked without an answer while the one read before stood: what was said of
   /// it (told to a person who asks it again: askedQuota) and when (it is not asked again before the next round).
@@ -2319,7 +2313,7 @@ export class Accounts {
         }
       }
       try {
-        await this.check(id);
+        await this.check(id, stationLang(), false, false, false, false, true);
       } catch (e) {
         log.warn("accounts", "check after sign-in failed", { profile: id, error: (e as Error).message });
       }
@@ -2330,7 +2324,7 @@ export class Accounts {
         this.logins.clearFinished(id, loginStartedAt);
       }
       // A reading started before the new sign-in must finish before its own is asked.
-      await this.readQuota(id, true);
+      await this.readQuota(id, true, false, { allowDisabled: true });
     });
   }
 
@@ -2664,11 +2658,18 @@ export class Accounts {
       this.quotas.delete(id);
       this.deps.loginBack?.(id);
     }
-    const key = JSON.stringify([id, lang, this.loginGeneration.get(id) ?? 0, fingerprint(profile), anew]);
-    const asked = this.checksAsked.get(key);
+    // Only a manager asking by hand may retry a billed probe after a transient failure.
+    const rediscover = anew && (viewer === undefined || managesStation(viewer)) && this.checks.get(id)?.decision?.state !== "ready";
+    // An ordinary check must not take a later order and discard a manager's pending result.
+    const loginGen = this.loginGeneration.get(id) ?? 0;
+    const fp = fingerprint(profile);
+    const rediscoverKey = JSON.stringify([id, loginGen, fp]);
+    const key = JSON.stringify([id, lang, loginGen, fp, anew, rediscover]);
+    const asked = this.checksRediscovering.get(rediscoverKey) ?? this.checksAsked.get(key);
     if (asked !== undefined) return asked;
-    const now = this.check(id, lang, false, false, false, anew);
+    const now = this.check(id, lang, false, false, rediscover, anew);
     this.checksAsked.set(key, now);
+    if (rediscover) this.checksRediscovering.set(rediscoverKey, now);
     try {
       const done = await now;
       if (done.state === "ok") this.deps.hub?.accounts.clearCreditCooldown?.(id);
@@ -2678,6 +2679,7 @@ export class Accounts {
       }
       return done;
     } finally {
+      if (this.checksRediscovering.get(rediscoverKey) === now) this.checksRediscovering.delete(rediscoverKey);
       if (this.checksAsked.get(key) === now) this.checksAsked.delete(key);
     }
   }
@@ -2698,18 +2700,18 @@ export class Accounts {
   /// POST /profiles/:id/check: asks the provider or runtime whether the profile works, its models, its reasoning levels
   /// (Codex) and what it can decide with.
   /// `recheck`: asked again after a runtime on it was refused (profiles.ts `CheckOptions.recheck`).
-  /// `rediscover`: what the profile can decide with is probed again (POST /automatic-decisions/refresh), not kept.
+  /// `rediscover`: what the profile can decide with is probed again, not kept.
   /// `anew`: a person asked for it (`keepCheck`).
-  async check(id: string, lang: Lang = stationLang(), recheck = false, stands = false, rediscover = false, anew = false): Promise<ProfileCheck> {
-    const result = await this.#check(id, lang, recheck, stands, rediscover, anew);
+  async check(id: string, lang: Lang = stationLang(), recheck = false, stands = false, rediscover = false, anew = false, allowDisabled = false): Promise<ProfileCheck> {
+    const result = await this.#check(id, lang, recheck, stands, rediscover, anew, allowDisabled);
     if (!stands && this.#pendingStatusWrites.has(id)) this.flushStatusWrites(true);
     return result;
   }
 
-  async #check(id: string, lang: Lang, recheck: boolean, stands: boolean, rediscover: boolean, anew: boolean): Promise<ProfileCheck> {
+  async #check(id: string, lang: Lang, recheck: boolean, stands: boolean, rediscover: boolean, anew: boolean, allowDisabled = false): Promise<ProfileCheck> {
     const profile = this.profile(id);
     if (!profile) throw new Refusal(404, `unknown profile ${id}`);
-    if (profile.enabled === false) throw new Refusal(409, tr(lang, "station.profile.disabled", { profile: profile.name }));
+    if (profile.enabled === false && !allowDisabled) throw new Refusal(409, tr(lang, "station.profile.disabled", { profile: profile.name }));
     const kind = accessKind(profile);
     if (borrowed(profile) && kind === "subscription" && this.deps.shared) return this.checkBorrowed(profile, lang, stands, anew);
     // Signed in to Kimi: asked with its current token (renewed first where due), none once signed out.
@@ -2717,6 +2719,7 @@ export class Accounts {
     // nothing of a list asked before it), else the one the check itself says.
     const planAtStart = tierOf(this.quotas.get(id)?.plan);
     const order = this.checkOrder(id);
+    const loginGen = this.loginGeneration.get(id) ?? 0;
     const kimi = kimiSignedIn(profile);
     if (kimi) await this.renewKimi(id);
     const kimiLogin = kimi ? await readKimi(profile.home) : null;
@@ -2911,7 +2914,7 @@ export class Accounts {
       if (check.state === "ok" && !kept && (check.models?.length ?? 0) > 0 && plan !== "") check.modelsPlan = plan;
       else if (previous?.modelsPlan !== undefined) check.modelsPlan = previous.modelsPlan;
     }
-    if (this.checkStale(id, order)) return this.checks.get(id) ?? check;
+    if ((this.loginGeneration.get(id) ?? 0) !== loginGen || this.checkStale(id, order)) return this.checks.get(id) ?? check;
     this.checkKept(id, order);
     this.keepCheck(id, check, false, !stands, anew);
     // The allowance the agy check read on its way (a verification asked, a login refused), kept with the check it came
@@ -3202,7 +3205,7 @@ export class Accounts {
     id: string,
     afterReset: boolean,
     manual = false,
-    opts?: { stands?: boolean; out?: { unanswered?: boolean } },
+    opts?: { stands?: boolean; out?: { unanswered?: boolean }; allowDisabled?: boolean },
   ): Promise<ProfileQuota | null> {
     const busy = this.quotaBusy.get(id);
     if (busy && !afterReset) return Promise.resolve(this.quotas.get(id) ?? null);
@@ -3211,7 +3214,7 @@ export class Accounts {
     const read = (async () => {
       if (busy) await busy;
       // (asked because it changed, a reset used or signed in anew: what was read before is not what stands)
-      return this.askQuota(id, stands, manual, opts?.out);
+      return this.askQuota(id, stands, manual, opts?.out, opts?.allowDisabled === true);
     })();
     const done: Promise<void> = read.then(
       () => {},
@@ -3225,10 +3228,10 @@ export class Accounts {
   }
 
   /// `stands`: whether the allowance read before stands where this question gets no answer. `manual`: a person asks it.
-  private async askQuota(id: string, stands: boolean, manual = false, out?: { unanswered?: boolean }): Promise<ProfileQuota | null> {
+  private async askQuota(id: string, stands: boolean, manual = false, out?: { unanswered?: boolean }, allowDisabled = false): Promise<ProfileQuota | null> {
     const profile = this.profile(id);
     if (!profile) throw new Refusal(404, `unknown profile ${id}`);
-    if (profile.enabled === false) {
+    if (profile.enabled === false && !allowDisabled) {
       this.quotaUnanswered.delete(id);
       return this.quotas.get(id) ?? null;
     }
@@ -3542,7 +3545,7 @@ export class Accounts {
     throw new Refusal(502, t("station.quota.resetUnconfirmed"));
   }
 
-  // ── the automatic decisions ──
+  // ── the decision models ──
 
   /// The models the decisions may ask: each a usable profile's verified one, with the profiles that have it. With
   /// `workspace` (a connect's automatic run, sessions/model-tiers.ts), only of profiles that workspace may use.
@@ -3568,36 +3571,19 @@ export class Accounts {
     return [...models.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([id, profiles]) => ({ id, name: modelName(id), profiles: [...profiles] }));
   }
 
-  /// PUT /automatic-decisions (a workspace manager's).
-  async putAutomaticDecisions(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
-    if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.decisions.managersOnly"));
-    try {
-      checkAutomaticDecisions(input);
-    } catch {
-      throw new Refusal(400, tr(lang, "station.decisions.badSettings"));
-    }
-    const rule: Json = isObject(input.completion) ? input.completion : {};
-    const config = { completion: { enabled: rule.enabled === true, model: typeof rule.model === "string" ? rule.model : null } };
-    if (config.completion.enabled && !this.decisionModels().some((m) => m.id === config.completion.model)) {
-      throw new Refusal(400, tr(lang, "station.decisions.pickVerified"));
-    }
-    await this.save(viewer, "automatic decisions", (raw) => {
-      raw.automaticDecisions = config;
-    });
-  }
-
   /// PUT /archiving (a workspace manager's): how chats go to the archive on their own (sessions/lifecycle.ts
-  /// autoArchive): `days` idle (0: never), `slackDays` for Slack's sessions stopped at a block, and `reviewed`: only
-  /// those the archive review recommended.
+  /// autoArchive): `days` idle (0: never) and `slackDays` for Slack's sessions stopped at a block. A `reviewed` an app
+  /// from before still sends is let be: archiving by a model's review is gone, and what an older station kept of it is
+  /// dropped here.
   async putArchiving(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
     if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.archiving.managersOnly"));
     const days = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 365;
-    if (!days(input.days) || !days(input.slackDays) || typeof input.reviewed !== "boolean") throw new Refusal(400, tr(lang, "station.archiving.badSettings"));
-    const { days: idle, slackDays, reviewed } = input;
+    if (!days(input.days) || !days(input.slackDays)) throw new Refusal(400, tr(lang, "station.archiving.badSettings"));
+    const { days: idle, slackDays } = input;
     await this.save(viewer, "archiving", (raw) => {
       raw.autoArchiveDays = idle;
       raw.slackArchiveDays = slackDays;
-      raw.autoArchiveReviewed = reviewed;
+      delete raw.autoArchiveReviewed;
     });
   }
 
@@ -3633,115 +3619,7 @@ export class Accounts {
     });
   }
 
-  /// POST /automatic-decisions/review: the done chats no decision has answered, reviewed now in the background; how many.
-  async reviewUndecided(viewer: Viewer, lang: Lang = stationLang()): Promise<number> {
-    if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.decisions.managersOnlyReview"));
-    const review = this.deps.reviewUndecided;
-    if (!review) throw new Refusal(503, tr(lang, "station.decisions.reviewUnsupported"));
-    if (!this.settings().automaticDecisions.completion.enabled) throw new Refusal(409, tr(lang, "station.decisions.enableFirst"));
-    const queued = await review();
-    if (!this.settings().automaticDecisions.completion.enabled) throw new Refusal(409, tr(lang, "station.decisions.enableFirst"));
-    if (queued === null) throw new Refusal(409, tr(lang, "station.decisions.modelUnavailable"));
-    return queued;
-  }
-
-  /// POST /automatic-decisions/refresh: every profile checked again (four at a time), its decision models probed anew.
-  async refreshDecisionModels(viewer: Viewer, lang: Lang = stationLang()) {
-    if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.decisions.managersOnlyRefresh"));
-    await this.checkEach(this.profiles().filter((p) => p.enabled !== false).map((p) => p.id), lang, true);
-  }
-
   // ── what the overview shows of the accounts ──
-
-  /// What the session's chat is called in the chat list; its key only where it has no chat.
-  private chatTitleOf(session: string): string {
-    const chat = this.deps.store.sessionChat(session);
-    if (chat) return titleOf(chat.thread, chat.firstText, null);
-    return this.deps.store.getSession(session)?.title ?? session;
-  }
-
-  /// The overview's `automaticDecisions`. A workspace overview supplies its own policy and names, and filters the
-  /// already limited recent checks before naming them; direct callers keep the station-wide policy and checks.
-  automaticDecisionsView(viewer: Viewer, options: { includePolicy?: boolean; visible?: (session: string) => boolean; title?: (session: string) => string } = {}): Json {
-    if (!manages(viewer)) return { canEdit: false, settings: {}, models: [], recent: [] };
-    const lang = stationLang();
-    const titles = new Map<string, string>();
-    const title = (session: string) => {
-      let t = titles.get(session);
-      if (t === undefined) titles.set(session, (t = options.title?.(session) ?? this.chatTitleOf(session)));
-      return t;
-    };
-    // For pages from before the policy: the checks one by one.
-    const recent = this.deps.store.recentDecisions().filter((row: Json) => options.visible?.(typeof row.session === "string" ? row.session : "") ?? true).map((row: Json) => {
-      const d = row.detail ?? {};
-      const session = typeof row.session === "string" ? row.session : "";
-      return {
-        id: row.id, session, title: title(session), at: row.at, label: checkLabel(d, lang),
-        accepted: d.accepted ?? null, model: d.model ?? null, profile: d.profile ?? null, elapsedMs: d.elapsedMs ?? null, error: d.error ?? null,
-      };
-    });
-    const settings = this.deps.config.raw()?.automaticDecisions;
-    const completion = isObject(settings?.completion) ? settings.completion : {};
-    return {
-      canEdit: true,
-      canReview: this.deps.reviewUndecided !== undefined,
-      settings: { completion: { enabled: completion.enabled === true, model: typeof completion.model === "string" ? completion.model : null } },
-      models: this.decisionModels(),
-      recent,
-      ...(options.includePolicy === false ? {} : { policy: this.policyView(title) }),
-    };
-  }
-
-  /// The archive policy as the pages show it: its words, its options each with the chats the checks of the last days
-  /// put there (by their latest check), who changed it last, and how many checks failed.
-  private policyView(title: (session: string) => string): Json {
-    const store = this.deps.store;
-    const saved = store.archivePolicy();
-    const policy = policyFrom(saved);
-    const latest = new Map<string, Json>();
-    for (const row of store.latestDecisionsSince(store.now() - POLICY_DAYS * 86_400_000)) if (typeof row.session === "string") latest.set(row.session, row);
-    const byOption = new Map<string, Json[]>();
-    let failed = 0;
-    for (const [session, row] of [...latest.entries()].reverse()) {
-      const picked = pickedOf(row.detail);
-      if (picked === null) {
-        failed++;
-        continue;
-      }
-      const list = byOption.get(picked) ?? [];
-      list.push({ session, at: row.at, recommended: row.detail?.accepted === true });
-      byOption.set(picked, list);
-    }
-    const by = saved?.change.by;
-    return {
-      text: policy.policy,
-      options: policy.options.map((o) => {
-        const chats = byOption.get(o.id) ?? [];
-        // Named only as shown: each name is a lookup of the chat's (a week's checks came to many chats on a station).
-        return { ...o, count: chats.length, chats: chats.slice(0, POLICY_CHATS).map(({ session, ...c }) => ({ session, title: title(session), ...c })) };
-      }),
-      days: POLICY_DAYS,
-      checked: latest.size,
-      failed,
-      edited: saved !== null,
-      change: saved
-        ? { at: saved.change.at, summary: saved.change.summary, by: by?.kind === "agent" ? { kind: "agent", session: by.session, title: title(by.session), runtime: store.getSession(by.session)?.runtime ?? null } : { kind: "person", email: by?.email ?? null, name: by?.name ?? null } }
-        : null,
-    };
-  }
-
-  /// PUT /automatic-decisions/policy (a workspace manager's): the policy in words and its options; the done chats are
-  /// checked again under it.
-  putArchivePolicy(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()) {
-    if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.decisions.managersOnlyPolicy"));
-    let changed: string | null;
-    try {
-      changed = savePolicy(this.deps.store, input, { kind: "person", email: viewer.email, name: viewer.name || null }, null, lang);
-    } catch (e) {
-      throw new Refusal(400, (e as Error).message);
-    }
-    if (changed !== null) this.deps.reviewUndecided?.();
-  }
 
   /// The overview's `profiles`: the station's own to the members of every workspace it is in alike (`serves` says
   /// whether the viewer's may run on each, so a manager can still turn a withheld one on), and a copy of another
@@ -4640,18 +4518,6 @@ export const secretKey = (key: string) => ["KEY", "TOKEN", "SECRET", "PASSWORD",
 
 /// Masks a secret for the pages: its first five and last four characters.
 export const mask = maskValue;
-
-/// A check in a line, for the pages that list them one by one: the option the model picked and what came of it, or
-/// that it failed. Checks from before the policy had options name the fixed four's.
-export function checkLabel(d: Json, lang: Lang): string {
-  const selected = typeof d?.result?.selected === "string" ? d.result.selected : null;
-  if (selected === null) return tr(lang, "station.decisions.failed");
-  const name = typeof d.option?.name === "string" ? d.option.name : (LEGACY_OPTIONS[selected]?.name ?? selected);
-  return `${name} · ${tr(lang, d.accepted === true ? "station.decisions.archive" : "station.decisions.keep")}`;
-}
-
-/// The id of the option a check picked, null when it failed.
-const pickedOf = (d: Json): string | null => (typeof d?.result?.selected === "string" ? d.result.selected : null);
 
 /// A plan as tiers are told apart (case and spaces aside); "" for none.
 const tierOf = (plan: unknown): string => (typeof plan === "string" ? plan.trim().toLowerCase() : "");

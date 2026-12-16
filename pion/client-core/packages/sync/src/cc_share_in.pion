@@ -51,16 +51,17 @@ fn ClientCore::share_in_rows(self : ClientCore, scope_ws : String, words : Array
   let out : Array[(base_codec::Json, base_codec::Json)] = []
   for h in hits {
     let doc = search_decode(h.json)
-    out.push((share_in_row(h.station, names.get(h.station).unwrap_or(h.station), h.id, h.thread, doc), doc))
+    out.push((share_in_row(h.station, names.get(h.station).unwrap_or(h.station), h.id, h.thread, doc, self.lang), doc))
   }
   Some(out)
 }
 
-fn share_in_row(station : String, name : String, chat_id : String, thread : Option[Int], doc : base_codec::Json) -> base_codec::Json {
+fn share_in_row(station : String, name : String, chat_id : String, thread : Option[Int], doc : base_codec::Json, lang : String) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(chat_id)),
     ("session", base_codec::json_str(match present::cj_string(doc, "session") { Some(s) => s; None => chat_id })),
-    ("title", base_codec::json_str(match present::cj_string(doc, "title") { Some(t) => t; None => chat_id })),
+    // (as its list titles it: a new chat's words where no one named it)
+    ("title", base_codec::json_str(views::chat_row_title(doc, lang))),
     ("agents", base_codec::json_arr(present::cj_arr(doc, "agents"))),
     ("unread", base_codec::json_bool(present::cj_true(doc, "unread"))),
     ("station", base_codec::json_str(station)),
@@ -95,7 +96,7 @@ fn ClientCore::share_in_target(self : ClientCore, ws : String, station : String,
           if present::cj_true(doc, "hidden") || views::is_led_chat_doc_ssv(doc) {
             return None
           }
-          let row = share_in_row(station, brief.name, named.id, named.thread, doc)
+          let row = share_in_row(station, brief.name, named.id, named.thread, doc, self.lang)
           return if present::share_row_open(row) { Some((row, doc)) } else { None }
         }
         None => return None

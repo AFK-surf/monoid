@@ -450,7 +450,7 @@ test "right clicked, someone else's offers itself to the window's menu, at the c
 
 ///|
 /// A right click on its name or its time (each pressed, neither with a menu of its own) asks outward to the first that
-/// holds it and says on_menu (mbui's Tree::asked_at): the row, as the old view's row offered it there.
+/// holds it and says on_menu (Invar's Tree::asked_at): the row, as the old view's row offered it there.
 test "right clicked on its name or its time, the row's offer: the window's tree asks out to the first that holds it and has one" {
   for words in ["Ana", "2 分钟前"] {
     sfbase::pick_reset()
@@ -1812,15 +1812,15 @@ test "comma look: a chat's mention in the primary bubble one 20 pt capsule of it
     match t.rich_of(title) {
       Some((rl, _, oy)) => {
         // (the title's run: the one before the words after it, its marks and +N before it)
-        let k = rl.run_size.length() - 2
+        let k = rl.run_count() - 2
         if k < 0 {
           failed("no run laid out")
         }
-        let l = rl.line_of[rl.run_c0[k]]
-        let top = oy + rl.line_y[l]
-        let lh = rl.line_h[l]
-        let base = top + rl.line_base[l]
-        let size = rl.run_size[k]
+        let l = rl.cluster_line_of(rl.run_c0_at(k))
+        let top = oy + rl.line_y_at(l)
+        let lh = rl.line_h_at(l)
+        let base = top + rl.line_base_at(l)
+        let size = rl.run_size_at(k)
         // (as high as its words' ink_middle lets it be within its line, 20/14 em at most; its middle on its glyphs'
         // drawn ink as far as its line lets it go)
         let rule_y = base - ui::ink_middle(title, size, weight=500)
@@ -1840,7 +1840,7 @@ test "comma look: a chat's mention in the primary bubble one 20 pt capsule of it
           failed("chip \{gh} high, not \{2.0 * half} (its ink_middle's room within its line)")
         }
         if !((mid - ink_y).abs() < 0.01) {
-          failed("chip centred at \{mid}, not on its glyphs' ink middle \{ink_y} (ink_middle \{rule_y}, the face's (a - d) / 2 \{base - (rl.run_a[k] - rl.run_d[k]) / 2.0}; baseline \{base}, size \{size})")
+          failed("chip centred at \{mid}, not on its glyphs' ink middle \{ink_y} (ink_middle \{rule_y}, the face's (a - d) / 2 \{base - (rl.run_a_at(k) - rl.run_d_at(k)) / 2.0}; baseline \{base}, size \{size})")
         }
         if !(gy >= top - 0.01 && gy + gh <= top + lh + 0.01) {
           failed("chip \{gy}..\{gy + gh} out of its line \{top}..\{top + lh}")

@@ -8,6 +8,7 @@
 // request names kept as they are handled (`inbox_auto_keep_chat_by_session`).
 
 import "base_codec"
+import "session_state"
 import "present"
 import "sql"
 import "store"
@@ -194,7 +195,7 @@ fn ClientCore::inbox_auto_keep_chat(
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(_) => return
   }
-  if j_bool(raw, "archived") || j_bool(raw, "muted") || views::is_led_subchat(raw) {
+  if views::json_is_archived(raw) || j_bool(raw, "muted") || views::is_led_subchat(raw) {
     return
   }
   let key = if rec.id.length() > 0 {
@@ -219,7 +220,7 @@ fn ClientCore::inbox_auto_keep_chat(
     None => j_bool(raw, "unread")
   }
   let has_wait = views::undecided_of_row(raw).length() > 0
-  let has_state = match store::row_state(present::cj_arr(raw, "agents")) {
+  let has_state = match session_state::row_state(session_state::raw_sessions_of_row(raw)) {
     Some("block") | Some("failed") => true
     _ => false
   }
@@ -286,27 +287,11 @@ fn ClientCore::inbox_key_active_at(self : ClientCore, key : String) -> Option[In
   if named.length() == 0 {
     return None
   }
-  let got = if named.starts_with("thread:") {
+  let thread = if named.starts_with("thread:") {
     match base_codec::parse_int64_str(named.slice(7, named.length())) {
-      Some(th) => store::get_chat_by_thread(self.db, station, th.to_int())
+      Some(th) => Some(th.to_int())
       None => return None
     }
-  } else {
-    // (by its session, else by its id: the key 待处理 lists a chat by)
-    match store::get_chat_by_session(self.db, station, named) {
-      sql::SqlResult::Ok(None) => store::get_chat_by_key(self.db, station, 0, named)
-      other => other
-    }
-  }
-  let rec = match got {
-    sql::SqlResult::Ok(Some(r)) => r
-    _ => return None
-  }
-  match base_codec::json_parse(rec.json) {
-    base_codec::JsonParseResult::Ok(raw) => match base_codec::json_get(raw, "lastActiveAt") {
-      Some(base_codec::Json::Num(v, _)) if v > 0.0 => Some(v.to_int64())
-      _ => None
-    }
-    base_codec::JsonParseResult::Err(_) => None
-  }
+  } else { None }
+  store::chat_last_active_at(self.db, station, named, thread)
 }

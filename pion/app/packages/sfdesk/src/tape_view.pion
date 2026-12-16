@@ -13,7 +13,7 @@ import "utf16"
 import "view"
 
 // Laid out Medium with a sidebar to show (or beside the system's bars: rail_native.mbt), the wide frame's tape as nodes
-// of the window's tree (mbui's view package, the way there's 4: from the outside in), made once:
+// of the window's tree (Invar's view package, the way there's 4: from the outside in), made once:
 //
 //   - a row as wide as the tape, drawn moved as far as the tape has got (its offset, worked out as it is drawn from the
 //     tape's move, committed once at its cause: tape_goes), holding the panels side by side as the tree lays them out:
@@ -867,15 +867,14 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   tape_goes.node = Some(v)
   tape_goes.ready = ready
   tape_goes.most = most
-  let panel_raw = fn() {
+  let panel_c = signals::computed(fn(_) {
     match sfbase::workspace_in_view(src).0 {
       Some(w) => side_open_for(src, w, tape_top())
       Option::None => Option::None
     }
-  }
-  let panel_c = signals::computed(fn(_) { panel_raw() }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
-  let panel_of = fn() { memo_get(panel_c, panel_raw) }
-  let shown_raw = fn() {
+  }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
+  let panel_of = fn() { panel_c.get_detached() }
+  let shown_c = signals::computed(fn(_) {
     match panel_of() {
       Some(s) => Some(s)
       None =>
@@ -884,15 +883,13 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
         _ => Option::None
       }
     }
-  }
-  let shown_c = signals::computed(fn(_) { shown_raw() }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
-  let shown_of = fn() { memo_get(shown_c, shown_raw) }
-  let room_raw = fn() {
+  }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
+  let shown_of = fn() { shown_c.get_detached() }
+  let room_c = signals::computed(fn(_) {
     let (w, h) = v.window()
     tape_room(w, h, v.keyboard_inset(), panel_of() is Some(_), shown_of() is Some(_))
-  }
-  let room_c = signals::computed(fn(_) { room_raw() }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
-  let room_of = fn() { memo_get(room_c, room_raw) }
+  }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
+  let room_of = fn() { room_c.get_detached() }
   tape_goes.panel_of = panel_of
   tape_goes.shown_side_of = Some(shown_of)
   tape_goes.room_of = Some(room_of)
@@ -1060,9 +1057,9 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
         rail_geom_c.dispose()
       })
       |> ignore
-      let side_geom = fn() { memo_get(side_geom_c, fn() { tape_side_geom(side) }) }
-      let side_ground = fn() { memo_get(side_ground_c, fn() { tape_side_ground(side) }) }
-      let rail_geom = fn() { memo_get(rail_geom_c, fn() { rail_at_tape(apart_ground()) }) }
+      let side_geom = fn() { side_geom_c.get_detached() }
+      let side_ground = fn() { side_ground_c.get_detached() }
+      let rail_geom = fn() { rail_geom_c.get_detached() }
       // (the block, the tree's: its ground, the rail and a place's sidebar not made once in it, dock_node)
       side.box(fn(b) {
         b.over(.Is(true), loc="src/sfdesk/tape_view.pion@stillfail") |> ignore

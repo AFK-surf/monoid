@@ -6,6 +6,7 @@ import "lock"
 import "sql_db"
 import "station_cloud"
 import "station_common"
+import "station_ops"
 import "station_rules_bridge"
 import "station_vault"
 
@@ -221,6 +222,35 @@ test "R3 P1-2: security mode fails closed on missing lock, unknown owner, or unv
   let desc_j = match base_codec::json_parse(desc_raw) { Ok(j) => j; Err(_) => panic("desc json") }
   let was_j = base_codec::json_get(base_codec::json_get(desc_j, "describe").unwrap_or(base_codec::json_null()), "was").unwrap_or(base_codec::json_null())
   debug_assert(field(was_j, "name") == "Encrypted Key" && field(was_j, "about") == "Old desc", "describe.was preserves original name and about")
+
+  // The cards say their words in the station's language as they are posted, the agent's reply stays English.
+  let said_in = fn(l : station_ops::Lang) -> ((String, Array[(String, String)]) -> String) {
+    fn(key : String, args : Array[(String, String)]) -> String { station_ops::tr_with_product(l, station_ops::stillfail_product(), key, args) }
+  }
+  let said_en = Some(said_in(station_ops::Lang::En))
+  let said_ja = Some(said_in(station_ops::Lang::Ja))
+  debug_assert(desc_card.text.contains("申请修改密钥") && desc_card.text.contains("Encrypted Key"), "describe card text in the default language: " + desc_card.text)
+  debug_assert(desc_card.reply_text.starts_with("Asked "), "describe reply to the agent stays English")
+  let desc_en = match request_describe_in_db(db, alice_caller, "w1", desc_args, now_ms + 21L, is_plain=false, lock_state=Some(lock_st), said=said_en) {
+    Ok(c) => c
+    Err(e) => panic("describe en failed: " + grant_error(e))
+  }
+  debug_assert(desc_en.text.contains("Request to change the name and description of secret “Encrypted Key”: Update") && desc_en.text.contains("New name: New Name") && desc_en.text.contains("New description: New desc"), "describe card text in en: " + desc_en.text)
+  debug_assert(desc_en.card_json.contains("\"Confirm the change\"") && desc_en.card_json.contains("\"Leave unchanged\""), "describe card options in en: " + desc_en.card_json)
+  debug_assert(desc_en.reply_text.starts_with("Asked "), "describe reply to the agent stays English in en")
+  let del_ja = match request_delete_in_db(db, alice_caller, "w1", del_args, now_ms + 30L, is_plain=false, lock_state=Some(lock_st), said=said_ja) {
+    Ok(c) => c
+    Err(e) => panic("delete ja failed: " + grant_error(e))
+  }
+  debug_assert(del_ja.text == station_ops::tr_with_product(station_ops::Lang::Ja, station_ops::stillfail_product(), "station.vault.card.removeTitle", [("name", "Encrypted Key"), ("reason", "Retire")]), "delete card text in ja: " + del_ja.text)
+  debug_assert(del_ja.reply_text.starts_with("Asked ") && del_ja.reply_text.contains("(request "), "delete reply to the agent stays English in ja")
+  let save_en = match request_save_in_db(db, alice_caller, "w1", staged_args, now_ms + 40L, false, Some(unsaved), lock_state=Some(lock_st), said=said_en) {
+    Ok(c) => c
+    Err(e) => panic("save en failed: " + grant_error(e))
+  }
+  debug_assert(save_en.text.contains("Request to save “Prod Token” (Token) to the vault: Keep") && save_en.text.contains("Description: Prod key"), "save card text in en: " + save_en.text)
+  debug_assert(save_en.card_json.contains("\"Save to the vault\"") && save_en.card_json.contains("\"Refuse\""), "save card options in en: " + save_en.card_json)
+  debug_assert(save_en.reply_text.starts_with("Asked "), "save reply to the agent stays English")
   db.close()
 }
 

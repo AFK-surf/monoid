@@ -390,6 +390,7 @@ pub struct Exporter {
   mut test_faults : Option[TestFaults]
   // Tests only: told a transcript's path once it was found, before it is opened to pack (`set_before_open`).
   mut before_open : Option[(String) -> Unit]
+  mut dir_stamp_age_sec : Option[Int64]
   run : String
   mut read : Int
   // Files and directories looked at for transcripts in this run (each lstat, listing and finder's ask): `looks`.
@@ -532,6 +533,7 @@ pub fn Exporter::new(
     manifest_heads_read: 0,
     test_faults: test_faults,
     before_open: None,
+    dir_stamp_age_sec: None,
     run: run_id,
     read: 0,
     looks: 0,
@@ -576,6 +578,11 @@ pub fn Exporter::new(
 /// it in between.
 pub fn Exporter::set_before_open(self : Exporter, hook : Option[(String) -> Unit]) -> Unit {
   self.before_open = hook
+}
+
+/// Tests only. Set the clock relative to each directory's ctime so a slow sweep cannot age the fixture.
+pub fn Exporter::set_dir_stamp_age_sec(self : Exporter, secs : Int64 = 0L) -> Unit {
+  self.dir_stamp_age_sec = Some(secs)
 }
 
 pub fn Exporter::set_test_faults(self : Exporter, faults : Option[TestFaults]) -> Unit {
@@ -4798,13 +4805,14 @@ fn Exporter::listing_checked(self : Exporter, dir : String) -> Result[Option[Arr
 fn Exporter::listing_with_stats_checked(
   self : Exporter,
   dir : String,
-  stats : Map[String, (String, Double, Int, Double)],
+  stats : TrDiscovery,
 ) -> Result[Option[Array[(String, String)]], Option[String]] {
   if self.test_faults.is_some() || self.files.looked.is_some() || !self.files.client.is_local() {
     return self.listing_checked(dir)
   }
   self.looks = self.looks + 1
-  match self.files.listing_with_stats(dir, stats) {
+  stats.before_read(self.files, dir)
+  match self.files.listing_with_stats(dir, stats.files) {
     Some(entries) => Ok(Some(entries))
     None => if c_dir_missing(dir) { Ok(None) } else { Err(None) }
   }
@@ -4816,7 +4824,7 @@ fn Exporter::walk_transcript_dir(
   add : (String) -> Unit,
   on_error : (String) -> Unit,
   on_unreadable_path : (String) -> Unit,
-  stats : Map[String, (String, Double, Int, Double)],
+  stats : TrDiscovery,
 ) -> Result[Unit, String] {
   let entries = match self.listing_with_stats_checked(dir, stats) {
     Ok(Some(es)) => es
@@ -4867,7 +4875,7 @@ fn Exporter::walk_brain_dir(
   add : (String) -> Unit,
   on_error : (String) -> Unit,
   on_unreadable_path : (String) -> Unit,
-  stats : Map[String, (String, Double, Int, Double)],
+  stats : TrDiscovery,
 ) -> Result[Unit, String] {
   let entries = match self.listing_with_stats_checked(dir, stats) {
     Ok(Some(es)) => es
@@ -5130,7 +5138,7 @@ fn Exporter::export_transcript_sessions(
   }
   let finder = locate::Finder::new(self.files.client, self.files.sep, cache_dirs=true)
   finder.enable_failed_dir_tracking(finder_readdir_err)
-  let discovered_lstat : Map[String, (String, Double, Int, Double)] = Map::new()
+  let discovery = TrDiscovery::new(false)
   let mut done_files = 0
   let mut done_bytes = 0L
   let mut truncated = false
@@ -5160,11 +5168,11 @@ fn Exporter::export_transcript_sessions(
     let (ws_st, agy, start) = match resumed {
       Some(r) => (r.ws_st, r.agy, sorted_at(r.ws_st.found_keys, r.cursor))
       None => {
-        let st = WsTrState::{ found: Map::new(), found_keys: [], unreadable_dirs: [], unreadable_paths: Map::new(), pack_failed: Map::new() }
+        let st = WsTrState::{ dir_stamps: discovery.dir_stamps, seen_files: Map::new(), found: Map::new(), found_keys: [], unreadable_dirs: [], unreadable_paths: Map::new(), pack_failed: Map::new() }
         let walked : Map[String, Bool] = Map::new()
         let found_agy : Array[(String, String)] = []
         for si in 0..<ws_sessions.length() {
-          match self.find_session_transcripts(ws_sessions[si], run_rows, finder, st, walked, None, discovered_lstat) {
+          match self.find_session_transcripts(ws_sessions[si], run_rows, finder, st, walked, None, discovery) {
             Ok(xs) => {
               for xi in 0..<xs.length() {
                 found_agy.push(xs[xi])
@@ -5211,9 +5219,9 @@ fn Exporter::export_transcript_sessions(
     let pending_tf : Array[Array[base_codec::Json]] = []
     for pi in start..<paths.length() {
       let path = paths[pi]
-      let looked = match discovered_lstat.get(path) {
+      let looked = match discovery.files.get(path) {
         Some(st) => {
-          let _ = discovered_lstat.remove(path)
+          let _ = discovery.files.remove(path)
           Ok(Some(st))
         }
         None => self.lstat_checked(path)
@@ -5326,7 +5334,7 @@ fn Exporter::find_session_transcripts(
   ws_st : WsTrState,
   walked : Map[String, Bool],
   agy_dir_cache : Option[Map[String, Result[Option[Map[String, Bool]], Unit]]],
-  discovered_lstat : Map[String, (String, Double, Int, Double)],
+  discovery : TrDiscovery,
 ) -> Result[Array[(String, String)], String] {
   let agy : Array[(String, String)] = []
   let add_unreadable_dir = fn(d : String) -> Unit { arr_push_unique_str(ws_st.unreadable_dirs, d) }
@@ -5410,9 +5418,12 @@ fn Exporter::find_session_transcripts(
       let (path, kind) = located[li]
       // As `fs.stat` says the path is there or not, by an lstat of this process where that settles it (kept for the
       // scan below, which would lstat it again): a file or directory is there, nothing at all is not.
+      if discovery.stamp_dirs {
+        discovery.before_read(self.files, self.files.dir_of(path))
+      }
       let actual = match self.lstat_checked(path) {
         Ok(Some(("file", size, mode, mtime))) => {
-          discovered_lstat.set(path, ("file", size, mode, mtime))
+          discovery.files.set(path, ("file", size, mode, mtime))
           path
         }
         Ok(Some(("dir", _, _, _))) => path
@@ -5436,7 +5447,7 @@ fn Exporter::find_session_transcripts(
         let sub = self.files.join([self.files.dir_of(path), id])
         match self.lstat_checked(sub) {
           Ok(Some(("dir", _, _, _))) => {
-            match self.walk_transcript_dir(sub, add_path, add_unreadable_dir, add_unreadable_path, discovered_lstat) {
+            match self.walk_transcript_dir(sub, add_path, add_unreadable_dir, add_unreadable_path, discovery) {
               Ok(()) => ()
               Err(e) => return Err(e)
             }
@@ -5469,7 +5480,7 @@ fn Exporter::find_session_transcripts(
           let listed = match cache.get(dir) {
             Some(l) => l
             None => {
-              let l = match self.listing_with_stats_checked(dir, discovered_lstat) {
+              let l = match self.listing_with_stats_checked(dir, discovery) {
                 Ok(Some(entries)) => {
                   let names : Map[String, Bool] = Map::new()
                   for ei in 0..<entries.length() {
@@ -5498,7 +5509,7 @@ fn Exporter::find_session_transcripts(
         None =>
         match self.lstat_checked(path) {
           Ok(Some(("file", size, mode, mtime))) => {
-            discovered_lstat.set(path, ("file", size, mode, mtime))
+            discovery.files.set(path, ("file", size, mode, mtime))
             true
           }
           Ok(Some(_)) => true
@@ -5530,7 +5541,7 @@ fn Exporter::find_session_transcripts(
     match self.lstat_checked(brain) {
       Ok(Some(("dir", _, _, _))) => {
         if self.files.is_transcript_path(self.data_dir, brain) {
-          match self.walk_brain_dir(brain, [], add_found, add_unreadable_dir, add_unreadable_path, discovered_lstat) {
+          match self.walk_brain_dir(brain, [], add_found, add_unreadable_dir, add_unreadable_path, discovery) {
             Ok(()) => ()
             Err(e) => return Err(e)
           }
@@ -5543,7 +5554,43 @@ fn Exporter::find_session_transcripts(
   Ok(agy)
 }
 
+// Listings and the stats they supply can serve several workspaces in one pass. Take the
+// first stamp before reading any entry, even when that first stamp cannot be used.
+struct TrDiscovery {
+  files : Map[String, (String, Double, Int, Double)]
+  stamp_dirs : Bool
+  dir_stamp_age_sec : Option[Int64]
+  attempted : Map[String, Bool]
+  dir_stamps : Map[String, Bytes]
+}
+
+fn TrDiscovery::new(stamp_dirs : Bool, dir_stamp_age_sec : Option[Int64] = None) -> TrDiscovery {
+  TrDiscovery::{ files: Map::new(), stamp_dirs, dir_stamp_age_sec, attempted: Map::new(), dir_stamps: Map::new() }
+}
+
+fn TrDiscovery::before_read(self : TrDiscovery, files : Files, dir : String) -> Unit {
+  if !self.stamp_dirs || self.attempted.contains(dir) {
+    return
+  }
+  self.attempted.set(dir, true)
+  // A change in the same clock tick can leave both timestamps unchanged.
+  match files.dir_stamp(dir) {
+    Some((stamp, changed, realtime)) => {
+      let now = match self.dir_stamp_age_sec {
+        Some(age) => changed + age
+        None => realtime
+      }
+      if changed <= now - 2L {
+        self.dir_stamps.set(dir, stamp)
+      }
+    }
+    None => ()
+  }
+}
+
 struct WsTrState {
+  dir_stamps : Map[String, Bytes]
+  seen_files : Map[String, Bool]
   found : Map[String, Option[String]]
   found_keys : Array[String]
   unreadable_dirs : Array[String]
@@ -5634,7 +5681,7 @@ fn Exporter::export_transcripts(
   // database, its `.db-wal` and its annotation are found only where named, instead of looking for each by itself.
   let agy_dir_cache : Map[String, Result[Option[Map[String, Bool]], Unit]] = Map::new()
   // What the look for a transcript found of it (`lstat_checked`'s answer of a file), taken once by the scan.
-  let discovered_lstat : Map[String, (String, Double, Int, Double)] = Map::new()
+  let discovery = TrDiscovery::new(self.test_faults.is_none() && self.files.can_stamp_dirs(), dir_stamp_age_sec=self.dir_stamp_age_sec)
   let finder_over = fn() -> Result[Unit, String] {
     match self.test_faults {
       Some(f) => {
@@ -5692,7 +5739,7 @@ fn Exporter::export_transcripts(
           Ok(()) => ()
           Err(e) => return Err(e)
         }
-        let st = WsTrState::{ found: Map::new(), found_keys: [], unreadable_dirs: [], unreadable_paths: Map::new(), pack_failed: Map::new() }
+        let st = WsTrState::{ dir_stamps: discovery.dir_stamps, seen_files: Map::new(), found: Map::new(), found_keys: [], unreadable_dirs: [], unreadable_paths: Map::new(), pack_failed: Map::new() }
         let ws_sessions = match sess_by_ws.get(ws) {
           Some(xs) => xs
           None => []
@@ -5700,7 +5747,7 @@ fn Exporter::export_transcripts(
         // (sessions of one workspace sharing a brain walk it once)
         let walked : Map[String, Bool] = Map::new()
         for si in 0..<ws_sessions.length() {
-          match self.find_session_transcripts(ws_sessions[si], run_rows, finder, st, walked, Some(agy_dir_cache), discovered_lstat) {
+          match self.find_session_transcripts(ws_sessions[si], run_rows, finder, st, walked, Some(agy_dir_cache), discovery) {
             Ok(_) => ()
             Err(e) => return Err(e)
           }
@@ -5746,16 +5793,16 @@ fn Exporter::export_transcripts(
     }
     if !from_cache {
       for pi in 0..<start {
-        let _ = discovered_lstat.remove(paths[pi])
+        let _ = discovery.files.remove(paths[pi])
       }
     }
     // The rows this workspace's scan writes, a statement a hundred, written as it ends (each path once: `paths` is a set).
     let pending_tf : Array[Array[base_codec::Json]] = []
     for pi in start..<paths.length() {
       let path = paths[pi]
-      let looked = match discovered_lstat.get(path) {
+      let looked = match discovery.files.get(path) {
         Some(st) => {
-          let _ = discovered_lstat.remove(path)
+          let _ = discovery.files.remove(path)
           Ok(Some(st))
         }
         None => self.lstat_checked(path)
@@ -5790,6 +5837,7 @@ fn Exporter::export_transcripts(
       }
       if unchanged {
         active.set(path, true)
+        ws_st.seen_files.set(path, true)
         continue
       }
       if done_files > 0 && (done_files >= self.transcript_pass_files || done_bytes >= self.transcript_pass_bytes.to_int64()) {
@@ -5802,6 +5850,7 @@ fn Exporter::export_transcripts(
       match self.pack_transcript(ws, path, room, size, m, mtime_ms, existing_by_path.contains(path), pending_tf, say) {
         Ok(Some(n)) => {
           active.set(path, true)
+          ws_st.seen_files.set(path, true)
           done_files = done_files + 1
           done_bytes = done_bytes + n
         }
@@ -5827,7 +5876,34 @@ fn Exporter::export_transcripts(
     // A row's path behind the cursor counts as seen while it is a file (what an earlier pass found unreadable, read
     // now, is no longer). A pass cut short in this workspace deletes only pruned brain caches, so it looks at those
     // alone, and at nothing where no row is one.
+    // Only existence and kind matter behind the cursor. In-place writes do not change
+    // the parent, so the forward scan above must still check each file.
+    let behind_dir_ok : Map[String, Bool] = Map::new()
     let behind = fn(path : String) -> Unit {
+      if from_cache && discovery.stamp_dirs && ws_st.seen_files.contains(path) && !ws_st.unreadable_paths.contains(path) {
+        let parent = self.files.dir_of(path)
+        let unchanged = match behind_dir_ok.get(parent) {
+          Some(ok) => ok
+          None => {
+            let ok = match ws_st.dir_stamps.get(parent) {
+              Some(saved) => {
+                self.looks = self.looks + 1
+                match self.files.dir_stamp(parent) {
+                  Some((cur, _, _)) => cur == saved
+                  None => false
+                }
+              }
+              None => false
+            }
+            behind_dir_ok.set(parent, ok)
+            ok
+          }
+        }
+        if unchanged {
+          active.set(path, true)
+          return
+        }
+      }
       match self.lstat_checked(path) {
         Ok(Some(("file", _, _, _))) => {
           active.set(path, true)

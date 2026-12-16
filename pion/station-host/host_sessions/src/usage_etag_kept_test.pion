@@ -31,7 +31,7 @@ struct UekEnv {
 }
 
 fn uek_env(name : String) -> UekEnv {
-  let dir = "/tmp/usage-etag-kept-" + host_shim::pid().to_string() + "-" + name
+  let dir = station_sys::tmpdir() + "/usage-etag-kept-" + host_shim::pid().to_string() + "-" + name
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   uek_must(station_store::init_schema(db, now_ms=1000L).is_ok(), "init_schema")
@@ -40,7 +40,7 @@ fn uek_env(name : String) -> UekEnv {
 }
 
 fn uek_viewer(workspace : String, home : Bool) -> host_mesh::Viewer {
-  host_mesh::Viewer::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: workspace, device: "d1", home: home, lock_base: None, lock_proof: None }
+  host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: workspace, device: "d1", home: home, lock_base: None, lock_proof: None }
 }
 
 fn uek_heads(inm : Option[String], sse : Bool) -> String {

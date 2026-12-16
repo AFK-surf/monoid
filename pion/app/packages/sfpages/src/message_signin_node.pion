@@ -371,9 +371,9 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
         p.width_share(.Is(1.0), loc="src/sfpages/message_signin_node.pion@stillfail") |> ignore
         p.box(fn(col) {
           sf::style_node(col, fn() { signin_foot_room() }, loc="src/sfpages/message_signin_node.pion@stillfail")
-          // (Comma's: each 16pt in and 72pt at least, its words its own, the quiet ones Plain)
-          let cpx : Option[Double] = if comma { Some(12.0) } else { Option::None }
-          let cmw : Option[Double] = if comma { Some(72.0) } else { Option::None }
+          // (Comma's: with the shared action padding and minimum width, its words its own, the quiet ones Plain)
+          let cpx : Option[Double] = if comma { Some(settings::comma_ask_btn_pad_x) } else { Option::None }
+          let cmw : Option[Double] = if comma { Some(settings::comma_ask_btn_min_w) } else { Option::None }
           let toned = fn(tone : sf::Tone) -> sf::Tone {
             if comma && tone == sf::Tone::Ghost { sf::Tone::Plain } else { tone }
           }

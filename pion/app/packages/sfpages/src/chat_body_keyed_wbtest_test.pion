@@ -4,6 +4,7 @@ import "collections"
 import "core"
 import "core_bus"
 import "settings"
+import "motion"
 import "sf"
 import "sfbase"
 import "signals"
@@ -424,9 +425,17 @@ test "outbox and message sharing a sent_as key on the same frame never duplicate
     if chat_jump_target(keyed.read(), 4.0).2 != None { panic("outbox indexed as a message") }
     if keyed.read().said_seqs("o:local:1") != None { panic("outbox is not a message") }
     sending_sig.set([])
+    let count = signals::computed(fn(_) { (keyed.slices)("o:local:1") })
+    if count.get() != 1 { panic("pending row") }
     // Frame 2: m4 (outgoing="out-1") enters messages while out-1 is STILL in outbox!
-    let m4 : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t4")), ("outgoing", codec::Json::String("out-1")), ("authorKind", codec::Json::String("person")), ("mine", codec::Json::True), ("text", codec::Json::String("为啥不做成大圆角"))]))
+    let m4 : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t4")), ("outgoing", codec::Json::String("out-1")), ("authorKind", codec::Json::String("agent")), ("md", codec::Json::Array([body_para("first"),body_para("last")])), ("text", codec::Json::String("为啥不做成大圆角"))]))
     list.put(keyed_key(m4), m4)
+    if count.get() != 2 { panic("same-key takeover did not invalidate slices") }
+    list.drop(keyed_key(m4))
+    if count.get() != 1 { panic("owner cleared") }
+    list.put(keyed_key(m4), m4)
+    if count.get() != 2 { panic("second takeover") }
+    count.dispose()
     keys2 = (keyed.keys)()
     if keyed.read().said_seqs("o:local:1") != Some((4.0, 4.0)) { panic("message took over the outbox key") }
     if chat_jump_target(keyed.read(), 4.0).2 != Some("o:local:1") { panic("outbox takeover under the same key") }
@@ -940,4 +949,178 @@ test "find batches hits per NoticeGroup and jump greatest covers group last_noti
     panic("expected all hits inside NoticeGroup to be counted")
   }
   (list.rest_unwatched)()
+}
+
+///|
+/// The card callback runs inside both per-message computeds for the answered message.
+/// Count those readers separately from the row and the header without adding probes to the list.
+test "a keyed chat updates positions without rebuilding message keys and slices" {
+  sfbase::reset()
+  reset()
+  let chat = scale_chat(4)
+  let messages = settings::items(Some(chat), "messages")
+  let items = keyed_of(chat)
+  let first = keyed_key(messages[0])
+  let second = keyed_key(messages[1])
+  items.drop(first)
+  let base = sfbase::ChatView::{ ..sfbase::chat_view_made(chat), messages: [], more: false, newer: false }
+  let head = signals::signal_ref(base)
+  let pending : signals::Signal[Array[sfbase::LocalSent]] = signals::signal_ref([])
+  let epoch = signals::signal(0)
+  let era = signals::computed(fn(_) { epoch.get() }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail")
+  let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let answer = sfbase::message_of(messages[1])
+  let card = signals::signal_ref(Some((second, answer)))
+  let reads : Array[(Int, Int)] = []
+  let body = chat_body_keyed(kept, era, fn() { head.get() }, sfbase::chat_messages_of(items), sending=fn() { pending.get() }, card=fn() {
+    if signals::active_sub() is Some(node) {
+      reads.push((node.id, node.gen))
+    }
+    card.get()
+  })
+  let watch = signals::watch(fn() { })
+  watch.read(fn() {
+    // The first read asks which message has the card, then asks for that message's keys.
+    let initial = (body.keys)()
+    if initial != ["m:t2", "m:t3", "m:t4"] || reads.length() != 2 { panic("card key readers") }
+    let key_reader = reads[1]
+    reads.clear()
+    let slices = (body.slices)("m:t2")
+    if reads.length() != 1 { panic("card slice reader") }
+    let slice_reader = reads[0]
+    let row = fn(k : String) {
+      guard (body.row)(k) is Some(r) else { panic("missing row " + k) }
+      r
+    }
+    let check = fn(why : String, keys : Array[String], changes : Int) {
+      if (body.keys)() != keys { panic(why + " keys") }
+      if (body.slices)("m:t2") != slices || row("m:t2").slices() != slices { panic(why + " slices") }
+      let key_reads = collections::arr_filter(reads, fn(n) { n == key_reader }).length()
+      let slice_reads = collections::arr_filter(reads, fn(n) { n == slice_reader }).length()
+      if key_reads != changes || slice_reads != 0 { panic("\{why}: keys \{key_reads}, slices \{slice_reads}") }
+      reads.clear()
+    }
+    if row("m:t2").gap != .NoGap { panic("first gap") }
+    reads.clear()
+    let all = ["m:t1", "m:t2", "m:t3", "m:t4"]
+    items.put(first, messages[0], before=Some(second))
+    check("prepend", all, 0)
+    if row("m:t1").gap != .NoGap || row("m:t2").gap != .Apart { panic("gap after prepend") }
+    let sent = sfbase::LocalSent::{
+      row: sfbase::Outgoing::{ ..chat_body_no_out, id: "local:1", text: "next", joined: true, state: "sending" },
+      before: collections::ordered_map_new(),
+      newest: 4.0,
+    }
+    pending.set([sent])
+    let with_sent = ["m:t1", "m:t2", "m:t3", "m:t4", "o:local:1"]
+    check("send", with_sent, 0)
+    guard row("m:t4").entry is .Said(m) && m.followed else { panic("missing joined send") }
+    let next = scale_message(6, "next")
+    items.put(keyed_key(next), next)
+    check("take over", with_sent, 1)
+    guard row("o:local:1").entry is .Said(taken) && taken.seq == 6.0 else { panic("duplicate sent key") }
+    guard row("m:t4").entry is .Said(old) && !old.followed else { panic("stale followed") }
+    pending.set([])
+    check("acknowledge", with_sent, 0)
+    head.set(sfbase::ChatView::{ ..base, unread_line: Some(2.0) })
+    check("unread", ["m:t1", "line", "m:t2", "m:t3", "m:t4", "o:local:1"], 1)
+    kept.sent.set(1.0, "one")
+    epoch.set(1)
+    check("kept", ["o:one", "line", "m:t2", "m:t3", "m:t4", "o:local:1"], 1)
+    let third = keyed_key(messages[2])
+    card.set(Some((third, sfbase::Message::{ ..sfbase::message_of(messages[2]), ts: "answer" })))
+    if !(body.keys)().contains("m:answer") || (body.row)("m:t3") is Some(_) { panic("card moved") }
+    if (body.slices)("m:answer") != row("m:answer").slices() { panic("new card slices") }
+    reads.clear()
+    card.set(Some((second, answer)))
+    if !(body.keys)().contains("m:t3") || (body.slices)("m:t2") != slices { panic("card returned") }
+    if collections::arr_filter(reads, fn(n) { n == key_reader }).length() != 1 ||
+    collections::arr_filter(reads, fn(n) { n == slice_reader }).length() != 1 { panic("card readers did not move back") }
+  })
+  watch.stop()
+  (body.rest_unwatched)()
+  let notices = [keyed_notice_msg(7, "one"), keyed_notice_msg(8, "two")]
+  items.reset(collections::arr_map(notices, keyed_key), collections::ordered_map_from_array(collections::arr_map(notices, fn(m) { (keyed_key(m), m) })))
+  card.set(None)
+  head.set(base)
+  let resumed = signals::watch(fn() { })
+  resumed.read(fn() {
+    if (body.keys)() != ["m:t7"] || (body.row)("m:t2") is Some(_) { panic("stale rows after window change") }
+    if body.read().said_seqs("m:t7") != Some((7.0, 8.0)) || (body.slices)("m:t7") != 1 { panic("folded notices") }
+    items.drop(keyed_key(notices[0]))
+    if (body.keys)() != ["m:t8"] || (body.row)("m:t7") is Some(_) { panic("evicted notice") }
+  })
+  resumed.stop()
+  (body.rest_unwatched)()
+}
+
+///|
+test "notice groups span chunks, change under stable keys and release readers" {
+  sfbase::reset()
+  reset()
+  let base = scale_chat(63)
+  let items = keyed_of(base)
+  let head = sfbase::chat_view_made(base)
+  let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let era = signals::computed(fn(_) { 0 })
+  let body = chat_body_keyed(kept, era, fn() { head }, sfbase::chat_messages_of(items), sending=fn() { [] })
+  let put = fn(m : codec::Json) { items.put(keyed_key(m), m) }
+  let first = (body.groups_ver)()
+  put(keyed_notice_msg(64,"one"))
+  if first < 1 || (body.groups_ver)() != first { panic("ordinary append changed groups") }
+  put(keyed_notice_msg(65,"two"))
+  let folded = (body.groups_ver)()
+  let keys = (body.keys)()
+  if folded <= first || keys.contains("m:t65") || body.read().said_seqs("m:t64") != Some((64.0,65.0)) { panic("merge") }
+  put(keyed_notice_msg(66,"three"))
+  let grown = (body.groups_ver)()
+  if grown <= folded || keys != (body.keys)() || body.read().said_seqs("m:t64") != Some((64.0,66.0)) { panic("stable keys") }
+  put(scale_message(65, "break"))
+  if (body.groups_ver)() <= grown || !(body.keys)().contains("m:t66") { panic("split") }
+  (body.rest_unwatched)()
+  if era.watched() { panic("chunk kept the message key readers alive") }
+  era.dispose()
+}
+
+///|
+test "arrival kinds survive growth and are pruned on replacement or deletion" {
+  let kinds : collections::OrderedMap[String, motion::StageArrivalKind] = collections::ordered_map_new()
+  kinds.set("a", .ArrivalLive)
+  kinds.set("b", .ArrivalLocalSend)
+  let old = ["older","a","b"]
+  let grown = ["older","x","a","b","y"]
+  if !chat_keys_kept(Some(old),grown) { panic("history and tail") }
+  chat_prune_arrivals(kinds,Some(old),grown)
+  if kinds.length() != 2 { panic("retained kinds") }
+  let replaced = ["older","x","z","b","y","c"]
+  chat_prune_arrivals(kinds,Some(grown),replaced)
+  if kinds.length() != 1 || kinds.get("b") is None { panic("longer replacement") }
+  chat_prune_arrivals(kinds,Some(replaced),["older"])
+  if !kinds.is_empty() { panic("deleted") }
+}
+
+///|
+test "row insertion commits seen keys only after the complete old order matches" {
+  let owners : collections::OrderedMap[String, String] = collections::ordered_map_new()
+  let prev = ["older", "a", "b", "out"]
+  let seen = collections::ordered_map_from_array([("older", true), ("a", true), ("b", true), ("out", true)])
+  let reject = fn(rows : Array[(Array[String], Bool)]) {
+    if chat_insert_rows([rows], ["older"], ["out"], owners, prev, seen) is Some(_) {
+      panic("accepted invalid insertion")
+    }
+    if seen.keys() != prev { panic("partial insertion changed the seen keys") }
+  }
+  reject([(["x"], false), (["b"], false), (["a"], false)])
+  reject([(["x"], false), (["y"], false), (["a"], false)])
+  reject([(["x"], false), (["x"], false), (["a"], false), (["b"], false)])
+  reject([(["a"], false), (["b"], false), (["a"], false)])
+  reject([(["x"], true), (["a"], false), (["b"], false)])
+  reject([(["line", "x"], false), (["a"], false), (["b"], false)])
+  reject([(["s:x"], false), (["a"], false), (["b"], false)])
+  let blocks = [[(["x"], false), (["a"], false)], [(["b"], false), (["y"], false)]]
+  let next = chat_insert_rows(blocks, ["older"], ["out"], owners, prev, seen)
+  if next != Some(["older", "x", "a", "b", "y", "out"]) || seen.length() != 6 {
+    panic("lost an end or an inserted key")
+  }
+  if prev != ["older", "a", "b", "out"] { panic("mutated previous keys") }
 }

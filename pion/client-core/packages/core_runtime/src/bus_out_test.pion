@@ -7,6 +7,7 @@ import "protocol"
 /// (test-only) what crossed, as the core's JSON again.
 fn bo_base(j : core_bus::BusJson) -> base_codec::Json {
   match j {
+    core_bus::BusJson::RawJson(s, _) => match base_codec::json_parse(s) { base_codec::JsonParseResult::Ok(v) => v; _ => panic("invalid Markdown") }
     core_bus::BusJson::Null => base_codec::Json::Null
     core_bus::BusJson::Bool(b) => base_codec::Json::Bool(b)
     core_bus::BusJson::Num(d, r) => base_codec::Json::Num(d, r)

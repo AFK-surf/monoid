@@ -12,8 +12,6 @@ import { DEVICE_GLOBAL_TOPIC_SET } from "../../../client/device-topics.ts";
 
 /** What a UI can subscribe to (`Topic` in client/core-ts/src/protocol.ts). */
 export type Topic =
-  | { topic: "decisionForm"; station: string; form: string }
-  | { topic: "policyForm"; station: string; form: string }
   | { topic: "agentEnvForm"; station: string; form: string }
   | { topic: "profileFlow"; station: string; form: string }
   | { topic: "connectFlow"; station: string; form: string }
@@ -871,6 +869,8 @@ export class CoreClient {
 
   #receive(data: unknown): void {
     if (typeof data !== "object" || data === null) return;
+    if (typeof (data as { bootProgress?: { loaded?: unknown } }).bootProgress?.loaded === "number") return;
+    if ((data as { coreReady?: unknown }).coreReady === true) return;
     this.#heard++;
     const message = data as { id?: number; ok?: unknown; value?: unknown; bytes?: Uint8Array; delta?: DeltaOp[]; waiting?: boolean; error?: ErrorBody; fatal?: string; fault?: WorkerFault; retired?: boolean; rejoin?: boolean };
     // A newer build's core took over: this page is of the older build, so it loads the newer one.

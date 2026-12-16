@@ -1,0 +1,28 @@
+import "sfbase"
+import "sffixture"
+import "signals"
+
+test "share_stand gates built-in share card export until both carried share font weights arrive" {
+  let src = sffixture::fixture("settings")
+  let regular = signals::ref_new("".to_bytes())
+  let semibold = signals::ref_new("".to_bytes())
+  let carried = fn() { [(regular.v, 400), (semibold.v, 600)] }
+  sfbase::register_share_files(carried)
+  match share_stand(src) {
+    .LooksGoing(_) => ()
+    _ => panic("share_stand must return LooksGoing while both share weights are missing")
+  }
+  regular.v = "w400".to_bytes()
+  sfbase::register_share_files(carried)
+  match share_stand(src) {
+    .LooksGoing(_) => ()
+    _ => panic("share_stand must return LooksGoing while one share weight is still missing")
+  }
+  semibold.v = "w600".to_bytes()
+  sfbase::register_share_files(carried)
+  match share_stand(src) {
+    .LooksReady => ()
+    _ => panic("share_stand must return LooksReady once both share weights arrive")
+  }
+  sfbase::register_share_files(fn() { [] })
+}

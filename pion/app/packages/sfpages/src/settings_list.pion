@@ -202,8 +202,7 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   if ui::platform() != 4 || settings::experimental_on(core, "plugins") || sfbase::speech_can().native {
     work_rows.push(settings_row(.Plugins, "plugins", "boxes", sf::t("web-pages.plugins.title"), words="插件 外掛 plugins extensions bitwarden vaultwarden"))
   }
-  // (自动决策 is 归档's: its one decision, whether a chat is done, is what archiving and its hint go by)
-  work_rows.push(settings_row(.Archiving, "archiving", "archive", sf::t("web-pages.archiving.titleWithDecisions"), words=settings_words_archiving + " " + sf::t("web-pages.automaticDecisions.title") + " " + settings_words_decisions))
+  work_rows.push(settings_row(.Archiving, "archiving", "archive", sf::t("web-pages.archiving.title"), words=settings_words_archiving))
   work_rows.push(settings_row(.Backup, "backup", "disk", sf::t("web-pages.backup.title"), words=settings_words_backup))
   work_rows.push(settings_row(.Usage, "usage", "chart", sf::t("android-settings.home.usage"), words=settings_words_usage))
   parts.push(SettingsPart::{ key: "work", heading: sf::t("web-pages.settings.group.work"), rows: work_rows })
@@ -327,7 +326,6 @@ pub fn settings_row_of(r : settings::Route) -> settings::Route {
     .Profile(_, _) | .NewProfile(_) | .ProfileAccount(_) | .ProfilesOverview | .ProfilesManage(_) => .Profiles("")
     .Connects(_) | .Connect(_, _) => .Connects("")
     .Memory(_) | .MemoryDoc(_, _, _) => .Memories
-    .AutoDecisions | .AutoCompletion | .AutoPolicy(_) => .Archiving
     .StationArchiving(_) => .Archiving
     .StationBackup(_) => .Backup
     .UsagePrices(_) => .Usage
@@ -364,7 +362,7 @@ pub fn settings_search_toggle() -> Unit {
   if signals::untracked(settings_search_shown) {
     settings_search_reset()
   } else {
-    settings_search_open.set(true)
+    view::transition(fn() { settings_search_open.set(true) })
   }
 }
 
@@ -374,8 +372,12 @@ pub fn settings_search_button_node(a : view::View) -> Unit {
 }
 
 ///|
+pub fn settings_search_text() -> String {
+  settings_search_field.text()
+}
+
 pub fn settings_search_reset() -> Unit {
-  if settings_search_open.untracked() { settings_search_open.set(false) }
+  if settings_search_open.untracked() { view::transition(fn() { settings_search_open.set(false) }) }
   settings_search_field.set("")
   settings_search_picked.set("")
   settings_search_active.set("")
@@ -497,12 +499,14 @@ pub fn settings_search_node(parent : view::View, at? : sf::ListAt, page? : Bool,
     }, submitted?=submitted, step?=if steps { Some(step) } else { Option::None }, step_can=fn() { !found().is_empty() }, escape=fn() {
       if own.text() == "" {
         if focus_on_open == Some(true) && settings_search_open.untracked() {
-          settings_search_open.set(false)
+          view::transition(fn() { settings_search_open.set(false) })
           true
         } else { false }
       } else {
         own.set("")
-        settings_search_reset()
+        settings_search_field.set("")
+        settings_search_picked.set("")
+        settings_search_active.set("")
         true
       }
     }, cleared=fn() {
@@ -590,7 +594,7 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
     "profiles" =>
     [("quota", sf::t("android-settings.quota.title"), .ProfilesOverview, "额度 配额 用量池 速率 概览 allowance quota pool overview"), ("manage", sf::t("web-pages.profiles.sharing.title"), .ProfilesManage(""), "批量管理 共享 迁移 刷新额度 删除 batch manage share move refresh delete"), ("add", sf::t("android-misc.bar.action.profiles"), .Profiles(""), "添加账号 添加 Profile 登录 Claude Codex Gemini OpenAI Anthropic API")]
     "archiving" =>
-    [("suggest", sf::t("web-pages.appearance.archive.title"), .Archiving, "提示归档 做完就提示 按模型判断 archive hint suggest"), ("automatic", sf::t("web-pages.archiving.auto.title"), .Archiving, "自动归档 空闲天数 Slack 归档 idle days auto archive"), ("completion", sf::t("web-pages.automaticDecisions.completion"), .AutoCompletion, "归档建议 归档策略 完成判断 模型判断 自动决策 archive policy completion automatic decisions")]
+    [("suggest", sf::t("web-pages.appearance.archive.title"), .Archiving, "提示归档 做完就提示 archive hint suggest"), ("automatic", sf::t("web-pages.archiving.auto.title"), .Archiving, "自动归档 空闲天数 Slack 归档 idle days auto archive")]
     "backup" =>
     [("batch", sf::t("web-pages.backup.batch.title"), .Backup, "统一备份设置 批量应用 自动互备 备份方式 unified backup mode"), ("s3", sf::t("web-pages.stations.copies.s3Heading"), .Backup, "R2 S3 Cloudflare 对象存储 加密密钥 恢复密钥 object storage")]
     "usage" => [("prices", sf::t("android-misc.usage.prices"), .UsagePrices(7), "价目表 模型单价 价格 计费 Token price rate model cost")]
@@ -753,7 +757,7 @@ fn settings_found(parts : Array[SettingsPart], core : settings::Core, here : set
       }
       let named = parent_matched && all_words
       for child in settings_search_children(row, core, here, wide) {
-        // (unless the words, read together, name it and not its row: 自动 归档 finds 自动归档 under 归档与自动决策,
+        // (unless the words, read together, name it and not its row: 自动 归档 finds 自动归档 under 归档,
         // where 归档 shows the row alone, as 通知 shows 通知, not 通知类别)
         let joined = words.join("")
         if named && child.route == row.route && !(utf16::to_lower(child.title).contains(joined) && !own_lower.contains(joined)) {
@@ -786,9 +790,6 @@ fn settings_found(parts : Array[SettingsPart], core : settings::Core, here : set
 
 ///|
 // moved to 00_init_order.pion: settings_words_profiles
-
-///|
-// moved to 00_init_order.pion: settings_words_decisions
 
 ///|
 // moved to 00_init_order.pion: settings_words_memory
@@ -1010,6 +1011,9 @@ fn settings_side_row_node(parent : view::View, key : String, row_of : (String) -
       }
     }, loc="src/sfpages/settings_list.pion@stillfail")
     o.box(fn(r) {
+      r.reacts(fn() { settings_search_active.get() == key }, at_start=false, fn(active) {
+        if active { r.tree.show_in_sight(r.id()) }
+      })
       sf::style_node(r, fn() { sf::side_row_at(at).then(settings_side_across()).then(sf::row_least_h()) }, loc="src/sfpages/settings_list.pion@stillfail")
       r.fits(.Is(true), loc="src/sfpages/settings_list.pion@stillfail") |> ignore
       sf::presses_node(r, fn() {
@@ -1172,7 +1176,9 @@ pub fn settings_home_node(v : view::View, core : settings::Core, here : () -> se
     }
     all
   }
-  sf::page_node(v, fn() { sf::t("android-settings.title") }, on_back=fn() { settings_search_reset(); on_back() }, actions?=if comma { Some(settings_search_button_node) } else { Option::None }, frame=frame, blocks, fn(block, id) {
+  let scroll = view::Scroll::list()
+  v.reacts(settings_search_text, at_start=false, fn(_) { scroll.put(0.0) })
+  sf::page_node(v, fn() { sf::t("android-settings.title") }, scroll=scroll, on_back=fn() { settings_search_reset(); on_back() }, actions?=if comma { Some(settings_search_button_node) } else { Option::None }, frame=frame, blocks, fn(block, id) {
     if id == "settings-search" {
       // (what it finds, as a key is pressed in it: Enter opens the first)
       settings_search_node(block, focus_on_open=comma, results=fn() {
@@ -1209,6 +1215,8 @@ fn settings_row_node(v : view::View, core : settings::Core, here : () -> setting
   let row = fn() { row_now.get() }
   let said = fn(f : (SettingsRow) -> String) { fn() { collections::opt_map(row(), f).unwrap_or("") } }
   let shown = signals::untracked(row)
+  let comma = sf::comma_look_now()
+  let identity = collections::opt_map(shown, fn(r) { !(r.lead is Icon(_)) }).unwrap_or(false)
   let lead : sf::RowLead = match collections::opt_map(shown, fn(r) { r.lead }) {
     Some(Icon(name)) => .LeadIcon(name)
     Some(SettingsLead::Person) =>
@@ -1218,7 +1226,10 @@ fn settings_row_node(v : view::View, core : settings::Core, here : () -> setting
         if p == "" { "" } else { (core.picture)(p, stint()) }
       }, sf::identity_mark, loc="src/sfpages/settings_list.pion@stillfail")
     })
-    Some(Space(_, _)) => .LeadTile(fn(l) { settings_space_node(l, row, stint) })
+    Some(Space(_, _)) => {
+      let mark = fn(l : view::View) { settings_space_node(l, row, stint) }
+      if comma { .LeadMade(mark) } else { .LeadTile(mark) }
+    }
     None => .NoLead
   }
   sf::link_row_node(v, said(fn(r) { r.title }), fn() {
@@ -1226,7 +1237,7 @@ fn settings_row_node(v : view::View, core : settings::Core, here : () -> setting
       Some(r) => settings_search_chose(r, open)
       None => ()
     }
-  }, value=said(fn(r) { if r.key.starts_with("find/") { "" } else { r.value } }), value_bad=fn() { collections::opt_map(row(), fn(r) { r.bad }).unwrap_or(false) }, value_dot=fn() { collections::opt_map(row(), fn(r) { r.dot }).unwrap_or(false) }, note=said(fn(r) { r.line }), strong=collections::opt_map(shown, fn(r) { !(r.lead is Icon(_)) }).unwrap_or(false), note_cut=collections::opt_map(shown, fn(r) { r.lead is Space(_, _) }).unwrap_or(false), lead=lead, loc="src/sfpages/settings_list.pion@stillfail")
+  }, value=said(fn(r) { if r.key.starts_with("find/") { "" } else { r.value } }), value_bad=fn() { collections::opt_map(row(), fn(r) { r.bad }).unwrap_or(false) }, value_dot=fn() { collections::opt_map(row(), fn(r) { r.dot }).unwrap_or(false) }, note=said(fn(r) { r.line }), strong=identity, face=comma && identity, note_cut=collections::opt_map(shown, fn(r) { r.lead is Space(_, _) }).unwrap_or(false), lead=lead, loc="src/sfpages/settings_list.pion@stillfail")
 }
 
 ///|
@@ -1249,16 +1260,16 @@ fn settings_space_node(parent : view::View, row : () -> Option[SettingsRow], sti
     t
     .width(.By(side), loc="src/sfpages/settings_list.pion@stillfail")
     .height(.By(side), loc="src/sfpages/settings_list.pion@stillfail")
-    .radius(.By(fn() { ui::tree_theme().corner(sf::small_radius) }), loc="src/sfpages/settings_list.pion@stillfail")
-    // (the row's lead tile (LeadTile): the ladder's inset (8) from its start, top and foot, concentric with its corners
-    // there, the small block's 10)
+    .radius(.By(fn() { if sf::comma_look_now() { sf::comma_control_corner } else { ui::tree_theme().corner(sf::small_radius) } }), loc="src/sfpages/settings_list.pion@stillfail")
+    // Comma rows have 16 pt of padding. Pictures have a transparent ground (0L).
+    // The chip behind an emoji, glyph or initial keeps its 8 pt corner.
     .clips(.Is(true), loc="src/sfpages/settings_list.pion@stillfail")
     .row(.Is(true), loc="src/sfpages/settings_list.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/settings_list.pion@stillfail")
     .lies_along(.Is(.Middle), loc="src/sfpages/settings_list.pion@stillfail")
     .ground(.By(fn() {
       let p = sf::theme().p
-      if picture() { p.card } else { p.chip }
+      if !picture() { p.chip } else if sf::comma_look_now() { 0L } else { p.card }
     }), loc="src/sfpages/settings_list.pion@stillfail")
     |> ignore
     let ink = fn() { sf::theme().p.text }

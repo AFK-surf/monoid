@@ -66,8 +66,8 @@ test "P1-1/P1-2/P1-3/P1-8/P2-2 pure validators enforce permissions, borrowed pau
   debug_assert(validate_keyed_profile_input(base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("access", base_codec::json_obj([("kind", base_codec::json_str("env"))]))])).is_ok(), "valid env profile accepted")
 
   // P1-5: workspace visibility covers withheld (owned) and share.workspaces (borrowed).
-  let home_v = host_mesh::Viewer::{ sub: "u1", email: "a@example.com", name: "A", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
-  let joined_v = host_mesh::Viewer::{ sub: "u2", email: "b@example.com", name: "B", role: "owner", workspace: "w2", device: "d2", home: false, lock_base: None, lock_proof: None }
+  let home_v = host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "a@example.com", name: "A", role: "owner", workspace: "w1", device: "d1", home: true, lock_base: None, lock_proof: None }
+  let joined_v = host_mesh::Viewer::{ managed_by_org: false, sub: "u2", email: "b@example.com", name: "B", role: "owner", workspace: "w2", device: "d2", home: false, lock_base: None, lock_proof: None }
   let p_withheld = base_codec::json_obj([("id", base_codec::json_str("p1")), ("withheld", base_codec::json_arr([base_codec::json_str("w1")]))])
   debug_assert(!profile_allowed_in_pace(p_withheld, home_v, "w1"), "withheld hides owned profile from w1")
   let p_borrowed = base_codec::json_obj([("id", base_codec::json_str("b1")), ("share", base_codec::json_obj([("borrowed", base_codec::json_bool(true)), ("workspaces", base_codec::json_arr([base_codec::json_str("w2")]))]))])
@@ -79,7 +79,7 @@ test "P1-1/P1-2/P1-3/P1-8/P2-2 pure validators enforce permissions, borrowed pau
 }
 
 test "P1-5/P2-1/P2-2 pace v1/v2+sinceRev distinct hour/quarter buckets, real machine_stats, and priority validation" {
-  let dir = "/tmp/sf-slice2-ddl-test-" + station_sys::random_hex(6).unwrap_or("t")
+  let dir = station_sys::tmpdir() + "/sf-slice2-ddl-test-" + station_sys::random_hex(6).unwrap_or("t")
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -165,7 +165,7 @@ test "model cache: a viewer's own workspace alone, prices by the model's key, an
     None => panic("a tier with no entry of its own is priced")
   }
   // Scope: an account two workspaces share says to each only its own calls.
-  let dir = "/tmp/sf-cache-scope-test-" + station_sys::random_hex(6).unwrap_or("t")
+  let dir = station_sys::tmpdir() + "/sf-cache-scope-test-" + station_sys::random_hex(6).unwrap_or("t")
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }) { Ok(_) => (); Err(e) => panic("ddl failed: " + e.message) }
@@ -346,7 +346,7 @@ test "model cache: a viewer's own workspace alone, prices by the model's key, an
 }
 
 test "keep_check_and_quota_at merges check+quota into one write and skips unchanged columns" {
-  let dir = "/tmp/sf-profile-status-batch-" + station_sys::random_hex(6).unwrap_or("t")
+  let dir = station_sys::tmpdir() + "/sf-profile-status-batch-" + station_sys::random_hex(6).unwrap_or("t")
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("open db: " + e.message) }
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }) {
@@ -411,7 +411,7 @@ test "keep_check_and_quota_at merges check+quota into one write and skips unchan
 // A local check kept again with the same answer carries its new time (Node `keepCheck`'s `anew`: a person who asked
 // to check again reads it as when the account was checked). Only a borrowed profile's host answer is deduplicated.
 test "keep_profile_check_at keeps a check that says the same again with its new checkedAt" {
-  let dir = "/tmp/sf-profile-check-anew-" + station_sys::random_hex(6).unwrap_or("t")
+  let dir = station_sys::tmpdir() + "/sf-profile-check-anew-" + station_sys::random_hex(6).unwrap_or("t")
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("open db: " + e.message) }
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }) {

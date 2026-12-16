@@ -142,8 +142,21 @@ jobs:
     steps:
       - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v7
-      - run: bash scripts/git-history.sh # the release's number is the commits in the history
+        with:
+          sparse-checkout: |
+            .github/actions/natives
+            .github/actions/node
+            .github/actions/setup
+            bin
+            client/i18n
+            cloud/src
+            pion/rules/js
+            scripts
+            shared
+            station
+      - run: bash scripts/git-history.sh # scripts/release-included.ts needs history for the signed list of changes
       - uses: ./.github/actions/setup
+        with: { pnpm-cache-scope: station }
       - uses: ./.github/actions/natives
       - uses: actions/cache@v6
         with:

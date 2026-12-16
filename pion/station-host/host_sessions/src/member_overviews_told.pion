@@ -14,9 +14,33 @@ struct OverviewsTold {
   mut told_at : Int64
   // When they are to be made again for a background change (-1: not asked).
   mut due : Int64
+  // The bytes of what `told_overviews` keeps, kept as it changes (`set_told_overview` and the two beside it alone).
+  mut told_bytes : Int
 }
 
-fn OverviewsTold::new() -> OverviewsTold { OverviewsTold::{ emails: Map::new(), seqs: Map::new(), told_at: 0L, due: -1L } }
+fn OverviewsTold::new() -> OverviewsTold { OverviewsTold::{ emails: Map::new(), seqs: Map::new(), told_at: 0L, due: -1L, told_bytes: 0 } }
+
+// What a device was told of its overview kept, its bytes counted once (what it was told before taken off first).
+fn MemberEvents::set_told_overview(self : MemberEvents, key : String, payload : String) -> Unit {
+  match self.told_overviews.get(key) { Some(before) => self.overviews.told_bytes -= before.length(); None => () }
+  self.told_overviews.set(key, payload)
+  self.overviews.told_bytes += payload.length()
+}
+
+fn MemberEvents::remove_told_overview(self : MemberEvents, key : String) -> Unit {
+  match self.told_overviews.get(key) {
+    Some(before) => {
+      self.overviews.told_bytes -= before.length()
+      let _ = self.told_overviews.remove(key)
+    }
+    None => ()
+  }
+}
+
+fn MemberEvents::clear_told_overviews(self : MemberEvents) -> Unit {
+  self.told_overviews.clear()
+  self.overviews.told_bytes = 0
+}
 
 // A background change the overview shows (events.ts `overviewSoon`): told at once when quiet, a burst once after
 // `OVERVIEW_SOON_MS`.
@@ -52,7 +76,7 @@ fn MemberEvents::overview_on_resume(self : MemberEvents, viewer : host_mesh::Vie
   if !missed && !changed { return None }
   let n = self.log.next_seq()
   let frame = "id: " + self.log.run + "." + n.to_string() + "\nevent: overview\ndata: " + payload + "\n\n"
-  self.told_overviews.set(key,payload)
+  self.set_told_overview(key,payload)
   self.overviews.seqs.set(key,n)
   // (the device's other streams told it too: what they were told is what it was told)
   if changed {

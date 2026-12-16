@@ -28,6 +28,14 @@ pub fn archive_node(v : view::View, src : sfbase::Source, core : settings::Core,
   // (the words looked for and how many are asked: the page's own, as the old view's were while it was on the stack)
   let q : signals::Signal[String] = signals::signal("")
   let limit : signals::Signal[Int] = signals::signal(archive_page_size)
+  // The field block may be recycled before the debounce expires.
+  let field = ui::Field::new(text="")
+  archive_debounce(v, field, fn(trimmed) {
+    if trimmed != q.untracked() {
+      q.set(trimmed)
+      limit.set(archive_page_size)
+    }
+  })
   // (the project and the tag it is filtered by, the page's own as its words are: "" the unclassified; none, any)
   let project : signals::Signal[Option[String]] = signals::signal(Option::None)
   let tag : signals::Signal[Option[String]] = signals::signal(Option::None)
@@ -168,12 +176,14 @@ pub fn archive_node(v : view::View, src : sfbase::Source, core : settings::Core,
     Some(f) => f(make_funnel, fn(_) { sf::button_height() })
     Option::None => ()
   }
-  sf::page_node(v, fn() { sf::t("android-misc.bar.place.archive") }, on_back=on_back, frame=frame, actions?=match bar_actions {
+  let scroll = view::Scroll::list()
+  v.reacts(fn() { (q.get(), project.get(), tag.get()) }, at_start=false, fn(_) { scroll.put(0.0) })
+  sf::page_node(v, fn() { sf::t("android-misc.bar.place.archive") }, scroll=scroll, on_back=on_back, frame=frame, actions?=match bar_actions {
     Some(_) => Option::None
     Option::None => Some(make_funnel)
   }, said?=said, width?=width, tips?=tips, near_foot=(1.5, more, ask_more), blocks, fn(b, key) {
     match key {
-      "search" => archive_search_node(b, q, fn() { limit.set(archive_page_size) })
+      "search" => archive_search_node(b, field)
       "filter" => archive_active_filter_bar_node(b, view, project, tag, fn() { limit.set(archive_page_size) }, call_filters, px=0.0, along=.Start)
       "wait" =>
       sf::waiting_node(b, fn(s) { archive_sample_node(s, src, core) }, error=fn() {
@@ -237,17 +247,22 @@ fn note_waits(note : Option[codec::Json]) -> Bool {
 ///|
 /// Looking for one by its title or last line (ArchiveSearch) in `parent`: the library's field to look through a list by
 /// (@sf.search_input_node); what it holds the page's words looked for (`q`, trimmed), `asked_again` as they change (the first page again).
-fn archive_search_node(parent : view::View, q : signals::Signal[String], asked_again : () -> Unit) -> Unit {
-  let own = ui::Field::new(text=q.untracked())
+pub fn archive_debounce(v : view::View, field : ui::Field, apply : (String) -> Unit) -> Unit {
+  let cancel = signals::ref_new(fn() { })
+  v.reacts(fn() { field.text() }, at_start=false, fn(w) {
+    (cancel.v)()
+    let q = utf16::trim(w, chars=" \t\n")
+    if q == "" {
+      apply(q)
+    } else {
+      cancel.v = v.at_moment(v.cause_at() + 120.0, fn() { apply(q) }, loc="src/sfpages/archive_node.pion@stillfail")
+    }
+  })
+}
+
+fn archive_search_node(parent : view::View, own : ui::Field) -> Unit {
   parent.box(fn(page) {
     sf::style_node(page, fn() { archive_search_page() }, loc="src/sfpages/archive_node.pion@stillfail")
-    page.reacts(fn() { own.text() }, fn(w) {
-      let trimmed = utf16::trim(w, chars=" \t\n")
-      if trimmed != q.untracked() {
-        q.set(trimmed)
-        asked_again()
-      }
-    })
     sf::search_input_node(page, own, fn() { sf::t("web-pages.archive.search") }, loc="src/sfpages/archive_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/archive_node.pion@stillfail")
   |> ignore
@@ -824,7 +839,8 @@ fn archive_key_box(parent : view::View, inside : (view::View) -> Unit) -> Unit {
 fn archive_key_look(k : view::View, last : () -> Bool) -> () -> Double {
   let line = fn() { sf::node_sp(k, ui::tree_theme().text_size(.Body).1) }
   let grown = fn() { if last() { sf::row_end_key_grown(k) } else { 0.0 } }
-  let corner = fn() { if grown() > 0.0 { sf::small_corner } else { line() / 2.0 } }
+  // (a key of words: in Comma's look rounded-md)
+  let corner = fn() { if grown() > 0.0 { sf::look_corner(sf::small_corner) } else { sf::word_key_corner(line()) } }
   k
   .width(.By(fn() { Some(archive_key_w + grown()) }), loc="src/sfpages/archive_node.pion@stillfail")
   .height(.By(fn() { Some(line() + 2.0 * grown()) }), loc="src/sfpages/archive_node.pion@stillfail")

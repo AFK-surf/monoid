@@ -6,6 +6,7 @@
 // confirmed again.
 
 import "base_codec"
+import "session_state"
 import "i18n"
 import "protocol"
 import "sql"
@@ -112,7 +113,7 @@ fn ClientCore::live_timeline_of(self : ClientCore, st : String, key : String) ->
     _ => ()
   }
   self.transcripts.timeline_reads += 1
-  let span = store::transcript_ends(self.db, st, key)
+  let span = self.transcript_ends_cached(st, key)
   let end = match span { Some((_, max)) => max + 1; None => 0 }
   let first = match self.transcripts.firsts.get(k) {
     Some(f) => f
@@ -217,7 +218,17 @@ fn ClientCore::evaluate_live_topic(self : ClientCore, id : Int64, topic : protoc
     Some(ev) => return Some(ev)
     None => ()
   }
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("Live", self.live_value(st, topic_text(topic, "key"))), None))
+  let key = topic_text(topic, "key")
+  let view = match self.transcript_view(st, key) {
+    Some(v) => v
+    None => return Some(protocol::CoreEvent::Value(id, base_codec::json_obj([]), None))
+  }
+  let cached = self.live_timeline_of(st, key)
+  let stations = self.station_names(present::choose_scope_of(st))
+  let (base, scanned) = cached.log.activity(stations, self.lang)
+  if scanned { self.transcripts.activity_scans += 1 }
+  let act = present::live_activity_value(cached.end, view, base, self.lang, offset_min=self.utc_offset_min)
+  Some(protocol::CoreEvent::Value(id, present::as_shaped("Live", base_codec::json_obj([("activity", act)])), None))
 }
 
 /// A session as the clients show it (`present.ts` `session`: its status in words, its model's names), its times in
@@ -229,7 +240,7 @@ fn ClientCore::session_shown_of(self : ClientCore, raw : base_codec::Json, c : p
     model_short: fn(id : String) -> Option[String] { present::short_if_shorter(id, lang) },
   }
   match raw {
-    base_codec::Json::Obj(_) => views::session_shown(raw, None, reads, lang=lang, now=c.now.to_double())
+    base_codec::Json::Obj(_) => views::session_shown(session_state::raw_session(raw), None, reads, lang=lang).as_json()
     _ => raw
   }
 }

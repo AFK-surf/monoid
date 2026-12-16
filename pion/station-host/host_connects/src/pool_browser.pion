@@ -44,6 +44,12 @@ pub fn PoolBrowserHandle::is_open(self : PoolBrowserHandle) -> Bool {
   closed == "" && self.summary() != ""
 }
 
+fn PoolBrowserHandle::is_closed(self : PoolBrowserHandle) -> Bool {
+  let closed = self.closed.lock()
+  self.closed.unlock()
+  closed != ""
+}
+
 fn PoolBrowserHandle::end(self : PoolBrowserHandle, reason : String) -> Unit {
   let ended = self.closed.lock()
   if ended == "" { self.closed.set(reason) }

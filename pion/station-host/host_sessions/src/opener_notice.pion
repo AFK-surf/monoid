@@ -91,6 +91,7 @@ fn deliver_local_opener(
   home : String,
   on_notify : (String, String) -> Unit,
   on_not_told : (String) -> Unit,
+  on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None,
 ) -> Unit {
   let args = [base_codec::json_str(note.parent),base_codec::json_str(home),base_codec::json_str(note.workspace)]
   match db.first("SELECT 1 FROM sessions s WHERE s.key=?1 AND COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)",args) {
@@ -98,7 +99,11 @@ fn deliver_local_opener(
     Ok(None) => { on_not_told("the opener is no longer in this workspace"); return }
     Err(e) => { on_not_told(e.message); return }
   }
-  let _ = db.run("UPDATE opened_chats SET state=?1 WHERE child_station='' AND child=?2",[base_codec::json_str(note.state),base_codec::json_str(note.child)])
+  // (its opener's row says whether a chat it leads is still at work: store.ts `setOpenedState` tells the opener)
+  match db.run("UPDATE opened_chats SET state=?1 WHERE child_station='' AND child=?2",[base_codec::json_str(note.state),base_codec::json_str(note.child)]) {
+    Ok(n) if n > 0 => match on_rows { Some(tell) => tell([comma_session_row(note.parent)]); None => () }
+    _ => ()
+  }
   on_notify(note.parent,opener_notice_text(note.title,note.link,note.state,note.words,note.led))
 }
 
@@ -161,6 +166,7 @@ fn Remoting::tell_local_opener(self : Remoting, turn : String, note : OpenerNoti
     home,
     fn(parent : String, text : String) -> Unit { self.notify(parent,text) },
     fn(err : String) -> Unit { self.opener_not_told(turn,note.child,err) },
+    on_rows=events_rows_sink(self.events),
   )
 }
 

@@ -233,6 +233,36 @@ test "d268 T3: every asker stopping puts the dial out, and the next to ask is li
   mc_must(probe.admissions.length() == 1, "admitted once, for the asker that took it: " + probe.admissions.length().to_string())
 }
 
+test "d268 T3b: the last asker cancels mesh.connect before the next dial starts" {
+  let net = lf_net()
+  net.hold_ops.push("iroh.connect")
+  let core = d252_core(net.rt)
+  let sm = StationMesh::new(net.sh, sm_store(), trace=core.client_mesh_trace())
+  let ctrl = lf_station(net, sm, LF_B)
+  let (c0, f0) = mc_call(net, ctrl)
+  net.settle(ms=500)
+  let (c1, f1) = mc_call(net, ctrl)
+  net.settle(ms=500)
+  mc_must(net.count("iroh.connect") == 1, "both askers share one dial")
+  f0.interrupt()
+  f1.interrupt()
+  net.settle(ms=20)
+  mc_must(mc_interrupted(c0) && mc_interrupted(c1), "both askers stopped")
+  let mut cancelled = 0
+  for span in core.take_client_spans() {
+    if j_str(span, "name") == "mesh.connect" && j_bool(span_attrs(span), "stillfail.cancelled") {
+      cancelled += 1
+    }
+  }
+  mc_must(cancelled == 1, "the shared dial ended as cancelled")
+  mc_release(net)
+  net.settle(ms=500)
+  let (c2, _) = mc_call(net, ctrl)
+  net.settle(ms=500)
+  mc_must(net.count("iroh.connect") == 2 && mc_uid(c2) > 0, "the next asker dialled afresh: " + mc_said(c2))
+  core.stop()
+}
+
 test "d268 T4: a link let go of while a dial is under way tells its askers at once, and a late dial never takes its place" {
   let (net, ctrl, _) = mc_fixture(true)
   let (c0, _) = mc_call(net, ctrl)

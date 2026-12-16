@@ -450,7 +450,7 @@ test "parity(latest-thread-index): 1-candidate plan, shared readiness/selection 
   }
 
   // 4) Readiness and selected conversation share a snapshot with another writer on real WAL file.
-  let dir = "/tmp/sf-lti-snap-" + station_sys::random_hex(6).unwrap_or("1")
+  let dir = station_sys::tmpdir() + "/sf-lti-snap-" + station_sys::random_hex(6).unwrap_or("1")
   debug_assert(station_sys::mkdir_p(dir), "mkdir_p snap dir")
   let path = dir + "/stillfail.db"
   let rdb = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }

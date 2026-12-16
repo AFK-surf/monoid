@@ -1145,7 +1145,7 @@ __attribute__((unused)) static NSDictionary *sf_native_mem_snapshot(void) {
 }
 #endif
 
-/// The theme and last active workspace kept where mbui's iOS host reads them on launch (libs/ui's ios_app.m):
+/// The theme and last active workspace kept where Invar's iOS host reads them on launch (libs/ui's ios_app.m):
 /// "light", "dark" or "system" for `mbui.theme_pref`, workspace id (or empty on sign-out) for `mbui.last_workspace`.
 static NSString *const SF_THEME_KEY = @"mbui.theme_pref";
 static NSString *const SF_LAST_WORKSPACE_KEY = @"mbui.last_workspace";

@@ -649,7 +649,10 @@ fn subchat_row_node(row : view::View, item : () -> Option[sfbase::OpenedChat], f
       Option::None => ()
     }
   }, fn(b) {
-    sf::style_node(b, fn() { sf::theme().chat_list.side_drop }, loc="src/sfpages/subchats_node.pion@stillfail")
+    sf::style_node(b, fn() {
+      let base = sf::theme().chat_list.side_drop
+      if sf::comma_look_now() { base.then(ui::style(radius=.Exact(sf::comma_float_corner))) } else { base }
+    }, loc="src/sfpages/subchats_node.pion@stillfail")
     b.box(fn(inner) {
       sf::hover_ground_node(inner, by=b)
       subchat_row_body_node(inner, item, .Side, found=found, here?=here, pressed=fn() { b.pressed() })

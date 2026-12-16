@@ -106,21 +106,6 @@
       "notes": "Multi-surface ordering, missing thread_state fallback, 64-bit thread IDs, recursive trigger OFF/ON PRNG fuzz, delete_session scope cleanup, and version-2 refusal verified."
     },
     {
-      "ts_file": "station/test/session-chat-overview.test.ts",
-      "status": "ported_new",
-      "pion_tests": [
-        {
-          "file": "pion/station-host/host_sessions/src/session_parity_chat_home_test.pion",
-          "test": "parity(session-chat-overview): single-chat zero-prep, batched prepare, concurrent move exclusion, and deleted home session"
-        }
-      ],
-      "bugs_fixed": [
-        "Wired dec_prepare_and_resolve_titles and prepare_session_chat_names_on_db into host_sessions/src/decisions_member.pion (dec_query_recent_and_summary) with zero-prep single-chat fast path, deduplicated batched preparation, and post-prep visibility re-check."
-      ],
-      "missing_assertions": [],
-      "notes": "Single-chat zero-prep, batched preparation, concurrent workspace-move exclusion, and deleted home-workspace fallback verified."
-    },
-    {
       "ts_file": "station/test/session-counts.test.ts",
       "status": "ported_new",
       "pion_tests": [
@@ -525,6 +510,23 @@
       "bugs_fixed": [],
       "missing_assertions": [],
       "notes": "Host unit tests cover files and Markdown links, held sends, validated member uploads, busy and expired work, cache reuse and retry, and upload aliases. Node tests its two workers, time slices and copying results before late hashes finish. Pion tests WaitPool deadlines and cancellation. The checks cover each implementation in process."
+    },
+    {
+      "ts_file": "station/test/session-settings-log.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/configure_log_test.pion",
+          "test": "cfglog: configure_settings_db records operator email and pinned state on the single session changed log"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/configure_log_test.pion",
+          "test": "cfglog: local and peer chat_configure attribute changes to the calling agent session"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Verified single-line hub session settings logging with operator by and pinned state for member settings, afresh-only writes, and agent chat_configure, plus email scrubbing in OTLP log export."
     }
   ]
 }

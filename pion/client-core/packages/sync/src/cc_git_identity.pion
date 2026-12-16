@@ -103,7 +103,7 @@ fn ClientCore::gi_put(self : ClientCore, ws : String, prev : views::GiHeld, next
   if views::gi_same_held(prev, next) {
     return false
   }
-  let _ = store::put_workspace_pref(self.db, ws, views::GIT_IDENTITY_PREF, base_codec::json_stringify(views::gi_held_json(next)))
+  let _ = self.put_workspace_pref_soon(ws, views::GIT_IDENTITY_PREF, base_codec::json_stringify(views::gi_held_json(next)))
   true
 }
 

@@ -1,0 +1,103 @@
+// Where a session whole stands (`present.ts` `sessionStatus`, `shownStatus`, `rowState`, `rowWaiting`). A page's
+// projected agent (`views::ShownChatAgent`) is not a `RawSession`: passing one to these is a type error
+// (`E_TYPE_MISMATCH`), which no test here can say; `views`' `shown_chat_agent_test.pion` holds its own reading.
+import "base_codec"
+
+fn ss_raw(text : String) -> RawSession {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => raw_session(j)
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+}
+
+fn ss_must(ok : Bool, why : String) -> Unit {
+  if !ok { panic(why) }
+}
+
+let SS_WATCHING : String = "{\"key\":\"w\",\"process\":\"cold\",\"watch\":{\"names\":[\"ci\"]},\"lastTurn\":{\"outcome\":\"completed\",\"ending\":\"waiting\",\"startedAt\":1,\"endedAt\":2}}"
+let SS_WAITING : String = "{\"key\":\"t\",\"process\":\"cold\",\"lastTurn\":{\"outcome\":\"completed\",\"declared\":\"waiting\",\"startedAt\":1,\"endedAt\":2}}"
+let SS_RUNNING : String = "{\"key\":\"r\",\"process\":\"running\"}"
+let SS_OPEN : String = "{\"key\":\"o\",\"process\":\"warm\",\"lastTurn\":{\"outcome\":null,\"startedAt\":1,\"endedAt\":null}}"
+let SS_QUEUED : String = "{\"key\":\"q\",\"pending\":2}"
+let SS_BLOCK : String = "{\"key\":\"b\",\"lastTurn\":{\"outcome\":\"completed\",\"declared\":\"block\",\"need\":\"ok?\",\"endedAt\":2}}"
+let SS_FINAL : String = "{\"key\":\"f\",\"lastTurn\":{\"outcome\":\"completed\",\"ending\":\"final\",\"endedAt\":2}}"
+let SS_FAILED : String = "{\"key\":\"x\",\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"network: reset\",\"endedAt\":2}}"
+let SS_ABORTED : String = "{\"key\":\"a\",\"lastTurn\":{\"outcome\":\"aborted\",\"endedAt\":2}}"
+let SS_UNEXPECTED : String = "{\"key\":\"u\",\"lastTurn\":{\"outcome\":\"completed\",\"endedAt\":2}}"
+
+test "a session's status: running, queued, block, final, failed, aborted, unexpected, idle" {
+  ss_must(session_status(ss_raw(SS_RUNNING)) == "running", "its process running: running")
+  ss_must(session_status(ss_raw(SS_OPEN)) == "running", "a turn open (endedAt null, no outcome): running")
+  ss_must(session_status(ss_raw(SS_QUEUED)) == "queued", "pending, no turn: queued")
+  ss_must(session_status(ss_raw(SS_BLOCK)) == "block", "declared block: block")
+  ss_must(session_ending(ss_raw(SS_BLOCK)) == Some("need_help"), "block ends need_help")
+  ss_must(session_status(ss_raw(SS_FINAL)) == "final", "ending final: final")
+  ss_must(session_ending(ss_raw(SS_FINAL)) == Some("all_done"), "final ends all_done")
+  ss_must(session_status(ss_raw(SS_FAILED)) == "failed", "outcome failed: failed")
+  ss_must(session_status(ss_raw(SS_ABORTED)) == "aborted", "outcome aborted: aborted")
+  ss_must(session_status(ss_raw(SS_UNEXPECTED)) == "unexpected", "ended saying nothing: unexpected")
+  ss_must(session_status(ss_raw("{\"key\":\"i\"}")) == "idle", "no turn, nothing pending: idle")
+  ss_must(session_status(ss_raw("{\"key\":\"c\",\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"other: session_cap\",\"endedAt\":2}}")) == "queued", "paused at its cap: queued")
+}
+
+test "a start refused with work pending is failed, never queued" {
+  let s = ss_raw("{\"key\":\"s\",\"startFailed\":true,\"pending\":1}")
+  ss_must(failed_start(s), "refused with one pending")
+  ss_must(session_status(s) == "failed", "a refused start: failed")
+  ss_must(!failed_start(ss_raw("{\"key\":\"s\",\"startFailed\":true,\"pending\":0}")), "nothing pending: not a refused start")
+}
+
+test "waiting and watching need a whole turn's endedAt and its waitWatch" {
+  let waiting = ss_raw(SS_WAITING)
+  ss_must(is_session_waiting(waiting), "ended declaring waiting: waiting")
+  ss_must(!is_session_watching(waiting), "no watch: not watching")
+  ss_must(shown_status(waiting) == "running", "waiting shows running")
+  ss_must(!waiting.at_work(), "waiting is not at work")
+  let watching = ss_raw(SS_WATCHING)
+  ss_must(is_session_watching(watching), "waiting with a watch: watching")
+  ss_must(shown_status(watching) == "idle", "watching shows idle")
+  ss_must(!watching.at_work(), "watching is not at work")
+  let unwatched = ss_raw("{\"key\":\"w\",\"process\":\"cold\",\"watch\":{\"names\":[\"ci\"]},\"lastTurn\":{\"outcome\":\"completed\",\"ending\":\"waiting\",\"waitWatch\":false,\"endedAt\":2}}")
+  ss_must(is_session_waiting(unwatched) && !is_session_watching(unwatched), "waitWatch false: waiting, not watching")
+  // (a turn cut as a page shows it, `TurnSummary`: no `endedAt`, so it says nothing of a wait)
+  let cut = ss_raw("{\"key\":\"w\",\"process\":\"cold\",\"lastTurn\":{\"ending\":\"waiting\"}}")
+  ss_must(!is_session_waiting(cut), "no endedAt: not waiting")
+  ss_must(ss_raw(SS_RUNNING).at_work() && ss_raw(SS_QUEUED).at_work() && ss_raw(SS_OPEN).at_work(), "running, queued and an open turn are at work")
+  ss_must(!ss_raw(SS_BLOCK).at_work() && !ss_raw(SS_FINAL).at_work(), "block and final are not at work")
+}
+
+test "a row's state, watch and wait of its agents" {
+  let rs = fn(texts : Array[String]) -> Array[RawSession] {
+    let out : Array[RawSession] = []
+    for t in texts { out.push(ss_raw(t)) }
+    out
+  }
+  ss_must(row_state([]) == None, "no agents: no state")
+  ss_must(row_state(rs([SS_FINAL])) == None, "final alone: no state")
+  ss_must(row_state(rs([SS_FAILED, SS_RUNNING])) == Some("run"), "run over failed")
+  ss_must(row_state(rs([SS_RUNNING, SS_BLOCK])) == Some("block"), "block over run")
+  ss_must(row_state(rs([SS_UNEXPECTED])) == Some("failed"), "unexpected: failed")
+  ss_must(row_state(rs([SS_ABORTED])) == None, "aborted has no badge")
+  ss_must(row_state(rs([SS_WATCHING])) == None, "watching shows idle: no state")
+  ss_must(has_active_watch(rs([SS_FINAL, SS_WATCHING])), "an agent naming a watch")
+  ss_must(!has_active_watch(rs([SS_FINAL, "{\"key\":\"n\",\"watch\":{\"names\":[]}}"])), "no names: no watch")
+  ss_must(row_waiting(rs([SS_WAITING])), "every running agent waits: waiting")
+  ss_must(row_waiting(rs([SS_WAITING, SS_FINAL])), "the others at rest: waiting")
+  ss_must(!row_waiting(rs([SS_WAITING, SS_RUNNING])), "one at work: not waiting")
+  ss_must(!row_waiting(rs([SS_WAITING, SS_QUEUED])), "one queued: not waiting")
+  ss_must(!row_waiting(rs([SS_FINAL])), "not running: not waiting")
+  ss_must(badge_of_status("decision") == Some("block") && badge_of_status("idle") == None, "badges")
+}
+
+test "a row's agents read and given back as they came" {
+  let row = match base_codec::json_parse("{\"agents\":[" + SS_RUNNING + "," + SS_FINAL + "]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  let agents = raw_sessions_of_row(row)
+  ss_must(agents.length() == 2 && agents[0].key() == "r" && agents[1].key() == "f", "both, in order")
+  let back = raw_sessions_json(agents)
+  ss_must(base_codec::json_stringify(base_codec::json_arr(back)) == base_codec::json_stringify(base_codec::json_get(row, "agents").unwrap_or(base_codec::Json::Null)), "given back as they came")
+  ss_must(raw_sessions_of_row(base_codec::json_obj([("agents", base_codec::json_str("x"))])).length() == 0, "no array: none")
+  ss_must(ss_raw("{}").key() == "", "no key: empty")
+}

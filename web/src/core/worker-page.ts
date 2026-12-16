@@ -4,8 +4,13 @@ import { BUILT_AT } from "./built.ts";
 
 export const pageChannel = (tab: string) => new BroadcastChannel(`stillfail-page-${BUILT_AT}-${tab}`);
 
-/** Consume the worker's lock notice here, before the app or the client sees it. */
-export function workerPage(worker: Worker, receive: (data: unknown) => void) {
+/** Consume the worker's lock and boot-progress notices here, before the app or the client sees them. */
+export function workerPage(
+  worker: Worker,
+  receive: (data: unknown) => void,
+  onProgress?: (loaded: number, total?: number) => void,
+  onReady?: () => void,
+) {
   const events = new AbortController();
   const { signal } = events;
   let tab: string | undefined;
@@ -46,6 +51,15 @@ export function workerPage(worker: Worker, receive: (data: unknown) => void) {
       update();
       return;
     }
+    if (typeof data?.bootProgress?.loaded === "number") {
+      onProgress?.(data.bootProgress.loaded, typeof data.bootProgress.total === "number" ? data.bootProgress.total : undefined);
+      return;
+    }
+    if (data?.coreReady === true) {
+      onReady?.();
+      return;
+    }
+    if (data?.rejoin === true) onReady?.();
     if (data?.fatal !== undefined || data?.retired) stop();
     receive(data);
   };

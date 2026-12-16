@@ -60,6 +60,7 @@ fn redeem_enroll(
       ("station", base_codec::json_str(key.id)),
       ("signature", base_codec::json_str(sig)),
       ("version", base_codec::json_str(version)),
+      ("caps", base_codec::json_arr([base_codec::json_str(station_cloud::STATION_CAP_ORG_ONEWAY)])),
     ]
     if rig {
       req_fields.push(("rig", base_codec::json_bool(true)))
@@ -179,7 +180,11 @@ pub fn enroll_station(
   let ws_name = cli_json_str(base_codec::json_get(body, "workspace_name"), "")
   let st_name = cli_json_str(base_codec::json_get(body, "name"), "")
 
-  let state = station_cloud::CloudState::{
+  let org = match base_codec::json_get(body, "org") {
+    Some(o) => station_cloud::enrolled_org(cli_json_str(base_codec::json_get(o, "id"), ""))
+    None => None
+  }
+  let state = station_cloud::CloudState::{ org, access: "full", caps: [],
     hub: None,
     provider: if is_comma { Some(provider) } else { None },
     origin: origin,
@@ -222,7 +227,8 @@ pub fn enroll_station(
   }
   let pp = station_cloud::pending_lock_path(data, sep=ports.sep)
   let _ = (ports.cloud_fs.remove_file)(pp)
-  let pending_code : Option[String] = match lock_hash {
+  let pending_hash = if org.is_some() { None } else { lock_hash }
+  let pending_code : Option[String] = match pending_hash {
     Some(h) => {
       let body_p = base_codec::json_stringify(base_codec::json_obj([("hash", base_codec::json_str(h))]))
       match (ports.cloud_fs.write_private_text)(pp, body_p) {

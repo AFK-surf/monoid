@@ -1,4 +1,5 @@
 import "base_codec"
+import "station_sys"
 
 test "comma_thread_ts_of and comma_connect_url match Node station/src/comma" {
   let ts1 = comma_thread_ts_of("cnv_1")
@@ -111,7 +112,7 @@ test "comma_valid_memory, comma_valid_links, and identity helpers match Node" {
 }
 
 test "CommaTasksStore Node format round-trip, unknown field preservation, through Option, active re-invite, and fail-closed" {
-  let dir = "/tmp/comma_tasks_test_" + random_hex_str(6)
+  let dir = station_sys::tmpdir() + "/comma_tasks_test_" + random_hex_str(6)
   let _ = hc_mkdir_p(dir.as_cstr())
   let path = dir + "/comma-tasks.json"
 
@@ -247,7 +248,7 @@ test "index_follow_all timeout reuses pending Follow registration, retries INDEX
 }
 
 test "a Task run on another station keeps where it runs, invited anew takes where it is invited now, and its connect's asks go to the relayed queue" {
-  let dir = "/tmp/comma_relay_test_" + random_hex_str(6)
+  let dir = station_sys::tmpdir() + "/comma_relay_test_" + random_hex_str(6)
   let _ = hc_mkdir_p(dir.as_cstr())
   let path = dir + "/comma-tasks.json"
   // As Node keeps it (tasks.ts `TaskPlace`).

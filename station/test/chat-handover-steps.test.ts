@@ -345,6 +345,7 @@ const BOUNDED: Record<string, string> = {
   "handover.still": "memory",
   "handover.held": "memory",
   "move.told": "memory",
+  "move.result": "the caller's latest turn and a station notice",
   "move.tool": "station_move asked of another: a move or a move back a told step; a plan or a status a summary or a page",
   "move.open": "a statfs",
   "move.accounts": "the profiles",

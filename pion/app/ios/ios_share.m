@@ -151,7 +151,7 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
   NSString *stamp = [NSString stringWithFormat:@"%.0f-%u", NSDate.date.timeIntervalSince1970 * 1000, arc4random()];
   NSURL *dir = [[box URLByAppendingPathComponent:@"share-inbox" isDirectory:YES] URLByAppendingPathComponent:stamp isDirectory:YES];
   [NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
-  NSMutableArray<NSString *> *texts = [NSMutableArray new];
+  NSMutableDictionary<NSNumber *, id> *textParts = [NSMutableDictionary new];
   NSMutableArray<NSDictionary *> *files = [NSMutableArray new];
   // what could not be kept, each `{n, name}` (named in the order shared)
   NSMutableArray<NSDictionary *> *lost = [NSMutableArray new];
@@ -162,7 +162,7 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
   for (NSExtensionItem *item in self.extensionContext.inputItems) {
     if (item.attributedContentText.string.length) {
       @synchronized(lock) {
-        [texts addObject:item.attributedContentText.string];
+        textParts[@(order++)] = item.attributedContentText.string;
       }
     }
     if (item.attributedTitle.string.length) title = item.attributedTitle.string;
@@ -181,9 +181,7 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
         [p loadObjectOfClass:NSURL.class completionHandler:^(NSURL *u, NSError *e) {
           if (!u.absoluteString.length) missed(UTTypeURL.localizedDescription ?: @"URL");
           @synchronized(lock) {
-            // (a link the words already say whole, once)
-            if (u.absoluteString.length && !mb_share_link_said([texts componentsJoinedByString:@"\n"], u.absoluteString))
-              [texts addObject:u.absoluteString];
+            if (u.absoluteString.length) textParts[@(n)] = u;
           }
           dispatch_group_leave(g);
         }];
@@ -192,7 +190,7 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
         [p loadObjectOfClass:NSString.class completionHandler:^(NSString *s, NSError *e) {
           if (!s && e) missed(UTTypePlainText.localizedDescription ?: @"Text");
           @synchronized(lock) {
-            if (s.length) [texts addObject:s];
+            if (s.length) textParts[@(n)] = s;
           }
           dispatch_group_leave(g);
         }];
@@ -237,7 +235,7 @@ static BOOL heic_as_jpeg(NSURL *from, NSURL *to) {
     }
   }
   dispatch_group_notify(g, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-    NSString *text = [texts componentsJoinedByString:@"\n"];
+    NSString *text = mb_share_text(textParts);
     if (!text.length && !files.count) {
       [NSFileManager.defaultManager removeItemAtURL:dir error:nil];
       [self told:NO];

@@ -1788,7 +1788,7 @@ fn held_wide_preview(given : collections::OrderedMap[String, () -> Unit], platfo
 
 ///|
 /// The bar across the top of a wide window, the window told it has none of the system's title bar or has (`inset`),
-/// a frame drawn: where its way back starts (-1: none), whether a press on its blank (between the way back and the name) moved
+/// a frame drawn: where its way back starts (-1: none), whether a press on its blank near the center moved
 /// the window, whether the bars still show after it, the viewer open; how far in from the window's side its last tool (download) ends,
 /// where it has one (-1 none: a picture coming has none).
 fn wide_bar_inset(t : ui::Tester, v : sfbase::Viewer, inset : Bool) -> ((Double, Bool, Bool), Double) {
@@ -1806,7 +1806,7 @@ fn wide_bar_inset(t : ui::Tester, v : sfbase::Viewer, inset : Bool) -> ((Double,
     _ => panic("unreachable")
   }
   let before = t.window_drags()
-  let (x, y) = (sf::dmax(back.0, 0.0) + back.2 + 100.0, sf::viewer_bar_h() / 2.0)
+  let (x, y) = (if back.0 > 640.0 { 640.0 } else { sf::dmax(back.0, 0.0) + back.2 + 100.0 }, sf::viewer_bar_h() / 2.0)
   t.touch(0, x, y)
   t.touch(2, x, y)
   t.draw()
@@ -1844,6 +1844,10 @@ test "viewer on the tree, a wide window, the bar across the top the same coming 
       } else {
         sf::window_corner_past(sf::viewer_bar_in) + 2.0
       }
+      let want = if platform == 0 && inset {
+        if (1280.0 - n.0 - 36.0 - (want - 2.0)).abs() > 0.001 { panic("close must sit at the right inset") }
+        want + 36.0 + ui::Space::px(.S2)
+      } else { want }
       if !((l - want).abs() < 0.001) { panic("assertion failed at preview_tree_wbtest.mbt:1887: \{platform}, inset \{inset}: its last tool \{dmath::format_double_shortest(l)} in, want \{dmath::format_double_shortest(want)}") }
     }
     if !(collections::opt_map(sfbase::viewer.get(), fn(now) { physical_equal(now, v) }).unwrap_or(false)) { panic("assertion failed at preview_tree_wbtest.mbt:1889: \{platform}: the same viewer") }
@@ -2075,6 +2079,7 @@ test "viewer on the tree, the bar across the top, a name far longer than its mid
           } else {
             sf::window_corner_past(sf::viewer_bar_in) + 2.0
           }
+          let end_in = if platform == 0 { end_in + 36.0 + ui::Space::px(.S2) } else { end_in }
           let at = "platform \{platform}, words \{dmath::format_double_shortest(fs)}, \{dmath::format_double_shortest(w)} wide, \{if hold { "coming" } else { "whole" }}"
           let get = fn(m : collections::OrderedMap[String, (Double, Double)], k : String) { collections::ordered_map_get_mapkey(m, k).unwrap_or((-1.0, 0.0)) }
           if get(short, "nodes").0 != 1.0 || get(long, "nodes").0 != 1.0 {
@@ -2107,7 +2112,11 @@ test "viewer on the tree, the bar across the top, a name far longer than its mid
             if (w - (dx + dw) - end_in).abs() > 0.001 {
               panic("abort: fail at preview_tree_wbtest.mbt:2152: \{at}: its last not at full-capsule pill inset (\{dmath::format_double_shortest(end_in)}): \{match (collections::arr_last(seen)) { Some(v) => repr_some(utf16::debug_quote(v)), None => "None" }}")
             }
-            if kx + kw > mx + 0.001 || kx != get(short, "back").0 {
+            let overlaps = if platform == 0 {
+              if kw != 36.0 || (w - kx - kw - sf::window_corner_past(sf::viewer_bar_in)).abs() > 0.001 { panic("close must sit at the right inset") }
+              dx + dw > kx + 0.001
+            } else { kx + kw > mx + 0.001 }
+            if overlaps || kx != get(short, "back").0 {
               panic("abort: fail at preview_tree_wbtest.mbt:2155: \{at}: the way back over the tools or moved: \{match (collections::arr_last(seen)) { Some(v) => repr_some(utf16::debug_quote(v)), None => "None" }}")
             }
           }

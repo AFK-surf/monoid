@@ -24,7 +24,7 @@
 //        and the store lack, one a line: every flag's and every part named, each once
 //   node scripts/native.ts parts [--windows|--mac|--linux]      what missing and ensure take by default, one a line
 //   node scripts/native.ts missing --prebuilt          the prebuilt ones (`msvc`: the shell, Android's,
-//        Windows' and Linux', which the mbui app's jobs only fetch; `prebuilt`: ghostty-vt) in neither the store nor
+//        Windows' and Linux', which the app's jobs only fetch; `prebuilt`: ghostty-vt) in neither the store nor
 //        the release, one a line
 //   node scripts/native.ts ensure [--windows] [--publish | --publish-store] [--outbox DIR] [part[:target]…]
 //        CI: each (default: all) in the cache, built when not prebuilt; --publish uploads what the release and the
@@ -32,8 +32,8 @@
 //        store lacks in the store instead (release-put.sh, CLOUDFLARE_API_TOKEN), never asking GitHub (the Shanghai
 //        Macs' main jobs: their `gh release upload` timed out at the job's 5 minutes again and again, 2026-11-25);
 //        --outbox copies the artifacts the release lacks there (a branch's run artifact)
-//        The default leaves out what only Windows builds (MSVC's: the mbui app's shell); --windows is those.
-//        Never what only Linux builds (the mbui app's Linux shell: the prebuild workflow's alone), nor
+//        The default leaves out what only Windows builds (MSVC's: the app's shell); --windows is those.
+//        Never what only Linux builds (the app's Linux shell: the prebuild workflow's alone), nor
 //        what is built only by hand (`prebuilt`: ghostty-vt, prebuild --release on a Mac).
 //   node scripts/native.ts prune [N]                   the release keeps the newest N (10) of each part and target
 //   node scripts/native.ts prebuild [--release] [part:target…]   each (default: the Windows parts) in neither the store
@@ -267,7 +267,7 @@ type Part = {
   env?: string;
   /// What goes into it, as git paths (by target when they differ); and how it is built, as data (both are in the key).
   inputs?: string[] | ((target: Target) => string[]);
-  recipe: (target: Target) => unknown;
+  recipe: (target: Target, of?: (paths: string[]) => [string, string][]) => unknown;
   /// Built with no Rust: the toolchain is not in its key. With its own zig: that one is (not ZIG).
   rust?: false;
   zig?: string;
@@ -302,7 +302,7 @@ const TRIPLES: Record<string, string> = {
 };
 const TRIPLE = (t: Target): string => TRIPLES[t] ?? fail(`no Rust target for ${t}`);
 const LINUX = (t: Target): boolean => t === "linux-x64" || t === "linux-arm64";
-/// Windows', x64 or ARM64 (the mbui app's, MSVC's: the shell; ghostty-vt's MinGW build).
+/// Windows', x64 or ARM64 (the app's, MSVC's: the shell; ghostty-vt's MinGW build).
 const WIN = (t: Target): boolean => t === "win32-x64" || t === "win32-arm64";
 function fail(message: string): never {
   throw new Error(message);
@@ -518,21 +518,6 @@ const cargoCommand = (t: Target, more: string[] = []) =>
     ? ["build", "--release", "--locked", ...more, "--target", TRIPLE(t)]
     : ["zigbuild", "--release", "--locked", ...more, "--target", WIN(t) ? TRIPLE(t) : `${TRIPLE(t)}.2.28`];
 
-/// The launcher's part: Windows' has its windowless start beside it (station/native/launcher/src/hidden.rs).
-function withHidden(part: Part): Part {
-  const hidden = "stillfail-station-w.exe";
-  return {
-    ...part,
-    targets: STATION_BINS,
-    env: "STILLFAIL_LAUNCHER",
-    files: (t) => (WIN(t) ? [...part.files(t), hidden] : part.files(t)),
-    build(t, out) {
-      part.build(t, out);
-      if (WIN(t)) copyFileSync(join(stationTargetDir("station/native/launcher", t), TRIPLE(t), "release", hidden), join(out, hidden));
-    },
-  };
-}
-
 /// The Windows screen helper's part: ships its LocalSystem service binary beside stillfail-screen.exe.
 function withScreenService(part: Part): Part {
   const svc = "stillfail-screen-svc.exe";
@@ -645,7 +630,7 @@ function withGhosttyVt(part: Part): Part {
   return {
     ...part,
     files: (t) => (t === "win32-arm64" ? [...part.files(t), dll] : part.files(t)),
-    recipe: (t) => ({ ...(part.recipe(t) as object), ...(linked(t) ? { ghosttyVt: key("ghostty-vt", t) } : {}), ...(t === "win32-arm64" ? { ghosttyVtDll: dll } : {}) }),
+    recipe: (t, of) => ({ ...(part.recipe(t, of) as object), ...(linked(t) ? { ghosttyVt: key("ghostty-vt", t, of) } : {}), ...(t === "win32-arm64" ? { ghosttyVtDll: dll } : {}) }),
     build(t, out) {
       const before = process.env.GHOSTTY_VT_DIR;
       const dir = linked(t) ? ensure("ghostty-vt", t) : null;
@@ -669,9 +654,72 @@ const PARTS: Record<string, Part> = {
   },
   // The TypeScript station's launcher (§2) and an agent's runner (§1).
   // On Windows with stillfail-station-w.exe beside it: the launcher as the logon task runs it, with no window.
-  launcher: withHidden(stationCrate("station/native/launcher", exe("stillfail-station"), exe("stillfail-station"))),
+  launcher: {
+    files: (t) => (WIN(t) ? ["stillfail-station.exe", "stillfail-station-w.exe"] : ["stillfail-station"]),
+    targets: STATION_BINS,
+    publish: STATION_BINS,
+    env: "STILLFAIL_LAUNCHER",
+    rust: false,
+    inputs: [
+      "pion/launcher/launcher",
+      "pion/launcher/pion.toml",
+      "pion/launcher/pion.lock",
+      "pion/launcher/scripts/build.sh",
+      "pion/station/TOOLCHAIN",
+      "pion/station/scripts/ensure-pionc.sh",
+      "pion/cli/scripts/pe-imports.py",
+      ":(exclude,glob)pion/launcher/launcher/**/*_test.pion",
+      ":(exclude,glob)pion/launcher/launcher/**/*_test.c",
+      ":(exclude,glob)pion/launcher/launcher/**/AGENTS.md",
+      ":(exclude,glob)pion/launcher/launcher/**/CLAUDE.md",
+      ":(exclude,glob)pion/launcher/launcher/**/README.md",
+    ],
+    recipe: () => ({ pion: "native release" }),
+    build(t, out) {
+      const mac = osPlatform() === "darwin" && osArch() === "arm64";
+      const linux = osPlatform() === "linux" && osArch() === "x64";
+      if (!mac && !(linux && t !== "darwin-arm64")) {
+        throw new Error(`stillfail-station for ${t} is built on an Apple Silicon Mac${t !== "darwin-arm64" ? " or a Linux x86-64 machine" : ""}`);
+      }
+      const env: NodeJS.ProcessEnv = { ...process.env, PION_REQUIRE_PINNED: "1" };
+      for (const k of ["PIONC", "PION_QBE", "PION_RT_DIR", "PION_REPO_URL", "PION_TOOLCHAIN_FILE", "ZIG_BIN", "LAUNCHER_HOST_CC", "LAUNCHER_OPT"]) delete env[k];
+      run("bash", [join(ROOT, "pion/launcher/scripts/build.sh"), t, join(out, exe("stillfail-station")(t))], { env: pionGitAuthEnv(env) });
+    },
+  },
   // With libghostty-vt linked (macOS, Linux, Windows), the screen of a terminal it keeps (its build.rs, src/ghostty.rs).
-  runner: withGhosttyVt({ ...stationCrate("station/native/runner", exe("stillfail-runner"), exe("stillfail-runner")), targets: STATION_BINS, env: "STILLFAIL_RUNNER" }),
+  runner: withGhosttyVt({
+    files: (t) => [exe("stillfail-runner")(t)],
+    targets: STATION_BINS,
+    publish: STATION_BINS,
+    env: "STILLFAIL_RUNNER",
+    rust: false,
+    inputs: [
+      "pion/runner/packages",
+      "pion/runner/pion.toml",
+      "pion/runner/pion.lock",
+      "pion/runner/scripts/build.sh",
+      "pion/station/TOOLCHAIN",
+      "pion/station/scripts/ensure-pionc.sh",
+      "pion/station/packages/host_shim/native/job_memory_fence.h",
+      "pion/cli/scripts/pe-imports.py",
+      ":(exclude,glob)pion/runner/packages/**/*_test.pion",
+      ":(exclude,glob)pion/runner/packages/**/*_test.c",
+      ":(exclude,glob)pion/runner/packages/**/AGENTS.md",
+      ":(exclude,glob)pion/runner/packages/**/CLAUDE.md",
+      ":(exclude,glob)pion/runner/packages/**/README.md",
+    ],
+    recipe: () => ({ pion: "native release" }),
+    build(t, out) {
+      const mac = osPlatform() === "darwin" && osArch() === "arm64";
+      const linux = osPlatform() === "linux" && osArch() === "x64";
+      if (!mac && !(linux && t !== "darwin-arm64")) {
+        throw new Error(`stillfail-runner for ${t} is built on an Apple Silicon Mac${t !== "darwin-arm64" ? " or a Linux x86-64 machine" : ""}`);
+      }
+      const env: NodeJS.ProcessEnv = { ...process.env, PION_REQUIRE_PINNED: "1" };
+      for (const k of ["PIONC", "PION_QBE", "PION_RT_DIR", "PION_REPO_URL", "PION_TOOLCHAIN_FILE", "ZIG_BIN", "RUNNER_HOST_CC", "RUNNER_OPT"]) delete env[k];
+      run("bash", [join(ROOT, "pion/runner/scripts/build.sh"), t, join(out, exe("stillfail-runner")(t))], { env: pionGitAuthEnv(env) });
+    },
+  }),
   // Independent out-of-band rescue daemon (station/native/rescue): minimal iroh mesh server installed outside <data>/app/.
   rescue: { ...stationCrate("station/native/rescue", exe("stillfail-rescue"), exe("stillfail-rescue"), ["vendor/noq-udp", "vendor/netwatch"]), targets: STATION_BINS, env: "STILLFAIL_RESCUE" },
   // Windows' display as the station's desktop screen, what still.fail Helper is on macOS,
@@ -701,7 +749,7 @@ const PARTS: Record<string, Part> = {
     },
   },
   // The core's native shell (client/shell): HTTP, the cloud's socket, files, SQLite and iroh, behind a C ABI. Android's,
-  // and the mbui app's on Windows (MSVC's: a DLL and its import library, which the app links) and Linux (a shared
+  // and the app's on Windows (MSVC's: a DLL and its import library, which the app links) and Linux (a shared
   // library the app links).
   shell: {
     // Windows': with its tests, built beside it, for a Windows machine to run (CI's natives-win)
@@ -730,7 +778,7 @@ const PARTS: Record<string, Part> = {
     env: "STILLFAIL_PION_READER",
     rust: false,
     inputs: PION_READER_INPUTS,
-    recipe: (t) => ({ pion: "native release", shell: t === "darwin-arm64" ? key("shell-apple", t) : key("shell-station", t) }),
+    recipe: (t, of) => ({ pion: "native release", shell: t === "darwin-arm64" ? key("shell-apple", t, of) : key("shell-station", t, of) }),
     build(t, out) {
       const mac = osPlatform() === "darwin" && osArch() === "arm64";
       const linux = osPlatform() === "linux" && osArch() === "x64";
@@ -754,9 +802,9 @@ const PARTS: Record<string, Part> = {
     env: "STILLFAIL_STATION_PION",
     rust: false,
     inputs: STATION_HOST_INPUTS,
-    recipe: (t) => ({
+    recipe: (t, of) => ({
       pionStationHost: "native release",
-      shell: t === "darwin-arm64" ? key("shell-apple-station", t) : key("shell-station", t),
+      shell: t === "darwin-arm64" ? key("shell-apple-station", t, of) : key("shell-station", t, of),
     }),
     build(t, out) {
       const mac = osPlatform() === "darwin" && osArch() === "arm64";
@@ -817,9 +865,9 @@ const PARTS: Record<string, Part> = {
       copyFileSync(join(target, TRIPLE(t), "release/libstillfail_shell.a"), join(out, "libstillfail_shell.a"));
     },
   },
-  // The core's shell for the mbui app on Apple (scripts/core.sh shell's): the crate as a static library, with what it
+  // The core's shell for the app on Apple (scripts/core.sh shell's): the crate as a static library, with what it
   // needs of the system (rustc's native-static-libs), for macOS (rustc's oldest, 11.0, below the app's 12.0) and iOS (17.0, a
-  // device's and the simulator's). Built on a Mac by CI's natives job, fetched by the mbui app's builds: built in each
+  // device's and the simulator's). Built on a Mac by CI's natives job, fetched by the app's builds: built in each
   // build, it was 160-240 s of the macOS job's 440-580 s (its cache by the shell's sources never kept, 2026-10-23).
   "shell-apple": {
     files: () => ["libstillfail_shell.a", "libstillfail_shell.libs"],
@@ -1018,14 +1066,14 @@ const AGENT_DESKTOP: Record<string, { url: string; sha256: string }> = {
 };
 /// What its archives hold: the command, and on macOS the helper it starts beside itself (the clipboard's).
 const AGENT_DESKTOP_FILES = { darwin: ["agent-desktop", "agent-desktop-macos-helper"], win32: ["agent-desktop.exe"] };
-const MAR_VERSION = "0.1.10";
+const MAR_VERSION = "0.1.11";
 const MAR_URL = (archive: string) => `https://github.com/AFK-surf/agent-runtime/releases/download/v${MAR_VERSION}/mar-v${MAR_VERSION}-${archive}`;
 const MAR: Record<string, { url: string; sha256: string }> = {
-  "darwin-arm64": { url: MAR_URL("darwin-arm64.tar.gz"), sha256: "76d434914c49b451f3d72feea7783da8e3193aa4798c69a23c505c7db19c606a" },
-  "linux-x64": { url: MAR_URL("linux-x64.tar.gz"), sha256: "eeaa76083b6f731108c18274f610f4f4b81f9260afdcb41fc13732d980a53fd4" },
-  "linux-arm64": { url: MAR_URL("linux-arm64.tar.gz"), sha256: "83c52f8e05d31f3370153b40e5ea5abefe3e6b704987ac863be8ffda4f3e06e9" },
-  "win32-x64": { url: MAR_URL("windows-x64.zip"), sha256: "de9f12e4b961b7b6a8129d9f82fc599a9e340307119fdd0891d9fafa7a6ba3ba" },
-  "win32-arm64": { url: MAR_URL("windows-arm64.zip"), sha256: "19002422e29c13ba096dd1173ab39384719026ef009aa9cadfba69907dc09324" },
+  "darwin-arm64": { url: MAR_URL("darwin-arm64.tar.gz"), sha256: "480d35dd488c2745745e68b2aeea08ed2f5effb5c4a575b38adc68fb9ab9d810" },
+  "linux-x64": { url: MAR_URL("linux-x64.tar.gz"), sha256: "452c490070dcfb7a1dd52d08a452e3b8e15cc7787fbfa65c0aeb16086bba3fa6" },
+  "linux-arm64": { url: MAR_URL("linux-arm64.tar.gz"), sha256: "f947574c0ba28a2d5e35b475239167ea37e1df444c64db96ba493efb6dc031fa" },
+  "win32-x64": { url: MAR_URL("windows-x64.zip"), sha256: "5b5217d4624f0f5ce0af9692c203700f095cd9e1fdb0eccda3ddbd896ea81158" },
+  "win32-arm64": { url: MAR_URL("windows-arm64.zip"), sha256: "9886dac5864c17b43ba59f4b4a3980f00053ed2b1add1c80f2ffdd1347fd3e98" },
 };
 const SWIFT_BUILD = ["build", "-c", "release", "--arch", "arm64"];
 /// Where `swift build` put a release product: SwiftPM's own build system's place, or (Swift 6.4's swift-build) its
@@ -1233,19 +1281,57 @@ function settle(files: Map<string, string>): [string, string][] {
 /// or a directory named as it is, and `:(exclude,glob)` with `*`, `?` and `**/` (git's wildmatch with WM_PATHNAME).
 /// Anything else (other magic, a wildcard in a plain path, `.`, `./`, a trailing slash, a class): null, for git.
 export function pathspec(paths: string[]): ((file: string) => boolean) | null {
-  const named: string[] = [], excluded: RegExp[] = [];
+  const namedExact = new Set<string>();
+  const prefixByFirst = new Map<string, string[]>();
+  const excludedByFirst = new Map<string, RegExp[]>();
+  const excludedAny: RegExp[] = [];
   for (const p of paths) {
     if (p.startsWith(":(exclude,glob)")) {
-      const re = globRe(p.slice(":(exclude,glob)".length));
+      const glob = p.slice(":(exclude,glob)".length);
+      const re = globRe(glob);
       if (!re) return null;
-      excluded.push(re);
+      const slash = glob.indexOf("/");
+      if (slash > 0 && !/[*?]/.test(glob.slice(0, slash))) {
+        const first = glob.slice(0, slash);
+        let list = excludedByFirst.get(first);
+        if (!list) { list = []; excludedByFirst.set(first, list); }
+        list.push(re);
+      } else {
+        excludedAny.push(re);
+      }
     } else if (!p || p.startsWith(":") || /[*?[\\]/.test(p) || p.endsWith("/") || p.startsWith("/")
       || p.split("/").some((s) => s === "" || s === "." || s === "..")) {
       return null;
-    } else named.push(p);
+    } else {
+      namedExact.add(p);
+      const slash = p.indexOf("/");
+      const first = slash < 0 ? p : p.slice(0, slash);
+      let list = prefixByFirst.get(first);
+      if (!list) { list = []; prefixByFirst.set(first, list); }
+      list.push(p + "/");
+    }
   }
-  if (named.length === 0) return null;
-  return (file) => named.some((p) => file === p || file.startsWith(p + "/")) && !excluded.some((re) => re.test(file));
+  if (namedExact.size === 0) return null;
+  return (file) => {
+    const slash = file.indexOf("/");
+    const first = slash < 0 ? file : file.slice(0, slash);
+    let ok = namedExact.has(file);
+    if (!ok && slash >= 0) {
+      const prefixes = prefixByFirst.get(first);
+      if (prefixes) {
+        for (let i = 0; i < prefixes.length; i++) {
+          if (file.startsWith(prefixes[i]!)) { ok = true; break; }
+        }
+      }
+    }
+    if (!ok) return false;
+    const byFirst = excludedByFirst.get(first);
+    if (byFirst) {
+      for (let i = 0; i < byFirst.length; i++) if (byFirst[i]!.test(file)) return false;
+    }
+    for (let i = 0; i < excludedAny.length; i++) if (excludedAny[i]!.test(file)) return false;
+    return true;
+  };
 }
 function globRe(glob: string): RegExp | null {
   if (!glob || /[[\\]/.test(glob) || glob.startsWith(":")) return null;
@@ -1265,7 +1351,7 @@ export function key(part: string, target: Target, of: (paths: string[]) => [stri
   // (Windows on ARM64's station parts, cargo-zigbuild's and pionc's from Linux, have it too; its MSVC parts and the
   // prebuilt ghostty-vt, built elsewhere, never had it in their keys)
   const zig = target.startsWith("linux") || (target === "win32-x64" && !onWindows(part, target)) || (target === "win32-arm64" && !onWindows(part, target) && !p.prebuilt) ? (p.zig ?? ZIG) : undefined;
-  const what = { part, target, toolchain: p.rust === false ? undefined : TOOLCHAIN, zig, recipe: p.recipe(target), files: p.files(target), inputs: of(inputsFor(p, target)) };
+  const what = { part, target, toolchain: p.rust === false ? undefined : TOOLCHAIN, zig, recipe: p.recipe(target, of), files: p.files(target), inputs: of(inputsFor(p, target)) };
   return createHash("sha256").update(JSON.stringify(what)).digest("hex").slice(0, 24);
 }
 const asset = (part: string, target: Target, k: string) => `${part}-${target}-${k}.tar.gz`;

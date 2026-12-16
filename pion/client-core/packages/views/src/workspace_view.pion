@@ -604,7 +604,7 @@ pub fn project_stations(
 }
 
 /// Project `accounts` topic from `account_doc` as a JSON array `[{ sub, email, name, picture }]`
-/// matching `apps/mbui/src/sfbase/source.mbt` and `client/core-ts`, strictly stripping tokens/secrets.
+/// matching `sfbase/source.mbt` and `client/core-ts`, strictly stripping tokens/secrets.
 pub fn project_accounts(db : sql::Sql) -> sql::SqlResult[base_codec::Json] {
   let raw_accounts = match store::get_account_doc(db, "accounts") {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

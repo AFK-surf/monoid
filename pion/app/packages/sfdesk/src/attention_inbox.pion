@@ -44,6 +44,12 @@ fn attention_dismiss_key(i : codec::Json) -> String {
   if failure != "" {
     return "fail:" + failure
   }
+  attention_chat_keep_key(i)
+}
+
+/// Failure notifications have their own dismiss key. Retention always belongs to the chat.
+fn attention_chat_keep_key(i : codec::Json) -> String {
+  let v = Some(i)
   let st = settings::text(v, "station")
   let sess = settings::text(v, "session")
   if sess != "" {
@@ -400,30 +406,68 @@ fn attention_ago(at : Double, now : Double) -> String {
 }
 
 ///|
-/// A row of 待处理 of unread read up to its last message (`chat.read`, its ✓): gone at once, back if that could not be
-/// done; none where it is not unread.
-fn attention_read_one(src : sfbase::Source, i : codec::Json) -> Option[() -> Unit] {
+/// A failure or decision that can be acknowledged without answering it.
+fn attention_acknowledge(src : sfbase::Source, i : codec::Json) -> Option[() -> Unit] {
+  guard sfbase::inbox_on(src) && !attention_is_system(i) else { return None }
   let v = Some(i)
-  guard settings::text(v, "kind") == "done" && !attention_read_kept(i) && settings::number(v, "thread") > 0.0 && settings::field(v, "seq") is Some(codec::Json::Number(_, _)) else {
-    return Option::None
+  let kind = settings::text(v, "kind")
+  let failure = settings::text(v, "failure")
+  if kind == "alert" && failure != "" {
+    return Some(fn() {
+      sfbase::act(src, sf::t("web-main.attention.read"), "", "inbox.dismiss", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(settings::text(v, "workspace"))), ("key", codec::Json::String("fail:" + failure))])))
+    })
   }
-  Some(fn() { attention_read_all(src, [i]) })
+  guard kind == "wait" && settings::number(v, "thread") > 0.0 && settings::field(v, "seq") is Some(codec::Json::Number(_, _)) else { return None }
+  Some(fn() {
+    sfbase::act(src, sf::t("web-main.attention.read"), "", "decision.dismiss", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(settings::number(v, "thread"), None)), ("seq", collections::opt_unwrap(settings::field(v, "seq")))])))
+  })
 }
 
-///|
-/// A row of 待处理 of a chat's unread or read (`done`) taken out of the inbox (its ×, the inbox on): read up to its last
-/// message where it is unread, and let go of (`inbox.keep {remove}`); gone at once, back if that could not be done. A
-/// system item handled (read) goes the same way. None where the inbox is off, or a system item still waits.
-fn attention_remove(src : sfbase::Source, i : codec::Json) -> Option[() -> Unit] {
+fn attention_read_seq(i : codec::Json) -> Option[codec::Json] {
+  match settings::field(Some(i), "lastSeq") {
+    Some(codec::Json::Number(n, _)) => Some(codec::Json::Number(n, None))
+    _ => settings::field(Some(i), "seq")
+  }
+}
+
+fn attention_can_read(i : codec::Json) -> Bool {
+  settings::number(Some(i), "thread") > 0.0 && attention_read_seq(i) is Some(codec::Json::Number(_, _))
+}
+
+fn attention_read_chat(src : sfbase::Source, i : codec::Json, remove : Bool) -> Unit {
+  if !attention_can_read(i) { return }
   let v = Some(i)
-  guard sfbase::inbox_on(src) && (!attention_is_system(i) || attention_read_kept(i)) && settings::text(v, "kind") == "done" else { return Option::None }
+  let params = collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(settings::number(v, "thread"), None)), ("seq", collections::opt_unwrap(attention_read_seq(i)))])
+  if remove { params.set("keep", codec::Json::False) }
+  sfbase::act(src, sf::t("web-main.attention.readAll"), "", "chat.read", codec::Json::Object(params))
+}
+
+fn attention_read_one(src : sfbase::Source, i : codec::Json) -> Option[() -> Unit] {
+  if attention_read_kept(i) { return None }
+  if settings::text(Some(i), "kind") == "done" && attention_can_read(i) {
+    return Some(fn() { attention_read_all(src, [i]) })
+  }
+  match attention_acknowledge(src, i) {
+    Some(ack) => Some(fn() {
+      attention_keep(src, i, false)
+      ack()
+      attention_read_chat(src, i, false)
+    })
+    None => None
+  }
+}
+
+/// Removing a decision also drops the retention that decision.dismiss creates automatically.
+fn attention_remove(src : sfbase::Source, i : codec::Json) -> Option[() -> Unit] {
+  guard sfbase::inbox_on(src) && (!attention_is_system(i) || attention_read_kept(i)) else { return None }
+  let ack = attention_acknowledge(src, i)
+  guard settings::text(Some(i), "kind") == "done" || ack is Some(_) else { return None }
   Some(fn() {
     let key = attention_key(i)
     attention_hide_in_flight(key)
     ui::haptic(.Confirm)
-    if !attention_read_kept(i) && settings::number(v, "thread") > 0.0 && settings::field(v, "seq") is Some(codec::Json::Number(_, _)) {
-      sfbase::act(src, sf::t("web-main.attention.readAll"), "", "chat.read", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(settings::number(v, "thread"), Option::None)), ("seq", collections::opt_unwrap(settings::field(v, "seq"))), ("keep", codec::Json::False)])))
-    }
+    match ack { Some(f) => f(); None => () }
+    if !attention_read_kept(i) { attention_read_chat(src, i, true) }
     attention_keep(src, i, true, ok=fn() { attention_hide_ok(key) }, failed=fn() { attention_hide_failed(key) })
   })
 }

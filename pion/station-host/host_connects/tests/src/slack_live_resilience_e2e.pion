@@ -131,7 +131,7 @@ fn test_slack_working_clear_not_skipped_by_stands_at_e2e(w : World, _base : Stri
     Some(d) => d
     None => return Err("station/test/fake/claude not found")
   }
-  let data = "/tmp/sw-" + getpid().to_string() + "-" + station_sys::random_hex(4).unwrap_or("0000")
+  let data = station_sys::tmpdir() + "/sw-" + getpid().to_string() + "-" + station_sys::random_hex(4).unwrap_or("0000")
   if !station_sys::mkdir_p(data + "/homes/cc") || !station_sys::mkdir_p(data + "/mesh") {
     return Err("mkdir " + data)
   }
@@ -350,7 +350,7 @@ fn test_slack_working_clear_not_skipped_by_stands_at_e2e(w : World, _base : Stri
   cleanup_test_runners(w, data)
   let _ = setenv("PATH".as_cstr(), old_path.as_cstr(), 1)
   let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr())
-  let _ = host_upkeep::remove_tree_under_root("/tmp", data)
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), data)
   match err_opt { Some(e) => Err(e); None => Ok(()) }
 }
 

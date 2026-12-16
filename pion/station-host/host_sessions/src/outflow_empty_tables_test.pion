@@ -71,7 +71,7 @@ fn oet_plan(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> St
 }
 
 fn oet_base(tag : String) -> String {
-  let base = "/tmp/host-sessions-oet-" + tag + "-" + clock_monotonic_us().to_string()
+  let base = station_sys::tmpdir() + "/host-sessions-oet-" + tag + "-" + clock_monotonic_us().to_string()
   rop_assert(station_sys::mkdir_p(base), "mkdir")
   rop_assert(host_native::acquire_shell(base), "acquire_shell")
   base

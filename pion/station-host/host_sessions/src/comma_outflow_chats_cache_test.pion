@@ -64,7 +64,7 @@ fn occ_answer(cache : ChatsCache, reads : sql_db::Db, dir : String, fills : OccF
   let (asked, home) = comma_peer_args(dir, ws, args, words)
   let pages = comma_pages_of(dir, Some(ws), now_ms.to_double() / 1000.0)
   let key = comma_chats_cache_key(ws, home, field(asked, "lang"), pages, asked, comma_chats_words(words))
-  let got = cache.answer(reads, dir, key, fn() -> Result[(String, Bool), String] {
+  let got = cache.answer(reads, dir, key, now_ms, fn() -> Result[(String, Bool), String] {
     fills.n = fills.n + 1
     comma_read_chats_made(dir, reads, asked, words, now_ms, pages)
   })
@@ -165,20 +165,20 @@ test "comma-outflow-chats-cache: a write on another connection is read at once" 
   let _ = occ_answer(cache, reads, dir, fills, "w1", OCC_PAGED, en, OCC_NOW + 1L)
   let _ = occ_answer(cache, reads, dir, fills, "w1", OCC_PAGED, en, OCC_NOW + 2L)
   debug_assert(fills.n == 2, "the one that made the order not kept, the next kept: " + fills.n.to_string())
-  // (any commit elsewhere: read again, the same answer kept again)
+  // A profile update does not affect the answer.
   occ_run(writer, "INSERT OR REPLACE INTO profile_status(profile, check_json, checked_at) VALUES('cc', '{}', 1)")
   let _ = occ_answer(cache, reads, dir, fills, "w1", OCC_PAGED, en, OCC_NOW + 3L)
   let _ = occ_answer(cache, reads, dir, fills, "w1", OCC_PAGED, en, OCC_NOW + 4L)
-  debug_assert(fills.n == 3, "read again once: " + fills.n.to_string())
+  debug_assert(fills.n == 2, "still kept: " + fills.n.to_string())
   // (a chat's title changed)
   occ_run(writer, "UPDATE threads SET title = 'Renamed 3' WHERE id = 3")
   let renamed = occ_answer(cache, reads, dir, fills, "w1", OCC_PAGED, en, OCC_NOW + 5L)
-  debug_assert(fills.n == 4, "read again")
+  debug_assert(fills.n == 3, "read again")
   debug_assert(renamed.contains("Renamed 3") && renamed == occ_direct(reads, dir, "w1", OCC_PAGED, en, OCC_NOW + 5L), "the new title: " + renamed)
   // (a new message in another chat: the order moves)
   occ_run(writer, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,2,'message','1.2','person','p','again',900)")
   let moved = occ_answer(cache, reads, dir, fills, "w1", OCC_PAGED, en, OCC_NOW + 6L)
-  debug_assert(fills.n == 5, "read again: " + fills.n.to_string())
+  debug_assert(fills.n == 4, "read again: " + fills.n.to_string())
   debug_assert(moved == occ_direct(reads, dir, "w1", OCC_PAGED, en, OCC_NOW + 6L), "as read straight: " + moved)
   debug_assert(moved.contains("Chat 1") && moved != renamed, "chat 1 first now: " + moved)
   let _ = occ_answer(cache, reads, dir, fills, "w1", OCC_PAGED, en, OCC_NOW + 7L)
@@ -221,14 +221,14 @@ test "comma-outflow-chats-cache: an answer that made the chat order is not kept,
   let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
   let cache = ChatsCache::new()
   let n = OccFills::{ n: 0 }
-  let made = cache.answer(reads, dir, "k", fn() -> Result[(String, Bool), String] { n.n = n.n + 1; Ok(("made", true)) })
-  let again = cache.answer(reads, dir, "k", fn() -> Result[(String, Bool), String] { n.n = n.n + 1; Ok(("read", false)) })
-  let kept = cache.answer(reads, dir, "k", fn() -> Result[(String, Bool), String] { n.n = n.n + 1; Ok(("other", false)) })
+  let made = cache.answer(reads, dir, "k", OCC_NOW, fn() -> Result[(String, Bool), String] { n.n = n.n + 1; Ok(("made", true)) })
+  let again = cache.answer(reads, dir, "k", OCC_NOW, fn() -> Result[(String, Bool), String] { n.n = n.n + 1; Ok(("read", false)) })
+  let kept = cache.answer(reads, dir, "k", OCC_NOW, fn() -> Result[(String, Bool), String] { n.n = n.n + 1; Ok(("other", false)) })
   debug_assert(made == Ok("made") && again == Ok("read") && kept == Ok("read") && n.n == 2, "made, then read and kept")
   // (a read that failed keeps nothing)
-  let failed = cache.answer(reads, dir, "f", fn() -> Result[(String, Bool), String] { n.n = n.n + 1; Err("no") })
+  let failed = cache.answer(reads, dir, "f", OCC_NOW, fn() -> Result[(String, Bool), String] { n.n = n.n + 1; Err("no") })
   debug_assert(failed == Err("no"), "the failure said")
-  let _ = cache.answer(reads, dir, "f", fn() -> Result[(String, Bool), String] { n.n = n.n + 1; Ok(("x", false)) })
+  let _ = cache.answer(reads, dir, "f", OCC_NOW, fn() -> Result[(String, Bool), String] { n.n = n.n + 1; Ok(("x", false)) })
   debug_assert(n.n == 4, "read after a failure")
   // (the first real read makes the order on `reads` itself: then read again)
   let fills = OccFills::{ n: 0 }
@@ -252,11 +252,11 @@ test "comma-outflow-chats-cache: at most its cap kept, the least used let go" {
   let cache = ChatsCache::new()
   let n = OccFills::{ n: 0 }
   let fill = fn() -> Result[(String, Bool), String] { n.n = n.n + 1; Ok(("a", false)) }
-  for i in 0..<(OUTFLOW_CHATS_CACHE_CAP + 1) { let _ = cache.answer(reads, dir, "k" + i.to_string(), fill) }
+  for i in 0..<(OUTFLOW_CHATS_CACHE_CAP + 1) { let _ = cache.answer(reads, dir, "k" + i.to_string(), OCC_NOW, fill) }
   debug_assert(cache.kept.length() == OUTFLOW_CHATS_CACHE_CAP, "at most the cap")
-  let _ = cache.answer(reads, dir, "k1", fill)
+  let _ = cache.answer(reads, dir, "k1", OCC_NOW, fill)
   debug_assert(n.n == OUTFLOW_CHATS_CACHE_CAP + 1, "k1 kept")
-  let _ = cache.answer(reads, dir, "k0", fill)
+  let _ = cache.answer(reads, dir, "k0", OCC_NOW, fill)
   debug_assert(n.n == OUTFLOW_CHATS_CACHE_CAP + 2, "k0 let go")
   reads.close()
   writer.close()
@@ -296,4 +296,108 @@ test "comma-capabilities: statuses the actor read answer as the store read cold,
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(no_db)
   occ_rm(with_db)
+}
+
+test "comma-outflow-chats-cache: unrelated commits share the original 15 second window" {
+  let dir = occ_dir("ttl")
+  let writer = occ_store(dir)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let cache = ChatsCache::new()
+  let fills = OccFills::{ n: 0 }
+  let en = occ_words(station_ops::Lang::En)
+  let read = fn(dt : Int64) -> String { occ_answer(cache, reads, dir, fills, "w1", OCC_PAGED, en, OCC_NOW + dt) }
+  let _ = read(0L)
+  let initial = read(0L)
+  let writes = [
+    "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j','s1','job','true','/w','j','done',1,'')",
+    "INSERT INTO usage(id,at,session,runtime,input,cache_read,cache_write,cache_write_long,output) VALUES('u',1,'s1','claude',1,0,0,0,1)",
+    "INSERT INTO profile_status(profile,checked_at) VALUES('cc',1)",
+    "INSERT INTO transcript_lengths(session,n) VALUES('s1',1)",
+    "INSERT INTO mesh_announcements(scope,node,revision,body,signature) VALUES('w1','n',1,'{}','')",
+  ]
+  for i in 0..<writes.length() {
+    let before = usage_data_version(reads)
+    occ_run(writer, writes[i])
+    debug_assert(usage_data_version(reads) != before, writes[i])
+    let dt = i.to_int64() * 3000L
+    let got = read(dt)
+    debug_assert(got == initial && fills.n == 2, writes[i])
+    debug_assert(got == occ_direct(reads, dir, "w1", OCC_PAGED, en, OCC_NOW + dt), "same bytes")
+  }
+  debug_assert(read(14999L) == initial && fills.n == 2, "still within the window")
+  debug_assert(read(15000L) == initial && fills.n == 3, "expired without another write")
+  debug_assert(read(60000L) == initial && fills.n == 3, "unchanged version has no expiry")
+  reads.close()
+  writer.close()
+  occ_rm(dir)
+}
+
+test "comma-outflow-chats-cache: reads during a transaction expire at commit" {
+  let dir = occ_dir("commit")
+  let writer = occ_store(dir)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let cache = ChatsCache::new()
+  let fills = OccFills::{ n: 0 }
+  let en = occ_words(station_ops::Lang::En)
+  let read = fn() -> String { occ_answer(cache, reads, dir, fills, "w1", OCC_PAGED, en, OCC_NOW) }
+  let _ = read()
+  let old = read()
+  let gen = sql_db::outflow_chats_write_gen()
+  let changed = writer.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    occ_run(tx, "UPDATE threads SET title='Committed' WHERE id=3")
+    debug_assert(sql_db::outflow_chats_write_gen() == gen, "uncommitted")
+    debug_assert(read() == old && fills.n == 2, "old snapshot")
+    Ok(())
+  })
+  debug_assert(changed.is_ok() && sql_db::outflow_chats_write_gen() == gen + 1, "published once")
+  debug_assert(read().contains("Committed") && fills.n == 3, "new title at the same time")
+  for sql in [
+    "INSERT INTO turns(id,session_key,kind,started_at) VALUES('t','s3','agent',5)",
+    "UPDATE sessions SET last_active_at=6 WHERE key='s3'",
+    "INSERT INTO reads(viewer,thread,n,at) VALUES('p',3,1,7)",
+    "UPDATE entries SET text='changed' WHERE thread=3 AND n=1",
+  ] {
+    let _ = read()
+    let n = fills.n
+    occ_run(writer, sql)
+    let got = read()
+    debug_assert(fills.n == n + 1 && got == occ_direct(reads, dir, "w1", OCC_PAGED, en, OCC_NOW), sql)
+  }
+  let _ = cache.answer(reads, dir, "race", OCC_NOW, fn() -> Result[(String, Bool), String] {
+    occ_run(writer, "UPDATE threads SET title='During fill' WHERE id=3")
+    Ok(("before", false))
+  })
+  let got = cache.answer(reads, dir, "race", OCC_NOW, fn() -> Result[(String, Bool), String] { Ok(("after", false)) })
+  debug_assert(got == Ok("after"), "a write during fill prevents reuse")
+  reads.close()
+  writer.close()
+  occ_rm(dir)
+}
+
+test "comma-outflow-chats-cache: SQLite publishes chat writes and unknown statements" {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  for table in [
+    "jobs", "job_ends", "job_notices", "remote_runs", "usage", "usage_15m", "usage_15m_meta", "usage_scope_totals",
+    "usage_span", "usage_files", "usage_cache_dirty", "usage_cache_15m", "usage_cache_fill", "usage_counter",
+    "profile_status", "profile_quota_hours", "profiles", "transcript_lengths", "mesh_announcements", "outbox",
+    "session_recover_waits", "session_recover_turn_stage", "turn_workload_by_id",
+  ] {
+    debug_assert(db.exec("CREATE TABLE " + table + "(x)").is_ok(), table)
+    let gen = sql_db::outflow_chats_write_gen()
+    occ_run(db, "INSERT INTO " + table + " VALUES(1)")
+    occ_run(db, "UPDATE " + table + " SET x=2")
+    occ_run(db, "DELETE FROM " + table)
+    debug_assert(sql_db::outflow_chats_write_gen() == gen, table)
+  }
+  for table in ["threads", "sessions", "turns", "entries", "reads", "closed_cards", "pending_system_cards", "outflow_chat_order", "unknown_table"] {
+    let gen = sql_db::outflow_chats_write_gen()
+    debug_assert(db.exec("CREATE TABLE " + table + "(x)").is_ok() && sql_db::outflow_chats_write_gen() == gen + 1, "DDL")
+    occ_run(db, "INSERT INTO " + table + " VALUES(1)")
+    debug_assert(sql_db::outflow_chats_write_gen() == gen + 2, table)
+  }
+  let gen = sql_db::outflow_chats_write_gen()
+  debug_assert(db.exec("DELETE FROM jobs; DELETE FROM usage").is_ok() && sql_db::outflow_chats_write_gen() == gen + 1, "multiple statements")
+  debug_assert(db.first("UPDATE threads SET x=2 RETURNING x", []).is_ok() && sql_db::outflow_chats_write_gen() == gen + 2, "first")
+  debug_assert(db.each_row("UPDATE threads SET x=3 RETURNING x", [], fn(_cur : sql_db::RowCursor) -> Unit { () }).is_ok() && sql_db::outflow_chats_write_gen() == gen + 3, "each_row")
+  db.close()
 }

@@ -1,4 +1,4 @@
-// still.fail's `secure.*` for the Pion core on macOS and iOS (core_secure.h), as apps/mbui/src/host/apple_core.mm
+// still.fail's `secure.*` for the Pion core on macOS and iOS (core_secure.h), as host/apple_core.mm
 // answers them for the Hermes core, kept where that one keeps them so either app reads what the other kept:
 // What the core keeps out of the files it syncs (the lock's signing seed, a vault's key): in the Keychain, as a
 // generic password of service `fail.still.mbui.core` per data directory and key (account "<dir, from the home

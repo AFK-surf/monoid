@@ -826,6 +826,7 @@ fn ClientCore::history_apply_entries_group(
   }
   let before = self.db.write_generation()
   let before_entry_gen = self.db.table_generation("entry")
+  let entry_writes = [0]
   let committed_entries : Array[(Int, TRead, Array[base_codec::Json])] = []
   let tx_res = self.history_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     for g in group {
@@ -833,7 +834,8 @@ fn ClientCore::history_apply_entries_group(
       if ev.revisions.stale(id, cut) { continue }
       match ev.apply_thread_entries_in_burst(b, id, body, quiet=true) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok((_, entries, _)) => {
+        sql::SqlResult::Ok((_, entries, _, writes)) => {
+          entry_writes[0] += writes
           match base_codec::json_get(body, "last") {
             Some(base_codec::Json::Num(n, _)) => self.history_raise_last_in_burst(b, st, id, n.to_int())
             _ => ()
@@ -856,7 +858,7 @@ fn ClientCore::history_apply_entries_group(
       let threads : Array[Int] = []
       for page in span_updates { threads.push(page.0) }
       (ev.on_entries_committed)(before_entry_gen, after_entry_gen, threads)
-      self.entry_span_committed(st, before_entry_gen, after_entry_gen, span_updates)
+      self.entry_span_committed(st, before_entry_gen, after_entry_gen, span_updates, writes=entry_writes[0])
       for g in group {
         if ev.revisions.stale(g.0, cut) { follow.push(self.history_superseded(st, HistoryRead::Entries(g.0, g.1))) }
       }
@@ -907,15 +909,15 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
       if ev.revisions.stale(id, cut) { return Some(self.history_superseded(st, read)) }
       let before = self.db.write_generation()
       let before_entry_gen = self.db.table_generation("entry")
-      let res = self.history_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Array[base_codec::Json]] {
+      let res = self.history_in_tx(fn(b : sql::Burst) -> sql::SqlResult[(Array[base_codec::Json], Int)] {
         match ev.apply_thread_entries_in_burst(b, id, body, quiet=true) {
           sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-          sql::SqlResult::Ok((_, entries, _)) => {
+          sql::SqlResult::Ok((_, entries, _, writes)) => {
             match base_codec::json_get(body, "last") {
               Some(base_codec::Json::Num(n, _)) => self.history_raise_last_in_burst(b, st, id, n.to_int())
               _ => ()
             }
-            sql::SqlResult::Ok(entries)
+            sql::SqlResult::Ok((entries, writes))
           }
         }
       })
@@ -925,10 +927,10 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
           self.history_caught_up(st, id, true)
           None
         }
-        sql::SqlResult::Ok(entries) => {
+        sql::SqlResult::Ok((entries, writes)) => {
           ev.burst_committed()
           (ev.on_entries_committed)(before_entry_gen, self.db.table_generation("entry"), [id])
-          self.entry_span_committed(st, before_entry_gen, self.db.table_generation("entry"), [(id, entries)])
+          self.entry_span_committed(st, before_entry_gen, self.db.table_generation("entry"), [(id, entries)], writes~)
           ev.commit_thread_entries_side_effects(id, entries, before, self.db.write_generation(), true, [])
           self.history_finish_entries_page(st, id, path, entries, idle, window)
         }
@@ -943,14 +945,14 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
         let (changed, threads_changed) = self.session_detail_keep(st, key, body, cut=cut)
         if changed { self.session_jobs_told(st, key) }
         let anchor = views::conversation_of_session(self.db, st, key)
-        if anchor != key && store::session_summary(self.db, st, anchor).is_none() && store::session_detail(self.db, st, anchor).is_none() && self.transcripts.detail_turns.get(tk(st, anchor)).is_none() {
+        if anchor != key && store::session_summary(self.db, st, anchor).is_none() && !store::session_detail_exists(self.db, st, anchor) && self.transcripts.detail_turns.get(tk(st, anchor)).is_none() {
           self.session_detail_read(st, anchor)
         }
         self.session_touch(st, key)
         if changed || threads_changed {
           self.chat_told_again()
         }
-      } else if status >= 400 && status < 500 && store::session_detail(self.db, st, key).is_none() {
+      } else if status >= 400 && status < 500 && !store::session_detail_exists(self.db, st, key) {
         self.transcripts.detail_refused.set(tkey, self.station_refusal(status, body))
         self.session_touch(st, key)
         self.chat_told_again()

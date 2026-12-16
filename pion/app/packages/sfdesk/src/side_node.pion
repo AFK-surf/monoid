@@ -37,7 +37,7 @@ fn side_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
       // on no ground: a signal of its own, so the window's size, which moves `at`, wakes it not)
       let seen = signals::computed(fn(_) { at().seen }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
       side.owns(fn() { seen.dispose() }) |> ignore
-      side.alpha(.By(fn() { memo_get(seen, fn() { at().seen }) }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+      side.alpha(.By(fn() { seen.get_detached() }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
       // (where the rail's lit place pressed again finds its list: back_to_top.mbt)
       side_made.v = Some(side)
       side.owns(fn() {
@@ -213,7 +213,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
   // bindings on the top band, `frame.ground` (avatar rings / sticky headers), or `clip_c`.
   let scrim_active_c = signals::computed(fn(_) { side_glass_scrim_active(at(), s) }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
   s.owns(fn() { scrim_active_c.dispose() }) |> ignore
-  let scrim_active = fn() { memo_get(scrim_active_c, fn() { side_glass_scrim_active(at(), s) }) }
+  let scrim_active = fn() { scrim_active_c.get_detached() }
   // Memoized clip/fade geometry for the peeking glass drawer using the HELD band height (`full_top(true, ...)`):
   // `lists` applies `drawn_off = band_h(false) - band_h(true)` which shifts its visual clip too, so holding
   // `top_inset = band_h(true) - cut_in` keeps the visual clip edge pinned at `band_h(false) - cut_in` on every frame
@@ -235,22 +235,19 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
   let sticky_docked : signals::Signal[(Bool, Bool)] = signals::signal((false, false), same=fn(a, b) { a == b })
   // (under the band and its top row: on a fold the open end's room all the way, while the band moves over them, so
   // their rows are not laid out again at each frame)
-  let lists_top_raw = fn() { full_top(true, lists_in_archive()) }
-  let foot_raw = fn() { lists_foot_h(src, workspace) + side_foot_inset(at().bar) }
-  let section_rows_raw = fn() { if at().box.3 >= 720.0 { (2, 2) } else { (2, 1) } }
   // (each held as its readers read it, so a section window solved outside them as it is painted reads them as held,
-  // not worked out again for each section: memo_get)
-  let lists_top_c = signals::computed(fn(_) { lists_top_raw() }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
-  let foot_c = signals::computed(fn(_) { foot_raw() }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
-  let section_rows_c = signals::computed(fn(_) { section_rows_raw() }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
+  // not worked out again for each section: `get_detached`)
+  let lists_top_c = signals::computed(fn(_) { full_top(true, lists_in_archive()) }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
+  let foot_c = signals::computed(fn(_) { lists_foot_h(src, workspace) + side_foot_inset(at().bar) }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
+  let section_rows_c = signals::computed(fn(_) { if at().box.3 >= 720.0 { (2, 2) } else { (2, 1) } }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
   s.owns(fn() {
     lists_top_c.dispose()
     foot_c.dispose()
     section_rows_c.dispose()
   })
   |> ignore
-  let lists_top = fn() { memo_get(lists_top_c, lists_top_raw) }
-  let foot = fn() { memo_get(foot_c, foot_raw) }
+  let lists_top = fn() { lists_top_c.get_detached() }
+  let foot = fn() { foot_c.get_detached() }
   let frame : sfpages::ListsNodeFrame = sfpages::ListsNodeFrame::{
     top: lists_top,
     under: fn() {
@@ -306,7 +303,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
     shown: mode,
     at: list_at,
     watched: fn() { true },
-    section_rows: fn() { memo_get(section_rows_c, section_rows_raw) },
+    section_rows: fn() { section_rows_c.get_detached() },
     section_chrome_bottom: fn() { 0.0 },
     section_chrome_suppress: fn() { false },
   }
@@ -347,7 +344,7 @@ fn lists_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
       }
     }), loc="src/sfdesk/side_node.pion@stillfail")
     |> ignore
-    sfpages::chats_lists_node(lists, src, workspace, frame, tips, fn() { 0 }, hovered=hovered, clip_inset=fn() {
+    sfpages::chats_lists_node(lists, src, workspace, frame, tips, fn() { 0 }, hovered=hovered, list_width=fn() { at().laid_w }, clip_inset=fn() {
       let (ti, fi, _, _) = clip_c.get()
       (ti, fi)
     }, sticky_docked=sticky_docked)
@@ -527,7 +524,10 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
       }, loc="src/sfdesk/side_node.pion@stillfail")
       if signals::untracked(sf::comma_look_now) {
         line.show(at_once=true, fn() { !sf::native_on() }, fn(k) {
-          sf::icon_button_node(k, "search", fn() { sf::t("web-main.switcher.search") }, sfpages::search_pressed, tips=tips, size=sf::icon_button_side, icon_size=side_icon, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+          sf::icon_button_node(k, "search", fn() { sf::t("web-main.switcher.search") }, fn() {
+            attention_set(false)
+            if !(sf::layout(k.window_w()) is sf::Layout::Small) || sf::native_able() { switcher_summoned() } else { sfpages::search_pressed() }
+          }, tips=tips, size=sf::icon_button_side, icon_size=side_icon, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
         }, loc="src/sfdesk/side_node.pion@stillfail")
       }
       // the filter: its menu (sfpages' filter_menu), a filter its list, 已归档 the archive's list; coming and going
@@ -776,7 +776,7 @@ fn remote_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, a
   }
   let remote_scrim_c = signals::computed(fn(_) { side_glass_scrim_active(at(), s) }, same=fn(a, b) { a == b }, loc="src/sfdesk/side_node.pion@stillfail")
   s.owns(fn() { remote_scrim_c.dispose() }) |> ignore
-  let remote_scrim = fn() { memo_get(remote_scrim_c, fn() { side_glass_scrim_active(at(), s) }) }
+  let remote_scrim = fn() { remote_scrim_c.get_detached() }
   s.box(fn(list) {
     list
     .over(.Is(true), loc="src/sfdesk/side_node.pion@stillfail")

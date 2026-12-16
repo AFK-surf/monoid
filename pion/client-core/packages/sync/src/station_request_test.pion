@@ -575,7 +575,7 @@ test "station wire headers & /events query: runtime-compat agy/hermes/service pa
       ev_seen.push(h)
       k(effect::Exit::Succeeded(()))
     },
-    open_live_k: Some(fn(_p, h, _oh, _oc, _ol, k) {
+    open_live_k: Some(fn(_p, h, _oh, _oc, _ol, _of, k) {
       ev_seen.push(h)
       k(effect::Exit::Succeeded(()))
     }),
@@ -583,7 +583,7 @@ test "station wire headers & /events query: runtime-compat agy/hermes/service pa
   let wrapped_es = raw_es.with_build(own)
   (wrapped_es.open_k)("/events?running=1&views=1&rows=1&shared=1&overviewPatch=1", [("accept", "text/event-stream")], fn(_) {}, fn(_) {}, fn(_) {})
   match wrapped_es.open_live_k {
-    Some(open) => open("/events?running=1&views=1&rows=1&shared=1&overviewPatch=1", [("accept", "text/event-stream")], fn(_) {}, fn(_) {}, fn() {}, fn(_) {})
+    Some(open) => open("/events?running=1&views=1&rows=1&shared=1&overviewPatch=1", [("accept", "text/event-stream")], fn(_) {}, fn(_) {}, fn() {}, fn() {}, fn(_) {})
     None => rq_must(false, "open_live_k preserved")
   }
   rq_must(ev_seen.length() == 2, "both open_k and open_live_k called")

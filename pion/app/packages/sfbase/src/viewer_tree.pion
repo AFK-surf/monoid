@@ -69,7 +69,7 @@ pub fn Viewer::markable(self : Viewer) -> Bool {
 }
 
 ///|
-/// The image viewer in node `v` of the window's tree (laid out over the pages: narrow_shell, tape_shell), made as one opens and let
+/// The image viewer in node `v` of the window's tree (a layer of the window root's own over its pages, full_layers_node), made as one opens and let
 /// go as it has gone; another opened (a step to the one beside it) another node.
 /// `stage`: how big the room it is laid out in is (the window's, less what the shell keeps clear of the system's bars),
 /// what its picture is fitted to, as it changes.
@@ -346,7 +346,8 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
     let (w, h) = stage()
     // (a film's or a song's picture sized by its player alone, Viewer::video_natural: nothing of a picture's asked
     // for it here, its thumbnail none)
-    ((w, h + n.keyboard_inset()), if vw.played() { (0.0, 0.0) } else { vw.natural_size(src) }, vw.bar_over(w), marks_foot_over())
+    let ime = n.keyboard_inset()
+    ((w, h + ime), if vw.played() { (0.0, 0.0) } else { vw.natural_size(src) }, vw.bar_over(w), sf::dmax(marks_foot_over(), vw.foot_over(w, ime)))
   }, fn(told) {
     let (a, q, bar, foot) = told; let (bw, bh) = a; let (nw, nh) = q
     let at = n.cause_at()
@@ -425,7 +426,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
   // what it shows of anything but a picture of its own, its bars and what steps it, its old views hosted here
   // (viewer_hosted)
   if vw.played() {
-    viewer_player(n, src, vw)
+    viewer_player(n, src, vw, sides)
   } else if !vw.markable() {
     viewer_hosted(n, src, vw, fn() { stage().0 })
   } else {
@@ -537,6 +538,17 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
             _ => Option::None
           }
         }), loc="src/sfbase/viewer_tree.pion@stillfail")
+        // Decode for the fitted room while the picture flies or is pulled down. Zoomed pictures use the drawn size.
+        .image_for(.By(fn() {
+          vw.zoom.told()
+          let t = p.drawn_while(fn(at) { vw.zoom.goes_at(at) })
+          if !vw.zoom.sized() || vw.zoom.zoomed_at(t) {
+            (0.0, 0.0)
+          } else {
+            let fit = vw.zoom.fit()
+            (vw.zoom.nw * fit, vw.zoom.nh * fit)
+          }
+        }), loc="src/sfbase/viewer_tree.pion@stillfail")
         // (nothing of it decoded yet, neither it nor what stands in for it: what its thumbnail shows in the chat meanwhile,
         // the neutral ground laid over the chat's page (message_image_node's), one whole colour, so what flies and lands
         // is what left the chat, never a hole, cut to the corners it flies with; gone the moment anything of it can be
@@ -598,11 +610,14 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
               return None
             }
             let (before, after) = vw.near(src)
+            // (the stage as the main picture's is told it: the keyboard's room added, the same foot band)
+            let ime = canvas.keyboard_inset()
             match (if side < 0.0 { before } else { after }) {
               Some(n) => {
                 let (w0, h0) = n.natural_size(src)
-                let (bw, bh) = stage()
-                match (fitted_rect(w0, h0, bw, bh, bar=vw.bar_over(bw)), n.picture_shown(src)) {
+                let (bw, bh0) = stage()
+                let bh = bh0 + ime
+                match (fitted_rect(w0, h0, bw, bh, bar=vw.bar_over(bw), foot=vw.foot_over(bw, ime)), n.picture_shown(src)) {
                   (Some((x, y, w, h)), Some(shown)) => Some((x + sx + side * (bw + slide_gap), y, w, h, shown))
                   _ => None
                 }
@@ -701,7 +716,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
   // (and, not marking, its actions in their bars in place of its own bar: vf_native's), at the moment what it says
   // changes; kept as said while it is the one open (Viewer::up_still), handed over as each frame ends
   // (@sf.native_over_up)
-  n.reacts(fn() { native_said(vw, src, player_width(n.window_w())) }, fn(said) {
+  n.reacts(fn() { native_said(vw, src, player_width_in(n.window_w(), sides)) }, fn(said) {
     match said {
       // (a film's or a song's: its name and its actions there, close, 全屏 and download (vf_native_media), as wide as
       // its player is laid out; filling the window, none: the bars put away). Its name none: an attachment's says
@@ -1628,10 +1643,32 @@ pub fn bar_as_nodes(v : Viewer, w : Double) -> Bool {
 }
 
 ///|
-/// How much of the window's top its own bar takes: full-bleed image stage floats the top bar as an overlay without
-/// shrinking fitted image height (zuozijian, 2026-11-25).
+/// How much of the window's top a fitted picture keeps clear of: the system's own band over the window (a phone's status
+/// bar, `ui::system_bars().top`; a phone's browser or installed web page has one too), never the viewer's own bar, which
+/// floats over the full-bleed stage without shrinking the picture (zuozijian, 2026-11-25). None where the host's bars
+/// are laid out by the host (iPhone Duo, `native_on`) or the system has none (a desktop window).
 fn Viewer::bar_over(_self : Viewer, _w : Double) -> Double {
-  0.0
+  if sf::native_on() { 0.0 } else { sf::dmax(0.0, ui::system_bars().top) }
+}
+
+///|
+/// How much of the window's foot a fitted picture keeps clear of: the system's own band under the window (a phone's
+/// home indicator, `ui::system_bars().bottom`) as it is, never what the keyboard leaves of it (`nav_foot`,
+/// `bars_foot`): the keyboard changes neither the picture's fit nor where it rests. A phone's browser says no band at
+/// all while its keyboard is up (`ime` > 0), so the last one said before it is kept till it goes. None where the host
+/// lays its bars out itself (`native_on`) or the system has none.
+fn Viewer::foot_over(self : Viewer, _w : Double, ime : Double) -> Double {
+  if sf::native_on() {
+    self.foot_held = 0.0
+    return 0.0
+  }
+  let raw = sf::dmax(0.0, ui::system_bars().bottom)
+  if ime <= 0.0 {
+    self.foot_held = raw
+    raw
+  } else {
+    sf::dmax(raw, self.foot_held)
+  }
 }
 
 ///|
@@ -1742,7 +1779,7 @@ fn image_head(h : view::View, src : Source, vw : Viewer, stage : () -> (Double, 
       // (its tools; marking, marking's actions in their place; hidden while upgrading so the narrow head bar keeps progress whole)
       row.show(fn() { !marked() && !vw.upgrading() }, fn(r) {
         r.row(.Is(true), loc="src/sfbase/viewer_tree.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/viewer_tree.pion@stillfail").gap(.Is(sf::keys_apart()), loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
-        image_tools(r, src, vw, ink, .Is(sf::tool_side / 2.0), tips, seg_most=fn() {
+        image_tools(r, src, vw, ink, .Is(sf::icon_key_corner(sf::tool_side / 2.0)), tips, seg_most=fn() {
           let w = stage().0
           if w <= 640.0 {
             Some(sf::dmax(96.0, w - 216.0))
@@ -1944,7 +1981,7 @@ fn image_tools(row : view::View, src : Source, vw : Viewer, ink : () -> sf::View
 
   let whole = fn() { vw.bytes.get() is Some(_) }
   let dl = fn() { vw.download(src) }
-  // 预览 / 源码: a table's, a page's, an mbui widget's once read (Markdown read in the reader, its own bar): the library's
+  // 预览 / 源码: a table's, a page's, a `.mbui` widget's once read (Markdown read in the reader, its own bar): the library's
   // segmented choice, its nodes (@sf.seg_node), what it chooses told (Viewer::set_source)
   row.show(fn() { whole() && vf_has_source(vw) }, fn(r) {
     // (giving way as it does where the bar is short of room: its track fitted to what there is)
@@ -2389,7 +2426,7 @@ pub fn film_letterboxed(a : Attachment) -> Bool {
 /// as an image's picture is: image_layer), out from under the chat's bar or composer first where they cover it. Whether
 /// its picture is the flight's now: on its way in (till its flight's end, told as it sets out: View::shared's `told`), or
 /// let go of; its thumbnail no such node shown as it opens, never.
-fn film_shared(n : view::View, src : Source, vw : Viewer) -> () -> Bool {
+fn film_shared(n : view::View, src : Source, vw : Viewer, sides : () -> (Double, Double)) -> () -> Bool {
   guard signals::untracked(fn() { vw.in_tree && vw.chat_file() && vw.shown_kind() == Some(KVideo) }) else {
     return fn() { false }
   }
@@ -2424,7 +2461,7 @@ fn film_shared(n : view::View, src : Source, vw : Viewer) -> () -> Bool {
         Some(r) if r.2 > 1.0 && r.3 > 1.0 => Some(r)
         _ => {
           let (w, h) = p.window()
-          vw.video_target(src, player_width(w), h, p.cause_at())
+          vw.video_target(src, player_width_in(w, sides), h, p.cause_at())
         }
       }
     }
@@ -2542,10 +2579,10 @@ fn film_shared(n : view::View, src : Source, vw : Viewer) -> () -> Bool {
 /// the window's tree flown by the tree (film_shared); going, the page's presses theirs. Back is the player's first
 /// where it takes it (its 全屏 left, beside the system's bars; turned upright), then the viewer's (its layer's:
 /// image_layer).
-fn viewer_player(n : view::View, src : Source, vw : Viewer) -> Unit {
+fn viewer_player(n : view::View, src : Source, vw : Viewer, sides : () -> (Double, Double)) -> Unit {
   // its thumbnail a node of the window's tree (a chat's page made as nodes): its picture flown by the tree from it and
   // back into it (film_shared)
-  let tree_flies = film_shared(n, src, vw)
+  let tree_flies = film_shared(n, src, vw, sides)
   // (the player over its flight, its bars coming as its ground is whole)
   n.box(fn(s) {
     s
@@ -2576,7 +2613,7 @@ fn viewer_player(n : view::View, src : Source, vw : Viewer) -> Unit {
         }
         let stage = fn() {
           let (w, h) = s.window()
-          (player_width(w), h)
+          (player_width_in(w, sides), h)
         }
         // (where a film's picture is fitted in the viewer, what its flight goes to and back from: its vzoom told the
         // room the player leaves it and the picture's size (Viewer::video_natural) at the moment either changes)
@@ -2668,6 +2705,19 @@ fn Viewer::save_tree(self : Viewer) -> Unit {
 /// it out.
 fn player_width(w : Double) -> Double {
   sf::player_stage_w(w)
+}
+
+///|
+/// How wide the player is in a window `w` wide whose sides the system keeps (`sides`: left and right), laid out as the
+/// room it stands in is (image_layer's room): all of the window's between the sides where it fills the window beside the
+/// system's bars, else clear of the larger of the right side and their column (taken off once).
+fn player_width_in(w : Double, sides : () -> (Double, Double)) -> Double {
+  let (left, right) = sides()
+  if sf::player_fills_native(player_width(w)) {
+    sf::dmax(0.0, w - left - right)
+  } else {
+    sf::dmax(0.0, w - left - sf::dmax(right, sf::native_clear()))
+  }
 }
 
 ///|

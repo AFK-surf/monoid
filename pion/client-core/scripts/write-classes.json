@@ -1,15 +1,15 @@
 {
- "about": "How each operation a UI can name (shared/ops.ts PARAMS) and each call the Pion core answers by name (its dispatchers and what they hand the name to) is shown, held by scripts/check-structure.mjs rule 7. put: shown at once over its station's overview or agents' memory (cc_puts.pion, cc_put_specs.pion PUT_OPS). watermark: a read mark shown at once. outbox: a message kept and sent behind. overlay: a chat's row, project info or a workspace's name, changed at once over what was said. Only the Pion core previews project.* writes. carried: a record kept here and carried to the stations (or the operation that carries one). server: shown only as its station or the cloud answers, under the reason why. todo: could be shown at once and is not yet (TODO_MOST, which only falls). read: asks, changes nothing. local: this device's alone. stream: live input to an open view.",
+ "about": "How each operation a UI can name (shared/ops.ts PARAMS) and each call the Pion core answers by name (its dispatchers and what they hand the name to) is shown, held by scripts/check-structure.mjs rule 7. put: shown at once over its station's overview or agents' memory (cc_puts.pion, cc_put_specs.pion PUT_OPS). watermark: a read mark shown at once. outbox: a message kept and sent behind. overlay: a chat's row, project info, a workspace's name, or a station's software shown under way (cc_puts_begun.pion BEGUN_OPS, software.updateAll's batch), changed at once over what was said. Only the Pion core previews project.* writes. carried: a record kept here and carried to the stations (or the operation that carries one). server: shown only as its station or the cloud answers, under the reason why. todo: could be shown at once and is not yet (TODO_MOST, which only falls). read: asks, changes nothing. local: this device's alone. stream: live input to an open view.",
  "put": [
   "archiving.save",
   "autoChats.save",
-  "automaticDecisions.save",
   "connect.put",
   "context.setAfresh",
   "diagnostics.setLogs",
   "drive.setRoots",
   "network.setCongestion",
   "profile.addModel",
+  "profile.delete",
   "profile.put",
   "profile.share",
   "runtime.setEnabled",
@@ -44,9 +44,14 @@
   "chat.xshareAdd",
   "decision.close",
   "decision.dismiss",
+  "project.delete",
   "project.merge",
   "project.rename",
   "project.updateInfo",
+  "projects.organizeApply",
+  "software.uninstall",
+  "software.update",
+  "software.updateAll",
   "workspace.rename",
   "workspace.renameStation",
   "wsRecords.batch"
@@ -245,10 +250,8 @@
    "memory.delete",
    "preset.cloneDrop",
    "process.end",
-   "profile.delete",
    "session.delete",
    "slack.dropApp",
-   "software.uninstall",
    "telegram.unbind",
    "vault.delete",
    "vault.deleteItem",
@@ -264,8 +267,6 @@
   "what it does happens on the station (a process, a machine, a provider, the network): only the station knows how it ends": [
    "account.setPicture",
    "adb.pair",
-   "automaticDecisions.refresh",
-   "automaticDecisions.review",
    "chat.forSession",
    "chat.regenerateTitle",
    "chat.relay",
@@ -349,8 +350,6 @@
    "session.stop",
    "session.warm",
    "software.check",
-   "software.update",
-   "software.updateAll",
    "station.dismissInterrupted",
    "station.restart",
    "station.resumeInterrupted",
@@ -367,16 +366,11 @@
    "memory.put"
   ],
   "what it shows is the station's reading of what was asked (a rule parsed into its own words, the chats checked again under a policy): only it can say it": [
-   "automaticDecisions.policy",
    "proposal.resolve",
    "software.wait"
   ],
   "nothing this core keeps shows it: the page that sets it reads it anew (`tools.access`)": [
    "tools.setAccess"
-  ],
-  "a form's save is the one write it sends (`automaticDecisions.save`, `automaticDecisions.policy`, classed by their own names): the form says how it went as that write is answered": [
-   "automaticDecisions.form.save",
-   "automaticDecisions.policy.save"
   ],
   "where a new chat made by automatic assignment goes is the workspace's scheduler's to say: the chat has no station to be addressed by until it is answered (gone once a new chat is addressed by its own key)": [
    "newChat.place"
@@ -462,6 +456,7 @@
   "plugin.stt.device.secretStatus",
   "prefs.get",
   "preview.socket",
+  "projects.organizePlan",
   "reader.book",
   "reader.search",
   "reader.text",
@@ -526,12 +521,6 @@
   "app.update",
   "auth.refresh",
   "auth.signOut",
-  "automaticDecisions.form.drop",
-  "automaticDecisions.form.edit",
-  "automaticDecisions.form.open",
-  "automaticDecisions.policy.drop",
-  "automaticDecisions.policy.edit",
-  "automaticDecisions.policy.open",
   "buddies",
   "cache.clear",
   "cache.clearAll",
@@ -627,6 +616,7 @@
   "profile.flow.drop",
   "profile.flow.edit",
   "profile.flow.open",
+  "project.reorder",
   "push.key",
   "push.register",
   "push.unregister",

@@ -169,7 +169,7 @@ fn ClientCore::call_notice_bring(self : ClientCore, id : Int64, params : base_co
         let th = match self.notice_thread_of(st, session) {
           Some(t) => Some(t)
           None =>
-          match notice_detail_thread(base_codec::json_get(store::session_detail(self.db, st, session).unwrap_or(base_codec::json_null()), "threads")) {
+          match notice_detail_thread(Some(base_codec::json_arr(store::session_detail_threads_of(self.db, st, session).unwrap_or([])))) {
             Some(t) => Some(t)
             None => notice_detail_thread(base_codec::json_get(said, "threads"))
           }
@@ -254,10 +254,7 @@ fn ClientCore::notice_conversation_of(self : ClientCore, st : String, session : 
   let src = match store::session_summary(self.db, st, session) {
     Some(s) => s
     None =>
-    match store::session_detail(self.db, st, session) {
-      Some(d) => base_codec::json_get(d, "session").unwrap_or(base_codec::json_null())
-      None => base_codec::json_null()
-    }
+    store::session_detail_session(self.db, st, session).unwrap_or(base_codec::json_null())
   }
   match base_codec::json_get(src, "conv") {
     Some(base_codec::Json::Str(c)) => if c.length() > 0 { c } else { session }

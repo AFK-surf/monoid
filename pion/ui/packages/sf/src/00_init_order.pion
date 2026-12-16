@@ -614,7 +614,7 @@ let news_card_close_side : Double = 32.0
 
 // origin: chat_notice_pill_node.mbt:532:1:35:35
 fn news_card_close() -> ui::Style {
-  css_kept(25, "w=S8 h=S8 radius=Full align=ACenter justify=JCenter")
+  style_kept(25, fn() { ui::css("w=S8 h=S8 align=ACenter justify=JCenter").then(ui::style(radius=icon_key_radius())) })
 }
 
 // origin: check_node.mbt:97:1:27:27
@@ -838,22 +838,22 @@ fn dt_body_row_plain() -> ui::Style {
 
 // origin: data_table_node.mbt:661:1:42:42
 fn dt_sort_btn_card_start() -> ui::Style {
-  css_kept(43, "row px=S1_5 gap=S0_5 align=ACenter justify=JStart radius=Full")
+  style_kept(43, fn() { ui::css("row px=S1_5 gap=S0_5 align=ACenter justify=JStart").then(ui::style(radius=word_key_radius())) })
 }
 
 // origin: data_table_node.mbt:665:1:40:40
 fn dt_sort_btn_card_end() -> ui::Style {
-  css_kept(44, "row px=S1_5 gap=S0_5 align=ACenter justify=JEnd radius=Full")
+  style_kept(44, fn() { ui::css("row px=S1_5 gap=S0_5 align=ACenter justify=JEnd").then(ui::style(radius=word_key_radius())) })
 }
 
 // origin: data_table_node.mbt:669:1:43:43
 fn dt_sort_btn_plain_start() -> ui::Style {
-  css_kept(45, "row px=S1 py=S0_5 gap=S0_5 align=ACenter justify=JStart radius=Full")
+  style_kept(45, fn() { ui::css("row px=S1 py=S0_5 gap=S0_5 align=ACenter justify=JStart").then(ui::style(radius=word_key_radius())) })
 }
 
 // origin: data_table_node.mbt:673:1:41:41
 fn dt_sort_btn_plain_end() -> ui::Style {
-  css_kept(46, "row px=S1 py=S0_5 gap=S0_5 align=ACenter justify=JEnd radius=Full")
+  style_kept(46, fn() { ui::css("row px=S1 py=S0_5 gap=S0_5 align=ACenter justify=JEnd").then(ui::style(radius=word_key_radius())) })
 }
 
 // origin: data_table_node.mbt:677:1:36:36
@@ -1056,7 +1056,7 @@ let card_button_side : Double = 22.0
 
 // origin: files.mbt:221:1:35:35
 fn card_button_box() -> ui::Style {
-  style_kept(60, fn() { ui::style(w=.Fixed(card_button_side), h=.Fixed(card_button_side), radius=.Full, align=.ACenter, justify=.JCenter) })
+  style_kept(60, fn() { ui::style(w=.Fixed(card_button_side), h=.Fixed(card_button_side), radius=icon_key_radius(), align=.ACenter, justify=.JCenter) })
 }
 
 // origin: files.mbt:235:1:35:35
@@ -2210,7 +2210,7 @@ let menu_none : MenuItem = MenuItem::{
   icon: "",
   mark: Option::None,
   danger: false,
-  disabled: true,
+  disabled: true, disabled_by: Option::None, stays_open: false,
   chosen: Option::None,
   checkbox: false,
   heading: false,
@@ -4411,6 +4411,9 @@ let tree_as_sheet : collections::OrderedMap[Int, Bool] = collections::ordered_ma
 let window_tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
 
 // origin: presented_node.mbt:554:1:42:42
+let foot_room_lent : view::Lent[Double] = view::Lent::new()
+
+///|
 let foot_fills_lent : view::Lent[Bool] = view::Lent::new()
 
 // origin: presented_rest.mbt:10:1:58:77
@@ -6361,7 +6364,7 @@ let dark_palette : Palette = Palette::{ ..web_dark, bg: 0x16181DFFL, list: 0x1A1
 
 /// Comma's colours as this palette's roles (Comma's theme.css at its default sample: `bg-window` under the page,
 /// `bg-primary` for what stands on it, `text-*`, `border-*`, `bg-brand-solid` its accent), for the Comma look.
-let comma_light_palette : Palette = Palette::{ ..web_light, bg: 0xFFFFFFFFL, canvas: 0xFFFFFFFFL, raised: 0xFFFFFFFFL, sidebar: 0xF5F5F6FFL, list: 0xF5F5F6FFL, text: 0x1A1B1DFFL, muted: 0x494C50FFL, subtle: 0x5B5E62FFL, line: 0xDFE0E2FFL, line_strong: 0xB6B8BBFFL, hover: 0x1A1B1D0FL, selected: 0xE8E9EBFFL, paper: 0xFAFAFAFFL, accent: 0x205BFFFFL, accent_text: 0x092FC0FFL, accent_bg: alpha(0x092FC0FFL, tone_light), green: 0x079455FFL, green_ink: 0x067647FFL, warn_ink: 0xB54708FFL, red: 0xD92D20FFL, red_bg: alpha(0xD92D20FFL, tone_light), green_bg: alpha(0x067647FFL, tone_light), blue_bg: alpha(0x092FC0FFL, tone_light), amber_bg: alpha(0xB54708FFL, tone_light), neutral_bg: 0x1A1B1D13L, secondary_bg: 0x1A1B1D17L, overlay: 0x11121466L, shadow: 0x1018281AL, primary: 0x205BFFFFL, primary_hover: 0x1040F2FFL, on_primary: 0xFFFFFFFFL, card: 0xF5F5F6FFL, card2: 0xF1F1F2FFL, chip: 0xE8E9EBFFL, blue: 0x3B7CFFFFL, code_ink: 0x1A1B1DFFL, code_ground: 0xF5F5F6FFL }
+let comma_light_palette : Palette = Palette::{ ..web_light, bg: 0xFFFFFFFFL, canvas: 0xFFFFFFFFL, raised: 0xFFFFFFFFL, sidebar: 0xF5F5F6FFL, list: 0xF5F5F6FFL, text: 0x1A1B1DFFL, muted: 0x494C50FFL, subtle: 0x5B5E62FFL, line: 0xDFE0E2FFL, line_strong: 0xB6B8BBFFL, hover: 0x1A1B1D0FL, selected: 0xE8E9EBFFL, paper: 0xFAFAFAFFL, accent: 0x205BFFFFL, accent_text: 0x092FC0FFL, accent_bg: alpha(0x092FC0FFL, tone_light), green: 0x079455FFL, green_ink: 0x067647FFL, warn_ink: 0xB54708FFL, red: 0xCE2518FFL, red_bg: alpha(0xD92D20FFL, tone_light), green_bg: alpha(0x067647FFL, tone_light), blue_bg: alpha(0x092FC0FFL, tone_light), amber_bg: alpha(0xB54708FFL, tone_light), neutral_bg: 0x1A1B1D13L, secondary_bg: 0x1A1B1D17L, overlay: 0x11121466L, shadow: 0x1018281AL, primary: 0x205BFFFFL, primary_hover: 0x1040F2FFL, on_primary: 0xFFFFFFFFL, card: 0xF5F5F6FFL, card2: 0xF1F1F2FFL, chip: 0xE8E9EBFFL, blue: 0x3B7CFFFFL, code_ink: 0x1A1B1DFFL, code_ground: 0xF5F5F6FFL }
 
 let comma_dark_palette : Palette = Palette::{ ..web_dark, bg: 0x0E0F11FFL, canvas: 0x18191BFFL, raised: 0x26282BFFL, sidebar: 0x18191BFFL, list: 0x18191BFFL, text: 0xF6F6F7FFL, muted: 0xD0D1D3FFL, subtle: 0xA3A5A9FFL, line: 0x333538FFL, line_strong: 0x53565AFFL, hover: 0xFFFFFF14L, selected: 0x26282BFFL, paper: 0x18191BFFL, accent: 0x3B7CFFFFL, accent_text: 0x8CBFFFFFL, accent_bg: alpha(0x8CBFFFFFL, tone_dark), green: 0x47CD89FFL, green_ink: 0x47CD89FFL, warn_ink: 0xFDB022FFL, red: 0xF97066FFL, red_bg: alpha(0xF97066FFL, tone_dark), green_bg: alpha(0x47CD89FFL, tone_dark), blue_bg: alpha(0x8CBFFFFFL, tone_dark), amber_bg: alpha(0xFDB022FFL, tone_dark), neutral_bg: 0xF6F6F718L, secondary_bg: 0xF6F6F71EL, overlay: 0x00000099L, shadow: 0x0000007AL, primary: 0x205BFFFFL, primary_hover: 0x1040F2FFL, on_primary: 0xFFFFFFFFL, card: 0x18191BFFL, card2: 0x26282BFFL, chip: 0x333538FFL, blue: 0x619EFFFFL, code_ink: 0xF6F6F7FFL, code_ground: 0x18191BFFL }
 
@@ -6753,7 +6756,7 @@ pub let mouse_found : Found = Found::{
 pub let touch_found : Found = Found::{
   row_h: touch_found_row_h,
   two_h: touch_found_two_h,
-  head_h: 41.0,
+  head_h: 34.0,
   quiet_h: 44.0,
   first_least: 22.0,
   second_least: 20.0,
@@ -6771,8 +6774,8 @@ pub let touch_found : Found = Found::{
   under_words: ui::text_style(size=.Meta, leading=.L6, color=.Muted, max_lines=1, w=grow, tabular=false),
   meta: ui::text_style(size=.Meta, color=.Muted, wrap=false),
   link: ui::text_style(size=.Ui, color=ui::Color::Link, wrap=false, w=grow, tabular=false),
-  head: ui::css("w=Full pt=S3_5 pb=S1_5"),
-  head_words: ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, wrap=false),
+  head: ui::css("w=Full pt=S3 pb=S1"),
+  head_words: ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false),
   quiet: ui::css("w=Full py=S4"),
   quiet_words: ui::text_style(size=.Meta, color=.Muted, w=.Full),
   wait: ui::css("w=Full py=S3"),
@@ -8258,7 +8261,7 @@ pub let menu_row_end : ui::Style = ui::style(mr=room(paint::capsule_in(menu_row_
 
 // origin: menu_node.mbt:1541:1:32:32
 fn menu_end_box() -> ui::Style {
-  style_kept(433, fn() { ui::css("w=S6 h=S6 radius=Full align=ACenter justify=JCenter").then(menu_row_end) })
+  style_kept(433, fn() { ui::css("w=S6 h=S6 align=ACenter justify=JCenter").then(ui::style(radius=icon_key_radius())).then(menu_row_end) })
 }
 
 // origin: tokens.mbt:2997:5:33:33
@@ -8651,6 +8654,8 @@ pub let viewer_bar_in : Double = 12.0
 // origin: viewer_bar_node.mbt:12:1:63:63
 let viewer_bars_at_once_lent : view::Lent[(Double) -> Bool] = view::Lent::new()
 
+let player_bar_lent : view::Lent[Bool] = view::Lent::new()
+
 // origin: viewer_bar_node.mbt:35:1:70:70
 let viewer_bar_backdrop_lent : view::Lent[() -> ViewerBarBackdrop] = view::Lent::new()
 
@@ -8836,11 +8841,6 @@ fn window_keys_pill_h() -> Double {
 
 // origin: window_keys.mbt:57:1:32:32
 let window_keys_gap : Double = 2.0
-
-// origin: window_keys.pion: Comma's window bar's divider before its keys, and its room each side
-let window_keys_rule_w : Double = 1.0
-
-let window_keys_rule_room : Double = ui::Space::S1.px()
 
 // Whether the window in place has 移回主窗口 in the pill of its own buttons (window_keys_node's `dock`), kept apart for
 // each window and captured by a reactive context hook so cross-window ticks (e.g. a secondary window's bar re-evaluating

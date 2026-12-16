@@ -85,6 +85,7 @@ fn ms_seed(core : ClientCore, corpus : String) -> Unit {
 }
 
 fn ms_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  seed_empty_account(s, name)
   let h = match store::open_account_db(s.sh, name) {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("md states: open: " + e.message)

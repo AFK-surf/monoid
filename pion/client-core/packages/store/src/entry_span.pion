@@ -74,18 +74,21 @@ fn span_absent(defs : Map[String, String], pairs : Array[(String, String)]) -> B
 /// where whole, its fill taken up where filling; anything else made again, whole at once where `entry` is empty, else
 /// filling from the first row (never counted on open); a handle that may not write leaves it as it is, read past.
 fn entry_span_open(db : sql::Sql, defs : Map[String, String], writable : Bool) -> sql::SqlResult[Unit] {
-  db.verified_tables.remove(ENTRY_SPAN_READY)
-  db.verified_tables.remove(ENTRY_SPAN_FILL_KEY)
-  let whole = entry_span_defs()
-  let fill = entry_span_fill_defs()
+  counted_open(db, defs, writable, entry_span_defs(), entry_span_fill_defs(), "SELECT 1 FROM entry WHERE station >= '' LIMIT 1")
+}
+
+// Both states start with a table definition followed by the triggers that maintain it.
+fn counted_open(db : sql::Sql, defs : Map[String, String], writable : Bool, whole : Array[(String, String)], fill : Array[(String, String)], probe : String) -> sql::SqlResult[Unit] {
+  db.verified_tables.remove(whole[0].0)
+  db.verified_tables.remove(fill[0].0)
   let steady : Array[(String, String)] = []
   for i in 1..<whole.length() { steady.push(whole[i]) }
   if span_matches(defs, whole) && span_absent(defs, fill) {
-    db.verified_tables.set(ENTRY_SPAN_READY, true)
+    db.verified_tables.set(whole[0].0, true)
     return sql::SqlResult::Ok(())
   }
   if span_matches(defs, [whole[0]]) && span_matches(defs, fill) && span_absent(defs, steady) {
-    if writable { db.verified_tables.set(ENTRY_SPAN_FILL_KEY, true) }
+    if writable { db.verified_tables.set(fill[0].0, true) }
     return sql::SqlResult::Ok(())
   }
   if !writable { return sql::SqlResult::Ok(()) }
@@ -98,7 +101,7 @@ fn entry_span_open(db : sql::Sql, defs : Map[String, String], writable : Bool) -
     olds.push(whole[0])
     for pair in olds {
       if defs.contains(pair.0) {
-        let drop = if pair.0 == "entry_span" || pair.0 == "entry_span_fill" { "DROP TABLE " } else { "DROP TRIGGER " }
+        let drop = if pair.0 == whole[0].0 || pair.0 == fill[0].0 { "DROP TABLE " } else { "DROP TRIGGER " }
         match b.exec(drop + pair.0) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => ()
@@ -106,7 +109,7 @@ fn entry_span_open(db : sql::Sql, defs : Map[String, String], writable : Bool) -
       }
     }
     let any = [false]
-    let empty = match b.query_each("SELECT 1 FROM entry WHERE station >= '' LIMIT 1", [], fn(_r : sql::SqlRow) -> Bool {
+    let empty = match b.query_each(probe, [], fn(_r : sql::SqlRow) -> Bool {
       any[0] = true
       false
     }) {
@@ -132,7 +135,7 @@ fn entry_span_open(db : sql::Sql, defs : Map[String, String], writable : Bool) -
   match res {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(empty) => {
-      if empty { db.verified_tables.set(ENTRY_SPAN_READY, true) } else { db.verified_tables.set(ENTRY_SPAN_FILL_KEY, true) }
+      if empty { db.verified_tables.set(whole[0].0, true) } else { db.verified_tables.set(fill[0].0, true) }
       sql::SqlResult::Ok(())
     }
   }

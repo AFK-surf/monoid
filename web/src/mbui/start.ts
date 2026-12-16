@@ -1,13 +1,14 @@
 // mbui.html's script: what the page does is decided before anything of the app is fetched (boot-gate.ts: a link
 // handed to the desktop app, the sign-in page for a browser nobody is signed in on, WebGL 2 asked: gpu.ts says why).
-// Where the app is what the person gets, the app's host page (core.ts: its core's worker, mbui's host, the app) as ever;
+// Where the app is what the person gets, the app's host page (core.ts: its core's worker, Invar's host, the app) as ever;
 // a link going to the desktop app, or offered there, says so in its place (handoff-page.ts); where WebGL 2 is not
 // given, how to turn graphics acceleration on, in place of a white page (gpu-page.ts).
 import { BETA } from "../channel.ts";
 import { probeAuth } from "./auth-probe.ts";
 import { bootFailed, bootGone, bootHide, bootShow, bootWaits, preloadApp } from "./boot.ts";
+import { retryBoot } from "./boot-fetch.ts";
 import { type BootAction, type BootPorts, decideBootAction, forgetDesktop, stayedRoute, stayInWeb, webStep, type Where } from "./boot-gate.ts";
-import { hasWasmJspi, hasWebgl2 } from "./gpu.ts";
+import { hasSupportedGraphics, hasWasmJspi, hasWebgl2, hasWebgl2Api, hasWebgpu } from "./gpu.ts";
 import { handoffTarget, LINK_OPENS_APP, LINK_OPENS_KEY } from "./link-handoff.ts";
 
 const stored = (get: () => Storage): Storage | null => {
@@ -18,7 +19,9 @@ const stored = (get: () => Storage): Storage | null => {
   }
 };
 
-const webgl2 = () => hasWebgl2(() => document.createElement("canvas"));
+const webgl2 = () => hasWebgl2Api();
+const webgl2Strict = () => hasWebgl2(() => document.createElement("canvas"));
+const webgpu = () => hasWebgpu();
 const jspi = () => hasWasmJspi();
 
 /** The page as the gate reads it, now. */
@@ -39,6 +42,8 @@ function ports(): BootPorts {
     probeAuth: () => probeAuth(),
     hasWasmJspi: jspi,
     hasWebgl2: webgl2,
+    hasWebgl2Strict: webgl2Strict,
+    hasWebgpu: webgpu,
   };
 }
 
@@ -46,7 +51,9 @@ function app(): void {
   bootShow();
   bootWaits();
   preloadApp();
-  import("./core.ts").catch((e: unknown) => {
+  retryBoot(() => import("./core.ts"), {
+    shouldRetry: () => !("__mbcore" in globalThis),
+  }).catch((e: unknown) => {
     console.error("still.fail:", e);
     bootFailed();
   });
@@ -68,7 +75,8 @@ function guide(kind: "gpu" | "jspi" = "gpu"): void {
   );
 }
 
-const fallback = () => (!jspi() ? guide("jspi") : !webgl2() ? guide("gpu") : app());
+const fallback = () =>
+  (!jspi() ? guide("jspi") : !hasSupportedGraphics(location.search, webgl2, webgpu) ? guide("gpu") : app());
 
 type HandoffPage = typeof import("./handoff-page.ts");
 

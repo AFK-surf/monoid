@@ -185,7 +185,7 @@ fn presets_route(at : PresetsAt, data : String, method : String, path : String, 
           Ok(ans) => (reply(200,base_codec::json_stringify(ans)),false)
           Err(e) => {
             let msg = if e == "not a git address that can be cloned" {
-              if lang == "zh" { "不是能克隆的 Git 地址" } else { "Not a Git address that can be cloned" }
+              host_upkeep::words_for(lang).tr("station.presets.clone.invalid", [])
             } else { e }
             (presets_error(400,msg),false)
           }

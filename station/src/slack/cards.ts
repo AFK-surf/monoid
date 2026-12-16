@@ -24,6 +24,9 @@ const CODE = "sf_code";
 export const LOGIN = "sf_login";
 /// A login card's button that opens its page (a link: pressed, it hands Slack nothing to do).
 const OPEN = "sf_login_page";
+/// Cap-queue action buttons (Retry / Switch account).
+export const CAP_RETRY = "sf_cap_retry";
+export const CAP_REASSIGN = "sf_cap_reassign";
 /// The longest address a button may open.
 const URL_CHARS = 3000;
 type Sent = { l?: string[] };
@@ -112,6 +115,66 @@ export function loginCodeOf(payload: Json): string | null {
   const values: Json[] = Object.values(payload?.state?.values ?? {});
   const field = values.map((v) => v?.[CODE]).find((v) => v !== undefined);
   return typeof field?.value === "string" ? field.value.trim() : "";
+}
+
+/// A cap-queue notice card: its words plus Retry (and Switch account when `switch` is true) buttons.
+export function capChoiceBlocks(text: string, card: Json, lang: Lang): Json[] {
+  const blocks = markdownOf(text.trim() === "" ? [] : [text]);
+  const session = typeof card?.session === "string" ? card.session : "";
+  const turn = typeof card?.turn === "string" ? card.turn : "";
+  const canSwitch = card?.switch === true;
+  let value = JSON.stringify({ k: session, tid: turn });
+  if (value.length > VALUE_CHARS) value = JSON.stringify({ tid: turn });
+  const elements: Json[] = [
+    {
+      type: "button",
+      action_id: CAP_RETRY,
+      text: plain(tr(lang, "station.cap.retry")),
+      ...(canSwitch ? {} : { style: "primary" }),
+      value,
+    },
+  ];
+  if (canSwitch) {
+    elements.push({
+      type: "button",
+      action_id: CAP_REASSIGN,
+      text: plain(tr(lang, "station.cap.switchAccount")),
+      style: "primary",
+      value,
+    });
+  }
+  blocks.push({ type: "actions", elements });
+  return blocks;
+}
+
+/// Parses a `sf_cap_retry` or `sf_cap_reassign` button press from a Slack `block_actions` payload.
+export function capActionOf(payload: Json): { action: "retry" | "reassign"; session: string; turn: string } | null {
+  const action = (Array.isArray(payload?.actions) ? payload.actions : []).find(
+    (a: Json) => a?.action_id === CAP_RETRY || a?.action_id === CAP_REASSIGN,
+  );
+  if (!action) return null;
+  let parsed: Json = {};
+  try {
+    parsed = JSON.parse(typeof action.value === "string" ? action.value : "{}") ?? {};
+  } catch {}
+  return {
+    action: action.action_id === CAP_REASSIGN ? "reassign" : "retry",
+    session: typeof parsed.k === "string" ? parsed.k : "",
+    turn: typeof parsed.tid === "string" ? parsed.tid : "",
+  };
+}
+
+/// A cap-queue card once an action was accepted: its words and who chose what; no buttons.
+export function capActedBlocks(words: Words, who: string, actionLabel: string, lang: Lang): Json[] {
+  const line = who.trim() !== "" ? tr(lang, "station.cap.acted", { name: who, action: actionLabel }) : actionLabel;
+  const acted = { type: "context", elements: [{ type: "mrkdwn", text: `✓ ${escape(line)}` }] };
+  return [...wordsBlocks(words), acted];
+}
+
+/// A cap-queue card once stale: its words and the stale note; no buttons.
+export function capStaleBlocks(words: Words, lang: Lang): Json[] {
+  const stale = { type: "context", elements: [{ type: "mrkdwn", text: escape(tr(lang, "station.cap.stale")) }] };
+  return [...wordsBlocks(words), stale];
 }
 
 /// What a card says above its buttons, in markdown/rich_text blocks (none when it says nothing); the most Slack takes.

@@ -225,7 +225,7 @@ fn comma_task_here(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
     match rec {
       Some(r) => {
         let _ = host_connects::comma_tasks_mark_left(path, local, task)?
-        let _ = handle_comma_leave(w, db, owner.comma_bridge, data, local, r.thread_ts, ws, scoped=Some(ws))?
+        let _ = handle_comma_leave(w, db, owner_rows_sink(owner), data, local, r.thread_ts, ws, scoped=Some(ws))?
       }
       None => ()
     }

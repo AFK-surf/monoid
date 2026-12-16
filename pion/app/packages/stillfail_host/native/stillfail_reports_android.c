@@ -1,14 +1,14 @@
 // Android reporting for pure-Pion `stillfail_host` (`packages/stillfail`'s `host_tell`, set by
-// `pion_stillfail_set_tell_fn`). A 1:1 port of `apps/mbui/src/host/android_reports.c`: what the app tells handed to
-// `dev.mbui.Reports.tell(what, a, b, n, m)` (`apps/mbui/android/app/src/main/java/dev/mbui/Reports.java`, still.fail's
+// `pion_stillfail_set_tell_fn`). A 1:1 port of `host/android_reports.c`: what the app tells handed to
+// `dev.mbui.Reports.tell(what, a, b, n, m)` (`the MoonBit app's android/app/src/main/java/dev/mbui/Reports.java`, still.fail's
 // own Java in its own package beside invar's host classes, which it reaches through their public `dev.invar.*` API, as
-// `apps/mbui/scripts/android.sh` builds it for `STILLFAIL_UI=pion`), on the UI's (GL) thread it is called from, whose
+// `the MoonBit app's scripts/android.sh` builds it for `STILLFAIL_UI=pion`), on the UI's (GL) thread it is called from, whose
 // class loader finds the app's classes (`invar/packages/host`'s `Java_dev_invar_Native_start` runs the app there). Its
 // entry, `pion_sf_android_tell`, takes the Pion strings as
 // borrowed UTF-8 `(ptr, len)` (not NUL-terminated) straight into `java.lang.String(byte[], "UTF-8")` instead of
 // round-tripping them through UTF-16 (`NewStringUTF` takes modified UTF-8, which an emoji is not, and a NUL-terminated
 // string). An app package without `dev.mbui.Reports` answers 0 to everything, as upstream's. Change both together
-// until `apps/mbui` is deleted.
+// until the MoonBit app was deleted.
 //
 // A Pion panic's words (`stillfail_panic.h`), given to the hook Pion's runtime calls before it aborts, are kept in
 // `<files>/crashes/pion-panic.txt` (beside the Java crash marker `Crashes` keeps, the files the core's data dir is in)

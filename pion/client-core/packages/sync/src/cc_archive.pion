@@ -4,6 +4,7 @@ import "base_codec"
 import "effect"
 import "present"
 import "protocol"
+import "views"
 import "sql"
 
 enum ArchiveDemand {
@@ -200,6 +201,7 @@ fn ClientCore::archive_topics_moved(self : ClientCore, t : protocol::Topic, open
 }
 
 fn ClientCore::archive_changed(self : ClientCore, st : String) -> Unit {
+  if self.outbox.waiting() > 0 { self.frame_touched.archive_changed = true }
   self.archive_waiting.remove(st)
   self.archive_slot_token.remove(st)
   self.archive_slots.forget(st)
@@ -394,8 +396,8 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
     (ArchiveDemand::Fleet(needed), Some(at)) if at < needed => Some(needed)
     _ => None
   }
-  let worded : Array[base_codec::Json] = []
-  for row in rows { worded.push(archived_row_in_words(row, self.lang)) }
+  let worded : Array[views::NormalizedChatRow] = []
+  for row in rows { worded.push(views::normalize_archived_station_row(row, self.lang)) }
   let page = ArchivedPage::{
     rows: worded, seen: r.seen, prev_ord: r.ord, upper: r.upper, lower: end,
     clear: cursor == "" && !self.archive_rows_confirmed(r.station),

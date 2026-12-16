@@ -935,8 +935,6 @@ pub struct Agent {
   pub started : Bool
   pub last_turn : String
   pub about : Option[Double]
-  pub compaction_level : String
-  pub compaction_badge : String
 }
 
 ///|
@@ -963,8 +961,6 @@ pub fn agent_of(a : codec::Json) -> Agent {
     started: settings::flag(s, "started"),
     last_turn: settings::text(last_turn, "id"),
     about: opt_number(settings::field(last_turn, "about"), "seq"),
-    compaction_level: settings::text(session, "compactionLevel"),
-    compaction_badge: settings::text(session, "compactionBadge"),
   }
 }
 

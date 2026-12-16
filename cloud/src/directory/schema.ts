@@ -17,6 +17,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
       CREATE INDEX IF NOT EXISTS invitations_by_email ON invitations (email, expires_at);
       CREATE INDEX IF NOT EXISTS invitations_by_workspace ON invitations (workspace, expires_at);
       CREATE TABLE IF NOT EXISTS stations (id TEXT PRIMARY KEY, last_seen INTEGER, version TEXT);
+      CREATE TABLE IF NOT EXISTS station_caps (station TEXT PRIMARY KEY, caps TEXT NOT NULL, updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS station_members (workspace TEXT NOT NULL, station TEXT NOT NULL, name TEXT NOT NULL, emoji TEXT, icon TEXT, enrolled_at INTEGER NOT NULL, enrolled_by TEXT NOT NULL, PRIMARY KEY (workspace, station));
       CREATE INDEX IF NOT EXISTS station_members_by_station ON station_members (station, enrolled_at);
       CREATE TABLE IF NOT EXISTS enrollments (token_hash TEXT PRIMARY KEY, workspace TEXT NOT NULL, name TEXT NOT NULL, created_by TEXT NOT NULL, expires_at INTEGER NOT NULL);
@@ -55,6 +56,8 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
       CREATE INDEX IF NOT EXISTS added_by_lower_email ON added (lower(email));
       CREATE INDEX IF NOT EXISTS invitations_by_lower_email ON invitations (lower(email));
       CREATE INDEX IF NOT EXISTS added_mail_retries_by_lower_email ON added_mail_retries (lower(email));
+      CREATE TABLE IF NOT EXISTS federated_identities (issuer TEXT NOT NULL, external_sub TEXT NOT NULL, user_sub TEXT NOT NULL, email TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (issuer, external_sub));
+      CREATE INDEX IF NOT EXISTS federated_identities_by_user ON federated_identities (user_sub);
       CREATE TABLE IF NOT EXISTS apple_identities (apple_sub TEXT PRIMARY KEY, user_sub TEXT NOT NULL, email TEXT NOT NULL, refresh_token TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS apple_identities_by_user ON apple_identities (user_sub);
       CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, key TEXT NOT NULL, body TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL DEFAULT 0);
@@ -171,6 +174,9 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   )`);
   runMigrations.freePlan();
   runMigrations.stationMembers();
+  db.run(`CREATE TRIGGER IF NOT EXISTS station_caps_delete AFTER DELETE ON stations BEGIN
+    DELETE FROM station_caps WHERE station = OLD.id;
+  END`);
   runMigrations.stationCapFloor();
   // A rig (a station that only runs tasks, 2026-11-10): a machine that only runs what the workspace's stations send it, its person's (the one
   // who added it: `enrolled_by`). `rig` is 1 on its row and on the enrollment that makes one; absent before them.
@@ -241,6 +247,39 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   `);
   emailLowers(db);
   workspaceLatestSeen(db);
+  migrateOrgs(db);
+}
+
+/**
+ * Enterprise organizations (directory/orgs.ts): an org's own rows, and what ties workspaces, stations and their
+ * bindings to one. Forward only: a column is added where it is missing, so a Directory from before them reads on.
+ * A station's binding into a workspace (`station_members`) says how (`access`: NULL or 'full' a whole station, 'oneway'
+ * one that only runs what an org grants it, `caps` the JSON array of what).
+ */
+export function migrateOrgs(db: DirectoryDb): void {
+  db.ctx.storage.sql.exec(`
+    CREATE TABLE IF NOT EXISTS orgs (id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', max_seats INTEGER NOT NULL, max_workspaces INTEGER NOT NULL, max_stations INTEGER NOT NULL, max_rigs INTEGER NOT NULL, allow_member_create_ws INTEGER NOT NULL DEFAULT 0, allow_guests INTEGER NOT NULL DEFAULT 0, allow_external_xshare INTEGER NOT NULL DEFAULT 0, allow_byod_station INTEGER NOT NULL DEFAULT 0, hub_default INTEGER NOT NULL DEFAULT 1, created_by TEXT NOT NULL, created_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS org_members (org TEXT NOT NULL, sub TEXT NOT NULL, role TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', added_by TEXT NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY (org, sub));
+    CREATE INDEX IF NOT EXISTS org_members_by_user ON org_members (sub);
+    CREATE TABLE IF NOT EXISTS org_added (org TEXT NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL, added_by TEXT NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY (org, email));
+    CREATE INDEX IF NOT EXISTS org_added_by_email ON org_added (email);
+    CREATE TABLE IF NOT EXISTS org_provision_keys (id TEXT PRIMARY KEY, org TEXT NOT NULL, name TEXT NOT NULL, prefix TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER, last_used_at INTEGER, revoked_at INTEGER);
+    CREATE INDEX IF NOT EXISTS org_provision_keys_by_org ON org_provision_keys (org);
+    CREATE TABLE IF NOT EXISTS org_enrollments (token_hash TEXT PRIMARY KEY, org TEXT NOT NULL, workspace TEXT, name TEXT NOT NULL, created_by TEXT NOT NULL, expires_at INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS org_enrollments_by_expires ON org_enrollments (expires_at);
+  `);
+  const has = (table: string) => new Set(db.rows(`PRAGMA table_info(${table})`).map((r) => r.name as string));
+  const add = (table: string, columns: string[]) => {
+    const kept = has(table);
+    for (const column of columns) if (!kept.has(column.split(" ")[0]!)) db.run(`ALTER TABLE ${table} ADD COLUMN ${column}`);
+  };
+  add("workspaces", ["org TEXT"]);
+  add("station_members", ["access TEXT", "caps TEXT"]);
+  db.ctx.storage.sql.exec(`
+    CREATE INDEX IF NOT EXISTS workspaces_by_org ON workspaces (org) WHERE org IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS org_stations (station TEXT PRIMARY KEY, org TEXT NOT NULL, name TEXT, enrolled_at INTEGER NOT NULL, enrolled_by TEXT NOT NULL, isolated INTEGER NOT NULL DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS org_stations_by_org ON org_stations (org);
+  `);
 }
 
 /**

@@ -511,9 +511,9 @@ test("sessionInstructions Comma memory overlay matches Pion station_drivers byte
   const { createHash } = await import("node:crypto");
   const hostMem = "HOST_RULE\n\n<station-memory station=\"gt1\" path=\"/mem/skills/machines/gt1.md\">\nSTATION_FACT\n</station-memory>";
   const cases: readonly [string, ts.CommaMemory | null, number, string][] = [
-    ["comma-nonempty", { mode: "comma", content: "Comma Router fact" }, 8088, "4d7f3e00eadecac7b948413d8a318c144b18350826af4aa6384e27815f651e58"],
-    ["comma-empty", { mode: "comma", content: "" }, 8038, "0945b9b293d648435a0e018f171c5b1f4e7e7f986f6a4b421eedc2f5e89b2b51"],
-    ["normal", null, 10043, "3fc523c012a29c5b18cd04db607ace33f3331ddc7bfe362198e1c7e1ee70e9ed"],
+    ["comma-nonempty", { mode: "comma", content: "Comma Router fact" }, 8069, "f7c2765f9fc4587a3bfb57c506f406ef1b28213d23ce945b60af279771b9adec"],
+    ["comma-empty", { mode: "comma", content: "" }, 8019, "1019e3f98efb69745b25b255410b50e755ea8b3c5be313775e251c371a3c3de1"],
+    ["normal", null, 10024, "c809272891c2aa20fc89bb83193ab8ea4ef620575a00c38efbea9079e437c435"],
   ];
   for (const [label, cm, expectedBytes, expectedSha] of cases) {
     const out = ts.sessionInstructions("/ws/3", null, "/repos", "/mem/MEMORY.md", hostMem, "Site note.", "gt1", true, true, "alice@example.com", cm);
@@ -549,4 +549,11 @@ test("formatInbound and formatHistory emit bot attribute for external fromBot me
   assert.ok(inbound.includes('from="OtherBot (U_EXT_BOT)" bot'), inbound);
   const hist = ts.formatHistory([extBotMsg], "slack:T1", "C1/1700000001.000000", "self", new Map([["U_EXT_BOT", "OtherBot"]]));
   assert.ok(hist.includes('from="OtherBot (U_EXT_BOT)" bot'), hist);
+});
+
+test("manual project choice keeps project tools available only on request", () => {
+  const rules = (projects: boolean) => ts.sessionInstructions("/w", null, "/repos", "/memory", "", "", "", true, projects, "", null, false);
+  assert.ok(rules(true).includes(ts.PROJECTS_MANUAL_BLOCK));
+  assert.ok(!rules(true).includes("silently classify"));
+  assert.ok(!rules(false).includes(ts.PROJECTS_MANUAL_BLOCK));
 });

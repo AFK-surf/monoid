@@ -26,7 +26,7 @@ fn st_db(dir : String) -> sql_db::Db {
 }
 
 fn st_viewer(ws : String) -> Viewer {
-  Viewer::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: ws, home: true, device: "d1", lock_base: None, lock_proof: None }
+  Viewer::{ managed_by_org: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: ws, home: true, device: "d1", lock_base: None, lock_proof: None }
 }
 
 fn st_ask(inbox : PlaneInbox, token : Int64, path : String, key : String, ws : String = "w1") -> MemberAsk {

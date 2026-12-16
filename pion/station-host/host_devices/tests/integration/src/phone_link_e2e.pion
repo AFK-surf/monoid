@@ -1,6 +1,7 @@
 import "grant_proto"
 import "host_devices"
 import "host_runtime"
+import "station_sys"
 
 // Top-level live DevicesService + DevicesClock parity E2E for `station/test/adb.test.ts`:
 // - localized replies (zh / en-US) via explicit Product (no global cells)
@@ -61,8 +62,8 @@ fn ple_serve_adbd_loop(
 pub fn test_phone_link_full_parity_e2e(w : World) -> Unit {
   let tok = host_runtime::CancelToken::new()
   let tag = clock_monotonic_us().to_string()
-  let db = "/tmp/phone-link-e2e-" + tag + ".db"
-  let fake_adb = "/tmp/phone-link-fake-adb-" + tag
+  let db = station_sys::tmpdir() + "/phone-link-e2e-" + tag + ".db"
+  let fake_adb = station_sys::tmpdir() + "/phone-link-fake-adb-" + tag
   let _ = fs_remove(w, fake_adb)
   let _ = setenv("STILLFAIL_ADB".as_cstr(), fake_adb.as_cstr(), 1)
 
@@ -233,7 +234,7 @@ pub fn test_phone_link_full_parity_e2e(w : World) -> Unit {
 
     // 5. Production workspace removal via `sync_rigs_from_cloud_json` (`cloud.json` `removed_at` & left `joined[]`)
     //    ends offers immediately WITHOUT GRACE!
-    let cloud_dir = "/tmp/phone-link-cloud-" + tag
+    let cloud_dir = station_sys::tmpdir() + "/phone-link-cloud-" + tag
     let mesh_dir = cloud_dir + "/mesh"
     debug_assert(hd_mkdir_p(mesh_dir.as_cstr()) == 0, "mkdir mesh_dir")
     let cloud_file = mesh_dir + "/cloud.json"

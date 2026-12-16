@@ -83,12 +83,6 @@ fn row_menu_open(item : sfbase::ChatItem) -> Bool {
 }
 
 ///|
-/// Whether `item`'s row should stay lifted for its finger menu (open, or replaced in place by another open sheet).
-fn row_menu_lifting(item : sfbase::ChatItem) -> Bool {
-  rows.menu_for == sfbase::row_name(item) && sf::presented_open_chain_of(rows.menu_serial)
-}
-
-///|
 /// What its station has not answered yet of a chat's pin, rename or archive (the core's `doing`, Sidebar.tsx
 /// useDoingState, mobile/Home.tsx useDoing): under way, or why it failed a moment ago.
 fn row_busy(src : sfbase::Source, item : sfbase::ChatItem) -> Bool {
@@ -207,7 +201,7 @@ pub fn sample_chat(i : Int) -> sfbase::ChatItem {
 /// The title of a chat settled (all its work done or dropped) or of an offline station's, stepped back: in the muted
 /// grey (navSession[data-settled], [data-offline]); a settled one says so by the archive box leading its second line
 /// (@sfbase.row_lead), its words going no lighter. Not faded: half its ink was 2.7 to 1 on the sidebar, too faint to read
-/// for a row that still opens (mbui ui/contrast.mbt).
+/// for a row that still opens (Invar's ui/contrast.pion).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: title_dim
 
@@ -279,7 +273,7 @@ fn row_menu_offered(item : sfbase::ChatItem) -> Bool {
 /// `archived` done as it is archived from here, before it is (a board's card's: its chat no more beside the board). `goes_on`:
 /// 在其他 station 接着做, with where it moves (chat_handoff_item: the page's, its station not answering). Its station not
 /// there (`offline`): only what goes without it, that and 归档, which the core holds for the station till it is reached.
-fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : () -> sf::Beside, page? : Array[Option[sf::MenuItem]], here? : Bool, asks_rename? : Bool, archived? : () -> Unit, along? : view::Along, goes_on? : sf::MenuItem) -> Array[Option[sf::MenuItem]] {
+fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : () -> sf::Beside, page? : Array[Option[sf::MenuItem]], here? : Bool, asks_rename? : Bool, archived? : () -> Unit, along? : view::Along, goes_on? : sf::MenuItem, open_order? : () -> Unit) -> Array[Option[sf::MenuItem]] {
   let here = match here { Some(v) => v, None => false }
   let asks_rename = match asks_rename { Some(v) => v, None => false }
   let archived = match archived { Some(v) => v, None => fn() { } }
@@ -350,6 +344,11 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
     Some(p) =>
     items.push(Some(sf::menu_item_of(sf::t(if p { "web-main.chat.unpin" } else { "web-main.chat.pin" }), icon=if p { "pin-off" } else { "pin" }, quick=true, fn() {
       ui::haptic(ui::Haptic::Confirm)
+      // (the Arc sidebar: pinned, it goes to the top at once, unpinned back to its folder, the list's lines making their
+      // way there: folder_flip's)
+      if sfbase::arc_sidebar_on(src) {
+        flip_arm_pin(item, !p)
+      }
       let acted = sfbase::acted_here_row("pin", r, fn(x) { (x.pinned == Some(true)) == !p }, absent=p)
       sfbase::act(src, sf::t(if p { "android-chat.unpin.verb" } else { "android-chat.pin.verb" }), "", "chat.pin", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("session", codec::Json::String(item.session)), ("pinned", (if (!p) { codec::Json::True } else { codec::Json::False }))])), ok=fn(_) {
         sfbase::acted_here_done(acted, true)
@@ -449,10 +448,28 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
         .At(x, y, w, h) => sf::Anchor::At(x, y, w, h)
       }
     }
-    group("web-main.chat.organize", "folder", [
-      Some(sf::menu_item_of(sf::t("web-main.chat.setProject"), icon="folder", further=true, submenu_panel=fn(body, close) { draw_row_project_picker(body, close, src, item) }, fn() { open_row_project_picker(src, item, from=anchor()) })),
+    let organize : Array[Option[sf::MenuItem]] = [
+      Some(sf::menu_item_of(sf::t("web-main.folders.move_to"), icon="folder", further=true, submenu_panel=fn(body, close) { draw_row_project_picker(body, close, src, item) }, fn() { open_row_project_picker(src, item, from=anchor()) })),
       Some(sf::menu_item_of(sf::t("web-main.chat.setTags"), icon="filter", further=true, submenu_panel=fn(body, close) { draw_row_tag_picker(body, close, src, item) }, fn() { open_row_tag_picker(src, item, from=anchor()) })),
-    ])
+    ]
+    // (a finger's way to put it in order among its folder's chats, as a mouse drags it there: up, down, as it stands)
+    if !sf::pointer_rests() && signals::untracked(fn() {
+      if item.project.unwrap_or("") == "" { folder_top_offered(src, settings::workspace_of(item.station), sfbase::arc_pin_key(item)) }
+      else { folder_place_of(src, item).1.length() > 1 }
+    }) {
+      if sfbase::arc_sidebar_on(src) {
+        organize.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.priority.sort"), icon="list", further=true, fn() {
+          match open_order { Some(show) => show(), None => folder_order_sheet(src, item, fn() { fn(_) { } }) }
+        })))
+      } else {
+        for by in [-1, 1] {
+          let label = if by < 0 { "web-main.folders.move_up" } else { "web-main.folders.move_down" }
+          organize.push(Some(sf::menu_item_of(sf::t(label), icon=if by < 0 { "arrow-up" } else { "arrow-down" }, stays_open=true,
+            disabled_by=fn() { !folder_move_offered(src, item, by) }, fn() { folder_move(src, item, by) })))
+        }
+      }
+    }
+    group("web-main.chat.organize", "folder", organize)
   }
   rule_after(items)
   // Where the chat goes.

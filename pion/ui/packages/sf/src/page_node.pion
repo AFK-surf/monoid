@@ -22,7 +22,7 @@ import "view"
 /// Whether the hand is on `v` as the theme answers it: a mouse over it or pressing it, a finger pressing it; the
 /// keyboard's focus shown on it (what lights a row, a button: c.lit's).
 pub fn lit_node(v : view::View) -> Bool {
-  v.focus_shown() ||
+  v.opener_active() || v.focus_shown() ||
   (match ui::pointing() {
     .Mouse => v.pointed() || v.press_shown()
     .Finger => v.press_shown()
@@ -39,7 +39,7 @@ pub fn hovered_node(v : view::View) -> Bool {
 /// Whether the hand is on `v` or on what it holds (lit_node's, a mouse over any of it: as an old view's row is hovered
 /// by any of its parts, its keys among them).
 pub fn lit_in_node(v : view::View) -> Bool {
-  lit_node(v) || (ui::pointing() is .Mouse && v.pointed_in())
+  v.opener_active_in() || lit_node(v) || (ui::pointing() is .Mouse && v.pointed_in())
 }
 
 ///|
@@ -77,7 +77,7 @@ pub fn hover_ground_node(target : view::View, by? : view::View, on? : () -> Bool
 
   let src = by.unwrap_or(target)
   let lit_fn = lit.unwrap_or(fn() { lit_node(src) })
-  let active = fn() { on() && (lit_fn() || extra()) }
+  let active = fn() { on() && (src.opener_active() || lit_fn() || extra()) }
   let fade = motion::hover_fade(target, active, duration_ms=dur_ms, instant_off=fn() { ui::pointing() is .Finger }, loc="src/controls/page_node.pion@ui")
   target.ground_over(.By(fn() {
     // (read as it was before the fade, untracked: View::ground_over still learns it follows the hand and the focus,
@@ -195,7 +195,7 @@ pub fn rippled_node(v : view::View, press : () -> Unit, corner : Double, label :
 }
 
 ///|
-/// A search whose list is a page's list of its own (⌘K's, the search page's): mbui's headless combobox
+/// A search whose list is a page's list of its own (⌘K's, the search page's): Invar's headless combobox
 /// (`@headless.combobox`) in the node that holds its field, its options made by `ripple_option_node` in that list's
 /// rows, its list by `SearchCombo::list_node`.
 pub struct SearchCombo {
@@ -239,7 +239,7 @@ pub fn ripple_option_node(v : view::View, combo : SearchCombo, key : () -> Strin
 }
 
 ///|
-/// A button in `parent` of mbui's headless button (`@headless.button`: read out a button named `label()`, `press` done
+/// A button in `parent` of Invar's headless button (`@headless.button`: read out a button named `label()`, `press` done
 /// as it is pressed, however it came), rippling as a finger or the pointer presses it (press_look's, heard through its
 /// `Hold`, as media_key_node's): `look` lays it out and draws it as it is made, saying how round it is (the ripple's
 /// corner, one following where it stands, as its ground's does). The node.
@@ -1374,12 +1374,14 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
   let corner = if list_row_flush(parent) {
     0.0
   } else if in_panel is Option::None {
-    if in_panel_card { look_concentric(dialog_card_corner, corner_inset) } else if comma_look_now() && card && in_pane_node(parent) { look_concentric(card_corner, corner_inset) } else { paint::concentric(page_list_corner(parent, group_corner), list_pad) }
+    if in_panel_card && comma_look_now() { dmax(corner_fit.least, look_concentric(dialog_card_corner, corner_inset)) } else if in_panel_card { look_concentric(dialog_card_corner, corner_inset) } else if comma_look_now() && card && in_pane_node(parent) { look_concentric(card_corner, corner_inset) } else { paint::concentric(page_list_corner(parent, group_corner), list_pad) }
   } else if at.small {
     menu_item_corner()
   } else {
     panel_row_corner(at, out)
   }
+  // (the corner it is drawn with, its press's too: one place)
+  let drawn = if in_panel is Option::None { corner } else { look_corner(corner) }
   parent.box(made_for=loc, fn(r) {
     r
     .row(.Is(true), loc="src/controls/page_node.pion@ui")
@@ -1389,7 +1391,7 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
     // both across its middle; at its top, a tile shorter than its words stood off the row's middle, the user,
     // 2026-11-08: 「workspace 怎么不居中」)
     .padding(.Is(if lead is .LeadTile(_) { (side, corner_inset, side, corner_inset) } else { (side, text_in, side, text_in) }), loc="src/controls/page_node.pion@ui")
-    .radius(.Is(if in_panel is Option::None { corner } else { look_corner(corner) }), loc="src/controls/page_node.pion@ui")
+    .radius(.Is(drawn), loc="src/controls/page_node.pion@ui")
     .min_height(.By(fn() { Some(theme().items.least) }), loc="src/controls/page_node.pion@ui")
     .lines_up(.By(fn() { Some(if under() && !(lead is .LeadTile(_)) && !face { view::Along::Start } else { .Middle }) }), loc="src/controls/page_node.pion@ui")
     |> ignore
@@ -1401,7 +1403,7 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
       // (busy / disabled: pressed none)
       // Install the row's tap and ripple before an opener sets its drag handler.
       let mut pressed = fn() { }
-      pressed_node(r, fn() { if !off() { pressed() } }, .Is(corner), said_role, fn() { said_with(title(), if said_value { value() } else { "" }) }, loc="src/controls/page_node.pion@ui")
+      pressed_node(r, fn() { if !off() { pressed() } }, .Is(drawn), said_role, fn() { said_with(title(), if said_value { value() } else { "" }) }, loc="src/controls/page_node.pion@ui")
       pressed = pressed_by(r)
       // (bound only where it can be busy or disabled: every other row's press as pressed_node's, nothing more bound)
       if busy is Some(_) || disabled is Some(_) {
@@ -2352,7 +2354,8 @@ pub fn read_words_node(parent : view::View, words : () -> String, style : () -> 
 
 ///|
 fn round_key_node_by(parent : view::View, icon : String, label : () -> String, press : (view::View) -> Unit, side : Double, icon_size : Double, ink : () -> Int64, opener : Option[Opener], icon_now : Option[() -> String], loc : String, comma_corner? : Double) -> view::View {
-  let corner = if comma_look_set.untracked() { comma_corner.unwrap_or(if side >= pg_back_pill_h { comma_control_corner } else { comma_menu_row_corner }) } else { side / 2.0 }
+  // (in Comma's look a key of an icon, any size: radius-sm, Button's iconOnly)
+  let corner = if comma_look_set.untracked() { comma_corner.unwrap_or(comma_icon_key_corner) } else { side / 2.0 }
   let look = fn(k : view::View, go : () -> Unit) {
     k
     .width(.Is(Some(side)), loc="src/controls/page_node.pion@ui")

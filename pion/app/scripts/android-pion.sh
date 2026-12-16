@@ -5,25 +5,25 @@
 #
 # The UI's host is invar's (invar/packages/host's android_host.c, at pion/app's pinned rev): its Java is invar's
 # (dev.invar.*, its android/app/src/main/java and jzlib). still.fail's own Java (android/app/src/main/java: StillfailApp,
-# CoreHost, Reports, Crashes, BarTiming, Push, Adb*, ...) stays in its own package, dev.mbui, as in mbui's APK, and
+# CoreHost, Reports, Crashes, BarTiming, Push, Adb*, ...) stays in its own package, dev.mbui, as in the MoonBit app's APK, and
 # reaches invar's host through its public API (dev.invar.Host, MainActivity, Native, Natives, NativeViews, Notices,
 # Keeps, Picks, Loopback): each file built with `import dev.invar.*;` after its package line, and CoreHost loading the
-# JNI library invar's Native loads (libinvar_android.so) in mbui's libmbui.so's place; nothing else of it changed. So an
-# installed APK of mbui's updates to this one in place: its classes, keys, files, Keystore aliases and preferences the
+# JNI library invar's Native loads (libinvar_android.so) in the MoonBit app's libmbui.so's place; nothing else of it changed. So an
+# installed APK of the MoonBit app's updates to this one in place: its classes, keys, files, Keystore aliases and preferences the
 # app's as before. The JNI library is the UI's library, the Pion core, Pion's runtime and
 # packages/stillfail_host/native/stillfail_host_android.c (still.fail's dev.mbui.CoreHost natives), linked by
 # pion/app/scripts/link-stillfail.sh android against the Rust shell (libstillfail_shell.so), beside it. The APK is packed by platform/apk (pion/tools/apptools' apk) from
 # out/pion-ui/android/apk.json: android/apk.json with invar's namespace (R in dev.invar, which the app's Java sees
-# through its import), these Java sources and resources (invar's first, then mbui's and the app's over them), the app's
+# through its import), these Java sources and resources (invar's first, then the MoonBit app's and this app's over them), the app's
 # manifest with its components named whole (still.fail's dev.mbui.*, the host's dev.invar.*; each of the host's
 # activities under its old name too, dev.mbui.<name>, an <activity-alias> carrying its intent filters, so the launcher's
 # icon, links and shares an installed app had keep reaching it) and its dev.mbui.* meta-data said again as invar's
-# MainActivity reads them (dev.invar.*), and R8 rules keeping dev.invar.** beside dev.mbui.**. Repacked by mbui's Delta
+# MainActivity reads them (dev.invar.*), and R8 rules keeping dev.invar.** beside dev.mbui.**. Repacked by the app's Delta (dev.mbui.Delta)
 # (scripts/apk), the deflater installed apps apply deltas with and invar's the same, so a release's deltas to it apply.
 #
 #   STILLFAIL_CORE  pion alone (the default; anything else refused)
 #   VARIANT  android/apk.json's variant (default debug); MBUI_BUILD its number (default 1)
-#   MBUI_SYMBOLS=<file>: libinvar_android.so's function symbols written there, as mbui's scripts/android.sh writes
+#   MBUI_SYMBOLS=<file>: libinvar_android.so's function symbols written there, as the MoonBit app's scripts/android.sh writes
 #            libmbui.so's (still.fail's release keeps them: scripts/crash-symbols.ts)
 #   PIONC, PION_RT_SRC, ANDROID_NDK_HOME: as pion/app/scripts/link-stillfail.sh takes them
 #   ANDROID_PION_STAGE_ONLY=1: stage Java, res-invar, proguard-rules.pro, AndroidManifest.xml, apk.json and apk.lock
@@ -107,19 +107,19 @@ import dev.invar.*;/' -e 's/System\.loadLibrary("mbui");/System.loadLibrary("inv
     done
   fi
   grep -q '^import dev\.invar\.\*;$' "$OUT/java/dev/mbui/$n" || { echo "android-pion.sh: $f has no package dev.mbui" >&2; exit 1; }
-  ! grep -n 'loadLibrary("mbui")\|"libmbui' "$OUT/java/dev/mbui/$n" || { echo "android-pion.sh: $f loads mbui's library" >&2; exit 1; }
+  ! grep -n 'loadLibrary("mbui")\|"libmbui' "$OUT/java/dev/mbui/$n" || { echo "android-pion.sh: $f loads the MoonBit app's library" >&2; exit 1; }
 done
 # (platform/apk repacks the APK with the deflater an installed app applies its update's delta with: dev.mbui.Delta
 # and JZlib, which it finds among the Java, so the release's deltas to this APK apply; carried for that alone, invar's
 # own Delta, which this app's updates use from then on, the same but for its package)
 DELTA=$A/android/delta/dev/mbui/Delta.java
 sed 's/dev\.invar/dev.mbui/g' "$INVAR/android/app/src/main/java/dev/invar/Delta.java" | cmp -s - "$DELTA" \
-  || { echo "android-pion.sh: invar's Delta.java is not mbui's ($DELTA): an update's delta would not apply" >&2; exit 1; }
+  || { echo "android-pion.sh: invar's Delta.java is not the app's ($DELTA): an update's delta would not apply" >&2; exit 1; }
 cp "$DELTA" "$OUT/java/dev/mbui/Delta.java"
 cp -R "$INVAR/android/app/src/main/res" "$OUT/res-invar"
 
 if [ "$STAGE_ONLY" != 1 ]; then
-# Pion's runtime allocates with mimalloc, as MoonBit's did in mbui's libmbui.so (the same release by its checksum, built
+# Pion's runtime allocates with mimalloc, as MoonBit's did in the MoonBit app's libmbui.so (the same release by its checksum, built
 # the same way through android/mimalloc_android.c): pion_rt.c
 # built with PION_RT_MALLOC/CALLOC/REALLOC/FREE naming mimalloc's, for what the runtime owns alone (its slabs, objects
 # and backings; pion_ptr_alloc/pion_ptr_free and libc's own buffers stay libc's, as C on either side frees them). No
@@ -170,7 +170,7 @@ READELF="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-readelf" NM="$NDK/tool
 "$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-nm" --undefined-only "$OUT/ui/pion_rt.o" | grep -q '^ *U mi_malloc$' \
   || { echo "android-pion.sh: the Pion runtime (pion_rt.o) does not allocate with mimalloc" >&2; exit 1; }
 T1=$(now)
-# (its function symbols, as mbui's scripts/android.sh writes libmbui.so's: read from the library as linked, before the
+# (its function symbols, as the MoonBit app's scripts/android.sh writes libmbui.so's: read from the library as linked, before the
 # APK's packing strips it; never the build's failure)
 if [ -n "${MBUI_SYMBOLS:-}" ]; then
   rm -f "$MBUI_SYMBOLS"

@@ -41,7 +41,6 @@ test("D68 bulk readops matches TS reference 0-diff across all edge cases", { ski
       { id: "team-a", kind: "slack", slack: { botName: "BotA", team: { id: "TA", name: "Team A" } } },
       { id: "fs", kind: "feishu", feishu: { tenant: { name: "FeishuCo" } } },
     ],
-    automaticDecisions: { completion: { enabled: true } },
   }));
   writeFileSync(join(data, "slack-names.json"), JSON.stringify({
     "u:TA:U1": { person: { name: "Alice", email: "alice@x", picture: "https://p/a.png" } },
@@ -455,7 +454,7 @@ test("OPENERS_OF_SQL and OPENED_OF_SQL seek opened_chats by index", () => {
     const openedPlan = (store.db.prepare(`EXPLAIN QUERY PLAN ${parseSharedSqlConst("opened_of_sql")}`).all('["s-1","s-2"]') as { detail: string }[])
       .map((r) => r.detail).join("\n");
     assert.match(openedPlan, /SEARCH o USING INDEX opened_chats_by_key \(parent_station=\? AND parent=\?\)/);
-    assert.doesNotMatch(openedPlan, /\bSCAN o\b/);
+    assert.doesNotMatch(openedPlan, /\bSCAN o\b|LIST SUBQUERY|USE TEMP B-TREE/);
   } finally {
     store.close();
     rmSync(data, { recursive: true, force: true });

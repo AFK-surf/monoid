@@ -679,6 +679,8 @@ pub fn upkeep_files_with_ends(
   let known_ends : Map[String, (String, Option[Int64])] = Map::new()
   let failed_ids : Map[String, Bool] = Map::new()
   let mut offset = 0
+  // Visit nearby job_ends keys together, even across batch boundaries.
+  ask_ids.sort()
   while offset < ask_ids.length() {
     let mut end = offset + COLLECT_BATCH_SIZE
     if end > ask_ids.length() {

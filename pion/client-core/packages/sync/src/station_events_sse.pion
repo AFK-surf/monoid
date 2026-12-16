@@ -15,6 +15,7 @@ fn StationEvents::apply_sse_thread(
   pending_events : Array[CoreEvent],
   newly_dirty : Array[Int],
   replaced : Array[(Int, Int)],
+  entry_writes : Array[Int],
 ) -> sql::SqlResult[Int] {
   let id = match j_opt_u64(payload, "id") {
     Some(v) => v.to_int()
@@ -36,62 +37,9 @@ fn StationEvents::apply_sse_thread(
     None => -1
   }
   let first = replaced.length()
-  let mut newest : Int = -1
-  for ei in 0..<entries.length() {
-    let original = entries[ei]
-    let n = match j_opt_u64(original, "n") {
-      Some(v) => v.to_int()
-      None => continue
-    }
-    if n > newest {
-      newest = n
-    }
-    let (item, sources) = split_entry(original, n)
-    let raw = base_codec::json_stringify(item)
-    let mut same_on_disk = false
-    let mut held = false
-    if existing_last < 0 || n <= existing_last {
-      match store::row_typed(b.db, "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n", [
-        sql::SqlParam::Text(self.station),
-        sql::SqlParam::Int(id),
-        sql::SqlParam::Int(n),
-        sql::SqlParam::Int(n),
-      ], fn(r : sql::SqlRow) -> Bool { r.col_text(1) == raw }) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(Some(same)) => {
-          held = true
-          same_on_disk = same
-        }
-        sql::SqlResult::Ok(None) => ()
-      }
-    }
-    if same_on_disk {
-      continue
-    }
-    match put_entry(b, self.station, id, n, raw, sources) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => {
-        if held {
-          replaced.push((id, n))
-          continue
-        }
-        let ck = match j_opt_str(item, "clientKey") {
-          Some(k) => Some(k)
-          None => j_opt_str(item, "idem")
-        }
-        match ck {
-          Some(key) => {
-            let cb = self.on_entry_client_key
-            match cb(b, id, n, key) {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(_) => ()
-            }
-          }
-          None => ()
-        }
-        pending_events.push(CoreEvent::EntryAdded(self.station, id, store::Entry::of_json(n, item), ck))
-      }
-    }
+  let newest = match self.apply_sse_entries(b, id, entries, existing_last, pending_events, replaced, entry_writes) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => n
   }
   match existing_thread {
     Some((listed, prior)) => {
@@ -569,12 +517,13 @@ fn StationEvents::apply_one_sse_event_untimed(
   staged_job_ops : Array[StagedJobOp],
   live_moves : Option[Array[Bool]] = None,
   replaced : Array[(Int, Int)] = [],
+  entry_writes : Array[Int] = [0],
   held_marks : Option[HeldMarksCache] = None,
   raw : String = "",
 ) -> sql::SqlResult[Int] {
   if ev_name == "thread" {
     let start = replaced.length()
-    let applied = self.apply_sse_thread(b, payload, pending_events, newly_dirty, replaced)
+    let applied = self.apply_sse_thread(b, payload, pending_events, newly_dirty, replaced, entry_writes)
     // (what was said, as the TypeScript core derives `said` of a `thread`: a card, a person's words or an edit may
     // change the viewer's marks of the thread, a card clearing its `default_hidden`; read again for it alone)
     match (applied, j_opt_u64(payload, "id")) {
@@ -933,6 +882,15 @@ fn StationEvents::write_overview(
     base_codec::Json::Obj(fs) => serialize_overview_fields(fs, self.overview_json_kept(b.db), text_edits)
     _ => (base_codec::json_stringify(value), [], Map::new(), None)
   }
+  let prepared = match (self.rd.prepared, prior_fields, before.get("profiled")) {
+    (None, Some(fs), Some(rev)) if prior != "" &&
+    (match moved_edits { Some(ed) => edits_touch_any(ed, OVERVIEW_PROFILED_FIELDS); None => true }) =>
+    match base_codec::json_obj_get(fs, "profiles") {
+      Some(base_codec::Json::Arr(ps)) => views::previous_profile_rows(b.db, self.station, prior, rev, ps, present::cj_arr(value, "profiles"))
+      _ => None
+    }
+    _ => self.rd.prepared
+  }
   match store::upsert_overview_with_parts(b, self.station, value, json_text, before, text_edits, prior_fields, sql_station_overview_upsert(), profiles_checked=Some(profiles_checked), pre=match value {
     base_codec::Json::Obj(_) => Some(store::OverviewTexts::{ fields: json_fields, profiles: json_profiles })
     _ => None
@@ -994,7 +952,7 @@ fn StationEvents::write_overview(
       if pc_edit || clear_mark { self.rd.pc_reloaded = false }
       let rewrite = prior != "" && before.get("profiled") != after.get("profiled")
       if rewrite {
-        match self.rewrite_profile_rows(b.db, value, prior, after.get("profiled")) {
+        match self.rewrite_profile_rows(b.db, value, prior, after.get("profiled"), prepared) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           _ => ()
         }
@@ -1135,6 +1093,14 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
   let fields = overview_with_readings(kept, readings)
   let edits : Map[String, Option[base_codec::Json]] = Map::new()
   overview_patch_edits(edits, payload)
+  // A replacement array arrives freshly parsed. Share its unchanged items before the no-op check and any item edits.
+  match edits.get("profiles") {
+    Some(Some(ps)) => match base_codec::json_obj_get(fields, "profiles") {
+      Some(old) => edits.set("profiles", Some(reuse_unchanged_profiles(old, ps)))
+      None => ()
+    }
+    _ => ()
+  }
   let pp_items = match extract_profiles_patch_items(payload) {
     Some(xs) => xs
     None => {
@@ -1279,6 +1245,7 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
     None
   }
   let start_dirty = self.woke.overview_dirty_gen
+  let start_inline = self.woke.overview_kept_inline
   let hdrs : Array[(String, String)] = [("accept", "application/json")]
   match held_tag {
     Some(tag) => hdrs.push(("if-none-match", tag))
@@ -1306,9 +1273,9 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
           None => true
         }
         if concurrent {
-          let needs = self.needs_move_read
+          let needs = self.needs_overview_confirmation
           if read.whole.is_some() && needs(self.station, read.seq) {
-            self.retry_move_overview(read, attempt)
+            self.retry_overview_confirmation(read, attempt)
           } else if read.whole.is_some() {
             self.overview_fetch = None
             let base = read.whole.unwrap_or([])
@@ -1333,6 +1300,13 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
         self.overview_fetch = None
         self.overview_refused = None
         self.overview_answered(read.seq)
+        self.read_overview_unread()
+      }
+      // (a write's answer carried its overview while this was out: what this read says is older, never written over it;
+      // read again in its place, answered as that one is)
+      effect::Exit::Succeeded(reply) if reply.status >= 200 && reply.status < 300 && self.woke.overview_kept_inline != start_inline => {
+        self.overview_fetch = None
+        self.overview_unread = true
         self.read_overview_unread()
       }
       effect::Exit::Succeeded(reply) if reply.status >= 200 && reply.status < 300 => {
@@ -1376,7 +1350,7 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
 }
 
 fn StationEvents::overview_read_failed(self : StationEvents, read : OverviewRead, attempt : Int, status : Int, body : Bytes) -> Unit {
-  let needs = self.needs_move_read
+  let needs = self.needs_overview_confirmation
   if read.whole.is_some() && !needs(self.station, read.seq) {
     // A complete overview told while the read was out has already been committed.
     self.overview_fetch = None
@@ -1387,7 +1361,7 @@ fn StationEvents::overview_read_failed(self : StationEvents, read : OverviewRead
       effect::sleep_k(retry_after_ms(attempt), fn(ex : effect::Exit[Unit]) -> Unit {
         if ex is effect::Exit::Succeeded(_) && read.stands(self) {
           if read.whole.is_some() && needs(self.station, read.seq) {
-            self.retry_move_overview(read, attempt + 1)
+            self.retry_overview_confirmation(read, attempt + 1)
           } else if read.whole.is_some() {
             self.overview_fetch = None
             self.read_overview_unread()
@@ -1405,9 +1379,13 @@ fn StationEvents::overview_read_failed(self : StationEvents, read : OverviewRead
       self.read_overview_unread()
       return
     }
+    // (the read queued after this one is given up with it)
+    let failed_up_to = if self.overview_unread { read.seq + 1 } else { read.seq }
     self.overview_unread = false
     self.overview_refused = Some((status, body))
     self.outbox.tell(overview_changed(self.station))
+    let cb = self.on_overview_failed
+    cb(self.station, failed_up_to)
   }
 }
 
@@ -1422,6 +1400,7 @@ fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String,
     self.write_overview(b, base_codec::Json::Obj(fs), events, overview_tag=overview_tag)
   }) {
     sql::SqlResult::Ok(n) => {
+      self.woke.overview_commit_gen += 1
       match applied {
         Some(seq) if clean && seq > self.overview_read_done => self.overview_read_done = seq
         _ => ()

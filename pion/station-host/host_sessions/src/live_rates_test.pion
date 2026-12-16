@@ -135,7 +135,7 @@ test "parity(events.ts LIVE_RATES): a running stream opens saying it follows rat
   let opened = fn(token : Int64, path : String) -> (String, String) {
     ev.open(host_mesh::MemberAsk::new(home, "GET", path, "{}", "", token, inbox), fn(_) { None })
     match lane_take(ev) {
-      Some(LaneJob::SharedOf(j)) => ev.shared_read_done(SharedOfDone::{ seq: j.seq, is_baseline: true, ok: true, body: "{\"rows\":[],\"scope\":null}" }, fn(_) { None }, fn(_) { () })
+      Some(LaneJob::SharedOf(j)) => ev.shared_read_done(SharedOfDone::{ dirty_gen: j.dirty_gen, seq: j.seq, is_baseline: true, ok: true, body: "{\"rows\":[],\"scope\":null}" }, fn(_) { None }, fn(_) { () })
       _ => ()
     }
     while true {

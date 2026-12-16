@@ -9,6 +9,7 @@ import "i18n"
 import "present"
 import "protocol"
 import "sql"
+import "store"
 import "views"
 
 /// How many of a chat list's rows go out while it has not been told its window (`WINDOW_UNTOLD`).
@@ -25,6 +26,9 @@ pub let WINDOW_KEPT_MS : Int = 60000
 /// latest turn of being let go of (`store.ts` `#release`'s `idle`: a list let go of, shown and let go of again, is let go
 /// of only by its latest turn).
 struct ChatsWindows {
+  mut last_group : Option[ShownGroup]
+  mut open_only : Bool
+  mut binding : Option[FocusBinding]
   rows : Map[String, Int]
   /// How many rows each of its project groups shows, of a list grouped by project (`#groupRows`), by the list as `rows`:
   /// told only of groups shown more of than `views::GROUP_PREVIEW_ROWS`, let go of with its window.
@@ -41,10 +45,11 @@ struct ChatsWindows {
 }
 
 fn ChatsWindows::new() -> ChatsWindows {
-  ChatsWindows::{ rows: Map::new(), groups: Map::new(), scopes: Map::new(), bases: Map::new(), made: Map::new(), turns: Map::new(), turn: 0 }
+  ChatsWindows::{ last_group: None, open_only: false, binding: None, rows: Map::new(), groups: Map::new(), scopes: Map::new(), bases: Map::new(), made: Map::new(), turns: Map::new(), turn: 0 }
 }
 
 fn ChatsWindows::clear(self : ChatsWindows) -> Unit {
+  self.last_group = None
   self.rows.clear()
   self.groups.clear()
   self.scopes.clear()
@@ -54,6 +59,7 @@ fn ChatsWindows::clear(self : ChatsWindows) -> Unit {
 }
 
 fn ChatsWindows::forget(self : ChatsWindows, key : String) -> Unit {
+  self.last_group = None
   self.rows.remove(key)
   self.groups.remove(key)
   self.scopes.remove(key)
@@ -93,6 +99,7 @@ pub fn chats_window_key(list : protocol::Topic) -> String {
     base_codec::json_str(
       match list.param("groupBy") {
         Some(base_codec::Json::Str("project")) => "project"
+        Some(base_codec::Json::Str("arc")) => "arc"
         _ => "time"
       },
     ),
@@ -149,6 +156,7 @@ pub fn ClientCore::set_chats_window(self : ClientCore, list : protocol::Topic, r
   if !grew {
     return
   }
+  self.chats_windows.last_group = None
   self.chats_windows.rows.set(key, now)
   match was {
     None => {
@@ -172,7 +180,7 @@ pub fn ClientCore::set_chats_window(self : ClientCore, list : protocol::Topic, r
   if !self.chats_window_held(key) {
     return
   }
-  self.device_touch("chats")
+  if !self.device_pages.touched.contains("chats") { self.device_pages.window_keys.set(key, true) }
   self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chats" && chats_window_key(t) == key })
 }
 
@@ -187,6 +195,7 @@ pub fn ClientCore::chats_window_let_go(self : ClientCore, topic : protocol::Topi
   if topic.name != "chats" {
     return
   }
+  self.chats_windows.last_group = None
   let key = chats_window_key(topic)
   if (self.chats_windows.rows.get(key).is_none() && self.chats_windows.bases.get(key).is_none() && self.chats_windows.made.get(key).is_none()) || self.chats_window_held(key) {
     return
@@ -217,7 +226,7 @@ fn ClientCore::chats_paging_of(self : ClientCore, ws : String, filter : views::C
   }
   let (collapsed, open) = chats_collapsed_of(prefs, ws)
   let basis = self.chats_windows.bases.get(chats_window_key(topic))
-  Some(views::group_paging_of(collapsed, open, self.chats_group_rows_for(topic), expand_all=cw_true(topic, "mine") || filter.unread, basis?=basis))
+  Some(views::group_paging_of(collapsed, open, self.chats_group_rows_for(topic), expand_all=cw_true(topic, "mine") || filter.unread, basis?=basis, folder_order=self.chats_folder_order_of(ws)))
 }
 
 /// A grouped list made (`#chatsMade`): the rows it showed are kept as `made` (`rows` stays as told, only
@@ -238,6 +247,15 @@ fn ClientCore::chats_window_fold(self : ClientCore, topic : protocol::Topic, ws_
     Some(prev) => views::collapse_state_union(prev, pg.collapsed_text())
     None => pg.collapsed_text()
   })
+}
+
+/// Each folder's chats in workspace `ws` in their manual order (`project.reorder`'s, kept in the account's database as
+/// the workspace's `choice:folderOrder`, read of its cache), "" none.
+fn ClientCore::chats_folder_order_of(self : ClientCore, ws : String) -> String {
+  match store::get_workspace_pref_pair(self.db, ws, FOLDER_ORDER_PREF, "choice:projectsInfo") {
+    sql::SqlResult::Ok((Some(raw), _)) => raw
+    _ => ""
+  }
 }
 
 /// A workspace's `groupCollapsed` as written ("" none) and the chat open in it (`openChat`'s station and key).
@@ -264,12 +282,53 @@ fn chats_collapsed_of(prefs : base_codec::Json, ws : String) -> (String, Option[
 
 /// The lists of workspace `ws` grouped by project said again: its collapsed groups, or the chat open in a collapsed
 /// one, changed (`#chatsMade` reads them of the prefs; another pref written makes nothing again).
-fn ClientCore::chats_grouped_said_again(self : ClientCore, ws : String) -> Unit {
-  self.device_touch("chats")
-  self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-    t.name == "chats" && (match t.param("scope") { Some(base_codec::Json::Str(s)) => s == ws; _ => false }) &&
-    (match t.param("groupBy") { Some(base_codec::Json::Str(g)) => g == "project"; _ => false })
-  })
+fn ClientCore::chats_grouped_said_again(self : ClientCore, ws : String, open_only : Bool = false) -> Unit {
+  let first = self.device_pages.grouped_workspaces.length() == 0
+  self.touch_grouped_chats(ws)
+  self.chats_windows.open_only = first && open_only
+  self.push_subs_where(grouped_lists([ws]))
+}
+
+fn grouped_lists(workspaces : Array[String]) -> (protocol::Topic) -> Bool {
+  fn(t : protocol::Topic) -> Bool {
+    let gb = topic_text(t, "groupBy")
+    if t.name != "chats" || (gb != "project" && gb != "arc") { return false }
+    let ws_scope = topic_text(t, "scope")
+    ws_scope == "" || workspaces.contains("") || workspaces.contains(ws_scope)
+  }
+}
+
+fn DevicePages::clear_list_touches(self : DevicePages) -> Unit {
+  self.grouped_workspaces.clear()
+  self.window_keys.clear()
+}
+
+/// A refresh can run after the next drain. Give it the keys of this drain alone.
+pub fn ClientCore::take_chat_windows(self : ClientCore) -> Option[(protocol::Topic) -> Bool] {
+  let keys = self.device_pages.window_keys
+  if keys.length() == 0 { return None }
+  self.device_pages.window_keys = Map::new()
+  Some(fn(t : protocol::Topic) -> Bool { t.name == "chats" && keys.contains(chats_window_key(t)) })
+}
+
+pub fn ClientCore::touch_grouped_chats(self : ClientCore, ws : String) -> Unit {
+  if self.device_pages.touched.contains("chats") { return }
+  self.chats_windows.open_only = false
+  let pending = self.device_pages.grouped_workspaces
+  if !pending.contains(ws) { pending.push(ws) }
+}
+
+pub fn ClientCore::only_group_place(self : ClientCore) -> Bool {
+  self.chats_windows.open_only && self.device_pages.grouped_workspaces.length() == 1
+}
+
+/// A queued refresh can outlive this drain. Keep only its workspace names.
+pub fn ClientCore::take_grouped_chats(self : ClientCore) -> Option[(protocol::Topic) -> Bool] {
+  let pending = self.device_pages.grouped_workspaces
+  if pending.length() == 0 { return None }
+  let only = grouped_lists(pending.copy())
+  pending.clear()
+  Some(only)
 }
 
 /// The workspaces whose collapsed groups `after` says otherwise than `before` (`groupCollapsed` of two prefs).
@@ -291,6 +350,16 @@ fn collapsed_moved(before : base_codec::Json, after : base_codec::Json) -> Array
     }
   }
   out
+}
+
+/// The device settings shared by station startup and the first window of a workspace.
+pub fn workspace_start_keys() -> Array[String] {
+  [
+    "lock", "lockSafe", "lockServes", "lockAsked", "lockAdded", "lockBodies", "lockLogs", "lockPending",
+    "vault", "vaultTook", "inboxState", "inboxHandled", "stationOs", "stationMarks", "links", "opened",
+    "wsRecords", "ways", "workspaceSettings", "xshareOwed", "presetRecords", "noticesHistory", "progressPrefs",
+    "boardDrafts", "gitIdentity", "station_memberships", "choice:last", "choice:liked", "choice:projectsInfo",
+  ]
 }
 
 /// `chats.window {scope, mine?, watching?, hidden?, unread?, project?, unclassified?, tag?, groupBy?, rows, group?,
@@ -364,6 +433,10 @@ fn ClientCore::call_chats_window_told(self : ClientCore, id : Int64, params : ba
     (None, None) => None
     (None, _) => return Some(protocol::CoreEvent::Err(id, pk_missing(self.lang, "group")))
     _ => return Some(protocol::CoreEvent::Err(id, pk_missing(self.lang, "groupRows")))
+  }
+  // A failed preload leaves the ordinary reads to report their own errors.
+  if self.can_read_workspace(list_scope) {
+    let _ = store::preload_workspace_prefs(self.db, list_scope, workspace_start_keys())
   }
   match group {
     Some(g) => self.set_chats_window(list, rows, group=g)

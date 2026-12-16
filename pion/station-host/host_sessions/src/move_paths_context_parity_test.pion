@@ -54,7 +54,9 @@ test "parity(context-settings): context_view defaults, validates nonnegative afr
   let empty = context_view(base_codec::json_obj([]))
   debug_assert(prop(empty, "afreshWhenCold") is Bool(false), "default afreshWhenCold=false")
   debug_assert(match prop(empty, "afreshAbove") { Num(n, _) => n == 1.0; _ => false }, "default afreshAbove=1")
-  debug_assert(match prop(empty, "afreshAfterCompactions") { Num(n, _) => n == 0.0; _ => false }, "default afreshAfterCompactions=0")
+  debug_assert(match prop(empty, "afreshAfterCompactions") { Num(n, _) => n == 8.0; _ => false }, "default afreshAfterCompactions=8")
+  let off = context_view(base_codec::json_obj([("afreshAfterCompactions", base_codec::json_int(0))]))
+  debug_assert(match prop(off, "afreshAfterCompactions") { Num(n, _) => n == 0.0; _ => false }, "afreshAfterCompactions=0 kept: off")
 
   let both = context_view(base_codec::json_obj([
     ("afreshWhenCold", base_codec::json_bool(true)),
@@ -74,7 +76,7 @@ test "parity(context-settings): context_view defaults, validates nonnegative afr
   }
   for bad in [base_codec::json_int(-1), base_codec::json_num(1.5), base_codec::json_str("5"), base_codec::json_null(), base_codec::json_num(2147483648.0)] {
     let v = context_view(base_codec::json_obj([("afreshAfterCompactions", bad)]))
-    debug_assert(match prop(v, "afreshAfterCompactions") { Num(n, _) => n == 0.0; _ => false }, "invalid afreshAfterCompactions falls back to 0")
+    debug_assert(match prop(v, "afreshAfterCompactions") { Num(n, _) => n == 8.0; _ => false }, "invalid afreshAfterCompactions falls back to 8")
   }
 }
 

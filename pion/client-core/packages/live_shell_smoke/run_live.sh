@@ -51,7 +51,7 @@ SHELL_DIR="$(dirname "$SHELL_LIB")"
 # (`sql_native`'s C, `station_sqlite.c` and `sql_native_os.c`, comes with the package: its `[link.<os>]`)
 cc -O2 -Wall -Wextra -Werror -c "$ROOT/pion/base/packages/shell/native/shell_pion.c" -o "$OUT_DIR/shell_pion.o"
 "$PIONC" build --emit-staticlib "$OUT_DIR/liblive_shell_smoke.a" "$ROOT/pion/client-core/packages/live_shell_smoke"
-cc -O2 -c -I"$PION_RT_DIR" "$PION_RT_DIR/pion_rt.c" -o "$OUT_DIR/pion_rt.o"
+cc -O2 -DPION_RT_WITH_MATH -c -I"$PION_RT_DIR" "$PION_RT_DIR/pion_rt.c" -o "$OUT_DIR/pion_rt.o"
 # shellcheck disable=SC2086
 cc -O2 "$OUT_DIR/liblive_shell_smoke.a" "$OUT_DIR/shell_pion.o" "$OUT_DIR/pion_rt.o" "$SHELL_LIB" $EXTRA_LIBS -lpthread -lm -ldl -o "$OUT_DIR/live_shell_smoke"
 DYLD_LIBRARY_PATH="$SHELL_DIR${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" LD_LIBRARY_PATH="$SHELL_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$OUT_DIR/live_shell_smoke"

@@ -233,7 +233,7 @@ fn ClientCore::outline_found(
         }
         has_ext_hits = true
         let source = source_of(e.agent_key)
-        let sender_name = present::elsewhere_sender_name(s, people.bots, people.members)
+        let sender_name = source.sender_name(s, people.bots, people.members)
         let at : Option[Int64] = if s.at > 0.0 { Some(s.at.floor().to_int64()) } else { None }
         let author = s.user.unwrap_or("")
         let (line, _) = present::excerpt(text, words, lead=SNIPPET_LEAD, max=OUTLINE_WORDS + 1)

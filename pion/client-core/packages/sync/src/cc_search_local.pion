@@ -174,6 +174,9 @@ fn ClientCore::ensure_search_chat_observer(self : ClientCore) -> Unit {
   self.overview_parts_order.clear()
   self.transcripts.timelines.clear()
   self.transcripts.spans.clear()
+  self.transcripts.ends.clear()
+  self.transcripts.unbroken.clear()
+  self.transcripts.probing.clear()
   searches.observed_db = Some(self.db)
   let chat_cell = searches.chat_table_gen
   let session_cell = searches.session_table_gen
@@ -389,9 +392,9 @@ fn ClientCore::search_cached_hits(
   exclude : String,
   limit : Int,
   picker : Bool,
-  opened : Array[(String, String)],
+  opened : Array[(String, String)], project : Option[String] = None,
 ) -> sql::SqlResult[Array[store::SearchChatHit]] {
-  match self.chat_find_ranked(briefs, words, exclude, limit, picker, opened) {
+  match self.chat_find_ranked(briefs, words, exclude, limit, picker, opened, project=project) {
     Some(found) => return found
     None => ()
   }
@@ -422,7 +425,7 @@ fn ClientCore::search_cached_hits(
       eligible=eligible, opened=opened, filter_empty_eligible=true,
     )
   } else {
-    views::listed_search_ranked_hits(self.db, briefs, stations, words, exclude, limit, self.lang)
+    views::listed_search_ranked_hits(self.db, briefs, stations, words, exclude, limit, self.lang, eligible=fn(doc) { search_in_project(doc, project) })
   }
   match res {
     sql::SqlResult::Ok((ranked, _)) => {
@@ -448,9 +451,9 @@ fn ClientCore::search_picker_chat_matches(
 }
 
 fn ClientCore::search_chat_matches(
-  self : ClientCore, ws : String, briefs : Array[views::StationBrief], words : Array[String], limit : Int,
+  self : ClientCore, ws : String, briefs : Array[views::StationBrief], words : Array[String], limit : Int, project : Option[String] = None,
 ) -> sql::SqlResult[Array[store::SearchChatHit]] {
-  let indexed = match self.search_cached_hits(briefs, words, "", limit, false, []) {
+  let indexed = match self.search_cached_hits(briefs, words, "", limit, false, [], project=project) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(hits) => hits
   }
@@ -471,6 +474,7 @@ fn ClientCore::search_chat_matches(
   let ranked : Array[(Int, Int, store::SearchChatHit)] = []
   let places : Map[String, Int] = Map::new()
   for r in records {
+    if project.is_some() && !search_in_project(search_decode(r.json), project) { continue }
     let name = match names.get(r.station) { Some(n) => n; None => continue }
     match views::listed_search_entry(
       r.station, name, r.id, r.thread, r.last_active, r.json, search_decode(r.json), words, "", self.lang, false, places, 0,
@@ -516,7 +520,7 @@ fn ClientCore::search_message_author(self : ClientCore, entry : base_codec::Json
 
 fn ClientCore::with_local_search_messages(
   self : ClientCore, doc : base_codec::Json, topic : protocol::Topic, ws : String,
-  briefs : Array[views::StationBrief], words : Array[String], limit : Int, ctx : SearchWholeCtx, only_station : String = "",
+  briefs : Array[views::StationBrief], words : Array[String], limit : Int, ctx : SearchWholeCtx, active : Map[String, Int64], only_station : String = "",
 ) -> base_codec::Json {
   if words.length() == 0 || briefs.length() == 0 || limit <= 0 {
     return doc
@@ -549,7 +553,7 @@ fn ClientCore::with_local_search_messages(
     None => {
       let s = store::said_walk(
         stations, words, topic_text(topic, "exclude"), limit + 1,
-        exclude_led=(topic.name == "chatSearch"),
+        exclude_led=(topic.name == "chatSearch"), project=search_project(topic),
         post_filter=unicode_terms_filter(words),
         char_groups=views::unicode_search_char_groups(words),
       )
@@ -587,7 +591,8 @@ fn ClientCore::with_local_search_messages(
   let shown : Array[(String, Int, String, Option[Int], base_codec::Json)] = []
   for hit in hits {
     if shown.length() >= limit { break }
-    if by_station.get(hit.station).is_some() { shown.push((hit.station, 0, hit.chat_id, hit.unread, search_decode(hit.chat_json))) }
+    // (of its thread, as its row is made: what it asks read with the rest, `search_ctx_prepare`)
+    if by_station.get(hit.station).is_some() { shown.push((hit.station, 0, hit.chat_id, hit.unread, views::with_search_thread(search_decode(hit.chat_json), hit.thread))) }
   }
   self.search_ctx_prepare(ctx, shown)
   let mut at = 0
@@ -598,13 +603,14 @@ fn ClientCore::with_local_search_messages(
     let brief = match by_station.get(hit.station) { Some(b) => b; None => continue }
     let doc = shown[at].4
     at += 1
-    let chat = match self.search_listed_whole(ctx, briefs, hit.station, 0, hit.chat_id, views::with_search_thread(doc, hit.thread), hit.pinned_at, hit.last_active, hit.unread) {
+    let chat = match self.search_listed_whole(ctx, briefs, hit.station, 0, hit.chat_id, doc, hit.pinned_at, hit.last_active, hit.unread) {
       Some(whole) => present::as_shaped("ChatItem", present::present_times(whole, clock), tolerant=true)
       None => views::search_message_chat(
         brief, briefs.length() > 1, hit.chat_id, hit.thread, doc, hit.last_active,
         self.viewer_marks, self.lang, pinned_at=hit.pinned_at, unread=hit.unread,
       )
     }
+    if hit.last_active > 0L && !active.contains(search_chat_key(chat)) { active.set(search_chat_key(chat), hit.last_active) }
     let fields = search_marked(hit.text, words)
     fields.push(("station", base_codec::json_str(hit.station)))
     fields.push(("thread", base_codec::json_int(hit.thread)))

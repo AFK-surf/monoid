@@ -1,4 +1,4 @@
-// Whether this browser can draw the app, and what to do where it cannot. mbui's web host draws with WebGL 2 alone
+// Whether this browser can draw the app, and what to do where it cannot. Invar's web host draws with WebGL 2 alone
 // (libs/ui/web/host.js setupGL): with a browser's graphics acceleration off, `getContext("webgl2")` is null, the host
 // threw on it and the page stayed white after fetching megabytes of the app for nothing. So the page asks first
 // (start.ts), on a canvas of its own, never the app's `#c`: the context a canvas first gives is the only one it ever
@@ -20,6 +20,17 @@ interface Probed {
   getContext(kind: "webgl2"): { getExtension(name: string): { loseContext(): void } | null } | null;
 }
 
+/** Lightweight synchronous check that avoids creating and destroying a throwaway WebGL 2 context on the main thread
+ *  during boot gating; if graphics acceleration is disabled at runtime, host.js emits `invar:fatal` with
+ *  `backend: "none"` and core.ts shows the same GPU guide. */
+export function hasWebgl2Api(scope: { WebGL2RenderingContext?: unknown } | null = typeof globalThis === "object" ? (globalThis as { WebGL2RenderingContext?: unknown }) : null): boolean {
+  try {
+    return typeof scope?.WebGL2RenderingContext === "function";
+  } catch {
+    return false;
+  }
+}
+
 /** Whether a WebGL 2 context can be had, asked of a canvas `make` gives (a new one, never the app's): its context let go
  *  at once, so the probe holds none of the few a browser allows while the app runs. */
 export function hasWebgl2(make: () => Probed): boolean {
@@ -36,6 +47,50 @@ export function hasWebgl2(make: () => Probed): boolean {
     // (kept till the canvas is collected: the probe's answer stands)
   }
   return true;
+}
+
+/** Whether this browser exposes WebGPU without requesting an adapter upfront (host.js requests the adapter
+ *  asynchronously only when WebGPU is enabled, falling back to WebGL 2 if unavailable). */
+export function hasWebgpu(
+  nav: { gpu?: { requestAdapter?: unknown } | null } | null = typeof navigator === "object"
+    ? (navigator as { gpu?: { requestAdapter?: unknown } | null })
+    : null,
+): boolean {
+  try {
+    return typeof nav?.gpu?.requestAdapter === "function";
+  } catch {
+    return false;
+  }
+}
+
+/** Whether `search` explicitly opts into the WebGPU backend (matches host.js `requestedBackend()`). */
+export function wantsWebgpu(search: string): boolean {
+  if (!search) return false;
+  try {
+    const raw = new URLSearchParams(search).get("MBUI_WEB_BACKEND");
+    return (raw ?? "").trim().toLowerCase() === "webgpu";
+  } catch {
+    return false;
+  }
+}
+
+/** Whether this browser can draw the backend selected by `search`: short-circuits on WebGL 2 so `checkWebgpu` is
+ *  never called when WebGL 2 is present, and only allows WebGPU alone when `search` explicitly requests WebGPU. */
+export function hasSupportedGraphics(
+  search: string,
+  checkWebgl2: () => boolean,
+  checkWebgpu?: () => boolean,
+): boolean {
+  if (checkWebgl2()) return true;
+  return wantsWebgpu(search) && checkWebgpu?.() === true;
+}
+
+/** Whether this browser can draw the app with either WebGL 2 or WebGPU. */
+export function hasGraphics(
+  make: () => Probed,
+  nav?: { gpu?: { requestAdapter?: unknown } | null } | null,
+): boolean {
+  return hasWebgl2(make) || hasWebgpu(nav);
 }
 
 /** Whether this browser supports WebAssembly JSPI (required by the Pion Wasm core worker). */

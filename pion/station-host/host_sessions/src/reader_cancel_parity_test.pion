@@ -25,7 +25,7 @@ fn rcp_int(j : base_codec::Json, k : String) -> Int {
 }
 
 fn rcp_viewer() -> host_mesh::Viewer {
-  host_mesh::Viewer::{
+  host_mesh::Viewer::{ managed_by_org: false,
     sub: "u1",
     email: "lin@example.com",
     name: "Lin",

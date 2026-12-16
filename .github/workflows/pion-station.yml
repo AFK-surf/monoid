@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
     paths:
+      - "pion/runner/**"
+      - "pion/launcher/**"
       - "client/shell/**"
       - "pion/station/**"
       - "pion/station-test-harness/build.sh"
@@ -59,15 +61,12 @@ on:
       - "station/src/share/memory-mb.ts"
       - "station/src/share/memory.ts"
       - "station/src/store/archive-mark-index.ts"
-      - "station/src/store/archive-policy-index.ts"
       - "station/src/store/backfill.ts"
       - "station/src/store/card-post-index.ts"
       - "station/src/store/cc-thread-index.ts"
       - "station/src/store/chat-list.ts"
       - "station/src/store/latest-thread-index.ts"
       - "station/src/store/legacy-agent-build.ts"
-      - "station/src/store/legacy-decision-session.ts"
-      - "station/src/store/legacy-decision-time.ts"
       - "station/src/store/legacy-edits-build.ts"
       - "station/src/store/legacy-login-cards.ts"
       - "station/src/store/legacy-said-build.ts"
@@ -152,7 +151,9 @@ on:
       - "station/test/mb-memory-merge.test.ts"
       - "station/test/mb-outflow-chats.test.ts"
       - "station/test/mb-packed.test.ts"
+      - "station/test/_mb-replica-helpers.ts"
       - "station/test/mb-replica-carry.test.ts"
+      - "station/test/mb-replica-fold.test.ts"
       - "station/test/mb-replica.test.ts"
       - "station/test/open-stuck.test.ts"
       - "station/test/pi.test.ts"
@@ -215,15 +216,12 @@ on:
       - "station/test/vault-use-ambiguity.test.ts"
       - "station/test/reference/backfill/archive-last.ts"
       - "station/test/reference/backfill/archive-mark-index.ts"
-      - "station/test/reference/backfill/archive-policy-index.ts"
       - "station/test/reference/backfill/card-post-index.ts"
       - "station/test/reference/backfill/cc-thread-index.ts"
       - "station/test/reference/backfill/job-name-first.ts"
       - "station/test/reference/backfill/latest-thread-index.ts"
       - "station/test/reference/backfill/legacy-agent-build.ts"
       - "station/test/reference/backfill/legacy-closed-cards.ts"
-      - "station/test/reference/backfill/legacy-decision-session.ts"
-      - "station/test/reference/backfill/legacy-decision-time.ts"
       - "station/test/reference/backfill/legacy-login-cards.ts"
       - "station/test/reference/backfill/legacy-people-since.ts"
       - "station/test/reference/backfill/legacy-said-build.ts"
@@ -319,6 +317,12 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github/workflows
+            .github/actions/node
+            scripts
+            pion/station/scripts
       - name: Check whether PR merge commit matches PR head tree on main
         id: same-tree-check
         if: github.event_name == 'pull_request'
@@ -352,10 +356,21 @@ jobs:
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
+          expand_sparse() {
+            if [ ! -d pion/station/packages ] || [ ! -d station/src ]; then
+              git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 sparse-checkout set \
+                .github scripts shared station libs vendor bin cloud client \
+                pion/app/native pion/app/scripts \
+                pion/station pion/station-main pion/station-host pion/station-test-harness \
+                pion/cli pion/runner pion/launcher pion/base pion/rules pion/sched pion/plugin_registry pion/plugin_sdk pion/tools
+            fi
+          }
           if [ "$EVENT_NAME" != "push" ] && [ "$EVENT_NAME" != "pull_request" ] && [ "$EVENT_NAME" != "merge_group" ]; then
+            expand_sparse
             python3 -m unittest pion/station/scripts/test_ci_plan_pion_station.py
             plan_out="$(python3 pion/station/scripts/ci_plan_pion_station.py --all)"
           elif [ "$REF_NAME" = "refs/heads/main" ]; then
+            expand_sparse
             python3 -m unittest pion/station/scripts/test_ci_plan_pion_station.py
             bash scripts/git-history.sh main || true
             plan_out="$(python3 pion/station/scripts/ci_plan_pion_station.py --main)"
@@ -381,7 +396,21 @@ jobs:
             if [ -n "$base" ]; then
               changed_file="$RUNNER_TEMP/changed.z"
               git diff -z --no-renames --name-only "$base" HEAD > "$changed_file"
+              need_unittest=0
               if tr '\0' '\n' < "$changed_file" | grep -Eq '^(pion/station/scripts/|\.github/workflows/pion-station\.yml$)'; then
+                need_unittest=1
+              fi
+              if [ "$need_unittest" = 1 ] || python3 -c '
+          import pathlib, sys
+          sys.path.insert(0, "pion/station/scripts")
+          import ci_plan_pion_station as p
+          paths = [x for x in pathlib.Path(sys.argv[1]).read_text("utf-8", errors="surrogateescape").split("\0") if x]
+          gt = p.parse_workflow_gate_tests(pathlib.Path(".github/workflows/pion-station.yml").read_text("utf-8"))
+          sys.exit(0 if p._may_need_gate_deps(paths, gt) else 1)
+          ' "$changed_file"; then
+                expand_sparse
+              fi
+              if [ "$need_unittest" = 1 ]; then
                 python3 -m unittest pion/station/scripts/test_ci_plan_pion_station.py
               fi
               plan_args=(--nul)
@@ -398,12 +427,25 @@ jobs:
               fi
               plan_out="$(python3 pion/station/scripts/ci_plan_pion_station.py "${plan_args[@]}" < "$changed_file")"
             else
+              expand_sparse
               python3 -m unittest pion/station/scripts/test_ci_plan_pion_station.py
               echo "warning: git merge-base origin/main HEAD failed; failing open to all pion-station jobs"
               plan_out="$(python3 pion/station/scripts/ci_plan_pion_station.py --all)"
             fi
           fi
           printf '%s\n' "$plan_out" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Expand working tree for Pion unit tests
+        if: steps.plan.outputs.run_pion_unit == 'true'
+        run: |
+          set -euo pipefail
+          if [ ! -d pion/station/packages ] || [ ! -d pion/base/packages ]; then
+            git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 sparse-checkout set \
+              .github scripts shared station libs vendor bin cloud client \
+              pion/app/native pion/app/scripts \
+              pion/station pion/station-main pion/station-host pion/station-test-harness \
+              pion/cli pion/runner pion/launcher pion/base pion/rules pion/sched pion/plugin_registry pion/plugin_sdk pion/tools
+          fi
 
       - if: steps.plan.outputs.run_build_linux == 'true' || steps.plan.outputs.any_gate == 'true' || steps.plan.outputs.need_gate_natives == 'true'
         uses: ./.github/actions/node
@@ -573,6 +615,32 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: &pion-station-paths |
+            .github
+            scripts
+            shared
+            station
+            libs
+            vendor
+            bin
+            cloud
+            client
+            pion/app/native
+            pion/app/scripts
+            pion/station
+            pion/station-main
+            pion/station-host
+            pion/station-test-harness
+            pion/cli
+            pion/runner
+            pion/launcher
+            pion/base
+            pion/rules
+            pion/sched
+            pion/plugin_registry
+            pion/plugin_sdk
+            pion/tools
       - uses: ./.github/actions/node
       - name: Wait for same-SHA shell-station:linux-x64
         env:
@@ -606,6 +674,8 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-station-paths
       - uses: ./.github/actions/node
       - uses: ./.github/actions/setup-native-linux
         with:
@@ -633,9 +703,8 @@ jobs:
           key: native-cargo-reg-v2-other-${{ hashFiles('station/native/*/Cargo.lock', 'station/test/archive-rs/Cargo.lock') }}
           restore-keys: native-cargo-reg-v2-other-
 
-      # (stillfail-cli is pure Pion: the pinned pionc, as pipeline.yml's natives-build keeps it)
-      - name: Restore the pinned Pion toolchain (cli)
-        if: contains(matrix.parts, 'cli:')
+      - name: Restore the pinned Pion toolchain (CLI, runner and launcher)
+        if: contains(matrix.parts, 'cli:') || contains(matrix.parts, 'runner:') || contains(matrix.parts, 'launcher:')
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-station-toolchain
@@ -706,6 +775,8 @@ jobs:
           echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-station-paths
 
       - uses: ./.github/actions/setup
 
@@ -1102,6 +1173,8 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-station-paths
 
       - uses: ./.github/actions/setup
 
@@ -1186,7 +1259,9 @@ jobs:
 
           if ! DATA2_OUT="$(STILLFAIL_PION_READER="$BIN_PION" node --test --test-reporter=tap \
             station/test/mb-reader-usage-page.test.ts \
+            station/test/mb-reader-usage-page-en.test.ts \
             station/test/mb-reader-usage-page-compact.test.ts \
+            station/test/mb-reader-usage-page-compact-en.test.ts \
             station/test/mb-reader-outflow.test.ts \
             station/test/mb-reader-pages.test.ts \
             station/test/mb-reader-recent-chats.test.ts \
@@ -1229,6 +1304,8 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-station-paths
 
       - uses: ./.github/actions/setup
 
@@ -1447,6 +1524,7 @@ jobs:
             set -euo pipefail
             for suite in \
               station/test/mb-replica.test.ts \
+              station/test/mb-replica-fold.test.ts \
               station/test/replica-manifest.test.ts \
               station/test/mb-replica-carry.test.ts; do
               run_tap_suite "Forced Pion suite: $suite" \
@@ -1507,6 +1585,8 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-station-paths
 
       - uses: ./.github/actions/setup
 
@@ -1692,6 +1772,8 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-station-paths
 
       - uses: ./.github/actions/setup
 
@@ -1802,6 +1884,8 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: *pion-station-paths
 
       - uses: ./.github/actions/setup
 

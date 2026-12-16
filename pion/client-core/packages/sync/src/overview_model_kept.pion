@@ -48,6 +48,8 @@ fn ClientCore::model_overview_read_whole(self : ClientCore, station : String) ->
 /// A station's model overview kept across evaluations (`OverviewCache::model_overviews`): the text it was read of
 /// that holding it keeps alive (`model_text`), and when it was last read (`kept_tick`).
 struct ModelKept {
+  // One decision per retained overview. The address also identifies the workspace.
+  mut bound : Option[(String, String, Bool, Bool)]
   ov : Option[base_codec::Json]
   text : Int
   mut used : Int64
@@ -80,7 +82,7 @@ fn OverviewCache::model_keep(self : OverviewCache, station : String, ov : Option
     self.model_clear()
   }
   self.kept_tick += 1L
-  self.model_overviews.set(station, ModelKept::{ ov, text, used: self.kept_tick })
+  self.model_overviews.set(station, ModelKept::{ bound: None, ov, text, used: self.kept_tick })
   self.model_text += text
   while self.model_text > self.kept_budget {
     let mut oldest = ""

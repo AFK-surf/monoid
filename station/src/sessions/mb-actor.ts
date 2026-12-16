@@ -1338,7 +1338,7 @@ export class MbActor {
       case "notice": {
         const [text, profile, runtime, change, about, quiet, notice] = args;
         const recorded = typeof about === "string" ? (where: [number, number, string]) => { deps.store.setAbout(about, where); if (!quiet) deps.store.notify(this.key); } : undefined;
-        await postNotice(deps, this.key, text, profile ?? null, runtime ?? null, recorded, change ?? undefined, validCode(notice) ? notice : null);
+        await postNotice(deps, this.key, text, profile ?? null, runtime ?? null, recorded, change ?? undefined, validCode(notice) ? notice : null, typeof about === "string" ? about : null);
         return null;
       }
       case "saidLast": return lastStationSaid(deps, this.key);

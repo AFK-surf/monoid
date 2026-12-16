@@ -51,6 +51,7 @@ fn dns_text(m : Map[String, store::ChatNamed]) -> String {
 
 fn dns_setup(name : String) -> (sqlite_shell::SqliteShell, sql::Sql, Array[(String, String)], Array[(String, String)]) {
   let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  seed_empty_account(s, name)
   let db = dns_ok(store::open_account_db(s.sh, name)).db
   // Ten opened, nine archived, one listed; and three named that are not kept.
   for i in 0..<9 { dns_chat(db, "old-" + i.to_string(), 1, "old " + i.to_string()) }
@@ -204,5 +205,29 @@ test "a linked chat's agents made once for its record and language however many 
   let _ = d.named(NamedSeq::new(), db, [("ws/a", "live")], true, with_records=true)
   dns_must(!d.linked_agents.contains(k), "let go of with its key")
   db.close()
+  s.dispose()
+}
+
+test "cold draw shares linked chats with the opened list before a flush" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-cold-draw", 0)
+  core.station_searches.clear()
+  dns_must(core.chat_gen_now() == -2L, "no observer yet")
+  let links : Array[String] = []
+  for i in 0..<20 {
+    let id = "sub-" + i.to_string()
+    let st = if i % 5 == 4 { "b" } else { "a" }
+    links.push("[link](https://app.still.fail/o/ws/" + st + "/" + id + ")")
+  }
+  let view = base_codec::json_obj([("messages", base_codec::json_arr([base_codec::json_obj([("text", base_codec::json_str(links.join(" ")))])]))])
+  let memo = DrawReads::new()
+  let start = s.ran.length()
+  let drawn = core.draw_files_and_links(view, CO_ST, memo, "en")
+  dns_must(memo.linked_chat_gen >= 0L && co_ran(s, start, store::sql_chat_named_many()) == 1, "links read at a known generation")
+  core.opened_meta.clear()
+  let from = s.ran.length()
+  let value = core.with_opened(drawn, CO_ST, Some(7), Some("parent-0"), "en", draw=Some(memo))
+  dns_must(base_codec::json_stringify(value).contains("sub-0") && co_ran(s, from, store::sql_chat_named_many()) == 0 && co_ran(s, from, store::sql_chat_opened_named_many()) + co_ran(s, from, store::sql_chat_opened_named_station()) == 0, "all shared without the store cache")
   s.dispose()
 }

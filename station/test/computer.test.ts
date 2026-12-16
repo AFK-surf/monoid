@@ -527,3 +527,44 @@ test("byTree allows reads and passive driving, blocks writes when a person has t
     ["press", "cmd+.", "--app", "Calculator"],
   ]);
 });
+
+test("computer uses each session's workspace base for handover/letGo links and hides other workspaces' screens", async () => {
+  const hub = new ScreenHub();
+  const tabHome = new FakeSource("browser:T1", "browser");
+  const tabJoined = new FakeSource("browser:T2", "browser");
+  tabJoined.refuse = new ScreenRefused(403, "station.screen.access");
+  hub.add(tabHome);
+  hub.add(tabJoined);
+
+  const timers = new FakeTimers();
+  const computer = new Computer({
+    hub,
+    timers,
+    name: (s) => `agent: ${s}`,
+    base: (s) => (s === "chat:joined" ? "https://app.monoid.build/w/w2/s/s1" : "https://app.still.fail/w/w1/s/s1"),
+    visible: (s, src) => (s === "chat:joined" ? src.id === "browser:T2" : src.id === "browser:T1"),
+  });
+
+  // Joined session cannot see or operate home workspace's tab, and error listing hides it.
+  await assert.rejects(
+    computer.act("chat:joined", { screen: "browser:T1" }),
+    /no screen browser:T1 on this station \(it has: browser:T2\)/,
+  );
+  // Handover error uses joined session's workspace base.
+  await assert.rejects(
+    computer.act("chat:joined", { screen: "browser:T2" }),
+    /https:\/\/app\.monoid\.build\/w\/w2\/s\/s1\/screen\/browser%3AT2/,
+  );
+  // Let-go error uses joined session's workspace base.
+  tabJoined.refuse = null;
+  const leave = hub.join("browser:T2", { name: "Pat", control: true, device: "d1", tell: () => {} });
+  try {
+    await assert.rejects(
+      computer.act("chat:joined", { screen: "browser:T2", action: "click", x: 10, y: 10 }),
+      /the station's page \(https:\/\/app\.monoid\.build\/w\/w2\/s\/s1\)/,
+    );
+  } finally {
+    leave();
+    computer.closeAll();
+  }
+});

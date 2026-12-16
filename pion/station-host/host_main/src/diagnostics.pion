@@ -47,6 +47,9 @@ fn zero_allocator_stats() -> os::AllocatorStats {
     slab_advised_bytes: 0L,
     slab_live_bytes: 0L,
     slab_live_objects: 0L,
+    med_live_bytes: 0L,
+    large_live_bytes: 0L,
+    large_cached_bytes: 0L,
   }
 }
 
@@ -103,6 +106,12 @@ fn heap_request_at(
   + alloc.slab_live_bytes.to_string()
   + ",\"slabLiveObjects\":"
   + alloc.slab_live_objects.to_string()
+  + ",\"medLiveBytes\":"
+  + alloc.med_live_bytes.to_string()
+  + ",\"largeLiveBytes\":"
+  + alloc.large_live_bytes.to_string()
+  + ",\"largeCachedBytes\":"
+  + alloc.large_cached_bytes.to_string()
   + "}"
   let classes_sb = StringBuilder()
   classes_sb.write_string("[")

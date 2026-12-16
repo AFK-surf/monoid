@@ -9,11 +9,21 @@ import "station_sys"
 // and numbered migration notes + `.stillfail-instructions.md` (`station/src/sessions/actor.ts` `promptFor`), wired
 // directly into `deliver_pending_with` in `pending_turns.pion`.
 
+// The home chat carries the opener's choice across agent restarts and folder changes.
+fn session_auto_project(db : sql_db::Db, key : String) -> Bool {
+  match db.first("SELECT auto_project FROM threads WHERE home = COALESCE((SELECT NULLIF(conv, '') FROM sessions WHERE key = ?1), ?1) ORDER BY id LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(row)) => match sql_db::row_val(row, "auto_project") { Num(n, _) => n != 0.0; _ => true }
+    _ => true
+  }
+}
+
 let WORKSPACE_PROJECTS_MAX_BYTES : Int = 1024
 
 struct ProjectsToldState {
   names : Array[String]
   tags : Array[String]
+  // What it was last told of its own folder, `[name, hash]` (projects_folder.pion), empty before.
+  folder : Array[String]
 }
 
 /// Reads home workspace id from `<data>/mesh/cloud.json`, strictly distinguishing `ENOENT` (`Ok(None)`)
@@ -103,7 +113,7 @@ fn format_workspace_projects_delta(
   all_names.sort()
   let prev = match owner.projects_told.get(key) {
     Some(st) => st
-    None => ProjectsToldState::{ names: [], tags: [] }
+    None => ProjectsToldState::{ names: [], tags: [], folder: [] }
   }
   let unseen : Array[String] = []
   let seen : Array[String] = []
@@ -116,6 +126,7 @@ fn format_workspace_projects_delta(
   }
   let include_tags = unseen_tags.length() > 0
   if unseen.length() == 0 && !include_tags { return None }
+  if !session_auto_project(db, key) { return None }
   let ordered : Array[String] = []
   for n in unseen { ordered.push(n) }
   for n in seen { ordered.push(n) }
@@ -164,7 +175,7 @@ fn mark_workspace_projects_told(owner : TurnOwner, key : String, names : Array[S
   let st = match owner.projects_told.get(key) {
     Some(existing) => existing
     None => {
-      let fresh = ProjectsToldState::{ names: [], tags: [] }
+      let fresh = ProjectsToldState::{ names: [], tags: [], folder: [] }
       owner.projects_told.set(key, fresh)
       fresh
     }
@@ -198,7 +209,7 @@ fn prepare_turn_notes_and_instructions(
   let text = if owner.data != "" {
     launch_instructions(db, owner.data, row, ws_dir, home_ws, owner.site_instructions)?
   } else {
-    station_drivers::session_instructions(ws_dir, optional(text_column(row, "cwd")), "", "", "", owner.site_instructions, station_sys::hostname(), true, true, session_person(db, row))
+    station_drivers::session_instructions(ws_dir, optional(text_column(row, "cwd")), "", "", "", owner.site_instructions, station_sys::hostname(), true, true, session_person(db, row), auto_project=session_auto_project(db, text_column(row, "key")))
   }
   // A continued terminal session with kept context and no extra instructions legitimately returns `Ok("")`:
   // leave any pre-existing `.stillfail-instructions.md` untouched on disk and still deliver the turn.

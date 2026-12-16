@@ -2,7 +2,7 @@ import "codec"
 import "collections"
 import "utf16"
 
-// Made by apps/mbui/scripts/gen-topic-policy.mjs from client/core-ts/src/topic-policy.ts: do not edit.
+// Made by the MoonBit app's scripts/gen-topic-policy.mjs from client/core-ts/src/topic-policy.ts: do not edit.
 
 // moved to 00_init_order.pion: topic_policy_kept_per_client
 
@@ -152,8 +152,6 @@ fn topic_policy_known(name : String, _params : codec::Json) -> Bool {
     "previewLoad" => true
     "slackTokens" => true
     "connectFlow" => true
-    "decisionForm" => true
-    "policyForm" => true
     "agentEnvForm" => true
     "profileFlow" => true
     "changelog" => true

@@ -1,0 +1,99 @@
+import "collections"
+import "comma_ui"
+import "signals"
+import "ui"
+import "view"
+
+///|
+test "solid input and textarea keep the skin's border, ring and placeholder in both themes" {
+  for comma in [false, true] {
+    for dark in [false, true] {
+      for many in [false, true] {
+        let bad = signals::signal(false)
+        let off = signals::signal(false)
+        let menu = signals::ref_new(false)
+        let typed : signals::Ref[Option[view::View]] = signals::ref_new(None)
+        let t = primitive_scene(comma, Look::Wide, fn(root) {
+          set_dark(Some(dark))
+          ui::on_field_menu(root, fn(_, _, _, _) { menu.v = true })
+          typed.v = Some(if many {
+            textarea_node(root, ui::Field::new(), solid=true, placeholder="备注", invalid=fn() { bad.get() }, disabled=fn() { off.get() })
+          } else {
+            input_node(root, ui::Field::new(), solid=true, placeholder="名字", invalid=fn() { bad.get() }, disabled=fn() { off.get() })
+          })
+        })
+        let editor = collections::opt_unwrap(typed.v)
+        let c = comma_ui::colors()
+        let bg = if comma { c.bg_primary } else { ui::tree_theme().color(.Bg) }
+        let rest = if comma { (1.0, c.border_primary) } else { (control_edge_w, bg) }
+        let hot = if comma { rest } else { field_edge(hot=true, solid=true) }
+        let check = fn(state : String, edge : (Double, Int64), ring : (Double, Double, Int64)) {
+          t.run_for(ui::move_most_ms)
+          let frames = collections::arr_filter(collections::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.w > 100.0 && d.edge.0 > 0.0 })
+          if frames.length() != 1 { panic("missing field " + state) }
+          let d = frames[0]
+          let ground = if comma && off.get() { c.bg_disabled } else { bg }
+          if d.edge != edge || d.ring != ring || d.ground != ground { panic("field \{state} comma=\{comma} dark=\{dark} many=\{many}: " + edges_said(t)) }
+          if comma && (d.edge.1 == ground || d.radius != comma_control_corner) { panic("indistinct field " + state) }
+        }
+        let none = (0.0, 0.0, 0L)
+        check("rest", rest, none)
+        if field_edge(solid=true) != rest || (comma && field_edge() != rest) { panic("solid field edge") }
+        let ink = field_placeholder_ink(solid=true)
+        if comma {
+          if ink != c.text_placeholder || field_placeholder_ink() != c.text_placeholder { panic("Comma placeholder") }
+        } else if ui::contrast_ratio(ink, bg) < 4.5 || ink == ui::tree_theme().fg { panic("placeholder contrast") }
+        t.move_to(28.0, 65.0)
+        check("padding", hot, none)
+        if comma && t.cursor() != view::Cursor::IBeam { panic("padding cursor") }
+        bad.set(true)
+        check("invalid", if comma { (1.0, c.border_error) } else { hot }, none)
+        bad.set(false)
+        t.tap(28.0, 65.0)
+        if comma {
+          check("click focus", rest, none)
+          if t.focused() is None || !editor.focused() || editor.focus_shown() { panic("mouse focus") }
+          bad.set(true)
+          check("invalid click", (1.0, c.border_error), none)
+          bad.set(false)
+          editor.tree.focus_to(None) |> ignore
+          t.key(ui::key_tab)
+          t.run_for(ui::move_most_ms)
+          if t.focused() is None || !editor.focus_shown() { panic("keyboard focus") }
+        }
+        check("focus", if comma { (2.0, c.border_brand) } else { hot }, if comma { (comma_ui::focus_ring_width(), 0.0, comma_ui::focus_ink_brand()) } else { none })
+        bad.set(true)
+        check("invalid focus", if comma { (2.0, c.border_error_solid) } else { hot }, if comma { (comma_ui::focus_ring_width(), 0.0, comma_ui::focus_ink_error()) } else { none })
+        t.move_to(590.0, 350.0)
+        bad.set(false)
+        off.set(true)
+        check("disabled", rest, none)
+        if comma {
+          t.move_to(28.0, 65.0)
+          check("disabled padding", rest, none)
+          if t.cursor() != view::Cursor::NotAllowed { panic("disabled cursor") }
+          t.tap(28.0, 65.0)
+          t.right_click(28.0, 65.0)
+          t.move_to(65.0, 65.0)
+          check("disabled text", rest, none)
+          if t.cursor() != view::Cursor::NotAllowed { panic("disabled text cursor") }
+          t.tap(65.0, 65.0)
+          t.right_click(65.0, 65.0)
+          check("disabled click", rest, none)
+          if menu.v || t.focused() is Some(_) { panic("disabled interaction") }
+          off.set(false)
+          t.set_increase_contrast(true)
+          t.run_for(ui::move_most_ms)
+          if !ui::more_contrast() || field_edge(hot=true) != (1.0, ui::tree_theme().color(.FieldHover)) { panic("high contrast edge") }
+          t.move_to(28.0, 65.0)
+          check("high contrast hover", (1.0, ui::tree_theme().color(.FieldHover)), none)
+          if field_placeholder_ink(solid=true) != ui::tree_theme().subtle { panic("high contrast placeholder") }
+          t.set_increase_contrast(false)
+        }
+        t.dispose()
+      }
+    }
+  }
+  set_dark(Option::None)
+  set_comma_look(false)
+}

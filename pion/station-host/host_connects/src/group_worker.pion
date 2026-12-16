@@ -51,6 +51,7 @@ fn group_live_again_ms(w : World) -> Int64 {
   }
 }
 
+// The station's language as `stationLang()` says it: config.json's, Simplified Chinese when it says none.
 fn read_station_lang(data : String) -> String {
   match host_native::config_snapshot(data) {
     Ok(b) => match base_codec::json_parse(b.raw) {
@@ -58,11 +59,11 @@ fn read_station_lang(data : String) -> String {
         let l1 = j_str(j, "language").trim()
         if l1 != "" { return l1 }
         let l2 = j_str(j, "lang").trim()
-        if l2 != "" { l2 } else { "en" }
+        if l2 != "" { l2 } else { "zh" }
       }
-      Err(_) => "en"
+      Err(_) => "zh"
     }
-    Err(_) => "en"
+    Err(_) => "zh"
   }
 }
 

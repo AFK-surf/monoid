@@ -583,3 +583,27 @@ test("connectCore cannot wake or retry a dedicated worker before the page is bac
   doc.dispatchEvent(new Event("resume"));
   assert.equal(workers.length, 4);
 });
+
+for (const message of [{ bootProgress: { loaded: 1024, total: 4096 } }, { coreReady: true }]) {
+  test(`${Object.keys(message)[0]} does not reset CoreClient failure backoff or arm wake timers`, () => {
+    const workers = new FakeWorkers({ autoHandshake: false });
+    const scheduled: number[] = [];
+    const client = new CoreClient(workers.opener, {
+      schedule: (ms, run) => {
+        scheduled.push(ms);
+        if (ms !== WAKE_ANSWER_MS) run();
+      },
+    });
+    workers.last.replyRaw(message);
+    client.wake(100);
+    assert.equal(scheduled.includes(WAKE_ANSWER_MS), false);
+
+    workers.last.replyRaw({ fatal: "wasm fetch failed" });
+    workers.last.replyRaw(message);
+    workers.last.replyRaw({ fatal: "wasm fetch failed" });
+    workers.last.replyRaw(message);
+    workers.last.replyRaw({ fatal: "wasm fetch failed" });
+    assert.deepEqual(scheduled, [0, 1000, 2000]);
+    client.close();
+  });
+}

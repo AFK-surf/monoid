@@ -345,6 +345,9 @@ fn ClientCore::forget_chat_held(self : ClientCore, station : String, thread : In
     let sk = tk(station, session)
     self.transcripts.timelines.remove(sk)
     self.transcripts.spans.remove(sk)
+    self.transcripts.ends.remove(sk)
+    self.transcripts.unbroken.remove(sk)
+    self.transcripts.probing.remove(sk)
     self.transcripts.histories.remove(sk)
   }
   let th = thread.to_int()
@@ -403,6 +406,7 @@ fn ClientCore::clear_all_held(self : ClientCore) -> Unit {
   self.transcripts.room.kept_at = None
   self.transcripts.timelines.clear()
   self.transcripts.spans.clear()
+  self.transcripts.ends.clear()
   self.transcripts.histories.clear()
   self.transcripts.probing.clear()
   self.transcripts.unbroken.clear()

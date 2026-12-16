@@ -1288,7 +1288,8 @@ fn profile_menu(core : settings::Core, here : settings::Here, address : String, 
     }
   }
   if !copy {
-    items.push(Some(sf::menu_item_of(item, icon="trash", danger=true, disabled=settings::is_doing(core, ["profile.delete"], on), remove)))
+    // (gone from its list at once as asked, never under way on `doing`: nothing to hold the item off for)
+    items.push(Some(sf::menu_item_of(item, icon="trash", danger=true, remove)))
   }
   sf::menu(items, from=from, along=.End)
 }

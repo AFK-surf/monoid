@@ -206,6 +206,7 @@ fn Db::schema_after_exec(self : Db, sql : String, was_auto : Bool) -> Unit {
       self.schema.dirty = true
     }
   }
+  self.flush_shared_writes()
 }
 
 /// Before a prepared statement steps: one SQLite does not call read-only is taken as a write. No read-only statement

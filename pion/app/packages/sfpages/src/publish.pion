@@ -482,10 +482,14 @@ fn publish_view(r : sfbase::ChatRef) -> sfbase::ChatView {
 }
 
 ///|
-/// The page that shares it, while it is open, over the shells' pages (narrow_shell, tape_shell), in node `v`: made as it
+/// The page that shares it, while it is open, over the window's pages (a layer of the window root's own, full_layers_node), in node `v`: made as it
 /// is opened, let go as it has gone. It comes in faded in as a file opened over the window does, and goes as a dialog
 /// does (@motion.overlay_presence, @motion.dialog_out), drawn as it was while it goes, the pages under it theirs again from then.
-pub fn publish_layer_node(v : view::View, src : sfbase::Source) -> Unit {
+/// Its ground reaches the window's edges; its page, its bar and its buttons stand between the window's sides (`sides`:
+/// left and right, beside the system's bars there; none by default), as the window's root has its padding but this
+/// layer, laid out over it, does not.
+pub fn publish_layer_node(v : view::View, src : sfbase::Source, sides? : () -> (Double, Double)) -> Unit {
+  let sides = match sides { Some(f) => f, None => fn() { (0.0, 0.0) } }
   let publishing = pictures.v
   // (over the pages, the whole of the room it is given: publish_node's; kept for dialog_out_ms while leaving)
   v.show(at_once=true, leave=motion::dialog_out_ms, fn() {
@@ -523,7 +527,7 @@ pub fn publish_layer_node(v : view::View, src : sfbase::Source) -> Unit {
     // (keyed on publishing.opened alone so closing leaves the preview intact during dialog_out)
     n.pick(at_once=true, fn() { publishing.opened.get() }, fn(body, opened) {
       if opened > 0 {
-        publish_node(body, src, look)
+        publish_node(body, src, look, sides)
       }
     }, loc="src/sfpages/publish.pion@stillfail")
   }, loc="src/sfpages/publish.pion@stillfail")
@@ -534,12 +538,16 @@ pub fn publish_layer_node(v : view::View, src : sfbase::Source) -> Unit {
 /// at the page's width, what it is for over it (viewer_frame_act_node: the bar a file opened has, or 取消 and 保存到相册
 /// at the foot; beside the system's bars, theirs: publish_native); back and Escape close it, but while its picture is
 /// being taken. The picture is taken whole off the screen at the chat's maximum column width (publish_take).
-fn publish_node(n : view::View, src : sfbase::Source, look : () -> ui::Look) -> Unit {
+fn publish_node(n : view::View, src : sfbase::Source, look : () -> ui::Look, sides : () -> (Double, Double)) -> Unit {
   let publishing = pictures.v
   guard signals::untracked(fn() { publishing.of.get() }) is Some((r, _)) else { return }
   publishing_src.v = Some(src)
   let busy = fn() { publishing.busy.untracked() }
-  n.over(.Is(true), loc="src/sfpages/publish.pion@stillfail") |> ignore
+  // (in from the window's sides: the layer's ground behind it is the window's whole)
+  n.over_at(.By(fn() {
+    let (left, right) = sides()
+    (Some(left), Some(0.0), Some(right), Some(0.0))
+  }), loc="src/sfpages/publish.pion@stillfail") |> ignore
   // (what was drawn live on it let go as it has gone, where no other has opened since)
   let place_prefix = sfbase::display_prefix("publish")
   n.owns(fn() {
@@ -601,7 +609,7 @@ fn publish_node(n : view::View, src : sfbase::Source, look : () -> ui::Look) -> 
       }
     }, fn(o, state) {
       match state {
-        1 => publish_list_node(o, src, r, width, tips)
+        1 => publish_list_node(o, src, r, width, sides, tips)
         _ => {
           o.over(.Is(true), loc="src/sfpages/publish.pion@stillfail") |> ignore
           sf::style_node(o, fn() { publish_note() }, loc="src/sfpages/publish.pion@stillfail")
@@ -744,7 +752,7 @@ fn publish_foot_w(w : Double) -> Double {
 /// (`publish_foot_key`), at the chat's width (760 at most) in the middle, a column before it where each message's box
 /// to tick stands, under what is over it at the top and over the band at the foot. Opened from a message's 多选, that
 /// message's row is brought into sight via `place.bring`.
-fn publish_list_node(parent : view::View, src : sfbase::Source, r : sfbase::ChatRef, width : () -> Double, tips : sf::TipLayer) -> Unit {
+fn publish_list_node(parent : view::View, src : sfbase::Source, r : sfbase::ChatRef, width : () -> Double, sides : () -> (Double, Double), tips : sf::TipLayer) -> Unit {
   let publishing = pictures.v
   parent.over(.Is(true), loc="src/sfpages/publish.pion@stillfail") |> ignore
   let scroll = view::Scroll::list()
@@ -757,8 +765,16 @@ fn publish_list_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
     }
   })
   |> ignore
-  // (the picture's width: the window's on a phone, less the column its boxes to tick stand in before it on the page)
-  let column = fn() { sf::dmin(width() - sf::native_clear() - publish_tick_room(), publish_page_w) }
+  // (the picture's width: the window's on a phone, less what the system has at its sides (`sides`) and the column of its
+  // bars down the trailing edge (the larger of the two on the right, taken off once), less the column its boxes to tick
+  // stand in before it on the page)
+  let column = fn() {
+    let (left, right) = sides()
+    sf::dmin(width() - left - sf::dmax(right, sf::native_clear()) - publish_tick_room(), publish_page_w)
+  }
+  // (what the column of the system's bars takes beyond the window's right side, which the page is already in from: so
+  // the two are taken off once, the larger of them)
+  let extra = fn() { sf::dmax(0.0, sf::native_clear() - sides().1) }
   let here = publish_here(r, column, false, Some(tips))
   let p = signals::untracked(fn() { publishing.preview.get() })
   let hidden = publish_hidden(p)
@@ -783,14 +799,14 @@ fn publish_list_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
     l.scrolls_window(scroll, fn() { row_keys }, fn(slot, rk) {
       slot.fills_across(.Is(true), loc="src/sfpages/publish.pion@stillfail") |> ignore
       if rk == publish_foot_key {
-        publish_block(slot, column, false, fn(b) {
+        publish_block(slot, column, false, extra, fn(b) {
           b.padding(.By(fn() { (0.0, publish_paper_gap + publish_foot_down, 0.0, publish_paper_in + publish_page_under + publish_foot_w(width())) }), loc="src/sfpages/publish.pion@stillfail") |> ignore
           publish_brand_node(b, column, false)
         })
       } else {
         match collections::ordered_map_get_mapkey(by_key, rk) {
           Some((i, m)) =>
-          publish_block(slot, column, false, fn(b) {
+          publish_block(slot, column, false, extra, fn(b) {
             publish_message_block(b, src, here, column, m, hidden, i == 0)
           })
           Option::None => ()
@@ -798,7 +814,7 @@ fn publish_list_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
       }
     }, head=fn(h) {
       h.fills_across(.Is(true), loc="src/sfpages/publish.pion@stillfail") |> ignore
-      publish_block(h, column, false, fn(b) {
+      publish_block(h, column, false, extra, fn(b) {
         let title = settings::text(p, "title")
         let inline_toggle = fn() {
           (sf::native_on() || sf::layout(width()) is sf::Layout::Small) && !settings::items(publishing.preview.get(), "list").is_empty()
@@ -883,12 +899,12 @@ fn publish_hidden(p : Option[codec::Json]) -> collections::OrderedMap[Double, St
 /// A block of the picture in `parent`: the page's column in the middle of the room (the chat's width and, on the page,
 /// the column its boxes to tick stand in before it; clear of the system's column at its end), its paper's sides as the
 /// picture is `column()` wide (narrow: as far in as the chat's list has its words there), what `make` makes in it.
-fn publish_block(parent : view::View, column : () -> Double, taking : Bool, make : (view::View) -> Unit) -> Unit {
+fn publish_block(parent : view::View, column : () -> Double, taking : Bool, extra : () -> Double, make : (view::View) -> Unit) -> Unit {
   parent.box(fn(room) {
     room
     .fills_across(.Is(true), loc="src/sfpages/publish.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/publish.pion@stillfail")
-    .padding(.By(fn() { (0.0, 0.0, if taking { 0.0 } else { sf::native_clear() }, 0.0) }), loc="src/sfpages/publish.pion@stillfail")
+    .padding(.By(fn() { (0.0, 0.0, if taking { 0.0 } else { extra() }, 0.0) }), loc="src/sfpages/publish.pion@stillfail")
     |> ignore
     room.box(fn(paper) {
       paper
@@ -1053,7 +1069,7 @@ fn publish_picture_node(paper : view::View, here : MessageNodeHere, p : Option[c
   guard publishing_src.v is Some(src) else { return }
   let column = fn() { publish_page_w }
   paper.ground(.By(fn() { sf::theme().p.bg }), loc="src/sfpages/publish.pion@stillfail") |> ignore
-  publish_block(paper, column, true, fn(b) {
+  publish_block(paper, column, true, fn() { 0.0 }, fn(b) {
     b.padding(.Is((0.0, publish_paper_in, 0.0, publish_paper_in)), loc="src/sfpages/publish.pion@stillfail") |> ignore
     publish_title_node(b, column, true, settings::text(p, "title"))
     b.box(fn(list) {

@@ -829,6 +829,47 @@ struct ChatTurnsOut {
 }
 
 ///|
+/// Only rows for this station and session may share the list's computed values.
+struct ChatRowLent {
+  station : String
+  session : String
+  projects : () -> Bool
+  agent_of : (String) -> String
+  offline : () -> Bool
+  archived : () -> Bool
+  moving : () -> Bool
+}
+
+///|
+let chat_row_lent : view::Lent[ChatRowLent] = view::Lent::new()
+
+///|
+fn chat_row_view(v : view::View, here : MessageNodeHere) -> ChatRowLent {
+  if v.lent(chat_row_lent) is Some(l) && here.station == l.station && here.session == l.session {
+    return l
+  }
+  ChatRowLent::{
+    station: here.station,
+    session: here.session,
+    projects: fn() { (here.view)().projects },
+    agent_of: fn(a) { message_agent_of(here, a) },
+    offline: fn() { (here.view)().offline },
+    archived: fn() { (here.view)().archived },
+    moving: fn() { here_moving(here) },
+  }
+}
+
+///|
+fn here_projects_on(v : view::View, here : MessageNodeHere) -> () -> Bool {
+  chat_row_view(v, here).projects
+}
+
+///|
+fn here_agent_of(v : view::View, here : MessageNodeHere) -> (String) -> String {
+  chat_row_view(v, here).agent_of
+}
+
+///|
 /// The agent of chat `here` whose message `m` is (its by), as the chat's view says it now; none for another's.
 fn chat_agent_of(here : MessageNodeHere, m : sfbase::Message) -> Option[sfbase::Agent] {
   signals::untracked(fn() {
@@ -978,6 +1019,36 @@ fn chat_table_kept(tables : collections::OrderedMap[String, (view::Scroll, view:
 /// made, or pressed open or shut; none: never another), where the list the page put somewhere and the reader has not
 /// moved since glides on with it, what it put there not under it (chat_stand_again).
 fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, entries : () -> Array[sfbase::Entry], sending? : () -> Array[sfbase::LocalSent], core? : Option[settings::Core], cover? : () -> Double, cover_to? : () -> Double, room? : Double, foot? : () -> Double, foot_clear_extra? : () -> Double, composer? : (view::View) -> Unit, lead? : Double, scroll? : view::Scroll, place? : view::ListPlace[String], keeps? : ChatBodyKeeps, made? : (String, view::View) -> Unit, read? : (view::ListPlace[String], view::Scroll, ChatBodyList, () -> Bool, signals::Ref[(Bool) -> Unit]) -> Unit, to? : sfbase::ChatRef, shows? : () -> Bool, msgs? : () -> Option[sfbase::ChatMessages], feedback_held? : signals::Computed[Option[codec::Json]], top_fade? : Double, prewarmer? : () -> ui::RichPrewarmer) -> view::View {
+  let projects_on = signals::computed(fn(_) { (here.view)().projects }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
+  let agent_keys = signals::computed(fn(_) {
+    let keys : Array[String] = []
+    for a in (here.view)().agents {
+      if a.key != "" { keys.push(a.key) }
+    }
+    keys
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
+  // An agent joining or leaving changes links only on rows that name that agent.
+  let known : signals::Keyed[String] = signals::keyed()
+  v.reacts(fn() { agent_keys.get() }, fn(keys) { known.set(keys) })
+  let offline = signals::computed(fn(_) { (here.view)().offline }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
+  let archived = signals::computed(fn(_) { (here.view)().archived }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
+  let moving = signals::computed(fn(_) { here_moving(here) }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
+  v.lends(chat_row_lent, ChatRowLent::{
+    station: here.station,
+    session: here.session,
+    projects: fn() { projects_on.get() },
+    agent_of: fn(k) { if k != "" && known.has(k) { k } else { "" } },
+    offline: fn() { offline.get() },
+    archived: fn() { archived.get() },
+    moving: fn() { moving.get() },
+  }) |> ignore
+  v.owns(fn() {
+    projects_on.retire()
+    agent_keys.retire()
+    offline.retire()
+    archived.retire()
+    moving.retire()
+  }) |> ignore
   let sending = match sending { Some(v2) => v2, None => fn() { [] } }
   let core = match core { Some(v2) => v2, None => Option::None }
   let cover = match cover { Some(v2) => v2, None => fn() { bar_foot } }
@@ -1798,18 +1869,22 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   |> ignore
   let width = here.width
   let side = fn() { row_side(width()) }
-  // the page before asked of the core as the list nears its top (list_after's: once for each first entry it has, not
-  // while the core reads one, nor while it waits after a read that failed: it says when to ask again; asked again
-  // where the read failed), chat_grow_rows more each time; not while it stands where a go-to put it (ChatJump's
-  // `put`: only once the reader moves it), but where all it holds is in sight (`fits`: nothing to move it by)
+  // Wait after an error or a reply that promises more without moving the first entry. Only near_top can retry,
+  // once the core is ready and the reader has moved from a jump target (or the whole chat fits).
+  let older_wait : signals::Signal[Option[Double]] = signals::signal(Option::None, same=fn(a, b) { a == b })
   let wants_older = fn() {
     let now = (here.view)()
-    now.more && now.older == "" && now.thread is Some(_) && (jump.put.get() == 0 || jump.fits.get())
+    now.more && now.older == "" && now.thread is Some(_) && (jump.put.get() == 0 || jump.fits.get()) && match older_wait.get() {
+      Option::None => true
+      Some(w) => w != chat_body_node_shown_first(here, now, src, to)
+    }
   }
   let asked_from : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
-  // (a read that failed asked again a while after, longer each time it fails again, while it is still wanted)
   let older_fails = signals::ref_new(0)
-  let asked_from_ = asked_from; let here_ = here; let older_fails_ = older_fails; let src_ = src; let to_ = to; let v3 = v; let wants_older_ = wants_older; ()
+  let older_fails_for : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
+  let older_gen = signals::ref_new(0)
+  signals::on_cleanup(fn() { older_gen.v += 1 })
+  let ask_older = fn() -> Unit { chat_body_node_ask_older(asked_from, here, older_fails, older_fails_for, src, to, v, older_gen, older_wait) }
   // the page after asked as the list nears its foot while the window is short of the chat's end (list_after's: once
   // for each last entry it has; asked again where the read failed)
   // (an answer that moved nothing, or a failure, waits out a backoff for the last entry it asked after: wanted again
@@ -1848,8 +1923,11 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   // (the rows over and under what it has in sight laid out ahead, off the frames' thread: chat_rich_prewarm.pion)
   let prewarm = ChatPrewarm::new(v, prewarmer)
   place.on_sight(fn(s) {
-    let (shows_now, w, scale) = signals::untracked(fn() { (shows(), width(), v.words_scale()) })
-    prewarm.sight(src, here, list, s.first, s.slice, s.last, s.last_slice, shows_now, w, scale)
+    let (shows_now, w, scale, list_x) = signals::untracked(fn() {
+      let list_x = if v.was_placed() { Some(v.placed_window_base_now().0) } else { Option::None }
+      (shows(), width(), v.words_scale(), list_x)
+    })
+    prewarm.sight(src, here, list, s.first, s.slice, s.last, s.last_slice, shows_now, w, scale, list_x?=list_x)
   })
   // (holds the current display keys array and its cached key->index map together with resolved range indices;
   // compared by physical_equal on the keys array + range integers so pixel scrolling with unchanged ends never wakes rows;
@@ -2047,7 +2125,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         }
       }
       comes
-    }, flips=true, holds=fn(k) { chat_key_hold_as_anchor(stage.unalias(k)) }, from_end=true, place=place, near_top=(2.0, wants_older, fn() { chat_body_node_ask_older(asked_from_, here_, older_fails_, src_, to_, v3, wants_older_, true) }), near_foot=(1.0, wants_newer, ask_newer), // (a message, as it no more shows put by for the next of its make to come to show, its key that one's: what a hand
+    }, flips=true, holds=fn(k) { chat_key_hold_as_anchor(stage.unalias(k)) }, from_end=true, place=place, near_top=(2.0, wants_older, ask_older), near_foot=(1.0, wants_newer, ask_newer), // (a message, as it no more shows put by for the next of its make to come to show, its key that one's: what a hand
     // scrolling through a chat's history comes to, nothing made or let go for it (chat_body_shape); what moves as it
     // comes (what came by data, what was sent from here) only once its coming is over (chat_body_settled); what has
     // a card or files can keep its controls only for the same message and slice)
@@ -2058,7 +2136,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       collections::opt_bind(signals::untracked(fn() { (list.row)(k) }), fn(r) { chat_body_shape(here, r, r.piece(b)) })
     }, make_reused_slice=fn(slot, key, slice) {
       if slot.reused_kind() == Some(chat_approval_shape) || slot.reused_kind() == Some(chat_files_shape) {
-        chat_bound_slice(slot, key, slice, list.row, row_of, projects_on=fn() { (here.view)().projects })
+        chat_bound_slice(slot, key, slice, list.row, row_of, projects_on=fn() { projects_on.get() })
       } else {
         row_of(slot, key, slice, Option::None)
       }
@@ -2638,9 +2716,10 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
       KFeedback => frame(fn(b) { chat_feedback_node(b, src, here, to, feedback_report) })
     }
   }
+  let projects_on = here_projects_on(slot, here)
   match picked {
     Some(kind) => draw(slot, kind)
-    Option::None => slot.pick(fn() { chat_body_made_as(row(), piece_now(), (here.view)().projects) }, fn(p, made_as) { draw(p, made_as.0) }, loc="src/sfpages/chat_body_node.pion@stillfail")
+    Option::None => slot.pick(fn() { chat_body_made_as(row(), piece_now(), projects_on()) }, fn(p, made_as) { draw(p, made_as.0) }, loc="src/sfpages/chat_body_node.pion@stillfail")
   }
 }
 
@@ -2719,20 +2798,11 @@ fn chat_live_causes(v : view::View, here : MessageNodeHere, list : ChatBodyList,
       Some(j) if physical_equal(j, ks) => return
       _ => ()
     }
+    let previous = judged.v
     judged.v = Some(ks)
     let view = signals::untracked(here.view)
     let origin = tracker.classify(ks, chat_list_there(view.thread, ks), reopening.v, !view.newer, kind_of, fn(k) { chat_key_live_removable(unalias(k)) })
-    if !kinds.is_empty() {
-      let present : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-      for k in ks {
-        present.set(k, true)
-      }
-      for k in collections::ordered_map_keys_iter(kinds).to_array() {
-        if !collections::ordered_map_contains_mapkey(present, k) {
-          kinds.remove(k)
-        }
-      }
-    }
+    chat_prune_arrivals(kinds, previous, ks)
     guard origin.animates() && signals::untracked(shows) && signals::untracked(ui::app_visible) else { return }
     view::transition(within=v, fn() { })
   }
@@ -2854,10 +2924,9 @@ fn chat_body_node_arm_stage_due(answered_lingers : collections::OrderedMap[Strin
   }
 }
 
-fn chat_body_node_ask_older(asked_from : signals::Ref[Option[Double]], here : MessageNodeHere, older_fails : signals::Ref[Int], src : sfbase::Source, to : Option[sfbase::ChatRef], v_ : view::View, wants_older : () -> Bool, grow : Bool) -> Unit {
-  let now = signals::untracked(here.view)
-  guard now.thread is Some(thread) else { return }
-  let first = match now.first_entry {
+/// The first entry in the current window. chat.older reads before this entry.
+fn chat_body_node_shown_first(here : MessageNodeHere, now : sfbase::ChatView, src : sfbase::Source, to : Option[sfbase::ChatRef]) -> Double {
+  match now.first_entry {
     Some(f) => f
     Option::None =>
     match collections::arr_get(collections::opt_map(to, fn(r) { chat_said_all(src, r, here.view) }).unwrap_or(now.messages), 0) {
@@ -2865,24 +2934,56 @@ fn chat_body_node_ask_older(asked_from : signals::Ref[Option[Double]], here : Me
       Option::None => -1.0
     }
   }
+}
+
+fn chat_body_node_ask_older(asked_from : signals::Ref[Option[Double]], here : MessageNodeHere, older_fails : signals::Ref[Int], older_fails_for : signals::Ref[Option[Double]], src : sfbase::Source, to : Option[sfbase::ChatRef], v_ : view::View, older_gen : signals::Ref[Int], older_wait : signals::Signal[Option[Double]]) -> Unit {
+  let now = signals::untracked(here.view)
+  guard now.thread is Some(thread) else { return }
+  let first = chat_body_node_shown_first(here, now, src, to)
   guard asked_from.v != Some(first) else { return }
   asked_from.v = Some(first)
-  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None))])
-  if grow {
-    params.set("rows", codec::Json::Number(sfbase::chat_grow_rows.to_double(), Option::None))
+  // A reply can arrive before the view changes, and the timer can expire while the reader is away.
+  if older_fails_for.v != Some(first) {
+    older_fails.v = 0
+    older_fails_for.v = Some(first)
   }
-  (src.call)("chat.older", codec::Json::Object(params), fn(res) {
-    if res is Err(_) {
-      asked_from.v = Option::None
-      v_.at_moment(v_.cause_at() + ask_again_ms(older_fails.v), fn() {
-        if signals::untracked(wants_older) {
-          chat_body_node_ask_older(asked_from, here, older_fails, src, to, v_, wants_older, grow)
-        }
-      }, loc="src/sfpages/chat_body_node.pion@stillfail")
-      |> ignore
-      older_fails.v += 1
-    } else {
-      older_fails.v = 0
+  match signals::untracked(fn() { older_wait.get() }) {
+    Some(w) if w != first => older_wait.set(Option::None)
+    _ => ()
+  }
+  // Ignore callbacks and timers after a later request or cleanup.
+  older_gen.v += 1
+  let gen = older_gen.v
+  let wait_out = fn() {
+    older_wait.set(Some(first))
+    v_.at_moment(v_.cause_at() + ask_again_ms(older_fails.v), fn() {
+      if older_gen.v == gen {
+        asked_from.v = Option::None
+        older_wait.set(Option::None)
+      }
+    }, loc="src/sfpages/chat_body_node.pion@stillfail")
+    |> ignore
+    older_fails.v += 1
+  }
+  (src.call)("chat.older", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("thread", codec::Json::Number(thread, Option::None)), ("rows", codec::Json::Number(sfbase::chat_grow_rows.to_double(), Option::None))])), fn(res) {
+    if older_gen.v != gen {
+      return
+    }
+    let after_now = signals::untracked(here.view)
+    match res {
+      Err(_) => wait_out()
+      Ok(v) =>
+      if !after_now.more || chat_body_node_shown_first(here, after_now, src, to) != first {
+        asked_from.v = Option::None
+        older_fails.v = 0
+        older_fails_for.v = Option::None
+      } else if settings::flag(Some(v), "more") {
+        wait_out()
+      } else {
+        // The station can run out of entries even when the view still reports more.
+        older_fails.v = 0
+        older_fails_for.v = Option::None
+      }
     }
   })
 }
@@ -2947,4 +3048,39 @@ fn chat_body_node_ask_newer(asked_after : signals::Ref[Option[Double]], here : M
       }
     }
   })
+}
+
+///|
+/// An insertion can follow a fixed header or precede a footer. Check the whole
+/// old order before keeping the arrival cache, including keys behind the edit.
+fn chat_keys_kept(previous : Option[Array[String]], keys : Array[String]) -> Bool {
+  guard previous is Some(old) else { return false }
+  if keys.length() < old.length() {
+    return false
+  }
+  let mut i = 0
+  for k in keys {
+    if i == old.length() {
+      break
+    }
+    if physical_equal(old[i], k) || old[i] == k {
+      i += 1
+    }
+  }
+  i == old.length()
+}
+
+///|
+fn chat_prune_arrivals(kinds : collections::OrderedMap[String, motion::StageArrivalKind], previous : Option[Array[String]], ks : Array[String]) -> Unit {
+  if !kinds.is_empty() && !chat_keys_kept(previous, ks) {
+    let present : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+    for k in ks {
+      present.set(k, true)
+    }
+    for k in collections::ordered_map_keys_iter(kinds).to_array() {
+      if !collections::ordered_map_contains_mapkey(present, k) {
+        kinds.remove(k)
+      }
+    }
+  }
 }

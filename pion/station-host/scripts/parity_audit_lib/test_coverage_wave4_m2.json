@@ -624,7 +624,7 @@
         "station_drivers/src/{bridge,types,drivers}.pion, host_runtime/src/child.pion, host_sessions/src/{copilot,profile_check,profile_jobs,profiles_member,decisions_member,member_ops,pool,actor}.pion, host_main/src/{admin_parts,admin_async}.pion: promoted copilot_chat_models, fixed HTTP body/etag unpacking, wired assets/share/keep_profile_check_at with monotonic stale-check guard across subscription+env profile-check/decisions/admin_parts routes, unified Windows case-insensitive copilot_clean_env across discovery+session launch, and added with_child_status to kill process trees before reaping."
       ],
       "missing_assertions": [
-        "station/test/copilot.test.ts:523-553: live @microsoft/copilot-sdk Node package discovery and full HTTP server route E2E (POST /profiles/:id/check, POST /automatic-decisions/refresh, POST /parts/route/profiles/:id/check) are not yet exercised end-to-end in a blackbox HTTP test."
+        "station/test/copilot.test.ts:523-553: live @microsoft/copilot-sdk Node package discovery and full HTTP server route E2E (POST /profiles/:id/check, POST /parts/route/profiles/:id/check) are not yet exercised end-to-end in a blackbox HTTP test."
       ],
       "notes": "Borrowed door auth, copilot_prepare_launch, build_copilot_launch (local & borrowed) Windows case-insensitive env scrubbing, live cursor_bridge_exchange steer/cancel/resume/compact, real World-bearing check_profile_full (env access kind) + copilot_run_bridge_proc process-group grandchild cleanup (normal/cancel/timeout) in host_connects/tests/src/copilot_check_e2e.pion, and unified keep_profile_check_at stale-check/prior-model persistence verified; live @microsoft/copilot-sdk & full HTTP server route E2E remain partial."
     },

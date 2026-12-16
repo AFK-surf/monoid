@@ -170,23 +170,6 @@ test "Hub.adopt adopts sequentially without platform network queries" {
   expect(!outcomes[1].set_idle_now, "running turn not marked idle")
 }
 
-test "archive-policy validation and change summary" {
-  let def = default_archive_policy()
-  expect(def.options.length() == 8, "default has 8 options")
-  let checked = match checked_policy(
-    "判断标准",
-    [
-      ArchiveOption::{ id: "", name: "完成", rubric: "已搞定", archive: true },
-      ArchiveOption::{ id: "", name: "未完成", rubric: "还有事", archive: false },
-    ],
-  ) {
-    Ok(p) => p
-    Err(e) => panic("expected valid policy: " + e)
-  }
-  expect(checked.options[0].id == "option_1" && checked.options[1].id == "option_2", "auto ids assigned")
-  expect(policy_change_summary(def, checked).length() > 0, "change summary non-empty")
-}
-
 test "image-size parses PNG, GIF, WebP (VP8/VP8L/VP8X), and JPEG (+EXIF rotation)" {
   // 1. PNG 640x480
   let png = bytes_of([

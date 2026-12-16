@@ -1000,7 +1000,7 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
     ))
     None => None
   }
-  let k = IndexKeeper::{ w: w, builds, notices, data: data, bridge: bridge, plane: plane, all: Map::new(), notify_at: 0L, notify_gen: current, stopping: stopping, active: Map::new(), notify_moved: ChatsMoved::new(), notify_usage_at: 0L, notify_usage: false, mailbox, reads: None, usage_cache: UsageCache::new(), chats_cache: ChatsCache::new(), busy_ms: busy_ms, build_gate: build_gate, build_gated: AtomicInt::new(0) }
+  let k = IndexKeeper::{ w: w, builds, notices, data: data, bridge: bridge, plane: plane, all: Map::new(), notify_at: 0L, notify_gen: current, stopping: stopping, active: Map::new(), notify_moved: ChatsMoved::new(), notify_usage_at: 0L, notify_usage: false, mailbox, reads: None, usage_cache: UsageCache::new_live(), chats_cache: ChatsCache::new_live(), busy_ms: busy_ms, build_gate: build_gate, build_gated: AtomicInt::new(0) }
   // (`index_kept` raised by the starter before this thread runs, so no connect starts without it; lowered here at its end)
   // (`released`: its connections' clean pages let go since it last worked. After work the first wait past one idle
   // trim ends at it, once, to let them go on this thread; the next waits as before: no wake while it stays idle)
@@ -1027,12 +1027,17 @@ pub fn run_comma_indexes(w : World, s : Scope, data : String, bridge : host_conn
   match notices { Some(pool) => pool.cancel_all(); None => () }
   for ws in k.all.keys() { k.all[ws].db.close() }
   match k.reads { Some(db) => db.close(); None => () }
+  // (what they told `stillfail heap` taken back)
+  k.chats_cache.clear()
+  k.usage_cache.clear()
 }
 
 /// Lets go of the clean pages the keeper's own connections keep (its indexes' and its reads'), on its thread.
 fn IndexKeeper::release_memory(self : IndexKeeper) -> Unit {
   for ws in self.all.keys() { self.all[ws].db.release_memory() }
   match self.reads { Some(db) => db.release_memory(); None => () }
+  // (and the answers no ask can be answered by again)
+  self.chats_cache.prune_stale(clock_now_ms(self.w), self.reads)
 }
 
 fn IndexKeeper::take(self : IndexKeeper, m : host_connects::CommaIndexAsk) -> Unit {
@@ -1156,7 +1161,7 @@ fn IndexKeeper::take(self : IndexKeeper, m : host_connects::CommaIndexAsk) -> Un
           let now_ms = clock_now_ms(self.w)
           let pages = comma_pages_of(data, Some(ws), now_ms.to_double() / 1000.0)
           let key = comma_chats_cache_key(ws, home, field(asked, "lang"), pages, asked, comma_chats_words(words))
-          self.chats_cache.answer(d, data, key, fn() -> Result[(String, Bool), String] {
+          self.chats_cache.answer(d, data, key, now_ms, fn() -> Result[(String, Bool), String] {
             comma_read_chats_made(data, d, asked, words, now_ms, pages)
           })
         }

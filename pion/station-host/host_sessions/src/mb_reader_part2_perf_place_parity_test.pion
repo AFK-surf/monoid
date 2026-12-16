@@ -60,7 +60,7 @@ test "mb-reader-shared-rows-perf: D68 edge cases, Unicode White_Space/BOM, >64 s
   let dir = mb_c_tmp_dir("mb2-d68-perf")
   mb_c_write(
     dir + "/config.json",
-    "{\"connects\":[{\"id\":\"team-b\",\"kind\":\"slack\",\"slack\":{\"botName\":\"BotB\",\"team\":{\"id\":\"TB\",\"name\":\"Team B\"}}},{\"id\":\"team-a\",\"kind\":\"slack\",\"slack\":{\"botName\":\"BotA\",\"team\":{\"id\":\"TA\",\"name\":\"Team A\"}}},{\"id\":\"fs\",\"kind\":\"feishu\",\"feishu\":{\"tenant\":{\"name\":\"FeishuCo\"}}}],\"automaticDecisions\":{\"completion\":{\"enabled\":true}}}",
+    "{\"connects\":[{\"id\":\"team-b\",\"kind\":\"slack\",\"slack\":{\"botName\":\"BotB\",\"team\":{\"id\":\"TB\",\"name\":\"Team B\"}}},{\"id\":\"team-a\",\"kind\":\"slack\",\"slack\":{\"botName\":\"BotA\",\"team\":{\"id\":\"TA\",\"name\":\"Team A\"}}},{\"id\":\"fs\",\"kind\":\"feishu\",\"feishu\":{\"tenant\":{\"name\":\"FeishuCo\"}}}]}",
   )
   mb_c_write(dir + "/slack-names.json", "{\"u:TA:U1\":{\"person\":{\"name\":\"Alice\",\"email\":\"alice@x\",\"picture\":\"https://p/a.png\"}},\"c:TA:C1\":{\"channel\":\"eng\"}}")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")

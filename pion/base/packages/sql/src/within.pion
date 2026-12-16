@@ -109,8 +109,9 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
       w
     }
     shell::AskResult::Ok(base_codec::Json::Num(n, _)) => {
-      self.note_wal_write()
-      Within::Done(n.to_int())
+      let changed = n.to_int()
+      if changed > 0 { self.note_wal_write() }
+      Within::Done(changed)
     }
     shell::AskResult::Ok(_) => {
       self.note_wal_write()

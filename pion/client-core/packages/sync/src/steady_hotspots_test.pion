@@ -3,7 +3,7 @@
 //   counts, readings or quota do (`store::station_alerts_gen_sync`), and at once where they move, by a patch or a write
 //   of the overview whole;
 // - what a chat shows small (`keep_file`): what all that is kept weighs read whole once, then held; the least lately
-//   shown let go of `FILE_KEPT_DROP_BATCH` a statement in their order, and what is held read again after a write of
+//   shown let go of `FILE_KEPT_EVICT_SLICE` a statement in their order, and what is held read again after a write of
 //   the table outside it or a rollback;
 // - a station's sessions (`sessions_put`): only the summaries that moved written, `SESSION_UPSERT_BATCH` a statement,
 //   those gone out of the list `SESSION_UNLIST_BATCH` a statement, a list told again as kept writing nothing;
@@ -13,6 +13,7 @@
 import "base_codec"
 import "effect"
 import "outbox"
+import "protocol"
 import "shell"
 import "sql"
 import "sqlite_shell"
@@ -175,18 +176,26 @@ test "steady hotspots: kept files' total read once, the oldest let go of a batch
   let from = s.ran.length()
   now[0] = now[0] + 10L
   core.keep_file(SHS_FILE_ST, "s1", "new-0.png", "thumb", "image/png", body)
+  shs_must(shs_starts(s, from, "DELETE FROM file_kept") == 1, "one foreground slice")
+  core.maint_begin()
+  for i in 1..=250 {
+    shs_must(file_kept_total_held(core.db) == Some((250L - i.to_int64()) * FILE_KEPT_EVICT_BYTES + body.length().to_int64()), "one MiB per turn")
+    if !core.maint_has("files.trim") { break }
+    let _ = mt_turn(core)
+  }
+  shs_must(!core.maint_has("files.trim"), "drain finished")
   let sums = shs_count(s, from, "coalesce(sum(size), 0)")
   let drops = shs_starts(s, from, "DELETE FROM file_kept")
   let seeds_left = shs_int(core.db, "SELECT count(*) FROM file_kept WHERE session = 's0'").to_int()
   let evicted_n = 250 - seeds_left
-  shs_must(evicted_n > FILE_KEPT_DROP_BATCH && evicted_n > FILE_KEPT_OLDEST_PAGE, "enough let go of to take several pages and batches: " + evicted_n.to_string())
+  shs_must(evicted_n > FILE_KEPT_EVICT_SLICE, "enough let go of to take several pages and batches: " + evicted_n.to_string())
   // (as one at a time would: down to FILES_KEPT_TO of FILES_KEPT, the least lately shown first)
   let total = shs_int(core.db, "SELECT coalesce(sum(size), 0) FROM file_kept")
   shs_must(total * FILES_KEPT_TO_DEN <= FILES_KEPT * FILES_KEPT_TO_NUM, "down to the weight kept")
   shs_must((total + 1048576L) * FILES_KEPT_TO_DEN > FILES_KEPT * FILES_KEPT_TO_NUM, "none let go of past it")
   shs_must(shs_int(core.db, "SELECT count(*) FROM file_kept WHERE session = 's0' AND CAST(substr(name, 6) AS INTEGER) < " + evicted_n.to_string()) == 0L, "the oldest went, in their order")
   shs_must(shs_int(core.db, "SELECT count(*) FROM file_kept WHERE name = 'new-0.png'") == 1L, "the new one kept")
-  shs_must(drops == (evicted_n + FILE_KEPT_DROP_BATCH - 1) / FILE_KEPT_DROP_BATCH, "let go of a batch a statement: " + drops.to_string())
+  shs_must(drops == evicted_n, "let go of a batch a statement: " + drops.to_string())
   shs_must(sums == 1, "the total read whole once, its table written outside: " + sums.to_string())
   shs_total_held_right(core, "after the eviction")
 
@@ -222,6 +231,99 @@ test "steady hotspots: kept files' total read once, the oldest let go of a batch
   shs_total_held_right(core, "after a rollback")
   let _ = core.db.flush_soon()
   shs_total_held_right(core, "committed")
+  s.dispose()
+}
+
+test "kept thumbnails: one drain for a burst, with only affected chats refreshed" {
+  shs_must(file_kept_fits(786432) && !file_kept_fits(786433) && !file_kept_fits(-1) && !file_kept_fits(2147483647), "padded base64 boundary")
+  let rt = effect::Runtime::new_at(None, 100000000L)
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = shs_file_core(rt, s, "shs-burst", [100000000L])
+  mt_run(core.db, "DELETE FROM file_kept")
+  let body = file_base64(Bytes::new(49152))
+  mt_run(core.db, "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 199) INSERT INTO file_kept SELECT ?, 's0', 'seed-' || i, 'thumb', 'image/png', 65536, i, ? FROM n", params=[kj_str(SHS_FILE_ST), kj_str(body)])
+  mt_run(core.db, "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 102) INSERT INTO file_kept SELECT ?, 'later', 'pad-' || i, 'thumb', 'image/png', 524288, 500, '' FROM n", params=[kj_str(SHS_FILE_ST)])
+  let seen : Array[Int64] = []
+  core.router.set_topic_evaluator(fn(id, _) {
+    seen.push(id)
+    Some(protocol::CoreEvent::Value(id, base_codec::json_int(seen.length()), None))
+  })
+  let _ = core.router.handle(lifetime_sub(1L, dispatch_row("chat", SHS_FILE_ST, "s0", "s0")))
+  core.note_chat_sub_target(1L, SHS_FILE_ST, Some(7))
+  let page = ChatPage::new(false)
+  core.chat_pages.set(chat_page_key(SHS_FILE_ST, 7), page)
+  let key = SHS_FILE_ST + "\u{1}s0\u{1}seed-32"
+  page.draw.held.set(key, true)
+  seen.clear()
+  let start = s.ran.length()
+  for i in 0..<20 {
+    core.keep_file(SHS_FILE_ST, "s1", i.to_string(), "thumb", "image/png", body)
+    shs_must(shs_starts(s, start, "DELETE FROM file_kept") == 1, "only the first write trims")
+  }
+  shs_must(shs_int(core.db, "SELECT count(*) FROM file_kept WHERE session='s0'") == 184L, "16 of 200")
+  shs_must(core.maint_names() == ["files.trim"], "one pending task")
+  shs_must(mt_turn(core).is_none(), "first views go first")
+  core.maint_begin()
+  let _ = mt_turn(core)
+  shs_must(shs_starts(s, start, "DELETE FROM file_kept") == 2 && seen.length() == 0, "one quiet slice without refresh")
+  let _ = mt_turn(core)
+  shs_must(!page.draw.held.contains(key) && seen == [1L], "refresh the open chat")
+  core.runtime_chat_held(2L, Some(lifetime_topic("chat", SHS_FILE_ST, 7)))
+  shs_must(core.file_kept_untracked(), "runtime reader pending")
+  core.note_chat_sub_target(2L, SHS_FILE_ST, Some(7))
+  shs_must(!core.file_kept_untracked(), "runtime and router readers tracked")
+  core.note_chat_sub_target(1L, SHS_FILE_ST, None)
+  core.keep_file(SHS_FILE_ST, "s1", "again", "thumb", "image/png", body)
+  shs_must(seen.length() == 2, "unknown page refreshes")
+  for i in 0..<30 {
+    if !core.maint_has("files.trim") { break }
+    let _ = mt_turn(core)
+  }
+  shs_must(!core.maint_has("files.trim") && core.maint_has("room.trim"), "free pages go to room.trim")
+  shs_total_held_right(core, "after the burst")
+  s.dispose()
+}
+
+test "kept thumbnails: maintenance stops on account changes, close and read-only" {
+  for mode in 0..<4 {
+    let rt = effect::Runtime::new_at(None, 100000000L)
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let core = shs_file_core(rt, s, "shs-stop-" + mode.to_string(), [100000000L])
+    core.keep_file(SHS_FILE_ST, "s1", "new", "thumb", "image/png", "YQ==")
+    core.maint_begin()
+    shs_must(core.maint_has("files.trim"), "trim pending")
+    if mode == 0 { core.membership.set_unauthenticated(true) }
+    if mode == 1 { core.maint_open() }
+    if mode == 2 { core.db.close() }
+    if mode == 3 { core.db.set_read_only(true) }
+    let start = s.ran.length()
+    let _ = mt_turn(core)
+    shs_must(!core.maint_has("files.trim") && shs_starts(s, start, "DELETE FROM file_kept") == 0, "old task gone")
+    s.dispose()
+  }
+}
+
+test "kept thumbnails: emergency backpressure and smaller maintenance steps" {
+  let rt = effect::Runtime::new_at(None, 100000000L)
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = shs_file_core(rt, s, "shs-pressure", [100000000L])
+  for i in 0..<2 {
+    let start = s.ran.length()
+    core.keep_file(SHS_FILE_ST, "s1", i.to_string(), "thumb", "image/png", "YQ==")
+    shs_must(shs_starts(s, start, "DELETE FROM file_kept") == 1, "one slice above 72 MiB")
+  }
+  core.maint_begin()
+  mt_run(core.db, "UPDATE file_kept SET size = 327680 WHERE session = 's0'")
+  let _ = core.db.flush_soon()
+  let before = shs_int(core.db, "SELECT count(*) FROM file_kept")
+  let step = core.file_kept_trim_step(Some(sql::budget(steps=Some(1L))), FILE_KEPT_EVICT_SLICE)
+  shs_must(step is store::MaintStepped::Out && shs_int(core.db, "SELECT count(*) FROM file_kept") == before, "interrupted slice rolls back")
+  let _ = core.file_kept_trim_step(None, 2)
+  shs_must(shs_int(core.db, "SELECT count(*) FROM file_kept") == before - 2L, "smaller step")
+  shs_total_held_right(core, "after retry")
+  let _ = mt_turn(core)
+  shs_must(shs_int(core.db, "SELECT count(*) FROM file_kept") == before - 5L, "three 320 KiB rows fit in a slice")
+  shs_total_held_right(core, "after the byte limit")
   s.dispose()
 }
 

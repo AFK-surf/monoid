@@ -71,11 +71,13 @@ test("what cannot run is refused in words", () => {
   assert.equal(err({ profiles: [{ id: "p", home: "h", access: { kind: "api-provider", provider: "nope", key: "k" } }] }), "profile p: api-provider needs a known provider");
   assert.equal(err({ profiles: [{ id: "p", home: "h", access: { kind: "api-provider", provider: "azure-openai", key: "k" } }] }), "profile p: Azure OpenAI needs an endpoint address");
   assert.match(err({ connects: [{ id: "c", bind: { runtime: "nope" } }] }), /unknown variant `nope`/);
-  assert.match(err({ automaticDecisions: { completion: { enabled: true, model: "m", extra: 1 } } }), /unknown field `extra`/);
 });
 
 test("the cloudflare access setting of before, and what the station does not know, pass", () => {
   assert.equal(err({ admin: { access: { teamDomain: "afk", aud: "a" } }, connects: [], future: { x: 1 } }), "accepted");
+  // The archive review's settings, gone with it, whatever an older station left of them.
+  assert.equal(err({ automaticDecisions: { completion: { enabled: true, model: "m", extra: 1 } }, autoArchiveReviewed: true }), "accepted");
+  assert.equal(err({ automaticDecisions: "anything" }), "accepted");
   assert.equal(err({}), "accepted");
 });
 

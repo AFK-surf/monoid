@@ -246,6 +246,54 @@ pub fn thread_cpu_ns() -> Int64 {
   sqlite_ffi::thread_cpu_ns()
 }
 
+/// What the calling thread spent since `cpu0` (a `thread_cpu_ns()`), in ms to 0.1 ms, never below 0: the `cpuMs` a
+/// builder's answer carries for the station's `engine summary`, so a 0.3 ms ask is not read as none.
+pub fn thread_cpu_ms_since(cpu0 : Int64) -> Double {
+  cpu_ms_of_ns(thread_cpu_ns() - cpu0)
+}
+
+/// A builder's answer with the thread CPU it took (`cpuMs`) last among its fields; one that is no object is left as it
+/// is.
+pub fn with_cpu_ms(answer : base_codec::Json, cpu_ms : Double) -> base_codec::Json {
+  match answer {
+    base_codec::Json::Obj(fields) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fields.length() {
+        out.push(fields[i])
+      }
+      out.push(("cpuMs", double_to_json(cpu_ms)))
+      base_codec::json_obj(out)
+    }
+    other => other
+  }
+}
+
+/// `ns` in ms to 0.1 ms, a negative span (a clock that went back) as 0.
+pub fn cpu_ms_of_ns(ns : Int64) -> Double {
+  cpu_tenths_of_ns(ns).to_double() / 10.0
+}
+
+/// `cpu_ms_of_ns` as JSON writes it (`0`, `0.3`, `12.3`), made here rather than by the C number formatter: a tenth
+/// is exact, so this is JavaScript's text for it too.
+pub fn cpu_ms_text_of_ns(ns : Int64) -> String {
+  let tenths = cpu_tenths_of_ns(ns)
+  let whole = (tenths / 10L).to_string()
+  let frac = tenths % 10L
+  if frac == 0L {
+    whole
+  } else {
+    whole + "." + frac.to_string()
+  }
+}
+
+fn cpu_tenths_of_ns(ns : Int64) -> Int64 {
+  if ns < 0L {
+    0L
+  } else {
+    ns / 100000L
+  }
+}
+
 /// This connection's statements of the most steps among those that ended in the last `within_us`, by fingerprint, as
 /// one line (`<fp> <steps>st×<calls> <ms>ms <text>; …`): a slow read's (reader_data).
 pub fn Db::turn_line(self : Db, within_us : Int64) -> String {

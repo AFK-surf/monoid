@@ -1634,7 +1634,7 @@ fn job_press(src : sfbase::Source, r : sfbase::ChatRef, j : Option[codec::Json],
 ///|
 /// A job's row (job_row's, as a node: JobInfoRow) in `k`, the job as `job` has it now: its dot on its name's line, what
 /// it is up to under it, its chevron; an over one's name stepped back to the muted grey, not faded (at 55% its words
-/// were 2.3 to 1: mbui ui/contrast.mbt). Pressed, `press`.
+/// were 2.3 to 1: Invar's ui/contrast.pion). Pressed, `press`.
 fn job_row_node(k : view::View, job : () -> Option[codec::Json], press : () -> Unit) -> Unit {
   sf::quiet_row_node(k, fn() { settings::text(job(), "name") }, look=job_row_look(), press=press, fn(row) {
     // (its dot and its chevron each down the middle of its name's first line, at the system's size of words)
@@ -2267,7 +2267,7 @@ fn subchats_sheet_group_head_node(b : view::View, label : () -> String, icon : S
       sf::action_box_node(k, label, fn(_) { group.open.set(!group.open.untracked()) }, expanded=fn() { group.open.get() }, fn(h) {
         // (its icon and words where the rows' marks and titles stand: @sfpages.subchat_row_body_node's)
         sf::style_node(h, fn() { sf::quiet_row_middle.then(sf::list_row_in(.Side)) }, loc="src/sfapp/sheets.pion@stillfail")
-        h.radius(.Is(sf::look_corner(sf::quiet_row_corner)), loc="src/sfapp/sheets.pion@stillfail") |> ignore
+        h.radius(.Is(if sf::comma_look_now() { sf::corner_fit.least } else { sf::quiet_row_corner }), loc="src/sfapp/sheets.pion@stillfail") |> ignore
         sf::hover_ground_node(h)
         let lit = fn() { sf::lit_node(h) }
         let hot = fn() { lit() || group.open.get() }
@@ -2286,7 +2286,9 @@ fn subchats_sheet_group_head_node(b : view::View, label : () -> String, icon : S
         |> ignore
       }, loc="src/sfapp/sheets.pion@stillfail")
       |> ignore
-      k.show(at_once=true, line, fn(l) { sf::style_node(l, fn() { subchats_head_rule() }, loc="src/sfapp/sheets.pion@stillfail") }, loc="src/sfapp/sheets.pion@stillfail")
+      if !sf::comma_look_now() {
+        k.show(at_once=true, line, fn(l) { sf::style_node(l, fn() { subchats_head_rule() }, loc="src/sfapp/sheets.pion@stillfail") }, loc="src/sfapp/sheets.pion@stillfail")
+      }
     }, loc="src/sfapp/sheets.pion@stillfail")
   }, loc="src/sfapp/sheets.pion@stillfail")
   |> ignore
@@ -2303,7 +2305,9 @@ fn subchats_sheet_more_node(b : view::View, sheet : SubchatsSheet) -> Unit {
   }
   let words = fn() { sfpages::subchats_more_words(past(), (sheet.more_now)()) }
   sf::card_piece_node(b, fn() { sf::CardFoot }, fn(k) {
-    k.box(fn(l) { sf::style_node(l, fn() { subchats_more_line() }, loc="src/sfapp/sheets.pion@stillfail") }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
+    if !sf::comma_look_now() {
+      k.box(fn(l) { sf::style_node(l, fn() { subchats_more_line() }, loc="src/sfapp/sheets.pion@stillfail") }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
+    }
     sf::action_box_node(k, words, fn(_) { (sheet.toggle_more)() }, expanded=sheet.more_now, fn(h) {
       sf::style_node(h, fn() { sf::quiet_row_middle.then(sf::list_row_in(.Side)) }, loc="src/sfapp/sheets.pion@stillfail")
       h.radius(.Is(sf::look_corner(sf::quiet_row_corner)), loc="src/sfapp/sheets.pion@stillfail") |> ignore

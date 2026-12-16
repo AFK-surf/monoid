@@ -3,8 +3,8 @@
 // the `station` page and every `stationPart` of the whole (`logins`, `updates`, …) while both are the same, so a
 // station's page, its parts and their refreshes in one minute decorate a ~400 KB overview once, not once each. What it
 // is made of is compared strictly (key order, each number's text), so what is taken again is byte for byte what would
-// be made. Kept a station each, at most `FULL_SHOWN_MOST` at once, and let go of with the station's overview
-// (`OverviewCache::drop_station`, `drop_stations`, `clear_entries`).
+// be made. Kept a station each, at most `FULL_SHOWN_MOST` at once (past it the one taken least lately let go of, so
+// the stations made again in turn keep theirs), and let go of with the station's overview (`OverviewCache::drop_station`, `drop_stations`, `clear_entries`).
 
 import "base_codec"
 import "present"
@@ -16,10 +16,14 @@ struct OverviewFullShown {
   shown : base_codec::Json
   /// Each part of it a `stationPart` took, put through its field's shape (`present::station_part_from_shown`).
   parts : Map[String, base_codec::Json]
+  /// When it was last taken (`OverviewCache::full_shown_tick`): which is let go of first past `FULL_SHOWN_MOST`.
+  mut used : Int64
 }
 
-/// The most stations whose decorated overview is kept at once (pages show one or two): past it, all are let go first.
-let FULL_SHOWN_MOST : Int = 8
+/// The most stations whose decorated overview is kept at once: a workspace's stations each made again in turn (twelve
+/// pages, a refresh each) find theirs kept. Past it the one taken least lately is let go of, never all: letting all go
+/// at once made a workspace of more than it held decorate every overview again each round.
+let FULL_SHOWN_MOST : Int = 32
 
 /// The most parts of one station's decorated overview kept (`protocol`'s `stationPart` parts are fewer).
 let FULL_SHOWN_PARTS_MOST : Int = 16
@@ -67,6 +71,8 @@ fn ClientCore::full_overview_shown(self : ClientCore, station : String, raw : ba
   match kept.get(station) {
     Some(e) => if e.clock.now == c.now && e.clock.offset_min == c.offset_min && e.clock.lang == c.lang && e.clock.origin == c.origin &&
     full_shown_same(e.raw, raw) {
+      self.overview_cache.full_shown_tick += 1L
+      e.used = self.overview_cache.full_shown_tick
       return e.shown
     }
     None => ()
@@ -75,11 +81,30 @@ fn ClientCore::full_overview_shown(self : ClientCore, station : String, raw : ba
   // (what it made last let go of first, so its room is taken again as this is made)
   kept.remove(station)
   if kept.length() >= FULL_SHOWN_MOST {
-    kept.clear()
+    full_shown_let_go_least(kept)
   }
   let shown = present::overview_shown(raw, c, station)
-  kept.set(station, OverviewFullShown::{ raw, clock: c, shown, parts: Map::new() })
+  self.overview_cache.full_shown_tick += 1L
+  kept.set(station, OverviewFullShown::{ raw, clock: c, shown, parts: Map::new(), used: self.overview_cache.full_shown_tick })
   shown
+}
+
+/// The decorated overview taken least lately let go of.
+fn full_shown_let_go_least(kept : Map[String, OverviewFullShown]) -> Unit {
+  let mut oldest = ""
+  let mut at = 0L
+  for st in kept.keys() {
+    match kept.get(st) {
+      Some(e) => if oldest == "" || e.used < at {
+        oldest = st
+        at = e.used
+      }
+      None => ()
+    }
+  }
+  if oldest != "" {
+    kept.remove(oldest)
+  }
 }
 
 /// `present::station_part_from_shown` of `full_overview_shown`, each part put through its shape once for what that made.

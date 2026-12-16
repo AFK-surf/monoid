@@ -40,13 +40,6 @@ fn lpn_live_i64(db : sql_db::Db, sql : String) -> Int64 {
   }
 }
 
-fn lpn_live_scope_json() -> base_codec::Json {
-  base_codec::json_obj([
-    ("workspace", base_codec::json_str("w1")),
-    ("home", base_codec::json_bool(true)),
-  ])
-}
-
 fn lpn_live_viewer_json() -> base_codec::Json {
   base_codec::json_obj([
     ("sub", base_codec::json_str("u")),
@@ -204,54 +197,7 @@ fn suite_legacy_store_live_retry(w : World) -> Unit {
       let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
     }
 
-    // (c) legacy-decision-time-store: production startup_preenqueue_keys auto-registration without wait_key
-    {
-      let (dir, path, db) = wave3_fresh_db("live-dt-auto")
-      lpn_live_exec(db, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','s1','claude','cc','/w','s1',1,1,'w1');")
-      let _ = db.exec("BEGIN")
-      for i in 1..<90 {
-        let _ = db.run("INSERT INTO decision_checks(id,session,created_at,result) VALUES(?1,'s1',?2,'{\"selected\":\"fast\"}')", [base_codec::json_int(i), base_codec::json_int(1000 + i)])
-      }
-      let _ = db.exec("COMMIT")
-      lpn_live_exec(
-        db,
-        "DROP INDEX IF EXISTS decision_checks_lately;" +
-        "CREATE TABLE legacy_decision_time_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,cursor INTEGER,end_id INTEGER,complete INTEGER NOT NULL) WITHOUT ROWID;" +
-        "CREATE TABLE legacy_decision_time(id INTEGER PRIMARY KEY,created_at INTEGER NOT NULL,session TEXT NOT NULL);" +
-        "CREATE INDEX legacy_decision_time_by_at ON legacy_decision_time(created_at,session);" +
-        "CREATE INDEX legacy_decision_time_at ON legacy_decision_time(created_at,session,id);" +
-        "INSERT INTO legacy_decision_time_meta VALUES(1,1,NULL,89,0);",
-      )
-      rig_assert(lpn_live_i64(db, "SELECT complete AS n FROM legacy_decision_time_meta WHERE id=1") == 0L, "dt complete=0 before handover")
-
-      let parent = host_runtime::CancelToken::new()
-      let b = host_sessions::ReadIndexBuilder::start_with_gate(w, s, path, parent, false)
-      rig_assert(lpn_live_i64(db, "SELECT complete AS n FROM legacy_decision_time_meta WHERE id=1") == 0L, "dt stays 0 while gated")
-      b.release_handover()
-      // Poll SQLite directly (do NOT call wait_key, which would enqueue KEY_DECISION_TIME itself).
-      let mut dt_waited = 0
-      while dt_waited < 3000 && lpn_live_i64(db, "SELECT complete AS n FROM legacy_decision_time_meta WHERE id=1") != 1L {
-        sleep_ms(w, 10)
-        dt_waited = dt_waited + 10
-      }
-      rig_assert(lpn_live_i64(db, "SELECT complete AS n FROM legacy_decision_time_meta WHERE id=1") == 1L, "startup preenqueue must complete legacy_decision_time without wait_key")
-      rig_assert(lpn_live_i64(db, "SELECT COUNT(*) AS n FROM legacy_decision_time") == 89L, "all 89 rows indexed")
-      // Verify non-null policy_checks_json_str result using the prepared legacy_decision_time index.
-      let pc_args = base_codec::json_obj([
-        ("viewer", lpn_live_viewer_json()),
-        ("since", sql_db::int64_to_json(1050L)),
-      ])
-      let pc = match readops_core::policy_checks_json_str(db, pc_args) {
-        Ok(j) => j
-        Err(e) => panic("policy_checks_json_str: " + readops_core::read_error_message(e))
-      }
-      rig_assert(pc != "null" && pc.contains("\"checked\":"), "policy_checks_json_str non-null: " + pc)
-      b.stop()
-      db.close()
-      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
-    }
-
-    // (d) legacy-edits-store: deterministic SQLITE_BUSY retry >= 1 while wait_key completes
+    // (c) legacy-edits-store: deterministic SQLITE_BUSY retry >= 1 while wait_key completes
     {
       let (dir, path, db) = wave3_fresh_db("live-edits-busy")
       lpn_live_exec(db, "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'ember','CHAT','t1',1);")

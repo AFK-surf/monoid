@@ -9,13 +9,10 @@ import { constants, DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { zstdDecompressSync } from "node:zlib";
 import {
-  ANY_RUNNING, AUTO, type AuthorKind, CARD_BEFORE, CLOSED_CARD_AFTER_POSTS, CLOSED_THREAD_SINCE, DELIVERY_INSERT_IF_ABSENT, DELIVERY_INSERT_IF_MEMBER, type EntryRow, HEARD_IN, IN_USE_SESSION_PATHS, JOBS_ENDS, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, type JobRow, LATEST_DECISIONS, LATEST_DECISIONS_SCOPED_NO_TIME, LEGACY_LATEST_DECISIONS, LEGACY_LATEST_DECISIONS_SCOPED, LEGACY_LATEST_DECISIONS_SCOPED_FALLBACK, LIVE_SESSIONS, LOGIN_CARDS, MODELS_USED_BY,
-  MANUAL, MEMBER_JOIN_IF_NEEDED, MESSAGE_COUNT, type NewMessage, OPTIONS_BEFORE, PEOPLE_SAID_AFTER, POST_AFTER_FIRST, POST_AFTER_INDEXED, POST_BLOCKS_READY, ROUTER_WORKSPACE_MISMATCH, RUNNING_SESSIONS, SAID_SINCE, SCHEMA_VERSION, SESSION_JOBS, SESSION_OF_RUNTIME, SESSION_THREAD_BY_ID, STATS_OF, Store, type StoreChange, THREAD_INSERT_IF_ABSENT, UNREAD_COUNT, decisionScopedWithSession, newMessage,
+  ANY_RUNNING, AUTO, type AuthorKind, CARD_BEFORE, CLOSED_CARD_AFTER_POSTS, CLOSED_THREAD_SINCE, DELIVERY_INSERT_IF_ABSENT, DELIVERY_INSERT_IF_MEMBER, type EntryRow, HEARD_IN, IN_USE_SESSION_PATHS, JOBS_ENDS, JOBS_ENDS_BEFORE_BACKFILL, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, type JobRow, LIVE_SESSIONS, LOGIN_CARDS, MODELS_USED_BY,
+  MANUAL, MEMBER_JOIN_IF_NEEDED, MESSAGE_COUNT, type NewMessage, OPTIONS_BEFORE, PEOPLE_SAID_AFTER, POST_AFTER_FIRST, POST_AFTER_INDEXED, POST_BLOCKS_READY, ROUTER_WORKSPACE_MISMATCH, RUNNING_SESSIONS, SAID_SINCE, SCHEMA_VERSION, SESSION_JOBS, SESSION_OF_RUNTIME, SESSION_THREAD_BY_ID, STATS_OF, Store, type StoreChange, THREAD_INSERT_IF_ABSENT, UNREAD_COUNT, newMessage,
 } from "../src/store/store.ts";
 import { addClientColumn, addListState, firstDelivery, MERGED, SCHEMA } from "../src/store/schema.ts";
-import { ARCHIVE_POLICY, LEGACY_ARCHIVE_POLICY, installArchivePolicyIndex } from "../src/store/archive-policy-index.ts";
-import { installDecisionTimeIndex } from "../src/store/legacy-decision-time.ts";
-import { LEGACY_LAST_DECISION_REPAIR, installDecisionSessionIndex } from "../src/store/legacy-decision-session.ts";
 import { installLegacyEdits, legacyEditStep } from "./reference/backfill/legacy-edits-build.ts";
 import { installLegacySaid, LEGACY_SAID_BOUNDARY_TAIL, LEGACY_SAID_DRAIN, LEGACY_SAID_DRAIN_THREAD,
   LEGACY_SAID_HEAD_FIRST, LEGACY_SAID_HEAD_TAIL, LEGACY_SAID_NEEDS_DRAIN } from "../src/store/legacy-said-build.ts";
@@ -508,6 +505,26 @@ test("a database from before the index on turns gets it as it is opened", () => 
   // Each session's turns are found by it (sessionStats), not by reading every turn.
   const plan = db.prepare("EXPLAIN QUERY PLAN SELECT COUNT(*) FROM turns WHERE session_key = ?").all("k") as { detail: string }[];
   assert.ok(plan.some((p) => p.detail.includes("turns_by_session")), JSON.stringify(plan));
+  db.close();
+});
+
+test("a notice finds the last turn with a thread on new and upgraded stores", () => {
+  const path = join(tempdir(), "notice.db");
+  open(path).close();
+  const before = new DatabaseSync(path);
+  before.exec(`
+    DROP INDEX turns_by_session_thread;
+    INSERT INTO turns(id, session_key, kind, started_at, thread)
+      VALUES ('a', 'k', 'run', 1, 99), ('b', 'k', 'run', 1, 42), ('c', 'k', 'run', 2, NULL);
+  `);
+  before.close();
+  open(path).close();
+  const db = new DatabaseSync(path, { readOnly: true });
+  const sql = "SELECT thread FROM turns WHERE session_key=? AND thread IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1";
+  const plan = db.prepare("EXPLAIN QUERY PLAN " + sql).all("k").map((row) => row.detail).join(" | ");
+  assert.ok(plan.includes("SEARCH turns USING INDEX turns_by_session_thread (session_key=?)"), plan);
+  assert.doesNotMatch(plan, /SCAN|TEMP B-TREE/);
+  assert.equal(db.prepare(sql).get("k")?.thread, 42);
   db.close();
 });
 
@@ -1146,12 +1163,53 @@ test("a session's own chat is archived with it, a chat of its own alone; anythin
   assert.deepEqual([row().archivedAt, store.getSession("b")!.archivedAt], [null, null]);
 });
 
+test("a store kept with the archive review's tables opens as it is: none of them made, read, written or dropped", () => {
+  // A v13 store from before the review went: its four tables, their lookups and the triggers on them, with rows.
+  const path = join(tempdir(), "s.db");
+  Store.open(path).close();
+  const old = new DatabaseSync(path);
+  old.exec(`CREATE TABLE archive_suggestions (thread INTEGER PRIMARY KEY, version INTEGER NOT NULL, at INTEGER NOT NULL);
+    CREATE TABLE archive_policy (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, policy TEXT NOT NULL, author TEXT NOT NULL, summary TEXT NOT NULL, ws TEXT);
+    CREATE TABLE archive_verdicts (thread INTEGER PRIMARY KEY, version INTEGER NOT NULL, at INTEGER NOT NULL, verdict TEXT NOT NULL);
+    CREATE TABLE decision_checks (id INTEGER PRIMARY KEY, session TEXT NOT NULL, created_at INTEGER NOT NULL, result TEXT NOT NULL);
+    CREATE INDEX decision_checks_lately ON decision_checks (created_at, session);
+    CREATE INDEX decision_checks_session ON decision_checks (session, id);
+    CREATE INDEX archive_policy_by_ws ON archive_policy (ws);
+    CREATE TABLE legacy_decision_time (id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL, session TEXT NOT NULL);
+    CREATE TRIGGER legacy_decision_time_insert AFTER INSERT ON decision_checks BEGIN
+      INSERT INTO legacy_decision_time (id, created_at, session) VALUES (NEW.id, NEW.created_at, NEW.session); END;
+    INSERT INTO archive_suggestions VALUES (1, 2, 3);
+    INSERT INTO archive_policy (at, policy, author, summary, ws) VALUES (1, '{}', '{}', '', NULL);
+    INSERT INTO archive_verdicts VALUES (1, 2, 3, '{}');
+    INSERT INTO decision_checks (session, created_at, result) VALUES ('a', 1, '{}');`);
+  const tables = (db = old) => (db.prepare(`SELECT type, name FROM sqlite_master WHERE name LIKE 'archive_%' OR name LIKE '%decision%'
+    ORDER BY type, name`).all() as { type: string; name: string }[]).map((r) => `${r.type} ${r.name}`);
+  const before = tables();
+  const version = (old.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+  const schema = (old.prepare("PRAGMA schema_version").get() as { schema_version: number }).schema_version;
+  old.close();
+  const store = Store.open(path);
+  try {
+    session(store, "a");
+    const thread = store.openThread("chat", "CHAT", "1.0", null, null).id;
+    say(store, thread, "1.1", "person", "a@x", "hi");
+  } finally { store.close(); }
+  const after = new DatabaseSync(path);
+  try {
+    assert.deepEqual(tables(after), before);
+    assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, version);
+    assert.equal((after.prepare("PRAGMA schema_version").get() as { schema_version: number }).schema_version, schema, "nothing made or dropped as it opened");
+    for (const table of ["archive_suggestions", "archive_policy", "archive_verdicts", "decision_checks", "legacy_decision_time"]) {
+      assert.equal((after.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n, 1, table);
+    }
+  } finally { after.close(); }
+});
+
 test("a new database has the current columns and usage defaults before upgrades", (t) => {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   db.exec(SCHEMA);
-  db.exec(`SELECT ws FROM archive_policy;
-           SELECT told_notes, ws, came_from, began_on, cloud_evicted_at FROM sessions;
+  db.exec(`SELECT told_notes, ws, came_from, began_on, cloud_evicted_at FROM sessions;
            SELECT session FROM session_read_back;
            SELECT cloud_evicted_at FROM threads;
            SELECT profile, person, thread FROM turns;
@@ -1695,21 +1753,15 @@ test("jobs: a session's detail as a device asks it lists its latest and those st
   }
 });
 
-test("what is written of a chat beside what is said in it is told as written: archive review, shares, chats opened from it", () => {
+test("what is written of a chat beside what is said in it is told as written: shares, chats opened from it", () => {
   const store = memory();
   session(store, "a");
   const h = heard(store);
-  store.suggestArchive("a", 7, 12);
-  store.setArchiveVerdict("a", 7, 12, { picked: "archive" });
-  store.clearArchiveSuggestion("a", 7);
   store.setChatShare("a", [{ workspace: "w2", name: "Two" }], true, "a@x");
   store.insertOpened({ childStation: "", child: "b", parentStation: "", parent: "a", key: "k", title: "子对话", link: null, openerTitle: null, led: true });
   h.stop();
   const marks = h.changes.filter((c) => c.type === "chatMark").map(({ type: _, ...m }: any) => m);
   assert.deepEqual(marks.map((m: any) => m.opened ? { ...m, opened: { ...m.opened, createdAt: 0 } } : m), [
-    { thread: 7, session: "a", archive: { suggested: 12 } },
-    { thread: 7, session: "a", archive: { verdict: { picked: "archive" } } },
-    { thread: 7, session: "a", archive: { suggested: null } },
     { thread: null, session: "a", share: { to: [{ workspace: "w2", name: "Two" }], write: true } },
     { thread: null, session: "a", opened: { childStation: "", child: "b", parent: "a", title: "子对话", openerTitle: null, createdAt: 0 } },
   ]);
@@ -1984,7 +2036,7 @@ test("what the station asks again and again is planned by an index, never a scan
     [SESSION_UP_JOBS_END, ["a"]],
     [SESSION_UP_JOBS_FIRST, ["a", "100", 64]], [SESSION_UP_JOBS_NEXT, ["a", "1", "100", 64]],
     [WIDGET_SOURCE_POSITIONS_FIRST, [1, "100", 64]], [WIDGET_SOURCE_POSITIONS_NEXT, [1, "1", "100", 64]],
-    [LATEST_DECISIONS, [0]], [ARCHIVE_POLICY, ["ws"]], [CLOSED_THREAD_SINCE, [1, 0]], [LOGIN_CARDS, ["%l1%"]], [CARD_BEFORE, [1, 9]], [OPTIONS_BEFORE, [1, 9]],
+    [CLOSED_THREAD_SINCE, [1, 0]], [LOGIN_CARDS, ["%l1%"]], [CARD_BEFORE, [1, 9]], [OPTIONS_BEFORE, [1, 9]],
     [TURNS_FROM, ["a", 0]], [TURNS_BETWEEN, ["a", 0, 9]], [TAKEN_SINCE, ["a", "chat", 0]], [SESSION_OF_RUNTIME, ["claude", "r1"]], [SAID_SINCE, [1, 0]],
     [HEARD_IN, ["a", 1]], [MODELS_USED_BY, ["a@x", 0]], [REMOTE_RUNS_OF, ["ws", 0, 100, 480]], [REMOTE_RUNS_ALL, [0, 100, 480]],
     [HISTORY_DAYS, ["ws", 0n, 100n, 480n]], [HISTORY_AFTER, ["ws", 100n]], [HISTORY_TOTAL, ["ws"]],
@@ -2067,52 +2119,6 @@ test("what the station asks again and again is planned by an index, never a scan
   assert.ok(plans.get(OPTIONS_BEFORE)!.some((d) => d.includes("entries_options")), plans.get(OPTIONS_BEFORE)!.join(" | "));
   assert.ok(plans.get(SAID_SINCE)!.some((d) => d.includes("entries_people_since (thread=? AND at>?)")), plans.get(SAID_SINCE)!.join(" | "));
   assert.ok(plans.get(CLOSED_THREAD_SINCE)!.some((d) => d.includes("closed_cards_thread_at (thread=? AND at>?)")), plans.get(CLOSED_THREAD_SINCE)!.join(" | "));
-  // Each session's latest check of the last days: from the index of their times alone.
-  assert.ok(plans.get(LATEST_DECISIONS)!.some((d) => d.includes("COVERING INDEX decision_checks_lately")), plans.get(LATEST_DECISIONS)!.join(" | "));
-  // An old store's ready branch also reads times and sessions from a covering index; the small workspace path seeks
-  // its sessions and their checks. The no-time fallback uses those same seeks if a time index disappears.
-  const decisionOld = memory();
-  decisionOld.db.exec("CREATE INDEX decision_checks_at ON decision_checks(created_at)");
-  const putDecision = decisionOld.db.prepare("INSERT INTO decision_checks(session,created_at,result) VALUES('old',1,'{}')");
-  for (let n = 0; n < 64; n++) putDecision.run();
-  decisionOld.db.exec("DROP INDEX decision_checks_lately");
-  installDecisionTimeIndex(decisionOld.db);
-  for (const [sql, args] of [[LEGACY_LATEST_DECISIONS, [0]], [LEGACY_LATEST_DECISIONS_SCOPED, [0, "ws", 0]],
-    [LEGACY_LATEST_DECISIONS_SCOPED_FALLBACK, [0, "ws", 1]]] as [string, unknown[]][]) {
-    const oldPlan = (decisionOld.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...(args as never[])) as { detail: string }[]).map((r) => r.detail);
-    assert.ok(oldPlan.some((d) => d.includes("COVERING INDEX legacy_decision_time_at (created_at>?)")), oldPlan.join(" | "));
-    if (sql === LEGACY_LATEST_DECISIONS_SCOPED) {
-      assert.ok(oldPlan.some((d) => d.includes("sessions_by_connect") && d.includes("connect=?") && d.includes("ws=?")), oldPlan.join(" | "));
-      assert.ok(oldPlan.some((d) => d.includes("decision_checks_session") && d.includes("session=?")), oldPlan.join(" | "));
-    }
-  }
-  const noTimePlan = (decisionOld.db.prepare(`EXPLAIN QUERY PLAN ${LATEST_DECISIONS_SCOPED_NO_TIME}`).all(0, "ws", 0) as { detail: string }[]).map((r) => r.detail);
-  assert.ok(noTimePlan.some((d) => d.includes("sessions_by_connect") && d.includes("connect=?") && d.includes("ws=?")), noTimePlan.join(" | "));
-  assert.ok(noTimePlan.some((d) => d.includes("decision_checks_session") && d.includes("session=?")), noTimePlan.join(" | "));
-  const decisionRepair = memory();
-  const putRepair = decisionRepair.db.prepare("INSERT INTO decision_checks(session,created_at,result) VALUES('old',1,'{}')");
-  for (let n = 0; n < 64; n++) putRepair.run();
-  decisionRepair.db.exec("DROP INDEX decision_checks_session");
-  installDecisionSessionIndex(decisionRepair.db);
-  decisionRepair.db.exec("DROP INDEX legacy_decision_session_by_session");
-  installDecisionSessionIndex(decisionRepair.db);
-  const repairLast = (decisionRepair.db.prepare(`EXPLAIN QUERY PLAN ${LEGACY_LAST_DECISION_REPAIR}`).all("old") as { detail: string }[]).map((r) => r.detail);
-  assert.ok(repairLast.some((d) => d.includes("legacy_decision_session_repair_by_session") && d.includes("session=?")), repairLast.join(" | "));
-  assert.ok(repairLast.some((d) => d.includes("INTEGER PRIMARY KEY (rowid=?)")), repairLast.join(" | "));
-  const repairScope = (decisionRepair.db.prepare(`EXPLAIN QUERY PLAN ${decisionScopedWithSession(false, false, "repair")}`)
-    .all(0, "ws", 0) as { detail: string }[]).map((r) => r.detail);
-  assert.ok(repairScope.some((d) => d.includes("legacy_decision_session_repair_by_session") && d.includes("session=?")), repairScope.join(" | "));
-  // Current policy: seek this workspace's most recent change. An old store keeps the original scan only until its
-  // background lookup is prepared; its ready branch must seek the workspace, then the chosen row by primary key.
-  assert.ok(plans.get(ARCHIVE_POLICY)!.some((d) => d.includes("archive_policy_by_ws (ws=?)")), plans.get(ARCHIVE_POLICY)!.join(" | "));
-  const policyOld = memory();
-  policyOld.db.exec("DROP INDEX archive_policy_by_ws");
-  const putPolicy = policyOld.db.prepare("INSERT INTO archive_policy(at,policy,author,summary,ws) VALUES(0,'{}','{}','','ws')");
-  for (let n=0;n<64;n++) putPolicy.run();
-  installArchivePolicyIndex(policyOld.db);
-  const oldPolicyPlan = (policyOld.db.prepare(`EXPLAIN QUERY PLAN ${LEGACY_ARCHIVE_POLICY}`).all("ws") as { detail: string }[]).map((r) => r.detail);
-  assert.ok(oldPolicyPlan.some((d) => d.includes("archive_policy_lookup_ws (ws=?)")), oldPolicyPlan.join(" | "));
-  assert.ok(oldPolicyPlan.some((d) => d.includes("INTEGER PRIMARY KEY (rowid=?)")), oldPolicyPlan.join(" | "));
   // The turns the usage counter reads at each part of a transcript: those of its calls' time alone.
   assert.ok(plans.get(TURNS_BETWEEN)!.some((d) => d.includes("turns_by_session (session_key=? AND started_at>? AND started_at<?)")), plans.get(TURNS_BETWEEN)!.join(" | "));
   assert.ok(plans.get(TAKEN_SINCE)!.some((d) => d.includes("deliveries_taken (session=? AND delivered_at>?)")), plans.get(TAKEN_SINCE)!.join(" | "));
@@ -2584,9 +2590,15 @@ const endsRow = (id: string, state: string, endedAt: number | null) => ({
 
 test("jobsEnds reads state and endedAt from job_ends alone, by its key, leaving the caller's ids as they were", () => {
   const store = memory();
-  const plan = (store.db.prepare(`EXPLAIN QUERY PLAN ${JOBS_ENDS}`).all('["j1"]') as { detail: string }[]).map((r) => r.detail).join(" | ");
-  assert.match(plan, /SEARCH job_ends USING PRIMARY KEY \(id=\?\)/);
-  assert.doesNotMatch(plan, /SCAN (jobs|job_ends)\b/);
+  for (const [sql, key] of [
+    [JOBS_ENDS, "SEARCH job_ends USING PRIMARY KEY (id=?)"],
+    // jobs has a rowid, so SQLite names the index that backs its TEXT PRIMARY KEY.
+    [JOBS_ENDS_BEFORE_BACKFILL, "SEARCH jobs USING INDEX sqlite_autoindex_jobs_1 (id=?)"],
+  ] as const) {
+    const plan = store.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all('["j1"]').map((r) => r.detail).join(" | ");
+    assert.ok(plan.includes(key), plan);
+    assert.doesNotMatch(plan, /LIST SUBQUERY|TEMP B-TREE|SCAN (jobs|job_ends)\b/);
+  }
 
   assert.deepEqual(store.jobsEnds([]), {});
   store.insertJob(endsRow("run1", "running", null));

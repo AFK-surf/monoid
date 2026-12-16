@@ -20,6 +20,7 @@ let CACHE_WORKSPACE_ALL : String = "workspace_all"
 let CACHE_WORKSPACE_LIST : String = "workspace_list"
 let CACHE_WORKSPACE_ONE : String = "workspace_one"
 let CACHE_WORKSPACE_ONE_ABSENT : String = "workspace_one_absent"
+let CACHE_META : String = "meta_row"
 let CACHE_WORKSPACE_PREF : String = "workspace_pref_row"
 
 pub fn row_cache_trusted(db : sql::Sql) -> Bool {
@@ -61,7 +62,7 @@ fn row_cache_get_opt_str(
   table : String,
   entry_key : String,
 ) -> Option[Option[String]] {
-  if !row_cache_trusted(db) {
+  if !row_cache_trusted(db) || db.is_closed() {
     return None
   }
   let cur_gen = db.table_generation(table)
@@ -84,7 +85,7 @@ fn row_cache_put_opt_str_read(
   entry_key : String,
   doc : Option[String],
 ) -> Unit {
-  if !row_cache_trusted(db) || db.table_generation(table) != read_gen {
+  if !row_cache_trusted(db) || db.is_closed() || db.table_generation(table) != read_gen {
     return
   }
   let map = match db.row_caches.get(cache_key) {
@@ -374,6 +375,24 @@ fn row_cache_on_workspace_upsert(
 }
 
 // --- `workspace_pref` ---
+
+// Publish only once all chunks succeeded. Missing rows use the same encoding as point reads.
+fn row_cache_keep_pref_batch(db : sql::Sql, gen : Int64, workspace : String, entries : Map[String, Option[String]]) -> Unit {
+  if db.is_closed() || !row_cache_trusted(db) || gen != db.table_generation("workspace_pref") { return }
+  let map = match db.row_caches.get(CACHE_WORKSPACE_PREF) {
+    Some((g, m)) if g == gen => m
+    _ => Map::new()
+  }
+  let tag = Some(row_cache_batch_tag(db))
+  for key in entries.keys() {
+    let value = match entries.get(key) {
+      Some(Some(j)) => (tag, j)
+      _ => (None, "")
+    }
+    row_cache_bounded_set(map, row_cache_pref_key(workspace, key), value)
+  }
+  db.row_caches.set(CACHE_WORKSPACE_PREF, (gen, map))
+}
 
 fn row_cache_get_workspace_pref(db : sql::Sql, workspace : String, key : String) -> Option[Option[String]] {
   row_cache_get_opt_str(db, CACHE_WORKSPACE_PREF, "workspace_pref", row_cache_pref_key(workspace, key))

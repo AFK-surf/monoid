@@ -39,23 +39,21 @@ export const untitled = () => tr("station.chat.untitled");
 // ---- the station's config: its connects' names, and whether the archive review is on ----
 
 type Connect = { id: string; name: string };
-type Config = { connects: Connect[]; reviews: boolean };
+type Config = { connects: Connect[] };
 const configs = new WeakMap<object, Config>();
 
-/// The config's connects (config.rs), each with what it is called (Connect::name: its bot's name, else its id), and
-/// whether the decision reviews done chats for the archive (automaticDecisions.completion); made again only for a
-/// config changed (ops/config.ts `raw` gives the same object until then).
+/// The config's connects (config.rs), each with what it is called (Connect::name: its bot's name, else its id); made
+/// again only for a config changed (ops/config.ts `raw` gives the same object until then).
 export function configOf(raw: Json): Config {
   const object = raw !== null && typeof raw === "object" ? raw : null;
   const had = object === null ? undefined : configs.get(object);
   if (had !== undefined) return had;
   const connects: Connect[] = [];
-  const reviews = raw?.automaticDecisions?.completion?.enabled === true;
   for (const c of Array.isArray(raw?.connects) ? raw.connects : []) {
     const bot = typeof c?.slack?.botName === "string" && c.slack.botName !== "" ? c.slack.botName : undefined;
     if (typeof c?.id === "string") connects.push({ id: c.id, name: bot ?? c.id });
   }
-  const config = { connects, reviews };
+  const config = { connects };
   if (object !== null) configs.set(object, config);
   return config;
 }
@@ -65,7 +63,7 @@ export function configOf(raw: Json): Config {
 export const rowsMadeWith = (raw: Json): string => JSON.stringify(configOf(raw));
 
 /// What the views are made with: the store, the config's connects, and who a platform's person is (slack-known.ts).
-export type Api = { store: Store; connects: Connect[]; reviews: boolean; person: (connect: string, user: string) => Person | null };
+export type Api = { store: Store; connects: Connect[]; person: (connect: string, user: string) => Person | null };
 /// The views' `Api` from the config the station holds in memory and the names it knows (`KnownNames`): no file read.
 export const apiOf = (s: Store, config: Json, known: KnownNames): Api => ({ store: s, ...configOf(config), person: (connect, user) => known.person(connect, user) });
 

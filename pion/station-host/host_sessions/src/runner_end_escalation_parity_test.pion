@@ -101,8 +101,10 @@ fn ree_run_case(name : String, exit_on_term : Bool) -> Array[String] {
   let data = rl_temp_dir("end-runner-esc-" + name)
   let runners = station_drivers::runners_dir(data, "/")
   debug_assert(station_sys::mkdir_p(runners), "mkdir runners")
-  // Keep AF_UNIX socket path strictly under Darwin's 104-byte sun_path limit (macOS TMPDIR can be ~50B).
-  let sock_path = "/tmp/ree-" + host_shim::pid().to_string() + "-" + station_sys::random_hex(4).unwrap_or("0000") + ".sock"
+  // Reserve 26 bytes for /ree-<pid>-<8 hex digits>.sock to keep the path below 96 bytes.
+  let tmp = station_sys::tmpdir()
+  let sock_root = if tmp.to_bytes().length() <= 69 { tmp } else { "/tmp" }
+  let sock_path = sock_root + "/ree-" + host_shim::pid().to_string() + "-" + station_sys::random_hex(4).unwrap_or("0000") + ".sock"
   debug_assert(sock_path.length() < 96, "short unix socket path must stay < 96 bytes: " + sock_path)
   let _ = station_sys::unlink(sock_path)
   let ready_path = data + "/ready"

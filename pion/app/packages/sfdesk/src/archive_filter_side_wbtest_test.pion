@@ -245,3 +245,50 @@ test "switching to another non-empty workspace clears archive filter and page li
   if t.find("工作区B归档") is Option::None { panic("ws-b archive chat not drawn") }
   wide_reset()
 }
+
+test "archive search coalesces typing and clearing cancels a pending read" {
+  let field = ui::Field::new(text="")
+  let seen : Array[String] = []
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=640.0, platform=0, finish=false, loc="src/sfdesk/archive_filter_side_wbtest.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    sfpages::archive_debounce(root, field, fn(q) { seen.push(q) })
+  })
+  t.draw()
+  field.set("a")
+  t.run_for(80.0)
+  field.set("ab")
+  t.run_for(80.0)
+  if !seen.is_empty() { panic("Early archive read") }
+  t.run_for(70.0)
+  if seen != ["ab"] { panic("Expected only the latest query") }
+  field.set("abc")
+  t.frame()
+  field.set("")
+  t.frame()
+  if seen != ["ab", ""] { panic("Clearing was delayed") }
+  t.run_for(180.0)
+  if seen != ["ab", ""] { panic("Stale archive read") }
+}
+
+test "archive sidebar returns to the top after a query or project change" {
+  sfbase::reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  wide_reset()
+  let src = sfbase::made_source(topic=fn(name, params) {
+    if name == "archive" { Some(side_archive(params)) } else { None }
+  })
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=185.0, platform=0, pointing=.Mouse, finish=false, loc="src/sfdesk/archive_filter_side_wbtest.pion@stillfail")
+  ui::set_view_app(fn(root) { archive_test_pane(root, src, fn() { "ws" }) })
+  t.draw()
+  let start = collections::opt_unwrap(t.find("发布前检查")).1
+  for project in [false, true] {
+    t.wheel(150.0, 120.0, 300.0)
+    t.run_for(ui::move_most_ms)
+    if t.find("发布前检查") is Some(p) && p.1 >= start - 1.0 { panic("Archive did not scroll") }
+    if project { archive_side.project.set(Some("monoid")) } else { archive_side.q.set("发布") }
+    t.run_for(ui::move_most_ms)
+    if collections::opt_unwrap(t.find("发布前检查")).1 < start - 0.5 { panic("Archive retained scroll offset") }
+  }
+  wide_reset()
+}

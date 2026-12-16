@@ -263,7 +263,7 @@ test "a disable committed by .off answers 200 and tells the stations even when t
   let dis_raw = match sign_lock_entry_json(ws, 1L, Some(gen.hash), "disable", "{}", owner) { Ok((_, r)) => r; Err(_) => "{}" }
   let plane = lo_plane(store, 260, st_a, false)
   let ep = lp_pub_hex(lp_seed(263))
-  let viewer = Viewer::{ sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(owner_pk), lock_proof: Some(lp_proof(ws, owner, ep)) }
+  let viewer = Viewer::{ managed_by_org: false, sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(owner_pk), lock_proof: Some(lp_proof(ws, owner, ep)) }
   fs.fail_remove_suffix = "lock.json"
   let (status, body) = plane.lock_route(viewer, "POST", "", "{\"entries\":[" + dis_raw + "]}", 1000L, 1700000410L)
   fs.fail_remove_suffix = ""
@@ -484,7 +484,7 @@ test "a pinned moved chain whose root's log turned it off still exchanges lock.k
     ("logs", form::Json::Arr([form::Json::Arr([p_gen, e_open, e_st, e_off])])),
     ("bodies", form::Json::Arr([b_open, b_st, b_off])),
   ])
-  let viewer = Viewer::{ sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(lp_pub_hex(owner)), lock_proof: Some(lp_proof(ws, owner, ep)) }
+  let viewer = Viewer::{ managed_by_org: false, sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(lp_pub_hex(owner)), lock_proof: Some(lp_proof(ws, owner, ep)) }
   let store_a = station_cloud::CloudStore::open("/a", fs_a.as_fs())
   let store_b = station_cloud::CloudStore::open("/b", fs_b.as_fs())
   store_a.peers_current = true

@@ -46,6 +46,26 @@ const run = (root, ...args) => runBinary(args, { ...process.env, TMPDIR: root },
 
 describe("host_upkeep integration", { concurrency: 3 }, () => {
 
+test("patrol workers open their databases together and report startup errors", async (t) => {
+  const root = await sandbox(t);
+  await runBinary(["patrol-start", root], { ...process.env, TMPDIR: root }, 10000);
+});
+
+test("concurrent runtime checks share one shell PATH probe per mode, including failures", async (t) => {
+  for (const fail of [false, true]) {
+    const root = await sandbox(t);
+    const shell = join(root, "shell");
+    await writeFile(join(root, "flight-cli"), "", { mode: 0o755 });
+    await writeFile(shell, `#!/bin/sh
+echo "$2" >> "$HOME/calls"
+${fail ? "exit 1" : 'echo "$STILLFAIL_SHELL_MARK$HOME"'}
+`, { mode: 0o755 });
+    const env = { ...process.env, HOME: root, TMPDIR: root, SHELL: shell, PATH: "/usr/bin:/bin" };
+    await runBinary(["shell-flight", fail ? env.PATH : root + ":" + env.PATH], env, 10000);
+    assert.deepEqual((await readFile(join(root, "calls"), "utf8")).trim().split("\n"), fail ? ["-c", "-l"] : ["-c"]);
+  }
+});
+
 test("the copies kept of other stations: heads only over what is here, files by hash, a corrupt head keeps every file", async (t) => {
   const root = await sandbox(t);
   await run(root, "copies", root);

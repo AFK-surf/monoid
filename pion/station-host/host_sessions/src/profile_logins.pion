@@ -31,6 +31,7 @@ struct ProfileLogin {
   mut url : Option[String]
   mut user_code : Option[String]
   mut error : Option[String]
+  mut callback_error : Option[String]
   started_at : Int64
   mut expires_at : Int64
   mut created : Option[String]
@@ -72,10 +73,13 @@ struct ProfileLogins {
   mut next_event : Int64
   mut next_run_id : Int64
   mut dirty : Bool
-  // The console's sign-in on this pool station (pool_logins.pion), what was last told the share actor of it, the ended
-  // ones kept for an id asked again (`<data>/share/pool-logins.json`, read once) and those of them not written yet,
+  // The console's sign-ins on this pool station (pool_logins.pion), what was last told the share actor of them,
+  // the ended ones kept for an id asked again (`<data>/share/pool-logins.json`, read once) and those not written yet,
   // and how often this station had left the pool's role as last heard.
-  mut pool_login : Option[PoolLoginEntry]
+  pool_logins : Map[String, PoolLoginEntry]
+  pool_ops_seen : Map[String, Bool]
+  mut pool_order_seq : Int64
+  pool_order_of : Map[String, (Int64, Int64)]
   mut pool_said : String
   mut pool_recent : Array[base_codec::Json]
   mut pool_recent_read : Bool
@@ -113,7 +117,10 @@ fn open_profile_logins(
     next_event: PROFILE_LOGIN_EVENTS,
     next_run_id: 0L,
     dirty: false,
-    pool_login: None,
+    pool_logins: Map::new(),
+    pool_ops_seen: Map::new(),
+    pool_order_seq: 0L,
+    pool_order_of: Map::new(),
     pool_said: "",
     pool_recent: [],
     pool_recent_read: false,
@@ -128,9 +135,8 @@ fn open_profile_logins(
 }
 
 fn ProfileLogins::has_active_login(self : ProfileLogins) -> Bool {
-  match self.pool_login {
-    Some(e) if e.ended.is_none() => return true
-    _ => ()
+  for lid in self.pool_logins.keys() {
+    if self.pool_logins[lid].ended.is_none() { return true }
   }
   for id in self.pending.keys() {
     let p = self.pending[id]
@@ -535,6 +541,7 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
       let p = ProfileLogin::{
         id: id, runtime: runtime, service: "", home: home, fresh: fresh, workspace: workspace,
         state: "failed", url: None, user_code: None, error: Some(w_lang.tr("station.login.cannotRun", [("error", e)])),
+        callback_error: None,
         started_at: now, expires_at: now, created: None, create_error: None,
         child: None, event_id: ev_id, out_eof: true, err_eof: true, exited: true, exit_code: None,
         raw_output: "", output: "", opened: "", page: host_connects::LoginPageLife::new(), browser: false,
@@ -547,6 +554,7 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
       let p = ProfileLogin::{
         id: id, runtime: runtime, service: "", home: home, fresh: fresh, workspace: workspace,
         state: "starting", url: None, user_code: None, error: None,
+        callback_error: None,
         started_at: now, expires_at: now + PROFILE_LOGIN_TIMEOUT_MS, created: None, create_error: None,
         child: Some(child), event_id: ev_id, out_eof: false, err_eof: false, exited: false, exit_code: None,
         raw_output: "", output: "", opened: opened, page: host_connects::LoginPageLife::new(),
@@ -715,7 +723,8 @@ fn ProfileLogins::drain_login_page_urls(self : ProfileLogins) -> Bool {
       if self.on_login_page_url(id, st.run_id, tab_url) { changed = true }
     }
   }
-  if let Some(e) = self.pool_login {
+  for lid in self.pool_logins.keys() {
+    let e = self.pool_logins[lid]
     if e.ended.is_none() {
       if let Some(p) = self.pending.get(e.key) {
         if p.event_id == e.run && p.runtime == "agy" && p.state == "needs_code" {
@@ -1019,7 +1028,7 @@ fn ProfileLogins::close(self : ProfileLogins) -> Unit {
   self.pending.clear()
   self.interactive.clear()
   self.events.clear()
-  self.pool_login = None
+  self.pool_logins.clear()
   self.sync_update_hold()
 }
 

@@ -160,7 +160,7 @@ pub fn ClientCore::refs_keep(self : ClientCore, added : Array[(String, String)],
     for j in from..<all.length() {
       pairs.push(base_codec::json_arr([base_codec::json_str(all[j].0), base_codec::json_str(all[j].1)]))
     }
-    if store::put_workspace_pref(self.db, ws, "links", base_codec::json_stringify(base_codec::json_arr(pairs))) is sql::SqlResult::Ok(_) {
+    if self.put_workspace_pref_soon(ws, "links", base_codec::json_stringify(base_codec::json_arr(pairs))) is sql::SqlResult::Ok(_) {
       self.device_touch("boardDrafts")
     }
   }
@@ -459,10 +459,12 @@ pub fn ClientCore::refs_opened(self : ClientCore, station : String, key : String
   }
   let raw = base_codec::json_stringify(base_codec::json_arr(arr))
   // (where the page was only: committed with the account's deferred transaction, never a commit of its own)
+  let before_write = self.db.write_generation()
   let saved = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     store::put_workspace_pref_in_burst(b, ws, "opened", raw)
   })
   if saved is sql::SqlResult::Ok(_) {
+    self.advance_group_write(before_write)
     self.device_touch("chatSearch")
     self.push_subs_where(fn(t : protocol::Topic) -> Bool {
       if t.name != "chatSearch" {

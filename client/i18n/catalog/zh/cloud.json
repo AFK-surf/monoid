@@ -58,6 +58,8 @@
   "cloud.install.where.wslKeep": "当前为 Windows 上的 WSL：没有打开的 WSL 窗口时，Windows 会停止 WSL，station 也随之停止。如需保持运行，让 Windows 在登录时执行：wsl.exe -d {distro} --exec sleep infinity",
   "cloud.install.where.wslKept": "登录 Windows 时将在后台启动 WSL（{distro}）并保持运行，station 随之保持在线（通过启动文件夹中的 stillfail-station-{distro}.vbs，删除该文件即可停止自动启动）",
   "cloud.install.where.wslSystemd": "当前为 Windows 上的 WSL，且未启用 systemd：station 当前在后台运行，但会随 WSL 停止而停止。如需保持运行：在 /etc/wsl.conf 中添加 [boot] 和 systemd=true 两行（需 sudo 编辑），在 Windows 的 PowerShell 中执行 wsl --shutdown，然后打开 WSL 重新运行此安装命令。",
+  "cloud.login.afk.continue": "使用 {name} 账号继续",
+  "cloud.login.afk.unavailable": "暂时无法使用 {name} 登录。请稍后再试，或选择其他登录方式。",
   "cloud.login.apple.continue": "使用 Apple 账号继续",
   "cloud.login.appleLink.sent": "检测到已有使用 {email} 的账号。我们已向该邮箱发送 6 位验证码（10 分钟内有效），验证后即可将 Apple 登录关联到原账号",
   "cloud.login.appleLink.submit": "验证并关联",

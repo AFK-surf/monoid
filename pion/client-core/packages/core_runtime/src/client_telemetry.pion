@@ -21,7 +21,11 @@ struct ClientTelemetry {
 }
 
 fn ClientTelemetry::new() -> ClientTelemetry {
-  ClientTelemetry::{ generation: 0L, due: None, retry: 0L, unsent: [], sending: None, steps: CoreSteps::new() }
+  ClientTelemetry::sharing_steps(CoreSteps::new())
+}
+
+fn ClientTelemetry::sharing_steps(steps : CoreSteps) -> ClientTelemetry {
+  ClientTelemetry::{ generation: 0L, due: None, retry: 0L, unsent: [], sending: None, steps }
 }
 
 fn ClientTelemetry::clear(t : ClientTelemetry, generation : Int64) -> Unit {

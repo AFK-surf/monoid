@@ -11,6 +11,18 @@ let WS_RECORDS_SCHEMA_REV : String = "CREATE INDEX IF NOT EXISTS ws_records_ws_r
 let WS_RECORDS_SCHEMA_LOOKUP : String = "CREATE INDEX IF NOT EXISTS ws_records_ws_lookup ON ws_records(ws, kind, scope, owner, deleted_at, rank)"
 let WS_RECORDS_COLUMNS : String = "kind, scope, owner, id, rank, body_json, updated_at, updated_by, rev, deleted_at"
 
+let WS_RECORDS_DIGEST_COLUMNS : String = "kind, scope, owner, id, updated_at, updated_by, deleted_at"
+
+struct WsRecordDigest {
+  kind : String
+  realm : String
+  owner : String
+  id : String
+  updated_at : Int64
+  updated_by : String
+  deleted : Bool
+}
+
 struct WsRecordsStore {
   path : String
   mut db : Option[sql_db::Db]
@@ -22,6 +34,7 @@ fn wsr_err(e : sql_db::SqlError) -> String { e.message }
 
 fn ws_records_ensure(db : sql_db::Db) -> Result[Unit, String] {
   let _ = db.exec("PRAGMA journal_mode = WAL")
+  let _ = db.exec("PRAGMA synchronous = NORMAL")
   let _ = db.exec("PRAGMA busy_timeout = 1000")
   let version = match db.all("PRAGMA user_version", []) {
     Ok(rows) if rows.length() > 0 => sql_db::row_int(rows[0], "user_version")
@@ -201,26 +214,36 @@ fn WsRecordsStore::read(self : WsRecordsStore, ws : String, viewer : String, kin
   Ok(base_codec::json_obj([("rev", base_codec::json_int64(rev)), ("viewer", base_codec::json_str(viewer)), ("rows", base_codec::json_arr(rows))]))
 }
 
+fn WsRecordsStore::get_row(self : WsRecordsStore, ws : String, kind : String, realm : String, owner : String, id : String) -> Result[Option[ws_records::WireRow], String] {
+  let db = match self.open() { Ok(d) => d; Err(e) => return Err(e) }
+  wsr_get(db, ws, kind, realm, owner, id)
+}
+
 /// Every row of `ws` said in short (`wsRecords.digest`).
-fn WsRecordsStore::digest(self : WsRecordsStore, ws : String) -> Result[Array[ws_records::WireRow], String] {
+fn WsRecordsStore::digest(self : WsRecordsStore, ws : String) -> Result[Array[WsRecordDigest], String] {
   let db = match self.open() { Ok(d) => d; Err(e) => return Err(e) }
   match db.all(
-    "SELECT " + WS_RECORDS_COLUMNS + " FROM ws_records WHERE ws = ? ORDER BY kind, scope, owner, id LIMIT " + (ws_records::WS_RECORDS_READ_MOST * 4).to_string(),
+    "SELECT " + WS_RECORDS_DIGEST_COLUMNS + " FROM ws_records WHERE ws = ? ORDER BY kind, scope, owner, id LIMIT " + (ws_records::WS_RECORDS_READ_MOST * 4).to_string(),
     [base_codec::json_str(ws)],
   ) {
     Ok(list) => {
-      let out : Array[ws_records::WireRow] = []
-      for raw in list { out.push(wsr_row(raw)) }
+      let out : Array[WsRecordDigest] = []
+      for raw in list {
+        out.push(WsRecordDigest::{
+          kind: wsr_text(raw, "kind"), realm: wsr_text(raw, "scope"), owner: wsr_text(raw, "owner"), id: wsr_text(raw, "id"),
+          updated_at: wsr_int(raw, "updated_at").unwrap_or(0L), updated_by: wsr_text(raw, "updated_by"), deleted: wsr_int(raw, "deleted_at").is_some(),
+        })
+      }
       Ok(out)
     }
     Err(e) => Err(e.message)
   }
 }
 
-fn wsr_digest_line(r : ws_records::WireRow) -> base_codec::Json {
+fn wsr_digest_line(r : WsRecordDigest) -> base_codec::Json {
   base_codec::json_arr([
     base_codec::json_str(r.kind), base_codec::json_str(r.realm), base_codec::json_str(r.owner), base_codec::json_str(r.id),
-    base_codec::json_int64(r.updated_at), base_codec::json_str(r.updated_by), base_codec::json_bool(r.deleted_at.is_some()),
+    base_codec::json_int64(r.updated_at), base_codec::json_str(r.updated_by), base_codec::json_bool(r.deleted),
   ])
 }
 

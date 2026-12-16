@@ -25,7 +25,7 @@ fn FbRig::open_live(self : FbRig, path : String, lives : Array[Int], heads : Arr
     None => panic("the wrapping opens live")
   }
   let _ = self.h.rt.fork_quiet_named("events", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    open(path, headers, fn(_) { heads[0] += 1 }, fn(_) {}, fn() -> Unit { lives[0] += 1 }, fn(ex : effect::Exit[Unit]) -> Unit {
+    open(path, headers, fn(_) { heads[0] += 1 }, fn(_) {}, fn() -> Unit { lives[0] += 1 }, fn() -> Unit {}, fn(ex : effect::Exit[Unit]) -> Unit {
       self.ended.push(ex)
       k(effect::Exit::Succeeded(()))
     })

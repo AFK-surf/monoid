@@ -1,5 +1,5 @@
 /* Pure-Pion native reader for `pion/app/screens/text-mac.textrec`
- * (`apps/mbui/src/sfscreens/text.mbt` parity without committing a 5.3 MB generated blob). */
+ * (`sfscreens/text.mbt` parity without committing a 5.3 MB generated blob). */
 
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L

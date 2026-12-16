@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "core"
 import "player"
+import "settings"
 import "sfbase"
 import "signals"
 import "ui"
@@ -745,7 +746,7 @@ let init_fixture : Unit = {
 }
 
 // origin: fixture.mbt:3165:1:61:61
-let fixture_experimental_features : Array[(String, Bool)] = [("board", false), ("cmdQuote", false), ("plugins", false), ("commaLook", false), ("winTextPolish", false), ("telegram", false), ("inbox", false), ("remoteWorkspace", false)]
+let fixture_experimental_features : Array[(String, Bool)] = [("board", false), ("cmdQuote", false), ("plugins", false), ("commaLook", false), ("winTextPolish", false), ("telegram", false), ("inbox", false), ("remoteWorkspace", false), ("agentClickModel", false), ("arcSidebar", false)]
 
 // origin: fixture.mbt:3174:1:45:45
 let fixture_beta_features : Array[String] = ["backupSlowTiming"]
@@ -811,6 +812,7 @@ pub let fx_key_unlisted : Array[String] = ["chat.said.prev", "chat.said.next", "
 // origin-probes: mbt_val_set_probe=7:22,8:22,9:13
 let init_made : Unit = {
   sfbase::made_reset.v = fixture_reset
+  settings::register_fixture_reset()
   // (the parts a fixture mode opens the app over: sfapp's fixture_open.pion, never naming this package)
   sfbase::made_kit.v = Some(made_kit())
   sfbase::made_frame.v = fn(c) {
@@ -1239,3 +1241,103 @@ let fixture_terminal_made_screen : String = "\u{1b}[32m~/still.fail/app\u{1b}[0m
 // (remote_folders_fixture.pion: 远程's folders and bookmarks as the made-up core keeps them, put back as a fixture is
 // made: fix_records_seed)
 let fix_records : Array[codec::Json] = []
+
+// origin: folders_fixture.pion
+pub let fx_arc_on : signals::Ref[Bool] = signals::ref_new(false)
+
+// origin: folders_fixture.pion
+pub let fx_arc_zero : signals::Ref[Bool] = signals::ref_new(false)
+
+// origin: folders_fixture.pion
+let fx_arc_folders : collections::OrderedMap[String, String] = collections::ordered_map_new()
+
+// origin: folders_fixture.pion
+let fx_arc_gone : collections::OrderedSet[String] = collections::ordered_set_from_array([])
+
+// origin: folders_fixture.pion
+let fx_arc_sessions : collections::OrderedMap[String, String] = collections::ordered_map_new()
+
+// origin: folders_fixture.pion
+// (the Arc sidebar's top: each workspace's order, what it showed last, the chats pinned here, their ids by session, the
+// titles a mode pins first, and each chat.pin asked)
+pub let fx_arc_top : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
+let fx_arc_top_shown : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
+let fx_arc_pinned : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+let fx_arc_ids : collections::OrderedMap[String, (String, String)] = collections::ordered_map_new()
+pub let fx_arc_pin_titles : Array[String] = []
+pub let fx_arc_pins : Array[codec::Json] = []
+// (each folder's own mark, and each project.updateInfo asked)
+pub let fx_arc_icons : collections::OrderedMap[String, String] = collections::ordered_map_new()
+pub let fx_arc_infos : Array[codec::Json] = []
+
+// origin: folders_fixture.pion
+let fx_arc_loose : Array[(String, Double, String)] = []
+
+// origin: folders_fixture.pion
+pub let fx_arc_plan_ms : signals::Ref[Double] = signals::ref_new(900.0)
+
+// origin: folders_fixture.pion
+pub let fx_arc_apply_ms : signals::Ref[Double] = signals::ref_new(140.0)
+
+// origin: folders_fixture.pion
+pub let fx_arc_plan_says : signals::Ref[String] = signals::ref_new("")
+
+// origin: folders_fixture.pion
+let fx_arc_used : collections::OrderedSet[String] = collections::ordered_set_from_array([])
+
+// origin: folders_fixture.pion
+pub let fx_arc_last_apply : Array[codec::Json] = []
+
+// origin: folders_fixture.pion
+pub let fx_arc_deletes : Array[String] = []
+
+// origin: folders_fixture.pion
+pub let fx_arc_plan_existing : signals::Ref[Bool] = signals::ref_new(false)
+
+// origin: folders_fixture.pion
+let fx_arc_versions : collections::OrderedMap[String, Double] = collections::ordered_map_new()
+
+// origin: folders_fixture.pion
+pub let fx_arc_unversioned : signals::Ref[String] = signals::ref_new("")
+
+// origin: folders_fixture.pion
+pub let fx_arc_delete_as_of : Array[String] = []
+
+// origin: folders_fixture.pion
+let fx_arc_clock : signals::Ref[Double] = signals::ref_new(1000.0)
+
+// origin: folders_fixture.pion
+let fx_arc_now : collections::OrderedMap[String, (String, Bool)] = collections::ordered_map_new()
+
+// origin: projects_fixture.pion
+let fx_folder_order : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
+
+// origin: projects_fixture.pion
+let fx_folder_natural : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
+
+// origin: projects_fixture.pion
+pub let fx_reorders : Array[codec::Json] = []
+
+// origin: projects_fixture.pion
+pub let fx_list_display : signals::Ref[String] = signals::ref_new("")
+
+// origin: folders_fixture.pion
+pub let fx_arc_keyed : signals::Ref[String] = signals::ref_new("")
+
+// origin: projects_fixture.pion
+let fx_folder_order_most : Int = 200
+
+// origin: projects_fixture.pion
+let fx_thread_keys : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
+
+// origin: folders_fixture.pion
+pub let fx_arc_plan_extra : Array[codec::Json] = []
+
+// origin: projects_fixture.pion
+pub let fx_classifies : Array[codec::Json] = []
+
+// origin: projects_fixture.pion
+pub let fx_classify_refuse : signals::Ref[Bool] = signals::ref_new(false)
+
+// origin: projects_fixture.pion
+pub let fx_classify_refuse_wait : signals::Ref[Double] = signals::ref_new(300.0)

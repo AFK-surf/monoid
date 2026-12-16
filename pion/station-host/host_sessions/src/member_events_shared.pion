@@ -9,6 +9,7 @@ import "sql_db"
 // handover display-name preservation (`station/src/api/events.ts`).
 
 pub struct SharedOfDone {
+  pub dirty_gen : Int64
   pub seq : Int64
   pub is_baseline : Bool
   pub ok : Bool
@@ -16,6 +17,7 @@ pub struct SharedOfDone {
 }
 
 struct SharedOfJob {
+  dirty_gen : Int64
   data : String
   db_path : String
   names : ImmArray[(String, String)]
@@ -32,6 +34,7 @@ struct SharedOfJob {
 fn SharedOfJob::deliver(self : SharedOfJob, done : SharedOfDone) -> Unit {
   let _ = self.reply.send(
     SharedOfDone::{
+      dirty_gen: done.dirty_gen,
       seq: done.seq,
       is_baseline: done.is_baseline,
       ok: done.ok,
@@ -63,11 +66,11 @@ fn SharedOfJob::execute(self : SharedOfJob, conn : ReadConn, now_ms : Int64, bri
   }
   let rep = answer_read_at_with_cancel(conn, self.data, names_map, "zh", "sharedOf", fields, now_ms, self.cancel, bring=bring)
   let ok = rep.status == 200
-  self.deliver(SharedOfDone::{ seq: self.seq, is_baseline: self.is_baseline, ok, body: rep.body })
+  self.deliver(SharedOfDone::{ dirty_gen: self.dirty_gen, seq: self.seq, is_baseline: self.is_baseline, ok, body: rep.body })
 }
 
 fn SharedOfJob::refuse(self : SharedOfJob) -> Unit {
-  self.deliver(SharedOfDone::{ seq: self.seq, is_baseline: self.is_baseline, ok: false, body: "station stopping" })
+  self.deliver(SharedOfDone::{ dirty_gen: self.dirty_gen, seq: self.seq, is_baseline: self.is_baseline, ok: false, body: "station stopping" })
 }
 
 struct PendingLocalOpen {
@@ -78,6 +81,9 @@ struct PendingLocalOpen {
 }
 
 struct SharedEventsState {
+  mut dirty_gen : Int64
+  mut flushed_gen : Int64
+  mut shared_waiters : Array[SharedFlushWaiter]
   mut told : Option[Map[String, String]]
   mut reading : Bool
   mut seq : Int64
@@ -100,6 +106,9 @@ struct SharedEventsState {
 
 fn SharedEventsState::new() -> SharedEventsState {
   SharedEventsState::{
+    dirty_gen: 0L,
+    flushed_gen: 0L,
+    shared_waiters: [],
     told: None,
     reading: false,
     seq: 0L,
@@ -239,19 +248,8 @@ fn MemberEvents::clear_shared_pending(self : MemberEvents) -> Unit {
   self.shared.pending_thread_set.clear()
 }
 
-fn MemberEvents::shared_has_pending(self : MemberEvents) -> Bool {
-  self.shared.pending_whole || self.shared.pending_sessions.length() > 0 || self.shared.pending_threads.length() > 0
-}
-
-fn MemberEvents::shared_listening(self : MemberEvents) -> Bool {
-  self.clients.length() > 0 || self.local_clients.length() > 0 || self.listened > 0L || self.shared.pending_opens.length() > 0 || self.shared.pending_local_opens.length() > 0
-}
-
-fn MemberEvents::shared_has_work(self : MemberEvents) -> Bool {
-  self.shared.pool.is_some() && self.shared.told.is_some() && !self.shared.reading && self.shared_has_pending() && self.shared_listening()
-}
-
 fn MemberEvents::queue_shared_dirty(self : MemberEvents, sessions : Array[String], threads : Array[Int64], whole : Bool) -> Unit {
+  if whole || sessions.length() > 0 || threads.length() > 0 { self.shared.dirty_gen += 1L }
   if whole {
     self.shared.pending_whole = true
   }
@@ -368,6 +366,8 @@ fn MemberEvents::reset_shared(self : MemberEvents) -> Unit {
   self.shared.inflight_done = None
   self.shared.seq += 1L
   self.clear_shared_pending()
+  self.cancel_shared_waiters()
+  self.shared.flushed_gen = self.shared.dirty_gen
   self.reset_sessions()
   self.drain_pending_opens_503()
 }
@@ -445,6 +445,7 @@ fn MemberEvents::submit_shared_job(
   let reply : Channel[SharedOfDone] = Channel::new(1)
   let cancel = host_runtime::CancelToken::new()
   let job = SharedOfJob::{
+    dirty_gen: self.shared.dirty_gen,
     data: own_str(self.data),
     db_path: own_str(self.data + "/stillfail.db"),
     names: names_copy.to_imm(),
@@ -644,9 +645,17 @@ fn MemberEvents::shared_read_done(
       let _ = loc.ch.send(self.open_local(loc.query, loc.last_id, loc.out, had_shared=false))
     }
     // Changes that arrived while the initial baseline read was in flight flush immediately.
-    self.flush_shared()
+    if !self.shared_listening() {
+      self.cancel_shared_waiters()
+    } else if self.shared_has_pending() {
+      self.flush_shared()
+    } else {
+      self.resolve_shared_waiters_up_to(self.shared.flushed_gen)
+    }
   } else {
     self.apply_shared_diff(read_json)
+    if done.dirty_gen > self.shared.flushed_gen { self.shared.flushed_gen = done.dirty_gen }
+    self.resolve_shared_waiters_up_to(self.shared.flushed_gen)
     self.flush_shared()
   }
 }
@@ -687,7 +696,10 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
           self.overview_soon()
         }
         match base_codec::json_get(c, "pending") {
-          Some(p) => self.tell("session-pending", base_codec::json_obj([("key", str(c, "key")), ("pending", p)]), sees("session", str(c, "key")), None)
+          Some(p) => {
+            if k != "" { self.shared.sessions.taken.set(k, self.shared.sessions.taken.get(k).unwrap_or(0L) + 1L) }
+            self.tell("session-pending", base_codec::json_obj([("key", str(c, "key")), ("pending", p)]), sees("session", str(c, "key")), None)
+          }
           None => ()
         }
       }
@@ -731,6 +743,11 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
       Some(base_codec::Json::Str("threadRemoved")) => {
         whole = true
         self.tell("thread-removed", base_codec::json_obj([("id", str(c, "id"))]), sees("ws", str(c, "ws")), None)
+      }
+      // A chat's letters kept in their own log, told as GET /threads/:id/letters has them (events.ts `letters`).
+      Some(base_codec::Json::Str("letters")) => match base_codec::json_get(c, "letters") {
+        Some(base_codec::Json::Arr(ls)) if ls.length() > 0 => self.tell("letters", base_codec::json_obj([("id", str(c, "id")), ("letters", base_codec::json_arr(ls))]), sees("thread", str(c, "id")), None)
+        _ => ()
       }
       Some(base_codec::Json::Str("moved")) => {
         let _ = self.samples.session_ws.remove(field(c, "key"))

@@ -103,11 +103,41 @@ fn same_moved(a : MovedTo, b : MovedTo) -> Bool {
   a.came == b.came
 }
 
+fn cached_move(db : sql::Sql, key : String) -> Option[Option[MovedTo]] {
+  match row_cache_get_opt_str(db, "moved_target", "moved", key) {
+    Some(None) => return Some(None)
+    Some(Some(text)) => if parsed_opt(Some(text)) is Some(base_codec::Json::Arr(row)) {
+      let thread = match sql::col_opt_int64(row, 1) { Some(t) => Some(t.to_int()); None => None }
+      let there = match sql::col_opt_int64(row, 2) { Some(t) => Some(t.to_int()); None => None }
+      return Some(Some(MovedTo::{ station: sql::col_text(row, 0), thread, there, at: sql::col_opt_int64(row, 3), came: sql::col_int(row, 4) != 0 }))
+    }
+    _ => ()
+  }
+  None
+}
+
+fn cache_move(db : sql::Sql, gen : Int64, key : String, found : Option[MovedTo]) -> Unit {
+  let value = match found {
+    None => None
+    Some(m) => Some(base_codec::json_stringify(base_codec::json_arr([
+      base_codec::json_str(m.station), opt_int_param(m.thread), opt_int_param(m.there), opt_int64_param(m.at), base_codec::json_bool(m.came),
+    ])))
+  }
+  row_cache_put_opt_str_read(db, "moved_target", "moved", gen, key, value)
+}
+
 /// Read the `moved` target for `(station, session)`, if any.
 pub fn get_moved(db : sql::Sql, station : String, session : String) -> sql::SqlResult[Option[MovedTo]] {
-  row_typed(db, sql_moved_get(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)], fn(r : sql::SqlRow) -> MovedTo {
+  let key = open_reads_key(station, session)
+  if cached_move(db, key) is Some(hit) { return sql::SqlResult::Ok(hit) }
+  let gen = db.table_generation("moved")
+  let result = row_typed(db, sql_moved_get(), [sql::SqlParam::Text(station), sql::SqlParam::Text(session)], fn(r : sql::SqlRow) -> MovedTo {
     MovedTo::{ station: r.col_text(0), thread: opt_row_int(r, 1), there: opt_row_int(r, 2), at: r.col_opt_int64(3), came: r.col_int(4) != 0 }
   })
+  if result is sql::SqlResult::Ok(found) {
+    cache_move(db, gen, key, found)
+  }
+  result
 }
 
 /// The origin station and session of each moved chat in the list.
@@ -193,6 +223,7 @@ pub fn resolve_chat_now(
   station : String,
   session : String,
   checked : Option[(String, String, Option[Int]) -> Bool] = None,
+  out_first_miss : Option[Array[Bool]] = None,
 ) -> sql::SqlResult[Option[ChatLocation]] {
   let mut at = station
   let mut thread : Option[Int] = None
@@ -207,7 +238,11 @@ pub fn resolve_chat_now(
     }
     match get_moved(db, at, session) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(None) => break
+      sql::SqlResult::Ok(None) => {
+        // Neither a denied read nor a cycle proves the origin has no move.
+        if at == station && out_first_miss is Some(out) { out.push(true) }
+        break
+      }
       sql::SqlResult::Ok(Some(to)) => {
         if seen.get(to.station).is_some() {
           return sql::SqlResult::Ok(None)
@@ -234,15 +269,17 @@ pub fn resolve_chat_now(
 pub fn moved_stations_for(db : sql::Sql, targets : Array[(String, String)]) -> sql::SqlResult[Map[String, String]] {
   let out : Map[String, String] = Map::new()
   if targets.length() == 0 { return sql::SqlResult::Ok(out) }
-  let pairs : Array[base_codec::Json] = []
+  let pairs : Array[(String, String)] = []
   let asked : Map[String, Bool] = Map::new()
   for pair in targets {
     let k = pair.0 + "\u{1}" + pair.1
     if asked.contains(k) { continue }
     asked.set(k, true)
-    pairs.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_str(pair.1)]))
+    pairs.push(pair)
   }
-  match db.query_each(sql_moved_stations_for(), [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))], fn(r : sql::SqlRow) -> Bool {
+  let (single, params) = opened_key_params(pairs)
+  let stmt = if single { sql_moved_stations_for_station() } else { sql_moved_stations_for() }
+  match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
     out.set(r.col_text(0) + "\u{1}" + r.col_text(1), r.col_text(2))
     true
   }) {
@@ -262,17 +299,30 @@ pub fn sql_moved_stations_for() -> String {
   "(SELECT 1 FROM moved m WHERE m.station=opened_path.station AND m.session=opened_path.session)"
 }
 
+/// One station and a flat list of sessions, both bound directly to the primary key.
+pub fn sql_moved_stations_for_station() -> String {
+  "WITH RECURSIVE opened_path(origin, session, station) AS (" +
+  "SELECT m.station, m.session, m.there_station FROM (SELECT 1 FROM moved WHERE station = ?1 LIMIT 1) CROSS JOIN json_each(?2) AS k CROSS JOIN moved AS m WHERE m.station = ?1 AND m.session = k.value UNION " +
+  "SELECT opened_path.origin, opened_path.session, m.there_station FROM opened_path JOIN moved m ON m.station=opened_path.station AND m.session=opened_path.session) " +
+  "SELECT origin, session, station FROM opened_path WHERE origin<>station AND NOT EXISTS " +
+  "(SELECT 1 FROM moved m WHERE m.station=opened_path.station AND m.session=opened_path.session)"
+}
+
 /// Resolve where `(station, thread)` lives now via `moved` hops (`data.ts chatNow(station, { thread })`).
 pub fn resolve_chat_now_by_thread(
   db : sql::Sql,
   station : String,
   thread : Int,
   checked : Option[(String, String, Option[Int]) -> Bool] = None,
+  out_first_miss : Option[Array[Bool]] = None,
 ) -> sql::SqlResult[Option[ChatLocation]] {
   let session = match get_moved_session_by_thread(db, station, thread) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(Some(s)) => s
-    sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok(None) => {
+      if out_first_miss is Some(out) { out.push(true) }
+      return sql::SqlResult::Ok(None)
+    }
   }
   resolve_chat_now(db, station, session, checked=checked)
 }
@@ -370,4 +420,158 @@ fn moved_hops_of(edges : Map[String, String], order : Array[(String, String)]) -
     }
   }
   out
+}
+
+/// Nonempty, distinct misses. Only mixed batches need a station on every key.
+fn opened_key_params(keys : Array[(String, String)]) -> (Bool, Array[sql::SqlParam]) {
+  let station = keys[0].0
+  let mut single = true
+  for key in keys {
+    if key.0 != station {
+      single = false
+      break
+    }
+  }
+  let params : Array[sql::SqlParam] = []
+  let values : Array[base_codec::Json] = []
+  if single {
+    params.push(sql::SqlParam::Text(station))
+    for key in keys { values.push(base_codec::json_str(key.1)) }
+  } else {
+    for key in keys { values.push(base_codec::json_arr([base_codec::json_str(key.0), base_codec::json_str(key.1)])) }
+  }
+  params.push(sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(values))))
+  (single, params)
+}
+
+/// Use the same LIMIT 1 as sql_moved_by_thread. A thread can name more than one session.
+pub fn sql_moved_threads_many() -> String {
+  "SELECT k.key, (SELECT session FROM moved WHERE station = k.value ->> 0 AND thread = k.value ->> 1 LIMIT 1) FROM json_each(?) AS k"
+}
+
+/// Follow only the edges reachable from the missing pairs. UNION stops a cycle and shares
+/// the rest of a route when two paths meet. Each row carries the destination thread of that hop.
+pub fn sql_moved_edges() -> String {
+  "WITH RECURSIVE edges(station, session, there_station, thread, there, at, came) AS (" +
+  "SELECT m.station, m.session, m.there_station, m.thread, m.there, m.at, m.came FROM json_each(?) AS k CROSS JOIN moved AS m " +
+  "WHERE m.station = k.value ->> 0 AND m.session = k.value ->> 1 UNION " +
+  "SELECT m.station, m.session, m.there_station, m.thread, m.there, m.at, m.came FROM edges CROSS JOIN moved AS m " +
+  "WHERE m.station = edges.there_station AND m.session = edges.session) SELECT * FROM edges"
+}
+
+fn move_pairs_param(pairs : Array[base_codec::Json]) -> Array[sql::SqlParam] {
+  [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(pairs)))]
+}
+
+/// Keep the input positions, including thread lookups that found no session.
+fn move_sessions(db : sql::Sql, asks : Array[ChatLocation]) -> sql::SqlResult[Array[Option[String]]] {
+  let sessions : Array[Option[String]] = []
+  let pairs : Array[base_codec::Json] = []
+  let indices : Array[Int] = []
+  let keys : Array[String] = []
+  for i, a in asks {
+    match a.thread {
+      None => sessions.push(Some(a.session))
+      Some(n) => {
+        let key = open_reads_key(a.station, n.to_string())
+        match row_cache_get_opt_str(db, CACHE_MOVED_BY_THREAD, "moved", key) {
+          Some(hit) => sessions.push(hit)
+          None => {
+            indices.push(i)
+            keys.push(key)
+            pairs.push(base_codec::json_arr([base_codec::json_str(a.station), base_codec::json_int(n)]))
+            sessions.push(None)
+          }
+        }
+      }
+    }
+  }
+  if pairs.length() > 0 {
+    let gen = db.table_generation("moved")
+    match db.query_each(sql_moved_threads_many(), move_pairs_param(pairs), fn(r : sql::SqlRow) -> Bool {
+      sessions[indices[r.col_int(0)]] = r.col_opt_text(1)
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => {
+        for j, key in keys {
+          row_cache_put_opt_str_read(db, CACHE_MOVED_BY_THREAD, "moved", gen, key, sessions[indices[j]])
+        }
+      }
+    }
+  }
+  sql::SqlResult::Ok(sessions)
+}
+
+/// Resolve each source by thread if present, else by session. Walk cached prefixes first.
+/// The query returns every remaining edge, so a missing edge also proves a terminal miss.
+/// Keep the query result local for read-only handles and for batches larger than the row cache.
+pub fn resolve_chats_now(db : sql::Sql, asks : Array[ChatLocation]) -> sql::SqlResult[Array[Option[ChatLocation]]] {
+  let sessions = match move_sessions(db, asks) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(s) => s
+  }
+  let out : Array[Option[ChatLocation]] = []
+  let pairs : Array[base_codec::Json] = []
+  let pending : Array[(Int, ChatLocation)] = []
+  for i, a in asks {
+    out.push(None)
+    guard sessions[i] is Some(session) else { continue }
+    let mut at = a.station
+    let mut thread : Option[Int] = None
+    let seen : Map[String, Bool] = Map::new()
+    while true {
+      match cached_move(db, open_reads_key(at, session)) {
+        Some(None) => {
+          if at != a.station { out[i] = Some(ChatLocation::{ station: at, session, thread }) }
+          break
+        }
+        Some(Some(to)) => {
+          if seen.contains(at) { break }
+          seen.set(at, true)
+          at = to.station
+          thread = to.there
+        }
+        None => {
+          pairs.push(base_codec::json_arr([base_codec::json_str(at), base_codec::json_str(session)]))
+          pending.push((i, ChatLocation::{ station: at, session, thread }))
+          break
+        }
+      }
+    }
+  }
+  if pending.length() == 0 { return sql::SqlResult::Ok(out) }
+  let gen = db.table_generation("moved")
+  let edges : Map[String, MovedTo] = Map::new()
+  match db.query_each(sql_moved_edges(), move_pairs_param(pairs), fn(r : sql::SqlRow) -> Bool {
+    edges.set(open_reads_key(r.col_text(0), r.col_text(1)), MovedTo::{
+      station: r.col_text(2), thread: opt_row_int(r, 3), there: opt_row_int(r, 4), at: r.col_opt_int64(5), came: r.col_int(6) != 0,
+    })
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  for key in edges.keys() { cache_move(db, gen, key, edges.get(key)) }
+  for pair in pending {
+    let (i, start) = pair
+    let mut cur = start
+    let seen : Map[String, Bool] = Map::new()
+    while true {
+      let key = open_reads_key(cur.station, cur.session)
+      match edges.get(key) {
+        None => {
+          cache_move(db, gen, key, None)
+          if cur.station != asks[i].station { out[i] = Some(cur) }
+          break
+        }
+        Some(to) => {
+          if seen.contains(cur.station) { break }
+          seen.set(cur.station, true)
+          cur = ChatLocation::{ station: to.station, session: cur.session, thread: to.there }
+        }
+      }
+    }
+  }
+  sql::SqlResult::Ok(out)
 }

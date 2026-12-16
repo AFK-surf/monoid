@@ -211,7 +211,7 @@ pub fn fixture_file(name : String) -> String {
       p
     }
   }
-  // (handed over each time it is asked for: what holds what is handed over, mbui's, is emptied as each Tester starts,
+  // (handed over each time it is asked for: what holds what is handed over, Invar's, is emptied as each Tester starts,
   // whether the file was asked for before that or after)
   ui::add_image(key, png)
   key
@@ -2440,7 +2440,7 @@ pub fn table_long_md() -> codec::Json {
 // moved to 00_init_order.pion: fixture_viz_html
 
 ///|
-/// MBUI_FIXTURE=chat-mbui's native mbui widget (.mbui declarative JSON + embedded Wasm 1.0 sandbox controller).
+/// MBUI_FIXTURE=chat-mbui's native widget (.mbui declarative JSON + embedded Wasm 1.0 sandbox controller).
 // moved to 00_init_order.pion: fixture_viz_mbui
 
 ///|
@@ -3169,6 +3169,7 @@ pub fn fixture_station_overview() -> codec::Json {
   o.set("processesText", codec::Json::String("2 个 agent 进程 · 1.1 GB"))
   // its profiles, as the workspace's list has them (the settings' fixture's)
   o.set("profiles", codec::Json::Array(settings::fixture_profiles()))
+  o.set("features", codec::Json::Array([codec::Json::String("plugins")]))
   o.set("updates", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("station")), ("name", codec::Json::String("Station")), ("installed", codec::Json::True), ("version", codec::Json::String("0.1.4765")), ("latest", codec::Json::String("0.1.4765")), ("newer", codec::Json::False), ("channel", codec::Json::String("stable")), ("auto", codec::Json::True), ("updatable", codec::Json::True), ("state", codec::Json::String("idle")), ("checkedAt", codec::Json::Number(Double::from_bits(0x427A14D67A300000UL.reinterpret_as_int64()), Option::None)), ("shownText", codec::Json::String("0.1.4765")), ("tipText", codec::Json::String("已是最新")), ("updatingText", codec::Json::String("正在更新")), ("failedText", codec::Json::String("更新失败"))])), codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("claude")), ("name", codec::Json::String("Claude Code")), ("installed", codec::Json::True), ("version", codec::Json::String("2.1.4")), ("latest", codec::Json::String("2.1.9")), ("newer", codec::Json::True), ("updatable", codec::Json::True), ("state", codec::Json::String("idle")), ("checkedAt", codec::Json::Number(Double::from_bits(0x427A14D67A300000UL.reinterpret_as_int64()), Option::None)), ("shownText", codec::Json::String("2.1.4")), ("tipText", codec::Json::String("")), ("updatingText", codec::Json::String("正在更新")), ("failedText", codec::Json::String("更新失败"))]))]))
   codec::Json::Object(o)
 }

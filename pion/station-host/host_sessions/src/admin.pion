@@ -24,6 +24,7 @@ fn resolve_initial_project(
     Some(_) => return Err("project must be a string or null")
     None => ()
   }
+  if base_codec::json_get(asked, "autoProject") is Some(Bool(false)) { return Ok(None) }
   let pid = preset_id.trim()
   let sub = creator_sub.trim()
   if pid == "" || sub == "" { return Ok(None) }
@@ -52,6 +53,11 @@ fn resolve_initial_project(
 
 // Registers a new session's non-empty initial project in PROJECTS.jsonl and notifies workspace listeners on change
 // (station/src/sessions/lifecycle.ts `registerInitialProjectSoon`).
+// Whether a new chat's project is kept from agents (lifecycle.ts `lockedByOpener`): named by its opener, not a preset's.
+fn opener_locks_project(asked : base_codec::Json, project : Option[String]) -> Bool {
+  base_codec::json_get(asked, "project") is Some(Str(_)) && project.unwrap_or("") != ""
+}
+
 fn register_initial_project(
   db : sql_db::Db,
   events : Option[MemberEvents],
@@ -407,6 +413,8 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     Ok(p) => p
     Err(e) => return project_said(400, e)
   }
+  // (a project the opener named, not a preset's default, is theirs: kept from agents, lifecycle.ts `lockedByOpener`)
+  let lock_project = opener_locks_project(asked, initial_project)
   let cfg = match open_local_config(w, owner.data) {
     Ok(c) => c
     Err(e) => return said(500, e)
@@ -464,9 +472,12 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
       for id in wanted { ids.push(base_codec::json_str(id)) }
       let _ = t.run("UPDATE sessions SET profile_pinned=?,profiles=? WHERE key=?",[base_codec::json_int(if wanted.length()==1 { 1 } else { 0 }),base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids))),base_codec::json_str(key)])?
     }
+    if base_codec::json_get(asked, "autoProject") is Some(Bool(false)) {
+      let _ = t.run("UPDATE threads SET auto_project = 0 WHERE id = ?1", [sql_db::int64_to_json(tid)])?
+    }
     match initial_project {
       Some(p) => {
-        let _ = t.run("UPDATE threads SET project=?1, project_locked=0 WHERE id=?2",[base_codec::json_str(p),sql_db::int64_to_json(tid)])?
+        let _ = t.run("UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked=?2 WHERE id=?3",[base_codec::json_str(p),base_codec::json_int(if lock_project { 1 } else { 0 }),sql_db::int64_to_json(tid)])?
       }
       None => ()
     }

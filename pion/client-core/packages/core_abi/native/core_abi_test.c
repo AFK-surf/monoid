@@ -1,4 +1,4 @@
-// Standalone C ABI integration test against the real `apps/mbui/src/host/core_api.h`.
+// Standalone C ABI integration test against the real `host/core_api.h`.
 // Verifies:
 // 1. 100% compile-time signature match for all 6 `core_api.h` functions.
 // 2. Multi-threaded `start -> concurrent send (json + bytes) -> on_message -> stop` with zero races.

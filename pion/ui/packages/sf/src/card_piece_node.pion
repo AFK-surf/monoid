@@ -110,9 +110,7 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
       _ => Some(r)
     }
   }
-  let flush_piece = fn(card : view::View, corner : Double) {
-    card.clips(.Is(true), loc="src/controls/card_piece_node.pion@ui").lends(flush_list_lent, true).lends(rows_ruled_lent, true) |> ignore
-    held(card, fn() { 0.0 }, fn() { 0.0 })
+  let rule_and_rim = fn(card : view::View, corner : Double) {
     // (the hairline over every row but the card's first, across all of it)
     card.box(fn(rule) {
       rule
@@ -124,16 +122,26 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
     |> ignore
     piece_rim_node(card, top, foot, corner)
   }
+  let flush_piece = fn(card : view::View, corner : Double) {
+    card.clips(.Is(true), loc="src/controls/card_piece_node.pion@ui").lends(flush_list_lent, true).lends(rows_ruled_lent, true) |> ignore
+    held(card, fn() { 0.0 }, fn() { 0.0 })
+    rule_and_rim(card, corner)
+  }
   if parent.lent(panel_in_lent) is Some(p) && !p.small {
     parent.box(made_for=loc, fn(k) {
+      let comma = comma_look_set.untracked()
       style_node(k, fn() {
-        panel_card_ground().then(ui::style(px=room(corner_inset))).then(panel_card_out_node(k))
+        // The rim belongs to the whole card. A border on each piece would double every seam.
+        let ground = if comma { ui::css("w=Full clip bg=Card") } else { panel_card_ground() }
+        ground.then(ui::style(px=room(corner_inset))).then(panel_card_out_node(k))
       }, loc="src/controls/card_piece_node.pion@ui")
       k.grow(.Is(1.0), loc="src/controls/card_piece_node.pion@ui").min_height(.By(fn() { least(look_corner(dialog_card_corner)) }), loc="src/controls/card_piece_node.pion@ui").corners(.By(fn() { corners(look_corner(dialog_card_corner)) }), loc="src/controls/card_piece_node.pion@ui").lends(on_card_lent, true).lends(part_at, PartAt::{ ..at, list: at.look is Look::Wide, card: false })
       |> ignore
+      if comma { k.lends(rows_ruled_lent, true) |> ignore }
       // (what lies on it concentric with the card's corner, its rows the ladder's inset in)
       corner_card_node(k, fn() { look_corner(dialog_card_corner) }, inset=fn() { corner_inset })
       held(k, fn() { if top() { corner_inset } else { 0.0 } }, fn() { if foot() { corner_inset } else { 0.0 } })
+      if comma { rule_and_rim(k, look_corner(dialog_card_corner)) }
     }, loc="src/controls/card_piece_node.pion@ui")
     |> ignore
     return

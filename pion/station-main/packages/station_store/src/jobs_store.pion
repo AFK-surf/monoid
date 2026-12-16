@@ -943,9 +943,11 @@ pub fn add_job_notice(
   at_ms : Int64,
   text : String,
 ) -> Result[Unit, sql_db::SqlError] {
-  with_write_tx(db, "st_install_active_watches", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let added = with_write_tx(db, "st_install_active_watches", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     add_job_notice_in_tx(t,job_id,at_ms,job_notice_text(text))
   })
+  if added is Ok(_) { note_job_notices_changed() }
+  added
 }
 
 pub fn job_notice_text(text : String) -> String {
@@ -961,6 +963,7 @@ pub fn add_job_notice_in_tx(t : sql_db::Db, job_id : String, at_ms : Int64, text
     "DELETE FROM job_notices WHERE job_id = ?1 AND rowid NOT IN (SELECT rowid FROM job_notices WHERE job_id = ?1 ORDER BY at DESC, rowid DESC LIMIT ?2)",
     [base_codec::json_str(job_id), base_codec::json_int(JOB_NOTICES_KEEP)],
   )?
+  note_job_notices_changed()
   Ok(())
 }
 
@@ -1147,7 +1150,9 @@ pub fn prune_expired_jobs_step(
   if candidates.length() == 0 {
     return Ok(0)
   }
-  with_write_tx(db, "st_prune_expired_jobs", fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+  // (said as each row goes and again once committed: a cache's read begun before the commit, on another thread, is
+  // never kept)
+  let pruned = with_write_tx(db, "st_prune_expired_jobs", fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
     let mut deleted = 0
     for i in 0..<candidates.length() {
       let id = row_str(candidates[i], "id", "")
@@ -1160,9 +1165,12 @@ pub fn prune_expired_jobs_step(
       )?
       if n > 0 {
         let _ = t.run(JOBS_PRUNE_DELETE_NOTICES_SQL, [base_codec::json_str(id)])?
+        note_jobs_deleted()
         deleted = deleted + 1
       }
     }
     Ok(deleted)
   })
+  if pruned is Ok(n) && n > 0 { note_jobs_deleted() }
+  pruned
 }

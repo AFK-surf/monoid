@@ -21,6 +21,7 @@ fn est_matches(platform : Int, w : Double, scale : Double, at : sf::ListAt) -> U
     label: "monoid",
     group_kind: "project",
     group_project: Some("monoid"),
+    group_icon: "",
     chat_count: 12,
     running_count: 0,
     alert_count: 0,
@@ -30,6 +31,7 @@ fn est_matches(platform : Int, w : Double, scale : Double, at : sf::ListAt) -> U
     day_breaks: [(0, "今天")],
     items: [],
   }
+  let row_start = signals::ref_new(0.0)
   let lines : Array[(String, view::View)] = []
   let est : signals::Ref[Option[(SidebarEst, SidebarEst)]] = signals::ref_new(Option::None)
   let t = ui::Tester::new(fn(c) {
@@ -50,7 +52,8 @@ fn est_matches(platform : Int, w : Double, scale : Double, at : sf::ListAt) -> U
     line("head", fn(l) { sf::list_heading_node(l, fn() { "今天" }, at) })
     line("group", fn(l) { list_day_or_group_heading_node(l, src, "ws-est", fn() { "project:monoid" }, fn() { [day] }, fn() { true }, at, tips, fn(_) { () }) })
     line("more", fn(l) { list_group_more_node(l, fn() { sf::t("web-main.projects.group_more", args=[("n", "9")]) }, fn() { () }) })
-    root.reacts(fn() { (sidebar_est(false, root.words_scale()), sidebar_est(true, root.words_scale())) }, fn(e) { est.v = Some(e) })
+    root.reacts(fn() { sf::list_line_in(at) + sf::list_row_start(at) }, fn(x) { row_start.v = x })
+    root.reacts(fn() { (sidebar_est(false, root.words_scale(), at), sidebar_est(true, root.words_scale(), at)) }, fn(e) { est.v = Some(e) })
   }, w=w, h=600.0, platform=platform, scale=scale, loc="src/sfpages/sidebar_est_wbtest_test.pion:1@stillfail")
   for words in [1.0, 1.3] {
     t.set_font_scale(words)
@@ -61,6 +64,11 @@ fn est_matches(platform : Int, w : Double, scale : Double, at : sf::ListAt) -> U
     }
     for kl in lines {
       let (kind, l) = kl
+      if kind == "group" && platform == 2 && at == .Side {
+        let title = collections::opt_unwrap(t.rect_of("monoid"))
+        let start = l.rect().0 + row_start.v
+        if (title.0 - start - 22.0).abs() > 0.5 { panic("touch folder title at \{title.0}, start \{start}") }
+      }
       let h = l.rect().3
       let want = match kind {
         "sub" => sidebar_sub_tall(grouped, "今天")
@@ -84,6 +92,7 @@ test "the chats' list counts a heading, a day under a project and 还有 N 个�
   sfbase::reset()
   est_matches(1, 351.0, 3.25, .Whole)
   est_matches(0, 320.0, 2.0, .Side)
+  est_matches(2, 320.0, 2.0, .Side)
   // (by key: a chat's row and the rest as est_by counts them)
   let e = SidebarEst::{ head: 1.0, sub: 2.0, more: 3.0, sub_pad: 8.0, scale: 1.0, redone: 0 }
   let sub_of = fn(label : String) { if label == "今天" { 2.5 } else { 0.0 } }
@@ -112,7 +121,7 @@ test "the chats' list counts anew what it never measured as the tree measures wo
     c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
   }, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
-    kept.v = Some((sidebar_est_kept(root, fn() { true }), root))
+    kept.v = Some((sidebar_est_kept(root, fn() { true }, .Whole), root))
   }, w=351.0, h=600.0, platform=1, scale=3.25, loc="src/sfpages/sidebar_est_wbtest_test.pion:3@stillfail")
   t.run_for(ui::move_most_ms)
   let (k, root) = match kept.v {
@@ -260,4 +269,24 @@ test "a grouped list scrolled both ways says each day under a project as its key
   sfbase::projects_reset()
   sfbase::reset()
   reset()
+}
+
+///|
+test "a sticky unclassified heading disables its new chat shortcut as it fades" {
+  sf::set_words(sfbase::fill)
+  let src = proj_test_source(fn(_, _) { Option::None })
+  for alpha in [1.0, 0.5] {
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+    }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let tips = sf::TipLayer::new(fn() { Option::None })
+      root.box(fn(line) {
+        list_day_or_group_heading_node(line, src, "ws-est", fn() { "unclassified" }, fn() { [] }, fn() { true }, .Side, tips, fn(_) { () }, new_chat=true, push_alpha=fn() { alpha })
+      }) |> ignore
+    }, w=288.0, h=100.0, platform=0)
+    t.run_for(ui::move_most_ms)
+    if t.get(.Button, label=sf::t("web-main.folders.new_chat")).disabled != (alpha < 0.999) { panic("shortcut at alpha \{alpha}") }
+  }
 }

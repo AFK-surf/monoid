@@ -181,7 +181,7 @@ for platform in $platforms; do
     "monoid android" | "monoid desktop" | "monoid desktop-win" | "monoid desktop-win-arm64") ;;
     monoid\ *) echo "release.sh: monoid releases its apps alone (android, desktop, desktop-win, desktop-win-arm64), not $platform" >&2; exit 2 ;;
   esac
-  # (the Windows app is mbui's, built on Windows: below; ARM64's too, cross-built on x64 Windows)
+  # (the Windows app is Invar's, built on Windows: below; ARM64's too, cross-built on x64 Windows)
   if [ "$platform" = desktop-win ] || [ "$platform" = desktop-win-arm64 ]; then
     case "$(uname -s)" in MINGW* | MSYS*) continue ;; esac
     echo "the Windows app's release requires Windows (Git Bash, MSVC's environment: pion/app/scripts/win.sh)" >&2; exit 1
@@ -237,7 +237,7 @@ for platform in $platforms; do
       # they were (pion/app/packages/stillfail_host/native/stillfail_host_apple.m). Built by pion/app/scripts/beta.sh mac (the core's shell
       # prebuilt). Its zip is named as the
       # Electron app's were (the site's download, /releases/latest/mac, prefers mac/(beta/)latest.json's dmg when present and falls back to file; release-prune.ts keeps both zip and dmg), on two
-      # feeds (scripts/mac-feeds.sh): mbui's own updater's (mac/latest.json, mac/beta/latest.json, an AppRelease: what
+      # feeds (scripts/mac-feeds.sh): the app's own updater's (mac/latest.json, mac/beta/latest.json, an AppRelease: what
       # the core's app.update reads) and electron-updater's (stillfail(-beta)-mac.yml), which moves an installed
       # Electron app over.
       variant=${beta:+beta}
@@ -314,7 +314,7 @@ for platform in $platforms; do
       # pion/app/packages/stillfail_host/native/stillfail_host_win_dir.h), packed in its installer (pion/app/windows/setup.c), which an
       # installed Electron app's updater runs as it ran its own (--updated /S --force-run). Named as the Electron app's
       # were (the site's download, /releases/latest/win(-beta), and release-prune.ts go by the yml's), signed (its .sig,
-      # which that app checks before it runs it), on two feeds (scripts/win-feeds.sh): mbui's own updater's
+      # which that app checks before it runs it), on two feeds (scripts/win-feeds.sh): the app's own updater's
       # (win/latest.json, win/beta/latest.json, an AppRelease carrying the signed words: what the core's app.update
       # takes) and electron-updater's (stillfail(-beta).yml), which moves an installed Electron app over.
       variant=${beta:+beta}
@@ -463,14 +463,22 @@ for platform in $platforms; do
           [ -z "${RELEASE_DIR:-}" ] || put "$out/$file" "${beta:+beta/}$file" application/zip
           node_file="node/node-v$(cat "$root/.node-version")-win-${platform#win32-}.zip"
         else
-          tar -cf "$out/stillfail-station-$platform.tar" -C "$out/$platform" stillfail
-          gzip -6 -c "$out/stillfail-station-$platform.tar" > "$out/$file"
+          archive="$out/stillfail-station-$platform.tar"
+          tar -cf "$archive" -C "$out/$platform" stillfail
+          gzip -6 -c "$archive" > "$out/$file" &
+          gzip_pid=$!
           if command -v xz >/dev/null 2>&1; then
-            xz -6 -T0 -c "$out/stillfail-station-$platform.tar" > "$out/$xz_file"
+            xz -6 -T0 -c "$archive" > "$out/$xz_file" &
           else
-            tar -cJf "$out/$xz_file" -C "$out/$platform" stillfail
+            tar -cJf "$out/$xz_file" -C "$out/$platform" stillfail &
           fi
-          rm -f "$out/stillfail-station-$platform.tar"
+          xz_pid=$!
+          # Reap both readers before removing the tar or reporting either failure.
+          failed=
+          wait "$gzip_pid" || failed=1
+          wait "$xz_pid" || failed=1
+          [ -z "$failed" ] || exit 1
+          rm -f "$archive"
           [ -z "${RELEASE_DIR:-}" ] || { put "$out/$file" "${beta:+beta/}$file" application/gzip; put "$out/$xz_file" "${beta:+beta/}$xz_file" application/x-xz; }
           node_file="node/node-v$(cat "$root/.node-version")-$platform.tar.gz"
         fi

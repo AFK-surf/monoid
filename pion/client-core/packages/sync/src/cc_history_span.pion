@@ -62,6 +62,19 @@ fn ClientCore::cache_step_in_soon_tx[T](self : ClientCore, f : (sql::Burst) -> s
   sql::Burst::new(self.db).in_soon_tx(history_commit_timer(self.rt), f, deadline_ms=deadline)
 }
 
+/// Cache and UI preferences only. Lock, vault and outgoing obligations must commit immediately.
+fn ClientCore::put_workspace_pref_soon(self : ClientCore, ws : String, key : String, raw : String) -> sql::SqlResult[Unit] {
+  self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::put_workspace_pref_in_burst(b, ws, key, raw)
+  })
+}
+
+fn ClientCore::delete_workspace_pref_soon(self : ClientCore, ws : String, key : String) -> sql::SqlResult[Unit] {
+  self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::delete_workspace_pref_in_burst(b, ws, key)
+  })
+}
+
 /// Run a history entries write inside the account's deferred transaction, flushing immediately
 /// if any entry reconciled a user-authored local outbox item.
 fn ClientCore::history_in_tx[T](self : ClientCore, f : (sql::Burst) -> sql::SqlResult[T]) -> sql::SqlResult[T] {
@@ -349,6 +362,7 @@ fn ClientCore::entry_span_committed(
   before_gen : Int64,
   after_gen : Int64,
   committed : Array[(Int, Array[base_codec::Json])],
+  writes : Int = -1,
 ) -> Unit {
   if self.db.is_read_only() { return }
   self.entry_suffix_committed(st, before_gen, after_gen, committed)
@@ -357,7 +371,7 @@ fn ClientCore::entry_span_committed(
   for item in committed {
     for e in item.1 { pairs.push((item.0, j_int(e, "n"))) }
   }
-  self.history.entry_span_committed_pairs(self.db, st, before_gen, after_gen, pairs)
+  self.history.entry_span_committed_pairs(self.db, st, before_gen, after_gen, pairs, writes~)
 }
 
 /// Each INSERT OR REPLACE advances the generation once, as does each `DELETE FROM entry` of one thread whole
@@ -370,11 +384,13 @@ fn HistoryState::entry_span_committed_pairs(
   after_gen : Int64,
   pairs : Array[(Int, Int)],
   removed : Array[Int] = [],
+  writes : Int = -1,
 ) -> Unit {
+  let expected = if writes >= 0 { writes } else { pairs.length() }
   let kept = self.entry_spans
   if db.is_read_only() || kept.length() == 0 { return }
   if self.entry_span_db_id != db.id || self.entry_span_gen != before_gen ||
-  after_gen != db.table_generation("entry") || after_gen - before_gen != (pairs.length() + removed.length()).to_int64() {
+  after_gen != db.table_generation("entry") || after_gen - before_gen != (expected + removed.length()).to_int64() {
     kept.clear()
     return
   }

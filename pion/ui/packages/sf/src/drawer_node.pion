@@ -23,6 +23,22 @@ pub enum DrawerSide {
 }
 
 ///|
+fn drawer_edge_corner(screen_r : Double, inset : Double, fallback : Double) -> Double {
+  let r = screen_r - inset
+  if screen_r <= 0.0 || r < corner_fit.least { fallback } else { r }
+}
+
+///|
+/// Only the two corners along the display edge follow it. A button bar separates the lower one.
+fn drawer_corners(side : DrawerSide, inset : Double, fallback : Double, three_button_nav : Bool) -> (Double, Double, Double, Double) {
+  let edge = fn(i : Int) { drawer_edge_corner(ui::display_corner_at(i), inset, fallback) }
+  match side {
+    Leading => (edge(0), fallback, fallback, if three_button_nav { fallback } else { edge(3) })
+    Trailing => (fallback, edge(1), if three_button_nav { fallback } else { edge(2) }, fallback)
+  }
+}
+
+///|
 /// Geometry and backdrop configuration for `drawer_node`.
 
 #derive(Eq)
@@ -144,6 +160,11 @@ pub fn drawer_node(parent : view::View, open : () -> Bool, label : () -> String,
       .margin(.Is((spec.inset, spec.inset, spec.inset, spec.inset)), loc="src/controls/drawer_node.pion@ui")
       |> ignore
       let surface = if comma_look_set.untracked() { comma_ui::host_surface_decorate(card, ground=panel_ground, radius=look_corner(spec.radius), clips=true) } else { glass::liquid_drawer_surface_decorate(card, radius=look_corner(spec.radius), solid=panel_ground, shadow=glass_overlay_shadow, solid_edge=fn() { (1.0, panel_edge()) }, clips=true) }
+      if signals::untracked(fn() { ui::display_corner_at(0) > 0.0 || ui::display_corner_at(1) > 0.0 || ui::display_corner_at(2) > 0.0 || ui::display_corner_at(3) > 0.0 }) {
+        surface.corners(.By(fn() {
+          Some(drawer_corners(spec.side, spec.inset, look_corner(spec.radius), ui::system_bars().bottom >= sheet_gesture_bar_max))
+        }), loc="src/controls/drawer_node.pion@ui") |> ignore
+      }
       surface
       .offset(.By(fn() {
         let dx = if dr.dragging() {

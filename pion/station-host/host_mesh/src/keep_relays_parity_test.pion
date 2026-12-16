@@ -93,7 +93,7 @@ test "parity(keep-relays): setRelayEntries synced on startup, cleared when ours 
 }
 
 test "parity(keep-relays): ProbeWatch/RelayRanker corroboration, exponential cooldown persistence across restarts, recent reach, and publicRelays wired in Plane" {
-  let dir = "/tmp/krp-watch-" + host_shim::pid().to_string()
+  let dir = station_sys::tmpdir() + "/krp-watch-" + host_shim::pid().to_string()
   let _ = station_sys::mkdir_p(dir + "/run")
   let recover_path = relay_recover_file(dir)
   let _ = station_sys::unlink(recover_path)

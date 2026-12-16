@@ -316,11 +316,22 @@ fn ClientCore::call_projects(self : ClientCore, id : Int64, name : String, param
       let body : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(pname))]
       match base_codec::json_get(params, "note") { Some(v) => body.push(("note", v)); None => () }
       match base_codec::json_get(params, "refs") { Some(v) => body.push(("refs", v)); None => () }
+      // (`icon`: none leaves the folder's, "" clears it; one the station would refuse is refused here)
+      match base_codec::json_get(params, "icon") {
+        Some(v) => match project_icon_asked(v) {
+          Some(i) => body.push(("icon", base_codec::json_str(i)))
+          None => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", "icon")]))))
+        }
+        None => ()
+      }
       let deleting = match base_codec::json_get(params, "delete") { Some(base_codec::Json::Bool(true)) => true; _ => false }
       if deleting {
         body.push(("delete", base_codec::json_bool(true)))
       }
-      self.project_enqueue(id, ws, station_named, base_codec::json_obj(body), params)
+      // (`createOnly`: made only where there is none, by its own route, POST: a station from before refuses it rather
+      // than write over a folder's prompt, and is never asked by PUT instead)
+      let create = !deleting && (match base_codec::json_get(params, "createOnly") { Some(base_codec::Json::Bool(true)) => true; _ => false })
+      self.project_enqueue(id, ws, station_named, base_codec::json_obj(body), params, create~)
       None
     }
     "project.rename" | "project.merge" => {

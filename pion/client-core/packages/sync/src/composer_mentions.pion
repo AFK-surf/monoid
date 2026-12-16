@@ -55,15 +55,21 @@ pub fn ComposerManager::check_revision(
     None => ()
   }
   if mismatch {
-    let keys = self.alias_keys(key)
-    if !self.telling {
-      self.telling = true
-      (self.on_tell)(keys)
-      self.telling = false
-    }
-    return Err(protocol::CoreError::{ code: "draft_changed", message: "draft changed" })
+    return Err(self.draft_changed(key))
   }
   Ok(())
+}
+
+/// `draft_changed` refused of draft `key`, its topic said again as it is: the page refused shows what the draft holds
+/// now, never waiting on a write of its own to bring it.
+fn ComposerManager::draft_changed(self : ComposerManager, key : String) -> protocol::CoreError {
+  let keys = self.alias_keys(key)
+  if !self.telling {
+    self.telling = true
+    (self.on_tell)(keys)
+    self.telling = false
+  }
+  protocol::CoreError::{ code: "draft_changed", message: "draft changed" }
 }
 
 /// `composer.text` with optional encoding version and conditional migration preconditions
@@ -102,18 +108,18 @@ pub fn ComposerManager::text_checked(
   if has_cond {
     match if_draft_id {
       Some(want) => if self.ensure_id(s) != want {
-        return Err(protocol::CoreError::{ code: "draft_changed", message: "draft changed" })
+        return Err(self.draft_changed(key))
       }
       None => ()
     }
     match if_content_rev {
       Some(want) => if s.content_rev != want {
-        return Err(protocol::CoreError::{ code: "draft_changed", message: "draft changed" })
+        return Err(self.draft_changed(key))
       }
       None => ()
     }
     if if_legacy && s.encoding >= DRAFT_ENCODING_SERIALIZED {
-      return Err(protocol::CoreError::{ code: "draft_changed", message: "draft changed" })
+      return Err(self.draft_changed(key))
     }
   }
   let next_enc = match encoding {
@@ -131,7 +137,74 @@ pub fn ComposerManager::text_checked(
   Ok((ver, self.ensure_id(s), s.content_rev, s.encoding))
 }
 
-/// `composer.take` with atomic expected `(draftId, contentRev)` verification.
+/// What draft `key` is at now, as its topic says it (`project_value`): its `draftId` (made where it has none) and
+/// `contentRev`. `None` where it cannot be read.
+pub fn ComposerManager::rev_of(self : ComposerManager, key : String) -> Option[(String, Int)] {
+  match self.try_state_for(key, allow_uncommitted=true) {
+    Some(s) => Some((self.ensure_id(s), s.content_rev))
+    None => None
+  }
+}
+
+/// What draft `key` is at before a write, of what is held in memory alone (`rev_of`'s fields): a draft not held is not
+/// read for it, so a write refused leaves what is held as it was (no other draft let go of for its room). `None` there:
+/// the page has nothing of it newer than its topic, which says what it is.
+pub fn ComposerManager::held_rev_of(self : ComposerManager, key : String) -> Option[(String, Int)] {
+  match self.states.get(self.alias_keys(key)[0]) {
+    Some(s) => Some((self.ensure_id(s), s.content_rev))
+    None => None
+  }
+}
+
+/// Draft `key`'s `version` now, as its topic says it. `None` where it cannot be read.
+pub fn ComposerManager::version_of(self : ComposerManager, key : String) -> Option[Int] {
+  match self.try_state_for(key, allow_uncommitted=true) {
+    Some(s) => Some(s.version)
+    None => None
+  }
+}
+
+/// Compare the visible files and quotes in order. Each quote can own one file.
+/// Reject duplicates and orphans even when the caller supplied just one list.
+fn ComposerState::matches_manifest(
+  s : ComposerState,
+  files : Option[Array[(String, Option[String])]],
+  quotes : Option[Array[(String, String, Option[String])]],
+) -> Bool {
+  let owned : Map[String, String] = Map::new()
+  let mut n = 0
+  for f in s.files {
+    match f.quote {
+      Some(id) => {
+        if owned.contains(id) { return false }
+        owned.set(id, f.id)
+      }
+      None => {
+        if files is Some(xs) {
+          let mode = match f.ref_ { Some(r) => Some(r.mode); None => None }
+          if n >= xs.length() || xs[n].0 != f.id || xs[n].1 != mode { return false }
+        }
+        n += 1
+      }
+    }
+  }
+  if files is Some(xs) && n != xs.length() { return false }
+  if quotes is Some(xs) && xs.length() != s.quotes.length() { return false }
+  for i in 0..<s.quotes.length() {
+    let q = s.quotes[i]
+    let own = owned.get(q.id)
+    if quotes is Some(xs) && (xs[i].0 != q.id || xs[i].1 != q.comment || xs[i].2 != own) {
+      return false
+    }
+    if own.is_some() {
+      let _ = owned.remove(q.id)
+      n += 1
+    }
+  }
+  n == s.files.length()
+}
+
+/// Check all supplied conditions in the same turn, before starting uploads or taking the draft.
 pub fn ComposerManager::take_checked(
   self : ComposerManager,
   key : String,
@@ -141,6 +214,10 @@ pub fn ComposerManager::take_checked(
   words : Option[String] = None,
   expected_draft_id : Option[String] = None,
   expected_content_rev : Option[Int] = None,
+  expected_text : Option[String] = None,
+  expected_files : Option[Array[(String, Option[String])]] = None,
+  expected_quotes : Option[Array[(String, String, Option[String])]] = None,
+  prepare : () -> Bool = fn() { true },
   soon : Option[effect::Runtime] = None,
 ) -> Result[base_codec::Json, protocol::CoreError] {
   if expected_draft_id.is_some() || expected_content_rev.is_some() {
@@ -149,6 +226,19 @@ pub fn ComposerManager::take_checked(
       Err(e) => return Err(e)
     }
   }
+  if expected_text.is_some() || expected_files.is_some() || expected_quotes.is_some() {
+    let s = match self.try_state_for(key) {
+      Some(s) => s
+      None => return Err(protocol::CoreError::{ code: "sql_error", message: "draft read failed" })
+    }
+    if expected_text is Some(text) && self.shown_text_of(key, s) != text {
+      return Err(self.draft_changed(key))
+    }
+    if (expected_files.is_some() || expected_quotes.is_some()) && !s.matches_manifest(expected_files, expected_quotes) {
+      return Err(self.draft_changed(key))
+    }
+  }
+  if !prepare() { return Err(self.draft_changed(key)) }
   match self.take(key, station=station, lang=lang, station_down=station_down, words=words, soon=soon) {
     Some(res) => Ok(res)
     None => Err(protocol::CoreError::{ code: "sql_error", message: "draft read failed" })

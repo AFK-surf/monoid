@@ -1,7 +1,7 @@
-// Minimal stdio JSONL host driver for `apps/mbui/src/host/core_api.h` linking
+// Minimal stdio JSONL host driver for `host/core_api.h` linking
 // real Pion `packages/core_runtime` + real Rust `libstillfail_shell`.
 // Used by `pion/client-core/test/sfreplay-core-traces.test.mjs` to replay real
-// `apps/mbui/e2e/traces/*.trace` flows through the compiled native engine, and by the end-to-end runs' devices
+// `the MoonBit app's e2e/traces/*.trace` flows through the compiled native engine, and by the end-to-end runs' devices
 // (`e2e/pion-core-driver.ts`).
 //
 //   core_runtime_stdio [--mt | --st] <data_dir> <cloud_origin>

@@ -161,6 +161,16 @@ test("newSession applies carried preset_projects preference when projects featur
     assert.equal(t1.project, "monoid");
     assert.ok(!t1.projectLocked);
 
+    const [key, manual] = await newSession(f.hub, {
+      runtime: "claude", model: "claude-opus-4-6", createdBy: "alice@example.com",
+      createdBySub: sub, ws, preset: preset.id, autoProject: false,
+    });
+    assert.equal(manual.project, undefined);
+    assert.ok(!manual.projectLocked);
+    assert.equal(f.hub.store.sessionAutoProject(key), false);
+    assert.equal(f.hub.store.setThreadClassification(manual.id, { project: "monoid" }).thread.project, "monoid");
+    assert.equal(f.hub.store.sessionAutoProject(key), false);
+
     // 2. Explicit cross-project ("") preference -> applied unlocked
     const [, t2] = await newSession(f.hub, {
       runtime: "claude",
@@ -195,7 +205,8 @@ test("newSession applies carried preset_projects preference when projects featur
       project: "invar",
     });
     assert.equal(t4.project, "invar");
-    assert.ok(!t4.projectLocked);
+    // (named by its opener: kept from agents, unlike a preset's default above)
+    assert.equal(t4.projectLocked, true);
   } finally {
     await f.close();
   }

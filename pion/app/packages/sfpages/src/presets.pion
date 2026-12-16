@@ -269,7 +269,7 @@ fn preset_picker_row_node(parent : view::View, name : () -> String, summary : ()
       }
       btn.grow(.Is(1.0), loc="src/sfpages/presets.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/presets.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/presets.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/presets.pion@stillfail") |> ignore
       sf::hover_ground_node(btn, extra=highlighted)
-      sf::rippled_node(btn, press, split_corner, name, loc="src/sfpages/presets.pion@stillfail")
+      sf::rippled_node(btn, press, sf::look_corner(split_corner), name, loc="src/sfpages/presets.pion@stillfail")
       preset_picker_mark_node(btn, dir_name, dir_repo, maker_id, runtime, chosen)
       btn.box(fn(col) {
         col.grow(.Is(1.0), loc="src/sfpages/presets.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/presets.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/presets.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/presets.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/presets.pion@stillfail") |> ignore

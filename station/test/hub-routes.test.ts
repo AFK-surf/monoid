@@ -11,6 +11,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { Admin } from "../src/api/admin.ts";
+import { Events } from "../src/api/events.ts";
 import type { Request } from "../src/api/request.ts";
 import { Jobs } from "../src/jobs/jobs.ts";
 import { tr } from "../src/ops/i18n.ts";
@@ -25,7 +26,7 @@ import { chatMarks, chatRows, chats } from "./reference/views.ts";
 import { marksOf, ownOf, rowsShared } from "./device-rows.ts";
 import { worded } from "../../shared/chat-row.ts";
 import { isDeepStrictEqual } from "node:util";
-import { FakeDriver, settle } from "./hub-fakes.ts";
+import { FakeDriver, settle, testClock } from "./hub-fakes.ts";
 import { referenceAnswersSince } from "./card-answer-reference.ts";
 import { UsageCounter } from "../src/usage/counter.ts";
 import { claudeProject } from "./usage-counter-reference.ts";
@@ -1272,7 +1273,6 @@ test("a device makes the sidebar from the shared list and marks as the station m
     const slack = r.store.openThread("slack:T1", "C1", "9.1", null, "slack:cs:U1");
     r.store.joinThread(slack.id, made[3].key, "cs");
     r.store.insertMessage(newMessage(slack.id, "9.1", "person", "U1", "从 Slack 来的"));
-    r.store.suggestArchive(made[2].key, made[2].thread.id, r.store.lastEntry(made[2].thread.id));
     const station = (await r.ask("GET", "/chats"))[1];
     const shared = (await r.ask("GET", "/chats", undefined, [["shared", "1"]]))[1];
     const [status, answer] = await r.ask("GET", "/chats", undefined, [["marks", "1"]]);
@@ -1496,5 +1496,63 @@ test("session peek and open read fresh origin/main git objects from stale or bar
   } finally {
     await r.close();
     rmSync(away, { recursive: true, force: true });
+  }
+});
+
+test("row writes and keyed retries name a head covering their own viewer mark or shared diff", async () => {
+  const r = rig();
+  const { store, readers, hub, jobs } = r;
+  const events = new Events({
+    readers, subscribe: (cb) => store.subscribe(cb), said: () => [], clock: testClock().clock,
+    host: async () => ({}), jobLog: () => null, logNow: async () => null, sessionExists: (key) => !!store.getSession(key),
+  });
+  const admin = new Admin(readers, { store, events, agents: { hub, jobs } as any });
+  const controller = new AbortController();
+  try {
+    const [, made] = await r.ask("POST", "/sessions", { runtime: "claude" });
+    const session = "/sessions/" + made.key;
+    const thread = "/threads/" + made.thread.id;
+    const write = (method: string, path: string, body: unknown, key: string) =>
+      admin.handle({ method, path, query: [], headers: { "Idempotency-Key": key }, body: Buffer.from(JSON.stringify(body)), viewer, lang: "en" });
+    assert.equal((await write("PUT", thread + "/muted", { muted: true }, "offline")).headers["stillfail-event"], undefined);
+    const [n] = store.insertMessage({ ...newMessage(made.thread.id, "1.4", "agent", made.key, "deploy?"), card: { type: "options", options: [{ label: "no", action: "close" }] } });
+    const answer = await events.open(viewer, "en", false, [], [], null, false, [], false, null, false, { signal: controller.signal });
+    const frames: string[] = [];
+    const pump = (async () => { for await (const b of answer.body as AsyncIterable<Buffer>) frames.push(b.toString()); })();
+    await events.whenSharedFlushed();
+    const check = async (method: string, path: string, body: unknown, name: string) => {
+      const start = frames.length;
+      const key = "row-" + method + path;
+      const a = await write(method, path, body, key);
+      assert.equal(a.status, 200, path + " " + String(a.body));
+      const head = a.headers["stillfail-event"]!;
+      assert.match(head, /^[0-9a-f]+\.\d+$/, path);
+      await settle();
+      const frame = frames.slice(start).find((s) => s.includes("\nevent: " + name + "\n"));
+      assert.ok(frame, method + " " + path + " expected " + name + " in " + frames.slice(start).join(""));
+      const [run, seq] = /^id: (\w+)\.(\d+)/.exec(frame)!.slice(1);
+      assert.equal(head.split(".")[0], run);
+      assert.ok(Number(head.split(".")[1]) >= Number(seq));
+      assert.equal((await write(method, path, body, key)).headers["stillfail-event"], head);
+    };
+    await check("PUT", session + "/pin", {}, "pin");
+    await check("DELETE", session + "/pin", {}, "pin");
+    await check("PUT", thread + "/hidden", { hidden: true }, "hidden");
+    await check("PUT", thread + "/muted", { muted: false }, "muted");
+    await check("PUT", thread + "/keep", {}, "kept");
+    await check("DELETE", thread + "/keep", {}, "kept");
+    await check("PUT", thread + "/dismissed", { n }, "dismiss");
+    await check("PUT", thread + "/closed-card", { n, option: "no" }, "chat-shared");
+    await check("POST", session + "/title", { title: "session" }, "chat-shared");
+    await check("PUT", thread + "/title", { title: "thread" }, "chat-shared");
+    for (const item of [session, thread]) {
+      await check("POST", item + "/archive", {}, "chat-shared-removed");
+      await check("DELETE", item + "/archive", {}, "chat-shared");
+    }
+    controller.abort();
+    await pump;
+  } finally {
+    controller.abort();
+    await r.close();
   }
 });

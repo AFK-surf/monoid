@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import tomllib
 import unittest
 
@@ -52,6 +53,42 @@ def parse_push_paths(workflow_path: pathlib.Path) -> list[str]:
             if m:
                 out.append(m.group(1))
     return out
+
+
+class TestPionCas(unittest.TestCase):
+    action = (REPO_ROOT / ".github/actions/pion-cas/action.yml").read_text(encoding="utf-8")
+
+    def step(self, name: str) -> str:
+        return self.action.split(f"    - id: {name}\n", 1)[1].split("\n    - ", 1)[0]
+
+    def test_exact_seed_before_slot_prefix(self) -> None:
+        restore = self.step("restore")
+        self.assertIn("key: ${{ steps.key.outputs.key }}", restore)
+        keys = restore.split("restore-keys: |\n", 1)[1]
+        self.assertEqual(textwrap.dedent(keys).splitlines(), [
+            "${{ steps.key.outputs.seed_key }}",
+            "${{ steps.key.outputs.prefix }}",
+            "${{ steps.key.outputs.seed_prefix }}",
+        ])
+
+    def test_seed_uses_slot_toolchain_and_sources(self) -> None:
+        script = textwrap.dedent(self.step("key").split("      run: |\n", 1)[1])
+        for seed in ("station-host", ""):
+            with self.subTest(seed=seed), tempfile.TemporaryDirectory() as tmp:
+                output = pathlib.Path(tmp) / "output"
+                env = dict(os.environ, SLOT="station-host-upkeep", SEED=seed, SCOPE="host",
+                           TOOLCHAIN="tc", SOURCES="", HOST_SOURCES="src", HOST_GIT_LOCKS="locks",
+                           GITHUB_OUTPUT=str(output), GITHUB_ENV=str(pathlib.Path(tmp) / "env"))
+                subprocess.run(["bash", "-eu", "-c", script], cwd=tmp, env=env, check=True)
+                values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(values["key"], "pion-cas-v2-station-host-upkeep-tc-src")
+                self.assertEqual(values["prefix"], "pion-cas-v2-station-host-upkeep-tc-")
+                if seed:
+                    self.assertEqual(values["seed_key"], "pion-cas-v2-station-host-tc-src")
+                    self.assertEqual(values["seed_prefix"], "pion-cas-v2-station-host-tc-")
+                else:
+                    self.assertNotIn("seed_key", values)
+                    self.assertNotIn("seed_prefix", values)
 
 
 class TestCiPlanPionStationMain(unittest.TestCase):
@@ -158,7 +195,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         # The Pion core the side scripts drive (e2e/pion-core-driver.ts, what it imports and builds) runs the real-binary
         # gate and the token check, never ignored as pion/client-core/scripts/ or e2e/ are.
         for p in ("e2e/pion-core-driver.ts", "client/client-auth.ts", "client/delta-apply.ts",
-                  "pion/client-core/scripts/build-e2e-stdio.sh",
+                  "pion/client-core/scripts/build-e2e-stdio.sh", "pion/app/TOOLCHAIN",
                   "pion/client-core/packages/core_runtime/native/core_runtime_stdio.c",
                   "pion/client-core/packages/core_runtime/native/core_secure_e2e.c"):
             self.assertEqual(set(planner._input_changes([p])), {"host_portable_x64", "host_token"}, p)
@@ -592,6 +629,11 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertTrue(r_nat["host_upkeep"])
         self.assertTrue(r_nat["host_unit"])
 
+    def test_runner_runs_host_runtime(self) -> None:
+        res = planner.plan_paths(["pion/runner/packages/stillfail_runner/src/main.pion"])
+        for key in planner.HOST_RUNTIME_KEYS:
+            self.assertTrue(res[key], key)
+
     def test_cli_runs_the_host_jobs_given_stillfail_cli(self) -> None:
         res = planner.plan_paths(["pion/cli/packages/job_cli/src/job_cli.pion"])
         self.assertTrue(res["host_unit"])
@@ -603,6 +645,9 @@ class TestCiPlanPionStationMain(unittest.TestCase):
 
     def test_launcher_only_runs_x64_real_e2e_token_engines(self) -> None:
         res = planner.plan_paths(["station/native/launcher/src/run.rs"])
+        for pr in (False, True):
+            self.assertEqual(planner.plan_paths(["station/native/launcher/src/run.rs"], pr=pr),
+                             planner.plan_paths(["pion/launcher/launcher/src/run.pion"], pr=pr))
         self.assertTrue(res["host_portable_x64"])
         self.assertTrue(res["host_token"])
         self.assertTrue(res["host_engines"])
@@ -1011,7 +1056,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         )
         routed_linux = {
             "station-host", "station-host-sessions", "station-host-portable",
-            "station-host-e2e", "station-host-token", "station-host-upkeep",
+            "station-host-linux-bin", "station-host-e2e", "station-host-token", "station-host-upkeep",
             "station-host-engines", "station-host-rows-parity", "pion-main-unit", "wait-shell",
             "launcher-guards-and-harness",
         }
@@ -1026,9 +1071,8 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "every job in pion-station-main.yml must be classified as routed_linux or non_linux",
         )
         sqlite_jobs = {
-            "station-host", "station-host-sessions", "station-host-e2e",
-            "station-host-token", "station-host-upkeep", "station-host-engines",
-            "station-host-rows-parity",
+            "station-host", "station-host-sessions", "station-host-linux-bin",
+            "station-host-token", "station-host-upkeep",
         }
         forbidden_minimal_image_tokens = ("JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "javac")
         for name, expected_runner in non_linux.items():
@@ -1425,7 +1469,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         )
 
 
-def _station_api_jobs(*skipped: str) -> list[dict]:
+def _station_api_jobs(*skipped: str, linux_bin_ran: bool | None = None) -> list[dict]:
     jobs: list[dict] = []
     # pion-main-unit always runs; main_unit and c_shims gate steps inside it.
     pmu_steps = [
@@ -1471,6 +1515,16 @@ def _station_api_jobs(*skipped: str) -> list[dict]:
                 "name": run_name, "status": "completed", "conclusion": "skipped" if is_skip else "success",
                 "run_attempt": 1, "steps": [] if is_skip else [{"name": "Run", "conclusion": "success"}],
             })
+    # Shared Linux host_main build job (runs when any consumer or host_linux_bin_cache runs).
+    if linux_bin_ran is None:
+        linux_bin_skip = "host_linux_bin" in skipped or all(c in skipped for c in planner.HOST_LINUX_BIN_CONSUMERS)
+    else:
+        linux_bin_skip = not linux_bin_ran
+    jobs.append({
+        "name": "station-host-linux-bin", "status": "completed",
+        "conclusion": "skipped" if linux_bin_skip else "success",
+        "run_attempt": 1, "steps": [] if linux_bin_skip else [{"name": "Build", "conclusion": "success"}],
+    })
     return jobs
 
 
@@ -1642,6 +1696,8 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
         self.assertTrue(any("merge_group tree match: run 95" in line for line in logs), logs)
 
         # 2. When no push: main passed CAS groups within 4h (stale > 4h), CAS groups refresh while non-CAS stay skipped.
+        #    host_e2e and host_engines do not write CAS and stay skipped; host_token already triggers station-host-linux-bin
+        #    so host_linux_bin_cache stays false.
         got, logs = self.run_main(
             [self.base(self.shas[1], updated_at="2027-01-15T03:00:00Z")],
             jobs={50: _station_api_jobs(), 95: _station_api_jobs()},
@@ -1649,11 +1705,14 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
             pr_trees={mg_sha: head_tree},
             now_epoch=1800000000.0,  # 5h after base
         )
-        self.assertEqual(got, set(planner.MAIN_CACHE_GROUPS), logs)
+        self.assertEqual(got, set(planner.MAIN_CACHE_GROUPS) - {"host_linux_bin"}, logs)
         self.assertNotIn("c_shims", got)
         self.assertNotIn("host_rows_parity", got)
+        self.assertNotIn("host_e2e", got)
+        self.assertNotIn("host_engines", got)
+        self.assertNotIn("host_linux_bin_cache", got)
 
-        # 3. When recent push: main (< 4h) skipped one CAS group (host_e2e), only that CAS group refreshes.
+        # 3. When recent push: main (< 4h) skipped host_e2e (while station-host-linux-bin ran), nothing refreshes.
         got, logs = self.run_main(
             [self.base(self.shas[1], updated_at="2027-01-15T07:00:00Z")],
             jobs={50: _station_api_jobs("host_e2e"), 95: _station_api_jobs()},
@@ -1661,7 +1720,7 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
             pr_trees={mg_sha: head_tree},
             now_epoch=1800000000.0,
         )
-        self.assertEqual(got, {"host_e2e"}, logs)
+        self.assertEqual(got, set(), logs)
 
         # 4. Failed merge_group run (conclusion != success) is ignored.
         failed_mg = dict(mg_run, conclusion="failure")
@@ -1672,6 +1731,121 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
             pr_trees={mg_sha: head_tree},
         )
         self.assertEqual(got, {"test_harness"}, logs)
+
+    def run_cached_main(self, runs, jobs=None):
+        mg = self.base("c" * 40, id=95, run_number=95, event="merge_group", head_branch="gh-readonly-queue/main/pr-1")
+        return self.run_main(runs, jobs=jobs, mg_runs=[mg], pr_trees={mg["head_sha"]: self.git("rev-parse", "HEAD^{tree}")})
+
+    def test_main_cache_hard_inputs_refresh_only_their_scope(self) -> None:
+        station = {"main_unit", "test_harness"}
+        groups = set(planner.MAIN_CACHE_GROUPS) - {"host_linux_bin"}
+        for path, expected in (
+            ("pion/station-host/pion.lock", groups - station),
+            ("pion/station-host/host_upkeep/pion.lock", groups - station),
+            ("pion/station-host/pion.toml", groups - station),
+            ("pion/tools/codecgen/pion.toml", groups - station),
+            ("pion/sched/pion.toml", groups - station),
+            ("pion/base/pion.toml", groups),
+            ("pion/rules/pion.toml", groups),
+            ("pion/station/pion.toml", station),
+            ("pion/station/pion.lock", station),
+            ("pion/station-test-harness/packages/example/pion.lock", station),
+            ("pion/station-main/pion.toml", station),
+            ("pion/station-test-harness/pion.lock", station),
+            ("pion/station/TOOLCHAIN", groups),
+            ("pion/station/scripts/ensure-pionc.sh", groups),
+            (".github/actions/pion-cas/action.yml", groups),
+        ):
+            with self.subTest(path=path):
+                base = self.git("rev-parse", "HEAD")
+                self.commit(path)
+                got, logs = self.run_cached_main([self.base(base, updated_at="2027-01-15T07:55:00Z")])
+                self.assertEqual(got, expected, logs)
+                self.assertTrue(any(f"hard cache input {path!r}" in line for line in logs), logs)
+
+    def test_main_cache_shared_source_throttle(self) -> None:
+        self.commit("pion/station/packages/sql_db/src/meter.pion")
+        expected_refresh = set(planner.MAIN_CACHE_GROUPS) - {"host_linux_bin"}
+        for ts, refresh in (("07:15:00", True), ("07:29:59", True), ("07:30:00", False), ("07:45:00", False)):
+            with self.subTest(ts=ts):
+                got, logs = self.run_cached_main([self.base(self.shas[-1], updated_at=f"2027-01-15T{ts}Z")])
+                self.assertEqual(got, expected_refresh if refresh else set(), logs)
+                message = "refreshing main CAS cache" if refresh else "throttling main CAS refresh"
+                self.assertTrue(any(message in line and "meter.pion" in line for line in logs), logs)
+
+    def test_main_cache_shared_source_scopes_and_exemptions(self) -> None:
+        groups = set(planner.MAIN_CACHE_GROUPS) - {"host_linux_bin"}
+        hosts = groups - {"main_unit", "test_harness"}
+        for path, expected in (
+            ("pion/station/packages/sql_db/src/sql_db_test.pion", set()),
+            ("pion/station/packages/sql_db/README.md", set()),
+            ("pion/station-host/tests/e2e/foo.test.ts", set()),
+            ("pion/station-host/tests/steady/opens.py", set()),
+            ("pion/station-host/tests/cards.mjs", set()),
+            ("pion/station-host/tests/hub_rig/hub_rig.test.mjs", set()),
+            ("pion/station-host/tests/hub_rig/src/main.pion", hosts),
+            ("pion/station-host/tests/runtime/src/main.pion", hosts),
+            ("pion/station-host/tests/streams/src/main.pion", hosts),
+            ("pion/station-host/tests/streams/sockets.c", hosts),
+            ("pion/station-host/tests/runtime/pion.toml", hosts),
+            ("pion/station-main/scripts/test_ci_plan_pion_station_main.py", set()),
+            ("pion/station-test-harness/pion.toml", set()),
+            ("pion/station-host/host_runtime/src/x.pion", hosts),
+            ("pion/station-host/host_connects/tests/src/main.pion", hosts),
+            ("pion/station-main/packages/station_common/src/x.pion", groups),
+            ("pion/base/packages/base_codec/notes.md", set()),
+            ("pion/base/packages/base_codec/src/json.pion", groups),
+            ("pion/rules/packages/form/src/form.pion", groups),
+            ("pion/sched/packages/sched_core/src/core.pion", hosts),
+            ("pion/tools/codecgen/packages/codecgen_rt/src/runtime.pion", hosts),
+        ):
+            with self.subTest(path=path):
+                base = self.git("rev-parse", "HEAD")
+                self.commit(path)
+                got, logs = self.run_cached_main([self.base(base, updated_at="2027-01-15T06:00:00Z")])
+                self.assertEqual(got, expected, logs)
+
+    def test_main_cache_missing_jobs_refresh_only_unresolved_groups(self) -> None:
+        runs = [self.base(self.shas[-1]), self.base(self.shas[0], id=40, run_number=40)]
+        # Omit run 40 so jobs_of raises after the other groups have a verified writer.
+        jobs = {50: _station_api_jobs("host_upkeep", "main_unit"), 95: _station_api_jobs()}
+        got, logs = self.run_cached_main(runs, jobs)
+        self.assertEqual(got, {"host_upkeep", "main_unit"}, logs)
+        self.assertTrue(any("run 40 jobs unavailable" in line for line in logs), logs)
+
+    def test_main_cache_unverifiable_writer_never_falls_back(self) -> None:
+        from unittest.mock import patch
+
+        head = self.shas[-1]
+        other = self.commit("other.txt")
+        self.git("checkout", "-q", "--detach", head)
+        older = self.base(head, id=40, run_number=40)
+        expected_refresh = set(planner.MAIN_CACHE_GROUPS) - {"host_linux_bin"}
+        for sha in ("bad", other):
+            got, logs = self.run_cached_main([older, self.base(sha)])
+            self.assertEqual(got, expected_refresh, logs)
+            self.assertTrue(any("cannot verify" in line and "run 50" in line for line in logs), logs)
+        with patch.object(planner, "_changes", side_effect=OSError("diff failed")) as diff:
+            got, logs = self.run_cached_main([older, self.base(self.shas[0])])
+            self.assertEqual(got, expected_refresh, logs)
+            self.assertTrue(any("diff failed" in line for line in logs), logs)
+            diff.assert_called_once_with(self.shas[0], "HEAD")
+
+    def test_main_cache_uses_last_actual_pass_per_group(self) -> None:
+        from unittest.mock import patch
+
+        recent = self.commit("pion/station/packages/sql_db/src/meter.pion")
+        self.commit("docs/b.md")
+        runs = [
+            self.base(self.shas[-1], id=40, run_number=40, updated_at="2027-01-15T07:15:00Z"),
+            self.base(recent, updated_at="2027-01-15T07:50:00Z"),
+        ]
+        jobs = {40: _station_api_jobs(), 50: _station_api_jobs("host_upkeep"), 95: _station_api_jobs()}
+        with patch.object(planner, "_changes", wraps=planner._changes) as diff:
+            got, logs = self.run_cached_main(runs, jobs)
+            self.assertEqual(got, {"host_upkeep"}, logs)
+            self.assertTrue(any("main run 40 2700s ago" in line for line in logs), logs)
+            self.assertEqual(diff.call_count, 2)
 
     def test_main_reuses_ancestor_merge_group_tree_evidence(self) -> None:
         # MQ wave: base (shas[1]) -> C1 (shas[2], touches test_harness, MG 91 passed) -> HEAD (unrelated docs, MG 92 skipped test_harness).
@@ -2016,10 +2190,101 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
             os.environ.clear()
             os.environ.update(old_env)
         got = {k for k, v in res.items() if v}
-        self.assertEqual(got, set(planner.MAIN_CACHE_GROUPS), logs)
+        self.assertEqual(got, set(planner.MAIN_CACHE_GROUPS) - {"host_linux_bin"}, logs)
         self.assertFalse(res["c_shims"], logs)
         self.assertFalse(res["host_rows_parity"], logs)
+        self.assertFalse(res["host_e2e"], logs)
+        self.assertFalse(res["host_engines"], logs)
+        self.assertFalse(res["host_linux_bin_cache"], logs)
         self.assertTrue(any("refreshing main CAS cache groups only" in line for line in logs), logs)
+
+    def test_host_linux_bin_cache_refresh_and_suppression(self) -> None:
+        # 1. host_e2e / host_engines reused from merge_group while station-host-linux-bin CAS is stale (> 4h)
+        #    and no consumer (host_token, host_e2e, host_engines, host_rows_parity) is running:
+        #    ONLY host_linux_bin_cache=True; host_e2e and host_engines remain False.
+        prior_sha = self.git("rev-parse", "HEAD")
+        base_sha = self.commit("docs/before-e2e.md")
+        self.commit("pion/station-host/tests/e2e/vault-plain.test.ts")
+        head_tree = self.git("rev-parse", "HEAD^{tree}")
+        mg_sha = "e" * 40
+        mg_run = self.base(mg_sha, id=95, run_number=95, event="merge_group", head_branch="gh-readonly-queue/main/pr-e2e")
+        mg_jobs = _station_api_jobs(
+            "c_shims", "main_unit", "test_harness", "host_unit", "host_upkeep",
+            "host_portable_x64", "host_portable_arm64", "host_token", "host_engines", "host_rows_parity",
+        )
+        got, logs = self.run_main(
+            [self.base(base_sha, id=50, run_number=50, updated_at="2027-01-15T03:00:00Z")],
+            jobs={50: _station_api_jobs(), 95: mg_jobs},
+            mg_runs=[mg_run],
+            pr_trees={mg_sha: head_tree},
+            now_epoch=1800000000.0,  # 5h after base
+        )
+        self.assertEqual(got, {"host_linux_bin_cache"}, logs)
+        self.assertTrue(any("host_linux_bin_cache: run" in line for line in logs), logs)
+
+        # 2. Within 4h, a push: main run passed station-host-linux-bin (even via host_linux_bin_cache alone,
+        #    with all 4 consumers skipped) and no hard or >30m soft input changed -> host_linux_bin_cache=False.
+        got, logs = self.run_main(
+            [
+                self.base(base_sha, id=51, run_number=51, updated_at="2027-01-15T07:30:00Z"),
+                self.base(prior_sha, id=50, run_number=50, updated_at="2027-01-15T03:00:00Z"),
+            ],
+            jobs={
+                51: _station_api_jobs(*planner.ALL_BOOL_KEYS, linux_bin_ran=True),
+                50: _station_api_jobs(),
+                95: mg_jobs,
+            },
+            mg_runs=[mg_run],
+            pr_trees={mg_sha: head_tree},
+            now_epoch=1800000000.0,
+        )
+        self.assertEqual(got, set(), logs)
+
+        # 3. When host_e2e=True is already running (no merge_group pass), host_linux_bin_cache stays False.
+        got, logs = self.run_main(
+            [self.base(base_sha, id=50, run_number=50, updated_at="2027-01-15T03:00:00Z")],
+            jobs={50: _station_api_jobs()},
+            now_epoch=1800000000.0,
+        )
+        self.assertEqual(got, {"host_e2e"}, logs)
+        self.assertNotIn("host_linux_bin_cache", got)
+
+        # 4. When host_token=True is already running (e.g. baseline diff for host_token), host_linux_bin_cache stays False
+        #    even when host_e2e was reused from merge_group and CAS is stale.
+        self.commit("pion/station-host/tests/e2e/passwords.test.ts")
+        head_tree_2 = self.git("rev-parse", "HEAD^{tree}")
+        mg_sha_2 = "f" * 40
+        mg_run_2 = self.base(mg_sha_2, id=96, run_number=96, event="merge_group", head_branch="gh-readonly-queue/main/pr-e2e2")
+        got, logs = self.run_main(
+            [self.base(base_sha, id=50, run_number=50, updated_at="2027-01-15T03:00:00Z")],
+            jobs={50: _station_api_jobs(), 96: mg_jobs},
+            mg_runs=[mg_run_2],
+            pr_trees={mg_sha_2: head_tree_2},
+            now_epoch=1800000000.0,
+        )
+        self.assertEqual(got, {"host_token"}, logs)
+        self.assertNotIn("host_linux_bin_cache", got)
+
+    def test_workflow_static_cas_seed_and_host_linux_bin_cache_wiring(self) -> None:
+        wf = (REPO_ROOT / ".github/workflows/pion-station-main.yml").read_text(encoding="utf-8")
+        self.assertNotIn("seed: station-host-engines", wf)
+        self.assertIn("host_linux_bin_cache: ${{ steps.plan.outputs.host_linux_bin_cache }}", wf)
+        self.assertIn("needs.pion-main-unit.outputs.host_linux_bin_cache == 'true'", wf)
+        # Verify station-host-linux-bin gates its artifact upload on consumer outputs (not host_linux_bin_cache).
+        linux_bin_block = wf.split("  station-host-linux-bin:\n", 1)[1].split("\n  station-host-e2e:\n", 1)[0]
+        self.assertIn("needs.pion-main-unit.outputs.host_linux_bin_cache == 'true'", linux_bin_block)
+        self.assertIn("seed: station-host", linux_bin_block)
+        upload_step = linux_bin_block.split("- name: Upload shared Linux station-host binary\n", 1)[1].split("uses: actions/upload-artifact", 1)[0]
+        self.assertIn("needs.pion-main-unit.outputs.host_e2e == 'true'", upload_step)
+        self.assertNotIn("host_linux_bin_cache", upload_step)
+        # CLI emits host_linux_bin_cache=false in --all / --pr / default modes.
+        for cli_args in (["--all"], ["--pr"], []):
+            out = subprocess.check_output(
+                [sys.executable, "-B", str(REPO_ROOT / "pion/station-main/scripts/ci_plan_pion_station_main.py"), *cli_args],
+                input="" if cli_args == ["--all"] else "pion/station-host/tests/e2e/vault-plain.test.ts\n",
+                text=True,
+            )
+            self.assertIn("host_linux_bin_cache=false\n", out, cli_args)
 
     def test_reuse_skips_tolerates_out_of_order_run_numbers_and_rejects_forks(self) -> None:
         # Linear history: older -> base -> out_of_order_newer -> HEAD.

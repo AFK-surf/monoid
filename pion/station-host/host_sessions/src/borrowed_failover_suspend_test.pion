@@ -96,7 +96,7 @@ test "borrowed_failover_suspend: unsupported, auth and open failure wait for bot
     let handled = if reason == "open" {
       let _ = owner.active.remove("s")
       let row = ma_row(db, "SELECT * FROM sessions WHERE key='s'")
-      handle_open_failure_failover(None, None, engine, db, owner, row, "s", "t", "hello", host_upkeep::NOT_LENT_EN, run.pending, 42L, "2.3", 100L, on_start=launch)
+      handle_open_failure_failover(None, None, engine, db, owner, row, "s", "t", "hello", host_upkeep::not_lent_in(station_ops::Lang::En), run.pending, 42L, "2.3", 100L, on_start=launch)
     } else {
       actor_handle_ended_with(None, None, engine, db, owner, "s", "t", Some(reason), owner.data, 100L, 10L,
         fail_kind=if reason == "auth" { TurnFailKind::Auth } else { TurnFailKind::ModelUnsupported }, on_start=launch)
@@ -127,7 +127,7 @@ test "borrowed_failover_suspend: a cap or refusal selects another profile, exhau
         let id = text_column(row, "profile")
         attempts.push(id)
         owner.borrow.take_slot("s", id)?
-        if id == "copy" { return Err(host_upkeep::NOT_LENT_EN) }
+        if id == "copy" { return Err(host_upkeep::not_lent_in(station_ops::Lang::En)) }
         owner.active.set("s", r2_make_run(id, turn, tried))
         Ok(())
     }))

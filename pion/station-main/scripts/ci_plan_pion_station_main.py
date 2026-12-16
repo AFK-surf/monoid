@@ -16,6 +16,7 @@ Given newline-separated (or `--nul`) changed repo-relative paths on stdin, emits
                       real client core against the host, tests/e2e/core-station.test.ts)
   host_engines        station-host-engines (cross-engine handover/move/stall suites)
   host_rows_parity    station-host-rows-parity (Node vs Pion rows_parity side-by-side and handover suites)
+  host_linux_bin_cache  Run station-host-linux-bin alone on push: main to refresh its shared CAS slot when no consumer runs
   portable_targets    JSON array of targets for station-host-portable matrix
 
 Modes:
@@ -236,7 +237,7 @@ CORE_E2E_PREFIXES = (
 CORE_E2E_NON_RUNTIME_PACKAGES = (
     "pion/client-core/packages/alloc_gate/",
     "pion/client-core/packages/live_shell_smoke/",
-    "pion/client-core/packages/parity_cli/",
+    "pion/client-core/packages/core_gate/",
     "pion/client-core/packages/sqlite_shell/",
 )
 
@@ -293,12 +294,13 @@ HOST_E2E_ONLY_EXACT = frozenset({
 
 # The Pion core the side scripts drive (e2e/pion-core-driver.ts: login-peer-e2e.ts in the real-binary gate,
 # claude-token-e2e.ts in station-host-token): the driver, the client files it imports, the script that builds the
-# core's stdio driver and the natives only that driver links (the rest of the core is the core-station suite's).
+# core's stdio driver, the compiler it is built with (pion/app/TOOLCHAIN) and the natives only that driver links (the rest of the core is the core-station suite's).
 SIDE_CORE_EXACT = frozenset({
     "e2e/pion-core-driver.ts",
     "client/client-auth.ts",
     "client/delta-apply.ts",
     "pion/client-core/scripts/build-e2e-stdio.sh",
+    "pion/app/TOOLCHAIN",
     "pion/client-core/packages/core_runtime/native/core_runtime_stdio.c",
     "pion/client-core/packages/core_runtime/native/core_secure_e2e.c",
 })
@@ -443,6 +445,7 @@ def _is_host_portable_pr_direct(path: str) -> bool:
         or path == "pion/station-host/scripts/build.sh"
         or path.startswith((
             "station/native/launcher/",
+            "pion/launcher/",
             "client/shell/",
             "libs/mesh-transport/",
         ))
@@ -462,12 +465,13 @@ def _is_host_token_pr_direct(path: str) -> bool:
         path in HOST_TOKEN_TESTS_EXACT
         or path in CORE_E2E_EXACT
         or path in SIDE_CORE_EXACT
-        or path.startswith("station/native/launcher/")
+        or path.startswith(("station/native/launcher/", "pion/launcher/"))
         or path in ("cloud/test/dev.ts", "cloud/test/harness.ts", "cloud/test/bundles.ts")
     )
 
 
 HOST_ENGINES_DIRECT_PREFIXES = (
+    "pion/launcher/",
     "station/native/launcher/",
     "pion/station-host/host_sessions/src/move",
     "pion/station-host/host_sessions/src/handover",
@@ -629,6 +633,11 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
                 out[k] = True
             continue
 
+        if p.startswith("pion/runner/"):
+            for k in HOST_RUNTIME_KEYS:
+                out[k] = True
+            continue
+
         if p.startswith("pion/cli/"):
             # stillfail-cli: the jobs' stillfail-job in the host's own tests (STILLFAIL_CLI); pion/cli's tests are
             # scripts/check.sh's.
@@ -708,7 +717,7 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
                     out[k] = True
             continue
 
-        if p.startswith("station/native/launcher/"):
+        if p.startswith(("station/native/launcher/", "pion/launcher/")):
             out["host_portable_x64"] = True
             out["host_token"] = True
             out["host_engines"] = True
@@ -780,8 +789,16 @@ MG_RUNS_LOOKED_AT = 16
 ANCESTOR_MG_DEPTH = 12
 PR_RUNS_LOOKED_AT = 5
 MAIN_CACHE_MAX_AGE_S = 4 * 3600
+SOFT_CACHE_MAX_AGE_S = 1800
 SCHEDULE_CACHE_MAX_AGE_S = 5 * 86400
 MAIN_DEADLINE_S = 45.0
+
+HOST_LINUX_BIN_CONSUMERS = (
+    "host_e2e",
+    "host_engines",
+    "host_rows_parity",
+    "host_token",
+)
 
 MAIN_CACHE_GROUPS = (
     "main_unit",
@@ -790,10 +807,40 @@ MAIN_CACHE_GROUPS = (
     "host_upkeep",
     "host_portable_x64",
     "host_portable_arm64",
-    "host_e2e",
+    "host_linux_bin",
     "host_token",
-    "host_engines",
 )
+
+# Match the host and station scopes in .github/actions/pion-cas/action.yml.
+MAIN_HARD_CACHE_SEED_INPUTS = {
+    k: ("pion/station/TOOLCHAIN", "pion/station/scripts/ensure-pionc.sh", "pion/base/pion.toml", "pion/rules/pion.toml") + (
+        ("pion/station-host/pion.toml", CODECGEN_WORKSPACE_MANIFEST, "pion/sched/pion.toml")
+        if k.startswith("host_") else ("pion/station/pion.toml", "pion/station-main/pion.toml")
+    )
+    for k in MAIN_CACHE_GROUPS
+}
+MAIN_SOFT_CACHE_SEED_INPUTS = {
+    k: ("pion/station/", "pion/station-main/", "pion/rules/", "pion/base/") + (
+        ("pion/station-host/", "pion/sched/packages/sched_core/", CODECGEN_RT_PREFIX) if k.startswith("host_") else ()
+    )
+    for k in MAIN_CACHE_GROUPS
+}
+MAIN_SOFT_CACHE_EXCLUDED_PREFIXES = (
+    "pion/station-host/tests/e2e/", "pion/station-host/tests/steady/",
+    "pion/station-main/scripts/", "pion/station/scripts/", "pion/station/docs/",
+    "pion/rules/proofs/", "pion/rules/protocol/", "pion/rules/scripts/", "pion/rules/test/",
+)
+
+
+def _hard_cache_input(k: str, path: str) -> bool:
+    if path in MAIN_HARD_CACHE_SEED_INPUTS[k] or path.startswith(".github/actions/pion-cas/"):
+        return True
+    # The station scope hashes the harness lockfiles, but excludes its sources and manifest.
+    roots = ("pion/station-host/",) if k.startswith("host_") else (
+        "pion/station/", "pion/station-main/", "pion/station-test-harness/",
+    )
+    return path.endswith("/pion.lock") and path.startswith(roots)
+
 
 PLAN_STEP = "Plan pion-station-main jobs"
 MAIN_UNIT_STEP = "Pion fmt, check, and unit tests"
@@ -825,6 +872,7 @@ GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
     "host_token": {"station-host-token": ()},
     "host_engines": {"station-host-engines": ()},
     "host_rows_parity": {"station-host-rows-parity": ()},
+    "host_linux_bin": {"station-host-linux-bin": ()},
 }
 
 
@@ -857,7 +905,7 @@ def group_evidence(api_jobs: list[dict]) -> dict[str, str | None]:
     for a in api_jobs:
         by_name.setdefault(str(a.get("name")), []).append(a)
     out: dict[str, str | None] = {}
-    for g in ALL_BOOL_KEYS:
+    for g in GROUP_RUNS:
         for run, gated in GROUP_RUNS[g].items():
             out[g] = _job_problem(by_name.get(run, []), run, gated)
             if out[g]:
@@ -1095,6 +1143,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/crash-symbols.ts",
     "scripts/download-artifact-test.sh",
     "scripts/download-artifact.sh",
+    "scripts/e2e-local-sparse.test.mjs",
     "scripts/e2e-local.sh",
     "scripts/features-check.ts",
     "scripts/fonts.py",
@@ -1122,6 +1171,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/pion-base-words.json",
     "scripts/pion-base-words.ts",
     "scripts/pion-core-words.allow",
+    "scripts/pion-station-host-words.allow",
     "scripts/pion-station-hygiene.mjs",
     "scripts/pion-station-words.allow",
     "scripts/plan-covers.ts",
@@ -1165,9 +1215,11 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/undone.py",
     "scripts/undone.sh",
     "scripts/undone_test.sh",
+    "scripts/web-deltas.ts",
     "scripts/web-words.allow",
     "scripts/win-feeds.sh",
     "scripts/with-timeout-test.sh",
+    "scripts/workflow-guards.test.mjs",
 })
 
 # Client-only `shared/*.ts` files with zero references in station/pion-station (guarded by anti-drift test).
@@ -1489,8 +1541,9 @@ def _first_parent_ancestors(limit: int) -> list[tuple[str, str]]:
 def _fresh_main_cache_groups(
     raw_runs: list[dict], repo: str, run_id: int, run_number: int,
     jobs_of, groups: set[str], now_epoch: float, deadline: float, log,
+    paths_by_sha: dict[str, list[str]],
 ) -> set[str]:
-    """Return the subset of `groups` that actually executed and passed (not skipped) in a push:main run within 4h."""
+    """Check inputs since each group last ran and passed on main within 4h."""
     remaining = set(groups)
     fresh: set[str] = set()
     if not remaining:
@@ -1516,10 +1569,40 @@ def _fresh_main_cache_groups(
             log(f"main CAS freshness run {r['id']} jobs unavailable ({type(e).__name__}: {e})")
             break
         ev = group_evidence(r_jobs)
-        for k in list(remaining):
-            if ev.get(k) is None and _exact_runs(k, r_jobs):
-                fresh.add(k)
-                remaining.remove(k)
+        passed = {k for k in remaining if ev.get(k) is None and _exact_runs(k, r_jobs)}
+        if not passed:
+            continue
+        # Runs are newest first. An older pass cannot override this cache writer.
+        remaining -= passed
+        rid = r["id"]
+        sha = str(r["head_sha"]).lower()
+        try:
+            if not re.fullmatch(r"[0-9a-f]{40}", sha):
+                raise ValueError(f"invalid head_sha {sha!r}")
+            if sha not in paths_by_sha:
+                _git("merge-base", "--is-ancestor", sha, "HEAD")
+                paths_by_sha[sha] = _changes(sha, "HEAD")
+            paths = paths_by_sha[sha]
+        except Exception as e:
+            log(f"{sorted(passed)}: refreshing main CAS cache (cannot verify ancestry or diff "
+                f"for main run {rid} at {sha!r}: {type(e).__name__}: {e})")
+            continue
+        for k in sorted(passed):
+            hard = next((p for p in paths if _hard_cache_input(k, p)), None)
+            if hard:
+                log(f"{k}: refreshing main CAS cache (hard cache input {hard!r} changed since main run {rid})")
+                continue
+            soft = next((p for p in paths if p.startswith(MAIN_SOFT_CACHE_SEED_INPUTS[k])
+                         and not p.startswith(MAIN_SOFT_CACHE_EXCLUDED_PREFIXES)
+                         and not (p.startswith("pion/station-host/tests/") and p.endswith((".ts", ".mjs", ".json")))
+                         and not is_test_source(p) and not is_doc_only(p) and not p.endswith(".md")), None)
+            if soft:
+                reason = f"shared source {soft!r} changed since main run {rid} {int(age)}s ago"
+                if age > SOFT_CACHE_MAX_AGE_S:
+                    log(f"{k}: refreshing main CAS cache ({reason} > {SOFT_CACHE_MAX_AGE_S}s)")
+                    continue
+                log(f"{k}: throttling main CAS refresh ({reason} <= {SOFT_CACHE_MAX_AGE_S}s)")
+            fresh.add(k)
     return fresh
 
 
@@ -1527,7 +1610,7 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
     deadline = time.monotonic() + MAIN_DEADLINE_S
     now = time.time() if now_epoch is None else now_epoch
     env = os.environ
-    all_true = {k: True for k in ALL_BOOL_KEYS}
+    all_true = {**{k: True for k in ALL_BOOL_KEYS}, "host_linux_bin_cache": False}
     if env.get("GITHUB_RUN_ATTEMPT") != "1":
         log(f"attempt {env.get('GITHUB_RUN_ATTEMPT')!r} of this run: all")
         return all_true
@@ -1540,6 +1623,7 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
     api = env.get("GITHUB_API_URL", "https://api.github.com")
     run_id, run_number = int(env["GITHUB_RUN_ID"]), int(env["GITHUB_RUN_NUMBER"])
 
+    paths_by_sha: dict[str, list[str]] = {head: []}
     jobs_cache: dict[int, list[dict]] = {}
 
     def jobs_of(rid: int) -> list[dict]:
@@ -1603,7 +1687,7 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
                     log("baseline's commit is not an ancestor of this one: all")
                     valid_base = False
             if valid_base:
-                paths = _changes(sha, "HEAD")
+                paths = paths_by_sha[sha] = _changes(sha, "HEAD")
                 log(f"{len(paths)} files changed since the baseline")
                 if base.get("run_attempt") != 1:
                     evidence = {k: f"baseline run attempt {base.get('run_attempt')!r}" for k in ALL_BOOL_KEYS}
@@ -1651,7 +1735,9 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
                     continue
                 if anc_sha not in anc_changed_cache:
                     try:
-                        anc_changed_cache[anc_sha] = _input_changes(_changes(anc_sha, "HEAD"))
+                        if anc_sha not in paths_by_sha:
+                            paths_by_sha[anc_sha] = _changes(anc_sha, "HEAD")
+                        anc_changed_cache[anc_sha] = _input_changes(paths_by_sha[anc_sha])
                     except (OSError, subprocess.SubprocessError):
                         break
                 anc_changed = anc_changed_cache[anc_sha]
@@ -1666,15 +1752,38 @@ def main_push(log, now_epoch: float | None = None) -> dict[str, bool]:
                         tree_reused.add(k)
                         remaining.discard(k)
 
+    out["host_linux_bin_cache"] = False
+    why["host_linux_bin_cache"] = "not needed"
+
     stale_check = {k for k in tree_reused if not out[k] and k in MAIN_CACHE_GROUPS}
+    if (
+        not any(out[k] for k in HOST_LINUX_BIN_CONSUMERS)
+        and any(k in tree_reused for k in HOST_LINUX_BIN_CONSUMERS)
+    ):
+        stale_check.add("host_linux_bin")
     if stale_check:
-        fresh = _fresh_main_cache_groups(raw_runs, repo, run_id, run_number, jobs_of, stale_check, now, deadline, log)
-        for k in sorted(stale_check - fresh):
+        fresh = _fresh_main_cache_groups(raw_runs, repo, run_id, run_number, jobs_of, stale_check, now, deadline, log,
+                                         paths_by_sha)
+        stale = stale_check - fresh
+        for k in sorted(stale):
+            if k == "host_linux_bin":
+                continue
             out[k] = True
-            why[k] = "refreshing main CAS cache (no non-skipped push: main pass within 4h)"
+            why[k] = "refreshing main CAS cache (no fresh push: main cache within 4h)"
+        if "host_linux_bin" in stale:
+            if any(out[k] for k in HOST_LINUX_BIN_CONSUMERS):
+                why["host_linux_bin_cache"] = "covered by consumer running station-host-linux-bin"
+            else:
+                out["host_linux_bin_cache"] = True
+                why["host_linux_bin_cache"] = (
+                    "refreshing main CAS cache via station-host-linux-bin (no fresh push: main cache within 4h)"
+                )
+        elif "host_linux_bin" in fresh:
+            why["host_linux_bin_cache"] = "station-host-linux-bin CAS cache is fresh on main"
 
     for k in ALL_BOOL_KEYS:
         log(f"{k}: {'run' if out[k] else 'skip'} ({why[k]})")
+    log(f"host_linux_bin_cache: {'run' if out['host_linux_bin_cache'] else 'skip'} ({why['host_linux_bin_cache']})")
     return out
 
 
@@ -1697,7 +1806,7 @@ def schedule_plan(log, now_epoch: float | None = None) -> dict[str, bool]:
     deadline = time.monotonic() + MAIN_DEADLINE_S
     now = time.time() if now_epoch is None else now_epoch
     env = os.environ
-    all_true = {k: True for k in ALL_BOOL_KEYS}
+    all_true = {**{k: True for k in ALL_BOOL_KEYS}, "host_linux_bin_cache": False}
     head = _git("rev-parse", "HEAD").decode().strip()
     if head != env.get("GITHUB_SHA"):
         log(f"schedule: HEAD {head} is not GITHUB_SHA {env.get('GITHUB_SHA')!r}: all")
@@ -1733,7 +1842,7 @@ def schedule_plan(log, now_epoch: float | None = None) -> dict[str, bool]:
         ev = group_evidence(jobs)
         if all(ev.get(k) is None and _exact_runs(k, jobs) for k in ALL_WORK_KEYS):
             log(f"schedule: full-pass {r['event']} run {r['id']} succeeded at HEAD {head[:12]} ({int(age // 3600)}h ago); skipping all")
-            return {k: False for k in ALL_BOOL_KEYS}
+            return {**{k: False for k in ALL_BOOL_KEYS}, "host_linux_bin_cache": False}
     log(f"schedule: no fresh full-pass main run at HEAD {head[:12]} within 5 days: running all")
     return all_true
 
@@ -1754,6 +1863,13 @@ def read_paths_from_stream(nul: bool) -> list[str]:
     return sys.stdin.read().splitlines()
 
 
+def _emit_result(res: dict[str, bool]) -> None:
+    for k in ALL_BOOL_KEYS:
+        print(f"{k}={'true' if res[k] else 'false'}")
+    print(f"host_linux_bin_cache={'true' if res.get('host_linux_bin_cache') else 'false'}")
+    print(f"portable_targets={json.dumps(portable_targets_of(res), separators=(',', ':'))}")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--all", action="store_true", help="Enable every job including c-sys-shims")
@@ -1770,10 +1886,8 @@ def main(argv: list[str] | None = None) -> int:
             res = schedule_plan(log)
         except Exception as e:
             log(f"schedule plan failed ({type(e).__name__}: {e}): all")
-            res = {k: True for k in ALL_BOOL_KEYS}
-        for k in ALL_BOOL_KEYS:
-            print(f"{k}={'true' if res[k] else 'false'}")
-        print(f"portable_targets={json.dumps(portable_targets_of(res), separators=(',', ':'))}")
+            res = {**{k: True for k in ALL_BOOL_KEYS}, "host_linux_bin_cache": False}
+        _emit_result(res)
         return 0
 
     if args.main:
@@ -1783,17 +1897,13 @@ def main(argv: list[str] | None = None) -> int:
             res = main_push(log)
         except Exception as e:
             log(f"main plan failed ({type(e).__name__}: {e}): all")
-            res = {k: True for k in ALL_BOOL_KEYS}
-        for k in ALL_BOOL_KEYS:
-            print(f"{k}={'true' if res[k] else 'false'}")
-        print(f"portable_targets={json.dumps(portable_targets_of(res), separators=(',', ':'))}")
+            res = {**{k: True for k in ALL_BOOL_KEYS}, "host_linux_bin_cache": False}
+        _emit_result(res)
         return 0
 
     paths = [] if args.all else read_paths_from_stream(args.nul)
     res = plan_paths(paths, force_all=args.all, pr=args.pr)
-    for k in ALL_BOOL_KEYS:
-        print(f"{k}={'true' if res[k] else 'false'}")
-    print(f"portable_targets={json.dumps(portable_targets_of(res), separators=(',', ':'))}")
+    _emit_result(res)
     return 0
 
 

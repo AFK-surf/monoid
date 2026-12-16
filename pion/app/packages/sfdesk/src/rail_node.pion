@@ -152,7 +152,7 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
     Some(g) => {
       let c = signals::computed(fn(_) { sf::dmax(0.0, sf::dmin(1.0, g())) }, same=fn(a, b) { a == b }, loc="src/sfdesk/rail_node.pion@stillfail")
       n.owns(fn() { c.dispose() }) |> ignore
-      Some(fn() { memo_get(c, fn() { sf::dmax(0.0, sf::dmin(1.0, g())) }) })
+      Some(fn() { c.get_detached() })
     }
     Option::None => Option::None
   }
@@ -298,7 +298,7 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
       })
     }
     // settings
-    rail_key_node(r, tips, at, fn() { lit_place() == "settings" }, fn() { sf::t("web-pages.settings.title") }, fn() { rail_gear(src) }, fn(k) {
+    rail_key_node(r, tips, at, fn() { lit_place() == "settings" }, fn() { sf::t("web-pages.settings.title") }, rail_gear, fn(k) {
       sf::icon_node(k.sq, "settings", rail_icon_size, .By(k.ink), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
     })
     |> ignore
@@ -418,36 +418,15 @@ fn rail_global_attention_node(parent : view::View, src : sfbase::Source, tips : 
 }
 
 ///|
-/// The settings' gear pressed: lit (in the settings), back out of them, to the chat last open; their list folded for the
-/// page's room: shown over the page, or folded again (返回会话 at its top goes back).
-fn rail_gear(src : sfbase::Source) -> Unit {
+/// The settings' gear pressed: lit (in the settings), back to the previous place; their list folded for the
+/// page's room: shown over the page, or folded again (the top row goes back).
+fn rail_gear() -> Unit {
   let lit = lit_place()
   if lit == "settings" && wide.crowded {
     wide.peeking.set(!wide.peeking.get())
   } else if lit == "settings" {
-    let dest = match collections::arr_get(sfbase::app.nav.pages(), 0) {
-      Some(sfbase::Page::Home) =>
-      match sfbase::workspace_in_view(src).0 {
-        Some(w) if sfbase::board_on_of(src, w.id) => "board"
-        _ => "chats"
-      }
-      Option::Some(sfbase::Page::Files) | Option::Some(.Drive(_)) => "files"
-      Some(sfbase::Page::Archived) => "archive"
-      Some(sfbase::Page::Place(p)) => p
-      _ => "chats"
-    }
-    sfbase::history_act(fn() {
-      while sfbase::app.nav.depth() > 1 {
-        if !sfbase::app.nav.pop() {
-          break
-        }
-      }
-      wide.landed.set("")
-      match sfbase::workspace_in_view(src).0 {
-        Some(w) => land_chat(src, w)
-        Option::None => ()
-      }
-    })
+    settings_return()
+    let dest = if sfbase::app.nav.pages().contains(.Archived) { "archive" } else { lit_place() }
     let top = sfbase::app.nav.top()
     let target_serial = if (top is sfbase::Page::Home && dest != "board") || top is sfbase::Page::Archived { None } else { Some(sfbase::app.nav.top_stay().0) }
     sfbase::bar_placed_wide("settings", dest, target_serial?=target_serial)

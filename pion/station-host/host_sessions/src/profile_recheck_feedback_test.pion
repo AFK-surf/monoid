@@ -218,7 +218,7 @@ test "member_report failed_turn_of parity: turns_by_end index plan, query observ
   debug_assert(!f5.has_turn && f5.session_key == "a", "out-of-window returns first session without turn")
 
   // 6b. P1-1 wiring: NoticeReportJob::build_report uses failed_turn_of() to populate title, turn, and session context.
-  let viewer = host_mesh::Viewer::{
+  let viewer = host_mesh::Viewer::{ managed_by_org: false,
     sub: "u1", name: "Ada", email: "ada@example.com", role: "owner", workspace: "ws-1", home: true, device: "d1", lock_base: None, lock_proof: None,
   }
   let ask = host_mesh::MemberAsk::new(viewer, "POST", "/threads/1/report", "{}", "{\"n\":1}", 1L, host_mesh::PlaneInbox::new())

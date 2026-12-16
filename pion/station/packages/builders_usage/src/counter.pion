@@ -1349,7 +1349,9 @@ pub fn run_usage_counter(db_path : String, sep : String) -> Int {
           Some(v) => v
           None => base_codec::json_null()
         }
-        let answer = format_wire_answer(id, counter.read(ask))
+        let cpu0 = sql_db::thread_cpu_ns()
+        let read = counter.read(ask)
+        let answer = sql_db::with_cpu_ms(format_wire_answer(id, read), sql_db::thread_cpu_ms_since(cpu0))
         let _ = client.say_line(sql_db::stringify_json(answer))
       }
     }

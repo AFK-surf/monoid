@@ -173,16 +173,6 @@ test "plugin cards: a card posted is told at once to the devices following its c
   box.stop()
 }
 
-test "plugin cards: the archive review's pending card is the plugin card a person's message left waiting" {
-  let db = sc_db()
-  sc_card(db, 1, pc_card(PA_LIVE))
-  dh_check(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,2,'message','t2','person','lin@example.com','looks fine',2)").is_ok(), "a person's message")
-  dh_check(match dec_pending_card(db, 1L) { Ok(Some((ts, _))) => ts == "t1"; _ => false }, "still the plugin card: no review takes the chat for done")
-  dh_check(db.exec("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(1,1,'lin@example.com',3)").is_ok(), "decided")
-  dh_check(match dec_pending_card(db, 1L) { Ok(None) => true; _ => false }, "then none")
-  db.close()
-}
-
 test "plugin cards: asks settled past the box's bound still wake every chat's deliveries and the outbox" {
   let box = pc_box()
   plugin_asks_settled(box, [], lost=3)

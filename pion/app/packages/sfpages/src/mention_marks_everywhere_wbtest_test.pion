@@ -173,12 +173,12 @@ test "a draft started whose words refer to chats: its card, while its chat is be
   mme_must(sfbase::board_title_of(coming[0]) == "跟进 @发布清单 的签名", "its title as words: as before")
   let runs = sfbase::person_runs(raw, Some(sfbase::serialized_words_runs(raw)), sf::theme().p.accent, chat_agents=fn(h) { sfbase::refs_live_agents(src, h) })
   mme_must(mme_drawn(runs) >= 1 && !collections::arr_iter(runs).any(fn(r) { r.text.contains("@") }), "drawn with its chat's marks, no @")
-  // (the core's pending row, titled 新对话 till its station names it: the same; named, its own)
-  let row = fn(title : String) {
-    sfbase::chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(coming[0].id)), ("clientKey", codec::Json::String(coming[0].client_key)), ("station", codec::Json::String("ws1/st1")), ("title", codec::Json::String(title)), ("pending", codec::Json::True)])))
+  // (the core's pending row, untitled till its station names it: the same; named, its own)
+  let row = fn(title : String, untitled : Bool) {
+    sfbase::chat_item(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(coming[0].id)), ("clientKey", codec::Json::String(coming[0].client_key)), ("station", codec::Json::String("ws1/st1")), ("title", codec::Json::String(title)), ("pending", codec::Json::True), ("untitled", if untitled { codec::Json::True } else { codec::Json::False })])))
   }
-  mme_must(sfbase::board_rich_title_of(row(sf::t("core-views.new_chat"))) == Some(raw), "the core's pending row: as written")
-  mme_must(sfbase::board_rich_title_of(row("跟进签名")) is Option::None, "named by its station: its own")
+  mme_must(sfbase::board_rich_title_of(row(sf::t("core-views.new_chat"), true)) == Some(raw), "the core's pending row: as written")
+  mme_must(sfbase::board_rich_title_of(row("跟进签名", false)) is Option::None, "named by its station: its own")
   sfbase::board_reset()
   sfbase::refs_reset()
 }

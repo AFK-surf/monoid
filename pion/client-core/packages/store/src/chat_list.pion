@@ -152,6 +152,12 @@ pub fn sql_changing_by_station() -> String {
   "SELECT station, id, json FROM changing WHERE station = ? ORDER BY id"
 }
 
+/// One chat's rows of `changing` (`changing_thread`, schema.pion `sql_ensure_changing_thread`; docs.ts
+/// `changingOfThread`): read by its index, malformed JSON excluded, ids ordered by the caller.
+pub fn sql_changing_by_thread() -> String {
+  "SELECT station, id, json FROM changing WHERE station = ? AND json_valid(json) AND json_extract(json, '$.thread') = ?"
+}
+
 pub fn sql_changing_all() -> String {
   "SELECT station, id, json FROM changing ORDER BY station, id"
 }
@@ -350,6 +356,18 @@ pub fn get_chat_by_key(
   first_chat_record(db, sql_chat_by_key(), [sql::SqlParam::Text(station), sql::SqlParam::Int(archived), sql::SqlParam::Text(id)])
 }
 
+/// One listed chat's pinned and last active columns by primary key `(station, 0, id)`: none where it is not listed.
+pub fn get_chat_pinned_cols(db : sql::Sql, station : String, id : String) -> sql::SqlResult[Option[(Option[Int64], Int64)]] {
+  let mut out : Option[(Option[Int64], Int64)] = None
+  match db.query_each("SELECT pinned_at, last_active FROM chat WHERE station = ?1 AND archived = 0 AND id = ?2", [sql::SqlParam::Text(station), sql::SqlParam::Text(id)], fn(r : sql::SqlRow) -> Bool {
+    out = Some((r.col_opt_int64(0), r.col_int64(1)))
+    false
+  }) {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(out)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
 /// Fetch one listed chat by `(station, thread)` via `chat_thread`.
 pub fn get_chat_by_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[ChatRecord]] {
   first_chat_record(db, sql_chat_by_thread(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)])
@@ -510,6 +528,24 @@ fn draft_row_of(r : sql::SqlRow) -> DraftRow {
 /// List local optimistic `changing` overlays for `station`.
 pub fn list_changing_for_station(db : sql::Sql, station : String) -> sql::SqlResult[Array[ChangingRow]] {
   rows_typed(db, sql_changing_by_station(), [sql::SqlParam::Text(station)], changing_row_of)
+}
+
+pub fn list_changing_for_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Array[ChangingRow]] {
+  match rows_typed(db, sql_changing_by_thread(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], changing_row_of) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      for i in 1..<rows.length() {
+        let row = rows[i]
+        let mut j = i
+        while j > 0 && row.id < rows[j - 1].id {
+          rows[j] = rows[j - 1]
+          j -= 1
+        }
+        rows[j] = row
+      }
+      sql::SqlResult::Ok(rows)
+    }
+  }
 }
 
 pub fn list_changing_for_stations(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[Array[ChangingRow]] {
@@ -725,7 +761,7 @@ pub fn get_workspace(db : sql::Sql, id : String) -> sql::SqlResult[Option[Worksp
 
 fn station_doc_written(db : sql::Sql, address : String, kind : String, before_gen : Int64) -> Unit {
   if kind != "overview" { station_brief_cache_preserved(db, before_gen) }
-  if kind != "usage" { station_usage_cache_preserved(db, before_gen) }
+  if kind != "usage" && kind != "usage_summary" { station_usage_cache_preserved(db, before_gen) }
   if kind != "memory\nlastSeen" { station_last_seen_cache_preserved(db, before_gen) }
   if kind == "overview" { station_overview_row_written(db, address, before_gen) } else { station_overview_row_preserved(db, before_gen) }
 }
@@ -835,7 +871,7 @@ pub fn delete_workspace_station_docs(db : sql::Sql, ws : Option[String], kind : 
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
       if kind != "overview" { station_brief_cache_preserved(db, before_gen) }
-      if kind != "usage" { station_usage_cache_preserved(db, before_gen) }
+      if kind != "usage" && kind != "usage_summary" { station_usage_cache_preserved(db, before_gen) }
       if kind != "memory\nlastSeen" { station_last_seen_cache_preserved(db, before_gen) }
       if kind != "overview" { station_overview_row_preserved(db, before_gen) }
       sql::SqlResult::Ok(())
@@ -1386,4 +1422,42 @@ fn write_station_docs(
     }
   }
   sql::SqlResult::Ok(0)
+}
+
+// Project just the timestamp. json_type excludes booleans (json_extract would return 1 for true).
+// A session with no timestamp still wins over an id of the same name.
+pub fn chat_last_active_at(db : sql::Sql, station : String, named : String, thread : Option[Int]) -> Option[Int64] {
+  let st = sql::SqlParam::Text(station)
+  let name = sql::SqlParam::Text(named)
+  let read = fn(stmt : String, args : Array[sql::SqlParam]) -> sql::SqlResult[Array[Double]] {
+    rows_typed(db, stmt, args, fn(r : sql::SqlRow) -> Double { if r.col_is_null(0) { 0.0 } else { r.col_double(0) } })
+  }
+  let got = match thread {
+    Some(t) => read("SELECT CASE WHEN json_type(json, '$.lastActiveAt') IN ('integer','real') THEN json_extract(json, '$.lastActiveAt') END FROM chat INDEXED BY chat_thread WHERE station = ? AND archived = 0 AND thread = ? ORDER BY ord, id LIMIT 1", [st, sql::SqlParam::Int(t)])
+    None => match read("SELECT CASE WHEN json_type(json, '$.lastActiveAt') IN ('integer','real') THEN json_extract(json, '$.lastActiveAt') END FROM chat WHERE station = ? AND session = ? AND archived = 0 ORDER BY ord, id LIMIT 1", [st, name]) {
+      sql::SqlResult::Ok(rows) if rows.length() == 0 => read("SELECT CASE WHEN json_type(json, '$.lastActiveAt') IN ('integer','real') THEN json_extract(json, '$.lastActiveAt') END FROM chat WHERE station = ? AND archived = ? AND id = ?", [st, sql::SqlParam::Int(0), name])
+      other => other
+    }
+  }
+  match got {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 && rows[0] > 0.0 => Some(rows[0].to_int64())
+    _ => None
+  }
+}
+
+// A present active row shadows the archived row even if its client key is NULL.
+pub fn sql_chat_client_key_by_id(archived : Int) -> String {
+  "SELECT client_key FROM chat WHERE station = ?1 AND archived = " + archived.to_string() + " AND id = ?2"
+}
+
+pub fn chat_client_key_by_id(db : sql::Sql, station : String, id : String) -> sql::SqlResult[Option[String]] {
+  let params = [sql::SqlParam::Text(station), sql::SqlParam::Text(id)]
+  for archived in [0, 1] {
+    match row_typed(db, sql_chat_client_key_by_id(archived), params, fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
+      sql::SqlResult::Ok(Some(value)) => return sql::SqlResult::Ok(value)
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
+  sql::SqlResult::Ok(None)
 }

@@ -2,6 +2,7 @@ import { ulid } from "ulid";
 import { digest, nowSeconds, randomSecret } from "../auth";
 import type { PendingInvitation, Role, WorkspaceView } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
+import { orgAdmits, orgOfWorkspace, orgWritable } from "./orgs";
 import { ADDED_MAIL_EVERY_SEC, INVITATION_TTL_SEC, LIMITS, LIST, MANAGERS, ROLES, emailsOf, fail, type AddedMail, type ChangedView } from "./types";
 
 // ── members, invitations, roles, and account deletion ───────────────────
@@ -86,6 +87,8 @@ export class DirectoryMembers {
     const added: string[] = [];
     const already: string[] = [];
     const cap = this.#host.memberCap(workspace);
+    // (an org's workspace takes its people alone where it lets in no guests, within its pool's seats: directory/orgs.ts)
+    orgAdmits(this.#db, workspace, wanted);
     for (const email of wanted) {
       this.#db.lowerEmails();
       if (this.#db.one("SELECT 1 AS x FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? AND u.email_lower = ?", workspace, email)) {
@@ -139,6 +142,7 @@ export class DirectoryMembers {
   /** Takes back an email added but not signed in yet. */
   removeAdded(sub: string, workspace: string, email: string): WorkspaceView {
     this.#db.role(sub, workspace, MANAGERS);
+    orgWritable(orgOfWorkspace(this.#db, workspace));
     // (held in a linear lock under their email: the lock lets them go first)
     if (this.#host.lockMembers(workspace)?.has(`pending:${email.trim().toLowerCase()}`)) fail(409, "lock_member_required");
     this.#db.run("DELETE FROM added WHERE workspace = ? AND email = ?", workspace, email.trim().toLowerCase());
@@ -160,6 +164,7 @@ export class DirectoryMembers {
     // Asked again after the token's hash is made: they may have stopped managing it, or its seats filled, meanwhile.
     const allowed = () => {
       const mine = this.#db.role(sub, workspace, MANAGERS);
+      orgAdmits(this.#db, workspace, address === null ? [] : [address]);
       // An admin's link to anyone makes members alone: an admin's to anyone is an owner's to give.
       if ((role === "owner" || (role === "admin" && address === null)) && mine !== "owner") fail(403, "forbidden");
       if (address !== null) this.#db.lowerEmails();
@@ -201,6 +206,8 @@ export class DirectoryMembers {
     if (row!.email && (row!.email as string) !== email.toLowerCase()) fail(403, "invitation_for_other_email");
     const workspace = row!.workspace as string;
     const existing = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
+    if (existing) orgWritable(orgOfWorkspace(this.#db, workspace));
+    else orgAdmits(this.#db, workspace, [], [sub]);
     if (!existing && this.#host.seats(workspace) >= this.#host.memberCap(workspace)) fail(429, "too_many_members");
     // A link to anyone opened by one already in it, giving them nothing more, is left for whom it was meant.
     const raises = !existing || ROLES.indexOf(row!.role as Role) < ROLES.indexOf(existing.role as Role);
@@ -236,6 +243,8 @@ export class DirectoryMembers {
     if ((row!.email as string | null) !== email.toLowerCase()) fail(403, "invitation_for_other_email");
     const workspace = row!.workspace as string;
     const existing = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
+    if (existing) orgWritable(orgOfWorkspace(this.#db, workspace));
+    else orgAdmits(this.#db, workspace, [], [sub]);
     if (!existing && this.#host.seats(workspace) >= this.#host.memberCap(workspace)) fail(429, "too_many_members");
     // (as with the invitation's link: a higher role in a locked workspace is the lock's to give first)
     if (existing && ROLES.indexOf(row!.role as Role) < ROLES.indexOf(existing.role as Role)) this.#noRaiseLocked(workspace);
@@ -256,6 +265,7 @@ export class DirectoryMembers {
   declineById(email: string, id: string): void {
     const row = this.#db.one("SELECT workspace FROM invitations WHERE id = ? AND email = ?", id, email.toLowerCase());
     if (!row) return;
+    orgWritable(orgOfWorkspace(this.#db, row.workspace as string));
     this.#db.run("DELETE FROM invitations WHERE id = ?", id);
     this.#host.changed(row.workspace as string, false);
     this.#host.tell(this.#db.byEmail(email), LIST);
@@ -263,6 +273,7 @@ export class DirectoryMembers {
 
   revokeInvitation(sub: string, workspace: string, id: string): void {
     this.#db.role(sub, workspace, MANAGERS);
+    orgWritable(orgOfWorkspace(this.#db, workspace));
     const row = this.#db.one("SELECT email FROM invitations WHERE id = ? AND workspace = ?", id, workspace);
     if (!row) return;
     this.#db.run("DELETE FROM invitations WHERE id = ?", id);
@@ -272,6 +283,7 @@ export class DirectoryMembers {
 
   async setRole(sub: string, workspace: string, target: string, role: Role): Promise<WorkspaceView> {
     this.#db.role(sub, workspace, ["owner"]);
+    orgWritable(orgOfWorkspace(this.#db, workspace));
     if (!ROLES.includes(role)) fail(400, "invalid_role");
     const current = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, target);
     if (!current) fail(404, "member_not_found");
@@ -300,6 +312,7 @@ export class DirectoryMembers {
   /** Removes a member; anyone may remove themselves (leave). */
   async removeMember(sub: string, workspace: string, target: string): Promise<void> {
     const mine = this.#db.role(sub, workspace);
+    orgWritable(orgOfWorkspace(this.#db, workspace));
     const row = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, target);
     if (!row) fail(404, "member_not_found");
     if (target !== sub) {
@@ -329,11 +342,15 @@ export class DirectoryMembers {
    */
   async deleteAccount(sub: string): Promise<{ appleTokens: string[] }> {
     const email = this.#db.one("SELECT email FROM users WHERE sub = ?", sub)?.email as string | undefined;
+    // (an org keeps an active owner: one who is its last hands it over first)
+    this.#host.orgAccountGoing(sub);
     const memberships = this.#db.rows("SELECT workspace, role FROM members WHERE sub = ?", sub).map((r) => ({ workspace: r.workspace as string, role: r.role as Role }));
-    const alone = memberships.filter((m) => this.#db.members(m.workspace).length === 1).map((m) => m.workspace);
+    // (an org's workspace is its org's: it stays, governed there, when the last of its people go)
+    const ofOrg = new Set(memberships.filter((m) => orgOfWorkspace(this.#db, m.workspace) !== null).map((m) => m.workspace));
+    const alone = memberships.filter((m) => !ofOrg.has(m.workspace) && this.#db.members(m.workspace).length === 1).map((m) => m.workspace);
     const aloneSet = new Set(alone);
     for (const m of memberships) {
-      if (m.role !== "owner" || aloneSet.has(m.workspace)) continue;
+      if (m.role !== "owner" || aloneSet.has(m.workspace) || ofOrg.has(m.workspace)) continue;
       if ((this.#db.one("SELECT COUNT(*) AS n FROM members WHERE workspace = ? AND role = 'owner'", m.workspace)!.n as number) <= 1) fail(409, "sole_owner");
     }
     // (refused before anything goes: a workspace it is alone in with serverless stations is not removed, workspaces.ts remove)
@@ -352,11 +369,14 @@ export class DirectoryMembers {
     }
     const appleTokens: string[] = [];
     let keysRevoked = 0;
+    let leftOrgs: string[] = [];
     this.#db.ctx.storage.transactionSync(() => {
       keysRevoked = this.#host.revokeAdminKeysOf(sub);
+      leftOrgs = this.#host.orgAccountGoneTx(sub, email ?? null);
       for (const row of this.#db.rows("SELECT refresh_token FROM apple_identities WHERE user_sub = ? AND refresh_token IS NOT NULL", sub)) {
         if (typeof row.refresh_token === "string" && row.refresh_token) appleTokens.push(row.refresh_token);
       }
+      this.#db.run("DELETE FROM federated_identities WHERE user_sub = ?", sub);
       this.#db.run("DELETE FROM apple_identities WHERE user_sub = ?", sub);
       for (const table of ["push", "devices", "lock_requests"]) this.#db.run(`DELETE FROM ${table} WHERE sub = ?`, sub);
       this.#db.run("DELETE FROM feedback_replies WHERE feedback IN (SELECT id FROM feedback WHERE account = ?)", sub);
@@ -372,12 +392,15 @@ export class DirectoryMembers {
     });
     this.#host.resetDevicesSeen({ sub });
     this.#host.tell([sub], LIST);
+    this.#host.orgsTold(leftOrgs);
     this.#host.adminChanged("users", "workspaces", "feedback", ...(keysRevoked > 0 ? (["keys"] as const) : []));
     await this.#host.delivered();
     return { appleTokens };
   }
 
+  /** A workspace keeps an owner, but an org's: its org governs it (directory/orgs.ts). */
   #keepAnOwner(workspace: string): void {
+    if (orgOfWorkspace(this.#db, workspace)) return;
     const owners = this.#db.one("SELECT COUNT(*) AS n FROM members WHERE workspace = ? AND role = 'owner'", workspace)!.n as number;
     if (owners <= 1) fail(409, "last_owner");
   }

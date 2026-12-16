@@ -381,3 +381,24 @@ test "search review: non-ASCII search scans bounded candidate pages without grow
   let s3 = measure(600)
   ss_must(s1 == 2 && s3 == 2, "expected 1 bounded candidate page + 1 hydrate query at 200 and 600, got " + s1.to_string() + " vs " + s3.to_string())
 }
+
+test "a local message clock does not rank a station-only chat" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let remote = HeldStation::new()
+  let core = ops_core(rt, db, remote)
+  let st = OPS_WS + "/st1"
+  let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}]}")
+  core.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { rt.now() })
+  review_search_row(core, st, "local", 10, 0, "{\"title\":\"Notes\",\"thread\":10}")
+  db.said.push((st, 10, 1, 1, 1000L, "deploy"))
+  let _ = ws_search(core, 1, "deploy")
+  ss_walk(core, rt)
+  rt.advance(150)
+  rdc_answer(remote, "GET /search?q=deploy&limit=6", 0, 200, "{\"groups\":[{\"kind\":\"chat\",\"hits\":[{\"chat\":\"other\",\"thread\":11,\"title\":\"deploy B\",\"at\":100},{\"chat\":\"local\",\"thread\":10,\"title\":\"deploy A\",\"at\":200}]}]}")
+  let _ = rt.run_ready()
+  let view = ws_search(core, 2, "deploy")
+  let items = present::cj_arr(view, "items")
+  ss_must(present::cj_arr(view, "messages").length() == 1 && items.length() == 2 && search_text(items[0], "id") == "local", "station rank: " + dp_s(view))
+  core.stop()
+}

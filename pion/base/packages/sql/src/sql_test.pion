@@ -169,7 +169,7 @@ test "Burst batches writes in one transaction, skips empty tx, rolls back on err
   let before = stand.asked.length()
   let _ = unwrap_sql(burst.commit())
   burst.rollback()
-  debug_assert(unwrap_sql(burst.in_tx(fn(_b : Burst) -> SqlResult[Int] { SqlResult::Ok(5) })) == 5, "empty in_tx")
+  guard unwrap_sql(burst.in_tx(fn(_b : Burst) -> SqlResult[Int] { SqlResult::Ok(5) })) == 5 else { panic("empty in_tx") }
   debug_assert(stand.asked.length() == before && burst.begun() == 1, "no extra sql")
 
   // Error inside in_tx triggers rollback and propagates error

@@ -202,7 +202,7 @@ pub fn AccountStore::fail_refresh(
 }
 
 /// Project UI-safe `accounts` topic as a JSON array `[{ sub, email, name, picture }]`
-/// matching `apps/mbui/src/sfbase/source.mbt` and `client/core-ts` — NEVER exposes tokens!
+/// matching `sfbase/source.mbt` and `client/core-ts` — NEVER exposes tokens!
 pub fn project_accounts_topic(store : AccountStore) -> base_codec::Json {
   let out : Array[base_codec::Json] = []
   for i in 0..<store.accounts.length() {

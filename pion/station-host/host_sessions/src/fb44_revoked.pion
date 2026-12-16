@@ -311,15 +311,14 @@ fn ProfileDoor::sync_auth_revoked_on_quota(self : ProfileDoor, id : String, clea
 
 fn is_share_not_lent_error(err : String) -> Bool {
   if is_login_over_error(err) { return false }
-  err.contains(host_upkeep::NOT_LENT_ZH) ||
-  err.contains(host_upkeep::NOT_LENT_EN) ||
+  host_upkeep::says_not_lent(err) ||
   is_share_not_renewed_error(err) ||
   err == "borrowed session needs an account lease"
 }
 
 // A borrower's word that its host answered its login could not be renewed for now (`Sharing::not_renewed_for`).
 fn is_share_not_renewed_error(err : String) -> Bool {
-  err.contains(host_upkeep::not_renewed_zh()) || err.contains(host_upkeep::not_renewed_en())
+  host_upkeep::says_not_renewed(err)
 }
 
 fn is_open_auth_error(err : String) -> Bool {

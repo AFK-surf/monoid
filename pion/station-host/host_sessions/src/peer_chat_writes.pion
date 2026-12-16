@@ -91,6 +91,7 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
   let args = [base_codec::json_str(peer),base_codec::json_str(parent),base_codec::json_str(key)]
   let now = clock_now_ms(w)
   let made : Array[String] = []
+  let made_threads : Array[Int64] = []
   let out = r.db.tx(fn(db : sql_db::Db) -> Result[base_codec::Json,sql_db::SqlError] {
     if given != "" {
       match db.first("SELECT child FROM opened_chats WHERE parent_station=?1 AND parent=?2 AND key=?3 AND child_station=''",args)? {
@@ -162,7 +163,7 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     ])?
     match prop(ask,"project") {
       Str(project) => match station_store::normalize_project(project) {
-        Ok(value) => { let _ = db.run("UPDATE threads SET project=?1 WHERE id=?2",[nullable_text(value),base_codec::json_int64(tid)])? }
+        Ok(value) => { let _ = db.run("UPDATE threads SET project_rev = project_rev + 1, project = ?1 WHERE id=?2",[nullable_text(value),base_codec::json_int64(tid)])? }
         Err(e) => return Err(reject(e))
       }
       _ => ()
@@ -174,9 +175,17 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     }
     let thread = peer_thread(db,cloud,ws,child)?
     made.push(child)
+    made_threads.push(tid)
     peer_opened_answer(db,cloud,ws,child,thread,opener)
   })
-  // (a chat made here, its rows committed: the plugins' `chat.created`)
+  // (a chat made here, its rows committed: told to members' streams as store.ts `createSession`/`openThread` tell it,
+  // then the plugins' `chat.created`)
+  if out is Ok(_) && made.length() > 0 {
+    let rows : Array[base_codec::Json] = []
+    for k in made { rows.push(comma_session_row(k)) }
+    for id in made_threads { rows.push(comma_thread_row(sql_db::int64_to_json(id))) }
+    r.events.changed(rows)
+  }
   if out is Ok(_) { for k in made { r.hooks.made(k,now) } }
   out
 }
@@ -223,7 +232,9 @@ fn peer_notice(r : Remoting, cloud : base_codec::Json, ws : String, peer : Strin
   }
   let lead = sql_db::row_val(record,"led")
   if lead is Num(n,_) && n == 0.0 { return Ok(base_codec::json_obj([("told",base_codec::json_bool(false))])) }
-  let _ = r.db.run("UPDATE opened_chats SET state=?1 WHERE child_station=?2 AND child=?3",[base_codec::json_str(state),sql_db::row_val(record,"child_station"),args[1]])?
+  let set = r.db.run("UPDATE opened_chats SET state=?1 WHERE child_station=?2 AND child=?3",[base_codec::json_str(state),sql_db::row_val(record,"child_station"),args[1]])?
+  // (the opener, a session here, told its led chat's state: store.ts `setOpenedState`)
+  if set > 0 { r.events.changed([comma_session_row(parent)]) }
   let title = optional(field(ask,"title")).unwrap_or(optional(text_column(record,"title")).unwrap_or(child))
   r.notify(parent,opener_notice_text(title,text_column(record,"link"),state,field(ask,"words"),lead is Num(n,_) && n == 1.0))
   Ok(base_codec::json_obj([("told",base_codec::json_bool(true))]))
@@ -362,7 +373,7 @@ fn peer_configure_at(
     let before = describe(db,key_j)?
     let before_run = run_shown_from_db(db,key,cfg)?
     if change is Null && lead is Null {
-      return Ok((before,false,ConfigureEffect::{ before: before_run, after: before_run, updated: false, afresh_only: false }))
+      return Ok((before,false,ConfigureEffect::{ before: before_run, after: before_run, updated: false, afresh_only: false, by: "", afresh: None }))
     }
     if !(change is Null) && !(change is Obj(_)) { return Err(reject("change must be an object")) }
     if !(lead is Null) && !(lead is Obj(_)) { return Err(reject("lead must be an object")) }
@@ -389,10 +400,18 @@ fn peer_configure_at(
     let after = describe(db,key_j)?
     let after_run = run_shown_from_db(db,key,cfg)?
     let non_afresh = has_non_afresh_change(parsed_change)
+    let peer_caller = field(ask, "session").trim()
+    let peer_by = if peer != "" {
+      if peer_caller != "" { "agent:" + peer + "/" + peer_caller } else { "agent:" + peer }
+    } else if peer_caller != "" {
+      "agent:" + peer_caller
+    } else {
+      "agent"
+    }
     Ok((
       base_codec::json_obj([("updated",base_codec::json_bool(change is Obj(_) || changed)),("before",before),("after",after)]),
       changed,
-      ConfigureEffect::{ before: before_run, after: after_run, updated: non_afresh, afresh_only: parsed_change.is_some() && !non_afresh },
+      ConfigureEffect::{ before: before_run, after: after_run, updated: non_afresh, afresh_only: parsed_change.is_some() && !non_afresh, by: peer_by, afresh: match parsed_change { Some(c) => base_codec::json_get(c, "afresh"); None => None } },
     ))
   })?
   if lead_changed { on_lead(key,field(lead,"mode"),previous) }
@@ -400,6 +419,9 @@ fn peer_configure_at(
     after_session_configured_with(w_opt,db_conn,owner,key,eff,now,now_switch=false,on_compact=on_compact,on_deliver=on_deliver,on_resume=on_resume)
   } else if change is Obj(_) || lead_changed {
     told_session(owner,key)
+    if eff.afresh_only {
+      match w_opt { Some(w) => emit_session_configured_log(w, key, eff); None => () }
+    }
   }
   let sess_title = match db_conn.first("SELECT title FROM sessions WHERE key=?1",[key_j])? { Some(sr) => text_column(sr,"title"); None => "" }
   let effective_title = optional(text_column(thread,"title")).unwrap_or(sess_title)

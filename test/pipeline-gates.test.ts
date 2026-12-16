@@ -4,8 +4,10 @@
 // Each case is a run's job results and its event, and what must follow. No credentials, no network.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { join, posix } from "node:path";
 import test from "node:test";
+import { inputsByGit, inputsOf } from "../scripts/native.ts";
 
 const pipeline = readFileSync(new URL("../.github/workflows/pipeline.yml", import.meta.url), "utf8");
 const betaStation = readFileSync(new URL("../.github/workflows/beta-station.yml", import.meta.url), "utf8");
@@ -666,7 +668,7 @@ const PION_TOKEN_ENV = "PION_TOKEN: ${{ secrets.PION_TOKEN }}";
 const ensureSteps = (block: string) => block.split(/^(?=      - )/m).filter((s) => /node scripts\/native\.ts ensure/.test(s));
 const jobNames = (text: string) => [...text.matchAll(/^  ([\w-]+):\n/gm)].map((m) => m[1]!);
 
-test("natives: every job that may build pion-reader, station-pion or cli gives its ensure PION_TOKEN", () => {
+test("natives: every job that may build pion-reader, station-pion, launcher or cli gives its ensure PION_TOKEN", () => {
   // (a cold pion.lock checkout of the private darkskygit/precomp2 is refused anonymously with HTTP 403: run 49125458235)
   const builders: Record<string, [string, string[]]> = {
     "pipeline.yml": [pipeline, [
@@ -806,10 +808,12 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   for (const lane of [/shards_lane 9>&- & p_shards=\$!/, /suites_lane 9>&- & p_up=\$!/]) {
     assert.ok(sessions.search(lane) > exportedAt, `${lane} starts after the natives' variables are exported`);
   }
-  // The Node suites never see PION_TOKEN or the git credentials the Pion builds are given.
-  for (const m of sessions.matchAll(/node pion\/station-host\/host_upkeep\/tests\/\S+\.mjs/g)) {
-    const before = sessions.slice(Math.max(0, m.index! - 200), m.index!);
-    assert.match(before, /env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \\\n\s+bash scripts\/with-timeout\.sh "\$deadline" $/);
+  // Both Node suites inherit the scratch directory and deadline, with the build credentials removed.
+  const upkeepSuites = [...sessions.matchAll(/node pion\/station-host\/host_upkeep\/tests\/(\S+\.mjs)/g)];
+  assert.deepEqual(upkeepSuites.map((m) => m[1]).sort(), ["integration.mjs", "replica_heap_bounded.mjs"]);
+  for (const m of upkeepSuites) {
+    const before = sessions.slice(0, m.index!);
+    assert.match(before, /env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \\\n\s+\$\{unit_env\[@\]\+"\$\{unit_env\[@\]\}"\} bash scripts\/with-timeout\.sh "\$deadline" $/);
   }
 });
 
@@ -825,9 +829,13 @@ test("pion-station-main: every Linux station-host job and pipeline's host compil
     const keys = step.match(/restore-keys: \|\n((?: {12}\S.*\n?)+)/)?.[1]?.split("\n").map((l) => l.trim()).filter(Boolean);
     assert.deepEqual(keys, [two, one, "pion-station-host-toolchain-${{ runner.os }}-"], `${name}: restore-keys`);
   };
-  const hostJobs = ["station-host", "station-host-sessions", "station-host-portable", "station-host-e2e",
-    "station-host-token", "station-host-upkeep", "station-host-engines", "station-host-rows-parity"];
+  const hostJobs = ["station-host", "station-host-sessions", "station-host-portable", "station-host-linux-bin",
+    "station-host-upkeep"];
   for (const job of hostJobs) hostKeys(jobBlock(stationMain, job), job);
+  // (station-host-token builds no host, only the client core, with pion/app/TOOLCHAIN's compiler: apptools.yml's key)
+  const token = jobBlock(stationMain, "station-host-token");
+  assert.ok(token.includes("key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/app/TOOLCHAIN') }}"), "station-host-token: the client core's compiler");
+  assert.ok(token.includes('export PION_TOOLCHAIN_FILE="pion/app/TOOLCHAIN"'), "station-host-token: built with pion/app/TOOLCHAIN");
   // and none is missed: each job restoring the host compiler on Linux is one of them
   const restoring = jobNames(stationMain).filter((j) => /name: Restore pinned host compiler/.test(jobBlock(stationMain, j)));
   assert.deepEqual(restoring.sort(), [...hostJobs].sort());
@@ -855,6 +863,22 @@ test("pion-station-main: every Linux station-host job and pipeline's host compil
 // The app's page (mbui-web) and the browser's iroh are the web app's alone: an admin, preview, site-beta or status
 // deploy goes without them, but a planned web app never goes without its page (fail-closed).
 const stepsOf = (block: string) => block.split(/^(?=      - )/m).slice(1);
+
+for (const job of ["desktop-win", "desktop-win-arm64"]) {
+  test(`${job}: upload the feeds before the immutable put and replace artifacts on reruns`, () => {
+    const steps = stepsOf(jobBlock(pipeline, job));
+    const build = steps.findIndex((s) => /^        id: build$/m.test(s));
+    const put = steps.findIndex((s) => s.includes("sh scripts/release-put.sh --files"));
+    const upload = steps.findIndex((s) => s.includes(`name: "release-${job}-` + '${{ github.sha }}"'));
+    assert.ok(build >= 0 && upload > build, "upload the signed release after the build");
+    assert.ok(put > upload, "upload the run artifact before release-put.sh --files");
+    assert.match(steps[upload]!, /^      - uses: actions\/upload-artifact@v7$/m);
+    assert.match(steps[upload]!, /, overwrite: true[ ,}]/, "replace the release artifact on reruns");
+    const monoid = steps.find((s) => s.includes("id: monoid-upload"));
+    assert.match(monoid ?? "", /, overwrite: true[ ,}]/, "replace the optional Monoid artifact on reruns");
+  });
+}
+
 const stepIfOf = (step: string) => step.match(/^ {6}- if: (.+)$|^ {8}if: (.+)$/m)?.slice(1).find(Boolean);
 function stepRuns(cond: string | undefined, outputs: Record<string, string>, steps: Record<string, string> = {}) {
   if (!cond) return true;
@@ -870,6 +894,29 @@ function stepRuns(cond: string | undefined, outputs: Record<string, string>, ste
 }
 const nativesSteps = (block: string) => stepsOf(block).filter((s) => s.includes("uses: ./.github/actions/natives"));
 const pageSteps = (block: string) => stepsOf(block).filter((s) => s.includes("name: \"mbui-web-${{ github.sha }}\""));
+
+const pionUi = readFileSync(new URL("../.github/workflows/pion-ui.yml", import.meta.url), "utf8");
+for (const [file, workflow, job, dir] of [
+  ["pipeline.yml", pipeline, "mbui-web", "web/public/mbui"],
+  ["stable.yml", stable, "mbui-web", "web/public/mbui"],
+  ["pion-ui.yml", pionUi, "pion-app-web-build", "$RUNNER_TEMP/web"],
+] as const) {
+  test(`${file} / ${job} rejects either web Wasm file over 23 MiB`, () => {
+    const block = jobBlock(workflow, job);
+    const files = ["stillfail_web.wasm", "core.wasm"].map((name) =>
+      dir.startsWith("$") ? `"${dir}/${name}"` : `${dir}/${name}`);
+    const loop = block.match(/^          for wasm in .*; do\n([\s\S]*?)^          done$/m)?.[0];
+    assert.ok(loop);
+    const lines = loop.split("\n").map((line) => line.trim());
+    assert.deepEqual(lines.slice(0, 3), [
+      `for wasm in ${files.join(" ")}; do`,
+      'size=$(stat -c %s "$wasm")',
+      'if [ "$size" -gt $((23 * 1024 * 1024)) ]; then',
+    ]);
+    assert.deepEqual(lines.slice(-3), ["exit 1", "fi", "done"]);
+    if (workflow === pionUi) assert.ok(block.indexOf(loop) < block.indexOf("ci_mq_artifact.py pack"));
+  });
+}
 
 test("mbui-web runs on main only when the web app goes out (web_beta), not for any static part", () => {
   assert.equal(evalJob("mbui-web", {}, { outputs: { static: "true", web_beta: "false" } }), false);
@@ -959,4 +1006,163 @@ test("check-station-pr runs only on pull_request when station_tests_pr=true and 
   assert.equal(evalJob("check-station-pr", {}, { outputs: { station_tests_pr: "true" } }), false, "main push skips check-station-pr");
   assert.equal(evalJob("check-station-pr", {}, { event: "workflow_dispatch", outputs: { station_tests_pr: "true" } }), false, "workflow_dispatch skips check-station-pr");
   assert.equal(evalJob("check-station-pr", { "natives-build-linux": "cancelled" }, { ...pr, outputs: { station_tests_pr: "true" } }), false, "cancelled natives skips check-station-pr");
+});
+
+test("deltas-web runs on main when web_beta=true and mbui-web succeeded, and never blocks done or static", () => {
+  const block = jobBlock(pipeline, "deltas-web");
+  assert.deepEqual(needsOf(block), ["plan", "mbui-web"]);
+  assert.match(block, /^    continue-on-error: true$/m);
+  assert.match(block, /^    timeout-minutes: 5$/m);
+  assert.ok(!needsOf(jobBlock(pipeline, "done")).includes("deltas-web"), "done must never wait for deltas-web");
+  assert.ok(!needsOf(jobBlock(pipeline, "static")).includes("deltas-web"), "static must never wait for deltas-web");
+  assert.equal(evalJob("deltas-web", {}, { outputs: { web_beta: "true" } }), true);
+  assert.equal(evalJob("deltas-web", {}, { outputs: { web_beta: "false" } }), false);
+  assert.equal(evalJob("deltas-web", { "mbui-web": "skipped" }, { outputs: { web_beta: "true" } }), false);
+  assert.equal(evalJob("deltas-web", {}, { ...pr, outputs: { web_beta: "true" } }), false);
+  assert.equal(evalJob("deltas-web", {}, { ...queue, outputs: { web_beta: "true" } }), false);
+
+  // Verify every transitive shared/*.ts imported by scripts/web-deltas.ts is listed in sparse-checkout of pipeline.yml & stable.yml
+  const visited = new Set<string>();
+  const sharedImports = new Set<string>();
+  const walk = (relPath: string) => {
+    if (visited.has(relPath)) return;
+    visited.add(relPath);
+    const src = readFileSync(new URL(`../${relPath}`, import.meta.url), "utf8");
+    const baseDir = relPath.split("/").slice(0, -1).join("/");
+    for (const m of src.matchAll(/from\s+["'](\.[^"']+\.ts)["']/g)) {
+      const resolved = new URL(m[1]!, `file:///${baseDir}/`).pathname.slice(1);
+      if (resolved.startsWith("shared/")) sharedImports.add(resolved);
+      if (resolved.startsWith("scripts/") || resolved.startsWith("shared/")) walk(resolved);
+    }
+  };
+  walk("scripts/web-deltas.ts");
+  assert.ok(sharedImports.size >= 3, `expected transitive shared imports, got ${[...sharedImports].join(", ")}`);
+  const stable = readFileSync(new URL("../.github/workflows/stable.yml", import.meta.url), "utf8");
+  for (const [label, jobText] of [["pipeline.yml", block], ["stable.yml", jobBlock(stable, "deltas-web")]] as const) {
+    for (const sharedPath of sharedImports) {
+      assert.ok(jobText.includes(`/${sharedPath}`), `${label} deltas-web sparse-checkout missing /${sharedPath}`);
+    }
+  }
+});
+
+// Parse Actions YAML once with Ruby's standard library (also on the Ubuntu runner). The plan job
+// runs workflow guards before pnpm install. Resolve aliases before examining individual jobs.
+type Step = { uses?: string; with?: Record<string, string | boolean>; run?: string; "working-directory"?: string };
+test("sparse checkouts include local actions and the modules their jobs run", () => {
+  const root = join(import.meta.dirname, "..");
+  const docs: Record<string, { jobs?: Record<string, { steps?: Step[] }>; runs?: { steps?: Step[] } }> =
+    JSON.parse(execFileSync("ruby", ["-ryaml", "-rjson", "-e", [
+      'files = Dir[".github/workflows/*.yml", ".github/actions/*/action.yml"]',
+      'puts JSON.generate(files.map { |f| [f, YAML.safe_load(File.read(f), aliases: true)] }.to_h)',
+    ].join("\n")], { cwd: root, encoding: "utf8", maxBuffer: 8 << 20 }));
+
+  const missing = new Set<string>();
+  const runnerInputs = inputsByGit(inputsOf("runner"));
+  const launcherInputs = inputsByGit(inputsOf("launcher"));
+  const inputs = new Map<string, string[]>();
+  function dependencies(file: string) {
+    if (inputs.has(file)) return inputs.get(file)!;
+    const source = readFileSync(join(root, file), "utf8");
+    const paths: string[] = [];
+    // Runtime imports (including side effects), re-exports and scripts located relative to import.meta.url.
+    const refs = /^\s*(?:import|export)\s+(?!type\b)(?:(?:[\w$]+,?\s*)?(?:\{[^}]*\}|\*[^'"\n]*)?\s*from\s*)?["'](\.\.?\/[^"']+)["']/gm;
+    for (const m of source.matchAll(refs)) {
+      paths.push(posix.join(posix.dirname(file), m[1]!));
+    }
+    // Ignore generated siblings used only in bundles (e.g. repo-rules-hook.mjs).
+    for (const m of source.matchAll(/new URL\(\s*["'](\.\.?\/[^"']+)["'],\s*import\.meta\.url/g)) {
+      const path = posix.join(posix.dirname(file), m[1]!);
+      if (existsSync(join(root, path))) paths.push(path);
+    }
+    for (const m of source.matchAll(/\breadFile(?:Sync)?\(\s*["']([\w./-]+\/[\w./-]+)["']/g)) {
+      if (existsSync(join(root, m[1]!))) paths.push(m[1]!);
+    }
+    inputs.set(file, paths);
+    return paths;
+  }
+
+  // Follow native sources and Node helpers rooted at a script's own directory, including a second directory
+  // binding like setup.sh's SYS_NATIVE. Never execute a workflow's shell to expand variables.
+  function shellFiles(file: string) {
+    if (inputs.has(file)) return inputs.get(file)!;
+    const dirs = new Map<string, string>();
+    const paths = new Set<string>();
+    for (const line of readFileSync(join(root, file), "utf8").split("\n")) {
+      if (/^\s*#/.test(line)) continue;
+      const here = line.match(/^\s*(\w+)="?\$\([^)]*dirname (?:-- )?"\$0"\)([\w./-]*)" && pwd\)"?\s*$/);
+      if (here) dirs.set(here[1]!, posix.join(posix.dirname(file), here[2]!));
+      for (const m of line.matchAll(/(?:(\w+)="?|")\$(\w+)\/([\w./-]+)"/g)) {
+        const base = dirs.get(m[2]!);
+        if (!base) continue;
+        const path = posix.join(base, m[3]!);
+        if (m[1]) dirs.set(m[1], path);
+        if (/\.(?:c|cc|cpp|h|m|mm|mjs|ts)$/.test(path) && existsSync(join(root, path))) paths.add(path);
+      }
+    }
+    inputs.set(file, [...paths]);
+    return inputs.get(file)!;
+  }
+
+  for (const [workflow, doc] of Object.entries(docs)) {
+    for (const [job, { steps = [] }] of Object.entries(doc.jobs ?? {})) {
+      let dirs: string[] = [];
+      let cone = true;
+      let prefix = "";
+      const seen = new Set<string>();
+      function visit(file: string) {
+        if (seen.has(file)) return;
+        seen.add(file);
+        // Cone mode includes root files and files immediately inside each ancestor directory.
+        const parent = posix.dirname(file);
+        const included = dirs.some(d => file.startsWith(d + "/") || (cone
+          ? parent === "." || d.startsWith(parent + "/")
+          : posix.matchesGlob(file, d)));
+        if (!included) {
+          missing.add(workflow + " / " + job + " needs " + file);
+          return;
+        }
+        const action = docs[file]?.runs;
+        if (action) {
+          for (const step of action.steps ?? []) check(step);
+        } else if (/\.(?:ts|m?js)$/.test(file)) {
+          for (const dep of dependencies(file)) visit(dep);
+        } else if (file.endsWith(".sh")) {
+          for (const dep of shellFiles(file)) visit(dep);
+        }
+      }
+      function check(step: Step) {
+        if (step.uses?.startsWith("actions/checkout@")) {
+          // stable.yml checks out its CI actions beside a full checkout of the release revision.
+          prefix = step.with?.path ? step.with.path + "/" : "";
+          const paths = step.with?.["sparse-checkout"];
+          dirs = typeof paths !== "string" ? [] : paths.trim().split(/\s*\n\s*/)
+            .filter(p => p && !p.startsWith("#")).map(p => p.replace(/^\/|\/$/g, ""));
+          cone = String(step.with?.["sparse-checkout-cone-mode"]) !== "false";
+          seen.clear();
+        }
+        if (!dirs.length) return;
+        if (step.uses?.startsWith("./" + prefix)) visit(posix.join(step.uses.slice(2 + prefix.length), "action.yml"));
+        for (const line of (step.run ?? "").replaceAll("\\\n", " ").split("\n")) {
+          if (/^\s*#/.test(line)) continue;
+          if (line.includes("sparse-checkout disable")) { dirs = []; break; }
+          // The acquisition script can build these parts locally when the artifact is absent.
+          if (line.includes("scripts/acquire-pipeline-natives.sh linux-x64")) {
+            if (/\brunner\b/.test(line)) for (const [path] of runnerInputs) visit(path);
+            if (/\blauncher\b/.test(line)) for (const [path] of launcherInputs) visit(path);
+          }
+          const cwd = line.match(/\bcd\s+([\w./-]+)\s*&&/)?.[1] ?? step["working-directory"] ?? ".";
+          const shell = line.matchAll(/\b(?:bash|sh)\s+(?:-[\w-]+\s+)*["']?([\w./-]+\.sh)\b/g);
+          const node = /\bnode\s/.test(line) ? line.matchAll(/(?:^|[\s"'=])([\w./-]+\.(?:ts|mjs))(?=[\s"')]|$)/g) : [];
+          for (const m of [...shell, ...node]) {
+            const file = posix.join(cwd, m[1]!);
+            if (!file.startsWith(prefix)) continue;
+            const local = file.slice(prefix.length);
+            if (existsSync(join(root, local))) visit(local);
+          }
+        }
+      }
+      for (const step of steps) check(step);
+    }
+  }
+  assert.deepEqual([...missing], []);
 });

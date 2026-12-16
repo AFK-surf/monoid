@@ -832,7 +832,7 @@ fn merge_existing_thread_classification(
   if !opt_str_eq(next_proj, cur_proj) || next_locked != cur_locked || !opt_str_eq(next_tags, cur_tags) {
     record_before_row(next, "threads", "id", local_id.to_string(), cur)
     let _ = db.run(
-      "UPDATE threads SET project = ?1, project_locked = ?2, tags = ?3 WHERE id = ?4",
+      "UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked = ?2, tags = ?3 WHERE id = ?4",
       [opt_str_to_json(next_proj), sql_db::int64_to_json(next_locked_i64), opt_str_to_json(next_tags), sql_db::int64_to_json(local_id)],
     )?
   }
@@ -1630,7 +1630,7 @@ fn restore_thread_if_untouched(
     return Ok(())
   }
   match db.run(
-    "UPDATE threads SET project = ?1, project_locked = ?2, tags = ?3 WHERE id = ?4",
+    "UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked = ?2, tags = ?3 WHERE id = ?4",
     [
       opt_str_to_json(row_str_opt(old_row, "project")),
       sql_db::int64_to_json(row_i64(old_row, "project_locked", 0.to_int64())),

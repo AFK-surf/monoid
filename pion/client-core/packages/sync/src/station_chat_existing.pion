@@ -50,6 +50,8 @@ struct ChatExistingRow {
   asks : Int
   desk : Int
   json : String
+  opened_id_kept : Bool
+  opened_sess_kept : Option[String]
   kept_key : Option[String]
   count_shape : Int
   count_old : Option[views::ListCountRow]
@@ -93,7 +95,8 @@ fn count_shape(read : views::CountRead) -> Int {
     views::CountRead::Flags(check) => 1 + (if check { 1 } else { 0 })
     views::CountRead::Project(check) => 3 + (if check { 1 } else { 0 })
     views::CountRead::Window(check) => 5 + (if check { 1 } else { 0 })
-    views::CountRead::TagWindow => 6
+    // TagWindow checks copied columns and includes hidden and led tags.
+    views::CountRead::TagWindow => 7
   }
 }
 
@@ -142,8 +145,8 @@ fn old_count_typed(r : sql::SqlRow, id : String, read : views::CountRead, lead :
 /// A held row as `r` reads it: `ord .. desk` from `lead`, `json` at `json_at`, the kept key at `key_at`, the old count
 /// columns of `counted` from `at` (where the JSON row of it has them at 10, the columns between left out), the 17
 /// target columns last.
-fn read_chat_existing_row(r : sql::SqlRow, id : String, counted : views::CountRead, lead : Int, json_at : Int, key_at : Int, at : Int) -> ChatExistingRow {
-  let width = r.col_count()
+fn read_chat_existing_row(r : sql::SqlRow, id : String, counted : views::CountRead, lead : Int, json_at : Int, key_at : Int, at : Int, opened : Bool = false) -> ChatExistingRow {
+  let width = r.col_count() - (if opened { 2 } else { 0 })
   let n = width - (at - 10)
   let count_old = old_count_typed(r, id, counted, lead, at, n)
   let target = if n >= 27 {
@@ -188,6 +191,8 @@ fn read_chat_existing_row(r : sql::SqlRow, id : String, counted : views::CountRe
     asks: r.col_int(lead + 6),
     desk: r.col_int(lead + 7),
     json: r.col_text(json_at),
+    opened_id_kept: opened && r.col_int(width) != 0,
+    opened_sess_kept: if opened && r.col_int(width + 1) != 0 { r.col_opt_text(width - 15) } else { None },
     kept_key: if n > 9 { Some(r.col_text(key_at)) } else { None },
     count_shape: if count_old.is_some() { count_shape(counted) } else { -1 },
     count_old,
@@ -206,6 +211,16 @@ fn chat_existing_of_json(row : Array[base_codec::Json], id : String, counted : v
 fn ChatExistingRow::old_count(self : ChatExistingRow, read : views::CountRead) -> Option[views::ListCountRow] {
   let shape = count_shape(read)
   if shape < 0 || shape != self.count_shape { None } else { self.count_old }
+}
+
+/// A targeted update keeps creator. Compare the old record already parsed for the merge.
+fn ChatExistingRow::creator_unchanged(self : ChatExistingRow, merged : base_codec::Json) -> Bool {
+  let prev = match self.prev_json() { Some(doc) => doc; None => return false }
+  match (base_codec::json_get(prev, "creator"), base_codec::json_get(merged, "creator")) {
+    (None, None) => true
+    (Some(a), Some(b)) => physical_equal(a, b) || base_codec::json_stringify(a) == base_codec::json_stringify(b)
+    _ => false
+  }
 }
 
 /// Its `chat.json` parsed, none where it is not JSON: parsed once however often asked.

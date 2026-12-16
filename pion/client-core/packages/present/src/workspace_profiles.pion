@@ -340,13 +340,146 @@ pub fn workspace_profile_items(
   skip_station_rows : Bool = false,
 ) -> Array[base_codec::Json] {
   let cx = WpCtx::new(stations, lang, origin, overview_only=overview_only, skip_station_rows=skip_station_rows)
-  let listed_by_station : Array[Array[base_codec::Json]] = []
+  wp_items(cx, None, false).0
+}
+
+/// What `workspace_profiles` made last, kept by its caller for the next of the same workspace (`memo`): each station's
+/// listed profiles and their accounts, by its overview (the very value), and each account's item and its place in the
+/// order, by what it was made of. An item is kept as it was where all it is made of stands: every station as the list
+/// reads it (`wp_env`: what `WpCtx` reads of each, and the language, origin and what is left out) and its own copies,
+/// each the very profile of the same station; else made again.
+pub struct WorkspaceProfilesMemo {
+  mut env : String
+  mut stations : Map[String, WpStationKept]
+  mut items : Map[String, WpItemKept]
+  /// How many accounts' items it made, and how many it kept as they were, since it was made.
+  mut made : Int
+  mut kept : Int
+}
+
+pub fn WorkspaceProfilesMemo::new() -> WorkspaceProfilesMemo {
+  WorkspaceProfilesMemo::{ env: "", stations: Map::new(), items: Map::new(), made: 0, kept: 0 }
+}
+
+/// How many accounts' items it made, and how many it kept as they were, since it was made.
+pub fn WorkspaceProfilesMemo::work(self : WorkspaceProfilesMemo) -> (Int, Int) {
+  (self.made, self.kept)
+}
+
+/// A station's profiles as the list reads them (`wp_listed`) and each's account (`wp_account`), of its overview.
+struct WpStationKept {
+  overview : base_codec::Json
+  joined : Bool
+  listed : Array[base_codec::Json]
+  accounts : Array[Option[String]]
+}
+
+/// An account's item, its place in the order, and what it was made of: each copy's station (its index) and profile.
+struct WpItemKept {
+  list : Array[(Int, base_codec::Json)]
+  item : base_codec::Json
+  sort : WpSortKey
+}
+
+/// What the list reads of each station beyond its profiles (`WpCtx`: its names, whether it is up, its mode, its
+/// protection, whether its overview is read, its sharing, its whitelist and its reach), in order, with the language,
+/// the origin and what is left out: an item made under the same is made the same of the same copies. Whatever an
+/// item comes to read of a station or of the call goes here too, or an item is kept that says it as it was.
+fn wp_env(cx : WpCtx) -> String {
+  let sb = StringBuilder::new()
+  wp_env_str(sb, cx.lang)
+  wp_env_str(sb, cx.origin)
+  wp_env_flag(sb, cx.overview_only)
+  wp_env_flag(sb, cx.skip_station_rows)
+  for s in cx.stations {
+    sb.write_char('|')
+    wp_env_str(sb, s.station)
+    wp_env_str(sb, s.id)
+    wp_env_str(sb, s.name)
+    wp_env_str(sb, s.mode)
+    wp_env_flag(sb, s.online)
+    wp_env_flag(sb, s.joined)
+    wp_env_flag(sb, s.unprotected)
+    wp_env_flag(sb, s.too_old)
+    wp_env_flag(sb, s.can_protect)
+    wp_env_flag(sb, cj_is_obj(s.overview))
+    wp_env_flag(sb, cj_true(s.overview, "sharing"))
+    wp_env_flag(sb, cj_true(s.overview, "shareAllowAuto"))
+    wp_env_flag(sb, cj_true(cj_at(s.overview, "autoChats"), "enabled"))
+    wp_env_flag(sb, cj_false(cj_at(s.overview, "mesh"), "reached"))
+  }
+  sb.to_string()
+}
+
+fn wp_env_str(sb : StringBuilder, s : String) -> Unit {
+  sb.write_string(s.length().to_string())
+  sb.write_char(':')
+  sb.write_string(s)
+}
+
+fn wp_env_flag(sb : StringBuilder, b : Bool) -> Unit {
+  sb.write_char(if b { '1' } else { '0' })
+}
+
+/// Whether an item was made of the same copies as `list`: each of the same station and the very same profile.
+fn wp_same_list(a : Array[(Int, base_codec::Json)], b : Array[(Int, base_codec::Json)]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i].0 != b[i].0 || !physical_equal(a[i].1, b[i].1) {
+      return false
+    }
+  }
+  true
+}
+
+/// The items in the list's first order (`order`), each with its place in the sorted order where `sorted`; kept of
+/// `memo` and kept in it as they were where all they are made of stands.
+fn wp_items(cx : WpCtx, memo : Option[WorkspaceProfilesMemo], sorted : Bool) -> (Array[base_codec::Json], Array[WpSortKey]) {
+  let stations = cx.stations
+  let env = match memo {
+    Some(_) => wp_env(cx)
+    None => ""
+  }
+  let same_env = match memo {
+    Some(m) => m.env == env
+    None => false
+  }
+  let next_stations : Map[String, WpStationKept] = Map::new()
+  let listed_by_station : Array[WpStationKept] = []
   for s in stations {
-    listed_by_station.push(if cj_is_obj(s.overview) { wp_listed(s) } else { [] })
+    let held = match memo {
+      Some(m) =>
+      match m.stations.get(s.station) {
+        Some(k) if physical_equal(k.overview, s.overview) && k.joined == s.joined => Some(k)
+        _ => None
+      }
+      None => None
+    }
+    let k = match held {
+      Some(k) => k
+      None => {
+        let listed = if cj_is_obj(s.overview) { wp_listed(s) } else { [] }
+        let accounts : Array[Option[String]] = []
+        for p in listed {
+          accounts.push(wp_account(p))
+        }
+        WpStationKept::{ overview: s.overview, joined: s.joined, listed, accounts }
+      }
+    }
+    if memo.is_some() {
+      next_stations.set(s.station, k)
+    }
+    listed_by_station.push(k)
   }
   let identities : Map[String, WpIdentity] = Map::new()
+  // (each share's copies' accounts once: its id's length, its id and the account)
+  let copied : Map[String, Bool] = Map::new()
   for si in 0..<stations.length() {
-    for p in listed_by_station[si] {
+    let k = listed_by_station[si]
+    for j in 0..<k.listed.length() {
+      let p = k.listed[j]
       let share = cj_at(p, "share")
       let sid = match cj_string(share, "id") {
         Some(x) => x
@@ -356,13 +489,19 @@ pub fn workspace_profile_items(
         Some(i) => i
         None => WpIdentity::{ host: false, account: None, copies: [] }
       }
-      let key = wp_account(p)
+      let key = k.accounts[j]
       if cj_string(share, "role") == Some("host") {
         identity.host = true
         identity.account = key
       } else {
         match key {
-          Some(k) => if !identity.copies.contains(k) { identity.copies.push(k) }
+          Some(a) => {
+            let at = sid.length().to_string() + ":" + sid + a
+            if !copied.contains(at) {
+              copied.set(at, true)
+              identity.copies.push(a)
+            }
+          }
           None => ()
         }
       }
@@ -370,13 +509,15 @@ pub fn workspace_profile_items(
     }
   }
   let order : Array[String] = []
-  let groups : Map[String, Array[(ProfilesStation, base_codec::Json)]] = Map::new()
+  let groups : Map[String, Array[(Int, base_codec::Json)]] = Map::new()
   for si in 0..<stations.length() {
     let s = stations[si]
     if !cj_is_obj(s.overview) {
       continue
     }
-    for p in listed_by_station[si] {
+    let k = listed_by_station[si]
+    for j in 0..<k.listed.length() {
+      let p = k.listed[j]
       let share = cj_at(p, "share")
       let identity = match cj_string(share, "id") {
         Some(x) => identities.get(x)
@@ -399,29 +540,76 @@ pub fn workspace_profile_items(
             }
           }
           None =>
-          match wp_account(p) {
+          match k.accounts[j] {
             Some(a) => a
             None => s.station + "/" + wp_js(cj_at(p, "id"))
           }
         }
       }
       match groups.get(key) {
-        Some(list) => list.push((s, p))
+        Some(list) => list.push((si, p))
         None => {
           order.push(key)
-          groups.set(key, [(s, p)])
+          groups.set(key, [(si, p)])
         }
       }
     }
   }
   let items : Array[base_codec::Json] = []
+  let sorts : Array[WpSortKey] = []
+  let next_items : Map[String, WpItemKept] = Map::new()
   for key in order {
-    match groups.get(key) {
-      Some(list) => items.push(cx.item(key, list))
-      None => ()
+    let at = match groups.get(key) {
+      Some(xs) => xs
+      None => continue
+    }
+    let held = match memo {
+      Some(m) if same_env =>
+      match m.items.get(key) {
+        Some(k) if wp_same_list(k.list, at) => Some(k)
+        _ => None
+      }
+      _ => None
+    }
+    match (memo, held) {
+      (Some(m), Some(k)) => {
+        m.kept += 1
+        items.push(k.item)
+        if sorted {
+          sorts.push(k.sort)
+        }
+        next_items.set(key, k)
+      }
+      _ => {
+        let list : Array[(ProfilesStation, base_codec::Json)] = []
+        for x in at {
+          list.push((stations[x.0], x.1))
+        }
+        let item = cx.item(key, list)
+        items.push(item)
+        let sort = if sorted { wp_sort_key(item) } else { WP_NO_SORT }
+        if sorted {
+          sorts.push(sort)
+        }
+        match memo {
+          Some(m) => {
+            m.made += 1
+            next_items.set(key, WpItemKept::{ list: at, item, sort })
+          }
+          None => ()
+        }
+      }
     }
   }
-  items
+  match memo {
+    Some(m) => {
+      m.env = env
+      m.stations = next_stations
+      m.items = next_items
+    }
+    None => ()
+  }
+  (items, sorts)
 }
 
 /// `views.ts` `PROFILE_ROW_FIELDS`: what the list's merge and an account's row read of a station's decorated profile
@@ -489,14 +677,61 @@ pub fn profile_listed_row(shown : base_codec::Json, lang : String) -> base_codec
   base_codec::json_obj(out)
 }
 
-/// Stable O(n log n) merge sort for workspace profile items.
-fn wp_sort_items(items : Array[base_codec::Json]) -> Array[base_codec::Json] {
+/// What the list's order reads of an account (`wp_order`), read once of its item: its kind's place, whether it is an
+/// API key, its explicit priority, whether it needs a look and its title.
+struct WpSortKey {
+  rank : Int
+  key : Bool
+  priority : Option[Double]
+  look : Int
+  title : String
+}
+
+let WP_NO_SORT : WpSortKey = WpSortKey::{ rank: 0, key: false, priority: None, look: 0, title: "" }
+
+fn wp_sort_key(item : base_codec::Json) -> WpSortKey {
+  let g = cj_string(item, "group").unwrap_or("")
+  WpSortKey::{
+    rank: profile_group_rank(Some(g)),
+    key: g == "key",
+    priority: wp_key_priority(item),
+    look: if cj_true(item, "look") { 1 } else { 0 },
+    title: cj_string(item, "title").unwrap_or(""),
+  }
+}
+
+/// `wp_order` of what it reads of each (`wp_sort_key`).
+fn wp_order_keys(a : WpSortKey, b : WpSortKey) -> Int {
+  let by_group = a.rank - b.rank
+  if by_group != 0 {
+    return by_group
+  }
+  if a.key {
+    match (a.priority, b.priority) {
+      (Some(pa), Some(pb)) => if pa != pb { return if pa < pb { -1 } else { 1 } }
+      (Some(_), None) => return -1
+      (None, Some(_)) => return 1
+      (None, None) => ()
+    }
+    return if a.title < b.title { -1 } else if a.title > b.title { 1 } else { 0 }
+  }
+  if b.look - a.look != 0 {
+    return b.look - a.look
+  }
+  if a.title < b.title { -1 } else if a.title > b.title { 1 } else { 0 }
+}
+
+/// Stable O(n log n) merge sort for workspace profile items, by what each's order reads (`keys`, one an item).
+fn wp_sort_items(items : Array[base_codec::Json], keys : Array[WpSortKey]) -> Array[base_codec::Json] {
   let n = items.length()
   if n <= 1 {
     return items
   }
-  let mut src = items
-  let mut dst : Array[base_codec::Json] = Array::make(n, base_codec::Json::Null)
+  let mut src : Array[Int] = Array::make(n, 0)
+  for i in 0..<n {
+    src[i] = i
+  }
+  let mut dst : Array[Int] = Array::make(n, 0)
   let mut width = 1
   while width < n {
     let mut lo = 0
@@ -507,7 +742,7 @@ fn wp_sort_items(items : Array[base_codec::Json]) -> Array[base_codec::Json] {
       let mut j = mid
       let mut k = lo
       while i < mid && j < hi {
-        if wp_order(src[i], src[j]) <= 0 {
+        if wp_order_keys(keys[src[i]], keys[src[j]]) <= 0 {
           dst[k] = src[i]
           i += 1
         } else {
@@ -533,22 +768,29 @@ fn wp_sort_items(items : Array[base_codec::Json]) -> Array[base_codec::Json] {
     dst = tmp
     width *= 2
   }
-  src
+  let out : Array[base_codec::Json] = []
+  for i in src {
+    out.push(items[i])
+  }
+  out
 }
 
 /// `workspaceProfiles` whole: the accounts (`workspace_profile_items`) by kind of account, API keys by their explicit
 /// priority (none last) then name, every other kind those needing a look first, then by name (a stable sort, names as
 /// JavaScript's `<` compares them); how many need a look; and what the list still waits on (each station up whose
-/// overview is not read yet, by name).
+/// overview is not read yet, by name). `memo`: what it made last of the same workspace, kept of and kept in
+/// (`WorkspaceProfilesMemo`).
 pub fn workspace_profiles(
   stations : Array[ProfilesStation],
   lang : String,
   origin : String,
   overview_only : Bool = false,
   skip_station_rows : Bool = false,
+  memo : Option[WorkspaceProfilesMemo] = None,
 ) -> base_codec::Json {
-  let items = wp_sort_items(workspace_profile_items(stations, lang, origin, overview_only=overview_only, skip_station_rows=skip_station_rows))
-  let cx = WpCtx::new(stations, lang, origin, overview_only=overview_only)
+  let cx = WpCtx::new(stations, lang, origin, overview_only=overview_only, skip_station_rows=skip_station_rows)
+  let (made, keys) = wp_items(cx, memo, true)
+  let items = wp_sort_items(made, keys)
   let waiting : Array[String] = []
   for s in stations {
     if !cj_is_obj(s.overview) && s.online {
@@ -647,13 +889,22 @@ fn WpCtx::host_label(self : WpCtx, pooled : Bool, share : base_codec::Json, host
   if pooled && wp_str(cj_at(share, "host")) == host { ps_pool_name(share) } else { self.name(host) }
 }
 
+/// `xs` as a set, to ask of by its members.
+fn wp_set(xs : Array[String]) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  for x in xs {
+    out.set(x, true)
+  }
+  out
+}
+
 /// Each station once, by its id, in the order first met: their names.
 fn wp_stations_of(ms : Array[base_codec::Json]) -> Array[String] {
   let ids : Array[String] = []
   let names : Map[String, String] = Map::new()
   for m in ms {
     let id = wp_str(cj_at(m, "stationId"))
-    if !ids.contains(id) {
+    if !names.contains(id) {
       ids.push(id)
     }
     names.set(id, wp_str(cj_at(m, "stationName")))
@@ -661,6 +912,28 @@ fn wp_stations_of(ms : Array[base_codec::Json]) -> Array[String] {
   let out : Array[String] = []
   for id in ids {
     out.push(names.get(id).unwrap_or(""))
+  }
+  out
+}
+
+/// Representative rank (`0..=6`) of a single account member `m` (from `WpCtx::member`) and its profile `p`:
+/// owning usable without trouble (6) > owning usable (5) > owning online (4) > owning (3) > borrowed usable without
+/// trouble (2) > borrowed usable (1) > borrowed (0).
+fn wp_member_rank(m : base_codec::Json, p : base_codec::Json) -> Int {
+  let owns = cj_string(m, "role") != Some("user")
+  let troubled = cj_is_obj(cj_at(p, "trouble"))
+  if !owns {
+    if cj_true(m, "usable") && !troubled { 2 } else if cj_true(m, "usable") { 1 } else { 0 }
+  } else if cj_true(m, "usable") && !troubled { 6 } else if cj_true(m, "usable") { 5 } else if cj_true(m, "online") { 4 } else { 3 }
+}
+
+/// Representative rank (`0..=6`) for each member in `list`, sharing the exact rule `WpCtx::item` uses to pick an
+/// account's representative (`rank DESC, ord ASC, address ASC, pid ASC`).
+pub fn account_member_ranks(stations : Array[ProfilesStation], list : Array[(ProfilesStation, base_codec::Json)], lang : String, cloud_origin : String) -> Array[Int] {
+  let ctx = WpCtx::new(stations, lang, cloud_origin)
+  let out : Array[Int] = []
+  for x in list {
+    out.push(wp_member_rank(ctx.member(x.0, x.1), x.1))
   }
   out
 }
@@ -692,13 +965,7 @@ fn WpCtx::item(self : WpCtx, key : String, list : Array[(ProfilesStation, base_c
   let owns = fn(m : base_codec::Json) -> Bool { cj_string(m, "role") != Some("user") }
   let troubled = fn(i : Int) -> Bool { cj_is_obj(cj_at(list[i].1, "trouble")) }
   // (what the row shows: an owning copy usable without trouble, else usable, else on a station up, else any)
-  let rank = fn(i : Int) -> Int {
-    let m = members[i]
-    if !owns(m) {
-      // (a borrowed copy one can use before one that cannot, whichever station lists it first)
-      if cj_true(m, "usable") && !troubled(i) { 2 } else if cj_true(m, "usable") { 1 } else { 0 }
-    } else if cj_true(m, "usable") && !troubled(i) { 6 } else if cj_true(m, "usable") { 5 } else if cj_true(m, "online") { 4 } else { 3 }
-  }
+  let rank = fn(i : Int) -> Int { wp_member_rank(members[i], list[i].1) }
   let mut at = 0
   for i in 0..<members.length() {
     if rank(i) > rank(at) {
@@ -734,7 +1001,7 @@ fn WpCtx::item(self : WpCtx, key : String, list : Array[(ProfilesStation, base_c
       Some((before, serves)) => cj_string(share, "role") == Some("host") || (cj_string(before, "role") != Some("host") && serves_here[i] && !serves)
     }
     if take {
-      if !share_ids.contains(sid) {
+      if !shares.contains(sid) {
         share_ids.push(sid)
       }
       shares.set(sid, (share, serves_here[i]))
@@ -769,7 +1036,7 @@ fn WpCtx::item(self : WpCtx, key : String, list : Array[(ProfilesStation, base_c
       Some((bi, brank)) => rank > brank || (rank == brank && owns(m) && !owns(members[bi]))
     }
     if better {
-      if !by_ids.contains(sid) {
+      if !by_station.contains(sid) {
         by_ids.push(sid)
       }
       by_station.set(sid, (i, rank))
@@ -1032,7 +1299,7 @@ fn WpCtx::item_rest(
   if editable && !several && has_share && !cj_true(share, "allowAuto") {
     match allow {
       Some(xs) => {
-        let names = ch_strings(xs, empty=true)
+        let names = wp_set(ch_strings(xs, empty=true))
         let mut n = 0
         for x in self.stations {
           if x.id == host || names.contains(x.id) {
@@ -1074,7 +1341,7 @@ fn WpCtx::item_rest(
   fs.push(("allow", match allow { Some(xs) => base_codec::json_arr(xs); None => base_codec::Json::Null }))
   if !self.skip_station_rows {
     let rows : Array[base_codec::Json] = []
-    let allow_names = match allow { Some(xs) => Some(ch_strings(xs, empty=true)); None => None }
+    let allow_names = match allow { Some(xs) => Some(wp_set(ch_strings(xs, empty=true))); None => None }
     for x in self.stations {
       let allowed = if has_share {
         self.allowed_here(key.starts_with("pool:"), share, x.id, list)
@@ -1129,6 +1396,7 @@ fn wp_trouble_on(list : Array[(ProfilesStation, base_codec::Json)], members : Ar
     return None
   }
   let names : Array[String] = []
+  let named : Map[String, Bool] = Map::new()
   let mut only_row = true
   for i in found {
     if wp_str(cj_at(members[i], "stationId")) != row_id {
@@ -1140,7 +1408,8 @@ fn wp_trouble_on(list : Array[(ProfilesStation, base_codec::Json)], members : Ar
       break
     }
     let n = wp_str(cj_at(members[i], "stationName"))
-    if !names.contains(n) {
+    if !named.contains(n) {
+      named.set(n, true)
       names.push(n)
     }
   }

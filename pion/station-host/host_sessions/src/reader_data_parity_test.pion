@@ -128,13 +128,6 @@ test "p3br: reader-data: moved ops exact JSON field parity and prepareUpJobs/pre
         Err(e) => return Err(e)
       }
     }
-    match t.run(
-      "INSERT INTO decision_checks(id,session,created_at,result) VALUES(1,'s1',150,'keep')",
-      [],
-    ) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
-    }
     Ok(())
   })
 

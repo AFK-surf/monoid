@@ -40,7 +40,7 @@ CFLAGS_COMMON="-O2"
 
 "$CC_BIN" $CFLAGS_COMMON -c \
   -I"$PION_RT_DIR" \
-  "$PION_RT_DIR/pion_rt.c" \
+  -DPION_RT_WITH_MATH "$PION_RT_DIR/pion_rt.c" \
   -o "$WORK_DIR/pion_rt.o"
 
 "$CC_BIN" $CFLAGS_COMMON -Wall -Wextra -Werror -c \

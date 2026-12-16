@@ -71,7 +71,7 @@ pub struct MoveHandle {
   // workspace); and "nudged" while a `Pending` is on its way, so that the peers' thread never fills the turns' queue.
   pending : Mutex[Map[String,String]]
   // This machine's own logins as their CLIs say (read at start, kept, read again behind: never a peer's question's wait).
-  logins : host_upkeep::MachineLogins
+  pub logins : host_upkeep::MachineLogins
   // Woken as the rosters may have changed: a station come, or its addresses known (`rosters_changed`).
   rosters : host_mesh::RosterLatch
   // The connect directory's exchanges under way, by station: waiters receive `2` (whole), `1` (foreground failed),
@@ -242,7 +242,7 @@ fn MoveHandle::wake_sizes(self : MoveHandle) -> Unit {
 }
 
 // Methods of other stations' requests the mover answers (kept explicit so `move.vault.*` stays routed to `remote.pion`).
-let MOVE_SERVED : Array[String] = ["handover.", "retire.", "move.open", "move.arrived", "move.accounts", "move.uses", "move.setting.values", "move.chats.live", "move.back", "move.told", "move.tool", "move.unused", "session.message", "connect.take", "connect.holds", "connect.moved", "connect.list", "connect.claim", "connect.directory", "connect.threadsOwned"]
+let MOVE_SERVED : Array[String] = ["handover.", "retire.", "move.open", "move.arrived", "move.accounts", "move.uses", "move.setting.values", "move.chats.live", "move.back", "move.told", "move.tool", "move.result", "move.unused", "session.message", "connect.take", "connect.holds", "connect.moved", "connect.list", "connect.claim", "connect.directory", "connect.threadsOwned"]
 
 pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], share : Option[host_upkeep::ShareHandle] = None) -> MoveHandle {
   let h = MoveHandle::{asks:Channel::new(64),peers:host_mesh::PeerQueue::new(),turns:Channel::new(64),state:Mutex::new(Map::new()),share:share,waiting:Mutex::new(Map::new()),pending:Mutex::new(Map::new()),logins:host_upkeep::MachineLogins::start(w,s),rosters:host_mesh::RosterLatch::new(),exchanging:Mutex::new(Map::new()),exchanging_waiter:Mutex::new(Map::new()),unanswered:Mutex::new(Map::new()),sizes:host_upkeep::MoveSizes::open(data),sizes_wake:host_mesh::RosterLatch::new(),usage_wake:host_mesh::RosterLatch::new(),usage_stop:AtomicInt::new(0),usage_pending:Mutex::new([]),held_plan:host_upkeep::HeldMovePlans::new(),stop_token:host_runtime::CancelToken::new(),once:host_mesh::OnceBook::new(data=data),move_off:AtomicInt::new(0),turn_wait_ch:Mutex::new(Map::new()),shown:MovingOut::new(actor=Some(box))}
@@ -344,6 +344,12 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
           h.heard_told(req)
         } else if method == "move.tool" {
           h.peer_tool(w,s,data,lang,plane,req)
+        } else if method == "move.result" {
+          let (_,home) = here_of(plane)
+          if req.workspace != "" && box.try_send(Request::MoveResult(req.workspace,home,req.request)) {
+            wake()
+            req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(true))]),None)))
+          } else { req.answer(Err("cannot take move result")) }
         } else if method == "move.unused" {
           // (the station a login is lent to says its last chat on it ended: taken back where nothing here is lent for)
           let share = match base_codec::json_parse(req.request) { Ok(j) => field(j,"share"); Err(_) => "" }
@@ -428,7 +434,7 @@ fn MoveHandle::front(self : MoveHandle, w : World, s : Scope, data : String, pla
   }
 }
 
-// Dispatches `station_move`: remote targets spawn off `front` via `spawn_remote_tool` so `status`/`stop` never block.
+// Dispatches `station_move`: self moves and remote targets spawn off `front` via `spawn_move_tool` so `status`/`stop` never block.
 fn MoveHandle::dispatch_tool(self : MoveHandle, w : World, s : Scope, lang : host_upkeep::Words, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], session : String, ws : String, raw : String, rid : String, done : host_http::Pending) -> Unit {
   let args = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => { answer(rid,Err("invalid arguments"),done); return } }
   let asked_station = field(args,"station").trim()
@@ -447,9 +453,17 @@ fn MoveHandle::dispatch_tool(self : MoveHandle, w : World, s : Scope, lang : hos
       }
       let action = field(args,"action").trim()
       let rest_json = base_codec::json_stringify(strip_station_arg(args))
-      self.spawn_remote_tool(w,s,lang,plane,box,eff_ws,at_id,at_name,action,rest_json,session,rid,done)
+      self.spawn_move_tool(w,s,lang,data,plane,box,eff_ws,at_id,at_name,action,rest_json,session,rid,done)
       return
     }
+  }
+  // A local move can wait on its own caller. Release the tool and send the outcome
+  // through the same path as a remote move, without blocking the front thread.
+  let action = field(args,"action").trim()
+  if action == "move" && !(base_codec::json_get(args,"all") is Some(Bool(true))) && session != "" && field(args,"item") == session {
+    let (_,home) = here_of(plane)
+    self.spawn_move_tool(w,s,lang,data,plane,box,if ws == "" { home } else { ws },"","",action,raw,session,rid,done)
+    return
   }
   answer(rid,self.tool(w,lang,data,plane,session,ws,raw),done)
 }

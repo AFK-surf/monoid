@@ -1,5 +1,5 @@
 // Unit tests covering Direction 2B Phase 1 real SQLite / state-machine / view implementations:
-// - Unshadowed topics: accounts (mbui array), workspaces (account-grouped array), prefs
+// - Unshadowed topics: accounts (the app's array), workspaces (account-grouped array), prefs
 // - Real P1 topics: workspaceMarks (via exact TS chat_marks partial index), composer,
 //                   chatRow (changing overlays + views.ts menu rules), chats (filters and project groups)
 // - Real P1 calls: prefs.get/set, client.device (string build + prefs.device), notify.permission/set
@@ -135,7 +135,7 @@ fn sf_insert_changing(
   )
 }
 
-test "sfreplay_p1: accounts & workspaces mbui wire shapes + account.switch validation" {
+test "sfreplay_p1: accounts & workspaces app wire shapes + account.switch validation" {
   let (core, db, _) = open_sf_p1_core("sf-p1-accounts")
   core.auth_store.register_account(views::StoredAccount::{
     sub: "sub-alice",
@@ -153,7 +153,7 @@ test "sfreplay_p1: accounts & workspaces mbui wire shapes + account.switch valid
     confirmed=Some(1730000000000L),
   )
 
-  // `accounts` MUST be a JSON array matching `apps/mbui/src/sfbase/model.mbt:654`
+  // `accounts` MUST be a JSON array matching `sfbase/model.mbt:654`
   let accs = sf_sub_val(core, 1L, "accounts", [])
   match accs {
     base_codec::Json::Arr(xs) => {
@@ -164,7 +164,7 @@ test "sfreplay_p1: accounts & workspaces mbui wire shapes + account.switch valid
     _ => sfreplay_p1_must(false, "accounts must be a JSON array")
   }
 
-  // `workspaces` MUST be an account-grouped array matching `apps/mbui/src/sfbase/source.mbt:853`
+  // `workspaces` MUST be an account-grouped array matching `sfbase/source.mbt:853`
   let wss = sf_sub_val(core, 2L, "workspaces", [])
   match wss {
     base_codec::Json::Arr(groups) => {
@@ -773,10 +773,10 @@ test "sfreplay_p1: chatRow overlays & menu rules, chat.place DB persistence & re
       _ => ()
     }
   }
-  sfreplay_p1_must(keys.join(",") == "unclassified,project:proj-alpha,project:proj-beta", "groups: unclassified first, then projects by name: " + keys.join(","))
-  sfreplay_p1_must(ids_of([groups[1]]).join(",") == "chat-alpha", "proj-alpha's group holds its row")
-  match base_codec::json_get(groups[0], "chatCount") {
-    Some(base_codec::Json::Num(n, _)) => sfreplay_p1_must(n.to_int() == ids_of([groups[0]]).length(), "unclassified header counts its rows")
+  sfreplay_p1_must(keys.join(",") == "project:proj-alpha,project:proj-beta,unclassified", "groups: projects by name, then the unclassified last: " + keys.join(","))
+  sfreplay_p1_must(ids_of([groups[0]]).join(",") == "chat-alpha", "proj-alpha's group holds its row")
+  match base_codec::json_get(groups[2], "chatCount") {
+    Some(base_codec::Json::Num(n, _)) => sfreplay_p1_must(n.to_int() == ids_of([groups[2]]).length(), "unclassified header counts its rows")
     _ => sfreplay_p1_must(false, "unclassified group without chatCount")
   }
   let bogus = base_codec::json_obj([("topic", base_codec::json_str("chats")), ("scope", base_codec::json_str("ws-1")), ("groupBy", base_codec::json_str("day"))])
@@ -793,7 +793,7 @@ test "sfreplay_p1: chatRow overlays & menu rules, chat.place DB persistence & re
   }
 
   // P2-3: Sensitive topics (`accounts`, `lock`, `vaults`) MUST emit `{id, v: null}` on `Unsubscribe(keep=true)`
-  // (never leaving mbui `ending` stalled), NEVER cache in `kept`, and ignore `have`!
+  // (never leaving the app's `ending` stalled), NEVER cache in `kept`, and ignore `have`!
   let _ = sf_sub_val(core, 430L, "accounts", [])
   match core.handle_request(protocol::CoreRequest::Unsubscribe(430L, true, true)) {
     Some(protocol::CoreEvent::Unsubscribed(uid, None)) => {
@@ -828,7 +828,11 @@ test "sfreplay_p1: chatRow overlays & menu rules, chat.place DB persistence & re
   // 5. `markdown` + `md_kept` cache
   let md1 = sf_call_ok(core, 44L, "markdown", base_codec::json_obj([("text", base_codec::json_str("# Hello **world**"))]))
   sfreplay_p1_must(base_codec::json_get(md1, "md").is_some(), "markdown returns md AST")
-  let _ = core.md_store.flush_turn()
+  match core.md_store.flush_turn() {
+    sql::SqlResult::Err(e) => panic(e.to_string())
+    sql::SqlResult::Ok(wrote) => sfreplay_p1_must(wrote, "flushed markdown")
+  }
+  core.md_store.clear()
   sfreplay_p1_must(core.md_store.has(store::md_key("# Hello **world**")), "md_kept cached parsed markdown")
   // `code.ink`: a code block's colours as `highlight.ts` writes them, null for plain text, `code` and `lang` asked for
   let ink1 = sf_call_ok(core, 51L, "code.ink", base_codec::json_obj([("code", base_codec::json_str("const x = 1")), ("lang", base_codec::json_str("ts"))]))

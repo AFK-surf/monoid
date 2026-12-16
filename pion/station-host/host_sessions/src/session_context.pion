@@ -503,12 +503,24 @@ fn expired_above(ctx : UsageContext, runtime : String, above : Double, now : Dou
 }
 
 fn maybe_clear_cold_context(w : World, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, now : Double) -> Result[Bool,sql_db::SqlError] {
+  maybe_clear_cold_context_with(Some(w),db,owner,row,key,now)
+}
+
+// `w_opt`: none in a test block, its notices said in English. A config.json that cannot be read or parsed clears
+// nothing this turn: read as none, a station that turned going afresh off would go afresh by the defaults.
+fn maybe_clear_cold_context_with(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, now : Double) -> Result[Bool,sql_db::SqlError] {
   let left = text_column(row,"runtime_session_id")
   if left == "" { return Ok(false) }
-  let settings = context_view(config_now(w,owner.data))
+  let settings = match config_strict(owner.data) { Some(cfg) => context_view(cfg); None => return Ok(false) }
+  let words = fn() -> host_upkeep::Words {
+    match w_opt {
+      Some(w) => host_upkeep::config_lang(w,owner.data)
+      None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+    }
+  }
   let limit = afresh_after_compactions_of(prop(settings,"afreshAfterCompactions"))
   if limit > 0 && count_number(row,"compactions") >= limit.to_double() {
-    let said = host_upkeep::config_lang(w,owner.data).tr("station.notice.afreshCompactions",[])
+    let said = words().tr("station.notice.afreshCompactions",[])
     let cleared = db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
       recheck_compactions_context_in_tx(t,key,left,limit,now.to_int64(),said)
     })?
@@ -523,7 +535,7 @@ fn maybe_clear_cold_context(w : World, db : sql_db::Db, owner : TurnOwner, row :
   let above = match cold_above(row,settings,ctx) { Some(v) => v; None => return Ok(false) }
   if expired_above(ctx,text_column(row,"runtime"),above,now,prop(settings,"agyColdAfterHour") is Bool(true)).is_none() { return Ok(false) }
   let models = if above > 0.0 { Some(cold_catalog_models(owner.data)) } else { None }
-  let said = host_upkeep::config_lang(w,owner.data).tr("station.notice.afreshCold",[])
+  let said = words().tr("station.notice.afreshCold",[])
   let cleared = db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
     recheck_cold_context_in_tx(t,key,left,now.to_int64(),settings,models,said)
   })?

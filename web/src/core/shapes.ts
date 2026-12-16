@@ -493,6 +493,8 @@ export interface PrefsView {
 	listScope?: Record<string, string>;
 	/** Collapsed project group state on this device, by workspace (JSON `{"d":bool,"x":[groupKey,...]}`: default collapsed flag + exception keys). */
 	groupCollapsed?: Record<string, string>;
+	/** Chat list row density on this device: `compact` (title-only single line), or none for standard two-line rows. */
+	listDisplay?: string;
 	appearance?: Appearance;
 	/**
 	 * The app's colour theme on this device: `blue`, `teal`, `purple`, `pink`, `rainbow` (picks a colour automatically
@@ -669,9 +671,9 @@ export interface PrefsView {
 	/** Device trace preference: `off`, or absent for on. */
 	reports?: string;
 	/**
-	 * When a done chat is offered to archive (drawn faded): `off`, never;
-	 * `reviewed`, only once its station's archive review recommended it; (none) `done`, whenever nothing is left in it
-	 * (where its station's review is on, once it recommended it). Archiving with one tap is there whatever this says.
+	 * When a done chat is offered to archive (drawn faded): `off`, never; (none) `done`, whenever nothing is
+	 * left in it (`reviewed`, which a device from before kept, is read as `done`). Archiving with one tap is there whatever
+	 * this says.
 	 */
 	archiveHint?: string;
 	/**

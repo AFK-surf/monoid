@@ -331,8 +331,8 @@ test "filter_machine_reply hides station session keys belonging to other workspa
   let db = machine_db()
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:home','ember','chat:home','claude','p','/w','t',0,5,NULL)", []).is_ok(), "home sess")
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:w2','ember','chat:w2','claude','p','/w','t2',0,6,'w2')", []).is_ok(), "w2 sess")
-  let home_viewer = host_mesh::Viewer::{ sub: "u1", email: "a@example.com", name: "A", role: "owner", workspace: "w1", home: true, device: "d1", lock_base: None, lock_proof: None }
-  let w2_viewer = host_mesh::Viewer::{ sub: "u2", email: "b@example.com", name: "B", role: "owner", workspace: "w2", home: false, device: "d2", lock_base: None, lock_proof: None }
+  let home_viewer = host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "a@example.com", name: "A", role: "owner", workspace: "w1", home: true, device: "d1", lock_base: None, lock_proof: None }
+  let w2_viewer = host_mesh::Viewer::{ managed_by_org: false, sub: "u2", email: "b@example.com", name: "B", role: "owner", workspace: "w2", home: false, device: "d2", lock_base: None, lock_proof: None }
   let list_raw = reply(200, "{\"sessions\":[{\"id\":\"s1\",\"session\":\"chat:home\"},{\"id\":\"s2\",\"session\":\"chat:w2\"}]}")
   let home_list = filter_machine_reply(db, home_viewer, list_raw, true)
   debug_assert(home_list.body.contains("\"chat:home\"") && !home_list.body.contains("\"chat:w2\""), home_list.body)

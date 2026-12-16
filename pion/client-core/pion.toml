@@ -4,6 +4,7 @@ members = [
   "packages/words",
   "packages/outbox",
   "packages/core_bus",
+  "packages/session_state",
   "packages/store",
   "packages/protocol",
   "packages/core_abi",
@@ -12,9 +13,7 @@ members = [
   "packages/present",
   "packages/sync",
   "packages/views",
-  "packages/parity_cli",
   "packages/core_gate",
-  "packages/gate_frame",
   "packages/alloc_gate",
   "packages/sqlite_shell",
   "packages/sql_native",
@@ -31,7 +30,7 @@ url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.0
 time = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "time-v0.1.0", subdir = "packages/time" }
 http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0.1.0", subdir = "packages/http1" }
 json5 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "json5-v0.1.0", subdir = "packages/json5" }
-markdown = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "markdown-v0.3.0", subdir = "packages/markdown" }
+markdown = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "markdown-v0.6.0", subdir = "packages/markdown" }
 regex = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "regex-v0.1.0", subdir = "packages/regex" }
 mermaid = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "mermaid-v0.4.3", subdir = "packages/mermaid" }
 qrcode = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "qrcode-v0.1.1", subdir = "packages/qrcode" }
@@ -56,6 +55,7 @@ i18n = { path = "packages/i18n" }
 words = { path = "packages/words" }
 outbox = { path = "packages/outbox" }
 core_bus = { path = "packages/core_bus" }
+session_state = { path = "packages/session_state" }
 store = { path = "packages/store" }
 protocol = { path = "packages/protocol" }
 core_abi = { path = "packages/core_abi" }
@@ -66,4 +66,3 @@ vault_core = { path = "packages/vault" }
 passwords_core = { path = "packages/passwords" }
 plugin_proto = { path = "../plugin_sdk/packages/plugin_proto" }
 plugin_registry = { path = "../plugin_registry/packages/plugin_registry" }
-gate_frame = { path = "packages/gate_frame" }

@@ -516,7 +516,8 @@ fn side_panel_node(v : view::View, src : sfbase::Source, serial : Int, tips : sf
         p.box(fn(rule) {
           rule
           .over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail")
-          .width(.Is(Some(1.0)), loc="src/sfdesk/panel_node.pion@stillfail")
+          // (a surface's hairline, RightSidebar's border-l-[0.5px])
+          .width(.Is(Some(sf::comma_surface_edge_w)), loc="src/sfdesk/panel_node.pion@stillfail")
           .points(.Is(false))
           .ground(.By(fn() { sf::surface_outline().1 }), loc="src/sfdesk/panel_node.pion@stillfail")
           |> ignore
@@ -688,7 +689,8 @@ fn side_terminal_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef,
     // (in a box of its own: what the terminal's pane says of its own padding leaves that line where it is)
     s.box(fn(t) {
       t.grow(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail") |> ignore
-      sfpages::terminal_pane_node(t, src, at, back=fn() { sf::t("common.back") }, on_back=fn() { side_change(src, r, "close", Some(cur_tab.v)) }, top=fn() { 0.0 }, width=fn() { side_whole(src, s) }, in_tab=true, keep_open=fn() {
+      // (made as it is, what it reads as it is made read once: the tab body is made again as the look is told)
+      signals::untracked(fn() { sfpages::terminal_pane_node(t, src, at, back=fn() { sf::t("common.back") }, on_back=fn() { side_change(src, r, "close", Some(cur_tab.v)) }, top=fn() { 0.0 }, width=fn() { side_whole(src, s) }, in_tab=true, keep_open=fn() {
         let open_tabs = signals::untracked(fn() { side_now(src, r).0 })
         open_tabs.contains(cur_tab.v) ||
         (!at.terminal.starts_with("new") &&
@@ -712,7 +714,7 @@ fn side_terminal_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef,
         if !station_page_beside(src, r, next) {
           sfbase::open_page(next)
         }
-      })
+      }) })
     }, loc="src/sfdesk/panel_node.pion@stillfail")
     |> ignore
   }, loc="src/sfdesk/panel_node.pion@stillfail")
@@ -904,7 +906,7 @@ fn side_station_node(q : view::View, src : sfbase::Source, station : String, tip
       let here = fn() { settings::here_of(core, w.id, w.name) }
       settings::frame(core, signals::untracked(here))
       // (a dialog a fixture's mode puts up over its page, before the page is made: setting_page's)
-      settings_fixture(src, core)
+      run_settings_fixture(src, core)
       if on_tape {
         p.lends(sf::pane_lent, true) |> ignore
       }

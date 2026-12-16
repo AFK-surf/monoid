@@ -22,6 +22,7 @@
 // Wall clock, RSS and what a core sends its UI are `scripts/core-perf-bench.mjs`'s (two real processes), not this.
 
 import "base_codec"
+import "store"
 import "sync"
 
 extern "C" fn gate_mkdtemp(prefix : Ptr, out_len : Ptr) -> Ptr
@@ -83,9 +84,9 @@ fn known_chat_plan_gaps(partial_sort : String) -> Array[(String, String)] {
     ("chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #18244e", partial_sort),
     ("chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #675305", partial_sort),
     ("chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #9ab169", partial_sort),
-    ("chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #c608c4", partial_sort),
+    ("chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #e867f4", partial_sort + "; " + partial_sort),
     ("chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #d5f795", partial_sort),
-    ("chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #e5d59a", partial_sort),
+    ("chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, g #6e9bf4", partial_sort + "; " + partial_sort),
     ("chat_list.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #ed50e4", partial_sort),
     ("chat_list.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #fb9de7", partial_sort),
     ("chat_list.pion:SELECT c.station, c.archived, c.id, c.title, c.mine FROM chat_agent AS a #176637", "USE TEMP B-TREE FOR ORDER BY"),
@@ -516,6 +517,8 @@ fn t_store_plans(g : PerfGate, world : World) -> Result[Unit, String] {
   gs.exec("DELETE FROM meta WHERE key = 'md_kept_copy'")?
   // (`entry_span_fill`: only while `entry.span` fills an older database, `entry_span.pion`)
   gs.exec("CREATE TABLE IF NOT EXISTS entry_span_fill (k INTEGER PRIMARY KEY CHECK (k = 1), st TEXT NOT NULL, th INTEGER NOT NULL, n INTEGER NOT NULL) WITHOUT ROWID")?
+  gs.exec(store::TAG_FILL_TABLE)?
+  gs.exec(store::RUN_FILL_TABLE)?
   let asked : Array[StoreStatement] = []
   for s in whole {
     asked.push(s)
@@ -835,10 +838,18 @@ fn t_letters_and_thumbs(g : PerfGate, _world : World) -> Result[Unit, String] {
   let gs = g.dbs[0].gs
   let station = g.dbs[0].stations[0].address
   put_thread_99(gs, station)?
+  let statements : Array[String] = []
+  gs.log = Some(statements)
   let (_, count) = counted(gs, "perf.cacheWritesSoon", fn() -> Result[Unit, String] { op_cache_writes_soon(gs, WS, station, 99, 200, 10) })?
   let said = base_codec::json_stringify(count.to_json())
   ensure_eq_int(count.transactions, 1, "1 COMMIT for 200 letters + thread summary + 10 thumbs (" + said + ")")?
-  ensure(count.writes >= 211, "at least 211 writes (" + said + ")")?
+  gs.log = None
+  let mut puts = 0
+  for stmt in statements {
+    if stmt.starts_with("INSERT OR REPLACE INTO letter ") { puts += 1 }
+  }
+  ensure_eq_int(puts, 4, "200 letters in three chunks of 64 and one of 8")?
+  ensure_eq_int(count.writes, 17, "four letter inserts and thirteen other writes (" + said + ")")?
   ensure_eq_int(first_int(gs, "SELECT count(*) FROM letter WHERE station = ? AND thread = 99", [js(station)])?, 200, "letters kept")?
   ensure_eq_int(first_int(gs, "SELECT json_extract(json, '$.lettersLast') FROM thread WHERE station = ? AND id = 99", [js(station)])?, 200, "the thread's last letter")?
   ensure_eq_int(first_int(gs, "SELECT count(*) FROM file_kept WHERE station = ? AND session = 'c-0' AND name LIKE 'perf-thumb-%'", [js(station)])?, 10, "thumbnails kept")
@@ -878,7 +889,7 @@ fn t_targeted_update(g : PerfGate, _world : World) -> Result[Unit, String] {
   let gs = w.gs
   let station = w.stations[0].address
   let core = op_account_core(gs, WS, station, "alice@example.com", "s-tg")?
-  // Seed initial row so `made = 6` and all derived columns + chat_counts are initialized (its agent's key there: one
+  // Seed initial row so `made = 7` and all derived columns + chat_counts are initialized (its agent's key there: one
   // newly named moves `agents_json`, which the row put whole writes).
   op_snapshot(core, [targeted_chat(NOW + 1000L, "idle", false, "v0")])?
   let seen = [0, 0]
@@ -900,7 +911,7 @@ fn t_targeted_update(g : PerfGate, _world : World) -> Result[Unit, String] {
   ensure_eq_int(seen[1], 4, "4 targeted UPDATE chat statements")?
   ensure_eq_str(
     all_json(gs, "SELECT last_active, state, running, unread, made FROM chat WHERE station = ? AND archived = 0 AND id = 'targeted-gate-1'", [js(station)])?,
-    "[[" + (NOW + 2000L).to_string() + ",\"run\",1,1,6]]",
+    "[[" + (NOW + 2000L).to_string() + ",\"run\",1,1,7]]",
     "the chat's columns",
   )?
   let counts = gs.all("SELECT sum(n), sum(run) FROM chat_counts WHERE station = ? AND project = 'Alpha' AND unread = 1 AND mine = 0", [js(station)])?
@@ -1092,6 +1103,7 @@ fn thread_digest_again(g : PerfGate, gs : GateSql, world : World) -> Result[Unit
   ts_made(g, gs, "full")?
   ts_made(g, gs, "fullAgain")?
   op_init_pion_db(gs)?
+  ensure_eq_str(all_json(gs, "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'thread_listed_id'", [])?, "[[\"thread_listed_id\"]]", "the index its read names stands")?
   ensure_eq_str(held_digests(gs, st)?, "1,5,6,7,8,9,10,11,12", "kept across a cold open of both cores")?
   let read = source_sql(world, g.root, "pion/client-core/packages/sync/src/cc_thread_list.pion", "", "SELECT d.id, d.digest FROM thread_digest")?
   let want : Array[base_codec::Json] = []
@@ -1100,7 +1112,13 @@ fn thread_digest_again(g : PerfGate, gs : GateSql, world : World) -> Result[Unit
   }
   ensure_eq_str(all_json(gs, read, [js(st)])?, base_codec::json_stringify(jarr(want)), "the cold start reads every one kept")?
   let plan = gs.plan(read, [js(st)])?
-  ensure_same_list(bad_of(plan), [], "the cold start's read is by key: " + strs_json(plan))
+  ensure_same_list(bad_of(plan), [], "the cold start's read is by key: " + strs_json(plan))?
+  // (each `thread` row asked of `thread_listed_id` alone, never of the table, whose `json` is the most of its pages)
+  let mut covered = false
+  for d in plan {
+    if d.contains("SEARCH t USING COVERING INDEX thread_listed_id") { covered = true }
+  }
+  ensure(covered, "the cold start's read asks `thread` nothing past its index: " + strs_json(plan))
 }
 
 // Physical SQLite write-amplification and real COMMIT regression gates: on a real file-backed WAL SQLite database

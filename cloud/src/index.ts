@@ -27,6 +27,7 @@ import { windowsInstallScript } from "./install-windows.ts";
 import { cloudProduct, requestLang, setCloud, tr } from "./i18n.ts";
 import { cachedRelease, latestDownload, releaseEtag, serveRelease, unavailable, upstreamRelease } from "./releases.ts";
 import { logAdminDenied } from "./admin";
+import { afkConfigured } from "./afk";
 import { appleConfigured } from "./apple";
 import { authConfigured, bearerToken, clock, denied, digest, nowSeconds, readJson, readText, reply, validId, validSecret, verifyToken } from "./auth";
 import { devicePage, googleStart, consumeLoginRate, signedInPage } from "./login";
@@ -47,6 +48,7 @@ export { LoginAttempt, LoginLimiter } from "./login";
 export { RelayLoad } from "./relay-load";
 export { ServiceStatus } from "./status";
 export { Station } from "./station";
+export { OrgAudit } from "./org-audit";
 import { sampleOwnRelay } from "./relay-load";
 import { checkServices, stageNative } from "./status";
 import { checkModels } from "./models";
@@ -267,7 +269,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
   const path = url.pathname;
   if (path === "/healthz" && request.method === "GET") {
     // The Worker's name, which it keeps (Cloudflare knows it by it).
-    return Response.json({ service: "stillfail-cloud", google_login: authConfigured(env), apple_login: authConfigured(env) && appleConfigured(env) });
+    return Response.json({ service: "stillfail-cloud", google_login: authConfigured(env), afk_login: authConfigured(env) && afkConfigured(env), apple_login: authConfigured(env) && appleConfigured(env) });
   }
   const onPublic = publicOrigins(env).includes(url.origin);
   const onBeta = url.origin === betaOrigin(env);
@@ -361,7 +363,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     if (ofBeta && !path.startsWith("/v1/auth/") && (await notBeta(request, env))) return notBetaReply(env, request);
   }
   if (onConsole) {
-    if ((path === "/v1/auth/google/start" || path === "/v1/auth/apple/start") && request.method === "GET") return toPublic(env, url);
+    if ((path === "/v1/auth/google/start" || path === "/v1/auth/afk/start" || path === "/v1/auth/apple/start") && request.method === "GET") return toPublic(env, url);
     if (path.startsWith("/v1/admin/")) {
       const supplied = bearerToken(request);
       if (supplied?.startsWith("sfa_")) return adminKeyApi(request, env, path, supplied);
@@ -370,9 +372,13 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     if (!CONSOLE_CALLS.has(path)) return notFound();
   }
   // A browser signing in on an old host, or on the test channel's, goes on to the new one, which Google and Apple call back.
-  if (url.origin !== env.PUBLIC_ORIGIN && request.method === "GET" && (path === "/v1/auth/google/start" || path === "/v1/auth/apple/start" || /^\/v1\/auth\/device\/[A-Za-z0-9_-]{43}$/.test(path))) return toPublic(env, url);
+  if (url.origin !== env.PUBLIC_ORIGIN && request.method === "GET" && (path === "/v1/auth/google/start" || path === "/v1/auth/afk/start" || path === "/v1/auth/apple/start" || /^\/v1\/auth\/device\/[A-Za-z0-9_-]{43}$/.test(path))) return toPublic(env, url);
   if (path === "/v1/auth/google/start" && request.method === "GET") {
     return googleStart(env, request);
+  }
+  if (path === "/v1/auth/afk/start" && request.method === "GET") {
+    if (!afkConfigured(env)) return reply({ error: "afk_login_not_configured" }, 503);
+    return googleStart(env, request, "afk");
   }
   if (path === "/v1/auth/apple/start" && request.method === "GET") {
     if (!appleConfigured(env)) return reply({ error: "apple_login_not_configured" }, 503);
@@ -382,7 +388,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     const lang = requestLang(request);
     return devicePage(lang, tr(lang, "cloud.login.complete.title"), `<p>${tr(lang, "cloud.login.complete.body")}</p>`);
   }
-  // Where an app's browser sign-in ends once the browser has come back to it (mbui's browser_login `done`): it is
+  // Where an app's browser sign-in ends once the browser has come back to it (Invar's browser_login `done`): it is
   // signed in, the page can be closed; on Android, `app` its package, a link back to it should it not come forward.
   if (path === "/v1/auth/done" && request.method === "GET") return signedInPage(requestLang(request), url.searchParams.get("app"));
   // The sign-in page's forms (Google, or a code sent to an email: login.ts `choose`).
@@ -407,10 +413,10 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
       return reply({ error: "invalid_request" }, 400);
     }
   }
-  if (path === "/v1/auth/google/callback" && request.method === "GET") {
+  if ((path === "/v1/auth/google/callback" || path === "/v1/auth/afk/callback") && request.method === "GET") {
     const state = url.searchParams.get("state");
     if (!validSecret(state)) return reply({ error: "invalid_login_state" }, 400);
-    return env.LOGINS.getByName(state).callback(state, request);
+    return env.LOGINS.getByName(state).callback(state, request, path === "/v1/auth/afk/callback" ? "afk" : undefined);
   }
   if (path === "/v1/auth/apple/callback" && request.method === "POST") {
     if (!appleConfigured(env)) return reply({ error: "apple_login_not_configured" }, 503);

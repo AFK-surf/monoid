@@ -954,23 +954,26 @@ fn ClientCore::load_persisted_thread_held(
   self.membership.account_sub != owner || !self.history_read_permitted(st, fence) {
     return None
   }
-  let rows = match self.db.all(
-    "SELECT d.id, d.digest FROM thread_digest d JOIN thread t ON t.station = d.station AND t.id = d.id AND t.listed = 1 WHERE d.station = ? ORDER BY d.id LIMIT 8192",
-    params=[base_codec::json_str(st)],
-  ) {
-    sql::SqlResult::Ok(rs) => rs
-    sql::SqlResult::Err(_) => return None
+  // (read of `thread_listed_id` alone where it stands: the primary key would read each `thread` row, its `json` too, to
+  // ask `listed`; an open before the index is made reads without it, `store::THREAD_LISTED_ID_SEEN`)
+  let read = if self.db.verified_tables.contains(store::THREAD_LISTED_ID_SEEN) {
+    "SELECT d.id, d.digest FROM thread_digest d JOIN thread t INDEXED BY thread_listed_id ON t.station = d.station AND t.id = d.id AND t.listed = 1 WHERE d.station = ? ORDER BY d.id LIMIT 8192"
+  } else {
+    "SELECT d.id, d.digest FROM thread_digest d JOIN thread t ON t.station = d.station AND t.id = d.id AND t.listed = 1 WHERE d.station = ? ORDER BY d.id LIMIT 8192"
   }
-  if rows.length() == 0 { return None }
   let sums : Map[Int, String] = Map::new()
-  for row in rows {
-    if row.length() >= 2 {
-      let id = sql::col_int(row, 0)
-      let dig = sql::col_text(row, 1)
+  match self.db.query_each(read, [sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
+    if r.col_count() >= 2 {
+      let id = r.col_int(0)
+      let dig = r.col_text(1)
       if id > 0 && dig.length() > 0 {
         sums.set(id, dig)
       }
     }
+    true
+  }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(_) => return None
   }
   if sums.length() == 0 { return None }
   Some(ThreadHeld::{

@@ -213,10 +213,10 @@ fn send_letter_files(db : sql_db::Db, waits : WaitPool, data : String, box : hos
 }
 
 // What the wait pool copied, kept with its letter here (letter_here); the copies let go if it is not.
-fn letter_filed(w : World, db : sql_db::Db, filed : LetterFiled, data : String = "") -> Unit {
+fn letter_filed(w : World, db : sql_db::Db, filed : LetterFiled, data : String = "", on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None) -> Unit {
   if filed.why != "" { answer(filed.rid,Err(filed.why),filed.done); return }
   let made = filed.made
-  match letter_here(db,filed.sender,filed.to,filed.text,clock_now_ms(w),base_codec::json_str(made),caller_ws=filed.caller_ws,target_ws=filed.target_ws,home_ws=filed.home_ws) {
+  match letter_here(db,filed.sender,filed.to,filed.text,clock_now_ms(w),base_codec::json_str(made),caller_ws=filed.caller_ws,target_ws=filed.target_ws,home_ws=filed.home_ws,on_rows~) {
     Ok(said) => answer(filed.rid,Ok(said),filed.done)
     Err(e) => {
       let_copies_go(made, data=data)
@@ -422,8 +422,10 @@ fn chat_create_filed(w : World, db : sql_db::Db, owner : TurnOwner, filed : Chat
     }
   }
   let made : Array[String] = []
-  match create_chat(w, db, filed.data, filed.session, args, made~, fixed_id=Some(filed.child_id), staged_attachments=Some(filed.made)) {
+  let told : Array[base_codec::Json] = []
+  match create_chat(w, db, filed.data, filed.session, args, made~, fixed_id=Some(filed.child_id), staged_attachments=Some(filed.made), told~) {
     Ok(said) => {
+      told_rows(owner, told)
       if made.length() == 0 {
         if filed.owned { discard_chat_create_stage(filed.data, filed.child_id) }
       } else {

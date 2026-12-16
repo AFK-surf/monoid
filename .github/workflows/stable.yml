@@ -987,20 +987,20 @@ jobs:
           PDF_DIR="$HOME/.cache/pion-pdf-worker/${{ steps.pdf-key.outputs.hash }}"
           if [ -f "$PDF_DIR/pdf-worker.wasm" ]; then export PDF_WASM_DIR="$PDF_DIR"; fi
           bash pion/app/scripts/web-app.sh
-      # (the pure-Pion bundle as it is served, checked as the pipeline's mbui-web checks the beta's: its core round
-      # trips in Node, and a wasm over 20 MiB refused as one wasm-opt did not run on)
       - run: |
           set -eu
           node pion/app/scripts/test-stillfail-web.mjs web/public/mbui
-          wasm=web/public/mbui/stillfail_web.wasm
-          size=$(stat -c %s "$wasm")
           ( cd web/public/mbui && for f in *.wasm *.js *.mjs; do
               printf '%-24s raw %10d  gz9 %10d\n' "$f" "$(wc -c < "$f")" "$(gzip -9 -c "$f" | wc -c)"
             done )
-          if [ "$size" -gt $((20 * 1024 * 1024)) ]; then
-            echo "::error::$wasm is $size bytes: over 20 MiB, wasm-opt did not run on it (PION_WASM_OPT=${PION_WASM_OPT:-})"
-            exit 1
-          fi
+          # Keep 2 MiB below the Cloudflare Pages limit for each file.
+          for wasm in web/public/mbui/stillfail_web.wasm web/public/mbui/core.wasm; do
+            size=$(stat -c %s "$wasm")
+            if [ "$size" -gt $((23 * 1024 * 1024)) ]; then
+              echo "::error::$wasm ($size bytes) exceeds the 23 MiB budget. Cloudflare Pages limits each file to 25 MiB. (PION_WASM_OPT=${PION_WASM_OPT:-})"
+              exit 1
+            fi
+          done
       - uses: actions/upload-artifact@v7
         with: { name: "mbui-web-stable-${{ needs.plan.outputs.sha }}", path: web/public/mbui, retention-days: 1 }
 
@@ -1009,9 +1009,20 @@ jobs:
     if: ${{ !cancelled() && needs.android.result == 'success' && needs.desktop.result == 'success' && needs.desktop-win.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.mbui-web.result) }}
     runs-on: ubuntu-24.04
     environment: production
-    timeout-minutes: 5
+    timeout-minutes: 8
+    outputs:
+      prev_stillfail_web_hash: ${{ steps.prev-web.outputs.stillfail_web }}
+      prev_core_hash: ${{ steps.prev-web.outputs.core }}
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - name: Record prior stable WASM hashes
+        id: prev-web
+        run: |
+          out=$(curl -fsSL --max-time 10 -H "user-agent: stillfail-deploy" https://app.still.fail/build.json 2>/dev/null || true)
+          app_h=$(printf '%s' "$out" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")||"{}"); const h = d?.wasmHashes?.["stillfail_web.wasm"]; console.log(typeof h === "string" && /^[0-9a-f]{16,}$/.test(h) ? h.slice(0,16) : "");' 2>/dev/null || true)
+          core_h=$(printf '%s' "$out" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")||"{}"); const h = d?.wasmHashes?.["core.wasm"]; console.log(typeof h === "string" && /^[0-9a-f]{16,}$/.test(h) ? h.slice(0,16) : "");' 2>/dev/null || true)
+          echo "stillfail_web=$app_h" >> "$GITHUB_OUTPUT"
+          echo "core=$core_h" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with: { ref: '${{ needs.plan.outputs.sha }}' }
       - run: bash scripts/git-history.sh main
@@ -1075,6 +1086,60 @@ jobs:
           rm -rf cloud/node_modules/.cache/wrangler
           STILLFAIL_REPO_ROOT="$GITHUB_WORKSPACE" python3 "$RUNNER_TEMP/promote-web.py" --revision "$RELEASE_REVISION"
 
+  deltas-web:
+    needs: [plan, web]
+    if: ${{ !cancelled() && needs.web.result == 'success' && (needs.plan.outputs.web == 'build' || needs.plan.outputs.web == 'artifact') }}
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            /scripts/
+            /shared/delta.ts
+            /shared/release-signed.ts
+            /shared/release-keys.ts
+            /.node-version
+            /.github/actions/node/
+          sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/node
+      - if: needs.plan.outputs.web == 'build'
+        uses: actions/download-artifact@v8
+        with: { name: "mbui-web-stable-${{ needs.plan.outputs.sha }}", path: "${{ runner.temp }}/mbui" }
+      - name: Download promoted web artifact
+        if: needs.plan.outputs.web == 'artifact'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/web-art" "$RUNNER_TEMP/mbui"
+          run_id=$(gh api "repos/${{ github.repository }}/actions/artifacts?name=cloud-web-pion-$SHA&per_page=10" --jq '.artifacts | map(select(.expired == false)) | .[0].workflow_run.id // empty')
+          if [ -z "$run_id" ]; then
+            echo "::warning::deltas-web: cloud-web-pion-$SHA artifact not found"
+            exit 0
+          fi
+          gh run download "$run_id" -n "cloud-web-pion-$SHA" -D "$RUNNER_TEMP/web-art"
+          if [ -d "$RUNNER_TEMP/web-art/mbui" ]; then
+            cp -a "$RUNNER_TEMP/web-art/mbui/." "$RUNNER_TEMP/mbui/"
+          fi
+      - name: Web WASM deltas
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          PREV_APP_HASH: ${{ needs.web.outputs.prev_stillfail_web_hash }}
+          PREV_CORE_HASH: ${{ needs.web.outputs.prev_core_hash }}
+        run: |
+          if [ -f "$RUNNER_TEMP/mbui/stillfail_web.wasm" ] || [ -f "$RUNNER_TEMP/mbui/core.wasm" ]; then
+            extra=""
+            [ -n "$PREV_APP_HASH" ] && extra="$extra --extra-base stillfail_web:$PREV_APP_HASH"
+            [ -n "$PREV_CORE_HASH" ] && extra="$extra --extra-base core:$PREV_CORE_HASH"
+            # shellcheck disable=SC2086 # extra flags are validated 16-hex hashes
+            node scripts/web-deltas.ts "$RUNNER_TEMP/mbui" --deadline 180 --no-manifest-write $extra
+          fi
+
   # The station's native parts of the release's revision, each where the release or the store (natives/: main's
   # natives-store copies the release's there, which keeps only 10 of a part, a few hours of main's) has it or else
   # built and published here, beside the apps' builds, so that the station job only fetches them: there, the readers of
@@ -1136,7 +1201,7 @@ jobs:
       - if: steps.missing.outputs.list != ''
         uses: ./.ci-workflow/.github/actions/setup-native-linux
         with: { parts: "${{ steps.missing.outputs.list }}" }
-      - if: contains(steps.missing.outputs.list, 'pion-reader:') || contains(steps.missing.outputs.list, 'station-pion:') || contains(steps.missing.outputs.list, 'cli:')
+      - if: contains(steps.missing.outputs.list, 'pion-reader:') || contains(steps.missing.outputs.list, 'station-pion:') || contains(steps.missing.outputs.list, 'cli:') || contains(steps.missing.outputs.list, 'runner:') || contains(steps.missing.outputs.list, 'launcher:')
         uses: actions/cache@v6
         with:
           path: ~/.cache/pion-station-toolchain

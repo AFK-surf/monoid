@@ -582,41 +582,11 @@ fn attach_wave_start() -> ui::Style {
   css_kept("w=Full align=AStart")
 }
 
-// origin: automatic_decisions.mbt:424:1:34:34
+// origin: automatic_decisions.mbt:424:1:34:34 (doing_mark.pion)
 let doing_mark_inline : Double = 12.0
 
-// origin: automatic_decisions.mbt:427:1:31:31
+// origin: automatic_decisions.mbt:427:1:31:31 (doing_mark.pion)
 let doing_mark_end : Double = 14.0
-
-// origin: automatic_decisions.mbt:522:5:38:50
-pub let fx_policy_up : signals::Ref[String] = signals::ref_new("")
-
-// origin: automatic_decisions.mbt:813:1:33:33
-fn pol_words_box() -> ui::Style {
-  css_kept("w=Full")
-}
-
-// origin: automatic_decisions.mbt:820:1:33:33
-let pol_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg, w=ui::Len::Full)
-
-// origin: automatic_decisions.mbt:841:1:29:29
-fn pol_chats() -> ui::Style {
-  css_kept("w=Full pt=S2 gap=S1_5")
-}
-
-// origin: automatic_decisions.mbt:845:1:32:32
-fn pol_chat_box() -> ui::Style {
-  css_kept("w=Full")
-}
-
-// origin: automatic_decisions.mbt:850:1:32:32
-let pol_chat : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg, wrap=false, w=ui::Len::Full)
-
-// origin: automatic_decisions.mbt:855:1:32:32
-let pol_more : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false)
-
-// origin: automatic_decisions.mbt:860:1:38:38
-let pol_group_name : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weight=.Semibold, color=.Muted, w=ui::Len::Full)
 
 // origin: bars.mbt:277:1:25:25
 let bar_mark : Double = 20.0
@@ -636,7 +606,7 @@ fn bar_row_held() -> ui::Style {
 
 // origin: bars.mbt:319:1:30:30
 fn bar_remove() -> ui::Style {
-  css_kept("w=S5 h=S5 radius=Full bg=Neutral align=ACenter justify=JCenter")
+  style_kept("bar_remove", fn() { ui::css("w=S5 h=S5 bg=Neutral align=ACenter justify=JCenter").then(ui::style(radius=sf::icon_key_radius())) })
 }
 
 // origin: bars.mbt:322:1:32:32
@@ -1388,7 +1358,7 @@ let unsent_words : ui::TextStyle = ui::text_style(size=.Caption, leading=.L5, co
 
 // origin: chat_rows.mbt:81:1:37:37
 fn unsent_button_box() -> ui::Style {
-  css_kept("row px=S2 gap=S1 radius=Full align=ACenter")
+  style_kept("unsent_button_box", fn() { ui::css("row px=S2 gap=S1 align=ACenter").then(ui::style(radius=sf::word_key_radius())) })
 }
 
 // origin: chat_rows.mbt:85:1:37:37
@@ -2041,7 +2011,7 @@ fn picker_trail() -> ui::Style {
 
 // origin: drive_dialogs.mbt:729:1:29:29
 fn crumb_box() -> ui::Style {
-  css_kept("px=S1 py=S0_5 radius=Full")
+  style_kept("crumb_box", fn() { ui::css("px=S1 py=S0_5").then(ui::style(radius=sf::word_key_radius())) })
 }
 
 // origin: drive_dialogs.mbt:733:1:35:35
@@ -2809,7 +2779,8 @@ fn go_list() -> ui::Style {
 
 // origin: files_go_node.mbt:530:1:26:26
 fn go_row() -> ui::Style {
-  css_kept("row w=Full h=S8 pl=S3 pr=S2 gap=S2 align=ACenter radius=Full")
+  // (in Comma's look a menu's row's corner, rounded-sm)
+  style_kept("go_row", fn() { ui::css("row w=Full h=S8 pl=S3 pr=S2 gap=S2 align=ACenter").then(ui::style(radius=if sf::comma_look_now() { .Exact(sf::menu_item_corner()) } else { .Full })) })
 }
 
 // origin: files_go_node.mbt:534:1:29:29
@@ -2822,7 +2793,8 @@ let go_row_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=fals
 
 // origin: files_go_node.mbt:543:1:30:30
 fn go_key_box() -> ui::Style {
-  css_kept("px=S1_5 radius=Full border=B0_5 border_color=Line")
+  // (in Comma's look a control's point of line round it)
+  style_kept("go_key_box", fn() { ui::css(if sf::comma_look_now() { "px=S1_5 radius=Full border=B1 border_color=Line" } else { "px=S1_5 radius=Full border=B0_5 border_color=Line" }) })
 }
 
 // origin: files_go_node.mbt:547:1:30:30
@@ -2838,9 +2810,10 @@ fn go_keys_box() -> ui::Style {
 
 // origin: files_go_node.mbt:562:1:33:33
 fn switch_button() -> ui::Style {
-  css_kept((
-    #|row h=S6 px=S2_5 gap=S1_25 align=ACenter radius=Full bg=Raised border=B0_5 border_color=Line
-  ))
+  // (a key of words: in Comma's look rounded-md, a control's point of line round it)
+  style_kept("switch_button", fn() { ui::css((
+    #|row h=S6 px=S2_5 gap=S1_25 align=ACenter bg=Raised border_color=Line
+  )).then(ui::style(radius=sf::word_key_radius(), border=if sf::comma_look_now() { .B1 } else { .B0_5 })) })
 }
 
 // origin: files_go_node.mbt:568:1:36:36
@@ -3454,7 +3427,8 @@ let local_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.
 
 // origin: font_setting_v4.mbt:780:1:31:31
 fn fp_v8_reset() -> ui::Style {
-  css_kept("px=S2_5 py=S1 radius=Full align=ACenter justify=JCenter")
+  // (a key of words: in Comma's look rounded-md)
+  style_kept("fp_v8_reset", fn() { ui::css("px=S2_5 py=S1 align=ACenter justify=JCenter").then(ui::style(radius=sf::word_key_radius())) })
 }
 
 // origin: font_setting_v4.mbt:782:1:35:35
@@ -3832,7 +3806,7 @@ fn h_msg_label_grow() -> ui::Style {
 
 // origin: history_steps_node.mbt:4912:1:34:34
 fn h_msg_fold_btn() -> ui::Style {
-  css_kept("row h=S5 px=S1_5 gap=S1 align=ACenter radius=Full hovered{bg=Hover}")
+  style_kept("h_msg_fold_btn", fn() { ui::css("row h=S5 px=S1_5 gap=S1 align=ACenter hovered{bg=Hover}").then(ui::style(radius=sf::word_key_radius())) })
 }
 
 // origin: history_steps_node.mbt:4916:1:42:42
@@ -3923,7 +3897,7 @@ fn h_one() -> ui::Style {
 
 // origin: history_steps_node.mbt:5044:1:31:31
 fn h_one_press() -> ui::Style {
-  style_kept("h_one_press", fn() { h_one().then(ui::css("px=S1_5 radius=Full hovered{bg=Hover}")).then(sf::outset(6.0)) })
+  style_kept("h_one_press", fn() { h_one().then(ui::css("px=S1_5 hovered{bg=Hover}")).then(ui::style(radius=sf::word_key_radius())).then(sf::outset(6.0)) })
 }
 
 // origin: history_steps_node.mbt:5048:1:30:30
@@ -3997,7 +3971,7 @@ fn h_group() -> ui::Style {
 
 // origin: history_steps_node.mbt:5121:1:32:32
 fn h_group_head() -> ui::Style {
-  style_kept("h_group_head", fn() { ui::css("row w=Full pr=S1_5 gap=S1_5 align=ACenter radius=Full hovered{bg=Hover}").then(sf::outset(6.0)) })
+  style_kept("h_group_head", fn() { ui::css("row w=Full pr=S1_5 gap=S1_5 align=ACenter hovered{bg=Hover}").then(ui::style(radius=sf::word_key_radius())).then(sf::outset(6.0)) })
 }
 
 // origin: history_steps_node.mbt:5125:1:37:37
@@ -4018,7 +3992,7 @@ fn h_step() -> ui::Style {
 
 // origin: history_steps_node.mbt:5143:1:34:34
 fn h_step_summary() -> ui::Style {
-  style_kept("h_step_summary", fn() { ui::css("row w=Full py=S0_5 px=S1_5 gap=S2 align=ACenter radius=Full").then(sf::outset(6.0)) })
+  style_kept("h_step_summary", fn() { ui::css("row w=Full py=S0_5 px=S1_5 gap=S2 align=ACenter").then(ui::style(radius=sf::word_key_radius())).then(sf::outset(6.0)) })
 }
 
 // origin: history_steps_node.mbt:5147:1:35:35
@@ -4211,7 +4185,7 @@ let tool_path_extra : ui::TextStyle = ui::text_style(size=.Caption, color=.Subtl
 
 // origin: history_steps_node.mbt:5352:1:29:29
 fn tool_diff() -> ui::Style {
-  style_kept("tool_diff", fn() { ui::style(w=ui::Len::Full, radius=sf::custom_field_r, bg=sf::faint_ground, clip=true) })
+  style_kept("tool_diff", fn() { ui::style(w=ui::Len::Full, radius=if sf::comma_look_now() { .Exact(sf::comma_control_corner) } else { sf::custom_field_r }, bg=sf::faint_ground, clip=true) })
 }
 
 // origin: history_steps_node.mbt:5356:1:34:34
@@ -4451,10 +4425,6 @@ let agent_card_figure_amber : ui::TextStyle = ui::text_style(size=.Title, weight
 // origin: hover.mbt:257:1:44:44
 let agent_card_tile_name : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, wrap=false)
 
-let compaction_pill_amber : ui::TextStyle = ui::text_style(size=.Caption, weight=.Semibold, color=.WarnInk, wrap=false)
-
-let compaction_pill_red : ui::TextStyle = ui::text_style(size=.Caption, weight=.Semibold, color=.Danger, wrap=false)
-
 // origin: hover.mbt:262:1:40:40
 let agent_card_chips_gap : ui::Space = .S1
 
@@ -4509,9 +4479,10 @@ let agent_card_note_does : ui::TextStyle = ui::text_style(size=.Meta, w=ui::Len:
 
 // origin: hover.mbt:310:1:39:39
 fn agent_card_stop_box() -> ui::Style {
-  css_kept((
-    #|w=S6 h=S6 radius=Full align=ACenter justify=JCenter bg=DangerBg hovered{bg=Hover}
-  ))
+  // (a key of an icon: in Comma's look rounded-sm)
+  style_kept("agent_card_stop_box", fn() { ui::css((
+    #|w=S6 h=S6 align=ACenter justify=JCenter bg=DangerBg hovered{bg=Hover}
+  )).then(ui::style(radius=sf::icon_key_radius())) })
 }
 
 // origin: hover.mbt:315:1:37:37
@@ -4736,7 +4707,8 @@ fn lock_actions_centred() -> ui::Style {
 }
 
 // origin: login_card.mbt:28:1:32:32
-let logins_here : LoginsHere = LoginsHere::{ pressed: sf::LiveMap::new(), fields: collections::ordered_map_new(), last: collections::ordered_map_new() }
+// monoid-process-global: in-app browser login tab state is process-wide across windows and sheets
+let logins_here : LoginsHere = LoginsHere::{ pressed: sf::LiveMap::new(), fields: collections::ordered_map_new(), last: collections::ordered_map_new(), opened_tab: signals::signal(Option::None, same=fn(a, b) { a == b }), open_seq: 0 }
 
 // origin: memory.mbt:666:1:35:35
 fn memory_diff_box() -> ui::Style {
@@ -6540,8 +6512,6 @@ let init_pages : Unit = {
   sfbase::on_workspace_owner_change(fn(ws, _, _) { pb_reports.remove(ws) })
   ui::on_reset(fn() { pb_reports.clear() })
   sfbase::share_card_of.v = share_card_open
-  sfbase::screen_made_stream.v = screen_fixture_stream
-  sfbase::screen_made_input.v = screen_fixture_input
   sf::picture_out_now_by.v = fn(png, said) { picture_out_now(png, copy_said=said) }
   sfbase::on_account_revoked(screen_revoke_account)
   // (side chats' memory, an account's alone: gone as it signs out or is switched from, as their tabs are)
@@ -6743,7 +6713,7 @@ let preset_panel_head_title : ui::TextStyle = ui::text_style(size=.Ui, leading=.
 
 // origin: presets.mbt:3146:1:42:42
 fn preset_panel_clear_btn() -> ui::Style {
-  css_kept("row min_h=S7 align=ACenter px=S2 radius=Full")
+  style_kept("preset_panel_clear_btn", fn() { ui::css("row min_h=S7 align=ACenter px=S2").then(ui::style(radius=sf::word_key_radius())) })
 }
 
 // origin: presets.mbt:3150:1:48:48
@@ -6796,7 +6766,7 @@ fn preset_panel_foot_row() -> ui::Style {
 
 // origin: presets.mbt:3198:1:35:35
 fn preset_foot_btn() -> ui::Style {
-  css_kept("row align=ACenter gap=S1_5 px=S2_5 radius=Full")
+  style_kept("preset_foot_btn", fn() { ui::css("row align=ACenter gap=S1_5 px=S2_5").then(ui::style(radius=sf::word_key_radius())) })
 }
 
 // origin: presets.mbt:3202:1:41:41
@@ -8379,7 +8349,7 @@ let take_over_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L4_75, w
 
 // origin: screen_styles.mbt:266:1:36:36
 fn take_over_button() -> ui::Style {
-  css_kept("h=S8 px=S3_5 radius=Full bg=Fg align=ACenter justify=JCenter")
+  style_kept("take_over_button", fn() { ui::css("h=S8 px=S3_5 bg=Fg align=ACenter justify=JCenter").then(ui::style(radius=sf::word_key_radius())) })
 }
 
 // origin: screen_styles.mbt:270:1:46:46
@@ -8563,7 +8533,7 @@ let screen_time_words : ui::TextStyle = ui::text_style(size=.Caption, leading=.L
 
 // origin: screen_styles.mbt:540:1:32:32
 fn net_chip_box() -> ui::Style {
-  css_kept("row h=S8 pl=S1 pr=S2_5 gap=S2 align=ACenter radius=Full hovered{bg=Hover}")
+  css_kept("row h=S8 px=S2 gap=S1_5 align=ACenter radius=Full hovered{bg=Hover}")
 }
 
 // origin: screen_styles.mbt:545:1:33:33
@@ -9225,6 +9195,7 @@ pub let search_field_taken : signals::Ref[(view::View) -> Bool] = signals::ref_n
 
 // origin: search.mbt:32:1:23:23
 let search : Search = Search::{
+  before_open: fn() { },
   open: false,
   leaving: false,
   from: 0.0,
@@ -9279,10 +9250,10 @@ fn search_field_line() -> ui::Style {
 let search_field_words : ui::TextStyle = ui::text_style(color=.Muted)
 
 // origin: search.mbt:255:1:37:37
-let search_cancel : ui::TextStyle = ui::text_style(size=.Title, color=ui::Color::Link, wrap=false)
+let search_cancel : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false)
 
 /// 取消 in a column beside a page: the column's words' size.
-let search_cancel_beside : ui::TextStyle = ui::text_style(size=.Ui, color=ui::Color::Link, wrap=false)
+let search_cancel_beside : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false)
 
 // origin: search.mbt:510:1:31:31
 let search_bar_top : Double = 8.0
@@ -9711,9 +9682,6 @@ let settings_words_connects : String = "Slack 飞书 Feishu Lark Comma 机器人
 
 // origin: settings_list.mbt:833:1:40:40
 let settings_words_profiles : String = "模型 账号 额度 配额 订阅 Claude Codex Gemini OpenAI Anthropic API Cursor Devin profile model quota allowance subscription"
-
-// origin: settings_list.mbt:836:1:41:41
-let settings_words_decisions : String = "自动审批 自动决定 完结判断 automatic decision completion"
 
 // origin: settings_list.mbt:839:1:38:38
 let settings_words_memory : String = "技能 提示词 规则 知识库 memory skill MEMORY.md AGENTS.md prompt"
@@ -16798,12 +16766,6 @@ let list_scroll_order : Array[String] = []
 // origin: sidebar_node.mbt:1513:1:29:29
 let list_scroll_max : Int = 32
 
-// origin: sidebar_node.mbt:1682:1:39:39
-let whole_group_pill_min_h : Double = 44.0
-
-// origin: sidebar_node.mbt:1685:1:42:42
-let whole_group_pill_foot_gap : Double = 8.0
-
 // origin: sidebar_node.mbt:1918:1:48:48
 let proj_group_heading_style : ui::TextStyle = ui::text_style(size=.Meta, weight=.Semibold, color=.Fg, wrap=false, w=.Cut)
 
@@ -18205,8 +18167,8 @@ let finder : Finder = Finder::{
   chosen_shown: false,
   field: ui::Field::new(),
   query: "",
-  kept: signals::signal(Option::None),
-  kept_of: signals::signal((-1, "", ""), same=fn(a, b) { a == b }),
+  kept: signals::signal(Option::None, same=fn(_, _) { false }),
+  kept_of: (-1, finder_default_key()),
   failed: signals::signal(false, same=fn(a, b) { a == b }),
   asked: signals::signal("", same=fn(a, b) { a == b }),
   listed: sf::LiveArray::new(),
@@ -18215,7 +18177,18 @@ let finder : Finder = Finder::{
   lines: signals::signal_ref([]),
   picks: signals::signal([]),
   keyed: signals::signal(0, same=fn(a, b) { a == b }),
-  to_top: signals::signal(0, same=fn(a, b) { a == b }),
+  archived: signals::signal(true),
+  only_here: signals::signal(false),
+  station: signals::signal(""),
+  project: signals::signal(Option::None),
+  released: signals::signal(false),
+  open_gen: signals::signal(0),
+  pending_reset: Option::None,
+  pointer_lock: false,
+  pointer: (0.0, 0.0),
+  several: false,
+  commands_on: false,
+  labels: [],
   held: Option::None,
   idle_order: [],
 }
@@ -18235,12 +18208,12 @@ let name_cut_node : ui::TextStyle = ui::text_style(wrap=false, w=.Cut)
 
 // origin: switcher.mbt:1317:1:28:28
 fn said_hug() -> ui::Style {
-  css_kept("w=Hug")
+  css_kept("w=Hug gap=S2")
 }
 
 // origin: switcher.mbt:1322:1:31:31
 fn said_joined() -> ui::Style {
-  css_kept("w=Hug gap=S0")
+  css_kept("w=Hug gap=S2_5")
 }
 
 // origin: switcher.mbt:1327:1:38:38
@@ -18307,7 +18280,7 @@ fn terminal_tab_bar_look() -> ui::Style {
 
 // origin: terminal_view_node.mbt:222:1:42:42
 fn terminal_cwd_chip_look() -> ui::Style {
-  css_kept("row px=S2_5 py=S1 gap=S1_5 align=ACenter radius=Full bg=Neutral hovered{bg=Hover}")
+  style_kept("terminal_cwd_chip_look", fn() { ui::css("row px=S2_5 py=S1 gap=S1_5 align=ACenter bg=Neutral hovered{bg=Hover}").then(ui::style(radius=sf::word_key_radius())) })
 }
 
 // origin: terminal_view_node.mbt:226:1:47:47
@@ -19215,3 +19188,188 @@ let rflip : collections::OrderedMap[String, (Double, Double)] = collections::ord
 
 // monoid-process-global: 远程's sidebar's rows that glide as 一键整理 moves them, by the window each is in and key, each its own node's while it lives (remote_folders_node.pion rflip_node)
 let rrows : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
+
+// origin: folder_drag.pion
+let fdrag_slop : Double = 4.0
+
+// origin: folder_drag.pion
+pub let fdrag_spring_ms : Double = 450.0
+
+// origin: folder_drag.pion
+let fdrag_edge : Double = 40.0
+
+// origin: folder_drag.pion
+let fdrag_edge_speed : Double = 0.6
+
+// origin: folder_drag.pion
+let fdrag_lit_in : Double = 4.0
+
+// origin: folder_drag.pion
+let fdrag_card_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false, w=.Cut)
+
+// origin: folder_drag.pion
+let fdrag_hint_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.AccentText, wrap=false)
+
+// origin: folder_organize_node.pion
+let org_new_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Accent)
+
+// origin: folder_organize_node.pion
+let org_folder_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, color=.Fg, wrap=false, w=.Cut)
+
+// origin: folder_organize_node.pion
+let org_count_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted)
+
+// origin: folder_heading_node.pion
+let folder_empty_words : ui::TextStyle = ui::text_style(size=.Caption, color=.A(.Fg, .O35), wrap=true)
+
+// origin: folder_editor_node.pion
+let folder_count_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, tabular=true)
+
+// origin: folder_editor_node.pion
+let folder_count_bad : ui::TextStyle = ui::text_style(size=.Caption, color=.Danger, tabular=true)
+
+// origin: folder_flip.pion
+let flip_settle_ms : Double = 300.0
+
+// origin: folder_heading_node.pion
+let folder_acts_h : Double = 16.0
+
+// (a folder's keys (+, ···, 一键整理, + a folder): as wide as their column at the rows' end is set by, their marks there)
+let folder_act_btn : Double = 24.0
+
+// (the folder editor's mark key: a square key of the fields' height, its mark in its middle)
+let folder_icon_key_at : ui::Style = ui::css("row align=ACenter justify=JCenter w=S9 h=S9 radius=Lg border=B1 border_color=Line")
+let folder_icon_key_mark : Double = 18.0
+
+// (a folder's chevron at its end: its size, its ink)
+let folder_chevron : Double = 12.0
+let folder_chevron_ink : Double = 0.5
+let folder_loose_head_at : ui::Style = ui::style(radius=.Exact(0.0))
+
+// (a folder's heading's height on a desktop: a line of the tree as high as a chat's a line high (Arc's), the
+// unclassified's quieter words held to it where its 一键整理 is)
+let folder_head_least : Double = 28.0
+let folder_head_touch_least : Double = 44.0
+
+// (the hairline over the unclassified, apart from the folders over it and from its heading)
+let folder_rule_side : ui::Style = ui::css("w=Full pt=S1_5 pb=S1")
+let folder_rule_whole : ui::Style = ui::css("w=Full pt=S2 pb=S1")
+
+// origin: folder_heading_node.pion
+let folder_count_w : Double = 20.0
+
+// origin: folder_flip.pion
+// (what each window's shell holds of an act on its folders: folder_flip.pion's FlipState, kept apart by shell)
+let flips : signals::Ref[FlipState] = signals::ref_new(flip_state_new())
+
+// origin: folder_drag.pion
+// (the drag each window's shell holds: folder_drag.pion's FDrag, kept apart by shell)
+let fdrags : signals::Ref[FDrag] = signals::ref_new(fdrag_new())
+
+// origin: folder_organize_node.pion
+// (the tidy-up card each window's shell holds: folder_organize_node.pion's OrgState, kept apart by shell)
+let orgs : signals::Ref[OrgState] = signals::ref_new(org_state_new())
+
+let init_folder_shells : Unit = {
+  sfbase::shell_kept_ref(flips, flip_state_new)
+  sfbase::shell_kept_ref(fdrags, fdrag_new)
+  sfbase::shell_kept_ref(orgs, org_state_new)
+}
+
+// origin: folder_drag.pion
+let fdrag_seam_w : Double = 2.0
+
+// origin: folder_drag.pion
+let fdrag_seam_dot : Double = 6.0
+
+// origin: folder_tree.pion
+let folder_kid_step : Double = 0.0
+
+// origin: folder_flip.pion
+// (where a chat an act waits for is shown pinned at the Arc sidebar's top, as flip_watch reads a pinned group's place)
+let flip_pinned : String = "\u{1}pin"
+
+// origin: folder_flip.pion
+// (what a folder put among the Arc sidebar's top waits by: flip_arm_top's)
+let flip_top_wait : String = "\u{2}top:"
+
+// origin: folder_drag.pion
+// (how much of a folder's heading, at its top and at its foot, puts a pinned chat held over it beside it among the top;
+// its middle takes it in)
+let fdrag_top_edge : Double = 0.3
+
+// origin: folder_tree.pion
+let folder_kid_in_whole : Double = 0.0
+
+// origin: folder_tree.pion
+let folder_kid_foot : Double = 4.0
+
+// origin: folder_tree.pion
+let folder_kid_foot_whole : Double = 4.0
+
+// origin: folder_tree.pion
+// (more under a folder's last chat where its chats are two lines high, roomy within: its next folder still the more
+// apart than its chats are from each other)
+let folder_kid_foot_two : Double = 4.0
+
+// origin: folder_tree.pion
+let folder_mark : Double = 14.0
+
+// origin: folder_heading_node.pion
+let folder_heading_words : ui::TextStyle = ui::text_style(size=.Ui, weight=.Medium, leading=.Exact(18.0), color=.Fg, wrap=false, w=.Cut)
+
+// origin: folder_heading_node.pion
+let folder_loose_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false, w=.Cut)
+
+// origin: folder_heading_node.pion
+let folder_count_quiet : ui::TextStyle = ui::text_style(size=.Meta, color=.Subtle, tabular=true)
+
+// origin: folder_heading_node.pion
+let folder_head_side : ui::Style = ui::css("row w=Full pt=S1 pb=S1 align=ACenter")
+
+// origin: folder_heading_node.pion
+let folder_head_whole : ui::Style = ui::css("row w=Full pt=S2 pb=S1 align=ACenter")
+
+// origin: folder_heading_node.pion
+let folder_head_gap : Double = 6.0
+
+// origin: folder_tree.pion
+let folder_section_at : ui::Style = ui::css("row w=Full pt=S1 pb=S1 align=ACenter")
+
+// origin: chat_row_node.pion
+let compact_mark_w : Double = 14.0
+
+// origin: chat_mark_node.pion
+// (a line each's lead mark: its icon's box, its middle in the mark's column)
+let lead_mark_at : ui::Style = ui::style(w=.Fixed(14.0), h=.Fixed(14.0), align=.ACenter)
+
+// origin: chat_row_node.pion
+let folder_row_in : Double = 20.0
+
+// origin: chat_row_node.pion
+let folder_row_mark : ui::Style = ui::style(w=.Fixed(14.0), ml=sf::room_of(-20.0), align=.ACenter)
+
+// origin: chat_row_node.pion
+let folder_row_mark_finger : ui::Style = ui::style(w=.Fixed(18.0), ml=sf::room_of(-22.0), mr=sf::room_of(-4.0), align=.ACenter)
+
+// origin: folder_heading_node.pion
+let folder_none_side : ui::Style = ui::style(pt=.S0, pb=.S1)
+
+// origin: folder_heading_node.pion
+let folder_none_whole : ui::Style = ui::style(pt=.S0, pb=.S1)
+
+// origin: chat_row_node.pion
+let compact_row_gap : Double = 2.0
+let compact_row_apart : ui::Style = ui::style(mb=sf::room_of(compact_row_gap))
+
+///|
+let folder_order_pitch : Double = 48.0
+
+///|
+let folder_order_line : ui::Style = ui::css("row w=Full h=S12 align=ACenter")
+
+///|
+let folder_order_name : ui::Style = ui::css("row h=S12 px=S3 align=ACenter")
+
+///|
+let folder_order_grip : ui::Style = ui::css("w=S11 h=S12 align=ACenter justify=JCenter gap=S1")

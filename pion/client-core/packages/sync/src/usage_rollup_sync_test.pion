@@ -722,6 +722,7 @@ test "Round 4 P1-3, P1-4 & fail-open: in-flight live SSE baseline check, three-s
   let now = 1796990400000L
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "urs-r4-acct")
   let h = match store::open_account_db(sh.sh, "urs-r4-acct") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
@@ -847,6 +848,7 @@ test "Round 4 P1-4: Pion ClientCore read-only DB with matching sync_tag receivin
   let now = 1796990400000L
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "urs-r4-p14-ro")
   let h = match store::open_account_db(sh.sh, "urs-r4-p14-ro") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
@@ -993,6 +995,7 @@ test "Round 5 P2-1: 304 touch_station_confirmed_if_tag_matches advances table_ge
   let now = 1796990400000L
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "urs-r5-p21")
   let h = match store::open_account_db(sh.sh, "urs-r5-p21") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
@@ -1038,6 +1041,7 @@ test "Round 5 P1-2: cross-station overview/usage writes and own 304 never abort 
     let now = 1796990400000L
     let rt = effect::Runtime::new_at(None, now)
     let sh = sqlite_shell::SqliteShell::new(rt)
+    seed_empty_account(sh, "urs-r5-p12-" + case_name)
     let h = match store::open_account_db(sh.sh, "urs-r5-p12-" + case_name) {
       sql::SqlResult::Ok(h) => h
       sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)
@@ -1409,6 +1413,7 @@ test "Round 8 P1: >64 stations (65 and 80) switching splits via handle_wire neve
   for n in [65, 80] {
     let rt = effect::Runtime::new_at(None, now)
     let sh = sqlite_shell::SqliteShell::new(rt)
+    seed_empty_account(sh, "urs-r8-p1-" + n.to_string())
     let h = match store::open_account_db(sh.sh, "urs-r8-p1-" + n.to_string()) {
       sql::SqlResult::Ok(h) => h
       sql::SqlResult::Err(e) => panic("open_account_db failed: " + e.message)

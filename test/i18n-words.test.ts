@@ -176,7 +176,7 @@ test(".pion: CRLF and CR line ends end strings, raw lines and comments where LF 
   assert.deepEqual(literalsOfPion(lf.replace(/\n/g, "\r")), want);
 });
 
-test("the Pion targets read what ships: not tests, generated catalogs or the parity harness", () => {
+test("the Pion targets read what ships: not tests, generated catalogs or the gate driver", () => {
   const dir = mkdtempSync(join(tmpdir(), "i18n-words-pion-"));
   const write = (path: string, text: string) => {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
@@ -189,19 +189,34 @@ test("the Pion targets read what ships: not tests, generated catalogs or the par
     write("pion/client-core/packages/i18n/src/catalog_gen.pion", 'let c = "目录"\n');
     // (only the catalog scripts/gen-pion-i18n.mjs writes: a file of that name elsewhere ships)
     write("pion/client-core/packages/views/src/catalog_gen.pion", 'let g = "丙"\n');
-    write("pion/client-core/packages/parity_cli/src/main.pion", 'let p = "对拍"\n');
+    write("pion/client-core/packages/core_gate/src/main.pion", 'let p = "对拍"\n');
     write("pion/client-core/packages/views/bench/b.pion", 'let b = "基准"\n');
     write("pion/station-main/packages/station_ops/src/i18n_catalog.pion", 'let c = "目录"\n');
     write("pion/station-main/packages/station_ops/src/i18n_catalog_more.pion", 'let c = "目录"\n');
     write("pion/station-main/packages/station_ops/src/ops.pion", 'let s = "乙"\n');
     write("pion/station-main/packages/station_ops/src/ops_test.pion", 'let t = "测试"\n');
+    // (the station host: not a package's tests, an e2e or integration harness, nor a build cache, at any depth)
+    write("pion/station-host/host_main/src/h.pion", 'let h = "丁"\n');
+    write("pion/station-host/host_main/src/h_test.pion", 'let t = "测试"\n');
+    write("pion/station-host/tests/x.pion", 'let x = "测试"\n');
+    write("pion/station-host/e2e/y.pion", 'let y = "测试"\n');
+    write("pion/station-host/host_vault/tests/src/z.pion", 'let z = "测试"\n');
+    write("pion/station-host/host_mesh/integration/src/w.pion", 'let w = "测试"\n');
+    write("pion/station-host/host_main/.pion-cache/c.pion", 'let c = "测试"\n');
     assert.equal(run(["--target", "pion-core", "--init"], dir).code, 0);
     assert.equal(run(["--target", "pion-station", "--init"], dir).code, 0);
+    assert.equal(run(["--target", "pion-station-host", "--init"], dir).code, 0);
     assert.deepEqual(listOf(readFileSync(join(dir, TARGETS["pion-core"]!.list), "utf8")), [
       'pion/client-core/packages/views/src/a.pion: "甲"',
       'pion/client-core/packages/views/src/catalog_gen.pion: "丙"',
     ]);
     assert.deepEqual(listOf(readFileSync(join(dir, TARGETS["pion-station"]!.list), "utf8")), ['pion/station-main/packages/station_ops/src/ops.pion: "乙"']);
+    assert.deepEqual(listOf(readFileSync(join(dir, TARGETS["pion-station-host"]!.list), "utf8")), ['pion/station-host/host_main/src/h.pion: "丁"']);
+    write("pion/station-host/host_main/src/h.pion", 'let h = "丁"\nlet n = "新"\n');
+    const addedHost = run(["--target", "pion-station-host"], dir);
+    assert.equal(addedHost.code, 1);
+    assert.match(addedHost.stderr, /^pion-station-host words: 1 problem/);
+    assert.match(addedHost.stderr, /host_main\/src\/h\.pion: "新"\n {4}a person's words go through host_upkeep::Words/);
     write("pion/client-core/packages/views/src/a.pion", 'let a = "甲"\nlet n = "新"\n');
     const added = run(["--target", "pion-core"], dir);
     assert.equal(added.code, 1);
@@ -233,6 +248,7 @@ test("each target reads its own files to its own list: --init, an empty list, --
     write("web/src/types.d.ts", 'declare const d: "声明";\n');
     write("pion/client-core/packages/views/src/v.pion", 'let v = "戊"\n');
     write("pion/station-main/packages/station_ops/src/o.pion", "let o = 1\n");
+    write("pion/station-host/host_main/src/h.pion", "let h = 1\n");
 
     // A target's list missing fails cleanly; --init names one list.
     assert.equal(run(["--target", "shared"], dir).code, 1);
@@ -243,6 +259,7 @@ test("each target reads its own files to its own list: --init, an empty list, --
     assert.equal(run(["--target", "web", "--init"], dir).code, 1, "the list is there: it only falls");
     assert.equal(run(["--target", "pion-core", "--init"], dir).code, 0);
     assert.equal(run(["--target", "pion-station", "--init"], dir).code, 0);
+    assert.equal(run(["--target", "pion-station-host", "--init"], dir).code, 0);
     assert.deepEqual(listOf(read("scripts/shared-words.allow")), ['shared/c.ts: "丙"', 'shared/c.ts: "甲"', 'shared/sh.ts: "己"']);
     assert.deepEqual(listOf(read("scripts/station-words.allow")), ['station/src/s.ts: "乙"']);
     // An empty list is its header alone: no line after it.

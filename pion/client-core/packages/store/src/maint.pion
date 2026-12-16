@@ -356,6 +356,7 @@ pub fn maint_log_index(db : sql::Sql, b : Option[sql::Budget], name : String) ->
     MaintStepped::More(_) => {
       if name == THREAD_UNREAD_NAME { thread_unread_seen(db) }
       if name == THREAD_LISTED_ID_NAME { thread_listed_id_seen(db) }
+      if name == SESSION_CONNECT_ACTIVE { db.verified_tables.set(SESSION_CONNECT_ACTIVE, true) }
       if name == SESSION_LISTED_KEY_NAME { session_listed_key_seen(db) }
     }
     _ => ()
@@ -421,6 +422,7 @@ fn maint_log_index_in(db : sql::Sql, name : String) -> sql::SqlResult[Unit] {
   if name == THREAD_LISTED_ID_NAME {
     return db.exec_index(THREAD_LISTED_ID)
   }
+  if name == SESSION_CONNECT_ACTIVE { return db.exec_index(CONNECT_INDEX) }
   if name == SESSION_LISTED_KEY_NAME {
     return db.exec_index(SESSION_LISTED_KEY)
   }
@@ -484,6 +486,9 @@ pub fn maint_log_indexes_left(db : sql::Sql) -> Array[String] {
     if !indexes.contains(THREAD_UNREAD_NAME) { out.push(THREAD_UNREAD_NAME) }
     if !indexes.contains(THREAD_LISTED_ID_NAME) { out.push(THREAD_LISTED_ID_NAME) }
   }
+  if tables.contains("session") && !indexes.contains(SESSION_CONNECT_ACTIVE) {
+    out.push(SESSION_CONNECT_ACTIVE)
+  }
   if tables.contains("session") && !indexes.contains(SESSION_LISTED_KEY_NAME) {
     out.push(SESSION_LISTED_KEY_NAME)
   }
@@ -543,10 +548,12 @@ pub fn maint_chat_derive_needed(db : sql::Sql) -> Bool {
 
 /// One paginated step of `chat.derive` (`schema.ts` `deriveChatStep`).
 pub fn maint_chat_derive(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintStepped {
-  maint_stepped_of(
+  let step = maint_stepped_of(
     maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] { derive_chat_step_in(d, n) }),
     fn(more : Bool) -> Bool { more },
   )
+  if step is MaintStepped::More(false) { db.verified_tables.set("chat_creator", true) }
+  step
 }
 
 /// Whether `said.fill` is pending (`meta['said_fill']` present).
@@ -563,6 +570,37 @@ pub fn maint_said_fill(db : sql::Sql, b : Option[sql::Budget], n : Int) -> Maint
     maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] { said_fill_step_in(d, n) }),
     fn(more : Bool) -> Bool { more },
   )
+}
+
+/// `meta`'s key of the language every shared row kept with words of its own (`named`, quoted only, the local admin's)
+/// is worded in, where known: written in the transaction of the rows worded in it (`reword_shared_rows`, the last step of
+/// `shared.reword`), let go of in the burst of any such row worded in another.
+pub let SHARED_ROWS_LANG_META_KEY : String = "shared_rows_lang"
+
+/// `meta`'s key of `shared.reword` under way: the `[lang, station, id]` of `shared_sidecar` its last step reached.
+pub let SHARED_REWORD_KEY : String = "shared_reword"
+
+/// `meta`'s key saying the rows kept before a chat no one named was kept titled `""` were worded again (`"1"`), written
+/// with `SHARED_ROWS_LANG_META_KEY` as every shared row is worded.
+pub let SHARED_REWORD_V_KEY : String = "shared_reword_v"
+
+/// Whether `shared.reword` is pending for `lang`: the rows not worded again since titles were kept `""`, or not said to
+/// be in `lang`. One read of `meta` by its key.
+pub fn maint_shared_reword_pending(db : sql::Sql, lang : String) -> Bool {
+  match db.all("SELECT key, value FROM meta WHERE key IN (?, ?)", params=[base_codec::json_str(SHARED_REWORD_V_KEY), base_codec::json_str(SHARED_ROWS_LANG_META_KEY)]) {
+    sql::SqlResult::Ok(rows) => {
+      let mut v = false
+      let mut in_lang = false
+      for r in rows {
+        let k = sql::col_text(r, 0)
+        let value = sql::col_text(r, 1)
+        if k == SHARED_REWORD_V_KEY && value == "1" { v = true }
+        if k == SHARED_ROWS_LANG_META_KEY && value == lang { in_lang = true }
+      }
+      !(v && in_lang)
+    }
+    sql::SqlResult::Err(_) => false
+  }
 }
 
 pub fn maint_slack_fill_pending(db : sql::Sql) -> Bool {
@@ -612,7 +650,7 @@ pub fn maint_slack_identity(db : sql::Sql, b : Option[sql::Budget], n : Int) -> 
 
 // The transaction commits the buckets and removes the marker together. Publish readiness only after commit.
 fn rebuild_chat_counts(db : sql::Sql) -> sql::SqlResult[Unit] {
-  for stmt in ["DELETE FROM chat_counts", CHAT_COUNTS_REFILL] {
+  for stmt in remake_counted(db, "chat_counts", "chat_ws_counts", workspace_count_defs, CHAT_COUNTS_REFILL) {
     match db.exec(stmt) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()

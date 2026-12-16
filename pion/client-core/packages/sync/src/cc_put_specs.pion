@@ -5,6 +5,7 @@
 // `ops.ts` is classed in `pion/client-core/scripts/write-classes.json`, held by `scripts/check-structure.mjs`.
 
 import "base_codec"
+import "i18n"
 import "present"
 
 /// Where in what a station says what a write sets is: in its overview, a field of it (`Root("search")`), an item of one
@@ -50,6 +51,21 @@ let PUT_HAS : Int = 3
 
 /// The station says a list of objects whose `path`s are these, in this order.
 let PUT_PATHS : Int = 4
+
+/// The station says the thing under way: its field (`state`) as the value's own (`updating`). Till then the thing is
+/// shown as the value says, what it said of the run before (how far, its words, why it failed: `PUT_BEGUN_CLEARS`)
+/// taken out; once it says so, as it says it (its own progress shown).
+let PUT_BEGUN : Int = 5
+
+/// The station says no item of that `id` in its list (the item deleted): till then the item is shown as none, wherever
+/// its list is read. Its one field is `PUT_ITEM_GONE`, written into no object.
+let PUT_REMOVED : Int = 6
+
+/// `PUT_REMOVED`'s one field: no field of any object a station says.
+let PUT_ITEM_GONE : String = "\u{4}removed"
+
+/// What a thing said of its run before, never shown beside a run begun here.
+let PUT_BEGUN_CLEARS : Array[String] = ["percent", "progress", "message"]
 
 /// Between a list's field and the string `PUT_HAS` asks it to have.
 let PUT_HAS_AT : String = "\u{3}"
@@ -162,7 +178,7 @@ fn put_root(name : String, params : base_codec::Json, fields : Array[(String, St
 let PUT_OPS : Array[String] = [
   "profile.put", "profile.share", "connect.put", "runtime.setEnabled", "search.setPersonal", "diagnostics.setLogs",
   "autoChats.save", "archiving.save", "context.setAfresh", "network.setCongestion", "software.channel", "software.auto",
-  "automaticDecisions.save", "slack.identity", "profile.addModel", "drive.setRoots", "skill.share",
+  "slack.identity", "profile.addModel", "drive.setRoots", "skill.share", "profile.delete",
 ]
 
 /// Field `f` of a thing, given the strings `PUT_HAS` asks it to have, each apart: `models` and `gpt-x` make
@@ -204,6 +220,53 @@ fn put_share_plan(at : PutAt, params : base_codec::Json, shown : (PutAt) -> base
   }
 }
 
+/// The operations a write here may be begun by (`write-classes.json`'s `overlay`, each `TrackInFlight` on `doing`): a
+/// run on the station (an install, an update, a removal) shown under way from the press, as its station shows it
+/// under way once it has begun (`cc_puts_begun.pion`). It goes as any write; only what is shown is of here.
+let BEGUN_OPS : Array[String] = ["software.update", "software.uninstall"]
+
+/// What a write of `BEGUN_OPS` shows under way of its station's overview at once: the software item it names, where it
+/// is shown and not under way yet (one under way is the station's to refuse). `lang` says a removal's words, as its
+/// station says them.
+fn begun_plan(name : String, params : base_codec::Json, lang : String, shown : (PutAt) -> base_codec::Json) -> Option[PutPlan] {
+  if !BEGUN_OPS.contains(name) {
+    return None
+  }
+  let id = match present::cj_text(params, "id") {
+    Some(id) if id.length() > 0 => id
+    _ => return None
+  }
+  let at = PutAt::Item("updates", id)
+  let item = shown(at)
+  if !present::cj_is_obj(item) || present::cj_text(item, "state") == Some("updating") {
+    return None
+  }
+  // (a removal says so as its station does, `station.updates.uninstalling`; an install or update says its own words
+  // of none, `present_software`'s `updatingText`)
+  let fields : Array[(String, base_codec::Json)] = [("state", base_codec::json_str("updating"))]
+  if name == "software.uninstall" {
+    if !present::cj_true(item, "installed") {
+      return None
+    }
+    fields.push(("progress", base_codec::json_str(i18n::tr(lang, "station.updates.uninstalling"))))
+  }
+  Some(PutPlan::{ at, sets: [PutSet::{ field: "state", value: base_codec::json_obj(fields), how: PUT_BEGUN }] })
+}
+
+/// The item of its station's overview write `name` (of `PUT_OPS`) with `params` writes, whatever it shows of it: a write
+/// that shows nothing still goes behind the writes of that item on their way (`call_put`). None where it names none.
+fn put_op_target(name : String, params : base_codec::Json) -> Option[PutAt] {
+  let list = match name {
+    "profile.put" | "profile.delete" | "profile.share" | "profile.addModel" => "profiles"
+    "connect.put" => "connects"
+    _ => return None
+  }
+  match present::cj_text(params, "id") {
+    Some(id) if id.length() > 0 => Some(PutAt::Item(list, id))
+    _ => None
+  }
+}
+
 /// What write `name` with `params` sets of its station's overview, where it is shown at once; `shown` reads a thing as
 /// it is shown now (for a write that says what it sets only of what is there).
 fn put_plan(name : String, params : base_codec::Json, shown : (PutAt) -> base_codec::Json) -> Option[PutPlan] {
@@ -217,10 +280,28 @@ fn put_plan(name : String, params : base_codec::Json, shown : (PutAt) -> base_co
         _ => None
       }
     }
+    // (a profile of the station's own deleted: one shown, neither a copy shared from another station nor one gone
+    // already; any other is the station's to refuse)
+    "profile.delete" => {
+      let id = match present::cj_text(params, "id") {
+        Some(id) if id.length() > 0 => id
+        _ => return None
+      }
+      let at = PutAt::Item("profiles", id)
+      let cur = shown(at)
+      let copy = match present::cj_get(cur, "sharedFrom") {
+        None | Some(base_codec::Json::Null) => false
+        _ => true
+      }
+      if !present::cj_is_obj(cur) || copy || present::cj_text(present::cj_at(cur, "share"), "role") == Some("user") {
+        return None
+      }
+      Some(PutPlan::{ at, sets: [PutSet::{ field: PUT_ITEM_GONE, value: base_codec::Json::Null, how: PUT_REMOVED }] })
+    }
     "search.setPersonal" => put_root("search", params, [("personal", "b")], true)
     "diagnostics.setLogs" => put_root("diagnostics", params, [("logs", "b")], true)
     "autoChats.save" => put_root("autoChats", params, [("enabled", "b")], true)
-    "archiving.save" => put_root("archiving", params, [("days", "n"), ("slackDays", "n"), ("reviewed", "b")], true)
+    "archiving.save" => put_root("archiving", params, [("days", "n"), ("slackDays", "n")], true)
     "context.setAfresh" => put_root("context", params, [("afreshWhenCold", "b"), ("afreshAbove", "n"), ("agyColdAfterHour", "b"), ("afreshAfterCompactions", "n")], false)
     "network.setCongestion" => put_root("network", params, [("congestion", "s")], true)
     "runtime.setEnabled" =>
@@ -272,33 +353,6 @@ fn put_plan(name : String, params : base_codec::Json, shown : (PutAt) -> base_co
     match present::cj_get(params, "on") {
       Some(base_codec::Json::Bool(on)) => put_station_software("auto", "auto", base_codec::json_bool(on), shown)
       _ => None
-    }
-    // (its rule as asked, a model among those it offers where it is on: one of another is the station's to refuse)
-    "automaticDecisions.save" => {
-      let input = present::cj_at(params, "input")
-      if !put_only(input, ["completion"]) {
-        return None
-      }
-      let rule = present::cj_at(input, "completion")
-      if !put_only(rule, ["enabled", "model"]) {
-        return None
-      }
-      let at = PutAt::Root("automaticDecisions")
-      let on = match present::cj_get(rule, "enabled") {
-        Some(base_codec::Json::Bool(b)) => b
-        None => false
-        _ => return None
-      }
-      let model = match present::cj_get(rule, "model") {
-        Some(base_codec::Json::Str(m)) => base_codec::json_str(m)
-        None | Some(base_codec::Json::Null) => base_codec::Json::Null
-        _ => return None
-      }
-      let offered = present::cj_arr(shown(at), "models")
-      if on && !put_ids(offered, present::cj_text_of(model).unwrap_or("")) {
-        return None
-      }
-      Some(PutPlan::{ at, sets: [put_set("settings.completion", base_codec::json_obj([("enabled", base_codec::json_bool(on)), ("model", model)]))] })
     }
     // (this is me, or not: the viewer's Slack users as its station keeps them)
     "slack.identity" =>

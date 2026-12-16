@@ -278,6 +278,7 @@ test "plugin views: plugins turned off with an applet's place or a plugin's page
     t.draw()
     t.run_for(ui::move_most_ms)
     if sfbase::plugin_view_memory(v) != 0L || asked.contains("plugin") || asked.contains("plugins") || calls.contains("plugin.module") { panic("read while off: " + c.0 + ": " + asked.join(",")) }
+    if sfbase::plugin_views_station(src, "ws1") != "" || asked.contains("plugins") { panic("plugin_views_station stays off when plugins_feature is off: " + asked.join(",")) }
     if collections::arr_iter(sfdesk::rail_items(src, "ws1")).any(fn(p) { p.starts_with("plugin:") }) { panic("out of the rail") }
   }
 }
@@ -503,4 +504,48 @@ test "plugin views: a main_page navigated before the plugins topic arrives switc
   }
   let bad = pvw_audit(t)
   if bad.length() > 0 { panic("cold-start main_page layout audit: " + bad.join("; ")) }
+}
+
+///|
+test "plugin views: rail and view station selection skips non-plugin stations and falls back when the first capable station errors" {
+  let base_fx = sffixture::fixture("plugin-view-side")
+  let st_row = fn(id : String, name : String, features : Array[String]) {
+    let fs = codec::Json::Array(collections::arr_map(features, fn(f) { codec::Json::String(f) }))
+    let ov = codec::Json::Object(collections::ordered_map_from_array([("features", fs)]))
+    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("online", codec::Json::True), ("overview", ov)]))
+  }
+  let asked_stations : Array[String] = []
+  let rows_val = Some(codec::Json::Array([st_row("st-node", "LegacyNode", ["terminal"]), st_row("st-bad", "BrokenBox", ["plugins"]), st_row("st1", "Willow", ["plugins"])]))
+  let bad_err = Some(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("unavailable"))])))
+  let src : sfbase::Source = sfbase::Source::{ ..base_fx, topic_read: fn(name, params) {
+    if name == "stations" {
+      sfbase::Topic::{ value: rows_val, error: Option::None, version: 1 }
+    } else if name == "plugins" {
+      let st = match collections::ordered_map_get_mapkey(params, "station") {
+        Some(codec::Json::String(s)) => s
+        _ => ""
+      }
+      if !asked_stations.contains(st) {
+        asked_stations.push(st)
+      }
+      if st == "st-bad" {
+        sfbase::Topic::{ value: Option::None, error: bad_err, version: 1 }
+      } else {
+        (base_fx.topic_read)(name, params)
+      }
+    } else {
+      (base_fx.topic_read)(name, params)
+    }
+  } }
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let place = "plugin:" + pvw_plugin + "/counter"
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, env=[("MBUI_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion:520@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("plugin-view-side", src)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if asked_stations.contains("st-node") { panic("must not query non-plugin station: " + asked_stations.join(",")) }
+  if sfbase::plugin_views_station(src, "ws1") != "st1" { panic("fallback station: " + sfbase::plugin_views_station(src, "ws1")) }
+  if !sfdesk::rail_items(src, "ws1").contains(place) { panic("rail place shown after fallback: " + sfdesk::rail_items(src, "ws1").join(",")) }
 }

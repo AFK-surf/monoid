@@ -11,7 +11,9 @@ import "station_sys"
 
 test "parity(native-extras): local links are read as pulldown-cmark reads them (raw HTML and indented code ignored, unreadable refused)" {
   let sep = peer_path_sep()
-  let base = station_sys::tmpdir()
+  // Missing paths and :line:col suffixes need a known local root even when TMPDIR is on /dev/shm.
+  let tmp = station_sys::tmpdir()
+  let base = if station_sys::os_name() == "win32" || ll_is_known_unix_root(tmp + "/") { tmp } else { "/tmp" }
   let dir = nodepath::join(sep, [base, "links-" + clock_monotonic_us().to_string()])
   debug_assert(station_sys::mkdir_p(dir), "mkdir temp dir")
   let file = nodepath::join(sep, [dir, "report.pdf"])
@@ -217,9 +219,14 @@ test "parity(native-extras): chat_post rewrites local links and copies attachmen
   debug_assert(att.contains("\"name\":\"report.pdf\""), "attachment recorded: " + att)
 
   // Missing local file link in chat_post returns tool error.
+  let missing = if station_sys::os_name() == "win32" {
+    nodepath::join(sep, [dir, "nope.pdf"])
+  } else {
+    "/tmp/links-post-" + station_sys::random_hex(12).unwrap_or(clock_monotonic_us().to_string()) + "/nope.pdf"
+  }
   let bad_args = base_codec::json_obj([
     ("to", base_codec::json_str("CHAT/1.0")),
-    ("text", base_codec::json_str("See [missing](" + nodepath::join(sep, [dir, "nope.pdf"]) + ").")),
+    ("text", base_codec::json_str("See [missing](" + missing + ").")),
   ])
   let bad_res = post_state_at(db, owner, "s1", bad_args, true, 3000L)
   debug_assert(prop(bad_res, "isError") is Bool(true), "missing link rejected")

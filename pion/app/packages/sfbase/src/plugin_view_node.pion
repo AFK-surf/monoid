@@ -17,10 +17,12 @@ import "view"
 // one is asked.
 
 ///|
-/// The station whose plugins the views of workspace `ws` are read of: 设置 › 插件's (plugins_station).
+/// The station whose plugins the views of workspace `ws` are read of: the first healthy online plugin-capable full
+/// station, falling back to another capable station when a read fails (plugins_healthy_station).
 pub fn plugin_views_station(src : Source, ws : String) -> String {
+  guard plugins_feature.get() else { return "" }
   match station_rows(src, ws).value {
-    Some(codec::Json::Array(rows)) => plugins_station(rows)
+    Some(codec::Json::Array(rows)) => plugins_healthy_station(src, ws, rows)
     _ => ""
   }
 }

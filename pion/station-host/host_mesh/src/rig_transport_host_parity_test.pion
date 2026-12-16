@@ -92,7 +92,7 @@ test "parity(rig-transport): Plane::ask refuses unvouched rig describe/task.prep
   // Add rig_id to control-plane rigs WITHOUT vouching it in RigAdds.
   match store.state {
     Some(st) => {
-      st.rigs.push(station_cloud::Rig::{
+      st.rigs.push(station_cloud::Rig::{ managed: None, caps: [],
         id: rig_id,
         name: "unvouched-box",
         owner: "carol",

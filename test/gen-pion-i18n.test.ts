@@ -192,10 +192,10 @@ test("the client core's sources are its own files, not the catalog's or the noti
   assert.deepEqual(clientCoreSources(root).map((s: { path: string }) => s.path), [VIEW]);
 });
 
-test("the parity harness names no keys", () => {
+test("the gate driver names no keys", () => {
   const root = repo({
     [VIEW]: SAYS,
-    "pion/client-core/packages/parity_cli/src/main.pion": `fn f() -> String { "core-views.new_chat" }\n`,
+    "pion/client-core/packages/core_gate/src/main.pion": `fn f() -> String { "core-views.new_chat" }\n`,
   });
   assert.doesNotMatch(generateClientCore(root), /core-views\.new_chat/);
 });

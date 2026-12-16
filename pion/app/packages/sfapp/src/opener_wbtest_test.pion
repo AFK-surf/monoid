@@ -1386,3 +1386,23 @@ test "small: subchats sheet hides same-station mark, shows done count, and keeps
   if !(agent_rect.1 >= station.1 + station.3 - 1.0) { panic("assertion failed: Small sheet agent badge must stay in trailing corner below station mark") }
   if !(t.audit() == []) { panic("assert_eq failed: Small sheet audit faults") }
 }
+
+///|
+test "subchats folded heads and more rows share the panel separator in Comma" {
+  let phone = ("phone", 390.0, 844.0, 2, "")
+  for comma in [false, true] {
+    for case in [("chat-subchats-pop", "已归档"), ("chat-subchats-done-many", "展开其余 11 个")] {
+      let (mode, label) = case
+      let t = screen_in(mode, phone, "zh", comma=comma)
+      t.run_for(ui::move_most_ms)
+      let row = collections::opt_unwrap(t.query(.Button, label=label)).rect
+      let lines = collections::arr_filter(t.boxes_held(), fn(b) {
+        b.bg != 0L && b.h == sf::rule_w && b.w > 250.0 && (b.y - row.1).abs() < 8.0
+      })
+      if lines.length() != 1 || (lines[0].w > row.2) != comma {
+        panic("\{mode} comma \{comma}: expected one separator above \{label}, got \{lines.length()}")
+      }
+    }
+  }
+  sf::set_comma_look(false)
+}

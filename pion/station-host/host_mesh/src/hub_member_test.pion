@@ -14,7 +14,7 @@ fn hub_test_plane() -> Plane {
 }
 
 fn hub_test_member(p : Plane, id : Int64, expires : Int64, method : String, priority : Int = 0, ws : String = "w1") -> HubMember {
-  let viewer = Viewer::{ sub: "lin", email: "lin@example.com", role: "owner", device: "device-lin", workspace: ws, home: true, name: "Lin", lock_base: None, lock_proof: None }
+  let viewer = Viewer::{ managed_by_org: false, sub: "lin", email: "lin@example.com", role: "owner", device: "device-lin", workspace: ws, home: true, name: "Lin", lock_base: None, lock_proof: None }
   let meta = station_mesh::HubOpenMeta::{ method, path: "/ways", headers: [], credential: None, sse: priority != 0 }
   let st = HubMember::{
     id, token: -id, viewer, expires, issued: 1L, sid: "test", priority, meta, credit: station_mesh::HubCredit::new(),

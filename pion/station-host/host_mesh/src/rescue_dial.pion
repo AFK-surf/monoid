@@ -49,7 +49,7 @@ fn Plane::rescue_target(self : Plane, ws : String, station : String, secs : Int6
   let named = station.trim()
   if named == "" { return Err("station is required (station_list lists them)") }
   let store = self.client.store
-  let m = match store.membership(ws, secs.to_double()) { Some(m) if store.state.is_some() && !store.removed() => m; _ => return Err("station is not in this chat's workspace") }
+  let m = match store.membership(ws, secs.to_double()) { Some(m) if !m.is_restricted() && store.state.is_some() && !store.removed() => m; _ => return Err("station is not in this chat's workspace") }
   let self_id = self.client.key.id
   if named == self_id || station_common::ascii_lower(named) == station_common::ascii_lower(m.name) { return Err("station_rescue cannot target this station itself") }
   for r in store.rigs_named(ws=Some(ws)) {

@@ -539,6 +539,7 @@ fn profile_login_exit_error(p : ProfileLogin) -> String {
   let why = profile_login_exit_said(p)
   let asked = station_devices::callback_error(p.page.asked_url())
   let refused = if asked.is_some() { asked } else { station_devices::callback_error(p.page.current_url()) }
+  p.callback_error = refused
   match refused {
     Some(reason) => {
       let _ = host_shim::write_stderr_line("login: the sign-in page returned an error (" + p.id + "): " + reason)

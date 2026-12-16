@@ -343,6 +343,9 @@ pub fn open_drive_fixture(mode : String) -> Unit {
 /// first row's chat (opened at a message from a notification for chat-flash…), its cards' states; the drive's pages;
 /// a history, a chat's sheets; a new chat, the bar's panel, a place; a page of the settings.
 pub fn open_fixture_mode(mode : String) -> Unit {
+  settings::register_fixture_reset()
+  sfdesk::register_settings_fixture()
+  sfpages::register_screen_fixture()
   let rich : sfbase::ChatRef = sfbase::ChatRef::{
     station: "ws1/st1",
     session: "s-c1",
@@ -506,12 +509,30 @@ pub fn open_fixture_over(mode : String, src : sfbase::Source) -> Unit {
 /// pointer, the last in the dialog's foot corners); the card to share of the agents at work (share-card); a new
 /// workspace, empty and with an invite code found wrong (new-workspace, new-workspace-code).
 pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
+  settings::register_fixture_reset()
+  sfdesk::register_settings_fixture()
+  sfpages::register_screen_fixture()
   // (a desktop's 窗口 open over a terminal of 远程's kept going: screen-windows-kept)
   if mode.starts_with("screen-windows-kept") {
     sfbase::remote_space_open("ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })) |> ignore
   }
   // slice 8's panels over the chat (decide_fixture.mbt)
   open_decide_panels(mode, src)
+  // (Arc's folders: a folder's prompt edited in place, a folder made, the tidy-up asked)
+  match mode {
+    "projects-arc-prompt" => {
+      sf::set_words(sfbase::fill)
+      sfpages::open_folder_editor(src, "ws1", Some("design-review"), from=.Unanchored)
+    }
+    "projects-arc-new" => {
+      sf::set_words(sfbase::fill)
+      sfpages::open_folder_editor(src, "ws1", Option::None, from=.Unanchored)
+    }
+    "projects-arc-organize" | "projects-arc-zero-organize" | "projects-arc-unreached" => sfpages::organize_start(src, "ws1")
+    // (a closed folder, to drag a chat over and into)
+    "projects-arc-drag" => sfbase::set_group_collapsed(src, "ws1", "project:design-review", true)
+    _ => ()
+  }
   if mode == "files-add-folder" {
     sfpages::add_favorite_folder(src, "ws1", sfpages::favorite_stations(src, "ws1"))
   }
@@ -1186,10 +1207,10 @@ pub fn fixture_corner_modes() -> Array[String] {
     "settings-slack-app", "settings-memory", "settings-memory-doc", "settings-memory-copies", "settings-memory-doc-copies", "settings-usage", "settings-archive", "settings-kept",
     "settings-kept-many", "settings-vault-off", "settings-vault-plain", "settings-vault-waits", "settings-vault-confirm", "settings-vault-syncing", "settings-vault-words", "settings-vault-add",
     "settings-vault-editor", "settings-vault-recover", "settings-lock-prompt", "settings-lock-prompt-role", "settings-add-people",
-    "settings-workspace-mark", "settings-local-fonts", "settings-policy", "settings-policy-text",
-    "settings-policy-option", "settings-security-trusted", "settings-station-tasks-trusted", "settings-vault-trusted", "settings-security-join", "settings-security-off", "settings-security-open", "settings-security-pending", "settings-security-confirm", "settings-security-root", "settings-security-root-off", "settings-security-again", "settings-security-upgrade-station", "settings-security-upgrade-station-not", "settings-security-upgrade-member", "settings-security-upgrade-device", "settings-security-upgrade-many", "settings-security-upgrade-other", "settings-security-upgrade-updating", "settings-stations-tasks", "place-stations-tasks", "settings-station-tasks", "settings-station-tasks-other", "settings-station-tasks-locked", "settings-stations-devices", "place-stations-devices", "settings-station-devices",
+    "settings-workspace-mark", "settings-local-fonts",
+    "settings-security-trusted", "settings-station-tasks-trusted", "settings-vault-trusted", "settings-security-join", "settings-security-off", "settings-security-open", "settings-security-pending", "settings-security-confirm", "settings-security-root", "settings-security-root-off", "settings-security-again", "settings-security-upgrade-station", "settings-security-upgrade-station-not", "settings-security-upgrade-member", "settings-security-upgrade-device", "settings-security-upgrade-many", "settings-security-upgrade-other", "settings-security-upgrade-updating", "settings-stations-tasks", "place-stations-tasks", "settings-station-tasks", "settings-station-tasks-other", "settings-station-tasks-locked", "settings-stations-devices", "place-stations-devices", "settings-station-devices",
     "settings-fonts", "settings-fonts-code",
-    "settings-decisions", "settings-progress", "settings-completion", "settings-bars", "settings-about", "settings-changelog", "settings-prices",
+    "settings-progress", "settings-bars", "settings-about", "settings-changelog", "settings-prices",
     "settings-notify-off", "settings-notify-denied",
     // (the stations' newer releases waiting: their key over Home, their dialog open: sfpages station_updates.mbt)
     "home-station-updates", "station-updates", "home-station-updates-app", "station-updates-app",

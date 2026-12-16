@@ -119,6 +119,15 @@ const markRoutes = read("station/src/mesh/serve.ts");
 const paceRoutes = read("station/src/api/routes/accounts.ts");
 const presetRoutes = read("station/src/api/routes/presets.ts");
 const OLDEST_STATION = numberOf(stationBuild, "station_build.pion", "OLDEST_STATION");
+// How many chats one `POST /threads/batch-classify` takes (station/src/api/routes/projects.ts), and what a tidy's plan
+// may be asked with (station/src/projects/organize.ts; its body as the core holds it, cc_calls_organize.pion).
+const BATCH_CLASSIFY_MOST = numberOf(read("station/src/api/routes/projects.ts"), "station/src/api/routes/projects.ts", "BATCH_CLASSIFY_MOST");
+const organizeTs = read("station/src/projects/organize.ts");
+const TIDY = {
+  chatsMost: numberOf(organizeTs, "station/src/projects/organize.ts", "ORGANIZE_CHATS_MOST"),
+  foldersMost: numberOf(organizeTs, "station/src/projects/organize.ts", "ORGANIZE_FOLDERS_MOST"),
+  bodyMost: numberOf(read("pion/client-core/packages/sync/src/cc_calls_organize.pion"), "cc_calls_organize.pion", "ORGANIZE_BODY_MOST"),
+};
 
 // What each route of the real cloud reads, as its source reads it: a route whose source no longer says so fails here
 // rather than passing against a contract of the past.
@@ -335,7 +344,7 @@ async function buildLiveContractDriver() {
   } else {
     ccJobs.push(["pion/client-core/packages/core_runtime/native/core_secure_posix.c", strict]);
   }
-  ccJobs.push([path.join(pionRtDir, "pion_rt.c"), [`-I${pionRtDir}`]]);
+  ccJobs.push([path.join(pionRtDir, "pion_rt.c"), ["-DPION_RT_WITH_MATH", `-I${pionRtDir}`]]);
   const objs = ccJobs.map(([src]) => path.join(buildDir, `${path.basename(src)}.o`));
   await Promise.all([
     execFileAsync(pioncBin, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime_direct"], { cwd: repoRoot, maxBuffer: 16 * 1024 * 1024 }),
@@ -456,6 +465,12 @@ class Loopback {
     }];
     this.stationMarks = { reads: {}, pins: {}, kept: [], dismissed: [], hidden: [], muted: [], selves: [] };
     this.stationProfiles = [];
+    // (a station a tidy's moves are asked of: thread -> the folder it was put in and whether locked; off for every other
+    // test)
+    this.projectChats = null;
+    // (a station keeping folders, its PROJECTS.jsonl: `features` says "projects"; off for every other test)
+    this.projectFolders = null;
+    this.projectsOld = false;
     this.chatResponses = new Map();
     this.sse = new Set(); // { res, send }
     this.posted = [];
@@ -463,6 +478,7 @@ class Loopback {
     this.server = http.createServer((req, res) => this.#take(req, res));
     this.server.on("connection", (socket) => {
       this.sockets.add(socket);
+      socket.on("error", () => {});
       socket.on("close", () => this.sockets.delete(socket));
     });
     this.server.on("upgrade", (req, socket) => this.#upgrade(req, socket));
@@ -515,6 +531,85 @@ class Loopback {
     if (process.env.LIVE_CONTRACT_TRACE) console.error(`srv> ${entry.method} ${entry.path}`);
     this.seen.push(entry);
     this.waiters = this.waiters.filter((w) => (w.pred(entry) ? (w.resolve(entry), false) : true));
+  }
+  /// The folders' routes as station/src/api/routes/projects.ts takes them (null: not one of them): PROJECTS.jsonl
+  /// read and written (PUT edits; POST makes one only where there is none, 409 where it is there; a station from
+  /// before, `projectsOld`, has no POST: 404), a folder let go of (`onlyIfEmpty`: 409 while a chat is in it), its chats
+  /// in batches (`expectProject`, `appliedItems`' `prevProject` / `prevLocked`) and a tidy's plan, its body held as the
+  /// station holds it.
+  #folders(req, res, method, p, url, raw, headers) {
+    let body = null;
+    try {
+      const b = JSON.parse(raw || "{}");
+      if (b !== null && typeof b === "object" && !Array.isArray(b)) body = b;
+    } catch {}
+    const folders = this.projectFolders;
+    if (method === "GET" && p === "/projects/info") return this.#json(res, 200, { projects: folders }, headers);
+    if ((method === "PUT" || method === "POST") && p === "/projects/info") {
+      if (body === null || typeof body.name !== "string" || "createOnly" in body) return this.#refuse(res, `${method} ${p}: ${raw}`, 400, "bad_request");
+      // (a station from before: no such route)
+      if (method === "POST" && this.projectsOld) return this.#json(res, 404, { error: `no route POST ${p}` }, headers);
+      if (method === "POST" && Object.hasOwn(folders, body.name)) {
+        return this.#json(res, 409, { error: `project ${body.name} already exists`, code: "project_already_exists", alreadyExists: true }, headers);
+      }
+      const updatedAt = (this.folderClock = (this.folderClock ?? 1000) + 1);
+      if (method === "PUT" && body.delete === true) delete folders[body.name];
+      else folders[body.name] = { ...(typeof body.note === "string" ? { note: body.note } : {}), updatedAt };
+      return this.#json(res, 200, method === "POST" ? { ok: true, created: true, updatedAt, projects: folders } : { projects: folders }, headers);
+    }
+    if (method === "DELETE" && /^\/projects\/[^/]+$/.test(p)) {
+      const name = decodeURIComponent(p.slice("/projects/".length));
+      if ((url.searchParams.get("onlyIfEmpty") === "true" || body?.onlyIfEmpty === true) && [...(this.projectChats?.values() ?? [])].some((c) => c.project === name)) {
+        return this.#json(res, 409, { error: `project ${name} still has chats`, code: "project_not_empty", notEmpty: true }, headers);
+      }
+      const asOf = url.searchParams.get("ifUpdatedAt");
+      if (asOf !== null && !Number.isFinite(Number(asOf))) return this.#refuse(res, `DELETE ${p}: ifUpdatedAt ${asOf}`, 400, "bad_request");
+      if (asOf !== null && folders[name] !== undefined && folders[name].updatedAt !== Number(asOf)) {
+        return this.#json(res, 409, { error: `project ${name} was modified`, code: "project_modified", modified: true }, headers);
+      }
+      delete folders[name];
+      return this.#json(res, 200, { projects: folders }, headers);
+    }
+    if (method === "POST" && p === "/projects/organize-plan") {
+      const fine = body !== null && Buffer.byteLength(raw) <= TIDY.bodyMost && Array.isArray(body.chats) && body.chats.length <= TIDY.chatsMost
+        && (body.folders === undefined || (Array.isArray(body.folders) && body.folders.length <= TIDY.foldersMost && body.folders.every((f) => typeof f?.name === "string")))
+        && body.chats.every((c) => typeof c?.station === "string" && Number.isSafeInteger(c?.thread) && c.thread > 0 && typeof c?.title === "string");
+      if (!fine) return this.#refuse(res, `POST ${p}: ${raw}`, 400, "bad_request");
+      return this.#json(res, 200, { newFolders: [{ name: "Billing", note: "Money." }], moves: body.chats.map((c) => ({ station: c.station, thread: c.thread, project: "Ops" })) }, headers);
+    }
+    return null;
+  }
+
+  /// `POST /threads/batch-classify` as station/src/api/routes/projects.ts takes it: at most BATCH_CLASSIFY_MOST items,
+  /// each a thread, a project (or none) and whether it is locked, what each was put in said back (`appliedItems`).
+  #batchClassify(res, p, raw, headers) {
+    let body;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      return this.#refuse(res, `POST ${p}: no JSON body`, 400, "bad_request");
+    }
+    if (!Array.isArray(body?.items) || body.items.length > BATCH_CLASSIFY_MOST) return this.#refuse(res, `POST ${p}: ${raw}`, 400, "bad_request");
+    const results = [];
+    const appliedItems = [];
+    for (const item of body.items) {
+      const fine = item !== null && typeof item === "object" && Number.isSafeInteger(item.thread) && item.thread > 0
+        && (item.project === undefined || item.project === null || typeof item.project === "string")
+        && (item.locked === undefined || typeof item.locked === "boolean")
+        && (item.expectProject === undefined || typeof item.expectProject === "string");
+      if (!fine) return this.#refuse(res, `POST ${p}: item ${JSON.stringify(item)}`, 400, "bad_request");
+      const project = item.project ?? "";
+      const prev = this.projectChats.get(item.thread) ?? { project: "", locked: false };
+      if (item.expectProject !== undefined && prev.project !== item.expectProject) {
+        results.push({ thread: item.thread, ok: false, error: `thread ${item.thread} is in another project now`, skipped: true });
+        continue;
+      }
+      const locked = item.locked ?? project !== "";
+      this.projectChats.set(item.thread, { project, locked });
+      results.push({ thread: item.thread, ok: true, changed: true });
+      appliedItems.push({ thread: item.thread, project, locked, prevProject: prev.project, prevLocked: prev.locked });
+    }
+    return this.#json(res, 200, { results, appliedItems }, headers);
   }
   #refuse(res, why, status, error) {
     this.broken.push(why);
@@ -763,7 +858,7 @@ class Loopback {
       return this.#json(res, 200, { deleted: true });
     }
     if (method === "GET" && p === "/v1/me") {
-      if (this.meError) return this.#json(res, this.meError.status, { error: this.meError.code });
+      if (this.meError && (!this.meError.sub || this.meError.sub === account.sub)) return this.#json(res, this.meError.status, { error: this.meError.code });
       const listed = this.meWorkspaces.get(account.sub) ?? [{ id: WS, name: "Contract Workspace" }];
       return this.#json(res, 200, {
         user: { sub: account.sub, email: account.email, name: account.name },
@@ -854,10 +949,16 @@ class Loopback {
       return this.#json(res, 200, { moved: [], complete: true }, headers);
     }
     if (method === "GET" && p === "/station-marks") return this.#json(res, 200, { marks: {} }, headers);
+    if (method === "GET" && p === "/sidebar-order") return this.#json(res, 200, { orders: {} }, headers);
     if (method === "GET" && p === "/ws-records") return this.#json(res, 200, { rev: 0, viewer: "", rows: [] }, headers);
     if (method === "POST" && p === "/copies/compact") {
       if (raw !== "{}") return this.#refuse(res, `POST ${p}: expected an empty JSON object`, 400, "bad_request");
       return this.#json(res, 202, { accepted: true }, headers);
+    }
+    if (this.projectChats !== null && method === "POST" && p === "/threads/batch-classify") return this.#batchClassify(res, p, raw, headers);
+    if (this.projectFolders !== null) {
+      const answered = this.#folders(req, res, method, p, url, raw, headers);
+      if (answered !== null) return answered;
     }
     // the workspace's scheduling policy and what it would decide (pion/station-host scheduling_door.pion), read-only
     if (method === "GET" && p === "/scheduling/policy") {
@@ -963,6 +1064,10 @@ class Loopback {
     if (method === "GET" && p === "/overview") {
       const overview = { id: STATION_ID, name: "Contract Station", online: true };
       if (this.stationProfiles.length > 0) overview.profiles = this.stationProfiles;
+      // (one keeping folders says so, in an overview this core reads whole: `Overview`, shared/shapes/station.ts)
+      if (this.projectFolders !== null) {
+        Object.assign(overview, { viewer: { via: "mesh" }, connects: [], profiles: overview.profiles ?? [], processes: [], counts: { sessions: 0, running: 0, warm: 0 }, slackUsers: [], slackTeams: [], logins: [], processesText: "", features: ["projects"] });
+      }
       return this.#stationJson(req, res, p, raw, 200, overview, headers);
     }
     if (method === "GET" && p === "/chats") {
@@ -1061,7 +1166,7 @@ async function browse(url) {
   return { status: res.status, query: location ? new URL(location).search : null };
 }
 
-describe("live contract", { concurrency: 3 }, () => {
+describe("live contract", { concurrency: 6 }, () => {
 before(buildLiveContractDriver);
 
 after(() => {
@@ -1596,6 +1701,92 @@ test("live contract: the workspace's scheduling policy read and what it would de
   }
 });
 
+test("live contract: a one-step tidy's plan, its folders made only where there are none (by POST, refused by a station from before), its moves in one batch and a folder let go of only when empty", { timeout: 60_000 }, async (t) => {
+  const station = await new Loopback().listen();
+  station.projectChats = new Map();
+  station.cloudDown = true;
+  station.projectFolders = { Ops: { note: "Deploy with care." } };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-tidy-"));
+  signedIn(dir, station);
+  let core = new Core(dir, "");
+  const state = { step: "keep the roster" };
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    core.proc.stdin.end();
+    await core.exited;
+    const db = new DatabaseSync(path.join(dir, "databases", "account-u-live.db"));
+    try {
+      db.prepare("INSERT INTO workspace(id,json) VALUES (?,?)").run(WS, JSON.stringify({ id: WS, role: "owner", stations: [{ id: STATION_ID, name: "Contract Station", online: true }] }));
+    } finally {
+      db.close();
+    }
+    core = new Core(dir, station.origin);
+    onAbort(t, core, station, state);
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    await core.call(1, "client.device", { app: "desktop", build: BUILD });
+    const { ok } = await core.call(2, "station.connect", { station: STATION_ID });
+    assert.equal(ok?.station, `${WS}/${STATION_ID}`);
+    state.step = "the station's chats";
+    await station.heard((e) => e.method === "GET" && e.path === "/chats" && e.url?.search === "?shared=1");
+    core.send({ id: 3, subscribe: { topic: "chats", scope: WS } });
+    await core.waitFor((m) => m.id === 3 && JSON.stringify(m).includes("交付排期"), "the station's chats held");
+    // (its overview read, saying it keeps folders: what a workspace's folders are asked of)
+    await station.heard((e) => e.method === "GET" && e.path === "/overview");
+    core.send({ id: 34, subscribe: { topic: "stations", scope: WS } });
+    await core.waitFor((m) => m.id === 34 && JSON.stringify(m).includes("\"features\":[\"projects\"]"), "the station's overview held");
+    state.step = "projects.organizePlan";
+    const plan = await core.call(4, "projects.organizePlan", { scope: WS });
+    assert.deepEqual(plan.ok, { newFolders: [{ name: "Billing", note: "Money." }], moves: [{ station: ok.station, thread: 1, project: "Ops", title: "交付排期" }] }, JSON.stringify(plan));
+    const asked = JSON.parse(station.seen.find((e) => e.method === "POST" && e.path === "/projects/organize-plan").raw);
+    assert.deepEqual(asked.chats.map((c) => [c.station, c.thread]), [[STATION_ID, 1]]);
+    state.step = "projects.organizeApply";
+    const applied = await core.call(5, "projects.organizeApply", { scope: WS, newFolders: [{ name: "Ops", note: "something else" }, ...plan.ok.newFolders], moves: [{ ...plan.ok.moves[0], locked: false }] });
+    const madeAt = station.projectFolders.Billing.updatedAt;
+    assert.deepEqual(applied.ok, { applied: 1, failed: 0, appliedMoves: [{ station: ok.station, thread: 1, project: "Ops", locked: false, prevProject: "", prevLocked: false }], createdFolders: ["Billing"], createdFolderVersions: { Billing: madeAt }, failedFolders: [], errors: [] }, JSON.stringify(applied));
+    assert.deepEqual(station.projectFolders.Ops, { note: "Deploy with care." }, "a folder there already keeps its prompt");
+    const made = station.seen.filter((e) => e.path === "/projects/info" && e.method !== "GET").map((e) => [e.method, JSON.parse(e.raw)]);
+    assert.deepEqual(made, [["POST", { name: "Ops", note: "something else" }], ["POST", { name: "Billing", note: "Money." }]]);
+    const batch = JSON.parse(station.seen.find((e) => e.method === "POST" && e.path === "/threads/batch-classify").raw);
+    assert.deepEqual(batch, { items: [{ thread: 1, project: "Ops", locked: false }] });
+    assert.equal(station.projectChats.get(1).project, "Ops");
+    state.step = "project.updateInfo createOnly";
+    const again = await core.call(6, "project.updateInfo", { scope: WS, name: "Billing", note: "x", createOnly: true });
+    assert.equal(again.error?.code, "project_already_exists", JSON.stringify(again));
+    assert.deepEqual(station.projectFolders.Billing, { note: "Money.", updatedAt: madeAt });
+    state.step = "project.delete onlyIfEmpty";
+    const full = await core.call(7, "project.delete", { scope: WS, name: "Ops", onlyIfEmpty: true });
+    assert.deepEqual(full.ok, { ok: false, notEmpty: true }, JSON.stringify(full));
+    // (edited since the tidy made it, as by another device: kept as edited)
+    station.projectFolders.Billing = { note: "Edited by another.", updatedAt: madeAt + 100 };
+    const edited = await core.call(10, "project.delete", { scope: WS, name: "Billing", onlyIfEmpty: true, ifUpdatedAt: madeAt });
+    assert.deepEqual(edited.ok, { ok: false, notEmpty: false, modified: true }, JSON.stringify(edited));
+    assert.equal(station.projectFolders.Billing.note, "Edited by another.");
+    const gone = await core.call(8, "project.delete", { scope: WS, name: "Billing", onlyIfEmpty: true, ifUpdatedAt: madeAt + 100 });
+    assert.ok(!gone.error, JSON.stringify(gone));
+    assert.ok(!("Billing" in station.projectFolders) && "Ops" in station.projectFolders);
+    const deletes = station.seen.filter((e) => e.method === "DELETE").map((e) => `${e.path}${e.url?.search ?? ""}`);
+    assert.deepEqual(deletes, ["/projects/Ops?onlyIfEmpty=true", `/projects/Billing?onlyIfEmpty=true&ifUpdatedAt=${madeAt}`, `/projects/Billing?onlyIfEmpty=true&ifUpdatedAt=${madeAt + 100}`]);
+    assert.ok(!station.seen.some((e) => e.path === "/projects/merge"), "a folder let go of only when empty moves no chat");
+    // (a station from before: a folder asked made is refused, never asked by PUT, and its prompt kept)
+    state.step = "a station from before";
+    station.projectsOld = true;
+    station.projectFolders.Docs = { note: "Keep this." };
+    const old = await core.call(9, "projects.organizeApply", { scope: WS, newFolders: [{ name: "Docs" }], moves: [{ station: ok.station, thread: 1, project: "Docs" }] });
+    assert.equal(old.ok?.applied, 0, JSON.stringify(old));
+    assert.deepEqual(old.ok?.createdFolders, []);
+    assert.deepEqual(old.ok?.failedFolders, ["Docs"]);
+    assert.deepEqual(station.projectFolders.Docs, { note: "Keep this." }, "its prompt kept");
+    assert.ok(!station.seen.some((e) => e.method === "PUT" && e.path === "/projects/info"), "never asked by PUT");
+    assert.equal(station.seen.filter((e) => e.method === "POST" && e.path === "/threads/batch-classify").length, 1, "its move never sent");
+    assert.deepEqual(station.broken, [], "every request is one the station takes");
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("live contract: station.file & station.file.part (uncached thumb, real SQLite file_kept, whole file, streamed part) carry conn+authGen through core_runtime", { timeout: 60_000 }, async (t) => {
   const station = await new Loopback().listen();
   station.cloudDown = true;
@@ -2094,6 +2285,11 @@ for (const scenario of ["shared", "marks", "stream", "retell"]) {
         const language = await core.call(14, "prefs.set", { language: "en" });
         assert.ok(!language.error, JSON.stringify(language));
       }
+      // (an unnamed chat is kept titled "", and called a new chat, in the device's language, only as it is shown)
+      const untitledShown = scenario === "stream" ? "New chat" : "新对话";
+      core.send({ id: 15, subscribe: { topic: "chatRow", station: STATION_ID, session: "s-hidden" } });
+      const hiddenRow = await core.waitFor((m) => m.id === 15 && m.value?.title === untitledShown, "an unnamed chat's row shown as a new chat");
+      assert.equal(hiddenRow.value.untitled, true);
       await core.close();
       readAccountDb(dataDir, (db) => {
         const saved = row(db, "chat-1");
@@ -2117,7 +2313,8 @@ for (const scenario of ["shared", "marks", "stream", "retell"]) {
         assert.equal(JSON.parse(hidden.json).hidden, true);
         assert.equal(db.prepare("SELECT v FROM shared_mark WHERE kind = 'hidden' AND k = '2'").get()?.v, "1");
         assert.equal(hidden.unread, 1);
-        assert.equal(hidden.title, scenario === "stream" ? "New chat" : "新对话");
+        assert.equal(hidden.title, "", "no new chat's words are kept: the chat is called one only as it is shown");
+        assert.equal(JSON.parse(hidden.json).title, "");
         const sidecar = db.prepare("SELECT digest, named, quoted_only, local_admin FROM shared_sidecar WHERE id = 'chat-1'").get();
         assert.ok(sidecar.digest);
         assert.deepEqual(JSON.parse(sidecar.named), named);
@@ -2528,12 +2725,13 @@ for (const refused of [false, true]) {
     assert.equal(synced.ok?.email, "lin@example.com", JSON.stringify(synced));
     assert.equal(choice().pendingMe["u-live"].workspaces[0].id, WS);
     if (refused) {
-      cloud.meError = { status: 403, code: "not_beta" };
+      cloud.meError = { status: 403, code: "not_beta", sub: "candidate" };
       const candidate = jwtLike("candidate");
       cloud.sessions.set(candidate, { sub: "candidate", sid: "other", kind: "access" });
       const before = choice();
       assert.ok((await temporary.call(4, "cloud.sync", {token:candidate})).error);
       assert.deepEqual(choice(),before);
+      cloud.meError = { status: 403, code: "not_beta" };
       assert.ok((await temporary.call(2, "cloud.sync")).error);
       assert.equal(choice().pendingMe["u-live"], null);
       cloud.meError = { status: 503, code: "temporarily_unavailable" };

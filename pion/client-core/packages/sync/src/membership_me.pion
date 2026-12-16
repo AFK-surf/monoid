@@ -34,6 +34,7 @@ fn merge_workspace_summary_with_detail(
     Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
     _ => None
   }
+  let has_detail = detail_json is base_codec::Json::Obj(_)
   let det_emoji = base_codec::json_get(detail_json, "emoji")
   let det_icon = base_codec::json_get(detail_json, "icon")
   let det_relays = base_codec::json_get(detail_json, "relays")
@@ -60,13 +61,13 @@ fn merge_workspace_summary_with_detail(
       }
     } else if k == "emoji" {
       match det_emoji {
-        Some(base_codec::Json::Str(e)) => out.push((k, base_codec::json_str(e)))
-        _ => out.push((k, v))
+        Some(base_codec::Json::Str(e)) if e.length() > 0 => out.push((k, base_codec::json_str(e)))
+        _ => if !has_detail { out.push((k, v)) }
       }
     } else if k == "icon" {
       match det_icon {
-        Some(base_codec::Json::Str(ic)) => out.push((k, base_codec::json_str(ic)))
-        _ => out.push((k, v))
+        Some(base_codec::Json::Str(ic)) if ic.length() > 0 => out.push((k, base_codec::json_str(ic)))
+        _ => if !has_detail { out.push((k, v)) }
       }
     } else if k == "relays" {
       match det_relays {
@@ -84,13 +85,13 @@ fn merge_workspace_summary_with_detail(
   }
   if seen.get("emoji").is_none() {
     match det_emoji {
-      Some(base_codec::Json::Str(e)) => out.push(("emoji", base_codec::json_str(e)))
+      Some(base_codec::Json::Str(e)) if e.length() > 0 => out.push(("emoji", base_codec::json_str(e)))
       _ => ()
     }
   }
   if seen.get("icon").is_none() {
     match det_icon {
-      Some(base_codec::Json::Str(ic)) => out.push(("icon", base_codec::json_str(ic)))
+      Some(base_codec::Json::Str(ic)) if ic.length() > 0 => out.push(("icon", base_codec::json_str(ic)))
       _ => ()
     }
   }
@@ -136,11 +137,11 @@ fn synthesize_workspace_summary_from_detail(
     ("members", base_codec::json_int(members_n)),
   ]
   match base_codec::json_get(detail_json, "emoji") {
-    Some(base_codec::Json::Str(e)) => fields.push(("emoji", base_codec::json_str(e)))
+    Some(base_codec::Json::Str(e)) if e.length() > 0 => fields.push(("emoji", base_codec::json_str(e)))
     _ => ()
   }
   match base_codec::json_get(detail_json, "icon") {
-    Some(base_codec::Json::Str(ic)) => fields.push(("icon", base_codec::json_str(ic)))
+    Some(base_codec::Json::Str(ic)) if ic.length() > 0 => fields.push(("icon", base_codec::json_str(ic)))
     _ => ()
   }
   match base_codec::json_get(detail_json, "relays") {
@@ -195,15 +196,13 @@ pub fn merge_me_summary_into_workspace_row(
       ()
     } else if k == "emoji" {
       match me_emoji {
-        Some(base_codec::Json::Str(e)) => out.push((k, base_codec::json_str(e)))
-        Some(base_codec::Json::Null) => ()
-        _ => out.push((k, v))
+        Some(base_codec::Json::Str(e)) if e.length() > 0 => out.push((k, base_codec::json_str(e)))
+        _ => ()
       }
     } else if k == "icon" {
       match me_icon {
-        Some(base_codec::Json::Str(ic)) => out.push((k, base_codec::json_str(ic)))
-        Some(base_codec::Json::Null) => ()
-        _ => out.push((k, v))
+        Some(base_codec::Json::Str(ic)) if ic.length() > 0 => out.push((k, base_codec::json_str(ic)))
+        _ => ()
       }
     } else if k == "relays" {
       match me_relays {
@@ -238,13 +237,13 @@ pub fn merge_me_summary_into_workspace_row(
   }
   if seen.get("emoji").is_none() {
     match me_emoji {
-      Some(base_codec::Json::Str(e)) => out.push(("emoji", base_codec::json_str(e)))
+      Some(base_codec::Json::Str(e)) if e.length() > 0 => out.push(("emoji", base_codec::json_str(e)))
       _ => ()
     }
   }
   if seen.get("icon").is_none() {
     match me_icon {
-      Some(base_codec::Json::Str(ic)) => out.push(("icon", base_codec::json_str(ic)))
+      Some(base_codec::Json::Str(ic)) if ic.length() > 0 => out.push(("icon", base_codec::json_str(ic)))
       _ => ()
     }
   }

@@ -1,4 +1,4 @@
-// The chat list's side tables (`moved`, `pending`, `draft`, `changing`) as `project_chats` reads them, each held by its
+// The chat list's side tables (`moved`, `pending`, `changing`) as `project_chats` reads them, each held by its
 // own table's generation, and the moved sessions still holding a listed row on their origin station.
 // A session moved away is dropped from its origin's `chat` as it moves (`store::put_moved`) and kept from coming back
 // there (`sql_chat_upsert`), so only a row left behind is one a window's SQL could meet (it compares `c.session` of
@@ -22,7 +22,6 @@ pub struct ListOverlays {
   /// read so (a schema not checked, `chat_session` still to be made).
   pub apart : Array[String]
   pub pending : Array[store::PendingRow]
-  pub drafts : Array[store::DraftRow]
   pub changing : Array[store::ChangingRow]
 }
 
@@ -37,8 +36,6 @@ struct OverlaySlot {
   mut apart : Array[String]
   mut pending_gen : Int64
   mut pending : Array[store::PendingRow]
-  mut drafts_gen : Int64
-  mut drafts : Array[store::DraftRow]
   mut changing_gen : Int64
   mut changing : Array[store::ChangingRow]
 }
@@ -46,7 +43,7 @@ struct OverlaySlot {
 fn OverlaySlot::new() -> OverlaySlot {
   OverlaySlot::{
     moved_gen: -1L, moved: [], apart_moved_gen: -1L, apart_chat_gen: -1L, apart_narrowed: false, apart: [], pending_gen: -1L, pending: [],
-    drafts_gen: -1L, drafts: [], changing_gen: -1L, changing: [],
+    changing_gen: -1L, changing: [],
   }
 }
 
@@ -140,14 +137,6 @@ pub fn read_list_overlays(memo : ListOverlayMemo, db : sql::Sql, stations : Arra
       sql::SqlResult::Ok(rows) => { slot.pending = rows; slot.pending_gen = pending_gen }
     }
   }
-  let drafts_gen = db.table_generation("draft")
-  if slot.drafts_gen < 0L || slot.drafts_gen != drafts_gen {
-    slot.drafts_gen = -1L
-    match store::list_drafts_for_stations(db, stations) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rows) => { slot.drafts = rows; slot.drafts_gen = drafts_gen }
-    }
-  }
   let changing_gen = db.table_generation("changing")
   if slot.changing_gen < 0L || slot.changing_gen != changing_gen {
     slot.changing_gen = -1L
@@ -156,5 +145,5 @@ pub fn read_list_overlays(memo : ListOverlayMemo, db : sql::Sql, stations : Arra
       sql::SqlResult::Ok(rows) => { slot.changing = rows; slot.changing_gen = changing_gen }
     }
   }
-  sql::SqlResult::Ok(ListOverlays::{ moved: slot.moved, apart: slot.apart, pending: slot.pending, drafts: slot.drafts, changing: slot.changing })
+  sql::SqlResult::Ok(ListOverlays::{ moved: slot.moved, apart: slot.apart, pending: slot.pending, changing: slot.changing })
 }

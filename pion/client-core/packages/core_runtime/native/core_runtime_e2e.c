@@ -1,5 +1,5 @@
-// Real C host end-to-end test simulating `apps/mbui` driving the Pion `ClientCore`
-// through `apps/mbui/src/host/core_api.h` (`mb_core_start` -> `mb_core_send` ->
+// Real C host end-to-end test simulating the app driving the Pion `ClientCore`
+// through `host/core_api.h` (`mb_core_start` -> `mb_core_send` ->
 // `on_message` -> `mb_core_stop`) linked against real Rust `libstillfail_shell.so`.
 
 #include <assert.h>

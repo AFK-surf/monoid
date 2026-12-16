@@ -259,13 +259,13 @@ fn DrawReads::named(
 
 /// What the mention of linked chat `k` (its key in `linked`) says of its agents, of its record `json` in `lang`
 /// (present::linked_chat_agents): made again only as its record or the language moved, none for one with no record.
-fn DrawReads::agents_of(self : DrawReads, k : String, json : Option[String], lang : String) -> Array[base_codec::Json] {
+fn DrawReads::agents_of(self : DrawReads, k : String, json : Option[String], lang : String, shared : Option[LinkedAgentsCache] = None) -> Array[base_codec::Json] {
   let raw = match json { Some(j) => j; None => return [] }
   match self.linked_agents.get(k) {
     Some((was, in_lang, agents)) if was == raw && in_lang == lang => return agents
     _ => ()
   }
-  let agents = present::linked_chat_agents(Some(raw), lang)
+  let agents = match shared { Some(cache) => cache.read(raw, lang); None => present::linked_chat_agents(Some(raw), lang) }
   self.linked_agents.set(k, (raw, lang, agents))
   agents
 }
@@ -550,6 +550,7 @@ fn hrefs_in(text : String, origin~ : String = "") -> Array[String] {
     let href = text.slice(at, end)
     if !tl_has_space(href) && views::is_chat_link(href, origin~) && !out.contains(href) { out.push(href); at = end + 1 }
   }
+  if !text.contains("://") { return out }
   for href in views::bare_link_urls(text) {
     if views::is_chat_link(href, origin~) && !out.contains(href) { out.push(href) }
   }
@@ -598,6 +599,7 @@ fn ClientCore::draw_files_kept(self : ClientCore, view : base_codec::Json, stati
 fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, station : String, memo : DrawReads, lang : String) -> base_codec::Json {
   let owner_of = present::attachment_owner(present::hw_arr(view, "agents"))
   let parts : Array[(String, String)] = []
+  let seen_parts : Map[String, Bool] = Map::new()
   let linked : Map[String, String] = Map::new()
   let stations : Map[String, String] = Map::new()
   let messages = present::hw_arr(view, "messages")
@@ -622,7 +624,7 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
         None => {
           match memo.stations.get(origin) {
             Some(s) => { stations.set(origin, s); s }
-            None => match views::read_station_now(self.db, origin) {
+            None => match self.station_now_cached(origin) {
               sql::SqlResult::Ok(s) => { stations.set(origin, s); s }
               sql::SqlResult::Err(_) => origin
             }
@@ -630,11 +632,16 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
         }
       }
       if self.can_read_workspace(choose_scope_of(st)) && self.can_read_station(st) && self.can_read_station_key(st, "chats:" + st) {
-        linked.set(href, st + "\u{1}" + id)
-        parts.push((st, id))
+        let key = st + "\u{1}" + id
+        linked.set(href, key)
+        if !seen_parts.contains(key) {
+          seen_parts.set(key, true)
+          parts.push((st, id))
+        }
       }
     }
   }
+  self.ensure_search_chat_observer()
   let found = memo.named(self.drawn_named_seq, self.db, parts, true, opened_meta=Some(self.opened_meta), chat_gen=self.chat_gen_now(), with_records=true)
   let asked = self.draw_files_kept(view, station, memo, owner_of)
   let held : Map[String, Bool] = Map::new()
@@ -702,7 +709,7 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
           let fields : Array[(String, base_codec::Json)] = [("href", kj_str(href)), ("title", kj_str(views::chat_title_or_new(c.title, lang)))]
           match c.thread { Some(t) => fields.push(("thread", base_codec::json_int(t))); None => () }
           if c.archived { fields.push(("archived", base_codec::json_bool(true))); fields.push(("note", kj_str(i18n::tr(lang, "core-views.search.archived")))) }
-          let agents = memo.agents_of(k, c.json, lang)
+          let agents = memo.agents_of(k, c.json, lang, Some(self.linked_agents_cache))
           if agents.length() > 0 { fields.push(("agents", base_codec::json_arr(agents))) }
           chats.push(base_codec::json_obj(fields))
         }
@@ -719,4 +726,81 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
   memo.stations = stations
   memo.held = held
   out
+}
+
+// A single hop from the origin. A deferred rollback can undo the row a read saw.
+struct StationNowCache {
+  mut db_id : Int
+  mut station_gen : Int64
+  mut losses : Int64
+  entries : Map[String, String]
+}
+
+fn StationNowCache::new() -> StationNowCache {
+  StationNowCache::{ db_id: -1, station_gen: -1L, losses: -1L, entries: Map::new() }
+}
+
+fn ClientCore::station_now_cached(self : ClientCore, origin : String) -> sql::SqlResult[String] {
+  let db = self.db
+  if db.is_closed() || !store::row_cache_trusted(db) {
+    return views::read_station_now(db, origin)
+  }
+  let cache = self.station_now_cache
+  let gen = db.table_generation("station")
+  let losses = db.soon_rollback_count()
+  if cache.db_id != db.id || cache.station_gen != gen || cache.losses != losses {
+    cache.entries.clear()
+    cache.db_id = db.id
+    cache.station_gen = gen
+    cache.losses = losses
+  }
+  match cache.entries.get(origin) {
+    Some(st) => return sql::SqlResult::Ok(st)
+    None => ()
+  }
+  let result = views::read_station_now(db, origin)
+  match result {
+    sql::SqlResult::Ok(st) if gen == db.table_generation("station") && losses == db.soon_rollback_count() => {
+      if cache.entries.length() >= 512 { cache.entries.clear() }
+      cache.entries.set(origin, st)
+    }
+    _ => ()
+  }
+  result
+}
+
+// A record and the language determine the agent list. Pages keep their own references
+// when the next insertion replaces the oldest entry in this ring.
+struct LinkedAgentsCache {
+  entries : Map[String, Array[base_codec::Json]]
+  mut keys : Array[String]
+  mut next : Int
+}
+
+fn LinkedAgentsCache::new() -> LinkedAgentsCache {
+  LinkedAgentsCache::{ entries: Map::new(), keys: [], next: 0 }
+}
+
+fn LinkedAgentsCache::clear(self : LinkedAgentsCache) -> Unit {
+  self.entries.clear()
+  self.keys = []
+  self.next = 0
+}
+
+fn LinkedAgentsCache::read(self : LinkedAgentsCache, raw : String, lang : String) -> Array[base_codec::Json] {
+  let key = raw + "\u{1}" + lang
+  match self.entries.get(key) {
+    Some(agents) => return agents
+    None => ()
+  }
+  let agents = present::linked_chat_agents(Some(raw), lang)
+  if self.keys.length() < 512 {
+    self.keys.push(key)
+  } else {
+    self.entries.remove(self.keys[self.next])
+    self.keys[self.next] = key
+    self.next = (self.next + 1) % 512
+  }
+  self.entries.set(key, agents)
+  agents
 }

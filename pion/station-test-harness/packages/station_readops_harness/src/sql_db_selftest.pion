@@ -908,6 +908,24 @@ fn lru_run(db : sql_db::Db, sql : String) -> Result[Bool, String] {
 }
 
 fn lru_checks(db : sql_db::Db) -> Result[Unit, String] {
+  // Reuse the same SELECT across schema edits, including a rename with the column count unchanged.
+  for step in [
+    ("CREATE TABLE shape (id INTEGER); INSERT INTO shape VALUES (7)", ""),
+    ("ALTER TABLE shape ADD COLUMN added INTEGER; UPDATE shape SET added=8", "added"),
+    ("ALTER TABLE shape RENAME COLUMN added TO renamed", "renamed"),
+    ("ALTER TABLE shape DROP COLUMN renamed", ""),
+  ] {
+    let (ddl, extra) = step
+    match db.exec(ddl) { Ok(_) => (); Err(e) => return Err(e.message) }
+    let rows = match db.all("SELECT * FROM shape", []) { Ok(rs) => rs; Err(e) => return Err(e.message) }
+    check_cond(rows.length() == 1 && sql_db::row_int(rows[0], "id") == 7, "cached SELECT lost id after " + ddl)?
+    let row = rows[0]
+    if extra == "" {
+      check_cond(row.keys().length() == 1, "cached SELECT has stale columns after " + ddl)?
+    } else {
+      check_cond(row.keys().length() == 2 && sql_db::row_int(row, extra) == 8, "cached SELECT has wrong column after " + ddl)?
+    }
+  }
   // The order: of A, B, C kept in 3, A used again, D lets B go (used least recently) and nothing else.
   db.set_kept_most(3)
   for q in ["SELECT 'A'", "SELECT 'B'", "SELECT 'C'", "SELECT 'A'", "SELECT 'D'"] {

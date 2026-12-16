@@ -738,6 +738,8 @@ struct PagedBar {
 ///|
 fn paged_bar(late~ : Bool = false) -> PagedBar {
   let base = fixture_app("projects-grouped")
+  // (paged alone: folders read only, so no bar of what folders offer stands over its pages)
+  sffixture::fx_projects_writable.v = false
   let asks : Array[Int] = []
   let groups_asked : Array[(String, Int)] = []
   let loaded = signals::signal(30)

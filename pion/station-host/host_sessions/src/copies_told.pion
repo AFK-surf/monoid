@@ -149,6 +149,16 @@ fn told_session(owner : TurnOwner, key : String) -> Unit {
   }
 }
 
+// What a session has yet to take, told as its messages are taken (store.ts `markDelivered`: `{ type: "session", key,
+// pending }`, a `session-pending` on members' streams): its copies are not told, a session's row is not changed by it
+// (move/station.ts `#usesMayEnd` skips it too).
+fn told_session_pending(owner : TurnOwner, key : String, pending : Int64) -> Unit {
+  match owner.told {
+    Some(f) => f([base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(key)), ("pending", base_codec::json_int64(pending))])])
+    None => ()
+  }
+}
+
 // Notifies member SSE listeners when a local session (and any threads deleted with it) is removed.
 // Never falls back to `ws: null` (home workspace) when workspace ownership is unknown or a thread lookup fails;
 // instead emits `resync` so listeners fail closed and re-read their own authorized workspace.

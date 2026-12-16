@@ -1,6 +1,5 @@
 // Search across workspaces and station links, and work on a held chat list.
 import "base_codec"
-import "gate_frame"
 import "protocol"
 import "sql"
 import "sync"
@@ -64,8 +63,8 @@ fn budget_elsewhere(g : Budgets, world : World) -> Result[Unit, String] {
   Ok(())
 }
 
-fn ba_pending(d : BudgetDb,out : Array[base_codec::Json]) -> Result[Unit,String] {
-  gate_frame::frame_told(d.core,false,false,false)
+fn ba_pending(d : BudgetDb,out : Array[base_codec::Json], live : Bool = false) -> Result[Unit,String] {
+  frame_told(d.core,live,false,false)
   while d.core.search_said_turn() {}
   for item in d.core.drain_pending_wire_events() { out.push(decoded(item.0)?) }
   Ok(())

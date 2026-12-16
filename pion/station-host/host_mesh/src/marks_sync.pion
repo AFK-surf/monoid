@@ -273,7 +273,7 @@ fn Plane::marks_sync_step_with(
   let looked : Map[String, Bool] = Map::new()
   let listed = store.memberships(secs.to_double())
   for m in listed {
-    if m.rig.is_some() { continue }
+    if m.is_restricted() { continue }
     let ws = m.workspace
     if self.hub_carries(ws, secs) { continue }
     let fp = self.marks_fingerprint(ws, secs)

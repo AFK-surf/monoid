@@ -14,7 +14,7 @@ let OUTSIDE_SHOWN : Int = 3
 
 /// The chats of the viewer's workspaces other than `scope` that `query` finds, each saying whose (`outside`, its mark,
 /// `outsideWorkspace`): of every account's workspaces here (`xshare_places`), each read of its owner's core.
-fn ClientCore::outside_found(self : ClientCore, ws_scope : String, query : String, words : Array[String], active : Map[String, Int64]) -> Array[base_codec::Json] {
+fn ClientCore::outside_found(self : ClientCore, ws_scope : String, query : String, words : Array[String], active : Map[String, Int64], project : Option[String] = None) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   if words.length() == 0 {
     return out
@@ -31,7 +31,7 @@ fn ClientCore::outside_found(self : ClientCore, ws_scope : String, query : Strin
         continue
       }
       seen.set(place.id, true)
-      for item in self.chat_find_asked_of(c, fn() -> Array[base_codec::Json] { c.outside_found_in(place, ws_scope, query, words, active) }) {
+      for item in self.chat_find_asked_of(c, fn() -> Array[base_codec::Json] { c.outside_found_in(place, ws_scope, query, words, active, project=project) }) {
         out.push(item)
       }
     }
@@ -40,13 +40,13 @@ fn ClientCore::outside_found(self : ClientCore, ws_scope : String, query : Strin
 }
 
 /// One workspace's chats `query` finds, as its own chat search lists them, marked as of `place`.
-fn ClientCore::outside_found_in(self : ClientCore, place : XsharePlace, ws_scope : String, query : String, words : Array[String], active : Map[String, Int64]) -> Array[base_codec::Json] {
+fn ClientCore::outside_found_in(self : ClientCore, place : XsharePlace, ws_scope : String, query : String, words : Array[String], active : Map[String, Int64], project : Option[String] = None) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   let briefs = self.confirmed_station_briefs(place.id)
   if briefs.length() == 0 {
     return out
   }
-  let hits = match self.outside_hits(place.id, ws_scope, briefs, words) {
+  let hits = match self.outside_hits(place.id, ws_scope, briefs, words, project=project) {
     sql::SqlResult::Ok(h) => h
     // (a workspace whose chats cannot be read here offers none: the scope's own are listed all the same)
     sql::SqlResult::Err(_) => return out
@@ -125,10 +125,10 @@ fn ClientCore::outside_hits(
   ws : String,
   ws_scope : String,
   briefs : Array[views::StationBrief],
-  words : Array[String],
+  words : Array[String], project : Option[String] = None,
 ) -> sql::SqlResult[Array[store::SearchChatHit]] {
   let opened = self.refs_opened_in(ws)
-  match self.chat_find_outside(briefs, words, OUTSIDE_SHOWN, ws_scope, opened) {
+  match self.chat_find_outside(briefs, words, OUTSIDE_SHOWN, ws_scope, opened, project=project) {
     Some(sql::SqlResult::Ok((shared, rest))) => {
       let out : Array[store::SearchChatHit] = []
       for r in shared {
@@ -147,7 +147,8 @@ fn ClientCore::outside_hits(
       Some(op) => !present::cj_true(op, "led")
       None => true
     }
-    not_led && search_titled(doc, words)
+    // (titled as `chat_find` titles it: a row no one named says no words)
+    not_led && search_in_project(doc, project) && search_title_has(views::chat_row_title_opt(doc, self.lang).unwrap_or(""), words)
   }
   let is_shared = fn(doc : base_codec::Json) -> Bool { outside_doc_shared(doc, ws_scope) }
   match views::listed_search_outside_bounded(self.db, briefs, words, OUTSIDE_SHOWN, self.lang, eligible, is_shared, opened=opened) {

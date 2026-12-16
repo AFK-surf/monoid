@@ -100,7 +100,6 @@ fn ba_change_limit(name : String) -> Int {
     "longJobs/job" => 16
     "resources/sample" => 8
     "connects mine/down" => 8
-    "stationPart automaticDecisions/decided" => 8
     _ => 4
   }
 }
@@ -247,7 +246,7 @@ fn ba_weigh(g : Budgets,world : World,label : String,frame : base_codec::Json,li
 }
 /// real-size first frames, subscribed changes, and kept subscriptions fit their wire budgets
 fn budget_corpus_frames(g : Budgets, world : World) -> Result[Unit, String] {
-  let data = fixture_bytes(world,g.root+"/pion/client-core/test/parity-b6d2-budgets-fixture.json.gz")?
+  let data = fixture_bytes(world,g.root+"/pion/client-core/test/budgets-fixture.json.gz")?
   let c = ba_expand(decoded(data.to_string())?)?
   g.corpus = c
   let asked = ba_get(c,"asked")
@@ -278,7 +277,7 @@ fn budget_corpus_frames(g : Budgets, world : World) -> Result[Unit, String] {
   for i in 1..<registry.length() { names.set(registry[i].split("\"")[0],true) }
   ba_same_keys(names.keys(),topics,"protocol registry")?
   ba_same_keys(ba_keys(ba_get(c,"still")),still,"unchanged")?
-  ensure(fields(asked).length() == 95 && ba_arr(c,"causes").length() == 45 && changed.length() == 148,"corpus size")?
+  ensure(fields(asked).length() == 94 && ba_arr(c,"causes").length() == 45 && changed.length() == 146,"corpus size")?
   ba_same_keys(ba_keys(first),ba_keys(asked),"first frames")?
   for f in fields(first) {
     let name = f.0

@@ -5,7 +5,7 @@ import "station_sys"
 // home's own directory, what it keeps read and moved in once, and its end a latch every waiter reads.
 
 fn account_test_dir(name : String) -> String {
-  let dir = "/tmp/stillfail-acct-" + name + "-" + station_sys::random_hex(4).unwrap_or("x")
+  let dir = station_sys::tmpdir() + "/stillfail-acct-" + name + "-" + station_sys::random_hex(4).unwrap_or("x")
   let _ = station_sys::mkdir_p(dir)
   dir
 }

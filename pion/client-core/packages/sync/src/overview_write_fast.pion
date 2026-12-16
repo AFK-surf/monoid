@@ -12,6 +12,7 @@ import "present"
 import "protocol"
 import "sql"
 import "store"
+import "views"
 
 /// The overview's text as last written here, field by field, of database `db_id` while this station's `overview`
 /// row's generation (`store::station_overview_row_gen_sync`) stood at `gen`: the row holds them joined as written;
@@ -27,21 +28,38 @@ pub struct OverviewJsonKept {
 /// Whether `a` and `b` are written as the same JSON text (`base_codec::json_stringify`): numbers by their text, an
 /// object's keys in their order. `protocol::json_equal` reads numbers as doubles alone.
 fn json_text_same(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  json_exact_eq(a, b, text_only=true)
+}
+
+/// Profiles feed both number readers and text writers. Keep the original number bits and token, including negative zero.
+fn json_exact_eq(a : base_codec::Json, b : base_codec::Json, text_only : Bool = false) -> Bool {
   if physical_equal(a, b) {
     return true
   }
   match (a, b) {
     (base_codec::Json::Null, base_codec::Json::Null) => true
     (base_codec::Json::Bool(x), base_codec::Json::Bool(y)) => x == y
-    (base_codec::Json::Num(_, rx), base_codec::Json::Num(_, ry)) =>
-    if rx.length() > 0 && ry.length() > 0 { rx == ry } else { base_codec::json_stringify(a) == base_codec::json_stringify(b) }
+    (base_codec::Json::Num(x, rx), base_codec::Json::Num(y, ry)) =>
+    if !text_only {
+      x.to_bits() == y.to_bits() && rx == ry
+    } else if rx == ry && x == y {
+      true
+    } else if rx.length() > 0 && ry.length() > 0 {
+      rx == ry
+    } else if rx.length() == 0 && ry.length() == 0 {
+      // (written of its value alone, `json_num_repr`: each finite value its own text, `0` both zeros, `null` every
+      // value JSON has no word for; told apart so with no text made)
+      x == y || (json_num_unwritten(x) && json_num_unwritten(y))
+    } else {
+      base_codec::json_num_repr(x, rx) == base_codec::json_num_repr(y, ry)
+    }
     (base_codec::Json::Str(x), base_codec::Json::Str(y)) => x == y
     (base_codec::Json::Arr(xs), base_codec::Json::Arr(ys)) => {
       if xs.length() != ys.length() {
         return false
       }
       for i in 0..<xs.length() {
-        if !json_text_same(xs[i], ys[i]) { return false }
+        if !json_exact_eq(xs[i], ys[i], text_only~) { return false }
       }
       true
     }
@@ -50,12 +68,17 @@ fn json_text_same(a : base_codec::Json, b : base_codec::Json) -> Bool {
         return false
       }
       for i in 0..<xf.length() {
-        if xf[i].0 != yf[i].0 || !json_text_same(xf[i].1, yf[i].1) { return false }
+        if xf[i].0 != yf[i].0 || !json_exact_eq(xf[i].1, yf[i].1, text_only~) { return false }
       }
       true
     }
     _ => false
   }
+}
+
+/// Whether JSON has no word for `n` (NaN or an infinity), written `null` (`base_codec::json_num_repr`).
+fn json_num_unwritten(n : Double) -> Bool {
+  n != n || n - n != 0.0
 }
 
 fn OverviewJsonKept::field(self : OverviewJsonKept, i : Int, key : String) -> Option[store::OverviewFieldText] {
@@ -248,61 +271,43 @@ fn overview_text_diff(
   (diff, order_same, false, interned)
 }
 
-fn profile_id_is(p : base_codec::Json, id : String) -> Bool {
-  match base_codec::json_get(p, "id") {
-    Some(base_codec::Json::Str(x)) => x == id
-    _ => false
+/// Take an unchanged item at its old position first. Only a mismatch needs the other positions of its id.
+fn reuse_unchanged_profiles(prev : base_codec::Json, next : base_codec::Json) -> base_codec::Json {
+  if physical_equal(prev, next) { return prev }
+  match (prev, next) {
+    (base_codec::Json::Arr(old), base_codec::Json::Arr(ps)) => {
+      let index : Array[Map[String, Array[Int]]] = []
+      let out : Array[base_codec::Json] = Array::with_capacity(ps.length())
+      let mut same = old.length() == ps.length()
+      for i in 0..<ps.length() {
+        let p = ps[i]
+        if i < old.length() && json_exact_eq(old[i], p) {
+          out.push(old[i])
+          continue
+        }
+        same = false
+        let mut taken = p
+        for j in views::profile_positions(old, p, index) {
+          if j != i && json_exact_eq(old[j], p) {
+            taken = old[j]
+            break
+          }
+        }
+        out.push(taken)
+      }
+      if same { prev } else { base_codec::json_arr(out) }
+    }
+    _ => next
   }
 }
 
-/// Whether `v` is written as `w` is (`json_text_same`), and `v` as taken: `w` itself where it is; else `v`, a
-/// `profiles` list of each profile written as one of `w`'s taken as that one (at its place, else the first of its
-/// `id`), the rest as told.
 fn intern_overview_field(k : String, w : base_codec::Json, v : base_codec::Json) -> (Bool, base_codec::Json) {
-  if physical_equal(w, v) {
-    return (true, w)
+  if physical_equal(w, v) { return (true, w) }
+  if k == "profiles" && w is base_codec::Json::Arr(_) && v is base_codec::Json::Arr(_) {
+    let taken = reuse_unchanged_profiles(w, v)
+    return (physical_equal(w, taken), taken)
   }
-  match (w, v) {
-    (base_codec::Json::Arr(olds), base_codec::Json::Arr(ps)) if k == "profiles" => {
-      let out : Array[base_codec::Json] = Array::with_capacity(ps.length())
-      let mut moved = olds.length() != ps.length()
-      let by_id : Array[Map[String, base_codec::Json]] = []
-      for i in 0..<ps.length() {
-        let p = ps[i]
-        if i < olds.length() && json_text_same(olds[i], p) {
-          out.push(olds[i])
-          continue
-        }
-        moved = true
-        let mut found : Option[base_codec::Json] = None
-        match base_codec::json_get(p, "id") {
-          // (the one at its place of its id, read already: no other taken)
-          Some(base_codec::Json::Str(id)) if i < olds.length() && profile_id_is(olds[i], id) => ()
-          Some(base_codec::Json::Str(id)) if olds.length() > 0 => {
-            if by_id.length() == 0 {
-              let m : Map[String, base_codec::Json] = Map::new()
-              for o in olds {
-                match base_codec::json_get(o, "id") {
-                  Some(base_codec::Json::Str(oid)) => if !m.contains(oid) { m.set(oid, o) }
-                  _ => ()
-                }
-              }
-              by_id.push(m)
-            }
-            match by_id[0].get(id) {
-              // (the one at its place, read already, not read again)
-              Some(o) => if !(i < olds.length() && physical_equal(o, olds[i])) && json_text_same(o, p) { found = Some(o) }
-              None => ()
-            }
-          }
-          _ => ()
-        }
-        out.push(found.unwrap_or(p))
-      }
-      if moved { (false, base_codec::Json::Arr(out)) } else { (true, w) }
-    }
-    _ => if json_text_same(w, v) { (true, w) } else { (false, v) }
-  }
+  if json_text_same(w, v) { (true, w) } else { (false, v) }
 }
 
 fn readings_text_same(a : Array[(String, base_codec::Json)], b : Array[(String, base_codec::Json)]) -> Bool {
@@ -525,9 +530,17 @@ fn StationEvents::keep_overview_json(
 /// Each profile's projection for borrowing (`project_borrow_profile`) as last made here, by the very profile it was
 /// made of: a profile is never changed after it is made, so one kept by reference (as an `overview-patch` keeps every
 /// profile it does not move) projects as it did.
+/// What it was made of is kept too (`inputs`, as told, and each one's sort key), with the order they were sorted in
+/// (`order`: at each place the input there; `place`: each input's place), so profiles moved without moving their keys
+/// are put in their places, nothing sorted again (`borrow_memo_in_place`). `inputs` is a copy of the list told: a profile
+/// is never changed, but the list holding it may be.
 pub struct BorrowMemo {
   raws : Array[base_codec::Json]
   projected : Array[base_codec::Json]
+  inputs : Array[base_codec::Json]
+  keys : Array[present::RawProfileKey]
+  order : Array[Int]
+  place : Array[Int]
 }
 
 /// Whole looks over what a memo holds a call before it is indexed by `id`: a look is a pointer's compare a profile
@@ -539,10 +552,31 @@ let BORROW_MEMO_SCANS : Int = 64
 fn project_borrow_overview_memo(raw : base_codec::Json, memo : Option[BorrowMemo]) -> (base_codec::Json, Option[BorrowMemo]) {
   match present::cj_get(raw, "profiles") {
     Some(base_codec::Json::Arr(ps)) => {
-      let sorted = present::sort_raw_overview_profiles(ps)
+      match memo {
+        Some(m) => match borrow_memo_in_place(ps, m) {
+          Some(next) => return (borrow_projected(raw, next.projected), Some(next))
+          None => ()
+        }
+        None => ()
+      }
+      // (each key taken where its profile is the very one at its place, else made)
+      let keys : Array[present::RawProfileKey] = Array::with_capacity(ps.length())
+      for i in 0..<ps.length() {
+        keys.push(match memo {
+          Some(m) if m.inputs.length() == ps.length() && physical_equal(m.inputs[i], ps[i]) => m.keys[i]
+          _ => present::raw_profile_key(ps[i])
+        })
+      }
+      let order = present::raw_profile_order(keys)
+      let place : Array[Int] = Array::make(ps.length(), 0)
+      let sorted : Array[base_codec::Json] = Array::with_capacity(ps.length())
+      for at in 0..<order.length() {
+        place[order[at]] = at
+        sorted.push(ps[order[at]])
+      }
       let olds = match memo {
         Some(m) => m
-        None => BorrowMemo::{ raws: [], projected: [] }
+        None => BorrowMemo::{ raws: [], projected: [], inputs: [], keys: [], order: [], place: [] }
       }
       let out : Array[base_codec::Json] = []
       // (where one is not at its place: a few places either side of where the last found was moved to (one added or
@@ -605,12 +639,45 @@ fn project_borrow_overview_memo(raw : base_codec::Json, memo : Option[BorrowMemo
           None => project_borrow_profile(p)
         })
       }
-      let projected = base_codec::json_obj([
-        ("sharing", base_codec::json_bool(present::cj_true(raw, "sharing"))),
-        ("profiles", base_codec::json_arr(out)),
-      ])
-      (projected, Some(BorrowMemo::{ raws: sorted, projected: out }))
+      (borrow_projected(raw, out), Some(BorrowMemo::{ raws: sorted, projected: out, inputs: ps.copy(), keys, order, place }))
     }
     _ => (base_codec::Json::Null, None)
   }
+}
+
+fn borrow_projected(raw : base_codec::Json, profiles : Array[base_codec::Json]) -> base_codec::Json {
+  base_codec::json_obj([
+    ("sharing", base_codec::json_bool(present::cj_true(raw, "sharing"))),
+    ("profiles", base_codec::json_arr(profiles)),
+  ])
+}
+
+/// `memo` brought to `ps` without sorting: where as many are told as it was made of and each one not the very one at
+/// its place keeps its sort key, the order stands (a stable sort orders by the keys alone), and each such one is put
+/// at its input's place and projected again; else none.
+fn borrow_memo_in_place(ps : Array[base_codec::Json], memo : BorrowMemo) -> Option[BorrowMemo] {
+  let n = ps.length()
+  if n == 0 || memo.inputs.length() != n || memo.keys.length() != n || memo.place.length() != n || memo.raws.length() != n || memo.projected.length() != n {
+    return None
+  }
+  let moved : Array[(Int, present::RawProfileKey)] = []
+  for i in 0..<n {
+    if physical_equal(memo.inputs[i], ps[i]) { continue }
+    let k = present::raw_profile_key(ps[i])
+    if !present::raw_profile_keys_same(k, memo.keys[i]) { return None }
+    moved.push((i, k))
+  }
+  if moved.length() == 0 {
+    return Some(memo)
+  }
+  let raws = memo.raws.copy()
+  let projected = memo.projected.copy()
+  let keys = memo.keys.copy()
+  for m in moved {
+    let at = memo.place[m.0]
+    raws[at] = ps[m.0]
+    projected[at] = project_borrow_profile(ps[m.0])
+    keys[m.0] = m.1
+  }
+  Some(BorrowMemo::{ raws, projected, inputs: ps.copy(), keys, order: memo.order, place: memo.place })
 }

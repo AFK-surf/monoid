@@ -65,11 +65,13 @@ pub struct Puts {
   /// The write of each thing on its way, by its number: an answer to another (one let go of with its station, the
   /// account gone) sends nothing after it.
   busy : Map[String, Int]
+  /// The writes shown begun (`cc_puts_begun.pion`) whose calls are not answered yet, by the call.
+  begun : Map[Int64, PutBegun]
   mut seq : Int
 }
 
 pub fn Puts::new() -> Puts {
-  Puts::{ shown: Map::new(), waiting: Map::new(), busy: Map::new(), seq: 0 }
+  Puts::{ shown: Map::new(), waiting: Map::new(), busy: Map::new(), begun: Map::new(), seq: 0 }
 }
 
 /// All let go of (the account gone): the calls of the writes waiting, never to be sent, answered by the caller.
@@ -88,6 +90,7 @@ fn Puts::clear(self : Puts) -> Array[Int64] {
   self.shown.clear()
   self.waiting.clear()
   self.busy.clear()
+  self.begun.clear()
   ids
 }
 
@@ -119,6 +122,12 @@ fn Puts::drop_stations(self : Puts, owns : (String) -> Bool) -> Array[Int64] {
   }
   for k in self.busy.keys() {
     if of(k) { self.busy.remove(k) }
+  }
+  for k in self.begun.keys() {
+    match self.begun.get(k) {
+      Some(b) => if owns(b.station) { self.begun.remove(k) }
+      None => ()
+    }
   }
   ids
 }
@@ -268,10 +277,35 @@ fn put_fields_over(sh : PutShown, v : base_codec::Json, whole : Bool = true) -> 
     match sh.fields.get(o.1) {
       Some(xs) => {
         let x = xs[xs.length() - 1]
-        out = put_at_path(out, put_path(o.1), 0, x.value, x.how == PUT_GONE, add, has=x.how == PUT_HAS)
+        // (an item shown deleted is none, never an object of its own: `put_item_shown`)
+        if x.how == PUT_REMOVED {
+          continue
+        }
+        out = if x.how == PUT_BEGUN { put_begun_over(out, x.value) } else { put_at_path(out, put_path(o.1), 0, x.value, x.how == PUT_GONE, add, has=x.how == PUT_HAS) }
       }
       None => ()
     }
+  }
+  out
+}
+
+/// Thing `v` shown begun as `begun` says (`PUT_BEGUN`): as it is where it says the same `state` (its own progress
+/// shown), else without what it said of the run before and with each field of `begun`.
+fn put_begun_over(v : base_codec::Json, begun : base_codec::Json) -> base_codec::Json {
+  if !present::cj_is_obj(v) || present::cj_text(v, "state") == present::cj_text(begun, "state") {
+    return v
+  }
+  let mut out = v
+  for f in PUT_BEGUN_CLEARS {
+    out = present::cj_without(out, f)
+  }
+  match begun {
+    base_codec::Json::Obj(fs) => {
+      for f in fs {
+        out = present::cj_with(out, f.0, f.1)
+      }
+    }
+    _ => ()
   }
   out
 }
@@ -329,18 +363,63 @@ fn ClientCore::put_field_shown(self : ClientCore, station : String, at : PutAt, 
 }
 
 /// One item of list `list` of station `station` (`id` its own) as shown while what is put of it is on its way or not
-/// yet known.
+/// yet known: none where it is shown deleted (`PUT_REMOVED`).
 fn ClientCore::put_item_shown(self : ClientCore, station : String, list : String, p : base_codec::Json) -> base_codec::Json {
   if self.puts.shown.length() == 0 {
     return p
   }
   match self.put_shown_now(puts_key(station, PutAt::Item(list, present::cj_text(p, "id").unwrap_or("")))) {
-    Some(sh) => put_fields_over(sh, p)
+    Some(sh) => if put_shown_removed(sh) { base_codec::Json::Null } else { put_fields_over(sh, p) }
     None => p
   }
 }
 
-/// Profile `p` of `station` as shown (`profile_shown`'s).
+/// Whether `sh` shows its item deleted (`PUT_REMOVED`) while the station has not said so.
+fn put_shown_removed(sh : PutShown) -> Bool {
+  match sh.fields.get(PUT_ITEM_GONE) {
+    Some(xs) => xs.length() > 0 && xs[xs.length() - 1].how == PUT_REMOVED
+    None => false
+  }
+}
+
+/// Whether item `id` of list `list` of station `station` is shown deleted: none of it shown wherever the list is read.
+fn ClientCore::put_item_removed(self : ClientCore, station : String, list : String, id : String) -> Bool {
+  if self.puts.shown.length() == 0 || id.length() == 0 {
+    return false
+  }
+  match self.put_shown_now(puts_key(station, PutAt::Item(list, id))) {
+    Some(sh) => put_shown_removed(sh)
+    None => false
+  }
+}
+
+/// Whether profile `id` of station `station` is shown deleted (`profile.delete` asked, its station not yet saying so).
+pub fn ClientCore::profile_removed(self : ClientCore, station : String, id : String) -> Bool {
+  self.put_item_removed(station, "profiles", id)
+}
+
+/// `profile_removed` of profile `p` (its `id`).
+fn ClientCore::profile_removed_item(self : ClientCore, station : String, p : base_codec::Json) -> Bool {
+  self.puts.shown.length() > 0 && self.profile_removed(station, present::cj_text(p, "id").unwrap_or(""))
+}
+
+/// Every profile of workspace `ws` shown deleted (of every workspace where `ws` is ""), as its station and `id`.
+fn ClientCore::profiles_removed(self : ClientCore, ws : String) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for key in self.puts.shown.keys() {
+    match self.put_shown_now(key) {
+      Some(sh) if ws.length() == 0 || sh.ws == ws =>
+      match sh.at {
+        PutAt::Item(list, id) => if list == "profiles" && put_shown_removed(sh) { out.push((key.slice(0, key.index_of("\n")), id)) }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+/// Profile `p` of `station` as shown (`profile_shown`'s): none where it is shown deleted.
 fn ClientCore::profile_put_shown(self : ClientCore, station : String, p : base_codec::Json) -> base_codec::Json {
   self.put_item_shown(station, "profiles", p)
 }
@@ -371,9 +450,14 @@ fn ClientCore::puts_overview_shown(self : ClientCore, station : String, o : base
       if list != "profiles" {
         match present::cj_get(out, list) {
           Some(base_codec::Json::Arr(xs)) => {
+            let removed = put_shown_removed(sh)
             let next : Array[base_codec::Json] = []
             for x in xs {
-              next.push(if present::cj_text(x, "id") == Some(id) { put_fields_over(sh, x, whole~) } else { x })
+              if present::cj_text(x, "id") != Some(id) {
+                next.push(x)
+              } else if !removed {
+                next.push(put_fields_over(sh, x, whole~))
+              }
             }
             out = present::cj_with(out, list, base_codec::json_arr(next))
           }
@@ -459,7 +543,7 @@ fn ClientCore::puts_told(self : ClientCore, station : String, memory : Bool = fa
   self.outbox.tell(CoreEvent::OverlayApplied(station, "overview", "overview"))
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
     match t.name {
-      "profileDetail" | "profileModels" | "profilePlaces" | "profile" | "profiles" | "profilesOverview" | "station" | "stationPart" | "stations" | "overview" | "connects" | "connect" => true
+      "profileDetail" | "profileModels" | "profilePlaces" | "profile" | "profiles" | "profilesOverview" | "station" | "stationPart" | "stations" | "overview" | "connects" | "connect" | "stationUpdates" => true
       _ => false
     }
   })
@@ -481,7 +565,12 @@ fn ClientCore::call_put(self : ClientCore, id : Int64, name : String, params : b
   let params = j_set_field(params, "station", base_codec::json_str(station))
   let plan = match put_plan(name, params, fn(at : PutAt) -> base_codec::Json { self.put_thing_shown(station, at) }) {
     Some(p) => p
-    None => return None
+    // (one showing nothing of an item with writes on their way, a delete's too: behind them, showing nothing)
+    None =>
+    match put_op_target(name, params) {
+      Some(at) if self.puts.busy.get(puts_key(station, at)).is_some() => PutPlan::{ at, sets: [] }
+      _ => return None
+    }
   }
   match ops_request(name, params) {
     OpResult::Ok(_) => ()
@@ -497,22 +586,24 @@ fn ClientCore::call_put(self : ClientCore, id : Int64, name : String, params : b
   let gen = self.auth.workspace_auth_gen(ws)
   self.puts.seq += 1
   let seq = self.puts.seq
-  let sh = match self.puts.shown.get(key) {
-    Some(s) if s.gen == gen => s
-    _ => {
-      let s = PutShown::{ at: plan.at, ws, gen, fields: Map::new() }
-      self.puts.shown.set(key, s)
-      s
+  if plan.sets.length() > 0 {
+    let sh = match self.puts.shown.get(key) {
+      Some(s) if s.gen == gen => s
+      _ => {
+        let s = PutShown::{ at: plan.at, ws, gen, fields: Map::new() }
+        self.puts.shown.set(key, s)
+        s
+      }
     }
-  }
-  for s in plan.sets {
-    let x = PutField::{ value: s.value, how: s.how, seq, state: 0, known_by: 0 }
-    match sh.fields.get(s.field) {
-      Some(xs) => xs.push(x)
-      None => sh.fields.set(s.field, [x])
+    for s in plan.sets {
+      let x = PutField::{ value: s.value, how: s.how, seq, state: 0, known_by: 0 }
+      match sh.fields.get(s.field) {
+        Some(xs) => xs.push(x)
+        None => sh.fields.set(s.field, [x])
+      }
     }
+    self.puts_told(station, memory=plan.at.of_memory())
   }
-  self.puts_told(station, memory=plan.at.of_memory())
   let ask = PutAsk::{ id, at: plan.at, op: name, params, sets: plan.sets, seq, ws, gen }
   match self.puts.waiting.get(key) {
     Some(q) => q.push(ask)
@@ -723,9 +814,11 @@ fn put_said(at : PutAt, thing : Option[base_codec::Json], f : String, x : PutFie
       }
       match said {
         // (a profile's or a connect's `enabled` none of it says reads as on, as its pages read it)
-        None => x.how == PUT_GONE || f == "enabled" && put_eq(x.value, base_codec::json_bool(true))
+        None => x.how == PUT_GONE || x.how != PUT_BEGUN && f == "enabled" && put_eq(x.value, base_codec::json_bool(true))
         Some(v) =>
-        if x.how == PUT_GONE {
+        if x.how == PUT_BEGUN {
+          put_eq(v, present::cj_at(x.value, f))
+        } else if x.how == PUT_GONE {
           false
         } else if x.how == PUT_SET {
           put_same_strings(v, x.value)
@@ -875,6 +968,19 @@ fn ClientCore::puts_known(self : ClientCore, station : String) -> Unit {
       continue
     }
     let thing = put_thing_said(base, sh.at, memory~)
+    // (an item deleted is held until a clean overview read begun after its answer confirms it (`known_by > 0`), and
+    // while `pc_*` is still behind `station` (`pc_hold`) so `pc_*` read models never flash it back before `pc_settle`;
+    // without an event stream (`known_by == 0`), an overview naming it no more releases it; other settled fields of that
+    // item converge at the same release point)
+    let gone_said = base.is_some() && thing.is_none()
+    let pc_hold = gone_said && self.pc_awaiting_station(sh.ws, station)
+    let removed_said = !pc_hold && match sh.fields.get(PUT_ITEM_GONE) {
+      Some(xs) if xs.length() > 0 => {
+        let rx = xs[xs.length() - 1]
+        rx.state != 0 && (if rx.known_by > 0 { done >= rx.known_by } else { gone_said })
+      }
+      _ => false
+    }
     for f in sh.fields.keys() {
       match sh.fields.get(f) {
         Some(xs) => {
@@ -888,11 +994,13 @@ fn ClientCore::puts_known(self : ClientCore, station : String) -> Unit {
             continue
           }
           let read_after = x.known_by > 0 && (if sh.at.of_memory() { memory_done } else { done }) >= x.known_by
-          if put_said(sh.at, thing, f, x) || read_after {
+          let said = if x.how == PUT_REMOVED { x.known_by == 0 && gone_said } else { removed_said || put_said(sh.at, thing, f, x) }
+          let release_now = if x.how == PUT_REMOVED { !pc_hold && (said || read_after) } else { said || read_after }
+          if release_now {
             sh.fields.remove(f)
             if sh.at.of_memory() { gone_memory = true } else { gone = true }
-          } else if !sh.at.of_memory() && next > x.known_by {
-            // (the read it waited on said what came meanwhile over it, not the station's word alone: read again)
+          } else if !read_after && !sh.at.of_memory() && next > x.known_by {
+            // (the read it waited on said what came meanwhile over it, or none was bound yet: read again)
             x.known_by = next
             again = true
           }
@@ -912,6 +1020,85 @@ fn ClientCore::puts_known(self : ClientCore, station : String) -> Unit {
   }
   if gone_memory {
     self.puts_told(station, memory=true)
+  }
+}
+
+/// Re-check settled puts for every station of workspace `ws` that still has shown entries (called once `pc_settle`
+/// finishes or gives up on `ws`, releasing `PUT_REMOVED` tombstones held for `pc_*`).
+fn ClientCore::puts_known_for_workspace(self : ClientCore, ws : String) -> Unit {
+  if self.puts.shown.length() == 0 {
+    return
+  }
+  let seen : Map[String, Bool] = Map::new()
+  let stations : Array[String] = []
+  for key in self.puts.shown.keys() {
+    match self.puts.shown.get(key) {
+      Some(sh) if sh.ws == ws => {
+        let nl = key.index_of("\n")
+        if nl > 0 {
+          let st = key.slice(0, nl)
+          if !seen.contains(st) {
+            seen.set(st, true)
+            stations.push(st)
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  for st in stations {
+    self.puts_known(st)
+  }
+}
+
+/// Rebind settled non-memory puts of `station` to a fresh overview read after `StationEvents` is attached/recreated
+/// (e.g. after `detach_station_transport` left `known_by == 0` or a higher sequence from a previous stream).
+fn ClientCore::puts_rebind_station(self : ClientCore, station : String) -> Unit {
+  if self.puts.shown.length() == 0 {
+    return
+  }
+  let ev = match self.station_events(station) {
+    Some(ev) => ev
+    None => return
+  }
+  let prefix = station + "\n"
+  let mut has_settled = false
+  for key in self.puts.shown.keys() {
+    if !key.starts_with(prefix) {
+      continue
+    }
+    match self.puts.shown.get(key) {
+      Some(sh) if !sh.at.of_memory() => {
+        for f in sh.fields.keys() {
+          match sh.fields.get(f) {
+            Some(xs) if xs.length() > 0 && xs[xs.length() - 1].state != 0 => has_settled = true
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  if !has_settled {
+    return
+  }
+  ev.read_overview_again()
+  let after = ev.overview_read_after()
+  for key in self.puts.shown.keys() {
+    if !key.starts_with(prefix) {
+      continue
+    }
+    match self.puts.shown.get(key) {
+      Some(sh) if !sh.at.of_memory() => {
+        for f in sh.fields.keys() {
+          match sh.fields.get(f) {
+            Some(xs) if xs.length() > 0 && xs[xs.length() - 1].state != 0 => xs[xs.length() - 1].known_by = after
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
   }
 }
 

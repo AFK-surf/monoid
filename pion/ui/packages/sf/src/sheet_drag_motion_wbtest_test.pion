@@ -200,21 +200,59 @@ test "小屏悬浮抽屉内 quiet_card_node 与抽屉玻璃四角严格同心（
 }
 
 ///|
-test "小屏悬浮抽屉在 system_bars().bottom 为 0/24/48 时均正确避让导航栏且卡片底距保持 16pt" {
+fn gesture_card_panel() -> Unit {
+  panel_nodes("抽屉避让", from=.Unanchored, fn(v, _) {
+    quiet_card_node(v, last=fn() { true }, fn(k) {
+      words_node(k, fn() { "卡片第一行" }, fn() { paragraph }, loc="src/controls/sheet_drag_motion_wbtest.mbt:204:11-204:62@ui") |> ignore
+      words_node(k, fn() { "卡片第二行" }, fn() { paragraph }, loc="src/controls/sheet_drag_motion_wbtest.mbt:205:11-205:62@ui") |> ignore
+    }, loc="src/controls/sheet_drag_motion_wbtest.mbt:203:9-206:11@ui")
+  })
+}
+
+///|
+test "a last quiet card in a floating sheet above a gesture bar on round screens" {
+  for comma in [false, true] {
+    for screen in [32.0, 48.0, 55.0, 64.0] {
+      let t = presenting_tester(phone, comma=comma, display_corner=screen, fn(_) { gesture_card_panel() })
+      t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":24,\"left\":0,\"right\":0}}")
+      open_it(t)
+      t.run_for(ui::move_most_ms)
+      let sheets = collections::arr_filter(t.drawn_instances(), fn(d) {
+        (if comma { comma_sheet_surface_instance(d) } else { d[5] == 6.0 }) && d[0] > 0.0 && d[2] > 300.0 && d[3] > 100.0
+      })
+      if sheets.is_empty() { panic("missing sheet surface") }
+      let sheet = sheets[sheets.length() - 1]
+      let cards = collections::arr_filter(t.drawn_rect_corners(), fn(r) {
+        (r.0 - sheet[0] - panel_card_in).abs() < 0.5 && (r.2 + 2.0 * panel_card_in - sheet[2]).abs() < 0.5 && r.1 >= sheet[1] && r.3 > 40.0
+      })
+      if cards.is_empty() { panic("missing last card") }
+      let card = cards[cards.length() - 1]
+      let (tl, tr, br, bl) = card.5
+      let want = if comma { 12.0 } else { 22.0 }
+      for radius in [tl, tr, br, bl] {
+        if (radius - want).abs() > 0.001 { panic("screen \{screen}: card corner \{radius}, want \{want}") }
+      }
+      let gap = sheet[1] + sheet[3] - (card.1 + card.3)
+      let foot_r = dmax(sheet[38], sheet[39])
+      if gap < foot_r { panic("screen \{screen}: card gap \{gap}, foot radius \{foot_r}") }
+      let faults = t.audit()
+      if faults != [] { panic("screen \{screen}, comma \{comma}: " + faults.join("; ")) }
+      set_comma_look(false)
+    }
+  }
+}
+
+///|
+test "小屏悬浮抽屉在 system_bars().bottom 为 0/24/48 时均正确避让导航栏且卡片避开手势条" {
   for bar_b in [0.0, 24.0, 48.0] {
     let t = presenting_tester(phone, fn(_) {
-      panel_nodes("抽屉避让", from=.Unanchored, fn(v, _) {
-        quiet_card_node(v, last=fn() { true }, fn(k) {
-          words_node(k, fn() { "卡片第一行" }, fn() { paragraph }, loc="src/controls/sheet_drag_motion_wbtest.mbt:204:11-204:62@ui") |> ignore
-          words_node(k, fn() { "卡片第二行" }, fn() { paragraph }, loc="src/controls/sheet_drag_motion_wbtest.mbt:205:11-205:62@ui") |> ignore
-        }, loc="src/controls/sheet_drag_motion_wbtest.mbt:203:9-206:11@ui")
-      })
+      gesture_card_panel()
     })
     t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":\{dmath::format_double_shortest(bar_b)},\"left\":0,\"right\":0}}")
     open_it(t)
     t.run_for(ui::move_most_ms)
     let (a, b) = sheet_glass_and_card(t); let (gx, gy, gw, gh) = a; let (cx, cy, cw, ch, _) = b
-    let want_clear = dmax(sheet_float_inset, bar_b)
+    let want_clear = if bar_b == 48.0 { bar_b } else { sheet_float_inset }
     let actual_clear = phone.2 - (gy + gh)
     if !((actual_clear - want_clear).abs() < 0.5) { panic("assertion failed at sheet_drag_motion_wbtest.mbt:215: bar=\{dmath::format_double_shortest(bar_b)}: clear \{dmath::format_double_shortest(actual_clear)} vs \{dmath::format_double_shortest(want_clear)}") }
     let left_gap = cx - gx
@@ -223,6 +261,7 @@ test "小屏悬浮抽屉在 system_bars().bottom 为 0/24/48 时均正确避让�
     if !((left_gap - panel_card_in).abs() < 0.5) { panic("assertion failed at sheet_drag_motion_wbtest.mbt:219: bar=\{dmath::format_double_shortest(bar_b)}: left \{dmath::format_double_shortest(left_gap)}") }
     if !((right_gap - panel_card_in).abs() < 0.5) { panic("assertion failed at sheet_drag_motion_wbtest.mbt:220: bar=\{dmath::format_double_shortest(bar_b)}: right \{dmath::format_double_shortest(right_gap)}") }
     if !((bottom_gap - panel_card_in).abs() < 0.5) { panic("assertion failed at sheet_drag_motion_wbtest.mbt:221: bar=\{dmath::format_double_shortest(bar_b)}: bottom \{dmath::format_double_shortest(bottom_gap)}") }
+    if phone.2 - cy - ch < 22.0 { panic("card too close to the gesture bar") }
     if !(t.audit() == []) { panic("assert_eq failed at sheet_drag_motion_wbtest.mbt:222: bar=\{dmath::format_double_shortest(bar_b)}") }
   }
 }

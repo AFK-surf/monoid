@@ -7,6 +7,7 @@
 // - `project_workspaces`, `project_workspace`, `project_stations`, `project_accounts`, `project_vaults` conform stripping
 
 import "base_codec"
+import "session_state"
 import "effect"
 import "i18n"
 import "protocol"
@@ -226,6 +227,32 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
           u_j,
         ]))
       }
+    }
+    return shell::AskResult::Ok(base_codec::json_arr(rows))
+  }
+  if stmt == "SELECT c.station, c.id, c.last_active, c.json, c.unread FROM json_each(?) AS s CROSS JOIN chat c ON c.station = s.value WHERE c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)" {
+    // (`marks_preload.pion` `MarksMemo::read_cold_stations`: the marked chats of the stations `?1` names, a station's
+    // together, in the order it names them)
+    match base_codec::json_parse(vt_param_str(p, 0)) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
+        for x in xs {
+          let st = match x { base_codec::Json::Str(v) => v; _ => continue }
+          for i in 0..<self.chats.length() {
+            let c = self.chats[i]
+            if c.station == st && c.archived == 0 && c.led == 0 && !self.quiet.contains(c.station + "\u{1}" + c.id) {
+              let u_j = match c.unread { Some(u) => base_codec::json_int(u); None => base_codec::json_null() }
+              rows.push(base_codec::json_arr([
+                base_codec::json_str(c.station),
+                base_codec::json_str(c.id),
+                base_codec::json_int64(c.last_active),
+                base_codec::json_str(c.json),
+                u_j,
+              ]))
+            }
+          }
+        }
+      }
+      _ => ()
     }
     return shell::AskResult::Ok(base_codec::json_arr(rows))
   }
@@ -1406,7 +1433,7 @@ fn vt_told(memo : RowsMemo, station : String, id : String, before : Option[base_
       Some(d) => Some(ListCountRow::{
         ord, pinned_at: row_pinned_at(d), session: j_opt_str_any(d, "session"), thread: j_opt_int64(d, "thread"), project: j_opt_str_any(d, "project"), unread: j_bool(d, "unread"),
         mine: j_bool(d, "mine"), hidden: j_bool(d, "hidden"), led: is_led_subchat(d),
-        watched: store::has_active_watch(j_arr(d, "agents")), latest: row_last_active(d),
+        watched: session_state::has_active_watch(session_state::raw_sessions_of_row(d)), latest: row_last_active(d),
         run: false, waiting: false, old_tags: None, group_run: false, ask: false, done: false, alert: false, active: row_pinned_at(d).is_some(),
       })
     }

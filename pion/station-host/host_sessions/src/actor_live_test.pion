@@ -24,7 +24,8 @@ fn al_empty() -> ActorSizes {
   ActorSizes::{
     jobs_in_memory: 0, jobs_active: 0, job_sandboxes: 0, remote_seen_rooms: 0, remote_pending_replies: 0,
     remote_task_procs: 0, event_log_entries: 0, event_log_slots: 0, event_log_bytes: 0, event_streams: 0,
-    turns_active: 0, runners_warm: 0, waiting_timers: 0, wait_pool_held: 0,
+    turns_active: 0, runners_warm: 0, waiting_timers: 0, wait_pool_held: 0, remote_jobs_ends_entries: 0,
+    remote_jobs_notices_entries: 0, remote_jobs_notice_units: 0, shared_events_rows: 0, told_overviews_bytes: 0,
   }
 }
 
@@ -34,7 +35,8 @@ test "actor live: each size told under its own name, only what changed, all take
   let sizes = ActorSizes::{
     jobs_in_memory: 1, jobs_active: 2, job_sandboxes: 3, remote_seen_rooms: 4, remote_pending_replies: 5,
     remote_task_procs: 6, event_log_entries: 7, event_log_slots: 8, event_log_bytes: 9, event_streams: 10,
-    turns_active: 11, runners_warm: 12, waiting_timers: 13, wait_pool_held: 14,
+    turns_active: 11, runners_warm: 12, waiting_timers: 13, wait_pool_held: 14, remote_jobs_ends_entries: 15,
+    remote_jobs_notices_entries: 16, remote_jobs_notice_units: 17, shared_events_rows: 18, told_overviews_bytes: 19,
   }
   live.tell(sizes)
   debug_assert(al_moved(before, sizes), "each under its own name")
@@ -65,7 +67,12 @@ test "actor live: the sizes are those of the remoting's, the owner's and the poo
   let logged = r.events.log.append("e", "{}", base_codec::json_obj([]), clock[0], None)
   owner.waiting.set("chat:c-live", WaitingTimer::{ due_mono_ms: 1L, seconds: 1L })
   let _ = pool.held.fetch_add(1)
+  r.events.set_told_overview("al-overview", "abcde")
   let got = actor_sizes(r, owner, [pool])
+  debug_assert(got.told_overviews_bytes == empty.told_overviews_bytes + 5, "the overviews told")
+  let (ends, noticed, units) = r.jobs_ends.live_sizes()
+  debug_assert(got.remote_jobs_ends_entries == ends && got.remote_jobs_notices_entries == noticed && got.remote_jobs_notice_units == units, "the jobs' ends kept")
+  debug_assert(got.shared_events_rows == (match r.events.shared.told { Some(m) => m.length(); None => 0 }), "the shared rows told")
   debug_assert(got.jobs_in_memory == empty.jobs_in_memory + 1 && got.jobs_active == empty.jobs_active, "the job manager's")
   debug_assert(got.job_sandboxes == empty.job_sandboxes + 1, "sandboxes")
   debug_assert(got.remote_seen_rooms == empty.remote_seen_rooms + 1, "rooms seen")
@@ -84,10 +91,12 @@ test "actor live: the sizes are those of the remoting's, the owner's and the poo
   let _ = r.asks.remove(77L)
   let _ = owner.waiting.remove("chat:c-live")
   let _ = pool.held.fetch_add(-1)
+  r.events.remove_told_overview("al-overview")
   let after = actor_sizes(r, owner, [pool])
   live.tell(after)
   debug_assert(after.job_sandboxes == empty.job_sandboxes && after.remote_seen_rooms == empty.remote_seen_rooms, "let go")
   debug_assert(after.remote_pending_replies == empty.remote_pending_replies && after.waiting_timers == empty.waiting_timers, "let go too")
+  debug_assert(after.told_overviews_bytes == empty.told_overviews_bytes, "the overview let go")
   debug_assert(al_moved(before, after), "told as they are")
   live.forget()
   debug_assert(al_moved(before, al_empty()), "taken back")

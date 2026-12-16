@@ -123,7 +123,8 @@ pub fn bind_page(page : Page, params : codec::Json, ctx : SurfaceContext) -> Pag
       "usage" => Surface::Configuration(Settings::new(Route::Usage, ctx.settings))
       "archive" => Surface::Configuration(Settings::new(Route::Archive, ctx.settings))
       "vault" => Surface::Configuration(Settings::new(Route::Vault, ctx.settings))
-      "completion" => Surface::Configuration(Settings::new(Route::AutoCompletion, ctx.settings))
+      // (the completion rule, gone with the automatic decisions: its old link opens archiving)
+      "completion" => Surface::Configuration(Settings::new(Route::Archiving, ctx.settings))
       _ => Surface::Configuration(Settings::new(Route::Home, ctx.settings))
     }
     Page::Archived => Surface::Configuration(Settings::new(Route::Archive, ctx.settings))

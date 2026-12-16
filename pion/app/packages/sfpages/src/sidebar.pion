@@ -47,6 +47,9 @@ fn sidebar_reset() -> Unit {
   filter_menu_serial.v = -1
   archived_here.set(Option::None)
   archived_n.v = 0
+  flip_reset()
+  fdrag_reset()
+  organize_reset()
 }
 
 ///|
@@ -488,6 +491,8 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
   let archive = match archive { Some(x) => x, None => Option::None }
 
   let in_archive = shown == "archive"
+  let arc_sheet = !in_archive && !in_board && ui::pointing() is .Finger && signals::untracked(fn() { sfbase::arc_sidebar_on(src) })
+  let end : Option[(view::View) -> Unit] = if arc_sheet { Some(fn(h) { arc_filter_clear(h, ws) }) } else { None }
   sf::panel_nodes(sf::t("web-main.filter.chats"), fn(pv, close) {
     let scope_now = fn() -> String {
       if in_archive {
@@ -649,6 +654,10 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
         |> ignore
         return
       }
+      if arc_sheet && !in_pop {
+        arc_filter_list(col, src, ws, scope_now, go, close, from, along, waiting)
+        return
+      }
       // Normal mode: panel root holds one page-1 ProjectListChain and one page-1 TagListChain.
       let proj_chain = sfbase::ProjectListChain::new(ws)
       proj_chain.bind(pv, src)
@@ -656,8 +665,11 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
       tag_chain.bind(pv, src)
       // Section 1: Grouping (list mode only)
       if !in_board {
+        // (the Arc sidebar (实验性功能's arcSidebar) stands in place of the list grouped or not: no grouping chosen, the
+        // look of its rows alone, 全部展开/收起 beside it)
+        let arc_on = signals::untracked(fn() { sfbase::arc_sidebar_on(src) })
         let effective_project = fn() {
-          sfbase::project_filter_of(ws) == sfbase::ProjectFilter::All && sfbase::list_group_by(src, ws) == "project"
+          sfbase::project_filter_of(ws) == sfbase::ProjectFilter::All && (arc_on || sfbase::list_group_by(src, ws) == "project")
         }
         col.box(fn(sec) {
           sec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
@@ -681,7 +693,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
               if in_pop {
                 lbl.min_height(.Is(Some(30.0)), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((0.0, 6.0, 0.0, 0.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
               }
-              sf::words_node(lbl, fn() { sf::t("web-main.board.group_by") }, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+              sf::words_node(lbl, fn() { sf::t(if arc_on { "web-main.folders.display" } else { "web-main.board.group_by" }) }, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
             }, loc="src/sfpages/sidebar.pion@stillfail")
             |> ignore
             head.show(at_once=true, fn() { effective_project() && sfbase::has_grouped_collapse_hook(ws) }, fn(btn_slot) {
@@ -700,38 +712,52 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
             }, loc="src/sfpages/sidebar.pion@stillfail")
           }, loc="src/sfpages/sidebar.pion@stillfail")
           |> ignore
+          if !arc_on {
+            sec.box(fn(seg_wrap) {
+              seg_wrap.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+              // (the grouping chosen, as chosen: a single project's filter holds it off for now, said under it, never
+              // turned back to 不分组 behind the person's back)
+              sf::seg_fill_node(seg_wrap, fn() { [sf::t("web-main.folders.view_time"), sf::t("web-main.folders.view_folders")] }, fn() { if sfbase::list_group_by(src, ws) == "project" { 1 } else { 0 } }, fn(i) {
+                if i == 1 {
+                  signals::start_batch()
+                  let was = sfbase::project_filter_of(ws)
+                  let group_was = sfbase::list_group_by(src, ws)
+                  if was != sfbase::ProjectFilter::All {
+                    sfbase::set_project_filter(ws, sfbase::ProjectFilter::All)
+                    // (the filter it let go of said, and given back on 撤销 with the grouping as it was)
+                    sfbase::toast_later(sf::t("web-main.projects.filter_cleared_for_group"), action=sf::t("android-chat.marks.undo"), run=fn() {
+                      signals::start_batch()
+                      sfbase::set_list_group_by(src, ws, group_was)
+                      sfbase::set_project_filter(ws, was)
+                      signals::end_batch()
+                    })
+                  }
+                  sfbase::set_list_group_by(src, ws, "project")
+                  signals::end_batch()
+                } else {
+                  sfbase::set_list_group_by(src, ws, "")
+                }
+              }, said=sf::t("web-main.board.group_by"), loc="src/sfpages/sidebar.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/sidebar.pion@stillfail")
+            |> ignore
+            sec.show(fn() { sfbase::project_filter_of(ws) != sfbase::ProjectFilter::All }, fn(h) {
+              h.padding(.Is((body_px + cvp_in, 6.0, body_px + cvp_in, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+              sf::words_node(h, fn() { sf::t(if sfbase::list_group_by(src, ws) == "project" { "web-main.projects.group_held_by_filter" } else { "web-main.projects.group_by_project_clears_filter" }) }, fn() { cvp_hint_look }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+            }, loc="src/sfpages/sidebar.pion@stillfail")
+            // (under the grouping, whichever it is: the rows a line each, their titles alone, or the standard two)
+            sec.box(fn(dh) {
+              dh.padding(.Is((body_px + cvp_in, 8.0, body_px + cvp_in, 2.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+              sf::words_node(dh, fn() { sf::t("web-main.folders.display") }, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+            }, loc="src/sfpages/sidebar.pion@stillfail")
+            |> ignore
+          }
           sec.box(fn(seg_wrap) {
             seg_wrap.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-            // (the grouping chosen, as chosen: a single project's filter holds it off for now, said under it, never
-            // turned back to 不分组 behind the person's back)
-            sf::seg_fill_node(seg_wrap, fn() { [sf::t("web-main.projects.group_by_time"), sf::t("web-main.projects.group_by_project")] }, fn() { if sfbase::list_group_by(src, ws) == "project" { 1 } else { 0 } }, fn(i) {
-              if i == 1 {
-                signals::start_batch()
-                let was = sfbase::project_filter_of(ws)
-                let group_was = sfbase::list_group_by(src, ws)
-                if was != sfbase::ProjectFilter::All {
-                  sfbase::set_project_filter(ws, sfbase::ProjectFilter::All)
-                  // (the filter it let go of said, and given back on 撤销 with the grouping as it was)
-                  sfbase::toast_later(sf::t("web-main.projects.filter_cleared_for_group"), action=sf::t("android-chat.marks.undo"), run=fn() {
-                    signals::start_batch()
-                    sfbase::set_list_group_by(src, ws, group_was)
-                    sfbase::set_project_filter(ws, was)
-                    signals::end_batch()
-                  })
-                }
-                sfbase::set_list_group_by(src, ws, "project")
-                signals::end_batch()
-              } else {
-                sfbase::set_list_group_by(src, ws, "")
-              }
-            }, said=sf::t("web-main.board.group_by"), loc="src/sfpages/sidebar.pion@stillfail")
+            sf::seg_fill_node(seg_wrap, fn() { [sf::t("web-main.folders.display_standard"), sf::t("web-main.folders.display_compact")] }, fn() { if sfbase::list_compact(src) { 1 } else { 0 } }, fn(i) { sfbase::set_list_compact(src, i == 1) }, said=sf::t("web-main.folders.display"), loc="src/sfpages/sidebar.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/sidebar.pion@stillfail")
           |> ignore
-          sec.show(fn() { sfbase::project_filter_of(ws) != sfbase::ProjectFilter::All }, fn(h) {
-            h.padding(.Is((body_px + cvp_in, 6.0, body_px + cvp_in, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-            sf::words_node(h, fn() { sf::t(if sfbase::list_group_by(src, ws) == "project" { "web-main.projects.group_held_by_filter" } else { "web-main.projects.group_by_project_clears_filter" }) }, fn() { cvp_hint_look }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-          }, loc="src/sfpages/sidebar.pion@stillfail")
         }, loc="src/sfpages/sidebar.pion@stillfail")
         |> ignore
         cvp_rule_node(col)
@@ -938,7 +964,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
       |> ignore
     }, loc="src/sfpages/sidebar.pion@stillfail")
     |> ignore
-  }, from=from, w=cvp_panel_w, heads_itself=true, hugs=true, along=along)
+  }, from=from, w=cvp_panel_w, heads_itself=true, hugs=true, along=along, head_end?=end)
   filter_menu_serial.v = sf::last_presented()
   filter_menu_opened.set(filter_menu_opened.untracked() + 1)
 }
@@ -946,16 +972,19 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
 ///|
 /// Open park-safe searchable project filter picker panel (`ProjectListChain`).
 /// Shared by `chats_view_panel`'s "更多项目 >" (returns via `panel_back()`) and `active_filter_bar_node` pills (closes).
-fn open_project_filter_panel(src : sfbase::Source, ws : String, from : sf::Anchor, along? : view::Along, from_menu? : Bool) -> Unit {
+fn open_project_filter_panel(src : sfbase::Source, ws : String, from : sf::Anchor, along? : view::Along, from_menu? : Bool, current? : () -> sfbase::ProjectFilter, choose? : (sfbase::ProjectFilter) -> Unit, fixed_check? : Bool) -> Unit {
   let along = match along { Some(v2) => v2, None => .End }
-  let from_menu = match from_menu { Some(v2) => v2, None => false }
+  // Custom pickers track their own opener rather than the sidebar menu.
+  let track_sidebar = from_menu.unwrap_or(false) && choose.is_none()
 
+  let cur = current.unwrap_or(fn() { sfbase::project_filter_of(ws) })
+  let select = choose.unwrap_or(fn(next) { sfbase::set_project_filter(ws, next) })
   let query : signals::Signal[String] = signals::signal("")
   let field = ui::Field::new()
   let prev_serial = filter_menu_serial.v
   let sub_serial : signals::Ref[Int] = signals::ref_new(-1)
   sf::panel_nodes(sf::t("web-main.projects.filter_project"), fn(pv, close) {
-    if from_menu {
+    if track_sidebar {
       pv.owns(fn() {
         if filter_menu_serial.v == sub_serial.v {
           filter_menu_serial.v = prev_serial
@@ -1014,25 +1043,24 @@ fn open_project_filter_panel(src : sfbase::Source, ws : String, from : sf::Ancho
           out
         }
         sf::panel_list_node(list_host, keys, est=44.0, fills=true, fn(r, k) {
-          let cur = fn() { sfbase::project_filter_of(ws) }
           if k == "all" {
             sf::action_box_node(r, fn() { sf::t("web-main.projects.filter_all") }, fn(_) {
-              sfbase::set_project_filter(ws, sfbase::ProjectFilter::All)
+              select(sfbase::ProjectFilter::All)
               finish()
             }, fn(row) {
               row.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
               sf::words_node(row, fn() { sf::t("web-main.projects.filter_all") }, fn() { proj_row_name }, loc="src/sfpages/sidebar.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-              row.show(fn() { cur() == sfbase::ProjectFilter::All }, fn(ck) { sf::icon_node(ck, "check", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/sidebar.pion@stillfail") |> ignore }, loc="src/sfpages/sidebar.pion@stillfail")
+              filter_choice_check(row, fn() { cur() == sfbase::ProjectFilter::All }, fixed_check.unwrap_or(false))
             }, loc="src/sfpages/sidebar.pion@stillfail")
             |> ignore
           } else if k == "unclassified" {
             sf::action_box_node(r, fn() { sf::t("web-main.projects.unclassified") }, fn(_) {
-              sfbase::set_project_filter(ws, .Unclassified)
+              select(.Unclassified)
               finish()
             }, fn(row) {
               row.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
               sf::words_node(row, fn() { sf::t("web-main.projects.unclassified") }, fn() { proj_row_name }, loc="src/sfpages/sidebar.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-              row.show(fn() { cur() == sfbase::ProjectFilter::Unclassified }, fn(ck) { sf::icon_node(ck, "check", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/sidebar.pion@stillfail") |> ignore }, loc="src/sfpages/sidebar.pion@stillfail")
+              filter_choice_check(row, fn() { cur() == sfbase::ProjectFilter::Unclassified }, fixed_check.unwrap_or(false))
             }, loc="src/sfpages/sidebar.pion@stillfail")
             |> ignore
           } else if k == "sep" {
@@ -1077,14 +1105,14 @@ fn open_project_filter_panel(src : sfbase::Source, ws : String, from : sf::Ancho
           } else if k.starts_with("p/") {
             let pname = utf16::exact_view(k, start=2)
             sf::action_box_node(r, fn() { pname }, fn(_) {
-              sfbase::set_project_filter(ws, .Named(pname))
+              select(.Named(pname))
               finish()
             }, fn(row) {
               row.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(proj_s2), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
               sf::words_node(row, fn() { pname }, fn() { proj_row_name }, loc="src/sfpages/sidebar.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail").cuts(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
               sf::words_node(row, fn() { collections::opt_map_or(collections::arr_iter(snap().items).find_first(fn(x) { x.name == pname }), "", fn(x) { x.chat_count.to_string() }) }, fn() { proj_row_count }, loc="src/sfpages/sidebar.pion@stillfail")
               |> ignore
-              row.show(fn() { cur() == sfbase::ProjectFilter::Named(pname) }, fn(ck) { sf::icon_node(ck, "check", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/sidebar.pion@stillfail") |> ignore }, loc="src/sfpages/sidebar.pion@stillfail")
+              filter_choice_check(row, fn() { cur() == sfbase::ProjectFilter::Named(pname) }, fixed_check.unwrap_or(false))
             }, loc="src/sfpages/sidebar.pion@stillfail")
             |> ignore
           }
@@ -1093,8 +1121,8 @@ fn open_project_filter_panel(src : sfbase::Source, ws : String, from : sf::Ancho
       }, loc="src/sfpages/sidebar.pion@stillfail")
     }, loc="src/sfpages/sidebar.pion@stillfail")
     |> ignore
-  }, from=from, w=cvp_panel_w, along=along)
-  if from_menu {
+  }, from=from, w=cvp_panel_w, along=along, tall=if choose.is_none() { 0.0 } else if sf::theme().chat_list.keys { 0.45 } else { 0.65 })
+  if track_sidebar {
     sub_serial.v = sf::last_presented()
     filter_menu_serial.v = sub_serial.v
   }
@@ -1103,7 +1131,7 @@ fn open_project_filter_panel(src : sfbase::Source, ws : String, from : sf::Ancho
 ///|
 /// Open park-safe searchable tag filter picker panel (`TagListChain`).
 /// Shared by `chats_view_panel`'s "更多标签 >" (returns via `panel_back()`) and `active_filter_bar_node` pills (closes).
-fn open_tag_filter_panel(src : sfbase::Source, ws : String, from : sf::Anchor, along? : view::Along, from_menu? : Bool) -> Unit {
+fn open_tag_filter_panel(src : sfbase::Source, ws : String, from : sf::Anchor, along? : view::Along, from_menu? : Bool, fixed_check? : Bool) -> Unit {
   let along = match along { Some(v2) => v2, None => .End }
   let from_menu = match from_menu { Some(v2) => v2, None => false }
 
@@ -1180,7 +1208,7 @@ fn open_tag_filter_panel(src : sfbase::Source, ws : String, from : sf::Anchor, a
             }, fn(row) {
               row.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
               sf::words_node(row, fn() { sf::t("web-main.projects.filter_all") }, fn() { proj_row_name }, loc="src/sfpages/sidebar.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-              row.show(fn() { cur() is Option::None }, fn(ck) { sf::icon_node(ck, "check", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/sidebar.pion@stillfail") |> ignore }, loc="src/sfpages/sidebar.pion@stillfail")
+              filter_choice_check(row, fn() { cur() is Option::None }, fixed_check.unwrap_or(false))
             }, loc="src/sfpages/sidebar.pion@stillfail")
             |> ignore
           } else if k == "sep" {
@@ -1239,7 +1267,7 @@ fn open_tag_filter_panel(src : sfbase::Source, ws : String, from : sf::Anchor, a
               sf::words_node(row, fn() { "#" + tname }, fn() { proj_row_name }, loc="src/sfpages/sidebar.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail").cuts(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
               sf::words_node(row, fn() { collections::opt_map_or(collections::arr_iter(snap().items).find_first(fn(x) { x.tag == tname }), "", fn(x) { x.chat_count.to_string() }) }, fn() { proj_row_count }, loc="src/sfpages/sidebar.pion@stillfail")
               |> ignore
-              row.show(fn() { cur() == Some(tname) }, fn(ck) { sf::icon_node(ck, "check", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/sidebar.pion@stillfail") |> ignore }, loc="src/sfpages/sidebar.pion@stillfail")
+              filter_choice_check(row, fn() { cur() == Some(tname) }, fixed_check.unwrap_or(false))
             }, loc="src/sfpages/sidebar.pion@stillfail")
             |> ignore
           }
@@ -1364,5 +1392,23 @@ pub fn board_filter_go(src : sfbase::Source, w : sfbase::Workspace, f : String, 
     }
     "archive" => archive()
     _ => ()
+  }
+}
+
+///|
+/// On the touch sheet a picker stays visible as it slides back. Reserve the
+/// check column so the count and name stay still throughout the transition.
+fn filter_choice_check(row : view::View, picked : () -> Bool, fixed : Bool) -> Unit {
+  if fixed {
+    row.box(fn(slot) {
+      slot.width(.Is(Some(14.0))).height(.Is(Some(14.0))) |> ignore
+      slot.show(at_once=true, picked, fn(mark) {
+        sf::icon_node(mark, "check", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+      })
+    }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+  } else {
+    row.show(picked, fn(ck) {
+      sf::icon_node(ck, "check", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+    }, loc="src/sfpages/sidebar.pion@stillfail")
   }
 }

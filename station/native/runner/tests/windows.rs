@@ -20,11 +20,13 @@ use windows_sys::Win32::System::Threading::{
     WaitForSingleObject,
 };
 
-const BIN: &str = env!("CARGO_BIN_EXE_stillfail-runner");
+fn bin() -> String {
+    std::env::var("STILLFAIL_RUNNER_TEST_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_stillfail-runner").into())
+}
 
 /// The runner as a command, Windows on ARM64's ghostty-vt.dll found on its PATH (runner/build.rs GHOSTTY_VT_BIN_DIR).
 fn runner_command() -> Command {
-    let mut command = Command::new(BIN);
+    let mut command = Command::new(bin());
     command.env("PATH", runner_path(None));
     command
 }
@@ -430,7 +432,7 @@ fn the_runner_and_its_agent_outlive_the_process_that_started_it() {
     let mut starter = Command::new("cmd")
         .args(["/d", "/c"])
         // Quoted whole: cmd takes the outer quotes off (more than two quotes in all).
-        .raw_arg(format!("\"\"{BIN}\" --dir {} --id a -- cmd /d /c \"set /p x=& call echo got %x%\"& ping -n 600 127.0.0.1 >nul\"", dir.display()))
+        .raw_arg(format!("\"\"{}\" --dir {} --id a -- cmd /d /c \"set /p x=& call echo got %x%\"& ping -n 600 127.0.0.1 >nul\"", bin(), dir.display()))
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -642,7 +644,7 @@ fn a_pty_runs_a_program_in_conpty_and_answers_its_screen_and_resize() {
     let runner = Runner::start_with(
         "conpty",
         &["--pty", "60x18"],
-        &cmd("echo CONPTY_READY& set /p line=& echo GOT:%line%"),
+        &cmd("echo CONPTY_READY& set /p line=& call echo GOT:%line%"),
     );
     assert_eq!(runner.info["pty"], json!(true));
     assert_eq!(runner.info["cols"], json!(60));
@@ -684,7 +686,7 @@ fn relay_pty_runs_a_program_on_a_conpty_of_the_size_asked_on_the_runners_pipes()
     // runner's stdout, the runner's stdin typed into it.
     let mut child = runner_command()
         .args(["--relay-pty", "--size", "1000x40"])
-        .args(cmd("mode con & set /p line=code: & echo GOT:%line%"))
+        .args(cmd("mode con & set /p line=code: & call echo GOT:%line%"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -774,8 +776,26 @@ fn suspended(pid: u32) -> Vec<u32> {
 /// processes of a unit in one call.
 #[test]
 fn suspend_holds_every_thread_and_resume_lets_them_go() {
-    let start = || Command::new("ping").args(["-n", "600", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
-    let (mut a, mut b) = (start(), start());
+    let start = || {
+        let mut child = Command::new("ping").args(["-n", "600", "127.0.0.1"]).stdout(Stdio::piped()).spawn().unwrap();
+        // Wait until ping finishes loader/Winsock/thread-pool startup and prints its first reply
+        // so NtSuspendProcess does not race with concurrent startup thread insertion.
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        let mut seen = 0;
+        while out.read_line(&mut line).unwrap() > 0 {
+            if line.contains("127.0.0.1") {
+                seen += 1;
+                if seen == 2 {
+                    break;
+                }
+            }
+            line.clear();
+        }
+        assert_eq!(seen, 2, "ping exited before its first reply");
+        (child, out)
+    };
+    let ((mut a, _a_out), (mut b, _b_out)) = (start(), start());
     let pids = [a.id().to_string(), b.id().to_string()];
     let status = |flag: &str, pids: &[String]| runner_command().arg(flag).args(pids).status().unwrap().code();
     assert_eq!(status("--suspend", &pids), Some(0));

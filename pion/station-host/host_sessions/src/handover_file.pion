@@ -437,7 +437,7 @@ fn reconcile_claimed_handover(db : sql_db::Db, handed : ClaimedHandover) -> Unit
         let _ = handed.tools_unheard.remove(key)
         let _ = handed.tools_restarts.remove(key)
         let _ = handed.tools_retry_ms.remove(key)
-        match db.first("SELECT t.id FROM turns t JOIN sessions s ON s.key = t.session_key WHERE t.session_key=?1 AND s.running=1 AND s.archived_at IS NULL AND t.ended_at IS NULL ORDER BY t.started_at DESC LIMIT 1", [base_codec::json_str(key)]) {
+        match db.first("SELECT t.id FROM turns t JOIN sessions s ON s.key = t.session_key WHERE t.session_key=?1 AND s.running=1 AND s.archived_at IS NULL AND t.ended_at IS NULL ORDER BY +t.started_at DESC LIMIT 1", [base_codec::json_str(key)]) {
           Ok(Some(r)) => {
             let live_tid = text_column(r, "id")
             if live_tid != "" {
@@ -460,7 +460,7 @@ fn reconcile_claimed_handover(db : sql_db::Db, handed : ClaimedHandover) -> Unit
   for key in handed.agents.keys() { agent_keys.push(key) }
   for key in agent_keys {
     if handed.turns.contains(key) { continue }
-    match db.first("SELECT t.id FROM turns t JOIN sessions s ON s.key = t.session_key WHERE t.session_key=?1 AND s.running=1 AND s.archived_at IS NULL AND t.ended_at IS NULL ORDER BY t.started_at DESC LIMIT 1", [base_codec::json_str(key)]) {
+    match db.first("SELECT t.id FROM turns t JOIN sessions s ON s.key = t.session_key WHERE t.session_key=?1 AND s.running=1 AND s.archived_at IS NULL AND t.ended_at IS NULL ORDER BY +t.started_at DESC LIMIT 1", [base_codec::json_str(key)]) {
       Ok(Some(r)) => {
         let live_tid = text_column(r, "id")
         if live_tid != "" {

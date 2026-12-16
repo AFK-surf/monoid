@@ -44,14 +44,14 @@
 //    `DISPATCHERS` and every function they hand the name to, and the names a function handed what is after a prefix
 //    takes, `NAME_READ_OTHERWISE`'s `rest`) is classed once in `scripts/write-classes.json` by how it is
 //    shown: `put` (shown at once over its station's overview or agents' memory, `cc_puts.pion`), `watermark` (a read
-//    mark shown at once), `outbox` (a message kept and sent behind), `overlay` (a chat's row, or a workspace's name,
-//    changed at once over what was said), `carried` (a record kept here and carried to the stations, or the operation
-//    that carries one), `server` (shown only as its station or the cloud answers,
-//    each under the reason why), `todo` (could be shown at once and is not yet: at most `TODO_MOST`, which only falls),
+//    mark shown at once), `outbox` (a message kept and sent behind), `overlay` (a chat's row, a workspace's name, or a
+//    station's software under way, `BEGUN_OPS`, changed at once over what was said), `carried` (a record kept here and
+//    carried to the stations, or the operation that carries one), `server` (shown only as its station or the cloud
+//    answers, each under the reason why), `todo` (could be shown at once and is not yet: at most `TODO_MOST`, which only falls),
 //    `read` (asks, changes nothing), `local` (this device's alone) or `stream` (live input to an open view). An
 //    operation in none, in two, or named nowhere fails, as does a `server` reason left empty and a `put` that
-//    `cc_put_specs.pion`'s `PUT_OPS` does not name (or the other way): a write is never left waiting on its station
-//    without having been decided so.
+//    `cc_put_specs.pion`'s `PUT_OPS` does not name (or the other way), or a `BEGUN_OPS` no `overlay`: a write is never
+//    left waiting on its station without having been decided so.
 //    Each place a function handed the name says it is read: a `match` of it, an `==` or `!=`, a `let` of it as it is
 //    (read as that one too), a call handing it on, a request's pattern binding it, a refusal's `message`; another
 //    form fails unless `NAME_READ_OTHERWISE` lists that form for that function (`OTHERWISE_FORMS`) and says why no
@@ -82,7 +82,7 @@
 //
 // 12. A person's lock and a moved workspace's state are verified through the core's one strict cache of signatures
 //    checked (`ClientCore::verified_person_crypto`, `vault_core::person_lock_crypto(cache=…)`): no production source
-//    outside the test driver `packages/parity_cli` calls `native_person_crypto`, `views_person_crypto` or an uncached
+//    outside the test driver `packages/core_gate` calls `native_person_crypto`, `views_person_crypto` or an uncached
 //    `person_lock_crypto()` / `person_lock_crypto(cache=None)` / `person_lock_crypto(cache=Option::None)`, except inside
 //    the definitions of `native_person_crypto`, `views_person_crypto` and `person_lock_crypto` themselves, so each
 //    signature is checked once a core, not again each time a chain is folded.
@@ -105,12 +105,41 @@
 //    or parameter no station serves (`NEVER_SERVED`: a message's edit route, a card's answer route, `/events?after=`).
 //
 // 16. No production source under `packages/` but `packages/views/src/titles_view.pion` (generated catalogs aside) names
-//    `"core-views.new_chat"` outside a `//` comment: what a chat no one named is called is said there alone
-//    (`chat_untitled`, `chat_row_title`, `chat_view_title`, …), so no page works out a title of its own again.
+//    `"core-views.new_chat"` outside a `//` comment (a string holding `//` hides nothing after it): what a chat no one
+//    named is called is said there alone (`chat_untitled`, `chat_row_title`, `chat_view_title`, …), so no page works out
+//    a title of its own again, and nothing kept says it. No source of `packages/views/src` or `packages/present/src` but
+//    `NAMED_READERS` reads a row's raw `"named"` (`json_get`, `cj_at`, `shared_field`; `NAMED_OTHER` names those whose
+//    `"named"` is no chat's): a station's row is put in words once, as it comes (`normalize_station_chat_row`).
+//
+// 17. SQLite must serve the two outline reads from entry_person alone. Node's SQLite can cover
+//     JSON expressions even on runners whose system SQLite predates that optimization.
+//
+// 18. A control the app ships (`sf::button_node`, `sf::action_box_node`, `sf::icon_button_node`, `sf::text_action_node`
+//    in a production source of a package `stillfail` depends on) shows a write of its own on its way: a press never
+//    answered by nothing. One whose `disabled=` names its write on its way (a name with a word of `R18_INFLIGHT`'s,
+//    `busy`, `saving`, `row_busy`, or `is_doing(`) and one whose call names a `server` write of `write-classes.json` (a
+//    station's or the cloud's alone, never shown at once; one named in a comment is none) each say it: `busy=` (a
+//    button's ring; one always false is none), a ring or a doing mark in it, or on the lines just before it under a
+//    condition naming a write on its way (`spinner_node`, `doing_mark_node`, `progress_node`), or its words while it is
+//    (`if saving() { sf::t(…) }`); never a `disabled=` alone, which draws a still control. A control beside the one that
+//    acts (Cancel, Close, Clear, Back: its words' key ends so, `R18_COMPANION`) is kept still while the other turns. The
+//    few whose feedback is elsewhere (the page shown at once, the row it acts on) are each in `R18_ELSEWHERE`, by their
+//    file and words, with where; it only falls (`R18_ELSEWHERE_MOST`), and an entry no control has fails. A menu's item
+//    (`sf::menu_item_of`) shuts the menu as it is pressed, so one whose call (or a `let … = fn` of its file it hands
+//    on, a `confirm` in it too) names a `server` write shows that write where it acts instead: a page or row of the
+//    app's shipped sources shows that write on its way (its name, or a `let` naming it, in a doing mark, ring or bar,
+//    a `busy=`, or words under `if`), else it opens what acts (`further=`) or says at once (`toast_later(`). Those
+//    showing it nowhere yet are each in `R18_MENU_OWED` by file and write; it only falls (`R18_MENU_OWED_MOST`).
+//
+// 19. Every event `ClientCore::station_memory_told` (`packages/sync/src/cc_station_reads.pion`) takes by its name
+//    (`name == "…"`) is one `is_memory_event` (`packages/sync/src/station_events.pion`) hands it, but those the stream
+//    makes itself and hands it otherwise (`MEMORY_MADE`): an event taken there and not let through is dropped on the
+//    stream unseen. Each of `MEMORY_MADE` is one it takes, or its entry goes.
 //
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
 import fs from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -198,7 +227,49 @@ const PROTOCOL_SRC = "packages/protocol/src/protocol.pion";
 const NEVER_SERVED = [[/\/messages\/.*\/edit/, "edit-route"], [/\/cards\/.*\/answer/, "card-answer-route"], [/\/events\?after=/, "events-after-param"]];
 // Rule 16: the one source that may say what a chat no one named is called.
 const TITLES_SRC = "packages/views/src/titles_view.pion";
+// Rule 19: the events the stream makes itself and hands `station_memory_told` past `is_memory_event`, each with where.
+const MEMORY_MADE = {
+  "moves-current": "station_events_stream.pion: a burst that made a move current",
+  "overview-pace": "overview_replay.pion: an overview whose pace moved",
+  "chat-moved": "station_events_stream.pion: a move kept (`keep_moved_event`) as it commits",
+  "session-came": "station_events_stream.pion: a session come from another station",
+  "live-rates-opened": "station_events_stream.pion: a stream opened, its live rates asked again",
+};
+const MEMORY_TOLD = { file: "packages/sync/src/cc_station_reads.pion", fn: "ClientCore::station_memory_told" };
+const MEMORY_GATE = { file: "packages/sync/src/station_events.pion", fn: "is_memory_event" };
+// Rule 18: the controls, what names a write on its way, the words of a control beside the one that acts, and the
+// controls whose feedback is elsewhere (`<package>/src/<file>#<its words' key>`: where), which only fall.
+const R18_CONTROLS = ["button_node", "action_box_node", "icon_button_node", "text_action_node"];
+const R18_INFLIGHT = /(?<![A-Za-z0-9_])(?:[a-z0-9]+_)*(?:busy|doing|saving|checking|testing|stopping|updating|sending|submitting|removing|deleting|installing|switching|working|retiring|restoring|joining|signing|verifying|connecting|uploading|approving|pending)(?:_[a-z0-9]+)*(?![A-Za-z0-9_])|\bis_doing\s*\(/g;
+const R18_COMPANION = /"[a-zA-Z0-9-]+(?:\.[A-Za-z0-9]+)*\.(?:cancel|close|clear|back|notNow|later|skip|dismiss)"/;
+const R18_ELSEWHERE = {
+  "sfpages/src/projects_page.pion#web-pages.projects.draft_reload": "reads the project again; the overwrite beside it turns while the save is on its way",
+  "sfpages/src/projects_page.pion#web-pages.projects.refs_add": "adds to the draft here alone; the save turns on its own button",
+  "sfpages/src/profiles_batch.pion#web-pages.profiles.manage.more": "opens the batch's menu; the share or delete it asked turns on its own button",
+  "sfpages/src/publish.pion#web-pages.chat.publish.deselectAll": "chooses here alone; publishing turns on its own button",
+  "sfpages/src/station_copies_node.pion#web-pages.stations.copies.s3Edit": "opens the target's form; its delete beside it and the form's save turn",
+  "sfpages/src/news_node.pion#web-main.restartInterrupted.resumeAll": "shown at once: the card leaves as pressed (restart_interrupted_gone), back with why where refused",
+  "sfpages/src/news_node.pion#web-main.restartInterrupted.dismissAll": "shown at once: the card leaves as pressed (restart_interrupted_gone), back with why where refused",
+  "sfpages/src/connect.pion#web-pages.connect.moveDo": "goes back to the connects at once, where the connect is the other station's",
+};
+const R18_ELSEWHERE_MOST = 8;
+// Rule 18: the menus' items naming a `server` write the app shows nowhere on its way (`<package>/src/<file>#<write>`:
+// what it owes), which only fall.
+const R18_MENU_OWED = {
+  "sfpages/src/hub_connect.pion#connect.hubVerify": "said only as answered",
+  "sfpages/src/hub_connect.pion#connect.hubReconnect": "said only as answered",
+  "sfpages/src/hub_connect.pion#connect.hubUpsert": "said only as answered",
+  "sfpages/src/hub_connect.pion#connect.hubDelete": "said only as answered",
+  "sfpages/src/station_mcp_node.pion#mcpServers.save": "said only as answered",
+  "sfpages/src/station_mcp_node.pion#mcpServers.reload": "said only as answered",
+  "sfpages/src/station_page.pion#station.restart": "said only as answered",
+};
+const R18_MENU_OWED_MOST = 7;
 const NEW_CHAT_KEY = '"core-views.new_chat"';
+// Rule 16: the sources that read a station row's `named` (what it is called) and put the row in words.
+const NAMED_READERS = ["packages/views/src/titles_view.pion", "packages/views/src/station_row_norm.pion"];
+// Rule 16: sources whose `"named"` is no chat row's, each with what it is.
+const NAMED_OTHER = { "packages/present/src/present_profile.pion": "a profile's models it named" };
 // The app's packages (rule 6): what it ships is read of them.
 const appRoot = path.resolve(root, "..", "app", "packages");
 // `pion/rules`, whose tests CI runs with `--release` alone (`pion-ui.yml`), so held to the same `debug_assert` rule.
@@ -264,11 +335,31 @@ function codeOnly(text) {
   return code;
 }
 
-function codeOnlyOf(text) {
+/// `text` with its comments alone blanked, its strings kept as they stand (`codeOnlyOf`'s reading of where each begins
+/// and ends): what a rule naming a string literal reads, so a `//` in a string (`"https://…"`) hides nothing after it.
+/// `raw`: `#|` raw string lines kept too (a rule naming a literal reads them), else blanked as no code calls in them.
+const WITH_STRINGS = new Map();
+const WITH_STRINGS_NO_RAW = new Map();
+
+function withStrings(text, raw = true) {
+  const kept = raw ? WITH_STRINGS : WITH_STRINGS_NO_RAW;
+  let code = kept.get(text);
+  if (code === undefined) {
+    code = codeOnlyOf(text, true, raw);
+    kept.set(text, code);
+  }
+  return code;
+}
+
+function codeOnlyOf(text, keepStrings = false, keepRaw = true) {
   const n = text.length;
   const out = text.split("");
-  const blank = (from, to) => {
+  const blankAny = (from, to) => {
     for (let k = from; k < to; k++) if (out[k] !== "\n") out[k] = " ";
+  };
+  // (a string's words: blanked unless they are kept)
+  const blank = (from, to) => {
+    if (!keepStrings) blankAny(from, to);
   };
   // A string's words from `p` (after its `"`, or after the `}` that closed an interpolation): where they end, and how.
   const words = (p) => {
@@ -290,14 +381,15 @@ function codeOnlyOf(text) {
   let i = 0;
   if (text.startsWith("#!") && text[2] !== "[") {
     while (i < n && text[i] !== "\n") i++;
-    blank(0, i);
+    blankAny(0, i);
   }
   while (i < n) {
     const ch = text[i];
     if ((ch === "/" && text[i + 1] === "/") || (ch === "#" && text[i + 1] === "|")) {
       const from = i;
       while (i < n && text[i] !== "\n") i++;
-      blank(from, i);
+      if (ch === "/" || !keepRaw) blankAny(from, i);
+      else blank(from, i);
       continue;
     }
     if (ch === "'" || (ch === "b" && text[i + 1] === "'" && !/[A-Za-z0-9_]/.test(text[i - 1] ?? ""))) {
@@ -838,7 +930,7 @@ const NAME_READ_OTHERWISE = {
   coalesce_key: { forms: ["words"], why: "keys an in-flight ask by its call name, station and profile id, answering nothing by it" },
 };
 // Test drivers, answering no app (`pion/client-core/AGENTS.md`).
-const GATE_DRIVERS = ["packages/parity_cli/", "packages/core_gate/", "packages/gate_frame/"];
+const GATE_DRIVERS = ["packages/core_gate/"];
 const DRIVERS = [...GATE_DRIVERS, "packages/live_shell_smoke/", "packages/alloc_gate/"];
 const CALL_NAME = /^[a-z][A-Za-z0-9]*(\.[A-Za-z0-9]+)*$/;
 
@@ -1152,7 +1244,7 @@ function operationNames(opsText, ...answered) {
 }
 
 /// Rule 7: what `classes` (write-classes.json) gets wrong of `names`, and of `putOps` (`PUT_OPS`).
-function checkWriteClasses(classes, names, putOps, todoMost = TODO_MOST) {
+function checkWriteClasses(classes, names, putOps, todoMost = TODO_MOST, begunOps = new Set()) {
   const errors = [];
   const at = new Map();
   for (const [kind, v] of Object.entries(classes)) {
@@ -1178,6 +1270,8 @@ function checkWriteClasses(classes, names, putOps, todoMost = TODO_MOST) {
   const put = new Set(classes.put ?? []);
   for (const n of putOps) if (!put.has(n)) errors.push(`cc_put_specs.pion: PUT_OPS names \`${n}\`, not a \`put\` in write-classes.json`);
   for (const n of put) if (!putOps.has(n)) errors.push(`write-classes.json: \`${n}\` is a \`put\` PUT_OPS does not name`);
+  const overlay = new Set(classes.overlay ?? []);
+  for (const n of begunOps) if (!overlay.has(n)) errors.push(`cc_put_specs.pion: BEGUN_OPS names \`${n}\`, not an \`overlay\` in write-classes.json (shown under way at once, cc_puts_begun.pion)`);
   return errors;
 }
 
@@ -1267,6 +1361,31 @@ function checkSessionTopics(text) {
   return [`${PROTOCOL_SRC}: the topics addressed to a session are ${JSON.stringify(got)}, not ${JSON.stringify(SESSION_TOPICS)} (SESSION_TOPICS): decide a topic added or taken away there too`];
 }
 
+/// Rule 19: the names `name == "…"` (or `"…" == name`) compares in function `fn` of `text` (its comments aside, never
+/// another value's `.name`), or null where none is.
+function namesCompared(text, fn) {
+  const body = fnBodyOf(withoutLineComments(text), fn);
+  if (body === null) return null;
+  return new Set([...body.matchAll(/(?<![.\w])name\s*==\s*"([^"]+)"|"([^"]+)"\s*==\s*name(?![.\w])/g)].map((m) => m[1] ?? m[2]));
+}
+
+/// Rule 19: each event `station_memory_told` (`toldText`) takes that `is_memory_event` (`gateText`) lets through to it
+/// nowhere, and each of `made` it takes not.
+function checkMemoryEvents(toldText, gateText, made = MEMORY_MADE) {
+  const told = namesCompared(toldText, MEMORY_TOLD.fn);
+  const gate = namesCompared(gateText, MEMORY_GATE.fn);
+  if (told === null) return [`${MEMORY_TOLD.file}: \`${MEMORY_TOLD.fn}\` not found`];
+  if (gate === null) return [`${MEMORY_GATE.file}: \`${MEMORY_GATE.fn}\` not found`];
+  const errors = [];
+  for (const n of told) {
+    if (!gate.has(n) && !Object.hasOwn(made, n)) errors.push(`${MEMORY_GATE.file}: \`${MEMORY_GATE.fn}\` lets no "${n}" through, which \`${MEMORY_TOLD.fn}\` takes: the stream drops it unseen (add it there, or to MEMORY_MADE where the stream makes it itself)`);
+  }
+  for (const n of Object.keys(made)) {
+    if (!told.has(n)) errors.push(`check-structure.mjs: MEMORY_MADE's "${n}" is taken by \`${MEMORY_TOLD.fn}\` nowhere: take it out`);
+  }
+  return errors;
+}
+
 /// Rule 15: every `.pion`, `.c` and `.h` file under `base`, by its path under it.
 function routedSources(base = root) {
   const out = [];
@@ -1294,21 +1413,526 @@ function checkNeverServed(files, read) {
   return errors;
 }
 
-/// Rule 16: each production source but `TITLES_SRC` and the generated catalogs naming `NEW_CHAT_KEY`.
+/// Rule 16: each production source but `TITLES_SRC` and the generated catalogs naming `NEW_CHAT_KEY` in its code or
+/// strings (never a comment's words: `withStrings`), and each view or present source but `NAMED_READERS` reading a row's
+/// raw `"named"` (`namedReads`).
 function checkChatTitles(files, read) {
   const errors = [];
   for (const rel of files) {
     if (rel === TITLES_SRC || /^packages\/i18n\/src\/catalog_gen[^/]*\.pion$/.test(rel)) continue;
-    // (what is said of it in a `//` comment is no title)
-    const code = read(rel).split("\n").map((l) => l.replace(/\/\/.*$/, "")).join("\n");
+    const code = withStrings(read(rel));
     if (code.includes(NEW_CHAT_KEY)) errors.push(`${rel}: names ${NEW_CHAT_KEY}: a chat's title comes of ${TITLES_SRC} alone (chat_untitled, chat_title_or_new, chat_row_title, chat_view_title)`);
+    if (/^packages\/(views|present)\/src\//.test(rel) && !NAMED_READERS.includes(rel) && !(rel in NAMED_OTHER)) {
+      for (const at of namedReads(withStrings(read(rel), false))) errors.push(`${rel}: ${at}: reads a station row's raw "named": a row is put in words by ${NAMED_READERS.join(" and ")} alone (normalize_station_chat_row, chat_row_title_opt)`);
+    }
   }
   return errors;
 }
 
-function putOpsOf(text) {
-  const m = /let PUT_OPS : Array\[String\] = \[([^\]]*)\]/.exec(text);
+/// Each `json_get(…, "named")`, `json_obj_get(…, "named")`, `cj_at(…, "named")` or `shared_field(…, "named")` of
+/// `code` (comments and raw string lines blanked, strings and character literals skipped as the call's words), its last
+/// argument read at the call's own depth (a trailing comma aside, its own parentheses taken off): where it stands, as
+/// `line N`.
+function namedReads(code) {
+  const found = [];
+  const re = /\b(json_get|json_obj_get|cj_at|shared_field)\s*\(/g;
+  let m;
+  while ((m = re.exec(code)) !== null) {
+    let depth = 1;
+    let k = re.lastIndex;
+    const commas = [];
+    for (; k < code.length && depth > 0; k++) {
+      const c = code[k];
+      if (c === '"' || c === "'") {
+        // (a string or a character: what it holds is no bracket and no comma)
+        for (k++; k < code.length && code[k] !== c && code[k] !== "\n"; k++) if (code[k] === "\\") k++;
+        continue;
+      }
+      if (c === "(" || c === "[" || c === "{") depth++;
+      else if (c === ")" || c === "]" || c === "}") depth--;
+      else if (c === "," && depth === 1) commas.push(k);
+    }
+    // (its arguments after the first, a trailing comma's empty one left out)
+    const args = commas.map((at, j) => code.slice(at + 1, j + 1 < commas.length ? commas[j + 1] : k - 1).trim()).filter((a) => a !== "");
+    let last = args.length > 0 ? args[args.length - 1] : "";
+    while (/^\(.*\)$/s.test(last)) last = last.slice(1, -1).trim();
+    if (last === '"named"') found.push(`line ${code.slice(0, m.index).split("\n").length}`);
+  }
+  return found;
+}
+
+/// Rule 18: the calls of `sf::<control>(` in `code` (`raw` with its strings and comments blanked, at the same places):
+/// each control, its line, its text and its top-level arguments (`name` where it is `name=…`).
+function controlCalls(raw, code) {
+  const out = [];
+  const re = new RegExp(`\\bsf::(${R18_CONTROLS.join("|")})\\(`, "g");
+  for (const m of code.matchAll(re)) {
+    const open = m.index + m[0].length;
+    let depth = 1;
+    let i = open;
+    const cuts = [open];
+    for (; i < code.length && depth > 0; i++) {
+      const c = code[i];
+      if (c === "(" || c === "[" || c === "{") depth++;
+      else if (c === ")" || c === "]" || c === "}") depth--;
+      else if (c === "," && depth === 1) cuts.push(i + 1);
+    }
+    cuts.push(i);
+    const args = [];
+    for (let k = 0; k + 1 < cuts.length; k++) {
+      const c = code.slice(cuts[k], cuts[k + 1] - 1).trim();
+      if (c === "") continue;
+      const named = /^([a-z_]+)\s*=(?!=)/.exec(c);
+      args.push({ name: named ? named[1] : null, code: c, raw: raw.slice(cuts[k], cuts[k + 1] - 1).trim() });
+    }
+    out.push({ control: m[1], at: m.index, line: code.slice(0, m.index).split("\n").length, code: code.slice(m.index, i), raw: raw.slice(m.index, i), args });
+  }
+  return out;
+}
+
+/// Rule 18: the names saying a write is on its way in `expr`.
+function inflightOf(expr) {
+  return [...new Set([...expr.matchAll(R18_INFLIGHT)].map((m) => m[0].replace(/\s*\($/, "")))];
+}
+
+/// Rule 18: whether call `c` (of `code`) shows its write on its way: `busy=` (one that is not always false), a ring, a
+/// doing mark or a bar in it, or on the three lines before it under a condition naming a write on its way
+/// (`a.show(busy, fn(s) { sf::spinner_node(…) })`), or its words while one of `names` says it is
+/// (`if saving() { sf::t(… }`).
+function r18Shows(c, code, names) {
+  const busy = c.args.find((a) => a.name === "busy");
+  if (busy && !/^busy\s*=\s*fn\s*\(\s*\)\s*(?:->\s*Bool\s*)?\{\s*false\s*\}$/.test(busy.code)) return true;
+  if (/\b(?:spinner_node|doing_mark_node|progress_node)\s*\(/.test(c.code)) return true;
+  const before = code.slice(0, c.at).split("\n").slice(-4).join("\n");
+  for (const m of before.matchAll(/\b([\w.]+)\.(?:show|pick)\(([^\n]*?)\b(?:spinner_node|doing_mark_node|progress_node)\s*\(/g)) {
+    const signals = inflightOf(m[2].split(/,\s*fn\b/)[0]);
+    if (signals.length && (names.length ? signals.some((x) => names.includes(x)) : m[1] === c.args[0]?.code)) return true;
+  }
+  return names.some((x) => new RegExp(`\\bif\\s+!?\\s*(?:\\w+::)?${x.replace(/[^\w]/g, "")}\\s*\\(\\s*\\)\\s*\\{\\s*(?:sf::t|i18n::tr|tr|"|\\w+\\()`).test(c.raw));
+}
+
+/// Rule 18: `text` with each line's `//` comment left out (a `//` inside a string kept).
+function withoutLineComments(text) {
+  return text.split("\n").map((line) => {
+    let quoted = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === "\\" && quoted) i++;
+      else if (ch === '"') quoted = !quoted;
+      else if (!quoted && ch === "/" && line[i + 1] === "/") return line.slice(0, i);
+    }
+    return line;
+  }).join("\n");
+}
+
+/// Rule 18: the words' key of call `c`'s label (its second argument), or of the `let` naming it in `raw`, else its text.
+function r18Words(c, raw) {
+  const label = c.args[1]?.raw ?? "";
+  const key = /"([a-zA-Z0-9-]+(?:\.[A-Za-z0-9_]+)+)"/.exec(label);
+  if (key) return key[1];
+  const named = /^\w+$/.exec(label);
+  if (named) {
+    const def = new RegExp(`let\\s+${label}\\s*=\\s*fn\\(\\)\\s*\\{[^\\n]*?"([a-zA-Z0-9-]+(?:\\.[A-Za-z0-9_]+)+)"`).exec(raw);
+    if (def) return def[1];
+  }
+  return label;
+}
+
+/// Rule 18, of the app's shipped production sources (`files`, read by `read`) and `classes` (write-classes.json).
+function checkControlsShowWrites(files, read, classes, elsewhere = R18_ELSEWHERE, most = R18_ELSEWHERE_MOST) {
+  const errors = [];
+  const server = new Set(Object.values(classes.server ?? {}).flat());
+  const used = new Set();
+  for (const rel of files) {
+    const raw = read(rel);
+    if (!/\bsf::(?:button_node|action_box_node|icon_button_node|text_action_node)\(/.test(raw)) continue;
+    const code = codeOnly(raw);
+    for (const c of controlCalls(raw, code)) {
+      const off = c.args.find((a) => a.name === "disabled");
+      const names = off ? inflightOf(off.code) : [];
+      const writes = [...withoutLineComments(c.raw).matchAll(/"([a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)+)"/g)].map((m) => m[1]).filter((n) => server.has(n));
+      if (names.length === 0 && writes.length === 0) continue;
+      if (r18Shows(c, code, names)) continue;
+      const words = r18Words(c, raw);
+      if (writes.length === 0 && R18_COMPANION.test(`"${words}"`)) continue;
+      const key = `${rel}#${words}`;
+      if (Object.hasOwn(elsewhere, key)) {
+        used.add(key);
+        continue;
+      }
+      const what = names.length > 0 ? `its \`disabled=\` says ${names.map((n) => `\`${n}\``).join(", ")} on its way` : `it asks ${writes.map((n) => `\`${n}\``).join(", ")}, a station's or the cloud's alone`;
+      errors.push(`rule 18: pion/app/packages/${rel}:${c.line}: sf::${c.control} (${words}): ${what}, and shows nothing of it: give it \`busy=\`, a ring or a doing mark, or its words while it is (a still \`disabled=\` alone answers a press with nothing)`);
+    }
+  }
+  for (const key of Object.keys(elsewhere)) if (!used.has(key)) errors.push(`rule 18: R18_ELSEWHERE's \`${key}\` is no control showing nothing of its write: take it out (and R18_ELSEWHERE_MOST down)`);
+  const n = Object.keys(elsewhere).length;
+  if (n > most) errors.push(`rule 18: ${n} controls in R18_ELSEWHERE, more than R18_ELSEWHERE_MOST (${most}): show the write on the control instead`);
+  if (n < most) errors.push(`rule 18: ${n} controls in R18_ELSEWHERE, fewer than R18_ELSEWHERE_MOST (${most}): take R18_ELSEWHERE_MOST down to it`);
+  return errors;
+}
+
+/// Rule 18: the `server` writes named in `str` (`withStrings(raw, false)` so comments are blanked).
+function r18Writes(str, server) {
+  return [...str.matchAll(/"([a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)+)"/g)].map((m) => m[1]).filter((n) => server.has(n));
+}
+
+/// Rule 18: where the expression starting at `at` in `code` (`codeOnly(raw)`) ends: a `fn(...) { ... }` to its closing
+/// `}`, a bracketed expression to its closing bracket, else to the first newline at bracket depth 0.
+function r18ValueEnd(code, at) {
+  let i = at;
+  while (i < code.length && (code[i] === " " || code[i] === "\t")) i++;
+  if (/^fn\s*\(/.test(code.slice(i))) {
+    const openParen = code.indexOf("(", i);
+    const closeParen = closeOf(code, openParen);
+    let depth = 0;
+    for (let j = closeParen + 1; j < code.length; j++) {
+      const ch = code[j];
+      if (ch === "(" || ch === "[") depth++;
+      else if (ch === ")" || ch === "]") depth--;
+      else if (ch === "{" && depth === 0) return Math.min(code.length, closeOf(code, j) + 1);
+      else if (ch === "\n" && depth === 0 && j > closeParen + 1 && !/^\s*(?:->|\{)/.test(code.slice(j))) break;
+    }
+  }
+  if (code[i] === "[" || code[i] === "{" || code[i] === "(") return Math.min(code.length, closeOf(code, i) + 1);
+  let depth = 0;
+  for (let j = i; j < code.length; j++) {
+    const ch = code[j];
+    if (ch === "(" || ch === "[" || ch === "{") depth++;
+    else if (ch === ")" || ch === "]" || ch === "}") {
+      if (depth === 0) return j;
+      depth--;
+    } else if (ch === "\n" && depth === 0) return j;
+  }
+  return code.length;
+}
+
+/// Rule 18: scan `raw` once on `codeOnly(raw)` for brace blocks (with `fn` parameter names for shadowing), scoped `let`
+/// declarations (top-level vs local), and top-level `fn` definitions. All slices keep 1:1 indices against `code` and
+/// `withStrings(raw, false)`.
+function r18ParseFile(rel, raw) {
+  const code = codeOnly(raw);
+  const str = withStrings(raw, false);
+  const pkg = rel.split("/")[0];
+  const root = { start: 0, end: code.length, depth: 0, params: new Set() };
+  const blocks = [root];
+  const blockByStart = new Map();
+  const stack = [root];
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i];
+    if (ch === "{") {
+      const b = { start: i, end: code.length, depth: stack.length, params: new Set() };
+      blocks.push(b);
+      blockByStart.set(i, b);
+      stack.push(b);
+    } else if (ch === "}" && stack.length > 1) {
+      stack.pop().end = i + 1;
+    }
+  }
+  const blockAt = (pos) => {
+    let best = root;
+    for (let i = 1; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b.start > pos) break;
+      if (pos < b.end && b.depth >= best.depth) best = b;
+    }
+    return best;
+  };
+  // Attach parameter names of every `fn(...) { ... }` (top-level or closure) to its body block so parameters shadow
+  // outer / top-level `let` bindings.
+  for (const m of code.matchAll(/\bfn\s*(?:(?:[A-Za-z_][A-Za-z0-9_]*::)?[A-Za-z_][A-Za-z0-9_]*)?\s*(?:\[[^\]]*\])?\s*\(/g)) {
+    const openParen = m.index + m[0].length - 1;
+    const closeParen = closeOf(code, openParen);
+    let openBrace = -1;
+    let depth = 0;
+    for (let j = closeParen + 1; j < code.length; j++) {
+      const ch = code[j];
+      if (ch === "(" || ch === "[") depth++;
+      else if (ch === ")" || ch === "]") depth--;
+      else if (ch === "{" && depth === 0) {
+        openBrace = j;
+        break;
+      } else if (ch === "\n" && depth === 0 && j > closeParen + 1 && !/^\s*(?:->|\{)/.test(code.slice(j))) break;
+    }
+    if (openBrace < 0) continue;
+    const bodyBlk = blockByStart.get(openBrace);
+    if (!bodyBlk) continue;
+    for (const [ps, pe] of listParts(code, openParen + 1, closeParen)) {
+      const pm = /^(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\b/.exec(code.slice(ps, pe));
+      if (pm && pm[1] !== "_") bodyBlk.params.add(pm[1]);
+    }
+  }
+  const lets = new Map();
+  const topLets = new Map();
+  for (const m of code.matchAll(/(?:^|[^\w])(pub\s+)?let\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=\n]*)?=\s*/g)) {
+    const kwAt = m.index + (m[0][0] === "p" || m[0][0] === "l" ? 0 : 1);
+    const blk = blockAt(kwAt);
+    const at = m.index + m[0].length;
+    const end = r18ValueEnd(code, at);
+    const entry = {
+      file: null,
+      pub: Boolean(m[1]),
+      name: m[2],
+      pos: kwAt,
+      blockStart: blk.start,
+      blockEnd: blk.end,
+      depth: blk.depth,
+      code: code.slice(at, end),
+      str: str.slice(at, end),
+    };
+    let arr = lets.get(entry.name);
+    if (!arr) {
+      arr = [];
+      lets.set(entry.name, arr);
+    }
+    arr.push(entry);
+    if (blk.depth === 0 && !topLets.has(entry.name)) topLets.set(entry.name, entry);
+  }
+  const topFns = new Map();
+  for (const m of code.matchAll(/(?:^|\n)[ \t]*(pub\s+)?fn\s+(?:[A-Za-z_][A-Za-z0-9_]*::)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*\(/g)) {
+    const fnAt = m.index + (m[0][0] === "\n" ? 1 : 0);
+    if (blockAt(fnAt).depth !== 0) continue;
+    const openParen = m.index + m[0].length - 1;
+    const closeParen = closeOf(code, openParen);
+    let openBrace = -1;
+    let depth = 0;
+    for (let j = closeParen + 1; j < code.length; j++) {
+      const ch = code[j];
+      if (ch === "(" || ch === "[") depth++;
+      else if (ch === ")" || ch === "]") depth--;
+      else if (ch === "{" && depth === 0) {
+        openBrace = j;
+        break;
+      }
+    }
+    if (openBrace < 0) continue;
+    const end = Math.min(code.length, closeOf(code, openBrace) + 1);
+    const entry = {
+      file: null,
+      pub: Boolean(m[1]),
+      name: m[2],
+      pos: openBrace,
+      code: code.slice(openBrace, end),
+      str: str.slice(openBrace, end),
+    };
+    if (!topFns.has(entry.name)) topFns.set(entry.name, entry);
+  }
+  const parsed = { rel, pkg, raw, code, str, blocks, lets, topLets, topFns };
+  for (const arr of lets.values()) for (const e of arr) e.file = parsed;
+  for (const e of topFns.values()) e.file = parsed;
+  return parsed;
+}
+
+/// Rule 18: package-level index of top-level `let`s and `fn`s (never function-local `let`s).
+function r18BuildEnv(files, read) {
+  const parsed = files.map((rel) => r18ParseFile(rel, read(rel)));
+  const pkgTopLets = new Map();
+  const pubTopLets = new Map();
+  const pkgTopFns = new Map();
+  const pubTopFns = new Map();
+  const add = (map, pkg, name, entry) => {
+    let m = map.get(pkg);
+    if (!m) {
+      m = new Map();
+      map.set(pkg, m);
+    }
+    if (!m.has(name)) m.set(name, entry);
+  };
+  for (const f of parsed) {
+    for (const [k, v] of f.topLets) {
+      add(pkgTopLets, f.pkg, k, v);
+      if (v.pub) add(pubTopLets, f.pkg, k, v);
+    }
+    for (const [k, v] of f.topFns) {
+      add(pkgTopFns, f.pkg, k, v);
+      if (v.pub) add(pubTopFns, f.pkg, k, v);
+    }
+  }
+  return { parsed, pkgTopLets, pubTopLets, pkgTopFns, pubTopFns };
+}
+
+/// Rule 18: resolve `name` in `file` at offset `pos` (innermost enclosing block's `let` before `pos`, blocked by any
+/// closer enclosing `fn` parameter of the same name, then file/package top-level `let`).
+function r18LookupLet(file, name, pos, env) {
+  let shadowDepth = -1;
+  for (let i = 1; i < file.blocks.length; i++) {
+    const b = file.blocks[i];
+    if (b.start > pos) break;
+    if (pos < b.end && b.params.has(name) && b.depth > shadowDepth) shadowDepth = b.depth;
+  }
+  const arr = file.lets.get(name);
+  if (arr) {
+    let best = null;
+    for (const d of arr) {
+      if (d.blockStart <= pos && pos < d.blockEnd && (d.depth === 0 || d.pos < pos)) {
+        if (!best || d.depth > best.depth || (d.depth === best.depth && d.pos > best.pos)) best = d;
+      }
+    }
+    if (best) return best.depth >= shadowDepth ? best : null;
+  }
+  if (shadowDepth >= 0) return null;
+  return env.pkgTopLets.get(file.pkg)?.get(name) ?? null;
+}
+
+/// Rule 18: expand `let` bindings (in lexical scope) and helper `fn` bodies (same file, same package, or `pkg::fn`) up
+/// to `maxDepth` hops from `startCode`/`startStr` at `startPos` in `startFile`.
+function r18Expand(startFile, startCode, startStr, startPos, env, maxDepth = 2) {
+  const visited = new Set();
+  const outCode = [startCode];
+  const outStr = [startStr];
+  const queue = [{ file: startFile, code: startCode, str: startStr, pos: startPos, depth: 0 }];
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    if (cur.depth >= maxDepth) continue;
+    const pushTarget = (kind, target) => {
+      if (!target) return;
+      const key = `${kind}:${target.file.rel}:${target.pos}`;
+      if (visited.has(key)) return;
+      visited.add(key);
+      outCode.push(target.code);
+      outStr.push(target.str);
+      queue.push({ file: target.file, code: target.code, str: target.str, pos: target.pos, depth: cur.depth + 1 });
+    };
+    for (const m of cur.code.matchAll(/\b([a-z_][a-z0-9_]*)::([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+      pushTarget("pubFn", env.pubTopFns.get(m[1])?.get(m[2]));
+      pushTarget("pubLet", env.pubTopLets.get(m[1])?.get(m[2]));
+    }
+    for (const m of cur.code.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+      const prev = m.index > 0 ? cur.code[m.index - 1] : "";
+      if (prev === "." || prev === ":") continue;
+      const id = m[1];
+      const localLet = r18LookupLet(cur.file, id, cur.pos, env);
+      if (localLet) {
+        pushTarget("let", localLet);
+        continue;
+      }
+      const fnDef = cur.file.topFns.get(id) ?? env.pkgTopFns.get(cur.file.pkg)?.get(id) ?? null;
+      if (fnDef) pushTarget("fn", fnDef);
+    }
+  }
+  return { code: outCode.join("\n"), str: outStr.join("\n") };
+}
+
+/// Rule 18: the `server` writes the app's shipped sources show on their way somewhere (named, or through a scoped `let`
+/// or helper `fn` naming them, in a doing mark, ring or bar with what decides it on its line, a `busy=`, or the
+/// condition of words).
+function r18MenuShown(env, server) {
+  const shown = new Set();
+  for (const f of env.parsed) {
+    const { code, str } = f;
+    const sites = [];
+    for (const m of code.matchAll(/\b(?:doing_mark_node|spinner_node|progress_node)\s*\(/g)) {
+      const open = m.index + m[0].length - 1;
+      const start = code.lastIndexOf("\n", m.index) + 1;
+      const end = Math.min(code.length, closeOf(code, open) + 1);
+      sites.push({ start, end, pos: m.index });
+    }
+    for (const m of code.matchAll(/\.(?:show|pick)\s*\(/g)) {
+      const open = m.index + m[0].length - 1;
+      const close = closeOf(code, open);
+      if (/\b(?:doing_mark_node|spinner_node|progress_node)\s*\(/.test(code.slice(open, Math.min(code.length, close + 1)))) {
+        // Only the first positional argument (the condition, which may itself be a `fn() { ... }` closure), never the
+        // body closure argument (which may hold unrelated actions).
+        const parts = listParts(code, open + 1, close);
+        if (parts.length > 0) {
+          const [as, ae] = parts[0];
+          const arg = code.slice(as, ae);
+          if (!/^[A-Za-z_][A-Za-z0-9_]*\s*=/.test(arg)) sites.push({ start: as, end: ae, pos: as });
+        }
+      }
+    }
+    for (const m of code.matchAll(/\bbusy\s*=(?!=)/g)) {
+      if (/\blet(?:\s+mut)?\s+$/.test(code.slice(Math.max(0, m.index - 16), m.index))) continue;
+      let at = m.index + m[0].length;
+      while (at < code.length && (code[at] === " " || code[at] === "\t")) at++;
+      const end = /^fn\s*\(/.test(code.slice(at)) ? r18ValueEnd(code, at) : exprEnd(code, at);
+      sites.push({ start: at, end, pos: m.index });
+    }
+    for (const m of code.matchAll(/\bif\s+([^{\n]*)\{\s*(?:sf::t|i18n::tr|settings::fill)\(/g)) {
+      const start = m.index + 3;
+      sites.push({ start, end: start + m[1].length, pos: m.index });
+    }
+    for (const site of sites) {
+      const expanded = r18Expand(f, code.slice(site.start, site.end), str.slice(site.start, site.end), site.pos, env, 2);
+      for (const w of r18Writes(expanded.str, server)) shown.add(w);
+    }
+  }
+  return shown;
+}
+
+/// Rule 18: whether top-level named argument `further=` of the call whose `(` is at `open` in `code` is present and
+/// not literal `false`.
+function r18HasFurther(code, open) {
+  for (const arg of callArgs(code, code, open)) {
+    const m = /^further\s*=\s*([\s\S]+)$/.exec(arg);
+    if (m) return m[1].trim() !== "false";
+  }
+  return false;
+}
+
+/// Rule 18, of the menus' items of the app's shipped production sources (`files`, read by `read`): each naming a
+/// `server` write shows it on its way where it acts (`r18MenuShown`), opens what acts or says at once, else is owed.
+function checkMenuItemsShowWrites(files, read, classes, owed = R18_MENU_OWED, most = R18_MENU_OWED_MOST) {
+  const errors = [];
+  const server = new Set(Object.values(classes.server ?? {}).flat());
+  const env = r18BuildEnv(files, read);
+  const shown = r18MenuShown(env, server);
+  const used = new Set();
+  for (const f of env.parsed) {
+    const { rel, code, str } = f;
+    if (!/\bsf::menu_item_of\s*\(/.test(code)) continue;
+    for (const m of code.matchAll(/\bsf::menu_item_of\s*\(/g)) {
+      const open = m.index + m[0].length - 1;
+      if (r18HasFurther(code, open)) continue;
+      const end = Math.min(code.length, closeOf(code, open) + 1);
+      const expanded = r18Expand(f, code.slice(m.index, end), str.slice(m.index, end), m.index, env, 2);
+      if (/\b(?:toast_later|sf::panel_nodes|open_dialog_nodes|sf::dialog_nodes|sf::sheet_nodes|hub_action_dialog)\s*\(|\(\s*core\.open_screen\s*\)\s*\(/.test(expanded.code)) continue;
+      const line = code.slice(0, m.index).split("\n").length;
+      for (const w of new Set(r18Writes(expanded.str, server))) {
+        if (shown.has(w)) continue;
+        const key = `${rel}#${w}`;
+        if (Object.hasOwn(owed, key)) {
+          used.add(key);
+          continue;
+        }
+        errors.push(`rule 18: pion/app/packages/${rel}:${line}: sf::menu_item_of asks \`${w}\`, a station's or the cloud's alone, and no page or row shows it on its way: the menu shuts as pressed, so show it where it acts (a doing mark or \`busy=\` naming it), open what acts (\`further=\`) or say it at once`);
+      }
+    }
+  }
+  for (const key of Object.keys(owed)) if (!used.has(key)) errors.push(`rule 18: R18_MENU_OWED's \`${key}\` is no menu item showing nothing of its write: take it out (and R18_MENU_OWED_MOST down)`);
+  const n = Object.keys(owed).length;
+  if (n > most) errors.push(`rule 18: ${n} menu items in R18_MENU_OWED, more than R18_MENU_OWED_MOST (${most}): show the write where it acts instead`);
+  if (n < most) errors.push(`rule 18: ${n} menu items in R18_MENU_OWED, fewer than R18_MENU_OWED_MOST (${most}): take R18_MENU_OWED_MOST down to it`);
+  return errors;
+}
+
+function putOpsOf(text, list = "PUT_OPS") {
+  const m = new RegExp(`let ${list} : Array\\[String\\] = \\[([^\\]]*)\\]`).exec(text);
   return new Set(m ? [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]) : []);
+}
+
+// Rule 17 reads the statements in use. Fail closed if a source stops using a single SQL literal.
+function checkOutlinePlans(read) {
+  const schema = read("packages/store/src/schema.pion");
+  const table = schema.match(/"(CREATE TABLE IF NOT EXISTS entry \([^"]+?\) WITHOUT ROWID;)/)?.[1];
+  const index = schema.match(/^pub fn sql_entry_person_index\(\) -> String \{\s*"([^"\n]+)"\s*\}/m)?.[1];
+  const outline = read("packages/store/src/chat_held.pion").match(/^pub fn people_outline\([^\n]*\{\n(?:(?!^\}).)*?^  let q = "([^"\n]+)"$/ms)?.[1];
+  const budget = read("packages/core_gate/src/budgets_schema.pion").match(/^fn ba_covering\([^\n]*\{\s*let q = "([^"\n]+)"$/m)?.[1];
+  if (!table || !index || !outline || !budget) return ["rule 17: missing entry table, entry_person index, people_outline or ba_covering SQL"];
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(table);
+    db.exec(index);
+    const errors = [];
+    for (const [name, query] of [["people_outline", outline], ["ba_covering", budget]]) {
+      const plan = db.prepare("EXPLAIN QUERY PLAN " + query).all().map((r) => r.detail).join("; ");
+      if (!/\bUSING COVERING INDEX entry_person\b/.test(plan) || /TEMP B-TREE/i.test(plan)) {
+        errors.push("rule 17: " + name + " must be covered by entry_person without sorting: " + plan);
+      }
+    }
+    return errors;
+  } finally {
+    db.close();
+  }
 }
 
 function selfTest() {
@@ -1535,6 +2159,88 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(checkWriteClasses(good, names, new Set(), 0).length === 1, "a put PUT_OPS leaves out fails");
   assert(checkWriteClasses({ ...good, put: [], todo: [], read: ["a.get", "a.set"] }, names, new Set(["a.set"]), 0).length === 1, "PUT_OPS naming one not a put fails");
   assert([...putOpsOf('let PUT_OPS : Array[String] = [\n  "a.set", "b.go",\n]')].join() === "a.set,b.go", "PUT_OPS read");
+  assert([...putOpsOf('let BEGUN_OPS : Array[String] = ["a.run"]', "BEGUN_OPS")].join() === "a.run", "BEGUN_OPS read");
+  assert(checkWriteClasses(good, names, new Set(["a.set"]), 0, new Set(["a.set"])).length === 1, "a BEGUN_OPS write no overlay fails");
+  {
+    // (rule 18: a control answering its press with a still `disabled=` alone, and what shows its write on its way)
+    const cls = { server: { "the station's": ["x.remove"] } };
+    const r18 = (src, elsewhere = {}, most = 0) => checkControlsShowWrites(["sfpages/src/a.pion"], () => src, cls, elsewhere, most);
+    const go = 'sf::button_node(v, fn() { sf::t("web-pages.a.go") }, go, ';
+    assert(r18(go + 'disabled=busy, loc="")').length === 1, "rule 18: a button swallowing busy into disabled= fails");
+    assert(r18(go + 'disabled=fn() { saving.get() || !ok() })').length === 1, "rule 18: a save swallowed into disabled= fails");
+    assert(r18(go + 'busy=busy, disabled=fn() { !ok() })').length === 0, "rule 18: busy= passes");
+    const action = (look) => `sf::action_box_node(e, label, disabled=busy, fn(_) { press() }, fn(k) {\n  ${look}\n  sf::words_node(k, label, fn() { if sf::lit_node(k) && !busy() { lit } else { words } }) |> ignore\n})`;
+    assert(r18(action("")).length === 1, "rule 18: software_action_node's action_box_node(…, disabled=busy) with no ring or words of its own fails");
+    assert(r18(action('k.show(doing, fn(s) { sf::spinner_node(s) |> ignore })')).length === 0, "rule 18: a ring in its look passes");
+    assert(r18('sf::action_box_node(w, fn() { sf::t("a.check") }, disabled=checking, fn(_) { go() }, fn(k) {\n  sf::words_node(k, fn() {\n    if checking() {\n      sf::t("a.checking")\n    } else {\n      sf::t("a.check")\n    }\n  })\n})').length === 0, "rule 18: its words while it is pass");
+    assert(r18('a.show(busy, fn(s) { sf::spinner_node(s) })\nsf::text_action_node(a, fn() { sf::t("a.auto") }, go, disabled=busy)').length === 0, "rule 18: a ring just before it passes");
+    assert(r18('sf::button_node(v, fn() { sf::t("common.cancel") }, shut, disabled=fn() { busy.get() })').length === 0, "rule 18: Cancel kept still beside the one that turns passes");
+    assert(r18('let clear = fn() { sf::t("web-pages.a.clear") }\nsf::icon_button_node(w, "close", clear, go, disabled=fn() { batch.busy.get() })').length === 0, "rule 18: a Clear named by a let passes");
+    assert(r18('sf::button_node(v, fn() { sf::t("a.remove") }, fn() { act(core, "w", "x.remove", obj) })').length === 1, "rule 18: a server write showing nothing fails");
+    assert(r18('sf::button_node(v, fn() { sf::t("common.cancel") }, fn() { act(core, "w", "x.remove", obj) }, disabled=fn() { is_doing(core, ["x.remove"], []) })').length === 1, "rule 18: a server write still while it goes fails, Cancel or not");
+    assert(r18('sf::button_node(v, fn() { sf::t("a.remove") }, fn() { act(core, "w", "x.remove", obj) }, busy=fn() { is_doing(core, ["x.remove"], []) })').length === 0, "rule 18: a server write turning passes");
+    assert(r18(go + 'disabled=busy)', { "sfpages/src/a.pion#web-pages.a.go": "elsewhere" }, 1).length === 0, "rule 18: one in R18_ELSEWHERE passes");
+    assert(r18(go + 'busy=busy)', { "sfpages/src/a.pion#web-pages.a.go": "elsewhere" }, 1).length === 1, "rule 18: an R18_ELSEWHERE entry no control needs fails");
+    assert(r18(go + 'disabled=busy)', { "sfpages/src/a.pion#web-pages.a.go": "elsewhere" }, 2).length === 1, "rule 18: R18_ELSEWHERE_MOST above its entries fails");
+    assert(r18(go + 'disabled=pending)').length === 1, "rule 18: a write pending swallowed into disabled= fails");
+    assert(r18(go + 'busy=fn() { false }, disabled=busy)').length === 1, "rule 18: a busy= that is always false fails");
+    assert(r18('sf::button_node(v, fn() { sf::t("a.go") }, fn() {\n  // (not "x.remove": this asks nothing)\n  go()\n})').length === 0, "rule 18: a write named in a comment alone passes");
+    assert(r18('a.show(deleting, fn(s) { sf::spinner_node(s) })\nsf::button_node(a, label, go, disabled=saving)').length === 1, "rule 18: the same container showing another write fails");
+    assert(r18('other.show(deleting, fn(s) { sf::spinner_node(s) })\nsf::button_node(a, label, go, disabled=saving)').length === 1, "rule 18: a different container showing another write fails");
+    assert(r18('other.show(saving, fn(s) { sf::spinner_node(s) })\nsf::button_node(a, label, go, disabled=saving)').length === 0, "rule 18: the same write shown beside the control passes");
+    assert(r18('a.show(open, fn(s) { sf::spinner_node(s) })\nsf::text_action_node(a, fn() { sf::t("a.auto") }, go, disabled=busy)').length === 1, "rule 18: a ring before it under no write on its way fails");
+    assert(r18('sf::spinner_node(top)\nsf::text_action_node(a, fn() { sf::t("a.auto") }, go, disabled=busy)').length === 1, "rule 18: a ring before it shown always fails");
+    // (rule 18 of a menu's items: the write shown where it acts, anywhere the app ships)
+    const menu = (src, more = "", owed = {}, most = 0) => checkMenuItemsShowWrites(["sfpages/src/a.pion", "sfpages/src/b.pion"], (rel) => (rel.endsWith("a.pion") ? src : more), cls, owed, most);
+    const item = 'sf::menu(\n  [Some(sf::menu_item_of(sf::t("a.remove"), fn() { act(core, "w", "x.remove", obj) }))],\n)';
+    assert(menu(item).length === 1, "rule 18: a menu's item asking a server write shown nowhere fails");
+    assert(menu(item, 'doing_mark_node(row, fn() { is_doing(core, ["x.remove"], on()) }, failed)').length === 0, "rule 18: a doing mark of its write in another file passes");
+    assert(menu(item, 'sf::button_node(v, label, go, busy=fn() { is_doing(core, ["x.remove"], on()) })').length === 0, "rule 18: a busy= of its write passes");
+    assert(menu(item, 'let calls : Array[String] = ["x.remove"]\nlet busy = fn() { core_doing(src, calls, on) }\nsf::spinner_node(a) |> ignore\nk.show(busy, fn(s) { sf::spinner_node(s) })').length === 0, "rule 18: its write shown through lets naming it passes");
+    assert(menu(item, 'doing_mark_node(row, fn() { is_doing(core, ["x.other"], on()) }, failed)').length === 1, "rule 18: a doing mark of another write fails");
+    assert(menu(item, '// doing_mark_node(row, fn() { is_doing(core, ["x.remove"], on()) }, failed)').length === 1, "rule 18: a doing mark in a comment alone fails");
+    assert(menu('let remove = fn() {\n  sf::confirm(t, b, d, fn() { act(core, "w", "x.remove", obj) })\n}\nsf::menu([Some(sf::menu_item_of(sf::t("a.remove"), remove))])').length === 1, "rule 18: its write in a let it hands on, asked first, fails");
+    assert(menu('sf::menu([Some(sf::menu_item_of(sf::t("a.open"), further=true, fn() { act(core, "w", "x.remove", obj) }))])').length === 0, "rule 18: one opening what acts passes");
+    assert(menu('sf::menu([Some(sf::menu_item_of(sf::t("a.go"), fn() { toast_later(t); act(core, "w", "x.remove", obj) }))])').length === 0, "rule 18: one saying at once passes");
+    assert(menu('sf::menu([Some(sf::menu_item_of(sf::t("a.go"), fn() { act(core, "w", "x.put", obj) }))])').length === 0, "rule 18: a write shown at once (not server) passes");
+    assert(menu(item, "", { "sfpages/src/a.pion#x.remove": "owed" }, 1).length === 0, "rule 18: one in R18_MENU_OWED passes");
+    assert(menu(item, 'doing_mark_node(row, fn() { is_doing(core, ["x.remove"], on()) }, failed)', { "sfpages/src/a.pion#x.remove": "owed" }, 1).length === 1, "rule 18: an R18_MENU_OWED entry shown now fails");
+    assert(menu(item, "", { "sfpages/src/a.pion#x.remove": "owed" }, 2).length === 1, "rule 18: R18_MENU_OWED_MOST above its entries fails");
+    // (1) bracket matching on codeOnly: parens/braces inside string literals never truncate menu_item_of or doing_mark_node
+    assert(menu('sf::menu([Some(sf::menu_item_of("Remove (now) }", fn() { act(core, "w", "x.remove", obj) }))])').length === 1, "rule 18: parens/braces in menu label string do not truncate call");
+    assert(menu('sf::menu([Some(sf::menu_item_of("Remove (now)", fn() { act(core, "w", "x.remove", obj) }))])', 'doing_mark_node(row, "label ) }", fn() { is_doing(core, ["x.remove"], on()) }, failed)').length === 0, "rule 18: parens/braces in doing_mark_node string do not truncate match");
+    // (2) further= explicit top-level named arg parsing: `further = false` must NOT skip; nested `further=true` must NOT skip
+    assert(menu('sf::menu([Some(sf::menu_item_of(sf::t("a.remove"), further = false, fn() { act(core, "w", "x.remove", obj) }))])').length === 1, "rule 18: further = false with spaces is not skipped");
+    assert(menu('sf::menu([Some(sf::menu_item_of(sf::t("a.remove"), further=false, fn() { act(core, "w", "x.remove", obj) }))])').length === 1, "rule 18: further=false is not skipped");
+    assert(menu('sf::menu([Some(sf::menu_item_of(sf::t("a.remove"), fn() { helper(further=true); act(core, "w", "x.remove", obj) }))])').length === 1, "rule 18: nested further=true inside action does not skip");
+    assert(menu('sf::menu([Some(sf::menu_item_of(sf::t("a.open"), further = true, fn() { act(core, "w", "x.remove", obj) }))])').length === 0, "rule 18: further = true with spaces passes");
+    // (3) global lets: only top-level (depth 0) lets are visible across files; function-local `let busy` never leaks
+    assert(menu(item + '\nfn other(busy : () -> Bool) {\n  k.show(busy, fn(s) { sf::spinner_node(s) })\n}', 'fn unrelated() {\n  let busy = fn() { is_doing(core, ["x.remove"], on()) }\n  ignore(busy)\n}').length === 1, "rule 18: function-local let busy in another file does not leak to global");
+    assert(menu(item, 'let REMOVE_OPS : Array[String] = ["x.remove"]\nfn show() {\n  doing_mark_node(row, fn() { is_doing(core, REMOVE_OPS, on()) }, failed)\n}').length === 0, "rule 18: top-level let in same package is visible to doing_mark_node");
+    // (4) same-file local lets: scoped to enclosing fn/block, never concatenated across sibling functions
+    assert(menu('fn first() {\n  let remove = fn() { act(core, "w", "x.remove", obj) }\n  remove()\n}\nfn second() {\n  let remove = fn() { noop() }\n  sf::menu([Some(sf::menu_item_of(sf::t("a.remove"), remove))])\n}').length === 0, "rule 18: sibling fn local let remove does not pollute menu item");
+    assert(menu('fn same() {\n  let remove = fn() { act(core, "w", "x.remove", obj) }\n  sf::menu([Some(sf::menu_item_of(sf::t("a.remove"), remove))])\n}').length === 1, "rule 18: same-fn local let remove is caught");
+    // (5) helper fn tracking (1-2 hops, same file, same package, and cross-package pub fn)
+    assert(menu('fn do_remove() {\n  act(core, "w", "x.remove", obj)\n}\nfn ui() {\n  sf::menu([Some(sf::menu_item_of(sf::t("a.remove"), fn() { do_remove() }))])\n}').length === 1, "rule 18: 1-hop same-file helper fn write is caught");
+    assert(menu('fn inner() {\n  act(core, "w", "x.remove", obj)\n}\nfn outer() {\n  inner()\n}\nfn ui() {\n  sf::menu([Some(sf::menu_item_of(sf::t("a.remove"), fn() { outer() }))])\n}').length === 1, "rule 18: 2-hop same-file helper fn write is caught");
+    assert(menu('fn ui() {\n  sf::menu([Some(sf::menu_item_of(sf::t("a.remove"), fn() { shared_remove() }))])\n}', 'fn shared_remove() {\n  act(core, "w", "x.remove", obj)\n}').length === 1, "rule 18: cross-file same-package helper fn write is caught");
+    const xpkg = (a, b) => checkMenuItemsShowWrites(["sfpages/src/a.pion", "settings/src/b.pion"], (rel) => (rel.endsWith("a.pion") ? a : b), cls, {}, 0);
+    assert(xpkg('fn ui() {\n  sf::menu([Some(sf::menu_item_of(sf::t("a.remove"), fn() { settings::do_remove() }))])\n}', 'pub fn do_remove() {\n  act(core, "w", "x.remove", obj)\n}').length === 1, "rule 18: cross-package pub fn helper write is caught");
+    assert(xpkg('fn ui() {\n  sf::menu([Some(sf::menu_item_of(sf::t("a.open"), fn() { settings::open_form() }))])\n}', 'pub fn open_form() {\n  sf::panel_nodes("t", fn(v, _) { act(core, "w", "x.remove", obj) })\n}').length === 0, "rule 18: helper fn opening interactive panel passes");
+    // (6) `.show`/`.pick` condition-only extraction: action inside closure does not mark write as shown
+    assert(menu(item, 'fn row() {\n  k.show(open, fn(s) {\n    sf::spinner_node(s)\n    sf::button_node(s, lbl, fn() { act(core, "w", "x.remove", obj) })\n  })\n}').length === 1, "rule 18: server write inside .show closure body does not count as showing it");
+    assert(menu(item, 'fn row() {\n  let busy = fn() { is_doing(core, ["x.remove"], on()) }\n  k.pick(busy, fn(s, on) {\n    if on { sf::spinner_node(s) }\n  })\n}').length === 0, "rule 18: .pick condition naming server write passes");
+    assert(menu(item, 'fn row() {\n  v.show(fn() { is_doing(core, ["x.remove"], on) }, fn(s) {\n    sf::spinner_node(s)\n  })\n}').length === 0, "rule 18: .show with inline fn() condition closure naming server write passes");
+    // (7) parameter shadowing: fn/closure parameter `busy` shadows top-level `let busy`
+    assert(menu(item, 'let busy = fn() { is_doing(core, ["x.remove"], on()) }\nfn row(busy : () -> Bool) {\n  k.show(busy, fn(s) { sf::spinner_node(s) })\n}').length === 1, "rule 18: fn parameter shadows top-level let busy");
+    assert(menu(item, 'let busy = fn() { is_doing(core, ["x.remove"], on()) }\nfn row() {\n  let _ = fn(busy : () -> Bool) {\n    k.show(busy, fn(s) { sf::spinner_node(s) })\n  }\n}').length === 1, "rule 18: closure parameter shadows top-level let busy");
+    assert(menu(item, 'let busy = fn() { is_doing(core, ["x.remove"], on()) }\nfn row(other : () -> Bool) {\n  k.show(busy, fn(s) { sf::spinner_node(s) })\n}').length === 0, "rule 18: unrelated parameter does not shadow top-level let busy");
+    // (8) `busy=` stops at `,` / `)` so following action argument is not pulled into `busy=`
+    assert(menu(item, 'sf::button_node(v, lbl, busy=saving, fn() { act(core, "w", "x.remove", obj) })').length === 1, "rule 18: busy= stops at comma before action closure");
+    assert(menu(item, 'let saving = fn() { is_doing(core, ["x.remove"], on()) }\nsf::button_node(v, lbl, busy=saving, fn() { noop() })').length === 0, "rule 18: busy= identifier naming server write passes");
+    // (9) whitespace before `(` in `sf::menu_item_of (`
+    assert(menu('sf::menu([Some(sf::menu_item_of (sf::t("a.remove"), fn() { act(core, "w", "x.remove", obj) }))])').length === 1, "rule 18: space before paren in sf::menu_item_of is caught");
+  }
   const kinds = '  RuntimeKind: words(["a","b"], { doc: "x", open: true }),';
   assert(checkRuntimes(kinds, 'let PP_RUNTIMES : Array[String] = ["a", "b"]').length === 0, "rule 8: the same runtimes pass");
   assert(checkRuntimes(kinds, 'let PP_RUNTIMES : Array[String] = ["b", "a"]').length === 1, "rule 8: another order fails");
@@ -1608,7 +2314,7 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(uncachedPersonCrypto("vault_core::person_lock_crypto(cache=None)").length === 1, "rule 12: cache=None rejected");
   assert(uncachedPersonCrypto("vault_core::person_lock_crypto(cache=Option::None)").length === 1, "rule 12: cache=Option::None rejected");
   assert(uncachedPersonCrypto("// native_person_crypto()\nlet s = \"views_person_crypto()\"").length === 0, "rule 12: comments and strings pass");
-  assert(checkPersonCrypto(["packages/parity_cli/src/a.pion", "packages/sync/src/b.pion"], (r) => r.includes("parity") ? "native_person_crypto()" : "f(self.verified_person_crypto())").length === 0, "rule 12: the test driver and the cache pass");
+  assert(checkPersonCrypto(["packages/core_gate/src/a.pion", "packages/sync/src/b.pion"], (r) => r.includes("core_gate") ? "native_person_crypto()" : "f(self.verified_person_crypto())").length === 0, "rule 12: the test driver and the cache pass");
   assert(checkPersonCrypto(["packages/views/src/lock_view_crypto.pion"], () => "pub fn views_person_crypto() -> lock::Crypto {\n  vault_core::person_lock_crypto()\n}").length === 0, "rule 12: a home's definition passes");
   assert(checkPersonCrypto(["packages/views/src/lock_view_crypto.pion"], () => "pub fn views_person_crypto() -> lock::Crypto {\n  vault_core::person_lock_crypto()\n}\npub fn other() -> lock::Crypto {\n  vault_core::person_lock_crypto()\n}").length === 1, "rule 12: another function in the home file calling person_lock_crypto() fails");
   assert(checkPersonCrypto(["packages/vault/src/sig.pion"], () => "pub fn person_lock_crypto(cache : Option[VerifiedCache] = None) -> lock::Crypto {\n  lock::Crypto::{}\n}").length === 0, "rule 12: person_lock_crypto definition in vault passes");
@@ -1672,6 +2378,61 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(checkChatTitles(["packages/sync/src/cc_x.pion"], r).length === 1, "rule 16: another source naming the new chat's key fails");
     assert(checkChatTitles(["packages/views/src/chat_view.pion"], r).length === 0, "rule 16: a comment naming it passes");
     assert(checkChatTitles(["packages/views/src/other.pion"], () => src["packages/i18n/src/catalog_gen_zh.pion"]).length === 1, "rule 16: what a catalog says fails anywhere but a catalog");
+    const one = (text, rel = "packages/sync/src/cc_y.pion") => checkChatTitles([rel], () => text).length;
+    assert(one('let u = "https://x.test/" + i18n::tr(lang, "core-views.new_chat")\n') === 1, "rule 16: a string holding // hides nothing after it");
+    assert(one('let u = "a // b" // "core-views.new_chat"\n') === 0, "rule 16: a comment after a string holding // passes");
+    assert(one('#| raw "core-views.new_chat"\n') === 1, "rule 16: a raw string line naming it fails");
+    assert(one('let c = \'"\' + "core-views.new_chat"\n') === 1, "rule 16: a quote in a char literal opens no string");
+    // (a row's raw `named`, read outside the sources that put it in words)
+    const v = "packages/views/src/chat_list_x.pion";
+    assert(one('let n = base_codec::json_get(row, "named")\n', v) === 1, "rule 16: views reading json_get(row, \"named\") fails");
+    assert(one('let n = cj_at(j_of(row, "x"), "named")\n', "packages/present/src/p_x.pion") === 1, "rule 16: present reading cj_at(…, \"named\") fails, its first argument a call");
+    assert(one('let n = shared_field(\n  row,\n  "named",\n)\n', v) === 1 && one('let n = shared_field(\n  row,\n  "named"\n)\n', v) === 1, "rule 16: over lines, with a trailing comma or none");
+    assert(one('let n = json_get(named_of(row), "title")\nlet s = s == "named"\n', v) === 0, "rule 16: another field, or the word compared, passes");
+    assert(one('// json_get(row, "named")\n', v) === 0, "rule 16: a comment passes");
+    assert(one('let n = json_get(row, "named")\n', "packages/sync/src/cc_z.pion") === 0, "rule 16: sync is not held to views' reads");
+    assert(one('let n = json_get(row, "named")\n', "packages/views/src/station_row_norm.pion") === 0 && one('let n = json_get(row, "named")\n', TITLES_SRC) === 0, "rule 16: the readers that word a row pass");
+    assert(one('let n = cj_at(o, "named")\n', "packages/present/src/present_profile.pion") === 0, "rule 16: NAMED_OTHER passes");
+    assert(one("let n = json_get(pick(row, ')'), \"named\")\n", v) === 1, "rule 16: a character literal's bracket leaves the depth as it is");
+    assert(one("let n = json_get(pick(row, '('), \"title\")\nlet m = json_get(row, \"named\")\n", v) === 1, "rule 16: a character literal's bracket hides no read after it");
+    assert(one('let n = json_get(row, ("named"))\n', v) === 1 && one('let n = json_get(row, (("named")))\n', v) === 1, "rule 16: its own parentheses taken off");
+    assert(one('let n = base_codec::json_obj_get(fields, "named")\n', v) === 1, "rule 16: json_obj_get reads it too");
+    assert(one('let doc = \n#|json_get(row, "named")\n', v) === 0, "rule 16: a raw string line holds no call");
+    assert(one('let u = "#|" + json_get(row, "named")\n', v) === 1, "rule 16: #| in a string opens no raw line");
+  }
+  {
+    const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
+    assert(checkOutlinePlans(read).length === 0, "rule 17: both outline reads are covered");
+    const missingAuthor = (rel) => rel.endsWith("/schema.pion")
+      ? read(rel).replace(", json_extract(json, '$.author'), json_extract(json, '$.fromBot')", ", json_extract(json, '$.fromBot')")
+      : read(rel);
+    const errors = checkOutlinePlans(missingAuthor);
+    assert(errors.length === 2 && errors.every((e) => e.includes("must be covered")), "rule 17: removing author breaks both reads");
+    assert(checkOutlinePlans(() => "").length === 1, "rule 17: missing SQL fails");
+  }
+  {
+    const told = (...names) => `pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : String, data : Json) -> Unit {\n${names.map((n, i) => `  ${i ? "} else if" : "if"} name == "${n}" {\n    f()\n`).join("")}  }\n}\n`;
+    const gate = (...names) => `fn is_memory_event(name : String) -> Bool {\n  ${names.map((n) => `name == "${n}"`).join(" ||\n  ")} ||\n  is_vault_event(name)\n}\n`;
+    const made = { "chat-moved": "made" };
+    assert(checkMemoryEvents(told("stars", "inboxState", "chat-moved"), gate("stars", "inboxState"), made).length === 0, "rule 19: every event taken let through, or made by the stream, passes");
+    const missing = checkMemoryEvents(told("stars", "inboxState", "chat-moved"), gate("stars"), made);
+    assert(missing.length === 1 && missing[0].includes('"inboxState"'), "rule 19: an event taken and not let through fails");
+    assert(checkMemoryEvents(told("stars", "inboxState", "chat-moved"), gate("stars") + '// name == "inboxState"\n', made).length === 1, "rule 19: a comment lets nothing through");
+    const spread = 'pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : String, data : Json) -> Unit {\n  if name == "stars" {\n    f()\n  } else if\n    // (moved: name == "presets")\n    name ==\n    "chat-moved" {\n    g()\n  }\n}\n';
+    assert(checkMemoryEvents(spread, gate("stars"), made).length === 0, "rule 19: over lines, a comment's name taken as none");
+    assert(checkMemoryEvents(told("stars").replace('name == "stars"', 'row.name == "bogus" || name == "stars"'), gate("stars"), {}).length === 0, "rule 19: another value's .name is not the event's");
+    const reversed = told("stars").replace('name == "stars"', '"inboxState" == name');
+    assert(checkMemoryEvents(reversed, gate("stars"), {}).some((e) => e.includes('"inboxState"')), "rule 19: \"x\" == name is compared too");
+    assert(checkMemoryEvents(reversed, gate("inboxState"), {}).length === 0, "rule 19: \"x\" == name let through passes");
+    assert(checkMemoryEvents(told("constructor"), gate("stars"), {}).length === 1, "rule 19: a name MEMORY_MADE inherits is not made");
+    const dead = checkMemoryEvents(told("stars"), gate("stars"), made);
+    assert(dead.length === 1 && dead[0].includes("MEMORY_MADE's \"chat-moved\""), "rule 19: a made event taken nowhere fails");
+    assert(checkMemoryEvents("", gate("stars"), made).length === 1 && checkMemoryEvents(told("stars"), "", {}).length === 1, "rule 19: a function not found fails");
+    const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
+    assert(checkMemoryEvents(read(MEMORY_TOLD.file), read(MEMORY_GATE.file)).length === 0, "rule 19: the sources as they stand pass");
+    const without = read(MEMORY_GATE.file).replace(/(?<![.\w])name\s*==\s*"inboxState"\s*\|\|/, "");
+    assert(without !== read(MEMORY_GATE.file), "rule 19: inboxState taken out of is_memory_event");
+    assert(checkMemoryEvents(read(MEMORY_TOLD.file), without).some((e) => e.includes('"inboxState"')), "rule 19: inboxState left out of is_memory_event fails");
   }
   console.log("check-structure self-test: ok");
 }
@@ -1706,7 +2467,8 @@ if (process.argv.includes("--self-test")) {
   const restNames = pionRestNames(fns);
   const names = operationNames(need("shared/ops.ts", 7), pionNames, restNames);
   const classes = JSON.parse(read("scripts/write-classes.json"));
-  const writes = checkWriteClasses(classes, names, putOpsOf(read("packages/sync/src/cc_put_specs.pion")));
+  const specs = read("packages/sync/src/cc_put_specs.pion");
+  const writes = checkWriteClasses(classes, names, putOpsOf(specs), TODO_MOST, putOpsOf(specs, "BEGUN_OPS"));
   const errors = [
     ...writes,
     ...[...pionNames.unread, ...restNames.unread].map((w) => `write-classes.json: ${w} is handed the name a call is answered by and reads it in no way rule 7 follows (a \`match\`, an \`==\`, a \`let\` of it as it is, or a call handing it on): read it so, or say in NAME_READ_OTHERWISE why no name it answers is left out`),
@@ -1721,11 +2483,15 @@ if (process.argv.includes("--self-test")) {
     ...checkSessionTopics(read(PROTOCOL_SRC)),
     ...checkNeverServed(routed, read),
     ...checkChatTitles(files, read),
+    ...checkOutlinePlans(read),
+    ...checkControlsShowWrites(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8"), classes),
+    ...checkMenuItemsShowWrites(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8"), classes),
+    ...checkMemoryEvents(read(MEMORY_TOLD.file), read(MEMORY_GATE.file)),
   ];
   if (errors.length > 0) {
     console.error(errors.join("\n"));
     process.exit(1);
   }
   const listed = Object.keys(OVER).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it`);
 }

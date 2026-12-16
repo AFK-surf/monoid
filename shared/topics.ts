@@ -11,7 +11,7 @@ export type Spec = Record<string, readonly [Param, "req" | "def" | "opt" | "skip
 /// showing a line of every station reads (权限's archiving, 自动决策's policy of each, the profiles' page), or a page
 /// showing one part of a station that is not its own (关于's 本机 Station: its software, `updates`), not each
 /// station's whole page.
-export const STATION_PARTS: readonly string[] = ["archiving", "automaticDecisions", "profiles", "machineLogins", "logins", "updates", "copies"];
+export const STATION_PARTS: readonly string[] = ["archiving", "profiles", "machineLogins", "logins", "updates", "copies"];
 
 const S = ["string", "req"] as const;
 
@@ -64,7 +64,7 @@ export const TOPICS = {
   tags: { scope: S, cursor: ["string", "skip"], q: ["string", "skip"] },
   // One chat's row whole (ChatItem), as the list made it before its rows were what they draw (ListedChat): what a row
   // offers only as it is pressed, held, swiped or pointed at (its menu, its swipe's question, its time), asked as that
-  // begins and held while it is open (apps/mbui sfbase rows.mbt `whole_row`). Null where the station lists no such chat.
+  // begins and held while it is open (sfbase rows.mbt `whole_row`). Null where the station lists no such chat.
   chatRow: { station: S, session: S },
   // Compact watched-chat projection for native background live notifications (emitted while unseen).
   chatWatch: { station: S, session: S },
@@ -115,7 +115,7 @@ export const TOPICS = {
   chatSearch: { scope: S, query: ["string", "def"], station: ["string", "skip"], exclude: ["string", "skip"], limit: ["u32", "skip"], messages: ["u32", "skip"], elsewhere: ["bool", "skipFalse"] },
   archivedRows: { station: S },
   archive: { scope: S, q: ["string", "skip"], limit: ["u32", "skip"], project: ["string", "skip"], tag: ["string", "skip"] },
-  search: { scope: S, query: ["string", "def"], kind: ["string", "skip"], limit: ["u32", "skip"], elsewhere: ["bool", "skip"] },
+  search: { scope: S, query: ["string", "def"], kind: ["string", "skip"], limit: ["u32", "skip"], elsewhere: ["bool", "skip"], station: ["string", "skip"], archived: ["bool", "skip"], project: ["string", "skip"] },
   stationSearch: { station: S, q: S, kind: ["string", "skip"], limit: ["u32", "skip"], archived: ["bool", "skipFalse"] },
   linkPreview: { station: S, url: S },
   filePeek: { station: S, key: S, path: S, line: ["u32", "skip"] },
@@ -166,8 +166,6 @@ export const TOPICS = {
   previewLoad: { station: S, port: ["u16", "req"] },
   slackTokens: { station: S, form: S },
   connectFlow: { station: S, form: S },
-  decisionForm: { station: S, form: S },
-  policyForm: { station: S, form: S },
   agentEnvForm: { station: S, form: S },
   profileFlow: { station: S, form: S },
   changelog: { news: ["bool", "skipFalse"], part: ["string", "skip"], limit: ["u32", "skip"] },

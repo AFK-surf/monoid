@@ -49,6 +49,28 @@ fn hrt_timeline_texts(body : String) -> (Int, Array[String], Int) {
   (start, texts, end)
 }
 
+fn hrt_device(path : String) -> Int64 {
+  match station_sys::stat_raw(path) {
+    Some(st) => match station_jobs::parse_lstat_str(st) { Some(p) => p.dev; None => -1L }
+    None => -1L
+  }
+}
+
+// The rig itself can live on /dev/shm. Stage the upload on a different writable filesystem.
+fn hrt_upload_dir(data : String) -> Option[String] {
+  let data_dev = hrt_device(data)
+  rig_assert(data_dev != -1L, "stat rig data")
+  let roots = ["/dev/shm", "/var/tmp", "/tmp", station_sys::env_get("RUNNER_TEMP").unwrap_or(""), station_sys::getcwd().unwrap_or("")]
+  for root in roots {
+    if root == "" { continue }
+    let dev = hrt_device(root)
+    if dev == -1L || dev == data_dev { continue }
+    let dir = root + "/sf-exdev-" + station_sys::random_hex(8).unwrap_or(clock_monotonic_us().to_string())
+    if station_sys::mkdir_mode(dir, 448) is Ok { return Some(dir) }
+  }
+  None
+}
+
 fn suite_hub_routes_infer_exdev_timeline_live(w : World) -> Unit {
   let listener = tcp_listen(w, "127.0.0.1", 0)
   rig_assert(listener >= 0, "tcp_listen title mock")
@@ -136,13 +158,11 @@ fn suite_hub_routes_infer_exdev_timeline_live(w : World) -> Unit {
     rig_assert(gth_st == 200 && gth_body.contains("\"autoTitle\":\"Login fix\""), "GET /threads/:id persisted autoTitle: " + gth_body)
 
     // 2) True cross-device EXDEV take_upload fallback via live HTTP POST /uploads + POST /threads/:id/messages + retry.
-    let shm_dir = "/dev/shm/sf-exdev-" + station_sys::random_hex(8).unwrap_or("00000000")
-    let has_exdev = station_sys::mkdir_p(shm_dir)
-    if has_exdev {
+    if let Some(upload_dir) = hrt_upload_dir(rig.data) {
       let staged_path = rig.data + "/uploads"
       let _ = (station_jobs::sys_fs().remove_dir_all)(staged_path)
-      let linked = station_ops::link_os(shm_dir, staged_path, station_ops::StandIns::junction_only())
-      rig_assert(linked is Ok(_), "symlink data/uploads -> /dev/shm")
+      let linked = station_ops::link_os(upload_dir, staged_path, station_ops::StandIns::junction_only())
+      rig_assert(linked is Ok(_), "symlink data/uploads to the other filesystem")
       let (up_st, up_body) = rig.member_req("POST", "/uploads?name=shot.png", "png bytes")
       rig_assert(up_st == 200, "POST /uploads 200: " + up_st.to_string() + " " + up_body)
       let up_json = match base_codec::json_parse(up_body) { Ok(j) => j; Err(e) => panic("up json: " + e) }
@@ -150,14 +170,8 @@ fn suite_hub_routes_infer_exdev_timeline_live(w : World) -> Unit {
       rig_assert(up_path != "", "upload path non-empty")
       let (ckey, ctid) = rig.open_chat(runtime="claude", title="exdev-chat")
       let ws_dir = rig.session_field(ckey, "workspace")
-      let staged_dev = match station_sys::stat_raw(shm_dir) {
-        Some(st) => match station_jobs::parse_lstat_str(st) { Some(p) => p.dev; None => -1L }
-        None => -1L
-      }
-      let ws_dev = match station_sys::stat_raw(ws_dir) {
-        Some(st) => match station_jobs::parse_lstat_str(st) { Some(p) => p.dev; None => -1L }
-        None => -1L
-      }
+      let staged_dev = hrt_device(upload_dir)
+      let ws_dev = hrt_device(ws_dir)
       rig_assert(staged_dev != -1L && ws_dev != -1L && staged_dev != ws_dev, "staged and workspace on different devices for real EXDEV")
       let msg_body = base_codec::json_stringify(base_codec::json_obj([
         ("text", base_codec::json_str("look")),
@@ -182,7 +196,7 @@ fn suite_hub_routes_infer_exdev_timeline_live(w : World) -> Unit {
       // Retry with the same staged path succeeds idempotently.
       let (mst2, mbody2) = rig.member_post("/threads/" + ctid + "/messages", msg_body)
       rig_assert(mst2 == 200, "retry POST /threads/:id/messages 200: " + mst2.to_string() + " " + mbody2)
-      let _ = (station_jobs::sys_fs().remove_dir_all)(shm_dir)
+      let _ = (station_jobs::sys_fs().remove_dir_all)(upload_dir)
     }
 
     // 3) Live HTTP GET /sessions/:key transcriptLength & usage + /timeline after/before/from/to/brief.

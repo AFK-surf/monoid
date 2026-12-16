@@ -783,10 +783,10 @@ test "Comma phone and rig cards have a single refusal left of Allow; an old phon
     if active {
       if allows.length() != 1 { panic("expected one approval") }
       let (ax, ay, aw, ah) = allows[0].rect
-      if x + w > ax || y != ay || w < 72.0 || aw < 72.0 || h != 32.0 || ah != h {
+      if x + w > ax || y != ay || w < settings::comma_ask_btn_min_w || aw < settings::comma_ask_btn_min_w || h != 32.0 || ah != h {
         panic("expected refusal and approval side by side in the tray")
       }
-    } else if !allows.is_empty() || w >= 72.0 {
+    } else if !allows.is_empty() || w >= settings::comma_ask_btn_min_w {
       panic("expected only the top dismissal")
     }
   }

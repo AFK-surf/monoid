@@ -689,6 +689,9 @@ test("the reader (stillfail-pion) emits project, projectLocked, tags, and propos
     assert.deepEqual(byId[sCross].tags, ["misc"]);
     assert.equal(byId[sNamed].project, "still.fail");
     assert.deepEqual(byId[sNamed].tags, ["backend", "pr1"]);
+    // (how often its project was written, said where it was)
+    assert.equal(byId[sNamed].projectRev, 1);
+    assert.equal("projectRev" in byId[sNone], false);
 
     // 2. POST /changed/chats (via the reader)
     const changed = JSON.parse(await readers.read("changed", { op: "chats", args: { viewer, archived: false }, id: "id", held: {} }, "en"));

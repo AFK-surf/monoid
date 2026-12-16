@@ -27,6 +27,8 @@ fn noop_unit() -> Unit {
 }
 
 let icon_data : collections::OrderedMap[String, String] = collections::ordered_map_new()
+// monoid-process-global: process-wide asset registry version shared across all windows
+let math_glyphs_ver : signals::Signal[Int] = signals::signal(0)
 
 let asset_state : signals::Ref[AssetState] = signals::ref_new(
   AssetState::{
@@ -63,6 +65,7 @@ pub fn register_math_glyphs(
   asset_state.v.math_outlines = None
   math_drawings.clear()
   math_points.v = 0
+  math_glyphs_ver.update(fn(n) { n + 1 })
   notify_assets_changed()
 }
 
@@ -126,6 +129,7 @@ pub fn reset_assets() -> Unit {
   parts_made.clear()
   math_drawings.clear()
   math_points.v = 0
+  math_glyphs_ver.set(0)
   asset_state.v = AssetState::{
     code_face_provider: empty_bytes,
     math_glyphs_provider: empty_bytes,
@@ -177,6 +181,7 @@ pub fn valid_math_glyph_table(t : Bytes) -> Bool {
 
 /// Unzip the packed math glyph table once, validating format before caching or releasing via `drop`.
 pub fn math_glyph_table() -> Option[Bytes] {
+  let _ = math_glyphs_ver.get()
   match asset_state.v.math_outlines {
     Some(t) => Some(t)
     None => {

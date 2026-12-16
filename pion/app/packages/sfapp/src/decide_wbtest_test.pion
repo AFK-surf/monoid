@@ -112,7 +112,7 @@ test "忽略 lets the ask go (decision.dismiss), gone at once" {
   // let go at once (what it showed only drawn as it closes up)
   t.frame()
   if !(sfpages::dismissed.count() == 1) { panic("assert_eq failed at decide_wbtest.mbt:101") }
-  // (not idle yet: its room closes on the rows' spring, close_gap, till mbui#25 declares its end)
+  // (not idle yet: its room closes on the rows' spring, close_gap, till Invar declares a spring's end)
 }
 
 ///|
@@ -156,7 +156,7 @@ test "the chat's own sheet: its agents, and on to the agent's card and its histo
     _ => { panic("abort: fail at decide_wbtest.mbt:143: not the history") }
   }
   if !(t.find("执行历史") is Some(_)) { panic("assertion failed at decide_wbtest.mbt:145: expected true") }
-  // (not idle yet: the chat's sheet is still sinking on its spring (kit/sheet.mbt), till mbui#25 declares its end)
+  // (not idle yet: the chat's sheet is still sinking on its spring (kit/sheet.mbt), till Invar declares a spring's end)
 }
 
 ///|

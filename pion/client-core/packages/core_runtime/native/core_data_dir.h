@@ -1,4 +1,4 @@
-// The core's data directory on Linux and other POSIX desktops, where `apps/mbui/src/host/linux_core.c`
+// The core's data directory on Linux and other POSIX desktops, where `host/linux_core.c`
 // `mb_core_data_dir` keeps the TypeScript core's: `$MBUI_CORE_DATA` when set, else
 // `<user data dir>/fail.still.mbui/core`, the user data dir being glib's `g_get_user_data_dir()` (`$XDG_DATA_HOME` when
 // set, else `<home>/.local/share`, home `$HOME` when set, else the account's own). So the pure-Pion core opens the

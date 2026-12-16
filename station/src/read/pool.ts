@@ -258,7 +258,7 @@ const HISTORY = new Set(["timeline", "transcriptState"]);
 const MOVED_ARGS_ONLY = [
   "job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard", "stateQuestion",
   "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid", "widgetState", "transcriptFile",
-  "sessionsAtWork", "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "usageWorkload", "outflowMessages",
+  "sessionsAtWork", "recentConnectPeople", "usageTurns", "usageCalls", "usageWorkload", "outflowMessages",
   "archiveLook", "recentChatList", "searchChatList", "threadList", "internalCardEditPage", "internalCardMessagePage",
   "internalMeshControl", "internalJobsEnds", "internalProfileHours",
 ];

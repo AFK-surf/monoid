@@ -12,12 +12,20 @@ pub fn schema_version() -> Int { 1 }
 
 /// Forward-only migrations taking a database from version `i` to `i + 1` (schema.ts `MIGRATIONS`).
 pub fn migrations() -> Array[String] {
+  account_migrations(false)
+}
+
+// On account open, create new tables with the columns that the same open adds to older tables.
+// SQLite reparses the entire schema for each ALTER. Keep the original migration for callers that
+// need the version-one schema alone. CREATE IF NOT EXISTS leaves existing tables to the upgrade.
+fn account_migrations(whole : Bool) -> Array[String] {
   [
     "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);\n" +
     "CREATE TABLE IF NOT EXISTS account_doc (name TEXT PRIMARY KEY, json TEXT NOT NULL, confirmed INTEGER);\n" +
     "CREATE TABLE IF NOT EXISTS workspace (id TEXT PRIMARY KEY, json TEXT NOT NULL, confirmed INTEGER);\n" +
     "CREATE TABLE IF NOT EXISTS station (\n" +
     "  address TEXT NOT NULL, kind TEXT NOT NULL, json TEXT NOT NULL, confirmed INTEGER,\n" +
+    (if whole { "  made INTEGER,\n" } else { "" }) +
     "  PRIMARY KEY (address, kind)\n" +
     ");\n" +
     "CREATE TABLE IF NOT EXISTS slack_app (station TEXT NOT NULL, connect TEXT NOT NULL, json TEXT NOT NULL, confirmed INTEGER, PRIMARY KEY (station, connect));\n" +
@@ -29,6 +37,7 @@ pub fn migrations() -> Array[String] {
     "  unread INTEGER, mine INTEGER NOT NULL DEFAULT 0, running INTEGER NOT NULL DEFAULT 0,\n" +
     "  tone TEXT, asks INTEGER NOT NULL DEFAULT 0, desk INTEGER NOT NULL DEFAULT 0,\n" +
     "  json TEXT NOT NULL,\n" +
+    (if whole { "  " + chat_added_columns().join(", ") + ",\n" } else { "" }) +
     "  PRIMARY KEY (station, archived, id)\n" +
     ");\n" +
     "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC);\n" +
@@ -800,6 +809,16 @@ pub fn sql_ensure_pending_unlisted() -> String {
   "CREATE INDEX IF NOT EXISTS pending_unlisted ON pending (station, key) WHERE NOT (json_valid(json) AND json_type(json, '$.listed') IS 'true')"
 }
 
+pub fn sql_has_changing_thread() -> String {
+  "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'changing_thread'"
+}
+
+/// `changing`'s rows by station and chat (schema.ts `CHANGING_THREAD`): one chat's read by its index
+/// (`list_changing_for_thread`), a row that is not JSON in none.
+pub fn sql_ensure_changing_thread() -> String {
+  "CREATE INDEX IF NOT EXISTS changing_thread ON changing (station, json_extract(json, '$.thread')) WHERE json_valid(json)"
+}
+
 /// Bring `db` forward to `schema_version()`, each migration in its own transaction.
 /// Returns `Ok(false)` when the database version is newer than this core (read-only protection).
 pub fn migrate(db : sql::Sql) -> sql::SqlResult[Bool] {
@@ -810,13 +829,13 @@ pub fn migrate(db : sql::Sql) -> sql::SqlResult[Bool] {
   migrate_from(db, found)
 }
 
-fn migrate_from(db : sql::Sql, found : Int) -> sql::SqlResult[Bool] {
+fn migrate_from(db : sql::Sql, found : Int, whole : Bool = false) -> sql::SqlResult[Bool] {
   let mut version = found
   let target = schema_version()
   if version > target {
     return sql::SqlResult::Ok(false)
   }
-  let migs = migrations()
+  let migs = if version < target { account_migrations(whole) } else { [] }
   while version < target {
     let sql_step = migs[version]
     let next_v = version + 1
@@ -834,7 +853,7 @@ fn migrate_from(db : sql::Sql, found : Int) -> sql::SqlResult[Bool] {
       }
     }
   }
-  for index in [(sql_has_pending_station(), sql_ensure_pending_station()), (sql_has_pending_unlisted(), sql_ensure_pending_unlisted())] {
+  for index in [(sql_has_pending_station(), sql_ensure_pending_station()), (sql_has_pending_unlisted(), sql_ensure_pending_unlisted()), (sql_has_changing_thread(), sql_ensure_changing_thread())] {
     match db.all(index.0) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rows) => if rows.length() > 0 { continue }
@@ -883,7 +902,7 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
     }
     sql::SqlResult::Ok(v) => v
   }
-  let writable = match migrate_from(db, found) {
+  let writable = match migrate_from(db, found, true) {
     sql::SqlResult::Err(e) => {
       db.close()
       return sql::SqlResult::Err(e)
@@ -903,6 +922,14 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
   // (a newer core's database: nothing is written through this handle by anyone, `AccountDb`'s `readOnly`)
   if !writable {
     db.set_read_only(true)
+    match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('chat_tag_counts','chat_tag_counts_put','chat_tag_counts_set','chat_tag_counts_drop','chat_tag_counts_fill','chat_tag_counts_fill_put','chat_tag_counts_fill_set','chat_tag_counts_fill_drop') AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(CHAT_REMAKE)]) {
+      sql::SqlResult::Ok(rows) => {
+        let defs : Map[String, String] = Map::new()
+        for row in rows { defs.set(sql::col_text(row, 0), sql::col_text(row, 1)) }
+        let _ = tag_counts_open(db, defs, false)
+      }
+      _ => ()
+    }
     match db.all("SELECT name, sql FROM sqlite_master WHERE name IN ('chat_counts', 'chat_counts_put', 'chat_counts_set', 'chat_counts_drop') AND NOT EXISTS (SELECT 1 FROM meta WHERE key = ?)", params=[base_codec::json_str(CHAT_COUNTS_REMAKE)]) {
       sql::SqlResult::Ok(rows) => if chat_counts_match(rows) {
         match db.all("SELECT 1 FROM chat INDEXED BY chat_unmade WHERE made IS NULL LIMIT 1") {
@@ -911,6 +938,18 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
         }
       }
       _ => ()
+    }
+    if db.verified_tables.contains("chat_counts") {
+      match db.all("SELECT name, sql FROM sqlite_master WHERE name GLOB 'chat_ws_counts*' OR name = 'chat_ws_group'") {
+        sql::SqlResult::Ok(rows) => {
+          let defs : Map[String, String] = Map::new()
+          for row in rows { defs.set(sql::col_text(row, 0), sql::col_text(row, 1)) }
+          if defs.get("chat_ws_group") == Some(CHAT_WS_INDEX.replace(" IF NOT EXISTS", "")) {
+            let _ = workspace_counts_open(db, defs, false)
+          }
+        }
+        _ => ()
+      }
     }
     match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'entry_things'") {
       sql::SqlResult::Ok(rows) => if rows.length() > 0 { db.verified_tables.set(ENTRY_THINGS_SEEN, true) }
@@ -958,12 +997,19 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
       sql::SqlResult::Ok(rows) => db.verified_tables.set("session_detail", rows.length() > 0)
       sql::SqlResult::Err(_) => ()
     }
-    match db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (?, ?)", params=[base_codec::json_str(THREAD_LISTED_ID_NAME), base_codec::json_str(SESSION_LISTED_KEY_NAME)]) {
+    match db.all(CONNECT_SCHEMA, params=[base_codec::json_str(THREAD_LISTED_ID_NAME), base_codec::json_str(SESSION_LISTED_KEY_NAME), base_codec::json_str(SESSION_CONNECT_ACTIVE)]) {
       sql::SqlResult::Ok(rows) => {
         for r in rows {
           let idx_name = sql::col_text(r, 0)
+          names.set(idx_name, true)
+          if idx_name == "chat_marks" && sql::col_text(r, 1) == "match" { db.verified_tables.set(idx_name, true) }
           if idx_name == THREAD_LISTED_ID_NAME { thread_listed_id_seen(db) }
           if idx_name == SESSION_LISTED_KEY_NAME { session_listed_key_seen(db) }
+        }
+        if marks_row_ready(names) { db.verified_tables.set(CHAT_MARKS_ROW, true) }
+        if connect_ready(names) {
+          db.verified_tables.set(SESSION_CONNECT_ACTIVE, true)
+          db.verified_tables.set("session_connect_running", true)
         }
       }
       sql::SqlResult::Err(_) => ()

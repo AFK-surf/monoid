@@ -36,9 +36,7 @@ let pace_splits_known : collections::OrderedMap[String, Array[Int]] = collection
   // (after Flow::reached brings the view tree to press time before hit-testing, the first tap on Home's row lands,
   // and the flow reaches step 11 `tap icon:web`: at 7 a second the preview request goes out before the frame that
   // releases the chat page's `chatJobs`)
-  "service-page", [7]), (// (two sends 67 ms apart, under a frame at 7 a second (142.86 ms): the second's composer.take goes out before the
-  // frame that sends the first's chat.send; the trace recorded again with its frames, 120 a second the same)
-  "send-flying", [7]), (// 6: sub {"topic":"workspace","workspace":…} | strict sub {"topic":"doing"}
+  "service-page", [7]), (// 6: sub {"topic":"workspace","workspace":…} | strict sub {"topic":"doing"}
   "drive-lend", [7]), (// 7 fps: step 7 unsub driveBrowse | strict cancel;
   // 120 fps: unframed trace (frames_unrecorded_known), open_page(Files)'s slide-in starts on a different frame phase
   // than 60 fps strict, so at 1565.96 ms `=e2e-105609` (barely inside the 390 pt viewport at x=363.05 in strict) is
@@ -60,7 +58,7 @@ let pace_splits_known : collections::OrderedMap[String, Array[Int]] = collection
   // second the frame that builds the list comes before the one that takes notify's values. The traces before them
   // (#10247, #11061) kept no frames (frames_unrecorded_known): their strict pass drew on a grid of its own, as even as a
   // pace pass, so never split here)
-  "settings-device-pages", [7]), ("settings-decisions", [7]), (// 1: - | strict call drive.remove {"path":"照片-082940.jpg",...,"permanent":true}
+  "settings-device-pages", [7]), (// 1: - | strict call drive.remove {"path":"照片-082940.jpg",...,"permanent":true}
   // (Menu -> Confirm now slides horizontally inside the same 390pt sheet over move_ms(390)=350ms; the old trace taps
   // `=删除` 176.9ms after `icon:trash` mid-slide, so at 7fps two frames = 285.7ms moves the right-aligned button ~45pt
   // left of strict's mid-slide kept_point; 60fps strict and 120fps pace both pass)

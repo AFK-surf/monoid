@@ -695,10 +695,11 @@ fn new_choosers_node(row : view::View, on : NewOn, floating : Bool) -> Unit {
       settings::flag(v, "waiting"),
       settings::field(v, "pick") is Option::None || settings::text(v, "runtime") == "" || settings::field(v, "model") is Option::None,
       settings::text((on.station)(), "name") != "",
+      sfbase::new_chat_folder(on.w.id),
     )
   }
   row.pick(key, at_once=true, fn(r, k) {
-    let (held, address, waiting, none, named) = k
+    let (held, address, waiting, none, named, folder) = k
     if floating {
       sf::style_node(r, fn() { new_choosers_row() }, loc="src/sfpages/new_chat_node.pion@stillfail")
     } else {
@@ -716,6 +717,7 @@ fn new_choosers_node(row : view::View, on : NewOn, floating : Bool) -> Unit {
       }, error=on.error, note=fn() { sf::WaitNote::{ reading: (on.error)() == "", text: "", failing: [] } }, loc="src/sfpages/new_chat_node.pion@stillfail")
       return
     }
+    new_chat_folder_capsule(r, on.src, on.w.id, folder, floating)
     new_preset_control_node(r, on, address, floating)
     if named {
       new_station_control_node(r, on, on.station, on.view, floating)

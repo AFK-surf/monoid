@@ -162,6 +162,84 @@ test "deleting a profile or removing a station in its place stays in the place i
 }
 
 ///|
+/// `v` (a profiles' list, a station's page or its overview) without the profiles `gone` names, as the core shows those
+/// it was asked to delete.
+fn dp_without(v : codec::Json, gone : Array[String]) -> codec::Json {
+  let keep = fn(ps : Array[codec::Json], of_row : Bool) -> codec::Json {
+    codec::Json::Array(collections::arr_filter(ps, fn(e) { !gone.contains(settings::text(if of_row { settings::field(Some(e), "profile") } else { Some(e) }, "id")) }))
+  }
+  match v {
+    codec::Json::Object(o) if !gone.is_empty() => {
+      let copy = o.copy()
+      if collections::ordered_map_get_mapkey(copy, "items") is Some(codec::Json::Array(xs)) { copy.set("items", keep(xs, true)) }
+      if collections::ordered_map_get_mapkey(copy, "profiles") is Some(codec::Json::Array(ps)) { copy.set("profiles", keep(ps, false)) }
+      if collections::ordered_map_get_mapkey(copy, "overview") is Some(codec::Json::Object(oo)) {
+        let ocopy = oo.copy()
+        if collections::ordered_map_get_mapkey(ocopy, "profiles") is Some(codec::Json::Array(ps)) { ocopy.set("profiles", keep(ps, false)) }
+        copy.set("overview", codec::Json::Object(ocopy))
+      }
+      codec::Json::Object(copy)
+    }
+    _ => v
+  }
+}
+
+///|
+test "a profile deleted in its place is gone from it as pressed, the place on the one left, before its station answers; refused, it is back and said so" {
+  // (the core shows it gone as asked and answers late: `profile.delete` is shown at once, never on `doing`)
+  new_run()
+  let gone : signals::Signal[Array[String]] = signals::signal([])
+  let calls : Array[(String, codec::Json)] = []
+  let answer : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let base = sffixture::fixture("settings")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let r = base.topic(name, params).get().snapshot()
+    if name == "profiles" || name == "station" {
+      sfbase::Topic::{ ..r, value: collections::opt_map(r.value, fn(v) { dp_without(v, gone.get()) }) }
+    } else {
+      r
+    }
+  }, call: fn(name, params, done) {
+    calls.push((name, params))
+    if name == "profile.delete" {
+      gone.set([settings::text(Some(params), "id")])
+      answer.push(done)
+    } else {
+      (base.call)(name, params, done)
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/desk_profile_wbtest.pion:0:0-0:0@stillfail")
+  sfbase::go_place("profiles") |> ignore
+  t.run_for(ui::move_most_ms)
+  t.tap_text("ChatGPT 团队")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="更多")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("删除 Profile")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="删除 Profile")
+  t.run_for(ui::move_most_ms)
+  // (asked once, its station not answered yet: gone from the sidebar, the place's right pane on the remaining profile, nothing said)
+  if !(answer.length() == 1 && collections::arr_filter(calls, fn(c) { c.0 == "profile.delete" && settings::text(Some(c.1), "id") == "cx" }).length() == 1) { panic("asked once: \{calls.length()}") }
+  if !(sfbase::app.nav.pages() == [.Place("profiles")]) { panic("stayed in Place(profiles) before its answer, depth=\{sfbase::app.nav.depth()}") }
+  if t.find("ChatGPT 团队") is Some(_) { panic("gone as pressed, before its station answers") }
+  let detail_pane = fn() { collections::arr_map(collections::arr_filter(t.text_runs(), fn(r) { r.x0 >= 300.0 }), fn(r) { r.text }) }
+  let pane_after = detail_pane()
+  if !pane_after.contains("概览") || !pane_after.contains("额度与恢复") {
+    panic("the right pane fell back to the profiles overview before its station answers: \{repr_array(collections::arr_map(pane_after, fn(x) { utf16::debug_quote(x) }))}")
+  }
+  if t.find("已删除") is Some(_) { panic("nothing said done before its station answers") }
+  // (refused: the core shows it again and answers so; it is back, its page the place's again, and why is said)
+  gone.set([])
+  (answer[0])(Err(settings::obj([("code", codec::Json::String("conflict")), ("message", codec::Json::String("still used by a chat"))])))
+  t.run_for(ui::move_most_ms)
+  if !(t.find("ChatGPT 团队") is Some(_)) { panic("back as its station refused") }
+  if !detail_pane().contains("ChatGPT 团队") { panic("its detail page back in the right pane after refusal") }
+  if !(t.find("无法删除 Profile：still used by a chat") is Some(_)) { panic("the refusal said: \{repr_array(collections::arr_map(t.text_runs(), fn(r) { utf16::debug_quote(r.text) }))}") }
+  if !(sfbase::app.nav.pages() == [.Place("profiles")]) { panic("still in Place(profiles), depth=\{sfbase::app.nav.depth()}") }
+}
+
+///|
 /// The desk's page wheeled down until `words` shows on it (above the window's foot).
 fn desk_shown(t : ui::Tester, words : String) -> Unit {
   t.move_to(800.0, 400.0)
@@ -433,7 +511,7 @@ test "a phone's Station place: no ＋ in the bar over the page that adds the fir
 ///|
 /// The profiles' place opened on 大屏 by touch (a tablet's window), a profile's page in its pane as it opens: the pane's
 /// coming reads the layout for its size before any frame, and the page's blocks, made as that layout comes to them,
-/// each read theirs. Begun inside it, that second layout left what the first laid out unplaced (mbui's
+/// each read theirs. Begun inside it, that second layout left what the first laid out unplaced (Invar's
 /// Tree::measured_now, #5245, whose own ways in were a phone's): the page's head and its sections' titles drawn where
 /// and as big as whatever had their nodes before, a title 18 wide a letter a line. With a mouse a change is laid out as
 /// it ends, for what is under the pointer, so the same steps there read no layout still to be done. Every frame is held

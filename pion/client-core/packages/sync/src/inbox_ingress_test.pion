@@ -10,10 +10,10 @@ import "views"
 
 fn ig_put_chat(core : ClientCore, id : String, thread : Int, json : String) -> Unit {
   let unread = if json.contains("\"unread\":true") { 1 } else { 0 }
-  // (its tone as a station's row makes it: a failure an alert, else unread done)
-  let tone = if json.contains("\"outcome\":\"failed\"") { base_codec::json_str("alert") } else if unread == 1 { base_codec::json_str("done") } else { base_codec::json_null() }
+  // (its tone as a station's row makes it: a failure an alert, a card waiting, else unread done)
+  let tone = if json.contains("\"outcome\":\"failed\"") { base_codec::json_str("alert") } else if json.contains("\"decision\":{") { base_codec::json_str("wait") } else if unread == 1 { base_codec::json_str("done") } else { base_codec::json_null() }
   match core.db.run(
-    "INSERT OR REPLACE INTO chat (station, id, session, archived, ord, last_active, thread, unread, tone, asks, json) VALUES (?, ?, ?, 0, 1, 5000, ?, ?, ?, 0, ?)",
+    "INSERT OR REPLACE INTO chat (station, id, session, archived, ord, last_active, thread, unread, tone, asks, json) VALUES (?, ?, ?, 0, 1, 5000, ?, ?, ?, 0, json_remove(?, '$.unread'))",
     params=[base_codec::json_str(pcs_address(1)), base_codec::json_str(id), base_codec::json_str(id), base_codec::json_int(thread), base_codec::json_int(unread), tone, base_codec::json_str(json)],
   ) {
     sql::SqlResult::Err(e) => panic("ingress: chat row: " + e.message)
@@ -29,7 +29,7 @@ fn ig_marks(core : ClientCore) -> String {
 }
 
 fn ig_told(core : ClientCore, before : String, after : String, first : Bool) -> Unit {
-  core.notices_rows_changed(pcs_address(1), [RowTold::{ counts: None, id: "x", before: if before.length() > 0 { Some(nr_json(before)) } else { None }, after: Some(nr_json(after)) }], first)
+  core.notices_rows_changed(pcs_address(1), [RowTold::{ opened: None, counts: None, id: "x", before: if before.length() > 0 { Some(nr_json(before)) } else { None }, after: Some(nr_json(after)) }], first)
 }
 
 test "ingress: a chat whose notice is heard is kept in 待处理 at once, in one write; none at a first read, with the inbox off or the workspace not heard of" {
@@ -398,4 +398,68 @@ test "ingress: a pairing closed (lockPrompt.hide) with no view of 待处理 is w
     sql::SqlResult::Ok(Some(raw)) => bp_must(raw.contains(":dev-h\"") && !raw.contains(":dev-w\""), "the one closed written alone: " + raw)
     _ => bp_must(false, "written before any view")
   }
+}
+
+/// What follows `head` in `s`, up to the first `end` after it ("" where `head` is not there).
+fn ig_after(s : String, head : String, end : String) -> String {
+  let at = s.index_of(head)
+  guard at >= 0 else { return "" }
+  let rest = s.slice(at + head.length(), s.length())
+  let e = rest.index_of(end)
+  if e >= 0 { rest.slice(0, e) } else { "" }
+}
+
+test "ingress: a failure marked read where it is listed (its ✓) stays listed there read, its red let go of, counted nowhere" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pcs_open(rt, 1)
+  let station = pcs_address(1)
+  let key = "chat:" + station + "/c2"
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  ig_put_chat(core, "c2", 8, nr_row("c2", 8, "failed", 6, true, "agent", "broke"))
+  let before = ig_marks(core)
+  bp_must(before.contains("\"kind\":\"alert\"") && before.contains("\"alert\":1") && before.contains("\"lastSeq\":6"), "failed: listed red: " + before)
+  let failure = ig_after(before, "\"failure\":\"", "\"")
+  bp_must(failure != "", "its failure's key: " + before)
+  // (✓: the chat kept read where it is, its failure let go of, read up to its last message)
+  let _ = bp_call(core, 2, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + key + "\",\"seq\":6}")
+  let _ = bp_call(core, 3, "inbox.dismiss", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"fail:" + failure + "\"}")
+  let _ = bp_call(core, 4, "chat.read", "{\"station\":\"" + station + "\",\"thread\":8,\"seq\":6}")
+  let _ = rt.run_ready()
+  let after = ig_marks(core)
+  bp_must(after.contains("\"alert\":0") && after.contains("\"badge\":0") && !after.contains("\"kind\":\"alert\""), "its red let go of: " + after)
+  bp_must(after.contains("{\"kind\":\"done\"") && after.contains("\"dismissKey\":\"" + key + "\"") && after.contains("\"read\":true"), "listed read where it was: " + after)
+  // (taken out after: gone)
+  let _ = bp_call(core, 5, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + key + "\",\"remove\":true}")
+  bp_must(!ig_marks(core).contains("\"dismissKey\":\"" + key + "\""), "taken out: not listed")
+}
+
+test "ingress: a card marked read where it is listed (its ✓) stays listed there read, its wait let go of, counted nowhere" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pcs_open(rt, 1)
+  let station = pcs_address(1)
+  let key = "chat:" + station + "/c3"
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  // (a card the viewer decides: its chat's creator)
+  core.viewer_sub = "u-alice"
+  ig_put_chat(core, "c3", 9, "{\"id\":\"c3\",\"session\":\"c3\",\"thread\":9,\"title\":\"Merge\",\"mine\":true,\"creator\":{\"id\":\"u-alice\"},\"unread\":true,\"lastActiveAt\":5," +
+    "\"decision\":{\"seq\":5,\"options\":[{\"label\":\"Yes\"},{\"label\":\"Hold\"}],\"message\":{\"seq\":5,\"ts\":\"9.000005\",\"text\":\"Merge it?\",\"authorName\":\"Example\"},\"before\":[]}," +
+    "\"last\":{\"seq\":7,\"authorKind\":\"agent\",\"author\":\"c3\",\"text\":\"Merge it?\"}}")
+  let before = ig_marks(core)
+  bp_must(before.contains("\"kind\":\"wait\"") && before.contains("\"wait\":1") && before.contains("\"lastSeq\":7"), "waiting: listed amber: " + before)
+  // (✓: the chat kept read where it is, its card let go of (answered still in the chat), read up to its last message)
+  let _ = bp_call(core, 2, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + key + "\",\"seq\":5}")
+  let _ = bp_call(core, 3, "decision.dismiss", "{\"station\":\"" + station + "\",\"thread\":9,\"seq\":5}")
+  let read = bp_call(core, 4, "chat.read", "{\"station\":\"" + station + "\",\"thread\":9,\"seq\":7}")
+  let immediate = ig_marks(core)
+  bp_must(!read.contains("\"error\""), "read asked: " + read)
+  let _ = rt.run_ready()
+  bp_must(!ig_marks(core).contains("\"kind\":\"wait\""), "its card let go of at once: " + ig_marks(core))
+  // (the station's row as it takes both: read, its card let go of)
+  ig_put_chat(core, "c3", 9, "{\"id\":\"c3\",\"session\":\"c3\",\"thread\":9,\"title\":\"Merge\",\"mine\":true,\"creator\":{\"id\":\"u-alice\"},\"unread\":false,\"lastActiveAt\":5," +
+    "\"last\":{\"seq\":7,\"authorKind\":\"agent\",\"author\":\"c3\",\"text\":\"Merge it?\"}}")
+  core.local_outbox.settle_rows_changed(station)
+  core.workspace_marks_changed(station, ["c3"])
+  let after = ig_marks(core)
+  bp_must(immediate.contains("\"read\":true") && immediate.contains("\"unread\":0") && immediate.contains("\"badge\":0") && after.contains("\"unread\":0") && after.contains("\"badge\":0") && !after.contains("\"kind\":\"wait\""), "immediate: " + immediate + " read: " + read + " after: " + after)
+  bp_must(after.contains("{\"kind\":\"done\"") && after.contains("\"dismissKey\":\"" + key + "\"") && after.contains("\"read\":true"), "listed read where it was: " + after)
 }

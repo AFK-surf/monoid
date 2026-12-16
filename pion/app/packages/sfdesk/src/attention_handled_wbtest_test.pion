@@ -79,3 +79,68 @@ test "收件箱: 清除已读 says 256 chats and the system items handled beside
     panic("256 chats and the system item: " + keys.length().to_string())
   }
 }
+
+test "attention: quick read keeps the chat, acknowledges its own event and reads through the last message" {
+  sf::set_words(sfbase::fill)
+  for kind in ["alert", "wait", "done"] {
+    attention_reset()
+    let fields = [
+      ("kind", apv_s(kind)), ("workspace", apv_s("ws1")), ("station", apv_s("ws1/st1")),
+      ("session", apv_s("c1")), ("thread", apv_n(8.0)),
+    ]
+    if kind == "alert" {
+      fields.push(("failure", apv_s("f1")))
+      fields.push(("dismissKey", apv_s("fail:f1")))
+    } else {
+      fields.push(("seq", apv_n(5.0)))
+    }
+    if kind != "done" { fields.push(("lastSeq", apv_n(7.0))) }
+    let item = apv_obj(fields)
+    let s = apv_source([item])
+    let read = collections::opt_unwrap(attention_read_one(s.src, item))
+    read()
+    let names = collections::arr_map(s.calls, fn(c) { c.0 })
+    let expected = if kind == "done" { ["inbox.keep", "chat.read"] } else { ["inbox.keep", if kind == "alert" { "inbox.dismiss" } else { "decision.dismiss" }, "chat.read"] }
+    if names != expected || attention.gone.contains(attention_key(item)) { panic(kind + ": " + names.join(" ")) }
+    let kept = Some(s.calls[0].1)
+    if kind != "done" && settings::number(kept, "seq") != 7.0 { panic("wrong retention position") }
+    if settings::text(kept, "key") != "chat:ws1/st1/c1" || settings::flag(kept, "remove") { panic("wrong retention key") }
+    if kind == "alert" && settings::text(Some(s.calls[1].1), "key") != "fail:f1" { panic("wrong failure key") }
+    if kind == "wait" && settings::number(Some(s.calls[1].1), "seq") != 5.0 { panic("wrong decision") }
+    let last = Some(s.calls[names.length() - 1].1)
+    if settings::field(last, "keep") is Some(_) || settings::number(last, "seq") != (if kind == "done" { 5.0 } else { 7.0 }) { panic("wrong read position") }
+    s.calls.clear()
+    let remove = collections::opt_unwrap(attention_remove(s.src, item))
+    remove()
+    let end = s.calls[s.calls.length() - 1]
+    if end.0 != "inbox.keep" || !settings::flag(Some(end.1), "remove") || settings::text(Some(end.1), "key") != "chat:ws1/st1/c1" { panic("chat still kept") }
+    if kind != "done" && s.calls[0].0 != expected[1] { panic("event still active") }
+  }
+  for source in ["lock_pair", "lock_pending", "vault_ask"] {
+    let item = ahd_sys(source, "id", false)
+    let s = apv_source([item])
+    if attention_read_one(s.src, item) is Some(_) || attention_remove(s.src, item) is Some(_) { panic("system action bypassed") }
+  }
+  attention_reset()
+}
+
+test "settings return: gear restores other places and cold links fall back to the current root" {
+  sfbase::reset()
+  wide_reset()
+  for pages in [[sfbase::Page::Place("attention")], [.Home, .Archived], [.Files], [.Place("remote")], [.Place("stations")]] {
+    sfbase::history_apply_pages(pages)
+    settings_beside(.Notifications)
+    settings_beside(.General)
+    rail_gear()
+    if sfbase::app.nav.pages() != pages || wide.settings_origin is Some(_) { panic("gear lost the previous place") }
+  }
+  sfbase::history_apply_pages([.Place("attention"), .Setting(.Notifications)])
+  settings_return()
+  if sfbase::app.nav.pages() != [.Place("attention")] { panic("lost cold inbox root") }
+  sfbase::history_apply_pages([.Home, .Setting(.General)])
+  wide.settings_origin = Some(("another-workspace", [.Files]))
+  settings_return()
+  if sfbase::app.nav.pages() != [.Home] { panic("restored another workspace") }
+  sfbase::reset()
+  wide_reset()
+}

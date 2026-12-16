@@ -25,6 +25,10 @@ int32_t sfc_is_file(const char *path);
 int32_t sfc_file_stamp(const char *path, uint8_t *out_buf, int32_t cap);
 int32_t sfc_file_fnv64(const char *path, uint64_t *out_hash);
 int32_t sfc_publish_excl(const char *from, const char *to);
+// On success, write dev, ino, mode, mtime and ctime (seconds and nanoseconds), then current seconds.
+// Return 0 without modifying out for links, non-directories, errors and Windows.
+int32_t sfc_dir_stamp(const char *path, int64_t *out);
+
 // `lstat` as the shell's `fs.lstat` says it: 1 file, 2 dir, 3 link, 4 other; `out` takes the size, the whole `st_mode`
 // and the mtime in ms (`sec * 1e3 + nsec / 1e6`). When it does not stat: 0 when nothing is there (`ENOENT`, `ENOTDIR`),
 // -1 when that cannot be told (`EACCES` on a directory above it, an I/O error). -2 where the shell must answer (Windows).

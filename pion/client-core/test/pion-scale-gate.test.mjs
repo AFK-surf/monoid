@@ -11,24 +11,22 @@
 //   PION_SCALE_PRINT=1 ... (every violation, the tables as they would be, and each step's time)
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 
 import { dropOneFails, held, judge, said, wouldBe } from "../../../scripts/scale-gate.ts";
-import { Pion, nodeSql } from "./parity-b6d2-budgets-support.mjs";
+import { buildCoreGate, Pion, nodeSql } from "./scale-rpc-support.mjs";
 import { FACTOR, KNOBS, SIZES, corpusDir, corpusFaults, corpusIn, firstFrameFault } from "./pion-scale-corpus.mjs";
 import { FULLSCAN, GROWS_RUN, KNOWN_RUN, KNOWN_TEN, WHY } from "./pion-scale-known.mjs";
 import { Replay, heldAfter, loadRealSize, seedOf } from "./real-size-replay.mjs";
-import { listCounts, projectCounts } from "../scripts/maint-sql.mjs";
+import { countsTable, listCounts, projectCounts, refillCounts, workspaceCounts } from "../scripts/maint-sql.mjs";
 import { countBuckets, byChatBuckets } from "./chat-counts-scale.ts";
 import { wasmSql } from "./wasm-sql-support.mjs";
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 /// The daily run's ten times (`SCALE_FACTOR=10`): held to `KNOWN_TEN` alone, every entry to its number and taken out once
 /// nothing fails it, the tables kept at three only to their whys.
 const DAILY = FACTOR !== 3;
@@ -41,18 +39,9 @@ const WRITTEN = ["chat"];
 let dir;
 let bin;
 
-function pionc() {
-  const real = process.env.PION_CI_COMPILER ?? process.env.PIONC;
-  if (real) return real;
-  const pin = fs.readFileSync(path.join(repoRoot, "pion/app/TOOLCHAIN"), "utf8").trim();
-  const pinned = path.join(os.homedir(), ".cache/pion-ui-toolchain", pin, "bin/pionc");
-  return fs.existsSync(pinned) ? pinned : path.join(os.homedir(), ".pion/bin/pionc");
-}
-
 before(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-scale-gate-"));
-  bin = process.env.PION_PARITY_BIN ?? path.join(dir, "parity_cli");
-  if (!process.env.PION_PARITY_BIN) execFileSync(pionc(), ["build", "--release", "-o", bin, "pion/client-core/packages/parity_cli"], { cwd: repoRoot, stdio: "inherit" });
+  bin = buildCoreGate();
 });
 
 after(() => {
@@ -169,7 +158,10 @@ test("wasmSql external writes invalidate warm hot-table row_caches and list_cach
   try {
     const ws = "ws-wasm";
     const st = "ws-wasm/maple";
-    await pion.call(sql, "budget.open", { workspace: ws, station: st, email: "lin@example.com", sub: "s1", openAccount: true });
+    // A path alone must never bypass the host's WASM meter.
+    const dbPath = path.join(dir, "unused.sqlite");
+    await pion.call(sql, "budget.open", { workspace: ws, station: st, email: "lin@example.com", sub: "s1", openAccount: true, dbPath });
+    assert.equal(fs.existsSync(dbPath), false);
     sql.run("INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)", [
       ws, JSON.stringify({ id: ws, name: "W-Wasm-V1", role: "owner", stations: [{ id: "maple", name: "Wasm-V1", online: true }] }),
     ]);
@@ -186,6 +178,34 @@ test("wasmSql external writes invalidate warm hot-table row_caches and list_cach
     assert.equal(second.find((r) => r.id === "maple")?.name, "Wasm-V2");
     const list2 = (await pion.call(sql, "core.wire", { msg: { id: 923, call: "workspaces.list", params: {} } })).ok.ok.workspaces;
     assert.equal(list2.find((w) => w.id === ws)?.doc?.name, "W-Wasm-V2");
+  } finally {
+    await pion.finished();
+    sql.close();
+  }
+});
+
+test("shallow-cloned nodeSql wrapper shares extState dirty flag across external writes", async () => {
+  const sql = nodeSql(path.join(dir, "shallow-clone-extstate.sqlite"));
+  const wrapped = { ...sql, all: (q, p) => sql.all(q, p) };
+  const pion = new Pion(bin);
+  const workspace = "ws-clone";
+  const station = "ws-clone/maple";
+  const email = "lin@example.com";
+  try {
+    await pion.call(wrapped, "budget.open", { workspace, station, email, sub: "s1", openAccount: true });
+    sql.run("INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)", [
+      workspace, JSON.stringify({ id: workspace, name: "Clone-V1", role: "owner", stations: [{ id: "maple", name: "Maple-V1", online: true }] }),
+    ]);
+    const list1 = (await pion.call(wrapped, "core.wire", { msg: { id: 914, call: "workspaces.list", params: {} } })).ok.ok.workspaces;
+    assert.equal(list1.find((w) => w.id === workspace)?.doc?.name, "Clone-V1");
+
+    // Mutate via original `sql` handle while reading through shallow-cloned `wrapped` handle.
+    sql.run("UPDATE workspace SET json=? WHERE id=?", [
+      JSON.stringify({ id: workspace, name: "Clone-V2", role: "owner", stations: [{ id: "maple", name: "Maple-V2", online: true }] }),
+      workspace,
+    ]);
+    const list2 = (await pion.call(wrapped, "core.wire", { msg: { id: 915, call: "workspaces.list", params: {} } })).ok.ok.workspaces;
+    assert.equal(list2.find((w) => w.id === workspace)?.doc?.name, "Clone-V2");
   } finally {
     await pion.finished();
     sql.close();
@@ -231,6 +251,86 @@ test("the Pion core's count statements stay flat at 200 and 2,000 chats in the s
   } finally {
     await pion.finished();
     sql.close();
+  }
+});
+
+test("a sparse workspace filter seeks the latest chat in each matching bucket", async () => {
+  const sql = wasmSql("");
+  const pion = new Pion(bin);
+  try {
+    await pion.call(sql, "budget.open", { workspace: "w", station: "w/a", email: "lin@example.com", sub: "s1", openAccount: true });
+    const filters = { mine: 1, hidden: 2, watched: 3, unread: 6 };
+    const first = new Map();
+    const groups = workspaceCounts.CHAT_WS_GROUPS;
+    // Each filter selects one old chat. A seek on project alone walks all newer rows.
+    for (const [name, index] of Object.entries(filters)) {
+      sql.exec(`INSERT INTO chat(station,id,archived,ord,last_active,project,${name},json,made)
+        VALUES('w/a','${name}',0,0,${index},'p',1,'{}',5)`);
+    }
+    let start = 1;
+    for (const n of [100, 1000, 10000]) {
+      sql.exec(`WITH RECURSIVE x(i) AS (SELECT ${start} UNION ALL SELECT i+1 FROM x WHERE i<${n})
+        INSERT INTO chat(station,id,archived,ord,last_active,project,mine,hidden,watched,unread,json,made)
+        SELECT CASE i%2 WHEN 0 THEN 'w/a' ELSE 'w/b' END,i,0,i,i+7,'p',0,
+          CASE WHEN i%3=0 THEN 0 END,CASE WHEN i%5=0 THEN 0 END,CASE WHEN i%7=0 THEN 0 END,'{}',5 FROM x`);
+      start = n + 1;
+      for (const [name, index] of Object.entries(filters)) {
+        const args = ["w", 0, 2, 0, 0, "", 0];
+        args[index] = 1;
+        const plan = sql.all("EXPLAIN QUERY PLAN " + groups, args).map((r) => r[3]).join("\n");
+        assert.match(plan, /SEARCH l USING (?:COVERING )?INDEX chat_ws_group \(<expr>=\? AND project=\? AND <expr>=\? AND <expr>=\? AND <expr>=\? AND <expr>=\?\)/);
+        assert.doesNotMatch(plan, /TEMP B-TREE/);
+        sql.meter.table(true);
+        const rows = sql.all(groups, args);
+        const [entry] = sql.meter.table(true).entries;
+        if (n === 100) first.set(name, entry.steps);
+        assert.equal(entry.steps, first.get(name), name + " at " + n);
+        const stationArgs = [JSON.stringify(["w/a", "w/b"]), ...args.slice(1)];
+        const [[json]] = sql.all(listCounts(true, true, true), stationArgs);
+        const station = JSON.parse(json);
+        assert.equal(station.length, 1);
+        assert.deepEqual(rows, [station[0].slice(1)]);
+        assert.equal(rows[0][5], index);
+      }
+      // With no filter, both normalized buckets contribute. The latest can come from either station.
+      const rows = sql.all(groups, ["w", 0, 2, 0, 0, "", 0]);
+      assert.deepEqual(rows, [["p", n + 4, 0, 0, 0, n + 7, 0, 0]]);
+    }
+  } finally {
+    await pion.finished();
+    sql.close();
+  }
+});
+
+test("workspace groups use the same NULL flag defaults as station counts", () => {
+  const db = wasmSql("");
+  try {
+    // The current schema requires mine. Allow NULL here to check every expression on its own.
+    db.exec(`CREATE TABLE chat(station, project, archived, led, last_active, mine, hidden, watched, unread,
+      state, running, asks, tone, waiting, pinned_at);
+      ${workspaceCounts.CHAT_WS_INDEX};
+      ${countsTable}
+      ${workspaceCounts.CHAT_WS_TABLE};
+      ${workspaceCounts.CHAT_WS_COUNTS_PUT};
+      ${workspaceCounts.CHAT_WS_COUNTS_SET};
+      ${workspaceCounts.CHAT_WS_COUNTS_DROP};
+      WITH flag(v) AS (VALUES(NULL),(0),(1))
+      INSERT INTO chat(station,project,archived,last_active,mine,hidden,watched,unread)
+      SELECT 'w/a','p',0,row_number() OVER (),m.v,h.v,w.v,u.v FROM flag m,flag h,flag w,flag u;
+      ${refillCounts};`);
+    assert.deepEqual(db.all("SELECT count(*),sum(n) FROM chat_ws_counts"), [[16, 81]]);
+    for (const mine of [0, 1]) for (const hidden of [0, 1, 2]) {
+      for (const watched of [0, 1]) for (const unread of [0, 1]) {
+        const args = [mine, hidden, watched, 0, "", unread];
+        const expected = db.all(`SELECT count(*),max(last_active) FROM chat WHERE (?1=0 OR mine=1)
+          AND (?2=2 OR coalesce(hidden,0)=?2) AND (?3=0 OR watched=1) AND (?4=0 OR unread=1)`,
+          [mine, hidden, watched, unread]);
+        const rows = db.all(workspaceCounts.CHAT_WS_GROUPS, ["w", ...args]);
+        assert.deepEqual(rows.map((r) => [r[1], r[5]]), expected);
+      }
+    }
+  } finally {
+    db.close();
   }
 });
 

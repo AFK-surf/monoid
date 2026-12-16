@@ -18,7 +18,7 @@ pub struct ChatChangeOverlay {
   classify : Array[(String, base_codec::Json)]
 }
 
-fn empty_change_overlay() -> ChatChangeOverlay {
+pub fn empty_change_overlay() -> ChatChangeOverlay {
   ChatChangeOverlay::{
     rename_title: None,
     pin_override: None,
@@ -31,7 +31,7 @@ fn empty_change_overlay() -> ChatChangeOverlay {
   }
 }
 
-fn overlay_fingerprint(ov : ChatChangeOverlay, has_draft : Bool) -> String {
+fn overlay_fingerprint(ov : ChatChangeOverlay) -> String {
   let r = match ov.rename_title {
     Some(t) => "R:" + t
     None => ""
@@ -57,9 +57,8 @@ fn overlay_fingerprint(ov : ChatChangeOverlay, has_draft : Bool) -> String {
   let closed : Array[String] = []
   for n in ov.closed_cards { closed.push(n.to_string()) }
   let close_s = closed.join(",")
-  let d = if has_draft { "D:1" } else { "D:0" }
   let c = if ov.classify.length() > 0 { "C:" + base_codec::json_stringify(base_codec::json_obj(ov.classify)) } else { "" }
-  r + "|" + p + "|" + pa + "|" + a + "|" + hidden + "|" + dismiss + "|" + close_s + "|" + d + "|" + c
+  r + "|" + p + "|" + pa + "|" + a + "|" + hidden + "|" + dismiss + "|" + close_s + "|" + c
 }
 
 fn is_changing_row_kind(kind : String) -> Bool {

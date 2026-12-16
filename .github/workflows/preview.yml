@@ -80,9 +80,7 @@ on:
       - "!pion/app/packages/stillfail_host_rerecord/**"
       - "!pion/client-core/packages/alloc_gate/**"
       - "!pion/client-core/packages/live_shell_smoke/**"
-      - "!pion/client-core/packages/parity_cli/**"
       - "!pion/client-core/packages/core_gate/**"
-      - "!pion/client-core/packages/gate_frame/**"
       - "!pion/client-core/packages/sqlite_shell/**"
   workflow_dispatch:
 # main: one at a time, a push meanwhile waits as one run of the newest; a branch: only its newest push matters.
@@ -277,11 +275,30 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 20
-      # (GTK 4 and what the host and the core link beside it: libsoup, libsecret)
+          sparse-checkout: &preview-app-paths |
+            .github
+            scripts
+            pion/app
+            pion/ui
+            pion/updater/packages/updater_sys/native
+            pion/client-core
+            pion/base
+            pion/rules
+            pion/sched
+            pion/wasm_vm
+            pion/station/packages/sqlite_ffi
+            pion/plugin_registry/packages/plugin_registry
+            pion/plugin_sdk/packages/plugin_proto
+            shared
+            client/i18n
+            web/public/avatars
+      # (GTK 4 and what the host and the core link beside it: libsoup, libsecret; unpack cached .debs in
+      # the background so dpkg overlaps with node, native fetches, mq-prebuilt, and pion-ui cache restores)
       - uses: ./.github/actions/apt
         with:
           name: mbui-linux-${{ matrix.arch }}
           packages: libgtk-4-dev libepoxy-dev libsoup-3.0-dev libsecret-1-dev clang
+          background: 'true'
       # (Node alone here)
       - uses: ./.github/actions/node
       # (the Linux shell, which pion/app/scripts/linux.sh links, in the native cache, as a run before fetched
@@ -330,6 +347,14 @@ jobs:
       - name: Build (APP=stillfail), started
         id: start
         run: |
+          TA0="$(date +%s)"
+          while [ ! -f "$RUNNER_TEMP/apt-mbui-linux-${{ matrix.arch }}.rc" ]; do sleep 0.2; done
+          APT_RC="$(cat "$RUNNER_TEMP/apt-mbui-linux-${{ matrix.arch }}.rc" 2>/dev/null || echo 1)"
+          echo "Phase wait apt (mbui-linux-${{ matrix.arch }}): $(( $(date +%s) - TA0 ))s (exit $APT_RC)"
+          if [ "$APT_RC" -ne 0 ]; then
+            cat "$RUNNER_TEMP/apt-mbui-linux-${{ matrix.arch }}.log" 2>/dev/null || true
+            exit "$APT_RC"
+          fi
           B=$RUNNER_TEMP/build
           rm -rf "$B"
           mkdir -p "$B"
@@ -428,6 +453,10 @@ jobs:
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - if: github.event_name == 'push'
         uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github/actions/node
+            scripts
       - if: github.event_name == 'push'
         uses: ./.github/actions/node
       - id: have
@@ -475,6 +504,25 @@ jobs:
           echo "iOS SDK $v ($(xcodebuild -version | head -1))"
           case "$v" in 2[0-6].*|27.0*) echo "::error::iOS SDK $v: an iPhone Duo letterboxes an app built before 27.1"; exit 1 ;; esac
       - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github
+            scripts
+            pion/app
+            pion/ui
+            pion/client-core
+            pion/base
+            pion/rules
+            pion/sched
+            pion/wasm_vm
+            pion/station/packages/sqlite_ffi
+            pion/plugin_registry/packages/plugin_registry
+            pion/plugin_sdk/packages/plugin_proto
+            shared
+            client
+            libs/mesh-transport
+            vendor
+            web/public/avatars
       # (the build's mark: every process of it carries it (MBUI_BUILD_TREE), for the step after the build to stop what a
       # cut one left running)
       - name: The build's mark
@@ -617,6 +665,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 20
+          sparse-checkout: *preview-app-paths
       - run: bash scripts/git-history.sh
       # Node alone first (the natives' fetch, the build's scripts), the image's from its tool cache where it has it, kept
       # in the Actions cache by its version where it has not
@@ -924,6 +973,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 20
+          sparse-checkout: *preview-app-paths
       - run: bash scripts/git-history.sh
       - uses: ./.github/actions/node
       - uses: ./.github/actions/msvc
@@ -1132,26 +1182,25 @@ jobs:
       run:
         shell: bash
     steps:
-      # (Defender's scan kept off what it writes and runs, as the windows job's: a new program's scan holds it open)
-      - shell: pwsh
+      # Without these exclusions, the holder missed its 30 s deadline on four consecutive ARM64 runs.
+      # Tamper Protection keeps real-time monitoring on. The installer test only needs the path exclusions.
+      - name: Set Defender path exclusions for the ARM64 installer test
+        shell: pwsh
         run: |
-          $t = Get-Date
-          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA)
-          # (a runner whose Defender service is stopped refuses it, 0x800106ba: it scans nothing then, so go on)
-          $rt = "exclusions-only"
-          try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $rt = "unavailable" }
-          if ($rt -ne "unavailable") {
-            try {
-              Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-              if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
-            } catch {}
+          $timer = [Diagnostics.Stopwatch]::StartNew()
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA) | Where-Object { $_ }
+          if ($paths.Count -gt 0) {
+            # The Defender service can be stopped on the runner (0x800106ba).
+            $exclusions = "configured"
+            try { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop } catch { $exclusions = "unavailable"; Write-Warning "Defender path exclusions unavailable after $($timer.ElapsedMilliseconds) ms. $_" }
+            if ($exclusions -eq "configured") { "Defender path exclusions configured in $($timer.ElapsedMilliseconds) ms" }
           }
-          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       - uses: actions/checkout@v7
         with:
           sparse-checkout: |
             pion/app/e2e/win
             pion/app/scripts/waitfor.mjs
+            pion/updater/packages/updater_sys/native
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v8
         with:

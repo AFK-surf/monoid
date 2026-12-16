@@ -89,6 +89,7 @@ fn sheet_nodes_panel(title : String, tall : Double, body : (view::View, () -> Un
     dock_first: false,
     focus: true,
     ruled: false,
+    even_foot: false,
     fade_out_together: false,
     form: false,
     popover: false,
@@ -122,6 +123,7 @@ fn sheet_nodes_panel(title : String, tall : Double, body : (view::View, () -> Un
       title_one_line: false,
       solid_ground: Option::None,
       compact_head: false,
+      close_on_words: false,
     },
   }
 }
@@ -241,6 +243,11 @@ fn sheet_actions_node(parent : view::View, buttons : (view::View) -> Unit, loc~ 
 /// what it waits for may hold it open, choice_held); a heading a sheet's title, None a line between parts.
 
 fn sheet_menu_node(col : view::View, items : () -> Array[Option[MenuItem]], close : () -> Unit, open : () -> Bool, serial~ : Int, loc~ : String = "") -> Unit {
+  let take = fn(it : MenuItem) {
+    guard open() && !menu_disabled(it) else { return }
+    if !it.stays_open { close() }
+    chosen_in(serial, it.select)
+  }
   let quick = signals::computed(fn(_) {
     menu_quick_layout(items(), col.words_scale(), over_room(col).0 - 2.0 * (sheet_panel_sides + sheet_float_inset), 8.0, 8.0)
   })
@@ -275,13 +282,9 @@ fn sheet_menu_node(col : view::View, items : () -> Array[Option[MenuItem]], clos
               _ => menu_none
             }
           }
-          let off = fn() { item().disabled }
+          let off = fn() { menu_disabled(item()) }
           action_box_node(cell, fn() { item().label }, fn(_) {
-            let it = signals::untracked(item)
-            if !it.disabled && open() {
-              close()
-              chosen_in(serial, it.select)
-            }
+            take(signals::untracked(item))
           }, disabled=off, fn(tile) {
             if comma_look_set.untracked() { comma_ui::card_tile_decorate(tile, ground=fn() { theme().p.card }, edge_color=fn() { theme().p.line }) |> ignore } else { tile.ground(.By(fn() { ui::tree_theme().color(.A(.Fg, .O5)) })) |> ignore }
             tile
@@ -371,13 +374,8 @@ fn sheet_menu_node(col : view::View, items : () -> Array[Option[MenuItem]], clos
         |> ignore
         _ =>
         sheet_row_node(cell, fn() { item().label }, fn() { item().chosen == Some(true) }, fn() {
-          let it = signals::untracked(item)
-          // (once, while its sheet is open: a page gone back to is open again, chosen in anew)
-          if open() {
-            close()
-            chosen_in(serial, it.select)
-          }
-        }, icon=fn() { item().icon }, choice_mark=fn() { item().mark }, danger=fn() { item().danger }, disabled=fn() { item().disabled }, further=fn() { item().further }, loc="src/controls/sheet_shows_node.pion@ui")
+          take(signals::untracked(item))
+        }, icon=fn() { item().icon }, choice_mark=fn() { item().mark }, danger=fn() { item().danger }, disabled=fn() { menu_disabled(item()) }, further=fn() { item().further }, loc="src/controls/sheet_shows_node.pion@ui")
       }
     }, loc="src/controls/sheet_shows_node.pion@ui")
   }, loc="src/controls/sheet_shows_node.pion@ui")

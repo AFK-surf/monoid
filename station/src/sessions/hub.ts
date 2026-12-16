@@ -43,7 +43,7 @@ import { recordTracePayload, type Traces } from "../mesh/traces.ts";
 import { RUNTIME_KINDS, type AgentDriver, type AgentSession, type RuntimeEvent, type RuntimeKind } from "../agents/runtime.ts";
 import { billedPerUse, servedAt, servedBy } from "../agents/profiles.ts";
 import { latest as latestNote } from "../agents/migrations.ts";
-import { formatWorkspaceProjectsDelta, hasProposalMarker, type ProjectsToldState } from "./projects.ts";
+import { formatFolderContextDelta, formatWorkspaceProjectsDelta, hasProposalMarker, type ProjectsToldState, sessionFolderInstructions } from "./projects.ts";
 import { endRunner, runnerId } from "../agents/process.ts";
 import type { ModelServers } from "../agents/model-servers.ts";
 import { RUNNER_LEFT_MS, allLeft, isTerminalRunner, liveRunners, type RunnerInfo } from "../agents/runner.ts";
@@ -61,9 +61,8 @@ import { dir as thumbsDir } from "../drive/thumbs.ts";
 import type { KeptSend } from "../api/admin.ts";
 import type { DeliveryCardState, InWorkspace, PendingMessage } from "../store/rows.ts";
 import { comingWs, handedWs, sees, STATION_AUTHOR } from "../store/rows.ts";
-import { isNotice, markNotice, passedEvents, sessionKey } from "./chat.ts";
+import { CapActionStale, isNotice, markNotice, passedEvents, sessionKey } from "./chat.ts";
 import { runChanged, runShown } from "./run-change.ts";
-import type { PolicyChecks } from "./archive-policy.ts";
 import type { ChatListFilter, RecentChatList } from "../store/chat-list.ts";
 import { AccountCapError, Accounts, capChoiceNotice, overageCreditsCode, type RunOn } from "./accounts.ts";
 import type { SlotClaimResult } from "../share/index.ts";
@@ -587,9 +586,6 @@ export class Hub {
   /// How a session's skills are linked where it runs before its process opens; none: on the disk (actor.ts
   /// `linkSkills`). A test's hub, whose sessions run nowhere, links none.
   skillsLinker: ((row: SessionRow, person: string) => Promise<string>) | null = null;
-  /// What a week's checks say of a workspace's chats, counted by the readers (null: on the main thread, as the store is
-  /// still preparing their lookups); none (tests): counted here.
-  policyChecks: ((since: number, viewer: InWorkspace) => Promise<PolicyChecks | null>) | null = null;
   /// Check whether a chat's opener wrote among its latest messages without reading their edits.
   openedChatSaid: ((thread: number, author: string, agentOnly: boolean) => Promise<boolean>) | null = null;
   /// Read a chat_history page and its optional before-message boundary off the station thread.
@@ -605,8 +601,6 @@ export class Hub {
   deliveryCardState: ((thread: number, n: number, signal?: AbortSignal) => Promise<DeliveryCardState | null>) | null = null;
   /// A session's undelivered messages and letters, merged by a reader.
   pendingDeliveries: ((key: string, signal?: AbortSignal) => Promise<PendingMessage[]>) | null = null;
-  /// Read the pending post and its card for the background archive review.
-  reviewPendingCard: ((thread: number) => Promise<[MessageRow, Json] | null>) | null = null;
   /// Prepare an old session's up-job lookup before its archived actor stops its jobs.
   prepareSessionUpJobs: ((session: string) => Promise<void>) | null = null;
   /// The station's logins (logins/module.ts sets it): the page a Slack login card opens for one (null: no card there,
@@ -1224,6 +1218,11 @@ export class Hub {
     if (row === null || this.heldChats.has(key) || this.holdsNow.size > 0 || !this.online(row) || !this.inAWorkspace(key)) return;
     if (row.running) void this.actor(row).recover();
     else if (this.store.hasPending(key)) void this.actor(row).kick();
+    else {
+      const last = this.store.lastTurn(key);
+      if (last?.outcome === "failed" && last.detail?.startsWith("rate_limit:")) void this.actor(row).takeRefill();
+      else if (last?.declared === "waiting") void this.actor(row).takeWait();
+    }
   }
 
   /// Whether session `key` is in a turn now.
@@ -1997,6 +1996,7 @@ export class Hub {
     if (event.type === "message") return this.accept(connectId, event.message);
     if (event.type === "ownNotice") return this.acceptOwnNotice(connectId, event.message);
     if (event.type === "loginCode") return this.enterCode(connectId, event);
+    if (event.type === "capAction") return this.handleCapAction(connectId, event);
     if (event.type === "stop") {
       const thread = this.store.threadAt(this.surface(connectId), event.channel, event.threadTs);
       if (!thread) return;
@@ -2041,6 +2041,61 @@ export class Hub {
     const email = (await chat?.userEmail?.(event.user).catch(() => null)) ?? null;
     const name = (await chat?.userName?.(event.user).catch(() => null)) ?? null;
     this.logins.answer(card.login, event.code, email ? { name: name ?? email, email } : undefined);
+  }
+
+  /// Accepted `(session, turnId)` cap-queue actions (bounded) to guard against millisecond double-clicks.
+  private readonly capActionsTaken = new Set<string>();
+
+  /// A cap-queue card's action button pressed on Feishu/Lark or Slack: validates thread ownership, latest session_cap
+  /// turn, and eligibility, then asynchronously triggers `retryFailed` or `reassign` so the platform callback returns
+  /// in milliseconds. Throws `CapActionStale` when no longer active.
+  private async handleCapAction(connectId: string, event: Extract<ChatEvent, { type: "capAction" }>) {
+    const thread = this.store.threadAt(this.surface(connectId), event.channel, event.threadTs);
+    if (!thread) throw new CapActionStale();
+    const members = this.store.threadSessions(thread.id).filter((m) => m.connect === connectId);
+    let targetKey: string | null = null;
+    if (event.session !== "") {
+      if (members.some((m) => m.session === event.session)) targetKey = event.session;
+    } else if (event.turn !== "") {
+      for (const m of members) {
+        const t = this.store.latestTurnWithProfile(m.session);
+        if (t?.id === event.turn) { targetKey = m.session; break; }
+      }
+    }
+    if (targetKey === null) throw new CapActionStale();
+    const row = this.store.getSession(targetKey);
+    if (!row || row.running || row.archivedAt !== null || this.heldChats.has(targetKey)) throw new CapActionStale();
+    const actor = this.actors.get(targetKey);
+    if (actor && !actor.acceptsCapMove()) throw new CapActionStale();
+    const turn = this.store.latestTurnWithProfile(targetKey);
+    const about = turn?.summary.about;
+    if (
+      !turn
+      || turn.summary.outcome !== "failed"
+      || turn.summary.detail !== "other: session_cap"
+      || (event.turn !== "" && turn.id !== event.turn)
+      || !about || about.thread <= 0 || about.seq <= 0
+      || (turn.profile !== null && turn.profile !== "" && turn.profile !== row.profile)
+    ) {
+      throw new CapActionStale();
+    }
+    if (event.action === "reassign") {
+      if (row.profilePinned || !this.store.hasRunInContext(row) || !this.store.hasPending(targetKey)) throw new CapActionStale();
+      const entry = this.store.getEntry(about.thread, about.seq);
+      if (entry?.authorKind !== STATION_AUTHOR || entry.ts !== about.ts || !capChoiceNotice(entry.noticeCode?.key)) {
+        throw new CapActionStale();
+      }
+    }
+    const dedupKey = `${targetKey}\0${turn.id}`;
+    if (this.capActionsTaken.has(dedupKey)) throw new CapActionStale();
+    this.capActionsTaken.add(dedupKey);
+    if (this.capActionsTaken.size > 500) this.capActionsTaken.delete(this.capActionsTaken.values().next().value!);
+    const actionWork = event.action === "reassign"
+      ? this.reassign(targetKey, about.thread, about.seq)
+      : this.retryFailed(targetKey, about.thread, about.seq);
+    void actionWork.catch((error) => {
+      log.warn("hub", `cap ${event.action} failed`, { session: targetKey, error: (error as Error).message });
+    });
   }
 
   /// Accepts one message seen by a connect, one at a time per thread. Resolves once it is durably recorded (or
@@ -2329,7 +2384,15 @@ export class Hub {
     // A message seen by a second connect is already delivered to the thread; only a session it brings in lacks it, and
     // those restored with it. The thread itself archived by hand, no one is given it.
     const everyone = restored || (fresh && (wanted || !threadHiddenByHand));
-    const targets = everyone ? this.store.threadSessions(thread.id).map((m) => m.session) : wanted ? [key] : [];
+    let targets = everyone ? this.store.threadSessions(thread.id).map((m) => m.session) : wanted ? [key] : [];
+    const direct = message.addressed || (single && !connect.requireMention && !fromBot);
+    if (!direct && threadCommand(words) === null) {
+      targets = targets.filter((session) => {
+        const last = this.store.lastTurn(session);
+        return last?.outcome !== "failed" || last.endedAt === null || this.store.getSession(session)?.running === true
+          || !(fromBot || last.detail?.startsWith("rate_limit:"));
+      });
+    }
     // Deliver any proactive cross-session notes inserted into this Feishu thread before the person replied (FB-87).
     if (targets.length > 0 && thread.surface.startsWith("feishu:")) this.store.deliverUndeliveredIncomingLetters(thread.id, targets);
     // Its own words, never the quote's: a quoted `-stop` is no command.
@@ -3611,10 +3674,10 @@ export class Hub {
   /// `connect.bots`, told as they change), by station.
   readonly toldBots = new Map<string, Set<string>>();
 
-  /// A station's own notice (chat.ts `NOTICE_MARK`) from a bot of any connect this station knows of the workspace's: its
-  /// own connects', those of other stations it learnt (their surfaces here), and those the other stations told it.
+  /// A marked notice from a platform bot. Connect bot IDs also identify notices on surfaces that omit fromBot.
   private stationNotice(config: HubConfig, message: InboundMessage): boolean {
     if (!isNotice(message.text)) return false;
+    if (message.fromBot === true) return true;
     if (config.connects.some((c) => (this.chatOf(c.id)?.botUserId() ?? "") === message.user && message.user !== "")) return true;
     for (const bots of this.toldBots.values()) if (bots.has(message.user)) return true;
     return false;
@@ -4416,7 +4479,11 @@ export class Hub {
       homeWorkspace: () => this.homeWorkspace(),
       starterEmail: (key) => this.#askStarterEmail(key),
       gitIdentity: (person, key) => resolveSessionGitIdentity(this.config().dataDir, this.wsOf(key ?? null), person),
+      autoProject: (key) => this.store.sessionAutoProject(key),
       untoldProjects: (key) => formatWorkspaceProjectsDelta(this, key, this.projectsTold),
+      // (a Comma-managed chat is told Comma's memory, not the workspace's folders, as its projects: actor.ts handedWithChoices)
+      folderInstructions: async (key) => (this.commaMemory(key) !== null ? "" : (await sessionFolderInstructions(this, key)).text),
+      untoldFolder: (key) => formatFolderContextDelta(this, key, this.projectsTold),
       ownName: () => {
         const me = this.options.station?.() ?? null;
         return me === null ? "" : (this.options.stationName?.(me) ?? "");

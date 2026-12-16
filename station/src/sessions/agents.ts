@@ -59,7 +59,6 @@ import { HelperFiles } from "../helper/files.ts";
 import { Places } from "../ops/places.ts";
 import { platform } from "../platform/index.ts";
 import { Computer, computerTools } from "../tools/computer.ts";
-import { archiveTools } from "../tools/archive.ts";
 import { chatTools } from "../tools/chat.ts";
 import { projectTools } from "../tools/projects.ts";
 import { type AgentsDoor, type PeerRoute, mcpSocket, openAgentsDoor } from "../tools/http.ts";
@@ -72,7 +71,9 @@ import { type Listing, McpEndpoint, UNBOUND_REFUSAL } from "../tools/mcp.ts";
 import { ManagedMcp } from "../tools/managed-mcp.ts";
 import { ManagedMcpAsks, mcpServerTools } from "../tools/managed-mcp-tool.ts";
 import { Refused } from "../mesh/bus.ts";
-import { STILLFAIL_SURFACE } from "../store/rows.ts";
+import { STILLFAIL_SURFACE, type InWorkspace } from "../store/rows.ts";
+import { screenSeen } from "../api/seen.ts";
+import type { ScreenSource } from "../screens/source.ts";
 import { type CardHub, postCard } from "./card-place.ts";
 import { remoteTools } from "../tools/remote.ts";
 import { workspaceSizeTools } from "../tools/workspace-size.ts";
@@ -118,7 +119,6 @@ import { CONFIGURE, configureForPeer } from "./chat-configure.ts";
 import { PROJECTS_NAMES, THREAD_CLASSIFY, classifyForPeer, projectNamesForPeer } from "./projects.ts";
 import { chatsTouched, forPeer, LIST, listForPeer, READ, validateWirePeerRequest } from "./others.ts";
 import { FILE, fileForPeer, PUT, putForPeer } from "./peer-files.ts";
-import { reviewUndecided, startReview } from "./review.ts";
 import { readAgentEnvFrom } from "../ops/agent-env.ts";
 import { CardOutcomeWorker } from "../store/card-outbox-worker.ts";
 import { type PageBase, pageOrigin, sessionPage } from "./page.ts";
@@ -225,6 +225,9 @@ export type AgentsParts = {
   /// Where the session pages are (sessions/page.ts), in still.fail cloud only: for a read off this thread to link them.
   /// Those of workspace `ws` (the home one when none is named) are on the origin its lock says (page.ts `pageOrigin`).
   pages(ws?: string | null): PageBase | null;
+  /// This station's base URL in its control plane's pages (`<origin>/w/<workspace>/s/<station>`) for a session's
+  /// workspace (or the home workspace when omitted), using that workspace's lock origin.
+  stationBase(key?: string): string | null;
   /// Where the station is in its control plane while in a workspace.
   place(): { origin: string; workspace: string; station: string; name: string } | null;
   /// Where the station stands with its control plane: the workspaces it is in.
@@ -299,6 +302,22 @@ export const AgentsLive = (control: Control) =>
         if (ws === undefined || (ws !== place()?.workspace && cloud.membership(ws) === null)) return undefined;
         const s = pages(ws);
         return s ? sessionPage(s, ws, key) : undefined;
+      };
+      const stationBase = (key?: string): string | null => {
+        const home = place()?.workspace;
+        const ws = key === undefined ? home : (store.sessionWs(key) ?? home);
+        if (ws === undefined || (ws !== home && (ws === "" || cloud.membership(ws) === null))) return null;
+        const s = pages(ws);
+        return s ? `${s.origin}/w/${ws}/s/${s.station}` : null;
+      };
+      const screenVisible = (session: string, source: ScreenSource): boolean => {
+        const home = cloud.home();
+        const at = store.sessionWs(session);
+        if (at === "") return !source.openedBy?.() && source.workspace?.() === undefined;
+        const viewer: InWorkspace = at === null || at === undefined || (home !== null && at === home)
+          ? { workspace: home ?? "\0", home: true }
+          : { workspace: at, home: false };
+        return screenSeen(store, viewer, source);
       };
 
       // config.json as the hub reads it: the accounts' (each profile running the models its last check found besides
@@ -469,6 +488,7 @@ export const AgentsLive = (control: Control) =>
       // with its port.
       let memoryHolding = () => false;
       const jobs = new Jobs({
+        waitForNotifyUrl: true,
         store,
         data,
         program: hub.program(),
@@ -699,30 +719,21 @@ export const AgentsLive = (control: Control) =>
       // The agents' own hands on the screens: a session's view of one shows among its people as its chat.
       const computer = new Computer({
         hub: screens,
-        base: () => {
-          const s = pages();
-          return s ? `${s.origin}/w/${s.workspace}/s/${s.station}` : null;
-        },
+        base: stationBase,
         name: agentName,
+        visible: screenVisible,
       });
       // The profiles' homes elsewhere and the machine's runtime logins are the station's own too (ops/own.ts): never
       // reached through the drive, the device tools or a search.
       own.add(() => [...hub.config().profiles.map((p) => p.home), claudeCredentialsFile(process.env), codexAuthFile(process.env)]);
       const tools = [
         ...chatTools(hub),
-        ...archiveTools(hub),
         ...remoteTools(remote),
         ...workspaceSizeTools(workspaceWatch, remote),
         ...jobTools(jobs, (key) => store.getSession(key)?.workspace ?? null, hub.places),
-        ...screenTools(screens, () => {
-          const s = pages();
-          return s ? `${s.origin}/w/${s.workspace}/s/${s.station}` : null;
-        }, agentName),
+        ...screenTools(screens, stationBase, agentName, screenVisible),
         // What macOS lets still.fail Helper do here, and a grant asked of a person.
-        ...permissionTools(grants, () => {
-          const s = pages();
-          return s ? `${s.origin}/w/${s.workspace}/s/${s.station}` : null;
-        }),
+        ...permissionTools(grants, stationBase),
         ...computerTools(computer),
         ...forwardTools(forwards),
         // The relays of the chat's workspace of its own (mesh/ways.ts), added by the agents themselves.
@@ -869,7 +880,7 @@ export const AgentsLive = (control: Control) =>
       let loginLost: ((lost: LoginLost) => void) | null = null;
       let loginBack: ((id: string) => void) | null = null;
       const accounts: Accounts = makeAccounts({
-        data, store, config, hub, modelServers, readProfileHours: (req, signal) => readers.profileHours(req, signal), reviewUndecided: () => startReview(hub), codex: () => codex as any, hermes: () => hermes, agy: () => agy, copilot: () => copilot, kiro: () => kiro, fx: () => fx, acp: () => acp, following: () => events.inUse() || hub.anyRunning(), checkOnStart: true,
+        data, store, config, hub, modelServers, readProfileHours: (req, signal) => readers.profileHours(req, signal), codex: () => codex as any, hermes: () => hermes, agy: () => agy, copilot: () => copilot, kiro: () => kiro, fx: () => fx, acp: () => acp, following: () => events.inUse() || hub.anyRunning(), checkOnStart: true,
         workspaces: () => hub.workspaces(),
         claudeVersion: () => updates.get().find((v) => v.id === "claude")?.version ?? null,
         loginLost: (lost) => loginLost?.(lost),
@@ -939,6 +950,13 @@ export const AgentsLive = (control: Control) =>
             const offAccounts = accounts.onChange(f);
             return () => { offLogins(); offAccounts(); };
           },
+        },
+        applyPoolProfileOp: async (profileId, patch) => {
+          const wasEnabled = accounts.profiles().find((p) => p.id === profileId)?.enabled !== false;
+          await accounts.putProfile(profileId, patch, POOL_LOGIN_VIEWER);
+          if (!wasEnabled && patch.enabled === true) {
+            void accounts.check(profileId).catch(() => {});
+          }
         },
       });
       hub.setSlotCoordinator(sharing);
@@ -1038,7 +1056,6 @@ export const AgentsLive = (control: Control) =>
       hub.recentChatList = async (ws, home, limit, signal) => JSON.parse(await readers.read("recentChatList", { ws, home, limit }, "zh", { signal }));
       hub.searchChatList = async (ws, home, limit, query, filter) => JSON.parse(await readers.read("searchChatList", { ws, home, limit, query, ...(filter ?? {}) }, "zh"));
       hub.latestMessages = async (thread, limit) => JSON.parse(await readers.read("latestMessages", { thread, limit }, "zh"));
-      hub.policyChecks = async (since, viewer) => JSON.parse(await readers.read("policyChecks", { since, viewer: { workspace: viewer.workspace, home: viewer.home } }, "zh"));
       hub.openedChatSaid = async (thread, author, agentOnly) => JSON.parse(await readers.read("openedChatSaid", { thread, author, agentOnly }, "zh"));
       hub.historyMessages = async (thread, before, limit) => JSON.parse(await readers.read("chatHistoryMessages", { thread, before, limit }, "zh"));
       hub.historyPendingCard = async (thread) => JSON.parse(await readers.read("historyPendingCard", { thread }, "zh"));
@@ -1048,7 +1065,6 @@ export const AgentsLive = (control: Control) =>
       hub.statePendingCard = async (threads) => JSON.parse(await readers.read("statePendingCard", { threads }, "zh"));
       hub.deliveryCardState = async (thread, n, signal) => JSON.parse(await readers.read("deliveryCardState", { thread, n }, "zh", { signal }));
       hub.pendingDeliveries = async (key, signal) => JSON.parse(await readers.read("pendingDeliveries", { key }, "zh", { signal }));
-      hub.reviewPendingCard = async (thread) => JSON.parse(await readers.read("reviewPendingCard", { thread }, "zh", { background: true }));
       hub.prepareSessionUpJobs = (session) => readers.prepareSessionUpJobs([session]);
       hub.prepareWidgetSources = (threads, signal) => readers.prepareWidgetSources(threads, signal);
       hub.prepareCcSessions = (sessions, signal) => readers.prepareCcSessions(sessions, signal);
@@ -1340,6 +1356,7 @@ export const AgentsLive = (control: Control) =>
         if ((cloud.state?.rig_due?.length ?? 0) > 0) await follow();
       };
       yield* Effect.forkScoped(Effect.promise(() => start().catch((e) => {
+        jobs.releaseNotifyWait();
         connectsReady.resolve();
         log.error("hub", "the agents' side did not start", { error: (e as Error).message });
         control.failed(`the agents' side did not start: ${(e as Error).message}`);
@@ -1461,20 +1478,10 @@ export const AgentsLive = (control: Control) =>
       // What the Rust station's archiving left (the transcripts kept twice): once, when the devices have come back.
       time.after(180_000, () => cold.finishLegacyCopies().then(() => cold.segmentHistories()));
 
-      // The archive review turned on, or given another model: the done chats no decision has answered are reviewed then,
-      // not only the ones that end all_done from now on; and once after the start (the profiles' checks read by then).
-      const reviewing = () => void reviewUndecided(hub).catch((error) => log.warn("hub", "reviewing done chats failed", { error: (error as Error).message }));
-      let rule = hub.config().automaticDecisions.completion;
       const unlistenRule = config.listen(() => {
-        const cfg = hub.config();
-        const now = cfg.automaticDecisions.completion;
-        const changed = now.enabled && (!rule.enabled || now.model !== rule.model);
-        rule = now;
-        if (changed) reviewing();
         sharing?.localActiveChanged();
         hub.drainCapQueue();
       });
-      time.after(120_000, reviewing);
 
       // A drain (SIGUSR1), asked before a restart: said at once. Nothing need wait for the running turns: stopping hands
       // them over to the next start (their runtimes run on under their runners), and holding turns meanwhile kept
@@ -1542,7 +1549,7 @@ export const AgentsLive = (control: Control) =>
           }
         }),
       );
-      const self = Agents.of({ pageOf, pages, previousGone: previous, takenUp: takenUp.promise, cardOutcomes, hub, jobs, remote, mcp, managedMcp, config, updates, accounts, sharing: sharing!, memory: memorySync, xshare, peers, forwards, overview: view, surfaces: (chats) => void surfaceChats.push(chats), connects: (more) => void moreConnects.push(more), receive: (connect, event) => receive(connect, event), route: (f) => void (receive = f), nameBook: (kind, book) => void nameBooks.set(kind, book), nameBooks, heldBy: (ws, kind, own, hubOnly) => connectHeld(ws, kind, own, hubOnly), connectHeld: (f) => void (connectHeld = f), connectKind: (kind, view) => void connectKinds.set(kind, view), connectKinds, retireConnects: null, connectsReady: connectsReady.promise, workspaceConnects: null, connectsFence: null, feishuMoves: null, along: (a) => void along.push(a), taken: () => taken, bound, cloud, net, helperFiles, onDiskTier: (fn) => { diskTierListeners.add(fn); return () => void diskTierListeners.delete(fn); }, place: () => { const s = place(); return s ? { origin: s.origin, workspace: s.workspace, station: s.station, name: s.name } : null; } });
+      const self = Agents.of({ pageOf, pages, stationBase, previousGone: previous, takenUp: takenUp.promise, cardOutcomes, hub, jobs, remote, mcp, managedMcp, config, updates, accounts, sharing: sharing!, memory: memorySync, xshare, peers, forwards, overview: view, surfaces: (chats) => void surfaceChats.push(chats), connects: (more) => void moreConnects.push(more), receive: (connect, event) => receive(connect, event), route: (f) => void (receive = f), nameBook: (kind, book) => void nameBooks.set(kind, book), nameBooks, heldBy: (ws, kind, own, hubOnly) => connectHeld(ws, kind, own, hubOnly), connectHeld: (f) => void (connectHeld = f), connectKind: (kind, view) => void connectKinds.set(kind, view), connectKinds, retireConnects: null, connectsReady: connectsReady.promise, workspaceConnects: null, connectsFence: null, feishuMoves: null, along: (a) => void along.push(a), taken: () => taken, bound, cloud, net, helperFiles, onDiskTier: (fn) => { diskTierListeners.add(fn); return () => void diskTierListeners.delete(fn); }, place: () => { const s = place(); return s ? { origin: s.origin, workspace: s.workspace, station: s.station, name: s.name } : null; } });
       fenceOf = () => self.connectsFence;
       directoryOf = (ws) => self.workspaceConnects?.directoryView(ws) ?? [];
       // The admin API asks for the agents' side as a request comes (services.ts AgentsSide); its routes are a part.

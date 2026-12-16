@@ -145,15 +145,14 @@ fn working_offline_words(clock : String) -> String {
 // mbt-attr: #warnings("-unused_value")
 
 fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : String, side : () -> Double, top : () -> Double, a : () -> sfbase::Agent, came : () -> Option[Double], steadies : ActivitySteadies, faces? : collections::OrderedMap[String, AgentFace], shows_at? : () -> Double) -> MessageRowNode {
+  let row = chat_row_view(v, here)
   let faces = match faces { Some(x) => x, None => collections::ordered_map_new() }
   let shows_at = match shows_at { Some(x) => x, None => fn() { -1.0 } }
 
   let live = fn() {
     sfbase::hold(src, sfbase::chat_scope(here.station, here.session), "live", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(here.station)), ("key", codec::Json::String(a().key))]; collections::ordered_map_from_array(pairs) })).get().value
   }
-  // (its station offline, as one value: what reads it runs again as that changes alone, not at each change of the view)
-  let offline = signals::computed(fn(_) { (here.view)().offline }, loc="src/sfpages/message_working_node.pion@stillfail")
-  let said = fn() { working_said(a(), live(), offline=offline.get()) }
+  let said = fn() { working_said(a(), live(), offline=(row.offline)()) }
   // (what it does now folded into its picture as a message of its agent's comes out of it, back once that is out:
   // agent_said_node's `out_of`, emit.mbt's Fold and Return; 1 shown)
   let fold = motion::Way::new(1.0)
@@ -211,7 +210,7 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
         let visible = fn() {
           let ml = if message_inline(here) { 0.0 } else { -sf::message_avatar_reach }
           let start = ml + ui::Space::S6.px() - 2.0 * ring_room + ui::Space::S2.px()
-          let stop = if (here.view)().agents.length() > 1 && sf::lit_in_node(area) {
+          let stop = if sf::lit_in_node(area) && (here.view)().agents.length() > 1 {
             ui::Space::S6.px() + ui::Space::S1.px()
           } else {
             0.0
@@ -279,7 +278,7 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
               ring_box.v = Some(ring)
               ring.over(.Is(true), loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
               sf::style_node(ring, fn() { ring_room_style() }, loc="src/sfpages/message_working_node.pion@stillfail")
-              ring.pick(fn() { a().wait is Some(_) || a().cap_queued || offline.get() }, fn(k, waiting) {
+              ring.pick(fn() { a().wait is Some(_) || a().cap_queued || (row.offline)() }, fn(k, waiting) {
                 if waiting {
                   k.box(fn(w) { sf::style_node(w, fn() { ring_waiting() }, loc="src/sfpages/message_working_node.pion@stillfail") }, loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
                 } else {
@@ -305,8 +304,8 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
             let had_clock_prev = signals::ref_new(true)
             // (its station offline: no clock going, what it does now as it was last heard, and when it last moved on, in
             // the clock's own place: no node more for it)
-            tail.pick(fn() { if offline.get() { Some((-1.0, Some(-1.0))) } else { working_clock_from(a()) } }, fn(k, from) {
-              if signals::untracked(fn() { offline.get() }) {
+            tail.pick(fn() { if (row.offline)() { Some((-1.0, Some(-1.0))) } else { working_clock_from(a()) } }, fn(k, from) {
+              if signals::untracked(fn() { (row.offline)() }) {
                 let words = fn() {
                   working_offline_words(settings::text(settings::field(settings::field(live(), "activity"), "now"), "lastProgressClock"))
                 }
@@ -374,7 +373,7 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
         // one of several agents: stopped alone from its row, under the pointer
         // (a mouse over its line or its stop: an old view's row hovered by any of its parts; at once, as the ⋯ at a
         // message's head: shown by where the hand is, no coming or going of its own)
-        area.show(fn() { (here.view)().agents.length() > 1 && sf::lit_in_node(area) && !src.read_only && !(here.view)().offline && !(here.view)().archived && !here_moving(here) }, at_once=true, fn(s) {
+        area.show(fn() { sf::lit_in_node(area) && !src.read_only && (here.view)().agents.length() > 1 && !(row.offline)() && !(row.archived)() && !(row.moving)() }, at_once=true, fn(s) {
           working_stop_node(s, src, here, a)
         }, loc="src/sfpages/message_working_node.pion@stillfail")
       }, loc="src/sfpages/message_working_node.pion@stillfail")
@@ -389,23 +388,32 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
 /// pointer, its words in its tip; pressed, its turn asked to stop (session.stop). Read out a button.
 fn working_stop_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, a : () -> sfbase::Agent) -> Unit {
   let label = fn() { sf::t("web-main.activity.stop", args=[("who", a().who)]) }
+  // (a ring in its icon's place from the press till its station answers)
+  let stopping : signals::Signal[Bool] = signals::signal(false)
   sf::action_box_node(v, label, fn(_) {
-    guard !here_moving_refused(here) else { return }
-    sfbase::act(src, sf::t("web-pages.chat.stop"), "", "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("key", codec::Json::String(signals::untracked(a).key))])), done=sf::t("web-pages.chat.stopAsked"))
+    guard !here_moving_refused(here) && !stopping.untracked() else { return }
+    stopping.set(true)
+    sfbase::act(src, sf::t("web-pages.chat.stop"), "", "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(here.station)), ("key", codec::Json::String(signals::untracked(a).key))])), done=sf::t("web-pages.chat.stopAsked"), ok=fn(_) { stopping.set(false) }, failed=fn() { stopping.set(false) })
   }, fn(b) {
     let hot = fn() { sf::lit_node(b) }
     sf::style_node(b, fn() { if hot() { activity_stop_hot() } else { activity_stop() } }, loc="src/sfpages/message_working_node.pion@stillfail")
-    sf::icon_node(b, "stop", stop_icon, .By(fn() {
-      let p = sf::theme().p
-      if hot() {
-        p.text
+    b.pick(fn() { stopping.get() }, fn(at, on) {
+      if on {
+        sf::spinner_node(at, size=stop_icon, loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
       } else {
-        p.muted
+        sf::icon_node(at, "stop", stop_icon, .By(fn() {
+          let p = sf::theme().p
+          if hot() {
+            p.text
+          } else {
+            p.muted
+          }
+        }), loc="src/sfpages/message_working_node.pion@stillfail")
+        |> ignore
       }
-    }), loc="src/sfpages/message_working_node.pion@stillfail")
-    |> ignore
+    }, loc="src/sfpages/message_working_node.pion@stillfail")
     sf::tip_node(here.tips, b, label) |> ignore
-  }, loc="src/sfpages/message_working_node.pion@stillfail")
+  }, disabled=fn() { stopping.get() }, loc="src/sfpages/message_working_node.pion@stillfail")
   |> ignore
 }
 

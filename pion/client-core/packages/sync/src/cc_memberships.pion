@@ -184,10 +184,10 @@ fn ClientCore::read_memberships(self : ClientCore, address : String) -> Unit {
           ),
         ])
         self.memberships.failures.remove(address)
-        let _ = store::put_workspace_pref(self.db, ws, mb_record_key(address), base_codec::json_stringify(held))
+        let _ = self.put_workspace_pref_soon(ws, mb_record_key(address), base_codec::json_stringify(held))
       } else if status == 404 {
         self.memberships.failures.remove(address)
-        let _ = store::put_workspace_pref(self.db, ws, mb_record_key(address), "{\"old\":true}")
+        let _ = self.put_workspace_pref_soon(ws, mb_record_key(address), "{\"old\":true}")
       } else {
         self.memberships.failures.set(address, self.station_refusal(status, said).message)
       }
@@ -243,7 +243,7 @@ pub fn ClientCore::memberships_workspace_committed(self : ClientCore, ws : Strin
   // (the view committed whole is the cloud's word now: a list the TypeScript core kept beside an older view of it, as
   // `db/docs.ts` `putWorkspace` keeps it, would otherwise outlive it)
   if from_full_read && self.can_read_workspace(ws) {
-    let _ = store::delete_workspace_pref(self.db, ws, "station_memberships")
+    let _ = self.delete_workspace_pref_soon(ws, "station_memberships")
   }
   let rev = match self.mb_workspace(ws) {
     Some(v) => match base_codec::json_get(v, "rev") {

@@ -223,7 +223,7 @@ elif [ "$EXPORT_PREBUILT_META" != 1 ] && [ -z "$RT" ]; then
     # -O3, not build-runtime.sh's -O2/-Os: that one holds libpionrt.a under its 64 KB gate, which an app's runtime is not
     # bound by, and the hot paths (RC, allocation, maps, array pushes) carry no PION_MINSIZE to keep them small.
     # shellcheck disable=SC2086 # CC_CMD is a command and its flags
-    $CC_CMD -O3 ${PION_RT_CFLAGS:-} -c "$RT_SRC" -o "$RT" > "$WORK/pion_rt.log" 2>&1 &
+    $CC_CMD -O3 ${PION_RT_CFLAGS:-} -DPION_RT_WITH_MATH -c "$RT_SRC" -o "$RT" > "$WORK/pion_rt.log" 2>&1 &
     PID_RT=$!
   elif [ "$PLATFORM" = macos ] && [ -f "$PIONC_REAL_DIR/libpionrt.a" ]; then
     RT="$PIONC_REAL_DIR/libpionrt.a"
@@ -524,7 +524,7 @@ echo "link-stillfail.sh: [link], [link.$OS] and [link.$TARGET] of $(basename "$H
 case "$PLATFORM" in
   macos|ios-sim|ios)
     # shellcheck disable=SC2086 # CC_CMD is a command and its flags
-    $CC_CMD -o "$OUT" "$LIB" "$RT" "$@" -Wl,-dead_strip
+    $CC_CMD -o "$OUT" "$LIB" "$RT" "$@" -lm -Wl,-dead_strip
     ;;
   linux)
     # (GNU ld reads archives once in order: the core's parts call back into the UI's library, mb_post)

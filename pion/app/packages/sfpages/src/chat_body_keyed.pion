@@ -515,13 +515,15 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
     }
     Some(k)
   }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_keyed.pion@stillfail")
-  // (where the head's marks stand, one computed every message's rows read: the unread line's seq, the list's first, the
-  // one followed close under, the one the card words answer; how many were taken over and what chat_body_rows told of
-  // `kept`, as they change what key a message goes by. So a change of the head reaches each message by one link, not
-  // five, and wakes none where no mark moved)
+  // Only the row contents need the first and followed positions. A prepend or a local send can
+  // change either position without changing the keys or slice counts of the other messages.
   let marks = signals::computed(fn(_) {
     let (_, n) = taken.get()
     (unread.get(), first.get(), followed_at.get(), card_at.get(), n, kept_told.get())
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_keyed.pion@stillfail")
+  let key_marks = signals::computed(fn(_) {
+    let (_, n) = taken.get()
+    (unread.get(), card_at.get(), n, kept_told.get())
   }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_keyed.pion@stillfail")
   let parts : collections::OrderedMap[String, signals::Computed[ChatBodyParts]] = collections::ordered_map_new()
   let part_keys : collections::OrderedMap[String, signals::Computed[(Array[String], Bool)]] = collections::ordered_map_new()
@@ -571,6 +573,16 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
   }
   // (whose each message-owned row is: a message's key, maintained solely by keys_of; head rows over/under never write here)
   let msg_owner : collections::OrderedMap[String, String] = collections::ordered_map_new()
+  // Only compare owners of retained rows touched since the last assembly.
+  // In particular, a pending row can acquire a message without changing its key.
+  let previous_rows : signals::Ref[collections::OrderedMap[String, Bool]] = signals::ref_new(collections::ordered_map_new())
+  let changed : collections::OrderedMap[String, Option[String]] = collections::ordered_map_new()
+  let owner_ver = signals::ref_new(0)
+  let remember = fn(k : String) {
+    if collections::ordered_map_contains_mapkey(previous_rows.v, k) && !collections::ordered_map_contains_mapkey(changed, k) {
+      changed.set(k, msg_owner.get(k))
+    }
+  }
   // (each message's rows' keys, worked out of the few fields that say them (sfbase's ChatMessages::said, chat_said_keys_of), never of its
   // rows: so the list's keys read no message whole, and a message is read as a Message (parts_of, ChatMessages::get)
   // only as a row of it is asked, as it comes to show; told only as its keys change, not as a word comes into it)
@@ -579,7 +591,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
       Some(p) => p
       Option::None => {
         let p = signals::computed(fn(was : Option[(Array[String], Bool)]) {
-          let (unread_at, _, _, card_mk, _, _) = marks.get()
+          let (unread_at, card_mk, _, _) = key_marks.get()
           let own = msgs.said(mk)
           // (the card the words sent from here answer: as parts_of has it, the same keys as its own)
           let answered = if card_mk == Some(mk) {
@@ -594,10 +606,11 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
             (None, None) => ([], false)
           }
           match was {
-            Some((w, _)) => { for k in w { if collections::ordered_map_get_mapkey(msg_owner, k) == Some(mk) { msg_owner.remove(k) } } }
+            Some((w, _)) => { for k in w { if collections::ordered_map_get_mapkey(msg_owner, k) == Some(mk) { remember(k); msg_owner.remove(k) } } }
             Option::None => ()
           }
           for k in now {
+            remember(k)
             msg_owner.set(k, mk)
           }
           (now, foldable)
@@ -615,7 +628,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
       Some(p) => p
       Option::None => {
         let p = signals::computed(fn(_) {
-          let (_, _, _, card_mk, _, _) = marks.get()
+          let card_mk = card_at.get()
           let answered = if card_mk == Some(mk) {
             collections::opt_map(card(), fn(c) { c.1 })
           } else {
@@ -654,15 +667,16 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
   // (row keys + consecutive foldable notice groups, derived purely from per-message keys_of so streaming non-system
   // messages never wake this computed; adding a 3rd notice to a group updates `groups` and bumps `ver` while `keys` stays identical)
   let group_ver_ref : signals::Ref[Int] = signals::ref_new(0)
-  let groups = signals::computed(fn(was : Option[(Array[String], collections::OrderedMap[String, Array[String]], Int)]) {
+  let chunks : signals::Ref[Array[ChatKeyChunk]] = signals::ref_new([])
+  let groups = signals::computed(fn(was : Option[(Array[String], collections::OrderedMap[String, Array[String]], Int, Int)]) {
     let (over, under) = ends.get()
     let order = msgs.keys()
-    let msg_ks : Array[(Array[String], Bool)] = []
-    for mk in order {
-      msg_ks.push(keys_of(mk).get())
-    }
+    chunks.v = chat_key_chunks(chunks.v, order, keys_of)
+    // Read every chunk before checking owners, even if the first chunk changed.
+    let blocks = collections::arr_map(chunks.v, fn(chunk) { chunk.rows.get() })
     // (a message gone: its rows' computeds let go before assembling out, so msg_owner reflects order alone)
-    if part_keys.length() > order.length() || parts.length() > order.length() {
+    let evict = part_keys.length() > order.length() || parts.length() > order.length()
+    if evict {
       let here : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
       for mk in order {
         here.set(mk, true)
@@ -724,9 +738,15 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
         })
       }
     }
+    if !evict && changed.is_empty() && was is Some((prev_ks, prev_gm, prev_ver, _)) &&
+    prev_gm.is_empty() && previous_rows.v.length() == prev_ks.length() {
+      if chat_insert_rows(blocks, over.keys, under.keys, msg_owner, prev_ks, previous_rows.v) is Some(next) {
+        return (next, prev_gm, prev_ver, owner_ver.v)
+      }
+    }
     let group_map : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
-    let out : Array[String] = []
-    let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+    let out : Array[String] = Array::with_capacity(order.length())
+    let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_with_capacity_str(order.length())
     for k in over.keys {
       if !collections::ordered_map_contains_mapkey(msg_owner, k) && !collections::ordered_map_contains_mapkey(seen, k) {
         seen.set(k, true)
@@ -735,36 +755,41 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
     }
     let mut run_key = ""
     let mut run_mks : Array[String] = []
-    for i, mk in order {
-      let (ks, foldable) = msg_ks[i]
-      for k in ks {
-        if k == "line" || k.starts_with("s:") {
-          run_key = ""
-          run_mks = []
-          if !collections::ordered_map_contains_mapkey(seen, k) {
-            seen.set(k, true)
-            out.push(k)
-          }
-        } else if foldable {
-          if run_mks.length() > 0 {
-            run_mks.push(mk)
-            if run_mks.length() == 2 {
-              group_map.set(run_key, run_mks)
-            }
-          } else {
-            run_key = k
-            run_mks = [mk]
+    let mut at = 0
+    for block in blocks {
+      for row in block {
+        let mk = order[at]
+        at += 1
+        let (ks, foldable) = row
+        for k in ks {
+          if k == "line" || k.starts_with("s:") {
+            run_key = ""
+            run_mks = []
             if !collections::ordered_map_contains_mapkey(seen, k) {
               seen.set(k, true)
               out.push(k)
             }
-          }
-        } else {
-          run_key = ""
-          run_mks = []
-          if !collections::ordered_map_contains_mapkey(seen, k) {
-            seen.set(k, true)
-            out.push(k)
+          } else if foldable {
+            if run_mks.length() > 0 {
+              run_mks.push(mk)
+              if run_mks.length() == 2 {
+                group_map.set(run_key, run_mks)
+              }
+            } else {
+              run_key = k
+              run_mks = [mk]
+              if !collections::ordered_map_contains_mapkey(seen, k) {
+                seen.set(k, true)
+                out.push(k)
+              }
+            }
+          } else {
+            run_key = ""
+            run_mks = []
+            if !collections::ordered_map_contains_mapkey(seen, k) {
+              seen.set(k, true)
+              out.push(k)
+            }
           }
         }
       }
@@ -775,6 +800,14 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
         out.push(k)
       }
     }
+    for k in changed.keys() {
+      if collections::ordered_map_contains_mapkey(seen, k) && changed.get(k) != Some(msg_owner.get(k)) {
+        owner_ver.v += 1
+        break
+      }
+    }
+    changed.clear()
+    previous_rows.v = seen
     let same_groups = fn(a : collections::OrderedMap[String, Array[String]], b : collections::OrderedMap[String, Array[String]]) -> Bool {
       if a.length() != b.length() {
         return false
@@ -787,21 +820,28 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
       true
     }
     match was {
-      Some((prev_ks, prev_gm, prev_ver)) if (physical_equal(prev_ks, out) || prev_ks == out) && same_groups(prev_gm, group_map) => (prev_ks, prev_gm, prev_ver)
-      Some((prev_ks, prev_gm, prev_ver)) if physical_equal(prev_ks, out) || prev_ks == out => {
-        let next_ver = if same_groups(prev_gm, group_map) { prev_ver } else { group_ver_ref.v = group_ver_ref.v + 1; group_ver_ref.v }
-        (prev_ks, group_map, next_ver)
+      Some((prev_ks, prev_gm, prev_ver, _)) => {
+        let next_keys = if physical_equal(prev_ks, out) || prev_ks == out { prev_ks } else { out }
+        if same_groups(prev_gm, group_map) {
+          (next_keys, prev_gm, prev_ver, owner_ver.v)
+        } else {
+          group_ver_ref.v += 1
+          (next_keys, group_map, group_ver_ref.v, owner_ver.v)
+        }
       }
-      Some((_, prev_gm, prev_ver)) => {
-        let next_ver = if same_groups(prev_gm, group_map) { prev_ver } else { group_ver_ref.v = group_ver_ref.v + 1; group_ver_ref.v }
-        (out, group_map, next_ver)
+      None => {
+        group_ver_ref.v += 1
+        (out, group_map, group_ver_ref.v, owner_ver.v)
       }
-      None => (out, group_map, group_ver_ref.v)
     }
   }, same=fn(a, b) {
-    a.2 == b.2 && (physical_equal(a.0, b.0) || a.0 == b.0) && (physical_equal(a.1, b.1) || a.1.length() == b.1.length())
+    a.2 == b.2 && a.3 == b.3 && physical_equal(a.0, b.0)
   }, loc="src/sfpages/chat_body_keyed.pion@stillfail")
   let keys = signals::computed(fn(_) { groups.get().0 }, same=fn(a, b) { physical_equal(a, b) || a == b }, loc="src/sfpages/chat_body_keyed.pion@stillfail")
+  let group_map_only = signals::computed_by(fn(_) {
+    let (_, map, version, owner) = groups.get()
+    (map, version, owner)
+  }, same=fn(a, b) { a.1 == b.1 && a.2 == b.2 }, loc="src/sfpages/chat_body_keyed.pion@stillfail")
   let (keys_index, clear_index) = chat_keys_index_cache()
   let seqs = ChatSeqs::new(fn() {
     groups.get() |> ignore
@@ -809,7 +849,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
   }, fn(k) {
     // Only the message's own row. An outbox key can belong to it once the core takes it over.
     guard k != "line" && !k.starts_with("s:") else { return None }
-    let (_, gm, _) = groups.get()
+    let (_, gm, _, _) = groups.get()
     match collections::ordered_map_get_mapkey(gm, k) {
       Some(mks) if mks.length() >= 2 => {
         guard msgs.said(mks[0]) is Some(first_j) && msgs.said(mks[mks.length() - 1]) is Some(last_j) else { return None }
@@ -833,8 +873,17 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
     if !keys.watched() {
       keys.dispose()
     }
+    if !group_map_only.watched() {
+      group_map_only.dispose()
+    }
     if !groups.watched() {
       groups.dispose()
+      for chunk in chunks.v {
+        chunk.rows.dispose()
+      }
+      chunks.v = []
+      previous_rows.v.clear()
+      changed.clear()
     }
     if !ends.watched() {
       ends.dispose()
@@ -854,6 +903,9 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
         p.dispose()
       }
     }, None => break } } }
+    if !key_marks.watched() {
+      key_marks.dispose()
+    }
     if !marks.watched() {
       marks.dispose()
     }
@@ -868,7 +920,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
     keys_index: keys_index,
     taken: fn() { taken.get().1 },
     row: fn(k) {
-      let (_, gm, _) = groups.get()
+      let (_, gm, _, _) = groups.get()
       match collections::ordered_map_get_mapkey(gm, k) {
         Some(mks) if mks.length() >= 2 => {
           guard msgs.said(mks[0]) is Some(first_j) && msgs.said(mks[mks.length() - 1]) is Some(last_j) else { return Option::None }
@@ -966,7 +1018,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
     slices: fn(k) {
       // (a message's own row alone: its unread line and what went elsewhere after it are one each)
       guard k != "line" && !k.starts_with("s:") else { return 1 }
-      let (_, gm, _) = groups.get()
+      let (gm, _, _) = group_map_only.get()
       if collections::ordered_map_contains_mapkey(gm, k) {
         return 1
       }
@@ -1210,4 +1262,145 @@ fn chat_body_answered(v : sfbase::ChatView, msgs : sfbase::ChatMessages, still :
     }
   }
   out
+}
+
+///|
+struct ChatKeyChunk {
+  keys : Array[String]
+  rows : signals::Computed[Array[(Array[String], Bool)]]
+}
+
+///|
+/// Reuse the set only when all old keys occur once in order. Check the
+/// complete candidate before adding to it, so a failed check leaves it intact.
+fn chat_insert_rows(blocks : Array[Array[(Array[String], Bool)]], over : Array[String], under : Array[String], owners : collections::OrderedMap[String, String], prev : Array[String], seen : collections::OrderedMap[String, Bool]) -> Option[Array[String]] {
+  let out : Array[String] = Array::with_capacity(prev.length() + 64)
+  for k in over {
+    if !collections::ordered_map_contains_mapkey(owners, k) { out.push(k) }
+  }
+  for block in blocks {
+    for row in block {
+      let (ks, foldable) = row
+      if foldable || ks.length() != 1 { return None }
+      let k = ks[0]
+      if k == "line" || k.starts_with("s:") { return None }
+      out.push(k)
+    }
+  }
+  for k in under {
+    if !collections::ordered_map_contains_mapkey(owners, k) { out.push(k) }
+  }
+  if out.length() <= prev.length() { return None }
+  let added : collections::OrderedMap[String, Bool] = collections::ordered_map_with_capacity_str(out.length() - prev.length())
+  let mut i = 0
+  for k in out {
+    if i < prev.length() && (physical_equal(k, prev[i]) || k == prev[i]) {
+      i += 1
+    } else {
+      if collections::ordered_map_contains_mapkey(seen, k) || collections::ordered_map_contains_mapkey(added, k) { return None }
+      added.set(k, true)
+    }
+  }
+  if i != prev.length() { return None }
+  for k in added.keys() {
+    seen.set(k, true)
+  }
+  Some(out)
+}
+
+///|
+fn chat_key_chunk(keys : Array[String], read : (String) -> signals::Computed[(Array[String], Bool)]) -> ChatKeyChunk {
+  let rows = signals::computed(fn(_) {
+    let out : Array[(Array[String], Bool)] = Array::with_capacity(keys.length())
+    for k in keys {
+      out.push(read(k).get())
+    }
+    out
+  }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/chat_body_keyed.pion@stillfail")
+  ChatKeyChunk::{ keys, rows }
+}
+
+///|
+fn ChatKeyChunk::matches(self : ChatKeyChunk, order : Array[String], start : Int) -> Bool {
+  for i, k in self.keys {
+    let next = order[start + i]
+    if !physical_equal(k, next) && k != next {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Keep whole chunks on both sides of the edit. A partial chunk at the growing
+/// edge absorbs new arrivals so repeated single appends do not add a reader each.
+fn chat_key_chunks(old : Array[ChatKeyChunk], order : Array[String], read : (String) -> signals::Computed[(Array[String], Bool)]) -> Array[ChatKeyChunk] {
+  let size = 64
+  let mut left = 0
+  let mut right = old.length()
+  let mut lo = 0
+  let mut hi = order.length()
+  while left < right {
+    let c = old[left]
+    if lo + c.keys.length() > hi || !c.matches(order, lo) {
+      break
+    }
+    lo += c.keys.length()
+    left += 1
+  }
+  while left < right {
+    let c = old[right - 1]
+    let start = hi - c.keys.length()
+    if start < lo || !c.matches(order, start) {
+      break
+    }
+    hi = start
+    right -= 1
+  }
+  if lo == hi && left == right {
+    return old
+  }
+  if lo < hi && left > 0 && old[left - 1].keys.length() < size {
+    left -= 1
+    lo -= old[left].keys.length()
+  }
+  if lo < hi && right < old.length() && old[right].keys.length() < size {
+    hi += old[right].keys.length()
+    right += 1
+  }
+  if left + old.length() - right + (hi - lo + size - 1) / size > (order.length() + size - 1) / size + 2 {
+    left = 0
+    right = old.length()
+    lo = 0
+    hi = order.length()
+  }
+  let next : Array[ChatKeyChunk] = []
+  for i in 0..<left {
+    next.push(old[i])
+  }
+  if left < right {
+    let from = left
+    let stop = right
+    signals::after_computing(fn() {
+      for i in from..<stop {
+        old[i].rows.dispose()
+      }
+    })
+  }
+  let rem = (hi - lo) % size
+  let mut width = if left == 0 && right < old.length() && rem > 0 { rem } else { size }
+  while lo < hi {
+    let stop = if lo + width < hi { lo + width } else { hi }
+    let keys : Array[String] = Array::with_capacity(stop - lo)
+    for i in lo..<stop {
+      keys.push(order[i])
+    }
+    next.push(chat_key_chunk(keys, read))
+    lo = stop
+    width = size
+  }
+  for i in right..<old.length() {
+    next.push(old[i])
+  }
+  next
 }

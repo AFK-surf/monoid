@@ -32,7 +32,7 @@ test "project summaries share only confirmed unchanged stations across pages" {
     let ready = core.db.verified_tables.contains("chat_counts")
     let want_batches = if ready && projects > 0 { 1 } else { 0 }
     let want_scans = if ready { 0 } else { projects }
-    let t = co_ran(s, at, "GROUP BY t.tag")
+    let t = co_ran(s, at, if core.db.verified_tables.contains("chat_tag_counts") { views::sql_tag_counts_station() } else { "GROUP BY t.tag" })
     ts_must(base_codec::json_eq(got, read(None)), why + " pages")
     ts_must(batches == want_batches && scans == want_scans && t == tags, why + " reads " + batches.to_string() + "/" + scans.to_string() + "/" + t.to_string())
   }

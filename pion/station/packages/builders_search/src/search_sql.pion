@@ -253,19 +253,19 @@ pub fn thread_first_texts_sql(marks : String) -> String {
   ")"
 }
 
-/// Members' sessions of each thread in `marks` (an `IN` list), each thread's in the order it was joined.
-pub fn thread_members_sql(marks : String) -> String {
-  "SELECT ts.thread AS _tid, s.* FROM thread_sessions ts CROSS JOIN sessions s ON s.key = ts.session WHERE ts.thread IN (" +
-  marks +
-  ") ORDER BY ts.thread, ts.joined_at, ts.rowid"
+/// The caller orders only threads with multiple members. Older sessions can lack ws or conv.
+pub fn thread_members_sql(marks : String, has_ws : Bool = true, has_conv : Bool = true) -> String {
+  let ws = if has_ws { "s.ws" } else { "NULL" }
+  let conv = if has_conv { "s.conv" } else { "NULL" }
+  "SELECT ts.thread AS _tid, ts.joined_at, ts.rowid, s.key, " + ws + ", s.archived_at, s.title, s.model, " + conv +
+  ", s.runtime FROM thread_sessions ts CROSS JOIN sessions s ON s.key = ts.session WHERE ts.thread IN (" + marks + ")"
 }
 
-/// Chats of each session in `marks` (an `IN` list), its latest first: from `thread_sessions_session` to each thread by
-/// its id, never a walk of `threads`.
+/// Read chats by session. The caller keeps only the latest chat for each session.
 pub fn jobs_window_chats_sql(marks : String) -> String {
-  "SELECT ts.session AS _sk, t.id FROM thread_sessions ts INDEXED BY thread_sessions_session CROSS JOIN threads t ON t.id = ts.thread WHERE ts.session IN (" +
+  "SELECT ts.session AS _sk, t.id, ts.joined_at, ts.rowid FROM thread_sessions ts INDEXED BY thread_sessions_session CROSS JOIN threads t ON t.id = ts.thread WHERE ts.session IN (" +
   marks +
-  ") AND t.surface = 'chat' ORDER BY ts.session, ts.joined_at DESC, ts.rowid DESC"
+  ") AND t.surface = 'chat'"
 }
 
 /// A necessary condition for has(). Each term fits in one field because terms split on whitespace.
@@ -321,4 +321,27 @@ fn message_scan(words : Array[String], marks : String, size : Int, edited : Bool
   let source = if edited { "created_at, thread FROM merged WHERE " } else { "at, thread FROM entries WHERE kind = 'message' AND " }
   SearchFilter::{sql: "SELECT n, author_kind, author, text, attachments, agent_identity, " + source +
     "thread IN (" + marks + ") AND n <= ? AND " + filter.sql + " ORDER BY thread, n LIMIT " + (SEARCH_BATCH + 1).to_string(), args: filter.args}
+}
+
+fn thread_message_scan(words : Array[String], edited : Bool, after : Bool) -> SearchFilter {
+  let filter = search_filter(words, false, if after { 4 } else { 3 })
+  if filter.sql == "" { return filter }
+  let bounds = if after { "n > ?2 AND n <= ?3" } else { "n <= ?2" }
+  let limit = if after { "?4" } else { "?3" }
+  let columns = "author_kind, author, text, attachments, agent_identity, "
+  let predicate = " WHERE thread = ?1 AND " + bounds + " AND kind = 'message' AND letter IS "
+  // Merge the two message indexes in n order. A range scan alone can also visit every edit.
+  let branch = fn(letter : Bool) -> String {
+    let source = if letter { " FROM entries" } else { " FROM entries INDEXED BY entries_said" }
+    let keys = source + predicate + (if letter { "NOT NULL" } else { "NULL" })
+    if edited {
+      // CROSS JOIN keeps the keys first, with one merged lookup per message.
+      "SELECT seq AS n, " + columns + "created_at FROM (SELECT n AS seq" + keys +
+      ") CROSS JOIN (SELECT * FROM merged WHERE thread = ?1) ON n = seq WHERE " + filter.sql
+    } else {
+      "SELECT n, " + columns + "at AS created_at" + keys + " AND " + filter.sql
+    }
+  }
+  let messages = branch(false) + " UNION ALL " + branch(true)
+  SearchFilter::{ sql: messages + " ORDER BY n LIMIT " + limit, args: filter.args }
 }

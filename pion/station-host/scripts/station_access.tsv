@@ -9,7 +9,7 @@ config	host_connects/src/live_connects.pion	start_live_connects	read_connects_co
 config	host_connects/src/slack_liveness.pion	slack_upgrade_key_for_data	config.json	path	1
 config	host_connects/src/slack_liveness.pion	slack_station_workspace	cloud.json	path	1
 config	host_connects/src/weixin_media.pion	weixin_recheck_live_binding	read_connects_config_path	path	1
-config	host_devices/src/device_tunnel.pion	sqlite_workspace_is_rig	cloud.json	path	1
+config	host_devices/src/device_tunnel.pion	device_roles	cloud.json	path	1
 config	host_devices/src/phone_link.pion	teardown_removed_workspace_phones_from_cloud	cloud.json	path	1
 config	host_devices/src/phone_link.pion	teardown_removed_workspace_phones_from_cloud	cloud_path	path	2
 config	host_devices/src/rig_cloud.pion	handle_sync_rigs_from_cloud	cloud.json	path	1
@@ -44,8 +44,6 @@ config	host_main/src/main.pion	validate_run_startup_json	cfg_path	path	3
 config	host_main/src/main.pion	validate_run_startup_json	cloud.json	path	1
 config	host_main/src/main.pion	validate_run_startup_json	cloud_path	path	3
 config	host_main/src/main.pion	validate_run_startup_json	config.json	path	1
-config	host_main/src/preview.pion	preview_is_zh	config.json	path	1
-config	host_main/src/preview.pion	preview_is_zh	read:fs_read	path	1
 config	host_main/src/replica.pion	service_loop	cloud.json	path	1
 config	host_main/src/replica.pion	service_loop	read:state_file	path	1
 config	host_main/src/rig.pion	rig_fetch_release_feed	cloud.json	path	1
@@ -572,8 +570,8 @@ spawn	host_main/src/updates_run.pion	Updates::check	works.put,read_station	short
 spawn	host_main/src/updates_run.pion	Updates::worked	works.put,read_station	short	1
 spawn	host_main/src/updates_run.pion	start_updates	latch.next,Some	resident	1
 spawn	host_main/src/updates_run.pion	start_updates	run_updates	resident	1
-spawn	host_main/src/updates_runtimes.pion	Updates::run_codex_repair	host_upkeep::MachineLogins::new,command_path	short	1
-spawn	host_main/src/updates_runtimes.pion	Updates::run_runtime	host_upkeep::MachineLogins::new,command_path	short	1
+spawn	host_main/src/updates_runtimes.pion	Updates::run_codex_repair	logins.command_path,Some	short	1
+spawn	host_main/src/updates_runtimes.pion	Updates::run_runtime	logins.command_path,kind_command	short	1
 spawn	host_main/src/updates_runtimes.pion	Updates::run_runtime	watch_agy_download	short	1
 spawn	host_main/src/updates_runtimes.pion	Updates::run_runtime	watch_claude_download	short	1
 spawn	host_main/src/updates_runtimes.pion	Updates::run_runtime	watch_kiro_download	short	1
@@ -682,8 +680,8 @@ spawn	host_sessions/src/move_items.pion	MoveItems::run_step	done.recv_timeout,Er
 spawn	host_sessions/src/move_items.pion	MoveItems::start	m.peers.recv,Some	resident	1
 spawn	host_sessions/src/move_settle.pion	MoveHandle::start_usage_sync	self.usage_wake.wait,self.usage_stop.load	resident	1
 spawn	host_sessions/src/move_told.pion	MoveHandle::peer_tool	f	short	1
-spawn	host_sessions/src/move_tool_plan.pion	MoveHandle::spawn_remote_tool	Channel::new,spawn	short	1
-spawn	host_sessions/src/move_tool_plan.pion	MoveHandle::spawn_remote_tool	base_codec::json_parse,Ok	short	1
+spawn	host_sessions/src/move_tool_plan.pion	MoveHandle::spawn_move_tool	Channel::new,spawn	short	1
+spawn	host_sessions/src/move_tool_plan.pion	MoveHandle::spawn_move_tool	ch.send,self.tool_in	short	1
 spawn	host_sessions/src/peer_chat_files.pion	PeerPutForwardPool::start	inbox.recv,Some	resident	1
 spawn	host_sessions/src/pending_turns.pion	start_legacy_edits_prep	run_legacy_edits_prep,sleep_ms	short	1
 spawn	host_sessions/src/plugin_connects.pion	plugin_claimed	plugin_claim_due	short	1
@@ -698,6 +696,7 @@ spawn	host_sessions/src/read_index_builder.pion	ReadIndexBuilder::start_with_gat
 spawn	host_sessions/src/rig_remoting.pion	run_rig_remoting	dev_ev.wait,Some	resident	1
 spawn	host_sessions/src/rig_remoting.pion	run_rig_remoting	fence_probe.resolve,requests.send	startup	1
 spawn	host_sessions/src/rig_remoting.pion	run_rig_remoting	inbox.recv,Some	resident	1
+spawn	host_sessions/src/rig_remoting.pion	run_rig_remoting	roster.wait,changed.store	resident	1
 spawn	host_sessions/src/rig_remoting.pion	spawn_rig_spool_checker_worker	ch.recv,Some	resident	1
 spawn	host_sessions/src/runner.pion	run_child_typed	host_runtime::Reactor::open,Err	resource	1
 spawn	host_sessions/src/sandbox_bridge.pion	run_sandbox_bridge	run_sandbox_port_forwarder	resource	1

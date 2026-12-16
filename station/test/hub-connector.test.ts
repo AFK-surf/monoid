@@ -684,3 +684,23 @@ test("deliverFromHub self-heals legacy peer remote connects without spawning dup
   assert.equal(received[5]?.connect, mixedLocal);
   assert.equal(peerWc.remote.hubAlias(workspace, mixedHubId), mixedLocal);
 });
+
+test("Feishu Hub uploads identify the bound conversation only on post", async (t) => {
+  const f = fixture([STREAMS_V1, HUB_CONNECTORS]);
+  t.after(() => f.client.stop());
+  await f.opened;
+  const surface = new HubConnectSurface(`${connectId}@hub.${workspace}`, { id: connectId, origin: "hub" },
+    { ...described, kind: "feishu", platform: "feishu" }, () => f.client, null);
+  const files = [{ name: "fixture.txt", path: import.meta.filename, size: 1 }];
+  const uploads: unknown[] = [];
+  f.takeBinary((frame) => {
+    if (frame.kind === "OPEN") uploads.push(frame.meta);
+    if (frame.kind === "DATA" && frame.flags & FLAG_FIN) {
+      f.sendBinary({ kind: "RES", id: frame.id, flags: FLAG_FIN, meta: { error: "upload refused" }, body: EMPTY_HUB_BODY });
+    }
+  });
+  await assert.rejects(surface.post({ channel: "oc_g", threadTs: "om_a", replyTo: "om_b" }, "", files), /upload refused/);
+  await assert.rejects(surface.begin("oc_g", "", undefined, files), /upload refused/);
+  const params = uploads.map((item) => (item as { params: { channel: string; threadTs?: string }[] }).params[0]!);
+  assert.deepEqual(params.map(({ channel, threadTs }) => [channel, threadTs]), [["oc_g", "om_a"], ["oc_g", undefined]]);
+});

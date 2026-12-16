@@ -20,7 +20,7 @@ import "sql"
 
 /// What is kept here is made thus: a change to what is kept, or how, is a new making, and every database of an older
 /// one has all of it made again.
-pub let PC_MAKING : String = "9"
+pub let PC_MAKING : String = "10"
 
 /// Most rows a page of an account's members (or anything else read here by page) has.
 pub let PC_PAGE_MOST : Int = 200
@@ -36,6 +36,8 @@ fn pc_schema_sql() -> String {
   "CREATE TABLE IF NOT EXISTS pc_connect (address TEXT NOT NULL, cid TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY (address, cid)) WITHOUT ROWID;\n" +
   "CREATE TABLE IF NOT EXISTS pc_account_member (address TEXT NOT NULL, pid TEXT NOT NULL, ws TEXT NOT NULL, key TEXT NOT NULL, ord INTEGER NOT NULL, owns INTEGER NOT NULL, twin INTEGER NOT NULL, PRIMARY KEY (address, pid)) WITHOUT ROWID;\n" +
   "CREATE INDEX IF NOT EXISTS pc_account_member_key ON pc_account_member (ws, key, ord, address, pid);\n" +
+  "CREATE TABLE IF NOT EXISTS pc_account_rank (address TEXT NOT NULL, pid TEXT NOT NULL, ws TEXT NOT NULL, key TEXT NOT NULL, rank INTEGER NOT NULL, ord INTEGER NOT NULL, PRIMARY KEY (address, pid)) WITHOUT ROWID;\n" +
+  "CREATE INDEX IF NOT EXISTS pc_account_rank_key ON pc_account_rank (ws, key, rank DESC, ord, address, pid);\n" +
   "CREATE TABLE IF NOT EXISTS pc_account (ws TEXT NOT NULL, key TEXT NOT NULL, members INTEGER NOT NULL, owners INTEGER NOT NULL, rep_address TEXT NOT NULL, rep_pid TEXT NOT NULL, host_address TEXT, host_pid TEXT, grp_rank INTEGER NOT NULL, mid REAL NOT NULL, title16 TEXT NOT NULL, first INTEGER NOT NULL, look INTEGER NOT NULL, seed TEXT NOT NULL, PRIMARY KEY (ws, key)) WITHOUT ROWID;\n" +
   "CREATE INDEX IF NOT EXISTS pc_account_order ON pc_account (ws, grp_rank, mid, title16, first, key);\n" +
   "CREATE TABLE IF NOT EXISTS pc_machine_login (address TEXT PRIMARY KEY, ws TEXT NOT NULL, ord INTEGER NOT NULL, logins TEXT NOT NULL) WITHOUT ROWID;\n" +
@@ -51,7 +53,7 @@ fn pc_schema_sql() -> String {
 pub fn pc_schema_names() -> Array[String] {
   [
     "pc_dirty", "pc_view_gen", "pc_station_head", "pc_profile", "pc_share_allow", "pc_profile_share", "pc_profile_host", "pc_connect",
-    "pc_account_member", "pc_account_member_key", "pc_account", "pc_account_order", "pc_machine_login", "pc_machine_login_ord", "pc_unread", "pc_unread_ord", "pc_dirty_put", "pc_dirty_set", "pc_dirty_drop",
+    "pc_account_member", "pc_account_member_key", "pc_account_rank", "pc_account_rank_key", "pc_account", "pc_account_order", "pc_machine_login", "pc_machine_login_ord", "pc_unread", "pc_unread_ord", "pc_dirty_put", "pc_dirty_set", "pc_dirty_drop",
   ]
 }
 
@@ -76,7 +78,7 @@ fn ensure_pc_accounts(db : sql::Sql, names : Map[String, Bool], making : Option[
     }
     // (a table of an older making whose columns are not this one's made again; the rest let go of)
     // (a trigger's statement takes the conflict rule of the write that fires it: it is written to meet none)
-    match b.exec("DROP TRIGGER IF EXISTS pc_dirty_put; DROP TRIGGER IF EXISTS pc_dirty_set; DROP TRIGGER IF EXISTS pc_dirty_drop; DROP TABLE IF EXISTS pc_profile; DROP TABLE IF EXISTS pc_share_allow; DROP TABLE IF EXISTS pc_view_gen; DROP TABLE IF EXISTS pc_account; DROP TABLE IF EXISTS pc_machine_login; DROP TABLE IF EXISTS pc_unread; DELETE FROM pc_station_head; DELETE FROM pc_connect; DELETE FROM pc_account_member;") {
+    match b.exec("DROP TRIGGER IF EXISTS pc_dirty_put; DROP TRIGGER IF EXISTS pc_dirty_set; DROP TRIGGER IF EXISTS pc_dirty_drop; DROP TABLE IF EXISTS pc_profile; DROP TABLE IF EXISTS pc_share_allow; DROP TABLE IF EXISTS pc_view_gen; DROP TABLE IF EXISTS pc_account; DROP TABLE IF EXISTS pc_account_rank; DROP TABLE IF EXISTS pc_machine_login; DROP TABLE IF EXISTS pc_unread; DELETE FROM pc_station_head; DELETE FROM pc_connect; DELETE FROM pc_account_member;") {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
@@ -382,6 +384,15 @@ pub fn pc_member_of(db : sql::Sql, address : String, pid : String) -> sql::SqlRe
   })
 }
 
+/// Whether station `address` is currently marked dirty in `pc_dirty`.
+pub fn pc_station_dirty(db : sql::Sql, address : String) -> sql::SqlResult[Bool] {
+  match row_typed(db, "SELECT address FROM pc_dirty WHERE address = ? LIMIT 1", [sql::SqlParam::Text(address)], fn(_r : sql::SqlRow) -> Bool { true }) {
+    sql::SqlResult::Ok(Some(_)) => sql::SqlResult::Ok(true)
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(false)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
 /// A kept profile as its station wrote it (JSON text), none where it is not kept.
 pub fn pc_profile_raw(db : sql::Sql, address : String, pid : String) -> sql::SqlResult[Option[String]] {
   pc_text_row(db, "SELECT raw FROM pc_profile WHERE address = ? AND pid = ?", [sql::SqlParam::Text(address), sql::SqlParam::Text(pid)])
@@ -625,7 +636,62 @@ pub fn pc_put_member(b : sql::Burst, ws : String, key : String, m : PcMember, ba
   )
 }
 
+/// A page of an account's members ordered by representative rank (`rank DESC, ord ASC, address ASC, pid ASC`) from
+/// covering index `pc_account_rank_key`: zero table lookups and zero `pc_profile` reads.
+pub fn pc_ranked_members_page(db : sql::Sql, ws : String, key : String, after : Option[(Int, Int, String, String)], most : Int) -> sql::SqlResult[Array[(String, String, Int, Int)]] {
+  let n = sql::SqlParam::Int(pc_clamp(most))
+  let of = fn(r : sql::SqlRow) -> (String, String, Int, Int) { (r.col_text(0), r.col_text(1), r.col_int(2), r.col_int(3)) }
+  match after {
+    None =>
+    rows_typed(
+      db,
+      "SELECT address, pid, rank, ord FROM pc_account_rank WHERE ws = ? AND key = ? ORDER BY rank DESC, ord ASC, address ASC, pid ASC LIMIT ?",
+      [sql::SqlParam::Text(ws), sql::SqlParam::Text(key), n],
+      of,
+    )
+    Some((rk, o, a, p)) =>
+    rows_typed(
+      db,
+      "SELECT address, pid, rank, ord FROM pc_account_rank WHERE ws = ? AND key = ? AND (rank < ? OR (rank = ? AND (ord, address, pid) > (?, ?, ?))) ORDER BY rank DESC, ord ASC, address ASC, pid ASC LIMIT ?",
+      [sql::SqlParam::Text(ws), sql::SqlParam::Text(key), sql::SqlParam::Int(rk), sql::SqlParam::Int(rk), sql::SqlParam::Int(o), sql::SqlParam::Text(a), sql::SqlParam::Text(p), n],
+      of,
+    )
+  }
+}
+
+/// Existing `(rank, ord)` per member of account `(ws, key)` from covering index `pc_account_rank_key`, so
+/// `pc_account_again` skips unchanged rank rows and leaves the burst unopened when nothing changed.
+pub fn pc_ranks_of(db : sql::Sql, ws : String, key : String) -> sql::SqlResult[Map[String, (Int, Int)]] {
+  let out : Map[String, (Int, Int)] = Map::new()
+  match rows_typed(
+    db,
+    "SELECT address, pid, rank, ord FROM pc_account_rank WHERE ws = ? AND key = ?",
+    [sql::SqlParam::Text(ws), sql::SqlParam::Text(key)],
+    fn(r : sql::SqlRow) -> (String, String, Int, Int) { (r.col_text(0), r.col_text(1), r.col_int(2), r.col_int(3)) },
+  ) {
+    sql::SqlResult::Ok(rs) => {
+      for r in rs {
+        out.set(r.0 + "\n" + r.1, (r.2, r.3))
+      }
+      sql::SqlResult::Ok(out)
+    }
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+pub fn pc_put_rank(b : sql::Burst, ws : String, key : String, address : String, pid : String, rank : Int, ord : Int, batch : Option[PcBatch] = None) -> sql::SqlResult[Int] {
+  let insert_head = "INSERT OR REPLACE INTO pc_account_rank (address, pid, ws, key, rank, ord) VALUES "
+  pc_insert(b, batch,
+    insert_head, "(?, ?, ?, ?, ?, ?)",
+    [sql::SqlParam::Text(address), sql::SqlParam::Text(pid), sql::SqlParam::Text(ws), sql::SqlParam::Text(key), sql::SqlParam::Int(rank), sql::SqlParam::Int(ord)],
+  )
+}
+
 pub fn pc_drop_member(b : sql::Burst, address : String, pid : String) -> sql::SqlResult[Int] {
+  match b.run_typed("DELETE FROM pc_account_rank WHERE address = ? AND pid = ?", params=[sql::SqlParam::Text(address), sql::SqlParam::Text(pid)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
   b.run_typed("DELETE FROM pc_account_member WHERE address = ? AND pid = ?", params=[sql::SqlParam::Text(address), sql::SqlParam::Text(pid)])
 }
 
@@ -645,6 +711,10 @@ pub fn pc_put_account(b : sql::Burst, ws : String, a : PcAccount, batch : Option
 }
 
 pub fn pc_drop_account(b : sql::Burst, ws : String, key : String) -> sql::SqlResult[Int] {
+  match b.run_typed("DELETE FROM pc_account_rank WHERE ws = ? AND key = ?", params=[sql::SqlParam::Text(ws), sql::SqlParam::Text(key)]) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
   b.run_typed("DELETE FROM pc_account WHERE ws = ? AND key = ?", params=[sql::SqlParam::Text(ws), sql::SqlParam::Text(key)])
 }
 
@@ -764,6 +834,7 @@ pub fn pc_forget_ws_roster(b : sql::Burst, ws : String) -> sql::SqlResult[Unit] 
   for q in [
     "DELETE FROM pc_view_gen WHERE ws = ?",
     "DELETE FROM pc_account WHERE ws = ?",
+    "DELETE FROM pc_account_rank WHERE ws = ?",
   ] {
     match b.run_typed(q, params=[sql::SqlParam::Text(ws)]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -772,6 +843,7 @@ pub fn pc_forget_ws_roster(b : sql::Burst, ws : String) -> sql::SqlResult[Unit] 
   }
   for q in [
     "DELETE FROM pc_account_member WHERE address > ? AND address < ?",
+    "DELETE FROM pc_account_rank WHERE address > ? AND address < ?",
     "DELETE FROM pc_machine_login WHERE address > ? AND address < ?",
     "DELETE FROM pc_unread WHERE address > ? AND address < ?",
   ] {

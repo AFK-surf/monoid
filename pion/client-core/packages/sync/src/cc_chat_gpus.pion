@@ -302,30 +302,20 @@ fn ClientCore::evaluate_chat_gpus_topic(self : ClientCore, id : Int64, topic : p
     Ok(t) => t
     Err(_) => (views::resolve_station_now(self.db, st), th, sess)
   }
-  let target_station = views::resolve_station_now(self.db, fst)
-  let ws = present::choose_scope_of(target_station)
-  if ws.length() == 0 || !self.can_read_workspace(ws) || !self.can_read_station(target_station) {
+  if fsess.is_none() && sess.is_none() && fth.is_none() {
     return ClientCore::chat_gpus_empty(id, self.lang)
   }
-  let target_sessions : Array[String] = []
-  let add_sess = fn(k : String) -> Unit {
-    if k.length() > 0 && !k.starts_with("new:") && !target_sessions.contains(k) {
-      target_sessions.push(k)
+  // Station resolution walks one hop. The destination can itself have moved.
+  let now_of : Map[String, String] = Map::new()
+  let target_station = match self.station_now_cached(fst) {
+    sql::SqlResult::Ok(target) => {
+      now_of.set(fst, target)
+      target
     }
+    sql::SqlResult::Err(_) => fst
   }
-  match fsess { Some(k) => add_sess(k); None => () }
-  match sess { Some(k) => add_sess(k); None => () }
-  match self.chat_opened_source(target_station, fth, fsess) {
-    Some(row) => {
-      add_sess(j_str(row, "id"))
-      add_sess(j_str(row, "session"))
-      for a in present::cj_arr(row, "agents") {
-        add_sess(j_str(a, "key"))
-      }
-    }
-    None => ()
-  }
-  if target_sessions.length() == 0 {
+  let ws = present::choose_scope_of(target_station)
+  if ws.length() == 0 || !self.can_read_workspace(ws) || !self.can_read_station(target_station) {
     return ClientCore::chat_gpus_empty(id, self.lang)
   }
   let stations : Array[(String, String)] = []
@@ -347,15 +337,12 @@ fn ClientCore::evaluate_chat_gpus_topic(self : ClientCore, id : Int64, topic : p
     let sid = if slash >= 0 { target_station.slice(slash + 1, target_station.length()) } else { target_station }
     stations.push((target_station, sid))
   }
-  let entries : Array[present::ChatGpuInput] = []
-  // (where a station is now, read once an evaluation: the database stands as it was through it; a read that failed
-  // is taken as the station itself for this question alone, as `resolve_station_now` takes it, and asked again)
-  let now_of : Map[String, String] = Map::new()
+  let candidates : Array[(String, String, ChatGpusMachine)] = []
   let station_now = fn(a : String) -> String {
     match now_of.get(a) {
       Some(n) => n
       None =>
-      match views::read_station_now(self.db, a) {
+      match self.station_now_cached(a) {
         sql::SqlResult::Ok(n) => {
           now_of.set(a, n)
           n
@@ -372,22 +359,53 @@ fn ClientCore::evaluate_chat_gpus_topic(self : ClientCore, id : Int64, topic : p
       None => continue
     }
     for m in machines {
-      if !target_sessions.contains(m.session) { continue }
       let raw_chat_addr = match m.chat_station {
         None => s_addr
         Some(sid) => ws + "/" + sid
       }
       if station_now(raw_chat_addr) != target_station { continue }
-      entries.push(present::ChatGpuInput::{
-        station: s_addr,
-        station_name: s_name,
-        profile: m.profile,
-        account: m.account,
-        is_cross_station: station_now(s_addr) != target_station,
-        machine: m.machine,
-        checked_at: m.checked_at,
-      })
+      candidates.push((s_addr, s_name, m))
     }
+  }
+  if candidates.length() == 0 { return ClientCore::chat_gpus_empty(id, self.lang) }
+  let target_sessions : Array[String] = []
+  let add_sess = fn(k : String) -> Unit {
+    if k.length() > 0 && !k.starts_with("new:") && !target_sessions.contains(k) {
+      target_sessions.push(k)
+    }
+  }
+  match fsess { Some(k) => add_sess(k); None => () }
+  match sess { Some(k) => add_sess(k); None => () }
+  match store::chat_gpus_session_keys(self.db, target_station, fth, fsess) {
+    sql::SqlResult::Ok(Some(keys)) => { for key in keys { add_sess(key) } }
+    sql::SqlResult::Ok(None) => ()
+    sql::SqlResult::Err(_) => match self.chat_opened_source(target_station, fth, fsess) {
+      Some(row) => {
+        add_sess(j_str(row, "id"))
+        add_sess(j_str(row, "session"))
+        for a in present::cj_arr(row, "agents") {
+          add_sess(j_str(a, "key"))
+        }
+      }
+      None => ()
+    }
+  }
+  if target_sessions.length() == 0 {
+    return ClientCore::chat_gpus_empty(id, self.lang)
+  }
+  let entries : Array[present::ChatGpuInput] = []
+  for candidate in candidates {
+    let (s_addr, s_name, m) = candidate
+    if !target_sessions.contains(m.session) { continue }
+    entries.push(present::ChatGpuInput::{
+      station: s_addr,
+      station_name: s_name,
+      profile: m.profile,
+      account: m.account,
+      is_cross_station: station_now(s_addr) != target_station,
+      machine: m.machine,
+      checked_at: m.checked_at,
+    })
   }
   Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatGpusView", present::present_chat_gpus(entries, self.lang)), None))
 }

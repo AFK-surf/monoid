@@ -89,7 +89,7 @@ fn crp_run(n : Int, steps : Int, dy : Double, warm : Bool) -> CrpRun {
 
 ///|
 /// crp_run's of chat `of` (a chat topic's value).
-fn crp_run_of(of : codec::Json, steps : Int, dy : Double, warm : Bool) -> CrpRun {
+fn crp_run_of(of : codec::Json, steps : Int, dy : Double, warm : Bool, scale? : Double, first_frame? : (ui::RichPrewarmer) -> Unit) -> CrpRun {
   sfbase::reset()
   reset()
   sf::set_words(sfbase::fill)
@@ -127,10 +127,14 @@ fn crp_run_of(of : codec::Json, steps : Int, dy : Double, warm : Bool) -> CrpRun
     }, loc="src/sfpages/chat_rich_prewarm_wbtest.pion:1")
     |> ignore
     sf::presented_nodes(root, loc="src/sfpages/chat_rich_prewarm_wbtest.pion:1")
-  }, w=351.0, h=805.0, platform=2, loc="src/sfpages/chat_rich_prewarm_wbtest.pion:1")
+  }, w=351.0, h=805.0, scale?=scale, platform=2, loc="src/sfpages/chat_rich_prewarm_wbtest.pion:1")
   t.detached_shaper(true)
   t.set_frame_period(1000.0 / 120.0)
   shown.set(true)
+  if first_frame is Some(check) {
+    t.frame()
+    check(collections::opt_unwrap(made.v))
+  }
   t.run_for(ui::move_most_ms)
   let wk = collections::opt_unwrap(ui::view_tree()).work()
   let open = (wk.made, wk.laid, wk.measured, wk.bound)
@@ -387,4 +391,211 @@ test "a chat's tables' cells and people's words laid out ahead: scrolled into, t
   if st.dropped != 0 || st.unable != 0 { panic("none dropped or refused: dropped \{st.dropped}, unable \{st.unable}") }
   if warm.scroll_shapes * 5 > cold.scroll_shapes { panic("laid out ahead, shaped on the frames' thread: \{warm.scroll_shapes} vs \{cold.scroll_shapes} cold (given \{st.submitted}, laid \{st.laid})") }
   if ws.0 > cs.0 || warm.held > cold.held { panic("no node made nor binding held for it: made \{ws.0} vs \{cs.0}, held \{warm.held} vs \{cold.held}") }
+}
+
+///|
+fn crp_phase_run() -> (ui::Tester, ui::RichPrewarmer, (Option[Double]) -> Unit) {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(_) { ui::set_tree_theme(sf::ui_theme_now) }, w=351.0, h=805.0, scale=3.077, platform=2, loc="src/sfpages/chat_rich_prewarm_wbtest_test.pion@stillfail")
+  t.detached_shaper(true)
+  t.draw()
+  let src = sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) })
+  let v = sfbase::chat_view_made(crp_chat(3))
+  let here = MessageNodeHere::{ station: "st", session: "s", view: fn() { v }, width: fn() { 351.0 }, tips: sf::TipLayer::new(fn() { Option::None }), stint: fn() { 0 }, jump: Option::None, picture: Option::None }
+  let made = chat_body_rows(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, v, sfbase::entries_of(v), [])
+  let list = ChatBodyList::of_made(fn() { made })
+  let row = collections::opt_unwrap((list.row)("m:t1"))
+  let specs = chat_slice_prewarm_specs(src, here, row, 0, 351.0, 1.0, Some(21.0))
+  if specs.is_empty() || !specs[0].origin_known || specs[0].origin_x != 21.0 + row_side(351.0) { panic("missing list origin and row inset") }
+  let p = ui::RichPrewarmer::new_inline()
+  let warm = ChatPrewarm::new(collections::opt_unwrap(ui::view_tree()).root(), Some(fn() { p }))
+  let sight = fn(x : Option[Double]) { warm.sight(src, here, list, "m:t2", 0, "m:t2", 0, true, 351.0, 1.0, list_x?=x) }
+  (t, p, sight)
+}
+
+///|
+test "a cold chat placed while a batch waits keeps it and submits its rows at the known glyph origin" {
+  let (t, p, sight) = crp_phase_run()
+  sight(None)
+  let n = p.stats().submitted
+  if n == 0 || p.pending() == 0 { panic("cold chat has no pending paragraphs") }
+  sight(Some(0.0))
+  if p.stats().submitted != 2 * n || p.stats().dropped != 0 { panic("placement must retain the pending batch and submit the known phase") }
+  for _ in 0..<64 {
+    if p.pending() == 0 { break }
+    p.drain() |> ignore
+  }
+  if p.pending() != 0 || p.stats().laid < n || p.stats().shapes_dropped != 0 || p.stats().unable != 0 { panic("the prewarmer must finish both submissions") }
+  t.dispose()
+}
+
+///|
+test "a chat moved across the window submits the same rows at the new glyph phase" {
+  let (t, p, sight) = crp_phase_run()
+  sight(Some(21.0))
+  let n = p.stats().submitted
+  for _ in 0..<64 {
+    if p.pending() == 0 { break }
+    p.drain() |> ignore
+  }
+  let asked = p.stats().shapes_asked
+  sight(Some(21.0))
+  if n == 0 || p.stats().submitted != n { panic("the same phase must be submitted once") }
+  sight(Some(21.25))
+  if p.stats().submitted != n * 2 || p.stats().shapes_asked != asked { panic("a move must resubmit without reshaping") }
+  t.dispose()
+}
+
+///|
+fn crp_fling(warm : Bool) -> (Int, Int, Int) {
+  let r = crp_run_of(crp_tables_people_chat(120), 0, 0.0, warm, scale=3.077)
+  let t = r.t
+  t.touch_at(0, 175.0, 180.0, t.time())
+  for i in 1..=6 {
+    t.frame()
+    t.touch_at(1, 175.0, 180.0 + 56.0 * i.to_double(), t.time())
+  }
+  t.touch_at(2, 175.0, 516.0, t.time())
+  let mut live_added = 0
+  let mut moving = 0
+  let start = hostapi::test_shape_detached_calls()
+  let asked = r.p.stats().shapes_asked
+  for _ in 0..<600 {
+    if !t.list_moving() { break }
+    let submitted = r.p.stats().submitted
+    t.frame()
+    if t.list_moving() {
+      moving += 1
+      live_added += r.p.stats().submitted - submitted
+    }
+  }
+  let shapes = hostapi::test_shape_detached_calls() - start - (r.p.stats().shapes_asked - asked)
+  if moving < 2 || t.list_moving() { panic("expected a finite touch fling") }
+  t.run_for(ui::move_most_ms)
+  let submitted = r.p.stats().submitted
+  t.tree_frames_from_now()
+  for _ in 0..<12 { t.frame() }
+  let idle = hs_sum(t.tree_frames())
+  if r.p.stats().submitted != submitted || r.p.pending() != 0 || idle.0 != 0 || idle.3 != 0 { panic("work at rest after fling") }
+  t.dispose()
+  (shapes, live_added, r.held)
+}
+
+///|
+test "touch fling keeps shaping ahead of moving rows and submits nothing at rest" {
+  let cold = crp_fling(false)
+  let warm = crp_fling(true)
+  if cold.0 <= 0 || warm.0 >= cold.0 || warm.1 <= 0 || warm.2 > cold.2 {
+    panic("fling shaped \{warm.0} of \{cold.0}, submitted \{warm.1} while moving, held \{warm.2} vs \{cold.2}")
+  }
+}
+
+///|
+test "wrapped personal messages find the visible row's paragraph at its measured width" {
+  for width in [351.0, 1024.0] {
+    for comma in [false, true] {
+      for mine in [false, true] {
+        sfbase::reset()
+        reset()
+        sf::set_comma_look(comma)
+        let m = said_msg(mine=mine, long=true)
+        let short = said_msg(mine=mine)
+        let src = sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) })
+        let make = fn(long : signals::Signal[Bool]) {
+          said_new(width, platform=2, src=src, fn(row, src, here) {
+            sf::set_comma_look(comma)
+            let side = fn() { row_side(width) }
+            let current = fn() { if long.get() { m } else { short } }
+            if mine {
+              mine_said_node(row, src, here, fn() { "m:ts5" }, side, fn() { 0.0 }, current) |> ignore
+            } else {
+              person_said_node(row, src, here, fn() { "m:ts5" }, side, fn() { 0.0 }, current) |> ignore
+            }
+          })
+        }
+        let probe = make(signals::signal(true))
+        probe.detached_shaper(true)
+        probe.draw()
+        let tree = collections::opt_unwrap(ui::view_tree())
+        let bodies = collections::arr_filter(tree.drawn(), fn(d) {
+          collections::arr_iter(d.runs).any(fn(r) { r.link == said_link })
+        })
+        if bodies.length() != 1 { panic("missing visible linked paragraph") }
+        let d = bodies[0]
+        let drawn = ui::RichPrewarmSpec::of_words(d.runs, max_w=d.w, look=d.words_look, set=d.runs_look, scale=tree.words_scale_of(d.id), kept=d.words_breaks, tabular=d.words_tabular, rtl=d.words_rtl, face=d.words_face)
+        probe.dispose()
+        let long = signals::signal(false)
+        let t = make(long)
+        t.detached_shaper(true)
+        t.draw()
+        let specs = chat_person_prewarm_specs(src, m, width, 1.0, Some(0.0))
+        if specs.length() != 1 || specs[0].origin_known == mine { panic("personal paragraph origin") }
+        let p = ui::RichPrewarmer::new_inline()
+        let cold = ui::RichPrewarmer::new_inline()
+        if cold.submit([drawn]) != 1 || cold.stats().already_kept != 0 { panic("visible paragraph already cached before prewarming") }
+        cold.close()
+        p.submit(specs) |> ignore
+        for _ in 0..<16 { if p.pending() == 0 { break }; p.drain() |> ignore }
+        // Shrink-to-fit bubbles can draw narrower than their wrapping limit. Check the
+        // actual paragraph against the cache before its row could have populated it.
+        let q = ui::RichPrewarmer::new_inline()
+        if q.submit([drawn]) != 0 || q.stats().already_kept != 1 { panic("visible body misses prewarmed layout: pane \{width}, comma=\{comma}, mine=\{mine}, measured \{d.w} vs limit \{specs[0].max_w}") }
+        q.close()
+        let shaped = hostapi::test_shape_detached_calls()
+        long.set(true)
+        t.draw()
+        let calls = hostapi::test_shape_detached_calls() - shaped
+        if t.run_rects(said_link).is_empty() || (!mine && (d.w != specs[0].max_w || d.x != specs[0].origin_x)) || calls != 0 {
+          panic("pane \{width}, comma=\{comma}, mine=\{mine}: measured \{d.w} vs spec \{specs[0].max_w}, x \{d.x} vs \{specs[0].origin_x}, shaped \{calls}")
+        }
+        p.close()
+        t.dispose()
+      }
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "cold opening submits one batch at the placed row origin on its first frame" {
+  let n = signals::ref_new(0)
+  let run = crp_run_of(crp_report_chat(16), 0, 0.0, true, scale=3.077, first_frame=fn(p) {
+    let it = collections::ordered_map_iter_lazy(p.pending)
+    guard (it.next)() is Some((_, batch)) else { panic("missing first frame batch") }
+    if (it.next)() is Some(_) { panic("more than one batch on the first frame") }
+    n.v = p.stats().submitted
+    if n.v == 0 || p.stats().dropped != 0 { panic("first submission dropped or empty") }
+    for spec in batch.specs {
+      if !spec.origin_known { panic("first submission has no placed glyph origin") }
+    }
+  })
+  if run.opened.0 != n.v || run.p.stats().dropped != 0 { panic("duplicate submission at rest after placement") }
+  run.t.dispose()
+}
+
+///|
+test "prewarm layout key follows the Comma appearance" {
+  let saved = sf::comma_look()
+  sf::set_comma_look(false)
+  let plain = chat_prewarm_layout(351.0, 1.0)
+  sf::set_comma_look(true)
+  let comma = chat_prewarm_layout(351.0, 1.0)
+  sf::set_comma_look(saved)
+  if plain == comma { panic("same prewarm key for both appearances") }
+}
+
+///|
+test "prewarm layout key follows the native sidebar" {
+  let on = sf::native_bars.on.get()
+  let side = sf::native_bars.side.get()
+  sf::native_bars.on.set(true)
+  sf::native_bars.side.set(0.0)
+  let upright = chat_prewarm_layout(351.0, 1.0)
+  sf::native_bars.side.set(48.0)
+  let beside = chat_prewarm_layout(351.0, 1.0)
+  sf::native_bars.side.set(side)
+  sf::native_bars.on.set(on)
+  if upright == beside { panic("same prewarm key with the native bar beside the chat") }
 }

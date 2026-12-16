@@ -98,9 +98,15 @@ struct StreamWoke {
   mut staged_delta_gone : Array[String]
   mut staged_delta_fence : String
   mut staged_delta_reading : Int
+  mut archive_outbox : Option[LocalOutbox]
+  mut staged_archive_epoch : Option[Int]
   mut staged_delta_tag : Option[(String, String)]
   mut staged_shared_tag : Option[(String, String)]
   mut overview_dirty_gen : Int
+  /// Overviews a write's answer carried kept whole (`keep_inline_overview`) and committed overview writes (clean GET
+  /// or inline reply): monotonically advance so older replies/reads never overwrite a newer overview.
+  mut overview_kept_inline : Int
+  mut overview_commit_gen : Int
   mut marks_dirty_gen : Int
   // by thread: how far the station took a read asked here, the floor of its marks (`floor_station_reads`); and a read
   // asked here it has not taken, its rows shown read over what it says meanwhile (`shown_read_mark`)
@@ -123,6 +129,7 @@ struct StreamWoke {
   mut behind_in_view : Option[(() -> Unit) -> Unit]
   // where the station's log was as a resumed stream joined (`stillfail-head`): what it tells up to it is told again
   mut told_head : Option[String]
+  mut replay_ended_head : Option[String]
   // whether the event handed on now was told again (`Told.event`'s `again`)
   mut again_now : Bool
   // committed chat ids (including archived rows) notified per burst so `fleet` & `chatRow` converge immediately
@@ -197,18 +204,19 @@ fn StationEvents::apply_one_sse_event(
   staged_job_ops : Array[StagedJobOp],
   live_moves : Option[Array[Bool]] = None,
   replaced : Array[(Int, Int)] = [],
+  entry_writes : Array[Int] = [0],
   held_marks : Option[HeldMarksCache] = None,
   raw : String = "",
 ) -> sql::SqlResult[Int] {
   let (now, note) = match self.woke.parts {
     Some(p) => match p.note_apply_kind {
       Some(note) => (p.now, note)
-      None => return self.apply_one_sse_event_untimed(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves~, replaced~, held_marks~, raw~)
+      None => return self.apply_one_sse_event_untimed(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves~, replaced~, entry_writes~, held_marks~, raw~)
     }
-    None => return self.apply_one_sse_event_untimed(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves~, replaced~, held_marks~, raw~)
+    None => return self.apply_one_sse_event_untimed(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves~, replaced~, entry_writes~, held_marks~, raw~)
   }
   let from = now()
-  let applied = self.apply_one_sse_event_untimed(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves~, replaced~, held_marks~, raw~)
+  let applied = self.apply_one_sse_event_untimed(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, live_moves~, replaced~, entry_writes~, held_marks~, raw~)
   note(sse_apply_kind_label(ev_name), from, now())
   applied
 }
@@ -218,7 +226,7 @@ fn StationEvents::apply_one_sse_event(
 let g_streams_opened : Array[Int] = [0]
 
 fn StreamWoke::new() -> StreamWoke {
-  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, waiting_offline: false, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, way_idle_reset: None, mesh_replaced_k: None, reports: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, staged_delta_tag: None, staged_shared_tag: None, overview_dirty_gen: 0, marks_dirty_gen: 0, reads_confirmed: Map::new(), marks_kept: None, reads_asked: Map::new(), shared_dirty_gen: 0, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, burst_max_queue_len: 0, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, again_now: false, on_chats_changed: None, on_burst_committed: None, on_burst_rolled_back: None, on_live_entries: None, brief_streak: 0, costly_streak: 0, auth_rotate_streak: 0, may_hurry: true, answered_at: None, cloud_offline: false, mesh_lock_retry_at: None, mesh_lock_wait_k: None, back_waiting: None, hub_watched_last: false, missed_in_stream: false, sql_failed_in_stream: false, sql_replay_wait_ms: 0, on_sql_replay: None, recorder_on: None, recorder_line: None, cloud_down_getter: None, sse_json_parses: 0, parts: None }
+  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, waiting_offline: false, wait_gen: 0, idle: None, health_watch: None, mesh_health_k: None, way_idle_reset: None, mesh_replaced_k: None, reports: None, on_stream_span: None, span_collector: StreamSpanCollector::new(), station_build: "", shared_no_route_build: None, shared_changes_refused_at: None, staged_delta_changed: None, staged_delta_gone: [], staged_delta_fence: "", staged_delta_reading: 0, archive_outbox: None, staged_archive_epoch: None, staged_delta_tag: None, staged_shared_tag: None, overview_dirty_gen: 0, overview_kept_inline: 0, overview_commit_gen: 0, marks_dirty_gen: 0, reads_confirmed: Map::new(), marks_kept: None, reads_asked: Map::new(), shared_dirty_gen: 0, shared_delta_projected: 0, shared_delta_written: 0, burst_slice_limit: DEFAULT_EVENTS_BURST_SLICE, burst_max_queue_len: 0, is_page_waiting: None, on_burst_yield: None, stream: 0, behind_in_view: None, told_head: None, replay_ended_head: None, again_now: false, on_chats_changed: None, on_burst_committed: None, on_burst_rolled_back: None, on_live_entries: None, brief_streak: 0, costly_streak: 0, auth_rotate_streak: 0, may_hurry: true, answered_at: None, cloud_offline: false, mesh_lock_retry_at: None, mesh_lock_wait_k: None, back_waiting: None, hub_watched_last: false, missed_in_stream: false, sql_failed_in_stream: false, sql_replay_wait_ms: 0, on_sql_replay: None, recorder_on: None, recorder_line: None, cloud_down_getter: None, sse_json_parses: 0, parts: None }
 }
 
 /// High-water mark of the SSE burst queue backing array length (for bounded-memory verification).
@@ -485,6 +493,7 @@ pub fn StationEvents::set_page_waiting_hook(self : StationEvents, f : () -> Bool
 
 /// Clear staged `POST /changed/shared` delta state.
 fn StationEvents::clear_staged_delta(self : StationEvents) -> Unit {
+  self.woke.staged_archive_epoch = None
   self.woke.staged_delta_changed = None
   self.woke.staged_delta_gone = []
   self.woke.staged_delta_fence = ""
@@ -717,20 +726,37 @@ fn StationEvents::again_at_once(
   true
 }
 
-/// Waits for the stream (begun on the runtime's clock at `began`, the wall clock's at `began_wall`) to go silent
-/// `STREAM_IDLE_MS` (`idle`): answered `true` where it was let go after a freeze's grace, `false` where after its plain
-/// silence. On a racing wire a wait that overshot by `STREAM_FREEZE_SLACK_MS` (the process frozen) waits
-/// `POST_FREEZE_IDLE_MS` more, and one a wake came in waits what is left of `POST_FREEZE_IDLE_MS` since it; anything heard
-/// meanwhile starts the wait over.
+/// Pre-head idle anchor for one `/events` open attempt: advanced when a pre-head Hub attempt falls
+/// back to P2P (bounded by `HUB_REGAIN_MOST`), so P2P always receives a full `STREAM_IDLE_MS`
+/// budget without touching `heard_at` or `opened_box`.
+struct IdleAnchor {
+  mut mono : Int64
+  mut wall : Int64
+}
+
+fn IdleAnchor::new(mono : Int64, wall : Int64) -> IdleAnchor {
+  IdleAnchor::{ mono, wall }
+}
+
+fn IdleAnchor::on_fallback(self : IdleAnchor, now : Int64, wall : Int64) -> Unit {
+  if now > self.mono {
+    self.mono = now
+    self.wall = wall
+  }
+}
+
+/// Waits for the stream (anchored at `anchor`) to go silent `STREAM_IDLE_MS` (`idle`): answered `true` where it was let
+/// go after a freeze's grace, `false` where after its plain silence. On a racing wire a wait that overshot by
+/// `STREAM_FREEZE_SLACK_MS` (the process frozen) waits `POST_FREEZE_IDLE_MS` more, and one a wake came in waits what is
+/// left of `POST_FREEZE_IDLE_MS` since it; anything heard meanwhile starts the wait over.
 fn StationEvents::idle_wait_k(
   self : StationEvents,
   rt : effect::Runtime,
-  began : Int64,
-  began_wall : Int64,
+  anchor : IdleAnchor,
   k : (effect::Exit[Bool]) -> Unit,
 ) -> Unit {
-  let last = if self.heard_at > began { self.heard_at } else { began }
-  let last_wall = if self.heard_wall_at > began_wall { self.heard_wall_at } else { began_wall }
+  let last = if self.heard_at > anchor.mono { self.heard_at } else { anchor.mono }
+  let last_wall = if self.heard_wall_at > anchor.wall { self.heard_wall_at } else { anchor.wall }
   let due = last + STREAM_IDLE_MS.to_int64()
   let now = rt.now()
   if now < due {
@@ -738,7 +764,7 @@ fn StationEvents::idle_wait_k(
     effect::sleep_k((due - now).to_int(), fn(ex : effect::Exit[Unit]) -> Unit {
       match ex {
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-        _ => self.idle_wait_k(rt, began, began_wall, k)
+        _ => self.idle_wait_k(rt, anchor, k)
       }
     })
     return
@@ -777,9 +803,9 @@ fn StationEvents::idle_wait_k(
     match ex {
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
       _ =>
-      if self.heard_at > last {
-        // (it spoke in the grace: the connection under it lives, its silence counted anew)
-        self.idle_wait_k(rt, began, began_wall, k)
+      if self.heard_at > last || anchor.mono > last {
+        // (it spoke or fell back to P2P in the grace: the connection under it lives, its silence counted anew)
+        self.idle_wait_k(rt, anchor, k)
       } else {
         k(effect::Exit::Succeeded(true))
       }

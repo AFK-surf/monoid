@@ -1269,7 +1269,7 @@ pub fn open_excerpt_share(share : ExcerptShare, mode? : ExcerptMode, page? : Int
           |> ignore
           sf::button_node(pager, fn() { "›" }, fn() { step_page(1) }, on_night=true, disabled=fn() { page_idx.get() >= active_plan().cards.length() - 1 }, loc="src/sfpages/share_excerpt_card.pion@stillfail")
           |> ignore
-          sf::button_node(pager, fn() { sf::t("web-main.chat.shareExcerpt.savePage") }, fn() { do_save_one(page_idx.untracked()) }, icon="download", on_night=true, disabled=busy, loc="src/sfpages/share_excerpt_card.pion@stillfail")
+          sf::button_node(pager, fn() { sf::t("web-main.chat.shareExcerpt.savePage") }, fn() { do_save_one(page_idx.untracked()) }, icon="download", on_night=true, busy=fn() { saving.get() }, disabled=fn() { copying.get() }, loc="src/sfpages/share_excerpt_card.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/share_excerpt_card.pion@stillfail")
         // Length summary notice on night.

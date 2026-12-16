@@ -7,14 +7,14 @@ import "words"
 
 /// Handle a `protocol::CoreRequest` across both Slice 1 read-only queries and Slice 2 sync/outbox commands.
 /// Enforces the single unified `MembershipAuthority` O(1) read gate on ALL direct-read and mutation RPCs.
-pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest) -> Option[protocol::CoreEvent] {
+pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest, read_unchanged : Option[() -> Unit] = None, defer_marks_push : Bool = false) -> Option[protocol::CoreEvent] {
   match req {
     protocol::CoreRequest::Call(id, call_name, params, bytes) => {
       // A synchronously dispatched call (e.g. find) can read another chat.
       let deps = self.chat_page_reads.deps
       let outer = deps.reading
       deps.reading = None
-      let answer = self.trace_call(req, id, call_name, params, bytes)
+      let answer = self.trace_call(req, id, call_name, params, bytes, read_unchanged, defer_marks_push)
       deps.reading = outer
       answer
     }
@@ -100,7 +100,7 @@ pub fn ClientCore::sub_gen_ok(self : ClientCore, topic : protocol::Topic, gen : 
 /// Answers a call: local reads first, then operations (cloud, station reads, station writes queued in the
 /// outbox), then the rest of the local calls, then the router. Each call has its own function, grouped by
 /// domain in the `cc_calls_*.pion` files.
-fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, bytes : Option[Bytes]) -> Option[protocol::CoreEvent] {
+fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, bytes : Option[Bytes], read_unchanged : Option[() -> Unit], defer_marks_push : Bool) -> Option[protocol::CoreEvent] {
   let original = params
   let params = if call_name == "copies.handoff" { params } else { self.aim_moved_call(params) }
   // (a write of a chat going to another station now: refused, saying where it goes; and a move of one chat asked,
@@ -124,6 +124,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
       None => ()
     }
   }
+  let composer_prev = self.composer_prev_of(call_name, params)
   match call_name {
     "workspace.get" => return self.call_workspace_get(req, id, call_name, params)
     "workspaces.list" => return self.call_workspaces_list(req, id, call_name, params)
@@ -139,7 +140,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "client.focus" => return self.call_client_focus(req, id, call_name, params)
     "chat.send" => return self.call_chat_send(req, id, call_name, params)
     "decision.answer" => return self.call_decision_answer(req, id, call_name, params)
-    "chat.read" => return self.call_chat_read(req, id, call_name, params)
+    "chat.read" => return self.call_chat_read(req, id, call_name, params, read_unchanged)
     "profile.put" if is_profile_models_call(call_name, params) => return self.call_profile_models(id, params)
     "profiles.reorder" => return self.call_profiles_reorder(id, params)
     "station.join" => return self.call_station_join(id, params)
@@ -253,7 +254,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "progress.set" => return self.call_progress_set(id, params)
     "inbox.dismiss" => return self.call_inbox_dismiss(id, params)
     "inbox.snooze" => return self.call_inbox_snooze(id, params)
-    "inbox.keep" => return self.call_inbox_keep(id, params)
+    "inbox.keep" => return self.call_inbox_keep(id, params, defer_marks_push=defer_marks_push)
     "inbox.clearRead" => return self.call_inbox_clear_read(id, params)
     "board.drafts" => return self.call_board_drafts(id, params)
     "wsRecords.batch" => return self.call_ws_records_batch(id, params)
@@ -272,14 +273,22 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     Some(answer) => return answer
     None => ()
   }
+  // (a run on the station shown under way at once, the write going on as any write: cc_puts_begun.pion)
+  self.begun_asked(id, call_name, params)
   if call_name == "workspace.rename" {
     match self.call_workspace_rename(id, params) {
       Some(answer) => return answer
       None => ()
     }
   }
+  if is_organize_call(call_name) {
+    return self.call_organize(id, call_name, params)
+  }
   if is_projects_call(call_name) {
     return self.call_projects(id, call_name, params)
+  }
+  if is_folder_order_call(call_name) {
+    return self.call_folder_reorder(id, params)
   }
   // (a write its engine did not show at once goes as any write: under way on `doing`)
   self.doing_not_shown_at_once(id, call_name, params)
@@ -340,23 +349,23 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "markdown" => self.call_markdown(req, id, params)
     "code.ink" => self.call_code_ink(id, params)
     "link.parse" => self.call_link_parse(req, id, params)
-    "composer.text" => self.call_composer_text(req, id, params)
-    "composer.append" => self.call_composer_append(req, id, params)
-    "composer.take" => self.call_composer_take(req, id, params)
-    "composer.add" => self.call_composer_add(req, id, params, bytes)
-    "composer.mode" => self.call_composer_mode(req, id, params)
-    "composer.quote" => self.call_composer_quote(req, id, params)
-    "composer.comment" => self.call_composer_comment(req, id, params)
-    "composer.unquote" => self.call_composer_unquote(req, id, params)
-    "composer.focused" => self.call_composer_focused(req, id, params)
-    "composer.error" => self.call_composer_error(req, id, params)
-    "composer.remove" => self.call_composer_remove(req, id, params)
-    "composer.retry" => self.call_composer_retry(id, params)
-    "composer.attach" => self.call_composer_attach(id, params)
-    "composer.restore" => self.call_composer_restore(req, id, params)
+    "composer.text" => composer_with_prev(composer_prev, self.call_composer_text(req, id, params))
+    "composer.append" => composer_with_prev(composer_prev, self.call_composer_append(req, id, params))
+    "composer.take" => composer_with_prev(composer_prev, self.call_composer_take(req, id, params))
+    "composer.add" => composer_with_prev(composer_prev, self.call_composer_add(req, id, params, bytes))
+    "composer.mode" => composer_with_prev(composer_prev, self.call_composer_mode(req, id, params))
+    "composer.quote" => composer_with_prev(composer_prev, self.call_composer_quote(req, id, params))
+    "composer.comment" => composer_with_prev(composer_prev, self.call_composer_comment(req, id, params))
+    "composer.unquote" => composer_with_prev(composer_prev, self.call_composer_unquote(req, id, params))
+    "composer.focused" => composer_with_prev(composer_prev, self.call_composer_focused(req, id, params))
+    "composer.error" => composer_with_prev(composer_prev, self.call_composer_error(req, id, params))
+    "composer.remove" => composer_with_prev(composer_prev, self.call_composer_remove(req, id, params))
+    "composer.retry" => composer_with_prev(composer_prev, self.call_composer_retry(id, params))
+    "composer.attach" => composer_with_prev(composer_prev, self.call_composer_attach(id, params))
+    "composer.restore" => composer_with_prev(composer_prev, self.call_composer_restore(req, id, params))
     "composer.carry" => self.call_composer_carry(req, id, params)
-    "composer.starting" => self.call_composer_starting(req, id, params)
-    "composer.recall" => self.call_composer_recall(id, params)
+    "composer.starting" => composer_with_prev(composer_prev, self.call_composer_starting(req, id, params))
+    "composer.recall" => composer_with_prev(composer_prev, self.call_composer_recall(id, params))
     "chat.said.mine" => self.call_chat_said_mine(id, params)
     "chat.cc" => self.call_chat_cc(id, params)
     "chat.find" => self.call_chat_find(id, params, false)
@@ -472,7 +481,9 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
                 None => ()
               }
             }
-            return Some(self.call_overlay_op(id, call_name, req, st_target, chat_id))
+            // (pinned, first at the Arc sidebar's top at once; unpinned, out of it: put back as it was where refused)
+            let arc_was = if call_name == "chat.pin" { self.arc_pinned(st_target, with_lang) } else { None }
+            return Some(self.call_overlay_op(id, call_name, req, st_target, chat_id, arc_was~))
           }
           return Some(self.call_station_read(id, call_name, req, st_target))
         }

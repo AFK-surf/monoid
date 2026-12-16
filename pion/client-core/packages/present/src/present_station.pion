@@ -53,12 +53,12 @@ fn ps_profile_order(a : base_codec::Json, b : base_codec::Json) -> Int {
 }
 
 /// A stable O(N log N) bottom-up merge sort by `cmp` (`Array.prototype.sort` keeps equal items in input order).
-fn ps_stable_sort(xs : Array[base_codec::Json], cmp : (base_codec::Json, base_codec::Json) -> Int) -> Array[base_codec::Json] {
+fn ps_stable_sort[T](xs : Array[T], cmp : (T, T) -> Int) -> Array[T] {
   let n = xs.length()
-  let mut src : Array[base_codec::Json] = Array::with_capacity(n)
+  let mut src : Array[T] = Array::with_capacity(n)
   for i in 0..<n { src.push(xs[i]) }
   if n <= 1 { return src }
-  let mut dst : Array[base_codec::Json] = Array::with_capacity(n)
+  let mut dst : Array[T] = Array::with_capacity(n)
   for i in 0..<n { dst.push(xs[i]) }
   let mut width = 1
   while width < n {
@@ -126,38 +126,64 @@ fn ps_raw_profile_name(p : base_codec::Json) -> String {
   }
 }
 
-/// Stable-sort raw overview profiles into the exact order `present_overview` (`ps_profile_order`) produces,
-/// without running full `present_profile` decoration (`present.ts` `sortOverviewProfiles`).
-pub fn sort_raw_overview_profiles(xs : Array[base_codec::Json]) -> Array[base_codec::Json] {
-  if xs.length() <= 1 {
-    let copy : Array[base_codec::Json] = []
-    for i in 0..<xs.length() {
-      copy.push(xs[i])
-    }
-    return copy
+/// A raw overview profile's place in `sort_raw_overview_profiles`' order, all it is sorted by: its kind of account's
+/// rank, whether it is a key, its priority, whether it is out of trouble, its name.
+pub struct RawProfileKey {
+  rank : Int
+  is_key : Bool
+  prio : Double
+  no_trouble : Int
+  name : String
+}
+
+/// `p`'s sort key (`sort_raw_overview_profiles`): made of `p` alone, so a profile kept by reference keeps it.
+pub fn raw_profile_key(p : base_codec::Json) -> RawProfileKey {
+  if !cj_is_obj(p) {
+    return RawProfileKey::{ rank: -1, is_key: false, prio: 1.0e308 * 10.0, no_trouble: 0, name: "" }
   }
-  let keys : Array[(Int, Bool, Double, Int, String)] = []
-  let order : Array[Int] = []
-  for i in 0..<xs.length() {
-    let p = xs[i]
-    let k = if !cj_is_obj(p) {
-      (-1, false, 1.0e308 * 10.0, 0, "")
+  let g = ps_raw_profile_group(p)
+  RawProfileKey::{
+    rank: profile_group_rank(Some(g)),
+    is_key: g == "key",
+    prio: ps_key_prio(p),
+    no_trouble: if ps_raw_profile_has_trouble(p) { 0 } else { 1 },
+    name: ps_raw_profile_name(p),
+  }
+}
+
+/// Whether two keys are the same in every field: profiles of keys the same at every place sort the same.
+pub fn raw_profile_keys_same(a : RawProfileKey, b : RawProfileKey) -> Bool {
+  a.rank == b.rank && a.is_key == b.is_key && a.prio == b.prio && a.no_trouble == b.no_trouble && a.name == b.name
+}
+
+fn raw_profile_cmp(a : RawProfileKey, b : RawProfileKey) -> Int {
+  if a.rank != b.rank {
+    a.rank - b.rank
+  } else if a.is_key {
+    if a.prio != b.prio {
+      if a.prio < b.prio { -1 } else { 1 }
+    } else if a.prio > 1.0e308 && a.no_trouble != b.no_trouble {
+      a.no_trouble - b.no_trouble
+    } else if a.name != b.name {
+      if a.name < b.name { -1 } else { 1 }
     } else {
-      let g = ps_raw_profile_group(p)
-      let rank = profile_group_rank(Some(g))
-      let is_key = g == "key"
-      let prio = ps_key_prio(p)
-      let no_trouble = if ps_raw_profile_has_trouble(p) { 0 } else { 1 }
-      let name = ps_raw_profile_name(p)
-      (rank, is_key, prio, no_trouble, name)
+      0
     }
-    keys.push(k)
-    order.push(i)
+  } else {
+    a.no_trouble - b.no_trouble
   }
-  let n = order.length()
-  let mut src = order
+}
+
+/// The order `sort_raw_overview_profiles` puts profiles of these keys in: at each place, the index of the profile
+/// there (a stable merge sort: ties keep their order).
+pub fn raw_profile_order(keys : Array[RawProfileKey]) -> Array[Int] {
+  let n = keys.length()
+  let mut src : Array[Int] = Array::with_capacity(n)
   let mut dst : Array[Int] = Array::with_capacity(n)
-  for i in 0..<n { dst.push(i) }
+  for i in 0..<n {
+    src.push(i)
+    dst.push(i)
+  }
   let mut width = 1
   while width < n {
     let mut left = 0
@@ -168,24 +194,7 @@ pub fn sort_raw_overview_profiles(xs : Array[base_codec::Json]) -> Array[base_co
       let mut j = mid
       let mut k = left
       while i < mid && j < right {
-        let a = keys[src[i]]
-        let b = keys[src[j]]
-        let cmp = if a.0 != b.0 {
-          a.0 - b.0
-        } else if a.1 {
-          if a.2 != b.2 {
-            if a.2 < b.2 { -1 } else { 1 }
-          } else if a.2 > 1.0e308 && a.3 != b.3 {
-            a.3 - b.3
-          } else if a.4 != b.4 {
-            if a.4 < b.4 { -1 } else { 1 }
-          } else {
-            0
-          }
-        } else {
-          a.3 - b.3
-        }
-        if cmp <= 0 {
+        if raw_profile_cmp(keys[src[i]], keys[src[j]]) <= 0 {
           dst[k] = src[i]
           i += 1
         } else {
@@ -203,9 +212,20 @@ pub fn sort_raw_overview_profiles(xs : Array[base_codec::Json]) -> Array[base_co
     dst = tmp
     width *= 2
   }
-  let out : Array[base_codec::Json] = Array::with_capacity(n)
-  for i in 0..<n {
-    out.push(xs[src[i]])
+  src
+}
+
+/// Stable-sort raw overview profiles into the exact order `present_overview` (`ps_profile_order`) produces,
+/// without running full `present_profile` decoration (`present.ts` `sortOverviewProfiles`).
+pub fn sort_raw_overview_profiles(xs : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let keys : Array[RawProfileKey] = Array::with_capacity(xs.length())
+  if xs.length() > 1 {
+    for p in xs { keys.push(raw_profile_key(p)) }
+  }
+  let order = if xs.length() > 1 { raw_profile_order(keys) } else { if xs.length() == 1 { [0] } else { [] } }
+  let out : Array[base_codec::Json] = Array::with_capacity(xs.length())
+  for i in order {
+    out.push(xs[i])
   }
   out
 }
@@ -238,29 +258,10 @@ fn present_overview_inner(value : base_codec::Json, c : PresentClock, station : 
     Some(x) => cj_with(v, "copies", x)
     None => cj_without(v, "copies")
   }
-  let decided = cj_at(v, "automaticDecisions")
-  if cj_is_obj(decided) {
-    let mut shown = decided
-    match cj_get(decided, "recent") {
-      Some(base_codec::Json::Arr(rs)) => {
-        let out : Array[base_codec::Json] = []
-        for i in 0..<rs.length() {
-          match cj_num(rs[i], "at") {
-            Some(at) => out.push(cj_with(rs[i], "stamp", if fit_only { present_stamp_unsaid(at, c) } else { present_stamp(at, c) }))
-            None => out.push(rs[i])
-          }
-        }
-        shown = cj_with(shown, "recent", base_codec::json_arr(out))
-      }
-      _ => ()
-    }
-    if cj_is_obj(cj_at(decided, "policy")) {
-      shown = cj_with(shown, "policy", po_archive_policy(cj_at(decided, "policy"), c))
-    }
-    v = cj_with(v, "automaticDecisions", shown)
-  }
+  // (a station from before still says its archive review: gone with it)
+  v = cj_without(v, "automaticDecisions")
   if cj_is_obj(cj_at(v, "archiving")) {
-    v = cj_with(v, "archiving", present_archiving(cj_at(v, "archiving"), cj_at(v, "automaticDecisions"), c.lang))
+    v = cj_with(v, "archiving", present_archiving(cj_at(v, "archiving"), c.lang))
   }
   match cj_get(v, "processes") {
     Some(base_codec::Json::Arr(ps)) => {

@@ -43,8 +43,8 @@ else {
 }
 
 // The code the product is made of: TypeScript, and the app's and its core's Pion (pion/app, pion/ui, pion/client-core)
-// tracked, but tests, checks, the parity harness and the registries themselves.
-const SKIP = /(^|\/)test\/|_test\.pion$|\.test\.ts$|(^|\/)scripts\/features-check\.ts$|^shared\/features\.ts$|^pion\/client-core\/packages\/(store\/src\/features\.pion$|parity_cli\/|core_gate\/|gate_frame\/)|^pion\/app\/packages\/(sffixture|sfrealsize|sfkept|sfapptest)\//;
+// tracked, but tests, checks, the gate driver and the registries themselves.
+const SKIP = /(^|\/)test\/|_test\.pion$|\.test\.ts$|(^|\/)scripts\/features-check\.ts$|^shared\/features\.ts$|^pion\/client-core\/packages\/(store\/src\/features\.pion$|core_gate\/)|^pion\/app\/packages\/(sffixture|sfrealsize|sfkept|sfapptest)\//;
 const files = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "*.ts", "pion/app/*.pion", "pion/ui/*.pion", "pion/client-core/*.pion"], { cwd: root, encoding: "utf8" })
   .split("\0")
   .filter((f) => f !== "" && !f.includes("node_modules/") && !SKIP.test(f));

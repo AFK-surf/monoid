@@ -1,6 +1,6 @@
 // What another app shares into still.fail on the web: the installed page's share target and the
 // browser extension (apps/extension) open /share?url=&title=&text= (the extension with `popup=1&ext=<its id>`, in a
-// small window of its own). The app takes it as it takes what Android shares (apps/mbui sfapp/share.mbt, its host's
+// small window of its own). The app takes it as it takes what Android shares (sfapp/share.mbt, its host's
 // `shared_in`): its share sheet lists where it can go. In the extension's window the app is over another (`over`, as
 // Android's OverActivity): only the sheet is drawn, and the chat picked opens in the browser's still.fail tab.
 
@@ -70,7 +70,7 @@ function openFromPopup(s: Shared, url: string): void {
   }
 }
 
-/// What the page says to mbui's web host (apps/mbui mbui/src/host/host_js.mbt `shared_in`, `over_done`): what was shared,
+/// What the page says to Invar's web host (mbui/src/host/host_js.mbt `shared_in`, `over_done`): what was shared,
 /// taken once (the address then the app's own, `/`), and the app over another done.
 interface ShareHook { take(): string; done(openApp: boolean): void }
 

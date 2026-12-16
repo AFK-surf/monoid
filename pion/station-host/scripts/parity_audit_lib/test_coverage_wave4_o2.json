@@ -120,6 +120,22 @@
       "notes": "The production context query seeks turns_by_end with 200/600 unrelated sessions and 1000/3000 prior turns. A recorded warm start without a working directory needs a real turn within the current interval. The plans use neither a scan nor a temporary sort."
     },
     {
+      "ts_file": "station/test/cap-im-buttons.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {"file": "pion/station-host/host_connects/src/cap_im_buttons_test.pion", "test": "feishu capChoice card renders 2 buttons for switch=true and 1 primary button for switch=false"},
+        {"file": "pion/station-host/host_connects/src/cap_im_buttons_test.pion", "test": "feishu_run_card_action handles cap_action ok, stale, duplicate, and err"},
+        {"file": "pion/station-host/host_sessions/src/cap_im_buttons_test.pion", "test": "station_said_post attaches capChoice card JSON for feishu and slack, and omits for telegram/internal"},
+        {"file": "pion/station-host/host_sessions/src/cap_im_buttons_test.pion", "test": "slack capChoice blocks and cap_action callback parsing match Node"},
+        {"file": "pion/station-host/host_sessions/src/cap_im_buttons_test.pion", "test": "connect_chat_event roundtrips cap-action <-> capAction and forbids stopping retry"},
+        {"file": "pion/station-host/host_sessions/src/cap_im_buttons_test.pion", "test": "cap_action_validate_and_apply handles reassign, retry, stale, and cross-thread forgery"},
+        {"file": "pion/station-host/host_sessions/src/cap_im_buttons_test.pion", "test": "cap_action_validate resolves multi-workspace scoped surfaces (feishu:tk1@W2:fs1 and slack:T1@W2:sl1)"}
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "FB-168 Feishu/Lark and Slack capChoice interactive buttons, callback handling, cross-station connect.event capAction wire roundtrip, and owning-station validation/execution are 1:1 implemented and verified on both Node and Pion."
+    },
+    {
       "ts_file": "station/test/new-account-cap.test.ts",
       "status": "ported_new",
       "pion_tests": [
@@ -453,17 +469,15 @@
       "notes": "Ported in outflow_overview_parity_test.pion; fixed archived/empty-string connect counting and preserved empty-string connect id in overview config reader."
     },
     {
-      "ts_file": "station/test/overview-decisions-dedup.test.ts",
+      "ts_file": "station/test/overview-memory-dedup.test.ts",
       "status": "ported_new",
       "pion_tests": [
-        {"file": "pion/station-host/tests/e2e/blackbox-http-decisions-scope.test.ts", "test": "blackbox HTTP: automatic-decisions policy validation, workspace scoping (including deleted sessions on home), and concurrent overview isolation"},
-        {"file": "pion/station-host/host_sessions/src/overview_decisions_dedup_parity_test.pion", "test": "parity(overview-decisions-dedup): concurrent managers coalesce in-flight policy checks, isolate scopes/members, propagate errors, and invalidate on stamp change"},
-        {"file": "pion/station-host/host_sessions/src/overview_decisions_dedup_parity_test.pion", "test": "parity(overview-decisions-dedup): 5s process groupMemory dedup coalesces concurrent measurements and refreshes after 5000ms"},
-        {"file": "pion/station-host/host_sessions/src/overview_decisions_dedup_parity_test.pion", "test": "parity(overview-decisions-dedup): overview_decisions_stamp tracks real decision_checks, archive_policy, and decisionModels on SQLite"}
+        {"file": "pion/station-host/host_sessions/src/overview_memory_dedup_parity_test.pion", "test": "parity(overview-memory-dedup): 5s process groupMemory dedup coalesces concurrent measurements and refreshes after 5000ms"},
+        {"file": "pion/station-host/tests/e2e/ops-members.test.ts", "test": "the archive review is gone: its routes are unknown, an app from before still saves archiving, and host_15m workload flush works end-to-end"}
       ],
-      "bugs_fixed": ["pion/station-host/host_sessions/src/{overview_dedup,overview_admin}.pion: added DecisionsDedup (single-flight + 60s stamp-keyed cache with independent JSON copies & error propagation) and ProcessMemoryDedup (single-flight + 5s TTL groupMemory cache) wired into build_overview_json."],
+      "bugs_fixed": [],
       "missing_assertions": [],
-      "notes": "Promoted to ported_new: live concurrent GET /overview isolation in blackbox-http-decisions-scope.test.ts plus deterministic in-flight policy check coalescing, scope/member isolation, failure propagation, stamp invalidation, and 5s process groupMemory dedup verified in overview_decisions_dedup_parity_test.pion."
+      "notes": "ProcessMemoryDedup (single-flight + 5s TTL groupMemory cache) in overview_dedup.pion; the overview's archive review gone (no automaticDecisions, archiving.reviewed false) checked on the real binary in ops-members."
     },
     {
       "ts_file": "station/test/packed-builder.test.ts",

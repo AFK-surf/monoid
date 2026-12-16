@@ -1,11 +1,12 @@
 # Working on still.fail cloud (for agents)
 
-- It keeps only what is about people: accounts and sign-in (with their plans: a referral counts by a station identity,
-  its public key, once and only as this cloud first enrolls it, `src/directory/referrals.ts`), workspaces, members and
-  roles, invitations, the list of a workspace's stations, each whole or one that only runs tasks (a rig, listed with
-  the member whose it is; who may use it is that member's signature, checked by the machine, never the cloud's to say;
-  listing it as the other kind changes nothing on the machine by itself, `station/AGENTS.md`), members' credentials and their revocation, the
-  provisioning keys (`src/directory/stations.ts`: workspace-scoped until revoked, expired, or workspace deleted; `/v1/provision/*` only, enrolls as `pk:<id>`),
+- The cloud keeps accounts, sign-in, plans, organizations, audit logs, workspaces, memberships, invitations, credentials and revocations.
+  Count referral keys only on first station enrollment (`src/directory/referrals.ts`).
+  Stations are full or tasks-only. List personal rigs with their owner. Only the owner's signature grants use. The machine checks
+  it, regardless of the cloud listing (`station/AGENTS.md`). Keep organization station ownership separate from
+  workspace bindings. Only manager GETs include workspace warnings.
+  Scope provisioning keys to a workspace (`pk:<id>`) or organization (`opk:<id>`) until revoked, expired or
+  their scope is deleted. Only the provisioning API accepts them. The cloud also keeps
   still.fail's relays: its own (`RELAY_URL`) and a list its operator keeps as it runs, never a deploy's config, a relay putting itself on it only with a token the operator
   made for it (`src/relay-registry.ts`), so deploying a relay puts it on no cloud's list. An enrolled IPv4 relay whose row
   has an operator-configured `move_to` allowlist may move its own URL to an allowed target IPv4 (or IPv4:port) via
@@ -18,9 +19,8 @@
 - The API Worker supplies the compiled rules module at startup. Keep Wasm instantiation and RNG calls out of module evaluation.
 - Workers, each deployed on its own (`deploy.py` lists them, `wrangler*.jsonc` route them): the API
   (`src/index.ts`), the relay (`src/relay-worker.ts`: deploying it drops every relay connection, so it is deployed
-  only when it changed), the static web, admin, preview, status and site. Their
-  names, Durable Objects, bucket and secrets keep their names from before the rename: a renamed one would be new and
-  empty.
+  only when it changed), the static web, admin, preview, status and site. Keep
+  Worker, Durable Object, bucket and secret names unchanged to preserve data.
 - `src/directory.ts` (one SQLite Durable Object, `primary`) is who belongs where, every change one transaction: the
   rows stay together, as splitting them would make most changes span objects. What grows with devices, stations or
   requests is kept off it: a device's `/v1/events` socket is on its account's object (`src/account.ts`, also its
@@ -28,7 +28,7 @@
   (`src/station.ts`, also whether it is enrolled). After each change the Directory tells those objects from an outbox
   (in order, again until it gets there); whatever keeps someone's access is awaited before the answer. A hint to
   read again that a reconnect or the next one makes up for (a release out, the console's minute) is sent once,
-  outside the outbox: every write there holds each answer of the Directory behind the storage's output gate.
+  outside the outbox: each write delays Directory replies at the storage output gate.
   For the same gate what is only read by the day is held in memory and written together, at most every ten
   minutes by the cron's minute and at once by what reads it: the calls counted (`keepCounts`, `hits`) and the devices
   that asked for credentials (`src/directory/locks.ts` `flushDevices`, `devices`), so a credential writes nothing.
@@ -77,6 +77,7 @@
   never depends on L4ES: a station L4ES cannot be reached for (`l4es_unreachable`) is removed from Monoid alone with
   an explicit `force` on its own delete; disconnecting, deleting a workspace or an account is refused while any is
   left, and only the operator's delete goes past them (`src/directory/l4es.ts` `managedGuard`).
+  Organization workspaces trust cloud membership. Refuse locks and adoption of locked workspaces.
   Personal locks (`src/personal-lock.ts`, `src/account.ts`, `/v1/me/personal-lock`) and workspace locks
   (`src/lock.ts`, `src/directory/locks.ts`, `/v1/workspaces/:id/lock`) are checked by `pion/rules` Wasm (`shared/lock.ts`)
   without trusting the cloud: devices and stations verify signatures locally and pin monotonically. Both locks always use linear CAS. For personal locks,
@@ -123,10 +124,11 @@
   `POST /v1/admin/hub/rotate-key` refuses 409 `rotation_in_progress` while a previous key is still in its 24 h grace
   window unless `{ force: true }`, and `POST /v1/admin/move/export` requires `MOVING` (passed through from the process
   environment by `selfhost/config.ts` too, unset by default).
-- One cloud answers as the other product too (`src/guests.ts`: still.fail's accounts moved into
-  monoid's cloud, each app keeping its name): still.fail's hosts stay in still.fail's account, its API
-  Worker forwarding there (`FORWARD_TO`), monoid's answering a forwarded request as still.fail's (`GUESTS`, under
-  `FORWARD_SECRET`). The move itself is `src/move.ts`, run by `.github/workflows/move-cloud.yml`.
+- Guest Workers forward under `FORWARD_SECRET` to `FORWARD_TO`. The host answers for origins in `GUESTS`
+  (`src/guests.ts`). Cloud moves use `src/move.ts` and `.github/workflows/move-cloud.yml`.
+- Configure `AFK_OIDC_*` only for the trusted first-party AFK issuer. Its verified email can link an existing account,
+  including `ADMIN_EMAIL`; unlinked Apple accounts cannot shadow an admin. Bind by issuer and subject in
+  `federated_identities`. A reassigned email cannot replace that issuer's binding.
 - `selfhost/` runs the same Workers on workerd outside Cloudflare (its README.md). Its config is made from the
   wrangler files, so a Worker, Durable Object, var or route added there is self-hosted too; a binding of a kind it has
   no stand-in for (only R2 and send_email have one) needs one there. Whatever names the cloud stays a var, never a

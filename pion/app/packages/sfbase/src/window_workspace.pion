@@ -94,7 +94,7 @@ pub fn workspace_window_open(ws : String) -> Bool {
 ///|
 /// The workspace the shell in place shows now, as far as it says it without reading the core: a pinned window's, the
 /// one picked, else the first window's as its tree said it (main_workspace).
-fn shell_workspace_now() -> String {
+pub fn shell_workspace_now() -> String {
   if window_ws_pin.v != "" {
     window_ws_pin.v
   } else if app.picked.untracked() != "" {

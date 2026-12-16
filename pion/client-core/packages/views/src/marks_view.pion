@@ -3,6 +3,7 @@
 // using the SQLite partial index `chat_marked` (zero N+1 reads, zero 200-row cap) + `prefs` (`badgeKinds`, `failsGone`) + failed `outbox`.
 
 import "base_codec"
+import "session_state"
 import "i18n"
 import "sql"
 import "store"
@@ -67,10 +68,11 @@ fn parse_fails_gone(prefs_opt : Option[base_codec::Json], ws_id : String) -> Map
 /// Match `client/core-ts/src/views/marks.ts` `failureOf(station, row)`.
 pub fn failure_key_of(station : String, row : base_codec::Json) -> String {
   let mut at : Int64 = 0L
-  let agents = j_arr(row, "agents")
+  let agents = session_state::raw_sessions_of_row(row)
   for i in 0..<agents.length() {
-    let a = agents[i]
-    let status = shown_status(a)
+    let raw = agents[i]
+    let a = raw.as_json()
+    let status = session_state::shown_status(raw)
     if status != "failed" && status != "unexpected" && status != "aborted" {
       continue
     }
@@ -367,6 +369,7 @@ fn build_station_mark_slice(
   unsent_chats : Map[Int, MarksUnsentChat],
   unsent_rev : Int,
   prev_slice : Option[MarksStationSlice],
+  st_reach : Map[Int, Int],
 ) -> MarksStationSlice {
   let c = MarksStationBase::new()
   let marked_items : Array[(Int, Int64, base_codec::Json)] = []
@@ -388,7 +391,7 @@ fn build_station_mark_slice(
   for row in marked {
     // (one being archived from here: `marks.ts` `local.beingArchived`)
     if changing.being_archived(row.id, row.session, row.change_thread) { continue }
-    let (unsent_opt, has_active_outbox, settled, is_fg) = marks_row_inputs(row, st_unsent, st_active, st_sent_in, changing, fails_gone)
+    let (unsent_opt, has_active_outbox, settled, is_fg) = marks_row_inputs(row, st_unsent, st_active, st_sent_in, changing, fails_gone, st_reach)
     match unsent_opt {
       Some(_) => match row.thread { Some(th) => seen_unsent.set(th, true); None => () }
       None => ()
@@ -662,14 +665,6 @@ pub fn project_workspace_marks(
   muted : Array[String] = [],
   summary_need_items : Option[(String) -> Bool] = None,
 ) -> sql::SqlResult[base_codec::Json] {
-  let ws_rows = match store::list_workspaces(db) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rs) => rs
-  }
-  let all_ov_rows = match store::station_page_documents(db, "", "marks") {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rs) => rs
-  }
   let bk = parse_badge_kinds(prefs)
   let me_fields : Array[(String, base_codec::Json)] = []
   if viewer_id.length() > 0 {
@@ -682,6 +677,10 @@ pub fn project_workspace_marks(
 
   let kept = if db.is_read_only() { MarksMemo::new() } else { memo.unwrap_or(MarksMemo::new()) }
   kept.set_db_and_viewer(db.id, viewer_id, viewer_email, lang)
+  let topology = match kept.marks_topology(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(t) => t
+  }
   let outbox_map = match kept.failed_outbox_map(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(m) => m
@@ -690,38 +689,27 @@ pub fn project_workspace_marks(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(m) => m
   }
+  // (each allowed workspace selected for this read, the marked chats of those kept of none yet read at once: `marks_preload.pion`)
+  let merged = match kept.preload_cold(db, topology.rows, allow_workspace, allow_station, summary, summary_need_items, me_json, lang) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(m) => m
+  }
   let ws_built : Array[(String, MarksWorkspace)] = []
   let active : Map[String, Bool] = Map::new()
   let mut total_badge = 0
 
-  for wi in 0..<ws_rows.length() {
-    let wr = ws_rows[wi]
-    let wj = parse_json_or_null(wr.json)
+  for wr in merged {
+    let st_rows = wr.stations
     let ws_id = wr.id
-    match allow_workspace {
-      Some(pred) => if !pred(ws_id) { continue }
-      None => ()
-    }
     // (a workspace whose items the caller still reads in a summary, as `marks.ts` `needDetails` says: made whole, the
     // same kept as its full mark's, and said in the summary's shape with its items)
-    let ws_summary = if !summary {
-      false
-    } else {
-      match summary_need_items {
-        Some(need) => !need(ws_id)
-        None => true
-      }
-    }
-    let ws_name = match j_opt_str(wj, "name") {
-      Some(nm) => nm
-      None => ws_id
-    }
-    let ws_emoji = j_opt_str(wj, "emoji")
-    let ws_icon = j_opt_str(wj, "icon")
+    let ws_summary = marks_ws_summary(summary, summary_need_items, ws_id)
+    let ws_name = wr.name
+    let ws_emoji = wr.emoji
+    let ws_icon = wr.icon
     let fails_gone = parse_fails_gone(prefs, ws_id)
     // (a workspace turned off on the notifications page adds nothing to the app's badge, and says so: `marks.ts` `marks`)
     let ws_muted = muted.contains(ws_id)
-    let st_rows = store::merge_workspace_stations_rows(ws_id, Some(wr), all_ov_rows)
     let st_addrs : Array[String] = []
     let st_names : Map[String, String] = Map::new()
     for si in 0..<st_rows.length() {
@@ -731,15 +719,7 @@ pub fn project_workspace_marks(
         None => ()
       }
       st_addrs.push(sr.address)
-      let sj = parse_json_or_null(sr.json)
-      let sname = match j_opt_str(sj, "name") {
-        Some(nm) => if nm.length() > 0 { nm } else { sr.address }
-        None => match j_opt_str(sj, "id") {
-          Some(sid) => if sid.length() > 0 { sid } else { sr.address }
-          None => sr.address
-        }
-      }
-      st_names.set(sr.address, sname)
+      st_names.set(sr.address, sr.name)
     }
     kept.station_names.set(ws_id, st_names)
     let st_rank : Map[String, Int] = Map::new()
@@ -875,7 +855,7 @@ pub fn project_workspace_marks(
           let built_slice = if ws_summary {
             build_station_mark_summary(st_addr, st_state, sname, bk, st_fg, st_unsent, st_active, st_sent_in, st_ob_rev, st_changing, unsent_chats, unsent_rev, kept)
           } else {
-            build_station_mark_slice(ws_id, st_addr, sname, st_state.rev, st_state.ordered, bk, st_fg, st_unsent, st_active, st_sent_in, st_ob_rev, st_logins, lang, st_changing, unsent_chats, unsent_rev, prev_slice)
+            build_station_mark_slice(ws_id, st_addr, sname, st_state.rev, st_state.ordered, bk, st_fg, st_unsent, st_active, st_sent_in, st_ob_rev, st_logins, lang, st_changing, unsent_chats, unsent_rev, prev_slice, kept.active_reach_by_station.get(st_addr).unwrap_or(kept.empty_reach))
           }
           kept.slices.set(slice_key, built_slice)
           built_slice

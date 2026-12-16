@@ -8,6 +8,7 @@
 // The core is the Pion Wasm core (`pion/client-core` wasm32 via `pion-worker.ts`); of Rust only iroh is left,
 // client/iroh-wasm, loaded once the mesh is first needed while the core starts from its database.
 import { CORE_LOCK } from "./sqlite.ts";
+import { createRetryableLoader } from "../mbui/boot-fetch.ts";
 import { BUILT_AT } from "./built.ts";
 import { pageChannel } from "./worker-page.ts";
 import initIroh, * as iroh from "./iroh-pkg/stillfail_iroh_wasm.js";
@@ -19,6 +20,8 @@ import { startPionWeb, type PionCoreUrls, type PionWebCore } from "./pion-worker
 declare const __BUILD__: string | null;
 /// Content hash of `/mbui/` assets (`web/vite.config.ts`, `web/build-assets.ts`).
 declare const __MBUI_VERSION__: string;
+/// SHA-256 digests of delta-capable WASM assets (`web/vite.config.ts`, `web/build-assets.ts`).
+declare const __MBUI_WASM_HASHES__: Record<string, string> | undefined;
 
 // Typed by hand: the web tsconfig has the DOM lib, not the worker's.
 interface Port {
@@ -165,9 +168,8 @@ function retire(): void {
   closeWorker();
 }
 
-/** iroh's wasm, loaded once, the first time the core's mesh binds. */
-let irohLoaded: Promise<typeof iroh> | null = null;
-const loadIroh = () => (irohLoaded ??= initIroh().then(() => iroh));
+/** iroh's wasm, loaded once with retries; clears cache on terminal failure so later binds can retry. */
+const loadIroh = createRetryableLoader(() => initIroh().then(() => iroh));
 
 // ── the page ──
 
@@ -269,6 +271,7 @@ function follow(id: string): void {
     relay.postMessage({ from: tab, to: id, up: { join: true } } satisfies Relayed);
     return;
   }
+  toPage({ coreReady: true });
   const waiting = queued;
   queued = [];
   for (const message of waiting) relay.postMessage({ from: tab, to: id, up: message } satisfies Relayed);
@@ -469,8 +472,10 @@ type PionBootConfig = PionCoreUrls & { dir?: string; origin?: string };
 
 function defaultPionUrls(): PionCoreUrls {
   const version = typeof __MBUI_VERSION__ === "string" ? __MBUI_VERSION__ : String(BUILT_AT);
+  const rawHash = typeof __MBUI_WASM_HASHES__ === "object" && __MBUI_WASM_HASHES__ !== null ? __MBUI_WASM_HASHES__["core.wasm"] : undefined;
+  const coreHash = typeof rawHash === "string" && /^[0-9a-f]{64}$/.test(rawHash) ? rawHash : null;
   return {
-    wasmUrl: `/mbui/core.wasm?b=${version}`,
+    wasmUrl: coreHash !== null ? `/mbui/core.wasm?b=${version}&h=${coreHash}` : `/mbui/core.wasm?b=${version}`,
     rtUrl: `/mbui/pion_wasm_rt.mjs?b=${version}`,
   };
 }
@@ -518,6 +523,7 @@ async function lead(): Promise<void> {
       fatal(reason);
     },
     onReport: fault,
+    onProgress: (loaded, total) => toPage({ bootProgress: { loaded, total } }),
     urls: { wasmUrl: pion.wasmUrl, rtUrl: pion.rtUrl },
     build,
     builtAt,
@@ -542,6 +548,7 @@ async function lead(): Promise<void> {
     toPage({ rejoin: true });
     local({ join: true });
   } else {
+    toPage({ coreReady: true });
     const waiting = queued;
     queued = [];
     for (const message of waiting) local(message);

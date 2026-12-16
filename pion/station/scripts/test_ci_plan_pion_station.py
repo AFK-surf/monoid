@@ -192,6 +192,8 @@ class TestCiPlanPionStation(unittest.TestCase):
 
     def test_station_native_runs_only_sessions_gates(self) -> None:
         res = planner.plan(["station/native/mesh/src/lib.rs"], self.gate_tests)
+        self.assertEqual(res, planner.plan(["pion/runner/scripts/build.sh"], self.gate_tests))
+        self.assertEqual(res, planner.plan(["pion/launcher/scripts/build.sh"], self.gate_tests))
         self.assertFalse(res["run_pion_unit"])
         self.assertFalse(res["run_build_linux"])
         self.assertTrue(res["gate_w8_sessions_1"])

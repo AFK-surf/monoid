@@ -177,6 +177,9 @@ struct Opening {
   place : Place
   done : effect::Deferred[Link]
   mut result : Option[Opened]
+  // A background dial must finish even if every caller that joined it stops.
+  from_link : Bool
+  mut waiters : Int
   credentials : (String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit
   fresh : Bool
   mut first : Option[effect::Fiber[Unit]]
@@ -194,12 +197,15 @@ fn Opening::new(
   place : Place,
   credentials : (String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit,
   fresh : Bool,
+  from_link : Bool = false,
 ) -> Opening {
   Opening::{
     uid: next_uid(),
     place: place,
     done: effect::Deferred::new(),
     result: None,
+    from_link,
+    waiters: 0,
     credentials: credentials,
     fresh: fresh,
     first: None,
@@ -258,6 +264,7 @@ pub struct Mesh {
   ways_of : Map[String, Ways]
   dead_relays : Map[String, Int64]
   relay_timeouts : Map[String, Int]
+  mut rtt_hint_ms : Int
   mut network_generation : Int
   pinned : Map[String, Pinned]
   // each pinned key's public half in hex, by its seed in hex (`relay_token.pion` `ed25519_public_key_hex`), let go of
@@ -462,6 +469,7 @@ pub fn Mesh::make_k(
                     ways_of: Map::new(),
                     dead_relays: Map::new(),
                     relay_timeouts: Map::new(),
+                    rtt_hint_ms: 0,
                     network_generation: 0,
                     pinned: Map::new(),
                     pinned_pub_hex: Map::new(),
@@ -607,7 +615,7 @@ fn Mesh::link_held_k(
     match existing.result {
       None => {
         let asked = self.sh.rt.now()
-        existing.done.wait_k(fn(jex : effect::Exit[Link]) -> Unit {
+        self.await_opening_k(existing, fn(jex : effect::Exit[Link]) -> Unit {
           match jex {
             effect::Exit::Interrupted => k(effect::Exit::Interrupted)
             effect::Exit::Succeeded(link) => k(effect::Exit::Succeeded(link))
@@ -616,7 +624,7 @@ fn Mesh::link_held_k(
                 Some(Opened::Failed(_, true)) => true
                 _ => false
               }
-              if !unanswered || self.sh.rt.now() - asked >= connect_timeout_ms.to_int64() {
+              if !unanswered || self.sh.rt.now() - asked >= self.effective_connect_timeout_ms().to_int64() {
                 k(effect::Exit::Failed(e))
               } else {
                 self.link_held_k(peer, credentials, k, link_scope=link_scope, asker=asker, traceparent=traceparent, said=said)
@@ -687,7 +695,21 @@ fn Mesh::link_held_k(
     })
     return
   }
-  self.dial(place, credentials, fresh, asker=asker, traceparent=traceparent, said=said).done.wait_k(k)
+  let opening = self.dial(place, credentials, fresh, asker=asker, traceparent=traceparent, said=said, from_link=true)
+  self.await_opening_k(opening, k)
+}
+
+fn Mesh::await_opening_k(self : Mesh, opening : Opening, k : (effect::Exit[Link]) -> Unit) -> Unit {
+  opening.waiters += 1
+  opening.done.wait_k(fn(ex : effect::Exit[Link]) -> Unit {
+    opening.waiters -= 1
+    if ex is effect::Exit::Interrupted && opening.from_link && opening.waiters == 0 && opening.result.is_none() {
+      cancel_opening(opening)
+      // A rebind can now proceed if this was the last dial.
+      self.eased()
+    }
+    k(ex)
+  })
 }
 
 fn Mesh::hold_k(self : Mesh, place : Option[Place], k : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -729,6 +751,7 @@ fn Mesh::dial(
   asker : String = "",
   traceparent : () -> Option[String] = fn() -> Option[String] { None },
   said : Array[(String, String)] = [],
+  from_link : Bool = false,
 ) -> Opening {
   let pk = place.map_key()
   let rebound = self.rebound_for.contains(pk)
@@ -745,7 +768,7 @@ fn Mesh::dial(
     }
     None => ()
   }
-  let opening = Opening::new(place, credentials, fresh)
+  let opening = Opening::new(place, credentials, fresh, from_link=from_link)
   opening.wake_gen = self.woke.gen
   opening.round = Some(self.start_dial_round(place))
   let sp = self.span("mesh.connect", place.peer, parent=traceparent())
@@ -1230,15 +1253,18 @@ fn Mesh::steer_k(self : Mesh, place : Place, opening : Opening, link : Link, k :
 }
 
 fn Mesh::ping_k(self : Mesh, link : Link, k : (effect::Exit[Unit]) -> Unit) -> Unit {
-  if link.pinging && self.sh.rt.now() - link.pinged_at < ping_timeout_ms.to_int64() {
+  let timeout_ms = link.effective_ping_timeout_ms()
+  if link.pinging && self.sh.rt.now() - link.pinged_at < timeout_ms.to_int64() {
     k(effect::Exit::Succeeded(()))
     return
   }
   if link.pinging {
+    // A second sampler in the same timeout interval must not count another miss.
+    link.pinged_at = self.sh.rt.now()
     if !link.brought() {
       link.missed += 1
     }
-    link.note(ping_timeout_ms)
+    link.note(timeout_ms)
     k(effect::Exit::Succeeded(()))
     return
   }
@@ -1273,7 +1299,7 @@ fn Mesh::ping_k(self : Mesh, link : Link, k : (effect::Exit[Unit]) -> Unit) -> U
     })
   })
   effect::timeout_k(
-    ping_timeout_ms,
+    timeout_ms,
     fn(tk : (effect::Exit[Option[Int]]) -> Unit) -> Unit { answered.wait_k(tk) },
     fn(tex : effect::Exit[Option[Option[Int]]]) -> Unit {
       match tex {
@@ -1289,10 +1315,11 @@ fn Mesh::ping_k(self : Mesh, link : Link, k : (effect::Exit[Unit]) -> Unit) -> U
         }
         _ => {
           late[0] = true
+          link.pinged_at = self.sh.rt.now()
           if !link.brought() {
             link.missed += 1
           }
-          link.note(ping_timeout_ms)
+          link.note(timeout_ms)
           k(effect::Exit::Succeeded(()))
         }
       }

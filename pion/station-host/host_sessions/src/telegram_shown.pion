@@ -24,7 +24,8 @@ struct TelegramShowJob {
   by : String
 }
 
-fn TelegramShowJob::run(self : TelegramShowJob, w : World, stop : host_runtime::CancelToken) -> Unit {
+fn TelegramShowJob::run(self : TelegramShowJob, w : World, stop0 : host_runtime::CancelToken) -> Unit {
+  let stop = telegram_call_stop(self.data, self.connect_id, stop0)
   let cfg = match telegram_config_of(self.data, self.connect_id) { Some(c) => c; None => return }
   if self.ended == "" {
     host_connects::telegram_working(w, stop, cfg.telegram_bot_token, self.channel, self.thread_ts, self.status)
@@ -94,6 +95,8 @@ fn TelegramCardsShown::look(
 ) -> Unit {
   self.look_with_limit(db, data, pool, waits, transport_seq=transport_seq, now_ms=now_ms, limit=500)
 }
+
+let TELEGRAM_CARD_PAGE_SQL : String = "SELECT e.rowid AS id, e.thread AS thread, e.n AS n FROM entries e JOIN threads t ON t.id = e.thread WHERE e.rowid > ?1 AND e.rowid <= ?2 AND e.kind = 'message' AND e.author_kind = 'agent' AND e.card IS NOT NULL AND t.surface LIKE 'telegram:%' ORDER BY e.rowid"
 
 fn TelegramCardsShown::look_with_limit(
   self : TelegramCardsShown,
@@ -178,27 +181,47 @@ fn TelegramCardsShown::look_with_limit(
       }
     }
   }
-  let page_limit = if limit > 0 { limit } else { 500 }
-  // A page of the entries written since, whatever their platform: the cursor moves to the last one read, so what is not
-  // a Telegram card is never read again.
-  let rows = match db.all(
-    "SELECT e.rowid AS id, e.thread AS thread, e.n AS n, e.kind AS kind, e.author_kind AS author_kind, e.card IS NOT NULL AS c, t.surface AS surface FROM entries e JOIN threads t ON t.id=e.thread WHERE e.rowid>?1 ORDER BY e.rowid LIMIT ?2",
-    [sql_db::int64_to_json(self.after), sql_db::int64_to_json(page_limit.to_int64())],
-  ) {
-    Ok(rows) => rows
+  let tip = match db.first("SELECT COALESCE(MAX(rowid), 0) AS m FROM entries", []) {
+    Ok(Some(r)) => slack_int(r, "m")
+    Ok(None) => 0L
     Err(_) => {
       self.last_dv_check_ms = now_ms
       self.dv_deferred = true
       return
     }
   }
-  for r in rows {
-    if text_column(r, "kind") == "message" && text_column(r, "author_kind") == "agent" && slack_int(r, "c") == 1L && text_column(r, "surface").starts_with("telegram:") {
-      self.open.set(slack_int(r, "id"), (slack_int(r, "thread"), slack_int(r, "n")))
+  // Bound the number of entries before filtering. For a long range, seek past any gap at its start.
+  let width = if limit > 0 { limit.to_int64() } else { 500L }
+  let mut hi = tip
+  if tip - self.after > width {
+    match db.first("SELECT rowid AS m FROM entries WHERE rowid > ?1 ORDER BY rowid LIMIT 1", [sql_db::int64_to_json(self.after)]) {
+      Ok(Some(r)) => {
+        let first = slack_int(r, "m")
+        // Check the distance before adding so a row near the largest rowid cannot overflow.
+        if tip - first >= width { hi = first - 1L + width }
+      }
+      Ok(None) => self.after = tip
+      Err(_) => {
+        self.last_dv_check_ms = now_ms
+        self.dv_deferred = true
+        return
+      }
     }
   }
-  if rows.length() > 0 { self.after = slack_int(rows[rows.length() - 1], "id") }
-  self.has_more = rows.length() >= page_limit
+  // A card can stop waiting without a new entry. Skip only the page, then check the open cards below.
+  if hi > self.after {
+    let rows = match db.all(TELEGRAM_CARD_PAGE_SQL, [sql_db::int64_to_json(self.after), sql_db::int64_to_json(hi)]) {
+      Ok(rows) => rows
+      Err(_) => {
+        self.last_dv_check_ms = now_ms
+        self.dv_deferred = true
+        return
+      }
+    }
+    for r in rows { self.open.set(slack_int(r, "id"), (slack_int(r, "thread"), slack_int(r, "n"))) }
+    self.after = hi
+  }
+  self.has_more = hi < tip
   let mut pending_ok = true
   if self.open.length() > 0 {
     // (which of the open cards still wait, in one read of their threads, each thread named once)

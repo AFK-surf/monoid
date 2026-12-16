@@ -102,7 +102,7 @@ fn machine_roots(w : World, viewer : host_mesh::Viewer) -> String {
   let home = env_get(w, "HOME").unwrap_or(".")
   let codex = match env_get(w, "CODEX_HOME") { Some(c) if c != "" => c; _ => home + "/.codex" }
   let out = [("roots", base_codec::json_obj([("claude", base_codec::json_str(home + "/.claude/projects")), ("codex", base_codec::json_str(codex + "/sessions"))]))]
-  if viewer.role == "owner" && viewer.home {
+  if viewer.manages() && viewer.role == "owner" && viewer.home {
     let agy = match env_get(w, "ANTIGRAVITY_GEMINI_DIR") { Some(d) if d != "" => d; _ => home + "/.gemini" }
     out.push(("agyRoot", base_codec::json_str(agy)))
   }

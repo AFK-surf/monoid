@@ -85,10 +85,11 @@ fn off_eligible(store : station_cloud::CloudStore, self_id : String, ws : String
   if !named.contains(self_id) || !named.contains(id) { return None }
   let st = match store.state { Some(s) => s; None => return None }
   if ws == st.workspace {
+    if st.access == "oneway" { return None }
     for p in st.peers { if station_common::json_str_field(p, "id") == Some(id) { return Some(p) } }
   } else {
     for j in st.joined {
-      if j.workspace == ws {
+      if j.workspace == ws && j.access != "oneway" {
         for p in j.peers { if station_common::json_str_field(p, "id") == Some(id) { return Some(p) } }
       }
     }
@@ -402,10 +403,10 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
   let targets : Array[(String, Option[String], Array[base_codec::Json])] = []
   match store.state {
     Some(st) if st.workspace != "" && !store.removed() => {
-      targets.push((st.workspace, None, store.roster_peers(None)))
+      if st.access != "oneway" { targets.push((st.workspace, None, store.roster_peers(None))) }
       let seen_ws : Map[String, Bool] = Map::new()
       for j in st.joined {
-        if j.workspace != st.workspace && !seen_ws.contains(j.workspace) {
+        if j.access != "oneway" && j.workspace != st.workspace && !seen_ws.contains(j.workspace) {
           targets.push((j.workspace, Some(j.workspace), j.peers))
           seen_ws.set(j.workspace, true)
         }

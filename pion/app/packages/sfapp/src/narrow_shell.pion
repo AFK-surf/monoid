@@ -8,7 +8,7 @@ import "signals"
 import "ui"
 import "view"
 
-// Signed in with a workspace in view, laid out Small: the shell as nodes of the window's tree (mbui's view package,
+// Signed in with a workspace in view, laid out Small: the shell as nodes of the window's tree (Invar's view package,
 // the way there's 4), made once and changed as the app's state does, the pages and what floats over
 // them old views (islands) in it:
 //
@@ -18,7 +18,7 @@ import "view"
 //     waits) is its own (view_in);
 //   - the pages: the stack (app.nav) a node, each page on it a node of its own made as it is put on and let go as it
 //     leaves (what it made forgotten), the page in it built while it shows (an island), where it is drawn bound to its
-//     slide, which sets out at its cause's moment, once the core has given what the page shows (mbui's nav_view.mbt);
+//     slide, which sets out at its cause's moment, once the core has given what the page shows (Invar's nav/nav_view.pion);
 //   - over them, the bottom bar (bar_glass_node, bar_node.mbt) and what is open over the pages, nodes too (the
 //     presenters and the loupe over all of it: app_tree's).
 //
@@ -504,7 +504,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
                 let here = fn() { settings::here_of(core, w.id, w.name) }
                 settings::frame(core, signals::untracked(here))
                 // (a dialog a fixture's mode puts up over its page, before the page is made: setting_page's)
-                sfdesk::settings_fixture(src, core)
+                sfdesk::run_settings_fixture(src, core)
                 // (its words in pieces picked with the mouse, as an old view's page's in this frame are (narrow_page's
                 // c.selectable), before what it holds is made)
                 ui::words_picked(p)
@@ -674,15 +674,6 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     made("station-move/" + st, fn(p, core, here, frame, _stint, _acts) {
       sfpages::station_move_node(p, core, here, st, on_back=core.pop, frame=frame)
     })
-    .Setting(.AutoDecisions) =>
-    made("auto-decisions", fn(p, core, here, frame, _stint, _acts) {
-      sfpages::decisions_node(p, core, here, on_back=core.pop, frame=frame)
-    })
-    .Setting(.AutoCompletion) =>
-    // (what it does in its place's top bar as a place; at its head as a page of the stack)
-    made("auto-completion", fn(p, core, here, frame, _stint, acts) {
-      sfpages::completion_node(p, core, here, on_back=core.pop, frame=frame, bar_actions?=if place { Some(acts) } else { Option::None })
-    })
     .Setting(.Usage) =>
     // (what it does in its place's top bar as a place; at its head as a page of the stack)
     made("usage", fn(p, core, here, frame, _stint, acts) {
@@ -705,8 +696,6 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     made("memory-doc/" + address + "/" + skill + "/" + at.to_string(), fn(p, core, here, frame, _stint, _acts) {
       sfpages::memory_doc_node(p, core, here, address, skill, at, on_back=core.pop, frame=frame)
     })
-    .Setting(.AutoPolicy(st)) =>
-    made("auto-policy/" + st, fn(p, core, here, frame, _stint, _acts) { sfpages::policy_node(p, core, here, st, on_back=core.pop, frame=frame) })
     .Setting(.Appearance) =>
     made("appearance", fn(p, core, _here, frame, _stint, _acts) { sfpages::appearance_node(p, core, on_back=core.pop, frame=frame) })
     .Setting(.Experimental) =>

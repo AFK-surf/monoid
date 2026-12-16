@@ -71,6 +71,95 @@ pub fn search_chat_thread(db : sql::Sql, station : String, thread : Int) -> Opti
   search_chat_first(db, sql_search_chat_thread(), [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)])
 }
 
+// The first listed chat of each [station, thread], in the same index order as search_chat_thread.
+fn search_thread_first(column : String) -> String {
+  "(SELECT " + column + " FROM chat INDEXED BY chat_thread WHERE station = k.value ->> 0 " +
+  "AND archived = 0 AND thread = k.value ->> 1 ORDER BY ord, id LIMIT 1)"
+}
+
+fn search_thread_keys(keys : Array[(String, Int)]) -> sql::SqlParam {
+  let ks : Array[base_codec::Json] = []
+  for k in keys {
+    ks.push(base_codec::json_arr([base_codec::json_str(k.0), base_codec::json_int(k.1)]))
+  }
+  sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ks)))
+}
+
+pub fn sql_search_chat_threads() -> String {
+  "SELECT c.station, c.archived, c.id, c.thread, c.last_active, c.json, c.pinned_at, c.unread, k.key, " +
+  "CASE WHEN d.chat IS NULL THEN '' WHEN length(d.json) > 2 THEN NULL ELSE d.json END " +
+  "FROM json_each(?1) AS k CROSS JOIN chat AS c ON c.rowid = " + search_thread_first("rowid") +
+  // The listed row uses the record's nonempty string session, even when the derived column is stale.
+  " LEFT JOIN draft AS d ON d.station = c.station AND d.chat = COALESCE(" +
+  "CASE WHEN json_valid(c.json) THEN CASE WHEN json_type(c.json, '$.session') = 'text' " +
+  "THEN NULLIF(json_extract(c.json, '$.session'), '') END END, c.id)"
+}
+
+/// The device's rows for the visible station messages, by position in keys.
+pub fn search_chat_threads(db : sql::Sql, keys : Array[(String, Int)]) -> Map[Int, (SearchChatHit, Bool)] {
+  let out : Map[Int, (SearchChatHit, Bool)] = Map::new()
+  if keys.length() == 0 { return out }
+  match db.query_each(sql_search_chat_threads(), [search_thread_keys(keys)], fn(r : sql::SqlRow) -> Bool {
+    // No draft is the empty string. Only a long draft is NULL, as in get_drafts.
+    let words = match r.col_opt_text(9) { Some(short) => short.length() > 2; None => true }
+    out.set(r.col_int(8), (search_chat_hit_of(r), words))
+    true
+  }) {
+    sql::SqlResult::Ok(_) => out
+    sql::SqlResult::Err(_) => Map::new()
+  }
+}
+
+/// Resolve a station reply in one read. A missing row must remain distinct
+/// from a known chat with no project. Prefer the current copy over an archive.
+pub fn search_thread_projects(db : sql::Sql, keys : Array[(String, Int)]) -> Map[Int, String] {
+  let out : Map[Int, String] = Map::new()
+  if keys.length() == 0 { return out }
+  let params = [search_thread_keys(keys)]
+  let read = fn(index : String) {
+    let stmt = "SELECT k.key, (SELECT coalesce(c.project, '') FROM chat AS c " + index +
+    "WHERE c.station = k.value ->> 0 AND c.thread = k.value ->> 1 " +
+    "ORDER BY c.archived, c.ord, c.id LIMIT 1) FROM json_each(?1) AS k"
+    db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
+      match r.col_opt_text(1) {
+        Some(name) => out.set(r.col_int(0), name)
+        None => ()
+      }
+      true
+    })
+  }
+  match read("INDEXED BY chat_thread ") {
+    sql::SqlResult::Ok(_) => out
+    sql::SqlResult::Err(_) => {
+      out.clear()
+      match read("") {
+        sql::SqlResult::Ok(_) => out
+        sql::SqlResult::Err(_) => Map::new()
+      }
+    }
+  }
+}
+
+pub fn sql_search_chat_threads_last_active() -> String {
+  "SELECT k.key, " + search_thread_first("last_active") + " FROM json_each(?1) AS k"
+}
+
+/// A clock update needs no chat records. Missing or undated chats have no deadline.
+pub fn search_chat_threads_last_active(db : sql::Sql, keys : Array[(String, Int)]) -> Map[Int, Int64] {
+  let out : Map[Int, Int64] = Map::new()
+  if keys.length() == 0 { return out }
+  match db.query_each(sql_search_chat_threads_last_active(), [search_thread_keys(keys)], fn(r : sql::SqlRow) -> Bool {
+    match r.col_opt_int64(1) {
+      Some(at) if at > 0L => out.set(r.col_int(0), at)
+      _ => ()
+    }
+    true
+  }) {
+    sql::SqlResult::Ok(_) => out
+    sql::SqlResult::Err(_) => Map::new()
+  }
+}
+
 fn search_chat_first(db : sql::Sql, stmt : String, params : Array[sql::SqlParam]) -> Option[SearchChatHit] {
   match row_typed(db, stmt, params, search_chat_hit_of) {
     sql::SqlResult::Ok(hit) => hit
@@ -94,7 +183,13 @@ pub fn search_listed_chat_page(
   ], search_chat_hit_of)
 }
 
-pub fn search_listed_recent(db : sql::Sql, stations : Array[String], exclude : String, limit : Int) -> sql::SqlResult[Array[SearchChatHit]] {
+pub fn search_listed_recent(db : sql::Sql, stations : Array[String], exclude : String, limit : Int, project : Option[String] = None) -> sql::SqlResult[Array[SearchChatHit]] {
+  match project {
+    Some(name) => return rows_typed(db, sql_search_recent_with("coalesce(c.project, '') = ?4 AND coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " + search_chat_excluded("c", "?2")), [
+      search_words_json(stations), sql::SqlParam::Text(exclude), sql::SqlParam::Int(limit), sql::SqlParam::Text(name),
+    ], search_chat_hit_of)
+    None => ()
+  }
   rows_typed(db, sql_search_listed_recent(), [
     search_words_json(stations), sql::SqlParam::Text(exclude), sql::SqlParam::Int(limit),
   ], search_chat_hit_of)

@@ -481,8 +481,6 @@ test("golden-corpus steer -> unread cleanup -> real conversations.ts chatPost ho
         events: { emit: () => {} },
         cloud: { home: () => c.input.workspace },
         shared: () => {},
-        suggestArchive: () => {},
-        archive: { suggest: () => {} },
       };
 
       // 1. Before unread clears, real conversations.ts chatPost MUST hold the post back

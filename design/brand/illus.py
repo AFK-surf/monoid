@@ -4,7 +4,7 @@ only for what is joined (a live wire, the dots running on it) and a station's li
 dashed grey wire, what is not there yet a dashed outline. No ground, no backdrop; a station has still.fail's face (its
 eyes and cheeks, the app icon's), its eyes shut when it is asleep.
 
-make.py writes them and mbui's VectorDrawables of them, as `python3 design/brand/illus.py` alone does.
+make.py writes them and the Android app's VectorDrawables of them, as `python3 design/brand/illus.py` alone does.
 Dashes are drawn as their own strokes, not stroke-dasharray, which VectorDrawables do not have.
 """
 import json
@@ -197,7 +197,7 @@ def scenes():
                          + phone(px, py) + laptop(lx, ly) + station(sx, sy))
 
 
-# the ones mbui draws, as its VectorDrawables
+# the ones the app draws, as its VectorDrawables
 VD = {"new-chat": "illus_new_chat", "no-station": "illus_no_station", "no-profile": "illus_no_profile",
       "sign-in": "illus_sign_in", "station-offline": "illus_station_offline"}
 

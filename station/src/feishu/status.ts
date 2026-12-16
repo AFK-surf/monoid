@@ -19,6 +19,7 @@ export const MIN_INTERVAL_MS = 1_000;
 
 /// What the line needs of its surface: calls of the OpenAPI, and a card posted where the thread is.
 export type StatusCalls = {
+  superseded(): boolean;
   api(method: string, path: string, body: Json | null): Promise<Json>;
   /// Posts a message (`msg_type`, `content`) where the thread is: its message id.
   send(msgType: string, content: string): Promise<string>;
@@ -63,6 +64,7 @@ export class FeishuStatus extends StatusLine {
         const ts = this.messageTs;
         const called = ts !== null && this.calls.called(ts);
         if (!called && (ts === null || !this.calls.heard(ts) || this.idle(status))) return true;
+        if (this.calls.superseded()) return true;
         this.card = await this.open(workingCard(status));
         return true;
       }

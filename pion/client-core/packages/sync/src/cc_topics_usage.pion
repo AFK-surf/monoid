@@ -2,7 +2,6 @@
 // 1:1 with `client/core-ts/src/views/views.ts` (`#usage`, `#usageWorkload`, `#agentRates`, `#fleet`, `#chatJobs`, `#longJobs`).
 
 import "base_codec"
-import "effect"
 import "i18n"
 import "present"
 import "protocol"
@@ -193,19 +192,24 @@ fn ClientCore::collect_usage_sources(
     }
   }
   let mem_hits : Map[String, UsageDocCached] = Map::new()
-  let batch_rollups : Map[String, String] = Map::new()
-  let has_local_usage : Map[String, Bool] = Map::new()
+  let mut batch_rollups : Map[String, String] = Map::new()
+  let mut has_local_usage : Map[String, Bool] = Map::new()
   let mut rollup_key_opt : Option[String] = None
   match rollup_day {
     Some((rday, roff)) => {
       let rkey = present::usage_rollup_key(roff, days=rollup_days)
       rollup_key_opt = Some(rkey)
+      let check_local = self.can_backfill_usage_rollup(rkey)
       let db_fetch_addrs : Array[String] = []
       for i in 0..<briefs.length() {
         let b = briefs[i]
         let on = b.online
         let allowed = scope_ok && self.can_read_station_key(b.address, "chats:" + b.address)
         if !allowed || (online_only_values && !on) || self.usage_error_now(b.address).is_some() {
+          continue
+        }
+        if can_trust_gen && check_local && self.usage_memo.absent_usage.contains(b.address) && !self.usage_memo.is_rollup_fallback(b.address, roff, rday) {
+          self.usage_memo.remember_absent(b.address)
           continue
         }
         let mut hit_in_mem = false
@@ -223,19 +227,10 @@ fn ClientCore::collect_usage_sources(
         }
       }
       if db_fetch_addrs.length() > 0 {
-        match store::get_usage_rollups_batch(self.db, db_fetch_addrs, rkey) {
-          sql::SqlResult::Ok(m) => {
-            for k in m.keys() {
-              match m.get(k) {
-                Some(v) => batch_rollups.set(k, v)
-                None => ()
-              }
-            }
-          }
-          _ => ()
-        }
-        match store::usage_summaries(self.db, db_fetch_addrs) {
+        let mut summaries_ok = false
+        match store::usage_summaries(self.db, db_fetch_addrs, ws=ws_scope) {
           sql::SqlResult::Ok(summaries) => {
+            summaries_ok = true
             for st in summaries.keys() {
               let summary = cctu_parse_or_null(summaries.get(st).unwrap_or(""))
               let rollup = present::cj_at(summary, "rollup")
@@ -247,23 +242,23 @@ fn ClientCore::collect_usage_sources(
           }
           _ => ()
         }
-        if self.can_backfill_usage_rollup(rkey) {
-          let check_local_addrs : Array[String] = []
-          for a in db_fetch_addrs {
-            if !mem_hits.contains(a) && !batch_rollups.contains(a) && !self.usage_memo.is_rollup_fallback(a, roff, rday) {
-              check_local_addrs.push(a)
-            }
-          }
-          if check_local_addrs.length() > 0 {
-            match store::stations_with_usage(self.db, check_local_addrs) {
-              sql::SqlResult::Ok(m) => {
-                for k in m.keys() {
-                  has_local_usage.set(k, true)
+        let need_rollup_addrs : Array[String] = []
+        for a in db_fetch_addrs {
+          if !mem_hits.contains(a) { need_rollup_addrs.push(a) }
+        }
+        match store::usage_rollups_with_local_batch(self.db, need_rollup_addrs, rkey, check_local) {
+          sql::SqlResult::Ok((rollups, local)) => {
+            batch_rollups = rollups
+            has_local_usage = local
+            if can_trust_gen && check_local && summaries_ok {
+              for a in need_rollup_addrs {
+                if !rollups.contains(a) && !local.contains(a) && !self.usage_memo.is_rollup_fallback(a, roff, rday) {
+                  self.usage_memo.remember_absent(a)
                 }
               }
-              _ => ()
             }
           }
+          sql::SqlResult::Err(_) => ()
         }
       }
     }
@@ -419,39 +414,20 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
     let b = briefs[i]
     let st = b.address
     let st_ok = allowed.contains(st)
-    let running_ids = if st_ok && b.online { self.rows_memo.fleet_running(self.db, st) } else { Map::new() }
+    let running = if st_ok && b.online { self.rows_memo.fleet_running(self.db, st) } else { 0 }
     let mut had_today = false
     let archived_days : Array[(Int64, Int)] = []
     if st_ok {
       let active_from = if synthetic_clock { 1L } else { today_from }
-      match self.db.all(views::sql_fleet_active_today(), params=[base_codec::json_str(st), base_codec::json_int64(active_from), base_codec::json_int64(today_to)]) {
-        sql::SqlResult::Ok(trows) => if trows.length() > 0 { had_today = true }
-        _ => ()
-      }
+      had_today = self.rows_memo.fleet_active_today(self.db, st, active_from, today_to)
       let arch_from = if synthetic_clock { 1L } else { today_from - 8L * 86400000L }
       let off_ms = offset.to_int64() * 60000L
       if self.archive_rows_confirmed(st) {
-        match self.db.all(
-          views::sql_fleet_archived_days(),
-          params=[base_codec::json_str(st), base_codec::json_int64(off_ms), base_codec::json_int64(86400000L), base_codec::json_int64(arch_from)],
-        ) {
-          sql::SqlResult::Ok(arows) => {
-            for r_i in 0..<arows.length() {
-              let row = arows[r_i]
-              match sql::col_opt_int64(row, 0) {
-                Some(day_idx) => {
-                  let cnt = sql::col_int(row, 1)
-                  if cnt > 0 {
-                    let raw_at = day_idx * 86400000L - off_ms + 43200000L
-                    let eff_at = if synthetic_clock && raw_at < 946684800000L { now_ms } else { raw_at }
-                    archived_days.push((eff_at, cnt))
-                  }
-                }
-                None => ()
-              }
-            }
-          }
-          _ => ()
+        for day in self.rows_memo.fleet_archived_days(self.db, st, off_ms, arch_from) {
+          let (day_idx, cnt) = day
+          let raw_at = day_idx * 86400000L - off_ms + 43200000L
+          let eff_at = if synthetic_clock && raw_at < 946684800000L { now_ms } else { raw_at }
+          archived_days.push((eff_at, cnt))
         }
       }
     }
@@ -478,10 +454,11 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
       station: st,
       online: b.online,
       today: had_today,
-      running: running_ids,
+      running_count: running,
+      is_running: fn(cid : String) -> Bool { running > 0 && self.rows_memo.fleet_member(self.db, st, cid) },
       chat_of: fn(sess : String) -> Option[String] {
         match job_chats.of(st, sess) {
-          Some((cid, _, _, _)) => Some(cid)
+          Some((cid, _, _, _, _)) => Some(cid)
           None => None
         }
       },
@@ -898,7 +875,7 @@ fn ClientCore::evaluate_agent_rates_topic(self : ClientCore, id : Int64, topic :
       value: rate_doc,
       named: fn(key : String) -> (Option[String], Option[String], Option[String]) {
         match job_chats.of(addr, key) {
-          Some((cid, title, _, _)) => (title, None, Some(cid))
+          Some((cid, title, _, _, _)) => (title, None, Some(cid))
           None => (None, None, None)
         }
       },
@@ -1084,7 +1061,7 @@ fn ClientCore::answer_collected_chat_jobs(
   authoritative : Bool,
   summary : Bool,
 ) -> protocol::CoreEvent {
-  match views::collect_chat_jobs(self.db, station, thread, open_jobs, session=session, authoritative_jobs=authoritative) {
+  match views::collect_chat_jobs(self.db, station, thread, open_jobs, session=session, authoritative_jobs=authoritative, summary=summary) {
     sql::SqlResult::Ok(jobs) => {
       let clock = self.station_clock()
       let (value, next) = present::chat_jobs_of(jobs, clock, summary=summary)
@@ -1096,364 +1073,6 @@ fn ClientCore::answer_collected_chat_jobs(
       protocol::CoreEvent::Value(id, present::as_shaped("ChatJobsView", present::present_times(value, clock)), None)
     }
     sql::SqlResult::Err(e) => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })
-  }
-}
-
-/// The `longJobs` topic (`views.ts` `#longJobs` + `jobs.ts` `longJobs`).
-fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let ws_scope = match topic.param("scope") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => self.workspace
-  }
-  let briefs = self.confirmed_station_briefs(ws_scope, key_prefix="jobs:", is_online=self.choose.online)
-  if ws_scope.length() > 0 && self.membership.has_pending_auth_confirm(ws_scope) {
-    self.ensure_confirmed_workspace_stations_refresh(ws_scope, key_prefix="jobs:")
-    if briefs.length() == 0 {
-      return Some(protocol::CoreEvent::Waiting(id))
-    }
-  }
-  let several = briefs.length() > 1
-  let ws_doc = self.workspace_doc_json(ws_scope)
-  let members = present::cj_arr(ws_doc, "members")
-  let multi = members.length() > 1
-  let viewer_em = present::mn_lower(self.viewer_marks.me)
-  // (every chat the view names, of every station up: its jobs' chats or sessions, its terminals' chats, the chats the
-  // jobs ran from elsewhere; read together before the view is made, two statements however many: `job_chats`)
-  let job_chats = self.job_chats("longJobs")
-  let listed_here : Map[String, Bool] = Map::new()
-  for b in briefs {
-    listed_here.set(b.address, true)
-  }
-  let held : Array[(views::StationBrief, Array[base_codec::Json], Array[base_codec::Json])] = []
-  for b in briefs {
-    if !b.online {
-      continue
-    }
-    let addr = b.address
-    let (raw_jobs, _) = self.jobs_for_station(addr)
-    for j in raw_jobs {
-      let sess = present::cj_string(j, "session").unwrap_or("")
-      match base_codec::json_get(j, "chat") {
-        Some(base_codec::Json::Obj(_)) => if multi { job_chats.want(addr, present::cj_string(present::cj_at(j, "chat"), "id").unwrap_or("")) }
-        _ => job_chats.want(addr, sess)
-      }
-      match present::remote_owner(sess) {
-        Some((owner_st, owner_sess)) => if listed_here.contains(owner_st) { job_chats.want(owner_st, owner_sess) }
-        None => ()
-      }
-    }
-    let held_tm = self.station_memory_effective_list("terminals", addr)
-    for item in held_tm {
-      job_chats.want(addr, present::cj_string(item, "chat").unwrap_or(""))
-    }
-    held.push((b, raw_jobs, held_tm))
-  }
-  job_chats.read()
-
-  let named_job = fn(addr : String, j : base_codec::Json) -> base_codec::Json {
-    match base_codec::json_get(j, "chat") {
-      Some(base_codec::Json::Obj(cfs)) => {
-        let _ = cfs
-        if !multi {
-          return j
-        }
-        let cid = present::cj_string(present::cj_at(j, "chat"), "id").unwrap_or("")
-        let mine = match job_chats.of(addr, cid) {
-          Some((_, _, _, m)) => m
-          None => false
-        }
-        return present::cj_with(j, "mine", base_codec::json_bool(mine))
-      }
-      _ => ()
-    }
-    let sess = present::cj_string(j, "session").unwrap_or("")
-    let found = job_chats.of(addr, sess)
-    let mine = !multi || (match found { Some((_, _, _, m)) => m; None => false })
-    let mut out = match found {
-      Some((cid, ctitle, arch, _)) =>
-      present::cj_with(
-        j,
-        "chat",
-        base_codec::json_obj([
-          ("id", base_codec::json_str(cid)),
-          ("title", match ctitle { Some(t) => base_codec::json_str(t); None => base_codec::Json::Null }),
-          ("archived", base_codec::json_bool(arch)),
-        ]),
-      )
-      None => j
-    }
-    if !mine {
-      out = present::cj_with(out, "mine", base_codec::json_bool(false))
-    }
-    out
-  }
-
-  let open_list : Array[(String, Option[String], Array[base_codec::Json])] = []
-  let screens_list : Array[present::HeldScreens] = []
-  let terminals_list : Array[present::HeldTerminals] = []
-
-  for h in held {
-    let (b, raw_jobs, held_tm) = h
-    let addr = b.address
-    let sname_opt = if several { Some(if b.name.length() > 0 { b.name } else { addr }) } else { None }
-    let decorated_jobs : Array[base_codec::Json] = []
-    for rj in raw_jobs {
-      decorated_jobs.push(named_job(addr, rj))
-    }
-    open_list.push((addr, sname_opt, decorated_jobs))
-
-    let held_sc = self.station_memory_effective_list("screens", addr)
-    screens_list.push(present::HeldScreens::{
-      address: addr,
-      name: sname_opt,
-      screens: held_sc,
-      own: !multi,
-    })
-
-    let dec_tm : Array[base_codec::Json] = []
-    for item in held_tm {
-      let chat_id = present::cj_string(item, "chat").unwrap_or("")
-      let found_c = job_chats.of(addr, chat_id)
-      let recorded = present::cj_string(item, "byEmail")
-      let by = present::cj_string(item, "by")
-      let opener : Option[String] = match recorded {
-        Some(r_em) => if r_em.length() > 0 { Some(r_em) } else { None }
-        None => match by {
-          Some(by_s) => if by_s.length() > 0 {
-            let matched_ems : Array[String] = []
-            for m in members {
-              let m_nm = present::cj_string(m, "name").unwrap_or("")
-              let m_em = present::cj_string(m, "email").unwrap_or("")
-              let display = if m_nm.length() > 0 { m_nm } else { m_em }
-              if display == by_s && m_em.length() > 0 {
-                matched_ems.push(m_em)
-              }
-            }
-            if matched_ems.length() == 1 { Some(matched_ems[0]) } else { None }
-          } else {
-            None
-          }
-          None => None
-        }
-      }
-      let mine_tm = members.length() <= 1 || (viewer_em.length() > 0 && match opener { Some(op_em) => present::mn_lower(op_em) == viewer_em; None => false })
-      let mut t_out = present::cj_with(item, "mine", base_codec::json_bool(mine_tm))
-      match found_c {
-        Some((fc_id, fc_title, fc_arch, _)) => {
-          t_out = present::cj_with(
-            t_out,
-            "chatObj",
-            base_codec::json_obj([
-              ("id", base_codec::json_str(fc_id)),
-              ("title", match fc_title { Some(t) => base_codec::json_str(t); None => base_codec::Json::Null }),
-              ("archived", base_codec::json_bool(fc_arch)),
-            ]),
-          )
-        }
-        None => ()
-      }
-      dec_tm.push(t_out)
-    }
-    terminals_list.push(present::HeldTerminals::{
-      address: addr,
-      name: sname_opt,
-      terminals: dec_tm,
-    })
-  }
-
-  let prefs = match self.current_prefs_doc() {
-    sql::SqlResult::Ok(j) => j
-    sql::SqlResult::Err(_) => base_codec::json_obj([])
-  }
-  let bell_on = match base_codec::json_get(present::cj_at(prefs, "badgeKinds"), "services") {
-    Some(base_codec::Json::Bool(false)) => false
-    _ => true
-  }
-  let seen_ids : Array[String] = []
-  match base_codec::json_get(prefs, "jobsSeen") {
-    Some(base_codec::Json::Obj(js_map)) => {
-      for kv in js_map {
-        if kv.0 == ws_scope {
-          match kv.1 {
-            base_codec::Json::Arr(xs) => {
-              for x in xs {
-                match x {
-                  base_codec::Json::Str(s) => seen_ids.push(s)
-                  _ => ()
-                }
-              }
-            }
-            _ => ()
-          }
-        }
-      }
-    }
-    _ => ()
-  }
-  let now_ms = self.rt.now()
-  let now_d = now_ms.to_double()
-  // (`every`: the 后台任务 page's, each running job and watch whatever its age: `views.ts` `longJobs`)
-  let every = match topic.param("every") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => false
-  }
-  // (keyed apart: the bell's and 后台任务's next moments differ, so neither's drops the other's)
-  let deadline_key = long_jobs_deadline_key(ws_scope, every)
-  match present::long_next(open_list, screens_list, now_d, terminals=terminals_list, every=every) {
-    Some(wait_d) => {
-      let delay_ms = if wait_d <= 0.0 { 1L } else if wait_d > 2147483647.0 { 2147483647L } else { wait_d.ceil().to_int64() }
-      self.station_usage.long_jobs_deadlines.set(deadline_key, now_ms + delay_ms)
-    }
-    None => self.station_usage.long_jobs_deadlines.remove(deadline_key)
-  }
-  self.arm_earliest_long_jobs_wake(now_ms, keep_scope=Some(deadline_key))
-
-  // (each session's chat read once as the view is made, however often `made_value` makes it: what it reads is the same)
-  let ran_from_read : Map[String, Option[present::JobFrom]] = Map::new()
-  let ran_from_of = fn(sess : String) -> Option[present::JobFrom] {
-    let (owner_st, owner_sess) = match present::remote_owner(sess) {
-      Some(p) => p
-      None => return None
-    }
-    let mut st_name : Option[String] = None
-    for i in 0..<briefs.length() {
-      if briefs[i].address == owner_st {
-        st_name = Some(if briefs[i].name.length() > 0 { briefs[i].name } else { owner_st })
-        break
-      }
-    }
-    let sname = match st_name {
-      Some(sn) => sn
-      None => return None
-    }
-    let row = job_chats.of(owner_st, owner_sess)
-    let chat_j = match row {
-      Some((cid, ctitle, arch, _)) =>
-      Some(base_codec::json_obj([
-        ("id", base_codec::json_str(cid)),
-        ("title", match ctitle { Some(t) => base_codec::json_str(t); None => base_codec::Json::Null }),
-        ("archived", base_codec::json_bool(arch)),
-        ("station", base_codec::json_str(owner_st)),
-      ]))
-      None => None
-    }
-    let mine = !multi || (match row { Some((_, _, _, m)) => m; None => false })
-    Some(present::JobFrom::{ name: sname, chat: chat_j, mine: Some(mine) })
-  }
-  let ran_from = fn(sess : String) -> Option[present::JobFrom] {
-    match ran_from_read.get(sess) {
-      Some(f) => f
-      None => {
-        let f = ran_from_of(sess)
-        ran_from_read.set(sess, f)
-        f
-      }
-    }
-  }
-
-  let clock = present::PresentClock::{ now: now_ms, offset_min: self.utc_offset_min, lang: self.lang, origin: self.cloud_origin }
-  // (its words of the moment its view was last made: made again of now only as what it reads changes, the workspace's
-  // members among it, or as it is asked again at its next deadline (`#againIn`); in any minute, `present.ts` `NO_TICK`)
-  let res = self.made_value(topic, clock, fn(c : present::PresentClock) -> base_codec::Json {
-    present::long_jobs(
-      open_list,
-      c,
-      from_fn=ran_from,
-      bell_on=bell_on,
-      seen_ids=seen_ids,
-      screens=screens_list,
-      terminals=terminals_list,
-      every=every,
-    )
-  }, ticks=false, said=self.long_jobs_said(members, briefs), again=self.station_usage.long_jobs_again)
-  // (output.ts conforms it to `LongJobsView`: what a job's shape does not declare, `startedAt`, `exitCode`, is dropped)
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("LongJobsView", res), None))
-}
-
-/// What the long jobs' view reads beyond what it makes: the workspace's members, and how often each station up's chats
-/// were told changed (`views.ts` `longJobs`' `chatsOfJobs`, reading `listed(station, "chats")`).
-fn ClientCore::long_jobs_said(self : ClientCore, members : Array[base_codec::Json], briefs : Array[views::StationBrief]) -> String {
-  let moved : Array[String] = []
-  for b in briefs {
-    if b.online { moved.push(b.address + "=" + self.chat_rows_moved.get(b.address).unwrap_or(0L).to_string()) }
-  }
-  base_codec::json_stringify(base_codec::json_arr(members)) + "\u{1}" + moved.join(",")
-}
-
-/// Where a `longJobs` subscription's next moment is kept: its workspace, and apart from it 后台任务's (`every`).
-fn long_jobs_deadline_key(ws : String, every : Bool) -> String {
-  if every { ws + "\u{1}every" } else { ws }
-}
-
-fn ClientCore::arm_earliest_long_jobs_wake(self : ClientCore, now_ms : Int64, keep_scope : Option[String] = None) -> Unit {
-  let active_scopes : Array[String] = []
-  match keep_scope {
-    Some(ks) => active_scopes.push(ks)
-    None => ()
-  }
-  for t in self.all_active_topics() {
-    if t.name == "longJobs" {
-      let sc = topic_text(t, "scope")
-      let eff = long_jobs_deadline_key(if sc.length() > 0 { sc } else { self.workspace }, t.param("every") is Some(base_codec::Json::Bool(true)))
-      if !active_scopes.contains(eff) {
-        active_scopes.push(eff)
-      }
-    }
-  }
-  let mut earliest : Option[Int64] = None
-  for sc in self.station_usage.long_jobs_deadlines.keys() {
-    if !active_scopes.contains(sc) {
-      self.station_usage.long_jobs_deadlines.remove(sc)
-      continue
-    }
-    match self.station_usage.long_jobs_deadlines.get(sc) {
-      Some(target) =>
-      if target <= now_ms {
-        self.station_usage.long_jobs_deadlines.remove(sc)
-      } else {
-        earliest = match earliest {
-          None => Some(target)
-          Some(cur) => if target < cur { Some(target) } else { Some(cur) }
-        }
-      }
-      None => ()
-    }
-  }
-  match earliest {
-    None => {
-      self.station_usage.cancel_long_jobs_wake()
-      self.station_usage.long_jobs_armed_at = 0L
-      self.station_usage.long_jobs_wake_gen += 1L
-    }
-    Some(target) => {
-      if self.station_usage.long_jobs_armed_at == target && self.station_usage.long_jobs_wake_fiber.is_some() && target > now_ms {
-        return
-      }
-      self.station_usage.cancel_long_jobs_wake()
-      self.station_usage.long_jobs_armed_at = target
-      self.station_usage.long_jobs_wake_gen += 1L
-      let gen = self.station_usage.long_jobs_wake_gen
-      let epoch = self.account_epoch
-      let wait = target - now_ms
-      let delay = if wait <= 0L { 1 } else if wait > 2147483647L { 2147483647 } else { wait.to_int() }
-      self.station_usage.long_jobs_wake_fiber = Some(self.rt.fork_quiet_named("longJobs:next", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-        // timer: earliest `longJobs` deadline across all subscribed workspaces
-        effect::sleep_later_k(delay, true, fn(slept : effect::Exit[Unit]) -> Unit {
-          if slept is effect::Exit::Succeeded(_) &&
-          self.station_usage.long_jobs_wake_gen == gen &&
-          self.account_epoch == epoch {
-            self.station_usage.long_jobs_wake_fiber = None
-            self.station_usage.long_jobs_armed_at = 0L
-            self.device_touch("longJobs")
-            self.station_usage.long_jobs_again = true
-            self.push_topic_changes("longJobs")
-            self.station_usage.long_jobs_again = false
-            self.arm_earliest_long_jobs_wake(self.rt.now())
-          }
-          done(slept)
-        })
-      }))
-    }
   }
 }
 

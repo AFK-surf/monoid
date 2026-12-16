@@ -97,7 +97,7 @@ pub fn projects_page_node(v : view::View, src : sfbase::Source, core : settings:
       out.push("empty")
     } else {
       for r in s.items {
-        out.push("p/" + r.name)
+        out.push((if r.icon == "" { "p/" } else { "i/" }) + r.name)
       }
       if s.has_more {
         out.push("more")
@@ -213,6 +213,18 @@ pub fn projects_page_node(v : view::View, src : sfbase::Source, core : settings:
           sf::words_node(u, fn() { sf::t("web-main.projects.unclassified") + " " + unassigned().to_string() }, fn() { proj_summary_words }, loc="src/sfpages/projects_page.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/projects_page.pion@stillfail")
+        // (a folder made here: empty, its prompt with it; offered as the page is made where folders may be changed, no
+        // node where not)
+        if signals::untracked(fn() { folders_writable(src, here.workspace) }) {
+          let at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+          let btn = sf::button_node(box, fn() { sf::t("web-main.folders.new") }, fn() {
+            open_folder_editor(src, here.workspace, Option::None, from=match at.v {
+              Some(n) => .Node(n)
+              Option::None => .Unanchored
+            }, on_saved=fn(_) { chain.retry(src) })
+          }, tone=.Plain, icon="folder-plus", loc="src/sfpages/projects_page.pion@stillfail")
+          at.v = Some(btn)
+        }
       }, loc="src/sfpages/projects_page.pion@stillfail")
       |> ignore
     } else if key == "empty" {
@@ -265,7 +277,7 @@ pub fn projects_page_node(v : view::View, src : sfbase::Source, core : settings:
         }, loc="src/sfpages/projects_page.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/projects_page.pion@stillfail")
-    } else if key.starts_with("p/") {
+    } else if key.starts_with("p/") || key.starts_with("i/") {
       let pname = utf16::exact_view(key, start=2)
       let piece = fn() -> sf::CardPiece {
         let s = snap()
@@ -281,7 +293,11 @@ pub fn projects_page_node(v : view::View, src : sfbase::Source, core : settings:
           .padding(.Is((proj_pad_x, proj_s2_5, proj_pad_x, proj_s2_5)), loc="src/sfpages/projects_page.pion@stillfail")
           .min_height(.Is(Some(sf::theme().items.least)), loc="src/sfpages/projects_page.pion@stillfail")
           |> ignore
-          sf::icon_node(row, "folder", 15.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/projects_page.pion@stillfail") |> ignore
+          if key.starts_with("i/") {
+            folder_mark_node(row, fn() { collections::opt_map_or(collections::arr_iter(snap().items).find_first(fn(r) { r.name == pname }), "", fn(r) { r.icon }) }, 15.0)
+          } else {
+            sf::icon_node(row, "folder", 15.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/projects_page.pion@stillfail") |> ignore
+          }
           sf::words_node(row, fn() { pname }, fn() { proj_row_name }, loc="src/sfpages/projects_page.pion@stillfail")
           .grow(.Is(1.0), loc="src/sfpages/projects_page.pion@stillfail")
           .basis(.Is(Some(0.0)), loc="src/sfpages/projects_page.pion@stillfail")
@@ -756,7 +772,7 @@ pub fn project_detail_page_node(v : view::View, src : sfbase::Source, core : set
             btns.row(.Is(true), loc="src/sfpages/projects_page.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/projects_page.pion@stillfail").gap(.Is(proj_s2), loc="src/sfpages/projects_page.pion@stillfail").wraps(.Is(Some(proj_s2)), loc="src/sfpages/projects_page.pion@stillfail") |> ignore
             sf::button_node(btns, fn() { sf::t("web-pages.projects.draft_reload") }, reload_from_server, tone=sf::Tone::Plain, disabled=fn() { !detail().complete || saving.get() }, loc="src/sfpages/projects_page.pion@stillfail")
             |> ignore
-            sf::button_node(btns, fn() { sf::t("web-pages.projects.draft_overwrite") }, fn() { save_info(true) }, tone=sf::Tone::Primary, disabled=fn() { !detail().editable || !writable() || saving.get() || managing.get() }, loc="src/sfpages/projects_page.pion@stillfail")
+            sf::button_node(btns, fn() { sf::t("web-pages.projects.draft_overwrite") }, fn() { save_info(true) }, tone=sf::Tone::Primary, busy=fn() { saving.get() }, disabled=fn() { !detail().editable || !writable() || managing.get() }, loc="src/sfpages/projects_page.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/projects_page.pion@stillfail")
           |> ignore
@@ -767,7 +783,7 @@ pub fn project_detail_page_node(v : view::View, src : sfbase::Source, core : set
       }, loc="src/sfpages/projects_page.pion@stillfail")
     } else if key == "note" {
       sf::section_node(b, fn() { sf::t("web-pages.projects.note_label") }, title_after=fn(l) {
-        sf::words_node(l, fn() { note_len.get().to_string() + " / 2000" }, fn() { proj_row_count }, loc="src/sfpages/projects_page.pion@stillfail") |> ignore
+        sf::words_node(l, fn() { note_len.get().to_string() + " / " + sfbase::folder_prompt_most.to_string() }, fn() { proj_row_count }, loc="src/sfpages/projects_page.pion@stillfail") |> ignore
       }, fn(sec) {
         sf::textarea_node(sec, note_field, rows=4, most=8, placeholder=sf::t("web-pages.projects.note_placeholder"), disabled=fn() { !detail().editable || !writable() || saving.get() || managing.get() }, edited=fn(s) {
           note_len.set(utf16::len(s))
@@ -861,6 +877,12 @@ pub fn project_detail_page_node(v : view::View, src : sfbase::Source, core : set
         sec.switch_by(can_manage, fn(s2, can_edit) {
           sf::group_node(s2, fn(g) {
             sf::link_row_node(g, fn() { sf::t("web-pages.projects.merge") }, fn() { open_merge_picker(.Unanchored) }, chevron=can_edit, goes=can_edit, loc="src/sfpages/projects_page.pion@stillfail")
+            // (let go of, asked first: its chats back in none, never deleted; the page left once it is)
+            sf::link_row_node(g, fn() { sf::t("web-main.folders.delete") }, fn() {
+              if can_edit {
+                confirm_folder_delete(src, here.workspace, name, on_done=on_back)
+              }
+            }, danger=true, goes=can_edit, loc="src/sfpages/projects_page.pion@stillfail")
           }, loc="src/sfpages/projects_page.pion@stillfail")
         }, loc="src/sfpages/projects_page.pion@stillfail")
       }, loc="src/sfpages/projects_page.pion@stillfail")

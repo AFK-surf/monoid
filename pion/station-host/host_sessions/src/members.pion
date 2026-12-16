@@ -77,10 +77,29 @@ fn path_of(ask : host_mesh::MemberAsk) -> String {
 // handed on once what an archived session forwarded closed was told the plane: `drain_archived`, in order). A keyed
 // write's answer is kept by `member_once.pion` as it is given, whichever.
 fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], ask : host_mesh::MemberAsk, passwords : Option[host_passwords::PasswordsService] = None, control_fd : Int = -1, app : String = "", updates : Option[host_upkeep::UpdatesDoor] = None, previews : Option[PreviewPool] = None, etag_out : Option[Array[String]] = None, lengths : Option[TranscriptLengthsGatherer] = None) -> Option[host_http::Reply] {
+  let parts = if ask.method == "GET" { [] } else { path_of(ask).split("/") }
+  let action = if parts.length() == 4 && (parts[1] == "sessions" || parts[1] == "threads") { parts[3] } else { "" }
   match member_request_now(w,s,engine,db,jobs,owner,pool,remoting,devices,connects,moves,ask,passwords=passwords,control_fd=control_fd,app=app,updates=updates,previews=previews,etag_out=etag_out,lengths=lengths) {
     Some(r) if is_later(r) => {
       drain_archived(w,db,owner,remoting,passwords,connects,devices=devices)
-      hand_reads(owner.data)
+      if action == "archive" || action == "title" {
+        remoting.events.hand_shared_reads(owner.data)
+      } else {
+        hand_reads(owner.data)
+      }
+      None
+    }
+    Some(r) if r.status == 200 && (action == "title" || action == "closed-card") => {
+      drain_archived(w,db,owner,remoting,passwords,connects,devices=devices)
+      if owner.inbox_changed {
+        owner.inbox_changed = false
+        match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+      }
+      remoting.events.after_shared_flushed(fn(at) { answer_json_with_event(ask, r, at) })
+      None
+    }
+    Some(r) if r.status == 200 && ["pin", "hidden", "muted", "keep", "dismissed"].contains(action) => {
+      answer_json_with_event(ask, r, remoting.events.event_head())
       None
     }
     other => other
@@ -164,8 +183,8 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   if path == "/move" || path == "/move/back" || path == "/move/stop" || path == "/moved" || path == "/retire" || path == "/retire/preview" || path == "/retire/again" {
     let m = match moves { Some(m) => m; None => return Some(said(404,"moving chats is not available on this station")) }
     // (what retiring would move, and retiring: the workspace's owners and admins alone, copies.ts)
-    if path.starts_with("/retire") && ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(coded(403,"only the workspace's owners and admins retire a station","station.refused.retire.managersOnly")) }
-    if ask.method == "POST" && ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(said(403,host_upkeep::config_lang(w,owner.data).tr("station.move.managersOnly",[]))) }
+    if path.starts_with("/retire") && !ask.viewer.manages() { return Some(coded(403,"only the workspace's owners and admins retire a station","station.refused.retire.managersOnly")) }
+    if ask.method == "POST" && !ask.viewer.manages() { return Some(said(403,host_upkeep::config_lang(w,owner.data).tr("station.move.managersOnly",[]))) }
     let job = MoveAsked(MemberMove::{moves:m,ask:ask,path:path,query:query})
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
   }
@@ -173,7 +192,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
   // maintenance: connects/workspace.ts)
   if ask.method == "POST" && (path == "/connects/takeover" || path == "/connects/drain") {
     let m = match moves { Some(m) => m; None => return Some(said(404,"taking connects over is not available on this station")) }
-    if ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(coded(403,"only the workspace's owners and admins do that","station.refused.workspace.managersOnly")) }
+    if !ask.viewer.manages() { return Some(coded(403,"only the workspace's owners and admins do that","station.refused.workspace.managersOnly")) }
     let job = MoveAsked(MemberMove::{moves:m,ask:ask,path:path,query:query})
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
   }
@@ -205,20 +224,23 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
     match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
       Ok(at) => {
         let action = if path == "/projects/merge" { "merge" } else { "rename" }
-        let job = ProjectRenameAsked(MemberProjectRename::{data:owner.data,home_dir:at.home,home_ws:home_workspace(w,owner.data),self_id:at.me,events:remoting.events,plane:remoting.plane,rename_locks:remoting.rename_locks,ask:ask,action:action})
+        let job = ProjectRenameAsked(MemberProjectRename::{data:owner.data,home_dir:at.home,home_ws:home_workspace(w,owner.data),self_id:at.me,events:remoting.events,box:owner.box,plane:remoting.plane,rename_locks:remoting.rename_locks,ask:ask,action:action})
         return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
       }
       Err(e) => return Some(said(503,e))
     }
   }
-  if path == "/projects/info" || path == "/preset-projects" || path == "/tags/rename" || path == "/tags/delete" || (path.starts_with("/threads/") && path.ends_with("/classification")) || (path.starts_with("/threads/") && path.ends_with("/resolve")) {
+  if ask.method == "POST" && path == "/projects/organize-plan" {
+    return member_organize(w,db,owner,pool,ask)
+  }
+  if path == "/projects/info" || path == "/threads/batch-classify" || (ask.method == "DELETE" && path.starts_with("/projects/") && path.split("/").length() == 3) || path == "/preset-projects" || path == "/tags/rename" || path == "/tags/delete" || (path.starts_with("/threads/") && path.ends_with("/classification")) || (path.starts_with("/threads/") && path.ends_with("/resolve")) {
     match presets_at(w,owner.data,Some(ask.viewer.workspace)) {
       Ok(at) => {
         let ws = if ask.viewer.workspace != "" { ask.viewer.workspace } else { at.address.split("/")[0] }
         let is_rig = (path == "/tags/rename" || path == "/tags/delete") && (is_rig_station(w,owner.data) || (ws != "" && match host_devices::sqlite_workspace_is_rig(owner.data + "/stillfail.db",ws) { Ok(true) => true; _ => false }))
         let answered = if path == "/preset-projects" {
           preset_projects_route(db,remoting.events,at.home,home_workspace(w,owner.data),ask.viewer,ask.method,ask.body)
-        } else { projects_route(db,remoting.events,at.home,ws,ask.method,path,ask.body,clock_now_ms(w),viewer=Some(ask.viewer),home_ws=home_workspace(w,owner.data),is_rig=is_rig) }
+        } else { projects_route(db,remoting.events,at.home,ws,ask.method,path,ask.body,clock_now_ms(w),viewer=Some(ask.viewer),home_ws=home_workspace(w,owner.data),is_rig=is_rig,only_if_empty=query_param(ask.path,"onlyIfEmpty") == Some("true"),if_updated_at=query_param(ask.path,"ifUpdatedAt")) }
         match answered { Some(r) => return Some(r); None => () }
       }
       Err(e) => return Some(said(503,e))
@@ -378,13 +400,15 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("POST",4) if key != "" && parts[3] == "evict" => { evict_idle(owner,key); reply(200,"{\"ok\":true}") }
     ("POST",4) if key != "" && parts[3] == "compact" => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e.text()) }
     ("POST",4) if key != "" && parts[3] == "retry" => match retry_failed(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
-    ("POST", 4) if key != "" && parts[3] == "settings" =>
-    match configure_settings_db(Some(w), db, owner, key, ask.json(), clock_now_ms(w)) {
-      Ok((v, eff)) => {
-        after_session_configured(w, s, engine, db, owner, key, eff, now_switch=true)
-        reply(200, base_codec::json_stringify(v))
+    ("POST", 4) if key != "" && parts[3] == "settings" => {
+      let by = if viewer.email != "" { viewer.email } else { viewer.sub }
+      match configure_settings_db(Some(w), db, owner, key, ask.json(), clock_now_ms(w), by=by) {
+        Ok((v, eff)) => {
+          after_session_configured(w, s, engine, db, owner, key, eff, now_switch=true)
+          reply(200, base_codec::json_stringify(v))
+        }
+        Err(e) => settings_refused(e.message, ask.json())
       }
-      Err(e) => settings_refused(e.message, ask.json())
     }
     // (read by the reader's own readops, its window as asked: `member_read`)
     ("GET",4) if thread != "" && parts[3] == "entries" => { record_owner_active(owner,author,clock_now_ms(w),ws=viewer.workspace); read_later(owner,ask,LaneAsked::Route(path,query,None),wait=read_wait_of(path,query)) }

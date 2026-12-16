@@ -1,3 +1,5 @@
+import { requiresOneway } from "../station-caps";
+import { parseCaps } from "./orgs";
 import type { Env } from "../env";
 import { denied, nowSeconds } from "../auth";
 import { header } from "../compat";
@@ -9,7 +11,7 @@ import { MAX_RELAYS, parseRelays, relays, relayUrls, sameUrl, WAY_KINDS, waysOf 
 import type { AccountEvent, Role, StationEvent } from "../types";
 import { DirectoryOutbox, type Target } from "./outbox";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { CLOSE, EVENTS_PROTOCOLS, LIST, MANAGERS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, sockets, type Attachment, type Delivery, type PersonLockAsk } from "./types";
+import { CLOSE, EVENTS_PROTOCOLS, LIST, MANAGERS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, sockets, type Attachment, type Delivery, type OutboxKind, type PersonLockAsk } from "./types";
 
 // ── notifications, deliveries, sockets, and presence ────────────────────
 
@@ -29,12 +31,12 @@ function eventMentionsKey(ev: Record<string, unknown>, key: string): boolean {
  * dispatch, including legacy queued rows): any `workspace` frame mentioning it is downgraded to a plain refresh hint.
  */
 function sanitizeAccountFrame(raw: string): string {
-  if (!raw.includes("station_memberships")) return raw;
+  if (!raw.includes("station_memberships") && !raw.includes("multi_workspace_warnings")) return raw;
   try {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return raw;
     const ev = parsed as Record<string, unknown>;
-    if (ev.type === "workspace" && typeof ev.id === "string" && eventMentionsKey(ev, "station_memberships")) {
+    if (ev.type === "workspace" && typeof ev.id === "string" && (eventMentionsKey(ev, "station_memberships") || eventMentionsKey(ev, "multi_workspace_warnings"))) {
       return JSON.stringify({ type: "workspace", id: ev.id });
     }
   } catch {
@@ -212,7 +214,7 @@ export class DirectorySockets {
   }
 
   /** `always`: whether or not it holds a socket (what its object keeps: an account's test channel, a station let go). */
-  deliver(kind: "account" | "station", key: string, body: Delivery, how: { urgent?: boolean; always?: boolean } = {}): void {
+  deliver(kind: OutboxKind, key: string, body: Delivery, how: { urgent?: boolean; always?: boolean } = {}): void {
     if (!how.always && !this.#db.one("SELECT 1 AS x FROM live WHERE kind = ? AND key = ?", kind, key)) return;
     this.#db.run("INSERT INTO outbox (kind, key, body) VALUES (?, ?, ?)", kind, key, JSON.stringify(body));
     this.#soon ??= Promise.resolve().then(() => {
@@ -260,11 +262,12 @@ export class DirectorySockets {
           const bodies = group.map((r) => JSON.parse(r.body as string) as Delivery);
           const beta = [...bodies].reverse().find((b) => b.beta !== undefined)?.beta;
           const rawFrames = bodies.flatMap((b) => b.frames ?? []);
-          const body: Delivery = {
+          const body: Delivery = kind === "org_audit" ? { audit: bodies.flatMap((b) => b.audit ?? []) } : {
             frames: kind === "account" ? this.#authorizeAccountFrames(key, rawFrames) : rawFrames,
             ...(beta === undefined ? {} : { beta }),
             // Tried again, a station is told its state too: what was told late is then followed by all of it as it is.
             // Made as it is sent, so the station need not ask for it.
+            ...(bodies.some((b) => b.capsChanged) ? { capsChanged: true as const } : {}),
             ...(bodies.some((b) => b.state) || (kind === "station" && previous > 0) ? { state: true as const, frame: this.frame(key) } : {}),
           };
           gen = this.#db.one("SELECT gen FROM live WHERE kind = ? AND key = ?", kind, key)?.gen as number | undefined;
@@ -575,13 +578,16 @@ export class DirectorySockets {
       return new Response(null, { status: 101, webSocket: pair[0], headers: { "sec-websocket-protocol": header(request, "protocol") ?? EVENTS_PROTOCOLS[0] } });
     }
     const station = header(request, "station")!;
-    if (!this.#host.isStation(station)) return Response.json({ error: "station_removed" }, { status: 404 });
+    if (!this.#host.isStation(station) && !this.#db.managedStation(station)) return Response.json({ error: "station_removed" }, { status: 404 });
     // One socket per station: a reconnect replaces the one it gave up on.
     for (const old of this.presence(station)) this.drop(old, CLOSE.replaced, "replaced");
     this.#db.run("UPDATE stations SET last_seen = ?, version = COALESCE(?, version) WHERE id = ?", nowSeconds(), header(request, "version"), station);
+    this.#db.recordStationCaps(station, header(request, "caps") ?? "", this.#host);
+    const frame = this.frame(station);
+    if (frame === null) return Response.json({ error: "station_removed" }, { status: 404 });
     this.#db.ctx.acceptWebSocket(pair[1], [`station:${station}`]);
-    pair[1].serializeAttachment({ station, at: Date.now() } satisfies Attachment);
-    this.sendState(station);
+    pair[1].serializeAttachment({ station, caps: header(request, "caps") ?? "", at: Date.now() } satisfies Attachment);
+    pair[1].send(frame);
     // Its relay token (grants.ts), given again as it connects again.
     const relayToken = await relayTokenFrame(this.#db.env, station);
     if (pair[1].readyState === WebSocket.OPEN) pair[1].send(relayToken);
@@ -617,12 +623,19 @@ export class DirectorySockets {
    * says at the top is of the station's home, as it was when a station was in one workspace (all a station from before
    * several knows); `workspaces`, each other one it is in, with its own peers, revocations and lock head.
    */
-  sendState(station: string, urgent = false): void {
-    this.deliver("station", station, { state: true }, { urgent });
+  sendState(station: string, urgent = false, capsChanged = false): void {
+    this.deliver("station", station, { state: true, ...(capsChanged ? { capsChanged: true } : {}) }, { urgent });
     const open = this.presence(station);
     if (!open.length) return;
     const frame = this.frame(station);
-    if (frame !== null) for (const ws of open) ws.send(frame);
+    if (frame === null) {
+      for (const ws of open) this.drop(ws, CLOSE.removed, "station_removed");
+      return;
+    }
+    for (const ws of open) {
+      if (requiresOneway(frame) && (ws.deserializeAttachment() as { caps?: string }).caps !== "org-oneway") this.drop(ws, CLOSE.replaced, "station capabilities changed");
+      else ws.send(frame);
+    }
     for (const ws of open) void this.#member(ws, station, frame);
   }
 
@@ -636,9 +649,20 @@ export class DirectorySockets {
 
   /** A station's state frame (#sendState); null for one in no workspace. */
   frame(station: string): string | null {
-    const found = this.#db.rows(`SELECT m.workspace, w.name AS workspace_name, w.emoji AS workspace_emoji, w.icon AS workspace_icon, m.name, w.relays, w.ways_off, w.hub_enabled, m.rig, m.enrolled_by FROM station_members m JOIN workspaces w ON w.id = m.workspace
-      WHERE m.station = ? ORDER BY (m.rig IS NOT NULL), m.enrolled_at, m.rowid`, station);
-    if (!found.length) return null;
+    const owner = this.#db.one("SELECT o.id, o.name, o.status, o.allow_external_xshare FROM org_stations s JOIN orgs o ON o.id = s.org WHERE s.station = ?", station);
+    const org = owner && { id: owner.id, name: owner.name, managed: true, allow_external_xshare: owner.allow_external_xshare === 1,
+      workspaces: this.#db.rows("SELECT id FROM workspaces WHERE org = ? ORDER BY id", owner.id).map((r) => r.id) };
+    const capable = owner && this.#db.stationHasOrgOneway(station);
+    const oneWay = owner?.status === "active" && capable;
+    const found = this.#db.rows(`SELECT m.access, m.caps, m.workspace, w.name AS workspace_name, w.emoji AS workspace_emoji, w.icon AS workspace_icon, m.name, w.relays, w.ways_off, w.hub_enabled, m.rig, m.enrolled_by FROM station_members m JOIN workspaces w ON w.id = m.workspace
+      WHERE m.station = ? AND (m.access IS NOT 'oneway' OR w.org = ?)
+      ORDER BY (m.rig IS NOT NULL OR m.access IS 'oneway'), m.enrolled_at, m.rowid`, station, oneWay ? owner.id : null);
+    if (!found.length) {
+      // An organization still owns a suspended or unbound station. Withdraw the last binding without marking it removed.
+      if (!capable) return null;
+      return JSON.stringify({ type: "state", org, workspace: "", workspace_name: "", peers: [], workspaces: [], revocations: [],
+        origin: this.#db.env.PUBLIC_ORIGIN, ...relays(this.#db.relays(this.#host.meshRelays()), true), grant_keys: grantKeys(this.#db.env) });
+    }
     const since = nowSeconds() - REVOCATION_DAYS * 86400;
     // The rigs apart from the stations (`rigs`): a station from before them reads no such field and so takes no rig
     // for a station (which it would let ask anything of it). A rig is told the stations (they alone ask of it), not
@@ -649,14 +673,14 @@ export class DirectorySockets {
     const told = relays(this.#db.relays(this.#host.meshRelays()), true);
     const ours = told.relay_urls.map(sameUrl);
     const theirs = (raw: unknown) => parseRelays(raw).filter((u) => !ours.includes(sameUrl(u)));
-    const hub = this.#host.stationHubFor(found as Array<{ workspace: unknown; rig: unknown; hub_enabled: unknown }>);
-    const [home, ...joined] = found.map(({ relays: wsRelays, ways_off, hub_enabled: _hubEnabled, rig, enrolled_by, workspace_emoji, workspace_icon, ...row }) => ({
+    const hub = this.#host.stationHubFor(found as Array<{ workspace: unknown; rig: unknown; access?: unknown; hub_enabled: unknown }>);
+    const [home, ...joined] = found.map(({ access, caps, relays: wsRelays, ways_off, hub_enabled: _hubEnabled, rig, enrolled_by, workspace_emoji, workspace_icon, ...row }) => ({
       ...(row as { workspace: string; workspace_name: string; name: string }),
       ...(typeof workspace_emoji === "string" && workspace_emoji !== "" ? { workspace_emoji } : {}),
       ...(typeof workspace_icon === "string" && workspace_icon !== "" ? { workspace_icon } : {}),
       ways: { relays: theirs(wsRelays), off: parseRelays(ways_off) },
-      peers: this.#db.rows("SELECT m.station AS id, m.name, s.version FROM station_members m LEFT JOIN stations s ON s.id = m.station WHERE m.workspace = ? AND m.rig IS NULL ORDER BY m.enrolled_at, m.rowid", row.workspace),
-      ...(rig === 1 ? { rig: { owner: enrolled_by as string } } : this.#db.rigsTold(row.workspace as string)),
+      peers: this.#db.rows("SELECT m.station AS id, m.name, s.version FROM station_members m LEFT JOIN stations s ON s.id = m.station WHERE m.workspace = ? AND m.rig IS NULL AND m.access IS NOT 'oneway' ORDER BY m.enrolled_at, m.rowid", row.workspace),
+      ...(access === "oneway" ? { access, caps: parseCaps(caps), membership_excluded: true } : rig === 1 ? { rig: { owner: enrolled_by as string } } : this.#db.rigsTold(row.workspace as string)),
       revocations: this.#db.rows("SELECT kind, id, at FROM revocations WHERE workspace = ? AND at >= ?", row.workspace, since),
       lock: this.#host.lockHead(row.workspace as string),
       ...(this.#host.locked(row.workspace as string) ? { locked: true } : {}),
@@ -678,7 +702,7 @@ export class DirectorySockets {
         relay_urls.push(url);
       }
     }
-    return JSON.stringify({ type: "state", peers, ...row, origin: this.#db.env.PUBLIC_ORIGIN, ...told, relay_urls, stillfail_relays, grant_keys: grantKeys(this.#db.env), revocations, lock, workspaces: joined, ...(hub ? { hub } : {}) });
+    return JSON.stringify({ type: "state", ...(org ? { org } : {}), peers, ...row, origin: this.#db.env.PUBLIC_ORIGIN, ...told, relay_urls, stillfail_relays, grant_keys: grantKeys(this.#db.env), revocations, lock, workspaces: joined, ...(hub ? { hub } : {}) });
   }
 
   #offline(station: string): void {
@@ -733,7 +757,7 @@ export class DirectorySockets {
       // (a `moved` it will not take, `handover_disabled`: answered with nothing, since its head said again would only have
       // the station put the same entries once more, for ever)
       await this.#host.appendLockInternal(workspace, body.entries).catch((error) => {
-        if (!(error instanceof Error && error.message === "handover_disabled")) this.sendState(station);
+        if (!(error instanceof Error && (error.message === "handover_disabled" || error.message === "org_managed_no_lock"))) this.sendState(station);
       });
     } else if (body.type === "person_lock.get") {
       const valid = this.authorizePersonLockAsks(station, message);

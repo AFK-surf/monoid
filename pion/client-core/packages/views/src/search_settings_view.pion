@@ -77,11 +77,12 @@ fn station_offline_note_ssv(briefs : Array[StationBrief], lang : String = "zh") 
   }
 }
 
-pub fn search_chat_item(station : String, station_name : String, id : String, thread : Option[Int], last_active : Int64, doc : base_codec::Json) -> base_codec::Json {
+pub fn search_chat_item(station : String, station_name : String, id : String, thread : Option[Int], last_active : Int64, doc : base_codec::Json, lang : String) -> base_codec::Json {
+  let (title, untitled) = chat_row_title_with_flag(doc, lang)
   let fields = [
     ("id", base_codec::json_str(id)),
     ("session", base_codec::json_str(j_opt_str(doc, "session").unwrap_or(id))),
-    ("title", base_codec::json_str(j_opt_str(doc, "title").unwrap_or(id))),
+    ("title", base_codec::json_str(title)),
     ("agents", base_codec::json_arr(j_arr(doc, "agents"))),
     ("unread", base_codec::json_bool(j_bool(doc, "unread"))),
     ("station", base_codec::json_str(station)),
@@ -90,6 +91,9 @@ pub fn search_chat_item(station : String, station_name : String, id : String, th
   ]
   push_opt_int(fields, "thread", thread)
   push_opt_bool(fields, "hidden", j_opt_bool(doc, "hidden"))
+  if untitled {
+    fields.push(("untitled", base_codec::json_bool(true)))
+  }
   base_codec::json_obj(fields)
 }
 
@@ -106,14 +110,20 @@ pub fn search_message_chat(
 ) -> base_codec::Json {
   let raw = nv_set(doc, "thread", base_codec::json_int(thread))
   let (chat, _, _, _, _) = build_listed_chat(
-    brief, multi_station, id, raw, pinned_at, last_active, empty_change_overlay(), false, marks,
+    brief, multi_station, id, raw, pinned_at, last_active, empty_change_overlay(), marks,
     db_unread=unread, lang=lang,
   )
   row_record_taken(chat, raw)
 }
 
+/// What a search finds a chat's title by: the name it was given or made of it, `""` where no one named it (never the
+/// new chat's words it is shown with).
+fn search_title_of(doc : base_codec::Json, lang : String) -> String {
+  chat_row_title_opt(doc, lang).unwrap_or("")
+}
+
 pub fn listed_search_rank(doc : base_codec::Json, station_name : String, words : Array[String], lang : String) -> Int {
-  let title = listed_chat_title(doc, lang)
+  let title = search_title_of(doc, lang)
   if contains_all_words_ssv(title, words) {
     return 2
   }
@@ -146,7 +156,7 @@ pub fn listed_search_rank(doc : base_codec::Json, station_name : String, words :
 pub fn listed_search_find(
   station : String, id : String, thread : Option[Int], last_active : Int64, doc : base_codec::Json, lang : String,
 ) -> store::ChatFindMade {
-  let title = listed_chat_title(doc, lang)
+  let title = search_title_of(doc, lang)
   let (_, origin) = listed_chat_origin(doc, lang)
   let parts = [origin.unwrap_or("")]
   match base_codec::json_get(doc, "last") {
@@ -188,7 +198,7 @@ pub fn listed_search_find(
     Some(base_codec::Json::Num(n, _)) => n == 1.0
     _ => false
   }
-  let untitled = chat_row_title_opt(doc, lang).is_none()
+  let untitled = title.length() == 0
   let has_origin = match base_codec::json_get(doc, "origin") {
     Some(base_codec::Json::Null) | None => false
     _ => true
@@ -306,7 +316,8 @@ pub fn RowsMemo::shown_title_keys(
     if !key.starts_with(prefix) || found.contains(key) { continue }
     let entry = match self.rows.get(key) { Some(e) => e; None => continue }
     let station = j_str(entry.row, "station")
-    if entry.archived || !stations.contains(station) || !contains_all_words_ssv(j_str(entry.row, "title"), words) {
+    // (a row shown as a new chat: no title to find it by)
+    if entry.archived || !stations.contains(station) || j_bool(entry.row, "untitled") || !contains_all_words_ssv(j_str(entry.row, "title"), words) {
       continue
     }
     candidates.push((entry.last_active, station, j_str(entry.row, "id")))
@@ -678,7 +689,7 @@ pub fn project_search(
     for pair in shown {
       let (h, doc) = pair
       let brief = match station_brief_map.get(h.station) { Some(b) => b; None => continue }
-      let item = search_chat_item(h.station, brief.name, h.id, h.thread, h.last_active, doc)
+      let item = search_chat_item(h.station, brief.name, h.id, h.thread, h.last_active, doc, lang)
       items_out.push(match show_chat { Some(show) => show(h, doc, item); None => item })
     }
   }
@@ -909,104 +920,20 @@ pub fn project_chat_search(
   ]))
 }
 
-/// Project `settings` topic (`settings.ts` + `workspace_pref`):
-/// combines automatic decisions summary, archive review hints, and persisted workspace preferences.
+/// Project `settings` topic (`settings.ts` + `workspace_pref`): the workspace's persisted preferences (none where
+/// `ws_scope` is "", a workspace not read).
 pub fn project_settings(
   db : sql::Sql,
   ws_scope : String,
   viewer_sub : String = "",
-  allow_station : Option[(String) -> Bool] = None,
-  include_workspace_doc : Bool = true,
-  lang : String = "zh",
-  online_station : Option[(String) -> Bool] = None,
 ) -> sql::SqlResult[base_codec::Json] {
-  let st_rows = if include_workspace_doc {
-    match store::workspace_page_documents(db, ws_scope, "settings") {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rs) => rs
-    }
-  } else {
-    []
-  }
-  let prefix = if ws_scope.length() > 0 { ws_scope + "/" } else { "" }
-  let mut decisions_on = 0
-  let review_on : Array[String] = []
-  let review_off : Array[String] = []
-  for i in 0..<st_rows.length() {
-    let r = st_rows[i]
-    if prefix.length() > 0 && !r.address.starts_with(prefix) {
-      continue
-    }
-    match allow_station {
-      Some(pred) => if !pred(r.address) { continue }
-      None => ()
-    }
-    let doc = parse_json_or_null(r.json)
-    let online = match online_station {
-      Some(is_online) => is_online(r.address)
-      None => match base_codec::json_get(doc, "online") {
-        Some(base_codec::Json::Bool(b)) => b
-        _ => true
-      }
-    }
-    let sname = match j_opt_str(doc, "name") {
-      Some(nm) => nm
-      None => r.address
-    }
-    let ov = match base_codec::json_get(doc, "overview") {
-      Some(o) => o
-      None => doc
-    }
-    let ad = match base_codec::json_get(ov, "automaticDecisions") {
-      Some(x) => x
-      None => base_codec::json_null()
-    }
-    let ad_settings = match base_codec::json_get(ad, "settings") {
-      Some(x) => x
-      None => base_codec::json_null()
-    }
-    let comp = match base_codec::json_get(ad_settings, "completion") {
-      Some(x) => x
-      None => base_codec::json_null()
-    }
-    let review_enabled = j_bool(comp, "enabled")
-    if review_enabled {
-      decisions_on += 1
-    }
-    if online {
-      if review_enabled {
-        review_on.push(sname)
-      } else {
-        review_off.push(sname)
-      }
-    }
-  }
-  let decisions_text = if decisions_on > 0 {
-    i18n::tr(lang, "core-views.settings.decisions.on", [("n", decisions_on.to_string())])
-  } else {
-    i18n::tr(lang, "core-views.settings.decisions.off")
-  }
-  let (hint_no_review, hint_review_text) = if review_off.length() == 0 {
-    (false, "")
-  } else if review_on.length() == 0 {
-    (true, i18n::tr(lang, "web-pages.archiving.hintNoReview"))
-  } else {
-    (
-      false,
-      i18n::tr(
-        lang,
-        "web-pages.archiving.hintSomeReview",
-        [("on", join_names_ssv(review_on, "、")), ("off", join_names_ssv(review_off, "、"))],
-      ),
-    )
-  }
   // Read persisted progress preferences (`workspace_pref(ws, "progressPrefs")`) aligned with
   // TS `views/progress.ts:40-45` (`{sub, progress: {minutes, strength, rev, at}, owed, met}`)
   // and `progress-prefs.ts:15,26-33` (`PROGRESS_DEFAULT` fallback).
   let mut progress_minutes = 10
   let mut progress_strength = "require"
   let mut progress_seq = 1L
-  if include_workspace_doc && ws_scope.length() > 0 {
+  if ws_scope.length() > 0 {
     match store::get_workspace_pref(db, ws_scope, "progressPrefs") {
       sql::SqlResult::Ok(Some(raw_pp)) => {
         let pp = parse_json_or_null(raw_pp)
@@ -1084,10 +1011,6 @@ pub fn project_settings(
     }
   }
   sql::SqlResult::Ok(base_codec::json_obj([
-    ("decisionsOn", base_codec::json_int(decisions_on)),
-    ("decisionsText", base_codec::json_str(decisions_text)),
-    ("hintNoReview", base_codec::json_bool(hint_no_review)),
-    ("hintReviewText", base_codec::json_str(hint_review_text)),
     ("progressMinutes", base_codec::json_int(progress_minutes)),
     ("progressStrength", base_codec::json_str(progress_strength)),
     ("progressSeq", base_codec::json_int64(progress_seq)),
@@ -1292,6 +1215,7 @@ pub fn project_station_updates(
   allow_station : Option[(String) -> Bool] = None,
   is_online : Option[(String) -> Bool] = None,
   lang : String = "zh",
+  shown_software : Option[(String, base_codec::Json) -> base_codec::Json] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   if !workspace_manages_ssv(db, ws_scope) {
     return sql::SqlResult::Ok(base_codec::json_obj([
@@ -1327,7 +1251,11 @@ pub fn project_station_updates(
       Some(nm) => nm
       None => r.address
     }
-    let sw = extract_station_software_ssv(doc)
+    // (as it is shown: an update asked here under way from the press, `shown_software`)
+    let sw = match shown_software {
+      Some(f) => f(r.address, extract_station_software_ssv(doc))
+      None => extract_station_software_ssv(doc)
+    }
     if !j_bool(sw, "updatable") {
       continue
     }

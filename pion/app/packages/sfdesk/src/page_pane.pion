@@ -141,6 +141,7 @@ fn pane_stack(v : view::View, src : sfbase::Source, tips : sf::TipLayer) -> Unit
   sfbase::configure_wide_kept_left_limits(src)
   ui::nav_flat_view(v, sfbase::app.nav, fn(_c, _p) { }, fn(p) { (fold_goes.ready)(p) }, fold_goes.most, bg=fn() { 0L }, stacks=fn() { false }, made=fn(p) { pane_made(src, p, tips) }, shown=fn(ks) {
     fold_goes.shown = ks
+    fold_goes.shown_head.set(collections::arr_get(ks, 0))
     shown_keys.set(ks)
   }, keeps_left=fn(p) { sfbase::wide_page_left_key(src, p) }, keeps_made=true)
   |> ignore
@@ -148,7 +149,7 @@ fn pane_stack(v : view::View, src : sfbase::Source, tips : sf::TipLayer) -> Unit
 
 ///|
 /// The pages of the library's made once as nodes in the pane off the tape (Large), in the place of their old view
-/// (nav_flat_view's `made`): 关于, 记忆, 更新日志, 一台 station 的记忆; 归档, a station's own archiving, 自动决策; 用量,
+/// (nav_flat_view's `made`): 关于, 记忆, 更新日志, 一台 station 的记忆; 归档, a station's own archiving; 用量,
 /// 价目表; a chat (and the new chat that becomes it), its old view in it as yet (chat_page_made). Laid out by the width the frame gives the pane (the window's less the block's column where its move goes:
 /// fold_target's, never what the page last laid out), narrow or wide (page_node), each made again only as that
 /// arrangement changes. What the old view's island did for the page done by its node (pane_made_host).
@@ -169,7 +170,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
             let here = fn() { settings::here_of(core, w.id, w.name) }
             settings::frame(core, signals::untracked(here))
             // (a dialog a fixture's mode puts up over its page, before the page is made: setting_page's)
-            settings_fixture(src, core)
+            run_settings_fixture(src, core)
             pane_made_host(p, src, k)
             // (back over it only under another settings page or a place of the rail's: setting_page's; a place of the
             // rail's itself, none, whatever is under it: place_page's; its words read as they are said, in the
@@ -183,7 +184,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
                 },
                 // (the new 远程's launchpad names itself in its own title at its top: under the window's own buttons'
                 // band where they are the app's, never under them)
-                top: if page() == sfbase::Page::Place("remote") && sfbase::remote_workspace_on_now() && ui::window_keys_own_now() { sf::window_keys_band } else { 0.0 },
+                top: if page() == sfbase::Page::Place("remote") && sfbase::remote_workspace_on_now() && ui::window_keys_own_now() { sf::window_keys_band_now() } else { 0.0 },
                 foot: 0.0,
                 named: false,
               }
@@ -384,10 +385,6 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("progress", fn(a, core, here, _stint, frame, width) {
       sfpages::progress_node(a, core, here, on_back=core.pop, frame=frame, width=width)
     })
-    .Setting(.AutoDecisions) =>
-    made("auto-decisions", fn(a, core, here, _stint, frame, width) {
-      sfpages::decisions_node(a, core, here, on_back=core.pop, frame=frame, width=width, tips=tips)
-    })
     // (by its station: another station's another page, not this one become it)
     // (by its station: another station's another page, not this one become it)
     .Setting(.StationArchiving(st)) =>
@@ -425,10 +422,6 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     .Setting(.MemoryDoc(address, skill, at)) =>
     made("memory-doc/" + address + "/" + skill + "/" + at.to_string(), fn(a, core, here, _stint, frame, width) {
       sfpages::memory_doc_node(a, core, here, address, skill, at, on_back=core.pop, frame=frame, width=width)
-    })
-    .Setting(.AutoPolicy(st)) =>
-    made("auto-policy/" + st, fn(a, core, here, _stint, frame, width) {
-      sfpages::policy_node(a, core, here, st, on_back=core.pop, frame=frame, width=width)
     })
     .Setting(.Appearance) =>
     made("appearance", fn(a, core, _here, _stint, frame, width) { sfpages::appearance_node(a, core, on_back=core.pop, frame=frame, width=width) })
@@ -571,10 +564,6 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("connect/" + station + "/" + id, fn(a, core, here, stint, frame, width) {
       sfpages::connect_node(a, src, core, here, station, id, on_back=core.pop, frame=frame, stint=stint, width=width, tips=tips)
     })
-    .Setting(.AutoCompletion) =>
-    made("auto-completion", fn(a, core, here, _stint, frame, width) {
-      sfpages::completion_node(a, core, here, on_back=core.pop, frame=frame, width=width, tips=tips)
-    })
     .Setting(.Usage) =>
     made("usage", fn(a, core, here, _stint, frame, width) {
       sfpages::usage_node(a, core, src, here, on_back=core.pop, frame=frame, width=width, tips=tips)
@@ -649,7 +638,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
 
 ///|
 /// Where a chat's bar in the pane off the tape keeps clear at its ends (chat_bar_wide_node's, node `n` its page's): as a
-/// page's bar there (page_bar_room), where the block's move has it as the bar is drawn (fold_along's, as
+/// page's bar there (page_bar_room), where the block's committed move has it as the bar is drawn (`fold_committed`'s, as
 /// pane_aside_at's): its start past the rail and the window's buttons as the block is closed, its margins while it is
 /// shown a while; its end at the window's corner while no panel is open beside it (window_end_in: its buttons'
 /// corner the window's, followed), clear of a corner too square for ⌘F's field (a capsule: window_corner_past), the
@@ -659,10 +648,7 @@ fn pane_chat_bar_ends(src : sfbase::Source, n : view::View, page? : () -> Option
 
   let look = fn() {
     match sfbase::workspace_in_view(src).0 {
-      Some(w) => {
-        let (_, now) = fold_target(src, w, n.window_w())
-        Some(fold_along(fold_drawn_at(n), now))
-      }
+      Some(w) => Some(fold_committed(fold_drawn_at(n), src, w, n.window_w()).1)
       Option::None => Option::None
     }
   }
@@ -828,10 +814,7 @@ fn pane_made_chat(col : view::View, k : Int) -> Unit {
 /// it), where the block's move has it then.
 fn pane_aside_at(src : sfbase::Source, n : view::View) -> Double {
   match sfbase::workspace_in_view(src).0 {
-    Some(w) => {
-      let (_, now) = fold_target(src, w, n.window_w())
-      fold_along(fold_drawn_at(n), now).aside
-    }
+    Some(w) => fold_committed(fold_drawn_at(n), src, w, n.window_w()).1.aside
     Option::None => 0.0
   }
 }
@@ -887,9 +870,8 @@ fn pane_chat_narrower(src : sfbase::Source, n : view::View, serial : Int) -> sfb
 fn pane_fold_held(src : sfbase::Source, n : view::View, serial : Int) -> sfbase::ColumnLaid {
   let ww = n.window_w()
   guard sfbase::workspace_in_view(src).0 is Some(w) else { return sfbase::ColumnLaid::{ by: 0.0, across: 0.0, laid: ww, toward: ww, toward_by: 0.0 } }
-  let (_, now) = fold_target(src, w, ww)
   let t = fold_drawn_at(n)
-  let pane = ww - fold_along(t, now).col
+  let pane = ww - fold_committed(t, src, w, ww).1.col
   guard sfbase::app.nav.page_of(serial) is Some((.Chat(_), _)) else { return sfbase::ColumnLaid::{ by: 0.0, across: 0.0, laid: pane, toward: pane, toward_by: 0.0 } }
   // (what of the pane the chat's page does not have: its side panel's column beside it, as it is at that moment)
   let beside = pane - pane_page_w(src, n, serial, pane)
@@ -917,10 +899,7 @@ fn pane_page_w(src : sfbase::Source, n : view::View, serial : Int, pane : Double
 fn pane_w_at(src : sfbase::Source, n : view::View) -> Double {
   let ww = n.window_w()
   match sfbase::workspace_in_view(src).0 {
-    Some(w) => {
-      let (_, now) = fold_target(src, w, ww)
-      ww - fold_along(fold_drawn_at(n), now).col
-    }
+    Some(w) => ww - fold_committed(fold_drawn_at(n), src, w, ww).1.col
     Option::None => ww
   }
 }

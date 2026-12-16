@@ -43,6 +43,8 @@ struct InputBatch {
   // and given to no agent; a batch holds either these or messages, never both, as each came (hub.ts `deliver`): what
   // came after them waits until they are done.
   commands : Array[(InputMark, ThreadCommand)]
+  // Remote connect `(connect, author)` pairs whose person name missed memory when formatting this batch.
+  unresolved_remote_users : Array[(String, String)]
 }
 
 fn is_pasted_text_name(name : String) -> Bool {
@@ -365,7 +367,12 @@ fn InputBatch::add_delivery(self : InputBatch, db : sql_db::Db, row : Map[String
         let handle = if surface.starts_with("telegram:") { host_connects::telegram_handle_of(connect, author) } else { None }
         name + " (" + handle.unwrap_or(author) + ")"
       }
-      None => author
+      None => {
+        if connect != "" && connect != "chat" && connect != "channel" && author != "" {
+          self.unresolved_remote_users.push((connect, author))
+        }
+        author
+      }
     }
   } else {
     author
@@ -409,8 +416,9 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
   run.opening = false
   match run.pending {
     Some(pending) => {
-      commit_pending_input(db,owner.notices,key,pending,at)?
+      let left = commit_pending_input(db,owner.notices,key,pending,at)?
       run.pending = None
+      match left { Some(n) => told_session_pending(owner, key, n); None => () }
     }
     None => ()
   }
@@ -460,7 +468,7 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
           "UPDATE turns SET declared=NULL, wait_seconds=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NOT NULL",
           [base_codec::json_str(turn), base_codec::json_str(key)],
         )
-        if updated is Ok(n) && n > 0 { owner.comma_bridge.nudge_rows([comma_session_row(key)]) }
+        if updated is Ok(n) && n > 0 { told_rows(owner, [comma_session_row(key)]) }
       }
       should_deliver_after_turn_ack(db, owner, key, r)
     }
@@ -468,10 +476,12 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
   }
 }
 
-fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64) -> Result[Unit,sql_db::SqlError] {
+// What was handed to session `key` taken as delivered in one transaction; what it has yet to take after it, counted in
+// that transaction, where messages or letters were taken (store.ts `markDelivered`), else none.
+fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64) -> Result[Option[Int64],sql_db::SqlError] {
   let now = sql_db::int64_to_json(at)
   let k = base_codec::json_str(key)
-  if pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved { db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+  let left = if pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved { db.tx(fn(t : sql_db::Db) -> Result[Option[Int64],sql_db::SqlError] {
     for item in pending.deliveries {
       let table = if item.letter { "letter_deliveries" } else { "deliveries" }
       let _ = t.run("UPDATE "+table+" SET delivered_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",[now,k,item.thread,item.n])?
@@ -481,10 +491,10 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
     }
     station_store::mark_widget_models_told(t, key, pending.widgets, at)?
     if pending.moved { station_store::mark_moved_note_told(t, key, at)? }
-    Ok(())
-  })? }
+    if pending.deliveries.length() > 0 { Ok(Some(station_store::count_pending_in_tx(t, key)?)) } else { Ok(None) }
+  })? } else { None }
   notices.ack(key,pending.notices_upto)
-  Ok(())
+  Ok(left)
 }
 
 fn pending_row_at(row : Map[String,base_codec::Json]) -> Double {
@@ -618,7 +628,7 @@ fn pending_batches_read(
           let batch = match by_key.get(key) {
             Some(b) => b
             None => {
-              let b = InputBatch::{session:row,deliveries:[],messages:[],trigger:sql_db::row_val(row,"thread"),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L,hinted:Map::new(),human_texts:[],commands:[]}
+              let b = InputBatch::{session:row,deliveries:[],messages:[],trigger:sql_db::row_val(row,"thread"),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L,hinted:Map::new(),human_texts:[],commands:[],unresolved_remote_users:[]}
               by_key.set(key,b)
               ordered.push(b)
               b
@@ -663,7 +673,7 @@ fn pending_batches_read(
         }
         match row {
           Some(s) => {
-            let b = InputBatch::{session:s,deliveries:[],messages:[],trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L,hinted:Map::new(),human_texts:[],commands:[]}
+            let b = InputBatch::{session:s,deliveries:[],messages:[],trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:0L,hinted:Map::new(),human_texts:[],commands:[],unresolved_remote_users:[]}
             b.add_notices(notices.pending[key])
             ordered.push(b)
           }
@@ -887,7 +897,7 @@ fn deliver_pending_with(
     let keyarg = base_codec::json_str(key)
     let row_connect = text_column(row, "connect")
     let row_ws = text_column(row, "ws")
-    let (prefix, told) = match prepare_and_format_choices(db, owner, keyarg, row_connect, row_ws, now_ms)? {
+    let (prefix, told) = match prepare_and_format_choices(db, owner, keyarg, row_connect, row_ws, now_ms, extra_users=batch.unresolved_remote_users)? {
       Some(pair) => pair
       None => continue
     }
@@ -917,6 +927,13 @@ fn deliver_pending_with(
     } else {
       ("", [], [])
     }
+    // (its folder's prompt where it changed, after the workspace's projects: projects_folder.pion)
+    let (folder_said, folder_now) = if !comma_managed && !isolated {
+      format_folder_context_delta(db, owner, key, row_ws, home_ws_res)
+    } else {
+      ("", [])
+    }
+    let folder_prefix = if folder_said == "" { "" } else { folder_said + "\n\n" }
     // (the station's notes are said as a turn begins, never into a turn under way: actor.ts `prepareTurn`)
     let (notes_text, next_told) = if running.is_some() { ("", None) } else {
       match prepare_turn_notes_and_instructions(db, owner, row, isolated, home_ws_res) {
@@ -937,13 +954,14 @@ fn deliver_pending_with(
     let after_moved = choices_prefix + body_text + widget_suffix
     let moved = match station_store::untold_moved_note(db, key) { Ok(Some(m)) => m; _ => "" }
     let moved_prefix = if moved == "" { "" } else if after_moved == "" { moved } else { moved + "\n\n" }
-    let prompt = user_line(notes_prefix + projects_prefix + moved_prefix + after_moved)
+    let prompt = user_line(notes_prefix + projects_prefix + folder_prefix + moved_prefix + after_moved)
     let pending = PendingInput::{ deliveries: batch.deliveries, notices_upto: batch.notices_upto, choices: told, widgets: widget_pairs, moved: moved != "", newest: newest }
     match running {
       Some(r) => {
         cancel_waiting(owner, key)
         if r.steer(prompt, now_ms) {
           mark_workspace_projects_told(owner, key, proj_names, proj_tags)
+          mark_folder_told(owner, key, folder_now)
           r.pending = Some(pending)
           r.mark_unread_deliveries(batch.deliveries)
         }
@@ -956,6 +974,7 @@ fn deliver_pending_with(
           net_redeliver_drop(owner, key)
           commit_turn_notes(db, key, next_told)
           mark_workspace_projects_told(owner, key, proj_names, proj_tags)
+          mark_folder_told(owner, key, folder_now)
         }
       }
     }

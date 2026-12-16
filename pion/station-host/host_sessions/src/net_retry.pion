@@ -16,7 +16,7 @@ import "station_store"
 //   held (`failed_input`) until `NET_REDELIVER` hands them again, a few times (`START_RETRY_MOST`), then it is left for
 //   a person. One whose process said it could not dial its model service (`AGY_UNREACHED_ERR`, acp.pion
 //   `acp_agy_unopened`) is handed again as such a turn is tried, `NET_RETRY_MOST` times (`unreached`).
-// - Its chat is told once for a run of them: only when the last entry of its thread is not that notice already.
+// - Automatic retries share the previous failed turn’s notice in that thread.
 // The counts are the sessions actor's alone (its thread), kept by data directory as `MID_TURN_WAITS` is.
 
 let NET_WAKE_APART_MS : Int64 = 2000L
@@ -73,31 +73,15 @@ fn net_seconds(secs : Double) -> Int64 {
   secs.to_int64()
 }
 
-// Whether the last entry of `key`'s chat is the notice of a run of retries already (`transient_notice_due`).
-fn net_notice_stands(db : sql_db::Db, key : String) -> Bool {
-  let thread = match session_notice_thread(db, key) { Ok(Some(t)) => t; _ => return false }
-  match db.first("SELECT notice FROM entries WHERE thread=?1 ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(thread)]) {
-    Ok(Some(r)) => text_column(r, "notice").contains("station.notice.networkRetrying")
-    _ => false
-  }
-}
-
-// Tells its chat a retry runs, bound to `turn` (its 取消), unless that notice stands last already, then binding `turn`
-// to it.
+// Retries bind to the same notice as a regular failed turn, even across thread chatter.
 fn net_tell(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_ms : Int64) -> Unit {
-  if sessions_actors::transient_notice_due(net_notice_stands(db, key)) {
-    let said = "⚠️ " + net_words(w_opt, owner.data, "station.notice.networkRetrying")
-    let code = station_ops::notice_code("station.notice.networkRetrying", failed=true)
-    let _ = turn_notice_at(db, key, turn, said, now_ms, notice=Some(station_store::EntryNotice::coded(code)), owner=Some(owner), w_opt=w_opt, data=owner.data)
-    return
+  let said = "⚠️ " + net_words(w_opt, owner.data, "station.notice.networkRetrying")
+  let code = station_store::EntryNotice::coded(station_ops::notice_code("station.notice.networkRetrying", failed=true))
+  let row = match db.first("SELECT kind,thread FROM turns WHERE id=?1 AND session_key=?2",[base_codec::json_str(turn),base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => return
   }
-  let thread = match session_notice_thread(db, key) { Ok(Some(t)) => t; _ => return }
-  match db.first("SELECT n, ts FROM entries WHERE thread=?1 ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(thread)]) {
-    Ok(Some(r)) => {
-      let _ = db.run("UPDATE turns SET about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5", [sql_db::int64_to_json(thread), sql_db::row_val(r, "n"), sql_db::row_val(r, "ts"), base_codec::json_str(turn), base_codec::json_str(key)])
-    }
-    _ => ()
-  }
+  let _ = post_failure_notice_at(db, key, turn, row, said, code, now_ms, Some(owner), w_opt, owner.data)
 }
 
 // A turn of `key` (on `runtime`) failed with `error_msg` for a model not reached: tried again by itself where

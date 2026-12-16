@@ -410,6 +410,8 @@ pub let SQLITE_STMTSTATUS_AUTOINDEX : Int = 3
 
 pub let SQLITE_STMTSTATUS_VM_STEP : Int = 4
 
+pub let SQLITE_STMTSTATUS_REPREPARE : Int = 5
+
 pub fn Stmt::readonly(self : Stmt) -> Bool {
   stq_stmt_readonly(self.handle) != 0
 }

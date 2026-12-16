@@ -12,7 +12,9 @@ import "views"
 /// `read`: the stations, then the cloud where no station's word counted (none asked, none reached, none of today's);
 /// never where what it was asked under went (the account, the workspace theirs, a lock ended here meanwhile), and never
 /// after one answered or what it brought could not be written.
-fn ClientCore::read_lock_k(self : ClientCore, ws : String, k : (LockReadOut) -> Unit) -> Unit {
+/// `held_at`: the head a view said, the cloud not read where no station's word counted but the lock is held that far
+/// by then (pulled meanwhile as the cloud told of it): nothing more to read of it.
+fn ClientCore::read_lock_k(self : ClientCore, ws : String, k : (LockReadOut) -> Unit, held_at : Option[String] = None) -> Unit {
   let f = self.lock_read_fence(ws)
   let ends = self.lock_read_part(ws).ends
   self.read_lock_of_k(ws, self.lock_stations(ws), fn(out : LockReadOut) -> Unit {
@@ -23,24 +25,48 @@ fn ClientCore::read_lock_k(self : ClientCore, ws : String, k : (LockReadOut) -> 
     if out.got {
       // (the cloud's view saying a head on the root held, on, past what the stations brought (they lag behind a
       // device that committed by the cloud's CAS): that head pulled of the cloud and checked here; never another
-      // root, never a lock ended or off)
-      if self.lock_cloud_ahead(ws) {
-        self.read_lock_cloud_k(f, ends, fn(cloud : LockReadOut) -> Unit {
-          k(LockReadOut::{ got: out.got, err: lock_read_merged_err(out.err, cloud.err), cloud: out.cloud })
-        })
-      } else {
-        k(out)
-      }
+      // root, never a lock ended or off; looked at once the cloud's chain pulled as it told of it is held)
+      self.after_ws_pull(ws, fn(_ : Bool) -> Unit {
+        // (what it was asked under gone while it waited: nothing more read)
+        if !self.lock_read_stands(f) || self.lock_read_part(ws).ends != ends {
+          k(LockReadOut::{ got: false, err: None, cloud: false })
+          return
+        }
+        if self.lock_cloud_ahead(ws) {
+          self.read_lock_cloud_k(f, ends, fn(cloud : LockReadOut) -> Unit {
+            k(LockReadOut::{ got: out.got, err: lock_read_merged_err(out.err, cloud.err), cloud: out.cloud })
+          })
+        } else {
+          k(out)
+        }
+      })
       return
     }
     if !out.cloud {
       k(out)
       return
     }
-    // (the stations' failure kept beside the cloud's, the wait it asks for first)
-    self.read_lock_cloud_k(f, ends, fn(cloud : LockReadOut) -> Unit {
-      k(LockReadOut::{ got: cloud.got, err: lock_read_merged_err(out.err, cloud.err), cloud: cloud.cloud })
-    })
+    let cloud_read = fn() -> Unit {
+      // (the stations' failure kept beside the cloud's, the wait it asks for first)
+      self.read_lock_cloud_k(f, ends, fn(cloud : LockReadOut) -> Unit {
+        k(LockReadOut::{ got: cloud.got, err: lock_read_merged_err(out.err, cloud.err), cloud: cloud.cloud })
+      })
+    }
+    match held_at {
+      // (held that far, or once the pull of the cloud's chain out is held: nothing more to read)
+      Some(h) => self.after_ws_pull(ws, fn(_ : Bool) -> Unit {
+        if !self.lock_read_stands(f) || self.lock_read_part(ws).ends != ends {
+          k(LockReadOut::{ got: false, err: None, cloud: false })
+          return
+        }
+        if self.lock_held_at(ws, h) {
+          k(LockReadOut::{ got: false, err: None, cloud: false })
+        } else {
+          cloud_read()
+        }
+      })
+      None => cloud_read()
+    }
   })
 }
 
@@ -133,6 +159,12 @@ fn ClientCore::read_lock_said_now(self : ClientCore, ws : String, says : String,
     self.pair_workspace_read_ended(ws, token)
     return
   }
+  // (held that far by now, pulled as the cloud told of it while the stations were dialed: nothing to read)
+  if self.lock_held_at(ws, says) {
+    self.pair_workspace_read_ended(ws, token)
+    return
+  }
+  let held_at = if says != "" { Some(says) } else { None }
   self.read_lock_k(ws, fn(out : LockReadOut) -> Unit {
     if out.err.is_some() || (!out.got && self.held_lock_of(ws).is_none()) {
       if at.get(ws) == Some(says) {
@@ -146,7 +178,22 @@ fn ClientCore::read_lock_said_now(self : ClientCore, ws : String, says : String,
       self.lock_limited_later("lock/" + ws)
     }
     self.pair_workspace_read_ended(ws, token)
-  })
+  }, held_at=held_at)
+}
+
+/// `go` once the cloud's chain of `ws` pulled as the cloud told of it (`pull_workspace_lock`) is held, at once where
+/// none is out: a read of the cloud begun beside that pull would read the same head again.
+/// `go` is told whether that pull brought the cloud's chain (true where none was out: nothing to wait for).
+fn ClientCore::after_ws_pull(self : ClientCore, ws : String, go : (Bool) -> Unit) -> Unit {
+  match self.lock_writes.ws_pull_waiters.get(ws) {
+    Some(xs) => xs.push(go)
+    None => go(true)
+  }
+}
+
+/// Whether the lock held of `ws` is at the head `says` or went on past it (a view's word; "" is none, never held).
+fn ClientCore::lock_held_at(self : ClientCore, ws : String, says : String) -> Bool {
+  self.workspace_lock_has_hash(ws, says)
 }
 
 /// `cloudSays` of the workspace view kept now: its `lock`'s hash ("" for one with none), None where it has no `lock`.

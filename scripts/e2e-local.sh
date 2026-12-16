@@ -145,25 +145,51 @@ claim() {
 # argument the most it is given, in s, before it fails
 waitfor() { local s=$1; shift; node "$ROOT/pion/app/scripts/waitfor.mjs" --deadline $s "$@" > /dev/null; }
 
+# A file:// clone asks upload-pack for every blob in HEAD. A sparse CI checkout
+# has only the selected blobs. Borrow its objects without registering a worktree.
+checkout_source() {
+  local want=$1 src_common src_sparse cone
+  local -a opts=()
+  if [ "$(git -C "$SF_SRC" config --bool --get core.sparseCheckout)" = true ]; then
+    src_common=$(cd "$SF_SRC" && cd "$(git rev-parse --git-common-dir)" && pwd)
+    src_sparse=$(git -C "$SF_SRC" rev-parse --path-format=absolute --git-path info/sparse-checkout)
+    cone=$(git -C "$SF_SRC" config --bool --get core.sparseCheckoutCone || echo false)
+    [ -d "$E/.git" ] || git init -q "$E"
+    printf '%s\n' "$src_common/objects" > "$E/.git/objects/info/alternates"
+    # Keep the same history boundary when Actions checks out only one commit.
+    if [ -f "$src_common/shallow" ]; then cp "$src_common/shallow" "$E/.git/shallow"; else rm -f "$E/.git/shallow"; fi
+    # Git checks the index for missing blobs unless it knows this is a partial clone.
+    # Limit that setting to the checkout. No remote supplies the omitted blobs.
+    opts=(-c remote.borrowed.promisor=true)
+    git -C "$E" config core.sparseCheckout true
+    git -C "$E" config core.sparseCheckoutCone "$cone"
+    if [ -f "$src_sparse" ]; then cp "$src_sparse" "$E/.git/info/sparse-checkout"; else rm -f "$E/.git/info/sparse-checkout"; fi
+    if [ "$(git -C "$E" rev-parse --verify HEAD 2>/dev/null || true)" = "$want" ]; then
+      # The selection can change without a new commit.
+      GIT_NO_LAZY_FETCH=1 git -C "$E" "${opts[@]}" read-tree -mu HEAD
+      return
+    fi
+  else
+    # A full checkout must not keep a previous sparse source's rules or borrowed objects.
+    if [ -d "$E/.git" ] && { [ "$(git -C "$E" config --bool --get core.sparseCheckout)" = true ] || [ -f "$E/.git/objects/info/alternates" ]; }; then
+      rm -rf "$E" "$WORK/stillfail.ready"
+    fi
+    # Fetch only HEAD. Other branches and older revisions can lack blobs too.
+    if [ ! -d "$E/.git" ]; then
+      git clone -q --depth 1 "file://$(cd "$SF_SRC" && pwd)" "$E"
+    fi
+    if [ "$(git -C "$E" rev-parse HEAD)" = "$want" ]; then return; fi
+    git -C "$E" fetch -q --depth 1 "$SF_SRC" HEAD || die "the source revision could not be fetched from $SF_SRC"
+  fi
+  GIT_NO_LAZY_FETCH=1 git -C "$E" "${opts[@]}" -c advice.detachedHead=false checkout -q --detach "$want" || die "no source revision $want in $E"
+  rm -f "$WORK/stillfail.ready"
+}
+
 # still.fail, cloned (read only from $SF_SRC: never built or installed in), its packages installed, the station built
 sources() {
   local want
   want=$(git -C "$SF_SRC" rev-parse --verify HEAD) || die "no source revision in $SF_SRC"
-  if [ ! -d $E/.git ]; then
-    # (its tree alone, as below: from a partial clone, git 2.43 clones through upload-pack, which serves no blob the
-    # checkout lacks)
-    git clone -q --depth 1 "file://$(cd "$SF_SRC" && pwd)" $E
-  fi
-  if [ "$(git -C $E rev-parse HEAD)" != "$want" ]; then
-    # (the revision wanted alone: a checkout that shares its repository with others has branches whose objects it may
-    # lack, and fetching them all fails; failed, the run stops, never going on with the revision before. Its tree
-    # alone, --depth 1: a checkout made as a partial clone (ci-1's, whose work directory the pipeline's jobs check out
-    # with `filter: blob:none`) has only that tree's blobs, and its upload-pack fetches no others: the history was what
-    # side 43803791237's locks and rigs could not have, 2026-11-16)
-    git -C $E fetch -q --depth 1 "$SF_SRC" HEAD || die "the source revision could not be fetched from $SF_SRC"
-    git -C $E -c advice.detachedHead=false checkout -q --detach $want || die "no source revision $want in $E"
-    rm -f $WORK/stillfail.ready
-  fi
+  checkout_source "$want"
   if [ "$(cat $WORK/stillfail.ready 2>/dev/null)" != "$want" ]; then
     say "installing still.fail $(git -C $E log --oneline -1 | cut -c1-60)"
     (cd $E && pnpm install --frozen-lockfile --ignore-scripts >$WORK/install.log 2>&1) || die "install failed ($WORK/install.log)"
@@ -606,23 +632,31 @@ lock_state() {
   [ -n "$f" ] || { echo "LOCK off"; return; }
   (cd $E/station && node --input-type=module -e "
 import { readFileSync } from 'node:fs';
-const { fold, state4Moved } = await import('../shared/lock.ts');
+const { entryHash, fold, linearState, state4Moved } = await import('../shared/lock.ts');
 const j = JSON.parse(readFileSync(process.argv[1], 'utf8'));
-const chain = fold(j.entries ?? j, null);
+const entries = j.entries ?? j;
+const chain = fold(entries, null);
 let s = chain;
-if (chain.moved !== undefined && !chain.disabled) {
-  // (its chain moved to its people's logs: the state in force is the rules' of the logs and bodies this station keeps,
-  // read with the chain as it moved, by its clock, as station/src/cloud/state.ts forceOf makes it; LOCK says it on or
-  // off, MOVED the root and how)
+if (!chain.disabled && (chain.moved !== undefined || chain.persons.size > 0)) {
   const data = process.argv[1].replace(/\/mesh\/.*$/, '');
   const read = (f, or) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return or; } };
   const kept = read(data + '/mesh/person-chains.json', {});
-  const logs = Object.values(kept.chains ?? kept).filter((c) => Array.isArray(c));
-  const ws = (j.entries ?? j)[0].ws;
-  const bodies = (read(data + '/mesh/locks/' + ws + '.bodies.json', {}).bodies ?? []);
-  const f = state4Moved(ws, j.entries ?? j, logs, bodies, Math.floor(Date.now() / 1000));
-  s = { ...f.state, disabled: f.on !== 'on', seq: chain.seq, head: chain.head };
-  console.log('MOVED ' + chain.moved.slice(0, 12) + ' ' + f.on.replace(' ', '-') + ' logs=' + logs.length + ' bodies=' + bodies.length);
+  const logs = Object.values(kept.chains ?? kept).filter((c) => Array.isArray(c) && c.length > 0);
+  const now = Math.floor(Date.now() / 1000);
+  if (chain.moved !== undefined) {
+    const ws = entries[0].ws;
+    const bodies = (read(data + '/mesh/locks/' + ws + '.bodies.json', {}).bodies ?? []);
+    const f = state4Moved(ws, entries, logs, bodies, now);
+    s = { ...f.state, disabled: f.on !== 'on', seq: chain.seq, head: chain.head };
+    console.log('MOVED ' + chain.moved.slice(0, 12) + ' ' + f.on.replace(' ', '-') + ' logs=' + logs.length + ' bodies=' + bodies.length);
+  } else {
+    s = linearState(chain, entries, logs, now).state;
+    const byRoot = new Map(logs.map((c) => [entryHash(c[0]), c]));
+    for (const [sub, root] of chain.persons) {
+      const log = byRoot.get(root);
+      if (log !== undefined) console.log('PERSON_HEAD ' + sub + ' ' + entryHash(log.at(-1)));
+    }
+  }
 }
 console.log(s.disabled ? 'LOCK off' : 'LOCK on ' + s.seq);
 for (const [id, d] of s.devices) console.log('DEVICE ' + id.slice(0, 12) + ' ' + d.sub + ' ' + d.kind + ' own=' + d.own + ' exp=' + (d.exp ?? '-') + ' ' + (d.label ?? ''));

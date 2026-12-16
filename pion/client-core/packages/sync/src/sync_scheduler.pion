@@ -24,6 +24,7 @@ pub struct SyncScheduler {
   mut jobs_overflow_retries : Int
   mut jobs_inflight_epoch : Int64
   mut jobs_inflight_cred_epoch : Int64
+  mut jobs_inflight_reset_gen : Int64
   jobs_waiters : Array[(Option[Int], (effect::Exit[Int]) -> Unit)]
   jobs_next_waiters : Array[(Option[Int], (effect::Exit[Int]) -> Unit)]
   mut focused_thread : Option[Int]
@@ -69,6 +70,7 @@ pub fn SyncScheduler::new(
     jobs_overflow_retries: 0,
     jobs_inflight_epoch: 0L,
     jobs_inflight_cred_epoch: 0L,
+    jobs_inflight_reset_gen: 0L,
     jobs_waiters: [],
     jobs_next_waiters: [],
     focused_thread: None,
@@ -652,6 +654,7 @@ pub fn SyncScheduler::fetch_marks_k(
         let start_admitted_box : Array[Int64] = [0L]
         let start_acct_box : Array[Int64] = [0L]
         // (the `shared_mark` generation a `304`'s replay is exactly what is kept at: `marks_replay`)
+        let marks_epoch : Array[Option[Int]] = [None]
         let replay_gen_box : Array[Option[Int64]] = [None]
         let reply_marks_tag_box : Array[Option[(String, String)]] = [None]
         let start_marks_dirty_box : Array[Int] = [0]
@@ -707,6 +710,7 @@ pub fn SyncScheduler::fetch_marks_k(
             }
           }
           let fetch_unconditional = fn() -> Unit {
+            marks_epoch[0] = self.events.reconcile_read_epoch()
             req_fn("GET", req_path, [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
               if self.transport_epoch != enqueue_epoch {
                 fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
@@ -726,6 +730,7 @@ pub fn SyncScheduler::fetch_marks_k(
               }
             })
           }
+          marks_epoch[0] = self.events.reconcile_read_epoch()
           let hdrs : Array[(String, String)] = match held_tag {
             Some(t) => [("if-none-match", t)]
             None => []
@@ -793,7 +798,7 @@ pub fn SyncScheduler::fetch_marks_k(
             None
           }
           let staged = self.events.has_staged_shared()
-          match self.events.apply_marks_to_db(j, is_whole, scoped_sessions=sessions, scoped_threads=threads, journal=journal, shared_fence=fence[0], marks_tag=marks_tag, kept_gen=if marks_tag.is_some() { replay_gen_box[0] } else { None }) {
+          match self.events.apply_marks_to_db(j, is_whole, marks_epoch=marks_epoch[0], scoped_sessions=sessions, scoped_threads=threads, journal=journal, shared_fence=fence[0], marks_tag=marks_tag, kept_gen=if marks_tag.is_some() { replay_gen_box[0] } else { None }) {
             sql::SqlResult::Err(e) => Err(e.to_string())
             sql::SqlResult::Ok(affected) => {
               if is_whole && staged && !self.events.shared_refetch {
@@ -903,6 +908,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
         let start_link_uid_box : Array[Int] = [0]
         let start_admitted_box : Array[Int64] = [0L]
         let start_acct_box : Array[Int64] = [0L]
+        let archive_epoch : Array[Option[Int]] = [None]
         let is_delta_reply : Array[Bool] = [false]
         let delta_changed_box : Array[Array[base_codec::Json]] = [[]]
         let delta_gone_box : Array[Array[String]] = [[]]
@@ -975,6 +981,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
           let req_fn = self.transport.request_k
           let fetch_whole = fn() -> Unit {
             is_delta_reply[0] = false
+            archive_epoch[0] = self.events.reconcile_read_epoch()
             req_fn("GET", "/chats?shared=1", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
               if self.transport_epoch != enqueue_epoch {
                 fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
@@ -1031,6 +1038,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
                   fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
                   return
                 }
+                archive_epoch[0] = self.events.reconcile_read_epoch()
                 req_fn("POST", "/changed/shared", [("content-type", "application/json"), ("stillfail-reads", "1")], body, fn(ex : effect::Exit[HttpReply]) -> Unit {
                   if self.transport_epoch != enqueue_epoch || self.events.stopped {
                     fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
@@ -1175,6 +1183,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
           }
           match saved_check_tag {
             Some((check_etag, check_scope)) => {
+              archive_epoch[0] = self.events.reconcile_read_epoch()
               req_fn("GET", "/chats?shared=1&check=1", [("if-none-match", check_etag), ("stillfail-reads", "1")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
                 if self.transport_epoch != enqueue_epoch || self.events.stopped {
                   fk(effect::Exit::Failed(effect::EffectError::Custom("transport_epoch_changed")))
@@ -1263,7 +1272,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
             None
           }
           if is_delta_reply[0] {
-            match self.events.apply_shared_changed_delta(delta_changed_box[0], delta_gone_box[0], shared_fence=Some(fence[0]), shared_tag=final_shared_tag) {
+            match self.events.apply_shared_changed_delta(delta_changed_box[0], delta_gone_box[0], shared_fence=Some(fence[0]), shared_tag=final_shared_tag, archive_epoch=archive_epoch[0]) {
               sql::SqlResult::Err(e) => Err(e.to_string())
               sql::SqlResult::Ok(n) => {
                 self.pending_refresh.remove(key)
@@ -1278,7 +1287,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
             if !is_valid_chats_snapshot_payload(j) {
               return Err("malformed_chats_snapshot")
             }
-            match self.events.apply_snapshot(j, shared_fence=Some(fence[0]), shared_tag=final_shared_tag) {
+            match self.events.apply_snapshot(j, shared_fence=Some(fence[0]), shared_tag=final_shared_tag, archive_epoch=archive_epoch[0]) {
               sql::SqlResult::Err(e) => Err(e.to_string())
               sql::SqlResult::Ok(n) => {
                 self.pending_refresh.remove(key)

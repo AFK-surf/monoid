@@ -34,11 +34,11 @@ fn DevicesStore::whole_device_body(self : DevicesStore, workspace : String, devi
 enum DeviceEndpoint {
   Tcp(String, Int)
   Serial(String, Int)
-  Airplay(String)
-  AndroidTv(String, ImmArray[String])
+  Airplay(String, String)
+  AndroidTv(String, String, ImmArray[String])
 }
 
-fn sqlite_device_target(body : String) -> Result[DeviceEndpoint, RigTunnelError] {
+fn sqlite_device_target(ws : String, body : String) -> Result[DeviceEndpoint, RigTunnelError] {
   let invalid = device_tunnel_error(502, "invalid stored device target")
   let row = match base_codec::json_parse(body) {
     base_codec::JsonParseResult::Ok(j) => j
@@ -71,7 +71,7 @@ fn sqlite_device_target(body : String) -> Result[DeviceEndpoint, RigTunnelError]
     Some(station_devices::DeviceKind::Adb) => Ok(DeviceEndpoint::Tcp("127.0.0.1", 5037))
     Some(station_devices::DeviceKind::AirPlay) => {
       match base_codec::json_get(row,"target") {
-        Some(Str(target)) if target != "" && !target.contains("\u{0}") => Ok(DeviceEndpoint::Airplay(target))
+        Some(Str(target)) if target != "" && !target.contains("\u{0}") => Ok(DeviceEndpoint::Airplay(ws,target))
         _ => Err(invalid)
       }
     }
@@ -79,34 +79,37 @@ fn sqlite_device_target(body : String) -> Result[DeviceEndpoint, RigTunnelError]
       let target = station_common::json_str_field(row,"target").unwrap_or("")
       if target == "" || target.contains("\u{0}") { return Err(invalid) }
       let protocols = android_tv_protocols(row)
-      Ok(DeviceEndpoint::AndroidTv(target,protocols.to_imm()))
+      Ok(DeviceEndpoint::AndroidTv(ws,target,protocols.to_imm()))
     }
     None => Err(invalid)
   }
 }
 
 // A signed rig device uses the rig's authorization even if its id also exists in SQLite.
-// Only whole-station workspaces can use a SQLite attachment.
+// Only attachments in the selected full workspaces can be opened.
 fn resolve_device_tunnel(
   store : DevicesStore,
   rigs : Map[String, RigState],
   workspace : String,
   station : String,
   device : String,
-  workspace_is_rig : () -> Result[Bool, RigTunnelError],
+  lookup : () -> Result[DeviceScope, RigTunnelError],
 ) -> Result[Option[DeviceEndpoint], RigTunnelError] {
   match rigs.get(rig_map_key(workspace, station)) {
     Some(rig) if rig.mode is rig_proto::StationMode::Tasks => return Ok(None)
     _ => ()
   }
-  let body = match store.whole_device_body(workspace, device)? {
-    Some(s) => s
-    None => return Err(device_tunnel_error(404, "no such device on this station"))
+  let sources = match lookup()? {
+    PersonalRig => return Err(device_tunnel_error(403, "rig device requires owner approval"))
+    Attached(ids) => ids
   }
-  if workspace_is_rig()? {
-    return Err(device_tunnel_error(403, "rig device requires owner approval"))
+  for ws in sources {
+    match store.whole_device_body(ws, device)? {
+      Some(body) => return Ok(Some(sqlite_device_target(ws, body)?))
+      None => ()
+    }
   }
-  Ok(Some(sqlite_device_target(body)?))
+  Err(device_tunnel_error(404, "no such device on this station"))
 }
 
 fn has_rig_marker(membership : base_codec::Json) -> Bool {
@@ -116,9 +119,31 @@ fn has_rig_marker(membership : base_codec::Json) -> Bool {
   }
 }
 
+enum DeviceScope {
+  PersonalRig
+  Attached(Array[String])
+}
+
+fn org_sources(cloud : base_codec::Json) -> Array[String] {
+  let allowed = station_common::json_str_list(base_codec::json_get(cloud, "org").unwrap_or(base_codec::json_null()), "workspaces")
+  let sources : Array[String] = []
+  let rows = [cloud]
+  match base_codec::json_get(cloud, "joined") { Some(Arr(xs)) => { for x in xs { rows.push(x) } }; _ => () }
+  for row in rows {
+    let ws = station_common::json_str_field(row, "workspace").unwrap_or("")
+    if ws == "" || !allowed.contains(ws) || has_rig_marker(row) || sources.contains(ws) { continue }
+    match base_codec::json_get(row, "access") { None | Some(Str("full")) => sources.push(ws); _ => () }
+  }
+  sources
+}
+
+fn sqlite_role_in(raw : String, workspace : String) -> Result[Bool, RigTunnelError] {
+  Ok(device_scope_in(raw, workspace)? is PersonalRig)
+}
+
 // Node's rigIn uses the role marker even if the owner's signing metadata is
 // incomplete. Signature validation is the signed rig route's own check.
-fn sqlite_role_in(raw : String, workspace : String) -> Result[Bool, RigTunnelError] {
+fn device_scope_in(raw : String, workspace : String) -> Result[DeviceScope, RigTunnelError] {
   let failed = Err(device_tunnel_error(503, "cannot read the station's workspace roles"))
   let cloud = match base_codec::json_parse(raw) {
     base_codec::JsonParseResult::Ok(doc) => doc
@@ -129,13 +154,13 @@ fn sqlite_role_in(raw : String, workspace : String) -> Result[Bool, RigTunnelErr
     _ => return failed
   }
   if (base_codec::json_get(cloud, "workspace") is Some(base_codec::Json::Str(ws))) && ws == workspace {
-    return Ok(has_rig_marker(cloud))
+    return device_role(cloud, cloud)
   }
   match base_codec::json_get(cloud, "joined") {
     Some(base_codec::Json::Arr(joined)) => {
       for membership in joined {
         if (base_codec::json_get(membership, "workspace") is Some(base_codec::Json::Str(ws))) && ws == workspace {
-          return Ok(has_rig_marker(membership))
+          return device_role(cloud, membership)
         }
       }
     }
@@ -144,10 +169,17 @@ fn sqlite_role_in(raw : String, workspace : String) -> Result[Bool, RigTunnelErr
   failed
 }
 
+fn device_roles(db_path : String) -> Option[String] {
+  match host_native::optional_station_text(host_native::StationFile::Cloud, parent_dir_of(db_path) + "/mesh/cloud.json") {
+    Ok(raw) => raw
+    Err(_) => None
+  }
+}
+
 // The rig watcher may not have loaded the signed registry yet after a role change.
 pub fn sqlite_workspace_is_rig(db_path : String, workspace : String) -> Result[Bool, RigTunnelError] {
-  match host_native::optional_station_text(host_native::StationFile::Cloud, parent_dir_of(db_path) + "/mesh/cloud.json") {
-    Ok(Some(raw)) => sqlite_role_in(raw, workspace)
+  match device_roles(db_path) {
+    Some(raw) => sqlite_role_in(raw, workspace)
     _ => Err(device_tunnel_error(503, "cannot read the station's workspace roles"))
   }
 }
@@ -205,8 +237,8 @@ pub fn DevicesService::open_peer_device(
   let (host,port) = match plan {
     Some(Tcp(host,port)) => (host,port)
     Some(Serial(path,baud)) => return Ok(if probe { PeerDeviceOpen::Probed } else { PeerDeviceOpen::Serial(path,baud) })
-    Some(Airplay(target)) => return Ok(if probe { PeerDeviceOpen::Probed } else { PeerDeviceOpen::Airplay(AirplayDevice::{id:device,workspace,target}) })
-    Some(AndroidTv(target,protocols)) => return Ok(if probe { PeerDeviceOpen::Probed } else { PeerDeviceOpen::AndroidTv(AndroidTvDevice::{id:device,workspace,target,protocols:protocols.to_array()}) })
+    Some(Airplay(workspace,target)) => return Ok(if probe { PeerDeviceOpen::Probed } else { PeerDeviceOpen::Airplay(AirplayDevice::{id:device,workspace,target}) })
+    Some(AndroidTv(workspace,target,protocols)) => return Ok(if probe { PeerDeviceOpen::Probed } else { PeerDeviceOpen::AndroidTv(AndroidTvDevice::{id:device,workspace,target,protocols:protocols.to_array()}) })
     None => return Ok(PeerDeviceOpen::SignedRig)
   }
   let ip = match check_literal(host, port)? {
@@ -247,4 +279,77 @@ pub fn DevicesService::check_peer_serial(self : DevicesService, workspace : Stri
     Err(e) => Err(e)
     _ => Err(device_tunnel_error(409, "device target changed during dial"))
   }
+}
+
+// None is an ordinary membership. A malformed one-way binding must never fall back to a whole station.
+pub fn org_device_binding(cloud : base_codec::Json, row : base_codec::Json) -> Result[Option[Array[String]], String] {
+  match base_codec::json_get(row, "access") {
+    None | Some(Str("full")) => return Ok(None)
+    Some(Str("oneway")) => ()
+    _ => return Err("invalid workspace access")
+  }
+  let id = station_common::json_str_field(cloud, "station").unwrap_or("")
+  let org = base_codec::json_get(cloud, "org").unwrap_or(base_codec::json_null())
+  let ws = station_common::json_str_field(row, "workspace").unwrap_or("")
+  if !station_common::is_lower_hex_len(id, 64) || has_rig_marker(row) || ws == "" ||
+  station_common::json_bool_field(org, "managed") != Some(true) ||
+  !station_common::json_str_list(org, "workspaces").contains(ws) { return Err("invalid organization binding") }
+  let caps : Array[String] = []
+  for item in match base_codec::json_get(row, "caps") { Some(Arr(xs)) => xs; _ => return Err("missing permissions") } {
+    match item {
+      Str(c) if c == "tasks" || c == "devices" || c == "forward" => caps.push(c)
+      _ => return Err("invalid organization permission")
+    }
+  }
+  if caps.length() == 0 { return Err("missing permissions") }
+  Ok(Some(caps))
+}
+
+fn device_role(cloud : base_codec::Json, row : base_codec::Json) -> Result[DeviceScope, RigTunnelError] {
+  match org_device_binding(cloud, row) {
+    Ok(None) => if has_rig_marker(row) { Ok(PersonalRig) } else { Ok(Attached([station_common::json_str_field(row, "workspace").unwrap_or("")])) }
+    Ok(Some(caps)) if caps.contains("devices") => Ok(Attached(org_sources(cloud)))
+    _ => Err(device_tunnel_error(403, "the organization has not granted device access"))
+  }
+}
+
+fn DevicesStore::org_devices(self : DevicesStore, ws : String) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let stmt = match self.db.prepare("SELECT id, body FROM devices WHERE ws = ?1 ORDER BY id") { Ok(s) => s; Err(_) => return out }
+  if stmt.bind_text(1, ws) == sqlite_ffi::SQLITE_OK {
+    while stmt.step() == sqlite_ffi::SQLITE_ROW {
+      let doc = match base_codec::json_parse(stmt.column_text(1)) { Ok(v) => v; _ => continue }
+      let fields = [("id", base_codec::json_str(stmt.column_text(0))), ("open", base_codec::json_bool(true))]
+      for k in ["name", "kind", "target", "baud", "model", "protocols", "paired"] {
+        match base_codec::json_get(doc, k) { Some(v) => fields.push((k, v)); None => () }
+      }
+      out.push(base_codec::json_obj(fields))
+    }
+  }
+  let _ = stmt.finalize()
+  out
+}
+
+fn DevicesStore::org_description(self : DevicesStore, db_path : String, ws : String) -> Option[String] {
+  self.org_description_in(device_roles(db_path)?, ws)
+}
+
+fn DevicesStore::org_description_in(self : DevicesStore, raw : String, ws : String) -> Option[String] {
+  let cloud = match base_codec::json_parse(raw) { Ok(j) => j; _ => return None }
+  match base_codec::json_get(cloud, "removed_at") { None | Some(Null) => (); _ => return None }
+  let rows = [cloud]
+  match base_codec::json_get(cloud, "joined") { Some(Arr(xs)) => { for x in xs { rows.push(x) } }; _ => () }
+  for row in rows {
+    if station_common::json_str_field(row, "workspace") != Some(ws) { continue }
+    let caps = match org_device_binding(cloud, row) { Ok(Some(cs)) => cs; _ => return None }
+    if !caps.contains("tasks") && !caps.contains("devices") { return None }
+    let devices : Array[base_codec::Json] = []
+    if caps.contains("devices") {
+      for source in org_sources(cloud) { for dev in self.org_devices(source) { devices.push(dev) } }
+    }
+    let rig = base_codec::json_obj([("managed", base_codec::json_str("org")), ("caps", station_common::json_str_arr(caps)),
+      ("open", base_codec::json_bool(caps.contains("tasks"))), ("devices", base_codec::json_arr(devices)), ("grants", base_codec::json_arr([]))])
+    return Some(base_codec::json_stringify(base_codec::json_obj([("rig", rig)])))
+  }
+  None
 }

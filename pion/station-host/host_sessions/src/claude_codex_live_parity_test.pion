@@ -123,7 +123,13 @@ test "parity(claude): live subprocess stream_turn_with handles init, status, rat
   let res3 = stream_turn_with(None, rdl_prompt_json("rl"), input3, cred, "fallback-uuid", io3.write, io3.read, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), io3.consumed)
   let _ = cp3.close()
   match res3 {
-    Err(e) => debug_assert(e.contains("rate_limit_error"), "stderr rate_limit_error classified: " + e)
+    Err(e) => {
+      debug_assert(e.contains("rate_limit_error"), "stderr rate_limit_error classified: " + e)
+      debug_assert(!e.starts_with("⚠️"), "rate_limit_error failure is not a worded notice: " + e)
+      debug_assert(e == "claude exited during the turn: rate_limit_error", "rate_limit_error failure carries no Chinese words: " + e)
+      let (_, n_rl) = failed_turn_notice_payload(e, words=Some(host_upkeep::words_for("en")))
+      debug_assert(n_rl.notice.unwrap_or("").contains("\"station.notice.rateLimit\""), "rate_limit_error failure is a rateLimit notice: " + n_rl.notice.unwrap_or(""))
+    }
     Ok(_) => panic("expected rate_limit_error")
   }
 

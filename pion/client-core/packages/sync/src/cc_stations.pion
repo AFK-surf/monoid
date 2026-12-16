@@ -67,6 +67,17 @@ pub fn ClientCore::set_station_streams(self : ClientCore, st : String, streams :
   self.station_streams.set(st, streams.with_build(self.build_said).with_client_trace(st, self.client_reports, way=Some(fn() -> Option[String] { self.station_way_path(st) })))
 }
 
+/// The default station reached over one transport of its own (core_runtime `attach_loopback_transport`, a station on
+/// this machine): its events, its sync and the outbox's writes all go on it, so it is reached as a station attached
+/// for it is (`projects_reached`), never by the outbox's fallback transport, which is no link of it.
+pub fn ClientCore::use_default_transport(self : ClientCore, transport : StationTransport, event_stream : Option[StationEventStream], streams : StationStreams) -> Unit {
+  self.events.set_transport(transport)
+  self.events.set_event_stream(event_stream)
+  self.sync.set_transport(transport)
+  self.local_outbox.register_station_transport(self.station, transport)
+  self.set_station_streams(self.station, streams)
+}
+
 /// Attach a station-specific `StationTransport` to `local_outbox`, `StationEvents`, and `SyncScheduler`,
 /// binding extra stations to their own workspace (explicit `workspace` -> `MembershipAuthority` ->
 /// `self.workspace`), persisting canonical station bindings, enforcing the unified read gate, restarting
@@ -111,6 +122,7 @@ pub fn ClientCore::attach_station_transport(
     _ => ()
   }
   // (every request says this core's build, and a station older than it talks to is refused: `station_build.pion`)
+  self.sidebar_lanes.remove(station)
   self.forget_station_contact(station)
   let transport = self.with_station_contact(station, transport.with_build(self.build_said), on_request_done=on_request_done)
   let event_stream = match event_stream {
@@ -173,6 +185,7 @@ pub fn ClientCore::attach_station_transport(
       (Some(ev), Some(sy)) => {
         if ev.workspace == target_ws && sy.workspace == target_ws {
           reuse_existing = true
+          ev.woke.reports = Some(self.client_reports)
           let was_running = ev.is_running()
           sy.set_transport(transport)
           ev.set_transport(transport)
@@ -242,6 +255,7 @@ pub fn ClientCore::attach_station_transport(
   }
   self.retry_failed_chat_peeks_for_station(station)
   self.search_station_attached(station)
+  self.puts_rebind_station(station)
 }
 
 /// Attach a production `MeshStationTransport`, wiring its exact live serving-link identity
@@ -741,6 +755,7 @@ pub fn ClientCore::station_events(self : ClientCore, station : String) -> Option
 /// Detach a station-specific `StationTransport` from `local_outbox`, stop its SSE `/events` stream,
 /// and revert it to offline transport (removing extra stations from `extra_events`/`extra_sync`).
 pub fn ClientCore::detach_station_transport(self : ClientCore, station : String) -> Unit {
+  self.sidebar_lanes.remove(station)
   self.client_reports.cancel_station_read(station)
   self.client_reports.station_traces.remove(station)
   self.forget_station_contact(station)
@@ -871,6 +886,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.composers.flush_draft_saves()
   self.adb_end_offers()
   self.view_refresh.clear()
+  self.sidebar_lanes.clear()
   self.live = false
   self.archive_forget_where(fn(_st : String) -> Bool { true })
   self.run_epoch += 1L

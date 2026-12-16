@@ -568,7 +568,7 @@ fn test_slack_relay_and_handover_legacy_edits(w : World, base : String) -> Resul
       host_sessions::wake()
       let (mq_opt, _) = w7b_drain_plane_queues(w, plane)
       let (mq, mq_wid) = match mq_opt { Some(pair) => pair; None => return Err("missing MemberQueue") }
-      let viewer = host_mesh::Viewer::{ sub: "u1", email: "ada@example.com", name: "Ada", role: "member", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
+      let viewer = host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "ada@example.com", name: "Ada", role: "member", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
       let hdrs = "{\"stillfail-lang\":\"en\"}"
       let mut next_tok = 200L
       let ask_member = fn(method : String, path : String, body : String) -> Result[(Int, String), String] {

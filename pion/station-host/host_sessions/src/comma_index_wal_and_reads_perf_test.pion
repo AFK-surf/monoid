@@ -213,22 +213,22 @@ test "comma-index-wal: stats_age_step backfills and repairs with no row read aga
   db.set_query_observer(None)
   debug_assert(by_rowid == 0, "no row of stats_index read again by its rowid (got " + by_rowid.to_string() + ")")
   // Every row is classified from its own body, the orphan gone.
-  let want : Map[Int64, (Int, String)] = Map::new()
+  let want : Map[Int64, (Int, String, String)] = Map::new()
   match db.each_row("SELECT rowid, removed, json FROM stats_index", [], fn(cur : sql_db::RowCursor) -> Unit {
     let id = cur.i64(0, 0L)
     if cur.i64(1, 0L) != 0L {
-      want.set(id, (STATS_AGE_OMIT, ""))
+      want.set(id, (STATS_AGE_OMIT, "", ""))
     } else {
       let j = cur.str(2)
       want.set(id, stats_age_classify(j, j.to_bytes().length() >= STATS_AGE_LARGE_BYTES))
     }
   }) { Ok(_) => (); Err(e) => panic(e.message) }
   let mut seen = 0
-  match db.each_row("SELECT id, kind, day FROM comma_stats_age", [], fn(cur : sql_db::RowCursor) -> Unit {
+  match db.each_row("SELECT id, kind, day, station FROM comma_stats_age", [], fn(cur : sql_db::RowCursor) -> Unit {
     let id = cur.i64(0, 0L)
     seen = seen + 1
     match want.get(id) {
-      Some((kind, day)) => debug_assert(cur.i64(1, -1L).to_int() == kind && cur.str(2) == day, "row " + id.to_string() + " classified from its body")
+      Some((kind, day, station)) => debug_assert(cur.i64(1, -1L).to_int() == kind && cur.str(2) == day && cur.str(3) == station, "row " + id.to_string() + " classified from its body")
       None => panic("an orphan was kept: " + id.to_string())
     }
   }) { Ok(_) => (); Err(e) => panic(e.message) }

@@ -1,0 +1,94 @@
+///|
+/// A plan's new folder renamed as a folder the workspace has, or two named alike: none of them made again (a folder
+/// there keeps its prompt), its chats moved into the one there; each new folder sent once.
+test "folders: a new folder renamed as one there is, or as another new one, is never sent to be made" {
+  organize_reset()
+  og().existing.insert("board")
+  let mv = fn(t : Double, p : String) -> sfbase::OrganizeMove { { station: "ws1/st1", thread: t, project: p, title: "", locked: None, prev_project: None, prev_locked: None, expect_project: None, prev_order: None, restore_order: None } }
+  og().plan.set(sfbase::OrganizePlan::{
+    new_folders: [{ name: "界面打磨", note: "" }, { name: "发布与运维", note: "" }, { name: "测试", note: "" }],
+    moves: [mv(1.0, "界面打磨"), mv(2.0, "发布与运维"), mv(3.0, "测试")],
+  })
+  og().fields.set("界面打磨", ui::Field::new(text="board"))
+  og().fields.set("发布与运维", ui::Field::new(text="设计"))
+  og().fields.set("测试", ui::Field::new(text="设计"))
+  og().edit.set(og().edit.untracked() + 1)
+  let p = organize_chosen()
+  let names = collections::arr_map(p.new_folders, fn(f) { f.name })
+  if !(names == ["设计"]) { panic("only 设计 made, once: \{names.join(",")}") }
+  let into = collections::arr_map(p.moves, fn(m) { m.project })
+  if !(into == ["board", "设计", "设计"]) { panic("moved into the folders as named: \{into.join(",")}") }
+  organize_reset()
+}
+
+///|
+/// A chat of the plan past what the list holds is called as the plan asked of it, never by its station and thread
+/// while it has a title.
+test "folders: a chat past the list's window called by the plan's title" {
+  organize_reset()
+  og().rows.set("ws1/st1|7", ("首页的列表改成按天分组", "ws1/st1/c1", "", false))
+  let at = fn(t : Double, title : String) -> sfbase::OrganizeMove { { station: "ws1/st1", thread: t, project: "x", title, locked: None, prev_project: None, prev_locked: None, expect_project: None, prev_order: None, restore_order: None } }
+  if organize_move_title(at(7.0, "旧标题")) != "首页的列表改成按天分组" { panic("as the list has it") }
+  if organize_move_title(at(8.0, "窗口外的对话")) != "窗口外的对话" { panic("as the plan asked of it") }
+  if organize_move_title(at(9.0, "")) != "ws1/st1 #9" { panic("by station and thread only with no title") }
+  organize_reset()
+}
+
+///|
+/// Two windows' shells, the same workspace: each its own tidy-up card, an act and a drag; one's never the other's.
+test "folders: the tidy-up card, an act and a drag are each window's shell's own" {
+  sfbase::window_shells_reset()
+  organize_reset()
+  og().ws.set("ws1")
+  og().stage.set(.Plan)
+  fl().quiet.v = true
+  fd().ws = "ws1"
+  sfbase::window_shell_begin(1)
+  if fd().ws != "" { panic("another window's shell holds no drag of the first's") }
+  if organize_shown("ws1") { panic("another window's shell shows no card of the first's") }
+  if flip_armed() { panic("another window's shell waits on no act of the first's") }
+  og().ws.set("ws1")
+  og().stage.set(.Asking)
+  sfbase::in_shell(0, fn() {
+    if !(og().stage.untracked() is .Plan) { panic("the first window's card kept as it was") }
+    if !flip_armed() { panic("the first window's act kept") }
+    if fd().ws != "ws1" { panic("the first window's drag kept") }
+  })
+  if !(og().stage.untracked() is .Asking) { panic("the second window's card its own") }
+  sfbase::window_shells_reset()
+  fl().quiet.v = false
+  fdrag_reset()
+  organize_reset()
+}
+
+///|
+/// 撤销 of a chat the list did not hold: put back where its station said it was, as locked as it was (never "" and
+/// unlocked by guess), only while it is still where the tidy-up put it.
+test "folders: 撤销 puts back by the station's word, only while the chat is where the tidy-up put it" {
+  let taken : sfbase::OrganizeMove = {
+    station: "ws1/st1",
+    thread: 42.0,
+    project: "界面打磨",
+    title: "",
+    locked: Some(true),
+    prev_project: Some("monoid"),
+    prev_locked: Some(true),
+    expect_project: None,
+    prev_order: None,
+    restore_order: None,
+  }
+  let (back, rows) = organize_back([taken], collections::ordered_map_new())
+  if back.length() != 1 { panic("one put back") }
+  if back[0].project != "monoid" || back[0].locked != Some(true) { panic("as the station said it was: \{back[0].project}") }
+  if back[0].expect_project != Some("界面打磨") { panic("only while still where it was put") }
+  if !rows.is_empty() { panic("no row of the list's to go back") }
+  // (where it stood by hand there, as the core said it: put back so)
+  let mark : sfbase::FolderOrderMark = { key: "ws1/st1/c42", index: 1, at: None, before: Some("ws1/st1/c7"), after: Some("ws1/st1/c3") }
+  let (back3, _) = organize_back([{ ..taken, prev_order: Some(mark) }], collections::ordered_map_new())
+  if back3[0].restore_order != Some(mark) || back3[0].prev_order is Some(_) { panic("where it stood given back as its restoreOrder") }
+  // (a station that says not: as the list had it)
+  let was : collections::OrderedMap[String, (String, String, Bool)] = collections::ordered_map_new()
+  was.set("ws1/st1|43", ("ws1/st1/c9", "", false))
+  let (back2, rows2) = organize_back([{ ..taken, thread: 43.0, prev_project: None, prev_locked: None }], was)
+  if back2[0].project != "" || back2[0].locked != Some(false) || rows2 != [("ws1/st1/c9", "")] { panic("as the list had it") }
+}

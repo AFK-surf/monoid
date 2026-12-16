@@ -284,7 +284,18 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     Some((slot_dev(sess).core.prefs_dht_on(), slot_dev(sess).core.prefs_mesh_dscp()))
     _ => None
   }
-  let call_ok = match sess.core.handle_request(req) {
+  let call = chat_call_refresh(sess, req)
+  let composer = if quiet { None } else { composer_call_refresh(sess, req) }
+  let read_unchanged : Option[() -> Unit] = if call is Some(c) && c.read is Some(r) { Some(fn() { r.unchanged = true }) } else { None }
+  // The frame refresh covers both router and runtime subscribers, including when the next wake runs it.
+  let yield_first = req is protocol::CoreRequest::Call(_, "inbox.keep", _, _)
+  let reply = sess.core.handle_request(req, read_unchanged=read_unchanged, defer_marks_push=yield_first)
+  let edit_write = if composer.is_some() && sess.core.outbox.waiting() == 0 { Some(sess.db.write_generation()) } else { None }
+  if call is Some(c) {
+    c.events = sess.core.outbox.waiting()
+    c.empty = c.empty && c.events == 0
+  }
+  let call_ok = match reply {
     Some(protocol::CoreEvent::Err(_, err)) if !reread_tried && err.code == "storage_error" && err.message == "device/prefs unreadable" && slot_dev(sess).prefs_unread[0] => {
       enqueue_prefs_reread_call(sess, req, quiet)
       return
@@ -319,6 +330,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
   // A workspace change reconciles its stations after the drain. Refresh again against the new view.
   let epoch = sess.core.account_epoch
   let whole : Option[Array[String]] = match refresh_info {
+    Some(("chat", _)) | Some(("chats", _)) => Some([])
     Some(("prefs", _)) if call_ok && !reread_tried && !prefs_moves_view_after_drain(req) => Some([])
     _ => None
   }
@@ -333,8 +345,16 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       let _ = drain_and_emit(sess, whole=whole)
       steps.own_mark = own
     }
+    protocol::CoreRequest::Call(_, "inbox.keep", _, _) => {
+      // The reply and marks belong to the call. The next wake carries the record to stations.
+      let steps = sess.telemetry.steps
+      let own = steps.own_mark
+      steps.own_mark = sess.sh.rt.ready_mark()
+      let _ = drain_and_emit(sess, whole=whole, call=call, yield_first=yield_first)
+      steps.own_mark = own
+    }
     _ => {
-      let _ = drain_and_emit(sess, whole=whole)
+      let _ = drain_and_emit(sess, whole=whole, call=call, yield_first=yield_first)
     }
   }
   // (the workspaces followed or the one in view changed: their stations linked as they now say,
@@ -380,20 +400,48 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
   }
   match refresh_info {
     Some((tname, ck)) => {
+      if composer is Some(check) && edit_write == Some(sess.db.write_generation()) && check(reply) is Some(remaining) {
+        emit_topic_refresh(sess, tname, only=remaining)
+        for follower in call_refresh_followers(tname) { emit_topic_refresh(sess, follower, only=remaining) }
+        return
+      }
       let lang_changed = sess.core.lang != previous_lang
-      let made = if epoch == sess.core.account_epoch { whole } else { None }
-      if !(made is Some(names) && names.contains(tname)) {
-        emit_topic_refresh(sess, tname, changed_keys=ck)
+      let current = call is Some(c) && c.current(sess)
+      if current && call is Some(c) && c.unchanged_refusal(sess, reply) { return }
+      let made = if epoch == sess.core.account_epoch && (call.is_none() || current) { whole } else { None }
+      let target = match (call, reply) {
+        (Some(c), Some(protocol::CoreEvent::Ok(_, _, _))) if current && c.chat == sess.db.table_generation("chat") && c.agent == sess.db.table_generation("chat_agent") => c.target
+        (Some(c), None) if current && tname == "chats" => c.target
+        _ => None
+      }
+      let unchanged = current && call is Some(c) && c.unchanged_read(sess)
+      let covered = unchanged || (current && tname == "chats" && call is Some(c) &&
+        (c.finish_overlay_lists(sess) || (reply.is_none() && c.read_lists_done(sess, ck))))
+      if !covered && !(made is Some(names) && names.contains(tname)) {
+        if tname == "chat" && target is Some((station, thread)) {
+          let threads : Map[String, Bool] = Map::new()
+          threads.set(sync::chat_thread_key(station, thread), true)
+          emit_topic_refresh(sess, tname, touched_threads=Some(threads))
+        } else {
+          emit_topic_refresh(sess, tname, changed_keys=ck)
+        }
       }
       let followers = call_refresh_followers(tname)
       for i in 0..<followers.length() {
         if tname == "prefs" && !prefs_follower_needed(followers[i], req, call_ok, reread_tried, lang_changed) {
           continue
         }
+        // The router owns the marks. It can have an unfinished read even when the lists are current.
+        if unchanged && followers[i] == "workspaceMarks" && sess.runtime_subs.named("workspaceMarks").length() == 0 &&
+        sess.core.router.projections_current(["workspaceMarks"], fn(_) { true }) { continue }
         if made is Some(names) && names.contains(followers[i]) {
           continue
         }
-        emit_topic_refresh(sess, followers[i])
+        if target is Some((station, thread)) && (followers[i] == "chatRow" || followers[i] == "chatWatch") {
+          emit_topic_refresh(sess, followers[i], only=fn(topic) { sess.core.row_may_read_thread(topic, station, thread) })
+        } else {
+          emit_topic_refresh(sess, followers[i])
+        }
       }
     }
     None => ()

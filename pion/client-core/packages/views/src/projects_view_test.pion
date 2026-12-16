@@ -60,7 +60,7 @@ fn PjDb::answer(self : PjDb, op : String, args : base_codec::Json) -> shell::Ask
   if stmt == sql_project_summary() {
     return shell::AskResult::Ok(base_codec::json_arr(match self.projects.get(first) { Some(r) => r; None => [] }))
   }
-  if stmt == sql_tag_summary() {
+  if stmt == sql_tag_summary() || stmt == sql_tag_counts_station() {
     return shell::AskResult::Ok(base_codec::json_arr(match self.tags.get(first) { Some(r) => r; None => [] }))
   }
   if stmt == store::sql_pref_get() && p.length() > 1 && sql::col_text(p, 1) == "choice:projectsInfo" {
@@ -324,4 +324,25 @@ test "projects and project detail sum waitingCount across stations and omit it w
   pj_must(pj_field(alpha, "runningCount") == "3" && pj_field(alpha, "waitingCount") == "2", "Alpha detail waitingCount: " + base_codec::json_stringify(alpha))
   let beta = pj_ok(project_detail(db, ["ws/a", "ws/b"], "ws", "Beta"))
   pj_must(pj_field(beta, "runningCount") == "1" && pj_field(beta, "waitingCount") == "absent", "Beta detail omits zero waitingCount: " + base_codec::json_stringify(beta))
+}
+
+test "tag counts keep both a populated and an empty station until authorization changes" {
+  let d = PjDb::new()
+  let db = pj_open(d)
+  db.verified_tables.set("station_fit", true)
+  db.verified_tables.set("chat_tag_counts", true)
+  let memo = RowsMemo::new()
+  let row = base_codec::json_arr([base_codec::json_str("a"), base_codec::json_int(1)])
+  d.tags.set("s", [row])
+  let read = fn(auth : Int) -> Int {
+    match tag_counts(db, ["s", "empty"], owner=Some((memo, auth))) {
+      sql::SqlResult::Ok(counts) => counts.get("a").unwrap_or(0)
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  pj_must(read(1) == 1, "first read")
+  d.tags.set("s", [row, row])
+  d.tags.set("empty", [row])
+  pj_must(read(1) == 1, "both stations cached")
+  pj_must(read(2) == 3, "authorization changed")
 }

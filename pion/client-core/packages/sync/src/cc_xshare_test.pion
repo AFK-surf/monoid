@@ -173,7 +173,7 @@ test "chat.xshare: shown at once as asked, its station told, the workspace newly
   let sb2 = XsStation::new()
   core.attach_station_transport(XS_B + "/sb2", sb2.transport(), workspace=XS_B)
   xs_put_thread(core, OPS_WS + "/st1", 7, "{\"id\":7,\"home\":\"s-1\",\"creator\":{\"id\":\"lin@example.com\"}}")
-  sc_put_chat(core, OPS_WS + "/st1", "s-1", 1.0, "s-1", "{\"id\":\"s-1\",\"session\":\"s-1\",\"thread\":7}")
+  r5_first_chat_row(core, OPS_WS + "/st1", "{\"id\":\"s-1\",\"session\":\"s-1\",\"thread\":7}")
   // nothing shared yet: the line says so, B offered (A, its own workspace, never), the viewer may change it
   let before = xs_chat_share(core, 1)
   xs_must(xs_s(before, "session") == "s-1" && xs_s(before, "text") == i18n::tr("zh", "core-views.xshare.none"), "none yet: " + base_codec::json_stringify(before))
@@ -995,4 +995,23 @@ test "chat.xshare: an earlier sharing answered last leaves the later one shown" 
   }
   let held = match core.xshare_thread(OPS_WS + "/st1", 7) { Some(t) => base_codec::json_stringify(t); None => "none" }
   xs_must(held.contains(xs_c), "the later sharing kept in its thread: " + held)
+}
+
+test "chat.outsideRefs: a chat not read yet is titled by its link, one read that no one named a new chat, never blank" {
+  let rt = effect::Runtime::new()
+  let st = XsStation::new()
+  let core = xs_core(rt, st, b_role="admin")
+  let _ = xs_call(core, 1, "chat.ref", "{\"station\":\"" + XS_B + "/sb1\",\"id\":\"c1\",\"title\":\"t1\",\"base\":\"https://example.com\",\"into\":\"" + OPS_WS + "\"}")
+  let text = "{\"station\":\"" + OPS_WS + "/st1\",\"text\":\"@[t1]\"}"
+  let link = "https://example.com/w/" + XS_B + "/s/sb1/chats/c1"
+  match ok_value(xs_call(core, 2, "chat.outsideRefs", text)) {
+    Some(v) => xs_must(xs_s(v, "chats").contains("\"title\":\"" + link + "\""), "not read: its link: " + xs_s(v, "chats"))
+    None => xs_must(false, "answered")
+  }
+  // (a station's shared row no one named, kept titled "")
+  sc_put_chat(core, XS_B + "/sb1", "c1", 1.0, "s-1", "{\"id\":\"c1\",\"session\":\"s-1\",\"title\":\"\"}")
+  match ok_value(xs_call(core, 3, "chat.outsideRefs", text)) {
+    Some(v) => xs_must(xs_s(v, "chats").contains("\"title\":\"" + views::chat_untitled(core.lang) + "\""), "read, no one named it: " + xs_s(v, "chats"))
+    None => xs_must(false, "answered")
+  }
 }

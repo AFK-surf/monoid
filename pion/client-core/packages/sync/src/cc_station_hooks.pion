@@ -55,12 +55,13 @@ fn ClientCore::wire_station_hooks(
   let db = self.db
   let history = self.history
   sync.set_etag_cache(self.etag_cache)
+  events.woke.archive_outbox = Some(local_outbox)
   events.woke.parts = self.stream_parts
   events.on_entry_numbers = fn(before, after, numbers, removed) -> Unit {
     if db.is_read_only() { return }
     // A thread's entries deleted whole break the chain of upserts each suffix stands on (`suffix_valid`).
     if removed.length() == 0 { history.entry_suffix_committed(db.id, station, before, after, numbers) }
-    history.entry_span_committed_pairs(db, station, before, after, numbers, removed=removed)
+    history.entry_span_committed_pairs(db, station, before, after, numbers, removed=removed, writes=events.last_entry_write_stmts)
     if reads.entry_runs.length() == 0 || after <= before { return }
     // A thread deleted whole holds no run, whatever was put of it in the same burst.
     for th in removed { reads.entry_runs.remove(station + "\u{1}" + th.to_string()) }
@@ -83,7 +84,7 @@ fn ClientCore::wire_station_hooks(
     }
   }
   events.on_entries_committed = fn(before, after, threads) -> Unit {
-    if db.is_read_only() || reads.entry_runs.length() == 0 { return }
+    if after == before || db.is_read_only() || reads.entry_runs.length() == 0 { return }
     for th in threads {
       let key = station + "\u{1}" + th.to_string()
       match reads.entry_runs.get(key) {
@@ -269,8 +270,8 @@ fn ClientCore::wire_station_hooks(
     if self.workspace_lock_read_wanted(target_ws, station) {
       sync.schedule_lock_refresh(rt)
     }
-    // (its stream missed what changed: read afresh, its lists and its history as a stream opening reads them)
-    self.history_stream_opened(station)
+    // (its stream missed what changed: read afresh, its lists, its history and its person's inbox as a stream opening reads them)
+    self.station_stream_missed(station)
   })
   events.set_chat_peek_invalidate_hook(fn(
     sessions : Array[String],
@@ -449,27 +450,37 @@ fn ClientCore::wire_station_hooks(
   events.rd.on_changed = fn(st : String) -> Unit { self.overview_readings_changed(st) }
   events.on_opened_rows_committed = fn(st : String, rows : Array[RowTold], before_gen : Int64, after_gen : Int64, archived : ArchivedTold, span : (Int64, Int64)) -> Unit {
     // Apply the whole batch before a move or outbox callback can read the list again.
-    self.rows_memo.count_commit(Some(span))
+    self.rows_memo.count_commit(Some(span), rows_complete=!archived.touched)
     for row in rows {
       self.rows_memo.row_told(st, row.id, row.before, row.after, counts=row.counts)
     }
+    if archived.touched { self.rows_memo.forget_fleet_archive(st) }
     self.opened_chats_committed(st, rows, before_gen, after_gen, archived, span)
   }
-  events.on_rows_untracked = fn(st : String, span : Option[(Int64, Int64)], named : Option[Array[RowTold]]) -> Unit {
+  events.on_rows_untracked = fn(st : String, span : Option[(Int64, Int64)], named : Option[Array[RowTold]], observed : Option[(Int64, Int64)]) -> Unit {
     told.unsure = true
-    self.rows_memo.count_commit(span)
+    self.rows_memo.count_commit(span, rows_complete=false)
     self.rows_memo.invalidate_station(st)
     // (only this station's rows written: those held of the others' stand, and of its own those no row told names
     // where the rest changed only their `unread` and `tone`)
-    match (span, named) {
-      (Some((db_before, db_after)), Some(rows)) => self.opened_meta.advance_over_chat_writes(self.db, st, opened_touched_keys(rows), db_before, db_after)
-      (Some((db_before, db_after)), None) => self.opened_meta.advance_over_chat_writes(self.db, st, Map::new(), db_before, db_after, drop_station_all=true)
-      _ => ()
+    match span {
+      Some(db_span) => {
+        let keys = match named { Some(rows) => opened_touched_keys(rows); None => Map::new() }
+        let agent = self.db.table_generation("chat_agent")
+        self.job_chats_memo.advance_over_chat_writes(self.db, st, keys, db_span.0, db_span.1, agent, agent, rows=named.unwrap_or([]), drop_station_all=named.is_none())
+        self.opened_meta.advance_over_chat_writes(self.db, st, keys, db_span.0, db_span.1, drop_station_all=named.is_none())
+        match observed {
+          Some(gens) => self.advance_opened_lists(st, keys, named.is_none(), db_span, gens, db_span.1 - db_span.0)
+          None => ()
+        }
+      }
+      None => ()
     }
   }
   events.on_rows_archived = fn(st : String, projects_changed : Bool, tags_changed : Bool) -> Unit {
     told.unsure = true
     self.rows_memo.invalidate_openers()
+    self.rows_memo.forget_fleet_archive(st)
     if projects_changed { self.rows_memo.archive_filters.invalidate_projects(st) }
     if tags_changed { self.rows_memo.archive_filters.invalidate_tags(st) }
   }
@@ -513,10 +524,11 @@ fn ClientCore::wire_station_hooks(
     let drawn_pages = self.forget_drawn_chats_pages(st, ids, known_sessions=known)
     let drawn_seq = self.drawn_named_seq.n
     self.workspace_marks_changed(st, ids)
-    self.classify_rows_changed(st)
     let batch_threads : Map[Int, Bool] = Map::new()
     for th in staged_row_threads.keys() { batch_threads.set(th, true) }
     staged_row_threads.clear()
+    // (what was classified from here: by the rows of its own chat alone)
+    self.classify_rows_changed(st, changed_threads=Some(batch_threads))
     let batch_sessions : Map[String, Bool] = Map::new()
     for sk in staged_row_sessions.keys() { batch_sessions.set(sk, true) }
     staged_row_sessions.clear()
@@ -557,7 +569,14 @@ fn ClientCore::wire_station_hooks(
       self.refresh_deferred_chats_changed(sc)
     })
   })
-  events.needs_move_read = fn(st : String, seq : Int) -> Bool {
+  events.needs_overview_confirmation = fn(st : String, seq : Int) -> Bool {
+    if self.puts_begun_needs_confirmation(st, seq) {
+      return true
+    }
+    match self.software_batches.get(st) {
+      Some(batch) if batch.wait_read_after > 0 && batch.wait_read_after <= seq => return true
+      _ => ()
+    }
     match events.move_read_after {
       Some(after) if after <= seq => return true
       _ => ()
@@ -578,8 +597,14 @@ fn ClientCore::wire_station_hooks(
     }
     false
   }
+  // (a read failed for good: what waited on it alone let go of, cc_puts_begun.pion)
+  events.set_on_overview_failed(fn(st : String, up_to : Int) -> Unit {
+    self.puts_overview_failed(st, up_to)
+    self.software_batch_overview_failed(st, up_to)
+  })
   events.set_on_overview_read(fn(st : String, seq : Int) -> Unit {
     self.puts_known(st)
+    self.software_batch_overview_read(st, seq)
     // (a move of a chat asked here confirmed by a read begun after it: cc_moving_gate.pion)
     self.moves_asked_confirmed(st, seq)
   })
@@ -600,6 +625,8 @@ fn ClientCore::wire_station_hooks(
     }
     let refresh_updates = overview_changes_updates(changed, delta)
     let refresh_settings = overview_changes_settings_page(changed, delta)
+    // (runs shown begun told what their station said meanwhile, before what it says lets any go: cc_puts_begun.pion)
+    self.begun_observe(st, batch_updates)
     self.puts_known(st)
     if changed.contains("origin") {
       self.station_origin_noted(st)
@@ -678,10 +705,11 @@ fn ClientCore::refresh_chat_rows_and_fleet_for_station(
     (t.name == "search" || t.name == "chatSearch") && self.search_matches_station(t, st)
   })
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  let dirty = self.job_chats_memo.take_dirty(self.db, all_dirty, 3)
   let subs = self.router.active_subs_snapshot()
   for i in 0..<subs.length() {
     let (sid, t) = subs[i]
-    if t.name != "fleet" && t.name != "agentRates" {
+    if (t.name != "fleet" && t.name != "agentRates") || (dirty & job_topic_mask(t.name)) == 0 {
       continue
     }
     let sc = topic_text(t, "scope")
@@ -941,18 +969,6 @@ fn push_unique_int_cc(xs : Array[Int], v : Int) -> Unit {
     }
   }
   xs.push(v)
-}
-
-fn str_arrays_equal_cc(a : Array[String], b : Array[String]) -> Bool {
-  if a.length() != b.length() {
-    return false
-  }
-  for i in 0..<a.length() {
-    if a[i] != b[i] {
-      return false
-    }
-  }
-  true
 }
 
 /// Coalesce concurrent `marksDirty` / `missed` requests per station into a single in-flight

@@ -429,7 +429,8 @@ export function sharedOf(station: Store, sessions: string[] | null, threads: num
 /// GET /chats?marks=1: what a device that makes the viewer's sidebar itself (client/core-ts/src/station/rows-made.ts)
 /// cannot make of it from the sessions' and threads' summaries it holds, as written beside them: the cards and needs
 /// waiting (`card`, `need` by thread, as `chats` gives them), the cards the viewer answered lately (`answered`), the
-/// review's marks (`suggested`, `verdicts`, `reviews`), what the viewer pinned and kept (`pins`, `kept`), the chats
+/// archive review's marks as none (`suggested`, `verdicts`, `reviews`: the review is gone, and devices from before read
+/// them), what the viewer pinned and kept (`pins`, `kept`), the chats
 /// opened from each and its opener (`opened`, `openers`), who each is shared with (`shares`), client keys, the Slack
 /// teams' names by connect (`teams`) and the Slack users the viewer is (`selves`). Of the shown sessions' chats, or of
 /// those `threads` and `sessions` alone.
@@ -514,10 +515,6 @@ export function chatMarks(station: Store, viewer: Viewer, scope: { sessions: str
   const mine = isMine(api, viewer);
   const card: Json = {};
   const need: Json = {};
-  const suggested: number[] = [];
-  const verdicts: Json = {};
-  // The review's marks of these chats, by its two small tables: a chat's last entry read only where one has any.
-  const reviewed = ids.length === 0 ? new Set<number>() : new Set<number>(store.reviewedThreads(s, ids));
   // The cards they wait on as kept; a chat with a card from before they were kept, worked out as it was.
   const cards = store.pendingCards(s, ids);
   // Prepare legacy cards together: otherwise each old chat would cause the entire marks read to be retried.
@@ -536,12 +533,6 @@ export function chatMarks(station: Store, viewer: Viewer, scope: { sessions: str
       const agents = t.sessions.filter((m) => listedOne(m.session)).map((m) => ({ lastTurn: lastTurnOf(m.session) }));
       const n = needView(api, id, agents, dismissed, names);
       if (n !== null) need[id] = n;
-    }
-    if (!reviewed.has(id)) continue;
-    if (store.archiveSuggested(s, id)) suggested.push(id);
-    if (api.reviews) {
-      const v = store.archiveVerdict(s, id);
-      if (v !== null) verdicts[id] = v;
     }
   }
   stage("waiting");
@@ -566,7 +557,7 @@ export function chatMarks(station: Store, viewer: Viewer, scope: { sessions: str
   stage("rest");
   const ms = Math.round(performance.now() - started);
   if (ms >= 1_000) log.warn("readers", "a chat marks read's stages", { ms, chats: own.length, scoped: scope !== null, ...(scope !== null ? { sessions: scope.sessions.length, threads: scope.threads.length } : {}), ...stages });
-  return { card, need, answered, suggested, verdicts, reviews: api.reviews, kept, hidden, muted, pins, openers, opened, shares, clientKeys, teams, selves, dismissed: [...dismissed], reads };
+  return { card, need, answered, suggested: [], verdicts: {}, reviews: false, kept, hidden, muted, pins, openers, opened, shares, clientKeys, teams, selves, dismissed: [...dismissed], reads };
 }
 
 /// The viewer's sidebar: one kind of item, an agent (a shown session) merged with its internal chat. An agent in an
@@ -845,15 +836,6 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     row.mineOf = [...baseMineOf, ...personalCommaOwners(commaConnects, baseMineOf)];
     row.said = said;
     row.archiveReminderDismissed = false;
-    // The decision looked at it (after its agent said all done) and found nothing left to do; with the review on, only
-    // such a chat is shown as one to archive (`archiveReviewed`), not every one whose agents are done.
-    row.archiveRecommended = !archived && !titlesOnly && store.archiveSuggested(s, t.thread.id);
-    if (api.reviews && !titlesOnly) {
-      row.archiveReviewed = true;
-      // What the review made of it as it stands: the option picked (and whether that recommends it), or its failure.
-      const verdict = archived ? null : store.archiveVerdict(s, t.thread.id);
-      if (verdict !== null) row.archiveCheck = verdict;
-    }
     // The client key it was made with, while the hub remembers it.
     const clientKey = s.clientKeys.get(String(key));
     if (clientKey !== undefined) row.clientKey = clientKey;

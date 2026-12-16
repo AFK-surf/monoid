@@ -46,11 +46,14 @@ export default defineConfig(({ command, mode }) => {
         name: "stillfail-build",
         apply: "build",
         generateBundle() {
-          if (!consoleBuild && build) this.emitFile({ type: "asset", fileName: "build.json", source: `${JSON.stringify({ version: build, build: Number(build.split(".")[2]), revision })}\n` });
+          if (!consoleBuild && build) {
+            const wasmHashes = app?.wasmHashes && Object.keys(app.wasmHashes).length > 0 ? { wasmHashes: app.wasmHashes } : {};
+            this.emitFile({ type: "asset", fileName: "build.json", source: `${JSON.stringify({ version: build, build: Number(build.split(".")[2]), revision, ...wasmHashes })}\n` });
+          }
         },
       },
       // The app's page is the built index.html, what every page of the app's answers with (the Worker's
-      // single-page-application fallback): the app drawn by mbui (mbui.html), as every device runs it. The web's own
+      // single-page-application fallback): the app drawn by Invar (mbui.html), as every device runs it. The web's own
       // React pages (index.html) become web.html, which src/web.ts serves at the few pages the app has none of yet.
       {
         name: "stillfail-app-page",
@@ -72,6 +75,8 @@ export default defineConfig(({ command, mode }) => {
       // When this build was made: the core's worker of a newer build takes over from an older one (src/core/worker.ts).
       __BUILT_AT__: JSON.stringify(builtAt),
       __MBUI_VERSION__: JSON.stringify(app?.version ?? String(builtAt)),
+      __MBUI_WASM_HASHES__: JSON.stringify(app?.wasmHashes ?? {}),
+      __MBUI_WASM_SIZES__: JSON.stringify(app?.wasmSizes ?? {}),
       // Which build it is, as the app a message was sent from (src/mbui/core.ts, src/core/worker.ts).
       __BUILD__: JSON.stringify(build),
       // Where a station's web services are shown (cloud/src/preview.ts); the dev rig gives its own.
@@ -93,7 +98,7 @@ export default defineConfig(({ command, mode }) => {
       emptyOutDir: true,
       target: "es2022",
       rollupOptions: {
-        // still.fail's app drawn by mbui (mbui.html: src/mbui/core.ts) beside the web's own pages, on the same core
+        // still.fail's app drawn by Invar (mbui.html: src/mbui/core.ts) beside the web's own pages, on the same core
         ...(consoleBuild ? {} : { input: { main: here("index.html"), mbui: here("mbui.html") } }),
         output: {
           // Scripts that come in as files (pdf.js's worker) keep their .mjs, and a module

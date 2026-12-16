@@ -1,14 +1,14 @@
-// still.fail's app (apps/mbui, the same one every device runs) in a browser: mbui's web host (libs/ui/web/host.js)
+// still.fail's app (`pion/app`, the same one every device runs) in a browser: Invar's web host (invar's web/host.js)
 // draws it on a canvas, and the core it talks to is this page's, the web's own worker (src/core/worker.ts), given to it
 // as `globalThis.__mbcore` (mbui/core's js.mbt). What the app says is a message's JSON and maybe bytes beside it, as
-// on the native hosts (src/core/core_native.c there); what the worker says back goes to mbui's queue on the channel
+// on the native hosts (src/core/core_native.c there); what the worker says back goes to Invar's queue on the channel
 // "core" (the host's `post`), its bytes beside its JSON.
 import { BUILT_AT } from "../core/built.ts";
 import { workerPage } from "../core/worker-page.ts";
 import { BETA } from "../channel.ts";
 import { PREVIEW_ORIGIN } from "../previewOrigin.ts";
 import { takeShare } from "./share.ts";
-import { ClientErrors, type ErrorPost, fatalText, isNoise, thrownText, WEB_FATAL } from "./client-error.ts";
+import { ClientErrors, type ErrorPost, isNoise, thrownText, WEB_FATAL } from "./client-error.ts";
 import { LINK_OPENS_APP, LINK_OPENS_KEY, planLinkHandoff, STAY_IN_WEB_KEY } from "./link-handoff.ts";
 import { acceptExtensionNavigation, stillfailWindowNavigateTarget } from "./navigate.ts";
 import { PageHistory, placeOf } from "./page-history.ts";
@@ -18,7 +18,10 @@ import { CoreWorker } from "./core-worker.ts";
 import { PushSubscriber } from "./push.ts";
 import { pageLife } from "./page-life.ts";
 import { DriveHeld, prepareCoreMessage } from "./drive-held.ts";
-import { appFile, bootGoesWithFirstFrame, bootMarkOut, bootWaits, fetchOptionalAsset } from "./boot.ts";
+import { appFile, appVersion, appWasmHash, bootChannelDone, bootFailed, bootGoesWithFirstFrame, bootGone, bootGuidePending, bootGuideShown, bootIsTerminal, bootMarkOut, bootProgress, bootWaits, fetchOptionalAsset } from "./boot.ts";
+import { hasWebgl2 } from "./gpu.ts";
+import { createHostBackendTracker, type HostBackendLike } from "./host-backend.ts";
+import { retryBoot, retryUrl, waitBounded } from "./boot-fetch.ts";
 import { ScreenPeripherals } from "./screen-peripherals.ts";
 import { type KeptIn, ReferralClaimer } from "./referral.ts";
 import { isPageRevisit, stayedRoute } from "./boot-gate.ts";
@@ -26,7 +29,7 @@ import { handedOn } from "../login/handed.ts";
 
 declare const __BUILD__: string | null;
 // the app's words' face in a browser: the web's own Inter (its Latin, as the web's pages have it), not the whole face
-// the native hosts carry (apps/mbui src/sfbase/inter_face_js.mbt)
+// the native hosts carry (src/sfbase/inter_face_js.mbt)
 import { SpeechInput } from "./speech.ts";
 import interLatin from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url";
 
@@ -76,16 +79,47 @@ function reportClientError(source: string, message: string): void {
 }
 
 let errorsHeard = false;
+let firstFrameDrawn = false;
+const backendTracker = createHostBackendTracker((state, fromEvent) => {
+  (globalThis as { __stillfailBackend?: typeof state }).__stillfailBackend = state;
+  if (fromEvent && state.fallbackReason !== null) {
+    console.info(`still.fail graphics backend: ${state.backend} (fallback: ${state.fallbackReason})`);
+  }
+});
 
 /// The page's errors not caught, promises refused with nobody to hear it, and the app's Wasm instance ending
-/// (`invar:fatal`: a trap, a Pion panic, its `main` throwing), reported (once a page, before the app's script loads, so
-/// an end before its first frame is heard too).
+/// (`invar:fatal`: a trap, a Pion panic, its `main` throwing, or graphics double-failure), reported (once a page,
+/// before the app's script loads, so an end before its first frame is heard too). Also tracks `invar:backend` and
+/// `H.ready` for non-sensitive graphics backend diagnostics.
 function hearErrors(): void {
   if (errorsHeard) return;
   errorsHeard = true;
+  addEventListener("invar:backend", (event: Event) => {
+    backendTracker.onBackendEvent(event);
+  });
   addEventListener("invar:fatal", (event: Event) => {
-    const text = fatalText(event);
-    if (text !== null) reportClientError(WEB_FATAL, text);
+    const detail = (event as CustomEvent<{ backend?: unknown }>).detail;
+    backendTracker.onFatalEvent(event, {
+      firstFrameDrawn,
+      reportFatal: (text) => reportClientError(WEB_FATAL, text),
+      onBootFailed: () => {
+        stop();
+        // Default WebGL 2 fatal events may omit `backend: "none"`, so probe real WebGL 2 only on this cold fatal path.
+        const noBackend = detail?.backend === "none" || !hasWebgl2(() => document.createElement("canvas"));
+        if (noBackend) {
+          bootGuidePending();
+          void retryBoot(() => import("./gpu-page.ts"))
+            .then((page) => {
+              page.showGpuGuide();
+              bootGuideShown();
+              bootGone();
+            })
+            .catch(() => bootFailed({ force: true }));
+          return;
+        }
+        bootFailed();
+      },
+    });
   });
   addEventListener("error", (event: ErrorEvent) => {
     const text = thrownText(event.error) || (event.message ?? "");
@@ -145,11 +179,20 @@ function startWorker(): void {
     const worker = new Worker(new URL("../core/worker.ts", import.meta.url), { type: "module", name: workerName });
     // (a core another than before: its authorization heard anew)
     referral.reset();
-    const started = workerPage(worker, (data) => toApp(data, started));
+    const started = workerPage(
+      worker,
+      (data) => toApp(data, started),
+      (loaded, total) => bootProgress(loaded, total, "core"),
+      () => {
+        bootChannelDone("core");
+        cores.markReady(started);
+      },
+    );
     worker.onerror = (event) => {
       if (cores.current !== started) return;
+      const reason = event.message || "the core's worker failed";
       cores.ended(started);
-      host()?.post("core", JSON.stringify({ fatal: event.message || "the core's worker failed" }));
+      host()?.post("core", JSON.stringify({ fatal: reason }));
     };
     return started;
   });
@@ -221,15 +264,22 @@ pageLife(globalThis, document, {
   },
 });
 
-/// The host, then the app: each a classic script, in order (the app runs as it loads, and finds both).
-function load(src: string): Promise<void> {
+function loadScriptOnce(src: string): Promise<void> {
   return new Promise((done, failed) => {
     const s = document.createElement("script");
     s.src = src;
     s.onload = () => done();
-    s.onerror = () => failed(new Error(`${src} did not load`));
+    s.onerror = () => {
+      s.remove();
+      failed(new Error(`${src} did not load`));
+    };
     document.body.appendChild(s);
   });
+}
+
+/// The host, then the app: each a classic script, in order (the app runs as it loads, and finds both).
+function load(src: string): Promise<void> {
+  return retryBoot((attempt) => loadScriptOnce(retryUrl(src, attempt)));
 }
 
 /// The referral kept, claimed as the newest of the accounts the sign-in page handed on, as the worker is handed them
@@ -237,25 +287,94 @@ function load(src: string): Promise<void> {
 const referral = new ReferralClaimer(kept, handedOn() ?? [], (message) => cores.current?.postMessage(message), () => Date.now());
 hearErrors();
 startWorker();
+(globalThis as { __mbWasmHash?: string | undefined }).__mbWasmHash = appWasmHash("stillfail_web.wasm") ?? undefined;
 
 /// The accounts signed in on the sign-in page since are handed to the core (startWorker) before the app asks who is
 /// signed in: the app waits for that (`handOver`, below).
 
-/// The files the app carries (fonts, the formulas' outlines: apps/mbui's tools/assets), fetched beside its script and
+/// The files the app carries (fonts, the formulas' outlines: the MoonBit app's tools/assets), fetched beside its script and
 /// given to it as `globalThis.__mbassets`: the face its words start in before it runs, the rest once it runs (read as
 /// they are drawn: code, a formula, the share card), the page drawn again as each comes. One
 /// that does not come is left out: the app draws in the system's faces where its own is missing.
 const assets: Record<string, Uint8Array> = {};
 (globalThis as { __mbassets?: Record<string, Uint8Array> }).__mbassets = assets;
-const fetchCarried = async (name: string, url = appFile(`assets/${name}`)) => {
-  const bytes = await fetchOptionalAsset(url);
-  if (bytes !== null) assets[name] = bytes;
+const fetchCarried = async (name: string, url = appFile(`assets/${name}`), timeoutMs = 0): Promise<boolean> => {
+  const bytes = await fetchOptionalAsset(url, timeoutMs);
+  if (bytes === null || bytes.length === 0) return false;
+  if (name.endsWith(".gz") && (bytes.length < 2 || bytes[0] !== 0x1f || bytes[1] !== 0x8b)) return false;
+  assets[name] = bytes;
+  return true;
 };
 const starting = fetchCarried("inter.woff2", interLatin);
 await load(appFile("host.js"));
-// mbui.html's mark while the app comes, taken away with the app's first frame (boot.ts)
-let firstFrameDrawn = false;
-bootGoesWithFirstFrame(host() as never, () => { firstFrameDrawn = true; });
+backendTracker.seedFromHost(host() as HostBackendLike | undefined);
+const DEFERRED_CARRIED = ["jetbrains_mono.ttf", "math_glyphs.gz", "share_400.gz", "share_600.gz"] as const;
+const DEFERRED_RETRY_COOLDOWN_MS = 2000;
+let deferredScheduled = false;
+const deferredLoaded = new Set<string>();
+const deferredInFlight = new Set<string>();
+const deferredFailedAt = new Map<string, number>();
+let unbindDeferred: (() => void) | null = null;
+function loadDeferredCarriedNow(forceRetry = false): void {
+  if (deferredLoaded.size === DEFERRED_CARRIED.length) {
+    unbindDeferred?.();
+    return;
+  }
+  const now = Date.now();
+  for (const name of DEFERRED_CARRIED) {
+    if (deferredLoaded.has(name) || deferredInFlight.has(name)) continue;
+    const failedAt = deferredFailedAt.get(name);
+    if (!forceRetry && failedAt !== undefined && now - failedAt < DEFERRED_RETRY_COOLDOWN_MS) continue;
+    deferredInFlight.add(name);
+    void fetchCarried(name, undefined, 15_000)
+      .then((ok) => {
+        if (ok) {
+          deferredLoaded.add(name);
+          deferredFailedAt.delete(name);
+          (host() as { requestFrame?(): void } | undefined)?.requestFrame?.();
+          if (deferredLoaded.size === DEFERRED_CARRIED.length) unbindDeferred?.();
+        } else {
+          deferredFailedAt.set(name, Date.now());
+          if (name === "share_400.gz" || name === "share_600.gz") {
+            (host() as { post?(ch: string, data: string): void } | undefined)?.post?.("asset:share_failed", "");
+          }
+        }
+      })
+      .finally(() => {
+        deferredInFlight.delete(name);
+      });
+  }
+}
+function scheduleDeferredCarried(): void {
+  if (deferredScheduled) return;
+  deferredScheduled = true;
+  const onInteract = () => loadDeferredCarriedNow(false);
+  const onOnline = () => loadDeferredCarriedNow(true);
+  if (typeof addEventListener === "function") {
+    addEventListener("pointerdown", onInteract, { capture: true, passive: true });
+    addEventListener("keydown", onInteract, { capture: true, passive: true });
+    addEventListener("online", onOnline);
+    unbindDeferred = () => {
+      if (typeof removeEventListener !== "function") return;
+      removeEventListener("pointerdown", onInteract, true);
+      removeEventListener("keydown", onInteract, true);
+      removeEventListener("online", onOnline);
+      unbindDeferred = null;
+    };
+  }
+  const ric = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+  if (typeof ric === "function") {
+    ric(onInteract, { timeout: 1500 });
+  } else {
+    // timer: defer non-critical fonts/glyphs until after first frame settles
+    setTimeout(onInteract, 1500);
+  }
+}
+// mbui.html's mark while the app comes, taken away only while both the first frame and a live worker are ready (boot.ts)
+bootGoesWithFirstFrame(host() as never, () => {
+  firstFrameDrawn = true;
+  scheduleDeferredCarried();
+}, { isReady: () => cores.isReady, onReady: (cb) => cores.onReady(cb) });
 // where a web service's page is shown (cloud/src/preview.ts, the host's site view)
 (host() as { siteFrame?: string } | undefined)!.siteFrame = `${PREVIEW_ORIGIN}/_stillfail/frame`;
 // what /share was given, for the app to take (share.ts), said before the app runs
@@ -263,13 +382,36 @@ takeShare((channel, json) => host()?.post(channel, json), (open) => {
   const h = host() as { openUrl?(url: string): boolean } | undefined;
   if (h) h.openUrl = open;
 });
-// Compile Wasm while the font and accounts arrive. Only main needs both. The script and the fallback share one wait.
+// Compile Wasm while the font and accounts arrive. Bound the font wait so slow networks still paint with system fonts,
+// and redraw if Inter arrives after first frame. The script and the fallback share one wait.
 async function prepareMain(): Promise<void> {
-  await starting;
+  const fontReady = await waitBounded(starting, 1500);
+  if (!fontReady) {
+    void starting.then(() => (host() as { requestFrame?(): void } | undefined)?.requestFrame?.());
+  }
   await cores.handOver;
-  referral.want();
-  await bootMarkOut();
-  bootWaits();
+  // Let main() and GPU pipeline setup overlap with Worker core.wasm boot (worker.ts queues early messages).
+  // Keep #boot progress and 15s stall recovery active until a live worker signals ready.
+  const onFirstWorkerReady = async () => {
+    if (bootIsTerminal()) return;
+    referral.want();
+    if (firstFrameDrawn && cores.isReady) {
+      void bootMarkOut();
+      return;
+    }
+    await bootMarkOut();
+    if ((!firstFrameDrawn || !cores.isReady) && !bootIsTerminal()) {
+      bootWaits({ showProgress: false });
+    }
+  };
+  if (cores.isReady) {
+    void onFirstWorkerReady();
+  } else {
+    const off = cores.onReady(() => {
+      off();
+      void onFirstWorkerReady();
+    });
+  }
 }
 let ready: Promise<void> | undefined;
 const beforeRun = () => (ready ??= prepareMain());
@@ -294,8 +436,20 @@ try {
   delete bootGlobal.__mbappBoot;
   delete bootGlobal.__mbBeforeRun;
 }
-for (const name of ["jetbrains_mono.ttf", "math_glyphs.gz", "share_400.gz", "share_600.gz"])
-  void fetchCarried(name).then(() => (host() as { requestFrame?(): void } | undefined)?.requestFrame?.());
+void navigator.serviceWorker?.register("/sw.js").then(async (reg) => {
+  const version = appVersion();
+  if (!version) return;
+  const payload = {
+    stillfailBuild: version,
+    warmUrls: [appFile("stillfail_web.wasm"), appFile("core.wasm")],
+  };
+  let target = navigator.serviceWorker.controller ?? reg?.active ?? null;
+  if (!target && navigator.serviceWorker.ready) {
+    const readyReg = await navigator.serviceWorker.ready;
+    target = navigator.serviceWorker.controller ?? readyReg?.active ?? null;
+  }
+  target?.postMessage(payload);
+}).catch(() => undefined);
 
 /// The host's say of pushes (web/host.js: H.pushToken, H.pushService, H.noticeTapped).
 interface MbHostPush {
@@ -308,7 +462,7 @@ interface MbHostPush {
 /// Pushes while no page of the app is open, through the service worker (/sw.js) as the web's
 /// pages had them (src/notify.ts syncPush): once the browser lets the page notify, this browser's subscription to the
 /// cloud's key, given to the app as its push token (`web`), which registers it with the accounts as its `notify` says
-/// (apps/mbui sfbase/notices.mbt push_sync); one that failed on the way is tried again online (push.ts). A push's
+/// (sfbase/notices.mbt push_sync); one that failed on the way is tried again online (push.ts). A push's
 /// notification clicked opens its chat in the app.
 const pushes = new PushSubscriber({
   allowed: () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window && Notification.permission === "granted" && host() !== undefined,
@@ -439,6 +593,7 @@ const hostCalls = (host() as { appCalls?: { tell?(name: string, arg: string): vo
     if (name === "stillfail.page.origin") return location.origin;
     if (name === "stillfail.page.beta") return BETA ? "1" : "";
     if (name === "stillfail.page.build") return typeof __BUILD__ === "string" ? __BUILD__ : "";
+    if (name === "stillfail.page.backend") return backendTracker.serialized();
     if (name === "speech.capabilities") return speech.capabilities();
     return hostCalls?.said?.(name) ?? "";
   },
@@ -470,7 +625,7 @@ const hostCalls = (host() as { appCalls?: { tell?(name: string, arg: string): vo
   },
 };
 
-/// The page's address as a link the app was opened with (mbui's system channel, `{"link": url}`: a chat's
+/// The page's address as a link the app was opened with (Invar's system channel, `{"link": url}`: a chat's
 /// /w/…/chats/… or /o/… page, or /w/…/login/…, as the app takes one the system opens it with), as it loads; the app's
 /// own page names nothing. The link takes the place of where the app starts (`led`: no entry added for it, so a page
 /// loaded again does not grow the tab's history). A link opened from another app in a desktop browser can also open

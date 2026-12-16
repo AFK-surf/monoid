@@ -99,7 +99,7 @@ fn om_reopen(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String,
 test "chat_opened_named: its triggers drop a target with any write of a row that is or could be its candidate, never with a place or what was read alone" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = co_open(rt, s, "acct-om-triggers", 0)
+  let core = co_open(rt, s, "acct-om-triggers", 0, fresh_schema=true)
   let db = core.db
   om_must(db.verified_tables.contains(store::CHAT_OPENED_NAMED), "made and held read as the account opens")
   om_must(om_int(db, "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'chat' AND name LIKE 'chat_opened_%'") == 4, "four triggers on chat")
@@ -173,7 +173,7 @@ test "chat_opened_named: its triggers drop a target with any write of a row that
 test "chat_opened_named: an older build's chat_opened_meta and its four triggers are let go of as the database opens" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
-  let core = co_open(rt, s, "acct-om-upgrade", 0)
+  let core = co_open(rt, s, "acct-om-upgrade", 0, fresh_schema=true)
   let db = core.db
   // (what the older build made, as it made it)
   om_run(db, "CREATE TABLE IF NOT EXISTS chat_opened_meta (station TEXT NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, archived, id)) WITHOUT ROWID")
@@ -200,6 +200,9 @@ test "chat_opened_slim_json: what a chat's opened list shows of it is the same o
     let fields : Array[(String, base_codec::Json)] = [
       ("key", base_codec::json_str(key)), ("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-opus-5-5")),
       ("effort", base_codec::json_str("high")), ("transcript", base_codec::json_str(om_repeat("x", 3000))),
+      ("cwd", base_codec::json_str("/w/" + om_repeat("d", 200))), ("profiles", base_codec::json_arr([base_codec::json_str("lin@example.com")])),
+      ("compactionTimes", base_codec::json_arr([base_codec::json_int(1), base_codec::json_int(2)])), ("usage", base_codec::json_obj([("in", base_codec::json_int(9))])),
+      ("runtimeSessionId", base_codec::json_str("rs-1")), ("watch", base_codec::json_obj([("names", base_codec::json_arr([base_codec::json_str("ci")]))])),
     ]
     for f in extra { fields.push(f) }
     base_codec::json_obj(fields)
@@ -211,6 +214,7 @@ test "chat_opened_slim_json: what a chat's opened list shows of it is the same o
       ("outcome", if outcome.length() > 0 { base_codec::json_str(outcome) } else { base_codec::json_null() }),
       ("need", base_codec::json_str(need)),
       ("about", base_codec::json_obj([("seq", base_codec::json_int(4)), ("thread", base_codec::json_int(7))])),
+      ("usage", base_codec::json_obj([("in", base_codec::json_int(3))])), ("done", base_codec::json_str(om_repeat("y", 400))), ("error", base_codec::json_str("e")),
     ])
   }
   let heavy : Array[(String, base_codec::Json)] = [
@@ -233,10 +237,12 @@ test "chat_opened_slim_json: what a chat's opened list shows of it is the same o
   let raws : Array[String] = [
     row([("id", base_codec::json_str("r0")), ("title", base_codec::json_str("运行中")), ("thread", base_codec::json_int(100)),
       ("agents", base_codec::json_arr([agent("a0", [("process", base_codec::json_str("running")), ("lastTurn", turn(false, "", ""))])])),
-      ("last", base_codec::json_obj([("seq", base_codec::json_int(9)), ("text", base_codec::json_str("**一段** 很长的最后一句话，超过四十个字符的时候要被截断，并且带有 `代码` 与 [链接](https://example.com)"))]))]),
+      ("last", base_codec::json_obj([("seq", base_codec::json_int(9)), ("text", base_codec::json_str("**一段** 很长的最后一句话，超过四十个字符的时候要被截断，并且带有 `代码` 与 [链接](https://example.com)")),
+        ("quotes", base_codec::json_arr([msg(om_repeat("q", 500))])), ("attachments", base_codec::json_arr([base_codec::json_obj([("path", base_codec::json_str("a.png"))])])),
+        ("author", base_codec::json_str("lin@example.com")), ("ts", base_codec::json_str("1.2"))]))]),
     row([("id", base_codec::json_str("r1")), ("title", base_codec::json_str("等卡片")), ("thread", base_codec::json_int(101)), ("state", base_codec::json_str("block")),
       ("agents", base_codec::json_arr([agent("a1", [("lastTurn", turn(true, "all_done", "请拍板"))])])),
-      ("card", base_codec::json_obj([("seq", base_codec::json_int(3)), ("card", base_codec::json_obj([("kind", base_codec::json_str("options"))])), ("message", msg("要不要合入这个 PR？"))]))]),
+      ("card", base_codec::json_obj([("seq", base_codec::json_int(3)), ("card", base_codec::json_obj([("kind", base_codec::json_str("options")), ("options", base_codec::json_arr([msg(om_repeat("o", 300)), msg("b")]))])), ("message", msg("要不要合入这个 PR？"))]))]),
     row([("id", base_codec::json_str("r2")), ("title", base_codec::json_str("")), ("thread", base_codec::json_int(102)),
       ("agents", base_codec::json_arr([agent("a2", [("lastTurn", turn(true, "failed", ""))]), agent("a3", [("pending", base_codec::json_int(2))])])),
       ("decision", base_codec::json_obj([("seq", base_codec::json_int(5)), ("dismissed", base_codec::json_bool(true)), ("message", msg("旧的决定"))])),
@@ -264,8 +270,14 @@ test "chat_opened_slim_json: what a chat's opened list shows of it is the same o
       om_must(st(whole_row) == st(slim_row), "opened_state: " + st(whole_row) + " vs " + st(slim_row))
     }
     // (what the sub-chats' search reads of it: its id, its thread, its last words)
-    for k in ["id", "thread", "last", "title"] {
+    for k in ["id", "thread", "title"] {
       om_must(base_codec::json_stringify(present::hw_at(whole_row, k)) == base_codec::json_stringify(present::hw_at(slim_row, k)), k + " kept as it stood")
+    }
+    for k in ["seq", "text"] {
+      om_must(base_codec::json_stringify(present::hw_at(present::hw_at(whole_row, "last"), k)) == base_codec::json_stringify(present::hw_at(present::hw_at(slim_row, "last"), k)), "last." + k + " kept as it stood")
+    }
+    for k in ["quotes", "attachments", "author", "ts"] {
+      om_must(base_codec::json_get(present::hw_at(slim_row, "last"), k).is_none(), "last." + k + " left out")
     }
     for k in ["opened", "people", "slack", "project", "tags", "clientKey", "pinnedAt", "hidden", "muted", "opener", "moved", "mine"] {
       om_must(base_codec::json_get(slim_row, k).is_none(), k + " left out")
@@ -292,7 +304,7 @@ test "chat_opened_named: a cold open writes nothing before its view, keeps every
   // the links' 4 listed ones on this station the list names on station b, their records read for their mentions'
   // agents: 24 held)
   om_must(core.opened_meta.misses == 19 && core.opened_meta.hits == 0 && core.opened_meta.held() == 24, "19 records read of chat, 24 held: " + core.opened_meta.misses.to_string() + "/" + core.opened_meta.held().to_string())
-  om_must(co_ran(s, from, "FROM json_each(?1) AS k CROSS JOIN chat_opened_named AS m") == 2, "one read of chat_opened_named for the links, one for the list")
+  om_must(co_ran(s, from, store::sql_chat_opened_named_many()) + co_ran(s, from, store::sql_chat_opened_named_station()) == 2, "one read of chat_opened_named for the links, one for the list")
   // (chat 8 opened the first 10 of them too: read again, held once)
   let _ = co_chat(core, 8)
   om_must(core.opened_meta.held() == 24, "each held once: " + core.opened_meta.held().to_string())
@@ -619,6 +631,18 @@ test "moved_stations_for: each pair once, where its own walk ends; an empty move
   let asked : Array[(String, String)] = [("ws/a", "h1"), ("ws/a", "h2"), ("ws/b", "h2"), ("ws/a", "cy"), ("ws/a", "self"), ("ws/a", "cy2"), ("ws/b", "cy2"), ("ws/a", "h1"), ("ws/a", "none"), ("ws/d", "h2")]
   for p in many { asked.push(p) }
   let (got, _) = om_moved(s, db, asked)
+  let single : Array[(String, String)] = []
+  for p in asked { if p.0 == "ws/a" { single.push(p) } }
+  let (one, _) = om_moved(s, db, single)
+  for p in single {
+    let key = p.0 + "\u{1}" + p.1
+    om_must(one.get(key) == got.get(key), "single walk: " + key)
+  }
+  let start = s.ran.length()
+  match store::moved_stations_for(db, []) {
+    sql::SqlResult::Ok(m) => om_must(m.length() == 0 && s.ran.length() == start, "empty walk")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
   om_must(got.get("ws/a\u{1}h1") == Some("ws/b") && got.get("ws/a\u{1}h2") == Some("ws/d") && got.get("ws/b\u{1}h2") == Some("ws/d"), "hops followed to their end")
   om_must(got.get("ws/a\u{1}cy").is_none() && got.get("ws/a\u{1}self").is_none() && got.get("ws/b\u{1}cy2").is_none(), "a cycle and a self move end nowhere")
   // (each as its own walk finds it)

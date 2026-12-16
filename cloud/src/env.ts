@@ -2,6 +2,7 @@ import type { Account } from "./account";
 import type { Directory } from "./directory";
 import type { LoginAttempt, LoginLimiter } from "./login";
 import type { Mailer } from "./mail";
+import type { OrgAudit } from "./org-audit";
 import type { RelayLoad } from "./relay-load";
 import type { ServiceStatus } from "./status";
 import type { Relay } from "./relay-worker";
@@ -14,6 +15,8 @@ export interface Env {
   DIRECTORY: DurableObjectNamespace<Directory>;
   /** One per station, by its key: its presence socket, and whether it is enrolled (station.ts). */
   STATIONS: DurableObjectNamespace<Station>;
+  /** One per enterprise org, by its id: its audit log, written from the Directory's outbox (org-audit.ts). */
+  ORG_AUDIT: DurableObjectNamespace<OrgAudit>;
   /**
    * "primary": devices' events sockets and stations' presence sockets open on the Directory again, as before their own
    * objects (directory.ts `sockets`): the way back, deployed as a change of this variable alone. Unset: on their objects.
@@ -91,6 +94,10 @@ export interface Env {
   GOOGLE_CLIENT_ID: string;
   /** Its secret; another provider's public client (PKCE alone) has none. */
   GOOGLE_CLIENT_SECRET: string;
+  AFK_OIDC_ISSUER?: string;
+  AFK_OIDC_CLIENT_ID?: string;
+  AFK_OIDC_CLIENT_SECRET?: string;
+  AFK_OIDC_NAME?: string;
   /** Sign in with Apple (apple.ts): the Services ID (web OAuth client_id), Apple Developer Team ID, Key ID and .p8 PEM private key. Unset: no Apple sign-in. */
   APPLE_CLIENT_ID?: string;
   APPLE_TEAM_ID?: string;

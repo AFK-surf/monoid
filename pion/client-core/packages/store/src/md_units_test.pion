@@ -1,4 +1,4 @@
-// `md_key`, `utf16_len` and `entry_min_rows` read a text's UTF-16 units in place (`utf16_step`): each says what it said
+// `md_key`, `utf16_len` and `entry_min_rows` read a text's UTF-16 units in place: each says what it said
 // of the units made into an array (`utf16_code_units`), the way it read them before, over ASCII, CJK, astral
 // characters (surrogate pairs), JavaScript's white space and lines; and `MdTrees` keeps within its bound.
 
@@ -111,7 +111,7 @@ test "md_key reads ASCII once and any other text as before: other bytes first, i
   let texts : Array[String] = ["", "a", "ab", "\n", "\u{7F}", base, base.slice(0, 7), base.slice(0, 8), base.slice(0, 9)]
   // (a non-ASCII part first, inside, last; a lone continuation byte, an overlong form, a surrogate's bytes, a cut one)
   let parts = [
-    "é", "中文", "😀", "𝔸", mu_bytes_text([0x80]), mu_bytes_text([0xC0, 0xAF]), mu_bytes_text([0xED, 0xA0, 0x80]),
+    "éЖя", "中文", "😀", "𝔸", mu_bytes_text([0x80]), mu_bytes_text([0xC0, 0xAF]), mu_bytes_text([0xED, 0xA0, 0x80]),
     mu_bytes_text([0xF4, 0x90, 0x80, 0x80]), mu_bytes_text([0xE4, 0xB8]), mu_bytes_text([0xF0, 0x9F, 0x98]), mu_bytes_text([0xFF]),
   ]
   for p in parts {
@@ -122,7 +122,24 @@ test "md_key reads ASCII once and any other text as before: other bytes first, i
     texts.push(p + p + "x")
   }
   for text in texts {
+    mu_must(utf16_len(text) == utf16_code_units(text).length(), "length of " + text.length().to_string() + " bytes")
     mu_must(md_key(text) == mu_key_of_units(text), "md_key of " + text.length().to_string() + " bytes: " + md_key(text) + " vs " + mu_key_of_units(text))
   }
   mu_must(md_key(base).starts_with(md_reading().to_string() + ".4096."), "ASCII's length is its bytes")
+}
+
+test "UTF-16 count and both hashes agree for every lead byte and truncated width" {
+  for lead in 0x80..<0x100 {
+    for tail in 0..<4 {
+      for fill in [0x41, 0x80, 0xBF, 0xFF] {
+        let bytes = [lead]
+        for _ in 0..<tail { bytes.push(fill) }
+        let raw = mu_bytes_text(bytes)
+        for text in [raw, "prefix:" + raw, "消息🙂" + raw] {
+          mu_must(utf16_len(text) == utf16_code_units(text).length(), "count at " + lead.to_string())
+          mu_must(md_key(text) == mu_key_of_units(text), "hash at " + lead.to_string())
+        }
+      }
+    }
+  }
 }

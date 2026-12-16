@@ -3,8 +3,20 @@
 // said it went, there), by `chat`'s key and `chat_session`/`chat_thread`, never a station's chats read whole.
 
 import "base_codec"
+import "session_state"
 import "sql"
 import "store"
+
+/// The message covered by an inbox action on a failure or card, from the same row that made the mark.
+pub fn MarksMemo::inbox_last_seq(self : MarksMemo, station : String, id : String) -> Option[Int] {
+  match self.stations.get(station) {
+    Some(st) => match st.rows.get(id) {
+      Some(row) => row.last_seq
+      None => None
+    }
+    None => None
+  }
+}
 
 /// The stations of workspace `ws` as its marks were last made (address, name), for a chat kept read to be named by.
 pub fn MarksMemo::kept_station_name(self : MarksMemo, ws : String, address : String) -> Option[String] {
@@ -158,7 +170,7 @@ fn marks_kept_build_item(
     None => return sql::SqlResult::Ok(None)
   }
   let raw = parse_json_or_null(r.json)
-  if j_bool(raw, "archived") || j_bool(raw, "muted") || is_led_subchat(raw) { return sql::SqlResult::Ok(None) }
+  if json_is_archived(raw) || j_bool(raw, "muted") || is_led_subchat(raw) { return sql::SqlResult::Ok(None) }
   let thread = j_opt_int(raw, "thread")
   let changing = match memo.changing_map(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -178,7 +190,7 @@ fn marks_kept_build_item(
     Some(base_codec::Json::Bool(b)) if b == unread => raw
     _ => nv_set(raw, "unread", base_codec::json_bool(unread))
   }
-  let what = marks_state_what(held, j_arr(raw, "agents"), lang)
+  let what = marks_state_what(held, session_state::raw_sessions_of_row(raw), lang)
   let last = base_codec::json_get(raw, "last").unwrap_or(base_codec::Json::Null)
   let seq : Option[Int64] = match j_opt_int64(last, "seq") {
     Some(s) if s >= 0L => Some(s)
@@ -205,7 +217,7 @@ fn marks_kept_build_item(
     Some(th) if th >= 0 => fields.push(("thread", base_codec::json_int(th)))
     _ => ()
   }
-  fields.push(("title", base_codec::json_str(j_opt_str_any(raw, "title").unwrap_or(""))))
+  fields.push(("title", base_codec::json_str(given_title_of(raw).unwrap_or(""))))
   fields.push(("what", base_codec::json_str(what)))
   match seq {
     Some(s) => fields.push(("seq", base_codec::json_int64(s)))
@@ -231,8 +243,8 @@ struct MarksKeptAsk {
 /// `marks_kept_read_item` of each of `entries` (`(key, entry_at, entry_seq)`) at once, the same items in their order
 /// (those listed alone, each with its key): the chats found by id, by thread and by session in a statement each over
 /// all of them (`store::get_chats_by_keys`, `get_chats_by_threads`, `get_chats_by_sessions`, the third for those the
-/// first missed), and where some are found by none, whether any chat moved at all (`store::moved_has_any`) before each
-/// of those is followed where it went (`marks_kept_moved`): none where nothing moved. Fails where any read fails.
+/// first missed), and where some are found by none, whether any chat moved at all (`store::moved_has_any`) before a batch
+/// lookup of the routes and their destination rows: none where nothing moved. Fails where any read fails.
 pub fn marks_kept_read_items(
   db : sql::Sql,
   memo : MarksMemo,
@@ -253,6 +265,65 @@ pub fn marks_kept_read_items(
   }
   let out : Array[(String, base_codec::Json)] = []
   if asks.length() == 0 { return sql::SqlResult::Ok(out) }
+  let found = match marks_kept_rows(db, asks) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => rows
+  }
+  let missing : Array[store::ChatLocation] = []
+  let indices : Array[Int] = []
+  for i, a in asks {
+    if found[i] is None {
+      missing.push(store::ChatLocation::{ station: a.address, session: a.named, thread: a.thread_of })
+      indices.push(i)
+    }
+  }
+  if missing.length() > 0 {
+    let any_moved = match store::moved_has_any(db) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(b) => b
+    }
+    if any_moved {
+      let destinations = match store::resolve_chats_now(db, missing) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(d) => d
+      }
+      let targets : Array[MarksKeptAsk] = []
+      let positions : Array[Int] = []
+      for j, dest in destinations {
+        guard dest is Some(now) else { continue }
+        let i = indices[j]
+        targets.push(MarksKeptAsk::{ ..asks[i], address: now.station, named: now.session, thread_of: now.thread })
+        positions.push(i)
+      }
+      if targets.length() > 0 {
+        match marks_kept_rows(db, targets) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(rows) => {
+            for j, row in rows { found[positions[j]] = row }
+          }
+        }
+      }
+    }
+  }
+  for i in 0..<asks.length() {
+    match found[i] {
+      Some((address, r)) => {
+        let a = asks[i]
+        match marks_kept_build_item(db, memo, ws, address, r, a.at, a.seq, lang) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(Some(item)) => out.push((a.key, item))
+          sql::SqlResult::Ok(None) => ()
+        }
+      }
+      None => ()
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+/// Use the same precedence for a source and a destination. A destination thread
+/// is authoritative. With no thread, try the id before the session.
+fn marks_kept_rows(db : sql::Sql, asks : Array[MarksKeptAsk]) -> sql::SqlResult[Array[Option[(String, store::ChatRecord)]]] {
   let key_asks : Array[(String, Int, String)] = []
   let thread_asks : Array[(String, Int)] = []
   for a in asks {
@@ -278,7 +349,6 @@ pub fn marks_kept_read_items(
     sql::SqlResult::Ok(m) => m
   }
   let found : Array[Option[(String, store::ChatRecord)]] = []
-  let mut missed = false
   for a in asks {
     let hit = match a.thread_of {
       Some(th) => by_thread.get(a.address + "\u{1}" + th.to_string())
@@ -289,41 +359,8 @@ pub fn marks_kept_read_items(
     }
     match hit {
       Some(r) => found.push(Some((a.address, r)))
-      None => {
-        missed = true
-        found.push(None)
-      }
+      None => found.push(None)
     }
   }
-  // (a chat found nowhere here: followed where it went, only where anything moved at all)
-  if missed {
-    let any_moved = match store::moved_has_any(db) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(b) => b
-    }
-    if any_moved {
-      for i in 0..<asks.length() {
-        if found[i] is Some(_) { continue }
-        let a = asks[i]
-        match marks_kept_moved(db, a.address, a.named, a.thread_of) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(f) => found[i] = f
-        }
-      }
-    }
-  }
-  for i in 0..<asks.length() {
-    match found[i] {
-      Some((address, r)) => {
-        let a = asks[i]
-        match marks_kept_build_item(db, memo, ws, address, r, a.at, a.seq, lang) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(Some(item)) => out.push((a.key, item))
-          sql::SqlResult::Ok(None) => ()
-        }
-      }
-      None => ()
-    }
-  }
-  sql::SqlResult::Ok(out)
+  sql::SqlResult::Ok(found)
 }

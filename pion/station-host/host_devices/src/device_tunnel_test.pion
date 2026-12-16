@@ -11,10 +11,9 @@ fn device_test_error[T](outcome : Result[T, RigTunnelError]) -> RigTunnelError {
 test "whole device tunnel looks up live SQLite attachments in the caller's workspace" {
   let store = device_test_ok(DevicesStore::open(":memory:", "ws-a"))
   let rigs : Map[String, RigState] = Map::new()
-  let full = fn() -> Result[Bool, RigTunnelError] { Ok(false) }
   let device = "0123456789abcdef"
   let find = fn(ws : String, id : String) -> Result[Option[DeviceEndpoint], RigTunnelError] {
-    resolve_device_tunnel(store, rigs, ws, "station", id, full)
+    resolve_device_tunnel(store, rigs, ws, "station", id, fn() -> Result[DeviceScope, RigTunnelError] { Ok(Attached([ws])) })
   }
   debug_assert(device_test_error(find("ws-a", device)).status == 404, "missing attachment")
   device_test_ok(store.db.exec("INSERT INTO devices (id, ws, body) VALUES ('0123456789abcdef', 'ws-a', '{\"kind\":\"tcp\",\"target\":\"192.168.1.10:1234\"}')"))
@@ -35,7 +34,7 @@ test "whole device tunnel requires signed grants in a rig workspace" {
   let store = device_test_ok(DevicesStore::open(":memory:", "ws-a"))
   device_test_ok(store.db.exec("INSERT INTO devices (id, ws, body) VALUES ('0123456789abcdef', 'ws-a', '{\"kind\":\"tcp\",\"target\":\"192.168.1.10:1234\"}')"))
   let rigs : Map[String, RigState] = Map::new()
-  let tasks = fn() -> Result[Bool, RigTunnelError] { Ok(true) }
+  let tasks = fn() -> Result[DeviceScope, RigTunnelError] { Ok(PersonalRig) }
   let device = "0123456789abcdef"
   let find = fn(id : String) -> Result[Option[DeviceEndpoint], RigTunnelError] {
     resolve_device_tunnel(store, rigs, "ws-a", "station", id, tasks)
@@ -68,4 +67,35 @@ test "SQLite device routing treats incomplete rig owner metadata as task-only" {
   debug_assert(!device_test_ok(sqlite_role_in(raw, "full")), "explicit null indicates a full workspace")
   debug_assert(sqlite_role_in(raw, "missing").is_err(), "an unknown role fails closed")
   debug_assert(sqlite_role_in("{}", "home").is_err(), "missing workspace information fails closed")
+}
+
+test "organization device access requires a current binding and devices permission" {
+  let doc = fn(cap : String) -> String {
+    "{\"station\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"org\":{\"managed\":true,\"workspaces\":[\"ws\"]},\"joined\":[{\"workspace\":\"ws\",\"access\":\"oneway\",\"caps\":[\"" + cap + "\"]}]}"
+  }
+  debug_assert(sqlite_role_in(doc("devices"), "ws") is Ok(false), "use workspace attachments")
+  for cap in ["tasks", "forward", "invalid"] { debug_assert(sqlite_role_in(doc(cap), "ws") is Err(_), cap) }
+  debug_assert(sqlite_role_in(doc("devices"), "removed") is Err(_), "removed")
+}
+
+test "organization describes and opens only full workspaces in the owning organization" {
+  let store = device_test_ok(DevicesStore::open(":memory:", "home"))
+  let rigs : Map[String, RigState] = Map::new()
+  device_test_ok(store.db.exec("INSERT INTO devices (id,ws,body) VALUES ('built','home','{\"kind\":\"tcp\",\"target\":\"192.168.0.9:8080\"}'),('private','other','{\"kind\":\"tcp\",\"target\":\"192.168.0.1:22\"}'),('stale','consumer','{\"kind\":\"tcp\",\"target\":\"192.168.0.2:88\"}')"))
+  let doc = fn(cap : String) -> String {
+    "{\"station\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"org\":{\"managed\":true,\"workspaces\":[\"home\",\"consumer\"]},\"workspace\":\"home\",\"joined\":[{\"workspace\":\"other\"},{\"workspace\":\"consumer\",\"access\":\"oneway\",\"caps\":[\"" + cap + "\"]}]}"
+  }
+  let find = fn(cap : String, id : String) -> Result[Option[DeviceEndpoint], RigTunnelError] {
+    resolve_device_tunnel(store, rigs, "consumer", "station", id, fn() -> Result[DeviceScope, RigTunnelError] { device_scope_in(doc(cap), "consumer") })
+  }
+  let desc = store.org_description_in(doc("devices"), "consumer").unwrap_or("")
+  debug_assert(desc.contains("built") && !desc.contains("private") && !desc.contains("stale"), desc)
+  debug_assert(device_test_ok(find("devices", "built")) is Some(Tcp("192.168.0.9", 8080)), "home attachment")
+  for id in ["private", "stale"] { debug_assert(device_test_error(find("devices", id)).status == 404, id) }
+  device_test_ok(store.db.exec("UPDATE devices SET body = '{\"kind\":\"airplay\",\"target\":\"screen\"}' WHERE id = 'built'"))
+  debug_assert(device_test_ok(find("devices", "built")) is Some(Airplay("home", "screen")), "AirPlay pairing workspace")
+  device_test_ok(store.db.exec("UPDATE devices SET body = '{\"kind\":\"android_tv\",\"target\":\"TV\"}' WHERE id = 'built'"))
+  debug_assert(device_test_ok(find("devices", "built")) is Some(AndroidTv("home", "TV", _)), "TV pairing workspace")
+  debug_assert(device_test_error(find("tasks", "built")).status == 403 && !store.org_description_in(doc("tasks"), "consumer").unwrap_or("").contains("built"), "revoked")
+  store.close()
 }

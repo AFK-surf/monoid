@@ -10,29 +10,37 @@ import { run } from "node:test";
 import { spec } from "node:test/reporters";
 import { BUNDLES_ENV, writeBundles } from "./bundles.ts";
 
-// Measured on Linux x64 (pvg-office-2, 2026-12-07, all 55 files, 4-way, sum 491.4 s / wall 138.7 s): run the heaviest
-// files first so install.test.ts (~107 s) and feedback.test.ts (~32 s) start at t=0 rather than mid-alphabet at the tail.
-// Like scripts/station-slice.sh, re-measure periodically as test files grow or are renamed (missing names are skipped).
+// Start long files first so a late start does not leave the other workers idle. These took at least 15 s
+// on four Linux x64 vCPUs with four files at a time (2026-12-16, 80 files). Recheck as the suite grows.
 const SLOW_FIRST = [
+  "test/admin-scale.test.ts",
+  "test/admin-scale-last-seen.test.ts",
+  "test/admin-scale-cursors.test.ts",
   "test/install.test.ts",
+  "test/install-move.test.ts",
+  "test/install-rollback.test.ts",
   "test/feedback.test.ts",
-  "test/workspaces.test.ts",
-  "test/lifecycle.test.ts",
   "test/telemetry.test.ts",
-  "test/memberships.test.ts",
   "test/sockets.test.ts",
-  "test/events.test.ts",
   "test/revoked-events.test.ts",
+  "test/lifecycle.test.ts",
+  "test/events.test.ts",
+  "test/memberships.test.ts",
+  "test/workspaces.test.ts",
+  "test/lock-coordination.test.ts",
   "test/admin.test.ts",
+  "test/relay-rollup.test.ts",
+  "test/key-revocation.test.ts",
+  "test/push.test.ts",
+  "test/rigs.test.ts",
+  "test/orgs.test.ts",
+  "test/install-windows.test.ts",
   "test/hub-load.test.ts",
   "test/added-mail.test.ts",
-  "test/rigs.test.ts",
+  "test/org-stations.test.ts",
   "test/relay.test.ts",
-  "test/push.test.ts",
-  "test/email-login.test.ts",
-  "test/lock-coordination.test.ts",
-  "test/admin-operations.test.ts",
-  "test/lock-forks.test.ts",
+  "test/provision-keys.test.ts",
+  "test/admin-hardening.test.ts",
 ];
 
 const args = process.argv.slice(2);

@@ -422,6 +422,7 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
       if self.membership.has_pending_auth_confirm(ws) {
         for st in self.collect_stations_to_purge(ws) {
           self.archives_unconfirmed.set(st, ws)
+          self.rows_memo.forget_fleet_archive(st)
         }
       }
       // (its permissions to be confirmed again: nothing heard or shown of its chats kept, nothing noticed meanwhile)

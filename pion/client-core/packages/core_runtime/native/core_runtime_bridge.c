@@ -1,5 +1,5 @@
 // Thin C bridge registering the compiled Pion `core_runtime` driver callbacks
-// into `packages/core_abi/native/core_pion.c` (`apps/mbui/src/host/core_api.h`),
+// into `packages/core_abi/native/core_pion.c` (`host/core_api.h`),
 // wiring native event-driven wake (`mb_core_register_wake` / `mb_core_wake`),
 // and forwarding screen/media callbacks directly in pure C without touching the Pion heap.
 

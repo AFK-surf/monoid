@@ -71,11 +71,11 @@ fn chats_params(scope_ : String, filter : String) -> collections::OrderedMap[Str
 
 ///|
 /// Topic parameters for `chats` with a full `ListQuery`. Default `ListQuery` produces the exact same keys as
-/// `chats_params(scope, filter)` (never emitting `groupBy` unless `group_by == "project"`).
+/// `chats_params(scope, filter)` (never emitting `groupBy` unless grouped: `"project"`, or `"arc"`).
 pub fn chats_params_query(scope_ : String, q : ListQuery) -> collections::OrderedMap[String, codec::Json] {
   let params = chats_params(scope_, q.filter)
-  if q.group_by == "project" {
-    params.set("groupBy", codec::Json::String("project"))
+  if query_grouped(q) {
+    params.set("groupBy", codec::Json::String(q.group_by))
   }
   match q.project {
     ProjectFilter::All => ()
@@ -349,7 +349,7 @@ pub let GROUP_EXPAND_STEP : Int = 20
 /// them not shown, pressed to show more: the group told it shows a step more (GROUP_EXPAND_STEP) and the list's window as
 /// many more than all it holds (`total_held`), or what it was told already, so that the groups after it keep the rows
 /// they show (the core pages the window group by group, `views.ts` `GroupPaging`). Asked once for each step.
-pub fn chats_expand_group_query(src : Source, scope_ : String, q : ListQuery, gkey : String, group_loaded : Int, total_held : Int, more : Int) -> Unit {
+pub fn chats_expand_group_query(src : Source, scope_ : String, q : ListQuery, gkey : String, group_loaded : Int, total_held : Int, more : Int, retry? : Bool) -> Unit {
   if more <= 0 || gkey == "" {
     return
   }
@@ -357,7 +357,7 @@ pub fn chats_expand_group_query(src : Source, scope_ : String, q : ListQuery, gk
   let key = list_window_key(params)
   let gk = key + "\u{2}" + gkey
   let group_rows = group_loaded + GROUP_EXPAND_STEP
-  if group_rows <= collections::ordered_map_get_mapkey(group_windows_asked, gk).unwrap_or(0) {
+  if !retry.unwrap_or(false) && group_rows <= collections::ordered_map_get_mapkey(group_windows_asked, gk).unwrap_or(0) {
     return
   }
   group_windows_asked.set(gk, group_rows)
@@ -766,6 +766,13 @@ fn held_groups_at(out : Array[(ChatDay, Array[ChatItem])], out_at : collections:
 }
 
 ///|
+/// Whether a group the core lists may show with no rows: one whose chats it shows none of (all stopped, or past its
+/// share), or a folder with no chat (`kind: "project"`, `chatCount: 0`: the core's `with_folders`).
+fn group_stands_empty(d : ChatDay) -> Bool {
+  d.group_kind != "" && (d.chat_count > 0 || d.group_kind == "project")
+}
+
+///|
 /// Keep the rows under a hand in place, with fresh contents. Remove chats that disappeared.
 /// During mouse hover, defer insertions above any existing row. A page at the end can still appear.
 /// Only the current lane can consume a local change. Other lanes can receive the same update first.
@@ -892,7 +899,7 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
     // An empty group cannot block a page at the end of the last surviving group,
     // while a valid 0-item project group still present in `meta` stays visible.
     let survive_empty = d.group_kind != "" && match collections::ordered_map_get_mapkey(meta, d.key) {
-      Some(m) => m.chat_count > 0
+      Some(m) => group_stands_empty(m)
       Option::None => false
     }
     if !hover || !items.is_empty() || survive_empty {
@@ -939,7 +946,7 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
   let mut left = held.length() - kept_absent
   for di, d in days {
     if d.items.is_empty() {
-      if d.group_kind != "" && d.chat_count > 0 && !collections::ordered_map_contains_mapkey(out_at, d.key) {
+      if group_stands_empty(d) && !collections::ordered_map_contains_mapkey(out_at, d.key) {
         if !hover {
           let mut at = out.length()
           for k, o in out {
@@ -1001,7 +1008,7 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
   }
   let result = collections::arr_map(
     collections::arr_filter(out, fn(o) {
-      o.1.length() > 0 || (o.0.group_kind != "" && o.0.chat_count > 0 && collections::ordered_map_contains_mapkey(meta, o.0.key))
+      o.1.length() > 0 || (group_stands_empty(o.0) && collections::ordered_map_contains_mapkey(meta, o.0.key))
     }),
     fn(o : (ChatDay, Array[ChatItem])) {
       let head : ChatDay = o.0
@@ -1174,7 +1181,7 @@ pub fn row_name(item : ChatItem) -> String {
 ///|
 /// What leads a row's second line (the core's `stateLead`): done and offered to archive (`settled`), the archive box in
 /// the check's place. Its title goes no lighter than the muted grey and still reads, so the mark
-/// says it (mbui ui/contrast.mbt).
+/// says it (Invar's ui/contrast.pion).
 pub fn row_lead(item : ChatItem) -> String {
   if item.settled && item.state_lead == "done" {
     "archive"

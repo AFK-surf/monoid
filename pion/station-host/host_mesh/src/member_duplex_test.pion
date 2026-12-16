@@ -2,7 +2,7 @@ import "base_codec"
 import "station_common"
 
 fn duplex_test_viewer(role : String, ws : String) -> Viewer {
-  Viewer::{
+  Viewer::{ managed_by_org: false,
     sub: "alice",
     email: "alice@example.com",
     name: "Alice",
@@ -218,7 +218,7 @@ test "member duplex: draining read-half reset/error via real front_link sock_giv
 }
 
 test "peer rig duplex: forbidden on member door, single-stream reclaim preserves control conn, and peer_duplex_check cuts on ws exit" {
-  let rw = Viewer::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws-1", device: "dev-1", home: true, lock_base: None, lock_proof: None }
+  let rw = Viewer::{ managed_by_org: false, sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws-1", device: "dev-1", home: true, lock_base: None, lock_proof: None }
   match authorize_member_duplex(MemberDuplexKind::PeerRig, rw, "POST", "/admin/api/terminals/new/view") {
     Err((404, _)) => ()
     _ => debug_assert(false, "PeerRig must never be authorized on member door")

@@ -117,7 +117,7 @@ test "stillfail_host attaches core_linked, UTF-8 local_station bridge, and Apple
       panic("expected Apple host_detail_call to return empty string when no memory_runaway is pending")
     }
   } else if plat == 5 {
-    // Locks Linux parity with `apps/mbui/src/stillfail/linux_engine.c` (`mb_stillfail_tell` no-op returning 0).
+    // Locks Linux parity with `stillfail/linux_engine.c` (`mb_stillfail_tell` no-op returning 0).
     let rep = stillfail::host_tell_call("reporting", "", "", 0, 0)
     if rep != 0 {
       panic("expected Linux host_tell reporting == 0, got: " + rep.to_string())

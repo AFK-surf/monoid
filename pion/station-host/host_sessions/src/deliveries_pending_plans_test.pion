@@ -122,7 +122,7 @@ test "undelivered input per session reads through the pending indexes, analyzed 
     }))
     debug_assert(inbound[0] && !inbound[1], at + "cmft_inbound_delivery_pending: s7's new message waits, s8's old one was given")
 
-    let viewer = host_mesh::Viewer::{ sub: "u1", email: "u1@example.com", name: "U1", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
+    let viewer = host_mesh::Viewer::{ managed_by_org: false, sub: "u1", email: "u1@example.com", name: "U1", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
     let tasks : Array[base_codec::Json] = []
     let waiting : Array[Int] = []
     dpp_plans_pending(db, at + "member_waiting_tasks", dpp_asked(db, fn() -> Unit { waiting.push(member_waiting_tasks(db, viewer, now, Map::new(), tasks)) }))

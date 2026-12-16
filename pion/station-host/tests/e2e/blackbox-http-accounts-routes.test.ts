@@ -448,9 +448,11 @@ const case2 = lane(async () => {
     // "automatic archiving is for a workspace manager to change"
     assert.deepEqual(said(await ask(homeMember, "PUT", "/archiving", { days: 2, slackDays: 3, reviewed: true })), [403, { error: "只有 workspace 管理员能修改自动归档" }]);
     assert.deepEqual(said(await ask(homeOwner, "PUT", "/archiving", { days: -1, slackDays: 3, reviewed: true })), [400, { error: "自动归档的设置不正确：天数要在 0 到 365 之间" }]);
-    assert.deepEqual(said(await ask(homeOwner, "PUT", "/archiving", { days: 2, slackDays: 3 })), [400, { error: "自动归档的设置不正确：天数要在 0 到 365 之间" }]);
+    assert.deepEqual(said(await ask(homeOwner, "PUT", "/archiving", { days: 2 })), [400, { error: "自动归档的设置不正确：天数要在 0 到 365 之间" }]);
+    // An app from before still says `reviewed`: let be, and what an older station kept of it dropped.
     assert.equal((await ask(homeOwner, "PUT", "/archiving", { days: 2, slackDays: 5, reviewed: true }))[0], 200);
-    assert.deepEqual([raw().autoArchiveDays, raw().slackArchiveDays, raw().autoArchiveReviewed], [2, 5, true]);
+    assert.deepEqual([raw().autoArchiveDays, raw().slackArchiveDays, "autoArchiveReviewed" in raw()], [2, 5, false]);
+    assert.equal((await ask(homeOwner, "PUT", "/archiving", { days: 3, slackDays: 4 }))[0], 200);
 
     // "automatic chat allowlist is opt-in and for a workspace manager to change"
     assert.deepEqual(said(await ask(homeMember, "PUT", "/auto-chats", { enabled: true })), [403, { error: "只有 workspace 管理员能修改自动分配白名单" }]);
@@ -1481,3 +1483,105 @@ const case8 = lane(async () => {
   }
 });
 test("blackbox HTTP: a copy of another station's profile is listed only to the workspaces that station lends it in", { skip, timeout: 60000 }, async () => { await case8; });
+
+test("blackbox HTTP: only a manager's manual profile check retries an unavailable decision model", { skip, timeout: 60000 }, async () => {
+  let online = false;
+  const started = gate();
+  const release = gate();
+  const provider = await upstream(async ({ url }) => {
+    if (url === "/v1/models") return [200, { data: [{ id: "gpt-6-luna" }] }];
+    if (url !== "/v1/chat/completions") return [404, {}];
+    if (!online) return [503, {}];
+    started.open();
+    await release.opened;
+    const top_logprobs = ["A", "B", "C", "D"].map((token) => ({ token, logprob: Math.log(token === "B" ? 0.97 : 0.01) }));
+    return [200, { choices: [{ logprobs: { content: [{ top_logprobs }] } }] }];
+  });
+  const s = await station({ profiles: [
+    { id: "retry", name: "retry", home: "homes/retry", access: { kind: "api-provider", provider: "custom", endpoint: `${provider.base}/v1`, protocol: "chat_completions", key: "retry-key" } },
+  ] });
+  try {
+    const check = async (body: object, by = s.owner) => {
+      const [status, reply] = await by("POST", "/profiles/retry/check", body);
+      assert.equal(status, 200, JSON.stringify(reply));
+      const { state, reason } = (await s.view("retry")).check.decision;
+      return [state, reason, provider.count((url) => url === "/v1/chat/completions")];
+    };
+    const failed = ["unavailable", "none_verified", 1];
+    assert.deepEqual(await check({}), failed);
+    online = true;
+    assert.deepEqual(await check({}), failed);
+    const member = s.as("w1", "member");
+    assert.deepEqual(await check({ byPerson: true }, member), failed);
+    assert.deepEqual(await check({ recheck: true }, member), failed);
+    assert.deepEqual(await check({ byPerson: true, recheck: true }, member), failed);
+    const manager = check({ byPerson: true });
+    await started.opened;
+    const follower = check({ byPerson: true }, member);
+    await s.view("retry", member);
+    release.open();
+    assert.deepEqual(await manager, ["ready", "found", 2]);
+    assert.deepEqual(await follower, ["ready", "found", 2]);
+    assert.deepEqual(await check({ recheck: true }), ["ready", "found", 2]);
+    assert.deepEqual(await check({ byPerson: true }), ["ready", "found", 2]);
+    assert.deepEqual(await check({ byPerson: true, recheck: true }), ["ready", "found", 2]);
+  } finally {
+    release.open();
+    await s.close();
+    await provider.close();
+  }
+  await checkClaudeJev();
+});
+
+async function checkClaudeJev() {
+  const started = gate();
+  const release = gate();
+  let online = false;
+  const provider = await upstream(async ({ url }) => {
+    if (url.startsWith("/v1/models")) return [200, { data: [{ id: "jev-latest" }] }];
+    if (url !== "/v1/systemone") return [404, {}];
+    if (!online) return [503, {}];
+    started.open();
+    await release.opened;
+    const probabilities = { complete: 0.97, agent_work: 0.01, human_needed: 0.01, uncertain: 0.01 };
+    return [200, { answers: { decision: { type: "choice", probabilities } } }];
+  });
+  const s = await station({ profiles: [
+    { id: "sub", name: "Subscription", runtime: "claude", home: "homes/sub", access: { kind: "subscription" },
+      env: { JEV_API_KEY: "test-key", TYPESAFE_BASE_URL: `${provider.base}/v1` } },
+  ] }, { path: signInCommands(), env: { HOME: fresh("home"), STILLFAIL_ANTHROPIC_API: provider.base } });
+  try {
+    const home = join(s.data, "homes/sub");
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "fake-access", expiresAt: 4102444800000 } }));
+    const member = s.as("w1", "member");
+    const probes = () => provider.count((url) => url === "/v1/systemone");
+    const check = async (by: Ask, body: object) => {
+      const [status, reply] = await by("POST", "/profiles/sub/check", body);
+      assert.equal(status, 200);
+      assert.equal(reply.state, "ok");
+      return reply.decision.reason;
+    };
+    assert.equal(await check(s.owner, {}), "none_verified");
+    assert.equal(probes(), 1);
+    online = true;
+    assert.equal(await check(s.owner, {}), "none_verified");
+    assert.equal(await check(member, { byPerson: true, recheck: true }), "none_verified");
+    assert.equal(probes(), 1);
+    const retry = check(s.owner, { byPerson: true });
+    await started.opened;
+    const follower = check(member, {});
+    await s.view("sub", member);
+    release.open();
+    assert.deepEqual(await Promise.all([retry, follower]), ["found", "found"]);
+    assert.equal(probes(), 2);
+    assert.equal(await check(s.owner, {}), "found");
+    assert.deepEqual(await Promise.all([check(s.owner, { byPerson: true }), check(member, {})]), ["found", "found"]);
+    assert.equal((await s.view("sub")).check.decision.state, "ready");
+    assert.equal(probes(), 2);
+  } finally {
+    release.open();
+    await s.close();
+    await provider.close();
+  }
+}

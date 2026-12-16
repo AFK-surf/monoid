@@ -61,8 +61,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "account.claimReferral" | "account.removePicture" | "account.setPicture" | "adb.grant" | "adb.pair" |
     "agentEnv.form.save" |
     "agentEnv.set" | "auth.begin" | "auth.cancel" | "auth.complete" | "auth.deleteAccount" |
-    "auth.password" | "automaticDecisions.form.save" | "automaticDecisions.policy" | "automaticDecisions.policy.save" | "automaticDecisions.refresh" |
-    "automaticDecisions.review" | "board.drafts" | "chat.archive" | "chat.classify" | "chat.create" |
+    "auth.password" | "board.drafts" | "chat.archive" | "chat.classify" | "chat.create" |
     "chat.discard" | "chat.forSession" | "chat.hide" | "chat.keep" | "chat.mute" |
     "chat.outsideShare" | "chat.pin" | "chat.regenerateTitle" | "chat.relay" | "chat.rename" |
     "chat.report" | "chat.retry" | "chat.xshare" | "chat.xshareAdd" |
@@ -90,8 +89,8 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "pick.borrow" | "pick.repick" | "pick.save" | "plugin.approveInstall" | "plugin.clearQuarantine" |
     "plugin.rejectInstall" | "plugin.resignHead" | "plugin.setEnabled" | "plugin.stt.device.end" | "plugin.stt.device.start" | "plugin.stt.end" | "plugin.stt.start" | "plugin.uninstall" | "preset.add" |
     "preset.clone" | "preset.cloneDrop" | "preset.copy" | "preset.delete" | "preset.put" |
-    "preset.setProject" | "process.end" | "profile.add" | "profile.cancelLogin" | "profile.check" |
-    "profile.delete" | "profile.flow.submit" | "profile.fusion" | "profile.login" | "profile.loginBrowser" |
+    "preset.setProject" | "process.end" | "profile.add" | "profile.cancelLogin" | "profile.check" | "projects.organizeApply" |
+    "profile.flow.submit" | "profile.fusion" | "profile.login" | "profile.loginBrowser" |
     "profile.loginCode" | "profile.loginToken" | "profile.move" | "profile.newClaudeToken" | "profile.quota" |
     "profile.resetQuota" | "profile.setPriorities" | "profile.useMachineLogin" | "profiles.reorder" | "progress.set" |
     "inbox.clearRead" | "inbox.dismiss" | "inbox.keep" | "inbox.snooze" | "wsRecords.batch" |
@@ -118,10 +117,10 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "workspace.enroll" | "workspace.feedbackReply" | "workspace.finishL4es" | "workspace.invite" | "workspace.removeAdded" |
     "workspace.removeMember" | "workspace.removeStation" | "workspace.renameStation" | "workspace.revokeInvitation" | "workspace.revokeProvisionKey" | "workspace.setRelays" |
     "workspace.setRole" | "workspace.setWay" | "workspaceSettings.set" => Some(CallDoingPolicy::TrackInFlight)
-    "archiving.save" | "autoChats.save" | "automaticDecisions.save" | "connect.put" | "context.setAfresh" |
-    "diagnostics.setLogs" | "drive.setRoots" | "network.setCongestion" | "profile.addModel" | "profile.put" |
+    "archiving.save" | "autoChats.save" | "connect.put" | "context.setAfresh" |
+    "diagnostics.setLogs" | "drive.setRoots" | "network.setCongestion" | "profile.addModel" | "profile.delete" | "profile.put" |
     "profile.share" | "runtime.setEnabled" | "search.setPersonal" | "skill.share" | "slack.identity" |
-    "software.auto" | "software.channel" | "workspace.rename" | "project.merge" | "project.rename" | "project.updateInfo" => Some(CallDoingPolicy::OptimisticFailOnly)
+    "software.auto" | "software.channel" | "workspace.rename" | "project.delete" | "project.merge" | "project.rename" | "project.updateInfo" => Some(CallDoingPolicy::OptimisticFailOnly)
     "adb.decide" | "adb.personalConfirm" | "adb.personalJoin" | "adb.personalOpen" | "adb.personalRemove" |
     "adb.personalRestart" | "adb.revoke" | "chat.send" | "connect.flow.go" | "connect.hubAdmin" |
     "lock.pair" | "lock.toggle" | "lockPrompt.deny" | "login.drop" | "newChat.create" |
@@ -135,7 +134,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
 /// (`calls.ts` `counts`): a read or this device's own whose answer is asked far.
 fn call_doing_asked(name : String, params : base_codec::Json) -> Bool {
   match name {
-    "station.measure" | "chat.latest" | "machineLogin.open" | "notify.set" | "auth.signOut" => true
+    "station.measure" | "chat.latest" | "machineLogin.open" | "notify.set" | "auth.signOut" | "projects.organizePlan" => true
     "client.wake" => j_bool(params, "retry")
     _ => false
   }
@@ -246,6 +245,8 @@ fn ClientCore::finish_call(self : ClientCore, ev : protocol::CoreEvent, coalesce
   // A shared ask settled its own row. Its id may already name a different call.
   if coalesced { return }
   self.finish_call_doing(ev)
+  // (a run shown under way at once settled by its answer: cc_puts_begun.pion)
+  self.begun_answered(ev)
   // (a move of one chat its station took: that chat shut from now, cc_moving_gate.pion)
   self.move_start_answered(ev)
 }

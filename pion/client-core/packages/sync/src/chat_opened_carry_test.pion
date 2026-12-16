@@ -6,6 +6,7 @@
 
 import "base_codec"
 import "effect"
+import "shell"
 import "sql"
 import "sqlite_shell"
 import "store"
@@ -113,10 +114,12 @@ test "chat_opened_carry: an archived row written or rows not told let go of the 
   let s = sqlite_shell::SqliteShell::new(rt)
   let (core, held, b_none) = oc_open(rt, s, "acct-oc-arch")
   // (an archived row of station a written: its rows not told)
-  let g0 = core.db.table_generation("chat")
+  let g0 = core.station_searches.chat_table_gen.gen
+  let d0 = core.db.table_generation("chat")
   om_run(core.db, "INSERT INTO chat (station, id, archived, ord, session, json) VALUES ('ws/a', 'old-1', 1, 1, 'old-1', '{\"id\":\"old-1\"}')")
-  let g1 = core.db.table_generation("chat")
-  (core.events.on_opened_rows_committed)("ws/a", [], g0, g1, ArchivedTold::{ touched: true, keys: [], all: true }, (g0, g1))
+  let g1 = core.station_searches.chat_table_gen.gen
+  let d1 = core.db.table_generation("chat")
+  (core.events.on_opened_rows_committed)("ws/a", [], g0, g1, ArchivedTold::{ touched: true, keys: [], all: true }, (d0, d1))
   core.flush_all_md_stores()
   om_must(core.opened_meta.written == b_none && core.opened_meta.dropped == held - b_none, "archived: b's kept alone: " + core.opened_meta.written.to_string())
   om_must(oc_kept(core.db, "ws/a") == 0 && oc_kept(core.db, "ws/b") == b_none, "a's none")
@@ -129,7 +132,7 @@ test "chat_opened_carry: an archived row written or rows not told let go of the 
   let w0 = core.opened_meta.written
   let g2 = core.db.table_generation("chat")
   om_run(core.db, "UPDATE chat SET json = json_set(json, '$.x', 1) WHERE station = 'ws/a' AND id = 'parent-1'")
-  (core.events.on_rows_untracked)("ws/a", Some((g2, core.db.table_generation("chat"))), None)
+  (core.events.on_rows_untracked)("ws/a", Some((g2, core.db.table_generation("chat"))), None, None)
   core.flush_all_md_stores()
   om_must(held2 > b_none && core.opened_meta.written - w0 == b_none && oc_kept(core.db, "ws/a") == 0, "untracked: b's kept alone")
   // (a span not known: none)
@@ -139,7 +142,7 @@ test "chat_opened_carry: an archived row written or rows not told let go of the 
   let _ = co_chat(core, 7)
   let w1 = core.opened_meta.written
   om_run(core.db, "UPDATE chat SET json = json_set(json, '$.x', 2) WHERE station = 'ws/a' AND id = 'parent-1'")
-  (core.events.on_rows_untracked)("ws/a", None, None)
+  (core.events.on_rows_untracked)("ws/a", None, None, None)
   core.flush_all_md_stores()
   om_must(core.opened_meta.written == w1 && om_meta_rows(core.db) == 0, "none kept")
   s.dispose()
@@ -173,8 +176,8 @@ test "chat_opened_carry: a read asked or told of a chat it opened keeps every on
   // (a read put back: the station never took it)
   let _ = core.undo_read_asked()
   // (a read confirmed of the store's own: `update_thread_read`)
-  match store::update_thread_read_detailed(core.db, "ws/a", 101, 100, 0) {
-    sql::SqlResult::Ok((_, c)) => core.opened_meta_over_unread("ws/a", c)
+  match core.commit_thread_read("ws/a", 101, 100, 0) {
+    sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(e) => panic("chat_opened_carry: update_thread_read: " + e.message)
   }
   core.flush_all_md_stores()
@@ -227,5 +230,189 @@ test "chat_opened_carry: never carried where chat moved past the span, or of ano
   core.opened_meta.advance_over_chat_writes(other.db, "", Map::new(), g0, other.db.table_generation("chat"))
   core.flush_all_md_stores()
   om_must(core.opened_meta.written == 0 && core.opened_meta.dropped == held, "none kept")
+  s.dispose()
+}
+
+// Read only the opened list. A held parent needs no query. A new id detects a rebuild
+// even if the metadata cache supplied every target without SQL.
+fn oc_expect(
+  core : ClientCore,
+  s : sqlite_shell::SqliteShell,
+  parent : base_codec::Json,
+  draw : DrawReads,
+  id : Int64,
+  hit : Bool,
+  station : String = CO_ST,
+) -> String {
+  let from = s.ran.length()
+  let actual = oi_text(core.chat_opened(station, parent, "zh", draw=Some(draw)))
+  let queries = s.ran.length() - from
+  om_must(draw.opened_chat_gen == core.chat_gen_now(), "page generation")
+  let entry = match core.opened_kept.entries.get(core.opened_kept.order[core.opened_kept.order.length() - 1]) {
+    Some(e) => e
+    None => panic("missing opened list")
+  }
+  om_must(entry.id == draw.opened_cache_id && entry.chat_gen == core.chat_gen_now(), "list and page agree")
+  om_must((draw.opened_cache_id == id) == hit && draw.opened_cache_id > 0L, "list identity")
+  om_must(if hit { queries == 0 } else { queries <= 5 }, "queries: " + oi_ran(s, from))
+  core.opened_kept.clear()
+  core.opened_meta.clear()
+  core.moved_cache.clear()
+  let cold = oi_text(core.chat_opened(station, parent, "zh"))
+  om_must(actual == cold, "opened differs from cold")
+  om_must(oi_entry(core).chat_gen == core.chat_gen_now(), "cold generation")
+  actual
+}
+
+test "chat_opened_carry: ask, undo, confirm and read keep the list and page, subject to authorization" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-oc-reads", 0)
+  let parent = oi_parent([opb_item(2, "fallback"), opb_item(3, "other")])
+  let draw = core.open_chat_page(CO_ST, 7, false).draw
+  om_run(core.db, "UPDATE chat SET unread = 1 WHERE station = 'ws/a' AND id IN ('parent-0','sub-2','sub-3')")
+  for action in ["ask", "undo", "confirm", "read"] {
+    let _ = core.chat_opened(CO_ST, parent, "zh", draw=Some(draw))
+    let entry = oi_entry(core)
+    let id = entry.id
+    let before = core.chat_gen_now()
+    match action {
+      "ask" => match core.show_read_asked(CO_ST, 7, 30) {
+        sql::SqlResult::Ok(true) => ()
+        _ => panic("ask")
+      }
+      "undo" => om_must(core.undo_read_asked().length() == 1, "undo")
+      "confirm" => match core.commit_thread_read(CO_ST, 102, 100, 0) {
+        sql::SqlResult::Err(e) => panic(e.message)
+        _ => ()
+      }
+      _ => match core.events.apply_sse_batch([wire::Event::{ id: None, name: "read", data: "{\"viewer\":\"lin@example.com\",\"thread\":103,\"n\":100}" }]) {
+        sql::SqlResult::Err(e) => panic(e.message)
+        _ => ()
+      }
+    }
+    let gen = core.chat_gen_now()
+    om_must(gen > before && draw.opened_chat_gen == gen && entry.chat_gen == gen, action + " generations")
+    om_must(entry.id == id && entry.dirty_targets.length() == 0, action + " unchanged")
+    let _ = oc_expect(core, s, parent, draw, id, true)
+  }
+  let _ = core.chat_opened(CO_ST, parent, "zh", draw=Some(draw))
+  let next = (core.auth.workspace_auth_gen(CO_WS) + 1).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(CO_WS, next, 2L)
+  let _ = core.auth.bump_workspace(CO_WS)
+  let _ = oc_expect(core, s, parent, draw, draw.opened_cache_id, false)
+  s.dispose()
+}
+
+test "chat_opened_carry: a read and a row in one burst invalidate only the named target" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-oc-mixed", 0)
+  let parent = oi_parent([opb_item(2, "fallback"), opb_item(3, "other")])
+  let draw = core.open_chat_page(CO_ST, 7, false).draw
+  om_run(core.db, "UPDATE chat SET unread = 1 WHERE station = 'ws/a' AND id = 'sub-3'")
+  let _ = core.chat_opened(CO_ST, parent, "zh", draw=Some(draw))
+  let entry = oi_entry(core)
+  let id = entry.id
+  let before = entry.chat_gen
+  match core.events.apply_sse_batch([
+    wire::Event::{ id: None, name: "read", data: "{\"viewer\":\"lin@example.com\",\"thread\":103,\"n\":100}" },
+    wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(oc_row("sub-2", "sub-2", 102, "changed title")) },
+  ]) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let gen = core.chat_gen_now()
+  om_must(gen > before && entry.chat_gen == gen && draw.opened_chat_gen == gen, "mixed generations")
+  om_must(entry.id == id && entry.dirty_targets.length() == 1 && entry.dirty_targets.contains("ws/a\u{1}sub-2"), "one dirty")
+  om_must(!draw.opened.holds("ws/a\u{1}sub-2") && draw.opened.holds("ws/a\u{1}sub-3"), "one removed")
+  let from = s.ran.length()
+  let value = oi_text(core.chat_opened(CO_ST, parent, "zh", draw=Some(draw)))
+  om_must(s.ran.length() - from <= 3 && co_ran(s, from, store::sql_chat_named_many()) == 1, "one target: " + oi_ran(s, from))
+  om_must(value.contains("changed title") && entry.id != id && draw.opened.holds("ws/a\u{1}sub-2"), "patched")
+  let _ = oc_expect(core, s, parent, draw, entry.id, true)
+  s.dispose()
+}
+
+test "chat_opened_carry: a legacy read invalidates only lists and pages that depend on its station" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-oc-legacy", 0)
+  let b = oc_station_b(core, rt)
+  match b.apply_snapshot(base_codec::json_arr([oc_row("sub-b", "sub-b", 301, "remote")])) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  let local = oi_parent([opb_item(2, "local")])
+  let remote = oi_parent([base_codec::json_obj([("station", base_codec::json_str("b")), ("session", base_codec::json_str("sub-b"))])], id="parent-b")
+  let a_draw = core.open_chat_page(CO_ST, 7, false).draw
+  let b_draw = core.open_chat_page("ws/b", 8, false).draw
+  for direct in [true, false] {
+    core.opened_kept.clear()
+    om_run(core.db, "UPDATE chat SET unread = 1, json = json_set(json, '$.unread', json('true')) WHERE station = 'ws/a' AND id = 'sub-2'")
+    let _ = core.chat_opened(CO_ST, local, "zh", draw=Some(a_draw))
+    let a_entry = oi_entry(core)
+    let a_id = a_entry.id
+    let _ = core.chat_opened("ws/b", remote, "zh", draw=Some(b_draw))
+    let b_id = b_draw.opened_cache_id
+    let before = core.chat_gen_now()
+    if direct {
+      match core.commit_thread_read(CO_ST, 102, 100, 0) {
+        sql::SqlResult::Err(e) => panic(e.message)
+        _ => ()
+      }
+    } else {
+      match core.events.apply_sse_batch([wire::Event::{ id: None, name: "read", data: "{\"viewer\":\"lin@example.com\",\"thread\":102,\"n\":101}" }]) {
+        sql::SqlResult::Err(e) => panic(e.message)
+        _ => ()
+      }
+    }
+    om_must(om_int(core.db, "SELECT count(*) FROM chat WHERE id = 'sub-2' AND json_type(json, '$.unread') IS NULL") == 1, "legacy removed")
+    om_must(core.chat_gen_now() > before && a_entry.chat_gen == before && a_draw.opened_chat_gen == before, "local stale")
+    om_must(b_draw.opened_chat_gen == core.chat_gen_now(), "remote current")
+    let from = s.ran.length()
+    let actual = oi_text(core.chat_opened(CO_ST, local, "zh", draw=Some(a_draw)))
+    om_must(a_draw.opened_cache_id != a_id && a_draw.opened_chat_gen == core.chat_gen_now(), "local rebuilt")
+    om_must(s.ran.length() > from && s.ran.length() - from <= 5, "local query count")
+    let _ = oc_expect(core, s, remote, b_draw, b_id, true, station="ws/b")
+    om_must(actual == oi_cold(core, local), "legacy cold")
+  }
+  s.dispose()
+}
+
+test "chat_opened_carry: unknown writes, wrong spans and rolled back writes cannot advance the list" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-oc-gap", 0)
+  let parent = oi_parent([opb_item(2, "fallback")])
+  let draw = core.open_chat_page(CO_ST, 7, false).draw
+  for rollback in [false, true] {
+    let _ = core.chat_opened(CO_ST, parent, "zh", draw=Some(draw))
+    let entry = oi_entry(core)
+    let before = entry.chat_gen
+    let start = core.db.table_generation("chat")
+    if rollback {
+      match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        match b.run_typed("UPDATE chat SET title = 'lost' WHERE station = 'ws/a' AND id = 'sub-2'") {
+          sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => sql::SqlResult::Err(shell::ShellError::{ message: "rollback" })
+        }
+      }) {
+        sql::SqlResult::Err(e) => om_must(e.message == "rollback", "rolled back")
+        _ => panic("commit")
+      }
+    } else {
+      om_run(core.db, "UPDATE chat SET title = 'new', json = json_set(json, '$.title', 'new') WHERE station = 'ws/a' AND id = 'sub-2'")
+      let finish = core.db.table_generation("chat")
+      let after = core.chat_gen_now()
+      (core.events.on_rows_untracked)(CO_ST, None, None, None)
+      core.advance_opened_lists("", Map::new(), false, (start, finish + 1L), (before, after), 1L)
+      core.advance_opened_lists("", Map::new(), false, (start + 1L, finish + 1L), (before, after), 1L)
+      core.advance_opened_lists("", Map::new(), false, (start, finish), (before, after + 1L), 1L)
+      core.advance_opened_lists("", Map::new(), false, (start, finish), (before + 1L, after + 1L), 1L)
+    }
+    om_must(core.chat_gen_now() > before && entry.chat_gen == before && draw.opened_chat_gen == before, "gap")
+    let _ = oc_expect(core, s, parent, draw, entry.id, false)
+  }
   s.dispose()
 }
