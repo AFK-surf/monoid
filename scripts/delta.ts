@@ -23,14 +23,17 @@
 // were found, and only the rest of the old blob is sorted for bsdiff to search (sparseSuffixArray), each search starting
 // in the bucket of its first 3 bytes. From PREFIXED_FROM old bytes the search, the records and their deflating are
 // scripts/delta-fast.c's, the same steps in C (ensureNativeDelta), where a C compiler with zlib is at hand.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants as fsConstants, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { crc32, deflateRawSync, gunzipSync, inflateRawSync } from "node:zlib";
 import { CHUNK, type Header, MAGIC, type Range, apply, applyFile, parseHeader, patch, readOld } from "../shared/delta.ts";
+
+const execFileAsync = promisify(execFile);
 
 export { CHUNK, type Header, type Range, type Sink, apply, applyFile, parseHeader, patch, readOld } from "../shared/delta.ts";
 
@@ -597,14 +600,49 @@ function nativeChunksFiles(old: Buffer, made: Buffer | null, oldFiles?: Range[],
 }
 let nativeFailed = false;
 
-/** A delta from an in-memory tree (`files`, `ranges`, `old`) to `newFile`, written to `out` once applying it gives that file. */
-export function makeTreeFromBuffer(files: string[], ranges: Range[], old: Buffer, newFile: string, out: string): void {
-  const oldHash = sha256(old);
-  const madeSize = statSync(newFile).size;
-  const tryNative = old.length >= PREFIXED_FROM || process.env.STILLFAIL_DELTA_FAST_FORCE === "1";
-  const native = tryNative ? nativeChunksFiles(old, null, ranges, newFile, true) : null;
+/** Async variant of `nativeChunksFiles` so multiple `delta-fast` C processes can run concurrently across CPU cores. */
+async function nativeChunksFilesAsync(old: Buffer, made: Buffer | null, oldFiles?: Range[], madeFile?: string, verify = false): Promise<Buffer | null> {
+  const bin = ensureNativeDelta();
+  if (!bin) return null;
+  const dir = mkdtempSync(join(tmpdir(), "delta-fast-"));
+  try {
+    const list = oldFiles ?? [];
+    const filesBin = Buffer.alloc(list.length * 8);
+    list.forEach((f, i) => { filesBin.writeUInt32LE(f.at, i * 8); filesBin.writeUInt32LE(f.len, i * 8 + 4); });
+    const oldPath = join(dir, "old"), filesPath = join(dir, "files"), outPath = join(dir, "out");
+    let madePath = madeFile;
+    writeFileSync(oldPath, old);
+    writeFileSync(filesPath, filesBin);
+    if (!madePath) {
+      if (!made) throw new Error("made buffer or madeFile is required");
+      writeFileSync((madePath = join(dir, "made")), made);
+    }
+    const args = verify ? ["--files", "--verify", oldPath, madePath, filesPath, outPath] : ["--files", oldPath, madePath, filesPath, outPath];
+    await execFileAsync(bin, args, { encoding: "buffer", maxBuffer: 10 * 1024 * 1024 });
+    return readFileSync(outPath);
+  } catch (e) {
+    const err = e as { stderr?: Buffer | string; message: string };
+    if (!nativeFailed) console.error(`delta: delta-fast failed (${err.stderr?.toString().trim() || err.message}): the deltas are made in JavaScript`);
+    nativeFailed = true;
+    return null;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function finalizeTreeDelta(
+  files: string[],
+  ranges: Range[],
+  old: Buffer,
+  oldHash: string,
+  newFile: string,
+  madeSize: number,
+  out: string,
+  native: Buffer | null,
+): void {
   let deltaBuf: Buffer;
   let neu: Buffer | undefined;
+  const maker: "native" | "js" = native ? "native" : "js";
   if (native) {
     lastMaker = "native";
     const head = encodeHeader({ files, inflate: [], oldSize: old.length, oldSha256: oldHash, deflate: [], madeSize });
@@ -622,7 +660,7 @@ export function makeTreeFromBuffer(files: string[], ranges: Range[], old: Buffer
     if (h.oldSize !== old.length || h.oldSha256 !== oldHash) throw new Error("the old blob's sha256 is not the delta's");
     if (h.madeSize !== madeSize) throw new Error("the delta's made_size is not the package's");
     if (h.deflate.length !== 0) throw new Error("a folder's delta has deflate ranges");
-    if (lastMaker === "native") {
+    if (maker === "native") {
       if (deltaBuf.length < h.payload! + 8 || !deltaBuf.subarray(deltaBuf.length - 8).equals(END)) {
         throw new Error("the delta has no end chunk");
       }
@@ -632,6 +670,28 @@ export function makeTreeFromBuffer(files: string[], ranges: Range[], old: Buffer
       want.done();
     }
   });
+}
+
+/** A delta from an in-memory tree (`files`, `ranges`, `old`) to `newFile`, written to `out` once applying it gives that file. */
+export function makeTreeFromBuffer(files: string[], ranges: Range[], old: Buffer, newFile: string, out: string): void {
+  const oldHash = sha256(old);
+  const madeSize = statSync(newFile).size;
+  const tryNative = old.length >= PREFIXED_FROM || process.env.STILLFAIL_DELTA_FAST_FORCE === "1";
+  const native = tryNative ? nativeChunksFiles(old, null, ranges, newFile, true) : null;
+  finalizeTreeDelta(files, ranges, old, oldHash, newFile, madeSize, out, native);
+}
+
+/** Async variant of `makeTreeFromBuffer` that runs `delta-fast` asynchronously so callers can parallelize across cores. */
+export async function makeTreeFromBufferAsync(files: string[], ranges: Range[], old: Buffer, newFile: string, out: string): Promise<void> {
+  const tryNative = old.length >= PREFIXED_FROM || process.env.STILLFAIL_DELTA_FAST_FORCE === "1";
+  if (!tryNative || !ensureNativeDelta()) {
+    makeTreeFromBuffer(files, ranges, old, newFile, out);
+    return;
+  }
+  const oldHash = sha256(old);
+  const madeSize = statSync(newFile).size;
+  const native = await nativeChunksFilesAsync(old, null, ranges, newFile, true);
+  finalizeTreeDelta(files, ranges, old, oldHash, newFile, madeSize, out, native);
 }
 
 /** A delta from the folder `oldDir` to the file `newFile`, written to `out` once applying it gives that file. */

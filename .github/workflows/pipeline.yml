@@ -3488,11 +3488,27 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           export MONOID_TUI_VERSION="0.1.$TUI_BUILD"
-          for target in linux-x64 linux-arm64; do
-            shell_dir=$(node scripts/native.ts fetch shell-station "$target")
-            MONOID_TUI_SHELL_LIB="$shell_dir/libstillfail_shell.a" \
-              sh pion/tui/scripts/build-monoid-tui.sh "$target" "$RUNNER_TEMP/$target/monoid-tui"
-          done
+          if [ -z "${PIONC:-}" ] || [ -z "${PION_RT_SRC:-}" ]; then
+            eval "$(PION_TOOLCHAIN_FILE="$PWD/pion/app/TOOLCHAIN" sh pion/station/scripts/ensure-pionc.sh --print-env)"
+            export PIONC PION_QBE PION_RT_SRC="${PION_RT_SRC:-$PION_RT_DIR/pion_rt.c}"
+          fi
+          shell_x64=$(node scripts/native.ts fetch shell-station linux-x64)
+          shell_arm64=$(node scripts/native.ts fetch shell-station linux-arm64)
+          MONOID_TUI_SHELL_LIB="$shell_x64/libstillfail_shell.a" \
+            sh pion/tui/scripts/build-monoid-tui.sh linux-x64 "$RUNNER_TEMP/linux-x64/monoid-tui" \
+            >"$RUNNER_TEMP/tui-build-linux-x64.log" 2>&1 &
+          pid_x64=$!
+          MONOID_TUI_SHELL_LIB="$shell_arm64/libstillfail_shell.a" \
+            sh pion/tui/scripts/build-monoid-tui.sh linux-arm64 "$RUNNER_TEMP/linux-arm64/monoid-tui" \
+            >"$RUNNER_TEMP/tui-build-linux-arm64.log" 2>&1 &
+          pid_arm64=$!
+          rc_x64=0; wait "$pid_x64" || rc_x64=$?
+          rc_arm64=0; wait "$pid_arm64" || rc_arm64=$?
+          echo "=== linux-x64 (exit $rc_x64) ==="
+          cat "$RUNNER_TEMP/tui-build-linux-x64.log"
+          echo "=== linux-arm64 (exit $rc_arm64) ==="
+          cat "$RUNNER_TEMP/tui-build-linux-arm64.log"
+          test "$rc_x64" -eq 0 && test "$rc_arm64" -eq 0
           version=$("$RUNNER_TEMP/linux-x64/monoid-tui" --version </dev/null)
           echo "$version"
           test "$version" = "monoid-tui $MONOID_TUI_VERSION"
@@ -3500,10 +3516,19 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
-          for target in linux-x64 linux-arm64; do
-            node scripts/tui-release.ts archive "$TUI_BUILD" "$TUI_COMMIT" "$target" \
-              "$RUNNER_TEMP/$target/monoid-tui" "$RUNNER_TEMP/tui-release" "$RUNNER_TEMP/tui-meta"
-          done
+          node scripts/tui-release.ts archive "$TUI_BUILD" "$TUI_COMMIT" linux-x64 \
+            "$RUNNER_TEMP/linux-x64/monoid-tui" "$RUNNER_TEMP/tui-release" "$RUNNER_TEMP/tui-meta" \
+            >"$RUNNER_TEMP/tui-archive-linux-x64.log" 2>&1 &
+          pid_x64=$!
+          node scripts/tui-release.ts archive "$TUI_BUILD" "$TUI_COMMIT" linux-arm64 \
+            "$RUNNER_TEMP/linux-arm64/monoid-tui" "$RUNNER_TEMP/tui-release" "$RUNNER_TEMP/tui-meta" \
+            >"$RUNNER_TEMP/tui-archive-linux-arm64.log" 2>&1 &
+          pid_arm64=$!
+          rc_x64=0; wait "$pid_x64" || rc_x64=$?
+          rc_arm64=0; wait "$pid_arm64" || rc_arm64=$?
+          cat "$RUNNER_TEMP/tui-archive-linux-x64.log"
+          cat "$RUNNER_TEMP/tui-archive-linux-arm64.log"
+          test "$rc_x64" -eq 0 && test "$rc_arm64" -eq 0
           sh scripts/release-put.sh --files "$RUNNER_TEMP/tui-release"
       - uses: actions/upload-artifact@v7
         with: { name: 'tui-meta-linux-${{ github.sha }}', path: '${{ runner.temp }}/tui-meta/*.json', if-no-files-found: error, retention-days: 1 }
