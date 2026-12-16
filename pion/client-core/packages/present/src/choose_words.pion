@@ -518,7 +518,7 @@ pub fn reasoning_fallback(runtime : String) -> Array[String] {
 
 /// `reasoning.ts` `reported`: the levels a model's runtime reported (`catalog`: a check's `modelEfforts`), `None`
 /// where it reported none.
-fn reasoning_reported(runtime : String, m : Option[String], catalog : base_codec::Json) -> Option[Array[String]] {
+fn reasoning_reported(runtime : String, m : Option[String], catalog : base_codec::Json, index : Option[EffortIndex] = None) -> Option[Array[String]] {
   let models = match cj_get(catalog, runtime) {
     Some(x) => if cj_is_obj(x) { x } else { return None }
     None => return None
@@ -544,15 +544,20 @@ fn reasoning_reported(runtime : String, m : Option[String], catalog : base_codec
     Some(base_codec::Json::Null) | None =>
     match cj_get(models, base) {
       Some(base_codec::Json::Null) | None => {
-        let fs = cj_fields(models)
-        let mut hit : Option[base_codec::Json] = None
-        for i in 0..<fs.length() {
-          if model_same(fs[i].0, id) || (base != id && model_same(fs[i].0, base)) {
-            hit = Some(fs[i].1)
-            break
+        match index {
+          Some(ix) => ix.lookup(runtime, models, id, base)
+          None => {
+            let fs = cj_fields(models)
+            let mut hit : Option[base_codec::Json] = None
+            for i in 0..<fs.length() {
+              if model_same(fs[i].0, id) || (base != id && model_same(fs[i].0, base)) {
+                hit = Some(fs[i].1)
+                break
+              }
+            }
+            hit
           }
         }
-        hit
       }
       Some(x) => Some(x)
     }

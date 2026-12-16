@@ -27,7 +27,6 @@ fn ClientCore::preload_borrow_overviews(self : ClientCore, here : String, statio
   }
   self.sync_overview_cache()
   self.sync_borrow_cache()
-  let scoped = self.overview_cache.scope_depth > 0
   let seen : Map[String, Bool] = Map::new()
   let lenders : Array[String] = []
   for s in stations {
@@ -38,6 +37,36 @@ fn ClientCore::preload_borrow_overviews(self : ClientCore, here : String, statio
     lenders.push(st)
   }
   if lenders.length() < 2 { return }
+  self.preload_profile_parts(lenders)
+}
+
+/// Only preload stations that the choice can read. Each lookup still checks access and records its dependency.
+fn ClientCore::preload_pool(self : ClientCore, rows : Array[base_codec::Json]) -> Unit {
+  if self.db.is_read_only() || rows.length() < 2 || !self.db.verified_tables.contains("station_fit") { return }
+  self.sync_overview_cache()
+  self.sync_borrow_cache()
+  let seen : Map[String, Bool] = Map::new()
+  let cold : Array[String] = []
+  let presence = self.pool_presence_enabled()
+  for row in rows {
+    let st = cj_string(row, "station").unwrap_or("")
+    if st.length() == 0 || seen.contains(st) { continue }
+    if self.overview_cache.fit_readable.contains(st) && (self.overview_cache.profiled_overviews.contains(st) || (presence && self.overview_cache.pool_profiles.contains(st))) { continue }
+    if !self.can_read_station_key(st, "chats:" + st) { continue }
+    let ws = choose_scope_of(st)
+    match self.choose_kept_workspace(ws) {
+      Some(k) if k.station_joined(present::choose_station_id(st)).is_some() => {
+        seen.set(st, true)
+        cold.push(st)
+      }
+      _ => ()
+    }
+  }
+  if cold.length() >= 2 { self.preload_profile_parts(cold, presence=presence) }
+}
+
+fn ClientCore::preload_profile_parts(self : ClientCore, lenders : Array[String], presence : Bool = false) -> Unit {
+  let scoped = self.overview_cache.scope_depth > 0
   let unfit : Array[String] = []
   for st in lenders {
     if !self.overview_cache.fit_readable.contains(st) { unfit.push(st) }
@@ -55,6 +84,29 @@ fn ClientCore::preload_borrow_overviews(self : ClientCore, here : String, statio
     unread.push(st)
   }
   if unread.length() < 2 { return }
+  if presence {
+    // The automatic pool only asks whether the array has an element. A missing part or a
+    // failed query leaves the ordinary read in charge. Optimistic edits need the array itself.
+    let addrs : Array[base_codec::Json] = []
+    for st in unread { addrs.push(base_codec::json_str(st)) }
+    match store::rows_typed(self.db,
+      "SELECT p.address, (SELECT CASE WHEN count(*) > 1 THEN -1 ELSE coalesce(max(f.type = 'array' AND f.value <> '[]'), 0) END" +
+      " FROM json_each(p.profiled) AS f WHERE f.key = 'profiles') FROM json_each(?1) AS a" +
+      " CROSS JOIN station_part_profiles p ON p.address = a.value WHERE p.profiled IS NOT NULL AND instr(p.profiled, '\\u') = 0",
+      [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(addrs)))],
+      fn(r : sql::SqlRow) -> (String, Int) { (r.col_text(0), r.col_int(1)) }) {
+      sql::SqlResult::Ok(rs) => {
+        for r in rs {
+          // JSON1 gives compact text for arrays. Repeated or escaped keys use the normal parser.
+          if r.1 < 0 { continue }
+          if self.overview_cache.pool_profiles.length() >= 512 { self.overview_cache.pool_profiles.clear() }
+          self.overview_cache.pool_profiles.set(r.0, r.1 == 1)
+        }
+      }
+      sql::SqlResult::Err(_) => ()
+    }
+    return
+  }
   let texts = match store::station_part_batch(self.db, unread, "profiled") {
     sql::SqlResult::Ok(m) => m
     sql::SqlResult::Err(_) => return
@@ -101,6 +153,31 @@ fn ClientCore::preload_fits(self : ClientCore, stations : Array[String]) -> Bool
       self.overview_cache.fit_readable.clear()
     }
     self.overview_cache.fit_readable.set(st, res)
+  }
+  true
+}
+
+/// Before the first new chat page builds station rows, fill the same per-row caches
+/// their point reads consult. Leave kept rows alone, including the rotating sample.
+fn ClientCore::preload_new_chat_rows(self : ClientCore, stations : Array[present::StationInfo], prefix : String) -> Bool {
+  if stations.length() < 2 || !self.db.verified_tables.contains("station_part") { return false }
+  self.sync_borrow_cache()
+  let missing : Array[String] = []
+  let fits : Array[String] = []
+  for s in stations {
+    let st = s.address
+    if self.overview_cache.station_rows.rows.contains(prefix + st + "\u{1}" + s.online.to_string()) { continue }
+    if !self.can_read_station(st) || !self.can_read_station_key(st, "chats:" + st) { continue }
+    missing.push(st)
+    if !self.overview_cache.fit_readable.contains(st) { fits.push(st) }
+  }
+  if missing.length() < 2 { return false }
+  if fits.length() >= 2 && !self.preload_fits(fits) { return false }
+  for field in ["row", "software"] {
+    match store::station_part_batch(self.db, missing, field) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(_) => return false
+    }
   }
   true
 }

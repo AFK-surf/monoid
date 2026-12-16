@@ -398,40 +398,9 @@ fn profile_lines(profiles : Array[base_codec::Json], runtime : String, m : Optio
   let out : Array[base_codec::Json] = []
   for i in 0..<profiles.length() {
     let p = profiles[i]
-    let id = match cj_string(p, "id") {
-      Some(s) => s
-      None => ""
-    }
-    let profile_runtime = cj_text(p, "runtime")
-    let model = match m {
-      Some(x) => Some(x)
-      None => cj_string(p, "model")
-    }
+    let model = match m { Some(x) => Some(x); None => cj_string(p, "model") }
     let quota = quota_for(cj_at(p, "quota"), model)
-    let spent = match spent_until(quota) {
-      Some(at) => spent_view(at, now, lang)
-      None => base_codec::Json::Null
-    }
-    let line : Array[(String, base_codec::Json)] = [
-      ("id", base_codec::json_str(id)),
-      ("name", base_codec::json_str(profile_name_of(p))),
-      ("current", base_codec::json_bool(Some(id) == current)),
-      ("spent", spent),
-      ("efforts", ch_str_arr(profile_efforts(p, runtime, m))),
-      ("kind", cj_opt_str(cj_string(cj_at(p, "access"), "kind"))),
-      ("runtime", cj_opt_str(profile_runtime)),
-      ("quota", quota),
-      ("quotaLine", quota_line(quota, lang)),
-    ]
-    match cj_string(p, "providerMark") {
-      Some(mark) => line.push(("mark", base_codec::json_str(mark)))
-      None => ()
-    }
-    let plan = profile_plan_text(p, lang)
-    if plan.length() > 0 {
-      line.push(("planText", base_codec::json_str(plan)))
-    }
-    out.push(base_codec::json_obj(line))
+    out.push(profile_line(p, quota, ch_str_arr(profile_efforts(p, runtime, m)), current, now, lang))
   }
   out
 }
@@ -466,47 +435,15 @@ fn models_key_prio(p : base_codec::Json) -> Double {
   }
 }
 
-/// `compareProfiles`: subscriptions first, then keys by priority.
-fn models_compare_profiles(a : base_codec::Json, b : base_codec::Json) -> Int {
-  let sa = models_subscription(a)
-  let sb = models_subscription(b)
-  if sa != sb {
-    return if sa { -1 } else { 1 }
-  }
-  if !sa && !sb {
-    let pa = models_key_prio(a)
-    let pb = models_key_prio(b)
-    if pa != pb {
-      return if pa < pb { -1 } else { 1 }
-    }
-  }
-  0
-}
-
-/// `bestRank`: the best tier and priority among `list`.
-fn models_best_rank(list : Array[base_codec::Json]) -> (Int, Double) {
-  let mut tier = 2
-  let mut prio = CH_FOREVER * 10.0
-  for i in 0..<list.length() {
-    let t = if models_subscription(list[i]) { 0 } else { 1 }
-    let pr = if t == 0 { 0.0 } else { models_key_prio(list[i]) }
-    if t < tier || (t == tier && pr < prio) {
-      tier = t
-      prio = pr
-    }
-  }
-  (tier, prio)
-}
-
 /// What `models` gathers of one model across the profiles.
-struct ModelGather {
+struct ModelGather[T] {
   runtimes : Array[String]
   backs : Array[Option[Double]]
   ids : Array[String]
-  by_runtime : Array[(String, Array[base_codec::Json])]
+  by_runtime : Array[(String, Array[T])]
 }
 
-fn gather_profiles_of(g : ModelGather, r : String) -> Array[base_codec::Json] {
+fn gather_profiles_of[T](g : ModelGather[T], r : String) -> Array[T] {
   for i in 0..<g.by_runtime.length() {
     if g.by_runtime[i].0 == r {
       return g.by_runtime[i].1
@@ -543,29 +480,35 @@ fn acp_default_option(p : base_codec::Json, now : Int64, lang : String, include_
 /// of each, and whether every account of it has used up its allowance.
 pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, include_accounts : Bool = true) -> Array[base_codec::Json] {
   let keys : Array[String] = []
-  let on : Map[String, ModelGather] = Map::new()
+  let on : Map[String, ModelGather[ModelAccount]] = Map::new()
   let acp_defaults : Array[base_codec::Json] = []
-  let profiles = enabled_profiles_of(overview)
-  for i in 0..<profiles.length() {
-    let p = profiles[i]
+  let keys_of : Map[String, String] = Map::new()
+  let words : Map[String, Array[String]] = Map::new()
+  let profiles : Array[ModelAccount] = []
+  for p in enabled_profiles_of(overview) {
     let rts = sorted_set_keep(ch_strings(cj_arr(p, "runtimes")))
     if rts.length() == 0 {
       continue
     }
-    let seen : Array[String] = []
-    let ms = cj_arr(p, "models")
-    let mut has_model = false
+    let ms = ch_strings(cj_arr(p, "models"))
+    if ms.length() == 0 {
+      if ch_has(rts, "acp") { acp_defaults.push(acp_default_option(p, now, lang, include_accounts)) }
+      continue
+    }
+    profiles.push(model_account(p, rts, ms, now, lang, include_accounts, keys_of))
+  }
+  // Every bucket is a subsequence of this stable order. Empty ACP options keep their input order above.
+  for account in ps_stable_sort(profiles, model_account_order) {
+    let rts = account.rts
+    let ms = account.models
+    let seen : Map[String, Bool] = Map::new()
     for j in 0..<ms.length() {
-      let m = match ms[j] {
-        base_codec::Json::Str(s) => s
-        _ => continue
-      }
-      has_model = true
-      let k = if rts.length() == 1 && rts[0] == "acp" { "acp\u{0}" + m } else { model_key(m) }
+      let m = ms[j]
+      let k = if rts.length() == 1 && rts[0] == "acp" { "acp\u{0}" + m } else { catalog_key(keys_of, m) }
       let entry = match on.get(k) {
         Some(e) => e
         None => {
-          let e = ModelGather::{ runtimes: [], backs: [], ids: [], by_runtime: [] }
+          let e : ModelGather[ModelAccount] = ModelGather::{ runtimes: [], backs: [], ids: [], by_runtime: [] }
           on.set(k, e)
           keys.push(k)
           e
@@ -579,26 +522,23 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, i
       if !ch_has(entry.ids, m) {
         entry.ids.push(m)
       }
-      if !ch_has(seen, k) {
-        seen.push(k)
-        entry.backs.push(spent_until(quota_for(cj_at(p, "quota"), Some(m))))
+      if !seen.contains(k) {
+        seen.set(k, true)
+        entry.backs.push(account.allowance(m, keys_of, words, now, lang, false).0)
         for r in 0..<rts.length() {
           let mut found = false
           for q in 0..<entry.by_runtime.length() {
             if entry.by_runtime[q].0 == rts[r] {
-              entry.by_runtime[q].1.push(p)
+              entry.by_runtime[q].1.push(account)
               found = true
               break
             }
           }
           if !found {
-            entry.by_runtime.push((rts[r], [p]))
+            entry.by_runtime.push((rts[r], [account]))
           }
         }
       }
-    }
-    if !has_model && ch_has(rts, "acp") {
-      acp_defaults.push(acp_default_option(p, now, lang, include_accounts))
     }
   }
   let ordered = sort_model_order(sorted_set(keys), lang)
@@ -613,13 +553,16 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, i
     // (the runtimes by their best profile's rank, then as they are offered)
     let rts0 = sorted_set(g.runtimes)
     let rts : Array[String] = []
+    let ranks : Map[String, ModelAccount] = Map::new()
     for a in 0..<rts0.length() {
       let r = rts0[a]
-      let (tr, pr) = models_best_rank(gather_profiles_of(g, r))
+      let best = gather_profiles_of(g, r)[0]
+      ranks.set(r, best)
       let mut pos = rts.length()
       while pos > 0 {
-        let (tp, pp) = models_best_rank(gather_profiles_of(g, rts[pos - 1]))
-        let c = if tp != tr { tp - tr } else if pp != pr { if pp < pr { -1 } else { 1 } } else { runtime_rank(rts[pos - 1]) - runtime_rank(r) }
+        let prev = rts[pos - 1]
+        let order = model_account_order(ranks.get(prev).unwrap_or(best), best)
+        let c = if order != 0 { order } else { runtime_rank(prev) - runtime_rank(r) }
         if c > 0 {
           pos -= 1
         } else {
@@ -648,16 +591,29 @@ pub fn station_models(overview : base_codec::Json, now : Int64, lang : String, i
     let by_runtime : Array[(String, Array[base_codec::Json])] = []
     for a in 0..<rts.length() {
       let r = rts[a]
-      let offered = stable_sorted_profiles(gather_profiles_of(g, r))
+      let offered : Array[base_codec::Json] = []
+      let lines : Array[base_codec::Json] = []
+      let reported : Array[Array[String]] = []
+      for account in gather_profiles_of(g, r) {
+        offered.push(account.profile)
+        let levels = match reasoning_reported(r, Some(m), account.catalog, index=Some(account.efforts)) {
+          Some(xs) => { reported.push(xs); xs }
+          None => reasoning_fallback(r)
+        }
+        if include_accounts {
+          let line = account.allowance(m, keys_of, words, now, lang, true).1
+          lines.push(cj_with(line, "efforts", ch_str_arr(levels)))
+        }
+      }
       by_runtime.push((r, offered))
-      efforts.push((r, ch_str_arr(common_efforts(offered, r, Some(m)))))
+      efforts.push((r, ch_str_arr(reasoning_common(reported, r))))
       let steps = context_steps(overview, r, spelled, offered)
       let cs : Array[base_codec::Json] = []
       for s in 0..<steps.length() {
         cs.push(cj_opt_num(Some(steps[s])))
       }
       contexts.push((r, base_codec::json_arr(cs)))
-      accounts.push((r, base_codec::json_arr(if include_accounts { profile_lines(offered, r, Some(m), None, now, lang) } else { [] })))
+      accounts.push((r, base_codec::json_arr(lines)))
     }
     let is_acp_only = rts.length() == 1 && rts[0] == "acp"
     let fields : Array[(String, base_codec::Json)] = [("model", base_codec::json_str(m)), ("name", base_codec::json_str(if is_acp_only { m } else { model_name(m, lang) }))]
@@ -694,25 +650,6 @@ pub fn sorted_set_keep(xs : Array[String]) -> Array[String] {
     if !ch_has(out, xs[i]) {
       out.push(xs[i])
     }
-  }
-  out
-}
-
-/// Profiles sorted by `compareProfiles` (a stable sort).
-fn stable_sorted_profiles(xs : Array[base_codec::Json]) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  for i in 0..<xs.length() {
-    let mut pos = out.length()
-    while pos > 0 && models_compare_profiles(out[pos - 1], xs[i]) > 0 {
-      pos -= 1
-    }
-    out.push(xs[i])
-    let mut q = out.length() - 1
-    while q > pos {
-      out[q] = out[q - 1]
-      q -= 1
-    }
-    out[pos] = xs[i]
   }
   out
 }
