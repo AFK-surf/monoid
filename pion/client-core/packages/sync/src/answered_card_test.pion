@@ -565,3 +565,197 @@ test "answered card: a refused answer reads again the watch of its chat wherever
   core.stop()
   sh.dispose()
 }
+
+/// What `evs` tell as its turn's frame would (told on the core's outbox, then `cw_told`), and what each of `ids` was said
+/// since, one line each.
+fn ac_tell_ids(core : ClientCore, evs : Array[CoreEvent], ids : Array[Int]) -> Map[Int, String] {
+  for ev in evs { core.outbox.tell(ev) }
+  cw_told(core)
+  let out : Map[Int, String] = Map::new()
+  for ev in core.drain_pending_wire_events() {
+    match base_codec::json_parse(ev.0) {
+      base_codec::JsonParseResult::Ok(j) => {
+        for id in ids {
+          if ch_s(j, "id") == id.to_string() {
+            let was = out.get(id).unwrap_or("")
+            out.set(id, (if was == "" { "" } else { was + "\n" }) + base_codec::json_stringify(j))
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+/// A core whose chat `k1` moved from station A (`st1`) to B (`st2`), there thread 7, its row there asking a card at 10;
+/// B's link up on `remote`.
+fn ac_moved_core(rt : effect::Runtime, db : sql::Sql, remote : ChStation) -> ClientCore {
+  let core = ac_core(rt, ChStation::new(), db)
+  let a = ch_st("st1")
+  let b = ch_st("st2")
+  core.attach_station_transport(b, remote.transport(), workspace=CH_WS)
+  core.note_station_link(b, ConnectionState::Connected)
+  ch_overview(core, "st2", ch_ov1())
+  mt_run(core.db, "INSERT OR REPLACE INTO moved (station, session, there_station, thread, there, at, came) VALUES (?, 'k1', ?, 7, 7, 1, 1)",
+    params=[base_codec::json_str(a), base_codec::json_str(b)])
+  match core.db.run("INSERT OR REPLACE INTO thread (station, id, listed, last, surface, json) VALUES (?, 7, 1, 10, 'chat', '{\"id\":7,\"last\":10}')", params=[base_codec::json_str(b)]) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  match store::log_put(core.db, "entry", b, 7, [(10, ac_card_said(10))]) {
+    sql::SqlResult::Err(e) => panic(e.to_string())
+    _ => ()
+  }
+  for st in [a, b] {
+    match core.db.run("INSERT OR IGNORE INTO list (station, list) VALUES (?, 'chats')", params=[base_codec::json_str(st)]) {
+      sql::SqlResult::Err(e) => panic(e.message)
+      _ => ()
+    }
+  }
+  flow_decision_row(core, b, ac_row(10))
+  core.workspace_marks_changed(b, ["k1"])
+  core
+}
+
+/// Its chat's whole row and watch asked of A, where it was: their marks.
+fn ac_moved_subs(core : ClientCore, row_id : Int, watch_id : Int) -> String {
+  ac_settle(core)
+  let a = ch_st("st1")
+  let row = ch_topic(core, row_id, "{\"topic\":\"chatRow\",\"station\":\"" + a + "\",\"session\":\"k1\"}")
+  let watch = ch_topic(core, watch_id, "{\"topic\":\"chatWatch\",\"station\":\"" + a + "\",\"session\":\"k1\"}")
+  "row=" + ch_s(row, "tone") + " watch=" + ch_s(watch, "tone")
+}
+
+test "answered card: a moved chat's row and watch asked of where it was settle as a person's words come at where it is" {
+  let rt = effect::Runtime::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_moved_core(rt, db, ChStation::new())
+  let before = ac_moved_subs(core, 80, 81)
+  ch_must(before == "row=wait watch=wait", "both ask: " + before)
+  let _ = core.drain_pending_wire_events()
+  // another device's answer: its entry alone at B, no overview, no row committed
+  let b = ch_st("st2")
+  match store::log_put(core.db, "entry", b, 7, [(11, oe_said(11, "alice@example.com", "Yes"))]) {
+    sql::SqlResult::Err(e) => panic(e.to_string())
+    _ => ()
+  }
+  let entry = store::Entry::{ n: 11, kind: "message", author_kind: "person", author: "alice@example.com", text: "Yes", notice: None, files: 0, letter: false }
+  let told = ac_tell_ids(core, [CoreEvent::EntryAdded(b, 7, entry, None)], [80, 81])
+  let fresh = ac_moved_subs(core, 82, 83)
+  ch_must(fresh == "row=busy watch=busy", "read whole, both settled: " + fresh)
+  ch_must(told.get(80).unwrap_or("").contains("busy") && told.get(81).unwrap_or("").contains("busy"),
+    "both subscribed are told: row " + told.get(80).unwrap_or("(none)") + " / watch " + told.get(81).unwrap_or("(none)"))
+  core.stop()
+  sh.dispose()
+}
+
+test "answered card: a moved chat's row and watch asked of where it was put the card back as its answer is refused where it is" {
+  let rt = effect::Runtime::new()
+  let (db, sh) = oe_db(rt)
+  let remote = ChStation::new()
+  let core = ac_moved_core(rt, db, remote)
+  let _ = ch_ok(core, 1, "decision.answer", "{\"station\":\"" + ch_st("st2") + "\",\"thread\":7,\"seq\":10,\"option\":\"Yes\"}")
+  let _ = rt.run_ready()
+  let sending = ac_moved_subs(core, 80, 81)
+  ch_must(sending == "row=busy watch=busy", "on its way: " + sending)
+  let _ = core.drain_pending_wire_events()
+  remote.answer("POST", "/threads/7/messages", 403, "{\"message\":\"Refused\"}")
+  let _ = rt.run_ready()
+  let told = ac_tell_ids(core, [], [80, 81])
+  let fresh = ac_moved_subs(core, 82, 83)
+  ch_must(!fresh.contains("busy"), "read whole, its card back: " + fresh)
+  let row_tone = fresh.split(" ")[0].replace("row=", "")
+  let watch_tone = fresh.split(" ")[1].replace("watch=", "")
+  ch_must(told.get(80).unwrap_or("").contains("\"" + row_tone + "\"") && told.get(81).unwrap_or("").contains("\"" + watch_tone + "\""),
+    "both subscribed are told as read whole (" + fresh + "): row " + told.get(80).unwrap_or("(none)") + " / watch " + told.get(81).unwrap_or("(none)"))
+  core.stop()
+  sh.dispose()
+}
+
+test "answered card: a moved chat's readers are told once a frame, never another station's of the same name, nor once let go" {
+  let rt = effect::Runtime::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_moved_core(rt, db, ChStation::new())
+  let a = ch_st("st1")
+  let b = ch_st("st2")
+  let c = ch_st("st3")
+  ch_must(ac_moved_subs(core, 80, 81) == "row=wait watch=wait", "both ask")
+  // the same name asked of a third station its chat never moved from
+  let _ = ch_topic(core, 84, "{\"topic\":\"chatRow\",\"station\":\"" + c + "\",\"session\":\"k1\"}")
+  let _ = core.drain_pending_wire_events()
+  let entry = fn(n : Int) -> CoreEvent {
+    CoreEvent::EntryAdded(b, 7, store::Entry::{ n, kind: "message", author_kind: "person", author: "alice@example.com", text: "Yes", notice: None, files: 0, letter: false }, None)
+  }
+  // where it was and where it is, in one frame: the answer held at B
+  match store::log_put(core.db, "entry", b, 7, [(11, oe_said(11, "alice@example.com", "Yes"))]) {
+    sql::SqlResult::Err(e) => panic(e.to_string())
+    _ => ()
+  }
+  let told = ac_tell_ids(core, [entry(11), CoreEvent::ChatsChanged(a, ["k1"])], [80, 81, 84])
+  let lines = fn(id : Int) -> Int { match told.get(id) { Some(t) => t.split("\n").length(); None => 0 } }
+  ch_must(lines(80) == 1 && lines(81) == 1 && told.get(80).unwrap_or("").contains("busy") && told.get(81).unwrap_or("").contains("busy"),
+    "each told once a frame, answered: " + told.get(80).unwrap_or("(none)") + " / " + told.get(81).unwrap_or("(none)"))
+  ch_must(lines(84) == 0, "another station's of the same name: " + told.get(84).unwrap_or(""))
+  // let go of, its id asked again of another chat: nothing of the moved chat's told to it
+  let _ = ch_wire(core, "{\"id\":80,\"unsubscribe\":true}")
+  let _ = ch_topic(core, 80, "{\"topic\":\"chatRow\",\"station\":\"" + a + "\",\"session\":\"k9\"}")
+  let _ = core.drain_pending_wire_events()
+  ch_must(!core.holders.rows.routes.contains(80L), "its route let go with it")
+  let again = ac_tell_ids(core, [entry(12)], [80, 81])
+  ch_must(again.get(80).is_none(), "the id asked of another chat is not told: " + again.get(80).unwrap_or(""))
+  let _ = ch_wire(core, "{\"id\":81,\"unsubscribe\":true}")
+  ch_must(core.holders.rows.routes.length() == 0 && core.holders.rows.moved.length() == 0 && core.holders.rows.pending.length() == 0, "nothing kept of the routes let go")
+  core.stop()
+  sh.dispose()
+}
+
+test "answered card: a moved chat's reader is told of where it is before its record there came, and as its id is asked again in place" {
+  let rt = effect::Runtime::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_moved_core(rt, db, ChStation::new())
+  let a = ch_st("st1")
+  let b = ch_st("st2")
+  // its record at B not come yet: the row asked of A reads nothing there
+  mt_run(core.db, "DELETE FROM chat WHERE station = ? AND id = 'k1'", params=[base_codec::json_str(b)])
+  let row = fn(id : Int, session : String) -> base_codec::Json {
+    ch_topic(core, id, "{\"topic\":\"chatRow\",\"station\":\"" + a + "\",\"session\":\"" + session + "\"}")
+  }
+  let _ = row(80, "k1")
+  let _ = core.drain_pending_wire_events()
+  flow_decision_row(core, b, ac_row(10))
+  let came = ac_tell_ids(core, [CoreEvent::ChatsChanged(b, ["k1"])], [80])
+  ch_must(came.get(80).unwrap_or("").contains("wait"), "its record come at B is told to it: " + came.get(80).unwrap_or("(none)"))
+  // its id asked again in place of another chat, never let go: nothing of the moved chat told to it
+  let _ = row(80, "k9")
+  let _ = core.drain_pending_wire_events()
+  let other = ac_tell_ids(core, [CoreEvent::ChatsChanged(b, ["k1"])], [80])
+  ch_must(other.get(80).is_none(), "asked of another chat: " + other.get(80).unwrap_or(""))
+  // and again of the moved chat: told of it where it is
+  let _ = row(80, "k1")
+  let _ = core.drain_pending_wire_events()
+  flow_decision_row(core, b, ac_row(12))
+  let back = ac_tell_ids(core, [CoreEvent::ChatsChanged(b, ["k1"])], [80])
+  ch_must(back.get(80).unwrap_or("") != "", "asked of it again in place: told")
+  core.stop()
+  sh.dispose()
+}
+
+test "answered card: a moved chat's reader asked again in place of the same chat keeps where it found it" {
+  let rt = effect::Runtime::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_moved_core(rt, db, ChStation::new())
+  let a = ch_st("st1")
+  let b = ch_st("st2")
+  let topic = "{\"topic\":\"chatRow\",\"station\":\"" + a + "\",\"session\":\"k1\"}"
+  let _ = ch_topic(core, 80, topic)
+  // the same id, the same chat as it names it, asked again without letting it go
+  let _ = ch_topic(core, 80, topic)
+  let _ = core.drain_pending_wire_events()
+  ch_must(core.holders.rows.routes.get(80L) == Some((b, "k1")), "its route kept")
+  flow_decision_row(core, b, ac_row(12))
+  let told = ac_tell_ids(core, [CoreEvent::ChatsChanged(b, ["k1"])], [80])
+  ch_must(told.get(80).unwrap_or("").contains("\"set\":12"), "a change where it is told to it: " + told.get(80).unwrap_or("(none)"))
+  core.stop()
+  sh.dispose()
+}
