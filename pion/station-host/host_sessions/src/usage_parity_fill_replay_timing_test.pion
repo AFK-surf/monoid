@@ -7,6 +7,7 @@ import "readops_local"
 import "readops_usage"
 import "sql_db"
 import "station_store"
+import "host_shim"
 
 // Parity tests for:
 // - station/test/usage-fill.test.ts
@@ -318,7 +319,8 @@ test "usage-replay-writes: replaying unchanged usage writes zero total_changes b
   }
 }
 
-test "usage-thread-read: usage_page names still.fail chats without querying first message while reading first message for untitled Slack chats" {
+test "usage-thread-read: usage_page names still.fail chats without querying first message while reading first message for untitled Slack chats" (w : World) {
+  host_shim::set_world(w)
   let dir = uc_tmp_dir("usage-thread-read")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let db = ur_db()
@@ -448,7 +450,8 @@ test "usage-timing-bounded: recent_timing_candidates uses turns_ended index seek
   db.close()
 }
 
-test "usage-timing-bounded: agy-only startup backfill skips Codex and untracked/upgraded agy files while upgrading legacy agy once" {
+test "usage-timing-bounded: agy-only startup backfill skips Codex and untracked/upgraded agy files while upgrading legacy agy once" (w : World) {
+  host_shim::set_world(w)
   let data = uc_tmp_dir("utb-data")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db = ucp_open(":memory:")

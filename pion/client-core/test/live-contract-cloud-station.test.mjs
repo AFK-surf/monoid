@@ -1382,7 +1382,7 @@ function signedIn(dataDir, server) {
   fs.writeFileSync(path.join(dataDir, "accounts"), JSON.stringify([{ sub: "u-live", email: "lin@example.com", name: "Lin", picture: "", access, refresh, access_expires: 1900000000, session: "01ARZ3NDEKTSV4RRFFQ69G5FAV" }]));
 }
 
-/// A device storage record (`storage.set`'s file under the data directory, `client/shell/src/fs_ops.rs` `storage_path`).
+/// A device storage record (`storage.set`'s file under the data directory, `client/shell/src/storage.rs` `storage_path`).
 function keepStorage(dataDir, key, value) {
   const name = [...Buffer.from(key)].map((b) => /[A-Za-z0-9_-]/.test(String.fromCharCode(b)) ? String.fromCharCode(b) : "%" + b.toString(16).toUpperCase().padStart(2, "0")).join("");
   fs.writeFileSync(path.join(dataDir, name), JSON.stringify(value));

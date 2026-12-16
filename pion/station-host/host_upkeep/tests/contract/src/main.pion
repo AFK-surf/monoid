@@ -2,6 +2,7 @@ import "host_upkeep"
 import "host_runtime"
 import "sql_db"
 import "base_codec"
+import "host_shim"
 
 fn journal(w : World, root : String) -> Result[Unit,String] {
   let path = root + "/stillfail.db"
@@ -60,6 +61,7 @@ fn watches(w : World, root : String) -> Result[Unit,String] {
 }
 
 pub fn main(w : World) -> Int {
+  host_shim::set_world(w)
   let args = world_args(w)
   if args.length() == 4 && args[1] == "move-usage" {
     match move_usage(w,args[2],args[3]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }

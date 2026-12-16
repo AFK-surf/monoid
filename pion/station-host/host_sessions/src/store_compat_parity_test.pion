@@ -11,6 +11,7 @@ import "station_common"
 import "station_jobs"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn sc_shape(db : sql_db::Db) -> String {
   let sb = StringBuilder()
@@ -367,7 +368,8 @@ fn sc_copy_file(src : String, dst : String) -> Bool {
   }
 }
 
-test "parity(store-compat): copied v12 station DB full reader/writer equivalence, incomplete card_outcomes guard, manual-archive unarchive write cycle, and sqlite3 CLI check" {
+test "parity(store-compat): copied v12 station DB full reader/writer equivalence, incomplete card_outcomes guard, manual-archive unarchive write cycle, and sqlite3 CLI check" (w : World) {
+  host_shim::set_world(w)
   let suffix = station_common::ascii_lower(station_sys::random_hex(6).unwrap_or("000001"))
   let src_dir = station_sys::tmpdir() + "/sf-sc-src-" + suffix
   let dst_dir = station_sys::tmpdir() + "/sf-sc-dst-" + suffix

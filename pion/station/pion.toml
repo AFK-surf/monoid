@@ -1,5 +1,6 @@
 [workspace]
 members = [
+  "packages/station_fs_ops",
   "packages/host_shim",
   "packages/sqlite_ffi",
   "packages/sql_db",
@@ -54,11 +55,18 @@ members = [
 [workspace.dependencies]
 base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.2", subdir = "packages/base64" }
 crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.4", subdir = "packages/crypto" }
+crypto_accel = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto_accel-v0.1.16", subdir = "packages/crypto_accel" }
 effect = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "effect-v0.1.3", subdir = "packages/effect" }
 flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.4", subdir = "packages/flate" }
 path = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "path-v0.1.0", subdir = "packages/path" }
+fs = { git = "https://github.com/AFK-surf/pion.git", rev = "fa0e49da1d3c16eaac21262eb99cbb161f9c1fbf", subdir = "std/fs" }
+ioerr = { git = "https://github.com/AFK-surf/pion.git", rev = "fa0e49da1d3c16eaac21262eb99cbb161f9c1fbf", subdir = "std/ioerr" }
+os = { git = "https://github.com/AFK-surf/pion.git", rev = "fa0e49da1d3c16eaac21262eb99cbb161f9c1fbf", subdir = "std/os" }
+proc = { git = "https://github.com/AFK-surf/pion.git", rev = "fa0e49da1d3c16eaac21262eb99cbb161f9c1fbf", subdir = "std/proc" }
+rand = { git = "https://github.com/AFK-surf/pion.git", rev = "fa0e49da1d3c16eaac21262eb99cbb161f9c1fbf", subdir = "std/rand" }
 base_codec = { path = "../base/packages/base_codec" }
 prop = { path = "../base/packages/prop" }
+station_fs_ops = { path = "packages/station_fs_ops" }
 host_shim = { path = "packages/host_shim" }
 sqlite_ffi = { path = "packages/sqlite_ffi" }
 sql_db = { path = "packages/sql_db" }

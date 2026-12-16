@@ -8,6 +8,7 @@ import "station_connects"
 import "station_drivers"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn d2_cmft_install_schema(db : sql_db::Db) -> Unit {
   match db.exec(station_connects::CLOUD_CHANNEL_SCHEMA_SQL) {
@@ -234,7 +235,8 @@ test "domain2(pion-cmft-sqlite): CLOUD_CHANNEL_SCHEMA_SQL idempotent migration, 
   db.close()
 }
 
-test "domain2(pion-cmft-sqlite): real builders_usage::Counter deduplicates streaming Claude message.id and increments turn 2 delta" {
+test "domain2(pion-cmft-sqlite): real builders_usage::Counter deduplicates streaming Claude message.id and increments turn 2 delta" (w : World) {
+  host_shim::set_world(w)
   let root = lrm_tmp_dir("d2-cmft-usage")
   let data_dir = root + "/data"
   let home_dir = root + "/home"

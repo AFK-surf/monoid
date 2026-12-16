@@ -11,6 +11,7 @@ import "host_upkeep"
 import "sql_db"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn cpb_tmp(tag : String) -> String {
   let root = station_sys::tmpdir()
@@ -161,7 +162,8 @@ test "parity(card-posts-builder): handover gating, short-before-long scheduling,
   cpb_cleanup(dir2)
 }
 
-test "parity(card-posts-builder): chatMarks prepares old card threads together and cardless chats/chatMarks do zero card_post lookups" {
+test "parity(card-posts-builder): chatMarks prepares old card threads together and cardless chats/chatMarks do zero card_post lookups" (w : World) {
+  host_shim::set_world(w)
   // 1. chatMarks batch preparation via production answer_read_at (station/test/card-posts-builder.test.ts:106-137).
   let dir = cpb_tmp("batch-chatMarks")
   let path = dir + "/stillfail.db"
@@ -325,7 +327,8 @@ test "parity(card-posts-builder): 64-bit thread IDs above 2^53 preserve exact pr
   db.close()
 }
 
-test "parity(card-posts-builder): chats and chatMarks batch old card threads in one request and route through ReadIndexBuilder" {
+test "parity(card-posts-builder): chats and chatMarks batch old card threads in one request and route through ReadIndexBuilder" (w : World) {
+  host_shim::set_world(w)
   for op in ["chats", "chatMarks"] {
     let dir = cpb_tmp("batch-" + op)
     let path = dir + "/stillfail.db"

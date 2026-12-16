@@ -779,7 +779,7 @@ fn unzstd_exact_128k_multiples_and_pause_and_drain() {
 }
 
 #[test]
-fn packs_a_syncs_pieces_checking_each_files_id_and_scans_files() {
+fn packs_a_syncs_pieces_checking_each_files_id() {
     use sha1::Digest;
     let dir = TempDir::new();
     let shell = Shell::start(dir.path().join("shell"), complete, ctx()).unwrap();
@@ -843,19 +843,6 @@ fn packs_a_syncs_pieces_checking_each_files_id_and_scans_files() {
         std::fs::remove_file(at("h")).unwrap();
         std::os::unix::fs::symlink("/etc/hosts", at("h")).unwrap();
         assert_eq!(call(9218, "zstd.pack", json!({ "id": pack, "out": at("4.zst"), "pieces": [[at("h"), 0, 1, 1, blob(b"h"), false]] })).0, json!({ "changed": 0 }));
-        // scanned: kinds, a file's id (of one within `most`), a link's target, nothing there
-        std::fs::write(at("f"), &content).unwrap();
-        let (scan, e) = call(9210, "fs.scan", json!({ "paths": [at("f"), at("l"), at("none"), at("empty")], "hash": true, "most": 1_000_000 }));
-        assert_eq!(e, "");
-        assert_eq!((scan[0]["kind"].clone(), scan[0]["hash"].clone(), scan[0]["size"].clone()), (json!("file"), json!(id_f), json!(300_000)));
-        assert_eq!((scan[1]["kind"].clone(), scan[1]["link"].clone()), (json!("link"), json!("f")));
-        assert_eq!(scan[2], Value::Null);
-        assert_eq!(scan[3]["hash"], json!(blob(b"")));
-        assert!(scan[0]["dev"].as_u64().unwrap() > 0);
-        let (small, _) = call(9211, "fs.scan", json!({ "paths": [at("f"), at("l")], "hash": true, "most": 10 }));
-        assert_eq!(small[0]["hash"], Value::Null);
-        let (followed, _) = call(9212, "fs.scan", json!({ "paths": [at("l")], "follow": true }));
-        assert_eq!((followed[0]["kind"].clone(), followed[0]["link"].clone()), (json!("file"), Value::Null));
     }
     assert_eq!(call(9213, "pack.close", json!({ "id": pack })).1, "");
     assert_eq!(call(9214, "zstd.pack", json!({ "id": pack, "out": at("5.zst"), "pieces": [] })).1, format!("no handle {pack}"));
@@ -883,83 +870,11 @@ fn unpacks_zstd_whole_up_to_its_bound() {
 }
 
 #[test]
-fn writes_hashes_and_moves_the_station_programs_files() {
+fn answers_random_bytes() {
     let dir = TempDir::new();
     let shell = Shell::start(dir.path().join("shell"), complete, ctx()).unwrap();
-    let sync = |op: &str, a: Value| -> Value { serde_json::from_slice(&shell.call_sync(op, a.to_string().as_bytes())).unwrap() };
-    let at = |p: &str| dir.path().join(p).display().to_string();
-    // written whole, its folders made, nothing left beside it; zstd's frame of it read back as what it holds
-    let plain = sync("fs.write", json!({ "path": at("a/b/plain.txt"), "text": "中\n" }));
-    use sha2::Digest;
-    assert_eq!(plain["value"]["sha256"], json!(hex::encode(sha2::Sha256::digest("中\n".as_bytes()))));
-    assert_eq!(plain["value"]["size"], json!(4));
-    assert_eq!(std::fs::read(dir.path().join("a/b/plain.txt")).unwrap(), "中\n".as_bytes());
-    let packed = sync("fs.write", json!({ "path": at("a/packed.zst"), "text": "x".repeat(1000), "zstd": true }));
-    let bytes = std::fs::read(dir.path().join("a/packed.zst")).unwrap();
-    assert!(bytes.len() < 100);
-    assert_eq!(packed["value"], json!({ "sha256": hex::encode(sha2::Sha256::digest(&bytes)), "size": bytes.len() }));
-    assert_eq!(sync("fs.read", json!({ "path": at("a/packed.zst"), "zstd": true }))["value"], json!("x".repeat(1000)));
-    assert_eq!(std::fs::read_dir(dir.path().join("a")).unwrap().count(), 2);
-    assert_eq!(sync("fs.hash", json!({ "path": at("a/b/plain.txt") }))["value"], plain["value"]["sha256"]);
-    // a piece of a file as hex, a frame of it decompressed, and one that ends early
-    assert_eq!(sync("fs.bytes", json!({ "path": at("a/packed.zst"), "zstd": true }))["value"], json!(hex::encode("x".repeat(1000))));
-    let whole = sync("fs.bytes", json!({ "path": at("a/b/plain.txt") }))["value"].as_str().unwrap().to_string();
-    assert_eq!(sync("fs.bytes", json!({ "path": at("a/b/plain.txt"), "from": 1, "length": 2 }))["value"], json!(whole[2..6]));
-    assert!(sync("fs.bytes", json!({ "path": at("a/b/plain.txt"), "from": 1, "length": 1_000_000, "exact": true }))["error"].is_string());
-    assert_eq!(sync("fs.bytes", json!({ "path": at("none") }))["value"], Value::Null);
-    assert_eq!(sync("fs.hash", json!({ "path": at("none") }))["value"], Value::Null);
-    // a program's output, and one that fails, runs too long or writes too much; a link as lstat says it
-    #[cfg(unix)]
-    {
-        assert_eq!(sync("proc.run", json!({ "command": "printf", "args": ["a\\nb"] }))["value"], json!("a\nb"));
-        assert_eq!(sync("proc.run", json!({ "command": "false" }))["value"], Value::Null);
-        assert_eq!(sync("proc.run", json!({ "command": "sleep", "args": ["5"], "timeoutMs": 50 }))["value"], Value::Null);
-        assert_eq!(sync("proc.run", json!({ "command": "printf", "args": ["abcdef"], "maxBytes": 3 }))["value"], Value::Null);
-        assert_eq!(sync("proc.run", json!({ "command": "/no/such/program" }))["value"], Value::Null);
-        std::os::unix::fs::symlink(at("a/b/plain.txt"), at("a/link")).unwrap();
-        assert_eq!(sync("fs.stat", json!({ "path": at("a/link"), "lstat": true }))["value"], json!("link"));
-        assert_eq!(sync("fs.stat", json!({ "path": at("a/link") }))["value"], json!("file"));
-        std::fs::remove_file(at("a/link")).unwrap();
-        // what lstat says, a link made, a mode set, a hard link once, a Git blob id (`printf '中\n' | git hash-object --stdin`)
-        let st = sync("fs.lstat", json!({ "path": at("a/b/plain.txt") }))["value"].clone();
-        assert_eq!((st["kind"].clone(), st["size"].clone()), (json!("file"), json!(4)));
-        assert!(st["ino"].as_u64().unwrap() > 0 && st["mtimeMs"].as_f64().unwrap() > 0.0 && st["ctimeMs"].as_f64().unwrap() > 0.0);
-        assert_eq!(sync("fs.symlink", json!({ "target": "b/plain.txt", "path": at("a/rel") }))["value"], Value::Null);
-        assert_eq!(sync("fs.lstat", json!({ "path": at("a/rel") }))["value"]["kind"], json!("link"));
-        assert_eq!(sync("fs.chmod", json!({ "path": at("a/b/plain.txt"), "mode": 0o755 }))["value"], Value::Null);
-        assert_eq!(sync("fs.lstat", json!({ "path": at("a/b/plain.txt") }))["value"]["mode"].as_u64().unwrap() & 0o777, 0o755);
-        assert_eq!(sync("fs.link", json!({ "from": at("a/b/plain.txt"), "to": at("a/hard") }))["value"], json!(true));
-        assert_eq!(sync("fs.link", json!({ "from": at("a/b/plain.txt"), "to": at("a/hard") }))["value"], json!(false));
-        assert_eq!(sync("fs.gitblob", json!({ "path": at("a/b/plain.txt"), "size": 4 }))["value"], json!("74088efd486cfe7ecada1b668aa911b8f767b99a"));
-        assert!(sync("fs.gitblob", json!({ "path": at("a/b/plain.txt"), "size": 5 }))["error"].is_string());
-        assert_eq!(sync("fs.lstat", json!({ "path": at("nothing") }))["value"], Value::Null);
-        assert_eq!(sync("proc.run", json!({ "command": "sh", "args": ["-c", "printf '\\001'; exit 1"], "hex": true, "code": true }))["value"], json!({ "code": 1, "out": "01" }));
-        assert_eq!(sync("proc.run", json!({ "command": "sh", "args": ["-c", "printf %s \"$X\""], "env": { "X": "y" } }))["value"], json!("y"));
-        std::fs::remove_file(at("a/rel")).unwrap();
-        std::fs::remove_file(at("a/hard")).unwrap();
-    }
-    // copied, renamed, a folder made, then let go with what it holds; nothing there is no failure
-    assert_eq!(sync("fs.copy", json!({ "from": at("a/b/plain.txt"), "to": at("a/copy.txt") }))["value"], Value::Null);
-    assert_eq!(sync("fs.rename", json!({ "from": at("a/copy.txt"), "to": at("a/moved.txt") }))["value"], Value::Null);
-    assert_eq!(std::fs::read(dir.path().join("a/moved.txt")).unwrap(), "中\n".as_bytes());
-    assert_eq!(sync("fs.mkdir", json!({ "path": at("c/d") }))["value"], Value::Null);
-    assert!(dir.path().join("c/d").is_dir());
-    // fs.mkdir with recursive=false is atomic and returns EEXIST when the directory already exists;
-    // recursive=true / omitted remains idempotent.
-    assert_eq!(sync("fs.mkdir", json!({ "path": at("c/d") }))["value"], Value::Null);
-    assert_eq!(sync("fs.mkdir", json!({ "path": at("c/d"), "recursive": true }))["value"], Value::Null);
-    assert_eq!(sync("fs.mkdir", json!({ "path": at("c/lock"), "recursive": false }))["value"], Value::Null);
-    assert!(dir.path().join("c/lock").is_dir());
-    let eexist = sync("fs.mkdir", json!({ "path": at("c/lock"), "recursive": false }))["error"]
-        .as_str()
-        .expect("non-recursive mkdir on existing dir must error")
-        .to_string();
-    assert!(eexist.contains("EEXIST"), "expected EEXIST in error, got: {eexist}");
-    assert!(sync("fs.remove", json!({ "path": at("a") }))["error"].is_string());
-    assert_eq!(sync("fs.remove", json!({ "path": at("a"), "recursive": true }))["value"], Value::Null);
-    assert!(!dir.path().join("a").exists());
-    assert_eq!(sync("fs.remove", json!({ "path": at("a") }))["value"], Value::Null);
-    assert_eq!(sync("crypto.random", json!({ "bytes": 4 }))["value"].as_str().unwrap().len(), 8);
+    let out: Value = serde_json::from_slice(&shell.call_sync("crypto.random", br#"{"bytes":4}"#)).unwrap();
+    assert_eq!(out["value"].as_str().unwrap().len(), 8);
 }
 
 #[test]
@@ -4712,46 +4627,14 @@ fn listen_close_cancels_in_flight_tcp_accept_and_releases_port() {
 }
 
 #[test]
-fn fs_write_respects_mode_and_lstat_follow_follows_symlink() {
+fn unix_listen_respects_mode() {
     let dir = TempDir::new();
     let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
     let inner = shell.inner.clone();
 
-    let target = dir.path().join("secret.json");
-    let res = inner
-        .run_sync("fs.write", &json!({ "path": target.to_string_lossy(), "text": "{\"k\":1}", "mode": 0o600 }))
-        .unwrap();
-    assert_eq!(res["size"], 7);
-    assert_eq!(std::fs::read_to_string(&target).unwrap(), "{\"k\":1}");
-
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::symlink_metadata(&target).unwrap();
-        assert_eq!(meta.mode() & 0o777, 0o600, "fs.write with mode 0o600 must create 0600 file");
-
-        // Explicit invalid `mode` values must fail before touching disk and leave existing 0600 file intact.
-        for bad_mode in [json!("0600"), json!(-1), json!(0o1000), json!(null), json!(true)] {
-            let err = inner
-                .run_sync("fs.write", &json!({ "path": target.to_string_lossy(), "text": "overwritten", "mode": bad_mode }))
-                .unwrap_err();
-            assert!(err.contains("mode"), "expected mode validation error for {bad_mode}, got: {err}");
-        }
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "{\"k\":1}");
-        assert_eq!(std::fs::symlink_metadata(&target).unwrap().mode() & 0o777, 0o600);
-
-        let link = dir.path().join("secret-link.json");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        let ls = inner.run_sync("fs.lstat", &json!({ "path": link.to_string_lossy() })).unwrap();
-        assert_eq!(ls["kind"], "link");
-        let st = inner.run_sync("fs.lstat", &json!({ "path": link.to_string_lossy(), "follow": true })).unwrap();
-        assert_eq!(st["kind"], "file");
-        assert_eq!(st["size"], 7);
-
-        let follow_err = inner
-            .run_sync("fs.lstat", &json!({ "path": link.to_string_lossy(), "follow": "true" }))
-            .unwrap_err();
-        assert!(follow_err.contains("follow"), "expected follow validation error, got: {follow_err}");
 
         // `unix.listen` with explicit `mode` applies permissions before listening and rejects invalid modes.
         let sock_path = dir.path().join("agent.sock");
@@ -4820,12 +4703,6 @@ fn fs_write_respects_mode_and_lstat_follow_follows_symlink() {
         });
     }
 
-    // `write_temp_exclusive` must never delete a pre-existing file when `create_new` hits `AlreadyExists`.
-    let existing = dir.path().join("preexisting.tmp");
-    std::fs::write(&existing, b"keep-me").unwrap();
-    let e = crate::fs_ops::write_temp_exclusive(&existing, b"new", Some(0o600)).unwrap_err();
-    assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
-    assert_eq!(std::fs::read(&existing).unwrap(), b"keep-me", "pre-existing temp file must remain intact");
 }
 
 #[test]
@@ -5189,78 +5066,6 @@ fn minimal_net_report_omits_http_ping_and_captive_portal_probes() {
             "NetReportConfig::minimal() must suppress HTTP /ping and /generate_204 probes, saw {lines:?}"
         );
     });
-}
-
-#[test]
-fn fs_write_and_rename_sync_dir_validation_and_durability() {
-    let dir = TempDir::new();
-    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
-    let inner = shell.inner.clone();
-
-    let target = dir.path().join("durable/batch.zst");
-    let res = inner
-        .run_sync("fs.write", &json!({ "path": target.to_string_lossy(), "text": "v1", "zstd": true }))
-        .unwrap();
-    assert!(res["size"].as_u64().unwrap_or(0) > 0);
-    assert_eq!(res["sha256"].as_str().unwrap_or("").len(), 64);
-
-    // Explicit syncDir: false succeeds (used for intermediate .writing staging before durable rename).
-    let staged = dir.path().join("durable/batch.writing");
-    inner
-        .run_sync("fs.write", &json!({ "path": staged.to_string_lossy(), "text": "v2", "syncDir": false }))
-        .unwrap();
-    assert_eq!(std::fs::read_to_string(&staged).unwrap(), "v2");
-
-    // Non-boolean syncDir on fs.write fails closed before touching disk.
-    for bad in [json!("true"), json!(1), json!(null)] {
-        let err = inner
-            .run_sync("fs.write", &json!({ "path": staged.to_string_lossy(), "text": "clobbered", "syncDir": bad }))
-            .unwrap_err();
-        assert!(err.contains("syncDir"), "expected syncDir error for {bad}, got: {err}");
-    }
-    assert_eq!(std::fs::read_to_string(&staged).unwrap(), "v2");
-
-    // Non-boolean syncDir on fs.rename fails closed without moving the file.
-    let final_same = dir.path().join("durable/batch-final.txt");
-    for bad in [json!("false"), json!(0), json!(null)] {
-        let err = inner
-            .run_sync("fs.rename", &json!({ "from": staged.to_string_lossy(), "to": final_same.to_string_lossy(), "syncDir": bad }))
-            .unwrap_err();
-        assert!(err.contains("syncDir"), "expected syncDir error for {bad}, got: {err}");
-    }
-    assert!(staged.exists());
-    assert!(!final_same.exists());
-
-    // Durable rename within the same directory and across sibling directories both succeed.
-    inner
-        .run_sync("fs.rename", &json!({ "from": staged.to_string_lossy(), "to": final_same.to_string_lossy(), "syncDir": true }))
-        .unwrap();
-    assert!(!staged.exists());
-    assert_eq!(std::fs::read_to_string(&final_same).unwrap(), "v2");
-
-    let other_dir = dir.path().join("other");
-    std::fs::create_dir_all(&other_dir).unwrap();
-    let final_cross = other_dir.join("batch-moved.txt");
-    inner
-        .run_sync("fs.rename", &json!({ "from": final_same.to_string_lossy(), "to": final_cross.to_string_lossy(), "syncDir": true }))
-        .unwrap();
-    assert!(!final_same.exists());
-    assert_eq!(std::fs::read_to_string(&final_cross).unwrap(), "v2");
-
-    // On Unix, a write+exec-only parent directory (0o300, unreadable for O_RDONLY dir open -> EACCES)
-    // must still succeed after rename completes rather than failing the completed atomic write.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let wo_dir = dir.path().join("write-only");
-        std::fs::create_dir_all(&wo_dir).unwrap();
-        std::fs::set_permissions(&wo_dir, std::fs::Permissions::from_mode(0o300)).unwrap();
-        let wo_file = wo_dir.join("ok.txt");
-        let wo_res = inner.run_sync("fs.write", &json!({ "path": wo_file.to_string_lossy(), "text": "wo" }));
-        std::fs::set_permissions(&wo_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        wo_res.unwrap();
-        assert_eq!(std::fs::read_to_string(&wo_file).unwrap(), "wo");
-    }
 }
 
 /// An Android TV that takes the TCP connection and never answers the TLS handshake keeps `atv.tls` waiting with no

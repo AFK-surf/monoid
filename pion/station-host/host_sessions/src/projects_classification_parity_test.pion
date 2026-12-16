@@ -1,3 +1,4 @@
+import "host_shim"
 // Parity tests for `station/test/projects-classification.test.ts:693-729,762-964,979-1019`:
 // 1) changed/thread/entries/stateQuestion reader ops (project, projectLocked, tags, proposal).
 // 2) chat_list project="" (unifying NULL and ""), compact multi-thread addresses + reclassify round-trip,
@@ -5,7 +6,8 @@
 // 3) multi-station project_manage reclassify batching, legacy per-item fallback, PeerStopped uncertain+notSent halt,
 //    mixed-version remote_chat_list_text filtered guard, and merge peer timeout kept in pendingPeers.
 
-test "parity(projects-classification): changed, thread, entries, and stateQuestion reader ops" {
+test "parity(projects-classification): changed, thread, entries, and stateQuestion reader ops" (w : World) {
+  host_shim::set_world(w)
   let db = si_open_store()
   debug_assert(read_indexes(db).is_ok(), "install read indexes")
   debug_assert(

@@ -14,6 +14,7 @@ import "sql_db"
 import "station_replica"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 let RW3_HOME : String = "ws-home"
 let RW3_OTHER : String = "ws-other"
@@ -193,7 +194,8 @@ fn rw3_stdout_frame(chat_val : js_json::JValue) -> String {
   "{\"chat\":" + js_json::stringify_line(chat_val) + "}\n"
 }
 
-test "w3 replica-chat-bounded: bounds, prefix isolation, 20 huge sessions, and oversized head.name + U+2028/U+2029" {
+test "w3 replica-chat-bounded: bounds, prefix isolation, 20 huge sessions, and oversized head.name + U+2028/U+2029" (w : World) {
+  host_shim::set_world(w)
   let (parent, data) = rw3_tmp("chatb")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
@@ -403,7 +405,8 @@ test "w3 replica-chat-bounded: bounds, prefix isolation, 20 huge sessions, and o
   let _ = remove_tree_under_root(parent2, data2)
 }
 
-test "w3 replica-export-bounded: EQP index proof and <=12 row pass over 200 chats" {
+test "w3 replica-export-bounded: EQP index proof and <=12 row pass over 200 chats" (w : World) {
+  host_shim::set_world(w)
   let (parent, data) = rw3_tmp("expb")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
@@ -523,7 +526,8 @@ test "w3 replica-export-bounded: EQP index proof and <=12 row pass over 200 chat
   let _ = remove_tree_under_root(parent, data)
 }
 
-test "w3 replica-export: export, delete fold, incremental batch, head failure recovery, and take_back resume/refusal" {
+test "w3 replica-export: export, delete fold, incremental batch, head failure recovery, and take_back resume/refusal" (w : World) {
+  host_shim::set_world(w)
   let (parent, data) = rw3_tmp("expe2e")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"

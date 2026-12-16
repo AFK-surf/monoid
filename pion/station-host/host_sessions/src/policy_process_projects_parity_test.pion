@@ -308,7 +308,8 @@ test "parity(process-jobs-index): 400-op PRNG tie oracle, rowid aliases, concurr
 // Mirrors `station/test/projects-classification.test.ts:667-760,965-978`:
 // reader emits project/projectLocked/tags/proposal, R4/R5 origin-lock isolation,
 // and dismiss with markCross:true preserves existing locked project.
-test "parity(projects-classification): reader project/projectLocked/tags/proposal, R4/R5 origin isolation, and dismiss markCross on locked chat" {
+test "parity(projects-classification): reader project/projectLocked/tags/proposal, R4/R5 origin isolation, and dismiss markCross on locked chat" (w : World) {
+  host_shim::set_world(w)
   let db = si_open_store()
   debug_assert(read_indexes(db).is_ok(), "install read indexes")
   // Seed sessions & home threads: sNone (NULL), sCross (""), sNamed ("still.fail", locked=1),

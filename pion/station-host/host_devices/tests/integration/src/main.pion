@@ -9,6 +9,7 @@ import "rig_proto"
 import "rig_signed_proto"
 import "rig_use_proto"
 import "station_sys"
+import "host_shim"
 
 extern "C" fn hd_set_sockbuf(fd : Int, bytes : Int) -> Int
 extern "C" fn hd_shutdown_wr(fd : Int) -> Int
@@ -641,6 +642,7 @@ fn test_revoke_and_phone_send_fetch_protocol(w : World) -> Unit {
 }
 
 pub fn main(w : World) -> Int {
+  host_shim::set_world(w)
   test_half_close_tunnel_handshake_and_offer_isolation(w)
   test_fail_closed_and_4tuple_gating(w)
   test_revoke_and_phone_send_fetch_protocol(w)

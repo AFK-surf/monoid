@@ -1,5 +1,6 @@
 import "host_runtime"
 import "station_sys"
+import "host_shim"
 
 fn cold_policy_tmp(tag : String) -> String {
   let base = station_sys::tmpdir() + "/sf-cold-pol-" + tag + "-" + station_sys::random_hex(6).unwrap_or("0")
@@ -253,7 +254,8 @@ test "parity(cold-hub): multi-attempt locked-workspace busy backoff, expiry marg
   cold_policy_rm_rf(root)
 }
 
-test "parity(cold-archive): pack_transcript_file retries transient mid-pack writes, bails cleanly when unarchived, and reports busy when persistent" {
+test "parity(cold-archive): pack_transcript_file retries transient mid-pack writes, bails cleanly when unarchived, and reports busy when persistent" (w : World) {
+  host_shim::set_world(w)
   let root = cold_policy_tmp("pack-changed")
   let t = host_runtime::CancelToken::new()
 

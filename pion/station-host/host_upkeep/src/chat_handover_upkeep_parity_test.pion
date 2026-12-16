@@ -3,6 +3,7 @@ import "sql_db"
 import "station_ops"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn ch_upkeep_tmpdir(tag : String) -> String {
   let root = station_sys::tmpdir()
@@ -19,7 +20,8 @@ fn ch_en_words() -> Words {
   Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
 }
 
-test "parity(chat-handover-history): MoveSizes::history_of and history_asked threshold gating, with/without flags, and growth re-check" {
+test "parity(chat-handover-history): MoveSizes::history_of and history_asked threshold gating, with/without flags, and growth re-check" (w : World) {
+  host_shim::set_world(w)
   let dir = ch_upkeep_tmpdir("history")
   let db_path = dir + "/stillfail.db"
   let room = dir + "/sessions/chat/c-hist/workspace"

@@ -9,6 +9,7 @@ import "sql_db"
 import "station_replica"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn replay_level(client : station_replica::S3Client, ws : String = "w1") -> S3Level {
   let t = client.target
@@ -195,27 +196,32 @@ fn replay_picture(external : Bool, recipient_external : Bool, departed_ws : Stri
   brd_rm_rf(root)
 }
 
-test "Live replay restores a shared picture from an old head for local and external workspaces" {
+test "Live replay restores a shared picture from an old head for local and external workspaces" (w : World) {
+  host_shim::set_world(w)
   for a in [false,true] { for b in [false,true] { replay_picture(a,b) } }
 }
 
-test "Live replay binds NULL to the old head workspace and preserves stored workspace values" {
+test "Live replay binds NULL to the old head workspace and preserves stored workspace values" (w : World) {
+  host_shim::set_world(w)
   replay_picture(false,true,departed_ws="NULL")
   replay_picture(true,false,successor_ws="NULL")
   replay_picture(false,true,departed_ws="''",inherit=false)
   replay_picture(true,false,successor_ws="''",foreign=["chat:aa"],inherit=false)
 }
 
-test "Live replay does not move shared pictures across workspaces in an old head" {
+test "Live replay does not move shared pictures across workspaces in an old head" (w : World) {
+  host_shim::set_world(w)
   replay_picture(false,true,foreign=["chat:b","chat:aa"],inherit=false)
   replay_picture(true,false,foreign=["chat:a"],inherit=false)
 }
 
-test "Live replay drops a thread with only foreign links from the old home head" {
+test "Live replay drops a thread with only foreign links from the old home head" (w : World) {
+  host_shim::set_world(w)
   replay_picture(false,false,inherit=false,orphan=true)
 }
 
-test "Replica export retires, republishes and removes a thread across workspaces" {
+test "Replica export retires, republishes and removes a thread across workspaces" (w : World) {
+  host_shim::set_world(w)
   let (_,root) = rw3_tmp("shared-reentry")
   debug_assert(host_native::acquire_shell(root),"acquire shell")
   let shell = builders_core::ShellClient::new()
@@ -300,7 +306,8 @@ test "Replica export retires, republishes and removes a thread across workspaces
   brd_rm_rf(root)
 }
 
-test "Replica export limits shared-thread files to their workspace in both export orders" {
+test "Replica export limits shared-thread files to their workspace in both export orders" (w : World) {
+  host_shim::set_world(w)
   for reverse in [false,true] {
     let (_,root) = rw3_tmp("workspace-export")
     debug_assert(host_native::acquire_shell(root),"acquire shell")
@@ -430,7 +437,8 @@ fn replay_preview_json(items : Array[(String,String)]) -> String {
   js_json::stringify(js_json::JValue::Arr(values))
 }
 
-test "Replica preview restore scrubs unauthorized and empty attachment paths from an old head" {
+test "Replica preview restore scrubs unauthorized and empty attachment paths from an old head" (w : World) {
+  host_shim::set_world(w)
   let (_,root) = rw3_tmp("preview-restore")
   let src = root+"/src"
   let dest = root+"/dest"
@@ -490,7 +498,8 @@ test "Replica preview restore scrubs unauthorized and empty attachment paths fro
     foreign_leaks.to_string()+"/"+empty_leaks.to_string()+"/"+missing_leaks.to_string())
 }
 
-test "Replica replay drops only the departed workspace preview after cold eviction" {
+test "Replica replay drops only the departed workspace preview after cold eviction" (w : World) {
+  host_shim::set_world(w)
   let rig = CaRig::new()
   let db = rig.db
   let root = rig.root
@@ -541,7 +550,8 @@ test "Replica replay drops only the departed workspace preview after cold evicti
   debug_assert(!log.contains(a.1),"no active batch keeps A's preview after eviction")
 }
 
-test "Replica replay retires a foreign file from the same old head" {
+test "Replica replay retires a foreign file from the same old head" (w : World) {
+  host_shim::set_world(w)
   let (_,root) = rw3_tmp("scope-fold")
   let src = root+"/src"
   debug_assert(station_sys::mkdir_p(src) && host_native::acquire_shell(src),"acquire shell")

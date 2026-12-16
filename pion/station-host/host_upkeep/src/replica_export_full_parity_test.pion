@@ -16,6 +16,7 @@ import "sql_db"
 import "station_replica"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn refp_table_dump(db : sql_db::Db, table : String) -> Array[String] {
   let info = match db.all("PRAGMA table_info(\"" + table + "\")", []) {
@@ -237,7 +238,8 @@ test "replica-export-bounded: main-thread write statement count and non-zero vm_
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "replica-export: full-table equality incl. archived chat and unfolded-vs-folded restore equivalence" {
+test "replica-export: full-table equality incl. archived chat and unfolded-vs-folded restore equivalence" (w : World) {
+  host_shim::set_world(w)
   let (parent, data) = rw3_tmp("exp-full-eq")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
@@ -673,7 +675,8 @@ test "replica-manifest: bring-phase leaf tamper fails closed, missing chunk stag
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "replica-heap-bounded: multi-batch streaming export -> whole fold -> take_back lossless round-trip" {
+test "replica-heap-bounded: multi-batch streaming export -> whole fold -> take_back lossless round-trip" (w : World) {
+  host_shim::set_world(w)
   let (parent, data) = rw3_tmp("heap-bound")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"

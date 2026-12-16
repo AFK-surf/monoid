@@ -120,7 +120,8 @@ test "parity(s1a-conditional): GET /chats?marks=1&own=1 returns 304 on unchanged
   db.close()
 }
 
-test "parity(s1a-conditional): GET /chats?shared=1, check=1, and POST /changed/shared share ETags and 0B 304" {
+test "parity(s1a-conditional): GET /chats?shared=1, check=1, and POST /changed/shared share ETags and 0B 304" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("s1a-shared")
   let started = host_shim::start(dir, true)
   let db = si_open_store()

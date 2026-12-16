@@ -293,7 +293,8 @@ test "read lane: once its stop word is said a lane's connections start nothing, 
   seeded.close()
 }
 
-test "read lane: SharedOf and SessionsOf use BringBudget::whole() so multi-step bring_on never fails with BRING_OVER 503" {
+test "read lane: SharedOf and SessionsOf use BringBudget::whole() so multi-step bring_on never fails with BRING_OVER 503" (w : World) {
+  host_shim::set_world(w)
   // 1) Verify the exact budget MemberReadLane::run passes to SharedOf/SessionsOf allows >BRING_STEPS and completes
   //    multi-step bring_on without hitting BRING_OVER (whereas a 200ms / 32-step lane budget would reject).
   let b = lane_events_bring_budget()

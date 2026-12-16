@@ -139,6 +139,11 @@ fn with_mldsa87_verifier(w : World, use : () -> Unit) -> Unit {
 }
 
 pub fn main(w : World) -> Int {
+  host_shim::set_world(w)
+  run_main(w)
+}
+
+fn run_main(w : World) -> Int {
   sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Stat)
   let _ = g_process_start_ms.lock()
   g_process_start_ms.set(clock_now_ms(w))
@@ -325,58 +330,61 @@ fn run(w : World, args : Array[String], data : String, dir : String, home : Stri
         let hold = RunHold::new(dir, fd)
         let pid = getpid().to_int64()
         let close = fn(fd : Int) -> Unit { tcp_close(w,fd) }
-        with_mldsa87_verifier(w, fn() -> Unit {
-          let role = if should_run_rig(w, args, data) { "rig" } else { "station" }
-          scope(w, fn(log_scope : Scope) -> Unit {
-            let log_export = host_upkeep::LogExportHandle::start(w, log_scope, data, ver, home, role)
-            host_upkeep::set_station_log(Some(log_export))
-            let _ = report_launcher_events(data, fn(level : String, kind : String, fields : base_codec::Json) -> Unit {
-              let pairs = match fields {
-                base_codec::Json::Obj(kvs) => kvs
-                _ => []
+        // (fs workers start here, after host_signal_fd(), so they inherit its signal mask too)
+        host_shim::with_fs_workers(w, fn() -> Unit {
+          with_mldsa87_verifier(w, fn() -> Unit {
+            let role = if should_run_rig(w, args, data) { "rig" } else { "station" }
+            scope(w, fn(log_scope : Scope) -> Unit {
+              let log_export = host_upkeep::LogExportHandle::start(w, log_scope, data, ver, home, role)
+              host_upkeep::set_station_log(Some(log_export))
+              let _ = report_launcher_events(data, fn(level : String, kind : String, fields : base_codec::Json) -> Unit {
+                let pairs = match fields {
+                  base_codec::Json::Obj(kvs) => kvs
+                  _ => []
+                }
+                host_upkeep::station_log_emit(w, host_upkeep::log_level_from_str(level), "launcher", kind, pairs)
+              })
+              let _ = report_node_crash(data, fn(fields : base_codec::Json) -> Unit {
+                let pairs = match fields {
+                  base_codec::Json::Obj(kvs) => kvs
+                  _ => []
+                }
+                host_upkeep::station_log_error(w, "station", "previous process ended with fatal error", pairs)
+              })
+              let path = dir + "/status.sock"
+              let status = host_status_listener(path.as_cstr())
+              hold.status = status
+              hold.status_id = if status >= 0 { file_id(path) } else { -1L }
+              // None had (a full disk refusing its file): the station runs on without its local status, as Node's
+              // status.ts does, and never stops for it.
+              if status < 0 { host_upkeep::station_log_warn(w, "status", "the local status's socket is not had", [("path", base_codec::json_str(path))]) }
+              let app_dir = opt(args,"--app").unwrap_or(".")
+              let reader = export_program(w,reader_of(w,app_dir),args[0])
+              served = if role == "rig" {
+                serve_rig(w, data, dir, ver, mcp, api, status, channel, signals, watch, assets=app_dir + "/station", app=app_dir)
+              } else {
+                if station_sys::os_name() != "win32" {
+                  let mcp_path = dir + "/mcp.sock"
+                  hold.mcp_unix = host_status_listener(mcp_path.as_cstr())
+                  if hold.mcp_unix >= 0 { hold.mcp_unix_id = file_id(mcp_path) }
+                }
+                serve_station(w,data,dir,ver,mcp,api,status,channel,signals,watch,reader,app_dir+"/station",app_dir,mcp_unix=hold.mcp_unix)
               }
-              host_upkeep::station_log_emit(w, host_upkeep::log_level_from_str(level), "launcher", kind, pairs)
-            })
-            let _ = report_node_crash(data, fn(fields : base_codec::Json) -> Unit {
-              let pairs = match fields {
-                base_codec::Json::Obj(kvs) => kvs
-                _ => []
+              match served {
+                Err(e) => {
+                  log_station_run_failed_once(reported_err, fn(msg : String) -> Unit {
+                    host_upkeep::station_log_error(w, "station", "station run failed", [("error", base_codec::json_str(msg))])
+                  }, e)
+                }
+                Ok(_) => ()
               }
-              host_upkeep::station_log_error(w, "station", "previous process ended with fatal error", pairs)
-            })
-            let path = dir + "/status.sock"
-            let status = host_status_listener(path.as_cstr())
-            hold.status = status
-            hold.status_id = if status >= 0 { file_id(path) } else { -1L }
-            // None had (a full disk refusing its file): the station runs on without its local status, as Node's
-            // status.ts does, and never stops for it.
-            if status < 0 { host_upkeep::station_log_warn(w, "status", "the local status's socket is not had", [("path", base_codec::json_str(path))]) }
-            let app_dir = opt(args,"--app").unwrap_or(".")
-            let reader = export_program(w,reader_of(w,app_dir),args[0])
-            served = if role == "rig" {
-              serve_rig(w, data, dir, ver, mcp, api, status, channel, signals, watch, assets=app_dir + "/station", app=app_dir)
-            } else {
-              if station_sys::os_name() != "win32" {
-                let mcp_path = dir + "/mcp.sock"
-                hold.mcp_unix = host_status_listener(mcp_path.as_cstr())
-                if hold.mcp_unix >= 0 { hold.mcp_unix_id = file_id(mcp_path) }
-              }
-              serve_station(w,data,dir,ver,mcp,api,status,channel,signals,watch,reader,app_dir+"/station",app_dir,mcp_unix=hold.mcp_unix)
-            }
-            match served {
-              Err(e) => {
-                log_station_run_failed_once(reported_err, fn(msg : String) -> Unit {
-                  host_upkeep::station_log_error(w, "station", "station run failed", [("error", base_codec::json_str(msg))])
-                }, e)
-              }
-              Ok(_) => ()
-            }
-            host_upkeep::station_log_info(w, "station", "stopping", [("exitCode", base_codec::json_int(match served { Ok(_) => channel.sleep_exit.load(); Err(_) => 1 }))])
-            // run/ let go first (run_stop.pion): the next station starts while the last logs go. The flush is capped at
-            // 1.5 s so SIGTERM still exits well under 5 s if cloud HTTP hangs.
-            stop_run(hold, pid, channel, close, fn() -> Unit {
-              log_export.shutdown(1500L)
-              host_upkeep::set_station_log(None)
+              host_upkeep::station_log_info(w, "station", "stopping", [("exitCode", base_codec::json_int(match served { Ok(_) => channel.sleep_exit.load(); Err(_) => 1 }))])
+              // run/ let go first (run_stop.pion): the next station starts while the last logs go. The flush is capped at
+              // 1.5 s so SIGTERM still exits well under 5 s if cloud HTTP hangs.
+              stop_run(hold, pid, channel, close, fn() -> Unit {
+                log_export.shutdown(1500L)
+                host_upkeep::set_station_log(None)
+              })
             })
           })
         })

@@ -10,6 +10,7 @@ import "readops_views"
 import "sql_db"
 import "station_jobs"
 import "station_store"
+import "host_shim"
 
 test "parity(session-bindings-use-bounded): unready bindings still hides unrelated own chat while waiting for sessions" {
   let st = sch_open_store()
@@ -80,7 +81,8 @@ fn sls_seed_n(st : station_store::Store, total : Int) -> Unit {
   }
 }
 
-test "parity(session-list-scope): 40 vs 400 O(1) vm_steps invariance, incomplete usage_totals_source_sessions filtering, and dropped active_watch_jobs fallback" {
+test "parity(session-list-scope): 40 vs 400 O(1) vm_steps invariance, incomplete usage_totals_source_sessions filtering, and dropped active_watch_jobs fallback" (w : World) {
+  host_shim::set_world(w)
   let dir = scratch("sls-102")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let viewer = base_codec::json_obj([("workspace", base_codec::json_str("mine")), ("home", base_codec::json_bool(false))])

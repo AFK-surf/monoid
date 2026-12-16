@@ -11,6 +11,7 @@ import "host_native"
 import "js_json"
 import "sqlite_ffi"
 import "station_sys"
+import "host_shim"
 
 fn rw9_cli(data : String, profile : String) -> String {
   data + "/homes/" + profile + "/agy/.gemini/antigravity-cli"
@@ -36,7 +37,8 @@ fn rw9_row_size(replica : String, path : String) -> Int {
   rw7_count_rows(replica + "/export.db", "SELECT size AS n FROM transcript_files WHERE path = '" + path + "'")
 }
 
-test "w9 builders-replica: AGY databases, .db-wal and annotations come from their directories' names, D76 and D71 as before" {
+test "w9 builders-replica: AGY databases, .db-wal and annotations come from their directories' names, D76 and D71 as before" (w : World) {
+  host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w9-agy")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
@@ -140,7 +142,8 @@ fn rw9_deletes(meter_json : String) -> Map[String, Int] {
   out
 }
 
-test "w9 builders-replica: the fold skips deletes from tables it never wrote, folding as one deleting from every table" {
+test "w9 builders-replica: the fold skips deletes from tables it never wrote, folding as one deleting from every table" (w : World) {
+  host_shim::set_world(w)
   let (_parent, root) = rw3_tmp("w9-fold")
   debug_assert(host_native::acquire_shell(root), "acquire_shell")
   let files = builders_replica::Files::new(builders_core::ShellClient::new(), "/")

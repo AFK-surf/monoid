@@ -7,6 +7,7 @@ import "builders_replica"
 import "crypto"
 import "host_runtime"
 import "station_sys"
+import "host_shim"
 
 fn hg_real_git(repo : String, args : Array[String]) -> Result[String, String] {
   let stop = host_runtime::CancelToken::new()
@@ -19,7 +20,8 @@ fn hg_real_git(repo : String, args : Array[String]) -> Result[String, String] {
   res
 }
 
-test "parity(replica-node-hardening): gits.jsonl rollback removes worktree registration, branch/ref, and safeBeside; retains failed entries, restores aside, and preserves bystander" {
+test "parity(replica-node-hardening): gits.jsonl rollback removes worktree registration, branch/ref, and safeBeside; retains failed entries, restores aside, and preserves bystander" (w : World) {
+  host_shim::set_world(w)
   let (parent, base) = rw3_tmp("ho-gits-rb")
   let data = base + "/data"
   let from_dir = base + "/from"
@@ -178,7 +180,8 @@ test "parity(replica-node-hardening): gits.jsonl rollback removes worktree regis
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "parity(replica-node-hardening): real git repo rollback handles already-deleted branch without wedging and restores aside" {
+test "parity(replica-node-hardening): real git repo rollback handles already-deleted branch without wedging and restores aside" (w : World) {
+  host_shim::set_world(w)
   let (parent, base) = rw3_tmp("ho-real-git")
   let data = base + "/data"
   let repo = data + "/repos/realrepo"

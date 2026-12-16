@@ -2,7 +2,7 @@
 //   --version                prints version, target arch, and pinned/override pion SHA
 //   --smoke-stdio            mb-reader line JSON + binary tail framing, cancel, clean EOF
 //   --smoke-sqlite <path>    direct sqlite3_* WAL, UTF-8/NUL/int64/blob, checkpoint, UAF guards, 0 fd leak
-//   --smoke-shell [dir]      real libstillfail_shell.a start, crypto.random + storage.set/get bytes, clean stop
+//   --smoke-shell [dir]      real libstillfail_shell.a start, crypto.random + storage.set/get bytes, the station's fs ops over real zstd, clean stop
 //   --smoke-rc-soak [iters]  acyclic-graph RC soak over Map/closure/String/Bytes with warmup & RSS bound
 //                            (note: Pion RC does not auto-collect strong reference cycles; long-lived
 //                             station workers must break cycles via owner IDs or explicit close())
@@ -769,6 +769,10 @@ fn run_smoke_shell_round(dir : String, round : Int) -> (Int, Int) {
     }
   }
 
+  // 4. The station's file ops answered in Pion over the shell's real zstd: a frame written and read back, a
+  //    `.zst` read a part at a time, and an async op answered off this thread through the shell's lane.
+  station_fs_round(dir, round)
+
   host_shim::stop()
   if host_shim::shell_active() {
     panic("expected shell_active() == false after stop")
@@ -869,6 +873,9 @@ fn run_smoke_shell(world : World, dir : String) -> Unit {
       ("thr_after_r2", base_codec::json_int(thr_after_r2)),
     ]),
   )
+  // 5. Stopping and starting the shell settles what was asked of it first, and no answer of one run reaches a call
+  //    of the next that has its id.
+  fs_lifecycle_check(world, dir)
   io_println(world, summary)
 }
 

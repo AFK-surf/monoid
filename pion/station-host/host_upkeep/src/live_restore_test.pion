@@ -6,6 +6,7 @@ import "crypto"
 import "host_native"
 import "station_replica"
 import "station_sys"
+import "host_shim"
 
 fn live_ok[T](r : Result[T,String]) -> T {
   match r { Ok(v) => v; Err(e) => panic(e) }
@@ -47,7 +48,8 @@ fn live_test_client(objects : Map[String,Bytes], pages : Array[String] = [], bef
   })
 }
 
-test "Live restore filters deletions from an old head and keeps a neighbor and a new incarnation" {
+test "Live restore filters deletions from an old head and keeps a neighbor and a new incarnation" (w : World) {
+  host_shim::set_world(w)
   let (_parent,root) = rw3_tmp("live-restore")
   let src = root+"/src"
   let dest = root+"/dest"

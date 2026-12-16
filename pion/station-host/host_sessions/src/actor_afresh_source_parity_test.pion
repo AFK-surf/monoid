@@ -207,7 +207,8 @@ test "parity(actor-afresh-source): top-level failover switches profile/runtime_s
   aas_rm(dir)
 }
 
-test "parity(actor-afresh-source): production rate-limit failover carries Claude subagents via WaitPool across 4 source modes and fails closed on SQL error" {
+test "parity(actor-afresh-source): production rate-limit failover carries Claude subagents via WaitPool across 4 source modes and fails closed on SQL error" (w : World) {
+  host_shim::set_world(w)
   let modes = [
     ("without point lookup", false, false, false, true),
     ("missing", true, true, false, true),

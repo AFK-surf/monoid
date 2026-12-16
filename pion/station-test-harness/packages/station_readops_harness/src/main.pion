@@ -180,6 +180,7 @@ fn run_smoke_sql_db(world : World, db_path : String) -> Unit {
 }
 
 fn main(world : World) -> Unit {
+  host_shim::set_world(world)
   let argv = host_shim::args()
   if argv.length() < 2 {
     let _ = host_shim::write_stderr_line(

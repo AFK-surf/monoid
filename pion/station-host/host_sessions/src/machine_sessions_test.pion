@@ -10,6 +10,7 @@ import "station_common"
 import "station_drivers"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn machine_db() -> sql_db::Db {
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -377,7 +378,8 @@ fn ms_query_reads_token_or_star(sql : String) -> Bool {
   false
 }
 
-test "parity(machine-sessions): machine_sessions entry forbids token/star reads, checks EXPLAIN QUERY PLAN, legacy schemas, and 2 MiB Codex rollout skip" {
+test "parity(machine-sessions): machine_sessions entry forbids token/star reads, checks EXPLAIN QUERY PLAN, legacy schemas, and 2 MiB Codex rollout skip" (w : World) {
+  host_shim::set_world(w)
   // Sanity-check mutation guard against `SELECT * FROM sessions` and `sessions.token`.
   debug_assert(ms_query_reads_token_or_star("SELECT * FROM sessions LIMIT 1"), "guard catches SELECT * FROM sessions")
   debug_assert(ms_query_reads_token_or_star("SELECT s.* FROM sessions s"), "guard catches SELECT s.*")

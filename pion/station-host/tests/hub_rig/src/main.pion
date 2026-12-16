@@ -4,6 +4,7 @@ import "sqlite_ffi"
 import "station_jobs"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn setup_offline_shims(w : World) -> String {
   let _ = setenv("STILLFAIL_ANTHROPIC_API".as_cstr(), "http://127.0.0.1:1".as_cstr(), 0)
@@ -126,6 +127,7 @@ fn parse_shard_spec(spec : String) -> Result[(Int, Int), String] {
 }
 
 pub fn main(w : World) -> Int {
+  host_shim::set_world(w)
   rig_assert(sqlite_ffi::disable_memstatus() == 0, "configure SQLite before the first open")
   // (every rig's fresh store after the first of a `now_ms` given what the steps made of it: station_store fresh_schema.pion)
   let _ = station_store::keep_fresh_schemas_in_tests()

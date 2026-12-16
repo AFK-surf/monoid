@@ -279,7 +279,8 @@ test "parity(job-chat-latest-prepared-bounded): 9/40/400/4000 own-chat OFFSET 8 
   }
 }
 
-test "parity(kept-viewer-bounded): KEPT_CHATS_BY_VIEWER_SQL covering index skips 5000 other-viewer rows and null viewer reads all 5000" {
+test "parity(kept-viewer-bounded): KEPT_CHATS_BY_VIEWER_SQL covering index skips 5000 other-viewer rows and null viewer reads all 5000" (w : World) {
+  host_shim::set_world(w)
   let st = match station_store::Store::open("") { Ok(s) => s; Err(e) => panic(e.message) }
   sbg_must(read_indexes(st.db).is_ok(), "read_indexes")
   let _ = st.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {

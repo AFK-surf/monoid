@@ -33,7 +33,8 @@ fn w6_usage_ask(dir : String, only : Array[String], started : Int64) -> base_cod
   ])
 }
 
-test "w6 builders-usage: partial commit WRITE_BATCH=64 recovery, file replacement, state handover, and wire edge cases" {
+test "w6 builders-usage: partial commit WRITE_BATCH=64 recovery, file replacement, state handover, and wire edge cases" (w : World) {
+  host_shim::set_world(w)
   let tmp = station_sys::tmpdir() + "/w6-usage-" + host_shim::pid().to_string()
   debug_assert(station_sys::mkdir_p(tmp), "mkdir tmp")
   debug_assert(host_native::acquire_shell(tmp), "acquire_shell")
@@ -123,7 +124,8 @@ test "w6 builders-usage: partial commit WRITE_BATCH=64 recovery, file replacemen
   let _ = station_sys::unlink(db_path + "-shm")
 }
 
-test "w6 reader-data: all 54 moved ops classification, core ops with viewer, and Reader::read_text_for_serve" {
+test "w6 reader-data: all 54 moved ops classification, core ops with viewer, and Reader::read_text_for_serve" (w : World) {
+  host_shim::set_world(w)
   let db = mb_views_db()
   rd_tx(db, fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     match t.run(

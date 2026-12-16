@@ -312,7 +312,8 @@ test "w15 builders-recent: 5 scope shapes, all 14 invalid scopes (no FAILED:), e
   db.close()
 }
 
-test "w15 reader-data: TranscriptCache append, truncate-rewrite, and .zst switch invalidation" {
+test "w15 reader-data: TranscriptCache append, truncate-rewrite, and .zst switch invalidation" (w : World) {
+  host_shim::set_world(w)
   // reader_data TranscriptCache hit, append invalidation, truncate-rewrite invalidation, and switch to .zst
   let tmp = station_sys::tmpdir() + "/w15-rdcache-" + station_sys::random_hex(6).unwrap_or("1")
   let ws = tmp + "/ws"

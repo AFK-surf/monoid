@@ -15,6 +15,7 @@ import "station_replica"
 import "station_store"
 import "station_sys"
 import "host_runtime"
+import "host_shim"
 
 fn rex_dump_table(db : sql_db::Db, sql : String) -> Array[String] {
   let rows = match db.all(sql, []) {
@@ -74,7 +75,8 @@ fn rex_restore_into(gen_dir : String, gen : String, files_dir : String, target_d
   debug_assert(jstr(res_j, "reason") == "", "restore had no error reason: " + jstr(res_j, "reason"))
 }
 
-test "parity(replica-export): full-table row-by-row deepEqual incl. archived chat and unfolded vs folded restore equivalence" {
+test "parity(replica-export): full-table row-by-row deepEqual incl. archived chat and unfolded vs folded restore equivalence" (w : World) {
+  host_shim::set_world(w)
   let (parent, data) = rw3_tmp("exp-eq")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"

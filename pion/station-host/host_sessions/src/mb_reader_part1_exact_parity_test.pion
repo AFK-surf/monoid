@@ -3,6 +3,7 @@ import "builders_core"
 import "sql_db"
 import "station_jobs"
 import "station_sys"
+import "host_shim"
 
 // Wave 3 Part 1 exact parity tests closing all remaining gaps for:
 // - station/test/mb-reader-background.test.ts
@@ -133,7 +134,8 @@ test "mb-reader-messages exact: parsed JSON parity for pendingDeliveries, review
   db.close()
 }
 
-test "mb-reader-entries exact: 60-entry pagination, letters/slack 26-query matrix in zh/en, and noticeCode count invariant" {
+test "mb-reader-entries exact: 60-entry pagination, letters/slack 26-query matrix in zh/en, and noticeCode count invariant" (w : World) {
+  host_shim::set_world(w)
   let db = mb_views_db()
   let dir = scratch("mb-reader-entries-exact")
   debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[{\"id\":\"team\",\"slack\":{\"botName\":\"Helper\",\"team\":{\"id\":\"T1\",\"name\":\"Team\"}}}]}".to_bytes()), "config.json")
@@ -247,7 +249,8 @@ test "mb-reader-entries exact: 60-entry pagination, letters/slack 26-query matri
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "mb-reader-jobs exact: full 7-id x 9-lines matrix, exact BOM keep/strip, >64KB truncation boundary, and 20-notice cap" {
+test "mb-reader-jobs exact: full 7-id x 9-lines matrix, exact BOM keep/strip, >64KB truncation boundary, and 20-notice cap" (w : World) {
+  host_shim::set_world(w)
   let db = mb_views_db()
   let dir = scratch("mb-reader-jobs-exact")
   debug_assert(station_sys::write_file_atomic(dir + "/empty.log", "".to_bytes()), "empty")

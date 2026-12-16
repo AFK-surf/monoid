@@ -8,6 +8,7 @@ import "sql_db"
 import "station_jobs"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn sq_open_mem() -> sql_db::Db {
   let db = match sql_db::Db::create(":memory:") {
@@ -262,7 +263,8 @@ test "parity(card-posts-builder): multi-thread card_posts_step and single-snapsh
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(kept-viewer-bounded): conv_read chats uses covering index on kept_chats with bounded vm_steps across 500 vs 5000 rows" {
+test "parity(kept-viewer-bounded): conv_read chats uses covering index on kept_chats with bounded vm_steps across 500 vs 5000 rows" (w : World) {
+  host_shim::set_world(w)
   let vm_mine : Array[Int] = []
   let vm_absent : Array[Int] = []
   for other_count in [500, 5000] {

@@ -15,6 +15,7 @@ import "js_json"
 import "sql_db"
 import "station_replica"
 import "station_sys"
+import "host_shim"
 
 fn rw22_with_transcripts(c : Copies) -> Unit {
   let raw = match base_codec::json_parse("{\"backup\":{\"s3\":[{\"id\":\"r2\",\"name\":\"B\",\"endpoint\":\"https://x.example\",\"bucket\":\"bkt\",\"accessKeyId\":\"AK\",\"secretAccessKey\":\"S\",\"encryptionKey\":\"" + rw3_str_repeat("0", 64) + "\",\"includeTranscripts\":true}]}}") {
@@ -212,7 +213,8 @@ fn rw22_going_on(looks : Array[Int], most : Int, what : String) -> Unit {
   }
 }
 
-test "w22 builders-replica: a sweep cut short goes on where it stopped without finding the sessions again, exporting what one pass does" {
+test "w22 builders-replica: a sweep cut short goes on where it stopped without finding the sessions again, exporting what one pass does" (w : World) {
+  host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w22-sweep")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
@@ -273,7 +275,8 @@ test "w22 builders-replica: a sweep cut short goes on where it stopped without f
   host_native::release_shell()
 }
 
-test "w22 builders-replica: a look at the sessions told, cut short, goes on without walking their brains again" {
+test "w22 builders-replica: a look at the sessions told, cut short, goes on without walking their brains again" (w : World) {
+  host_shim::set_world(w)
   let (_parent, data) = rw3_tmp("w22-told")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"

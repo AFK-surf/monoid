@@ -3,6 +3,7 @@ name = "runtime_contract"
 version = "0.1.0"
 
 [dependencies]
+host_shim = { path = "../../../station/packages/host_shim" }
 host_http = { path = "../../host_http" }
 host_runtime = { path = "../../host_runtime" }
 net = { git = "https://github.com/AFK-surf/pion.git", rev = "fa0e49da1d3c16eaac21262eb99cbb161f9c1fbf", subdir = "std/net" }

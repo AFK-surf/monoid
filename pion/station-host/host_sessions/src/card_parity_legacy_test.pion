@@ -12,6 +12,7 @@ import "readops_chats"
 import "readops_core"
 import "sql_db"
 import "station_store"
+import "host_shim"
 
 fn cl_tmp_path(name : String) -> String {
   station_sys::tmpdir() + "/pion_card_legacy_" + name + "_" + host_shim::wall_ms().to_string() + ".db"
@@ -95,7 +96,8 @@ fn cl_is_legacy_pending_json(res : Result[base_codec::Json, readops_core::ReadEr
   }
 }
 
-test "parity(card-answers-legacy-edits): 503 pending, 62/63 tail, 64-bit recent edit, closed card, snapshot & host chatMarks bring_on" {
+test "parity(card-answers-legacy-edits): 503 pending, 62/63 tail, 64-bit recent edit, closed card, snapshot & host chatMarks bring_on" (w : World) {
+  host_shim::set_world(w)
   // 1. Long unprepared & prepared-with-dirty lookups (80 & 400) return 503, then succeed after edits_step.
   for prepared in [false, true] {
     for size in [80, 400] {
