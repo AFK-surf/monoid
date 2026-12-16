@@ -488,6 +488,7 @@ export const AgentsLive = (control: Control) =>
       // with its port.
       let memoryHolding = () => false;
       const jobs = new Jobs({
+        waitForNotifyUrl: true,
         store,
         data,
         program: hub.program(),
@@ -1355,6 +1356,7 @@ export const AgentsLive = (control: Control) =>
         if ((cloud.state?.rig_due?.length ?? 0) > 0) await follow();
       };
       yield* Effect.forkScoped(Effect.promise(() => start().catch((e) => {
+        jobs.releaseNotifyWait();
         connectsReady.resolve();
         log.error("hub", "the agents' side did not start", { error: (e as Error).message });
         control.failed(`the agents' side did not start: ${(e as Error).message}`);
