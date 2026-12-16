@@ -5,6 +5,13 @@ import WidgetKit
 private extension ChatActivity.Phase {
     var label: String { NSLocalizedString(rawValue, comment: "Chat state") }
 
+    var isUrgent: Bool {
+        switch self {
+        case .approval, .reply, .attention, .failed: true
+        case .running, .done, .unavailable: false
+        }
+    }
+
     var symbol: String {
         switch self {
         case .approval: "checkmark.shield.fill"
@@ -18,33 +25,44 @@ private extension ChatActivity.Phase {
     }
 }
 
-/// Monoid semantic tokens adapted for OLED Dynamic Island (always dark) and Lock Screen Liquid Glass (light/dark).
+/// Monoid semantic tokens for OLED Dynamic Island (always dark) and Lock Screen Liquid Glass (light/dark).
 private struct ChatPalette {
     let dark: Bool
 
     var ink: Color {
-        dark ? Color(red: 0.953, green: 0.961, blue: 0.973) : Color(red: 0.086, green: 0.094, blue: 0.110)
+        dark ? Color(red: 0.961, green: 0.969, blue: 0.980) : Color(red: 0.086, green: 0.094, blue: 0.110)
     }
 
-    var muted: Color {
-        dark ? Color(red: 0.741, green: 0.769, blue: 0.824) : Color(red: 0.286, green: 0.306, blue: 0.345)
+    var secondary: Color {
+        dark ? Color.white.opacity(0.82) : Color(red: 0.220, green: 0.239, blue: 0.275)
     }
 
     var subtle: Color {
-        dark ? Color(red: 0.600, green: 0.631, blue: 0.690) : Color(red: 0.400, green: 0.424, blue: 0.467)
+        dark ? Color.white.opacity(0.56) : Color(red: 0.400, green: 0.424, blue: 0.467)
     }
 
-    var surface: Color { dark ? Color.white.opacity(0.085) : Color.black.opacity(0.05) }
-    var chipSurface: Color { dark ? Color.white.opacity(0.11) : Color.black.opacity(0.065) }
-    var hairline: Color { dark ? Color.white.opacity(0.11) : Color.black.opacity(0.08) }
-    var markBorder: Color { dark ? Color.white.opacity(0.18) : Color.black.opacity(0.10) }
+    var pillInk: Color {
+        dark ? Color(red: 0.043, green: 0.047, blue: 0.055) : .white
+    }
+
+    var tonalBar: Color {
+        dark ? Color.white.opacity(0.11) : Color.black.opacity(0.055)
+    }
+
+    var footerBand: Color {
+        dark ? Color.white.opacity(0.085) : Color.black.opacity(0.05)
+    }
+
+    var divider: Color {
+        dark ? Color.white.opacity(0.20) : Color.black.opacity(0.12)
+    }
 
     func accent(_ phase: ChatActivity.Phase) -> Color {
         switch phase {
         case .approval:
-            dark ? Color(red: 0.898, green: 0.455, blue: 0.302) : Color(red: 0.769, green: 0.267, blue: 0.094)
+            dark ? Color(red: 0.925, green: 0.471, blue: 0.314) : Color(red: 0.769, green: 0.267, blue: 0.094)
         case .reply, .attention:
-            dark ? Color(red: 0.949, green: 0.690, blue: 0.302) : Color(red: 0.710, green: 0.408, blue: 0.000)
+            dark ? Color(red: 0.961, green: 0.706, blue: 0.286) : Color(red: 0.710, green: 0.408, blue: 0.000)
         case .failed:
             dark ? Color(red: 0.996, green: 0.545, blue: 0.478) : Color(red: 0.808, green: 0.145, blue: 0.094)
         case .running:
@@ -86,206 +104,22 @@ private struct ChatDisplay {
         row.title ?? String(format: NSLocalizedString("chat", comment: ""), row.number)
     }
 
-    func mark(size: CGFloat, palette: ChatPalette) -> some View {
-        let shape = RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-        return Image("ChatMark")
+    /// Circular Monoid emblem with a concentric semantic status ring (matches Dynamic Island endcaps).
+    func emblem(size: CGFloat, ring: CGFloat, palette: ChatPalette) -> some View {
+        Image("ChatMark")
             .resizable()
             .frame(width: size, height: size)
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(palette.markBorder, lineWidth: 0.5))
+            .clipShape(Circle())
+            .overlay(Circle().strokeBorder(palette.accent(phase), lineWidth: ring))
             .accessibilityLabel(Text(appName))
     }
 
-    @ViewBuilder func headerTrailing(palette: ChatPalette) -> some View {
-        if rows.count > 2, let moreURL = attributes.url(attributes.group) {
-            Link(destination: moreURL) {
-                HStack(spacing: 3) {
-                    Text(String(format: NSLocalizedString("more", comment: ""), rows.count - 2))
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .opacity(0.7)
-                }
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(palette.ink.opacity(0.88))
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(
-                    Capsule()
-                        .fill(palette.chipSurface)
-                        .overlay(Capsule().strokeBorder(palette.hairline, lineWidth: 0.5))
-                )
-            }
-            .buttonStyle(.plain)
-        } else if count > 1 {
-            Text(summary)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(palette.accent(phase))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-        }
-    }
-
-    @ViewBuilder private func badge(_ rowPhase: ChatActivity.Phase, size: CGFloat, palette: ChatPalette) -> some View {
-        let accent = palette.accent(rowPhase)
-        let shape = RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
-        Image(systemName: rowPhase.symbol)
-            .font(.system(size: size * 0.44, weight: .semibold))
-            .foregroundStyle(accent)
-            .frame(width: size, height: size)
-            .background(shape.fill(accent.opacity(palette.dark ? 0.18 : 0.14)))
-            .accessibilityHidden(true)
-    }
-
-    @ViewBuilder private func timer(_ since: Int64, font: Font, color: Color) -> some View {
-        Text(Date(timeIntervalSince1970: Double(since) / 1000), style: .timer)
-            .font(font)
-            .monospacedDigit()
-            .foregroundStyle(color)
-            .lineLimit(1)
-            .multilineTextAlignment(.trailing)
-    }
-
-    @ViewBuilder private func heroSingle(_ row: ChatActivity.Row, palette: ChatPalette, corner: CGFloat) -> some View {
-        let accent = palette.accent(row.phase)
-        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
-        HStack(spacing: 10) {
-            badge(row.phase, size: 30, palette: palette)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title(for: row))
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(palette.ink)
-                    .privacySensitive(row.title != nil)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Text(row.phase.label)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(accent)
-                    .lineLimit(1)
-            }
-            .layoutPriority(1)
-            Spacer(minLength: 8)
-            if row.phase == .running && row.since > 0 {
-                timer(row.since, font: .system(size: 15, weight: .medium), color: palette.ink)
-            } else {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(palette.subtle)
-                    .accessibilityHidden(true)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(
-            shape
-                .fill(palette.surface)
-                .overlay(shape.strokeBorder(palette.hairline, lineWidth: 0.5))
-        )
-        .contentShape(shape)
-        .accessibilityElement(children: .combine)
-    }
-
-    @ViewBuilder private func heroPrimary(_ row: ChatActivity.Row, palette: ChatPalette) -> some View {
-        let accent = palette.accent(row.phase)
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        HStack(spacing: 10) {
-            badge(row.phase, size: 28, palette: palette)
-            Text(title(for: row))
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(palette.ink)
-                .privacySensitive(row.title != nil)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .layoutPriority(1)
-            Spacer(minLength: 8)
-            if row.phase == .running && row.since > 0 {
-                timer(row.since, font: .system(size: 14, weight: .medium), color: palette.ink)
-            } else {
-                Text(row.phase.label)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(accent)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(Capsule().fill(accent.opacity(palette.dark ? 0.18 : 0.14)))
-            }
-        }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 9)
-        .background(
-            shape
-                .fill(palette.surface)
-                .overlay(shape.strokeBorder(palette.hairline, lineWidth: 0.5))
-        )
-        .contentShape(shape)
-        .accessibilityElement(children: .combine)
-    }
-
-    @ViewBuilder private func secondaryRow(_ row: ChatActivity.Row, palette: ChatPalette) -> some View {
-        let accent = palette.accent(row.phase)
-        HStack(spacing: 10) {
-            Image(systemName: row.phase.symbol)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(accent)
-                .frame(width: 28, alignment: .center)
-                .accessibilityHidden(true)
-            Text(title(for: row))
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(palette.muted)
-                .privacySensitive(row.title != nil)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .layoutPriority(1)
-            Spacer(minLength: 8)
-            if row.phase == .running && row.since > 0 {
-                timer(row.since, font: .system(size: 13, weight: .regular), color: palette.subtle)
-            } else {
-                Text(row.phase.label)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(accent.opacity(0.92))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-        }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-    }
-
-    @ViewBuilder func content(palette: ChatPalette, singleCorner: CGFloat = 16) -> some View {
-        if rows.count == 1, let only = rows.first, let rowURL = attributes.url(only.id) {
-            Link(destination: rowURL) {
-                heroSingle(only, palette: palette, corner: singleCorner)
-            }
-            .buttonStyle(.plain)
-            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-        } else {
-            VStack(spacing: 6) {
-                if let first = rows.first, let rowURL = attributes.url(first.id) {
-                    Link(destination: rowURL) {
-                        heroPrimary(first, palette: palette)
-                    }
-                    .buttonStyle(.plain)
-                }
-                if rows.count > 1, let rowURL = attributes.url(rows[1].id) {
-                    Link(destination: rowURL) {
-                        secondaryRow(rows[1], palette: palette)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-        }
-    }
-
     func minimalMark(palette: ChatPalette) -> some View {
-        // Keep the badge inside the circular mask and clear of the eyes.
-        mark(size: 20, palette: palette)
+        emblem(size: 20, ring: 1.5, palette: palette)
             .padding(1)
             .overlay(alignment: .topTrailing) {
                 Image(systemName: phase.symbol)
-                    .font(.system(size: 6, weight: .semibold))
+                    .font(.system(size: 6, weight: .bold))
                     .foregroundStyle(palette.accent(phase))
                     .frame(width: 9, height: 9)
                     .background(.black, in: Circle())
@@ -295,50 +129,234 @@ private struct ChatDisplay {
             .accessibilityValue(Text(summary))
     }
 
+    @ViewBuilder func timer(_ since: Int64, font: Font, color: Color) -> some View {
+        Text(Date(timeIntervalSince1970: Double(since) / 1000), style: .timer)
+            .font(font)
+            .monospacedDigit()
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .multilineTextAlignment(.trailing)
+    }
+
+    /// High-contrast solid semantic pill for urgent phases; softer tinted pill for passive states.
+    @ViewBuilder func statusPill(_ rowPhase: ChatActivity.Phase, showCount: Bool, palette: ChatPalette) -> some View {
+        let accent = palette.accent(rowPhase)
+        let fg = rowPhase.isUrgent ? palette.pillInk : accent
+        let bg = rowPhase.isUrgent ? accent : accent.opacity(palette.dark ? 0.20 : 0.14)
+        HStack(spacing: 4) {
+            Image(systemName: rowPhase.symbol)
+                .font(.system(size: 11, weight: .bold))
+            Text(rowPhase.label)
+                .font(.system(size: 12.5, weight: .bold))
+            if showCount {
+                Text("\(count)")
+                    .font(.system(size: 12.5, weight: .bold))
+                    .monospacedDigit()
+                    .opacity(0.85)
+            }
+        }
+        .foregroundStyle(fg)
+        .lineLimit(1)
+        .fixedSize()
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Capsule().fill(bg))
+    }
+
+    @ViewBuilder func heroTrailing(palette: ChatPalette) -> some View {
+        if let first = rows.first, first.phase == .running && first.since > 0 {
+            timer(first.since, font: .system(size: 22, weight: .semibold), color: palette.accent(.running))
+                .frame(maxWidth: 78, alignment: .trailing)
+        } else {
+            statusPill(phase, showCount: count > 1, palette: palette)
+        }
+    }
+
+    @ViewBuilder func secondaryContent(_ row: ChatActivity.Row, palette: ChatPalette) -> some View {
+        HStack(spacing: 8) {
+            if let rowURL = attributes.url(row.id) {
+                Link(destination: rowURL) {
+                    HStack(spacing: 6) {
+                        Image(systemName: row.phase.symbol)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(palette.accent(row.phase))
+                            .accessibilityHidden(true)
+                        Text(title(for: row))
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(palette.secondary)
+                            .privacySensitive(row.title != nil)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .layoutPriority(1)
+                        Spacer(minLength: 4)
+                        if row.phase == .running && row.since > 0 {
+                            timer(row.since, font: .system(size: 13.5, weight: .medium), color: palette.subtle)
+                        } else {
+                            Text(row.phase.label)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(palette.accent(row.phase))
+                                .lineLimit(1)
+                                .fixedSize()
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+            }
+            if rows.count > 2, let moreURL = attributes.url(attributes.group) {
+                Rectangle()
+                    .fill(palette.divider)
+                    .frame(width: 0.5, height: 14)
+                    .accessibilityHidden(true)
+                Link(destination: moreURL) {
+                    HStack(spacing: 2) {
+                        Text(String(format: NSLocalizedString("more", comment: ""), rows.count - 2))
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .bold))
+                            .opacity(0.75)
+                    }
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(palette.ink.opacity(0.88))
+                    .lineLimit(1)
+                    .fixedSize()
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    @ViewBuilder func expandedBottom(palette: ChatPalette) -> some View {
+        if rows.count == 1, let only = rows.first, let rowURL = attributes.url(only.id) {
+            Link(destination: rowURL) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(title(for: only))
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(palette.ink)
+                        .privacySensitive(only.title != nil)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .layoutPriority(1)
+                    Spacer(minLength: 8)
+                    if only.phase == .running {
+                        Text(only.phase.label)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(palette.accent(.running))
+                            .lineLimit(1)
+                            .fixedSize()
+                    } else {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(palette.subtle)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.top, 4)
+                .padding(.bottom, 6)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        } else {
+            VStack(spacing: 10) {
+                if let first = rows.first, let firstURL = attributes.url(first.id) {
+                    Link(destination: firstURL) {
+                        HStack(alignment: .center, spacing: 8) {
+                            Text(title(for: first))
+                                .font(.system(size: 19, weight: .semibold))
+                                .foregroundStyle(palette.ink)
+                                .privacySensitive(first.title != nil)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .layoutPriority(1)
+                            Spacer(minLength: 6)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(palette.subtle)
+                                .accessibilityHidden(true)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.top, 2)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityElement(children: .combine)
+                }
+                if rows.count > 1 {
+                    secondaryContent(rows[1], palette: palette)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(Capsule().fill(palette.tonalBar))
+                }
+            }
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        }
+    }
+
     @ViewBuilder func compactTrailing(palette: ChatPalette) -> some View {
         let accent = palette.accent(phase)
         if phase == .running && rows.count == 1, let only = rows.first, only.since > 0 {
-            timer(only.since, font: .system(size: 13, weight: .semibold), color: accent)
+            timer(only.since, font: .system(size: 14, weight: .semibold), color: accent)
                 .frame(maxWidth: 48, alignment: .trailing)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text(summary))
-        } else {
-            let symbolCount = HStack(spacing: 3) {
+        } else if phase.isUrgent {
+            let compactBadge = HStack(spacing: 3) {
                 Image(systemName: phase.symbol)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 10, weight: .bold))
                 if rows.count > 1 {
                     Text("\(count)")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .bold))
                         .monospacedDigit()
                 }
             }
-            .foregroundStyle(accent)
+            .foregroundStyle(palette.pillInk)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(accent))
 
             Group {
                 if phase.label.count <= 3 {
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(accent)
-                                .frame(width: 5.5, height: 5.5)
+                        HStack(spacing: 3) {
                             Text(phase.label)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(accent)
+                                .font(.system(size: 11.5, weight: .bold))
                                 .fixedSize()
                             if rows.count > 1 {
                                 Text("\(count)")
-                                    .font(.system(size: 12, weight: .semibold))
+                                    .font(.system(size: 11.5, weight: .bold))
                                     .monospacedDigit()
-                                    .foregroundStyle(accent.opacity(0.82))
+                                    .opacity(0.85)
                                     .fixedSize()
                             }
                         }
-                        symbolCount
+                        .foregroundStyle(palette.pillInk)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(accent))
+
+                        compactBadge
                     }
                 } else {
-                    symbolCount
+                    compactBadge
                 }
             }
+            .lineLimit(1)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(summary))
+        } else {
+            HStack(spacing: 3) {
+                Image(systemName: phase.symbol)
+                    .font(.system(size: 11.5, weight: .semibold))
+                if rows.count > 1 {
+                    Text("\(count)")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .monospacedDigit()
+                }
+            }
+            .foregroundStyle(accent)
             .lineLimit(1)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(summary))
@@ -352,20 +370,43 @@ private struct LockScreenView: View {
 
     var body: some View {
         let palette = ChatPalette(dark: colorScheme == .dark)
-        VStack(spacing: 10) {
-            HStack(spacing: 6) {
-                display.mark(size: 18, palette: palette)
-                Text(display.appName)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(palette.muted)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                display.headerTrailing(palette: palette)
+        VStack(spacing: 0) {
+            if let first = display.rows.first, let firstURL = display.attributes.url(first.id) {
+                Link(destination: firstURL) {
+                    HStack(spacing: 12) {
+                        display.emblem(size: 36, ring: 1.75, palette: palette)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(display.title(for: first))
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(palette.ink)
+                                .privacySensitive(first.title != nil)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Text(first.phase == .running ? first.phase.label : display.appName)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(first.phase == .running ? palette.accent(.running) : palette.subtle)
+                                .lineLimit(1)
+                        }
+                        .layoutPriority(1)
+                        Spacer(minLength: 8)
+                        display.heroTrailing(palette: palette)
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.top, 16)
+                    .padding(.bottom, display.rows.count > 1 ? 14 : 16)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
             }
-            display.content(palette: palette, singleCorner: 14)
+            if display.rows.count > 1 {
+                display.secondaryContent(display.rows[1], palette: palette)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 12)
+                    .background(palette.footerBand)
+            }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         .activitySystemActionForegroundColor(palette.ink)
         .widgetURL(display.url)
     }
@@ -382,26 +423,18 @@ struct ChatWidget: Widget {
             let display = ChatDisplay(context)
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    HStack(spacing: 6) {
-                        display.mark(size: 18, palette: islandPalette)
-                        Text(display.appName)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(islandPalette.muted)
-                            .lineLimit(1)
-                    }
-                    .padding(.leading, 6)
+                    display.emblem(size: 30, ring: 1.75, palette: islandPalette)
+                        .padding(.leading, 4)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    display.headerTrailing(palette: islandPalette)
-                        .padding(.trailing, 6)
+                    display.heroTrailing(palette: islandPalette)
+                        .padding(.trailing, 4)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    display.content(palette: islandPalette, singleCorner: 16)
-                        .padding(.horizontal, 2)
-                        .padding(.top, 2)
+                    display.expandedBottom(palette: islandPalette)
                 }
             } compactLeading: {
-                display.mark(size: 20, palette: islandPalette)
+                display.emblem(size: 22, ring: 1.75, palette: islandPalette)
             } compactTrailing: {
                 display.compactTrailing(palette: islandPalette)
             } minimal: {
