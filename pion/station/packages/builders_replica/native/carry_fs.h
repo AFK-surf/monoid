@@ -50,6 +50,17 @@ uint8_t *sfc_listing_stat(const char *path, int64_t *out_len);
 int32_t sfc_open_read_reg(const char *path, double *out);
 // Up to `len` bytes of `fd` from `offset` into `buf`: how many (fewer only at its end), -1 on an error.
 int64_t sfc_pread(int32_t fd, uint8_t *buf, int64_t len, int64_t offset);
+// `data` written whole to a new file of `mode & 0777` (as given, as `fs.put` makes it) beside `path` (O_EXCL, no link
+// followed, a name no other writer takes: pid, a counter and the time), plain `fsync`ed (never F_FULLFSYNC:
+// `sfc_sync_dir` is the one barrier for a batch), closed and renamed onto `path`: 0. -1 on any failure, the new file removed; -2 where the
+// caller writes another way (Windows).
+int32_t sfc_write_atomic_fsync(const char *path, const uint8_t *data, int64_t byte_len, int32_t mode);
+// The directory `dir` synced, its entries (the renames `sfc_write_atomic_fsync` made) with it: F_FULLFSYNC on macOS
+// (fsync only where the file system has none), which flushes the drive's cache for every file synced before too; fsync
+// elsewhere. 0; 0 too where the file system has no directory sync or is read-only (as the shell's `fs.rename`
+// `syncDir`); -1 where it cannot be opened or a sync fails (EIO, ENOSPC); -2 where the caller syncs another way
+// (Windows).
+int32_t sfc_sync_dir(const char *dir);
 void sfc_free(void *p);
 
 #ifdef __cplusplus

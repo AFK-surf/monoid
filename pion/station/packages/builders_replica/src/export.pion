@@ -391,6 +391,21 @@ pub struct Exporter {
   // Tests only: told a transcript's path once it was found, before it is opened to pack (`set_before_open`).
   mut before_open : Option[(String) -> Unit]
   mut dir_stamp_age_sec : Option[Int64]
+  // Where the last look at the sessions told found transcripts (`locate::Finder::hints`), handed to the next one's finder
+  // (each place looked at again before it is taken; one not found is searched again).
+  mut tr_finder_hints : Option[base_codec::Json]
+  // The runtime sessions a look at the sessions told found at rest (`SealedTrRun`), by `tr_seal_key`.
+  mut sealed_tr_runs : Map[String, SealedTrRun]
+  // How many transcript paths the looks at the sessions told read the rows of, and how many runtime sessions they took
+  // as found before (`SealedTrRun`): counts tests read.
+  mut tr_rows_asked : Int
+  mut tr_runs_sealed_skipped : Int
+  // The root `manifests/` was synced for in this pass, and its stamp as it was (settled) before the last sync
+  // (`manifests_durable`): anything renamed in or removed there since, by this exporter or another, changes it.
+  mut pass_synced_root : Option[String]
+  mut manifests_synced_stamp : Option[Bytes]
+  // How many times `manifests/` was synced (a count tests read).
+  mut manifest_dir_syncs : Int
   run : String
   mut read : Int
   // Files and directories looked at for transcripts in this run (each lstat, listing and finder's ask): `looks`.
@@ -534,6 +549,13 @@ pub fn Exporter::new(
     test_faults: test_faults,
     before_open: None,
     dir_stamp_age_sec: None,
+    tr_finder_hints: None,
+    sealed_tr_runs: Map::new(),
+    tr_rows_asked: 0,
+    tr_runs_sealed_skipped: 0,
+    pass_synced_root: None,
+    manifests_synced_stamp: None,
+    manifest_dir_syncs: 0,
     run: run_id,
     read: 0,
     looks: 0,
@@ -601,6 +623,27 @@ pub fn Exporter::looks(self : Exporter) -> Int {
 /// How many `head.json` files were read for the manifests they name (`Exporter::older_heads_manifests`).
 pub fn Exporter::manifest_heads_read(self : Exporter) -> Int {
   self.manifest_heads_read
+}
+
+/// How many transcript paths the looks at the sessions told read the rows of (`export_transcript_sessions`).
+pub fn Exporter::tr_rows_asked(self : Exporter) -> Int {
+  self.tr_rows_asked
+}
+
+/// How many runtime sessions the looks at the sessions told took as found before, not looking for them again
+/// (`SealedTrRun`).
+pub fn Exporter::tr_runs_sealed_skipped(self : Exporter) -> Int {
+  self.tr_runs_sealed_skipped
+}
+
+/// How many runtime sessions are kept as found at rest (`SealedTrRun`).
+pub fn Exporter::tr_runs_sealed(self : Exporter) -> Int {
+  self.sealed_tr_runs.length()
+}
+
+/// How many times `manifests/` was synced before a head named what it holds (`manifests_durable`).
+pub fn Exporter::manifest_dir_syncs(self : Exporter) -> Int {
+  self.manifest_dir_syncs
 }
 
 /// When `manifests/` was last listed for its GC (`Exporter::gc_manifests`), -1 before.
@@ -708,6 +751,12 @@ fn Exporter::forget_refs(self : Exporter) -> Unit {
   self.files_made = Map::new()
   self.batch_sizes = Map::new()
   self.manifest_gc_listed = false
+  // (the transcripts are found again, the rows of what is found read again: a run found at rest was so by rows that
+  // may be gone now)
+  self.tr_finder_hints = None
+  self.sealed_tr_runs = Map::new()
+  self.pass_synced_root = None
+  self.manifests_synced_stamp = None
 }
 
 fn Exporter::forget_sweep(self : Exporter) -> Unit {
@@ -1376,6 +1425,7 @@ fn Exporter::pass_whole(self : Exporter, told : js_json::JValue) -> Result[js_js
 }
 
 fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> Result[js_json::JValue, String] {
+  self.pass_synced_root = None
   let names = self.places.workspaces
   let ws_of_session = fn(ws : Option[js_json::JValue]) -> String {
     text_of(ws).unwrap_or(home)
@@ -3469,8 +3519,9 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       wrote = wrote + 1
     }
     let ipc_head = if self.compact_heads {
-      match self.compact_head(ws, out.head, out.tf) {
-        Ok(ch) => ch
+      // (said, not kept: its manifest is synced as a head on disk names it)
+      match self.compact_head(ws, out.head, out.tf, false) {
+        Ok((ch, _)) => ch
         Err(e) => return Err(e)
       }
     } else {
@@ -4237,8 +4288,14 @@ fn Exporter::write_head(self : Exporter, ws : String, dir : String, head : js_js
   let _ = self.head_cache.remove(dir)
   // (written inline: it names no manifest, which `older_heads_manifests` then knows without reading it back)
   let mut inline = false
+  // (the manifest files a compact head written now names, all written or seen whole in `manifests/` before it: kept
+  // by its stamp as `older_heads_manifests` would read them back, not read back each pass)
+  let mut named : Option[Array[String]] = None
   let text = match self.disk_head(ws, head, tf) {
-    Ok(Some(d)) => self.head_text(ws, d, None)
+    Ok(Some((d, refs))) => {
+      named = refs
+      self.head_text(ws, d, None)
+    }
     Ok(None) => {
       inline = jval_get(head, "transcriptManifest").is_none()
       self.head_text(ws, head, tf)
@@ -4271,7 +4328,12 @@ fn Exporter::write_head(self : Exporter, ws : String, dir : String, head : js_js
       if (st_rc == 1 || st_rc == 2) && inline {
         self.manifest_older.set(path, (stamp, []))
       } else {
-        let _ = self.manifest_older.remove(path)
+        match named {
+          Some(refs) if st_rc == 1 || st_rc == 2 => self.manifest_older.set(path, (stamp, refs))
+          _ => {
+            let _ = self.manifest_older.remove(path)
+          }
+        }
       }
       Ok(())
     }
@@ -4281,8 +4343,14 @@ fn Exporter::write_head(self : Exporter, ws : String, dir : String, head : js_js
 
 /// `head` as `head.json` says it with `compact_heads`: its transcripts named by their manifest, written to `manifests/`
 /// first (`compact_head`), in place of `transcriptFiles` (a head of 150k chunks written and synced each pass was 11 MB of
-/// them). None where it carries them as they are: no `compact_heads`, no chunk, or chunks no manifest holds (`odd`).
-fn Exporter::disk_head(self : Exporter, ws : String, head : js_json::JValue, tf : Option[TfSnap]) -> Result[Option[js_json::JValue], String] {
+/// them), with the manifest files it names (`compact_head`). None where it carries them as they are: no `compact_heads`,
+/// no chunk, or chunks no manifest holds (`odd`).
+fn Exporter::disk_head(
+  self : Exporter,
+  ws : String,
+  head : js_json::JValue,
+  tf : Option[TfSnap],
+) -> Result[Option[(js_json::JValue, Option[Array[String]])], String] {
   if !self.compact_disk_heads {
     return Ok(None)
   }
@@ -4293,8 +4361,8 @@ fn Exporter::disk_head(self : Exporter, ws : String, head : js_json::JValue, tf 
   if !fit {
     return Ok(None)
   }
-  match self.compact_head(ws, head, tf) {
-    Ok(h) => Ok(Some(h))
+  match self.compact_head(ws, head, tf, true) {
+    Ok((h, refs)) => Ok(Some((h, refs)))
     Err(e) => Err(e)
   }
 }
@@ -5138,7 +5206,19 @@ fn Exporter::export_transcript_sessions(
   }
   let finder = locate::Finder::new(self.files.client, self.files.sep, cache_dirs=true)
   finder.enable_failed_dir_tracking(finder_readdir_err)
-  let discovery = TrDiscovery::new(false)
+  // Where the look before found the transcripts, each looked at again before it is taken (a Claude project, a Codex
+  // day directory not read again a pass); a place not found then is searched again.
+  let hinted = self.test_faults.is_none() && self.files.looked.is_none()
+  if hinted {
+    match self.tr_finder_hints {
+      Some(h) => finder.use_hints(h, retry_misses=true)
+      None => ()
+    }
+  }
+  // Runs found at rest are taken as so while all they were found at is (`SealedTrRun`), where this process looks itself.
+  let sealing = self.test_faults.is_none() && self.files.can_stamp_dirs()
+  let now = (self.now)()
+  let discovery = TrDiscovery::new(false, dir_stamp_age_sec=self.dir_stamp_age_sec)
   let mut done_files = 0
   let mut done_bytes = 0L
   let mut truncated = false
@@ -5165,6 +5245,10 @@ fn Exporter::export_transcript_sessions(
       Some(r) => if r.ws == ws { Some(r) } else { None }
       None => None
     }
+    let seals : Option[TrSeals] = match resumed {
+      None => if sealing { Some(TrSeals::{ ws, recs: [] }) } else { None }
+      Some(_) => None
+    }
     let (ws_st, agy, start) = match resumed {
       Some(r) => (r.ws_st, r.agy, sorted_at(r.ws_st.found_keys, r.cursor))
       None => {
@@ -5172,7 +5256,7 @@ fn Exporter::export_transcript_sessions(
         let walked : Map[String, Bool] = Map::new()
         let found_agy : Array[(String, String)] = []
         for si in 0..<ws_sessions.length() {
-          match self.find_session_transcripts(ws_sessions[si], run_rows, finder, st, walked, None, discovery) {
+          match self.find_session_transcripts(ws_sessions[si], run_rows, finder, st, walked, None, discovery, seals=seals) {
             Ok(xs) => {
               for xi in 0..<xs.length() {
                 found_agy.push(xs[xi])
@@ -5215,7 +5299,10 @@ fn Exporter::export_transcript_sessions(
       }
       at = end
     }
+    self.tr_rows_asked = self.tr_rows_asked + asked.length()
     let active : Map[String, Bool] = Map::new()
+    // The files whose rows say them as they are, by their mtime (what `seal_tr_runs` takes a run at rest by).
+    let unchanged_at : Map[String, Double] = Map::new()
     let pending_tf : Array[Array[base_codec::Json]] = []
     for pi in start..<paths.length() {
       let path = paths[pi]
@@ -5256,6 +5343,9 @@ fn Exporter::export_transcript_sessions(
       }
       if unchanged {
         active.set(path, true)
+        if seals.is_some() {
+          unchanged_at.set(path, mtime_ms)
+        }
         continue
       }
       if done_files > 0 && (done_files >= self.transcript_pass_files || done_bytes >= self.transcript_pass_bytes.to_int64()) {
@@ -5315,9 +5405,16 @@ fn Exporter::export_transcript_sessions(
     }
     if !truncated {
       done_ws.set(ws, true)
+      match seals {
+        Some(sl) => self.seal_tr_runs(sl, ws_st, unchanged_at, now)
+        None => ()
+      }
     }
   }
   self.looks = self.looks + finder.asked()
+  if hinted {
+    self.tr_finder_hints = Some(finder.hints())
+  }
   Ok(truncated)
 }
 
@@ -5335,10 +5432,9 @@ fn Exporter::find_session_transcripts(
   walked : Map[String, Bool],
   agy_dir_cache : Option[Map[String, Result[Option[Map[String, Bool]], Unit]]],
   discovery : TrDiscovery,
+  seals : Option[TrSeals] = None,
 ) -> Result[Array[(String, String)], String] {
   let agy : Array[(String, String)] = []
-  let add_unreadable_dir = fn(d : String) -> Unit { arr_push_unique_str(ws_st.unreadable_dirs, d) }
-  let add_unreadable_path = fn(p : String) -> Unit { ws_st.unreadable_paths.set(p, true) }
   let key = sess.key
   let s_runtime = sess.runtime.unwrap_or("")
   let orig_runtime = sess.original_runtime.unwrap_or(s_runtime)
@@ -5388,8 +5484,89 @@ fn Exporter::find_session_transcripts(
   if sources.length() == 0 {
     return Ok(agy)
   }
+  let seals = match seals {
+    Some(sl) => sl
+    None => return self.find_sources_transcripts(sources, room, places, finder, ws_st, walked, agy_dir_cache, discovery, agy, None)
+  }
+  // One run at a time: the session's own (its current one) and every one not AGY's looked for always, each other AGY
+  // one taken as found before while what it was found at is so still (`sealed_still`), else looked for and noted
+  // (`TrSealRec`). (Other runtimes' transcripts are found by which of several places or versions comes first: one
+  // appearing where none was looked at would hide behind the one found.)
+  let cur = sess.runtime_session_id.unwrap_or("")
+  for i in 0..<sources.length() {
+    let src = sources[i]
+    let sk = tr_seal_key(seals.ws, key, src)
+    if src.id == cur || src.runtime != "agy" {
+      let _ = self.sealed_tr_runs.remove(sk)
+      match self.find_sources_transcripts([src], room, places, finder, ws_st, walked, agy_dir_cache, discovery, agy, None) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      continue
+    }
+    if self.sealed_still(sk, room) {
+      self.tr_runs_sealed_skipped = self.tr_runs_sealed_skipped + 1
+      continue
+    }
+    let rec = TrSealRec::{
+      key: sk,
+      room,
+      // (its directories stamped before each is read, its files' stats put where the scan takes them)
+      stats: TrDiscovery::{
+        files: discovery.files,
+        stamp_dirs: true,
+        dir_stamp_age_sec: discovery.dir_stamp_age_sec,
+        attempted: Map::new(),
+        dir_stamps: Map::new(),
+      },
+      direct: [],
+      found: [],
+      unsealable: false,
+    }
+    match self.find_sources_transcripts([src], room, places, finder, ws_st, walked, agy_dir_cache, discovery, agy, Some(rec)) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    seals.recs.push(rec)
+  }
+  Ok(agy)
+}
+
+/// The transcripts of `sources` (runs of one session, of room `room`, run in `places`) as `find_session_transcripts`
+/// finds them, their AGY databases added to `agy`. With `rec` (`sources` one AGY run), what it was found at is noted
+/// there (`TrSealRec`).
+fn Exporter::find_sources_transcripts(
+  self : Exporter,
+  sources : Array[locate::Source],
+  room : Option[String],
+  places : Array[String],
+  finder : locate::Finder,
+  ws_st : WsTrState,
+  walked : Map[String, Bool],
+  agy_dir_cache : Option[Map[String, Result[Option[Map[String, Bool]], Unit]]],
+  discovery : TrDiscovery,
+  agy : Array[(String, String)],
+  rec : Option[TrSealRec],
+) -> Result[Array[(String, String)], String] {
+  let add_unreadable_dir = fn(d : String) -> Unit { arr_push_unique_str(ws_st.unreadable_dirs, d) }
+  let add_unreadable_path = fn(p : String) -> Unit { ws_st.unreadable_paths.set(p, true) }
+  // (the directories a run noted walks are stamped by its own stats, the files' stats shared)
+  let walk_stats = match rec {
+    Some(r) => r.stats
+    None => discovery
+  }
+  let note = fn(path : String, looked : Result[Option[(String, Double, Int, Double)], Unit]) -> Unit {
+    match rec {
+      Some(r) => r.note(path, looked)
+      None => ()
+    }
+  }
   let add_path = fn(p : String) -> Unit {
     if self.files.is_transcript_path(self.data_dir, p) {
+      match rec {
+        Some(r) => r.found.push(p)
+        None => ()
+      }
       match ws_st.found.get(p) {
         Some(_) => ()
         None => {
@@ -5414,6 +5591,23 @@ fn Exporter::find_session_transcripts(
         add_unreadable_dir(d)
       }
     }
+    match rec {
+      // An AGY run's (`rec` is only for one) found nowhere: its conversation is its CLI's (looked at below), its
+      // transcript would be in the shared directory, at rest only while nothing is there under either name (one there
+      // now, found by no look, is looked for again next time).
+      Some(r) =>
+      if located.length() == 0 {
+        let p = self.files.join([self.data_dir, "transcripts", "agy", sources[0].id + ".jsonl"])
+        match (self.lstat_checked(p), self.lstat_checked(p + ".zst")) {
+          (Ok(None), Ok(None)) => {
+            r.note(p, Ok(None))
+            r.note(p + ".zst", Ok(None))
+          }
+          _ => r.unsealable = true
+        }
+      }
+      None => ()
+    }
     for li in 0..<located.length() {
       let (path, kind) = located[li]
       // As `fs.stat` says the path is there or not, by an lstat of this process where that settles it (kept for the
@@ -5421,7 +5615,14 @@ fn Exporter::find_session_transcripts(
       if discovery.stamp_dirs {
         discovery.before_read(self.files, self.files.dir_of(path))
       }
-      let actual = match self.lstat_checked(path) {
+      let looked = self.lstat_checked(path)
+      note(path, looked)
+      match rec {
+        // (packed or unpacked where it lies, the other name changes too)
+        Some(r) => r.note(path + ".zst", self.lstat_checked(path + ".zst"))
+        None => ()
+      }
+      let actual = match looked {
         Ok(Some(("file", size, mode, mtime))) => {
           discovery.files.set(path, ("file", size, mode, mtime))
           path
@@ -5506,17 +5707,20 @@ fn Exporter::find_session_transcripts(
         }
         // Each file looked at by itself (kept for the scan below): there as a file or anything else; not there; or
         // not to be looked at, taken as there and unread (the scan looks again, and nothing of it is let go of).
-        None =>
-        match self.lstat_checked(path) {
-          Ok(Some(("file", size, mode, mtime))) => {
-            discovery.files.set(path, ("file", size, mode, mtime))
-            true
-          }
-          Ok(Some(_)) => true
-          Ok(None) => false
-          Err(_) => {
-            add_unreadable_path(path)
-            true
+        None => {
+          let looked = self.lstat_checked(path)
+          note(path, looked)
+          match looked {
+            Ok(Some(("file", size, mode, mtime))) => {
+              discovery.files.set(path, ("file", size, mode, mtime))
+              true
+            }
+            Ok(Some(_)) => true
+            Ok(None) => false
+            Err(_) => {
+              add_unreadable_path(path)
+              true
+            }
           }
         }
       }
@@ -5526,10 +5730,19 @@ fn Exporter::find_session_transcripts(
     }
     let brain = self.files.join([cli, "brain", r.id])
     if map_has(walked, brain) {
+      // (walked for another run this pass: not noted for this one)
+      match rec {
+        Some(sr) => sr.unsealable = true
+        None => ()
+      }
       continue
     }
     walked.set(brain, true)
     let add_found = fn(p : String) -> Unit {
+      match rec {
+        Some(sr) => sr.found.push(p)
+        None => ()
+      }
       match ws_st.found.get(p) {
         Some(_) => ()
         None => {
@@ -5538,20 +5751,165 @@ fn Exporter::find_session_transcripts(
         }
       }
     }
-    match self.lstat_checked(brain) {
+    let brain_looked = self.lstat_checked(brain)
+    match brain_looked {
       Ok(Some(("dir", _, _, _))) => {
         if self.files.is_transcript_path(self.data_dir, brain) {
-          match self.walk_brain_dir(brain, [], add_found, add_unreadable_dir, add_unreadable_path, discovery) {
+          match self.walk_brain_dir(brain, [], add_found, add_unreadable_dir, add_unreadable_path, walk_stats) {
             Ok(()) => ()
             Err(e) => return Err(e)
           }
+        } else {
+          note(brain, brain_looked)
         }
       }
-      Ok(_) => ()
-      Err(_) => add_unreadable_dir(brain)
+      Ok(_) => note(brain, brain_looked)
+      Err(_) => {
+        note(brain, brain_looked)
+        add_unreadable_dir(brain)
+      }
     }
   }
   Ok(agy)
+}
+
+/// An AGY runtime session of a session not its current one, found at rest by a look at the sessions told
+/// (`export_transcript_sessions`): each of its files unchanged for `TR_SEAL_QUIET_MS` and as its row says, each directory
+/// walked for it settled (`TrDiscovery::before_read`), nothing unreadable. Taken as found so again, not looked for, while
+/// its room, each path it was found by (`direct`: one regular file's size and mtime, or nothing there) and each
+/// directory's stamp are as they were, so a file added, removed or renamed in them, a database or WAL written, a
+/// transcript packed or unpacked, or its runtime session current again, has it looked for whole. A file written in place
+/// under a directory not otherwise changed is taken up by the next whole sweep (`export_transcripts`), which never takes
+/// a run as found before.
+struct SealedTrRun {
+  room : Option[String]
+  direct : Array[(String, Option[(Double, Double)])]
+  dir_stamps : Array[(String, Bytes)]
+}
+
+/// How long each file of a runtime session is left unchanged before it is taken as at rest (`SealedTrRun`).
+let TR_SEAL_QUIET_MS : Double = 60000.0
+
+/// How many runtime sessions are kept as at rest at most (`SealedTrRun`), all let go of past it.
+let TR_SEALED_MOST : Int = 4096
+
+/// What one run was found at as it was looked for (`find_sources_transcripts`), to be kept as a `SealedTrRun` once the
+/// look is through: the paths looked at by themselves, the directories walked (`stats`), the transcripts found.
+struct TrSealRec {
+  key : String
+  room : Option[String]
+  stats : TrDiscovery
+  direct : Array[(String, Option[(Double, Double)])]
+  found : Array[String]
+  mut unsealable : Bool
+}
+
+/// `path` as looked at: nothing there, or a regular file's size and mtime; anything else (a directory, a link, unread)
+/// never at rest.
+fn TrSealRec::note(self : TrSealRec, path : String, looked : Result[Option[(String, Double, Int, Double)], Unit]) -> Unit {
+  match looked {
+    Ok(None) => self.direct.push((path, None))
+    Ok(Some(("file", size, _, mtime))) => self.direct.push((path, Some((size, floor_double(mtime)))))
+    _ => self.unsealable = true
+  }
+}
+
+/// The runs a look at the sessions told looks for in workspace `ws` (`find_session_transcripts`), each noted.
+struct TrSeals {
+  ws : String
+  recs : Array[TrSealRec]
+}
+
+/// A run's key in `Exporter::sealed_tr_runs`: its workspace, session, runtime, profile and id.
+fn tr_seal_key(ws : String, session : String, src : locate::Source) -> String {
+  ws + "\u{0000}" + session + "\u{0000}" + src.runtime + "\u{0000}" + src.profile.unwrap_or("") + "\u{0000}" + src.id
+}
+
+/// Whether the run kept by `key` is as it was found (`SealedTrRun`) with its session's room `room`: each path and
+/// directory looked at once. One not so is dropped, to be looked for whole.
+fn Exporter::sealed_still(self : Exporter, key : String, room : Option[String]) -> Bool {
+  let sealed = match self.sealed_tr_runs.get(key) {
+    Some(s) => s
+    None => return false
+  }
+  let mut still = host_shim::opt_str_eq(sealed.room, room)
+  let mut i = 0
+  while still && i < sealed.direct.length() {
+    let (p, was) = sealed.direct[i]
+    still = match (was, self.lstat_checked(p)) {
+      (None, Ok(None)) => true
+      (Some((size, mtime)), Ok(Some(("file", sz, _, mt)))) => sz == size && floor_double(mt) == mtime
+      _ => false
+    }
+    i = i + 1
+  }
+  i = 0
+  while still && i < sealed.dir_stamps.length() {
+    let (d, stamp) = sealed.dir_stamps[i]
+    self.looks = self.looks + 1
+    still = match self.files.dir_stamp(d) {
+      Some((cur, _, _)) => cur == stamp
+      None => false
+    }
+    i = i + 1
+  }
+  if !still {
+    let _ = self.sealed_tr_runs.remove(key)
+  }
+  still
+}
+
+/// Keeps each run of `seals` found at rest (`SealedTrRun`) by the look at its workspace just through: none unreadable
+/// or failed to pack there, every directory walked for it stamped as settled, each of its files and the paths looked at
+/// for it unchanged (`unchanged`: the mtime of each file whose row says it as it is) and none written within
+/// `TR_SEAL_QUIET_MS` of `now`.
+fn Exporter::seal_tr_runs(self : Exporter, seals : TrSeals, ws_st : WsTrState, unchanged : Map[String, Double], now : Double) -> Unit {
+  if ws_st.unreadable_dirs.length() > 0 || ws_st.unreadable_paths.length() > 0 || ws_st.pack_failed.length() > 0 {
+    return
+  }
+  let quiet_before = now - TR_SEAL_QUIET_MS
+  for ri in 0..<seals.recs.length() {
+    let rec = seals.recs[ri]
+    if rec.unsealable {
+      continue
+    }
+    let mut ok = true
+    let dirs : Array[(String, Bytes)] = []
+    for d in rec.stats.attempted.keys() {
+      match rec.stats.dir_stamps.get(d) {
+        Some(stamp) => dirs.push((d, stamp))
+        None => {
+          ok = false
+          break
+        }
+      }
+    }
+    for fi in 0..<rec.found.length() {
+      if !ok {
+        break
+      }
+      match unchanged.get(rec.found[fi]) {
+        Some(mtime) => if mtime > quiet_before { ok = false }
+        None => ok = false
+      }
+    }
+    for di in 0..<rec.direct.length() {
+      if !ok {
+        break
+      }
+      match rec.direct[di].1 {
+        Some((_, mtime)) => if mtime > quiet_before { ok = false }
+        None => ()
+      }
+    }
+    if ok {
+      // (bounded: runs of sessions gone are never looked at again to be dropped)
+      if self.sealed_tr_runs.length() >= TR_SEALED_MOST {
+        self.sealed_tr_runs = Map::new()
+      }
+      self.sealed_tr_runs.set(rec.key, SealedTrRun::{ room: rec.room, direct: rec.direct, dir_stamps: dirs })
+    }
+  }
 }
 
 // Listings and the stats they supply can serve several workspaces in one pass. Take the
@@ -6099,6 +6457,10 @@ fn Exporter::export_transcripts(
   self.looks = self.looks + finder.asked()
   if !truncated {
     self.end_sweep()
+    // (where this sweep found them, in place of what the looks at the sessions told kept: none of runs gone since)
+    if self.test_faults.is_none() && self.files.looked.is_none() {
+      self.tr_finder_hints = Some(finder.hints())
+    }
   }
   Ok(truncated)
 }
@@ -7140,6 +7502,7 @@ fn Exporter::snap_manifest(
     Err(e) => return Err(e)
   }
   if write {
+    let missing : Array[(String, Bytes)] = []
     let mut at = 0
     for b in 0..<TF_ODD {
       let bk = snap.buckets[b]
@@ -7159,22 +7522,106 @@ fn Exporter::snap_manifest(
             Some(x) => x
             None => manifest_leaf_bytes(bk.keys, bk.sizes)
           }
-          match self.files.client.write_atomic(lp, bytes, mode=420, sync=true, mkdir=true, sep=self.files.sep) {
-            Ok(()) => ()
-            Err(e) => return Err(e.message)
-          }
+          missing.push((lp, bytes))
         }
       }
     }
     let rp = self.files.join([manifests_dir, root_hash])
     if !self.manifest_there(rp) {
-      match self.files.client.write_atomic(rp, root_bytes, mode=420, sync=true, mkdir=true, sep=self.files.sep) {
-        Ok(()) => ()
-        Err(e) => return Err(e.message)
-      }
+      missing.push((rp, root_bytes))
+    }
+    match self.write_manifest_files(manifests_dir, missing) {
+      Ok(()) => ()
+      Err(e) => return Err(e)
     }
   }
   Ok((root_hash, leaves))
+}
+
+/// Writes `missing` (paths in `manifests_dir` and their bytes; the root last), each atomically, `manifests_dir` made once.
+/// On a local shell each file is plain synced as it is renamed into place, the directory synced once before a head on
+/// disk names them (`manifests_durable`: on macOS the one F_FULLFSYNC that flushes the drive for all of them, where
+/// `fs.put` and `fs.rename` would take two a file); through the shell where calls are counted or the shell is elsewhere,
+/// and on Windows, each file and the directory synced as it is written.
+fn Exporter::write_manifest_files(self : Exporter, manifests_dir : String, missing : Array[(String, Bytes)]) -> Result[Unit, String] {
+  let local = self.files.looked.is_none() && self.files.client.is_local()
+  if missing.length() > 0 {
+    match self.files.mkdir(manifests_dir) {
+      Ok(()) => ()
+      Err(e) => return Err(e)
+    }
+    if local {
+      self.pass_synced_root = None
+      self.manifests_synced_stamp = None
+    }
+  }
+  for i in 0..<missing.length() {
+    let (p, bytes) = missing[i]
+    let rc = if local { c_write_atomic_fsync(p, bytes, 420) } else { -2 }
+    if rc == 0 {
+      continue
+    }
+    if rc != -2 {
+      return Err("could not write manifest file " + p)
+    }
+    match self.files.client.write_atomic(p, bytes, mode=420, sync=true, mkdir=false, sep=self.files.sep) {
+      Ok(()) => ()
+      Err(e) => return Err(e.message)
+    }
+  }
+  Ok(())
+}
+
+/// Syncs `manifests_dir` on a local shell before a head names the manifest `root_hash` there (`c_sync_dir`): what it
+/// holds, written here or found there as another exporter or a process before left it (renamed in, then a crash or a
+/// failed sync), is durable first. Not again for the root synced for this pass (a head written again), nor while
+/// the directory's stamp is the one it had, settled, before the last sync: anything renamed in or removed since changes
+/// it. A sync failing fails, to be done again before the next head.
+fn Exporter::manifests_durable(self : Exporter, manifests_dir : String, root_hash : String) -> Result[Unit, String] {
+  if self.files.looked.is_some() || !self.files.client.is_local() {
+    return Ok(())
+  }
+  if host_shim::opt_str_eq(self.pass_synced_root, Some(root_hash)) {
+    return Ok(())
+  }
+  match self.manifests_synced_stamp {
+    Some(saved) => {
+      match self.files.dir_stamp(manifests_dir) {
+        Some((cur, _, _)) if cur == saved => {
+          self.pass_synced_root = Some(root_hash)
+          return Ok(())
+        }
+        _ => self.manifests_synced_stamp = None
+      }
+    }
+    None => ()
+  }
+  // (taken before the sync: what changes after is not taken as synced)
+  let before = self.files.dir_stamp(manifests_dir)
+  self.manifest_dir_syncs = self.manifest_dir_syncs + 1
+  match c_sync_dir(manifests_dir) {
+    0 => {
+      self.pass_synced_root = Some(root_hash)
+      self.manifests_synced_stamp = match before {
+        Some((stamp, changed, realtime)) => {
+          let now_s = match self.dir_stamp_age_sec {
+            Some(age) => changed + age
+            None => realtime
+          }
+          // (a change in the same clock tick can leave the stamp as it was)
+          if changed <= now_s - 2L { Some(stamp) } else { None }
+        }
+        None => None
+      }
+      Ok(())
+    }
+    -2 => Ok(())
+    _ => {
+      self.pass_synced_root = None
+      self.manifests_synced_stamp = None
+      Err("could not sync " + manifests_dir)
+    }
+  }
 }
 
 /// Whether the manifest file at `path` is there, a file (looked at straight on a local shell).
@@ -7206,22 +7653,37 @@ fn Exporter::manifest_whole_there(self : Exporter, manifests_dir : String, rh : 
 /// `transcriptManifest` instead of inline `transcriptFiles`, as IPC says it and `own/<ws>/<gen>/head.json` keeps it
 /// (`disk_head`). A head that does not carry its `transcriptFiles` (`tf`, `Out::tf`)
 /// has its manifest made of the buckets: only those changed since make their leaves again, every leaf and the root
-/// looked at in `manifests/` and written again where gone.
-fn Exporter::compact_head(self : Exporter, ws : String, head : js_json::JValue, tf : Option[TfSnap]) -> Result[js_json::JValue, String] {
+/// looked at in `manifests/` and written again where gone. With the manifest files the compact head names (its root,
+/// then its leaves; a copy of its own, every one there in `manifests/` now), none where it names no manifest. `durable`
+/// for a head kept on disk: `manifests/` synced before it names them (`manifests_durable`); one only said (IPC) needs
+/// none, its manifest made again from the rows should this process die.
+fn Exporter::compact_head(
+  self : Exporter,
+  ws : String,
+  head : js_json::JValue,
+  tf : Option[TfSnap],
+  durable : Bool,
+) -> Result[(js_json::JValue, Option[Array[String]]), String] {
   let snap = match tf {
     Some(s) => s
-    None => return self.compact_head_inline(ws, head)
+    None => return self.compact_head_inline(ws, head, durable)
   }
   if !snap_manifest_ok(snap) {
     // (fails as the whole value does, or holds no chunk)
-    return self.compact_head_inline(ws, jval_set(head, "transcriptFiles", snap.value()))
+    return self.compact_head_inline(ws, jval_set(head, "transcriptFiles", snap.value()), durable)
   }
   let manifests_dir = self.files.join([self.replica, "manifests"])
   // (the same snapshot again: its manifest stands while its root and every leaf are there still; else made again)
   match self.manifest_cache.get(ws) {
     Some((ManifestOf::Snap(s), rh, leaves)) => {
       if physical_equal(s, snap) && self.manifest_whole_there(manifests_dir, rh, leaves) {
-        return Ok(jval_set(jval_without(head, "transcriptFiles"), "transcriptManifest", jval_str(rh)))
+        if durable {
+          match self.manifests_durable(manifests_dir, rh) {
+            Ok(()) => ()
+            Err(e) => return Err(e)
+          }
+        }
+        return Ok((jval_set(jval_without(head, "transcriptFiles"), "transcriptManifest", jval_str(rh)), Some(manifest_refs(rh, leaves))))
       }
     }
     _ => ()
@@ -7231,31 +7693,51 @@ fn Exporter::compact_head(self : Exporter, ws : String, head : js_json::JValue, 
     Err(e) => return Err(e)
   }
   self.manifest_cache.set(ws, (ManifestOf::Snap(snap), root_hash, leaves))
-  Ok(jval_set(jval_without(head, "transcriptFiles"), "transcriptManifest", jval_str(root_hash)))
+  if durable {
+    match self.manifests_durable(manifests_dir, root_hash) {
+      Ok(()) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  Ok((jval_set(jval_without(head, "transcriptFiles"), "transcriptManifest", jval_str(root_hash)), Some(manifest_refs(root_hash, leaves))))
+}
+
+/// The manifest files a head naming root `rh` names: `rh`, then `leaves`, in an array of their own.
+fn manifest_refs(rh : String, leaves : Array[String]) -> Array[String] {
+  let refs = [rh]
+  for i in 0..<leaves.length() {
+    refs.push(leaves[i])
+  }
+  refs
 }
 
 /// `compact_head` of a head carrying its own `transcriptFiles`.
-fn Exporter::compact_head_inline(self : Exporter, ws : String, head : js_json::JValue) -> Result[js_json::JValue, String] {
+fn Exporter::compact_head_inline(
+  self : Exporter,
+  ws : String,
+  head : js_json::JValue,
+  durable : Bool,
+) -> Result[(js_json::JValue, Option[Array[String]]), String] {
   match jval_get(head, "transcriptFiles") {
     Some(js_json::JValue::Obj(entries)) => {
       if entries.length() == 0 {
         let _ = self.manifest_cache.remove(ws)
-        return Ok(jval_without(head, "transcriptManifest"))
+        return Ok((jval_without(head, "transcriptManifest"), None))
       }
       let manifests_dir = self.files.join([self.replica, "manifests"])
       // Known for this very `transcriptFiles` (the same value while the chunks the rows name stay).
-      let cached_rh : Option[String] = match self.manifest_cache.get(ws) {
+      let cached_rh : Option[(String, Array[String])] = match self.manifest_cache.get(ws) {
         Some((ManifestOf::Inline(cached_tf), rh, leaves)) => {
           if physical_equal(cached_tf, entries) && self.manifest_whole_there(manifests_dir, rh, leaves) {
-            Some(rh)
+            Some((rh, leaves))
           } else {
             None
           }
         }
         _ => None
       }
-      let root_hash = match cached_rh {
-        Some(rh) => rh
+      let (root_hash, root_leaves) = match cached_rh {
+        Some(v) => v
         None => {
           let pairs : Array[(String, Double)] = []
           for i in 0..<entries.length() {
@@ -7266,6 +7748,7 @@ fn Exporter::compact_head_inline(self : Exporter, ws : String, head : js_json::J
             Err(e) => return Err(e)
           }
           let leaf_hashes : Array[String] = []
+          let missing : Array[(String, Bytes)] = []
           for i in 0..<enc.leaves.length() {
             let (_, lh, lbytes) = enc.leaves[i]
             leaf_hashes.push(lh)
@@ -7275,10 +7758,7 @@ fn Exporter::compact_head_inline(self : Exporter, ws : String, head : js_json::J
               _ => false
             }
             if !exists {
-              match self.files.client.write_atomic(lp, lbytes, mode=420, sync=true, mkdir=true, sep=self.files.sep) {
-                Ok(()) => ()
-                Err(e) => return Err(e.message)
-              }
+              missing.push((lp, lbytes))
             }
           }
           let rp = self.files.join([manifests_dir, enc.root_hash])
@@ -7287,20 +7767,27 @@ fn Exporter::compact_head_inline(self : Exporter, ws : String, head : js_json::J
             _ => false
           }
           if !r_exists {
-            match self.files.client.write_atomic(rp, enc.root_bytes, mode=420, sync=true, mkdir=true, sep=self.files.sep) {
-              Ok(()) => ()
-              Err(e) => return Err(e.message)
-            }
+            missing.push((rp, enc.root_bytes))
+          }
+          match self.write_manifest_files(manifests_dir, missing) {
+            Ok(()) => ()
+            Err(e) => return Err(e)
           }
           self.manifest_cache.set(ws, (ManifestOf::Inline(entries), enc.root_hash, leaf_hashes))
-          enc.root_hash
+          (enc.root_hash, leaf_hashes)
         }
       }
-      Ok(jval_set(jval_without(head, "transcriptFiles"), "transcriptManifest", jval_str(root_hash)))
+      if durable {
+        match self.manifests_durable(manifests_dir, root_hash) {
+          Ok(()) => ()
+          Err(e) => return Err(e)
+        }
+      }
+      Ok((jval_set(jval_without(head, "transcriptFiles"), "transcriptManifest", jval_str(root_hash)), Some(manifest_refs(root_hash, root_leaves))))
     }
     _ => {
       let _ = self.manifest_cache.remove(ws)
-      Ok(jval_without(head, "transcriptManifest"))
+      Ok((jval_without(head, "transcriptManifest"), None))
     }
   }
 }

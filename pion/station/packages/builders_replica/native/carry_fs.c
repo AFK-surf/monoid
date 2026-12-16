@@ -11,6 +11,7 @@
 
 #include "carry_fs.h"
 
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1001,5 +1002,122 @@ int64_t sfc_pread(int32_t fd, uint8_t *buf, int64_t len, int64_t offset) {
         done += (int64_t)n;
     }
     return done;
+#endif
+}
+
+#ifndef _WIN32
+// Tells the temporary files `sfc_write_atomic_fsync` makes in one process apart (threads too).
+static atomic_uint_fast64_t sfc_tmp_seq;
+#endif
+
+int32_t sfc_write_atomic_fsync(const char *path, const uint8_t *data, int64_t byte_len, int32_t mode) {
+#ifdef _WIN32
+    (void)path;
+    (void)data;
+    (void)byte_len;
+    (void)mode;
+    return -2;
+#else
+    if (path == NULL || byte_len < 0 || (byte_len > 0 && data == NULL)) return -1;
+    size_t plen = strlen(path);
+    if (plen == 0) return -1;
+    size_t cap = plen + 64;
+    char *tmp = (char *)malloc(cap);
+    if (tmp == NULL) return -1;
+    int fd = -1;
+    for (int attempt = 0; attempt < 16 && fd < 0; attempt++) {
+        uint64_t seq = (uint64_t)atomic_fetch_add(&sfc_tmp_seq, 1);
+        struct timespec ts;
+        uint64_t nanos = 0;
+        if (clock_gettime(CLOCK_REALTIME, &ts) == 0) nanos = (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+        snprintf(tmp, cap, "%s.%ld.%llu.%llx.tmp", path, (long)getpid(), (unsigned long long)seq,
+                 (unsigned long long)(nanos & 0xffffffffffULL));
+        fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, (mode_t)(mode & 0777));
+        if (fd < 0 && errno != EEXIST && errno != EINTR) break;
+    }
+    if (fd < 0) {
+        free(tmp);
+        return -1;
+    }
+    size_t len = (size_t)byte_len;
+    size_t done = 0;
+    // (the mode as given, not less the umask: as the shell's `fs.put` makes it)
+    int ok = fchmod(fd, (mode_t)(mode & 0777)) == 0;
+    while (ok && done < len) {
+        ssize_t n = write(fd, (const char *)data + done, len - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            ok = 0;
+            break;
+        }
+        done += (size_t)n;
+    }
+    if (ok) {
+        int rc;
+        do {
+            rc = fsync(fd);
+        } while (rc != 0 && errno == EINTR);
+        if (rc != 0) ok = 0;
+    }
+    if (close(fd) != 0) ok = 0;
+    if (ok && rename(tmp, path) != 0) ok = 0;
+    if (!ok) unlink(tmp);
+    free(tmp);
+    return ok ? 0 : -1;
+#endif
+}
+
+#ifndef _WIN32
+// A directory `fsync` refused as the shell's `sync_parent_dir` lets go: a file system with no directory sync, or
+// read-only. Never an error opening it (one not allowed is not synced) nor a storage error (EIO, ENOSPC).
+static int sfc_sync_unsupported(int e) {
+    switch (e) {
+    case EINVAL:
+    case EROFS:
+    case EBADF:
+    case ENOTSUP:
+#if defined(EOPNOTSUPP) && EOPNOTSUPP != ENOTSUP
+    case EOPNOTSUPP:
+#endif
+    case ENOSYS:
+        return 1;
+    default:
+        return 0;
+    }
+}
+#endif
+
+int32_t sfc_sync_dir(const char *dir) {
+#ifdef _WIN32
+    (void)dir;
+    return -2;
+#else
+    if (dir == NULL) return -1;
+#ifdef O_DIRECTORY
+    int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+#else
+    int fd = open(dir, O_RDONLY | O_CLOEXEC);
+#endif
+    if (fd < 0) return -1;
+    int rc;
+#ifdef __APPLE__
+    do {
+        rc = fcntl(fd, F_FULLFSYNC);
+    } while (rc != 0 && errno == EINTR);
+    // (only where the file system has no F_FULLFSYNC is a plain fsync enough; a storage error fails)
+    if (rc != 0 && errno != ENOTSUP && errno != EOPNOTSUPP && errno != EINVAL && errno != ENOTTY && errno != ENOSYS) {
+        close(fd);
+        return -1;
+    }
+    if (rc != 0)
+#endif
+    {
+        do {
+            rc = fsync(fd);
+        } while (rc != 0 && errno == EINTR);
+        if (rc != 0 && sfc_sync_unsupported(errno)) rc = 0;
+    }
+    close(fd);
+    return rc == 0 ? 0 : -1;
 #endif
 }
