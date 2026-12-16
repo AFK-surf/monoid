@@ -59,6 +59,7 @@ fn nav(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
   let c = page_colors()
   n.gap(comma_tokens::space_md)
   compact(n,fn(r) {
+    r.padding((8.0, 0.0, 0.0, 0.0))
     mark(r, "M2 5h13v5H2z M9 14h13v5H9z M18 5h4v5h-4z M2 14h4v5H2z", c.fg_brand_primary, comma_tokens::space_2xl)
     text(r,a.product,c.text_primary,role=body_type,weight=comma_tokens::weight_medium)
     r.box(fn(g){g.fill()})
@@ -81,7 +82,7 @@ fn nav(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
   for key in pages {
     if str(a.info,"role")!="auditor" || key=="audit" {
       let b=comma_ui::button_node(n,fn(){tr(a,key)},fn(){go(a,key)},leading=page_icon(key),words=body_type,rest_ink=fn(){if key==a.page {c.text_primary}else{c.text_secondary}},size=if a.narrow { comma_ui::Size::Lg } else { comma_ui::Size::Sm },hierarchy=comma_ui::Hierarchy::TertiaryGray,disabled=fn(){locked(a)})
-      b.padding((0.0,0.0,12.0,0.0)).lies_along(view::Lies::Start).gap(comma_tokens::space_lg)
+      b.padding((8.0, 0.0, 12.0, 0.0)).lies_along(view::Lies::Start).gap(comma_tokens::space_md)
       if key==a.page { b.ground(if a.dark {c.bg_secondary}else{c.sidebar_bg_selection}) }
     }
   }
@@ -96,7 +97,7 @@ fn opts(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
     let open=signals::signal(false)
     let name=match a.lang { "zh"=>"简体中文", "zh-TW"=>"繁體中文", "ko"=>"한국어", "ja"=>"日本語", _=>"English" }
     let trigger=comma_ui::button_node(r,fn(){ name },fn(){open.set(!open.get())},trailing=comma_icons::outlined_chevron_down_small,hierarchy=comma_ui::Hierarchy::TertiaryGray,size=if a.narrow { comma_ui::Size::Lg } else { comma_ui::Size::Xs },disabled=fn(){locked(a)})
-    trigger.pad_xy(0.0, 0.0)
+    trigger.pad_xy(8.0, 0.0)
     comma_ui::menu_node(layer,trigger,open,fn(){
       let items : Array[comma_ui::MenuRow]=[]
       for pair in [("en","English"),("zh","简体中文"),("zh-TW","繁體中文"),("ja","日本語"),("ko","한국어")] {

@@ -624,3 +624,25 @@ test "an empty audit has neither export nor continuation available" {
   if !t.get(view::Role::Button,label=tr(a,"export")).disabled || t.query(view::Role::Button,label=tr(a,"more")).is_some() {panic("empty audit actions")}
   t.dispose()
 }
+
+test "the selected sidebar icon is inset from the leading edge" {
+  for dark in [false, true] {
+    let a = sample("audit", dark)
+    a.lang = "zh"
+    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0, dark=dark)
+    t.run_shown(300.0)
+    let button = t.get(view::Role::Button, label=tr(a, "audit")).rect
+    let mut found = false
+    for box in t.drawn() {
+      // The leading glyph is the square in the first half of the button.
+      if box.w >= 14.0 && box.w <= 24.0 && box.h == box.w &&
+      box.x >= button.0 && box.x < button.0 + button.2 / 2.0 &&
+      box.y >= button.1 && box.y + box.h <= button.1 + button.3 {
+        if box.x - button.0 < 7.5 { panic("sidebar icon touches the selection edge") }
+        found = true
+      }
+    }
+    if !found { panic("missing selected sidebar icon") }
+    t.dispose()
+  }
+}

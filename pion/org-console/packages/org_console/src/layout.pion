@@ -43,7 +43,7 @@ fn command(n : view::View, a : App, label : String, press : () -> Unit, primary~
     height=if a.narrow { 44.0 } else { comma_tokens::space_4xl },
     disabled=fn(){ let _=a.redraw.get(); !enabled || (!always && locked(a)) },
     rest_ink?=if risk { Some(fn(){ comma_ui::colors().text_error_primary }) } else { None })
-  if quiet { button.pad_xy(0.0, 0.0).lies_along(view::Lies::Start) }
+  if quiet { button.pad_xy(8.0, 0.0).lies_along(view::Lies::Start) }
 }
 
 fn entry(n : view::View, a : App, field : ui::Field, label : String, secret~ : Bool = false, multi~ : Bool = false) -> Unit {
