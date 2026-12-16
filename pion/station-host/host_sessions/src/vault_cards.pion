@@ -94,6 +94,12 @@ fn resolve_latest_thread_bounded(db : sql_db::Db, session : String, cancel : Opt
 // request, while it still waits; the card's (thread, ts). A platform thread (Slack, Feishu, Comma, group, WeChat) is
 // said the card's words and where to answer it (`hint`'s words), and the card goes to the session's still.fail chat for
 // its decider (secrets.ts `#postCard`); with none to go to, only the words are said: `(platform thread, "")`.
+// The words a vault card says, in the station's language as it is posted (host_vault's `said`).
+fn vault_card_said(w : World, data : String) -> Option[(String, Array[(String, String)]) -> String] {
+  let words = host_upkeep::config_lang(w, data)
+  Some(fn(key : String, args : Array[(String, String)]) -> String { words.tr(key, args) })
+}
+
 fn post_request_card(db : sql_db::Db, session : String, ws : String, id : String, text : String, card_json : String, thread : Option[Int64] = None, box : Option[host_runtime::Mailbox[Request]] = None, cancel : Option[host_runtime::CancelToken] = None, words~ : Option[host_upkeep::Words] = None) -> Result[(Int64, String), String] {
   let latest_tid = match thread {
     Some(th) => th

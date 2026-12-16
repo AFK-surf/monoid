@@ -238,7 +238,7 @@ fn helper_answer(w : World, job : HelperCtx, c : Candidate, what : String, instr
   // profile.id)`, the helper sharing that host in Node, regenerate-title.ts)
   let opts = station_drivers::OpenOptions::{..base,instructions:instructions,text_only:true,route:if c.runtime == "codex" { profile.id } else { row_key },os_name:station_sys::os_name(),assets_dir:assets,data_dir:data,station_env:station_environment(),agent_env:agent_env,has_keychain:keychain.0,stub_dir:keychain.1.unwrap_or(""),sep:path_sep(station_sys::os_name()),node_exec:node_exec,model:c.model,effort:optional(effort),external_token:external}
   let spec = match station_drivers::build_driver_launch(kind,opts) { Ok(s) => if renews { s } else { without_renewal_env(s) }; Err(e) => return Err(attempt_elsewhere("open",e)) }
-  match apply_own_node_path_to_launch(spec, c.runtime, env_get(w, "PATH").unwrap_or(""), data, station_sys::os_name(), station_sys::arch_name()) {
+  match apply_own_node_path_to_launch(spec, c.runtime, env_get(w, "PATH").unwrap_or(""), data, station_sys::os_name(), station_sys::arch_name(), host_upkeep::config_lang(w, data)) {
     Ok(_) => ()
     Err(e) => return Err(attempt_elsewhere("open", e))
   }
@@ -283,7 +283,9 @@ fn lent_login(job : HelperCtx, c : Candidate, deadline : Int64) -> Result[Option
 
 // The answer's quotes taken off its ends (regenerate-title.ts), as a person would not have written them.
 fn unquoted(line : String) -> String {
+  // non-ui: quote marks a title may open with, matched when cleaning it
   let opening = ["\"","'","“","‘","「","『"]
+  // non-ui: quote marks a title may close with, matched when cleaning it
   let closing = ["\"","'","”","’","」","』"]
   let mut s = line
   let mut moved = true
@@ -301,6 +303,7 @@ fn unquoted(line : String) -> String {
 
 // titles.ts `cleanTitle`: one line, spaces collapsed, no closing full stop, at most 30 characters.
 fn clean_title(title : String) -> String {
+  // non-ui: white space a title is cleaned of, matched on input
   let spaced = title.replace("\u{3000}"," ").replace("\u{00A0}"," ").replace("\u{2028}"," ").replace("\u{2029}"," ").replace("\u{FEFF}"," ")
   let parts : Array[String] = []
   let mut word = StringBuilder()
@@ -320,6 +323,7 @@ fn clean_title(title : String) -> String {
   while cut {
     cut = false
     if line.ends_with(".") { line = line.slice(0,line.length()-1); cut = true }
+    // non-ui: the full stop a title is cleaned of, matched on input
     if line.ends_with("。") { line = line.slice(0,line.length()-"。".length()); cut = true }
   }
   trim_right(head_chars(trim_right(line),30))

@@ -351,17 +351,18 @@ fn apply_own_node_path_to_launch(
   data : String,
   os : String,
   arch : String,
+  words : host_upkeep::Words,
 ) -> Result[Unit, String] {
   let path_for_check = spec_env_path(spec.env, base_path, os)
   let effective_path = host_upkeep::path_with_own_nodes_for(path_for_check, data, os, arch)
   if !host_upkeep::program_on_path_for_os(effective_path, spec.program, os) {
-    return Err(missing_runtime_error(runtime, spec.program))
+    return Err(missing_runtime_error(words, runtime, spec.program))
   }
   host_upkeep::apply_own_nodes_to_env(spec.env, base_path, data, os, arch)
   Ok(())
 }
 
-fn missing_runtime_error(runtime : String, prog : String) -> String {
+fn missing_runtime_error(words : host_upkeep::Words, runtime : String, prog : String) -> String {
   let label = match runtime {
     "claude" => "Claude Code"
     "codex" => "Codex"
@@ -379,7 +380,7 @@ fn missing_runtime_error(runtime : String, prog : String) -> String {
     "mar" => "Monoid Agent Runtime"
     _ => prog
   }
-  "⚠️ 无法启动 agent：此 station 尚未安装 " + label
+  "⚠️ " + words.tr("station.notice.runtimeMissing", [("name", label)])
 }
 
 fn profile_allowed_in(raw : base_codec::Json, prof : station_drivers::Profile, ws : Option[String], home : Option[String]) -> Bool {
@@ -541,6 +542,7 @@ fn resolve_served_profile(base_profile : station_drivers::Profile, served_endpoi
 }
 
 fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, site : String, row : Map[String,base_codec::Json], lent : Option[String], in_process_runner : Bool = false, served_endpoint~ : Option[String] = None, mcp_servers~ : Array[String] = [], lent_renews~ : Bool = true, plugin_tools~ : Bool = false) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
+  let words = host_upkeep::config_lang(w, data)
   let runtime = text_column(row,"runtime")
   let profile_id = text_column(row,"profile")
   let raw_profile = profile_config(w,data,profile_id,runtime)?
@@ -690,12 +692,12 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let os = station_sys::os_name()
   let arch = station_sys::arch_name()
   if !in_process_runner && runtime != "acp" && runtime != "mar" {
-    apply_own_node_path_to_launch(spec, runtime, base_path, data, os, arch)?
+    apply_own_node_path_to_launch(spec, runtime, base_path, data, os, arch, words)?
   }
   if (kind is station_drivers::RuntimeKind::Agy) && spec.program != "agy" {
     let effective_path = host_upkeep::path_with_own_nodes_for(spec_env_path(spec.env, base_path, os), data, os, arch)
     if !host_upkeep::program_on_path_for_os(effective_path, "agy", os) {
-      return Err(missing_runtime_error(runtime, "agy"))
+      return Err(missing_runtime_error(words, runtime, "agy"))
     }
   }
   match kind {

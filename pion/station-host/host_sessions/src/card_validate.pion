@@ -3,6 +3,7 @@
 
 fn is_explicit_recommended_tag(raw : String) -> Bool {
   match station_common::ascii_lower(raw.trim()) {
+    // non-ui: the recommended tags an agent may put on a card option, matched on input
     "推荐" | "强烈推荐" | "最推荐" | "默认推荐" | "推薦" | "強烈推薦" | "最推薦" | "默認推薦" | "recommended" | "strongly recommended" | "推奨" | "おすすめ" | "추천" => true
     _ => false
   }
@@ -10,6 +11,7 @@ fn is_explicit_recommended_tag(raw : String) -> Bool {
 
 fn has_explicit_recommended_tag(label : String) -> Bool {
   let s = label.trim()
+  // non-ui: the bracket pairs that close a recommended tag, matched on input
   let pairs : Array[(String, String)] = [("(", ")"), ("（", "）"), ("[", "]"), ("【", "】")]
   for pair in pairs {
     let (open, close) = pair

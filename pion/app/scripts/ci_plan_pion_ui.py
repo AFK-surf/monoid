@@ -907,6 +907,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/pion-base-words.ts",
     "scripts/pion-core-words.allow",
     "scripts/pion-station-e2e-gate.mjs",
+    "scripts/pion-station-host-words.allow",
     "scripts/pion-station-hygiene.mjs",
     "scripts/pion-station-words.allow",
     "scripts/plan-covers.ts",

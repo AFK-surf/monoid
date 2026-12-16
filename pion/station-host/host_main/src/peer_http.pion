@@ -108,7 +108,7 @@ fn serve_member_peer_http(w : World, data : String, open : host_mesh::MemberDupl
   let (words, lang) = peer_http_words(data)
   if station_common::json_bool_field(head, "socket").unwrap_or(false) {
     let cfd = host_runtime::subscribe(open.cancel)
-    let opened = open_preview_ws(headers, port, open.path, lang.starts_with("zh"), cfd, asker_peer=true, lang=lang)
+    let opened = open_preview_ws(headers, port, open.path, words, cfd, asker_peer=true)
     if cfd >= 0 { host_runtime::unsubscribe(w, open.cancel, cfd) }
     let ws = match opened {
       Ok(c) => c

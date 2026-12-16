@@ -334,7 +334,7 @@ test "parity(fb44-auth-failover): multi-hop open/turn ProfileLoginOver & RenewRe
     Ok(())
   }
   debug_assert(
-    handle_open_failure_failover(None, None, eng, db, owner, snl_row, "s-snl", "t-snl", "hi", host_upkeep::NOT_LENT_EN, None, 1L, "", now, on_start=Some(snl_open)),
+    handle_open_failure_failover(None, None, eng, db, owner, snl_row, "s-snl", "t-snl", "hi", host_upkeep::not_lent_in(station_ops::Lang::En), None, 1L, "", now, on_start=Some(snl_open)),
     "P1-A: real Sharing::not_lent (en) fails over to healthy",
   )
   debug_assert(snl_started == ["healthy"], "not_lent(en) opened healthy")
@@ -348,7 +348,7 @@ test "parity(fb44-auth-failover): multi-hop open/turn ProfileLoginOver & RenewRe
   let snl_none_row = match db.first("SELECT * FROM sessions WHERE key='s-snl-none'", []) { Ok(Some(r)) => r; _ => panic("s-snl-none row") }
   let snl_none_started : Array[String] = []
   debug_assert(
-    !handle_open_failure_failover(None, None, eng, db, owner, snl_none_row, "s-snl-none", "t-snl2", "hi", host_upkeep::NOT_LENT_ZH, None, 1L, "", now, on_start=Some(fn(row, _, _, _) { snl_none_started.push(text_column(row, "profile")); Ok(()) })),
+    !handle_open_failure_failover(None, None, eng, db, owner, snl_none_row, "s-snl-none", "t-snl2", "hi", host_upkeep::not_lent_in(station_ops::Lang::Zh), None, 1L, "", now, on_start=Some(fn(row, _, _, _) { snl_none_started.push(text_column(row, "profile")); Ok(()) })),
     "P1-A: real Sharing::not_lent (zh) with no fallback stops cleanly once",
   )
   debug_assert(snl_none_started.length() == 0 && fb44_check_state(db, "borrowed-off") == "failed", "no extra opens and marked failed")

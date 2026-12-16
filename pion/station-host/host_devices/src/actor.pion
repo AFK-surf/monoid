@@ -633,6 +633,7 @@ fn run_devices_actor(
       return
     }
   }
+  store.words = Some(fn() -> host_upkeep::Words { host_upkeep::config_lang(w, parent_dir_of(cfg.db_path)) })
   let opened_r : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
   let reactor = match opened_r {
     Ok(r) => r

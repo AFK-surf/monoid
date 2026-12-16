@@ -481,14 +481,17 @@ test "parity(cursor+copilot): live subprocess cursor_bridge_exchange handles Cur
   let r2 = cursor_bridge_exchange(io2, cop_spec, rdl_prompt_json("compact"), stop, input2, "Copilot")
   let _ = cp2.close()
   debug_assert(r2.is_ok(), "cursor_bridge_exchange Copilot compact succeeded: " + match r2 { Ok(_) => "ok"; Err(e) => e })
+  let mut saw_compacted = false
   let mut saw_notice = false
   for r in rdl_drain_requests(sessions2) {
     match r {
-      Request::Notice(_, _, msg) if msg.contains("压缩") => saw_notice = true
+      Request::Compacted(_, _) => saw_compacted = true
+      Request::Notice(_, _, _) => saw_notice = true
       _ => ()
     }
   }
-  debug_assert(saw_notice, "Copilot compacted notice reported")
+  debug_assert(saw_compacted, "Copilot compacted reported as Request::Compacted")
+  debug_assert(!saw_notice, "Copilot compacted says no plain notice (the actor says one coded notice)")
 
   // 3. Cursor open refusal redacts secret.
   let refuse_script =

@@ -640,8 +640,8 @@ if part ts; then
     step "route handlers mark any added .slice( with cap: (in what this adds)" sh -c "if grep . '$tmp/route_slices'; then echo 'route .slice( requires a same-line cap: comment explaining the bound or why truncation is intended (or return 400 instead of silently dropping items)'; exit 1; fi"
   fi
   # Every part speaks every language its people do: no Chinese string literal in station/src, shared,
-  # web/src, pion/client-core/packages or pion/station-main/packages beyond its list
-  # (scripts/{station,shared,web,pion-core,pion-station}-words.allow), which only falls; a person's words go through the
+  # web/src, pion/client-core/packages, pion/station-main/packages or pion/station-host beyond its list
+  # (scripts/{station,shared,web,pion-core,pion-station,pion-station-host}-words.allow), which only falls; a person's words go through the
   # catalog (scripts/i18n-words.ts). The web's .tsx are read by TypeScript's parser, so after the root's packages.
   # (what each list is held against, set whatever is touched: every step below reads it)
   case "$mode" in
@@ -676,6 +676,10 @@ if part ts; then
   if touches '^pion/station-main/packages/|^scripts/i18n-words\.ts$|^scripts/pion-station-words\.allow$'; then
     # shellcheck disable=SC2086
     step "pion station words: no Chinese literal in pion/station-main/packages beyond the list that only falls" node scripts/i18n-words.ts --target pion-station $words_args
+  fi
+  if touches '^pion/station-host/|^scripts/i18n-words\.ts$|^scripts/pion-station-host-words\.allow$'; then
+    # shellcheck disable=SC2086
+    step "pion station host words: no Chinese literal in pion/station-host beyond the list that only falls" node scripts/i18n-words.ts --target pion-station-host $words_args
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/(station|i18n)-words\.ts$|^test/(station|i18n)-words\.test\.ts$'; then
     prep root deps .
