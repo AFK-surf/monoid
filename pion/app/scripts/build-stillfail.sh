@@ -340,6 +340,18 @@ case "$PLATFORM" in
       fi
       put_js "$INVAR_WEB_DIR/$f" "$OUT/$f"
     done
+    # The service worker carries invar's SFDELTA1 decoder (web/vendor, inlined by scripts/build-sw.mjs): the pinned
+    # invar's own, byte for byte. Both files must be there: a checkout that left either out fails here, never passes.
+    for f in "$INVAR_WEB_DIR/wasm-delta.mjs" "$REPO_ROOT/web/vendor/invar-wasm-delta.mjs"; do
+      if [ ! -f "$f" ]; then
+        echo "build-stillfail.sh: $f not found (the web build holds web/vendor/invar-wasm-delta.mjs to the pinned invar's web/wasm-delta.mjs; a sparse checkout needs web/vendor)" >&2
+        exit 1
+      fi
+    done
+    if ! cmp -s "$INVAR_WEB_DIR/wasm-delta.mjs" "$REPO_ROOT/web/vendor/invar-wasm-delta.mjs"; then
+      echo "build-stillfail.sh: web/vendor/invar-wasm-delta.mjs differs from the pinned invar's web/wasm-delta.mjs: run node scripts/build-sw.mjs --sync-from \"$INVAR_WEB_DIR\"" >&2
+      exit 1
+    fi
     for f in pion_mbcore_bridge.mjs stillfail_web.mjs pdf_provider.mjs pdf_worker.mjs app.js; do
       put_js "$APP_DIR/web/$f" "$OUT/$f"
     done

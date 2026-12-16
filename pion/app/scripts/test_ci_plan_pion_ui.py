@@ -23,6 +23,7 @@ from ci_plan_pion_ui import (
     job_of,
     plan_main,
     plan_paths,
+    visible,
 )
 
 # A git hook runs this with its repository's GIT_DIR, GIT_INDEX_FILE and the like set: every git these tests run (and
@@ -1171,6 +1172,25 @@ class WebBuildGroupTest(unittest.TestCase):
                 bad.append((p, "merge_group"))
         self.assertEqual(bad, [])
 
+    def test_the_vendored_wasm_delta_decoder_plans_web_build_alone(self) -> None:
+        # (build-stillfail.sh web refuses web/vendor/invar-wasm-delta.mjs unlike the pinned invar's web/wasm-delta.mjs)
+        p = "web/vendor/invar-wasm-delta.mjs"
+        with open(os.path.join(REPO_ROOT, "pion/app/scripts/build-stillfail.sh"), encoding="utf-8") as fh:
+            self.assertIn('"$REPO_ROOT/' + p + '"', fh.read())
+        with open(WORKFLOW_PATH, encoding="utf-8") as fh:
+            wf_text = fh.read()
+        self.assertIn(f'      - "{p}"\n', wf_text.split("\n  pull_request:")[0], "push.paths must take it")
+        self.assertTrue(visible(p, self.sparse["pion-app-web-build"]), "pion-app-web-build's checkout must hold it")
+        for mode, planned in (
+            ("pull_request", plan_paths([p], event="pull_request")),
+            ("merge_group", plan_paths([p], event="merge_group")),
+            ("main", plan_paths([p], main=True)),
+            ("main checkout", plan_main([p], self.sparse, {k: None for k in ALL_KEYS})[0]),
+        ):
+            self.assertEqual({k for k, v in planned.items() if v}, {"web_build"}, mode)
+        # (the rest of web/ is the web's own, which no pion-ui.yml job builds)
+        self.assertFalse(any(plan_paths(["web/vendor/invar-wasm-delta.d.mts"], main=True).values()))
+
     def test_production_client_core_runs_web_build_in_the_queue_not_on_a_pr(self) -> None:
         for p in (
             "pion/client-core/packages/sync/src/foo.pion",
@@ -1585,6 +1605,8 @@ class MainPlanTest(unittest.TestCase):
             "scripts/check.sh",
             "scripts/mq-cancel-stale.py",
             "scripts/git-history.sh",
+            # (makes web/public/sw.js, which no pion-ui.yml job reads)
+            "scripts/build-sw.mjs",
         ):
             self.assertIn(p, m._MAIN_IGNORED_SCRIPT_FILES)
             out, _ = plan_main([p], self.sparse, ok)

@@ -50,6 +50,8 @@ on:
       - "pion/plugin_sdk/pion.toml"
       - "pion/plugin_sdk/pion.lock"
       - "scripts/native.ts"
+      # (invar's SFDELTA1 decoder the service worker carries, which the web build holds to the pinned invar's)
+      - "web/vendor/invar-wasm-delta.mjs"
       - ".node-version"
       - ".github/actions/node/**"
       # (what the shell reads of each op, held against what both cores send: pion-ui-check's shell-contract-parity)
@@ -896,6 +898,7 @@ jobs:
             pion/base
             pion/rules
             scripts
+            web/vendor
 
       # (Node at .node-version for scripts/native.ts: link-stillfail.sh fetches libghostty-vt with it, the web build ghostty-vt.wasm)
       - uses: ./.github/actions/node

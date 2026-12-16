@@ -1137,6 +1137,7 @@ MAIN_IGNORED_PREFIXES: tuple[str, ...] = (
 MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/agents-paths.ts",
     "scripts/beta-deadline-test.sh",
+    "scripts/build-sw.mjs",
     "scripts/changelog-put.sh",
     "scripts/ci-needs.py",
     "scripts/ci-time.ts",

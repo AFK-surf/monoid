@@ -2,14 +2,20 @@
 // verifies real `scripts/delta.ts` (`makeTreeFromBuffer`) patches are applied via native `DecompressionStream`,
 // unchanged hashes reuse cached bytes with zero network transfer, every failure mode (404, corrupt patch, SHA-256
 // mismatch, `&r=` retry) fails open to full fetch, and `warmUrls` seeds Cache Storage with `only-if-cached` only.
+// The decoder is invar's (web/vendor/invar-wasm-delta.mjs, inlined by scripts/build-sw.mjs): web/public/sw.js is held
+// to what its sources make, and the decoder's refusals (inflation budget, path table) fail open here too.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { deflateRawSync } from "node:zlib";
 import { makeTreeFromBuffer } from "../scripts/delta.ts";
+import { applyWasmDelta } from "../web/vendor/invar-wasm-delta.mjs";
 
 const SW = readFileSync(new URL("../web/public/sw.js", import.meta.url), "utf8");
 const sha256 = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
@@ -121,6 +127,7 @@ function makeSwEnv(opts: {
     Response,
     ReadableStream,
     DecompressionStream,
+    TextDecoder,
     AbortController,
     MessageChannel,
     ...(FakeBroadcastChannel ? { BroadcastChannel: FakeBroadcastChannel } : {}),
@@ -459,4 +466,160 @@ test("sw.js refuses to cache full WASM with mismatched SHA-256 and retains 2 WAS
   await swRetain.dispatchMessage({ stillfailBuild: "v1" });
   assert.equal(bucket.has(v1Url), true);
   assert.equal(bucket.has(v2Url), true, "slow old tab must not evict newer WASM version");
+});
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const buildSw = (cwd: string, ...args: string[]) =>
+  spawnSync(process.execPath, [join(cwd, "scripts/build-sw.mjs"), ...args], { encoding: "utf8" });
+
+test("web/public/sw.js is what build-sw.mjs makes of web/src/sw.js and the vendored decoder, and --check catches drift", () => {
+  const ok = buildSw(ROOT, "--check");
+  assert.equal(ok.status, 0, ok.stderr);
+  const sw = readFileSync(join(ROOT, "web/public/sw.js"), "utf8");
+  assert.doesNotMatch(sw, /^\s*(?:import|export)\b/m, "a classic worker has no import or export");
+  assert.doesNotMatch(sw, /applySfDelta1|inflateRawChunk|DELTA_MAGIC/, "the hand-written decoder is gone");
+
+  const dir = mkdtempSync(join(tmpdir(), "sf-build-sw-"));
+  try {
+    for (const f of ["scripts/build-sw.mjs", "web/src/sw.js", "web/vendor/invar-wasm-delta.mjs", "web/public/sw.js"]) {
+      mkdirSync(join(dir, f, ".."), { recursive: true });
+      copyFileSync(join(ROOT, f), join(dir, f));
+    }
+    writeFileSync(join(dir, "web/public/sw.js"), `${sw}// edited by hand\n`);
+    const drift = buildSw(dir, "--check");
+    assert.equal(drift.status, 1);
+    assert.match(drift.stderr, /web\/public\/sw\.js is not what/);
+
+    // --sync-from takes an invar checkout's decoder and makes the worker anew from it.
+    const invarWeb = join(dir, "invar-web");
+    mkdirSync(invarWeb);
+    const vendored = readFileSync(join(ROOT, "web/vendor/invar-wasm-delta.mjs"), "utf8");
+    writeFileSync(join(invarWeb, "wasm-delta.mjs"), `${vendored}// a newer invar\n`);
+    const sync = buildSw(dir, "--sync-from", invarWeb);
+    assert.equal(sync.status, 0, sync.stderr);
+    assert.equal(readFileSync(join(dir, "web/vendor/invar-wasm-delta.mjs"), "utf8"), `${vendored}// a newer invar\n`);
+    assert.match(readFileSync(join(dir, "web/public/sw.js"), "utf8"), /\/\/ a newer invar\n/);
+    assert.equal(buildSw(dir, "--check").status, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("build-sw.mjs refuses --check with --sync-from and a decoder its rewrite would change, and then writes nothing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-build-sw-"));
+  try {
+    const files = ["scripts/build-sw.mjs", "web/src/sw.js", "web/vendor/invar-wasm-delta.mjs", "web/public/sw.js"];
+    for (const f of files) {
+      mkdirSync(join(dir, f, ".."), { recursive: true });
+      copyFileSync(join(ROOT, f), join(dir, f));
+    }
+    const before = () => files.map((f) => readFileSync(join(dir, f), "utf8"));
+    const kept = before();
+    const vendored = kept[2];
+    const invarWeb = join(dir, "invar-web");
+    mkdirSync(invarWeb);
+    const refuse = (decoder: string, why: RegExp, ...args: string[]) => {
+      writeFileSync(join(invarWeb, "wasm-delta.mjs"), decoder);
+      const run = buildSw(dir, ...args, "--sync-from", invarWeb);
+      assert.equal(run.status, 1, run.stderr);
+      assert.match(run.stderr, why);
+      assert.deepEqual(before(), kept, "nothing written");
+    };
+
+    refuse(`${vendored}// a newer invar\n`, /--check and --sync-from cannot be used together/, "--check");
+    // A line of a multi-line template literal that starts with `export`: stripping it would change the string.
+    refuse(`${vendored}export function banner() {\n  return \`one\nexport const two = 2;\n\`;\n}\n`,
+      /cannot be inlined/);
+    // A block comment's line that starts with `export` names nothing the module exports.
+    refuse(`${vendored}/*\nexport function retired() {}\n*/\n`, /cannot be inlined/);
+    // An `export` that does not start its line is left in the worker, which a classic script cannot run.
+    refuse(`${vendored}const late = 1; export { late };\n`, /cannot be inlined: Unexpected token 'export'/);
+
+    // The same in the worker's own source fails the classic-script parse of what it makes.
+    writeFileSync(join(dir, "web/src/sw.js"), `${readFileSync(join(ROOT, "web/src/sw.js"), "utf8")}const late = 1; export { late };\n`);
+    const made = buildSw(dir);
+    assert.equal(made.status, 1, made.stderr);
+    assert.match(made.stderr, /web\/public\/sw\.js as made is not a classic script/);
+    assert.equal(readFileSync(join(dir, "web/public/sw.js"), "utf8"), kept[3], "nothing written");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("invar's applyWasmDelta round-trips scripts/delta.ts patches", async () => {
+  const oldBytes = makePseudoWasm(60, 96 * 1024);
+  const newBytes = makePseudoWasm(61, 96 * 1024);
+  const delta = makeDeltaBytes("stillfail_web.wasm", oldBytes, newBytes);
+  const made = await applyWasmDelta(oldBytes, delta, { expectedSha256: sha256(newBytes) });
+  assert.deepEqual(new Uint8Array(made), newBytes);
+  await assert.rejects(applyWasmDelta(oldBytes, delta, { expectedSha256: sha256(oldBytes) }), /Wrong output SHA-256/);
+  await assert.rejects(applyWasmDelta(newBytes, delta, { expectedSha256: sha256(newBytes) }), /Wrong base/);
+});
+
+/** An SFDELTA1 patch of one file whose control stream is `blocks`, each deflated alone. */
+function craftDelta(oldBytes: Uint8Array, madeSize: number, blocks: Uint8Array[]): Uint8Array {
+  const name = Buffer.from("stillfail_web.wasm");
+  const head = Buffer.alloc(8 + 4 + 2 + name.length + 4 + 8 + 32 + 4 + 8);
+  let p = head.write("SFDELTA1", 0, "latin1");
+  p = head.writeUInt32LE(1, p);
+  p = head.writeUInt16LE(name.length, p);
+  p += name.copy(head, p);
+  p = head.writeUInt32LE(0, p);
+  p = head.writeBigUInt64LE(BigInt(oldBytes.length), p);
+  p += createHash("sha256").update(oldBytes).digest().copy(head, p);
+  p = head.writeUInt32LE(0, p);
+  head.writeBigUInt64LE(BigInt(madeSize), p);
+  const parts: Buffer[] = [head];
+  for (const raw of blocks) {
+    const packed = deflateRawSync(raw);
+    const len = Buffer.alloc(8);
+    len.writeUInt32LE(raw.length, 0);
+    len.writeUInt32LE(packed.length, 4);
+    parts.push(len, packed);
+  }
+  parts.push(Buffer.alloc(8));
+  return new Uint8Array(Buffer.concat(parts));
+}
+
+test("sw.js refuses an inflation bomb and a path table leaving the tree, and fails open to the full fetch", async () => {
+  const oldBytes = makePseudoWasm(70, 8 * 1024);
+  const newBytes = makePseudoWasm(71, 8 * 1024);
+  const newSha = sha256(newBytes);
+  const good = makeDeltaBytes("stillfail_web.wasm", oldBytes, newBytes);
+  assert.deepEqual(new Uint8Array(await applyWasmDelta(oldBytes, good, { expectedSha256: newSha })), newBytes);
+
+  // Records that make nothing (all zero) inflate past 2 * made_size + 24 KiB long before any output is wrong.
+  const bomb = craftDelta(oldBytes, newBytes.length, [new Uint8Array(32 * 1024), new Uint8Array(32 * 1024)]);
+  await assert.rejects(applyWasmDelta(oldBytes, bomb, { expectedSha256: newSha }), /inflation budget/);
+  // The same real patch, its one path (same length) naming a file outside the tree.
+  const escape = new Uint8Array(good);
+  const at = Buffer.from(escape).indexOf("stillfail_web.wasm");
+  escape.set(Buffer.from("../web/stillfail.w"), at);
+  await assert.rejects(applyWasmDelta(oldBytes, escape, { expectedSha256: newSha }), /Invalid delta path/);
+
+  for (const [mode, delta] of [["inflation bomb", bomb], ["path escape", escape]] as const) {
+    const fetched: string[] = [];
+    const broadcasts: { deltaReady?: boolean }[] = [];
+    const sw = makeSwEnv({
+      initialCache: new Map([
+        [`https://app.example/mbui/stillfail_web.wasm?b=v1&h=${sha256(oldBytes)}`, makeBasicResponse(oldBytes, { headers: { "content-type": "application/wasm" } })],
+      ]),
+      broadcasts,
+      fetchImpl: async (input) => {
+        const url = new URL(typeof input === "string" ? input : input.url);
+        fetched.push(url.pathname);
+        if (url.pathname.startsWith("/releases/web-deltas/")) return makeBasicResponse(delta, { status: 200 });
+        return makeBasicResponse(newBytes, { status: 200, headers: { "content-type": "application/wasm" } });
+      },
+    });
+    const url = `https://app.example/mbui/stillfail_web.wasm?b=v2&h=${newSha}`;
+    const res = await sw.dispatchFetch(new Request(url));
+    assert.deepEqual(new Uint8Array(await res.response!.arrayBuffer()), newBytes, mode);
+    const deltaPath = `/releases/web-deltas/stillfail_web-${sha256(oldBytes).slice(0, 16)}-to-${newSha.slice(0, 16)}.delta`;
+    assert.deepEqual(fetched, [deltaPath, "/mbui/stillfail_web.wasm"], mode);
+    assert.ok(broadcasts.every((m) => !("deltaReady" in m)), `${mode}: no deltaReady after a refused patch`);
+    const kept = sw.store.get("stillfail-assets-v1")!.get(url);
+    assert.ok(kept, `${mode}: the full WASM is cached`);
+    assert.deepEqual(new Uint8Array(await kept.clone().arrayBuffer()), newBytes, `${mode}: the cache holds the full WASM`);
+  }
 });

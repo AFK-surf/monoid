@@ -369,6 +369,10 @@ if part ts; then
   if touches '^web/ui/src/palette\.ts$|^scripts/tokens\.ts$'; then
     step "colours: each ink on its grounds" node scripts/tokens.ts --check
   fi
+  # The service worker is made from its source and invar's SFDELTA1 decoder (scripts/build-sw.mjs), never edited.
+  if touches '^web/(src/sw\.js$|vendor/|public/sw\.js$)|^scripts/build-sw\.mjs$'; then
+    step "the service worker as build-sw.mjs makes it" node scripts/build-sw.mjs --check
+  fi
   # The agents' rules name only what is there (AGENTS.md: These files are kept true): any change may move what one names.
   step "AGENTS.md paths and sizes" node scripts/agents-paths.ts
   step "the retired MoonBit app's name only where scripts/legacy-names.allow keeps it" node scripts/legacy-names.ts
