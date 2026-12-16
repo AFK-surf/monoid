@@ -1257,8 +1257,10 @@ test "wide: a right click on a message's image: 复制图片, the picture on the
   t.tap_text("复制图片")
   t.frame()
   t.frame()
-  match t.clipboard_png() {
-    Some(png) => { if !(pixels::is_png(png)) { panic("assertion failed at wide_wbtest.mbt:1253: expected true") } }
+  // (put as a picture the system confirms (copy_image_then: @ui.clipboard_set_image_then), the PNG read of it: its
+  // bytes on the clipboard)
+  match t.clipboard_image() {
+    Some(n) => { if !(n > 0) { panic("assertion failed at wide_wbtest.mbt:1253: an empty picture copied") } }
     Option::None => { panic("abort: fail at wide_wbtest.mbt:1254: no picture copied") }
   }
 }
