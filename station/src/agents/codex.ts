@@ -1820,8 +1820,12 @@ export class CodexSession implements AgentSession {
   // Per-turn diagnostic timings and retry counters for observability logs.
   private turnDiag: TurnDiag | null = null;
 
+  private now(): number {
+    return typeof this.driver.now === "function" ? this.driver.now() : wall.now();
+  }
+
   initTurnDiag(serviceTier: string | null) {
-    const now = this.driver.now();
+    const now = this.now();
     this.turnDiag = {
       startedAt: now,
       firstOutputAt: null,
@@ -1835,7 +1839,7 @@ export class CodexSession implements AgentSession {
 
   private turnDiagFields() {
     const diag = this.turnDiag;
-    const now = this.driver.now();
+    const now = this.now();
     const elapsedMs = diag ? Math.max(0, now - diag.startedAt) : null;
     const firstOutputMs = diag && diag.firstOutputAt !== null ? Math.max(0, diag.firstOutputAt - diag.startedAt) : null;
     const lastEventAgeMs = diag ? Math.max(0, now - diag.lastEventAt) : null;
@@ -1934,7 +1938,7 @@ export class CodexSession implements AgentSession {
         return;
       }
       if (notice.kind === "retryError") {
-        const now = this.driver.now();
+        const now = this.now();
         if (this.turnDiag === null && this.state.busy) this.initTurnDiag(null);
         if (this.turnDiag !== null) {
           this.turnDiag.retryCount++;
@@ -1952,7 +1956,7 @@ export class CodexSession implements AgentSession {
           const was = this.state.busy;
           this.state.busy = true;
           if (this.turnDiag === null) this.initTurnDiag(null);
-          else this.turnDiag.lastEventAt = this.driver.now();
+          else this.turnDiag.lastEventAt = this.now();
           this.host.turns.add(this.threadId);
           this.interruptIfReady();
           if (!was) given({ type: "turnStarted" });
@@ -1960,7 +1964,7 @@ export class CodexSession implements AgentSession {
           if (at) this.host.noteTurn(this.threadId, false, at.from, at.to);
           this.endTurn(e.outcome as TurnOutcome, notice.routed);
         } else if (e?.type === "userMessage") {
-          if (this.turnDiag !== null) this.turnDiag.lastEventAt = this.driver.now();
+          if (this.turnDiag !== null) this.turnDiag.lastEventAt = this.now();
           const turnId = typeof e.turnId === "string" ? e.turnId : "";
           const text = typeof e.text === "string" ? e.text : "";
           if (turnId !== "" && text !== "") {
@@ -1978,7 +1982,7 @@ export class CodexSession implements AgentSession {
           }
         } else {
           if (this.turnDiag !== null) {
-            const now = this.driver.now();
+            const now = this.now();
             this.turnDiag.lastEventAt = now;
             if (e?.type === "live") {
               const kind = e.event?.kind;
