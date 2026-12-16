@@ -94,6 +94,7 @@ struct App {
   mut events : Array[codec::Json]
   mut cursor : String
   mut applied_filters : Array[(String, String)]
+  mut audit_action : String
   mut filter : Array[ui::Field]
   mut warnings : Bool
   mut dialog : String
@@ -107,11 +108,11 @@ struct App {
 }
 
 fn app(send : (String) -> Unit) -> App {
-  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),role_filter:"",filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, unclaimed: [], mode: "remove", option: "", flag: false, redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, changed: "", animate: false, busy: false, error: "", page: "loading", org: "", orgs: [], info: json("{}"), spaces: [], members: [], stations: [], keys: [], recent: [], events: [], cursor: "", applied_filters: [], filter: inputs(), warnings: false, dialog: "", item: json("{}"), checked: false, role: "member", fields: inputs(), bindings: [], selected: [], pending: fn(_) { () }}
+  App::{tab:"",detail:"",record:json("{}"),search:ui::Field::new(),role_filter:"",filters_open:false,dialog_generation:0,send, scroll: view::Scroll::new(), product: "", writing: false, feedback: "", copy_id: 0, unclaimed: [], mode: "suspend", option: "", flag: false, redraw: signals::signal(0), form_tick: signals::signal(0), seq: 0, lang: "en", dark: false, reduce: false, narrow: false, tight: false, demo_mode: false, changed: "", animate: false, busy: false, error: "", page: "loading", org: "", orgs: [], info: json("{}"), spaces: [], members: [], stations: [], keys: [], recent: [], events: [], cursor: "", applied_filters: [], audit_action: "", filter: inputs(), warnings: false, dialog: "", item: json("{}"), checked: false, role: "member", fields: inputs(), bindings: [], selected: [], pending: fn(_) { () }}
 }
 
 fn inputs() -> Array[ui::Field] {
-  [ui::Field::new(), ui::Field::new(), ui::Field::new(), ui::Field::new()]
+  [ui::Field::new(), ui::Field::new(), ui::Field::new()]
 }
 
 fn tr(a : App, key : String) -> String { word(a.lang, key) }
@@ -127,7 +128,7 @@ fn draw(a : App) -> Unit {
 fn close(a : App) -> Unit {
   a.feedback = ""
   a.copy_id += 1
-  a.mode = "remove"
+  a.mode = "suspend"
   a.option = ""
   a.flag = false
   a.dialog = ""
@@ -171,6 +172,7 @@ fn clear_org(a : App) -> Unit {
   a.keys = []
   a.recent = []
   a.events = []
+  a.audit_action = ""
   a.filter = inputs()
   a.applied_filters = []
   a.cursor = ""
@@ -244,17 +246,33 @@ fn api(a : App, suffix : String, done : (codec::Json) -> Unit) -> Unit {
   ask(a, "api", [("path", q("/v1/orgs/" + a.org + suffix))], done)
 }
 
+fn filtered(a : App) -> Bool {
+  for pair in a.applied_filters { if pair.1 != q("") { return true } }
+  false
+}
+
+fn apply_filters(a : App, clear : Bool) -> Unit {
+  if a.busy { return }
+  if clear {
+    a.audit_action = ""
+    for f in a.filter { f.set("") }
+  }
+  a.detail = ""
+  a.scroll.put(0.0)
+  audit(a, false, "")
+}
+
 fn audit(a : App, more : Bool, format : String) -> Unit {
   let filters = if more || format != "" {
     if a.events.length() == 0 || more && a.cursor == "" { return }
     a.applied_filters.copy()
   } else {
-    let filters = [("action", q(a.filter[0].text().trim())), ("actor", q(a.filter[1].text().trim()))]
-    for i in 2..<4 {
+    let filters = [("action", q(a.audit_action)), ("actor", q(a.filter[0].text().trim()))]
+    for i in 1..<3 {
       let date = a.filter[i].text().trim()
       if date != "" {
-        match time::Timestamp::parse_rfc3339(date + (if i == 2 { "T00:00:00Z" } else { "T23:59:59Z" })) {
-          Ok(t) => filters.push((if i == 2 { "from" } else { "to" }, q(t.as_second().to_string())))
+        match time::Timestamp::parse_rfc3339(date + (if i == 1 { "T00:00:00Z" } else { "T23:59:59Z" })) {
+          Ok(t) => filters.push((if i == 1 { "from" } else { "to" }, q(t.as_second().to_string())))
           Err(_) => { a.error = tr(a, "dateError"); draw(a); return }
         }
       }
@@ -279,6 +297,18 @@ fn audit(a : App, more : Bool, format : String) -> Unit {
   })
 }
 
+// Refresh the open inspector against the authoritative list, independently of row order.
+fn refresh_record(a : App, kind : String) -> Unit {
+  if a.detail != kind { return }
+  let key = if kind != "members" { "id" } else if str(a.record, "sub") == "" { "email" } else { "sub" }
+  let id = str(a.record, key)
+  for x in records(a) {
+    if id != "" && str(x,key) == id { a.record = x; return }
+  }
+  a.detail = ""
+  a.record = json("{}")
+}
+
 fn load_page(a : App) -> Unit {
   if a.demo_mode { draw(a); return }
   route(a)
@@ -287,17 +317,18 @@ fn load_page(a : App) -> Unit {
       a.info = v
       ask(a, "api", [("path", q("/v1/orgs/" + a.org + "/audit")), ("query", obj([("limit", q("8"))]))], fn(data) { a.recent = rows(data, "events") })
     })
-    "workspaces" => api(a, "/workspaces", fn(v) { a.spaces = rows(v, "workspaces") })
+    "workspaces" => api(a, "/workspaces", fn(v) { a.spaces = rows(v, "workspaces"); refresh_record(a, "workspaces") })
     "members" => api(a, "/members", fn(v) {
-      a.members = rows(v, "members")
+      a.members = rows(v, "members"); refresh_record(a, "members")
       api(a, "/workspaces", fn(w) { a.spaces = rows(w, "workspaces") })
     })
     "stations" => api(a, "/stations", fn(v) {
-      a.stations = rows(v, "stations")
+      a.stations = rows(v, "stations"); refresh_record(a, "stations")
       a.unclaimed = rows(v, "unclaimed")
+      refresh_record(a, "pendingStations")
       api(a, "/workspaces", fn(w) {
         a.spaces = rows(w, "workspaces")
-        api(a, "/provision-keys", fn(k) { a.keys = rows(k, "keys") })
+        api(a, "/provision-keys", fn(k) { a.keys = rows(k, "keys"); refresh_record(a, "keys") })
       })
     })
     "audit" => audit(a, false, "")

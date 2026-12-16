@@ -30,7 +30,7 @@ fn identity(n : view::View, a : App, id : String) -> Unit {
   if id != "" {
     let len = id.length()
     compact(n,fn(r){
-      mono(r,a,if len>16 { id.slice(0,8)+"…"+id.slice(len-4,len) } else { id })
+      mono(r,a,if len>16 { id.slice(0,8)+"..."+id.slice(len-4,len) } else { id })
       comma_ui::icon_button_node(r,comma_icons::outlined_square_behind_square_6,fn(){tr(a,"copy")+" "+id},fn(){copy_value(a,id)},size=comma_ui::Size::Xs,disabled=fn(){locked(a)})
     })
   }
@@ -60,10 +60,8 @@ fn nav(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
   n.gap(comma_tokens::space_md)
   compact(n,fn(r) {
     r.padding((8.0, 0.0, 0.0, 0.0))
-    mark(r, "M2 5h13v5H2z M9 14h13v5H9z M18 5h4v5h-4z M2 14h4v5H2z", c.fg_brand_primary, comma_tokens::space_2xl)
+    mark(r, a.dark, 20.0)
     text(r,a.product,c.text_primary,role=body_type,weight=comma_tokens::weight_medium)
-    r.box(fn(g){g.fill()})
-    comma_ui::icon_button_node(r,comma_icons::outlined_square_behind_square_6,fn(){tr(a,"copy")+" ID"},fn(){copy_value(a,a.org)},size=if a.narrow {comma_ui::Size::Lg}else{comma_ui::Size::Xs})
   })
 
   let names : Array[String] = []
@@ -78,6 +76,12 @@ fn nav(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
     if !a.writing && i>=0 && i<a.orgs.length() { choose(a,str(a.orgs[i],"id"),"overview") }
   },at_start=false)
 
+  compact(n,fn(row){
+    row.padding((8.0,0.0,0.0,0.0))
+    let id=a.org
+    mono(row,a,if id.length()>16 {id.slice(0,8)+"..."+id.slice(id.length()-4,id.length())}else{id})
+    comma_ui::icon_button_node(row,comma_icons::outlined_square_behind_square_6,fn(){tr(a,"copyOrg")},fn(){copy_value(a,id)},size=if a.narrow {comma_ui::Size::Lg}else{comma_ui::Size::Xs})
+  })
   comma_ui::divider_node(n)
   for key in pages {
     if str(a.info,"role")!="auditor" || key=="audit" {
@@ -89,7 +93,9 @@ fn nav(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
   spacer(n,a)
   comma_ui::divider_node(n)
   opts(n,a,layer)
-  command(n,a,tr(a,"logout"),fn(){logout(a)},quiet=true,always=true)
+  comma_ui::button_node(n,fn(){tr(a,"logout")},fn(){logout(a)},leading=comma_icons::outlined_arrow_left,
+    hierarchy=comma_ui::Hierarchy::TertiaryGray,size=if a.narrow {comma_ui::Size::Lg}else{comma_ui::Size::Sm},words=body_type)
+  .pad_xy(8.0,0.0).gap(comma_tokens::space_md).lies_along(view::Lies::Start)
 }
 
 fn opts(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
@@ -135,7 +141,7 @@ fn landing(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
       p.fill().max_width(360.0).gap(12.0)
       compact(p,fn(b){
         b.lies_along(view::Lies::Middle)
-        mark(b,"M2 5h13v5H2z M9 14h13v5H9z M18 5h4v5h-4z M2 14h4v5H2z",c.text_primary,20.0)
+        mark(b, a.dark, 24.0)
         text(b,a.product,c.text_primary,role=heading_type,weight=500)
         text(b,tr(a,"title"),c.text_secondary)
       })
@@ -152,7 +158,7 @@ fn landing(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
         }
       } else {
         text(p,tr(a,a.page),c.text_secondary)
-        if a.page=="none" {command(p,a,tr(a,"logout"),fn(){logout(a)},always=true)}
+        if a.page=="none" {text(p,tr(a,"noOrgHint"),c.text_tertiary);command(p,a,tr(a,"logout"),fn(){logout(a)},always=true)}
       }
       if a.error!="" {caution(p,a.error); if a.page=="loading" {command(p,a,tr(a,"retry"),fn(){start(a)})}}
     })

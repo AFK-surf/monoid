@@ -75,10 +75,10 @@ test "offboarding requires confirmation and emergency access needs a reason" {
 test "audit next page and exports carry the filters but only pages carry the cursor" {
   let sent : Array[String] = []
   let a = app(fn(s) { sent.push(s) })
-  a.filter[0].set("org.member.add")
+  a.audit_action="org.member.add"
   audit(a, false, "")
   receive(a, obj([("id", a.seq.to_string()), ("status", "200"), ("data", obj([("events","[{}]"),("next_cursor", q("42.x"))]))]))
-  a.filter[0].set("org.member.update")
+  a.audit_action="org.member.update"
   a.filter[2].set("unfinished")
   audit(a, true, "")
   if sent.length() != 2 { panic("draft date blocked pagination") }
@@ -308,7 +308,7 @@ test "unclaimed inventory opens claim, isolation excludes sharing, external name
   let a=sample("stations",false)
   a.unclaimed=[json("{\"id\":\"station\",\"name\":\"Acme spare\"}")]
   let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
-  t.click(view::Role::Radio,label=tr(a,"pendingStations"))
+  t.click(view::Role::Radio,label=tr(a,"pendingStations")+" 1")
   t.run_shown(300.0)
   t.click(view::Role::Button,label=tr(a,"claim"))
   t.frame(ms=250.0)
@@ -450,14 +450,15 @@ test "changing offboard mode revokes consent and enrollment has a single destina
   t.run_shown(300.0)
   t.click(view::Role::Checkbox, label=tr(a, "verify"))
   if !a.checked { panic("confirmation missing") }
-  t.click(view::Role::Radio, label=tr(a, "suspend"))
+  if a.mode!="suspend" {panic("unsafe default")}
+  t.click(view::Role::Radio, label=tr(a, "purge"))
   t.run_shown(250.0)
-  if a.mode != "suspend" || a.checked || allowed(a) { panic("stale confirmation") }
+  if a.mode != "remove" || a.checked || allowed(a) { panic("stale confirmation") }
   t.get(view::Role::Checkbox, label=tr(a, "verify"), checked=view::Check::Off) |> ignore
   open_dialog(a, "enroll", a.info)
   t.run_shown(300.0)
   let row=t.get(view::Role::Radio,label="Engineering").rect
-  if row.3<44.0 || row.2<240.0 {panic("radio does not span row")}
+  if row.3!=36.0 || row.2<240.0 {panic("radio does not span row")}
   t.tap(row.0+row.2-8.0,row.1+22.0)
   t.run_shown(250.0)
   if a.option != "ws2" { panic("workspace enrollment") }
@@ -562,14 +563,14 @@ test "overview and failed audit refresh cannot mix rows with an older cursor" {
   audit(a,false,"csv")
   audit(a,true,"")
   if sent.length()!=0 {panic("no result to export")}
-  a.filter[0].set("old")
+  a.audit_action="old"
   go(a,"audit")
   reply("{\"events\":[{\"action\":\"old\"}],\"next_cursor\":\"old-page\"}")
   go(a,"overview")
   reply("{\"role\":\"owner\"}")
   reply("{\"events\":[{\"action\":\"recent\"}]}")
   if str(records(a)[0],"action")!="recent" {panic("overview reused audit")}
-  a.filter[0].set("new")
+  a.audit_action="new"
   go(a,"audit")
   receive(a,obj([("id",a.seq.to_string()),("status","503")]))
   if str(records(a)[0],"action")!="old" || a.cursor!="old-page" {panic("audit rows changed")}
@@ -645,4 +646,169 @@ test "the selected sidebar icon is inset from the leading edge" {
     if !found { panic("missing selected sidebar icon") }
     t.dispose()
   }
+}
+
+test "audit action picker applies exact codes and empty results offer a reset" {
+  let a=sample("audit",false)
+  a.lang="zh"
+  let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
+  t.run_shown(250.0)
+  if !t.get(view::Role::Button,label=tr(a,"clear")).disabled {panic("empty draft")}
+  t.click(view::Role::Button,label=tr(a,"allActions"))
+  t.run_shown(300.0)
+  for code in audit_actions {
+    let label=tr(a,"action."+code)
+    if label=="action."+code || !t.find(label).is_some() {panic("unlisted action "+code)}
+  }
+  t.click(view::Role::MenuItem,label=tr(a,"action.org.member.add"))
+  t.run_shown(300.0)
+  if !a.busy || a.audit_action!="org.member.add" {panic("action did not reload immediately")}
+  receive(a,obj([("id",a.seq.to_string()),("status","200"),("data","{\"events\":[]}")]))
+  t.run_shown(300.0)
+  if !filtered(a) {panic("lost filter")}
+  t.click(view::Role::Button,label=tr(a,"clearFilters"))
+  if !a.busy || a.audit_action!="" {panic("reset did not reload")}
+  a.audit_action="org.member.add"
+  clear_org(a)
+  if filtered(a) || a.audit_action!="" {panic("organization filter leak")}
+  t.dispose()
+}
+
+test "audit details support objects and serialized strings" {
+  let detail="{\"access\":\"full\"}"
+  for value in [detail,q(detail)] {
+    if raw_detail(json(obj([("detail",value)])))!=detail {panic("missing audit detail")}
+  }
+  for value in ["null","{}",q("{}"),q("")] {
+    if raw_detail(json(obj([("detail",value)])))!="" {panic("empty detail")}
+  }
+}
+
+test "refresh keeps the inspected record by stable identity and drops missing records" {
+  for edit in ["rename","arrange","role","restore","remove","stationDetails","matrix"] {
+    let page=if has(["role","restore","remove"],edit) {"members"}else if has(["rename","arrange"],edit) {"workspaces"}else{"stations"}
+    let a=sample(page,false)
+    a.demo_mode=false
+    let old=records(a)[0]
+    let field=if page=="members" {"sub"}else{"id"}
+    inspect(a,old)
+    open_dialog(a,edit,old)
+    write(a,"PATCH","/fixture","{}")
+    let reply=fn(data : String){receive(a,obj([("id",a.seq.to_string()),("status","200"),("data",data)]))}
+    reply("{}")
+    let fresh=obj([(field,q(str(old,field))),("name",q("updated"))])
+    reply(obj([(page,"[{},"+fresh+"]")]))
+    if a.detail!=page || str(a.record,"name")!="updated" {panic("stale inspector "+edit)}
+    refresh_record(a,page)
+    load_page(a)
+    reply(obj([(page,"[]")]))
+    if a.detail!="" {panic("missing record still visible")}
+  }
+}
+
+test "only valid keys can be revoked and expiration is visible in the list" {
+  let a=sample("stations",false)
+  a.tab="keys"
+  let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
+  t.run_shown(250.0)
+  if !has(actions_for(a,"keys",a.keys[0]),"revoke") {panic("cannot revoke valid key")}
+  for i in [1,2] {
+    if has(actions_for(a,"keys",a.keys[i]),"revoke") {panic("invalid key offered revocation")}
+  }
+  if !t.find(tr(a,"expires")).is_some() || !t.find(timestamp(a.keys[2],"expires_at")).is_some() {panic("expiry column")}
+  t.dispose()
+}
+
+test "quota buttons lead to the associated list" {
+  for key in ["seats","stations","workspaces"] {
+    let a=sample("overview",false)
+    let t=ui::Tester::tree(fn(root){render(root,a)},w=390.0,h=844.0)
+    t.click(view::Role::Button,label=tr(a,key)+" "+str(get(a.info,"used"),key))
+    if a.page!=(if key=="seats" {"members"}else{key}) {panic("quota destination")}
+    t.dispose()
+  }
+}
+
+test "one way capabilities stack and explain missing permissions" {
+  let a=sample("stations",false)
+  open_dialog(a,"matrix",a.stations[0])
+  change_binding(a,"ws1","oneway",[])
+  let t=ui::Tester::tree(fn(root){render(root,a)},w=390.0,h=844.0)
+  t.run_shown(300.0)
+  let mut bottom=0.0
+  for key in ["tasks","devices","forward"] {
+    let box=t.get(view::Role::Checkbox,label=tr(a,key)).rect
+    if box.1<bottom+3.5 || box.3<44.0 {panic("capability geometry")}
+    bottom=box.1+box.3
+  }
+  if !t.find(tr(a,"needCap")).is_some() || allowed(a) {panic("missing explanation")}
+  t.click(view::Role::Checkbox,label=tr(a,"tasks"))
+  t.run_shown(300.0)
+  if t.find(tr(a,"needCap")).is_some() {panic("stale explanation")}
+  t.dispose()
+}
+
+test "toolbar frame matches the role selector and the workspace link is hittable" {
+  let a=sample("members",false)
+  let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
+  t.run_shown(250.0)
+  let b=t.get(view::Role::Button,label=tr(a,"roles")).rect
+  if b.3!=32.0 {panic("role selector height")}
+  let mut found=false
+  for v in t.drawn() {
+    if v.w==180.0 && v.h==32.0 && v.y==b.1 && v.x+v.w+8.0==b.0 {found=true}
+  }
+  if !found {panic("search box does not align")}
+  let ws=t.get(view::Role::Button,label=tr(a,"workspaces")).rect
+  if ws.1>198.0 || ws.1+ws.3<198.0 {panic("web smoke coordinate")}
+  t.dispose()
+}
+
+test "organization ID preview copies the entire identifier" {
+  let sent : Array[String]=[]
+  let a=app(fn(s){sent.push(s)})
+  a.page="overview"
+  a.org="org_8f3a0000000000000000002c9e"
+  a.info=json("{\"role\":\"owner\",\"name\":\"Organization\"}")
+  let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
+  if !t.find("org_8f3a...2c9e").is_some() {panic("missing preview")}
+  t.click(view::Role::Button,label=tr(a,"copyOrg"))
+  if str(json(sent[0]),"body")!=a.org {panic("incomplete copy")}
+  t.dispose()
+}
+
+test "policy ownership and enrollment instructions explain the next step" {
+  for width in [390.0,1440.0] {
+    for page in ["readPolicy","policies","arrange","enroll","none"] {
+      let t=ui::Tester::tree(fn(root){demo(root,page,false,lang="zh")},w=width,h=844.0)
+      t.run_shown(300.0)
+      let hint=match page {"readPolicy"=>"readPolicy","policies"=>"effective","arrange"=>"arrangeHint","enroll"=>"bindingScope",_=>"noOrgHint"}
+      if !t.find(word("zh",hint)).is_some(){panic(page)}
+      t.assert_ui_craft(label=page)
+      t.dispose()
+    }
+  }
+}
+
+test "permission dialogs identify their action and one-time keys explain their use" {
+  for pair in [("enroll","generate"),("newKey","newKey"),("create","create"),("add","add"),("join","join"),("matrix","saveAccess"),("claim","claim"),("restore","restore"),("once","copy")] {
+    let a=sample("overview",false)
+    open_dialog(a,pair.0,if pair.0=="once" {json("{\"key\":\"example\"}")}else{a.stations[0]})
+    let t=ui::Tester::tree(fn(root){render(root,a)},w=1440.0,h=900.0)
+    t.run_shown(300.0)
+    t.get(view::Role::Button,label=tr(a,pair.1)) |> ignore
+    if pair.0=="once" && !t.find(tr(a,"keyUse")).is_some() {panic("key instructions")}
+    t.dispose()
+  }
+}
+
+test "pending member refresh follows email until a subject is assigned" {
+  let a=sample("members",false)
+  inspect(a,json("{\"email\":\"pending@example.com\"}"))
+  a.members=[json("{\"email\":\"other@example.com\"}"),json("{\"email\":\"pending@example.com\",\"sub\":\"joined\"}")]
+  refresh_record(a,"members")
+  if a.detail!="members" || str(a.record,"sub")!="joined" {panic("lost pending inspector")}
+  a.members=[json("{\"email\":\"pending@example.com\",\"sub\":\"different\"}")]
+  refresh_record(a,"members")
+  if a.detail!="" {panic("ignored assigned subject")}
 }

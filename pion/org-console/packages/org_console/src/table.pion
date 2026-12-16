@@ -62,7 +62,7 @@ fn actions_for(a : App,kind : String,x : codec::Json) -> Array[String] {
     "members"=>if str(x,"sub")=="" {["withdraw"]}else if str(x,"role")=="owner" && str(a.info,"role")!="owner" {[]}else if str(x,"status")=="suspended" {["restore","role","offboard"]}else{["role","offboard"]}
     "stations"=>["matrix","stationDetails","release"]
     "pendingStations"=>["claim"]
-    "keys"=>if str(x,"revoked_at")=="" {["revoke"]}else{[]}
+    "keys"=>if key_status(x,ui::wall_ms()/1000.0)=="valid" {["revoke"]}else{[]}
     _=>[]
   }
 }
@@ -109,8 +109,8 @@ fn columns(a : App) -> Array[(String,Double)] {
     "members"=>[("email",0.0),("role",96.0),("workspaces",220.0),("status",88.0)]
     "stations"=>[("station",0.0),("ver",104.0),("activity",168.0),("bindings",220.0)]
     "pendingStations"=>[("station",0.0),("id",0.0)]
-    "keys"=>[("name",0.0),("prefix",200.0),("status",100.0)]
-    _=>if a.page=="audit" {[("time",168.0),("action",0.0),("actor",0.0),("target",0.0)]}else{[("action",0.0),("actor",0.0),("target",0.0),("time",168.0)]}
+    "keys"=>[("name",0.0),("prefix",180.0),("expires",168.0),("status",96.0)]
+    _=>[("action",0.0),("actor",0.0),("target",0.0),("time",168.0)]
   }
 }
 
@@ -125,7 +125,7 @@ fn cells(r : view::View,a : App,x : codec::Json,header : Bool) -> Unit {
   r.row(true).lines_up(view::Along::Middle).gap(12.0).fill().min_width(0.0)
   for spec in columns(a) {
     let k=spec.0
-    let date=k=="time" || k=="activity"
+    let date=k=="expires" || k=="time" || k=="activity"
     r.box(fn(col){
       col.row(true).lines_up(view::Along::Middle).gap(4.0).min_width(0.0)
       if spec.1==0.0 {col.fill()}else{col.width(spec.1).rigid()}
@@ -137,6 +137,7 @@ fn cells(r : view::View,a : App,x : codec::Json,header : Bool) -> Unit {
         let key=has(["action","workspace","email","name","station"],k)
         if (k=="bindings" || a.tight && k=="station") && warned(x) {comma_ui::icon_node(col,comma_icons::outlined_exclamation_triangle,16.0,fn(){c.fg_warning_primary})}
         single(col,value_of(a,x,k),if key {c.text_primary}else if k=="status" && str(x,"status")=="suspended" {c.utility_warning_700}else{c.text_secondary},small=date,strong=key)
+        if k=="email" && str(x,"name")!="" {single(col,str(x,"name"),c.text_tertiary,small=true)}
         if k=="station" && str(x,"isolated")=="true" {single(col,tr(a,"isolatedTag"),c.text_tertiary,small=true)}
       }
     })
@@ -151,7 +152,7 @@ fn table(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
   for x in records(a) {
     if kind=="stations" && a.warnings && !warned(x) {continue}
     if kind=="members" && a.role_filter!="" && a.role_filter!=str(x,"role") {continue}
-    if query!="" && !fold_query(title_of(a,kind,x)+" "+str(x,"id")+" "+str(x,"prefix")).contains(query) {continue}
+    if query!="" && !fold_query(title_of(a,kind,x)+" "+str(x,"name")+" "+str(x,"id")+" "+str(x,"prefix")).contains(query) {continue}
     data.push(x)
   }
   n.box(fn(list){
@@ -161,7 +162,9 @@ fn table(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
       compact(list,fn(h){h.height(32.0).gap(0.0);h.box(fn(cols){cells(cols,a,a.info,true)});h.box(fn(end){end.width(tail).rigid()})})
       comma_ui::divider_node(list)
     }
-    if data.length()==0 && !a.busy {list.box(fn(empty){empty.center().height(160.0);text(empty,tr(a,"empty"),c.text_tertiary)})}
+    if data.length()==0 && !a.busy {list.box(fn(empty){empty.center().height(160.0).gap(8.0)
+      text(empty,tr(a,"empty"),c.text_tertiary)
+      if a.page=="audit" && kind=="events" && filtered(a) {command(empty,a,tr(a,"clearFilters"),fn(){apply_filters(a,true)})}})}
     for i in 0..<data.length() {
       let x=data[i]
       let name=title_of(a,kind,x)
@@ -174,11 +177,19 @@ fn table(n : view::View,a : App,layer : comma_ui::Layer) -> Unit {
             b.row(true).fill().lines_up(view::Along::Middle).height(64.0)
             b.box(fn(stack){
               stack.fill().gap(2.0)
-              single(stack,if kind=="stations" && str(x,"isolated")=="true" {name+" ("+tr(a,"isolatedTag")+")"}else{name},c.text_primary,strong=true)
+              compact(stack,fn(first){
+                single(first,name,c.text_primary,strong=true)
+                if kind=="stations" && str(x,"isolated")=="true" {single(first,tr(a,"isolatedTag"),c.text_tertiary,small=true)}
+                if kind=="members" && str(x,"name")!="" {single(first,str(x,"name"),c.text_tertiary,small=true)}
+              })
               compact(stack,fn(meta){
                 if kind=="stations" && warned(x) {comma_ui::icon_node(meta,comma_icons::outlined_exclamation_triangle,16.0,fn(){c.fg_warning_primary})}
-                let pair=match kind {"members"=>("role","status"),"stations"=>("ver","bindings"),"workspaces"=>("owner","hub"),"events"=>("actor","time"),"keys"=>("prefix","status"),_=>("id","workspaces")}
-                for k in [pair.0,pair.1] {single(meta,value_of(a,x,k),c.text_tertiary,small=true)}
+                let pair=match kind {"members"=>("role","status"),"stations"=>("ver","bindings"),"workspaces"=>("owner","hub"),"events"=>if a.page=="overview" {("target","actor")}else{("actor","time")},"keys"=>("prefix","status"),_=>("id","workspaces")}
+                let right=(if pair.1=="hub" {tr(a,"hub")+" "}else{""})+value_of(a,x,pair.1)
+                let left=value_of(a,x,pair.0)
+                if left!="" {single(meta,left,c.text_tertiary,small=true)}
+                if left!="" && right!="" {single(meta,"·",c.text_tertiary,small=true)}
+                if right!="" {single(meta,right,c.text_tertiary,small=true)}
               })
             })
             comma_ui::icon_node(b,comma_icons::outlined_chevron_right_small,20.0,fn(){c.text_tertiary}).margin((0.0,0.0,0.0,22.0))
@@ -203,6 +214,27 @@ fn prop(n : view::View,label : String,value : String) -> Unit {
     row.box(fn(b){b.width(104.0);text(b,label,c.text_tertiary,role=comma_tokens::type_mini)})
     row.box(fn(v){v.fill();text(v,if value=="" {"—"}else{value},c.text_primary)})
   })
+}
+
+fn raw_detail(x : codec::Json) -> String {
+  let value = match get(x,"detail") {
+    codec::Json::Null => ""
+    codec::Json::String(s) => s.trim()
+    other => other.stringify()
+  }
+  if value=="{}" || value=="null" {""}else{value}
+}
+
+fn event_detail(n : view::View,a : App,x : codec::Json) -> Unit {
+  let c=page_colors()
+  comma_ui::divider_node(n)
+  text(n,tr(a,"eventCode"),c.text_primary,weight=500)
+  mono(n,a,str(x,"action"))
+  let detail=raw_detail(x)
+  if detail!="" {
+    text(n,tr(a,"changes"),c.text_primary,weight=500)
+    mono(n,a,detail)
+  }
 }
 
 fn inspector(panel : view::View,a : App) -> Unit {
@@ -240,7 +272,7 @@ fn inspector(panel : view::View,a : App) -> Unit {
         }
         let fields=match kind {"workspaces"=>["members","stations","hub"],"stations"=>["ver","activity"],"keys"=>["prefix","status","expires"],"members"=>["role","status"],"events"=>["actor","target","time"],_=>[]}
         for key in fields {prop(p,tr(a,key),value_of(a,x,key))}
-        if kind=="events" {mono(p,a,str(x,"action"));mono(p,a,str(x,"detail"))}
+        if kind=="events" {event_detail(p,a,x)}
         if kind=="stations" {
           prop(p,tr(a,"isolation"),tr(a,if str(x,"isolated")=="true" {"isolatedTag"}else{"notMarked"}))
           comma_ui::divider_node(p)
@@ -255,6 +287,12 @@ fn inspector(panel : view::View,a : App) -> Unit {
           if warned(x) {caution(p,tr(a,"risk"))}
         }
         for owner in rows(x,"owners") {prop(p,tr(a,"owner"),str(owner,"email"))}
+        if kind=="members" {
+          for key in actions_for(a,kind,x) {if !danger(key) {action(p,a,key,x)}}
+          comma_ui::divider_node(p)
+          text(p,tr(a,"membership"),c.text_primary,weight=500)
+          if rows(x,"workspaces").length()==0 {text(p,tr(a,"empty"),c.text_tertiary)}
+        }
         for w in rows(x,"workspaces") {
           compact(p,fn(r){
             r.lines_up(view::Along::Start)
@@ -264,7 +302,7 @@ fn inspector(panel : view::View,a : App) -> Unit {
             }
           })
         }
-        for key in actions_for(a,kind,x) {if !danger(key) {action(p,a,key,x)}}
+        if kind!="members" {for key in actions_for(a,kind,x) {if !danger(key) {action(p,a,key,x)}}}
       })
       for key in actions_for(a,kind,x) {
         if danger(key) {comma_ui::divider_node(content);content.box(fn(foot){foot.rigid().pad(16.0);action(foot,a,key,x)})}

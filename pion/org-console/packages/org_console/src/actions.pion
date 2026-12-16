@@ -17,11 +17,12 @@ fn write(a : App, method : String, path : String, body : String) -> Unit {
   let args = [("method", q(method)), ("path", q("/v1/orgs/" + a.org + path))]
   if body != "" { args.push(("body", body)) }
   ask(a, "api", args, fn(data) {
+    let change = a.dialog
     close(a)
     if str(data, "key") != "" || str(data, "install") != "" {
       open_dialog(a, "once", data)
     } else {
-      a.detail = ""
+      if has(["delete","release","offboard","withdraw","revoke"],change) { a.detail = ""; a.record = json("{}") }
       a.feedback = tr(a,"saved")
       if a.page=="audit" && a.tab=="policies" { api(a,"",fn(v){ a.info=v }) } else { load_page(a) }
     }
