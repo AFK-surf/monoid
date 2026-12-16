@@ -40,23 +40,25 @@ fn kpt_served(s : String) -> Bool { s.length() % 2 == 0 }
 fn kpt_make(db_id : Int, address : String, profs : Array[base_codec::Json], lang : String, key : String, previous : Option[PreparedProfiles]) -> (PreparedProfiles, Int) {
   let made = [0]
   let decorate = fn(p : base_codec::Json) -> base_codec::Json { made[0] += 1; p }
-  let (items, texts, digests, _) = prepare_profile_items(db_id, address, profs, lang, key, kpt_served, decorate, previous)
-  (PreparedProfiles::{ db_id, address, key, profiles: profs, items, item_texts: texts, item_digests: digests, rows_digest: rows_digest_of(digests) }, made[0])
+  let (texts, digests, _) = prepare_profile_items(db_id, address, profs, lang, key, kpt_served, decorate, previous)
+  (PreparedProfiles::{ db_id, address, key, profiles: profs, item_texts: texts, item_digests: digests, rows_digest: rows_digest_of(digests) }, made[0])
 }
 
 fn kpt_same_as_whole(p : PreparedProfiles, lang : String, what : String) -> Unit {
   let (whole, _) = kpt_make(p.db_id, p.address, p.profiles, lang, p.key, None)
   let rows = rows_text_of(p.item_texts)
-  let whole_rows = base_codec::json_stringify(base_codec::json_arr(whole.items))
+  let items : Array[base_codec::Json] = []
+  for profile in p.profiles { items.push(prepare_profile(p.address, profile, lang, kpt_served)) }
+  let whole_rows = base_codec::json_stringify(base_codec::json_arr(items))
   kpt_must(rows == whole_rows, what + ": rows")
-  kpt_must(rows == base_codec::json_stringify(base_codec::json_arr(p.items)), what + ": rows of its items")
+  kpt_must(rows == rows_text_of(whole.item_texts), what + ": rows made whole")
   let digest = rows_digest_of(p.item_digests)
   kpt_must(digest == rows_digest_of(whole.item_digests) && digest == whole.rows_digest, what + ": digest")
   kpt_must(Some(digest) == profile_rows_digest(rows), what + ": digest of the rows' items")
   kpt_must(digest.length() == 64 && digest != crypto::sha256_hex(rows.to_bytes()), what + ": digest is 64 hex digits, never the rows' whole")
-  kpt_must(p.items.length() == p.item_texts.length() && p.items.length() == p.profiles.length() && p.items.length() == p.item_digests.length(), what + ": lengths")
-  for i in 0..<p.items.length() {
-    kpt_must(p.item_texts[i] == base_codec::json_stringify(p.items[i]), what + ": text " + i.to_string())
+  kpt_must(items.length() == p.item_texts.length() && items.length() == p.profiles.length() && items.length() == p.item_digests.length(), what + ": lengths")
+  for i in 0..<items.length() {
+    kpt_must(p.item_texts[i] == base_codec::json_stringify(items[i]), what + ": text " + i.to_string())
     kpt_must(p.item_digests[i] == crypto::sha256(p.item_texts[i].to_bytes()), what + ": item digest " + i.to_string())
   }
 }
@@ -75,7 +77,7 @@ test "kept profiles: rows of texts kept are the bytes of the rows made whole" {
   let (p1, made1) = kpt_make(1, addr, one, "en", key, Some(first))
   kpt_must(made1 == 1, "one patched made once: " + made1.to_string())
   for i in 0..<50 {
-    if i != 17 { kpt_must(physical_equal(p1.items[i], first.items[i]) && physical_equal(p1.item_texts[i], first.item_texts[i]), "kept " + i.to_string()) }
+    if i != 17 { kpt_must(physical_equal(p1.item_digests[i], first.item_digests[i]) && physical_equal(p1.item_texts[i], first.item_texts[i]), "kept " + i.to_string()) }
   }
   kpt_same_as_whole(p1, "en", "one patched")
   // (every one replaced)
@@ -95,11 +97,11 @@ test "kept profiles: rows of texts kept are the bytes of the rows made whole" {
   let (ps, made_s) = kpt_make(1, addr, shrunk, "en", key, Some(pg))
   kpt_must(made_s == 0, "shrunk")
   kpt_same_as_whole(ps, "en", "shrunk")
-  // (moved: each at another place is made again)
+  // (moved: each keeps its text at its new position)
   let moved : Array[base_codec::Json] = [ps.profiles[1], ps.profiles[0]]
   for i in 2..<30 { moved.push(ps.profiles[i]) }
   let (pm, made_m) = kpt_make(1, addr, moved, "en", key, Some(ps))
-  kpt_must(made_m == 2, "moved")
+  kpt_must(made_m == 0, "moved")
   kpt_same_as_whole(pm, "en", "moved")
   // (another language, key, station or database: made whole)
   let (pl, made_l) = kpt_make(1, addr, pm.profiles, "zh", "pion/1/zh/accounts-v6", Some(pm))
@@ -112,12 +114,12 @@ test "kept profiles: rows of texts kept are the bytes of the rows made whole" {
   kpt_must(made_d == 30, "another database")
   kpt_same_as_whole(pd, "zh", "another database")
   // (texts shorter than the items, as nothing makes: never read past them)
-  let short = PreparedProfiles::{ db_id: 2, address: "ws/st2", key: "pion/1/zh/accounts-v6", profiles: pd.profiles, items: pd.items, item_texts: [], item_digests: pd.item_digests, rows_digest: pd.rows_digest }
+  let short = PreparedProfiles::{ db_id: 2, address: "ws/st2", key: "pion/1/zh/accounts-v6", profiles: pd.profiles, item_texts: [], item_digests: pd.item_digests, rows_digest: pd.rows_digest }
   let (pt, made_t) = kpt_make(2, "ws/st2", pd.profiles, "zh", "pion/1/zh/accounts-v6", Some(short))
   kpt_must(made_t == 30, "no texts kept")
   kpt_same_as_whole(pt, "zh", "no texts kept")
   // (digests shorter than the texts, as nothing makes: never read past them)
-  let undigested = PreparedProfiles::{ db_id: 2, address: "ws/st2", key: "pion/1/zh/accounts-v6", profiles: pt.profiles, items: pt.items, item_texts: pt.item_texts, item_digests: [], rows_digest: pt.rows_digest }
+  let undigested = PreparedProfiles::{ db_id: 2, address: "ws/st2", key: "pion/1/zh/accounts-v6", profiles: pt.profiles, item_texts: pt.item_texts, item_digests: [], rows_digest: pt.rows_digest }
   let (pu, made_u) = kpt_make(2, "ws/st2", pt.profiles, "zh", "pion/1/zh/accounts-v6", Some(undigested))
   kpt_must(made_u == 30, "no digests kept")
   kpt_same_as_whole(pu, "zh", "no digests kept")
@@ -162,4 +164,38 @@ test "kept profiles: the rows' digest moves with any item, and with none moved i
   // (back as it was, of what one moved left)
   let (d_back, _) = kpt_digest(base, Some(p_one))
   kpt_must(d_back == d0, "back as it was")
+}
+
+test "profile reuse checks array boundaries and all JSON tokens" {
+  let value = "{\"a\":[1e-2, true, false, null, {\"v\":\"\\u0041\"}]}"
+  let escaped = base_codec::json_stringify(base_codec::json_str(",[]{}\"\\"))
+  match split_json_array_items(" \n[ " + escaped + ", " + value + ", -12.5E+3 ]\t") {
+    Some(xs) => kpt_must(xs.length() == 3 && xs[0] == escaped && xs[1] == value && xs[2] == "-12.5E+3", "exact slices")
+    None => panic("valid array")
+  }
+  kpt_must(split_json_array_items(" [ ] ").unwrap_or(["bad"]).length() == 0, "empty")
+  let mut deep = "0"
+  for i in 0..<80 { deep = "[" + deep + "]" }
+  kpt_must(split_json_array_items(deep).is_some(), "nested arrays")
+  for bad in ["", "null", "[", "]", "[1", "[1,]", "[,1]", "[1 2]", "[1]x", "[[}]", "[{]", "[{1:2}]", "[{\"a\":}]", "[{\"a\" 1}]", "[{\"a\":1,}]", "[tru]", "[1e]", "[00]", "[-]", "[.1]", "[1.]", "[\"\\q\"]", "[\"\\u123x\"]", "[\"x\n\"]", "[\"x\\", "[\"x]"] {
+    kpt_must(split_json_array_items(bad).is_none(), "accepted " + bad)
+  }
+}
+
+test "profile reuse keeps moved items but never their previous order digest" {
+  let a = kpt_profile(1, "a")
+  let b = kpt_profile(1, "b")
+  let c = base_codec::json_obj([("name", base_codec::json_str("no id"))])
+  let initial = [a, b, c]
+  let (old, _) = kpt_make(1, "ws/a", initial, "en", "key", None)
+  let identity = fn(p : base_codec::Json) -> base_codec::Json { p }
+  let (_, _, same) = prepare_profile_items(1, "ws/a", initial, "en", "key", kpt_served, identity, Some(old))
+  kpt_must(same, "same positions")
+  for ps in [[b, c, a], [c, b], [kpt_profile(2, "d"), a, b, c]] {
+    let (kept, made) = kpt_make(1, "ws/a", ps, "en", "key", Some(old))
+    let (_, _, all_taken) = prepare_profile_items(1, "ws/a", ps, "en", "key", kpt_served, identity, Some(old))
+    kpt_must(!all_taken && kept.rows_digest != old.rows_digest, "new order")
+    kpt_must(made == (if ps.length() == 4 { 1 } else { 0 }), "only the inserted item")
+    kpt_same_as_whole(kept, "en", "moved")
+  }
 }

@@ -12,6 +12,7 @@ import "present"
 import "protocol"
 import "sql"
 import "store"
+import "views"
 
 /// The overview's text as last written here, field by field, of database `db_id` while this station's `overview`
 /// row's generation (`store::station_overview_row_gen_sync`) stood at `gen`: the row holds them joined as written;
@@ -27,21 +28,34 @@ pub struct OverviewJsonKept {
 /// Whether `a` and `b` are written as the same JSON text (`base_codec::json_stringify`): numbers by their text, an
 /// object's keys in their order. `protocol::json_equal` reads numbers as doubles alone.
 fn json_text_same(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  json_exact_eq(a, b, text_only=true)
+}
+
+/// Profiles feed both number readers and text writers. Keep the original number bits and token, including negative zero.
+fn json_exact_eq(a : base_codec::Json, b : base_codec::Json, text_only : Bool = false) -> Bool {
   if physical_equal(a, b) {
     return true
   }
   match (a, b) {
     (base_codec::Json::Null, base_codec::Json::Null) => true
     (base_codec::Json::Bool(x), base_codec::Json::Bool(y)) => x == y
-    (base_codec::Json::Num(_, rx), base_codec::Json::Num(_, ry)) =>
-    if rx.length() > 0 && ry.length() > 0 { rx == ry } else { base_codec::json_stringify(a) == base_codec::json_stringify(b) }
+    (base_codec::Json::Num(x, rx), base_codec::Json::Num(y, ry)) =>
+    if !text_only {
+      x.to_bits() == y.to_bits() && rx == ry
+    } else if rx == ry && x == y {
+      true
+    } else if rx.length() > 0 && ry.length() > 0 {
+      rx == ry
+    } else {
+      base_codec::json_num_repr(x, rx) == base_codec::json_num_repr(y, ry)
+    }
     (base_codec::Json::Str(x), base_codec::Json::Str(y)) => x == y
     (base_codec::Json::Arr(xs), base_codec::Json::Arr(ys)) => {
       if xs.length() != ys.length() {
         return false
       }
       for i in 0..<xs.length() {
-        if !json_text_same(xs[i], ys[i]) { return false }
+        if !json_exact_eq(xs[i], ys[i], text_only~) { return false }
       }
       true
     }
@@ -50,7 +64,7 @@ fn json_text_same(a : base_codec::Json, b : base_codec::Json) -> Bool {
         return false
       }
       for i in 0..<xf.length() {
-        if xf[i].0 != yf[i].0 || !json_text_same(xf[i].1, yf[i].1) { return false }
+        if xf[i].0 != yf[i].0 || !json_exact_eq(xf[i].1, yf[i].1, text_only~) { return false }
       }
       true
     }
@@ -248,61 +262,43 @@ fn overview_text_diff(
   (diff, order_same, false, interned)
 }
 
-fn profile_id_is(p : base_codec::Json, id : String) -> Bool {
-  match base_codec::json_get(p, "id") {
-    Some(base_codec::Json::Str(x)) => x == id
-    _ => false
+/// Take an unchanged item at its old position first. Only a mismatch needs the other positions of its id.
+fn reuse_unchanged_profiles(prev : base_codec::Json, next : base_codec::Json) -> base_codec::Json {
+  if physical_equal(prev, next) { return prev }
+  match (prev, next) {
+    (base_codec::Json::Arr(old), base_codec::Json::Arr(ps)) => {
+      let index : Array[Map[String, Array[Int]]] = []
+      let out : Array[base_codec::Json] = Array::with_capacity(ps.length())
+      let mut same = old.length() == ps.length()
+      for i in 0..<ps.length() {
+        let p = ps[i]
+        if i < old.length() && json_exact_eq(old[i], p) {
+          out.push(old[i])
+          continue
+        }
+        same = false
+        let mut taken = p
+        for j in views::profile_positions(old, p, index) {
+          if j != i && json_exact_eq(old[j], p) {
+            taken = old[j]
+            break
+          }
+        }
+        out.push(taken)
+      }
+      if same { prev } else { base_codec::json_arr(out) }
+    }
+    _ => next
   }
 }
 
-/// Whether `v` is written as `w` is (`json_text_same`), and `v` as taken: `w` itself where it is; else `v`, a
-/// `profiles` list of each profile written as one of `w`'s taken as that one (at its place, else the first of its
-/// `id`), the rest as told.
 fn intern_overview_field(k : String, w : base_codec::Json, v : base_codec::Json) -> (Bool, base_codec::Json) {
-  if physical_equal(w, v) {
-    return (true, w)
+  if physical_equal(w, v) { return (true, w) }
+  if k == "profiles" && w is base_codec::Json::Arr(_) && v is base_codec::Json::Arr(_) {
+    let taken = reuse_unchanged_profiles(w, v)
+    return (physical_equal(w, taken), taken)
   }
-  match (w, v) {
-    (base_codec::Json::Arr(olds), base_codec::Json::Arr(ps)) if k == "profiles" => {
-      let out : Array[base_codec::Json] = Array::with_capacity(ps.length())
-      let mut moved = olds.length() != ps.length()
-      let by_id : Array[Map[String, base_codec::Json]] = []
-      for i in 0..<ps.length() {
-        let p = ps[i]
-        if i < olds.length() && json_text_same(olds[i], p) {
-          out.push(olds[i])
-          continue
-        }
-        moved = true
-        let mut found : Option[base_codec::Json] = None
-        match base_codec::json_get(p, "id") {
-          // (the one at its place of its id, read already: no other taken)
-          Some(base_codec::Json::Str(id)) if i < olds.length() && profile_id_is(olds[i], id) => ()
-          Some(base_codec::Json::Str(id)) if olds.length() > 0 => {
-            if by_id.length() == 0 {
-              let m : Map[String, base_codec::Json] = Map::new()
-              for o in olds {
-                match base_codec::json_get(o, "id") {
-                  Some(base_codec::Json::Str(oid)) => if !m.contains(oid) { m.set(oid, o) }
-                  _ => ()
-                }
-              }
-              by_id.push(m)
-            }
-            match by_id[0].get(id) {
-              // (the one at its place, read already, not read again)
-              Some(o) => if !(i < olds.length() && physical_equal(o, olds[i])) && json_text_same(o, p) { found = Some(o) }
-              None => ()
-            }
-          }
-          _ => ()
-        }
-        out.push(found.unwrap_or(p))
-      }
-      if moved { (false, base_codec::Json::Arr(out)) } else { (true, w) }
-    }
-    _ => if json_text_same(w, v) { (true, w) } else { (false, v) }
-  }
+  if json_text_same(w, v) { (true, w) } else { (false, v) }
 }
 
 fn readings_text_same(a : Array[(String, base_codec::Json)], b : Array[(String, base_codec::Json)]) -> Bool {
