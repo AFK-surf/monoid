@@ -2286,7 +2286,9 @@ fn subchats_sheet_group_head_node(b : view::View, label : () -> String, icon : S
         |> ignore
       }, loc="src/sfapp/sheets.pion@stillfail")
       |> ignore
-      k.show(at_once=true, line, fn(l) { sf::style_node(l, fn() { subchats_head_rule() }, loc="src/sfapp/sheets.pion@stillfail") }, loc="src/sfapp/sheets.pion@stillfail")
+      if !sf::comma_look_now() {
+        k.show(at_once=true, line, fn(l) { sf::style_node(l, fn() { subchats_head_rule() }, loc="src/sfapp/sheets.pion@stillfail") }, loc="src/sfapp/sheets.pion@stillfail")
+      }
     }, loc="src/sfapp/sheets.pion@stillfail")
   }, loc="src/sfapp/sheets.pion@stillfail")
   |> ignore
@@ -2303,7 +2305,9 @@ fn subchats_sheet_more_node(b : view::View, sheet : SubchatsSheet) -> Unit {
   }
   let words = fn() { sfpages::subchats_more_words(past(), (sheet.more_now)()) }
   sf::card_piece_node(b, fn() { sf::CardFoot }, fn(k) {
-    k.box(fn(l) { sf::style_node(l, fn() { subchats_more_line() }, loc="src/sfapp/sheets.pion@stillfail") }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
+    if !sf::comma_look_now() {
+      k.box(fn(l) { sf::style_node(l, fn() { subchats_more_line() }, loc="src/sfapp/sheets.pion@stillfail") }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
+    }
     sf::action_box_node(k, words, fn(_) { (sheet.toggle_more)() }, expanded=sheet.more_now, fn(h) {
       sf::style_node(h, fn() { sf::quiet_row_middle.then(sf::list_row_in(.Side)) }, loc="src/sfapp/sheets.pion@stillfail")
       h.radius(.Is(sf::look_corner(sf::quiet_row_corner)), loc="src/sfapp/sheets.pion@stillfail") |> ignore

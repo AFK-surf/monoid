@@ -114,3 +114,52 @@ test "card pieces out of Comma's look, wide in a panel and narrow: the card's gr
     panic("card pieces: " + fails.join("; "))
   }
 }
+
+///|
+test "panel card pieces clip a single rim and rule only the joins in Comma" {
+  let fails : Array[String] = []
+  for comma in [false, true] {
+    for dark in [false, true] {
+      for piece in [CardTop, CardBetween, CardFoot, CardWhole] {
+        let top = piece == CardTop || piece == CardWhole
+        let foot = piece == CardFoot || piece == CardWhole
+        let at = "comma \{comma} dark \{dark} top \{top} foot \{foot}"
+        let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=390.0, h=200.0, dark=dark, platform=2)
+        ui::set_view_app(fn(root) {
+          set_comma_look(comma)
+          set_dark(Some(dark))
+          panel_in_lend(root, .Narrow, sheet_panel_sides, sides=0.0)
+          card_piece_node(root, fn() { piece }, fn(row) {
+            cp_fail(fails, row.lent(rows_ruled_lent).unwrap_or(false) == comma, at + " rule ownership")
+            row.height(.Is(Some(48.0))) |> ignore
+          })
+        }, theme=ui_theme_now)
+        t.draw()
+        let boxes = t.boxes_held()
+        let cards = collections::arr_filter(boxes, fn(b) { b.w > 300.0 && b.w < 390.0 && b.bg != 0L && b.h > 30.0 })
+        let rims = collections::arr_filter(boxes, fn(b) { b.w > 300.0 && b.border_w > 0.0 })
+        let lines = collections::arr_filter(boxes, fn(b) { b.w > 300.0 && b.h == 0.5 && b.bg != 0L })
+        cp_fail(fails, cards.length() == 1 && cards[0].border_w == 0.0, at + " card ground")
+        cp_fail(fails, rims.length() == (if comma { 1 } else { 0 }), at + " rim count")
+        cp_fail(fails, lines.length() == (if comma && !top { 1 } else { 0 }), at + " rule count")
+        for card in cards {
+          for r in rims {
+            let past = look_corner(dialog_card_corner) + 1.0
+            cp_fail(fails, r.border_w == 0.5 && r.x == card.x && r.w == card.w, at + " rim")
+            cp_fail(fails, card.y - r.y == (if top { 0.0 } else { past }), at + " rim top")
+            cp_fail(fails, r.y + r.h - card.y - card.h == (if foot { 0.0 } else { past }), at + " rim foot")
+          }
+          for line in lines {
+            cp_fail(fails, line.x == card.x && line.w == card.w && line.y == card.y && line.bg == rule_color(), at + " rule")
+          }
+        }
+        for faults in [t.corner_faults(), t.lit_all_faults(), t.audit()] {
+          cp_fail(fails, faults.is_empty(), at + faults.join(" | "))
+        }
+      }
+    }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+  if !fails.is_empty() { panic(fails.join("; ")) }
+}
