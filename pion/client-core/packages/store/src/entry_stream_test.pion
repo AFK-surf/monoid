@@ -348,11 +348,14 @@ fn es_ran(db : FakeDb, from : Int) -> String {
 
 /// Two databases of the same rows, one read by the reference, one by the store as it is: the same entries, items,
 /// edits flag and statements.
-fn es_window_case(what : String, count : Int, holes : Array[Int], seed : Int64, long : Bool, rows : Int, at : Option[Int], before : Option[Int], limit : Int, weighted : Bool) -> Unit {
+fn es_window_case(what : String, entries : Array[(Int, String)], rows : Int, at : Option[Int], before : Option[Int], limit : Int, weighted : Bool) -> Unit {
   let a = FakeDb::new()
   let b = FakeDb::new()
-  es_thread(a, 5, count, holes, seed, long)
-  es_thread(b, 5, count, holes, seed, long)
+  // Share only the serialized strings. An empty thread has no key.
+  if entries.length() > 0 {
+    a.entries.set("s1 5", entries.copy())
+    b.entries.set("s1 5", entries.copy())
+  }
   let sa = es_store(a)
   let sb = es_store(b)
   let fa = a.ran.length()
@@ -378,13 +381,23 @@ test "a chat's window read row by row is the window read whole: every shape, hol
     let (name, count, holes) = shapes[si]
     for seed in [1L, 7L, 42L] {
       for long in [false, true] {
+        let source = FakeDb::new()
+        es_thread(source, 5, count, holes, seed, long)
+        let entries = source.entries.get("s1 5").unwrap_or([])
+        let mut i = 0
+        for n in 1..<(count + 1) {
+          if holes.contains(n) { continue }
+          es_must(entries[i].0 == n, name + ": row order")
+          i += 1
+        }
+        es_must(entries.length() == i, name + ": row count")
         for rows in [0, 1, 3, 6, 10, 30, 60, 200] {
           for limit in [50, 150] {
             for weighted in [true, false] {
-              es_window_case(name, count, holes, seed, long, rows, None, None, limit, weighted)
+              es_window_case(name, entries, rows, None, None, limit, weighted)
               if count > 2 {
-                es_window_case(name + " before", count, holes, seed, long, rows, None, Some(count - 1), limit, weighted)
-                es_window_case(name + " at", count, holes, seed, long, rows, Some(count / 2), None, limit, weighted)
+                es_window_case(name + " before", entries, rows, None, Some(count - 1), limit, weighted)
+                es_window_case(name + " at", entries, rows, Some(count / 2), None, limit, weighted)
               }
               cases += 1
             }

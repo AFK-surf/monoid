@@ -310,7 +310,7 @@ fn cgk_eval(r : CgkRig, topic : protocol::Topic, what : String) -> CgkCost {
   let got = cgk_said(r.core.evaluate_chat_gpus_topic(1L, topic))
   let c = CgkCost::{ said: got, reads: r.part_reads[0] - reads0, asked: r.core.chat_gpus_kept.read() - asked0, parsed: r.core.chat_gpus_kept.parsed() - parsed0 }
   let want = cgk_said(r.core.chat_gpus_reference(1L, topic, [0]))
-  cgk_must(got == want, what + ": said differs from the evaluation before\n got: " + got + "\nwant: " + want)
+  if got != want { cgk_must(false, what + ": said differs from the evaluation before\n got: " + got + "\nwant: " + want) }
   c
 }
 

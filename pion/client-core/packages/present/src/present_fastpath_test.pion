@@ -728,9 +728,9 @@ fn pfr_show(s : String) -> String {
 }
 
 fn pfr_trims_agree(s : String) -> Unit {
-  pfr_must(js_trim(s) == pfr_js_trim(s), "js_trim of" + pfr_show(s))
-  pfr_must(js_trim_start(s) == pfr_js_trim_start(s), "js_trim_start of" + pfr_show(s))
-  pfr_must(js_trim_end(s) == pfr_js_trim_end(s), "js_trim_end of" + pfr_show(s))
+  if js_trim(s) != pfr_js_trim(s) { pfr_must(false, "js_trim of" + pfr_show(s)) }
+  if js_trim_start(s) != pfr_js_trim_start(s) { pfr_must(false, "js_trim_start of" + pfr_show(s)) }
+  if js_trim_end(s) != pfr_js_trim_end(s) { pfr_must(false, "js_trim_end of" + pfr_show(s)) }
 }
 
 /// Pieces strings here are drawn from: JavaScript's spaces and their near misses, stray UTF-8 bytes, words.

@@ -23,14 +23,17 @@ fn oe_core(rt : effect::Runtime, remote : ChStation, db : sql::Sql) -> ClientCor
 }
 
 /// The account's SQLite; a statement named in `failing` is refused as a full disk would refuse it.
-fn oe_db(rt : effect::Runtime, failing~ : Array[String] = []) -> (sql::Sql, sqlite_shell::SqliteShell) {
+fn oe_db(rt : effect::Runtime, failing~ : Option[Array[String]] = None) -> (sql::Sql, sqlite_shell::SqliteShell) {
   let sh = sqlite_shell::SqliteShell::new(rt)
+  // Fault tests can add statements after the open. Give them the full setup even when the list starts empty.
+  if failing.is_none() { seed_empty_account(sh, "echo") }
+  let faults = failing.unwrap_or([])
   let wrapped = shell::Shell::stood_in(
     rt,
     fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
     fn(op : String, args : base_codec::Json) -> shell::AskResult {
       match base_codec::json_get(args, "sql") {
-        Some(base_codec::Json::Str(stmt)) => if failing.contains(stmt) {
+        Some(base_codec::Json::Str(stmt)) => if faults.contains(stmt) {
           return shell::AskResult::Err(shell::ShellError::{ message: "database or disk is full" })
         }
         _ => ()
@@ -318,7 +321,7 @@ test "outbox echo: a settle whose write was lost settles the same send again on 
   let rt = effect::Runtime::new()
   let remote = ChStation::new()
   let failing : Array[String] = []
-  let (db, sh) = oe_db(rt, failing~)
+  let (db, sh) = oe_db(rt, failing=Some(failing))
   let core = oe_core(rt, remote, db)
   oe_seed(core, 10, [oe_said(10, "claude", "done")])
   let _ = oe_view(core, 1)
@@ -339,7 +342,7 @@ test "outbox echo: a chat whose newest cannot be read sends nothing with too low
   let rt = effect::Runtime::new()
   let remote = ChStation::new()
   let failing : Array[String] = []
-  let (db, sh) = oe_db(rt, failing~)
+  let (db, sh) = oe_db(rt, failing=Some(failing))
   let core = oe_core(rt, remote, db)
   oe_seed(core, 10, [oe_said(10, "claude", "done")])
   let newest = "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1"
@@ -424,7 +427,7 @@ test "outbox echo: a refusal whose write failed still keeps its send from anothe
   let rt = effect::Runtime::new()
   let remote = ChStation::new()
   let failing : Array[String] = []
-  let (db, sh) = oe_db(rt, failing~)
+  let (db, sh) = oe_db(rt, failing=Some(failing))
   let core = oe_core(rt, remote, db)
   oe_seed(core, 10, [oe_said(10, "claude", "done")])
   let _ = oe_view(core, 1)
