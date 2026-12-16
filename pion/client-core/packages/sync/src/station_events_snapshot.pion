@@ -390,6 +390,12 @@ pub fn StationEvents::apply_jobs(
   self.apply_jobs_at_cut(payload, self.jobs_reset_gen, self.jobs_sse_seq)
 }
 
+/// Mark the in-memory open-jobs snapshot stale after a non-resumed SSE stream reconnect so the
+/// next shown job surface re-fetches `GET /jobs?chats=0`. Keeps cached rows visible until then.
+pub fn StationEvents::invalidate_authoritative_jobs(self : StationEvents) -> Unit {
+  self.authoritative_jobs_loaded = false
+}
+
 /// Hydrate in-memory authoritative open jobs from the persisted SQLite `job` table
 /// (`WHERE station = ? AND open = 1 ORDER BY ord ASC, rowid ASC`) when a restarted core
 /// resumes a station's SSE stream without re-fetching `GET /jobs?chats=0`.
