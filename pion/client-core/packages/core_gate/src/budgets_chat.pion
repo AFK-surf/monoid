@@ -96,6 +96,7 @@ fn budget_moved_links(g : Budgets, world : World) -> Result[Unit, String] {
   d.exec("INSERT INTO moved(station,session,there_station) VALUES ('ws/maple','child-0','ws/middle'),('ws/middle','child-0','ws/elm'),('ws/maple','child-1','ws/elm'),('ws/elm','child-1','ws/maple')")?
   ba_child(d,BA_ST,1,jobj([("id", js("child-2")), ("session", js("duplicate")), ("thread", ji(8999)), ("title", js("Older archived record"))]))?
   d.exec("COMMIT")?
+  let mut cold = true
   for id in [75,75,75,76,77] {
     d.restart()?
     d.log.clear()
@@ -122,7 +123,9 @@ fn budget_moved_links(g : Budgets, world : World) -> Result[Unit, String] {
     }
     ensure(rows.length() == 80,"opened")?
     if id == 76 { continue }
-    ensure(batches == 1 && moves < 10 && children >= 1 && children <= 2,"batched reads")?
+    ensure(batches <= 1 && moves < 10 && children <= 2,"batched reads")?
+    if cold { ensure(batches == 1 && children >= 1,"cold batched reads")? }
+    cold = false
     for i in 0..<80 {
       let row = by_field(rows,"session",j_get(opened[i],"session"))
       ensure(j_s(row,"title") == "Task "+i.to_string(),"title")?

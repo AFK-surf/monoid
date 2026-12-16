@@ -1,0 +1,130 @@
+import "sql"
+import "views"
+
+/// Cumulative duration recorded for `part` in milliseconds (`spent.ts` `spent[part]`).
+pub fn ClientCore::spent_part_ms(self : ClientCore, part : String) -> Int64 {
+  self.spent_part_us(part) / 1000L
+}
+
+/// Cumulative duration recorded for `part` in µs.
+pub fn ClientCore::spent_part_us(self : ClientCore, part : String) -> Int64 {
+  match self.spent_us.get(part) {
+    Some(us) => us
+    None => 0L
+  }
+}
+
+/// What was spent on each part so far, in µs (`spent.ts` `spent`, copied as an opening begins: `spentFrom`), and on the
+/// Markdown it read: `md.kept_read`, `md.tree_parse`, `md.fresh` (the account's stores, `MdStore::work`) and
+/// `md.math` (formulas typeset, `views::math_drawn_work`).
+pub fn ClientCore::spent_now(self : ClientCore) -> Map[String, Int64] {
+  let out : Map[String, Int64] = Map::new()
+  for k in self.spent_us.keys() {
+    out.set(k, self.spent_part_us(k))
+  }
+  for w in self.md_stores.default_store.work() {
+    if w.0 == "md.kept_read" || w.0 == "md.tree_parse" || w.0 == "md.fresh" {
+      out.set(w.0, w.1)
+    }
+  }
+  out.set("md.math", views::math_drawn_work().1)
+  out
+}
+
+/// The largest single Markdown tree read since this was last asked (its JSON's bytes), counted anew from now.
+pub fn ClientCore::md_tree_max_from(self : ClientCore) -> Int64 {
+  self.md_stores.default_store.tree_max_from()
+}
+
+/// The largest single Markdown tree read since `md_tree_max_from`.
+pub fn ClientCore::md_tree_max(self : ClientCore) -> Int64 {
+  self.md_stores.default_store.tree_max()
+}
+
+/// How much of the Markdown spent on (`spent_now`) there was so far: rows of `md_kept` read and the bytes of their
+/// JSON (`md.kept_rows`, `md.kept_bytes`), trees read of them (`md.trees`), formulas typeset (`md.math`).
+pub fn ClientCore::spent_counts(self : ClientCore) -> Map[String, Int64] {
+  let out : Map[String, Int64] = Map::new()
+  for w in self.md_stores.default_store.work() {
+    if w.0 == "md.kept_rows" || w.0 == "md.kept_bytes" || w.0 == "md.trees" {
+      out.set(w.0, w.1)
+    }
+  }
+  out.set("md.math", views::math_drawn_work().0)
+  out
+}
+
+fn ClientCore::spent_now_us(self : ClientCore) -> Int64 {
+  match self.spent_clock_us {
+    Some(f) => f()
+    None => match self.spent_clock {
+      Some(f) => f() * 1000L
+      None => self.rt.now() * 1000L
+    }
+  }
+}
+
+/// Where the clock `timed_part` reads stands now, to be ended by `spent_to` (a part timed with no closure made).
+pub fn ClientCore::spent_from(self : ClientCore) -> Int64 {
+  self.spent_now_us()
+}
+
+/// What was spent on `part` since `from` (`spent_from`) added to it (`spent.ts` `timed`).
+pub fn ClientCore::spent_to(self : ClientCore, part : String, from : Int64) -> Unit {
+  let dt = self.spent_now_us() - from
+  if dt > 0L {
+    self.spent_us.set(part, self.spent_part_us(part) + dt)
+  }
+}
+
+/// Where a part began (`spent_end`): the clock, the statements asked and the Markdown's µs so far.
+pub struct SpentFrom {
+  us : Int64
+  sql : Int64
+  md : Int64
+}
+
+pub fn ClientCore::spent_begin(self : ClientCore) -> SpentFrom {
+  SpentFrom::{ us: self.spent_from(), sql: sql::statements(self.db.shell).calls, md: self.md_stores.default_store.work_us() }
+}
+
+/// What was spent on `part` since `from` (`spent_begin`): its time (`spent_to`) and the statements it asked. The
+/// Markdown read within a part of a chat's projection (`chat.project.*`) is counted apart (`md_in_parts_us`), so the
+/// projection's own Markdown (`chat.project.md`) is told without it.
+pub fn ClientCore::spent_end(self : ClientCore, part : String, from : SpentFrom) -> Unit {
+  self.spent_to(part, from.us)
+  let n = sql::statements(self.db.shell).calls - from.sql
+  if n > 0L {
+    self.spent_sql.set(part, self.spent_part_sql(part) + n)
+  }
+  if part.starts_with("chat.project.") {
+    self.md_in_parts_us += self.md_stores.default_store.work_us() - from.md
+  }
+}
+
+pub fn ClientCore::spent_part_sql(self : ClientCore, part : String) -> Int64 {
+  match self.spent_sql.get(part) {
+    Some(n) => n
+    None => 0L
+  }
+}
+
+/// The statements each part asked so far (`spent_end`), copied as an opening begins.
+pub fn ClientCore::spent_sql_now(self : ClientCore) -> Map[String, Int64] {
+  let out : Map[String, Int64] = Map::new()
+  for k in self.spent_sql.keys() {
+    out.set(k, self.spent_part_sql(k))
+  }
+  out
+}
+
+/// Measure `f()` under `part` (`spent.ts` `timed`).
+fn ClientCore::timed_part[T](self : ClientCore, part : String, f : () -> T) -> T {
+  let start = self.spent_now_us()
+  let out = f()
+  let dt = self.spent_now_us() - start
+  if dt > 0L {
+    self.spent_us.set(part, self.spent_part_us(part) + dt)
+  }
+  out
+}
