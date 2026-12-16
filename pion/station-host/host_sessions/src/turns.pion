@@ -706,8 +706,20 @@ fn retry_prompt_words(outcome : Option[String], declared : Option[String], detai
 }
 
 fn post_retry_failure_notice(w : World, db : sql_db::Db, key : String, thread : Int64, err : String) -> Unit {
+  post_retry_failure_notice_at(db, key, thread, err, clock_now_ms(w))
+}
+
+fn post_retry_failure_notice_at(db : sql_db::Db, key : String, thread : Int64, err : String, now : Int64) -> Unit {
   let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let _ = station_says_in_tx(t, key, thread, err, clock_now_ms(w))?
+    let tid = sql_db::int64_to_json(thread)
+    let latest = t.first("SELECT author_kind,text FROM entries WHERE thread=?1 ORDER BY n DESC LIMIT 1",[tid])?
+    match latest {
+      Some(r) if text_column(r,"author_kind") == "station" && text_column(r,"text") == err => return Ok(())
+      _ => ()
+    }
+    let duplicate = t.first("SELECT 1 FROM (SELECT outcome,about_thread,about_n FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL ORDER BY started_at DESC,rowid DESC LIMIT 1) p JOIN entries e ON e.thread=p.about_thread AND e.n=p.about_n WHERE p.outcome='failed' AND e.thread=?2 AND e.author_kind='station' AND e.text=?3 AND NOT EXISTS (SELECT 1 FROM entries newer WHERE newer.thread=e.thread AND newer.n>e.n AND newer.author_kind!='station')",[base_codec::json_str(key),tid,base_codec::json_str(err)])?
+    if duplicate.is_some() { return Ok(()) }
+    let _ = station_says_in_tx(t, key, thread, err, now)?
     Ok(())
   })
 }
