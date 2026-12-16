@@ -1233,6 +1233,7 @@ fn StationEvents::put_summary_in_burst(
   let running = match process { Some(p) => p == "running"; None => j_bool(summary, "running") }
   if !unchanged {
     let gens = hot_session_gens(b.db)
+    let before_sess = b.db.table_generation("session")
     match b.run_typed(sql_session_upsert(), params=[
       sql::SqlParam::Text(self.station),
       sql::SqlParam::Text(key),
@@ -1246,7 +1247,7 @@ fn StationEvents::put_summary_in_burst(
       sql::SqlParam::Text(raw_json),
     ]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Ok(_) => store::session_detail_caches_preserved(b.db, before_sess)
     }
     match known {
       Some(k) => {

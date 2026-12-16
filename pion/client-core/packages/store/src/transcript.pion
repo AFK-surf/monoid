@@ -717,7 +717,9 @@ pub fn session_detail_put(db : sql::Sql, st : String, key : String, answer : bas
     }
     match row {
       None => {
-        let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        let sess_gen = db.table_generation("session")
+        let detail_gen = db.table_generation("session_detail")
+        let result = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
           match b.run_typed("INSERT INTO session (station, key, listed, ord) VALUES (?, ?, 0, 0)", params=tr_params_typed(st, key)) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(_) => ()
@@ -731,6 +733,9 @@ pub fn session_detail_put(db : sql::Sql, st : String, key : String, answer : bas
             sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
           }
         })
+        if result is sql::SqlResult::Ok(_) {
+          session_detail_no_jobs_on_write(db, sess_gen, detail_gen, 1L, st, key)
+        }
         return true
       }
       Some((has_legacy, prev)) => {
@@ -738,7 +743,9 @@ pub fn session_detail_put(db : sql::Sql, st : String, key : String, answer : bas
         if !changed && !has_legacy {
           return false
         }
-        let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        let sess_gen = db.table_generation("session")
+        let detail_gen = db.table_generation("session_detail")
+        let result = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
           match b.run_typed("INSERT OR REPLACE INTO session_detail (station, key, detail) VALUES (?, ?, ?)", params=[
             sql::SqlParam::Text(st),
             sql::SqlParam::Text(key),
@@ -755,6 +762,9 @@ pub fn session_detail_put(db : sql::Sql, st : String, key : String, answer : bas
           }
           sql::SqlResult::Ok(())
         })
+        if result is sql::SqlResult::Ok(_) {
+          session_detail_no_jobs_on_write(db, sess_gen, detail_gen, if has_legacy { 1L } else { 0L }, st, key)
+        }
         return changed
       }
     }
@@ -884,8 +894,9 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
       values.push(SESSION_UPSERT_ROW)
     }
     let stmt = if n == 1 { SESSION_UPSERT } else { SESSION_UPSERT.replace(SESSION_UPSERT_ROW, values.join(", ")) }
+    let before_sess = b.db.table_generation("session")
     match b.run(stmt, params=params) {
-      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Ok(_) => session_detail_caches_preserved(b.db, before_sess)
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
     at = at + n
@@ -903,8 +914,9 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
       params.push(base_codec::json_str(gone[j]))
       marks.push("?")
     }
+    let before_sess = b.db.table_generation("session")
     match b.run("UPDATE session SET listed = 0 WHERE station = ? AND key IN (" + marks.join(", ") + ")", params=params) {
-      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Ok(_) => session_detail_caches_preserved(b.db, before_sess)
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     }
     from = from + n
@@ -1024,6 +1036,9 @@ fn detail_jobs_patched(
   key : String,
   change : (Array[base_codec::Json]) -> Array[base_codec::Json],
 ) -> sql::SqlResult[Bool] {
+  if session_detail_no_jobs_hit(b.db, st, key) { return sql::SqlResult::Ok(false) }
+  let sess_gen = b.db.table_generation("session")
+  let detail_gen = b.db.table_generation("session_detail")
   let has_sd = has_session_detail(b.db)
   let (has_legacy, raw) = if has_sd {
     match row_typed(
@@ -1041,10 +1056,19 @@ fn detail_jobs_patched(
       sql::SqlResult::Ok(found) => (false, found.unwrap_or(None))
     }
   }
-  let text = match raw { Some(t) => t; None => return sql::SqlResult::Ok(false) }
+  let text = match raw {
+    Some(t) => t
+    None => {
+      session_detail_no_jobs_note(b.db, sess_gen, detail_gen, st, key)
+      return sql::SqlResult::Ok(false)
+    }
+  }
   let fields = match base_codec::json_parse(text) {
     base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
-    _ => return sql::SqlResult::Ok(false)
+    _ => {
+      session_detail_no_jobs_note(b.db, sess_gen, detail_gen, st, key)
+      return sql::SqlResult::Ok(false)
+    }
   }
   let out : Array[(String, base_codec::Json)] = []
   let mut patched = false
@@ -1058,6 +1082,7 @@ fn detail_jobs_patched(
     }
   }
   if !patched {
+    session_detail_no_jobs_note(b.db, sess_gen, detail_gen, st, key)
     return sql::SqlResult::Ok(false)
   }
   let json = base_codec::json_stringify(base_codec::json_obj(out))
@@ -1079,6 +1104,7 @@ fn detail_jobs_patched(
         sql::SqlResult::Ok(_) => ()
       }
     }
+    session_detail_no_jobs_on_write(b.db, sess_gen, detail_gen, if has_legacy { 1L } else { 0L }, st, key)
     return sql::SqlResult::Ok(true)
   }
   match b.run_typed("UPDATE session SET detail = ? WHERE station = ? AND key = ?", params=[
