@@ -1249,9 +1249,8 @@ fn settings_space_node(parent : view::View, row : () -> Option[SettingsRow], sti
     t
     .width(.By(side), loc="src/sfpages/settings_list.pion@stillfail")
     .height(.By(side), loc="src/sfpages/settings_list.pion@stillfail")
-    .radius(.By(fn() { ui::tree_theme().corner(sf::small_radius) }), loc="src/sfpages/settings_list.pion@stillfail")
-    // (the row's lead tile (LeadTile): the ladder's inset (8) from its start, top and foot, concentric with its corners
-    // there, the small block's 10)
+    .radius(.By(fn() { if sf::comma_look_now() { sf::comma_control_corner } else { ui::tree_theme().corner(sf::small_radius) } }), loc="src/sfpages/settings_list.pion@stillfail")
+    // The lead tile sits 8 pt inside the row. Its corner is 8 pt in a Comma card and the theme's small radius elsewhere.
     .clips(.Is(true), loc="src/sfpages/settings_list.pion@stillfail")
     .row(.Is(true), loc="src/sfpages/settings_list.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/settings_list.pion@stillfail")

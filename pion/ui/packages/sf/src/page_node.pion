@@ -1374,7 +1374,7 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
   let corner = if list_row_flush(parent) {
     0.0
   } else if in_panel is Option::None {
-    if in_panel_card { look_concentric(dialog_card_corner, corner_inset) } else if comma_look_now() && card && in_pane_node(parent) { look_concentric(card_corner, corner_inset) } else { paint::concentric(page_list_corner(parent, group_corner), list_pad) }
+    if in_panel_card && comma_look_now() { dmax(corner_fit.least, look_concentric(dialog_card_corner, corner_inset)) } else if in_panel_card { look_concentric(dialog_card_corner, corner_inset) } else if comma_look_now() && card && in_pane_node(parent) { look_concentric(card_corner, corner_inset) } else { paint::concentric(page_list_corner(parent, group_corner), list_pad) }
   } else if at.small {
     menu_item_corner()
   } else {
