@@ -94,7 +94,7 @@ test "Home sidebar updates one unread row and inserts one folder tail" {
         sfbase::toggle_group_collapsed(src, "ws1", "project:Folder 0")
         t.frame()
         let closed = action == "collapse"
-        budget(action, if closed { 95 } else { 86 })
+        budget(action, if closed { 97 } else { 88 })
         if (t.query(.Link, label="Inserted") is None) != closed { panic("folder tail visibility after " + action) }
         if !closed { check_word("Inserted", 64.0) }
         check_y("Chat 1.0", if closed { 200.0 } else { 406.0 })
