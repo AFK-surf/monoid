@@ -319,3 +319,25 @@ test "workspaceMarks full list with things dismissed: one chat moved hands every
   mis_must(same == 99, "99 of 100 the same objects: " + same.to_string() + ", moved " + moved)
   mis_must(moved.contains("/a7 "), "the one moved is a7: " + moved)
 }
+
+test "vault settlement: local and remote outcomes leave a read inbox item" {
+  for mode in ["local", "granted", "denied", "withdrawn", "expired"] {
+    let (core, _) = mis_core([1700000000000L])
+    imt_ok(core, 4, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+    let station = CH_WS + "/st1"
+    let card = lc_card(4, "{\"type\":\"options\",\"vault\":{\"request\":\"r1\"},\"assignee\":\"lin@example.com\",\"options\":[{\"label\":\"Yes\"}]}", "t-4", "choose")
+    mis_put(core, station, ["{\"id\":\"k7\",\"session\":\"k7\",\"thread\":7,\"title\":\"Review\",\"mine\":true,\"last\":{\"seq\":4},\"card\":" + card + "}"])
+    let req = mis_parse("{\"id\":\"r1\",\"session\":\"k7\",\"status\":\"pending\",\"vault\":\"v1\",\"item\":\"i1\",\"chat\":\"k7\",\"mode\":\"env\",\"reason\":\"deploy\",\"hosts\":[],\"at\":9}")
+    core.station_memory_told(station, "vault-request", req)
+    let before = base_codec::json_stringify(mis_view(core, false))
+    mis_must(before.contains("\"kind\":\"wait\""), before)
+    let _ = core.take_device_touched()
+    let status = if mode == "local" { "granted" } else { mode }
+    let outcome = base_codec::json_obj([("id", base_codec::json_str("r1")), ("status", base_codec::json_str(status))])
+    if mode != "local" { core.station_memory_told(station, "vault-request", outcome) } else { core.vault_settled(CH_WS, "r1", outcome) }
+    mis_must(core.take_device_touched().contains("workspaceMarks"), "marks touched")
+    let after = base_codec::json_stringify(mis_view(core, false))
+    mis_must(!after.contains("\"kind\":\"wait\"") && after.contains("\"read\":true") == (status == "granted" || status == "denied"), mode + ": " + after)
+    core.stop()
+  }
+}

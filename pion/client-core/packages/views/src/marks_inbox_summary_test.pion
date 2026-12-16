@@ -100,3 +100,36 @@ test "a station's slice made again keeps the items of the rows that did not move
   }
   mist_must(same == after.length() - 1, "all but the moved one kept: " + same.to_string() + " of " + after.length().to_string())
 }
+
+test "vault settlement: full, summary and named inbox rows drop the same wait" {
+  let (fake, db) = make_marked_chats_db(2)
+  let old = fake.chats[1]
+  let raw = cd_json(old.json)
+  let d = base_codec::json_get(raw, "card").unwrap_or(base_codec::Json::Null)
+  let card = base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null)
+  let updated = cl_with(raw, "card", cl_with(d, "card", cl_with(card, "vault", cd_json("{\"request\":\" r1 \"}"))))
+  fake.chats[1] = FakeChatEntry::{ ..old, json: base_codec::json_stringify(updated) }
+  let memo = MarksMemo::new()
+  let key = ["chat:ws-main/st-1/c-1"]
+  for count in [1, 0] {
+    for summary in [true, false] {
+      let v = match project_workspace_marks(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo), summary~) {
+        sql::SqlResult::Ok(v) => v
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+      let ws = base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-main").unwrap_or(base_codec::Json::Null)
+      mist_must(j_opt_int(ws, "wait").unwrap_or(0) == count, base_codec::json_stringify(ws))
+      mist_must(mist_found(memo, key, []).join("").contains("wait|") == (count == 1), "named inbox wait")
+    }
+    mist_must(memo.note_vault_settled("r1") == (count == 1), "only first settlement changes marks")
+  }
+  memo.clear_projection()
+  mist_must(!memo.note_vault_settled("r1"), "projection rebuild keeps outcomes")
+  let _ = mist_items(db, memo)
+  mist_must(!mist_found(memo, key, []).join("").contains("wait|"), "rebuilt after settlement")
+  for i in 0..<500 { let _ = memo.note_vault_settled("later" + i.to_string()) }
+  let _ = mist_items(db, memo)
+  mist_must(mist_found(memo, key, []).join("").contains("wait|"), "eviction dirties the original row")
+  memo.clear()
+  mist_must(memo.vault_settled_rev == 0 && memo.note_vault_settled("later1"), "account clear")
+}

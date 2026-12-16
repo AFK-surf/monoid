@@ -59,3 +59,14 @@ fn opened_mark_row(child_station : String, child : String, parent : String, titl
   ])
   base_codec::json_obj([("type", base_codec::json_str("chatMark")), ("thread", base_codec::json_null()), ("session", base_codec::json_str(parent)), ("opened", opened)])
 }
+
+fn told_thread_row(said : base_codec::Json) -> base_codec::Json {
+  let fields = [("type", base_codec::json_str("thread")), ("id", prop(said, "id"))]
+  match prop(said, "entries") {
+    base_codec::Json::Arr(es) if es.length() > 0 => fields.push(("entries", base_codec::json_arr(es)))
+    _ => ()
+  }
+  if let Some(closed) = base_codec::json_get(said, "closed") { fields.push(("closed", closed)) }
+  if prop(said, "quiet") is base_codec::Json::Bool(true) { fields.push(("quiet", base_codec::json_bool(true))) }
+  base_codec::json_obj(fields)
+}

@@ -282,6 +282,7 @@ fn StationEvents::clear_shared_reconciliation(self : StationEvents) -> Unit {
   self.woke.marks_kept = None
   self.marks_pending = false
   self.shared_list_read = false
+  self.shared_list_read_gen += 1L
   self.shared_refetch = false
   self.staged_shared = None
   self.woke.staged_archive_epoch = None

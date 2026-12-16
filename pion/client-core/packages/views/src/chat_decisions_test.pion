@@ -188,3 +188,39 @@ test "project_chat: a pending system card stays open while sending in outbox and
   cd_must(j_str(msgs2[2], "outgoing") == "ck-1", "entry 3 is recognized as outgoing from here")
   cd_must(!j_bool(cd_decision(msgs2[1]), "resolved"), "outgoing message after login card leaves it unresolved")
 }
+
+test "vault settlement: an edited card overrides the stale row" {
+  let (card, _) = project_card(cd_json("{\"type\":\"options\",\"vault\":{\"request\":\"r1\",\"name\":\"GH\",\"reason\":\"deploy\",\"mode\":\"env\",\"hosts\":[],\"outcome\":{\"status\":\"granted\"}}}"), lang="en")
+  let messages = [cl_with(cd_card(7), "card", card)]
+  cards_in_messages(messages, Some(Some((7, true))), [], "en")
+  cd_must(j_bool(cd_decision(messages[0]), "resolved") && !j_bool(cd_decision(messages[0]), "dismissed"), "edited vault still waiting")
+}
+
+test "vault settlement: project_chat hides the stale decision after a persisted edit" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let station = "ws/st-1"
+  let now = 1700000000000L
+  fake.threads.set(station + ":7", FakeThreadRow::{
+    id: 7, last: Some(3), read: Some(2), unread: Some(0), sort_at: now, created_at: now, surface: Some("chat"), first_member: None,
+    json: "{\"title\":\"Vault\",\"createdAt\":1000,\"creator\":{\"email\":\"lin@example.com\"},\"sessions\":[{\"thread\":7,\"session\":\"k\"}]}",
+  })
+  let e1 = (1, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"go\",\"at\":1000}")
+  let card = "{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}],\"vault\":{\"request\":\"r1\",\"name\":\"GH\",\"reason\":\"deploy\",\"mode\":\"env\",\"hosts\":[]"
+  let pending = card + "}}"
+  let decided = card + ",\"outcome\":{\"status\":\"granted\"}}}"
+  let e2 = (2, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k\",\"text\":\"review\",\"at\":2000,\"card\":" + pending + "}")
+  let e3 = (3, "{\"kind\":\"edit\",\"target\":2,\"text\":\"done\",\"card\":" + decided + "}")
+  fake.entries.set(station + ":7", [e1, e2, e3])
+  let row = cd_json("{\"creator\":{\"email\":\"lin@example.com\"},\"agents\":[{\"key\":\"k\"}],\"card\":{\"seq\":2,\"card\":" + pending + ",\"message\":{\"seq\":2},\"before\":[]}}")
+  let view = match project_chat(db, store::MdStore::new(db, station), station, 7, "lin@example.com", now, rows=30, chat_meta=Some(row)) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let message = j_arr(view, "messages")[1]
+  cd_must(j_bool(cd_decision(message), "resolved") && !j_bool(message, "asked") && j_arr(view, "asks").length() == 0 &&
+    base_codec::json_get(view, "decision").is_none(), base_codec::json_stringify(view))
+}

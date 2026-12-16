@@ -12,6 +12,7 @@ struct MarkedRow {
   title : String
   at : Int64
   thread : Option[Int]
+  vault_request : Option[String]
   decision_seq : Option[Int]
   login : Option[String]
   /// Its card's answers where 待处理 answers it in its row (`decisions.ts` `quickOptions`).
@@ -177,13 +178,13 @@ fn read_marked_row(station : String, id : String, last_active : Int64, text : St
   }
   let failed = fallback_tone == Some("alert")
   let last = base_codec::json_get(raw, "last").unwrap_or(base_codec::Json::Null)
-  let (login, system, quick) = match decision {
+  let (login, system, quick, vault_request) = match decision {
     Some(d) => {
       let card = base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null)
       let login_id = if j_str(card, "type") == "login" { j_opt_str_any(card, "login") } else { None }
-      (login_id, is_system_decision_card(card), quick_options(card))
+      (login_id, is_system_decision_card(card), quick_options(card), card_vault_request_id(card))
     }
-    None => (None, false, None)
+    None => (None, false, None, None)
   }
   let waits = decision.is_some()
   let muted = j_bool(raw, "muted")
@@ -199,7 +200,7 @@ fn read_marked_row(station : String, id : String, last_active : Int64, text : St
     id, session: j_opt_str(raw, "session").unwrap_or(id), change_thread: marks_change_thread(raw, thread), title: chat_row_title_opt(raw, lang).unwrap_or(""),
     at: j_opt_int64(raw, "lastActiveAt").unwrap_or(last_active), thread,
     decision_seq: j_opt_int(decision.unwrap_or(base_codec::Json::Null), "seq"), last_seq: j_opt_int(last, "seq"),
-    login, quick, waits, system, mine, watch: session_state::has_active_watch(agents), unread,
+    vault_request, login, quick, waits, system, mine, watch: session_state::has_active_watch(agents), unread,
     by_person: unread && marks_said_by_person(raw), tone, fallback_tone,
     failure: if failed { Some(failure_key_of(station, raw)) } else { None }, what, said_raw,
     block: mine && state == Some("block"), muted,
@@ -411,6 +412,7 @@ fn row_effective_tone(
 /// alike: its unsent message, whether its outbox still sends (or the station took a message after its card), its card
 /// answered here, and its failure put away.
 fn marks_row_inputs(
+  memo : MarksMemo,
   row : MarkedRow,
   st_unsent : Map[Int, base_codec::Json],
   st_active : Map[Int, Bool],
@@ -433,7 +435,7 @@ fn marks_row_inputs(
     }
     None => false
   }
-  let settled = changing.card_settled(row.id, row.session, row.change_thread, row.decision_seq)
+  let settled = memo.vault_row_settled(row) || changing.card_settled(row.id, row.session, row.change_thread, row.decision_seq)
   let is_fg = match row.failure {
     Some(fk) => fails_gone.contains(fk)
     None => false
@@ -475,6 +477,7 @@ struct MarksStation {
   mut overlay : Option[MarksOverlaySummaryCache]
   base : MarksStationBase
   login_counts : Map[String, Int]
+  by_vault : Map[String, Array[MarkedRow]]
   by_failure : Map[String, Array[MarkedRow]]
   by_thread : Map[Int, Array[MarkedRow]]
   by_session : Map[String, Array[MarkedRow]]
@@ -492,6 +495,7 @@ fn MarksStation::new() -> MarksStation {
     overlay: None,
     base: MarksStationBase::new(),
     login_counts: Map::new(),
+    by_vault: Map::new(),
     by_failure: Map::new(),
     by_thread: Map::new(),
     by_session: Map::new(),
@@ -547,6 +551,7 @@ fn MarksStation::put_row(self : MarksStation, row : MarkedRow) -> Unit {
     None => ()
   }
   self.rows.set(row.id, row)
+  if let Some(id) = row.vault_request { marks_idx_push_str(self.by_vault, id, row) }
   self.dirty_row_ids.set(row.id, true)
   let _ = row_contrib(self.base, row, false, false, false, false, 1)
   match row.login {
@@ -581,6 +586,7 @@ fn MarksStation::remove_row(self : MarksStation, id : String) -> Bool {
     None => false
     Some(row) => {
       self.rows.remove(id)
+      if let Some(req) = row.vault_request { marks_idx_remove_str(self.by_vault, req, id) }
       self.dirty_row_ids.set(id, true)
       let _ = row_contrib(self.base, row, false, false, false, false, -1)
       match row.login {
@@ -617,6 +623,7 @@ fn MarksStation::remove_row(self : MarksStation, id : String) -> Bool {
 }
 
 struct MarksStationSlice {
+  vault_settled_rev : Int
   station_rev : Int
   rows : Array[MarkedRow]
   station_name : String
@@ -682,6 +689,9 @@ struct MarksWorkspace {
 pub struct MarksMemo {
   marks_pending : store::MarksRowPending
   mut topology : Option[MarksTopology]
+  vault_settled : Map[String, Bool]
+  vault_settled_order : Array[String]
+  mut vault_settled_rev : Int
   stations : Map[String, MarksStation]
   slices : Map[String, MarksStationSlice]
   workspaces : Map[String, MarksWorkspace]
@@ -750,6 +760,7 @@ pub fn MarksMemo::new() -> MarksMemo {
     dirty_outbox_summary_threads: Map::new(),
     dirty_unsent_outbox_threads: Map::new(),
     outbox_full_reloaded_stations: Map::new(),
+    vault_settled: Map::new(), vault_settled_order: [], vault_settled_rev: 0,
     sent_in_order: [],
     sent_in_by_station: Map::new(),
     said_after: Map::new(),
@@ -791,6 +802,9 @@ pub fn MarksMemo::new() -> MarksMemo {
 pub fn MarksMemo::clear(self : MarksMemo) -> Unit {
   self.marks_pending.clear()
   self.clear_projection()
+  self.vault_settled.clear()
+  self.vault_settled_order.clear()
+  self.vault_settled_rev = 0
   self.sent_in_order.clear()
   self.sent_in_by_station.clear()
   self.said_after.clear()

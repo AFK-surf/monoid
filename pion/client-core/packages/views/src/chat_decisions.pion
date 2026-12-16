@@ -29,6 +29,13 @@ fn live_ask(s : base_codec::Json) -> Option[String] {
 
 let LIVE_ASK_FIELDS : Array[String] = ["login", "station", "vault", "vaultAsk", "passwordAsk", "signinAsk", "phoneAsk", "rigAsk", "pluginAsk"]
 
+fn shown_card_settled(s : base_codec::Json) -> Bool {
+  match base_codec::json_get(s, "vaultAsk") {
+    Some(ask) => j_str(ask, "status").length() > 0
+    None => false
+  }
+}
+
 /// Whether a shown card (`project_card`, `decisions.ts` `cardShown`) is a system card: never settled by a person's
 /// message (`decisions.ts` `system`, `is_system_card`).
 fn is_shown_system_card(s : base_codec::Json) -> Bool {
@@ -165,6 +172,7 @@ fn cards_in_messages(
       }
     }
     let (waiting, dismissed) = match pending {
+      _ if shown_card_settled(s) => (false, false)
       None => (answer.is_none() && !replaced, false)
       Some(None) => (false, false)
       Some(Some((p, let_go))) => {
