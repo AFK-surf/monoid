@@ -399,7 +399,7 @@ fn test_w7_comma_ws_models_refresh(w : World, base : String) -> Result[Unit, Str
           let msg = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => continue }
           let mt = e2e_jstr(msg, "type")
           if mt == "metadata" {
-            let ms = metas.lock(); ms.push(raw); metas.unlock()
+            metas.with_lock(fn(ms) { ms.push(raw) })
             let _ = meta_cnt.fetch_add(1)
           } else if mt == "request" {
             let _ = e2e_ws_send(w, cfd, "{\"id\":\"" + e2e_jstr(msg, "id") + "\",\"type\":\"response\",\"result\":{}}")
@@ -457,12 +457,13 @@ fn test_w7_comma_ws_models_refresh(w : World, base : String) -> Result[Unit, Str
   })
   match wc { Err(e) => return Err(e); Ok(_) => () }
   match err { Some(e) => return Err(e); None => () }
-  let ms = metas.lock()
-  let ok = ms.length() == 3 &&
-  ms[0].contains("claude-sonnet-4-5") &&
-  ms[1].contains("gpt-6-astra") &&
-  ms[2].contains("claude-opus-5-5")
-  metas.unlock()
+  let ok = metas.with_lock(fn(ms) {
+    let ok = ms.length() == 3 &&
+    ms[0].contains("claude-sonnet-4-5") &&
+    ms[1].contains("gpt-6-astra") &&
+    ms[2].contains("claude-opus-5-5")
+    ok
+  })
   if !ok { return Err("w7-models: unexpected metadata sequence") }
   Ok(())
 }

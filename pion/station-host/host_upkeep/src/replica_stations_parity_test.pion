@@ -385,9 +385,7 @@ test "replica-transcript parity: production Copies transcript sweep retry backof
   debug_assert(res5.is_none(), "post-stop Ok pass must return None")
   debug_assert(c.heads.get("ws-stop").is_none(), "post-stop Ok pass must not update heads")
   debug_assert(c.gather_at == -1L, "post-stop Ok pass with more:true must not schedule another pass")
-  let s3_pending = c.handle.s3.pending.lock()
-  let s3_count = s3_pending.length()
-  c.handle.s3.pending.unlock()
+  let s3_count = c.handle.s3.pending.with_lock(fn(s3_pending) { s3_pending.length() })
   debug_assert(s3_count == 0, "post-stop Ok pass must not notify S3")
 
   let _ = remove_tree_under_root(parent, data)

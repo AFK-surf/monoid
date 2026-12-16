@@ -269,10 +269,11 @@ fn HubTestRig::start_in_dir(
           member_q.unlock()
         }
         Some(host_mesh::PlaneMessage::Told(tok, status, _kind, body)) => {
-          let ws = member_waiters.lock()
-          let ch = ws.get(tok)
-          let _ = ws.remove(tok)
-          member_waiters.unlock()
+          let ch = member_waiters.with_lock(fn(ws) {
+            let ch = ws.get(tok)
+            let _ = ws.remove(tok)
+            ch
+          })
           match ch {
             Some(c) => { let _ = c.send((status, body)) }
             None => ()
@@ -300,9 +301,10 @@ fn HubTestRig::start_in_dir(
       match launch_ch.recv() {
         None => break
         Some(req) => {
-          let st = next_start_err.lock()
-          let injected : Option[String] = st.pop()
-          next_start_err.unlock()
+          let injected = next_start_err.with_lock(fn(st) {
+            let injected : Option[String] = st.pop()
+            injected
+          })
           match injected {
             Some(msg) => {
               let _ = req.reply.send(Err(msg))
@@ -323,9 +325,7 @@ fn HubTestRig::start_in_dir(
                 sessions: launch.sessions,
                 inbox: launch.inbox,
               }
-              let log = turns_log.lock()
-              log.push(ft)
-              turns_log.unlock()
+              turns_log.with_lock(fn(log) { log.push(ft) })
               let _ = req.reply.send(Ok(()))
               let _ = turns_ch.send(ft)
             }
@@ -471,9 +471,7 @@ fn HubTestRig::start(
 }
 
 fn HubTestRig::fail_next_start(self : HubTestRig, msg : String) -> Unit {
-  let st = self.next_start_err.lock()
-  st.push(msg)
-  self.next_start_err.unlock()
+  self.next_start_err.with_lock(fn(st) { st.push(msg) })
 }
 
 fn HubTestRig::serving(self : HubTestRig) -> Unit {
@@ -742,9 +740,7 @@ fn HubTestRig::entries_texts(self : HubTestRig, tid : String) -> Array[String] {
 }
 
 fn HubTestRig::turn_count(self : HubTestRig) -> Int {
-  let log = self.turns_log.lock()
-  let n = log.length()
-  self.turns_log.unlock()
+  let n = self.turns_log.with_lock(fn(log) { log.length() })
   n
 }
 
@@ -764,9 +760,7 @@ fn HubTestRig::member_req(self : HubTestRig, method : String, path : String, bod
   self.member_q.unlock()
   let tok = self.member_seq.fetch_add(1).to_int64()
   let ch : Channel[(Int, String)] = Channel::new(1)
-  let wmap = self.member_waiters.lock()
-  wmap.set(tok, ch)
-  self.member_waiters.unlock()
+  self.member_waiters.with_lock(fn(wmap) { wmap.set(tok, ch) })
   let viewer = host_mesh::Viewer::{ managed_by_org: false,
     sub: "u-rig",
     email: "alice@example.com",

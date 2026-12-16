@@ -676,10 +676,11 @@ test "P2-6: pooled connection establishment probes RTT and teardown unregisters 
   let dial_cid = pp_active_call_for_token(p, 1L)
   let _ = p.dispatch_endpoint_done(zz_done(dial_cid, "", "{\"id\":801}"), 1010L, PP_SECS)
   // Find the tracked probe serial and deliver an RTT sample.
-  let probes = p.inbox.peer_rtts.probes.lock()
-  let mut probe_id = 0L
-  for k in probes.keys() { probe_id = k }
-  p.inbox.peer_rtts.probes.unlock()
+  let probe_id = p.inbox.peer_rtts.probes.with_lock(fn(probes) {
+    let mut probe_id = 0L
+    for k in probes.keys() { probe_id = k }
+    probe_id
+  })
   debug_assert(probe_id != 0L, "P2-6: RTT probe tracked for pooled conn")
   debug_assert(p.peer_rtt_completed(zz_done(probe_id, "", "{\"paths\":[{\"selected\":true,\"rttMs\":17.5}]}")), "probe completed")
   let mut got_rtt = 0.0
@@ -687,9 +688,7 @@ test "P2-6: pooled connection establishment probes RTT and teardown unregisters 
   debug_assert(got_rtt == 17.5, "P2-6: RTT sample recorded from pooled conn")
   // Evicting the pooled conn unregisters conn 801 from peer_rtts.active.
   p.pool_evict_conn(801L, "test close")
-  let active = p.inbox.peer_rtts.active.lock()
-  let still_open = active.contains(801L)
-  p.inbox.peer_rtts.active.unlock()
+  let still_open = p.inbox.peer_rtts.active.with_lock(fn(active) { active.contains(801L) })
   debug_assert(!still_open, "P2-6: pooled conn teardown must unregister conn from peer_rtts")
 }
 

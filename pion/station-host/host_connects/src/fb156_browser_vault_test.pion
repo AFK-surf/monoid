@@ -213,9 +213,7 @@ test "FB-156 invariant 4 (Pion): ChromeHost stop disposes context mapping and co
     child: None,
   })
   host.contexts.set("chat:s1", "ctx-old")
-  let pkeys = host.site_passkeys.lock()
-  pkeys.set("ctx-old", Mutex::new(Map::new()))
-  host.site_passkeys.unlock()
+  host.site_passkeys.with_lock(fn(pkeys) { pkeys.set("ctx-old", Mutex::new(Map::new())) })
 
   let mut disposed_ctx = ""
   host.forget_site_context("chat:s1", fn(_p : ChromeProcess, ctx : String) -> Unit {

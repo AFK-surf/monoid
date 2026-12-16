@@ -86,20 +86,22 @@ fn w8_seed_cloud_and_config(data : String) -> Unit {
 }
 
 fn w8_prompts_of(launched : Mutex[Array[(String, String)]], key : String) -> Array[String] {
-  let xs = launched.lock()
-  let out : Array[String] = []
-  for pair in xs {
-    if pair.0 == key { out.push(pair.1) }
-  }
-  launched.unlock()
+  let out = launched.with_lock(fn(xs) {
+    let out : Array[String] = []
+    for pair in xs {
+      if pair.0 == key { out.push(pair.1) }
+    }
+    out
+  })
   out
 }
 
 fn w8_launched_keys(launched : Mutex[Array[(String, String)]]) -> String {
-  let xs = launched.lock()
-  let ks : Array[String] = []
-  for pair in xs { ks.push(pair.0) }
-  launched.unlock()
+  let ks = launched.with_lock(fn(xs) {
+    let ks : Array[String] = []
+    for pair in xs { ks.push(pair.0) }
+    ks
+  })
   ks.join(",")
 }
 
@@ -290,9 +292,7 @@ fn suite_wave8_system_cards_live(w : World) -> Unit {
           match launch_ch.recv() {
             None => break
             Some(req) => {
-              let xs = launched.lock()
-              xs.push((req.launch.key, req.launch.prompt))
-              launched.unlock()
+              launched.with_lock(fn(xs) { xs.push((req.launch.key, req.launch.prompt)) })
               let _ = req.reply.send(Ok(()))
               let _ = notify_ch.try_send(())
             }
@@ -447,9 +447,7 @@ fn suite_wave8_handover_late_carried(w : World) -> Unit {
           match launch_ch.recv() {
             None => break
             Some(req) => {
-              let xs = launched.lock()
-              xs.push((req.launch.key, req.launch.prompt))
-              launched.unlock()
+              launched.with_lock(fn(xs) { xs.push((req.launch.key, req.launch.prompt)) })
               let _ = req.reply.send(Ok(()))
               let _ = notify_ch.try_send(())
             }
@@ -576,9 +574,7 @@ fn suite_wave8_chat_handover_cards(w : World) -> Unit {
           match launch_ch.recv() {
             None => break
             Some(req) => {
-              let xs = launched.lock()
-              xs.push((req.launch.key, req.launch.prompt))
-              launched.unlock()
+              launched.with_lock(fn(xs) { xs.push((req.launch.key, req.launch.prompt)) })
               let _ = req.reply.send(Ok(()))
               let _ = notify_ch.try_send(())
             }

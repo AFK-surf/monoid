@@ -10,8 +10,7 @@ fn s3hc_backup(data : String) -> S3Backup {
 }
 
 fn s3hc_token(s3 : S3Backup) -> host_runtime::CancelToken {
-  let t = s3.running.lock()[0]
-  s3.running.unlock()
+  let t = s3.running.with_lock(fn(items) { items[0] })
   t
 }
 

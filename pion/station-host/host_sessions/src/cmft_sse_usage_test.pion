@@ -47,8 +47,7 @@ test "CMFT session_mcp kind=sse validates same-origin, refreshes headers, and ca
   let refreshed = [CmftMcpSpec::{ name: "cft_sse", kind: "sse", url: "https://cue.example/api/sse", headers: [("Authorization", "Bearer tok-2")] }]
   state.mount(key, refreshed, 1100L)
   debug_assert(!host_runtime::cancelled(srv.conn.stop), "same URL/kind preserves connection on header refresh")
-  let hdrs = srv.conn.headers.lock()
-  srv.conn.headers.unlock()
+  let hdrs = srv.conn.headers.with_lock(fn(items) { items.to_imm() })
   debug_assert(hdrs == [("Authorization", "Bearer tok-2")], "bearer header refreshed on outer conn")
 
   // Drop cancels stop token synchronously

@@ -439,9 +439,7 @@ test "parity(manual-archive-mention): cold workspace restore barrier blocks chat
   mam_assert(!mam_is_archived(db, team_key), "shown at once before restore finishes")
 
   // 1) An in-flight restore (started by begin_restore) blocks fetches from both C1 and C2 until settle_restore_state releases them.
-  let held = RESTORES.lock()
-  held.set(team_key, "")
-  RESTORES.unlock()
+  RESTORES.with_lock(fn(held) { held.set(team_key, "") })
   let ch_c1 = match try_enter_restore_barrier(team_key) {
     RestoreBarrier::Wait(ch) => ch
     RestoreBarrier::Ready => panic("C1 fetch must wait while restore is in flight")
@@ -463,18 +461,14 @@ test "parity(manual-archive-mention): cold workspace restore barrier blocks chat
 
   // 3) Failed restore propagates its error to waiting fetches.
   let err_key = team_key + ":err"
-  let held2 = RESTORES.lock()
-  held2.set(err_key, "")
-  RESTORES.unlock()
+  RESTORES.with_lock(fn(held2) { held2.set(err_key, "") })
   let ch_err = match try_enter_restore_barrier(err_key) {
     RestoreBarrier::Wait(ch) => ch
     RestoreBarrier::Ready => panic("err_key fetch must wait while restore is in flight")
   }
   let _ = settle_restore_state(err_key, Err("disk full"))
   mam_assert(ch_err.recv_timeout(0L) == Ok(Some(Err("disk full"))), "restore error propagated to waiters")
-  let held3 = RESTORES.lock()
-  let _ = held3.remove(err_key)
-  RESTORES.unlock()
+  RESTORES.with_lock(fn(held3) { let _ = held3.remove(err_key) })
 
   // 4) Backward-compatibility for legacy per-connect workspace-suffixed surface (`slack:T1@ws1:cl`)
   // alongside shared `slack:T1` for same-workspace connects and isolation for another workspace (`ws2`).
@@ -540,9 +534,7 @@ test "parity(manual-archive-mention): restore error is preserved across deferred
 
   let owner = tar_owner(tmp)
   let _ = owner.rooms.start(key, true)
-  let held = RESTORES.lock()
-  held.set(key, "restoring the archived workspace: disk full")
-  RESTORES.unlock()
+  RESTORES.with_lock(fn(held) { held.set(key, "restoring the archived workspace: disk full") })
 
   let mut consumed_err : Option[String] = None
   let mut kick_calls = 0
@@ -556,9 +548,7 @@ test "parity(manual-archive-mention): restore error is preserved across deferred
       fn(_k) -> Bool { true },
       fn(r) -> Option[String] {
         let k = text_column(r, "key")
-        let h = RESTORES.lock()
-        let st = h.get(k)
-        RESTORES.unlock()
+        let st = RESTORES.with_lock(fn(h) { h.get(k) })
         st
       },
       fn(_r, _k, _rt, _p, _pin) -> Bool { true },
@@ -573,9 +563,7 @@ test "parity(manual-archive-mention): restore error is preserved across deferred
       on_files_kick=Some(fn(r) -> Bool {
         kick_calls += 1
         let k = text_column(r, "key")
-        let h = RESTORES.lock()
-        let st = h.get(k)
-        RESTORES.unlock()
+        let st = RESTORES.with_lock(fn(h) { h.get(k) })
         st == Some("")
       }),
     )
@@ -583,25 +571,19 @@ test "parity(manual-archive-mention): restore error is preserved across deferred
   // Pass 1: room held -> kick runs, turn skipped, stored restore error MUST remain intact!
   run_pass()
   mam_assert(kick_calls == 1 && consumed_err.is_none(), "blocked pass must not consume restore error")
-  let chk = RESTORES.lock()
-  let still_there = chk.get(key)
-  RESTORES.unlock()
+  let still_there = RESTORES.with_lock(fn(chk) { chk.get(key) })
   mam_assert(still_there == Some("restoring the archived workspace: disk full"), "restore error preserved while room held")
   // Pass 2: release room, but CMFT prepare defers (`Ok(false)`) -> stored restore error MUST STILL remain intact!
   owner.rooms.end(key)
   run_pass()
   mam_assert(consumed_err.is_none(), "CMFT deferral must not consume restore error")
-  let chk2 = RESTORES.lock()
-  let still_after_cmft = chk2.get(key)
-  RESTORES.unlock()
+  let still_after_cmft = RESTORES.with_lock(fn(chk2) { chk2.get(key) })
   mam_assert(still_after_cmft == Some("restoring the archived workspace: disk full"), "restore error preserved across CMFT deferral")
   // Pass 3: CMFT ready -> startTurnFor runs -> consume_restore_error delivers once and clears!
   defer_cmft = false
   run_pass()
   mam_assert(consumed_err == Some("restoring the archived workspace: disk full"), "restore error delivered once startTurnFor succeeds")
-  let chk3 = RESTORES.lock()
-  let cleared_after = chk3.get(key)
-  RESTORES.unlock()
+  let cleared_after = RESTORES.with_lock(fn(chk3) { chk3.get(key) })
   mam_assert(cleared_after.is_none(), "restore error cleared after consumption")
 
   // 2) Corrupt / malformed config.json: without cached config fails closed (no unconstrained session created);

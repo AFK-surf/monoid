@@ -155,7 +155,7 @@ fn simulator_recording_argv(job : SimulatorRecording) -> (Array[String], String)
 
 fn run_simulator_recording(w : World, station_stop : host_runtime::CancelToken, job : SimulatorRecording) -> Unit {
   let (argv,path) = simulator_recording_argv(job)
-  let options = proc::SpawnOptions::{cwd:"",env_set:Map::new(),env_unset:[],clear_env:false}
+  let options = proc::spawn_options()
   let outcome = if host_runtime::cancelled(station_stop) || host_runtime::cancelled(job.discard) { Err("the simulator recording was cancelled") }
   else { host_runtime::with_child(w,argv,options,fn(child : proc::Child) -> Result[Unit,String] { follow_simulator_recording(w,station_stop,job,child,path) }) }
   let result = match outcome { Ok(_) => finish_simulator_movie(path,job.turn); Err(e) => Err(e) }

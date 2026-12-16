@@ -4,6 +4,10 @@
 // `stq_stmt_readonly`, `stq_bind_parameter_count`, `stq_reset` vs `stq_clear_bindings`,
 // and concurrent table access.
 
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include <unistd.h>
 #include "station_sqlite.h"
 
 #include <pthread.h>
@@ -936,7 +940,20 @@ static void test_db_memory_schema(void) {
     REQUIRE(stq_db_memory_used() == before);
 }
 
+static void test_file_id(void) {
+    char path[] = "stq-file-XXXXXX";
+    int fd = mkstemp(path);
+    REQUIRE(fd >= 0);
+    int64_t dev = 0, ino = 0;
+    REQUIRE(stq_file_id(path, &dev, &ino) == 1 && ino != 0);
+    REQUIRE(close(fd) == 0);
+    REQUIRE(unlink(path) == 0);
+    REQUIRE(stq_file_id(path, &dev, &ino) == 0);
+    REQUIRE(stq_file_id(".", &dev, &ino) == 0);
+}
+
 int main(void) {
+    test_file_id();
     REQUIRE(stq_disable_memstatus() == 0);
     test_borrowed_columns();
     test_db_memory();

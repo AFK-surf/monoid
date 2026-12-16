@@ -131,7 +131,7 @@ fn linux_portal_watcher_run(w : World, data : String, stop_flag : AtomicInt, wak
                 Err(e) => {
                   failed_child = Some(p.child)
                   st2.pending = None
-                  st2.last_error = Some(e)
+                  st2.last_error = Some(e.to_string())
                   st2.asking = false
                   notify = true
                 }

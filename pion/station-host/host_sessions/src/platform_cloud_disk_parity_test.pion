@@ -290,9 +290,9 @@ test "parity(platform-cloud-disk-main-thread): RunnerCopies cold/hot/repair/dll,
   let dl_box = match dl_box_res { Ok(m) => m; Err(e) => panic(e) }
   let dl_job = DiskLowJob::{ token: 7L, path: rpc_dir, threshold: NODE_DISK_LOW_BYTES, disk_low_done: dl_done, box: dl_box }
   refuse_wait_job(Job::DiskLow(dl_job))
-  let dl_items = dl_done.lock()
-  let got_stop_err = dl_items.length() == 1 && dl_items[0].0 == 7L && (match dl_items[0].1 { Err(m) => m == "station stopping"; Ok(_) => false })
-  dl_done.unlock()
+  let got_stop_err = dl_done.with_lock(fn(dl_items) {
+    dl_items.length() == 1 && dl_items[0].0 == 7L && (match dl_items[0].1 { Err(m) => m == "station stopping"; Ok(_) => false })
+  })
   debug_assert(got_stop_err, "queued DiskLowJob cancelled on shutdown must deliver Err(station stopping), never Ok(false)")
 
   // 5) Stopping a turn while Windows `RunnerPending` with FULL mailbox settles via REAL `stop_session_at` + `actor_handle_ended_with` + `SessionEngine::store`,

@@ -35,7 +35,7 @@ fn wave3_git(w : World, cwd : String, args : Array[String]) -> String {
           Ok(Data(c)) => err.push(c)
           Ok(Timeout) => ()
           Ok(Eof) => err_done = true
-          Err(e) => return Err(e)
+          Err(e) => return Err(e.to_string())
         }
       }
       if !out_done {
@@ -43,14 +43,14 @@ fn wave3_git(w : World, cwd : String, args : Array[String]) -> String {
           Ok(Data(c)) => out.push(c)
           Ok(Timeout) => ()
           Ok(Eof) => out_done = true
-          Err(e) => return Err(e)
+          Err(e) => return Err(e.to_string())
         }
       }
     }
     match proc::child_wait(w, child) {
       Ok(Exited(c)) => { code = c; Ok(()) }
       Ok(_) => { code = 1; Ok(()) }
-      Err(e) => Err(e)
+      Err(e) => Err(e.to_string())
     }
   })
   match ran {

@@ -224,7 +224,7 @@ fn read_git_blob(w : World, stop : host_runtime::CancelToken, repo : String, ref
   let argv = ["git", "-C", repo, "cat-file", "blob", ref_name + ":" + file]
   let child = match proc::child_spawn(w, argv, proc::spawn_options()) {
     Ok(c) => c
-    Err(e) => return Err("git cat-file failed: " + e)
+    Err(e) => return Err("git cat-file failed: " + e.to_string())
   }
   proc::child_close_stdin(w, child)
   let chunks : Array[Bytes] = []
@@ -258,7 +258,7 @@ fn read_git_blob(w : World, stop : host_runtime::CancelToken, repo : String, ref
       }
       Ok(proc::ReadChunk::Eof) => break
       Ok(proc::ReadChunk::Timeout) => continue
-      Err(e) => { failed_msg = e; break }
+      Err(e) => { failed_msg = e.to_string(); break }
     }
   }
   if early || failed_msg != "" { let _ = proc::child_kill_tree(w, child) }
@@ -270,7 +270,7 @@ fn read_git_blob(w : World, stop : host_runtime::CancelToken, repo : String, ref
       Ok(proc::ExitStatus::Exited(0)) => ()
       Ok(proc::ExitStatus::Exited(c)) => return Err("git cat-file exited with " + c.to_string())
       Ok(_) => return Err("git cat-file terminated by signal")
-      Err(e) => return Err(e)
+      Err(e) => return Err(e.to_string())
     }
   }
   Ok(concat_bytes(chunks, collected))

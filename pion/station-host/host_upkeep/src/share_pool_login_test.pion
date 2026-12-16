@@ -160,8 +160,9 @@ test "the share actor says whether it is a pool, hands each config's login on, a
   sharing.pool_asked(None, Some(base_codec::json_stringify(sp_config(put))), host_http::Pending::waiting(ch))
   match ch.try_recv() { Ok(Some(r)) => panic("answered before the sessions actor took it: " + r.body); _ => () }
   debug_assert(q.is_pool(), "a pool now")
-  debug_assert(sharing.slots_view.lock().get("pool:role") == Some("pool"), "said where the socket reads it before a body")
-  sharing.slots_view.unlock()
+  sharing.slots_view.with_lock(fn(items) {
+    debug_assert(items.get("pool:role") == Some("pool"), "said where the socket reads it before a body")
+  })
   let evs = q.drain()
   debug_assert(evs.length() == 1, "one config handed on")
   match evs[0] {
@@ -181,8 +182,9 @@ test "the share actor says whether it is a pool, hands each config's login on, a
   match q.drain()[0] {
     PoolConfigured(ops) => {
       debug_assert(ops.length() == 3 && q.pool_left_gen() == 1L, "three in order, left once")
-      debug_assert(sharing.slots_view.lock().get("pool:left_gen") == Some("1"), "left_gen mirrored for status socket")
-      sharing.slots_view.unlock()
+      sharing.slots_view.with_lock(fn(items) {
+        debug_assert(items.get("pool:left_gen") == Some("1"), "left_gen mirrored for status socket")
+      })
       debug_assert(ops[0].login.contains("cancel") && ops[0].left_gen == 0L && ops[0].is_pool, ops[0].login)
       debug_assert(ops[1].login == "" && ops[1].left_gen == 1L && !ops[1].is_pool, "the role left")
       debug_assert(ops[2].login.contains("plg_2") && ops[2].left_gen == 1L && ops[2].is_pool, ops[2].login)

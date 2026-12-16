@@ -219,9 +219,7 @@ test "move_shown: progress reaches the actor even when the next file stalls" {
 
 test "move_shown: the actor skips the lock when idle and publishes with a full mailbox" {
   let (s, box) = shown_box()
-  let _ = s.chats.lock()
-  shown_delay(s,0L,-1L,false)
-  s.chats.unlock()
+  s.chats.with_lock(fn(_) { shown_delay(s,0L,-1L,false) })
   s.begin("a","w","b","Office",["k"])
   s.stage_at("a","put",0L,10L,0L)
   s.stage_at("a","put",1L,10L,300L)

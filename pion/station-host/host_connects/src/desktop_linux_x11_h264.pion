@@ -193,7 +193,7 @@ fn linux_x11_capture_loop(
     Err(e) => {
       slot.with_lock(fn(st) {
         st.ended = true
-        st.err = e
+        st.err = e.to_string()
       })
       return
     }
@@ -227,7 +227,7 @@ fn linux_x11_capture_loop(
       }
       Ok(Timeout) => ()
       Ok(Eof) => { end_err = "X11 capture ended"; break }
-      Err(e) => { end_err = e; break }
+      Err(e) => { end_err = e.to_string(); break }
     }
   }
   slot.with_lock(fn(st) {

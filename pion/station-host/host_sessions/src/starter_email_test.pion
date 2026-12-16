@@ -57,9 +57,7 @@ test "a platform starter's email is asked once off the actor, held for, and kept
   let job2 = match se_take_job(pool) { Some(j) => j; None => panic("asked") }
   starter_email_settle(job2, None, now)
   debug_assert(!starter_email_waits(owner, db, se_row(db, "ds:C1:2"), now), "a miss answered ends the wait at once")
-  let ran_out = STARTER_EMAIL_WAITS.lock()
-  let left = ran_out.get("ds:C1:2")
-  STARTER_EMAIL_WAITS.unlock()
+  let left = STARTER_EMAIL_WAITS.with_lock(fn(ran_out) { ran_out.get("ds:C1:2") })
   debug_assert(match left { Some(u) => u <= owner.mono_ms(); None => true }, "its wait run out: nothing left to wake for")
   debug_assert(!starter_email_waits(owner, db, se_row(db, "ds:C1:2"), now + 1000L), "a miss is not asked again for a while")
   debug_assert(se_take_job(pool).is_none(), "not asked again")
@@ -88,9 +86,7 @@ test "a turn held for its starter's email goes on once STARTER_EMAIL_MS ran out,
   debug_assert(starter_email_waits_due(mono + STARTER_EMAIL_MS), "run out: delivered again")
   debug_assert(!starter_email_waits_due(mono + STARTER_EMAIL_MS + 1L), "told once")
   // Run out: the turn starts with no person, and is not held again for the same ask.
-  let w = STARTER_EMAIL_WAITS.lock()
-  w.set("ds:C1:1", mono - 1L)
-  STARTER_EMAIL_WAITS.unlock()
+  STARTER_EMAIL_WAITS.with_lock(fn(w) { w.set("ds:C1:1", mono - 1L) })
   debug_assert(!starter_email_waits(owner, db, row2, now), "goes on once run out")
   debug_assert(session_person(db, row2) == "", "no person yet")
   // The answer coming late is there for the next turn's process.

@@ -276,7 +276,7 @@ fn run_status_cmd(
     }
   }
   let _ = proc::child_kill_tree(w, child)
-  let status = match status { Some(st) => st; None => proc::child_wait(w, child) }
+  let status = match status { Some(st) => st; None => match proc::child_wait(w, child) { Ok(st) => Ok(st); Err(e) => Err(e.to_string()) } }
   proc::child_close(w, child)
   let code = match status { Ok(Exited(c)) => c; _ => -1 }
   Some((code, out, err))

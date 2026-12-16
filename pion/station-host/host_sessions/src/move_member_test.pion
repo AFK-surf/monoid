@@ -188,10 +188,10 @@ test "move-member: waiting for a write keeps only this chat preparing, cancellat
   let lang = w18s_en_words()
   let expired = h.hold_all_for_move_with(lang,["a"],request,prune,fn() -> Int64 { 1L },0L)
   debug_assert(match expired { Err(msg) => msg == move_words(lang,"station.move.why.failedHere",[]); _ => false },"no turnLate")
-  let st = h.state.lock()
-  st.set("busy","true")
-  st.set("turn_ws","ws1")
-  h.state.unlock()
+  h.state.with_lock(fn(st) {
+    st.set("busy","true")
+    st.set("turn_ws","ws1")
+  })
   let stopped = h.hold_all_for_move_with(lang,["a"],fn(keys : Array[String]) -> Option[HoldOutcome] {
     let r = request(keys)
     match r { Some(WaitWrite(k,_,_)) => h.shown.waiting_for(k,false); _ => panic("write wait") }

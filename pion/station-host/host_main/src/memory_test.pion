@@ -215,8 +215,8 @@ extern "C" fn test_pion_rt_allocator_slab_classes(out : Ptr, max_classes : Int) 
 
 fn test_read_slab_classes() -> Array[os::SlabClassStats] {
   let out : Array[os::SlabClassStats] = []
-  let buf = ptr_alloc(640L)
-  let n = test_pion_rt_allocator_slab_classes(buf, 16)
+  let buf = ptr_alloc(720L)
+  let n = test_pion_rt_allocator_slab_classes(buf, 18)
   for i in 0..<n {
     let o = (i * 40).to_int64()
     out.push(os::SlabClassStats::{
@@ -231,7 +231,7 @@ fn test_read_slab_classes() -> Array[os::SlabClassStats] {
   out
 }
 
-test "after a trim the slab classes line up 32..1024 and sum to the allocator's live counts" {
+test "after a trim the slab classes line up 32..2048 and sum to the allocator's live counts" {
   trim_process_idle()
   let before = test_read_allocator_stats()
   let classes = test_read_slab_classes()
@@ -240,8 +240,8 @@ test "after a trim the slab classes line up 32..1024 and sum to the allocator's 
     // (no slab allocator here: none said)
     debug_assert(classes.length() == 0, "no slab, no classes: " + classes.length().to_string())
   } else {
-    debug_assert(classes.length() == 16, "16 classes: " + classes.length().to_string())
-    debug_assert(classes[0].class_bytes == 32L && classes[15].class_bytes == 1024L, "from 32 to 1024 bytes")
+    debug_assert(classes.length() == 18, "18 classes: " + classes.length().to_string())
+    debug_assert(classes[0].class_bytes == 32L && classes[17].class_bytes == 2048L, "from 32 to 2048 bytes")
     let mut objects = 0L
     let mut bytes = 0L
     for k in 0..<classes.length() {

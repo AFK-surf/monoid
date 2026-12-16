@@ -154,7 +154,7 @@ fn cc_cancel_and_timeout(w : World, root : String, data : String, kept : String,
       let _ = proc::child_wait(w, mk)
       proc::child_close(w, mk)
     }
-    Err(e) => return Err("replica chat timeout: mkfifo failed: " + e)
+    Err(e) => return Err("replica chat timeout: mkfifo failed: " + e.to_string())
   }
   fs_write(
     w,
@@ -164,7 +164,7 @@ fn cc_cancel_and_timeout(w : World, root : String, data : String, kept : String,
   cc_want(station_sys::chmod(reader, 493), "make timeout script executable")?
   let fifo_rd = match proc::child_spawn(w, ["cat", ready_fifo], opts) {
     Ok(c) => c
-    Err(e) => return Err("replica chat timeout: spawn fifo reader failed: " + e)
+    Err(e) => return Err("replica chat timeout: spawn fifo reader failed: " + e.to_string())
   }
   let fake_ms : AtomicInt = AtomicInt::new(10000)
   let plane_t = host_mesh::PlaneInbox::new()

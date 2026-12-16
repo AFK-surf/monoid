@@ -209,8 +209,9 @@ test "plugin connect: a card answered in its thread is told the plugin holding i
     match a.db.tx(fn(t : sql_db::Db) -> Result[(Int64, Bool), sql_db::SqlError] { station_store::insert_message_in_tx(t, msg) }) { Ok((n, _)) => n; Err(e) => panic(e.message) }
   }
   let key_run = plugin_connect_key("ws_a", PCP_ECHO, "r1")
-  PLUGIN_CONNECTS.lock().set(key_run, PluginConnectRun::{ serial: 1, inbox: a.inbox, stop: a.stop, hard: host_runtime::CancelToken::new(), ended: Channel::new(1) })
-  PLUGIN_CONNECTS.unlock()
+  PLUGIN_CONNECTS.with_lock(fn(items) {
+    items.set(key_run, PluginConnectRun::{ serial: 1, inbox: a.inbox, stop: a.stop, hard: host_runtime::CancelToken::new(), ended: Channel::new(1) })
+  })
   let told : Array[String] = []
   let tell = fn() { tell_plugin_cards(a.data, "st_a", fn(to, rq) { told.push(to + " " + base_codec::json_stringify(rq)) }) }
   tell()
@@ -254,8 +255,7 @@ test "plugin connect: a card answered in its thread is told the plugin holding i
   pcp_claim(b.data, "st_b", 2L)
   let rq = match base_codec::json_parse(told[0].slice(5, told[0].length())) { Ok(j) => j; Err(e) => panic(e) }
   pcx_ck(plugin_connect_call(b.data, "st_b", "ws_a", PCP_ECHO, rq) is Ok(_) && given() == ["room-1 red " + out], "its driver is told")
-  let _ = PLUGIN_CONNECTS.lock().remove(key_run)
-  PLUGIN_CONNECTS.unlock()
+  PLUGIN_CONNECTS.with_lock(fn(items) { let _ = items.remove(key_run) })
   a.d.drain()
   a.db.close()
   b.db.close()

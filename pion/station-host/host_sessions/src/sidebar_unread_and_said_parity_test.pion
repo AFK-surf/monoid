@@ -606,9 +606,7 @@ test "parity(sidebar-said-reader-recovery): bring_on SAID_PENDING -> the read la
   b4.release_handover()
   debug_assert(b4.next_work() is ReadIndexWork::NoneWork, "stop() must clear pending queue")
   let bg_left = {
-    let bg = b4.bg_keys.lock()
-    let n = bg.length()
-    b4.bg_keys.unlock()
+    let n = b4.bg_keys.with_lock(fn(bg) { bg.length() })
     n
   }
   debug_assert(bg_left == 0, "stop() must clear bg_keys")

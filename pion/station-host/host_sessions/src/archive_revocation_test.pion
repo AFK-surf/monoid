@@ -30,14 +30,10 @@ fn archive_revoke_case(action : String) -> Unit {
   let events = mk_test_member_events(data,db)
   let marks : Array[String] = []
   let show = fn() -> Unit {
-    let stale = RESTORES.lock()
-    stale.set(key, "previous error")
-    RESTORES.unlock()
+    RESTORES.with_lock(fn(stale) { stale.set(key, "previous error") })
     let plan = cold_ok(show_again_at(db, owner, events, key, 300L), "show")
     debug_assert(plan == [key] && session_needs_restore(db, owner, key), "restore planned")
-    let states = RESTORES.lock()
-    let cleared = states.get(key).is_none()
-    RESTORES.unlock()
+    let cleared = RESTORES.with_lock(fn(states) { states.get(key).is_none() })
     debug_assert(cleared && try_enter_restore_barrier(key) is Ready, "stale state cleared")
     marks.push("shown")
   }

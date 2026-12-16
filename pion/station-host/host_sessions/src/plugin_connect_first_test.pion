@@ -538,12 +538,10 @@ test "a connect plugin held elsewhere now: whoever asks, first or again, is answ
   let (kl, kk, ko) = (plugin_connect_key("ws_y", "acme.lost", "sha"), plugin_connect_key("ws_y", "acme.kept", "sha"), plugin_connect_key("ws_z", "acme.lost", "sha"))
   for x in [(kl, lost), (kk, kept), (ko, other)] {
     let (k, r) = x
-    PLUGIN_CONNECTS.lock().set(k, r)
-    PLUGIN_CONNECTS.unlock()
+    PLUGIN_CONNECTS.with_lock(fn(items) { items.set(k, r) })
   }
   let has = fn(k : String) -> Bool {
-    let yes = PLUGIN_CONNECTS.lock().contains(k)
-    PLUGIN_CONNECTS.unlock()
+    let yes = PLUGIN_CONNECTS.with_lock(fn(items) { items.contains(k) })
     yes
   }
   // (no station id: refused, nobody's claim can be told apart; no workspace: nothing of one. Nothing told to stop)

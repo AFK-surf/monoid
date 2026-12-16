@@ -423,23 +423,19 @@ test "parity(hub-parts): agent_skills errno fail-closed on parent/SKILL.md chmod
   debug_assert(!syncer.maybe_sync(wp, data, assets), "unchanged config_generation submits zero WaitPool work")
   // Simulate a config write advancing generation:
   let g1 = host_upkeep::config_generation()
-  let st0 = syncer.state.lock()
-  st0.desired_gen = g1 - 1
-  st0.done_gen = g1 - 1
-  syncer.state.unlock()
+  syncer.state.with_lock(fn(st0) {
+    st0.desired_gen = g1 - 1
+    st0.done_gen = g1 - 1
+  })
   debug_assert(syncer.maybe_sync(wp, data, assets), "changed config_generation submits off-actor WaitPool job")
   // Concurrent newer generation while worker is inflight must coalesce (no second job, desired_gen updated).
-  let st1 = syncer.state.lock()
-  st1.desired_gen = g1 + 1
-  syncer.state.unlock()
+  syncer.state.with_lock(fn(st1) { st1.desired_gen = g1 + 1 })
   debug_assert(!syncer.maybe_sync(wp, data, assets), "second trigger while inflight coalesces under single Mutex")
   match wp.queue.recv() {
     Some(Job::SyncAgentSkills(j)) => refuse_wait_job(Job::SyncAgentSkills(j))
     _ => panic("expected single Job::SyncAgentSkills on WaitPool")
   }
-  let st2 = syncer.state.lock()
-  let inflight_after_refuse = st2.inflight
-  syncer.state.unlock()
+  let inflight_after_refuse = syncer.state.with_lock(fn(st2) { st2.inflight })
   debug_assert(!inflight_after_refuse, "refuse_wait_job clears inflight flag")
   // Next maybe_sync after refuse sees desired_gen > done_gen && !inflight and dispatches a fresh worker!
   debug_assert(syncer.maybe_sync(wp, data, assets), "subsequent generation after refuse dispatches new worker")

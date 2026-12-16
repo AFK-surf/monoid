@@ -334,8 +334,8 @@ pub fn copilot_run_bridge_proc(
           stop,
           deadline_us,
           timeout_ms,
-          fn(ms : Int) -> Result[proc::ReadChunk, String] { proc::child_read_stdout_timeout(w, child, 65536, ms) },
-          fn(ms : Int) -> Result[proc::ReadChunk, String] { proc::child_read_stderr_timeout(w, child, 65536, ms) },
+          fn(ms : Int) -> Result[proc::ReadChunk, String] { Ok(proc::child_read_stdout_timeout(w, child, 65536, ms)?) },
+          fn(ms : Int) -> Result[proc::ReadChunk, String] { Ok(proc::child_read_stderr_timeout(w, child, 65536, ms)?) },
         )
       }
       host_runtime::cancel(finished)

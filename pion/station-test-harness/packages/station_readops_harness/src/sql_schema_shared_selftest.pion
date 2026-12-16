@@ -2,7 +2,7 @@
 // `SHARED_SCHEMA`), on real files (invoked from `station-readops-harness --smoke-sql-db`): asked again under the same
 // cookie, no connection scans it; a cookie moved, a file made or written whole again, a write of a connection's own
 // open, `:memory:` and URIs keep nothing shared; threads attaching and asking at once while another changes the schema
-// answer what is there. Every file is told apart as the same one (`ss_one_id`), as an inode taken again would be:
+// answer what is there. Every file is told apart as the same one (`Fixed`), as an inode taken again would be:
 // only the path and the cookie keep them apart.
 
 import "base_codec"
@@ -10,10 +10,6 @@ import "host_shim"
 import "sql_db"
 
 let SS_SCAN : String = "SELECT rowid, type, name FROM sqlite_master"
-
-fn ss_one_id(_path : String) -> Option[String] {
-  Some("file:test:1")
-}
 
 fn ss_remove_db(w : World, path : String) -> Unit {
   for tail in ["", "-wal", "-shm", "-journal"] {
@@ -337,10 +333,10 @@ fn ss_all(w : World, dir : String) -> Result[Unit, String] {
 
 fn run_sql_schema_shared_selftest(w : World, dir : String) -> Result[String, String] {
   let _ = fs_mkdir_p(w, dir)
-  sql_db::set_schema_file_id(Some(ss_one_id))
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Fixed("file:test:1"))
   sql_db::clear_shared_schema_cache()
   let out = ss_all(w, dir)
-  sql_db::set_schema_file_id(None)
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Disabled)
   sql_db::clear_shared_schema_cache()
   out?
   Ok("{\"ok\":true,\"suite\":\"sql_schema_shared\",\"cases\":6}")

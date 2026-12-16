@@ -74,11 +74,7 @@ fn fwr_seen_now(data : String) -> Int64 {
 }
 
 fn fwr_snapshot(m : Mutex[Array[String]]) -> Array[String] {
-  let g = m.lock()
-  let out : Array[String] = []
-  for x in g { out.push(x) }
-  m.unlock()
-  out
+  m.with_lock(fn(g) { g.to_imm() }).to_array()
 }
 
 fn fwr_until(w : World, max_ms : Int, pred : () -> Bool) -> Bool {
@@ -170,9 +166,9 @@ fn test_feishu_ws_reliability_e2e(w : World, base : String) -> Result[Unit, Stri
                 Some((9, _)) => fwr_pong(w, cfd)
                 Some((2, b)) => match host_connects::feishu_frame_decode(b) {
                   Ok(f) if f.method == 1 => {
-                    let g = acks.lock()
-                    g.push(f.payload.to_string() + "|" + host_connects::feishu_frame_header(f, "message_id").unwrap_or(""))
-                    acks.unlock()
+                    acks.with_lock(fn(g) {
+                      g.push(f.payload.to_string() + "|" + host_connects::feishu_frame_header(f, "message_id").unwrap_or(""))
+                    })
                     got_ack_at = clock_monotonic_us() / 1000L
                   }
                   _ => ()
@@ -198,9 +194,7 @@ fn test_feishu_ws_reliability_e2e(w : World, base : String) -> Result[Unit, Stri
             let q = target.slice(target.index_of("?") + 1, target.length())
             let mut start = ""
             for kv in q.split("&") { if kv.starts_with("start_time=") { start = kv.slice(11, kv.length()) } }
-            let g = starts.lock()
-            g.push(start)
-            starts.unlock()
+            starts.with_lock(fn(g) { g.push(start) })
             let items = [fwr_item("om_old", FWR_T0 - 10000L, "old"), fwr_item("om_parts", FWR_T0, "hi")]
             // These messages arrive between connections two and three. The second connection can
             // already ask for history while the worker takes om_parts.
@@ -240,9 +234,7 @@ fn test_feishu_ws_reliability_e2e(w : World, base : String) -> Result[Unit, Stri
                       seen_after_refusal.store((fwr_seen_now(data) - FWR_T0 + 1L).to_int())
                     })
                   }
-                  let g = heard.lock()
-                  g.push(ev.message_ts + (if take { "" } else { "!" }))
-                  heard.unlock()
+                  heard.with_lock(fn(g) { g.push(ev.message_ts + (if take { "" } else { "!" })) })
                   match ev.ack { Some(ch) => { let _ = ch.send(take) }; None => () }
                 }
                 Ok(None) => break
@@ -250,10 +242,10 @@ fn test_feishu_ws_reliability_e2e(w : World, base : String) -> Result[Unit, Stri
               }
             }
           })
-          let c = cfgs[0]
           let hh = h.clone()
           spawn(s2, fn() -> Unit {
-            host_connects::run_feishu_worker(w, data, move c, move hh, inbound, on_change, stop, ping_ms=FWR_PING_MS, stale_ms=FWR_STALE_MS)
+            let c = host_connects::read_connects_config_path(data)[0]
+            host_connects::run_feishu_worker(w, data, c, move hh, inbound, on_change, stop, ping_ms=FWR_PING_MS, stale_ms=FWR_STALE_MS)
           })
           spawn(s2, fn() -> Unit { while !host_runtime::cancelled(stop) { let _ = on_change.recv_timeout(50L) } })
           let reached = fwr_until(w, 15000, fn() -> Bool { conns.load() >= 4 && fwr_seen_now(data) == FWR_T0 + 2000L })

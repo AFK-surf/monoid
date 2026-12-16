@@ -35,8 +35,8 @@ let SHARED_PROJECTS_LIVE_GEN : AtomicInt = AtomicInt::new(0)
 
 pub fn projects_live_write_gen() -> Int { SHARED_PROJECTS_LIVE_GEN.load() }
 
-let MEMBER_WS_SESSIONS_COLUMNS : Array[String] = ["key", "ws", "rowid", "_rowid_", "oid"]
-let JOB_WS_JOBS_COLUMNS : Array[String] = ["id", "session_key", "rowid", "_rowid_", "oid"]
+let MEMBER_WS_SESSIONS_COLUMNS : ImmArray[String] = ["key", "ws", "rowid", "_rowid_", "oid"]
+let JOB_WS_JOBS_COLUMNS : ImmArray[String] = ["id", "session_key", "rowid", "_rowid_", "oid"]
 
 // outflowchats.pion `outflow_chats_json` reads of `sessions` `key`, `ws`, `created_by`, `runtime` and `model`, and of
 // `threads` `id`, `surface`, `channel`, `title`, `auto_title`, `created_by`, `created_at` and `hidden_at`. The triggers
@@ -44,13 +44,13 @@ let JOB_WS_JOBS_COLUMNS : Array[String] = ["id", "session_key", "rowid", "_rowid
 // `sessions`'s `key`, `ws` and `token` (`outflow_chat_order`), `outflow_thread_before`/`_after` on `threads`'s `id`,
 // `surface`, `channel`, `thread_ts` and `created_at` (the same), `sessions_original_runtime` on `runtime`. Every other
 // trigger on either writes only tables no answer reads.
-let OUTFLOW_CHATS_SESSIONS_COLUMNS : Array[String] = ["key", "ws", "created_by", "runtime", "model", "token", "rowid", "_rowid_", "oid"]
-let OUTFLOW_CHATS_THREADS_COLUMNS : Array[String] = [
+let OUTFLOW_CHATS_SESSIONS_COLUMNS : ImmArray[String] = ["key", "ws", "created_by", "runtime", "model", "token", "rowid", "_rowid_", "oid"]
+let OUTFLOW_CHATS_THREADS_COLUMNS : ImmArray[String] = [
   "id", "surface", "channel", "thread_ts", "title", "auto_title", "created_by", "created_at", "hidden_at", "rowid", "_rowid_", "oid",
 ]
 
-let PROJECTS_LIVE_SESSIONS_COLUMNS : Array[String] = ["archived_at", "ws", "key", "rowid", "_rowid_", "oid"]
-let PROJECTS_LIVE_THREADS_COLUMNS : Array[String] = ["hidden_at", "archived_at", "project", "tags", "id", "rowid", "_rowid_", "oid"]
+let PROJECTS_LIVE_SESSIONS_COLUMNS : ImmArray[String] = ["archived_at", "ws", "key", "rowid", "_rowid_", "oid"]
+let PROJECTS_LIVE_THREADS_COLUMNS : ImmArray[String] = ["hidden_at", "archived_at", "project", "tags", "id", "rowid", "_rowid_", "oid"]
 
 fn bump_all_shared_writes() -> Unit {
   let _ = SHARED_OUTFLOW_CHATS_GEN.fetch_add(1)
@@ -342,7 +342,7 @@ fn job_ws_write_touches(tbl : String, sql : String) -> Bool {
 
 /// Whether `sql` can change any of `watched`: all but a plain `UPDATE` whose `SET` names only other columns. What
 /// cannot be read for certain (`UPDATE OR`, an alias, a quoted name, a comment) is taken as touching.
-fn update_touches_any(sql : String, watched : Array[String]) -> Bool {
+fn update_touches_any(sql : String, watched : ImmArray[String]) -> Bool {
   match update_set_columns(sql) {
     Some(cols) => {
       for c in cols {

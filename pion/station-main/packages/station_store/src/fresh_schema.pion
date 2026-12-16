@@ -19,7 +19,7 @@ import "sql_db"
 let FRESH_SCHEMA_MAX : Int = 16
 
 struct FreshSchemaPool {
-  by_key : Map[String, sql_db::Db]
+  by_key : Map[String, sql_db::BackupTemplate]
   order : station_common::FifoQueue[String]
 }
 
@@ -160,7 +160,7 @@ fn fresh_pool_evict_if_full(pool : FreshSchemaPool) -> Unit {
 fn fresh_schema_copy_locked(db : sql_db::Db, now_ms : Int64, key : String) -> Result[Bool, sql_db::SqlError] {
   let hit = FRESH_SCHEMAS.with_lock(fn(pool : FreshSchemaPool) -> Option[Bool] {
     match pool.by_key.get(key) {
-      Some(kept) => Some(db.backup_from(kept).is_ok())
+      Some(kept) => Some(db.backup_from_template(kept).is_ok())
       None => None
     }
   })
@@ -195,13 +195,17 @@ fn fresh_schema_copy_locked(db : sql_db::Db, now_ms : Int64, key : String) -> Re
     match pool2.by_key.get(key) {
       Some(existing) => {
         tpl.close()
-        db.backup_from(existing).is_ok()
+        db.backup_from_template(existing).is_ok()
       }
       None => {
+        let template = match tpl.into_backup_template() {
+          Some(source) => source
+          None => { tpl.close(); return false }
+        }
         fresh_pool_evict_if_full(pool2)
-        pool2.by_key.set(key, tpl)
+        pool2.by_key.set(key, template)
         pool2.order.push(key)
-        db.backup_from(tpl).is_ok()
+        db.backup_from_template(template).is_ok()
       }
     }
   })

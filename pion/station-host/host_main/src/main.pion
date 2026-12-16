@@ -116,21 +116,6 @@ fn is_pion_reader_direct_args(args : Array[String]) -> Bool {
   has_reader_flag
 }
 
-/// What tells the file at `path` apart for `sql_db`'s schema shared between connections: its device and inode
-/// (`stat_raw`'s `kind|size|exec|mtime|dev|ino|…`, on Windows the volume serial and file index), none where it is no
-/// file or the system says no inode.
-fn schema_file_id_of(path : String) -> Option[String] {
-  let parts = match station_sys::stat_raw(path) {
-    Some(raw) => raw.split("|")
-    None => return None
-  }
-  if parts.length() >= 6 && parts[0] == "file" && parts[5] != "" && parts[5] != "0" {
-    Some("file:" + parts[4] + ":" + parts[5])
-  } else {
-    None
-  }
-}
-
 // Register only while the host can service requests. CLI commands retain
 // their normal signal handling. The station starts this after host_signal_fd.
 fn with_mldsa87_verifier(w : World, use : () -> Unit) -> Unit {
@@ -155,7 +140,7 @@ fn with_mldsa87_verifier(w : World, use : () -> Unit) -> Unit {
 }
 
 pub fn main(w : World) -> Int {
-  sql_db::set_schema_file_id(Some(schema_file_id_of))
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Stat)
   let _ = g_process_start_ms.lock()
   g_process_start_ms.set(clock_now_ms(w))
   g_process_start_ms.unlock()

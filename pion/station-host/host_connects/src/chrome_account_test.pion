@@ -56,8 +56,7 @@ test "account passkeys: none kept is none; an unreadable file is never taken for
   debug_assert(account_passkeys(home) is Some(none) && none.length() == 0, "none kept")
   let held : Mutex[Map[String, String]] = Mutex::new(Map::new())
   let key = base_codec::json_obj([("credentialId", base_codec::json_str("Y3JlZA")), ("rpId", base_codec::json_str("example.com")), ("privateKey", base_codec::json_str("a2V5")), ("signCount", base_codec::json_int(3))])
-  held.lock().set("Y3JlZA", base_codec::json_stringify(key))
-  held.unlock()
+  held.with_lock(fn(items) { items.set("Y3JlZA", base_codec::json_stringify(key)) })
   debug_assert(account_keep_passkeys(home, held) is Ok(_), "written")
   match account_passkeys(home) {
     Some(read) => debug_assert(read.length() == 1 && read.contains("Y3JlZA"), "kept and read again")
@@ -182,9 +181,7 @@ test "account passkeys: never written where they were not read; refused where ne
   debug_assert(read() == before, "still byte for byte as it was")
   // One unread that holds new ones: not written, refused.
   let some : Mutex[Map[String, String]] = Mutex::new(Map::new())
-  let m = some.lock()
-  m.set("TmV3", "{\"credentialId\":\"TmV3\",\"rpId\":\"example.com\",\"privateKey\":\"a2V5\",\"signCount\":0}")
-  some.unlock()
+  some.with_lock(fn(m) { m.set("TmV3", "{\"credentialId\":\"TmV3\",\"rpId\":\"example.com\",\"privateKey\":\"a2V5\",\"signCount\":0}") })
   debug_assert(account_keep_end(home, some, false, true) is Err(_), "refused")
   debug_assert(read() == before, "still as it was")
   // A worker not stopped: what it held written, the end refused.

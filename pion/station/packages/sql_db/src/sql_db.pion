@@ -906,12 +906,38 @@ pub fn Db::backup_from(self : Db, src : Db) -> Result[Unit, SqlError] {
   if self.closed || src.closed {
     return Err(sql_error(21, "backup over a closed connection"))
   }
+  self.backup_from_raw(src.raw)
+}
+
+/// A private in-memory database used only as a backup source. The pool serializes copies and eviction.
+/// Keep only the SQLite handle here. A Db's observers and prepared statements belong to its creating thread.
+pub struct BackupTemplate {
+  raw : sqlite_ffi::Db
+}
+
+pub fn Db::into_backup_template(self : Db) -> Option[BackupTemplate] {
+  if self.closed || self.path != ":memory:" || self.iter_depth > 0 { return None }
+  self.kept.drop_all()
+  self.closed = true
+  Some(BackupTemplate::{ raw: self.raw })
+}
+
+pub fn BackupTemplate::close(self : BackupTemplate) -> Unit {
+  let _ = self.raw.close()
+}
+
+pub fn Db::backup_from_template(self : Db, src : BackupTemplate) -> Result[Unit, SqlError] {
+  if self.closed { return Err(sql_error(21, "backup over a closed connection")) }
+  self.backup_from_raw(src.raw)
+}
+
+fn Db::backup_from_raw(self : Db, src : sqlite_ffi::Db) -> Result[Unit, SqlError] {
   if self.iter_depth > 0 {
     return Err(sql_error(21, "backup while a cursor is stepping on this connection"))
   }
   self.changed = self.changed + 1
   self.any_table_gen = self.any_table_gen + 1L
-  let done = self.raw.backup_from(src.raw)
+  let done = self.raw.backup_from(src)
   self.schema.forget()
   self.forget_cols()
   match done {

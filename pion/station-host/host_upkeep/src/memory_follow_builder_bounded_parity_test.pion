@@ -350,9 +350,7 @@ test "memory-dirs-bounded parity: live directory takes precedence while old arch
       mfbb_insert_session(db_f, "proc-live", my_cwd, "proc-live", 3L, None)
       debug_assert(resolve_session_by_proc_cwd(data_dir, [pid]) == Some("proc-live"), "live session beats cached archived in resolve_session_by_proc_cwd")
       db_f.close()
-      let m = PROC_CWD_ARCHIVED_CACHE.lock()
-      let _ = m.remove(data_dir)
-      PROC_CWD_ARCHIVED_CACHE.unlock()
+      PROC_CWD_ARCHIVED_CACHE.with_lock(fn(m) { let _ = m.remove(data_dir) })
       let _ = remove_tree_under_root(parent, data_dir)
     }
     _ => ()
