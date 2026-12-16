@@ -1734,6 +1734,10 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
     })
     // (its own size from the menu bar and its keys, apart from the first window's; bind keymap to this window's `wid`)
     sfdesk::zoom_actions(root, src, kept=false)
+    // Linux has no window zoom handler to forward Ctrl+R when no field has focus.
+    if ui::platform() == 5 {
+      root.on_action("web.reload", fn(_) { !ui::key_catching() && sfpages::web_act("web.reload") }) |> ignore
+    }
     let keymap_json = prefs_keymap_json(src)
     root.keymap(.By(fn() {
       root_prefs_lone_keymap_runs.v = root_prefs_lone_keymap_runs.v + 1
