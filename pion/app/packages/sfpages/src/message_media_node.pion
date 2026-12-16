@@ -133,10 +133,9 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
     let likeness = fn() { kept().5 }
     sf::style_node(f, fn() {
       let base = if key() != "!" || letterbox() { image_frame() } else { image_frame_waiting() }
-      // (Comma's look, a picture filling its frame: the picture itself cut to its corner under its own edge (below), the
-      // frame cutting none of it again: cut twice by one corner, its edge's soft rim faded twice, the picture shows
-      // past the edge's arc)
-      let base = if sf::comma_look() && !letterbox() && key() != "!" && key() != "" {
+      // The reveal node clips both the preview and the decoded picture in Comma.
+      // Keep the frame clip for a smaller, letterboxed picture or the failure placeholder.
+      let base = if sf::comma_look() && !letterbox() && key() != "!" {
         base.then(ui::style(clip=false))
       } else {
         base

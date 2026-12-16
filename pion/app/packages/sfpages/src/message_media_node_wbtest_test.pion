@@ -737,13 +737,13 @@ test "missing metadata image falls back to decoded natural dimensions and start 
 }
 
 ///|
-/// What is drawn of a picture in Comma's look at 2x as `make` puts it in a column 390 wide: the picture's instance and
-/// any rim drawn round it apart from it (its 1 pt edge), each as the frame drew it.
-fn comma_rim_drawn(make : (view::View, sf::TipLayer, sfbase::Source) -> Unit) -> (Array[Double], Option[Array[Double]]) {
+/// What is drawn of a picture in Comma's look as `make` puts it in a column 390 wide: the picture's instance and
+/// any rim drawn round it apart from it (its half-point edge), each as the frame drew it.
+fn comma_rim_drawn(make : (view::View, sf::TipLayer, sfbase::Source) -> Unit, waiting : Bool, scale : Double) -> (Array[Double], Option[Array[Double]]) {
   sfbase::file_viewer_reset()
   let images = sfbase::ChatImages::new()
   let asks : Array[((codec::Json) -> Unit, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit)] = []
-  let src : sfbase::Source = sfbase::Source::{ ..files_src(), file: fn(station, key, name) {
+  let src : sfbase::Source = sfbase::Source::{ ..files_src(), poster: fn(_, _, _) { "video/still.png" }, file: fn(station, key, name) {
     images.get(station, sfbase::file_image_id(station, key, name), "mem:media/" + name, fn(heard, done) { asks.push((heard, done)) })
   }, images: images }
   let t = ui::Tester::new(fn(c) {
@@ -755,8 +755,16 @@ fn comma_rim_drawn(make : (view::View, sf::TipLayer, sfbase::Source) -> Unit) ->
     ui::set_tree_theme(sf::ui_theme_now)
     let col = root.box(fn(v) { v.width(.Is(Some(390.0)), loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
     make(col, sf::TipLayer::new(fn() { Some(root) }), src)
-  }, w=430.0, h=500.0, platform=0, scale=2.0, images=[("mem:media/pic.png", 800, 600)], loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
+  }, w=430.0, h=500.0, platform=0, scale=scale, images=[("mem:media/pic.png", 800, 600), ("video/still.png", 1280, 720)], loc="src/sfpages/message_media_node_wbtest_test.pion@stillfail")
   t.draw()
+  if waiting {
+    let nodes = collections::opt_unwrap(ui::view_tree()).drawn()
+    let cuts = collections::arr_filter(nodes, fn(d) { d.clips && d.radius == sf::comma_quote_picture_corner })
+    let preview = collections::arr_iter(nodes).any(fn(d) { match d.image { Some((k, _, _)) => k.starts_with("mem:wait-picture/"), None => false } })
+    if asks.length() != 1 || !preview || cuts.length() != 1 || cuts[0].edge.0 != sf::comma_surface_edge_w {
+      panic("waiting quote has \{cuts.length()} rounded clips, preview=\{preview}")
+    }
+  }
   for ask in asks {
     (ask.1)(Ok((codec::Json::Object(collections::ordered_map_new()), Some(media_bytes()))))
   }
@@ -775,28 +783,49 @@ fn comma_rim_drawn(make : (view::View, sf::TipLayer, sfbase::Source) -> Unit) ->
 }
 
 ///|
-test "comma look: a picture is cut within its rim (a surface's half-point line) drawn in its own pass, cut by nothing of the same corner, so nothing of the picture shows past the rim's arc" {
-  let cases = [
-    ("a message's", fn(col : view::View, tips : sf::TipLayer, src : sfbase::Source) {
-      message_files_node(col, src, tips, files_place(), fn() { [media_one()] }, fn() { true }, fn() { Option::None }, fn() { "" })
-    }),
-    ("a quote's", fn(col : view::View, tips : sf::TipLayer, src : sfbase::Source) {
-      let here : MessageNodeHere = MessageNodeHere::{ station: "st", session: "s1", view: fn() { said_view() }, width: fn() { 390.0 }, tips: tips, stint: fn() { 0 }, jump: Option::None, picture: Option::None }
-      quote_picture_node(col, src, here, files_place(), fn() { Some(media_one()) }, fn() { "ts5/q:0" })
-    }),
-  ]
-  for c in cases {
-    let (p, rim) = comma_rim_drawn(c.1)
+fn check_comma_media_rim(file : sfbase::Attachment, waiting : Bool, scale : Double) -> Unit {
+  for quote in [true, false] {
+    let (p, rim) = comma_rim_drawn(fn(col, tips, src) {
+      if quote {
+        let here : MessageNodeHere = MessageNodeHere::{ station: "st", session: "s1", view: fn() { said_view() }, width: fn() { 390.0 }, tips: tips, stint: fn() { 0 }, jump: Option::None, picture: Option::None }
+        quote_picture_node(col, src, here, files_place(), fn() { Some(file) }, fn() { "ts5/q:0" })
+      } else {
+        message_files_node(col, src, tips, files_place(), fn() { [file] }, fn() { true }, fn() { Option::None }, fn() { "" })
+      }
+    }, waiting && quote, scale)
     // (the rim, a surface's half-point line, taken into the picture's own pass (invar 6ee3a0a): its width, its alpha and
     // its corner the picture's own, so no rim of its own drawn over the picture's edge and nothing of the picture shows
     // past its arc)
     let ring_in = (p[6] - sf::comma_surface_edge_w).abs() < 0.01 && p[21] > 0.0 && p[4] > 0.0 && (p[4] - p[36]).abs() < 0.01
     // (and the picture cut by no box of its own corner: its soft edge never faded twice)
-    let cut_once = p[16] > 1.0e8 || p[18] > 1.0e8
+    let cut_once = (p[16] > 1.0e8 || p[18] > 1.0e8) && p[24] == 0.0 && p[25] == 0.0 && p[26] == 0.0 && p[27] == 0.0
     if !(ring_in && cut_once && rim is Option::None) {
-      panic("\{c.0}: picture ring \{p[6]} alpha \{p[21]} r\{p[4]}/\{p[36]}, its cut \{p[16]},\{p[17]},\{p[18]},\{p[19]}; a rim of its own \{rim is Some(_)}")
+      panic("\{file.name}: picture ring \{p[6]} alpha \{p[21]} r\{p[4]}/\{p[36]}, its cut \{p[16]},\{p[17]},\{p[18]},\{p[19]}; a rim of its own \{rim is Some(_)}")
     }
   }
+}
+
+///|
+test "comma media rim: a waiting quote clips its ThumbHash once and the decoded picture includes its rim" {
+  for scale in [1.5, 2.0] {
+    check_comma_media_rim(sfbase::Attachment::{ ..media_one(), thumbhash: "y/cBBIAwV3yaZ4eWZ3OfdviqSQ==" }, true, scale)
+  }
+}
+
+///|
+test "comma media rim: video posters include the rim in messages and quotes" {
+  for scale in [1.5, 2.0] {
+    check_comma_media_rim(video_one(), false, scale)
+  }
+}
+
+///|
+test "comma media rim: a letterboxed video keeps its matte inside a single rounded frame" {
+  let video = sfbase::Attachment::{ ..video_one(), width: 1280.0, height: 180.0 }
+  let (p, _) = comma_rim_drawn(fn(col, tips, src) {
+    message_files_node(col, src, tips, files_place(), fn() { [video] }, fn() { true }, fn() { Option::None }, fn() { "" })
+  }, false, 1.5)
+  if p[22] != 1.0 || p[4] <= 0.0 || p[24] != 0.0 { panic("expected a matte and one rounded edge") }
 }
 
 ///|
