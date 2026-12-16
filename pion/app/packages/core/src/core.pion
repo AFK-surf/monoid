@@ -61,7 +61,9 @@ fn engine_send(s : String, b : Option[Bytes]) -> Unit {
 /// `receive` as the engine's messages come. Its number, to tell whether it still serves (served). Till serve_end.
 /// `bus`: it hands its frames on the core's bus as the engine does (`core_bus::send`'s markers, typed where the app
 /// asked for typed views: typed_views), not as JSON.
-pub fn serve(send : (String) -> Unit, bus? : Bool) -> Int {
+/// A supplied monotonic clock lets a simulated core time deferred messages on the display timeline.
+pub fn serve(send : (String) -> Unit, bus? : Bool, clock? : () -> Double) -> Int {
+  decode_clock_override.v = clock
   served_count.v += 1
   serving.v = served_count.v
   transport.v = fn(s, _) { send(s) }
@@ -91,6 +93,7 @@ pub fn served() -> Int {
 pub fn serve_end() -> Unit {
   if serving.v != 0 {
     serving.v = 0
+    decode_clock_override.v = None
     if served_on_bus.v {
       served_on_bus.v = false
       bus_off()

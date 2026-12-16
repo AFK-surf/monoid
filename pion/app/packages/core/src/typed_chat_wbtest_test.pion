@@ -152,3 +152,39 @@ test "a typed chat is counted as many bytes as its JSON would have been, its mes
   if nt != np { panic("bytes " + nt.to_string() + " vs " + np.to_string()) }
   typed_forget()
 }
+
+///|
+test "typed chat tails and edits match a fresh reset including first-wins keys" {
+  serve(fn(_) {}) |> ignore
+  tcw_on()
+  let sub = subscribe("chat", params=tcw_params())
+  let memo = core_bus::ChatMemo::new()
+  let list = sub.typed_messages()
+  let check = fn(rows : Array[base_codec::Json], tag : String) {
+    if !receive_said(tcw_typed(sub.id, tcw_chat(rows, tag), memo), None) { panic(tag) }
+    let fresh = TypedMessages::{ list: signals::keyed_list(same=fn(a,b) { physical_equal(a,b) }), keyed: [] }
+    fresh.take(sub.value)
+    if list.peek_keys() != fresh.list.peek_keys() { panic(tag + " order") }
+    for k in fresh.list.peek_keys() {
+      guard list.peek(k) is Some(a) && fresh.list.peek(k) is Some(b) && physical_equal(a,b) else { panic(tag + " value " + k) }
+    }
+  }
+  let a = tcw_msg(1,"one")
+  let b = tcw_msg(2,"two")
+  let c = tcw_msg(3,"three")
+  let d = tcw_msg(4,"four")
+  let edit = tcw_msg(1,"stream")
+  check([], "empty")
+  check([a], "first")
+  check([a,b,c], "append")
+  check([a,b,c,d,tcw_msg(4,"duplicate")], "duplicate tail")
+  check([a,b,c], "truncate")
+  check([a,b,c,edit], "collision")
+  check([a,b], "remove")
+  check([edit,b,c], "changed prefix")
+  check([a,b,c], "streaming")
+  check([d,a,b,c], "prepend")
+  check([], "clear")
+  tcw_off()
+  serve_end()
+}
