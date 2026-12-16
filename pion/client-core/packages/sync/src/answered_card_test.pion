@@ -322,3 +322,35 @@ test "answered card: a person's words told alone move a chatRow subscribed, by i
   core.stop()
   sh.dispose()
 }
+
+/// Its list's row of it (`chats`): its mark and lead.
+fn ac_listed(core : ClientCore, id : Int) -> String {
+  ac_settle(core)
+  let list = ch_topic(core, id, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}")
+  for day in present::cj_arr(list, "days") {
+    for r in present::cj_arr(day, "items") { if ch_s(r, "id") == "k1" { return ch_s(r, "tone") + "/" + ch_s(r, "stateLead") } }
+  }
+  "absent"
+}
+
+test "answered card: a row kept asking is taken as kept, and read again only once what it asks is answered" {
+  let rt = effect::Runtime::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, ChStation::new(), db)
+  ac_thread(core, "chat", 10, [ac_card_said(10)])
+  ac_put(core, ac_row(10))
+  ch_must(ac_listed(core, 1) == "wait/need", "it asks")
+  core.rows_memo.flush_listed(core.db)
+  core.stop()
+  // a core started again: the row kept as made, read of its record never
+  let again = ac_core(rt, ChStation::new(), db)
+  let shown = ac_listed(again, 2)
+  ch_must(shown == "wait/need" && again.rows_memo.json_reads == 0 && again.rows_memo.rows_reused >= 1,
+    "kept and taken as kept: " + shown + " reads=" + again.rows_memo.json_reads.to_string())
+  // its answer held: that row alone read of its record and made again
+  oe_echo(again, [oe_said(11, "alice@example.com", "Yes")])
+  let answered = ac_listed(again, 3)
+  ch_must(answered == "busy/absent" && again.rows_memo.json_reads == 1, "made again once answered: " + answered + " reads=" + again.rows_memo.json_reads.to_string())
+  again.stop()
+  sh.dispose()
+}

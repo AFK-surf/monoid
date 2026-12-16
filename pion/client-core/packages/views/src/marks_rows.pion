@@ -1412,12 +1412,19 @@ fn MarksMemo::of_station_state(self : MarksMemo, db : sql::Sql, station : String
       changed = true
     }
   }
+  let read : Array[(MarkedRow, (String, Int64, String, Option[Int64]))] = []
   for r in held {
     match read_marked_row(station, r.0, r.1, r.2, r.3, me, lang, need_ordered) {
-      Some(row) => match self.marked_answered(db, station, row, r.0, r.1, r.2, r.3, me, lang, need_ordered) {
-        Some(row) => { st.put_row(row); changed = true }
-        None => ()
-      }
+      Some(row) => read.push((row, r))
+      None => ()
+    }
+  }
+  // (what they ask answered, read together: `answered_here.pion`)
+  self.marked_ahead(db, station, read)
+  for pair in read {
+    let (row, r) = pair
+    match self.marked_answered(db, station, row, r.0, r.1, r.2, r.3, me, lang, need_ordered) {
+      Some(row) => { st.put_row(row); changed = true }
       None => ()
     }
   }

@@ -27,3 +27,8 @@ pub fn ClientCore::answered_here(self : ClientCore, st : String, thread : Int, s
 fn ClientCore::answered_fn(self : ClientCore) -> Option[(String, Int, Int) -> Bool] {
   Some(fn(st : String, thread : Int, seq : Int) -> Bool { self.answered_here(st, thread, seq) })
 }
+
+/// What many rows ask read together ahead of `answered_fn` (`views::answered_ahead`), as the views take it.
+fn ClientCore::answered_ahead_fn(self : ClientCore) -> Option[(Array[(String, Int, Int)]) -> Unit] {
+  Some(fn(asked : Array[(String, Int, Int)]) -> Unit { views::answered_ahead(self.db, self.workspace_marks, asked) })
+}
