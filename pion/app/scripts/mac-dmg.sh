@@ -201,10 +201,10 @@ ATTACHED=""
 MOUNT_POINT=""
 ATTACH_DEV=""
 
-# 5. Convert to compressed read-only UDZO image (zlib-level=6 balances speed and size) and verify integrity.
+# 5. Compress the read-only image with LZMA (ULMO) and verify it before signing.
 mkdir -p "$(dirname "$DMG_OUT")"
 rm -f "$DMG_OUT"
-retry_hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=6 -ov -o "$DMG_OUT" >/dev/null
+retry_hdiutil convert "$RW_DMG" -format ULMO -ov -o "$DMG_OUT" >/dev/null
 retry_hdiutil verify "$DMG_OUT" >/dev/null
 unlock_hdiutil
 

@@ -108,7 +108,8 @@ case "$cmd" in
     echo "\"$target\" ejected." ;;
   convert)
     ! entry_of "$1" >/dev/null || { echo "hdiutil: convert failed - Resource temporarily unavailable" >&2; exit 35; }
-    while [ "$#" -gt 0 ]; do [ "$1" != -o ] || { shift; printf 'udzo\n' > "$1"; }; shift; done ;;
+    [ "$2 $3 $4 $5" = "-format ULMO -ov -o" ] || { echo "unexpected conversion: $*" >&2; exit 2; }
+    printf 'ulmo\n' > "$6" ;;
   verify)
     [ "${ROLE:-}" != a ] || read -r _ < "$SYNC/b-waiting"
     [ "${ROLE:-}" != b ] || echo verified > "$SYNC/b-verified" ;;
