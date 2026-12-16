@@ -564,6 +564,28 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
       }
       None => ()
     }
+  } else if stmt == sql_entry_between_any() {
+    // (one entry held after `?` up to `?`)
+    match self.entries.get(param_str(p, 0) + " " + param_str(p, 1)) {
+      Some(all) => {
+        for e in all {
+          if e.0 > param_int(p, 2) && e.0 <= param_int(p, 3) {
+            rows.push(base_codec::json_arr([base_codec::json_int(1)]))
+            break
+          }
+        }
+      }
+      None => ()
+    }
+  } else if stmt == "SELECT n FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT 1" {
+    match self.entries.get(param_str(p, 0) + " " + param_str(p, 1)) {
+      Some(all) if all.length() > 0 => {
+        let mut top = all[0].0
+        for e in all { if e.0 > top { top = e.0 } }
+        rows.push(base_codec::json_arr([base_codec::json_int(top)]))
+      }
+      _ => ()
+    }
   } else if stmt.starts_with(sql_md_many_head()) {
     let st = param_str(p, 0)
     for i in 1..<p.length() {
