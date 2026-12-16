@@ -5,16 +5,16 @@
 // (scripts/ios.sh), Windows' .ico, or Linux's 512-pixel PNG (its desktop entry's icon, in Windows' shape). Which app's:
 // VARIANT, as mac-app.sh's MBUI_VARIANT (stable by default, still.fail's black face, as the app is still.fail's now;
 // beta youdid.wtf's, the orange tape across its corner; stable-dark and beta-dark their white faces, for a dark system).
-//   swift the MoonBit app's scripts/mac-icon.swift [VARIANT] OUT.icns
-//   swift the MoonBit app's scripts/mac-icon.swift --icon [VARIANT] OUT.icon
-//   swift the MoonBit app's scripts/mac-icon.swift --ios OUT.png
-//   swift the MoonBit app's scripts/mac-icon.swift --ico OUT.ico
-//   swift the MoonBit app's scripts/mac-icon.swift --png OUT.png
+//   swift pion/app/scripts/mac-icon.swift [VARIANT] OUT.icns
+//   swift pion/app/scripts/mac-icon.swift --icon [VARIANT] OUT.icon
+//   swift pion/app/scripts/mac-icon.swift --ios OUT.png
+//   swift pion/app/scripts/mac-icon.swift --ico OUT.ico
+//   swift pion/app/scripts/mac-icon.swift --png OUT.png
 // The face's 100-unit tile (design/brand/make.py's, the middle 72 of the Android drawable's 108) is laid on the icon's
 // 824-point rounded square (100 to 924 of 1024, Apple's grid), on the whole of the iPhone's, or on Windows' square
 // (32 to 992: its icons fill their cell, a sliver of it left for the rounded corners' edge to be seen).
 // Windows' and Linux's are not made where they are built (no AppKit there): kept in the repository, named by this
-// script's hash (the MoonBit app's windows/AppIcon-<hash>.ico, which scripts/win.sh asks for; the MoonBit app's linux/AppIcon-<hash>.png,
+// script's hash (pion/app/windows/AppIcon-<hash>.ico, which scripts/win.sh asks for; pion/app/linux/AppIcon-<hash>.png,
 // scripts/beta.sh linux's): this script changed, they are made again here (on a Mac) and the ones before removed.
 import AppKit
 import Foundation
