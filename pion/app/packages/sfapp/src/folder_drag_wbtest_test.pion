@@ -65,6 +65,7 @@ test "folders: rejected classification keeps the original pin and closes the pre
   t.run_for(600.0)
   t.release(hx, hy)
   t.run_for(ui::move_most_ms)
+  if sfpages::flip_acting() { panic("refused classification left an armed drop") }
   if !refused.v || !sfbase::group_collapsed(src, "ws1", group) || !sffixture::fx_arc_pins.is_empty() || arc_place_of(src, title) != start { panic("refused drop changed pin or collapse") }
   refused.v = false
   let filed = "整理发布清单"
@@ -74,6 +75,7 @@ test "folders: rejected classification keeps the original pin and closes the pre
   if sfpages::fdrag_said() != "移出项目并固定" { panic("missing change of project and pin") }
   t.release(px, py)
   t.run_for(ui::move_most_ms)
+  if sfpages::flip_acting() { panic("refused top drop left an armed drop") }
   if !refused.v || reordered.v || !sffixture::fx_arc_pins.is_empty() || folder_of_title(src, filed) != "monoid" { panic("refused top drop changed order or pin") }
 }
 
@@ -159,6 +161,188 @@ test "folders: a drag across another chat keeps its archive button out of the wa
 }
 
 ///|
+test "folders: a held heading clears its target and drops before it at either window width" {
+  for width in [960.0, 360.0] {
+    new_run()
+    let src = fixture_app("projects-arc-compact")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=width, h=640.0, platform=0, loc="src/sfapp/folder_drag_wbtest_test.pion:166@stillfail")
+    t.run_for(first_page_ms + ui::move_most_ms)
+    let (x, y) = collections::opt_unwrap(t.find("monoid"))
+    let (hx, hy) = collections::opt_unwrap(t.find("board"))
+    let tree = collections::opt_unwrap(ui::view_tree())
+    let scrollers = []
+    fill_basis_collect_scrollers(tree, tree.root(), scrollers)
+    let list = collections::opt_unwrap(collections::arr_iter(scrollers).find_first(fn(v) {
+      let (sx, sy, sw, sh) = v.placed_window_now()
+      x >= sx && x < sx + sw && y >= sy && y < sy + sh && sw <= 360.0
+    })).placed_window_now()
+    t.hold_drag(x, y, hx, hy - 10.0, steps=12)
+    t.draw()
+    if !sfpages::fdrag_active() { panic("drag did not start") }
+    let words = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "monoid" && w.5 > 0.0 && (w.2 + w.4 / 2.0 - y).abs() > 20.0 }))
+    let card = collections::opt_unwrap(collections::arr_iter(t.drawn_rects()).find_first(fn(r) {
+      r.4 == sf::theme().p.raised && r.3 >= words.4 && r.3 <= 40.0 && r.0 <= words.1 && r.0 + r.2 >= words.1 + words.3 - 1.0 && r.1 <= words.2 && r.1 + r.3 >= words.2 + words.4 - 1.0
+    }))
+    if card.0 < 0.0 || card.0 + card.2 > width || card.1 < 0.0 || card.1 + card.3 > 640.0 { panic("preview left the window") }
+    if width > 360.0 {
+      if card.0 < list.0 + list.2 { panic("preview covers the sidebar") }
+    } else if card.1 < hy + 28.0 {
+      panic("preview covers the narrow target")
+    }
+    t.release(hx, hy - 10.0)
+    t.run_for(ui::move_most_ms)
+    let keys = folder_keys(src)
+    let board = collections::opt_unwrap(collections::arr_search(keys, "project:board"))
+    if sfpages::fdrag_active() || board < 1 || keys[board - 1] != "project:monoid" { panic("drop missed board") }
+  }
+}
+
+///|
+test "folders: the line beneath the last chat stays visible when a folder is inserted after its expanded neighbor" {
+  for width in [360.0, 960.0] {
+    new_run()
+    let src = fixture_app(if width == 360.0 { "projects-arc-compact" } else { "projects-arc" })
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=width, h=640.0, dark=true, platform=0, loc="src/sfapp/folder_drag_wbtest_test.pion:203@stillfail")
+    t.run_for(first_page_ms + ui::move_most_ms)
+    let (x, y) = collections::opt_unwrap(t.find("monoid"))
+    let (hx, hy) = collections::opt_unwrap(t.find("board"))
+    t.hold_drag(x, y, hx, hy + 9.0, steps=12)
+    t.draw()
+    let (_, last_y, _, last_h) = t.get(.Link, label="Slack 里问的报销流程").rect
+    guard collections::arr_iter(t.drawn_rects()).find_first(fn(r) { r.4 == sf::theme().p.accent && r.2 > 100.0 && r.3 == 2.0 }) is Some(seam) else { panic("missing insertion line at \{width}, pointer \{hx},\{hy + 9.0}, active \{sfpages::fdrag_active()}") }
+    let next_y = t.get(.Link, label="周报的模板").rect.1
+    if seam.1 + 1.0 < last_y + last_h - 0.5 || seam.1 + 1.0 > next_y + 0.5 { panic("line \{seam.1} and end of last chat \{last_y + last_h} at \{width}") }
+    guard collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "monoid" && w.5 > 0.0 && (w.2 + w.4 / 2.0 - y).abs() > 20.0 }) is Some(words) else { panic("missing lifted title at \{width}") }
+    guard collections::arr_iter(t.drawn_rects()).find_first(fn(r) {
+      r.4 == sf::theme().p.raised && r.3 <= 40.0 && r.0 <= words.1 && r.0 + r.2 >= words.1 + words.3 - 1.0 && r.1 <= words.2 && r.1 + r.3 >= words.2 + words.4 - 1.0
+    }) is Some(card) else { panic("missing lifted card at \{width}") }
+    if card.0 < seam.0 + seam.2 && card.0 + card.2 > seam.0 && card.1 < seam.1 + seam.3 + 4.0 && card.1 + card.3 > seam.1 - 4.0 { panic("preview covers the line below the last chat") }
+    let (_, next_top, _, next_h) = t.get(.Link, label="周报的模板").rect
+    if width == 360.0 && card.1 < next_top + next_h && card.1 + card.3 > last_y { panic("preview covers a row adjacent to the last insertion line") }
+    t.release(hx, hy + 9.0)
+    t.run_for(ui::move_most_ms)
+    let keys = folder_keys(src)
+    let board = collections::opt_unwrap(collections::arr_search(keys, "project:board"))
+    if board + 1 >= keys.length() || keys[board + 1] != "project:monoid" { panic("folder did not land after board") }
+  }
+}
+
+///|
+test "folders: after a mouse drop the neighboring row eases to its final position" {
+  for kind in ["folder", "into", "seam"] {
+    let (t, _) = folder_desk("projects-arc-compact", ms=1000.0 / 60.0)
+    let title = if kind == "folder" { "monoid" } else if kind == "into" { "周报的模板" } else { "首页的列表改成按天分组" }
+    let anchor = if kind == "seam" { "Slack 里问的报销流程" } else { "board" }
+    let neighbor = if kind == "folder" { "board" } else if kind == "into" { "首页的列表改成按天分组" } else { anchor }
+    let (x, y) = collections::opt_unwrap(t.find(title))
+    let (ax, ay) = collections::opt_unwrap(t.find(anchor))
+    let dy = if kind == "seam" { 8.0 } else if kind == "folder" { -9.0 } else { 0.0 }
+    t.hold_drag(x, y, ax, ay + dy, steps=12)
+    let pos = fn() { collections::opt_unwrap(t.find(neighbor)).1 }
+    let gap = fn() { collections::opt_unwrap(t.find("拖入对话，或点 + 新建")).1 - collections::opt_unwrap(t.find("design-review")).1 }
+    let old_gap = gap()
+    let old = pos()
+    let fixed = fn() { collections::opt_unwrap(t.find("盯着 CI，绿了告诉我")).1 }
+    let before = fixed()
+    t.release(ax, ay + dy)
+    let samples = [pos()]
+    let revealed : Array[(String, Double)] = []
+    let mut saw_fade = false
+    let mut max_gap_change = (gap() - old_gap).abs()
+    for frame in 0..<15 {
+      t.run_for(1000.0 / 60.0)
+      samples.push(pos())
+      max_gap_change = sf::dmax(max_gap_change, (gap() - old_gap).abs())
+      if frame < 5 {
+        for button in t.all(.Button) {
+          if button.label == "更多项目操作" || button.label == "在项目内新建对话" || button.label.starts_with("归档「") { panic("hover action appeared during drop") }
+        }
+      }
+      if kind == "folder" {
+        for w in t.words() {
+          if (w.0 == "monoid" || w.0 == "整理发布清单") && w.5 > 0.001 {
+            if frame < 4 { panic("moved group appeared before neighbors cleared") }
+            if w.5 < 0.99 { saw_fade = true }
+            revealed.push((w.0, w.2))
+          }
+        }
+      }
+      if (fixed() - before).abs() > 1.0 { panic("a stationary row scrolled during \{kind}") }
+    }
+    if kind == "folder" {
+      if !saw_fade { panic("no local fade on the moved group") }
+      for entry in revealed {
+        guard collections::arr_iter(t.words()).find_first(fn(w) { w.0 == entry.0 && w.5 > 0.99 }) is Some(final_row) else { panic("missing moved title") }
+        if (entry.1 - final_row.2).abs() > 1.0 { panic("moved title crossed a neighboring row") }
+      }
+    }
+    let end = samples[samples.length() - 1]
+    let span = end - old
+    let first_step = (samples[0] - old).abs()
+    if first_step > 0.15 * span.abs() || max_gap_change > 1.0 { panic("60Hz \{kind}: first \{first_step} of \{span}, hint gap changed \{max_gap_change}") }
+    if span.abs() < 20.0 || (samples[0] - old).abs() > span.abs() * 0.35 || (samples[3] - old) / span <= 0.1 || (samples[3] - old) / span >= 0.99 { panic("invalid settle \{kind}: \{old} -> \{samples[0]} -> \{samples[3]} -> \{end}") }
+    let mut previous = old
+    for y in samples {
+      if (y - previous) / span < -0.01 || (y - old) / span > 1.01 { panic("non-monotonic settle \{kind}") }
+      previous = y
+    }
+  }
+}
+
+///|
+test "folders: reduced motion or unchanged drop leaves each row still after release" {
+  for reduced in [true, false] {
+    let (t, src) = folder_desk("projects-arc-compact")
+    t.set_reduce_motion(reduced)
+    let title = if reduced { "monoid" } else { "首页的列表改成按天分组" }
+    let anchor = if reduced { "board" } else { "Slack 里问的报销流程" }
+    let (x, y) = collections::opt_unwrap(t.find(title))
+    let (ax, ay) = collections::opt_unwrap(t.find(anchor))
+    let dest = ay - 9.0
+    t.hold_drag(x, y, ax, dest, steps=12)
+    let fixed = collections::opt_unwrap(t.find("盯着 CI，绿了告诉我")).1
+    t.release(ax, dest)
+    t.draw()
+    let rest = collections::opt_unwrap(t.find(title)).1
+    for _ in 0..<12 {
+      t.run_for(1000.0 / 60.0)
+      if (collections::opt_unwrap(t.find("盯着 CI，绿了告诉我")).1 - fixed).abs() > 1.0 { panic("reduced-motion drop shifted the viewport") }
+      if (collections::opt_unwrap(t.find(title)).1 - rest).abs() > 0.5 { panic("a still drop moved after release") }
+    }
+    if reduced {
+      let keys = folder_keys(src)
+      let board = collections::opt_unwrap(collections::arr_search(keys, "project:board"))
+      if board < 1 || keys[board - 1] != "project:monoid" { panic("reduced-motion drop missed its target") }
+    }
+    t.set_reduce_motion(false)
+  }
+}
+
+///|
+test "folders: a drop below the top keeps the scrolled reading position" {
+  for reduced in [false, true] {
+    new_run()
+    let src = fixture_app("projects-arc-compact")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=960.0, h=400.0, platform=0, loc="src/sfapp/folder_drag_wbtest_test.pion:321@stillfail")
+    t.set_reduce_motion(reduced)
+    t.run_for(first_page_ms + ui::move_most_ms)
+    let heading = fn() { collections::opt_unwrap(t.find("board")).1 }
+    let top = heading()
+    t.wheel(160.0, 190.0, 40.0)
+    t.run_for(ui::move_most_ms)
+    let scrolled = heading()
+    if top - scrolled < 12.0 { panic("fixture did not scroll before pickup") }
+    let (x, y) = collections::opt_unwrap(t.find("首页的列表改成按天分组"))
+    let (ax, ay) = collections::opt_unwrap(t.find("Slack 里问的报销流程"))
+    t.hold_drag(x, y, ax, ay + 9.0, steps=12)
+    t.release(ax, ay + 9.0)
+    t.run_for(ui::move_most_ms)
+    if (heading() - scrolled).abs() > 1.0 { panic("drop reset a scrolled list") }
+    t.set_reduce_motion(false)
+  }
+}
+
+///|
 test "folders: the last chat of the selected project keeps its midpoint and the gap below it for drops" {
   for mode in ["projects-arc", "projects-arc-compact"] {
     let (t, src) = folder_desk(mode)
@@ -176,6 +360,14 @@ test "folders: the last chat of the selected project keeps its midpoint and the 
     guard sfpages::fdrag_seam_now() is Some((key, true)) else { panic("lost the upper half of the last row") }
     t.hold_move(x, bottom)
     if sfpages::fdrag_seam_now() != Some((key, false)) { panic("lost the gap below the last row") }
+    t.draw()
+    guard collections::arr_iter(t.drawn_rects()).find_first(fn(r) { r.4 == sf::theme().p.accent && r.2 > 100.0 && r.3 == 2.0 }) is Some(line) else { panic("missing painted insertion line in the last gap") }
+    let (_, row_y, _, row_h) = t.get(.Link, label=last).rect
+    let seam_y = line.1 + line.3 / 2.0
+    let (_, first_y, _, first_h) = t.get(.Link, label=first).rect
+    let row_gap = row_y - (first_y + first_h)
+    let expected_y = row_y + row_h + row_gap + gap
+    if (seam_y - expected_y).abs() > 1.0 { panic("last gap in \{mode}: painted line at \{seam_y}, expected \{expected_y} from row gap \{row_gap} and folder gap \{gap}") }
     t.release(x, bottom)
     t.run_for(ui::move_most_ms * 2.0)
     if folder_titles(src, "board") != [first, last, pin] { panic("missed the end of board") }
