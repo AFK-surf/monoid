@@ -177,6 +177,9 @@ struct Opening {
   place : Place
   done : effect::Deferred[Link]
   mut result : Option[Opened]
+  // A background dial must finish even if every caller that joined it stops.
+  from_link : Bool
+  mut waiters : Int
   credentials : (String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit
   fresh : Bool
   mut first : Option[effect::Fiber[Unit]]
@@ -194,12 +197,15 @@ fn Opening::new(
   place : Place,
   credentials : (String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit,
   fresh : Bool,
+  from_link : Bool = false,
 ) -> Opening {
   Opening::{
     uid: next_uid(),
     place: place,
     done: effect::Deferred::new(),
     result: None,
+    from_link,
+    waiters: 0,
     credentials: credentials,
     fresh: fresh,
     first: None,
@@ -609,7 +615,7 @@ fn Mesh::link_held_k(
     match existing.result {
       None => {
         let asked = self.sh.rt.now()
-        existing.done.wait_k(fn(jex : effect::Exit[Link]) -> Unit {
+        self.await_opening_k(existing, fn(jex : effect::Exit[Link]) -> Unit {
           match jex {
             effect::Exit::Interrupted => k(effect::Exit::Interrupted)
             effect::Exit::Succeeded(link) => k(effect::Exit::Succeeded(link))
@@ -689,7 +695,21 @@ fn Mesh::link_held_k(
     })
     return
   }
-  self.dial(place, credentials, fresh, asker=asker, traceparent=traceparent, said=said).done.wait_k(k)
+  let opening = self.dial(place, credentials, fresh, asker=asker, traceparent=traceparent, said=said, from_link=true)
+  self.await_opening_k(opening, k)
+}
+
+fn Mesh::await_opening_k(self : Mesh, opening : Opening, k : (effect::Exit[Link]) -> Unit) -> Unit {
+  opening.waiters += 1
+  opening.done.wait_k(fn(ex : effect::Exit[Link]) -> Unit {
+    opening.waiters -= 1
+    if ex is effect::Exit::Interrupted && opening.from_link && opening.waiters == 0 && opening.result.is_none() {
+      cancel_opening(opening)
+      // A rebind can now proceed if this was the last dial.
+      self.eased()
+    }
+    k(ex)
+  })
 }
 
 fn Mesh::hold_k(self : Mesh, place : Option[Place], k : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -731,6 +751,7 @@ fn Mesh::dial(
   asker : String = "",
   traceparent : () -> Option[String] = fn() -> Option[String] { None },
   said : Array[(String, String)] = [],
+  from_link : Bool = false,
 ) -> Opening {
   let pk = place.map_key()
   let rebound = self.rebound_for.contains(pk)
@@ -747,7 +768,7 @@ fn Mesh::dial(
     }
     None => ()
   }
-  let opening = Opening::new(place, credentials, fresh)
+  let opening = Opening::new(place, credentials, fresh, from_link=from_link)
   opening.wake_gen = self.woke.gen
   opening.round = Some(self.start_dial_round(place))
   let sp = self.span("mesh.connect", place.peer, parent=traceparent())
