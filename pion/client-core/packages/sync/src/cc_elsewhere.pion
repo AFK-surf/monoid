@@ -815,7 +815,7 @@ pub fn ClientCore::sent_elsewhere_of(
     more,
     newer,
     overview,
-    sessions: fn() -> Array[base_codec::Json] { store::sessions_listed(self.db, st) },
+    sessions: fn() -> Array[base_codec::Json] { self.listed_owners(st) },
     bots,
     members: self.live_members_index(present::choose_scope_of(st)),
     lang,
@@ -841,4 +841,33 @@ pub fn ClientCore::elsewhere_reads(
 /// The `views` reads with what the chat's agents said elsewhere.
 pub fn with_elsewhere(r : views::ChatReads, f : (Array[views::ShownChatAgent], Array[session_state::RawSession], Option[String], Array[base_codec::Json], Bool, Bool) -> Array[base_codec::Json]) -> views::ChatReads {
   views::ChatReads::{ ..r, elsewhere: f }
+}
+
+struct ListedOwners {
+  db : Int
+  generation : Int64
+  losses : Int64
+  owners : Array[base_codec::Json]
+}
+
+/// Called only when resolving a path outside the known agents.
+fn ClientCore::listed_owners(self : ClientCore, st : String) -> Array[base_codec::Json] {
+  let db = self.db
+  let generation = db.table_generation("session")
+  let losses = db.soon_rollback_count()
+  let cache = self.transcripts.listed_sessions_cache
+  let trusted = !db.is_read_only() && !db.is_closed()
+  if cache.get(st) is Some(e) {
+    if trusted && e.db == db.id && e.generation == generation && e.losses == losses { return e.owners }
+  }
+  match store::sessions_listed_owners(db, st) {
+    sql::SqlResult::Err(_) => store::sessions_listed(db, st)
+    sql::SqlResult::Ok(owners) => {
+      if trusted && !db.is_read_only() && !db.is_closed() && generation == db.table_generation("session") && losses == db.soon_rollback_count() {
+        if cache.length() >= 64 && !cache.contains(st) { cache.clear() }
+        cache.set(st, ListedOwners::{ db: db.id, generation, losses, owners })
+      }
+      owners
+    }
+  }
 }

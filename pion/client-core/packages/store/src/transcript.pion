@@ -1185,3 +1185,22 @@ fn detail_jobs_patched(
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
   }
 }
+
+pub fn sql_sessions_listed_owners() -> String {
+  "SELECT summary -> '$.key', summary -> '$.workspace' FROM session WHERE station = ? AND listed = 1 AND summary IS NOT NULL AND json_valid(summary) ORDER BY ord"
+}
+
+/// Keep workspace-only rows too. The first matching workspace wins even without a key.
+pub fn sessions_listed_owners(db : sql::Sql, st : String) -> sql::SqlResult[Array[base_codec::Json]] {
+  let out : Array[base_codec::Json] = []
+  match db.query_each(sql_sessions_listed_owners(), [sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> Bool {
+    let fields : Array[(String, base_codec::Json)] = []
+    if parsed_opt(r.col_opt_text(0)) is Some(base_codec::Json::Str(k)) { fields.push(("key", base_codec::json_str(k))) }
+    if parsed_opt(r.col_opt_text(1)) is Some(base_codec::Json::Str(w)) { fields.push(("workspace", base_codec::json_str(w))) }
+    out.push(base_codec::Json::Obj(fields))
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    _ => sql::SqlResult::Ok(out)
+  }
+}

@@ -303,7 +303,7 @@ fn ClientCore::with_chat_station(
   // (or a move of it asked here its station took and has not said yet: cc_moving_gate.pion `moving_now`)
   match self.moving_now(station, mv, move_keys, if offline { "offline" } else { self.move_unconfirmed(station) }, false, lang) {
     Some(m) => out = present::cj_with(out, "moving", m)
-    None => {
+    None => if present::cj_arr(mv, "failed").length() > 0 {
       let gone = self.move_failed_dismissed(station)
       let failed = views::move_failed_of(present::cj_get(mv, "failed").unwrap_or(base_codec::Json::Null), move_keys, named, fn(k : String) -> Double {
         match gone.get(k) { Some(at) => at; None => 0.0 }

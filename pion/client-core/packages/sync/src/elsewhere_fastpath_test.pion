@@ -113,13 +113,18 @@ test "elsewhere brings after the frame once and discards stale reads" {
 }
 
 test "elsewhere loads marked threads only for agents with messages and never for the outline" {
-  for with_said in [false, true] {
+  for mode in ["none", "plain", "file"] {
+    let with_said = mode != "none"
     let rt = effect::Runtime::new()
     let s = sqlite_shell::SqliteShell::new(rt)
     let core = ems_core(rt, s, "acct-elsewhere-show")
     let shown = ems_agents(core.db, 2)
     if with_said {
       let _ = ems_ok(core.db.run("INSERT INTO slack_said(station,session,i,k,out,user,who,at,dest,text) VALUES (?,'a0',1,0,0,'U1','Lee',101,'C/1','hello')", params=[base_codec::json_str(EMS_ST)]))
+    }
+    if mode == "file" {
+      dob_run(core.db, "UPDATE slack_said SET text = 'hello\n\nAttached files:\n- /other/doc (doc, 7 bytes)'")
+      dob_run(core.db, "INSERT INTO session(station,key,listed,ord,summary) VALUES ('ws-ems/st','other',1,9,'{\"key\":\"other\",\"workspace\":\"/other\"}')")
     }
     let summary = nr_json("{\"sessions\":[{\"session\":\"a0\"},{\"session\":\"a1\"}]}")
     let start = s.ran.length()
@@ -137,7 +142,15 @@ test "elsewhere loads marked threads only for agents with messages and never for
     let expected = if with_said { 1 } else { 0 }
     ems_must(loaded == expected && outline.length() == expected && out.length() == expected, "message and thread count")
     if with_said {
-      ems_must(outline[0].agent_key == "a0" && outline[0].said.text == "hello", "outline source")
+      ems_must(outline[0].agent_key == "a0" && outline[0].said.text == (if mode == "file" { "hello\n\nAttached files:\n- /other/doc (doc, 7 bytes)" } else { "hello" }), "outline source")
+    }
+    ems_must(owner_sql(s, start, store::sql_sessions_listed_owners()) == (if mode == "file" { 1 } else { 0 }), "owners read only for paths")
+    if mode == "file" {
+      let before_hot = s.ran.length()
+      let hot = core.sent_elsewhere_of(EMS_ST, "second", shown, [], own, [], false, false, "en", base_codec::Json::Null)
+      let bytes = base_codec::json_stringify(base_codec::json_arr(out))
+      ems_must(bytes.contains("\"owner\":\"other\"") && bytes == base_codec::json_stringify(base_codec::json_arr(hot)), "same external owner")
+      ems_must(owner_sql(s, before_hot, store::sql_sessions_listed_owners()) == 0, "owners reused")
     }
     let agents : Array[present::ElsewhereAgent] = []
     for a in shown {
