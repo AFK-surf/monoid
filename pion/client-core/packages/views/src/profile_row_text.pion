@@ -1,0 +1,149 @@
+// Read the item boundaries without building the decorated profiles a second time. Validate each token before
+// accepting a boundary. Keep the exact bytes between boundaries for the digest and the next write.
+
+import "base_codec"
+import "crypto"
+import "sql"
+import "store"
+
+fn row_space(s : String, start : Int) -> Int {
+  let mut i = start
+  while i < s.length() {
+    match s.code_unit_at(i) {
+      32 | 9 | 10 | 13 => i += 1
+      _ => break
+    }
+  }
+  i
+}
+
+fn row_string_end(s : String, start : Int) -> Int {
+  let mut i = start + 1
+  while i < s.length() {
+    let c = s.code_unit_at(i)
+    i += 1
+    if c == 34 { return i }
+    if c < 32 { return -1 }
+    if c != 92 { continue }
+    if i >= s.length() { return -1 }
+    match s.code_unit_at(i) {
+      34 | 47 | 92 | 98 | 102 | 110 | 114 | 116 => i += 1
+      117 => {
+        i += 1
+        if i + 4 > s.length() { return -1 }
+        for j in i..<(i + 4) {
+          let h = s.code_unit_at(j)
+          if !((h >= 48 && h <= 57) || (h >= 65 && h <= 70) || (h >= 97 && h <= 102)) { return -1 }
+        }
+        i += 4
+      }
+      _ => return -1
+    }
+  }
+  -1
+}
+
+fn row_digits(s : String, start : Int) -> Int {
+  let mut i = start
+  while i < s.length() {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 { break }
+    i += 1
+  }
+  if i == start { -1 } else { i }
+}
+
+fn row_number_end(s : String, start : Int) -> Int {
+  let mut i = start
+  if s.code_unit_at(i) == 45 { i += 1 }
+  if i >= s.length() { return -1 }
+  i = if s.code_unit_at(i) == 48 { i + 1 } else { row_digits(s, i) }
+  if i < 0 || i >= s.length() { return -1 }
+  if s.code_unit_at(i) == 46 {
+    i = row_digits(s, i + 1)
+    if i < 0 || i >= s.length() { return -1 }
+  }
+  if s.code_unit_at(i) == 69 || s.code_unit_at(i) == 101 {
+    i += 1
+    if i < s.length() && (s.code_unit_at(i) == 43 || s.code_unit_at(i) == 45) { i += 1 }
+    i = row_digits(s, i)
+  }
+  i
+}
+
+fn row_value_end(s : String, start : Int, depth : Int, items : Array[String]) -> Int {
+  if start >= s.length() || depth > base_codec::JSON_PARSE_MAX_DEPTH { return -1 }
+  let c = s.code_unit_at(start)
+  if c == 34 { return row_string_end(s, start) }
+  if c == 116 || c == 102 || c == 110 {
+    let word = if c == 116 { "true" } else if c == 102 { "false" } else { "null" }
+    let end = start + word.length()
+    return if end <= s.length() && s.view(start, end).eq_str(word) { end } else { -1 }
+  }
+  if c != 91 && c != 123 { return row_number_end(s, start) }
+  let close = if c == 91 { 93 } else { 125 }
+  let mut i = row_space(s, start + 1)
+  if i < s.length() && s.code_unit_at(i) == close { return i + 1 }
+  while i < s.length() {
+    if c == 123 {
+      if s.code_unit_at(i) != 34 { return -1 }
+      let k = row_string_end(s, i)
+      if k < 0 { return -1 }
+      i = row_space(s, k)
+      if i >= s.length() || s.code_unit_at(i) != 58 { return -1 }
+      i = row_space(s, i + 1)
+    }
+    let end = row_value_end(s, i, depth + 1, items)
+    if end < 0 { return -1 }
+    if depth == 0 { items.push(s.slice(i, end)) }
+    i = row_space(s, end)
+    if i >= s.length() { return -1 }
+    if s.code_unit_at(i) == close { return i + 1 }
+    if s.code_unit_at(i) != 44 { return -1 }
+    i = row_space(s, i + 1)
+  }
+  -1
+}
+
+fn split_json_array_items(s : String) -> Option[Array[String]] {
+  let start = row_space(s, 0)
+  if start >= s.length() || s.code_unit_at(start) != 91 { return None }
+  let items : Array[String] = []
+  let end = row_value_end(s, start, 0, items)
+  if end < 0 || row_space(s, end) != s.length() { return None }
+  Some(items)
+}
+
+fn shares_profile(old : Array[base_codec::Json], next : Array[base_codec::Json]) -> Bool {
+  for i in 0..<next.length() {
+    if i < old.length() && physical_equal(old[i], next[i]) { return true }
+  }
+  let index : Array[Map[String, Array[Int]]] = []
+  for p in next {
+    for i in profile_positions(old, p, index) {
+      if physical_equal(old[i], p) { return true }
+    }
+  }
+  false
+}
+
+/// Read before the part trigger deletes the old row. An absent or invalid cache entry only costs a full rebuild.
+pub fn previous_profile_rows(db : sql::Sql, address : String, key : String, rev : Int64, old : Array[base_codec::Json], next : Array[base_codec::Json]) -> Option[PreparedProfiles] {
+  let parts = key.split("/")
+  if parts.length() != 4 || key != profile_rows_key(parts[2]) || old.length() == 0 || !shares_profile(old, next) { return None }
+  let stmt = "SELECT profiled, rows FROM profile_row WHERE address=? AND key=? AND typeof(profiled_rev)='integer' AND profiled_rev=?"
+  let args = [sql::SqlParam::Text(address), sql::SqlParam::Text(key), sql::SqlParam::Int64(rev)]
+  let (digest, rows) = match store::row_typed(db, stmt, args, fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), r.col_text(1)) }) {
+    sql::SqlResult::Ok(Some(pair)) => pair
+    _ => return None
+  }
+  if digest.length() != 64 { return None }
+  let texts = match split_json_array_items(rows) {
+    Some(xs) if xs.length() == old.length() => xs
+    _ => return None
+  }
+  let digests : Array[Bytes] = Array::with_capacity(texts.length())
+  for text in texts { digests.push(crypto::sha256(text.to_bytes())) }
+  if rows_digest_of(digests) != digest { return None }
+  Some(PreparedProfiles::{ db_id: db.id, address, key, profiles: old, item_texts: texts, item_digests: digests, rows_digest: digest })
+}

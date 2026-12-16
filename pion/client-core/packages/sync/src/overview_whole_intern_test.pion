@@ -146,10 +146,10 @@ test "real SQLite: an overview told whole moving one profile of 80 takes the res
     owi_same(core, fields, step)
     let after = owi_kept_profiles(core)
     let next = owi_prepared(core)
-    owi_must(after.length() == 80 && next.items.length() == 80, step + ": every profile kept")
+    owi_must(after.length() == 80 && next.item_texts.length() == 80, step + ": every profile kept")
     for i in 0..<80 {
       owi_must(physical_equal(after[i], before[i]) == (i != at), step + ": profile " + i.to_string() + " taken as kept only where unmoved")
-      owi_must(physical_equal(next.items[i], prepared.items[i]) == (i != at), step + ": account row " + i.to_string() + " made again only where moved")
+      owi_must(physical_equal(next.item_texts[i], prepared.item_texts[i]) == (i != at), step + ": account row " + i.to_string() + " made again only where moved")
     }
     match (borrow, core.events.rd.borrow_memo) {
       (Some(old), Some(memo)) => {
