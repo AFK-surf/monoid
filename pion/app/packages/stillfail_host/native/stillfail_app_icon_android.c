@@ -39,10 +39,12 @@ static int sf_icon_cleared(JNIEnv *env) {
 
 /* AppIcons found and kept; NULL where it cannot be (its calls then answer nothing) */
 static jclass sf_icon_bind(JNIEnv *env) {
+  /* (no environment to call it in: none, bound before or not) */
+  if (!env) return NULL;
   pthread_mutex_lock(&g_icon_lock);
   jclass have = g_icon_cls;
   pthread_mutex_unlock(&g_icon_lock);
-  if (have || !env) return have;
+  if (have) return have;
   jclass local = (*env)->FindClass(env, "dev/mbui/AppIcons");
   if (sf_icon_cleared(env) || !local) return NULL;
   jmethodID state = (*env)->GetStaticMethodID(env, local, "state", "()Ljava/lang/String;");
