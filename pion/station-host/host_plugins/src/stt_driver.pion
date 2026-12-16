@@ -58,7 +58,7 @@ pub struct SttAsk {
   pub channels : Int64
   pub encoding : String
   pub locale : String
-  pub hints : Array[String]
+  pub hints : ImmArray[String]
 }
 
 /// What a session tells the member who began it: `transcript` (a segment's text, partial or final), then `ended`
@@ -155,12 +155,10 @@ pub fn SttInbox::close(self : SttInbox) -> Unit {
 }
 
 pub fn SttInbox::waiting(self : SttInbox) -> Array[SttItem] {
-  let q = self.items.lock()
-  let out = q.copy()
-  q.clear()
-  self.bytes.store(0)
-  self.items.unlock()
-  out
+  self.items.with_lock(fn(q : Array[SttItem]) -> ImmArray[SttItem] {
+    self.bytes.store(0)
+    q.take_imm()
+  }).to_array()
 }
 
 struct SttTimer {

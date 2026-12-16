@@ -86,13 +86,11 @@ struct WholeDeviceStream {
 }
 
 pub fn DevicesService::track_whole_stream(self : DevicesService, workspace : String, device : String, token : Int64, cancel : host_runtime::CancelToken) -> Unit {
-  self.whole_streams.lock().set(token, WholeDeviceStream::{workspace,device,cancel})
-  self.whole_streams.unlock()
+  self.whole_streams.with_lock(fn(live : Map[Int64, WholeDeviceStream]) -> Unit { live.set(token, WholeDeviceStream::{workspace,device,cancel}) })
 }
 
 pub fn DevicesService::untrack_whole_stream(self : DevicesService, token : Int64) -> Unit {
-  let _ = self.whole_streams.lock().remove(token)
-  self.whole_streams.unlock()
+  self.whole_streams.with_lock(fn(live : Map[Int64, WholeDeviceStream]) -> Unit { let _ = live.remove(token) })
 }
 
 pub fn DevicesService::cut_whole_streams(self : DevicesService, workspace : String, device : String) -> Unit {

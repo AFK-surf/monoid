@@ -257,7 +257,7 @@ test "ShellClient::holding keeps every event not its own for the loop, in order,
   let client = ShellClient::holding(held)
   // The mux counts up from 1 and host_mesh's side lane is negative: the first holding id is far above both.
   expect_sc(client.next_id == HELD_CALL_IDS_FROM, "holding client starts at HELD_CALL_IDS_FROM")
-  expect_sc(HELD_CALL_IDS_FROM > 1000000000000000000.to_int64(), "held ids far above any mux id")
+  expect_sc(HELD_CALL_IDS_FROM > 1000000000000000000L, "held ids far above any mux id")
   let own = client.next_id + 1.to_int64()
   let foreign = 1.to_int64()
   let wait_ev = events_from([

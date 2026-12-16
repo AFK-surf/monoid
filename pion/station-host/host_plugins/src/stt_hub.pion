@@ -48,11 +48,7 @@ pub fn SttEvents::push(self : SttEvents, ev : SttEvent) -> Unit {
 }
 
 pub fn SttEvents::drain(self : SttEvents) -> Array[SttEvent] {
-  let q = self.items.lock()
-  let out = q.copy()
-  q.clear()
-  self.items.unlock()
-  out
+  self.items.with_lock(fn(q : Array[SttEvent]) -> ImmArray[SttEvent] { q.take_imm() }).to_array()
 }
 
 pub fn SttEvents::close(self : SttEvents) -> Unit {
@@ -89,30 +85,31 @@ fn stt_refusal(status : Int, code : String, message : String) -> SttRefusal {
 /// Takes a member's ask to begin: its session id, the start answered later on `reply` by a pool thread. Taken, closed
 /// or refused under the one lock `close` takes too, so no ask is left unanswered between them.
 pub fn SttHub::begin(self : SttHub, ask : SttAsk, reply : host_mesh::MemberAsk, id~ : String = new_stt_session()) -> Result[String, SttRefusal] {
-  let slots = self.state.lock()
-  let mut theirs = 0
-  for k in slots.keys() {
-    match slots.get(k) {
-      Some(s) if s.ask.ws == ask.ws && s.ask.sub == ask.sub => theirs = theirs + 1
-      _ => ()
+  let out = self.state.with_lock(fn(slots : Map[String, SttSlot]) -> Result[String, SttRefusal] {
+    let mut theirs = 0
+    for k in slots.keys() {
+      match slots.get(k) {
+        Some(s) if s.ask.ws == ask.ws && s.ask.sub == ask.sub => theirs = theirs + 1
+        _ => ()
+      }
     }
-  }
-  let out = if self.closed.load() != 0 {
-    Err(stt_refusal(503, "stopping", "the station is stopping; try again on another station"))
-  } else if slots.length() >= STT_MOST {
-    Err(stt_refusal(503, "busy", "this station is turning as much speech into text as it can; try again shortly"))
-  } else if theirs >= STT_PER_MEMBER {
-    Err(stt_refusal(429, "too_many", "you have " + STT_PER_MEMBER.to_string() + " speech-to-text sessions running here already: end one first"))
-  } else if slots.contains(id) {
-    Err(stt_refusal(409, "taken", "that session id is in use"))
-  } else {
-    slots.set(id, SttSlot::{ id, ask, inbox: SttInbox::new(), reply })
-    self.queue.with_lock(fn(q) {
-      q.push(id)
-    })
-    Ok(id)
-  }
-  self.state.unlock()
+    let out = if self.closed.load() != 0 {
+      Err(stt_refusal(503, "stopping", "the station is stopping; try again on another station"))
+    } else if slots.length() >= STT_MOST {
+      Err(stt_refusal(503, "busy", "this station is turning as much speech into text as it can; try again shortly"))
+    } else if theirs >= STT_PER_MEMBER {
+      Err(stt_refusal(429, "too_many", "you have " + STT_PER_MEMBER.to_string() + " speech-to-text sessions running here already: end one first"))
+    } else if slots.contains(id) {
+      Err(stt_refusal(409, "taken", "that session id is in use"))
+    } else {
+      slots.set(id, SttSlot::{ id, ask, inbox: SttInbox::new(), reply })
+      self.queue.with_lock(fn(q) {
+        q.push(id)
+      })
+      Ok(id)
+    }
+    out
+  })
   if out is Ok(_) {
     self.ready.notify()
   }
@@ -121,13 +118,12 @@ pub fn SttHub::begin(self : SttHub, ask : SttAsk, reply : host_mesh::MemberAsk, 
 
 // The slot `id` of member `sub` of `ws` (one of another member, or none: not found alike).
 fn SttHub::theirs(self : SttHub, ws : String, sub : String, id : String) -> Result[SttSlot, SttRefusal] {
-  let slots = self.state.lock()
-  let found = match slots.get(id) {
-    Some(s) if s.ask.ws == ws && s.ask.sub == sub => Ok(s)
-    _ => Err(stt_refusal(404, "not_found", "no such speech-to-text session: it ended, or was begun on another station"))
-  }
-  self.state.unlock()
-  found
+  self.state.with_lock(fn(slots : Map[String, SttSlot]) -> Result[SttSlot, SttRefusal] {
+    match slots.get(id) {
+      Some(s) if s.ask.ws == ws && s.ask.sub == sub => Ok(s)
+      _ => Err(stt_refusal(404, "not_found", "no such speech-to-text session: it ended, or was begun on another station"))
+    }
+  })
 }
 
 /// A piece of the member's audio for session `id`.
@@ -153,28 +149,29 @@ pub fn SttHub::end(self : SttHub, ws : String, sub : String, id : String, reason
 /// The next session for a pool thread to run, waiting until there is one; None once the hub is closed.
 pub fn SttHub::take(self : SttHub) -> Option[SttSlot] {
   while true {
-    let slots = self.state.lock()
-    if self.closed.load() != 0 {
-      self.state.unlock()
-      return None
-    }
-    let q = self.queue.lock()
-    let mut got : Option[SttSlot] = None
-    while got.is_none() && self.head.load() < q.length() {
-      let k = q[self.head.load()]
-      self.head.store(self.head.load() + 1)
-      got = slots.get(k)
-    }
-    // (the queue let go of once all of it was taken: a FIFO by its head, never copied a take)
-    if self.head.load() >= q.length() {
-      q.clear()
-      self.head.store(0)
-    }
-    self.queue.unlock()
-    self.state.unlock()
-    match got {
-      Some(slot) => return Some(slot)
-      None => if !self.ready.wait() { return None }
+    // (Err: the hub is closed)
+    let taken = self.state.with_lock(fn(slots : Map[String, SttSlot]) -> Result[Option[SttSlot], Unit] {
+      if self.closed.load() != 0 { return Err(()) }
+      let got = self.queue.with_lock(fn(q : Array[String]) -> Option[SttSlot] {
+        let mut got : Option[SttSlot] = None
+        while got.is_none() && self.head.load() < q.length() {
+          let k = q[self.head.load()]
+          self.head.store(self.head.load() + 1)
+          got = slots.get(k)
+        }
+        // (the queue let go of once all of it was taken: a FIFO by its head, never copied a take)
+        if self.head.load() >= q.length() {
+          q.clear()
+          self.head.store(0)
+        }
+        got
+      })
+      Ok(got)
+    })
+    match taken {
+      Err(_) => return None
+      Ok(Some(slot)) => return Some(slot)
+      Ok(None) => if !self.ready.wait() { return None }
     }
   }
   None
@@ -199,30 +196,33 @@ pub fn SttHub::count(self : SttHub) -> Int {
 /// Stops the hub: nothing more begun, waiting sessions answered as the station stopping and let go of, every running
 /// session's driver woken to end, the pool's threads let go (one lock with `begin`: no ask slips between).
 pub fn SttHub::close(self : SttHub) -> Unit {
-  let slots = self.state.lock()
-  self.closed.store(1)
-  let q = self.queue.lock()
-  let waiting : Array[SttSlot] = []
-  for i in self.head.load()..<q.length() {
-    match slots.get(q[i]) {
-      Some(s) => waiting.push(s)
-      None => ()
+  // (the sessions still waiting, let go of; those running)
+  let (waiting, running) = self.state.with_lock(fn(slots : Map[String, SttSlot]) -> (ImmArray[SttSlot], ImmArray[SttSlot]) {
+    self.closed.store(1)
+    let waiting = self.queue.with_lock(fn(q : Array[String]) -> ImmArray[SttSlot] {
+      let waiting : Array[SttSlot] = []
+      for i in self.head.load()..<q.length() {
+        match slots.get(q[i]) {
+          Some(s) => waiting.push(s)
+          None => ()
+        }
+      }
+      q.clear()
+      waiting.to_imm()
+    })
+    for s in waiting {
+      let _ = slots.remove(s.id)
     }
-  }
-  for s in waiting {
-    let _ = slots.remove(s.id)
-  }
-  q.clear()
-  self.queue.unlock()
-  self.head.store(0)
-  let running : Array[SttSlot] = []
-  for k in slots.keys() {
-    match slots.get(k) {
-      Some(s) => running.push(s)
-      None => ()
+    self.head.store(0)
+    let running : Array[SttSlot] = []
+    for k in slots.keys() {
+      match slots.get(k) {
+        Some(s) => running.push(s)
+        None => ()
+      }
     }
-  }
-  self.state.unlock()
+    (waiting, running.to_imm())
+  })
   for s in waiting {
     s.reply.answer(503, "application/json", "{\"error\":\"the station is stopping; try again on another station\",\"code\":\"stopping\"}")
   }

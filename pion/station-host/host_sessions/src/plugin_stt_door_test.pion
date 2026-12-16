@@ -21,7 +21,7 @@ fn stt_must(c : Bool, m : String) -> Unit {
 
 test "stt door: a start's body read by its shape, the asker its member and device as the mesh names them" {
   match stt_ask_of(stt_viewer(), stt_body("{\"plugin\":\"monoid.example.stt-stream\",\"encoding\":\"pcm_s16le\",\"locale\":\"zh-CN\",\"hints\":[\"Monoid\"],\"sub\":\"u-other\"}")) {
-    Some(a) => stt_must(a.sub == "u-lin" && a.device == "d-phone" && a.ws == "ws-1" && a.sample_rate == 16000L && a.channels == 1L && a.hints == ["Monoid"], "read, the body's own sub ignored")
+    Some(a) => stt_must(a.sub == "u-lin" && a.device == "d-phone" && a.ws == "ws-1" && a.sample_rate == 16000L && a.channels == 1L && a.hints.to_array() == ["Monoid"], "read, the body's own sub ignored")
     None => panic("refused")
   }
   for bad in [

@@ -54,7 +54,8 @@ fn inbound_wait_on(inbound : Channel[ConnectInboundEvent], ev : ConnectInboundEv
 
 /// Hands `ev` to the sessions actor to answer on `ack`: false when its queue is closed (nothing was sent).
 pub fn inbound_send_on(inbound : Channel[ConnectInboundEvent], ev : ConnectInboundEvent, ack : Channel[Bool]) -> Bool {
-  inbound.send(move ConnectInboundEvent::{ ..ev, ack: Some(ack) })
+  let sent = ConnectInboundEvent::{ ..ev, ack: Some(ack) }
+  inbound.send(move sent)
 }
 
 /// Waits on an `ack` an event was already sent with: a word that came after an earlier wait gave up waits in it (its room

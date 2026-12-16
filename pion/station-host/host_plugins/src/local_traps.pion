@@ -76,20 +76,22 @@ pub fn ran_here(data : String, ws : String, id : String, sha : String, why : Str
     }
     Some(LocalKept::{ plugin: p, sha, dirty: false, rev: 0 })
   }
-  let m = LOCAL_TRAPS.lock()
-  let base = match (m.get(key), seed) {
-    (Some(k), _) => k
-    (None, Some(k)) => k
-    (None, None) => LocalKept::{ plugin: fresh(id, sha), sha, dirty: false, rev: 0 }
-  }
-  // (runs ending on several threads come in any order: `reg::record_trap` judges the window from the latest of them)
-  let next = step(ws, base.plugin, sha, why, ok, at_ms)
-  let changed = !same_local(next, base.plugin)
-  let rev = if changed { LOCAL_REV.fetch_add(1) + 1 } else { base.rev }
-  m.set(key, LocalKept::{ plugin: next, sha, dirty: base.dirty || changed, rev })
-  LOCAL_TRAPS.unlock()
+  // (whether it changed, and whether it was quarantined just now)
+  let (changed, quarantined_now) = LOCAL_TRAPS.with_lock(fn(m : Map[String, LocalKept]) -> (Bool, Bool) {
+    let base = match (m.get(key), seed) {
+      (Some(k), _) => k
+      (None, Some(k)) => k
+      (None, None) => LocalKept::{ plugin: fresh(id, sha), sha, dirty: false, rev: 0 }
+    }
+    // (runs ending on several threads come in any order: `reg::record_trap` judges the window from the latest of them)
+    let next = step(ws, base.plugin, sha, why, ok, at_ms)
+    let changed = !same_local(next, base.plugin)
+    let rev = if changed { LOCAL_REV.fetch_add(1) + 1 } else { base.rev }
+    m.set(key, LocalKept::{ plugin: next, sha, dirty: base.dirty || changed, rev })
+    (changed, base.plugin.quarantined.is_none() && next.quarantined.is_some())
+  })
   // (one quarantined just now: whatever runs it hears at once, a connect's driver too)
-  if base.plugin.quarantined.is_none() && next.quarantined.is_some() {
+  if quarantined_now {
     connects_changed()
   }
   changed
@@ -160,25 +162,25 @@ fn installed_key(r : reg::PluginRegistry, prefix : String, key : String) -> Bool
 /// installed again starts from the disk as it is then.
 pub fn prune_traps(data : String, r : reg::PluginRegistry) -> Unit {
   let prefix = data + "\n" + r.workspace + "\n"
-  let m = LOCAL_TRAPS.lock()
-  for key in m.keys() {
-    if key.starts_with(prefix) && !installed_key(r, prefix, key) {
-      let _ = m.remove(key)
+  LOCAL_TRAPS.with_lock(fn(m : Map[String, LocalKept]) -> Unit {
+    for key in m.keys() {
+      if key.starts_with(prefix) && !installed_key(r, prefix, key) {
+        let _ = m.remove(key)
+      }
     }
-  }
-  LOCAL_TRAPS.unlock()
+  })
 }
 
 // Marks written what `taken` (each key and the change it had) took, where nothing changed it since.
 fn mark_written(taken : Array[(String, Int)]) -> Unit {
-  let m = LOCAL_TRAPS.lock()
-  for t in taken {
-    match m.get(t.0) {
-      Some(k) if k.rev == t.1 => m.set(t.0, LocalKept::{ ..k, dirty: false })
-      _ => ()
+  LOCAL_TRAPS.with_lock(fn(m : Map[String, LocalKept]) -> Unit {
+    for t in taken {
+      match m.get(t.0) {
+        Some(k) if k.rev == t.1 => m.set(t.0, LocalKept::{ ..k, dirty: false })
+        _ => ()
+      }
     }
-  }
-  LOCAL_TRAPS.unlock()
+  })
 }
 
 /// Writes into `local-state.json` what runs here changed of `ws`'s plugins whose modules are still the ones installed,
