@@ -156,6 +156,7 @@ fn setting_made(p : view::View, src : sfbase::Source, route : settings::Route, w
     .ProfileAccount(k) => profile_account_node(p, core, here, k, on_back=core.pop, frame=frame, width=width)
     settings::Route::Home => settings_home_node(p, core, here, fn(r) { (core.push)(r) }, on_back=core.pop, frame=frame, stint=fn() { 0 }, bars=fn() { false })
     .Fonts => fonts_node(p, core, on_back=core.pop, frame=frame, width=width)
+    .AppIcons => app_icons_node(p, core, on_back=core.pop, frame=frame, width=width)
     .BarSettings => bars_node(p, core, on_back=core.pop, frame=frame, width=width)
     .Me => me_node(p, core, here, on_back=core.pop, frame=frame, stint=fn() { me_stint.get() }, width=width)
     .KeptFiles => settings::kept_node(p, core, on_back=core.pop, frame=frame, width=width)

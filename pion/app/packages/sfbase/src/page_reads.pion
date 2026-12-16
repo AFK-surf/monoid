@@ -334,7 +334,7 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
     .Project(name) => reads_of([("project", ({ let pairs : Array[(String, codec::Json)] = [("scope", of), ("name", codec::Json::String(name))]; collections::ordered_map_from_array(pairs) }))])
     // (安全 decides of the lock, the one every shell reads: what says so, `lockLive`, answered at once)
     .Security => reads_of(with_lock_live([], of))
-    .Appearance | .General | .Experimental | .BarSettings | .KeptFiles | .KeptChat(_, _) | .About | .Shortcuts | settings::Route::Network | .LocalStation | .Permissions => reads_of([])
+    .Appearance | .AppIcons | .General | .Experimental | .BarSettings | .KeptFiles | .KeptChat(_, _) | .About | .Shortcuts | settings::Route::Network | .LocalStation | .Permissions => reads_of([])
   }
 }
 

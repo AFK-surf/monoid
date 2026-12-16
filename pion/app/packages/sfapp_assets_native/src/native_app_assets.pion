@@ -7,4 +7,12 @@ pub fn register_all() -> Unit {
   sfbase::register_share_files(fn() -> Array[(Bytes, Int)] {
     [(share_400_gz(), 400), (share_600_gz(), 600)]
   })
+  // (monoid's app icons' thumbnails, app_icon_thumbs.pion: decoded only as the picker first shows one)
+  sfbase::register_app_icon_thumb_bytes(fn() {
+    let out : Array[(String, Bytes)] = []
+    for t in app_icon_thumbs() {
+      out.push((t.0, app_icon_thumb(t.0)))
+    }
+    out
+  })
 }

@@ -1,0 +1,33 @@
+import "hostapi"
+import "sfbase"
+import "ui"
+
+// A made-up host's app icons for films (sffilm's `STILLFAIL_FILM_APP_ICON`): monoid's icons offered as the host whose
+// system changes them as `way` says (`dock`, `home`, `launcher`, `window`, `tab`), `now` the one shown at first; a change
+// asked answered 400 ms later between frames, as a system takes a moment to put an icon on, so a film of it is the same
+// every run.
+
+///|
+/// The host `h`'s app icon calls stood in for.
+pub fn app_icon_fixture(h : hostapi::Host, way : String, now : String) -> Unit {
+  let said = h.app_said
+  let tell = h.app_tell
+  let current = [now]
+  h.app_said = fn(name) {
+    if name == "appIcon.state" {
+      sfbase::app_icon_fixture_said(current[0], way=way)
+    } else {
+      said(name)
+    }
+  }
+  h.app_tell = fn(name, arg) {
+    if name == "appIcon.set" {
+      ui::later_between_frames(400.0, "app icon set", fn() {
+        current[0] = arg
+        ui::outside_post("app_icon", "{\"current\":\"" + arg + "\"}")
+      })
+    } else {
+      tell(name, arg)
+    }
+  }
+}

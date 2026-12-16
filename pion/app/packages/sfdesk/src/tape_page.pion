@@ -620,6 +620,11 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       context_node(p)
       sfpages::fonts_node(p, core, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
     })
+    .Setting(.AppIcons) =>
+    made("app-icons", fn(p, core, _here, _stint, told, _acts) {
+      context_node(p)
+      sfpages::app_icons_node(p, core, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
+    })
     .Setting(.BarSettings) =>
     made("bars", fn(p, core, _here, _stint, told, _acts) {
       context_node(p)

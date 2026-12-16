@@ -32,6 +32,7 @@ declare const __BUILD__: string | null;
 // the app's words' face in a browser: the web's own Inter (its Latin, as the web's pages have it), not the whole face
 // the native hosts carry (src/sfbase/inter_face_js.mbt)
 import { SpeechInput } from "./speech.ts";
+import { AppIcon, appIconAtLoad } from "./app-icon.ts";
 import interLatin from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url";
 
 /// The worker's name, as the web's pages name theirs (src/core/client.ts): one build's pages share its core.
@@ -588,6 +589,9 @@ let desktopOffer: string | null = null;
 
 /// The voice input's microphone and the browser's own recognizer (speech.ts), what they hear posted as a host's.
 const speech = new SpeechInput((channel, json, bytes) => host()?.post(channel, json, bytes));
+/// The tab's icon, monoid's to pick (app-icon.ts), the one kept put on as the page loads.
+const appIcon = new AppIcon((channel, json) => host()?.post(channel, json));
+appIconAtLoad(appIcon);
 
 /// What the app tells the page by name (hostapi's app_tell, past the host's own `invar.page.*`): the page's own
 /// names taken here (the voice input's `speech.*` among them), any other left to what the host had (its `said` too).
@@ -600,10 +604,12 @@ const hostCalls = (host() as { appCalls?: { tell?(name: string, arg: string): vo
     if (name === "stillfail.page.build") return typeof __BUILD__ === "string" ? __BUILD__ : "";
     if (name === "stillfail.page.backend") return backendTracker.serialized();
     if (name === "speech.capabilities") return speech.capabilities();
+    if (name === "appIcon.state") return appIcon.state();
     return hostCalls?.said?.(name) ?? "";
   },
   tell(name: string, arg: string): void {
     if (speech.tell(name, arg)) return;
+    if (appIcon.tell(name, arg)) return;
     if (name === "stillfail.page.place") {
       const place = placeOf(arg);
       if (place !== null) {
