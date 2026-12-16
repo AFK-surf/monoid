@@ -69,7 +69,7 @@ pub fn menu_ticks_node(parent : view::View, open : () -> Bool, anchor : (view::V
 // moved to 00_init_order.pion: menu_confirm_w
 
 ///|
-fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) -> view::View, content : () -> Array[Option[MenuItem]], title : String, along : view::Along, offset : Double, by_key : Bool, keep_field : Bool, choose : (MenuItem) -> Unit, cancel : () -> Unit, shown? : () -> Unit, gone? : () -> Unit, extras? : (Int) -> MenuExtra, min_w? : Double, max_w? : Double, side? : view::Side, modal? : Bool, ticks : Bool, check_end? : Bool, sub_levels? : () -> Array[MenuLevel], level_back? : () -> Bool, panel_ref? : signals::Ref[Option[view::View]], host? : view::NodeId, cascade_levels? : Bool) -> Unit {
+fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) -> view::View, content : () -> Array[Option[MenuItem]], title : String, along : view::Along, offset : Double, by_key : Bool, keep_field : Bool, choose : (MenuItem) -> Unit, cancel : () -> Unit, shown? : () -> Unit, gone? : () -> Unit, extras? : (Int) -> MenuExtra, min_w? : Double, max_w? : Double, side? : view::Side, modal? : Bool, ticks : Bool, check_end? : Bool, sub_levels? : () -> Array[MenuLevel], level_back? : () -> Bool, panel_ref? : signals::Ref[Option[view::View]], host? : view::NodeId, cascade_levels? : Bool, presented? : Bool) -> Unit {
   let shown = match shown { Some(v2) => v2, None => fn() { } }
   let gone = match gone { Some(v2) => v2, None => fn() { } }
   let extras = match extras { Some(v2) => v2, None => fn(_) { menu_no_extra } }
@@ -409,6 +409,16 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
     }
     // (what opened it, where it is drawn: what its panel goes beside)
     let at = anchor(layer)
+    // Fixed anchors are geometry created inside the layer. The input dispatch
+    // still owns the request when show mounts, including right-click handoff.
+    let owner = if layer.tree.holds(layer.id(), at.id()) {
+      layer.tree.acted_on_now()
+    } else {
+      Some(at.id())
+    }
+    if !presented.unwrap_or(false) && owner is Some(id) {
+      layer.activates_opener(active=open, target=id) |> ignore
+    }
     let drag = collections::opt_filter(at.lent(menu_drag_lent), fn(d) { d.tracking })
     if drag is Some(d) {
       layer.continue_drag_from(at)
@@ -509,7 +519,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
       }
       // (what it is to the keys and a screen reader: @headless.menu on `p` itself so `Menu` role, rect, and Tab stops
       // (panel + roving item) match the panel; Escape goes through `@headless.overlay` on the unified overlay stack)
-      headless::menu(p, label=fn() { title_plain(cur_title()) }, on_close?=if !modal && back >= 0 {
+      headless::menu(p, activates_opener=false, label=fn() { title_plain(cur_title()) }, on_close?=if !modal && back >= 0 {
         Some(fn() {
           if signals::untracked(live) {
             cancel()

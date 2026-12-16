@@ -148,7 +148,7 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
       let base = if waits && previewed() { base.then(ui::css("bg=Bg")) } else { base }
       base
       .then(ui::style(w=.Fixed(w()), h=.Fixed(h())))
-      .then(frame_corner_node(corner))
+      .then(frame_corner_node(corner, f.opener_active() && held_menu.get() is None))
     }, loc="src/sfpages/message_media_node.pion@stillfail")
     let open_menu = fn(x : Double, y : Double, finger : Bool) {
       let here = place.here()
@@ -174,7 +174,7 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
           items.push(Some(sf::menu_item_of(sf::t("desktop.contextMenu.copyImage"), fn() { menu_doing.untracked().image.set(shown) }, icon="copy")))
         }
         message_items_after(items, place.share)
-        sf::menu(items, from=sf::at_point(x, y))
+        sf::menu(items, from=sf::at_point(x, y), opener=f)
         held_menu.set(if finger { Some(sf::last_presented()) } else { Option::None })
       })
     }

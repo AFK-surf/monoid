@@ -110,7 +110,7 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     // let go (@motion.press_feel); pressed where it was lit already (a mouse's click under the pointer, the keys'
     // focus on it), a step deeper too, where the hand's step alone had nothing left to show)
     let lit = fn() {
-      (busy() && (tone == .Ghost || tone == .GhostDanger)) || (live() && (b.focus_shown() || b.hovered() || b.pressed()))
+      (busy() && (tone == .Ghost || tone == .GhostDanger)) || (live() && (b.focus_shown() || b.open() || b.hovered() || b.pressed()))
     }
     let feel = motion::press_feel(v, live=live, hovers=false, loc="src/controls/button_node.pion@ui")
     feel_of.v = Some(feel)

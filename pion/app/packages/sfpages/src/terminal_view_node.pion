@@ -959,6 +959,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       }
       p.show(fn() { terms().length() > 0 || may() || !other_scs().is_empty() || !user_browser_ids().is_empty() || can_browser() }, fn(sec) {
         sf::panel_group_node(sec, fn() { sf::t("web-pages.remote.switchSession") }, fn(g) {
+          // The New row stays lit while its submenu is open. Keep adjacent hover grounds apart.
+          g.gap(.Is(2.0), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           g.each(other_scs, fn(sc) { settings::text(Some(sc), "id") }, fn(row, sc) {
             let sv = fn() { Some(sc.get()) }
             let sid = settings::text(signals::untracked(sv), "id")
