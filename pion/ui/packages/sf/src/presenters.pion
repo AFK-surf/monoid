@@ -216,6 +216,9 @@ struct PanelNodes {
   solid_ground : Option[() -> Int64]
   // (its head drawn up under the grabber, as compact as a page's bar: a chat's, over the chat it shows)
   compact_head : Bool
+  // (in the middle of the window, its close button's end on the line its words end on, not concentric in its corner:
+  // a panel whose own controls run out to that line, the mark picker's)
+  close_on_words : Bool
 }
 
 ///|
@@ -813,8 +816,11 @@ pub fn pick(title : String, choices : Array[Choice], chosen : String, choose : (
 /// `dock_first`: hint that an auto-height sheet on Small is expected to open docked full-width (`>= 75%` of viewport
 /// height), avoiding a Frame 0 floating-to-docked re-measure without enabling `grows` detent resizing; `rise()` still
 /// resolves the true floating-vs-docked state from measured layout height before the sheet rises into view.
-pub fn panel_nodes(title : String, body : (view::View, () -> Unit) -> Unit, from~ : Anchor, w? : Double, fits? : Bool, heads_itself? : Bool, fade_out_together? : Bool, description? : String, foot? : (view::View, () -> Unit) -> Unit, wide? : Bool, live? : () -> (String, String, String), gone? : () -> Unit, tall? : Double, focus? : Bool, ruled? : Bool, form? : Bool, grows? : Bool, dock_first? : Bool, popover? : Bool, side? : view::Side, along? : view::Along, offset? : Double, hugs? : Bool, hugs_centred? : Bool, hugs_wide? : Bool, match_panel? : Int, steps? : Bool, back? : () -> Unit, top_share? : Double, most? : () -> Double, stage? : Bool, above? : (view::View) -> Unit, head_end? : (view::View) -> Unit, scrolls_under? : Bool, solid_panel? : Bool, opener? : Anchor, title_one_line? : Bool, solid_ground? : () -> Int64, compact_head? : Bool) -> Unit {
+/// `close_on_words`: in the middle of the window, its close button's end on the line its title and what it holds end on
+/// (a panel whose own fields and controls run out to that line), not concentric in its corner; a sheet's as ever.
+pub fn panel_nodes(title : String, body : (view::View, () -> Unit) -> Unit, from~ : Anchor, w? : Double, fits? : Bool, heads_itself? : Bool, fade_out_together? : Bool, description? : String, foot? : (view::View, () -> Unit) -> Unit, wide? : Bool, live? : () -> (String, String, String), gone? : () -> Unit, tall? : Double, focus? : Bool, ruled? : Bool, form? : Bool, grows? : Bool, dock_first? : Bool, popover? : Bool, side? : view::Side, along? : view::Along, offset? : Double, hugs? : Bool, hugs_centred? : Bool, hugs_wide? : Bool, match_panel? : Int, steps? : Bool, back? : () -> Unit, top_share? : Double, most? : () -> Double, stage? : Bool, above? : (view::View) -> Unit, head_end? : (view::View) -> Unit, scrolls_under? : Bool, solid_panel? : Bool, opener? : Anchor, title_one_line? : Bool, solid_ground? : () -> Int64, compact_head? : Bool, close_on_words? : Bool) -> Unit {
   let compact_head = match compact_head { Some(v) => v, None => false }
+  let close_on_words = match close_on_words { Some(v) => v, None => false }
   let w = match w { Some(v) => v, None => panel_w }
   let title_one_line = match title_one_line { Some(v) => v, None => false }
   let fits = match fits { Some(v) => v, None => false }
@@ -873,7 +879,7 @@ pub fn panel_nodes(title : String, body : (view::View, () -> Unit) -> Unit, from
     solid_panel: solid_panel,
     solid_sheet: solid_sheet,
     on_back: back,
-    nodes: PanelNodes::{ body: body, foot: foot, hugs: hugs, hugs_centred: hugs_centred, hugs_wide: hugs_wide, steps: steps, sheet_heads: false, bare: false, heads: heads_itself, top: top_share, most: most, flush: false, head_end: head_end, title_one_line: title_one_line, solid_ground: solid_ground, compact_head: compact_head },
+    nodes: PanelNodes::{ body: body, foot: foot, hugs: hugs, hugs_centred: hugs_centred, hugs_wide: hugs_wide, steps: steps, sheet_heads: false, bare: false, heads: heads_itself, top: top_share, most: most, flush: false, head_end: head_end, title_one_line: title_one_line, solid_ground: solid_ground, compact_head: compact_head, close_on_words: close_on_words },
   }), from, gone=gone, opener?=opener)
 }
 
@@ -912,7 +918,7 @@ pub fn stage_panel_nodes(title : String, body : (view::View, () -> Unit) -> Unit
     solid_panel: false,
     solid_sheet: false,
     on_back: Option::None,
-    nodes: PanelNodes::{ body: body, foot: foot, hugs: false, hugs_centred: false, hugs_wide: false, steps: false, sheet_heads: false, bare: false, heads: false, top: 0.0, most: Option::None, flush: false, head_end: Option::None, title_one_line: false, solid_ground: Option::None, compact_head: false },
+    nodes: PanelNodes::{ body: body, foot: foot, hugs: false, hugs_centred: false, hugs_wide: false, steps: false, sheet_heads: false, bare: false, heads: false, top: 0.0, most: Option::None, flush: false, head_end: Option::None, title_one_line: false, solid_ground: Option::None, compact_head: false, close_on_words: false },
   }), .Unanchored)
 }
 
@@ -968,6 +974,7 @@ pub fn panel_go_nodes(title : String, body : (view::View, () -> Unit) -> Unit, d
           title_one_line: false,
           solid_ground: n.solid_ground,
           compact_head: n.compact_head,
+          close_on_words: n.close_on_words,
         } }
         // (opened by what opened the stepping panel: on a sheet as far in as its first step, sheet_node's `pressed`)
         panel_page(p, step, from, left)

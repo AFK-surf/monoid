@@ -30,7 +30,7 @@ struct MarkRun {
 /// The picker opened for `name` whose mark is `emoji` and `icon`, over the fixture's chat on a window of `platform` (390
 /// by 844; `wide`: 1200 by 800); decodes done as the host is told they are where not `finish` (MarkRun's `finish`); at
 /// rest unless not `rest` (the frame it opened in).
-fn mark_open(platform? : Int, wide? : Bool, name? : String, emoji? : String, icon? : String, rest? : Bool, finish? : Bool) -> MarkRun {
+fn mark_open(platform? : Int, wide? : Bool, name? : String, emoji? : String, icon? : String, rest? : Bool, finish? : Bool, comma? : Bool) -> MarkRun {
   let platform = match platform { Some(x) => x, None => 2 }
   let wide = match wide { Some(x) => x, None => false }
   let name = match name { Some(x) => x, None => "Willow" }
@@ -38,14 +38,27 @@ fn mark_open(platform? : Int, wide? : Bool, name? : String, emoji? : String, ico
   let icon = match icon { Some(x) => x, None => "glyph:rocket:orange" }
   let rest = match rest { Some(x) => x, None => true }
   let finish = match finish { Some(x) => x, None => true }
+  let comma = match comma { Some(x) => x, None => false }
 
   sf::presenters_reset()
   new_run()
-  let src = sffixture::fixture("chat")
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=platform, finish=finish, loc="src/sfapp/mark_pick_wbtest.mbt:34:11-34:108@stillfail")
+  // (made as the Tester first asks, so its env (Comma's look) is what the fixture's prefs are made in)
+  let held : signals::Ref[Option[sfbase::Source]] = signals::ref_new(None)
+  let made = fn() {
+    match held.v {
+      Some(s) => s
+      None => {
+        let s = sffixture::fixture("chat")
+        held.v = Some(s)
+        s
+      }
+    }
+  }
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=390.0, h=844.0, platform=platform, finish=finish, env=if comma { [("MBUI_LOOK", "comma")] } else { [] }, loc="src/sfapp/mark_pick_wbtest.mbt:34:11-34:108@stillfail")
   if wide {
     t.resize(1200.0, 800.0)
   }
+  let src = made()
   t.draw()
   t.run_for(ui::move_most_ms)
   let set = []
@@ -537,4 +550,22 @@ test "图标: a station shown by its system's icon (the core's osIcon, given no 
   t.run_for(ui::move_most_ms)
   if !(collections::arr_map(collections::arr_filter(mark_cells(t), fn(b) { b.selected == Some(true) }), fn(b) { b.label }) == ["不使用图标"]) { panic("assert_eq failed at mark_pick_wbtest.mbt:516") }
   if !(collections::arr_iter(mark_cells(t)).all(fn(b) { b.label != "linux" || b.selected == Some(false) })) { panic("assertion failed at mark_pick_wbtest.mbt:517: expected true") }
+}
+
+///|
+test "图标 on a wide window: the dialog's close button ends on the line its title and controls end on, in both looks" {
+  for comma in [false, true] {
+    let about = "comma \{comma}"
+    let run = mark_open(platform=0, wide=true, comma=comma)
+    let t = run.t
+    let dialog = collections::opt_unwrap(t.query(.Dialog, label="选择图标")).rect
+    let title = mark_word(t, "选择图标")
+    // (the words' line at its end as far in as the title's at its start: the segments and the field run out to it)
+    let words_end = dialog.0 + dialog.2 - (title.0 - dialog.0)
+    let close = mark_button(t, "关闭")
+    if !(((close.0 + close.2) - words_end).abs() <= 1.0) { panic("close button's end \{close.0 + close.2} off the words' line \{words_end}: " + about) }
+    // (still on its title's line, not over it)
+    if !(close.1 < title.1 + title.3 && close.1 + close.3 > title.1) { panic("close button off the title's line: " + about) }
+    mark_close(t)
+  }
 }

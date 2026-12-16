@@ -248,7 +248,7 @@ fn mark_pick_open(say : (String) -> Unit, pictures : Option[Core], name : String
       close()
     }
     mark_pick_body(v, say, pictures, st, emoji, icon, glyph, picture, set, close)
-  }, from=.Unanchored, tall=mark_tall, gone=fn() { st.up.v = false })
+  }, from=.Unanchored, tall=mark_tall, close_on_words=true, gone=fn() { st.up.v = false })
 }
 
 ///|
