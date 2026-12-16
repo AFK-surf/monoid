@@ -358,6 +358,10 @@ jobs:
           (
             set -euo pipefail
             node pion/client-core/scripts/check-structure.mjs --self-test
+          ) &
+          PID_STATIC_STRUCT_SELF=$!
+          (
+            set -euo pipefail
             node pion/client-core/scripts/check-structure.mjs
           ) &
           PID_STATIC_STRUCT=$!
@@ -455,8 +459,9 @@ jobs:
             ) &
             PID_BUILD=$!
           fi
-          RC_STATIC_A=0; RC_STATIC_STRUCT=0; RC_STATIC_HERMES=0; RC_STATIC_B=0; RC_STATIC_C=0; RC_ACCESS=0; RC_BUILD=0
+          RC_STATIC_A=0; RC_STATIC_STRUCT_SELF=0; RC_STATIC_STRUCT=0; RC_STATIC_HERMES=0; RC_STATIC_B=0; RC_STATIC_C=0; RC_ACCESS=0; RC_BUILD=0
           wait "$PID_STATIC_A" || RC_STATIC_A=$?
+          wait "$PID_STATIC_STRUCT_SELF" || RC_STATIC_STRUCT_SELF=$?
           wait "$PID_STATIC_STRUCT" || RC_STATIC_STRUCT=$?
           wait "$PID_STATIC_HERMES" || RC_STATIC_HERMES=$?
           wait "$PID_STATIC_B" || RC_STATIC_B=$?
@@ -466,6 +471,7 @@ jobs:
             wait "$PID_BUILD" || RC_BUILD=$?
           fi
           test "$RC_STATIC_A" -eq 0
+          test "$RC_STATIC_STRUCT_SELF" -eq 0
           test "$RC_STATIC_STRUCT" -eq 0
           test "$RC_STATIC_HERMES" -eq 0
           test "$RC_STATIC_B" -eq 0
@@ -597,66 +603,38 @@ jobs:
           PID_PY_JAVA=$!
           nice -n 10 sh -ec 'python3 pion/app/scripts/test_prune_pion_git_cache.py; python3 pion/app/scripts/test_pion_git_checkouts.py; python3 pion/app/scripts/test_check_shell_syntax.py; python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py' > "$RUNNER_TEMP/py_git.log" 2>&1 &
           PID_PY_GIT=$!
-          RC_CHECK=0
-          T_CHK_UI=0
-          T_CHK_APP=0
-          if "$PIONC" check --json pion/ui > "$RUNNER_TEMP/check_ui.json"; then
-            T_CHK_UI=$(( $(date +%s) - T0 ))
-            T_APP0="$(date +%s)"
-            if "$PIONC" check --json pion/app > "$RUNNER_TEMP/check_app.json"; then
-              T_CHK_APP=$(( $(date +%s) - T_APP0 ))
-            else
-              RC_CHECK=$?
-            fi
-          else
-            RC_CHECK=$?
-          fi
+          RC_CHK_UI=0
+          RC_CHK_APP=0
+          (
+            t="$(date +%s)"
+            "$PIONC" check --json pion/ui > "$RUNNER_TEMP/check_ui.json"
+            echo "$(( $(date +%s) - t ))" > "$RUNNER_TEMP/t_chk_ui.txt"
+          ) &
+          PID_CHK_UI=$!
+          (
+            t="$(date +%s)"
+            "$PIONC" check --json pion/app > "$RUNNER_TEMP/check_app.json"
+            echo "$(( $(date +%s) - t ))" > "$RUNNER_TEMP/t_chk_app.txt"
+          ) &
+          PID_CHK_APP=$!
+          wait "$PID_CHK_UI" || RC_CHK_UI=$?
+          wait "$PID_CHK_APP" || RC_CHK_APP=$?
+          T_CHK_UI="$(cat "$RUNNER_TEMP/t_chk_ui.txt" 2>/dev/null || echo 0)"
+          T_CHK_APP="$(cat "$RUNNER_TEMP/t_chk_app.txt" 2>/dev/null || echo 0)"
           T1="$(date +%s)"
           echo "Phase pionc check (30 pkgs): $((T1 - T0))s (ui: ${T_CHK_UI}s, app: ${T_CHK_APP}s)"
-          if [ "$RC_CHECK" -ne 0 ]; then
+          if [ "$RC_CHK_UI" -ne 0 ] || [ "$RC_CHK_APP" -ne 0 ]; then
             kill "$PID_PY_SHARDED" "$PID_PY_PLAN" "$PID_PY_JAVA" "$PID_PY_GIT" 2>/dev/null || true
             wait "$PID_PY_SHARDED" "$PID_PY_PLAN" "$PID_PY_JAVA" "$PID_PY_GIT" 2>/dev/null || true
             cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" 2>/dev/null || true
-            exit "$RC_CHECK"
+            exit 1
           fi
-          # (four at once, each its own log, all said whatever they end in: pion/ui's tests then its motion judge gates
-          # (60fps + 120fps), the core app's tests, and the two wasm32 builds; the client core's own packages the web
-          # runs are built to wasm32 in pion-client-core-contract, which every change to them runs on a pull request too)
-          (
-            set -euo pipefail
-            t="$(date +%s)"
-            "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm"
-            echo "wasm_ui: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_wasm_ui.txt"
-          ) > "$RUNNER_TEMP/wasm_ui.log" 2>&1 &
-          PID_WASM_UI=$!
-          (
-            set -euo pipefail
-            t="$(date +%s)"
-            "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm"
-            echo "wasm_core: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_wasm_core.txt"
-          ) > "$RUNNER_TEMP/wasm_core.log" 2>&1 &
-          PID_WASM_CORE=$!
-          (
-            set -euo pipefail
-            t="$(date +%s)"
-            "$PIONC" test --release --json pion/ui > "$RUNNER_TEMP/test_ui.json"
-            tu="$(date +%s)"
-            env -u STILLFAIL_APP_MOD INVAR_TEST_MOTION=judge python3 pion/app/scripts/ci_run_sharded_tests.py pion/ui/packages/sf \
-              --shard 1/1 \
-              --fps 60,120 \
-              --include-file-substr button_reshape \
-              --include-file-substr menu_node_beside \
-              --include-file-substr panel_live_motion \
-              --include-file-substr panel_steps_motion \
-              --include-file edge_look_node_wbtest_test.pion \
-              --include-file key_pad_bar_node_wbtest_test.pion \
-              --include-file progress_node_wbtest_test.pion \
-              --include-file-substr switch_node_wbtest \
-              --chunk-size 4 --jobs 4 > "$RUNNER_TEMP/sf_motion.log" 2>&1
-            tm="$(date +%s)"
-            echo "test_ui: $((tu - t))s, sf_motion: $((tm - tu))s (total: $((tm - t))s)" > "$RUNNER_TEMP/time_ui.txt"
-          ) &
-          PID_UI=$!
+          # (three balanced lanes at once, each its own log, all exit codes asserted:
+          #  1) 13 core app packages at nice 0 (critical path);
+          #  2) pion/ui/packages/sf normal + 60/120fps motion judge in one shared-pool testbin at nice -n 3
+          #     (eliminates duplicate sf link without starving 13_core_app);
+          #  3) wasm32 core, the other 4 pion/ui packages, and wasm32 ui at nice -n 5 so they soak up idle cores;
+          #     the client core's own web packages are built to wasm32 in pion-client-core-contract)
           (
             set -euo pipefail
             t="$(date +%s)"
@@ -667,22 +645,54 @@ jobs:
             echo "13_core_app: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_app.txt"
           ) > "$RUNNER_TEMP/test_app.json" 2>&1 &
           PID_APP=$!
-          RC_WASM_UI=0; RC_WASM_CORE=0; RC_UI=0; RC_APP=0
+          (
+            set -euo pipefail
+            t="$(date +%s)"
+            env -u STILLFAIL_APP_MOD nice -n 3 python3 pion/app/scripts/ci_run_sharded_tests.py pion/ui/packages/sf \
+              --shard 1/1 \
+              --motion-fps 60,120 \
+              --motion-include-file-substr button_reshape \
+              --motion-include-file-substr menu_node_beside \
+              --motion-include-file-substr panel_live_motion \
+              --motion-include-file-substr panel_steps_motion \
+              --motion-include-file edge_look_node_wbtest_test.pion \
+              --motion-include-file key_pad_bar_node_wbtest_test.pion \
+              --motion-include-file progress_node_wbtest_test.pion \
+              --motion-include-file-substr switch_node_wbtest \
+              --chunk-size 16 --motion-chunk-size 4 --jobs 4 > "$RUNNER_TEMP/sf_and_motion.log" 2>&1
+            echo "sf+motion: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sf.txt"
+          ) &
+          PID_SF=$!
+          (
+            set -euo pipefail
+            t="$(date +%s)"
+            nice -n 5 "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm" > "$RUNNER_TEMP/wasm_core.log" 2>&1
+            t_wc=$(( $(date +%s) - t ))
+            t2="$(date +%s)"
+            nice -n 5 "$PIONC" test --release --json pion/ui \
+              -p sf_assets_data -p sf_assets_native -p sf_assets_web -p sf_test > "$RUNNER_TEMP/test_ui_other.json" 2>&1
+            t_uo=$(( $(date +%s) - t2 ))
+            t3="$(date +%s)"
+            nice -n 5 "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" > "$RUNNER_TEMP/wasm_ui.log" 2>&1
+            t_wu=$(( $(date +%s) - t3 ))
+            echo "wasm_core: ${t_wc}s, ui_other4: ${t_uo}s, wasm_ui: ${t_wu}s (total: $(( $(date +%s) - t ))s)" > "$RUNNER_TEMP/time_wasm.txt"
+          ) &
+          PID_WASM_AND_UI4=$!
+          RC_APP=0; RC_SF=0; RC_WASM_AND_UI4=0
           RC_PY_SHARDED=0; RC_PY_PLAN=0; RC_PY_JAVA=0; RC_PY_GIT=0
-          wait "$PID_WASM_UI" || RC_WASM_UI=$?
-          wait "$PID_WASM_CORE" || RC_WASM_CORE=$?
-          wait "$PID_UI" || RC_UI=$?
           wait "$PID_APP" || RC_APP=$?
+          wait "$PID_SF" || RC_SF=$?
+          wait "$PID_WASM_AND_UI4" || RC_WASM_AND_UI4=$?
           wait "$PID_PY_SHARDED" || RC_PY_SHARDED=$?
           wait "$PID_PY_PLAN" || RC_PY_PLAN=$?
           wait "$PID_PY_JAVA" || RC_PY_JAVA=$?
           wait "$PID_PY_GIT" || RC_PY_GIT=$?
           T2="$(date +%s)"
-          echo "Phase test_ui+sf_motion | 13_core_app | wasm32 ui | wasm32 core + scripts' tests: $((T2 - T1))s (step total: $((T2 - T0))s)"
-          echo "Phase 2 lanes: $(cat "$RUNNER_TEMP/time_ui.txt" "$RUNNER_TEMP/time_app.txt" "$RUNNER_TEMP/time_wasm_ui.txt" "$RUNNER_TEMP/time_wasm_core.txt" 2>/dev/null | paste -sd ', ' -)"
+          echo "Phase sf+motion | 13_core_app | wasm32+ui_other4 + scripts' tests: $((T2 - T1))s (step total: $((T2 - T0))s)"
+          echo "Phase 2 lanes: $(cat "$RUNNER_TEMP/time_sf.txt" "$RUNNER_TEMP/time_app.txt" "$RUNNER_TEMP/time_wasm.txt" 2>/dev/null | paste -sd ', ' -)"
           cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" 2>/dev/null || true
           for f in sharded plan android_java git; do echo "== py_$f"; cat "$RUNNER_TEMP/py_$f.log" 2>/dev/null || echo "(none)"; done
-          for f in test_ui.json sf_motion.log test_app.json wasm_ui.log wasm_core.log; do
+          for f in sf_and_motion.log test_ui_other.json test_app.json wasm_ui.log wasm_core.log; do
             echo "== $f"
             cat "$RUNNER_TEMP/$f" 2>/dev/null || echo "(none)"
           done
@@ -690,10 +700,9 @@ jobs:
           test "$RC_PY_PLAN" -eq 0
           test "$RC_PY_JAVA" -eq 0
           test "$RC_PY_GIT" -eq 0
-          test "$RC_WASM_UI" -eq 0
-          test "$RC_WASM_CORE" -eq 0
-          test "$RC_UI" -eq 0
           test "$RC_APP" -eq 0
+          test "$RC_SF" -eq 0
+          test "$RC_WASM_AND_UI4" -eq 0
           node -e 'const fs=require("fs");const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));const bad=WebAssembly.Module.imports(m).filter(i=>i.name.startsWith("pion_mbc_"));if(bad.length){console.error("Unexpected native core imports in wasm32:",bad);process.exit(1);}console.log("OK: pion_core.wasm has 0 native pion_mbc_* imports");' "$RUNNER_TEMP/pion_core.wasm"
           ls -lh "$RUNNER_TEMP/pion_ui.wasm" "$RUNNER_TEMP/pion_core.wasm"
 
@@ -1477,73 +1486,80 @@ jobs:
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Build sfapp tests while running stillfail and sfstorybook
+      # (sfapp's smoke + craftsmanship suites link and run directly in one invocation without a save/reuse-testbin
+      # copy + double SHA-256 barrier; stillfail and sfstorybook run at nice -n 5 in parallel to fill idle cores
+      # during sfapp's link phase without starving sfapp's critical path)
+      - name: Run stillfail, sfstorybook & sfapp smoke + core UI craftsmanship suites (1/1)
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
-          "$PIONC" test --release --json pion/app/packages/stillfail > "$RUNNER_TEMP/stillfail.log" 2>&1 &
+          (
+            set -euo pipefail
+            t="$(date +%s)"
+            nice -n 5 "$PIONC" test --release --json pion/app/packages/stillfail
+            echo "stillfail: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_stillfail.txt"
+          ) > "$RUNNER_TEMP/stillfail.log" 2>&1 &
           PID_STILLFAIL=$!
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfstorybook \
-            --shard 1/1 \
-            --known-fail-file pion/app/scripts/sfstorybook_known_upstream_red.json > "$RUNNER_TEMP/sfstorybook.log" 2>&1 &
+          (
+            set -euo pipefail
+            t="$(date +%s)"
+            nice -n 5 python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfstorybook \
+              --shard 1/1 \
+              --known-fail-file pion/app/scripts/sfstorybook_known_upstream_red.json
+            echo "sfstorybook: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sfstorybook.txt"
+          ) > "$RUNNER_TEMP/sfstorybook.log" 2>&1 &
           PID_SFSTORYBOOK=$!
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
-            --shard 1/1 --build-only --save-testbin "$RUNNER_TEMP/sfapp.testbin" > "$RUNNER_TEMP/sfapp_build.log" 2>&1 &
+          (
+            set -euo pipefail
+            t="$(date +%s)"
+            python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
+              --shard 1/1 \
+              --weights-file pion/app/scripts/sfapp-smoke-weights.json \
+              --include-name-substr "picture coming pill" \
+              --include-name-substr "settings-home" \
+              --include-name-substr "video's still over its picture" \
+              --include-name-substr "video's ‹ and ›" \
+              --include-name-substr "video stays modal" \
+              --include-name-substr "every key pressed is one shape at rest, lit and held" \
+              --include-file-substr notice_jump_wbtest \
+              --include-file notice_beside_test.pion \
+              --include-file notice_claim_test.pion \
+              --include-file notice_window_test.pion \
+              --include-file window_chat_wbtest_test.pion \
+              --include-file-substr menu_node_wbtest \
+              --include-file-substr daily_paths \
+              --include-file-substr home_wbtest \
+              --include-file-substr chat_bar_node_wbtest \
+              --include-file-substr panel_live \
+              --include-file-substr image_corners_chat \
+              --include-file-substr preview_close_corners \
+              --include-file newchat_send_wbtest_test.pion \
+              --include-file new_chat_first_view_wbtest_test.pion \
+              --include-file agent_work_wbtest_test.pion \
+              --include-file viz_wbtest_test.pion \
+              --include-file style_ref_wbtest_test.pion \
+              --include-file reader_layout_wbtest_test.pion \
+              --include-file place_top_wbtest_test.pion \
+              --chunk-size 8 --jobs 4
+            echo "sfapp_smoke: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sfapp_smoke.txt"
+          ) > "$RUNNER_TEMP/sfapp_smoke.log" 2>&1 &
           PID_SFAPP=$!
           RC_STILLFAIL=0; RC_SFSTORYBOOK=0; RC_SFAPP=0
           wait "$PID_STILLFAIL" || RC_STILLFAIL=$?
           wait "$PID_SFSTORYBOOK" || RC_SFSTORYBOOK=$?
           wait "$PID_SFAPP" || RC_SFAPP=$?
           T1="$(date +%s)"
-          echo "Phase stillfail | sfstorybook | sfapp build: $((T1 - T0))s"
-          for f in stillfail.log sfstorybook.log sfapp_build.log; do
+          echo "Phase stillfail | sfstorybook | sfapp ui-craft (1/1): $((T1 - T0))s"
+          echo "Lanes: $(cat "$RUNNER_TEMP/time_stillfail.txt" "$RUNNER_TEMP/time_sfstorybook.txt" "$RUNNER_TEMP/time_sfapp_smoke.txt" 2>/dev/null | paste -sd ', ' -)"
+          for f in stillfail.log sfstorybook.log sfapp_smoke.log; do
             echo "== $f"
             cat "$RUNNER_TEMP/$f" 2>/dev/null || echo "(none)"
           done
           test "$RC_STILLFAIL" -eq 0
           test "$RC_SFSTORYBOOK" -eq 0
           test "$RC_SFAPP" -eq 0
-
-      # (sfapp's smoke tests ride on the craftsmanship suites' one linked testbin: a `pionc test --filter` of its own
-      # would link sfapp again)
-      - name: Run sfapp smoke + core UI craftsmanship suites (1/1)
-        run: |
-          set -euo pipefail
-          export STILLFAIL_APP_MOD="$PWD/pion/app"
-          T0="$(date +%s)"
-          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
-            --shard 1/1 \
-            --reuse-testbin "$RUNNER_TEMP/sfapp.testbin" \
-            --weights-file pion/app/scripts/sfapp-smoke-weights.json \
-            --include-name-substr "picture coming pill" \
-            --include-name-substr "settings-home" \
-            --include-name-substr "video's still over its picture" \
-            --include-name-substr "video's ‹ and ›" \
-            --include-name-substr "video stays modal" \
-            --include-name-substr "every key pressed is one shape at rest, lit and held" \
-            --include-file-substr notice_jump_wbtest \
-            --include-file notice_beside_test.pion \
-            --include-file notice_claim_test.pion \
-            --include-file notice_window_test.pion \
-            --include-file window_chat_wbtest_test.pion \
-            --include-file-substr menu_node_wbtest \
-            --include-file-substr daily_paths \
-            --include-file-substr home_wbtest \
-            --include-file-substr chat_bar_node_wbtest \
-            --include-file-substr panel_live \
-            --include-file-substr image_corners_chat \
-            --include-file-substr preview_close_corners \
-            --include-file newchat_send_wbtest_test.pion \
-            --include-file new_chat_first_view_wbtest_test.pion \
-            --include-file agent_work_wbtest_test.pion \
-            --include-file viz_wbtest_test.pion \
-            --include-file style_ref_wbtest_test.pion \
-            --include-file reader_layout_wbtest_test.pion \
-            --include-file place_top_wbtest_test.pion \
-            --chunk-size 8 --jobs 4
-          echo "Phase sfapp ui-craft (1/1): $(( $(date +%s) - T0 ))s"
 
       - name: Check sfapp cache save budget (main / workflow_dispatch)
         id: save-budget
