@@ -683,7 +683,7 @@ fn StationEvents::write_thread_one(
       match store::clear_thread_chat_unread_split(b, self.station, thread, kept) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(c) => {
-          self.note_unread_cleared(c)
+          self.note_unread_cleared(c, thread)
           if c.changed + c.legacy > 0 {
             match b.all("SELECT id FROM chat WHERE station = ? AND thread = ?", params=[
               base_codec::json_str(self.station), base_codec::json_int(thread),
