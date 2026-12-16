@@ -353,7 +353,7 @@ test "comma-outflow-chats-cache: reads during a transaction expire at commit" {
   debug_assert(read().contains("Committed") && fills.n == 3, "new title at the same time")
   for sql in [
     "INSERT INTO turns(id,session_key,kind,started_at) VALUES('t','s3','agent',5)",
-    "UPDATE sessions SET last_active_at=6 WHERE key='s3'",
+    "UPDATE sessions SET model='m2' WHERE key='s3'",
     "INSERT INTO reads(viewer,thread,n,at) VALUES('p',3,1,7)",
     "UPDATE entries SET text='changed' WHERE thread=3 AND n=1",
   ] {
@@ -397,7 +397,59 @@ test "comma-outflow-chats-cache: SQLite publishes chat writes and unknown statem
   }
   let gen = sql_db::outflow_chats_write_gen()
   debug_assert(db.exec("DELETE FROM jobs; DELETE FROM usage").is_ok() && sql_db::outflow_chats_write_gen() == gen + 1, "multiple statements")
-  debug_assert(db.first("UPDATE threads SET x=2 RETURNING x", []).is_ok() && sql_db::outflow_chats_write_gen() == gen + 2, "first")
-  debug_assert(db.each_row("UPDATE threads SET x=3 RETURNING x", [], fn(_cur : sql_db::RowCursor) -> Unit { () }).is_ok() && sql_db::outflow_chats_write_gen() == gen + 3, "each_row")
+  debug_assert(db.first("UPDATE turns SET x=2 RETURNING x", []).is_ok() && sql_db::outflow_chats_write_gen() == gen + 2, "first")
+  debug_assert(db.each_row("UPDATE turns SET x=3 RETURNING x", [], fn(_cur : sql_db::RowCursor) -> Unit { () }).is_ok() && sql_db::outflow_chats_write_gen() == gen + 3, "each_row")
+  // (of `threads` and `sessions` only a column an answer reads)
+  debug_assert(db.first("UPDATE threads SET x=4 RETURNING x", []).is_ok() && sql_db::outflow_chats_write_gen() == gen + 3, "a column no answer reads")
   db.close()
+}
+
+test "comma-outflow-chats-cache: the busiest writes to sessions, threads and jobs keep the answer; a column it reads does not" {
+  let dir = occ_dir("columns")
+  let writer = occ_store(dir)
+  occ_run(writer, "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j','s1','job','true','/w','j','running',1,'')")
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let cache = ChatsCache::new()
+  let fills = OccFills::{ n: 0 }
+  let en = occ_words(station_ops::Lang::En)
+  let read = fn(dt : Int64) -> String { occ_answer(cache, reads, dir, fills, "w1", OCC_PAGED, en, OCC_NOW + dt) }
+  let _ = read(0L)
+  let kept = read(0L)
+  debug_assert(fills.n == 2, "the one that made the order not kept, the next kept")
+  let gen = sql_db::outflow_chats_write_gen()
+  let unrelated = [
+    "UPDATE sessions SET last_active_at=9, running=1 WHERE key='s3'",
+    "UPDATE sessions SET context=1, context_before=2, runtime_session_id='r', shown_at=3, told_notes='[]', compactions=1 WHERE key='s2'",
+    "UPDATE sessions SET profile='p', effort='high', fast=1, speed='x', tui=1, title='t', archived_at=NULL WHERE key='s1'",
+    "UPDATE threads SET project='p', tags='[\"a\"]', archived_at=NULL, default_hidden=0 WHERE id=2",
+    "UPDATE jobs SET state='exited', exit_code=0, ended_at=10, pgid=NULL WHERE id='j'",
+  ]
+  for i in 0..<unrelated.length() {
+    occ_run(writer, unrelated[i])
+    let dt = i.to_int64() * 1000L
+    let got = read(dt)
+    debug_assert(sql_db::outflow_chats_write_gen() == gen, "no chat write: " + unrelated[i])
+    debug_assert(got == kept && fills.n == 2, "kept: " + unrelated[i])
+    debug_assert(got == occ_direct(reads, dir, "w1", OCC_PAGED, en, OCC_NOW + dt), "same bytes: " + unrelated[i])
+  }
+  let related = [
+    "UPDATE threads SET title='Renamed 2' WHERE id=2", "UPDATE threads SET hidden_at=5 WHERE id=1",
+    "UPDATE threads SET hidden_at=NULL WHERE id=1", "UPDATE sessions SET created_by='u@example.com' WHERE key='s3'",
+    "UPDATE sessions SET model='m2', last_active_at=11 WHERE key='s2'", "UPDATE sessions SET runtime='codex' WHERE key='s1'",
+    "UPDATE sessions SET ws='w2' WHERE key='s3'",
+  ]
+  for sql in related {
+    let n = fills.n
+    occ_run(writer, sql)
+    let got = read(6000L)
+    debug_assert(sql_db::outflow_chats_write_gen() > gen && fills.n == n + 1, "read again: " + sql)
+    debug_assert(got == occ_direct(reads, dir, "w1", OCC_PAGED, en, OCC_NOW + 6000L), "as read straight: " + sql)
+    let _ = read(6000L)
+    debug_assert(fills.n == n + 1 || fills.n == n + 2, "then kept or the order made once: " + sql)
+  }
+  let last = read(6000L)
+  debug_assert(last.contains("Renamed 2") && !last.contains("Chat 3"), "the new title, and s3 out of w1: " + last)
+  reads.close()
+  writer.close()
+  occ_rm(dir)
 }

@@ -362,7 +362,7 @@ test "outflowChats tracks only writes outside the audited tables until commit" {
     }
   }
   for sql in [
-    "UPDATE threads SET x=1", "UPDATE sessions SET x=1", "UPDATE turns SET x=1", "UPDATE entries SET x=1",
+    "UPDATE threads SET title=1", "UPDATE sessions SET ws=1", "UPDATE turns SET x=1", "UPDATE entries SET x=1",
     "UPDATE reads SET x=1", "DELETE FROM closed_cards", "DELETE FROM pending_system_cards", "DELETE FROM outflow_chat_order",
     "UPDATE jobs SET x=1; DELETE FROM usage", "CREATE TABLE x(y)", "DELETE FROM unknown_table",
     "DELETE FROM main.jobs", "DELETE FROM [jobs]", "WITH c AS (SELECT 1) DELETE FROM jobs", "PRAGMA user_version=1",
@@ -412,6 +412,78 @@ test "member event joins publish once per commit and only for their tables" {
     writer.publish_shared_writes()
     writer.publish_shared_writes()
     expect(thread_ws_write_gen() == threads + dt && job_ws_write_gen() == jobs + dj, sql)
+  }
+}
+
+// Of `sessions`, `threads` and `jobs` what an outflowChats answer or a member event's workspace reads, and what may
+// change it fail-open, against the columns the busiest writes set.
+test "outflowChats and member event joins move only for the columns they read of sessions, threads and jobs" {
+  let writer = Db::mock_for_test(5L)
+  // (sql, outflowChats, thread_ws, job_ws)
+  let cases : Array[(String, Bool, Bool, Bool)] = [
+    ("UPDATE sessions SET last_active_at=?1 WHERE key=?2", false, false, false),
+    ("UPDATE sessions SET running=1, last_active_at=?1 WHERE key=?2", false, false, false),
+    ("UPDATE sessions SET context=?1, context_before=?2 WHERE key=?3", false, false, false),
+    ("UPDATE sessions SET runtime_session_id=?1, shown_at=?2, told_notes=?3, compactions=?4 WHERE key=?5", false, false, false),
+    ("UPDATE sessions SET profile=?1, effort=?2, fast=?3, speed=?4, tui=?5, title=?6 WHERE key=?7", false, false, false),
+    ("UPDATE sessions SET archived_at=?1 WHERE key=?2 AND ws=?3 RETURNING runtime", false, false, false),
+    ("UPDATE sessions SET original_runtime=?1 WHERE key=?2", false, false, false),
+    ("UPDATE threads SET project=?1, tags=?2 WHERE id=?3", false, false, false),
+    ("UPDATE threads SET archived_at=?1, default_hidden=0 WHERE id=?2", false, false, false),
+    ("UPDATE jobs SET state=?1, exit_code=?2, ended_at=?3, pgid=NULL WHERE id=?4 AND session_key=?5", false, false, false),
+    ("UPDATE sessions SET ws=?1 WHERE key=?2", true, true, true),
+    ("UPDATE sessions SET key=?1 WHERE key=?2", true, true, true),
+    ("UPDATE sessions SET rowid=5", true, true, true),
+    ("UPDATE sessions SET created_by=?1", true, false, false),
+    ("UPDATE sessions SET runtime=?1 WHERE key=?2", true, false, false),
+    ("UPDATE sessions SET last_active_at=1, model=?1", true, false, false),
+    ("UPDATE sessions SET token=?1", true, false, false),
+    ("INSERT INTO sessions(key) VALUES(?1)", true, true, true),
+    ("DELETE FROM sessions WHERE key=?1", true, true, true),
+    ("REPLACE INTO sessions(key) VALUES(?1)", true, true, true),
+    ("UPDATE threads SET title=?1", true, false, false),
+    ("UPDATE threads SET auto_title=?1, auto_title_n=?2", true, false, false),
+    ("UPDATE threads SET hidden_at=?1", true, false, false),
+    ("UPDATE threads SET surface=?1", true, false, false),
+    ("UPDATE threads SET channel=?1", true, false, false),
+    ("UPDATE threads SET thread_ts=?1", true, false, false),
+    ("UPDATE threads SET created_by=?1", true, false, false),
+    ("UPDATE threads SET created_at=?1", true, false, false),
+    ("UPDATE threads SET id=id+1", true, false, false),
+    ("INSERT INTO threads(id) VALUES(1)", true, false, false),
+    ("DELETE FROM threads WHERE id=1", true, false, false),
+    ("UPDATE jobs SET session_key=?1 WHERE id=?2", false, false, true),
+    ("UPDATE jobs SET id=?1", false, false, true),
+    ("INSERT INTO jobs(id) VALUES(?1)", false, false, true),
+    ("DELETE FROM jobs WHERE id=?1", false, false, true),
+    ("UPDATE thread_sessions SET left_at=1", true, true, false),
+    // not read for certain: taken as touching
+    ("UPDATE OR REPLACE sessions SET last_active_at=1", true, true, true),
+    ("UPDATE sessions AS s SET last_active_at=1", true, true, true),
+    ("UPDATE sessions SET last_active_at=1 -- , ws=2", true, true, true),
+    ("UPDATE sessions SET \"running\"=1", true, true, true),
+    ("UPDATE sessions SET s.running=1", true, true, true),
+    ("UPDATE sessions SET (running, ws) = (1, 'w')", true, true, true),
+    ("UPDATE threads SET project=1 /* x */", true, false, false),
+    ("UPDATE jobs SET state=(1", false, false, true),
+    ("UPDATE jobs SET state='open", false, false, true),
+    // unknown statements and every table at once
+    ("ROLLBACK", true, true, true),
+    ("CREATE TABLE x(y)", true, true, true),
+    ("WITH c AS (SELECT 1) UPDATE sessions SET running=1", true, true, true),
+    ("UPDATE sessions SET running=1; UPDATE jobs SET state=1", true, true, true),
+  ]
+  for c in cases {
+    let (sql, chats, threads, jobs) = c
+    let g = (outflow_chats_write_gen(), thread_ws_write_gen(), job_ws_write_gen())
+    writer.note_table_write(sql, sql == "ROLLBACK")
+    expect((outflow_chats_write_gen(), thread_ws_write_gen(), job_ws_write_gen()) == g, "before commit " + sql)
+    writer.publish_shared_writes()
+    writer.publish_shared_writes()
+    let d = (if chats { 1 } else { 0 }, if threads { 1 } else { 0 }, if jobs { 1 } else { 0 })
+    expect(outflow_chats_write_gen() == g.0 + d.0, "outflowChats " + sql)
+    expect(thread_ws_write_gen() == g.1 + d.1, "thread_ws " + sql)
+    expect(job_ws_write_gen() == g.2 + d.2, "job_ws " + sql)
   }
 }
 

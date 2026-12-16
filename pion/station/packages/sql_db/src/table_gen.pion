@@ -16,6 +16,10 @@ pub fn mesh_announcements_write_gen() -> Int { SHARED_MESH_ANNOUNCEMENTS_GEN.loa
 
 // Member event targets depend on sessions and one join table. The station owns these writes.
 // No trigger on another table changes these joins.
+// member_events.pion reads `s.ws` of `thread_sessions t JOIN sessions s ON s.key = t.session` and of `jobs j JOIN
+// sessions s ON s.key = j.session_key` by `j.id`: of `sessions` and `jobs` only the columns
+// `MEMBER_WS_SESSIONS_COLUMNS` and `JOB_WS_JOBS_COLUMNS` name. No trigger on either writes `sessions`'s `key` or
+// `ws`, `thread_sessions` or `jobs` (`sessions_original_runtime` writes `original_runtime` alone).
 let SHARED_THREAD_WS_GEN : AtomicInt = AtomicInt::new(0)
 let SHARED_JOB_WS_GEN : AtomicInt = AtomicInt::new(0)
 
@@ -30,6 +34,20 @@ pub fn job_ws_write_gen() -> Int { SHARED_JOB_WS_GEN.load() }
 let SHARED_PROJECTS_LIVE_GEN : AtomicInt = AtomicInt::new(0)
 
 pub fn projects_live_write_gen() -> Int { SHARED_PROJECTS_LIVE_GEN.load() }
+
+let MEMBER_WS_SESSIONS_COLUMNS : Array[String] = ["key", "ws", "rowid", "_rowid_", "oid"]
+let JOB_WS_JOBS_COLUMNS : Array[String] = ["id", "session_key", "rowid", "_rowid_", "oid"]
+
+// outflowchats.pion `outflow_chats_json` reads of `sessions` `key`, `ws`, `created_by`, `runtime` and `model`, and of
+// `threads` `id`, `surface`, `channel`, `title`, `auto_title`, `created_by`, `created_at` and `hidden_at`. The triggers
+// on them that write what an answer reads fire on the other columns these name: `outflow_session_before`/`_after` on
+// `sessions`'s `key`, `ws` and `token` (`outflow_chat_order`), `outflow_thread_before`/`_after` on `threads`'s `id`,
+// `surface`, `channel`, `thread_ts` and `created_at` (the same), `sessions_original_runtime` on `runtime`. Every other
+// trigger on either writes only tables no answer reads.
+let OUTFLOW_CHATS_SESSIONS_COLUMNS : Array[String] = ["key", "ws", "created_by", "runtime", "model", "token", "rowid", "_rowid_", "oid"]
+let OUTFLOW_CHATS_THREADS_COLUMNS : Array[String] = [
+  "id", "surface", "channel", "thread_ts", "title", "auto_title", "created_by", "created_at", "hidden_at", "rowid", "_rowid_", "oid",
+]
 
 let PROJECTS_LIVE_SESSIONS_COLUMNS : Array[String] = ["archived_at", "ws", "key", "rowid", "_rowid_", "oid"]
 let PROJECTS_LIVE_THREADS_COLUMNS : Array[String] = ["hidden_at", "archived_at", "project", "tags", "id", "rowid", "_rowid_", "oid"]
@@ -174,10 +192,10 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
   match sql_write_target_table(sql) {
     Some(tbl) => {
       self.table_gens.set(tbl, self.table_gens.get(tbl).unwrap_or(0L) + 1L)
-      if tbl == "sessions" || tbl == "thread_sessions" { self.pending_thread_ws_write = true }
-      if tbl == "sessions" || tbl == "jobs" { self.pending_job_ws_write = true }
+      if thread_ws_write_touches(tbl, sql) { self.pending_thread_ws_write = true }
+      if job_ws_write_touches(tbl, sql) { self.pending_job_ws_write = true }
       if tbl == "mesh_announcements" { self.pending_mesh_announcements_write = true }
-      if !is_non_outflow_chats_table(tbl) { self.pending_outflow_chats_write = true }
+      if outflow_chats_write_touches(tbl, sql) { self.pending_outflow_chats_write = true }
       if projects_live_write_touches(tbl, sql) { self.pending_projects_live_write = true }
     }
     None => {
@@ -285,15 +303,46 @@ fn sql_write_target_table(sql : String) -> Option[String] {
 
 /// Whether a write naming `tbl` alone can change the live projects and tags (`projects_live_write_gen`): any write to
 /// `handed_over` or `thread_sessions`, and to `sessions` or `threads` all but a plain `UPDATE` whose `SET` names only
-/// other columns. What cannot be read for certain (`UPDATE OR`, an alias, a quoted name, a comment) is taken as one.
+/// other columns.
 fn projects_live_write_touches(tbl : String, sql : String) -> Bool {
-  let watched = if tbl == "sessions" {
-    PROJECTS_LIVE_SESSIONS_COLUMNS
-  } else if tbl == "threads" {
-    PROJECTS_LIVE_THREADS_COLUMNS
-  } else {
-    return tbl == "handed_over" || tbl == "thread_sessions"
+  match tbl {
+    "sessions" => update_touches_any(sql, PROJECTS_LIVE_SESSIONS_COLUMNS)
+    "threads" => update_touches_any(sql, PROJECTS_LIVE_THREADS_COLUMNS)
+    _ => tbl == "handed_over" || tbl == "thread_sessions"
   }
+}
+
+/// Whether a write naming `tbl` alone can change an outflowChats answer (`outflow_chats_write_gen`): any write to a
+/// table not excluded, but to `sessions` or `threads` a plain `UPDATE` whose `SET` names only other columns.
+fn outflow_chats_write_touches(tbl : String, sql : String) -> Bool {
+  match tbl {
+    "sessions" => update_touches_any(sql, OUTFLOW_CHATS_SESSIONS_COLUMNS)
+    "threads" => update_touches_any(sql, OUTFLOW_CHATS_THREADS_COLUMNS)
+    _ => !is_non_outflow_chats_table(tbl)
+  }
+}
+
+/// Whether a write naming `tbl` alone can change a chat's workspace a member event is sent by (`thread_ws_write_gen`).
+fn thread_ws_write_touches(tbl : String, sql : String) -> Bool {
+  match tbl {
+    "thread_sessions" => true
+    "sessions" => update_touches_any(sql, MEMBER_WS_SESSIONS_COLUMNS)
+    _ => false
+  }
+}
+
+/// Whether a write naming `tbl` alone can change a job's workspace a member event is sent by (`job_ws_write_gen`).
+fn job_ws_write_touches(tbl : String, sql : String) -> Bool {
+  match tbl {
+    "jobs" => update_touches_any(sql, JOB_WS_JOBS_COLUMNS)
+    "sessions" => update_touches_any(sql, MEMBER_WS_SESSIONS_COLUMNS)
+    _ => false
+  }
+}
+
+/// Whether `sql` can change any of `watched`: all but a plain `UPDATE` whose `SET` names only other columns. What
+/// cannot be read for certain (`UPDATE OR`, an alias, a quoted name, a comment) is taken as touching.
+fn update_touches_any(sql : String, watched : Array[String]) -> Bool {
   match update_set_columns(sql) {
     Some(cols) => {
       for c in cols {
