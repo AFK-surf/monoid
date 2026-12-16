@@ -594,3 +594,32 @@ test "parity(accounts-routes): devices asking a profile during a decision retry 
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
+
+test "parity(accounts-routes): unknown env and subscription checks get a decision, login and failed checks lose a cached ready result" {
+  let root = ar_scratch("decision-state")
+  let env = base_codec::json_obj([
+    ("runtime", base_codec::json_str("codex")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("env"))])),
+    ("env", base_codec::json_obj([("OPENAI_API_KEY", base_codec::json_str("test-key"))])),
+  ])
+  let sub = base_codec::json_obj([("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))]))])
+  let check = fn(state : String) -> base_codec::Json { base_codec::json_obj([("state", base_codec::json_str(state))]) }
+  let discover = fn(p : base_codec::Json, c : base_codec::Json) -> base_codec::Json {
+    if field(c, "state") == "login" || field(c, "state") == "failed" { return check("unavailable") }
+    if decision_connection_fs(root, p).is_none() { return check("unsupported") }
+    base_codec::json_obj([
+      ("state", base_codec::json_str("ready")),
+      ("reason", base_codec::json_str("verified")),
+      ("fingerprint", base_codec::json_str(decision_fingerprint_fs(root, p))),
+    ])
+  }
+  let ready = attach_decision_to_check_with(root, env, check("unknown"), None, false, discover)
+  ar_must(field(prop(ready, "decision"), "state") == "ready", "unknown env check discovers its model")
+  let unsupported = attach_decision_to_check_with(root, sub, check("ok"), None, false, discover)
+  ar_must(field(prop(unsupported, "decision"), "state") == "unsupported", "subscription has no API access")
+  for state in ["login", "failed"] {
+    let fresh = attach_decision_to_check_with(root, env, check(state), Some(ready), false, discover)
+    ar_must(field(prop(fresh, "decision"), "state") == "unavailable", state + " must discard a cached capability")
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

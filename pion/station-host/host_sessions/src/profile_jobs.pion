@@ -211,7 +211,13 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit 
         Err(e) => self.refused(500,e)
       }
     }
-    Check(id,home,then,ticket,generation) => self.run_check(id,then,ticket,generation,fn() -> base_codec::Json { claude_subscription_check(w,self.stop,self.data,home) })
+    Check(id,home,then,ticket,generation) => self.run_check(id,then,ticket,generation,fn() -> base_codec::Json {
+      let c0 = claude_subscription_check(w,self.stop,self.data,home)
+      match config_profile(w,self.data,id) {
+        Some(prof) => attach_decision_to_check(w,self.stop,self.data,prof,c0)
+        None => c0
+      }
+    })
     CheckAny(id,profile_json,recheck,ticket,generation,prev_check_json,rediscover_decision) => self.run_check_any(w,id,profile_json,recheck,ticket,generation,prev_check_json,false,rediscover_decision=rediscover_decision,assets=assets)
     CheckAnyByPerson(id,profile_json,recheck,ticket,generation,prev_check_json,rediscover_decision) => self.run_check_any(w,id,profile_json,recheck,ticket,generation,prev_check_json,true,rediscover_decision=rediscover_decision,assets=assets)
     QuotaAny(id,profile_json,ticket,login_gen) => {

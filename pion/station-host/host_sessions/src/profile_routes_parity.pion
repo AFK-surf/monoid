@@ -196,9 +196,8 @@ fn attach_decision_to_check_with(
   rediscover : Bool,
   discover_fn : (base_codec::Json, base_codec::Json) -> base_codec::Json,
 ) -> base_codec::Json {
+  if field(prop(prof, "access"), "kind") == "service" || field(prof, "runtime") == "acp" { return check }
   let state = field(check, "state")
-  if state != "ok" { return check }
-  if decision_connection_fs(data, prof).is_none() { return check }
   let kept_opt : Option[base_codec::Json] = match prev_check {
     Some(prev) => match prop(prev, "decision") {
       Obj(fs) => Some(base_codec::json_obj(fs))
@@ -224,6 +223,7 @@ fn attach_decision_to_check_with(
       }
       let keep =
       !rediscover &&
+      state != "login" && state != "failed" &&
       kept_state != "" &&
       kept_reason != "" &&
       kept_reason != "signed_out" &&

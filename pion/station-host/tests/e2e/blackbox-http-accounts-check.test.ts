@@ -714,7 +714,7 @@ test("blackbox HTTP: a profile's check probes its decision models with its own c
     // (each profile checked as a manager asks it: what it can decide with is found as it is checked)
     const checkAll = async () => {
       for (const id of ["dec-env", "dec-txt", "dec-api", "dec-order", "dec-sub"]) {
-        const r = await s.ask("POST", `/profiles/${id}/check`, {});
+        const r = await s.ask("POST", `/profiles/${id}/check`, { byPerson: true });
         assert.equal(r.status, 200, r.text);
       }
     };
