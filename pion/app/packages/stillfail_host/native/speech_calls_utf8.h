@@ -33,6 +33,8 @@ void invar_host_app_calls_utf8(invar_app_said_utf8_fn said, invar_app_tell_utf8_
 #endif
 #endif
 
+#include "app_icon_calls_utf8.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -48,7 +50,7 @@ static inline int sf_speech_name_is(const char *s, size_t n, const char *name) {
   return s != NULL && n == k && memcmp(s, name, k) == 0;
 }
 
-// The speech calls as the app's only native calls, handed to the host: by a constructor where the C has them, and by
+// The speech calls (the app's icon's asked first: app_icon_calls_utf8.h) as the app's only native calls, handed to the host: by a constructor where the C has them, and by
 // `stillfail_speech_calls_use` (the host glue's attach, MSVC having none).
 #ifndef _MSC_VER
 #define SF_SPEECH_CTOR __attribute__((constructor))
@@ -57,10 +59,10 @@ static inline int sf_speech_name_is(const char *s, size_t n, const char *name) {
 #endif
 #define SF_SPEECH_CALLS_ALONE                                                                              \
   static void sf_speech_alone_said(const char *n, size_t nl, invar_utf8_sink_fn r, void *c) {              \
-    (void)sf_speech_said_utf8(n, nl, r, c);                                                                \
+    if (!sf_icon_said_utf8(n, nl, r, c)) (void)sf_speech_said_utf8(n, nl, r, c);                           \
   }                                                                                                        \
   static void sf_speech_alone_tell(const char *n, size_t nl, const char *a, size_t al) {                   \
-    (void)sf_speech_tell_utf8(n, nl, a, al);                                                               \
+    if (!sf_icon_tell_utf8(n, nl, a, al)) (void)sf_speech_tell_utf8(n, nl, a, al);                         \
   }                                                                                                        \
   void stillfail_speech_calls_use(void) { invar_host_app_calls_utf8(sf_speech_alone_said, sf_speech_alone_tell); } \
   SF_SPEECH_CTOR static void sf_speech_calls_at_start(void) { stillfail_speech_calls_use(); }

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# monoid's app icons a person can pick (外观 › 应用图标; sfbase's app_icon_choice.pion): the masters, each icon's
+# monoid's app icons a person can pick (外观 › 应用图标; sfbase's app_icon_choice.pion), as assets/app-icons/icons.json
+# lists them (their order, and how many: nothing else counts them): the masters, each icon's
 # full-bleed square (assets/app-icons/NN.webp, 1024 px, WebP q92 with sharp YUV so its small dots keep their colour),
 # and what each platform takes of them that its build cannot make where it is built, written here once on a Mac and
 # kept as they are (made.json says of which masters; `--check` holds them to it with no image library):
@@ -26,8 +27,11 @@ import tempfile
 D = os.path.dirname(os.path.abspath(__file__))
 A = os.path.dirname(D)
 ROOT = os.path.dirname(os.path.dirname(A))
-IDS = ["%02d" % i for i in range(1, 11)]
 MASTERS = os.path.join(A, "assets", "app-icons")
+# (the icons, in the picker's order: icons.json, the one list of them)
+with open(os.path.join(MASTERS, "icons.json")) as _f:
+    IDS = json.load(_f)["icons"]
+WEB_IDS = os.path.join(ROOT, "web", "src", "app", "app-icon-ids.ts")
 THUMBS_PION = os.path.join(A, "packages", "sfapp_assets_native", "src", "app_icon_thumbs.pion")
 ANDROID_RES = os.path.join(A, "android", "app", "src", "app-icons", "res")
 WIN = os.path.join(A, "windows", "app-icons")
@@ -41,7 +45,7 @@ def sha(path):
 
 
 def made_files():
-    out = [os.path.relpath(THUMBS_PION, ROOT)]
+    out = [os.path.relpath(THUMBS_PION, ROOT), os.path.relpath(WEB_IDS, ROOT)]
     for i in IDS:
         out += [
             os.path.relpath(os.path.join(ANDROID_RES, "mipmap-xxxhdpi", "app_icon_%s.webp" % i), ROOT),
@@ -160,6 +164,12 @@ def main():
     ]
     with open(THUMBS_PION, "w") as f:
         f.write("\n".join(lines))
+
+    # the web's list of them (its host offers these: app-icon.ts)
+    with open(WEB_IDS, "w") as f:
+        f.write("// monoid's app icons, in the picker's order: written by pion/app/scripts/app-icons.py of\n"
+                "// pion/app/assets/app-icons/icons.json (do not edit).\n"
+                "export const APP_ICON_IDS: readonly string[] = [\n" + "".join('  "%s",\n' % i for i in IDS) + "];\n")
 
     # Android: the 108 dp layer, the square on its middle 72 dp, its edges carried out
     os.makedirs(os.path.join(ANDROID_RES, "mipmap-xxxhdpi"), exist_ok=True)
