@@ -115,6 +115,7 @@ fn ClientCore::picker_archive_filters(self : ClientCore, params : base_codec::Js
     param("limit", ParamKind::U64, ParamMode::Opt),
     param("offset", ParamKind::U64, ParamMode::Opt),
     param("version", ParamKind::Str, ParamMode::Opt),
+    param("subchats", ParamKind::Bool, ParamMode::Opt),
   ])?
   let ws_scope = match p.get("scope") {
     Some(base_codec::Json::Str(s)) => s
@@ -136,6 +137,10 @@ fn ClientCore::picker_archive_filters(self : ClientCore, params : base_codec::Js
     Some(base_codec::Json::Str(s)) => s
     _ => ""
   }
+  let include_subchats = match p.get("subchats") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
   let briefs = self.confirmed_station_briefs(ws_scope, is_online=self.choose.online)
   let read : Array[views::StationBrief] = []
   self.prefetch_list_marks("archived", brief_addresses(briefs))
@@ -148,7 +153,7 @@ fn ClientCore::picker_archive_filters(self : ClientCore, params : base_codec::Js
       read.push(b)
     }
   }
-  match views::project_archive_filters(self.db, read, filters_cache=Some(self.rows_memo.archive_filters), query=q, limit=limit, offset=offset, lang=self.lang, version=version) {
+  match views::project_archive_filters(self.db, read, filters_cache=Some(self.rows_memo.archive_filters), query=q, limit=limit, offset=offset, lang=self.lang, version=version, include_subchats=include_subchats) {
     sql::SqlResult::Ok(j) => Ok(j)
     sql::SqlResult::Err(e) => Err(protocol::CoreError::{ code: "sql_error", message: e.to_string() })
   }

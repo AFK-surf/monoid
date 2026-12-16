@@ -96,6 +96,7 @@ export const SEARCH_SHAPES: Record<string, Shape> = {
     ["tags", opt(vec("String")), { doc: "The top tags its archived chats have (at most ARCHIVE_FILTERS_SHOWN), the most chats first: the quick chips. Absent with none." }],
     ["moreFilters", opt("bool"), { doc: "More projects or tags exist past the top chips here: read on demand via `archive.filters`." }],
     ["filtersVersion", opt("String"), { doc: "Content version of the workspace's archived project/tag filter counts (matches `archive.filters` `version`). Absent when none exist." }],
+    ["subchatsHidden", opt("u32"), { doc: "How many archived sub-chats were hidden when the default top-level archive list is empty. Absent otherwise." }],
   ], { doc: "The archive of a scope's stations online (the `archive` topic): chats archived by hand or by their station once\nidle, newest first by the day they were archived; what could not be read of it; and what the page says in place\nof rows (reading, none), if anything. Restored (`chat.archive` with `archived` false) or deleted (`session.delete`),\na chat leaves it." }),
   ArchiveDay: struct([
     ["label", "String"],

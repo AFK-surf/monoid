@@ -988,6 +988,20 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
       sql::SqlResult::Ok(rows) if rows.length() > 0 => ()
       _ => db.indexes_later.set("thread_member_thread", true)
     }
+    match db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('chat_archive_top','chat_station_archive_top','chat_station_archive_project_top','chat_tag_archive_top')") {
+      sql::SqlResult::Ok(rows) => {
+        let has : Map[String, Bool] = Map::new()
+        for r in rows { has.set(sql::col_text(r, 0), true) }
+        for idx in ["chat_archive_top", "chat_station_archive_top", "chat_station_archive_project_top", "chat_tag_archive_top"] {
+          if !has.contains(idx) { db.indexes_later.set(idx, true) }
+        }
+      }
+      _ => {
+        for idx in ["chat_archive_top", "chat_station_archive_top", "chat_station_archive_project_top", "chat_tag_archive_top"] {
+          db.indexes_later.set(idx, true)
+        }
+      }
+    }
     // (`thread_unread` and `chat_recent` both seen made: account.ts' read-only open; without `chat_recent`, `FIRST_FOUND` fails)
     match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name IN (?, 'chat_recent')", params=[base_codec::json_str(THREAD_UNREAD_NAME)]) {
       sql::SqlResult::Ok(rows) => if rows.length() == 2 { thread_unread_seen(db) }
