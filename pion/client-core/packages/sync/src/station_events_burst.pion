@@ -591,14 +591,23 @@ fn read_chat_alone(db : sql::Sql, station : String, archived : Int, cid : String
     Some(h) => h.has_opened_named(db, station)
     None => db.verified_tables.contains(store::CHAT_OPENED_NAMED)
   })
+  // A bound archive flag makes SQLite prepare this point read again on each bind
+  // because of the partial indexes on active chats. Keep other archive keys bound.
+  let active = archived == 0
+  let flag = if active { "0" } else { "?" }
   let read = if kept || opened {
-    "SELECT c.ord,c.unread,c.mine,c.pinned_at,c.running,c.tone,c.asks,c.desk,c.json," + (if kept { "r.key" } else { "NULL" }) + count_columns(counted) + chat_target_columns_c + (if opened { opened_flags } else { "" }) + " FROM chat c" + (if kept { " LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id" } else { "" }) + (if opened { opened_joins } else { "" }) + " WHERE c.station=? AND c.archived=? AND c.id=?"
+    "SELECT c.ord,c.unread,c.mine,c.pinned_at,c.running,c.tone,c.asks,c.desk,c.json," + (if kept { "r.key" } else { "NULL" }) + count_columns(counted) + chat_target_columns_c + (if opened { opened_flags } else { "" }) + " FROM chat c" + (if kept { " LEFT JOIN chat_row r ON r.station=c.station AND r.id=c.id" } else { "" }) + (if opened { opened_joins } else { "" }) + " WHERE c.station=? AND c.archived=" + flag + " AND c.id=?"
   } else if count_active {
-    "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL" + count_columns(counted) + chat_target_columns + " FROM chat c WHERE station = ? AND archived = ? AND id = ?"
+    "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL" + count_columns(counted) + chat_target_columns + " FROM chat c WHERE station = ? AND archived = " + flag + " AND id = ?"
   } else {
-    "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL" + chat_target_columns + " FROM chat WHERE station = ? AND archived = ? AND id = ?"
+    "SELECT ord, unread, mine, pinned_at, running, tone, asks, desk, json, NULL" + chat_target_columns + " FROM chat WHERE station = ? AND archived = " + flag + " AND id = ?"
   }
-  store::row_typed(db, read, [sql::SqlParam::Text(station), sql::SqlParam::Int(archived), sql::SqlParam::Text(cid)], fn(r : sql::SqlRow) -> ChatExistingRow {
+  let params = if active {
+    [sql::SqlParam::Text(station), sql::SqlParam::Text(cid)]
+  } else {
+    [sql::SqlParam::Text(station), sql::SqlParam::Int(archived), sql::SqlParam::Text(cid)]
+  }
+  store::row_typed(db, read, params, fn(r : sql::SqlRow) -> ChatExistingRow {
     read_chat_existing_row(r, cid, counted, 0, 8, 9, 10, opened=opened)
   })
 }
