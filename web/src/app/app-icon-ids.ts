@@ -11,4 +11,5 @@ export const APP_ICON_IDS: readonly string[] = [
   "08",
   "09",
   "10",
+  "11",
 ];
