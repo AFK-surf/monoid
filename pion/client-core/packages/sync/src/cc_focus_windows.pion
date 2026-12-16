@@ -171,14 +171,14 @@ pub fn ClientCore::chat_topic_matches_focus_targets(
             None => ()
           }
         }
-      } else if self.lookup_thread_for_session(tst, s) == Some(b) {
+      } else if self.focus_binding(tst, s) == Some(b) {
         return true
       }
       _ => ()
     }
     match (t_th, isess) {
       (Some(a), Some(s)) =>
-      if !s.starts_with("new:") && self.lookup_thread_for_session(tst, s) == Some(a) {
+      if !s.starts_with("new:") && self.focus_binding(tst, s) == Some(a) {
         return true
       }
       _ => ()
@@ -210,7 +210,7 @@ pub fn ClientCore::focus_target_thread(self : ClientCore, target : (String, Opti
   if !st.contains("/") { return None }
   if key is Some(k) {
     if k == "" || k.starts_with("new:") || self.focus_making(st, k) { return None }
-    let bound = self.lookup_thread_for_session(st, k)
+    let bound = self.focus_binding(st, k)
     if thread.is_some() && bound != thread { return None }
     return bound
   }

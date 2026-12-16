@@ -225,6 +225,9 @@ pub fn ClientCore::answer_chats_topic(
       self.chats_window_fold(topic, ws_scope, paging, for_sub)
       let filtered = mine_only || watching_only || hidden_mode == 1 || filter.unread || filter.project.is_some() || filter.unclassified || filter.tag.is_some()
       let value = self.with_chats_station(j, ws_scope, briefs, parts, host, unknown, working, filtered=filtered)
+      if for_sub && paging is Some(pg) {
+        self.keep_shown_group(topic, ws_scope, host, pg, value)
+      }
       match work {
         Some(w) => { w.topics += 1; w.compute += (w.now)() - began }
         None => ()

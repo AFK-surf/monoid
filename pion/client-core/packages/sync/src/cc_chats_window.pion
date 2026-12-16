@@ -26,6 +26,9 @@ pub let WINDOW_KEPT_MS : Int = 60000
 /// latest turn of being let go of (`store.ts` `#release`'s `idle`: a list let go of, shown and let go of again, is let go
 /// of only by its latest turn).
 struct ChatsWindows {
+  mut last_group : Option[ShownGroup]
+  mut open_only : Bool
+  mut binding : Option[FocusBinding]
   rows : Map[String, Int]
   /// How many rows each of its project groups shows, of a list grouped by project (`#groupRows`), by the list as `rows`:
   /// told only of groups shown more of than `views::GROUP_PREVIEW_ROWS`, let go of with its window.
@@ -42,10 +45,11 @@ struct ChatsWindows {
 }
 
 fn ChatsWindows::new() -> ChatsWindows {
-  ChatsWindows::{ rows: Map::new(), groups: Map::new(), scopes: Map::new(), bases: Map::new(), made: Map::new(), turns: Map::new(), turn: 0 }
+  ChatsWindows::{ last_group: None, open_only: false, binding: None, rows: Map::new(), groups: Map::new(), scopes: Map::new(), bases: Map::new(), made: Map::new(), turns: Map::new(), turn: 0 }
 }
 
 fn ChatsWindows::clear(self : ChatsWindows) -> Unit {
+  self.last_group = None
   self.rows.clear()
   self.groups.clear()
   self.scopes.clear()
@@ -55,6 +59,7 @@ fn ChatsWindows::clear(self : ChatsWindows) -> Unit {
 }
 
 fn ChatsWindows::forget(self : ChatsWindows, key : String) -> Unit {
+  self.last_group = None
   self.rows.remove(key)
   self.groups.remove(key)
   self.scopes.remove(key)
@@ -151,6 +156,7 @@ pub fn ClientCore::set_chats_window(self : ClientCore, list : protocol::Topic, r
   if !grew {
     return
   }
+  self.chats_windows.last_group = None
   self.chats_windows.rows.set(key, now)
   match was {
     None => {
@@ -189,6 +195,7 @@ pub fn ClientCore::chats_window_let_go(self : ClientCore, topic : protocol::Topi
   if topic.name != "chats" {
     return
   }
+  self.chats_windows.last_group = None
   let key = chats_window_key(topic)
   if (self.chats_windows.rows.get(key).is_none() && self.chats_windows.bases.get(key).is_none() && self.chats_windows.made.get(key).is_none()) || self.chats_window_held(key) {
     return
@@ -275,8 +282,10 @@ fn chats_collapsed_of(prefs : base_codec::Json, ws : String) -> (String, Option[
 
 /// The lists of workspace `ws` grouped by project said again: its collapsed groups, or the chat open in a collapsed
 /// one, changed (`#chatsMade` reads them of the prefs; another pref written makes nothing again).
-fn ClientCore::chats_grouped_said_again(self : ClientCore, ws : String) -> Unit {
+fn ClientCore::chats_grouped_said_again(self : ClientCore, ws : String, open_only : Bool = false) -> Unit {
+  let first = self.device_pages.grouped_workspaces.length() == 0
   self.touch_grouped_chats(ws)
+  self.chats_windows.open_only = first && open_only
   self.push_subs_where(grouped_lists([ws]))
 }
 
@@ -304,8 +313,13 @@ pub fn ClientCore::take_chat_windows(self : ClientCore) -> Option[(protocol::Top
 
 pub fn ClientCore::touch_grouped_chats(self : ClientCore, ws : String) -> Unit {
   if self.device_pages.touched.contains("chats") { return }
+  self.chats_windows.open_only = false
   let pending = self.device_pages.grouped_workspaces
   if !pending.contains(ws) { pending.push(ws) }
+}
+
+pub fn ClientCore::only_group_place(self : ClientCore) -> Bool {
+  self.chats_windows.open_only && self.device_pages.grouped_workspaces.length() == 1
 }
 
 /// A queued refresh can outlive this drain. Keep only its workspace names.

@@ -544,6 +544,7 @@ pub let GROUP_PREVIEW_ROWS : Int = 0
 /// (`ListReads::shape_for`): the chat open moving keeps them, its row read apart from the window
 /// (`ListReads::open_cand`) and a body made whole asked again only where it shows otherwise (`ListReads::open_holds`).
 pub struct GroupPaging {
+  mut reads : Option[ListReads]
   pub collapsed_all : Bool
   pub except : Array[String]
   pub rows : Map[String, Int]
@@ -653,6 +654,7 @@ pub fn group_paging_of(collapsed : String, open : Option[(String, String)], rows
     parts.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_int(rows.get(k).unwrap_or(0))]))
   }
   GroupPaging::{
+    reads: None,
     collapsed_all: all,
     except,
     rows,
