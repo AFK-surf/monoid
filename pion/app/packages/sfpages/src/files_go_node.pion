@@ -301,7 +301,7 @@ fn go_body(v : view::View, src : sfbase::Source, ws : String, here : sfbase::Dri
     c.box(fn(b) {
       sf::style_node(b, fn() { go_field_box() }, loc="src/sfpages/files_go_node.pion@stillfail")
       // (in Comma's look an input's ring and shadow-xs, as every field's: InputBase)
-      sf::search_field_rim(b)
+      sf::search_field_rim(b, writing=fn() { go.field.focused() })
       // (round its words the field's to a press too: a tap its caret and its menu to paste, a long press its 粘贴)
       ui::field_backdrop(b, go.field)
       let f = ui::field(b, go.field, placeholder=sf::t("web-pages.files.goToPlaceholder"), font_size=go_font, line=go_line, max_lines=1, enter_sends=true, leaves=[ui::key_code_down, ui::key_code_up, ui::key_tab], colors_by=fn() {

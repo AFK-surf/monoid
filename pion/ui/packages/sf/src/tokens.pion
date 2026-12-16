@@ -3271,6 +3271,13 @@ pub fn mark_bar_radius() -> ui::Radius {
 }
 
 ///|
+/// A path's step you go to by pressing it (a breadcrumb's): a capsule in still.fail's look; in Comma's rounded-xs, Cue's
+/// DriveBreadcrumb's path buttons, its focus ring drawn round the same.
+pub fn crumb_radius() -> ui::Radius {
+  if comma_look_set.untracked() { .Exact(comma_tab_corner) } else { .Full }
+}
+
+///|
 /// The style radius for a capsule control. Keep Full for the native style resolver.
 pub fn capsule_control_radius() -> ui::Radius {
   if comma_look_set.untracked() { .Exact(comma_control_corner) } else { .Full }

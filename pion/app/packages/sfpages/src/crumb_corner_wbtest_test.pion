@@ -1,0 +1,14 @@
+import "sf"
+import "ui"
+
+///|
+test "a path's step (the files picker's, a narrow drive's) is rounded-xs in Comma's look, as Cue's DriveBreadcrumb, a capsule in still.fail's" {
+  for comma in [true, false] {
+    sf::set_comma_look(comma)
+    let want = Some(if comma { ui::Radius::Exact(4.0) } else { .Full })
+    for step in [crumb_box(), narrow_crumb(), picker_way().step, narrow_way().step] {
+      if step.base.radius != want { panic("a path's step's corner in \{if comma { "Comma's" } else { "still.fail's" }} look") }
+    }
+  }
+  sf::set_comma_look(false)
+}

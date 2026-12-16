@@ -10,58 +10,89 @@ import "view"
 //   (what it is at rest, lit and pressed are one shape: Button's, rounded-sm keys and rounded-md words);
 // - round in Comma's look: a circle or capsule where Comma's keys are rounded-sm (6) and its words' rounded-md (8),
 //   but where Comma draws it round itself (comma_round_kept, each with its reason).
-// pion-ui's sfapp ui-craft step runs the desk's sweep on every change; the phone's, three times as long, is run here.
+// pion-ui's sfapp ui-craft step runs both sweeps, the desk's and the phone's, on every change.
 
 ///|
-/// What Comma draws round itself, by the file that draws it and the file that asked for it ("": any), whether only as
-/// a disc (as wide as it is tall), each with why: a key round there is left so.
-let comma_round_kept : Array[(String, String, Bool, String)] = [
+/// What Comma draws round itself, by the file that draws it, the file that asked for it and what the key is read out as
+/// ("": any of it), whether only as a disc (as wide as it is tall), each with why: a key round there is left so. The
+/// most particular entry that fits a key decides it (one naming its caller and its name over one naming its file alone),
+/// so an entry for a whole file never lets through a shape a narrower one for one of its keys forbids.
+let comma_round_kept : Array[(String, String, Bool, String, String)] = [
   // (people's faces: Avatar is rounded-full)
-  ("ui/src/controls/mark_node.pion", "", true, "Avatar: rounded-full"),
+  ("ui/src/controls/mark_node.pion", "", true, "", "Avatar: rounded-full"),
   // (the composer's own keys and choosers: ai-input's icon buttons, send and its chips are rounded-full)
-  ("", "stillfail/src/sfpages/composer_node.pion", false, "ai-input: rounded-full icon buttons"),
-  ("stillfail/src/sfpages/model_triple.pion", "", false, "ai-input: rounded-full chips"),
-  ("ui/src/controls/page_node.pion", "stillfail/src/sfpages/new_chat_node.pion", false, "ai-input: rounded-full chips"),
-  ("ui/src/controls/press_look_node.pion", "stillfail/src/sfpages/new_chat_node.pion", false, "ai-input: rounded-full chips"),
+  ("", "stillfail/src/sfpages/composer_node.pion", false, "", "ai-input: rounded-full icon buttons and chips"),
   // (a ✕ hung over a card's corner, by who hangs it: the composer's attachments' and its quote's, ai-input's
-  // attachment close; a shared chat's pictures' ✕ and ＋ the same badge over a picture's corner)
-  ("ui/src/controls/corner_remove_node.pion", "stillfail/src/sfpages/composer_node.pion", true, "ai-input attachment close: rounded-full"),
-  ("ui/src/controls/corner_remove_node.pion", "ui/src/controls/quote_card_node.pion", true, "ai-input attachment close: rounded-full"),
-  ("ui/src/controls/corner_remove_node.pion", "stillfail/src/sfpages/publish.pion", true, "a picture's corner badge, as ai-input's attachment close"),
-  // (the capsules over a chat's composer: ai-input's toolbar chips)
-  ("stillfail/src/sfapp/chat_bar_node.pion", "", false, "phone floating glass bar"),
-  ("", "stillfail/src/sfapp/chat_bar_node.pion", false, "phone floating glass bar"),
-  ("stillfail/src/sfpages/screen_keys_tray_node.pion", "", true, "controls over a live screen"),
+  // attachment close (size-4 rounded-full: a disc); a shared chat's pictures' ✕ and ＋ the same badge over a picture's
+  // corner)
+  ("ui/src/controls/corner_remove_node.pion", "stillfail/src/sfpages/composer_node.pion", true, "", "ai-input attachment close: size-4 rounded-full"),
+  ("ui/src/controls/corner_remove_node.pion", "ui/src/controls/quote_card_node.pion", true, "", "ai-input attachment close: size-4 rounded-full"),
+  ("ui/src/controls/corner_remove_node.pion", "stillfail/src/sfpages/publish.pion", true, "", "a picture's corner badge, as ai-input's attachment close"),
+  ("stillfail/src/sfpages/screen_keys_tray_node.pion", "", true, "", "controls over a live screen"),
   // (filters and what is chosen among them: TaskBoardToolbar's filter chips are rounded-full)
-  ("", "ui/src/controls/filter_pill_node.pion", false, "TaskBoardToolbar filter chips: rounded-full"),
-  ("", "stillfail/src/sfpages/profiles_manage.pion", false, "TaskBoardToolbar filter chips: rounded-full"),
+  ("", "ui/src/controls/filter_pill_node.pion", false, "", "TaskBoardToolbar filter chips: rounded-full"),
   // (a colour to choose: a swatch is its colour's disc)
-  ("", "stillfail/src/sfapp/settings/station_mark.pion", true, "colour swatch"),
+  ("", "stillfail/src/sfapp/settings/station_mark.pion", true, "", "colour swatch"),
   // (over a picture, a video or a screen as it plays: glass discs, as the phone's floating bars; Comma has none)
-  ("ui/src/controls/player_node.pion", "", true, "media controls over the picture"),
-  ("ui/src/controls/press_look_node.pion", "ui/src/controls/player_node.pion", true, "media controls over the picture"),
-  ("ui/src/controls/viewer_steps_node.pion", "", true, "media controls over the picture"),
-  ("", "stillfail/src/sfpages/screen_bars_node.pion", false, "controls over a live screen"),
+  ("ui/src/controls/player_node.pion", "", true, "", "media controls over the picture"),
+  ("ui/src/controls/press_look_node.pion", "ui/src/controls/player_node.pion", true, "", "media controls over the picture"),
+  ("ui/src/controls/viewer_steps_node.pion", "", true, "", "media controls over the picture"),
   // (the phone's floating glass bars, kept as they are on a phone)
-  ("ui/src/controls/reader_node.pion", "", true, "phone floating glass bar"),
-  ("ui/src/controls/press_look_node.pion", "stillfail/src/sfbase/drive_viewer.pion", true, "phone floating glass bar"),
-  // (an account's chips, a model and a runtime to choose: ai-input's chips are rounded-full)
-  ("", "stillfail/src/sfpages/model_triple.pion", false, "ai-input: rounded-full chips"),
+  ("ui/src/controls/reader_node.pion", "", true, "", "phone floating glass bar"),
+  ("ui/src/controls/press_look_node.pion", "stillfail/src/sfbase/drive_viewer.pion", true, "", "phone floating glass bar"),
+  // (ai-input's chips under a new chat's composer, by name: its model, its preset and its station)
+  ("stillfail/src/sfpages/model_triple.pion", "", false, "Opus 5.5 · High · 自动分配", "ai-input model chip: rounded-full"),
+  ("ui/src/controls/page_node.pion", "stillfail/src/sfpages/new_chat_node.pion", false, "预设", "ai-input chips: rounded-full"),
+  ("ui/src/controls/page_node.pion", "stillfail/src/sfpages/new_chat_node.pion", false, "Willow", "ai-input chips: rounded-full"),
+  ("ui/src/controls/press_look_node.pion", "stillfail/src/sfpages/new_chat_node.pion", false, "预设", "ai-input chips: rounded-full"),
+  ("ui/src/controls/press_look_node.pion", "stillfail/src/sfpages/new_chat_node.pion", false, "Willow", "ai-input chips: rounded-full"),
+  // (the model panel's choosers, by name: ai-input's chips are rounded-full)
+  ("ui/src/controls/text_action_node.pion", "stillfail/src/sfpages/model_triple.pion", false, "全选", "ai-input chips: rounded-full"),
+  ("ui/src/controls/text_action_node.pion", "stillfail/src/sfpages/model_triple.pion", false, "完整 · 1M", "ai-input chips: rounded-full"),
+  ("ui/src/controls/text_action_node.pion", "stillfail/src/sfpages/model_triple.pion", false, "1M", "ai-input chips: rounded-full"),
+  // (a chat's capsules over its composer on a phone, by name: the phone's floating glass bar)
+  ("stillfail/src/sfapp/chat_bar_node.pion", "", false, "服务", "phone floating glass bar"),
+  ("stillfail/src/sfapp/chat_bar_node.pion", "", false, "Station 屏幕", "phone floating glass bar"),
+  ("ui/src/controls/text_action_node.pion", "stillfail/src/sfapp/chat_bar_node.pion", false, "服务", "phone floating glass bar"),
+  ("ui/src/controls/text_action_node.pion", "stillfail/src/sfapp/chat_bar_node.pion", false, "Station 屏幕", "phone floating glass bar"),
+  // (a live screen's keys on a phone, by name: its discs and its two mouse keys' capsules over the screen)
+  ("ui/src/controls/text_action_node.pion", "stillfail/src/sfpages/screen_bars_node.pion", true, "键盘", "controls over a live screen"),
+  ("ui/src/controls/text_action_node.pion", "stillfail/src/sfpages/screen_bars_node.pion", true, "粘贴手机剪贴板", "controls over a live screen"),
+  ("ui/src/controls/text_action_node.pion", "stillfail/src/sfpages/screen_bars_node.pion", true, "按键", "controls over a live screen"),
+  ("ui/src/controls/text_action_node.pion", "stillfail/src/sfpages/screen_bars_node.pion", true, "触控板", "controls over a live screen"),
+  ("ui/src/controls/text_action_node.pion", "stillfail/src/sfpages/screen_bars_node.pion", false, "左键", "controls over a live screen"),
+  ("ui/src/controls/text_action_node.pion", "stillfail/src/sfpages/screen_bars_node.pion", false, "右键", "controls over a live screen"),
+  // (the accounts' filters, by name: TaskBoardToolbar's filter chips are rounded-full)
+  ("ui/src/controls/text_action_node.pion", "stillfail/src/sfpages/profiles_manage.pion", false, "全部 station", "TaskBoardToolbar filter chips: rounded-full"),
+  ("ui/src/controls/text_action_node.pion", "stillfail/src/sfpages/profiles_manage.pion", false, "全部类型", "TaskBoardToolbar filter chips: rounded-full"),
+  ("ui/src/controls/text_action_node.pion", "stillfail/src/sfpages/profiles_manage.pion", false, "全部状态", "TaskBoardToolbar filter chips: rounded-full"),
+  ("ui/src/controls/text_action_node.pion", "stillfail/src/sfpages/profiles_manage.pion", false, "全部共享", "TaskBoardToolbar filter chips: rounded-full"),
 ]
 
 ///|
-/// Keys kept round that keep no source to be told by, by what they are read out as, each with why.
+/// Keys kept round that keep no source to be told by, by what they are read out as, each with why: on a phone alone,
+/// and only as a disc.
 let comma_round_kept_named : Array[(String, String)] = [
   // (the playlist's key in the player's top glass bar on a phone, its discs as the phone's floating bars)
   ("选集", "phone floating glass bar"),
 ]
 
 ///|
-/// Whether what `maker` draws for `part` is round in Comma's look too (comma_round_kept), `disc` its shape.
-fn comma_round_ok(maker : String, part : String, disc : Bool) -> Bool {
-  collections::arr_iter(comma_round_kept).any(fn(k) {
-    (k.0 == "" || k.0 == maker) && (k.1 == "" || k.1 == part) && (disc || !k.2)
+/// How particular entry `k` of comma_round_kept is: how many of its file, its caller and its name it names.
+fn comma_round_reach(k : (String, String, Bool, String, String)) -> Int {
+  (if k.0 != "" { 1 } else { 0 }) + (if k.1 != "" { 1 } else { 0 }) + (if k.3 != "" { 1 } else { 0 })
+}
+
+///|
+/// Whether what `maker` draws for `part`, read out as `label`, is round in Comma's look too (comma_round_kept, its most
+/// particular entry that fits), `disc` its shape.
+fn comma_round_ok(maker : String, part : String, disc : Bool, label : String) -> Bool {
+  let fits = collections::arr_filter(comma_round_kept, fn(k) {
+    (k.0 == "" || k.0 == maker) && (k.1 == "" || k.1 == part) && (k.3 == "" || k.3 == label)
   })
+  let mut most = -1
+  for k in fits { if comma_round_reach(k) > most { most = comma_round_reach(k) } }
+  collections::arr_iter(fits).any(fn(k) { comma_round_reach(k) == most && (disc || !k.2) })
 }
 
 ///|
@@ -88,6 +119,27 @@ fn dmath_min(a : Double, b : Double) -> Double {
 fn cpa_corner(d : view::Drawn) -> Double {
   let half = dmath_min(d.w, d.h) / 2.0
   if d.radius > half { half } else { d.radius }
+}
+
+///|
+/// Its four corners as drawn (its own each where it says them, else its one corner), none more than half its shorter
+/// side.
+fn cpa_corners(d : view::Drawn) -> (Double, Double, Double, Double) {
+  let half = dmath_min(d.w, d.h) / 2.0
+  let cut = fn(r : Double) { if r > half { half } else { r } }
+  match d.corners {
+    Some((a, b, c, e)) => (cut(a), cut(b), cut(c), cut(e))
+    Option::None => {
+      let r = cut(d.radius)
+      (r, r, r, r)
+    }
+  }
+}
+
+///|
+/// Whether two shapes' four corners are the same, each within a quarter point.
+fn cpa_same(a : (Double, Double, Double, Double), b : (Double, Double, Double, Double)) -> Bool {
+  (a.0 - b.0).abs() < 0.26 && (a.1 - b.1).abs() < 0.26 && (a.2 - b.2).abs() < 0.26 && (a.3 - b.3).abs() < 0.26
 }
 
 ///|
@@ -153,30 +205,41 @@ fn comma_press_faults(t : ui::Tester, at : String, done : collections::OrderedMa
     t.touch_at(2, x + w / 2.0, y + h + 300.0, t.time())
     t.move_to(1.0, wh - 1.0)
     t.run_for(ui::move_most_ms)
-    // (each size: one corner; a square one, cut by what holds it, not said)
-    let by_size : collections::OrderedMap[String, Array[(Double, String)]] = collections::ordered_map_new()
+    // (each size: one shape, each of its four corners; a square one, cut by what holds it, not said, but a press's
+    // ripples' layer drawn square on a round key is: its press not cut by the key's shape)
+    let by_size : collections::OrderedMap[String, Array[((Double, Double, Double, Double), String)]] = collections::ordered_map_new()
     for d in shapes {
       // (what keeps no source of its own told by the key's: the first thing drawn on it at rest)
       let (own_file, part) = tree.source_of(d.id)
       let file = if own_file == "" { maker } else { own_file }
       let c = cpa_corner(d)
-      if c > 0.0 {
+      let four = cpa_corners(d)
+      let ripples = own_file == "ui/src/controls/press_look_node.pion"
+      // (a press's square layer held by a box as large as it that cuts what it holds: cut to that box's corners, so
+      // its shape that box's, said by it; one not so held is drawn square, and said)
+      let cut_by_holder = ripples && four.0 == 0.0 && four.1 == 0.0 && four.2 == 0.0 && four.3 == 0.0 &&
+      collections::arr_iter(shapes).any(fn(h) {
+        h.id != d.id && h.clips && (h.w - d.w).abs() <= 0.5 && (h.h - d.h).abs() <= 0.5 && tree.holds(h.id, d.id)
+      })
+      if cut_by_holder { continue }
+      if c > 0.0 || four.0 > 0.0 || four.1 > 0.0 || four.2 > 0.0 || four.3 > 0.0 || ripples {
         let key = "\{(d.w * 2.0).round() / 2.0}x\{(d.h * 2.0).round() / 2.0}"
         let have = by_size.get(key).unwrap_or([])
-        if !collections::arr_iter(have).any(fn(q) { (q.0 - c).abs() < 0.26 }) { have.push((c, file)) }
+        if !collections::arr_iter(have).any(fn(q) { cpa_same(q.0, four) }) { have.push((four, file)) }
         by_size.set(key, have)
       }
       // (round in Comma's look, but where Comma draws it so)
-      let named_ok = file == "" && part == "" && collections::arr_iter(comma_round_kept_named).any(fn(k) { k.0 == s.label })
-      if c >= dmath_min(d.w, d.h) / 2.0 - 0.5 && !named_ok && !comma_round_ok(file, part, (d.w - d.h).abs() < 0.5) {
+      let named_ok = file == "" && part == "" && at.starts_with("phone ") && (d.w - d.h).abs() < 0.5 && collections::arr_iter(comma_round_kept_named).any(fn(k) { k.0 == s.label })
+      if c >= dmath_min(d.w, d.h) / 2.0 - 0.5 && !named_ok && !comma_round_ok(file, part, (d.w - d.h).abs() < 0.5, s.label) {
         let f = "\{at}: round: \{s.label} \{d.w}x\{d.h} by \{file} for \{part}"
         if seen.get(f) is Option::None { seen.set(f, true); out.push(f) }
       }
     }
     for kv in by_size.to_array() {
       let have = kv.1
-      if have.length() > 1 {
-        let f = "\{at}: corners at odds: \{s.label} \{kv.0} " + collections::arr_map(have, fn(q) { "\{q.0} by \{q.1}" }).join(" / ")
+      // (a size all of whose layers are square: what holds it cuts them alike)
+      if have.length() > 1 && collections::arr_iter(have).any(fn(q) { q.0.0 > 0.0 || q.0.1 > 0.0 || q.0.2 > 0.0 || q.0.3 > 0.0 }) {
+        let f = "\{at}: corners at odds: \{s.label} \{kv.0} " + collections::arr_map(have, fn(q) { "\{q.0.0},\{q.0.1},\{q.0.2},\{q.0.3} by \{q.1}" }).join(" / ")
         if seen.get(f) is Option::None { seen.set(f, true); out.push(f) }
       }
     }

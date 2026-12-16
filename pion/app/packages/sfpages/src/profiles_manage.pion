@@ -1574,11 +1574,15 @@ fn pm_narrow_head_block(b : view::View, all_selected : () -> Bool, on_toggle_all
       sort_col_btn(row, "sharing", fn() { sf::t("web-pages.profiles.sharing.column") }, false)
     }, loc="src/sfpages/profiles_manage.pion@stillfail")
     |> ignore
-    card.box(fn(div) {
-      div.padding(.Is((0.0, 0.0, 0.0, 2.0)), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
-      div.box(fn(ln) { sf::style_node(ln, fn() { sf::rule_line }, loc="src/sfpages/profiles_manage.pion@stillfail") }, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
-    }, loc="src/sfpages/profiles_manage.pion@stillfail")
-    |> ignore
+    // (its line under it its own in still.fail's look; in Comma's the row under it draws the one line between them
+    // (CardBetween's hairline over it), as a whole card's list draws one line between rows)
+    if !sf::comma_look_now() {
+      card.box(fn(div) {
+        div.padding(.Is((0.0, 0.0, 0.0, 2.0)), loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
+        div.box(fn(ln) { sf::style_node(ln, fn() { sf::rule_line }, loc="src/sfpages/profiles_manage.pion@stillfail") }, loc="src/sfpages/profiles_manage.pion@stillfail") |> ignore
+      }, loc="src/sfpages/profiles_manage.pion@stillfail")
+      |> ignore
+    }
   }, loc="src/sfpages/profiles_manage.pion@stillfail")
 }
 
