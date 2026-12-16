@@ -469,7 +469,7 @@ fn dock_node(n : view::View, at : () -> SideAt, rail : (view::View) -> Unit, gro
           // edge's or shadow's bindings: only the block peeking or not does)
           let glass_level_c = signals::computed(fn(_) { at().glass }, same=fn(a, b) { a == b }, loc="src/sfdesk/frame.pion@stillfail")
           g.owns(fn() { glass_level_c.dispose() }) |> ignore
-          let peek_glass = fn() { memo_get(glass_level_c, fn() { at().glass }) }
+          let peek_glass = fn() { glass_level_c.get_detached() }
           g.ground(view::Live::By(fn() {
             let k = peek_glass()
             if k <= 0.001 {

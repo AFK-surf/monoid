@@ -80,7 +80,7 @@ export function buildCore(): string {
   } else {
     cc("pion/client-core/packages/core_runtime/native/core_secure_posix.c", strict);
   }
-  cc(path.join(RT, "pion_rt.c"), [`-I${RT}`]);
+  cc(path.join(RT, "pion_rt.c"), ["-DPION_RT_WITH_MATH", `-I${RT}`]);
   const bin = path.join(out, "core_runtime_stdio");
   // (a Linux shell is a shared library: found by the path the binary carries, as the live contract finds it)
   const rpath = mac ? [] : [`-Wl,-rpath,${shellDir}`];

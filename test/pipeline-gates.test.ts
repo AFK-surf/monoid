@@ -830,8 +830,12 @@ test("pion-station-main: every Linux station-host job and pipeline's host compil
     assert.deepEqual(keys, [two, one, "pion-station-host-toolchain-${{ runner.os }}-"], `${name}: restore-keys`);
   };
   const hostJobs = ["station-host", "station-host-sessions", "station-host-portable", "station-host-linux-bin",
-    "station-host-token", "station-host-upkeep"];
+    "station-host-upkeep"];
   for (const job of hostJobs) hostKeys(jobBlock(stationMain, job), job);
+  // (station-host-token builds no host, only the client core, with pion/app/TOOLCHAIN's compiler: apptools.yml's key)
+  const token = jobBlock(stationMain, "station-host-token");
+  assert.ok(token.includes("key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/app/TOOLCHAIN') }}"), "station-host-token: the client core's compiler");
+  assert.ok(token.includes('export PION_TOOLCHAIN_FILE="pion/app/TOOLCHAIN"'), "station-host-token: built with pion/app/TOOLCHAIN");
   // and none is missed: each job restoring the host compiler on Linux is one of them
   const restoring = jobNames(stationMain).filter((j) => /name: Restore pinned host compiler/.test(jobBlock(stationMain, j)));
   assert.deepEqual(restoring.sort(), [...hostJobs].sort());
