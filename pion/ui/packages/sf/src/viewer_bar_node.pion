@@ -323,13 +323,15 @@ pub fn viewer_bar_watch_back(parent : view::View, watch : (view::View) -> Unit) 
 /// How far in from the window's side the bar's full-capsule tools pill stands, the window `w` wide (viewer_bar's end):
 /// clear of the window's buttons where they are the app's (12pt gap between pills), otherwise clear of any rounded
 /// window corner (`window_corner_past`: 28pt on macOS 16pt corners, 12pt on 8pt/square corners) so the 18pt capsule
-/// keeps `corner_faults` clean.
+/// keeps `corner_faults` clean. In Comma's look viewer_bar_comma_side.
 fn bar_end_in(w : Double) -> Double {
   ignore(w)
   let roots = ui::tree_corner_roots_now()
   if ui::window_keys_own_now() {
     // (they stand on its line, over all the window: window_keys' whole)
     window_keys_room(roots=roots) + viewer_bar_in
+  } else if comma_look_set.untracked() {
+    viewer_bar_comma_side(roots)
   } else {
     window_corner_past(viewer_bar_in, roots=roots)
   }
@@ -339,12 +341,27 @@ fn bar_end_in(w : Double) -> Double {
 /// How far in from the window's left the bar's circular way back stands (viewer_bar's start): 12pt before the
 /// system's window buttons when they sit on the left (`window_keys_left_now`), otherwise clear of any rounded window
 /// corner (`window_corner_past`: 28pt on macOS 16pt corners, 12pt on 8pt/square corners) so the 18pt circle keeps
-/// `corner_faults` clean.
+/// `corner_faults` clean. In Comma's look viewer_bar_comma_side.
 fn bar_start_in() -> Double {
   if ui::window_keys_left_now() {
     viewer_bar_in
+  } else if comma_look_set.untracked() {
+    viewer_bar_comma_side(ui::tree_corner_roots_now())
   } else {
     window_corner_past(viewer_bar_in, roots=ui::tree_corner_roots_now())
+  }
+}
+
+///|
+/// How far in from the window's side the bar's way back or tools' pill stands in Comma's look, by `roots`: as far as
+/// under the bar's top (bar_keys_top less viewer_tools_pad: 4.5), as the window's keys stand at the other corner, where
+/// the window's corner is less round than half the pill (Windows 11's 8, a square or full-screen window); past a
+/// corner as round as that (a Mac's 16: window_corner_past, 28), as window_keys_side keeps the window's keys.
+fn viewer_bar_comma_side(roots : paint::CornerRoots) -> Double {
+  if (paint::CornerOf::Window).radius(roots) >= bar_back_side_now() / 2.0 {
+    window_corner_past(viewer_bar_in, roots=roots)
+  } else {
+    bar_keys_top() - viewer_tools_pad
   }
 }
 
@@ -440,50 +457,23 @@ fn viewer_bar_pill_solid_edge(k : ViewerInk) -> (Double, Int64) {
 
 fn back_node(parent : view::View, words : () -> String, ink : () -> ViewerInk, went : () -> Unit, tips : TipLayer, loc~ : String = "") -> view::View {
   let hand : signals::Ref[Option[TipHand]] = signals::ref_new(Option::None)
-  headless::button(made_for=loc, parent, words, fn(_) { went() }, hold=headless::Hold::new(ui::touch_slop(), ui::long_press_ms, fn() { ui::pointing() is .Finger }, on_hold=fn() { if hand.v is Some(h) { (h.hold)() } }, on_lift=fn() { if hand.v is Some(h) { (h.lift)() } }, on_cancel=fn() { if hand.v is Some(h) { (h.cancel)() } }), fn(v, b) {
+  let hold = fn() { headless::Hold::new(ui::touch_slop(), ui::long_press_ms, fn() { ui::pointing() is .Finger }, on_hold=fn() { if hand.v is Some(h) { (h.hold)() } }, on_lift=fn() { if hand.v is Some(h) { (h.lift)() } }, on_cancel=fn() { if hand.v is Some(h) { (h.cancel)() } }) }
+  let watched = fn(v : view::View) {
     match parent.lent(viewer_bar_back_watch_lent) {
       Some(watch) => watch(v)
       None => ()
     }
-    let lit = fn() {
+  }
+  let lit_of = fn(b : headless::Button) -> () -> Bool {
+    fn() {
       b.focus_shown() ||
       (match ui::pointing() {
         .Mouse => b.hovered()
         .Finger => b.pressed()
       })
     }
-    // (in Comma's look a key of a bar's, radius-sm, in a group of its own as high as the tools' pill: what is lit the
-    // key, not its group)
-    let comma = comma_look_set.untracked()
-    let side = bar_back_side_now()
-    v
-    .row(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
-    .lies_along(.Is(.Middle), loc="src/controls/viewer_bar_node.pion@ui")
-    .lines_up(.Is(Some(.Middle)), loc="src/controls/viewer_bar_node.pion@ui")
-    .width(.Is(Some(side)), loc="src/controls/viewer_bar_node.pion@ui")
-    .height(.Is(Some(side)), loc="src/controls/viewer_bar_node.pion@ui")
-    .radius(.By(bar_back_corner), loc="src/controls/viewer_bar_node.pion@ui")
-    .shrink(.Is(0.0), loc="src/controls/viewer_bar_node.pion@ui")
-    |> ignore
-    glass::liquid_capsule_decorate(v, interactive=true, glass=fn(spot) { viewer_bar_pill_glass(ink(), spot=spot) }, shadow=glass_control_shadow, solid_edge=fn() { viewer_bar_pill_solid_edge(ink()) }, clips=true)
-    .ground(.By(fn() { if !comma && lit() { ink().hover } else { 0L } }), loc="src/controls/viewer_bar_node.pion@ui")
-    |> ignore
-    let holder = if comma {
-      let k = bar_key_side()
-      v.box(fn(key) {
-        key
-        .row(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
-        .lies_along(.Is(.Middle), loc="src/controls/viewer_bar_node.pion@ui")
-        .lines_up(.Is(Some(.Middle)), loc="src/controls/viewer_bar_node.pion@ui")
-        .width(.Is(Some(k)), loc="src/controls/viewer_bar_node.pion@ui")
-        .height(.Is(Some(k)), loc="src/controls/viewer_bar_node.pion@ui")
-        .radius(.Is(comma_icon_key_corner), loc="src/controls/viewer_bar_node.pion@ui")
-        .ground(.By(fn() { if lit() { ink().hover } else { 0L } }), loc="src/controls/viewer_bar_node.pion@ui")
-        |> ignore
-      }, loc="src/controls/viewer_bar_node.pion@ui")
-    } else {
-      v
-    }
+  }
+  let chevron = fn(holder : view::View) {
     holder.box(fn(i) {
       i
       .width(.Is(Some(viewer_back_icon)), loc="src/controls/viewer_bar_node.pion@ui")
@@ -494,6 +484,62 @@ fn back_node(parent : view::View, words : () -> String, ink : () -> ViewerInk, w
       |> ignore
     }, loc="src/controls/viewer_bar_node.pion@ui")
     |> ignore
+  }
+  if comma_look_set.untracked() {
+    // (in Comma's look a key of a bar's, radius-sm, in a group of its own as high as the tools' pill, made as the tools'
+    // pill is: the group a glass that is not pressed, the key in it the button, so the window's corner sees a group
+    // concentric with the key it holds)
+    let side = bar_back_side_now()
+    return parent.box(made_for=loc, fn(group) {
+      group
+      .row(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
+      .lies_along(.Is(.Middle), loc="src/controls/viewer_bar_node.pion@ui")
+      .lines_up(.Is(Some(.Middle)), loc="src/controls/viewer_bar_node.pion@ui")
+      .width(.Is(Some(side)), loc="src/controls/viewer_bar_node.pion@ui")
+      .height(.Is(Some(side)), loc="src/controls/viewer_bar_node.pion@ui")
+      .padding(.Is((viewer_tools_pad, viewer_tools_pad, viewer_tools_pad, viewer_tools_pad)), loc="src/controls/viewer_bar_node.pion@ui")
+      .radius(.By(bar_back_corner), loc="src/controls/viewer_bar_node.pion@ui")
+      .shrink(.Is(0.0), loc="src/controls/viewer_bar_node.pion@ui")
+      |> ignore
+      glass::liquid_capsule_decorate(group, glass=fn(_) { viewer_bar_pill_glass(ink()) }, shadow=glass_control_shadow, solid_edge=fn() { viewer_bar_pill_solid_edge(ink()) }, clips=true)
+      |> ignore
+      corner_card_node(group, bar_back_corner, inset=fn() { viewer_tools_pad })
+      headless::button(group, words, fn(_) { went() }, hold=hold(), fn(v, b) {
+        watched(v)
+        let lit = lit_of(b)
+        let k = bar_key_side()
+        v
+        .row(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
+        .lies_along(.Is(.Middle), loc="src/controls/viewer_bar_node.pion@ui")
+        .lines_up(.Is(Some(.Middle)), loc="src/controls/viewer_bar_node.pion@ui")
+        .width(.Is(Some(k)), loc="src/controls/viewer_bar_node.pion@ui")
+        .height(.Is(Some(k)), loc="src/controls/viewer_bar_node.pion@ui")
+        .radius(.Is(comma_icon_key_corner), loc="src/controls/viewer_bar_node.pion@ui")
+        .shrink(.Is(0.0), loc="src/controls/viewer_bar_node.pion@ui")
+        .ground(.By(fn() { if lit() { ink().hover } else { 0L } }), loc="src/controls/viewer_bar_node.pion@ui")
+        |> ignore
+        chevron(v)
+        hand.v = Some(tip_node(tips, v, words, side=.Bottom))
+      }, loc="src/controls/viewer_bar_node.pion@ui")
+      |> ignore
+    }, loc="src/controls/viewer_bar_node.pion@ui")
+  }
+  headless::button(made_for=loc, parent, words, fn(_) { went() }, hold=hold(), fn(v, b) {
+    watched(v)
+    let lit = lit_of(b)
+    v
+    .row(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
+    .lies_along(.Is(.Middle), loc="src/controls/viewer_bar_node.pion@ui")
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/viewer_bar_node.pion@ui")
+    .width(.Is(Some(bar_back_side)), loc="src/controls/viewer_bar_node.pion@ui")
+    .height(.Is(Some(bar_back_side)), loc="src/controls/viewer_bar_node.pion@ui")
+    .radius(.By(bar_back_corner), loc="src/controls/viewer_bar_node.pion@ui")
+    .shrink(.Is(0.0), loc="src/controls/viewer_bar_node.pion@ui")
+    |> ignore
+    glass::liquid_capsule_decorate(v, interactive=true, glass=fn(spot) { viewer_bar_pill_glass(ink(), spot=spot) }, shadow=glass_control_shadow, solid_edge=fn() { viewer_bar_pill_solid_edge(ink()) }, clips=true)
+    .ground(.By(fn() { if lit() { ink().hover } else { 0L } }), loc="src/controls/viewer_bar_node.pion@ui")
+    |> ignore
+    chevron(v)
     hand.v = Some(tip_node(tips, v, words, side=.Bottom))
   }, loc="src/controls/viewer_bar_node.pion@ui")
 }
