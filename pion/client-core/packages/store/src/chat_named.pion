@@ -12,6 +12,8 @@
 // write its triggers leave (a place alone) could change what it names: its one candidate, its listed chat by that id,
 // or none. A chat's links (`columns_only`) keep their listed ones too, of their columns alone (`json` none): the opened
 // list reads such a row as not kept and keeps its record over it, and a links' row put never takes a record kept away.
+// A record kept before its nested fields were cut (no `OPENED_SLIM_MARK`, longer than `OPENED_SLIM_AGAIN_ABOVE`) is shown
+// cut and held to be written so after the view as a fill is: no schema or table made again for it.
 // This core's alone: what it reads is what `chat` would give.
 
 import "base_codec"
@@ -90,14 +92,18 @@ pub fn sql_chat_opened_named_put_none() -> String {
 /// added here is in no row kept before: renaming the table (or emptying it as its triggers are made again) goes with it.
 let OPENED_META_KEYS : Array[String] = ["id", "title", "thread", "state", "unread", "agents", "card", "decision", "need", "last"]
 
-/// A chat's record (`chat.json`) with what its opened list reads alone, each field as the record is read (`json_parse`)
-/// and in its place; one that is not an object, or not JSON, as it came.
+/// A chat's record (`chat.json`) with what its opened list reads alone (`slim_opened_doc`), each field as the record is
+/// read (`json_parse`) and in its place; one that is not an object, or not JSON, as it came.
 pub fn chat_opened_slim_json(raw_json : String) -> String {
   match base_codec::json_parse_fields(raw_json, OPENED_META_KEYS) {
-    Some(doc) => base_codec::json_stringify(doc)
+    Some(doc) => base_codec::json_stringify(slim_opened_doc(doc))
     _ => raw_json
   }
 }
+
+/// A kept record longer than this, made before `OPENED_SLIM_MARK`, is made again as it is read; one shorter is read as
+/// it is (what it costs to cut is more than it saves).
+pub let OPENED_SLIM_AGAIN_ABOVE : Int = 512
 
 /// The most targets held to be written to `chat_opened_named` at once: past it, those read wait for the next open.
 pub let OPENED_META_PENDING_MOST : Int = 1024
@@ -214,6 +220,30 @@ fn OpenedMetaPending::cache_put(self : OpenedMetaPending, k : String, v : Option
       j -= 1
     }
     self.cache_head = 0
+  }
+}
+
+/// `req_id` of `station` held to be written as `named`, read of `db` while `chat` stood at `gen`: once, past
+/// `OPENED_META_PENDING_MOST` not at all; one held of a `chat` written since or of another database, or of the links
+/// without its record and read whole now, takes what is read now.
+fn OpenedMetaPending::hold_fill(self : OpenedMetaPending, db : sql::Sql, gen : Int64, station : String, req_id : String, named : Option[ChatNamed]) -> Unit {
+  let k = station + "\u{1}" + req_id
+  match self.seen.get(k) {
+    Some(i) => {
+      let was = self.fills[i]
+      if !physical_equal(was.db, db) || was.gen != gen {
+        self.fills[i] = OpenedMetaFill::{ db, gen, station, req_id, named }
+      } else {
+        match (was.named, named) {
+          (Some(w), Some(n)) if w.json.is_none() && n.json.is_some() => self.fills[i] = OpenedMetaFill::{ db, gen, station, req_id, named }
+          _ => ()
+        }
+      }
+    }
+    None => if self.fills.length() < OPENED_META_PENDING_MOST {
+      self.seen.set(k, self.fills.length())
+      self.fills.push(OpenedMetaFill::{ db, gen, station, req_id, named })
+    }
   }
 }
 
@@ -610,6 +640,19 @@ fn opened_named_take(k : String, kept : Option[ChatNamed], columns_only : Bool, 
   true
 }
 
+/// `n` with its record cut where it was kept before its nested fields were (no `OPENED_SLIM_MARK`, longer than
+/// `OPENED_SLIM_AGAIN_ABOVE`, listed); none where it needs no cut or comes out as it was (not an object, or not JSON:
+/// shown so, never written again).
+fn opened_named_try_slim(n : ChatNamed) -> Option[ChatNamed] {
+  match n.json {
+    Some(raw) if !n.archived && raw.length() > OPENED_SLIM_AGAIN_ABOVE && !chat_opened_slim_marked(raw) => {
+      let slim = chat_opened_slim_json(raw)
+      if chat_opened_slim_marked(slim) { Some(ChatNamed::{ ..n, json: Some(slim) }) } else { None }
+    }
+    _ => None
+  }
+}
+
 /// A chat's opened list, or its links (`columns_only`: their columns alone): each target as `chat_opened_named` keeps
 /// it, in one statement reading no row of `chat` (a listed one kept without its record is not kept for the opened
 /// list); only the rest read of `chat` (`named_read`), each held to be kept after the view where no write its triggers
@@ -629,12 +672,28 @@ fn read_opened_named(
   // (those held in memory as `chat_opened_named` keeps them, read as its row would be)
   pending.cache_settle(db)
   let pairs : Array[(String, String)] = []
+  // (kept rows made again as they are read: written after the view, as those read of `chat` are)
+  let again : Array[(String, String, ChatNamed)] = []
   for t in asked_pairs {
     let k = t.0 + "\u{1}" + t.1
     match pending.cache.get(k) {
-      Some(held) => if opened_named_take(k, held, columns_only, pending, out) {
-        hit_keys.set(k, true)
-        continue
+      Some(held) => {
+        // (held of the links' read, its record not cut yet: cut now, and held so)
+        let kept = match held {
+          Some(n) if !columns_only => match opened_named_try_slim(n) {
+            Some(cut) => {
+              again.push((t.0, t.1, cut))
+              pending.cache_put(k, Some(cut))
+              Some(cut)
+            }
+            None => held
+          }
+          _ => held
+        }
+        if opened_named_take(k, kept, columns_only, pending, out) {
+          hit_keys.set(k, true)
+          continue
+        }
       }
       None => ()
     }
@@ -649,7 +708,7 @@ fn read_opened_named(
         return true
       }
       let kept = if r.col_int(2) != 0 {
-        Some(ChatNamed::{
+        let n = ChatNamed::{
           id: r.col_text(4),
           marked: r.col_int(7) != 0,
           json: r.col_opt_text(9),
@@ -658,7 +717,15 @@ fn read_opened_named(
           archived: r.col_int(3) != 0,
           mine: r.col_int(8) != 0,
           creator: None,
-        })
+        }
+        // (a record kept before its nested fields were cut: shown cut, and kept so after the view)
+        match if columns_only { None } else { opened_named_try_slim(n) } {
+          Some(cut) => {
+            again.push((r.col_text(0), r.col_text(1), cut))
+            Some(cut)
+          }
+          None => Some(n)
+        }
       } else {
         None
       }
@@ -668,6 +735,12 @@ fn read_opened_named(
     }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
+    }
+  }
+  if fill {
+    for a in again {
+      let (station, req_id, named) = a
+      if hit_keys.contains(station + "\u{1}" + req_id) { pending.hold_fill(db, gen, station, req_id, Some(named)) }
     }
   }
   let missing : Array[(String, String)] = []
@@ -706,25 +779,7 @@ fn read_opened_named(
       continue
     }
     if pending.cache_stands(db) { pending.cache_fill(k, named) }
-    match pending.seen.get(k) {
-      // (held of the links, its record not, and read whole now: held whole)
-      Some(i) => {
-        let was = pending.fills[i]
-        if !physical_equal(was.db, db) || was.gen != gen {
-          // (held of a `chat` written since, or of another database: what is read now takes its place)
-          pending.fills[i] = OpenedMetaFill::{ db, gen, station, req_id, named }
-        } else {
-          match (was.named, named) {
-            (Some(w), Some(n)) if w.json.is_none() && n.json.is_some() => pending.fills[i] = OpenedMetaFill::{ db, gen, station, req_id, named }
-            _ => ()
-          }
-        }
-      }
-      None => if pending.fills.length() < OPENED_META_PENDING_MOST {
-        pending.seen.set(k, pending.fills.length())
-        pending.fills.push(OpenedMetaFill::{ db, gen, station, req_id, named })
-      }
-    }
+    pending.hold_fill(db, gen, station, req_id, named)
   }
   sql::SqlResult::Ok(out)
 }
