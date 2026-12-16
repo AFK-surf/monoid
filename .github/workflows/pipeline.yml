@@ -1726,79 +1726,14 @@ jobs:
       # (a SYN lost to github.com waits 135 s on Linux's 6 retries, most of a job's 5 minutes; 3 retries give up in 15 s and connect again)
       - if: runner.os == 'Linux' && runner.environment != 'self-hosted'
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      # Fetch only HEAD + recent main (and deployed/beta on main) with full blobs so scripts/undone.sh
-      # and scripts/check.sh run offline without promisor fetches or pulling 200+ unrelated remote branches.
+      # HEAD's blobs come with the checkout; main's history (and deployed/beta on main) without blobs, as check-linux and
+      # plan take it: scripts/undone.py fetches the few blobs its diffs read in one request (_prefetch_blobs).
       - uses: actions/checkout@v7
         with: { fetch-depth: 1, fetch-tags: false }
       - name: Fetch minimal git history
-        run: |
-          set -euo pipefail
-          range='${{ needs.plan.outputs.range }}'
-          head_sha=$(git rev-parse HEAD)
-          git_dir=$(git rev-parse --git-dir)
-          fetch_retry() {
-            for attempt in 1 2 3; do
-              if git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 fetch -q --no-tags "$@"; then
-                return 0
-              fi
-              [ "$attempt" -lt 3 ] || return 1
-              sleep $((attempt * 2))
-            done
-          }
-          if [ "$GITHUB_REF" = refs/heads/main ]; then
-            refs=(+refs/heads/main:refs/remotes/origin/main)
-            base_sha=""
-            if [ "$range" != all ] && [ "${range#*..}" != "$range" ]; then
-              base_sha="${range%%..*}"
-            fi
-            fetch_retry --depth=450 origin "$head_sha" "${refs[@]}" +refs/tags/deployed/beta:refs/tags/deployed/beta || \
-              fetch_retry --depth=450 origin "$head_sha" "${refs[@]}"
-            if [ -n "$base_sha" ]; then
-              for _ in 1 2; do
-                if git merge-base --is-ancestor "$base_sha" HEAD 2>/dev/null; then break; fi
-                [ -f "$git_dir/shallow" ] || break
-                fetch_retry --deepen=250 origin "$head_sha" "${refs[@]}"
-              done
-              if ! git merge-base --is-ancestor "$base_sha" HEAD 2>/dev/null && [ -f "$git_dir/shallow" ]; then
-                fetch_retry --unshallow origin "$head_sha" "${refs[@]}"
-              fi
-            fi
-          else
-            refs=(+refs/heads/main:refs/remotes/origin/main)
-            fetch_retry --depth=450 origin "$head_sha" "${refs[@]}"
-            for _ in 1 2; do
-              if git merge-base origin/main HEAD >/dev/null 2>&1; then break; fi
-              [ -f "$git_dir/shallow" ] || break
-              fetch_retry --deepen=250 origin "$head_sha" "${refs[@]}"
-            done
-            if ! git merge-base origin/main HEAD >/dev/null 2>&1 && [ -f "$git_dir/shallow" ]; then
-              fetch_retry --unshallow origin "$head_sha" "${refs[@]}"
-            fi
-            # Prove undone.sh's full 2-day window before merge-base (plus each commit's parent $m^)
-            # is strictly newer than every shallow boundary reachable from $base.
-            base=$(git merge-base origin/main HEAD)
-            since_ts=$(( $(git log -1 --format=%ct "$base") - 2 * 86400 ))
-            shallow_covers_window() {
-              [ -f "$git_dir/shallow" ] || return 0
-              local ct
-              for ct in $(git log --max-parents=0 --format=%ct "$base"); do
-                if [ "$ct" -ge "$since_ts" ]; then
-                  return 1
-                fi
-              done
-              return 0
-            }
-            for _ in 1 2; do
-              if shallow_covers_window; then break; fi
-              fetch_retry --deepen=250 origin "$head_sha" "${refs[@]}"
-            done
-            if ! shallow_covers_window && [ -f "$git_dir/shallow" ]; then
-              fetch_retry --unshallow origin "$head_sha" "${refs[@]}"
-            fi
-          fi
-          if [[ "$range" == *..* ]] && ! git cat-file -e "${range%%..*}^{commit}" 2>/dev/null; then
-            fetch_retry --depth=1 origin "${range%%..*}"
-          fi
+        env:
+          PLAN_RANGE: ${{ needs.plan.outputs.range }}
+        run: if [ "$GITHUB_REF" = refs/heads/main ]; then bash scripts/git-history.sh --tags main; else bash scripts/git-history.sh main; fi
       - uses: ./.github/actions/setup
       # Use the reader and station-pion built by natives so this test job does not repeat their cold builds.
       - uses: ./.github/actions/natives

@@ -3306,48 +3306,78 @@ class MainPushTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(mock_sleep.call_count, 0)
 
-_ALL_TESTS: list[unittest.TestCase] = []
+_SHARD_RESULT = "TEST_CI_PLAN_PION_UI_SHARD"
 
 
-def _run_in(share: list[int]) -> tuple[int, int, int, str]:
-    """A worker's share of the tests (their places in _ALL_TESTS, forked), run as unittest runs them (the module's
-    fixtures around them), in a process of its own: each test chdirs and sets the environment."""
-    import io
-    out = io.StringIO()
-    r = unittest.TextTestRunner(stream=out, verbosity=0).run(unittest.TestSuite(_ALL_TESTS[i] for i in share))
-    return r.testsRun, len(r.failures) + len(r.errors), len(r.skipped), out.getvalue()
-
-
-def _main_parallel() -> int:
-    """Every test, a few processes at a time: almost all of their time is waiting on the git each one runs, two
-    thousand processes in all (unittest.main's one at a time took 10 s of plan's and check-linux's checks)."""
-    import multiprocessing
-    import time as _time
-    tests = _ALL_TESTS
+def _all_tests() -> list[unittest.TestCase]:
+    """Every test of this module, in the loader's order: the same list in each process, so `--shard i/n` names one."""
+    tests: list[unittest.TestCase] = []
     todo = [unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])]
     while todo:
         for t in todo.pop(0):
             (todo if isinstance(t, unittest.TestSuite) else tests).append(t)
+    return tests
+
+
+def _run_shard(i: int, n: int) -> int:
+    """`--shard i/n`: the tests at places i, i+n, ... of _all_tests(), run as unittest runs them (the module's fixtures
+    around them), what failed on stderr and the counts in one last line of stdout for the parent."""
+    tests = _all_tests()
+    r = unittest.TextTestRunner(stream=sys.stderr, verbosity=0).run(unittest.TestSuite(tests[i::n]))
+    bad = len(r.failures) + len(r.errors)
+    sys.stdout.write(f"{_SHARD_RESULT} {r.testsRun} {bad} {len(r.skipped)}\n")
+    return 1 if bad else 0
+
+
+def _main_parallel() -> int:
+    """Every test, a few processes at a time: almost all of their time is waiting on the git each one runs, two
+    thousand processes in all (unittest.main's one at a time took 10 s of plan's and check-linux's checks). Each share
+    is a fresh interpreter (`--shard i/n`), never a fork of this one: a forked pool's worker hung on a lock its parent
+    held as it forked (futex_wait_queue), and the job with it."""
+    import time as _time
+    total = len(_all_tests())
     n = max(1, min(4, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)))
-    shares = [list(range(i, len(tests), n)) for i in range(n)]
     started = _time.monotonic()
-    with multiprocessing.get_context("fork").Pool(n) as pool:
-        results = pool.map(_run_in, [s for s in shares if s])
-    ran = sum(r[0] for r in results)
-    bad = sum(r[1] for r in results)
-    for r in results:
-        if r[1]:
-            sys.stderr.write(r[3])
-    if ran != len(tests):
-        sys.stderr.write(f"ran {ran} of {len(tests)} tests\n")
+    # (each share's output in files of its own, so none waits on a full pipe the parent is not reading yet)
+    logs = [(tempfile.TemporaryFile(), tempfile.TemporaryFile()) for _ in range(n)]
+    procs = [
+        subprocess.Popen([sys.executable, "-B", os.path.abspath(__file__), "--shard", f"{i}/{n}"],
+                         stdout=logs[i][0], stderr=logs[i][1], stdin=subprocess.DEVNULL)
+        for i in range(n)
+    ]
+    ran = bad = skipped = 0
+    for i, proc in enumerate(procs):
+        proc.wait()
+        out, err = (f.seek(0) or f.read() for f in logs[i])
+        for f in logs[i]:
+            f.close()
+        last = out.decode("utf-8", "replace").strip().splitlines()[-1:] or [""]
+        fields = last[0].split()
+        if len(fields) != 4 or fields[0] != _SHARD_RESULT:
+            sys.stderr.write(f"shard {i}/{n} exited {proc.returncode} without its counts\n")
+            sys.stderr.write(out.decode("utf-8", "replace") + err.decode("utf-8", "replace"))
+            bad += 1
+            continue
+        ran += int(fields[1])
+        bad += int(fields[2])
+        skipped += int(fields[3])
+        if proc.returncode != 0 or int(fields[2]):
+            sys.stderr.write(err.decode("utf-8", "replace"))
+            if proc.returncode != 0 and not int(fields[2]):
+                sys.stderr.write(f"shard {i}/{n} exited {proc.returncode}\n")
+                bad += 1
+    if ran != total:
+        sys.stderr.write(f"ran {ran} of {total} tests\n")
         bad += 1
-    skipped = sum(r[2] for r in results)
     sys.stderr.write(f"Ran {ran} tests in {_time.monotonic() - started:.3f}s ({n} processes)"
                      f"{f', {skipped} skipped' if skipped else ''}\n\n{'FAILED' if bad else 'OK'}\n")
     return 1 if bad else 0
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--shard":
+        _i, _n = (int(x) for x in sys.argv[2].split("/"))
+        sys.exit(_run_shard(_i, _n))
     # (arguments, a test named or unittest's flags: unittest.main's own run)
     if len(sys.argv) > 1 or sys.platform == "win32":
         unittest.main()

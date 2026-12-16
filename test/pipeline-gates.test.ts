@@ -1146,6 +1146,12 @@ test("sparse checkouts include local actions and the modules their jobs run", ()
         for (const line of (step.run ?? "").replaceAll("\\\n", " ").split("\n")) {
           if (/^\s*#/.test(line)) continue;
           if (line.includes("sparse-checkout disable")) { dirs = []; break; }
+          // A sparse checkout widened in place (`git sparse-checkout add /a/ /b`): the steps after it read those too.
+          const added = line.match(/\bsparse-checkout add\s+(.+)$/)?.[1];
+          if (added) {
+            dirs = [...dirs, ...added.trim().split(/\s+/).filter(p => !p.startsWith("-")).map(p => p.replace(/^\/|\/$/g, ""))];
+            continue;
+          }
           // The acquisition script can build these parts locally when the artifact is absent.
           if (line.includes("scripts/acquire-pipeline-natives.sh linux-x64")) {
             if (/\brunner\b/.test(line)) for (const [path] of runnerInputs) visit(path);

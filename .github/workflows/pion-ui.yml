@@ -509,23 +509,20 @@ jobs:
           restore-keys: |
             pion-ui-git-v8-
 
-      - name: Check the organization console and exercise its native views
-        run: |
-          python3 pion/org-console/scripts/words.py --check
-          "$PIONC" fmt --check pion/org-console
-          "$PIONC" check --json pion/org-console
-          "$PIONC" test --release --json pion/org-console/packages/org_console
-
       - name: Fetch Pion git dependencies, check formatting & core app calls
         id: git-prune
         run: |
           set -euo pipefail
-          "$PIONC" fmt --check pion/ui pion/app &
+          "$PIONC" fmt --check pion/ui pion/app pion/org-console &
           PID_FMT=$!
+          python3 pion/org-console/scripts/words.py --check &
+          PID_WORDS=$!
           (
             set -euo pipefail
             "$PIONC" fetch pion/app >/dev/null
             "$PIONC" fetch pion/ui >/dev/null
+            # (the organization console's checkouts too: checked and tested beside pion/ui and pion/app on the restored CAS)
+            "$PIONC" fetch pion/org-console >/dev/null
             # (invar's linux_listen.c at the pin pionc fetched, as the app links it: core_app_calls.h under
             # PION_CORE_IN_PION_APP, plain, ASan + UBSan, and TSan; overlapped with pionc fmt --check, read-only on
             # ~/.cache/pion/git so it does not pollute the git cache; what is invar's own told apart: its listener left
@@ -564,10 +561,12 @@ jobs:
             test "$RC_TSAN" -eq 0
           ) &
           PID_FETCH=$!
-          RC_FMT=0; RC_FETCH=0
+          RC_FMT=0; RC_WORDS=0; RC_FETCH=0
           wait "$PID_FMT" || RC_FMT=$?
+          wait "$PID_WORDS" || RC_WORDS=$?
           wait "$PID_FETCH" || RC_FETCH=$?
           test "$RC_FMT" -eq 0
+          test "$RC_WORDS" -eq 0
           test "$RC_FETCH" -eq 0
           # (the checkouts pruned to the pinned lockfiles before a save, on main and dispatch where the cache missed:
           # here, in a step every ui_check run runs, not a step of its own a cache hit would skip)
@@ -617,6 +616,7 @@ jobs:
           PID_PY_GIT=$!
           RC_CHK_UI=0
           RC_CHK_APP=0
+          RC_CHK_ORG=0
           (
             t="$(date +%s)"
             "$PIONC" check --json pion/ui > "$RUNNER_TEMP/check_ui.json"
@@ -629,24 +629,35 @@ jobs:
             echo "$(( $(date +%s) - t ))" > "$RUNNER_TEMP/t_chk_app.txt"
           ) &
           PID_CHK_APP=$!
+          (
+            t="$(date +%s)"
+            "$PIONC" check --json pion/org-console > "$RUNNER_TEMP/check_org.json"
+            echo "$(( $(date +%s) - t ))" > "$RUNNER_TEMP/t_chk_org.txt"
+          ) &
+          PID_CHK_ORG=$!
           wait "$PID_CHK_UI" || RC_CHK_UI=$?
           wait "$PID_CHK_APP" || RC_CHK_APP=$?
+          wait "$PID_CHK_ORG" || RC_CHK_ORG=$?
           T_CHK_UI="$(cat "$RUNNER_TEMP/t_chk_ui.txt" 2>/dev/null || echo 0)"
           T_CHK_APP="$(cat "$RUNNER_TEMP/t_chk_app.txt" 2>/dev/null || echo 0)"
+          T_CHK_ORG="$(cat "$RUNNER_TEMP/t_chk_org.txt" 2>/dev/null || echo 0)"
           T1="$(date +%s)"
-          echo "Phase pionc check (30 pkgs): $((T1 - T0))s (ui: ${T_CHK_UI}s, app: ${T_CHK_APP}s)"
-          if [ "$RC_CHK_UI" -ne 0 ] || [ "$RC_CHK_APP" -ne 0 ]; then
+          echo "Phase pionc check (30 pkgs + org-console): $((T1 - T0))s (ui: ${T_CHK_UI}s, app: ${T_CHK_APP}s, org: ${T_CHK_ORG}s)"
+          if [ "$RC_CHK_UI" -ne 0 ] || [ "$RC_CHK_APP" -ne 0 ] || [ "$RC_CHK_ORG" -ne 0 ]; then
             kill "$PID_PY_SHARDED" "$PID_PY_PLAN" "$PID_PY_JAVA" "$PID_PY_GIT" 2>/dev/null || true
             wait "$PID_PY_SHARDED" "$PID_PY_PLAN" "$PID_PY_JAVA" "$PID_PY_GIT" 2>/dev/null || true
-            cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" 2>/dev/null || true
+            cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" "$RUNNER_TEMP/check_org.json" 2>/dev/null || true
             exit 1
           fi
-          # (three balanced lanes at once, each its own log, all exit codes asserted:
+          # (three lanes at once, each its own log, all exit codes asserted; picked by paired runs on 4 cores with a warm
+          # CAS, Phase 2 about 31 s with org_console in it, the same as without it, 13_core_app no slower:
           #  1) 13 core app packages at nice 0 (critical path);
-          #  2) pion/ui/packages/sf normal + 60/120fps motion judge in one shared-pool testbin at nice -n 3
-          #     (eliminates duplicate sf link without starving 13_core_app);
-          #  3) wasm32 core, the other 4 pion/ui packages, and wasm32 ui at nice -n 5 so they soak up idle cores;
-          #     the client core's own web packages are built to wasm32 in pion-client-core-contract)
+          #  2) at nice -n 3: pion/ui/packages/sf normal + 60/120fps motion judge in one shared-pool testbin (no
+          #     duplicate sf link, without starving 13_core_app), then the other 4 pion/ui packages and the organization
+          #     console's native views on the sf and invar it just built (3 s each there; 10 s for ui_other4 beside the
+          #     wasm32 builds, and 16-18 s for the console's own step on a cold CAS before the restore);
+          #  3) wasm32 core, then wasm32 ui, at nice -n 5 so they soak up idle cores;
+          #  the client core's own web packages are built to wasm32 in pion-client-core-contract)
           (
             set -euo pipefail
             t="$(date +%s)"
@@ -672,7 +683,14 @@ jobs:
               --motion-include-file progress_node_wbtest_test.pion \
               --motion-include-file-substr switch_node_wbtest \
               --chunk-size 16 --motion-chunk-size 4 --jobs 4 > "$RUNNER_TEMP/sf_and_motion.log" 2>&1
-            echo "sf+motion: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sf.txt"
+            t_sf=$(( $(date +%s) - t ))
+            t2="$(date +%s)"
+            nice -n 3 "$PIONC" test --release --json pion/ui \
+              -p sf_assets_data -p sf_assets_native -p sf_assets_web -p sf_test > "$RUNNER_TEMP/test_ui_other.json" 2>&1
+            t_uo=$(( $(date +%s) - t2 ))
+            t3="$(date +%s)"
+            nice -n 3 "$PIONC" test --release --json pion/org-console/packages/org_console > "$RUNNER_TEMP/test_org_console.json" 2>&1
+            echo "sf+motion: ${t_sf}s, ui_other4: ${t_uo}s, org_console: $(( $(date +%s) - t3 ))s" > "$RUNNER_TEMP/time_sf.txt"
           ) &
           PID_SF=$!
           (
@@ -681,30 +699,25 @@ jobs:
             nice -n 5 "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm" > "$RUNNER_TEMP/wasm_core.log" 2>&1
             t_wc=$(( $(date +%s) - t ))
             t2="$(date +%s)"
-            nice -n 5 "$PIONC" test --release --json pion/ui \
-              -p sf_assets_data -p sf_assets_native -p sf_assets_web -p sf_test > "$RUNNER_TEMP/test_ui_other.json" 2>&1
-            t_uo=$(( $(date +%s) - t2 ))
-            t3="$(date +%s)"
             nice -n 5 "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" > "$RUNNER_TEMP/wasm_ui.log" 2>&1
-            t_wu=$(( $(date +%s) - t3 ))
-            echo "wasm_core: ${t_wc}s, ui_other4: ${t_uo}s, wasm_ui: ${t_wu}s (total: $(( $(date +%s) - t ))s)" > "$RUNNER_TEMP/time_wasm.txt"
+            echo "wasm_core: ${t_wc}s, wasm_ui: $(( $(date +%s) - t2 ))s" > "$RUNNER_TEMP/time_wasm.txt"
           ) &
-          PID_WASM_AND_UI4=$!
-          RC_APP=0; RC_SF=0; RC_WASM_AND_UI4=0
+          PID_WASM=$!
+          RC_APP=0; RC_SF=0; RC_WASM=0
           RC_PY_SHARDED=0; RC_PY_PLAN=0; RC_PY_JAVA=0; RC_PY_GIT=0
           wait "$PID_APP" || RC_APP=$?
           wait "$PID_SF" || RC_SF=$?
-          wait "$PID_WASM_AND_UI4" || RC_WASM_AND_UI4=$?
+          wait "$PID_WASM" || RC_WASM=$?
           wait "$PID_PY_SHARDED" || RC_PY_SHARDED=$?
           wait "$PID_PY_PLAN" || RC_PY_PLAN=$?
           wait "$PID_PY_JAVA" || RC_PY_JAVA=$?
           wait "$PID_PY_GIT" || RC_PY_GIT=$?
           T2="$(date +%s)"
-          echo "Phase sf+motion | 13_core_app | wasm32+ui_other4 + scripts' tests: $((T2 - T1))s (step total: $((T2 - T0))s)"
+          echo "Phase sf+motion+ui_other4+org_console | 13_core_app | wasm32 + scripts' tests: $((T2 - T1))s (step total: $((T2 - T0))s)"
           echo "Phase 2 lanes: $(cat "$RUNNER_TEMP/time_sf.txt" "$RUNNER_TEMP/time_app.txt" "$RUNNER_TEMP/time_wasm.txt" 2>/dev/null | paste -sd ', ' -)"
-          cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" 2>/dev/null || true
+          cat "$RUNNER_TEMP/check_ui.json" "$RUNNER_TEMP/check_app.json" "$RUNNER_TEMP/check_org.json" 2>/dev/null || true
           for f in sharded plan android_java git; do echo "== py_$f"; cat "$RUNNER_TEMP/py_$f.log" 2>/dev/null || echo "(none)"; done
-          for f in sf_and_motion.log test_ui_other.json test_app.json wasm_ui.log wasm_core.log; do
+          for f in sf_and_motion.log test_org_console.json test_ui_other.json test_app.json wasm_ui.log wasm_core.log; do
             echo "== $f"
             cat "$RUNNER_TEMP/$f" 2>/dev/null || echo "(none)"
           done
@@ -714,7 +727,7 @@ jobs:
           test "$RC_PY_GIT" -eq 0
           test "$RC_APP" -eq 0
           test "$RC_SF" -eq 0
-          test "$RC_WASM_AND_UI4" -eq 0
+          test "$RC_WASM" -eq 0
           node -e 'const fs=require("fs");const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));const bad=WebAssembly.Module.imports(m).filter(i=>i.name.startsWith("pion_mbc_"));if(bad.length){console.error("Unexpected native core imports in wasm32:",bad);process.exit(1);}console.log("OK: pion_core.wasm has 0 native pion_mbc_* imports");' "$RUNNER_TEMP/pion_core.wasm"
           ls -lh "$RUNNER_TEMP/pion_ui.wasm" "$RUNNER_TEMP/pion_core.wasm"
 
