@@ -1055,6 +1055,13 @@ pub fn ActorsGen::give_notices_k(
                                                           }
                                                           effect::Exit::Succeeded(sv) => {
                                                             if sessions_core::truthy(sv) {
+                                                              a.steer_batch_seq = a.steer_batch_seq + 1
+                                                              a.steer_batches.push(SteerBatch::{
+                                                                id: a.steer_batch_seq,
+                                                                unread_count: 0,
+                                                                steered_upto: 0,
+                                                                notices_upto: if take > 0 { batch_end } else { 0 },
+                                                              })
                                                               let _ = drain_notices(a, n)
                                                               self.told_k(a, told, fn(ex_td : effect::Exit[Unit]) -> Unit {
                                                                 match ex_td {
@@ -1905,6 +1912,13 @@ fn ActorsGen::pump_steer_k(
                                             k(effect::Exit::Interrupted)
                                             return
                                           }
+                                          a.steer_batch_seq = a.steer_batch_seq + 1
+                                          a.steer_batches.push(SteerBatch::{
+                                            id: a.steer_batch_seq,
+                                            unread_count: added,
+                                            steered_upto: if d.pending.length() > 0 { batch_end } else { 0 },
+                                            notices_upto: 0,
+                                          })
                                           self.told_k(a, told, fn(ex_td : effect::Exit[Unit]) -> Unit {
                                             match ex_td {
                                               effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -3171,6 +3185,7 @@ fn ActorsGen::start_turn_send_prompt_k(
     a.steered_unread = []
     a.steered_unread_preparing = 0
     a.steered_notices = []
+    a.steer_batches = []
     self.begin_turn_k(a, kind, by, passive, fresh, fn(ex_bt : effect::Exit[Unit]) -> Unit {
       match ex_bt {
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -3363,10 +3378,12 @@ fn ActorsGen::start_turn_send_prompt_k(
                                 a.steered_seq = a.steered_seq + 1
                                 a.steered_unread.push(SteeredUnread::{ seq: a.steered_seq, handed: delivered[i] })
                               }
+                              let steered_upto = if delivered.length() > 0 { a.steered_seq } else { 0 }
                               for i in 0..<drained_notices.length() {
                                 a.steered_seq = a.steered_seq + 1
                                 a.steered_notices.push(SteeredNotice::{ seq: a.steered_seq, text: drained_notices[i] })
                               }
+                              let notices_upto = if drained_notices.length() > 0 { a.steered_seq } else { 0 }
                               let batch_end = a.steered_seq
                               let unsteer_fallback = fn() -> Unit {
                                 if batch_end >= batch_start {
@@ -3406,6 +3423,13 @@ fn ActorsGen::start_turn_send_prompt_k(
                                     }
                                     effect::Exit::Succeeded(Ok(sv)) => {
                                       if sessions_core::truthy(sv) {
+                                        a.steer_batch_seq = a.steer_batch_seq + 1
+                                        a.steer_batches.push(SteerBatch::{
+                                          id: a.steer_batch_seq,
+                                          unread_count: 0,
+                                          steered_upto: steered_upto,
+                                          notices_upto: notices_upto,
+                                        })
                                         for i in 0..<delivered.length() {
                                           a.steered.push(delivered[i])
                                         }
@@ -3499,10 +3523,12 @@ fn ActorsGen::start_turn_send_prompt_k(
           a.steered_seq = a.steered_seq + 1
           a.steered_unread.push(SteeredUnread::{ seq: a.steered_seq, handed: delivered[i] })
         }
+        let steered_upto = if delivered.length() > 0 { a.steered_seq } else { 0 }
         for i in 0..<take {
           a.steered_seq = a.steered_seq + 1
           a.steered_notices.push(SteeredNotice::{ seq: a.steered_seq, text: a.notices[i] })
         }
+        let notices_upto = if take > 0 { a.steered_seq } else { 0 }
         let batch_end = a.steered_seq
         let unsteer_start = fn() -> Unit {
           if batch_end >= batch_start {
@@ -3538,6 +3564,13 @@ fn ActorsGen::start_turn_send_prompt_k(
             }
             effect::Exit::Succeeded(sv) => {
               if sessions_core::truthy(sv) {
+                a.steer_batch_seq = a.steer_batch_seq + 1
+                a.steer_batches.push(SteerBatch::{
+                  id: a.steer_batch_seq,
+                  unread_count: 0,
+                  steered_upto: steered_upto,
+                  notices_upto: notices_upto,
+                })
                 let after_md = fn(ex_md : effect::Exit[Unit]) -> Unit {
                   match ex_md {
                     effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -5394,6 +5427,7 @@ fn ActorsGen::requeue_unread_steered_k(
   a.steered_unread = []
   a.steered_unread_preparing = 0
   a.steered_notices = []
+  a.steer_batches = []
   a.steer_silent_steered = 0
   if lost_notices.length() > 0 {
     let next_n : Array[String] = []
@@ -5800,6 +5834,7 @@ fn ActorsGen::on_turn_ended_tools_and_auth_k(
                   a.steered_unread = []
                   a.steered_unread_preparing = 0
                   a.steered_notices = []
+                  a.steer_batches = []
                   a.steer_silent_steered = 0
                   if lost_notices.length() > 0 {
                     let next_n : Array[String] = []
