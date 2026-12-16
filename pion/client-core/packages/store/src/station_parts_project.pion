@@ -476,6 +476,8 @@ fn write_parts(
   let values = ["?1"]
   let sets : Array[String] = []
   let changed : Array[String] = []
+  // (the columns set, each read again once the row changed: `station_part_cols_written`)
+  let written : Array[String] = []
   let mut alerts_same : Option[Bool] = None
   for col in part_fields(cold) {
     match edits {
@@ -507,6 +509,7 @@ fn write_parts(
     let p = "?" + args.length().to_string()
     let rev = col + "_rev"
     let differs = col + " IS NOT " + p
+    written.push(col)
     names.push(col + ", " + rev)
     values.push(p + ", 0")
     sets.push(col + " = " + p + ", " + rev + " = coalesce(" + rev + ", 0) + (" + differs + ")")
@@ -527,7 +530,14 @@ fn write_parts(
   let r = b.run_typed(stmt, params=args)
   match r {
     sql::SqlResult::Ok(0) => station_part_row_preserved(b.db, cold, before_gen)
-    sql::SqlResult::Ok(_) => station_part_row_written(b.db, station, cold, before_gen)
+    sql::SqlResult::Ok(_) => {
+      station_part_row_written(b.db, station, cold, before_gen)
+      // (of the profiles, where the cold part is told the overview before (`prev`), those that differ alone)
+      let profiles_changed = if !cold || !written.contains("profiles") { Some([]) } else {
+        match prev { Some(fs) => changed_profile_ids(base_codec::json_obj_get(fs, "profiles"), base_codec::json_get(value, "profiles")); None => None }
+      }
+      station_part_cols_written(b.db, station, cold, written, profiles_changed, before_gen)
+    }
     sql::SqlResult::Err(_) => ()
   }
   (r, alerts_same)
@@ -561,11 +571,14 @@ pub fn upsert_overview_with_parts(
   // alerts read, `station_alerts_preserved`; one written as nothing moves neither, the caller keeping `station_ov_gen`)
   let alerts_ov_gen = station_overview_gen_sync(b.db)
   let alerts_sp_gen = b.db.table_generation("station_part")
+  let st_gen_before = b.db.table_generation("station")
   let n = match b.run_typed(stmt, params=args) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(0) => return sql::SqlResult::Ok(0)
     sql::SqlResult::Ok(count) => count
   }
+  // (`made` set: no trigger wrote either projection, so what they kept of every station stands)
+  station_part_trig_preserved(b.db, st_gen_before)
   let cold_ready = before.contains("profiles") && before.contains("profiled")
   let mut edits = if cold_ready { edited } else { None }
   for col in part_fields(false) {
@@ -596,7 +609,9 @@ pub fn upsert_overview_with_parts(
       _ => ()
     }
   }
-  match write_parts(b, station, value, true, edits, texts).0 {
+  // (the overview before told only where the cold part is known made of it, so a profile alike is kept as read)
+  let prev_cold = if cold_ready && profiles_part_clean(b.db, station) { prev_fields } else { None }
+  match write_parts(b, station, value, true, edits, texts, prev=prev_cold).0 {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     _ => {
       // (its `profiles` part written or found as it projects, in this write: said where asked)
@@ -607,5 +622,98 @@ pub fn upsert_overview_with_parts(
       }
       sql::SqlResult::Ok(n)
     }
+  }
+}
+
+/// After a `write_parts` statement of `cold`'s table that changed `station`'s row: of its columns only those it set
+/// (`cols`) read again, every other column and station kept; of its profiles (`cold`) those `changed` names, all of the
+/// station's where it is `None`.
+fn station_part_cols_written(db : sql::Sql, station : String, cold : Bool, cols : Array[String], changed : Option[Array[String]], before_gen : Int64) -> Unit {
+  let cur_gen = db.table_generation(parts_table(cold))
+  match gen_guard_step(db, part_col_gen_cache(cold), before_gen, cur_gen) {
+    Some(map) => { for col in cols { row_cache_bounded_set(map, part_col_gen_key(station, col), (Some(cur_gen), "")) } }
+    None => ()
+  }
+  if !cold { return }
+  // (its profiles written whole: the station's part is what this core made of its overview again)
+  match gen_guard_step(db, PART_PROFILES_CLEAN, before_gen, cur_gen) {
+    Some(map) => if cols.contains("profiles") { row_cache_bounded_set(map, station, (Some(1L), "")) }
+    None =>
+    if cols.contains("profiles") && cur_gen == before_gen + 1L && !db.is_read_only() {
+      // (this station alone: another a raw statement wrote stays unknown)
+      let map : Map[String, (Option[Int64], String)] = Map::new()
+      map.set(station, (Some(1L), ""))
+      db.row_caches.set(PART_PROFILES_CLEAN, (cur_gen, map))
+    }
+  }
+  match (gen_guard_step(db, PART_PROFILE_GEN, before_gen, cur_gen), changed) {
+    (Some(map), Some(ids)) => { for id in ids { row_cache_bounded_set(map, part_profile_gen_prefix(station) + id, (Some(cur_gen), "")) } }
+    (Some(map), None) => {
+      let prefix = part_profile_gen_prefix(station)
+      let gone : Array[String] = []
+      for k in map.keys() { if k.starts_with(prefix) { gone.push(k) } }
+      for k in gone { let _ = map.remove(k) }
+      row_cache_bounded_set(map, "s:" + station, (Some(cur_gen), ""))
+    }
+    (None, _) => ()
+  }
+}
+
+// A `profiles` list's objects by their text `id` (as `project_part` keys them), none where it is not a list or two
+// say the same `id` (SQLite's `->` reads the first, a parse keeps the last).
+fn profiles_by_id(v : Option[base_codec::Json]) -> Option[Map[String, base_codec::Json]] {
+  let ps = match v { Some(base_codec::Json::Arr(ps)) => ps; _ => return None }
+  let out : Map[String, base_codec::Json] = Map::new()
+  for p in ps {
+    match (p, base_codec::json_get(p, "id")) {
+      (base_codec::Json::Obj(_), Some(base_codec::Json::Str(id))) => {
+        if out.contains(id) { return None }
+        out.set(id, p)
+      }
+      _ => ()
+    }
+  }
+  Some(out)
+}
+
+/// The profiles' ids whose `profiles` part `next` changes from `prev` (added, removed or projected otherwise, as
+/// `same_part_value` compares them: one kept by reference costs nothing); `None` where that cannot be told (either not a
+/// list, or an `id` said twice), and every profile of the station is read again.
+fn changed_profile_ids(prev : Option[base_codec::Json], next : Option[base_codec::Json]) -> Option[Array[String]] {
+  let (was, now) = match (profiles_by_id(prev), profiles_by_id(next)) {
+    (Some(a), Some(b)) => (a, b)
+    _ => return None
+  }
+  let out : Array[String] = []
+  for id in was.keys() {
+    match (was.get(id), now.get(id)) {
+      (Some(a), Some(b)) if same_part_value(a, b) => ()
+      _ => out.push(id)
+    }
+  }
+  for id in now.keys() { if !was.contains(id) { out.push(id) } }
+  Some(out)
+}
+
+/// The stations whose `profiles` part is known made by this core of their overview as kept (`*`: every station's, as an
+/// open finds them), guarded by `station_part_profiles`' generation: a raw statement, a rollback or DDL on the table
+/// leaves none known, and a station is known again only once this core writes its part whole. Only where it is known
+/// may a write keep the profiles that did not change (`changed_profile_ids` compares the overview, not the part).
+let PART_PROFILES_CLEAN : String = "station_part_profiles_clean"
+
+/// Every station's `profiles` part known made of its overview: the projections just found made.
+fn station_part_profiles_clean_all(db : sql::Sql) -> Unit {
+  if db.is_read_only() { return }
+  let map : Map[String, (Option[Int64], String)] = Map::new()
+  map.set("*", (Some(1L), ""))
+  db.row_caches.set(PART_PROFILES_CLEAN, (db.table_generation("station_part_profiles"), map))
+}
+
+/// Whether `station`'s `profiles` part is known made by this core of its overview as kept (`PART_PROFILES_CLEAN`).
+fn profiles_part_clean(db : sql::Sql, station : String) -> Bool {
+  if db.is_read_only() { return false }
+  match db.row_caches.get(PART_PROFILES_CLEAN) {
+    Some((cached_gen, map)) if cached_gen == db.table_generation("station_part_profiles") => map.contains("*") || map.contains(station)
+    _ => false
   }
 }
