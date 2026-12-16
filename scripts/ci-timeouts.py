@@ -22,6 +22,7 @@ PION_WORKFLOWS = frozenset({
     "pion-station-main.yml",
     "pion-ui.yml",
     "pion-updater.yml",
+    "pion-launcher.yml",
     "pion-runner.yml",
     "pion-tui.yml",
     "pion-plugin-sdk.yml",
@@ -42,6 +43,7 @@ MAX_PION_WORKFLOW_SLOTS = {
     "pion-tui.yml": 1,
     "pion-wasm-vm.yml": 1,
     "pion-updater.yml": 3,
+    "pion-launcher.yml": 4,
     "pion-runner.yml": 4,
     "pion-station.yml": 11,       # 9 static (incl. pion-station-gate for merge_group/Ruleset) + 2 dynamic (gate-natives)
     "pion-station-main.yml": 22,  # 20 static (incl. station-host-linux-bin single host builder + pion-station-main-gate + temporary cutover gate station-host-rows-parity; drop back to 21 when Node is removed) + 2 dynamic (station-host-portable)
