@@ -102,6 +102,7 @@ BUILD_AND_GATES_EXACT = frozenset({
     "client/Cargo.lock",
     "scripts/native.ts",
     "scripts/wait-shell.sh",
+    "scripts/acquire-pipeline-natives.sh",
 })
 
 BUILD_AND_GATES_PREFIXES = (

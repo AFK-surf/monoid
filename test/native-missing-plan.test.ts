@@ -2913,3 +2913,108 @@ test("every Add-MpPreference in the workflows goes on when Defender is unavailab
   }
   assert.ok(n >= 10, `${n} Add-MpPreference`);
 });
+
+test("pipeline.yml plan gives a lone mesh the same dedicated job as a split build", { skip: process.platform === "win32" }, (t) => {
+  const run = nativesStep(t);
+  for (const event of ["pull_request", "merge_group"]) {
+    const { out } = run(event, { pion_station_need_e2e: "true" });
+    assert.deepEqual(JSON.parse(out.linux_host_matrix!).include, [
+      { target: "linux-x64", slot: "mesh", label: "linux-x64 · mesh", parts: "mesh:linux-x64" },
+    ]);
+  }
+});
+
+test("the mesh gate pins a late producer and never asks a session to build", { skip: process.platform === "win32" }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "gate-mesh-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sha = "a".repeat(40), head = "b".repeat(40), key = "c".repeat(24);
+  const asset = `mesh-linux-x64-${key}.tar.gz`, receipt = `natives-linux-x64-mesh-${sha}`;
+  const exe = (name: string, script: string) => writeFileSync(join(dir, name), "#!/usr/bin/env bash\nset -eu\n" + script, { mode: 0o755 });
+  exe("date", 'cat "$RUNNER_TEMP/time"');
+  exe("sleep", 'echo $(( $(cat "$RUNNER_TEMP/time") + $1 )) > "$RUNNER_TEMP/time"');
+  exe("timeout", 'shift 4; exec "$@"');
+  exe("gh", `
+echo "$*" >> "$RUNNER_TEMP/calls"
+case "$*" in
+  *pipeline.yml/runs*) echo "$RUNS" ;;
+  *runs/42/jobs*) echo "$JOBS" ;;
+  *runs/42/artifacts*)
+    if (( $(date +%s) * 1000 >= READY_MS )); then echo "$ARTS"; else echo '{"artifacts":[]}'; fi ;;
+  "run download 42 -R org/repo -n ${receipt} -D "*) ;;
+  *) exit 2 ;;
+esac`);
+  exe("node", `
+echo "$*" >> "$RUNNER_TEMP/calls"
+case "$*" in
+  "scripts/native.ts key mesh linux-x64") echo ${key} ;;
+  "scripts/native.ts missing mesh:linux-x64") if [[ "$PUBLISHED" != yes ]]; then echo mesh:linux-x64; fi ;;
+  "scripts/native.ts ensure --outbox "*" mesh:linux-x64") echo local > "$4/${asset}" ;;
+  "scripts/native-handoff.mjs get "*" ${sha} --targets linux-x64")
+    [[ "$GET" != fail ]] || exit 4
+    if [[ "$GET" == ok ]]; then echo archive > "$3/${asset}"; else echo wrong > "$3/wrong.tar.gz"; fi ;;
+  "scripts/native.ts fetch mesh linux-x64") [[ "$PUBLISHED" == yes || -s "$STILLFAIL_NATIVE_INBOX/${asset}" ]] ;;
+  *) exit 3 ;;
+esac`);
+  const repo = "org/repo", event = "pull_request";
+  const run = { id: 42, event, head_sha: head, head_repository: { full_name: repo } };
+  const runs = (patch = {}) => JSON.stringify({ workflow_runs: [{ ...run, ...patch }] });
+  const jobs = (status: string, name = "natives-build-linux (linux-x64 · mesh)") =>
+    JSON.stringify({ jobs: [{ name, status: ["queued", "in_progress"].includes(status) ? status : "completed",
+      conclusion: ["queued", "in_progress"].includes(status) ? null : status }] });
+  const pending = { run_id: "42", sha, key };
+  function invoke(mode: "gate" | "restore", env: Record<string, string> = {}, files: Record<string, string> = {}, ok = true) {
+    const tmp = mkdtempSync(join(dir, "job-")), out = join(tmp, "gate"), inbox = join(tmp, "inbox");
+    mkdirSync(out); mkdirSync(inbox);
+    for (const [name, contents] of Object.entries(files)) writeFileSync(join(out, name), contents);
+    writeFileSync(join(tmp, "calls"), "");
+    writeFileSync(join(tmp, "time"), mode === "gate" ? "26" : "180");
+    const result = spawnSync("bash", ["scripts/acquire-pipeline-natives.sh", `--${mode}-mesh`, out, mode === "gate" ? "160" : "235"], {
+      cwd: root, encoding: "utf8", timeout: 10000,
+      env: { ...process.env, PATH: dir + ":" + process.env.PATH, RUNNER_TEMP: tmp, STILLFAIL_NATIVE_INBOX: inbox,
+        GITHUB_REPOSITORY: repo, GITHUB_SHA: sha, PIPELINE_HEAD_SHA: head, GITHUB_REF: "refs/pull/1/merge", GITHUB_EVENT_NAME: event,
+        RUNS: runs(), JOBS: jobs("in_progress"), READY_MS: "186390", GET: "ok", PUBLISHED: "no",
+        ARTS: JSON.stringify({ artifacts: [{ name: receipt, expired: false }] }), ...env },
+    });
+    const calls = readFileSync(join(tmp, "calls"), "utf8");
+    assert.equal(result.signal, null);
+    assert.equal(result.status === 0, ok, `${JSON.stringify(env)} ${result.stderr} ${calls}`);
+    if (mode === "restore") assert.doesNotMatch(calls, /ensure/);
+    return { calls, out, inbox };
+  }
+  // The receipt arrives 26.39 seconds after the original ensure deadline. Advance a fake clock across both jobs.
+  const first = invoke("gate");
+  assert.match(first.calls, new RegExp("head_sha=" + head));
+  assert.doesNotMatch(first.calls, /ensure/);
+  const late = { "pending.json": readFileSync(join(first.out, "pending.json"), "utf8") };
+  assert.deepEqual(JSON.parse(late["pending.json"]), pending);
+  const second = invoke("restore", {}, late);
+  assert.match(second.calls, /native.ts fetch mesh linux-x64/);
+  assert.equal(readFileSync(join(second.inbox, asset), "utf8"), "archive\n");
+  const mq = { GITHUB_EVENT_NAME: "merge_group", PIPELINE_HEAD_SHA: sha, GITHUB_REF: "refs/heads/gh-readonly-queue/main/test",
+    RUNS: runs({ event: "merge_group", head_sha: sha }), READY_MS: "0" };
+  assert.ok(existsSync(join(invoke("gate", mq).out, asset)));
+  invoke("restore", {}, { [asset]: "archive" });
+  for (const env of [
+    { RUNS: '{"workflow_runs":[]}' }, { RUNS: runs({ head_sha: sha }) }, { RUNS: runs({ head_repository: { full_name: "fork/repo" } }) },
+    { RUNS: runs({ conclusion: "skipped" }) }, { JOBS: jobs("queued") }, { JOBS: jobs("skipped") }, { JOBS: "bad JSON" },
+    { JOBS: jobs("in_progress", "natives-build-linux (linux-x64)") }, { GITHUB_REF: "refs/heads/main" }, { GITHUB_EVENT_NAME: "workflow_dispatch" },
+  ]) assert.match(invoke("gate", env).calls, /ensure --outbox/);
+  for (const status of ["cancelled", "failure"]) {
+    invoke("gate", { JOBS: jobs(status) }, {}, false);
+    invoke("restore", { JOBS: jobs(status) }, late, false);
+    invoke("restore", { JOBS: jobs(status), PUBLISHED: "yes" }, late);
+  }
+  for (const patch of [{ key: "d".repeat(24) }, { sha: head }, { run_id: "43" }, { run_id: "" }]) {
+    invoke("restore", {}, { "pending.json": JSON.stringify({ ...pending, ...patch }) }, false);
+  }
+  for (const GET of ["fail", "wrong"]) {
+    invoke("gate", { ...mq, GET }, {}, false);
+    invoke("restore", { GET }, late, false);
+  }
+  invoke("restore", { READY_MS: "999999" }, late, false);
+  invoke("restore", { ARTS: JSON.stringify({ artifacts: [{ name: receipt.replace(sha, head), expired: false }] }) }, late, false);
+  invoke("restore", {}, {}, false);
+  invoke("restore", {}, { "built.txt": "" }, false);
+  invoke("restore", { PUBLISHED: "yes" }, { "built.txt": "" });
+  assert.ok(existsSync(join(invoke("gate", { JOBS: jobs("success"), READY_MS: "999999" }).out, "pending.json")));
+});

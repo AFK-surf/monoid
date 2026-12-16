@@ -1167,3 +1167,18 @@ test("sparse checkouts include local actions and the modules their jobs run", ()
   }
   assert.deepEqual([...missing], []);
 });
+
+test("both session gates restore mesh before tests and reject a skipped planned matrix", () => {
+  const matrix = jobBlock(pionStation, "gate-natives");
+  assert.match(matrix, /needs: \[pion-unit\]/);
+  assert.match(matrix, /deadline=\$\(\(JOB_END - 15\)\)/);
+  assert.match(matrix, /acquire-pipeline-natives\.sh --gate-mesh "\$out" "\$deadline"/);
+  for (const job of ["gate-w8-sessions-1", "gate-w7-w8-sessions"]) {
+    const block = jobBlock(pionStation, job);
+    assert.match(jobIf(block), /needs\.gate-natives\.result == 'skipped' && needs\.pion-unit\.outputs\.gate_natives_matrix == '\{"include":\[\]\}'/);
+    assert.match(block, /deadline=\$\(\(JOB_START_EPOCH \+ 75\)\)/);
+    assert.match(block, /with-timeout\.sh "@\$deadline" bash scripts\/acquire-pipeline-natives\.sh --restore-mesh "\$RUNNER_TEMP\/gate-natives-mesh" "\$deadline"/);
+    assert.ok(block.indexOf("--restore-mesh") < block.indexOf("native.ts run mesh"));
+  }
+  assert.match(jobBlock(pionStation, "pion-station-gate"), /"\$PLAN_GATE_NATIVES" = "true" \] && \[ "\$RES_GATE_NATIVES" != "success"/);
+});
