@@ -50,7 +50,7 @@ fn mp_message(i : Int) -> (String, codec::Json) {
 ///|
 /// A Tester `w` wide holding message `m` in a markdown_node 16 in from each side, shown once `on` says so; its host
 /// shaping off its frames' thread too (Tester::detached_shaper), a frame drawn.
-fn mp_tester(w : Double, m : (String, codec::Json), on : signals::Signal[Bool]) -> ui::Tester {
+fn mp_tester(w : Double, m : (String, codec::Json), on : signals::Signal[Bool], chat_title? : (String) -> Option[String], chat_agents? : (String) -> Array[(String, String)]) -> ui::Tester {
   let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=w, h=1200.0, platform=0, loc="src/controls/md_prewarm_specs_wbtest.pion:1@ui")
   t.detached_shaper(true)
   ui::set_view_app(fn(root) {
@@ -59,7 +59,7 @@ fn mp_tester(w : Double, m : (String, codec::Json), on : signals::Signal[Bool]) 
     root.show(fn() { on.get() }, fn(slot) {
       slot.box(fn(b) {
         b.padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/controls/md_prewarm_specs_wbtest.pion:3@ui") |> ignore
-        markdown_node(b, fn() { m.0 }, tree=fn() { Some(m.1) }, loc="src/controls/md_prewarm_specs_wbtest.pion:4@ui") |> ignore
+        markdown_node(b, fn() { m.0 }, tree=fn() { Some(m.1) }, chat_title?=chat_title, chat_agents?=chat_agents, loc="src/controls/md_prewarm_specs_wbtest.pion:4@ui") |> ignore
       }, loc="src/controls/md_prewarm_specs_wbtest.pion:5@ui")
       |> ignore
     }, loc="src/controls/md_prewarm_specs_wbtest.pion:6@ui")
@@ -353,4 +353,38 @@ test "markdown glyph origins match the drawn words at fractional display density
     p.close()
     t.dispose()
   }
+}
+
+///|
+test "bare and labeled chat links in prose reuse the paragraph drawn with the chat title and agents" {
+  let a = "https://app.still.fail/o/workspace/station/c-a"
+  let b = "https://app.still.fail/o/workspace/station/c-b"
+  let link = fn(href : String, label : String, bare : Bool) {
+    codec::Json::Array([mp_s("a"), codec::Json::Array([mp_s(label)]), mp_obj([
+      ("href", mp_s(href)), ("bare", if bare { codec::Json::True } else { codec::Json::False }),
+      ("to", mp_obj([("chat", codec::Json::True)])),
+    ])])
+  }
+  let tree = codec::Json::Array([codec::Json::Array([mp_s("p"), codec::Json::Array([
+    mp_s("See "), link(a, a, true), mp_s(" and "), link(b, "release notes", false),
+  ])])])
+  let title = fn(_ : String) { Some("Build report") }
+  let agents = fn(_ : String) { [("anthropic", "claude"), ("gemini", "agy")] }
+  let on = signals::signal(false)
+  let t = mp_tester(390.0, ("See both reports", tree), on, chat_title=title, chat_agents=agents)
+  if !md_piece_prewarm_specs("See both reports", Some(tree), max_w=358.0).is_empty() {
+    panic("chat links without metadata must still skip prewarm")
+  }
+  let specs = md_piece_prewarm_specs("See both reports", Some(tree), max_w=358.0, chat_title=title, chat_agents=agents)
+  let p = ui::RichPrewarmer::new_inline()
+  if specs.length() != 1 || p.submit(specs) <= 0 { panic("expected one chat paragraph") }
+  for _ in 0..<16 { if p.pending() == 0 { break }; p.drain() |> ignore }
+  let before = hostapi::test_shape_detached_calls()
+  on.set(true)
+  t.draw()
+  let drawn = mp_drawn_specs()
+  if drawn.length() != 1 || !drawn[0].0.contains("Build report") || !drawn[0].0.contains("release notes") { panic("chat links drawn with their labels") }
+  if hostapi::test_shape_detached_calls() != before || p.pending() != 0 { panic("chat paragraph shaped again on display") }
+  p.close()
+  t.dispose()
 }
