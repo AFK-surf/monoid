@@ -53,11 +53,21 @@ test "Chat rows keep their bindings asleep across working updates" {
     update("state", 8, sfbase::ChatView::{ ..cv.get(), state: Some(("Reading", "", "Reading")) })
     update("append", 38, sfbase::ChatView::{ ..cv.get(), messages: collections::arr_concat(rows, [msg(21)]) })
     update("projects", 50, sfbase::ChatView::{ ..cv.get(), projects: true })
-    update("agent", 22, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..a, key: "late", status: "idle" }] })
-    update("removed", 22, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0]] })
+    // Only cp19 names Late. Joining or leaving costs 5 to 7 bindings even in the taller windows.
+    update("agent", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..a, key: "late", status: "idle" }] })
+    update("removed", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0]] })
     update("hide", 50, sfbase::ChatView::{ ..cv.get(), projects: false })
-    update("agent", 22, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..a, key: "late", status: "idle" }] })
-    update("empty", 22, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..a, key: "", status: "idle" }] })
+    update("agent", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..a, key: "late", status: "idle" }] })
+    update("empty", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..a, key: "", status: "idle" }] })
+    t.run_for(1000.0)
+    let first = msg(22)
+    let joined = sfbase::Agent::{ ..a, key: "new", status: "idle" }
+    let reply = sfbase::Message::{ ..first, by: sfbase::By::{ ..first.by, name: "Newcomer", agent: joined.key } }
+    let next = sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], joined], messages: collections::arr_concat(cv.get().messages, [reply]) }
+    cv.set(next)
+    entries.set(sfbase::entries_of(next))
+    t.frame()
+    if t.query(.Link, label="Newcomer") is None { panic("missing agent link on the first frame of its first message") }
     t.dispose()
   }
   cp_reset()
@@ -92,6 +102,11 @@ test "Chat rows share status only within the same station and session" {
   }
   cv.set(initial)
   if w.read(status) != (false, false, false) { panic("status did not reset") }
+  let key = sfbase::chat_move_key(body_ref.station, body_ref.session)
+  sfbase::acting.doing.put(key, true)
+  if w.read(status) != (false, false, true) { panic("pending move did not reach the row") }
+  sfbase::acting.doing.remove(key)
+  if w.read(status) != (false, false, false) { panic("row still moving after the request ended") }
   w.stop()
   t.dispose()
   cp_reset()

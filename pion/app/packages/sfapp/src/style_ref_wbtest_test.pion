@@ -80,38 +80,40 @@ test "styles: the lock's waiting page, every state, drawn as before" {
   // invar 1427771f (Ctx::blink_look) keeps the hidden Android caret at zero alpha at 500 ms (+141 bytes).
   // Invar 96a2957a: finding and checking draw two analytic kind 10 arcs for the spinner.
   // Wide lists now use format 6 for the arc center and radius.
+  // Removing narrow_shell's duplicate full-screen ground drops only instance 0 (201 bytes in light, 205 in dark).
+  // All other instance lines and the entire wide draw lists match byte for byte.
   inspect_eq((out.to_string()).to_string(), (
-    #|waiting narrow 20438:e47bbf1c
+    #|waiting narrow 20237:bd91fbc
     #|waiting wide 14772:f1c6a7ed
-    #|waiting-dark narrow 20360:5fe0f5c9
+    #|waiting-dark narrow 20155:6b8481
     #|waiting-dark wide 14712:748710e4
-    #|finding narrow 19761:e21710b6
+    #|finding narrow 19560:ca854596
     #|finding wide 16619:730b2dad
-    #|finding-dark narrow 19639:fd7374c1
+    #|finding-dark narrow 19434:fa8117a9
     #|finding-dark wide 16515:95a4eda4
-    #|code narrow 20347:9c90b41c
+    #|code narrow 20146:676b677c
     #|code wide 14749:25519e4a
-    #|code-dark narrow 20224:24d8db2f
+    #|code-dark narrow 20019:ad2aa8a7
     #|code-dark wide 14644:7fbae399
-    #|wrong narrow 20990:f6993e1
+    #|wrong narrow 20789:50a5a541
     #|wrong wide 15210:5c316979
-    #|wrong-dark narrow 20822:d7804096
+    #|wrong-dark narrow 20617:76e3781e
     #|wrong-dark wide 15060:e79818c4
-    #|checking narrow 17163:d387f34c
+    #|checking narrow 16962:b6c5e96c
     #|checking wide 14517:f6ed23b0
-    #|checking-dark narrow 17076:96632d33
+    #|checking-dark narrow 16871:4366fb7b
     #|checking-dark wide 14448:7c45fc7
-    #|none narrow 23839:8682b350
+    #|none narrow 23638:ecbc52b0
     #|none wide 17281:570471d6
-    #|none-dark narrow 23725:5f8edc0d
+    #|none-dark narrow 23520:bc292035
     #|none-dark wide 17185:f7b48f75
-    #|failed narrow 13423:7a3d6376
+    #|failed narrow 13222:52d30e16
     #|failed wide 9631:8f0f5c24
-    #|failed-dark narrow 13369:53656463
+    #|failed-dark narrow 13164:5330df4b
     #|failed-dark wide 9595:a7263175
-    #|nocode narrow 20438:e47bbf1c
+    #|nocode narrow 20237:bd91fbc
     #|nocode wide 14772:f1c6a7ed
-    #|nocode-dark narrow 20360:5fe0f5c9
+    #|nocode-dark narrow 20155:6b8481
     #|nocode-dark wide 14712:748710e4
     #|
 
@@ -176,16 +178,18 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // invar 657903d1 (nav_stack View::moved_by) removes one float32 ULP of rounding from 20 narrow station bar x positions.
   // Invar e8a47229 repacks narrow A8 atlas tiles. Only kind 11 UV slots 12 and 13 change.
   // The shorter archive label changes the settings list and the sidebar drawn beside its pages.
+  // Removing narrow_shell's duplicate full-screen ground drops only instance 0 (201 bytes in light, 205 in dark).
+  // All other instance lines and the entire wide draw lists match byte for byte.
   inspect_eq((out.to_string()).to_string(), (
-    #|settings narrow 40077:2012da37
-    #|station narrow 76943:bc5c3afb
-    #|me-reading narrow 33770:d1aa4ed0
+    #|settings narrow 39876:1aad28d7
+    #|station narrow 76742:da1addb
+    #|me-reading narrow 33569:95dbfd30
     #|settings wide 57516:479c3891
     #|station wide 85532:e93343fb
     #|me-reading wide 51290:b456e34f
-    #|settings-dark narrow 40070:59c8b987
-    #|station-dark narrow 76651:d48c277a
-    #|me-reading-dark narrow 33847:32099df9
+    #|settings-dark narrow 39865:49754a5f
+    #|station-dark narrow 76446:35de0702
+    #|me-reading-dark narrow 33642:646aa201
     #|settings-dark wide 57116:1c25fb8c
     #|station-dark wide 84959:431210c8
     #|me-reading-dark wide 51021:b089ee27
