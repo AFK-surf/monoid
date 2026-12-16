@@ -342,6 +342,7 @@ async function applyHere(
   lead: LeadAction | null,
   mirrorCaller: string,
   skipMirrorStation = "",
+  by?: string,
 ): Promise<{ text: string; target: string; title: string | null; link: string | null; leadChanged: boolean }> {
   const row = hub.store.getSession(targetKey);
   if (!row) throw new Error(`unknown session ${targetKey}`);
@@ -365,7 +366,7 @@ async function applyHere(
         else if (matching.length > 1) throw new Error(`model ${next.model} runs on multiple runtimes (${matching.join(", ")}): pass runtime`);
       }
     }
-    await configure(hub, targetKey, next, "en");
+    await configure(hub, targetKey, next, "en", false, by);
   }
   let leadChanged = false;
   const targetLink: string | null = hub.link(targetKey) ?? null;
@@ -440,7 +441,7 @@ export async function chatConfigure(hub: Hub, key: string, args: Args): Promise<
     } else if (forMode === "me") {
       lead = { mode: "me", parentStation: "", parent: key, parentTitle: null };
     }
-    return (await applyHere(hub, targetKey, change, lead, key)).text;
+    return (await applyHere(hub, targetKey, change, lead, key, "", `agent:${key}`)).text;
   }
   const call = peersOf(hub, key);
   if (!call) throw new Error("other stations cannot be reached from this one yet");
@@ -574,5 +575,7 @@ export async function configureForPeer(hub: Hub, request: Json, ws: string | nul
   }
   const change = parsePeerChange(request?.change);
   const lead = parsePeerLead(request?.lead, peer);
-  return applyHere(hub, targetKey, change, lead, targetKey, peer);
+  const caller = typeof request?.session === "string" ? request.session.trim() : "";
+  const by = peer !== "" ? (caller !== "" ? `agent:${peer}/${caller}` : `agent:${peer}`) : (caller !== "" ? `agent:${caller}` : "agent");
+  return applyHere(hub, targetKey, change, lead, targetKey, peer, by);
 }

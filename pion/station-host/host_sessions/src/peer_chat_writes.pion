@@ -373,7 +373,7 @@ fn peer_configure_at(
     let before = describe(db,key_j)?
     let before_run = run_shown_from_db(db,key,cfg)?
     if change is Null && lead is Null {
-      return Ok((before,false,ConfigureEffect::{ before: before_run, after: before_run, updated: false, afresh_only: false }))
+      return Ok((before,false,ConfigureEffect::{ before: before_run, after: before_run, updated: false, afresh_only: false, by: "", afresh: None }))
     }
     if !(change is Null) && !(change is Obj(_)) { return Err(reject("change must be an object")) }
     if !(lead is Null) && !(lead is Obj(_)) { return Err(reject("lead must be an object")) }
@@ -400,10 +400,18 @@ fn peer_configure_at(
     let after = describe(db,key_j)?
     let after_run = run_shown_from_db(db,key,cfg)?
     let non_afresh = has_non_afresh_change(parsed_change)
+    let peer_caller = field(ask, "session").trim()
+    let peer_by = if peer != "" {
+      if peer_caller != "" { "agent:" + peer + "/" + peer_caller } else { "agent:" + peer }
+    } else if peer_caller != "" {
+      "agent:" + peer_caller
+    } else {
+      "agent"
+    }
     Ok((
       base_codec::json_obj([("updated",base_codec::json_bool(change is Obj(_) || changed)),("before",before),("after",after)]),
       changed,
-      ConfigureEffect::{ before: before_run, after: after_run, updated: non_afresh, afresh_only: parsed_change.is_some() && !non_afresh },
+      ConfigureEffect::{ before: before_run, after: after_run, updated: non_afresh, afresh_only: parsed_change.is_some() && !non_afresh, by: peer_by, afresh: match parsed_change { Some(c) => base_codec::json_get(c, "afresh"); None => None } },
     ))
   })?
   if lead_changed { on_lead(key,field(lead,"mode"),previous) }
@@ -411,6 +419,9 @@ fn peer_configure_at(
     after_session_configured_with(w_opt,db_conn,owner,key,eff,now,now_switch=false,on_compact=on_compact,on_deliver=on_deliver,on_resume=on_resume)
   } else if change is Obj(_) || lead_changed {
     told_session(owner,key)
+    if eff.afresh_only {
+      match w_opt { Some(w) => emit_session_configured_log(w, key, eff); None => () }
+    }
   }
   let sess_title = match db_conn.first("SELECT title FROM sessions WHERE key=?1",[key_j])? { Some(sr) => text_column(sr,"title"); None => "" }
   let effective_title = optional(text_column(thread,"title")).unwrap_or(sess_title)

@@ -419,7 +419,7 @@ export function connectEdits(deps: ConnectEditDeps) {
       else connects.push(next);
     });
     if (hub !== undefined && follow.session !== undefined && follow.run !== undefined) {
-      await configure(hub, follow.session, follow.run, r.lang);
+      await configure(hub, follow.session, follow.run, r.lang, false, idOf(r.viewer));
       log.info("admin", "single-session connect's session follows its run", { connect: id, session: follow.session });
     }
     return overview(r);

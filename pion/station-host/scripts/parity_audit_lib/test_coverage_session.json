@@ -510,6 +510,23 @@
       "bugs_fixed": [],
       "missing_assertions": [],
       "notes": "Host unit tests cover files and Markdown links, held sends, validated member uploads, busy and expired work, cache reuse and retry, and upload aliases. Node tests its two workers, time slices and copying results before late hashes finish. Pion tests WaitPool deadlines and cancellation. The checks cover each implementation in process."
+    },
+    {
+      "ts_file": "station/test/session-settings-log.test.ts",
+      "status": "ported_new",
+      "pion_tests": [
+        {
+          "file": "pion/station-host/host_sessions/src/configure_log_test.pion",
+          "test": "cfglog: configure_settings_db records operator email and pinned state on the single session changed log"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/configure_log_test.pion",
+          "test": "cfglog: local and peer chat_configure attribute changes to the calling agent session"
+        }
+      ],
+      "bugs_fixed": [],
+      "missing_assertions": [],
+      "notes": "Verified single-line hub session settings logging with operator by and pinned state for member settings, afresh-only writes, and agent chat_configure, plus email scrubbing in OTLP log export."
     }
   ]
 }
