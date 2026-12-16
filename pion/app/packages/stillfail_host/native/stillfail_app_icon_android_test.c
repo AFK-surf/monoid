@@ -6,6 +6,7 @@
 // any C compiler and a JDK's `jni.h`, e.g. `cc -Wall -Wextra -Werror -std=c11 -fsanitize=address,undefined
 // -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/<os>" pion/app/packages/stillfail_host/native/stillfail_app_icon_android_test.c
 // -lpthread` (one line; CI: `pion-ui-check`).
+#define _POSIX_C_SOURCE 200809L
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
