@@ -125,7 +125,7 @@ fn side_bar_look_node(on_tape : Bool) -> ui::Style {
     let under = if comma { sf::hairline_h } else { 0.0 }
     // (in Comma's look its first tab as far in from the panel's line at its start as from the bar's top: the line's
     // width, then the room over and under a tab in the bar's height under its own line)
-    let start = if comma { sf::hairline_h + (sf::wide_bar_h() - sf::hairline_h - sf::side_tab_side) / 2.0 } else { side_bar_start }
+    let start = if comma { sf::comma_surface_edge_w + (sf::wide_bar_h() - sf::hairline_h - sf::side_tab_side) / 2.0 } else { side_bar_start }
     side_bar_look().then(ui::style(h=.Fixed(bar_h), pl=sf::room_of(start), pt=sf::room_of(over), pb=sf::room_of(under), pr=sf::room_of(sf::window_end_in(side_bar_end, roots=ui::tree_corner_roots_now(), bare=true))))
   }
 }

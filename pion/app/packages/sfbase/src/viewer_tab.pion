@@ -818,7 +818,7 @@ fn tab_tools_node(row : view::View, src : Source, vw : Viewer, full : Option[() 
   .says(.Is(Some(view::said(.Toolbar, label=vw.file.name))), loc="src/sfbase/viewer_tab.pion@stillfail")
   |> ignore
   let ink = fn() { sf::page_viewer_ink() }
-  let corner : view::Live[Double] = .Is(sf::tool_side / 2.0)
+  let corner : view::Live[Double] = .Is(sf::icon_key_corner(sf::tool_side / 2.0))
   // its name and the line about it, giving way to the tools
   row.box(fn(f) {
     f

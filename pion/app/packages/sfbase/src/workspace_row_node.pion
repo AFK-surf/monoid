@@ -71,7 +71,7 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
         sf::hover_ground_node(r, extra=checked, lit=Some(fn() { sf::lit_in_node(r) }))
         c
       } else {
-        r.concentric_radius(fn() { sf::card_corner })
+        r.concentric_radius(fn() { sf::look_corner(sf::card_corner) })
       }
       sf::pressed_box_node(r, press, corner, .Button, label, selected=fn() { Some(checked()) }, loc="src/sfbase/workspace_row_node.pion@stillfail")
       // (under a finger that opened the list and slid onto it: lit as a pointer's press lights it, to its corners)

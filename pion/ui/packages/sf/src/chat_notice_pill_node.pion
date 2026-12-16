@@ -491,7 +491,7 @@ pub fn news_card_node(parent : view::View, icon : String, title : () -> String, 
           place.over(.Is(true), loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
           place.box(made_for=loc, fn(x) {
             style_node(x, fn() { news_card_close() }, loc="src/controls/chat_notice_pill_node.pion@ui")
-            rippled_node(loc=loc, x, gone, news_card_close_side / 2.0, said)
+            rippled_node(loc=loc, x, gone, icon_key_corner(news_card_close_side / 2.0), said)
             icon_node(x, "close", 16.0, .By(fn() { theme().p.muted }), loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
             // (over it)
             tip_node(tips, x, said, side=view::Side::Top) |> ignore

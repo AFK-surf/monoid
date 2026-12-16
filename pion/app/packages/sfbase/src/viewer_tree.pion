@@ -1779,7 +1779,7 @@ fn image_head(h : view::View, src : Source, vw : Viewer, stage : () -> (Double, 
       // (its tools; marking, marking's actions in their place; hidden while upgrading so the narrow head bar keeps progress whole)
       row.show(fn() { !marked() && !vw.upgrading() }, fn(r) {
         r.row(.Is(true), loc="src/sfbase/viewer_tree.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/viewer_tree.pion@stillfail").gap(.Is(sf::keys_apart()), loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
-        image_tools(r, src, vw, ink, .Is(sf::tool_side / 2.0), tips, seg_most=fn() {
+        image_tools(r, src, vw, ink, .Is(sf::icon_key_corner(sf::tool_side / 2.0)), tips, seg_most=fn() {
           let w = stage().0
           if w <= 640.0 {
             Some(sf::dmax(96.0, w - 216.0))

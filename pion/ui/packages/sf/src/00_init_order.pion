@@ -614,7 +614,7 @@ let news_card_close_side : Double = 32.0
 
 // origin: chat_notice_pill_node.mbt:532:1:35:35
 fn news_card_close() -> ui::Style {
-  css_kept(25, "w=S8 h=S8 radius=Full align=ACenter justify=JCenter")
+  style_kept(25, fn() { ui::css("w=S8 h=S8 align=ACenter justify=JCenter").then(ui::style(radius=icon_key_radius())) })
 }
 
 // origin: check_node.mbt:97:1:27:27
@@ -838,22 +838,22 @@ fn dt_body_row_plain() -> ui::Style {
 
 // origin: data_table_node.mbt:661:1:42:42
 fn dt_sort_btn_card_start() -> ui::Style {
-  css_kept(43, "row px=S1_5 gap=S0_5 align=ACenter justify=JStart radius=Full")
+  style_kept(43, fn() { ui::css("row px=S1_5 gap=S0_5 align=ACenter justify=JStart").then(ui::style(radius=word_key_radius())) })
 }
 
 // origin: data_table_node.mbt:665:1:40:40
 fn dt_sort_btn_card_end() -> ui::Style {
-  css_kept(44, "row px=S1_5 gap=S0_5 align=ACenter justify=JEnd radius=Full")
+  style_kept(44, fn() { ui::css("row px=S1_5 gap=S0_5 align=ACenter justify=JEnd").then(ui::style(radius=word_key_radius())) })
 }
 
 // origin: data_table_node.mbt:669:1:43:43
 fn dt_sort_btn_plain_start() -> ui::Style {
-  css_kept(45, "row px=S1 py=S0_5 gap=S0_5 align=ACenter justify=JStart radius=Full")
+  style_kept(45, fn() { ui::css("row px=S1 py=S0_5 gap=S0_5 align=ACenter justify=JStart").then(ui::style(radius=word_key_radius())) })
 }
 
 // origin: data_table_node.mbt:673:1:41:41
 fn dt_sort_btn_plain_end() -> ui::Style {
-  css_kept(46, "row px=S1 py=S0_5 gap=S0_5 align=ACenter justify=JEnd radius=Full")
+  style_kept(46, fn() { ui::css("row px=S1 py=S0_5 gap=S0_5 align=ACenter justify=JEnd").then(ui::style(radius=word_key_radius())) })
 }
 
 // origin: data_table_node.mbt:677:1:36:36
@@ -1056,7 +1056,7 @@ let card_button_side : Double = 22.0
 
 // origin: files.mbt:221:1:35:35
 fn card_button_box() -> ui::Style {
-  style_kept(60, fn() { ui::style(w=.Fixed(card_button_side), h=.Fixed(card_button_side), radius=.Full, align=.ACenter, justify=.JCenter) })
+  style_kept(60, fn() { ui::style(w=.Fixed(card_button_side), h=.Fixed(card_button_side), radius=icon_key_radius(), align=.ACenter, justify=.JCenter) })
 }
 
 // origin: files.mbt:235:1:35:35
@@ -8258,7 +8258,7 @@ pub let menu_row_end : ui::Style = ui::style(mr=room(paint::capsule_in(menu_row_
 
 // origin: menu_node.mbt:1541:1:32:32
 fn menu_end_box() -> ui::Style {
-  style_kept(433, fn() { ui::css("w=S6 h=S6 radius=Full align=ACenter justify=JCenter").then(menu_row_end) })
+  style_kept(433, fn() { ui::css("w=S6 h=S6 align=ACenter justify=JCenter").then(ui::style(radius=icon_key_radius())).then(menu_row_end) })
 }
 
 // origin: tokens.mbt:2997:5:33:33

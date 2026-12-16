@@ -331,7 +331,7 @@ fn remote_row_node(parent : view::View, src : sfbase::Source, ws : () -> String,
         .width(.Is(Some(row_key_side)), loc="src/sfpages/remote_node.pion@stillfail")
         .height(.Is(Some(row_key_side)), loc="src/sfpages/remote_node.pion@stillfail")
         // (Comma's look: its icon key's corner, no circle)
-        .radius(.By(fn() { sf::icon_key_corner(1.0e6) }), loc="src/sfpages/remote_node.pion@stillfail")
+        .radius(.By(fn() { sf::icon_key_corner(row_key_side / 2.0) }), loc="src/sfpages/remote_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_node.pion@stillfail")
         .lies_along(.Is(.Middle), loc="src/sfpages/remote_node.pion@stillfail")
         |> ignore

@@ -1380,6 +1380,8 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
   } else {
     panel_row_corner(at, out)
   }
+  // (the corner it is drawn with, its press's too: one place)
+  let drawn = if in_panel is Option::None { corner } else { look_corner(corner) }
   parent.box(made_for=loc, fn(r) {
     r
     .row(.Is(true), loc="src/controls/page_node.pion@ui")
@@ -1389,7 +1391,7 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
     // both across its middle; at its top, a tile shorter than its words stood off the row's middle, the user,
     // 2026-11-08: 「workspace 怎么不居中」)
     .padding(.Is(if lead is .LeadTile(_) { (side, corner_inset, side, corner_inset) } else { (side, text_in, side, text_in) }), loc="src/controls/page_node.pion@ui")
-    .radius(.Is(if in_panel is Option::None { corner } else { look_corner(corner) }), loc="src/controls/page_node.pion@ui")
+    .radius(.Is(drawn), loc="src/controls/page_node.pion@ui")
     .min_height(.By(fn() { Some(theme().items.least) }), loc="src/controls/page_node.pion@ui")
     .lines_up(.By(fn() { Some(if under() && !(lead is .LeadTile(_)) && !face { view::Along::Start } else { .Middle }) }), loc="src/controls/page_node.pion@ui")
     |> ignore
@@ -1401,7 +1403,7 @@ fn link_row_made(parent : view::View, title : () -> String, pressed_by : (view::
       // (busy / disabled: pressed none)
       // Install the row's tap and ripple before an opener sets its drag handler.
       let mut pressed = fn() { }
-      pressed_node(r, fn() { if !off() { pressed() } }, .Is(corner), said_role, fn() { said_with(title(), if said_value { value() } else { "" }) }, loc="src/controls/page_node.pion@ui")
+      pressed_node(r, fn() { if !off() { pressed() } }, .Is(drawn), said_role, fn() { said_with(title(), if said_value { value() } else { "" }) }, loc="src/controls/page_node.pion@ui")
       pressed = pressed_by(r)
       // (bound only where it can be busy or disabled: every other row's press as pressed_node's, nothing more bound)
       if busy is Some(_) || disabled is Some(_) {
@@ -2352,7 +2354,8 @@ pub fn read_words_node(parent : view::View, words : () -> String, style : () -> 
 
 ///|
 fn round_key_node_by(parent : view::View, icon : String, label : () -> String, press : (view::View) -> Unit, side : Double, icon_size : Double, ink : () -> Int64, opener : Option[Opener], icon_now : Option[() -> String], loc : String, comma_corner? : Double) -> view::View {
-  let corner = if comma_look_set.untracked() { comma_corner.unwrap_or(if side >= pg_back_pill_h { comma_control_corner } else { comma_menu_row_corner }) } else { side / 2.0 }
+  // (in Comma's look a key of an icon, any size: radius-sm, Button's iconOnly)
+  let corner = if comma_look_set.untracked() { comma_corner.unwrap_or(comma_icon_key_corner) } else { side / 2.0 }
   let look = fn(k : view::View, go : () -> Unit) {
     k
     .width(.Is(Some(side)), loc="src/controls/page_node.pion@ui")
