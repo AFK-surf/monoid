@@ -12,7 +12,7 @@ import "view"
 
 // still.fail's design system (still.fail web/ui: styles/tokens.css.ts, the values
 // in web/src/styles/global.css.ts, the phone's in mobile/styles/root.css.ts),
-// for mbui: its colours, type and measures, said once here, so a view built
+// for Invar: its colours, type and measures, said once here, so a view built
 // with them looks as still.fail's own pages do.
 //
 // One palette on every screen and with either input (the phone's, as the Android app: warm paper, white cards on it,
@@ -176,10 +176,10 @@ pub struct Items {
 ///|
 /// The corner ladder, all there is of a corner's numbers: the few corners nested things are round by, outermost first,
 /// each the one before it concentric in it, so to change them is to change this and the insets, and all follows (the
-/// rule: mbui's ui/corners.mbt; the user, 2026-11-03): a panel (the tape's panels laid out Medium, a dialog, a
+/// rule: Invar's ui/corners.pion; the user, 2026-11-03): a panel (the tape's panels laid out Medium, a dialog, a
 /// sheet: what holds cards) 42, a card in it `panel_card_in` (16) in 26, a row or a block on a card `corner_inset` (8)
 /// in 18, a small block on a row 10. What has a ground and lies in a card's or a row's corner stands `corner_inset` in from both
-/// its edges and is round by the next step (mbui works its corner out: corners.mbt), or is a capsule or a circle `its
+/// its edges and is round by the next step (Invar works its corner out: ui/corners.pion), or is a capsule or a circle `its
 /// half less than the container's corner` in. The theme's (Theme::corner_ladder): screen tests hold every corner with
 /// something in it, and what is there, to these.
 // moved to 00_init_order.pion: pane_corner
@@ -542,7 +542,7 @@ fn fit_places(corner : Double, least? : Double) -> Option[(Double, Double)] {
 /// How far a smooth box across a foot (a composer, a card) stands in from the sides and foot of a panel whose foot
 /// corners are `left` and `right` round, `inset` in by the ladder: one place for both, the nearest `inset` where it is
 /// concentric with each it may follow (fit_places: in both's places; where one is too square or too round for it, that
-/// corner left to stand alone by, the other's), else `inset`, as it stands alone. Its corners there mbui works out
+/// corner left to stand alone by, the other's), else `inset`, as it stands alone. Its corners there Invar works out
 /// (concentric where it lies in a corner, its own where not).
 pub fn foot_fit(left : Double, right : Double, inset : Double, least? : Double) -> Double {
   let least = match least { Some(v) => v, None => corner_fit.least }
@@ -898,7 +898,7 @@ pub fn row_tile_side_node(parent : view::View, t : view::View) -> () -> Option[D
 ///|
 /// A chip whose ground fills from the left (an allowance's, a machine's load):
 /// round by the ladder's small corner (a small one's 16 a capsule); in a card's or a row's corner concentric with it
-/// (mbui works it out).
+/// (Invar works it out).
 // moved to 00_init_order.pion: fill_chip_corner
 
 ///|
@@ -982,7 +982,7 @@ pub fn tone_ground(ink : Int64) -> Int64 {
 ///|
 /// What a row takes at least: one least row height for the native input (the theme's `items.least`: 36 with keyboard
 /// and mouse, 44 with touch), narrow rows and wide, a sidebar's and a list's alike, what it shows in its middle (rule 2:
-/// a press's room 36 or 44 at least; a row's room is its own height, its neighbours right over and under it). A button is drawn its own size: a press reaches one drawn smaller from round it (mbui's press_reach).
+/// a press's room 36 or 44 at least; a row's room is its own height, its neighbours right over and under it). A button is drawn its own size: a press reaches one drawn smaller from round it (Invar's press_reach).
 pub fn row_least_h() -> ui::Style {
   ui::style(min_h=.Fixed(theme().items.least))
 }
@@ -1546,7 +1546,7 @@ impl collections::MapKey for ThemeCacheKey {
 
 ///|
 /// A link's ink: the accent's ink (its darker one on paper, its lighter one in the dark), which reads in words; the
-/// accent itself in the dark was 4.3 to 1 on a raised ground (mbui ui/contrast.mbt).
+/// accent itself in the dark was 4.3 to 1 on a raised ground (Invar's ui/contrast.pion).
 pub fn link_ink() -> Int64 {
   theme().p.accent_text
 }
@@ -1710,13 +1710,13 @@ pub fn mix_seen(a : Int64, share : Double, b : Int64) -> Int64 {
 }
 
 // ---------------------------------------------------------------------------
-// mbui's tokens (its mbui's ui/style.mbt): what still.fail's styles (styles.mbt) say by name. The numbers are here and
-// nowhere else; a value off mbui's scale is one of the few `Exact`s below.
+// Invar's tokens (its flex/style.pion): what still.fail's styles (styles.mbt) say by name. The numbers are here and
+// nowhere else; a value off Invar's scale is one of the few `Exact`s below.
 
 ///|
-/// still.fail's sizes of words on mbui's scale (Tailwind's names, still.fail's values), the eight the Android app
+/// still.fail's sizes of words on Invar's scale (Tailwind's names, still.fail's values), the eight the Android app
 /// has, each with the line it has where a `Text` there says no `lineHeight` (ui/Theme.kt WebType: 1.4em, the web
-/// phone's root.css.ts), and mbui's two under Xs (Xs3 10, Xs2 11) on the same rule: Xs 12 (120 places), Sm 13 (292), Base 14 (156), Lg 15 (206: the body), Xl 16 (a bar's
+/// phone's root.css.ts), and Invar's two under Xs (Xs3 10, Xs2 11) on the same rule: Xs 12 (120 places), Sm 13 (292), Base 14 (156), Lg 15 (206: the body), Xl 16 (a bar's
 /// title, Parts.kt:527), Xl2 17 (back), Xl3 22 (a title, bold: Security.kt:473, NewChat.kt:183,
 /// Usage.kt:130, Workspaces.kt:191), Xl4 32 (a large title); past them Tailwind's own, on lines as tall as
 /// they are, for a number standing alone in a picture (the card shared of the agents at work: Xl6 60).
@@ -1747,7 +1747,7 @@ fn text_roles(t : Type) -> ui::TextScale {
 // moved to 00_init_order.pion: leading_scale
 
 ///|
-/// still.fail's corners on mbui's scale (in order): Xl1_5 16 (Smooth(16.dp): a 32 high button or choice, 接管's),
+/// still.fail's corners on Invar's scale (in order): Xl1_5 16 (Smooth(16.dp): a 32 high button or choice, 接管's),
 /// Xl2 18 (what waits in the composer, where it is in none of the capsule's corners: Glass.kt InComposerFiles,
 /// concentric(ComposerCorner 26, ComposerFilesIn 10), what Android gives Smooth), Xl3 22 (a settings page's card and
 /// the waiting cards' shapes: Parts.kt CARD_CORNER, Waiting.kt:185), Xl4 24 (a capsule round a 40 button 4 in: the
@@ -1802,12 +1802,12 @@ fn text_roles(t : Type) -> ui::TextScale {
 // moved to 00_init_order.pion: hairline
 
 ///|
-/// The theme as mbui's (its Theme's roles over this frame's palette: the paper's, light or dark), with still.fail's
+/// The theme as Invar's (its Theme's roles over this frame's palette: the paper's, light or dark), with still.fail's
 /// sizes of words: what the styles' tokens are looked up in.
 pub fn ui_theme() -> ui::Theme {
   let t = theme()
   // (the same one while its palette and its sizes of words are: what was built in it is as it would be built again,
-  // a list's rows kept so, mbui's kept_nodes.mbt)
+  // a list's rows kept so, Invar's ui/kept_nodes.pion)
   match ui_theme_made.v {
     Some((p, tt, made)) if physical_equal(p, t.p) && physical_equal(tt, t.t) => return made
     _ => ()
@@ -1818,7 +1818,7 @@ pub fn ui_theme() -> ui::Theme {
 }
 
 ///|
-/// The theme as mbui's last made (ui_theme), and the palette and sizes of words it was made of.
+/// The theme as Invar's last made (ui_theme), and the palette and sizes of words it was made of.
 // kept across runs: worked out of a table and the palette, the same for the same
 // moved to 00_init_order.pion: ui_theme_made
 
@@ -1826,7 +1826,7 @@ pub fn ui_theme() -> ui::Theme {
 fn ui_theme_of(t : Theme) -> ui::Theme {
   let base = if t.dark { ui::Theme::narrow_dark() } else { ui::Theme::narrow_light() }
   // a link's ink: the accent's ink (the darker one on paper, the lighter in the dark), which reads in words; the
-  // accent itself in the dark was 4.3 to 1 on a raised ground (mbui ui/contrast.mbt)
+  // accent itself in the dark was 4.3 to 1 on a raised ground (Invar's ui/contrast.pion)
   ui::Theme::{ ..base, fg: t.p.text, hover: t.p.hover, positive: t.p.green, neutral: t.p.neutral_bg, text: text_roles(t.t), leading: leading_scale, radii: if comma_look_set.untracked() { comma_radii } else { radii }, link: t.p.accent_text, accent: t.p.accent, focus: {
     let more = ui::more_contrast()
     if t.dark {
@@ -1886,7 +1886,7 @@ fn ui_theme_of(t : Theme) -> ui::Theme {
 // moved to 00_init_order.pion: share_ink
 
 ///|
-/// (thinned to 62%: 7.0 to 1 on the night, 6.5 on a card: mbui ui/contrast.mbt)
+/// (thinned to 62%: 7.0 to 1 on the night, 6.5 on a card: Invar's ui/contrast.pion)
 // moved to 00_init_order.pion: share_dim
 
 ///|

@@ -3389,7 +3389,7 @@ fn draft_sent_into(draft : String) -> Int {
 }
 
 ///|
-/// The id a quote's card waiting in a draft's composer made as nodes is shared by (mbui's View::shared), by its key and
+/// The id a quote's card waiting in a draft's composer made as nodes is shared by (Invar's View::shared), by its key and
 /// the quote's id (`card_key`), as it changes: none ("") while it waits; once draft `draft` is sent after it was made
 /// (`made`: draft_sent_into as it was made), the one of that send (sent_quote_id), which the message's card made with it
 /// flies from as one box (composer_sent_from_node, SentFrom's `quote_ids`). So it pairs with nothing while it waits,
@@ -3499,7 +3499,7 @@ pub fn send_in_chat_node(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::
 
 ///|
 /// Where what draft `w`'s composer made as nodes holds stands in it now, as part of what is sent from it (send_in_chat_node's,
-/// a new chat's): its row flies from there, whatever makes it at whatever moment (sent_local's `from`, SentFrom; mbui's
+/// a new chat's): its row flies from there, whatever makes it at whatever moment (sent_local's `from`, SentFrom; Invar's
 /// View::flies_in); none with motion reduced. `box_key`: what its composer is kept by (composer_node_key: a side chat's
 /// its own), its draft's where none is said.
 pub fn composer_sent_from_node(src : sfbase::Source, w : sfbase::Writing, box_key? : String) -> Option[sfbase::SentFrom] {

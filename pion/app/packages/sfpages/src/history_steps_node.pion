@@ -483,7 +483,7 @@ fn steps_press_box(parent : view::View, press : () -> Unit, look : (view::View) 
 
 ///|
 /// One of what the reader opens (a fold, a line, a group, a call), by its key, opened or shut (what was pressed
-/// staying where it was: mbui's press_stays.mbt). Closing a failed detail clears its error so reopening retries.
+/// staying where it was: Invar's view/press_stays.pion). Closing a failed detail clears its error so reopening retries.
 fn steps_flip(key : String) -> Unit {
   view::transition(fn() {
     if steps_own.opened.contains(key) {

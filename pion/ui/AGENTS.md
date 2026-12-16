@@ -1,6 +1,6 @@
 # Working in `pion/ui` (for agents)
 
-App-agnostic pure-Pion UI component library workspace (`pion.toml`): still.fail's `sf` component library on top of `AFK-surf/invar`, hand-written Pion and first-class (first transpiled from the MoonBit libs/ui retired with apps/mbui; nothing makes it again).
+App-agnostic pure-Pion UI component library workspace (`pion.toml`): still.fail's `sf` component library on top of `AFK-surf/invar`, hand-written Pion and first-class (first transpiled from the retired MoonBit libs/ui, the root `AGENTS.md`; nothing makes it again).
 
 Every app is built on it (`pion/app/AGENTS.md`): component and performance work lands here (or upstream in `AFK-surf/invar`).
 

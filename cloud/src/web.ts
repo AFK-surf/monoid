@@ -61,7 +61,7 @@ function unkept(file: Response): Response {
 }
 
 /**
- * The web's pages of their own, apart from the app (index.html: mbui's, web/vite.config.ts), which web.html answers
+ * The web's pages of their own, apart from the app (index.html: the app's, web/vite.config.ts), which web.html answers
  * (web/src/main.tsx): signing in (/login, and /auth/callback it comes back to), Slack sending back an app a station
  * made, L4ES sending back a manager who connected a workspace's compute, a service sending back a person who signed in to it for their vault, a console asking for a machine's station
  * to be added (/connect/station), and a station's web service on a page of its own. Every other page is the app's.

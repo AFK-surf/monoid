@@ -60,7 +60,7 @@ test "a chat's page made with its inside nodes, on 小屏 and 大屏: its last m
             t.run_for(ui::move_most_ms)
             if !(sfbase::writing(src, "ws1/st1:s-c1").text.get() == "先看第三项") { panic("assert_eq failed at chat_page_nodes_wbtest.mbt:45: " + name) }
             // drawn in the field where it is now (the composer opened as it was focused): its words as the draw list has them
-            // (an old view's field is a node whose words are its placeholder, mbui's Ctx::editor; what is typed in it is drawn
+            // (an old view's field is a node whose words are its placeholder, Invar's Ctx::editor; what is typed in it is drawn
             // as its own runs, which Tester::find does not read)
             let mut now : Option[(Double, Double, Double, Double)] = Option::None
             for s in t.semantics() {

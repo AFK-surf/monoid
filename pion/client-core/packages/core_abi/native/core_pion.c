@@ -1,4 +1,4 @@
-// Thin removable C ABI bridge implementing all 6 functions of `apps/mbui/src/host/core_api.h`
+// Thin removable C ABI bridge implementing all 6 functions of `host/core_api.h`
 // for `pion/client-core`.
 //
 // Threading & lifecycle invariants:
@@ -651,7 +651,7 @@ static void *core_worker_main(void *arg) {
     return NULL;
 }
 
-// ── Public `apps/mbui/src/host/core_api.h` 6-function C ABI ──
+// ── Public `host/core_api.h` 6-function C ABI ──
 
 void mb_core_start(
     const char *data_dir,

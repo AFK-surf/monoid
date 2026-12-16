@@ -1,5 +1,5 @@
 // Unit tests covering Direction 2B Phase 1 real SQLite / state-machine / view implementations:
-// - Unshadowed topics: accounts (mbui array), workspaces (account-grouped array), prefs
+// - Unshadowed topics: accounts (the app's array), workspaces (account-grouped array), prefs
 // - Real P1 topics: workspaceMarks (via exact TS chat_marks partial index), composer,
 //                   chatRow (changing overlays + views.ts menu rules), chats (filters and project groups)
 // - Real P1 calls: prefs.get/set, client.device (string build + prefs.device), notify.permission/set
@@ -135,7 +135,7 @@ fn sf_insert_changing(
   )
 }
 
-test "sfreplay_p1: accounts & workspaces mbui wire shapes + account.switch validation" {
+test "sfreplay_p1: accounts & workspaces app wire shapes + account.switch validation" {
   let (core, db, _) = open_sf_p1_core("sf-p1-accounts")
   core.auth_store.register_account(views::StoredAccount::{
     sub: "sub-alice",
@@ -153,7 +153,7 @@ test "sfreplay_p1: accounts & workspaces mbui wire shapes + account.switch valid
     confirmed=Some(1730000000000L),
   )
 
-  // `accounts` MUST be a JSON array matching `apps/mbui/src/sfbase/model.mbt:654`
+  // `accounts` MUST be a JSON array matching `sfbase/model.mbt:654`
   let accs = sf_sub_val(core, 1L, "accounts", [])
   match accs {
     base_codec::Json::Arr(xs) => {
@@ -164,7 +164,7 @@ test "sfreplay_p1: accounts & workspaces mbui wire shapes + account.switch valid
     _ => sfreplay_p1_must(false, "accounts must be a JSON array")
   }
 
-  // `workspaces` MUST be an account-grouped array matching `apps/mbui/src/sfbase/source.mbt:853`
+  // `workspaces` MUST be an account-grouped array matching `sfbase/source.mbt:853`
   let wss = sf_sub_val(core, 2L, "workspaces", [])
   match wss {
     base_codec::Json::Arr(groups) => {
@@ -793,7 +793,7 @@ test "sfreplay_p1: chatRow overlays & menu rules, chat.place DB persistence & re
   }
 
   // P2-3: Sensitive topics (`accounts`, `lock`, `vaults`) MUST emit `{id, v: null}` on `Unsubscribe(keep=true)`
-  // (never leaving mbui `ending` stalled), NEVER cache in `kept`, and ignore `have`!
+  // (never leaving the app's `ending` stalled), NEVER cache in `kept`, and ignore `have`!
   let _ = sf_sub_val(core, 430L, "accounts", [])
   match core.handle_request(protocol::CoreRequest::Unsubscribe(430L, true, true)) {
     Some(protocol::CoreEvent::Unsubscribed(uid, None)) => {

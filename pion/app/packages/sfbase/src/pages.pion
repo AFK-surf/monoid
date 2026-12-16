@@ -1203,7 +1203,7 @@ pub fn terminal_with_chat(id : String, chat : String) -> String {
 ///|
 /// What page `p` is, by its kind alone: a name out of a fixed set written here, never a chat's, station's, session's,
 /// file's, job's or person's id, name, title or path, nor anything typed. What the window thread's hang reports sent
-/// say of the page shown (shown_kind, mbui's journal_shows) and the device's performance record says too.
+/// say of the page shown (shown_kind, Invar's journal_shows) and the device's performance record says too.
 /// Each is a constructor's literal; a place, data, only as one of `bar_places` (else `other`); a page of the settings
 /// as its route's constructor alone (setting_kind). sfapp's shown_wbtest holds every name a screen comes to.
 pub fn page_kind(p : Page) -> String {
@@ -1328,7 +1328,7 @@ pub enum Shown {
 
 ///|
 /// What the app shows by its kind alone (page_kind's for a page): what it tells the window thread's journal as that
-/// changes (mbui's journal_shows), which its hang reports and the device's performance record say.
+/// changes (Invar's journal_shows), which its hang reports and the device's performance record say.
 pub fn shown_kind(s : Shown) -> String {
   match s {
     .Starting => "Starting"
@@ -1707,7 +1707,7 @@ pub fn first_window_front() -> Unit {
 /// later or on one screen alone is its build's (sfapp's declared_read_wbtest holds each said here read at rest, and
 /// the frame that builds it asking nothing more).
 ///
-/// A bridge while pages are built by the old view, as opens_ahead_node's is (apps/mbui/AGENTS.md): only for a page the
+/// A bridge while pages are built by the old view, as opens_ahead_node's is (the MoonBit app's AGENTS.md): only for a page the
 /// old view builds whose first screen reads the core (the chat's, so far; another added only with the coordinator of
 /// the migration, 2026-11-12), not a table every page is put in. A page made as nodes says what it reads where it is
 /// made, and goes from here then.

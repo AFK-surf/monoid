@@ -7,7 +7,7 @@ import "signals"
 import "utf16"
 
 // The app's one core: the engine (src/host/core_api.h; Hermes on the Rust shell, on macOS, iOS, Android and Windows)
-// linked into the app, its messages posted by core_native.c to mbui's queue on the channel "core" (mb_post, any thread), which hands each to `receive`
+// linked into the app, its messages posted by core_native.c to Invar's queue on the channel "core" (mb_post, any thread), which hands each to `receive`
 // on the UI thread as the next frame begins (the app's `@ui.on_message("core", @core.receive)`). In a browser it is the
 // page's (js.mbt: still.fail's web core worker, its messages posted to the same queue).
 
@@ -110,7 +110,7 @@ pub fn serve_end() -> Unit {
 
 ///|
 /// Starts the core: its files in `data_dir` (empty: the platform's place for the app's data, or $MBUI_CORE_DATA),
-/// still.fail cloud at `cloud`. What it says is taken as a frame begins (mbui's queue, the app's handler for "core":
+/// still.fail cloud at `cloud`. What it says is taken as a frame begins (Invar's queue, the app's handler for "core":
 /// `receive`). False when this build has no engine linked in.
 pub fn start(data_dir? : String, cloud? : String, beta? : Bool) -> Bool {
   let data_dir = match data_dir { Some(v) => v, None => "" }
@@ -194,7 +194,7 @@ pub fn stop() -> Unit {
 }
 
 ///|
-/// What is asked of the core is awaited until answered or first read (see Client::track): an mbui app gives its
+/// What is asked of the core is awaited until answered or first read (see Client::track): an Invar app gives its
 /// runtime's `outside_start` and `outside_end`, so its screens are settled only once what they asked of the core is in.
 pub fn track(start : (String) -> Int, end : (Int) -> Unit) -> Unit {
   client.track(start, end)
@@ -374,8 +374,8 @@ pub fn fatal() -> Option[String] {
 }
 
 ///|
-/// What the core said, one message (its JSON, the bytes beside it): the app's handler for mbui's channel "core"
-/// (`@ui.on_message("core", @core.receive)`), which mbui calls as a frame begins with everything posted since the last,
+/// What the core said, one message (its JSON, the bytes beside it): the app's handler for Invar's channel "core"
+/// (`@ui.on_message("core", @core.receive)`), which Invar calls as a frame begins with everything posted since the last,
 /// in the order it came; so what came is seen whole at a frame's boundary, never part-way through one, and how much a
 /// frame sees depends on frames, not on when the core's thread answered. A kept conversation given again (replay.mbt)
 /// comes this way too.
@@ -875,7 +875,7 @@ pub fn set_decode_foreground(check : () -> Bool) -> Unit {
 
 ///|
 /// Whether what goes between the app and the core is counted: while the device's performance record is kept, or with
-/// MBUI_PROBE=1 (mbui's probe, which says perf_said's line on the log: a Mac's, which keeps no record).
+/// MBUI_PROBE=1 (Invar's probe, which says perf_said's line on the log: a Mac's, which keeps no record).
 fn perf_counts() -> Bool {
   if probe_env.v < 0 {
     { let r = probe_env; r.v = (if hostapi::env("MBUI_PROBE") == "1" { 1 } else { 0 }) }

@@ -14,7 +14,7 @@ import "utf16"
 import "view"
 
 // A place of the bottom bar on 小屏 switched away from is kept (its nodes put by at rest: sfbase's nav_root_kept,
-// mbui's View::each `keeps`) and taken back as it is switched to again. Held here: it comes back as it was left, its
+// Invar's View::each `keeps`) and taken back as it is switched to again. Held here: it comes back as it was left, its
 // list scrolled where it was (the owner, 2026-11-12: 「三样都记得」; 连接's 我的: bar_places_today); one left at its top with
 // nothing chosen draws what a page made anew draws at the same moment, with the same data (go_place_by not `kept`: the
 // page let go and made again, as every switch was till 2026-11-12), also where what it shows changed as it rested, and

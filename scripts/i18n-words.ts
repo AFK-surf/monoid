@@ -76,7 +76,7 @@ export const TARGETS: Record<string, Target> = {
     list: "scripts/web-words.allow",
     exts: [".ts", ".tsx", ".js", ".jsx"],
     excludeDirs: ["core/iroh-pkg"],
-    message: `a person's words go through t("web-….") and the catalog (client/i18n/catalog/{zh,zh-TW,en,ja,ko}/web-*.json, same keys in all five; mbui's load and WebGL 2 guide through bootText and web-boot.json), never as a literal. If these words are never shown to a person (input matcher, data kept), mark the line with "// non-ui: <reason>" (in JSX, {/* non-ui: <reason> */}) instead of adding to scripts/web-words.allow.`,
+    message: `a person's words go through t("web-….") and the catalog (client/i18n/catalog/{zh,zh-TW,en,ja,ko}/web-*.json, same keys in all five; the app's load and WebGL 2 guide through bootText and web-boot.json), never as a literal. If these words are never shown to a person (input matcher, data kept), mark the line with "// non-ui: <reason>" (in JSX, {/* non-ui: <reason> */}) instead of adding to scripts/web-words.allow.`,
     header: `# Chinese (or Japanese, Korean) string literal lines and JSX text of web/src that are not a person's words
 # (scripts/i18n-words.ts --target web). This list only falls: \`node scripts/i18n-words.ts --target web --update\` takes
 # out what the code no longer says. A person's words go through t() and client/i18n/catalog/<lang>/web-*.json, never in

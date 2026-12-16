@@ -307,7 +307,7 @@ pub fn appearance_from_prefs(prefs : Option[codec::Json], system_dark : Bool) ->
     "full" => Some(false)
     _ => Option::None
   })
-  // every glass surface liquid, frosted or solid as this device is set (glass_chosen), drawn so by mbui
+  // every glass surface liquid, frosted or solid as this device is set (glass_chosen), drawn so by Invar
   // (Comma's look has no glass: its surfaces solid whatever is chosen)
   ui::set_glass_material(if settings::feature_from(prefs, "commaLook") { .Solid } else { glass_material_of(glass_chosen(settings::pref_from(prefs, "glass"), settings::pref_from(prefs, "glassFrost"))) })
   // (but for its scroll edges: the soft blur under a bar's bare title kept, as the system keeps it under a flat bar)
@@ -609,8 +609,8 @@ fn system_said(json : String) -> Unit {
       if !names.is_empty() {
         toast_later(sf::t("android-misc.pick.skipped", args=[("names", names.join(", "))]))
       }
-      // (how far the bars reach in over the view: mbui keeps it, @ui.system_bars, bars.mbt)
-      // (how far the bars reach in over the view: mbui keeps it, @ui.system_bars, bars.mbt)
+      // (how far the bars reach in over the view: Invar keeps it, @ui.system_bars, bars.mbt)
+      // (how far the bars reach in over the view: Invar keeps it, @ui.system_bars, bars.mbt)
       _ => ()
     }
   }

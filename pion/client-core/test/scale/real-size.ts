@@ -1978,7 +1978,7 @@ export function subchatSearchOf(now: number, seq = 2): J {
   };
 }
 
-/// The ways the app asks what of Maple moves (apps/mbui sfpages/station_move_node.mbt): its station's page (whether it
+/// The ways the app asks what of Maple moves (sfpages/station_move_node.mbt): its station's page (whether it
 /// shows 迁移), the page with its modules closed, with 聊天 open (as it opens by itself, something of it moving), and
 /// that list scrolled to the most it shows.
 export const MOVES_ASKED: { to: string; module: string; limit?: number }[] = [

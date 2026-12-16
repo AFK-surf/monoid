@@ -92,7 +92,7 @@ test("the app's scripts go as their build brotlied them, and what a build names 
       assert.equal(await plain.text(), "// the app, as mbui-web built it", at);
       const host = await fetch("/mbui/host.js?b=123", { headers: { "accept-encoding": "br" } });
       assert.notEqual(host.headers.get("content-encoding"), "br", `host.js has no .br${at}`);
-      assert.equal(await host.text(), "// mbui's web host", at);
+      assert.equal(await host.text(), "// the app's web host", at);
       // without its build's name it is asked after as before; the page itself is kept by nothing
       assert.doesNotMatch((await fetch("/mbui/app.js")).headers.get("cache-control") ?? "", /immutable/, at);
       assert.equal((await fetch("/mbui/missing.js?b=123")).headers.get("cache-control"), "no-store", `a missing file is the page${at}`);

@@ -1940,7 +1940,7 @@ fn SentFly::flies_in(self : SentFly, v : view::View, part : String, from : ((Dou
 
 ///|
 /// Part `part` of what was sent (SentFly's keys) made as `v`, flying from the composer's that was shared by `id` as one
-/// box (mbui's View::shared, `container`: a quote's card from the composer's), with the rest of the send: on its flight,
+/// box (Invar's View::shared, `container`: a quote's card from the composer's), with the rest of the send: on its flight,
 /// as long as its place is far (sent_far), led by its lead, its rise sent_up_late late.
 fn SentFly::shares(self : SentFly, v : view::View, part : String, id : String, particle? : Bool) -> Unit {
   let comma_on = sf::comma_look_now()

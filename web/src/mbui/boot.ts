@@ -1,4 +1,4 @@
-// The mark mbui.html shows from its first paint while the app comes (`#boot`: its font, mbui's host and the app's
+// The mark mbui.html shows from its first paint while the app comes (`#boot`: its font, Invar's host and the app's
 // script on their way), taken away once the app's first frame is on the canvas, so nothing of it is left to lay out or
 // draw after. A load that fails, or that takes far longer than it should, says so under the mark with a way to load the
 // page again, as an app on the home screen has no reload of its own.

@@ -1,7 +1,7 @@
 // Apple (macOS + iOS) environment, data-directory, iOS `MBUIEnvironment` / App Store receipt
 // detection, and iOS `ASWebAuthenticationSession` hooks for pure-Pion `stillfail_host` (the local
 // station is `stillfail_station_apple.m`, crash/hang/preference reporting `stillfail_reports_apple.m`)
-// (mirrors `apps/mbui/src/sfcore/apple_engine.m` + `apps/mbui/src/stillfail/core_engine.m`,
+// (mirrors `sfcore/apple_engine.m` + `stillfail/core_engine.m`,
 // zero Hermes / zero MoonBit).
 #import <AuthenticationServices/AuthenticationServices.h>
 #import <Foundation/Foundation.h>
@@ -34,7 +34,7 @@ const char *stillfail_host_apple_data_dir(void) {
           URLsForDirectory:NSApplicationSupportDirectory
                  inDomains:NSUserDomainMask]
                            .firstObject;
-      // `client/core-ts`'s place, as `apps/mbui/src/sfcore/apple_engine.m` `core_data_dir` gave it, for every core
+      // `client/core-ts`'s place, as `sfcore/apple_engine.m` `core_data_dir` gave it, for every core
       // (the Pion core's, as the Hermes core's was): still.fail's desktop app built as itself
       // (Electron's ids) keeps its data where Electron and the Hermes core kept it, any other app under its bundle id,
       // so an installed app's data, sign-in and Keychain items stay where they were. The Pion core takes the Keychain

@@ -53,7 +53,7 @@ pub fn register_inter_face(provider : () -> Bytes) -> Unit {
 }
 
 /// Register Inter's font file as the host takes it, not gzipped (a browser's `inter.woff2`, as
-/// `apps/mbui/src/sfbase/inter_face_js.mbt` gives it); none until the provider returns non-empty bytes.
+/// `sfbase/inter_face_js.mbt` gives it); none until the provider returns non-empty bytes.
 pub fn register_inter_face_raw(provider : () -> Bytes) -> Unit {
   app_asset_state.v.inter_gz_provider = provider
   app_asset_state.v.inter_raw = true

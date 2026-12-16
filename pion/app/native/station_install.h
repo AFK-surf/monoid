@@ -1,7 +1,7 @@
 // What a desktop's host hands the station's installer for the app's `install {…}` and `update {…}` (local_station's act:
 // still.fail cloud's install.sh, install.ps1): worked out here once for the Mac, Windows and Linux, in plain C with
 // nothing of a platform's, so a test links it (scripts/station_install_test.c, run by scripts/check.sh) and holds what
-// each of the three hands. A test of the app links no host (mbui's AGENTS.md), so this was what nothing held: 2026-11-11
+// each of the three hands. A test of the app links no host (Invar's AGENTS.md), so this was what nothing held: 2026-11-11
 // the three dropped the workspace lock's hash on the way to the installer, the Tester's ask carrying it (#5540, #5545).
 //
 // The ask: {"origin", "token"?, "lock"? (a safe-mode workspace's lock's hash, which the station pins rather than take

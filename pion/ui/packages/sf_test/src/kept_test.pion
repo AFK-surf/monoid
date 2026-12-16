@@ -4,7 +4,7 @@ import "ui"
 
 ///|
 /// The real core's answers to its pure calls that this package's blackbox tests ask, kept: they have no core. Each line
-/// is the app's own (apps/mbui/src/sfkept/kept.mbt, made by client/core-ts/scripts/kept-answers.ts), an answer a line:
+/// is the app's own (sfkept/kept.mbt, made by client/core-ts/scripts/kept-answers.ts), an answer a line:
 /// [call, key, answer]; `markdown` by the text (libs/ui's AGENTS.md).
 // moved to 00_init_order_test.pion: kept_answers
 
@@ -13,7 +13,7 @@ import "ui"
 // moved to 00_init_order_test.pion: kept_markdown
 
 ///|
-/// As the app's kept answers (apps/mbui/src/sfkept/answer.mbt) answer `markdown`; one not kept here, or another of the
+/// As the app's kept answers (sfkept/answer.mbt) answer `markdown`; one not kept here, or another of the
 /// core's pure calls, is said on the output (`kept-answers-ask`, scripts/check.sh) and an error.
 fn kept_answer(name : String, params : codec::Json, _bytes : Option[Bytes]) -> Option[Result[(codec::Json, Option[Bytes]), codec::Json]] {
   let not_kept = fn(ask : codec::Json) -> Option[Result[(codec::Json, Option[Bytes]), codec::Json]] {

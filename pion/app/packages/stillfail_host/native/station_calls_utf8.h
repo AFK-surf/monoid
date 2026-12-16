@@ -3,7 +3,7 @@
 // (something done to it), read by `packages/stillfail`'s local station through `hostapi::app_said` / `app_tell`.
 // Included by each desktop's station file (`stillfail_station_apple.m`, `stillfail_station_linux.c`,
 // `stillfail_station_win.c`), which defines `sf_station_said_utf8(reply, reply_ctx)` and
-// `sf_station_act_utf8(arg, arg_len)` declared here. Replaces `apps/mbui/src/host/station_calls.h`'s UTF-16 bridge.
+// `sf_station_act_utf8(arg, arg_len)` declared here. Replaces `host/station_calls.h`'s UTF-16 bridge.
 //
 // The voice input's calls (`speech.*`, speech_calls_utf8.h) go with them: whatever the station's do not take is the
 // speech file's (`sf_speech_said_utf8`, `sf_speech_tell_utf8`).

@@ -4,7 +4,7 @@
 //   1. `host_web::install()` installs the browser host (`invar/web/host.js` + `pion_host_bridge.mjs`).
 //   2. `sf`'s icons and palettes are registered, and `sf_assets_web` takes the files the page fetches beside the app
 //      (`web/src/mbui/core.ts`'s `__mbassets`: JetBrains Mono, the formulas' outlines, the share card's faces), each
-//      posted by `pion/app/web/pion_mbcore_bridge.mjs` on mbui's queue channel `asset:<name>` as it arrives and the
+//      posted by `pion/app/web/pion_mbcore_bridge.mjs` on Invar's queue channel `asset:<name>` as it arrives and the
 //      page drawn again (Inter's WOFF2 through `sfbase::register_inter_face_raw`, given to the host's UI face).
 //   3. `stillfail::run_app()` starts the core through `core`'s wasm32 bridge (`globalThis.__mbcore`, whose answers
 //      come back on the channel "core") and runs the app, its frames driven by `host_web`'s `web_frame` export.
@@ -25,7 +25,7 @@ struct CarriedFaces {
   mut semibold : Bytes
 }
 
-/// The share card's files as the page has them, both weights always listed (`apps/mbui/src/sfbase/share_face_js.mbt`):
+/// The share card's files as the page has them, both weights always listed (`sfbase/share_face_js.mbt`):
 /// one not here yet is empty, so `sfbase::share_face_given` asks again once it comes (an empty list would read as all
 /// given and never ask again).
 fn share_files_of(files : CarriedFaces) -> Array[(Bytes, Int)] {

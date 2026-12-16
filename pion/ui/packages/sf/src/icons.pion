@@ -8,7 +8,7 @@ import "view"
 
 // Icons, as still.fail draws them (web/ui icons.tsx from design/icons): 24
 // grid line art, 1.75 strokes, in one colour. Drawn by the GPU as shapes
-// (mbui's Ctx::shapes), at whatever size and colour, nothing made first.
+// (Invar's Ctx::shapes), at whatever size and colour, nothing made first.
 
 ///|
 // moved to 00_init_order.pion: made
@@ -51,7 +51,7 @@ impl collections::MapKey for IconPartsKey {
 }
 
 ///|
-/// Every Tester starts as the app does (mbui's on_reset): the images made here gone with its own, nothing waited on or
+/// Every Tester starts as the app does (Invar's on_reset): the images made here gone with its own, nothing waited on or
 /// copied, the theme the first frame's.
 // moved to 00_init_order.pion: init_icons
 

@@ -107,7 +107,7 @@ pub fn Flow::peer(self : Flow, words : String) -> Unit {
   ignore(self)
   emit("log do: " + words)
   // (the runner does it beside the script (e2e/runner-do.sh) and says when it has: the script waits for its word, the
-  // n-th do's and its first word's (mbui's drive `done`), a send after the station is frozen not going before it is;
+  // n-th do's and its first word's (Invar's drive `done`), a send after the station is frozen not going before it is;
   // here the step after it is taken when the run took it: Flow::start)
   match script.v {
     Some(s) => {
@@ -175,7 +175,7 @@ fn page_name(page : sfbase::Page) -> String {
 
 ///|
 /// The calls the step just taken made of the core (that the run answered), a scripted run's `answered NAME` each, in
-/// order: one line a call (drive.mbt, mbui#98: each line waits for an answer of its own, a file read twice two).
+/// order: one line a call (drive.mbt, issue 98 of the MoonBit UI's repository: each line waits for an answer of its own, a file read twice two).
 fn emit_answered(names : Array[String]) -> Unit {
   if page_opening.v {
     return

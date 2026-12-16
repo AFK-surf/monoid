@@ -1,7 +1,7 @@
 // still.fail's core and carried files for the pure-Pion web app (`pion/app/packages/stillfail_web`), beside Invar's
 // `web/pion_host_bridge.mjs`: the `pion_rt.mb_core_web_*` imports of `packages/core/src/wasm.pion` and the
 // `pion_rt.mb_stillfail_web_*` imports of `packages/stillfail/src/platform_wasm.pion`, each the same as
-// `apps/mbui/src/core/js.mbt` and `apps/mbui/src/stillfail/link_js.mbt` do on the MoonBit web build.
+// `core/js.mbt` and `stillfail/link_js.mbt` do on the MoonBit web build.
 //
 // The core is the page's `globalThis.__mbcore` (`web/src/mbui/core.ts`: `start`, `send(json, bytes|null)`, `stop`,
 // `signIn`), whose answers it posts to the host's queue on the channel "core" (`globalThis.__mbhost.post`), which

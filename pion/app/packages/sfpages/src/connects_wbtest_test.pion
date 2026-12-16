@@ -47,7 +47,7 @@ test "连接 with a waiting Slack app and pictured and unpictured connects: card
     let list_card = (match ground_round(t, pictured_title) { Ok(v) => v, Err(e) => panic((e).to_string()) })
     if !(list_card.1 - (wait_card.1 + wait_card.3) >= 20.0) { panic("assertion failed at connects_wbtest.mbt:37: \{at}: \{repr_tuple([dmath::format_double_shortest(wait_card.0), dmath::format_double_shortest(wait_card.1), dmath::format_double_shortest(wait_card.2), dmath::format_double_shortest(wait_card.3)])} over \{repr_tuple([dmath::format_double_shortest(list_card.0), dmath::format_double_shortest(list_card.1), dmath::format_double_shortest(list_card.2), dmath::format_double_shortest(list_card.3)])}") }
     let more = collections::opt_unwrap(t.query(.Button, label=sf::t("web-pages.connects.removeHere"))).rect
-    // (beside a block of lines, on its first line (apps/mbui/AGENTS.md): its title's; wide under a finger by the whole
+    // (beside a block of lines, on its first line (the MoonBit app's AGENTS.md): its title's; wide under a finger by the whole
     // row's side, in its middle)
     let by_side = laid_wide(w) && platform == 2
     let wait_mid = if by_side {
@@ -193,7 +193,7 @@ test "a connect's Slack app's buddies to pick from, with a mouse: the picked edg
 
 ///|
 /// The edge drawn round (x, y) (its width, its colour RRGGBBAA), of the least rect drawn there with one: none, (0, 0).
-/// One on its own ground is drawn over it (as a host draws a translucent edge, mbui's view_host): what it shows as.
+/// One on its own ground is drawn over it (as a host draws a translucent edge, Invar's view_host): what it shows as.
 fn edge_round(t : ui::Tester, x : Double, y : Double) -> (Double, Int64) {
   let ch = fn(v : Double) { dmath::round_half_up((v * 255.0)).to_int64() }
   let mut best : Option[(Double, Double, Int64)] = Option::None

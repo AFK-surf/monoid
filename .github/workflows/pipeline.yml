@@ -3,7 +3,7 @@
 # The native parts (scripts/native.ts: the station's mesh addon, launcher and runner, the web's iroh, Android's shell,
 # the media service's ffmpeg) are prebuilt: the natives job builds those whose key the release
 # native-artifacts lacks, on macos-ci, and on main publishes them there; every other job gets them from the release (a
-# branch's: from R2 using the receipts in its natives job's run artifact), so a change that is not to a native part compiles no Rust. The mbui
+# branch's: from R2 using the receipts in its natives job's run artifact), so a change that is not to a native part compiles no Rust. The
 # app's Windows shell is prebuilt on a development Mac instead (node scripts/native.ts prebuild: cross-built,
 # put in the releases bucket by their keys) and never built here: windows-natives fetches them and runs the shell's tests.
 # Stable: the manual Publish stable workflow. Relay remains manual (deploying it drops every connection).
@@ -3638,7 +3638,7 @@ jobs:
       # bucket (scripts/release-put.sh --hand), beside monoid's beta Android app (build.monoid.android.beta, the same
       # key) built from the same build: the put is the network's ~15-30 s and monoid's the CPU's, one after the other
       # until 2026-11-20. Neither writes where the other reads: the put reads and empties $RUNNER_TEMP/release alone;
-      # monoid's is made in $RUNNER_TEMP/monoid and its own mktemp, in the warm mbui cache under scripts/release.sh's
+      # monoid's is made in $RUNNER_TEMP/monoid and its own mktemp, in the app's warm cache under scripts/release.sh's
       # lockf. Monoid's, in the same warm cache (its native code is this one's; only the package is made again: its id,
       # name and links are in its manifest and resources), is handed to monoid-android through monoid's bucket below;
       # left for the next release where this job has not the time for it, as desktop-win's (main 43e63e625's was cut at

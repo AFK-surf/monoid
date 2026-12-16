@@ -33,7 +33,7 @@ test("the probe asks a canvas of its own, never the app's, and lets its context 
   assert.equal(made.length, 1);
   assert.deepEqual(made[0]!.asked, ["webgl2"]);
   assert.equal(made[0]!.lost(), 1);
-  // the app's canvas is asked nothing: mbui's host asks it first, with its own attributes (host.js setupGL)
+  // the app's canvas is asked nothing: Invar's host asks it first, with its own attributes (host.js setupGL)
   assert.deepEqual(app.asked, []);
 });
 
@@ -126,7 +126,7 @@ test("each browser is told its own way to turn acceleration on", () => {
       assert.ok(g.lead.includes(retry), `${lang} ${ua}`);
       // every word is the catalog's: no key said in place of one, no `{name}` or `[[` left unfilled
       assert.doesNotMatch(JSON.stringify(g), /web-boot\.|\{\w+\}|\[\[|\]\]/, `${lang} ${ua}`);
-      // the words people read never name an app by device (apps/mbui/AGENTS.md, the terms)
+      // the words people read never name an app by device (the MoonBit app's AGENTS.md, the terms)
       assert.doesNotMatch(JSON.stringify(g), /电脑版|手机版|桌面端|移动端|触屏设备/, ua);
     }
   }

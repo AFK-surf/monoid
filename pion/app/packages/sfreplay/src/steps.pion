@@ -15,7 +15,7 @@ import "view"
 
 // A flow of e2e/flows seen again in a Tester, its steps written as a test's (scripts/e2e-local.sh):
 // the app (source.mbt) over a run's conversation with its core (e2e/traces), every input given by the test. An input
-// draws only the frames it causes (Tester::draw); what the core said comes as the run had it, posted to mbui's queue
+// draws only the frames it causes (Tester::draw); what the core said comes as the run had it, posted to Invar's queue
 // (Tester::post on "core") as a frame ends once what it came after has been asked again (Replay::deliver,
 // Tester::between_frames), taken as the next frame begins and handed to @core.receive, as a real core's is; a step
 // that looks (see, gone) looks then,
@@ -220,11 +220,11 @@ pub fn Flow::start(trace : String, seed? : UInt, drop? : Array[String], w? : Dou
   let settings = match r.settings() {
     Some(s) => s
     Option::None =>
-    halt::saying("flow: this test's trace has no {\"settings\":…}, what its run's host gave its frames (mbui's @ui.trace_settings): record it again (scripts/rerecord.sh)", loc="src/sfreplay/steps.mbt:216:7-218:8@stillfail")
+    halt::saying("flow: this test's trace has no {\"settings\":…}, what its run's host gave its frames (Invar's @ui.trace_settings): record it again (scripts/rerecord.sh)", loc="src/sfreplay/steps.mbt:216:7-218:8@stillfail")
   }
   let (w, h, scale, platform, native, dark) = match ui::settings_of(settings) {
     Ok(s) => s
-    Err(why) => halt::saying("flow: this test's trace: " + why + " (mbui's @ui.trace_settings): record it again (scripts/rerecord.sh)", loc="src/sfreplay/steps.mbt:222:17-222:136@stillfail")
+    Err(why) => halt::saying("flow: this test's trace: " + why + " (Invar's @ui.trace_settings): record it again (scripts/rerecord.sh)", loc="src/sfreplay/steps.mbt:222:17-222:136@stillfail")
   }
   let said = fn(what : String, by_test : Option[Double], run : Double) {
     if by_test is Some(v) && v != run {
@@ -240,7 +240,7 @@ pub fn Flow::start(trace : String, seed? : UInt, drop? : Array[String], w? : Dou
   said("height", h_said, h)
   said("platform", collections::opt_map(platform_said, fn(p) { p.to_double() }), platform.to_double())
   emit_start(seed, w, h, if platform == 2 { collections::arr_concat(env, [("MBUI_PLATFORM", "android")]) } else { env })
-  // what the core says taken as the app takes it on a device (sfcore.start's listen: through mbui's queue, what changes
+  // what the core says taken as the app takes it on a device (sfcore.start's listen: through Invar's queue, what changes
   // only signals as it comes)
   sfcore::listen(sfapp::core_taking())
   // (the app started with what the run's was: its trace's env, then what the test says of its own; a trace that does

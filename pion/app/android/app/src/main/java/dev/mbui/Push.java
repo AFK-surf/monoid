@@ -20,7 +20,7 @@ import java.util.concurrent.TimeUnit;
  * Pushes, as still.fail's Android app has them: Firebase Cloud Messaging, set up by hand from the app's
  * resources rather than google-services.json. Each product's resource overlay names its Firebase project and its
  * stable and beta apps (still.fail's in res/values/push.xml, monoid's in src/monoid/res/values/push.xml). Other
- * packages have no Firebase app, so their pushes stay off and only local notices are shown. The device's token goes to mbui's host (dev.mbui.Notices.token),
+ * packages have no Firebase app, so their pushes stay off and only local notices are shown. The device's token goes to Invar's host (dev.mbui.Notices.token),
  * which the app registers as the core's {@code notify} says (src/sfapp/notices.mbt push_sync: {@code push.register},
  * a new token registered again).
  */
@@ -56,7 +56,7 @@ final class Push {
     }
 
     /**
-     * The device's token, asked for as the app starts (StillfailApp): given to mbui's host once FCM has it. Unlike the
+     * The device's token, asked for as the app starts (StillfailApp): given to Invar's host once FCM has it. Unlike the
      * Kotlin app (Push.sync asks only when the core wants pushes), the token is made whether or not they are on: the
      * app's MoonBit side reads it ({@code push_token}) and registers it only when the core's {@code notify} says so.
      */
@@ -155,7 +155,7 @@ final class Push {
         return v.isEmpty() ? "https://app.still.fail" : v;
     }
 
-    /** Whether the app's core is a beta's (sfcore start: MBUI_BETA=1, the beta app's build and still.fail mbui's). */
+    /** Whether the app's core is a beta's (sfcore start: MBUI_BETA=1, the beta app's build and still.fail preview's). */
     static boolean beta(Context c) {
         return env(c, "MBUI_BETA").equals("1");
     }

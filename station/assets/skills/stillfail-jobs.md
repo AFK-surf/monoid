@@ -107,7 +107,7 @@ the screen. An older target that cannot do this says so at prepare.
 The screen (windows, GUI tests, simulators, emulators, screenshots of what is on it) is one task's at a time. Run just
 the command that uses it as `stillfail-job screen <command>…`: it waits while another task has the screen, has it while
 that command runs, and gives it back when it ends, so the builds and tests around it run beside the other tasks. A
-script that knows it opens windows may do this itself (mbui's do). `screen: true` at prepare has the screen for the
+script that knows it opens windows may do this itself (the app's do). `screen: true` at prepare has the screen for the
 whole task instead: only for a task that uses it from start to end. What draws offscreen needs neither. The screen is
 for work done in minutes: a window you put up for a person and leave there (a virtual machine to try, a simulator,
 an app to look at) is `stillfail-job show <command>…`, which waits for the screen to be free, puts the window up and

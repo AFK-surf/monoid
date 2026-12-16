@@ -411,7 +411,7 @@ test "usage: the totals, the days, 30 天 picked" {
   if !(t.find("26%") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:377: expected true") }
   t.tap_text("30 天")
   if !(t.find("$486") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:379: expected true") }
-  // (not idle yet: a Ctx::spring still moves, till mbui#25 declares its end)
+  // (not idle yet: a Ctx::spring still moves, till Invar declares a spring's end)
 }
 
 ///|

@@ -181,7 +181,7 @@ fn imin(a : Int, b : Int) -> Int {
 }
 
 // ── motion ─────────────────────────────────────────────────────────────
-// Motion as data (mbui's motion_data.mbt): each number is said once, as it sets out (where to, by what, from when),
+// Motion as data (Invar's ui/motion_data.pion): each number is said once, as it sets out (where to, by what, from when),
 // and where it is at a moment is a function of that moment alone: the bar's nodes read each where it is at the moment
 // each frame is drawn while it goes, where it went once it is there (bar_node.mbt), so the frames come until it is at
 // rest and none after.
@@ -2176,7 +2176,7 @@ fn bar_finger_did(src : sfbase::Source, ws : sfbase::Workspace, how : BarFingerI
 ///|
 /// A finger resting on the last slot at (`x`, `y`) at `t`: the menu opens once it has held still there
 /// `menu_dwell_ms`; stirring further than `dwell_slop` starts the wait again (ShellTabBar.kt armDwell; the rest itself
-/// mbui's: @view.Dwell).
+/// Invar's: @view.Dwell).
 fn bar_arm_dwell(x : Double, y : Double, t : Double) -> Unit {
   let node = match bar_timer_node.v {
     Some(n) => n

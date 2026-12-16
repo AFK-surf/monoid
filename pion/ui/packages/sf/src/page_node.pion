@@ -195,7 +195,7 @@ pub fn rippled_node(v : view::View, press : () -> Unit, corner : Double, label :
 }
 
 ///|
-/// A search whose list is a page's list of its own (⌘K's, the search page's): mbui's headless combobox
+/// A search whose list is a page's list of its own (⌘K's, the search page's): Invar's headless combobox
 /// (`@headless.combobox`) in the node that holds its field, its options made by `ripple_option_node` in that list's
 /// rows, its list by `SearchCombo::list_node`.
 pub struct SearchCombo {
@@ -239,7 +239,7 @@ pub fn ripple_option_node(v : view::View, combo : SearchCombo, key : () -> Strin
 }
 
 ///|
-/// A button in `parent` of mbui's headless button (`@headless.button`: read out a button named `label()`, `press` done
+/// A button in `parent` of Invar's headless button (`@headless.button`: read out a button named `label()`, `press` done
 /// as it is pressed, however it came), rippling as a finger or the pointer presses it (press_look's, heard through its
 /// `Hold`, as media_key_node's): `look` lays it out and draws it as it is made, saying how round it is (the ripple's
 /// corner, one following where it stands, as its ground's does). The node.

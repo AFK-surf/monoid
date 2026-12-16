@@ -378,7 +378,7 @@ fn SourceKept::forget[T](self : SourceKept[T], key : String) -> Unit {
 ///|
 /// Those nothing follows let go: what the frames' watch read as the window was last built, or as this one is, is
 /// followed by it till it reads anew without it (mbui/signals' Watch::read); a part kept as it was drawn, which reads it
-/// no more each frame, holds it (mbui's Ctx::kept_part); a computed that read it, as long as it is itself kept.
+/// no more each frame, holds it (Invar's Ctx::kept_part); a computed that read it, as long as it is itself kept.
 fn SourceKept::sweep[T](self : SourceKept[T]) -> Unit {
   let gone : Array[(String, SourceKeptOne[T])] = []
   { let it = collections::ordered_map_iter_lazy(self.kept); while true { match (it.next)() { Some((key, entries)) => {

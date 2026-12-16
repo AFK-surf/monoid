@@ -6,7 +6,7 @@
  *     1. Hand `CoreHost` to `core_secure_android.c` via `pion_core_secure_android_use(env, cls)` so the core's
  *        worker thread (whose system class loader cannot find app classes) can reach Keystore / BiometricPrompt.
  *     2. Initialize `libstillfail_shell.so`'s Android DNS resolver once via `sf_shell_init_android(vm, app_ctx)`
- *        with `CoreHost.context()` promoted to a process-lifetime global ref (matching `apps/mbui/src/host/android_core.c`).
+ *        with `CoreHost.context()` promoted to a process-lifetime global ref (matching `host/android_core.c`).
  *        Resolved dynamically via `dlsym` so `check-native-host.sh`'s stub link does not need to export it.
  * - Supplies the core's writable data directory (`stillfail_host_android_data_dir`, called by
  *   `stillfail_host_data_dir`), honoring `MBUI_CORE_DATA` first and otherwise asking `CoreHost.dataDir()`

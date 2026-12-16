@@ -63,7 +63,7 @@ test "scrolled up, the way to the newest shows; tapped, the list glides back to 
   t.run_for(ui::move_most_ms)
   // over the send button, the composer's room under it
   t.click(.Button, label=sf::t("web-main.chat.toLatest"))
-  // back at its end by the list's own rest (mbui's list_to_end: a glide solved in time, or at once from further than
+  // back at its end by the list's own rest (Invar's list_to_end: a glide solved in time, or at once from further than
   // its rows; and its scroll bar faded): what it says of itself
   let rest = t.rest_of("a list")
   if !(rest < dmath::inf()) { panic("assertion failed at chat_wbtest.mbt:55: expected true") }

@@ -383,7 +383,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     const lang = requestLang(request);
     return devicePage(lang, tr(lang, "cloud.login.complete.title"), `<p>${tr(lang, "cloud.login.complete.body")}</p>`);
   }
-  // Where an app's browser sign-in ends once the browser has come back to it (mbui's browser_login `done`): it is
+  // Where an app's browser sign-in ends once the browser has come back to it (Invar's browser_login `done`): it is
   // signed in, the page can be closed; on Android, `app` its package, a link back to it should it not come forward.
   if (path === "/v1/auth/done" && request.method === "GET") return signedInPage(requestLang(request), url.searchParams.get("app"));
   // The sign-in page's forms (Google, or a code sent to an email: login.ts `choose`).

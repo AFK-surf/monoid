@@ -1093,7 +1093,7 @@ pub fn Client::time_topics(self : Client, f : Option[(Int, String, Option[codec:
 
 ///|
 /// What is asked of the core is awaited until it is answered (a call) or first read (a subscription): `start` is told
-/// what it is and gives a ticket, `end` is given the ticket back (mbui's `@ui.runtime().outside_start` and
+/// what it is and gives a ticket, `end` is given the ticket back (Invar's `@ui.runtime().outside_start` and
 /// `outside_end`, so a screen is not settled while it waits on the core).
 pub fn Client::track(self : Client, start : (String) -> Int, end : (Int) -> Unit) -> Unit {
   self.start_wait = start

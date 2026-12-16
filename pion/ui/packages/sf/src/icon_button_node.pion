@@ -11,7 +11,7 @@ import "view"
 // in its middle; where the hand is on it (or the keyboard's focus shows) its ground the ink's hover tint as far as that
 // has eased (dur_ms, eased out, from the moment it changed), its icon the ink's once that is past half, the muted ink's
 // before; named by its label (read out a button, its tip shown by it); pressed as an old view's box with an id is.
-// Its look over mbui's headless button (@headless.button), as button_node's.
+// Its look over Invar's headless button (@headless.button), as button_node's.
 
 ///|
 /// The icon button in `parent` showing icon `icon`, `size` across (round), its icon `icon_size`; named `label` (read
@@ -64,7 +64,7 @@ fn icon_button_by(parent : view::View, icon : String, label : () -> String, pres
   }
   let size = if in_back_bar { 34.0 } else { size }
   let icon_size = if in_back_bar { 20.0 } else { icon_size }
-  // (what it is to the hand, the keyboard and a screen reader is mbui's headless button's: read out a button called by
+  // (what it is to the hand, the keyboard and a screen reader is Invar's headless button's: read out a button called by
   // its label, pressed and focused only while not disabled, its tip held up by a finger's long press via Hold. Here,
   // its look)
   let tip : signals::Ref[Option[TipHand]] = signals::ref_new(Option::None)

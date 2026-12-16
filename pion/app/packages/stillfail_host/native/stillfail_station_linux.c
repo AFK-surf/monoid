@@ -1,7 +1,7 @@
 // This machine's station on Linux for pure-Pion `stillfail_host`: the app's own native call (`local_station`,
 // `local_station_act`), handed to `invar/packages/host` as pure UTF-8 (`station_calls_utf8.h`). A 1:1 port of
-// `apps/mbui/src/host/linux_station.c` (same states, files, systemctl acts and installer), answering through the
-// UTF-8 reply sink instead of MoonBit's UTF-16 strings. Change both together until `apps/mbui` is deleted.
+// `host/linux_station.c` (same states, files, systemctl acts and installer), answering through the
+// UTF-8 reply sink instead of MoonBit's UTF-16 strings. Both changed together until the MoonBit app was deleted.
 //
 // Its data (~/.stillfail), whether it runs (run/station.json's pid alive) and by what (the systemd user service the
 // installer made, stillfail-station.service: cloud/src/install.ts; or a process started by hand), its release, whether
@@ -20,7 +20,7 @@
 #include <unistd.h>
 #include <glib/gstdio.h>
 #include <gtk/gtk.h>
-// (mbui's mini_json.h by names of this file's own: the core's file, in the same unit before it, has a jget and a jnum
+// (Invar's mini_json.h by names of this file's own: the core's file, in the same unit before it, has a jget and a jnum
 // of its own)
 #define jv_free station_jv_free
 #define jws station_jws

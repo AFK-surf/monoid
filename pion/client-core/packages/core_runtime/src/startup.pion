@@ -682,7 +682,7 @@ fn device_prefs_map(doc : Option[base_codec::Json]) -> Map[String, base_codec::J
 
 // Fail-open device-level `connSeq` high-water mark (`device/conn_seq_floor`), aligned 1:1 with
 // TS `client/core-ts/src/core.ts:406-414` (`Effect.ignore(flushTable("auth"))`):
-// - In-process restart monotonicity (`apps/mbui/src/core/client.mbt` `min_restart_conn`) is
+// - In-process restart monotonicity (`core/client.mbt` `min_restart_conn`) is
 //   strictly guaranteed by `g_last_device_conn_seq[0]`; cold processes start with `min_restart_conn == 0`.
 // - `parse_conn_seq_raw` rejects decimals, non-positive values, and `>= MAX_SAFE_CONN_SEQ` (`Int64::MAX`),
 //   preventing wraparound overflow.

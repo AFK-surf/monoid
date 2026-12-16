@@ -1,4 +1,4 @@
-// Minimal boot-time retry and progress-tracking fetch helpers (standard Web APIs only, shared by mbui and worker).
+// Minimal boot-time retry and progress-tracking fetch helpers (standard Web APIs only, shared by the app's page and worker).
 
 export const BOOT_RETRY_DELAYS = [0, 1000, 2500, 5000] as const;
 export const STALL_TIMEOUT_MS = 20_000;

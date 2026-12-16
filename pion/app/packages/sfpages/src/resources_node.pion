@@ -588,7 +588,7 @@ fn rs_row_body(row : view::View, lay : () -> RsLayout, names : (view::View) -> U
       r.box(fn(s) {
         sf::style_node(s, fn() { rs_stack() }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
         // (its end on its names' line, centred on that line and not on both: what stands beside a block of lines
-        // sits on its first, apps/mbui/AGENTS.md)
+        // sits on its first, the MoonBit app's AGENTS.md)
         s.box(fn(n) {
           sf::style_node(n, fn() { rs_row() }, loc="src/sfpages/resources_node.pion@stillfail")
           names(n)

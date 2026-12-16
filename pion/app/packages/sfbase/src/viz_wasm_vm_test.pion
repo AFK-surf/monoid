@@ -173,7 +173,7 @@ test "the mbui host imports serve a mini-program its widget's state under the ty
 //   (func (export "peek") (result i32) (i32.load (i32.const 0))))
 let viz_vm_linked_hex : String = "0061736d010000000105016000017f02480303656e760f5f5f737461636b5f706f696e746572037f0103656e76066d656d6f727902000103656e76195f5f696e6469726563745f66756e6374696f6e5f7461626c65017000010303020000070d020273700000047065656b00010a0e02040023000b070041002802000b"
 
-test "the sandbox refuses what is not a module, what asks for more than its memory or table and every function outside mbui's" {
+test "the sandbox refuses what is not a module, what asks for more than its memory or table and every function outside the `mbui` module's" {
   viz_vm_must(viz_vm_refusal("00", 64) == "invalid wasm magic or version header", "not a module")
   // (memory 3)
   let big = "0061736d010000000503010003"
