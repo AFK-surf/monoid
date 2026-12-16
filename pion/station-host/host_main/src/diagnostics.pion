@@ -198,7 +198,7 @@ fn heap_request(w : World, dir : String) -> Unit {
     getpid(),
     fn() -> Int64 { clock_now_ms(w) },
     boot,
-    fn() -> (Int64, Int) { (host_rss_bytes(), host_open_fds()) },
+    fn() -> (Int64, Int) { (host_rss_bytes(w), host_open_fds()) },
     log_err=fn(msg : String) -> Unit { io_eprintln(w, msg) },
     sample_allocator=fn() -> os::AllocatorStats { os::allocator_stats(w) },
     memory_trend=fn() -> String { memory_trend_summary_text(dir, getpid()) },
