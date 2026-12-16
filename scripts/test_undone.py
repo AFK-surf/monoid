@@ -6,6 +6,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -33,13 +34,26 @@ def _git(repo: str, *args: str, env: dict[str, str] | None = None) -> str:
     return r.stdout
 
 
+def _tmp_base() -> str | None:
+    if sys.platform != "linux" or not os.path.isdir("/dev/shm") or not os.access("/dev/shm", os.W_OK | os.X_OK):
+        return None
+    try:
+        if os.statvfs("/dev/shm").f_flag & getattr(os, "ST_NOEXEC", 0x8):
+            return None
+        if shutil.disk_usage("/dev/shm").free < 256 * 1024 * 1024:
+            return None
+    except OSError:
+        return None
+    return "/dev/shm"
+
+
 def _run_both(
     repo: str, base: str, tree: str, msg_file: str | None = None
 ) -> tuple[subprocess.CompletedProcess[str], subprocess.CompletedProcess[str]]:
     args = ["sh", UNDONE_SH, base, tree]
     if msg_file is not None:
         args.append(msg_file)
-    py_res = subprocess.run(
+    py_proc = subprocess.Popen(
         args,
         cwd=repo,
         env=_clean_git_env(),
@@ -47,7 +61,7 @@ def _run_both(
         stderr=subprocess.PIPE,
         text=True,
     )
-    sh_res = subprocess.run(
+    sh_proc = subprocess.Popen(
         args,
         cwd=repo,
         env=_clean_git_env({"STILLFAIL_UNDONE_NO_PY": "1"}),
@@ -55,12 +69,16 @@ def _run_both(
         stderr=subprocess.PIPE,
         text=True,
     )
+    py_out, py_err = py_proc.communicate()
+    sh_out, sh_err = sh_proc.communicate()
+    py_res = subprocess.CompletedProcess(args, py_proc.returncode, py_out, py_err)
+    sh_res = subprocess.CompletedProcess(args, sh_proc.returncode, sh_out, sh_err)
     return py_res, sh_res
 
 
 class UndoneParityTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.repo = tempfile.mkdtemp(prefix="undone-test-")
+        self.repo = tempfile.mkdtemp(prefix="undone-test-", dir=_tmp_base())
         _git(self.repo, "init", "-q")
         _git(self.repo, "config", "user.email", "lin@example.com")
         _git(self.repo, "config", "user.name", "Lin")

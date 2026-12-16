@@ -13,8 +13,12 @@ import { BUNDLES_ENV, writeBundles } from "./bundles.ts";
 // Start long files first so a late start does not leave the other workers idle. These took at least 15 s
 // on four Linux x64 vCPUs with four files at a time (2026-12-16, 80 files). Recheck as the suite grows.
 const SLOW_FIRST = [
-  "test/install.test.ts",
   "test/admin-scale.test.ts",
+  "test/admin-scale-last-seen.test.ts",
+  "test/admin-scale-cursors.test.ts",
+  "test/install.test.ts",
+  "test/install-move.test.ts",
+  "test/install-rollback.test.ts",
   "test/feedback.test.ts",
   "test/telemetry.test.ts",
   "test/sockets.test.ts",

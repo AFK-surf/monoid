@@ -51,9 +51,9 @@ esac
 [ -n "$changed" ] || exit 0
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-touches() { printf '%s\n' "$changed" | grep -qE "$1"; }
+touches() { printf '%s\n' "$changed" 2>/dev/null | grep -qE "$1"; }
 # (those of $1 but not of $2)
-touches_but() { printf '%s\n' "$changed" | grep -E "$1" | grep -qvE "$2"; }
+touches_but() { printf '%s\n' "$changed" 2>/dev/null | grep -E "$1" | grep -qvE "$2"; }
 # The lines this run's change adds to the files given (none for `all`, which checks what is, not what changed). A line
 # it only moves (taken out of one of them, put in another as it was: a part moved into web/ui) is not added.
 added() {
@@ -510,7 +510,18 @@ if part ts; then
   fi
   # Reversible-undo guard (scripts/undone.sh) self-tests when the check or its test suite changes.
   if touches '^scripts/(undone(_test)?\.sh|(test_)?undone\.py)$'; then
-    step "undone guard self-test" sh -c 'sh scripts/undone_test.sh && STILLFAIL_UNDONE_NO_PY=1 sh scripts/undone_test.sh && python3 -m unittest scripts/test_undone.py'
+    step "undone guard self-test" sh -c '
+      d=$(mktemp -d)
+      trap '\''rm -rf "$d"'\'' EXIT
+      sh scripts/undone_test.sh > "$d/1.log" 2>&1 & p1=$!
+      STILLFAIL_UNDONE_NO_PY=1 sh scripts/undone_test.sh > "$d/2.log" 2>&1 & p2=$!
+      python3 -m unittest scripts/test_undone.py > "$d/3.log" 2>&1 & p3=$!
+      rc=0
+      wait "$p1" || { rc=$?; echo "=== undone_test.sh (python) failed ($rc) ===" >&2; cat "$d/1.log" >&2; }
+      wait "$p2" || { r=$?; [ "$rc" -eq 0 ] && rc=$r; echo "=== undone_test.sh (no-py) failed ($r) ===" >&2; cat "$d/2.log" >&2; }
+      wait "$p3" || { r=$?; [ "$rc" -eq 0 ] && rc=$r; echo "=== test_undone.py failed ($r) ===" >&2; cat "$d/3.log" >&2; }
+      exit "$rc"
+    '
   fi
   # Release included-changes manifests, signing verification, and pruning rules.
   if touches '^pion/app/scripts/mac-dmg(-layout\.py|\.sh|-bg\.swift)|^pion/app/scripts/mac_dmg_layout_test\.py$'; then
