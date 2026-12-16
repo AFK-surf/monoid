@@ -277,6 +277,10 @@ export class Directory extends DurableObject<Env> {
     return this.#workspaces.accountFor(sub, email);
   }
 
+  federatedAccount(issuer: string, externalSub: string, email: string, fallback: string) {
+    return this.#workspaces.federatedAccount(issuer, externalSub, email, fallback);
+  }
+
   appleAccount(appleSub: string, email: string): { status: "linked" | "conflict"; account: { sub: string; email: string; name: string; picture: string } } | { status: "new" } {
     return this.#workspaces.appleAccount(appleSub, email);
   }

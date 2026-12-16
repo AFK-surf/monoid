@@ -177,16 +177,41 @@ export class DirectoryWorkspaces {
    * password.ts) is nobody's but its own, and an unlinked Apple account (`apple_`) never shadows ADMIN_EMAIL's Google account.
    */
   accountFor(sub: string, email: string): { sub: string; name: string; picture: string } | null {
-    const adminEmail = isAdmin(this.#db.env, email);
-    const byEmail = () => {
-      this.#db.lowerEmails();
-      return this.#db.one(
-        `SELECT sub, name, picture FROM users WHERE email_lower = ? AND sub NOT LIKE 'pw-%'${adminEmail ? " AND sub NOT LIKE 'apple_%'" : ""} ORDER BY created_at, rowid LIMIT 1`,
-        email.toLowerCase(),
-      );
-    };
-    const row = this.#db.one("SELECT sub, name, picture FROM users WHERE sub = ?", sub) ?? byEmail();
+    const row = this.#db.one("SELECT sub, name, picture FROM users WHERE sub = ?", sub) ?? this.#accountByEmail(email);
     return row ? { sub: row.sub as string, name: row.name as string, picture: row.picture as string } : null;
+  }
+
+  #accountByEmail(email: string) {
+    this.#db.lowerEmails();
+    return this.#db.one(
+      `SELECT sub, name, picture FROM users WHERE email_lower = ? AND sub NOT LIKE 'pw-%'${isAdmin(this.#db.env, email) ? " AND sub NOT LIKE 'apple_%'" : ""} ORDER BY created_at, rowid LIMIT 1`,
+      email.toLowerCase(),
+    );
+  }
+
+  federatedAccount(issuer: string, externalSub: string, email: string, fallback: string) {
+    return this.#db.ctx.storage.transactionSync(() => {
+      const link = this.#db.one("SELECT u.sub, u.name, u.picture FROM federated_identities f LEFT JOIN users u ON u.sub = f.user_sub WHERE issuer = ? AND external_sub = ?", issuer, externalSub);
+      const now = nowSeconds();
+      if (link?.sub) {
+        this.#db.run("UPDATE federated_identities SET email = ?, updated_at = ? WHERE issuer = ? AND external_sub = ?", email, now, issuer, externalSub);
+        return { status: "linked" as const, sub: String(link.sub), name: String(link.name), picture: String(link.picture) };
+      }
+      if (link) this.#db.run("DELETE FROM federated_identities WHERE issuer = ? AND external_sub = ?", issuer, externalSub);
+      const existing = this.#accountByEmail(email);
+      let sub: string;
+      if (existing) {
+        sub = String(existing.sub);
+        if (this.#db.one("SELECT 1 FROM federated_identities WHERE issuer = ? AND user_sub = ? LIMIT 1", issuer, sub)) throw new Error("afk_email_already_linked");
+      } else {
+        const occupied = (candidate: string) => this.#db.one("SELECT sub FROM users WHERE sub = ? UNION ALL SELECT user_sub FROM federated_identities WHERE user_sub = ? LIMIT 1", candidate, candidate);
+        const direct = /^usr_[A-Za-z0-9_-]{1,120}$/.test(externalSub) && !occupied(externalSub);
+        sub = direct ? externalSub : fallback;
+        if (!direct && occupied(sub)) throw new Error("afk_subject_in_use");
+      }
+      this.#db.run("INSERT INTO federated_identities (issuer, external_sub, user_sub, email, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)", issuer, externalSub, sub, email, now, now);
+      return existing ? { status: "linked" as const, sub, name: String(existing.name), picture: String(existing.picture) } : { status: "new" as const, sub };
+    });
   }
 
   /**

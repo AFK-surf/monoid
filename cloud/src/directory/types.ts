@@ -134,7 +134,7 @@ export type PersonLockAsk = { sub: string; root?: string; genesis?: string; afte
 
 /** What each of the directory's calls serves, as its load is counted (adminLoad); "other" for one not listed. */
 export const FAMILIES: Record<string, string> = {
-  accountFor: "signin", appleAccount: "signin", linkApple: "signin", upsertUser: "signin", joinBySignIn: "signin", openToSignIn: "admin",
+  accountFor: "signin", federatedAccount: "signin", appleAccount: "signin", linkApple: "signin", upsertUser: "signin", joinBySignIn: "signin", openToSignIn: "admin",
   me: "me", invitationsFor: "me", referral: "me", claimReferral: "me", setOwnPicture: "me", deleteAccount: "me", revokeSessions: "me",
   isBeta: "beta",
   seen: "sockets", closed: "sockets", stationConnected: "sockets", stationState: "sockets", stationLeft: "sockets", stationSaid: "sockets", stationPersonLockAsks: "sockets",

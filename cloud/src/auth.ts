@@ -1,4 +1,5 @@
 import { createRemoteJWKSet, EncryptJWT, jwtDecrypt, jwtVerify, SignJWT } from "jose";
+import { afkConfigured } from "./afk";
 import { appleConfigured } from "./apple";
 import { adminOrigins, betaOrigin, extraOauthOrigins, publicOrigins } from "./compat";
 import type { Env } from "./env";
@@ -133,7 +134,7 @@ export function bearerToken(request: Request): string | null {
 
 /** Whether anyone can sign in: through Google/OIDC, Sign in with Apple, or a code sent to an email (mail.ts). */
 export function authConfigured(env: Env): boolean {
-  return Boolean((providerConfigured(env) || appleConfigured(env) || (env.EMAIL && env.EMAIL_FROM)) && env.AUTH_SIGNING_KEY?.length >= 43 && env.PUBLIC_ORIGIN);
+  return Boolean((afkConfigured(env) || providerConfigured(env) || appleConfigured(env) || (env.EMAIL && env.EMAIL_FROM)) && env.AUTH_SIGNING_KEY?.length >= 43 && env.PUBLIC_ORIGIN);
 }
 
 export function reply(body: unknown, status = 200, headers: HeadersInit = {}): Response {

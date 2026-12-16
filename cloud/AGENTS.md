@@ -1,7 +1,7 @@
 # Working on still.fail cloud (for agents)
 
 - The cloud keeps accounts, sign-in, plans, organizations, audit logs, workspaces, memberships, invitations, credentials and revocations.
-  Count a station key for referrals only on first enrollment (`src/directory/referrals.ts`).
+  Count referral keys only on first station enrollment (`src/directory/referrals.ts`).
   Stations are full or tasks-only. List personal rigs with their owner. Only the owner's signature grants use. The machine checks
   it, regardless of the cloud listing (`station/AGENTS.md`). Keep organization station ownership separate from
   workspace bindings. Only manager GETs include workspace warnings.
@@ -28,7 +28,7 @@
   (`src/station.ts`, also whether it is enrolled). After each change the Directory tells those objects from an outbox
   (in order, again until it gets there); whatever keeps someone's access is awaited before the answer. A hint to
   read again that a reconnect or the next one makes up for (a release out, the console's minute) is sent once,
-  outside the outbox: every write there holds each answer of the Directory behind the storage's output gate.
+  outside the outbox: each write delays Directory replies at the storage output gate.
   For the same gate what is only read by the day is held in memory and written together, at most every ten
   minutes by the cron's minute and at once by what reads it: the calls counted (`keepCounts`, `hits`) and the devices
   that asked for credentials (`src/directory/locks.ts` `flushDevices`, `devices`), so a credential writes nothing.
@@ -124,10 +124,11 @@
   `POST /v1/admin/hub/rotate-key` refuses 409 `rotation_in_progress` while a previous key is still in its 24 h grace
   window unless `{ force: true }`, and `POST /v1/admin/move/export` requires `MOVING` (passed through from the process
   environment by `selfhost/config.ts` too, unset by default).
-- One cloud answers as the other product too (`src/guests.ts`: still.fail's accounts moved into
-  monoid's cloud, each app keeping its name): still.fail's hosts stay in still.fail's account, its API
-  Worker forwarding there (`FORWARD_TO`), monoid's answering a forwarded request as still.fail's (`GUESTS`, under
-  `FORWARD_SECRET`). The move itself is `src/move.ts`, run by `.github/workflows/move-cloud.yml`.
+- Guest Workers forward under `FORWARD_SECRET` to `FORWARD_TO`. The host answers for origins in `GUESTS`
+  (`src/guests.ts`). Cloud moves use `src/move.ts` and `.github/workflows/move-cloud.yml`.
+- Configure `AFK_OIDC_*` only for the trusted first-party AFK issuer. Its verified email can link an existing account,
+  including `ADMIN_EMAIL`; unlinked Apple accounts cannot shadow an admin. Bind by issuer and subject in
+  `federated_identities`. A reassigned email cannot replace that issuer's binding.
 - `selfhost/` runs the same Workers on workerd outside Cloudflare (its README.md). Its config is made from the
   wrangler files, so a Worker, Durable Object, var or route added there is self-hosted too; a binding of a kind it has
   no stand-in for (only R2 and send_email have one) needs one there. Whatever names the cloud stays a var, never a
