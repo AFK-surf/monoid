@@ -65,18 +65,30 @@ fn full_shown_same(a : base_codec::Json, b : base_codec::Json) -> Bool {
   }
 }
 
-/// `present::overview_shown(raw, c, station)`, made again only where what it was last made of or for moved.
-fn ClientCore::full_overview_shown(self : ClientCore, station : String, raw : base_codec::Json, c : present::PresentClock) -> base_codec::Json {
-  let kept = self.overview_cache.full_shown
-  match kept.get(station) {
+fn ClientCore::full_shown_hit(self : ClientCore, station : String, raw : base_codec::Json, c : present::PresentClock) -> Option[OverviewFullShown] {
+  match self.overview_cache.full_shown.get(station) {
     Some(e) => if e.clock.now == c.now && e.clock.offset_min == c.offset_min && e.clock.lang == c.lang && e.clock.origin == c.origin &&
     full_shown_same(e.raw, raw) {
       self.overview_cache.full_shown_tick += 1L
       e.used = self.overview_cache.full_shown_tick
-      return e.shown
+      return Some(e)
     }
     None => ()
   }
+  None
+}
+
+/// `present::overview_shown(raw, c, station)`, made again only where what it was last made of or for moved.
+fn ClientCore::full_overview_shown(self : ClientCore, station : String, raw : base_codec::Json, c : present::PresentClock) -> base_codec::Json {
+  match self.full_shown_hit(station, raw, c) {
+    Some(e) => return e.shown
+    None => ()
+  }
+  self.make_full_shown(station, raw, c).shown
+}
+
+fn ClientCore::make_full_shown(self : ClientCore, station : String, raw : base_codec::Json, c : present::PresentClock) -> OverviewFullShown {
+  let kept = self.overview_cache.full_shown
   self.overview_cache.overviews_decorated += 1
   // (what it made last let go of first, so its room is taken again as this is made)
   kept.remove(station)
@@ -85,8 +97,9 @@ fn ClientCore::full_overview_shown(self : ClientCore, station : String, raw : ba
   }
   let shown = present::overview_shown(raw, c, station)
   self.overview_cache.full_shown_tick += 1L
-  kept.set(station, OverviewFullShown::{ raw, clock: c, shown, parts: Map::new(), used: self.overview_cache.full_shown_tick })
-  shown
+  let entry = OverviewFullShown::{ raw, clock: c, shown, parts: Map::new(), used: self.overview_cache.full_shown_tick }
+  kept.set(station, entry)
+  entry
 }
 
 /// The decorated overview taken least lately let go of.
@@ -109,20 +122,27 @@ fn full_shown_let_go_least(kept : Map[String, OverviewFullShown]) -> Unit {
 
 /// `present::station_part_from_shown` of `full_overview_shown`, each part put through its shape once for what that made.
 fn ClientCore::full_overview_part(self : ClientCore, station : String, raw : base_codec::Json, part : String, c : present::PresentClock) -> base_codec::Json {
-  let shown = self.full_overview_shown(station, raw, c)
-  match self.overview_cache.full_shown.get(station) {
-    Some(e) if physical_equal(e.shown, shown) =>
-    match e.parts.get(part) {
-      Some(v) => v
-      None => {
-        let v = present::station_part_from_shown(shown, part, c)
-        // (only a part of one it can read, and at most `FULL_SHOWN_PARTS_MOST` of them)
-        if present::cj_is_obj(shown) && !present::cj_none(v) && e.parts.length() < FULL_SHOWN_PARTS_MOST {
-          e.parts.set(part, v)
-        }
-        v
+  let entry = match self.full_shown_hit(station, raw, c) {
+    Some(e) => e
+    None => {
+      // The fit describes the stored row. Any pending edit or reading can change the shape of another field.
+      if (part == "updates" || part == "logins" || part == "copies") &&
+      self.profile_models.edits.length() == 0 && self.profile_models.login_steps.length() == 0 &&
+      self.puts.shown.length() == 0 && self.overview_readings.of(self.db.id, station).length() == 0 &&
+      self.overview_readable_cached(station) == Some(true) {
+        return present::readable_station_part(raw, part, c)
       }
+      self.make_full_shown(station, raw, c)
     }
-    _ => present::station_part_from_shown(shown, part, c)
+  }
+  match entry.parts.get(part) {
+    Some(v) => v
+    None => {
+      let v = present::station_part_from_shown(entry.shown, part, c)
+      if present::cj_is_obj(entry.shown) && !present::cj_none(v) && entry.parts.length() < FULL_SHOWN_PARTS_MOST {
+        entry.parts.set(part, v)
+      }
+      v
+    }
   }
 }

@@ -297,14 +297,14 @@ fn ClientCore::evaluate_station_part_topic(self : ClientCore, id : Int64, topic 
             Some(true) => {
               // (of the moment its profiled slice was first decorated in this minute while it is the same: `views.ts`
               // `#stationShownOf`'s `profile` through `present.ts` `made`)
-              let (shown, c) = match self.overview_profiled(s.address) {
+              let value = match self.overview_profiled(s.address) {
                 Some(p) => {
                   let c = self.made_clock_json("overview.profiled", s.address, p)
-                  (self.profiled_overview_shown(s.address, p, c), c)
+                  self.profiled_overview_part(s.address, p, part, c)
                 }
-                None => (base_codec::Json::Null, self.station_clock())
+                None => base_codec::Json::Null
               }
-              return Some(protocol::CoreEvent::Value(id, present::station_part_from_shown(shown, part, c), None))
+              return Some(protocol::CoreEvent::Value(id, value, None))
             }
             Some(false) => return Some(protocol::CoreEvent::Value(id, base_codec::Json::Null, None))
             None => ()
