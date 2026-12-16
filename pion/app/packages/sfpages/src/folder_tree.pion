@@ -76,11 +76,11 @@ fn folder_has_top(days : Array[sfbase::ChatDay]) -> Bool {
 
 ///|
 /// Keep the organize action here only when the list has no unclassified heading.
-pub fn folder_section_node(line : view::View, src : sfbase::Source, ws : String, at : sf::ListAt, tips : sf::TipLayer, days : () -> Array[sfbase::ChatDay], grouped : () -> Bool) -> Unit {
+pub fn folder_section_node(line : view::View, src : sfbase::Source, ws : String, at : sf::ListAt, tips : sf::TipLayer, days : () -> Array[sfbase::ChatDay], grouped : () -> Bool, compact~ : () -> Bool = fn() { false }) -> Unit {
   let touch = ui::pointing() is .Finger
   let size = if touch { folder_head_touch_least } else { folder_act_btn }
   line.box(fn(h) {
-    sf::style_node(h, fn() { (if touch { ui::css("row w=Full align=ACenter") } else { folder_section_at }).then(sf::list_row_in(at)).then(sf::list_end_column_in(size, at)) }, loc="src/sfpages/folder_tree.pion@stillfail")
+    sf::style_node(h, fn() { (if touch { ui::css("row w=Full align=ACenter") } else { folder_section_at }).then(sf::list_row_in(at)).then(if compact() { sf::list_end_column_compact_in(h, size, at) } else { sf::list_end_column_in(size, at) }) }, loc="src/sfpages/folder_tree.pion@stillfail")
     sf::words_node(h, fn() { sf::t(if folder_has_top(days()) { "web-main.folders.view_top" } else { "web-main.folders.add" }) }, fn() { folder_loose_words }, loc="src/sfpages/folder_tree.pion@stillfail")
     .shrink(.Is(1.0), loc="src/sfpages/folder_tree.pion@stillfail")
     .min_width(.Is(Some(0.0)), loc="src/sfpages/folder_tree.pion@stillfail")

@@ -69,6 +69,65 @@ test "folders: named folders above, empty ones with their hint, the unclassified
 }
 
 ///|
+/// The toolbar also offers 新建对话. Only count buttons in the unclassified heading.
+fn loose_chat_button(t : ui::Tester) -> Option[(Double, Double, Double, Double)] {
+  let (_, y) = collections::opt_unwrap(t.find("未归类"))
+  let mut found : Option[(Double, Double, Double, Double)] = None
+  for b in t.all(.Button, label="新建对话") {
+    let r = b.rect
+    if (r.1 + r.3 / 2.0 - y).abs() <= 1.0 {
+      if found is Some(_) { panic("duplicate unclassified +") }
+      found = Some(r)
+    }
+  }
+  found
+}
+
+///|
+test "folders: the unclassified + clears the previous folder before the new chat is sent" {
+  new_run()
+  let base = fixture_app("projects-arc")
+  let asked = signals::ref_new(false)
+  let src = sfbase::Source::{
+    ..base,
+    call: fn(name, params, cb) {
+      if name == "newChat.create" {
+        if settings::field(Some(params), "project") is Some(_) { panic("unexpected project in newChat.create") }
+        asked.v = true
+      }
+      (base.call)(name, params, cb)
+    },
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0)
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let (bx, by) = collections::opt_unwrap(t.find("board"))
+  t.move_to(bx, by)
+  t.run_for(100.0)
+  t.click(.Button, label="在项目内新建对话")
+  t.run_for(ui::move_most_ms)
+  if sfbase::new_chat_folder("ws1") != Some("board") { panic("expected board") }
+  let (x, y, w, h) = collections::opt_unwrap(loose_chat_button(t))
+  t.tap(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() is .NewChat) || sfbase::new_chat_folder("ws1") is Some(_) { panic("expected a new chat without a folder") }
+  if t.query(.Button, label="新对话将放进「board」") is Some(_) { panic("stale folder capsule") }
+  t.type_text("design-review")
+  t.run_for(50.0)
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms * 2.0)
+  if !asked.v { panic("no newChat.create") }
+}
+
+///|
+test "folders: touch keeps the unclassified heading free of desktop actions" {
+  new_run()
+  let src = fixture_app("projects-arc-compact")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=1000.0, platform=2)
+  t.run_for(first_page_ms + ui::move_most_ms)
+  if loose_chat_button(t) is Some(_) { panic("desktop + on touch") }
+}
+
+///|
 test "folders: 一键整理 at the unclassified's heading on a desktop, always open; the folders' section offers + a folder alone" {
   let (t, src) = folder_desk("projects-arc")
   let org = fn() { collections::opt_unwrap(t.query(.Button, label="一键整理")).rect }
@@ -78,7 +137,7 @@ test "folders: 一键整理 at the unclassified's heading on a desktop, always o
   if (oy + oh / 2.0 - loose_y).abs() > 1.0 { panic("一键整理 in line with 未归类: \{oy + oh / 2.0} vs \{loose_y}") }
   if (oy + oh / 2.0 - sec_y).abs() < 12.0 { panic("一键整理 not in the folders' section's line") }
   let (ax, _, aw, _) = collections::opt_unwrap(t.query(.Button, label="新建项目")).rect
-  if (ax + aw - (ox + ow)).abs() > 0.5 { panic("its right edge where + a folder's is: \{ax + aw} vs \{ox + ow}") }
+  if (ax + aw - (ox + ow) - 26.0).abs() > 0.5 { panic("organize ends 26pt before the folder button: \{ax + aw} vs \{ox + ow}") }
   // (one of it: the list's bar is not there beside it)
   if t.all(.Button, label="一键整理").length() != 1 { panic("one 一键整理") }
   let stays = fn() {
@@ -114,6 +173,11 @@ test "folders: 一键整理 only in the list of all, as its card is: none in 我
   let (t, src) = folder_desk("projects-arc")
   let w = collections::opt_unwrap(sfbase::workspace_in_view(src).0)
   if t.query(.Button, label="一键整理") is None { panic("in 全部") }
+  let plus_x = fn() {
+    let (x, _, w, _) = collections::opt_unwrap(loose_chat_button(t))
+    x + w / 2.0
+  }
+  let all_x = plus_x()
   for f in ["mine", "watching"] {
     collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), src, w, f) })
     t.run_for(ui::move_most_ms)
@@ -121,6 +185,7 @@ test "folders: 一键整理 only in the list of all, as its card is: none in 我
     let (view, _) = sfbase::chats_of_query(src, "ws1", sfbase::pane_list_query(src, "ws1", f))
     let keys = collections::arr_map(collections::opt_unwrap(view).days, fn(d) { d.key })
     if f == "mine" && !(keys.contains("unclassified") && collections::arr_iter(keys).any(fn(k) { k.starts_with("project:") })) { panic("我的 shows folders and the unclassified: \{keys.join(",")}") }
+    if f == "mine" && (plus_x() - all_x).abs() > 0.5 { panic("unclassified + moved in 我的") }
     if t.query(.Button, label="一键整理") is Some(_) { panic("no 一键整理 in \{f}") }
   }
   collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), src, w, "chats") })
@@ -1258,7 +1323,7 @@ test "folders: a line each shows who is in each chat at its end, but 归档 wher
         }
         if !(audit() == []) { panic(audit().join("; ")) }
         let (mx, my, mw, mh) = t.get(.Button, label="更多项目操作").rect
-        if mw != 24.0 || mh != 24.0 || (my + mh / 2.0 - by).abs() > 0.5 || (x + w - sf::list_end_column(.Side) - 30.0 - mx - mw / 2.0).abs() > 0.5 { panic("hover action insets") }
+        if mw != 24.0 || mh != 24.0 || (my + mh / 2.0 - by).abs() > 0.5 || (x + w - 14.0 - 30.0 - mx - mw / 2.0).abs() > 0.5 { panic("hover action insets") }
         t.move_to(mx + mw / 2.0, my + mh / 2.0)
         t.run_for(ui::move_most_ms)
         if !collections::arr_iter(t.drawn_instances()).any(fn(a) { a[5] == 0.0 && (a[0] - mx).abs() < 0.5 && (a[1] - my).abs() < 0.5 && a[4] == corner - 2.0 }) { panic("hover button ground") }
@@ -1437,10 +1502,12 @@ test "folders: the top mixed by a mouse: a folder put among the pinned, a pinned
 
 ///|
 test "folders: section actions share the end column and folder actions stay to its left" {
-  let (t, _) = folder_desk("projects-arc")
+  let (t, src) = folder_desk("projects-arc")
+  if sfbase::list_compact(src) || sf::list_end_column(.Side) != 18.0 { panic("expected the two-line desktop column") }
   let mid = fn(r : (Double, Double, Double, Double)) { r.0 + r.2 / 2.0 }
   let add = mid(collections::opt_unwrap(t.query(.Button, label="新建项目")).rect)
-  let org = mid(collections::opt_unwrap(t.query(.Button, label="一键整理")).rect)
+  let org = collections::opt_unwrap(t.query(.Button, label="一键整理")).rect
+  let plus = collections::opt_unwrap(loose_chat_button(t))
   let (hx, hy) = collections::opt_unwrap(t.find("monoid"))
   t.move_to(hx, hy)
   t.run_for(ui::move_most_ms)
@@ -1448,8 +1515,10 @@ test "folders: section actions share the end column and folder actions stay to i
   // (a chat's row: its end column's middle as far in from its end as the list says)
   let (rx, _, rw, _) = t.get(.Link, label="首页的列表改成按天分组").rect
   let col = rx + rw - sf::list_end_column(.Side)
-  if (add - org).abs() > 0.5 || more + 24.0 > org { panic("section columns and folder menu: \{add} \{org} \{more}") }
-  if (org - col).abs() > 0.5 { panic("the rows' end column: \{org} vs \{col}") }
+  if (more + 30.0 - col).abs() > 0.5 { panic("hover action inset") }
+  if (add - mid(plus)).abs() > 0.5 || (mid(plus) - col).abs() > 0.5 { panic("unclassified + outside the end column") }
+  if (mid(plus) - mid(org) - 26.0).abs() > 0.5 || org.0 + org.2 > plus.0 { panic("organize must sit 26pt left of +") }
+  if (org.1 + org.3 / 2.0 - plus.1 - plus.3 / 2.0).abs() > 0.5 { panic("unclassified buttons at different heights") }
 }
 
 ///|
@@ -1639,7 +1708,7 @@ test "folders: compact heading, archive and undo have concentric grounds in both
     if (chat.1 - head.1 - head.3 - 2.0).abs() > 0.01 { panic("expected a 2pt gap: \{head.1} \{head.3} \{chat.1}") }
     let end = chat.0 + chat.2
     let ground = fn(y : Double, wide : Bool) {
-      let right = if y == head.1 { end - sf::list_end_column(.Side) - 18.0 } else { end - 2.0 }
+      let right = if y == head.1 { end - 14.0 - 18.0 } else { end - 2.0 }
       for r in t.drawn_rect_corners() {
         if (r.0 + r.2 - right).abs() < 0.1 && (r.1 - y - 2.0).abs() < 0.1 && (r.3 - 24.0).abs() < 0.1 && (if wide { r.2 > 24.0 } else { r.2 == 24.0 }) {
           if r.5 != (radius, radius, radius, radius) { panic("wrong \{look} corner \{r.5.0}") }
@@ -1651,7 +1720,7 @@ test "folders: compact heading, archive and undo have concentric grounds in both
     for y in [head.1, chat.1] {
       t.move_to(end - 100.0, y + 14.0)
       t.run_for(ui::move_most_ms)
-      t.move_to(if y == head.1 { end - sf::list_end_column(.Side) - 30.0 } else { end - 14.0 }, y + 14.0)
+      t.move_to(if y == head.1 { end - 14.0 - 30.0 } else { end - 14.0 }, y + 14.0)
       t.run_for(ui::move_most_ms)
       ground(y, false)
     }
@@ -1710,4 +1779,56 @@ test "folders: a phone offers creation and organization in their sections and st
   t.tap(empty.0, target)
   t.run_for(ui::move_most_ms)
   if sfbase::new_chat_folder("ws1") != Some("design-review") { panic("empty project lost") }
+}
+
+///|
+test "folders: six compact sidebar marks align with the archive column and the permanent chevron" {
+  let t = folder_compact_scene(phone=false)
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let mid = fn(r : (Double, Double, Double, Double)) { r.0 + r.2 / 2.0 }
+  let title = "首页的列表改成按天分组"
+  let (x, y, w, h) = t.get(.Link, label=title).rect
+  let col = x + w - 14.0
+  let check = fn(name : String, centre : Double) {
+    if centre != col { panic("\{name} at \{centre}, expected \{col}") }
+  }
+  check("add folder", mid(t.get(.Button, label="新建项目").rect))
+  check("unclassified", mid(collections::opt_unwrap(loose_chat_button(t))))
+  let (hx, hy) = collections::opt_unwrap(t.find("board"))
+  let arrow = collections::opt_unwrap(collections::arr_iter(t.drawn_instances()).find_first(fn(a) {
+    a[5] == 11.0 && a[0] > x + w - 32.0 && (a[1] + a[3] / 2.0 - hy).abs() < 2.0 && a[2] > a[3]
+  }))
+  check("chevron", arrow[0] + arrow[2] / 2.0)
+  // The model occupies the last 16pt of the agent group, after its leading padding.
+  let agent = collections::opt_unwrap(collections::arr_iter(t.all(.Image, label="anthropic · claude")).find_first(fn(a) {
+    a.rect.1 >= y && a.rect.1 + a.rect.3 <= y + h
+  }))
+  check("model", agent.rect.0 + agent.rect.2 - 8.0)
+  t.move_to(hx, hy)
+  t.run_for(ui::move_most_ms)
+  // Arc keeps the chevron in the end column, one 24pt slot and a 6pt gap past More.
+  check("more plus chevron slot", mid(t.get(.Button, label="更多项目操作").rect) + 30.0)
+  if !collections::arr_iter(t.drawn_instances()).any(fn(a) {
+    a[5] == 11.0 && a[0] + a[2] / 2.0 == col && (a[1] + a[3] / 2.0 - hy).abs() < 2.0 && a[2] > a[3]
+  }) { panic("hover moved the chevron") }
+  t.move_to(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  check("archive", mid(t.get(.Button, label="归档「" + title + "」").rect))
+}
+
+///|
+test "folders: narrow desktop keeps the unclassified shortcut in the whole row column" {
+  new_run()
+  let src = fixture_app("projects-arc-compact")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=1000.0, platform=0)
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let (x, y, w, h) = t.get(.Link, label="首页的列表改成按天分组").rect
+  let col = x + w - 30.0
+  for r in [t.get(.Button, label="新建项目").rect, collections::opt_unwrap(loose_chat_button(t))] {
+    if r.0 + r.2 / 2.0 != col { panic("narrow desktop shortcut outside the end column") }
+  }
+  let agent = collections::opt_unwrap(collections::arr_iter(t.all(.Image, label="anthropic · claude")).find_first(fn(a) {
+    a.rect.1 >= y && a.rect.1 + a.rect.3 <= y + h
+  }))
+  if agent.rect.0 + agent.rect.2 - 8.0 != col { panic("narrow desktop model outside the end column") }
 }
