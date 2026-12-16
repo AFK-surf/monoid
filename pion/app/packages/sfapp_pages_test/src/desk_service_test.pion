@@ -6,6 +6,7 @@ import "sfapp"
 import "sfapptest"
 import "sfbase"
 import "sfdesk"
+import "sfpages"
 import "sffixture"
 import "signals"
 import "ui"
@@ -88,9 +89,160 @@ test "desk: a visualization opened aside is a tab beside its chat, served from h
   t.frame()
   let (x, _) = collections::opt_unwrap(t.find_last("release.html"))
   if !(x > 800.0) { panic("assertion failed at desk_service_test.mbt:76: its name beside the chat: \{dmath::format_double_shortest(x)}") }
+  let site = service_site_id("file:s-c1\nwork/s-c1/release.html")
+  t.key(ui::key_of_char('r'), mods=ui::mod_cmd)
+  wpt_check(site_reloads(t, site) == 1, "Cmd+R reloads the visualization")
   sfapptest::side_change(r, "close", Some(tab))
   t.frame()
   if !(sfapptest::side_now(r) == ([], "")) { panic("assert_eq failed at desk_service_test.mbt:79") }
+}
+
+///|
+/// NativeView::reload sends control 7. Site views have no fake browser history.
+fn site_reloads(t : ui::Tester, site : Int) -> Int {
+  collections::arr_filter(t.views(), fn(v) { v == "control \{site} 7 0" }).length()
+}
+
+///|
+test "desk: Cmd+R reloads a service from its page, address and chat until its tab closes" {
+  let t = wpt_side_desk(60.0)
+  sfbase::app.nav.push(.Service("ws1/st1", "j-web"))
+  wpt_settle(t)
+  let site = service_site_id("j-web")
+  let address = sfbase::service_page_for("ws1/st1", "j-web").address
+  wpt_check(!sfpages::web_shown_here(), "a service is not an open web page")
+  for action in ["web.address", "web.find", "web.close", "nav.back", "nav.forward"] {
+    wpt_check(!sfpages::web_act(action), "service must ignore " + action)
+  }
+  collections::opt_unwrap(ui::view_tree()).focus_to(Option::None) |> ignore
+  wpt_check(!ui::field_has_focus(), "no field focused")
+  let reload = fn() { t.key(ui::key_of_char('r'), mods=ui::mod_cmd) }
+  reload()
+  wpt_check(site_reloads(t, site) == 1, "page")
+  address.focus()
+  t.frame()
+  wpt_check(address.focused(), "address focused")
+  reload()
+  wpt_check(site_reloads(t, site) == 2, "address")
+  let composer = collections::opt_unwrap(collections::arr_iter(t.all(.TextField)).find_first(fn(f) { f.label != sf::t("web-main.preview.path") }))
+  t.tap(composer.rect.0 + 20.0, composer.rect.1 + composer.rect.3 / 2.0)
+  t.frame()
+  wpt_check(ui::field_has_focus() && !address.focused(), "composer focused")
+  reload()
+  wpt_check(site_reloads(t, site) == 3, "composer")
+  sfapptest::side_change(wpt_chat, "close", Some("service:j-web"))
+  wpt_settle(t)
+  reload()
+  wpt_check(!sfpages::web_act("web.reload") && site_reloads(t, site) == 3, "closed tab")
+}
+
+///|
+test "desk: a detached service and the main browser reload only in their own windows" {
+  for platform in [0, 3, 5] {
+    let mods = if platform == 0 { ui::mod_cmd } else { ui::mod_ctrl }
+    let t = wpt_side_desk(60.0, platform=platform)
+    sfbase::app.nav.push(.Service("ws1/st1", "j-web"))
+    wpt_settle(t)
+    let site = service_site_id("j-web")
+    let reload = fn() { t.key(ui::key_of_char('r'), mods=mods) }
+    reload()
+    wpt_check(site_reloads(t, site) == 1, "service tab")
+    wpt_window(t)
+    wpt_settle(t)
+    let wid = t.windows_beside()[0].0
+    wpt_check(!sfpages::web_act("web.reload"), "service left the main window")
+    sfbase::open_link_in_app(wpt_url)
+    wpt_settle(t)
+    let _ = wpt_tab_took()
+    let browser = wpt_view_id()
+    wpt_check(sfpages::web_shown_here(), "main browser")
+    t.in_window(wid, fn() {
+      wpt_check(!sfpages::web_shown_here(), "no browser in the service window")
+      reload()
+    })
+    wpt_settle(t)
+    wpt_check(site_reloads(t, site) == 2 && t.browser_reloads(browser) == 0, "service window")
+    t.in_window(wid, fn() { sfbase::service_page_for("ws1/st1", "j-web").address.focus() })
+    wpt_settle(t)
+    t.in_window(wid, fn() {
+      wpt_check(sfbase::service_page_for("ws1/st1", "j-web").address.focused(), "detached address focused")
+      reload()
+    })
+    wpt_settle(t)
+    wpt_check(site_reloads(t, site) == 3 && t.browser_reloads(browser) == 0, "detached address")
+    reload()
+    wpt_settle(t)
+    wpt_check(site_reloads(t, site) == 3 && t.browser_reloads(browser) == 1, "main window")
+  }
+}
+
+///|
+test "desk: an open browser covers the service in the chat underneath" {
+  for platform in [0, 3] {
+    let t = wpt_side_desk(60.0, platform=platform)
+    sfbase::app.nav.push(.Service("ws1/st1", "j-web"))
+    wpt_settle(t)
+    let site = service_site_id("j-web")
+    sfbase::app.nav.push(.WebPage(sfbase::web_page_new_at(wpt_url, "acct-a")))
+    wpt_settle(t)
+    wpt_took()
+    let browser = wpt_view_id()
+    wpt_check(service_site_id("j-web") == site, "the service stays open underneath")
+    wpt_check(sfbase::app.nav.top() == sfbase::Page::WebPage(wpt_at()), "browser still covers the chat")
+    t.key(ui::key_of_char('r'), mods=if platform == 0 { ui::mod_cmd } else { ui::mod_ctrl })
+    wpt_settle(t)
+    wpt_check(t.browser_reloads(browser) == 1 && site_reloads(t, site) == 0, "only the browser reloads")
+  }
+}
+
+///|
+test "desk: only the service in the full-window tab can reload" {
+  let t = wpt_side_desk(60.0)
+  sfbase::app.nav.push(.Service("ws1/st1", "j-web"))
+  wpt_settle(t)
+  let site = service_site_id("j-web")
+  let md = collections::opt_unwrap(collections::arr_iter(sffixture::preview_files()).find_first(fn(f) { f.0.name == "说明.md" })).0
+  let tab = sfbase::view_tab_key(wpt_chat.station, wpt_chat.session, md, Option::None, false)
+  sfbase::tab_full_open(wpt_chat, tab, lone=true)
+  wpt_settle(t)
+  wpt_check(sfbase::tab_full_is(wpt_chat.station, wpt_chat.session, tab), "the document covers the service")
+  t.key(ui::key_of_char('r'), mods=ui::mod_cmd)
+  wpt_check(!sfpages::web_act("web.reload") && site_reloads(t, site) == 0, "document blocks service reload")
+  sfbase::tab_full_open(wpt_chat, "service:j-web")
+  wpt_settle(t)
+  wpt_check(sfbase::tab_full_is(wpt_chat.station, wpt_chat.session, "service:j-web"), "the service fills the window")
+  t.key(ui::key_of_char('r'), mods=ui::mod_cmd)
+  wpt_check(site_reloads(t, site) == 1, "full-window service reloads once")
+}
+
+///|
+test "desk: a full-window screen blocks reload of a service in the chat underneath" {
+  for platform in [0, 3] {
+    let t = wpt_side_desk(60.0, platform=platform)
+    sfbase::app.nav.push(.Service("ws1/st1", "j-web"))
+    wpt_settle(t)
+    let site = service_site_id("j-web")
+    sfbase::app.nav.push(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "", until_gone: false }))
+    wpt_settle(t)
+    wpt_check(sfbase::app.nav.top() is .Screen(_) && service_site_id("j-web") == site, "screen covers the service")
+    t.key(ui::key_of_char('r'), mods=if platform == 0 { ui::mod_cmd } else { ui::mod_ctrl })
+    wpt_check(!sfpages::web_act("web.reload") && site_reloads(t, site) == 0, "covered service declines reload")
+  }
+}
+
+///|
+test "desk: the browser host keeps reload even when the service address has focus" {
+  let t = wpt_side_desk(60.0, platform=4)
+  sfbase::app.nav.push(.Service("ws1/st1", "j-web"))
+  wpt_settle(t)
+  let site = service_site_id("j-web")
+  let address = sfbase::service_page_for("ws1/st1", "j-web").address
+  address.focus()
+  t.frame()
+  wpt_check(address.focused(), "browser host address focused")
+  wpt_check(!sfpages::web_act("web.reload") && !ui::view_action("web.reload"), "no window or field handler")
+  t.key(ui::key_of_char('r'), mods=ui::mod_ctrl)
+  wpt_check(site_reloads(t, site) == 0, "host keeps reload")
 }
 
 ///|
