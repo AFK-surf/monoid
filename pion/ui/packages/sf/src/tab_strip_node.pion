@@ -268,7 +268,7 @@ pub fn tab_strip_node(parent : view::View, spec : TabStripSpec, loc~ : String = 
                 Option::None => false
               }
             }
-            let lit = fn() { !is_front() && (on_item() || on_shut()) }
+            let lit = fn() { !is_front() && (slot.opener_active() || on_item() || on_shut()) }
             // (another tab dragged over this one: it takes no hand, its slot nor its ×, as its item takes none; the
             // list's rows' way (ListReorder's))
             let other_dragged = fn() {

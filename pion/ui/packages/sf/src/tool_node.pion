@@ -90,7 +90,7 @@ pub fn tool_node(parent : view::View, said : () -> ToolSaid, ink : () -> ViewerI
     // where the keyboard's focus shows on it, drawn as the hand on it is: the user, 2026-10-31「焦点就按 hover 样式来」;
     // none where it does not light, `lights` false)
     let lit = fn() {
-      t.focus_shown() ||
+      t.open() || t.focus_shown() ||
       (
         lights &&
         (match ui::pointing() {
@@ -105,7 +105,7 @@ pub fn tool_node(parent : view::View, said : () -> ToolSaid, ink : () -> ViewerI
       let i = ink()
       let under = if s.on { i.chosen } else { 0L }
       // (the hover ground its row's tools share: drawn by that, over this)
-      if roving is Some(_) {
+      if roving is Some(_) && !t.open() {
         return under
       }
       if !s.disabled && lit() {
@@ -139,7 +139,7 @@ pub fn tool_node(parent : view::View, said : () -> ToolSaid, ink : () -> ViewerI
     // (the hover ground its row shares, under its icon)
     match roving {
       Some(r) =>
-      roving_hover_node(r, v, fn() { !said().disabled && lit() }, fn() { ink().hover }, corner, fn() {
+      roving_hover_node(r, v, fn() { !said().disabled && !t.open() && lit() }, fn() { ink().hover }, corner, fn() {
         ui::pointing() is .Finger
       }, loc="src/controls/tool_node.pion@ui")
       |> ignore

@@ -1133,7 +1133,7 @@ fn night_button_node(parent : view::View, label : () -> String, press : () -> Un
   // (on the night over a picture; a song's card on the page's own ground, the theme's buttons: player_ask's on_the_night)
   let night = fn() { ink().text == media_dark_text }
   headless::button(made_for=loc, parent, label, fn(_) { press() }, fn(v, b) {
-    let lit = fn() { b.focus_shown() || b.hovered() || b.pressed() }
+    let lit = fn() { b.focus_shown() || b.open() || b.hovered() || b.pressed() }
     let hand = motion::NodeWay::new(0.0)
     v.reacts(lit, fn(on) { hand.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/player_node.pion@ui") })
     let h = button_height()
@@ -1211,7 +1211,7 @@ fn media_key_node(parent : view::View, icon : () -> String, label : () -> String
     Option::None
   }
   headless::toggle(made_for=loc, parent, .Button, label, lit, fn(_) { press() }, disabled=fn() { !on() }, hold=headless::Hold::new(ui::touch_slop(), ui::long_press_ms, fn() { false }, down?=down, tapped?=tapped), fn(v, b) {
-    let hot = fn() { on() && (b.hovered() || b.pressed() || b.focus_shown()) }
+    let hot = fn() { on() && (b.open() || b.hovered() || b.pressed() || b.focus_shown()) }
     let pad = (side - icon_size) / 2.0
     v
     .width(.Is(Some(side)), loc="src/controls/player_node.pion@ui")
@@ -1309,7 +1309,7 @@ fn speed_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, label 
     .presses(.By(fn() { pn.on() }))
     |> ignore
     let comma = comma_look_now()
-    let hot = fn() { lit() || d.hovered() || d.pressed() || d.focus_shown() }
+    let hot = fn() { lit() || d.open() || d.hovered() || d.pressed() || d.focus_shown() }
     if comma {
       v
       .min_width(.Is(Some(if phone { 44.0 } else { 36.0 })))
@@ -1336,7 +1336,7 @@ fn speed_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, label 
       .focus_ring_theme(loc="src/controls/player_node.pion@ui")
       .ground(.By(fn() { alpha(ink().text, media_rate_share) }), loc="src/controls/player_node.pion@ui")
       |> ignore
-      hover_ground_node(v, lit=Some(fn() { d.hovered() || d.pressed() || d.focus_shown() }), color=fn() { alpha(ink().text, media_hot_share) })
+      hover_ground_node(v, lit=Some(fn() { d.open() || d.hovered() || d.pressed() || d.focus_shown() }), color=fn() { alpha(ink().text, media_hot_share) })
     }
     let face = if comma && phone { comma_phone_key_face(v, ink, hot) } else { v }
     face.box(fn(g) { g.grow(.Is(1.0), loc="src/controls/player_node.pion@ui") |> ignore }, loc="src/controls/player_node.pion@ui") |> ignore

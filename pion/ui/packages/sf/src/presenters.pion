@@ -228,6 +228,7 @@ struct Presented {
   // (what the focus goes back to as it closes, where it is a node: `from` but where a page stands it apart from what
   // opened it, a rectangle or the window's middle, its opener still the node pressed)
   opener : Anchor
+  opener_id : Option[view::NodeId]
   mut open : Bool
   line : ui::Field
   gone : () -> Unit
@@ -675,6 +676,16 @@ fn present_in_window(shows : Shows, from : Anchor, line : String, gone : () -> U
     shows: shows,
     from: from,
     opener: opener,
+    // A point fixes placement only. Capture the event owner before dispatch ends.
+    opener_id: match (opener, from) {
+      (.Node(v), _) => Some(v.id())
+      (_, .Node(v)) => Some(v.id())
+      _ =>
+      match ui::window_tree_of(ui::current_window_id()) {
+        Some(tree) => tree.acted_on_now()
+        None => None
+      }
+    },
     open: true,
     line: ui::Field::new(text=line),
     gone: gone,
@@ -711,14 +722,15 @@ fn present_in_window(shows : Shows, from : Anchor, line : String, gone : () -> U
 /// A menu of `items` (None: a line between; parts.tsx Menu), opened by `from`: chosen, it closes and the item's
 /// `select` goes on. `title` over them ("" none); `along`: how it lines up with what opened it beside it; `side`: the side
 /// of what opened it it stands on as a small panel (a sheet's has none). `gone`: what is let go of as it closes with
-/// nothing chosen (back, Escape, a press outside).
-pub fn menu(items : Array[Option[MenuItem]], from~ : Beside, title? : String, along? : view::Along, side? : view::Side, gone? : () -> Unit) -> Unit {
+/// nothing chosen (back, Escape, a press outside). Pass the opener when a point menu waits for data
+/// and the original input dispatch can end before it opens.
+pub fn menu(items : Array[Option[MenuItem]], from~ : Beside, title? : String, along? : view::Along, side? : view::Side, gone? : () -> Unit, opener? : view::View) -> Unit {
   let title = match title { Some(v) => v, None => "" }
   let along = match along { Some(v) => v, None => view::Along::Start }
   let side = match side { Some(v) => v, None => .Bottom }
   let gone = match gone { Some(v) => v, None => fn() { } }
 
-  present(Shows::Menu(items, title, along, side), from.anchor(), gone=gone)
+  present(Shows::Menu(items, title, along, side), from.anchor(), gone=gone, opener?=collections::opt_map(opener, fn(v) { Anchor::Node(v) }))
 }
 
 ///|
