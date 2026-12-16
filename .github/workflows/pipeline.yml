@@ -146,7 +146,7 @@ jobs:
             ps_any() { [ -z "$ps_plan" ] || printf '%s\n' "$ps_plan" | grep -qE "^($1)=true$"; }
             ps_need() { if ps_any "$1"; then echo true; else echo false; fi; }
             {
-              echo "pion_station_need_x64=$(ps_need 'test_harness|host_unit|host_upkeep|host_portable_x64|host_e2e|host_token|host_engines|host_rows_parity')"
+              echo "pion_station_need_x64=$(ps_need 'test_harness|host_unit|host_upkeep|host_portable_x64|host_e2e|host_token|host_engines|host_rows_parity|host_linux_bin_cache')"
               echo "pion_station_need_arm64=$(ps_need 'host_portable_arm64')"
               echo "pion_station_need_e2e=$(ps_need 'host_unit|host_portable_x64|host_e2e|host_token|host_engines|host_rows_parity')"
             } >> "$RUNNER_TEMP/plan"
