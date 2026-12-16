@@ -28,8 +28,6 @@ mod image_thumb;
 mod android_tv_tls;
 #[cfg(any(feature = "station", test))]
 mod station_fs;
-#[cfg(any(feature = "station", test))]
-mod worktree_warm;
 mod iroh_ops;
 mod istream;
 mod keep;
