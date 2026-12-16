@@ -1007,10 +1007,12 @@ fn a_release_rolled_back_to_one_without_the_front_whose_launcher_takes_over_has_
 /// with its stdin. Its pid.
 fn orphan_front(station: &Station) -> i32 {
     let socket = station.data.join("run/front.sock");
-    let script = "sh -c 'trap \"\" HUP TERM; while :; do sleep 1; done' an-older-front --builder mesh --socket \"$1\" --shell-dir \"$1.d\" </dev/null >/dev/null 2>&1 & echo $!";
+    // output waits for the parent to exit and for the child to close stdout after exec and trap.
+    // The parent's $! alone can name a child that still has the parent's arguments.
+    let script = "sh -c 'trap \"\" HUP TERM; echo $$; exec >/dev/null 2>&1; while :; do sleep 1; done' an-older-front --builder mesh --socket \"$1\" --shell-dir \"$1.d\" </dev/null 2>/dev/null &";
     let out = output(Command::new("/bin/sh").arg("-c").arg(script).arg("sh").arg(&socket).stdin(Stdio::null()));
     let pid: i32 = String::from_utf8(out.stdout).unwrap().trim().parse().unwrap();
-    assert!(alive(pid));
+    assert!(pid > 1 && alive(pid));
     pid
 }
 

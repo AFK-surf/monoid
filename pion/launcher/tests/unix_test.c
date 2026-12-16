@@ -20,8 +20,34 @@ static void capture_test(void) {
     sf_end(id, sf_peer());
     assert(waitpid(id, NULL, WNOHANG) == -1 && errno == ECHILD);
 }
+static void front_args_test(void) {
+    const char *path = "./front.sock";
+    const char normal[] = "--builder\0mesh\0--socket\0./front.sock";
+    const char reversed[] = "--socket\0./front.sock\0--builder\0mesh";
+    const char extra[] = "an-older-front\0\0--builder\0mesh\0--extra\0x\0--socket\0./front.sock";
+    const char missing[] = "--socket\0./front.sock";
+    const char wrong[] = "--builder\0other\0mesh\0--socket\0./front.sock";
+    const char duplicate[] = "--socket\0other\0--builder\0mesh\0--socket\0./front.sock";
+    const char env[] = "sh\0-c\0script\0--builder\0mesh\0--socket\0./front.sock";
+    assert(front_args_match(normal, sizeof normal, -1, path));
+    assert(front_args_match(reversed, sizeof reversed, 4, path));
+    assert(front_args_match(extra, sizeof extra, 8, path));
+    assert(front_args_match(extra, sizeof extra, -1, path));
+    assert(!front_args_match(missing, sizeof missing, -1, path));
+    assert(!front_args_match(wrong, sizeof wrong, -1, path));
+    assert(!front_args_match(normal, sizeof normal, -1, "./other.sock"));
+    assert(!front_args_match(duplicate, sizeof duplicate, -1, path));
+    assert(!front_args_match("--builder", sizeof "--builder", -1, path));
+    assert(!front_args_match(normal, sizeof normal - 1, -1, path));
+    assert(!front_args_match(normal, sizeof normal, 0, path));
+    assert(!front_args_match(extra, sizeof extra, 7, path));
+    assert(!front_args_match(env, sizeof env, 3, path));
+    assert(front_args_match(env, sizeof env, 7, path));
+}
 static void files_test(void) {
     assert(symlink(".", "alias") == 0);
+    const char alias[] = "--builder\0mesh\0--socket\0alias/front.sock";
+    assert(front_args_match(alias, sizeof alias, 4, "./front.sock"));
     assert(same_socket("alias/front.sock", "./front.sock"));
     assert(!same_socket("alias/other.sock", "./front.sock"));
     assert(unlink("alias") == 0);
@@ -86,6 +112,7 @@ int main(void) {
     assert(getppid() == 1 && getpid() > 1);
     assert(sf_init() == 0 && sf_adopt(1, 0) == -1);
     assert(sf_kill(-2, 0) == -1 && sf_kill(0, 1) == -1 && sf_kill(1, 1) == -1);
+    front_args_test();
     files_test();
     full_socket_path_test();
     socket_test();

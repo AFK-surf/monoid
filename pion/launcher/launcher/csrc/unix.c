@@ -624,21 +624,47 @@ static int same_socket(const char *a, const char *b) {
     char x[PATH_MAX], y[PATH_MAX];
     return !strcmp(a, b) || (socket_name(a, x) && socket_name(b, y) && !strcmp(x, y));
 }
-static void check_front(int pid, int keep, const char *socket_path) {
+// Match fronts_of in the Rust launcher. Linux supplies only argv. On macOS envp follows argc arguments.
+static int front_args_match(const char *p, size_t len, int argc, const char *socket_path) {
+    const char *end = p + len, *prev = NULL;
+    int mesh = 0, socket_found = 0;
+    while (p < end && argc != 0) {
+        const char *next = memchr(p, 0, end - p);
+        if (!next)
+            break;
+        if (prev && !strcmp(prev, "--builder") && !strcmp(p, "mesh"))
+            mesh = 1;
+        if (!socket_found && prev && !strcmp(prev, "--socket")) {
+            if (!same_socket(p, socket_path))
+                return 0;
+            socket_found = 1;
+        }
+        if (mesh && socket_found)
+            return 1;
+        prev = p;
+        p = next + 1;
+        if (argc > 0)
+            argc--;
+    }
+    return 0;
+}
+static void check_front(int pid, int keep, const char *socket_path, char *buf, size_t size) {
     if (pid <= 1 || pid == keep || pid == getpid())
         return;
-    char buf[65536];
+    int argc = -1;
     char *p = buf, *end;
 #ifdef __APPLE__
     struct proc_bsdinfo info;
     if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != (int)sizeof info || info.pbi_uid != getuid())
         return;
     int mib[] = {CTL_KERN, KERN_PROCARGS2, pid};
-    size_t size = sizeof buf;
     if (sysctl(mib, 3, buf, &size, NULL, 0) || size <= sizeof(int))
         return;
     end = buf + size;
-    p += sizeof(int);
+    memcpy(&argc, p, sizeof argc);
+    if (argc <= 0)
+        return;
+    p += sizeof argc;
     while (p < end && *p)
         p++;
     while (p < end && !*p)
@@ -650,61 +676,82 @@ static void check_front(int pid, int keep, const char *socket_path) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
         return;
-    ssize_t n = fstat(fd, &st) || st.st_uid != getuid() ? -1 : read(fd, buf, sizeof buf);
+    ssize_t n = fstat(fd, &st) || st.st_uid != getuid() ? -1 : read(fd, buf, size);
     close(fd);
     if (n <= 0)
         return;
     end = p + n;
 #endif
-    const char *want[] = {"--builder", "mesh", "--socket", socket_path};
-    int match = 0;
-    while (p < end) {
-        char *next = memchr(p, 0, end - p);
-        if (!next || next == p)
+    if (!front_args_match(p, end - p, argc, socket_path))
+        return;
+    fprintf(stderr, "front left from before (pid %d)\n", pid);
+    if (pid <= 1 || kill(pid, SIGKILL))
+        return;
+    int64_t end_at = sf_now() + 2000;
+    while (pid > 1 && sf_now() < end_at) {
+        if (waitpid(pid, NULL, WNOHANG) == pid || (pid > 1 && kill(pid, 0) < 0 && errno == ESRCH))
             break;
-        if (match == 3 ? same_socket(p, socket_path) : !strcmp(p, want[match]))
-            match++;
-        else
-            match = !strcmp(p, want[0]);
-        if (match == 4) {
-            fprintf(stderr, "front left from before (pid %d)\n", pid);
-            if (pid <= 1 || kill(pid, SIGKILL))
-                return;
-            int64_t end_at = sf_now() + 2000;
-            while (pid > 1 && sf_now() < end_at) {
-                if (waitpid(pid, NULL, WNOHANG) == pid || (pid > 1 && kill(pid, 0) < 0 && errno == ESRCH))
-                    break;
-                // An orphan need not be our child, so SIGCHLD alone cannot wake us.
-                int left = (int)(end_at - sf_now());
-                if (left <= 0 || pending[0] || pending[1])
-                    break;
-                poll(NULL, 0, left < 20 ? left : 20);
-            }
-            return;
-        }
-        p = next + 1;
+        // An orphan need not be our child, so SIGCHLD alone cannot wake us.
+        int left = (int)(end_at - sf_now());
+        if (left <= 0 || pending[0] || pending[1])
+            break;
+        poll(NULL, 0, left < 20 ? left : 20);
     }
 }
+#ifdef __APPLE__
+static void clean_user_fronts(const char *path, int keep, char *buf, size_t size) {
+    uid_t uid = getuid();
+    int bytes = proc_listpids(PROC_UID_ONLY, uid, NULL, 0);
+    const int limit = 4 * 1024 * 1024;
+    const int slack = 64 * sizeof(pid_t);
+    if (bytes <= 0 || bytes > limit - slack)
+        return;
+    bytes += slack;
+    // Processes can start between the size query and the scan. Retry a full buffer before acting on any PID.
+    for (int attempt = 0; attempt < 3; attempt++) {
+        pid_t *ids = malloc(bytes);
+        if (!ids)
+            return;
+        int got = proc_listpids(PROC_UID_ONLY, uid, ids, bytes);
+        if (got <= 0 || got > bytes) {
+            free(ids);
+            return;
+        }
+        if (got == bytes && attempt < 2 && bytes <= limit / 2) {
+            free(ids);
+            bytes *= 2;
+            continue;
+        }
+        for (int i = 0; i < got / (int)sizeof(pid_t); i++)
+            check_front(ids[i], keep, path, buf, size);
+        free(ids);
+        return;
+    }
+}
+#endif
 void sf_clean(const char *path, int keep) {
 #ifdef __APPLE__
-    int bytes = proc_listpids(PROC_ALL_PIDS, 0, NULL, 0);
-    if (bytes <= 0)
-        return;
-    pid_t *ids = malloc(bytes);
-    if (!ids)
-        return;
-    int n = proc_listpids(PROC_ALL_PIDS, 0, ids, bytes);
-    for (int i = 0; i < n / (int)sizeof(pid_t); i++)
-        check_front(ids[i], keep, path);
-    free(ids);
+    int mib[] = {CTL_KERN, KERN_ARGMAX};
+    int argmax;
+    size_t len = sizeof argmax;
+    if (sysctl(mib, 2, &argmax, &len, NULL, 0) || len != sizeof argmax || argmax <= 0)
+        argmax = 65536;
+    if (argmax > 4 * 1024 * 1024)
+        argmax = 4 * 1024 * 1024;
+    char *buf = malloc(argmax);
+    if (buf) {
+        clean_user_fronts(path, keep, buf, argmax);
+        free(buf);
+    }
 #else
     DIR *d = opendir("/proc");
     if (!d)
         return;
+    char buf[65536];
     struct dirent *e;
     while ((e = readdir(d)))
         if (e->d_name[0] >= '1' && e->d_name[0] <= '9')
-            check_front(atoi(e->d_name), keep, path);
+            check_front(atoi(e->d_name), keep, path, buf, sizeof buf);
     closedir(d);
 #endif
 }
