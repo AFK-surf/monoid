@@ -77,7 +77,28 @@ fn ClientCore::choose_runs_bound_made(self : ClientCore, addr : String, pm : bas
     Some(k) => k.station_joined(present::choose_station_id(addr)) == Some(true)
     None => false
   }
-  (present::station_runs_bound(overview, pm, scope_ws, joined, self.lang), read.is_some())
+  // Only reuse a decision on the exact raw object, after access and overlays have been checked.
+  let held = match self.overview_cache.model_overviews.get(addr) {
+    Some(m) => match m.ov {
+      Some(raw) if physical_equal(raw, overview) => Some(m)
+      _ => None
+    }
+    None => None
+  }
+  let binding = if held.is_some() { base_codec::json_stringify(pm) } else { "" }
+  match held {
+    Some(m) => match m.bound {
+      Some((key, lang, was_joined, result)) if key == binding && lang == self.lang && was_joined == joined => return (result, true)
+      _ => ()
+    }
+    None => ()
+  }
+  let bound = present::station_runs_bound(overview, pm, scope_ws, joined, self.lang)
+  match held {
+    Some(m) if binding.length() <= 1024 => m.bound = Some((binding, self.lang, joined, bound))
+    _ => ()
+  }
+  (bound, read.is_some())
 }
 
 /// `#keepChoice`: what a new chat on station `id` of `scope` runs kept (`key`: a board draft's own).
@@ -422,7 +443,8 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
   }
   set("any", base_codec::json_bool(any))
   let allowlisted = choose_allowlisted(online)
-  let auto_pool = self.choose_auto_pool(online, allowlisted)
+  self.overview_cache.page_pool = None
+  let auto_pool = self.choose_auto_pool(online, allowlisted, page=Some(scope_ws))
   set("autoPoolCount", base_codec::json_int(auto_pool.length()))
   let picked = self.choose_picked_one(scope_ws)
   let (binds_model, binds_stations) = match picked {

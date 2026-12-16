@@ -294,6 +294,8 @@ pub struct OverviewCache {
   connects : Map[String, Option[base_codec::Json]]
   /// The `stations` topic as one evaluation reads it, by scope (`choose_stations_answer`): made once a scope.
   stations_answers : Map[String, Option[protocol::CoreEvent]]
+  /// The pool the page just read, for its stamp in the same evaluation.
+  mut page_pool : Option[(String, Array[base_codec::Json])]
   /// The account's `/v1/me` record as one evaluation reads it (`me_doc`): parsed once.
   mut me_doc : Option[Option[base_codec::Json]]
   profiled_shown : Map[String, OverviewProfiledShown]
@@ -313,6 +315,7 @@ pub struct OverviewCache {
   pub mut model_text : Int
   /// Each station's profiled projection (`overview_profiled_raw`), kept across evaluations as `model_overviews` is.
   profiled_overviews : Map[String, Option[base_codec::Json]]
+  pool_profiles : Map[String, Bool]
   fit_readable : Map[String, Option[Bool]]
   /// The stations whose overview one evaluation read (`note_overview_read`), while one is noted.
   mut reading : Option[Map[String, Bool]]
@@ -363,6 +366,7 @@ pub fn OverviewCache::new() -> OverviewCache {
     agent: Map::new(),
     connects: Map::new(),
     stations_answers: Map::new(),
+    page_pool: None,
     me_doc: None,
     profiled_shown: Map::new(),
     full_shown: Map::new(),
@@ -372,6 +376,7 @@ pub fn OverviewCache::new() -> OverviewCache {
     model_overviews: Map::new(),
     model_text: 0,
     profiled_overviews: Map::new(),
+    pool_profiles: Map::new(),
     fit_readable: Map::new(),
     reading: None,
     new_chat_reads: Map::new(),
@@ -401,6 +406,7 @@ pub fn OverviewCache::clear_transient(self : OverviewCache) -> Unit {
   self.agent.clear()
   self.connects.clear()
   self.stations_answers.clear()
+  self.page_pool = None
   self.me_doc = None
 }
 
@@ -472,6 +478,8 @@ pub fn OverviewCache::drop_stations(self : OverviewCache, owns : (String) -> Boo
   for st in self.borrow_overviews.keys() { if owns(st) { self.borrow_overviews.remove(st) } }
   for st in self.model_overviews.keys() { if owns(st) { self.model_let_go(st) } }
   for st in self.profiled_overviews.keys() { if owns(st) { self.profiled_overviews.remove(st) } }
+  self.page_pool = None
+  for st in self.pool_profiles.keys() { if owns(st) { self.pool_profiles.remove(st) } }
   for st in self.fit_readable.keys() { if owns(st) { self.fit_readable.remove(st) } }
   for st in self.row_versions.keys() { if owns(st) { self.row_versions.remove(st) } }
   for st in self.invalidated_tables.keys() { if owns(st) { self.invalidated_tables.remove(st) } }
@@ -765,6 +773,8 @@ fn OverviewCache::drop_borrow(self : OverviewCache, station : String) -> Unit {
   self.borrow_overviews.remove(station)
   self.model_let_go(station)
   self.profiled_overviews.remove(station)
+  self.page_pool = None
+  self.pool_profiles.remove(station)
   self.fit_readable.remove(station)
 }
 
@@ -772,6 +782,8 @@ fn OverviewCache::reset_borrow(self : OverviewCache, tables : String) -> Unit {
   self.borrow_overviews.clear()
   self.model_clear()
   self.profiled_overviews.clear()
+  self.page_pool = None
+  self.pool_profiles.clear()
   self.fit_readable.clear()
   self.borrow_accounted = tables
 }
@@ -803,7 +815,10 @@ fn ClientCore::borrow_fit_after_sync(self : ClientCore, station : String) -> Opt
     Some(cached) => return cached
     None => ()
   }
-  let res = self.overview_readable(station)
+  let res = match self.overview_readable_result(station) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => return None
+  }
   if self.db.is_read_only() { return res }
   if self.overview_cache.fit_readable.length() >= 512 {
     self.overview_cache.fit_readable.clear()
