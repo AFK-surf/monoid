@@ -1,0 +1,356 @@
+// A card or need answered here or in the chat settles as its station settles it (`answered_here.pion`), on real SQLite
+// and a real core: in the chat (its card, what its row waits on, its asks and footer), its list's row, its whole row and
+// 待处理 alike, through the send on its way, its answer, its echo, a page made again and a core started again, while
+// its kept row still asks; never a card its station put after the answer, a system card or one whose send failed.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn ac_core(rt : effect::Runtime, remote : ChStation, db : sql::Sql) -> ClientCore {
+  let core = ch_core_db(rt, remote, db)
+  core.attach_station_transport(ch_st("st1"), remote.transport(), workspace=CH_WS)
+  core.note_station_link(ch_st("st1"), ConnectionState::Connected)
+  core
+}
+
+/// What its core told since, taken as its frame takes it (`tally_chat_event`): the stations' answers and echoes.
+fn ac_settle(core : ClientCore) -> Unit {
+  let _ = core.rt.run_ready()
+  let _ = overlay_test_take(core, core.drain_frame())
+}
+
+/// Its row as its station says it now, committed as its stream commits one (待处理 told by key).
+fn ac_put(core : ClientCore, row : String) -> Unit {
+  flow_decision_row(core, ch_st("st1"), row)
+  core.workspace_marks_changed(ch_st("st1"), ["k1"])
+}
+
+/// Its thread 7 of `surface` holding `entries` (`oe_said`), the newest `last`.
+fn ac_thread(core : ClientCore, surface : String, last : Int, entries : Array[String]) -> Unit {
+  cr_thread(core, last, entries)
+  match core.db.run("UPDATE thread SET surface = ? WHERE station = ? AND id = 7", params=[base_codec::json_str(surface), base_codec::json_str(ch_st("st1"))]) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+}
+
+let AC_ASKER : String = #|{"key":"k1","runtime":"claude","profile":"p1","status":"idle","lastTurn":{"id":"t1","kind":"input","startedAt":1,"endedAt":2,"outcome":"completed","declared":"block","ending":"need_help","need":"Merge it?"}}
+
+let AC_OTHER : String = #|{"key":"k2","runtime":"codex","profile":"p2","status":"idle","lastTurn":{"id":"t2","kind":"input","startedAt":1,"endedAt":2,"outcome":"completed","declared":"block","ending":"need_help","need":"Which branch?"}}
+
+/// Its row as its station said it last: its agent asking with a card at `seq` (a login card where `login`).
+fn ac_row(seq : Int, login~ : Bool = false, agents~ : Array[String] = [AC_ASKER]) -> String {
+  let n = seq.to_string()
+  let card = if login { "{\"type\":\"login\",\"login\":\"g1\",\"station\":\"st1\"}" } else { "{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"Hold\"}]}" }
+  "{\"id\":\"k1\",\"session\":\"k1\",\"thread\":7,\"mine\":true,\"creator\":{\"email\":\"lin@example.com\"},\"lastActiveAt\":1000,\"agents\":[" + agents.join(",") +
+  "],\"card\":{\"seq\":" + n + ",\"card\":" + card + ",\"message\":{\"seq\":" + n + ",\"thread\":7,\"ts\":\"9." + n +
+  "\",\"authorKind\":\"agent\",\"author\":\"k1\",\"authorName\":\"Example\",\"text\":\"Merge it?\",\"createdAt\":1},\"before\":[]}}"
+}
+
+fn ac_card_said(n : Int) -> String {
+  "{\"n\":" + n.to_string() + ",\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k1\",\"ts\":\"9." + n.to_string() +
+  "\",\"text\":\"Merge it?\",\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"Hold\"}]},\"at\":" + (1000 + n).to_string() + "}"
+}
+
+/// Where each shows the chat: what its page's row waits on (`decision` seq, or `-`), its footer's lead, its list's
+/// row's mark and lead, its whole row's mark, and 待处理's waiting count.
+fn ac_shown(core : ClientCore, id : Int) -> String {
+  ac_settle(core)
+  let st = ch_st("st1")
+  let chat = ch_topic(core, id, "{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":7}")
+  let waits = match base_codec::json_get(chat, "decision") { Some(d) => ch_s(d, "seq"); None => "-" }
+  let list = ch_topic(core, id + 1, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}")
+  let mut row = base_codec::Json::Null
+  for day in present::cj_arr(list, "days") {
+    for r in present::cj_arr(day, "items") { if ch_s(r, "id") == "k1" { row = r } }
+  }
+  let whole = ch_topic(core, id + 2, "{\"topic\":\"chatRow\",\"station\":\"" + st + "\",\"session\":\"k1\"}")
+  let marks = match core.own_workspace_marks(summary=false) {
+    Ok(j) => ch_s(ch_at(j, ["workspaces", CH_WS]), "wait")
+    Err(e) => panic(e)
+  }
+  "chat=" + waits + "/" + ch_s(chat, "stateLead") + " list=" + ch_s(row, "tone") + "/" + ch_s(row, "stateLead") + " row=" +
+  ch_s(whole, "tone") + " marks=" + marks
+}
+
+/// How the card said at `seq` stands on the chat's page (`resolved` and `chosen` of its `decision`), and what the chat
+/// asks (`asks`' seqs).
+fn ac_card(core : ClientCore, id : Int, seq : Int) -> String {
+  let chat = ch_topic(core, id, "{\"topic\":\"chat\",\"station\":\"" + ch_st("st1") + "\",\"thread\":7}")
+  let asks : Array[String] = []
+  for a in present::cj_arr(chat, "asks") { asks.push(ch_s(a, "seq")) }
+  for m in present::cj_arr(chat, "messages") {
+    if ch_s(m, "seq") == seq.to_string() {
+      let d = ch_at(m, ["decision"])
+      return ch_s(d, "resolved") + "/" + ch_s(d, "chosen") + " asks=" + asks.join(",")
+    }
+  }
+  "absent asks=" + asks.join(",")
+}
+
+fn ac_answer(core : ClientCore, id : Int, seq : Int) -> Unit {
+  let _ = ch_ok(core, id, "decision.answer", "{\"station\":\"" + ch_st("st1") + "\",\"thread\":7,\"seq\":" + seq.to_string() + ",\"option\":\"Yes\"}")
+  let _ = core.rt.run_ready()
+}
+
+/// The answer's echo, as its station writes it: its words quoting the card.
+fn ac_answer_said(n : Int, card : Int) -> String {
+  "{\"n\":" + n.to_string() + ",\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"Yes\",\"quotes\":[{\"ts\":\"9." +
+  card.to_string() + "\",\"text\":\"Merge it?\"}],\"at\":" + (1000 + n).to_string() + "}"
+}
+
+let AC_WAITS : String = "chat=10/need list=wait/need row=wait marks=1"
+let AC_SETTLED : String = "chat=-/absent list=busy/absent row=busy marks=absent"
+
+test "answered card: a choice settles it everywhere through its send, answer, echo and a core started again" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, remote, db)
+  // (the card known by its row alone: its thread read short of it)
+  ac_thread(core, "chat", 9, [oe_said(9, "claude", "ok")])
+  ac_put(core, ac_row(10))
+  let before = ac_shown(core, 1)
+  ch_must(before == AC_WAITS, "the card waits on the viewer: " + before)
+  ac_answer(core, 10, 10)
+  ch_must(ch_s(flow_request_body(remote, "/threads/7/messages"), "quotes").contains("9.10"), "the answer quotes the card")
+  let sending = ac_shown(core, 11)
+  ch_must(sending == AC_SETTLED, "on its way: " + sending)
+  remote.answer("POST", "/threads/7/messages", 200, "{\"n\":11}")
+  let taken = ac_shown(core, 21)
+  ch_must(taken == AC_SETTLED, "taken, its echo not come: " + taken)
+  oe_echo(core, [ac_card_said(10), ac_answer_said(11, 10)])
+  let echoed = ac_shown(core, 31)
+  let card = ac_card(core, 34, 10)
+  ch_must(echoed == AC_SETTLED && card == "true/Yes asks=", "its echo come, the row still asking: " + echoed + " " + card)
+  // a core started again over the same database: nothing sent here remembered, the row as kept still asking
+  core.stop()
+  let again = ac_core(rt, ChStation::new(), db)
+  let restarted = ac_shown(again, 41)
+  let card2 = ac_card(again, 44, 10)
+  ch_must(restarted == AC_SETTLED && card2 == "true/Yes asks=", "the kept answer settles it after a restart: " + restarted + " " + card2)
+  // the agent asks again after the answer: its new card waits
+  ac_put(again, ac_row(12))
+  oe_echo(again, [ac_card_said(12)])
+  let asked = ac_shown(again, 51)
+  let card3 = ac_card(again, 54, 12)
+  ch_must(asked == "chat=12/need list=wait/need row=wait marks=1" && card3 == "false/absent asks=12", "a new card waits: " + asked + " " + card3)
+  again.stop()
+  sh.dispose()
+}
+
+test "answered card: a choice whose echo comes before its answer settles it the same" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, remote, db)
+  ac_thread(core, "chat", 10, [ac_card_said(10)])
+  ac_put(core, ac_row(10))
+  ch_must(ac_card(core, 1, 10) == "false/absent asks=10", "it asks: " + ac_card(core, 2, 10))
+  ac_answer(core, 10, 10)
+  oe_echo(core, [ac_answer_said(11, 10)])
+  let echoed = ac_shown(core, 11)
+  let card = ac_card(core, 14, 10)
+  ch_must(echoed == AC_SETTLED && card == "true/Yes asks=", "its echo first: " + echoed + " " + card)
+  remote.answer("POST", "/threads/7/messages", 200, "{\"n\":11}")
+  let taken = ac_shown(core, 21)
+  ch_must(taken == AC_SETTLED && ac_card(core, 24, 10) == card, "its late answer changes nothing: " + taken)
+  core.stop()
+  sh.dispose()
+}
+
+test "answered card: a card its station put after a taken answer, before its echo, still waits" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, remote, db)
+  ac_thread(core, "chat", 10, [ac_card_said(10)])
+  ac_put(core, ac_row(10))
+  ac_answer(core, 1, 10)
+  remote.answer("POST", "/threads/7/messages", 200, "{\"n\":11}")
+  let _ = ac_shown(core, 5)
+  // the agent's next card comes as its row and entry before the answer's echo
+  ac_put(core, ac_row(12))
+  oe_echo(core, [ac_card_said(12)])
+  let shown = ac_shown(core, 11)
+  let card = ac_card(core, 14, 12)
+  // (its post past the answer's gap is drawn as the gap is mended; what the chat asks is said already)
+  ch_must(shown == "chat=12/need list=wait/need row=wait marks=1" && !card.starts_with("true") && card.ends_with("asks=12"), "the new card waits: " + shown + " " + card)
+  core.stop()
+  sh.dispose()
+}
+
+test "answered card: words still on their way that were sent before a card came never settle it" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, remote, db)
+  ac_thread(core, "chat", 9, [oe_said(9, "claude", "working")])
+  oe_send(core, 1, "ck-1", "also this")
+  // its card comes while the words are on their way, before their answer
+  ac_put(core, ac_row(10))
+  oe_echo(core, [ac_card_said(10)])
+  let shown = ac_shown(core, 11)
+  let card = ac_card(core, 14, 10)
+  ch_must(shown == AC_WAITS && card == "false/absent asks=10", "sent before it, it waits: " + shown + " " + card)
+  core.stop()
+  sh.dispose()
+}
+
+test "answered card: a send that fails puts the card back" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, remote, db)
+  ac_thread(core, "chat", 10, [ac_card_said(10)])
+  ac_put(core, ac_row(10))
+  ac_answer(core, 1, 10)
+  ch_must(ac_shown(core, 5) == AC_SETTLED, "on its way")
+  remote.answer("POST", "/threads/7/messages", 403, "{\"message\":\"Refused\"}")
+  let shown = ac_shown(core, 11)
+  let card = ac_card(core, 14, 10)
+  ch_must(shown.starts_with("chat=10/") && !shown.contains("busy") && card.starts_with("false/"), "refused, it waits again: " + shown + " " + card)
+  core.stop()
+  sh.dispose()
+}
+
+test "answered card: words never settle a system card" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, remote, db)
+  ac_thread(core, "chat", 10, [ac_card_said(10)])
+  ac_put(core, ac_row(10, login=true))
+  oe_echo(core, [oe_said(11, "lin@example.com", "done")])
+  let login = ac_shown(core, 1)
+  ch_must(login.starts_with("chat=10/") && login.contains("row=wait"), "a login card waits: " + login)
+  core.stop()
+  sh.dispose()
+}
+
+test "answered card: another's message settles it in a still.fail chat, not where the station may not have handed it on" {
+  for surface in ["slack", "chat"] {
+    let rt = effect::Runtime::new()
+    let remote = ChStation::new()
+    let (db, sh) = oe_db(rt)
+    let core = ac_core(rt, remote, db)
+    ac_thread(core, surface, 10, [ac_card_said(10)])
+    ac_put(core, ac_row(10))
+    ch_must(ac_shown(core, 1) == AC_WAITS, "asks")
+    oe_echo(core, [oe_said(11, "alice@example.com", "Yes")])
+    let shown = ac_shown(core, 11)
+    let want = if surface == "chat" { AC_SETTLED } else { AC_WAITS }
+    ch_must(shown == want, surface + ": " + shown)
+    core.stop()
+    sh.dispose()
+  }
+}
+
+/// Its thread naming its agent `k1` as its own and `k1`'s session as kept: its posts said by that agent.
+fn ac_agent(core : ClientCore) -> Unit {
+  let st = base_codec::json_str(ch_st("st1"))
+  match core.db.run("UPDATE thread SET json = ? WHERE station = ? AND id = 7", params=[base_codec::json_str("{\"id\":7,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}]}"), st]) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  match core.db.run("INSERT OR REPLACE INTO session (station, key, listed, ord, summary) VALUES (?, 'k1', 1, 0, ?)", params=[st, base_codec::json_str(AC_ASKER)]) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+}
+
+test "answered card: words sent before its agent asked never take its agent for at work on the answer" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, remote, db)
+  ac_thread(core, "chat", 9, [oe_said(9, "claude", "working")])
+  ac_agent(core)
+  oe_send(core, 1, "ck-1", "also this")
+  ac_put(core, ac_row(10))
+  oe_echo(core, [ac_card_said(10)])
+  let shown = ac_shown(core, 11)
+  ch_must(shown == AC_WAITS, "its footer still asks: " + shown)
+  // an answer to it does take its agent for at work
+  ac_answer(core, 20, 10)
+  let answered = ac_shown(core, 21)
+  ch_must(answered == AC_SETTLED, "answered: " + answered)
+  core.stop()
+  sh.dispose()
+}
+
+test "answered card: a person's words told alone move a chatRow subscribed, by its key" {
+  let rt = effect::Runtime::new()
+  let remote = ChStation::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, remote, db)
+  ac_thread(core, "chat", 10, [ac_card_said(10)])
+  ac_put(core, ac_row(10))
+  let st = ch_st("st1")
+  let row = ch_topic(core, 70, "{\"topic\":\"chatRow\",\"station\":\"" + st + "\",\"session\":\"k1\"}")
+  ch_must(ch_s(row, "tone") == "wait", "it asks: " + ch_s(row, "tone"))
+  let _ = core.drain_frame()
+  // another device's answer: its entry alone, the row as kept still asking
+  cr_thread(core, 11, [ac_card_said(10), oe_said(11, "lin@example.com", "Yes")])
+  let _ = core.db.run("UPDATE thread SET surface = 'chat' WHERE station = ? AND id = 7", params=[base_codec::json_str(st)])
+  let t = ChatTally::new()
+  let s = StationTally::new()
+  let entry = store::Entry::{ n: 11, kind: "message", author_kind: "person", author: "lin@example.com", text: "Yes", notice: None, files: 0, letter: false }
+  ch_must(core.tally_chat_event(t, CoreEvent::EntryAdded(st, 7, entry, None)), "a chat's entry")
+  ch_must(!t.all_dirty && t.keys.length() == 1, "told by its key alone")
+  let mut moved = ""
+  for r in core.station_tally_refresh(s, t, []) {
+    match r {
+      ChatRefresh::Made(events) => {
+        for e in events {
+          match e.1 {
+            protocol::CoreEvent::Value(id, v, _) if id == 70L => moved = "value:" + ch_s(v, "tone")
+            protocol::CoreEvent::Delta(id, ops, _, _) if id == 70L => moved = "delta:" + base_codec::json_stringify(base_codec::json_arr(ops))
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  ch_must(moved.contains("busy"), "the subscription moved to what the answer leaves: " + moved)
+  core.stop()
+  sh.dispose()
+}
+
+/// Its list's row of it (`chats`): its mark and lead.
+fn ac_listed(core : ClientCore, id : Int) -> String {
+  ac_settle(core)
+  let list = ch_topic(core, id, "{\"topic\":\"chats\",\"scope\":\"" + CH_WS + "\"}")
+  for day in present::cj_arr(list, "days") {
+    for r in present::cj_arr(day, "items") { if ch_s(r, "id") == "k1" { return ch_s(r, "tone") + "/" + ch_s(r, "stateLead") } }
+  }
+  "absent"
+}
+
+test "answered card: a row kept asking is taken as kept, and read again only once what it asks is answered" {
+  let rt = effect::Runtime::new()
+  let (db, sh) = oe_db(rt)
+  let core = ac_core(rt, ChStation::new(), db)
+  ac_thread(core, "chat", 10, [ac_card_said(10)])
+  ac_put(core, ac_row(10))
+  ch_must(ac_listed(core, 1) == "wait/need", "it asks")
+  core.rows_memo.flush_listed(core.db)
+  core.stop()
+  // a core started again: the row kept as made, read of its record never
+  let again = ac_core(rt, ChStation::new(), db)
+  let shown = ac_listed(again, 2)
+  ch_must(shown == "wait/need" && again.rows_memo.json_reads == 0 && again.rows_memo.rows_reused >= 1,
+    "kept and taken as kept: " + shown + " reads=" + again.rows_memo.json_reads.to_string())
+  // its answer held: that row alone read of its record and made again
+  oe_echo(again, [oe_said(11, "alice@example.com", "Yes")])
+  let answered = ac_listed(again, 3)
+  ch_must(answered == "busy/absent" && again.rows_memo.json_reads == 1, "made again once answered: " + answered + " reads=" + again.rows_memo.json_reads.to_string())
+  again.stop()
+  sh.dispose()
+}

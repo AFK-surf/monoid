@@ -19,6 +19,8 @@ struct ListReads {
   mut expires : Int64
   mut group_by_project : Bool
   mut had_outbox : Bool
+  /// What its rows asked as it was made, none answered then (`station`, thread, seq): asked again before it is reused.
+  mut asking : Array[(String, Int, Int)]
   mut has_pending : Bool
   mut has_changing : Bool
   mut tags_checked : Bool
@@ -71,6 +73,7 @@ fn ListReads::new() -> ListReads {
     expires: 0L,
     group_by_project: false,
     had_outbox: false,
+    asking: [],
     has_pending: false,
     has_changing: false,
     tags_ready: false,
@@ -153,6 +156,20 @@ fn ListReads::clear_told(self : ListReads) -> Unit {
   self.told.clear()
   self.told_seen.clear()
   self.told_overflow = false
+}
+
+/// Whether nothing its rows asked as it was made has been answered since (`answered_here.pion`): read together
+/// (`ahead`), each of what is held as the log and threads stand.
+fn ListReads::asks_hold(self : ListReads, answered : Option[(String, Int, Int) -> Bool], ahead : Option[(Array[(String, Int, Int)]) -> Unit]) -> Bool {
+  match answered {
+    Some(f) => {
+      if self.asking.length() == 0 { return true }
+      match ahead { Some(a) => a(self.asking); None => () }
+      for a in self.asking { if f(a.0, a.1, a.2) { return false } }
+      true
+    }
+    None => true
+  }
 }
 
 fn ListReads::all_keys_told(self : ListReads, ks : Array[(String, String)], stations : Array[String]) -> Bool {

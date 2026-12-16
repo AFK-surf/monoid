@@ -91,6 +91,8 @@ fn ClientCore::chats_project(
     folder_order=if filter.group_by_project && filter.project.is_some() { self.chats_folder_order_of(a.ws) } else { "" },
     arc_pins~,
     arc_apart~,
+    answered=self.answered_fn(),
+    answered_ahead=self.answered_ahead_fn(),
   )
 }
 

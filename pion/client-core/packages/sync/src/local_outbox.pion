@@ -922,6 +922,8 @@ pub fn LocalOutbox::send_message(
   extra : Array[(String, base_codec::Json)] = [],
   restore : Option[String] = None,
   on_kept : () -> Unit = fn() -> Unit { () },
+  // (the card it answers, where it answers one: its `after` never below it, however far its thread was read)
+  answers : Int = 0,
 ) -> sql::SqlResult[Unit] {
   match self.keep_refused() {
     Some(e) => return sql::SqlResult::Err(e)
@@ -929,7 +931,7 @@ pub fn LocalOutbox::send_message(
   }
   let st = resolve_station(self.station, station)
   let after = match self.thread_after(st, thread) {
-    sql::SqlResult::Ok(a) => a
+    sql::SqlResult::Ok(a) => if a < answers { answers } else { a }
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
   let msg_id = if client_key.length() > 0 {

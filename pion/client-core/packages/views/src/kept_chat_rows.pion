@@ -157,6 +157,8 @@ fn RowsMemo::queue_listed(self : RowsMemo, wr : store::ChatWindowRow, key : Stri
   push_opt_int64(state, "pinnedAt", e.pinned_at)
   let unread = match e.db_unread { Some(n) => base_codec::json_int(n); None => base_codec::json_null() }
   state.push(("dbUnread", unread))
+  // (what its record asks that words answer, none said as null: `answered_here.pion`)
+  state.push(("asked", match e.asked { Some(n) => base_codec::json_int(n); None => base_codec::json_null() }))
   self.pending_listed.set(memo_key(wr.station, wr.id), base_codec::json_arr([
     base_codec::json_str(wr.station), base_codec::json_str(wr.id), base_codec::json_int(wr.archived),
     base_codec::json_str(key), base_codec::json_obj(state), e.row, base_codec::json_str(e.raw_json), unread,
@@ -214,6 +216,7 @@ pub fn rewrite_kept_chat(db : sql::Sql, station : String, id : String, key : Str
   let state = [("lastActive",base_codec::json_int64(eff_last)), ("archived",base_codec::json_bool(arch))]
   push_opt_int64(state,"pinnedAt",eff_pin)
   state.push(("dbUnread", match count { Some(n) => base_codec::json_int(n); None => base_codec::json_null() }))
+  state.push(("asked", match answerable_seq(raw) { Some(n) => base_codec::json_int(n); None => base_codec::json_null() }))
   let omit = if count.is_some() { ["read", "quoted", "kept"] } else { ["quoted", "kept"] }
   let normalized = store::LISTED_CHAT_KEY_PREFIX + lang + "/" + base_codec::json_stringify(cl_without(ctx, omit))
   db.run("INSERT OR REPLACE INTO chat_row(station,id,key,whole,sent) VALUES (?,?,?,?,?)",

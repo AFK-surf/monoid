@@ -145,6 +145,9 @@ struct MemoEntry {
   session : String
   thread : Option[Int]
   ov_thread : Option[Int]
+  /// What its record asks that words answer (`answerable_seq`), and whether it was made answered.
+  asked : Option[Int]
+  answered : Bool
 }
 
 /// Incremental row memoization keyed by `(scope, station, id)` with bounded LRU eviction (`rows-made.ts RowsMemo`).
@@ -665,6 +668,9 @@ pub fn project_chats(
   folder_order : String = "",
   arc_pins : Option[Array[base_codec::Json]] = None,
   arc_apart : (Array[String], Array[String]) = ([], []),
+  answered : Option[(String, Int, Int) -> Bool] = None,
+  // (what many rows ask read together ahead of `answered`: `answered_here.pion` `answered_ahead`)
+  answered_ahead : Option[(Array[(String, Int, Int)]) -> Unit] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   // (`unread_only` is the filter's `unread`, as the topic said it before its other filters)
   let filter = ChatFilter::{
@@ -711,7 +717,7 @@ pub fn project_chats(
   let outbox_empty = failed_sends.length() == 0 && going_firsts.length() == 0 && made_here.length() == 0
   let slack_changed = list.note_slack_users(station_addrs, marks.slack_by_station)
   if list.query.is_some() && list.count_gen == gen && list.tag_gen == tag_gen && !slack_changed && protocol::json_equal(list.moves, moves) && (list.expires == 0L || now_ms < list.expires) && list.body.is_some() &&
-  (changed_keys.is_some() || (outbox_empty && reuse_trusted(db))) && list.open_holds(paging, db, station_addrs) {
+  (changed_keys.is_some() || (outbox_empty && reuse_trusted(db))) && list.open_holds(paging, db, station_addrs) && list.asks_hold(answered, answered_ahead) {
     match (changed_keys, list.body) {
       (Some(ks), Some(body)) if header_only && ks.length() == 0 => {
         list.open_take(paging)
@@ -738,6 +744,8 @@ pub fn project_chats(
   memo.observe_rows(db, row_gen)
   let made_gens = if trusted { body_gens(db) } else { [] }
   let made_rows : Array[(String, String, Option[Int], Option[Int])] = []
+  let asking : Array[(String, Int, Int)] = []
+  let mut answered_rows = 0
   let prev_scope_whole = match memo.scope_wholes.get(workspace) {
     Some(w) => w
     None => ""
@@ -920,6 +928,8 @@ pub fn project_chats(
   // (the rows whose record was read on this handle at this generation, `row_gen`)
   let fresh_rows : Map[String, Bool] = Map::new()
   let kept_entries : Map[String, MemoEntry] = Map::new()
+  // (the rows kept made that ask: made again only where what they ask was answered since, read together)
+  let kept_asking : Array[(store::ChatWindowRow, Int, Int)] = []
   for cand in cands {
     let (wr, apart) = cand
     let dk = memo_key(wr.station, wr.id)
@@ -957,6 +967,7 @@ pub fn project_chats(
         listed_key(prefix, wr, j_opt_int(prev.row, "thread"), marks, prev.db_unread) == prev.row_fp {
           kept_entries.set(dk, prev)
           memo.rows_reused += 1
+          match (prev.thread, prev.asked) { (Some(th), Some(seq)) => kept_asking.push((wr, th, seq)); _ => () }
         } else { read_rows.push(wr) }
       }
       _ => read_rows.push(wr)
@@ -988,6 +999,11 @@ pub fn project_chats(
           let last = j_opt_int64(state, "lastActive").unwrap_or(wr.last_active)
           let prefix = match listed_prefixes.get(wr.station) { Some(v) => v; None => continue }
           let key = listed_key(prefix, wr, j_opt_int(saved, "thread"), marks, unread)
+          // (what it asks as it was made: one of a writer before it said none, read again where it asks)
+          let asked = match base_codec::json_get(state, "asked") {
+            Some(_) => j_opt_int(state, "asked")
+            None => if answered.is_some() && listed_asks(saved) { need.push(wr); continue } else { None }
+          }
           if changing_by_station.contains(wr.station) || key != r.key || j_str(saved, "id") != wr.id {
             need.push(wr)
             continue
@@ -996,12 +1012,14 @@ pub fn project_chats(
           kept_entries.set(dk, MemoEntry::{index_fp: "", row_fp: key, row: saved, raw_json: "",
             db_unread: unread, last_active: last, pinned_at: j_opt_int64(state, "pinnedAt"),
             archived: j_bool(state, "archived"), client_key: j_opt_str(saved, "clientKey"),
-            db: Some(db), chat_gen: row_gen, session, thread: j_opt_int(saved, "thread"), ov_thread: None})
+            db: Some(db), chat_gen: row_gen, session, thread: j_opt_int(saved, "thread"), ov_thread: None, asked, answered: false})
           memo.rows_reused += 1
+          match (j_opt_int(saved, "thread"), asked) { (Some(th), Some(seq)) => kept_asking.push((wr, th, seq)); _ => () }
         }
       }
     }
   }
+  kept_answered_since(kept_asking, kept_entries, need, answered, answered_ahead)
   match store::query_chat_window_payloads(db, need) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
@@ -1014,6 +1032,8 @@ pub fn project_chats(
       }
     }
   }
+  // (what the rows read of their records ask, read together before each is made: `answered_here.pion`)
+  let parsed = listed_ahead(selected, kept_entries, payloads, memo, workspace, answered, answered_ahead)
   for item in selected {
     let (wr, apart, idx_fp) = item
     let st_brief = match station_map.get(wr.station) {
@@ -1037,7 +1057,10 @@ pub fn project_chats(
           Some(p) if p.raw_json.length() > 0 && (physical_equal(p.raw_json, raw_json_str) || p.raw_json == raw_json_str) => Some(p)
           _ => None
         }
-        let raw = match held { Some(_) => base_codec::Json::Null; None => parse_json_or_null(raw_json_str) }
+        let raw = match held {
+          Some(_) => base_codec::Json::Null
+          None => match parsed.get(memo_key(wr.station, wr.id)) { Some(j) => j; None => parse_json_or_null(raw_json_str) }
+        }
         let session = match held { Some(p) => p.session; None => j_opt_str(raw, "session").unwrap_or(wr.id) }
         if moved_set.get(wr.station + "\u{01}" + session).is_some() {
           continue
@@ -1072,10 +1095,18 @@ pub fn project_chats(
         marks_fingerprint(wr.station, wr.id, thread_opt, marks, slack_keys.get(wr.station).unwrap_or(""), db_unread) +
         "\u{02}" + st_brief.name + "\u{02}" + st_emoji_s + "\u{02}" + st_icon_s + "\u{02}" + archive_hint
         let rfp = if st_fails_gone.length() > 0 { rfp + "\u{02}" + st_fails_gone.join("\u{03}") } else { rfp }
+        // (what it asks answered from anywhere, as the station settles it: `answered_here.pion`)
+        let asked = match held { Some(p) => p.asked; None => answerable_seq(raw) }
+        let row_answered_now = match (answered, thread_opt, asked) {
+          (Some(f), Some(th), Some(seq)) => f(wr.station, th, seq)
+          _ => false
+        }
+        let rfp = if row_answered_now { rfp + "\u{02}answered" } else { rfp }
 
         let made = fn() -> MemoEntry {
           memo.rows_made += 1
           let raw = match held { Some(_) => parse_json_or_null(raw_json_str); None => raw }
+          let raw = if row_answered_now { row_answered(raw) } else { raw }
           let (row_json, eff_pin, eff_last, eff_arch, ck) = build_listed_chat(
             st_brief,
             multi_station,
@@ -1105,6 +1136,8 @@ pub fn project_chats(
             session,
             thread: thread_opt,
             ov_thread: changing_thread,
+            asked,
+            answered: row_answered_now,
           }
           memo_put(memo, mk, e)
           e
@@ -1121,7 +1154,7 @@ pub fn project_chats(
           }
           _ => made()
         }
-        if db.verified_tables.contains("chat_row") && !changing_by_station.contains(wr.station) && by_source.contains(memo_key(wr.station, wr.id)) {
+        if db.verified_tables.contains("chat_row") && !changing_by_station.contains(wr.station) && !entry.answered && by_source.contains(memo_key(wr.station, wr.id)) {
           match listed_prefixes.get(wr.station) {
             Some(prefix) => memo.queue_listed(wr, listed_key(prefix, wr, thread_opt, marks, db_unread), entry)
             None => ()
@@ -1131,6 +1164,11 @@ pub fn project_chats(
       }
     }
     made_rows.push((wr.station, wr.id, entry.thread, entry.db_unread))
+    match (entry.answered, entry.thread, entry.asked) {
+      (true, _, _) => answered_rows += 1
+      (false, Some(th), Some(seq)) => asking.push((wr.station, th, seq))
+      _ => ()
+    }
     match entry.client_key {
       Some(ck) => seen_client_keys.set(wr.station + "\u{01}" + ck, true)
       None => ()
@@ -1430,7 +1468,9 @@ pub fn project_chats(
   } else { None }
   list.moves = moves
   list.group_by_project = filter.group_by_project
-  list.had_outbox = !outbox_empty
+  // (a row answered here is shown over its record as an unsent message is: made again each read till its record says so)
+  list.had_outbox = !outbox_empty || answered_rows > 0
+  list.asking = asking
   list.has_pending = pending_shown > 0
   list.has_changing = changing_by_station.length() > 0
   list.unknown_runtimes = unknown

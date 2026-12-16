@@ -369,6 +369,7 @@ fn build_station_mark_slice(
   unsent_chats : Map[Int, MarksUnsentChat],
   unsent_rev : Int,
   prev_slice : Option[MarksStationSlice],
+  st_reach : Map[Int, Int],
 ) -> MarksStationSlice {
   let c = MarksStationBase::new()
   let marked_items : Array[(Int, Int64, base_codec::Json)] = []
@@ -390,7 +391,7 @@ fn build_station_mark_slice(
   for row in marked {
     // (one being archived from here: `marks.ts` `local.beingArchived`)
     if changing.being_archived(row.id, row.session, row.change_thread) { continue }
-    let (unsent_opt, has_active_outbox, settled, is_fg) = marks_row_inputs(row, st_unsent, st_active, st_sent_in, changing, fails_gone)
+    let (unsent_opt, has_active_outbox, settled, is_fg) = marks_row_inputs(row, st_unsent, st_active, st_sent_in, changing, fails_gone, st_reach)
     match unsent_opt {
       Some(_) => match row.thread { Some(th) => seen_unsent.set(th, true); None => () }
       None => ()
@@ -854,7 +855,7 @@ pub fn project_workspace_marks(
           let built_slice = if ws_summary {
             build_station_mark_summary(st_addr, st_state, sname, bk, st_fg, st_unsent, st_active, st_sent_in, st_ob_rev, st_changing, unsent_chats, unsent_rev, kept)
           } else {
-            build_station_mark_slice(ws_id, st_addr, sname, st_state.rev, st_state.ordered, bk, st_fg, st_unsent, st_active, st_sent_in, st_ob_rev, st_logins, lang, st_changing, unsent_chats, unsent_rev, prev_slice)
+            build_station_mark_slice(ws_id, st_addr, sname, st_state.rev, st_state.ordered, bk, st_fg, st_unsent, st_active, st_sent_in, st_ob_rev, st_logins, lang, st_changing, unsent_chats, unsent_rev, prev_slice, kept.active_reach_by_station.get(st_addr).unwrap_or(kept.empty_reach))
           }
           kept.slices.set(slice_key, built_slice)
           built_slice

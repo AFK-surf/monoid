@@ -13,6 +13,8 @@ fn push_chat_need(
   dismissed : Array[Int],
   lang : String,
   archived : Bool,
+  // (each of `outbox` as its outbox keeps it: only words sent after the need answer it, `outbox_answers`)
+  outbox_raw : Array[base_codec::Json] = [],
 ) -> Unit {
   if archived || card_of_row(row).is_some() {
     return
@@ -44,8 +46,9 @@ fn push_chat_need(
       busy = true
     }
   }
-  for message in outbox {
-    if j_str(message, "state") != "failed" { busy = true }
+  let need_ts = j_str(base_codec::json_get(need, "message").unwrap_or(base_codec::Json::Null), "ts")
+  for i, message in outbox {
+    if j_str(message, "state") != "failed" && (i >= outbox_raw.length() || outbox_answers(outbox_raw[i], seq, need_ts)) { busy = true }
   }
   for message in messages {
     if j_opt_str(message, "outgoing").is_some() && j_opt_int64(message, "createdAt").unwrap_or(0L) > latest_turn {

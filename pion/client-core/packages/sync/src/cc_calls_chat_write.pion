@@ -581,6 +581,7 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
     extra=as_file,
     restore=self.local_outbox.restore_target(station, Some(th), None),
     on_kept=fn() -> Unit { self.start_send_trace(station, ck, Some(th), None) },
+    answers=seq,
   ) {
     sql::SqlResult::Ok(_) => {
       self.inbox_auto_keep_chat(station, th, seq=Some(seq.to_int64()))
