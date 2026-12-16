@@ -134,6 +134,8 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
           if gk != last_gk.v || view::answering_now() || signals::untracked(ui::reduced_motion) {
             last_gk.v = gk
             open_t.put(target, loc="src/sfpages/folder_heading_node.pion@stillfail")
+          } else if arc {
+            open_t.go(row, target, motion::moved(), loc="src/sfpages/folder_heading_node.pion@stillfail")
           } else {
             open_t.go_ms(row, target, sf::dur_ms, loc="src/sfpages/folder_heading_node.pion@stillfail")
           }
@@ -154,7 +156,13 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
                 let t = open_t.shown(k)
                 if which.1 { t } else { 1.0 - t }
               }
-              k.alpha(.By(shown), loc="src/sfpages/folder_heading_node.pion@stillfail").scale(.By(fn() { 0.88 + 0.12 * shown() }), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+              if arc {
+                k.sets_together(shown, fn(t) {
+                  k.alpha(.Is(t), loc="src/sfpages/folder_heading_node.pion@stillfail").scale(.Is(0.96 + 0.04 * t), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+                }) |> ignore
+              } else {
+                k.alpha(.By(shown), loc="src/sfpages/folder_heading_node.pion@stillfail").scale(.By(fn() { 0.88 + 0.12 * shown() }), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+              }
               sf::icon_node(k, which.0, mark, .By(ink), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
             }, loc="src/sfpages/folder_heading_node.pion@stillfail")
             |> ignore
@@ -193,10 +201,14 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
           Some(f) => f(row, folder, fn() { end_col(row) + end_w() / 2.0 + folder_head_gap + actions_width() })
           Option::None => ()
         }
+        let fade_in = fn(mark : view::View) {
+          if arc { mark.alpha(.By(fn() { 1.0 - open_t.shown(mark) }), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore }
+        }
         let quiet_end = fn() { collapsed() && (arc || !actions() || !offers()) }
         // Collapsed status marks matching chat_mark_node: busy = yellow spokes (a breathing yellow ring while every one at
         // work waits: sfbase's day_waits), alert = red dot, wait = blue dot, only unread = blue ring.
-        row.show(fn() { quiet_end() && collections::opt_map_or(day_of(), false, fn(d) { d.running_count > 0 }) }, along_row=true, fn(dot) {
+        row.show(fn() { quiet_end() && collections::opt_map_or(day_of(), false, fn(d) { d.running_count > 0 }) }, at_once=arc && touch, along_row=!(arc && touch), fn(dot) {
+          if touch { fade_in(dot) }
           dot.shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
           dot.pick(at_once=true, fn() { collections::opt_map_or(day_of(), false, sfbase::day_waits) }, fn(k, waits) {
             if waits {
@@ -207,16 +219,19 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
           }, loc="src/sfpages/folder_heading_node.pion@stillfail")
           sf::tip_node(tips, dot, fn() { collections::opt_map_or(day_of(), "", fn(d) { d.running_count.to_string() }) }, within=true) |> ignore
         }, loc="src/sfpages/folder_heading_node.pion@stillfail")
-        row.show(fn() { quiet_end() && collections::opt_map_or(day_of(), false, fn(d) { d.alert_count > 0 }) }, along_row=true, fn(dot) {
+        row.show(fn() { quiet_end() && collections::opt_map_or(day_of(), false, fn(d) { d.alert_count > 0 }) }, at_once=arc && touch, along_row=!(arc && touch), fn(dot) {
+          if touch { fade_in(dot) }
           dot.width(.Is(Some(dot_side)), loc="src/sfpages/folder_heading_node.pion@stillfail").height(.Is(Some(dot_side)), loc="src/sfpages/folder_heading_node.pion@stillfail").radius(.Is(dot_side / 2.0), loc="src/sfpages/folder_heading_node.pion@stillfail").ground(.By(fn() { ui::tree_theme().color(sf::mark_red) }), loc="src/sfpages/folder_heading_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
           sf::tip_node(tips, dot, fn() { collections::opt_map_or(day_of(), "", fn(d) { d.alert_count.to_string() }) }, within=true) |> ignore
         }, loc="src/sfpages/folder_heading_node.pion@stillfail")
-        row.show(fn() { quiet_end() && collections::opt_map_or(day_of(), false, fn(d) { d.asking_count > 0 || d.unread_count > 0 }) }, along_row=true, fn(dot) {
+        row.show(fn() { quiet_end() && collections::opt_map_or(day_of(), false, fn(d) { d.asking_count > 0 || d.unread_count > 0 }) }, at_once=arc && touch, along_row=!(arc && touch), fn(dot) {
+          if touch { fade_in(dot) }
           let asking = fn() { collections::opt_map_or(day_of(), false, fn(d) { d.asking_count > 0 }) }
           dot.width(.Is(Some(dot_side)), loc="src/sfpages/folder_heading_node.pion@stillfail").height(.Is(Some(dot_side)), loc="src/sfpages/folder_heading_node.pion@stillfail").radius(.Is(dot_side / 2.0), loc="src/sfpages/folder_heading_node.pion@stillfail").ground(.By(fn() { if asking() { ui::tree_theme().color(sf::mark_blue) } else { 0L } }), loc="src/sfpages/folder_heading_node.pion@stillfail").edge(.By(fn() { if asking() { (0.0, 0L) } else { (ring, ui::tree_theme().color(sf::mark_blue)) } }), loc="src/sfpages/folder_heading_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/folder_heading_node.pion@stillfail")
         // Keep the count beside the closed folder’s marks.
         row.show(at_once=true, fn() { quiet_end() && collections::opt_map_or(day_of(), false, fn(d) { d.chat_count > 0 }) }, fn(cb) {
+          fade_in(cb)
           cb.row(.Is(true), loc="src/sfpages/folder_heading_node.pion@stillfail").lies_along(.Is(.End), loc="src/sfpages/folder_heading_node.pion@stillfail").min_width(.Is(Some(folder_count_w)), loc="src/sfpages/folder_heading_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
           sf::words_node(cb, count_text, fn() { folder_count_quiet }, loc="src/sfpages/folder_heading_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
           // (a chat gone into it while it is closed: its count lit a moment)
@@ -250,7 +265,12 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
         row.show(at_once=true, fn() { folder() != "" && (arc || !actions() || !offers()) }, fn(cv) {
           cv.width(.By(fn() { Some(end_w()) }), loc="src/sfpages/folder_heading_node.pion@stillfail").height(.Is(Some(folder_acts_h)), loc="src/sfpages/folder_heading_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/folder_heading_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/folder_heading_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
           cv.box(fn(k) {
-            sf::icon_node(k, "chevron-right", if touch { 14.0 } else { folder_chevron }, .By(fn() { sf::alpha(sf::theme().p.text, folder_chevron_ink) }), name_now=fn() { if collapsed() { "chevron-right" } else { "chevron-down" } }, loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+            // A rotated right chevron does not rasterize exactly like the native down glyph at rest.
+            let down = fn() { if arc { open_t.shown(k) >= 1.0 } else { !collapsed() } }
+            let arrow = sf::icon_node(k, "chevron-right", if touch { 14.0 } else { folder_chevron }, .By(fn() { sf::alpha(sf::theme().p.text, folder_chevron_ink) }), name_now=fn() { if down() { "chevron-down" } else { "chevron-right" } }, loc="src/sfpages/folder_heading_node.pion@stillfail")
+            if arc {
+              arrow.turn(.By(fn() { if down() { 0.0 } else { open_t.shown(k) * (3.141592653589793 / 2.0) } }), loc="src/sfpages/folder_heading_node.pion@stillfail") |> ignore
+            }
           }, loc="src/sfpages/folder_heading_node.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/folder_heading_node.pion@stillfail")
