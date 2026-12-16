@@ -135,9 +135,7 @@ fn ClientCore::outline_sources(self : ClientCore, st : String, overview : base_c
   let mut workspaces : Option[present::PlaceWorkspaces] = None
   fn(key : String) -> OutlineSource {
     match sources.get(key) { Some(source) => return source; None => () }
-    let detail = store::session_detail(self.db, st, key).unwrap_or(base_codec::Json::Null)
-    let session = present::hw_at(detail, "session")
-    let threads = present::hw_arr(detail, "threads")
+    let (session, threads) = store::session_detail_session_and_threads(self.db, st, key).unwrap_or((base_codec::Json::Null, []))
     let picture = present::slack_picture_of(session, threads, connects)
     let mut names : Option[(String) -> Option[String]] = None
     let name = fn(user : String) -> Option[String] {
