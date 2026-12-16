@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { once } from "node:events";
-import { watch } from "node:fs";
+import { existsSync, watch } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { createServer } from "node:net";
@@ -175,12 +175,38 @@ const cli = async (...args) => (await run(binary, [...args, "--data", data], { t
 // The version its `--version` says (the release's BUILD, as Node's `appDir`: 0.1.<n>), which `status` says too.
 const releaseVersion = async () => (await run(binary, ["--version"], { timeout: 20000 })).stdout.trim().split(/\s+/)[1];
 
-/// Resolves once `file` exists: looked at as anything under its directory's parent changes (and once at first),
-/// failing after `ms`.
+// Watch the nearest existing directory. Check again after each subscription in case
+// the host already made the next directory and wrote the file.
 const appears = (file, ms) => new Promise((resolve, reject) => {
-  const watcher = watch(dirname(dirname(file)), { recursive: true }, () => look());
-  const timer = setTimeout(() => { watcher.close(); reject(new Error(`${file} never appeared`)); }, ms);
-  const look = () => access(file).then(() => { clearTimeout(timer); watcher.close(); resolve(); }, () => {});
+  let watcher;
+  let done = false;
+  const timer = setTimeout(() => finish(new Error(`${file} never appeared`)), ms);
+  function finish(error) {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    watcher?.close();
+    if (error) reject(error);
+    else resolve();
+  }
+  const missing = [];
+  let dir = dirname(file);
+  while (!existsSync(dir) && dirname(dir) !== dir) {
+    missing.push(dir);
+    dir = dirname(dir);
+  }
+  function look() {
+    if (done) return;
+    try {
+      watcher ??= watch(dir, look).on("error", finish);
+      while (missing.length && existsSync(missing.at(-1))) {
+        watcher.close();
+        dir = missing.pop();
+        watcher = watch(dir, look).on("error", finish);
+      }
+      if (existsSync(file)) finish();
+    } catch (error) { finish(error); }
+  }
   look();
 });
 

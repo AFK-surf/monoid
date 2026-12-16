@@ -71,7 +71,7 @@ pub struct MoveHandle {
   // workspace); and "nudged" while a `Pending` is on its way, so that the peers' thread never fills the turns' queue.
   pending : Mutex[Map[String,String]]
   // This machine's own logins as their CLIs say (read at start, kept, read again behind: never a peer's question's wait).
-  logins : host_upkeep::MachineLogins
+  pub logins : host_upkeep::MachineLogins
   // Woken as the rosters may have changed: a station come, or its addresses known (`rosters_changed`).
   rosters : host_mesh::RosterLatch
   // The connect directory's exchanges under way, by station: waiters receive `2` (whole), `1` (foreground failed),

@@ -570,8 +570,8 @@ spawn	host_main/src/updates_run.pion	Updates::check	works.put,read_station	short
 spawn	host_main/src/updates_run.pion	Updates::worked	works.put,read_station	short	1
 spawn	host_main/src/updates_run.pion	start_updates	latch.next,Some	resident	1
 spawn	host_main/src/updates_run.pion	start_updates	run_updates	resident	1
-spawn	host_main/src/updates_runtimes.pion	Updates::run_codex_repair	host_upkeep::MachineLogins::new,command_path	short	1
-spawn	host_main/src/updates_runtimes.pion	Updates::run_runtime	host_upkeep::MachineLogins::new,command_path	short	1
+spawn	host_main/src/updates_runtimes.pion	Updates::run_codex_repair	logins.command_path,Some	short	1
+spawn	host_main/src/updates_runtimes.pion	Updates::run_runtime	logins.command_path,kind_command	short	1
 spawn	host_main/src/updates_runtimes.pion	Updates::run_runtime	watch_agy_download	short	1
 spawn	host_main/src/updates_runtimes.pion	Updates::run_runtime	watch_claude_download	short	1
 spawn	host_main/src/updates_runtimes.pion	Updates::run_runtime	watch_kiro_download	short	1

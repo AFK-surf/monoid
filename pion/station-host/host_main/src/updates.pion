@@ -139,6 +139,7 @@ fn Works::take(self : Works) -> Array[Work] {
 
 /// The actor's state.
 struct Updates {
+  logins : host_upkeep::MachineLogins
   data : String
   app : String
   door : host_upkeep::UpdatesDoor
