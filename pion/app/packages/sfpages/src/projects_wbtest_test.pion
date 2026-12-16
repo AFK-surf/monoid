@@ -2107,3 +2107,22 @@ test "Arc folder keeps both actions and its ground while the pointer enters More
   sfbase::reset()
   reset()
 }
+
+test "a tag renamed then deleted can be asked again before the first answer, with each refusal delivered" {
+  let calls : Array[String] = []
+  let replies : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let errors : Array[String] = []
+  let src = proj_test_source(fn(_, _) { Option::None }, call=fn(name, body, done) {
+    calls.push(name + ":" + settings::text(Some(body), "from"))
+    replies.push(done)
+  })
+  let finish = fn(r : Result[(Int, Int), String]) {
+    match r { Err(e) => errors.push(e); Ok(_) => () }
+  }
+  sfbase::tag_retag(src, "ws", "ui", Some("design"), on_done=finish)
+  sfbase::tag_retag(src, "ws", "design", Option::None, on_done=finish)
+  if calls != ["tag.rename:ui", "tag.delete:design"] { panic("a later tag change was blocked") }
+  replies[0](Ok(codec::Json::Object(collections::ordered_map_new())))
+  replies[1](Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("refused"))]))))
+  if errors != ["refused"] { panic("lost the refusal") }
+}

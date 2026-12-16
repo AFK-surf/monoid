@@ -605,7 +605,8 @@ fn ClientCore::call_station_read(
 }
 
 /// Execute an optimistic chat/decision overlay operation (`chat.rename`, `chat.pin`, `chat.archive`,
-/// `chat.unarchive`, `chat.keep`, `chat.hide`, `chat.mute`, `decision.dismiss`, `decision.close`):
+/// `chat.unarchive`, `chat.keep`, `chat.hide`, `chat.mute`, `decision.dismiss`, `decision.close`, and `session.delete`
+/// without `cascade`: out of the lists and the archive at once, never put back in the list, never held for its station):
 /// applies the local SQLite `changing` overlay immediately for instant UI response (under way on `doing` as its call
 /// is, `cc_call_doing.pion`), and answers the caller with the real station result (or `{ waiting: true }` when an offline archive is held).
 fn ClientCore::call_overlay_op(
@@ -637,6 +638,9 @@ fn ClientCore::call_overlay_op(
         Ok(v) => protocol::CoreEvent::Ok(id, v, None)
         Err(e) => {
           undo()
+          if op_kind == "session.delete" {
+            self.doing_fail_brief(op_kind, base_codec::json_obj([("station", base_codec::json_str(st_target)), ("key", base_codec::json_str(chat_id))]), e.message)
+          }
           protocol::CoreEvent::Err(id, e)
         }
       }

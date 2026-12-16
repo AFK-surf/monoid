@@ -171,7 +171,21 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
     }
   }
   let named_ids : Array[(String, String)] = []
-  let entries = self.chat_opened_entries(pst, parent, self.lang, words.length() > 0, found_ids=Some(named_ids))
+  let opened = self.chat_opened_entries(pst, parent, self.lang, words.length() > 0, found_ids=Some(named_ids))
+  let entries : Array[(base_codec::Json, String, Option[base_codec::Json], Option[Int], Int, Bool)] = []
+  for e in opened {
+    let at = self.membership.canonicalize(e.1, fallback_ws=self.workspace)
+    let session = j_str(e.0, "session")
+    let id = match e.2 { Some(row) => j_str(row, "id"); None => "" }
+    let mut deleted = false
+    for ov in self.local_outbox.overlays_at.values(at) {
+      if is_delete_overlay(ov) && (ov.chat_id == session || ov.chat_id == id || ov.resolved_session == Some(session) || (e.3.is_some() && e.3 == ov.resolved_thread)) {
+        deleted = true
+        break
+      }
+    }
+    if !deleted { entries.push(e) }
+  }
   let canon_pst = self.membership.canonicalize(pst, fallback_ws=self.workspace)
   let pst_ws = self.membership.station_workspace(pst, fallback_ws=self.workspace)
   let pth : Option[Int] = match th {

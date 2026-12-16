@@ -291,7 +291,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     return self.call_folder_reorder(id, params)
   }
   // (a write its engine did not show at once goes as any write: under way on `doing`)
-  self.doing_not_shown_at_once(id, call_name, params)
+  if call_name != "session.delete" { self.doing_not_shown_at_once(id, call_name, params) }
   if is_picker_call(call_name) {
     return self.call_picker(id, call_name, params, bytes)
   }
@@ -458,7 +458,8 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
             self.perform_asked(id, call_name, with_lang)
             return Some(None)
           }
-          if is_overlay_station_op(call_name) {
+          // (a chat deleted for good alone, never with its sub-chats: `cascade` goes as cc_calls_session_delete.pion says)
+          if is_overlay_station_op(call_name) || (call_name == "session.delete" && !j_bool(with_lang, "cascade")) {
             let chat_id = match proto_str(params, "session") {
               Some(s) => s
               None =>

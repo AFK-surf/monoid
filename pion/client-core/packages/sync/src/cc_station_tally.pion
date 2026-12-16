@@ -147,7 +147,8 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
       true
     }
     CoreEvent::OverlayRolledBack(at, target, kind, code, _) => {
-      if kind == "session.new" || kind.starts_with("chat.") || kind == "rename" || kind == "pin" || kind == "archive" || kind == "decision.dismiss" || kind == "decision.close" {
+      if kind == "session.delete" { self.tally_delete_views(s, at) }
+      if kind == "session.new" || kind.starts_with("chat.") || kind == "rename" || kind == "pin" || kind == "archive" || kind == "session.delete" || kind == "decision.dismiss" || kind == "decision.close" {
         if kind == "session.new" && code == "pending_gone" {
           s.watches.push((at, target))
         }
@@ -204,6 +205,14 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
       Some(th) => t.threads.set(chat_thread_key(at, th.to_int()), true)
       None => t.chat_all = true
     }
+  } else if kind == "tags" {
+    // The runtime owns the chat list and the open chat. The other two views belong to the core router.
+    t.chats = true
+    t.all_dirty = true
+    t.chat = true
+    t.chat_all = true
+    s.now.push(("tags", fn(topic : protocol::Topic) -> Bool { topic_text(topic, "scope") == at }))
+    s.now.push(("archive", fn(topic : protocol::Topic) -> Bool { topic_scope(self, topic) == at }))
   } else if kind == "history_threads" {
     s.now.push(("chat", fn(topic : protocol::Topic) -> Bool { topic_text(topic, "station") == at }))
   } else if kind == "history_catching" {
@@ -256,12 +265,13 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
     // (a message sent to a chat asked for here, or taken back: its page's outbox; how far a file of a message went,
     // `uploadChanged`)
     self.overlay_chat(t, hint, at, target, kind)
-  } else if kind.starts_with("chat.") || kind == "rename" || kind == "pin" || kind == "archive" || kind == "decision.dismiss" || kind == "decision.close" {
+  } else if kind.starts_with("chat.") || kind == "rename" || kind == "pin" || kind == "archive" || kind == "session.delete" || kind == "decision.dismiss" || kind == "decision.close" {
     t.chats = true
     t.all_dirty = true
     self.overlay_chat(t, hint, at, target, kind)
     // (one archived from here leaves the 待处理 at once, taken back comes again: `marks.ts` `beingArchived`)
-    if kind == "archive" || kind == "chat.archive" || kind == "chat.unarchive" {
+    if kind == "session.delete" { self.tally_delete_views(s, at) }
+    if kind == "session.delete" || kind == "archive" || kind == "chat.archive" || kind == "chat.unarchive" {
       t.marks = true
     }
   }
@@ -553,4 +563,10 @@ pub fn ClientCore::station_tally_refresh(
     }
   }
   out
+}
+
+fn ClientCore::tally_delete_views(self : ClientCore, s : StationTally, st : String) -> Unit {
+  for name in ["archive", "fleet"] {
+    s.now.push((name, fn(t : protocol::Topic) -> Bool { self.archive_names_station(t, st) }))
+  }
 }

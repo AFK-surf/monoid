@@ -60,6 +60,7 @@ fn ClientCore::chats_project(
     a.host.now_ms,
     self.rows_memo,
     a.marks,
+    tag_changes=self.tag_changes(a.ws),
     window_limit=window,
     mine_only=a.mine_only,
     watching_only=a.watching_only,

@@ -640,3 +640,13 @@ fn chat_row_made_here(entry : MemoEntry, going : Option[Map[Int, Bool]], made : 
     _ => row
   }
 }
+
+/// Shared rows carry archive metadata, older rows carry a flag.
+pub fn json_is_archived(raw : base_codec::Json) -> Bool {
+  match base_codec::json_get(raw, "archived") {
+    Some(base_codec::Json::Bool(b)) => b
+    Some(base_codec::Json::Num(v, _)) => v != 0.0
+    Some(base_codec::Json::Obj(_)) => true
+    _ => false
+  }
+}
