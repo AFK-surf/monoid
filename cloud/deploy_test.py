@@ -112,7 +112,10 @@ class StatusPage(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root, mock.patch.object(deploy, 'REPO', Path(root)):
             out = deploy.status_site('monoid')
             page = (out / 'status.html').read_text()
+            headers = (out / '_headers').read_text()
         self.assertEqual(out, Path(root) / 'dist' / 'cloud-status')
+        self.assertIn('Strict-Transport-Security: max-age=31536000\n', headers)
+        self.assertIn('X-Frame-Options: DENY\n', headers)
         self.assertIn('<a class="brand" href="/">monoid</a>', page)
         self.assertIn('https://app.monoid.build/v1/status', page)
         self.assertIn('<title>状态 · monoid</title>', page)

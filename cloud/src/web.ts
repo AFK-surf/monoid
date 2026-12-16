@@ -13,6 +13,7 @@
 import { hasBrotliCopy } from "./web-assets.ts";
 import { betaOrigin, publicOrigins } from "./compat.ts";
 import { productOf, type Product } from "../../client/i18n/brand.ts";
+import { strictTransport } from "./hsts.ts";
 
 /** `CONNECT_CONSOLES`: the consoles a station is connected for (`/connect/station`, below), their origins comma-separated. */
 export type WebEnv = { ASSETS: Fetcher; PUBLIC_ORIGIN: string; PUBLIC_ORIGIN_ALIASES?: string; BETA_ORIGIN?: string; CONNECT_CONSOLES?: string };
@@ -75,8 +76,12 @@ function fileOf(request: Request): Request {
   return new Request(new URL(`/web${url.search}`, url), request);
 }
 
-/** The web app's answer to `request`, its files got by `files`: as above, on the test channel's host or the others. */
+/** The web app's answer to `request`, its files got by `files`: as above, on the test channel's host or the others; over HTTPS saying HSTS (hsts.ts), a redirect too. */
 export async function serveWeb(request: Request, env: Omit<WebEnv, "ASSETS">, assets: (request: Request) => Promise<Response> | Response): Promise<Response> {
+  return strictTransport(request, await webAnswer(request, env, assets));
+}
+
+async function webAnswer(request: Request, env: Omit<WebEnv, "ASSETS">, assets: (request: Request) => Promise<Response> | Response): Promise<Response> {
   const redirect = moved(request, env) ?? connectRefused(request, env);
   if (redirect) return redirect;
   const url = new URL(request.url);
@@ -213,6 +218,10 @@ function hardened(answer: Response, formTo: string | null, packed: boolean): Res
  * again once a rollback brings the build back.
  */
 export async function serveAdmin(request: Request, assets: (request: Request) => Promise<Response> | Response): Promise<Response> {
+  return strictTransport(request, await adminAnswer(request, assets));
+}
+
+async function adminAnswer(request: Request, assets: (request: Request) => Promise<Response> | Response): Promise<Response> {
   const url = new URL(request.url);
   const file = await assets(request);
   if (url.pathname.startsWith("/assets/") && /^text\/html/i.test(file.headers.get("content-type") ?? "")) {

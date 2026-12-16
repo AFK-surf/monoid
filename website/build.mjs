@@ -449,6 +449,17 @@ export function check(tpl, cfg, only = []) {
 const glyphLines = (g) => Object.entries(g).map(([ch, ks]) =>
   `U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")} "${ch}" in ${ks.slice(0, 3).join(", ")}${ks.length > 3 ? ` …+${ks.length - 3}` : ""}`);
 
+/** What every page and file of the site says besides its own (_headers' "/*"): no sniffing, HSTS without subdomains
+ * (the zone's other hosts are not the site's to pin), no framing, no plugins, no <base>, forms only to itself. */
+const SECURITY_HEADERS = [
+  "  X-Content-Type-Options: nosniff",
+  "  Strict-Transport-Security: max-age=31536000",
+  "  X-Frame-Options: DENY",
+  "  Referrer-Policy: strict-origin-when-cross-origin",
+  "  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+  "  Content-Security-Policy: object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+];
+
 function buildClassic(site, outDir, out) {
   const s = SITES[site];
   const kb = (n) => (n / 1024).toFixed(1) + " KB", bytes = (v) => Buffer.byteLength(v);
@@ -534,7 +545,7 @@ function buildClassic(site, outDir, out) {
     "/assets/fonts/*", "  Cache-Control: public, max-age=31536000, immutable",
     "/assets/shots/*", "  Cache-Control: public, max-age=86400",
     ...["/assets/*.svg", "/assets/*.png"].flatMap((p) => [p, "  Cache-Control: public, max-age=86400"]),
-    "/*", "  X-Content-Type-Options: nosniff", "",
+    "/*", ...SECURITY_HEADERS, "",
   ].join("\n"));
 }
 
@@ -672,7 +683,7 @@ function main(argv) {
   writeFileSync(out + "_headers", [
     "/assets/fonts/*", "  Cache-Control: public, max-age=31536000, immutable",
     ...["/assets/*.svg", "/assets/*.png", "/assets/vendor/*"].flatMap((p) => [p, "  Cache-Control: public, max-age=86400"]),
-    "/*", "  X-Content-Type-Options: nosniff", "",
+    "/*", ...SECURITY_HEADERS, "",
   ].join("\n"));
   for (const f of faces) console.log(`${f.padEnd(36)}${kb(statSync(out + `assets/fonts/${f}.woff2`).size)}`);
 }

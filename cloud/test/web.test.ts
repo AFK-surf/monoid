@@ -255,3 +255,36 @@ test("the console keeps its hashed files for good, its page never, and a hashed 
   const back = await ask("/assets/index-AAAAAAAA.js");
   assert.equal([back.status, await back.text()].join(" "), "200 // v1");
 });
+
+test("over HTTPS every answer of the app's and the console's hosts says HSTS, a redirect and a Brotli copy too; over HTTP none does", async () => {
+  const hsts = (answer: Response) => answer.headers.get("strict-transport-security");
+  const listed = { ...env, PUBLIC_ORIGIN_ALIASES: "https://old.example,http://old-plain.example", CONNECT_CONSOLES: "https://console.example" };
+  const httpEnv = { PUBLIC_ORIGIN: "http://app.example", PUBLIC_ORIGIN_ALIASES: "http://old-plain.example", CONNECT_CONSOLES: "https://console.example" };
+  const refused = (origin: string) => new Request(`${origin}/connect/station?return=${encodeURIComponent("https://evil.example/connect/station")}`);
+
+  const page = await serveWeb(new Request(`${env.PUBLIC_ORIGIN}/`), env, files);
+  assert.equal(hsts(page), "max-age=31536000");
+  assert.doesNotMatch(hsts(page)!, /includeSubDomains|preload/);
+  const packed = await serveWeb(new Request(`${env.PUBLIC_ORIGIN}/mbui/app.js?b=1`, { headers: { "accept-encoding": "br" } }), env, files);
+  assert.equal(packed.headers.get("content-encoding"), "br");
+  assert.equal(hsts(packed), "max-age=31536000");
+  assert.equal(brotliDecompressSync(Buffer.from(await packed.arrayBuffer())).toString(), app);
+  const moved = await serveWeb(new Request("https://old.example/chats?x=1"), listed, files);
+  assert.equal(moved.status, 302);
+  assert.equal(moved.headers.get("location"), `${env.PUBLIC_ORIGIN}/chats?x=1`);
+  assert.equal(hsts(moved), "max-age=31536000");
+  const no = await serveWeb(refused(env.PUBLIC_ORIGIN), listed, files);
+  assert.equal(no.status, 302);
+  assert.equal(hsts(no), "max-age=31536000");
+  assert.equal(hsts(await serveAdmin(new Request("https://admin.example/"), files)), "max-age=31536000");
+  assert.equal(hsts(await serveAdmin(new Request("https://admin.example/assets/gone-12345678.js"), files)), "max-age=31536000");
+
+  assert.equal(hsts(await serveWeb(new Request("http://app.example/"), httpEnv, files)), null);
+  assert.equal(hsts(await serveWeb(new Request("http://app.example/mbui/app.js?b=1", { headers: { "accept-encoding": "br" } }), httpEnv, files)), null);
+  const movedPlain = await serveWeb(new Request("http://old-plain.example/chats"), httpEnv, files);
+  assert.equal(movedPlain.status, 302);
+  assert.equal(hsts(movedPlain), null);
+  assert.equal(hsts(await serveWeb(refused("http://app.example"), httpEnv, files)), null);
+  assert.equal(hsts(await serveAdmin(new Request("http://admin.example/"), files)), null);
+  assert.equal(hsts(await serveAdmin(new Request("http://admin.example/assets/gone-12345678.js"), files)), null);
+});
