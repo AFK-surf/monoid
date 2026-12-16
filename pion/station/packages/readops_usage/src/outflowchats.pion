@@ -768,6 +768,13 @@ fn session_cached(
   }
 }
 
+fn member_rowid(row : Map[String, base_codec::Json]) -> Int64 {
+  match readops_core::field(row, "_rowid") {
+    base_codec::Json::Num(n, repr) => if repr == "" { n.to_int64() } else { sql_db::parse_int64_strict(repr).unwrap_or(0L) }
+    _ => 0L
+  }
+}
+
 /// outflow.ts `outflowChats`.
 pub fn outflow_chats(
   db : sql_db::Db,
@@ -966,8 +973,9 @@ pub fn outflow_chats(
       let row = t_rows[i]
       threads_by_id.set(readops_core::id_key(readops_core::field(row, "id")), row)
     }
+    // cand_keys has one entry per thread across scopes. The join needs no DISTINCT.
     let ts_rows = match db.all(
-      "SELECT * FROM thread_sessions WHERE thread IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) ORDER BY thread, joined_at, rowid",
+      "SELECT ts.*, ts.rowid AS _rowid FROM json_each(?) j CROSS JOIN thread_sessions ts ON ts.thread = CAST(j.value AS INTEGER)",
       [tid_param],
     ) {
       Ok(rs) => rs
@@ -1018,7 +1026,17 @@ pub fn outflow_chats(
       }
     }
     let mrows = if use_batch {
-      members_by_thread.get(tid_k).unwrap_or([])
+      let rows = members_by_thread.get(tid_k).unwrap_or([])
+      if rows.length() > 1 {
+        readops_core::stable_sort(rows, fn(a, b) -> Int {
+          readops_core::time_row_cmp(
+            readops_core::field(a, "joined_at"),
+            member_rowid(a),
+            readops_core::field(b, "joined_at"),
+            member_rowid(b),
+          )
+        })
+      } else { rows }
     } else {
       match db.all(
         "SELECT * FROM thread_sessions WHERE thread = ? ORDER BY joined_at, rowid",
@@ -2033,19 +2051,21 @@ pub fn outflow_chats_json(
     Ok(_) => ()
     Err(e) => return Err(readops_core::map_sql_err(e))
   }
-  let members_by_thread : Map[String, Array[(String, Option[String])]] = Map::new()
+  // cand_keys already removed duplicate threads. Only members within a thread need
+  // an order. The sessions query uses s_keys as a set and we look up each result by key.
+  let members_by_thread : Map[String, Array[(String, Option[String], base_codec::Json, Int64)]] = Map::new()
   let sessions : Map[String, Option[OutflowSession]] = Map::new()
   let s_keys : Array[base_codec::Json] = []
   match db.each_row(
-    "SELECT thread, session, connect FROM thread_sessions WHERE thread IN (SELECT CAST(value AS INTEGER) FROM json_each(?)) ORDER BY thread, joined_at, rowid",
+    "SELECT ts.thread, ts.session, ts.connect, ts.joined_at, ts.rowid FROM json_each(?) j CROSS JOIN thread_sessions ts ON ts.thread = CAST(j.value AS INTEGER)",
     [tid_param],
     fn(cur : sql_db::RowCursor) -> Unit {
       let tk = readops_core::id_key(cur.json(0))
       let sk = readops_core::js_text(cur.json(1))
-      let conn = cur.opt_str(2)
+      let member = (sk, cur.opt_str(2), cur.json(3), cur.raw_i64(4))
       match members_by_thread.get(tk) {
-        Some(arr) => arr.push((sk, conn))
-        None => members_by_thread.set(tk, [(sk, conn)])
+        Some(arr) => arr.push(member)
+        None => members_by_thread.set(tk, [member])
       }
       if !sessions.contains(sk) {
         sessions.set(sk, None)
@@ -2087,11 +2107,14 @@ pub fn outflow_chats_json(
       Some(row) => row
       None => continue
     }
-    let mrows = members_by_thread.get(tid_k).unwrap_or([])
+    let rows = members_by_thread.get(tid_k).unwrap_or([])
+    let mrows = if rows.length() > 1 {
+      readops_core::stable_sort(rows, fn(a, b) -> Int { readops_core::time_row_cmp(a.2, a.3, b.2, b.3) })
+    } else { rows }
     let members : Array[String] = []
     let mut connect : Option[String] = None
     for j in 0..<mrows.length() {
-      let (sk, conn) = mrows[j]
+      let (sk, conn, _, _) = mrows[j]
       match conn {
         Some(c) => {
           match connect {
