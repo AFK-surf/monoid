@@ -14,7 +14,7 @@ import { SessionsProgram, sessionsBinaryAvailable, type ProgramUser } from "../a
 import type { HostedProcess, Router } from "../agents/mb-agents.ts";
 import { CommandMissing } from "../agents/runner.ts";
 import { RenewRefused, ShareNotLent } from "../accounts/console.ts";
-import { modelLimitOf, ModelUnsupportedError, runtimeKind, runtimeLabel, type AgentSession, type RuntimeEvent, type RuntimeKind } from "../agents/runtime.ts";
+import { failureOf, modelLimitOf, ModelUnsupportedError, runtimeKind, runtimeLabel, type AgentSession, type RuntimeEvent, type RuntimeKind } from "../agents/runtime.ts";
 import * as instructions from "../agents/instructions.ts";
 import { handedOf, type MessageRow, type PendingMessage, type RunChange } from "../store/rows.ts";
 import { runChangeWords } from "./run-change.ts";
@@ -563,7 +563,8 @@ function errorOf(error: unknown, runtime: RuntimeKind): Json {
   errors.set(id, error);
   // (those never given back: the oldest let go)
   if (errors.size > 256) errors.delete(errors.keys().next().value!);
-  const cap = (error as any)?.sessionCap === true
+  const isCap = (error as any)?.sessionCap === true;
+  const cap = isCap
     ? {
         sessionCap: true,
         profile: (error as any).profile,
@@ -574,6 +575,17 @@ function errorOf(error: unknown, runtime: RuntimeKind): Json {
         wait: (error as any).wait && { ...(error as any).wait, profileId: (error as any).profileId },
       }
     : {};
+  const unreached = (error as { unreached?: unknown } | null)?.unreached === true;
+  const openNetwork =
+    !(error instanceof Said) &&
+    !(error instanceof CommandMissing) &&
+    !(error instanceof OpenAborted) &&
+    !(error instanceof RenewRefused) &&
+    !(error instanceof ShareNotLent) &&
+    !(error instanceof ModelUnsupportedError) &&
+    !isCap &&
+    !unreached &&
+    failureOf(message) === "network";
   return {
     id,
     message,
@@ -588,7 +600,10 @@ function errorOf(error: unknown, runtime: RuntimeKind): Json {
     ...(error instanceof OpenAborted ? { openAbort: error.why } : {}),
     // (its process did not reach its model service as it opened, agy.ts `AgyUnreached`: the program waits on that
     // service as for a turn that could not reach it, `rpc_open_k` `unreached`)
-    ...((error as { unreached?: unknown } | null)?.unreached === true ? { unreached: true } : {}),
+    ...(unreached ? { unreached: true } : {}),
+    // (a startup failure in the network's words, e.g. agy.ts `AgyNoCatalog`: retried `START_RETRY_MOST` times by
+    // `rpc_open_k` / `after_open_timeout` before being left for a person with its original message)
+    ...(openNetwork ? { openNetwork: true } : {}),
     // (a login over, and on which profile where known: the program goes on on another profile, as after a turn
     // refused `open_over`)
     ...(error instanceof RenewRefused || error instanceof ShareNotLent ? { auth: true, ...(error.profileId ? { authProfile: error.profileId } : {}) } : {}),

@@ -860,6 +860,71 @@ test("an opening that offers no models, its log naming no dial to its model serv
   assert.equal(failureOf((failed as Error).message), "network", "still said in the network's words");
 });
 
+test("an opening that offers no models logs its startup --log-file error lines before cleaning up stateDir and stays AgyNoCatalog when no googleapis.com dial failed", async () => {
+  const { options, events, dump } = setup({ FAKE_AGY_OFFLINE: "100", FAKE_AGY_OFFLINE_LOG: "error" });
+  const profile = { ...options.profile, access: { kind: "subscription" as const } };
+  mkdirSync(dirname(agyToken(profile.home)), { recursive: true });
+  writeFileSync(agyToken(profile.home), JSON.stringify({ token: { access_token: "ya29.consumer" }, auth_method: "consumer" }));
+  const time = testClock();
+  const driver = new AgyDriver({ data, clock: time.clock });
+  drivers.push(driver);
+  const heard: { message: string; fields: Record<string, unknown> }[] = [];
+  hearLines((line) => void heard.push({ message: line.message, fields: line.fields as Record<string, unknown> }));
+  let failed: unknown = null;
+  try {
+    const opening = driver.open({ ...options, profile, model: "gemini-3.1-pro" }, (e) => events.push(e)).then(() => assert.fail("opened"), (e) => (failed = e));
+    for (const [i, wait] of AGY_CATALOG_RETRY_MS.entries()) {
+      await Promise.race([time.begun(i + 1), opening]);
+      await time.adjust(wait);
+    }
+    await opening;
+  } finally {
+    hearLines(null);
+  }
+  assert.ok(failed instanceof AgyNoCatalog, String(failed));
+  assert.ok(!(failed instanceof AgyUnreached), "non-dial error stays AgyNoCatalog");
+  const told = heard.filter((h) => h.message === "a process ended before it opened; its log's last errors");
+  assert.ok(told.length >= 1, JSON.stringify(heard.map((h) => h.message)));
+  assert.ok((told[0]!.fields.lines as string[]).some((l) => l.includes("HTTP 503 Service Unavailable")), JSON.stringify(told[0]!.fields.lines));
+  const starts = readFileSync(dump, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  for (const s of starts) {
+    assert.equal(existsSync(s.stateDir), false, "stateDir cleaned up");
+  }
+});
+
+test("an opening that offers no models upgrades to AgyUnreached when its --log-file recorded a googleapis.com dial failure", async () => {
+  const { options, events, dump } = setup({ FAKE_AGY_OFFLINE: "100", FAKE_AGY_OFFLINE_LOG: "unreached" });
+  const profile = { ...options.profile, access: { kind: "subscription" as const } };
+  mkdirSync(dirname(agyToken(profile.home)), { recursive: true });
+  writeFileSync(agyToken(profile.home), JSON.stringify({ token: { access_token: "ya29.consumer" }, auth_method: "consumer" }));
+  const time = testClock();
+  const driver = new AgyDriver({ data, clock: time.clock });
+  drivers.push(driver);
+  const heard: { message: string; fields: Record<string, unknown> }[] = [];
+  hearLines((line) => void heard.push({ message: line.message, fields: line.fields as Record<string, unknown> }));
+  let failed: unknown = null;
+  try {
+    const opening = driver.open({ ...options, profile, model: "gemini-3.1-pro" }, (e) => events.push(e)).then(() => assert.fail("opened"), (e) => (failed = e));
+    for (const [i, wait] of AGY_CATALOG_RETRY_MS.entries()) {
+      await Promise.race([time.begun(i + 1), opening]);
+      if (failed !== null) break;
+      await time.adjust(wait);
+    }
+    await opening;
+  } finally {
+    hearLines(null);
+  }
+  assert.ok(failed instanceof AgyUnreached, String(failed));
+  assert.equal(time.asked(), 0, "upgraded to AgyUnreached without waiting to retry");
+  assert.equal((failed as { unreached?: boolean }).unreached, true);
+  assert.match((failed as Error).message, /daily-cloudcode-pa\.googleapis\.com/);
+  const told = heard.filter((h) => h.message === "a process ended before it opened; its log's last errors");
+  assert.ok(told.length >= 1, JSON.stringify(heard.map((h) => h.message)));
+  const starts = readFileSync(dump, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(starts.length, 1, "upgraded to AgyUnreached without retrying empty catalog");
+  assert.equal(existsSync(starts[0].stateDir), false, "stateDir cleaned up");
+});
+
 test("a process whose log says it could not dial its backend as it opens fails its opening at once as the network, never waiting for the station's deadline nor opening again", async () => {
   const { options, dump } = setup({ FAKE_AGY_UNREACHED: "1" });
   const profile = { ...options.profile, access: { kind: "subscription" as const } };

@@ -2038,6 +2038,7 @@ pub fn ActorsGen::warm_waited_on_k(
   a : Actor,
   e : effect::EffectError,
   k : (effect::Exit[Bool]) -> Unit,
+  left_retry~ : Bool = false,
 ) -> Unit {
   if self.interrupted(a) {
     k(effect::Exit::Succeeded(false))
@@ -2103,6 +2104,20 @@ pub fn ActorsGen::warm_waited_on_k(
                                                   effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                                                   effect::Exit::Failed(err) => k(effect::Exit::Failed(err))
                                                   effect::Exit::Succeeded(last_opt) => {
+                                                    let after_notice = fn() -> Unit {
+                                                      // (a start tried again by itself has not failed its opener yet)
+                                                      if open_retried(e) {
+                                                        k(effect::Exit::Succeeded(true))
+                                                        return
+                                                      }
+                                                      self.tell_opener_failed_k(a, said, fn(ex_to : effect::Exit[Unit]) -> Unit {
+                                                        match ex_to {
+                                                          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+                                                          effect::Exit::Failed(err) => k(effect::Exit::Failed(err))
+                                                          effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(true))
+                                                        }
+                                                      })
+                                                    }
                                                     let post_if_not_dup = fn(is_dup : Bool) -> Unit {
                                                       if !is_dup {
                                                         self.notice_k(
@@ -2118,32 +2133,19 @@ pub fn ActorsGen::warm_waited_on_k(
                                                             match ex_n {
                                                               effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                                                               effect::Exit::Failed(err) => k(effect::Exit::Failed(err))
-                                                              effect::Exit::Succeeded(_) => {
-                                                                // (a start tried again by itself has not failed its opener yet)
-                                                                if open_retried(e) {
-                                                                  k(effect::Exit::Succeeded(true))
-                                                                  return
-                                                                }
-                                                                self.tell_opener_failed_k(a, said, fn(ex_to : effect::Exit[Unit]) -> Unit {
-                                                                  match ex_to {
-                                                                    effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                                                                    effect::Exit::Failed(err) => k(effect::Exit::Failed(err))
-                                                                    effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(true))
-                                                                  }
-                                                                })
-                                                              }
+                                                              effect::Exit::Succeeded(_) => after_notice()
                                                             }
                                                           },
                                                         )
                                                       } else {
-                                                        k(effect::Exit::Succeeded(true))
+                                                        after_notice()
                                                       }
                                                     }
                                                     match last_opt {
                                                       Some(l) => {
                                                         if l == said {
                                                           post_if_not_dup(true)
-                                                        } else if l.starts_with(cannot_start) && !open_given_up(e) {
+                                                        } else if l.starts_with(cannot_start) && !open_given_up(e) && !open_retried(e) && !left_retry {
                                                           self.missing_said_k(a, fn(ex_ms : effect::Exit[(String, base_codec::Json)]) -> Unit {
                                                             match ex_ms {
                                                               effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -2710,11 +2712,12 @@ fn ActorsGen::start_turn_now_k(
                       }
                     }
                     // (a try at a model not reached that could not start still waits on it: woken as it is reached)
-                    if open_retried(e) && a.net_words != "" && text == a.net_words {
+                    let net_resuming = open_retried(e) && a.net_words != "" && text == a.net_words
+                    if net_resuming {
                       a.net_waiting = true
                     }
-                    self.after_open_timeout(a, e)
-                    self.start_turn_handle_error_k(a, turn, e, finish)
+                    let left_retry = self.after_open_timeout(a, e, net_resuming=net_resuming)
+                    self.start_turn_handle_error_k(a, turn, e, finish, left_retry=left_retry)
                   }
                 }
               },
@@ -2745,6 +2748,7 @@ fn ActorsGen::start_turn_handle_error_k(
   turn : Option[Turn],
   e : effect::EffectError,
   finish : (effect::Exit[Unit]) -> Unit,
+  left_retry~ : Bool = false,
 ) -> Unit {
   let message = match asked_cause(e) {
     Some(j) => str_or(sessions_core::str_of(sessions_core::jget(j, "message")), "")
@@ -2804,6 +2808,19 @@ fn ActorsGen::start_turn_handle_error_k(
                                             effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                                             effect::Exit::Failed(e2) => finish(effect::Exit::Failed(e2))
                                             effect::Exit::Succeeded(last_opt) => {
+                                              let after_notice = fn() -> Unit {
+                                                // (a start tried again by itself has not failed its opener yet)
+                                                if open_retried(e) {
+                                                  finish(effect::Exit::Failed(e))
+                                                  return
+                                                }
+                                                self.tell_opener_failed_k(a, said, fn(ex_to : effect::Exit[Unit]) -> Unit {
+                                                  match ex_to {
+                                                    effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                                                    _ => finish(effect::Exit::Failed(e))
+                                                  }
+                                                })
+                                              }
                                               let post_if_not_dup = fn(is_dup : Bool) -> Unit {
                                                 if !is_dup {
                                                   let about_id = match turn {
@@ -2823,31 +2840,19 @@ fn ActorsGen::start_turn_handle_error_k(
                                                       match ex_n {
                                                         effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                                                         effect::Exit::Failed(e2) => finish(effect::Exit::Failed(e2))
-                                                        effect::Exit::Succeeded(_) => {
-                                                          // (a start tried again by itself has not failed its opener yet)
-                                                          if open_retried(e) {
-                                                            finish(effect::Exit::Failed(e))
-                                                            return
-                                                          }
-                                                          self.tell_opener_failed_k(a, said, fn(ex_to : effect::Exit[Unit]) -> Unit {
-                                                            match ex_to {
-                                                              effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                                                              _ => finish(effect::Exit::Failed(e))
-                                                            }
-                                                          })
-                                                        }
+                                                        effect::Exit::Succeeded(_) => after_notice()
                                                       }
                                                     },
                                                   )
                                                 } else {
-                                                  finish(effect::Exit::Failed(e))
+                                                  after_notice()
                                                 }
                                               }
                                               match last_opt {
                                                 Some(l) => {
                                                   if l == said {
                                                     post_if_not_dup(true)
-                                                  } else if !missing && l.starts_with(cannot_start) && !open_given_up(e) {
+                                                  } else if !missing && l.starts_with(cannot_start) && !open_given_up(e) && !open_retried(e) && !left_retry {
                                                     self.missing_said_k(a, fn(ex_ms : effect::Exit[(String, base_codec::Json)]) -> Unit {
                                                       match ex_ms {
                                                         effect::Exit::Interrupted => finish(effect::Exit::Interrupted)

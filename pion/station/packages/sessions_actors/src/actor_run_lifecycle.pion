@@ -2564,6 +2564,7 @@ pub fn ActorsGen::stop_waiting_k(
   a.net_waiting = false
   a.refill = None
   a.refill_failures = 0
+  a.open_retries = 0
   self.cancel_actor_timer(a, "refill")
   self.cancel_open_retry(a)
   a.paused_cap = false
@@ -3524,12 +3525,13 @@ pub fn ActorsGen::called_k(
                       return
                     }
                     if open_timed_out(e) {
+                      let left_retry = (a.open_retry_at > 0.0 || a.open_retries > 0 || a.net_waiting) && !open_retried(e)
                       self.warm_waited_on_k(a, e, fn(ex_ww : effect::Exit[Bool]) -> Unit {
                         match ex_ww {
                           effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
                           effect::Exit::Failed(e2) => tk(effect::Exit::Failed(e2))
                           effect::Exit::Succeeded(true) => {
-                            self.after_open_timeout(a, e)
+                            let _ = self.after_open_timeout(a, e)
                             tk(effect::Exit::Failed(e))
                           }
                           effect::Exit::Succeeded(false) => {
@@ -3540,7 +3542,7 @@ pub fn ActorsGen::called_k(
                             tk(effect::Exit::Succeeded(()))
                           }
                         }
-                      })
+                      }, left_retry=left_retry)
                     } else {
                       self.log(a, "warn", "warming session process failed", [
                         ("error", sessions_core::jstr(sessions_core::error_message(e))),
