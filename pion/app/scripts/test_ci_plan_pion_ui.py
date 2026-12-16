@@ -678,6 +678,13 @@ class PlanPionUiTest(unittest.TestCase):
         for k in ("ui_check", "ui_smoke", "ui_suites", "host", "host_win"):
             self.assertTrue(unknown_script[k], msg=f"unknown app script must fail open for {k}")
 
+    def test_desktop_icons_run_hygiene(self) -> None:
+        for main in (False, True):
+            plan = plan_paths(["pion/app/scripts/mac-icon.swift"], main=main)
+            self.assertEqual({k for k, v in plan.items() if v}, {"ui_check"}, main)
+            for icon in ("pion/app/linux/AppIcon-0123456789ab.png", "pion/app/windows/AppIcon-0123456789ab.ico"):
+                self.assertTrue(plan_paths([icon], main=main)["ui_check"], (icon, main))
+
     def test_leaf_package_and_app_script_anti_drift_guards(self) -> None:
         import ci_plan_pion_ui as m
 
