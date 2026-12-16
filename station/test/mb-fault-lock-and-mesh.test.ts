@@ -30,6 +30,7 @@ import { loadMesh, type Connection, type Endpoint, type Stream as MeshStream } f
 import { Reader } from "../src/mesh/wire.ts";
 import { NO_STATION, mbStationBinary, readerEnv } from "./mb-harness.ts";
 import { GrantKey } from "./fake-control-plane.ts";
+import { expectLockClose } from "./lock-close.ts";
 
 const binary = mbStationBinary();
 const addon = (() => {
@@ -91,7 +92,7 @@ const noNode = (more: Record<string, string> = {}) => ({ PATH: toolsPath(), HOME
 
 /// Looked at until `f` gives something (real processes: every 50 ms), failing with `what` after `ms`.
 async function given<T>(what: string, f: () => T | null | undefined | false | Promise<T | null | undefined | false>, ms = 20_000, detail: () => string = () => ""): Promise<T> {
-  const until = Date.now() + ms;
+  const until = performance.now() + ms;
   let last: unknown = null;
   for (;;) {
     try {
@@ -100,7 +101,7 @@ async function given<T>(what: string, f: () => T | null | undefined | false | Pr
     } catch (e) {
       last = e;
     }
-    if (Date.now() > until) throw new Error(`never came (${ms}ms): ${what}${last ? ` (${(last as Error).message})` : ""}; ${detail()}`);
+    if (performance.now() > until) throw new Error(`never came (${ms}ms): ${what}${last ? ` (${(last as Error).message})` : ""}; ${detail()}`);
     await new Promise((r) => setTimeout(r, 50));
   }
 }
@@ -416,27 +417,14 @@ async function ask(conn: Connection, method: string, path: string, body?: unknow
   return [head.status, json];
 }
 
-/// How a connection ended as its end is told, and how long after `since`; failing after `ms` (well under QUIC's idle
-/// timeout of 30 s, which an end never told the other side comes to).
-async function endOf(conn: Connection, since: number, ms = 10_000) {
-  let timer: NodeJS.Timeout | undefined;
-  const closed = await Promise.race([
-    conn.closed(),
-    new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`the connection not closed within ${ms} ms`)), ms); }),
-  ]).finally(() => clearTimeout(timer));
-  return { closed, why: conn.closeReason?.() ?? null, after: Date.now() - since };
-}
-
 /// Refused at the hello for the lock: not let in, told so, closed as refused (door.mbt: code 1), not as the station
 /// stopping, soon after its line.
 async function refusedForLock(h: Hello, what: string) {
-  const since = Date.now();
+  const at = performance.now();
   assert.notEqual(h.line.ok, true, `${what}: ${JSON.stringify(h.line)}`);
   assert.equal(h.line.code, "lock_unconfirmed", `${what}: ${JSON.stringify(h.line)}`);
   assert.ok(typeof h.line.error === "string" && h.line.error !== "", `${what}: words`);
-  const end = await endOf(h.conn, since);
-  assert.deepEqual(end.why, { kind: "application", reason: "lock_unconfirmed" }, `${what}: ${JSON.stringify(end)}`);
-  assert.ok(end.after < 5_000, `${what}: closed ${end.after} ms after its line`);
+  await expectLockClose(h.conn, what, undefined, { at });
   return h.line;
 }
 
@@ -524,13 +512,9 @@ test("a pinned lock: devices it does not name refused at the hello, forged or ta
   await refusedForLock(await enter(erin, "owner"), "the forged genesis's owner");
 
   // ── a removal: the removed member's connection closed at once, their credential refused after ──
-  const since = Date.now();
-  const [removed, took] = await ask(owner.conn, "POST", "/admin/api/lock", { entries: [removeCarol] });
-  assert.equal(removed, 200, JSON.stringify(took));
+  const took = await expectLockClose(c.conn, "carol removed by owner", () =>
+    ask(owner.conn, "POST", "/admin/api/lock", { entries: [removeCarol] }));
   assert.equal(took.head.seq, 1);
-  const end = await endOf(c.conn, since);
-  assert.deepEqual(end.why, { kind: "application", reason: "lock_unconfirmed" }, JSON.stringify(end));
-  assert.ok(end.after < 5_000, `carol's connection closed ${end.after} ms after the removal`);
   await refusedForLock(await enter(carol!, "member"), "the removed member, their credential still the cloud's");
   assert.equal(b.conn.isClosed(), false, "bob's connection untouched");
 
@@ -684,12 +668,8 @@ test("a workspace whose chain moved: pinned from what its owner's device brings,
 
   // ── a member a statement takes out: closed at once, told that removal and the log entry committing to it ──
   const removal = bob.say(WS, "member.remove", { sub: "carol", cancels: [carolIn.h] });
-  const at = Date.now();
-  const [removed, removedSaid] = await ask(b.conn, "POST", "/admin/api/lock/person", { chain: bob.entries, bodies: [...bob.bodies.values()] });
-  assert.equal(removed, 200, JSON.stringify(removedSaid));
-  const end = await endOf(c.conn, at);
-  assert.deepEqual(end.why, { kind: "application", reason: "lock_unconfirmed" }, JSON.stringify(end));
-  assert.ok(end.after < 5_000, `carol's connection closed ${end.after} ms after the removal came`);
+  await expectLockClose(c.conn, "carol removed by bob", () =>
+    ask(b.conn, "POST", "/admin/api/lock/person", { chain: bob.entries, bodies: [...bob.bodies.values()] }));
   const outLine = await refusedForLock(await enter(carolApp!, "member", { person: carol.entries }), "carol taken out");
   assert.ok(outLine.out !== undefined, `told what took her out: ${JSON.stringify(outLine)}`);
   assert.deepEqual(outLine.out.bodies.map((x: any) => bodyHash(x)).sort(), [removal.h, [...bob.bodies.keys()][0]].sort(), "the removal and its prev chain (bob's statement before it)");
@@ -745,13 +725,10 @@ test("two stations of one lock: an entry one takes reaches the other through the
   assert.equal((await ask(laptopOnB.conn, "GET", "/admin/api/overview"))[0], 200);
 
   // bob removed on alpha: his connection on beta closed as the entry reaches it, his credential refused on both
-  const at = Date.now();
+  const at = performance.now();
   const removeBob = after1(addLaptop, "member.remove", { sub: "bob" }, people.alice.signer);
-  const [removed, removedSaid] = await ask(ownerA.conn, "POST", "/admin/api/lock", { entries: [removeBob] });
-  assert.equal(removed, 200, JSON.stringify(removedSaid));
-  const end = await endOf(bobOnB.conn, at, 15_000);
-  assert.deepEqual(end.why, { kind: "application", reason: "lock_unconfirmed" }, JSON.stringify(end));
-  assert.ok(end.after < 10_000, `bob's connection on beta closed ${end.after} ms after alpha took his removal`);
+  await expectLockClose(bobOnB.conn, "bob removed on alpha, closed on beta", () =>
+    ask(ownerA.conn, "POST", "/admin/api/lock", { entries: [removeBob] }), { at, limit: 10_000, timeout: 15_000 });
   assert.equal((await ask(ownerB.conn, "GET", "/admin/api/lock"))[1].head.hash, entryHash(removeBob), "beta at alpha's head");
   assert.deepEqual(plane.lockKept().map(entryHash), [genesis, addLaptop, removeBob].map(entryHash), "every entry went through the plane");
   for (const s of [a!, b!]) await refusedForLock(await enter(s, bobDev, "member"), `bob's credential on ${s.name}`);
@@ -852,11 +829,10 @@ test("presence person_lock sync on real Pion binary: wakeup-before-import catche
   assert.equal(c3.line.ok, true, JSON.stringify(c3.line));
 
   // 1. Live wakeup: dev2 is removed on Cloud; NO device pushes to station; presence wakeup -> person_lock.get -> live eviction!
-  const atLive = Date.now();
-  alice.add("device.remove", { key: dev2.key.id });
-  plane.push(a!.id, { type: "person_lock", sub: "alice" });
-  const end2 = await endOf(c2.conn, atLive, 15_000);
-  assert.deepEqual(end2.why, { kind: "application", reason: "lock_unconfirmed" }, JSON.stringify(end2));
+  await expectLockClose(c2.conn, "live device removal", () => {
+    alice.add("device.remove", { key: dev2.key.id });
+    plane.push(a!.id, { type: "person_lock", sub: "alice" });
+  }, { timeout: 15_000, limit: null });
   await refusedForLock(await enter(d2), "dev2 refused after presence wakeup removal");
   assert.ok(seenGets.some((q) => q.sub === "alice" && q.root === alice.genesis && q.after === 4), `expected after=4 ask: ${JSON.stringify(seenGets)}`);
 
