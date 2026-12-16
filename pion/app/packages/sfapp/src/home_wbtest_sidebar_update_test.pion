@@ -1,0 +1,106 @@
+///|
+/// One pin and three folders. Only the first folder changes during the run.
+fn home_update_chats(grouped : Bool, phase : Int) -> codec::Json {
+  let groups : Array[codec::Json] = []
+  let flat : Array[codec::Json] = []
+  if !grouped && phase >= 2 { flat.push(held_row("Inserted", 1, false)) }
+  let add = fn(kind : String, key : String, label : String, items : Array[codec::Json]) {
+    groups.push(settings::obj([("key", codec::Json::String(key)), ("kind", codec::Json::String(kind)), ("project", codec::Json::String(label)), ("label", codec::Json::String(label)), ("items", codec::Json::Array(items))]))
+    for it in items { flat.push(it) }
+  }
+  let pin = held_row("Pinned", 1, false)
+  if phase != 3 { add("pin", "pin:s/Pinned", "", [pin]) }
+  for f in 0..<3 {
+    let items : Array[codec::Json] = []
+    let folder = "Folder " + f.to_string()
+    for i in 0..<(if f == 0 { 2 } else { 11 }) {
+      let name = "Chat " + f.to_string() + "." + i.to_string()
+      let row = held_row(name, 1, false)
+      items.push(if phase > 0 && f == 0 && i == 0 { neighbour_field(row, "unread", codec::Json::True) } else { row })
+    }
+    if grouped && f == 0 && phase >= 2 { items.push(held_row("Inserted", 1, false)) }
+    if f == 0 && phase == 3 { items.push(pin) }
+    add("project", "project:" + folder, folder, items)
+  }
+  let days = codec::Json::Array([settings::obj([("label", codec::Json::String("Today")), ("items", codec::Json::Array(flat))])])
+  let result = settings::obj([("days", days), ("projects", codec::Json::True)])
+  if grouped { neighbour_field(result, "groups", codec::Json::Array(groups)) } else { result }
+}
+
+///|
+test "Home sidebar updates one unread row and inserts one folder tail" {
+  for grouped in [false, true] {
+    let base = fixture_app(if grouped { "projects-arc" } else { "projects-flat" })
+    let phase = signals::signal(0)
+    let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "chats" {
+        sfbase::Topic::{ value: Some(home_update_chats(grouped, phase.get())), error: None, version: phase.get() + 1 }
+      } else {
+        base.topic(name, params).get().snapshot()
+      }
+    } }
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=351.0, h=805.0, platform=2, loc="src/sfapp/home_wbtest_sidebar_update_test.pion:40@stillfail")
+    t.set_frame_period(1000.0 / 120.0)
+    let pos = fn(name : String) { t.get(.Link, label=name).rect }
+    let budget = fn(step : String, limit : Int) {
+      let bindings = collections::arr_fold(t.tree_frames(), 0, fn(n, f) { n + f.bindings })
+      if bindings > limit { panic("\{step}: ran \{bindings} bindings (limit \{limit})") }
+    }
+    // First-frame positions at 120 Hz, including the move already in progress.
+    // The next folder's first row also checks the room below this folder's last row.
+    let check_word = fn(title : String, x : Double) {
+      let word = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(word) { word.0 == title }))
+      if (word.1 - x).abs() > 0.01 { panic("\{title}: text starts at \{word.1}, expected \{x}") }
+    }
+    let check_y = fn(title : String, expected : Double) {
+      let y = pos(title).1
+      if (y - expected).abs() > 0.01 { panic("\{title}: top \{y}, expected \{expected}") }
+    }
+    check_word("Pinned", if grouped { 44.0 } else { 22.0 })
+    check_word("Chat 0.1", if grouped { 64.0 } else { 22.0 })
+    check_y("Chat 1.0", if grouped { 350.0 } else { 296.0 })
+    t.run_for(first_page_ms + ui::move_most_ms)
+    let tail = pos("Chat 0.1")
+    t.tree_frames_from_now()
+    phase.set(1)
+    t.frame()
+    budget("unread", if grouped { 11 } else { 9 })
+    if tail != pos("Chat 0.1") { panic("unread changed its neighbour's placement") }
+    t.tree_frames_from_now()
+    phase.set(2)
+    t.frame()
+    budget("insert", if grouped { 86 } else { 47 })
+    check_word("Inserted", if grouped { 64.0 } else { 22.0 })
+    check_y("Chat 1.0", if grouped { 343.923 } else { 297.715 })
+    if t.query(.Link, label="Inserted") is None { panic("insert not placed in first frame") }
+    if grouped {
+      t.run_for(ui::move_most_ms)
+      t.tree_frames_from_now()
+      phase.set(3)
+      t.frame()
+      budget("unpin", 57)
+      check_y("Pinned", 362.285)
+      check_y("Chat 1.0", 408.208)
+      t.run_for(ui::move_most_ms)
+      t.tree_frames_from_now()
+      phase.set(2)
+      t.frame()
+      budget("pin", 30)
+      check_word("Pinned", 44.0)
+      check_y("Chat 1.0", 478.077)
+      t.run_for(ui::move_most_ms)
+      for action in ["collapse", "expand"] {
+        t.tree_frames_from_now()
+        sfbase::toggle_group_collapsed(src, "ws1", "project:Folder 0")
+        t.frame()
+        let closed = action == "collapse"
+        budget(action, if closed { 97 } else { 88 })
+        if (t.query(.Link, label="Inserted") is None) != closed { panic("folder tail visibility after " + action) }
+        if !closed { check_word("Inserted", 64.0) }
+        check_y("Chat 1.0", if closed { 200.0 } else { 406.0 })
+        t.run_for(ui::move_most_ms)
+      }
+    }
+    t.dispose()
+  }
+}

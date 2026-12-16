@@ -118,7 +118,7 @@ fn chat_agent_words_w(w : Double) -> Double {
 /// What tells one layout of a list `w` wide from another: its width, the size of words, the typography, the theme and
 /// the input its blocks of code are set for.
 fn chat_prewarm_layout(w : Double, scale : Double) -> String {
-  "\{w}|\{scale}|\{sfbase::prose_text_scale()}|\{sfbase::code_text_scale()}|\{sfbase::prose_line_scale()}|\{sfbase::typography_version()}|\{sf::theme().dark}|\{sf::comma_look()}|\{sf::native_input() is .Mouse}"
+  "\{w}|\{scale}|\{sfbase::prose_text_scale()}|\{sfbase::code_text_scale()}|\{sfbase::prose_line_scale()}|\{sfbase::typography_version()}|\{sf::theme().dark}|\{sf::comma_look()}|\{sf::native_side()}|\{sf::native_input() is .Mouse}"
 }
 
 ///|

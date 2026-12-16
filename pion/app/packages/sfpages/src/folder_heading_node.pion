@@ -80,10 +80,10 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
       let ring = if touch { 1.5 } else { proj_mark_ring }
       let end_col = fn(row : view::View) { if compact() { sf::list_end_column_compact(row, at) } else { sf::list_end_column(at) } }
       let end_in = fn(row : view::View, mark : Double) { if compact() { sf::list_end_column_compact_in(row, mark, at) } else { sf::list_end_column_in(mark, at) } }
-      let end_w = fn() { if loose_plus() { folder_act_btn } else if loose_offers() { action_size } else if folder() != "" && folders_writable(src, ws) && !finger() { folder_act_btn } else if touch { 14.0 } else { group_chevron } }
+      let end_w = fn() { if loose_plus() { folder_act_btn } else if loose_offers() { action_size } else if !finger() && folder() != "" && folders_writable(src, ws) { folder_act_btn } else if touch { 14.0 } else { group_chevron } }
       let contents = fn(row : view::View) {
         let arc = drags is Some(_)
-        let actions = fn() { folder() != "" && folders_writable(src, ws) && !finger() }
+        let actions = fn() { !finger() && folder() != "" && folders_writable(src, ws) }
         let offers = fn() { !fdrag_holding() && sf::lit_in_node(row) }
         // (its chevron centred in the rows' end column, where their last marks stand)
         // (a line of its own as Linear's sidebar has it: its folder's mark at its start, open or closed as it is, then its
