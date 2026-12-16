@@ -1,75 +1,89 @@
+import "comma_tokens"
+import "comma_ui"
+import "comma_icons"
 import "codec"
 import "view"
 
 fn action(n : view::View, a : App, key : String, item : codec::Json, risk~ : Bool = false) -> Unit {
-  btn(n, a, tr(a, key), fn() { open_dialog(a, key, item) }, risk=risk, primary=has(["create","add","enroll","newKey"], key), enabled=!a.busy)
+  command(n, a, tr(a, key), fn() { open_dialog(a, key, item) }, risk=risk, primary=has(["create","add","enroll","newKey"], key), enabled=!a.busy)
 }
 
 fn overview(n : view::View, a : App) -> Unit {
-  let c = palette(a)
-  panel(n, a, fn(p) {
+  let c = page_colors()
+  card(n, a, fn(p) {
     let columns = if a.narrow { [["seats", "workspaces"], ["stations", "shared"]] } else { [["seats", "workspaces", "stations", "shared"]] }
     for keys in columns {
       p.box(fn(r) {
-        r.row(true).gap(10.0)
+        r.row(true).gap(comma_tokens::space_lg)
         for key in keys {
-          if key != "seats" && !a.narrow { r.box(fn(divider) { divider.fixed(0.5, 42.0).ground(c.rule) }) }
-          r.box(fn(cell) {
-            cell.gap(6.0)
+          if key != "seats" && !a.narrow { comma_ui::divider_node(r,vertical=true) }
+          let metric = fn(cell : view::View) -> Unit {
+            cell.gap(comma_tokens::space_sm)
             cell.fill()
-            if !a.narrow { cell.pad_xy(12.0, 0.0) }
-            text(cell, tr(a, key), c.sub, size=12.0)
+            text(cell, tr(a, key), c.text_tertiary, role=comma_tokens::type_mini)
             if key == "shared" {
               let count = str(a.info, "multi_workspace_warnings")
-              text(cell, (if count == "" { "0" } else { count }) + "  →", if count == "" || count == "0" { c.ink } else { c.amber }, size=22.0, weight=500)
-              cell.cursor(view::Cursor::Hand).says(view::said(view::Role::Button, label=tr(a, "review"))).on_press(fn() { go(a, "stations", warnings=true) })
+              let ink = if count == "" || count == "0" { c.text_primary } else { c.utility_warning_700 }
+              compact(cell, fn(value) {
+                text(value, if count == "" { "0" } else { count }, ink, role=comma_tokens::type_title2, weight=comma_tokens::weight_medium)
+                comma_ui::icon_node(value, comma_icons::outlined_arrow_right, comma_tokens::space_xl, fn() { ink })
+              })
             } else {
-              text(cell, str(get(a.info, "used"), key) + " / " + str(get(a.info, "max"), key), c.ink, size=22.0, weight=500)
+              text(cell, str(get(a.info, "used"), key) + " / " + str(get(a.info, "max"), key), c.text_primary, role=comma_tokens::type_title2, weight=comma_tokens::weight_medium)
             }
-          })
+          }
+          if key == "shared" {
+            comma_ui::plain_button_node(r, fn() { tr(a, "review") }, fn() { go(a, "stations", warnings=true) }, metric, disabled=fn() { locked(a) }).radius(comma_tokens::radius_xs)
+          } else {
+            r.box(metric)
+          }
         }
       })
     }
   })
-  panel(n, a, fn(p) {
-    text(p, tr(a, "policy"), c.ink, size=16.0, weight=500)
-    p.gap(7.0)
+  card(n, a, fn(p) {
+    text(p, tr(a, "policy"), c.text_primary, role=comma_tokens::type_regular, weight=comma_tokens::weight_medium)
+    p.gap(comma_tokens::space_md)
     for key in policies {
-      if key != policies[0] { rule(p, a) }
+      if key != policies[0] { comma_ui::divider_node(p) }
       p.box(fn(r) {
-        r.row(true).gap(10.0).lines_up(view::Along::Middle)
-        r.box(fn(label) { label.fill(); text(label, tr(a, key), c.ink) })
-        policy_switch(r, a, key)
+        r.row(true).gap(comma_tokens::space_lg).lines_up(view::Along::Middle)
+        r.box(fn(label) { label.fill(); text(label, tr(a, key), c.text_primary) })
+        let on=str(a.info,key)=="true"
+        r.min_height(if a.narrow {44.0} else {comma_tokens::space_4xl})
+        comma_ui::toggle_node(r,fn(){on},fn(value){
+          if !a.busy && str(a.info,"role")=="owner" { write(a,"PATCH","",obj([(key,value.to_string())])) }
+        },fn(){tr(a,key)},disabled=fn(){ str(a.info,"role")!="owner" || a.busy })
       })
     }
   })
-  panel(n, a, fn(p) {
+  card(n, a, fn(p) {
     compact(p, fn(r) {
-      text(r, tr(a, "recent"), c.ink, size=16.0, weight=500)
+      text(r, tr(a, "recent"), c.text_primary, role=comma_tokens::type_regular, weight=comma_tokens::weight_medium)
       r.box(fn(space) { space.fill() })
-      btn(r, a, tr(a, "allEvents"), fn() { go(a, "audit") })
+      command(r, a, tr(a, "allEvents"), fn() { go(a, "audit") })
     })
     events(p, a)
   })
 }
 
 fn workspaces(n : view::View, a : App) -> Unit {
-  let c = palette(a)
+  let c = page_colors()
   line(n, a, fn(r) {
     action(r, a, "create", a.info)
     action(r, a, "adopt", a.info)
   })
   for w in a.spaces {
-    panel(n, a, fn(p) {
+    card(n, a, fn(p) {
       line(p, a, fn(r) {
         if !a.narrow { r.lines_up_baseline(true) }
-        text(r, str(w, "name"), c.ink, size=16.0, weight=500)
+        text(r, str(w, "name"), c.text_primary, role=comma_tokens::type_regular, weight=comma_tokens::weight_medium)
         identity(r, a, str(w, "id"))
         spacer(r, a)
-        for key in ["members", "stations"] { text(r, tr(a, key) + "  " + str(w, key), c.sub) }
-        text(r, "Hub  " + tr(a, if str(w, "hub_enabled") == "true" { "on" } else { "off" }), c.sub)
+        for key in ["members", "stations"] { text(r, tr(a, key) + "  " + str(w, key), c.text_tertiary) }
+        text(r, "Hub  " + tr(a, if str(w, "hub_enabled") == "true" { "on" } else { "off" }), c.text_tertiary)
       })
-      for owner in rows(w, "owners") { text(p, tr(a, "owner") + "  " + str(owner, "email"), c.sub) }
+      for owner in rows(w, "owners") { text(p, tr(a, "owner") + "  " + str(owner, "email"), c.text_tertiary) }
       line(p, a, fn(r) {
         spacer(r, a)
         for key in ["rename", "arrange", "join", "delete"] { action(r, a, key, w, risk=key == "delete") }
@@ -79,18 +93,18 @@ fn workspaces(n : view::View, a : App) -> Unit {
 }
 
 fn members(n : view::View, a : App) -> Unit {
-  let c = palette(a)
+  let c = page_colors()
   line(n, a, fn(r) {
-    text(r, tr(a, "orgMembers"), c.sub)
+    text(r, tr(a, "orgMembers"), c.text_tertiary)
     spacer(r, a)
     action(r, a, "add", a.info)
   })
   for m in a.members {
-    panel(n, a, fn(p) {
+    card(n, a, fn(p) {
       line(p, a, fn(r) {
-        text(r, str(m, "email"), c.ink, weight=500)
-        text(r, tr(a, str(m, "role")), c.sub)
-        text(r, tr(a, str(m, "status")), c.sub)
+        text(r, str(m, "email"), c.text_primary, weight=comma_tokens::weight_medium)
+        compact(r, fn(group) { comma_ui::badge_node(group, fn() { tr(a, str(m, "role")) }) })
+        text(r, tr(a, str(m, "status")), c.text_tertiary)
         spacer(r, a)
         if str(m, "sub") == "" { action(r, a, "withdraw", m, risk=true) } else if str(m,"role") != "owner" || str(a.info,"role") == "owner" {
           if str(m,"status") == "suspended" { action(r, a, "restore", m) }
@@ -99,9 +113,9 @@ fn members(n : view::View, a : App) -> Unit {
         }
       })
       for w in rows(m, "workspaces") {
-        rule(p, a)
+        comma_ui::divider_node(p)
         line(p, a, fn(r) {
-          text(r, str(w, "name") + "  " + tr(a, str(w, "role")), c.sub)
+          text(r, str(w, "name") + "  " + tr(a, str(w, "role")), c.text_tertiary)
           spacer(r, a)
           if str(m, "sub") != "" {
             action(r, a, "remove", json(obj([("id", q(str(w, "id"))), ("name", q(str(w, "name"))), ("email", q(str(m, "email"))), ("sub", q(str(m, "sub")))])), risk=true)
@@ -113,22 +127,44 @@ fn members(n : view::View, a : App) -> Unit {
 }
 
 fn stations(n : view::View, a : App) -> Unit {
-  let c = palette(a)
+  let c = page_colors()
   let mut count = 0
   for s in a.stations { if str(get(s, "multi_workspace_warning"), "shared_count") != "" { count += 1 } }
-  if count > 0 { warning(n, a, tr(a, "shared") + "   " + count.to_string()) }
+  let filter=fn(){ if !a.writing { a.warnings=!a.warnings; draw(a) } }
+  if count > 0 {
+    line(n, a, fn(p) {
+      comma_ui::card_tile_decorate(p, ground=fn() { comma_ui::alpha(c.fg_warning_primary, 0.10) },
+        edge_w=comma_tokens::border_width_0_5, edge_color=fn() { c.border_primary }, radius=comma_tokens::radius_xl)
+      p.pad(comma_tokens::space_xl)
+      p.box(fn(copy) {
+        if !a.narrow { copy.fill() }
+        copy.gap(comma_tokens::space_sm)
+        compact(copy, fn(title) {
+          comma_ui::icon_node(title, comma_icons::outlined_exclamation_triangle, comma_tokens::space_xl, fn() { c.utility_warning_700 })
+          text(title, tr(a, "shared") + "  " + count.to_string(), c.text_primary, weight=comma_tokens::weight_medium)
+        })
+        let risk = tr(a, "risk")
+        text(copy, if a.narrow { risk.replace("，", "，\n") } else { risk }, c.text_secondary)
+      })
+      compact(p, fn(buttons) {
+        buttons.wrap_on(line_gap=comma_tokens::space_sm)
+        command(buttons, a, tr(a, if a.warnings { "all" } else { "warningOnly" }), filter)
+        command(buttons, a, tr(a, "allEvents"), fn() { go(a, "audit") }, quiet=true)
+      })
+    })
+  }
   compact(n, fn(r) {
-    if a.narrow { r.wrap_on(line_gap=6.0) }
-    btn(r, a, tr(a, if a.warnings { "all" } else { "warningOnly" }), fn() { a.warnings = !a.warnings; draw(a) })
+    if a.narrow { r.wrap_on(line_gap=comma_tokens::space_sm) }
+    if count==0 && a.warnings { command(r,a,tr(a,"all"),filter) }
     spacer(r, a)
     action(r, a, "enroll", a.info)
   })
   if !a.warnings && a.unclaimed.length() > 0 {
-    panel(n,a,fn(p) {
-      text(p,tr(a,"unclaimed"),c.ink,size=16.0,weight=500)
+    card(n,a,fn(p) {
+      text(p,tr(a,"unclaimed"),c.text_primary,role=comma_tokens::type_regular,weight=comma_tokens::weight_medium)
       for s in a.unclaimed {
         line(p,a,fn(r) {
-          text(r,str(s,"name"),c.ink)
+          text(r,str(s,"name"),c.text_primary)
           identity(r,a,str(s,"id"))
           spacer(r,a)
           action(r,a,"claim",s)
@@ -139,16 +175,16 @@ fn stations(n : view::View, a : App) -> Unit {
   for s in a.stations {
     let warned = str(get(s, "multi_workspace_warning"), "shared_count") != ""
     if !a.warnings || warned {
-      panel(n, a, fn(p) {
+      card(n, a, fn(p) {
         line(p, a, fn(r) {
           if !a.narrow { r.lines_up_baseline(true) }
-          text(r, str(s, "name"), c.ink, size=16.0, weight=500)
+          text(r, str(s, "name"), c.text_primary, role=comma_tokens::type_regular, weight=comma_tokens::weight_medium)
           identity(r, a, str(s, "id"))
-          text(r, tr(a, "version") + "  " + str(s, "version") + "  " + timestamp(s, "last_seen"), c.sub, size=12.0)
-          if str(s,"isolated") == "true" { text(r,tr(a,"isolated"),c.sub) }
+          text(r, tr(a, "version") + "  " + str(s, "version") + "  " + timestamp(s, "last_seen"), c.text_tertiary, role=comma_tokens::type_mini)
+          if str(s,"isolated") == "true" { text(r,tr(a,"isolated"),c.text_tertiary) }
         })
         compact(p, fn(r) {
-          if a.narrow { r.wrap_on(line_gap=6.0) }
+          if a.narrow { r.wrap_on(line_gap=comma_tokens::space_sm) }
           spacer(r, a)
           action(r, a, "matrix", s)
           action(r, a, "stationDetails", s)
@@ -159,54 +195,61 @@ fn stations(n : view::View, a : App) -> Unit {
           names.push(str(b, "workspace_name"))
           let labels : Array[String] = []
           for cap in caps_of(b) { labels.push(tr(a, cap)) }
-          rule(p, a)
+          comma_ui::divider_node(p)
           line(p, a, fn(r) {
-            r.box(fn(cell) { if !a.narrow { cell.width(200.0) }; text(cell, str(b, "workspace_name"), c.ink) })
-            text(r, tr(a, str(b, "access")), c.sub)
-            if labels.length() > 0 { text(r, labels.join(", "), c.sub, size=12.0) }
+            r.box(fn(cell) { if !a.narrow { cell.width(200.0) }; text(cell, str(b, "workspace_name"), c.text_primary) })
+            text(r, tr(a, str(b, "access")), c.text_tertiary)
+            if labels.length() > 0 { compact(r,fn(group){ for cap in labels { comma_ui::badge_node(group,fn(){cap}) } }) }
           })
         }
-        if names.length() == 0 { text(p, tr(a, "noBindings"), c.sub) }
+        if names.length() == 0 { text(p, tr(a, "noBindings"), c.text_tertiary) }
         if warned {
-          warning(p, a, tr(a, "risk") + "  " + names.join(", ") + external_label(a,s))
+          line(p,a,fn(row){
+            compact(row, fn(group) { comma_ui::badge_node(group, fn() { tr(a, "shared") }, tone=comma_ui::Tone::Warning) })
+            text(row,names.join(", ")+external_label(a,s),c.utility_warning_700)
+          })
         }
       })
     }
   }
-  panel(n, a, fn(p) {
+  card(n, a, fn(p) {
     line(p, a, fn(r) {
-      text(r, tr(a, "keys"), c.ink, size=16.0, weight=500)
+      text(r, tr(a, "keys"), c.text_primary, role=comma_tokens::type_regular, weight=comma_tokens::weight_medium)
       spacer(r, a)
       action(r, a, "newKey", a.info)
     })
     for k in a.keys {
-      rule(p, a)
+      comma_ui::divider_node(p)
       line(p, a, fn(r) {
-        text(r, str(k, "name"), c.ink)
+        text(r, str(k, "name"), c.text_primary)
         mono(r, a, str(k, "prefix") + "…")
         spacer(r, a)
         if str(k, "revoked_at") == "" { action(r, a, "revoke", k, risk=true) }
-        else { text(r, tr(a, "revoked"), c.sub) }
+        else { text(r, tr(a, "revoked"), c.text_tertiary) }
       })
     }
   })
 }
 
 fn events(n : view::View, a : App) -> Unit {
-  let c = palette(a)
-  if !a.busy && a.events.length() == 0 { text(n, tr(a, "empty"), c.sub) }
+  let c = page_colors()
+  if !a.busy && a.events.length() == 0 { text(n, tr(a, "empty"), c.text_tertiary) }
   for i in 0..<a.events.length() {
     let e = a.events[i]
-    if i > 0 { rule(n, a) }
+    if i > 0 { comma_ui::divider_node(n) }
     let key = "action." + str(e, "action")
     let title = tr(a, key)
     line(n, a, fn(r) {
       r.box(fn(b) {
         if !a.narrow { b.fill() }
-        btn(b, a, if title == key { tr(a, "action") } else { title }, fn() { open_dialog(a, "events", e) }, left=true)
+        let name = if title == key { tr(a, "action") } else { title }
+        comma_ui::plain_button_node(b, fn() { name }, fn() { open_dialog(a, "events", e) }, fn(button) {
+          button.row(true).lines_up(view::Along::Middle).min_height(if a.narrow { 44.0 } else { comma_tokens::space_4xl })
+          text(button, name, c.text_secondary)
+        }, disabled=fn() { locked(a) })
       })
       for field in ["actor_email", "target_label"] {
-        r.box(fn(b) { if !a.narrow { b.fill() }; text(b, str(e, field), if field == "actor_email" { c.sub } else { c.ink }) })
+        r.box(fn(b) { if !a.narrow { b.fill() }; text(b, str(e, field), if field == "actor_email" { c.text_tertiary } else { c.text_primary }) })
       }
       mono(r, a, timestamp(e, "created_at"))
     })
@@ -214,26 +257,26 @@ fn events(n : view::View, a : App) -> Unit {
 }
 
 fn audit_filters(n : view::View, a : App) -> Unit {
-  panel(n, a, fn(p) {
+  card(n, a, fn(p) {
     line(p, a, fn(r) {
       let keys = ["action", "actor", "from", "to"]
       for i in 0..<4 {
-        r.box(fn(b) { if !a.narrow { b.fill() }; input(b, a, a.filter[i], tr(a, keys[i]) + (if i >= 2 { "  YYYY-MM-DD" } else { "" })) })
+        r.box(fn(b) { if !a.narrow { b.fill() }; entry(b, a, a.filter[i], tr(a, keys[i]) + (if i >= 2 { "  YYYY-MM-DD" } else { "" })) })
       }
     })
     line(p, a, fn(r) {
-      btn(r, a, tr(a, "filter"), fn() { audit(a, false, "") }, primary=true)
+      command(r, a, tr(a, "filter"), fn() { audit(a, false, "") }, primary=true)
       for kind in ["csv", "jsonl"] {
-        btn(r, a, tr(a, "export") + " " + (if kind == "csv" { "CSV" } else { "JSONL" }), fn() { audit(a, false, kind) })
+        command(r, a, tr(a, "export") + " " + (if kind == "csv" { "CSV" } else { "JSONL" }), fn() { audit(a, false, kind) })
       }
     })
   })
 }
 
 fn audit_page(n : view::View, a : App) -> Unit {
-  panel(n, a, fn(p) {
+  card(n, a, fn(p) {
     events(p, a)
-    if a.cursor != "" { btn(p, a, tr(a, "more"), fn() { audit(a, true, "") }) }
+    if a.cursor != "" { command(p, a, tr(a, "more"), fn() { audit(a, true, "") }) }
   })
 }
 

@@ -1,0 +1,103 @@
+import "signals"
+import "codec"
+import "comma_icons"
+import "comma_tokens"
+import "comma_ui"
+import "time"
+import "ui"
+import "ui_svg"
+import "view"
+
+fn text(n : view::View, s : String, color : Int64, role~ : comma_tokens::TypeRole = comma_tokens::type_small, weight~ : Int = comma_tokens::weight_regular, balance~ : Bool = false) -> Unit {
+  n.box(fn(t) {
+    let look = comma_ui::words_in(role, weight=weight, wrap=true)
+    t.words(s, ink=color, look=view::WordsLook::{ ..look, balance }).words_tabular(Some(true)).min_width(0.0)
+  })
+}
+
+fn line(n : view::View, a : App, body : (view::View) -> Unit) -> Unit {
+  n.box(fn(r) {
+    r.gap(comma_tokens::space_lg).rigid()
+    if !a.narrow { r.row(true).lines_up(view::Along::Middle) }
+    body(r)
+  })
+}
+
+fn compact(n : view::View, body : (view::View) -> Unit) -> Unit {
+  n.box(fn(r) {
+    r.row(true).lines_up(view::Along::Middle).gap(comma_tokens::space_sm).rigid()
+    body(r)
+  })
+}
+
+fn card(n : view::View, a : App, body : (view::View) -> Unit) -> Unit {
+  comma_ui::surface_node(n,fn(p) {
+    p.rigid().pad(if a.narrow { comma_tokens::space_xl } else { comma_tokens::space_2xl }).gap(comma_tokens::space_lg)
+    body(p)
+  })
+}
+
+fn locked(a : App) -> Bool {
+  a.writing
+}
+
+fn command(n : view::View, a : App, label : String, press : () -> Unit, primary~ : Bool = false, risk~ : Bool = false, enabled~ : Bool = true, quiet~ : Bool = false, always~ : Bool = false) -> Unit {
+  let style = if primary { comma_ui::Hierarchy::Primary } else if quiet || risk { comma_ui::Hierarchy::TertiaryGray } else { comma_ui::Hierarchy::SecondaryGray }
+  let button = comma_ui::button_node(n,fn(){ label },press,hierarchy=style,size=comma_ui::Size::Xs,
+    height=if a.narrow { 44.0 } else { comma_tokens::space_4xl },
+    disabled=fn(){ !enabled || (!always && locked(a)) },
+    rest_ink?=if risk { Some(fn(){ comma_ui::colors().text_error_primary }) } else { None })
+  if quiet { button.pad_xy(0.0, 0.0).lies_along(view::Lies::Start) }
+}
+
+fn entry(n : view::View, a : App, field : ui::Field, label : String, secret~ : Bool = false, multi~ : Bool = false) -> Unit {
+  if multi {
+    comma_ui::text_area_node(n,field,placeholder=label,label=label,disabled=fn() { let _ = a.redraw.get(); a.writing })
+  } else {
+    comma_ui::input_node(n,field,placeholder=label,label=label,secret=secret,disabled=fn() { let _ = a.redraw.get(); a.writing })
+  }
+}
+
+fn option_row(n : view::View, a : App, label : String, on : () -> Bool, press : () -> Unit) -> Unit {
+  let checked = signals::signal(on())
+  let busy = signals::signal(a.busy)
+  n.reacts(fn() { let _ = a.redraw.get(); (on(), a.busy) }, fn(state) {
+    checked.set(state.0)
+    busy.set(state.1)
+  }, at_start=false)
+  comma_ui::check_node(n, fn() { checked.get() }, fn(_) { if !a.busy { press() } },
+    fn() { label }, show_label=true, disabled=fn() { busy.get() })
+  .min_height(if a.narrow { 44.0 } else { comma_tokens::space_3xl })
+}
+
+fn caution(n : view::View, s : String) -> Unit {
+  let c = page_colors()
+  compact(n,fn(r) {
+    r.lines_up(view::Along::Start).ground(c.utility_warning_50).radius(comma_tokens::radius_md).pad(comma_tokens::space_lg)
+    comma_ui::icon_node(r,comma_icons::outlined_exclamation_triangle,comma_tokens::space_xl,fn(){ c.fg_warning_primary }).margin((0.0,comma_tokens::space_xxs,0.0,0.0))
+    r.box(fn(b){ b.fill(); text(b,s,c.utility_warning_700) })
+  })
+}
+
+fn spacer(n : view::View, a : App) -> Unit {
+  if !a.narrow { n.box(fn(space) { space.fill() }) }
+}
+
+fn mark(n : view::View, d : String, color : Int64, size : Double) -> Unit {
+  ui_svg::svg_node(n, view::Live::of_value("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path fill=\"black\" fill-rule=\"evenodd\" d=\"" + d + "\"/></svg>"), size=size, tint=view::Live::of_value(color))
+}
+
+fn timestamp(v : codec::Json, key : String) -> String {
+  match get(v, key) {
+    codec::Json::Number(x, _) => match time::Timestamp::from_second(x.to_int64()) {
+      Ok(t) => t.to_rfc3339().slice(0, 16).replace("T", " ") + " UTC"
+      Err(_) => "—"
+    }
+    _ => "—"
+  }
+}
+
+// The shell is keyed by the theme. Comma controls track their own live colors.
+fn page_colors() -> comma_tokens::Colors {
+  signals::untracked(fn(){comma_ui::colors()})
+}

@@ -1,3 +1,7 @@
+import "comma_tokens"
+import "comma_ui"
+import "signals"
+import "comma_icons"
 import "codec"
 import "ui"
 import "view"
@@ -19,18 +23,15 @@ fn copy_value(a : App, value : String) -> Unit {
 }
 
 fn copy_button(n : view::View, a : App, s : String, label : String) -> Unit {
-  btn(n, a, label, fn() { copy_value(a, s) })
+  command(n, a, label, fn() { copy_value(a, s) })
 }
 
 fn identity(n : view::View, a : App, id : String) -> Unit {
   if id != "" {
     let len = id.length()
-    n.box(fn(r) {
-      r.row(true).gap(6.0).min_height(height(a)).lines_up(view::Along::Middle)
-      .says(view::said(view::Role::Button, label=tr(a, "copy") + " " + id))
-      if !a.writing { r.cursor(view::Cursor::Hand).on_press(fn() { copy_value(a, id) }) }
-      mono(r, a, if len > 16 { id.slice(0, 8) + "…" + id.slice(len - 4, len) } else { id })
-      mark(r, "M8 8h13v13H8z M10 10v9h9v-9z M3 3h13v3h-2V5H5v9h1v2H3z", palette(a).sub, 14.0)
+    compact(n,fn(r){
+      mono(r,a,if len>16 { id.slice(0,8)+"…"+id.slice(len-4,len) } else { id })
+      comma_ui::icon_button_node(r,comma_icons::outlined_square_behind_square_6,fn(){tr(a,"copy")+" "+id},fn(){copy_value(a,id)},size=comma_ui::Size::Xs,disabled=fn(){locked(a)})
     })
   }
 }
@@ -44,107 +45,129 @@ fn logout(a : App) -> Unit {
   draw(a)
 }
 
-fn nav(n : view::View, a : App) -> Unit {
-  let c = palette(a)
-  n.gap(8.0)
-  n.box(fn(r) {
-    r.row(true).gap(8.0).lines_up(view::Along::Middle)
-    mark(r, "M2 5h13v5H2z M9 14h13v5H9z M18 5h4v5h-4z M2 14h4v5H2z", brand, 20.0)
-    text(r, a.product, c.ink, size=16.0, weight=500)
+fn page_icon(key : String) -> comma_icons::Icon {
+  match key {
+    "overview" => comma_icons::outlined_layout_grid_2
+    "workspaces" => comma_icons::outlined_folder_1
+    "members" => comma_icons::outlined_people_group_2
+    "stations" => comma_icons::outlined_devices
+    _ => comma_icons::outlined_history
+  }
+}
+
+fn nav(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
+  let c = page_colors()
+  n.gap(comma_tokens::space_md)
+  compact(n,fn(r) {
+    mark(r, "M2 5h13v5H2z M9 14h13v5H9z M18 5h4v5h-4z M2 14h4v5H2z", c.fg_brand_primary, comma_tokens::space_2xl)
+    text(r,a.product,c.text_primary,role=comma_tokens::type_regular,weight=comma_tokens::weight_medium)
   })
-  text(n, tr(a, "title"), c.sub, size=12.0)
-  n.box(fn(r) {
-    r.min_height(height(a)).row(true).lines_up(view::Along::Middle).border(c.rule, 0.5).radius(6.0).pad_xy(9.0, 5.0)
-    .says(view::said(view::Role::Button, label=tr(a, "org")))
-    if !a.writing { r.cursor(view::Cursor::Hand).on_press(fn() { if a.writing { return }; open_dialog(a, "org", a.info) }) }
-    r.box(fn(b) { b.fill(); text(b, str(a.info, "name"), c.ink, weight=500) })
-    mark(r, "M4 9l2-2 6 6 6-6 2 2-8 8z", c.sub, 14.0)
-  })
-  identity(n, a, a.org)
-  rule(n, a)
+  text(n,tr(a,"title"),c.text_tertiary,role=comma_tokens::type_mini)
+  let names : Array[String] = []
+  let mut at = -1
+  for org in a.orgs {
+    if str(org,"id")==a.org { at=names.length() }
+    names.push(str(org,"name"))
+  }
+  let selected=signals::signal(at)
+  comma_ui::dropdown_node(n,layer,names,selected,label=tr(a,"org"),placeholder=str(a.info,"name"),disabled=fn(){ locked(a) },size=comma_ui::ControlSize::ControlSm)
+  n.reacts(fn(){selected.get()},fn(i){
+    if !a.writing && i>=0 && i<a.orgs.length() { choose(a,str(a.orgs[i],"id"),"overview") }
+  },at_start=false)
+  identity(n,a,a.org)
+  comma_ui::divider_node(n)
   for key in pages {
-    if str(a.info, "role") != "auditor" || key == "audit" {
-      n.box(fn(r) {
-        r.row(true).lines_up(view::Along::Middle).gap(25.0).radius(6.0)
-        if a.page == key { r.ground(c.rule) }
-        r.box(fn(dot) { dot.fixed(3.0, 18.0).radius(1.5).ground(if key == a.page { brand } else { 0L }) })
-        r.box(fn(slot) { slot.fill(); btn(slot, a, tr(a, key), fn() { go(a, key) }, left=true) })
-      })
+    if str(a.info,"role")!="auditor" || key=="audit" {
+      let b=comma_ui::button_node(n,fn(){tr(a,key)},fn(){go(a,key)},leading=page_icon(key),size=if a.narrow { comma_ui::Size::Lg } else { comma_ui::Size::Sm },hierarchy=comma_ui::Hierarchy::TertiaryGray,disabled=fn(){locked(a)})
+      b.pad_xy(0.0, 0.0).lies_along(view::Lies::Start).gap(comma_tokens::space_lg)
+      if key==a.page { b.ground(c.bg_active) }
     }
   }
-  if !a.narrow { n.box(fn(space) { space.fill() }) }
-  rule(n, a)
-  opts(n, a)
-  btn(n, a, tr(a, "logout"), fn() { logout(a) }, left=true, always=true)
+  spacer(n,a)
+  comma_ui::divider_node(n)
+  opts(n,a,layer)
+  command(n,a,tr(a,"logout"),fn(){logout(a)},quiet=true,always=true)
 }
 
-fn opts(n : view::View, a : App) -> Unit {
-  line(n, a, fn(r) {
-    btn(r, a, match a.lang { "zh" => "简体中文", "zh-TW" => "繁體中文", "ko" => "한국어", "ja" => "日本語", _ => "English" }, fn() { open_dialog(a, "lang", json("{}")) }, left=true)
-    spacer(r, a)
-    btn(r, a, tr(a, if a.dark { "light" } else { "dark" }), fn() {
-      a.dark = !a.dark
+fn opts(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
+  compact(n,fn(r){
+    let open=signals::signal(false)
+    let name=match a.lang { "zh"=>"简体中文", "zh-TW"=>"繁體中文", "ko"=>"한국어", "ja"=>"日本語", _=>"English" }
+    let trigger=comma_ui::button_node(r,fn(){ name },fn(){open.set(!open.get())},trailing=comma_icons::outlined_chevron_down_small,hierarchy=comma_ui::Hierarchy::TertiaryGray,size=if a.narrow { comma_ui::Size::Lg } else { comma_ui::Size::Xs },disabled=fn(){locked(a)})
+    trigger.pad_xy(0.0, 0.0)
+    comma_ui::menu_node(layer,trigger,open,fn(){
+      let items : Array[comma_ui::MenuRow]=[]
+      for pair in [("en","English"),("zh","简体中文"),("zh-TW","繁體中文"),("ja","日本語"),("ko","한국어")] {
+        items.push(comma_ui::menu_item(pair.1,fn(){
+          if !a.writing { a.lang=pair.0; close(a); route(a); draw(a) }
+        },checked=pair.0==a.lang))
+      }
+      items
+    },width=168.0,label=name)
+    r.box(fn(space){space.fill()})
+    comma_ui::icon_button_node(r,if a.dark { comma_icons::outlined_sun } else { comma_icons::outlined_moon },fn(){tr(a,if a.dark {"light"} else {"dark"})},fn(){
+      a.dark=!a.dark
       route(a)
       draw(a)
-    })
+    },disabled=fn(){locked(a)})
   })
 }
 
-fn landing(n : view::View, a : App) -> Unit {
-  let c = palette(a)
-  n.fill().center().pad(16.0)
+fn landing(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
+  let c = page_colors()
+  n.fill().row(true).center().pad(comma_tokens::space_xl)
   n.box(fn(b) {
-    b.width(if a.narrow { 336.0 } else { 404.0 }).max_width(if a.narrow { 336.0 } else { 404.0 })
-    panel(b, a, fn(p) {
-      text(p, a.product, brand, size=16.0, weight=500)
-      text(p, tr(a, "title"), c.ink, size=22.0, weight=500)
-      text(p, tr(a, a.page), c.sub)
+    b.fill().max_width(if a.narrow { 336.0 } else { 404.0 })
+    card(b, a, fn(p) {
+      text(p, a.product, c.text_brand_primary, role=comma_tokens::type_regular, weight=comma_tokens::weight_medium)
+      text(p, tr(a, "title"), c.text_primary, role=comma_tokens::type_title2, weight=comma_tokens::weight_medium)
+      text(p, tr(a, a.page), c.text_tertiary)
       if a.page == "login" {
-        btn(p, a, tr(a, "signin"), fn() { a.send(obj([("op", q("oauth")), ("id", q("oauth"))])) }, primary=true)
-        btn(p, a, tr(a, "password"), fn() { open_dialog(a, "password", json("{}")) })
+        command(p, a, tr(a, "signin"), fn() { a.send(obj([("op", q("oauth")), ("id", q("oauth"))])) }, primary=true)
+        command(p, a, tr(a, "password"), fn() { open_dialog(a, "password", json("{}")) })
       } else if a.page == "none" {
-        btn(p, a, tr(a, "logout"), fn() { logout(a) }, always=true)
+        command(p, a, tr(a, "logout"), fn() { logout(a) }, always=true)
       }
-      if a.busy && a.page != "loading" { text(p, tr(a, "loading"), c.sub) }
+      if a.busy && a.page != "loading" { text(p, tr(a, "loading"), c.text_tertiary) }
       if a.error != "" {
-        warning(p, a, a.error)
-        if a.page == "loading" { btn(p, a, tr(a, "retry"), fn() { start(a) }) }
+        caution(p, a.error)
+        if a.page == "loading" { command(p, a, tr(a, "retry"), fn() { start(a) }) }
       }
-      opts(p, a)
+      opts(p, a, layer)
     })
   })
 }
 
-fn body(n : view::View, a : App) -> Unit {
-  let c = palette(a)
-  n.fill().row(!a.narrow).ground(c.canvas)
+fn body(n : view::View, a : App, layer : comma_ui::Layer) -> Unit {
+  let c = page_colors()
+  n.fill().row(!a.narrow).ground(c.bg_secondary)
   if a.page == "login" || a.page == "none" || a.page == "loading" || a.org == "" {
-    landing(n, a)
+    landing(n, a, layer)
     return
   }
   if a.narrow {
     n.pick(fn() { let _ = a.redraw.get(); a.writing }, fn(bar, _) {
-      bar.row(true).pad_xy(12.0, 6.0).ground(c.panel).lines_up(view::Along::Middle)
-      btn(bar, a, "☰", fn() { open_dialog(a, "menu", a.info) })
-      text(bar, str(a.info, "name"), c.ink, weight=500)
+      bar.row(true).pad_xy(12.0, 6.0).ground(c.bg_primary).lines_up(view::Along::Middle)
+      comma_ui::icon_button_node(bar,comma_icons::outlined_bars_three_2,fn(){tr(a,"title")},fn(){open_dialog(a,"menu",a.info)},size=comma_ui::Size::Lg,disabled=fn(){locked(a)})
+      text(bar, str(a.info, "name"), c.text_primary, weight=comma_tokens::weight_medium)
     })
   } else {
     n.pick(fn() { let _ = a.redraw.get(); a.writing }, fn(side, _) {
-      side.width(224.0).rigid().pad_xy(18.0, 28.0).ground(c.panel)
-      nav(side, a)
+      side.width(224.0).rigid().pad_xy(comma_tokens::space_xl, comma_tokens::space_3xl).ground(c.bg_primary)
+      nav(side, a, layer)
     }, at_once=true)
   }
-  ui::scroll_box(n, fn(main) {
-    main.pad(if a.narrow { 16.0 } else { 36.0 }).gap(20.0)
-    text(main, tr(a, a.page), c.ink, size=22.0, weight=500)
+  comma_ui::scroll_area_node(n, fn(main) {
+    main.pad(if a.narrow { 16.0 } else { 36.0 }).gap(comma_tokens::space_2xl)
+    text(main, tr(a, a.page), c.text_primary, role=comma_tokens::type_title2, weight=comma_tokens::weight_medium)
     if a.page == "audit" { audit_filters(main, a) }
     main.pick(fn() { a.redraw.get() }, fn(section, _) {
-      section.gap(20.0)
-      if a.busy { text(section, tr(a, if a.writing { "saving" } else { "loading" }), c.sub) }
-      if a.feedback != "" && a.dialog == "" { text(section, a.feedback, c.sub) }
+      section.gap(comma_tokens::space_2xl)
+      if a.busy { text(section, tr(a, if a.writing { "saving" } else { "loading" }), c.text_tertiary) }
+      if a.feedback != "" && a.dialog == "" { text(section, a.feedback, c.text_tertiary) }
       if a.error != "" {
-        warning(section, a, a.error)
-        btn(section, a, tr(a, "retry"), fn() { choose(a, a.org, a.page) })
+        caution(section, a.error)
+        command(section, a, tr(a, "retry"), fn() { choose(a, a.org, a.page) })
       }
       if str(a.info, "role") != "" {
         match a.page {
@@ -161,6 +184,21 @@ fn body(n : view::View, a : App) -> Unit {
 }
 
 fn render(root : view::View, a : App) -> Unit {
+  ui::set_motion_chosen(Some(a.reduce))
+  root.reacts(fn() { let _ = a.redraw.get(); a.reduce }, fn(reduce) {
+    ui::set_motion_chosen(Some(reduce))
+  }, at_start=false)
+  comma_ui::set_dark(Some(a.dark))
+  root.reacts(fn() { let _ = a.redraw.get(); a.dark }, fn(dark) {
+    comma_ui::set_dark(Some(dark))
+  }, at_start=false)
+  let layer=comma_ui::Layer::new()
+  comma_ui::layer_node(root,layer)
+  // Pickers opened from the navigation dialog need a full-window outside-click
+  // target above its modal focus scope, including the dialog footer and scrim.
+  let menus = comma_ui::Layer::new()
+  comma_ui::layer_node(root, menus)
+  menus.node().over_all(true)
   root.pick(fn() {
     let rev = a.redraw.get()
     let shell = if a.org == "" || a.page == "loading" || a.page == "none" { rev.to_string() } else { a.page + a.org + str(a.info, "name") + str(a.info, "role") }
@@ -168,9 +206,10 @@ fn render(root : view::View, a : App) -> Unit {
   }, fn(n, state) {
     a.narrow = state.1
     n.fill()
-    n.box(fn(content) { body(content, a) })
+    n.box(fn(content) { body(content, a, layer) })
     n.pick(fn() { let _ = a.redraw.get(); a.dialog }, fn(overlay, key) {
-      if key != "" { dialog(overlay, a) }
+      overlay.over(true)
+      if key != "" { dialog(overlay, a, layer, menus) }
     })
   })
 }

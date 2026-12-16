@@ -204,7 +204,7 @@ test "admin arranges owners without changing organization owners, fields keep fo
   a.fields[0].focus()
   t.frame(ms=250.0)
   if !a.fields[0].focused() { panic("missing initial focus") }
-  t.click(view::Role::Button,label=tr(a,"owner"))
+  t.click(view::Role::Radio,label=tr(a,"owner"))
   t.frame(ms=250.0)
   if !a.fields[0].focused() || a.role!="owner" || !allowed(a) { panic("role change lost focus or access") }
   t.dispose()
@@ -293,7 +293,7 @@ test "one-time command picker displays and copies all four distinct values" {
   open_dialog(a,"once",json("{\"install\":\"mac-linux-example\",\"installWindows\":\"windows-example\",\"installDocker\":\"docker-example\",\"command\":\"cli-example\"}"))
   let t=ui::Tester::tree(fn(root){ render(root,a) },w=1440.0,h=900.0)
   for pair in [(tr(a,"install"),"mac-linux-example"),("Windows PowerShell","windows-example"),(tr(a,"installDocker"),"docker-example"),("CLI","cli-example")] {
-    t.click(view::Role::Button,label=pair.0)
+    t.click(view::Role::Radio,label=pair.0)
     t.frame(ms=250.0)
     if !t.find(pair.1).is_some() { panic("command not visible") }
     t.click(view::Role::Button,label=tr(a,"copy"))
@@ -315,5 +315,148 @@ test "unclaimed inventory opens claim, isolation excludes sharing, external name
   open_dialog(a,"matrix",json("{\"bindings\":[{}],\"multi_workspace_warning\":{\"workspaces\":[{\"name\":\"private external\"}]}}"))
   t.frame(ms=250.0)
   if !shared(a) || allowed(a) || external_count(a.item)!=1 || t.find("private external").is_some() { panic("external count") }
+  t.dispose()
+}
+
+test "Comma organization picker supports Escape and changes the active organization" {
+  let a = sample("overview", false)
+  let t = ui::Tester::tree(fn(root) { render(root,a) },w=1440.0,h=900.0)
+  let name = tr(a,"org") + ": Acme Robotics"
+  t.click(view::Role::Button,label=name)
+  t.run_shown(300.0)
+  t.key(ui::key_escape)
+  t.run_shown(300.0)
+  if a.org=="org_next" || t.query(view::Role::MenuItemRadio,label="Studio North").is_some() { panic("Escape changed the current organization") }
+  t.click(view::Role::Button,label=name)
+  t.run_shown(300.0)
+  t.click(view::Role::MenuItemRadio,label="Studio North")
+  t.run_shown(300.0)
+  if a.org!="org_next" || a.events.length()!=0 { panic("organization picker left stale activity") }
+  t.dispose()
+}
+
+test "Comma menu switches language and theme without navigating" {
+  let a = sample("members",false)
+  let t = ui::Tester::tree(fn(root) { render(root,a) },w=1440.0,h=900.0)
+  t.click(view::Role::Button,label="English")
+  t.run_shown(300.0)
+  t.click(view::Role::MenuItem,label="简体中文")
+  t.run_shown(300.0)
+  if a.lang!="zh" || a.page!="members" { panic("language menu") }
+  t.click(view::Role::Button,label=tr(a,"dark"))
+  t.run_shown(300.0)
+  if !a.dark || !t.query(view::Role::Button,label=tr(a,"light")).is_some() { panic("theme button") }
+  t.dispose()
+}
+
+test "Comma switches keep their server value and logout stays available during a write" {
+  for key in policies {
+    let a = sample("overview",false)
+    let t = ui::Tester::tree(fn(root) { render(root,a) },w=1440.0,h=900.0)
+    let old = str(a.info,key)
+    t.click(view::Role::Switch,label=tr(a,key))
+    t.run_shown(250.0)
+    if !a.writing || str(a.info,key)!=old || !t.get(view::Role::Button,label=tr(a,"stations")).disabled { panic("pending "+key) }
+    t.click(view::Role::Button,label=tr(a,"logout"))
+    t.run_shown(250.0)
+    if a.writing || a.page!="login" { panic("blocked logout") }
+    t.dispose()
+  }
+}
+
+fn assert_mobile_width(t : ui::Tester, name : String) -> Unit {
+  t.run_shown(300.0)
+  t.assert_ui_craft(label=name)
+  for node in t.semantics() {
+    if !node.hidden && (node.rect.0 < -0.5 || node.rect.0 + node.rect.2 > 360.5) {
+      panic(name + " overflows " + node.label + " " + t.semantics_dump())
+    }
+  }
+}
+
+test "360px login, password, station list and organization menu fit the viewport" {
+  for page in ["login", "stations", "members"] {
+    let a = sample(page, false)
+    a.lang = "zh"
+    let t = ui::Tester::tree(fn(root) { render(root, a) }, w=360.0, h=800.0)
+    assert_mobile_width(t, page)
+    if page == "login" {
+      t.click(view::Role::Button, label=tr(a, "password"))
+      assert_mobile_width(t, "password")
+    }
+    if page == "stations" {
+      t.click(view::Role::Button, label=tr(a, "title"))
+      assert_mobile_width(t, "menu")
+      t.click(view::Role::Button, label=tr(a, "org") + ": Acme Robotics")
+      assert_mobile_width(t, "organization picker")
+      if !t.query(view::Role::MenuItemRadio, label="Studio North").is_some() { panic("missing organization " + t.semantics_dump()) }
+      t.click(view::Role::MenuItemRadio, label="Studio North")
+      t.run_shown(300.0)
+      if a.org != "org_next" { panic("organization selection blocked") }
+    }
+    t.dispose()
+  }
+}
+
+test "binding segments and capabilities keep keyboard focus and reject busy changes" {
+  let a = sample("stations", false)
+  open_dialog(a, "matrix", a.stations[0])
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0, keyboard=true)
+  t.run_shown(300.0)
+  let full = t.all(view::Role::Radio, label=tr(a, "full"))[0]
+  let one = t.all(view::Role::Radio, label=tr(a, "oneway"))[0]
+  for i in 0..<8 {
+    if t.all(view::Role::Radio, label=tr(a, "full"))[0].focused { break }
+    t.tab()
+    t.frame(ms=16.0)
+  }
+  t.key(ui::key_code_right)
+  t.run_shown(300.0)
+  let moved = t.all(view::Role::Radio, label=tr(a, "oneway"))[0]
+  if !moved.focused || moved.id != one.id || str(binding(a, "ws1"), "access") != "oneway" { panic("radio focus " + t.semantics_dump()) }
+  t.tab()
+  t.frame(ms=16.0)
+  let task = t.get(view::Role::Checkbox, label=tr(a, "tasks"))
+  t.key(ui::key_space)
+  t.run_shown(300.0)
+  let toggled = t.get(view::Role::Checkbox, label=tr(a, "tasks"))
+  if !toggled.focused || toggled.id != task.id || has(caps_of(binding(a, "ws1")), "tasks") { panic("checkbox focus " + t.semantics_dump()) }
+  t.tab(back=true)
+  t.frame(ms=16.0)
+  a.busy = true
+  draw(a)
+  t.frame(ms=16.0)
+  t.key(ui::key_code_left)
+  t.run_shown(300.0)
+  if str(binding(a, "ws1"), "access") != "oneway" || t.all(view::Role::Radio, label=tr(a, "oneway"))[0].check != Some(view::Check::On) { panic("busy radio changed") }
+  a.busy = false
+  draw(a)
+  t.run_shown(300.0)
+  let target = t.all(view::Role::Radio, label=tr(a, "full"))[0].rect
+  t.tap(target.0 + target.2 / 2.0, target.1 + target.3 / 2.0)
+  t.run_shown(300.0)
+  if t.all(view::Role::Radio, label=tr(a, "full"))[0].id != full.id || str(binding(a, "ws1"), "access") != "full" { panic("replaced radio") }
+  t.dispose()
+}
+
+test "changing offboard mode revokes consent and enrollment has a single destination" {
+  let a = sample("members", false)
+  open_dialog(a, "offboard", a.members[1])
+  let t = ui::Tester::tree(fn(root) { render(root, a) }, w=1440.0, h=900.0)
+  t.run_shown(300.0)
+  t.click(view::Role::Checkbox, label=tr(a, "verify"))
+  if !a.checked { panic("confirmation missing") }
+  t.click(view::Role::Radio, label=tr(a, "suspend"))
+  t.run_shown(250.0)
+  if a.mode != "suspend" || a.checked || allowed(a) { panic("stale confirmation") }
+  t.get(view::Role::Checkbox, label=tr(a, "verify"), checked=view::Check::Off) |> ignore
+  open_dialog(a, "enroll", a.info)
+  t.run_shown(300.0)
+  t.click(view::Role::Radio, label="Engineering")
+  t.run_shown(250.0)
+  if a.option != "ws2" { panic("workspace enrollment") }
+  t.click(view::Role::Radio, label=tr(a, "inventory"))
+  t.run_shown(250.0)
+  if a.option != "" { panic("inventory enrollment") }
   t.dispose()
 }
