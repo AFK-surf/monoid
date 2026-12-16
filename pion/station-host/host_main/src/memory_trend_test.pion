@@ -44,6 +44,27 @@ test "memory trend: /proc/self/status read for VmData, RssAnon and Threads" {
   debug_assert(parse_proc_status_memory("VmData: 10 kB") == (10240L, 0L, 0), "no newline at the end")
 }
 
+test "memory trend: both byte limits leave 15% for growth with full-width numbers" {
+  let n = 9223372036854775807L
+  let count = 2147483647
+  // Keep all three times at 19 digits, including the uptime that trend_line computes.
+  let line = trend_line(TrendSample::{
+    ts_ms: n, pid: count, boot_ms: 1000000000000000000L, version: "0.1.15056", commit: "0123456789abcdef0123456789abcdef01234567",
+    rss: n, vm_data: n, rss_anon: n, phys_footprint: n, threads: count, open_fds: count,
+    alloc: os::AllocatorStats::{
+      slab_mapped_pages: n, slab_chunk_bytes: n, slab_shared_partial_pages: n, slab_shared_remote_lists: n,
+      med_cached_bytes: n, tls_thread_count: n, trim_epoch: n, slab_advised_bytes: n, slab_live_bytes: n,
+      slab_live_objects: n, med_live_bytes: n, large_live_bytes: n, large_cached_bytes: n,
+    },
+    pressure: "critical", sqlite_used: n, sqlite_highwater: n, sqlite_conns: n,
+    c_heap: host_shim::MallocStats::{ ok: true, arena: n, used: n, free: n, mmap: n },
+    turns_active: count, runners_warm: count, jobs_in_memory: count,
+  })
+  let bytes = line.length().to_int64() + 1L
+  debug_assert(TREND_MOST_BYTES >= TREND_MOST_LINES.to_int64() * bytes * 115L / 100L, "24 h limit too small, bytes per line: " + bytes.to_string())
+  debug_assert(TREND_KEEP_BYTES >= TREND_KEEP_LINES.to_int64() * bytes * 115L / 100L, "12 h limit too small, bytes per line: " + bytes.to_string())
+}
+
 test "memory trend: a line says each field, appends across processes, and is cut to its newest 1440 past 2880" {
   let dir = mt_dir("rotate")
   let line = trend_line(mt_sample(42, 1000L, 61000L, "0.1.5", 2097152L, 1048576L, phys=3145728L))
@@ -62,22 +83,6 @@ test "memory trend: a line says each field, appends across processes, and is cut
     Err(e) => panic("line json: " + e)
   }
 
-  debug_assert(line.length() < 800, "a line stays small: " + line.length().to_string())
-  // (12 h of a production station's lines, their numbers and release longer than these, fit what a cut keeps)
-  debug_assert(960L * TREND_KEEP_LINES.to_int64() <= TREND_KEEP_BYTES, "12 h kept in bytes")
-  // (and 24 h of them, the line bound, come before the byte bound)
-  debug_assert(800L * TREND_MOST_LINES.to_int64() <= TREND_MOST_BYTES, "24 h of typical lines within the byte bound")
-  // A production station's line, every number and its release at their longest, still fits a cut's 12 h.
-  let big_n = 99999999999L
-  let wide = trend_line(TrendSample::{
-    ts_ms: 1797257796045L, pid: 4194304, boot_ms: 1797200000000L, version: "0.1.15056", commit: "0123456789abcdef0123456789abcdef01234567",
-    rss: big_n, vm_data: big_n, rss_anon: big_n, phys_footprint: big_n, threads: 999, open_fds: 9999,
-    alloc: os::AllocatorStats::{ slab_mapped_pages: 10000000L, slab_chunk_bytes: 262144L, slab_shared_partial_pages: 1000000L, slab_shared_remote_lists: 10000L, med_cached_bytes: 1000000000L, tls_thread_count: 999L, trim_epoch: 1000000L, slab_advised_bytes: 2621440000000L, slab_live_bytes: 2621440000000L, slab_live_objects: 81920000000L, med_live_bytes: big_n, large_live_bytes: big_n, large_cached_bytes: 67174400L },
-    pressure: "critical", sqlite_used: 1000000000L, sqlite_highwater: 1000000000L, sqlite_conns: 256L,
-    c_heap: host_shim::MallocStats::{ ok: true, arena: big_n, used: big_n, free: big_n, mmap: big_n },
-    turns_active: 99999, runners_warm: 99999, jobs_in_memory: 99999,
-  })
-  debug_assert(wide.length() < 960, "a production line within 960 bytes: " + wide.length().to_string())
   // A line from before SQLite's part was said still reads, its fields as they were.
   match trend_point("{\"tsMs\":5,\"pid\":3,\"rssAnonBytes\":8}") {
     Some(p) => debug_assert(p.ts == 5L && p.pid == 3L && p.rss_anon == 8L && p.phys_footprint == 0L && p.slab_advised == 0L && p.slab_live == 0L && p.slab_live_objects == 0L && p.med_live == 0L && p.large_live == 0L && p.large_cached == 0L, "an older line read")
@@ -98,20 +103,20 @@ test "memory trend: a line says each field, appends across processes, and is cut
   debug_assert(kept[0] == short(2, 1441) && kept[kept.length() - 1] == short(2, 2880), "the newest kept, in order")
   debug_assert(second.lines == 1440, "counted anew")
 
-  // Past 2.25 MiB in bytes alone (long lines), cut the same way.
+  // Eight lines just over 512 KiB exceed 4 MiB. Only three fit in 2 MiB.
   let dir2 = mt_dir("bytes")
   let big = MemoryTrendLog::new(dir2)
   let pad = StringBuilder()
-  for _ in 0..<4000 { pad.write_string("x") }
-  for k in 0..<600 { let _ = big.append("{\"tsMs\":" + k.to_string() + ",\"pid\":1,\"pad\":\"" + pad.to_string() + "\"}", mt_append) }
+  for _ in 0..<524288 { pad.write_string("x") }
+  for k in 0..<8 { let _ = big.append("{\"tsMs\":" + k.to_string() + ",\"pid\":1,\"pad\":\"" + pad.to_string() + "\"}", mt_append) }
   let left = read_memory_trend(dir2)
-  debug_assert(left.length() > 0 && left.length() < 1440 && big.bytes <= TREND_MOST_BYTES, "bounded in bytes: " + big.bytes.to_string())
-  debug_assert(big.lines < 600 && left.length() == big.lines, "cut at least once: " + big.lines.to_string())
-  debug_assert(left[left.length() - 1].starts_with("{\"tsMs\":599,"), "the newest kept")
+  debug_assert(big.bytes <= TREND_KEEP_BYTES, "bounded in bytes: " + big.bytes.to_string())
+  debug_assert(big.lines == 3 && left.length() == big.lines, "three lines after the cut: " + big.lines.to_string())
+  debug_assert(left[left.length() - 1].starts_with("{\"tsMs\":7,"), "the newest kept")
   debug_assert(trend_keep_latest("a\nbb\nccc\n", 9, 7L) == "bb\nccc\n", "at most 7 bytes, newest first")
   debug_assert(trend_keep_latest("a\nbb\nccc\n", 1, 100L) == "ccc\n", "at most 1 line")
   match station_sys::read_file_strict(dir2 + "/" + TREND_FILE) {
-    Ok(b) => debug_assert(b.length().to_int64() <= TREND_MOST_BYTES, "file within 2.25 MiB")
+    Ok(b) => debug_assert(b.length().to_int64() <= TREND_KEEP_BYTES, "file within 2 MiB after the cut")
     Err(_) => panic("trend file")
   }
   debug_assert(big.append("x", fn(_ : String, _ : String) -> Bool { false }) is Err(_), "a failed append is said, never thrown")
