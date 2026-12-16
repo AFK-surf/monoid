@@ -510,37 +510,83 @@ pub fn history_sessions_to_read(db : sql::Sql, st : String, keys : Array[String]
   if keys.length() == 0 {
     return out
   }
-  let marks : Array[String] = []
-  let params = [base_codec::json_str(st)]
-  for k in keys {
-    marks.push("?")
-    params.push(base_codec::json_str(k))
-  }
   let has_sd = has_session_detail(db)
   let join = if has_sd { " LEFT JOIN session_detail d ON d.station = s.station AND d.key = s.key" } else { "" }
-  let detail_expr = if has_sd { "coalesce(s.detail, d.detail)" } else { "s.detail" }
-  let q = "SELECT s.key, s.summary, " + detail_expr + " IS NOT NULL, CASE WHEN json_type(" + detail_expr + ", '$.turns') = 'array' THEN json_array_length(" + detail_expr + ", '$.turns') ELSE 0 END, CASE WHEN json_type(" + detail_expr + ", '$.turns') = 'array' AND json_array_length(" + detail_expr + ", '$.turns') > 0 THEN json_quote(json_extract(" + detail_expr + ", '$.turns[#-1]')) END FROM session s" + join + " WHERE s.station = ? AND +s.listed = 1 AND s.key IN (" + marks.join(", ") + ") ORDER BY s.ord, s.rowid"
-  match db.query_each(q, typed_params(params), fn(r : sql::SqlRow) -> Bool {
-    let summary = match r.col_opt_text(1) {
-      Some(t) => match base_codec::json_parse(t) { base_codec::JsonParseResult::Ok(v) => Some(v); _ => None }
-      None => None
+  // Both key and detail are NOT NULL. The key alone is in the covering index.
+  let held = if has_sd { "s.detail IS NOT NULL OR d.key IS NOT NULL" } else { "s.detail IS NOT NULL" }
+  let from = " FROM session s" + join + " WHERE s.station = ? AND +s.listed = 1 AND s.key IN ("
+  let params = [sql::SqlParam::Text(st)]
+  let marks : Array[String] = []
+  for k in keys {
+    marks.push("?")
+    params.push(sql::SqlParam::Text(k))
+  }
+  let q = "SELECT s.key, s.summary, " + held + ", s.ord, s.rowid" + from + marks.join(", ") + ")"
+  let order : Array[(Double, Int64, Int, Bool)] = []
+  let checks : Map[String, (Int, String, base_codec::Json)] = Map::new()
+  let args = [sql::SqlParam::Text(st)]
+  let slots : Array[String] = []
+  let sessions = db.table_generation("session")
+  let details = db.table_generation("session_detail")
+  match db.query_each(q, params, fn(r : sql::SqlRow) -> Bool {
+    let key = r.col_text(0)
+    let i = out.length()
+    // Only the requested keys (32 per group) need ordering. Keep SQLite on the primary key.
+    let rank = (r.col_double(3), r.col_int64(4), i, r.col_is_null(3))
+    order.push(rank)
+    let mut j = i
+    while j > 0 {
+      let prev = order[j - 1]
+      if prev.3 != rank.3 {
+        if prev.3 { break }
+      } else if prev.0 < rank.0 || (prev.0 == rank.0 && prev.1 <= rank.1) { break }
+      order[j] = prev
+      j -= 1
     }
-    let held = r.col_int(2) == 1
-    let record = match r.col_opt_text(4) {
-      Some(t) => match base_codec::json_parse(t) {
-        base_codec::JsonParseResult::Ok(base_codec::Json::Null) => None
-        base_codec::JsonParseResult::Ok(v) => Some(v)
-        _ => None
+    order[j] = rank
+    out.push((key, true))
+    if r.col_int(2) == 0 { return true }
+    let text = r.col_text(1)
+    if base_codec::json_parse(text) is base_codec::JsonParseResult::Ok(summary) {
+      if summary_counted(Some(summary)) {
+        out[i] = (key, false)
+      } else if base_codec::json_get(summary, "turns") is Some(base_codec::Json::Num(_, _)) {
+        checks.set(key, (i, text, summary))
+        args.push(sql::SqlParam::Text(key))
+        slots.push("?")
       }
-      None => None
     }
-    out.push((r.col_text(0), !held || (!summary_counted(summary) && !same_turn_end(r.col_int(3), record, summary))))
     true
   }) {
-    sql::SqlResult::Ok(_) => out
-    // (a read that failed part way says none, as before)
-    sql::SqlResult::Err(_) => []
+    sql::SqlResult::Err(_) => return []
+    sql::SqlResult::Ok(_) => ()
   }
+  if slots.length() > 0 && sessions == db.table_generation("session") && details == db.table_generation("session_detail") {
+    let detail = if has_sd { "coalesce(s.detail, d.detail)" } else { "s.detail" }
+    // OFFSET keeps SQLite from flattening the subquery and reading the full detail twice.
+    // The arrow keeps a string such as "[1]" quoted. Non-arrays have no last element.
+    let raw = "SELECT s.key, s.summary, " + detail + " -> '$.turns' AS turns" + from + slots.join(", ") + ") AND (" + held + ") LIMIT -1 OFFSET 0"
+    let tail = "SELECT key, summary, coalesce(json_array_length(turns), 0), json_quote(json_extract(turns, '$[#-1]')) FROM (" + raw + ")"
+    match db.query_each(tail, args, fn(r : sql::SqlRow) -> Bool {
+      let key = r.col_text(0)
+      if checks.get(key) is Some((i, text, summary)) {
+        if r.col_opt_text(1) != Some(text) { return true }
+        let record = match base_codec::json_parse(r.col_text(3)) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Null) => None
+          base_codec::JsonParseResult::Ok(v) => Some(v)
+          _ => None
+        }
+        out[i] = (key, !same_turn_end(r.col_int(2), record, Some(summary)))
+      }
+      true
+    }) {
+      sql::SqlResult::Err(_) => return []
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  let sorted : Array[(String, Bool)] = []
+  for item in order { sorted.push(out[item.2]) }
+  sorted
 }
 
 /// A thread goes at least to `n` (`raiseLast`): its summary's `last` raised where it said less.

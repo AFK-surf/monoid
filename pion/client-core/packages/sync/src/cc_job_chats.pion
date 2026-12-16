@@ -190,6 +190,7 @@ struct JobChats {
   memo : JobChatsMemo
   /// The topic made of what is found (one of `JOB_CHAT_TOPICS`).
   topic : String
+  need_creator : Bool
   wanted : Array[(String, String)]
   asked : Map[String, Bool]
   found : Map[String, Option[(String, Option[String], Bool, Bool, Option[String])]]
@@ -199,13 +200,14 @@ fn job_chat_key(station : String, key : String) -> String {
   station + "\u{1}" + key
 }
 
-fn ClientCore::job_chats(self : ClientCore, topic : String) -> JobChats {
+fn ClientCore::job_chats(self : ClientCore, topic : String, need_creator~ : Bool = true) -> JobChats {
   // A fleet with no remote jobs still depends on chat statistics.
   if topic == "fleet" && !self.db.is_read_only() { self.job_chats_memo.sync(self.db) }
   JobChats::{
     db: self.db,
     memo: self.job_chats_memo,
     topic,
+    need_creator: topic == "longJobs" && need_creator,
     wanted: [],
     asked: Map::new(),
     found: Map::new(),
@@ -231,7 +233,7 @@ fn JobChats::want(self : JobChats, station : String, key : String) -> Unit {
   if !self.db.is_read_only() {
     self.memo.sync(self.db)
     match self.memo.found.get(k) {
-      Some(f) if self.topic != "longJobs" || f.creator_read => {
+      Some(f) if !self.need_creator || f.creator_read => {
         self.memo.served_topics.set(self.topic, true)
         f.topics_mask = f.topics_mask | job_topic_mask(self.topic)
         self.found.set(k, f.found)
@@ -257,7 +259,7 @@ fn JobChats::read(self : JobChats) -> Unit {
   self.wanted.clear()
   let chat_gen = self.db.table_generation("chat")
   let agent_gen = self.db.table_generation("chat_agent")
-  let creator = self.topic == "longJobs" || store::job_creator_ready(self.db)
+  let creator = self.need_creator || store::job_creator_ready(self.db)
   // longJobs is eager. Route even its first SQL-backed read through the workspace filter.
   if self.topic == "longJobs" { self.memo.served_topics.set(self.topic, true) }
   let (named, named_read) = match store::chat_job_many(self.db, asked, creator=creator) {
