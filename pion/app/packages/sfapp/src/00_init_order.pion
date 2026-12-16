@@ -649,7 +649,8 @@ fn review_bar_at() -> ui::Style {
 
 // origin: review_bar_node.pion (on to the next: its words and a chevron, on the pointer's ground pressed)
 fn review_bar_key() -> ui::Style {
-  css_kept("row h=S8 pl=S3 pr=S2_5 gap=S0_5 radius=Full align=ACenter")
+  let base = css_kept("row h=S8 pl=S3 pr=S2_5 gap=S0_5 radius=Full align=ACenter")
+  if sf::comma_look_now() { base.then(ui::style(radius=.Exact(sf::comma_control_corner - review_bar_pad))) } else { base }
 }
 
 // origin: review_bar_node.pion

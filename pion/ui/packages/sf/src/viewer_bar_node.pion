@@ -117,7 +117,7 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
         |> ignore
       }, loc="src/controls/viewer_bar_node.pion@ui")
       // lightweight zero-blur dark top gradient over bright or dark video frames (`player_node`)
-      b.show(at_once=true, fn() { !held() && name() != "" && viewer_bar_backdrop(b) == DarkScrim }, fn(scrim) {
+      b.show(at_once=true, fn() { !video() && !held() && name() != "" && viewer_bar_backdrop(b) == DarkScrim }, fn(scrim) {
         scrim
         .over(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
         .lies_along(.Is(view::Lies::Start), loc="src/controls/viewer_bar_node.pion@ui")
@@ -160,32 +160,45 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
           .min_width(.By(fn() { Some(if back() != "" && !viewer_back_at_end() { bar_back_side_now() } else { 0.0 }) }), loc="src/controls/viewer_bar_node.pion@ui")
           |> ignore
           start.show(fn() { back() != "" && !viewer_back_at_end() }, fn(k) { back_node(k, back, ink, went, tips, loc="src/controls/viewer_bar_node.pion@ui") |> ignore }, loc="src/controls/viewer_bar_node.pion@ui")
-          // a frameless counter (e.g. "5 / 5") when no title is shown in the bar: no glass of its own, as it is pressed
-          // nowhere (glass floats only under what is pressed)
-          start.show(at_once=true, fn() { !held() && name() == "" && meta() != "" }, fn(pill_slot) {
+          // Track the backdrop in the structural condition. A player can switch from audio to video.
+          let show_label = fn(visible : () -> Bool, make : (view::View, Bool) -> Unit) {
+            if comma_look_set.untracked() {
+              start.show(at_once=true, fn() { visible() && video() }, fn(slot) { make(slot, true) }, loc="src/controls/viewer_bar_node.pion@ui")
+              start.show(at_once=true, fn() { visible() && !video() }, fn(slot) { make(slot, false) }, loc="src/controls/viewer_bar_node.pion@ui")
+            } else {
+              start.show(at_once=true, visible, fn(slot) { make(slot, false) }, loc="src/controls/viewer_bar_node.pion@ui")
+            }
+          }
+          // Image counters stay bare. Video metadata needs a ground of its own even without a filename.
+          show_label(fn() { !held() && name() == "" && meta() != "" }, fn(pill_slot, is_video) {
+            if is_video { viewer_video_label(pill_slot) }
             let counter = pill_slot.box(fn(m) {
               m
               .row(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
               .lines_up(.Is(Some(.Middle)), loc="src/controls/viewer_bar_node.pion@ui")
               .lies_along(.Is(.Middle), loc="src/controls/viewer_bar_node.pion@ui")
               .min_height(.Is(Some(bar_back_side_now())), loc="src/controls/viewer_bar_node.pion@ui")
-              .shrink(.Is(0.0), loc="src/controls/viewer_bar_node.pion@ui")
+              .shrink(.Is(if is_video { 1.0 } else { 0.0 }), loc="src/controls/viewer_bar_node.pion@ui")
               |> ignore
               m.box(fn(l) {
+                if is_video {
+                  l.shrink(.Is(1.0), loc="src/controls/viewer_bar_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/viewer_bar_node.pion@ui").cuts(.Is(true), loc="src/controls/viewer_bar_node.pion@ui").allow_ellipsis(.Is(true), loc="src/controls/viewer_bar_node.pion@ui") |> ignore
+                }
                 l
                 .words(.By(meta), loc="src/controls/viewer_bar_node.pion@ui")
-                .words_look(.By(fn() { if video() { comma_player_words(400) } else { bar_words(.Ui, .L6, 600) } }), loc="src/controls/viewer_bar_node.pion@ui")
-                .ink(.By(fn() { if video() { 0xDFE0E2CCL } else { ink().ink } }), loc="src/controls/viewer_bar_node.pion@ui")
+                .words_look(.By(fn() { if is_video { comma_player_words(400) } else { bar_words(.Ui, .L6, 600) } }), loc="src/controls/viewer_bar_node.pion@ui")
+                .ink(.By(fn() { if is_video { 0xDFE0E2FFL } else { ink().ink } }), loc="src/controls/viewer_bar_node.pion@ui")
                 .says(.By(fn() { Some(view::said(view::Role::Text, label=meta())) }), loc="src/controls/viewer_bar_node.pion@ui")
                 |> ignore
               }, loc="src/controls/viewer_bar_node.pion@ui")
               |> ignore
             }, loc="src/controls/viewer_bar_node.pion@ui")
             tip_node(tips, counter, title, within=true) |> ignore
-          }, loc="src/controls/viewer_bar_node.pion@ui")
+          })
           // frameless single-line title (documents, readers, code)
-          start.show(at_once=true, fn() { !held() && name() != "" }, fn(title_slot) {
+          show_label(fn() { !held() && name() != "" }, fn(title_slot, is_video) {
             title_slot.shrink(.Is(1.0), loc="src/controls/viewer_bar_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/viewer_bar_node.pion@ui") |> ignore
+            if is_video { viewer_video_label(title_slot) }
             let title_box = title_slot.box(fn(m) {
               m
               .row(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
@@ -198,13 +211,13 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
               m.box(fn(n) {
                 n
                 .words(.By(name), loc="src/controls/viewer_bar_node.pion@ui")
-                .words_look(.By(fn() { bar_words(.Ui, .L6, if video() { 500 } else { 600 }) }), loc="src/controls/viewer_bar_node.pion@ui")
+                .words_look(.By(fn() { bar_words(.Ui, .L6, if is_video { 500 } else { 600 }) }), loc="src/controls/viewer_bar_node.pion@ui")
                 .cuts(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
                 .allow_ellipsis(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
                 .cut_middle(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
                 .shrink(.Is(1.0), loc="src/controls/viewer_bar_node.pion@ui")
                 .min_width(.Is(Some(0.0)), loc="src/controls/viewer_bar_node.pion@ui")
-                .ink(.By(fn() { ink().ink }), loc="src/controls/viewer_bar_node.pion@ui")
+                .ink(.By(fn() { if is_video { 0xFDFDFDFFL } else { ink().ink } }), loc="src/controls/viewer_bar_node.pion@ui")
                 .says(.By(fn() { Some(view::said(view::Role::Text, label=name())) }), loc="src/controls/viewer_bar_node.pion@ui")
                 |> ignore
               }, loc="src/controls/viewer_bar_node.pion@ui")
@@ -212,13 +225,13 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
               m.show(at_once=true, fn() { meta() != "" }, fn(l) {
                 l
                 .words(.By(meta), loc="src/controls/viewer_bar_node.pion@ui")
-                .words_look(.By(fn() { if video() { comma_player_words(400) } else { bar_words(.Caption, .L4, 400) } }), loc="src/controls/viewer_bar_node.pion@ui")
+                .words_look(.By(fn() { if is_video { comma_player_words(400) } else { bar_words(.Caption, .L4, 400) } }), loc="src/controls/viewer_bar_node.pion@ui")
                 .cuts(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
                 .allow_ellipsis(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
                 // keep short status badges (e.g. "控制", "1 / 5") intact while name middle-truncates first
                 .shrink(.By(fn() { if utf16::len(meta()) <= 6 { 0.0 } else { 1.0 } }), loc="src/controls/viewer_bar_node.pion@ui")
                 .min_width(.Is(Some(0.0)), loc="src/controls/viewer_bar_node.pion@ui")
-                .ink(.By(fn() { if video() { 0xDFE0E2CCL } else { ink().muted } }), loc="src/controls/viewer_bar_node.pion@ui")
+                .ink(.By(fn() { if is_video { 0xDFE0E2FFL } else { ink().muted } }), loc="src/controls/viewer_bar_node.pion@ui")
                 .says(.By(fn() { Some(view::said(view::Role::Text, label=meta())) }), loc="src/controls/viewer_bar_node.pion@ui")
                 |> ignore
               }, loc="src/controls/viewer_bar_node.pion@ui")
@@ -229,7 +242,7 @@ pub fn viewer_bar_node(parent : view::View, back : () -> String, name : () -> St
               if tip_text != "" { tip_text } else { name() }
             }, within=true)
             |> ignore
-          }, loc="src/controls/viewer_bar_node.pion@ui")
+          })
         }, loc="src/controls/viewer_bar_node.pion@ui")
         |> ignore
         // middle: custom slot (e.g. remote screen browser tabs) mounted only when held, avoiding a redundant S4 gap
@@ -660,4 +673,21 @@ pub fn viewer_coming_pill_node(parent : view::View, got : () -> Option[(Double, 
     }, loc="src/controls/viewer_bar_node.pion@ui")
     |> ignore
   }, loc="src/controls/viewer_bar_node.pion@ui")
+}
+
+///|
+/// Keep the baseline-aligned text row centered as a unit within the video controls.
+fn viewer_video_label(pill : view::View) -> Unit {
+  pill
+  .row(.Is(true), loc="src/controls/viewer_bar_node.pion@ui")
+  .lines_up(.Is(Some(.Middle)), loc="src/controls/viewer_bar_node.pion@ui")
+  .min_height(.Is(Some(bar_back_side_now())), loc="src/controls/viewer_bar_node.pion@ui")
+  .shrink(.Is(1.0), loc="src/controls/viewer_bar_node.pion@ui")
+  .min_width(.Is(Some(0.0)), loc="src/controls/viewer_bar_node.pion@ui")
+  .max_width(.Is(Some(viewer_title_most)), loc="src/controls/viewer_bar_node.pion@ui")
+  .padding(.Is((10.0, 0.0, 10.0, 0.0)), loc="src/controls/viewer_bar_node.pion@ui")
+  .radius(.By(bar_tools_pill_corner), loc="src/controls/viewer_bar_node.pion@ui")
+  |> ignore
+  comma_player_surface(pill, fn() { true })
+  corner_card_node(pill, bar_tools_pill_corner)
 }
