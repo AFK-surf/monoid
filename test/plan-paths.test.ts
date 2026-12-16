@@ -134,7 +134,7 @@ test("the organization console ships its own workspace and the Worker dependenci
     assert.deepEqual(parts(plan(f)), ["org"], f);
     assert.equal(plan(f).api, "false", f);
   }
-  for (const f of ["website/assets/fonts/inter-latin.woff2", "pion/ui/packages/sf_assets_data/src/font_assets.pion", "cloud/src/hsts.ts", "cloud/src/compat.ts", "cloud/src/web.ts", "pion/app/TOOLCHAIN_SEED", "client/i18n/brand.ts", "client/i18n/catalog/en/org.json"]) {
+  for (const f of ["website/assets/fonts/inter-latin.woff2", "pion/ui/packages/sf_assets_data/src/jetbrains_mono.ttf", "cloud/src/hsts.ts", "cloud/src/compat.ts", "cloud/src/web.ts", "pion/app/TOOLCHAIN_SEED", "client/i18n/brand.ts", "client/i18n/catalog/en/org.json"]) {
     assert.ok(parts(plan(f)).includes("org"), f);
   }
   for (const f of ["pion/org-console/packages/org_console_film/src/main.pion", "pion/org-console/packages/org_console/src/app_test.pion", "web/src/admin/app.tsx", "web/src/app/boot.ts"]) {

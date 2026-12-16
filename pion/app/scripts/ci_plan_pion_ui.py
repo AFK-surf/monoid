@@ -259,7 +259,7 @@ _WEB_BUILD_PR_DIRECT_EXACT = frozenset({
 
 def _org_input(p: str) -> bool:
     return (p.startswith("pion/org-console/") or p == "website/assets/fonts/inter-latin.woff2"
-            or p == "pion/ui/packages/sf_assets_data/src/font_assets.pion"
+            or p == "pion/ui/packages/sf_assets_data/src/jetbrains_mono.ttf"
             or bool(re.fullmatch(r"client/i18n/catalog/[^/]+/org\.json", p)))
 
 

@@ -51,13 +51,13 @@ for file in "$web"/{host.js,host_webgpu.js,pion_host_bridge.mjs,pion_wasm_rt_web
   fi
 done
 python3 - "$repo" "$out" <<'PY'
-import base64,gzip,hashlib,json,re,sys
+import gzip,hashlib,json,sys
 from pathlib import Path
 repo,out=map(Path,sys.argv[1:])
-mono=(repo/'pion/ui/packages/sf_assets_data/src/font_assets.pion').read_text()
 files={'inter.woff2':(repo/'website/assets/fonts/inter-latin.woff2').read_bytes(),
-       'jetbrains_mono.ttf':base64.b64decode(''.join(re.findall(r'sb.write_string\("([^"]+)"\)',mono)),validate=True)}
-assert hashlib.sha256(files['jetbrains_mono.ttf']).hexdigest() in mono
+       'jetbrains_mono.ttf':(repo/'pion/ui/packages/sf_assets_data/src/jetbrains_mono.ttf').read_bytes()}
+if hashlib.sha256(files['jetbrains_mono.ttf']).hexdigest() != '9a4444c811d0f6a513e2390a4490a1da6acf9a63e7cce7eb763850856a4038fa':
+    sys.exit('org-console: unexpected JetBrains Mono SHA-256')
 fonts={}
 for name,b in files.items():
     path=Path(name)
