@@ -377,6 +377,46 @@ fn LongJobsInput::running(self : LongJobsInput, at : Int64) -> Int {
   count
 }
 
+/// These fields survive job_with_fields and jb_strip_mine in every task bucket. Compare as
+/// json_equal does, before shaping. In particular a missing field and null need not prove a change.
+/// Do not use chat here: a remote owner can supply it when absent.
+fn same_job_identity_and_details(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  physical_equal(a, b) ||
+  (protocol::json_equal(present::cj_at(a, "id"), present::cj_at(b, "id")) &&
+    protocol::json_equal(present::cj_at(a, "name"), present::cj_at(b, "name")) &&
+    protocol::json_equal(present::cj_at(a, "state"), present::cj_at(b, "state")) &&
+    protocol::json_equal(present::cj_at(a, "session"), present::cj_at(b, "session")) &&
+    protocol::json_equal(present::cj_at(a, "restarts"), present::cj_at(b, "restarts")) &&
+    protocol::json_equal(present::cj_at(a, "command"), present::cj_at(b, "command")))
+}
+
+/// A station or job may have moved, and even an id can occur twice. A positional mismatch only
+/// picks a row to look for. The old view must differ if that candidate has no counterpart anywhere
+/// on its station at the old clock. Try just one so even a full reorder takes linear work.
+fn LongJobsInput::may_match(self : LongJobsInput, next : LongJobsInput, at : Int64) -> Bool {
+  if self.running(at) != next.running(at) { return false }
+  let now = at.to_double()
+  for i in 0..<self.jobs.length() {
+    let (addr, _, jobs) = self.jobs[i]
+    for k in 0..<jobs.length() {
+      let job = jobs[k]
+      if i < next.jobs.length() && next.jobs[i].0 == addr && k < next.jobs[i].2.length() &&
+      same_job_identity_and_details(job, next.jobs[i].2[k]) { continue }
+      if !present::is_long_job_candidate(job, now, self.every) { continue }
+      for station in next.jobs {
+        if station.0 != addr { continue }
+        for other in station.2 {
+          if same_job_identity_and_details(job, other) && present::is_long_job_candidate(other, now, next.every) {
+            return true
+          }
+        }
+      }
+      return false
+    }
+  }
+  true
+}
+
 fn ClientCore::made_long_jobs(
   self : ClientCore, key : String, clock : present::PresentClock, input : LongJobsInput,
   owner : (String) -> Option[present::JobFrom], said : String, make : (present::PresentClock) -> base_codec::Json,
@@ -392,7 +432,7 @@ fn ClientCore::made_long_jobs(
     Some(e) if !self.station_usage.long_jobs_again && e.holds == holds => match e.of {
       MadeOf::LongJobs(old, raw, shaped) if json_items_text_same(old.members, input.members) => {
         if old.same(input, owner) { return shaped }
-        if e.at != clock.now && old.running(e.at) == input.running(e.at) {
+        if e.at != clock.now && old.may_match(input, e.at) {
           let prior = make(present::PresentClock::{ ..clock, now: e.at })
           if protocol::json_equal(raw, prior) { return save(prior, e.at) }
         }
