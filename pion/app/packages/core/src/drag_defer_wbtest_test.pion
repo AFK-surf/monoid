@@ -286,7 +286,7 @@ test "drag defer: what waited is let go of, never taken, at authorization, conne
     set_wire_moving()
     if !dd_deliver(dd_delta(s.id, 42)) { panic("\{what}: must wait") }
     cut(s)
-    if has_drag_deferred() || s.drag_later is Some(_) { panic("\{what}: still waits") }
+    if drag_defer_since.v != -1.0 || has_drag_deferred() || s.drag_later is Some(_) { panic("\{what}: still waits") }
     flush_drag_deferred()
     dd_run(timers)
     if dd_value(s).contains("42") { panic("\{what}: what waited was taken") }
@@ -313,7 +313,7 @@ test "drag defer: one let go of keeping its value keeps what waited; one not kep
     if !dd_deliver(t) { panic("must wait") }
   }
   client.unsubscribe(s)
-  if !s.ending || !s.keeping || s.drag_later is Some(_) || s.later is Option::None || has_drag_deferred() { panic("not handed to what is kept") }
+  if !s.ending || !s.keeping || s.drag_later is Some(_) || s.later is Option::None || has_drag_deferred() || drag_defer_since.v != -1.0 { panic("not handed to what is kept") }
   if s.version != 2 { panic("its version on by one") }
   dd_deliver("{\"id\":\{id},\"v\":\"k1\"" + dd_tail) |> ignore
   let again = client.subscribe("chats")
@@ -430,7 +430,7 @@ test "drag defer: one let go of while another waits for its first value hands wh
   let b = client.subscribe("chats", params=p20)
   if b.from != Some(a.id) { panic("not asked from the one before") }
   client.unsubscribe(a)
-  if !a.ending || a.keeping || a.drag_later is Some(_) || a.later is Option::None || has_drag_deferred() { panic("not handed to Sub.later") }
+  if !a.ending || a.keeping || a.drag_later is Some(_) || a.later is Option::None || has_drag_deferred() || drag_defer_since.v != -1.0 { panic("not handed to Sub.later") }
   dd_deliver("{\"id\":\{b.id},\"delta\":[{\"path\":[\"n\"],\"set\":7}],\"from\":\{a.id}" + dd_tail) |> ignore
   if dd_value(b) != "{\"n\":7,\"items\":[{\"k\":1,\"t\":\"x\"},{\"k\":2,\"t\":\"b\"}]}" { panic("read what the other held before what waited: \{dd_value(b)}") }
   dd_teardown()
@@ -560,4 +560,115 @@ test "drag defer: the quiet window ends as the app goes behind, a boundary comes
   defer_wire_for(350.0)
   dd_teardown()
   if wire_defer_until.v >= 0.0 { panic("serve_end ends the window") }
+}
+
+///|
+test "drag defer: a first delta reads its current base and leaves other subscriptions pending" {
+  for bus in [false, true] {
+    for cleared in [false, true] {
+      let (now, timers) = dd_setup()
+      let done = bc_begin(now, signals::ref_new(true))
+      let wire = fn(text : String) { if bus { bw_mark(text) } else { text } }
+      let p10 = collections::ordered_map_from_array([("limit", codec::Json::Number(10.0, Option::None))])
+      let p20 = collections::ordered_map_from_array([("limit", codec::Json::Number(20.0, Option::None))])
+      let base = dd_sub("chats", params=p10)
+      let chat = dd_sub("chat")
+      let marks = dd_sub("workspaceMarks")
+      let page = client.subscribe("chats", params=p20)
+      if page.from != Some(base.id) { panic("missing base") }
+      if cleared { page.from = Option::None }
+      parsed_said() |> ignore
+      set_wire_moving()
+      for s in [base, chat, marks] {
+        dd_deliver(wire(dd_whole(s.id))) |> ignore
+      }
+      if parsed_said().0 != 0 { panic("early read") }
+      let text = wire("{\"id\":\{page.id},\"delta\":[{\"path\":[\"n\"],\"set\":7}],\"from\":\{base.id}" + dd_tail)
+      if bus { receive(text, Option::None) } else { dd_deliver(text) |> ignore }
+      let (reads, _, moved, _) = parsed_said()
+      if reads != 2 || moved != 2 || chat.version != 1 || marks.version != 1 || drag_flushing.v {
+        panic("expected only base and page, got \{reads} reads and \{moved} during motion")
+      }
+      if dd_value(page) != "{\"n\":7,\"items\":[{\"k\":2,\"t\":\"b\"},{\"k\":3,\"t\":\"c\"}]}" { panic("stale base") }
+      now.v = now.v + 105.0
+      dd_run(timers)
+      if parsed_said().0 != 2 || has_drag_deferred() { panic("expected two remaining reads") }
+      for s in [base, chat, marks] {
+        if s.version != 2 || dd_value(s) != "{\"n\":9,\"items\":[{\"k\":2,\"t\":\"b\"},{\"k\":3,\"t\":\"c\"}]}" { panic("wrong final value") }
+      }
+      done()
+      dd_teardown()
+    }
+  }
+}
+
+///|
+test "drag defer: kept, waiting, stale and byte messages leave an unrelated update pending" {
+  let (_, _) = dd_setup()
+  client.keep(fn(name, _) { if name == "chatRow" { 1 } else { 0 } })
+  let row = dd_sub("chatRow")
+  client.unsubscribe(row)
+  dd_deliver("{\"id\":\{row.id},\"v\":\"r1\"" + dd_tail) |> ignore
+  let again = client.subscribe("chatRow")
+  let chat = dd_sub("chat")
+  let s = dd_sub("stations")
+  set_wire_moving()
+  dd_deliver(dd_whole(chat.id)) |> ignore
+  dd_deliver("{\"id\":\{again.id},\"waiting\":true" + dd_tail) |> ignore
+  dd_deliver("{\"id\":\{again.id},\"delta\":[{\"path\":[\"n\"],\"set\":5}],\"kept\":true" + dd_tail) |> ignore
+  if !dd_value(again).contains("\"n\":5") { panic("lost kept delta") }
+  dd_deliver(dd_whole(s.id)) |> ignore
+  dd_deliver("{\"id\":\{s.id},\"delta\":[],\"conn\":6,\"authGen\":2}") |> ignore
+  if s.version != 1 { panic("stale frame drained the queue") }
+  receive(dd_delta(s.id, 4), Some("x".to_bytes()))
+  if s.version != 3 || !dd_value(s).contains("\"n\":4") { panic("bytes out of order") }
+  drag_barrier("{\"id\":0,\"auth\":{}}")
+  if chat.version != 1 || chat.drag_later is Option::None { panic("unrelated update applied") }
+  drag_barrier(dd_delta(999999, 1))
+  if chat.version != 2 || has_drag_deferred() { panic("unknown delta did not drain") }
+  dd_teardown()
+}
+
+///|
+test "drag defer: the last subscription ends ten ms before the cap and the next gets a fresh limit" {
+  let (now, timers) = dd_setup()
+  let a = dd_sub("chat")
+  let b = dd_sub("chats")
+  set_wire_moving()
+  dd_deliver(dd_whole(a.id)) |> ignore
+  now.v = 5990.0
+  set_wire_moving()
+  dd_run(timers)
+  client.unsubscribe(a)
+  if has_drag_deferred() || drag_defer_since.v != -1.0 { panic("age survived unsubscribe") }
+  dd_deliver(dd_whole(b.id)) |> ignore
+  now.v = 6000.0
+  dd_run(timers)
+  if b.version != 1 || drag_defer_since.v != 5990.0 { panic("old cap fired") }
+  let old = timers.copy()
+  now.v = 6100.0
+  dd_run(timers)
+  dd_run(old)
+  if b.version != 2 || has_drag_deferred() || drag_defer_since.v != -1.0 { panic("timer applied twice or not at all") }
+  dd_teardown()
+}
+
+///|
+test "drag defer: another client and a partial discard leave the original deadline in place" {
+  let (now, timers) = dd_setup()
+  let a = dd_sub("chat")
+  let b = dd_sub("chats")
+  set_wire_moving()
+  dd_deliver(dd_whole(a.id)) |> ignore
+  now.v = 5990.0
+  set_wire_moving()
+  dd_deliver(dd_whole(b.id)) |> ignore
+  client.unsubscribe(a)
+  let other = Client::new(fn(_) { })
+  other.clear_drag_deferred()
+  if drag_defer_since.v != 1000.0 || timers.length() != 1 { panic("deadline changed") }
+  now.v = 6000.0
+  dd_run(timers)
+  if b.version != 2 || has_drag_deferred() { panic("cap extended") }
+  dd_teardown()
 }

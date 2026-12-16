@@ -646,6 +646,7 @@ fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double) -> Unit {
 fn receive_msg(msg : codec::Json, bytes : Option[Bytes], text : String, t0 : Double, size? : Int) -> Unit {
   let began = hostapi::work_began()
   let what = client.perf_name(msg)
+  drag_delta_base(msg)
   take(msg, bytes)
   let ms = work_long(began)
   if ms >= 0.0 {
@@ -1049,6 +1050,7 @@ fn receive_said_msg(text : String, msg : codec::Json, bytes : Option[Bytes], t0 
     codec::Json::Object(m) if !collections::ordered_map_contains_mapkey(m, "mbui_auth") && !collections::ordered_map_contains_mapkey(m, "clocked") && (client.topic_said(m) || client.call_said(m)) => {
       let began = hostapi::work_began()
       let what = client.perf_name(msg)
+      drag_delta_base(msg)
       take(msg, bytes)
       let ms = work_long(began)
       if ms >= 0.0 {
