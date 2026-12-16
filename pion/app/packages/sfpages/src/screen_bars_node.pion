@@ -1,3 +1,4 @@
+import "paint"
 import "codec"
 import "collections"
 import "motion"
@@ -28,7 +29,8 @@ fn screen_round_node(parent : view::View, pg : ScreenPage, icon : () -> String, 
 
   sf::action_box_node(parent, label, on=lit, press, fn(v) {
     let pane = in_bar && pg.tab_pads is Some(_) && side == round_side
-    let side = if pane { round_bar_side } else { side }
+    // (in a panel's bar: the bar's keys' side, Comma's 28 (ShellIconButton's size-7) in its look)
+    let side = if pane { if sf::comma_look_now() { sf::bar_key_side() } else { round_bar_side } } else { side }
     v
     .width(.Is(Some(side)), loc="src/sfpages/screen_bars_node.pion@stillfail")
     .height(.Is(Some(side)), loc="src/sfpages/screen_bars_node.pion@stillfail")
@@ -447,7 +449,7 @@ fn screen_tab_bar_node(p : view::View, pg : ScreenPage) -> Unit {
               sf::style_node(row, fn() { sim_bar_row() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
               row
               .grow(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail")
-              .padding(.By(fn() { ((pads.start)(), (pads.over)(), (pads.end)(), 0.0) }), loc="src/sfpages/screen_bars_node.pion@stillfail")
+              .padding(.By(fn() { ((pads.start)(), (pads.over)(), pane_bar_end(pads), 0.0) }), loc="src/sfpages/screen_bars_node.pion@stillfail")
               .moves_window(.By(ui::window_inset_now))
               |> ignore
               let wide = fn() { pg.sim_wide(row) }
@@ -513,7 +515,7 @@ fn screen_tab_bar_node(p : view::View, pg : ScreenPage) -> Unit {
           sf::style_node(slot, fn() { screen_pane_bar() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
           slot
           .height(.By(fn() { Some(sf::wide_bar_h() + (pads.over)()) }), loc="src/sfpages/screen_bars_node.pion@stillfail")
-          .padding(.By(fn() { ((pads.start)(), (pads.over)(), (pads.end)(), 1.0) }), loc="src/sfpages/screen_bars_node.pion@stillfail")
+          .padding(.By(fn() { ((pads.start)(), (pads.over)(), pane_bar_end(pads), 1.0) }), loc="src/sfpages/screen_bars_node.pion@stillfail")
           .moves_window(.By(ui::window_inset_now))
           |> ignore
           screen_tab_bar_inner(slot, pg, narrow)
@@ -821,7 +823,8 @@ fn full_tools_node(fill : view::View, pg : ScreenPage) -> Unit {
     sf::style_node(place, fn() { screen_corner_end(screen_top_end(), top=true) }, loc="src/sfpages/screen_bars_node.pion@stillfail")
     place.box(fn(cap) {
       sf::style_node(cap, fn() { full_tools_box() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-      floats_capsule_node(cap, trigger=true)
+      // (in Comma's look round its key, a key of an icon S1 in from every edge: concentric with it)
+      floats_capsule_node(cap, trigger=true, radius=if sf::comma_look_now() { Some(paint::concentric_out(sf::comma_icon_key_corner, ui::Space::S1.px())) } else { Option::None })
       // a round button 4 in from the capsule's edge: its corner 20 + 4
       let open = fn() { u.tools_open.get() }
       let b = screen_round_node(cap, pg, fn() { if open() { "close" } else { "more" } }, fn() { sf::t(if open() { "android-misc.screen.toolsClose" } else { "android-misc.screen.tools" }) }, fn(_) { u.tools_open.set(!u.tools_open.untracked()) }, lit=open)
@@ -1771,4 +1774,12 @@ pub fn screen_window_back() -> Unit {
   if sfbase::window_take_back(page) {
     sfbase::window_page_on_top(page)
   }
+}
+
+///|
+/// How far in from its end a pane's own bar (远程's: a screen's, a terminal's) holds its keys: as far as the pane says;
+/// in Comma's look, where its keys are a bar's key's side (sf::bar_key_side, not round_bar_side), as much more as they
+/// are narrower, so its last key stands as far from the bar's end as from its top.
+fn pane_bar_end(pads : sf::BarEnds) -> Double {
+  if sf::comma_look_now() { (pads.end)() + (round_bar_side - sf::bar_key_side()) / 2.0 } else { (pads.end)() }
 }

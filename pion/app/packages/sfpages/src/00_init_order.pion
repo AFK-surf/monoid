@@ -2011,7 +2011,8 @@ fn picker_trail() -> ui::Style {
 
 // origin: drive_dialogs.mbt:729:1:29:29
 fn crumb_box() -> ui::Style {
-  style_kept("crumb_box", fn() { ui::css("px=S1 py=S0_5").then(ui::style(radius=sf::word_key_radius())) })
+  // (a path's step: in Comma's look rounded-xs, as Cue's DriveBreadcrumb's; a capsule in still.fail's)
+  style_kept("crumb_box", fn() { ui::css("px=S1 py=S0_5").then(ui::style(radius=sf::crumb_radius())) })
 }
 
 // origin: drive_dialogs.mbt:733:1:35:35
@@ -2098,7 +2099,8 @@ fn narrow_crumbs_row() -> ui::Style {
 
 // origin: drive_narrow_node.mbt:230:1:32:32
 fn narrow_crumb() -> ui::Style {
-  css_kept("px=S1 py=S1 radius=Full")
+  // (a path's step: in Comma's look rounded-xs, as Cue's DriveBreadcrumb's; a capsule in still.fail's)
+  style_kept("narrow_crumb", fn() { ui::css("px=S1 py=S1").then(ui::style(radius=sf::crumb_radius())) })
 }
 
 // origin: drive_narrow_node.mbt:234:1:42:42
@@ -6955,12 +6957,14 @@ let pm_status_warn_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5,
 
 // origin: profiles_manage.mbt:2263:1:33:33
 fn pm_policy_btn() -> ui::Style {
-  css_kept("row align=ACenter gap=S1 px=S1_5 radius=Full")
+  // (a key of words, its sharing's policy edited: in Comma's look rounded-md, Button's)
+  style_kept("pm_policy_btn", fn() { ui::css("row align=ACenter gap=S1 px=S1_5").then(ui::style(radius=sf::word_key_radius())) })
 }
 
 // origin: profiles_manage.mbt:2267:1:40:40
 fn pm_narrow_policy_btn() -> ui::Style {
-  css_kept("row align=ACenter gap=S0_5 px=S1_5 radius=Full")
+  // (a key of words, its sharing's policy edited: in Comma's look rounded-md, Button's)
+  style_kept("pm_narrow_policy_btn", fn() { ui::css("row align=ACenter gap=S0_5 px=S1_5").then(ui::style(radius=sf::word_key_radius())) })
 }
 
 // origin: profiles_manage.mbt:2271:1:39:39
@@ -8652,7 +8656,8 @@ let sim_debug_btn_words : ui::TextStyle = ui::text_style(size=.Caption, leading=
 
 // origin: screen_styles.mbt:658:1:36:36
 fn sim_bar_hairline() -> ui::Style {
-  css_kept("w=Full h=SPx")
+  // (in Comma's look a surface's hairline, as the panel's other bars' lines: half a point)
+  style_kept("sim_bar_hairline", fn() { ui::css("w=Full").then(ui::style(h=.Fixed(sf::surface_edge_w()))) })
 }
 
 // origin: screen_styles.mbt:663:1:35:35

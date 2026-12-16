@@ -143,6 +143,7 @@ pub fn drive_row_node(parent : view::View, s : Shown, at : sfbase::DriveAt, e : 
       }
       // (its ground: a capsule with a pointer's ⋯ at its end, a row's corner with a finger's; the list's under the
       // pointer, the selected's chosen, the accent's ringed where a drop goes in; faded while something is under way)
+      let flush = sf::list_row_flush(g)
       sf::style_node(g, fn() {
         let base = if lit() is Some(_) {
           entry_drop()
@@ -153,7 +154,8 @@ pub fn drive_row_node(parent : view::View, s : Shown, at : sfbase::DriveAt, e : 
         } else {
           entry_plain()
         }
-        let shape = if sf::more_held() { entry_held() } else { entry_capsule() }
+        // (on a card drawn as Comma's, square: the card's corners cut it, sf::list_row_flush)
+        let shape = if flush { ui::style(radius=.Exact(0.0)) } else if sf::more_held() { entry_held() } else { entry_capsule() }
         base.then(shape)
       }, loc="src/sfpages/drive_row_node.pion@stillfail")
       // (faded while something is under way: its opacity said on the node, which style_node does not set)
@@ -174,7 +176,7 @@ pub fn drive_row_node(parent : view::View, s : Shown, at : sfbase::DriveAt, e : 
           if finger() { (row.open)() } else { (row.press)() }
         }
       }, selected=row.chosen, expanded?=if tree && dir { Some(expanded) } else { Option::None }, in_node=true, fn(g) {
-        sf::row_presses_node(g, .By(fn() { if sf::comma_look_now() { sf::comma_control_corner } else if sf::more_held() { sf::row_corner } else { row_round } }), fn() {
+        sf::row_presses_node(g, .By(fn() { if flush { 0.0 } else if sf::comma_look_now() { sf::comma_control_corner } else if sf::more_held() { sf::row_corner } else { row_round } }), fn() {
           if signals::untracked(live) {
             if finger() { (row.open)() } else { (row.press)() }
           }

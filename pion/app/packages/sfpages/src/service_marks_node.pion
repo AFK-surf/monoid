@@ -1,3 +1,4 @@
+import "paint"
 import "collections"
 import "sf"
 import "sfbase"
@@ -316,6 +317,10 @@ fn mark_note_node(parent : view::View, p : sfbase::ServicePage, site : ui::Nativ
 /// A bubble over the page in node `v` (what is said of a mark, its note): 75% panel liquid glass, with the light or
 /// dark bubble color as solid fallback so text and icons stay legible over any web page background.
 fn mark_bubble_node(v : view::View) -> Unit {
-  sf::glass_capsule_node(v, sharing=false, panel=true, solid=fn() { ui::tree_theme().color(if sf::theme().dark { sf::mark_bubble_dark } else { sf::mark_bubble }) })
+  // (in Comma's look round its delete key, a key of an icon, as far in as it stands from its end, top and foot (S1):
+  // concentric with it; a capsule in still.fail's)
+  let comma = sf::comma_look_now()
+  let r = if comma { Some(paint::concentric_out(sf::comma_icon_key_corner, ui::Space::S1.px())) } else { Option::None }
+  sf::glass_capsule_node(v, radius=r, keep_radius=comma, sharing=false, panel=true, solid=fn() { ui::tree_theme().color(if sf::theme().dark { sf::mark_bubble_dark } else { sf::mark_bubble }) })
   |> ignore
 }

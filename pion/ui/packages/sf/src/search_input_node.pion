@@ -1,3 +1,4 @@
+import "comma_tokens"
 import "collections"
 import "comma_ui"
 import "headless"
@@ -89,7 +90,7 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
           comma_look() |> ignore
           search_input_ground().then(ui::style(h=ui::Len::Fixed(l.band_h), pl=room_of(pad), pr=end_room))
         }, loc="src/controls/search_input_node.pion@ui")
-        search_field_rim(g)
+        search_field_rim(g, writing=fn() { typed.focused() })
         g.show(held, fn(k) {
           // (its sizes the native input's, the same all the run (@sf.native_input): read once, as icon_button_node takes
           // them)
@@ -108,7 +109,8 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
           }, size=l.band_h, icon_size=l.band_icon, loc="src/controls/search_input_node.pion@ui")
           .width(.Is(Some(l.band_icon + 2.0 * side)), loc="src/controls/search_input_node.pion@ui")
           .padding(.Is((side, up, side, up)), loc="src/controls/search_input_node.pion@ui")
-          |> ignore
+          // (in Comma's look as tall as the field and at its very end: as round as the field, its corners the field's)
+          |> comma_field_end_key
         }, loc="src/controls/search_input_node.pion@ui")
       }
       SearchInputKind::Panel => {
@@ -230,10 +232,21 @@ pub fn search_field_ground() -> ui::Style {
 /// The rim and shadow a field to search by has on its ground (search_field_ground) in Comma's look (InputBase's 1px
 /// ring and shadow-xs); none in still.fail's, whose capsule is flat. On no glass: under one the rim stands off its
 /// outline, a second one round it.
-pub fn search_field_rim(v : view::View) -> Unit {
+pub fn search_field_rim(v : view::View, writing? : () -> Bool) -> Unit {
   // (bound only where the field is made in Comma's look, as the look's other rims are: still.fail's pays no binding)
   if comma_look_set.untracked() {
     comma_ui::search_field_decorate(v, radius=fn() { comma_control_corner }, edge_color=fn() { theme().p.line }, shadow_outside=false) |> ignore
+    // (its words being written: InputBase's focus, ring-2 ring-border-brand and the brand's focus ring round it, as
+    // Comma's input draws it (comma_ui's input_frame_decorate))
+    match writing {
+      Some(w) => {
+        v
+        .edge(.By(fn() { if w() { (2.0, comma_ui::colors().border_brand) } else { (comma_tokens::border_width_default, theme().p.line) } }), loc="src/controls/search_input_node.pion@ui")
+        .ring(.By(fn() { if w() { (comma_ui::focus_ring_width(), 0.0, comma_ui::focus_ink_brand()) } else { (0.0, 0.0, 0L) } }), loc="src/controls/search_input_node.pion@ui")
+        |> ignore
+      }
+      Option::None => ()
+    }
   }
 }
 
@@ -251,3 +264,12 @@ pub fn search_field_rim(v : view::View) -> Unit {
 /// panel_search_input_node's ground when pointed at or focused.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: panel_search_ground_hot
+
+///|
+/// A key as tall as a field and at its very end (its clear key): in Comma's look as round as the field (its corners
+/// the field's: concentric, none in), as it is in still.fail's look.
+fn comma_field_end_key(key : view::View) -> Unit {
+  if comma_look_set.untracked() {
+    key.radius(.Is(comma_control_corner), loc="src/controls/search_input_node.pion@ui") |> ignore
+  }
+}

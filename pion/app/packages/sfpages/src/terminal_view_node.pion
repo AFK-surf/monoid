@@ -1206,7 +1206,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             } else {
               e
             }
-            (sf::dmax(s, normal_end + terminal_key_icon_in), (pads.over)(), e, 1.0)
+            // (its last key as far from the bar's end as from its top in Comma's look, as a screen's pane bar's: pane_bar_end)
+            (sf::dmax(s, normal_end + terminal_key_icon_in), (pads.over)(), pane_bar_end(pads), 1.0)
           }), loc="src/sfpages/terminal_view_node.pion@stillfail")
           .moves_window(.By(ui::window_inset_now))
           |> ignore

@@ -647,13 +647,17 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
     sfbase::remote_tab_open(src, "ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })) |> ignore
   }
   // 远程's workspace's tabs (sfbase's remote_space): a terminal pinned, Willow's desktop and the person's own tab of its
-  // browser opened today, the terminal shown (place-remote-arc), the sidebar folded (place-remote-folded)
-  if mode == "place-remote-arc" || mode == "place-remote-folded" {
+  // browser opened today, the terminal shown (place-remote-arc), the sidebar folded (place-remote-folded), Willow's
+  // iPhone simulator opened after them and shown (place-remote-sim: its pane's own bar, a simulator's)
+  if mode == "place-remote-arc" || mode == "place-remote-folded" || mode == "place-remote-sim" {
     sfbase::remote_space_open("ws1", .Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" }), pin=true) |> ignore
     sfbase::remote_space_open("ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })) |> ignore
     sfbase::remote_space_open("ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:u_mail", title: "收件箱 - Proton Mail", until_gone: false })) |> ignore
+    if mode == "place-remote-sim" {
+      sfbase::remote_space_open("ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "sim:iphone", title: "iPhone 17 Pro", until_gone: false })) |> ignore
+    }
     let tabs = sfbase::remote_space_tabs("ws1")
-    sfbase::remote_space_select("ws1", tabs[0].id)
+    sfbase::remote_space_select("ws1", tabs[if mode == "place-remote-sim" { tabs.length() - 1 } else { 0 }].id)
     // (⌘\: its sidebar folded, the canvas the pane's whole)
     if mode == "place-remote-folded" {
       sfdesk::wide.folded.set(true)
@@ -949,7 +953,7 @@ pub fn open_mode(mode : String) -> Unit {
     ()
   } else if mode == "place-remote-tabs" {
     sfbase::app.nav.replace(.Place("remote"))
-  } else if mode == "place-remote-ws" || mode == "place-remote-20" || mode == "place-remote-20-many" || mode == "place-remote-20-peek" || mode == "place-remote-20-folders" || mode == "place-remote-live" || mode == "place-remote-arc" || mode == "place-remote-folded" || mode == "place-remote-folders" || mode == "place-remote-organize" {
+  } else if mode == "place-remote-ws" || mode == "place-remote-20" || mode == "place-remote-20-many" || mode == "place-remote-20-peek" || mode == "place-remote-20-folders" || mode == "place-remote-live" || mode == "place-remote-arc" || mode == "place-remote-folded" || mode == "place-remote-sim" || mode == "place-remote-folders" || mode == "place-remote-organize" {
     sfbase::app.nav.replace(.Place("remote"))
   } else if mode.starts_with("place-") {
     // a place of the rail's in the wide frame: place-stations, place-profiles, place-connects,
