@@ -27,7 +27,16 @@ check() {
   if eval "$*"; then echo "ok   $what" | tee -a "$OUT/result.txt"; else echo "FAIL $what" | tee -a "$OUT/result.txt"; fails=$((fails + 1)); fi
 }
 entry() { reg.exe query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\$ID" /v "$1" 2>/dev/null | tr -d '\r' | sed -n "s/^ *$1 *REG_[A-Z_]* *//p"; }
-menu=$(powershell.exe -NoProfile -Command "[Environment]::GetFolderPath('Programs')" | tr -d '\r')
+# Use an array so $! identifies the holder itself, with no shell function in between.
+ps_cmd=(powershell.exe -NoProfile -Command)
+if command -v pwsh.exe >/dev/null 2>&1; then
+  ps_cmd=(pwsh.exe -NoLogo -NoProfile -NonInteractive -Command)
+fi
+started=$SECONDS
+menu=$("${ps_cmd[@]}" "
+  [Console]::Error.WriteLine('PowerShell ' + \$PSVersionTable.PSVersion.ToString() + ' ' + [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture)
+  [Environment]::GetFolderPath('Programs')" | tr -d '\r')
+echo "setup: Programs folder in $((SECONDS - started)) s"
 
 # its raw form as --pack wrote it beside it (win.sh setup's MBUI_SETUP_RAW, which the release takes), the same bytes as
 # --raw writes from the installer: the deltas are made from the one and applied to what the other makes
@@ -75,8 +84,10 @@ fi
 "$SETUP" /S --updated "/D=$(w "$INTO")" > "$OUT/install.log" 2>&1
 check "installed (it exited 0)" '[ $? = 0 ]'
 # what runs from the folder (silent and not asked to, the installer opens nothing)
-running() { powershell.exe -NoProfile -Command "@(Get-Process | Where-Object { \$_.Path -like '$(w "$INTO")\\*' }).Count" | tr -d '\r'; }
+running() { "${ps_cmd[@]}" "@(Get-Process | Where-Object { \$_.Path -like '$(w "$INTO")\\*' }).Count" | tr -d '\r'; }
+started=$SECONDS
 check "nothing opened (/S, no --force-run)" '[ "$(running)" = 0 ]'
+echo "setup: process check in $((SECONDS - started)) s"
 SLOT=$(ls -d "$INTO"/releases/[0-9]* 2>/dev/null | head -1)
 check "thin stub, updater, and verified immutable release slot in the folder" \
   '[ -f "$INTO/$EXE.exe" ] && [ -f "$INTO/stillfail-updater.exe" ] && [ -n "$SLOT" ] && [ -f "$SLOT/$EXE.exe" ] && [ -f "$SLOT/stillfail_shell.dll" ] && [ -f "$SLOT/ghostty-vt.dll" ] && [ -f "$SLOT/.updater-slot-verified" ]'
@@ -118,7 +129,9 @@ if [ "$ID" = fail.still.mbui ] && [ "$NAME" = 'still.fail preview' ]; then
 
   # An unrelated shortcut happens to have the old name: leave it untouched and create this app's current shortcut.
   mv "$current" "$legacy"
-  powershell.exe -NoProfile -Command "\$s = (New-Object -ComObject WScript.Shell).CreateShortcut('$(w "$legacy")'); \$s.TargetPath = [Environment]::SystemDirectory + '\notepad.exe'; \$s.Save()"
+  started=$SECONDS
+  "${ps_cmd[@]}" "\$s = (New-Object -ComObject WScript.Shell).CreateShortcut('$(w "$legacy")'); \$s.TargetPath = [Environment]::SystemDirectory + '\notepad.exe'; \$s.Save()"
+  echo "setup: shortcut change in $((SECONDS - started)) s"
   unrelated_hash=$(sha256sum "$legacy" | cut -d' ' -f1)
   "$SETUP" /S --updated "/D=$(w "$INTO")" > "$OUT/unrelated-update.log" 2>&1
   check "an unrelated shortcut with the older name is left alone" \
@@ -126,28 +139,55 @@ if [ "$ID" = fail.still.mbui ] && [ "$NAME" = 'still.fail preview' ]; then
   rm "$legacy"
 fi
 
-# again, a file of the one there held open by another process (sharing nothing, as one of the old app's not yet gone
-# or a scanner reading it holds it) till the installer says it waits on it: it waits for it to be let go, then puts
-# the new one in place. The holder lets go as a named event is set, set once the installer's line is out (its output
-# read as it comes: waitfor.mjs --tee). It says it holds it only once it does: the file the installer just wrote may
-# still be open to another (a scanner reading it, sharing reads only), and opening it sharing nothing is refused then;
-# PowerShell went on past the refusal and said it held it, the installer found nothing held and the check failed (1 run
-# in about 40 on CI, 2026-10-26). So it opens it again till it is let have it alone, 30 s at most.
+# Give the stub different bytes so file_matches_bytes cannot skip the update.
+# Share reads with scanners but deny writes and DELETE so MoveFileExW has to wait for the holder.
+# Signal the holder to release the file once waitfor.mjs sees the installer report the lock.
+orig_exe_hash=$(sha256sum < "$INTO/$EXE.exe" | cut -d' ' -f1)
+[ -n "$orig_exe_hash" ] || exit 1
+printf 'stale-stub-for-held-test\n' > "$INTO/$EXE.exe" || exit 1
 held=$(w "$INTO/$EXE.exe")
-powershell.exe -NoProfile -Command "\$ErrorActionPreference = 'Stop'; \$e = New-Object Threading.EventWaitHandle(\$false, 'AutoReset', 'mbui-setup-held'); \$until = [DateTime]::Now.AddSeconds(30); \$f = \$null; while (-not \$f) { try { \$f = [IO.File]::Open('$held', 'Open', 'Read', 'None') } catch { if ([DateTime]::Now -gt \$until) { throw }; Start-Sleep -Milliseconds 100 } }; 'holding' | Out-File -Encoding ascii '$(w "$RUNNER_TEMP/setup-holding")'; [void]\$e.WaitOne(60000); \$f.Close()" > "$OUT/held.log" 2>&1 &
+rm -f "$RUNNER_TEMP/setup-holding" "$RUNNER_TEMP/setup-waits" || exit 1
+started=$SECONDS
+"${ps_cmd[@]}" "
+  \$ErrorActionPreference = 'Stop'
+  \$e = New-Object Threading.EventWaitHandle(\$false, 'AutoReset', 'mbui-setup-held')
+  \$until = [DateTime]::Now.AddSeconds(30)
+  \$f = \$null
+  'Opening $held'
+  while (-not \$f) {
+    try { \$f = [IO.File]::Open('$held', 'Open', 'Read', 'Read') }
+    catch {
+      if ([DateTime]::Now -gt \$until) { throw }
+      \$_.Exception.Message
+      Start-Sleep -Milliseconds 100
+    }
+  }
+  'holding' | Out-File -Encoding ascii '$(w "$RUNNER_TEMP/setup-holding")'
+  [void]\$e.WaitOne(60000)
+  \$f.Close()" > "$OUT/held.log" 2>&1 &
 holder=$!
-node "$(w "$D/../../scripts/waitfor.mjs")" --deadline 30 --what "the file held" --exists "$(w "$RUNNER_TEMP/setup-holding")" > /dev/null
-rm -f "$RUNNER_TEMP/setup-waits"
+if ! node "$(w "$D/../../scripts/waitfor.mjs")" --deadline 30 --what "the file held" --exists "$(w "$RUNNER_TEMP/setup-holding")" > /dev/null; then
+  kill "$holder" 2>/dev/null
+  wait "$holder" 2>/dev/null
+  tail -15 "$OUT/held.log"
+  check "PowerShell held $EXE.exe before the update" false
+  exit 1
+fi
+echo "setup: file held in $((SECONDS - started)) s"
 node "$(w "$D/../../scripts/waitfor.mjs")" --tee "$(w "$OUT/held-update.log")" --line ' held by ' --mark "$(w "$RUNNER_TEMP/setup-waits")" -- \
   "$(w "$SETUP")" /S --updated "/D=$(w "$INTO")" &
 setup_run=$!
 node "$(w "$D/../../scripts/waitfor.mjs")" --deadline 60 --what "the installer's word that it waits on the file held" \
   --exists "$(w "$RUNNER_TEMP/setup-waits")" > /dev/null
-powershell.exe -NoProfile -Command "([Threading.EventWaitHandle]::OpenExisting('mbui-setup-held')).Set()" > /dev/null 2>&1
-wait $setup_run
+mark_rc=$?
+started=$SECONDS
+"${ps_cmd[@]}" "([Threading.EventWaitHandle]::OpenExisting('mbui-setup-held')).Set()" > /dev/null 2>&1
+echo "setup: release signal in $((SECONDS - started)) s"
+wait "$setup_run"
+setup_rc=$?
 check "put in again over a file held a while, waited for till it was let go (it exited 0)" \
-  '[ $? = 0 ] && grep -q "held by" "$OUT/held-update.log" && grep -q "its files in place" "$OUT/held-update.log" && ! grep -q "not written" "$OUT/held-update.log"'
-wait $holder 2> /dev/null
+  "[ $mark_rc = 0 ] && [ $setup_rc = 0 ]" '&& grep -q "held by" "$OUT/held-update.log" && grep -q "its files in place" "$OUT/held-update.log" && ! grep -q "not written" "$OUT/held-update.log" && [ "$(sha256sum < "$INTO/$EXE.exe" | cut -d" " -f1)" = "$orig_exe_hash" ]'
+wait "$holder" 2> /dev/null
 
 # Real Windows trial / env-nonce propagation / commit-health / GC / crash-rollback / quarantine E2E against the
 # bundled `stillfail-updater.exe`. Mandatory on MSVC runners (including x64 `windows-2025`); on the MSVC-less
@@ -311,7 +351,7 @@ if [ $probe_rc = 0 ]; then
   defer_fwd_rc=$?
   check "real Windows live-instance Staged launch deferred 2003 without quarantine and forwarded arg to 2001" \
     '[ $defer_rc = 0 ] && [ $defer_fwd_rc = 0 ] && grep -Fq "\"phase\":\"staged\"" "$SLOTE2E/state/state.json" && grep -Fq "\"pendingBuild\":2003" "$SLOTE2E/state/state.json" && grep -Fq "\"badBuilds\":[2002]" "$SLOTE2E/state/state.json"'
-  powershell.exe -NoProfile -Command "\$ErrorActionPreference='Stop'; ([Threading.EventWaitHandle]::OpenExisting('$HOLD_EV')).Set() | Out-Null" > /dev/null 2>&1
+  "${ps_cmd[@]}" "\$ErrorActionPreference='Stop'; ([Threading.EventWaitHandle]::OpenExisting('$HOLD_EV')).Set() | Out-Null" > /dev/null 2>&1
   ev_set_rc=$?
   "$SLOTE2E/root/stillfail-updater.exe" launch-slot --root "$(w "$SLOTE2E/root")" --state-dir "$(w "$SLOTE2E/state")" \
     --exe slot_probe.exe --run-dir current --wait-pid "${HOLD_PID:-0}" --health-timeout-ms 8000 >> "$OUT/slot-e2e.log" 2>&1
@@ -356,7 +396,7 @@ if [ -n "$PION_PID" ] && [ "$PION_PID" -gt 0 ] 2>/dev/null; then
   fi
   # (MSYS_NO_PATHCONV=1 passes single-slash switches literally to taskkill.exe)
   taskkill /F /T /PID "$PION_PID" > /dev/null 2>&1 || true
-  powershell.exe -NoProfile -Command "Wait-Process -Id $PION_PID -Timeout 10 -ErrorAction SilentlyContinue" > /dev/null 2>&1 || true
+  "${ps_cmd[@]}" "Wait-Process -Id $PION_PID -Timeout 10 -ErrorAction SilentlyContinue" > /dev/null 2>&1 || true
 fi
 echo "pion_smoke: pid=${PION_PID:-none} db_rc=$pion_db_rc lock_file=$pion_lock_file alive=$pion_alive core_mode=$([ -e "$PION_DATA/core_mode" ] && echo yes || echo no)" >> "$PION_LOG"
 check "real Windows $EXE.exe started its Pion core, ran on with no fatal, and wrote no core_mode" \
