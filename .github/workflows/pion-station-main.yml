@@ -1336,7 +1336,8 @@ jobs:
               "GIT_CONFIG_VALUE_0=Authorization: Basic $(printf 'x-access-token:%s' "$pion_token" | base64 -w0)")
           fi
           p_pnpm="" p_other="" p_relay="" p_stdio="" p_rows="" p_workspaces="" p_core="" unit_tmp=""
-          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_pnpm:-} ${p_other:-} ${p_relay:-} ${p_stdio:-} ${p_rows:-} ${p_workspaces:-} ${p_core:-}' EXIT
+          # (the stdio driver's objects, removed once the processes that may write them are stopped)
+          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_pnpm:-} ${p_other:-} ${p_relay:-} ${p_stdio:-} ${p_rows:-} ${p_workspaces:-} ${p_core:-}; rm -rf "$RUNNER_TEMP/core-e2e-objs"' EXIT
           ( pnpm --dir cloud install --frozen-lockfile --prefer-offline && pnpm --dir station install --frozen-lockfile --prefer-offline ) > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           # runner, mesh, launcher, the client shell and the relay are acquired and ensured beside pnpm install and
           # toolchain setup; host_bin is downloaded from station-host-linux-bin.
@@ -1360,18 +1361,20 @@ jobs:
           reader_bin="$RUNNER_TEMP/stillfail-pion"
           ln -sf "$host_bin" "$reader_bin"
           at "host ready"
+          # (the core the token check drives (e2e/pion-core-driver.ts): its stdio driver's compile needs only the
+          # compiler, never node_modules nor a native, so it runs beside the natives' download and pnpm install, and
+          # only its link (below) waits for shell:linux-x64; it alone receives git_auth and fills pionc's CAS so
+          # core-station.test.ts's own build needs none)
+          core_objs="$RUNNER_TEMP/core-e2e-objs"
+          (
+            env ${git_auth[@]+"${git_auth[@]}"} PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
+              sh pion/client-core/scripts/build-e2e-stdio.sh --compile-only "$core_objs" \
+              >"$RUNNER_TEMP/core-e2e-build.out" 2>"$RUNNER_TEMP/core-e2e-build.log"
+          ) & p_stdio=$!
           wait "$p_other" || { p_other=""; cat "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" 2>/dev/null; exit 1; }
           p_other=""
           at "natives ready"
           "$(node scripts/native.ts path iroh-relay linux-x64)/iroh-relay" --dev > "$RUNNER_TEMP/relay.log" 2>&1 & p_relay=$!
-          # (the core the token check drives (e2e/pion-core-driver.ts): its stdio driver needs only the compiler and
-          # shell:linux-x64, never node_modules, so build it in the background beside pnpm install and the first suites;
-          # it alone receives git_auth and fills pionc's CAS so core-station.test.ts's own build needs none)
-          (
-            env ${git_auth[@]+"${git_auth[@]}"} PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
-              sh pion/client-core/scripts/build-e2e-stdio.sh "$RUNNER_TEMP/core_runtime_e2e_stdio" \
-              >"$RUNNER_TEMP/core-e2e-build.out" 2>"$RUNNER_TEMP/core-e2e-build.log"
-          ) & p_stdio=$!
           wait "$p_pnpm" || { p_pnpm=""; cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
           p_pnpm=""
           unit_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
@@ -1396,6 +1399,9 @@ jobs:
             nice -n 5 node --import ./station/test/setup-env.mjs --test --test-reporter=tap "${suite_args[@]}" > "$RUNNER_TEMP/workspaces.tap" 2>&1 & p_workspaces=$!
           wait "$p_stdio" || { p_stdio=""; cat "$RUNNER_TEMP/core-e2e-build.log"; exit 1; }
           p_stdio=""
+          sh pion/client-core/scripts/build-e2e-stdio.sh --link-from "$core_objs" "$RUNNER_TEMP/core_runtime_e2e_stdio" \
+            >"$RUNNER_TEMP/core-e2e-build.out" 2>>"$RUNNER_TEMP/core-e2e-build.log" || { cat "$RUNNER_TEMP/core-e2e-build.log"; exit 1; }
+          rm -rf "$core_objs"
           export E2E_PION_CORE_BIN="$RUNNER_TEMP/core_runtime_e2e_stdio"
           E2E_PION_SHELL_LIB_DIR="$(sed -n 's/^SHELL_LIB_DIR=//p' "$RUNNER_TEMP/core-e2e-build.out" | tail -1)"
           export E2E_PION_SHELL_LIB_DIR
