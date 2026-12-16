@@ -248,6 +248,8 @@ _WEB_BUILD_PR_DIRECT_EXACT = frozenset({
     "pion/app/scripts/build-stillfail.sh",
     "pion/app/scripts/ci_mq_artifact.py",
     "pion/app/scripts/test-stillfail-web.mjs",
+    # (invar's SFDELTA1 decoder the service worker carries: build-stillfail.sh web refuses a copy unlike the pinned invar's)
+    "web/vendor/invar-wasm-delta.mjs",
 })
 
 
@@ -663,6 +665,9 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             # (the contract's shell, and the web bundle's ghostty-vt.wasm, which build-stillfail.sh web fetches with it)
             out["client_core_contract"] = True
             out["web_build"] = True
+        elif p == "web/vendor/invar-wasm-delta.mjs":
+            # (build-stillfail.sh web holds it byte for byte to the pinned invar's web/wasm-delta.mjs)
+            out["web_build"] = True
         elif p == "shared/ops.ts" or p.startswith("shared/shapes/"):
             # (pion-ui-check's check-structure.mjs reads the operations' contracts and the clients' runtimes there)
             out["ui_check"] = True
@@ -864,6 +869,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/acquire-shell-station.sh",
     "scripts/agents-paths.ts",
     "scripts/beta-deadline-test.sh",
+    "scripts/build-sw.mjs",
     "scripts/changelog-put.sh",
     "scripts/changelog.ts",
     "scripts/check.sh",

@@ -86,6 +86,7 @@ function makeSwEnv(opts: {
     URL,
     Response,
     ReadableStream,
+    TextDecoder,
     MessageChannel,
     setTimeout,
     clearTimeout,

@@ -145,6 +145,7 @@ test("web-deltas.ts generates bases, SFDELTA1 patches across v1 -> v2 -> v3, is 
     Response,
     ReadableStream,
     DecompressionStream,
+    TextDecoder,
     AbortController,
     MessageChannel,
     crypto: globalThis.crypto,

@@ -82,7 +82,7 @@ function worker(pages: Page[], hold = false) {
     skipWaiting: () => undefined,
     location: { origin: "https://app.example" },
   };
-  vm.runInNewContext(SW, { self, MessageChannel, setTimeout: (f: () => void) => (hold ? timers.push(f) : setImmediate(f)), clearTimeout: () => undefined, URL, Response, ReadableStream });
+  vm.runInNewContext(SW, { self, MessageChannel, setTimeout: (f: () => void) => (hold ? timers.push(f) : setImmediate(f)), clearTimeout: () => undefined, URL, Response, ReadableStream, TextDecoder });
   const run = (name: string, e: Record<string, unknown>) => {
     let waited: Promise<unknown> = Promise.resolve();
     handlers.get(name)!({ ...e, waitUntil: (p: Promise<unknown>) => { waited = p; } });
