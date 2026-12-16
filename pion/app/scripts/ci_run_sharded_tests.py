@@ -566,6 +566,7 @@ def main() -> int:
     ap.add_argument("--known-fail-file", default=None)
     ap.add_argument("--weights-file", default=None)
     ap.add_argument("--save-testbin", default=None)
+    ap.add_argument("--build-only", action="store_true", help="Save the package testbin without running tests")
     ap.add_argument("--reuse-testbin", default=None)
     ap.add_argument("--chunk-size", type=int, default=8)
     ap.add_argument("--jobs", type=int, default=max(1, min(os.cpu_count() or 4, 4)))
@@ -590,6 +591,8 @@ def main() -> int:
     ap.add_argument("--motion-known-fail-file", default=None)
     args = ap.parse_args()
 
+    if args.build_only and not args.save_testbin:
+        ap.error("--build-only requires --save-testbin")
     if args.save_testbin and args.reuse_testbin:
         sys.stderr.write("FAIL: --save-testbin and --reuse-testbin are mutually exclusive\n")
         return 2
@@ -663,6 +666,12 @@ def main() -> int:
     if not all_tests:
         sys.stderr.write(f"FAIL: 0 tests discovered in {args.pkg_dir}\n")
         return 2
+
+    if args.build_only:
+        with tempfile.TemporaryDirectory(prefix="pion-shard-") as tmp_dir:
+            testbin, bin_env = build_and_find_testbin(pionc, args.pkg_dir, tmp_dir, all_tests)
+            save_testbin(testbin, args.save_testbin, args.pkg_dir, all_tests, bin_env)
+        return 0
 
     selected = select_tests(
         all_tests,

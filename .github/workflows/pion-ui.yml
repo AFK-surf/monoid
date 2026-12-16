@@ -1396,7 +1396,7 @@ jobs:
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Run stillfail (20) + sfstorybook (32, 0 upstream-red sig gate)
+      - name: Build sfapp tests while running stillfail and sfstorybook
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
@@ -1408,17 +1408,22 @@ jobs:
             --shard 1/1 \
             --known-fail-file pion/app/scripts/sfstorybook_known_upstream_red.json > "$RUNNER_TEMP/sfstorybook.log" 2>&1 &
           PID_SFSTORYBOOK=$!
-          RC_STILLFAIL=0; RC_SFSTORYBOOK=0
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
+            --shard 1/1 --build-only --save-testbin "$RUNNER_TEMP/sfapp.testbin" > "$RUNNER_TEMP/sfapp_build.log" 2>&1 &
+          PID_SFAPP=$!
+          RC_STILLFAIL=0; RC_SFSTORYBOOK=0; RC_SFAPP=0
           wait "$PID_STILLFAIL" || RC_STILLFAIL=$?
           wait "$PID_SFSTORYBOOK" || RC_SFSTORYBOOK=$?
+          wait "$PID_SFAPP" || RC_SFAPP=$?
           T1="$(date +%s)"
-          echo "Phase stillfail | sfstorybook: $((T1 - T0))s"
-          for f in stillfail.log sfstorybook.log; do
+          echo "Phase stillfail | sfstorybook | sfapp build: $((T1 - T0))s"
+          for f in stillfail.log sfstorybook.log sfapp_build.log; do
             echo "== $f"
             cat "$RUNNER_TEMP/$f" 2>/dev/null || echo "(none)"
           done
           test "$RC_STILLFAIL" -eq 0
           test "$RC_SFSTORYBOOK" -eq 0
+          test "$RC_SFAPP" -eq 0
 
       # (sfapp's smoke tests ride on the craftsmanship suites' one linked testbin: a `pionc test --filter` of its own
       # would link sfapp again)
@@ -1429,6 +1434,7 @@ jobs:
           T0="$(date +%s)"
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
             --shard 1/1 \
+            --reuse-testbin "$RUNNER_TEMP/sfapp.testbin" \
             --weights-file pion/app/scripts/sfapp-smoke-weights.json \
             --include-name-substr "picture coming pill" \
             --include-name-substr "settings-home" \
@@ -1463,7 +1469,7 @@ jobs:
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outcome == 'success' && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
           left=$(( JOB_END - $(date +%s) ))
-          if [ "$left" -ge 25 ]; then
+          if [ "$left" -ge 15 ]; then
             # (pion-ui-check's `pionc cache pack-ci`: this run's obj/ + sig/ + ccver/ rows alone, failing closed)
             # (staging dirs first: pack-ci keeps a cut run's fresh ones; no build runs now)
             rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
